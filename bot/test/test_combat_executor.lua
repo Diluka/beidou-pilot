@@ -148,6 +148,30 @@ local function task_region(mode, left, top, right, bottom)
 end
 
 local env, state = fake_env(), {}
+do
+    local filter = require("lib.combat.mob_filter")
+    local many = {}
+    for i = 1, 32 do many[i] = tostring(2147483648-i) end
+    assert(filter.parse(table.concat(many, ","))[2147483647])
+    for _, invalid in ipairs({"", "1,1", "012", "1,", ",2", "1,,2", "0", "3.1", "1e2", "1, 2", "-3",
+        "2147483648", table.concat(many, ",")..",1", true}) do
+        assert(select(2,filter.parse(invalid)) == "invalid_mob_ids")
+    end
+    for _, mode in ipairs({"area_continuous", "area_single"}) do
+        local e, s = fake_env(), {}
+        local task = task_region(mode,80,-50,220,50)
+        task.mob_ids = "100101,130101"
+        e.world.mobs = {mob(1,115,0,100),mob(2,180,0,100),mob(3,104,0,100)}
+        e.world.mobs[1].template_id, e.world.mobs[2].template_id = 100100, 100101
+        set_task(e,task)
+        assert(step(e,s) and s.target_id == 2)
+        e.world.mobs[2] = mob(12,183,0,100)
+        e.world.mobs[2].template_id = 130101
+        assert(step(e,s,1.1))
+        if mode == "area_single" then assert(results(e)[1].status == "cleared")
+        else assert(s.target_id == 12 and #results(e) == 0) end
+    end
+end
 env.world.mobs = {mob(7, 180, 0, 100), mob(9, 130, 0, 100)}
 set_task(env, task_region("area_continuous", 80, -50, 220, 50))
 step(env, state)

@@ -229,3 +229,46 @@ test("status 返回的已解析 targets 只做形状校验，不会二次解析"
   assert.equal(parsedMoveTargets({ map_id: 1, platforms: [] }), null);
   assert.equal(parsedMoveTargets({ mapId: 1, options: [] }), null);
 });
+
+test("主攻模板按 ID 去重，数量不累加，零只和缺名仍保留，旧客户端不启用", () => {
+  const progress = { phase: "fight", request_id: "r1", skill_id: 1, target_id: 2, hits: 3, attacks: 4,
+    version: 5, count: 1, mob_ids: "100100,100101" };
+  const payload = { platforms: [], map_id: 0, mob_filter_supported: true,
+    mobs: [{ object_id: 9, template_id: 100101 }, { object_id: 10, template_id: 0 }],
+    mob_types: [{ template_id: 100100, count: 0 }, { template_id: 100101, count: 3 },
+      { template_id: 100101, name: "蓝蜗牛", count: 3 }, { template_id: 0, count: 3 },
+      { template_id: 4, count: -1 }, { template_id: "5", count: 1 }],
+    hunt: progress, combat: progress, escort: progress };
+  const targets = parsedMoveTargets(parseMoveTargets(payload));
+  assert.deepEqual(targets?.mobTypes, [{ templateId: 100100, count: 0 }, { templateId: 100101, name: "蓝蜗牛", count: 3 }]);
+  assert.equal(targets?.mobs[0].templateId, 100101);
+  assert.equal(targets?.mobs[1].templateId, undefined);
+  assert.equal(targets?.hunt?.mobIds, "100100,100101");
+  assert.equal(targets?.combat?.mobIds, "100100,100101");
+  assert.equal(targets?.escort?.mobIds, undefined);
+  assert.equal(parseMoveTargets({ ...payload, mob_filter_supported: false })?.mobTypes, undefined);
+  assert.deepEqual(parseMoveTargets({ ...payload, mob_types: [] })?.mobTypes, []);
+  assert.match(combatReason("no_matching_monsters"), /主攻.*刷新/);
+});
+
+test("主攻偏好与地图绑定，全图与区域共用格式，禁止混用实例或代理射程", () => {
+  const role = parseRole("dev", "mob-demo");
+  const combat = { action: "combat", mode: "area_single", halfWidth: 200, halfHeight: 120 };
+  const selection = { mobIds: "100100,100101", mapId: 0 };
+  for (const base of [{ action: "hunt" }, combat, { ...combat, mode: "area_continuous" }]) {
+    const plan = (extra: Record<string, unknown>) => actionSteps(role, parseActionRequest({ ...base, ...extra })).steps[0].arguments;
+    assert.deepEqual(plan(selection).slice(-4), ["--mob-ids", "100100,100101", "--target-map-id", "0"]);
+    assert.ok(!plan({}).includes("--mob-ids"));
+    assert.throws(() => plan({ mobIds: "1" }), /当前地图/);
+    assert.throws(() => plan({ mapId: 1 }), /主攻/);
+    for (const mapId of [null, "1", -1, 1.2, 2147483648]) assert.throws(() => plan({ ...selection, mapId }), /当前地图/);
+    const ids = Array.from({ length: 32 }, (_, i) => i + 1).join(",");
+    assert.ok(plan({ mobIds: ids, mapId: 1 }).includes(ids));
+    for (const mobIds of [1, [], "", "1,", " 1", "1\n", "-1", "01", "0", "1,1", "2147483648", "1，2", ids + ",33"]) {
+      assert.throws(() => plan({ mobIds, mapId: 1 }), /主攻/);
+    }
+  }
+  for (const extra of [{ objectIds: "7" }, { mode: "objects", objectIds: "7" }, { skillId: 1, proximityRange: 35 }]) {
+    assert.throws(() => parseActionRequest({ ...combat, ...selection, ...extra }), /主攻/);
+  }
+});

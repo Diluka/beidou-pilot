@@ -177,6 +177,9 @@ def parser() -> Parser:
             )
             action.add_argument("--skill-id", type=int, help="顺路清怪使用的单体技能 ID，默认自动选择")
             action.add_argument("--proximity-range", type=int, help="顺路清怪的代理射程（开发服无武器几何时使用）")
+        if name in ("combat", "hunt"):
+            action.add_argument("--mob-ids", help="主攻怪物模板 ID，最多 32 个，英文逗号分隔；省略则不限类型")
+            action.add_argument("--target-map-id", type=int, help="核对选择主攻类型时的地图 ID，换图后不提交")
         if name == "hunt":
             action.add_argument("--skill-id", type=int, help="单体技能 ID；只指定这一项时仅用单体技能")
             action.add_argument(
@@ -776,6 +779,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
 
         return quick_hunt(
             backend,
+            mob_ids=args.mob_ids,
+            target_map_id=args.target_map_id,
             skill_id=args.skill_id,
             area_skill_id=args.area_skill_id,
             hp_floor=args.hp_floor,
@@ -790,6 +795,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             half_width=args.half_width,
             half_height=args.half_height,
             object_ids=args.object_ids,
+            mob_ids=args.mob_ids,
+            target_map_id=args.target_map_id,
             skill_id=args.skill_id,
             proximity_range=args.proximity_range,
             hp_floor=args.hp_floor,

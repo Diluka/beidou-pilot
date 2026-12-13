@@ -115,7 +115,8 @@ flows:
       - {id: select-role, kind: action, name: 选择工作台并核对运行实例, summary: 实例或角色变化时清除旧输入、任务列表和选择。}
       - {id: choose-action, kind: decision, name: 操作者选择什么操作, summary: 打开任务列表只读；待命只结束当前 Bot 的动态动作。}
       - {id: choose-target, kind: action, name: 选择目的地或精确任务, summary: 搜索地图后选定编号，也可以直接输入地图 ID。, notes: 按地图名、地区或编号筛选，重名按地区和编号区分。修改输入会清除旧选择，静态目录不可用时仍可输入编号。新版常驻主控支持跨图，可能消耗游戏金币；候选不代表可达。当前地图参照物可选沿途减伤，旧版另支持配置地点。任务可输入精确名称或编号。}
-      - {id: hunt, kind: action, name: 开始当前地图狩猎, summary: 受理后查看狩猎阶段、转场与暂停原因，随时可停止。, concept: hunt.loop}
+      - {id: hunt, kind: action, name: 在战斗或狩猎页选择全图狩猎, summary: 可多选主攻类型，两个入口共用进度和停止。, concept: hunt.loop, notes: 全图模式不设区域宽高，也不要求附近有怪。仅选中模式不会启动，开始后按当前地图持续选场。选择的是怪物类型，不是画面里的几个实例。}
+      - {id: combat, kind: action, name: 选择区域战斗或指定怪物, summary: 区域可多选主攻类型，指定怪物只选具体实例。, concept: companion-bot.quick-combat}
       - {id: list-quests, kind: action, name: 只读查询当前角色的任务, summary: 区分已接、静态条件符合、条件未知与查询失败。}
       - {id: list-result, kind: decision, name: 任务列表有没有可选项, summary: 列表为空或查询失败时给出对应提示，可刷新重试。}
       - {id: choose-quest, kind: action, name: 搜索并选择任务后点执行, summary: 可用名称或编号查找；读取与选择均不改变游戏状态。}
@@ -129,6 +130,8 @@ flows:
       - {from: select-role, to: choose-action}
       - {from: choose-action, to: choose-target, when: 要前往目的地或已知精确任务}
       - {from: choose-action, to: hunt, when: 要持续全图狩猎}
+      - {from: choose-action, to: combat, when: 要清指定区域或打特定实例}
+      - {from: combat, to: result}
       - {from: hunt, to: result}
       - {from: choose-target, to: request}
       - {from: choose-action, to: list-quests, when: 打开或刷新任务}

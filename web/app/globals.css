@@ -611,6 +611,94 @@ button.ghost {
   gap: 4px;
 }
 
+.full-map > .combat-form {
+  padding-top: 0;
+  border: 0;
+}
+
+.mob-preference {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #0b1014;
+}
+
+.mob-preference legend {
+  padding: 0 5px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mob-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.mob-summary button {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--cyan);
+}
+
+.mob-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 6px;
+  max-height: 142px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mob-choices label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  padding: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.mob-choices input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+}
+
+.mob-choices label:focus-within,
+.mob-choices label:hover {
+  border-color: var(--cyan);
+}
+
+.mob-choices label.checked {
+  background: rgb(216 255 62 / 8%);
+  color: var(--accent);
+  border-color: var(--accent-dark);
+}
+
+.mob-choices small {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mob-choices label:has(:disabled) {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
 .version-field {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

@@ -263,6 +263,7 @@ local function write_targets(context, state, world, graph)
         npcs = {},
         players = {},
         mobs = {},
+        mob_types = {},
         portals = {},
         skills = {},
     }
@@ -344,14 +345,36 @@ local function write_targets(context, state, world, graph)
             end
         end
     end
+    -- 刷怪点仅补足可选类型；当前数量只统计本图不同的存活实例。
+    local types, seen = {}, {}
+    local function mob_type(mob)
+        local id = math.tointeger(mob.template_id)
+        if not id or id <= 0 or id > 2147483647 then return end
+        local entry = types[id]
+        if not entry then
+            entry = {template_id = id, count = 0}
+            types[id] = entry
+            targets.mob_types[#targets.mob_types + 1] = entry
+        end
+        if not entry.name and type(mob.name) == "string" and mob.name ~= "" then entry.name = mob.name end
+        return entry
+    end
+    local data = runtime_scene and runtime_scene.terrain
+    if data and (not data.map_id or data.map_id == world.map_id) then
+        for _, spawn in ipairs(data.monster_spawns or {}) do mob_type(spawn) end
+    end
     if type(world.mobs) == "table" then
         for _, mob in ipairs(world.mobs) do
-            local object_id = tonumber(mob.object_id)
-            if object_id and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
-                and type(mob.x) == "number" and type(mob.y) == "number" then
+            local object_id = math.tointeger(mob.object_id)
+            if object_id and object_id > 0 and not seen[object_id] and mob.active ~= false
+                and (not mob.hp_percent or mob.hp_percent > 0) and type(mob.x) == "number" and type(mob.y) == "number" then
+                seen[object_id] = true
+                local entry = mob_type(mob)
+                if entry then entry.count = entry.count + 1 end
                 targets.mobs[#targets.mobs + 1] = {
                     kind = "mob",
                     object_id = object_id,
+                    template_id = entry and entry.template_id,
                     x = mob.x,
                     y = mob.y,
                     hp_percent = tonumber(mob.hp_percent),
@@ -360,11 +383,12 @@ local function write_targets(context, state, world, graph)
             end
         end
     end
+    table.sort(targets.mob_types, function(a, b) return a.template_id < b.template_id end)
     local path = bot_root(context) .. "/targets.json"
     local file = io.open(path .. ".tmp", "w")
     if not file then return false end
     -- 只用于宿主选择列表，JSON 形状由本模块自己保证；失败不影响游戏动作。
-    file:write('{"hunt_supported":true,"hunt_loadout_supported":true,"session_id":',
+    file:write('{"hunt_supported":true,"hunt_loadout_supported":true,"mob_filter_supported":true,"session_id":',
         json_string(context.tick.script_id or ""),
         ',"character_id":', tostring(world.character and world.character.id or 0), ',"map_id":', tostring(world.map_id),
         ',"scene_generation":', tostring(world.scene_generation), ',"platforms":[')
@@ -394,11 +418,17 @@ local function write_targets(context, state, world, graph)
     if world.monsters_complete and character and character.x and character.y then
         file:write(',"character_x":', tostring(character.x), ',"character_y":', tostring(character.y))
     end
-    file:write(',"mobs":[')
+    file:write(',"mob_types":[')
+    for index, entry in ipairs(targets.mob_types) do
+        if index > 1 then file:write(",") end
+        file:write(io_module.encode(entry))
+    end
+    file:write('],"mobs":[')
     for index, entry in ipairs(targets.mobs) do
         if index > 1 then file:write(",") end
         file:write('{"kind":"mob","object_id":', tostring(entry.object_id),
             ',"x":', tostring(entry.x), ',"y":', tostring(entry.y))
+        if entry.template_id then file:write(',"template_id":', tostring(entry.template_id)) end
         if entry.hp_percent ~= nil then
             file:write(',"hp_percent":', tostring(entry.hp_percent))
         end
@@ -451,7 +481,9 @@ local function write_targets(context, state, world, graph)
             file:write(',"', key, '":{"request_id":', json_string(request.request_id),
                 ',"phase":', json_string(combat.phase), ',"reason":', json_string(combat.reason or ""),
                 ',"skill_id":', tostring(combat.skill_id), ',"target_id":', tostring(combat.target_id),
-                ',"attacks":', tostring(combat.attacks), ',"hits":', tostring(combat.hits), '}')
+                ',"attacks":', tostring(combat.attacks), ',"hits":', tostring(combat.hits))
+            if request.mob_ids then file:write(',"mob_ids":', json_string(request.mob_ids)) end
+            file:write('}')
         end
     end
     file:write('}\n')
@@ -578,9 +610,25 @@ local function handle_move(context, state, command, now)
     accept_command(context, command)
 end
 
-local function handle_combat(context, state, command, now)
+-- 邮箱里的地图和角色来自提交时的现场。受理前再核对，旧选择不能抢占新地图的任务。
+local function battle_world(context, command)
     local world = world_module.observe(context)
-    if not world or not world.ready then return reject_command(context, command, "world_unavailable") end
+    if not world or not world.ready or not world.character or not world.character.id or not world.map_id then
+        return nil, "world_unavailable"
+    end
+    if command.session_id and command.session_id ~= context.tick.script_id then
+        return nil, "session_changed"
+    end
+    if command.character_id and tonumber(command.character_id) ~= world.character.id then
+        return nil, "character_changed"
+    end
+    if command.map_id and tonumber(command.map_id) ~= world.map_id then return nil, "map_changed" end
+    return world
+end
+
+local function handle_combat(context, state, command, now)
+    local world, why = battle_world(context, command)
+    if not world then return reject_command(context, command, why) end
     local mode = command.mode or "area_continuous"
     local request_id = command.id
     local epoch = now * 1000
@@ -588,6 +636,7 @@ local function handle_combat(context, state, command, now)
         request_id = request_id,
         kind = "combat",
         mode = mode,
+        mob_ids = command.mob_ids,
         selection_epoch = epoch,
         command_id = request_id,
         version = protocol.VERSION,
@@ -660,26 +709,16 @@ end
 local function publish_hunt(context, state, request)
     state.hunt = {request_id = request.request_id, phase = "starting", version = 0, count = 0, attacks = 0,
         hits = 0, skill_id = request.skill_id or request.area_skill_id or 0, target_id = 0, hp_floor = request.hp_floor,
-        avoid_damage = request.avoid_damage}
+        avoid_damage = request.avoid_damage, mob_ids = request.mob_ids}
     state.targets_at = nil
     publish_request(context, state, request)
 end
 
 local function handle_hunt(context, state, command)
-    local world = world_module.observe(context)
+    local world, reason = battle_world(context, command)
+    if not world then return reject_command(context, command, reason) end
+    if not world.scene_generation then return reject_command(context, command, "world_unavailable") end
     local c = world.character
-    if not world.ready or not c or not c.id or not world.map_id or not world.scene_generation then
-        return reject_command(context, command, "world_unavailable")
-    end
-    if command.session_id and command.session_id ~= context.tick.script_id then
-        return reject_command(context, command, "session_changed")
-    end
-    if command.character_id and tonumber(command.character_id) ~= c.id then
-        return reject_command(context, command, "character_changed")
-    end
-    if command.map_id and tonumber(command.map_id) ~= world.map_id then
-        return reject_command(context, command, "map_changed")
-    end
     local floor = tonumber(command.hp_floor) or 0.3
     if not c.hp or not c.max_hp or c.max_hp <= 0 then return reject_command(context, command, "world_unavailable") end
     if c.hp <= 0 then return reject_command(context, command, "character_dead") end
@@ -687,6 +726,7 @@ local function handle_hunt(context, state, command)
     local request = {
         kind = "hunt", request_id = command.id, version = protocol.VERSION,
         map_id = world.map_id, scene_generation = world.scene_generation, character_id = c.id,
+        mob_ids = command.mob_ids,
         skill_id = tonumber(command.skill_id), area_skill_id = tonumber(command.area_skill_id),
         hp_floor = floor, avoid_damage = command.avoid_damage ~= "0",
     }

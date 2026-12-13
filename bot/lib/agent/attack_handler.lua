@@ -7,7 +7,7 @@ local M = {}
 
 local DIRECTIVE_FIELDS = {
     "mode", "region_left", "region_top", "region_right", "region_bottom",
-    "object_ids", "selection_epoch", "focus_object_id", "map_id",
+    "object_ids", "mob_ids", "selection_epoch", "focus_object_id", "map_id",
 }
 
 function M.start(goal, _now)

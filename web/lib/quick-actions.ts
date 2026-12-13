@@ -109,8 +109,22 @@ export type SkillOption = {
 };
 export type CombatTargetOption = {
   objectId: number; label: string; hpPercent: number | null;
+  templateId?: number;
   offset?: { x: number; y: number };
 };
+export type MobType = { templateId: number; name?: string; count: number };
+export const maxMobTypes = 32;
+
+export function validMobIds(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > maxMobTypes * 11 - 1) return false;
+  const ids = value.split(",");
+  return ids.length <= maxMobTypes && new Set(ids).size === ids.length &&
+    ids.every((id) => /^[1-9][0-9]{0,9}$/.test(id) && positiveInt32(Number(id)));
+}
+
+export function mobTypeNames(ids: string, types?: MobType[]) {
+  return ids.split(",").map((id) => types?.find((item) => item.templateId === Number(id))?.name || `怪物 ${id}`).join("、");
+}
 
 const combatReasons: Record<string, string> = {
   no_attack_skill: "未学会可用的单体攻击技能",
@@ -127,6 +141,8 @@ const combatReasons: Record<string, string> = {
   mp_unknown: "未读到当前魔力值",
   attack_stance_unavailable: "还没有找到可出手的站位",
   target_not_found: "范围内没有可选的怪物",
+  no_matching_monsters: "暂未看到主攻怪物，等待刷新或探路",
+  invalid_mob_ids: "主攻怪物类型无效，请重新选择",
   attack_stalled: "战斗未取得进展",
   target_gone: "目标已离开",
   hp_floor: "生命值已达到停止下限",
@@ -148,6 +164,7 @@ export function combatReason(reason: string): string {
 type CombatProgress = {
   phase: string; reason?: string; skillId: number; targetId: number;
   attacks: number; hits: number; requestId: string;
+  mobIds?: string;
 };
 
 export type MoveTargets = {
@@ -161,6 +178,7 @@ export type MoveTargets = {
   };
   options: MoveTargetOption[];
   mobs: CombatTargetOption[];
+  mobTypes?: MobType[];
   skills: SkillOption[];
   autoSkillId?: number;
   autoAreaSkillId?: number;
@@ -252,7 +270,8 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
       const offset = typeof outer.character_x === "number" && typeof outer.character_y === "number" &&
         typeof entry.x === "number" && typeof entry.y === "number"
         ? { x: Math.abs(entry.x - outer.character_x), y: Math.abs(entry.y - outer.character_y) } : null;
-      mobs.push({ objectId, label, hpPercent, ...(offset && { offset }) });
+      mobs.push({ objectId, label, hpPercent, ...(offset && { offset }),
+        ...(positiveInt32(entry.template_id) && { templateId: entry.template_id }) });
     }
   }
   const skills: SkillOption[] = [];
@@ -277,6 +296,20 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
     skills.sort((left, right) => left.id - right.id);
   }
   const targets: MoveTargets = { mapId: outer.map_id, options, mobs, skills };
+  // 未发布目录（旧版）与本图暂时没有候选是两种状态；数量来自同端快照，不重复累加。
+  if (outer.mob_filter_supported === true && Array.isArray(outer.mob_types)) {
+    const byId = new Map<number, MobType>();
+    for (const item of outer.mob_types) {
+      const entry = record(item);
+      if (!entry || !positiveInt32(entry.template_id) || typeof entry.count !== "number" ||
+          !Number.isSafeInteger(entry.count) || entry.count < 0) continue;
+      const templateId = entry.template_id;
+      const previous = byId.get(templateId);
+      const name = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : previous?.name;
+      byId.set(templateId, { templateId, count: Math.max(entry.count, previous?.count ?? 0), ...(name && { name }) });
+    }
+    targets.mobTypes = [...byId.values()];
+  }
   if (typeof outer.auto_skill_id === "number" && Number.isSafeInteger(outer.auto_skill_id) && outer.auto_skill_id >= 0) {
     targets.autoSkillId = outer.auto_skill_id;
   }
@@ -295,6 +328,7 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
     const common = {
       phase: progress.phase, requestId: progress.request_id,
       skillId: progress.skill_id, targetId: progress.target_id, attacks: progress.attacks, hits: progress.hits,
+      ...(key !== "escort" && validMobIds(progress.mob_ids) && { mobIds: progress.mob_ids }),
       ...(typeof progress.reason === "string" ? { reason: progress.reason } : {}),
     };
     if (key !== "hunt") {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <sstream>
 #include <utility>
@@ -28,7 +29,7 @@ inline bool ReadTerrainIndex(const std::string& name, std::int64_t& value) {
 // Scene identity/lifetime belongs to the caller, not to static resource data.
 template <class Node, class ReadInteger, class ReadString>
 Observation ReadSceneTerrain(const Node& map, std::uint32_t mapId, const std::string& source, ReadInteger readInteger,
-                             ReadString readString) {
+                             ReadString readString, const std::function<std::string(std::int64_t)>& monsterName = {}) {
     const auto unavailable = [&](const char* status, const char* error) {
         return Observation{status, Value::Object({{"map_id", mapId}, {"source", source}}), error};
     };
@@ -91,6 +92,21 @@ Observation ReadSceneTerrain(const Node& map, std::uint32_t mapId, const std::st
         if (!fields(entry, {"x", "y"}, spawn)) return unavailable("unavailable", "hunt_terrain_invalid");
         std::int64_t foothold = 0;
         if (readInteger(entry["fh"], foothold)) spawn["foothold"] = foothold;
+        // The life id is a template, not the record index or a live object id.
+        // Missing metadata must not erase a known spawn from platform safety checks.
+        const auto id = entry["id"];
+        std::int64_t templateId = 0;
+        std::string text;
+        if ((readInteger(id, templateId)
+             || (readString(id, text) && text.find_first_not_of("0123456789") == std::string::npos
+                 && ReadTerrainIndex(text, templateId)))
+            && templateId > 0 && templateId <= INT32_MAX) {
+            spawn["template_id"] = templateId;
+            if (monsterName) {
+                const auto name = monsterName(templateId);
+                if (!name.empty()) spawn["name"] = name;
+            }
+        }
         monsterSpawns.Add(std::move(spawn));
     }
     std::vector<std::pair<std::uint32_t, Value>> portalRecords;

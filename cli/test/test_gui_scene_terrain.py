@@ -117,6 +117,44 @@ class GuiSceneTerrainContract(unittest.TestCase):
         self.assertEqual([], navigation["candidates"]["walk"])
         self.assertEqual([], navigation["candidates"]["drop"])
 
+    def test_spawn_templates_join_same_root_names_without_replacing_missing_metadata(self):
+        self.map_file(
+            life={
+                "0": {"type": "m", "id": "0100100", "x": 3, "y": 55, "fh": 17},
+                "1": {"type": "m", "id": 100100, "x": 7, "y": 55},
+                "2": {"type": "m", "id": "0001", "x": 8, "y": 55},
+                "3": {"type": "m", "id": "2147483647", "x": 9, "y": 55},
+                "4": {"type": "m", "id": "100100?", "x": 10, "y": 55},
+                "5": {"type": "n", "id": "100100", "x": 11, "y": 55},
+            }
+        )
+        write_img(
+            self.data / "String/Mob.img", {"100100": {"name": "绿蜗牛"}, "1": {"name": ""}, "2147483647": {"name": 1}}
+        )
+        result = self.observe()
+        self.assertEqual("ok", result["status"], result)
+        self.assertEqual(
+            [
+                {"x": 3, "y": 55, "foothold": 17, "template_id": 100100, "name": "绿蜗牛"},
+                {"x": 7, "y": 55, "template_id": 100100, "name": "绿蜗牛"},
+                {"x": 8, "y": 55, "template_id": 1},
+                {"x": 9, "y": 55, "template_id": 2147483647},
+                {"x": 10, "y": 55},
+            ],
+            result["data"]["monster_spawns"],
+        )
+
+    def test_missing_or_corrupt_mob_dictionary_keeps_template_and_navigation(self):
+        self.map_file(life={"0": {"type": "m", "id": "0100100", "x": 3, "y": 55}})
+        missing = self.observe()
+        dictionary = write_img(self.data / "String/Mob.img", {"1": {"name": "other"}})
+        unrelated = self.observe()
+        dictionary.write_bytes(b"PKG4")
+        for result in (missing, unrelated, self.observe()):
+            self.assertEqual("ok", result["status"], result)
+            self.assertEqual([{"x": 3, "y": 55, "template_id": 100100}], result["data"]["monster_spawns"])
+            self.assertIn("navigation", result["data"])
+
     def test_portal_records_keep_order_duplicates_and_missing_fields(self):
         self.map_file(
             portal={

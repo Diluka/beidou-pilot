@@ -143,6 +143,7 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
     const args = [role.id, "quick", "combat", "--mode", request.mode,
       "--half-width", String(request.halfWidth), "--half-height", String(request.halfHeight)];
     if (request.objectIds !== undefined) args.push("--object-ids", request.objectIds);
+    if (request.mobIds) args.push("--mob-ids", request.mobIds, "--target-map-id", String(request.mapId));
     if (request.skillId !== undefined) args.push("--skill-id", String(request.skillId));
     if (request.proximityRange !== undefined) args.push("--proximity-range", String(request.proximityRange));
     if (request.hpFloor !== undefined) args.push("--hp-floor", String(request.hpFloor));
@@ -152,6 +153,7 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
   }
   if (request.action === "hunt") {
     const args = [role.id, "quick", "hunt"];
+    if (request.mobIds) args.push("--mob-ids", request.mobIds, "--target-map-id", String(request.mapId));
     if (request.skillId !== undefined) args.push("--skill-id", String(request.skillId));
     if (request.areaSkillId !== undefined) args.push("--area-skill-id", String(request.areaSkillId));
     if (request.hpFloor !== undefined) args.push("--hp-floor", String(request.hpFloor));

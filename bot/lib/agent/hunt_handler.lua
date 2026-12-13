@@ -5,6 +5,7 @@ local orders = require("lib.agent.hunt_order")
 local terrain = require("lib.terrain")
 local movement_graph = require("lib.movement.graph")
 local skills = require("lib.combat.skills")
+local mob_filter = require("lib.combat.mob_filter")
 local fields = require("lib.hunt.fields")
 local M = {}
 
@@ -13,13 +14,15 @@ local SKIP_SECONDS, SCOUT_DELAY, REST_SECONDS = 8, 2, 5
 
 function M.start(goal)
     local spec = goal.spec
+    local types, reason = mob_filter.parse(spec.mob_ids)
+    if reason then error(reason) end
     local common = {
         hunt = true, directive_topic = orders.TOPIC, request_id = spec.request_id,
         map_id = spec.map_id, scene_generation = spec.scene_generation,
         hp_floor = spec.hp_floor, skill_id = spec.skill_id, area_skill_id = spec.area_skill_id,
-        avoid_damage = spec.avoid_damage,
+        avoid_damage = spec.avoid_damage, mob_ids = spec.mob_ids,
     }
-    goal.runtime = {version = 0, skipped = {}, excluded = {}, visited = {}}
+    goal.runtime = {version = 0, skipped = {}, excluded = {}, visited = {}, types = types}
     return {
         {executor = "movement", slots = {"move"}, params = common},
         {executor = "combat", slots = {"skill"}, params = common},
@@ -83,7 +86,7 @@ local function preferences(s, env)
     local motion = env.movement() or {}
     return {speed = motion.max_speed and motion.max_speed > 0 and motion.max_speed or nil,
         max_jump_height = motion.max_jump_height and motion.max_jump_height > 0 and motion.max_jump_height or nil,
-        skip_ids = s.skipped, exclude = s.excluded, blocked = s.blocked}
+        skip_ids = s.skipped, exclude = s.excluded, blocked = s.blocked, types = s.types}
 end
 
 local function select_next(goal, env, world, shot, here, options, reason)
@@ -106,9 +109,9 @@ local function select_next(goal, env, world, shot, here, options, reason)
         end
         s.visited, s.scout_at = {}, env.now + REST_SECONDS
     end
-    local waiting = "no_monsters"
+    local waiting = s.types and "no_matching_monsters" or "no_monsters"
     for _, mob in ipairs(world.mobs) do
-        if mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0) then
+        if (not s.types or s.types[mob.template_id]) and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0) then
             waiting = "no_reachable_field"
             break
         end
@@ -171,7 +174,7 @@ local function decide(goal, env, world, shot, here, move, fight)
     local phase = s.order and s.order.phase
     if phase == "paused" and s.resume then
         local saved = s.resume
-        if saved.phase == "travel" and #fields.members(s.graph, world, saved.field, s.skipped) == 0 then
+        if saved.phase == "travel" and #fields.members(s.graph, world, saved.field, s.skipped, s.types) == 0 then
             if not s.empty then s.empty = true; s.next_scan = env.now + SCAN_INTERVAL; return end
             if env.now < s.next_scan then return end
             s.resume = nil
@@ -260,7 +263,10 @@ local function direct(goal, env)
         if not data or data.status ~= "available" then return pause(goal, env, "terrain_unavailable") end
         s.graph = movement_graph.build(data, world.map_id)
         if not s.graph then return pause(goal, env, "terrain_unavailable") end
-        s.spawns = data.monster_spawns or {}
+        s.spawns = {}
+        for _, spawn in ipairs(data.monster_spawns or {}) do
+            if not s.types or s.types[spawn.template_id] then s.spawns[#s.spawns + 1] = spawn end
+        end
     end
     local move = s.order and feedback(env, s.order, "movement")
     local fight = s.order and feedback(env, s.order, "combat")

@@ -37,9 +37,9 @@ end
 
 -- 只在本拍本区实际可覆盖至少两只时优先用群攻。左右动作不能累加，
 -- 不为凑数量要求移动，命中上限和技能消耗由已学等级决定。
-function M.coverage(shot, list, c, facing)
+function M.coverage(shot, list, c, facing, incidental)
     if facing ~= "left" and facing ~= "right" then return nil, 0 end
-    local best, count, direction
+    local best, count, direction, preferred = nil, 0, nil, 0
     for _, dir in ipairs({facing, facing == "right" and "left" or "right"}) do
         local first, n, seen = nil, 0, {}
         for _, mob in ipairs(list) do
@@ -49,10 +49,24 @@ function M.coverage(shot, list, c, facing)
                 if n >= shot.mob_count then break end
             end
         end
-        if n > (count or 0) then best, count, direction = first, n, dir end
-        if shot.effects[1].facing == "independent" or n == shot.mob_count then break end
+        -- 主攻至少覆盖一只才考虑顺带伤害；不能只因旁边有一群别的怪就转身。
+        local primary = n
+        if first and incidental and n < shot.mob_count then
+            for _, other in ipairs(incidental) do
+                if other.active ~= false and (not other.hp_percent or other.hp_percent > 0)
+                    and other.object_id and not seen[other.object_id] and range.evaluate(shot, c, other, dir) == "inside" then
+                    seen[other.object_id] = true
+                    n = n + 1
+                    if n >= shot.mob_count then break end
+                end
+            end
+        end
+        if primary > preferred or primary == preferred and n > count then
+            best, count, direction, preferred = first, n, dir, primary
+        end
+        if shot.effects[1].facing == "independent" or primary == shot.mob_count then break end
     end
-    return best, count or 0, direction
+    return best, count, direction
 end
 
 return M

@@ -119,7 +119,8 @@ local function parse_command(path)
     local COMMAND_FIELDS = {
         id = true, kind = true, target = true, ttl = true, source = true, created_ms = true,
         session_id = true, character_id = true, move_kind = true, route_path = true,
-        avoid_damage = true, mode = true, object_ids = true, skill_id = true, area_skill_id = true, map_id = true,
+        avoid_damage = true, mode = true, object_ids = true, mob_ids = true,
+        skill_id = true, area_skill_id = true, map_id = true,
         proximity_range = true, hp_floor = true,
         region_left = true, region_top = true, region_right = true, region_bottom = true,
     }
@@ -134,7 +135,18 @@ local function parse_command(path)
         and fields.kind ~= "combat" then
         return fields, "unknown_kind"
     end
-    if (fields.map_id or fields.area_skill_id) and fields.kind ~= "hunt" then return fields, "unknown_field" end
+    if fields.area_skill_id and fields.kind ~= "hunt" then return fields, "unknown_field" end
+    if (fields.map_id or fields.mob_ids) and fields.kind ~= "hunt" and fields.kind ~= "combat" then
+        return fields, "unknown_field"
+    end
+    if fields.map_id or fields.mob_ids then
+        if not fields.map_id or not fields.map_id:match("^%d+$") or #fields.map_id > 10
+            or tonumber(fields.map_id) > 2147483647 then return fields, "invalid_map_id" end
+    end
+    if fields.mob_ids then
+        if fields.mode == "objects" or fields.object_ids or fields.proximity_range
+            or not require("lib.combat.mob_filter").parse(fields.mob_ids) then return fields, "invalid_mob_ids" end
+    end
     if fields.kind == "hunt" then
         if fields.route_path or fields.move_kind or fields.mode or fields.object_ids or fields.proximity_range
             or fields.region_left or fields.region_top or fields.region_right or fields.region_bottom then

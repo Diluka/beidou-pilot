@@ -243,7 +243,9 @@ end
 `context.scene` 由本端原生 tick 引擎维护，策略文件可直接读取：
 
 - `instance_id/character_id/map_id/scene_generation` 表示这份静态场景的身份；每次稳定回调中，地图和代次与 `game.world`、`context.tick.scene_generation` 一致。初始调用方的身份锚点仍先核验，随后不以调用方旧地形作为回退。
-- `terrain.status="available"` 时提供 `source`、`footholds`、`ropes`、`monster_spawns`、原始 `portals` 与静态导航数据 `navigation`。平台段含整数 `id/x1/x2/y1/y2/prev/next`，绳梯含整数 `index/x/y1/y2`，本端已知的整数 `l/uf` 可选保留；`monster_spawns` 来自本图 IMG `life` 中 `type="m"` 的静态记录，含 `x/y` 和可选 `foothold`。坐标沿用地图原始像素方向，各列表可为空。`portals[]` 按 IMG 原始顺序保留记录，字段为可选的 `index/name/x/y/type/target_map_id/target_name/script`；重复名称不归并，缺失或类型不符的字段保持缺失，不补零、不选择第一个同名目标。已知字段或记录索引存在但类型不符时，记录另带 `malformed=true`，使策略能区分真实缺失和坏类型而默认拒绝该候选。
+- `terrain.status="available"` 时提供 `source`、`footholds`、`ropes`、`monster_spawns`、原始 `portals` 与静态导航数据 `navigation`。平台段含整数 `id/x1/x2/y1/y2/prev/next`，绳梯含整数 `index/x/y1/y2`，本端已知的整数 `l/uf` 可选保留。坐标沿用地图原始像素方向，各列表可为空。
+- `monster_spawns[]` 来自本图 IMG `life` 中 `type="m"` 的静态记录，含 `x/y` 和可选 `foothold`、`template_id`、`name`。`life.id` 为整数或纯十进制数字字符串（可有前导零），值在 1～2147483647 时才发布数字 `template_id`；名称取自同端 `String/Mob.img` 中对应模板的非空 `name`。编号缺失或损坏时保留原刷点；名称不可用时仍保留有效编号。同一模板的多个刷点不合并。刷点不代表当前活怪，不能用模板编号替代 `game.scene.monsters[]` 的实例 `object_id`。
+- `portals[]` 按 IMG 原始顺序保留记录，字段为可选的 `index/name/x/y/type/target_map_id/target_name/script`；重复名称不归并，缺失或类型不符的字段保持缺失，不补零、不选择第一个同名目标。已知字段或记录索引存在但类型不符时，记录另带 `malformed=true`，使策略能区分真实缺失和坏类型而默认拒绝该候选。
 - `terrain.navigation` 是本端共享 C++ 在稳定场景读取时从原始地形一次派生的静态导航数据，不占用 Lua 计算时间，并按客户端场景快照跨会话共享；内容只含环境几何和公开的客户端导航模型常量，不含角色属性、边代价或脚本策略：
   - `model`：派生使用的客户端导航模型常量 `stand_height/wall_margin/min_platform_width/jump_rise/drop_min/drop_max/rope_grab`。脚本重建或复核关系时可读取同一组值。
   - `terrain_left/terrain_right`：本图地形左右边界。

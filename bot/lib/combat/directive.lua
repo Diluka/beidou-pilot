@@ -5,6 +5,7 @@
 local protocol = require("lib.agent.protocol")
 local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
+local mob_filter = require("lib.combat.mob_filter")
 local M = {}
 
 M.DEFAULT_TOPIC = "agent.combat.directive"
@@ -44,8 +45,11 @@ end
 local function build(source)
     local mode = source.mode
     if not M.MODES[mode] then return nil, "mode_invalid" end
+    local types, reason = mob_filter.parse(source.mob_ids)
+    if reason or types and (mode == "objects" or source.proximity_range) then return nil, "invalid_mob_ids" end
     local directive = {
         mode = mode,
+        types = types,
         version = number(source.version) or 0,
         selection_epoch = number(source.selection_epoch) or 0,
         focus_object_id = number(source.focus_object_id),
@@ -178,7 +182,7 @@ function M.candidates(world, directive, shot)
             else
                 include = M.contains_region(directive.region, mob.x, mob.y)
             end
-            if include then result[#result + 1] = mob end
+            if include and (not directive.types or directive.types[mob.template_id]) then result[#result + 1] = mob end
         end
     end
     return result
@@ -194,11 +198,32 @@ function M.interchangeable(shot, list, extra)
     end
 end
 
+-- 只为走到主攻的攻击站位清障。怪在高处时可能要反向拉开，不能直接用怪物横坐标代替行走终点。
+function M.blockers(world, graph, target, types, shot, region, facing)
+    local c = world.character
+    if not c.on_ground or not graph or not world.monsters_complete or target.can_fly then return end
+    local here = terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
+    if not here then return end
+    -- 先求不穿越平台边界的几何站位，不实际下发；若连这段路都不存在，就不为杂怪停步。
+    local point = range.approach(shot, c, target, graph.platforms[here], world)
+    if not point or (point.x - c.x) * (target.x - c.x) <= 0
+        or (point.x > c.x and "right" or "left") ~= facing then return end
+    local route = {navigation = graph, platform = here, region = region, direction = facing, walk_to = point.x}
+    local result
+    for _, mob in ipairs(M.candidates(world, route, shot)) do
+        if mob.template_id and not types[mob.template_id] and mob.attack_rect then
+            result = result or {}
+            result[#result + 1] = mob
+        end
+    end
+    return result
+end
+
 -- 附近首战先清本平台和原地能打的飞行怪。邻层不跨层追击。
-function M.hunt_candidates(order, world, graph, shot, env)
+function M.hunt_candidates(order, world, graph, shot, env, types)
     local skip, here, nearby, flying = {}, {}, {}, {}
     for id in (order.skip_ids or ""):gmatch("%d+") do skip[tonumber(id)] = true end
-    for _, mob in ipairs(M.candidates(world, {region = region_from(order)})) do
+    for _, mob in ipairs(M.candidates(world, {region = region_from(order), types = types})) do
         if not skip[tonumber(mob.object_id)] then
             if mob.can_fly == true then
                 if mob.attack_rect then flying[#flying + 1] = mob end
@@ -244,7 +269,7 @@ function M.hunt_candidates(order, world, graph, shot, env)
             return a.object_id < b.object_id
         end)
         local limit = (order.region_right - order.region_left) / 2
-        local probe = {effects = shot.effects, interchangeable = {}}
+        local probe = {effects = shot.effects, interchangeable = {}, intervening = shot.intervening}
         if shot.effects[1].geometry.melee_guard then probe.scan_cache = {left = {}, right = {}} end
         for _, mob in ipairs(flying) do probe.interchangeable[mob.object_id] = true end
         for _, mob in ipairs(flying) do

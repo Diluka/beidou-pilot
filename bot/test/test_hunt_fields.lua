@@ -196,4 +196,24 @@ for _, field in ipairs(windows) do
 end
 world.mobs = {mob(1, 270, 100), mob(2, 280, 100), mob(3, 140, 100)}
 assert(fields.scan(graph, world, projectile, options)[1].eta > 0)
+-- 站位只有一侧可用，蓝蜗牛前的普通蜗牛不能让投射主攻被判整图无解；也不能算两只主攻。
+local span = dofile("bot/test/fixtures/synthetic.lua").navigation
+span.terrain_left, span.terrain_right, span.walls, span.ropes = 0, 440, {}, {}
+span.platforms = {{index=1,left=0,right=440,open_left=false,open_right=false,segments={0,440,100,100}}}
+for k in pairs(span.candidates) do span.candidates[k] = {} end
+local flat = assert(terrain.build(span))
+c.x = 125
+c.skills[4000001] = {level = 8}
+local thrown = assert(skills.choose(c, {status="ok", checksums_valid=true,
+    equipped={{slot=-11,item_id=1472061}},items={{item_id=2070015,quantity=50}}}))
+world.mobs = {mob(11,365,100), mob(22,255,100)}
+world.mobs[1].template_id, world.mobs[2].template_id = 100101, 100100
+local filtered = {types = {[100101]=true}, speed=125, max_jump_height=77}
+local target = assert(fields.scan(flat, world, thrown, filtered)[1])
+assert(target.count == 1 and target.ids[11] and not target.ids[22] and target.eta == 0)
+assert(fields.refresh(flat, world, thrown, target, filtered).eta == 0)
+world.mobs[2].x = 398
+world.mobs[2].attack_rect = mob(22,398,100).attack_rect
+local passed = fields.scan(flat, world, thrown, filtered)[1]
+assert(not passed or passed.eta > 0, "a mob beyond the target is not in the way")
 print("hunt fields ok")

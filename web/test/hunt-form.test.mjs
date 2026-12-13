@@ -14,7 +14,8 @@ const quick = quickContext({ ok: true, data: {
 } });
 const progress = { request_id: "hunt1", phase: "fight", version: 1, count: 2, attacks: 3, hits: 2,
   target_id: 7, skill_id: 4001344, hp_floor: 0.3, avoid_damage: false };
-const props = { disabled: false, botReady: true, quick, targets: parseMoveTargets(scene) };
+const props = { disabled: false, botReady: true, quick, targets: parseMoveTargets(scene),
+  selection: { control: null, valid: true, preference: {} } };
 const submit = (form) => form.props.onSubmit({ preventDefault() {} });
 
 const single = { id: 1001004, name: "强力攻击", level: 12, kind: "single" };
