@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include "NativeWeaponAttackProfile.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -282,13 +284,18 @@ inline bool MagicSelection(const Point& origin, Direction direction, Rect& outpu
     return true;
 }
 
+inline bool ArrowSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
+    return (skillId == 3001004 || skillId == 3001005)
+           && (equipmentId == 1452051 || NativeWeaponAttackProfile::VerifiedCrossbow(equipmentId));
+}
+
 // For an already verified ground attack profile, 0x950921 starts at
 // 65 and replaces it with the action-RECT result when available. Every verified
-// bow action yields 30; its pre-RECT exits retain 65. Every verified claw action
+// bow/crossbow action yields 30; its pre-RECT exits retain 65. Every verified claw action
 // and pre-RECT exit yields 65.
 inline bool PhysicalNearCandidates(std::uint32_t equipmentId, std::uint32_t skillId,
                                    std::array<std::int32_t, 2>& output, std::uint32_t& count) {
-    if (equipmentId == 1452051 && (skillId == 3001004 || skillId == 3001005)) {
+    if (ArrowSkill(equipmentId, skillId)) {
         output = {{30, 65}};
         count = 2;
         return true;
@@ -304,10 +311,10 @@ inline bool PhysicalNearCandidates(std::uint32_t equipmentId, std::uint32_t skil
 }
 
 // These are the complete V17 resource-backed passive levels 0..8 for the
-// supported skills: bow 300 + 15*level, claw 200 + 25*level.
+// supported skills: bow/crossbow 300 + 15*level, claw 200 + 25*level.
 inline bool ValidPhysicalFarDistance(std::uint32_t equipmentId, std::uint32_t skillId,
                                      std::int32_t farDistance) {
-    if (equipmentId == 1452051 && (skillId == 3001004 || skillId == 3001005))
+    if (ArrowSkill(equipmentId, skillId))
         return farDistance >= 300 && farDistance <= 420 && (farDistance - 300) % 15 == 0;
     if (equipmentId == 1472061 && skillId == 4001344)
         return farDistance >= 200 && farDistance <= 400 && (farDistance - 200) % 25 == 0;

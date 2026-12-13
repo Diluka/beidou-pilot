@@ -82,9 +82,10 @@ Result Capture(const Memory& memory) {
 }
 
 int main() {
-    for (const auto& expected : std::array<Result, 3>{{
+    for (const auto& expected : std::array<Result, 4>{{
              {true, Reason::None, 1322005, "mace", 1, 2},
              {true, Reason::None, 1452051, "bow", 3, 4},
+             {true, Reason::None, 1462003, "crossBow", 4, 8},
              {true, Reason::None, 1472061, "swordOL", 7, 6},
          }}) {
         const auto actual = Capture(
@@ -93,6 +94,14 @@ int main() {
                && actual.family == expected.family && actual.actionSet == expected.actionSet
                && actual.moveAction == expected.moveAction);
     }
+
+    unsigned crossbows = 0;
+    for (std::uint32_t id = 1460000; id < 1470000; ++id)
+        if (VerifiedTuple(id, 4, "crossBow")) ++crossbows;
+    assert(crossbows == 64 && VerifiedTuple(1462075, 4, "crossBow"));
+    assert(!VerifiedTuple(1462020, 4, "crossBow") && !VerifiedTuple(1462003, 3, "bow"));
+    assert(!VerifiedTuple(1462003, 3, "crossBow") && !VerifiedTuple(1462003, 4, "crossbow"));
+    assert(Capture(Fixture(1462003, 4, "crossBowX", 3)).reason == Reason::FieldUnavailable);
 
     auto memory = Fixture(1452051, 1, "bow", 3);
     auto result = Capture(memory);
