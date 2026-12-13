@@ -2,6 +2,8 @@
 local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
 local space = require("lib.combat.space")
+local audit = require("lib.combat.audit")
+local band = require("lib.hunt.band")
 local M = {}
 
 function M.may_hit(shot, character, mob)
@@ -17,6 +19,7 @@ function M.plan(state, env, world, mob, shot)
     local previous = state.stance
     -- 保留一小段已规划的路，避免对移动目标逐帧重置导航边；每拍仍先核对当前位置能否出手。
     if previous and previous.target == mob.object_id and previous.skill == shot.skill_id
+        and band.inside(state.assignment, previous.x)
         and previous.until_time > env.now then return previous end
     local point
     if state.params.proximity_range then
@@ -33,7 +36,7 @@ function M.plan(state, env, world, mob, shot)
             local platform = graph.platforms[index]
             if not platform then return end
             local room = state.params.hunt and space.room(world, platform, shot, mob, index == here and c.x)
-            local p = range.approach(shot, c, mob, platform, world, nil, nil, room)
+            local p = range.approach(shot, c, mob, platform, world, nil, nil, audit.room(state.assignment, state.audit, room))
             if p then p.cross = there and index ~= there end
             return p
         end

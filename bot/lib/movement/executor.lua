@@ -5,6 +5,7 @@
 -- 跨会话只通过 env.read/publish/event 读写扁平标量，不直接调用调度会话。
 local protocol = require("lib.agent.protocol")
 local hunt_order = require("lib.agent.hunt_order")
+local band = require("lib.hunt.band")
 local jump_throw = require("lib.combat.jump_throw")
 local terrain = require("lib.terrain")
 local edges = require("lib.movement.edges")
@@ -199,6 +200,10 @@ local function state_value(state, phase, reason)
     end
     if state.params.hunt then
         value.hunt_version = state.hunt_order_version or 0
+        if state.assignment then
+            value.scope_seq, value.coord_revision = state.assignment.scope_seq, state.assignment.revision
+            value.applied_version = state.applied_version
+        end
         value.on_rope = state.on_rope == true
         value.can_redirect = state.grounded == true and not state.jump and not committed(state)
         if phase == "jump_throw" or phase == "holding" and reason == state.jump_reason then
@@ -297,6 +302,7 @@ local function accept_task(state, fact, env)
     state.task_id = fact.task_id
     state.jump_id, state.jump_reason = nil, nil
     state.hunt_order_version, state.applied_version, state.blocked_reason, state.target_id = nil, nil, nil, nil
+    state.assignment, state.target_scope = nil, nil
     state.params = {
         hunt = fact.hunt,
         maintenance = fact.maintenance,
@@ -406,6 +412,7 @@ local function arrived(state, character, platform, goal_platform)
     local goal_x = params_goal_x(state)
     if goal_x == nil then return false end
     return math.abs(character.x - goal_x) <= state.params.tolerance and character.on_ground ~= false
+        and (state.params.leave_rope or band.inside(state.assignment, character.x))
 end
 
 local function plan_walk(state, character, goal_x, now)
@@ -419,9 +426,7 @@ local function plan_from(state, graph, character, goal_platform, env)
     local goal_x = params_goal_x(state)
     if goal_x == nil then return false, "target_x_missing" end
     if goal_platform and character.platform == goal_platform then
-        if math.abs(character.x - goal_x) <= state.params.tolerance and character.on_ground ~= false then
-            return true
-        end
+        -- 调用方已核对到达；离终点很近但尚未过分界线时仍需继续走。
         -- 同平台也可能借两扇门绕经另一层回到远端。
         if #graph.shortcuts == 0 then
             return plan_walk(state, character, goal_x, env.now)
@@ -717,7 +722,7 @@ local function edge_step(state, env, world, character, graph)
     local tolerance = state.edge_index == #plan and state.params.tolerance or EDGE_TOLERANCE
     local edge_state = state.edge_state or {started_at = env.now, last_x = character.x, no_progress = 0}
     state.edge_state = edge_state
-    if math.abs(delta) <= tolerance then
+    if math.abs(delta) <= tolerance and (state.edge_index < #plan or band.inside(state.assignment, character.x)) then
         release_move(env)
         if state.edge_index < #plan then
             state.edge_index = state.edge_index + 1
@@ -770,6 +775,7 @@ end
 local function matching_combat(state, combat)
     return combat and combat.goal_id == state.params.goal_id and (not state.params.hunt
         or (combat.request_id == state.params.request_id and combat.hunt_version == state.applied_version
+            and combat.scope_seq == (state.assignment and state.assignment.scope_seq)
             and combat.map_id == state.task_map_id and combat.scene_generation == state.graph_generation
             and (not state.combat_id or combat.task_id == state.combat_id)))
 end
@@ -790,6 +796,8 @@ local function combat_jump(state, env, world, graph, request)
         for _, mob in ipairs(world.mobs or {}) do
             if mob.object_id == request.target_id then target = mob; break end
         end
+        if state.assignment and (not band.inside(state.assignment, c.x)
+            or not band.target(state.assignment, target and target.x, state.target_scope)) then target = nil end
         local facing = env.facing()
         if jump then
             if c.on_ground and jump.airborne then
@@ -862,16 +870,19 @@ local function escort_walk(state, env, character)
 end
 
 local function apply_hunt(state, env, task, world, portal)
-    local order, reason = hunt_order.read(state, task, world, env)
+    local order, reason, assignment = hunt_order.read(state, task, world, env)
     local params = state.params
     local version = order and order.version
     local idle = not order or order.phase == "wait" or order.phase == "paused"
-    local must_finish = portal and portal.pressed_at or not portal and not idle and committed(state)
+    -- 认领分区与普通暂停不同：不新开一段，也不在半空丢掉正在执行的边。
+    local changing = reason == "coord_scope_changed" or order and order.reason == "coord_hold"
+    local must_finish = portal and portal.pressed_at or not portal and (not idle or changing) and committed(state)
     if version ~= state.applied_version and must_finish then
         -- 指挥与执行的观察可相差一拍。只完成手上这一段，下拍重读最新指令。
         state.finishing_edge = true
         return true
     end
+    state.assignment, state.target_scope = assignment, order and order.target_scope
     if version ~= state.applied_version then
         if state.jump then state.jump, state.jump_reason = nil, "jump_interrupted" end
         if not idle then release_owned(env) end
@@ -888,7 +899,8 @@ local function apply_hunt(state, env, task, world, portal)
             if order.phase == "fight" then
                 params.position_topic = protocol.state_topic("combat")
             else
-                params.x, params.y, params.avoid_damage = order.x, order.y, task.avoid_damage ~= false
+                params.x, params.y = order.x, order.y
+                params.avoid_damage = not order.coord_entry and task.avoid_damage ~= false
                 params.leave_rope = order.phase == "scout" and order.leave_rope
             end
         end
@@ -1072,6 +1084,10 @@ local function tick(state, env)
         if not matching_combat(state, desired) then desired = nil end
         if params.hunt then state.target_id = desired and desired.target_id end
         if params.hunt and combat_jump(state, env, world, graph, desired) then return true end
+        if desired and desired.phase == "positioning" and not band.inside(state.assignment, desired.x) then
+            finish(state, env, "blocked", "stance_outside_band")
+            return true
+        end
         if not desired or desired.phase ~= "positioning" then
             release_owned(env)
             params.x, params.y = nil, nil

@@ -1,5 +1,6 @@
 -- 一次同图狩猎只有一份带版本的决定。移动、战斗分别校验自己的归属，
 -- 过期由 Runtime 的共享事实 TTL 判断；绝不沿用上次快照继续追怪。
+local band = require("lib.hunt.band")
 local M = {TOPIC = "agent.combat.directive"}
 
 function M.read(state, task, world, env)
@@ -19,8 +20,12 @@ function M.read(state, task, world, env)
     if not version or version < 1 or version < (state.hunt_order_version or 0) then
         return nil, "directive_stale"
     end
+    local assignment = band.current(env, task)
+    if order.scope_seq ~= (assignment and assignment.scope_seq) then return nil, "coord_scope_changed" end
+    if assignment and assignment.phase == "hold" and order.phase ~= "paused" then return nil, "coord_hold" end
     if order.phase == "travel" or order.phase == "scout" then
         if type(order.x) ~= "number" or type(order.y) ~= "number" then return nil, "invalid_destination" end
+        if not order.leave_rope and not band.inside(assignment, order.x) then return nil, "outside_band" end
     elseif order.phase ~= "fight" and order.phase ~= "wait" and order.phase ~= "paused" then
         return nil, "invalid_phase"
     end
@@ -34,7 +39,7 @@ function M.read(state, task, world, env)
         end
     end
     state.hunt_order_version = version
-    return order
+    return order, nil, assignment
 end
 
 return M

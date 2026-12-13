@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""Coordinate existing Hunt sessions in the main checkout's private workbenches."""
+
+from bot_fleet import main
+
+raise SystemExit(main())

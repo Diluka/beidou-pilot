@@ -2,7 +2,7 @@ local receipts_out = require("lib.receipts")
 local M = {}
 local EVENT_LIMIT = 1024 * 1024
 
-local JSON_NULL = {}
+local JSON_NULL, EMPTY_ARRAY = {}, {}
 local recent_ids, recent_order, inflight = {}, {}, {}
 local last_publish = nil
 
@@ -26,6 +26,7 @@ end
 
 local function encode(value)
     if value == JSON_NULL then return "null" end
+    if value == EMPTY_ARRAY then return "[]" end
     local kind = type(value)
     if value == nil then return "null" end
     if kind == "boolean" then return value and "true" or "false" end
@@ -321,6 +322,23 @@ function M.poll(ctx, now)
     return commands
 end
 
+local function coordination_snapshot(sample)
+    if not sample then return end
+    sample.sample_seq = sample.sample_seq + 1
+    local out = {}
+    for key, value in pairs(sample) do out[key] = value end
+    for _, key in ipairs({"character_id", "request_id", "goal_id", "reason", "applied",
+        "terrain_left", "terrain_right", "visible_ids", "players_complete"}) do
+        if out[key] == nil then out[key] = JSON_NULL end
+    end
+    if sample.visible_ids and #sample.visible_ids == 0 then out.visible_ids = EMPTY_ARRAY end
+    if sample.applied then
+        out.applied = {reason = JSON_NULL, hunt_version = JSON_NULL}
+        for key, value in pairs(sample.applied) do out.applied[key] = value end
+    end
+    return out
+end
+
 function M.publish(ctx, world, now, mode)
     local bot = ctx.state and ctx.state.bot or {}
     local force = ctx.state and ctx.state.force_publish
@@ -349,6 +367,7 @@ function M.publish(ctx, world, now, mode)
         condition = ctx.state and ctx.state.condition_report,
         profession = ctx.state and ctx.state.profession_report,
         rewards = ctx.state and ctx.state.rewards_report,
+        coordination = ctx.state and coordination_snapshot(ctx.state.coordination),
         uptime_s = now - (ctx.state and ctx.state.started_at or now),
     }
     local root = root_for(ctx)

@@ -20,6 +20,7 @@ local condition = require("lib.agent.condition")
 local growth = require("lib.agent.profession")
 local rewards = require("lib.agent.rewards")
 local hunt_order = require("lib.agent.hunt_order")
+local coordination = require("lib.agent.coordination")
 
 local M = {}
 
@@ -989,11 +990,13 @@ function M.step(context, state)
             if move.result_reason then finish_pending(context, state, {request_id = id}) end
         end
         publish_active_request(context, state)
+        coordination.step(context, state, world, now)
         io_module.publish(context, world, now, "agent")
         return true
     end
     if worker and worker.handoff then
-        if #receipts.pending(context) > 0 then
+        coordination.step(context, state, world, now)
+        if #receipts.pending(context) > 0 or context.state.force_publish then
             io_module.publish(context, world, now, "agent")
             if #receipts.pending(context) > 0 then return true end
         end
@@ -1044,6 +1047,7 @@ function M.step(context, state)
     end
     if (not paused or caring) and not (worker and worker.handoff) then step_sessions(context, state, now) end
     publish_active_request(context, state)
+    coordination.step(context, state, world, now, paused, handoff)
     io_module.publish(context, world, now, "agent")
     if handoff then return handoff, service .. "_handoff" end
     if caring then return true end

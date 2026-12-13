@@ -6,6 +6,8 @@ local protocol = require("lib.agent.protocol")
 local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
 local mob_filter = require("lib.combat.mob_filter")
+local band = require("lib.hunt.band")
+local audit = require("lib.combat.audit")
 local M = {}
 
 M.DEFAULT_TOPIC = "agent.combat.directive"
@@ -75,6 +77,10 @@ function M.movement(task, world, env, order)
         or (task.map_id and task.map_id ~= world.map_id) then return nil end
     if order and (move.hunt_version ~= order.version
         or (order.movement_id and move.task_id ~= order.movement_id)) then return nil end
+    if order and order.scope_seq and (move.scope_seq ~= order.scope_seq or move.applied_version ~= order.version) then
+        -- 已读新版、仍在收尾：不能把旧行走段或起跳确认当成本轮授权。
+        return {can_redirect = false}
+    end
     return move
 end
 
@@ -182,7 +188,11 @@ function M.candidates(world, directive, shot)
             else
                 include = M.contains_region(directive.region, mob.x, mob.y)
             end
-            if include and (not directive.types or directive.types[mob.template_id]) then result[#result + 1] = mob end
+            if include and (not directive.types or directive.types[mob.template_id])
+                and (not directive.assignment or audit.check(directive.audit, directive.kind,
+                    band.target(directive.assignment, mob.x, directive.target_scope))) then
+                result[#result + 1] = mob
+            end
         end
     end
     return result
@@ -199,16 +209,17 @@ function M.interchangeable(shot, list, extra)
 end
 
 -- 只为走到主攻的攻击站位清障。怪在高处时可能要反向拉开，不能直接用怪物横坐标代替行走终点。
-function M.blockers(world, graph, target, types, shot, region, facing)
+function M.blockers(world, graph, target, types, shot, region, facing, assignment, stats)
     local c = world.character
     if not c.on_ground or not graph or not world.monsters_complete or target.can_fly then return end
     local here = terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
     if not here then return end
     -- 先求不穿越平台边界的几何站位，不实际下发；若连这段路都不存在，就不为杂怪停步。
-    local point = range.approach(shot, c, target, graph.platforms[here], world)
+    local point = range.approach(shot, c, target, graph.platforms[here], world, nil, nil, audit.room(assignment, stats))
     if not point or (point.x - c.x) * (target.x - c.x) <= 0
         or (point.x > c.x and "right" or "left") ~= facing then return end
     local route = {navigation = graph, platform = here, region = region, direction = facing, walk_to = point.x}
+    route.assignment, route.audit, route.kind = assignment, stats, "clear"
     local result
     for _, mob in ipairs(M.candidates(world, route, shot)) do
         if mob.template_id and not types[mob.template_id] and mob.attack_rect then
@@ -220,10 +231,12 @@ function M.blockers(world, graph, target, types, shot, region, facing)
 end
 
 -- 附近首战先清本平台和原地能打的飞行怪。邻层不跨层追击。
-function M.hunt_candidates(order, world, graph, shot, env, types)
+function M.hunt_candidates(order, world, graph, shot, env, types, assignment, stats)
     local skip, here, nearby, flying = {}, {}, {}, {}
     for id in (order.skip_ids or ""):gmatch("%d+") do skip[tonumber(id)] = true end
-    for _, mob in ipairs(M.candidates(world, {region = region_from(order), types = types})) do
+    local window = {region = region_from(order), types = types, assignment = assignment, audit = stats,
+        target_scope = order.target_scope, kind = order.target_scope or "primary"}
+    for _, mob in ipairs(M.candidates(world, window)) do
         if not skip[tonumber(mob.object_id)] then
             if mob.can_fly == true then
                 if mob.attack_rect then flying[#flying + 1] = mob end
@@ -268,12 +281,14 @@ function M.hunt_candidates(order, world, graph, shot, env, types)
             if da ~= db then return da < db end
             return a.object_id < b.object_id
         end)
-        local limit = (order.region_right - order.region_left) / 2
+        -- 分区只裁目标窗口，不把原先 400px 战场的短移预算缩到补位带的一半。
+        local limit = assignment and 200 or (order.region_right - order.region_left) / 2
+        local room = audit.room(assignment, stats)
         local probe = {effects = shot.effects, interchangeable = {}, intervening = shot.intervening}
         if shot.effects[1].geometry.melee_guard then probe.scan_cache = {left = {}, right = {}} end
         for _, mob in ipairs(flying) do probe.interchangeable[mob.object_id] = true end
         for _, mob in ipairs(flying) do
-            local point = range.approach(probe, c, mob, graph.platforms[order.platform], world, nil, limit)
+            local point = range.approach(probe, c, mob, graph.platforms[order.platform], world, nil, limit, room)
             if point and terrain.platform_at(graph, point.x, point.y, graph.model.stand_height) == order.platform then
                 return {mob}, false, point
             end

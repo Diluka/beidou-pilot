@@ -30,6 +30,7 @@ return {
     growth_arbiter = 1, -- 1: equipment/ap/sp 成长事务意图仲裁；0: 旧本地直提路径
     external_intake = 1, -- 1: CLI/Web/聊天命令经统一外部意图入口；0: 逐条立即处理
     domain_channel = 0, -- 1: 启用域通道（T6 预留）；0: 关闭
+    coordination = "auto", -- 新版 Hunt 可加入宿主分区；off 始终独立狩猎
     resident_equipment_enabled = 1, -- 1: 城镇保守装备升级与持久待售队列
     resident_equipment_safe_maps = "", -- 逗号分隔、已真机验收地面威胁模型的野外 map_id
     resident_ap_enabled = 1, -- 1: 余 AP 使用原生无参数 auto_ap 守护

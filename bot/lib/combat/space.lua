@@ -1,6 +1,7 @@
 -- 评估尚未前往的落脚点，不干预当前位置已能打出的攻击。
 -- 受击框仅作为挤占空间的估计，不代表怪物主动攻击范围或角色一定无伤。
 local range = require("lib.hunt_range")
+local band = require("lib.hunt.band")
 local M = {}
 
 function M.room(world, platform, shot, mob, origin)
@@ -37,7 +38,7 @@ end
 
 -- 只在本拍本区实际可覆盖至少两只时优先用群攻。左右动作不能累加，
 -- 不为凑数量要求移动，命中上限和技能消耗由已学等级决定。
-function M.coverage(shot, list, c, facing, incidental)
+function M.coverage(shot, list, c, facing, incidental, assignment, scope)
     if facing ~= "left" and facing ~= "right" then return nil, 0 end
     local best, count, direction, preferred = nil, 0, nil, 0
     for _, dir in ipairs({facing, facing == "right" and "left" or "right"}) do
@@ -54,6 +55,7 @@ function M.coverage(shot, list, c, facing, incidental)
         if first and incidental and n < shot.mob_count then
             for _, other in ipairs(incidental) do
                 if other.active ~= false and (not other.hp_percent or other.hp_percent > 0)
+                    and band.target(assignment, other.x, scope)
                     and other.object_id and not seen[other.object_id] and range.evaluate(shot, c, other, dir) == "inside" then
                     seen[other.object_id] = true
                     n = n + 1

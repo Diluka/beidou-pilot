@@ -17,6 +17,9 @@ cd "$ROOT"
 "$BUILD_DIR/lua" bot/test/run.lua
 "$BUILD_DIR/lua" bot/legacy/test/run.lua
 "$BUILD_DIR/lua" bot/test/agent_manager.lua
+"$BUILD_DIR/lua" bot/test/test_coordination.lua
+"$BUILD_DIR/lua" bot/test/test_hunt_band.lua
+"$BUILD_DIR/lua" bot/test/test_combat_band.lua
 "$BUILD_DIR/lua" bot/test/test_maintenance.lua
 "$BUILD_DIR/lua" bot/test/test_condition_catalog.lua
 "$BUILD_DIR/lua" bot/test/test_condition_skills.lua

@@ -6,6 +6,8 @@
 -- 便于离线测试；入口用 lib.world + lib.hunt_range 实现。
 local protocol = require("lib.agent.protocol")
 local hunt_order = require("lib.agent.hunt_order")
+local band = require("lib.hunt.band")
+local audit = require("lib.combat.audit")
 local directive_module = require("lib.combat.directive")
 local mob_filter = require("lib.combat.mob_filter")
 local dead_zone = require("lib.combat.dead_zone")
@@ -46,7 +48,7 @@ end
 
 local function publish(env, topic, value, ttl_ms)
     if type(env.publish) ~= "function" or not flat(value) then return end
-    env.publish(topic, value, ttl_ms or protocol.STATE_TTL_MS)
+    return env.publish(topic, value, ttl_ms or protocol.STATE_TTL_MS)
 end
 
 local function release_skill(env)
@@ -74,6 +76,9 @@ local function state_value(state, phase, reason)
     if state.params.hunt then
         value.map_id, value.scene_generation = state.params.map_id, state.params.scene_generation
         value.hunt_version = state.hunt_order_version or 0
+        if state.assignment then
+            value.scope_seq, value.coord_revision = state.assignment.scope_seq, state.assignment.revision
+        end
         value.can_engage, value.count = state.can_engage == true, state.hunt_count
         value.tactic = state.tactic
         local jump = state.jump
@@ -87,6 +92,11 @@ local function state_value(state, phase, reason)
 end
 
 local function publish_state(state, env, phase, reason)
+    if state.assignment and phase == "positioning" and not band.inside(state.assignment, state.stance.x) then
+        audit.check(state.audit, "stance", false)
+        state.target_id = nil
+        phase, reason = "waiting_position", "outside_band"
+    end
     local changed = state.phase ~= phase or state.reason ~= reason or state.last_can_engage ~= state.can_engage
     state.last_can_engage = state.can_engage
     state.phase, state.reason = phase, reason
@@ -102,7 +112,8 @@ local function publish_state(state, env, phase, reason)
         value.brake_to = state.directive.walk_to
         value.scene_generation = state.directive.scene_generation
     end
-    publish(env, protocol.state_topic("combat"), value, brake and protocol.ESCORT_TTL_MS or protocol.STATE_TTL_MS)
+    local ok = publish(env, protocol.state_topic("combat"), value, brake and protocol.ESCORT_TTL_MS or protocol.STATE_TTL_MS)
+    if ok and state.audit and value.x then audit.sent(state, "stance", value.x) end
 end
 
 local function travel(state, env, reason)
@@ -115,6 +126,8 @@ end
 local function finish(state, env, status, reason)
     local task_id = state.task_id
     release_skill(env)
+    audit.flush(state, env, true)
+    state.assignment, state.audit, state.target_scope = nil, nil, nil
     if task_id then
         local value = {
             task_id = task_id,
@@ -299,6 +312,17 @@ end
 local function swing(state, env, shot, direction, world, target)
     local api = env.player
     if not api then return false, "player_unavailable" end
+    local a, scope, kind = state.assignment, state.target_scope, state.target_scope
+    if a then
+        if state.params.escort then kind, scope = "escort", "primary"
+        elseif state.tactic == "clear_path" then kind, scope = "clear", "primary" end
+        if not audit.check(state.audit, kind, band.inside(a, world.character.x) and band.target(a, target.x, scope)) then
+            release_skill(env)
+            state.target_id, state.skill_id = nil, nil
+            publish_state(state, env, "waiting_position", "outside_band")
+            return nil
+        end
+    end
     if shot.action == "skill" then
         local ok, reason = api.skill(shot.skill_id)
         if ok == false then return false, reason or "skill_rejected" end
@@ -321,7 +345,8 @@ local function swing(state, env, shot, direction, world, target)
         caster = caster,
         region = target_region,
     }
-    if state.jump or not state.attack_event_at or env.now - state.attack_event_at >= ATTACK_EVENT_INTERVAL then
+    local first = a and audit.sent(state, kind, world.character.x, target.x) == 1
+    if first or state.jump or not state.attack_event_at or env.now - state.attack_event_at >= ATTACK_EVENT_INTERVAL then
         state.attack_event_at = env.now
         local attack = {
             task_id = state.task_id,
@@ -334,6 +359,13 @@ local function swing(state, env, shot, direction, world, target)
         }
         if target.can_fly == true then
             attack.can_fly, attack.target_x, attack.target_y = true, target.x, target.y
+        end
+        if a then
+            attack.x, attack.target_x, attack.target_scope = world.character.x, target.x, scope
+            attack.hunt_version, attack.scope_seq = state.hunt_order_version, a.scope_seq
+            attack.generation, attack.coord_revision = a.generation, a.revision
+            attack.x_min, attack.x_max = a.x_min, a.x_max
+            attack.x_max_inclusive, attack.assist_px = a.x_max_inclusive, a.assist_px
         end
         event(env, "combat.attack", attack)
     end
@@ -379,6 +411,7 @@ local function rising_throw(state, world, env, move)
                     return
                 end
                 local accepted, reason = swing(state, env, jump.shot, jump.direction, world, target)
+                if accepted == nil then return end
                 if not accepted then return blocked(state, env, reason) end
                 jump.sent = true
                 state.pending_hit.ambiguous = true -- 不能用空中结果学习地面死区。
@@ -399,7 +432,14 @@ end
 
 local function prepare_hunt(state, task, world, env)
     local previous = state.hunt_order_version
-    local order, why = hunt_order.read(state, task, world, env)
+    local order, why, a = hunt_order.read(state, task, world, env)
+    if state.audit and (not a or state.audit.counts.scope_seq ~= a.scope_seq) then
+        audit.flush(state, env, true)
+        if order then state.audit = nil end
+    end
+    if a and a.phase == "active" and not state.audit then state.audit = audit.new(a, state.task_id) end
+    if a and (not state.assignment or a.revision ~= state.assignment.revision) then state.last_state_at = nil end
+    state.assignment, state.target_scope = a, order and (order.target_scope or "primary")
     if not order or order.version ~= previous then
         release_skill(env)
         state.directive, state.stance, state.target_id, state.skill_id = nil, nil, nil, nil
@@ -421,10 +461,29 @@ local function prepare_hunt(state, task, world, env)
         publish_state(state, env, order.phase, order.reason)
         return
     end
+    if order.coord_entry or not band.inside(a, world.character.x) then
+        state.pending_hit, state.tactic = nil, nil
+        travel(state, env, order.coord_entry and "coord_entry" or "outside_band")
+        return
+    end
     if world.monsters_complete ~= true then
         release_skill(env)
+        if a then state.target_id, state.pending_hit, state.tactic, state.hunt_blocked = nil, nil, nil, nil end
         publish_state(state, env, "waiting_observation", "monsters_incomplete")
         return
+    end
+    -- 移动收尾、待命中和跳镖初升都可能跨拍；不能继续沿用已经越界的目标或站位。
+    if a and state.target_id then
+        local target = find_mob(world, state.target_id)
+        local scope = (state.params.escort or state.tactic == "clear_path") and "primary" or state.target_scope
+        if not target or target.active == false or (target.hp_percent and target.hp_percent <= 0)
+            or not band.target(a, target.x, scope)
+            or state.jump and (not target.y or target.x < order.region_left or target.x > order.region_right
+                or target.y < order.region_top or target.y > order.region_bottom) then
+            release_skill(env)
+            state.target_id, state.skill_id, state.pending_hit, state.jump, state.stance = nil, nil, nil, nil, nil
+            state.hunt_blocked, state.tactic, state.last_state_at = nil, nil, nil
+        end
     end
     local move = directive_module.movement(task, world, env, order)
     if state.params.positioning then
@@ -435,7 +494,7 @@ local function prepare_hunt(state, task, world, env)
             return
         end
         if move and move.phase == "blocked" then
-            state.target_id = move.target_id or state.target_id
+            if not a then state.target_id = move.target_id or state.target_id end
             blocked(state, env, move.reason or "attack_stance_unavailable")
             return
         end
@@ -474,16 +533,20 @@ local function prepare_hunt(state, task, world, env)
         return
     end
     if order.phase ~= "scout" then
-        mob_filter.projectiles(shot, graph, state.types)
-        local list, direct_only, flight_point = directive_module.hunt_candidates(order, world, graph, shot, env, state.types)
+        mob_filter.projectiles(shot, graph, state.types, nil, a)
+        local function candidates_for(attack)
+            return directive_module.hunt_candidates(order, world, graph, attack, env, state.types, a, state.audit)
+        end
+        local list, direct_only, flight_point = candidates_for(shot)
         local area, facing = loadout.area, env.facing()
         local focus
         if area and facing and order.phase == "fight" then
             local candidates, direct, point = list, direct_only, flight_point
             if area ~= shot then
-                candidates, direct, point = directive_module.hunt_candidates(order, world, graph, area, env, state.types)
+                candidates, direct, point = candidates_for(area)
             end
-            local best, count, dir = space.coverage(area, candidates, c, facing, state.types and world.mobs)
+            local best, count, dir = space.coverage(area, candidates, c, facing,
+                state.types and world.mobs, a, order.target_scope)
             if count >= 2 or not loadout.single or #list == 0 then
                 list, direct_only, flight_point, shot = candidates, direct, point, area
                 if best then focus = best.object_id end
@@ -498,7 +561,7 @@ local function prepare_hunt(state, task, world, env)
         end
         -- 目的地只用于报告可接战。沿途原版允许替选的对象必须重新按行走段计算。
         if area then
-            local area_list = area == shot and list or directive_module.hunt_candidates(order, world, graph, area, env, state.types)
+            local area_list = area == shot and list or candidates_for(area)
             state.can_engage = space.coverage(area, area_list, c, facing) ~= nil
         end
         directive_module.interchangeable(shot, list)
@@ -520,6 +583,7 @@ local function prepare_hunt(state, task, world, env)
         travel(state, env, route_reason)
         return
     end
+    route.assignment, route.audit, route.kind = a, state.audit, "escort"
     return route, nil, shot
 end
 
@@ -679,6 +743,7 @@ local function tick(state, env)
     end
     state.skill_id = shot.skill_id
     if task.hunt then state.tactic = shot == directive.area and "area" or "single" end
+    if state.assignment and task.escort then state.tactic = "escort" end
     if task.positioning and character.on_ground == false and state.stance then
         -- 已派出的跳跃、攀绳边交给移动执行体落地；空中不因临时射程变化撤掉路线。
         release_skill(env)
@@ -728,10 +793,13 @@ local function tick(state, env)
         -- 还打不到主攻时，可先从当前站位清掉挡路怪。没有出手窗口仍只为主攻找站位。
         local blockers
         if continuous and directive.types and not directive.direct_only and range_status == "outside" then
-            blockers = directive_module.blockers(world, env.navigation(), target, directive.types, shot, directive.region, facing)
+            blockers = directive_module.blockers(world, env.navigation(), target, directive.types, shot,
+                directive.region, facing, state.assignment, state.audit)
         end
         if blockers then
-            directive_module.interchangeable(shot, list, blockers)
+            local previous = shot.interchangeable
+            if state.target_scope == "edge" then shot.interchangeable = nil end
+            directive_module.interchangeable(shot, state.target_scope == "edge" and {} or list, blockers)
             table.sort(blockers, function(a, b) return distance_squared(a, character) < distance_squared(b, character) end)
             for _, blocker in ipairs(blockers) do
                 local status, _, face = env.aim(shot, character, blocker, facing, env.attack_terrain(), world)
@@ -742,6 +810,7 @@ local function tick(state, env)
                     break
                 end
             end
+            if not clearing and state.target_scope == "edge" then shot.interchangeable = previous end
         end
         direction = direction or facing
     end
@@ -824,6 +893,7 @@ local function tick(state, env)
         if here and there and here ~= there then state.tactic = "cross_platform" end
     end
     local ok, reason = swing(state, env, shot, direction, world, target)
+    if ok == nil then return true end
     if not ok then
         finish(state, env, "failed", tostring(reason or "attack_rejected"))
         return true
@@ -840,6 +910,7 @@ function M.step(state, env)
         finish(state, env, "failed", "runtime_error")
         return false, tostring(result)
     end
+    audit.flush(state, env)
     return true
 end
 

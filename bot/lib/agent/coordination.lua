@@ -1,0 +1,297 @@
+-- 可选的同图分区。只改变当前 Hunt 的范围，不持有 Goal、任务或输入。
+local config = require("lib.config")
+local defaults = require("defaults")
+local protocol = require("lib.agent.protocol")
+local orders = require("lib.agent.hunt_order")
+local band = require("lib.hunt.band")
+local M = {}
+
+-- 角色配置允许忽略坏行，分配快照不允许。数字只接受十进制整数。
+local fields = {
+    schema = 1, party_id = "^[%w][%w_.-]*$", bot_id = "^[%a]+/[%w\128-\255][%w_.\128-\255-]*$",
+    session_id = "^[a-f0-9]+$", character_id = 1, request_id = "^[%w_-]+$", goal_id = "^[a-f0-9]+:g[1-9]%d*$",
+    map_id = 0, scene_generation = 1, epoch = "^[a-f0-9]+$", generation = 1, revision = 1,
+    phase = "^%a+$", issued_ms = 1, lease_until_ms = 1, x_min = -2147483648, x_max = -2147483648,
+    x_max_inclusive = "^[01]$", assist_px = 0,
+}
+
+local function read_assignment(root)
+    local file = io.open(root .. "/coord.conf", "rb")
+    if not file then return end
+    local text = file:read("*a")
+    file:close()
+    if not text or not utf8.len(text) then return end
+    if text:sub(-1) ~= "\n" then text = text .. "\n" end
+    local a = {}
+    for line in text:gmatch("([^\n]*)\n") do
+        local key, raw = line:match("^([%a_]+)=([^%s=]+)\r?$")
+        local rule = fields[key]
+        if not rule or a[key] ~= nil then return end
+        if type(rule) == "string" then
+            if not raw:match(rule) then return end
+            a[key] = raw
+        else
+            local n = raw:match("^%-?%d+$") and math.tointeger(raw)
+            if not n or n < rule then return end
+            a[key] = n
+        end
+    end
+    for key in pairs(fields) do if a[key] == nil then return end end
+    if a.schema ~= 1 or #a.session_id ~= 32 or #a.epoch ~= 32 or a.assist_px > 20
+        or not (a.bot_id:match("^dev/") or a.bot_id:match("^live/"))
+        or a.lease_until_ms <= a.issued_ms or a.lease_until_ms - a.issued_ms > 8000 then return end
+    a.x_max_inclusive = a.x_max_inclusive == "1"
+    if a.phase == "active" then
+        if a.x_min >= a.x_max then return end
+    elseif a.phase == "hold" or a.phase == "release" then
+        if a.x_min ~= 0 or a.x_max ~= 0 or a.x_max_inclusive or a.assist_px ~= 0 then return end
+    else
+        return
+    end
+    return a
+end
+
+-- 宿主不下发人数和段号；只接受在本图按协议可以产生的区间。
+local function valid_band(a, left, right)
+    local width = right - left
+    for n = 2, math.min(6, width) do
+        if a.assist_px == math.min(20, width // (2 * n)) then
+            for i = 1, n do
+                if a.x_min == left + width * (i - 1) // n and a.x_max == left + width * i // n
+                    and a.x_max_inclusive == (i == n) then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function same_hunt(a, b)
+    return a and a.request_id == b.request_id and a.goal_id == b.goal_id
+        and a.map_id == b.map_id and a.scene_generation == b.scene_generation
+end
+
+local function owned(ctx, topic, session)
+    local fact = ctx.shared.read(topic)
+    if fact and fact.session_id == session then return fact.value end
+end
+
+-- 初次认领要求指挥和两个执行会话都已开始；普通改道时执行反馈可以落后一版。
+-- 加点、补技能会主动停发心跳。保留原认领至原始时钟截止，期间不伪造新回执。
+local function eligible(ctx, manager, world, s, sample, now, paused, handoff)
+    local request, worker, c = manager.active_request, manager.maintenance, world.character
+    if s.policy ~= "auto" then return "disabled" end
+    if manager.condition.dead or (c and c.hp == 0) then return "safety_exit" end
+    if handoff or manager.profession.refuge or worker and (worker.job or worker.handoff) then return "local_override" end
+    if not request or request.kind ~= "hunt" then return "not_hunting" end
+    if not world.ready or not c or not c.id or c.id <= 0 or not c.x or not c.y or not c.hp or not c.max_hp
+        or c.max_hp <= 0 or not world.map_id or not world.scene_generation
+        or not sample.terrain_left or not sample.terrain_right or sample.terrain_left >= sample.terrain_right then
+        return "observation_stale"
+    end
+    if c.hp <= request.hp_floor * c.max_hp then return "safety_exit" end
+    if request.character_id ~= c.id or request.map_id ~= world.map_id
+        or request.scene_generation ~= world.scene_generation then return "identity_changed" end
+    local live = s.live
+    local sessions = {}
+    for _, role in ipairs({"scheduler", "movement", "combat"}) do
+        local entry = manager.sessions["agent:" .. role]
+        if not entry or not entry.session_id or entry.stopping then return "local_override" end
+        if live and s.sessions[role] ~= entry.session_id then return "identity_changed" end
+        local status = ctx.tick.session_status(entry.session_id)
+        if not status or status.status ~= "running" then return "not_running" end
+        sessions[role] = entry.session_id
+    end
+    s.sessions = sessions
+    if live and (live.request_id ~= request.request_id or live.character_id ~= c.id or live.map_id ~= world.map_id
+        or live.scene_generation ~= world.scene_generation) then return "identity_changed" end
+    if live and (live.terrain_left ~= sample.terrain_left or live.terrain_right ~= sample.terrain_right) then
+        return "bounds_conflict"
+    end
+    if paused then
+        if not live then return "paused" end
+        s.resume_until = now + protocol.STATE_TTL_MS / 1000
+    end
+    local goal = owned(ctx, "agent.goal.status", sessions.scheduler)
+    if goal and goal.request_id == request.request_id and goal.state == "active" then sample.goal_id = goal.goal_id end
+    if live and sample.goal_id and live.goal_id ~= sample.goal_id then return "identity_changed" end
+    local function missing()
+        if live and s.resume_until and now <= s.resume_until then
+            sample.goal_id = live.goal_id
+            return
+        end
+        return "not_running"
+    end
+    if paused then return missing() end
+    local order = owned(ctx, orders.TOPIC, sessions.scheduler)
+    if not sample.goal_id or not order or order.goal_id ~= sample.goal_id or order.request_id ~= request.request_id
+        or order.map_id ~= world.map_id or order.scene_generation ~= world.scene_generation then return missing() end
+    if not live and (order.phase == "paused" or order.scope_seq) then return "paused" end
+    local feedback = {}
+    for _, role in ipairs({"movement", "combat"}) do
+        local task = owned(ctx, protocol.task_topic(role), sessions.scheduler)
+        local state = owned(ctx, protocol.state_topic(role), sessions[role])
+        if not same_hunt(task, order) or not task.hunt or not task.task_id or task.task_id ~= order[role .. "_id"]
+            or not same_hunt(state, order) or state.task_id ~= task.task_id or state.phase == "stopped"
+            or not state.hunt_version or state.hunt_version < 1 then return missing() end
+        feedback[role] = state
+    end
+    s.resume_until = nil
+    return nil, order, feedback
+end
+
+local function publish(ctx, s, a, phase)
+    -- 共享事实不能比租约先消失。使用者仍独立检查两个截止，不以 TTL 延长租期。
+    return ctx.shared.publish(band.TOPIC, {
+        request_id = a.request_id, goal_id = a.goal_id, map_id = a.map_id, scene_generation = a.scene_generation,
+        phase = phase, scope_seq = s.scope_seq, generation = a.generation, revision = a.revision,
+        x_min = a.x_min, x_max = a.x_max, x_max_inclusive = a.x_max_inclusive, assist_px = a.assist_px,
+        terrain_left = a.terrain_left, terrain_right = a.terrain_right,
+        deadline = a.deadline, lease_until_ms = a.lease_until_ms,
+    }, 9000, "scene")
+end
+
+local function applied(a, result, reason, version)
+    return {
+        session_id = a.session_id, character_id = a.character_id, request_id = a.request_id,
+        goal_id = a.goal_id, map_id = a.map_id, scene_generation = a.scene_generation,
+        epoch = a.epoch, generation = a.generation, revision = a.revision, phase = a.phase, result = result,
+        lease_until_ms = a.lease_until_ms, x_min = a.x_min, x_max = a.x_max, x_max_inclusive = a.x_max_inclusive,
+        assist_px = a.assist_px, hunt_version = version, reason = reason,
+    }
+end
+
+local function close(ctx, s, result, reason, release)
+    local a = release or s.live
+    s.scope_seq = s.scope_seq + 1
+    if not publish(ctx, s, a, "release") then
+        s.pending_release = a
+        result, reason = "rejected", "publish_failed"
+    end
+    s.applied = applied(a, result, reason)
+    s.live, s.hold_seen, s.resume_until = nil, nil, nil
+end
+
+local function receive(ctx, s, a, now, wall, sample)
+    local old = s.live
+    local same_epoch = a.epoch == s.epoch
+    if s.retired[a.epoch] or same_epoch and (a.generation < s.generation or a.revision <= s.revision) then return end
+    local remaining = math.min(a.lease_until_ms - a.issued_ms, a.lease_until_ms - wall)
+    if remaining <= 0 or a.issued_ms > wall or wall < s.wall then return end
+    a.deadline = now + remaining / 1000
+    a.terrain_left, a.terrain_right = sample.terrain_left, sample.terrain_right
+    if a.phase == "hold" then
+        if old or same_epoch and a.generation == s.generation then return end
+        if s.epoch and not same_epoch then s.retired[s.epoch] = true end
+        s.epoch, s.generation = a.epoch, a.generation
+    else
+        if not old or not same_epoch or a.generation ~= old.generation
+            or old.bot_id ~= a.bot_id or old.party_id ~= a.party_id then return end
+        if a.phase == "release" then
+            s.revision = a.revision
+            return close(ctx, s, "released", "released", a)
+        end
+        if old.phase == "hold" then
+            if not s.applied or s.applied.result ~= "hold" then return close(ctx, s, "rejected", "hold_unconfirmed") end
+            if not valid_band(a, a.terrain_left, a.terrain_right) then return end
+        elseif old.x_min ~= a.x_min or old.x_max ~= a.x_max or old.x_max_inclusive ~= a.x_max_inclusive
+            or old.assist_px ~= a.assist_px then
+            return close(ctx, s, "rejected", "bounds_conflict")
+        end
+    end
+    if not old or old.phase ~= a.phase then
+        s.scope_seq = s.scope_seq + 1
+        s.applied, s.hold_seen = nil, nil
+    end
+    s.live, s.revision = a, a.revision
+    if not publish(ctx, s, a, a.phase) then close(ctx, s, "rejected", "publish_failed") end
+end
+
+local function confirm(ctx, s, order, feedback)
+    local a = s.live
+    if not order or order.scope_seq ~= s.scope_seq then return end
+    if order.reason == "band_unreachable" then return close(ctx, s, "rejected", order.reason) end
+    for _, role in ipairs({"movement", "combat"}) do
+        local state = feedback[role]
+        if state.scope_seq ~= s.scope_seq or state.coord_revision ~= a.revision or state.hunt_version ~= order.version
+            or role == "movement" and state.applied_version ~= order.version then return end
+        if a.phase == "hold" and (state.phase ~= "paused" or state.reason ~= "coord_hold") then return end
+    end
+    local result = order.coord_entry and "positioning" or "active"
+    if a.phase == "hold" then
+        if order.phase ~= "paused" or order.reason ~= "coord_hold" then return end
+        -- session_status 只看已提交的原生状态。首次读到两份反馈时不能同拍确认放键。
+        if s.hold_seen ~= order.version then s.hold_seen = order.version; return end
+        if ctx.tick.control_release_pending ~= false then return end
+        for _, role in ipairs({"movement", "combat"}) do
+            local status = ctx.tick.session_status(s.sessions[role])
+            if not status or status.control_released ~= true then return end
+        end
+        result = "hold"
+    end
+    if not s.applied or s.applied.revision ~= a.revision or s.applied.result ~= result then
+        s.applied = applied(a, result, nil, order.version)
+    end
+end
+
+function M.step(ctx, manager, world, now, paused, handoff)
+    local root = ctx.state.bot_root
+    if not manager.coord then
+        local settings = config.read_values(root) or {}
+        local policy = settings.coordination or defaults.coordination
+        manager.coord = {policy = policy == "auto" and "auto" or "off", retired = {}, scope_seq = 0, wall = 0}
+    end
+    local s, previous = manager.coord, ctx.state.coordination
+    local scene, terrain = ctx.game.scene, ctx.scene and ctx.scene.terrain
+    local nav = terrain and terrain.navigation
+    local request = manager.active_request
+    local sample = {
+        schema = 1, policy = s.policy, sample_seq = previous and previous.sample_seq or 0,
+        character_id = world.character and world.character.id,
+        request_id = request and request.kind == "hunt" and request.request_id or nil,
+        terrain_left = nav and nav.terrain_left and math.floor(nav.terrain_left),
+        terrain_right = nav and nav.terrain_right and math.ceil(nav.terrain_right),
+    }
+    local reason, order, feedback = eligible(ctx, manager, world, s, sample, now, paused, handoff)
+    local wall = (os.time() + 1) * 1000
+    local live = s.live
+    if s.pending_release and (now >= s.pending_release.deadline or publish(ctx, s, s.pending_release, "release")) then
+        s.pending_release = nil
+    end
+    if live and (now >= live.deadline or wall >= live.lease_until_ms) then
+        close(ctx, s, "expired", "lease_expired")
+    elseif live and reason then
+        close(ctx, s, "rejected", reason == "not_hunting" and "local_override" or reason)
+    elseif not reason and not s.pending_release then
+        if now >= (s.next_read or 0) then
+            s.next_read = now + 0.5
+            local a = read_assignment(root)
+            if a and a.session_id == ctx.tick.script_id and a.character_id == sample.character_id
+                and a.request_id == sample.request_id and a.goal_id == sample.goal_id
+                and a.map_id == world.map_id and a.scene_generation == world.scene_generation then
+                receive(ctx, s, a, now, wall, sample)
+            end
+        end
+        if s.live then confirm(ctx, s, order, feedback) end
+    end
+    s.wall = math.max(s.wall, wall)
+    sample.eligible, sample.reason = not reason, reason
+    sample.applied = s.applied
+    if scene and type(scene.players) == "table" then
+        local ids = {}
+        sample.players_complete = scene.players_complete
+        for _, player in ipairs(scene.players) do
+            if player.character_id then ids[#ids + 1] = player.character_id else sample.players_complete = false end
+        end
+        sample.visible_ids = ids
+    end
+    if not previous or previous.eligible ~= sample.eligible or previous.reason ~= sample.reason
+        or previous.character_id ~= sample.character_id or previous.request_id ~= sample.request_id
+        or previous.goal_id ~= sample.goal_id or previous.applied ~= sample.applied
+        or s.map_id ~= world.map_id or s.scene_generation ~= world.scene_generation then
+        ctx.state.force_publish = true
+    end
+    s.map_id, s.scene_generation = world.map_id, world.scene_generation
+    ctx.state.coordination = sample
+end
+
+return M

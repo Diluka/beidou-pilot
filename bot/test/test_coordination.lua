@@ -1,0 +1,254 @@
+-- 主控集成：真实文件、原命令及安全路径；只替换原生会话、共享事实和时钟。
+package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local manager = require("lib.agent.manager")
+local coord = require("lib.agent.coordination")
+local band = require("lib.hunt.band")
+local mailbox = require("lib.io")
+local protocol = require("lib.agent.protocol")
+local root = "tmp/bot-test-build/coordination"
+assert(os.execute("mkdir -p " .. root .. "/queue/done"))
+local function write(name, text)
+    local f = assert(io.open(root .. "/" .. name, "wb"))
+    assert(f:write(text))
+    assert(f:close())
+end
+local function disk()
+    local f = assert(io.open(root .. "/state.json"))
+    local text = f:read("*a")
+    f:close()
+    return text
+end
+
+local clock, wall = 0, 1800000000
+os.time = function() return wall end
+local actor = {id = 101, job = 212, level = 150, hp = 100, max_hp = 100, mp = 90, max_mp = 100, x = 1500, y = 35}
+local world = {ready = true, map_id = 104000100, scene_generation = 3, character = actor}
+local state, ctx, facts, sessions, order, move, combat, fail_publish, packet
+local function tick(delta, pause)
+    clock = clock + (delta or 0.1)
+    ctx.tick.time = clock
+    if pause then
+        coord.step(ctx, state, world, clock, true)
+        mailbox.publish(ctx, world, clock, "agent")
+    else
+        assert(manager.step(ctx, state))
+    end
+    return ctx.state.coordination
+end
+local function assignment()
+    return facts[band.TOPIC] and facts[band.TOPIC].value
+end
+local function issue(phase, revision, bad)
+    local active = phase == "active"
+    packet.phase, packet.revision = phase, revision
+    packet.x_min, packet.x_max, packet.assist_px = active and -669 or 0, active and 990 or 0, active and 20 or 0
+    packet.issued_ms, packet.lease_until_ms = wall * 1000, wall * 1000 + 8000
+    local lines = {}
+    for k, value in pairs(packet) do lines[#lines + 1] = k .. "=" .. value .. "\n" end
+    local text = table.concat(lines)
+    write("coord.conf", bad and bad(text) or text)
+end
+local function setup(policy)
+    write("config.conf", "target_job=212\nresident_rewards_enabled=0\n" .. (policy or ""))
+    write("coord.conf", "")
+    state, facts, sessions, fail_publish = manager.new(), {}, {}, false
+    actor.hp, world.scene_generation = 100, 3
+    ctx = {
+        state = {bot_root = root}, plugin_root = "bot", plugin_package_root = "bot",
+        tick = {script_id = ("c"):rep(32), control_release_pending = false, session_status = function(id) return sessions[id] end},
+        plugins = {start = function(id) sessions[id] = {status = "running", control_released = true}; return id end},
+        game = {world = world, character = actor, scene = {players_complete = true, players = {{character_id = 102}, {character_id = 102}}}},
+        scene = {terrain = {status = "available", navigation = {terrain_left = -668.5, terrain_right = 2648.2}}},
+        events = {publish = function() end},
+        shared = {
+            read = function(k) return facts[k] end,
+            publish = function(k, v, ttl, scope)
+                if k == band.TOPIC then
+                    assert(scope == "scene" and ttl >= 8000 and protocol.flat(v) and #mailbox.encode(v) <= 1024)
+                    if fail_publish then return false, "shared_full" end
+                end
+                facts[k] = {session_id = ctx.tick.script_id, value = v}
+                return true
+            end,
+        },
+    }
+    state.active_request = {kind = "hunt", request_id = "hunt-a", character_id = 101, map_id = world.map_id,
+        scene_generation = world.scene_generation, hp_floor = 0.3}
+    state.hunt = {request_id = "hunt-a", phase = "fight"}
+    state.targets, state.targets_at, state.targets_map, state.targets_generation = {}, math.huge, world.map_id, 3
+    assert(not tick().eligible)
+    local scheduler = state.sessions["agent:scheduler"].session_id
+    local goal = scheduler .. ":g1"
+    local function fact(topic, owner, t)
+        t.request_id, t.goal_id, t.map_id, t.scene_generation = "hunt-a", goal, world.map_id, 3
+        facts[topic] = {session_id = owner, value = t}
+        return t
+    end
+    fact("agent.goal.status", scheduler, {state = "active"})
+    order = fact("agent.combat.directive", scheduler, {phase = "wait", version = 1})
+    for _, role in ipairs({"movement", "combat"}) do
+        local id = scheduler .. (role == "movement" and ":t1" or ":t2")
+        order[role .. "_id"] = id
+        fact(protocol.task_topic(role), scheduler, {task_id = id, executor = role, hunt = true})
+        fact(protocol.state_topic(role), state.sessions["agent:" .. role].session_id,
+            {task_id = id, executor = role, hunt_version = 1, phase = "wait"})
+    end
+    move, combat = facts["agent.state.movement"].value, facts["agent.state.combat"].value
+    packet = {schema = 1, party_id = "alpha", bot_id = "dev/花花", session_id = ctx.tick.script_id, character_id = 101,
+        request_id = "hunt-a", goal_id = goal, map_id = world.map_id, scene_generation = 3,
+        epoch = ("b"):rep(32), generation = 4, x_max_inclusive = 0}
+end
+local function adopt(version, phase, reason)
+    local a = assignment()
+    order.phase, order.reason, order.version, order.scope_seq = phase, reason, version, a.scope_seq
+    order.coord_entry = reason == "coord_entry" or nil
+    for _, f in ipairs({move, combat}) do
+        f.phase, f.reason, f.hunt_version, f.scope_seq, f.coord_revision = phase, reason, version, a.scope_seq, a.revision
+    end
+    move.applied_version = version
+end
+local function hold()
+    issue("hold", 1)
+    assert(tick().eligible and assignment().phase == "hold")
+    adopt(2, "paused", "coord_hold")
+end
+local function active()
+    setup()
+    hold()
+    assert(tick().applied == nil and tick().applied.result == "hold")
+    issue("active", 2)
+    tick(0.5)
+    adopt(3, "scout", "coord_entry")
+    assert(tick().applied.result == "positioning")
+end
+
+setup("coordination=off\n")
+issue("hold", 1)
+local open = io.open
+io.open = function(path, mode) assert(not path:match("/coord.conf$")); return open(path, mode) end
+assert(tick().reason == "disabled" and not assignment())
+io.open = open
+setup()
+local sender = facts["agent.state.movement"].session_id
+facts["agent.state.movement"].session_id = "other"
+assert(not tick().eligible)
+facts["agent.state.movement"].session_id = sender
+order.phase = "paused"
+assert(not tick().eligible)
+order.phase = "wait"
+local sample = tick()
+assert(sample.eligible and sample.terrain_left == -669 and sample.terrain_right == 2649)
+assert(disk():find('"visible_ids":[102,102]', 1, true) and disk():find('"applied":null', 1, true))
+ctx.game.scene.players = {}
+assert(tick(0.1).sample_seq == sample.sample_seq)
+assert(tick(1).sample_seq == sample.sample_seq + 1 and disk():find('"visible_ids":[]', 1, true))
+for _, bad in ipairs({
+    function(t) return t .. "unknown=1\n" end, function(t) return t .. "schema=1\n" end,
+    function(t) return t:gsub("schema=1", "schema=2") end, function(t) return t:gsub("schema=1\n", "") end,
+    function(t) return t:gsub("x_min=0", "x_min=-1") end, function(t) return t:gsub("revision=1", "revision=1.2") end,
+    function(t) return t:gsub("scene_generation=3", "scene_generation=5") end,
+    function(t) return t:gsub("lease_until_ms=%d+", "lease_until_ms=" .. (wall * 1000 + 8001)) end,
+}) do
+    issue("hold", 1, bad)
+    assert(tick(0.6).eligible and not assignment())
+end
+setup()
+hold()
+local first = assignment()
+move.applied_version = 1
+assert(tick().applied == nil)
+move.applied_version, move.phase, move.reason = 2, "executing", "finishing_edge"
+assert(tick().applied == nil)
+move.phase, move.reason = "paused", "coord_hold"
+assert(tick().applied == nil)
+sessions[sender].control_released = false
+assert(tick().applied == nil)
+sessions[sender].control_released, ctx.tick.control_release_pending = true, true
+assert(tick().applied == nil)
+ctx.tick.control_release_pending = false
+assert(tick().applied.result == "hold" and disk():find('"x_max_inclusive":false', 1, true))
+issue("active", 2)
+tick(0.6)
+assert(assignment().scope_seq > first.scope_seq and assignment().terrain_left == -669)
+adopt(3, "scout", "coord_entry")
+assert(tick().applied.result == "positioning")
+actor.x = 980
+adopt(4, "fight")
+assert(tick().applied.result == "active")
+local original = assignment()
+wall = wall + 4
+issue("active", 3)
+assert(tick(0.6).applied.revision == 2)
+assert(assignment().scope_seq == original.scope_seq and assignment().deadline > original.deadline)
+move.coord_revision = 3
+assert(tick().applied.revision == 2)
+combat.coord_revision = 3
+assert(tick().applied.revision == 3 and disk():find('"revision":3', 1, true))
+local expiry = assignment().deadline
+write("coord.conf", "incomplete")
+assert(tick(0.6).applied.result == "active" and assignment().deadline == expiry)
+issue("release", 4)
+local released = tick(0.6).applied
+assert(released.result == "released" and released.phase == "release" and released.x_min == 0 and released.revision == 4)
+assert(assignment().phase == "release" and assignment().scope_seq > original.scope_seq and not facts["agent.goal.cancel"])
+order.scope_seq = nil
+issue("active", 5)
+assert(tick(0.6).applied == released and state.active_request.request_id == "hunt-a")
+issue("hold", 6)
+assert(tick(0.6).applied == released)
+packet.generation = 5
+issue("hold", 7)
+assert(tick(0.6).applied == nil and assignment().generation == 5)
+
+active()
+local live = assignment()
+wall = wall - 2
+issue("active", 3)
+assert(tick(0.6).applied.revision == 2 and assignment() == live)
+facts["agent.state.combat"] = nil
+assert(tick(1, true).eligible and assignment() == live)
+assert(tick(6, true).applied.result == "expired" and assignment().phase == "release")
+assert(state.active_request.kind == "hunt" and not facts["agent.goal.cancel"])
+active()
+wall = wall + 7
+issue("active", 3)
+assert(tick(0.6).applied.result == "expired" and assignment().phase == "release")
+active()
+order.reason = "band_unreachable"
+assert(tick().applied.reason == "band_unreachable" and state.active_request.kind == "hunt")
+active()
+sessions[state.sessions["agent:scheduler"].session_id].status = "completed"
+assert(tick(1).applied.reason == "identity_changed" and assignment().phase == "release")
+setup()
+fail_publish = true
+issue("hold", 1)
+assert(tick().applied.reason == "publish_failed" and not assignment())
+fail_publish = false
+assert(tick().applied.result == "rejected" and assignment().phase == "release")
+active()
+state.maintenance = {handoff = {}, pet = {done = true}, report = {}}
+local maintenance = require("lib.agent.maintenance")
+local release = maintenance.release
+maintenance.release = function() return {done = true} end
+assert(tick().applied.reason == "local_override" and assignment().phase == "release")
+maintenance.release = release
+active()
+actor.hp = 30
+assert(tick().applied.reason == "safety_exit" and assignment().phase == "release")
+active()
+issue("active", 3)
+write("queue/slot1.cmd", "id=stop" .. math.random(1, 2147483647) .. "\nkind=stop\nttl=0\nsource=cli\n")
+assert(tick(0.6).applied.reason == "local_override" and not state.active_request)
+assert(assignment().phase == "release" and facts["agent.goal.cancel"].value.request_id == "hunt-a")
+active()
+actor.hp = 0
+local stopped = tick().applied
+assert(stopped.reason == "safety_exit" and state.return_hunt and assignment().phase == "release")
+assert(not state.return_hunt.coordination and not state.return_hunt.scope_seq)
+actor.hp, world.scene_generation = 90, 4
+ctx.game.player = {status = function() return {slots = {transaction = {}}} end}
+tick(0.2)
+tick(0.2)
+assert(state.active_request and state.active_request.request_id ~= "hunt-a" and state.active_request.scene_generation == 4)
+assert(ctx.state.coordination.applied == stopped and stopped.request_id == "hunt-a" and stopped.scene_generation == 3)
+print("coordination: ok")

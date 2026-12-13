@@ -7,9 +7,10 @@ local movement_graph = require("lib.movement.graph")
 local skills = require("lib.combat.skills")
 local mob_filter = require("lib.combat.mob_filter")
 local fields = require("lib.hunt.fields")
+local band = require("lib.hunt.band")
 local M = {}
 
-local SCAN_INTERVAL, REDIRECT_COOLDOWN = 0.5, 2
+local SCAN_INTERVAL, REDIRECT_COOLDOWN, ENTRY_TIMEOUT = 0.5, 2, 30
 local SKIP_SECONDS, SCOUT_DELAY, REST_SECONDS = 8, 2, 5
 
 function M.start(goal)
@@ -51,6 +52,10 @@ local function issue(goal, env, phase, reason, field)
         map_id = spec.map_id, scene_generation = spec.scene_generation, version = s.version,
         phase = phase, reason = reason,
     }
+    if s.band then
+        order.scope_seq, order.coord_entry = s.band.scope_seq, s.entry_at and true
+        if s.band.phase == "active" then order.target_scope = field and field.target_scope or "primary" end
+    end
     if field then
         order.platform, order.count = field.platform, field.count
         order.x, order.y, order.leave_rope = field.x, field.y, field.leave_rope
@@ -72,8 +77,9 @@ local function issue(goal, env, phase, reason, field)
 end
 
 local function nearby(goal, env, c, platform)
-    issue(goal, env, "fight", "nearby", {local_area = true, platform = platform,
-        left = c.x - 200, right = c.x + 200, top = c.y - 120, bottom = c.y + 120})
+    local field = {local_area = true, platform = platform,
+        left = c.x - 200, right = c.x + 200, top = c.y - 120, bottom = c.y + 120}
+    issue(goal, env, "fight", "nearby", fields.window(field, goal.runtime.band))
 end
 
 local function preferences(s, env)
@@ -86,17 +92,26 @@ local function preferences(s, env)
     local motion = env.movement() or {}
     return {speed = motion.max_speed and motion.max_speed > 0 and motion.max_speed or nil,
         max_jump_height = motion.max_jump_height and motion.max_jump_height > 0 and motion.max_jump_height or nil,
-        skip_ids = s.skipped, exclude = s.excluded, blocked = s.blocked, types = s.types}
+        skip_ids = s.skipped, exclude = s.excluded, blocked = s.blocked, types = s.types, band = s.band}
+end
+
+local function select_field(goal, env, world, shot, options, reason)
+    local s = goal.runtime
+    options.best_only, options.target_scope = true, "primary"
+    local best = fields.scan(s.graph, world, shot, options)[1]
+    if not best and s.band and s.band.assist_px > 0 then
+        options.target_scope = "edge"
+        best = fields.scan(s.graph, world, shot, options)[1]
+    end
+    if best then
+        issue(goal, env, best.eta == 0 and "fight" or "travel", reason or "field_selected", best)
+        return true
+    end
 end
 
 local function select_next(goal, env, world, shot, here, options, reason)
     local s = goal.runtime
-    options.best_only = true
-    local best = fields.scan(s.graph, world, shot, options)[1]
-    if best then
-        issue(goal, env, best.eta == 0 and "fight" or "travel", reason or "field_selected", best)
-        return
-    end
+    if select_field(goal, env, world, shot, options, reason) then return end
     -- 客户端列表为空不等于全图清空。静态出生点只做一圈探路，不计入密度。
     s.visited[here] = true
     s.scout_at = s.scout_at or env.now + SCOUT_DELAY
@@ -111,7 +126,8 @@ local function select_next(goal, env, world, shot, here, options, reason)
     end
     local waiting = s.types and "no_matching_monsters" or "no_monsters"
     for _, mob in ipairs(world.mobs) do
-        if (not s.types or s.types[mob.template_id]) and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0) then
+        if (not s.types or s.types[mob.template_id]) and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
+            and (band.inside(s.band, mob.x) or band.target(s.band, mob.x, "edge")) then
             waiting = "no_reachable_field"
             break
         end
@@ -149,7 +165,7 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
     if move.can_redirect and (fight.can_engage or move.phase == "arrived") then
         return issue(goal, env, "fight", "field_selected", current)
     end
-    options.min_count = current.count
+    options.min_count, options.target_scope = current.count, current.target_scope
     local better = challenger(current, fields.scan(s.graph, world, shot, options))
     if move.can_redirect and better and s.challenger and fields.same(s.challenger, better)
         and env.now >= (s.redirect_at or 0) then
@@ -186,6 +202,20 @@ local function decide(goal, env, world, shot, here, move, fight)
     if not phase or phase == "paused" then return nearby(goal, env, world.character, here) end
     if not move or not fight then return end
     local blocked = move.phase == "blocked" or fight.phase == "blocked"
+    -- 补位只借用主区空闲时间。即使正在接战也要复查，不比较密度差或等待改道冷却。
+    if s.order.target_scope == "edge" and move.can_redirect then
+        if #fields.members(s.graph, world, s.field, s.skipped, s.types) == 0 then
+            return select_next(goal, env, world, shot, here, preferences(s, env), "field_empty")
+        end
+        if not blocked and not fight.can_engage and env.now < s.next_scan then return end
+        local options = preferences(s, env)
+        options.best_only = true
+        local primary = fields.scan(s.graph, world, shot, options)[1]
+        if primary then
+            return issue(goal, env, primary.eta == 0 and "fight" or "travel", "primary_available", primary)
+        end
+        if phase == "fight" and not blocked and fight.phase ~= "area_empty" then s.next_scan = env.now + SCAN_INTERVAL end
+    end
     if s.order.skip_ids and move.can_redirect and not blocked then
         for _, expiry in pairs(s.skipped) do
             if expiry <= env.now then
@@ -223,9 +253,7 @@ local function decide(goal, env, world, shot, here, move, fight)
     elseif phase == "scout" and not blocked then
         if move.phase == "arrived" then return select_next(goal, env, world, shot, here, options) end
         -- 探路途中发现真实候选就接战或改去那一群；没有则保持当前探路目的地。
-        options.best_only = true
-        local best = fields.scan(s.graph, world, shot, options)[1]
-        if best then issue(goal, env, best.eta == 0 and "fight" or "travel", "field_selected", best) end
+        select_field(goal, env, world, shot, options)
         return
     end
     return select_next(goal, env, world, shot, here, options, blocked and "route_blocked" or nil)
@@ -233,16 +261,28 @@ end
 
 local function pause(goal, env, reason)
     local s, order = goal.runtime, goal.runtime.order
-    if order and order.phase ~= "paused" then
+    if order and order.reason == "band_unreachable" then return end
+    if not s.band and order and order.phase ~= "paused" then
         s.resume = {phase = order.phase, reason = order.reason, field = s.field}
     end
-    if not order or order.phase ~= "paused" or order.reason ~= reason then issue(goal, env, "paused", reason) end
+    if not order or order.phase ~= "paused" or order.reason ~= reason or not order.coord_entry and s.entry_at then
+        issue(goal, env, "paused", reason)
+    end
 end
 
 local function direct(goal, env)
     local spec, s = goal.spec, goal.runtime
     local world = env.observe()
     local c = world.character
+    local a = band.current(env, spec)
+    if a and a.goal_id ~= goal.id then a = nil end
+    if (a and a.scope_seq) ~= (s.order and s.order.scope_seq) then
+        -- 只保留同场导航与原请求偏好；连暂停前的旧战场也不得带到下一轮。
+        s = {version = s.version, types = s.types, graph = s.graph, spawns = s.spawns,
+            blocked_edges = s.blocked_edges, blocked = s.blocked, skipped = {}, excluded = {}, visited = {}}
+        goal.runtime = s
+    end
+    s.band = a
     if not world.ready or not c or not world.map_id or not world.scene_generation then
         return pause(goal, env, "world_unavailable")
     end
@@ -251,6 +291,21 @@ local function direct(goal, env)
     if not c.hp or not c.max_hp or c.max_hp <= 0 or not c.x or not c.y then return pause(goal, env, "world_unavailable") end
     if c.hp <= 0 then return "character_dead" end
     if c.hp <= spec.hp_floor * c.max_hp then return "hp_floor" end
+    local move = s.order and feedback(env, s.order, "movement")
+    local fight = s.order and feedback(env, s.order, "combat")
+    local routing
+    if a then
+        if a.phase == "hold" then return pause(goal, env, "coord_hold") end
+        if s.order and s.order.reason == "band_unreachable" then return end
+        local now = env.real_now or env.now
+        -- 已有区内目的地的有效路线允许借道；击退离开战场或等待点则重新定位。
+        routing = s.order and (s.order.phase == "travel" or s.order.phase == "scout")
+            and not s.order.leave_rope and (not move or move.phase ~= "blocked" and move.phase ~= "arrived")
+        if not routing and (not band.inside(a, c.x) or not s.order and not c.on_ground) then
+            s.entry_at = s.entry_at or now
+        end
+        if s.entry_at and now - s.entry_at >= ENTRY_TIMEOUT then return pause(goal, env, "band_unreachable") end
+    end
     if world.monsters_complete ~= true or not world.mobs then return pause(goal, env, "monsters_incomplete") end
     local loadout, reason = skills.loadout(c, world.inventory_info, spec)
     if not loadout then return pause(goal, env, reason) end
@@ -268,15 +323,17 @@ local function direct(goal, env)
             if not s.types or s.types[spawn.template_id] then s.spawns[#s.spawns + 1] = spawn end
         end
     end
-    local move = s.order and feedback(env, s.order, "movement")
-    local fight = s.order and feedback(env, s.order, "combat")
     if move and move.blocked_edges ~= s.blocked_edges then
         s.blocked_edges, s.blocked = move.blocked_edges, {}
         for edge in (s.blocked_edges or ""):gmatch("[^,]+") do s.blocked[edge] = true end
     end
     if not c.on_ground then
         -- 绳上没有落点或长时间未接地时，没有可用的地面起点供再次选路。
-        if move and move.phase == "blocked" then return move.reason or "route_blocked" end
+        if move and move.phase == "blocked" then
+            if s.entry_at then return pause(goal, env, "band_unreachable") end
+            return move.reason or "route_blocked"
+        end
+        if s.entry_at and s.order and not s.order.coord_entry then return pause(goal, env, "movement_priority") end
         if s.order and s.order.phase == "travel" and move and fight and env.now >= s.next_scan then
             -- 暂以最近脚下平台估算优先级，落地前不提交转向。
             move.can_redirect = false
@@ -286,7 +343,8 @@ local function direct(goal, env)
         if not s.order or s.order.phase == "paused" or s.order.phase == "wait" then
             if c.on_rope then
                 s.resume = nil
-                issue(goal, env, "scout", "scouting", {x = c.x, y = c.y, leave_rope = true})
+                issue(goal, env, "scout", s.entry_at and "coord_entry" or "scouting",
+                    {x = c.x, y = c.y, leave_rope = true})
             else
                 pause(goal, env, "movement_priority")
             end
@@ -295,6 +353,16 @@ local function direct(goal, env)
     end
     local here = terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
     if not here then return pause(goal, env, "terrain_unavailable") end
+    if s.entry_at then
+        if band.inside(a, c.x) then
+            s.entry_at = nil
+            return nearby(goal, env, c, here)
+        end
+        if routing then return end
+        local point = fields.entry(s.graph, world, preferences(s, env))
+        if not point then return pause(goal, env, "band_unreachable") end
+        return issue(goal, env, "scout", "coord_entry", point)
+    end
     decide(goal, env, world, shot, here, move, fight)
 end
 
