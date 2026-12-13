@@ -229,6 +229,27 @@ for _ = 1, 1100 do
 end
 assert(e.now >= 60 and e.read(orders.TOPIC).value.phase == "travel", "temporary block must expire even while waiting")
 
+-- 挡路怪可在规划前就出现，也可在走向站位途中插入。清障不抢走路线或把主攻报为受阻。
+for _, moving in ipairs({true, false}) do
+    local run = scenario()
+    pack(run.world.mobs, 10, 110, 1)
+    local initial = run.step(4)
+    run.c.x = -450
+    if moving then run.step(2) end
+    pack(run.world.mobs, 20, -300, 1)
+    for _ = 1, 8 do
+        assert(run.step().version == initial.version)
+        local feedback = run.read(protocol.state_topic("combat")).value
+        assert(feedback.tactic == "clear_path" and feedback.target_id == 21 and feedback.route_target_id == 11)
+        if moving then assert(run.direction == "right") end
+        assert(run.skill)
+    end
+    run.world.mobs[2] = nil
+    assert(run.step(3).version == initial.version and run.direction == "right")
+    assert(run.read(protocol.state_topic("movement")).value.target_id == 11)
+    run.cancel()
+end
+
 -- 交战中从原平台被击落，不沿着新平台横穿去追够不到的旧目标。
 do
     local fallen = scenario(isolated)

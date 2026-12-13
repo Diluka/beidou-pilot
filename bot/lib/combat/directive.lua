@@ -252,7 +252,7 @@ function M.blockers(world, graph, target, types, shot, region, facing, assignmen
     route.assignment, route.audit, route.kind = assignment, stats, "clear"
     local result
     for _, mob in ipairs(M.candidates(world, route, shot)) do
-        if mob.template_id and not types[mob.template_id] and mob.attack_rect then
+        if mob ~= target and (not types or mob.template_id and not types[mob.template_id]) and mob.attack_rect then
             result = result or {}
             result[#result + 1] = mob
         end

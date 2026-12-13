@@ -134,12 +134,13 @@ for key, invalid in pairs({task_id = "old", request_id = "old", goal_id = "old",
 end
 s = e.step()
 assert(s.target_id == 3 and s.count == 1 and e.casts == 1)
+assert(e.step().target_id == 3 and e.held == 2001004, "do not release after one intent on the same segment")
 e.order(2, "scout")
 assert(e.step().hunt_version == 2 and not e.held)
 e.move(2, "executing")
-assert(not e.step().can_engage and e.casts == 1)
+assert(not e.step().can_engage and e.casts == 2)
 e.c.x = 50
-assert(e.step().target_id == 3 and e.casts == 2)
+assert(e.step().target_id == 3 and e.casts == 3)
 e.order(3, "travel")
 e.w.mobs = {mob(6, -150)}
 assert(e.step().can_engage and not e.held)
@@ -212,6 +213,7 @@ for i=1,20 do
     assert(e.held == 3001005 and s.phase == "engaged" and not s.jump_id and s.dead_zone_samples == 0)
 end
 e.w.mobs[1] = mob(10,112)
+e.w.mobs[2] = mob(11,102)
 s = e.step()
 assert(s.target_id == 10 and s.tactic == "single" and e.held == 3001005 and not s.hold_position)
 e.w.mobs = {mob(10,20),mob(12,-25)}
@@ -225,6 +227,12 @@ e.c.on_ground = false
 assert(e.step().reason == "movement_priority" and not e.held)
 e.c.on_ground, e.w.inventory_info.items = true, {}
 assert(e.step().phase == "paused" and not e.held)
+e = bow()
+e.task.mob_ids = "100101"
+e.w.mobs[1].template_id, e.w.mobs[2].template_id = 100100, 100101
+for i=1,20 do assert(e.step(1.1).tactic == "clear_path" and e.held == 3001005) end
+e.w.mobs[2] = nil
+assert(e.step().phase == "area_empty" and not e.held)
 e = bow()
 e.order(2,"travel")
 e.move(2,"executing")

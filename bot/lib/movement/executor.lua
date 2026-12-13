@@ -912,6 +912,7 @@ local function airborne_timeout(state, env)
 end
 
 local function tick(state, env)
+    local previous_walk = state.walk_to
     state.walk_to = nil
     state.grounded, state.finishing_edge = false, false
     local task = read_task(env)
@@ -1066,11 +1067,12 @@ local function tick(state, env)
         local fact = env.read(params.position_topic)
         local desired = fact and fact.value
         if not matching_combat(state, desired) then desired = nil end
-        -- 在走向同一目标的最后一段提前进入射程时，继续走到原站位，不额外刹车。
-        local walking = params.hunt and desired and desired.phase == "engaged" and desired.target_id == state.target_id
-            and not desired.hold_position
-            and state.plan and state.edge_index == #state.plan and state.plan[state.edge_index].kind == "walk"
-        if params.hunt then state.target_id = desired and desired.target_id end
+        -- 清障仅借用当前行走段，路线仍属于原主攻。正常提前接战只走完同目标最后一段。
+        local target_id = desired and (desired.route_target_id or desired.target_id)
+        local walking = params.hunt and desired and desired.phase == "engaged" and target_id == state.target_id
+            and not desired.hold_position and state.plan and (desired.route_target_id and previous_walk
+                or state.edge_index == #state.plan and state.plan[state.edge_index].kind == "walk")
+        if params.hunt then state.target_id = target_id end
         if params.hunt and combat_jump(state, env, world, graph, desired) then return true end
         if desired and desired.phase == "positioning" and not band.inside(state.assignment, desired.x) then
             finish(state, env, "blocked", "stance_outside_band")

@@ -84,6 +84,7 @@ local function state_value(state, phase, reason)
         if phase == "engaged" then
             value.direction = state.attack_direction
             value.hold_position = state.hold_position
+            value.route_target_id = state.route_target_id
         end
         local jump = state.jump
         if jump and phase == "jump_throw" then
@@ -523,7 +524,8 @@ local function prepare_hunt(state, task, world, env)
     if technique and technique.contact and (state.params.positioning or task.avoid_damage ~= false) then
         contact, contact_dir = technique.contact(graph, world, shot, env.facing())
     end
-    if not contact or contact.object_id ~= state.contact_id then state.contact_id = nil end
+    local previous_contact = state.contact_id
+    state.contact_id = nil
     if order.phase ~= "scout" then
         if a then mob_filter.projectiles(shot, graph, state.types, nil, a) end
         local function candidates_for(attack)
@@ -549,12 +551,30 @@ local function prepare_hunt(state, task, world, env)
         if order.phase == "fight" then
             if contact and band.target(a, contact.x, order.target_scope) then
                 local primary = not state.types or state.types[contact.template_id]
-                local obstacle = task.avoid_damage ~= false and #list > 0 and order.target_scope ~= "edge"
-                    and (state.contact_id or move and move.walk_to and move.phase == "executing"
-                        and (contact.x - c.x) * (contact.x - move.walk_to) <= 0)
+                local obstacle = false
+                if not primary and task.avoid_damage ~= false and #list > 0 and order.target_scope ~= "edge" then
+                    local route = directive_module.escort_directive(task, world, env, move)
+                    obstacle = previous_contact == contact.object_id or route and contact_dir == route.direction
+                        and (contact.x - c.x) * (contact.x - route.walk_to) <= 0
+                    if not obstacle and not route and not direct_only then
+                        local main = choose_target(list, c, order.focus_object_id)
+                        obstacle = terrain.platform_at(graph, main.x, main.y, 12) == order.platform
+                            and terrain.platform_at(graph, c.x, c.y, 12) == order.platform
+                            and (contact.x - c.x) * (contact.x - main.x) <= 0 and not main.can_fly
+                    end
+                end
                 if primary or obstacle then
                     state.contact_id = contact.object_id
                     return {mode = order.mode, contact_dir = contact_dir, clear = not primary}, {contact}, shot
+                end
+            end
+            -- 被推开后先接射同一只，再恢复普通扫图；不把这次近战变成额外追击。
+            if previous_contact and not contact and not order.focus_object_id then
+                for _, mob in ipairs(list) do
+                    if mob.object_id == previous_contact and positioning.may_hit(shot, c, mob) then
+                        focus = previous_contact
+                        break
+                    end
                 end
             end
             if #list == 0 and not order.skip_ids then
@@ -634,7 +654,7 @@ local function tick(state, env)
         return true
     end
     state.task_missing_since = nil
-    state.can_engage, state.hunt_count, state.hold_position = nil, nil, nil
+    state.can_engage, state.hunt_count, state.hold_position, state.route_target_id = nil, nil, nil, nil
     if task.positioning and env.now - state.progress_at > STALL_SECONDS then
         finish(state, env, "failed", state.reason == "attack_stance_unavailable" and state.reason or "attack_stalled")
         return true
@@ -720,7 +740,9 @@ local function tick(state, env)
         end
         return true
     end
-    if task.escort and not directive.contact_dir and state.last_shot_x
+    -- 同一段上挡路怪仍在时续按，不把第一次意图当作已出手。改道和独立跑图仍需位移。
+    local continuing = task.hunt and state.phase == "engaged" and state.target_id == target.object_id
+    if task.escort and not continuing and not directive.contact_dir and state.last_shot_x
         and math.abs(character.x - state.last_shot_x) < ESCORT_STRIDE then
         return travel(state, env, "movement_priority")
     end
@@ -805,16 +827,19 @@ local function tick(state, env)
         end
         -- 还打不到主攻时，可先从当前站位清掉挡路怪。没有出手窗口仍只为主攻找站位。
         local blockers
-        if task.hunt and task.positioning and task.avoid_damage ~= false and range_status ~= "inside" then
+        local defend = task.hunt and task.positioning and task.avoid_damage ~= false
+        if defend and range_status ~= "inside" then
             local route = directive_module.escort_directive(task, world, env, directive.move)
             if route then
                 route.assignment, route.audit, route.kind = state.assignment, state.audit, "clear"
                 blockers = directive_module.candidates(world, route, shot)
             end
         end
-        if not blockers and continuous and directive.types and not directive.direct_only and range_status == "outside"
-            and (not task.hunt or task.avoid_damage ~= false) then
-            blockers = directive_module.blockers(world, env.navigation(), target, directive.types, shot,
+        -- 首拍还没有移动回报；若去站位要穿过另一只怪，先从脚下清障，不能直接把主攻报为受阻。
+        if not blockers and continuous and not directive.direct_only and range_status == "outside"
+            and (defend or not task.hunt and directive.types) then
+            local types = not task.hunt and directive.types or nil
+            blockers = directive_module.blockers(world, env.navigation(), target, types, shot,
                 directive.region, facing, state.assignment, state.audit)
         end
         if blockers then
@@ -825,6 +850,7 @@ local function tick(state, env)
             for _, blocker in ipairs(blockers) do
                 local status, _, face = env.aim(shot, character, blocker, facing, env.attack_terrain(), world)
                 if status == "inside" and face == facing then
+                    if task.hunt then state.route_target_id = target.object_id end
                     target, state.target_id = blocker, blocker.object_id
                     range_status, range_reason, direction, clearing = status, nil, face, true
                     if task.hunt then state.tactic = "clear_path" end
