@@ -292,7 +292,7 @@ def parser() -> Parser:
     q.add_argument("action", choices=["read", "input-status"], default="read", nargs="?")
     q = command("equip", "按GUI背包路径装备物品，并核对身上负槽")
     q.add_argument("item")
-    q = command("pet", "通过原版窗口核对、激活或照料宠物")
+    q = command("pet", "通过原版客户端核对、激活或照料宠物")
     q.add_argument(
         "action",
         choices=["check", "summon", "login-check", "offers", "login-offers", "buy", "wear", "feed", "hp", "mp"],

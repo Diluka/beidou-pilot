@@ -675,6 +675,7 @@ local function finish_hunt(state, reason)
 end
 
 cancel_active = function(context, state, reason)
+    if state.maintenance and state.maintenance.feeding then maintenance.cancel_feed(state.maintenance, context) end
     if state.maintenance and state.maintenance.job then
         local job = state.maintenance.job
         if job.kind == "supply" then
@@ -854,8 +855,7 @@ local function handle_maintenance(context, state, result)
         if result.kind == "start_notice" then
             worker.job = {kind = "notice", auto = true}
         elseif result.kind == "start_care" then
-            local kind = result.request.kind == "pet_feed" and "feed" or "potion"
-            worker.job = {kind = kind, auto = true, request = result.request}
+            worker.job = {kind = "potion", auto = true, request = result.request}
         else
             maintenance.start(worker, "supply", nil, nil, previous and context.game.world.map_id)
         end
@@ -945,7 +945,7 @@ function M.step(context, state)
     finish_pending(context, state, status)
     -- 移动子段自己放键并确认已派发的门户。临时说明页不能取消整个补给目标。
     local paused, handoff
-    if not worker or not worker.job then paused, handoff = growth.step(context, state, world) end
+    if not worker or not (worker.job or worker.feeding) then paused, handoff = growth.step(context, state, world) end
     if worker and not paused and not state.profession.refuge then
         local child = worker.child
         local busy = state.active_request and state.active_request.kind ~= "hunt"
@@ -960,7 +960,7 @@ function M.step(context, state)
         end
     end
     local service = "advance"
-    if not paused and not state.profession.refuge and not (worker and worker.job) then
+    if not paused and not state.profession.refuge and not (worker and (worker.job or worker.feeding)) then
         paused, handoff = rewards.step(context, state, world)
         service = "reward"
     end

@@ -18,6 +18,7 @@
 #include "EventTransport.h"
 #include "NativeKeyBindings.h"
 #include "NativeItemUse.h"
+#include "NativePetFacts.h"
 #include "NativeEquipment.h"
 #include "NativeEquipAction.h"
 #include "NativeObservation.h"
@@ -74,7 +75,10 @@ auto originalKeyPressed = reinterpret_cast<KeyPressed>(0x0059A25A);
 const auto dispatchInput = reinterpret_cast<InputMessage>(0x009F97B7);
 const auto inputModifiers = reinterpret_cast<InputModifiers>(0x0059B1EB);
 const auto activeSkill = reinterpret_cast<ActiveSkill>(0x00966F7A);
-const auto useItem = reinterpret_cast<UseItem>(0x00A092FB);
+const auto useCharacterItem = reinterpret_cast<UseItem>(0x00A092FB);
+// V17 inventory and item hotkeys both call this original two-argument routine
+// for group 212. It performs the client's own item-use timing check.
+const auto usePetFood = reinterpret_cast<UseItem>(0x00A09905);
 
 struct NativeContext {
     std::uint32_t field = 0;
@@ -2325,6 +2329,30 @@ bool ApplyOwnedKeys(BeiDouBridge::NativeKeyInput& target, const std::vector<unsi
     return true;
 }
 
+bool PetFoodAvailable(std::uint32_t actor, std::string& error) {
+    const std::array<unsigned char, 15> entry{
+        {0xb8, 0x40, 0x9c, 0xae, 0x00, 0xe8, 0x89, 0x72, 0x05, 0x00, 0x83, 0xec, 0x10, 0x56, 0x57}};
+    const std::array<unsigned char, 8> call{{0xff, 0x70, 0x1c, 0xe8, 0x15, 0x93, 0x51, 0x00}};
+    if (!MatchesCode(0x00A09905, entry) || !MatchesCode(0x004F05E8, call)) {
+        error = "unsupported: pet_food_entry_changed";
+        return false;
+    }
+    if (!BeiDouBridge::NativePetFacts::HasActivePet(actor)) {
+        error = "active_pet_unavailable";
+        return false;
+    }
+    // Respect the same two local-player restrictions as both original UI paths.
+    using Blocked = int(__thiscall*)(ClientPlayer*);
+    std::uint32_t user = 0;
+    if (!ReadAt(0x00BEBF98, user) || !user || user != currentNative.user
+        || reinterpret_cast<Blocked>(0x004F0D45)(reinterpret_cast<ClientPlayer*>(user))
+        || reinterpret_cast<Blocked>(0x004F0D64)(reinterpret_cast<ClientPlayer*>(user))) {
+        error = "item_use_blocked";
+        return false;
+    }
+    return true;
+}
+
 // The native-consumable boundary is shared; the tick adapter owns its own
 // NativeItemUse slot and cancellation/dispatched facts.
 bool RequestNativeItem(MapleControl::ActionKind kind, std::uint32_t itemId, BeiDouBridge::NativeItemUse& target,
@@ -2363,6 +2391,8 @@ bool RequestNativeItem(MapleControl::ActionKind kind, std::uint32_t itemId, BeiD
         error = "native_context_unavailable";
         return false;
     }
+    if (BeiDouBridge::NativeItemUse::IsPetFood(itemId) && !PetFoodAvailable(currentState->character.id, error))
+        return false;
     target.Request({currentState->character.id, currentState->sceneGeneration, context, slot, itemId});
     return true;
 }
@@ -2999,7 +3029,8 @@ bool DeliverTickItem(BeiDouBridge::NativeTickAction& input, std::uint64_t frame,
         const auto consumed = input.ConsumeItem(
             tickInput.itemThrottle, previousState.characterKnown ? previousState.character.id : 0, sceneGeneration,
             context, GetTickCount64(), [](const BeiDouBridge::NativeItemUse::Item& item) {
-                useItem(reinterpret_cast<ClientContext*>(item.context), item.slot, static_cast<int>(item.itemId));
+                BeiDouBridge::NativeItemUse::Invoke(item, reinterpret_cast<ClientContext*>(item.context),
+                                                    useCharacterItem, usePetFood);
             });
         if (sequence != frame || revision != input.IntentRevision()) return false;
         if (consumed == BeiDouBridge::NativeItemUse::Consumption::ContextChanged)

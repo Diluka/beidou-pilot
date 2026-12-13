@@ -495,6 +495,59 @@ void PotionConsumptionBoundary() {
           "actual potion protection became a cancellation or input-release deadline");
 }
 
+void FoodConsumptionBoundary() {
+    using ItemUse = BeiDouBridge::NativeItemUse;
+
+    struct Calls {
+        int doses = 0, meals = 0;
+    } calls;
+
+    const auto invoke = [&](const ItemUse::Item& item) {
+        ItemUse::Invoke(
+            item, &calls,
+            +[](Calls* log, int slot, int id) {
+                Check(slot == 3 && id == 2000000, "wrong ordinary consume item");
+                ++log->doses;
+            },
+            +[](Calls* log, int slot, int id) {
+                Check(slot == 7 && id == 2120000, "wrong pet food");
+                ++log->meals;
+            });
+    };
+    NativeTickInput input;
+    Action item;
+    item.kind = ActionKind::UseItem;
+    const auto tick = [&](std::uint64_t now) {
+        input.RepeatDue(now, {});
+        if (input.DispatchPending() && input.ItemDispatchAllowed(now)) {
+            const auto request = input.TakeDispatch(now);
+            input.item.Request({User, 1, 42, request.itemId == 2120000 ? 7 : 3, request.itemId});
+        }
+        input.ConsumeItem(User, 1, 42, now, invoke);
+    };
+    item.itemId = 2000000;
+    input.SetIntent(item, User);
+    tick(0);
+    item.itemId = 2120000;
+    input.SetIntent(item, User);
+    tick(20);
+    Check(!calls.meals && input.DispatchPending(), "food bypassed the shared throttle");
+    tick(100);
+    Check(calls.meals == 1 && input.Result().dispatched, "food never reached its dedicated entry");
+    input.SetIntent(item, User);
+    tick(400);
+    tick(9000);
+    Check(calls.meals == 1 && calls.doses == 1, "food repeated while waiting for inventory and pet updates");
+    input.ReleaseAction();
+    input.SetIntent(item, User);
+    tick(9100);
+    item.itemId = 2000000;
+    input.SetIntent(item, User);
+    tick(9200);
+    tick(9300);
+    Check(calls.meals == 2 && calls.doses == 3, "new serving or ordinary potion repeat lost");
+}
+
 void InputFences() {
     NativeTickInput input;
     auto a = Skill(1001004);
@@ -676,6 +729,8 @@ int main(int argc, char** argv) {
         InputFences();
     else if (scenario == "potion-native")
         PotionConsumptionBoundary();
+    else if (scenario == "food-native")
+        FoodConsumptionBoundary();
     else if (scenario == "return-scroll")
         ReturnScrollSingleDispatch();
     else if (scenario == "attack-retry")

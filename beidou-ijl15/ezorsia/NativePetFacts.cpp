@@ -128,6 +128,18 @@ void Observe(const unsigned char* data, std::size_t size, std::uint64_t now) {
     }
 }
 
+bool HasActivePet(std::uint32_t actor) {
+    std::lock_guard<std::mutex> lock(guard);
+    if (!actor || session.actor != actor || session.shop || !session.activeKnown || !session.inventory.complete)
+        return false;
+    for (const auto& entry : session.inventory.pets) {
+        const auto serial = entry.second.serial;
+        if (serial && std::find(session.active.begin(), session.active.end(), serial) != session.active.end())
+            return true;
+    }
+    return false;
+}
+
 MapleControl::Value Character(std::uint32_t actor, std::uint64_t now) {
     std::lock_guard<std::mutex> lock(guard);
     if (!actor || session.actor != actor || session.shop) return {};
