@@ -11,6 +11,10 @@ local M = {}
 
 local SCAN_INTERVAL, RETRY_SECONDS = 1, 10
 
+local function alive(mob)
+    return mob.active ~= false and (not mob.hp or mob.hp > 0) and (not mob.hp_percent or mob.hp_percent > 0)
+end
+
 local function choose(idle, world, data, ground_only)
     local c = world.character
     local target = idle.target
@@ -20,7 +24,7 @@ local function choose(idle, world, data, ground_only)
     if not data or data.status ~= "available" or not data.monster_spawns then return nil, "terrain_unavailable" end
     local threats = {}
     for _, mob in ipairs(world.mobs) do
-        if mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0) then
+        if alive(mob) then
             if not mob.x or not mob.y then return nil, "monster_unlocated" end
             threats[#threats + 1] = mob
         end
@@ -100,22 +104,33 @@ local function choose(idle, world, data, ground_only)
     return nil, "no_refuge"
 end
 
--- 调度器放键退出后其事实会被撤销。主控在交接前仍须用这一拍的怪物和地形复核地面落点。
-function M.confirm_ground(ctx, point)
+-- nil 表示当前落点或场景资料不完整，既不放行窗口，也不据此走门或用卷。
+-- 有怪图里的安全高台只是一处暂避点，不能替代整张图的风险判断。
+function M.map_risk(ctx)
     local scene, game = ctx.scene, ctx.game
     local c, world = game.character, game.world
     if not scene or scene.map_id ~= world.map_id or scene.scene_generation ~= world.scene_generation
         or scene.character_id ~= c.id or not world.ready or world.dead or not c.hp or c.hp <= 0
-        or not c.on_ground or not c.x or not c.y then return false end
-    local data = scene.terrain
-    if not point then
-        local live = game.scene
-        return data and data.status == "available" and data.monster_spawns and #data.monster_spawns == 0
-            and live and live.monsters_complete and live.monsters and #live.monsters == 0
+        or not c.on_ground or not c.x or not c.y then return nil end
+    local data, live = scene.terrain, game.scene
+    if not data or data.status ~= "available" or not data.monster_spawns
+        or not live or not live.monsters_complete or not live.monsters then return nil end
+    if #data.monster_spawns > 0 then return true end
+    for _, mob in ipairs(live.monsters) do
+        if alive(mob) then return true end
     end
+    return false
+end
+
+-- 调度器放键退出后其事实会被撤销。主控在交接前仍须用这一拍的怪物和地形复核地面落点。
+function M.confirm_ground(ctx, point)
+    local risk = M.map_risk(ctx)
+    if risk == nil then return false end
+    if not point then return not risk end
+    local c = ctx.game.character
     if c.x ~= point.x or c.y ~= point.y or c.hp < point.hp then return false end
-    local _, reason, anchor = choose({verify = true}, world_module.observe(ctx), data, true)
-    return reason == "clear" or reason == "safe_platform" and (point.check_here or anchor == point.anchor)
+    local _, reason, anchor = choose({verify = true}, world_module.observe(ctx), ctx.scene.terrain, true)
+    return reason == "clear" or reason == "safe_platform" and anchor == point.anchor
 end
 
 function M.step(ctx, env, epoch, advance, ground_only)

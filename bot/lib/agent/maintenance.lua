@@ -62,8 +62,9 @@ function M.new(context)
         self.pet.done, self.pet.reason = self.job.kind ~= "pet" and self.job.pet_reason ~= nil, self.job.pet_reason
         if self.job.kind == "supply" then self.cycle = new_cycle(self.job) end
         if self.job.kind == "pet" and self.job.pending_pet and receipt.operation.kind == "dismiss_notice" then
-            self.pet_window = {operation = self.job.pending_pet, character_id = receipt.character_id, checked_exit = true}
-            self.job.pending_pet = nil
+            self.pet_window = {operation = self.job.pending_pet, character_id = receipt.character_id,
+                checked_exit = self.job.checked_exit}
+            self.job.pending_pet, self.job.checked_exit = nil, nil
         end
         self.report.supply = self.job.kind
     end
@@ -176,6 +177,11 @@ function M.release(self, context, sessions)
         if self.job.purchase then
             local ok, reason = startup.validate(self.job, game, action.operation)
             if not ok then return finish(self, context, reason) end
+            if action.operation.kind == "pet_wear_set" then
+                -- 交接后主控不再运行，背包打开前仍须能发现这段时间内的击退。
+                local c = game.character
+                action.origin = {x = c.x, y = c.y, hp = c.hp}
+            end
         else
             local _, id, slot = ownership(game.inventory)
             if action.operation.item_id ~= id or action.operation.slot ~= slot then
@@ -524,6 +530,10 @@ local function check_pet(self, context, busy)
         end
         if self.job.purchase then
             local next_op, reason = startup.step(self.job, game, op, result)
+            if op.kind == "pet_wear_set" and result.ok then
+                io_module.event(context, "agent/pet_wear", {status = result.status, completed = result.completed,
+                    map_id = game.world.map_id, reason = reason})
+            end
             if next_op then return next_op end
             return finish(self, context, reason or "purchase_unconfirmed")
         end
@@ -663,6 +673,7 @@ function M.step(self, context, status, busy, has_request, scheduler)
             local result = wait_dialog(self, context)
             if self.handoff then
                 self.job.pending_pet = self.pet_window.operation
+                self.job.checked_exit = self.pet_window.checked_exit
                 self.pet_window = nil
             end
             return result

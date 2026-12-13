@@ -35,7 +35,19 @@ local function preset_for(id)
     end
 end
 
--- 正数是装备栏原槽，负数是实时穿戴槽。只允许本次目标从原槽穿上，其余均须留在原位。
+-- 依照预设的前置顺序交接整段待穿清单，不按背包位置排序，也不复用商城报价清单。
+local function wear_manifest(items, positions, worn)
+    local entries = {}
+    for i = worn + 2, #items do
+        local id = items[i].item_id
+        local slot = positions[tostring(id)]
+        if not slot or slot <= 0 then return end
+        entries[#entries + 1] = ("%d:%d;"):format(id, slot)
+    end
+    return table.concat(entries)
+end
+
+-- 正数是装备栏原槽，负数是实时穿戴槽。只有回执确认的前缀能换槽，其余均须留在原位。
 local function prepare(state, obs, items)
     if obs.owned ~= true or obs.pet_id ~= state.pet_id or obs.instance ~= state.instance or obs.slot ~= state.slot then
         return finish(state, "pet_changed")
@@ -51,22 +63,30 @@ local function prepare(state, obs, items)
         end
         if state.positions then
             local original = state.positions[tostring(items[i].item_id)]
-            if obs.wearing and i == state.worn + 2 then
-                if pos >= 0 or obs.occupied[original] then return finish(state, "equip_unconfirmed") end
+            if obs.completed ~= nil and i >= state.worn + 2 and pos < 0 then
+                if obs.occupied[original] then return finish(state, "equip_unconfirmed") end
             elseif pos ~= original then
                 return finish(state, "equipment_changed")
             end
         end
     end
+    if obs.completed ~= nil then
+        if worn - state.worn ~= obs.completed or (obs.result.status == "equipped") ~= (worn == #items - 1) then
+            return finish(state, "equip_unconfirmed")
+        end
+        -- 反复受击而一件都没穿上时只允许重新避险一次；有实际进度才恢复额度。
+        if obs.completed == 0 and state.no_progress then return finish(state, "wear_interrupted") end
+        state.no_progress = obs.completed == 0 or nil
+    end
     state.positions, state.worn = obs.positions, worn
     if not obs.active then
-        if state.resume_only or obs.wearing then return finish(state, "summon_unconfirmed") end
+        if state.resume_only or obs.completed ~= nil then return finish(state, "summon_unconfirmed") end
         return {kind = "pet_summon", item_id = state.pet_id, slot = state.slot}
     end
     local next_item = items[worn + 2]
     if not next_item then return finish(state, "ready") end
-    return {kind = "pet_wear", item_id = next_item.item_id, slot = obs.positions[tostring(next_item.item_id)],
-        pet_id = state.pet_id, instance = tonumber(state.instance)}
+    return {kind = "pet_wear_set", item_id = next_item.item_id, slot = obs.positions[tostring(next_item.item_id)],
+        pet_id = state.pet_id, instance = tonumber(state.instance), manifest = wear_manifest(items, obs.positions, worn)}
 end
 
 -- 核验上次发出的动作，不从进度重发。预设可以跨会话重建，实际价格必须与上次完全一致。
@@ -85,10 +105,11 @@ function M.matches(state, op)
         end
         if op.kind == "pet_summon" then return op.item_id == state.pet_id and op.slot == state.slot end
     end
-    if op.kind ~= "pet_wear" or not state.positions or not state.worn then return false end
+    if op.kind ~= "pet_wear_set" or not state.positions or not state.worn then return false end
     local item = items[state.worn + 2]
     return item and op.item_id == item.item_id and op.slot == state.positions[tostring(item.item_id)]
         and op.pet_id == state.pet_id and op.instance == tonumber(state.instance)
+        and op.manifest and op.manifest == wear_manifest(items, state.positions, state.worn)
 end
 
 function M.step(state, obs)

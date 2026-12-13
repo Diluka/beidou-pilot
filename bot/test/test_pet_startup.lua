@@ -45,7 +45,7 @@ local function resume(job, game, op, result)
         return object
     end
     local wire = copy({done = true, kind = "agent_operation", character_id = 9, map_id = 10000,
-        scene_generation = 5, operation = op, resume = job}, 1)
+        scene_generation = 5, operation = op, resume = job, origin = {x = 10, y = -30, hp = 100}}, 1)
     max_nodes = math.max(max_nodes, nodes)
     local action, reason = startup.step(wire.resume, game, wire.operation, result)
     if action then
@@ -139,7 +139,17 @@ local function wear(game, i)
     local row = table.remove(game.inventory.items, 2)
     assert(row.item_id == ids[i])
     game.character.pet_care.equipment[tostring(i + 21)] = ids[i]
-    return {ok = true, status = "equipped", item_id = ids[i], slot = i - 1, pet_id = snow, instance = 4}
+end
+
+-- 本轮一次交接完整后缀；回执件数仅包含本次新增的实物，不是累计数。
+local function equip(game, op, first, completed)
+    local manifest = ""
+    for i = first, #ids do manifest = manifest .. ("%d:%d;"):format(ids[i], i - 1) end
+    assert(op.kind == "pet_wear_set" and op.item_id == ids[first] and op.slot == first - 1)
+    assert(op.pet_id == snow and op.instance == 4 and op.manifest == manifest)
+    for i = first, first + completed - 1 do wear(game, i) end
+    return {ok = true, status = first + completed > #ids and "equipped" or "interrupted", character_id = 9,
+        pet_id = snow, instance = 4, manifest = manifest, completed = completed}
 end
 
 local function run(issue)
@@ -175,25 +185,24 @@ local function run(issue)
         job, op, reason = resume(job, game, op, {ok = true, status = "active"})
         if not op then return reason end
     end
-    for i = 2, #ids do
-        assert(op.kind == "pet_wear" and op.item_id == ids[i] and op.slot == i - 1)
-        assert(op.pet_id == snow and op.instance == 4)
-        result = wear(game, i)
-        if issue == "changed_generation" then care.generation = care.generation + 2 end
-        if issue == "wrong_pet" then result.instance = 5 end
-        if issue == "lost_gear" and i == #ids then care.equipment["23"] = nil end
-        if issue == "moved_gear" and i == 3 then care.equipment["44"], care.equipment["23"] = ids[2], nil end
-        if issue == "moved_bag" then items[2].slot = 18 end
-        if issue == "replaced" then items[#items + 1] = {inventory_type = 1, slot = 1, item_id = 1000000} end
-        if issue == "stale" then care.equipment = {} end
-        if issue == "old_op" and i == 3 then op.item_id = ids[2] end
+    result = equip(game, op, 2, issue == "active" and 9 or 3)
+    if issue == "changed_generation" then care.generation = care.generation + 2 end
+    if issue == "wrong_pet" then result.instance = 5 end
+    if issue == "moved_bag" then items[2].slot = 18 end
+    if issue == "replaced" then items[#items + 1] = {inventory_type = 1, slot = 2, item_id = 1000000} end
+    if issue == "stale" then care.equipment = {} end
+    job, op, reason = resume(job, game, op, result)
+    if op then
+        assert(issue ~= "active" and job.startup.worn == 3 and job.startup.manifest == quoted)
+        result = equip(game, op, 5, 6)
+        if issue == "lost_gear" then care.equipment["23"] = nil end
+        if issue == "moved_gear" then care.equipment["44"], care.equipment["23"] = ids[2], nil end
+        if issue == "old_op" then op.item_id = ids[2] end
         job, op, reason = resume(job, game, op, result)
-        if not op then
-            if reason == "ready" then assert(i == #ids and #items == 1) end
-            return reason
-        end
     end
-    error("穿戴完毕后仍发出操作")
+    assert(not op and draws == before + 1)
+    if reason == "ready" then assert(#items == 1) end
+    return reason
 end
 
 assert(run() == "ready" and run("active") == "ready")
@@ -220,15 +229,93 @@ for _, issue in ipairs({"start", "prefix", "complete", "gap", "absent", "duplica
     if issue == "prefix" or issue == "start" then
         assert(job.startup.resume_only and not job.startup.manifest and startup.validate(job, game, op))
         local reason
-        for i = first, #ids do
-            assert(op.kind == "pet_wear" and op.item_id == ids[i] and op.slot == i - 1)
-            job, op, reason = resume(job, game, op, wear(game, i))
-        end
+        job, op, reason = resume(job, game, op, equip(game, op, first, #ids - first + 1))
         assert(not op and reason == "ready")
     else
         assert(not op and not job.startup, issue)
     end
     assert(draws == before)
+end
+
+-- 打断后清单必须来自实际进度，不能直接相信 Python 返回的 completed。
+for _, issue in ipairs({"actor", "no_actor", "instance", "id", "inactive", "swapped", "extra_pet", "unknown",
+    "fault", "mismatch", "changed_manifest", "truncated", "slot", "over", "under", "zero", "short", "final",
+    "negative", "fractional", "missing", "string", "changed_slot", "bag_move", "gap", "retaken", "replay"}) do
+    local job, game, care = fresh()
+    delivery(game, true)
+    wear(game, 2)
+    local op = assert(startup.resume_wear(job, game))
+    local result = equip(game, op, 3, issue == "final" and 8 or 2)
+    if issue == "actor" then result.character_id = 10 end
+    if issue == "no_actor" then result.character_id = nil end
+    if issue == "instance" then result.instance = 5 end
+    if issue == "id" then result.pet_id = snow + 1 end
+    if issue == "inactive" then care.pets[1].active, care.active_count = false, 0 end
+    if issue == "swapped" then care.pets[1].instance = "5" end
+    if issue == "extra_pet" then care.pets[2] = {item_id = snow, slot = 2, instance = "6"} end
+    if issue == "unknown" then result.status = "unknown" end
+    if issue == "fault" then result.ok = false end
+    if issue == "mismatch" then result.manifest = op.manifest .. "x" end
+    if issue == "changed_manifest" then
+        op.manifest = op.manifest:gsub(":9;", ":10;")
+        result.manifest = op.manifest
+    end
+    if issue == "truncated" then op.manifest = op.manifest:sub(1, -2); result.manifest = op.manifest end
+    if issue == "slot" then op.slot = 1 end
+    if issue == "over" then result.completed = 3 end
+    if issue == "under" then result.completed = 1 end
+    if issue == "zero" then result.completed = 0 end
+    if issue == "short" then result.status = "equipped" end
+    if issue == "final" then result.status = "interrupted" end
+    if issue == "negative" then result.completed = -1 end
+    if issue == "fractional" then result.completed = 0.5 end
+    if issue == "missing" then result.completed = nil end
+    if issue == "string" then result.completed = "2" end
+    if issue == "changed_slot" then care.equipment["43"], care.equipment["23"] = ids[2], nil end
+    if issue == "bag_move" then game.inventory.items[3].slot = 20 end
+    if issue == "gap" then care.equipment["25"], game.inventory.items[2].item_id = ids[5], ids[4] end
+    if issue == "retaken" then table.insert(game.inventory.items, {inventory_type = 1, item_id = 1000000, slot = 3}) end
+    if issue == "replay" then
+        local old = result
+        job, op = resume(job, game, op, result)
+        equip(game, op, 5, 2)
+        result = old
+    end
+    local _, next_op, reason = resume(job, game, op, result)
+    assert(not next_op and reason ~= "ready", issue)
+end
+
+-- 原槽不相邻或交错时，所有切分点仍按装备前置顺序生成精确后缀；交接前再次检查全部槽位。
+for n = 0, 8 do
+    local job, game = fresh()
+    delivery(game, true)
+    local slots = {15, 24, 8, 3, 16, 9, 12, 7, 1}
+    for i, slot in ipairs(slots) do game.inventory.items[i + 1].slot = slot end
+    local op = assert(startup.resume_wear(job, game))
+    assert(op.manifest == "1812000:15;1812001:24;1812002:8;1812003:3;1812004:16;1812005:9;1812006:12;1812007:7;1802026:1;")
+    game.inventory.items[10].slot = 6
+    assert(not startup.validate(job, game, op))
+    game.inventory.items[10].slot = 1
+    for i = 2, n + 1 do wear(game, i) end
+    job, op = resume(job, game, op, {ok = true, status = "interrupted", character_id = 9, pet_id = snow,
+        instance = 4, manifest = op.manifest, completed = n})
+    assert(op.kind == "pet_wear_set" and op.slot == slots[n + 1] and op.item_id == ids[n + 2])
+    local suffix = ""
+    for i = n + 2, #ids do suffix = suffix .. ids[i] .. ":" .. slots[i - 1] .. ";" end
+    assert(op.manifest == suffix and job.startup.worn == n)
+end
+
+-- 一次零进度可恢复，前进后再次允许一次；连续两次不再发动作。
+for _, stalls in ipairs({false, true}) do
+    local job, game = fresh()
+    local before = draws
+    delivery(game, true)
+    local op = assert(startup.resume_wear(job, game))
+    job, op = resume(job, game, op, equip(game, op, 2, 0))
+    job, op = resume(job, game, op, equip(game, op, 2, 8))
+    job, op = resume(job, game, op, equip(game, op, 10, 0))
+    local _, next_op, reason = resume(job, game, op, equip(game, op, 10, stalls and 0 or 1))
+    assert(not next_op and reason == (stalls and "wear_interrupted" or "ready") and draws == before)
 end
 math.random = original_random
 print(("pet startup passed: handoff max %d nodes, depth %d"):format(max_nodes, max_depth))

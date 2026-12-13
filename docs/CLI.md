@@ -384,6 +384,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `pet offers` | 核对无宠、空保管箱、前 24 格空位、余额和原版在售单品，浏览后退出商城，不购买。 |
 | `dialog dismiss-notice --npc-id 9000066` | 仅限新版主控在原角色放键后交接，核实单一、非脚本、无选项的任务说明页，点一次结束并复读；不会选择任务或确认交易。 |
 | `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 核实原装备正槽及出战宠物，原版双击穿戴一件，在原图核对原槽清空、当前穿戴新增目标且旧件未丢失。 |
+| `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出余下装备的 `物品号:原槽;`，一次开包，逐件确认。受击、离地或移位时停止后续穿戴，`interrupted` 和 `completed` 表示已核实的中断及本批实际穿戴件数，结果不明不重试。 |
 | `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过 tick `use_item(2120000)` 喂一次。槽位与宠物参数用于核对，不指定游戏目标。确认原槽减一和同一实例饱满度上升。 |
 | `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 仅在对应功能挂件已穿、原药栏与目标药品均可核实时修正一栏。调用原版配置功能，不开窗口，原图确认目标栏更新、另一栏和药品数量不变。 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |

@@ -25,8 +25,9 @@ nodes:
       - {kind: symbol, file: bot/lib/care/startup.lua, value: M.step, description: 每次交接都由真实回执核对同一套清单和原实例。}
       - {kind: symbol, file: cli/beidou_pilot/pet_offers.py, value: scan, description: 已持有、保管箱非空、背包放不下或缺少真实报价时不进入首购。}
       - {kind: symbol, file: cli/beidou_pilot/pet_purchase.py, value: checkout_set, description: 一次进店完成整套核价、逐件购买与取出，退出后核实整套新增物品。}
-      - {kind: symbol, file: cli/beidou_pilot/pet_wear.py, value: wear, description: 穿一件后在原地图确认目标挂件已穿戴且原有装备保留。}
-      - {kind: symbol, file: bot/lib/care/pet.lua, value: prepare, description: 共用出战核验；只为新购宠物核对全套实际穿戴。}
+      - {kind: symbol, file: cli/beidou_pilot/pet_wear.py, value: wear_set, description: 一次开包，逐件确认原槽清空、目标穿上且旧件保留。}
+      - {kind: symbol, file: bot/lib/care/pet.lua, value: prepare, description: 首购和续穿共用出战与整套实物核验，按已确认进度交接余下清单。}
+      - {kind: symbol, file: bot/lib/agent/pet_refuge.lua, value: M.return_portal, description: 仅首购和整套穿戴在有怪图优先走普通直达回城门。}
       - {kind: symbol, file: bot/lib/care/catalog.lua, value: M.plan, description: 扣除自带能力，按核验报价汇总功能装备、配饰和本体。}
   - id: agent-care.medicine
     kind: scenario
@@ -101,7 +102,7 @@ flows:
     startsAt: owns
     steps:
       - {id: owns, kind: decision, name: 角色已拥有宠物吗？, summary: 先核对完整角色快照和现金栏，均无宠才查看商城已购清单。}
-      - {id: safe, kind: decision, name: 开商城前已到安全位置吗？, summary: 野图复核当前站位和怪物威胁，必要时先回城。, notes: 首购、续穿需要避险时优先走唯一直接通往本图回城点的普通门，否则寻找安全地面。无安全地面时才考虑已核实落点且有余量的回城卷。新指令优先。, concept: companion-bot.idle-refuge}
+      - {id: safe, kind: decision, name: 开商城前已到安全位置吗？, summary: 无活怪且无刷点的地图就地操作，包括非城镇出生图。资料不全不走门、不用卷也不开窗。, notes: 首购或整套穿戴在有活怪或刷点的地图优先走普通直达回城门，其次考虑有余量且已核实的回城卷，否则寻找安全地面。新指令优先。, concept: companion-bot.idle-refuge}
       - {id: locker, kind: decision, name: 能确认保管箱为空且背包放得下吗？, summary: 清单截断、赠品未决、有已购物品或空格不足时均不购买。}
       - {id: budget, kind: decision, name: 选定的整套商品点券够买吗？, summary: 在同一商城核实宠物、功能装备和配饰的总价。, notes: 主控预先随机选一只，只选一次。扣除自带能力，不重复购买；只接受已核实的在售单品和现价。余额等于总价即足够。}
       - {id: claim, kind: decision, name: 请求一次新人福利后够吗？, summary: 重读实际点券并复核原清单，不换宠、不重复领取。, concept: world-interaction.quick-service}
@@ -110,7 +111,8 @@ flows:
       - {id: landing, kind: decision, name: 当前落点能安全操作吗？, summary: 回图后按实际坐标和怪物重新判断，必要时先避险。, notes: 同地图不等于同位置。保留已经核实的整套购买进度，召唤、逐件穿戴前仍须核对安全。}
       - {id: summon, kind: decision, name: 召唤一次后原宠物已出战吗？, summary: 核对实际出战身份，不把请求成功当成激活。}
       - {id: origin, kind: decision, name: 有可核实的整套装备待穿吗？, summary: 已有宠物不重买，只按完整持有的套装续穿。, notes: 只对唯一对应的原预设、已经穿好的前缀及背包中无重复的其余商品接续。缺件或冲突不补单。}
-      - {id: gear, kind: decision, name: 功能装备和配饰都穿好了吗？, summary: 在原地图按前置顺序逐件穿戴，直接读取当前装备槽，不进商城。}
+      - {id: outfit, kind: decision, name: 待穿清单的当前落点安全吗？, summary: 无怪图就地穿，有活怪或刷点时优先回城。按实际落点和威胁复核，不沿用商城或上次穿戴的结论。, concept: companion-bot.idle-refuge}
+      - {id: gear, kind: decision, name: 功能装备和配饰都穿好了吗？, summary: 一次打开背包，按预设顺序逐件双击和核实。掉血、离地或移位就停下，不点下一件。, notes: 已双击的只等待结果。仅关闭本次确认的背包，回读实物与确认数量一致才重新避险并接续剩余项。连续两次未前进就停止本轮。}
       - {id: ready, kind: outcome, name: 确认出战，结束宠物准备, summary: 新宠就绪后由药品模块首次核对两栏。}
       - {id: stop, kind: outcome, name: 本次准备未完成, summary: 预算不足一件不买；结果不明不重发，本次不再尝试。}
     transitions:
@@ -136,9 +138,12 @@ flows:
       - {from: summon, when: 已出战, to: origin}
       - {from: summon, when: 未确认, to: stop}
       - {from: origin, when: 不需续穿, to: ready}
-      - {from: origin, when: 新购或可续穿, to: gear}
+      - {from: origin, when: 新购或可续穿, to: outfit}
+      - {from: outfit, when: 已确认安全, to: gear}
+      - {from: outfit, when: 无法确认, to: stop}
       - {from: gear, when: 全部确认, to: ready}
-      - {from: gear, when: 未确认, to: stop}
+      - {from: gear, when: 中断且已核实进度，可接续, to: outfit}
+      - {from: gear, when: 未确认或连续两次无进展, to: stop}
   - id: agent-care.medicine.flow
     name: 常驻照料｜逐栏核药与定时喂食
     summary: 根据实时药栏和最新饱满度分别判断。低血量、低法力的即时恢复由角色状态管理独立判断。

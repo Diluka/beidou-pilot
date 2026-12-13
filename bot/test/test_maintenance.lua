@@ -232,33 +232,46 @@ assert(not maintenance.step(timeout,context))
 context.tick.time=context.tick.time+9
 assert(maintenance.step(timeout,context).status=="scroll_unconfirmed" and scroll_calls==2)
 do
-    -- 首购没有安全地面时才考虑已验证的直达回城边；卷不足或怪物事实不全均不消费。
+    -- 有刷点优先走普通直达门，没有门时用已实测的卷；无怪、库存不足或资料不全均不消费。
     local cash=table.remove(game.inventory.items,4)
     game.character.pet_care={character_id=42,generation=5,active_count=0,inventory_complete=true,pets={},equipment={}}
     context.agent_maintenance=true
     context.scene.map_id,context.scene.scene_generation=100030000,7
-    context.scene.terrain.monster_spawns={{x=10,y=20}}
-    local sample={x=10,y=20,reason="no_refuge",ready=false}
-    context.shared={read=function() return {session_id="scheduler",value=sample} end}
-    local function check(count)
-        game.inventory.items[1].quantity=count
-        local state=init()
-        assert(not maintenance.step(state,context))
-        sample.epoch=state.pet_window.request.epoch
-        assert(not maintenance.step(state,context,nil,false,false,{session_id="scheduler"}))
-        return state
-    end
-    assert(not check(10).pet_window.scroll)
-    sample.reason="observation_unavailable"
-    assert(not check(11).pet_window.scroll)
-    sample.reason="no_refuge"
-    local state=check(11)
+    local data=context.scene.terrain
+    data.return_map=100000000
+    data.portals={{name="town",type=2,x=30,y=20,target_map_id=100000000}}
+    game.inventory.items[1].quantity=11
+    game.scene.monsters={{active=false},{active=true,hp_percent=0},{hp=0}}
+    assert(action(init(),"pet_set").map_id==100030000 and scroll_calls==2, "无活怪无刷点原地开窗")
+    data.monster_spawns={{x=10,y=20}}
+    local portal=init()
+    assert(maintenance.step(portal,context).kind=="move" and not portal.pet_window.scroll)
+    assert(portal.child.portal=="town" and not portal.handoff and scroll_calls==2)
+    data.portals=nil
+    game.scene.monsters_complete=false
+    local unknown=init()
+    assert(not maintenance.step(unknown,context) and not unknown.pet_window.scroll and not unknown.handoff)
+    game.scene.monsters_complete=true
+    game.scene.monsters={}
+    game.inventory.items[1].quantity=10
+    local reserve=init()
+    assert(not maintenance.step(reserve,context) and reserve.pet_window.request and not reserve.pet_window.scroll)
+    game.inventory.items[1].quantity=11
+    local changed=init()
+    assert(not maintenance.step(changed,context) and changed.pet_window.scroll)
+    data.monster_spawns={}
+    assert(not maintenance.step(changed,context) and not changed.pet_window.scroll and scroll_calls==2)
+    assert(action(changed,"pet_set").map_id==100030000)
+    game.scene.monsters={{active=true,x=10,y=20}}
+    local state=init()
+    assert(not maintenance.step(state,context))
     local op=state.pet_window.operation
     assert(state.pet_window.scroll and not state.pet_window.request and op.kind=="pet_set")
     assert(not maintenance.step(state,context) and scroll_calls==3 and not state.handoff)
     game.world.map_id,game.world.scene_generation=100000000,8
     context.scene.map_id,context.scene.scene_generation=100000000,8
-    context.scene.terrain.monster_spawns={}
+    game.scene.monsters={}
+    data.return_map=nil
     assert(not maintenance.step(state,context) and not state.handoff)
     game.inventory.items[1].quantity=10
     local next_action=action(state,"pet_set")

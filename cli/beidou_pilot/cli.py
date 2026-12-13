@@ -305,6 +305,7 @@ def parser() -> Parser:
             "buy-set",
             "login-buy-set",
             "wear",
+            "wear-set",
             "feed",
             "hp",
             "mp",
@@ -312,6 +313,7 @@ def parser() -> Parser:
     )
     q.add_argument("item", type=int, nargs="?")
     q.add_argument("--manifest", help="主控选定的宠物整套清单，仅供受控交接")
+    q.add_argument("--origin", type=int, nargs=3, metavar=("X", "Y", "HP"), help="穿戴交接时的角色落点和生命值")
     for name in ("slot", "sn", "price", "credit", "pet-id", "pet-instance", "fullness", "before", "previous"):
         q.add_argument("--" + name, type=int)
     command("hotkeys", "读取客户端当前键位及快捷栏映射")
@@ -1394,6 +1396,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 "before",
                 "previous",
                 "manifest",
+                "origin",
             )
             if getattr(args, name) is not None
         }
@@ -1404,6 +1407,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             "login-buy-set": {"manifest"},
             "buy": {"item", "sn", "price", "credit", "pet_id"},
             "wear": {"item", "slot", "pet_id", "pet_instance"},
+            "wear-set": {"manifest", "pet_id", "pet_instance", "origin"},
             "feed": {"item", "slot", "pet_id", "pet_instance", "fullness", "before"},
             "hp": {"item", "slot", "pet_id", "pet_instance", "previous"},
             "mp": {"item", "slot", "pet_id", "pet_instance", "previous"},
@@ -1434,6 +1438,18 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             from .pet_wear import wear
 
             return wear(backend, item_id=args.item, slot=args.slot, pet_id=args.pet_id, instance=args.pet_instance)
+        if args.action == "wear-set":
+            if not os.environ.get(TOKEN_ENV):
+                raise ClientError("pet_preflight_failed", "整套穿戴必须由原主控核实套装并交接。")
+            from .pet_wear import wear_set
+
+            return wear_set(
+                backend,
+                manifest=args.manifest,
+                pet_id=args.pet_id,
+                instance=args.pet_instance,
+                origin=tuple(args.origin),
+            )
         if args.action in ("hp", "mp"):
             from .pet_potion import bind
 

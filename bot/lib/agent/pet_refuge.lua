@@ -15,20 +15,21 @@ function M.confirm(window, ctx)
     return not blocked(window, ctx.game) and idle.confirm_ground(ctx, window.landing)
 end
 
+local function needs_return(window, ctx)
+    local kind, game = window.operation.kind, ctx.game
+    return (kind == "pet_set" or kind == "pet_set_login" or kind == "pet_wear_set")
+        and window.character_id == game.character.id and not (game.shop and game.shop.open)
+        and not (game.dialog and game.dialog.dialog_open) and idle.map_risk(ctx) == true
+end
+
 -- 仅考虑本图资源所指的直达普通出口，目的地是否安全仍按实际落点复核。
 -- 不让角色为找高台反复穿越刷怪层，也绝不把脚本门、付费传送当作回城。
 function M.return_portal(worker, ctx)
-    local window, game, scene = worker.pet_window, ctx.game, ctx.scene
-    local world, c = game.world, game.character
-    if window.checked_exit or window.character_id ~= c.id or not c.on_ground
-        or not scene or scene.map_id ~= world.map_id or scene.scene_generation ~= world.scene_generation
-        or scene.character_id ~= c.id or blocked(window, game) or game.dialog and game.dialog.dialog_open then return end
-    local data = scene.terrain
+    local window, world = worker.pet_window, ctx.game.world
+    if window.checked_exit or window.scroll or not needs_return(window, ctx) then return end
+    local data = ctx.scene.terrain
     local target = data and data.return_map
-    if not target or target == world.map_id or data.status ~= "available" or not data.monster_spawns
-        or #data.monster_spawns == 0 or not game.scene.monsters_complete then return end
-    window.checked_exit = true
-    if idle.confirm_ground(ctx, {x=c.x, y=c.y, hp=c.hp, check_here=true}) then return end
+    if not target or target == world.map_id then return end
     local found
     for _, portal in ipairs(data.portals or {}) do
         if portal.target_map_id == target and portal.type == 2 and not portal.malformed
@@ -38,6 +39,8 @@ function M.return_portal(worker, ctx)
         end
     end
     if found then
+        -- 同一待发操作至多换图一次，目的地仍有怪时回到地面避险，不能来回穿门。
+        window.checked_exit = true
         window.request, worker.report.pet_refuge = nil, "return_portal"
         return {target_kind="crossing", map_id=world.map_id, target_map_id=target,
             portal=found.name, x=found.x, y=found.y}
@@ -50,12 +53,12 @@ function M.step(worker, ctx, scheduler)
     if c.id ~= window.character_id then return nil, "pet_target_changed" end
     if world.dead or c.hp == 0 then return nil, "character_dead" end
     if window.scroll then
-        if not window.scroll.sent and (blocked(window, game) or game.dialog and game.dialog.dialog_open) then
+        if not window.scroll.sent and not needs_return(window, ctx) then
             window.scroll = nil
             return
         end
         local phase, result = scroll.step(window.scroll, ctx)
-        if window.scroll.sent then worker.scroll_used = true end
+        if window.scroll.sent then worker.scroll_used, window.checked_exit = true, true end
         if phase == "failed" then return nil, result end
         if phase ~= "confirmed" then return end
         io_module.event(ctx, "agent/scroll", {before = window.scroll.before, after = result, map_id = world.map_id})
@@ -68,6 +71,17 @@ function M.step(worker, ctx, scheduler)
     if idle.confirm_ground(ctx) then
         window.request, worker.report.pet_refuge = nil, nil
         return true
+    end
+    -- 没有可信直达门再用已实测的回城卷，执行前重查风险，卷模块复核余量和实际扣卷。
+    if not window.checked_exit and not worker.scroll_used and (worker.report.scrolls or 0) > 10
+        and needs_return(window, ctx) then
+        for _, edge in ipairs(scroll.edges) do
+            if edge.verified and edge.from == world.map_id then
+                window.scroll = scroll.begin(ctx, edge)
+                window.request, worker.report.pet_refuge = nil, "returning"
+                return
+            end
+        end
     end
     local request = window.request
     if not request or request.map_id ~= world.map_id or request.scene_generation ~= world.scene_generation then
@@ -88,17 +102,6 @@ function M.step(worker, ctx, scheduler)
             return true
         end
         window.request = nil
-    elseif sample.reason == "no_refuge" and worker.job.purchase and not worker.scroll_used
-        and c.on_ground and c.x == sample.x and c.y == sample.y and not (game.dialog and game.dialog.dialog_open)
-        and (worker.report.scrolls or 0) > 10 then
-        -- 只在首购流程没有安全地面时借用已验证的直达回城卷。执行时仍由卷模块复核余量与扣卷。
-        for _, edge in ipairs(scroll.edges) do
-            if edge.verified and edge.from == world.map_id then
-                window.scroll = scroll.begin(ctx, edge)
-                window.request, worker.report.pet_refuge = nil, "returning"
-                return
-            end
-        end
     end
 end
 
