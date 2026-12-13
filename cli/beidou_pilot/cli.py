@@ -509,7 +509,13 @@ def _await_agent_sessions(
             if isinstance(value, dict) and "profession" in value:
                 return {"agent_sessions": found, "profession": value["profession"]}
         time.sleep(AGENT_SESSION_POLL_SECONDS)
-        scripts = bridge.snapshot().get("scripts", [])
+        # 已受理的主控可能立即复活换图。只重读状态，不能重发 start。
+        try:
+            scripts = bridge.snapshot().get("scripts", [])
+        except ClientError as error:
+            if error.code != "stale_bridge_state" or time.monotonic() >= deadline:
+                raise
+            continue
         found = _agent_session_ids(scripts, package_root)
     return {"agent_sessions": found}
 
@@ -624,7 +630,7 @@ def start_default_bot(
         except OSError as error:
             raise ClientError("bot_autostart_record_failed", "无法记录机器人自动启动尝试，未发布请求。") from error
     if not use_legacy and maintenance_supported():
-        from . import supply_catalog
+        from . import condition_catalog, supply_catalog
         from .control_lease import TOKEN_ENV, require_workflow_character
 
         # 只有无限期运行的主控才可交还控制权后续启，不能把有限脚本延长为常驻。
@@ -641,6 +647,15 @@ def start_default_bot(
             extra["supply_catalog"] = str(catalog_path)
             if catalog_error:
                 extra["supply_error"] = catalog_error
+        condition_path = backend.runtime.run_dir / "agent-condition.tsv"
+        try:
+            condition_catalog.prepare(backend, condition_path, (state.get("character") or {}).get("job"))
+        except ClientError as error:
+            if error.code != "condition_catalog_unavailable":
+                raise
+            extra["condition_error"] = error.code
+        else:
+            extra["condition_catalog"] = str(condition_path)
         resume = os.environ.get("BEIDOU_AGENT_RESUME")
         if resume:
             payload = json.loads(resume)
@@ -686,7 +701,7 @@ def start_default_bot(
             report.update(
                 _await_agent_sessions(
                     bridge,
-                    bridge.snapshot().get("scripts", []),
+                    [report["script"]] if report.get("script") else [],
                     controller_id=report["script_id"],
                     package_root=package_root,
                 )

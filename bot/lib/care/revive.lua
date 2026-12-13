@@ -1,3 +1,4 @@
+-- 新旧主控共用同一套普通复活事务；何时发起与恢复哪个任务由调用方决定。
 local M = {}
 
 -- A request only owns the revive slot after the tick commits the intent.

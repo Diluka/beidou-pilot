@@ -43,6 +43,7 @@ nodes:
       - {kind: file, value: bot/test/test_hunt_integration.lua, description: 从清理到改道、保持任务、暂停与取消。}
 relations:
   - {from: hunt.loop, type: part_of, to: companion-bot, summary: 当前地图的持续狩猎由机器人按本端观察指挥。}
+  - {from: character-care.condition, type: invokes, to: hunt.loop, summary: 狩猎死亡时终止旧场景动作。新版主控确认复活、生命与返程后才重建任务。}
   - {from: hunt.loop, type: reads, to: game-observation.facts, summary: 只按新鲜的活怪、角色和场景做决定。}
   - {from: hunt.destination, type: part_of, to: hunt.loop, summary: 本轮清理结束或原战场失效后初选下一群。}
   - {from: hunt.redirect, type: part_of, to: hunt.loop, summary: 尚未接战时持续比较当前战场和其他候选。}
@@ -54,7 +55,7 @@ flows:
     startsAt: start
     steps:
       - {id: start, kind: action, name: 选择单攻和群攻，开始狩猎, summary: 可只选其中一项。都不选则自动搭配可用技能。, notes: 主动指定后不自动补另一个槽。群攻按可攻击对象数识别，不能把多段单体算成群攻。每次核对当前技能等级、装备、耗蓝和生命下限。Hunt 不直接按键。切换战场不重建任务，旧战场反馈不覆盖新决定。}
-      - {id: check, kind: decision, name: 现在能继续狩猎吗, summary: 全程检查停止指令、生命、资源和现场信息。, notes: 本图的停止条件适用于所有阶段。停止、新命令、换图、死亡或触及 HP 下限立即取消并放键。缺蓝、缺弹药且无替代技能时暂停。怪物列表没读全就不判清空。}
+      - {id: check, kind: decision, name: 现在能继续狩猎吗, summary: 全程检查停止指令、生命、资源和现场信息。, notes: 停止、新命令、换图、死亡或触及 HP 下限立即结束本图执行并放键。只有死亡时仍在执行的狩猎可在复活后由主控重新安排；已因低血量停止的不重启。缺蓝、缺弹药且无替代技能时暂停。怪物列表没读全就不判清空。}
       - {id: local, kind: decision, name: 本区还有合适的怪吗, summary: 附近能打到的飞行怪不要求脚下有平台。, notes: 初始窗口左右各 200、上下各 120 像素。地面怪同平台优先，邻层只选当前就能打到的。飞行怪以同端资源核实，不能根据一次离地或跳跃推断。战斗按当前受击框、朝向、射程和弹道复核；飞行怪只允许在已到达的接战平台局部调整，不跨层尾追。若整区连续两次观察为空或剩余对象都受阻，再比较下一群。}
       - {id: fight, kind: action, name: 先从当前位置打，再找立足点, summary: 能覆盖多只才优先群攻，单只优先单攻。, notes: 只有群攻也能出手。单体不为追求覆盖数挤入怪堆，能近身施法不强制远离。所有职业都可从邻台接战。战斗提出站位和朝向，移动负责执行。只在已授权的拳套战斗起跳后尝试一次初升投镖，贴身先拉距。导航跳跃和攀绳不出镖。原生派发不等于命中。已接战后不因别处多刷几只就折返。}
       - {id: pick, kind: decision, name: 下一群在哪里, summary: 只按主攻类型统计可达怪群，同数选好走的。, concept: hunt.destination, notes: 未选则不限。按本图怪物模板号匹配当拍实例，刷新后新出现的同类也参与。其它怪不吸引转场，不单独追击；挡路时允许清理，群攻覆盖的其它怪也能一起打。}

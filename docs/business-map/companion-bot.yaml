@@ -66,7 +66,7 @@ nodes:
         description: 常驻优先级、命令抢占和 idle 模式接线。
   - id: companion-bot.revive-on-demand
     kind: scenario
-    name: 收到动作指令后按需复活
+    name: 旧版收到动作指令后按需复活
     summary: 死亡时结束旧动作并放键；仅在新的合法指令需要角色存活时尝试复活，确认恢复后执行该指令。
     aliases: [死亡待命, 按需复活]
     anchors:
@@ -75,7 +75,7 @@ nodes:
         value: main
         description: 常驻指令的死亡门禁、放键及恢复后派发。
       - kind: symbol
-        file: bot/legacy/lib/recovery.lua
+        file: bot/lib/care/revive.lua
         value: M.step
         description: 等待原版确认框，区分失败与已派发未确认，并核对同角色恢复。
       - kind: symbol
@@ -339,7 +339,7 @@ flows:
       - {from: room, to: clear, when: 否}
       - {from: steer, to: clear}
   - id: companion-bot.revive-on-demand.flow
-    name: 从死亡待命到按需恢复
+    name: 旧版从死亡待命到按需恢复
     summary: 保留一个等待恢复的新动作指令；复活确认后派发，失败或取消后不补跑。
     scenario: companion-bot.revive-on-demand
     startsAt: stop

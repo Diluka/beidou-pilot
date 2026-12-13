@@ -333,6 +333,8 @@ workbenches/workbench dev/NAME skill-up-reconcile 1000 --request-id 0123456789ab
 
 ## 正常复活
 
+新版机器人运行时，`quick revive` 将请求交给当前主控，按实例、角色和会话核对，同一轮自动复活不另点一次。回执等到同一角色恢复且位置可见才成功。未启动机器人且没有活动输入时才走独立复活路径。死亡时启动新版主控，复活换图会暂停原生采样；发现子会话时只在原期限内重读过期快照，不重发启动请求。
+
 `revive` 提交一次普通复活请求。HP 已知为正时返回 `already_alive` 且不发送请求；角色或 HP 读数不可用时拒绝操作。命令调用共享 tick Lua 的 `player.revive()`，只在唯一已识别复活窗口及其启用的确认按钮可验证时调用原版窗口确认动作。若默认 Bot 的动态会话已结束、只剩生存会话运行，确认没有遗留输入后可复活，无需取消生存会话。请求派发不表示恢复成功：命令只在同一角色 ID 的 HP 为正、地图与位置有效且复活窗口消失时返回 `revived`。超时或身份变化时停止，不重发。
 
 ## AP 自动分配
@@ -499,7 +501,7 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 - 指定的技能无效或尚未学习时，管理器会拒绝请求。狩猎中魔力或弹药不足且没有可替代攻击时，机器人暂停出手和追怪，等条件恢复后再继续。
 - 管理器受理后命令立即返回 `status=accepted` 和 `request_id`。这只说明受理，不代表已经出手或完成。用 `tools/botctl targets dev/NAME` 查看 `hunt` 中对应请求的实时阶段和原因；等待回执超时时先核对状态，不要重复提交。
 - 新版移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
-- 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。
+- 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
 
 如果只需移动到指定地点，可单独使用快捷移动：
 

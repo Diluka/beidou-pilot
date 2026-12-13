@@ -30,11 +30,13 @@ local function parse(text)
         if known[id] or stack == 0 then return end
         local group = id // 10000
         local ammo = group == 207 or group == 233
-        if #fields ~= (ammo and 8 or 7) then return end
+        local mixed = group >= 200 and group <= 202 and fields[8] == 1
+        if #fields ~= ((ammo or mixed) and 8 or 7) then return end
         local item = { item_id = id, req_level = level }
         if group >= 200 and group <= 202 then
             if hp + mp + hpR + mpR == 0 then return end
             item.recovery = { hp = hp, mp = mp, hpR = hpR, mpR = mpR }
+            item.mixed = mixed
         elseif hp + mp + hpR + mpR ~= 0 or (group ~= 206 and group ~= 207 and group ~= 233
             and id ~= 2030000 and id ~= result.food_id) then
             return
