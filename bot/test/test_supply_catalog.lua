@@ -7,9 +7,9 @@ local text = "1\t2120000\t7\t1\n"
     .. "2000002\t150\t10\t0\t0\t50\t25\n"
     .. "2030000\t100\t0\t0\t0\t0\t0\n"
     .. "2060000\t2000\t0\t0\t0\t0\t0\n"
-    .. "2070000\t500\t10\t0\t0\t0\t0\n"
+    .. "2070000\t500\t10\t0\t0\t0\t0\t1\n"
     .. "2120000\t200\t0\t0\t0\t0\t0\n"
-    .. "2330000\t800\t10\t0\t0\t0\t0\n"
+    .. "2330000\t800\t10\t0\t0\t0\t0\t0\n"
     .. "1\t10\t20\t3\t2000001\t2030000\t2120000\n"
 
 local path = os.tmpname()
@@ -29,6 +29,7 @@ assert(items[2000002].req_level == 10 and items[2000002].recovery.hpR == 50 and 
 assert(items[2030000].stack_max == 100 and items[2060000].stack_max == 2000 and items[2120000].stack_max == 200)
 assert(items[2070000].base_stack_max == 500 and not items[2070000].stack_max and items[2070000].basic)
 assert(items[2330000].base_stack_max == 800 and not items[2330000].stack_max and items[2330000].basic)
+assert(items[2070000].recharge_priced and items[2330000].recharge_priced == false)
 assert(read((text:gsub("2120000\n$", "2330000\n"))).shops[1].recharge)
 local shop = catalog.shops[1]
 assert(shop.map_id == 1 and shop.npc_id == 10 and shop.shop_id == 20 and shop.recharge == false)
@@ -38,6 +39,7 @@ local care = plan.compile(assert(read(items_only)))
 assert(#care.shops == 0 and #care.medicines == 2 and care.by_id[2120000].stack_max == 200)
 
 for _, invalid in ipairs({
+    text:gsub("0\t1\n2120000", "0\t2\n2120000"), text:gsub("0\t1\n2120000", "0\n2120000"),
     "2\t2120000\t0\t0\n", items_only:gsub("^2", "1"),
     "", "return {}\n", text:sub(1, -2), text .. "1\n", text:gsub("^1", "2"), text:gsub("100", "0", 1),
     text:gsub("2000002", "2000001"), text:gsub("150", "1e3"), text:gsub("150", "\t150"),

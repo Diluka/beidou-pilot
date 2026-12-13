@@ -25,10 +25,12 @@ local function parse(text)
     local known, locations = {}, {}
     for i = 1, header[3] do
         local fields = row()
-        if not fields or #fields ~= 7 then return end
+        if not fields or #fields < 7 then return end
         local id, stack, level, hp, mp, hpR, mpR = table.unpack(fields)
         if known[id] or stack == 0 then return end
         local group = id // 10000
+        local ammo = group == 207 or group == 233
+        if #fields ~= (ammo and 8 or 7) then return end
         local item = { item_id = id, req_level = level }
         if group >= 200 and group <= 202 then
             if hp + mp + hpR + mpR == 0 then return end
@@ -37,7 +39,9 @@ local function parse(text)
             and id ~= 2030000 and id ~= result.food_id) then
             return
         end
-        if group == 207 or group == 233 then
+        if ammo then
+            if fields[8] > 1 then return end
+            item.recharge_priced = fields[8] == 1
             item.base_stack_max = stack
             item.basic = id == 2070000 or id == 2330000
         else

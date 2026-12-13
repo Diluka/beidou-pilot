@@ -523,6 +523,43 @@ class AgentOperationTest(unittest.TestCase):
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(len(self.actions), 1)
 
+    def test_confirmed_teleport_waits_only_for_fresh_arrival_observation(self):
+        self.move()
+        self.supervisor.sleep = lambda _: None
+        pending = [
+            {"ok": False, "error": {"code": "stale_bridge_state"}},
+            {"ok": True, "data": dict(self.state, ready=False, map_id=None, character=None)},
+        ]
+
+        def observe(args, timeout):
+            if self.actions and args == ["bridge", "status"] and pending:
+                return pending.pop(0)
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = observe
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(pending)
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.resumes[0]["result"]["map_id"], 200)
+
+    def test_arrival_with_another_character_is_not_a_transient(self):
+        self.move()
+        self.after.update(ready=False, map_id=None, character={"id": 8})
+        self.supervisor.sleep = lambda _: self.fail("角色改变时不能等待")
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+        self.assertIn("角色已变化", self.fence()["message"])
+        self.assertFalse(self.resumes)
+
+    def test_arrival_observation_expires_without_clicking_again(self):
+        self.move()
+        self.after.update(ready=False, map_id=None)
+        self.supervisor.sleep = lambda _: None
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(self.resumes)
+
     def test_teleport_report_alone_does_not_confirm_a_new_scene(self):
         self.handoff["operation"] = {"kind": "teleport", "destination": 200}
         self.response["data"] = {"status": "arrived", "character_id": 7, "request_id": SESSION, "map_id": 200}

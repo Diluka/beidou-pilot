@@ -174,7 +174,7 @@ flows:
         kind: action
         name: 按当前武器补适用弹药
         summary: 箭矢目标 2 组。飞镖和枪弹同一规则，各以 8 组为目标。
-        notes: 飞镖和枪弹逐槽盘点。空组仍持有，等级不足也不算缺组；可用组按实际容量在原槽充值。确实缺组且确认商店可初购合适的基础组才补新组，不能用买新组替代充值。充值核对原槽，初购核对唯一新增满组。
+        notes: 飞镖和枪弹逐槽盘点。空组仍持有，等级不足也不算缺组。无有效充值单价或不在消费页的初学者标仍计组数及余量，明确记录未充满，不为它换店。其他可充组按实际容量在原槽充值。仅在确实缺组且有基础商品时补新满组。
       - {id: shop, kind: decision, name: 还有能补货的可达商店吗？, summary: 先比需求覆盖，同等覆盖优先本图，再比较换图次数和路费。}
       - {id: travel, kind: decision, name: 能到店并确认商人吗？, summary: 委托统一跨图，到图后接近唯一匹配的商人。, concept: agent-care.travel}
       - {id: dialog, kind: decision, name: 是否为意外出现的任务说明页？, summary: 保留原目标，核对唯一窗口、任务代理、说明类型和结束按钮。交易与选择窗口不代答。}
@@ -230,7 +230,7 @@ flows:
         notes: 传送计一段，须付得起且直达或能从城镇、练级图接上门户。通用卷 2030000 只纳入已验证落点且全程用后仍留 10 张的方案。同样长的路线优先用卷。
       - {id: scroll, kind: action, name: 用一张通用卷回城, summary: 仅限 100030000 到 100000000。同一主控会话最多一次，确认换场和扣卷才继续。}
       - {id: portal, kind: action, name: 接近并通过本段门户, summary: 按当前地图和指定出口通行。}
-      - {id: teleport, kind: action, name: 通过快捷服务传送一次, summary: 放开输入后交接，核对实际费用和落点。, concept: world-interaction.quick-service}
+      - {id: teleport, kind: action, name: 通过快捷服务传送一次, summary: 放开输入后交接，核对实际费用和落点。, notes: 已实到且扣款匹配后，主控只等待新鲜的同角色落地状态，绝不重发传送。身份变化或未确认时记录失败项。, concept: world-interaction.quick-service}
       - {id: check, kind: decision, name: 本段结果符合预期吗？, summary: 确认实际到图才继续；落地对话结束后只走剩余路程。, notes: 已核实的意外探索说明页只点一次结束，其他窗口释放前不再发出移动、传送或用卷。继续观察已派发步骤的结果。}
       - {id: arrived, kind: outcome, name: 已到目标地图, summary: 把后续定位、购物或任务恢复交还调用方。}
       - {id: stop, kind: outcome, name: 不再推进本段行程, summary: 无可用路线、落点不符或交易不明时不重复付费。}
