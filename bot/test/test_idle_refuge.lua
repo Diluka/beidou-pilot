@@ -41,6 +41,7 @@ local function scenario(root)
         poll = function() local batch = queue; queue = {}; return {events = batch} end,
     }
     game.player = {
+        status = function() return {slots={item={}}} end,
         move = function(dir) e.held = dir; return true end,
         jump = function(held) e.jump = held ~= false; return true end,
         stop = function(scope) assert(scope == "owned"); e.held, e.jump = nil, false; return true end,
@@ -344,6 +345,19 @@ do
     assert(not step(6) and worker.pet_window.operation.kind == "pet_wear")
     local pending = worker.pet_window.operation.item_id
     maintenance.cancel(worker)
+    -- 有直通本图回城点的普通门时，避免再跨过危险刷怪层。保留原物品，不重做购买。
+    f.c.x, f.c.y = 20, 100
+    f.data.return_map = 2
+    f.data.monster_spawns = {{x=60,y=100}}
+    f.data.portals = {{name="east",type=2,x=250,y=99,target_map_id=2}}
+    resume({resume = {kind = "pet", auto = true}, operation = {kind = "pet_login", item_id = id, slot = 1}},
+        {ok = true, status = "active"})
+    local crossing = assert(step(6.1))
+    assert(crossing.kind=="move" and crossing.request.portal=="east" and crossing.request.target_map_id==2)
+    assert(worker.pet_window.operation.kind=="pet_wear" and worker.pet_window.operation.item_id==pending)
+    maintenance.cancel(worker)
+    f.data.return_map, f.data.monster_spawns, f.data.portals = nil, {}, nil
+    f.c.x, f.c.y = 150, 40
     -- 新会话只凭本次完整库存和出战回执续穿，登录快照并不能证明已经穿好。
     care.login_equipment = {["23"] = pending}
     resume({resume = {kind = "pet", auto = true}, operation = {kind = "pet_login", item_id = id, slot = 1}},

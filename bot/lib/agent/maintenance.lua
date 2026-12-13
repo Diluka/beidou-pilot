@@ -61,6 +61,10 @@ function M.new(context)
         self.scroll_used, self.notice_generation = self.job.scroll_used, self.job.notice_generation
         self.pet.done, self.pet.reason = self.job.kind ~= "pet" and self.job.pet_reason ~= nil, self.job.pet_reason
         if self.job.kind == "supply" then self.cycle = new_cycle(self.job) end
+        if self.job.kind == "pet" and self.job.pending_pet and receipt.operation.kind == "dismiss_notice" then
+            self.pet_window = {operation = self.job.pending_pet, character_id = receipt.character_id, checked_exit = true}
+            self.job.pending_pet = nil
+        end
         self.report.supply = self.job.kind
     end
     return self
@@ -632,12 +636,28 @@ function M.step(self, context, status, busy, has_request, scheduler)
         self.next_check = now + 1
         if self.feeding then return end
     end
+    if self.pet_window and self.receipt then
+        local reason = return_from_operation(self, context)
+        if reason then return finish(self, context, reason) end
+    end
     if not self.pet_window and not self.pet.done and (not self.job or self.job.kind == "pet") then
         local result = check_pet(self, context, busy or has_request or self.suppress)
         if result and result.kind == "finish" then return result end
         if result then self.pet_window = {operation = result, character_id = game.character.id} end
     end
     if self.pet_window then
+        local dialog = game.dialog
+        if dialog and dialog.dialog_open and notice_page(dialog) and not self.pet_window.scroll then
+            -- 仅暂存尚未发出的下一步，不得重新处理商城成交回执。
+            local result = wait_dialog(self, context)
+            if self.handoff then
+                self.job.pending_pet = self.pet_window.operation
+                self.pet_window = nil
+            end
+            return result
+        end
+        local portal = pet_refuge.return_portal(self, context)
+        if portal then return move(self, portal) end
         local ready, reason = pet_refuge.step(self, context, scheduler)
         if reason then return finish(self, context, reason) end
         if ready then return handoff(self, context, self.pet_window.operation) end

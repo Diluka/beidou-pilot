@@ -115,7 +115,7 @@ function M.confirm_ground(ctx, point)
     end
     if c.x ~= point.x or c.y ~= point.y or c.hp < point.hp then return false end
     local _, reason, anchor = choose({verify = true}, world_module.observe(ctx), data, true)
-    return reason == "clear" or reason == "safe_platform" and anchor == point.anchor
+    return reason == "clear" or reason == "safe_platform" and (point.check_here or anchor == point.anchor)
 end
 
 function M.step(ctx, env, epoch, advance, ground_only)

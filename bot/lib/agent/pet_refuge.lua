@@ -15,6 +15,35 @@ function M.confirm(window, ctx)
     return not blocked(window, ctx.game) and idle.confirm_ground(ctx, window.landing)
 end
 
+-- 仅考虑本图资源所指的直达普通出口，目的地是否安全仍按实际落点复核。
+-- 不让角色为找高台反复穿越刷怪层，也绝不把脚本门、付费传送当作回城。
+function M.return_portal(worker, ctx)
+    local window, game, scene = worker.pet_window, ctx.game, ctx.scene
+    local world, c = game.world, game.character
+    if window.checked_exit or not worker.job.purchase or window.character_id ~= c.id or not c.on_ground
+        or not scene or scene.map_id ~= world.map_id or scene.scene_generation ~= world.scene_generation
+        or scene.character_id ~= c.id or blocked(window, game) or game.dialog and game.dialog.dialog_open then return end
+    local data = scene.terrain
+    local target = data and data.return_map
+    if not target or target == world.map_id or data.status ~= "available" or not data.monster_spawns
+        or #data.monster_spawns == 0 or not game.scene.monsters_complete then return end
+    window.checked_exit = true
+    if idle.confirm_ground(ctx, {x=c.x, y=c.y, hp=c.hp, check_here=true}) then return end
+    local found
+    for _, portal in ipairs(data.portals or {}) do
+        if portal.target_map_id == target and portal.type == 2 and not portal.malformed
+            and (not portal.script or portal.script == "") and portal.name and portal.name ~= "" and portal.x and portal.y then
+            if found then return end
+            found = portal
+        end
+    end
+    if found then
+        window.request, worker.report.pet_refuge = nil, "return_portal"
+        return {target_kind="crossing", map_id=world.map_id, target_map_id=target,
+            portal=found.name, x=found.x, y=found.y}
+    end
+end
+
 function M.step(worker, ctx, scheduler)
     local window, game = worker.pet_window, ctx.game
     local world, c = game.world, game.character

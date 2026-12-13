@@ -144,6 +144,13 @@ class SceneTerrainContract(unittest.TestCase):
             self.assertEqual([], result["data"]["portals"])
             self.assertNotIn("terrain", result["data"])
 
+    def test_only_actual_local_return_field_is_projected(self) -> None:
+        for value in (100000000, "100000000", 0, 999999999):
+            properties = map_properties()
+            properties["info"] = {"returnMap": value}
+            for result in self.query(properties):
+                self.assertEqual(result["data"].get("return_map"), 100000000 if value == 100000000 else None)
+
     def test_monster_life_records_publish_static_spawn_coordinates(self) -> None:
         properties = map_properties()
         properties["life"] = {

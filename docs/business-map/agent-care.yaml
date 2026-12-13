@@ -101,7 +101,7 @@ flows:
     startsAt: owns
     steps:
       - {id: owns, kind: decision, name: 角色已拥有宠物吗？, summary: 先核对完整角色快照和现金栏，均无宠才查看商城已购清单。}
-      - {id: safe, kind: decision, name: 开商城前已到安全位置吗？, summary: 在野图先走待机避险，复核当前站位和怪物威胁。, notes: 无安全地面时仅考虑已核实落点且有余量的回城卷，不与其他移动目标并行。未能确认安全则延后；新指令优先。, concept: companion-bot.idle-refuge}
+      - {id: safe, kind: decision, name: 开商城前已到安全位置吗？, summary: 野图复核当前站位和怪物威胁，必要时先回城。, notes: 首购、续穿需要避险时优先走唯一直接通往本图回城点的普通门，否则寻找安全地面。无安全地面时才考虑已核实落点且有余量的回城卷。新指令优先。, concept: companion-bot.idle-refuge}
       - {id: locker, kind: decision, name: 能确认保管箱为空且背包放得下吗？, summary: 清单截断、赠品未决、有已购物品或空格不足时均不购买。}
       - {id: budget, kind: decision, name: 选定的整套商品点券够买吗？, summary: 在同一商城核实宠物、功能装备和配饰的总价。, notes: 主控预先随机选一只，只选一次。扣除自带能力，不重复购买；只接受已核实的在售单品和现价。余额等于总价即足够。}
       - {id: claim, kind: decision, name: 请求一次新人福利后够吗？, summary: 重读实际点券并复核原清单，不换宠、不重复领取。, concept: world-interaction.quick-service}
