@@ -123,7 +123,7 @@ function M.observe(ctx)
         world.mobs = {}
         for _, monster in ipairs(monsters) do
             local mob = project_entity(monster, {
-                object_id = {"object_id", "id"}, template_id = {"template_id", "monster_id"},
+                object_id = {"object_id", "id"}, template_id = {"template_id", "monster_id"}, name = {"name"},
                 x = {"x"}, y = {"y"}, active = {"active"},
                 hp_sequence = {"hp_sequence"}, hp_source = {"hp_source"},
                 attack_rect = {"attack_rect"}, can_fly = {"can_fly"},

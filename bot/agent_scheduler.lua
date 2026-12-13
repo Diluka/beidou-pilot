@@ -82,7 +82,7 @@ local function request_spec(request)
         }
     end
     if request.kind == "combat" then
-        local directive = {mode = request.mode}
+        local directive = {mode = request.mode, mob_ids = request.mob_ids}
         copy_directive_fields(request, directive)
         if type(request.object_ids) == "string" then directive.object_ids = request.object_ids end
         if type(request.map_id) == "number" then directive.map_id = request.map_id end

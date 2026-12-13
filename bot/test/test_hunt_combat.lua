@@ -426,4 +426,50 @@ assert(e.step().jump_id)
 e.c.on_ground, e.c.physics.velocity.y, e.c.y = false,-350,78
 assert(e.step(.06).reason == "jump_interrupted" and not e.held)
 nav.platforms = saved
+-- 偏好只决定主动追击，挡路、同一发群攻、沿途防御均可包含其他类型。
+local function typed(id, x, template, y)
+    local target = mob(id, x, y)
+    target.template_id = template
+    return target
+end
+e = fire()
+e.task.mob_ids = "100101"
+e.w.mobs = {typed(1,45,100100), typed(2,110,100101)}
+s = e.step()
+assert(s.tactic == "area" and s.count == 1 and s.target_id == 2 and e.held == 2111002)
+e.w.mobs = {typed(1,45,100100), typed(3,75,130101)}
+assert(e.step(1.2).phase == "area_empty" and not e.held and e.casts == 1)
+e.w.mobs = {typed(1,45,100100), typed(3,75,130101), typed(4,180,100101)}
+assert(e.step(1.2).tactic == "single" and e.held == 2001005 and e.attack.target_id == 4)
+
+e = setup()
+e.task.mob_ids = "100101"
+e.order(1,"fight").region_right = 650
+e.w.mobs = {typed(1,-90,130101), typed(2,135,100100), typed(3,550,100101), typed(4,70,130101,60)}
+s = e.step()
+assert(s.count == 1 and s.tactic == "clear_path" and e.attack.target_id == 2 and not s.x)
+e.w.mobs[2] = typed(2,-120,100100)
+s = e.step(1.2)
+assert(s.phase == "positioning" and s.target_id == 3 and not e.held and e.casts == 1)
+e.w.mobs[3] = typed(3,550,130101)
+assert(e.step().phase == "area_empty" and not e.held)
+
+for _, defense in ipairs({true, false}) do
+    e = setup(defense)
+    e.task.mob_ids = "100101"
+    e.order(1,"travel")
+    e.move(1,"executing")
+    e.w.mobs = {typed(1,-80,130101), typed(2,165,100100), typed(3,260,100101)}
+    s = e.step()
+    assert(not s.can_engage and s.count == 0)
+    assert(defense and e.attack.target_id == 2 or not defense and not e.attack)
+end
+e = thief(false)
+e.c.attack_profile.move_action = 4
+e.task.mob_ids = "100101"
+e.order(1,"fight")
+e.w.mobs = {typed(2,130,100100), typed(3,190,100101)}
+assert(e.step().target_id == 3 and e.held == 4001344, "intervening mob may receive the shot")
+e.w.mobs[1] = typed(2,35,100100)
+assert(e.step(1.2).phase ~= "engaged" and not e.held, "keep close swing guard for all mobs")
 print("hunt combat directive and coordination tests passed")

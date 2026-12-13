@@ -231,7 +231,7 @@ flows:
     scenario: companion-bot.quick-combat
     startsAt: request
     steps:
-      - {id: request, kind: action, name: 选择范围和技能, summary: 默认自动选技，可锁定区域目标或指定怪物。}
+      - {id: request, kind: action, name: 选择范围和技能, summary: 区域内可多选主攻类型，或另行指定具体怪物。, notes: 区域连续在本轮范围内重新选取同类；区域锁定只锁一只符合条件的实例。指定对象不与类型混用。区域清空本轮结束，需要持续等新怪时使用全图狩猎。}
       - {id: observe, kind: decision, name: 还能继续战斗吗, summary: 核对指令、地图、血量、目标和进展。}
       - {id: skill, kind: decision, name: 有可用攻击吗, summary: 检查已学等级、职业、装备、弹药、蓝量及射程依据。, notes: 自动时优先选可核验的单体技能。显式选择不可用时说明原因，不换成其他攻击；仅新手无攻击技能时允许已核验普攻。}
       - {id: aim, kind: decision, name: 当前站位能否出手, summary: 比对真实怪物判定框、朝向和弹道。}

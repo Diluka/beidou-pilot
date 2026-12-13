@@ -23,7 +23,7 @@ local function pack(mobs, id, x, count, y)
             attack_rect = {left = px-16, right = px+16, top = y-31, bottom = y}}
     end
 end
-local function scenario(navigation, spawns)
+local function scenario(navigation, spawns, mob_ids)
     navigation = navigation or nav
     local c = {id = 7, x = 0, y = 100, hp = 100, max_hp = 100, on_ground = true, action_idle = true,
         magic_origin_is_caster = true, job = 200, mp = 150, skills_complete = true,
@@ -31,7 +31,7 @@ local function scenario(navigation, spawns)
     local world = {map_id = 1, scene_generation = 8, ready = true, character = c, mobs = {}, monsters_complete = true}
     local scene = {terrain = {status = "available", navigation = navigation, monster_spawns = spawns or {}}}
     local spec = {kind = "hunt", map_id = 1, character_id = 7, scene_generation = 8,
-        hp_floor = 0.3, request_id = "hunt1", avoid_damage = true}
+        hp_floor = 0.3, request_id = "hunt1", avoid_damage = true, mob_ids = mob_ids}
     local s, id
     local m, b, events, facts = {}, {}, {}, {}
     local env = {c = c, world = world, now = 0, face = "right", accepts = 0, moves = 0, casts = 0}
@@ -64,6 +64,7 @@ local function scenario(navigation, spawns)
         if topic == "hunt.decision" then assert(type(options) == "table") end
         if topic == "agent.handler_error" then error(value.reason) end
         if topic == "combat.accept" then env.accepts = env.accepts + 1 end
+        if topic == "combat.attack" then env.attack = value end
         if topic == "movement.accept" then env.moves = env.moves + 1 end
         events[#events+1] = {topic = topic, value = value}
     end
@@ -263,4 +264,38 @@ assert(#presses == 2 and presses[2] - presses[1] >= 1.2)
 assert(e.c.y == -600 and e.casts > 0 and e.accepts == 1 and e.moves == 1 and e.status().state == "active")
 e.cancel()
 assert(not e.direction and not e.skill)
+-- 不把当时的对象号当作名单。没有主攻时不清别的怪，等同类换实例后原任务继续。
+e = scenario(nil, nil, "100101,130101")
+e.mobs(2, 2, 8)
+for _, monster in ipairs(e.world.mobs) do monster.template_id = 100100 end
+assert(e.step(70).reason == "no_matching_monsters" and e.casts == 0 and not e.direction)
+e.world.mobs[3].template_id, e.world.mobs[4].template_id = 100101, 130101
+local preferred = e.step(14)
+assert(preferred.phase == "travel" and preferred.count == 2 and e.direction == "right")
+assert(e.attack.template_id == 100100, "along the route, a different type may be cleared")
+e.c.x = 950
+assert(e.step(13).phase == "fight" and e.read(protocol.state_topic("combat")).value.target_id == 11)
+local before = e.casts
+e.mobs(0, 1, 7)
+for _, monster in ipairs(e.world.mobs) do monster.template_id = 100100 end
+assert(e.step(40).reason == "no_matching_monsters" and e.casts == before)
+e.world.mobs[1].object_id, e.world.mobs[1].template_id = 9999, 100101
+assert(e.step(23).phase == "fight" and e.attack.target_id == 9999 and e.attack.template_id == 100101)
+assert(e.accepts == 1 and e.moves == 1 and e.casts > before)
+e.cancel()
+assert(not e.direction and not e.skill)
+
+-- 只去目标类型的刷点探查。静态记录永远不算活怪；无类型记录不可猜。
+local scout_map = dofile("bot/test/fixtures/synthetic.lua").navigation
+scout_map.platforms = {}
+for index, y in ipairs({100, 310, 520}) do
+    scout_map.platforms[index] = {index=index,left=0,right=800,open_left=true,open_right=true,segments={0,800,y,y}}
+end
+scout_map.walls, scout_map.ropes, scout_map.terrain_right = {}, {}, 800
+for k in pairs(scout_map.candidates) do scout_map.candidates[k] = {} end
+e = scenario(scout_map, {{x=25,y=310,template_id=100100}, {x=10,y=310}, {x=610,y=520,template_id=100101}}, "100101")
+e.c.x = 60
+local scout = e.step(80)
+assert(scout.phase == "scout" and scout.x == 610 and scout.y == 520 and e.casts == 0)
+e.cancel()
 print("hunt integration tests passed")

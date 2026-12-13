@@ -5,11 +5,11 @@ local range = require("lib.hunt_range")
 local space = require("lib.combat.space")
 local M = {}
 
-local function group(graph, world, field, skip)
+local function group(graph, world, field, skip, types)
     local groups, seen, flying = {}, {}, {}
     for _, mob in ipairs(world.mobs) do
         local id = tonumber(mob.object_id)
-        if id and id > 0 and not seen[id] and not (skip and skip[id])
+        if id and id > 0 and not seen[id] and not (skip and skip[id]) and (not types or types[mob.template_id])
             and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
             and type(mob.x) == "number" and type(mob.y) == "number"
             and (not field or mob.x >= field.left and mob.x <= field.right
@@ -34,8 +34,8 @@ local function group(graph, world, field, skip)
     return groups, flying
 end
 
-function M.members(graph, world, field, skip_ids)
-    local groups, flying = group(graph, world, field, skip_ids)
+function M.members(graph, world, field, skip_ids, types)
+    local groups, flying = group(graph, world, field, skip_ids, types)
     local members = groups[field.platform] or {}
     for _, mob in ipairs(flying) do members[#members + 1] = mob end
     return members
@@ -212,9 +212,9 @@ local function assess(graph, world, shot, field, mobs, options, arrivals, stance
 end
 
 function M.refresh(graph, world, shot, field, options)
-    local mobs = M.members(graph, world, field, options.skip_ids)
+    local mobs = M.members(graph, world, field, options.skip_ids, options.types)
     if #mobs == 0 then
-        if options.skip_ids and #M.members(graph, world, field) > 0 then return nil, "blocked" end
+        if options.skip_ids and #M.members(graph, world, field, nil, options.types) > 0 then return nil, "blocked" end
         return nil, "empty"
     end
     return assess(graph, world, shot, field, mobs, options, routes(graph, world.character, options), {}, 1)
@@ -229,7 +229,7 @@ local function before(a, b)
 end
 
 function M.scan(graph, world, shot, options)
-    local groups, flying = group(graph, world, nil, options.skip_ids)
+    local groups, flying = group(graph, world, nil, options.skip_ids, options.types)
     if not next(groups) and #flying == 0 then return {} end
     local arrivals = routes(graph, world.character, options)
     if #flying > 0 then

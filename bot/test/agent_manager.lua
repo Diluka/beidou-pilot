@@ -5,6 +5,7 @@ local can_write_result = false
 local mailbox = require("lib.io")
 package.loaded["lib.io"] = {
     encode = mailbox.encode,
+    event = function() end,
     poll = function() local result = commands; commands = {}; return result end,
     publish = function() return true end,
     move_result = function(_, id, reason)
@@ -21,9 +22,18 @@ local actor = {id = 42, x = 1, y = 2, job = 212, level = 150, hp = 90, max_hp = 
         ["2001005"] = {level = 20, name = "魔法双击", resource = {mad = 40, mpCon = 20, attackCount = 2}},
         ["2111002"] = {level = 1, name = "末日烈焰", resource = {mad = 60, mpCon = 21, mobCount = 6}},
     }}
+local mobs = {
+    {object_id = 7, template_id = 100100, name = "蜗牛", x = 15, y = 25, active = true, hp_percent = 50},
+    {object_id = 8, template_id = 100100, x = 50, y = 25, active = true},
+    {object_id = 8, template_id = 100100, x = 50, y = 25, active = true},
+    {object_id = 9, template_id = 100101, x = 19, y = 25, hp_percent = 0},
+    {object_id = 10, template_id = 100101, x = 17, y = 25, active = false},
+    {object_id = 11, template_id = 100102, name = '动态"怪', x = 60, y = 25, active = true},
+    {object_id = 12, x = 80, y = 25, active = true},
+}
 package.loaded["lib.world"] = {observe = function()
     return {ready = true, map_id = 1, scene_generation = 1, monsters_complete = true,
-        mobs = {{object_id = 7, x = 15, y = 25, active = true, hp_percent = 50}},
+        mobs = mobs,
         character = actor}
 end}
 package.loaded["lib.terrain"] = {
@@ -41,7 +51,10 @@ local context = {
         publish = function(topic, value) published[topic] = value end,
         read = function(topic) return facts[topic] end,
     },
-    scene = {terrain = {navigation = {}, portals = {
+    scene = {terrain = {navigation = {}, monster_spawns = {
+        {template_id = 100101, name = "蓝蜗牛"}, {template_id = 100101}, {template_id = 100100},
+        {template_id = 100103}, {template_id = 0}, {},
+    }, portals = {
         {index = 1, name = "east", x = 5, y = 6, target_name = "城镇"},
     }}},
     game = {scene = {npcs = {{name = 'A\n"B', x = 2, y = 3}}, players = {}}},
@@ -66,6 +79,11 @@ local text = read_targets()
 assert(text:find('A\\n\\"B', 1, true))
 assert(text:find('"mobs"', 1, true) and text:find('"object_id":7', 1, true),
     "targets should publish current monsters for web combat selection")
+assert(text:find('"mob_filter_supported":true', 1, true) and text:match('"object_id":7[^}]*"template_id":100100'))
+assert(#state.targets.mobs == 4 and not state.targets.mobs[4].template_id)
+assert(text:find('"mob_types":[{"count":2,"name":"蜗牛","template_id":100100},'
+    .. '{"count":0,"name":"蓝蜗牛","template_id":100101},'
+    .. '{"count":1,"name":"动态\\"怪","template_id":100102},{"count":0,"template_id":100103}]', 1, true))
 assert(text:find('"portals"', 1, true) and text:find('"name":"east"', 1, true),
     "targets should publish current map portals for web move selection")
 assert(text:find('"skills"', 1, true) and text:find('"id":4001334', 1, true)
@@ -103,6 +121,63 @@ facts["agent.goal.status"] = {value = {request_id = "fight", state = "done"}}
 manager.step(context, state)
 assert(results.fight == "ok" and not state.pending_moves.fight, "combat completion should write a quick result")
 
+-- 覆盖最大 CSV、真实请求 → 调度器 → 两类 Handler → 扁平执行器任务，核对 1024 字节限制。
+local full_ids = {}
+for i = 1, 32 do full_ids[i] = 2147483648 - i end
+local maximum = table.concat(full_ids, ",")
+assert(#maximum == 351)
+local schedule = setmetatable({}, {__index = _G})
+assert(loadfile("bot/agent_scheduler.lua", "t", schedule))()
+local protocol = require("lib.agent.protocol")
+local function assert_scheduled(request, expected)
+    local sent = {}
+    assert(protocol.flat(request) and #mailbox.encode(request) <= 1024)
+    assert(schedule.main({
+        state = {}, tick = {time = 30, script_id = string.rep("a", 32)},
+        shared = {
+            read = function(topic) if topic == "agent.goal.request" then return {value=request} end end,
+            publish = function(topic, value)
+                assert(protocol.flat(value) and #mailbox.encode(value) <= 1024, topic)
+                sent[topic] = value
+                return true
+            end,
+        },
+        events = {publish = function() return true end, poll = function() return {} end},
+    }))
+    assert(sent["agent.goal.status"].state == "active")
+    local task = sent["agent.task.combat"]
+    assert(task.mob_ids == expected and task.map_id == request.map_id and task.request_id == request.request_id)
+end
+local original_id = mobs[1].template_id
+mobs[1].template_id = full_ids[1]
+for _, mode in ipairs({"area_single", "area_continuous"}) do
+    local id = string.rep(mode == "area_single" and "s" or "c", 32)
+    commands = {{id = id, kind = "combat", mode = mode, _ok = true, session_id = "main", character_id = "42",
+        map_id = "1", mob_ids = maximum, skill_id = "2001005", hp_floor = "0.3",
+        region_left = "10", region_top = "20", region_right = "30", region_bottom = "40"}}
+    manager.step(context, state)
+    local filtered = published["agent.goal.request"]
+    assert(filtered.request_id == id and filtered.mob_ids == maximum and filtered.mode == mode)
+    assert_scheduled(filtered, maximum)
+    facts["agent.state.combat"] = {value = {request_id = id, phase = "engaged", skill_id = 2001005,
+        target_id = 7, attacks = 1, hits = 0}}
+    state.targets_at = nil
+    manager.step(context, state)
+    assert(read_targets():match('"combat":{[^}]*"mob_ids":"' .. maximum .. '"'))
+    for _, invalid in ipairs({
+        {map_id = "2", mob_ids = maximum, reason = "map_changed"},
+        {map_id = "1", mob_ids = "100101", reason = "target_not_found"},
+        {map_id = "1", mob_ids = "", reason = "invalid_mob_ids"},
+    }) do
+        commands = {{id = "wrong-filter", kind = "combat", mode = mode, _ok = true,
+            map_id = invalid.map_id, mob_ids = invalid.mob_ids,
+            region_left = "10", region_top = "20", region_right = "30", region_bottom = "40"}}
+        manager.step(context, state)
+        assert(receipts[#receipts]._reason == invalid.reason and state.active_request == filtered)
+    end
+end
+mobs[1].template_id = original_id
+
 -- 区域战斗没有可选目标时明确拒绝，而不是发一个只能等待的 Goal。
 local before_reject = #receipts
 commands = {{id = "fight-empty", kind = "combat", mode = "area_continuous", _ok = true,
@@ -133,6 +208,7 @@ context.tick.time = 5
 manager.step(context, state)
 text = read_targets()
 assert(text:find('"combat":{"request_id":"auto","phase":"engaged"', 1, true))
+assert(not text:find('"mob_ids"', 1, true), "unrestricted combat should not inherit the previous filter")
 progress.request_id = "old"
 context.tick.time = 7
 manager.step(context, state)
@@ -151,6 +227,9 @@ assert(text:find('"escort":{"request_id":"safe","phase":"travelling"', 1, true)
 commands = {{id = "wrong-run", kind = "hunt", _ok = true, session_id = "old"}}
 manager.step(context, state)
 assert(receipts[#receipts]._reason == "session_changed" and state.active_request.request_id == "safe")
+commands = {{id = "other-map", kind = "hunt", _ok = true, map_id = "0", mob_ids = "100100"}}
+manager.step(context, state)
+assert(receipts[#receipts]._reason == "map_changed" and state.active_request.request_id == "safe")
 -- 错槽与未学习的显式选择不能抢占已有指令，缺蓝则可受理并等待资源。
 for _, bad in ipairs({
     {skill_id = "2111002", reason = "skill_kind_mismatch"},
@@ -163,10 +242,11 @@ for _, bad in ipairs({
     assert(state.active_request.request_id == "safe")
 end
 commands = {{id = "hunt1", kind = "hunt", _ok = true, source = "cli", session_id = "main", character_id = "42",
-    map_id = "1", skill_id = "2001005", hp_floor = "0.4", avoid_damage = "0"}}
+    map_id = "1", skill_id = "2001005", hp_floor = "0.4", avoid_damage = "0", mob_ids = "100101,100103"}}
 manager.step(context, state)
 assert(state.active_request.kind == "hunt" and not state.active_request.avoid_damage and state.active_request.hp_floor == 0.4)
 assert(state.active_request.skill_id == 2001005 and not state.active_request.area_skill_id)
+assert(state.active_request.mob_ids == "100101,100103", "static spawns with no live mob still allow hunting")
 assert(not state.pending_moves.hunt1 and results.safe == "superseded" and receipts[#receipts]._ok)
 facts["agent.combat.directive"] = {value = {request_id = "hunt1", phase = "fight", version = 3, combat_id = "t7"}}
 local report = {task_id = "t7", request_id = "hunt1", hunt_version = 2, target_id = 77,
@@ -178,6 +258,7 @@ assert(state.hunt.phase == "fight" and state.hunt.target_id == 0 and not state.h
 report.hunt_version, context.tick.time = 3, 12
 manager.step(context, state)
 assert(state.hunt.target_id == 77 and read_targets():find('"tactic":"cross_platform"', 1, true))
+assert(read_targets():match('"hunt":{[^}]*"mob_ids":"100101,100103"'))
 facts["agent.combat.directive"].value.version, context.tick.time = 4, 13
 manager.step(context, state)
 assert(not state.hunt.tactic and state.hunt.target_id == 0, "a previous tactic must not leak into the next field")
@@ -190,10 +271,37 @@ manager.step(context, state)
 local area = published["agent.goal.request"]
 assert(receipts[#receipts]._ok and area.request_id == "only-area" and area.area_skill_id == 2111002 and not area.skill_id)
 actor.mp = 20
-commands = {{id = "pair", kind = "hunt", skill_id = "2001005", area_skill_id = "2111002", _ok = true}}
+commands = {{id = string.rep("b",32), kind = "hunt", skill_id = "2001005", area_skill_id = "2111002",
+    mob_ids = maximum, map_id = "1", _ok = true}}
 manager.step(context, state)
 local pair = published["agent.goal.request"]
 assert(receipts[#receipts]._ok and pair.skill_id == 2001005 and pair.area_skill_id == 2111002)
+assert_scheduled(pair, maximum)
+-- 用转职和领奖的真实收据做往返。宿主唤醒文件不携带模板，恢复依靠原主控快照。
+do
+    local root = context.state.bot_root .. "/mob-resume"
+    assert(os.execute("mkdir -p " .. root))
+    local cfg = assert(io.open(root .. "/config.conf", "w"))
+    cfg:write("target_job=212\n"); cfg:close()
+    local handoff = require("lib.agent.handoff")
+    local world = require("lib.world").observe(context)
+    local session = string.rep("f", 32)
+    local ctx = {tick={script_id=session}, state={bot_root=root}}
+    for kind, module in pairs({advance="lib.agent.profession", reward="lib.agent.rewards"}) do
+        local service = require(module)
+        local plan = assert(service.start(ctx, world))
+        local wake = assert(handoff.publish(ctx, state, world, kind, plan,
+            {reward="daily", history={day=1,character_id=actor.id,online={}}}))
+        assert(not wake.active_request and not wake.hunt)
+        ctx[kind .. "_resume"] = {session=session, status="confirmed"}
+        local restored = assert(service.start(ctx, world))
+        assert(restored.resume.mob_ids == maximum and restored.hunt.mob_ids == maximum)
+        assert(restored.resume.area_skill_id == 2111002 and restored.resume.skill_id == 2001005)
+        assert(os.remove(root .. "/" .. kind .. ".request"))
+        assert(os.remove(kind == "advance" and plan.path or root .. "/reward-state.lua"))
+    end
+    assert(os.remove(root .. "/config.conf"))
+end
 text = read_targets()
 assert(text:find('"auto_skill_id":2001005', 1, true) and not text:find('"auto_area_skill_id"', 1, true))
 assert(text:match('"id":2111002[^}]*"unavailable_reason":"mp_insufficient"'))
@@ -204,6 +312,7 @@ commands = {{id = "hunt2", kind = "hunt", source = "host", _ok = true}}
 manager.step(context, state)
 assert(state.active_request.avoid_damage and state.active_request.hp_floor == 0.3)
 assert(not state.active_request.skill_id and not state.active_request.area_skill_id, "automatic slots stay automatic")
+assert(not state.hunt.mob_ids and not state.active_request.mob_ids)
 text = read_targets()
 assert(text:find('"auto_area_skill_id":2111002', 1, true) and not text:find('"auto_skill_id"', 1, true))
 assert(text:find('"combat_unavailable":', 1, true), "an area skill must not enable single-target combat")
@@ -224,7 +333,8 @@ assert(published["agent.goal.request"].epoch == "again", "stop while idle restar
 local worker = require("lib.agent.maintenance")
 local original = worker.step
 local current = manager.new()
-current.active_request = {kind="combat",request_id="old-fight",command_id="external-id",mode="area_continuous"}
+current.active_request = {kind="combat",request_id="old-fight",command_id="external-id",mode="area_continuous",
+    mob_ids=maximum,map_id=101000000}
 current.pending_moves["old-fight"] = {}
 current.maintenance = {catalog={shops={{map_id=101000000}}},report={}}
 context.tick.script_id = string.rep("b",32)
@@ -240,7 +350,7 @@ worker.step = function(self)
 end
 manager.step(context,current)
 local resumed=current.active_request.request_id
-assert(resumed~="old-fight")
+assert(resumed~="old-fight" and current.active_request.mob_ids==maximum)
 worker.step = function() end
 facts["agent.goal.status"]={value={request_id="old-fight",state="cancelled"}}
 manager.step(context,current)
@@ -251,7 +361,7 @@ assert(results["external-id"]=="ok")
 -- 狩猎的旧场景已经失效，回原图后应重建狩猎，不写成移动回执。
 context.game.character = {id=42,hp=50,max_hp=100}
 current.active_request = {kind="hunt",request_id="old-hunt",character_id=42,map_id=101000000,
-    scene_generation=1,hp_floor=0.3,avoid_damage=true,skill_id=2001005,area_skill_id=2111002}
+    scene_generation=1,hp_floor=0.3,avoid_damage=true,skill_id=2001005,area_skill_id=2111002,mob_ids=maximum}
 current.hunt = {request_id="old-hunt",phase="starting"}
 worker.step = function(_,_,_,busy) assert(not busy); return {kind="start_supply"} end
 manager.step(context,current)
@@ -266,11 +376,13 @@ manager.step(context,current)
 assert(current.hunt.request_id~="old-hunt" and current.active_request.request_id==current.hunt.request_id)
 assert(current.active_request.scene_generation==3 and not current.pending_moves[current.hunt.request_id])
 assert(current.active_request.skill_id==2001005 and current.active_request.area_skill_id==2111002)
+assert(current.active_request.mob_ids==maximum and current.hunt.mob_ids==maximum)
 worker.step = original
 
 -- 穿过实际邮箱边界：两个技能号都需为正 int32，群攻不能漏进普通战斗或赶路命令。
 assert(os.execute("mkdir -p tmp/bot-test-build/hunt-cli/queue"))
 local inbox = {state = {bot_root = "tmp/bot-test-build/hunt-cli"}}
+local area_fields = "session_id=main\ncharacter_id=42\nmap_id=1\nregion_left=10\nregion_top=20\nregion_right=30\nregion_bottom=40\n"
 for index, case in ipairs({
     {"hunt", "skill_id=2001005\narea_skill_id=2111002"},
     {"hunt", "area_skill_id=2111002"},
@@ -279,13 +391,29 @@ for index, case in ipairs({
     {"hunt", "area_skill_id=1.5", "invalid_skill"},
     {"move", "area_skill_id=2111002", "unknown_field"},
     {"combat", "area_skill_id=2111002", "unknown_field"},
+    {"hunt", "map_id=0\nmob_ids=" .. maximum, nil, maximum},
+    {"hunt", "map_id=1\nmob_ids=", "invalid_mob_ids"},
+    {"hunt", "map_id=1\nmob_ids=001", "invalid_mob_ids"},
+    {"hunt", "map_id=1\nmob_ids=1,,2", "invalid_mob_ids"},
+    {"hunt", "map_id=1\nmob_ids=1,1", "invalid_mob_ids"},
+    {"hunt", "map_id=1\nmob_ids=" .. maximum .. ",1", "invalid_mob_ids"},
+    {"hunt", "mob_ids=1", "invalid_map_id"},
+    {"hunt", "map_id=-1\nmob_ids=1", "invalid_map_id"},
+    {"move", "map_id=1\nmob_ids=1", "unknown_field"},
+    {"combat", area_fields .. "mode=area_continuous\nmob_ids=100100,100101", nil, "100100,100101"},
+    {"combat", area_fields .. "mode=area_single\nmob_ids=" .. maximum, nil, maximum},
+    {"combat", area_fields .. "mode=objects\nobject_ids=7\nmob_ids=1", "invalid_mob_ids"},
+    {"combat", area_fields .. "proximity_range=90\nskill_id=2001005\nmob_ids=1", "invalid_mob_ids"},
+    {"combat", area_fields .. "mob_ids=2147483648", "invalid_mob_ids"},
 }) do
     local slot = assert(io.open(inbox.state.bot_root .. "/queue/slot1.cmd", "w"))
     slot:write("id=probe", index, "\nkind=", case[1], "\nsource=cli\nttl=0\n", case[2], "\n")
     slot:close()
     local command = assert(mailbox.poll(inbox, 1)[1])
     assert(command._ok == (case[3] == nil) and command._reason == case[3])
-    if command._ok then assert(command.area_skill_id == "2111002") end
+    if command._ok then
+        if case[4] then assert(command.mob_ids == case[4]) else assert(command.area_skill_id == "2111002") end
+    end
     assert(os.remove(command._path))
 end
 print("agent manager integration tests passed")

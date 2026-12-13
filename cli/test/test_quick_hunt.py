@@ -97,6 +97,53 @@ class QuickHuntTests(unittest.TestCase):
         self.assertEqual("1", self.fields["avoid_damage"])
         self.assertEqual([self.queue / "slot1.cmd"], list(self.queue.glob("*.cmd")))
 
+    def test_selected_types_and_dual_skills_use_the_observed_map(self):
+        ids = ",".join(str(2_147_483_647 - number) for number in range(32))
+        self.submit("--mob-ids", ids, "--skill-id", "1001004", "--area-skill-id", "1001005")
+        self.assertEqual(ids, self.fields["mob_ids"])
+        self.assertEqual("100", self.fields["map_id"])
+        self.assertEqual("1001005", self.fields["area_skill_id"])
+
+    def test_selection_map_must_match_before_and_during_submission(self):
+        with self.assertRaises(ClientError) as error:
+            self.submit("--mob-ids", "100100,100101", "--target-map-id", "99")
+        self.assertEqual("map_changed", error.exception.code)
+        with self.assertRaises(ClientError):
+            self.submit("--mob-ids", "100100", "--target-map-id", "100", final={**self.state, "map_id": 101})
+        self.assertFalse((self.queue / "slot1.cmd").exists())
+        self.observed["map_id"] = self.state["map_id"] = 0
+        self.submit("--mob-ids", "100100,100101", "--target-map-id", "0")
+        self.assertEqual("0", self.fields["map_id"])
+        self.assertEqual("100100,100101", self.fields["mob_ids"])
+
+    def test_invalid_types_never_become_an_unrestricted_hunt(self):
+        for ids in (
+            "",
+            ",",
+            ",1",
+            "1,",
+            "1,,2",
+            "1,1",
+            "0",
+            "01",
+            "+1",
+            "-1",
+            "１",
+            "1，2",
+            "1.0",
+            "1e2",
+            "1, 2",
+            "1\n",
+            "1\nmap_id=2",
+            "2147483648",
+            "9" * 5000,
+            ",".join(map(str, range(1, 34))),
+        ):
+            with self.subTest(ids=ids), self.assertRaises(ClientError) as error:
+                self.submit("--mob-ids", ids)
+            self.assertEqual("invalid_mob_ids", error.exception.code)
+        self.assertFalse((self.queue / "slot1.cmd").exists())
+
     def test_area_option_is_exclusive_to_hunt(self):
         for command in (["combat"], ["move", "platform", "1", "--avoid-damage"]):
             with self.subTest(command=command), self.assertRaises(ClientError):
@@ -106,6 +153,7 @@ class QuickHuntTests(unittest.TestCase):
         for option, values in [
             ("--skill-id", ["0", "2147483648", "1.5"]),
             ("--area-skill-id", ["0", "-1", "2147483648", "1.5"]),
+            ("--target-map-id", ["-1", "2147483648", "abc"]),
             ("--hp-floor", ["nan", "inf", "-0.1", "1.1"]),
             ("--proximity-range", ["100"]),
         ]:

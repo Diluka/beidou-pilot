@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from beidou_pilot.backend import ClientError
+from beidou_pilot.cli import dispatch, parser
 from beidou_pilot.quick_combat import quick_combat
 
 
@@ -23,7 +24,7 @@ class QuickCombatTests(unittest.TestCase):
             "scripts": [{"status": "running", "id": "session",
                          "module_root": "Z:\\opt\\beidou-pilot\\bot",
                          "modules": [{"name": "lib.agent.manager"}]}],
-            "character": {"x": 10, "y": 20},
+            "character": {"id": 7, "x": 10, "y": 20}, "map_id": 100, "ready": True,
         }
         self.observed = {"instance_id": "instance", "native_values_valid": True,
                          "character": {"id": 7}, "map_id": 100, "map_checksum_valid": True}
@@ -31,7 +32,7 @@ class QuickCombatTests(unittest.TestCase):
     def context(self):
         return self.agent_state, self.observed, {"id": 7}
 
-    def run_combat(self, result: str, **kwargs):
+    def run_combat(self, result: str, *, argv=None, final=None, **kwargs):
         calls = []
 
         def publish(queue, kind, request_id, *args, **publish_kwargs):
@@ -43,10 +44,13 @@ class QuickCombatTests(unittest.TestCase):
              patch("beidou_pilot.quick_combat._current_context", return_value=self.context()), \
              patch("beidou_pilot.quick_combat.BridgeClient") as bridge, \
              patch("beidou_pilot.quick_combat.publish_quick_command", side_effect=publish):
-            bridge.return_value.snapshot.return_value = self.agent_state
+            bridge.return_value.snapshot.return_value = final or self.agent_state
             merged = {"mode": "area_continuous", "half_width": 200, "half_height": 120}
             merged.update(kwargs)
-            result_value = quick_combat(self.backend, **merged)
+            if argv is not None:
+                result_value = dispatch(self.backend, parser().parse_args(["quick", "combat", *argv]))
+            else:
+                result_value = quick_combat(self.backend, **merged)
         return calls, result_value
 
     def test_area_combat_publishes_region_around_character(self):
@@ -67,6 +71,46 @@ class QuickCombatTests(unittest.TestCase):
         self.assertEqual(4001002, extra["skill_id"])
         self.assertEqual(90, extra["proximity_range"])
         self.assertEqual(0.3, extra["hp_floor"])
+
+    def test_template_ids_bind_both_area_modes_to_current_map(self):
+        for mode in ("area_continuous", "area_single"):
+            with self.subTest(mode=mode):
+                args = ["--mode", mode, "--mob-ids", "100100,2147483647"]
+                if mode == "area_single":
+                    args.extend(["--target-map-id", "100"])
+                calls, result = self.run_combat("ok", argv=args)
+                if mode == "area_continuous":
+                    self.assertIn("所选类型", result["message"])
+                extra = calls[0][1]["extra"]
+                self.assertEqual(mode, extra["mode"])
+                self.assertEqual("100100,2147483647", extra["mob_ids"])
+                self.assertEqual(100, extra["map_id"])
+                self.assertNotIn("object_ids", extra)
+
+    def test_malformed_and_incompatible_templates_are_rejected(self):
+        for options in (
+            {"mob_ids": ""},
+            {"mob_ids": "1,1"},
+            {"mob_ids": "1,"},
+            {"mob_ids": "１"},
+            {"mob_ids": "1", "mode": "objects", "object_ids": "10"},
+            {"mob_ids": "1", "object_ids": "10"},
+            {"mob_ids": "1", "proximity_range": 40, "skill_id": 1001004},
+        ):
+            with self.subTest(options=options), self.assertRaises(ClientError) as error:
+                self.run_combat("ok", **options)
+            self.assertEqual("invalid_mob_ids", error.exception.code)
+
+    def test_changed_map_never_publishes_selected_types(self):
+        for options in (
+            {"target_map_id": 101},
+            {"final": {**self.agent_state, "map_id": 101}},
+            {"final": {**self.agent_state, "ready": False}},
+        ):
+            with self.subTest(options=options), self.assertRaises(ClientError) as error:
+                self.run_combat("ok", mob_ids="100101", **options)
+            self.assertEqual("map_changed", error.exception.code)
+        self.assertFalse(list((self.queue / "done").glob("*")))
 
     def test_objects_mode_requires_and_forwards_ids(self):
         calls, _ = self.run_combat("ok", mode="objects", object_ids="7,9")
