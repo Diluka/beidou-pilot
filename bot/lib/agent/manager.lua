@@ -913,6 +913,11 @@ function M.step(context, state)
     state.condition = state.condition or condition.new(context, worker, state.profession.character_id)
     local plan = state.condition
     if not plan.dead and world.ready and actor and actor.id == plan.actor and actor.hp == 0 then
+        -- 调度器可能先看到了死亡，也可能在上一拍已经按生命下限结束狩猎。
+        local terminal = read_status(context)
+        if terminal and not (terminal.state == "failed" and terminal.reason == "character_dead") then
+            finish_pending(context, state, terminal)
+        end
         local previous = state.active_request
         cancel_active(context, state, "character_dead")
         state.profession.refuge, state.profession.landing = nil, nil
@@ -937,6 +942,7 @@ function M.step(context, state)
         end
         if not plan.death and world.ready and actor and actor.id == plan.actor and actor.hp and actor.hp > 0 then
             plan.dead, plan.failed = nil, nil
+            plan.unknown.hp, plan.unknown.mp = nil, nil -- 复活后的缺口属于新一条命。
         end
         for id, move in pairs(state.pending_moves) do
             if move.result_reason then finish_pending(context, state, {request_id = id}) end
@@ -957,8 +963,7 @@ function M.step(context, state)
     end
     local status = read_status(context)
     finish_pending(context, state, status)
-    -- 已经占用物品槽的宠物食品必须先撤槽并核对结果，不能被下一瓶恢复品覆盖。
-    local caring = not (worker and worker.feeding) and condition.step(plan, context, state, world)
+    local caring = condition.step(plan, context, state, world)
     if not caring and state.return_hunt and world.ready then
         local previous = state.return_hunt
         state.return_hunt = nil

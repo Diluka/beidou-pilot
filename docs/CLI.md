@@ -498,7 +498,7 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 - 指定的技能无效或尚未学习时，管理器会拒绝请求。狩猎中魔力或弹药不足且没有可替代攻击时，机器人暂停出手和追怪，等条件恢复后再继续。
 - 管理器受理后命令立即返回 `status=accepted` 和 `request_id`。这只说明受理，不代表已经出手或完成。用 `tools/botctl targets dev/NAME` 查看 `hunt` 中对应请求的实时阶段和原因；等待回执超时时先核对状态，不要重复提交。
 - 新版移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
-- 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。
+- 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
 
 如果只需移动到指定地点，可单独使用快捷移动：
 

@@ -195,7 +195,7 @@ end
 
 每条 `game.character.skills["技能ID"]` 还可带 `name`（名称）和 `resource`（当前已学等级的原始整数字段 `mpCon/hpCon/damage/mad/attackCount/mobCount/bulletCount/bulletConsume/range`，只含实际存在的项）。原生桥按需读取本端 `String/Skill.img` 和技能所属职业分组的 IMG；按资源目录、技能 ID 和等级缓存结果，换目录或重启客户端后重新读取。名称与等级资源独立，缺文件、缺等级或字段类型损坏不会抹掉已学等级，不补零。`mobCount` 是技能资源中的目标数，不是已命中的怪数，也不能用攻击段数或投射物数替代。`range` 不是通用命中距离，出手前仍须结合技能分支、被动、装备、怪物判定框和地形核验。
 
-buff 归 `game.character`，不在 `player.status()`。GUI 桥按 GIVE_BUFF/CANCEL_BUFF 收包跟踪维护该列表，`buffs_status` 为 `ok`；没有已跟踪的 buff 时是空列表。列表只反映本端已收包的事实，不通过服务端查询补齐，也不伪造未收到的记录。
+buff 归 `game.character`，不在 `player.status()`。GUI 桥按 GIVE_BUFF/CANCEL_BUFF 收包跟踪维护该列表，`buffs_status` 为 `ok` 时没有已跟踪的 buff 才是空列表。收包观察未启用时为 `unavailable`，不应据此补放技能或吃增益药。列表只反映本端已收包的事实，不通过服务端查询补齐，也不伪造未收到的记录。
 
 `game.character.pet_care` 只投影本次登录的本角色事件。`character_id` 必须与当前角色一致；`generation` 是登录或进入商城时的快照代次，不是普通换图的 `scene_generation`。`inventory_complete=true` 时才可据 `pets` 判断现金栏中的全部宠物，不能用空现金栏推断商城保管箱为空。每行包含原 `slot`、`item_id`、十进制字符串 `instance`、`active`、最近一次实际 `fullness` 与读数年龄 `age_ms`。`active_count` 只反映已核实的出战槽，不是所有权数量。未知不等于空槽或未出战。
 

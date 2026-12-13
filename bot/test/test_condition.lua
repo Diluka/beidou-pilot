@@ -200,6 +200,50 @@ assert(not step(24) and uses == 5, "cannot switch to weaker source after uncerta
 c.buffs = { { stat = "MATK", value = 10, buff_id = -2002003 } }
 assert(not step(25) and not plan.unknown[2002003])
 inv.items = {}
+-- 同一双恢复药不能以另一个资源为理由重放，包括回蓝途中突然低血。
+local both = medicine(2000005, 100, 100)
+for _, first in ipairs({ "hp", "mp" }) do
+    c.hp, c.mp, c.skills_complete = first == "hp" and 8 or 100, 5, false
+    plan = condition.new(ctx, nil, c.id)
+    plan.items = { [2000005] = { req_level = 0, recovery = { hp = 0, mp = 0, hpR = 100, mpR = 100 } } }
+    local before = uses
+    assert(step(26) and plan.pending.resource == first)
+    c.hp = 8
+    slots.item = { feedback_session_id = "manager", dispatched = true }
+    step(26.1)
+    step(28.2)
+    step(29)
+    assert(not plan.pending and uses == before + 1 and plan.unknown[first].id == both.item_id)
+end
+-- 魔法盾准入后未收到增益，不允许其确认超时阻挡救命药。
+c.hp, c.mp, c.skills_complete, c.buffs = 100, 100, true, {}
+plan = condition.new(ctx, nil, c.id)
+plan.catalog = { skills = { [2001002] = { [20] = { x = 80, mpCon = 12, time = 600 } } } }
+plan.items = {}
+inv.items = {}
+red = medicine(2000001, 100, 0)
+assert(step(30) and step(30.1) and plan.pending.kind == "skill")
+c.hp = 8
+assert(step(30.2) and plan.pending.id == red.item_id and plan.unknown[2001002] and not plan.exclusive)
+red.quantity, c.hp = 2, 100
+assert(not step(30.3) and not plan.pending)
+state.maintenance = require("lib.agent.maintenance").new(ctx)
+state.maintenance.feeding = {
+    dispatched = true,
+    instance = "123",
+    generation = 1,
+    started = 31,
+    seq = 1,
+    item_id = 2120000,
+    before = 10,
+    slot_before = 10,
+}
+c.hp = 10
+assert(step(31) and not state.maintenance.feeding and state.maintenance.unconfirmed_food["123"] == 1)
+assert(step(31.2) and plan.pending.id == red.item_id)
+red.quantity, c.hp = 1, 100
+assert(not step(31.3) and not plan.pending)
+inv.items = {}
 -- 真实主控：死亡时撤旧单，手动请求并入自动复活。未恢复前的停止必须丢掉返程。
 local conf = assert(io.open(ctx.state.bot_root .. "/config.conf", "w"))
 conf:write("target_job=232\nresident_rewards_enabled=0\n")
@@ -284,4 +328,34 @@ end
 tick(49)
 assert(state.active_request.kind == "hunt" and state.active_request.scene_generation == 4)
 maintenance.step = original
+-- 先按安全线结束的请求，即使下一拍死亡也不能恢复。调度先判断死亡则仍允许重建。
+for _, reason in ipairs({ "hp_floor", "character_dead" }) do
+    hunt()
+    shared["agent.goal.status"] = { value = { request_id = "old", state = "failed", reason = reason } }
+    c.hp = 0
+    tick(52)
+    tick(52.1)
+    assert((state.return_hunt ~= nil) == (reason == "character_dead"))
+    c.hp = 90
+    tick(53)
+    tick(54)
+    assert((state.active_request ~= nil) == (reason == "character_dead"))
+end
+shared["agent.goal.status"] = nil
+hunt()
+tick(55)
+state.condition.unknown.hp = { id = 2000001 }
+state.condition.items = plan.items
+inv.items = { red }
+die(56)
+c.hp = 50
+tick(57)
+tick(57.1)
+assert(
+    state.condition.pending.id == red.item_id and not state.active_request,
+    "new life must allow HP recovery before resume"
+)
+red.quantity, c.hp = 0, 100
+tick(57.2)
+assert(state.active_request.kind == "hunt")
 print("condition: ok")

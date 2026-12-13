@@ -8,6 +8,7 @@ local defaults = require("defaults")
 local handoff = require("lib.agent.handoff")
 local protocol = require("lib.agent.protocol")
 local revive = require("lib.care.revive")
+local maintenance = require("lib.agent.maintenance")
 local io_module = require("lib.io")
 local M = {}
 
@@ -43,6 +44,7 @@ local function record(self, ctx, action, status, reason)
         character_id = self.actor,
         dispatched = action.dispatched,
         quantity_before = action.quantity,
+        disease = action.cleanses and next(action.cleanses),
     }
     self.report.status, self.report.last = status, event
     io_module.event(ctx, "agent/condition", event)
@@ -204,10 +206,11 @@ local function potion(self, actor, stock, name, priority)
     local maximum, current = actor["max_" .. name], actor[name]
     if not maximum or maximum <= 0 or not current or current >= maximum then return end
     local best, amount
+    local other = self.unknown[name == "hp" and "mp" or "hp"]
     for id, n in pairs(stock) do
         local item = self.items[id]
         local r = item and item.recovery
-        if r and not item.mixed and n > 0 and item.req_level <= actor.level then
+        if r and not item.mixed and n > 0 and item.req_level <= actor.level and not (other and other.id == id) then
             local value = r[name] + maximum * r[name .. "R"] // 100
             local missing = maximum - current
             if
@@ -237,7 +240,7 @@ local function observe_buffs(actor)
     return active
 end
 
-local function confirm(self, ctx, actor, pending, active, stock)
+local function confirm(self, ctx, actor, pending, active, stock, urgent)
     local now = ctx.tick.time
     local confirmed, rejected
     local consumed = pending.quantity and stock and (stock[pending.id] or 0) == pending.quantity - 1
@@ -265,7 +268,7 @@ local function confirm(self, ctx, actor, pending, active, stock)
         end
         withdraw(self, ctx)
     end
-    if not confirmed and not rejected and now - pending.sent < 2 then return true end
+    if not confirmed and not rejected and not urgent and now - pending.sent < 2 then return true end
     self.pending = nil
     if confirmed then
         self.cooldown[pending.id] = pending.sent + (pending.cooltime or 0)
@@ -275,7 +278,7 @@ local function confirm(self, ctx, actor, pending, active, stock)
         record(self, ctx, pending, "rejected", rejected)
     else
         self.unknown[pending.resource or pending.id] = pending
-        record(self, ctx, pending, "unknown", "effect_unconfirmed")
+        record(self, ctx, pending, "unknown", urgent and "hp_preempted" or "effect_unconfirmed")
     end
     return false
 end
@@ -291,24 +294,39 @@ function M.step(self, ctx, state, world)
     self.now = now
     local hp_low = c.max_hp and c.hp < c.max_hp * defaults.pot_hp / 100
     local mp_low = c.mp and c.max_mp and c.mp < c.max_mp * defaults.pot_mp / 100
+    if c.max_hp and c.max_hp > 0 and not hp_low then self.unknown.hp = nil end
+    if c.mp and c.max_mp and c.max_mp > 0 and not mp_low then self.unknown.mp = nil end
     if not self.pending and not self.exclusive and not hp_low and not mp_low and now < self.next_scan then
         return false
     end
     local active = observe_buffs(game.character)
     local stock = counts(game.inventory)
+    local worker = state.maintenance
     local pending = self.pending
+    local urgent = (pending or worker and worker.feeding)
+        and hp_low
+        and stock
+        and self.items
+        and not self.unknown.hp
+        and (not pending or pending.resource ~= "hp")
+        and potion(self, c, stock, "hp", 1)
+    if worker and worker.feeding then
+        if not urgent then return false end
+        -- 先撤下食品；可能已经派发时沿用宠物模块的未确认保护与原生物品间隔。
+        maintenance.cancel_feed(worker, ctx)
+        self.next_item = now + 0.1
+        return true
+    end
     if pending then
-        if confirm(self, ctx, c, pending, active, stock) then return true end
+        if confirm(self, ctx, c, pending, active, stock, urgent) then return true end
         if not hp_low then return false end
     end
     if (game.dialog and game.dialog.dialog_open) or (game.shop and game.shop.open) then
         release(self, ctx)
         return false
     end
-    if not hp_low then self.unknown.hp = nil end
-    if not mp_low then self.unknown.mp = nil end
     local action
-    if state.return_hunt and hp_low and stock and now < (self.next_item or 0) then return true end
+    if hp_low and stock and self.items and now < (self.next_item or 0) then return true end
     local usable = stock and now >= (self.next_item or 0) and not (state.maintenance and state.maintenance.scroll)
     if usable then
         local slot = game.player.status().slots.item
@@ -323,7 +341,6 @@ function M.step(self, ctx, state, world)
             action = potion(self, c, stock, "mp", 2)
         end
     end
-    local worker = state.maintenance
     if not action and (self.exclusive or now >= self.next_scan) then
         self.next_scan = now + 0.5
         if
