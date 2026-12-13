@@ -98,6 +98,7 @@ function M.escort_directive(task, world, env, move)
     if task.region_left and not region then return nil, "region_invalid" end
     return {
         mode = "area_continuous", region = region, direction = direction, walk_to = move.walk_to,
+        landing_platform = move.landing_platform, landing_x = move.landing_x,
         platform = move.platform, navigation = nav, scene_generation = move.scene_generation,
     }
 end
@@ -153,14 +154,19 @@ end
 
 local function along_route(directive, origin, mob, shot)
     local dx = mob.x - origin.x
-    local ahead = directive.direction == "right" and dx > 0 and mob.x <= directive.walk_to
-        or directive.direction == "left" and dx < 0 and mob.x >= directive.walk_to
-    if not ahead or directive.region and not M.contains_region(directive.region, mob.x, mob.y) then return false end
+    local sign = directive.direction == "right" and 1 or -1
+    if dx * sign <= 0 or directive.region and not M.contains_region(directive.region, mob.x, mob.y) then return false end
+    local on_path = (mob.x - directive.walk_to) * sign <= 0
     -- 飞行怪没有稳定的脚下平台，只考虑当前朝向的实际几何。出手前仍要核实弹道和近身挥击。
     if mob.can_fly == true then
-        return shot and mob.attack_rect and range.may_overlap(shot, origin, mob, directive.direction)
+        return on_path and shot and mob.attack_rect and range.may_overlap(shot, origin, mob, directive.direction)
     end
-    return terrain.platform_at(directive.navigation, mob.x, mob.y, 12) == directive.platform
+    local platform = terrain.platform_at(directive.navigation, mob.x, mob.y, 12)
+    if platform == directive.platform then return on_path end
+    -- 只顺手清下一跳落点上的怪，不把相邻楼层整片纳入赶路目标。
+    local x, r = directive.landing_x, mob.attack_rect
+    return x and platform == directive.landing_platform and r and r.left <= x and x <= r.right
+        and shot and range.may_overlap(shot, origin, mob, directive.direction)
 end
 
 function M.candidates(world, directive, shot)

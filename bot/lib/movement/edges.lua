@@ -499,9 +499,10 @@ local function step_rope_grab(state, now, character, player, velocity)
         local drop = edge.grab_y and edge.grab_y > character.y + 10
         local dx = target_x - character.x
         -- 用当前横速和跳高估算到顶点的位移。顺路经过绳轴时直接跳，不另找助跑点。
-        local height = state.motion and state.motion.jump
+        local motion = state.motion
         local running = not drop and not state.vertical_fallback and character.y > bottom and math.abs(dx) > 10
-            and velocity and height and math.abs(dx - velocity * math.sqrt(2 * height / 2000)) <= ALIGN_TOLERANCE
+            and velocity and velocity * dx > 0 and motion and motion.speed and motion.jump
+            and math.abs(math.abs(dx) - motion.speed * math.sqrt(2 * motion.jump / 2000)) <= LAUNCH_WINDOW
         if running then
             if not player.move(dx > 0 and "right" or "left") then return fail(state, player, "move_rejected") end
         else

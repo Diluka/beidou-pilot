@@ -182,6 +182,9 @@ local function state_value(state, phase, reason)
         value.goal_id, value.request_id = state.params.goal_id, state.params.request_id
         value.map_id, value.scene_generation = state.task_map_id, state.graph_generation
         if phase == "executing" then value.walk_to = state.walk_to end
+        if value.walk_to and (edge.kind == "jumpup" or edge.kind == "horizontal_jump") then
+            value.landing_platform, value.landing_x = edge.to, edge.destination
+        end
     end
     if state.params.hunt then
         value.hunt_version = state.hunt_order_version or 0
@@ -516,6 +519,11 @@ local function m2_edge_step(state, env, world, character, graph, edge)
     end
     if status == "done" then
         release_move(env)
+        -- 绳上的中间节点只是寻路刻度，不是停靠点。下一段仍在同一根绳就继续按方向。
+        local following = state.plan[state.edge_index + 1]
+        if character.on_rope and following and following.kind == "rope_climb" and following.rope_index == edge.rope_index then
+            env.player.move(following.rise < 0 and "up" or "down")
+        end
         event(env, "movement.edge_done", {
             task_id = state.task_id,
             kind = edge.kind,
@@ -1021,7 +1029,8 @@ local function tick(state, env)
         finish(state, env, "blocked", "dialog_open")
         return true
     end
-    if params.hunt or portal_pending then
+    -- 导航跳抓时，接近顶点恰好会失去脚下平台投影；仍须由当前动作保持上键并确认挂绳。
+    if params.hunt or portal_pending or (ml and ml.phase == "grab_flight" and not character.on_rope) then
         cleanup_avoid(state, env.now) -- 等待刷新期间也要让临时禁边按时过期。
         state.x, state.y, state.platform = character.x, character.y, character.platform
         state.grounded = character.on_ground == true and character.platform ~= nil

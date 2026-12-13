@@ -20,7 +20,7 @@ local function mob(id, x, y)
     return {object_id = id, x = x, y = y, active = true,
         attack_rect = {left = x - 16, right = x + 16, top = y - 30, bottom = y}}
 end
-local function route(skill, x)
+local function route(skill, x, platform)
     local c = {x = x or -400, y = 100, hp = 200, mp = 100, job = 200, on_ground = true, action_idle = true,
         magic_origin_is_caster = true, skills_complete = true, skills = {
             ["2001004"] = {level = 1, resource = {mpCon = 6, mad = 20}},
@@ -29,7 +29,7 @@ local function route(skill, x)
     local world = {map_id = 1, scene_generation = 8, character = c, ready = true, monsters_complete = true, mobs = {}}
     local s = scheduler.new({handlers = {navigate = navigate}})
     local g = assert(scheduler.submit_goal(s, {kind = "navigate", request_id = "move-1", target = {
-        kind = "platform", platform = 1, map_id = 1, avoid_damage = true, combat_skill_id = skill,
+        kind = "platform", platform = platform or 1, map_id = 1, avoid_damage = true, combat_skill_id = skill,
     }}, 0))
     local env = {c = c, world = world, facts = {}, events = {}, now = 0, casts = {}, face = "right", clear = true}
     local queue, m, b = {}, {}, {}
@@ -176,4 +176,15 @@ assert(e.step().target_id == 33 and e.current == 2001004 and e.direction == "rig
 assert(e.events["combat.attack"].can_fly and e.events["combat.attack"].target_y == 80)
 e.cancel()
 assert(e.status() == "cancelled" and not e.current and not e.direction)
+
+-- 离起跳点尚远时就能攻击落点上的怪；同层别处的怪不引起追击。助跑后撤下意图。
+do
+    nav.candidates.jumpup = {1, 2, -195, -195, 40}
+    local approach = route(2001005, -400, 2)
+    approach.world.mobs = {mob(31, -250, 60), mob(32, -190, 60), mob(33, -180, 100)}
+    assert(approach.step().target_id == 32 and approach.current == 2001005 and approach.direction == "right")
+    approach.c.x = -195
+    approach.step()
+    assert(not approach.current and not approach.direction)
+end
 print("travel defense coordination tests passed")

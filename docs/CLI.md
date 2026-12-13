@@ -506,7 +506,7 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 如果只需移动到指定地点，可单独使用快捷移动：
 
 - `quick move KIND TARGET [--avoid-damage [--skill-id ID]]`：按当前地图的 `npc|platform|player|portal` 前往目标，平台取中心，传送门按名称或序号取站位。途中可借同图门到达目标，不主动触发作为终点的门。默认只赶路。旧行为机器人的地图和配置地点移动不支持减伤偏好。
-- `workbenches/workbench dev/NAME quick move platform 7 --avoid-damage`：在有平台 7 的地图上，尝试沿途少受伤。只在当前行走段顺势攻击前方的同平台地面怪或处于射程内的飞行怪，不折返追怪、不等清场。自动选技同快捷战斗；加 `--skill-id 2001004` 则只尝试魔法弹。射程不符、没有可用攻击或需要跳跃、攀绳、过门时继续移动，之后再检查。这个偏好不保证无伤，也不自动喝药。开发服测试可在指定技能时另加 `--proximity-range N`，正常使用不需要。
+- `workbenches/workbench dev/NAME quick move platform 7 --avoid-damage`：在有平台 7 的地图上，尝试沿途少受伤。只在当前行走段顺势攻击前方的同台地面怪、压住下一跳落点的怪或处于射程内的飞行怪，不折返追怪、不等清场。自动选技同快捷战斗；加 `--skill-id 2001004` 则只尝试魔法弹。射程不符、没有可用攻击或需要跳跃、攀绳、过门时继续移动，之后再检查。这个偏好不保证无伤，也不自动喝药。开发服测试可在指定技能时另加 `--proximity-range N`，正常使用不需要。
 - `tools/botctl targets dev/NAME` 的 `escort` 仅表示当前移动请求的沿途战斗状态。`quick idle` 会停止二者；没有怪不算到达，移动完成也不表示沿途怪物都已清除。
 
 `quick combat [--mode area_continuous|area_single|objects] [--half-width N] [--half-height N] [--mob-ids LIST] [--target-map-id ID] [--object-ids LIST] [--skill-id ID] [--proximity-range N] [--hp-floor R]` 在当前角色附近区域发起独立战斗。
