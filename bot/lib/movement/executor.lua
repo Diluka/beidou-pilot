@@ -334,12 +334,7 @@ local function accept_task(state, fact, env)
     state.edge_attempts, state.edge_offset = 0, 0
     state.edge_misses = {}
     state.on_rope, state.rope_index, state.rope_node = false, nil, nil
-    publish(env, protocol.ack_topic("movement"), {
-        task_id = state.task_id,
-        executor = "movement",
-        session_id = tostring(env.script_id or ""),
-        state = "running",
-    }, protocol.ACK_TTL_MS)
+    if not fact.hunt then protocol.ack(env, fact) end
     event(env, "movement.accept", {task_id = state.task_id, goal_kind = state.params.goal_kind})
     return true
 end
@@ -981,6 +976,9 @@ local function tick(state, env)
     if type(world) ~= "table" or not world.ready or not world.character or not world.map_id
         or type(world.scene_generation) ~= "number" then
         return wait_for_input(state, env, "waiting_observation", "world_unavailable")
+    end
+    if task.value.hunt and task.value.map_id == world.map_id and task.value.scene_generation == world.scene_generation then
+        protocol.ack(env, task.value)
     end
     local scene = env.scene()
     if type(scene) ~= "table" or not scene.terrain or scene.terrain.status ~= "available" then

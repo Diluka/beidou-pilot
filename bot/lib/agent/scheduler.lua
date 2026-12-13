@@ -254,19 +254,33 @@ local function consume_events(state, env)
     end
 end
 
+local function last_signal(task, env)
+    local fact = env.read(protocol.ack_topic(task.executor))
+    local ack = fact and fact.value
+    if task.params.hunt then
+        -- 只认执行体本拍续发的 ACK；业务反馈的短 TTL 与存活无关。
+        if type(ack) ~= "table" or ack.task_id ~= task.id or ack.executor ~= task.executor
+            or ack.map_id ~= task.params.map_id or ack.scene_generation ~= task.params.scene_generation
+            or fact.session_id and fact.session_id ~= ack.session_id or type(ack.sent_at) ~= "number" then return end
+        -- 原生时钟跨会话可比。折回调度器自己的活动时钟，重读同一条不会延后超时。
+        local age = (env.real_now or env.now) - ack.sent_at
+        if age >= 0 and age < protocol.ACK_TTL_MS / 1000 then return env.now - age, fact.session_id end
+    else
+        local state = env.read(protocol.state_topic(task.executor))
+        if state and type(state.value) == "table" and state.value.task_id == task.id then return env.now, state.session_id end
+        if type(ack) == "table" and ack.task_id == task.id then return env.now, fact.session_id end
+    end
+end
+
 local function check_liveness(state, env)
     local stale_ms = state.config.executor_stale_ms
     for _, id in ipairs(state.task_order) do
         local task = state.tasks[id]
         if task and task.state == "active" then
-            task.last_seen = task.last_seen or task.started_at or env.now
-            for _, topic in ipairs({protocol.ack_topic(task.executor), protocol.state_topic(task.executor)}) do
-                local fact = env.read(topic)
-                local value = type(fact) == "table" and type(fact.value) == "table" and fact.value or nil
-                if value and value.task_id == task.id then
-                    task.last_seen = math.max(task.last_seen or 0, env.now)
-                    task.session_id = fact.session_id or task.session_id
-                end
+            local seen, session = last_signal(task, env)
+            if seen then
+                task.last_seen = math.max(task.last_seen, seen)
+                task.session_id = session or task.session_id
             end
             if env.now - task.last_seen > stale_ms / 1000 then
                 complete_task(state, task, "failed", "executor_missing", env)

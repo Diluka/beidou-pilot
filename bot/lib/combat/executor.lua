@@ -174,12 +174,7 @@ local function accept_task(state, fact, env)
     state.directive, state.pending_hits = nil, {}
     state.task_missing_since, state.last_state_at = nil, nil
     state.dead_zone = state.dead_zone or dead_zone.new()
-    publish(env, protocol.ack_topic("combat"), {
-        task_id = state.task_id,
-        executor = "combat",
-        session_id = tostring(env.script_id or ""),
-        state = "running",
-    }, protocol.ACK_TTL_MS)
+    if not fact.hunt then protocol.ack(env, fact) end
     -- directive 更新不产生 accept；只有新 Goal/Task 才进入这里。
     event(env, "combat.accept", {task_id = state.task_id, goal_id = tostring(state.goal_id or "")})
     return true
@@ -666,6 +661,7 @@ local function tick(state, env)
             finish(state, env, "failed", "map_changed")
             return true
         end
+        if world.map_id == task.map_id and world.scene_generation == task.scene_generation then protocol.ack(env, task) end
         directive, list, shot = prepare_hunt(state, task, world, env)
         if not directive then return true end
         task = state.params -- 本拍按指令使用站位或沿途防御策略，不改共享任务。
