@@ -346,6 +346,36 @@ class PetPurchase(PurchaseReplay):
         self.assertEqual(self.clicks, [BUY, CONFIRM])
         self.backend.desktop.assert_not_called()
 
+    def test_replaced_confirmation_window_is_not_clicked(self):
+        reads = 0
+
+        def replace(phase, page):
+            nonlocal reads
+            if phase == "modal":
+                reads += 1
+                if reads > 1:
+                    page["modal"]["address"] = "other"
+
+        self.change = replace
+        self.fails()
+        self.assertEqual(self.clicks, [BUY])
+        self.backend.desktop.assert_not_called()
+
+    def test_replaced_paid_notice_is_not_dismissed_and_purchase_is_not_repeated(self):
+        reads = 0
+
+        def replace(phase, page):
+            nonlocal reads
+            if phase == "paid":
+                reads += 1
+                if reads > 2:  # 扣款、发现提示、再次确认原提示
+                    page["notice"]["address"] = "other"
+
+        self.change = replace
+        self.fails()
+        self.assertEqual(self.clicks, [BUY, CONFIRM])
+        self.backend.desktop.assert_not_called()
+
     def test_wrong_debit_does_not_withdraw(self):
         self.change = lambda phase, p: phase == "paid" and p["grid"].update(nx_credit=1)
         self.fails()
