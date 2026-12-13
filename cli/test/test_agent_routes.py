@@ -85,13 +85,41 @@ class AgentRoutesTest(unittest.TestCase):
         self.assertEqual(1, text.count("\nT\t"))
         self.assertEqual([], self.backend.mock_calls)
 
+    def test_neighbor_requires_one_query_not_all_transfers(self):
+        self.state["map_id"] = 104000000
+        header = self.publish("104000100").replace("\t100\t", "\t104000000\t")
+        self.request.write_text(header)
+        ordinary = _route(100, 104000100, timeout=1)
+        ordinary["start"] = ordinary["legs"][0]["from"] = 104000000
+        self.observer.route.side_effect = [ordinary]
+        self.assertTrue(self.serve())
+        self.assertEqual(self.observer.route.call_count, 1)
+        self.assertEqual(
+            self.result.read_text(), header + "G\t104000100\nL\t104000000\t104000100\teast00\t-1,2;3,4\t9,10\nend\n"
+        )
+
+    def test_direct_menu_candidate_remains_available(self):
+        self.publish("101000000")
+        self.assertTrue(self.serve())
+        self.assertIn("T\t101000000\t800\ttown\n", self.result.read_text())
+        self.assertEqual(self.observer.route.call_count, 1)
+
     def test_full_plan_projects_walk_and_all_valid_remaining_legs(self):
         header = self.publish()
+
+        def multiple(start, goal, *, timeout):
+            route = _route(start, goal, timeout=timeout)
+            if start == 100:
+                first = route["legs"][0]
+                route["legs"] = [dict(first, to=6), dict(first, **{"from": 6})]
+            return route
+
+        self.observer.route.side_effect = multiple
         self.assertTrue(self.serve())
         self.assertEqual(57, self.observer.route.call_count)
         self.assertEqual(
             header
-            + "G\t5\nL\t100\t5\teast00\t-1,2;3,4\t9,10\nT\t101000000\t800\ttown\n"
+            + "G\t5\nL\t100\t6\teast00\t-1,2;3,4\t9,10\nL\t6\t5\teast00\t-1,2;3,4\t9,10\nT\t101000000\t800\ttown\n"
             + "L\t101000000\t5\teast00\t-1,2;3,4\t9,10\nend\n",
             self.result.read_text(),
         )
@@ -154,7 +182,10 @@ class AgentRoutesTest(unittest.TestCase):
         def replace(start, goal, *, timeout):
             if start != 100:
                 self.publish("6")
-            return _route(start, goal, timeout=timeout)
+            report = _route(start, goal, timeout=timeout)
+            if start == 100:
+                report["legs"][0]["portal_at"] = []
+            return report
 
         self.observer.route.side_effect = replace
         self.assertFalse(self.serve())
@@ -175,7 +206,10 @@ class AgentRoutesTest(unittest.TestCase):
 
     def test_native_timeout_is_a_terminal_error_not_a_partial_ranking(self):
         header = self.publish()
-        self.observer.route.side_effect = [_route(100, 5, timeout=1), ClientError("native_observation_timeout", "超时")]
+        self.observer.route.side_effect = [
+            _route(42, 5, timeout=1) | {"start": 100},
+            ClientError("native_observation_timeout", "超时"),
+        ]
         self.assertTrue(self.serve())
         self.assertEqual(header + "error\tnative_observation_timeout\n", self.result.read_text())
         self.assertFalse(self.serve())
