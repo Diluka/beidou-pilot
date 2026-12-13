@@ -70,6 +70,7 @@ local function issue(goal, env, phase, reason, field)
             if #ids > 0 then order.skip_ids = table.concat(ids, ",") end
         end
     end
+    if phase == "fight" and field ~= s.field then s.fighting_from = nil end
     s.order, s.field, s.next_scan = order, field, env.now + SCAN_INTERVAL
     s.challenger, s.empty, s.deferred = nil, false, false
     if phase == "fight" or phase == "travel" then s.visited, s.scout_at = {}, nil end
@@ -92,7 +93,8 @@ local function preferences(s, env)
     local motion = env.movement() or {}
     return {speed = motion.max_speed and motion.max_speed > 0 and motion.max_speed or nil,
         max_jump_height = motion.max_jump_height and motion.max_jump_height > 0 and motion.max_jump_height or nil,
-        skip_ids = s.skipped, exclude = s.excluded, blocked = s.blocked, types = s.types, band = s.band}
+        skip_ids = s.skipped, exclude = s.excluded, blocked = s.blocked, types = s.types, band = s.band,
+        direction = s.direction}
 end
 
 local function select_field(goal, env, world, shot, options, reason)
@@ -136,11 +138,11 @@ local function select_next(goal, env, world, shot, here, options, reason)
 end
 
 local function challenger(current, candidates)
-    -- 只比较尚需付出的路程。怪数不减，每多一只暂按值得多走两秒估算。
+    -- 与初选使用同一代价，且途中改道必须有足够的额外收益。
     local best, gain
     for _, other in ipairs(candidates) do
         if other.count >= current.count and not fields.same(current, other) then
-            local value = 2 * (other.count - current.count) + current.eta - other.eta
+            local value = other.score - current.score
             if value >= 4 and (not gain or value > gain) then best, gain = other, value end
         end
     end
@@ -166,6 +168,7 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
         return issue(goal, env, "fight", "field_selected", current)
     end
     options.min_count, options.target_scope = current.count, current.target_scope
+    current.score = fields.score(current, s.graph, world.character, here, options.direction)
     local better = challenger(current, fields.scan(s.graph, world, shot, options))
     if move.can_redirect and better and s.challenger and fields.same(s.challenger, better)
         and env.now >= (s.redirect_at or 0) then
@@ -202,6 +205,17 @@ local function decide(goal, env, world, shot, here, move, fight)
     if not phase or phase == "paused" then return nearby(goal, env, world.character, here) end
     if not move or not fight then return end
     local blocked = move.phase == "blocked" or fight.phase == "blocked"
+    if phase == "fight" and move.can_redirect and not blocked then
+        -- 允许在邻台原地打。落到新平台后若已不能接战，不再为旧窗口横穿整层找站位。
+        if s.fighting_from and s.fighting_from ~= here and here ~= s.field.platform
+            and fight.phase == "positioning" and s.order.target_scope ~= "edge" then
+            s.direction = nil
+            s.fighting_from = here
+            return select_next(goal, env, world, shot, here, preferences(s, env), "landed")
+        end
+        if not s.fighting_from or fight.phase == "engaged" or here == s.field.platform then s.fighting_from = here end
+        if fight.phase == "engaged" and fight.direction then s.direction = fight.direction == "left" and -1 or 1 end
+    end
     -- 补位只借用主区空闲时间。即使正在接战也要复查，不比较密度差或等待改道冷却。
     if s.order.target_scope == "edge" and move.can_redirect then
         if #fields.members(s.graph, world, s.field, s.skipped, s.types) == 0 then

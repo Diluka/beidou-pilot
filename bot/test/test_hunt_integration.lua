@@ -228,6 +228,21 @@ for _ = 1, 1100 do
 end
 assert(e.now >= 60 and e.read(orders.TOPIC).value.phase == "travel", "temporary block must expire even while waiting")
 
+-- 交战中从原平台被击落，不沿着新平台横穿去追够不到的旧目标。
+do
+    local fallen = scenario(isolated)
+    fallen.c.x = 200
+    pack(fallen.world.mobs, 10, 315, 2, 100)
+    assert(fallen.step(4).platform == 1 and fallen.skill)
+    fallen.c.on_ground = false
+    fallen.step(3)
+    fallen.c.on_ground, fallen.c.y = true, 350
+    pack(fallen.world.mobs, 20, 340, 1, 350)
+    local recovered = fallen.step(6)
+    assert(recovered.platform == 2 and recovered.phase == "fight" and fallen.skill)
+    assert(fallen.accepts == 1 and fallen.moves == 1)
+end
+
 -- 地形不变，只有原始门记录使上层可达。入口、出口名称无约定；中间层既是落点又是下一段入口。
 local tower = dofile("bot/test/fixtures/synthetic.lua").navigation
 tower.platforms, tower.walls, tower.ropes, tower.terrain_right = {}, {}, {}, 800

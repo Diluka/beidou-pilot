@@ -92,7 +92,9 @@ e.w.monsters_complete, e.w.mobs = true, {mob(1, 140, 60), mob(3, 210)}
 assert(e.step().target_id == 1)
 e.order(2, "fight")
 s = e.step(0.01)
-assert(s.hunt_version == 2 and s.phase == "area_empty" and s.count == 0 and not e.held)
+assert(s.hunt_version == 2 and s.tactic == "sweep" and s.target_id == 3 and e.held == 2001004)
+e.w.mobs[2] = mob(3, 420)
+assert(e.step().phase == "area_empty" and not e.held, "do not chase an out-of-window target")
 assert(e.step(20).phase == "area_empty" and not e.result)
 e.w.mobs = {mob(4, -150)}
 s = e.step()
@@ -151,6 +153,85 @@ e.c.on_ground = false
 assert(e.step().phase == "waiting_position" and not e.held)
 e.c.on_ground = true
 assert(e.step().phase == "need_facing" and e.accepts == 1)
+
+-- 在原战场之外寻找站位时，不管有没有设置类型，都能对当前行走段上的怪出手。
+for _, defense in ipairs({true, false}) do
+    e = setup(defense)
+    local far = e.order(1, "fight")
+    far.region_left, far.region_right = 450, 750
+    e.w.mobs = {mob(21, 560), mob(22, 145), mob(23, -70)}
+    local segment = e.move(1, "executing")
+    segment.walk_to = 340
+    s = e.step()
+    if defense then
+        assert(s.tactic == "clear_path" and s.target_id == 22 and e.held == 2001004)
+    else
+        assert(not e.held and s.target_id == 21)
+    end
+    segment.can_redirect = false
+    assert(e.step().reason == "movement_priority" and not e.held)
+end
+
+-- 身后目标稍近，但当前朝向已有可打目标时不反复转向。
+e = setup()
+e.order(1,"fight")
+e.w.mobs = {mob(1,-90),mob(2,145)}
+assert(e.step().target_id == 2 and e.held == 2001004)
+e.w.mobs[2] = nil
+assert(e.step().reason == "left" and not e.held)
+
+-- 同一只贴身怪持续超过停滞期限仍攻击；另一侧有怪、跳跃、缺箭和取消分别处理。
+local techniques = require("lib.combat.tactics")
+local session = {}
+local saved_bow, saved_claw = package.loaded["lib.combat.bow"], package.loaded["lib.combat.jump_throw"]
+package.loaded["lib.combat.bow"], package.loaded["lib.combat.jump_throw"] = nil, nil
+assert(not techniques(session, 200) and not techniques(session, 420))
+assert(not package.loaded["lib.combat.bow"] and not package.loaded["lib.combat.jump_throw"])
+assert(techniques(session, 300).contact and not package.loaded["lib.combat.jump_throw"])
+assert(techniques(session, 312).contact and not techniques(session, 320))
+package.loaded["lib.combat.bow"] = nil
+assert(techniques(session, 400).can_start and not package.loaded["lib.combat.bow"])
+assert(not techniques(session, 100))
+package.loaded["lib.combat.bow"], package.loaded["lib.combat.jump_throw"] = saved_bow, saved_claw
+local function bow()
+    local t = setup(true)
+    t.c.job, t.c.on_rope = 300, false
+    t.c.attack_profile = {family = "bow", weapon_id = 1452051, action_set = 3, move_action = 8}
+    t.c.skills = {[3000002] = {level=8}, [3001005] = {level=4,resource={mpCon=10,damage=98,bulletCount=2}}}
+    t.w.inventory_info = {status="ok",checksums_valid=true,equipped={{slot=-11,item_id=1452051}},
+        items={{item_id=2060000,quantity=400}}}
+    t.w.mobs = {mob(10,25),mob(11,180)}
+    t.order(1,"fight")
+    return t
+end
+e = bow()
+for i=1,20 do
+    e.c.action_idle = i%2 == 0
+    s = e.step(1.1)
+    assert(s.tactic == "bow_contact" and s.hold_position and s.target_id == 10 and not s.x)
+    assert(e.held == 3001005 and s.phase == "engaged" and not s.jump_id and s.dead_zone_samples == 0)
+end
+e.w.mobs[1] = mob(10,112)
+s = e.step()
+assert(s.target_id == 10 and s.tactic == "single" and e.held == 3001005 and not s.hold_position)
+e.w.mobs = {mob(10,20),mob(12,-25)}
+assert(e.step().tactic ~= "bow_contact" and not e.held)
+e = bow()
+e.w.mobs[1] = mob(10,-25)
+assert(e.step().reason == "left" and not e.held)
+e.face = "left"
+assert(e.step().tactic == "bow_contact" and e.held == 3001005)
+e.c.on_ground = false
+assert(e.step().reason == "movement_priority" and not e.held)
+e.c.on_ground, e.w.inventory_info.items = true, {}
+assert(e.step().phase == "paused" and not e.held)
+e = bow()
+e.order(2,"travel")
+e.move(2,"executing")
+for i=1,4 do assert(e.step().tactic == "bow_contact" and e.held == 3001005) end
+e.facts[protocol.control_topic("combat")] = {value={task_id=e.task.task_id,action="cancel"}}
+e.step()
+assert(not e.held and e.result.status == "cancelled")
 
 -- 即使关闭沿途防御仍能提前通知可接战。进入交战后边走边给攻击意图，由原版协调。
 local function thief(defense)

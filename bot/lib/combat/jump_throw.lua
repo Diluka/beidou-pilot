@@ -1,7 +1,7 @@
 -- 只判定原地跳镖。Movement 独占跳跃，Combat 只在本次授权后的初升窗口出手。
 local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
-local M = {}
+local M = {skill_id = 4001344}
 
 -- #614：同层重叠时不跳；第一步约 13px 时拒绝，初升 20px 已有出镖样本。
 local MIN_GAP, MAX_GAP = 20, 80
@@ -87,7 +87,7 @@ end
 function M.can_start(graph, c, target, shot, world, facing, terrain_query)
     local effect = shot and shot.effects and shot.effects[1]
     local g = effect and effect.geometry
-    if not g or shot.action ~= "skill" or shot.skill_id ~= 4001344 or shot.weapon_id ~= 1472061
+    if not g or shot.action ~= "skill" or shot.skill_id ~= M.skill_id or shot.weapon_id ~= 1472061
         or g.kind ~= "forward_bands" or not g.melee_guard or not g.far_x or not terrain_query then
         return nil, "jump_skill"
     end
@@ -131,6 +131,30 @@ function M.window(c, target, launch, world, facing)
     end
     if not unique(launch.shot, c, target, world, facing, launch.y) then return false, "jump_target" end
     return true
+end
+
+-- 只有本次战斗起跳能在初升出手；按当拍装备、库存和目标重新确认。
+function M.resume(jump, world, move, target, env)
+    local c = world.character
+    if jump.sent then return "released" end
+    if not target or target.active == false or env.now - jump.start > 0.35 or not move then return end
+    if move.jump_id ~= jump.id then
+        if c.on_ground and move.can_redirect ~= false then return "waiting_launch" end
+        return
+    end
+    if move.phase ~= "jump_throw" or move.target_id ~= jump.target_id then return end
+    local ok, why = M.window(c, target, jump, world, env.facing())
+    if not ok then return why == "waiting_rise" and why or nil end
+    local inventory = world.inventory_info
+    if not inventory or inventory.status ~= "ok" or not inventory.checksums_valid
+        or not c.mp or c.mp < jump.shot.mp_cost then return end
+    for _, equipped in ipairs(inventory.equipped or {}) do
+        if equipped.slot == -11 and equipped.item_id == jump.shot.weapon_id then
+            for _, item in ipairs(inventory.items or {}) do
+                if item.item_id // 1000 == 2070 and item.quantity >= 2 then return "attack" end
+            end
+        end
+    end
 end
 
 return M

@@ -214,6 +214,30 @@ function M.interchangeable(shot, list, extra)
     end
 end
 
+-- 同层顺手接射不扩大追击区。只补当前位置有攻击机会的主攻，不为窗口外目标另找站位。
+function M.continue_here(order, world, graph, shot, env, types, assignment, stats)
+    local c = world.character
+    local here = terrain.platform_at(graph, c.x, c.y, 12)
+    if not here or here ~= order.platform or order.target_scope == "edge" then return end
+    local g = shot.effects[1].geometry
+    local reach = g.far_x or math.max(-g.min_x, g.max_x)
+    local candidates = M.candidates(world, {region = {left = c.x - reach, right = c.x + reach,
+        top = c.y - 120, bottom = c.y + 120},
+        types = types, assignment = assignment, audit = stats, kind = "primary"})
+    local facing = env.facing()
+    if facing ~= "left" and facing ~= "right" then return end
+    local region = region_from(order)
+    table.sort(candidates, function(a, b) return math.abs(a.x - c.x) < math.abs(b.x - c.x) end)
+    for _, mob in ipairs(candidates) do
+        if not mob.can_fly and terrain.platform_at(graph, mob.x, mob.y, 12) == here
+            and not M.contains_region(region, mob.x, mob.y)
+            and range.may_overlap(shot, c, mob, facing) then
+            local status, _, direction = env.aim(shot, c, mob, facing, env.attack_terrain(), world)
+            if status == "inside" and direction == facing then return mob end
+        end
+    end
+end
+
 -- 只为走到主攻的攻击站位清障。怪在高处时可能要反向拉开，不能直接用怪物横坐标代替行走终点。
 function M.blockers(world, graph, target, types, shot, region, facing, assignment, stats)
     local c = world.character

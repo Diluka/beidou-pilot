@@ -509,7 +509,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - 例如在明珠港郊外执行 `workbenches/workbench dev/NAME quick hunt --mob-ids 100101 --target-map-id 104000100`，主攻蓝蜗牛；也可用 `--mob-ids 100100,100101` 同时选蜗牛和蓝蜗牛。不填不限，填写时用 1～32 个不重复的正整数模板号（最大 2147483647，无前导零，英文逗号分隔）。可选 `--target-map-id` 用于确认选择时的地图，不传送角色。换图后旧选择不再适用。
 - 类型是主攻偏好，不是禁打名单。按它选择和追击怪群，眼前挡路的怪、群攻能带到的其它怪也可打。`no_matching_monsters` 表示暂未看到主攻目标；全图狩猎保留选择并等待刷新或探查相应刷点，新出现的同类自动参与。
 - 两项都省略时，按已学技能自动选单体、群体各至多一项。`--skill-id ID` 指定单攻，`--area-skill-id ID` 指定群攻。只填一项就只用该项；例如 `workbenches/workbench dev/NAME quick hunt --skill-id 2001005 --area-skill-id 2111002` 可在魔法双击和末日烈焰之间切换。需要支持双栏的新版客户端，查看 `targets` 的 `hunt_loadout_supported`、`skills[].kind`、`auto_skill_id` 和 `auto_area_skill_id`。`hunt.skill_id` 和 `hunt.tactic` 表示当前选择，不表示实际命中。
-- 转场时默认只用单体沿途防御，`--no-avoid-damage` 关闭。`--hp-floor` 取 0 至 1，默认生命值不高于 30% 时停止，耗血技能施放后也须高于此值。
+- 优先接着清眼前的怪，再按怪数、路程与换层折返代价选场。转场默认只用单体沿途防御，交战走位时也可清障，`--no-avoid-damage` 关闭沿途防御。`--hp-floor` 取 0 至 1，默认生命值不高于 30% 时停止，耗血技能施放后也须高于此值。
 - 自动识别本端资源确认的飞行怪，按可达攻击站位选区，不要求它们贴地。角色仍须接地，且在出手前核对受击框、朝向和弹道。地面怪跳起不当作飞行怪。该能力需要包含 `can_fly` 观察的新客户端桥。
 - 指定的技能无效或尚未学习时，管理器会拒绝请求。狩猎中魔力或弹药不足且没有可替代攻击时，机器人暂停出手和追怪，等条件恢复后再继续。
 - 管理器受理后命令立即返回 `status=accepted` 和 `request_id`。这只说明受理，不代表已经出手或完成。用 `tools/botctl targets dev/NAME` 查看 `hunt` 中对应请求的实时阶段和原因；等待回执超时时先核对状态，不要重复提交。

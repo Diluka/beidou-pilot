@@ -6,7 +6,7 @@
 local protocol = require("lib.agent.protocol")
 local hunt_order = require("lib.agent.hunt_order")
 local band = require("lib.hunt.band")
-local jump_throw = require("lib.combat.jump_throw")
+local tactics = require("lib.combat.tactics")
 local terrain = require("lib.terrain")
 local edges = require("lib.movement.edges")
 local crossing = require("lib.movement.crossing")
@@ -814,9 +814,11 @@ local function combat_jump(state, env, world, graph, request)
             release_owned(env)
             state.plan, state.edge_index, state.edge_state = nil, nil, nil
             state.params.x, state.params.y = nil, nil
-            if request.skill_id ~= 4001344 or not request.jump_far_x or (edge and edge.kind ~= "walk")
+            local technique = tactics(state, c.job)
+            if not technique or not technique.grounded or request.skill_id ~= technique.skill_id
+                or not request.jump_far_x or (edge and edge.kind ~= "walk")
                 or request.jump_x ~= c.x or request.jump_y ~= c.y or request.jump_hp ~= c.hp
-                or request.jump_direction ~= facing or not jump_throw.grounded(graph, c, target, world, facing) then
+                or request.jump_direction ~= facing or not technique.grounded(graph, c, target, world, facing) then
                 reason = "jump_rejected"
             elseif not env.player.jump() then
                 reason = "jump_rejected"
@@ -877,11 +879,11 @@ local function apply_hunt(state, env, task, world, portal)
         params.position_topic, params.avoid_damage, params.leave_rope = nil, false, false
         if not idle then
             state.combat_id = order.combat_id
+            params.avoid_damage = not order.coord_entry and task.avoid_damage ~= false
             if order.phase == "fight" then
                 params.position_topic = protocol.state_topic("combat")
             else
                 params.x, params.y = order.x, order.y
-                params.avoid_damage = not order.coord_entry and task.avoid_damage ~= false
                 params.leave_rope = order.phase == "scout" and order.leave_rope
             end
         end
@@ -1066,6 +1068,7 @@ local function tick(state, env)
         if not matching_combat(state, desired) then desired = nil end
         -- 在走向同一目标的最后一段提前进入射程时，继续走到原站位，不额外刹车。
         local walking = params.hunt and desired and desired.phase == "engaged" and desired.target_id == state.target_id
+            and not desired.hold_position
             and state.plan and state.edge_index == #state.plan and state.plan[state.edge_index].kind == "walk"
         if params.hunt then state.target_id = desired and desired.target_id end
         if params.hunt and combat_jump(state, env, world, graph, desired) then return true end
