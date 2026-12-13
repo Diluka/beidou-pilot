@@ -57,6 +57,7 @@ class QuickHuntTests(unittest.TestCase):
             return dispatch(self.backend, self.parser.parse_args(["quick", "hunt", *args]))
 
     def test_default_command_returns_on_acceptance(self):
+        self.manager["modules"].append({"name": "lib.agent.scheduler"})
         result = self.submit()
         self.assertEqual("accepted", result["status"])
         self.assertEqual("已受理全图狩猎，请查看实时状态。", result["message"])

@@ -54,6 +54,7 @@ class QuickCombatTests(unittest.TestCase):
         return calls, result_value
 
     def test_area_combat_publishes_region_around_character(self):
+        self.agent_state["scripts"][0]["modules"].append({"name": "lib.agent.scheduler"})
         calls, result = self.run_combat("ok")
         self.assertEqual("cleared", result["status"])
         kind, kwargs = calls[0]

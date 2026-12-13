@@ -35,7 +35,7 @@ class QuickReviveTests(unittest.TestCase):
                         "id": "session-1",
                         "status": "running",
                         "module_root": root,
-                        "modules": [{"name": "lib.agent.manager"}],
+                        "modules": [{"name": "lib.agent.manager"}, {"name": "lib.agent.scheduler"}],
                     },
                     {
                         "id": "worker",

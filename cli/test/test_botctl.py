@@ -409,6 +409,7 @@ class BotctlTests(unittest.TestCase):
             write_bot_state(root)
             starting = native_status(status="cancelled", reason="stop_requested")
             replacement = native_status(session=OTHER_SESSION)["script"]
+            replacement["modules"] = [{"name": "lib.agent.manager"}, {"name": "lib.agent.scheduler"}]
             starting["script"] = replacement
             starting["scripts"].append(replacement)
             ready = native_status(session=OTHER_SESSION)
@@ -590,6 +591,7 @@ class BotctlTests(unittest.TestCase):
             {"id": name, "status": "running", "module_root": "/opt/beidou-pilot/bot", "modules": [{"name": name}]}
             for name in ("lib.agent.manager", "lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor")
         ]
+        sessions[0]["modules"].append({"name": "lib.agent.scheduler"})
         final = [{**s, "status": "cancelled", "control_released": True} for s in sessions]
         with contextlib.redirect_stdout(io.StringIO()):
             code, calls = self.run_botctl(

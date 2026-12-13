@@ -66,6 +66,11 @@ GROWTH_ADMISSION_MODULES = tuple(prefix + "lib.growth_admission" for prefix in L
 AGENT_EXECUTORS = ("lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor", "lib.combat_executor")
 
 
+def is_agent_sidecar(script):
+    # 与镜像内 bot_package 的判定一致，主控加载调度模块时也只能算主控。
+    return has_bundled_module(script, AGENT_EXECUTORS) and not has_bundled_module(script, "lib.agent.manager")
+
+
 def bot_readiness(data, state_path, now_ms):
     queue = state_path.parent / "queue"
     if not (queue / "done").is_dir() or not (queue / "rejected").is_dir():
@@ -93,7 +98,7 @@ def bot_readiness(data, state_path, now_ms):
         and not has_bundled_module(candidate, SURVIVAL_MODULES)
         and not has_bundled_module(candidate, GROWTH_MODULES)
         and not any(has_bundled_module(candidate, name) for name in BEHAVIOR_MODULES)
-        and not has_bundled_module(candidate, AGENT_EXECUTORS)
+        and not is_agent_sidecar(candidate)
         # R2：主控插件主机启动的非 legacy 调度会话不算另一个 Bot。
         and not (
             has_bundled_module(candidate, GROWTH_ADMISSION_MODULES)
@@ -404,7 +409,7 @@ def main(argv=None):
         if has_bundled_module(script, "lib.growth_admission") and not has_bundled_module(script, "lib.plugin_host")
     ]
     managers = [script for script in active if has_bundled_module(script, "lib.agent.manager")]
-    agent_sidecars = [script for script in active if has_bundled_module(script, AGENT_EXECUTORS)]
+    agent_sidecars = [script for script in active if is_agent_sidecar(script)]
     if managers:
         if len(managers) != 1 or any(
             script.get("module_root") != managers[0].get("module_root") for script in agent_sidecars
