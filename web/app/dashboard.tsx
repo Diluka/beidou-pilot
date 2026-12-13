@@ -166,7 +166,7 @@ export default function Dashboard() {
   const [logs, setLogs] = useState("");
   const [logSource, setLogSource] = useState<"container" | "bot">("container");
   const [jobs, setJobs] = useState<Record<string, Job>>({});
-  const [huntRuns, setHuntRuns] = useState<Record<string, string>>({});
+  const [huntRuns, setHuntRuns] = useState<Record<string, QuickContext>>({});
   const submittingRoles = useRef(new Set<string>());
   const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "interrupting" | null>>({});
   const [idleFeedback, setIdleFeedback] = useState<Record<string, string>>({});
@@ -183,8 +183,8 @@ export default function Dashboard() {
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
   const jobPresentation = job ? jobStatusPresentation(job) : null;
-  // 狩猎作业只等待受理；此后由狩猎页继续跟踪游戏进展。
-  const trackingProgress = (quickTab === "hunt" && selected?.running) ||
+  // 全图作业只等受理；两个入口都要持续刷新实际进展、可见种类和数量。
+  const trackingProgress = ((quickTab === "hunt" || quickTab === "combat") && selected?.running) ||
     (job?.status === "running" && (job.action === "combat" || job.action === "move"));
   const activeJobKey = Object.values(jobs)
     .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
@@ -197,6 +197,9 @@ export default function Dashboard() {
   const selectedStatusText = statusText(selectedStatus?.value);
   const moveMode = moveChoice ?? (selectedStatus?.targets ? "reference" : "legacy");
   const quick = selected?.running ? selectedStatus?.quick ?? null : null;
+  const submitted = huntRuns[selectedId];
+  const currentHuntRun = submitted && quick && submitted.instanceId === quick.instanceId &&
+    submitted.characterId === quick.characterId && submitted.mapId === quick.mapId ? submitted.runId : undefined;
   const characterIdentity = quick ? { instanceId: quick.instanceId, characterId: quick.characterId } : null;
   const endpoint = selected ? `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}` : "";
   const botAvailability = selected
@@ -404,7 +407,7 @@ export default function Dashboard() {
         void refreshStatus();
       } else {
         if (body.action === "hunt" && quick) {
-          setHuntRuns((current) => ({ ...current, [roleId]: quick.runId }));
+          setHuntRuns((current) => ({ ...current, [roleId]: quick }));
         }
         setJobs((current) => ({ ...current, [response.job.role]: response.job }));
       }
@@ -598,14 +601,18 @@ export default function Dashboard() {
                         </p>
                       </>
                     )}
-                    {quickTab === "combat" && (
-                      <CombatForm disabled={!availability.combat} targets={selectedStatus?.targets ?? null}
-                        run={(preference) => void submitAction({ action: "combat", ...preference })} />
-                    )}
-                    {quickTab === "hunt" && (
-                      <HuntForm disabled={busy} botReady={botAvailability.enabled} quick={quick}
-                        targets={selectedStatus?.targets ?? null} acceptedId={job?.huntRequestId} submittedRun={huntRuns[selectedId]}
-                        run={(preference) => void submitAction({ action: "hunt", ...preference })} />
+                    {(quickTab === "combat" || quickTab === "hunt") && (
+                      <CombatForm disabled={!availability.combat} key={quick.mapId} quick={quick}
+                        huntTab={quickTab === "hunt"} targets={selectedStatus?.targets ?? null}
+                        run={(preference) => void submitAction({ action: "combat", ...preference })}
+                        renderHunt={(selection, showHunt) => (
+                          <HuntForm disabled={busy} botReady={botAvailability.enabled} quick={quick} selection={selection}
+                            targets={selectedStatus?.targets ?? null} acceptedId={job?.huntRequestId} submittedRun={currentHuntRun}
+                            run={(preference) => {
+                              showHunt();
+                              void submitAction({ action: "hunt", ...preference });
+                            }} />
+                        )} />
                     )}
                     {quickTab === "supply" && (
                       <div className="tab-actions">

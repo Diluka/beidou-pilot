@@ -488,8 +488,11 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 新执行框架要求当前唯一活动机器人。快捷移动和战斗都等待管理器终态回执，Web 控制台使用同一组命令。
 
-`workbenches/workbench dev/NAME quick hunt [--skill-id ID] [--area-skill-id ID] [--hp-floor 0.3] [--no-avoid-damage]` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。仅支持新执行框架。提交时自动核对实例、角色、地图和机器人会话。
+`workbenches/workbench dev/NAME quick hunt [--mob-ids LIST] [--target-map-id ID] [--skill-id ID] [--area-skill-id ID] [--hp-floor 0.3] [--no-avoid-damage]` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。仅支持新执行框架。Web「战斗 → 全图狩猎」与「狩猎」使用同一条命令。提交时自动核对实例、角色、地图和机器人会话。
 
+- `tools/botctl targets dev/NAME` 的 `mob_filter_supported` 表示支持主攻偏好，`mob_types` 按模板号列出本图刷点和现场活怪的类型。`count` 只计本端当前观察到的存活实例，刷点不会增加数量。`template_id` 是种类，`object_id` 是某一只。`hunt.mob_ids` 和区域 `combat.mob_ids` 回显所选编号。
+- 例如在明珠港郊外执行 `workbenches/workbench dev/NAME quick hunt --mob-ids 100101 --target-map-id 104000100`，主攻蓝蜗牛；也可用 `--mob-ids 100100,100101` 同时选蜗牛和蓝蜗牛。不填不限，填写时用 1～32 个不重复的正整数模板号（最大 2147483647，无前导零，英文逗号分隔）。可选 `--target-map-id` 用于确认选择时的地图，不传送角色。换图后旧选择不再适用。
+- 类型是主攻偏好，不是禁打名单。按它选择和追击怪群，眼前挡路的怪、群攻能带到的其它怪也可打。`no_matching_monsters` 表示暂未看到主攻目标；全图狩猎保留选择并等待刷新或探查相应刷点，新出现的同类自动参与。
 - 两项都省略时，按已学技能自动选单体、群体各至多一项。`--skill-id ID` 指定单攻，`--area-skill-id ID` 指定群攻。只填一项就只用该项；例如 `workbenches/workbench dev/NAME quick hunt --skill-id 2001005 --area-skill-id 2111002` 可在魔法双击和末日烈焰之间切换。需要支持双栏的新版客户端，查看 `targets` 的 `hunt_loadout_supported`、`skills[].kind`、`auto_skill_id` 和 `auto_area_skill_id`。`hunt.skill_id` 和 `hunt.tactic` 表示当前选择，不表示实际命中。
 - 转场时默认只用单体沿途防御，`--no-avoid-damage` 关闭。`--hp-floor` 取 0 至 1，默认生命值不高于 30% 时停止，耗血技能施放后也须高于此值。
 - 自动识别本端资源确认的飞行怪，按可达攻击站位选区，不要求它们贴地。角色仍须接地，且在出手前核对受击框、朝向和弹道。地面怪跳起不当作飞行怪。该能力需要包含 `can_fly` 观察的新客户端桥。
@@ -504,8 +507,9 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 - `workbenches/workbench dev/NAME quick move platform 7 --avoid-damage`：在有平台 7 的地图上，尝试沿途少受伤。只在当前行走段顺势攻击前方的同平台地面怪或处于射程内的飞行怪，不折返追怪、不等清场。自动选技同快捷战斗；加 `--skill-id 2001004` 则只尝试魔法弹。射程不符、没有可用攻击或需要跳跃、攀绳、过门时继续移动，之后再检查。这个偏好不保证无伤，也不自动喝药。开发服测试可在指定技能时另加 `--proximity-range N`，正常使用不需要。
 - `tools/botctl targets dev/NAME` 的 `escort` 仅表示当前移动请求的沿途战斗状态。`quick idle` 会停止二者；没有怪不算到达，移动完成也不表示沿途怪物都已清除。
 
-`quick combat [--mode area_continuous|area_single|objects] [--half-width N] [--half-height N] [--object-ids LIST] [--skill-id ID] [--proximity-range N] [--hp-floor R]` 在当前角色附近区域发起独立战斗。
+`quick combat [--mode area_continuous|area_single|objects] [--half-width N] [--half-height N] [--mob-ids LIST] [--target-map-id ID] [--object-ids LIST] [--skill-id ID] [--proximity-range N] [--hp-floor R]` 在当前角色附近区域发起独立战斗。
 
+- 两种区域模式均支持上述主攻偏好，不得与指定实例 `--object-ids`、`objects` 模式或开发代理 `--proximity-range` 混用。`area_continuous` 在本轮选区中重新选同类，清空结束；`area_single` 只锁定一个匹配实例。需要清空后仍等下一批时使用 `quick hunt`。
 - 直接运行 `workbenches/workbench dev/NAME quick combat`：以提交时的位置固定选怪范围（左右各 200、上下各 120 像素），持续选怪。`area_single` 锁定一个对象，`objects` 只选 `--object-ids` 指定的对象。选区不是攻击距离；机器人会自行接近、拉开、换层和转身，实际出手前再核对技能几何和所需的弹道。
 - 省略 `--skill-id` 时，从当前职业已学、装备和射程已核验、MP 与弹药足够的单体技能中，按当前等级的攻击系数择优，同分优先低消耗。仅无攻击技能且普攻范围已核验的新手使用普攻。`--skill-id 4001344` 单独指定即只用双飞斩，不会在缺蓝时改用普攻。`--skill-id` 与 `--proximity-range` 同时传入才走开发服测试代理。
 - 技能名和当前等级的耗蓝、攻击系数及弹药数来自当前客户端的只读 IMG。等级数据缺失时返回 `skill_resource_unavailable`，请核对资源目录和原生桥版本；仅名称缺失时用技能 ID 显示。无需生成技能表。
