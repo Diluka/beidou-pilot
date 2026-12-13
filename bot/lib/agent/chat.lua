@@ -3,7 +3,7 @@ local text = require("lib.agent.chat_text")
 local mailbox = require("lib.io")
 local M = {}
 
-local labels = {hunt = "打猎", stop = "停止", supply = "补给", revive = "复活"}
+local labels = {hunt = "打猎", stop = "停止", supply = "补给", revive = "复活", follow = "跟随"}
 local reasons = {
     superseded = "已被更新的指令替换",
     character_alive = "角色仍然存活",
@@ -15,6 +15,22 @@ local reasons = {
     supply_slot_unavailable = "补给请求槽或运行身份不可用",
     revive_busy = "正在处理复活请求",
     revive_not_confirmed = "复活结果未确认，请先观察角色状态",
+    invalid_follow_target = "用法：#跟随 [角色名]",
+    character_unavailable = "当前角色信息不完整",
+    follow_self = "不能跟随自己",
+    target_changed = "目标身份不符",
+    different_channel = "不在同一频道",
+    timeout_or_offline = "查找超时或角色离线",
+    same_map = "未在当前地图看见目标",
+    no_route = "找不到普通门户路线",
+    no_path = "没有可达路径",
+    find_timeout = "查找超时",
+    busy = "已有找人请求正在处理",
+    uncertain = "上次查找结果尚未确认",
+    portal_result_unconfirmed = "无法确认过门结果",
+    portal_timeout = "过门超时",
+    cash_shop = "目标在商城",
+    itc = "目标在交易中心",
 }
 
 local function reply(context, sender, line)
@@ -64,16 +80,24 @@ function M.request(context, kind, message, selector)
     return false
 end
 
+function M.follow_failed(context, request, reason)
+    if request.sender then
+        reply(context, request.sender, "已停止跟随 " .. request.target .. "：" .. (reasons[reason] or reason))
+    end
+end
+
 function M.receipt(context, command)
     local reason = command._reason
     mailbox.event(context, "agent/chat/command", {
         request_id = command.id, source = command.source, sender = command.sender, channel = command.channel,
-        kind = command.kind, accepted = command._ok, reason = reason,
+        kind = command.kind, target = command.target, accepted = command._ok, reason = reason,
     })
     if not command._ok then
         reply(context, command.sender, labels[command.kind] .. "未完成：" .. (reasons[reason] or reason))
     elseif command.kind == "revive" then
         reply(context, command.sender, "复活成功")
+    elseif command.kind == "follow" then
+        reply(context, command.sender, "跟随请求已受理：" .. command.target)
     else
         reply(context, command.sender, labels[command.kind] .. "请求已受理")
     end
@@ -94,13 +118,16 @@ local function receive(context, state, message, commands, config)
         state.last_location = message.created_ms
     end
     if labels[action] then
-        if argument ~= "" then return reply(context, sender, "用法：#" .. labels[action]) end
+        local target
+        if action == "follow" then
+            target = argument ~= "" and argument or sender
+        elseif argument ~= "" then
+            return reply(context, sender, "用法：#" .. labels[action])
+        end
         commands[#commands + 1] = {
             id = message.id, created_ms = message.created_ms, kind = action, source = "chat",
-            sender = sender, channel = message.channel, _ok = true,
+            sender = sender, channel = message.channel, target = target, _ok = true,
         }
-    elseif action == "follow" or action == "summon" then
-        reply(context, sender, "新版暂不支持" .. (action == "follow" and "跟随" or "召唤"))
     elseif action == "quest" then
         local ok = M.request(context, "quest", message, argument)
         reply(context, sender, ok and "任务请求已提交" or "任务请求槽或运行身份不可用")

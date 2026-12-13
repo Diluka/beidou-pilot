@@ -50,7 +50,7 @@ end
 
 local function request_spec(request)
     if type(request) ~= "table" or type(request.request_id) ~= "string" then return nil end
-    if request.kind == "hunt" then return request end
+    if request.kind == "hunt" or request.kind == "follow" then return request end
     if request.kind == "navigate" then
         local target = {
             kind = request.target_kind or "point",
@@ -133,7 +133,9 @@ local function ensure_state(context)
     if not state.agent then
         state.agent = scheduler.new({
             session_id = context.tick.script_id,
-            handlers = {navigate = navigate_handler, attack = attack_handler, hunt = hunt_handler},
+            handlers = {
+                navigate = navigate_handler, follow = navigate_handler, attack = attack_handler, hunt = hunt_handler,
+            },
         })
     end
     state.agent_dev = state.agent_dev or {
@@ -191,6 +193,13 @@ function main(context)
     if request and request.kind == "idle" then
         idle_epoch, request = request.epoch, nil
     end
+    -- 跟随段只能由主控持续续订。查人、待机和主控掉线都不能让旧段继续追人。
+    if not request or request.kind == "maintenance" then
+        local current = scheduler.goal_status(agent, state.agent_goal_id)
+        if current and current.kind == "follow" and current.state == "active" then
+            scheduler.cancel_goal(agent, current.id, now)
+        end
+    end
     local cancel = read_shared(context, CANCEL_TOPIC) or state.paused_cancel
     state.paused_cancel = nil
     if request and request.kind == "advance_refuge" then
@@ -207,7 +216,7 @@ function main(context)
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
         cancel_dev_goal(agent, dev, now)
         local spec = request_spec(request)
-        state.agent_crossing = spec and spec.target and spec.target.kind == "crossing"
+        state.agent_crossing = spec and spec.kind == "navigate" and spec.target.kind == "crossing"
         state.crossing_generation = state.agent_crossing and context.tick.scene_generation or nil
         if not spec then
             state.agent_request_id = request.request_id

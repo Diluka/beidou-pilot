@@ -221,6 +221,7 @@ assert(scheduler.step(state, env))
 assert(env.facts[protocol.task_topic("combat")] == nil, "plain navigation must not start combat")
 
 -- 入口文件会被 CLI 包装进 do ... end 后再追加 main 检查；顶层 return 会让包装失败。
+local entries = {}
 for _, path in ipairs({"bot/agent_scheduler.lua", "bot/agent_movement.lua"}) do
     local file = assert(io.open(path, "r"))
     local source = file:read("*a")
@@ -228,8 +229,63 @@ for _, path in ipairs({"bot/agent_scheduler.lua", "bot/agent_movement.lua"}) do
     local wrapped = "do\n" .. source
         .. "\nif type(main) ~= 'function' then error('strategy_entry_missing') end\n"
         .. "return {main=main}\nend\n"
-    local chunk, reason = load(wrapped, "@" .. path .. ":wrapper")
+    local sandbox = setmetatable({require = function(name)
+        if name == "lib.io" then return {event = function() end} end
+        return require(name)
+    end}, {__index = _G})
+    local chunk, reason = load(wrapped, "@" .. path .. ":wrapper", "t", sandbox)
     assert(chunk, path .. " must load under the CLI wrapper: " .. tostring(reason))
+    entries[path] = chunk().main
+end
+
+-- 正式入口联动：同图跟随只持有一个移动任务。撤下续订或取消都不能留下追人的移动槽。
+for _, ending in ipairs({"expired", "idle", "maintenance", "cancel"}) do
+    local e = fake_env()
+    local fixture = dofile("bot/test/fixtures/synthetic.lua")
+    local scene = {ready = true, map_id = fixture.map_id, scene_generation = 1, character_id = 5,
+        terrain = {status = "available", navigation = fixture.navigation}}
+    local actor = {id = 5, hp = 50, x = 10, y = 100, on_ground = true}
+    local other = {character_id = 8, name = "小明", x = 95, y = 100}
+    local held
+    local game = {world = scene, character = actor, scene = {players = {other}, players_complete = true}, player = {
+        move = function(direction) held = direction; return true end,
+        stop = function(scope) assert(scope == "owned"); held = nil; return true end,
+    }}
+    local function context(id)
+        return {tick = {script_id = id}, state = {}, game = game, scene = scene, shared = e,
+            events = {publish = e.event, poll = e.poll}}
+    end
+    local s, m = context("scheduler"), context("movement")
+    local function tick(now)
+        s.tick.time, m.tick.time = now, now
+        assert(entries["bot/agent_scheduler.lua"](s))
+        assert(entries["bot/agent_movement.lua"](m))
+        return e.facts["agent.state.movement"].value
+    end
+    local request = {kind = "follow", request_id = "follow-1", target = other.name, target_id = other.character_id,
+        map_id = scene.map_id, scene_generation = 1, follow_distance = 80, stop_distance = 40, version = 1}
+    e.publish("agent.goal.request", request)
+    local initial = tick(0)
+    assert(initial.phase == "executing" and held == "right" and initial.request_id == request.request_id)
+    assert(initial.map_id == scene.map_id and initial.scene_generation == 1 and initial.target_id == other.character_id)
+    assert(not e.facts["agent.task.combat"] and s.state.agent.slots.owners.move == initial.task_id)
+    actor.x = 55
+    assert(tick(0.1).phase == "holding" and not held)
+    for i = 1, 6 do
+        e.publish("agent.goal.request", request)
+        assert(tick(i).task_id == initial.task_id and e.facts["agent.goal.status"].value.state == "active")
+    end
+    actor.x = 10
+    assert(tick(6.1).phase == "executing" and held == "right" and s.state.agent.next_task == 1)
+    if ending == "expired" then
+        e.facts["agent.goal.request"] = nil
+    elseif ending == "cancel" then
+        e.publish("agent.goal.cancel", {request_id = request.request_id})
+    else
+        e.publish("agent.goal.request", {kind = ending, epoch = "stop"})
+    end
+    assert(tick(6.2).phase == "stopped" and not held, ending)
+    assert(not s.state.agent.slots.owners.move and e.facts["agent.goal.status"].value.state == "cancelled", ending)
 end
 
 print("agent scheduler tests passed")

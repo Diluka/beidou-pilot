@@ -1,0 +1,158 @@
+-- 一个持续指令只保存要跟谁。移动段、找人授权和回信都只在当前主控、当前场景内有效。
+local config = require("lib.config")
+local defaults = require("defaults")
+local find = require("lib.navigation.find_player")
+local io_module = require("lib.io")
+local protocol = require("lib.agent.protocol")
+local M = {}
+
+function M.validate(context, target)
+    if not target or target == "" or #target > 64 or target:find("[%c%s]") or not utf8.len(target) then
+        return "invalid_follow_target"
+    end
+    local actor = context.game.character
+    if not context.game.world.ready or not actor.id or not actor.name then return "character_unavailable" end
+    if actor.name == target then return "follow_self" end
+end
+
+local function phase(context, state, name, reason)
+    local report = state.follow_report
+    if report.phase == name and report.reason == reason then return end
+    report.phase, report.reason = name, reason
+    state.targets_at = nil
+    io_module.event(context, "agent/follow", report)
+end
+
+function M.start(context, state, request)
+    local values = config.read_values(context.state.bot_root) or {}
+    local stop = tonumber(values.stop_distance) or defaults.stop_distance
+    local resume = tonumber(values.follow_distance) or defaults.follow_distance
+    if not (stop > 0 and stop < resume and resume < math.huge) then
+        stop, resume = defaults.stop_distance, defaults.follow_distance
+    end
+    state.active_request = request
+    state.follow = {stop = stop, resume = resume}
+    state.follow_report = {request_id = request.request_id, target = request.target, target_id = request.target_id}
+    phase(context, state, "starting")
+end
+
+local function withdraw(job)
+    if job.query then find.cancel(job.query) end
+    job.query, job.missing_at, job.same_map_at = nil, nil, nil
+end
+
+function M.stop(context, state, reason)
+    withdraw(state.follow)
+    state.follow = nil
+    phase(context, state, "stopped", reason)
+end
+
+local function new_leg(context, state, kind, world)
+    state.leg = (state.leg or 0) + 1
+    local leg = {
+        kind = kind, request_id = context.tick.script_id .. "-follow-" .. state.leg, version = protocol.VERSION,
+        map_id = world.map_id, scene_generation = world.scene_generation,
+    }
+    state.follow.leg = leg
+    return leg
+end
+
+-- 返回错误才结束整次跟随。等待时主控不进入空闲避险；移动执行体独占按键。
+function M.step(context, state, world, status)
+    local job, request, report = state.follow, state.active_request, state.follow_report
+    local now, scene = context.tick.time, context.game.scene
+    local leg = job.leg
+    if not world.ready or not world.map_id or not world.scene_generation or not world.character then return end
+    if world.character.id ~= request.character_id then return "character_changed" end
+    local player
+    for _, p in ipairs(scene.players or {}) do
+        if p.name == request.target then
+            if player or (request.target_id and p.character_id and p.character_id ~= request.target_id) then
+                return "target_changed"
+            end
+            player = p
+        end
+    end
+
+    -- 跨图时先等 movement 确认实际落点和放键，不把切图本身当作到达回执。
+    local result = leg and status and status.request_id == leg.request_id and status
+    local failed = result and (result.state == "failed" or result.state == "cancelled")
+    local changed = job.map_id ~= world.map_id or job.generation ~= world.scene_generation
+    if failed and (leg.kind == "navigate" or not changed) then
+        return result.reason ~= "" and result.reason or result.state
+    end
+    if leg and leg.kind == "navigate" then
+        if result and result.state == "done" then
+            if world.map_id ~= leg.target_map_id or world.scene_generation == leg.scene_generation then
+                return "portal_result_unconfirmed"
+            end
+        elseif not player or world.map_id ~= leg.map_id then
+            return
+        end
+        job.leg, leg, report.goal = nil, nil, nil
+    end
+    if changed then
+        withdraw(job)
+        job.leg, leg = nil, nil
+        job.map_id, job.generation, report.map_id = world.map_id, world.scene_generation, world.map_id
+    end
+
+    if player then
+        withdraw(job)
+        if not player.character_id or not player.x or not player.y then
+            phase(context, state, "waiting_observation")
+            return
+        end
+        request.target_id, report.target_id = player.character_id, player.character_id
+        if not leg then
+            leg = new_leg(context, state, "follow", world)
+            leg.target, leg.target_id = request.target, player.character_id
+            leg.stop_distance, leg.follow_distance = job.stop, job.resume
+        end
+        local fact = context.shared.read(protocol.state_topic("movement"))
+        local movement = fact and fact.value
+        local current = movement and movement.request_id == leg.request_id and movement.phase
+        phase(context, state, (current == "holding" or current == "waiting_observation") and current or "tracking")
+        return
+    end
+
+    if scene.players_complete ~= true or not scene.players then
+        withdraw(job)
+        phase(context, state, "waiting_observation")
+        return
+    end
+    if job.same_map_at then
+        if now - job.same_map_at >= 30 then return "same_map" end
+        return
+    end
+    -- 短暂走出视野不反复拆建同图任务。执行体已停止追旧坐标。
+    job.missing_at = job.missing_at or now
+    if now - job.missing_at < 1 then
+        phase(context, state, "waiting_observation")
+        return
+    end
+    job.leg = nil
+    if not job.query then
+        local query, reason = find.new(context, request.target)
+        if not query then return reason end
+        job.query = query
+        phase(context, state, "locating")
+        return
+    end
+    local next_map, reason = find.poll(context, job.query)
+    if reason == "pending" then return end
+    job.query, job.missing_at = nil, nil
+    if reason == "same_map" then
+        job.same_map_at = now
+        phase(context, state, "waiting_observation")
+        return
+    end
+    if not next_map then return reason end
+    leg = new_leg(context, state, "navigate", world)
+    leg.target_kind, leg.target_map_id, leg.portal = "crossing", next_map.target_map_id, next_map.portal
+    leg.x, leg.y = next_map.x, next_map.y
+    report.goal = next_map.goal
+    phase(context, state, "crossing")
+end
+
+return M
