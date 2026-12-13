@@ -20,7 +20,7 @@ end
 function M.return_portal(worker, ctx)
     local window, game, scene = worker.pet_window, ctx.game, ctx.scene
     local world, c = game.world, game.character
-    if window.checked_exit or not worker.job.purchase or window.character_id ~= c.id or not c.on_ground
+    if window.checked_exit or window.character_id ~= c.id or not c.on_ground
         or not scene or scene.map_id ~= world.map_id or scene.scene_generation ~= world.scene_generation
         or scene.character_id ~= c.id or blocked(window, game) or game.dialog and game.dialog.dialog_open then return end
     local data = scene.terrain

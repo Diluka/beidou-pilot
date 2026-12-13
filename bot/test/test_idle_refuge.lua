@@ -356,6 +356,21 @@ do
     assert(crossing.kind=="move" and crossing.request.portal=="east" and crossing.request.target_map_id==2)
     assert(worker.pet_window.operation.kind=="pet_wear" and worker.pet_window.operation.item_id==pending)
     maintenance.cancel(worker)
+    worker = maintenance.new(ctx)
+    local direct = assert(step(6.2))
+    assert(direct.kind=="move" and direct.request.target_map_id==2 and not worker.handoff)
+    assert(worker.pet_window.operation.kind=="pet_wear" and worker.pet_window.operation.item_id==pending)
+    direct.request.request_id = "town"
+    f.scene.map_id, f.scene.scene_generation = 2, 3
+    f.data.monster_spawns, f.mobs[1] = {}, nil
+    f.game.dialog = {dialog_open=true, npc_id=9000066,dialog_type=0,script_dialog_open=false,
+        registered_talk_count=1,focused_talk_dialog_open=true,choices={},lines={"exploration"}}
+    assert(maintenance.step(worker,ctx,{request_id="town",state="done"}).kind=="yield")
+    local notice=send("dismiss_notice")
+    f.game.dialog=nil
+    resume(notice,{ok=true,status="dismissed"})
+    assert(step(6.3).kind=="yield" and send("pet_wear").operation.item_id==pending)
+    f.scene.map_id, f.scene.scene_generation, f.mobs[1] = 1, 2, {x=60,y=100,active=true}
     f.data.return_map, f.data.monster_spawns, f.data.portals = nil, {}, nil
     f.c.x, f.c.y = 150, 40
     -- 新会话只凭本次完整库存和出战回执续穿，登录快照并不能证明已经穿好。

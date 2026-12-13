@@ -564,6 +564,17 @@ local function check_pet(self, context, busy)
             local op, reason = startup.begin(self.job, game, context.agent_login)
             return op or finish(self, context, reason)
         end
+        -- 已有宠物可直接由本角色实时快照核对。不要为了只读检查先在野图移动或打开装备页。
+        if not (game.dialog and game.dialog.dialog_open) and facts and facts.character_id == game.character.id
+            and facts.inventory_complete and facts.pets and #facts.pets == 1 and facts.active_count == 1 then
+            local row = facts.pets[1]
+            if row.active and row.instance and row.item_id == id and row.slot == slot then
+                local wear = startup.resume_wear(self.job, game)
+                if not wear then return finish(self, context, "active") end
+                self.job.purchase = true
+                return wear
+            end
+        end
         return {kind = context.agent_login and "pet_login" or "pet_check", item_id = id, slot = slot}
     end
 end

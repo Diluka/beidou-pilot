@@ -414,6 +414,11 @@ assert(feed.status=="unconfirmed" and not current.maintenance.feeding)
 -- 危险地图上只提交一个宠物避险请求；停止和新命令会同时撤掉待发操作与移动。
 context.agent_maintenance=true
 context.tick.index=42
+-- 已经出战且没有整套待穿装备时，只读快照就足够，不需要野图开窗或移动。
+current.maintenance=worker.new(context)
+assert(manager.step(context,current) and current.maintenance.pet.reason=="active")
+assert(not current.maintenance.pet_window and not current.maintenance.handoff)
+pet.active,context.game.character.pet_care.active_count=false,0
 for _,command in ipairs({{id="stop-pet",kind="stop",_ok=true},
     {id="move-now",kind="move",move_kind="npc",target='A\n"B',_ok=true}}) do
     current.maintenance=worker.new(context)
