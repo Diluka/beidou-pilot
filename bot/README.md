@@ -30,7 +30,7 @@
 
 ## 新框架的角色维护与补给
 
-常驻服和隔离开发服的新版默认无限期主控使用 `lib.equipment`、`lib.care`、`lib.supply` 和 `lib.navigation`，独立检查需求并串行推进当前目标。**无宠时会核对整套预算并消费游戏点券；已有宠物只核对激活，不追加购买。** 同版服务共用 Bot 选店资料。开店后由同一主控逐笔清包和购买普通物资，成交核实后才继续。开关店、定向购装、逐组充值与买组、宠物窗口和脚本中心仍在放键后交接。遇到意外探索说明页，自动结束并继续原目标。具体运行界限见[新执行模型](../docs/BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
+常驻服和隔离开发服的新版默认无限期主控使用 `lib.equipment`、`lib.care`、`lib.supply` 和 `lib.navigation`，独立检查需求并串行推进当前目标。**无宠时会核对整套预算并消费游戏点券；已有宠物只核对激活和续穿已有套装，不追加购买。** 同版服务共用 Bot 选店资料。开店后由同一主控逐笔清包和购买普通物资，成交核实后才继续。开关店、定向购装、逐组充值与买组、宠物窗口和脚本中心仍在放键后交接。遇到意外探索说明页，自动结束并继续原目标。具体运行界限见[新执行模型](../docs/BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
 
 **普通装备默认自动换装，到店默认按保护规则清包；不默认买装备。** 装备、消费、其他栏中某栏至多剩三格且有可出售物品时，即使不缺药也能发起补给。清包不按回收价挑选，允许零价成交。`resident_equipment_enabled=0` 关闭普通自动换装和装备买卖，不影响非装备清包。查看 `maintenance` 的 `equipment`、`protected_equipment`、`equip_free`、`consume_free`、`etc_free`、`cleanup_candidates`、`commerce_error`，以及 `agent/equipment`、`agent/trade` 事件。购装授权与清包上限见[新版清包与购装](../tools/BOT_SUPPLY.md#新版清包与购装)。
 
