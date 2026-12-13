@@ -187,7 +187,14 @@ def consumable(item_id: int, info: JsonObject, spec: JsonObject) -> str:
             if type(value) is not int or not -2147483648 <= value <= 2147483647:
                 return "\t".join(fields[:2])  # 异常输入不写入 TSV；无法判断效果时不提供 spec。
             fields.append(f"{key}={value}")
-    if spec.keys() & BUFFS:
+    if (
+        "time" in spec
+        and len(spec) > 1
+        and spec.keys() <= {"time", "pad", "mad", "pdd", "mdd", "acc", "eva"}
+        and all(type(value) is int and value > 0 for value in spec.values())
+    ):
+        fields.append("stat=1")
+    elif spec.keys() & BUFFS:
         fields.append("buff=1")
     if spec.keys() & SPECIAL:
         fields.append("special=1")

@@ -5,7 +5,7 @@ local flags = {"quest", "questItem", "cash", "tradeBlock", "notSale", "only", "o
 local requirements = {"level", "job", "strength", "dexterity", "intelligence", "luck", "pop"}
 local stats = {"strength", "dexterity", "intelligence", "luck", "max_hp", "max_mp", "weapon_attack", "magic_attack",
     "weapon_defense", "magic_defense", "accuracy", "avoidability", "hands", "speed", "jump"}
-local effects = { hp=true, mp=true, hpR=true, mpR=true, moveTo=true, buff=true, special=true, other=true }
+local effects = { hp=true, mp=true, hpR=true, mpR=true, moveTo=true, stat=true, buff=true, special=true, other=true }
 
 local function split(line)
     if not line then return end
@@ -76,7 +76,7 @@ local function add(items, f)
             if not effects[key] or spec[key] then return end
             local n = integer(value, -2147483648, 2147483647)
             if not n then return end
-            if key == "buff" or key == "special" or key == "other" then
+            if key == "stat" or key == "buff" or key == "special" or key == "other" then
                 if n ~= 1 then return end
                 spec[key] = true
             else

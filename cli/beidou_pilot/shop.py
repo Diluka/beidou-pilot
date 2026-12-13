@@ -693,6 +693,8 @@ def _trade(
             )
         item = matches[0]
         price = item["unit_price"]
+        if equipment and item.get("body_slots") != [equipment.destination_slot]:
+            raise ClientError("shop_item_unsupported", "无法确认当前角色可把商品穿到唯一目标槽，未购买。")
         if expect_unit_price is not None and price != expect_unit_price:
             raise ClientError("shop_quote_changed", "商店或单价与补给交接时不同，未提交购买。")
         raw_price = item["raw_price"]

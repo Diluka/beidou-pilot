@@ -50,6 +50,7 @@ class AgentCommerceTest(AgentOperationCase):
         self.handoff.update(operation=GEAR_BUY, resume={"kind": "supply", "npc": 123, "target": 100})
         scene = {"instance_id": "instance", "scene_generation": 6}
         offer = {"item_id": 1060013, "index": 1, "bundle_quantity": 1, "raw_price": 150, "unit_price": 150}
+        offer["body_slots"] = [-6]
         self.shop = snapshot(**scene, npc_id=123, buy_items=[offer])
         self.backend = FakeBackend(self.shop)
         self.backend.character.update(scene, character_id=7)
@@ -141,6 +142,16 @@ class AgentCommerceTest(AgentOperationCase):
         self.assertFalse(poll(self.supervisor))
         self.native.assert_called_once()
 
+    def test_proceeds_limit_is_an_explicit_skip_not_a_sale(self):
+        self.handoff["operation"] = GEAR_SALE
+        self.native.side_effect = ClientError(
+            "shop_action_rejected", "金额超限", {"reason": "shop_sell_proceeds_limit"}
+        )
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.resumes[0]["result"]["status"], "rejected")
+        self.assertEqual(self.resumes[0]["result"]["reason"], "shop_sell_proceeds_limit")
+        self.native.assert_called_once()
+
     def test_changed_stack_or_shop_never_dispatches(self):
         self.handoff["operation"] = {**SALE, "item_id": 2010000}
         row = {"inventory_type": 2, "item_id": 2010000, "quantity": 5, "slot": 3}
@@ -163,6 +174,9 @@ class AgentCommerceTest(AgentOperationCase):
             (self.shop, {"npc_id": 999}),
             (self.shop["buy_items"][0], {"unit_price": 151}),
             (self.shop["buy_items"][0], {"bundle_quantity": 2}),
+            (self.shop["buy_items"][0], {"body_slots": []}),
+            (self.shop["buy_items"][0], {"body_slots": [-5, -6]}),
+            (self.shop["buy_items"][0], {"body_slots": [-5]}),
             (self.bag, {"capacities": {"1": 1}, "items": [gear(1, "existing")]}),
             (self.bag, {"equipped": []}),
             (self.bag, {"equipped": [gear(-6, "different")]}),

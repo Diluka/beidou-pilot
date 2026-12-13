@@ -494,7 +494,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
   --destination-slot -11 --current-fingerprint "$WORN_FP" --mesos-reserve 500000
 ```
 
-卖出带 `--expect-npc` 时要求正槽整槽和收入上限，装备同时要求两件指纹及身上负槽。定向购买的三个附加参数须同时提供，要求现穿匹配、保留金额足够且有空槽；回执含唯一新增槽 `slot`、`object_ref` 和 `fingerprint`。直接 `shop buy` 不代替主控的换装与实穿确认。
+卖出带 `--expect-npc` 时要求正槽整槽和收入上限，装备同时要求两件指纹及身上负槽。`shop read` 的装备商品带 `body_slots`，由原版按当前角色和商品判断兼容的穿戴位置。定向购买的三个附加参数须同时提供，要求商品唯一兼容目标负槽、现穿匹配、保留金额足够且有空槽；回执含唯一新增槽 `slot`、`object_ref` 和 `fingerprint`。直接 `shop buy` 不代替主控的换装与实穿确认。
 
 **旧版补给工具**：下述 `plan.conf` 和 `supply.conf` 仅用于 legacy 工作流。
 

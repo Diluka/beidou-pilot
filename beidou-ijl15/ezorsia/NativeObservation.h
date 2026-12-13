@@ -47,6 +47,7 @@ void Players(std::vector<MapleControl::OtherPlayer>& output);
 // Uses the same verified NPC membership collector as Scene(), not another pool.
 void Npcs(std::vector<MapleControl::Npc>& output);
 Value Inventory();
+Value EquipmentBodySlots(std::uint32_t character, std::uint32_t identifier);
 void BindEquipmentContext(const std::string& instance, const std::string& run, std::uint32_t character,
                           std::uint64_t generation, const std::string& dataRoot);
 const std::string& EquipmentDataRoot();

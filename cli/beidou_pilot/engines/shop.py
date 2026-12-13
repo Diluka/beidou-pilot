@@ -1,7 +1,7 @@
 """通过原生观察API读取普通NPC商店，不派发交易。"""
 
 import json
-from typing import TypedDict, cast
+from typing import NotRequired, TypedDict, cast
 
 from .ui import UIWindow
 from ..observations import observe_domain, project_geometry
@@ -16,6 +16,7 @@ class ShopItem(TypedDict):
     bundle_quantity: int
     inventory_type: int | None
     inventory_slot: int | None
+    body_slots: NotRequired[list[int]]
 
 
 class QuantityDialog(TypedDict):

@@ -412,6 +412,8 @@ local function return_from_operation(self, context)
     end
     self.live = result.shop
     if not self.live then return result.shop_error or "shop_unconfirmed" end
+    local shop = op.kind == "shop_open" and selected_shop(self)
+    if shop and shop.accepts and shop.accepts[1] then job.gear_checked = true end
 end
 
 local function supply_step(self, context)

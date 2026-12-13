@@ -1,5 +1,6 @@
 -- 清包和购装共用普通商店行程。装备优劣只由 lib.equipment 判断；这里处理库存、报价和交接。
 local equipment = require("lib.equipment")
+local condition_items = require("lib.agent.condition_items")
 local receipt = require("lib.profession.growth_receipt")
 local M = {}
 
@@ -37,8 +38,8 @@ local function eligible(policy, row, evaluation)
         if guard.proof then return sale, guard.proof end
     elseif kind == 2 then
         local spec = facts.spec
-        if id // 10000 < 200 or id // 10000 > 202 or not spec or not next(spec)
-            or spec.hp or spec.mp or spec.hpR or spec.mpR or spec.moveTo or spec.buff or spec.special then return end
+        if id // 10000 < 200 or id // 10000 > 202 or condition_items.reserved(id) or not spec or not spec.stat
+            or spec.hp or spec.mp or spec.hpR or spec.mpR or spec.moveTo or spec.buff or spec.special or spec.other then return end
     elseif kind ~= 4 then return end
     if next(policy.item_ids) and not policy.item_ids[id] then return end
     return sale
@@ -46,7 +47,7 @@ end
 
 -- 每次只使用本拍槽位。已消费的数量、收入及一次购装机会随本轮 job 跨会话传递。
 function M.plan(self, game, p, job)
-    p.sales, p.pressure, p.can_buy_equipment, p.evaluation = nil, nil, nil, nil
+    p.sales, p.pressure, p.can_buy_equipment, p.evaluation, p.refresh_gear = nil, nil, nil, nil, nil
     local policy = self.catalog.commerce
     if not policy then return end
     local report, inventory = self.report, game.inventory
@@ -75,10 +76,17 @@ function M.plan(self, game, p, job)
         local kind = row.inventory_type
         if free[kind] and self.catalog.accepts[kind] then
             local sale, proof = eligible(policy, row, evaluation)
-            if sale and free[kind] <= 1 and (proof or sale.count <= policy.max_count) then
+            -- 本次启动后新拾取的装备还没有 IMG 用途标记。仅在该栏紧张、实例已确认为淘汰件时
+            -- 允许去店刷新目录；没有静态复核绝不形成出售请求。
+            local guard = kind == 1 and evaluation and evaluation.sales[row.slot]
+            local refresh = guard and not policy.items[row.item_id] and not policy.reserved[guard.subject_fingerprint]
+                and (guard.proof or not next(policy.item_ids) or policy.item_ids[row.item_id])
+            if free[kind] <= 1 and (refresh or sale and (proof or sale.count <= policy.max_count)) then
                 pressure[#pressure + 1] = ("%d:%d:%d"):format(kind, row.slot, row.item_id)
+                if refresh and not (job and job.gear_checked) then p.refresh_gear = true end
             end
-            if sale and not (job and job.sales_done) and (proof or (sale.count + (job and job.sold or 0) <= policy.max_count
+            local rejected = job and job.rejected_sales and job.rejected_sales:find(("|%d:%d|"):format(kind, row.slot), 1, true)
+            if sale and not rejected and not (job and job.sales_done) and (proof or (sale.count + (job and job.sold or 0) <= policy.max_count
                 and (job and job.proceeds or 0) < policy.max_proceeds)) then
                 sales[#sales + 1] = {op = sale, proof = proof, category = kind}
             end
@@ -98,8 +106,11 @@ local function upgrade(p, shop, policy, live)
     local offers, prices = {}, {}
     if live then
         for _, row in ipairs(live.buy_items) do
+            local item = policy.items[row.item_id]
+            local compatible = item and item.equipment and row.body_slots and #row.body_slots == 1
+                and row.body_slots[1] == item.equipment.destination_slot
             if prices[row.item_id] ~= nil then prices[row.item_id] = false
-            else prices[row.item_id] = row.bundle_quantity == 1 and row.unit_price or false end
+            else prices[row.item_id] = compatible and row.bundle_quantity == 1 and row.unit_price or false end
         end
     end
     for _, id in ipairs(shop.equipment) do
@@ -119,7 +130,7 @@ local function upgrade(p, shop, policy, live)
 end
 
 function M.needs_shop(self, p)
-    if p.sales and #p.sales > 0 then return true end
+    if p.refresh_gear or p.sales and #p.sales > 0 then return true end
     if p.can_buy_equipment then
         for _, shop in ipairs(self.catalog.shops) do
             if not self.cycle.skipped[shop.map_id .. ":" .. shop.npc_id] and upgrade(p, shop, self.catalog.commerce) then
@@ -143,7 +154,9 @@ function M.choose(self, p, supplies)
     local seller, buyer
     for _, shop in ipairs(self.catalog.shops) do
         if shop.reachable and not self.cycle.skipped[shop.map_id .. ":" .. shop.npc_id] then
-            if (not seller or shop.cost < seller.cost) and accepted(p, shop) then seller = shop end
+            if (not seller or shop.cost < seller.cost) and (accepted(p, shop) or p.refresh_gear and shop.accepts[1]) then
+                seller = shop
+            end
             if not supplies and (not buyer or shop.cost < buyer.cost) and upgrade(p, shop, self.catalog.commerce) then
                 buyer = shop
             end
@@ -195,7 +208,13 @@ function M.confirm(self, context, response)
     if buying then job.purchase_attempted = true end
     if not result.ok then
         if result.status ~= "rejected" then return "trade_unconfirmed" end
-        job.sales_done, job.sale_proof = true, nil
+        if not buying and result.reason == "shop_sell_proceeds_limit" then
+            -- 已重验但超过本轮收入上限，仅跳过这一槽。其他现场变化停止本轮出售。
+            job.rejected_sales = (job.rejected_sales or "") .. ("|%d:%d|"):format(op.item_id // 1000000, op.slot)
+        else
+            job.sales_done = true
+        end
+        job.sale_proof = nil
         self.report.trade_rejected = result.reason
         return clear(self)
     end

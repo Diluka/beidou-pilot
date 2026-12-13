@@ -228,7 +228,7 @@ def _shop(supervisor: SupplySupervisor, npc: JsonValue, *, groups: bool = False)
         "busy": shop.get("busy"),
         **({"recharges": shop.get("recharges"), "groups": shop.get("groups")} if groups else {}),
         "buy_items": [
-            {key: item.get(key) for key in ("item_id", "unit_price", "bundle_quantity")}
+            {key: item[key] for key in ("item_id", "unit_price", "bundle_quantity", "body_slots") if key in item}
             for item in cast(list[JsonObject], rows)
         ],
     }
@@ -300,6 +300,10 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
     if response.get("ok") is False and isinstance(error, dict):
         # 仅接续明确未派发的错误；提交后观察失败、超时、无回执都不能作为拒绝重试。
         code = error.get("code")
+        if operation["kind"] in _SALES and code == "shop_action_rejected":
+            details = error.get("details")
+            if isinstance(details, dict) and details.get("reason") == "shop_sell_proceeds_limit":
+                return {"ok": False, "status": "rejected", "reason": details["reason"]}
         if operation["kind"] == "dismiss_notice" and code in ("agent_notice_rejected", "agent_notice_unconfirmed"):
             # 只恢复观察。原任务会记住这次尝试，不再对该页点击或代答。
             return {"ok": False, "status": "unconfirmed", "reason": code}

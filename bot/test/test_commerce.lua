@@ -84,7 +84,7 @@ local function request(kind)
     os.remove(root .. "/agent-operation.request")
     return handoff.operation
 end
-local live={npc_id=11,open=true,busy=false,buy_items={{item_id=1002033,unit_price=500,bundle_quantity=1}}}
+local live={npc_id=11,open=true,busy=false,buy_items={{item_id=1002033,unit_price=500,bundle_quantity=1,body_slots={-1}}}}
 local function reply(result)
     local h=worker.handoff
     result.scene_generation,result.map_id=7,100
@@ -140,13 +140,17 @@ reply({ok=true})
 assert(step().status=="partial_safe" and worker.report.proofs==1 and not worker.trade_fence)
 -- 非装备物品：只售普通整槽；未知、任务、药、增益和超量堆栈均保留。
 local p={mesos=1000,safe_to_resume=true}
-for i, spec in ipairs({{hp=1},{moveTo=1},{buff=1},{special=true},{other=true}}) do
+for i, spec in ipairs({{hp=1},{moveTo=1},{buff=1},{special=true},{stat=true}}) do
     local id=2010000+i
     items[i+5]={item_id=id,slot=i+3,inventory_type=2,quantity=1}
     policy.items[id]={info={known=true},spec=spec}
 end
 items[11]={item_id=4000998,slot=2,inventory_type=4,quantity=1}
 policy.items[4000998]={info={known=true,quest=1}}
+items[12]={item_id=2002000,slot=9,inventory_type=2,quantity=1}
+policy.items[2002000]={info={known=true},spec={stat=true}} -- 角色状态管理实际使用的药
+items[13]={item_id=2020003,slot=10,inventory_type=2,quantity=1}
+policy.items[2020003]={info={known=true},spec={other=true}} -- 未识别效果
 commerce.plan(worker,game,p,{})
 assert(#p.sales==1 and p.sales[1].op.item_id==2010005)
 items[10].quantity=4
@@ -159,6 +163,15 @@ policy.blocked="legacy_cleanup_pending"
 commerce.plan(worker,game,p,{})
 assert(not p.sales and not p.can_buy_equipment)
 policy.blocked=nil
+-- 新拾取的未投影普通装备可触发一次到店刷新，但本身不足以授权出售。
+local previous=items[5]
+items[5]=hat(1002009,1,"dd",3)
+game.inventory.capacities["1"]=2
+commerce.plan(worker,game,p,{sales_done=true})
+assert(p.refresh_gear and p.pressure and #p.sales==0 and commerce.needs_shop(worker,p))
+commerce.plan(worker,game,p,{gear_checked=true,sales_done=true})
+assert(not p.refresh_gear and #p.sales==0)
+items[5],game.inventory.capacities["1"]=previous,24
 -- 一次性购买机会和保留金额只用本轮真实余额判断；未确认交易不能再下单。
 game.inventory.equipped[1],items[5]=hat(1002008,-1,"aa",5),hat(1002008,3,"cc",5)
 worker.job,worker.live,worker.stock={},live,p
@@ -166,11 +179,21 @@ p.map_id,p.mesos=100,999
 commerce.plan(worker,game,p,worker.job)
 assert(not commerce.order(worker,shop,true))
 p.mesos=1000
+live.buy_items[1].body_slots={}
+assert(not commerce.order(worker,shop,true), "静态槽位不能替代当前角色的真实可穿位置")
+live.buy_items[1].body_slots={-1}
 assert(commerce.order(worker,shop,true))
 worker.job.purchase_attempted=true
 commerce.plan(worker,game,p,worker.job)
 assert(not commerce.order(worker,shop,true))
 local sale=assert(commerce.order(worker,shop,false))
+assert(not commerce.stage(worker,ctx,sale))
+assert(not commerce.confirm(worker,ctx,{character_id=42,previous_session=ctx.tick.script_id,operation=sale,
+    result={ok=false,status="rejected",reason="shop_sell_proceeds_limit"}}))
+items[14]={item_id=4000000,slot=3,inventory_type=4,quantity=1}
+commerce.plan(worker,game,p,worker.job)
+sale=assert(commerce.order(worker,shop,false))
+assert(sale.item_id==4000000 and not worker.job.sold)
 assert(not commerce.stage(worker,ctx,sale))
 assert(commerce.confirm(worker,ctx,{character_id=42,previous_session=ctx.tick.script_id,operation=sale,
     result={ok=true,proceeds=1}})=="wallet_unconfirmed")

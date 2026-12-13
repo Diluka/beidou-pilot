@@ -221,7 +221,7 @@ class SupplyCatalogTest(unittest.TestCase):
         self.assertNotIn("4000013", self.path.read_text())
         self.assertNotIn("4000014", self.path.read_text())
         self.assertIn("2000001\t0\thp=150", lines)
-        self.assertIn("2020001\t0\tbuff=1", lines)
+        self.assertIn("2020001\t0\tstat=1", lines)
         self.assertIn("2020002\t0\tmoveTo=0", lines)
         self.assertIn("2020003\t64\tother=1", lines)
         self.assertIn("2020004\t0", lines)

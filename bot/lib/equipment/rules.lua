@@ -126,6 +126,8 @@ end
 -- true：严格提升；false：各项不差但没有有效提升；nil：用途不同或有损失。
 -- 剩余升级槽只作保护条件，不能独自构成购买、换装或淘汰理由。
 local function compare(a, b)
+    -- 魔法手套使用箭矢，普通拳套使用飞镖，不能按相同编号前缀互相淘汰。
+    if (a.item_id == 1472063) ~= (b.item_id == 1472063) then return nil end
     if a.destination_slot ~= b.destination_slot or a.category ~= b.category
         or a.remaining_upgrade_slots < b.remaining_upgrade_slots then return nil end
     local x, y = a.expiration, b.expiration -- FILETIME 不经浮点转换。

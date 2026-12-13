@@ -120,6 +120,14 @@ for _, mutate in ipairs({
     assert(not plan.candidate and plan.protected == 2 and not next(plan.sales))
 end
 
+for _, current in ipairs({1472063, 1472000}) do
+    local other = current == 1472063 and 1472000 or 1472063
+    local state, ctx = fixture({gear(1, "2", 9, nil, other), gear(2, "3", 11, nil, other)},
+        {gear(-11, "1", 10, nil, current)})
+    local plan = assert(equipment.inspect(state, ctx.game))
+    assert(not plan.candidate and not next(plan.sales) and not equipment.purchase(plan, {offer(other, 25)}))
+end
+
 do
     local a, b, c, d, e, f = gear(1, "2", 11), gear(2, "3", 9), gear(3, "4", 11), gear(4, "5", 9),
         gear(5, "6", 11), gear(6, "7", 9)
