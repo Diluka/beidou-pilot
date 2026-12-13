@@ -3,15 +3,32 @@
 local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
 local space = require("lib.combat.space")
+local mob_filter = require("lib.combat.mob_filter")
+local band = require("lib.hunt.band")
 local M = {}
 
-local function group(graph, world, field, skip, types)
+-- 战场用闭区间表示整数脚点；中间分区的两条补位带不能合成一个窗口。
+function M.window(field, a, scope, x)
+    if not a then return field end
+    field.band, field.target_scope = a, scope or "primary"
+    local left, right = a.x_min, a.x_max_inclusive and a.x_max or a.x_max - 1
+    if scope == "edge" then
+        left = x < a.x_min and a.x_min - a.assist_px or a.x_max
+        right = left + a.assist_px - 1
+    end
+    field.left, field.right = math.max(field.left, left), math.min(field.right, right)
+    return field
+end
+
+local function group(graph, world, field, skip, types, options)
+    local scope = field or options
     local groups, seen, flying = {}, {}, {}
     for _, mob in ipairs(world.mobs) do
         local id = tonumber(mob.object_id)
         if id and id > 0 and not seen[id] and not (skip and skip[id]) and (not types or types[mob.template_id])
             and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
             and type(mob.x) == "number" and type(mob.y) == "number"
+            and band.target(scope.band, mob.x, scope.target_scope)
             and (not field or mob.x >= field.left and mob.x <= field.right
                 and mob.y >= field.top and mob.y <= field.bottom) then
             if mob.can_fly == true then
@@ -44,6 +61,7 @@ end
 -- 目标群中只要还有可从原落点接战的怪，就没必要反复重算最后一段路。
 -- 这只是保留路线的依据，不能授予出手许可。
 function M.covers(graph, world, shot, field, current)
+    if not band.inside(field.band, field.x) then return false end
     local stance = {x = field.x, y = field.y, magic_origin_is_caster = world.character.magic_origin_is_caster}
     for _, mob in ipairs(M.members(graph, world, field)) do
         if current.ids[tonumber(mob.object_id)] and (range.may_overlap(shot, stance, mob, "left")
@@ -121,7 +139,7 @@ local function intersects(platform, left, right, top, bottom)
     return false
 end
 
-local function stance(graph, world, attack, mob, arrivals, speed, only)
+local function stance(graph, world, attack, mob, arrivals, speed, only, a)
     local c = world.character
     local rect, g = mob.attack_rect, attack.effects[1].geometry
     if not rect then return end
@@ -143,7 +161,7 @@ local function stance(graph, world, attack, mob, arrivals, speed, only)
             end
         end
     end
-    if not only or terrain.platform_at(graph, c.x, c.y, graph.model.stand_height) == only then
+    if band.inside(a, c.x) and (not only or terrain.platform_at(graph, c.x, c.y, graph.model.stand_height) == only) then
         for _, direction in ipairs({"left", "right"}) do
             local status, reason = range.evaluate(attack, c, mob, direction, nil, world, threats)
             if status == "inside" or reason == "terrain_clearance_unknown" then
@@ -160,7 +178,7 @@ local function stance(graph, world, attack, mob, arrivals, speed, only)
             local origin = {x = points[1].x, magic_origin_is_caster = c.magic_origin_is_caster, landings = points}
             -- 转场沿途的敌人不等于最终立足点被占，途中仍可提前交接。
             local room = not only and space.room(world, platform, attack, mob)
-            local point = range.approach(attack, origin, mob, platform, world, threats, nil, room)
+            local point = range.approach(attack, origin, mob, platform, world, threats, nil, band.room(a, room))
             if point then
                 for _, landing in ipairs(points) do
                     local eta = landing.eta + math.abs(landing.x - point.x) / speed
@@ -173,10 +191,16 @@ local function stance(graph, world, attack, mob, arrivals, speed, only)
 end
 
 local function assess(graph, world, shot, field, mobs, options, arrivals, stances, minimum)
-    -- 选区只决定主动瞄准谁，不为排除同一发可能打中的其它怪而换位。
+    -- 独立狩猎允许原版替选；分区时按本窗口重算，不能把另一区的怪标作可替选。
     local attack = shot
     if shot.effects[1].geometry.melee_guard then
-        attack = {effects = shot.effects, free_aim = true, scan_cache = stances.scan_cache}
+        attack = {effects = shot.effects, free_aim = not field.band, scan_cache = stances.scan_cache}
+        if field.band then
+            attack.interchangeable = {}
+            mob_filter.projectiles(attack, graph, options.types, nil, field.band)
+            for _, mob in ipairs(mobs) do attack.interchangeable[mob.object_id] = true end
+            stances = {}
+        end
     end
     local ids, count, best = {}, 0
     for i, mob in ipairs(mobs) do
@@ -191,9 +215,9 @@ local function assess(graph, world, shot, field, mobs, options, arrivals, stance
             cache = stances.air[only]
         end
         if cache[id] == nil then
-            local point = stance(graph, world, attack, mob, arrivals, options.speed or 100, only)
+            local point = stance(graph, world, attack, mob, arrivals, options.speed or 100, only, field.band)
             if shot.alternate and (not point or point.eta > 0) then
-                local other = stance(graph, world, shot.alternate, mob, arrivals, options.speed or 100, only)
+                local other = stance(graph, world, shot.alternate, mob, arrivals, options.speed or 100, only, field.band)
                 if other and (not point or other.eta < point.eta) then point = other end
             end
             cache[id] = point or false
@@ -206,7 +230,8 @@ local function assess(graph, world, shot, field, mobs, options, arrivals, stance
     end
     if not best then return nil, "blocked" end
     return {platform = field.platform, left = field.left, right = field.right, top = field.top, bottom = field.bottom,
-        ids = ids, count = count, x = best.x, y = best.y, eta = best.eta}
+        ids = ids, count = count, x = best.x, y = best.y, eta = best.eta,
+        band = field.band, target_scope = field.target_scope}
 end
 
 function M.refresh(graph, world, shot, field, options)
@@ -227,7 +252,7 @@ local function before(a, b)
 end
 
 function M.scan(graph, world, shot, options)
-    local groups, flying = group(graph, world, nil, options.skip_ids, options.types)
+    local groups, flying = group(graph, world, nil, options.skip_ids, options.types, options)
     if not next(groups) and #flying == 0 then return {} end
     local arrivals = routes(graph, world.character, options)
     if #flying > 0 then
@@ -263,14 +288,17 @@ function M.scan(graph, world, shot, options)
             local last, low, high = first, mob.y, mob.y
             while last < #list do
                 local other = list[last + 1]
+                if options.target_scope == "edge" and mob.x < options.band.x_min
+                    and other.x >= options.band.x_max then break end
                 local top, bottom = math.min(low, other.y), math.max(high, other.y)
                 if other.x - mob.x > 400 or bottom - top > 240 then break end
                 last, low, high = last + 1, top, bottom
             end
             if last > previous and last - first + 1 >= minimum then
                 local x, y = (mob.x + list[last].x) / 2, (low + high) / 2
-                windows[#windows + 1] = {platform = index, left = x - 200, right = x + 200,
-                    top = y - 120, bottom = y + 120, first = first, last = last, count = last - first + 1}
+                windows[#windows + 1] = M.window({platform = index, left = x - 200, right = x + 200,
+                    top = y - 120, bottom = y + 120, first = first, last = last, count = last - first + 1},
+                    options.band, options.target_scope, mob.x)
                 previous = last
             end
             if last == #list then break end
@@ -304,6 +332,36 @@ function M.scan(graph, world, shot, options)
     return result
 end
 
+-- 到达估算只算到平台入口。逐段取主区交集，给最后一步预留刹车空间，
+-- 交集很窄时仍保留中点；是否入区由角色实际接地位置确认。
+function M.entry(graph, world, options)
+    local a, best, best_distance = options.band
+    local center = (a.x_min + a.x_max) / 2
+    for index, points in pairs(routes(graph, world.character, options)) do
+        local platform = graph.platforms[index]
+        local segments = platform.segments
+        for i = 1, #segments, 4 do
+            local l, r, y, y2 = segments[i], segments[i+1], segments[i+2], segments[i+3]
+            local left = math.max(l, platform.left, a.x_min)
+            local right = math.min(r, platform.right, a.x_max_inclusive and a.x_max or a.x_max - 1)
+            if left <= right and (l < r or y == y2) then
+                local margin = math.min(16, (right - left) / 2)
+                for _, landing in ipairs(points) do
+                    local x = math.max(left + margin, math.min(landing.x, right - margin))
+                    local eta = landing.eta + math.abs(landing.x - x) / (options.speed or 100)
+                    local d = math.abs(x - center)
+                    if not best or eta < best.eta or eta == best.eta
+                        and (d < best_distance or d == best_distance and index < best.platform) then
+                        local height = l == r and y or y + (y2 - y) * (x - l) / (r - l)
+                        best, best_distance = {platform = index, x = x, y = height, eta = eta}, d
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
 function M.scout(graph, world, spawns, visited, options)
     local arrivals, best
     for _, spawn in ipairs(spawns) do
@@ -315,7 +373,7 @@ function M.scout(graph, world, spawns, visited, options)
                 if point.index == known then index, match = known, point; break end
             end
         end
-        if index and not visited[index] then
+        if index and not visited[index] and band.inside(options.band, spawn.x) then
             arrivals = arrivals or routes(graph, world.character, options)
             for _, landing in ipairs(arrivals[index] or {}) do
                 local eta = landing.eta + math.abs(landing.x - spawn.x) / (options.speed or 100)

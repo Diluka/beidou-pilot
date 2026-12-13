@@ -24,6 +24,7 @@ local io_module = require("lib.io")
 local function env_of(context, now)
     return {
         now = now,
+        real_now = context.tick.time,
         script_id = context.tick and context.tick.script_id,
         player = context.game.player,
         navigation = function()

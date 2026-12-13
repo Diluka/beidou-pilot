@@ -152,6 +152,7 @@ bot/
 | `growth_arbiter` | `1` |
 | `external_intake` | `1` |
 | `domain_channel` | `0` |
+| `coordination` | `"auto"` |
 | `resident_equipment_enabled` | `1` |
 | `resident_equipment_safe_maps` | `""` |
 | `resident_ap_enabled` | `1` |

@@ -298,4 +298,46 @@ e.c.x = 60
 local scout = e.step(80)
 assert(scout.phase == "scout" and scout.x == 610 and scout.y == 520 and e.casts == 0)
 e.cancel()
+-- 同一次 Hunt 经认领、定位、补位、回到主区和租约失效，不反复接单。
+do
+    local band = require("lib.hunt.band")
+    local session = scenario()
+    session.mobs(1, 0, 0)
+    local initial = session.step(3)
+    assert(session.casts > 0 and not initial.scope_seq)
+    local assignment = {request_id = initial.request_id, goal_id = initial.goal_id, map_id = initial.map_id,
+        scene_generation = initial.scene_generation, terrain_left = -2200, terrain_right = 2200,
+        generation = 1, phase = "hold", x_min = 0, x_max = 0, x_max_inclusive = false,
+        assist_px = 0, scope_seq = 1, revision = 1, deadline = 8}
+    session.publish(band.TOPIC, assignment, 9000)
+    assert(session.step(2).reason == "coord_hold" and not session.skill and not session.direction)
+    local paused = session.read(protocol.state_topic("movement")).value
+    assert(paused.phase == "paused" and paused.scope_seq == 1 and paused.applied_version == paused.hunt_version)
+    assignment.phase, assignment.x_min, assignment.assist_px = "active", -2200, 20
+    assignment.revision, assignment.scope_seq = 2, 2
+    session.publish(band.TOPIC, assignment, 9000)
+    local entry = session.step(3)
+    assert(entry.coord_entry and entry.x < 0 and session.direction == "left" and not session.skill)
+    session.c.x = -135
+    session.world.mobs = {}
+    pack(session.world.mobs, 50, -5, 1) -- x=7：另一边切线附近的唯一目标
+    local edge = session.step(29)
+    assert(edge.target_scope == "edge" and edge.phase == "fight" and session.attack.target_id == 51)
+    assignment.revision, assignment.deadline = 3, 11
+    session.publish(band.TOPIC, assignment, 9000)
+    assert(session.step(3).version == edge.version, "renewal does not restart combat")
+    assert(session.read(protocol.state_topic("movement")).value.coord_revision == 3)
+    pack(session.world.mobs, 60, -1100, 1)
+    local home = session.step(13)
+    assert(home.target_scope == "primary" and home.x < 0 and session.direction == "left")
+    session.real_now = 12 -- 活动时钟尚未到期，实际时钟已跨过截止。
+    session.c.x = -35 -- 右区目标已在附近窗口内，解除后可以选。
+    session.mobs(1, 0, 0)
+    local before_release = session.casts
+    local independent = session.step(4)
+    assert(not independent.scope_seq and independent.reason == "nearby" and session.casts > before_release)
+    assert(session.accepts == 1 and session.moves == 1 and initial.goal_id == independent.goal_id)
+    session.cancel()
+    assert(not session.direction and not session.skill)
+end
 print("hunt integration tests passed")

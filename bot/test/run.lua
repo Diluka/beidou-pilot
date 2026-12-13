@@ -307,6 +307,7 @@ local expected_defaults = {
     growth_arbiter = 1,
     external_intake = 1,
     domain_channel = 0,
+    coordination = "auto",
     attack_mode = "melee",
     attack_range = 110,
     min_range = 60,
