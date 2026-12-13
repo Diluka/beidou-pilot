@@ -27,6 +27,7 @@ RUN_ID=chat-test "$BUILD_DIR/lua" bot/test/test_chat.lua "$CHAT_DIR"
 "$BUILD_DIR/lua" bot/test/test_maintenance.lua
 "$BUILD_DIR/lua" bot/test/test_agent_equipment.lua
 "$BUILD_DIR/lua" bot/test/test_commerce.lua
+"$BUILD_DIR/lua" bot/test/test_shop_session.lua
 "$BUILD_DIR/lua" bot/test/test_condition_catalog.lua
 "$BUILD_DIR/lua" bot/test/test_condition_skills.lua
 "$BUILD_DIR/lua" bot/test/test_condition.lua

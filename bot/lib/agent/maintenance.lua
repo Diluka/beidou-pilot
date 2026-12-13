@@ -2,6 +2,7 @@
 local supplies = require("lib.supply.plan")
 local trade = require("lib.supply.trade")
 local commerce = require("lib.supply.commerce")
+local session = require("lib.supply.shop_session")
 local outfit = require("lib.agent.outfit")
 local receipt_store = require("lib.profession.growth_receipt")
 local inventory_catalog = require("lib.agent.supply_catalog")
@@ -34,6 +35,7 @@ local function new_cycle(job)
     local cycle = trade.new()
     cycle.skipped = job.visited or {}
     cycle.new_groups, cycle.family = job.new_groups, job.family
+    cycle.recharge_blocked = job.recharge_blocked
     job.visited = cycle.skipped
     return cycle
 end
@@ -86,13 +88,19 @@ function M.cancel_feed(self, context)
     medicine.step(self.medicine, {now = context.tick.time, result = result})
 end
 
-function M.cancel(self)
+function M.cancel(self, context)
+    if self.trading then
+        -- 取消只撤销本会话意图；若已发出而尚未确认，保留收据，不能重新下单。
+        context.game.player.stop("owned")
+        self.trading = nil
+    end
     if self.trade_fence then self.trade_error = "trade_unconfirmed" end
     if self.job and self.job.kind == "pet" then self.pet.done, self.pet.reason = true, "cancelled" end
     self.pet_window, self.report.pet_refuge = nil, nil
     if self.query then query.cancel(self.query) end
     self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
     self.cycle, self.live, self.handoff = nil, nil, nil
+    self.shop_identity = nil
     self.last_shortage = self.shortage
     self.scroll = nil
     self.dialog_wait, self.report.waiting_dialog = nil, nil
@@ -141,6 +149,7 @@ local function finish(self, context, reason)
     end
     self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
     self.cycle, self.live, self.handoff = nil, nil, nil
+    self.shop_identity = nil
     self.scroll = nil
     self.dialog_wait, self.report.waiting_dialog = nil, nil
     if self.report.supply == "watching" and self.report.catalog_error then self.report.supply = self.report.catalog_error end
@@ -221,7 +230,7 @@ function M.release(self, context, sessions)
     return action
 end
 
-local function observe(self, context, now)
+local function observe(self, context, now, view)
     local game = context.game
     local has_pet = ownership(game.inventory)
     self.report.pet = self.pet.reason
@@ -232,7 +241,7 @@ local function observe(self, context, now)
     self.report.active_pets = facts and facts.active_count
     if not self.catalog then return end
     local receipt = self.receipt
-    local live = receipt and receipt.result.shop or self.live
+    local live = view or receipt and receipt.result.shop or self.live
     local shop = not (receipt and receipt.operation.kind == "shop_close") and selected_shop(self) or nil
     local p = supplies.plan(game, self.catalog, has_pet, shop, live)
     self.stock = p
@@ -428,7 +437,15 @@ local function return_from_operation(self, context)
         self.cycle.pending, job.tx = job.tx, nil
         if not result.ok then
             trade.reject(self.cycle, result.reason)
-            job.close = true
+            if op.kind == "shop_recharge" and result.reason == "shop_recharge_rejected" then
+                -- 现场已确认没有点过充值行。切页、滚动、原槽等本端失败不能靠换城修复。
+                job.recharge_blocked = result.cause or result.reason
+                self.cycle.recharge_blocked = job.recharge_blocked
+                io_module.event(context, "agent/trade", {kind = op.kind, status = "rejected", slot = op.slot,
+                    item_id = op.item_id, reason = job.recharge_blocked})
+            else
+                job.close = true
+            end
         else
             local ok, reason = trade.confirm(self.cycle, self.stock)
             if not ok then return reason end
@@ -444,6 +461,9 @@ local function return_from_operation(self, context)
     end
     self.live = result.shop
     if not self.live then return result.shop_error or "shop_unconfirmed" end
+    if context.game.player and context.game.player.shop_trade then
+        self.shop_identity = {character = receipt.character_id, map = result.map_id, scene = result.scene_generation}
+    end
     local shop = op.kind == "shop_open" and selected_shop(self)
     if shop and shop.accepts and shop.accepts[1] then job.gear_checked = true end
 end
@@ -534,13 +554,29 @@ local function supply_step(self, context)
     self.report.supply = "shopping"
     local shop = selected_shop(self)
     if not shop then return finish(self, context, "shop_unconfirmed") end
-    local sale = commerce.order(self, shop, false)
-    if sale then return handoff(self, context, sale) end
-    local tx = not job.close and trade.step(self.cycle, p, shop, self.live)
+    local view = self.live
+    if self.shop_identity then
+        view = session.window(self, context)
+        if not view or view.busy then return finish(self, context, "shop_unconfirmed") end
+        observe(self, context, context.tick.time, view)
+        p = self.stock
+        if p.error then return finish(self, context, p.error) end
+    end
+    local op = commerce.order(self, shop, false)
+    local tx = not op and not job.close and trade.step(self.cycle, p, shop, view)
     if tx and tx.kind == "buy" then
-        job.tx = tx
-        return handoff(self, context, {kind = "shop_buy", npc_id = job.npc, item_id = tx.item_id,
-            count = tx.count, unit_price = tx.cost // tx.count})
+        op = {kind = "shop_buy", npc_id = job.npc, item_id = tx.item_id,
+            count = tx.count, unit_price = tx.cost // tx.count}
+    end
+    if op then
+        if self.shop_identity then
+            local reason = session.submit(self, context, op, view)
+            if reason then return finish(self, context, reason) end
+            return
+        end
+        -- 旧桥没有原生事务接口时，仍按原有单笔交接；任何已受理的交易都不回退。
+        if tx then job.tx = tx end
+        return handoff(self, context, op)
     end
     if tx and (tx.kind == "recharge" or tx.kind == "buy_group") then
         -- 原生终态有节点上限且会把数字键转成字符串。只携带同类组的紧凑快照。
@@ -688,6 +724,21 @@ end
 
 function M.step(self, context, status, busy, has_request, scheduler)
     local now, game = context.tick.time, context.game
+    if self.trading then
+        -- 等待成交时只盘点，不推进喂食、配置药栏或选购下一件。
+        local has_pet = ownership(game.inventory)
+        self.stock = supplies.plan(game, self.catalog, has_pet)
+        local done, reason = session.poll(self, context)
+        if done then
+            game.player.stop("owned")
+            self.trading, self.next_check = nil, 0
+            if reason then return finish(self, context, reason) end
+        end
+        return
+    end
+    local owner = self.shop_identity
+    if owner and (not game.world.ready or owner.character ~= game.character.id or owner.map ~= game.world.map_id
+        or owner.scene ~= game.world.scene_generation) then return finish(self, context, "trade_identity_changed") end
     if not game.world.ready or not game.character.id then
         if self.feeding then M.cancel_feed(self, context) end
         return
@@ -702,7 +753,8 @@ function M.step(self, context, status, busy, has_request, scheduler)
         elseif status.state ~= "done" then return end
         self.child = nil
     end
-    if self.feeding or now >= self.next_check or self.receipt or self.restocked or (self.job and not self.stock) then
+    if not self.shop_identity and (self.feeding or now >= self.next_check or self.receipt or self.restocked
+        or self.job and not self.stock) then
         observe(self, context, now)
         self.next_check = now + 1
         if self.feeding then return end
@@ -787,7 +839,10 @@ function M.step(self, context, status, busy, has_request, scheduler)
     end
     local waiting = wait_dialog(self, context)
     if waiting then return waiting end
-    if job.kind == "supply" then return supply_step(self, context) end
+    if job.kind == "supply" then
+        if self.trade_error then return finish(self, context, self.trade_error) end
+        return supply_step(self, context)
+    end
     if game.world.map_id == job.target then return finish(self, context, "arrived") end
     return travel(self, context)
 end

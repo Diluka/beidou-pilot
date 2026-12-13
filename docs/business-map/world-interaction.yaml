@@ -80,7 +80,11 @@ nodes:
   aliases:
   - shop buy
   - shop sell
+  - player.shop_trade
   anchors:
+  - kind: file
+    value: bot/lib/supply/shop_session.lua
+    description: 同店清包和普通补货逐笔提交并等待实际库存及金币变化。
   - kind: symbol
     file: cli/beidou_pilot/shop.py
     value: _trade
@@ -864,7 +868,7 @@ flows:
   - id: dispatched
     kind: decision
     name: 原生请求是否确认发送
-    summary: 区分发送、明确拒绝和结果文件未知；不发送页签、商品行或数量框的桌面输入。
+    summary: 按一次性事务反馈或命令结果区分已发送、明确拒绝和结果不明；不点击商品行或数量框。
   - id: native-refused
     kind: outcome
     name: 原生请求明确拒绝
@@ -872,7 +876,7 @@ flows:
   - id: confirm
     kind: decision
     name: 库存和金币是否同时符合报价
-    summary: 核对库存和钱包。定向卖出须原槽腾空；定向购装须确认唯一新增实例、原有装备仍在。
+    summary: 核对库存和钱包。整槽卖出须原槽腾空，零价物品确认余额不变；定向购装须确认唯一新增实例、原有装备仍在。
     concept: world-interaction.trade-confirmation
   - id: completed
     kind: outcome

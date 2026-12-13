@@ -33,7 +33,7 @@ end
 local function supports(cycle, p, shop, order)
     local id = store(shop)
     if cycle.skipped[id] or (cycle.rejected[id] and cycle.rejected[id][key(order)]) then return false end
-    if order.kind == "recharge" then return shop.recharge == true end
+    if order.kind == "recharge" then return not cycle.recharge_blocked and shop.recharge == true end
     if order.kind == "buy_group" and (cycle.new_groups <= 0 or cycle.family ~= p.roles.ammo.family) then
         return false
     end

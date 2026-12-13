@@ -301,6 +301,19 @@ worker=reply(opened,{ok=true,shop=live})
 local charge=action(worker,"shop_recharge")
 assert(charge.operation.slot==5 and charge.operation.quantity==0 and charge.operation.cost==157)
 assert(charge.resume.tx.groups_before=="5:2070000:0;" and not charge.resume.tx.slots_before)
+do
+    -- 消费页被明确拒绝时不把窗口问题当成缺货；同店仍可买缺少的卷轴。
+    for i=7,13 do game.inventory.items[i]={inventory_type=2,slot=i-1,item_id=2070000,quantity=500} end
+    local refused=reply(charge,{ok=false,status="rejected",reason="shop_recharge_rejected",cause="tab_unknown",shop=live})
+    local next_order=action(refused,"shop_buy")
+    assert(next_order.operation.item_id==2030000 and next_order.resume.recharge_blocked=="tab_unknown")
+    local resumed=reply(next_order,{ok=true,shop=live})
+    assert(resumed.cycle.recharge_blocked=="tab_unknown")
+    local other={map_id=200,npc_id=22,cost=1,reachable=true,recharge=true,items={}}
+    local p=supply.plan(game,catalog,false)
+    assert(not require("lib.supply.trade").choose(resumed.cycle,p,{other}), "不得为了同一笔被拒的充值跨图换店")
+    for i=7,13 do game.inventory.items[i]=nil end
+end
 game.character.mesos,game.inventory.items[6].quantity=49843,500
 worker=reply(charge,{ok=true,shop=live})
 local refill=action(worker,"shop_buy")

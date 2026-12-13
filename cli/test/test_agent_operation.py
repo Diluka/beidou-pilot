@@ -24,7 +24,7 @@ class AgentOperationCase(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.enterContext(patch.dict(os.environ, RUN_ID="run", BEIDOU_WORKBENCH_ENV="dev"))
-        self.enterContext(patch("sys.stderr"))
+        self.log = self.enterContext(patch("sys.stderr"))
         self.supervisor = SupplySupervisor(root, runner=self.run_cli, consume_slots=False)
         self.wake = self.supervisor.bot_root / "agent-operation.request"
         self.wake.write_text(SESSION + "\n")
@@ -193,6 +193,7 @@ class AgentOperationTest(AgentOperationCase):
         self.assertTrue(poll(self.supervisor))
         self.assertFalse(self.wake.exists())
         self.assertEqual(self.fence()["status"], "unknown")
+        self.assertIn("stale_bridge_state", self.fence()["message"])
         self.assertFalse(poll(self.supervisor))
         self.assertEqual(len(self.actions), 1)
 
@@ -336,9 +337,13 @@ class AgentOperationTest(AgentOperationCase):
         self.controller["status"] = "completed"
         self.handoff["operation"] = {"kind": "shop_open", "npc_id": 123, "object_id": 8}
         self.response["data"] = {"opened": True, "npc_id": 123}
+        self.shop["window"]["instance_ref"] = "0x1000:0x10:0x20"
+        self.shop["buy_tab_index"] = 0
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(self.actions, [["shop", "open", "--npc-template-id", "123", "--npc-object-id", "8"]])
-        self.assertEqual(self.resumes[0]["result"]["shop"]["npc_id"], 123)
+        shop = self.resumes[0]["result"]["shop"]
+        self.assertEqual((shop["npc_id"], shop["window_ref"], shop["buy_tab_index"]), (123, "0x1000:0x10:0x20", 0))
+        self.assertNotIn("window", shop)
 
     def test_close_matches_current_shop(self):
         self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
@@ -347,7 +352,28 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.actions, [["shop", "close"]])
         self.assertEqual(self.resumes[0]["result"]["status"], "closed")
 
-    def test_zero_quantity_recharges_the_same_slot_and_reads_remaining_quotes(self):
+    def test_close_rechecks_after_stale_read_but_new_scene_does_not_resume(self):
+        self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
+        self.response["data"] = {"closed": True}
+        self.after["scene_generation"] = 7
+        stale = [["shop", "read"], ["bridge", "status"]]
+        self.supervisor.sleep = lambda _: None
+
+        def observe(args, timeout):
+            if stale and args == stale[0] and (args == ["shop", "read"] or self.actions):
+                stale.pop(0)
+                return {"ok": False, "error": {"code": "stale_bridge_state"}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = observe
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(stale)
+        self.assertEqual(self.actions, [["shop", "close"]])
+        self.assertFalse(self.resumes)
+        self.assertIn("场景代次不符", self.fence()["message"])
+        self.assertEqual(self.fence()["status"], "unknown")
+
+    def configure_recharge(self):
         self.handoff["resume"]["needs_groups"] = True
         self.handoff["operation"] = {
             "kind": "shop_recharge",
@@ -362,10 +388,129 @@ class AgentOperationTest(AgentOperationCase):
         self.response["data"].update(
             npc_id=123, item_id=2070000, slot=7, quantity_before=0, quantity_after=500, mesos_after=343
         )
+
+    def test_zero_quantity_recharges_the_same_slot_and_reads_remaining_quotes(self):
+        self.configure_recharge()
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(self.actions[0][-4:], ["--slot", "7", "--quantity-before", "0"])
         self.assertEqual(self.resumes[0]["result"]["status"], "recharged")
         self.assertEqual(self.resumes[0]["result"]["shop"]["recharges"], self.shop["recharges"])
+
+    def test_recharge_retries_stale_reads_before_and_after_one_action_in_original_lease(self):
+        self.configure_recharge()
+        self.shop["buy_tab_index"] = 1
+        seen = []
+        tokens = set()
+
+        def observe(args, timeout):
+            if args in (["bridge", "status"], ["shop", "read", "--include-recharges"]):
+                tokens.add(os.environ[TOKEN_ENV])
+                key = (args[0], len(self.actions))
+                seen.append(key)
+                if seen.count(key) == 1:
+                    return {"ok": False, "error": {"code": "stale_bridge_state"}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = observe
+        self.supervisor.sleep = lambda _: None
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(seen, [("bridge", 0)] * 2 + [("shop", 1)] * 2 + [("bridge", 1)] * 2)
+        self.assertEqual(len(tokens), 1)
+        (payload,) = self.resumes
+        self.assertEqual(payload["result"]["status"], "recharged")
+        self.assertEqual(payload["result"]["shop"]["recharges"], self.shop["recharges"])
+        self.assertEqual(payload["result"]["shop"]["buy_tab_index"], 1)
+        self.assertEqual(self.fence()["status"], "completed")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.wake.write_text(SESSION + "\n")
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual([a[:2] for a in self.actions], [["shop", "recharge"]])
+        self.assertEqual(len(self.resumes), 1)
+
+    def test_recharge_rejection_retains_exact_cause_without_retrying_the_action(self):
+        self.configure_recharge()
+        self.response = {
+            "ok": False,
+            "error": {"code": "shop_recharge_rejected", "details": {"cause": "button_unavailable"}},
+        }
+        self.assertTrue(poll(self.supervisor))
+        result = self.resumes[0]["result"]
+        self.assertEqual(result["reason"], "shop_recharge_rejected")
+        self.assertEqual(result["cause"], "button_unavailable")
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(len(self.actions), 1)
+
+    def test_stale_preflight_expires_without_extending_the_handoff_or_sending(self):
+        reads = []
+        now = self.handoff["created_ms"] + 29_900
+        self.supervisor.now_ms = lambda: now
+
+        def observe(args, timeout):
+            if args == ["bridge", "status"]:
+                reads.append(timeout)
+                return {"ok": False, "error": {"code": "stale_bridge_state"}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = observe
+        self.supervisor.sleep = lambda _: self.fail("剩余授权时间不够等待下一次观察")
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(reads, [0.1])
+        self.assertFalse(self.actions or self.resumes or self.supervisor.control_lease_path.exists())
+        self.assertIn("shop_buy", str(self.log.write.call_args_list))
+        self.assertIn("stale_bridge_state", str(self.log.write.call_args_list))
+
+    def test_expired_after_wait_does_not_read_or_dispatch_again(self):
+        now = self.handoff["created_ms"] + 29_800
+        self.supervisor.now_ms = lambda: now
+
+        def advance(_):
+            nonlocal now
+            now += 201
+
+        def observe(args, timeout):
+            if args == ["bridge", "status"]:
+                self.assertLess(now, self.handoff["created_ms"] + 30_000)
+                return {"ok": False, "error": {"code": "stale_bridge_state"}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.sleep = advance
+        self.supervisor.runner = observe
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(now, self.handoff["created_ms"] + 30_001)
+        self.assertFalse(self.actions or self.resumes or self.supervisor.control_lease_path.exists())
+
+    def test_stale_postflight_stops_with_unknown_fence_and_never_replays(self):
+        reads = []
+
+        def observe(args, timeout):
+            if self.actions and args == ["bridge", "status"]:
+                reads.append(args)
+                return {"ok": False, "error": {"code": "stale_bridge_state"}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = observe
+        self.supervisor.sleep = lambda _: None
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(len(reads), 5)
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertIn("stale_bridge_state", self.fence()["message"])
+        self.assertTrue(self.supervisor.control_lease_path.exists())
+        self.wake.write_text(SESSION + "\n")
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.resumes)
+        self.assertEqual(len(self.actions), 1)
+
+    def test_mismatched_bridge_read_fails_without_wait_or_submission(self):
+        def observe(args, timeout):
+            if args == ["bridge", "status"]:
+                return {"ok": False, "error": {"code": "bridge_session_mismatch"}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = observe
+        self.supervisor.sleep = lambda _: self.fail("不能重试身份不匹配")
+        self.assertTrue(poll(self.supervisor))
+        self.assertIn("bridge_session_mismatch", str(self.log.write.call_args_list))
+        self.assertFalse(self.actions or self.resumes)
 
     def test_group_purchase_is_one_group_and_requires_full_capacity(self):
         self.handoff["operation"] = {

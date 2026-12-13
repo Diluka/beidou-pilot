@@ -697,7 +697,7 @@ cancel_active = function(context, state, reason)
                 command_id = job.previous.command_id, result_reason = reason or "cancelled",
             }
         end
-        maintenance.cancel(state.maintenance)
+        maintenance.cancel(state.maintenance, context)
     end
     local request = state.active_request
     if not request then return end
@@ -1029,7 +1029,7 @@ function M.step(context, state)
     end
     local status = read_status(context)
     finish_pending(context, state, status)
-    local caring = condition.step(plan, context, state, world)
+    local caring = not (worker and worker.trading) and condition.step(plan, context, state, world)
     if not caring and state.return_hunt and world.ready then
         local previous = state.return_hunt
         state.return_hunt = nil
