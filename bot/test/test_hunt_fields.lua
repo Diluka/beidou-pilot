@@ -33,20 +33,33 @@ world.mobs[23] = mob(23, 1760, 350)
 world.mobs[23].hp_percent = 0
 world.mobs[24] = mob(24, 1770, 395)
 local all = fields.scan(graph, world, shot, options)
-local first = assert(all[1])
+local function on_platform(list, platform)
+    for _, field in ipairs(list) do if field.platform == platform then return field end end
+end
+local first = assert(on_platform(all, 2))
 assert(first.platform == 2 and first.count == 5 and first.eta > 0)
 assert(first.right - first.left == 400 and first.bottom - first.top == 240)
 assert(#fields.members(graph, world, first) == 5 and not first.ids[20] and not first.ids[24])
-assert(all[2].platform == 1 and all[2].count == 3 and all[2].eta == 0 and all[2].x == c.x)
-assert(all[2].ids[1] and all[2].ids[2] and all[2].ids[3] and not all[2].ids[4])
+assert(all[1].platform == 1 and all[1].count == 3 and all[1].eta == 0 and all[1].x == c.x)
+assert(all[1].ids[1] and all[1].ids[2] and all[1].ids[3] and not all[1].ids[4])
 for _, field in ipairs(all) do assert(field.platform ~= 3) end
 local tier = fields.scan(graph, world, shot, {best_only = true})
-assert(#tier == 1 and fields.same(tier[1], first))
+assert(#tier == 1 and fields.same(tier[1], all[1]), "do not discard three immediate targets for five distant ones")
 assert(#fields.scan(graph, world, shot, {min_count = 6}) == 0)
 assert(fields.scan(graph, world, shot, {exclude = {first}})[1].count == 3)
-local skipped = fields.scan(graph, world, shot, {skip_ids = {[10] = true}})[1]
+local skipped = on_platform(fields.scan(graph, world, shot, {skip_ids = {[10] = true}}), 2)
 assert(skipped.count == 4 and not skipped.ids[10] and fields.same(skipped, first))
-assert(not fields.same(first, all[2]))
+assert(not fields.same(first, all[1]))
+-- 两边都要走时，少量密度差不足以换层，真正的大群仍能吸引转场。
+world.mobs = {mob(1, 560, 100), mob(2, 580, 100), mob(3, 590, 350), mob(4, 610, 350), mob(5, 630, 350)}
+assert(fields.scan(graph, world, shot, {best_only = true, speed = 125})[1].platform == 1)
+for i=6,14 do world.mobs[i] = mob(i, 630+i*10, 350) end
+assert(fields.scan(graph, world, shot, options)[1].platform == 2)
+c.x = 1100
+world.mobs = {mob(1,600,100),mob(2,1610,100)}
+assert(fields.scan(graph, world, shot, {direction = 1})[1].ids[2])
+assert(fields.scan(graph, world, shot, {direction = -1})[1].ids[1])
+c.x = 100
 
 -- 区域不跟着怪漂移；重数时同区新对象能进来。无对象和无可用站位分开报告。
 world.mobs = {mob(9, 1720, 350), mob(10, 1740, 350), mob(11, 1760, 350), mob(40, 1860, 350)}
@@ -178,11 +191,12 @@ local real = assert(terrain.build(dofile("bot/test/fixtures/map_100030000.lua").
 c.x, c.y = -3850, -505
 world.mobs = {mob(1, -947, -865), mob(2, -1347, -865), mob(3, -3800, -505), mob(4, -3100, -565)}
 local candidates = fields.scan(real, world, shot, options)
-assert(candidates[1].platform == 33 and candidates[1].count == 2 and candidates[1].eta > 0)
-assert(candidates[2].platform == 69 and candidates[2].eta == 0)
-local cross = candidates[3]
+local far = assert(on_platform(candidates, 33))
+assert(far.count == 2 and far.eta > 0)
+assert(candidates[1].platform == 69 and candidates[1].eta == 0)
+local cross = on_platform(candidates, 67)
 assert(cross.platform == 67 and terrain.platform_at(real, cross.x, cross.y, 12) == 69)
-assert(terrain.plan(real, 69, terrain.platform_at(real, candidates[1].x, candidates[1].y, 12), options))
+assert(terrain.plan(real, 69, terrain.platform_at(real, far.x, far.y, 12), options))
 
 -- 同区两个投射候选允许原版任选；行走中进入射程即可接战。
 c.x, c.y, c.job = 100, 100, 400

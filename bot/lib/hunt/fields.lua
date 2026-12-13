@@ -243,8 +243,16 @@ function M.refresh(graph, world, shot, field, options)
     return assess(graph, world, shot, field, mobs, options, routes(graph, world.character, options), {}, 1)
 end
 
+-- 沿用改道时每只怪折算的两秒。用实际接战台计算换层，能从本台射到邻层时不算换层。
+function M.score(field, graph, c, here, direction)
+    local stance = terrain.platform_at(graph, field.x, field.y, graph.model.stand_height)
+    local turn = direction and (field.left + field.right - 2 * c.x) * direction < 0
+    return 2 * field.count - field.eta - (stance ~= here and 4 or 0) - (turn and 2 or 0)
+end
+
 local function before(a, b)
-    if a.count ~= b.count then return a.count > b.count end
+    if (a.eta == 0) ~= (b.eta == 0) then return a.eta == 0 end
+    if a.score ~= b.score then return a.score > b.score end
     if a.eta ~= b.eta then return a.eta < b.eta end
     if a.platform ~= b.platform then return a.platform < b.platform end
     if a.left ~= b.left then return a.left < b.left end
@@ -305,12 +313,14 @@ function M.scan(graph, world, shot, options)
         end
     end
     if #windows == 0 then return {} end
-    -- 原始怪数是可打数量的上界。初选只验证有机会追平最高档的窗口，改道保留所有合格档。
+    -- 只有已经能原地接战时，才能用怪数上界裁剪更小的窗口。
     table.sort(windows, function(a, b)
         if a.count ~= b.count then return a.count > b.count end
         return math.abs(a.left + 200 - world.character.x) < math.abs(b.left + 200 - world.character.x)
     end)
     local result, stances = {}, {}
+    local c = world.character
+    local here = terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
     if shot.effects[1].geometry.melee_guard then stances.scan_cache = {left = {}, right = {}} end
     for _, field in ipairs(windows) do
         if field.count < minimum then break end
@@ -321,10 +331,13 @@ function M.scan(graph, world, shot, options)
                 if M.same(candidate, failed) then candidate = nil; break end
             end
             if candidate then
-                if options.best_only and candidate.count > minimum then
-                    minimum, result = candidate.count, {}
+                candidate.score = M.score(candidate, graph, c, here, options.direction)
+                if options.best_only then
+                    if not result[1] or before(candidate, result[1]) then result[1] = candidate end
+                    if result[1].eta == 0 then minimum = math.max(minimum, result[1].score / 2) end
+                else
+                    result[#result + 1] = candidate
                 end
-                result[#result + 1] = candidate
             end
         end
     end

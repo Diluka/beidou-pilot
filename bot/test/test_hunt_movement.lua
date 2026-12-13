@@ -94,11 +94,14 @@ do
     assert(step().phase == "turning" and p.direction == "left")
     combat.phase, combat.x, combat.y = "positioning", 80, 100
     report = step()
-    assert(report.target_id == 42 and p.direction == "right" and not report.walk_to)
+    assert(report.target_id == 42 and p.direction == "right" and report.walk_to == 80)
     combat.phase, combat.x, combat.y = "engaged", nil, nil
     c.action_idle = false
     for _ = 1, 24 do assert(step().phase == "executing" and p.direction == "right") end
     c.action_idle = true
+    combat.hold_position = true
+    assert(step().phase == "holding" and not p.direction and not p.held)
+    combat.hold_position = nil
     combat.target_id = 43
     assert(step().phase == "holding" and not p.direction, "do not follow a previous target's stance")
     combat.phase, combat.x, combat.y = "positioning", 5000, 100
