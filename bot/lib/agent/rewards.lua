@@ -28,8 +28,14 @@ function M.start(ctx, world)
 
     local result = ctx.reward_resume
     if handoff.matches(result, previous, world) then
-        plan.resume, plan.hunt = previous.active_request, previous.hunt
+        if result.reason == "cancelled" then
+            plan.cancelled = previous.active_request
+        else
+            plan.resume, plan.hunt = previous.active_request, previous.hunt
+        end
         plan.pet_reason = previous.pet_reason
+        -- 领取结果与窗口是否关闭是两件事。即使奖励已确认，也不能带着残留窗口恢复行走。
+        plan.check_window = {map = previous.map_id, generation = previous.scene_generation}
     else
         -- 普通重启不能还原旧目标，也不能把中断当成未发放。
         result = {status = "unknown", reason = "interrupted"}
@@ -45,6 +51,7 @@ function M.start(ctx, world)
         end
         history.session = previous.session
         history.last = {reward = previous.reward, tier = previous.tier, status = result.status, reason = result.reason,
+            reward_submitted = result.reward_submitted,
             close_attempts = result.close_attempts, close_error = result.close_error}
         local deferred = result.status == "rejected" or (result.status == "unknown" and result.reward_submitted == false)
         local retry = deferred and result.reason ~= "insufficient_time" and now + 300 or nil
@@ -75,6 +82,12 @@ function M.start(ctx, world)
     local cleared, reason = receipt.clear(plan.path)
     if not cleared then plan.error = reason end
     return plan
+end
+
+function M.window_open(game)
+    local dialog = game.dialog
+    return (dialog and (dialog.dialog_open or dialog.script_dialog_open or dialog.focused_talk_dialog_open
+        or dialog.registered_talk_dialog_open)) or (game.shop and game.shop.open)
 end
 
 function M.step(ctx, state, world)
@@ -113,7 +126,7 @@ function M.step(ctx, state, world)
         report.reason = "character_unavailable"
         return false
     end
-    if (ctx.game.dialog and ctx.game.dialog.dialog_open) or (ctx.game.shop and ctx.game.shop.open) then
+    if M.window_open(ctx.game) then
         report.reason = "window_blocked"
         return false
     end

@@ -428,7 +428,11 @@ def launch_script(
 ) -> JsonObject:
     from .strategy_scene import scene_context
 
-    scene = scene_context(bridge.snapshot())
+    try:
+        scene = scene_context(bridge.snapshot())
+    except ClientError as error:
+        error.details["script_submitted"] = False
+        raise
     report = bridge.run_script(
         None,
         seconds=seconds,
@@ -540,6 +544,8 @@ def _await_agent_sessions(
             value = controller.get("return_value")
             if isinstance(value, dict) and "profession" in value:
                 return {"agent_sessions": found, "profession": value["profession"]}
+            if isinstance(value, dict) and isinstance(value.get("rewards"), dict):
+                return {"agent_sessions": found, "rewards": value["rewards"]}
         time.sleep(AGENT_SESSION_POLL_SECONDS)
         # 已受理的主控可能立即复活换图。只重读状态，不能重发 start。
         try:
@@ -594,7 +600,11 @@ def start_default_bot(
     # 旧镜像没有 agent_main.lua 时保持旧默认；新镜像有则默认新执行框架。
     use_legacy = legacy or not (package_root / "agent_main.lua").is_file()
     extra = _bot_context(seconds, legacy=use_legacy)
-    state = bridge.snapshot()
+    try:
+        state = bridge.snapshot()
+    except ClientError as error:
+        error.details["script_submitted"] = False
+        raise
     entry = legacy_bot_entry(package_root) if use_legacy else default_bot_entry(package_root)
     scripts = state.get("scripts", [])
     markers = LEGACY_MAIN_MARKERS if use_legacy else ("lib.agent.manager",)
@@ -715,7 +725,9 @@ def start_default_bot(
             and isinstance(script, dict)
             and script.get("return_reason")
         ):
-            raise _agent_start_error(script) from error
+            failure = _agent_start_error(script)
+            failure.details["script_submitted"] = True
+            raise failure from error
         raise
     if report.get("status") == "running":
         if use_legacy:
@@ -724,14 +736,17 @@ def start_default_bot(
             )
             report["growth_status"] = "running"
         else:
-            report.update(
-                _await_agent_sessions(
+            try:
+                sessions = _await_agent_sessions(
                     bridge,
                     [report["script"]] if report.get("script") else [],
                     controller_id=report["script_id"],
                     package_root=package_root,
                 )
-            )
+            except ClientError as error:
+                error.details.update(script_submitted=True, script_id=report["script_id"])
+                raise
+            report.update(sessions)
     if report["status"] == "completed":
         completed = report.get("script")
         if isinstance(completed, dict) and completed.get("control_released") is True:

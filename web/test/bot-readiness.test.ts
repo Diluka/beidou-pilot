@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { botCommandAvailability, parseBotctlReadiness } from "../lib/bot-readiness.ts";
+import { botCommandAvailability, controllerStatus, parseBotctlReadiness } from "../lib/bot-readiness.ts";
 
 test("botctl ready 响应在边界转换为 Web 合同", () => {
   assert.deepEqual(parseBotctlReadiness({ ready: true, reason: null }), { ready: true, reason: null });
@@ -32,4 +32,15 @@ test("只有已确认就绪的机器人开放快捷邮箱", () => {
     message: "机器人已就绪，可以发送快捷指令。",
     warning: false,
   });
+});
+
+test("状态过期不能推断主控停止，也不建议直接重启", () => {
+  const stale = { ready: false, reason: "state_stale" };
+  assert.equal(controllerStatus(stale), "机器人状态过期");
+  assert.equal(controllerStatus(null), "机器人状态未知");
+  assert.equal(controllerStatus({ ready: true, reason: null }), "机器人已就绪");
+  const result = botCommandAvailability(stale);
+  assert.ok(!result.enabled && result.warning);
+  assert.match(result.message, /状态已过期.*无法判断主控.*仍可请求停止/);
+  assert.doesNotMatch(result.message, /已停止|未运行|script start/);
 });

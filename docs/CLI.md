@@ -437,6 +437,8 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 
   签到和在线领取在最终点击前检查游戏日。若已跨日或两秒的点击有效期可能跨过北京时间零点，结束旧页并返回 `rejected/reward_day_changed`。[新版 Bot](../bot/README.md#自动签到与在线奖励) 默认自动签到、领取在线奖励；这些命令供无活动脚本时单独使用，无须在 Bot 运行时另行调用。
 
+  若本次窗口、角色、场景、焦点、正文与选项都不变，仅布局变化，点击前可在 1.5 秒内重读同一页。仍无法定位时只尝试结束已核实的本页，不再点击领取。进入在线列表或选择档位的回执不明时，只观察后继页，不能重发选择；仅在核实对应的列表和本档确认页后继续。宿主续启失败记录 `stage`、`code`、`script_submitted` 及已取得的奖励结果；`script_submitted=false` 仅说明启动请求未发出，不说明奖励是否到账。
+
   发奖只确认一次。点击回执丢失时仍在本次事务内只读等待结果，`reward_receipt_unconfirmed` 表示未等到结果页。已核对的无选项奖励结果页如果仍在，重新定位“确定”再试一次，最后尝试“结束对话”。窗口、焦点、正文或角色场景变化就停止，不处理后来的页面。`close_attempts` 记录结果页关窗尝试次数；失败另报 `close_error`。`reward_close_unconfirmed` 表示重试后仍未确认关闭，不代表发奖失败。在线奖励和新人福利只有关窗后重新核实到账才返回 `claimed`。
 - `advance` 的 `--job` 是冒险家**下一转**职业，不是最终培养目标。打开首页前先等镜头停稳；视口持续变化或不可读时返回 `rejected/camera_unsettled`，不打开菜单。命令逐页核对转职官引导、选项编号和文字，不替游戏判断等级。成功示例：`{"status":"changed","before":100,"after":110}`。条件不足返回游戏原文；不以技能初始化推断四转成功。若转职后直接出现新手任务传话列表，仅在职业已匹配时结束该列表，不选择任务。自动培养由新版 Bot 调用同一事务。
 - `teleport apply` 只执行一个指定落点，不代替调用方跑完余程。以当前页面核对的名称和标价为准，余额不足、无可核验价格或选项不在可点击范围时不确认。只有到达目标地图且扣款与页面价格一致才返回 `arrived`。
@@ -533,6 +535,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - 管理器受理后命令立即返回 `status=accepted` 和 `request_id`。这只说明受理，不代表已经出手或完成。用 `tools/botctl targets dev/NAME` 查看 `hunt` 中对应请求的实时阶段和原因；等待回执超时时先核对状态，不要重复提交。
 - 新版移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
 - 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
+- `quick idle` 不退出客户端，也不启动新主控。没有活动主控且已确认当前角色待命和放键时，返回 `status=idle, manager_running=false`。若没有执行会话但观察器未确认待命，返回 `idle_not_confirmed`，`details.reason=no_active_session`。已有交接占用输入时会明确拒绝，不能据此认为旧目标已取消。
 
 如果只需移动到指定地点，可单独使用快捷移动：
 

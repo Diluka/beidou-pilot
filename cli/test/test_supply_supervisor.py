@@ -296,6 +296,185 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertEqual(len(writes), 6)
         self.assertFalse(supervisor.control_lease_path.exists())
 
+    def reward_case(self, supervisor, *, starts=(), samples=(), receipt=None):
+        path, session, state, _, _ = self.quick_handoff("reward", reward="online", tier=240)
+        path.write_text(session + "\n")
+        state["command"]["id"] = "original"
+        case = SimpleNamespace(session=session, claims=0, starts=[], checks=0, now=100000)
+        supervisor.now_ms = lambda: case.now
+        supervisor.sleep = lambda seconds: setattr(case, "now", case.now + round(seconds * 1000))
+        outcomes, rechecks = iter(starts), iter(samples)
+
+        def run(args, timeout):
+            if args in (["script", "status"], ["bridge", "status"]):
+                if case.claims or case.starts:
+                    case.checks += 1
+                    sample = next(rechecks, None)
+                    if sample is not None:
+                        return sample(state)
+                return response(state)
+            self.assertFalse(path.exists())
+            self.assertEqual(json.loads(supervisor.control_lease_path.read_text())["token"], os.environ[TOKEN_ENV])
+            if args[0] == "quick":
+                self.assertEqual(args, ["quick", "claim", "online", "--request-id", session, "--tier", "240"])
+                case.claims += 1
+                return response(
+                    {
+                        "request_id": session,
+                        "character_id": 7,
+                        "reward": "online",
+                        "tier": 240,
+                        "status": "claimed",
+                        "close_attempts": 2,
+                    }
+                    | (receipt or {})
+                )
+            self.assertEqual(args[:2], ["script", "start"])
+            case.starts.append((args, json.loads(os.environ["BEIDOU_REWARD_RESUME"])))
+            result = next(outcomes, response({"status": "running"}))
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        supervisor.runner = run
+        return case
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_reward_rechecks_before_each_unsubmitted_retry_without_reclaiming(self):
+        supervisor = self.supervisor()
+        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
+        failed = {"ok": False, "error": {"code": "stale_bridge_state", "details": {"script_submitted": False}}}
+        case = self.reward_case(
+            supervisor,
+            starts=[failed],
+            samples=[lambda _: stale, lambda s: response(s | {"ready": False, "map_id": None, "character": None})],
+        )
+        self.assertTrue(supervisor._poll_quick("reward"))
+        self.assertEqual((case.claims, case.checks, len(case.starts)), (1, 4, 2))
+        self.assertEqual([args[-1] for args, _ in case.starts], ["6.7", "6.55"])
+        self.assertEqual(case.starts[0][1], case.starts[1][1])
+        self.assertEqual(case.starts[1][1]["close_attempts"], 2)
+        self.assertFalse(supervisor._poll_quick("reward"))
+        self.assertNotIn("BEIDOU_REWARD_RESUME", os.environ)
+        self.assertFalse(supervisor.control_lease_path.exists())
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_reward_stop_is_consumed_only_for_the_same_handoff(self):
+        supervisor = self.supervisor()
+        stop = supervisor.bot_root / "reward.stop"
+        for matched in (False, True):
+            case = self.reward_case(supervisor)
+            stop.write_text((case.session if matched else "f" * 32) + "\n")
+            self.assertTrue(supervisor._poll_quick("reward"))
+            self.assertEqual(stop.exists(), not matched)
+            self.assertEqual((case.claims, len(case.starts)), (0 if matched else 1, 1))
+            if matched:
+                self.assertEqual(
+                    case.starts[0][1],
+                    {"session": case.session, "reason": "cancelled", "status": "rejected", "reward_submitted": False},
+                )
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_reward_never_replays_ambiguous_or_published_starts(self):
+        supervisor = self.supervisor()
+        for code, details, marker in (
+            ("stale_bridge_state", {"script_submitted": True}, "true"),
+            ("stale_bridge_state", {}, "unknown"),
+            ("bridge_timeout", {"script_id": "a" * 32}, "unknown"),
+            ("input_busy", {"script_submitted": False}, "false"),
+        ):
+            with self.subTest(code=code, details=details):
+                case = self.reward_case(supervisor, starts=[{"ok": False, "error": {"code": code, "details": details}}])
+                with self.assertRaisesRegex(
+                    SupplySupervisorError,
+                    f"stage=reward.start code={code} script_submitted={marker} reward_status=claimed reward_submitted=true",
+                ):
+                    supervisor._poll_quick("reward")
+                self.assertEqual((case.claims, len(case.starts)), (1, 1))
+                self.assertFalse(supervisor._poll_quick("reward"))
+                self.assertFalse(supervisor.control_lease_path.exists())
+                self.assertNotIn("BEIDOU_REWARD_RESUME", os.environ)
+        case = self.reward_case(supervisor, starts=[SupplySupervisorError("timeout", uncertain=True)])
+        with self.assertRaisesRegex(SupplySupervisorError, "stage=reward.start code=command_unconfirmed"):
+            supervisor._poll_quick("reward")
+        self.assertEqual((case.claims, len(case.starts)), (1, 1))
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_reward_start_failure_keeps_the_original_reward_submission_evidence(self):
+        supervisor = self.supervisor()
+        for receipt, marker in (
+            ({"status": "rejected", "reason": "dialog_changed", "reward_submitted": False}, "false"),
+            ({"status": "unknown", "reason": "reward_receipt_unconfirmed"}, "unknown"),
+        ):
+            with self.subTest(receipt=receipt):
+                case = self.reward_case(
+                    supervisor, starts=[{"ok": False, "error": {"code": "bridge_timeout"}}], receipt=receipt
+                )
+                with self.assertRaisesRegex(
+                    SupplySupervisorError, f"reward_status={receipt['status']} reward_submitted={marker}"
+                ):
+                    supervisor._poll_quick("reward")
+                self.assertEqual((case.claims, len(case.starts)), (1, 1))
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_reward_rechecks_scene_controller_lease_and_deadline_after_claim(self):
+        supervisor = self.supervisor()
+        failed = {"ok": False, "error": {"code": "bridge_not_ready", "details": {"script_submitted": False}}}
+        for changes in (
+            {"run_id": "another"},
+            {"instance_id": "another"},
+            {"scene_generation": 5},
+            {"map_id": 42},
+            {"character": {"id": 8, "job": 100}},
+            {"character": {"id": 7, "job": 110}},
+            {"command": {"id": "other", "status": "completed", "reason": "script_returned"}},
+            {"held_keys": [37]},
+            {"scripts": []},
+        ):
+            with self.subTest(changes=changes):
+                case = self.reward_case(supervisor, starts=[failed], samples=[None, lambda s: response(s | changes)])
+                with self.assertRaisesRegex(SupplySupervisorError, "stage=reward.recheck code=handoff_changed"):
+                    supervisor._poll_quick("reward")
+                self.assertEqual((case.claims, len(case.starts)), (1, 1))
+
+        def taken_over(state):
+            new = {**state["scripts"][0], "id": "e" * 32}
+            return response(state | {"scripts": [*state["scripts"], new]})
+
+        case = self.reward_case(supervisor, samples=[taken_over])
+        with self.assertRaisesRegex(SupplySupervisorError, "handoff_changed"):
+            supervisor._poll_quick("reward")
+        self.assertEqual((case.claims, len(case.starts)), (1, 0))
+        case = self.reward_case(supervisor, starts=[failed] * 5)
+        with self.assertRaisesRegex(SupplySupervisorError, "reward.start code=bridge_not_ready"):
+            supervisor._poll_quick("reward")
+        self.assertEqual((case.claims, len(case.starts)), (1, 3))
+        case = self.reward_case(supervisor, starts=[failed])
+        case.now = 106999
+        self.assertTrue(supervisor._poll_quick("reward"))
+        self.assertEqual((case.claims, len(case.starts)), (1, 1))
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_reward_stale_budget_and_lost_lease_prevent_submission(self):
+        supervisor = self.supervisor()
+        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
+        case = self.reward_case(supervisor, samples=[lambda _: stale] * 5)
+        with self.assertRaisesRegex(
+            SupplySupervisorError, "stage=reward.recheck code=stale_bridge_state script_submitted=false"
+        ):
+            supervisor._poll_quick("reward")
+        self.assertEqual((case.claims, case.checks, len(case.starts)), (1, 5, 0))
+
+        def replace_lease(state):
+            supervisor.control_lease_path.write_text(json.dumps({"token": "other"}))
+            return response(state)
+
+        case = self.reward_case(supervisor, samples=[replace_lease])
+        with self.assertRaisesRegex(SupplySupervisorError, "stage=reward.recheck code=lease_changed"):
+            supervisor._poll_quick("reward")
+        self.assertEqual((case.claims, len(case.starts)), (1, 0))
+        self.assertEqual(json.loads(supervisor.control_lease_path.read_text()), {"token": "other"})
+
     def test_scoped_supply_reuses_controller_and_freezes_only_unknown_handoff(self) -> None:
         controller, survival = "c" * 32, "d" * 32
         marker = self.root / "bot/workflow-input.conf"

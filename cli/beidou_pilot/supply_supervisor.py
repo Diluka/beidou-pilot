@@ -31,6 +31,7 @@ MAX_REQUEST_BYTES = 16 * 1024
 MAX_REQUEST_AGE_MS = 5 * 60 * 1000
 CLI = "/usr/local/bin/beidou-pilot"
 SUPPLY_TOOL = "/opt/beidou-pilot/tools/bot_supply.py"
+_TRANSIENT_BRIDGE = {"stale_bridge_state", "bridge_not_ready", "bridge_unavailable"}
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,18 @@ class SupplySupervisorError(Exception):
         self.message = message
         self.uncertain = uncertain
         self.retain_lease = retain_lease
+
+
+class _QuickFailure(SupplySupervisorError):
+    """错误码不能单独证明脚本尚未发布。未知状态不允许重发。"""
+
+    def __init__(self, stage: str, code: str, submitted: bool | None = None) -> None:
+        if stage != "reward.start":
+            submitted = False
+        flag = "unknown" if submitted is None else str(submitted).lower()
+        super().__init__(f"stage={stage} code={code} script_submitted={flag}", uncertain=submitted is None)
+        self.code = code
+        self.submitted = submitted
 
 
 Runner = Callable[[list[str], float], JsonObject]
@@ -317,9 +330,24 @@ class SupplySupervisor:
                     events.append(cast(JsonObject, value))
         return events
 
-    def _data(self, arguments: list[str], timeout: float = 10) -> JsonObject:
-        response = self.runner(arguments, timeout)
+    def _data(self, arguments: list[str], timeout: float = 10, *, stage: str = "") -> JsonObject:
+        try:
+            response = self.runner(arguments, timeout)
+        except SupplySupervisorError as error:
+            if not stage:
+                raise
+            raise _QuickFailure(stage, "command_unconfirmed") from error
         if response.get("ok") is not True or not isinstance(response.get("data"), dict):
+            if stage:
+                error = response.get("error") if response.get("ok") is False else None
+                code = error.get("code") if isinstance(error, dict) else None
+                details = error.get("details") if isinstance(error, dict) else None
+                submitted = details.get("script_submitted") if isinstance(details, dict) else None
+                raise _QuickFailure(
+                    stage,
+                    code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]+", code) else "invalid_response",
+                    submitted if isinstance(submitted, bool) else None,
+                )
             raise SupplySupervisorError("客户端状态检查失败。")
         return cast(JsonObject, response["data"])
 
@@ -495,7 +523,9 @@ class SupplySupervisor:
                         raise SupplySupervisorError("补给控制器身份未确认，未执行购买。")
                     handoff = cast(str, arrival["handoff_id"])
                 else:
-                    report = self._data(["script", "status"])
+                    report = self._data(
+                        ["script", "status"], stage="reward.release" if request.sender == "reward" else ""
+                    )
                     if not self._released(report):
                         raise SupplySupervisorError("Lua 输入尚未全部释放，未执行购买。")
                 atomic_write_text(
@@ -745,9 +775,9 @@ class SupplySupervisor:
         # 请求号已消耗。子命令退出或回执丢失时仍可续启主控，但不得再领本项。
         unknown: JsonObject = {"session": session, "status": "unknown", "reason": "reward_unconfirmed"}
         try:
-            result = self._data(args, timeout=150)
+            result = self._data(args, timeout=150, stage="reward.claim")
         except SupplySupervisorError as error:
-            print(f"领奖未确认：{error}", file=sys.stderr, flush=True)
+            print(f"领奖未确认：{error} reward_submitted=unknown", file=sys.stderr, flush=True)
             return unknown
         minutes, claimed = result.get("online_minutes"), result.get("claimed_tiers", [])
         if (
@@ -760,6 +790,7 @@ class SupplySupervisor:
             or not isinstance(claimed, list)
             or any(type(value) is not int or value not in TIERS for value in claimed)
         ):
+            print("stage=reward.claim code=receipt_mismatch reward_submitted=unknown", file=sys.stderr, flush=True)
             return unknown
         return {
             "session": session,
@@ -783,6 +814,88 @@ class SupplySupervisor:
                     return cast(BridgeScript, script) if script.get("id") == session else None
         return None
 
+    def _check_quick(
+        self, request: SupplyRequest, action: JsonObject, command: JsonObject, current: JsonObject, stage: str
+    ) -> None:
+        manager = self._quick_manager(current, request.request_id)
+        actor = current.get("character")
+        if (
+            not manager
+            or manager.get("status") != "completed"
+            or manager.get("reason") != "script_returned"
+            or manager.get("return_reason") != f"{request.sender}_handoff"
+            or manager.get("return_value") != action
+            or not self._released(current)
+            or current.get("command") != command
+            or current.get("run_id") != request.run_id
+            or current.get("instance_id") != request.instance_id
+            or current.get("scene_generation") != action.get("scene_generation")
+            or current.get("map_id") not in (None, action["map_id"])
+            or actor is not None
+            and (
+                not isinstance(actor, dict)
+                or actor.get("id") != request.character_id
+                or actor.get("job") != action["before"]
+            )
+        ):
+            raise _QuickFailure(stage, "handoff_changed")
+        if current.get("ready") is not True or current.get("map_id") is None or actor is None:
+            raise _QuickFailure(stage, "bridge_not_ready")
+
+    def _resume_reward(
+        self, request: SupplyRequest, action: JsonObject, command: JsonObject, resume: JsonObject
+    ) -> None:
+        # 与传送落地复核一样，只短时重采。每次启动前都重验原主控、场景及租约；绝不重进领取。
+        deadline = action.get("deadline_ms")
+        starts = 0
+        for attempt in range(5):
+            if attempt:
+                self.sleep(0.15)
+            try:
+                current = self._data(["bridge", "status"], 3, stage="reward.recheck")
+                self._check_quick(request, action, command, current, "reward.recheck")
+            except _QuickFailure as error:
+                if error.code not in _TRANSIENT_BRIDGE or attempt == 4:
+                    raise
+                continue
+            try:
+                lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise _QuickFailure("reward.recheck", "lease_unavailable") from error
+            if (
+                not isinstance(lease, dict)
+                or lease.get("run_id") != request.run_id
+                or lease.get("instance_id") != request.instance_id
+                or lease.get("session_id") != request.request_id
+                or lease.get("token") != os.environ[TOKEN_ENV]
+            ):
+                raise _QuickFailure("reward.recheck", "lease_changed")
+            args = ["script", "start"]
+            if isinstance(deadline, int):
+                remaining = deadline - self.now_ms()
+                if remaining <= 0:
+                    return
+                args.extend(["--seconds", str(remaining / 1000)])
+            starts += 1
+            os.environ["BEIDOU_REWARD_RESUME"] = json.dumps(resume)
+            try:
+                started = self._data(args, 20, stage="reward.start")
+            except _QuickFailure as error:
+                if (
+                    error.submitted is not False
+                    or error.code not in _TRANSIENT_BRIDGE | {"strategy_scene_unavailable"}
+                    or starts == 3
+                    or attempt == 4
+                ):
+                    raise
+                print(f"主控续启将复核：{error} attempt={starts}", file=sys.stderr, flush=True)
+                continue
+            finally:
+                del os.environ["BEIDOU_REWARD_RESUME"]
+            if started.get("reused") or not (started.get("status") == "running" or started.get("handoff")):
+                raise _QuickFailure("reward.start", "unexpected_controller")
+            return
+
     def _poll_quick(self, kind: str) -> bool:
         """复用现有 GUI 编排进程和工作流锁。文件只唤醒，操作参数取自原生主控终态。"""
         path = self.bot_root / f"{kind}.request"
@@ -795,7 +908,7 @@ class SupplySupervisor:
             path.unlink()
             raise SupplySupervisorError("快捷服务交接会话号无效。")
         session = signal[:32].decode("ascii")
-        state = self._data(["bridge", "status"])
+        state = self._data(["bridge", "status"], stage=f"{kind}.initial")
         controller = self._quick_manager(state, session)
         if controller and controller.get("status") == "running":
             return False  # 本次 tick 尚未返回。
@@ -803,15 +916,23 @@ class SupplySupervisor:
             path.unlink()
             raise SupplySupervisorError("快捷服务主控未正常结束或输入未释放。")
         action = controller.get("return_value")
+        command = state.get("command")
         if (
             controller.get("reason") != "script_returned"
             or controller.get("return_reason") != f"{kind}_handoff"
+            or not isinstance(command, dict)
+            or command.get("status") != "completed"
+            or command.get("reason") != "script_returned"
             or not isinstance(action, dict)
             or action.get("session") != session
             or action.get("done") is not True
+            or type(action.get("map_id")) is not int
+            or type(action.get("scene_generation")) is not int
+            or type(action.get("before")) is not int
         ):
             path.unlink()
             raise SupplySupervisorError("无法核对新版主控的快捷服务交接。")
+        action, command = action.copy(), command.copy()
         run, instance = self._identity()
         cid, job, created, deadline = (action.get(k) for k in ("character_id", "job", "created_ms", "deadline_ms"))
         reward, tier = action.get("reward"), action.get("tier")
@@ -837,33 +958,46 @@ class SupplySupervisor:
         # script start 可能尚在持有短锁等本次交接。取得工作流控制权之前保留唤醒，
         # 由下一轮重新核验；一旦可能发布 quick，就绝不再消费这次唤醒。
         with self._workflow_control(request, session, None):
-            current = self._data(["bridge", "status"])
-            actor = current.get("character")
-            command = current.get("command")
-            manager = self._quick_manager(current, session)
+            current = self._data(["bridge", "status"], stage=f"{kind}.handoff")
+            try:
+                self._check_quick(request, action, command, current, f"{kind}.handoff")
+            except _QuickFailure as error:
+                # 暂时没有就绪帧时请求尚未发出，下轮仍受原 30 秒期限限制。
+                if kind == "reward" and error.code == "bridge_not_ready":
+                    return False
+                durable_unlink(path)
+                raise
             durable_unlink(path)
-            if (
-                not manager
-                or manager.get("status") != "completed"
-                or manager.get("return_reason") != controller.get("return_reason")
-                or manager.get("return_value") != action
-                or not self._released(current)
-                or not isinstance(command, dict)
-                or command != state.get("command")
-                or command.get("status") != "completed"
-                or command.get("reason") != "script_returned"
-                or current.get("ready") is not True
-                or current.get("run_id") != run
-                or current.get("instance_id") != instance
-                or current.get("map_id") != action.get("map_id")
-                or current.get("scene_generation") != action.get("scene_generation")
-                or not isinstance(actor, dict)
-                or actor.get("id") != cid
-                or actor.get("job") != action.get("before")
-            ):
-                raise SupplySupervisorError("角色、场景、职业或主控已变化，停止快捷服务。")
             if kind == "reward":
-                resume = self._claim_reward(request, action)
+                stop = self.bot_root / "reward.stop"
+                try:
+                    cancelled = stop.read_bytes() == signal
+                    if cancelled:
+                        durable_unlink(stop)
+                except FileNotFoundError:
+                    cancelled = False
+                except OSError as error:
+                    raise _QuickFailure("reward.handoff", "stop_unreadable") from error
+                if cancelled:
+                    resume = {
+                        "session": session,
+                        "status": "rejected",
+                        "reason": "cancelled",
+                        "reward_submitted": False,
+                    }
+                else:
+                    resume = self._claim_reward(request, action)
+                try:
+                    self._resume_reward(request, action, command, resume)
+                except _QuickFailure as error:
+                    submitted = resume.get("reward_submitted")
+                    if resume["status"] == "claimed":
+                        submitted = True
+                    flag = str(submitted).lower() if isinstance(submitted, bool) else "unknown"
+                    raise SupplySupervisorError(
+                        f"{error} reward_status={resume['status']} reward_submitted={flag}", uncertain=error.uncertain
+                    ) from error
+                return True
             else:
                 result = self._data(["quick", "advance", "--job", str(job), "--request-id", session], timeout=100)
                 status = result.get("status")

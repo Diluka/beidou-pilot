@@ -1,7 +1,8 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { botCommandAvailability, type BotReadiness } from "@/lib/bot-readiness";
+import { botCommandAvailability, controllerStatus, type BotReadiness } from "@/lib/bot-readiness";
+import { idleNotice, type IdleFeedback } from "@/lib/idle-feedback";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
 import { parsedMoveTargets, quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
@@ -172,8 +173,8 @@ export default function Dashboard() {
   const [jobs, setJobs] = useState<Record<string, Job>>({});
   const [huntRuns, setHuntRuns] = useState<Record<string, QuickContext>>({});
   const submittingRoles = useRef(new Set<string>());
-  const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "interrupting" | null>>({});
-  const [idleFeedback, setIdleFeedback] = useState<Record<string, string>>({});
+  const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "stopping" | null>>({});
+  const [idleFeedback, setIdleFeedback] = useState<Record<string, IdleFeedback | undefined>>({});
   const [quickTab, setQuickTab] = useState<QuickTab>("move");
   const [moveChoice, setMoveMode] = useState<"legacy" | "reference" | null>(null);
   const [followTarget, setFollowTarget] = useState("");
@@ -186,21 +187,22 @@ export default function Dashboard() {
   const selectedContainerId = selected?.containerId ?? null;
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
-  const jobPresentation = job ? jobStatusPresentation(job) : null;
   // 全图作业只等受理；两个入口都要持续刷新实际进展、可见种类和数量。
   const trackingProgress = ((quickTab === "hunt" || quickTab === "combat") && selected?.running) ||
     (job?.status === "running" && (job.action === "combat" || job.action === "move"));
   const activeJobKey = Object.values(jobs)
     .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
-    .map((candidate) => candidate.id)
+    // 轮询只依赖活跃作业的身份，不能因更新输出而提前重新触发。
+    .map((candidate) => `${candidate.role}:${candidate.id}:${candidate.action}`)
     .sort()
     .join(",");
   const pendingAction = pendingActions[selectedId];
-  const idleMessage = idleFeedback[selectedId];
   const selectedStatus = status?.roleId === selectedId && status.containerId === selectedContainerId ? status : null;
   const selectedStatusText = statusText(selectedStatus?.value);
   const moveMode = moveChoice ?? (selectedStatus?.targets ? "reference" : "legacy");
   const quick = selected?.running ? selectedStatus?.quick ?? null : null;
+  const idle = idleNotice(idleFeedback[selectedId], selectedId, quick, job, selectedStatus?.bot.ready ?? null);
+  const jobPresentation = job && (job.action !== "idle" || idle) ? jobStatusPresentation(job) : null;
   const submitted = huntRuns[selectedId];
   const currentHuntRun = submitted && quick && submitted.instanceId === quick.instanceId &&
     submitted.characterId === quick.characterId && submitted.mapId === quick.mapId ? submitted.runId : undefined;
@@ -325,13 +327,23 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (!activeJobKey) return;
-    const jobIds = activeJobKey.split(",");
+    const jobIds = activeJobKey.split(",").map((key) => key.split(":"));
     let active = true;
     let timer: number | null = null;
     const poll = async () => {
-      await Promise.all(jobIds.map((id) => jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${id}`)
+      await Promise.all(jobIds.map(([role, id, action]) => jsonRequest<{ ok: true; job: Job }>(`/api/jobs/${id}`)
         .then(async (response) => {
           if (!active) return;
+          if (response.job.role !== role || response.job.id !== id || response.job.action !== action) {
+            throw new Error("作业结果与当前请求不符。");
+          }
+          if (action === "idle") {
+            setIdleFeedback((current) => {
+              const attempt = current[role];
+              return attempt?.kind === "poll" && attempt.jobId === id && attempt.error
+                ? { ...current, [role]: { ...attempt, error: undefined } } : current;
+            });
+          }
           if (response.job.status !== "queued" && response.job.status !== "running") {
             // 同步实例状态后再解除作业对启停按钮的禁用。
             await refreshRoles().catch((requestError) => { if (active) setError(message(requestError)); });
@@ -346,7 +358,14 @@ export default function Dashboard() {
             : current);
         })
         .catch((requestError) => {
-          if (active) setError(message(requestError));
+          if (!active) return;
+          if (action === "idle") {
+            setIdleFeedback((current) => {
+              const attempt = current[role];
+              return attempt?.kind === "poll" && attempt.jobId === id
+                ? { ...current, [role]: { ...attempt, error: message(requestError) } } : current;
+            });
+          } else if (role === selectedIdRef.current) setError(message(requestError));
         })));
       if (active) timer = window.setTimeout(() => void poll(), 1000);
     };
@@ -391,23 +410,29 @@ export default function Dashboard() {
 
   async function submitAction(body: Record<string, unknown>) {
     // 停止不受运行中作业限制：交给后台判断能否打断当前快捷作业。
-    const interrupting = body.action === "idle" && busy;
-    if (!selected || (busy && body.action !== "idle")) return;
+    const stopping = body.action === "idle";
+    if (!selected || (busy && !stopping) || (stopping && !quick)) return;
     const roleId = selected.id;
     if (submittingRoles.current.has(roleId)) return;
     submittingRoles.current.add(roleId);
-    setPendingActions((current) => ({ ...current, [roleId]: interrupting ? "interrupting" : "submitting" }));
+    setPendingActions((current) => ({ ...current, [roleId]: stopping ? "stopping" : "submitting" }));
     setError("");
-    setIdleFeedback((current) => ({ ...current, [roleId]: "" }));
+    const scope = stopping && quick ? { role: roleId, quick } : null;
+    setIdleFeedback((current) => ({ ...current, [roleId]: scope ? { ...scope, kind: "submitting" } : undefined }));
     try {
       const response = await jsonRequest<{ ok: true; job: Job; interrupt: boolean }>(`${endpoint}/actions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      if (scope) {
+        if (response.job.role !== roleId || response.job.action !== "idle") throw new Error("停止回执与当前工作台不符。");
+        const attempt: IdleFeedback = response.interrupt
+          ? { ...scope, kind: "interrupt", result: response.job }
+          : { ...scope, kind: "poll", jobId: response.job.id };
+        setIdleFeedback((current) => ({ ...current, [roleId]: attempt }));
+      }
       if (response.interrupt) {
-        if (response.job.status !== "succeeded") throw new Error(response.job.resultMessage || "未确认机器人停止，请检查当前任务状态。");
-        setIdleFeedback((current) => ({ ...current, [roleId]: response.job.resultMessage ?? "机器人已停止当前任务。" }));
         void refreshStatus();
       } else {
         if (body.action === "hunt" && quick) {
@@ -416,7 +441,9 @@ export default function Dashboard() {
         setJobs((current) => ({ ...current, [response.job.role]: response.job }));
       }
     } catch (requestError) {
-      setError(message(requestError));
+      if (scope) {
+        setIdleFeedback((current) => ({ ...current, [roleId]: { ...scope, kind: "error", message: message(requestError) } }));
+      } else setError(message(requestError));
     } finally {
       submittingRoles.current.delete(roleId);
       setPendingActions((current) => ({ ...current, [roleId]: null }));
@@ -517,7 +544,10 @@ export default function Dashboard() {
         <header className="topbar">
           <div className="workspace-title">
             <h1>{selected?.name ?? "请选择工作台"}</h1>
-            {selected && <span className={`pill ${selectedStatusText === "running" || selectedStatusText === "运行中" ? "online" : ""}`}>{selectedStatusText}</span>}
+            {selected && <span className={`pill ${selectedStatusText === "running" || selectedStatusText === "运行中" ? "online" : ""}`}>客户端：{selectedStatusText}</span>}
+            {selected?.running && <span className={`pill ${botAvailability.enabled ? "online" : ""}`}>
+              {controllerStatus(selectedStatus?.bot ?? null)}
+            </span>}
           </div>
           <button className="ghost" onClick={() => void refreshStatus()} disabled={!selected}>刷新状态</button>
         </header>
@@ -570,9 +600,12 @@ export default function Dashboard() {
               <div className="panel-heading command-heading">
                 <h2>快捷指令</h2>
                 <div className="command-stop">
-                  <button className="ghost" disabled={!availability.idle} onClick={() => void submitAction({ action: "idle" })}>停止</button>
-                  {idleMessage && <span className="hint" role="status">{idleMessage}</span>}
+                  <button className="ghost" title="停止当前动作，不退出客户端" disabled={!availability.idle} onClick={() => void submitAction({ action: "idle" })}>停止</button>
                 </div>
+                {idle && <div className={`idle-feedback ${idle.tone}`} role="status" aria-live="polite" aria-atomic="true">
+                  <p>{idle.message}</p>
+                  {idle.recovery && <p>请先刷新状态。若仍未就绪，在下方「命令与作业输出」运行 <code>script status</code>，确认没有运行中的主控或交接后，再手动运行 <code>script start</code> 启动机器人。</p>}
+                </div>}
               </div>
               {quick && quickTab === "party" ? (
                 <p className="hint">组队无需启动机器人。未组队时，本客户端会自动接受邀请。</p>
@@ -589,7 +622,7 @@ export default function Dashboard() {
                         className={quickTab === id ? "active" : ""} onClick={() => setQuickTab(id)}>{label}</button>
                     ))}
                   </div>
-                  {pendingAction && <p className="hint" role="status">{pendingAction === "interrupting" ? "正在停止当前任务…" : "正在提交快捷操作…"}</p>}
+                  {pendingAction === "submitting" && <p className="hint" role="status">正在提交快捷操作…</p>}
                   <div className="command-tab-panel" role="tabpanel">
                     {quickTab === "move" && (
                       <>

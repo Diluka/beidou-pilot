@@ -17,6 +17,7 @@ local reasons = {
     revive_not_confirmed = "复活结果未确认，请先观察角色状态",
     invalid_follow_target = "用法：#跟随 [角色名]",
     character_unavailable = "当前角色信息不完整",
+    window_blocked = "领奖后窗口尚未关闭，可用 #停止 撤销旧目标",
     follow_self = "不能跟随自己",
     target_changed = "目标身份不符",
     different_channel = "不在同一频道",

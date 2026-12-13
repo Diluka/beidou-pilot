@@ -293,7 +293,7 @@ target_job=112
 
 `state.json` 的 `rewards` 显示当日签到 `daily`、按分钟索引的 `online`、最近一次菜单时长 `online_minutes`、最近结果 `last` 和下一项的 `next_at`（Unix 秒）。`events.jsonl` 的 `agent/reward` 记录各次结果。`claimed` 表示实际到账，`already_claimed` 表示菜单显示已领。提交后 `unknown` 或交接中断不会当作成功，本日不重发该项，其他档位仍可继续。`reward.receipt.lua` 与 `reward-state.lua` 保留交接和当日进度，普通重启不恢复旧目标。
 
-发奖后只对本次已核实、仍聚焦的同一张结果页重试关窗，不重领。`rewards.last` 和事件中的 `close_attempts`、`close_error` 分别记录结果页关窗次数与关窗错误。仍有对话时后续操作等待窗口空闲，主控不接管无关对话。
+签到与在线奖励只在同一聚焦页面内等布局稳定，发奖后只对本次已核实的同一张结果页重试关窗，不重领。`rewards.last` 和事件中的 `close_attempts`、`close_error` 分别记录结果页关窗次数与关窗错误。续启时若仍有窗口，`rewards.reason=window_blocked`，主控不接管无关对话，不恢复移动和攻击，仍可用「停止」撤销旧目标。`state_stale` 表示状态过期，不等于主控仍在运行或已经退出；先核对 `script status` 和交接记录。
 
 ## 默认值
 

@@ -1149,6 +1149,33 @@ details pre {
   gap: 8px;
 }
 
+.idle-feedback {
+  flex: 1 0 100%;
+  min-width: 0;
+  padding: 9px 12px;
+  border-left: 2px solid currentcolor;
+  background: rgb(76 216 218 / 8%);
+  color: var(--cyan);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.idle-feedback.succeeded {
+  color: #afff9c;
+  background: rgb(115 217 92 / 10%);
+}
+
+.idle-feedback.failed {
+  color: #ffaaa3;
+  background: rgb(255 103 92 / 10%);
+}
+
+.idle-feedback p + p {
+  margin-top: 4px;
+  color: var(--ink);
+}
+
 .command-tabs {
   display: flex;
   flex-wrap: wrap;

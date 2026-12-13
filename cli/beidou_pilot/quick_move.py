@@ -5,13 +5,15 @@
 """
 
 import json
+from pathlib import Path
 import sys
 import time
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
 from .bot_package import LEGACY_MAIN_MARKERS, is_agent_manager, is_bot_sidecar
-from .bridge import BridgeClient
+from .bridge import BridgeClient, BridgeSnapshot
+from .control_lease import atomic_write_text
 from .observations import NativeObserver
 from .quick_mailbox import bot_mailbox, publish_quick_command
 
@@ -220,6 +222,29 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
     )
 
 
+def _stop_pending_reward(root: Path, state: BridgeSnapshot, character_id: int) -> None:
+    # 调用方持有输入锁，且已验证没有其他控制租约。主控刚退出、宿主尚未领取时，
+    # 将停止绑定到最后一次交接，避免稍后续启把刚刚确认停止的目标带回来。
+    manager = next((s for s in reversed(state.get("scripts", [])) if is_agent_manager(s)), None)
+    if not manager or manager.get("status") != "completed" or manager.get("return_reason") != "reward_handoff":
+        return
+    session = manager["id"]
+    action = manager.get("return_value")
+    try:
+        try:
+            with (root / "reward.request").open("rb") as wake:
+                signal = wake.read(34)
+        except FileNotFoundError:
+            return
+        if signal != (session + "\n").encode():
+            return
+        if not isinstance(action, dict) or action.get("character_id") != character_id or action.get("session") != session:
+            raise ClientError("idle_not_confirmed", "奖励交接身份不符，未能确认停止。")
+        atomic_write_text(root / "reward.stop", session + "\n")
+    except OSError as error:
+        raise ClientError("idle_not_confirmed", "未确认停止本轮奖励交接，请核对主控状态。") from error
+
+
 def quick_idle(backend: Backend) -> JsonObject:
     from .cli import control
 
@@ -231,6 +256,11 @@ def quick_idle(backend: Backend) -> JsonObject:
         if not active:
             # The resident observer survives an executor failure. It can confirm
             # safe idle without restarting the previous behavior or its mail.
+            scripts = state.get("scripts", [])
+            if state.get("held_keys") or any(
+                s.get("control_released") is not True or s.get("status") == "running" for s in scripts
+            ):
+                raise ClientError("idle_not_confirmed", "没有活动主控，但执行会话或持键尚未释放。")
             for observer in state.get("observers", []):
                 if observer.get("id") != "resident-primary-goal" or observer.get("status") != "running":
                     continue
@@ -242,8 +272,11 @@ def quick_idle(backend: Backend) -> JsonObject:
                     and goal.get("character_id") == character["id"]
                     and goal.get("executor_session_id") is None
                 ):
-                    return {"status": "idle", "message": "机器人已在安全待命。", "request_id": request_id}
-            raise ClientError("idle_not_confirmed", "当前没有执行会话，且协调者尚未确认安全待命。")
+                    _stop_pending_reward(queue.parent, state, character["id"])
+                    return {"status": "idle", "manager_running": False,
+                            "message": "当前任务已停止，机器人主控未运行。", "request_id": request_id}
+            raise ClientError("idle_not_confirmed", "当前没有执行会话，且协调者尚未确认安全待命。",
+                              {"reason": "no_active_session"})
         legacy = len(active) == 1 and _is_legacy_manager(active[0])
         if len(active) != 1 or not (legacy or is_agent_manager(active[0])):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求待命。")

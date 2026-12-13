@@ -145,8 +145,7 @@ def _online(service: _Service, tier: int) -> str:
     except ClientError:
         service.close(menu, verified=True)
         raise
-    service.click(menu, link=TIERS.index(tier))
-    offer = service.wait_page(menu)
+    offer = service.select_link(menu, TIERS.index(tier))
     # 金币名称由图标绘制，原生文本只投影乘号和数额。其他物品有具体名称。
     rewards = (
         f"×{gain}"

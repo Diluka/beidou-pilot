@@ -111,6 +111,52 @@ class TickCliContract(unittest.TestCase):
                         start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
                     self.assertEqual(raised.exception.code, "bot_autostart_not_running")
 
+    def test_start_exposes_snapshot_failure_before_and_after_publication(self):
+        bot = self.files.root / "image/bot"
+        bot.mkdir(parents=True)
+        (bot / "agent_main.lua").write_text(TICK_SOURCE)
+        self.enterContext(patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot))
+        self.enterContext(patch("beidou_pilot.cli.maintenance_supported", return_value=False))
+        # 主控发现、场景准备和锁内检查均在发布之前，第四次快照已经在等待命令回执。
+        for index in range(4):
+            failure = ClientError("stale_bridge_state", "过期", {"age_seconds": 2})
+            with (
+                self.subTest(index=index),
+                patch.object(BridgeClient, "snapshot", side_effect=[self.files.state] * index + [failure]),
+            ):
+                code, result = self.cli("script", "start")
+                self.assertEqual(code, 2, result)
+                error = result["error"]
+                self.assertEqual(error["code"], "stale_bridge_state")
+                self.assertEqual(error["details"]["age_seconds"], 2)
+                self.assertIs(error["details"]["script_submitted"], index == 3)
+                self.assertEqual((self.files.directory / "command.txt").exists(), index == 3)
+                if index == 3:
+                    self.assertEqual(self.files.command()[6], error["details"]["script_id"])
+
+    def test_reward_window_wait_is_not_a_missing_executor(self):
+        from beidou_pilot.cli import _await_agent_sessions
+
+        report = {"status": "waiting", "reason": "window_blocked"}
+        controller = {"id": "manager", "status": "running", "return_value": {"rewards": report}}
+        with patch.object(self.client, "snapshot", side_effect=AssertionError("不等待被窗口阻止的执行体")):
+            result = _await_agent_sessions(self.client, [controller], controller_id="manager")
+        self.assertEqual(result, {"agent_sessions": {}, "rewards": report})
+
+    def test_controller_discovery_failure_does_not_allow_start_replay(self):
+        bot = self.files.root / "image/bot"
+        bot.mkdir(parents=True)
+        (bot / "agent_main.lua").write_text(TICK_SOURCE)
+        with (
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.cli.maintenance_supported", return_value=False),
+            patch("beidou_pilot.cli.launch_script", return_value={"status": "running", "script_id": "accepted"}),
+            patch("beidou_pilot.cli._await_agent_sessions", side_effect=ClientError("stale_bridge_state", "过期")),
+        ):
+            code, result = self.cli("script", "start")
+            self.assertEqual(code, 2, result)
+            self.assertEqual(result["error"]["details"], {"script_submitted": True, "script_id": "accepted"})
+
     def test_only_known_unbounded_default_manager_can_handoff(self):
         bot = self.files.root / "image/bot"
         bot.mkdir(parents=True)

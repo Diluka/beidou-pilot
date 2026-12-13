@@ -237,6 +237,10 @@ end
 local function hunt_progress(context, state)
     local hunt = state.hunt
     if not hunt or hunt.phase == "stopped" then return hunt end
+    if state.rewards.window_blocked then
+        hunt.phase, hunt.reason, hunt.target_id, hunt.tactic = "paused", "window_blocked", 0, nil
+        return hunt
+    end
     hunt.tactic = nil
     local fact = context.shared.read(hunt_order.TOPIC)
     local order = fact and fact.value
@@ -793,6 +797,7 @@ local function handle_command(context, state, command, now)
     end
     if command.kind == "stop" or command.kind == "stay" then return handle_cancel(context, state, command) end
     if command.kind == "status" then return accept_command(context, command) end
+    if state.rewards.window_blocked then return reject_command(context, command, "window_blocked") end
     if state.condition.dead then return reject_command(context, command, "character_dead") end
     if command.kind == "follow" then
         cancel_active(context, state, "superseded")
@@ -987,6 +992,11 @@ function M.step(context, state)
         if not plan then return false, reason end
         state.profession = plan
         state.rewards = rewards.start(context, world)
+        -- 交接空档的停止不会再启动旧动作，但原移动、战斗命令还在等待各自的终态。
+        local cancelled = state.rewards.cancelled
+        if cancelled and cancelled.kind ~= "hunt" and cancelled.kind ~= "follow" then
+            state.pending_moves[cancelled.request_id] = {command_id = cancelled.command_id, result_reason = "cancelled"}
+        end
         if state.rewards.resume then plan = state.rewards end
         if plan.resume then
             state.active_request = plan.resume
@@ -995,7 +1005,7 @@ function M.step(context, state)
             elseif plan.resume.kind == "follow" then
                 follow.start(context, state, plan.resume)
             else
-                state.pending_moves[plan.resume.request_id] = {started_at = now}
+                state.pending_moves[plan.resume.request_id] = {started_at = now, command_id = plan.resume.command_id}
             end
         end
     end
@@ -1022,8 +1032,32 @@ function M.step(context, state)
             if previous and previous.kind == "hunt" then state.return_hunt = previous end
         end
     end
+    local reward, window = state.rewards, state.rewards.check_window
+    if window then
+        if world.ready and actor and (world.map_id ~= window.map or world.scene_generation ~= window.generation
+            or actor.id ~= reward.character_id) then
+            cancel_active(context, state, "reward_scene_changed")
+        end
+        if not plan.dead and (not world.ready or not actor or rewards.window_open(context.game)) then
+            reward.window_blocked = true
+            context.state.rewards_report = {status = "waiting", reason = "window_blocked",
+                last = reward.history and reward.history.last}
+        else
+            reward.check_window, reward.window_blocked, state.targets_at = nil, nil, nil
+        end
+    end
     update_targets(context, state)
     poll_commands(context, state, now)
+    if reward.window_blocked then
+        -- 交接时旧执行体已经放键退出。保留收件和停止能力，不发布旧目标，也不触发待机避险。
+        for id, move in pairs(state.pending_moves) do
+            if move.result_reason then finish_pending(context, state, {request_id = id}) end
+        end
+        context.shared.publish(REQUEST_TOPIC, {kind = "maintenance"}, REQUEST_TTL_MS, "role")
+        coordination.step(context, state, world, now, true)
+        io_module.publish(context, world, now, "agent")
+        return {rewards = context.state.rewards_report}
+    end
     if plan.dead then
         local death = plan.death
         if death then
