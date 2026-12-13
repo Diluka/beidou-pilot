@@ -374,6 +374,57 @@ class BotctlTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "workbench_status_failed"})
 
+    def test_ready_reports_only_explicit_stale_bridge_without_replaying_commands(self):
+        for failure, reason in (
+            ({"ok": False, "error": {"code": "stale_bridge_state"}}, "stale_bridge_state"),
+            ({"ok": False, "error": {"code": "bridge_session_mismatch"}}, "workbench_status_failed"),
+            ({"ok": False, "error": {"message": "stale_bridge_state"}}, "workbench_status_failed"),
+            ({"ok": True, "error": {"code": "stale_bridge_state"}}, "workbench_status_failed"),
+            ({"ok": False, "error": None}, "workbench_status_failed"),
+        ):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                write_bot_state(root)
+                result = Result(returncode=2, stdout=json.dumps(failure))
+                output, error = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(error):
+                    code, _ = self.run_botctl(["ready", "dev/hero"], [result], root)
+                    self.assertEqual(code, 0)
+                    self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": reason})
+                    code, calls = self.run_botctl(["send", "dev/hero", "--kind", "stop"], [result], root)
+                self.assertEqual(code, 1)
+                self.assertEqual(len(calls), 1)
+                self.assertIn(reason, error.getvalue())
+                self.assertFalse(list((root / "private/workbenches/dev/hero/bot/queue").glob("slot*.cmd")))
+
+    def test_targets_excludes_only_identifiably_mismatched_hunt_snapshots(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bot = install_mailbox(root).parent
+            state = {"session_id": SESSION, "map_id": 0, "scene_generation": 4}
+            (bot / "state.json").write_text(json.dumps(state))
+            targets = {**state, "hunt_supported": True, "hunt": {"request_id": "hunt1", "phase": "stopped"}}
+            for change, expected in (
+                ({}, 0),
+                ({"session_id": OTHER_SESSION}, 1),
+                ({"map_id": 42}, 1),
+                ({"scene_generation": 5}, 1),
+                ({"hunt_supported": False, "session_id": OTHER_SESSION}, 0),
+                ({"hunt": None, "map_id": 42}, 0),
+                ({"session_id": OTHER_SESSION, "scene_generation": None}, 0),
+            ):
+                with self.subTest(change=change):
+                    raw = json.dumps({**targets, **change}) + "\n"
+                    (bot / "targets.json").write_text(raw)
+                    output, error = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(error):
+                        code, calls = self.run_botctl(["targets", "dev/hero"], [], root)
+                    self.assertEqual(code, expected)
+                    self.assertEqual(calls, [])
+                    self.assertEqual(output.getvalue(), "" if expected else raw)
+                    if expected:
+                        self.assertIn("不符", error.getvalue())
+
     def test_send_publishes_and_reads_receipt(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

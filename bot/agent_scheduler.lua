@@ -183,7 +183,7 @@ function main(context)
     if not now then
         -- 取消只发布一次；加点期间也要记住它，不能让原目标因取消事实到期而恢复。
         context.state.paused_cancel = read_shared(context, CANCEL_TOPIC) or context.state.paused_cancel
-        return true
+        return true, context.state.hunt_terminal
     end
     local agent, dev = ensure_state(context)
     local state = context.state
@@ -193,10 +193,10 @@ function main(context)
     if request and request.kind == "idle" then
         idle_epoch, request = request.epoch, nil
     end
-    -- 跟随段只能由主控持续续订。查人、待机和主控掉线都不能让旧段继续追人。
+    -- 跟随和狩猎都必须由主控持续续订。维护、待机和主控掉线不能让旧任务继续。
     if not request or request.kind == "maintenance" then
         local current = scheduler.goal_status(agent, state.agent_goal_id)
-        if current and current.kind == "follow" and current.state == "active" then
+        if current and current.state == "active" and (current.kind == "follow" or current.kind == "hunt") then
             scheduler.cancel_goal(agent, current.id, now)
         end
     end
@@ -206,6 +206,7 @@ function main(context)
         -- 主控仍持有转职或宠物准备进度。只撤下当前执行，不回写原请求取消。
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
         state.agent_goal_id, state.agent_request_id = nil, nil
+        state.hunt_terminal = nil
         cancel_dev_goal(agent, dev, now)
         local scene = context.scene
         if scene and scene.map_id == request.map_id and scene.scene_generation == request.scene_generation
@@ -213,6 +214,7 @@ function main(context)
             idle_epoch, advance, ground_only = request.epoch, true, request.ground_only
         end
     elseif request and type(request.request_id) == "string" and request.request_id ~= state.agent_request_id then
+        state.hunt_terminal = nil
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
         cancel_dev_goal(agent, dev, now)
         local spec = request_spec(request)
@@ -241,11 +243,6 @@ function main(context)
     elseif request and request.kind == "maintenance" then
         cancel_dev_goal(agent, dev, now)
     elseif not request and now >= dev.next_check_at then
-        local current = scheduler.goal_status(agent, state.agent_goal_id)
-        if current and current.kind == "hunt" and current.state == "active" then
-            -- 主控已不再续订本轮狩猎；不能依靠最后一次区域指令无人指挥地运行。
-            scheduler.cancel_goal(agent, state.agent_goal_id, now)
-        end
         dev.next_check_at = now + GOAL_CHECK_INTERVAL
         local parsed = dev_goal.read(GOAL_PATH)
         if parsed then
@@ -293,13 +290,20 @@ function main(context)
             local releasing = state.agent_crossing and status.state == "cancelled"
                 and not crossing.released(context.game.player)
             if status.state == "cancelled" and not releasing then state.agent_crossing = nil end
-            context.shared.publish(STATUS_TOPIC, {
+            local report = {
                 request_id = state.agent_request_id,
                 goal_id = status.id,
                 state = releasing and "cancelling" or status.state,
                 reason = tostring(status.reason or ""),
-            }, SHARED_TTL_MS, "role")
+            }
+            context.shared.publish(STATUS_TOPIC, report, SHARED_TTL_MS, "role")
+            -- 主控先于调度器运行。连续长帧会令每份状态在主控读取前过期；只保留不可逆的
+            -- 狩猎终态到本会话的已受理返回原因，不延长任何指令、心跳或活动状态的 TTL。
+            if status.kind == "hunt"
+                and (status.state == "failed" or status.state == "cancelled" or status.state == "done") then
+                state.hunt_terminal = report
+            end
         end
     end
-    return true
+    return true, state.hunt_terminal
 end

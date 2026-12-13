@@ -244,8 +244,12 @@ local function hunt_progress(context, state)
     hunt.tactic = nil
     local fact = context.shared.read(hunt_order.TOPIC)
     local order = fact and fact.value
-    if not order or order.request_id ~= hunt.request_id then
-        hunt.phase, hunt.reason = "starting", nil
+    local scheduler = state.sessions["agent:scheduler"]
+    if not order or order.request_id ~= hunt.request_id
+        or fact.session_id and (not scheduler or fact.session_id ~= scheduler.session_id) then
+        if hunt.phase ~= "starting" or (hunt.version or 0) > 0 then
+            hunt.phase, hunt.reason = "paused", "progress_stale"
+        end
         hunt.platform, hunt.x, hunt.y, hunt.target_id, hunt.count = nil, nil, nil, 0, 0
         return hunt
     end
@@ -514,9 +518,9 @@ end
 local function update_targets(context, state)
     local world = world_module.observe(context)
     if type(world) ~= "table" or world.ready ~= true then return end
-    if state.targets and state.targets_map == world.map_id
+    if state.targets and state.targets_at and state.targets_map == world.map_id
         and state.targets_generation == world.scene_generation
-        and now_of(context) - (state.targets_at or 0) < 1 then return end
+        and now_of(context) - state.targets_at < 1 then return end
     local scene = context.scene
     local navigation = scene and scene.terrain and scene.terrain.navigation
     if type(navigation) ~= "table" then return end
@@ -591,6 +595,8 @@ end
 local cancel_active
 
 local function handle_move(context, state, command, now)
+    -- 移动需要先解析本图参照物，其余指令可以在处理完之后再写快照。
+    update_targets(context, state)
     local target, reason = resolve_move(context, state, command)
     if not target then reject_command(context, command, reason) return end
     cancel_active(context, state, "superseded")
@@ -864,10 +870,20 @@ local function poll_commands(context, state, now)
     if latest then handle_command(context, state, latest, now) end
 end
 
-local function read_status(context)
+local function read_status(context, state)
     local fact = context.shared.read(STATUS_TOPIC)
-    local value = fact and fact.value
-    return type(value) == "table" and value or nil
+    local value = fact and type(fact.value) == "table" and fact.value or nil
+    local request = state.active_request
+    if not request or request.kind ~= "hunt" then return value end
+    local scheduler = state.sessions["agent:scheduler"]
+    local id = scheduler and scheduler.session_id
+    if value and value.request_id == request.request_id and (not fact.session_id or fact.session_id == id) then
+        return value
+    end
+    -- 只读本主控当前调度会话已提交的终态，不能用超限回调的 return_reason 或旧请求收尾。
+    local session = id and context.tick.session_status(id)
+    local result = session and session.accepted_return_reason
+    if type(result) == "table" and result.request_id == request.request_id then return result end
 end
 
 local function finish_pending(context, state, status)
@@ -1017,11 +1033,11 @@ function M.step(context, state)
     local worker, actor = state.maintenance, world.character
     state.condition = state.condition or condition.new(context, worker, state.profession.character_id)
     local plan = state.condition
+    local status = read_status(context, state)
     if not plan.dead and world.ready and actor and actor.id == plan.actor and actor.hp == 0 then
         -- 调度器可能先看到了死亡，也可能在上一拍已经按生命下限结束狩猎。
-        local terminal = read_status(context)
-        if terminal and not (terminal.state == "failed" and terminal.reason == "character_dead") then
-            finish_pending(context, state, terminal)
+        if status and not (status.state == "failed" and status.reason == "character_dead") then
+            finish_pending(context, state, status)
         end
         local previous = state.active_request
         cancel_active(context, state, "character_dead")
@@ -1046,8 +1062,13 @@ function M.step(context, state)
             reward.check_window, reward.window_blocked, state.targets_at = nil, nil, nil
         end
     end
-    update_targets(context, state)
+    -- 先结算已有狩猎，再落盘目标。下一次主控回调可能在数十秒以后。
+    if state.active_request and state.active_request.kind == "hunt" then
+        finish_pending(context, state, status)
+        status = nil
+    end
     poll_commands(context, state, now)
+    update_targets(context, state)
     if reward.window_blocked then
         -- 交接时旧执行体已经放键退出。保留收件和停止能力，不发布旧目标，也不触发待机避险。
         for id, move in pairs(state.pending_moves) do
@@ -1092,7 +1113,6 @@ function M.step(context, state)
         handle_maintenance(context, state, result)
         return true
     end
-    local status = read_status(context)
     finish_pending(context, state, status)
     if state.follow and not state.profession.refuge then
         local previous = state.follow.leg

@@ -1,4 +1,4 @@
-import { parseBotctlReadiness, type BotReadiness } from "./bot-readiness.ts";
+import { nativeSampleStale, parseBotctlReadiness, type BotReadiness } from "./bot-readiness.ts";
 import { parseWorkbenchListResponse } from "./contracts.ts";
 import type { ActionRequest, WorkbenchRole, WorkbenchSummary } from "./contracts.ts";
 import { botctlProgram, runBinary, runText, workbenchProgram } from "./processes.ts";
@@ -69,7 +69,12 @@ export async function workbenchStatus(role: WorkbenchRole) {
   } catch {
     if (result.stdout.trim()) payload = { ok: false, error: { code: "invalid_json", message: result.stdout.trim() } };
   }
-  return { code: result.code, stderr: result.stderr, payload, bot, quick: quickContext(payload), targets };
+  const quick = quickContext(payload);
+  const readiness = nativeSampleStale(payload, bot) ? { ready: false, reason: "stale_bridge_state" } : bot;
+  // targets 只来自工作台缓存；不能在缺少本次入图身份或机器人心跳时把旧进度当成当前任务。
+  const current = readiness.ready && quick && targets && targets.mapId === quick.mapId &&
+    (targets.characterId === quick.characterId || (targets.characterId === undefined && !targets.huntSupported));
+  return { code: result.code, stderr: result.stderr, payload, bot: readiness, quick, targets: current ? targets : null };
 }
 
 export async function workbenchLogs(role: WorkbenchRole, source: "container" | "bot", lines: number) {

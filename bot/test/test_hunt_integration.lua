@@ -82,12 +82,12 @@ local function scenario(navigation, spawns, mob_ids)
             env.now = env.now + (interval or 0.05)
             env.player = nil -- 指挥层不持有 player。
             assert(scheduler.step(s, env))
-            if offline ~= "movement" then env.move_only() end
-            if offline ~= "combat" then env.player = skill_api; assert(combat.step(b, env)) end
+            if offline ~= "movement" and offline ~= "both" then env.move_only() end
+            if offline ~= "combat" and offline ~= "both" then env.player = skill_api; assert(combat.step(b, env)) end
         end
         return facts[orders.TOPIC].value
     end
-    function env.cancel() scheduler.cancel_goal(s, id, env.now); env.step(2) end
+    function env.cancel(interval) scheduler.cancel_goal(s, id, env.now); env.step(2, interval) end
     function env.status() return scheduler.goal_status(s, id) end
     function env.mobs(near, right, left)
         world.mobs = {}
@@ -139,6 +139,94 @@ for _, offline in ipairs({"movement", "combat"}) do
     assert(lost.status().state == "active", "仅超过三秒才判失联")
     lost.step(1, 0.125, offline)
     assert(lost.status().reason == "executor_missing", "不得将旧回执的 TTL 叠加给失联期限")
+end
+
+-- 原版复现：调度器先于执行体运行，间隔 2.9759868 秒加上上一拍的 ACK 旧龄已超过三秒。
+-- 两个执行体并未退出。复帧只发布停手指令，双侧重新确认后才从新落点开战。
+do
+    local delayed = scenario()
+    delayed.mobs(0, 6, 2)
+    local old = delayed.step(8, 1/30)
+    local paused = delayed.step(1, 2.9759868)
+    assert(delayed.status().state == "active" and paused.reason == "executor_recheck")
+    assert(paused.phase == "paused" and paused.version > old.version and not delayed.skill and not delayed.direction)
+    local resumed = delayed.step(10, 1/30)
+    assert(resumed.goal_id == old.goal_id and resumed.version > paused.version and delayed.status().state == "active")
+    assert(delayed.moves == 1 and delayed.accepts == 1)
+end
+
+do
+    local delayed = scenario()
+    delayed.mobs(0, 6, 2)
+    local old = delayed.step(24)
+    assert(old.phase == "travel" and delayed.direction == "right")
+    delayed.c.x = -1200
+    for _, interval in ipairs({40, 106, 163}) do
+        local paused = delayed.step(1, interval)
+        assert(delayed.status().state == "active" and not delayed.skill and not delayed.direction)
+        assert(paused.phase == "paused" and paused.reason == "executor_recheck" and not paused.x)
+    end
+    local resumed = delayed.step(3)
+    assert(resumed.phase == "fight" and resumed.reason == "nearby" and resumed.region_right == -1000)
+    assert(resumed.goal_id == old.goal_id and delayed.moves == 1 and delayed.accepts == 1)
+    assert(delayed.skill and not delayed.direction)
+end
+
+-- 停顿前因观察不全而暂存的旧路线也必须作废，不能从暂停快照直达旧目标。
+do
+    local delayed = scenario()
+    delayed.mobs(0, 6, 2)
+    assert(delayed.step(24).phase == "travel" and delayed.direction == "right")
+    delayed.world.monsters_complete = false
+    assert(delayed.step().reason == "monsters_incomplete")
+    delayed.world.monsters_complete = true
+    delayed.mobs(1, 6, 2)
+    assert(delayed.step(1, 40).reason == "executor_recheck")
+    assert(delayed.step(2).reason == "nearby" and delayed.skill and not delayed.direction)
+end
+
+-- 单侧早已失联 2 秒；跨过两段不可观察时间，不能把旧缺席记录重置为零。
+for _, offline in ipairs({"movement", "combat"}) do
+    local lost = scenario()
+    lost.mobs(1, 0, 0)
+    lost.step(8, 0.125)
+    lost.step(16, 0.125, offline)
+    local casts = lost.casts
+    for _, gap in ipairs({40, 163}) do
+        assert(lost.step(1, gap, offline).reason == "executor_recheck")
+        lost.step(4, 0.125, offline)
+        assert(lost.status().state == "active" and lost.casts == casts and not lost.direction)
+    end
+    lost.step(1, 0.125, offline)
+    assert(lost.status().reason == "executor_missing")
+end
+
+-- 复核须观察同一轮仍新鲜的两份确认，不能用已经过期的第一份拼接后一份。
+do
+    local split = scenario()
+    split.mobs(1, 0, 0)
+    split.step(8, 0.125)
+    split.step(1, 40, "combat")
+    split.step(8, 0.125, "both")
+    local pause = split.step(2, 0.125, "movement")
+    assert(pause.reason == "executor_recheck" and not split.skill and not split.direction)
+    assert(split.step(2, 0.125).phase == "fight" and split.skill)
+end
+
+-- 即使遇到整段停顿，安全条件与停止仍然在恢复前生效。
+for _, reason in ipairs({"character_dead", "hp_floor", "map_changed", "character_changed", "cancelled"}) do
+    local interrupted = scenario()
+    interrupted.mobs(1, 0, 0)
+    interrupted.step(8)
+    if reason == "character_dead" then interrupted.c.hp = 0
+    elseif reason == "hp_floor" then interrupted.c.hp = 30
+    elseif reason == "map_changed" then interrupted.world.scene_generation = 9
+    elseif reason == "character_changed" then interrupted.c.id = 8
+    else interrupted.cancel(40) end
+    interrupted.step(1, 40)
+    interrupted.step(3)
+    assert(interrupted.status().reason == reason or reason == "cancelled" and interrupted.status().state == reason)
+    assert(not interrupted.skill and not interrupted.direction)
 end
 
 local e = scenario()
@@ -428,5 +516,25 @@ do
     assert(session.accepts == 1 and session.moves == 1 and initial.goal_id == independent.goal_id)
     session.cancel()
     assert(not session.direction and not session.skill)
+end
+
+-- 复帧后不能沿用过期分区，也不能越过仍有效的队伍停手请求。
+do
+    local band = require("lib.hunt.band")
+    local session = scenario()
+    session.c.party = {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
+    session.mobs(1, 0, 0)
+    local initial = session.step(4)
+    local hold = {request_id = initial.request_id, goal_id = initial.goal_id, map_id = initial.map_id,
+        character_id = 7, party_id = 42, party_generation = 6, participants = "7,8",
+        scene_generation = initial.scene_generation, phase = "hold", scope_seq = 5, revision = 1, deadline = 8}
+    session.publish(band.TOPIC, hold, 9000)
+    local first = session.step(1, 2.9759868)
+    assert(first.reason == "executor_recheck" and first.scope_seq == 5 and not session.skill and not session.direction)
+    assert(session.step(2).reason == "coord_hold" and not session.skill and not session.direction)
+    local paused = session.step(1, 40)
+    assert(paused.reason == "executor_recheck" and not paused.scope_seq and not session.skill and not session.direction)
+    local resumed = session.step(3)
+    assert(not resumed.scope_seq and resumed.phase == "fight" and session.skill)
 end
 print("hunt integration tests passed")
