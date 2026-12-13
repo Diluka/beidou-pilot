@@ -415,6 +415,8 @@ move.jump_id, move.target_id, move.can_redirect = takeoff.jump_id, 7, false
 e.c.on_ground, e.c.physics.velocity.y, e.c.y = false,-350,87
 assert(e.step(.03).phase == "jump_throw" and not e.held)
 e.c.y = 77
+assert(e.step(.03).phase == "jump_throw" and not e.held, "tall target still in melee range")
+e.c.y = 62
 assert(e.step(.03).tactic == "jump_throw" and e.held == 4001344 and e.attack.tactic == "jump_throw")
 assert(e.step(.03).phase == "engaged" and not e.held and e.casts == 1)
 e = close_star(14)

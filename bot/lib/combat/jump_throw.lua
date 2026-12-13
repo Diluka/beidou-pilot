@@ -118,6 +118,17 @@ function M.window(c, target, launch, world, facing)
         return false, "jump_window_closed"
     end
     if rise < MIN_RISE or target.y - c.y < MIN_RISE then return false, "waiting_rise" end
+    -- 猪猪、木妖的实测：已离地 26～35px 时目标仍压着挥击框，原版拒绝双飞斩、
+    -- 不消耗飞镖。等到本拍既脱离挥击又在投射带内；错过窗口则放弃本跳。
+    local r = target.attack_rect
+    local left, right = r.left - c.x, r.right - c.x
+    if facing == "left" then left, right = -right, -left end
+    if left < MARGIN then return false, "jump_too_close" end
+    for _, box in ipairs(launch.shot.effects[1].geometry.melee_guard) do
+        if left < box[3] and right > box[1] and r.top - c.y < box[4] and r.bottom - c.y > box[2] then
+            return false, "waiting_rise"
+        end
+    end
     if not unique(launch.shot, c, target, world, facing, launch.y) then return false, "jump_target" end
     return true
 end

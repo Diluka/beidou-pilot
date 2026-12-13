@@ -42,7 +42,12 @@ assert(select(2, jump.window(c, t, launch, w, "right")) == "waiting_rise")
 c.on_ground, c.y, c.physics.velocity.y, c.attack_profile = false, 87, -400, nil
 assert(select(2, jump.window(c, t, launch, w, "right")) == "waiting_rise")
 c.y = 80
+assert(select(2, jump.window(c, t, launch, w, "right")) == "waiting_rise", "still in swing rectangle")
+c.y = 69
 assert(jump.window(c, t, launch, w, "right") and rays == 1)
+local near = mob(7, 164, 100)
+near.attack_rect.left = 139
+assert(select(2, jump.window(c, near, launch, w, "right")) == "jump_too_close")
 assert(not jump.window(c, t, launch, w, "left"))
 assert(not jump.window(c, nil, launch, w, "right"))
 w.mobs[2] = mob(8, 260, 80)
@@ -55,7 +60,7 @@ c.on_rope, c.physics.velocity.y = false, 10
 assert(not jump.window(c, t, launch, w, "right"))
 c.physics.velocity.y, c.y = -90, 35
 assert(not jump.window(c, t, launch, w, "right"))
-c.y, w.scene_generation = 80, 4
+c.y, w.scene_generation = 69, 4
 assert(not jump.window(c, t, launch, w, "right") and rays == 1)
 
 for _, change in ipairs({
