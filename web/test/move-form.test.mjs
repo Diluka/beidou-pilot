@@ -64,6 +64,24 @@ const scene = {
   skills: [{ id: 4001344, name: "双飞斩", level: 16 }], auto_skill_id: 4001344,
 };
 
+test("移动的沿途防御不展示狩猎群攻，单体不可用时只赶路", () => {
+  hooks = [];
+  const calls = [];
+  const targets = parseMoveTargets({ ...scene, hunt_loadout_supported: true, auto_skill_id: undefined,
+    combat_unavailable: "no_attack_skill", auto_area_skill_id: 1001005,
+    skills: [{ id: 1001005, name: "群体攻击", level: 10, kind: "area" }],
+  });
+  const props = { targets, disabled: false, run: (...args) => calls.push(args) };
+  nodes(render(props), "input")[0].props.onChange({ target: { checked: true } });
+  const form = render(props);
+  assert.doesNotMatch(JSON.stringify(form), /群体攻击/);
+  assert.match(JSON.stringify(form), /只赶路/);
+  form.props.onSubmit({ preventDefault() {} });
+  nodes(form, "select")[1].props.onChange({ target: { value: "1001005" } });
+  render(props).props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(calls, [["platform", "5", { avoidDamage: true }]]);
+});
+
 test("移动预览自动技能，手选传技能 ID，取消勾选后只走", () => {
   hooks = [];
   const calls = [];

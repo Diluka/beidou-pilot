@@ -21,7 +21,7 @@ export interface WorkbenchSummary extends WorkbenchRole {
 export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
 export type MoveKind = "map" | "npc" | "point" | "platform" | "player" | "portal";
 export type CombatMode = "area_continuous" | "area_single" | "objects";
-export type HuntPreference = { skillId?: number; hpFloor?: number; avoidDamage?: boolean };
+export type HuntPreference = { skillId?: number; areaSkillId?: number; hpFloor?: number; avoidDamage?: boolean };
 
 export type ActionRequest =
   | { action: "open"; ref?: string; skipCi?: boolean; reuseImage?: boolean }
@@ -310,16 +310,19 @@ export function parseActionRequest(value: unknown): ActionRequest {
     };
   }
   if (input.action === "hunt") {
-    exactKeys(input, ["action", "avoidDamage", "skillId", "hpFloor"]);
+    exactKeys(input, ["action", "avoidDamage", "skillId", "areaSkillId", "hpFloor"]);
     if (input.avoidDamage !== undefined && typeof input.avoidDamage !== "boolean") {
       throw new Error("转场沿途防御偏好必须是布尔值。");
     }
     const skillId = parseOptionalSkillId(input.skillId);
+    const areaSkillId = parseOptionalSkillId(input.areaSkillId);
+    if (areaSkillId !== undefined && areaSkillId === skillId) throw new Error("单体与群攻不能指定同一个技能 ID。");
     const hpFloor = parseOptionalHpFloor(input.hpFloor);
     return {
       action: "hunt",
       ...(input.avoidDamage !== undefined ? { avoidDamage: input.avoidDamage } : {}),
       ...(skillId !== undefined ? { skillId } : {}),
+      ...(areaSkillId !== undefined ? { areaSkillId } : {}),
       ...(hpFloor !== undefined ? { hpFloor } : {}),
     };
   }

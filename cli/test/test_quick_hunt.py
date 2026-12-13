@@ -79,12 +79,33 @@ class QuickHuntTests(unittest.TestCase):
     def test_explicit_skill_without_defense(self):
         self.submit("--skill-id", "4001344", "--no-avoid-damage", "--hp-floor", "0")
         self.assertEqual("4001344", self.fields["skill_id"])
+        self.assertNotIn("area_skill_id", self.fields)
         self.assertEqual("0", self.fields["avoid_damage"])
         self.assertEqual("0.0", self.fields["hp_floor"])
+
+    def test_area_only_does_not_request_a_single_skill(self):
+        self.submit("--area-skill-id", "1001005")
+        self.assertEqual("1001005", self.fields["area_skill_id"])
+        self.assertNotIn("skill_id", self.fields)
+
+    def test_dual_skills_use_one_request(self):
+        result = self.submit("--skill-id", "1001004", "--area-skill-id", "1001005", "--hp-floor", "0.5")
+        self.assertEqual(result["request_id"], self.fields["id"])
+        self.assertEqual("1001004", self.fields["skill_id"])
+        self.assertEqual("1001005", self.fields["area_skill_id"])
+        self.assertEqual("0.5", self.fields["hp_floor"])
+        self.assertEqual("1", self.fields["avoid_damage"])
+        self.assertEqual([self.queue / "slot1.cmd"], list(self.queue.glob("*.cmd")))
+
+    def test_area_option_is_exclusive_to_hunt(self):
+        for command in (["combat"], ["move", "platform", "1", "--avoid-damage"]):
+            with self.subTest(command=command), self.assertRaises(ClientError):
+                self.parser.parse_args(["quick", *command, "--area-skill-id", "1001005"])
 
     def test_invalid_options_do_not_publish(self):
         for option, values in [
             ("--skill-id", ["0", "2147483648", "1.5"]),
+            ("--area-skill-id", ["0", "-1", "2147483648", "1.5"]),
             ("--hp-floor", ["nan", "inf", "-0.1", "1.1"]),
             ("--proximity-range", ["100"]),
         ]:
@@ -119,6 +140,11 @@ class QuickHuntTests(unittest.TestCase):
         with self.assertRaisesRegex(ClientError, "尚未学习") as error:
             self.submit("--skill-id", "4001344", refusal="skill_not_learned")
         self.assertEqual("skill_not_learned", error.exception.code)
+
+    def test_wrong_skill_slot_rejected_by_manager(self):
+        with self.assertRaisesRegex(ClientError, "技能类型") as error:
+            self.submit("--area-skill-id", "2001005", refusal="skill_kind_mismatch")
+        self.assertEqual("skill_kind_mismatch", error.exception.code)
 
     def test_timeout_is_not_acceptance(self):
         with self.assertRaisesRegex(ClientError, "不要重复提交") as error:

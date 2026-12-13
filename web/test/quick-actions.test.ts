@@ -152,12 +152,37 @@ test("全图狩猎不指定技能和下限时沿用默认值；可关闭转场�
   assert.deepEqual(plan({ avoidDamage: true, hpFloor: 1 }).arguments, [...base, "--hp-floor", "1"]);
   assert.deepEqual(plan({ avoidDamage: false, skillId: 4001344, hpFloor: 0 }).arguments,
     [...base, "--skill-id", "4001344", "--hp-floor", "0", "--no-avoid-damage"]);
+  assert.deepEqual(plan({ areaSkillId: 1001005 }).arguments, [...base, "--area-skill-id", "1001005"]);
+  assert.deepEqual(plan({ skillId: 1001004, areaSkillId: 1001005, avoidDamage: false, hpFloor: 0.2 }).arguments,
+    [...base, "--skill-id", "1001004", "--area-skill-id", "1001005", "--hp-floor", "0.2", "--no-avoid-damage"]);
   for (const hpFloor of [-1, 1.1, NaN, "0.3", null]) assert.throws(() => plan({ hpFloor }), /HP 下限/);
   for (const skillId of [0, -1, 1.2, "1", 2_147_483_648]) assert.throws(() => plan({ skillId }), /技能 ID/);
+  for (const areaSkillId of [0, -1, 1.2, "1", 2_147_483_648, null]) assert.throws(() => plan({ areaSkillId }), /技能 ID/);
+  assert.throws(() => plan({ skillId: 1001004, areaSkillId: 1001004 }), /同一个技能 ID/);
+  for (const action of ["move", "combat", "bot"]) {
+    assert.throws(() => parseActionRequest({ action, areaSkillId: 1001005 }), /未知字段/);
+  }
   assert.throws(() => plan({ avoidDamage: 0 }), /布尔/);
   assert.throws(() => plan({ skillId: 123, proximityRange: 200 }), /未知字段/);
   assert.deepEqual(actionSteps(role, parseActionRequest({ action: "bot", kind: "hunt" })).steps[0].arguments,
     ["send", role.id, "--kind", "hunt", "--ttl", "10"]);
+});
+
+test("新版状态只接纳已识别的技能栏，旧数据保留单选，群攻自动预览拒绝非正整数", () => {
+  const payload = { map_id: 5, platforms: [], hunt_supported: true, hunt_loadout_supported: true,
+    auto_skill_id: 0, auto_area_skill_id: 1001005,
+    skills: [{ id: 1001005, name: "群体攻击", level: 10, kind: "area" }, { id: 20, level: 1 }, { id: 30, level: 1, kind: "other" }],
+  };
+  const targets = parsedMoveTargets(parseMoveTargets(payload));
+  assert.equal(targets?.huntLoadoutSupported, true);
+  assert.equal(targets?.autoAreaSkillId, 1001005);
+  assert.equal(targets?.autoSkillId, 0);
+  assert.deepEqual(targets?.skills, [{ id: 1001005, name: "群体攻击", level: 10, masterLevel: null, kind: "area" }]);
+  assert.equal(parseMoveTargets({ ...payload, hunt_loadout_supported: undefined })?.autoAreaSkillId, undefined);
+  for (const auto_area_skill_id of [0, -3, 1.2, "2", 2_147_483_648, null]) {
+    assert.equal(parseMoveTargets({ ...payload, auto_area_skill_id })?.autoAreaSkillId, undefined);
+  }
+  assert.match(combatReason("skill_kind_mismatch"), /类型.*不符/);
 });
 
 test("战斗与移动减伤映射到 quick 命令，自动选择不固定技能，开发接口仍可指定射程", () => {

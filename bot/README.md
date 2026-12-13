@@ -20,6 +20,10 @@
 
 ## 新框架全图狩猎
 
+单攻、群攻各可指定一项，缺少其中一项仍可狩猎；两栏都留空才自动选择。例：`workbenches/workbench dev/NAME quick hunt --skill-id 2001005 --area-skill-id 2111002`。群攻只按本拍能覆盖的实际对象数切换，不为增加覆盖数主动走入怪堆。双飞斩和魔法双击仍是单攻。下方冻结的旧版配置不参与选择。
+
+角色当前已经能打时不另外找远台。目标台过窄或近身挥击妨碍投射时，各职业都可从邻台攻击。新版只对已核验拳套的双飞斩尝试同台初升跳镖，完全贴身先拉距，不能把导航跳跃转为战斗跳跃。
+
 飞行怪按可达的攻击站位参与选场，不需要脚下有平台。只使用本端怪物动作确认的 `can_fly`，不按地图、模板编号或短时离地猜测。战斗和沿途防御都要在出手前核验本拍受击框与技能条件，不会为了抓住一个飞行目标而打断跳跃、爬绳或过门。
 
 在已入图并启用新框架的开发角色上运行 `workbenches/workbench dev/NAME quick hunt`，用 `tools/botctl targets dev/NAME` 对照 `hunt.request_id`、`phase`、`version`、`reason` 和 `attacks`，用 `workbenches/workbench dev/NAME quick idle` 停止。`accepted` 只表示受理。默认转场沿途防御、自动选技，HP 不高于 30% 停止；当前没有自动喝药或死亡恢复。详见[指挥与反馈](../docs/BOT_EXECUTION_MODEL.md#持续狩猎)。下方旧行为狩猎配置不控制新框架。

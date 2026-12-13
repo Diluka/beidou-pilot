@@ -95,7 +95,10 @@ export function quickJobReceipt(payload: unknown, hunt = false): {
 }
 
 export type MoveTargetOption = { kind: "platform" | "npc" | "player" | "portal"; target: string; label: string };
-export type SkillOption = { id: number; name: string; level: number; masterLevel: number | null; unavailableReason?: string };
+type SkillKind = "single" | "area";
+export type SkillOption = {
+  id: number; name: string; level: number; masterLevel: number | null; kind?: SkillKind; unavailableReason?: string;
+};
 export type CombatTargetOption = {
   objectId: number; label: string; hpPercent: number | null;
   offset?: { x: number; y: number };
@@ -103,6 +106,7 @@ export type CombatTargetOption = {
 
 const combatReasons: Record<string, string> = {
   no_attack_skill: "未学会可用的单体攻击技能",
+  skill_kind_mismatch: "技能类型与所选的单体或群攻栏不符",
   skill_not_learned: "尚未学习该技能",
   skills_unavailable: "未读全技能列表，请刷新状态",
   skill_resource_unavailable: "未读到该等级的技能数据，请检查客户端技能资源和桥版本",
@@ -142,35 +146,51 @@ export type MoveTargets = {
   mapId: number;
   characterId?: number;
   huntSupported?: boolean;
+  huntLoadoutSupported?: boolean;
   hunt?: CombatProgress & {
     version: number; count: number; platform?: number; x?: number; y?: number;
-    avoidDamage?: boolean; hpFloor?: number;
+    avoidDamage?: boolean; hpFloor?: number; tactic?: string;
   };
   options: MoveTargetOption[];
   mobs: CombatTargetOption[];
   skills: SkillOption[];
   autoSkillId?: number;
+  autoAreaSkillId?: number;
   combatUnavailable?: string;
   combat?: CombatProgress;
   escort?: CombatProgress;
 };
 
-export function attackSkillChoices(targets: MoveTargets | null, value: string) {
-  const skills = targets?.skills ?? [];
-  const automatic = targets?.autoSkillId;
-  const preview = automatic === undefined ? "" : automatic === 0 ? " · 新手普攻" :
+export function temporarySkillIssue(reason?: string) {
+  return reason === "mp_insufficient" || reason === "projectile_ammo_unverified";
+}
+
+export function attackSkillChoices(targets: MoveTargets | null, value: string, hunt?: { kind: SkillKind; otherSelected: boolean }) {
+  // 独立战斗、沿途防御和旧版狩猎都只接受单体；旧版技能行没有 kind。
+  const skills = (targets?.skills ?? []).filter((skill) => hunt ? skill.kind === hunt.kind : skill.kind !== "area");
+  const automatic = hunt?.kind === "area" ? targets?.autoAreaSkillId : targets?.autoSkillId;
+  const preview = automatic === undefined ? (hunt ? " · 暂无可用技能" : "") : automatic === 0 ? " · 新手普攻" :
     ` · ${skills.find((skill) => skill.id === automatic)?.name ?? automatic}`;
-  const options = skills.map((skill) => ({
-    value: String(skill.id), disabled: !!skill.unavailableReason,
-    label: `${skill.name} · Lv ${skill.level}${skill.unavailableReason ? ` · ${combatReason(skill.unavailableReason)}` : ""}`,
-  }));
+  const options = skills.map((skill) => {
+    const reason = skill.unavailableReason;
+    const hpPreview = hunt?.kind === "area" && reason === "hp_floor";
+    const issue = hpPreview ? "按默认 HP 下限暂不可用" : reason && combatReason(reason);
+    return {
+      value: String(skill.id), disabled: !!reason && !hpPreview && !(hunt && temporarySkillIssue(reason)),
+      label: `${skill.name} · Lv ${skill.level}${issue ? ` · ${issue}` : ""}`,
+    };
+  });
   const selected = skills.find((skill) => String(skill.id) === value);
   if (value && !selected) options.push({ value, disabled: true, label: `技能 ${value} 已不在列表中` });
-  options.unshift({ value: "", disabled: false, label: `自动选择${preview}` });
-  return {
-    options, skillId: selected?.id,
-    unavailable: !value ? targets?.combatUnavailable : selected ? selected.unavailableReason : "skill_not_learned",
-  };
+  options.unshift({ value: "", disabled: false, label: hunt?.otherSelected ? "不使用" : `自动选择${preview}` });
+  let unavailable = selected?.unavailableReason;
+  if (value && !selected) unavailable = "skill_not_learned";
+  if (!value && !hunt?.otherSelected && automatic === undefined) {
+    unavailable = hunt?.kind === "area"
+      ? skills.find((skill) => temporarySkillIssue(skill.unavailableReason) || skill.unavailableReason === "hp_floor")?.unavailableReason
+      : targets?.combatUnavailable ?? (targets?.huntLoadoutSupported ? "no_attack_skill" : undefined);
+  }
+  return { options, skillId: selected?.id, unavailable };
 }
 
 /** 校验 status 接口返回的已解析 targets（camelCase），不要再次按 targets.json 原始格式解析。 */
@@ -234,12 +254,15 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
       if (!entry) continue;
       const id = entry.id;
       const level = entry.level;
-      if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0 ||
+      if (!positiveInt32(id) ||
           typeof level !== "number" || !Number.isFinite(level) || level <= 0) continue;
+      const kind = entry.kind;
+      if (kind !== "single" && kind !== "area" && (outer.hunt_loadout_supported === true || kind !== undefined)) continue;
       const masterLevel = typeof entry.master_level === "number" && Number.isFinite(entry.master_level)
         ? entry.master_level : null;
       const name = typeof entry.name === "string" && entry.name ? entry.name : `技能 ${id}`;
       skills.push({ id, name, level, masterLevel,
+        ...(kind !== undefined ? { kind } : {}),
         ...(typeof entry.unavailable_reason === "string" ? { unavailableReason: entry.unavailable_reason } : {}),
       });
     }
@@ -252,6 +275,10 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
   if (typeof outer.combat_unavailable === "string") targets.combatUnavailable = outer.combat_unavailable;
   if (positiveInt32(outer.character_id)) targets.characterId = outer.character_id;
   if (outer.hunt_supported === true) targets.huntSupported = true;
+  if (outer.hunt_loadout_supported === true) {
+    targets.huntLoadoutSupported = true;
+    if (positiveInt32(outer.auto_area_skill_id)) targets.autoAreaSkillId = outer.auto_area_skill_id;
+  }
   for (const key of ["combat", "escort", "hunt"] as const) {
     const progress = record(outer[key]);
     if (!progress || typeof progress.phase !== "string" || typeof progress.request_id !== "string" ||
@@ -267,6 +294,7 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
     } else if (common.requestId && typeof progress.version === "number" && typeof progress.count === "number") {
       targets.hunt = {
         ...common, version: progress.version, count: progress.count,
+        ...(typeof progress.tactic === "string" ? { tactic: progress.tactic } : {}),
         ...(typeof progress.platform === "number" ? { platform: progress.platform } : {}),
         ...(typeof progress.x === "number" && typeof progress.y === "number" ? { x: progress.x, y: progress.y } : {}),
         ...(typeof progress.avoid_damage === "boolean" ? { avoidDamage: progress.avoid_damage } : {}),
