@@ -1,0 +1,64 @@
+import { Fleet, matches, sameIdentity } from "./engine.ts";
+import { FleetStore } from "./store.ts";
+import { FRESH, MARGIN, webEnabled, type Environment } from "./protocol.ts";
+import type { FleetView } from "../fleet-view.ts";
+
+function code(reason: string | null) {
+  return reason === null || (typeof reason === "string" && /^[a-z_]{1,64}$/.test(reason)) ? reason : "unknown";
+}
+
+// Recheck the current role observations even when an external CLI is hosting the loop.
+// Opening this view neither acquires a lock nor advances a plan.
+export function fleetView(root: string, environment: Environment, now = Date.now()): FleetView {
+  const enabled = webEnabled(environment);
+  const fleet = new Fleet(new FleetStore(root, environment));
+  const state = fleet.status(now);
+  const age = state.age_ms ?? null;
+  const service = state.stopped ? "stopped" : !state.epoch ? "absent" :
+    age === null || age < 0 || age >= FRESH ? "stale" : "online";
+  const online = service === "online";
+  const view: FleetView = {
+    environment, enabled, service, ageMs: age !== null && age >= 0 ? age : null,
+    owner: state.owner === "web" || state.owner === "cli" ? state.owner : null,
+    validForMs: online ? FRESH - (age ?? 0) : 0,
+    error: enabled && !online ? "Web 已启用协调，但未收到有效心跳。请检查服务日志及分区锁。" : null,
+    bots: [], groups: [],
+  };
+  // A preview can explain member_count even before the first service start, but is never a lease.
+  const current = online ? state : fleet.tick(now, true);
+  for (const [key, group] of Object.entries(current.groups)) {
+    const [partyId, mapId] = key.split(":").map(Number);
+    view.groups.push({
+      partyId, mapId, phase: group.phase, reason: code(group.reason),
+      generation: group.generation ?? null, renewals: group.renewals ?? 0,
+      durationMs: group.since_ms ? Math.max(0, now - group.since_ms) : null,
+      retryInMs: typeof group.retry_ms === "number" ? Math.max(0, group.retry_ms - now) : null,
+      candidates: group.candidates,
+      waiting: group.candidates.filter(id => group.waiting?.[id] !== undefined),
+    });
+  }
+  for (const [id, bot] of Object.entries(current.bots)) {
+    const item: FleetView["bots"][number] = {
+      id, reason: code(bot.reason), ageMs: bot.age_ms, characterId: bot.character_id ?? null,
+      mapId: bot.map_id ?? null, partyId: bot.party_id ?? null, result: null, band: null, leaseMs: null,
+    };
+    view.bots.push(item);
+    const group = current.groups[`${bot.party_id}:${bot.map_id}`];
+    const confirmed = group?.confirmed?.[id];
+    if (!online || !confirmed || !bot.applied || bot.age_ms === null || bot.reason ||
+        !["attaching", "activating", "positioning", "steady"].includes(group.phase)) continue;
+    const { result } = bot.applied;
+    const remaining = confirmed.lease_until_ms - now;
+    if (remaining <= MARGIN || !sameIdentity(confirmed, bot) ||
+        (!matches(bot.applied, confirmed) && !matches(bot.applied, group.sent?.[id]))) continue;
+    if (confirmed.phase === "hold" && result === "hold") item.result = "hold";
+    else if (confirmed.phase === "active" && (result === "active" || result === "positioning")) {
+      item.result = result;
+      const { x_min, x_max, x_max_inclusive, assist_px } = confirmed;
+      item.band = { x_min, x_max, x_max_inclusive, assist_px };
+    } else continue;
+    item.leaseMs = remaining;
+    view.validForMs = Math.max(0, Math.min(view.validForMs, remaining - MARGIN, FRESH - bot.age_ms));
+  }
+  return view;
+}

@@ -6,6 +6,7 @@ import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-s
 import { parsedMoveTargets, quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
 import CombatForm from "./combat-form";
+import FleetPanel from "./fleet-panel";
 import HuntForm from "./hunt-form";
 import LegacyMoveForm from "./legacy-move-form";
 import MoveForm from "./move-form";
@@ -522,6 +523,8 @@ export default function Dashboard() {
         </header>
 
         {error && <div className="error-banner dismissible">{error}<button onClick={() => setError("")}>×</button></div>}
+
+        <FleetPanel key={environment} environment={environment} roles={visibleRoles} selectedId={selectedId} />
 
         <div className="dashboard-grid">
           <div className="dashboard-column">

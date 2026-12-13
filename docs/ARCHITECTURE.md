@@ -14,7 +14,7 @@
 | `shared/lua-runtime/` | tick Lua 运行环境：调度、预算、只读领域、共享 player 状态机及输入生命周期 |
 | `shared/img/` | 原版 `Data/**/*.img` 的只读解析库（`libbeidou-img.so`），CLI Catalog 与 GUI 镜像共用 |
 | `docker/` | GUI 客户端镜像构建和容器启动；`dev-server/` 单独部署开发服 |
-| `web/` | Docker 部署的 Next.js 宿主控制台；通过工作台和 botctl 参数数组管理生命周期、CLI、日志、批量运行状态与认证 noVNC 会话 |
+| `web/` | Docker 部署的 Next.js 宿主控制台；管理生命周期、CLI、日志、批量运行状态、认证 noVNC 会话和分区协调。按区启用的 Node 工作线程与 `tools/botfleet` 共用 [TypeScript 实现](../web/lib/fleet/engine.ts) |
 | `beidou-ijl15/` | 北斗客户端 `ijl15.dll` 工程，新增桥直接实现共同契约，保留必要原生逻辑 |
 | `third_party/` | 固定上游依赖 |
 | `docs/` | 产品文档、接口契约、设计与路线、研究记录和交付流程 |

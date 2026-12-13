@@ -60,7 +60,7 @@ Web「战斗 → 全图狩猎」与「狩猎」共用当前地图的持续任务
 
 ### 同图分区狩猎
 
-在宿主运行 `tools/botfleet run dev`，不需要预设工作台或队伍。像平时一样在游戏中组队，让角色各自启动新版 `quick hunt`；也可以先开猎再组队。服务自动找到同队、同图、相互可见的 2～6 个本地狩猎角色。不同队伍互不合并，真人和未开猎队友不占分区。`tools/botfleet plan dev` 只读预览，`tools/botfleet status dev` 查看各队各图是否已进入 `steady`。详见[启动和升级](../docs/BOT_COORDINATION_SERVICE.md#31-操作者入口)。
+在 [Web 工作台](../web/README.md#协调器) 启用内置协调器，或单独运行 `tools/botfleet run dev`，不需要预设工作台或队伍。像平时一样在游戏中组队，让角色各自启动新版 `quick hunt`；也可以先开猎再组队。服务自动找到同队、同图、相互可见的 2～6 个本地狩猎角色。不同队伍互不合并，真人和未开猎队友不占分区。`tools/botfleet plan dev` 只读预览，`tools/botfleet status dev` 查看各队各图是否已进入 `steady`。详见[启动和升级](../docs/BOT_COORDINATION_SERVICE.md#31-操作者入口)。
 
 主区无缝相接；本区没有合适目标才从本区补打切线另一侧最多 20 像素的怪。站位、清障和探路不扩大范围，路径允许借道，群攻可能波及邻区。离队、换队、解散、停止服务或租约失效时，仍有效的狩猎恢复独立选场。参与者变化后自动重新分区。`quick idle` 单独叫停一人；要始终独立，在该角色 `bot/config.conf` 写 `coordination=off` 后重启主控。旧版 `domain_channel` 不参与此流程。
 

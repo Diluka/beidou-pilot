@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import http from "node:http";
 import process from "node:process";
+import { Worker } from "node:worker_threads";
+import { webEnabled } from "./lib/fleet/protocol.ts";
 import next from "next";
 import { WebSocket, WebSocketServer } from "ws";
 import { createInputReleaseTracker } from "./lib/rfb-input.mjs";
@@ -188,18 +190,37 @@ server.on("upgrade", (request, socket, head) => {
 });
 
 let shuttingDown = false;
+const coordinators = new Set();
+
+function startCoordinator(environment) {
+  if (shuttingDown || !webEnabled(environment)) return;
+  const worker = new Worker(new URL("./lib/fleet/worker.ts", import.meta.url), {
+    workerData: { root: repositoryRoot, environment },
+  });
+  coordinators.add(worker);
+  worker.on("error", error => console.error(`[botfleet:${environment}] 协调线程异常`, error));
+  worker.once("exit", () => {
+    coordinators.delete(worker);
+    if (!shuttingDown) setTimeout(() => startCoordinator(environment), 10_000).unref();
+  });
+}
 
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  for (const worker of coordinators) worker.postMessage("stop");
   for (const session of sessions.values()) session.close(1001, "Web 控制台正在停止。");
   server.close();
   setInterval(() => {
-    if (!sessions.size) process.exit(0);
+    if (!sessions.size && !coordinators.size) process.exit(0);
   }, 50);
   setTimeout(() => process.exit(1), 5000).unref();
 }
 
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
-server.listen(listenPort, listenHost, () => console.log(`Web 控制台监听 ${listenHost}:${listenPort}`));
+server.listen(listenPort, listenHost, () => {
+  console.log(`Web 控制台监听 ${listenHost}:${listenPort}`);
+  startCoordinator("dev");
+  startCoordinator("live");
+});

@@ -33,7 +33,9 @@ nodes:
     anchors:
       - {kind: document, value: docs/BOT_COORDINATION_SERVICE.md, description: 操作者入口、时间预算和协同边界。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativePartyFacts.h, description: 以角色实际在队名册为准；退队、解散或重组后旧计划不再有效。}
-      - {kind: file, value: tools/bot_fleet.py, description: 每轮发现工作台，按游戏队伍和地图核对互见、停手、分区、到位与租期。}
+      - {kind: file, value: web/lib/fleet/engine.ts, description: 每轮按游戏队伍和地图核对互见、停手、分区、到位与租期。}
+      - {kind: file, value: web/lib/fleet/store.ts, description: 只发现所选环境的工作台，通过状态和分配文件与角色交换信息。}
+      - {kind: file, value: web/lib/fleet/runtime.ts, description: 网页服务与独立命令共用协调逻辑和同一把环境锁。}
       - {kind: file, value: bot/lib/agent/coordination.lua, description: 本端决定是否参加，核对任务、执行体放键和实际采纳。}
       - {kind: file, value: bot/lib/hunt/band.lua, description: 三个会话按同一范围和期限判断。}
       - {kind: file, value: bot/lib/agent/hunt_handler.lua, description: 进入主区，优先接战本区怪群，无目标才补位。}

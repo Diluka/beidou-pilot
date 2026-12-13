@@ -13,6 +13,8 @@ services:
       - "${DOCKER_GID:?设置 Docker socket 的宿主 GID}"
     environment:
       BEIDOU_REPOSITORY_ROOT: "${BEIDOU_REPOSITORY_ROOT:?设置 beidou-pilot 主检出绝对路径}"
+      BEIDOU_FLEET_DEV: "${BEIDOU_FLEET_DEV:-0}"
+      BEIDOU_FLEET_LIVE: "${BEIDOU_FLEET_LIVE:-0}"
       BEIDOU_WEB_TOKEN_FILE: /run/secrets/beidou-web-token
       BEIDOU_WEB_SESSION_FILE: /var/lib/beidou-web/sessions.json
       GH_TOKEN_FILE: /run/secrets/beidou-github-token
