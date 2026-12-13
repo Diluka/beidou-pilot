@@ -3,7 +3,6 @@ local config = require("lib.config")
 local defaults = require("defaults")
 local refuge = require("lib.refuge")
 local protocol = require("lib.agent.protocol")
-local scheduler = require("lib.agent.scheduler")
 local movement_graph = require("lib.movement.graph")
 local terrain = require("lib.terrain")
 local world_module = require("lib.world")
@@ -45,7 +44,7 @@ local function choose(idle, world, data, ground_only)
     if target and target.platform and risk and risk[target.platform] == 1 then return target end
     local here = c.on_ground and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
     if here and risk and risk[here] == 1 then return nil, "safe_platform", here end
-    if idle.verify then return nil, "unsafe" end
+    if idle.verify and (ground_only or not c.on_rope) then return nil, "unsafe" end
 
     local motion = c.movement or {}
     local options = {
@@ -104,6 +103,12 @@ local function choose(idle, world, data, ground_only)
     return nil, "no_refuge"
 end
 
+-- 换装只复核脚下或当前挂绳，不夺取狩猎目标去找新的避险点。
+function M.safe_here(ctx, world)
+    local _, reason = choose({verify = true, clearance = 200, failed = {}}, world, ctx.scene.terrain, false)
+    return reason == "safe_platform" or reason == "safe_rope"
+end
+
 -- nil 表示当前落点或场景资料不完整，既不放行窗口，也不据此走门或用卷。
 -- 有怪图里的安全高台只是一处暂避点，不能替代整张图的风险判断。
 function M.map_risk(ctx)
@@ -134,6 +139,8 @@ function M.confirm_ground(ctx, point)
 end
 
 function M.step(ctx, env, epoch, advance, ground_only)
+    -- CLI 通过已装载模块区分主控和执行体。只读安全复核不能让主控带上调度会话标记。
+    local scheduler = require("lib.agent.scheduler")
     local state, now = ctx.state, env.now
     local idle, agent = state.idle_refuge, state.agent
     if not epoch and not idle then return end

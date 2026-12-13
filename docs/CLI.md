@@ -485,6 +485,18 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 `workbenches/workbench dev/NAME quick move map 101000000` 把目标地图交给新版统一导航。该模式不支持 `--avoid-damage`，有资格时可能用超级传送扣除游戏金币。目录可列出城镇首屏之外的落点和活动项目；主控不把城镇链接 25 起的屏外目标或无明确金币标价的活动当作可用传送。补给选店和返程共用导航。`handoff=agent` 表示主控已交出输入供单次操作使用，不表示任务完成。原生实际支持范围与交接方式见[常驻维护与跨图导航](BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
 
+**新版清包和定向购装**：`quick supply` 同时处理[可出售物品与获准购买的普通装备](../tools/BOT_SUPPLY.md#新版清包与购装)。以下为主控交接实际使用的普通商店参数；直接调用会发生交易，不是预览。须已打开对应商店且没有脚本占用，示例中的槽位、指纹和现价须换成现场值。
+
+```bash
+workbenches/workbench dev/NAME shop sell 4000000 --slot 3 --count 5 --expect-npc 1011000 --max-proceeds 100000
+workbenches/workbench dev/NAME shop sell 1302000 --slot 2 --count 1 --expect-npc 1011000 --max-proceeds 100000 \
+  --subject-fingerprint "$OLD_FP" --dominator-slot -11 --dominator-fingerprint "$WORN_FP"
+workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 --expect-unit-price "$PRICE" \
+  --destination-slot -11 --current-fingerprint "$WORN_FP" --mesos-reserve 500000
+```
+
+卖出带 `--expect-npc` 时要求正槽整槽和收入上限，装备同时要求两件指纹及身上负槽。`shop read` 的装备商品带 `body_slots`，由原版按当前角色和商品判断兼容的穿戴位置。定向购买的三个附加参数须同时提供，要求商品唯一兼容目标负槽、现穿匹配、保留金额足够且有空槽；回执含唯一新增槽 `slot`、`object_ref` 和 `fingerprint`。直接 `shop buy` 不代替主控的换装与实穿确认。
+
 **旧版补给工具**：下述 `plan.conf` 和 `supply.conf` 仅用于 legacy 工作流。
 
 宿主可先用 `python3 tools/bot_supply.py status dev/NAME` 预览缺口。在 `bot/plan.conf` 有效指定 `safe_map` 后，用 `tools/botctl plan dev/NAME --hunt-map MAP_ID` 同时准备路线和逐类补给计划。挂载的观察者只消费有效的新计划；任一类库存低于其目标 5% 才发起自动撤退。确认抵达并放键后由容器接续补货，`python3 tools/bot_supply.py supervise dev/NAME` 可跟踪新版自动交接，不会再发起第二笔交易。`bot/supply_host.json` 仍只用于可选的预算等覆盖。

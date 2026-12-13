@@ -1,11 +1,12 @@
-"""从同版共享货单和客户端消费品 IMG 生成纯数字目录，不访问角色或决定购买。"""
+"""启动和续启时投影同版商品、收购类别与客户端 IMG，不决定买卖。"""
 
 import os
 from pathlib import Path
 
 from tools.shop_index import load_index
-from tools.shop_selection import shops_at
+from tools.shop_selection import Shop, shops_at
 
+from . import commerce_catalog
 from .backend import Backend
 from .catalog import _properties
 from .control_lease import atomic_write_text
@@ -19,7 +20,7 @@ RETURN_SCROLL = 2030000
 MEDICINE_GROUPS = (200, 201, 202)
 
 
-def _items(game_data: Path) -> dict[int, tuple[int, ...]]:
+def _items(game_data: Path, consumables: list[str] | None) -> dict[int, tuple[int, ...]]:
     # 只打开消费品目录；保留商店不卖、角色可能已经持有的药和待充值的组。
     images = ImgDirectory(game_data / "Item" / "Consume")
     items = {}
@@ -38,6 +39,10 @@ def _items(game_data: Path) -> dict[int, tuple[int, ...]]:
             if info_node is None:
                 continue
             info = _properties(info_node)
+            if group in MEDICINE_GROUPS:
+                spec = _properties(node.find("./imgdir[@name='spec']"))
+                if consumables is not None and info:
+                    consumables.append(commerce_catalog.consumable(item_id, info, spec))
             # tools/BOT_SUPPLY.md：普通消费品缺省 100；弹药不猜上限，飞镖和子弹只给基础值。
             stack = info.get("slotMax", 0 if group in (206, 207, 233) else 100)
             level = info.get("reqLevel", 0)
@@ -45,7 +50,6 @@ def _items(game_data: Path) -> dict[int, tuple[int, ...]]:
                 continue
             recovery = [0, 0, 0, 0]
             if group in MEDICINE_GROUPS:
-                spec = _properties(node.find("./imgdir[@name='spec']"))
                 if info.get("quest") or info.get("mcType") or spec.get("consumeOnPickup") or spec.get("party"):
                     continue
                 recovery = [spec.get(key, 0) for key in ("hp", "mp", "hpR", "mpR")]
@@ -63,7 +67,7 @@ def _items(game_data: Path) -> dict[int, tuple[int, ...]]:
     return items
 
 
-def _shops(items: dict[int, tuple[int, ...]]) -> list[tuple[int, ...]]:
+def _shops() -> list[Shop]:
     source = os.environ.get("BEIDOU_SHOP_INDEX")
     if not source:
         return []
@@ -83,28 +87,49 @@ def _shops(items: dict[int, tuple[int, ...]]) -> list[tuple[int, ...]]:
     safe = set(maps)
     shops = []
     for shop in shops_at(index):
-        if shop.map_id not in safe or shop.entry != "ordinary" or not shop.items:
+        if shop.map_id not in safe or shop.entry != "ordinary":
             continue
-        if shop.npc_id <= 0 or shop.shop_id <= 0:
+        if (
+            not 0 < shop.npc_id <= 2147483647
+            or not 0 < shop.shop_id <= 2147483647
+            or not 0 <= shop.map_id <= 2147483647
+        ):
             return []
-        ids = sorted(shop.items.intersection(items))
-        if ids:
-            shops.append((shop.map_id, shop.npc_id, shop.shop_id, len(ids), *ids))
+        shops.append(shop)
     return shops
 
 
 def prepare(backend: Backend, path: Path) -> str | None:
     """仅使用匹配服务版本的 Bot 共享货单。货单不可用时仍发布客户端物品供护理。"""
     try:
-        items = _items(load_resources(backend.root).game_data)
+        game_data = load_resources(backend.root).game_data
+        directory = _shops()
+        commerce = commerce_catalog.settings(backend, directory)
+        accepted = [sum(kind for kind in (1, 2, 4) if shop.accepts({kind})) for shop in directory]
+        categories = 0
+        for mask in accepted:
+            categories |= mask
+        consumables: list[str] = []
+        items = _items(game_data, consumables if categories & 2 and not commerce.blocked else None)
         if not items:
             raise ValueError("未找到客户端补给物品资料")
-        shops = _shops(items)
-        # 版本（1 完整、2 仅物品）、食品、物品行数、商店行数。没有交易授权字段。
-        rows = [(1 if shops else 2, FOOD_ID, len(items), len(shops)), *sorted(items.values()), *sorted(shops)]
+        # 1/2 为原补给目录。3 追加商店收购掩码、授权商品，末尾是角色交易资料。
+        extended = bool(categories or commerce.equipment or commerce.blocked or commerce.reserved)
+        shops = []
+        for shop, mask in zip(directory, accepted, strict=True):
+            ids = sorted((shop.items or frozenset()).intersection(items))
+            equipment = commerce.equipment.get((shop.map_id, shop.npc_id), set())
+            if ids or mask or equipment:
+                extra = (mask, *sorted(equipment)) if extended else ()
+                shops.append((shop.map_id, shop.npc_id, shop.shop_id, len(ids), *ids, *extra))
+        version = 3 if extended else (1 if shops else 2)
+        rows = [(version, FOOD_ID, len(items), len(shops)), *sorted(items.values()), *sorted(shops)]
         if any(value < 0 or value > 2147483647 for row in rows for value in row):
             raise ValueError("补给目录数值越界")
-        atomic_write_text(path, "".join("\t".join(map(str, row)) + "\n" for row in rows))
+        text = "".join("\t".join(map(str, row)) + "\n" for row in rows)
+        if extended:
+            text += commerce_catalog.project(backend, game_data, commerce, categories, consumables)
+        atomic_write_text(path, text)
         return None if shops else "supply_catalog_unavailable"
     except (ClientError, OSError, ValueError) as error:
         raise ClientError("supply_catalog_unavailable", "补给静态目录不可用。", {"reason": str(error)}) from error

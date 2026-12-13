@@ -331,8 +331,11 @@ def parser() -> Parser:
     q.add_argument("--max-proceeds", type=int, help="sell 成交总收入上限（正整数，最大 uint32）")
     q.add_argument("--npc-object-id", type=int)
     q.add_argument("--npc-template-id", type=int)
-    q.add_argument("--expect-npc", type=int, help="buy 交接时核对商店 NPC 模板")
+    q.add_argument("--expect-npc", type=int, help="核对商店 NPC 模板；sell 同时要求整槽出售和金额上限")
     q.add_argument("--expect-unit-price", type=int, help="buy 交接时核对已选单价")
+    q.add_argument("--destination-slot", type=int, help="定向购装的身上负槽位")
+    q.add_argument("--current-fingerprint", help="定向购装时该槽现穿装备的指纹")
+    q.add_argument("--mesos-reserve", type=int, help="定向购装后至少保留的金币数（可为 0）")
     q.add_argument("--include-recharges", action="store_true", help="read 计算当前角色的整组充值费用")
     q.add_argument("--quantity-before", type=int, help="原槽剩余数量，允许空组")
     q.add_argument("--capacity", type=int, help="本组充满后的预期数量")
@@ -1493,6 +1496,12 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
 
         sale_guard = (args.subject_fingerprint, args.dominator_slot, args.dominator_fingerprint)
         npc_target = (args.npc_object_id, args.npc_template_id)
+        purchase_guard = (args.destination_slot, args.current_fingerprint, args.mesos_reserve)
+        equipment = None
+        if any(value is not None for value in purchase_guard):
+            if args.action != "buy" or args.slot is not None or None in purchase_guard:
+                raise ClientError("usage", "定向购装三项校验须同时用于 shop buy，不能指定背包槽位。")
+            equipment = shop.EquipmentPurchase(*purchase_guard)
         if args.include_recharges and args.action != "read":
             raise ClientError("usage", "--include-recharges 仅用于 shop read。")
         if args.action in ("recharge", "buy-group") or args.include_recharges:
@@ -1532,7 +1541,10 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             )
         if any(value is not None for value in (args.quantity_before, args.capacity, args.cost)):
             raise ClientError("usage", "组容量和费用仅适用于 recharge、buy-group。")
-        if args.expect_npc is not None or args.expect_unit_price is not None:
+        if args.action == "sell":
+            if args.expect_unit_price is not None:
+                raise ClientError("usage", "shop sell 不接受买入单价。")
+        elif args.expect_npc is not None or args.expect_unit_price is not None:
             if (
                 args.action != "buy"
                 or not args.expect_npc
@@ -1579,7 +1591,12 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             raise ClientError("usage", "shop buy/sell需要物品ID。")
         return (
             shop.buy(
-                backend, args.item, args.count, expect_npc=args.expect_npc, expect_unit_price=args.expect_unit_price
+                backend,
+                args.item,
+                args.count,
+                expect_npc=args.expect_npc,
+                expect_unit_price=args.expect_unit_price,
+                equipment=equipment,
             )
             if args.action == "buy"
             else shop.sell(
@@ -1588,6 +1605,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 args.count,
                 slot=args.slot,
                 max_proceeds=args.max_proceeds,
+                expect_npc=args.expect_npc,
                 subject_fingerprint=args.subject_fingerprint,
                 dominator_slot=args.dominator_slot,
                 dominator_fingerprint=args.dominator_fingerprint,

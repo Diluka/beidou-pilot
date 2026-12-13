@@ -1,6 +1,9 @@
 -- 新主控的任务交接。库存、宠物、药品各有独立状态；这里只编排本轮到店或跨图行程。
 local supplies = require("lib.supply.plan")
 local trade = require("lib.supply.trade")
+local commerce = require("lib.supply.commerce")
+local outfit = require("lib.agent.outfit")
+local receipt_store = require("lib.profession.growth_receipt")
 local inventory_catalog = require("lib.agent.supply_catalog")
 local pet = require("lib.care.pet")
 local startup = require("lib.care.startup")
@@ -51,11 +54,18 @@ end
 function M.new(context)
     local data, reason = inventory_catalog.read(context.supply_catalog)
     local self = {
+        gear = outfit.new(context.state.bot_root), trade_path = context.state.bot_root .. "/agent-trade.receipt.lua",
         catalog = data and supplies.compile(data), pet = pet.new(), medicine = medicine.new(), unconfirmed_food = {},
         next_check = 0, report = {supply = reason or context.supply_error or "watching", catalog_error = context.supply_error},
     }
     context.state.maintenance = self.report
     local receipt = context.agent_resume
+    self.trade_fence, self.trade_error = receipt_store.load(self.trade_path)
+    if self.trade_fence and not (receipt and (receipt.previous_session == self.trade_fence.session
+        or receipt.resume.purchased_ref and receipt.operation.kind == "shop_close"
+            and self.trade_fence.operation.kind == "shop_buy_equipment")) then
+        self.trade_error = "trade_unconfirmed"
+    end
     if receipt then
         self.job, self.receipt = receipt.resume, receipt
         self.scroll_used, self.notice_generation = self.job.scroll_used, self.job.notice_generation
@@ -77,6 +87,7 @@ function M.cancel_feed(self, context)
 end
 
 function M.cancel(self)
+    if self.trade_fence then self.trade_error = "trade_unconfirmed" end
     if self.job and self.job.kind == "pet" then self.pet.done, self.pet.reason = true, "cancelled" end
     self.pet_window, self.report.pet_refuge = nil, nil
     if self.query then query.cancel(self.query) end
@@ -92,6 +103,7 @@ function M.start(self, kind, id, target, origin)
     if kind == "supply" and not M.can_supply(self) then return nil, "supply_catalog_unavailable" end
     self.job = {kind = kind, id = id, target = target, origin = origin, auto = id == nil}
     if kind == "supply" then
+        self.next_check = 0
         self.cycle = new_cycle(self.job)
         self.report.supply = "planning"
     end
@@ -118,6 +130,10 @@ local function finish(self, context, reason)
         self.report.supply = "watching"
         self.report.notice = reason
     elseif job.kind == "supply" then
+        if self.trade_fence then self.trade_error = "trade_unconfirmed" end
+        self.report.commerce_error = self.trade_error or self.report.commerce_error
+        self.report.sold, self.report.proofs, self.report.proceeds = job.sold, job.proofs, job.proceeds
+        self.report.purchased = job.purchased
         self.report.supply = reason
         self.restocked = true
         -- 本轮未买齐时保留结果。相同的缺货事实不导致无限往返；新指令仍可主动补给。
@@ -128,7 +144,8 @@ local function finish(self, context, reason)
     self.scroll = nil
     self.dialog_wait, self.report.waiting_dialog = nil, nil
     if self.report.supply == "watching" and self.report.catalog_error then self.report.supply = self.report.catalog_error end
-    io_module.event(context, "agent/" .. job.kind, {status = reason, request_id = job.id, automatic = job.auto})
+    io_module.event(context, "agent/" .. job.kind, {status = reason, request_id = job.id, automatic = job.auto,
+        sold = job.sold, proofs = job.proofs, proceeds = job.proceeds, purchased = job.purchased})
     return {kind = "finish", id = job.kind == "move" and job.id or nil, status = reason, ok = ok, previous = job.previous}
 end
 
@@ -173,7 +190,11 @@ function M.release(self, context, sessions)
         end
     end
     if waiting then return end
-    if self.pet_window then
+    local kind = action.operation.kind
+    if kind == "shop_sell" or kind == "shop_sell_equipment" or kind == "shop_buy_equipment" then
+        local reason = commerce.stage(self, context, action.operation)
+        if reason then return finish(self, context, reason) end
+    elseif self.pet_window then
         if self.job.purchase then
             local ok, reason = startup.validate(self.job, game, action.operation)
             if not ok then return finish(self, context, reason) end
@@ -225,6 +246,7 @@ local function observe(self, context, now)
     self.report.short, self.report.scrolls = p.low, p.roles.scroll and p.roles.scroll.have
     self.report.food = p.roles.food and p.roles.food.have
     self.report.unpriced_groups = p.roles.ammo and p.roles.ammo.unpriced
+    commerce.plan(self, game, p, self.job)
     local target, original = feeding.pets(game, self.feeding)
     self.report.fullness = target and target.fullness
     local result
@@ -266,8 +288,9 @@ local function observe(self, context, now)
     self.report.medicine, self.restocked = self.medicine.checks, nil
     self.shortage = p.low and table.concat({p.map_id, p.mesos or "?", p.weapon_id or "?", p.free_slots,
         p.roles.hp and p.roles.hp.have or "?", p.roles.mp and p.roles.mp.have or "?",
-        p.roles.ammo and p.roles.ammo.have or "?", self.report.food or "?", self.report.scrolls or "?"}, ":") or nil
-    if not p.low then self.last_shortage = nil end
+        p.roles.ammo and p.roles.ammo.have or "?", self.report.food or "?", self.report.scrolls or "?",
+        p.pressure or ""}, ":") or p.pressure
+    if not self.shortage then self.last_shortage = nil end
 end
 
 local function request_routes(self, context, goals, batch)
@@ -339,7 +362,8 @@ local function select_shop(self, context)
         shop.fare = evaluated[id] and evaluated[id].mesos or nil
     end
     observe(self, context, context.tick.time)
-    return trade.choose(self.cycle, self.stock, self.catalog.shops)
+    local store, reason = trade.choose(self.cycle, self.stock, self.catalog.shops)
+    return commerce.choose(self, self.stock, store), reason
 end
 
 local function shop_target(game, npc_id)
@@ -382,7 +406,14 @@ local function return_from_operation(self, context)
         job.target, job.npc, job.approached, job.no_teleport = nil, nil, nil, nil
         return
     end
-    if op.kind == "shop_buy" or op.kind == "shop_recharge" or op.kind == "shop_buy_group" then
+    if op.kind == "shop_sell" or op.kind == "shop_sell_equipment" or op.kind == "shop_buy_equipment" then
+        local reason = commerce.confirm(self, context, receipt)
+        io_module.event(context, "agent/trade", {kind = op.kind, status = reason or result.status, item_id = op.item_id,
+            slot = op.slot or result.slot, count = op.count or 1, proceeds = result.proceeds, cost = op.unit_price})
+        if reason then return reason end
+        -- 确认后证明已消费，数量和预算也已变化；不可沿用续启首拍的候选。
+        commerce.plan(self, context.game, self.stock, job)
+    elseif op.kind == "shop_buy" or op.kind == "shop_recharge" or op.kind == "shop_buy_group" then
         if job.tx.groups_before then
             job.tx.slots_before = {}
             for slot, id, quantity in job.tx.groups_before:gmatch("(%d+):(%d+):(%d+);") do
@@ -410,12 +441,24 @@ local function return_from_operation(self, context)
     end
     self.live = result.shop
     if not self.live then return result.shop_error or "shop_unconfirmed" end
+    local shop = op.kind == "shop_open" and selected_shop(self)
+    if shop and shop.accepts and shop.accepts[1] then job.gear_checked = true end
 end
 
 local function supply_step(self, context)
     local job, p, game = self.job, self.stock, context.game
     if not M.can_supply(self) then return finish(self, context, "supply_catalog_unavailable") end
     if not p or p.error then return finish(self, context, p and p.error or "supply_catalog_unavailable") end
+    if job.equip_error then return finish(self, context, job.equip_error) end
+    if job.purchased_ref and not job.target then
+        if not job.equipped then return end -- 关店后的下一拍由主控核实并换上本次新购实例。
+        local reason = commerce.equipped(self)
+        if reason then return finish(self, context, reason) end
+        job.equipped, job.sales_done = nil, true
+        observe(self, context, context.tick.time)
+        p = self.stock
+        if p.error then return finish(self, context, p.error) end
+    end
     local ammo = p.roles.ammo
     if ammo and ammo.family and not job.family then
         job.needs_groups, job.family, job.new_groups = true, ammo.family, ammo.missing_groups
@@ -440,7 +483,7 @@ local function supply_step(self, context)
                 end
             end
         end
-        if possible and (p.mesos or 0) > 0 and not job.out_of_budget then
+        if commerce.needs_shop(self, p) or (possible and (p.mesos or 0) > 0 and not job.out_of_budget) then
             shop, reason = select_shop(self, context)
             if reason == "pending" then return end
             p = self.stock
@@ -488,6 +531,8 @@ local function supply_step(self, context)
     self.report.supply = "shopping"
     local shop = selected_shop(self)
     if not shop then return finish(self, context, "shop_unconfirmed") end
+    local sale = commerce.order(self, shop, false)
+    if sale then return handoff(self, context, sale) end
     local tx = not job.close and trade.step(self.cycle, p, shop, self.live)
     if tx and tx.kind == "buy" then
         job.tx = tx
@@ -510,6 +555,8 @@ local function supply_step(self, context)
     end
     if tx and tx.kind == "wait" then return finish(self, context, tx.reason) end
     if tx and tx.kind == "hold" then return finish(self, context, tx.reason) end
+    local purchase = commerce.order(self, shop, true)
+    if purchase then return handoff(self, context, purchase) end
     for _, reason in pairs(self.cycle.reasons) do
         if reason == "insufficient_mesos" then job.out_of_budget = true end
     end
@@ -716,8 +763,8 @@ function M.step(self, context, status, busy, has_request, scheduler)
         if self.suppress then
             self.suppress, self.last_shortage = nil, self.shortage
         elseif M.can_supply(self) and not busy and not game.world.dead and game.character.hp ~= 0 and self.shortage
-            and self.shortage ~= self.last_shortage and (self.stock.mesos or 0) > 0
-            and not (game.dialog and game.dialog.dialog_open) then
+            and self.shortage ~= self.last_shortage and ((self.stock.mesos or 0) > 0 or self.stock.pressure)
+            and not (game.dialog and game.dialog.dialog_open) and not (game.shop and game.shop.open) then
             return {kind = "start_supply"}
         end
         return

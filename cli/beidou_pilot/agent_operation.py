@@ -15,6 +15,8 @@ from .errors import ClientError, JsonObject, JsonValue
 from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
 
 
+_SALE_FIELDS = ("npc_id", "item_id", "slot", "count", "max_proceeds")
+_SALES = ("shop_sell", "shop_sell_equipment")
 _FIELDS = {
     "dismiss_notice": ("npc_id",),
     "claim_newbie": (),
@@ -33,9 +35,28 @@ _FIELDS = {
     "pet_mp": ("item_id", "slot", "pet_id", "instance", "previous"),
     "shop_open": ("npc_id", "object_id"),
     "shop_buy": ("npc_id", "item_id", "count", "unit_price"),
+    "shop_sell": _SALE_FIELDS,
+    "shop_sell_equipment": (*_SALE_FIELDS, "subject_fingerprint", "dominator_slot", "dominator_fingerprint"),
+    "shop_buy_equipment": (
+        "npc_id",
+        "item_id",
+        "unit_price",
+        "destination_slot",
+        "current_fingerprint",
+        "mesos_reserve",
+    ),
     "shop_recharge": ("npc_id", "item_id", "slot", "quantity", "capacity", "cost"),
     "shop_buy_group": ("npc_id", "item_id", "capacity", "cost"),
     "shop_close": ("npc_id",),
+}
+_RANGES = {
+    "dominator_slot": (-51, -1),
+    "destination_slot": (-51, -1),
+    "mesos_reserve": (0, 0xFFFFFFFF),
+    "quantity": (0, 0xFFFFFFFF),
+    "previous": (0, 0xFFFFFFFF),
+    "count": (1, 1000),
+    "unit_price": (1, 0x7FFFFFFF),
 }
 _TTL_MS = 30_000
 _RESUME = "BEIDOU_AGENT_RESUME"
@@ -65,9 +86,12 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
             if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9]{7}:(?:[1-9]|1[0-9]|2[0-4]);){1,9}", value):
                 raise SupplySupervisorError("宠物穿戴清单格式无效。")
             continue
-        if type(value) is not int or not (0 if key in ("quantity", "previous") else 1) <= value <= (
-            1000 if key == "count" else 0xFFFFFFFF
-        ):
+        if key.endswith("_fingerprint"):
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+                raise SupplySupervisorError(f"主控装备指纹无效：{key}")
+            continue
+        low, high = _RANGES.get(key, (1, 0xFFFFFFFF))
+        if type(value) is not int or not low <= value <= high:
             raise SupplySupervisorError(f"主控操作参数无效：{key}")
     if kind == "dismiss_notice":
         if operation["npc_id"] != 9000066:
@@ -112,6 +136,18 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
         return ["shop", "open", "--npc-template-id", npc, "--npc-object-id", str(operation["object_id"])]
     if kind == "shop_close":
         return ["shop", "close"]
+    bag = cast(int, operation["item_id"]) // 1000000
+    if kind in _SALES:
+        if (
+            operation["slot"] > 0x7FFF
+            or (kind == "shop_sell" and bag not in (2, 4))
+            or (kind == "shop_sell_equipment" and (bag != 1 or operation["count"] != 1))
+        ):
+            raise SupplySupervisorError("出售类型、槽位或数量不符。")
+        args = ["shop", "sell", str(operation["item_id"]), "--expect-npc", npc]
+        for field in _FIELDS[kind][2:]:
+            args.extend(["--" + field.replace("_", "-"), str(operation[field])])
+        return args
     if kind in ("shop_recharge", "shop_buy_group"):
         args = [
             "shop",
@@ -127,17 +163,23 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
         if kind == "shop_recharge":
             args.extend(["--slot", str(operation["slot"]), "--quantity-before", str(operation["quantity"])])
         return args
-    return [
+    if (kind == "shop_buy_equipment") != (bag == 1):
+        raise SupplySupervisorError("装备须按定向购装交接。")
+    args = [
         "shop",
         "buy",
         str(operation["item_id"]),
         "--count",
-        str(operation["count"]),
+        str(operation.get("count", 1)),
         "--expect-npc",
         npc,
         "--expect-unit-price",
         str(operation["unit_price"]),
     ]
+    if kind == "shop_buy_equipment":
+        for field in _FIELDS[kind][3:]:
+            args.extend(["--" + field.replace("_", "-"), str(operation[field])])
+    return args
 
 
 def _check_scene(
@@ -217,10 +259,70 @@ def _shop(supervisor: SupplySupervisor, npc: JsonValue, *, groups: bool = False)
         "busy": shop.get("busy"),
         **({"recharges": shop.get("recharges"), "groups": shop.get("groups")} if groups else {}),
         "buy_items": [
-            {key: item.get(key) for key in ("item_id", "unit_price", "bundle_quantity")}
+            {key: item[key] for key in ("item_id", "unit_price", "bundle_quantity", "body_slots") if key in item}
             for item in cast(list[JsonObject], rows)
         ],
     }
+
+
+def _commerce_receipt(data: JsonObject, operation: JsonObject) -> JsonObject:
+    """商店只处理了一笔；整槽和定向购装还须证实具体槽位和实际收支。"""
+    selling = operation["kind"] in _SALES
+    for key in (
+        "mesos_before",
+        "mesos_after",
+        "quantity_before",
+        "quantity_after",
+        "shop_quote",
+        "slot",
+        "count",
+        "slot_quantity_after",
+        "inventory_slot",
+    ):
+        value = data.get(key)
+        if type(value) is not int or value < 0:
+            raise SupplySupervisorError(f"商店成交凭据缺失：{key}")
+    count = cast(int, data["count"])
+    total = cast(int, data["shop_quote"]) * count
+    if (
+        data.get("npc_id") != operation["npc_id"]
+        or data["slot"] != data.get("inventory_slot")
+        or not 0 < data["slot"] <= 0x7FFF
+        or data.get("slot_quantity_changed") is not True
+        or data.get("actual_total_price") != total
+        or data["quantity_after"] != data["quantity_before"] + (-count if selling else count)
+        or data["mesos_after"] != data["mesos_before"] + (total if selling else -total)
+    ):
+        raise SupplySupervisorError("商店、物品槽位、库存或金币变动与交接不符。")
+    result: JsonObject = {
+        "ok": True,
+        "mesos_before": data["mesos_before"],
+        "mesos_after": data["mesos_after"],
+        "slot": data["slot"],
+        "quantity_after": data["quantity_after"],
+    }
+    if selling:
+        if (
+            data["slot"] != operation["slot"]
+            or type(data.get("slot_quantity_before")) is not int
+            or data.get("slot_quantity_before") != count
+            or data.get("slot_quantity_after") != 0
+            or data.get("slot_cleared") is not True
+            or total > operation["max_proceeds"]
+        ):
+            raise SupplySupervisorError("整槽出售的原槽或成交金额不符。")
+        return {**result, "status": "sold", "proceeds": total}
+    fingerprint, reference = data.get("fingerprint"), data.get("object_ref")
+    if (
+        data["mesos_after"] < operation["mesos_reserve"]
+        or data.get("slot_quantity_after") != 1
+        or not isinstance(fingerprint, str)
+        or not re.fullmatch(r"[0-9a-f]{32}", fingerprint)
+        or not isinstance(reference, str)
+        or not reference
+    ):
+        raise SupplySupervisorError("购装后未确认保留金币和新增的唯一装备实例。")
+    return {**result, "status": "bought", "object_ref": reference, "fingerprint": fingerprint}
 
 
 def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) -> JsonObject:
@@ -229,6 +331,10 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
     if response.get("ok") is False and isinstance(error, dict):
         # 仅接续明确未派发的错误；提交后观察失败、超时、无回执都不能作为拒绝重试。
         code = error.get("code")
+        if operation["kind"] in _SALES and code == "shop_action_rejected":
+            details = error.get("details")
+            if isinstance(details, dict) and details.get("reason") == "shop_sell_proceeds_limit":
+                return {"ok": False, "status": "rejected", "reason": details["reason"]}
         if operation["kind"] == "dismiss_notice" and code in ("agent_notice_rejected", "agent_notice_unconfirmed"):
             # 只恢复观察。原任务会记住这次尝试，不再对该页点击或代答。
             return {"ok": False, "status": "unconfirmed", "reason": code}
@@ -268,6 +374,10 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             "pet_purchase_rejected",
             "pet_wear_rejected",
             "shop_action_rejected",
+            "shop_sale_guard_invalid",
+            "shop_sale_subject_changed",
+            "shop_sale_dominator_changed",
+            "shop_current_equipment_changed",
             "shop_recharge_rejected",
             "inventory_full",
             "skills_unavailable",
@@ -287,6 +397,7 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             "shop_item_ambiguous",
             "shop_price_unsupported",
             "insufficient_mesos",
+            "insufficient_items",
             "mesos_unavailable",
             "inventory_unavailable",
             "shop_quote_changed",
@@ -446,18 +557,20 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         else:
             raise SupplySupervisorError("未确认一笔新增一整组。")
     elif (
-        kind == "shop_buy"
+        kind in ("shop_buy", "shop_buy_equipment", *_SALES)
         and data.get("completed") is True
         and data.get("trade_result") is True
-        and data.get("direction") == "buy"
+        and data.get("direction") == ("sell" if kind in _SALES else "buy")
         and data.get("item_id") == operation["item_id"]
-        and data.get("count") == operation["count"]
-        and data.get("shop_quote") == operation["unit_price"]
+        and data.get("count") == operation.get("count", 1)
+        and (kind in _SALES or data.get("shop_quote") == operation["unit_price"])
         and data.get("character_id") == request.character_id
         and data.get("run_id") == request.run_id
         and data.get("instance_id") == request.instance_id
         and data.get("scene_generation") == handoff["scene_generation"]
     ):
+        if kind != "shop_buy":
+            return _commerce_receipt(data, operation)
         status = "bought"
     else:
         raise SupplySupervisorError("商店回执与本次操作不符。")
@@ -526,7 +639,7 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         else:
             response = supervisor.runner(args, 150 if args[0] in ("quick", "pet") else 20)
             result = _receipt(response, handoff, request)
-        if kind in ("shop_open", "shop_buy", "shop_buy_group", "shop_recharge"):
+        if kind in ("shop_open", "shop_buy", "shop_buy_equipment", "shop_buy_group", "shop_recharge", *_SALES):
             # 后续报价缺失不能抹掉已确认的本次成交或明确拒绝，也不能沿用旧报价。
             try:
                 result["shop"] = _shop(

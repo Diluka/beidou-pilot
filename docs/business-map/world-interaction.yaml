@@ -850,7 +850,8 @@ flows:
   - id: eligible
     kind: decision
     name: 本次交易条件是否明确
-    summary: 检查商店可用、无待处理交易、唯一物品、支持的价格形式及足够库存或金币；自动出售装备还须绑定正槽内容 fingerprint 和目标负槽支配者 fingerprint，且数量只能为一。
+    summary: 核对商店、物品、价格和预算。定向出售须整槽，装备只卖一件；定向购装还核对当前穿戴、空位与保留金币。
+    notes: 自动出售装备绑定正槽内容指纹和目标负槽支配者指纹。定向购买前用原版商品与角色判定复核唯一兼容槽，不能仅凭静态类别付款。
   - id: refused
     kind: outcome
     name: 交易前拒绝
@@ -871,7 +872,7 @@ flows:
   - id: confirm
     kind: decision
     name: 库存和金币是否同时符合报价
-    summary: 发送后同时比对预期库存总量与钱包余额；装备出售还确认指定正槽已清空，卖出使用发送前原生重建的报价。
+    summary: 核对库存和钱包。定向卖出须原槽腾空；定向购装须确认唯一新增实例、原有装备仍在。
     concept: world-interaction.trade-confirmation
   - id: completed
     kind: outcome
