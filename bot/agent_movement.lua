@@ -24,6 +24,7 @@ local function env_of(context, now)
     return {
         now = now,
         real_now = context.tick.time,
+        character = context.game.character,
         script_id = context.tick and context.tick.script_id,
         player = context.game.player,
         dialog_open = context.game.dialog and context.game.dialog.dialog_open,

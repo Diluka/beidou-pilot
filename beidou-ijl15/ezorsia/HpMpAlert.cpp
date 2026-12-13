@@ -144,12 +144,12 @@ static void __fastcall ProcessPacket_Hook(void* pThis, void* edx, CInPacket* pac
     // Read-only chat observation; the packet still reaches the original handler
     // unchanged so field chat behavior keeps working.
     BeiDouBridge::NativeChatReply::OnPacket(packet);
-    BeiDouBridge::NativeChatBroadcast::OnPacket(packet);
     __try {
         if (packet && !packet->Loopback && packet->Data && packet->DataLen >= 2
             && packet->Size >= 4u + packet->DataLen) {
             const auto* data = static_cast<const unsigned char*>(packet->Data) + 4;
             const auto size = packet->DataLen;
+            BeiDouBridge::NativeChatBroadcast::OnPacket(data, size);
             BeiDouBridge::NativeBuffs::OnPacket(data, size);
             if (const auto exp = BeiDouBridge::NativeCombatRewards::Parse(data, size))
                 BeiDouBridge::NativeCombatRewards::Record(exp);

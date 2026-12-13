@@ -14,6 +14,7 @@
 #include "NativeChatBroadcast.h"
 #include "AgentBridge.h"
 #include "NativeChatQueue.h"
+#include "NativePartyFacts.h"
 
 #include <array>
 #include <cstdint>
@@ -25,18 +26,6 @@
 namespace BeiDouBridge {
 namespace NativeChatBroadcast {
 namespace {
-
-struct InPacket {
-    bool loopback;
-    int state;
-    void* data;
-    unsigned long size;
-    unsigned short rawSeq;
-    unsigned short dataLen;
-    unsigned short unknown;
-    unsigned int offset;
-    void* unknownTail;
-};
 
 struct OutPacket {
     int loopback;
@@ -59,16 +48,7 @@ constexpr std::uint32_t kClientSocketAddress = 0x00BE7914;
 constexpr std::uint32_t kSendPacketAddress = 0x0049637B;
 
 constexpr unsigned short kPartyOperationOpcode = 0x003E;
-constexpr unsigned short kPartyMemberHpOpcode = 0x00C9;
-
-constexpr unsigned char kPartyOperationCreated = 0x08;
 constexpr unsigned char kPartyOperationInvite = 0x04;
-constexpr unsigned char kPartyOperationJoin = 0x0F;
-constexpr unsigned char kPartyOperationUpdate = 0x07; // silent update / log on-off
-constexpr unsigned char kPartyOperationLeave = 0x0C;  // disband / leave / expel
-constexpr unsigned char kPartyOperationLeader = 0x1B;
-
-constexpr std::size_t kPartySlotCount = 6;
 constexpr unsigned short kPartySendOpcode = 0x007C;
 constexpr unsigned short kPartyDenyOpcode = 0x007D;
 constexpr unsigned char kPartyCreateOperation = 0x01;
@@ -81,7 +61,7 @@ constexpr std::size_t kMaxChatBytes = 120;
 constexpr std::size_t kLogLimitBytes = 1024 * 1024;
 
 SendPacketFn sendPacket = reinterpret_cast<SendPacketFn>(kSendPacketAddress);
-bool partyActive = false;
+NativePartyFacts::State party;
 std::uint32_t pendingPartyId = 0;
 std::string pendingPartyFrom;
 // Party invite awaiting the automatic accept on the next update tick.
@@ -141,13 +121,6 @@ void AppendLog(const std::string& line) {
     DWORD written = 0;
     WriteFile(file, record.data(), static_cast<DWORD>(record.size()), &written, nullptr);
     CloseHandle(file);
-}
-
-std::uint32_t ReadAt(const unsigned char* data, std::size_t size, std::size_t offset) {
-    std::uint32_t value = 0;
-    if (offset + sizeof(value) > size) return 0;
-    std::memcpy(&value, data + offset, sizeof(value));
-    return value;
 }
 
 bool SendPayload(const std::vector<unsigned char>& payload) {
@@ -216,105 +189,27 @@ std::string ModeAnnouncement(const std::string& mode) {
 bool Broadcast(const std::string& cp936) {
     if (cp936.empty() || cp936.size() > kMaxChatBytes) return false;
     const bool publicQueued = NativeChatQueue::Enqueue(NativeChatQueue::Channel::Public, cp936);
-    if (partyActive) NativeChatQueue::Enqueue(NativeChatQueue::Channel::Party, cp936);
+    if (party.Joined(AgentBridge::CurrentCharacterId()))
+        NativeChatQueue::Enqueue(NativeChatQueue::Channel::Party, cp936);
     return publicQueued;
-}
-
-// Parses the six party slot CIDs that follow the packet header and checks
-// whether the local character is still a member.
-bool SelfInPartySlots(const unsigned char* data, std::size_t size, std::size_t offset) {
-    const std::uint32_t self = AgentBridge::CurrentCharacterId();
-    if (self == 0) return true;
-    for (std::size_t slot = 0; slot < kPartySlotCount; ++slot) {
-        if (offset + (slot + 1) * sizeof(std::uint32_t) > size) return true;
-        if (ReadAt(data, size, offset + slot * sizeof(std::uint32_t)) == self) return true;
-    }
-    return false;
-}
-
-void HandlePartyOperation(const unsigned char* data, std::size_t size) {
-    if (size < 7) return;
-    const unsigned char type = data[6];
-    switch (type) {
-    case kPartyOperationCreated:
-        partyActive = true;
-        break;
-    case kPartyOperationJoin: {
-        // type, party id, joining name string, then six slot CIDs.
-        std::size_t offset = 11;
-        if (offset + 2 > size) return;
-        const std::size_t nameLength =
-            static_cast<std::size_t>(data[offset]) | (static_cast<std::size_t>(data[offset + 1]) << 8);
-        offset += 2 + nameLength;
-        partyActive = SelfInPartySlots(data, size, offset);
-        break;
-    }
-    case kPartyOperationUpdate:
-        // type, party id, then six slot CIDs.
-        partyActive = SelfInPartySlots(data, size, 11);
-        break;
-    case kPartyOperationLeave: {
-        // type, party id, target id, mode byte; mode 0 disbands the party.
-        if (size < 16) return;
-        if (data[15] == 0) {
-            partyActive = false;
-            break;
-        }
-        // mode 1: expel flag, target name string, then six slot CIDs.
-        std::size_t offset = 17;
-        if (offset + 2 > size) return;
-        const std::size_t nameLength =
-            static_cast<std::size_t>(data[offset]) | (static_cast<std::size_t>(data[offset + 1]) << 8);
-        offset += 2 + nameLength;
-        partyActive = SelfInPartySlots(data, size, offset);
-        break;
-    }
-    case kPartyOperationInvite: {
-        // type, party id, inviting name string, one trailing byte.
-        if (size < 13) return;
-        pendingPartyId = ReadAt(data, size, 7);
-        std::size_t offset = 11;
-        const std::size_t nameLength =
-            static_cast<std::size_t>(data[offset]) | (static_cast<std::size_t>(data[offset + 1]) << 8);
-        offset += 2;
-        if (offset + nameLength > size) return;
-        pendingPartyFrom.assign(reinterpret_cast<const char*>(data + offset), nameLength);
-        autoAcceptPartyId = pendingPartyId;
-        AppendLog(Timestamp() + " party invite received from " + pendingPartyFrom);
-        break;
-    }
-    case kPartyOperationLeader:
-        break;
-    default:
-        break;
-    }
-}
-
-void HandlePartyMemberHp(const unsigned char* data, std::size_t size) {
-    if (size < 10) return;
-    const std::uint32_t member = ReadAt(data, size, 6);
-    if (member != 0 && member != AgentBridge::CurrentCharacterId()) partyActive = true;
 }
 
 } // namespace
 
-void OnPacket(void* packet) {
-    if (packet == nullptr) return;
-    const auto* incoming = static_cast<const InPacket*>(packet);
-    if (incoming->data == nullptr || incoming->size < 7) return;
-    const auto* data = static_cast<const unsigned char*>(incoming->data);
-    unsigned short opcode = 0;
-    std::memcpy(&opcode, data + 4, sizeof(opcode));
-    if (opcode != kPartyOperationOpcode && opcode != kPartyMemberHpOpcode) return;
-    __try {
-        const auto size = static_cast<std::size_t>(incoming->size);
-        if (opcode == kPartyOperationOpcode)
-            HandlePartyOperation(data, size);
-        else
-            HandlePartyMemberHp(data, size);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return;
-    }
+MapleControl::Value Party(std::uint32_t character) {
+    return party.Character(character);
+}
+
+void OnPacket(const unsigned char* data, std::size_t size) {
+    party.Observe(data, size);
+    // Receiving or accepting an invitation does not establish membership.
+    if (size < 10 || data[0] != kPartyOperationOpcode || data[1] || data[2] != kPartyOperationInvite) return;
+    const std::size_t nameLength = data[7] | (data[8] << 8);
+    if (size != 10 + nameLength) return;
+    std::memcpy(&pendingPartyId, data + 3, sizeof(pendingPartyId));
+    pendingPartyFrom.assign(reinterpret_cast<const char*>(data + 9), nameLength);
+    autoAcceptPartyId = pendingPartyId;
+    AppendLog(Timestamp() + " party invite received from " + pendingPartyFrom);
 }
 
 // Shared party command protocol. The host or bot writes one command per line
@@ -451,7 +346,7 @@ void Tick() {
     lastAnnounceAt = now;
     announcedOnce = true;
     AppendLog(Timestamp() + " strategy announced: " + Cp936ToUtf8(announcement) + " [mode " + mode + ", party "
-              + (partyActive ? "yes]" : "no]"));
+              + (party.Joined(AgentBridge::CurrentCharacterId()) ? "yes]" : "no]"));
 }
 
 } // namespace NativeChatBroadcast
