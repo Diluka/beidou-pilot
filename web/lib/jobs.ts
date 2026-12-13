@@ -4,9 +4,9 @@ import path from "node:path";
 import type { ActionRequest } from "./contracts.ts";
 import { repositoryRoot, signalProcessGroup } from "./processes.ts";
 import type { ProcessStep } from "./workbenches.ts";
-import { quickJobReceipt } from "./quick-actions.ts";
+import { quickJobReceipt, type SupplyStatus } from "./quick-actions.ts";
 
-export type JobStatus = "queued" | "running" | "accepted" | "succeeded" | "failed" | "cancelled";
+export type JobStatus = "queued" | "running" | "accepted" | "succeeded" | "partial" | "failed" | "cancelled";
 
 export interface JobSnapshot {
   id: string;
@@ -18,6 +18,7 @@ export interface JobSnapshot {
   exitCode: number | null;
   resultMessage?: string;
   huntRequestId?: string;
+  supplyStatus?: SupplyStatus;
   errorCode?: string;
   moveAccepted?: boolean;
   createdAt: string;
@@ -103,12 +104,13 @@ function runStep(job: JobSnapshot, step: ProcessStep): Promise<number> {
       if (step.quickReceipt) {
         let receipt = null;
         try {
-          receipt = quickJobReceipt(JSON.parse(receiptText), job.action === "hunt");
+          receipt = quickJobReceipt(JSON.parse(receiptText), job.action);
         } catch (error) {
           if (!(error instanceof SyntaxError)) throw error;
         }
         job.errorCode = receipt?.errorCode;
         if (code === 0 && receipt?.huntRequestId) job.huntRequestId = receipt.huntRequestId;
+        if (code === 0 && receipt?.supplyStatus) job.supplyStatus = receipt.supplyStatus;
         job.resultMessage = receipt && (code === 0 || !receipt.confirmed)
           ? receipt.message : "未收到可确认的操作结果，请检查完整输出和角色状态。";
         if (code === 0 && !receipt?.confirmed) {
@@ -134,7 +136,7 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[]): Promise<void> {
         return;
       }
     }
-    job.status = job.huntRequestId ? "accepted" : "succeeded";
+    job.status = job.huntRequestId ? "accepted" : job.supplyStatus === "partial" ? "partial" : "succeeded";
   } catch (error) {
     append(job, `\n${error instanceof Error ? error.message : "后台作业失败。"}\n`);
     job.exitCode = 1;

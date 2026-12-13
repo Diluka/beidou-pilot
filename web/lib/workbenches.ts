@@ -168,7 +168,8 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
     const args = [role.id, "quick", request.action, ...operand, "--instance-id", request.instanceId,
       "--character-id", String(request.characterId)];
     const label = request.action === "supply" ? "补给" : request.action === "revive" ? "复活" : `任务 ${operand[0]}`;
-    const timeoutMs = request.action === "revive" ? 35_000 : 65 * 60_000;
+    // 补给最多等待主控 60 分钟；旧版还需预检、执行各 20 分钟，另留 5 分钟收尾。
+    const timeoutMs = request.action === "revive" ? 35_000 : (request.action === "supply" ? 105 : 65) * 60_000;
     return { label: `${label} · ${role.id}`, steps: [{ program: workbench, arguments: args,
       display: args.join(" "), timeoutMs, quickReceipt: true }] };
   }

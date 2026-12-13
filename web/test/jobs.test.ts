@@ -75,6 +75,30 @@ test("狩猎必须收到带请求编号的受理回执，空回执和其他操�
   }
 });
 
+test("补给区分完成、无需补货和部分完成，不把受理或未知回执当作成功", async () => {
+  for (const [status, message, expected] of [
+    ["completed", "已核对全部适用物资，补给完成。", "succeeded"],
+    ["already_full", "补给已达到安全水位，无需购买。", "succeeded"],
+    ["partial", "补给部分完成，尚未达到安全库存。", "partial"],
+    ["partial", "补给部分完成，已达到安全水位并请求恢复打猎。", "partial"],
+    ["accepted", "已受理。", "failed"],
+    ["unknown", "结果未知。", "failed"],
+  ]) {
+    const output = JSON.stringify({ ok: true, data: { status, message } });
+    const { job } = await startJob("dev/supply", "supply", "补给", [step("console.log(process.argv[1])", output)]);
+    for (let i = 0; i < 100 && !getJob(job.id)?.finishedAt; i++) await setTimeout(10);
+    const result = getJob(job.id);
+    assert.equal(result?.status, expected);
+    if (expected === "failed") {
+      assert.match(result.resultMessage ?? "", /未收到可确认/);
+    } else {
+      assert.equal(result.supplyStatus, status);
+      assert.equal(result.resultMessage, message);
+      assert.equal(result.exitCode, 0);
+    }
+  }
+});
+
 test("作业运行期间只有停止可以提交，停止在没有活动作业时是普通作业", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "beidou-web-job-"));
   try {
