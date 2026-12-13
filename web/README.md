@@ -12,6 +12,14 @@
 
 已入图时，可向同一动作入口提交 `{"action":"move","kind":"map","target":"101000000"}`。任务另需从该工作台 `GET /status` 响应的 `quick` 读取当前 `instanceId` 和 `characterId`，例如 `{"action":"quest","questSelector":"2132","instanceId":"20-abc-42","characterId":22}`。接收 `202` 后按 `job.id` 查询 `GET /api/jobs/ID`；到达或任务结果以作业终态为准。`{"action":"idle"}` 打断正在执行的快捷作业时，请求返回 `200` 和待命作业终态，原作业仍可查询。
 
+## 协调器
+
+顶栏下的「协调器」面板按常驻服和开发服分别展示，不依赖某个角色是否运行。切换分区只改变查看范围。关闭浏览器不会停止服务，打开网页也不会触发认领。
+
+- **心跳正常**说明协调器正在工作；只有**稳定协同**才说明一组角色都已确认分配并进入主区。可查看实际运行方、队号、地图、候选、主区端点、补位、续租和等待谁确认。
+- 「未参与」显示当前和运行中工作台的排除原因。例如同队一名主控不再发布状态，该角色显示「机器人状态缺失或过期」，另一名可能是唯一候选，组仍待命。看到「未执行狩猎」时先查该角色的任务，不要反复重启协调器。
+- `GET /api/fleet/dev` 和 `GET /api/fleet/live` 只读、需登录、不缓存。页面约每秒刷新；请求失败、证据过期或切区后撤下旧分配。无心跳时只列候选及未参与原因。实际运行方和 Web 托管开关分开展示。
+
 ## 组队
 
 角色入图后打开「快捷指令 → 队伍」，无需启动机器人。面板自动刷新队长、成员和同图玩家的姓名、角色编号；暂时看不到的队友用角色编号标记。无队或担任队长时，从列表选择玩家，再点「邀请入队」，不能手填姓名。首次邀请由服务器建队。「邀请已发出」不表示对方已加入，请核对成员列表。普通成员只能退出队伍，队长须确认后才能解散。
@@ -96,6 +104,17 @@ BEIDOU_BUILD_NO_PROXY=localhost,127.0.0.1
 
 Web 作业会把这些值分别映射为标准 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`，供 `gh run download` 与两阶段 `docker build` 的联网构建步骤使用。代理地址必须能从 Web 容器和 Docker 构建网络访问；容器内的 `127.0.0.1` 不是宿主机，不要在代理 URL 中使用宿主回环地址。代理配置会出现在 Web 容器环境中，不应在 URL 中嵌入账号或密码。基础镜像拉取由 Docker daemon 执行，仍遵循 daemon 自身的代理或镜像源配置。
 
+### 在 Web 服务内运行协调器
+
+在 Compose 使用的 `.env` 中按需加入以下开关。两区独立，默认关闭，只有 `1` 启用。**仅在已获常驻服授权时设置 `BEIDOU_FLEET_LIVE=1`**。下面只启用开发服：
+
+```dotenv
+BEIDOU_FLEET_DEV=1
+BEIDOU_FLEET_LIVE=0
+```
+
+仍然只有 `web` 容器。Node 服务监听成功后，每个启用的分区运行一个工作线程，使用 [TypeScript 协调器](lib/fleet/engine.ts)，不另起常驻进程。容器用户需要能读写主检出的 `private/botfleet/<分区>/` 和对应工作台 `bot/` 目录；状态与独占锁和[命令行](../docs/BOT_COORDINATION_SERVICE.md#31-操作者入口)共用。首次启用前先停掉同一分区原有的 `botfleet run`。更改开关后重新执行 `up -d` 更新容器环境，单纯刷新页面或 `restart` 不会重新读取配置。
+
 构建并启动：
 
 ```bash
@@ -109,7 +128,7 @@ docker compose --file web/compose.yaml ps
 docker compose --file web/compose.yaml logs --tail 200 web
 ```
 
-停止控制台不会停止任何角色客户端：
+协调线程遇到锁冲突或运行异常会记录服务日志，10 秒后尝试恢复，不抢占其他协调器。停止控制台会解除其托管的分区，不停止任何角色客户端。仍有效的 Hunt 独立继续，异常退出由角色的本地租约兜底。重启后先清退旧计划，再按当前的队伍与任务重新认领。
 
 ```bash
 docker compose --file web/compose.yaml down
@@ -135,7 +154,7 @@ BEIDOU_WEB_TOKEN='123456' \
 corepack pnpm dev
 ```
 
-开发服务默认监听 `http://localhost:3000`，适合调试 Next.js 页面和 API；生产自定义服务器才提供认证 RFB WebSocket。需要在宿主本地调试完整远程控制时，先执行 `pnpm build`，再用同样的环境变量执行 `pnpm start`。不要将开发模式直接暴露到不可信网络。
+开发服务默认监听 `http://localhost:3000`，适合调试 Next.js 页面和 API；只有生产自定义服务器提供认证 RFB WebSocket 并启动内置协调器。要在本地试用，先执行 `pnpm build`，再用同样的环境变量加 `BEIDOU_FLEET_DEV=1` 执行 `pnpm start`。不要将开发模式直接暴露到不可信网络。
 
 ## 验证
 

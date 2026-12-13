@@ -55,7 +55,7 @@
 ```text
 操作者 ── 原有 hunt / 停止 / 新命令 ──▶ 各角色 manager
                                         │ 当前请求与本端安全决策
-宿主 botfleet  ◀── state.json ───────────┤
+Web 内置协调器 ◀── state.json ───────────┤
                ──▶ coord.conf ──────────┤ 只提供本轮范围和期限
                                         ▼
                           scheduler 中的 Hunt handler
@@ -71,7 +71,9 @@
 
 ### 3.1 操作者入口
 
-宿主需 Python 3.14、Git 和本地文件锁。一个分区只要一个进程，可以先启动服务再登录、组队或开猎。角色用原有 Web、CLI 或游戏内指令开始狩猎，队伍成员进出时无须重启服务或重发 `hunt`。
+推荐按 [Web 部署说明](../web/README.md#在-web-服务内运行协调器) 启用内置协调器。在 Compose 使用的 `.env` 中设置 `BEIDOU_FLEET_DEV=1`，常驻服另行授权后设置 `BEIDOU_FLEET_LIVE=1`。两区默认均关闭。重新构建并启动同一 Web 容器即可。工作台顶部的「协调器」区分运行方、心跳和已确认分区。浏览器关闭不影响运行，停止或重启 Web 会短暂解除其托管的分区。
+
+不使用 Web 时可独立运行宿主命令。独立命令与 Web 工作线程使用[同一实现](../web/lib/fleet/engine.ts)，命令行需要 Node.js 24、Git 和 `flock`（util-linux），无需安装 Web 包。独立运行和 Web 托管二选一，`plan` 和 `status` 随时可用。可以先启动服务再登录、组队或开猎。角色用原有 Web、CLI 或游戏内指令开始狩猎，成员进出时无须重启服务或重发 `hunt`。
 
 ```bash
 # 只读预览，或前台运行。Ctrl+C 只解除协同。
@@ -84,7 +86,7 @@ workbenches/workbench dev/NAME quick hunt
 workbenches/workbench dev/NAME quick idle
 ```
 
-`plan` 只显示当前候选、证据缺口和预计分区，单次读取不能证明已接管。`status` 读取服务状态和各端反馈；心跳陈旧或已确认租期不足时不沿用旧 `steady`。只有 `run` 发布分配。退出码：成功 0，参数 2，锁冲突 3，路径或持久化不可用 4。
+`plan` 只显示当前候选、证据缺口和预计分区，单次读取不能证明已接管。`status` 读取服务状态和各端反馈；`owner` 表示最近的运行方（`web`、`cli`），旧版状态可能缺失。心跳陈旧或已确认租期不足时不沿用旧 `steady`。只读命令不会发布分配。退出码：成功 0，参数 2，锁冲突 3，路径或持久化不可用 4。
 
 - 每轮只发现主检出 `private/workbenches/<分区>/NAME/bot/state.json`。运行时独占 `private/botfleet/<分区>/.lock`。一个分区可以同时有多队，各组独立握手、续租和退出。`live` 需另行授权及 `run live --allow-live`，开发只用 `dev`。
 - 角色 `bot/config.conf` 的 `coordination=auto`（默认）允许该角色随实际队伍协作；`coordination=off` 不读分配、不参加。修改此偏好后重启角色主控，普通入退队不需要重启。
@@ -255,7 +257,7 @@ assist_px=20
 - 验证 2～6 人主区并集覆盖 `[L,R]`，内部切点仅归右侧。以 `970/989/990/1009/1010` 分别作为唯一可达、可打的主攻怪位置，不能两端都等刷新。再给同号怪两种读数：左见 `992`、右见 `975` 时至少一端能补打；对调时允许双方主攻。主区有怪不为补位改道，补位中主区刷新优先回归，越出补位带不续追。检查两端站位和探路点始终在各自主区。
 - 主控集成覆盖先收到 `hold` 但 movement 未放键、旧版本反馈、调度重启、共享发布失败、暂停跨过租期、在途续租遇到停止、死亡返程和维护交接。每个反例分别核对无提前回执、无旧目标重放、无越权取消，正常条件恢复可继续。
 - 宿主用临时角色目录和可控时钟重放工作台动态增减、同图多队、同队多图、单向名册、未参战队友、退队重入、旧协议、分区锁及异常回执。逐态断言未全员 `hold` 不发 `active`，未全员到位不报 `steady`，失联不对剩余成员扩区。
-- 执行 `bash bot/test/run.sh` 和 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest test.test_party_facts test.test_botfleet` 分别复验角色执行、原生观察和宿主协议。
+- 执行 `bash bot/test/run.sh`、`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest test.test_party_facts` 和 `node --test web/test/fleet*.test.*` 分别复验角色执行、原生观察和协调协议、服务生命周期与面板。
 
 ### 双 GUI 验收
 

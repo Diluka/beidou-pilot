@@ -1198,3 +1198,97 @@ details pre {
 .party-panel li strong {
   color: var(--accent);
 }
+
+.fleet-panel {
+  display: block;
+  margin-bottom: 14px;
+  padding: 0 16px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.fleet-panel > summary,
+.fleet-heading,
+.fleet-panel li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--muted);
+}
+
+.fleet-panel > summary {
+  padding: 12px 0;
+}
+
+.fleet-panel > summary::before {
+  content: "▸";
+  color: var(--cyan);
+}
+
+.fleet-panel[open] > summary::before {
+  content: "▾";
+}
+
+.fleet-panel > summary > strong:first-child {
+  font-size: 16px;
+  color: var(--ink);
+}
+
+.fleet-panel > summary .fleet-state {
+  margin-left: auto;
+}
+
+.fleet-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+  max-height: min(40vh, 340px);
+  overflow: auto;
+}
+
+.fleet-body > details,
+.fleet-body > p {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+
+.fleet-group {
+  flex: 1 1 400px;
+  min-width: 0;
+  line-height: 1.6;
+}
+
+.fleet-heading strong,
+.fleet-panel li strong {
+  color: var(--ink);
+}
+
+.fleet-panel .fleet-state {
+  color: var(--cyan);
+}
+
+.fleet-state[data-steady="true"],
+.fleet-panel li[aria-current] strong {
+  color: var(--accent);
+}
+
+.fleet-panel li {
+  margin-top: 4px;
+  padding: 5px 8px;
+  background: var(--panel-raised);
+  border-left: 2px solid var(--line);
+}
+
+.fleet-panel li[aria-current] {
+  border-color: var(--accent);
+  background: rgb(216 255 62 / 6%);
+}
+
+.fleet-panel code {
+  font-family: var(--mono);
+  color: var(--ink);
+}

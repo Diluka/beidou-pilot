@@ -81,6 +81,16 @@ nodes:
       - {kind: symbol, file: cli/beidou_pilot/quick_party.py, value: quick_party, description: 查询当前队伍和同图列表，提交一次操作并核实回执。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativeParty.h, description: 游戏线程复核当前角色、队长、请求期限及邀请目标。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativeParty.cpp, description: 发送队伍请求，自动接受有效邀请，不接管移动或战斗。}
+  - id: web-console.coordinator
+    kind: scenario
+    name: 查看当前分区的狩猎协同
+    summary: 区分服务是否在线、队友是否合格、哪些区域已确认。浏览器不启动或停止协调。
+    aliases: [协调器, 狩猎分区, 协同状态, botfleet]
+    anchors:
+      - {kind: file, value: web/server.mjs, description: 服务启动时运行已启用环境的协调循环；关闭网页标签不影响它。}
+      - {kind: file, value: web/compose.yaml, description: 同一个 Web 容器显式选择协调环境，不需要单独部署常驻进程。}
+      - {kind: file, value: web/app/fleet-panel.tsx, description: 按当前分区展示心跳、分组、主区及未参与的原因。}
+      - {kind: file, value: web/lib/fleet/status.ts, description: 只报告可核实的当前状态，过期或历史分配不算正在协同。}
   - id: web-console.build-proxy
     kind: data
     name: 可选构建代理配置
@@ -119,7 +129,25 @@ relations:
   - {from: web-console.party, type: part_of, to: web-console.quick-actions, summary: 组队按角色提交，不要求启动机器人。}
   - {from: web-console.party, type: reads, to: game-observation.facts, summary: 以实际队长和队伍名册为准，同图玩家只用于选择邀请对象。}
   - {from: web-console.party, type: constrained_by, to: web-console.access-boundary, summary: 查询和作业均需认证，变更请求校验同源。}
+  - {from: web-console.coordinator, type: part_of, to: web-console, summary: 分区状态不依赖选中具体角色，浏览器仅供观察。}
+  - {from: web-console.coordinator, type: constrained_by, to: web-console.access-boundary, summary: 仅登录后可查看指定环境的协同状态。}
 flows:
+  - id: web-console.coordinator.flow
+    name: 协调器｜两人是否真的分开打
+    scenario: web-console.coordinator
+    summary: 服务在线不代表已协同。只有全员确认到位的当前计划才显示稳定分区。
+    startsAt: heartbeat
+    steps:
+      - {id: heartbeat, kind: decision, name: 当前分区的协调服务在线吗, summary: 服务端按配置运行，查看状态不会创建协调任务。}
+      - {id: offline, kind: outcome, name: 没有可信的实时分区, summary: 分清未启动、停止、心跳过期与读取失败，不沿用旧范围。}
+      - {id: group, kind: decision, name: 同队同图的狩猎角色都到位了吗, concept: hunt.coordination, summary: 核实成员、停手确认、分配和本次租期。}
+      - {id: reason, kind: outcome, name: 查看未参与或等待的原因, summary: 区分主控观察过期、未组队、人数不足、正在入区和已解除。}
+      - {id: active, kind: outcome, name: 查看各自负责的主区, summary: 核对工作台、切点、补位带和续租次数。}
+    transitions:
+      - {from: heartbeat, to: offline, when: 未在线或无法确认}
+      - {from: heartbeat, to: group, when: 心跳有效}
+      - {from: group, to: reason, when: 尚未全部到位或不满足条件}
+      - {from: group, to: active, when: 当轮已稳定}
   - id: web-console.party.flow
     name: 组队｜谁能邀请，谁能退队
     scenario: web-console.party
