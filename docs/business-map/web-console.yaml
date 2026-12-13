@@ -208,7 +208,7 @@ flows:
       - {id: choose-action, kind: decision, name: 操作者选择什么操作, summary: 打开任务列表只读；停止当前任务不退出客户端，也不自动拉起主控。, notes: 实例运行不等于主控就绪。状态过期仍可请求停止，按本次回执显示已待命、主控未运行或未确认，不能靠旧狩猎状态判断。}
       - {id: party, kind: action, name: 打开队伍并选择玩家, summary: 依游戏中的实际身份邀请、退出或解散。, concept: web-console.party}
       - {id: choose-target, kind: action, name: 选择目的地或精确任务, summary: 搜索地图后选定编号，也可以直接输入地图 ID。, notes: 按地图名、地区或编号筛选，重名按地区和编号区分。修改输入会清除旧选择，静态目录不可用时仍可输入编号。新版常驻主控支持跨图，可能消耗游戏金币；候选不代表可达。当前地图参照物可选沿途减伤，旧版另支持配置地点。任务可输入精确名称或编号。}
-      - {id: hunt, kind: action, name: 在战斗或狩猎页选择全图狩猎, summary: 可多选主攻类型，两个入口共用进度和停止。, concept: hunt.loop, notes: 全图模式不设区域宽高，也不要求附近有怪。仅选中模式不会启动，开始后按当前地图持续选场。选择的是怪物类型，不是画面里的几个实例。}
+      - {id: hunt, kind: action, name: 在战斗或狩猎页选择全图狩猎, summary: 可多选主攻类型，两个入口共用进度和停止。, concept: hunt.loop, notes: 全图模式不设区域宽高，也不要求附近有怪。仅选中模式不会启动，开始后按当前地图持续选场。选择的是怪物类型，不是画面里的几个实例。观测中断时明确提示未能更新，不能把已开打的任务当成首次启动或沿用旧进展；观测恢复后显示对应任务的实际阶段或结束原因。}
       - {id: combat, kind: action, name: 选择区域战斗或指定怪物, summary: 区域可多选主攻类型，指定怪物只选具体实例。, concept: companion-bot.quick-combat}
       - {id: list-quests, kind: action, name: 只读查询当前角色的任务, summary: 区分已接、静态条件符合、条件未知与查询失败。}
       - {id: list-result, kind: decision, name: 任务列表有没有可选项, summary: 列表为空或查询失败时给出对应提示，可刷新重试。}

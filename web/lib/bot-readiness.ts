@@ -6,7 +6,17 @@ export interface BotReadiness {
 export function controllerStatus(readiness: BotReadiness | null) {
   if (readiness?.ready === true) return "机器人已就绪";
   if (readiness?.ready !== false) return "机器人状态未知";
+  if (readiness.reason === "stale_bridge_state") return "机器人状态待确认";
   return readiness.reason === "state_stale" ? "机器人状态过期" : "机器人未就绪";
+}
+
+// status 与 script status 并行采样。STARTING 也可能是此前已有快照，但原生更新暂时中断。
+export function nativeSampleStale(payload: unknown, bot: BotReadiness) {
+  if (!payload || typeof payload !== "object" || !("ok" in payload) || payload.ok !== true || !("data" in payload)) return false;
+  const data = payload.data;
+  if (!data || typeof data !== "object" || !("running" in data) || data.running !== true) return false;
+  return bot.reason === "stale_bridge_state" || ("stage" in data && data.stage === "STARTING" &&
+    "unavailable" in data && Array.isArray(data.unavailable) && data.unavailable.includes("原生观察状态尚未恢复有效采样。"));
 }
 
 export function parseBotctlReadiness(value: unknown): BotReadiness {
@@ -40,6 +50,13 @@ export function botCommandAvailability(readiness: BotReadiness | null): {
     };
   }
   if (readiness.ready === false) {
+    if (readiness.reason === "stale_bridge_state") {
+      return {
+        enabled: false,
+        message: "原生采样已过期（stale_bridge_state），暂时无法确认机器人状态。页面会自动刷新，请勿重复提交指令。",
+        warning: true,
+      };
+    }
     if (readiness.reason === "state_stale") {
       return {
         enabled: false,

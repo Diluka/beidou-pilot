@@ -5,6 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseActionRequest, parseRole, parseWorkbenchListResponse } from "../lib/contracts.ts";
 import { actionSteps, workbenchStatus } from "../lib/workbenches.ts";
+import { quickActionAvailability } from "../lib/quick-actions.ts";
 
 process.env.BEIDOU_REPOSITORY_ROOT = "/srv/beidou-pilot";
 const role = parseRole("dev", "probe");
@@ -90,6 +91,33 @@ test("角色详情并行查询工作台状态与 botctl ready", async () => {
 
     assert.equal(result.code, 0);
     assert.deepEqual(result.bot, { ready: false, reason: "尚无可确认消费者" });
+
+    const targets = { hunt_supported: true, character_id: 7, map_id: 42, platforms: [],
+      hunt: { phase: "paused", reason: "progress_stale", request_id: "hunt1", skill_id: 0,
+        target_id: 0, hits: 0, attacks: 8, version: 4, count: 0 } };
+    const sample = async (data: object, ready: boolean) => {
+      const bot = { ready, reason: ready ? null : "stale_bridge_state" };
+      writeFileSync(workbench, `#!/bin/sh\nprintf '%s' '${JSON.stringify({ ok: true, data })}'\n`);
+      writeFileSync(botctl, `#!/bin/sh\ncase "$1" in
+        ready) printf '%s' '${JSON.stringify(bot)}';;
+        targets) printf '%s' '${JSON.stringify(targets)}';;
+        *) exit 2;;
+      esac\n`);
+      return workbenchStatus(role);
+    };
+    const gap = await sample({ running: true, stage: "STARTING", unavailable: ["原生观察状态尚未恢复有效采样。"] }, true);
+    assert.deepEqual(gap.bot, { ready: false, reason: "stale_bridge_state" });
+    assert.equal(gap.quick, null);
+    assert.equal(gap.targets, null);
+    assert.equal(quickActionAvailability({ quick: gap.quick, botReady: false, submitting: false, jobActive: false }).idle, false);
+    const active = { running: true, stage: "IN_GAME", instance_id: "i", run_id: "r", character: { id: 7 }, map_id: 42 };
+    const bridgeOnly = await sample(active, false);
+    assert.equal(bridgeOnly.targets, null);
+    const allowed = quickActionAvailability({ quick: bridgeOnly.quick, botReady: false, submitting: false, jobActive: false });
+    assert.ok(allowed.idle && !allowed.combat && !allowed.move);
+    assert.equal((await sample({ ...active, character: { id: 8 } }, true)).targets, null);
+    assert.equal((await sample({ ...active, map_id: 44 }, true)).targets, null);
+    assert.equal((await sample(active, true)).targets?.hunt?.reason, "progress_stale");
   } finally {
     if (originalRoot === undefined) delete process.env.BEIDOU_REPOSITORY_ROOT;
     else process.env.BEIDOU_REPOSITORY_ROOT = originalRoot;

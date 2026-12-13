@@ -122,11 +122,13 @@ async function loadLogs(role: Pick<Role, "environment" | "name">, source: "conta
   return body || "（暂无日志）";
 }
 
-function statusText(status: unknown): string {
+function statusText(status: unknown, stale: boolean): string {
   if (typeof status !== "object" || status === null) return "未知";
   const root = status as Record<string, unknown>;
   const payload = typeof root.payload === "object" && root.payload !== null ? (root.payload as Record<string, unknown>) : root;
   const data = typeof payload.data === "object" && payload.data !== null ? (payload.data as Record<string, unknown>) : null;
+  if (data?.running === true && stale) return "运行中 · 原生采样过期";
+  if (data?.running === true && data.stage === "STARTING") return "运行中 · 等待原生采样";
   if (data && typeof data.status === "string") return data.status;
   if (data && typeof data.running === "boolean") return data.running ? "运行中" : "已停止";
   if (data && typeof data.stage === "string") return data.stage;
@@ -172,7 +174,7 @@ export default function Dashboard() {
   const [logs, setLogs] = useState("");
   const [logSource, setLogSource] = useState<"container" | "bot">("container");
   const [jobs, setJobs] = useState<Record<string, Job>>({});
-  const [huntRuns, setHuntRuns] = useState<Record<string, QuickContext>>({});
+  const [huntRuns, setHuntRuns] = useState<Record<string, QuickContext & { previousId?: string }>>({});
   const submittingRoles = useRef(new Set<string>());
   const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "stopping" | null>>({});
   const [idleFeedback, setIdleFeedback] = useState<Record<string, IdleFeedback | undefined>>({});
@@ -199,14 +201,16 @@ export default function Dashboard() {
     .join(",");
   const pendingAction = pendingActions[selectedId];
   const selectedStatus = status?.roleId === selectedId && status.containerId === selectedContainerId ? status : null;
-  const selectedStatusText = statusText(selectedStatus?.value);
+  const sampleStale = selectedStatus?.bot.reason === "stale_bridge_state";
+  const selectedStatusText = statusText(selectedStatus?.value, sampleStale);
   const moveMode = moveChoice ?? (selectedStatus?.targets ? "reference" : "legacy");
   const quick = selected?.running ? selectedStatus?.quick ?? null : null;
   const idle = idleNotice(idleFeedback[selectedId], selectedId, quick, job, selectedStatus?.bot.ready ?? null);
-  const jobPresentation = job && (job.action !== "idle" || idle) ? jobStatusPresentation(job) : null;
   const submitted = huntRuns[selectedId];
   const currentHuntRun = submitted && quick && submitted.instanceId === quick.instanceId &&
     submitted.characterId === quick.characterId && submitted.mapId === quick.mapId ? submitted.runId : undefined;
+  const jobPresentation = job && (job.action !== "idle" || idle) &&
+    (job.status !== "accepted" || (quick && currentHuntRun === quick.runId)) ? jobStatusPresentation(job) : null;
   const characterIdentity = quick ? { instanceId: quick.instanceId, characterId: quick.characterId } : null;
   const endpoint = selected ? `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}` : "";
   const botAvailability = selected
@@ -437,7 +441,8 @@ export default function Dashboard() {
         void refreshStatus();
       } else {
         if (body.action === "hunt" && quick) {
-          setHuntRuns((current) => ({ ...current, [roleId]: quick }));
+          const previousId = selectedStatus?.targets?.hunt?.requestId;
+          setHuntRuns((current) => ({ ...current, [roleId]: { ...quick, previousId } }));
         }
         setJobs((current) => ({ ...current, [response.job.role]: response.job }));
       }
@@ -648,19 +653,22 @@ export default function Dashboard() {
                         </p>
                       </>
                     )}
-                    {(quickTab === "combat" || quickTab === "hunt") && (
+                    {(quickTab === "combat" || quickTab === "hunt") && (sampleStale ? (
+                      <p className="hint warning" role="status">原生采样过期，暂时无法确认战斗或狩猎进度。请等待更新。</p>
+                    ) : (
                       <CombatForm disabled={!availability.combat} key={quick.mapId} quick={quick}
                         huntTab={quickTab === "hunt"} targets={selectedStatus?.targets ?? null}
                         run={(preference) => void submitAction({ action: "combat", ...preference })}
                         renderHunt={(selection, showHunt) => (
                           <HuntForm disabled={busy} botReady={botAvailability.enabled} quick={quick} selection={selection}
                             targets={selectedStatus?.targets ?? null} acceptedId={job?.huntRequestId} submittedRun={currentHuntRun}
+                            previousId={submitted?.previousId}
                             run={(preference) => {
                               showHunt();
                               void submitAction({ action: "hunt", ...preference });
                             }} />
                         )} />
-                    )}
+                    ))}
                     {quickTab === "supply" && (
                       <div className="tab-actions">
                         <button disabled={!availability.supply}
@@ -706,6 +714,8 @@ export default function Dashboard() {
                     )}
                   </div>
                 </div>
+              ) : sampleStale ? (
+                <p className="hint warning" role="status">当前角色尚未重新确认，暂时无法查看狩猎进度或发送快捷指令。采样恢复后会自动更新。</p>
               ) : <p className="hint">入图并确认当前角色后，可移动、战斗、组队或执行其它快捷指令。</p>}
             </section>
 

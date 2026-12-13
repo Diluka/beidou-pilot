@@ -254,14 +254,15 @@ local function consume_events(state, env)
     end
 end
 
-local function last_signal(task, env)
+local function last_signal(task, env, recheck_at)
     local fact = env.read(protocol.ack_topic(task.executor))
     local ack = fact and fact.value
     if task.params.hunt then
         -- 只认执行体本拍续发的 ACK；业务反馈的短 TTL 与存活无关。
-        if type(ack) ~= "table" or ack.task_id ~= task.id or ack.executor ~= task.executor
+        if type(ack) ~= "table" or ack.state ~= "running" or ack.task_id ~= task.id or ack.executor ~= task.executor
             or ack.map_id ~= task.params.map_id or ack.scene_generation ~= task.params.scene_generation
-            or fact.session_id and fact.session_id ~= ack.session_id or type(ack.sent_at) ~= "number" then return end
+            or fact.session_id and fact.session_id ~= ack.session_id or type(ack.sent_at) ~= "number"
+            or recheck_at and ack.sent_at < recheck_at then return end
         -- 原生时钟跨会话可比。折回调度器自己的活动时钟，重读同一条不会延后超时。
         local age = (env.real_now or env.now) - ack.sent_at
         if age >= 0 and age < protocol.ACK_TTL_MS / 1000 then return env.now - age, fact.session_id end
@@ -274,15 +275,29 @@ end
 
 local function check_liveness(state, env)
     local stale_ms = state.config.executor_stale_ms
+    -- ACK 有效期走原生时钟；失联预算只扣还没被加点、窗口等暂停排除的活动时间。
+    local now = env.real_now or env.now
+    local expired = state.last_real_step and now - state.last_real_step >= protocol.ACK_TTL_MS / 1000
+    local gap = env.now - (state.last_step or env.now)
+    state.last_step, state.last_real_step = env.now, now
     for _, id in ipairs(state.task_order) do
         local task = state.tasks[id]
         if task and task.state == "active" then
-            local seen, session = last_signal(task, env)
+            local goal = state.goals[task.goal_id]
+            -- 双执行体狩猎中，调度本身整段错过了 ACK 的有效期。仅扣除无法交换确认的间隔，
+            -- 不清零之前已累计的失联时间，也不把停顿或会话存活算作新 ACK。
+            if task.params.hunt and #goal.tasks > 1 and expired then
+                goal.recheck_at = now
+                task.unobserved = (task.unobserved or 0) + gap
+            end
+            local seen, session = last_signal(task, env, goal.recheck_at)
+            if goal.recheck_at then task.reconfirmed = seen ~= nil end
             if seen then
                 task.last_seen = math.max(task.last_seen, seen)
                 task.session_id = session or task.session_id
+                task.unobserved = nil
             end
-            if env.now - task.last_seen > stale_ms / 1000 then
+            if env.now - task.last_seen - (task.unobserved or 0) > stale_ms / 1000 then
                 complete_task(state, task, "failed", "executor_missing", env)
             end
         end
@@ -315,12 +330,14 @@ local function update_handlers(state, env)
         local goal = state.goals[id]
         local handler = goal and goal.state == "active" and state.handlers[goal.spec.kind]
         if handler and handler.update then
-            local ready = true
+            local ready, confirmed = true, true
             for _, task_id in ipairs(goal.tasks) do
                 local task = state.tasks[task_id]
                 if not task or task.state ~= "active" then ready = false; break end
+                if goal.recheck_at and not task.reconfirmed then confirmed = false end
             end
             if ready then
+                if confirmed then goal.recheck_at = nil end
                 local ok, decision = pcall(handler.update, goal, env)
                 if not ok then
                     publish_event(env, "agent.handler_error", {goal_id = id, reason = tostring(decision):sub(1, 240)})

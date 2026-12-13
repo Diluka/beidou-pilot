@@ -144,7 +144,7 @@ do
     assert(scheduler.step(s, e) and scheduler.goal_status(s, id).state == "active")
     e.now, e.real_now = 3.501, 107.501
     assert(scheduler.step(s, e) and scheduler.goal_status(s, id).reason == "executor_missing")
-    for key, bad in pairs({task_id="t2", executor="combat", map_id=9, scene_generation=5, session_id="other",
+    for key, bad in pairs({task_id="t2", executor="combat", map_id=9, scene_generation=5, session_id="other", state="stopped",
         sent_at=105.5}) do
         local state, env, goal, ack = trial()
         ack[key] = bad

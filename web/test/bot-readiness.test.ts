@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { botCommandAvailability, controllerStatus, parseBotctlReadiness } from "../lib/bot-readiness.ts";
+import { botCommandAvailability, controllerStatus, nativeSampleStale, parseBotctlReadiness } from "../lib/bot-readiness.ts";
 
 test("botctl ready 响应在边界转换为 Web 合同", () => {
   assert.deepEqual(parseBotctlReadiness({ ready: true, reason: null }), { ready: true, reason: null });
@@ -43,4 +43,20 @@ test("状态过期不能推断主控停止，也不建议直接重启", () => {
   assert.ok(!result.enabled && result.warning);
   assert.match(result.message, /状态已过期.*无法判断主控.*仍可请求停止/);
   assert.doesNotMatch(result.message, /已停止|未运行|script start/);
+});
+
+test("只把原生明确过期的采样与首次启动、普通查询故障区分开", () => {
+  const stale = { ready: false, reason: "stale_bridge_state" };
+  const unknown = { ready: false, reason: "workbench_status_failed" };
+  const client = (reason: string, running = true) => ({ ok: true, data: { running, stage: "STARTING", unavailable: [reason] } });
+  assert.equal(nativeSampleStale(client("原生观察状态尚未恢复有效采样。"), unknown), true);
+  assert.equal(nativeSampleStale(client("原生观察状态尚未发布。"), unknown), false);
+  assert.equal(nativeSampleStale(client(""), unknown), false);
+  assert.equal(nativeSampleStale(client("", false), stale), false);
+  assert.equal(nativeSampleStale(client(""), stale), true);
+  assert.equal(controllerStatus(stale), "机器人状态待确认");
+  const availability = botCommandAvailability(stale);
+  assert.ok(availability.warning && !availability.enabled);
+  assert.match(availability.message, /原生采样已过期.*无法确认机器人状态.*自动刷新/);
+  assert.doesNotMatch(availability.message, /已停止|未运行|正在启动|script start/);
 });

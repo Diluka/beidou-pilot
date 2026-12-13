@@ -71,6 +71,20 @@ def is_agent_sidecar(script):
     return has_bundled_module(script, AGENT_EXECUTORS) and not has_bundled_module(script, "lib.agent.manager")
 
 
+def hunt_scope(snapshot):
+    if not isinstance(snapshot, dict):
+        return None
+    session, map_id, scene = (snapshot.get(key) for key in ("session_id", "map_id", "scene_generation"))
+    if (
+        not isinstance(session, str)
+        or not session
+        or type(map_id) not in (int, float)
+        or type(scene) not in (int, float)
+    ):
+        return None
+    return session, map_id, scene
+
+
 def bot_readiness(data, state_path, now_ms):
     queue = state_path.parent / "queue"
     if not (queue / "done").is_dir() or not (queue / "rejected").is_dir():
@@ -178,6 +192,15 @@ def main(argv=None):
     def readiness():
         result = call("status")
         if result.returncode:
+            # 只透传桥明确报告的采样过期。未发布、身份不符和其它查询失败都不能当作长帧。
+            try:
+                failure = json.loads(result.stdout)
+            except json.JSONDecodeError:
+                failure = None
+            if isinstance(failure, dict) and failure.get("ok") is False:
+                error = failure.get("error")
+                if isinstance(error, dict) and error.get("code") == "stale_bridge_state":
+                    return False, "stale_bridge_state", False
             return False, "workbench_status_failed", False
         try:
             data = read_response(result.stdout)
@@ -368,7 +391,22 @@ def main(argv=None):
         if not path.exists():
             print("当前地图可移动对象尚未发布", file=sys.stderr)
             return 1
-        sys.stdout.write(path.read_text(encoding="utf-8"))
+        raw = path.read_text(encoding="utf-8")
+        # 角色重登同一地图时，旧狩猎可能尚未被本轮覆盖。仅在两份新版记录能明确比对时拦截。
+        try:
+            targets = json.loads(raw)
+        except json.JSONDecodeError:
+            targets = None  # 保留原始内容，沿用原有诊断入口。
+        scope = hunt_scope(targets)
+        if scope and targets.get("hunt_supported") is True and isinstance(targets.get("hunt"), dict):
+            try:
+                current = hunt_scope(json.loads(path.with_name("state.json").read_text(encoding="utf-8")))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                current = None  # ready 独立校验心跳；未知不等于已确认失配。
+            if current and current != scope:
+                print("狩猎目标与当前主控会话或场景不符，请等待更新。", file=sys.stderr)
+                return 1
+        sys.stdout.write(raw)
         return 0
     if args.command == "legacy":
         result = call("start", "--legacy")

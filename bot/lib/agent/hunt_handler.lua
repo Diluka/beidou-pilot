@@ -290,9 +290,13 @@ local function direct(goal, env)
     local c = world.character
     local a = band.current(env, spec)
     if a and a.goal_id ~= goal.id then a = nil end
-    if (a and a.scope_seq) ~= (s.order and s.order.scope_seq) then
-        -- 只保留同场导航与原请求偏好；连暂停前的旧战场也不得带到下一轮。
+    local changed = (a and a.scope_seq) ~= (s.order and s.order.scope_seq)
+    local stale = goal.recheck_at and (s.resume or s.order and s.order.phase ~= "paused")
+    if changed or stale then
+        -- 换区或停帧后只保留同场导航与原请求偏好，不恢复旧战场、路线和暂停快照。
+        -- 同一分区的入区期限仍按原始时钟计算，停帧不能延长它。
         s = {version = s.version, types = s.types, graph = s.graph, spawns = s.spawns,
+            entry_at = not changed and s.entry_at or nil,
             blocked_edges = s.blocked_edges, blocked = s.blocked, skipped = {}, excluded = {}, visited = {}}
         goal.runtime = s
     end
@@ -309,7 +313,8 @@ local function direct(goal, env)
     local fight = s.order and feedback(env, s.order, "combat")
     local routing
     if a then
-        if a.phase == "hold" then return pause(goal, env, "coord_hold") end
+        -- coord_hold 允许收尾已承诺的跨台动作；停帧后不能再依靠旧路线收尾。
+        if a.phase == "hold" then return pause(goal, env, goal.recheck_at and "executor_recheck" or "coord_hold") end
         if s.order and s.order.reason == "band_unreachable" then return end
         local now = env.real_now or env.now
         -- 已有区内目的地的有效路线允许借道；击退离开战场或等待点则重新定位。
@@ -320,6 +325,7 @@ local function direct(goal, env)
         end
         if s.entry_at and now - s.entry_at >= ENTRY_TIMEOUT then return pause(goal, env, "band_unreachable") end
     end
+    if goal.recheck_at then return pause(goal, env, "executor_recheck") end
     if world.monsters_complete ~= true or not world.mobs then return pause(goal, env, "monsters_incomplete") end
     local loadout, reason = skills.loadout(c, world.inventory_info, spec)
     if not loadout then return pause(goal, env, reason) end

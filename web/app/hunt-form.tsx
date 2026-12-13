@@ -24,18 +24,20 @@ const reasons: Record<string, string> = {
   character_dead: "角色已死亡", cancelled: "已取消", superseded: "已切换到新指令",
   character_changed: "当前角色已变化", session_changed: "机器人会话已变化", goal_cancelled: "已取消狩猎",
   movement_priority: "等待当前移动结束", terrain_unavailable: "等待地图地形信息恢复",
+  progress_stale: "尚未收到最新狩猎进度，等待更新", executor_recheck: "等待移动和战斗重新确认",
   directive_unavailable: "无法发布狩猎指令，请检查机器人日志",
   executor_missing: "移动或战斗执行器未就绪", resource_unavailable: "暂时无法分配动作资源",
   handler_error: "狩猎指挥异常，请查看机器人日志", failed: "狩猎任务失败，请查看机器人日志",
 };
 
-export default function HuntForm({ disabled, botReady, quick, targets, acceptedId: receiptId, submittedRun, run, selection }: {
+export default function HuntForm({ disabled, botReady, quick, targets, acceptedId: receiptId, submittedRun, previousId, run, selection }: {
   disabled: boolean;
   botReady: boolean;
   quick: QuickContext;
   targets: MoveTargets | null;
   acceptedId?: string;
   submittedRun?: string;
+  previousId?: string;
   selection: MobSelection;
   run: (preference: HuntPreference) => void;
 }) {
@@ -52,11 +54,12 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
 
   // 同名工作台重建后，旧运行的受理回执不能再阻止新实例启动狩猎。
   const acceptedId = submittedRun === quick.runId ? receiptId : undefined;
-  // 新一轮刚受理时，上一轮的停止回执可能还在目标快照里。
-  const hunt = acceptedId && targets.hunt?.phase === "stopped" && acceptedId !== targets.hunt.requestId
-    ? undefined : targets.hunt;
+  // 只屏蔽点击前已知的旧请求。补给归来或聊天接管会产生新号，不能一直等原网页请求。
+  const another = acceptedId && targets.hunt && targets.hunt.requestId !== acceptedId;
+  const hunt = another && targets.hunt?.requestId === previousId ? undefined : targets.hunt;
   const pending = !!acceptedId && !hunt;
   const active = hunt && hunt.phase !== "stopped";
+  const rechecking = hunt?.phase === "paused" && (hunt.reason === "progress_stale" || hunt.reason === "executor_recheck");
   const travelling = hunt?.phase === "travel" || hunt?.phase === "scout";
   const dual = targets.huntLoadoutSupported;
   const manual = !!(skillText || (dual && areaText));
@@ -86,13 +89,15 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
         ...(hpFloor !== undefined && { hpFloor }),
       });
     }}>
-      {pending && <p className="hint" role="status">狩猎请求已受理，尚未读到进展。请先核对角色状态，不要重复提交。</p>}
+      {pending && <p className="hint" role="status">
+        {another && "当前快照来自另一轮狩猎。"}狩猎请求已受理，尚未读到进展。请先核对角色状态，不要重复提交。
+      </p>}
       {hunt && <div role="status">
-        {acceptedId && acceptedId !== hunt.requestId && <p className="hint warning">以下状态来自另一轮狩猎，与上次网页受理的请求不同。</p>}
+        {another && <p className="hint warning">以下是主控报告的另一轮狩猎，与上次网页受理的请求不同。</p>}
         <strong>{phases[hunt.phase] ?? "等待狩猎状态"}</strong>
         {hunt.reason && ` · ${reasons[hunt.reason] ?? combatReason(hunt.reason)}`}
         {hunt.mobIds && <p className="hint">主攻：{mobTypeNames(hunt.mobIds, targets.mobTypes)}</p>}
-        <p className="hint">
+        {!rechecking && <p className="hint">
           {hunt.platform !== undefined && `平台 ${hunt.platform} · `}
           {hunt.phase === "fight" && `区内${hunt.mobIds ? "主攻" : "可选"} ${hunt.count} 只 · `}
           {hunt.phase === "travel" && `目标区域${hunt.mobIds ? "主攻" : ""} ${hunt.count} 只 · `}
@@ -100,13 +105,13 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
           {travelling && hunt.avoidDamage !== undefined && (hunt.avoidDamage ? "沿途防御 · " : "只赶路 · ")}
           {hunt.hpFloor !== undefined && `HP 下限 ${Number((hunt.hpFloor * 100).toFixed(2))}% · `}
           指令版本 {hunt.version}
-        </p>
-        <p className="hint">
+        </p>}
+        {!rechecking && <p className="hint">
           {hunt.tactic && tactics[hunt.tactic] && `策略：${tactics[hunt.tactic]} · `}
           {hunt.skillId > 0 && `${targets.skills.find((item) => item.id === hunt.skillId)?.name ?? `技能 ${hunt.skillId}`} · `}
           {hunt.targetId > 0 && `${targets.mobs.find((item) => item.objectId === hunt.targetId)?.label ?? `怪物 ${hunt.targetId}`} · `}
           已请求攻击 {hunt.attacks} 次{hunt.hits > 0 && ` · 观察到目标掉血 ${hunt.hits} 次`}
-        </p>
+        </p>}
       </div>}
       {active ? <p className="hint">点击上方「停止」结束本轮狩猎。切换标签页不会停止狩猎。</p> : <>
         <p className="hint">先清附近，再前往当前地图上怪物集中的区域。没有合适目标时等待刷新或探路。</p>
