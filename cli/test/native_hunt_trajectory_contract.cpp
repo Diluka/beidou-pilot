@@ -185,16 +185,22 @@ int main() {
     std::uint32_t nearCount = 0;
     assert(PhysicalNearCandidates(1452051, 3001004, nearDistances, nearCount));
     assert(nearCount == 2 && nearDistances[0] == 30 && nearDistances[1] == 65);
+    assert(PhysicalNearCandidates(1462003, 3001005, nearDistances, nearCount));
+    assert(nearCount == 2 && nearDistances[0] == 30 && nearDistances[1] == 65);
+    assert(!PhysicalNearCandidates(1462003, 4001344, nearDistances, nearCount));
+    assert(!PhysicalNearCandidates(1462020, 3001004, nearDistances, nearCount));
     assert(PhysicalNearCandidates(1472061, 4001344, nearDistances, nearCount));
     assert(nearCount == 1 && nearDistances[0] == 65);
     assert(!PhysicalNearCandidates(1452051, 0, nearDistances, nearCount) && nearCount == 0);
     for (std::int32_t level = 0; level <= 8; ++level) {
         assert(ValidPhysicalFarDistance(1452051, 3001005, 300 + level * 15));
+        assert(ValidPhysicalFarDistance(1462003, 3001004, 300 + level * 15));
         assert(ValidPhysicalFarDistance(1472061, 4001344, 200 + level * 25));
     }
     assert(!ValidPhysicalFarDistance(1452051, 3001005, 299));
     assert(!ValidPhysicalFarDistance(1452051, 3001005, 301));
     assert(!ValidPhysicalFarDistance(1452051, 3001005, 435));
+    assert(!ValidPhysicalFarDistance(1462003, 3001005, 421));
     assert(!ValidPhysicalFarDistance(1472061, 4001344, 199));
     assert(!ValidPhysicalFarDistance(1472061, 4001344, 210));
     assert(!ValidPhysicalFarDistance(1472061, 4001344, 425));
@@ -232,6 +238,11 @@ int main() {
     assert(physical.rays[1].nearDistance == 65 && physical.rays[1].requestedEnd.x == 154
            && physical.rays[1].endpointKnown && physical.rays[1].status == Status::Clear);
     assert(physicalRectCalls == 1 && physicalCalls == 2);
+
+    physicalCalls = 0;
+    physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1462003, 3001005, 420, Direction::Right,
+                                          physicalRead, physicalRect, allClear);
+    assert(physical.status == Status::Clear && physical.rayCount == 2 && physicalCalls == 2 && physicalRectCalls == 2);
 
     physicalCalls = 0;
     const auto mixed = [&](std::uintptr_t, std::int32_t, std::int32_t, std::int32_t& ex, std::int32_t&, std::int32_t,

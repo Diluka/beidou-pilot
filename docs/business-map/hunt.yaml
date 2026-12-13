@@ -22,7 +22,8 @@ nodes:
       - {kind: file, value: bot/lib/combat/mob_filter.lua, description: 按类型决定主攻目标，保留其它怪物的现场信息。}
       - {kind: file, value: bot/lib/combat/space.lua, description: 目标平台与附近平台共用站位空间判定。}
       - {kind: file, value: bot/lib/combat/tactics.lua, description: 按职业选择所需的战斗技巧。}
-      - {kind: file, value: bot/lib/combat/bow.lua, description: 单怪贴身时连续攻击，分开后接射。}
+      - {kind: file, value: bot/lib/combat/bow.lua, description: 弓手和弩手共用单怪贴身连续攻击，分开后接射。}
+      - {kind: file, value: bot/lib/hunt_range.lua, description: 按实际弓弩形象、弹药和动作框判断近身与投射。}
       - {kind: file, value: bot/lib/combat/jump_throw.lua, description: 专用战斗起跳与上升窗口。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 到达只报告阶段结果，不独自结束狩猎。}
   - id: hunt.coordination
@@ -75,7 +76,7 @@ flows:
       - {id: check, kind: decision, name: 现在能继续狩猎吗, summary: 检查停止指令、执行体存活、生命、资源和现场信息。, notes: 站位反馈过期时不沿用旧位置；只有超过 3 个活动秒没有有效的执行确认才判失联。停止、新命令、换图、死亡或触及 HP 下限立即结束本图执行并放键。只有死亡时仍在执行的狩猎可在复活后由主控重新安排；已因低血量停止的不重启。缺蓝、缺弹药且无替代技能时暂停。怪物列表没读全就不判清空。}
       - {id: scope, kind: decision, name: 这次狩猎需要分区吗, concept: hunt.coordination, summary: 独立时全图选场；分区时先确认停手和实际入区。, notes: 角色始终自己决定如何移动、战斗和自保。协调中止只解除范围，停止或已被替换的任务不能重来。}
       - {id: local, kind: decision, name: 本区还有合适的怪吗, summary: 附近能打到的飞行怪不要求脚下有平台。, notes: 初始窗口左右各 200、上下各 120 像素。地面怪同平台优先，邻层只选当前就能打到的。飞行怪以同端资源核实，不能根据一次离地或跳跃推断。战斗按当前受击框、朝向、射程和弹道复核；飞行怪只允许在已到达的接战平台局部调整，不跨层尾追。若整区连续两次观察为空或剩余对象都受阻，再比较下一群。}
-      - {id: fight, kind: action, name: 有机会就保持攻击意图, summary: 先顺着当前方向清怪，掉层后从实际落点重新选场。, notes: 由原版决定出手和命中，观察掉血不阻塞。战斗走位也能沿路清障，不为杂怪另找站位。未偏离战场时不因别处多刷几只就折返。能覆盖多只才优先群攻，只有群攻也能出手。所有职业都可从邻台接战。只启用本职业技巧：弓手单怪贴身时持续朝它攻击，未击退也不按次数退让，拉开后接射；多怪再评估站位。拳套飞侠只能在授权的战斗起跳后尝试一次初升投镖。普通导航跳跃和攀绳期间不攻击。}
+      - {id: fight, kind: action, name: 有机会就保持攻击意图, summary: 先顺着当前方向清怪，掉层后从实际落点重新选场。, notes: 由原版决定出手和命中，观察掉血不阻塞。战斗走位也能沿路清障，不为杂怪另找站位。未偏离战场时不因别处多刷几只就折返。能覆盖多只才优先群攻，只有群攻也能出手。所有职业都可从邻台接战。只启用本职业技巧：弓手和弩手按各自的动作框与箭矢判断，单怪贴身时持续朝它攻击，未击退也不按次数退让，拉开后接射；多怪再评估站位。拳套飞侠只能在授权的战斗起跳后尝试一次初升投镖。普通导航跳跃和攀绳期间不攻击。}
       - {id: pick, kind: decision, name: 下一群在哪里, summary: 主攻偏好决定去向，能原地接战就先打。, concept: hunt.destination, notes: 未选则不限。按本图怪物模板号匹配当拍实例，刷新后新出现的同类也参与。其它怪不吸引转场，不单独追击；挡路时允许清理，群攻覆盖的其它怪也能一起打。}
       - {id: travel, kind: decision, name: 途中继续走还是改道, summary: 边走边评估，沿途只打挡路怪。进入详图看切换条件。, concept: hunt.redirect, notes: 选场和移动只比较可执行的路线。抓绳、攀爬、离绳分段规划；某一段失败就另找路，不再把同一根整绳当成捷径。平台交叠太窄不能直跳时可从侧面助跑上跳。沿途只处理当前行走段威胁。改道只更新指令，不重开任务。能接战时不必走到怪群中心。}
       - {id: scout, kind: action, name: 等刷新，必要时探路, summary: 只探查匹配主攻类型的刷怪点。, notes: 完整观察只代表客户端当前列表。静态刷怪点不计入活怪数；没有目标时保留偏好，等待下一次刷新，不放宽类型。探路和转场均按沿途防御开关处理眼前障碍。}

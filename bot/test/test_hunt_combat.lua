@@ -189,35 +189,57 @@ package.loaded["lib.combat.bow"], package.loaded["lib.combat.jump_throw"] = nil,
 assert(not techniques(session, 200) and not techniques(session, 420))
 assert(not package.loaded["lib.combat.bow"] and not package.loaded["lib.combat.jump_throw"])
 assert(techniques(session, 300).contact and not package.loaded["lib.combat.jump_throw"])
-assert(techniques(session, 312).contact and not techniques(session, 320))
+local archery = techniques(session, 312)
+for _, job in ipairs({320, 321, 322}) do
+    assert(techniques(session, job) == archery and not package.loaded["lib.combat.jump_throw"])
+end
 package.loaded["lib.combat.bow"] = nil
 assert(techniques(session, 400).can_start and not package.loaded["lib.combat.bow"])
 assert(not techniques(session, 100))
 package.loaded["lib.combat.bow"], package.loaded["lib.combat.jump_throw"] = saved_bow, saved_claw
-local function bow()
+local function bow(job)
     local t = setup(true)
-    t.c.job, t.c.on_rope = 300, false
-    t.c.attack_profile = {family = "bow", weapon_id = 1452051, action_set = 3, move_action = 8}
+    local crossbow = job and job >= 320
+    local weapon = crossbow and 1462003 or 1452051
+    t.c.job, t.c.on_rope = job or 300, false
+    t.c.attack_profile = {family = crossbow and "crossBow" or "bow", weapon_id = weapon,
+        action_set = crossbow and 4 or 3, move_action = 8}
     t.c.skills = {[3000002] = {level=8}, [3001005] = {level=4,resource={mpCon=10,damage=98,bulletCount=2}}}
-    t.w.inventory_info = {status="ok",checksums_valid=true,equipped={{slot=-11,item_id=1452051}},
-        items={{item_id=2060000,quantity=400}}}
+    t.w.inventory_info = {status="ok",checksums_valid=true,equipped={{slot=-11,item_id=weapon}},
+        items={{item_id=crossbow and 2061000 or 2060000,quantity=400}}}
     t.w.mobs = {mob(10,25),mob(11,180)}
     t.order(1,"fight")
     return t
 end
-e = bow()
-for i=1,20 do
-    e.c.action_idle = i%2 == 0
-    s = e.step(1.1)
-    assert(s.tactic == "bow_contact" and s.hold_position and s.target_id == 10 and not s.x)
-    assert(e.held == 3001005 and s.phase == "engaged" and not s.jump_id and s.dead_zone_samples == 0)
+for _, job in ipairs({300, 320, 321, 322}) do
+    e = bow(job)
+    for i=1,20 do
+        e.c.action_idle = i%2 == 0
+        s = e.step(1.1)
+        assert(s.tactic == "bow_contact" and s.hold_position and s.target_id == 10 and not s.x)
+        assert(e.held == 3001005 and s.phase == "engaged" and not s.jump_id and s.dead_zone_samples == 0)
+    end
+    e.w.mobs[1] = mob(10,112)
+    e.w.mobs[2] = mob(11,102)
+    s = e.step()
+    assert(s.target_id == 10 and s.tactic == "single" and e.held == 3001005 and not s.hold_position)
+    e.w.mobs = {mob(10,20),mob(12,-25)}
+    assert(e.step().tactic ~= "bow_contact" and not e.held)
 end
-e.w.mobs[1] = mob(10,112)
-e.w.mobs[2] = mob(11,102)
-s = e.step()
-assert(s.target_id == 10 and s.tactic == "single" and e.held == 3001005 and not s.hold_position)
-e.w.mobs = {mob(10,20),mob(12,-25)}
-assert(e.step().tactic ~= "bow_contact" and not e.held)
+e = bow(320)
+e.w.inventory_info.items = {{item_id=2060000,quantity=2000},{item_id=2061000,quantity=1}}
+assert(e.step().reason == "projectile_ammo_unverified" and not e.held)
+e.w.inventory_info.items[2].quantity = 2
+assert(e.step().tactic == "bow_contact" and e.held == 3001005)
+e.c.attack_profile.family = "bow"
+assert(e.step().phase == "paused" and not e.held)
+e = bow(320)
+e.task.skill_id = 3001004
+e.c.skills[3001004] = {level=1, resource={mpCon=7,damage=190}}
+e.w.inventory_info.items[1].quantity = 1
+assert(e.step().tactic == "bow_contact" and e.held == 3001004)
+e.w.mobs[1] = mob(10,120)
+assert(e.step().tactic == "single" and e.held == 3001004)
 e = bow()
 e.w.mobs[1] = mob(10,-25)
 assert(e.step().reason == "left" and not e.held)
