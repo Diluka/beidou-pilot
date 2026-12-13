@@ -2,7 +2,7 @@
 --
 -- 职责：
 --  1. 通过 context.plugins 启动并监督 scheduler / movement / combat 执行体会话；
---  2. 消费宿主邮箱里的快捷命令，把可映射的命令转换成 Goal 请求；
+--  2. 统一消费宿主邮箱与游戏内指令，把可映射的命令转换成 Goal 请求；
 --  3. 把 Goal 终态回写成邮箱回执/移动结果；
 --  4. 发布 state.json，供 botctl/Web 判断机器人在线。
 --
@@ -11,6 +11,7 @@ local protocol = require("lib.agent.protocol")
 local defaults = require("defaults")
 local io_module = require("lib.io")
 local receipts = require("lib.receipts")
+local chat = require("lib.agent.chat")
 local world_module = require("lib.world")
 local terrain = require("lib.terrain")
 local skills = require("lib.combat.skills")
@@ -565,15 +566,19 @@ local function publish_request(context, state, request)
     context.shared.publish(REQUEST_TOPIC, request, REQUEST_TTL_MS, "role")
 end
 
+local function reply_command(context, command)
+    if command.sender then chat.receipt(context, command) else receipts.offer(context, command) end
+end
+
 local function reject_command(context, command, reason)
     command._ok, command._reason = false, tostring(reason or "rejected")
-    receipts.offer(context, command)
+    reply_command(context, command)
     return false
 end
 
 local function accept_command(context, command)
     command._ok = true
-    receipts.offer(context, command)
+    reply_command(context, command)
     return true
 end
 
@@ -786,13 +791,19 @@ local function handle_command(context, state, command, now)
             or (command.character_id and tonumber(command.character_id) ~= actor.id) then
             return reject_command(context, command, "identity_changed")
         end
-        if command.kind == "supply" and worker.job and worker.job.kind == "supply" then
-            if worker.job.id then return reject_command(context, command, "supply_busy") end
-            worker.job.id = command.id
-            return accept_command(context, command)
-        end
-        if command.kind == "supply" and not maintenance.can_supply(worker) then
-            return reject_command(context, command, "supply_catalog_unavailable")
+        if command.kind == "supply" then
+            local active = worker.job and worker.job.kind == "supply"
+            if active and worker.job.id then return reject_command(context, command, "supply_busy") end
+            if not active and not maintenance.can_supply(worker) then
+                return reject_command(context, command, "supply_catalog_unavailable")
+            end
+            if command.sender and not chat.request(context, "supply", command) then
+                return reject_command(context, command, "supply_slot_unavailable")
+            end
+            if active then
+                worker.job.id = command.id
+                return accept_command(context, command)
+            end
         end
         cancel_active(context, state, "superseded")
         state.profession.refuge, state.profession.landing = nil, nil
@@ -807,13 +818,23 @@ end
 
 local function poll_commands(context, state, now)
     local commands = io_module.poll(context, now)
+    chat.poll(context, state, commands)
+    -- 同一拍先选出最新的控制意图，避免先启动旧目标（尤其是补给）再立即撤销。
+    -- 毫秒相同按收件顺序；查询和复活独立处理，格式错误不替换目标。
+    local latest
     for _, command in ipairs(commands) do
-        if command._ok then
+        if not command._ok then
+            if not command._skip_receipt then receipts.offer(context, command) end
+        elseif command.kind == "status" or command.kind == "revive" then
             handle_command(context, state, command, now)
-        elseif not command._skip_receipt then
-            receipts.offer(context, command)
+        elseif not latest or (command.created_ms or 0) >= (latest.created_ms or 0) then
+            if latest then reject_command(context, latest, "superseded") end
+            latest = command
+        else
+            reject_command(context, command, "superseded")
         end
     end
+    if latest then handle_command(context, state, latest, now) end
 end
 
 local function read_status(context)

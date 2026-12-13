@@ -224,6 +224,22 @@ class BeiDouTickAdapter final : public MapleControl::TickAdapter {
 public:
     const MapleControl::State& Observe() const override { return previousState; }
 
+    MapleControl::Value PollChat() override { return BeiDouBridge::NativeChatReply::PollChat(); }
+
+    void ReleaseChat() override { BeiDouBridge::NativeChatReply::ReleaseChat(); }
+
+    MapleControl::Value ChatInfo() const override { return BeiDouBridge::NativeChatReply::ChatInfo(); }
+
+    bool SendChat(const std::string& target, const std::string& text, std::string& error) override {
+        return BeiDouBridge::NativeChatReply::SendChat(target, text, error);
+    }
+
+    bool ChangeChannel(std::uint32_t channel, std::string& error) override {
+        if (BeiDouBridge::NativeChatQueue::EnqueueChangeChannel(channel - 1)) return true;
+        error = "chat_queue_full";
+        return false;
+    }
+
     MapleControl::Fact AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft,
                                      std::int32_t farDistance) const override;
 

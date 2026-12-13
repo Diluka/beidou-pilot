@@ -192,9 +192,10 @@ nodes:
   - id: script-execution.quest-handoff
     kind: scenario
     name: 明确任务的外部控制权交接
-    summary: 原生聊天桥把带时间和 run_id 的 #任务 意图写入固定槽；容器编排器从原版 Quest IMG 解析任意精确任务，以当前任务、背包和角色事实规划步骤，仅在需要副作用时持有实例级控制租约。与驻留主控交接时撤回旧行为授权，核对场景、旧门户结果与放键，保留无冲突生存；运行既有 travel、NPC 接近、对话、狩猎、拾取和物品使用步骤。交互需要单独的短期授权；授权过期不解除结果未知时的暂停，也不重放。
+    summary: 新版 Lua 聊天模块或旧版原生桥把带时间和 run_id 的 #任务 意图写入固定槽；容器编排器从原版 Quest IMG 解析任意精确任务，以当前任务、背包和角色事实规划步骤，仅在需要副作用时持有实例级控制租约。与驻留主控交接时撤回旧行为授权，核对场景、旧门户结果与放键，保留无冲突生存；运行既有 travel、NPC 接近、对话、狩猎、拾取和物品使用步骤。交互需要单独的短期授权；授权过期不解除结果未知时的暂停，也不重放。
     aliases: ["#任务", quest supervisor, 任务编排]
     anchors:
+      - {kind: file, value: bot/lib/agent/chat.lua, description: 新主控提交玩家的任务查询或精确选择。}
       - kind: symbol
         file: beidou-ijl15/ezorsia/NativeChatReply.cpp
         value: WriteQuestRequest

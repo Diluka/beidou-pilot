@@ -50,9 +50,6 @@ constexpr unsigned short kWhisperSendOpcode = 0x0078;
 constexpr unsigned char kWhisperSendFlag = 0x02 | 0x04; // whisper | request
 constexpr unsigned char kFindRequestFlag = 0x01 | 0x04; // location | request
 
-// The server validates string length in characters; at two bytes per CJK
-// character this byte cap stays well below its 127-character limit.
-constexpr std::size_t kMaxTextBytes = 120;
 constexpr std::size_t kMaxQueueLength = 64;
 // Larger margin above the server's 200 ms chat throttle: bursts of replies
 // were being lost at 250 ms on real clients.
@@ -203,7 +200,7 @@ bool EnqueueChangeChannel(std::uint32_t zeroBasedChannel) {
 
 bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& cp936WhisperTarget,
              std::function<bool()> stillValid, std::function<void()> onSent) {
-    if (cp936Text.empty() || cp936Text.size() > kMaxTextBytes) return false;
+    if (cp936Text.empty() || cp936Text.size() > MaxTextBytes) return false;
     if (channel == Channel::Whisper && cp936WhisperTarget.empty()) return false;
     if (queue.size() >= kMaxQueueLength) return false;
     Entry entry;

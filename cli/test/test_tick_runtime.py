@@ -179,6 +179,9 @@ end
     def test_cross_session_event_bus_orders_events_and_discards_unaccepted_drafts(self) -> None:
         self.run_contract("event-bus")
 
+    def test_chat_has_one_receiver_and_allows_independent_action_senders(self) -> None:
+        self.run_contract("chat-sessions")
+
     def test_plugin_sessions_start_stop_and_rejections(self) -> None:
         self.run_contract("plugin-sessions")
 

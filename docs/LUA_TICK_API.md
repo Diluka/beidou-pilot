@@ -41,6 +41,28 @@ end
 
 策略文件仍采用唯一顶层 `main(context)` 和既有 `@option` 参数规则。CLI 注入 `options` 和初始 `scene` 身份锚点；原生 tick 引擎随后维护当前只读 `scene`，调用方已有的 `route` 等额外上下文按原规则保留。编译结果返回 `{main=main, context=__beidou_context}`，不在装载阶段执行 `main`；初始 `scene` 身份由原生 tick 引擎核对。
 
+### 游戏聊天
+
+只有普通动作脚本的 `main(context)` 可调用只读的 `context.chat`，观察者和插件没有这个入口。它是消息收发接口，不是历史记录或 `game.chat` 观察快照。最小收件示例（在没有其他收件脚本的角色上运行）：
+
+```lua
+function main(context)
+    local messages, reason = context.chat.poll()
+    if not messages then return "failed", reason end
+    for _, message in ipairs(messages) do
+        if message.text == "#ping" then
+            local ok, err = context.chat.whisper(message.sender, "pong")
+            if not ok then return "failed", err end
+            return "done"
+        end
+    end
+end
+```
+
+- `poll()` 首次成功即接管**后续**私聊和队聊；同客户端只允许一个接收会话，已被占用返回 `nil, "chat_busy"`。按到达顺序取走全部未读消息，没有时返回空数组。每条含 `id`、`created_ms`（本端接收时的 Unix 毫秒）、`channel`（`whisper` / `party`）、`sender`、`text`（UTF-8）、`bytes`（正文原始 CP936 字节数）。GUI 暂存最近 64 条，溢出丢最早一条并记录。会话结束、取消或出错时清空未读并释放接收权。没有接收者时沿用原生兼容指令，不向后续会话补投。
+- `info()` 返回当前可读的 `map_name`、显示频道 `channel`、升下一级所需经验 `exp_required`；未知字段缺省。读操作失败返回 `nil, reason`。
+- `whisper("玩家名", "你好")`、`party("准备好了")`、`change_channel(2)` 不要求接收权。频道是 1～20 的整数。发送目标和正文分别最多 64 和 512 个 UTF-8 字节，不能为空或含 NUL、CR、LF；还须可无损转为 CP936，正文转码后最多 120 字节。成功 `true` **只表示已入原生队列**，不保证送达或切换成功。失败返回 `false, reason`，如 `invalid_target`、`invalid_text`、`chat_encoding`、`chat_too_long`、`invalid_channel`、`chat_queue_full`。不支持的适配器返回 `unsupported`。收发即时生效，不随玩家动作草稿撤销，也不占用动作槽。
+
 ### 同一角色的会话间共享事实
 
 `context.state` 始终是本会话私有表。动作与受管观察会话可通过 `context.shared` 交换少量事实，不共享 Lua 对象、不授予任何动作权限。两个函数仅在同一运行实例中、可核验为会话绑定角色的 `main(context)` 调用期间可用。
@@ -146,6 +168,7 @@ end
 | `context.previous_observation` | 受管观察者重启时，同 Runtime 中同 ID、明确绑定相同实例和角色的上一会话最后一次被接受回调返回值的只读副本；不存在则为 `nil`。结束、失败、超限或日志写入失败的回调不更新。加载失败后重试仍保留原值；不继承 Lua 状态或动作 |
 | `context.options` | 策略参数及有效默认值；脚本未声明参数时为空表 |
 | `context.events` | 只读；客户端进程内跨会话事件总线，`publish/poll` 契约见下文 |
+| `context.chat` | 普通动作会话的只读[游戏聊天接口](#游戏聊天)；收件为单会话独占 |
 | `context.plugins` | 只读；主控会话创建/停止独立 tick 插件会话，`start/stop` 契约见下文 |
 | `context.scene` | 原生维护的当前只读静态场景；身份和 `terrain` 随地图及场景代次更新，与动态实体领域 `context.game.scene` 分开 |
 | `context.route` | 调用方在启动会话前注入的预计算腿序列，可由原生只读路线查询提供；无路线不伪造 |
@@ -186,7 +209,7 @@ end
 | `game.world` | `instance_id/scene_generation/ready/in_game/map_id`；既有角色快照位置仍提供 `x/y` 和 `position={x,y}`，`facing` 沿用 `Left/Right`；`settled/dead/revive_requestable` 未知时不提供。新实体运动字段不挂在此领域，GUI `settled` 保持未知 |
 | `game.scene` | `players/monsters/npcs/projectiles/drops` 的实体列表按本端支持范围提供，各行共享可移动物体的位置与向量契约；怪物项可带 `controlled`（本端是否持有该怪物控制权）：GUI 端保持未知；集合或字段不可读保留未知，不把不支持的集合写成空列表；完整性按本端实际能力声明 |
 | `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域。普通装备的 `equipment` 含 opaque `object_ref`、`body_slots`、实际实例 RUC/CUC、四维、HP/MP、攻魔、防御、命中/回避/hands/速度/跳跃、静态武器 `attack_speed`、十进制字符串 `expiration`、`instance_fingerprint`，以及 `requirements_known` 和静态 IMG `requirements={level,job,strength,dexterity,intelligence,luck,pop}`；未知要求或武器攻速不补零为已知。任务动态性仍遵循本端来源声明 |
-| `game.chat` | 按本端可读能力；不支持时明确 `status="unsupported"`，不是空聊天记录 |
+| `game.chat` | GUI 不提供历史快照，`status="unsupported"`；实时收发用 [context.chat](#游戏聊天) |
 | `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致，不增加窗口动作 API。tick Lua 暂无 `player.interact` 入口，GUI 的原生对话命令另行可用 |
 
 `game.character.party` 是当前 GUI 登录角色的只读队伍观察。只有 `status="joined"` 时才有正整数 `id`（游戏队号）和含本人的 `member_ids`（1～6 个角色 ID，数值升序，不表示队长或队伍槽序）。单人建队也可能是 `joined`。`status="none"` 表示已确认退队、被踢或解散，`unknown` 或字段缺失表示本次登录尚无可信信息。不能把邀请、接受请求、血量公告或同图玩家当作名册。`generation` 在成员或队伍身份变化时更新，不能跨客户端比较；普通换图或仅换队长不会重排。名册不表示在线、同图或正在狩猎，仍需另行核实。没有新增组队动作。

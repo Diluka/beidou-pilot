@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include "Observation.h"
+
 namespace BeiDouBridge {
 namespace NativeChatReply {
 
-// Reads one decoded incoming packet before the client dispatches it. When the
-// packet is an incoming whisper that asks for the local character's location,
-// replies to the sender with the current map name through the client's own
-// send packet routine. The packet is only read; the caller keeps ownership and
-// still dispatches it.
+// The first poll takes over incoming whispers and party messages from the
+// legacy handler. TickRuntime owns the reader's lifetime. All strings are UTF-8.
+MapleControl::Value PollChat();
+void ReleaseChat();
+MapleControl::Value ChatInfo();
+bool SendChat(const std::string& target, const std::string& text, std::string& error);
+
+// Reads a decoded packet without changing the client's normal dispatch.
 void OnPacket(void* packet);
 
 // Advances delayed chat work from the game update hook: forwards external

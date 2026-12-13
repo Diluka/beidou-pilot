@@ -147,6 +147,10 @@ void PushValue(lua_State* lua, const Value& value) {
 constexpr std::size_t kSharedFactCount = 32;
 constexpr std::size_t kSharedFactBytes = 1024;
 
+// Bounds on Lua UTF-8 input. The adapter checks the encoded game's byte limits.
+constexpr std::size_t kChatTargetBytes = 64;
+constexpr std::size_t kChatTextBytes = 512;
+
 // Cross-session event bus limits. Events are in-memory only; see
 // context.events in docs/LUA_TICK_API.md for the public contract.
 constexpr std::size_t kEventCount = 256;
@@ -186,14 +190,18 @@ bool ValidUtf8Bytes(const char* text, std::size_t length) {
     return true;
 }
 
-bool ReadSharedText(lua_State* lua, int index, std::string& text) {
+bool ReadUtf8Text(lua_State* lua, int index, std::string& text, std::size_t limit) {
     if (lua_type(lua, index) != LUA_TSTRING) return false;
     std::size_t length = 0;
-    const auto* bytes = reinterpret_cast<const unsigned char*>(lua_tolstring(lua, index, &length));
-    if (length > kSharedFactBytes) return false;
-    if (!ValidUtf8Bytes(reinterpret_cast<const char*>(bytes), length)) return false;
-    text.assign(reinterpret_cast<const char*>(bytes), length);
+    const auto* bytes = lua_tolstring(lua, index, &length);
+    if (length > limit || !ValidUtf8Bytes(bytes, length)) return false;
+    text.assign(bytes, length);
     return true;
+}
+
+bool ReadChatText(lua_State* lua, int index, std::string& text, std::size_t limit) {
+    return ReadUtf8Text(lua, index, text, limit) && !text.empty()
+           && text.find_first_of("\r\n\0", 0, 3) == std::string::npos;
 }
 
 struct SharedScalar {
@@ -249,7 +257,7 @@ bool ReadSharedScalar(lua_State* lua, int index, SharedScalar& scalar) {
     }
     case LUA_TSTRING: {
         std::string text;
-        if (!ReadSharedText(lua, index, text)) return false;
+        if (!ReadUtf8Text(lua, index, text, kSharedFactBytes)) return false;
         scalar.value = Value(text);
         return true;
     }
@@ -557,6 +565,7 @@ struct TickRuntime::Impl {
     Value scene;
     bool scenePending = true;
     Session* current = nullptr;
+    Session* chatOwner = nullptr;
     std::array<Session*, 2> movementOwner{};
 
     struct MovementProtection {
@@ -948,7 +957,7 @@ struct TickRuntime::Impl {
             while (lua_next(lua, 2) != 0) {
                 std::string key;
                 SharedScalar scalar;
-                if (!ReadSharedText(lua, -2, key) || !ReadSharedScalar(lua, -1, scalar))
+                if (!ReadUtf8Text(lua, -2, key, kSharedFactBytes) || !ReadSharedScalar(lua, -1, scalar))
                     return Reply(lua, false, "invalid_shared_value");
                 bytes += Value(key).Dump().size() + 1 + scalar.EncodedBytes() + !value.fields.empty();
                 if (bytes > kSharedFactBytes) return Reply(lua, false, "shared_value_too_large");
@@ -1089,7 +1098,7 @@ struct TickRuntime::Impl {
             while (lua_next(lua, 2) != 0) {
                 std::string key;
                 SharedScalar scalar;
-                if (!ReadSharedText(lua, -2, key) || !ReadSharedScalar(lua, -1, scalar))
+                if (!ReadUtf8Text(lua, -2, key, kSharedFactBytes) || !ReadSharedScalar(lua, -1, scalar))
                     return EventError(lua, "invalid_value");
                 bytes += Value(key).Dump().size() + 1 + scalar.EncodedBytes() + !value.fields.empty();
                 if (bytes > kEventValueBytes) return EventError(lua, "event_value_too_large");
@@ -1173,6 +1182,70 @@ struct TickRuntime::Impl {
         lua_setfield(lua, -2, "events");
         lua_pushinteger(lua, static_cast<lua_Integer>(session.eventCursor));
         lua_setfield(lua, -2, "next");
+        return 1;
+    }
+
+    void ReleaseChat(Session& session) {
+        if (chatOwner != &session) return;
+        chatOwner = nullptr;
+        adapter.ReleaseChat();
+    }
+
+    static int ReadChat(lua_State* lua, bool poll) {
+        auto& session = Self(lua);
+        auto& runtime = session.runtime;
+        const char* reason = nullptr;
+        if (runtime.current != &session)
+            reason = "outside_main";
+        else if (lua_gettop(lua) != 0)
+            reason = "invalid_options";
+        else if (poll && runtime.chatOwner && runtime.chatOwner != &session)
+            reason = "chat_busy";
+        else {
+            const auto value = poll ? runtime.adapter.PollChat() : runtime.adapter.ChatInfo();
+            if (value.Type() != Value::Kind::Null) {
+                if (poll) runtime.chatOwner = &session;
+                PushValue(lua, value);
+                return 1;
+            }
+            if (poll) runtime.ReleaseChat(session);
+            reason = "unsupported";
+        }
+        lua_pushnil(lua);
+        lua_pushstring(lua, reason);
+        return 2;
+    }
+
+    static int PollChat(lua_State* lua) { return ReadChat(lua, true); }
+
+    static int ChatInfo(lua_State* lua) { return ReadChat(lua, false); }
+
+    static int SendChat(lua_State* lua, bool whisper) {
+        auto& session = Self(lua);
+        if (session.runtime.current != &session) return Reply(lua, false, "outside_main");
+        if (lua_gettop(lua) != (whisper ? 2 : 1)) return Reply(lua, false, "invalid_options");
+        std::string target, text, error;
+        if (whisper && !ReadChatText(lua, 1, target, kChatTargetBytes)) return Reply(lua, false, "invalid_target");
+        if (!ReadChatText(lua, -1, text, kChatTextBytes)) return Reply(lua, false, "invalid_text");
+        if (!session.runtime.adapter.SendChat(target, text, error)) return Reply(lua, false, error.c_str());
+        lua_pushboolean(lua, 1);
+        return 1;
+    }
+
+    static int Whisper(lua_State* lua) { return SendChat(lua, true); }
+
+    static int PartyChat(lua_State* lua) { return SendChat(lua, false); }
+
+    static int ChangeChannel(lua_State* lua) {
+        auto& session = Self(lua);
+        if (session.runtime.current != &session) return Reply(lua, false, "outside_main");
+        if (lua_gettop(lua) != 1 || !lua_isinteger(lua, 1)) return Reply(lua, false, "invalid_channel");
+        const auto channel = lua_tointeger(lua, 1);
+        if (channel < 1 || channel > 20) return Reply(lua, false, "invalid_channel");
+        std::string error;
+        if (!session.runtime.adapter.ChangeChannel(static_cast<std::uint32_t>(channel), error))
+            return Reply(lua, false, error.c_str());
+        lua_pushboolean(lua, 1);
         return 1;
     }
 
@@ -2138,6 +2211,18 @@ struct TickRuntime::Impl {
         lua_setfield(lua, -2, "poll");
         Protect(lua);
         lua_setfield(lua, context, "events");
+        if (!session.observer && !session.plugin) {
+            static const luaL_Reg chat[]{{"poll", PollChat},
+                                         {"info", ChatInfo},
+                                         {"whisper", Whisper},
+                                         {"party", PartyChat},
+                                         {"change_channel", ChangeChannel},
+                                         {nullptr, nullptr}};
+            luaL_newlib(lua, chat);
+            Protect(lua);
+        } else
+            lua_pushnil(lua);
+        lua_setfield(lua, context, "chat");
         lua_newtable(lua);
         lua_pushcfunction(lua, StartPluginSession);
         lua_setfield(lua, -2, "start");
@@ -2161,7 +2246,7 @@ struct TickRuntime::Impl {
                 if (lua_type(state, 2) == LUA_TSTRING) {
                     const std::string key = lua_tostring(state, 2);
                     if (key == "game" || key == "tick" || key == "scene" || key == "shared" || key == "events"
-                        || key == "plugins" || key == "previous_observation")
+                        || key == "chat" || key == "plugins" || key == "previous_observation")
                         return luaL_error(state, "runtime context slot is read-only");
                 }
                 lua_pushvalue(state, 2);
@@ -2343,6 +2428,7 @@ struct TickRuntime::Impl {
         }
         if (heatHint.owner == &session) heatHint.owner = nullptr;
         session.finalStatus = status;
+        ReleaseChat(session);
         for (std::size_t i = 0; i < movement.size(); ++i)
             if (movementOwner[i] == &session) SetMovement(i, {}, nullptr);
         for (std::size_t i = 0; i < input.size(); ++i)

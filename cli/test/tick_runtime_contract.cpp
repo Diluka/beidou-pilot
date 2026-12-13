@@ -15,6 +15,7 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -2466,6 +2467,155 @@ void EventBus() {
     }
 }
 
+void ChatSessions() {
+    class ChatBoundary final : public NativeBoundary {
+    public:
+        Value inbox = Value::Array();
+        int polls = 0, drops = 0;
+        std::vector<std::pair<std::string, std::string>> sent;
+        std::vector<std::uint32_t> channels;
+
+        Value PollChat() override {
+            ++polls;
+            return std::exchange(inbox, Value::Array());
+        }
+
+        void ReleaseChat() override {
+            ++drops;
+            inbox = Value::Array();
+        }
+
+        Value ChatInfo() const override {
+            return Value::Object({{"map_name", "村庄"}, {"channel", 3}, {"exp_required", 1000}});
+        }
+
+        bool SendChat(const std::string& target, const std::string& text, std::string& error) override {
+            sent.emplace_back(target, text);
+            if (sent.size() <= 2) return true;
+            error = "queue_full";
+            return false;
+        }
+
+        bool ChangeChannel(std::uint32_t channel, std::string& error) override {
+            channels.push_back(channel);
+            if (channel != 3) return true;
+            error = "same_channel";
+            return false;
+        }
+    } native;
+
+    TickRuntime runtime(native);
+    std::string error;
+    Check(runtime.StartObserverPackage("observer", Source("function main(c) assert(c.chat == nil) end"), ".", error),
+          "chat observer admission: " + error);
+    Start(runtime, "receiver", Source(R"lua(function main(c)
+        local chat = c.chat
+        if c.tick.index == 1 then
+            assert(not pcall(function() c.chat = {} end))
+            assert(not pcall(function() chat.poll = nil end))
+            assert(#chat.poll() == 0)
+            assert(c.plugins.start("chat:child", "function main(c) assert(c.chat == nil); return 'done' end"))
+            -- Retained callbacks must not reach native I/O when the VM is closed.
+            c.state.guard = setmetatable({}, {__gc=function()
+                chat.party("outside main"); chat.change_channel(4); chat.poll()
+            end})
+        else
+            local batch = assert(chat.poll())
+            assert(#batch == 2 and batch[1].id == "b" and batch[2].id == "a")
+            assert(batch[1].sender == "队友" and batch[1].text == "消息" and batch[1].channel == "party")
+            assert(batch[1].bytes == 4 and batch[1].created_ms == 1800000000123 and batch[2].channel == "whisper")
+            assert(#chat.poll() == 0)
+        end
+    end)lua"));
+    Start(runtime, "sender", Source(R"lua(function main(c)
+        local chat = c.chat
+        local batch, err = chat.poll()
+        if c.tick.index == 3 then
+            assert(#batch == 0 and err == nil, "unread messages must not carry over")
+            return "done"
+        end
+        assert(batch == nil and err == "chat_busy")
+        if c.tick.index == 2 then return end
+        local info = assert(chat.info())
+        assert(info.map_name == "村庄" and info.channel == 3 and info.exp_required == 1000)
+        assert(chat.whisper("队友", "收到"))
+        assert(chat.party("就绪"))
+        local ok, reason = chat.party("失败")
+        assert(ok == false and reason == "queue_full")
+        assert(chat.change_channel(1) and chat.change_channel(20))
+        ok, reason = chat.change_channel(3)
+        assert(ok == false and reason == "same_channel")
+    end)lua"));
+    Step(native, runtime);
+    StatusIs(runtime, "receiver", "running");
+    StatusIs(runtime, "sender", "running");
+    Check(native.polls == 1, "empty first poll claims the only receiver");
+    native.inbox.Add(Value::Object({{"id", "b"},
+                                    {"sender", "队友"},
+                                    {"text", "消息"},
+                                    {"channel", "party"},
+                                    {"bytes", 4},
+                                    {"created_ms", 1800000000123LL}}));
+    native.inbox.Add(Value::Object({{"id", "a"}, {"channel", "whisper"}}));
+    Step(native, runtime);
+    StatusIs(runtime, "receiver", "running");
+    StatusIs(runtime, "sender", "running");
+    StatusIs(runtime, "observer", "running");
+    StatusIs(runtime, "chat:child", "completed");
+    Check(native.drops == 0, "non-receiving session must not drop chat");
+    native.inbox.Add(Value::Object({{"id", "unread"}}));
+    runtime.Cancel("receiver", "handoff");
+    StatusIs(runtime, "receiver", "cancelled", "handoff");
+    Check(native.drops == 1 && native.polls == 3, "cancel releases reception and closes access outside main");
+    Check(native.sent == decltype(native.sent){{"队友", "收到"}, {"", "就绪"}, {"", "失败"}}
+              && native.channels == std::vector<std::uint32_t>{1, 20, 3},
+          "non-owner can send UTF-8 and request one-based channels exactly once");
+    Step(native, runtime);
+    StatusIs(runtime, "sender", "completed");
+    Check(native.drops == 2, "normal completion releases reception");
+    Start(runtime, "broken", Source("function main(c) assert(c.chat.poll()); error('broken') end"));
+    Step(native, runtime);
+    StatusIs(runtime, "broken", "cancelled", "script_error");
+    Check(native.drops == 3, "Lua errors must release reception");
+
+    Start(runtime, "invalid", Source(R"lua(function main(c)
+        local chat = c.chat
+        for _, value in ipairs({"", 1, false, {}, "a\0b", "a\nb", "a\rb", "\255", string.rep("界", 171)}) do
+            assert(chat.whisper(value, "hi") == false)
+            assert(chat.whisper("user", value) == false)
+            assert(chat.party(value) == false)
+        end
+        assert(chat.whisper(string.rep("x", 65), "hi") == false)
+        assert(chat.whisper("user") == false and chat.party("hi", "extra") == false)
+        assert(chat.poll(1) == nil and chat.info(1) == nil)
+        for _, channel in ipairs({0, 21, -1, 1.5, "1", false, math.maxinteger}) do
+            assert(chat.change_channel(channel) == false)
+        end
+        assert(chat.change_channel(1, 2) == false)
+        return "done"
+    end)lua"));
+    Step(native, runtime);
+    StatusIs(runtime, "invalid", "completed");
+    Check(native.polls == 5 && native.drops == 3 && native.sent.size() == 3 && native.channels.size() == 3,
+          "invalid arguments never reach chat I/O or claim ownership");
+
+    NativeBoundary unsupported;
+    TickRuntime limited(unsupported);
+    for (const auto* id : {"first", "second"})
+        Start(limited, id, Source(R"lua(function main(c)
+            local batch, reason = c.chat.poll()
+            assert(batch == nil and reason == "unsupported")
+            assert(c.chat.info() == nil)
+            local sent, err = c.chat.party("hello")
+            assert(sent == false and err == "unsupported")
+            assert(c.chat.change_channel(1) == false)
+            return "done"
+        end)lua"));
+    Step(unsupported, limited);
+    StatusIs(limited, "first", "completed");
+    StatusIs(limited, "second", "completed");
+}
+
 void PluginSessions() {
     NativeBoundary native;
     auto now = std::chrono::steady_clock::time_point{};
@@ -4023,6 +4173,8 @@ int main(int argc, char** argv) {
         SharedContextBoundaries();
     else if (scenario == "event-bus")
         EventBus();
+    else if (scenario == "chat-sessions")
+        ChatSessions();
     else if (scenario == "plugin-sessions")
         PluginSessions();
     else if (scenario == "owned-stop-sessions")
