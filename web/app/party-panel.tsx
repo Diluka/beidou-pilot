@@ -66,11 +66,11 @@ export default function PartyPanel({ endpoint, identity, disabled, run }: {
       <strong>{role === "none" ? "当前未组队" : `队伍 #${partyId} · ${members.length}/${capacity} 人`}</strong>
       {members.length > 0 && (
         <ul aria-label="队伍成员">
-          {members.map(({ id, name, level }) => (
+          {members.map(({ id, name }) => (
             <li key={id}>
-              <span>{name ?? `角色 #${id}`}{id === characterId && "（我）"}</span>
-              <span className="hint">{level === null ? "等级未知" : `Lv.${level}`}</span>
-              {id === leaderId && <strong>队长</strong>}
+              <span>{name ?? "未在当前地图显示"}{id === characterId && "（我）"}</span>
+              <span className="hint">#{id}</span>
+              {id === leaderId ? <strong>队长</strong> : <span className="hint">队员</span>}
             </li>
           ))}
         </ul>
@@ -85,8 +85,8 @@ export default function PartyPanel({ endpoint, identity, disabled, run }: {
               <select aria-label="同图玩家" value={selected?.id ?? ""} disabled={disabled}
                 onChange={(event) => setTargetId(Number(event.target.value))}>
                 <option value="">请选择同图玩家</option>
-                {players.map(({ id, name, level }) => (
-                  <option key={id} value={id}>{name} · {level === null ? "等级未知" : `Lv.${level}`}</option>
+                {players.map(({ id, name }) => (
+                  <option key={id} value={id}>{name} · #{id}</option>
                 ))}
               </select>
               <button className="primary" disabled={disabled || !selected} onClick={() => {

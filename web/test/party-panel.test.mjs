@@ -42,7 +42,7 @@ async function panel(t, initial = solo) {
 test("无队时只能从同图列表选人，选择不提交，点击邀请只发送编号和当前上下文", async (t) => {
   const page = await panel(t);
   assert.equal(nodes(page.render(), "input").length, 0);
-  assert.equal(nodes(page.render(), "option")[1].props.children.join(""), "星星 · Lv.42");
+  assert.equal(nodes(page.render(), "option")[1].props.children.join(""), "星星 · #31");
   assert.equal(page.buttons()[0].disabled, true);
   page.choose();
   await page.refresh({ ...solo });

@@ -571,9 +571,13 @@ export default function Dashboard() {
                   {idleMessage && <span className="hint" role="status">{idleMessage}</span>}
                 </div>
               </div>
-              <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
-                {botAvailability.message}
-              </p>
+              {quick && quickTab === "party" ? (
+                <p className="hint">组队无需启动机器人。未组队时，本客户端会自动接受邀请。</p>
+              ) : (
+                <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
+                  {botAvailability.message}
+                </p>
+              )}
               {quick && characterIdentity ? (
                 <div className="quick-targets" key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}>
                   <div className="command-tabs" role="tablist" aria-label="快捷指令">
