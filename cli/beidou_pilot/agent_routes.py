@@ -148,11 +148,23 @@ def serve_routes(backend: Backend | None, bot_root: Path) -> bool:
                 or ordinary.get("goal") != goal
             ):
                 raise ClientError("invalid_native_route", "原生路线不属于当前查询。")
+            direct_portal = False
             if ordinary.get("status") == "ok":
-                _append_legs(rows, ordinary.get("legs"))
+                legs = ordinary.get("legs")
+                _append_legs(rows, legs)
+                # 只有一条可用的直达门户时，中转至少两段，不必再阻塞主控查询所有余程。
+                # 仍投影直达传送，卷轴和各候选的最终取舍由 Lua 负责。
+                if isinstance(legs, list) and len(legs) == 1:
+                    leg = cast(JsonObject, legs[0])
+                    direct_portal = (
+                        leg["from"] == request.start
+                        and leg["to"] == goal
+                        and bool(leg["portal"])
+                        and bool(leg["portal_at"])
+                    )
             elif ordinary.get("status") not in ("map_unknown", "no_route", "route_too_long"):
                 raise ClientError("invalid_native_route", "原生路线状态无效。")
-            plan = teleport_plan(goal, None if request.batch else route)
+            plan = teleport_plan(goal, None if request.batch or direct_portal else route)
             if plan["status"] == "unavailable" and plan["reason"] not in (
                 "native_route_unavailable",
                 "no_route",
