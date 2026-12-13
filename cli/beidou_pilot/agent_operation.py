@@ -30,6 +30,7 @@ _FIELDS = {
     "pet_set_login": ("manifest",),
     "pet_buy": ("item_id", "sn", "price", "credit", "pet_id"),
     "pet_wear": ("item_id", "slot", "pet_id", "instance"),
+    "pet_wear_set": ("item_id", "slot", "pet_id", "instance", "manifest"),
     "pet_hp": ("item_id", "slot", "pet_id", "instance", "previous"),
     "pet_mp": ("item_id", "slot", "pet_id", "instance", "previous"),
     "shop_open": ("npc_id", "object_id"),
@@ -81,6 +82,10 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
         return ["pet", "login-buy-set" if kind == "pet_set_login" else "buy-set", "--manifest", manifest]
     for key in _FIELDS[kind]:
         value = operation[key]
+        if key == "manifest":
+            if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9]{7}:(?:[1-9]|1[0-9]|2[0-4]);){1,9}", value):
+                raise SupplySupervisorError("宠物穿戴清单格式无效。")
+            continue
         if key.endswith("_fingerprint"):
             if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
                 raise SupplySupervisorError(f"主控装备指纹无效：{key}")
@@ -96,6 +101,17 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
         return ["quick", "claim", "newbie", "--request-id", session]
     if kind in ("pet_offers", "pet_offers_login"):
         return ["pet", "login-offers" if kind == "pet_offers_login" else "offers"]
+    if kind == "pet_wear_set":
+        return [
+            "pet",
+            "wear-set",
+            "--manifest",
+            str(operation["manifest"]),
+            "--pet-id",
+            str(operation["pet_id"]),
+            "--pet-instance",
+            str(operation["instance"]),
+        ]
     if kind in ("pet_buy", "pet_wear", "pet_hp", "pet_mp"):
         args = ["pet", kind.removeprefix("pet_"), str(operation["item_id"])]
         for field in _FIELDS[kind][1:]:
@@ -464,7 +480,7 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             "ok": True,
             **{key: data[key] for key in ("status", "credit", "offers", "ambiguous_offers") if key in data},
         }
-    elif kind in ("pet_buy", "pet_wear", "pet_hp", "pet_mp"):
+    elif kind in ("pet_buy", "pet_wear", "pet_wear_set", "pet_hp", "pet_mp"):
         if data.get("character_id") != request.character_id:
             raise SupplySupervisorError("宠物操作的角色不符。")
         if kind == "pet_buy":
@@ -478,6 +494,17 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
                 or data["slot"] <= 0
             ):
                 raise SupplySupervisorError("商城成交回执与原清单不符。")
+        elif kind == "pet_wear_set":
+            completed = data.get("completed")
+            total = cast(str, operation["manifest"]).count(";")
+            if (
+                any(data.get(key) != operation[key] for key in ("pet_id", "instance", "manifest"))
+                or type(data.get("instance")) is not int
+                or type(completed) is not int
+                or not 0 <= completed <= total
+                or data.get("status") != ("equipped" if completed == total else "interrupted")
+            ):
+                raise SupplySupervisorError("穿戴进度与原宠物、待穿清单或完成状态不符。")
         elif kind == "pet_wear":
             if data.get("status") != "equipped" or any(data.get(k) != operation[k] for k in _FIELDS[kind]):
                 raise SupplySupervisorError("宠物穿戴物品或原实例不符。")
@@ -575,6 +602,32 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
             or bool(startup.get("quoted")) != (":0;" not in operation["manifest"])
         ):
             raise SupplySupervisorError("整套首购必须来自同角色主控的未交付原清单。")
+    if kind == "pet_wear_set":
+        resume = cast(JsonObject, handoff["resume"])
+        startup = resume.get("startup")
+        origin = handoff.get("origin")
+        manifest = cast(str, operation["manifest"])
+        if (
+            resume.get("kind") != "pet"
+            or resume.get("purchase") is not True
+            or not isinstance(startup, dict)
+            or startup.get("phase") != kind
+            or startup.get("character_id") != request.character_id
+            or startup.get("pet_id") != operation["pet_id"]
+            or startup.get("instance") != str(operation["instance"])
+            or startup.get("worn") != 9 - manifest.count(";")
+            or not manifest.startswith(f"{operation['item_id']}:{operation['slot']};")
+            or not isinstance(origin, dict)
+            or any(type(origin.get(k)) is not int for k in ("x", "y", "hp"))
+            or origin["hp"] <= 0
+        ):
+            raise SupplySupervisorError("整套穿戴缺少同角色的受控落点或原宠物进度。")
+        positions = startup.get("positions")
+        if not isinstance(positions, dict) or any(
+            positions.get(item) != int(slot) for item, slot in (row.split(":") for row in manifest[:-1].split(";"))
+        ):
+            raise SupplySupervisorError("待穿清单与主控核实的装备槽不符。")
+        args.extend(["--origin", str(origin["x"]), str(origin["y"]), str(origin["hp"])])
     shop = _shop(supervisor, operation["npc_id"]) if kind == "shop_close" else None
     _check_scene(supervisor, request, handoff)
     if not 0 <= supervisor.now_ms() - request.created_ms <= _TTL_MS:

@@ -20,7 +20,8 @@ class PetWearTest(unittest.TestCase):
             run_id="r",
             pid=10,
             ready=True,
-            character={"id": 9},
+            character={"id": 9, "hp": 75, "on_ground": True},
+            position={"x": 12, "y": -21},
             map_id=123,
             scene_generation=8,
             command={"status": "idle"},
@@ -117,9 +118,9 @@ class PetWearTest(unittest.TestCase):
 
     def test_delayed_equipment_does_not_replay(self):
         self.effect = lambda: self.items.remove(self.gear)
-        pet_wear.time.sleep.side_effect = lambda _: self.care.update(equipment=self.refreshed)
+        pet_wear.time.sleep.side_effect = lambda _: self.clicks and self.care.update(equipment=self.refreshed)
         self.assertEqual(pet_wear.wear(self.backend, **self.args)["status"], "equipped")
-        pet_wear.time.sleep.assert_called_once_with(0.1)
+        self.assertEqual(pet_wear.time.sleep.call_count, 2)  # 开包定位和等待穿戴回执各一次
         self.assertEqual(len(self.clicks), 1)
 
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
@@ -269,3 +270,212 @@ class PetWearTest(unittest.TestCase):
     def test_equipment_without_bag_removal_is_not_success(self):
         self.effect = lambda: self.care.update(equipment=self.refreshed)
         self.failed(attempted=True)
+
+    def prepare_set(self, count=2):
+        # 实测佩戴槽位并非连续编号，配饰所在的原槽也不一定排在最后。
+        self.slots = (8, 9, 10, 11, 12, 13, 14, 15, 5)
+        self.body = ("23", "22", "24", "25", "26", "27", "28", "46", "14")
+        codes = [*range(1812000, 1812008), 1802026]
+        self.care["equipment"] = dict(zip(self.body[:-count], codes[:-count]))
+        self.items = [self.cash] + [
+            dict(self.gear, slot=slot, item_id=item, equipment={"object_ref": f"eq1|slot{slot}"})
+            for item, slot in zip(codes[-count:], self.slots[-count:])
+        ]
+        self.effect = self.equip_next
+        self.batch = dict(
+            manifest="".join(f"{item['item_id']}:{item['slot']};" for item in self.items[1:]),
+            pet_id=5000020,
+            instance=4,
+            origin=(12, -21, 75),
+        )
+
+    def equip_next(self):
+        worn = self.care["equipment"]
+        worn[self.body[len(worn)]] = self.items.pop(1)["item_id"]
+
+    def test_full_set_uses_one_bag_and_one_tab_in_manifest_order(self):
+        self.prepare_set(9)
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual(
+            result,
+            dict(
+                status="equipped",
+                character_id=9,
+                pet_id=5000020,
+                instance=4,
+                manifest=self.batch["manifest"],
+                completed=9,
+            ),
+        )
+        self.assertEqual(self.backend.desktop.call_count, 11)
+        self.tab.assert_called_once_with(self.backend, self.bag, 19, 34)
+        self.assertEqual(
+            [(c["x"], c["y"]) for c in self.clicks],
+            [(34 + (slot - 1) % 4 * 36, 86 + (slot - 1) // 4 * 34) for slot in self.slots],
+        )
+        self.assertNotIn(self.bag, self.windows)
+
+    def test_reactivate_existing_bag_after_focus_returns_to_game(self):
+        self.prepare_set()
+
+        def after_click():
+            self.equip_next()
+            self.focus = self.windows[0]
+            self.keyboard = {"type_name": "CWndMan::IUIMsgHandler"}
+
+        def activate(_, win, x, y):
+            if (x, y) == (20, 12):
+                self.focus = win
+
+        self.effect, self.tab.side_effect = after_click, activate
+        self.assertEqual(pet_wear.wear_set(self.backend, **self.batch)["completed"], 2)
+        self.assertEqual([call.args[2:] for call in self.tab.call_args_list], [(19, 34), (20, 12)])
+        self.assertEqual(self.backend.desktop.call_count, 4)
+
+    def test_initial_inventory_snap_uses_final_rect_without_another_toggle(self):
+        self.prepare_set()
+        opening = dict(self.bag, root_rect={"left": 8, "top": 16})
+        with patch.object(pet_wear.pet, "_window", return_value=opening):
+            result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual(result["completed"], 2)
+        self.assertEqual(self.backend.desktop.call_count, 4)
+        self.assertEqual(self.clicks[0]["x"], 34 + 2 * 36)
+        self.assertEqual(self.clicks[0]["y"], 86 + 3 * 34)
+        self.assertNotIn(self.bag, self.windows)
+
+    def test_inventory_snaps_after_tab_change_before_first_click(self):
+        self.prepare_set()
+        self.tab.side_effect = lambda *_: self.bag["root_rect"].update(top=15)
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual(result["completed"], 2)
+        self.assertEqual(self.backend.desktop.call_count, 4)
+        self.assertEqual(self.clicks[0]["y"], 15 + 66 + 3 * 34)
+        self.assertNotIn(self.bag, self.windows)
+
+    def test_reject_noncanonical_incomplete_or_ambiguous_suffix(self):
+        self.prepare_set()
+        for manifest in (
+            "",
+            "1812007:15",
+            "1812007:15;",
+            "1812006:15;1802026:5;",
+            "1812007:15;1802026:15;",
+            "1812007:15;1802026:05;",
+            "1812007:15;1802026:25;",
+            "1812007:15;1802026:0;",
+            "1812007:15;1802026:５;",
+            "1812007:15;1802026:5;\n",
+            "1812007:15;1802026:5;" * 5,
+        ):
+            with self.subTest(manifest=manifest), self.assertRaises(ClientError) as raised:
+                pet_wear.wear_set(self.backend, **dict(self.batch, manifest=manifest))
+            self.assertEqual(raised.exception.code, "pet_wear_rejected")
+        self.care["equipment"]["23"] = 1812001
+        with self.assertRaises(ClientError):
+            pet_wear.wear_set(self.backend, **self.batch)
+        self.backend.desktop.assert_not_called()
+
+    def test_no_second_click_if_bag_did_not_recover_focus(self):
+        self.prepare_set()
+
+        def after_click():
+            self.equip_next()
+            self.focus = self.windows[0]
+            self.keyboard = {"type_name": "CWndMan::IUIMsgHandler"}
+
+        self.effect = after_click
+        with self.assertRaises(ClientError) as raised:
+            pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
+        self.assertEqual(len(self.clicks), 1)
+
+    def test_last_confirmed_click_still_completes_after_hit(self):
+        self.prepare_set(1)
+
+        def after_click():
+            self.equip_next()
+            self.state["character"]["on_ground"] = False
+
+        self.effect = after_click
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("equipped", 1))
+        self.assertEqual(len(self.clicks), 1)
+
+    def test_handoff_hit_shift_or_airborne_stops_before_opening(self):
+        self.prepare_set()
+        for key, change in (
+            ("character", {"hp": 74}),
+            ("character", {"on_ground": False}),
+            ("position", {"x": 13}),
+            ("position", {"y": -20}),
+        ):
+            with self.subTest(change=change), patch.dict(self.state[key], change):
+                result = pet_wear.wear_set(self.backend, **self.batch)
+                self.assertEqual((result["status"], result["completed"]), ("interrupted", 0))
+        self.backend.desktop.assert_not_called()
+
+    def test_knockback_before_first_double_click_only_closes_own_bag(self):
+        self.prepare_set()
+        self.tab.side_effect = lambda *_: self.state["position"].update(x=18)
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 0))
+        self.assertEqual(self.backend.desktop.call_count, 2)
+        self.assertEqual(self.clicks, [])
+        self.assertNotIn(self.bag, self.windows)
+
+    def test_hit_after_click_latches_while_waiting_for_delayed_receipt(self):
+        self.prepare_set()
+
+        def confirm(_):
+            if not self.clicks:
+                return
+            self.equip_next()
+            self.state["character"].update(hp=100)
+
+        self.effect = lambda: self.state["character"].update(hp=70)
+        pet_wear.time.sleep.side_effect = confirm
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 1))
+        self.assertEqual(len(self.clicks), 1)
+        self.assertNotIn(self.bag, self.windows)
+        self.assertEqual(self.items[1]["item_id"], 1802026)
+
+    def test_hit_with_unconfirmed_click_never_reports_progress(self):
+        self.prepare_set()
+        self.effect = lambda: self.state["character"].update(hp=72)
+        with self.assertRaises(ClientError) as raised:
+            pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
+        self.assertEqual(len(self.clicks), 1)
+
+    def test_batch_changes_cannot_authorize_another_click_or_resume(self):
+        for change in ("ref", "pet", "window", "old_slot", "scene", "position_of_bag", "replacement"):
+            with self.subTest(change=change), patch.dict(self.pet), patch.dict(self.state), patch.dict(self.bag):
+                self.prepare_set()
+
+                def change_after_click():
+                    self.equip_next()
+                    if change == "ref":
+                        self.items[1]["equipment"]["object_ref"] = "eq1|other"
+                    elif change == "pet":
+                        self.pet["instance"] = "5"
+                    elif change == "window":
+                        self.bag["instance_ref"] = "new-window"
+                    elif change == "position_of_bag":
+                        self.bag["root_rect"] = {"left": 300, "top": 40}
+                    elif change == "old_slot":
+                        self.care["equipment"]["45"] = self.care["equipment"].pop("23")
+                    elif change == "scene":
+                        self.state["scene_generation"] += 1
+                    else:
+                        self.items.append(dict(self.gear, slot=15, item_id=1000000))
+
+                self.effect = change_after_click
+                with self.assertRaises(ClientError) as raised:
+                    pet_wear.wear_set(self.backend, **self.batch)
+                self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
+                self.assertEqual(len(self.clicks), 1)
+                if change in ("window", "position_of_bag", "scene"):
+                    self.assertIn(self.bag, self.windows)
+                    self.windows.pop()
+                self.clicks.clear()

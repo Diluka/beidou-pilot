@@ -111,7 +111,7 @@ function M.validate(job, game, op)
         return true
     end
     if obs.pet_id ~= state.pet_id or obs.instance ~= state.instance or obs.slot ~= state.slot
-        or obs.active ~= (op.kind == "pet_wear") then return nil, "pet_changed" end
+        or obs.active ~= (op.kind == "pet_wear_set") then return nil, "pet_changed" end
     if obs.count ~= 9 then return nil, "equipment_changed" end
     for key, pos in pairs(state.positions) do
         if obs.positions[key] ~= pos then return nil, "equipment_changed" end
@@ -132,7 +132,7 @@ function M.step(job, game, operation, result)
             return nil, result.reason or "claim_unconfirmed"
         end
     elseif result.ok ~= true then return nil, result.reason or "pet_operation_failed" end
-    if (shop or result.character_id ~= nil) and result.character_id ~= state.character_id then
+    if (shop or kind == "pet_wear_set" or result.character_id ~= nil) and result.character_id ~= state.character_id then
         return nil, "pet_target_changed"
     end
     local obs, reason = snapshot(game)
@@ -142,12 +142,14 @@ function M.step(job, game, operation, result)
     elseif obs.generation ~= state.generation then return nil, "pet_target_changed" end
     if kind == "pet_summon" and (result.status ~= "active" or not obs.active) then
         return nil, "summon_unconfirmed"
-    elseif kind == "pet_wear" then
-        if result.status ~= "equipped" or result.item_id ~= operation.item_id or result.slot ~= operation.slot
+    elseif kind == "pet_wear_set" then
+        local completed = type(result.completed) == "number" and math.tointeger(result.completed)
+        if (result.status ~= "equipped" and result.status ~= "interrupted") or not completed or completed < 0
+            or result.manifest ~= operation.manifest
             or result.pet_id ~= operation.pet_id or result.instance ~= operation.instance or not obs.active then
             return nil, "equip_unconfirmed"
         end
-        obs.wearing = true
+        obs.completed = completed
     end
     obs.result, obs.claimed = result, kind == "claim_newbie"
     return advance(job, state, obs)

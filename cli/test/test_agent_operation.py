@@ -463,6 +463,89 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(len(self.actions), 1)
         self.assertEqual(self.resumes[0]["result"]["status"], "rejected")
 
+    def configure_wear(self, status="equipped", completed=2):
+        positions = {str(1812000 + i): -(i + 22) for i in range(7)}
+        positions.update({"1812007": 15, "1802006": 5})
+        batch = {"pet_id": 5000015, "instance": 73, "manifest": "1812007:15;1802006:5;"}
+        self.handoff["origin"] = {"x": -922, "y": -149, "hp": 412}
+        self.handoff["operation"] = {"kind": "pet_wear_set", "item_id": 1812007, "slot": 15, **batch}
+        self.handoff["resume"] = {
+            "kind": "pet",
+            "purchase": True,
+            "startup": {
+                "phase": "pet_wear_set",
+                "pet_id": 5000015,
+                "instance": "73",
+                "worn": 7,
+                "positions": positions,
+                "character_id": 7,
+                "resume_only": True,
+            },
+        }
+        self.response["data"] = {"status": status, "character_id": 7, "completed": completed, **batch}
+
+    def test_one_wear_dispatch_per_manifest_including_negative_field_coordinates(self):
+        self.configure_wear()
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(
+            self.actions,
+            [
+                [
+                    "pet",
+                    "wear-set",
+                    "--manifest",
+                    "1812007:15;1802006:5;",
+                    "--pet-id",
+                    "5000015",
+                    "--pet-instance",
+                    "73",
+                    "--origin",
+                    "-922",
+                    "-149",
+                    "412",
+                ]
+            ],
+        )
+        self.assertEqual(self.resumes[0]["result"]["completed"], 2)
+        self.assertEqual(self.fence()["step"], "agent:equipped")
+
+    def test_confirmed_interruption_returns_progress_to_lua_once(self):
+        self.configure_wear("interrupted", 1)
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.resumes[0]["result"]["completed"], 1)
+        self.assertEqual(self.resumes[0]["result"]["status"], "interrupted")
+        self.assertEqual(self.fence()["status"], "completed")
+        self.assertFalse(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+
+    def test_interrupted_before_first_click_still_requires_the_same_scene(self):
+        self.configure_wear("interrupted", 0)
+        self.after["scene_generation"] = 9
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.resumes)
+        self.assertEqual(self.fence()["status"], "unknown")
+
+    def test_wear_cannot_skip_unconfirmed_tail_or_replay_uncertain_click(self):
+        self.configure_wear("equipped", 1)
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.resumes)
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+
+    def test_wear_requires_original_slots_and_landing_before_dispatch(self):
+        self.configure_wear()
+        self.handoff["resume"]["startup"]["positions"]["1802006"] = 6
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions)
+        self.assertFalse(self.resumes)
+
+    def test_wear_missing_landing_is_not_sent(self):
+        self.configure_wear()
+        del self.handoff["origin"]
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions)
+
     def configure_set(self):
         items = [5000015, *range(1812000, 1812008), 1802006]
         sns = [60000002, 60100000, 60100004, 60100036, 60100038, 60100041, 60100042, 60100040, 60100064, 60100006]

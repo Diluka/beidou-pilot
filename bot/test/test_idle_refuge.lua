@@ -304,7 +304,22 @@ do
         worker = maintenance.new(ctx)
         ctx.agent_resume = nil
     end
-    assert(not step(0) and not worker.handoff)
+    -- 人在安全高台，底层只有活怪没有刷点，首购仍优先走本图指定的唯一普通门。
+    f.data.return_map = 2
+    f.data.portals = {{name="east",type=2,x=250,y=99,target_map_id=2}}
+    f.game.scene.monsters_complete = false
+    assert(not step(0) and not worker.child and not worker.handoff, "不完整的怪物观察不能授权回城")
+    f.game.scene.monsters_complete = true
+    local before = worker.pet_window.operation
+    local first_move = assert(step(0))
+    assert(first_move.kind=="move" and first_move.request.portal=="east" and not worker.handoff)
+    assert(worker.pet_window.operation==before and before.kind=="pet_set_login")
+    -- 目的地也有怪且有反向回城门，保留原清单并改为地面避险，不连续过门。
+    first_move.request.request_id = "first-town"
+    f.scene.map_id, f.scene.scene_generation = 2, 2
+    f.data.return_map, f.data.portals[1].target_map_id = 1, 1
+    assert(not maintenance.step(worker, ctx, {request_id="first-town",state="done"}))
+    assert(not worker.child and not worker.handoff and worker.pet_window.operation==before)
     f.facts["agent.goal.request"] = worker.pet_window.request
     f.tick(0); f.tick(1.1)
     assert(step(1.1).kind == "yield")
@@ -320,7 +335,7 @@ do
         f.game.inventory.items[i] = {item_id = tonumber(item), inventory_type = i == 1 and 5 or 1, slot = slot}
     end
     local id = delivered.items[1].item_id
-    care.generation, f.scene.scene_generation = 2, 2
+    care.generation, f.scene.scene_generation = 2, 3
     care.pets[1] = {item_id = id, slot = 1, instance = "1", active = false, fullness = 90}
     f.c.x, f.c.y = 20, 100
     resume(purchase, delivered)
@@ -342,26 +357,26 @@ do
     local summon = send("pet_summon")
     care.active_count, care.pets[1].active = 1, true
     resume(summon, {ok = true, status = "active"})
-    assert(not step(6) and worker.pet_window.operation.kind == "pet_wear")
+    -- 单独召唤保留地面避险；出战后确有待穿清单才为此回城。
+    assert(step(6).kind == "move" and worker.pet_window.operation.kind == "pet_wear_set")
     local pending = worker.pet_window.operation.item_id
     maintenance.cancel(worker)
-    -- 有直通本图回城点的普通门时，避免再跨过危险刷怪层。保留原物品，不重做购买。
-    f.c.x, f.c.y = 20, 100
-    f.data.return_map = 2
+    -- 即使没有活怪，只有静态刷怪点也优先回城。
+    f.scene.map_id, f.scene.scene_generation, f.mobs[1] = 1, 4, nil
+    f.data.return_map, f.data.portals[1].target_map_id = 2, 2
     f.data.monster_spawns = {{x=60,y=100}}
-    f.data.portals = {{name="east",type=2,x=250,y=99,target_map_id=2}}
     resume({resume = {kind = "pet", auto = true}, operation = {kind = "pet_login", item_id = id, slot = 1}},
         {ok = true, status = "active"})
     local crossing = assert(step(6.1))
     assert(crossing.kind=="move" and crossing.request.portal=="east" and crossing.request.target_map_id==2)
-    assert(worker.pet_window.operation.kind=="pet_wear" and worker.pet_window.operation.item_id==pending)
+    assert(worker.pet_window.operation.kind=="pet_wear_set" and worker.pet_window.operation.item_id==pending)
     maintenance.cancel(worker)
     worker = maintenance.new(ctx)
     local direct = assert(step(6.2))
     assert(direct.kind=="move" and direct.request.target_map_id==2 and not worker.handoff)
-    assert(worker.pet_window.operation.kind=="pet_wear" and worker.pet_window.operation.item_id==pending)
+    assert(worker.pet_window.operation.kind=="pet_wear_set" and worker.pet_window.operation.item_id==pending)
     direct.request.request_id = "town"
-    f.scene.map_id, f.scene.scene_generation = 2, 3
+    f.scene.map_id, f.scene.scene_generation = 2, 5
     f.data.monster_spawns, f.mobs[1] = {}, nil
     f.game.dialog = {dialog_open=true, npc_id=9000066,dialog_type=0,script_dialog_open=false,
         registered_talk_count=1,focused_talk_dialog_open=true,choices={},lines={"exploration"}}
@@ -369,18 +384,30 @@ do
     local notice=send("dismiss_notice")
     f.game.dialog=nil
     resume(notice,{ok=true,status="dismissed"})
-    assert(step(6.3).kind=="yield" and send("pet_wear").operation.item_id==pending)
-    f.scene.map_id, f.scene.scene_generation, f.mobs[1] = 1, 2, {x=60,y=100,active=true}
-    f.data.return_map, f.data.monster_spawns, f.data.portals = nil, {}, nil
+    assert(step(6.3).kind=="yield" and send("pet_wear_set").operation.item_id==pending)
+    f.scene.map_id, f.scene.scene_generation, f.mobs[1] = 1, 6, {x=60,y=100,active=true}
+    f.data.portals[1].script = "scripted"
     f.c.x, f.c.y = 150, 40
     -- 新会话只凭本次完整库存和出战回执续穿，登录快照并不能证明已经穿好。
     care.login_equipment = {["23"] = pending}
     resume({resume = {kind = "pet", auto = true}, operation = {kind = "pet_login", item_id = id, slot = 1}},
         {ok = true, status = "active"})
-    assert(not step(7) and worker.pet_window.operation.kind == "pet_wear")
+    assert(not step(7) and worker.pet_window.operation.kind == "pet_wear_set", "不走脚本门")
     f.facts["agent.goal.request"] = worker.pet_window.request
     f.tick(7); f.tick(8.1)
-    assert(step(8.1).kind == "yield" and send("pet_wear").operation.item_id == pending)
+    assert(step(8.1).kind == "yield")
+    local wear=send("pet_wear_set")
+    assert(wear.operation.item_id == pending and wear.origin.hp==f.c.hp and wear.origin.x==f.c.x)
+    -- 受击中断后核对前缀，按新的实际威胁重新择路，只交接余下八件。
+    f.c.hp, f.c.x, f.c.y, f.data.portals[1].script = 85, 20, 100, nil
+    care.equipment["23"] = table.remove(f.game.inventory.items,2).item_id
+    resume(wear,{ok=true,status="interrupted",completed=1,character_id=7,pet_id=id,
+        instance=wear.operation.instance,manifest=wear.operation.manifest})
+    local retry=assert(step(8.2))
+    assert(retry.kind=="move" and retry.request.portal=="east" and not worker.handoff)
+    local next_op=worker.pet_window.operation
+    assert(next_op.kind=="pet_wear_set" and next_op.item_id==delivered.items[3].item_id and next_op.slot==2)
+    assert(next_op.manifest==wear.operation.manifest:gsub("^[^;]+;", ""))
 end
 assert(os.remove(root .. "/config.conf"))
 
