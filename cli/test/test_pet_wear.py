@@ -51,6 +51,7 @@ class PetWearTest(unittest.TestCase):
         )
         self.windows = [{"vtables": ["0xb3f13c"]}]
         self.focus = self.bag
+        self.keyboard = None
         self.backend = Mock()
         self.backend.runtime.character_id = 9
         self.backend.runtime.run_id = "r"
@@ -90,7 +91,9 @@ class PetWearTest(unittest.TestCase):
         if domain == "hotkeys":
             return dict(data, bindings=[dict(key="i", type=4, id=1)])
         self.assertEqual(domain, "ui")
-        return dict(data, windows=self.windows, dialog={"focused_window": self.focus})
+        return dict(
+            data, windows=self.windows, dialog={"focused_window": self.focus, "keyboard_handler": self.keyboard}
+        )
 
     def desktop(self, actions):
         if actions[0]["action"] == "double-click":
@@ -241,6 +244,17 @@ class PetWearTest(unittest.TestCase):
         self.care["login_equipment"] = self.care.pop("equipment")
         self.failed()
         self.backend.desktop.assert_not_called()
+
+    def test_client_returns_keyboard_focus_to_game_after_wearing(self):
+        def returned():
+            self.equip()
+            self.focus = self.windows[0]
+            self.keyboard = {"type_name": "CWndMan::IUIMsgHandler"}
+
+        self.effect = returned
+        self.assertEqual(pet_wear.wear(self.backend, **self.args)["status"], "equipped")
+        self.assertNotIn(self.bag, self.windows)
+        self.assertEqual(len(self.clicks), 1)
 
     def test_focus_lost_after_click_does_not_send_close(self):
         def lose_focus():

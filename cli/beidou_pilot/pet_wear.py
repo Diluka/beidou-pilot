@@ -112,7 +112,7 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
             state = ui.read_ui(backend)
             verify(cast(JsonObject, state))
             # 除常驻场景外，原版还有小地图、提示条和鼠标层；它们不是交互框。
-            # 下单前仍要求背包位于最上层且实际持有焦点。
+            # 穿戴前必须由背包接收双击；穿戴后客户端可主动把键盘焦点交回场景。
             ambient = {"0xb3f13c", "0xb37bbc", "0xb3ba80", "0xafc960", "0xb3aa74", "0xb39d28"}
             windows = [w for w in state["windows"] if w["vtables"][0] not in ambient]
             if not windows and bag_ref is None:
@@ -129,6 +129,16 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
             win = windows[0]
             if focused:
                 focus = state["dialog"]["focused_window"]
+                handler = state["dialog"].get("keyboard_handler")
+                if (
+                    attempted
+                    and focus
+                    and focus["vtables"][0] == "0xb3f13c"
+                    and handler
+                    and handler["type_name"] == "CWndMan::IUIMsgHandler"
+                    and state["windows"][-1] == win
+                ):
+                    return win
                 if (
                     state["windows"][-1] != win
                     or not focus
