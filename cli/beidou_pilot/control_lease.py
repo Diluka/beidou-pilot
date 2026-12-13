@@ -15,6 +15,15 @@ TOKEN_ENV = "BEIDOU_CONTROL_LEASE_TOKEN"
 CHARACTER_ENV = "BEIDOU_CONTROL_LEASE_CHARACTER_ID"
 
 
+def maintenance_supported() -> bool:
+    return os.environ.get("BEIDOU_WORKBENCH_ENV") in ("dev", "live")
+
+
+def require_maintenance() -> None:
+    if not maintenance_supported():
+        raise ClientError("unsupported_capability", "宠物维护和补给操作需要明确的 dev 或 live 工作台分区。")
+
+
 def require_workflow_character(character_id: int | None) -> None:
     """Keep a child command bound to the character that owns its workflow."""
     expected = os.environ.get(CHARACTER_ENV)

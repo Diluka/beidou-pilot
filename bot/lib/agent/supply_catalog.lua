@@ -18,7 +18,9 @@ local function parse(text)
     end
 
     local header = row()
-    if not header or #header ~= 4 or header[1] ~= 1 or header[2] ~= 2120000 or header[4] == 0 then return end
+    if not header or #header ~= 4 or header[2] ~= 2120000 or header[3] == 0 then return end
+    -- 版本 2 只有原版物品，仍能按当前背包核对两栏和喂食，但不能据此导航选店。
+    if not (header[1] == 1 and header[4] > 0 or header[1] == 2 and header[4] == 0) then return end
     local result = { food_id = header[2], items = {}, shops = {} }
     local known, locations = {}, {}
     for i = 1, header[3] do

@@ -1,4 +1,4 @@
-"""开发服单宠登录核对。召唤是开关操作，只有识别到收起状态才可双击。"""
+"""单宠登录核对。召唤是开关操作，只有识别到收起状态才可双击。"""
 
 import hashlib
 import os
@@ -8,7 +8,7 @@ import time
 from . import dialogs, ui
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient, require_input_idle
-from .control_lease import TOKEN_ENV, require_workflow_character
+from .control_lease import TOKEN_ENV, require_maintenance, require_workflow_character
 from .engines.ui import UIWindow
 from .items import read_inventory
 
@@ -55,8 +55,9 @@ def _window(backend: Backend, marker: str) -> UIWindow | None:
 
 
 def check_login_guide(backend: Backend) -> None:
-    if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev" or not os.environ.get(TOKEN_ENV):
-        raise ClientError("pet_window_blocked", "登录核验仅由开发服主控交接。")
+    require_maintenance()
+    if not os.environ.get(TOKEN_ENV):
+        raise ClientError("pet_window_blocked", "登录核验仅由主控交接。")
     bridge = BridgeClient(backend.root, backend.name, backend.instance)
     source = bridge.snapshot()
     actor = source["character"]
@@ -134,8 +135,7 @@ def check_login_guide(backend: Backend) -> None:
 
 
 def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, login: bool = False) -> JsonObject:
-    if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
-        raise ClientError("unsupported_capability", "单宠出战核验只适用于开发服。")
+    require_maintenance()
     bridge = BridgeClient(backend.root, backend.name, backend.instance)
     source = bridge.snapshot()
     actor = source["character"]

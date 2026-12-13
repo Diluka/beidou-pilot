@@ -808,6 +808,7 @@ class ShopGroupContract(unittest.TestCase):
         backend.character["mesos"] -= price
         return {**IDENTITY, "quote": price}
 
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_buy_one_group_confirms_new_full_slot_and_price_not_individual_units(self) -> None:
         result = shop.buy_group(self.backend, **self.order)
         self.native.assert_called_once()
@@ -849,9 +850,9 @@ class ShopGroupContract(unittest.TestCase):
                 self.assertEqual(raised.exception.code, "shop_price_unsupported")
         self.native.assert_not_called()
 
-    def test_only_dev_and_exact_positive_quotes_with_valid_inventory_can_dispatch(self) -> None:
+    def test_only_known_partition_and_exact_positive_quotes_with_valid_inventory_can_dispatch(self) -> None:
         for target, overrides in (
-            (os.environ, {"BEIDOU_WORKBENCH_ENV": "live"}),
+            (os.environ, {"BEIDOU_WORKBENCH_ENV": "unknown"}),
             (self.order, {"item_id": 2070001}),
             (self.order, {"item_id": 2330001}),
             (self.order, {"item_id": 2000000}),

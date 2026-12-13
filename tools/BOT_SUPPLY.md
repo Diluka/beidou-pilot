@@ -2,11 +2,15 @@
 
 ## 共用店铺索引
 
-补药、自动装备购买和策略清包共用当前分区的一份生成索引。隔离开发服默认读取主检出的 `private/workbenches/config/chat/shop-index-dev.json`（客户端容器以只读方式访问），不同分区不互相兜底。货单与游戏资源的发布许可未确认，原始导出和生成索引不提交 Git、不打进镜像。索引按商店 ID、商品 ID、地图和已知收购类别查询，保留来源商店的每项商品、所有位置、脚本或动态入口、无法匹配项和覆盖统计。地图资料只提供 NPC 位置和静态怪物事实，不提供货单。自动选择只访问有唯一普通入口、并能确认未配置静态怪物的位置；索引匹配不能替代实际开店、验价、查库存和成交核对。
+补药、自动装备购买和策略清包共用主检出的 `private/bot-data/shops/<服务版本>.json`，例如 `private/bot-data/shops/beidou-server-1.12.json`。同版本的 `live` 和 `dev` 共用一份 Bot 资料，无需按角色导出。新建客户端只读挂载整个目录到 `/bot-data/shops`。货单与游戏资源的发布许可未确认，原始导出和生成索引不提交 Git、不打进镜像。
 
-维护者按当前服务版本更新资料。下例使用本仓库支持的隔离开发服导出器；不会查询常驻服：
+用 `workbenches/workbench dev/NAME plan` 查看 `data.shop_server_version`。工作台从官方服务镜像标签识别版本；无法识别时，可在确认版本后显式设置 `BEIDOU_SHOP_SERVER_VERSION=beidou-server-1.12`。宿主 `bot_supply.py` 优先使用显式版本，未指定时读取 `plan`。工具仍支持用 `BEIDOU_SHOP_INDEX` 指定文件，文件内 `source_versions.shops` 必须与当前版本一致。版本未知、索引缺失或版本不符时不跨版本选店；新版主控仍可使用背包物品。
+
+维护者在主检出按服务版本更新资料。已有匹配索引可直接按版本名放置。下例使用隔离开发服导出器和原版客户端地图，不查询常驻服：
 
 ```bash
+mkdir -p private/bot-data/shops tmp/shop-index
+index=private/bot-data/shops/beidou-server-1.12.json
 git clone --depth 1 --branch 1.12 https://github.com/BeiDouMS/BeiDou-Server.git tmp/shop-index/server-source
 python3 tools/export_dev_shop_catalog.py --output tmp/shop-index/shops.json \
   --server-source-root tmp/shop-index/server-source --server-source-ref 1.12 \
@@ -15,13 +19,15 @@ python3 tools/export_shop_placements.py --client-root /path/to/original-client \
   --shops tmp/shop-index/shops.json --output tmp/shop-index/placements.json
 python3 tools/shop_index.py build --shops tmp/shop-index/shops.json \
   --placements tmp/shop-index/placements.json \
-  --output private/workbenches/config/chat/shop-index-dev.json
-python3 tools/shop_index.py report private/workbenches/config/chat/shop-index-dev.json
-python3 tools/shop_index.py query private/workbenches/config/chat/shop-index-dev.json --item 2000001
-python3 tools/shop_index.py query private/workbenches/config/chat/shop-index-dev.json --shop 1051002
+  --output "$index"
+python3 tools/shop_index.py report "$index"
+python3 tools/shop_index.py query "$index" --item 2000001
+python3 tools/shop_index.py query "$index" --shop 1051002
 ```
 
-宿主或容器可通过 `BEIDOU_SHOP_INDEX` 指向另一份已生成索引；设置 `BEIDOU_SHOP_SERVER_VERSION` 可要求它匹配指定服务资料版本。不要用其他版本的货单填补缺口。索引、附近入口或必要货单无法确认时，先报告缺失，不以未知为缺货而改走远店。普通门户的去程和适用的回程段数是可比较的路线证据；同等路线有唯一出入口及原版站位证据时比较几何下界。下界不代表平台实际可走距离或耗时。
+索引仅提供选店候选，实际交易须在商店窗口核对商品、价格、库存和成交结果。索引按商店 ID、商品 ID、地图和已知收购类别查询，保留商品、位置、脚本或动态入口、无法匹配项和覆盖统计。地图资料只提供 NPC 位置和静态怪物事实，不提供货单。自动选择只访问有唯一普通入口、并能确认未配置静态怪物的位置。
+
+索引、附近入口或必要货单无法确认时，先报告缺失，不以未知为缺货而改走远店。普通门户的去程和适用的回程段数是可比较的路线证据；同等路线有唯一出入口及原版站位证据时比较几何下界。下界不代表平台实际可走距离或耗时。
 
 ## 当前工具
 

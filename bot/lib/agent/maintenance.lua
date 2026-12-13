@@ -42,16 +42,21 @@ local function selected_shop(self)
     end
 end
 
+function M.can_supply(self)
+    return self.catalog and self.catalog.shops and #self.catalog.shops > 0
+end
+
 function M.new(context)
     local data, reason = inventory_catalog.read(context.supply_catalog)
     local self = {
         catalog = data and supplies.compile(data), pet = pet.new(), medicine = medicine.new(),
-        next_check = 0, report = {supply = reason or "watching", catalog_error = context.supply_error},
+        next_check = 0, report = {supply = reason or context.supply_error or "watching", catalog_error = context.supply_error},
     }
     context.state.maintenance = self.report
     local receipt = context.agent_resume
     if receipt then
         self.job, self.receipt = receipt.resume, receipt
+        self.scroll_used, self.notice_generation = self.job.scroll_used, self.job.notice_generation
         self.pet.done, self.pet.reason = self.job.kind ~= "pet" and self.job.pet_reason ~= nil, self.job.pet_reason
         if self.job.kind == "supply" then self.cycle = new_cycle(self.job) end
         self.report.supply = self.job.kind
@@ -66,11 +71,12 @@ function M.cancel(self)
     self.cycle, self.live, self.handoff = nil, nil, nil
     self.last_shortage = self.shortage
     self.scroll = nil
+    self.dialog_wait, self.report.waiting_dialog = nil, nil
     self.report.supply = "cancelled"
 end
 
 function M.start(self, kind, id, target, origin)
-    if kind == "supply" and not self.catalog then return nil, "supply_catalog_unavailable" end
+    if kind == "supply" and not M.can_supply(self) then return nil, "supply_catalog_unavailable" end
     self.job = {kind = kind, id = id, target = target, origin = origin, auto = id == nil}
     if kind == "supply" then
         self.cycle = new_cycle(self.job)
@@ -81,7 +87,8 @@ end
 
 local function finish(self, context, reason)
     local job = self.job
-    local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe" or reason == "fed" or reason == "bound"
+    local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe" or reason == "fed"
+        or reason == "bound" or reason == "dismissed"
     if self.query then query.cancel(self.query) end
     if job.kind == "pet" then
         self.pet.done, self.pet.reason, self.report.pet = true, reason, reason
@@ -97,6 +104,9 @@ local function finish(self, context, reason)
         self.medicine.checks[column] = reason == "bound" and "confirmed" or "unconfirmed"
         if reason == "bound" then self.restocked = true end
         self.report.supply = "watching"
+    elseif job.kind == "notice" then
+        self.report.supply = "watching"
+        self.report.notice = reason
     elseif job.kind == "supply" then
         self.report.supply = reason
         self.restocked = true
@@ -106,6 +116,8 @@ local function finish(self, context, reason)
     self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
     self.cycle, self.live, self.handoff = nil, nil, nil
     self.scroll = nil
+    self.dialog_wait, self.report.waiting_dialog = nil, nil
+    if self.report.supply == "watching" and self.report.catalog_error then self.report.supply = self.report.catalog_error end
     io_module.event(context, "agent/" .. job.kind, {status = reason, request_id = job.id, automatic = job.auto})
     return {kind = "finish", id = job.kind == "move" and job.id or nil, status = reason, ok = ok, previous = job.previous}
 end
@@ -113,6 +125,7 @@ end
 local function handoff(self, context, operation)
     local world = context.game.world
     self.job.pet_reason = self.pet.reason
+    self.job.scroll_used = self.scroll_used
     self.handoff = {
         done = true, kind = "agent_operation", character_id = context.game.character.id,
         map_id = world.map_id, scene_generation = world.scene_generation, operation = operation, resume = self.job,
@@ -315,6 +328,14 @@ local function return_from_operation(self, context)
     self.receipt = nil
     if context.game.character.id ~= receipt.character_id or context.game.world.map_id ~= result.map_id
         or context.game.world.scene_generation ~= result.scene_generation then return "resume_identity_changed" end
+    if op.kind == "dismiss_notice" then
+        if op.npc_id ~= 9000066 or job.notice_generation ~= result.scene_generation then return "notice_changed" end
+        self.report.notice = result.reason or result.status
+        if job.kind ~= "notice" then
+            io_module.event(context, "agent/notice", {status = self.report.notice, npc_id = op.npc_id, request_id = job.id})
+        end
+        return
+    end
     if op.kind == "teleport" then
         -- 交接结束后只走余程；明确拒绝时同样不能重复点击。
         job.no_teleport = true
@@ -349,6 +370,10 @@ local function return_from_operation(self, context)
             if op.kind == "shop_buy_group" then job.new_groups = self.cycle.new_groups end
             job.batches = (job.batches or 0) + 1
         end
+    elseif op.kind == "shop_open" and result.reason == "dialog_blocks_shop_open" and context.game.dialog.dialog_open then
+        -- 在交接放键之后才弹出的窗口；宿主已确认没有发出开店动作。
+        job.approached = nil
+        return
     elseif op.kind ~= "shop_open" or not result.ok then
         return result.reason or "shop_open_failed"
     end
@@ -358,6 +383,7 @@ end
 
 local function supply_step(self, context)
     local job, p, game = self.job, self.stock, context.game
+    if not M.can_supply(self) then return finish(self, context, "supply_catalog_unavailable") end
     if not p or p.error then return finish(self, context, p and p.error or "supply_catalog_unavailable") end
     local ammo = p.roles.ammo
     if ammo and ammo.family and not job.family then
@@ -510,15 +536,64 @@ local function check_pet(self, context, busy)
     end
 end
 
+-- 探索任务可在传送已经成交、原脚本中心已退出后弹出说明页。它不是第二个目标。
+-- 仅切换当前任务的执行步骤，不重发已经确认的跨图事务。按钮位置由宿主在放键后复核。
+local function notice_page(dialog)
+    return dialog.npc_id == 9000066 and dialog.dialog_type == 0 and dialog.script_dialog_open == false
+        and dialog.registered_talk_count == 1 and dialog.focused_talk_dialog_open == true
+        and dialog.choices and #dialog.choices == 0 and dialog.lines and #dialog.lines > 0
+end
+
+local function wait_dialog(self, context)
+    local job, game, now = self.job, context.game, context.tick.time
+    local dialog, world = game.dialog, game.world
+    local waiting = self.dialog_wait
+    if waiting and (game.character.id ~= waiting.character or world.map_id ~= waiting.map
+        or world.scene_generation ~= waiting.generation) then
+        return finish(self, context, "dialog_scene_changed")
+    end
+    if not (dialog and dialog.dialog_open) then
+        if waiting then
+            self.dialog_wait, self.report.waiting_dialog = nil, nil
+            observe(self, context, now)
+        end
+        if job.kind == "notice" then return finish(self, context, "dismissed") end
+        return
+    end
+    if not waiting then
+        if self.query then query.cancel(self.query); self.query = nil end
+        self.plan, self.scroll, self.scroll_confirmed = nil, nil, nil
+        self.dialog_wait = {character = game.character.id, generation = world.scene_generation,
+            map = world.map_id, since = now}
+        self.report.waiting_dialog = dialog.npc_id or true
+        waiting = self.dialog_wait
+    end
+    if not self.live and not (game.shop and game.shop.open) and notice_page(dialog)
+        and job.notice_generation ~= world.scene_generation then
+        job.notice_generation, self.notice_generation = world.scene_generation, world.scene_generation
+        job.approached = nil
+        return handoff(self, context, {kind = "dismiss_notice", npc_id = 9000066})
+    end
+    -- 无法辨认、存在选项或结束未确认时，只观察，不盲点、不无限占用原任务。
+    if now - waiting.since >= 10 then
+        local reason = self.report.notice
+        if reason ~= "agent_notice_rejected" and reason ~= "agent_notice_unconfirmed" then reason = "dialog_timeout" end
+        return finish(self, context, reason)
+    end
+    return {kind = "wait"}
+end
+
 function M.step(self, context, status, busy, has_request)
     local now, game = context.tick.time, context.game
     if not game.world.ready or not game.character.id then return end
     if self.job and self.child then
         if not status or status.request_id ~= self.child.request_id then return end
-        if status.state == "failed" or status.state == "cancelled" then
+        if status.state == "failed" and status.reason == "dialog_open" then
+            -- movement 确认尚未触发门户才会交还。释放旧的接近点，从当前位置重新计算。
+            self.job.approached, self.plan = nil, nil
+        elseif status.state == "failed" or status.state == "cancelled" then
             return finish(self, context, status.reason or status.state)
-        end
-        if status.state ~= "done" then return end
+        elseif status.state ~= "done" then return end
         self.child = nil
     end
     if now >= self.next_check or self.receipt or self.restocked or (self.job and not self.stock) then
@@ -553,6 +628,13 @@ function M.step(self, context, status, busy, has_request)
     end
     local job = self.job
     if not job then
+        local dialog = game.dialog
+        if not (dialog and dialog.dialog_open) then self.notice_generation = nil end
+        if context.agent_maintenance and not self.suppress and not busy and not game.world.dead and game.character.hp ~= 0
+            and dialog and dialog.dialog_open and notice_page(dialog) and not (game.shop and game.shop.open)
+            and self.notice_generation ~= game.world.scene_generation then
+            return {kind = "start_notice"}
+        end
         if self.care_request then
             local request = self.care_request
             self.care_request, self.medicine.pending = nil, nil
@@ -561,7 +643,7 @@ function M.step(self, context, status, busy, has_request)
         end
         if self.suppress then
             self.suppress, self.last_shortage = nil, self.shortage
-        elseif not busy and not game.world.dead and game.character.hp ~= 0 and self.shortage
+        elseif M.can_supply(self) and not busy and not game.world.dead and game.character.hp ~= 0 and self.shortage
             and self.shortage ~= self.last_shortage and (self.stock.mesos or 0) > 0
             and not (game.dialog and game.dialog.dialog_open) then
             return {kind = "start_supply"}
@@ -570,10 +652,8 @@ function M.step(self, context, status, busy, has_request)
     end
     if game.world.dead or game.character.hp == 0 then return finish(self, context, "character_dead") end
     if job.kind == "feed" or job.kind == "potion" then return handoff(self, context, job.request) end
-    if not self.scroll and not self.live and game.dialog and game.dialog.dialog_open then
-        return finish(self, context, "dialog_blocked")
-    end
-    if self.scroll then
+    -- 已提交的用卷先确认落点和扣卷；未派发时可撤掉草稿，弹窗关闭后再规划。
+    if self.scroll and (self.scroll.sent or not (game.dialog and game.dialog.dialog_open)) then
         local phase, result = scroll.step(self.scroll, context)
         if self.scroll.sent then self.scroll_used = true end
         if phase == "failed" then return finish(self, context, result) end
@@ -581,8 +661,10 @@ function M.step(self, context, status, busy, has_request)
         io_module.event(context, "agent/scroll", {before = self.scroll.before, after = result, map_id = game.world.map_id})
         self.scroll, self.report.scrolls, self.next_check = nil, result, 0
         self.scroll_confirmed = true
-        return travel(self, context)
+        if not (game.dialog and game.dialog.dialog_open) then return travel(self, context) end
     end
+    local waiting = wait_dialog(self, context)
+    if waiting then return waiting end
     if job.kind == "supply" then return supply_step(self, context) end
     if game.world.map_id == job.target then return finish(self, context, "arrived") end
     return travel(self, context)

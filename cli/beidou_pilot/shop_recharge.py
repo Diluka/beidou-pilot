@@ -1,13 +1,12 @@
-"""开发服普通商店：在调用方持有控制锁时，逐槽确认一次充值。"""
+"""普通商店：在调用方持有控制锁时，逐槽确认一次充值。"""
 
-import os
 import time
 from typing import cast
 
 from . import ui
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient, require_input_idle
-from .control_lease import require_workflow_character
+from .control_lease import require_maintenance, require_workflow_character
 from .engines.inventory import InventorySnapshot
 from .engines.shop import SHOP_VTABLES, ShopSnapshot
 from .engines.ui import UISnapshot, UIWindow
@@ -179,8 +178,7 @@ def _buttons(window: UIWindow) -> dict[int, tuple[int, int, int, int]]:
 def recharge(
     backend: Backend, *, npc_id: int, item_id: int, slot: int, quantity: int, capacity: int, cost: int
 ) -> JsonObject:
-    if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
-        raise ClientError("unsupported_capability", "普通商店充值仅适用于开发服工作台。")
+    require_maintenance()
     expected: JsonObject = {"item_id": item_id, "slot": slot, "quantity": quantity, "capacity": capacity, "cost": cost}
     result: JsonObject = {"npc_id": npc_id, "item_id": item_id, "slot": slot, "quantity_before": quantity}
     session = None

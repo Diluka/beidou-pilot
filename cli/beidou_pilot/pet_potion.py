@@ -1,12 +1,12 @@
-"""开发服：独占控制期间拖放一次宠物药品，保留警报设置，回图核对两栏。"""
+"""独占控制期间拖放一次宠物药品，保留警报设置，回图核对两栏。"""
 
-import os
 import time
 from typing import cast
 
 from . import cashshop, hotkeys, pet, pet_offers, ui
 from .backend import Backend, ClientError, JsonObject
 from .catalog import Catalog
+from .control_lease import require_maintenance
 from .engines.inventory import InventorySnapshot
 from .engines.ui import UIWindow
 
@@ -23,8 +23,7 @@ def bind(
 ) -> JsonObject:
     attempted = False
     try:
-        if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
-            raise ClientError("unsupported_capability", "宠物药品配置仅适用于开发服。")
+        require_maintenance()
         if (
             column not in _COLUMNS
             or not 1 <= slot <= 24

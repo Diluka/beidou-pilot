@@ -82,6 +82,7 @@ local function setup()
         },
     }
     function test.tick(delay)
+        env.dialog_open = test.dialog_open
         env.now = env.now + (delay or 0.1)
         ctx.tick.time, ctx.tick.scene_generation = env.now, test.world.scene_generation
         publish("agent.goal.request", test.request)
@@ -100,6 +101,21 @@ local function setup()
 end
 
 local t = setup()
+t.request.maintenance, t.dialog_open = true, true
+t.tick()
+t.tick()
+assert(t.result.reason == "dialog_open" and not t.input.moving_x and t.up == 0)
+
+t = setup()
+t.request.maintenance = true
+t.trigger()
+t.dialog_open, t.world.map_id, t.world.scene_generation = true, t.to, 2
+t.tick()
+t.tick()
+t.tick()
+assert(t.goal.state == "done" and t.up == 1, "到图后弹窗不能抹掉已通过门户的结果")
+
+t = setup()
 t.character.x = 10
 t.tick()
 assert(t.input.moving_x == "right" and t.up == 0)

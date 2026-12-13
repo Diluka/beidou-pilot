@@ -394,7 +394,7 @@ class SupplySupervisor:
         while True:
             self._validate_identity(request)
             # 聊天请求由固定槽监听器等待，不能在等待期间堵住同一个监听器的单次操作入口。
-            if self.consume_slots and os.environ.get("BEIDOU_WORKBENCH_ENV") == "dev":
+            if self.consume_slots:
                 from . import agent_operation
 
                 agent_operation.poll(self)
@@ -892,11 +892,10 @@ class SupplySupervisor:
         return True
 
     def poll_once(self) -> bool:
-        if os.environ.get("BEIDOU_WORKBENCH_ENV") == "dev":
-            from . import agent_operation
+        from . import agent_operation
 
-            if agent_operation.poll(self):
-                return True
+        if agent_operation.poll(self):
+            return True
         try:
             if self._poll_quick("advance") or self._poll_quick("reward"):
                 return True

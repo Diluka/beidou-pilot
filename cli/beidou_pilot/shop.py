@@ -10,7 +10,7 @@ from . import recharge_quote
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient
 from .catalog import Catalog
-from .control_lease import require_workflow_character
+from .control_lease import require_maintenance, require_workflow_character
 from .engines.character import CharacterSnapshot
 from .engines.inventory import InventorySnapshot
 from .engines.shop import ShopSnapshot
@@ -313,8 +313,7 @@ def buy(
 
 def buy_group(backend: Backend, *, npc_id: int, item_id: int, capacity: int, cost: int) -> JsonObject:
     """只买一组基础补充品。商店数量为 1，消费栏新增数量取当前角色的整组上限。"""
-    if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
-        raise ClientError("unsupported_capability", "整组购买仅在隔离开发服启用。")
+    require_maintenance()
     if type(item_id) is not int or item_id not in (2070000, 2330000):
         raise ClientError("shop_item_unsupported", "仅支持购买基础海星镖或基础子弹整组。")
     if (

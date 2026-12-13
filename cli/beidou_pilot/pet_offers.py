@@ -1,14 +1,13 @@
-"""开发服单宠商城报价。调用者持有 control；这里只切换已校准的页签与翻页。"""
+"""单宠商城报价。调用者持有 control；这里只切换已校准的页签与翻页。"""
 
 from collections import Counter
 from collections.abc import Iterator
-import os
 import time
 
 from . import cashshop as shop
 from .backend import Backend
 from .bridge import BridgeSnapshot, require_input_idle
-from .control_lease import require_workflow_character
+from .control_lease import require_maintenance, require_workflow_character
 from .errors import ClientError, JsonObject
 
 # 1280×720 原版商城：宠物、宠物装备两个链接相对 tabs 的横坐标。
@@ -70,8 +69,7 @@ def _preflight(backend: Backend, source: BridgeSnapshot, cid: int) -> None:
 
 class _Browser:
     def __init__(self, backend: Backend):
-        if os.environ.get("BEIDOU_WORKBENCH_ENV") != "dev":
-            raise ClientError("unsupported_capability", "宠物报价仅适用于开发服。")
+        require_maintenance()
         self.backend = backend
         self.bridge = shop._bridge(backend)
         self.source = self._snapshot()

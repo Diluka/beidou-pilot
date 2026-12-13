@@ -160,6 +160,7 @@ class RechargeTests(unittest.TestCase):
             self.charge(**kwargs)
         self.assertEqual(error.exception.code, code, error.exception.details)
 
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_single_charge_and_receipt(self):
         self.assertEqual(
             self.charge(),
@@ -206,8 +207,8 @@ class RechargeTests(unittest.TestCase):
             click.assert_called_once()
         self.control.assert_not_called()
 
-    def test_live_never_operates(self):
-        with patch.dict(os.environ, {"BEIDOU_WORKBENCH_ENV": "live"}):
+    def test_unknown_partition_never_operates(self):
+        with patch.dict(os.environ, {"BEIDOU_WORKBENCH_ENV": "unknown"}):
             self.fail_with("unsupported_capability")
         self.assertEqual(self.store.inputs, [])
 
