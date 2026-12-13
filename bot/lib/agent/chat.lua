@@ -51,12 +51,12 @@ local function occupied(path)
     return true
 end
 
-function M.request(context, kind, message, selector)
+function M.request(context, kind, message)
     local run = os.getenv("RUN_ID")
     if not run or run == "" then return false end
     local identity
     if kind == "quest" then
-        identity = "selector=" .. selector
+        identity = "selector="
     else
         local instance = context.game.world.instance_id
         if not instance or instance == "" then return false end
@@ -129,8 +129,9 @@ local function receive(context, state, message, commands, config)
             sender = sender, channel = message.channel, target = target, _ok = true,
         }
     elseif action == "quest" then
-        local ok = M.request(context, "quest", message, argument)
-        reply(context, sender, ok and "任务请求已提交" or "任务请求槽或运行身份不可用")
+        if argument ~= "" then return reply(context, sender, "聊天只支持查询任务列表，请发送 #任务") end
+        local ok = M.request(context, "quest", message)
+        reply(context, sender, ok and "任务列表查询已提交" or "任务请求槽或运行身份不可用")
     elseif action == "channel" then
         local channel = tonumber(argument:match("^%d+$") or "")
         if not channel or channel < 1 or channel > 20 then

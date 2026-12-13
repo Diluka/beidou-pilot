@@ -35,7 +35,7 @@ for _, field in ipairs({"primary_idle_request", "primary_idle_release"}) do
     assert(is_busy(controller.snapshot({[field] = {}}, "idle", 1), "command"), field)
 end
 
--- 7) 旅行/召唤窗口。
+-- 7) 旅行窗口。
 assert(is_busy(controller.snapshot({travel = {}}, "follow", 1), "travel"))
 assert(is_busy(controller.snapshot({}, "travel", 1), "travel"))
 

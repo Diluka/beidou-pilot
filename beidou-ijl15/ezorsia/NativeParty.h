@@ -53,7 +53,6 @@ void OnPacket(const unsigned char* data, std::size_t size);
 void Tick(const MapleControl::State& state, const std::string& directory, const std::string& run, std::uint64_t now);
 MapleControl::Value Character(std::uint32_t cid);
 const MapleControl::Value& Receipt();
-bool Joined(std::uint32_t cid);
 
 } // namespace NativeParty
 } // namespace BeiDouBridge

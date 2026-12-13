@@ -73,10 +73,15 @@ message("#频道 1")
 assert(tick():find("用法") and not channel)
 message("#频道 20")
 assert(tick():find("已请求") and channel == 20)
-message("#任务 新手法师的第一次修炼")
-assert(tick():find("已提交"))
+for _, selector in ipairs({"2132", "新手法师的第一次修炼"}) do
+    message("#任务 " .. selector, "Bob", "party")
+    assert(tick() == "Bob:聊天只支持查询任务列表，请发送 #任务")
+    assert(state.active_request == hunt and not io.open(root .. "/quest/slot1.request"))
+end
+message("#任务")
+assert(tick() == "Alice:任务列表查询已提交")
 local quest = read("quest/slot1.request")
-assert(quest:find("selector=新手法师的第一次修炼\n") and quest:find("run_id=chat%-test\n"))
+assert(quest:find("sender=Alice\nselector=\ncreated_ms=") and quest:find("run_id=chat%-test\n"))
 for index=2,8 do write("quest/slot" .. index .. ".processing", "occupied") end
 message("#任务")
 assert(tick():find("不可用") and read("quest/slot1.request") == quest)

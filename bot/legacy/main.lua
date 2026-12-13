@@ -1059,85 +1059,40 @@ local function main(context)
         return
     end
 
-    if current_mode() == "travel" then
+    if current_mode() == "travel" and quick_move then
         mark("travel")
-        -- 命令触发的召唤/跨图旅行会立刻由主控直接提交移动；自主 hunt/follow 会话
-        -- 需要先收到 mode/busy 事实让出仲裁。
         if not hunt_quiesced() or not follow_quiesced() then
             publish(world)
             return
         end
-        -- Summon travel: walk /work/bot/route.summon.json written by the bridge,
-        -- then switch to follow for the caller that summoned us.
         if not world.ready or not world.map_id then
             context.game.player.stop("owned")
             publish(world)
             return
         end
-        if quick_move then
-            local target = tonumber(quick_move.target)
-            if not memory.travel then
-                if world.map_id == target then
-                    finish_quick_move()
-                    publish(world)
-                    return
-                end
-                local expected = memory.bot_root .. "/routes/" .. quick_move.id .. ".json"
-                local legs, goal
-                if quick_move.path == expected then legs, goal = travel.load_route(expected) end
-                if not legs or goal ~= target or legs[1].map ~= world.map_id then
-                    finish_quick_move("route_unavailable")
-                    publish(world)
-                    return
-                end
-                memory.travel = travel.new(legs, goal)
-            end
-            local status, reason, event = travel.step(memory.travel, context, world)
-            if event then io_module.event(context, "travel/" .. event.kind, event) end
-            if status == "done" then
-                finish_quick_move(world.map_id ~= target and "destination_unconfirmed" or nil)
-            elseif status == "failed" then
-                finish_quick_move(reason or "travel_failed")
-            end
-            publish(world)
-            return
-        end
+        local target = tonumber(quick_move.target)
         if not memory.travel then
-            local legs, goal = travel.load_route((memory.bot_root or "/work/bot") .. "/route.summon.json")
-            if not legs or not legs[1] or legs[1].map ~= world.map_id then
-                bot.last_error = "summon_route_unavailable"
-                local previous = current_mode()
-                transition_mode("idle", bot.last_error)
-                io_module.event(context, "mode", {from = previous, mode = "idle", reason = bot.last_error})
-                memory.force_publish = true
+            if world.map_id == target then
+                finish_quick_move()
+                publish(world)
+                return
+            end
+            local expected = memory.bot_root .. "/routes/" .. quick_move.id .. ".json"
+            local legs, goal
+            if quick_move.path == expected then legs, goal = travel.load_route(expected) end
+            if not legs or goal ~= target or legs[1].map ~= world.map_id then
+                finish_quick_move("route_unavailable")
                 publish(world)
                 return
             end
             memory.travel = travel.new(legs, goal)
-            io_module.event(context, "summon", {result = "started", goal = goal, map_id = world.map_id})
         end
-        local status, reason = travel.step(memory.travel, context, world)
+        local status, reason, event = travel.step(memory.travel, context, world)
+        if event then io_module.event(context, "travel/" .. event.kind, event) end
         if status == "done" then
-            travel.stop(memory.travel, context)
-            memory.travel = nil
-            local target = bot.target
-            transition_mode("follow", "summon_arrived")
-            bot.target = target
-            io_module.event(context, "mode", {from = "travel", mode = "follow", reason = "summon_arrived"})
-            local result_file = io.open((memory.bot_root or "/work/bot") .. "/summon-result.txt", "w")
-            if result_file then result_file:write("arrived"); result_file:close() end
-            memory.force_publish = true
+            finish_quick_move(world.map_id ~= target and "destination_unconfirmed" or nil)
         elseif status == "failed" then
-            travel.stop(memory.travel, context)
-            memory.travel = nil
-            local error_reason = tostring(reason or "travel_failed")
-            local previous = current_mode()
-            transition_mode("idle", "summon_" .. error_reason)
-            bot.last_error = "summon_" .. error_reason
-            io_module.event(context, "mode", {from = previous, mode = "idle", reason = bot.last_error})
-            local result_file = io.open((memory.bot_root or "/work/bot") .. "/summon-result.txt", "w")
-            if result_file then result_file:write(error_reason); result_file:close() end
-            memory.force_publish = true
+            finish_quick_move(reason or "travel_failed")
         end
         publish(world)
         return

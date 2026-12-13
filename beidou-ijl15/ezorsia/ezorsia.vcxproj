@@ -208,7 +208,7 @@
     <ClInclude Include="..\..\shared\lua-runtime\EventTransport.h" />
     <ClInclude Include="BossHP.h" />
     <ClInclude Include="HpMpAlert.h" />
-    <ClInclude Include="NativeChatBroadcast.h" />
+    <ClInclude Include="FollowFindProtocol.h" />
     <ClInclude Include="NativePartyFacts.h" />
     <ClInclude Include="NativeParty.h" />
     <ClInclude Include="NativeBuffs.h" />
@@ -280,7 +280,6 @@
     <ClCompile Include="..\..\shared\lua-runtime\EventTransport.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="BossHP.cpp" />
     <ClCompile Include="HpMpAlert.cpp" />
-    <ClCompile Include="NativeChatBroadcast.cpp" />
     <ClCompile Include="NativeParty.cpp" />
     <ClCompile Include="NativeBuffs.cpp" />
     <ClCompile Include="NativeChatQueue.cpp" />

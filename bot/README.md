@@ -12,6 +12,8 @@
 
 新版主控运行时可直接私聊机器人，或在队聊发送指令。每个收到消息的机器人独立处理，**只私聊回复发件人**。从 `#帮助` 查看当前可用指令；[全局别名](../workbenches/README.md#全局游戏聊天指令别名) 在下一批消息生效。
 
+没有 Lua 脚本接收时，原版游戏仍正常显示聊天，但机器人不会回复或执行，也不会等主控启动后补做。旧行为包仅供参考，不提供备用聊天入口。已受理的异步服务回信仍可送达。
+
 | 聊天示例 | 结果 |
 | --- | --- |
 | `#位置`、`#状态`、`#技能` | 查看地图、当前活动、角色读数或已学技能；不改变目标。私聊短问句如“在哪”也能查询位置。 |
@@ -19,7 +21,7 @@
 | `#打猎`、`#停止` | 开始当前地图的持续狩猎，或撤销当前活动回到待机。回复受理不代表已经打到怪。 |
 | `#复活` | 和角色状态管理共用普通复活；确认同角色恢复才回复成功。 |
 | `#补给` | 需要常驻主控与商店资料；由补给服务另行回传结果。 |
-| `#任务`、`#任务 2132` | 提交给原有任务编排服务，查询列表或请求指定任务。 |
+| `#任务` | 只查询任务列表；带 ID 或名称时提示用法，不会启动任务脚本或中断当前动作。 |
 | `#频道 2` | 提交切换到显示频道 2 的请求；取值 1～20。 |
 
 新版不再单设召唤指令。比如小明要机器人来自己身边，发 `#跟随` 即可；要它改跟小红，发 `#跟随 小红`。机器人仍向小明回信。发 `#停止` 可结束跟随。只走同频道普通门户，不自动换频道、付费传送或使用回城卷。找不到人或走不通时停止并告知发令者。
@@ -171,7 +173,7 @@ SP 守护每次先停止动态输入，再只调用一次 `context.game.player.s
 
 ## 明确任务狩猎
 
-`legacy/quest_hunt.lua` 是外部 `#任务` 编排器在完成控制权交接后运行的专用脚本，不是 `legacy/main.lua` 的新模式。它从 `/work/bot/quest.conf` 读取严格的 `key=value` 配置，例如：
+`legacy/quest_hunt.lua` 是工作台快捷任务在完成控制权交接后运行的专用脚本，游戏聊天不调用它。它从 `/work/bot/quest.conf` 读取严格的 `key=value` 配置，例如：
 
 ```ini
 quest_id=2137
@@ -350,7 +352,7 @@ target_job=112
 - `survival_arbiter`：生存用药走 `item` 槽意图仲裁；`0` 回退旧直接提交路径。
 - `behavior_arbiter`：idle/navigate/follow/hunt 走一般意图仲裁；`0` 回退直接运行旧路径。
 - `growth_arbiter`：equipment/ap/sp 成长事务走排他意图窗口；`0` 回退旧本地直提路径。
-- `external_intake`：CLI、Web（host 邮箱）与游戏内聊天命令进入统一 latest-only 外部意图入口；`0` 回退逐条立即处理。
+- `external_intake`：旧版的 CLI、Web 邮箱命令进入统一 latest-only 外部意图入口；`0` 回退逐条立即处理。
 - `domain_channel`：域协调器接口预留的跨 bot 槽位通道，只认 `1`，缺省关闭。
 - `memory_enabled`：旧 `bot` 命名空间模式/位置 reconcile 与 `memory/repair` 事件，缺省 `0`，只有显式非 `0` 才启用。
 
@@ -358,7 +360,7 @@ target_job=112
 
 ## 指令、状态与事件
 
-把每条命令写入 `/work/bot/queue/slotN.cmd`（N 为 1 至 8），每行一个 `key=value` 字段。`id/kind/ttl/source` 必填，正 TTL 还需 `created_ms`（Unix 毫秒），`target` 可选；`kind` 支持 `hunt`、`follow`、`travel`、`move`、`supply`、`stop`、`stay`、`status`、`revive`（`move` 另需 `move_kind`/`target`/`session_id`/`character_id`），`source` 为 `host`、`cli`、`web` 或 `chat`。例如：
+宿主把命令写入 `/work/bot/queue/slotN.cmd`（N 为 1 至 8），每行一个 `key=value` 字段。`id/kind/ttl/source` 必填，正 TTL 还需 `created_ms`（Unix 毫秒），`target` 可选；`kind` 支持 `hunt`、`follow`、`move`、`combat`、`supply`、`stop`、`stay`、`status`、`revive`（`move` 另需 `move_kind`/`target`/`session_id`/`character_id`），`source` 为 `host`、`cli`、`web` 或 `chat`。例如：
 
 ```text
 id=c1
@@ -370,13 +372,13 @@ source=host
 
 宿主先把完整内容写入临时文件，选取空槽后 rename 到槽位；单一写入者避免槽位竞争。脚本约每 0.5 秒按槽号扫描，以 rename 领取为 `.processing`。Windows 下覆盖已有 state 的 rename 失败后会删除旧文件再重试，因此更新存在短暂无文件窗口，不保证严格原子替换。命令处理后写入 `queue/done/<id>`（内容 `ok`）或 `queue/rejected/<id>`（内容 `rejected=<reason>`）；重复 ID 不会再次执行，最近 100 个 ID 会留在会话内去重。`ttl=0` 不过期；正 TTL 从命令内 `created_ms` 起计时，过期命令写入拒绝回执。
 
-来源只用于审计与回执定位，不决定优先级（不设 owner，三源同权）：命令 id 以 `chat_`/`revive_` 开头的是原生聊天桥写入的聊天指令（游戏内交互，来源记为 `chat`）；其余按 `source` 记为 `cli`（命令库 CLI）或 `host`（当前 Web 控制台与 `tools/botctl` 共用 host 适配器）；`web`/`chat` 留给后续独立适配器。`kind=status` 与 `kind=revive` 保持立即处理（优先级边界：状态只读、复活生命优先），其余合法业务命令进入统一外部意图入口（T7）：同一时刻只保留最新一条，新命令强制切换当前 normal/exclusive 行为，被覆盖的旧命令回执 `rejected=superseded`，排队超时回执 `rejected=expired`。紧急事件（生存）持有期间命令不打断，只保留最新一条，紧急结束后执行，因此回执可能晚于 3 秒。角色配置 `external_intake=0` 或 Runtime 无事件总线时回退旧的逐条立即处理。
+来源只用于审计与回执定位，不决定优先级。新版 Lua 直接接收聊天，按 `source=chat` 和发令者私聊回复，不向宿主命令邮箱转投。`kind=status` 与 `kind=revive` 保持立即处理，其他合法行为指令取最新一条。被替代的邮箱请求收到 `rejected=superseded`，过期收到 `rejected=expired`。下文的旧版行为逻辑仅供参考。
 
 follow 返回 `wait` 时主流程停止现有 mover；目标平台或场景代次变化，或 owner 的期望位置移动达到 `stop_distance` 时重算路径，同平台内的小幅位置变化继续复用路径。自然场景中 owner 与 bot 位于不同平台且路径规划返回 `no_path` 时，跟随不能保证接近目标；原 headless dev 冒烟在修复后仍观察到 `follow/wait: owner_platform_unreachable`；headless 已退役，跨平台跟随效果按当前 GUI 场景观察。
 
 ### 一次性场景目标与无目标等待
 
-跟随可靠的玩家目标时，完整场景确认目标消失后，Bot 默认等待 1 秒；最近在近处见过目标时等待 0.5 秒。随后自动发起一次位置查询，拿到与当前会话和地图匹配的同频道路线后复用普通跨图执行；新场景重新观察到目标后继续同图跟随。查询、路线或跨图失败会报告原因，不反复查询或盲走，也不需要手动发 `@过来`。
+跟随可靠的玩家目标时，完整场景确认目标消失后，旧版默认等待 1 秒；最近在近处见过目标时等待 0.5 秒。随后自动发起一次位置查询，拿到与当前会话和地图匹配的同频道路线后复用普通跨图执行；新场景重新观察到目标后继续同图跟随。查询、路线或跨图失败会报告原因，不反复查询或盲走。
 
 在普通 `kind=follow` 邮箱命令的 `target` 字段中可指定 `npc:<名称>`（也可用 NPC 模板 ID）、`portal:<名称>` 或 `point:<名称>`。NPC 从当前场景按精确名称/模板 ID 定位并锁定实体；门户与练级点坐标由角色 `/work/bot/targets.conf` 只读提供：
 

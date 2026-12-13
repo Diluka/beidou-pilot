@@ -1205,6 +1205,20 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertIn("安全停点已确认", message)
         self.assertTrue(any(call[:3] == ["script", "run", SAFE_SPOT_SCRIPT] for call in fake.calls))
 
+    def test_chat_slot_replies_without_taking_control_for_named_quests(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(progress="002")
+            supervisor = self.make_supervisor(root, fake)
+            for index, selector in enumerate(("2132", "新手法师的第一次修炼"), 1):
+                slot = supervisor.root / f"slot{index}"
+                slot.with_suffix(".request").write_text(request_text(f"chat-{index}", "玩家丙", selector), encoding="utf-8")
+                self.assertEqual(1, supervisor.poll_once())
+                reply = slot.with_suffix(".reply").read_text(encoding="utf-8")
+                self.assertIn("sender=玩家丙", reply)
+                self.assertIn("只支持查询任务列表", reply)
+            self.assertEqual([], fake.calls)
+
     def test_slot_request_is_claimed_and_reply_blocks_reprocessing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

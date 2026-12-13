@@ -59,7 +59,7 @@ function main(context)
 end
 ```
 
-- `poll()` 首次成功即接管**后续**私聊和队聊；同客户端只允许一个接收会话，已被占用返回 `nil, "chat_busy"`。按到达顺序取走全部未读消息，没有时返回空数组。每条含 `id`、`created_ms`（本端接收时的 Unix 毫秒）、`channel`（`whisper` / `party`）、`sender`、`text`（UTF-8）、`bytes`（正文原始 CP936 字节数）。GUI 暂存最近 64 条，溢出丢最早一条并记录。会话结束、取消或出错时清空未读并释放接收权。没有接收者时沿用原生兼容指令，不向后续会话补投。
+- `poll()` 首次成功即接管**后续**私聊和队聊；同客户端只允许一个接收会话，已被占用返回 `nil, "chat_busy"`。按到达顺序取走全部未读消息，没有时返回空数组。每条含 `id`、`created_ms`（本端接收时的 Unix 毫秒）、`channel`（`whisper` / `party`）、`sender`、`text`（UTF-8）、`bytes`（正文原始 CP936 字节数）。GUI 暂存最近 64 条，溢出丢最早一条并记录。会话结束、取消或出错时清空未读并释放接收权。没有接收者时原生桥不解析指令、不自动回复，不向后续会话补投。此前已入队的发送和服务回信不受接收权释放影响。
 - `info()` 返回当前可读的 `map_name`、显示频道 `channel`、升下一级所需经验 `exp_required`；未知字段缺省。读操作失败返回 `nil, reason`。
 - `whisper("玩家名", "你好")`、`party("准备好了")`、`change_channel(2)` 不要求接收权。频道是 1～20 的整数。发送目标和正文分别最多 64 和 512 个 UTF-8 字节，不能为空或含 NUL、CR、LF；还须可无损转为 CP936，正文转码后最多 120 字节。成功 `true` **只表示已入原生队列**，不保证送达或切换成功。失败返回 `false, reason`，如 `invalid_target`、`invalid_text`、`chat_encoding`、`chat_too_long`、`invalid_channel`、`chat_queue_full`。不支持的适配器返回 `unsupported`。收发即时生效，不随玩家动作草稿撤销，也不占用动作槽。
 

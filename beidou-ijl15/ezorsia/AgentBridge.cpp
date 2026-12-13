@@ -31,7 +31,6 @@
 #include "NativeRemoteAttacks.h"
 #include "NativeDeath.h"
 #include "NativeSceneTerrain.h"
-#include "NativeChatBroadcast.h"
 #include "NativeParty.h"
 #include "NativeChatQueue.h"
 #include "NativeBuffs.h"
@@ -3997,7 +3996,6 @@ void __fastcall UpdateHook(ClientApplication* app, void*, int now) {
         return;
     }
     Tick();
-    BeiDouBridge::NativeChatBroadcast::Tick();
     BeiDouBridge::NativeChatReply::Tick();
     BeiDouBridge::NativeChatQueue::Tick();
 }
@@ -4170,10 +4168,6 @@ void AgentBridge::AddMobHealth(std::uint32_t address, MapleControl::Monster& mon
 
 std::uint32_t AgentBridge::CurrentMapId() {
     return currentState != nullptr && currentState->mapKnown ? currentState->mapId : 0;
-}
-
-std::uint32_t AgentBridge::CurrentCharacterId() {
-    return currentState != nullptr && currentState->characterKnown ? currentState->character.id : 0;
 }
 
 AgentBridge::CharacterStats AgentBridge::CurrentCharacterStats() {

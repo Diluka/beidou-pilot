@@ -22,7 +22,7 @@ local function aliases(config)
     local seen, extra = {}, {}
     for line in (config:gsub("^\u{feff}", "") .. "\n"):gmatch("([^\n]*)\n") do
         line = line:gsub("\r$", "")
-        -- 全局文件还供旧版使用。旧版专有动作不注册，也不影响其它行。
+        -- 旧配置保留的召唤别名不注册，也不影响其它行。
         if line ~= "" and line:sub(1, 1) ~= "#" and not line:match("^summon=") then
             local action, names = line:match("^([a-z]+)=(.+)$")
             if not words[action] or seen[action] then return end
@@ -139,7 +139,7 @@ local modes = {
 function M.query(action, context, state)
     if action == "help" then
         return {
-            "指令：#位置 #状态 #技能 #任务 [ID或名称] #帮助",
+            "指令：#位置 #状态 #技能 #任务（仅查列表） #帮助",
             "指令：#频道 数字 #打猎 #停止 #复活" .. (context.agent_maintenance and " #补给" or ""),
             "用法：#跟随 [角色名]，不填就跟随你；同频道可跨图",
         }

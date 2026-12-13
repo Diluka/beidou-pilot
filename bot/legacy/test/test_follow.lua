@@ -180,31 +180,9 @@ ctx.game.player = {status = function() return {slots = {item = {}}, held = {}} e
     jump = function(held) assert(held == false); return true end,
     skill = function(id) assert(id == nil); return true end}
 game = ctx.game
-local main_file = assert(io.open("bot/legacy/main.lua"))
-local main_tick = assert(load(main_file:read("*a") .. "\nreturn main", "bot/legacy/main.lua"))()
-main_file:close()
--- R5：follow 相位由插件主机会话执行；主控只保留 travel/selector 等过渡动作。
--- 行为相位契约在本文件里通过共享夹具直接驱动，主控 travel 切换单独用 main_tick。
 local phase_frame = dofile("bot/legacy/test/fixtures/phase_frame.lua")
 local function follow_tick(context) phase_frame.follow(context) end
--- Summon travel failure survives the transition to idle and reaches the mode event.
-local travel_module = require("legacy.lib.travel")
-local old_travel_step, old_travel_stop = travel_module.step, travel_module.stop
-travel_module.step = function() return "failed", "downjump_unavailable" end
-travel_module.stop = function() end
-ctx.state = {bot={ phase = "travel",target="12",config={metrics_enabled=0}},travel={}}
-ctx.game.player.stop=function() end
-events = {}
-main_tick(ctx)
-assert(mode_of(ctx.state.bot)=="idle" and ctx.state.bot.last_error=="summon_downjump_unavailable",
-    "summon failure survives idle transition")
-local found_failure=false
-for _,ev in ipairs(events) do
-    if ev.kind=="mode" and ev.data.reason=="summon_downjump_unavailable" then found_failure=true end
-end
-assert(found_failure, "mode event reports summon failure")
-travel_module.step,travel_module.stop=old_travel_step,old_travel_stop
-ctx.state = {bot={ behavior_kind = "follow",target="12",config={metrics_enabled=0}}}
+ctx.game.player.stop = function() end
 events = {}
 for now = 0, 31 do
     ctx.tick.time = now

@@ -166,10 +166,6 @@ MapleControl::Value Character(std::uint32_t cid) {
     return party.Character(cid);
 }
 
-bool Joined(std::uint32_t cid) {
-    return party.Joined(cid);
-}
-
 const MapleControl::Value& Receipt() {
     return receipt;
 }
