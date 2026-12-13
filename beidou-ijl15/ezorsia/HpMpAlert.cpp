@@ -1,6 +1,6 @@
 #include "stdafx.h"
 #include "HpMpAlert.h"
-#include "NativeChatBroadcast.h"
+#include "NativeParty.h"
 #include "NativeBuffs.h"
 #include "NativeChatReply.h"
 #include "NativeCombatRewards.h"
@@ -149,7 +149,7 @@ static void __fastcall ProcessPacket_Hook(void* pThis, void* edx, CInPacket* pac
             && packet->Size >= 4u + packet->DataLen) {
             const auto* data = static_cast<const unsigned char*>(packet->Data) + 4;
             const auto size = packet->DataLen;
-            BeiDouBridge::NativeChatBroadcast::OnPacket(data, size);
+            BeiDouBridge::NativeParty::OnPacket(data, size);
             BeiDouBridge::NativeBuffs::OnPacket(data, size);
             if (const auto exp = BeiDouBridge::NativeCombatRewards::Parse(data, size))
                 BeiDouBridge::NativeCombatRewards::Record(exp);

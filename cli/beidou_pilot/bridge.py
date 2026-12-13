@@ -96,8 +96,31 @@ class BridgePhysicsPose(TypedDict, total=False):
     support_foothold_id: int | None
 
 
+class BridgeParty(TypedDict):
+    status: Literal["joined", "none", "unknown"]
+    departure: NotRequired[Literal["leave", "disband", "expel"]]
+    generation: NotRequired[int]
+    id: NotRequired[int]
+    leader_id: NotRequired[int]
+    member_ids: NotRequired[list[int]]
+
+
+class BridgePartyAction(TypedDict):
+    request_id: str
+    action: Literal["invite", "leave", "disband"]
+    status: Literal["dispatched", "rejected", "unknown"]
+    reason: str
+
+
+class BridgeScenePlayer(TypedDict):
+    character_id: int | None
+    name: str | None
+    level: int | None
+
+
 class BridgeCharacter(TypedDict):
     id: int
+    party: NotRequired[BridgeParty]
     name: str
     level: int
     job: int
@@ -263,6 +286,9 @@ class BridgeSnapshot(TypedDict):
     # Managed observers have a startup diagnostic row before a Lua state exists.
     observers: NotRequired[list[JsonObject]]
     skill_up_records: NotRequired[list[SkillUpRecord]]
+    players: NotRequired[list[BridgeScenePlayer] | None]
+    players_complete: NotRequired[bool | None]
+    party_action: NotRequired[BridgePartyAction | None]
     monsters: NotRequired[list[BridgeMonster] | None]
     monsters_complete: NotRequired[bool | None]
     drops_complete: NotRequired[bool | None]

@@ -2,7 +2,7 @@ import { parseBotctlReadiness, type BotReadiness } from "./bot-readiness.ts";
 import { parseWorkbenchListResponse } from "./contracts.ts";
 import type { ActionRequest, WorkbenchRole, WorkbenchSummary } from "./contracts.ts";
 import { botctlProgram, runBinary, runText, workbenchProgram } from "./processes.ts";
-import { parseMoveTargets, parseQuestChoices, quickContext, quickJobReceipt, type CharacterIdentity } from "./quick-actions.ts";
+import { parseMoveTargets, parseParty, parseQuestChoices, quickContext, quickJobReceipt, type CharacterIdentity } from "./quick-actions.ts";
 
 export interface ProcessStep {
   program: string;
@@ -90,6 +90,21 @@ export async function workbenchPreview(role: WorkbenchRole) {
   return result.stdout;
 }
 
+export async function listParty(role: WorkbenchRole, identity: CharacterIdentity) {
+  const result = await runText(workbenchProgram(), [role.id, "quick", "party", "list", "--instance-id", identity.instanceId,
+    "--character-id", String(identity.characterId)], 15_000);
+  let output: unknown;
+  try {
+    output = JSON.parse(result.stdout);
+  } catch {
+    throw new Error("无法读取队伍，请确认已入图且客户端版本支持组队。");
+  }
+  if (result.code !== 0 || !output || typeof output !== "object" || !("ok" in output) || output.ok !== true || !("data" in output)) {
+    throw new Error(quickJobReceipt(output)?.message ?? "队伍读取失败，请确认客户端版本支持组队。");
+  }
+  return parseParty(output.data, identity);
+}
+
 export async function listQuests(role: WorkbenchRole, identity: CharacterIdentity) {
   const result = await runText(workbenchProgram(), [role.id, "quick", "quests", "--instance-id", identity.instanceId,
     "--character-id", String(identity.characterId)], 35_000);
@@ -159,6 +174,16 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
     if (request.hpFloor !== undefined) args.push("--hp-floor", String(request.hpFloor));
     if (request.avoidDamage === false) args.push("--no-avoid-damage");
     return { label: `狩猎 当前地图 · ${role.id}`, steps: [{ program: workbench, arguments: args,
+      display: args.join(" "), timeoutMs: 35_000, quickReceipt: true }] };
+  }
+  if (request.action === "party-invite" || request.action === "party-leave" || request.action === "party-disband") {
+    const [verb, label] = {
+      "party-invite": ["invite", "邀请"], "party-leave": ["leave", "退队"], "party-disband": ["disband", "解散队伍"],
+    }[request.action];
+    const args = [role.id, "quick", "party", verb, "--instance-id", request.instanceId, "--character-id", String(request.characterId),
+      "--scene-generation", String(request.sceneGeneration), "--party-generation", String(request.partyGeneration)];
+    if (request.action === "party-invite") args.push("--target-id", String(request.targetId));
+    return { label: `${label} · ${role.id}`, steps: [{ program: workbench, arguments: args,
       display: args.join(" "), timeoutMs: 35_000, quickReceipt: true }] };
   }
   if (request.action === "idle") {

@@ -189,7 +189,7 @@ end
 | `game.chat` | 按本端可读能力；不支持时明确 `status="unsupported"`，不是空聊天记录 |
 | `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致，不增加窗口动作 API。tick Lua 暂无 `player.interact` 入口，GUI 的原生对话命令另行可用 |
 
-`game.character.party` 是当前 GUI 登录角色的只读队伍观察。只有 `status="joined"` 时才有正整数 `id`（游戏队号）和含本人的 `member_ids`（1～6 个角色 ID，数值升序，不表示队长或队伍槽序）。单人建队也可能是 `joined`。`status="none"` 表示已确认退队、被踢或解散，`unknown` 或字段缺失表示本次登录尚无可信信息。不能把邀请、接受请求、血量公告或同图玩家当作名册。`generation` 在成员或队伍身份变化时更新，不能跨客户端比较；普通换图或仅换队长不会重排。名册不表示在线、同图或正在狩猎，仍需另行核实。没有新增组队动作。
+`game.character.party` 是当前 GUI 登录角色的只读队伍观察。只有 `status="joined"` 时才有正整数 `id`（游戏队号）、`leader_id`（队长角色 ID）和含本人的 `member_ids`（1～6 个角色 ID，数值升序，不表示队长或队伍槽序）。单人建队也可能是 `joined`。`status="none"` 表示登录同步完成且无队伍，或已确认退队、被踢或解散；后者的 `departure` 分别为 `leave/expel/disband`。`unknown` 或字段缺失时身份尚未确认。不能把邀请、接受请求、血量公告或同图玩家当作名册。`generation` 在成员或队伍身份变化时更新，不能跨客户端比较；普通换图或仅换队长不会重排，判断队长要比较本拍 `leader_id`。北斗 1.12 在原队长下线后可能发出未实际完成的转交通知，此时以完整名册为准。名册不表示在线、同图或正在狩猎。组队动作见 [CLI](CLI.md#游戏队伍)，不增加 Lua 指令。
 
 `game.character.buffs` 按属性记录最近收到的状态，不是施放历史。`disease=false` 时，普通技能的 `buff_id` 为技能 ID，物品为负物品 ID；`value` 是有符号 16 位数，`SHARP_EYES` 例外，按无符号 `(x << 8) | y` 读取。多属性效果重发时，某项 `value` 可能来自更强的另一来源，`buff_id` 和剩余毫秒数仍属于该次重发的来源。逐属性比较强度，不用来源 ID 推断施法者或所有属性都由该技能提供。`remaining_ms` 由本地收包时间估算，`duration_ms=0` 时不按时间清除。`ok` 只说明能读收包缓存，不保证入场前的状态或特殊格式包已收全。
 

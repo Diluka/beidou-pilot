@@ -70,6 +70,12 @@ def map_number(text: str) -> int:
     return value
 
 
+def positive_integer(text: str) -> int:
+    if not text.isascii() or not text.isdecimal() or (value := int(text)) <= 0:
+        raise argparse.ArgumentTypeError("须为正整数。")
+    return value
+
+
 def script_path(text: str) -> Path:
     if not text:
         raise argparse.ArgumentTypeError("须指定 tick Lua 文件或目录脚本包。")
@@ -203,6 +209,18 @@ def parser() -> Parser:
         if name in ("quest", "quests", "supply", "revive"):
             action.add_argument("--instance-id", required=True)
             action.add_argument("--character-id", type=int, required=True)
+    party = actions.add_parser("party", parents=[common], allow_abbrev=False, help="查看队伍、邀请同图玩家、退出或解散")
+    party.set_defaults(scene_generation=None, party_generation=None, target_id=0)
+    operations = party.add_subparsers(dest="party_action", required=True, parser_class=Parser)
+    for name in ("list", "invite", "leave", "disband"):
+        operation = operations.add_parser(name, parents=[common], allow_abbrev=False)
+        operation.add_argument("--instance-id", required=True)
+        operation.add_argument("--character-id", type=positive_integer, required=True)
+        if name != "list":
+            operation.add_argument("--scene-generation", type=positive_integer, required=True)
+            operation.add_argument("--party-generation", type=positive_integer, required=True)
+        if name == "invite":
+            operation.add_argument("--target-id", type=positive_integer, required=True)
     actions.add_parser("center", parents=[common], allow_abbrev=False)
     advance = actions.add_parser("advance", parents=[common], allow_abbrev=False, help="通过脚本中心快速转职一次")
     advance.add_argument("--job", required=True, type=int, help="当前转职页的目标职业 ID")
@@ -766,6 +784,18 @@ def resolve_item(backend: Backend, selector: str) -> int:
 
 def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     cmd = args.command
+    if cmd == "quick" and args.quick_action == "party":
+        from .quick_party import quick_party
+
+        return quick_party(
+            backend,
+            args.instance_id,
+            args.character_id,
+            args.party_action,
+            scene_generation=args.scene_generation,
+            party_generation=args.party_generation,
+            target_id=args.target_id,
+        )
     if cmd == "quick" and args.quick_action == "quests":
         from .quick_actions import quick_quests
 

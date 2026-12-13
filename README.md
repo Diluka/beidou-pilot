@@ -11,7 +11,7 @@
 | tick Lua：动作槽、预算、会话、取消与放键 | 已交付 | [Tick Lua API](docs/LUA_TICK_API.md) |
 | 静态地形/导航数据、世界门户路线只读查询 | 已交付 | [CLI](docs/CLI.md) |
 | 脚本目录包、模块装载、怪物与物理观察 | 已交付 | [CLI](docs/CLI.md) |
-| Web 工作台控制台：生命周期、日志、批量状态、noVNC 远程控制 | 已交付 | [web/README.md](web/README.md) |
+| Web 工作台控制台：按同图玩家列表组队、生命周期、日志、批量状态、noVNC 远程控制 | 已交付 | [web/README.md](web/README.md) |
 | 原生桥聊天/队伍指令、Lua 当前队伍观察、世界门户路线查询 | 已交付 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
 | Lua 内聊天和组队动作、玩家交易、运行时路线注入、手动 AP | 缺口 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
 

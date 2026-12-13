@@ -32,6 +32,7 @@
 #include "NativeDeath.h"
 #include "NativeSceneTerrain.h"
 #include "NativeChatBroadcast.h"
+#include "NativeParty.h"
 #include "NativeChatQueue.h"
 #include "NativeBuffs.h"
 #include "NativeChatReply.h"
@@ -250,8 +251,8 @@ public:
             // Active temporary stats come from the GIVE_BUFF/CANCEL_BUFF packets
             // the bridge tracks, not from the skill maps.
             if (BeiDouBridge::NativeRemoteAttacks::ReceiveHookInstalled()) {
-                observation.data["party"] = BeiDouBridge::NativeChatBroadcast::Party(
-                    previousState.characterKnown ? previousState.character.id : 0);
+                observation.data["party"] =
+                    BeiDouBridge::NativeParty::Character(previousState.characterKnown ? previousState.character.id : 0);
                 observation.data["buffs"] = BeiDouBridge::NativeBuffs::Snapshot();
                 observation.data["buffs_status"] = "ok";
             } else {
@@ -2624,11 +2625,14 @@ bool Publish(const MapleControl::State& state) {
         out << state.mapId;
     else
         out << "null";
+    out << ",\"party_action\":" << BeiDouBridge::NativeParty::Receipt().Dump();
     out << ",\"character\":";
     if (state.characterKnown) {
         auto character = state.character.MotionDocument();
         character["id"] = state.character.id;
         character["name"] = state.character.name;
+        if (BeiDouBridge::NativeRemoteAttacks::ReceiveHookInstalled())
+            character["party"] = BeiDouBridge::NativeParty::Character(state.character.id);
         character["physics"] = state.character.physics.Document();
         character["movement"] = state.character.movement.Document();
         state.character.attackProfile.AddTo(character);
@@ -3903,6 +3907,8 @@ void Tick() {
                 return false;
             }
         });
+    if (BeiDouBridge::NativeRemoteAttacks::ReceiveHookInstalled())
+        BeiDouBridge::NativeParty::Tick(previousState, directory, runId, UnixMilliseconds());
     if (now - lastPublishedAt >= 25) {
         NativeObservation::PollNotifications(*eventTransport, previousState);
         eventsPublished = eventTransport->Flush(previousState);
