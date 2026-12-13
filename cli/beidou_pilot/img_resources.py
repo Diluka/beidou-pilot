@@ -4,7 +4,23 @@ The local shared library decodes disk files; it does not connect to a running
 GUI client, load the GUI bridge DLL, or query a game server.
 """
 
-from ctypes import CDLL, POINTER, Structure, byref, c_char_p, c_double, c_int, c_int32, c_int64, c_size_t, c_uint16, c_uint32, c_void_p, create_string_buffer, string_at
+from ctypes import (
+    CDLL,
+    POINTER,
+    Structure,
+    byref,
+    c_char_p,
+    c_double,
+    c_int,
+    c_int32,
+    c_int64,
+    c_size_t,
+    c_uint16,
+    c_uint32,
+    c_void_p,
+    create_string_buffer,
+    string_at,
+)
 from functools import cache
 import os
 from pathlib import Path
@@ -39,10 +55,14 @@ class _NodeInfo(Structure):
 def _library() -> CDLL:
     configured = os.environ.get("BEIDOU_IMG_LIBRARY")
     root = Path(__file__).resolve().parents[2]
-    candidates = [Path(configured).expanduser()] if configured else [
-        root / "shared/img/build/libbeidou-img.so",
-        root / "lib/libbeidou-img.so",
-    ]
+    candidates = (
+        [Path(configured).expanduser()]
+        if configured
+        else [
+            root / "shared/img/build/libbeidou-img.so",
+            root / "lib/libbeidou-img.so",
+        ]
+    )
     path = next((candidate.resolve() for candidate in candidates if candidate.is_file()), None)
     if path is None:
         raise ClientError(
@@ -58,6 +78,8 @@ def _library() -> CDLL:
         ) from error
     library.beidou_img_directory_open.argtypes = [c_char_p, c_int, POINTER(c_void_p), c_char_p, c_size_t]
     library.beidou_img_directory_open.restype = c_int
+    library.beidou_img_file_open.argtypes = [c_char_p, POINTER(c_void_p), c_char_p, c_size_t]
+    library.beidou_img_file_open.restype = c_int
     library.beidou_img_directory_close.argtypes = [c_void_p]
     library.beidou_img_directory_close.restype = None
     library.beidou_img_directory_node_count.argtypes = [c_void_p]
@@ -76,16 +98,21 @@ def _library() -> CDLL:
 
 
 class ImgDirectory:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, single_file: bool = False) -> None:
         self.path = path
         self._library = _library()
         self._handle = c_void_p()
         error = create_string_buffer(4096)
-        if not self._library.beidou_img_directory_open(
-            os.fsencode(path), 0, byref(self._handle), error, len(error)
-        ):
+        # 单文件模式的根节点就是该 IMG，不扫描同目录文件，也不解析跨文件 UOL。
+        if single_file:
+            opened = self._library.beidou_img_file_open(os.fsencode(path), byref(self._handle), error, len(error))
+        else:
+            opened = self._library.beidou_img_directory_open(
+                os.fsencode(path), 0, byref(self._handle), error, len(error)
+            )
+        if not opened:
             reason = error.value.decode("utf-8", errors="replace")
-            raise ClientError("metadata_unreadable", "原版 IMG 目录无法读取。", {"path": str(path), "reason": reason})
+            raise ClientError("metadata_unreadable", "原版 IMG 资料无法读取。", {"path": str(path), "reason": reason})
         self._finalizer = weakref.finalize(self, self._library.beidou_img_directory_close, self._handle)
         self._node_count = self._library.beidou_img_directory_node_count(self._handle)
         self._string_count = self._library.beidou_img_directory_string_count(self._handle)

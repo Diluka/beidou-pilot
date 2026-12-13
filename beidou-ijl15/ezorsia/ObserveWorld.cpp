@@ -666,6 +666,17 @@ EquipmentRequirements StaticEquipmentRequirements(std::uint32_t identifier) {
     return cache.emplace(identifier, result).first->second;
 }
 
+Value EquipmentBodySlots(std::uint32_t character, std::uint32_t identifier) {
+    const auto gender = Read<unsigned char>(character + 0x11);
+    if (gender > 1) throw ReadError("Equipment character gender is unavailable");
+    // Original equip/drop paths (0x4f1a6f, 0x4f1b43) use this pure item/body/gender predicate.
+    const auto accepts = reinterpret_cast<int(__cdecl*)(int, int, int)>(0x00460358);
+    auto slots = Value::Array();
+    for (int body = 1; body <= 51; ++body)
+        if (accepts(identifier, body, gender)) slots.Add(-body);
+    return slots;
+}
+
 Value EquipmentProperties(Address character, Address item, std::uint32_t identifier, std::uint32_t inventoryType,
                           std::int32_t slot) {
     if (identifier == 0 || identifier > 2147483647) throw ReadError("Equipment item identifier is unavailable");
@@ -679,16 +690,7 @@ Value EquipmentProperties(Address character, Address item, std::uint32_t identif
             instance))
         throw ReadError("Equipment instance checksum is unavailable");
     const auto fingerprint = BeiDouBridge::NativeEquipment::Fingerprint(instance);
-    const auto gender = Read<unsigned char>(character + 0x11);
-    if (gender > 1) throw ReadError("Equipment character gender is unavailable");
-    auto slots = Value::Array();
-    if (instance.Ordinary()) {
-        // Original equip/drop paths (0x4f1a6f, 0x4f1b43) use this pure
-        // item/body/gender predicate before the normal native equip workflow.
-        const auto accepts = reinterpret_cast<int(__cdecl*)(int, int, int)>(0x00460358);
-        for (int body = 1; body <= 51; ++body)
-            if (accepts(identifier, body, gender)) slots.Add(-body);
-    }
+    const auto slots = instance.Ordinary() ? EquipmentBodySlots(character, identifier) : Value::Array();
     const auto requirements = StaticEquipmentRequirements(identifier);
     auto requirementValue = Value::Object({{"level", requirements.level},
                                            {"job", requirements.job},

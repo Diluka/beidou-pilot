@@ -340,7 +340,8 @@ ctx.game.world.map_id = 99
 tick(47)
 local maintenance = require("lib.agent.maintenance")
 local original = maintenance.step
-state.maintenance = { pet = { done = true }, report = {} }
+state.maintenance = maintenance.new(ctx)
+state.maintenance.pet.done = true
 maintenance.step = function(worker) assert(worker.job.kind == "revive_return" and worker.job.target == 11) end
 tick(48)
 assert(not state.active_request and state.maintenance.job.previous.kind == "hunt")

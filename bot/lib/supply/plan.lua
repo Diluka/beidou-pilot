@@ -7,8 +7,12 @@ end
 
 -- 同版服务共享静态选店资料。可达性与代价按本角色当前位置计算。
 function M.compile(data)
-    local catalog = { food_id = data.food_id, shops = data.shops or {}, by_id = {}, sold = {}, medicines = {} }
+    local catalog = { food_id = data.food_id, shops = data.shops or {}, by_id = {}, sold = {}, medicines = {},
+        commerce = data.commerce, accepts = {} }
     for _, shop in ipairs(catalog.shops) do
+        for kind, value in pairs(shop.accepts or {}) do
+            if value then catalog.accepts[kind] = true end
+        end
         for _, id in ipairs(shop.items or {}) do
             local vendors = catalog.sold[id] or {}
             vendors[#vendors + 1] = shop
