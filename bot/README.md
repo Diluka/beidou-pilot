@@ -255,6 +255,8 @@ target_job=112
 
 `state.json` 的 `rewards` 显示当日签到 `daily`、按分钟索引的 `online`、最近一次菜单时长 `online_minutes`、最近结果 `last` 和下一项的 `next_at`（Unix 秒）。`events.jsonl` 的 `agent/reward` 记录各次结果。`claimed` 表示实际到账，`already_claimed` 表示菜单显示已领。提交后 `unknown` 或交接中断不会当作成功，本日不重发该项，其他档位仍可继续。`reward.receipt.lua` 与 `reward-state.lua` 保留交接和当日进度，普通重启不恢复旧目标。
 
+发奖后只对本次已核实、仍聚焦的同一张结果页重试关窗，不重领。`rewards.last` 和事件中的 `close_attempts`、`close_error` 分别记录结果页关窗次数与关窗错误。仍有对话时后续操作等待窗口空闲，主控不接管无关对话。
+
 ## 默认值
 
 默认配置键与值如下；`bot/defaults.lua` 是角色 `config.conf` 合法键集合的唯一契约来源，本表、[`docs/PHASE1.md`](../docs/PHASE1.md) 的 config keys 表与 `bot/legacy/test/test_config_contract.lua` 逐项锁定：

@@ -158,8 +158,7 @@ def _online(service: _Service, tier: int) -> str:
     if offer["dialog_type"] != 1 or offer["choices"] or _text(offer) != question:
         raise ClientError("offer_changed", "在线奖励确认页与指定档位不符。", {"lines": offer["lines"]})
     service.check_balance(offer, mesos)
-    service.click(offer, button=6, commit=True)
-    receipt = service.wait_page(offer)
+    receipt = service.submit_reward(offer)
     text = _text(receipt)
     if receipt["dialog_type"] == 0 and text.startswith("背包空间不足，无法兑换以下物品："):
         service.result.update(

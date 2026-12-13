@@ -278,7 +278,7 @@ class SupplySupervisorContract(unittest.TestCase):
             self.assertEqual(writes, [["quick", "claim", "daily", "--request-id", session]])
             self.assertEqual(resumes[-1]["status"], "claimed")
             action.update(reward="online", tier=60)
-            receipt.update(reward="online", tier=60, online_minutes=63, claimed_tiers=[10, 60])
+            receipt.update(reward="online", tier=60, online_minutes=63, claimed_tiers=[10, 60], close_attempts=2)
             # 主控之后接纳的短脚本结束了，顶层 script 仍是它；它不是交接发起者。
             probe = {"id": "d" * 32, "status": "completed", "control_released": True, "reason": "script_returned"}
             state.update(script=probe, scripts=[controller, probe])
@@ -291,6 +291,7 @@ class SupplySupervisorContract(unittest.TestCase):
             self.assertEqual(writes[-1], ["quick", "claim", "online", "--request-id", session, "--tier", "60"])
             self.assertEqual(resumes[-1]["claimed_tiers"], [10, 60])
             self.assertEqual(resumes[-1]["online_minutes"], 63)
+            self.assertEqual(resumes[-1]["close_attempts"], 2)
             for changes in ({"tier": 30}, {"character_id": 8}, {"status": "duplicate"}, {"status": "timeout"}):
                 path.write_text(session + "\n")
                 with patch.dict(receipt, changes):
