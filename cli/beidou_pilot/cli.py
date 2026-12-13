@@ -178,7 +178,10 @@ def parser() -> Parser:
             action.add_argument("--skill-id", type=int, help="顺路清怪使用的单体技能 ID，默认自动选择")
             action.add_argument("--proximity-range", type=int, help="顺路清怪的代理射程（开发服无武器几何时使用）")
         if name == "hunt":
-            action.add_argument("--skill-id", type=int, help="只用指定的已学技能，默认自动选择")
+            action.add_argument("--skill-id", type=int, help="单体技能 ID；只指定这一项时仅用单体技能")
+            action.add_argument(
+                "--area-skill-id", type=int, help="群体技能 ID；只指定这一项时仅用群体技能，两项都省略则自动选择"
+            )
             action.add_argument(
                 "--hp-floor", type=float, default=0.3, help="停止狩猎的 HP 比例下限（0 至 1，默认 0.3）"
             )
@@ -769,7 +772,11 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         from .quick_hunt import quick_hunt
 
         return quick_hunt(
-            backend, skill_id=args.skill_id, hp_floor=args.hp_floor, avoid_damage=not args.no_avoid_damage
+            backend,
+            skill_id=args.skill_id,
+            area_skill_id=args.area_skill_id,
+            hp_floor=args.hp_floor,
+            avoid_damage=not args.no_avoid_damage,
         )
     if cmd == "quick" and args.quick_action == "combat":
         from .quick_combat import quick_combat

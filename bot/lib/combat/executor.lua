@@ -1,5 +1,5 @@
 -- combat 执行体（#816 唯一契约）：只写 skill 槽，在一场战斗会话内按 directive
--- 选择目标并执行单体技能/普攻；不移动、不跳、不用物品、不拾取。
+-- 选择目标并执行技能/普攻；站位和战斗起跳均由移动执行，不用物品、不拾取。
 --
 -- Goal 只表示战斗会话；攻击区域/模式/目标由 directive（内联静态参数或共享事实）
 -- 提供，更新 directive 不重建 Goal、不释放 skill 槽。观察/几何判定通过 env 注入，
@@ -9,6 +9,10 @@ local hunt_order = require("lib.agent.hunt_order")
 local directive_module = require("lib.combat.directive")
 local dead_zone = require("lib.combat.dead_zone")
 local positioning = require("lib.combat.positioning")
+local skills = require("lib.combat.skills")
+local space = require("lib.combat.space")
+local jump_throw = require("lib.combat.jump_throw")
+local terrain = require("lib.terrain")
 
 local M = {}
 
@@ -70,6 +74,12 @@ local function state_value(state, phase, reason)
         value.map_id, value.scene_generation = state.params.map_id, state.params.scene_generation
         value.hunt_version = state.hunt_order_version or 0
         value.can_engage, value.count = state.can_engage == true, state.hunt_count
+        value.tactic = state.tactic
+        local jump = state.jump
+        if jump and phase == "jump_throw" then
+            value.jump_id, value.jump_x, value.jump_y = jump.id, jump.x, jump.y
+            value.jump_hp, value.jump_direction, value.jump_far_x = jump.hp, jump.direction, jump.far_x
+        end
     end
     if reason ~= nil then value.reason = tostring(reason) end
     return value
@@ -80,9 +90,11 @@ local function publish_state(state, env, phase, reason)
     state.last_can_engage = state.can_engage
     state.phase, state.reason = phase, reason
     if phase ~= "positioning" then state.stance = nil end
+    if phase ~= "jump_throw" then state.jump = nil end
     if not state.task_id then return end
     local brake = state.params.escort and reason == "projectile_stance_settling"
-    if not brake and not changed and state.last_state_at and env.now - state.last_state_at < STATE_INTERVAL then return end
+    if not brake and not state.jump and not changed and state.last_state_at
+        and env.now - state.last_state_at < STATE_INTERVAL then return end
     state.last_state_at = env.now
     local value = state_value(state, phase, reason)
     if brake then
@@ -138,6 +150,7 @@ local function accept_task(state, fact, env)
     state.attack_event_at, state.last_mp, state.last_shot_x = nil, nil, nil
     state.hunt_order_version, state.hunt_blocked, state.hunt_count = nil, nil, nil
     state.can_engage, state.last_can_engage = nil, nil
+    state.jump, state.jump_attempt, state.tactic = nil, nil, nil
     state.params = {}
     for key, value in pairs(fact) do
         if key ~= "task_id" and key ~= "executor" and key ~= "slots" and key ~= "version" and key ~= "goal_id" then
@@ -306,7 +319,7 @@ local function swing(state, env, shot, direction, world, target)
         caster = caster,
         region = target_region,
     }
-    if not state.attack_event_at or env.now - state.attack_event_at >= ATTACK_EVENT_INTERVAL then
+    if state.jump or not state.attack_event_at or env.now - state.attack_event_at >= ATTACK_EVENT_INTERVAL then
         state.attack_event_at = env.now
         local attack = {
             task_id = state.task_id,
@@ -314,6 +327,7 @@ local function swing(state, env, shot, direction, world, target)
             action = shot.action,
             skill_id = shot.skill_id or 0,
             direction = direction,
+            tactic = state.tactic,
         }
         if target.can_fly == true then
             attack.can_fly, attack.target_x, attack.target_y = true, target.x, target.y
@@ -330,12 +344,62 @@ local function blocked(state, env, reason)
     return true
 end
 
+-- 只有同版本移动执行体确认的战斗跳跃才有一次出镖机会。导航、受击离地
+-- 或已过初升窗口一律不补发；普通的站立弹道检查不会被改成允许空中射击。
+local function rising_throw(state, world, env, move)
+    local jump, c = state.jump, world.character
+    local target = find_mob(world, jump.target_id)
+    local matching = move and move.jump_id == jump.id and move.target_id == jump.target_id
+    if jump.sent then
+        release_skill(env)
+        publish_state(state, env, "engaged", "waiting_hit")
+        return
+    end
+    if target and target.active ~= false and env.now - jump.start <= 0.35 and move then
+        if matching and move.phase == "jump_throw" then
+            local ok, why = jump_throw.window(c, target, jump, world, env.facing())
+            if ok then
+                local inventory = world.inventory_info
+                local equipped, stocked = false, false
+                if inventory and inventory.status == "ok" and inventory.checksums_valid then
+                    for _, item in ipairs(inventory.equipped or {}) do
+                        if item.slot == -11 and item.item_id == jump.shot.weapon_id then equipped = true end
+                    end
+                    for _, item in ipairs(inventory.items or {}) do
+                        if item.item_id // 1000 == 2070 and item.quantity >= 2 then stocked = true end
+                    end
+                end
+                if not equipped or not stocked or not c.mp or c.mp < jump.shot.mp_cost then
+                    release_skill(env)
+                    publish_state(state, env, "waiting_position", "jump_interrupted")
+                    return
+                end
+                local accepted, reason = swing(state, env, jump.shot, jump.direction, world, target)
+                if not accepted then return blocked(state, env, reason) end
+                jump.sent = true
+                state.pending_hit.ambiguous = true -- 不能用空中结果学习地面死区。
+                publish_state(state, env, "jump_throw", "attacking")
+                return
+            elseif why == "waiting_rise" then
+                publish_state(state, env, "jump_throw", why)
+                return
+            end
+        elseif move.jump_id ~= jump.id and c.on_ground and move.can_redirect ~= false then
+            publish_state(state, env, "jump_throw", "waiting_launch")
+            return
+        end
+    end
+    release_skill(env)
+    publish_state(state, env, "waiting_position", "jump_interrupted")
+end
+
 local function prepare_hunt(state, task, world, env)
     local previous = state.hunt_order_version
     local order, why = hunt_order.read(state, task, world, env)
     if not order or order.version ~= previous then
         release_skill(env)
         state.directive, state.stance, state.target_id, state.skill_id = nil, nil, nil, nil
+        state.jump, state.jump_attempt, state.tactic = nil, nil, nil
         state.pending_hit, state.engaged = nil, false
         state.progress_at, state.progress_x, state.progress_y = env.now, nil, nil
         if not order then
@@ -373,13 +437,18 @@ local function prepare_hunt(state, task, world, env)
         end
     end
     local c = world.character
-    local shot, reason = env.resolve(c, world.inventory_info, task.skill_id)
-    if not shot then
+    if state.jump then
+        rising_throw(state, world, env, move)
+        return
+    end
+    local loadout, reason = skills.loadout(c, world.inventory_info, task)
+    if not loadout then
         release_skill(env)
         state.target_id, state.skill_id, state.pending_hit = nil, nil, nil
         publish_state(state, env, "paused", reason)
         return
     end
+    local shot = loadout.single or loadout.area
     -- 场景恢复可以重新计时；仅一只怪的弹道一直查不到不能让它永久占住战场。
     if state.phase == "paused" or state.phase == "waiting_observation" and state.reason ~= "terrain_clearance_unknown" then
         state.progress_at = env.now
@@ -402,12 +471,31 @@ local function prepare_hunt(state, task, world, env)
     end
     if order.phase ~= "scout" then
         local list, direct_only, flight_point = directive_module.hunt_candidates(order, world, graph, shot, env)
+        local area, facing = loadout.area, env.facing()
+        local focus
+        if area and facing and order.phase == "fight" then
+            local candidates, direct, point = list, direct_only, flight_point
+            if area ~= shot then
+                candidates, direct, point = directive_module.hunt_candidates(order, world, graph, area, env)
+            end
+            local best, count, dir = space.coverage(area, candidates, c, facing)
+            if count >= 2 or not loadout.single or #list == 0 then
+                list, direct_only, flight_point, shot = candidates, direct, point, area
+                if best then focus = best.object_id end
+                if count >= 2 then shot.area_direction = dir end
+            end
+        end
         state.hunt_count = #list
         if order.phase == "fight" then
-            return {mode = order.mode, focus_object_id = order.focus_object_id,
+            return {mode = order.mode, focus_object_id = focus or order.focus_object_id,
+                area = area, platform = order.platform, move = move,
                 direct_only = direct_only, flight_point = flight_point}, list, shot
         end
         -- 目的地只用于报告可接战。沿途原版允许替选的对象必须重新按行走段计算。
+        if area then
+            local area_list = area == shot and list or directive_module.hunt_candidates(order, world, graph, area, env)
+            state.can_engage = space.coverage(area, area_list, c, facing) ~= nil
+        end
         directive_module.interchangeable(shot, list)
         for _, mob in ipairs(list) do
             local status = env.aim(shot, c, mob, env.facing(), env.attack_terrain(), world)
@@ -418,7 +506,7 @@ local function prepare_hunt(state, task, world, env)
         end
         shot.interchangeable = nil
     end
-    if task.avoid_damage == false then
+    if task.avoid_damage == false or not loadout.single then
         travel(state, env, "movement_priority")
         return
     end
@@ -438,6 +526,7 @@ local function tick(state, env)
         return true
     end
     if not task then
+        state.jump = nil
         if state.task_id then
             state.task_missing_since = state.task_missing_since or env.now
             if env.now - state.task_missing_since > TASK_LOST_SECONDS then
@@ -580,6 +669,7 @@ local function tick(state, env)
         return true
     end
     state.skill_id = shot.skill_id
+    if task.hunt then state.tactic = shot == directive.area and "area" or "single" end
     if task.positioning and character.on_ground == false and state.stance then
         -- 已派出的跳跃、攀绳边交给移动执行体落地；空中不因临时射程变化撤掉路线。
         release_skill(env)
@@ -602,7 +692,7 @@ local function tick(state, env)
         local continuous = (task.positioning or task.escort) and directive.mode == "area_continuous"
         if continuous then directive_module.interchangeable(shot, list) end
         range_status, range_reason, direction =
-            env.aim(shot, character, target, facing, env.attack_terrain(), world)
+            env.aim(shot, character, target, shot.area_direction or facing, env.attack_terrain(), world)
         -- 最近的怪可能贴身触发挥击。连续模式优先用当前能打中的其他候选，不改变锁定语义。
         if continuous and range_status ~= "inside" then
             for _, other in ipairs(list) do
@@ -614,6 +704,13 @@ local function tick(state, env)
                         break
                     end
                 end
+            end
+        end
+        if task.hunt and task.positioning and directive.area and shot ~= directive.area and range_status ~= "inside" then
+            local best, _, dir = space.coverage(directive.area, list, character, facing)
+            if best then
+                shot, target, direction, range_status, range_reason = directive.area, best, dir, "inside", nil
+                state.target_id, state.skill_id, state.tactic = best.object_id, shot.skill_id, "area"
             end
         end
         direction = direction or facing
@@ -632,8 +729,24 @@ local function tick(state, env)
                 end
             end
             if directive.direct_only then return blocked(state, env, "attack_stance_unavailable") end
+            if task.hunt and shot.skill_id == 4001344 and directive.move and state.jump_attempt ~= target.object_id
+                and range_status ~= "blocked" and range_reason ~= "terrain_clearance_unknown" then
+                local launch = jump_throw.can_start(env.navigation(), character, target, shot, world, facing,
+                    env.attack_terrain())
+                if launch then
+                    state.jump_seq = (state.jump_seq or 0) + 1
+                    launch.id, launch.shot, launch.start = state.jump_seq, shot, env.now
+                    state.jump, state.jump_attempt, state.tactic = launch, target.object_id, "jump_throw"
+                    publish_state(state, env, "jump_throw", "waiting_launch")
+                    return true
+                end
+            end
             state.stance = positioning.plan(state, env, world, target, shot)
+            if not state.stance and directive.area and shot ~= directive.area and target.can_fly ~= true then
+                state.stance = positioning.plan(state, env, world, target, directive.area)
+            end
             if state.stance then
+                if task.hunt then state.tactic = state.stance.cross and "cross_platform" or "spacing" end
                 publish_state(state, env, "positioning", range_reason)
             elseif task.hunt then
                 return blocked(state, env, "attack_stance_unavailable")
@@ -672,6 +785,13 @@ local function tick(state, env)
         release_skill(env)
         publish_state(state, env, "waiting_position", "action_busy")
         return true
+    end
+    if task.hunt and task.positioning then
+        state.jump_attempt = nil
+        local graph = env.navigation()
+        local here = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
+        local there = target.can_fly ~= true and terrain.platform_at(graph, target.x, target.y, 12)
+        if here and there and here ~= there then state.tactic = "cross_platform" end
     end
     local ok, reason = swing(state, env, shot, direction, world, target)
     if not ok then

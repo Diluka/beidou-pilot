@@ -2,6 +2,7 @@
 -- 不把预计站位当成弹道已通，出手仍由 combat 核验现场。
 local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
+local space = require("lib.combat.space")
 local M = {}
 
 local function group(graph, world, field, skip)
@@ -46,7 +47,9 @@ function M.covers(graph, world, shot, field, current)
     local stance = {x = field.x, y = field.y, magic_origin_is_caster = world.character.magic_origin_is_caster}
     for _, mob in ipairs(M.members(graph, world, field)) do
         if current.ids[tonumber(mob.object_id)] and (range.may_overlap(shot, stance, mob, "left")
-            or range.may_overlap(shot, stance, mob, "right")) then return true end
+            or range.may_overlap(shot, stance, mob, "right") or shot.alternate and (
+                range.may_overlap(shot.alternate, stance, mob, "left")
+                or range.may_overlap(shot.alternate, stance, mob, "right"))) then return true end
     end
     return false
 end
@@ -155,7 +158,9 @@ local function stance(graph, world, attack, mob, arrivals, speed, only)
         if points and (not best or points[1].eta < best.eta) and intersects(platform, left, right, y1, y2) then
             -- 从实际来路一侧靠近，而非从平台中心出发。多个入口分别计入最后一段步行。
             local origin = {x = points[1].x, magic_origin_is_caster = c.magic_origin_is_caster, landings = points}
-            local point = range.approach(attack, origin, mob, platform, world, threats)
+            -- 转场沿途的敌人不等于最终立足点被占，途中仍可提前交接。
+            local room = not only and space.room(world, platform, attack, mob)
+            local point = range.approach(attack, origin, mob, platform, world, threats, nil, room)
             if point then
                 for _, landing in ipairs(points) do
                     local eta = landing.eta + math.abs(landing.x - point.x) / speed
@@ -188,7 +193,12 @@ local function assess(graph, world, shot, field, mobs, options, arrivals, stance
             cache = stances.air[only]
         end
         if cache[id] == nil then
-            cache[id] = stance(graph, world, attack, mob, arrivals, options.speed or 100, only) or false
+            local point = stance(graph, world, attack, mob, arrivals, options.speed or 100, only)
+            if shot.alternate and (not point or point.eta > 0) then
+                local other = stance(graph, world, shot.alternate, mob, arrivals, options.speed or 100, only)
+                if other and (not point or other.eta < point.eta) then point = other end
+            end
+            cache[id] = point or false
         end
         local point = cache[id]
         if point then
@@ -226,6 +236,10 @@ function M.scan(graph, world, shot, options)
         -- 只扩展受击框和技能外包框能相交的可达平台。每个窗口仍由 assess
         -- 校验实际分带、站位和物理投射的替选限制，不把粗筛数量作为怪群分数。
         local reach, top, bottom = envelope(shot.effects[1].geometry)
+        if shot.alternate then
+            local x, y1, y2 = envelope(shot.alternate.effects[1].geometry)
+            reach, top, bottom = math.max(reach, x), math.min(top, y1), math.max(bottom, y2)
+        end
         for index in pairs(arrivals) do
             local platform = graph.platforms[index]
             for _, mob in ipairs(flying) do

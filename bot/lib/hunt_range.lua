@@ -260,7 +260,7 @@ function M.aim(attack, stance, mob, facing, terrain_query, scene, threats)
 end
 
 -- Search only the selected platform, with room for the walk controller's stopping tolerance.
-function M.approach(attack, stance, mob, platform, scene, threats, max_distance)
+function M.approach(attack, stance, mob, platform, scene, threats, max_distance, standable)
     local effect = attack.effects and attack.effects[1]
     if not effect or (effect.obstruction ~= "ignore_terrain" and effect.obstruction ~= "directed_terrain")
         or not is_rect(mob.attack_rect) or not platform or not platform.segments then return end
@@ -282,6 +282,7 @@ function M.approach(attack, stance, mob, platform, scene, threats, max_distance)
                     or (best_distance and distance >= best_distance) then return end
                 local candidate = {x = x, y = y1 + (x - a) * slope,
                     magic_origin_is_caster = stance.magic_origin_is_caster}
+                if standable and not standable(x, candidate.y, tolerance) then return end
                 local facing = mob.x < x and "left" or "right"
                 local function valid(point, direction)
                     if attack.scan_cache then
