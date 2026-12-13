@@ -129,12 +129,12 @@ do
     add(2060003, 1000)
     data.items[#data.items + 1] = { item_id = 2060003, stack_max = 1000, req_level = 50 }
     local p = supply.plan(game, data, false)
-    assert(p.items[2060000].count == 1600 and not p.items[2061000])
-    drop.quantity = 1701
+    assert(p.items[2060000].count == 3600 and not p.items[2061000])
+    drop.quantity = 3701
     assert(supply.plan(game, data, false).complete)
     game.inventory.equipped[1].item_id = 1462000
     p = supply.plan(game, data, false)
-    assert(p.items[2061000].count == 600 and not p.items[2060000])
+    assert(p.items[2061000].count == 1600 and not p.items[2060000])
     game.inventory.equipped = nil
     p = supply.plan(game, data, false)
     assert(p.unknown.ammo and not p.safe_to_resume and not p.complete)
@@ -295,13 +295,65 @@ do
     p = supply.plan(game, data, false)
     assert(trade.confirm(cycle, p))
     tx = trade.step(cycle, p, shop, window)
-    assert(tx.item_id == 2060000 and tx.count == 100)
+    assert(tx.item_id == 2060000 and tx.count == 200)
     trade.reject(cycle, "declined")
     window.buy_items[3] = window.buy_items[2]
     assert(trade.step(cycle, p, shop, window).kind == "next_shop")
     assert(cycle.reasons["buy:2030000:0"] == "ambiguous_quote")
     game.world.map_id = 101
     assert(trade.step(trade.new(), supply.plan(game, data, false), shop, window).kind == "wait")
+end
+
+-- 标准箭矢按四整组补差，计入现有兼容掉落，不把弩矢当作弓矢。逐笔用实收确认。
+do
+    local game, data, add, shop = fixture(1452002)
+    data.items[5].stack_max = 2000
+    local window = live(shop, 2060000, 1)
+    add(2061000, 649)
+    add(2060000, 2000)
+    local partial = add(2060000, 1782)
+    local catalog = supply.compile(data)
+    local p = supply.plan(game, catalog, false)
+    assert(p.roles.ammo.target == 8000 and p.roles.ammo.low == 400 and p.roles.ammo.have == 3782)
+    assert(p.items[2060000].count == 4218)
+    game.inventory.capacities["2"] = #game.inventory.items
+    p = supply.plan(game, catalog, false)
+    assert(trade.step(trade.new(), p, shop, window).count == 218 and p.roles.ammo.missing == 4218)
+    game.character.mesos = 186
+    p = supply.plan(game, catalog, false)
+    assert(trade.step(trade.new(), p, shop, window).count == 186)
+    game.character.mesos = 20000
+    partial.quantity = 2000
+    p = supply.plan(game, catalog, false)
+    assert(not p.complete and p.safe_to_resume and trade.step(trade.new(), p, shop, window).kind == "next_shop")
+    game.inventory.capacities["2"] = #game.inventory.items + 2
+    for i = 1, 4 do
+        local cycle = trade.new()
+        p = supply.plan(game, catalog, false)
+        local tx = trade.step(cycle, p, shop, window)
+        assert(tx.item_id == 2060000 and tx.count == 1000 and tx.target == 8000)
+        if i % 2 == 1 then partial = add(2060000, tx.count) else partial.quantity = partial.quantity + tx.count end
+        game.character.mesos = game.character.mesos - tx.cost
+        assert(trade.confirm(cycle, supply.plan(game, catalog, false)))
+    end
+    p = supply.plan(game, catalog, false)
+    assert(p.free_slots == 0 and p.complete and p.roles.ammo.have == 8000 and #p.orders == 0)
+end
+
+do
+    local game, data, add, shop = fixture(1462000)
+    data.items[6].stack_max = 2000
+    local arrows = add(2061001, 400)
+    game.inventory.capacities["2"] = #game.inventory.items + 1
+    local p = supply.plan(game, data, false)
+    assert(not p.low and p.roles.ammo.target == 8000 and p.roles.ammo.have == 400)
+    arrows.quantity = 399
+    p = supply.plan(game, data, false)
+    assert(p.low and not p.safe_to_resume and trade.step(trade.new(), p, shop, live(shop, 2061000, 1)).count == 1)
+    game.inventory.capacities["2"] = #game.inventory.items
+    p = supply.plan(game, data, false)
+    assert(p.low and not p.safe_to_resume and not p.complete)
+    assert(trade.step(trade.new(), p, shop, live(shop, 2061000, 1)).kind == "next_shop")
 end
 
 -- 射手村：特殊药品能兼作红蓝药，但只卖特殊药的店不能掩盖另一家店的红蓝药和卷。

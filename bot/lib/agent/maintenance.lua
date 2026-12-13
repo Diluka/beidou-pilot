@@ -237,6 +237,9 @@ local function observe(self, context, now)
     local p = supplies.plan(game, self.catalog, has_pet, shop, live)
     self.stock = p
     self.report.inventory_error = p.error
+    local ammo = p.roles.ammo
+    self.report.ammo_have, self.report.ammo_target = ammo and ammo.have, ammo and ammo.target
+    self.report.ammo_low = ammo and ammo.low
     if p.error then
         if self.feeding then M.cancel_feed(self, context) end
         self.report.scrolls, self.shortage = nil, nil

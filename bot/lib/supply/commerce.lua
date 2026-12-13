@@ -81,7 +81,8 @@ function M.plan(self, game, p, job)
             local guard = kind == 1 and evaluation and evaluation.sales[row.slot]
             local refresh = guard and not policy.items[row.item_id] and not policy.reserved[guard.subject_fingerprint]
                 and (guard.proof or not next(policy.item_ids) or policy.item_ids[row.item_id])
-            if free[kind] <= 1 and (refresh or sale and (proof or sale.count <= policy.max_count)) then
+            -- 预警按整轮额度和当前槽位生成，不随本轮剩余额度变化，避免关店后立即再出发。
+            if free[kind] <= 3 and (refresh or sale and (proof or sale.count <= policy.max_count)) then
                 pressure[#pressure + 1] = ("%d:%d:%d"):format(kind, row.slot, row.item_id)
                 if refresh and not (job and job.gear_checked) then p.refresh_gear = true end
             end

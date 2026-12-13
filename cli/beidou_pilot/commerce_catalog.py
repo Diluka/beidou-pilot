@@ -48,7 +48,7 @@ SPECIAL = set(
 
 @dataclass
 class Commerce:
-    max_count: int = 100
+    max_count: int = 2_000
     max_proceeds: int = 100_000
     item_ids: frozenset[int] = frozenset()
     equipment_max_cost: int = 0
