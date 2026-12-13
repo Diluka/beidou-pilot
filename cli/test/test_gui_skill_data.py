@@ -90,6 +90,19 @@ class GuiSkillData(unittest.TestCase):
         self.assertNotIn("resource", absent)
         self.assertEqual(changed, {"level": 1, "master_level": None, "resource": {"mpCon": 2}})
 
+    def test_target_count_and_costs_are_independent_per_level(self):
+        area = {"mpCon": 8, "hpCon": 10, "damage": 130, "mobCount": 6, "attackCount": 2}
+        projectile = {"mpCon": 12, "damage": 110, "bulletCount": 3, "bulletConsume": 1}
+        levels = {"1": area, "2": projectile}
+        for level, field in enumerate(("mobCount", "hpCon", "bulletConsume"), 3):
+            levels[str(level)] = {**area, field: "invalid"}
+        write_img(self.root / "Skill/100.img", {"skill": {"1001005": {"level": levels}}})
+        first, second, *invalid = self.observe(*[(self.root, 1001005, level, 0) for level in range(1, 6)])
+        self.assertEqual(first["resource"], area)
+        self.assertEqual(second["resource"], projectile)
+        for level, record in enumerate(invalid, 3):
+            self.assertEqual(record, {"level": level, "master_level": None})
+
     def test_missing_or_malformed_resources_preserve_native_learned_levels(self):
         write_img(self.root / "String/Skill.img", {"0001000": {"name": "新手技能"}})
         write_img(self.root / "Skill/000.img", {"skill": {"0001000": {"level": {"1": {"mpCon": 3}}}}})
