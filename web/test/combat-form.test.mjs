@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseMoveTargets } from "../lib/quick-actions.ts";
+import { currentGoal, parseMoveTargets } from "../lib/quick-actions.ts";
 import { formFixture, nodes } from "./form-fixture.mjs";
 
 const combat = formFixture("combat-form");
@@ -82,7 +82,7 @@ test("战斗全图复用狩猎发令，保留多选和零只类型，进度只�
   const view = (changes = {}, huntTab = false) => {
     const targets = parseMoveTargets({ ...scene, ...changes });
     return render({ disabled: false, targets, huntTab, run: () => assert.fail("不应发起独立区域战斗"),
-      renderHunt: (selection) => hunt.render({ disabled: false, botReady: true, quick, targets, selection,
+      renderHunt: (selection) => hunt.render({ disabled: false, botReady: true, quick, targets, selection, huntBusy: currentGoal(quick, targets)?.kind === "hunt",
         run: (preference) => calls.push(preference) }) });
   };
   chooseMode(view(), "hunt");
@@ -99,11 +99,13 @@ test("战斗全图复用狩猎发令，保留多选和零只类型，进度只�
   const progress = { phase: "wait", reason: "no_matching_monsters", request_id: "new", target_id: 0,
     attacks: 4, hits: 1, skill_id: 2001005, version: 4, count: 0, mob_ids: "100101" };
   const waiting = view({ hunt: progress });
-  assert.match(JSON.stringify(waiting), /等待刷新.*主攻：.*蓝蜗牛/);
+  const panel = formFixture("goal-panel");
+  const status = hunt => panel.render({ goal: currentGoal(quick, parseMoveTargets({ ...scene, hunt })), ready: true });
+  assert.match(JSON.stringify(status(progress)), /等待刷新.*主攻：.*蓝蜗牛/);
   assert.doesNotMatch(JSON.stringify(waiting), /开始全图狩猎/);
   submit(waiting);
   assert.equal(calls.length, 2);
-  const fighting = view({ hunt: { ...progress, phase: "fight", reason: "nearby", tactic: "clear_path" } });
+  const fighting = status({ ...progress, phase: "fight", reason: "nearby", tactic: "clear_path" });
   assert.match(JSON.stringify(fighting), /区内主攻 0 只.*清理挡路怪/);
 });
 
@@ -139,7 +141,7 @@ test("区域预览只计主攻，指定实例不带模板，零只不自动解�
   assert.equal(nodes(unsupported, "option").find((o) => o.props.value === "hunt").props.disabled, true);
 });
 
-test("从狩猎发令后回到战斗页显示同一轮全图进度，主攻类型最多可勾选 32 种", () => {
+test("从狩猎发令后回到战斗页保留全图选择，主攻类型最多可勾选 32 种", () => {
   reset();
   const options = { disabled: false, targets: parseMoveTargets({ ...scene,
     mob_types: Array.from({ length: 33 }, (_, i) => ({ template_id: i + 1, count: 0 })) }),

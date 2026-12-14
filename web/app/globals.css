@@ -503,6 +503,12 @@ button.ghost {
   }
 }
 
+@media (width < 1280px) {
+  .dashboard-column { display: contents; }
+  .lifecycle-panel { order: -2; }
+  .goal-panel { order: -1; }
+}
+
 .panel {
   min-width: 0;
   display: grid;
@@ -549,6 +555,23 @@ button.ghost {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
 }
+
+.goal-panel {
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.goal-panel header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.goal-panel [role="status"] { display: grid; gap: 5px; }
+.goal-panel strong { color: var(--cyan); font-size: 15px; }
+.goal-counts { color: var(--ink); font-variant-numeric: tabular-nums; }
 
 .command-panel {
   container-type: inline-size;
@@ -950,6 +973,25 @@ details pre {
   padding: 14px;
   color: #a7b7c1;
 }
+
+.diagnostic-panel { display: block; padding: 0 16px; }
+.diagnostic-panel[open] { padding-bottom: 16px; }
+.diagnostic-panel > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.diagnostic-panel > summary::before { content: "▸"; color: var(--cyan); }
+.diagnostic-panel[open] > summary::before { content: "▾"; }
+.diagnostic-panel[open] > summary { margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.diagnostic-panel > .job-result, .diagnostic-panel > .hint { margin-top: 14px; }
+.job-summary { margin-left: auto; font-size: 12px; color: var(--cyan); }
+.job-summary.failed, .job-summary.partial { color: var(--danger); }
+.job-summary.succeeded { color: var(--accent); }
+.diagnostic-panel[open] .job-summary { display: none; }
 
 .logs-toolbar {
   display: flex;

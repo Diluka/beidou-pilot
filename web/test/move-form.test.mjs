@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import * as quickActions from "../lib/quick-actions.ts";
+import { formFixture } from "./form-fixture.mjs";
 
 const { parseMoveTargets } = quickActions;
 
@@ -142,7 +143,9 @@ test("沿途反馈来自运行状态，空路和等待不误报攻击，目标�
       escort: { phase, reason, request_id: "moving", skill_id: engaged ? 4001344 : 0,
         target_id: engaged ? 7 : 0, attacks: engaged ? 2 : 0, hits: engaged ? 1 : 0 },
     });
-    const status = nodes(render({ disabled: true, targets }), "p").find((node) => node.props.role === "status");
+    const goal = quickActions.currentGoal({ mapId: 1, characterId: 22 }, targets);
+    const status = formFixture("goal-panel").render({ goal, ready: true });
+    assert.doesNotMatch(JSON.stringify(render({ disabled: true, targets })), /已请求攻击|正在赶路/);
     const text = JSON.stringify(status);
     assert.match(text, message);
     assert.doesNotMatch(text, /0 次|击杀/);
