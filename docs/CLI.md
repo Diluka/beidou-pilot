@@ -260,6 +260,8 @@ workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 | `script cancel --session SCRIPT_ID` | 精确取消指定会话并等待所属输入释放，其他会话保持。 |
 | `stop`、`bridge stop` | 停止全部会话并释放输入；`stop` 保留为释放遗留按键的轻量入口。 |
 
+镜像公共 Bot 中的单文件入口共用 `/opt/beidou-pilot/bot` 作为模块根目录。任务和补给脚本即使位于 `legacy/` 下也无需传 `--package-root`；不能与工作台脚本混用模块根目录。
+
 例如：`beidou-pilot --json script start`，再执行 `beidou-pilot --json script status --session SCRIPT_ID`，其中 ID 取自启动结果的 `data.script_id`。完整状态的 `scripts` 列出主控与全部托管会话。动态会话失败或被精确取消时，原生运行时只清理它所属的输入。显式全停用 `beidou-pilot --json bridge stop`，或用 `tools/botctl stop dev/NAME` 取消并核对默认 Bot 的全部会话；危险地图结束验证时也可直接关闭所属客户端。
 
 `script describe/run/start` 的相对路径从所选角色的 `/work/scripts` 解析，例如 `tick_observe.lua`；绝对路径指向容器内指定位置，例如 `/opt/beidou-pilot/shared/scripts/examples/tick-jump-attack.lua`。单文件和目录包规则相同。运行期限用 `--seconds`（默认 30，范围 `0.001..4294967.295` 秒）或显式 `--continuous`；期限与单次回调的 `@tick.budget_ms` 独立。脚本日志由原生端写入所属实例桥目录的 `script-events.jsonl`，游戏效果另行核对。

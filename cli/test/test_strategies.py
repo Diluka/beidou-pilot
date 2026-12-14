@@ -192,6 +192,22 @@ class LuaStrategyContract(unittest.TestCase):
                 self.assertEqual((2, "bot_input_contract_mismatch"), (code, json.loads(output)["error"]["code"]))
             launch.assert_not_called()
 
+    def test_image_quest_entry_uses_shared_root_despite_nested_lib(self) -> None:
+        image_bot = self.files.root / "image" / "bot"
+        legacy = image_bot / "legacy"
+        (legacy / "lib").mkdir(parents=True)
+        (legacy / "lib" / "npc_approach.lua").write_text("return {}\n")
+        entry = legacy / "quest_approach.lua"
+        entry.write_text('local approach = require("legacy.lib.npc_approach")\nlocal function main(context)\nend\n')
+        with (
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
+            patch.object(BridgeClient, "run_script", return_value={}) as launch,
+        ):
+            code, output = self.cli("script", "run", str(entry), "--seconds", "35", "--budget-ms", "500")
+            self.assertEqual(0, code, output)
+            self.assertEqual(str(image_bot), launch.call_args.kwargs["package_root"])
+            self.assertIn('package.cpath = ""', launch.call_args.kwargs["code"])
+
     def test_explicit_script_cannot_mix_image_entry_and_workbench_module_root(self) -> None:
         scripts = self.files.root / "scripts"
         image_bot = self.files.root / "image" / "bot"

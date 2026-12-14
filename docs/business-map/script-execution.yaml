@@ -79,7 +79,9 @@ nodes:
     name: tick 目录脚本包与模块装载协议
     summary: tick 入口可以提交目录脚本包，目录内固定 main.lua 为入口，其余 Lua 文件由入口用原生 require 按包内相对路径装载。CLI 只为该会话发布包根，原生把它加入 require 搜索但不复制模块文件；会话状态记录实际装载模块的来源，模块缺失、编译和运行错误带来源模块与行号，单文件入口保持原有装载方式和行为。
     aliases: [目录脚本包, main.lua, require, module_root, modules]
+    notes: 镜像公共 Bot 的任务、补给等子目录入口共享同一个镜像包根。工作台脚本不能借此混用镜像模块。
     anchors:
+      - {kind: symbol, file: cli/beidou_pilot/cli.py, value: find_script_package_root, description: 从单文件入口推导所属模块根目录。}
       - kind: symbol
         file: cli/beidou_pilot/cli.py
         value: main

@@ -83,10 +83,12 @@ def script_path(text: str) -> Path:
 
 
 def find_script_package_root(path: Path) -> Path | None:
-    """Find the nearest Lua module package containing lib/ around a script file."""
+    """镜像 Bot 共用包根，其他单文件入口从所在目录向上查找 lib/。"""
     resolved = path.resolve()
     if resolved.is_dir():
         return resolved
+    if resolved.is_relative_to(IMAGE_BOT_ROOT):
+        return IMAGE_BOT_ROOT
     for parent in (resolved.parent, *resolved.parent.parents):
         if parent == Path(parent.anchor):
             break
