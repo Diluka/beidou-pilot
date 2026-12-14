@@ -1,12 +1,13 @@
 import type { ActionRequest } from "./contracts.ts";
 
-export type CharacterIdentity = { instanceId: string; characterId: number };
-export type QuickContext = CharacterIdentity & { hp: number | null; runId: string; mapId?: number };
+export type QuickContext = { instanceId: string; characterId: number; runId: string; hp: number | null; mapId?: number };
 export type QuestOption = { id: number; name: string };
 export type QuestChoices = { accepted: QuestOption[]; available: QuestOption[]; incomplete: boolean };
-export type PartyContext = CharacterIdentity & { sceneGeneration: number; partyGeneration: number };
+export type PartyContext = { sceneGeneration: number; partyGeneration: number };
 type PartyMember = { id: number; name: string | null; level: number | null };
 export type PartySnapshot = PartyContext & {
+  instanceId: string;
+  characterId: number;
   mapId: number;
   role: "none" | "leader" | "member" | "unknown";
   partyId: number | null;
@@ -47,11 +48,9 @@ export function positiveInt32(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
 }
 
-export function parseCharacterIdentity(instanceId: unknown, characterId: unknown): CharacterIdentity {
-  if (typeof instanceId !== "string" || !/^[\w-]{1,128}$/.test(instanceId) || !positiveInt32(characterId)) {
-    throw new Error("无法核对运行实例和当前角色，请刷新后再试。");
-  }
-  return { instanceId, characterId };
+export function sameQuickRun(previous: QuickContext, current: QuickContext | null) {
+  return current !== null && previous.runId === current.runId && previous.instanceId === current.instanceId &&
+    previous.characterId === current.characterId;
 }
 
 export function quickContext(payload: unknown): QuickContext | null {
@@ -70,14 +69,14 @@ export function validGeneration(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-export function parseParty(data: unknown, identity: CharacterIdentity): PartySnapshot {
+export function parseParty(data: unknown): PartySnapshot {
   const party = record(data);
-  if (!party || party.instance_id !== identity.instanceId || party.character_id !== identity.characterId) {
-    throw new Error("队伍信息与当前角色不符，请等待刷新。");
-  }
-  const { role, party_id: partyId, leader_id: leaderId, map_id: mapId, scene_generation: sceneGeneration,
+  if (!party) throw new Error("队伍信息格式无效，请确认客户端版本。");
+  const { instance_id: instanceId, character_id: characterId, role, party_id: partyId, leader_id: leaderId,
+    map_id: mapId, scene_generation: sceneGeneration,
     party_generation: partyGeneration, players_complete: playersComplete } = party;
-  if ((role !== "none" && role !== "member" && role !== "leader" && role !== "unknown") ||
+  if (typeof instanceId !== "string" || !/^[\w-]{1,128}$/.test(instanceId) || !positiveInt32(characterId) ||
+      (role !== "none" && role !== "member" && role !== "leader" && role !== "unknown") ||
       typeof mapId !== "number" || !Number.isInteger(mapId) || mapId < 0 || !validGeneration(sceneGeneration) ||
       !(validGeneration(partyGeneration) || (role === "unknown" && partyGeneration === 0)) ||
       !(partyId === null || positiveInt32(partyId)) || !(leaderId === null || positiveInt32(leaderId)) ||
@@ -95,10 +94,11 @@ export function parseParty(data: unknown, identity: CharacterIdentity): PartySna
   const members = party.members.map(member);
   const players = party.players.map((value: unknown) => {
     const player = member(value);
+    if (player.id === characterId) throw new Error("邀请列表包含当前角色，请刷新后再试。");
     if (!player.name) throw new Error("无法确认同图玩家姓名。");
     return { ...player, name: player.name };
   });
-  return { ...identity, role, partyId, leaderId, mapId, sceneGeneration, partyGeneration, members, players, playersComplete };
+  return { instanceId, characterId, role, partyId, leaderId, mapId, sceneGeneration, partyGeneration, members, players, playersComplete };
 }
 
 export function parseQuestChoices(data: unknown): QuestChoices {

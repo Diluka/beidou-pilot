@@ -4,7 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { botCommandAvailability, controllerStatus, type BotReadiness } from "@/lib/bot-readiness";
 import { idleNotice, type IdleFeedback } from "@/lib/idle-feedback";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
-import { parsedMoveTargets, quickActionAvailability, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import { parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
 import CombatForm from "./combat-form";
 import FleetPanel from "./fleet-panel";
@@ -86,17 +86,18 @@ async function loadStatus(role: Pick<Role, "environment" | "name">): Promise<Loa
       targets?: unknown;
       error?: { message?: string };
     };
+    const quick = response.ok ? body.quick ?? null : null;
+    const targets = moveTargets(body.targets);
     if (
       body.bot &&
       (body.bot.ready === true || body.bot.ready === false || body.bot.ready === null) &&
       (body.bot.reason === null || typeof body.bot.reason === "string")
     ) {
-      return { value: body, bot: body.bot, quick: body.quick ?? null, targets: moveTargets((body as { targets?: unknown }).targets) };
+      return { value: body, bot: body.bot, quick, targets };
     }
     return {
       value: body,
-      quick: body.quick ?? null,
-      targets: moveTargets((body as { targets?: unknown }).targets),
+      quick, targets,
       bot: {
         ready: null,
         reason: response.ok ? "状态响应缺少有效的机器人就绪结果。" : body.error?.message || `状态刷新失败（${response.status}）。`,
@@ -211,7 +212,6 @@ export default function Dashboard() {
     submitted.characterId === quick.characterId && submitted.mapId === quick.mapId ? submitted.runId : undefined;
   const jobPresentation = job && (job.action !== "idle" || idle) &&
     (job.status !== "accepted" || (quick && currentHuntRun === quick.runId)) ? jobStatusPresentation(job) : null;
-  const characterIdentity = quick ? { instanceId: quick.instanceId, characterId: quick.characterId } : null;
   const endpoint = selected ? `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}` : "";
   const botAvailability = selected
     ? botCommandAvailability(selectedStatus?.bot ?? null)
@@ -250,7 +250,9 @@ export default function Dashboard() {
     if (!selectedEnvironment || !selectedName || !selectedId) return;
     const roleId = selectedId;
     const nextStatus = await loadStatus({ environment: selectedEnvironment, name: selectedName });
-    if (selectedIdRef.current === roleId) setStatus({ roleId, containerId: selectedContainerId, ...nextStatus });
+    if (selectedIdRef.current !== roleId) return;
+    setStatus({ roleId, containerId: selectedContainerId, ...nextStatus });
+    return nextStatus;
   }, [selectedContainerId, selectedEnvironment, selectedId, selectedName]);
 
   const refreshLogs = useCallback(async () => {
@@ -425,6 +427,17 @@ export default function Dashboard() {
     const scope = stopping && quick ? { role: roleId, quick } : null;
     setIdleFeedback((current) => ({ ...current, [roleId]: scope ? { ...scope, kind: "submitting" } : undefined }));
     try {
+      const partyAction = body.action === "party-invite" || body.action === "party-leave" || body.action === "party-disband";
+      if (partyAction || body.action === "quest" || body.action === "supply" || body.action === "revive") {
+        // 轮询间隔内可能已重启或切换角色。保留页面选择时的上下文，不把它拼入操作请求。
+        const fresh = await refreshStatus();
+        if (!fresh || selectedIdRef.current !== roleId) return;
+        if (!quick || !sameQuickRun(quick, fresh.quick) || fresh.bot.reason === "stale_bridge_state") {
+          throw new Error("无法确认仍是同一次运行的角色，未提交操作。请核对刷新后的状态。");
+        }
+        if (partyAction && fresh.quick?.mapId !== quick.mapId) throw new Error("地图已变化，请重新选择队伍操作。");
+        if (body.action === "revive" && fresh.quick?.hp !== 0) throw new Error("未确认角色仍处于死亡状态，未提交复活。");
+      }
       const response = await jsonRequest<{ ok: true; job: Job; interrupt: boolean }>(`${endpoint}/actions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -623,7 +636,7 @@ export default function Dashboard() {
                   {botAvailability.message}
                 </p>
               )}
-              {quick && characterIdentity ? (
+              {quick ? (
                 <div className="quick-targets" key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}>
                   <div className="command-tabs" role="tablist" aria-label="快捷指令">
                     {QUICK_TABS.map(({ id, label }) => (
@@ -672,7 +685,7 @@ export default function Dashboard() {
                     {quickTab === "supply" && (
                       <div className="tab-actions">
                         <button disabled={!availability.supply}
-                          onClick={() => void submitAction({ action: "supply", ...characterIdentity })}>
+                          onClick={() => void submitAction({ action: "supply" })}>
                           {job?.action === "supply" && (job.status === "queued" || job.status === "running")
                             ? "等待补给结果…" : "开始补给"}
                         </button>
@@ -682,17 +695,17 @@ export default function Dashboard() {
                     {quickTab === "revive" && (
                       <div className="tab-actions">
                         <button disabled={!availability.revive}
-                          onClick={() => void submitAction({ action: "revive", ...characterIdentity })}>复活</button>
+                          onClick={() => void submitAction({ action: "revive" })}>复活</button>
                         <p className="hint">仅在当前角色已确认死亡时可点。</p>
                       </div>
                     )}
                     {quickTab === "quest" && (
-                      <QuestPicker endpoint={endpoint} identity={characterIdentity} disabled={!availability.quest}
-                        run={(questId) => void submitAction({ action: "quest", questId, ...characterIdentity })}
-                        runExact={(questSelector) => void submitAction({ action: "quest", questSelector, ...characterIdentity })} />
+                      <QuestPicker endpoint={endpoint} disabled={!availability.quest}
+                        run={(questId) => void submitAction({ action: "quest", questId })}
+                        runExact={(questSelector) => void submitAction({ action: "quest", questSelector })} />
                     )}
                     {quickTab === "party" && (
-                      <PartyPanel key={`${quick.mapId}/${busy}`} endpoint={endpoint} identity={characterIdentity}
+                      <PartyPanel key={`${quick.mapId}/${busy}`} endpoint={endpoint} quick={quick}
                         disabled={busy} run={(action) => void submitAction(action)} />
                     )}
                     {quickTab === "bot" && (

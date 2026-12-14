@@ -68,6 +68,7 @@ nodes:
       - kind: file
         value: web/lib/workbenches.ts
         description: 通过固定宿主入口查询列表并启动对应作业。
+      - {kind: symbol, file: cli/beidou_pilot/quick_mailbox.py, value: quick_observe, description: 从所属实例取得当前角色，交接时复核原身份。}
       - {kind: symbol, file: cli/beidou_pilot/quick_supply.py, value: quick_supply, description: 核对当前角色与主控，只发起或接续一轮补给。}
       - {kind: symbol, file: web/lib/quick-actions.ts, value: quickJobReceipt, description: 核对补给终态，区分完成、无需购买和部分完成。}
   - id: web-console.party
@@ -77,7 +78,7 @@ nodes:
     aliases: [组队, 邀请入队, 队长, 自动接受邀请, 退队, 解散队伍]
     anchors:
       - {kind: file, value: web/app/party-panel.tsx, description: 刷新队伍及同图玩家，按当前权限提供操作。}
-      - {kind: file, value: web/lib/contracts.ts, description: 只允许选中玩家的角色号及对应实例、场景和队伍代次。}
+      - {kind: file, value: web/lib/contracts.ts, description: 邀请须指定目标玩家，队伍操作保留选择时的场景和队伍代次。}
       - {kind: symbol, file: cli/beidou_pilot/quick_party.py, value: quick_party, description: 查询当前队伍和同图列表，提交一次操作并核实回执。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativeParty.h, description: 游戏线程复核当前角色、队长、请求期限及邀请目标。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativeParty.cpp, description: 发送队伍请求，自动接受有效邀请，不接管移动或战斗。}
@@ -204,7 +205,7 @@ flows:
     scenario: web-console.quick-actions
     startsAt: select-role
     steps:
-      - {id: select-role, kind: action, name: 选择工作台并核对运行实例, summary: 实例或角色变化时清除旧输入、任务列表和选择。}
+      - {id: select-role, kind: action, name: 选择工作台并核对运行实例, summary: 实例或角色变化时清除旧输入、任务列表和选择。, notes: 补给、复活、任务和组队由客户端确认当前角色，不要求调用方提供自身身份。页面提交前复核先前选择是否仍适用。}
       - {id: choose-action, kind: decision, name: 操作者选择什么操作, summary: 打开任务列表只读；停止当前任务不退出客户端，也不自动拉起主控。, notes: 实例运行不等于主控就绪。状态过期仍可请求停止，按本次回执显示已待命、主控未运行或未确认，不能靠旧狩猎状态判断。}
       - {id: party, kind: action, name: 打开队伍并选择玩家, summary: 依游戏中的实际身份邀请、退出或解散。, concept: web-console.party}
       - {id: choose-target, kind: action, name: 选择目的地或精确任务, summary: 搜索地图后选定编号，也可以直接输入地图 ID。, notes: 按地图名、地区或编号筛选，重名按地区和编号区分。修改输入会清除旧选择，静态目录不可用时仍可输入编号。新版常驻主控支持跨图，可能消耗游戏金币；候选不代表可达。当前地图参照物可选沿途减伤，旧版另支持配置地点。任务可输入精确名称或编号。}

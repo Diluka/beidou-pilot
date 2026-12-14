@@ -8,27 +8,28 @@ from .quest_supervisor import QuestRequest, QuestSupervisor, SupervisorError
 from .quick_mailbox import quick_observe
 
 
-def quick_quests(backend: Backend, instance_id: str, character_id: int) -> JsonObject:
-    quick_observe(backend, instance_id, character_id)
+def quick_quests(backend: Backend) -> JsonObject:
+    state, _ = quick_observe(backend)
     try:
         result = QuestSupervisor(backend.root, read_only=True).structured_list()
     except SupervisorError as error:
         raise ClientError("quest_list_failed", error.message) from error
-    quick_observe(backend, instance_id, character_id)
+    quick_observe(backend, original=state)
     return result
 
 
-def quick_quest(backend: Backend, instance_id: str, character_id: int, quest_id: int | str) -> JsonObject:
+def quick_quest(backend: Backend, quest_id: int | str) -> JsonObject:
     selector = str(quest_id).strip()
     if (not 1 <= len(selector) <= 64 or selector.startswith("-")
             or any(ord(char) < 32 or ord(char) == 127 for char in selector)
             or (selector.isdecimal() and not 1 <= int(selector) <= 2_147_483_647)):
         raise ClientError("quest_blocked", "请输入正整数任务 ID 或精确任务名称。")
 
-    def validate() -> None:
-        quick_observe(backend, instance_id, character_id)
+    state, _ = quick_observe(backend)
 
-    validate()
+    def validate() -> None:
+        quick_observe(backend, original=state)
+
     supervisor = QuestSupervisor(backend.root, direct=True, identity_check=validate)
     try:
         validate()

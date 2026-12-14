@@ -2,33 +2,35 @@
 
 import { useEffect, useState } from "react";
 import type { PartyAction } from "@/lib/contracts";
-import type { CharacterIdentity, PartySnapshot } from "@/lib/quick-actions";
+import type { PartySnapshot, QuickContext } from "@/lib/quick-actions";
 
 const capacity = 6;
 
-export default function PartyPanel({ endpoint, identity, disabled, run }: {
+export default function PartyPanel({ endpoint, quick, disabled, run }: {
   endpoint: string;
-  identity: CharacterIdentity;
+  quick: QuickContext;
   disabled: boolean;
   run: (action: PartyAction) => void;
 }) {
-  const { instanceId, characterId } = identity;
+  const { instanceId, characterId, mapId } = quick;
   const [party, setParty] = useState<PartySnapshot | null>(null);
   const [error, setError] = useState("");
   const [targetId, setTargetId] = useState<number | null>(null);
 
   useEffect(() => {
-    const params = new URLSearchParams({ instanceId, characterId: String(characterId) });
     let active = true;
     let timer: number | undefined;
     let previous: PartySnapshot | undefined;
     async function poll() {
       try {
-        const response = await fetch(`${endpoint}/party?${params}`, { cache: "no-store" });
+        const response = await fetch(`${endpoint}/party`, { cache: "no-store" });
         const body = await response.json() as { party?: PartySnapshot; error?: { message: string } };
         if (!active) return;
         const next = body.party;
         if (!response.ok || !next) throw new Error(body.error?.message ?? "队伍读取失败。");
+        if (next.instanceId !== instanceId || next.characterId !== characterId || (mapId !== undefined && mapId !== next.mapId)) {
+          throw new Error("队伍信息与当前角色或地图不符，请等待刷新。");
+        }
         if (previous?.sceneGeneration !== next.sceneGeneration || previous.mapId !== next.mapId ||
             previous.partyGeneration !== next.partyGeneration || previous.role !== next.role ||
             !next.playersComplete || next.members.length >= capacity) {
@@ -52,14 +54,14 @@ export default function PartyPanel({ endpoint, identity, disabled, run }: {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [endpoint, instanceId, characterId]);
+  }, [endpoint, instanceId, characterId, mapId]);
 
   if (error) return <p className="hint warning" role="alert">{error} 将自动重试。</p>;
   if (!party) return <p className="hint" role="status">正在读取队伍…</p>;
   if (party.role === "unknown") return <p className="hint warning" role="status">暂时无法确认队伍身份，正在等待刷新。</p>;
 
   const { role, partyId, members, players, leaderId, sceneGeneration, partyGeneration } = party;
-  const context = { instanceId, characterId, sceneGeneration, partyGeneration };
+  const context = { sceneGeneration, partyGeneration };
   const selected = players.find((player) => player.id === targetId);
   return (
     <div className="tab-actions party-panel">

@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { formFixture, nodes } from "./form-fixture.mjs";
+
+const endpoint = "/api/workbenches/dev/probe";
+const quick = { runId: "run1", instanceId: "client1", characterId: 22, mapId: 100, hp: 0 };
+
+async function dashboard(t) {
+  const page = formFixture("dashboard");
+  const requests = [];
+  let current = quick;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const request = init.body && JSON.parse(init.body);
+    requests.push(request ? [url, request] : url);
+    const body = {
+      "/api/session": { authenticated: true, configured: true },
+      "/api/workbenches": { workbenches: [{ id: "dev/probe", environment: "dev", name: "probe", running: true, containerId: "1" }] },
+      [`${endpoint}/status`]: { quick: current, bot: { ready: false, reason: null } },
+      [`${endpoint}/actions`]: { job: { role: "dev/probe", action: request?.action, status: "succeeded" } },
+      [`${endpoint}/quests`]: { quests: { available: [{ id: 123, name: "入门" }], accepted: [], incomplete: false } },
+    }[url];
+    return { ok: !!body, json: async () => body };
+  });
+  const click = (label) => nodes(page.render(), "button").find(({ props }) => props.children === label).props.onClick();
+  page.render();
+  t.after(page.mountEffect(0));
+  await setImmediate();
+  click("开发服");
+  click("刷新列表");
+  await setImmediate();
+  click("刷新状态");
+  await setImmediate();
+  requests.length = 0;
+  return { click, requests, render: page.render, update(next) { current = next; } };
+}
+
+test("任务选择只查询工作台，复核后提交选中的任务 ID", async (t) => {
+  const page = await dashboard(t);
+  page.click("任务");
+  const picker = formFixture("quest-picker");
+  const render = () => picker.render(nodes(page.render(), "./quest-picker")[0].props);
+  const click = (label) => nodes(render(), "button").find(({ props }) => props.children === label).props.onClick();
+  click("读取任务列表");
+  await setImmediate();
+  nodes(render(), "select")[0].props.onChange({ target: { value: "123" } });
+  click("执行所选任务");
+  await setImmediate();
+  assert.deepEqual(page.requests, [`${endpoint}/quests`, `${endpoint}/status`, [`${endpoint}/actions`, { action: "quest", questId: 123 }]]);
+});
+
+test("复核发现运行、实例或角色变化以及失去读数时中止，刷新后才能发起新操作", async (t) => {
+  const page = await dashboard(t);
+  page.click("补给");
+  for (const change of [{ runId: "run2" }, { instanceId: "client2" }, { characterId: 24 }, null]) {
+    page.update(change && { ...quick, ...change });
+    page.click("开始补给");
+    await setImmediate();
+    assert.deepEqual(page.requests.splice(0), [`${endpoint}/status`]);
+    page.update(quick);
+    page.click("刷新状态");
+    await setImmediate();
+    page.requests.length = 0;
+  }
+  page.click("开始补给");
+  await setImmediate();
+  assert.deepEqual(page.requests, [`${endpoint}/status`, [`${endpoint}/actions`, { action: "supply" }]]);
+});
+
+test("角色已恢复、队伍操作前换图或复核期间切换工作台时不提交旧选择", async (t) => {
+  const page = await dashboard(t);
+  page.click("复活");
+  page.update({ ...quick, hp: 120 });
+  nodes(page.render(), "button").find(({ props }) => props.children === "复活" && props.role !== "tab").props.onClick();
+  await setImmediate();
+  page.click("队伍");
+  page.update({ ...quick, mapId: 102 });
+  nodes(page.render(), "./party-panel")[0].props.run({ action: "party-leave", sceneGeneration: 1, partyGeneration: 2 });
+  await setImmediate();
+  page.click("补给");
+  page.click("开始补给");
+  page.click("常驻服");
+  await setImmediate();
+  assert.deepEqual(page.requests, Array(3).fill(`${endpoint}/status`));
+});

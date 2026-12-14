@@ -5,14 +5,34 @@ import json
 import math
 import re
 import time
-from typing import cast
 
 from .backend import Backend
 from .bridge import BridgeClient
 from .errors import ClientError, JsonObject
-from .login_bridge import LoginBridge
 from .profile import CharacterCreation
-from .runtime import load_runtime
+from .runtime import ContainerRuntime, load_runtime
+
+
+def _attempt_identity(runtime: ContainerRuntime) -> dict[str, str] | None:
+    """只认本次运行登记的建角尝试，不能用当前进程身份补全原请求。"""
+    try:
+        with (runtime.run_dir / "gui-character-attempt.json").open(encoding="utf-8") as stream:
+            attempt = json.load(stream)
+    except (OSError, ValueError):
+        return None
+    if (
+        not isinstance(attempt, dict)
+        or type(attempt.get("protocol")) is not int
+        or attempt["protocol"] != 1
+        or attempt.get("operation") != "create_character"
+        or attempt.get("run_id") != runtime.run_id
+        or not isinstance(attempt.get("instance_id"), str)
+        or not re.fullmatch(r"[A-Za-z0-9_-]+", attempt["instance_id"])
+        or not isinstance(attempt.get("request_id"), str)
+        or not re.fullmatch(r"[0-9a-f]{32}", attempt["request_id"])
+    ):
+        return None
+    return {key: attempt[key] for key in ("request_id", "instance_id", "run_id")}
 
 
 def execute(backend: Backend, args: argparse.Namespace) -> JsonObject:
@@ -31,7 +51,13 @@ def execute(backend: Backend, args: argparse.Namespace) -> JsonObject:
 
         native = BridgeClient(backend.root, backend.name, backend.instance)
         if args.character_action == "result":
-            identity = {"instance_id": args.instance_id, "run_id": args.run_id, "request_id": args.request_id}
+            identity = _attempt_identity(backend.runtime)
+            if identity is None:
+                raise ClientError(
+                    "gui_character_identity_unconfirmed", "本次运行缺少有效的建角尝试记录，无法核对结果；勿重发建角。"
+                )
+            if args.request_id != identity["request_id"]:
+                raise ClientError("login_bridge_invalid_request", "请求号与本次运行的建角记录不符；勿重发建角。")
             result = query_result(native.directory, **identity)
             if result["status"] in ("completed", "rejected"):
                 return result
@@ -42,9 +68,9 @@ def execute(backend: Backend, args: argparse.Namespace) -> JsonObject:
                 return {**identity, "status": "unknown", "last_observed_status": result["status"]}
             if (
                 not runtime.running
-                or runtime.run_id != args.run_id
-                or snapshot.get("instance_id") != args.instance_id
-                or snapshot.get("run_id") != args.run_id
+                or runtime.run_id != identity["run_id"]
+                or snapshot.get("instance_id") != identity["instance_id"]
+                or snapshot.get("run_id") != identity["run_id"]
             ):
                 return {**identity, "status": "unknown", "last_observed_status": result["status"]}
             return observe_result(
@@ -54,26 +80,12 @@ def execute(backend: Backend, args: argparse.Namespace) -> JsonObject:
             raise ClientError("usage", "建角等待时间须为正有限数。")
         runtime = load_runtime(backend.root, backend.name, backend.instance)
         if not runtime.running:
-            try:
-                with (runtime.run_dir / "gui-character-attempt.json").open(encoding="utf-8") as stream:
-                    attempt = json.load(stream)
-            except (OSError, ValueError):
-                attempt = None
-            if (
-                isinstance(attempt, dict)
-                and type(attempt.get("protocol")) is int
-                and attempt["protocol"] == 1
-                and attempt.get("operation") == "create_character"
-                and attempt.get("run_id") == runtime.run_id
-                and isinstance(attempt.get("instance_id"), str)
-                and re.fullmatch(r"[A-Za-z0-9_-]+", attempt["instance_id"])
-                and isinstance(attempt.get("request_id"), str)
-                and re.fullmatch(r"[0-9a-f]{32}", attempt["request_id"])
-            ):
+            identity = _attempt_identity(runtime)
+            if identity is not None:
                 raise ClientError(
                     "gui_character_already_attempted",
                     "原客户端已退出；已有建角尝试，禁止重发。",
-                    {key: attempt[key] for key in ("request_id", "instance_id", "run_id")},
+                    {**identity},
                 )
             raise ClientError(
                 "bridge_session_unavailable", "本容器的客户端进程已退出，无法确认建角请求；禁止重发。"

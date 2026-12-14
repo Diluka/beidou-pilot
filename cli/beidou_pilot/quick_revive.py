@@ -10,12 +10,12 @@ from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .recovery import revive
 
 
-def quick_revive(backend: Backend, instance_id: str, character_id: int) -> JsonObject:
+def quick_revive(backend: Backend) -> JsonObject:
     from .cli import control
 
     queue = bot_mailbox(backend)
     with control(backend, "quick revive"):
-        state, character = quick_observe(backend, instance_id, character_id)
+        state, character = quick_observe(backend)
         hp = character.get("hp")
         if type(hp) is not int or hp < 0:
             raise ClientError("character_unavailable", "无法确认当前角色的生命值，未尝试复活。")
@@ -33,7 +33,7 @@ def quick_revive(backend: Backend, instance_id: str, character_id: int) -> JsonO
                 for script in state.get("scripts", [])
             ):
                 raise ClientError("input_busy", "待命会话仍在运行；未尝试直接复活。")
-            result = revive(backend, expected_run=(instance_id, state["run_id"]))
+            result = revive(backend, expected_run=(state["instance_id"], state["run_id"]))
             if result["status"] != "revived":
                 raise ClientError("character_alive", "角色在提交前已恢复，未尝试复活。")
             return {"status": "revived", "message": "已确认当前角色复活。"}
@@ -43,7 +43,7 @@ def quick_revive(backend: Backend, instance_id: str, character_id: int) -> JsonO
         ):
             raise ClientError("input_busy", "已有其他活动脚本；未尝试复活。请先核对控制状态。")
         request_id = uuid.uuid4().hex
-        publish_quick_command(queue, "revive", request_id, time.time_ns() // 1_000_000, active[0]["id"], character_id)
+        publish_quick_command(queue, "revive", request_id, time.time_ns() // 1_000_000, active[0]["id"], character["id"])
 
     print("复活请求已交给当前机器人，等待实际恢复确认。", file=sys.stderr, flush=True)
     deadline = time.monotonic() + 17

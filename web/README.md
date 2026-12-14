@@ -10,7 +10,9 @@
 
 动作 API 的最小示例：向 `POST /api/workbenches/dev/NAME/actions` 发送 `{"action":"rebuild","ref":"BRANCH","reuseImage":true}`。`open` 和 `rebuild` 支持 `reuseImage`；缺省或为 `false` 时按所选版本准备。单独准备镜像仍可通过 `build` 动作或宿主 CLI 完成。
 
-已入图时，可向同一动作入口提交 `{"action":"move","kind":"map","target":"101000000"}`。任务另需从该工作台 `GET /status` 响应的 `quick` 读取当前 `instanceId` 和 `characterId`，例如 `{"action":"quest","questSelector":"2132","instanceId":"20-abc-42","characterId":22}`。接收 `202` 后按 `job.id` 查询 `GET /api/jobs/ID`；到达或任务结果以作业终态为准。`{"action":"idle"}` 打断正在执行的快捷作业时，请求返回 `200` 和待命作业终态，原作业仍可查询。
+已入图时，直接向同一动作入口提交 `{"action":"move","kind":"map","target":"101000000"}`、`{"action":"supply"}`、`{"action":"revive"}` 或 `{"action":"quest","questSelector":"2132"}`。也可先用 `GET /api/workbenches/dev/NAME/quests` 查询任务列表，再提交 `{"action":"quest","questId":2132}`。接收 `202` 后按 `job.id` 查询 `GET /api/jobs/ID`；到达或任务结果以作业终态为准。`{"action":"idle"}` 打断正在执行的快捷作业时，请求返回 `200` 和待命作业终态，原作业仍可查询。
+
+工作台路径指定操作对象，查询和动作请求都不传实例或角色身份。页面提交任务、补给、复活或队伍操作前会刷新状态，若已切换工作台、客户端重启、角色变化或无法确认当前身份，则不提交。客户端从现场确认本次操作的身份。已在运行的旧镜像若仍要求身份参数，请重建到与控制台匹配的版本。
 
 ## 协调器
 
@@ -32,7 +34,7 @@ Web 容器启动后，协调器自动在常驻服和开发服分别运行，无�
 
 换角色、换图、队伍变化或目标离开会清除选择。队伍已满或同图玩家列表不完整时不能邀请；无法确认队伍身份或工作台作业进行中时不可操作。若客户端不支持队伍查询，请更新客户端。受邀角色使用本版原生桥且无队伍时会自动接受邀请，无需打开面板。组队操作不会停止已受理的全图狩猎。
 
-工作台的 `GET /party?instanceId=20-abc-42&characterId=22` 使用当前 `quick` 身份。邀请时向同一工作台的 `POST /actions` 提交 `{"action":"party-invite","instanceId":"20-abc-42","characterId":22,"sceneGeneration":3,"partyGeneration":4,"targetId":24}`。两个代次取自最近查询的 `party`，`targetId` 取自 `party.players` 中选中玩家的 `id`。退队和解散分别使用 `party-leave` 和 `party-disband`，不传 `targetId`。作业回执仅确认邀请已发出，或退队、解散已完成。
+用 `GET /api/workbenches/dev/NAME/party` 读取队伍。邀请时向同一工作台的 `POST /actions` 提交 `{"action":"party-invite","sceneGeneration":3,"partyGeneration":4,"targetId":24}`。两个代次取自最近查询的 `party`，`targetId` 取自 `party.players` 中选中玩家的 `id`。退队和解散分别使用 `party-leave` 和 `party-disband`，不传 `targetId`。作业回执仅确认邀请已发出，或退队、解散已完成。
 
 ## 开始全图狩猎
 

@@ -384,10 +384,28 @@ class TickCliContract(unittest.TestCase):
                 patch("beidou_pilot.cli.control", side_effect=AssertionError("must not acquire the outer input lock")),
                 patch(f"beidou_pilot.{function}", return_value={"status": "confirmed", "message": "done"}) as workflow,
             ):
-                code, response = self.cli("quick", command, "--instance-id", "run-native", "--character-id", "22")
+                code, response = self.cli("quick", command)
                 self.assertEqual(code, 0)
                 self.assertEqual(response["data"]["status"], "confirmed")
-                self.assertEqual(workflow.call_args.args[1:], ("run-native", 22))
+                self.assertEqual(workflow.call_args.args[0].runtime.character_id, 4)
+
+    def test_quick_commands_stop_before_dispatching_to_a_different_character(self) -> None:
+        self.files.state["character"]["id"] = 9
+        for action in (("quests",), ("quest", "123"), ("supply",), ("revive",), ("party", "list"), ("hunt",)):
+            with self.subTest(action=action):
+                self.files.publish()
+                code, response = self.cli("quick", *action)
+                self.assertEqual(code, 2)
+                self.assertEqual(response["error"]["code"], "character_changed")
+
+    def test_quick_commands_require_a_fresh_ready_character(self) -> None:
+        self.files.publish(age=5)
+        code, response = self.cli("quick", "quests")
+        self.assertEqual((code, response["error"]["code"]), (2, "stale_bridge_state"))
+        self.files.state["ready"] = False
+        self.files.publish()
+        code, response = self.cli("quick", "revive")
+        self.assertEqual((code, response["error"]["code"]), (2, "character_unavailable"))
 
     def start_cli(self, *arguments: str) -> subprocess.Popen[str]:
         environment = {

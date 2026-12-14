@@ -2,7 +2,7 @@ import { nativeSampleStale, parseBotctlReadiness, type BotReadiness } from "./bo
 import { parseWorkbenchListResponse } from "./contracts.ts";
 import type { ActionRequest, WorkbenchRole, WorkbenchSummary } from "./contracts.ts";
 import { botctlProgram, runBinary, runText, workbenchProgram } from "./processes.ts";
-import { parseMoveTargets, parseParty, parseQuestChoices, quickContext, quickJobReceipt, type CharacterIdentity } from "./quick-actions.ts";
+import { parseMoveTargets, parseParty, parseQuestChoices, quickContext, quickJobReceipt } from "./quick-actions.ts";
 
 export interface ProcessStep {
   program: string;
@@ -95,9 +95,8 @@ export async function workbenchPreview(role: WorkbenchRole) {
   return result.stdout;
 }
 
-export async function listParty(role: WorkbenchRole, identity: CharacterIdentity) {
-  const result = await runText(workbenchProgram(), [role.id, "quick", "party", "list", "--instance-id", identity.instanceId,
-    "--character-id", String(identity.characterId)], 15_000);
+export async function listParty(role: WorkbenchRole) {
+  const result = await runText(workbenchProgram(), [role.id, "quick", "party", "list"], 15_000);
   let output: unknown;
   try {
     output = JSON.parse(result.stdout);
@@ -107,12 +106,11 @@ export async function listParty(role: WorkbenchRole, identity: CharacterIdentity
   if (result.code !== 0 || !output || typeof output !== "object" || !("ok" in output) || output.ok !== true || !("data" in output)) {
     throw new Error(quickJobReceipt(output)?.message ?? "队伍读取失败，请确认客户端版本支持组队。");
   }
-  return parseParty(output.data, identity);
+  return parseParty(output.data);
 }
 
-export async function listQuests(role: WorkbenchRole, identity: CharacterIdentity) {
-  const result = await runText(workbenchProgram(), [role.id, "quick", "quests", "--instance-id", identity.instanceId,
-    "--character-id", String(identity.characterId)], 35_000);
+export async function listQuests(role: WorkbenchRole) {
+  const result = await runText(workbenchProgram(), [role.id, "quick", "quests"], 35_000);
   const output: unknown = JSON.parse(result.stdout);
   if (result.code !== 0) throw new Error(quickJobReceipt(output)?.message ?? "当前角色的任务列表读取失败。");
   if (typeof output !== "object" || output === null || !("data" in output) || !("ok" in output) || output.ok !== true) {
@@ -185,7 +183,7 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
     const [verb, label] = {
       "party-invite": ["invite", "邀请"], "party-leave": ["leave", "退队"], "party-disband": ["disband", "解散队伍"],
     }[request.action];
-    const args = [role.id, "quick", "party", verb, "--instance-id", request.instanceId, "--character-id", String(request.characterId),
+    const args = [role.id, "quick", "party", verb,
       "--scene-generation", String(request.sceneGeneration), "--party-generation", String(request.partyGeneration)];
     if (request.action === "party-invite") args.push("--target-id", String(request.targetId));
     return { label: `${label} · ${role.id}`, steps: [{ program: workbench, arguments: args,
@@ -198,8 +196,7 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
   }
   if (request.action === "supply" || request.action === "revive" || request.action === "quest") {
     const operand = request.action === "quest" ? ["questId" in request ? String(request.questId) : request.questSelector] : [];
-    const args = [role.id, "quick", request.action, ...operand, "--instance-id", request.instanceId,
-      "--character-id", String(request.characterId)];
+    const args = [role.id, "quick", request.action, ...operand];
     const label = request.action === "supply" ? "补给" : request.action === "revive" ? "复活" : `任务 ${operand[0]}`;
     // 补给最多等待主控 60 分钟；旧版还需预检、执行各 20 分钟，另留 5 分钟收尾。
     const timeoutMs = request.action === "revive" ? 35_000 : (request.action === "supply" ? 105 : 65) * 60_000;

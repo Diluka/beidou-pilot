@@ -128,40 +128,45 @@ class WorkbenchLoginContract(WorkbenchFixture):
             path.chmod(0o600)
         docker = self.directory / "bin/docker"
         docker.write_text(docker.read_text().replace('print("{}")', 'print(json.dumps({"ok": True, "data": {"status": "unknown"}}))'))
-        unknown = self.invoke("character", "result", "a" * 32, "--run-id", "run", "--instance-id", "native")
+        args = ["character", "result", "a" * 32]
+        unknown = self.invoke(*args)
         self.assertEqual(0, unknown.returncode)
         self.assertEqual(profile, json.loads(account.read_text()))
         source = docker.read_text().replace('print(json.dumps({"ok": True, "data": {"status": "unknown"}}))',
             'print(json.dumps({"ok": True, "data": {"status": "completed", "run_id": "run", "instance_id": "native", "request_id": "a" * 32, "character_id": 42}}))')
         docker.write_text(source)
+        record.write_text(json.dumps({"container_id": "client", "image": "image", "run_id": "replacement"}))
+        result = self.invoke(*args)
+        self.assertEqual(2, result.returncode)
+        self.assertEqual("account_binding_conflict", json.loads(result.stdout)["binding"]["code"])
+        self.assertEqual(profile, json.loads(account.read_text()))
+        record.write_text(json.dumps({"container_id": "client", "image": "image", "run_id": "run"}))
         account.chmod(0o644)
-        result = self.invoke("character", "result", "a" * 32, "--run-id", "run", "--instance-id", "native")
+        result = self.invoke(*args)
         self.assertEqual(2, result.returncode)
         self.assertEqual(profile, json.loads(account.read_text()))
         account.chmod(0o600)
-        result = self.invoke("character", "result", "a" * 32, "--run-id", "run", "--instance-id", "native")
+        result = self.invoke(*args)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(42, json.loads(account.read_text())["character_id"])
         calls = json.loads(self.state_path.read_text())["calls"]
         execution = [call for call in calls if call[0] == "exec"][-1]
-        self.assertEqual(["beidou-pilot", "--json", "character", "result", "a" * 32,
-                          "--run-id", "run", "--instance-id", "native"],
-                         execution[execution.index("beidou-pilot"):])
+        self.assertEqual(["beidou-pilot", "--json", *args], execution[execution.index("beidou-pilot"):])
         self.assertNotIn("fixture-secret", result.stdout + result.stderr)
         original = account.read_bytes()
         inode = account.stat().st_ino
-        result = self.invoke("character", "result", "a" * 32, "--run-id", "run", "--instance-id", "native")
+        result = self.invoke(*args)
         self.assertEqual(0, result.returncode)
         self.assertTrue(json.loads(result.stdout)["binding"]["ok"])
         self.assertEqual(original, account.read_bytes())
         self.assertEqual(inode, account.stat().st_ino)
         account.write_text(json.dumps({**profile, "character_id": 43}))
-        result = self.invoke("character", "result", "a" * 32, "--run-id", "run", "--instance-id", "native")
+        result = self.invoke(*args)
         self.assertEqual(2, result.returncode)
         self.assertEqual("account_binding_conflict", json.loads(result.stdout)["binding"]["code"])
         self.assertEqual(43, json.loads(account.read_text())["character_id"])
         account.write_text(json.dumps({**profile, "username": "other", "character_id": 42}))
-        result = self.invoke("character", "result", "a" * 32, "--run-id", "run", "--instance-id", "native")
+        result = self.invoke(*args)
         self.assertEqual(2, result.returncode)
         self.assertEqual("account_binding_conflict", json.loads(result.stdout)["binding"]["code"])
 
@@ -175,6 +180,21 @@ class WorkbenchLoginContract(WorkbenchFixture):
         result = self.invoke("character", "create", "--name", "example")
         self.assertEqual(2, result.returncode)
         self.assertEqual("client_not_running", json.loads(result.stdout)["error"]["code"])
+        calls = json.loads(self.state_path.read_text())["calls"]
+        self.assertFalse(any(call[0] in ("run", "exec") for call in calls))
+
+    def test_character_result_does_not_start_or_bind_a_stopped_client(self):
+        self.running_client()
+        account = self.workbench / "account.json"
+        account.write_text(json.dumps({"username": "fixture"}))
+        account.chmod(0o600)
+        state = json.loads(self.state_path.read_text())
+        state["container"]["State"]["Running"] = False
+        self.state_path.write_text(json.dumps(state))
+        result = self.invoke("character", "result", "a" * 32)
+        self.assertEqual(2, result.returncode)
+        self.assertEqual("client_not_running", json.loads(result.stdout)["error"]["code"])
+        self.assertEqual({"username": "fixture"}, json.loads(account.read_text()))
         calls = json.loads(self.state_path.read_text())["calls"]
         self.assertFalse(any(call[0] in ("run", "exec") for call in calls))
 

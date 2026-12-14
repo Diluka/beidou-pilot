@@ -52,26 +52,25 @@ test("战斗状态新字段与旧数据兼容", () => {
   });
 });
 
-test("快捷动作绑定实例和角色，列表任务使用正整数 ID", () => {
+test("快捷动作由工作台指定当前角色，复活无需目标，列表任务使用正整数 ID", () => {
   const role = parseRole("dev", "test-role");
-  const request = parseActionRequest({ action: "quest", questId: 123, ...identity });
-  assert.deepEqual(actionSteps(role, request).steps[0].arguments,
-    ["dev/test-role", "quick", "quest", "123", "--instance-id", "20-abc-42", "--character-id", "22"]);
-  for (const action of ["revive", "supply", "quest"]) {
-    assert.throws(() => parseActionRequest({ action }), /运行实例/);
-    assert.throws(() => parseActionRequest({ action, ...identity, characterId: -1 }), /运行实例/);
+  const request = parseActionRequest({ action: "quest", questId: 123 });
+  assert.deepEqual(actionSteps(role, request).steps[0].arguments, [role.id, "quick", "quest", "123"]);
+  assert.deepEqual(actionSteps(role, parseActionRequest({ action: "revive" })).steps[0].arguments,
+    [role.id, "quick", "revive"]);
+  for (const questId of [undefined, "123", 1.5, 0, -1, 2 ** 31]) {
+    assert.throws(() => parseActionRequest({ action: "quest", questId }), /有效任务/);
   }
-  assert.throws(() => parseActionRequest({ ...request, questId: "123" }), /有效任务/);
-  assert.throws(() => parseActionRequest({ action: "revive", ...identity, target: "other" }), /未知字段/);
+  assert.throws(() => parseActionRequest({ action: "revive", target: "other" }), /未知字段/);
 });
 
 test("两个分区都只提交一次绑定角色的补给，等待期限覆盖撤退、预检与补货", () => {
-  const request = parseActionRequest({ action: "supply", ...identity });
+  const request = parseActionRequest({ action: "supply" });
   for (const environment of ["live", "dev"]) {
     const role = parseRole(environment, "test-role");
     const { steps } = actionSteps(role, request);
     assert.equal(steps.length, 1);
-    assert.deepEqual(steps[0].arguments, [role.id, "quick", "supply", "--instance-id", "20-abc-42", "--character-id", "22"]);
+    assert.deepEqual(steps[0].arguments, [role.id, "quick", "supply"]);
     assert.equal(steps[0].quickReceipt, true);
     assert.ok(steps[0].timeoutMs > (60 + 20 + 20) * 60_000);
   }
@@ -79,7 +78,6 @@ test("两个分区都只提交一次绑定角色的补给，等待期限覆盖�
 
 test("移动与直接任务只能传结构化目标，CLI 保留单个原样参数", () => {
   const role = parseRole("dev", "test-role");
-  const bound = ["--instance-id", "20-abc-42", "--character-id", "22"];
   for (const [kind, target] of [["map", "100000000"], ["npc", "港口 向导"], ["point", "安全地段"],
     ["platform", "12"], ["player", "队友"], ["portal", "3"]]) {
     const request = parseActionRequest({ action: "move", kind, target });
@@ -88,19 +86,19 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
     assert.equal(step.quickReceipt, true);
   }
   for (const questSelector of ["2132", "新手法师的 第一次修炼"]) {
-    const request = parseActionRequest({ action: "quest", questSelector: ` ${questSelector} `, ...identity });
+    const request = parseActionRequest({ action: "quest", questSelector: ` ${questSelector} ` });
     assert.deepEqual(actionSteps(role, request).steps[0].arguments,
-      ["dev/test-role", "quick", "quest", questSelector, ...bound]);
+      ["dev/test-role", "quick", "quest", questSelector]);
   }
   assert.deepEqual(actionSteps(role, parseActionRequest({ action: "idle" })).steps[0].arguments,
     ["dev/test-role", "quick", "idle"]);
-  assert.throws(() => parseActionRequest({ action: "idle", ...identity }), /未知字段/);
+  assert.throws(() => parseActionRequest({ action: "idle", target: "other" }), /未知字段/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "map", target: "-1" }), /有效/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "unknown", target: "夏" }), /目的地类型/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "npc", target: "人\nkind=stop" }), /有效/);
-  assert.throws(() => parseActionRequest({ action: "quest", questSelector: "0", ...identity }), /任务 ID/);
-  assert.throws(() => parseActionRequest({ action: "quest", questSelector: "   ", ...identity }), /任务名称或 ID/);
-  assert.throws(() => parseActionRequest({ action: "quest", questSelector: "导游", questId: 123, ...identity }), /未知字段/);
+  assert.throws(() => parseActionRequest({ action: "quest", questSelector: "0" }), /任务 ID/);
+  assert.throws(() => parseActionRequest({ action: "quest", questSelector: "   " }), /任务名称或 ID/);
+  assert.throws(() => parseActionRequest({ action: "quest", questSelector: "导游", questId: 123 }), /未知字段/);
 });
 
 test("已入图的空闲角色可独立申请补给和执行任务，Bot 邮箱仍需就绪", () => {

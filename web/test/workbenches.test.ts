@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseActionRequest, parseRole, parseWorkbenchListResponse } from "../lib/contracts.ts";
-import { actionSteps, workbenchStatus } from "../lib/workbenches.ts";
+import { actionSteps, listParty, listQuests, workbenchStatus } from "../lib/workbenches.ts";
 import { quickActionAvailability } from "../lib/quick-actions.ts";
 
 process.env.BEIDOU_REPOSITORY_ROOT = "/srv/beidou-pilot";
@@ -68,7 +68,7 @@ test("批量工作台摘要拒绝矛盾的状态", () => {
   );
 });
 
-test("角色详情并行查询工作台状态与 botctl ready", async () => {
+test("工作台查询分别读取当前角色状态、任务和队伍", async () => {
   const temporaryParent = fileURLToPath(new URL("../../tmp/", import.meta.url));
   mkdirSync(temporaryParent, { recursive: true });
   const temporaryRoot = mkdtempSync(path.join(temporaryParent, "issue-590-web-"));
@@ -118,6 +118,21 @@ test("角色详情并行查询工作台状态与 botctl ready", async () => {
     assert.equal((await sample({ ...active, character: { id: 8 } }, true)).targets, null);
     assert.equal((await sample({ ...active, map_id: 44 }, true)).targets, null);
     assert.equal((await sample(active, true)).targets?.hunt?.reason, "progress_stale");
+
+    const quests = { accepted: [{ id: 123, name: "入门" }], available: [], incomplete: false };
+    const party = { instance_id: "i", character_id: 7, map_id: 42, scene_generation: 3, party_generation: 5,
+      role: "none", party_id: null, leader_id: null, players_complete: true, players: [], members: [] };
+    writeFileSync(workbench, `#!/bin/sh
+      case "$*" in
+        "dev/probe quick quests") printf '%s' '${JSON.stringify({ ok: true, data: quests })}';;
+        "dev/probe quick party list") printf '%s' '${JSON.stringify({ ok: true, data: party })}';;
+        *) exit 2;;
+      esac\n`);
+    assert.deepEqual(await listQuests(role), quests);
+    const snapshot = await listParty(role);
+    assert.equal(snapshot.characterId, 7);
+    assert.equal(snapshot.instanceId, "i");
+    assert.equal(snapshot.partyGeneration, 5);
   } finally {
     if (originalRoot === undefined) delete process.env.BEIDOU_REPOSITORY_ROOT;
     else process.env.BEIDOU_REPOSITORY_ROOT = originalRoot;

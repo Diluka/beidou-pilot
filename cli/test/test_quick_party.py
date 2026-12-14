@@ -10,7 +10,6 @@ from beidou_pilot.backend import ClientError
 from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import dispatch, parser
 
-IDENTITY = ["--instance-id", "instance", "--character-id", "7"]
 GENERATIONS = ["--scene-generation", "9", "--party-generation", "4"]
 NONE = {"status": "none", "generation": 4}
 LEADER = {"status": "joined", "generation": 4, "id": 81, "leader_id": 7, "member_ids": [7, 8, 10]}
@@ -22,8 +21,14 @@ class QuickPartyTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.backend = SimpleNamespace(root=Path(tmp.name), name="beidou", instance="default")
         self.request = Path(tmp.name) / "runtime/bridge/party-action.txt"
+        self.backend = SimpleNamespace(
+            root=Path(tmp.name),
+            name="beidou",
+            instance="default",
+            runtime=SimpleNamespace(character_id=7),
+            paths=SimpleNamespace(bridge=self.request.parent),
+        )
         self.request.parent.mkdir(parents=True)
         self.parser = parser()
         self.state = {
@@ -43,7 +48,7 @@ class QuickPartyTests(unittest.TestCase):
         self.snapshot = self.enterContext(patch.object(BridgeClient, "snapshot", return_value=self.state))
 
     def command(self, action, target=9):
-        args = ["quick", "party", action, *IDENTITY]
+        args = ["quick", "party", action]
         if action != "list":
             args.extend(GENERATIONS)
         if action == "invite":
@@ -65,10 +70,8 @@ class QuickPartyTests(unittest.TestCase):
         self.snapshot.side_effect = snapshot
 
     def test_required_parameters(self):
-        for action in ("list", "invite", "leave", "disband"):
-            params = [*IDENTITY]
-            if action != "list":
-                params.extend(GENERATIONS)
+        for action in ("invite", "leave", "disband"):
+            params = [*GENERATIONS]
             if action == "invite":
                 params.extend(["--target-id", "9"])
             for i in range(0, len(params), 2):
@@ -178,7 +181,7 @@ class QuickPartyTests(unittest.TestCase):
 
     def test_stale_identity_or_scene_blocks_request(self):
         before = self.state
-        for changes in ({"instance_id": "other"}, {"character": {"id": 3}}, {"scene_generation": 10}, {"ready": False}):
+        for changes in ({"instance_id": ""}, {"character": {"id": 3}}, {"scene_generation": 10}, {"ready": False}):
             self.snapshot.return_value = dict(before, **changes)
             with self.assertRaises(ClientError):
                 self.command("invite")
@@ -231,6 +234,12 @@ class QuickPartyTests(unittest.TestCase):
 
     def test_reply_requires_same_run(self):
         self.reply(run_id="another")
+        with self.assertRaises(ClientError) as error:
+            self.command("invite")
+        self.assertEqual(error.exception.code, "bridge_identity_changed")
+
+    def test_reply_requires_original_process_even_in_same_run(self):
+        self.reply(instance_id="another")
         with self.assertRaises(ClientError) as error:
             self.command("invite")
         self.assertEqual(error.exception.code, "bridge_identity_changed")
