@@ -347,6 +347,66 @@ result = results(env)[1]
 assert(result and result.status == "cancelled", "cancel control must terminate combat")
 assert(skill_released(env), "cancel must release skill")
 
+-- 接单和取消在同一拍可见时，即使普通执行器刚重启也不允许攻击或确认存活。
+do
+    local e, s = fake_env(), {}
+    set_task(e, {mode = "objects", object_ids = "7", dispatch = 1})
+    e.facts[CONTROL_TOPIC] = {task_id = "c1", action = "cancel"}
+    assert(step(e, s) and attacks(e) == 0 and not e.facts[protocol.ack_topic("combat")])
+    assert(e.receipt.task_id == "c1" and e.receipt.status == "cancelled" and e.receipt.reason == "goal_cancelled")
+    e.facts[CONTROL_TOPIC] = nil
+    assert(step(e, s) and attacks(e) == 0 and #results(e) == 1)
+end
+
+-- 快捷战斗已等 14 秒，接着出现百秒长帧，任务过期一拍再续。保留原等待预算。
+do
+    local e, s = fake_env(), {}
+    local ack = protocol.ack_topic("combat")
+    local task = set_task(e, {mode = "objects", object_ids = "7", positioning = true, dispatch = 1})
+    e.real_now, e.aim_result = 1, {"inside", nil, "left"}
+    assert(step(e, s, 0.5) and e.facts[ack].sent_at == 1)
+    for i = 1, 28 do
+        task.dispatch, e.real_now = i + 1, e.real_now + 0.5
+        assert(step(e, s, 0.5) and e.facts[ack].sent_at == e.real_now and e.receipt.dispatch == i + 1)
+    end
+    e.facts[ack], e.facts[TASK_TOPIC], e.real_now = nil, nil, e.real_now + 106
+    assert(step(e, s, 106) and not e.facts[ack] and skill_released(e))
+    e.facts[TASK_TOPIC], task.dispatch, e.real_now = task, 30, e.real_now + 0.5
+    assert(step(e, s, 0.5) and e.facts[ack].sent_at == e.real_now and not results(e)[1])
+    e.real_now = e.real_now + 40
+    assert(step(e, s, 40) and not results(e)[1])
+    e.facts[ack], e.real_now = nil, e.real_now + 0.75
+    assert(step(e, s, 0.75) and not e.facts[ack])
+    assert(e.receipt.reason == "attack_stalled" and results(e)[1].reason == "attack_stalled")
+end
+
+-- 慢调度下一次调用前，主控已经取消了战斗：旧任务虽尚在 TTL 内，也须马上撤攻击。
+do
+    local e, s = fake_env(), {}
+    e.controller, e.scheduler = "combat", "combat"
+    set_task(e, {mode = "objects", controller = e.controller, worker = e.script_id,
+        request_kind = "combat", request_id = "old"})
+    e.facts["agent.goal.request"] = {kind = "combat", request_id = "old", object_ids = "7"}
+    assert(step(e, s) and attacks(e) == 1)
+    e.facts["agent.goal.cancel"] = {request_id = "old"}
+    e.facts[protocol.ack_topic("combat")] = nil
+    assert(step(e, s) and skill_released(e) and attacks(e) == 1 and not e.facts[protocol.ack_topic("combat")])
+    assert(step(e, s, 2.1) and e.receipt.reason == "task_lost" and not e.facts[protocol.ack_topic("combat")])
+end
+
+-- 复帧时原目标已绕到另一侧，放下旧攻击，等真实朝向正确再继续，不补发错过的拍。
+do
+    local e, s = fake_env(), {}
+    set_task(e, {mode = "objects", object_ids = "7", positioning = true})
+    e.real_now = 1
+    assert(step(e, s) and attacks(e) == 1)
+    e.world.mobs[1], e.aim_result, e.real_now = mob(7, 60, 0, 100), {"inside", nil, "left"}, 107
+    assert(step(e, s, 106) and s.phase == "need_facing" and s.reason == "left")
+    assert(skill_released(e) and attacks(e) == 1 and not results(e)[1])
+    e.facing_value, e.real_now = "left", 107.1
+    assert(step(e, s) and attacks(e) == 2 and s.attack_direction == "left")
+end
+
 -- 13) directive 解析：非法模式/区域/对象列表被拒绝。
 assert(select(2, directive.parse_object_ids("7,9")) == nil)
 assert(select(2, directive.parse_object_ids("7,x")) == "object_ids_invalid")

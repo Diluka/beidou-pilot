@@ -47,7 +47,7 @@ local function now_of(context)
     return type(time) == "number" and time or 0
 end
 
-local function read_source(context, entry)
+local function read_source(context, entry, scheduler)
     local root = context.plugin_root
     if type(root) ~= "string" or root == "" then root = "/opt/beidou-pilot/bot/" end
     if root:sub(-1) ~= "/" then root = root .. "/" end
@@ -56,10 +56,9 @@ local function read_source(context, entry)
     local source = file:read("*a")
     file:close()
     if type(source) ~= "string" or source == "" then return nil, "source_invalid" end
-    if context.bot_deadline_ms then
-        -- plugins.start 不继承时限。沿用 Runtime 的入口表，把执行体绑定到本次限时主控。
-        source = source .. string.format('\nreturn require("lib.agent.protocol").bounded(main, %q)\n', context.tick.script_id)
-    end
+    -- 无论主控是否限时，托管会话都不能比本次主控活得更久。
+    source = source .. string.format('\nreturn require("lib.agent.protocol").bounded(main, %q, %q)\n',
+        context.tick.script_id, scheduler)
     return source
 end
 
@@ -127,7 +126,13 @@ local function step_sessions(context, state, now)
             end
         end
         if now < (entry.next_at or 0) then goto continue end
-        local source, reason = read_source(context, spec.entry)
+        -- Runtime 按创建顺序调用。执行会话必须在所属调度器之后入队，不能抢在续订之前运行。
+        local scheduler
+        if spec.id ~= "agent:scheduler" then
+            scheduler = state.sessions["agent:scheduler"].session_id
+            if not scheduler then goto continue end
+        end
+        local source, reason = read_source(context, spec.entry, scheduler)
         if not source then
             entry.next_at = now + SESSION_RESTART_DELAY
             publish_session_event(context, spec, nil, reason or "source_unavailable")
@@ -248,7 +253,13 @@ local function hunt_progress(context, state)
     local scheduler = state.sessions["agent:scheduler"]
     if not order or order.request_id ~= hunt.request_id
         or fact.session_id and (not scheduler or fact.session_id ~= scheduler.session_id) then
-        if hunt.phase ~= "starting" or (hunt.version or 0) > 0 then
+        local current = scheduler and scheduler.session_id and context.tick.session_status(scheduler.session_id)
+        local report = current and current.status == "running" and current.accepted_return_reason
+        local age = type(report) == "table" and report.reported_at and now_of(context) - report.reported_at
+        if age and age >= 0 and age < REQUEST_TTL_MS / 1000 and report.request_id == hunt.request_id
+            and report.state == "active" and report.hunt_version then
+            hunt.phase, hunt.reason, hunt.version = "observing", "slow_updates", report.hunt_version
+        elseif hunt.phase ~= "starting" or (hunt.version or 0) > 0 then
             hunt.phase, hunt.reason = "paused", "progress_stale"
         end
         hunt.platform, hunt.x, hunt.y, hunt.target_id, hunt.count = nil, nil, nil, 0, 0
@@ -875,7 +886,8 @@ local function read_status(context, state)
     local fact = context.shared.read(STATUS_TOPIC)
     local value = fact and type(fact.value) == "table" and fact.value or nil
     local request = state.active_request
-    if not request or request.kind ~= "hunt" then return value end
+    if state.follow then request = state.follow.leg end
+    if not request then return value end
     local scheduler = state.sessions["agent:scheduler"]
     local id = scheduler and scheduler.session_id
     if value and value.request_id == request.request_id and (not fact.session_id or fact.session_id == id) then
@@ -884,7 +896,8 @@ local function read_status(context, state)
     -- 只读本主控当前调度会话已提交的终态，不能用超限回调的 return_reason 或旧请求收尾。
     local session = id and context.tick.session_status(id)
     local result = session and session.accepted_return_reason
-    if type(result) == "table" and result.request_id == request.request_id then return result end
+    if type(result) == "table" and result.request_id == request.request_id
+        and (result.state == "done" or result.state == "cancelled" or result.state == "failed") then return result end
 end
 
 local function finish_pending(context, state, status)
@@ -922,6 +935,13 @@ local function publish_active_request(context, state)
         or (state.maintenance and state.maintenance.job and {kind = "maintenance"})
         or {kind = "idle", epoch = state.idle_epoch or context.tick.script_id}
     if request.kind == "follow" then request = state.follow.leg or {kind = "maintenance"} end
+    -- 任务正文可能接近共享值上限，监督身份另发；只有同一主控可以更新这张表。
+    local sessions = state.sessions
+    local scheduler, movement, combat = sessions["agent:scheduler"], sessions["agent:movement"], sessions["agent:combat"]
+    if scheduler and scheduler.session_id then
+        context.shared.publish(protocol.WORKERS_TOPIC, {scheduler = scheduler.session_id,
+            movement = movement and movement.session_id, combat = combat and combat.session_id}, REQUEST_TTL_MS, "role")
+    end
     context.shared.publish(REQUEST_TOPIC, request, REQUEST_TTL_MS, "role")
 end
 

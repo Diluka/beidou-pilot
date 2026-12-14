@@ -29,7 +29,7 @@ nodes:
   - id: companion-bot.follow
     kind: scenario
     name: 持续跟随指定角色
-    summary: 跟随默认选择发令者，指定姓名则跟随另一个角色。同图持续追踪，离图后在同频道通过普通门户寻找。
+    summary: 跟随默认选择发令者，指定姓名则跟随另一个角色。同图持续追踪，离图后在同频道通过普通门户寻找。停顿恢复时重查目标和落点，已派发的门不重按。
     aliases: ["#跟随", "#follow", 指定玩家, 跨图跟随]
     anchors:
       - {kind: file, value: bot/lib/agent/chat.lua, description: 从私聊或队聊中选出要跟随的角色。}
@@ -40,7 +40,7 @@ nodes:
     kind: scenario
     name: 前往目的地时尽量少受伤
     aliases: [移动减伤, 顺路清怪, 沿途防御, avoid_damage]
-    summary: 可选偏好，只在当前路段处理挡路怪，移动仍以到达原目的地为准。
+    summary: 可选偏好，只在当前路段处理挡路怪，移动仍以到达原目的地为准。沿途观察过期就停火，移动单独报告处理情况；停止或换单后不执行旧指令。
     anchors:
       - {kind: file, value: web/app/move-form.tsx, description: 前往时选择减伤偏好和可选技能。}
       - {kind: symbol, file: cli/beidou_pilot/quick_move.py, value: quick_move, description: 提交同图目的地和可选偏好。}
@@ -51,7 +51,7 @@ nodes:
     kind: scenario
     name: 用已学技能完成指定范围的战斗
     aliases: [快捷战斗, 区域连续, 自动选技, 战斗走位]
-    summary: 快捷战斗默认自动选可用单体技能，按实际射程持续走位；显式技能不可用时说明原因。
+    summary: 快捷战斗默认自动选可用单体技能，按实际射程持续走位；显式技能不可用时说明原因。停顿后重看站位与朝向，不把无回调的整段时间算成攻击停滞。
     anchors:
       - {kind: file, value: web/app/combat-form.tsx, description: 选择战斗模式、范围和技能偏好。}
       - {kind: symbol, file: cli/beidou_pilot/quick_combat.py, value: quick_combat, description: 按提交时位置固定范围并等待终态。}

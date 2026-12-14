@@ -77,10 +77,13 @@ local function issue(goal, env, phase, reason, field)
     env.event("hunt.decision", order, {level = "normal", ttl_ms = protocol.RESULT_TTL_MS})
 end
 
+local function nearby_field(c, platform, a)
+    return fields.window({local_area = true, platform = platform,
+        left = c.x - 200, right = c.x + 200, top = c.y - 120, bottom = c.y + 120}, a)
+end
+
 local function nearby(goal, env, c, platform)
-    local field = {local_area = true, platform = platform,
-        left = c.x - 200, right = c.x + 200, top = c.y - 120, bottom = c.y + 120}
-    issue(goal, env, "fight", "nearby", fields.window(field, goal.runtime.band))
+    issue(goal, env, "fight", "nearby", nearby_field(c, platform, goal.runtime.band))
 end
 
 local function preferences(s, env)
@@ -291,13 +294,15 @@ local function direct(goal, env)
     local a = band.current(env, spec)
     if a and a.goal_id ~= goal.id then a = nil end
     local changed = (a and a.scope_seq) ~= (s.order and s.order.scope_seq)
-    local stale = goal.recheck_at and (s.resume or s.order and s.order.phase ~= "paused")
+    local stale = (goal.recheck_at or goal.rescan) and (s.resume or s.order and s.order.phase ~= "paused")
     if changed or stale then
         -- 换区或停帧后只保留同场导航与原请求偏好，不恢复旧战场、路线和暂停快照。
         -- 同一分区的入区期限仍按原始时钟计算，停帧不能延长它。
         s = {version = s.version, types = s.types, graph = s.graph, spawns = s.spawns,
             entry_at = not changed and s.entry_at or nil,
-            blocked_edges = s.blocked_edges, blocked = s.blocked, skipped = {}, excluded = {}, visited = {}}
+            blocked_edges = s.blocked_edges, blocked = s.blocked,
+            skipped = {}, excluded = {}, visited = {}, scout_at = not changed and s.scout_at or nil,
+            slow_empty = not changed and goal.rescan and s.slow_empty}
         goal.runtime = s
     end
     s.band = a
@@ -383,6 +388,23 @@ local function direct(goal, env)
         if not point then return pause(goal, env, "band_unreachable") end
         return issue(goal, env, "scout", "coord_entry", point)
     end
+    if goal.rescan then
+        -- 两侧都处理过上一轮，但旧反馈已经过期。只有当拍场景可以决定站位、选怪和转场。
+        -- 不能退回反复等待过期的 area_empty；保留先清附近和空区二次确认。
+        local local_area = nearby_field(c, here, a)
+        if #fields.members(s.graph, world, local_area, s.skipped, s.types) > 0 then
+            s.slow_empty = nil
+            return issue(goal, env, "fight", "nearby", local_area)
+        end
+        if not s.slow_empty then
+            issue(goal, env, "fight", "nearby", local_area)
+            s.slow_empty = true
+            return
+        end
+        select_next(goal, env, world, shot, here, preferences(s, env))
+        return
+    end
+    s.slow_empty = nil
     decide(goal, env, world, shot, here, move, fight)
 end
 

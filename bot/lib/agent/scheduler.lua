@@ -97,7 +97,17 @@ local function task_fact(task)
 end
 
 local function publish_task(state, task, env)
-    env.publish(protocol.task_topic(task.executor), task_fact(task), state.config.task_ttl_ms)
+    local spec = state.goals[task.goal_id].spec
+    local value = task_fact(task)
+    value.dispatch = state.dispatch
+    if spec.controller then
+        value.controller, value.request_kind, value.epoch = spec.controller, spec.request_kind, spec.epoch
+        value.request_id, value.worker = spec.request_id, env.workers[task.executor]
+        -- 大量指定对象已经随主控请求发送，重复打包会挤掉任务身份并超过 1024 字节。
+        value.object_ids = nil
+        if not value.hunt and env.hold_input then value.hold_input = true end
+    end
+    return env.publish(protocol.task_topic(task.executor), value, state.config.task_ttl_ms)
 end
 
 local function publish_control(state, task, action, env)
@@ -130,6 +140,7 @@ end
 local function complete_task(state, task, status, reason, env, payload, notify)
     if task.state ~= "pending" and task.state ~= "active" then return end
     if notify == nil then notify = true end
+    if task.state == "active" then publish_control(state, task, "cancel", env) end
     slots_module.release(state.slots, task.id)
     task.state = "done"
     task.status = status
@@ -242,7 +253,8 @@ local function consume_events(state, env)
             local value = type(item.value) == "table" and item.value or nil
             if executor and value and type(value.task_id) == "string" then
                 local task = state.tasks[value.task_id]
-                if task and task.executor == executor and task.state ~= nil then
+                if task and task.executor == executor and task.state == "active"
+                    and (not env.workers or item.source and item.source == env.workers[executor]) then
                     local status = value.status
                     if type(status) ~= "string" or status == "" then status = "failed" end
                     local goal = state.goals[task.goal_id]
@@ -254,54 +266,73 @@ local function consume_events(state, env)
     end
 end
 
-local function last_signal(task, env, recheck_at)
-    local fact = env.read(protocol.ack_topic(task.executor))
-    local ack = fact and fact.value
-    if task.params.hunt then
-        -- 只认执行体本拍续发的 ACK；业务反馈的短 TTL 与存活无关。
-        if type(ack) ~= "table" or ack.state ~= "running" or ack.task_id ~= task.id or ack.executor ~= task.executor
-            or ack.map_id ~= task.params.map_id or ack.scene_generation ~= task.params.scene_generation
-            or fact.session_id and fact.session_id ~= ack.session_id or type(ack.sent_at) ~= "number"
-            or recheck_at and ack.sent_at < recheck_at then return end
-        -- 原生时钟跨会话可比。折回调度器自己的活动时钟，重读同一条不会延后超时。
-        local age = (env.real_now or env.now) - ack.sent_at
-        if age >= 0 and age < protocol.ACK_TTL_MS / 1000 then return env.now - age, fact.session_id end
-    else
-        local state = env.read(protocol.state_topic(task.executor))
-        if state and type(state.value) == "table" and state.value.task_id == task.id then return env.now, state.session_id end
-        if type(ack) == "table" and ack.task_id == task.id then return env.now, fact.session_id end
+local function last_signal(state, task, env, now, expired)
+    local role = task.executor
+    local worker = env.workers and env.workers[role]
+    if env.workers and not worker then return end
+    local fact = env.read(protocol.ack_topic(role))
+    local ack, source = fact and fact.value, fact and fact.session_id
+    -- 共享确认和结果事件都有期限。仅回读当前受监督会话真正提交的返回值，
+    -- 不把 running 本身、上上轮的确认或超预算回调当作处理证据。
+    if worker and (expired or not ack or ack.dispatch ~= state.dispatch) then
+        local session = env.session_status(worker)
+        local receipt = session and session.accepted_return_reason
+        if type(receipt) ~= "table" or receipt.task_id ~= task.id or receipt.executor ~= role then return end
+        if receipt.status then
+            complete_task(state, task, receipt.status, receipt.reason, env, receipt)
+            return
+        end
+        if session.status ~= "running" then return end
+        ack, source = receipt, worker
     end
+    if type(ack) ~= "table" or ack.state ~= "running" or ack.task_id ~= task.id or ack.executor ~= role
+        or ack.map_id ~= task.params.map_id or ack.scene_generation ~= task.params.scene_generation
+        or source and source ~= ack.session_id or worker and worker ~= source or type(ack.sent_at) ~= "number"
+        or ack.sent_at > now then return end
+    local age = now - ack.sent_at
+    if worker and ack.dispatch ~= state.dispatch then return end
+    if age < protocol.ACK_TTL_MS / 1000 then return env.now - age, ack.sent_at end
+    if expired and worker and ack.sent_at >= state.last_real_step then return env.now, ack.sent_at end
 end
 
 local function check_liveness(state, env)
     local stale_ms = state.config.executor_stale_ms
     -- ACK 有效期走原生时钟；失联预算只扣还没被加点、窗口等暂停排除的活动时间。
     local now = env.real_now or env.now
-    local expired = state.last_real_step and now - state.last_real_step >= protocol.ACK_TTL_MS / 1000
+    local elapsed = now - (state.last_real_step or now)
+    local expired = elapsed >= protocol.ACK_TTL_MS / 1000
     local gap = env.now - (state.last_step or env.now)
-    state.last_step, state.last_real_step = env.now, now
+    -- 同一请求只有在连续慢拍、且每次仍处于失联期限内，才能按轮次而非墙钟复核。
+    local slow = expired and elapsed < stale_ms / 1000 and env.workers ~= nil and gap >= protocol.ACK_TTL_MS / 1000
     for _, id in ipairs(state.task_order) do
         local task = state.tasks[id]
         if task and task.state == "active" then
             local goal = state.goals[task.goal_id]
-            -- 双执行体狩猎中，调度本身整段错过了 ACK 的有效期。仅扣除无法交换确认的间隔，
-            -- 不清零之前已累计的失联时间，也不把停顿或会话存活算作新 ACK。
-            if task.params.hunt and #goal.tasks > 1 and expired then
-                goal.recheck_at = now
-                task.unobserved = (task.unobserved or 0) + gap
+            local hunt = task.params.hunt and #goal.tasks > 1
+            local seen, sent = last_signal(state, task, env, now, expired)
+            if task.state ~= "active" then goto continue end
+            if expired and (hunt or env.workers) then
+                -- 单次停顿不消耗缺席预算。连续低帧率下每次派发仍有一次实际处理机会，
+                -- 未回应的一轮最多计入任务有效期，不能无限免除缺席。
+                local missed = env.workers and task.missed_gap and not seen and math.min(gap, state.config.task_ttl_ms / 1000) or 0
+                -- 换图时入口可能已经按本拍重开过门确认窗口，不能再把它推到未来。
+                task.last_seen = math.min(env.now, task.last_seen + gap - missed)
+                if hunt and (not slow or not task.slow or not seen) then goal.recheck_at = now end
             end
-            local seen, session = last_signal(task, env, goal.recheck_at)
-            if goal.recheck_at then task.reconfirmed = seen ~= nil end
+            task.missed_gap, task.slow = expired and not seen, slow
+            task.confirmed_at = sent
             if seen then
                 task.last_seen = math.max(task.last_seen, seen)
-                task.session_id = session or task.session_id
-                task.unobserved = nil
             end
-            if env.now - task.last_seen - (task.unobserved or 0) > stale_ms / 1000 then
+            if env.now - task.last_seen > stale_ms / 1000 then
                 complete_task(state, task, "failed", "executor_missing", env)
             end
         end
+        ::continue::
     end
+    state.last_step, state.last_real_step = env.now, now
+    env.slow_frame = elapsed >= protocol.STATE_TTL_MS / 1000
+    env.hold_input = elapsed >= stale_ms / 1000
 end
 
 local function activate_pending(state, env)
@@ -315,8 +346,6 @@ local function activate_pending(state, env)
                 task.started_at = env.now
                 task.last_seen = env.now
                 task.pending_since = nil
-                publish_control(state, task, "run", env)
-                publish_task(state, task, env)
             elseif env.now - (task.pending_since or env.now) > wait_ms / 1000 then
                 complete_task(state, task, "failed", reason or "resource_unavailable", env)
             end
@@ -334,10 +363,11 @@ local function update_handlers(state, env)
             for _, task_id in ipairs(goal.tasks) do
                 local task = state.tasks[task_id]
                 if not task or task.state ~= "active" then ready = false; break end
-                if goal.recheck_at and not task.reconfirmed then confirmed = false end
+                if not task.confirmed_at or goal.recheck_at and task.confirmed_at < goal.recheck_at then confirmed = false end
             end
             if ready then
                 if confirmed then goal.recheck_at = nil end
+                goal.rescan = env.slow_frame and confirmed
                 local ok, decision = pcall(handler.update, goal, env)
                 if not ok then
                     publish_event(env, "agent.handler_error", {goal_id = id, reason = tostring(decision):sub(1, 240)})
@@ -359,7 +389,6 @@ local function finish_cancelling(state, env)
             local remaining = false
             for _, task in ipairs(goal_tasks(state, goal_id)) do
                 if task.state == "active" and task.cancel_requested then
-                    publish_control(state, task, "cancel", env)
                     complete_task(state, task, "cancelled", "goal_cancelled", env, nil, false)
                 elseif task.state == "pending" then
                     slots_module.release(state.slots, task.id)
@@ -381,11 +410,13 @@ function M.step(state, env)
     check_liveness(state, env)
     activate_pending(state, env)
     update_handlers(state, env)
+    state.dispatch = (state.dispatch or 0) + 1
     for _, id in ipairs(state.task_order) do
         local task = state.tasks[id]
         if task and task.state == "active" then
             publish_control(state, task, "run", env)
-            publish_task(state, task, env)
+            local ok, reason = publish_task(state, task, env)
+            if ok == false then complete_task(state, task, "failed", reason or "task_publish_failed", env) end
         end
     end
     return true

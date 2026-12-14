@@ -1,4 +1,4 @@
--- @tick.gear 3
+-- @tick.gear 1
 -- @tick.budget_ms 250
 -- @tick.overrun skip
 -- 手动 script start 绝对路径时，确保能按包根 require lib.*。
@@ -33,6 +33,7 @@ local SHARED_TTL_MS = 3000
 
 local function read_shared(context, topic)
     local fact = context.shared.read(topic)
+    if fact and context.state.controller and fact.session_id ~= context.state.controller then return end
     local value = fact and fact.value
     return type(value) == "table" and value or nil
 end
@@ -183,20 +184,26 @@ function main(context)
     if not now then
         -- 取消只发布一次；加点期间也要记住它，不能让原目标因取消事实到期而恢复。
         context.state.paused_cancel = read_shared(context, CANCEL_TOPIC) or context.state.paused_cancel
-        return true, context.state.hunt_terminal
+        return true, context.state.terminal
     end
     local agent, dev = ensure_state(context)
     local state = context.state
-    -- 默认主控通过共享事实提交 Goal；dev 文件来源仅在没有共享请求时继续可用。
+    -- 独立启动的调度器才读取开发目标；托管会话只接受所属主控的事实。
     local request = read_shared(context, REQUEST_TOPIC)
+    local workers = state.controller and read_shared(context, protocol.WORKERS_TOPIC)
+    -- 主控仍在但本拍没有成功提交续订时，不再派发，不把缺样等同于停止或转交开发目标。
+    -- 执行器独立核对主控意图并撤下输入。主控退出由绑定包装器负责终止所有子会话。
+    if state.controller and (not request or not workers or workers.scheduler ~= context.tick.script_id) then
+        return true, state.terminal
+    end
     local idle_epoch, advance, ground_only
     if request and request.kind == "idle" then
         idle_epoch, request = request.epoch, nil
     end
-    -- 跟随和狩猎都必须由主控持续续订。维护、待机和主控掉线不能让旧任务继续。
+    -- 显式维护或待命覆盖所有受管目标，即使一次性取消已过期。
     if not request or request.kind == "maintenance" then
         local current = scheduler.goal_status(agent, state.agent_goal_id)
-        if current and current.state == "active" and (current.kind == "follow" or current.kind == "hunt") then
+        if current and current.state == "active" and (state.controller or current.kind == "follow" or current.kind == "hunt") then
             scheduler.cancel_goal(agent, current.id, now)
         end
     end
@@ -206,7 +213,7 @@ function main(context)
         -- 主控仍持有转职或宠物准备进度。只撤下当前执行，不回写原请求取消。
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
         state.agent_goal_id, state.agent_request_id = nil, nil
-        state.hunt_terminal = nil
+        state.terminal = nil
         cancel_dev_goal(agent, dev, now)
         local scene = context.scene
         if scene and scene.map_id == request.map_id and scene.scene_generation == request.scene_generation
@@ -214,7 +221,7 @@ function main(context)
             idle_epoch, advance, ground_only = request.epoch, true, request.ground_only
         end
     elseif request and type(request.request_id) == "string" and request.request_id ~= state.agent_request_id then
-        state.hunt_terminal = nil
+        state.terminal = nil
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
         cancel_dev_goal(agent, dev, now)
         local spec = request_spec(request)
@@ -225,6 +232,7 @@ function main(context)
             state.agent_goal_id = nil
             state.agent_request_error = "unsupported_goal"
         else
+            spec.controller, spec.request_kind = state.controller, request.kind
             local goal_id, reason = scheduler.submit_goal(agent, spec, now)
             state.agent_request_id = request.request_id
             state.agent_goal_id = goal_id
@@ -242,7 +250,7 @@ function main(context)
         end
     elseif request and request.kind == "maintenance" then
         cancel_dev_goal(agent, dev, now)
-    elseif not request and now >= dev.next_check_at then
+    elseif not state.controller and not request and now >= dev.next_check_at then
         dev.next_check_at = now + GOAL_CHECK_INTERVAL
         local parsed = dev_goal.read(GOAL_PATH)
         if parsed then
@@ -265,6 +273,7 @@ function main(context)
     end
     local env = env_of(context)
     env.now = now
+    env.controller, env.workers, env.session_status = state.controller, workers, context.tick.session_status
     -- 换图暂停所有 main，但共享心跳 TTL 仍会到期。首次恢复只重开当前单段的心跳窗口，
     -- 仍由 movement 核实落点并返回结果，未恢复的执行器照常超时。
     if state.crossing_generation and state.crossing_generation ~= context.tick.scene_generation then
@@ -297,13 +306,20 @@ function main(context)
                 reason = tostring(status.reason or ""),
             }
             context.shared.publish(STATUS_TOPIC, report, SHARED_TTL_MS, "role")
-            -- 主控先于调度器运行。连续长帧会令每份状态在主控读取前过期；只保留不可逆的
-            -- 狩猎终态到本会话的已受理返回原因，不延长任何指令、心跳或活动状态的 TTL。
-            if status.kind == "hunt"
-                and (status.state == "failed" or status.state == "cancelled" or status.state == "done") then
-                state.hunt_terminal = report
+            -- 主控先于调度器运行。过门仍在等待放键时不缓存取消终态。
+            if report.state == "failed" or report.state == "cancelled" or report.state == "done" then
+                state.terminal = report
+            elseif status.kind == "hunt" then
+                local goal = agent.goals[status.id]
+                local order = goal.runtime and goal.runtime.order
+                if order then
+                    -- 只告诉显示端已经处理过哪一版，不给过期指令、目标或坐标续命。
+                    report.hunt_version = order.version
+                    report.reported_at = context.tick.time
+                    return true, report
+                end
             end
         end
     end
-    return true, state.hunt_terminal
+    return true, state.terminal
 end
