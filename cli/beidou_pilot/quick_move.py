@@ -11,10 +11,9 @@ import time
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import LEGACY_MAIN_MARKERS, is_agent_manager, is_bot_sidecar
+from .bot_package import is_agent_executor, is_agent_manager
 from .bridge import BridgeClient, BridgeSnapshot
 from .control_lease import atomic_write_text
-from .observations import NativeObserver
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 
 
@@ -32,10 +31,13 @@ def _current_context(backend: Backend):
 
 
 def _active_scripts(state: JsonObject):
+    scripts = state.get("scripts")
+    if not isinstance(scripts, list):
+        raise ClientError("input_busy", "无法确认当前脚本占用，未提交操作。")
     return [
         script
-        for script in state.get("scripts", [])
-        if script.get("status") == "running" and not is_bot_sidecar(script)
+        for script in scripts
+        if script.get("status") == "running" and not is_agent_executor(script)
     ]
 
 
@@ -52,11 +54,6 @@ def quick_targets(backend: Backend) -> JsonObject:
     if not isinstance(targets, dict):
         raise ClientError("targets_invalid", "当前地图可移动对象格式无效。")
     return targets
-
-
-def _is_legacy_manager(script: JsonObject) -> bool:
-    modules = {module["name"] for module in script.get("modules", [])}
-    return any(marker in modules for marker in LEGACY_MAIN_MARKERS)
 
 
 def quick_move(backend: Backend, move_kind: str, target: str, *,
@@ -83,21 +80,16 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
     with control(backend, "quick move"):
         state, observed, character = _current_context(backend)
         active = _active_scripts(state)
-        legacy = len(active) == 1 and _is_legacy_manager(active[0])
-        agent = len(active) == 1 and is_agent_manager(active[0])
-        if legacy and move_kind == "portal":
-            raise ClientError("portal_unavailable", "旧行为机器人不支持传送到传送门。")
-        if len(active) != 1 or not (legacy or agent):
+        if len(active) != 1 or not is_agent_manager(active[0]):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求移动。")
-        route_path = None
         combat_extra: dict[str, int] = {}
-        if agent and move_kind == "map":
+        if move_kind in ("map", "point"):
             start = observed.get("map_id")
             if type(start) is not int or start <= 0 or observed.get("map_checksum_valid") is not True:
                 raise ClientError("map_unavailable", "无法确认当前地图，未请求移动。")
             if avoid_damage:
-                raise ClientError("avoid_damage_unavailable", "跨图行程暂不支持沿途攻击。")
-        elif agent:
+                raise ClientError("avoid_damage_unavailable", "地图和配置地点暂不支持沿途攻击。")
+        else:
             targets_path = queue.parent / "targets.json"
             try:
                 targets = json.loads(targets_path.read_text(encoding="utf-8"))
@@ -135,54 +127,14 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
                     combat_extra["skill_id"] = skill_id
                 if proximity_range is not None:
                     combat_extra["proximity_range"] = proximity_range
-        elif avoid_damage:
-            raise ClientError("avoid_damage_unavailable", "旧行为机器人不支持顺路清怪。")
-        elif move_kind == "map":
-            start = observed.get("map_id")
-            if type(start) is not int or start <= 0 or observed.get("map_checksum_valid") is not True:
-                raise ClientError("map_unavailable", "无法确认当前地图，未请求移动。")
-            goal = int(target)
-            waypoints = []
-            if start != goal:
-                route = NativeObserver(backend.root, backend.name, backend.instance).route(start, goal)
-                legs = route.get("legs")
-                if route.get("status") != "ok" or not isinstance(legs, list) or not legs:
-                    raise ClientError("no_route", "当前地图到目标没有可用普通门户路线。")
-                for leg in legs:
-                    if (
-                        not isinstance(leg, dict)
-                        or not isinstance(leg.get("from"), int)
-                        or not isinstance(leg.get("portal"), str)
-                    ):
-                        raise ClientError("invalid_route", "路线包含无效门户。")
-                    positions = leg.get("portal_at")
-                    if (
-                        not isinstance(positions, list)
-                        or not positions
-                        or not isinstance(positions[0], list)
-                        or len(positions[0]) != 2
-                        or not all(type(v) in (int, float) for v in positions[0])
-                    ):
-                        raise ClientError("invalid_route", "路线缺少门户坐标。")
-                    x, y = positions[0]
-                    waypoints.append({"map": leg["from"], "portal": leg["portal"], "x": x, "y": y})
-            routes = queue.parent / "routes"
-            routes.mkdir(parents=True, exist_ok=True)
-            path = routes / f"{request_id}.json"
-            path.write_text(
-                json.dumps({"from": start, "goal": goal, "legs": waypoints}, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
-            route_path = str(path.resolve())
         (queue / "move-results").mkdir(parents=True, exist_ok=True)
         final_state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
         final_active = _active_scripts(final_state)
         if len(final_active) != 1 or final_active[0]["id"] != active[0]["id"]:
             raise ClientError("input_busy", "机器人会话已变化，未请求移动。")
-        if agent or move_kind == "map":
-            latest = backend.read("observe")
-            if latest.get("map_id") != start or latest.get("map_checksum_valid") is not True:
-                raise ClientError("map_changed", "当前地图已变化或无法确认，未请求移动。")
+        latest = backend.read("observe")
+        if latest.get("map_id") != start or latest.get("map_checksum_valid") is not True:
+            raise ClientError("map_changed", "当前地图已变化或无法确认，未请求移动。")
         publish_quick_command(
             queue,
             "move",
@@ -192,7 +144,6 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
             character["id"],
             move_kind=move_kind,
             target=target,
-            route_path=route_path,
             extra=combat_extra or None,
         )
     deadline = time.monotonic() + 600
@@ -251,31 +202,21 @@ def quick_idle(backend: Backend) -> JsonObject:
         state, _observed, character = _current_context(backend)
         active = _active_scripts(state)
         if not active:
-            # The resident observer survives an executor failure. It can confirm
-            # safe idle without restarting the previous behavior or its mail.
-            scripts = state.get("scripts", [])
-            if state.get("held_keys") or any(
-                s.get("control_released") is not True or s.get("status") == "running" for s in scripts
+            # 主控退出后不能由缓存的目标判断待命；只认本次运行的原生角色、命令和全部会话。
+            scripts = state["scripts"]
+            terminal = {"completed", "cancelled", "failed", "rejected"}
+            if (
+                character.get("action_idle") is not True
+                or state.get("held_keys") != []
+                or state.get("command", {}).get("status") not in terminal | {"idle"}
+                or any(s.get("status") not in terminal or s.get("control_released") is not True for s in scripts)
             ):
-                raise ClientError("idle_not_confirmed", "没有活动主控，但执行会话或持键尚未释放。")
-            for observer in state.get("observers", []):
-                if observer.get("id") != "resident-primary-goal" or observer.get("status") != "running":
-                    continue
-                goal = observer.get("return_value")
-                if (
-                    isinstance(goal, dict)
-                    and goal.get("kind") == "idle"
-                    and goal.get("status") == "ready"
-                    and goal.get("character_id") == character["id"]
-                    and goal.get("executor_session_id") is None
-                ):
-                    _stop_pending_reward(queue.parent, state, character["id"])
-                    return {"status": "idle", "manager_running": False,
-                            "message": "当前任务已停止，机器人主控未运行。", "request_id": request_id}
-            raise ClientError("idle_not_confirmed", "当前没有执行会话，且协调者尚未确认安全待命。",
-                              {"reason": "no_active_session"})
-        legacy = len(active) == 1 and _is_legacy_manager(active[0])
-        if len(active) != 1 or not (legacy or is_agent_manager(active[0])):
+                raise ClientError("idle_not_confirmed", "无法确认当前角色待命或所有会话已释放输入。",
+                                  {"reason": "no_active_session"})
+            _stop_pending_reward(queue.parent, state, character["id"])
+            return {"status": "idle", "manager_running": False,
+                    "message": "当前任务已停止，机器人主控未运行。", "request_id": request_id}
+        if len(active) != 1 or not is_agent_manager(active[0]):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求待命。")
         publish_quick_command(queue, "stop", request_id, time.time_ns() // 1_000_000, active[0]["id"], character["id"])
     deadline = time.monotonic() + 17

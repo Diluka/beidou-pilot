@@ -99,10 +99,10 @@ test("按自定义 HP 下限提交群攻以便复核；回到旧客户端时只�
   choose(initial, 1, area.id);
   nodes(initial, "input")[0].props.onChange({ target: { value: "0.15" } });
   submit(render({ ...props, targets, run }));
-  const legacy = render({ ...props, run });
-  assert.equal(nodes(legacy, "select").length, 1);
-  assert.doesNotMatch(JSON.stringify(legacy), /群攻技能|不使用/);
-  submit(legacy);
+  const singleSlot = render({ ...props, run });
+  assert.equal(nodes(singleSlot, "select").length, 1);
+  assert.doesNotMatch(JSON.stringify(singleSlot), /群攻技能|不使用/);
+  submit(singleSlot);
   assert.deepEqual(calls, [{ avoidDamage: true, areaSkillId: area.id, hpFloor: 0.15 }, { avoidDamage: true, hpFloor: 0.15 }]);
 });
 
@@ -156,7 +156,7 @@ test("自动选技可等待临时资源恢复，仍需先学会可用技能", ()
 test("未就绪、旧版、角色或地图不匹配时，不显示残留进度，也不发起新狩猎", () => {
   reset();
   for (const [changes, message] of [
-    [{ botReady: false }, /等待新框架/], [{ targets: null }, /旧行为机器人/],
+    [{ botReady: false }, /等待机器人就绪/], [{ targets: null }, /发布当前地图/],
     [{ targets: parseMoveTargets({ ...scene, hunt_supported: undefined }) }, /重新构建客户端/],
     [{ quick: { ...quick, characterId: 23 } }, /不符/], [{ quick: { ...quick, mapId: 2 } }, /不符/],
   ]) {

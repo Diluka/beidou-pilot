@@ -15,7 +15,7 @@ class QuickReviveTests(unittest.TestCase):
             backend = MagicMock(root=role / "runtime/default/current-run")
             queue = role / "bot/queue"
             (queue / "done").mkdir(parents=True)
-            state = {"scripts": [{"id": "session-1", "status": "running", "modules": [{"name": "lib.idle"}]}]}
+            state = {"scripts": [{"id": "other", "status": "running", "modules": []}]}
 
             def publish(root, kind, request_id, _created, session_id, character_id):
                 self.assertEqual((root, kind, session_id, character_id), (queue, "revive", "session-1", 22))
@@ -28,7 +28,9 @@ class QuickReviveTests(unittest.TestCase):
                 patch("beidou_pilot.quick_revive.publish_quick_command", side_effect=publish),
                 patch("beidou_pilot.quick_revive.revive") as fallback,
             ):
-                self.assertEqual(quick_revive(backend)["status"], "revived")
+                with self.assertRaises(ClientError) as unknown:
+                    quick_revive(backend)
+                self.assertEqual(unknown.exception.code, "input_busy")
                 root = r"Z:\opt\beidou-pilot\bot"
                 state["scripts"] = [
                     {
@@ -51,15 +53,9 @@ class QuickReviveTests(unittest.TestCase):
                 self.assertEqual(busy.exception.code, "input_busy")
                 fallback.assert_not_called()
 
-    def test_survival_only_uses_native_revive_without_cancelling_it(self) -> None:
+    def test_idle_client_uses_native_revive(self) -> None:
         backend = MagicMock(root=Path("not-used"))
-        guard = {
-            "id": "guard",
-            "status": "running",
-            "module_root": r"Z:\opt\beidou-pilot\bot",
-            "modules": [{"name": "lib.survival"}],
-        }
-        state = {"instance_id": "instance-1", "run_id": "dev-run", "scripts": [guard]}
+        state = {"instance_id": "instance-1", "run_id": "dev-run", "scripts": []}
         with (
             patch("beidou_pilot.cli.control", return_value=nullcontext()),
             patch("beidou_pilot.quick_revive.bot_mailbox"),

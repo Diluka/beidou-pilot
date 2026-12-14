@@ -872,7 +872,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
         if age > _TTL_MS or not 0 <= supervisor.now_ms() - created <= _TTL_MS:
             raise SupplySupervisorError("主控交接已过期。")
         try:
-            with supervisor._workflow_control(request, session, None):
+            with supervisor._workflow_control(request):
                 # 取得独占租约才消费唤醒。续启可能立即发布下一条，退出时不能再删同名文件。
                 path.unlink()
                 consumed = True

@@ -1,7 +1,6 @@
 """Use the generated catalogue to discover candidates, not to authorize a trade."""
 
 from collections.abc import Iterator
-from math import hypot
 from typing import NamedTuple
 
 
@@ -51,28 +50,3 @@ def shops_at(index: dict) -> Iterator[Shop]:
         # The executor opens by exact NPC template. Several indexed shop IDs may
         # nevertheless refer to that template; no single one is selectable.
         yield from records if len(records) == 1 else (shop._replace(entry="unknown") for shop in records)
-
-
-def route_evidence(
-    legs: list[dict], *, start: tuple[int, int] | None, end: tuple[int, int] | None
-) -> tuple[int, float | None]:
-    """Return portal count and a geometric lower bound, never elapsed time or walk distance."""
-
-    def unique_point(value):
-        if isinstance(value, list) and len(value) == 1 and isinstance(value[0], list) and len(value[0]) == 2:
-            if all(type(axis) is int for axis in value[0]):
-                return tuple(value[0])
-        return None
-
-    geometry = 0.0
-    at = start
-    for leg in legs:
-        departure = unique_point(leg.get("portal_at"))
-        arrival = unique_point(leg.get("receiver_at"))
-        if at is None or departure is None or arrival is None:
-            return len(legs), None
-        geometry += hypot(at[0] - departure[0], at[1] - departure[1])
-        at = arrival
-    if at is None or end is None:
-        return len(legs), None
-    return len(legs), round(geometry + hypot(at[0] - end[0], at[1] - end[1]), 3)

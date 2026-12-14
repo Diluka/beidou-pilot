@@ -4,7 +4,6 @@ import time
 from typing import cast
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import is_survival_script
 from .bridge import BridgeClient
 from .ui import read_ui
 
@@ -39,20 +38,11 @@ def revive(backend: Backend, *, expected_run: tuple[str, str] | None = None) -> 
     if expected_run is not None and (snapshot["instance_id"], snapshot["run_id"]) != expected_run:
         raise ClientError("bridge_identity_changed", "原生桥实例身份已变化，未发送复活请求。")
     scripts = snapshot.get("scripts", [])
-    running = [script for script in scripts if script["status"] == "running"]
-    # Only the bundled potion-only session can coexist with a dead-character
-    # revive. Its own item input still has to be released before admission.
-    guard = None
-    if len(running) == 1 and running[0]["error"] is None and is_survival_script(running[0]):
-        guard = running[0]["id"]
     terminal = {"completed", "cancelled", "failed", "rejected"}
     command = snapshot["command"]
     if (
-        any(
-            script["id"] != guard and (script["status"] not in terminal or script["control_released"] is not True)
-            for script in scripts
-        )
-        or (command["status"] not in terminal | {"idle"} and (guard is None or command.get("script_id") != guard))
+        any(script["status"] not in terminal or script["control_released"] is not True for script in scripts)
+        or command["status"] not in terminal | {"idle"}
         or snapshot["held_keys"]
     ):
         raise ClientError("input_busy", "原生脚本或输入尚未释放，未发送复活请求。")

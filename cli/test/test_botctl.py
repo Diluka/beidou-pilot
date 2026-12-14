@@ -29,7 +29,9 @@ def native_status(*, session=SESSION, status="running", reason=None, error=None,
         "status": status,
         "reason": reason,
         "error": error,
+        "control_released": status != "running",
         "module_root": module_root,
+        "modules": [{"name": "lib.agent.manager"}],
     }
     return {
         "instance_id": "instance-1",
@@ -77,7 +79,7 @@ class BotctlTests(unittest.TestCase):
         with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as raised:
             botctl.main(["--help"])
         self.assertEqual(raised.exception.code, 0)
-        for command in ("install", "start", "status", "ready", "stop", "logs", "plan", "send"):
+        for command in ("install", "start", "status", "ready", "stop", "logs", "targets", "send"):
             self.assertIn(command, output.getvalue())
 
     def test_name_requires_partition(self):
@@ -109,8 +111,7 @@ class BotctlTests(unittest.TestCase):
             self.assertEqual((bot / "queue/slot1.cmd").read_text(), "pending")
             self.assertTrue((bot / "queue/done").is_dir())
             self.assertTrue((bot / "queue/rejected").is_dir())
-            for status in ("ready", "pending", "done", "unknown"):
-                self.assertTrue((bot / "equipment-sales" / status).is_dir())
+            self.assertTrue((bot / "maps").is_dir())
 
     def test_install_rejects_a_missing_or_redirected_workbench(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -142,114 +143,10 @@ class BotctlTests(unittest.TestCase):
             self.assertEqual((bot / "queue/done/receipt").read_text(), "ok")
             self.assertEqual((bot / "equipment-sales/ready/item").read_text(), "sale")
 
-    def test_plan_generates_route_and_updates_plan(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            bot = root / "private/workbenches/dev/hero/bot"
-            bot.mkdir(parents=True)
-            (bot / "plan.conf").write_text("owner=hero\nhunt_map=2\nsafe_map=100\nroute=/old\nplan_revision=1\n")
-            (bot / "config.conf").write_text("hp_item=old\n")
-            route = '{"from": 100, "goal": 200, "legs": []}\n'
-            supply = "version=2\ncharacter_id=7\nplan_revision=123\n"
-            with patch.object(botctl.time, "time_ns", return_value=123):
-                code, calls = self.run_botctl(
-                    ["plan", "dev/hero", "--hunt-map", "200"],
-                    [Result(stdout=response({"map_id": 100})), Result(stdout=route), Result(stdout=supply)],
-                    root,
-                )
-            self.assertEqual(code, 0)
-            self.assertEqual(calls[0][1:], ["dev/hero", "inspect", "scene"])
-            self.assertEqual(calls[1][-3:], ["dev/hero", "100", "200"])
-            self.assertEqual(
-                calls[2][-7:],
-                [
-                    "dev/hero",
-                    "--hunt-map",
-                    "200",
-                    "--safe-map",
-                    "100",
-                    "--plan-revision",
-                    "123",
-                ],
-            )
-            self.assertEqual((bot / "route.json").read_text(), route)
-            self.assertEqual(
-                (bot / "plan.conf").read_text(), "owner=hero\nsafe_map=100\nhunt_map=200\nplan_revision=123\n"
-            )
-            self.assertEqual((bot / "supply.conf").read_text(), supply)
-            self.assertEqual((bot / "config.conf").read_text(), "hp_item=old\n")
-
-    def test_plan_failure_preserves_existing_files(self):
-        cases = (
-            [Result(stdout=response({"map_id": None}))],
-            [Result(returncode=1, stderr="scene failed")],
-            [Result(stdout=response({"map_id": 100})), Result(returncode=1, stderr="no route")],
-            [
-                Result(stdout=response({"map_id": 100})),
-                Result(stdout='{"from":100,"goal":200,"legs":[]}\n'),
-                Result(returncode=1, stderr="supply failed"),
-            ],
-        )
-        for responses in cases:
-            with self.subTest(responses=responses), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
-                bot = root / "private/workbenches/dev/hero/bot"
-                bot.mkdir(parents=True)
-                (bot / "plan.conf").write_text("hunt_map=42\nsafe_map=100\n")
-                (bot / "route.json").write_text("old route")
-                (bot / "supply.conf").write_text("old supply")
-                with contextlib.redirect_stderr(io.StringIO()):
-                    code, _ = self.run_botctl(["plan", "dev/hero", "--hunt-map", "200"], responses, root)
-                self.assertEqual(code, 1)
-                self.assertEqual((bot / "plan.conf").read_text(), "hunt_map=42\nsafe_map=100\n")
-                self.assertEqual((bot / "route.json").read_text(), "old route")
-                self.assertEqual((bot / "supply.conf").read_text(), "old supply")
-
-    def test_plan_without_safe_binding_keeps_legacy_navigation_and_supply(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            bot = root / "private/workbenches/dev/hero/bot"
-            bot.mkdir(parents=True)
-            (bot / "plan.conf").write_text("owner=hero\nhunt_map=42\n")
-            (bot / "supply.conf").write_text("old supply\n")
-            route = '{"from": 100, "goal": 200, "legs": []}\n'
-            with patch.object(botctl.time, "time_ns", return_value=123):
-                code, calls = self.run_botctl(
-                    ["plan", "dev/hero", "--hunt-map", "200"],
-                    [Result(stdout=response({"map_id": 100})), Result(stdout=route)],
-                    root,
-                )
-            self.assertEqual(0, code)
-            self.assertEqual(2, len(calls))
-            self.assertEqual((bot / "route.json").read_text(), route)
-            self.assertEqual((bot / "plan.conf").read_text(), "owner=hero\nhunt_map=200\nplan_revision=123\n")
-            self.assertEqual((bot / "supply.conf").read_text(), "old supply\n")
-
-    def test_plan_rejects_explicit_invalid_or_duplicate_safe_binding(self):
-        for content in (
-            "hunt_map=42\nsafe_map=nope\n",
-            "hunt_map=42\nsafe_map=1\nsafe_map=2\n",
-            "hunt_map=42\nsafe_map=1\nsafe_map=nope\n",
-        ):
-            with self.subTest(content=content), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
-                bot = root / "private/workbenches/dev/hero/bot"
-                bot.mkdir(parents=True)
-                (bot / "plan.conf").write_text(content)
-                stderr = io.StringIO()
-                with contextlib.redirect_stderr(stderr):
-                    code, calls = self.run_botctl(["plan", "dev/hero", "--hunt-map", "200"], [], root)
-                self.assertEqual(1, code)
-                self.assertEqual([], calls)
-                self.assertIn("未配置", stderr.getvalue())
-                self.assertFalse((bot / "supply.conf").exists())
-
-    def test_ready_reports_current_image_or_legacy_bot_session(self):
+    def test_ready_requires_the_current_image_manager(self):
         for module_root in (
             "/opt/beidou-pilot/bot",
             r"Z:\opt\beidou-pilot\bot",
-            "/work/scripts/bot",
-            r"Z:\work\scripts\bot",
         ):
             with self.subTest(module_root=module_root), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -268,12 +165,13 @@ class BotctlTests(unittest.TestCase):
                 self.assertEqual(json.loads(output.getvalue()), {"ready": True, "reason": None})
                 self.assertEqual(calls[0][-2:], ["script", "status"])
 
-    def test_ready_finds_bot_session_when_another_lua_session_is_latest(self):
+    def test_ready_finds_bot_session_when_an_executor_is_latest(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             write_bot_state(root)
             status = native_status()
-            latest = native_status(session=OTHER_SESSION, module_root="/work/scripts/probe")["script"]
+            latest = native_status(session=OTHER_SESSION)["script"]
+            latest["modules"] = [{"name": "lib.movement.executor"}]
             status["script"] = latest
             status["scripts"].append(latest)
             output = io.StringIO()
@@ -290,7 +188,9 @@ class BotctlTests(unittest.TestCase):
             root = Path(temp)
             write_bot_state(root)
             status = native_status(status="failed", reason="script_error", error="trace")
-            latest = native_status(session=OTHER_SESSION, module_root="/work/scripts/probe")["script"]
+            latest = native_status(session=OTHER_SESSION, status="completed", module_root="/work/scripts/probe")[
+                "script"
+            ]
             status["script"] = latest
             status["scripts"].append(latest)
             output = io.StringIO()
@@ -301,6 +201,34 @@ class BotctlTests(unittest.TestCase):
                 code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(status))], root)
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "script_error"})
+
+    def test_old_or_unknown_sessions_never_receive_agent_commands(self):
+        for module_root, markers, reason in (
+            ("/opt/beidou-pilot/bot", ["legacy.lib.plugin_host", "legacy.lib.idle"], "legacy_bot_running"),
+            (r"Z:\work\scripts\bot", ["lib.idle"], "legacy_bot_running"),
+            ("/opt/beidou-pilot/bot", ["lib.agent.scheduler"], "unknown_script_running"),
+            ("/opt/beidou-pilot/bot", [], "unknown_script_running"),
+            ("/work/scripts/probe", ["lib.agent.manager"], "unknown_script_running"),
+        ):
+            with self.subTest(markers=markers), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                write_bot_state(root)
+                status = native_status(module_root=module_root)
+                status["script"]["modules"] = [{"name": marker} for marker in markers]
+                result = Result(stdout=response(status))
+                output, error = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(botctl.time, "time_ns", return_value=NOW_MS * 1_000_000),
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(error),
+                ):
+                    code, _ = self.run_botctl(["ready", "dev/hero"], [result], root)
+                    self.assertEqual(code, 0)
+                    self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": reason})
+                    code, _ = self.run_botctl(["send", "dev/hero", "--kind", "hunt"], [result], root)
+                    self.assertEqual(code, 1)
+                    self.assertIn(reason, error.getvalue())
+                    self.assertEqual(list((root / "private/workbenches/dev/hero/bot/queue").glob("slot*.cmd")), [])
 
     def test_ready_treats_replacement_running_bot_as_session_mismatch(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -318,6 +246,22 @@ class BotctlTests(unittest.TestCase):
                 code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(status))], root)
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "session_mismatch"})
+
+    def test_active_manager_does_not_hide_a_conflicting_or_unreleased_session(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write_bot_state(root)
+            state_path = root / "private/workbenches/dev/hero/bot/state.json"
+            other = native_status(session=OTHER_SESSION)["script"]
+            for script, reason in (
+                (other, "native_script_ambiguous"),
+                ({**other, "module_root": "/work/scripts/probe"}, "unknown_script_running"),
+                ({**other, "status": "failed", "control_released": False}, "unknown_script_running"),
+            ):
+                with self.subTest(script=script):
+                    current = native_status()
+                    current["scripts"].append(script)
+                    self.assertEqual(botctl.bot_readiness(current, state_path, NOW_MS), (False, reason, False))
 
     def test_ready_rejects_recover_before_bot_is_ready(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -595,42 +539,30 @@ class BotctlTests(unittest.TestCase):
             self.assertIn('"a"', output.getvalue())
             self.assertIn('"mode":"follow"', output.getvalue())
 
-    def test_stop_cancels_running_script_and_verifies_release(self):
-        running = {"command": {"status": "running", "script_id": "session-1"}, "scripts": []}
+    def stop_group(self, sessions, *, final_changes=None):
+        running = {"scripts": sessions, "instance_id": "native", "run_id": "run"}
         stopped = {
-            "command": {"status": "cancelled", "script_id": "session-1"},
-            "scripts": [{"id": "session-1", "status": "cancelled", "control_released": True}],
+            **running,
+            "scripts": [{**s, "status": "cancelled", "control_released": True} for s in sessions],
             "held_keys": [],
+            **(final_changes or {}),
         }
-        root = Path("/repo")
-        code, calls = self.run_botctl(
-            ["stop", "dev/hero"],
-            [Result(stdout=response(running)), Result(stdout=response({})), Result(stdout=response(stopped))],
-            root,
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(calls[1][-3:], ["cancel", "--session", "session-1"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.run_botctl(
+                ["stop", "dev/hero"],
+                [
+                    Result(stdout=response(running)),
+                    *[Result(stdout=response({})) for _ in sessions],
+                    Result(stdout=response(stopped)),
+                ],
+                Path("/repo"),
+            )
 
     def test_stop_cancels_both_default_bot_sessions(self):
         package = r"Z:\opt\beidou-pilot\bot"
         guard = {"id": "survival", "status": "running", "module_root": package, "modules": [{"name": "lib.survival"}]}
         dynamic = {"id": "dynamic", "status": "running", "module_root": package, "modules": [{"name": "lib.idle"}]}
-        running = {"command": {"status": "running", "script_id": "dynamic"}, "scripts": [guard, dynamic]}
-        stopped = {
-            "scripts": [{**script, "status": "cancelled", "control_released": True} for script in (guard, dynamic)],
-            "held_keys": [],
-        }
-        with contextlib.redirect_stdout(io.StringIO()):
-            code, calls = self.run_botctl(
-                ["stop", "dev/hero"],
-                [
-                    Result(stdout=response(running)),
-                    Result(stdout=response({})),
-                    Result(stdout=response({})),
-                    Result(stdout=response(stopped)),
-                ],
-                Path("/repo"),
-            )
+        code, calls = self.stop_group([guard, dynamic])
         self.assertEqual(0, code)
         self.assertEqual(
             [["cancel", "--session", "dynamic"], ["cancel", "--session", "survival"]],
@@ -643,80 +575,66 @@ class BotctlTests(unittest.TestCase):
             for name in ("lib.agent.manager", "lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor")
         ]
         sessions[0]["modules"].append({"name": "lib.agent.scheduler"})
-        final = [{**s, "status": "cancelled", "control_released": True} for s in sessions]
-        with contextlib.redirect_stdout(io.StringIO()):
-            code, calls = self.run_botctl(
-                ["stop", "dev/hero"],
-                [
-                    Result(stdout=response({"scripts": sessions})),
-                    *[Result(stdout=response({})) for _ in sessions],
-                    Result(stdout=response({"scripts": final, "held_keys": []})),
-                ],
-                Path("/repo"),
-            )
+        code, calls = self.stop_group(sessions)
         self.assertEqual(code, 0)
         self.assertEqual([call[-1] for call in calls[1:-1]], [s["id"] for s in sessions])
 
-    def test_stop_includes_bound_growth_residents(self):
-        package = r"Z:\opt\beidou-pilot\bot"
-        scripts = [
-            {"id": script, "status": "running", "module_root": package, "modules": [{"name": module}]}
-            for script, module in [("guard", "lib.survival"), ("main", "lib.idle"), ("ap", "lib.growth_resident")]
-        ]
-        running = {"command": {"status": "running", "script_id": "main"}, "scripts": scripts}
-        stopped = {
-            "scripts": [{**script, "status": "cancelled", "control_released": True} for script in scripts],
-            "held_keys": [],
-        }
-        code, calls = self.run_botctl(
-            ["stop", "dev/hero"],
-            [
-                Result(stdout=response(running)),
-                *[Result(stdout=response({})) for _ in scripts],
-                Result(stdout=response(stopped)),
-            ],
-            Path("/repo"),
-        )
-        self.assertEqual(0, code)
-        self.assertEqual(
-            [["cancel", "--session", name] for name in ("main", "ap", "guard")],
-            [call[-3:] for call in calls[1:4]],
-        )
+    def test_stop_recognizes_old_layouts_and_cancels_controller_before_workers(self):
+        for root, prefix in ((r"Z:\opt\beidou-pilot\bot", "legacy."), ("/work/scripts/bot", "")):
+            with self.subTest(root=root):
+                sessions = []
+                for session, modules in (
+                    ("guard", ["lib.survival"]),
+                    ("idle", ["lib.idle_resident", "lib.idle"]),
+                    ("main", ["lib.plugin_host", "lib.growth_admission", "lib.idle"]),
+                    ("ap", ["lib.growth_resident"]),
+                    ("plugin", ["lib.growth_admission"]),
+                ):
+                    script = native_status(module_root=root, session=session)["script"]
+                    script["modules"] = [{"name": prefix + name} for name in modules]
+                    sessions.append(script)
+                code, calls = self.stop_group(sessions)
+                self.assertEqual(code, 0)
+                self.assertEqual([call[-1] for call in calls[1:-1]], ["main", "idle", "ap", "plugin", "guard"])
 
-    def test_stop_uses_unique_active_script_when_command_lacks_id(self):
-        running = {"command": {"status": "running"}, "scripts": [{"id": "session-9", "status": "running"}]}
-        stopped = {
-            "command": {"status": "cancelled"},
-            "scripts": [{"id": "session-9", "status": "cancelled", "control_released": True}],
-            "held_keys": [],
-        }
-        with contextlib.redirect_stdout(io.StringIO()):
-            code, calls = self.run_botctl(
-                ["stop", "dev/hero"],
-                [Result(stdout=response(running)), Result(stdout=response({})), Result(stdout=response(stopped))],
-                Path("/repo"),
-            )
-        self.assertEqual(code, 0)
-        self.assertEqual(calls[1][-3:], ["cancel", "--session", "session-9"])
+    def test_stop_never_cancels_an_unrelated_or_ambiguous_session(self):
+        manager = native_status()["script"]
+        probe = native_status(session=OTHER_SESSION, module_root="/work/scripts/probe")["script"]
+        old_idle = {**manager, "modules": [{"name": "legacy.lib.idle_resident"}]}
+        for scripts in (
+            [probe],
+            [manager, probe],
+            [old_idle, {**old_idle, "id": OTHER_SESSION}],
+            [manager, {**manager, "id": OTHER_SESSION}],
+            [manager, {**manager, "id": OTHER_SESSION, "modules": [{"name": "lib.survival"}]}],
+            [{**manager, "modules": []}],
+            [{**manager, "id": None}],
+        ):
+            with self.subTest(scripts=scripts), contextlib.redirect_stderr(io.StringIO()):
+                code, calls = self.stop_group(scripts)
+                self.assertEqual(code, 1)
+                self.assertEqual(len(calls), 1)
 
-    def test_stop_rejects_unreleased_control(self):
-        running = {"command": {"status": "running", "script_id": "session-1"}, "scripts": []}
-        stopped = {
-            "command": {"status": "cancelled", "script_id": "session-1"},
-            "scripts": [{"id": "session-1", "status": "cancelled", "control_released": False}],
-        }
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            code, _ = self.run_botctl(
-                ["stop", "dev/hero"],
-                [Result(stdout=response(running)), Result(stdout=response({})), Result(stdout=response(stopped))],
-                Path("/repo"),
-            )
-        self.assertEqual(code, 1)
-        self.assertIn("control_released", stderr.getvalue())
+    def test_stop_requires_original_run_terminal_session_and_released_keys(self):
+        manager = native_status()["script"]
+        final = {**manager, "control_released": True, "status": "cancelled"}
+        for changes in (
+            {"run_id": "replacement"},
+            {"instance_id": "replacement"},
+            {"scripts": []},
+            {"scripts": [{**final, "control_released": False}]},
+            {"scripts": [{**final, "status": "unknown"}]},
+            {"scripts": [final, {**manager, "id": OTHER_SESSION}]},
+            {"held_keys": ["left"]},
+            {"held_keys": None},
+        ):
+            with self.subTest(changes=changes), contextlib.redirect_stderr(io.StringIO()):
+                code, calls = self.stop_group([manager], final_changes=changes)
+                self.assertEqual(code, 1)
+                self.assertEqual(len(calls), 3)
 
     def test_stop_refuses_without_unique_session(self):
-        idle = {"command": {"status": "idle", "script_id": None}, "scripts": [{"id": "a", "status": "stopped"}]}
+        idle = native_status(status="completed")
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             code, calls = self.run_botctl(["stop", "dev/hero"], [Result(stdout=response(idle))], Path("/repo"))

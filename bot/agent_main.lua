@@ -11,9 +11,7 @@ local function ensure_package_path()
 end
 ensure_package_path()
 
---
--- 新执行模型的默认主控入口（P4 首版）。启动 scheduler/movement/combat 会话，
--- 消费宿主快捷命令并转换为 Goal；旧 main.lua 保留为手动 legacy 入口。
+-- 主控启动调度、移动和战斗会话，将外部指令转换为目标。
 local protocol = require("lib.agent.protocol")
 local manager = require("lib.agent.manager")
 local io_module = require("lib.io")

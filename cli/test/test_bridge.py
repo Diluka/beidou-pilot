@@ -44,40 +44,32 @@ TICK_SOURCE = (
 
 
 BOT_SESSION_MODULES = {
-    "survival": ["lib.survival"],
-    "idle": ["lib.idle_resident"],
-    "navigate": ["lib.navigate_resident"],
-    "follow": ["lib.follow_resident"],
-    "hunt": ["lib.hunt_resident"],
-    "equipment": ["lib.growth_resident", "lib.equipment"],
-    "ap": ["lib.growth_resident", "lib.ap_guard"],
-    "sp": ["lib.growth_resident", "lib.skill_allocator"],
+    "scheduler": ["lib.agent.scheduler"],
+    "movement": ["lib.movement.executor"],
+    "combat": ["lib.combat.executor"],
 }
-GROWTH_SESSION_KINDS = ("equipment", "ap", "sp")
 
 
-def bot_session_script(session_id: str, module_root: str, modules: list[str], *, worker: str | None = None) -> dict:
-    """插件主机启动的业务会话夹具；worker 用于区分模块集合相同的三个成长会话。"""
+def write_agent_package(root: Path, source: str = TICK_SOURCE) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "agent_main.lua").write_text(source, encoding="utf-8")
+    for kind in BOT_SESSION_MODULES:
+        (root / f"agent_{kind}.lua").write_text(TICK_SOURCE, encoding="utf-8")
+
+
+def bot_session_script(session_id: str, module_root: str, modules: list[str]) -> dict:
     script = tick_script(session_id)
     script.update(module_root=module_root, modules=[{"name": name} for name in modules])
-    if worker is not None:
-        script["return_value"] = {"worker": worker, "status": "waiting"}
     return script
 
 
 def bot_controller_script(session_id: str, module_root: str) -> dict:
-    return bot_session_script(session_id, module_root, ["lib.idle"])
+    return bot_session_script(session_id, module_root, ["lib.agent.manager", "lib.agent.scheduler"])
 
 
-def bot_session_scripts(module_root: str, ids: dict[str, str] | None = None) -> tuple[dict[str, str], list[dict]]:
-    ids = dict(ids) if ids else {kind: f"{index + 10:032x}" for index, kind in enumerate(BOT_SESSION_MODULES)}
-    scripts = [
-        bot_session_script(
-            ids[kind], module_root, BOT_SESSION_MODULES[kind], worker=kind if kind in GROWTH_SESSION_KINDS else None
-        )
-        for kind in BOT_SESSION_MODULES
-    ]
-    return ids, scripts
+def bot_session_scripts(module_root: str) -> tuple[dict[str, str], list[dict]]:
+    ids = {kind: f"{index + 10:032x}" for index, kind in enumerate(BOT_SESSION_MODULES)}
+    return ids, [bot_session_script(ids[kind], module_root, modules) for kind, modules in BOT_SESSION_MODULES.items()]
 
 
 class BridgeFiles:

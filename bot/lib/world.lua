@@ -1,28 +1,4 @@
-local config = require("lib.config")
-local defaults = require("defaults")
 local M = {}
-local cached_config
-
-local function read_config(root)
-    if cached_config then return cached_config end
-    local settings = {}
-    for key, value in pairs(defaults) do settings[key] = value end
-
-    local configured = config.read_values(root)
-    for key, raw in pairs(configured or {}) do
-        local default = defaults[key]
-        if default ~= nil then
-            if type(default) == "string" then
-                settings[key] = raw
-            elseif type(default) == "number" then
-                local parsed = tonumber(raw)
-                if parsed ~= nil then settings[key] = parsed end
-            end
-        end
-    end
-    cached_config = settings
-    return cached_config
-end
 
 local function project_entity(entity, fields)
     local projected = {}
@@ -41,8 +17,6 @@ end
 function M.observe(ctx)
     local game = ctx.game
     local observed_world = game and game.world
-    local root = config.root(ctx)
-    local settings = read_config(root)
     local world = {
         ready = observed_world and observed_world.ready,
         map_id = observed_world and observed_world.map_id,
@@ -69,53 +43,6 @@ function M.observe(ctx)
     end
 
     local scene = game and game.scene
-    local players = scene and scene.players
-    if type(players) == "table" then
-        local character_id, name
-        local target = ctx.state and ctx.state.bot and ctx.state.bot.target
-        if target and not require("lib.target").selector(target) then
-            local target_id = tonumber(target)
-            if target_id then
-                character_id, name = target_id, nil
-            else
-                name, character_id = target, nil
-            end
-        end
-
-        local owner
-        if character_id then
-            for _, player in ipairs(players) do
-                if (player.character_id or player.id) == character_id then
-                    owner = player
-                    break
-                end
-            end
-        end
-        if not owner and name then
-            for _, player in ipairs(players) do
-                if player.name == name then
-                    owner = player
-                    break
-                end
-            end
-        end
-
-        if owner then
-            world.owner = project_entity(owner, {
-                name = {"name"}, character_id = {"character_id", "id"},
-                x = {"x"}, y = {"y"},
-            })
-            world.owner.present = true
-            if source_character and source_character.x ~= nil and source_character.y ~= nil
-                and owner.x ~= nil and owner.y ~= nil then
-                local dx, dy = source_character.x - owner.x, source_character.y - owner.y
-                world.owner.distance = math.sqrt(dx * dx + dy * dy)
-            end
-        elseif (name or character_id) and scene.players_complete == true then
-            world.owner = {present = false}
-        end
-    end
-
     local monsters = scene and scene.monsters
     world.monsters_known = type(monsters) == "table"
     world.monsters_complete = scene and scene.monsters_complete
@@ -140,18 +67,6 @@ function M.observe(ctx)
 
     local drops = scene and scene.drops
     world.drops_complete = scene and scene.drops_complete
-    if world.ready == true then
-        local monsters_complete, drops_complete = world.monsters_complete, world.drops_complete
-        if monsters_complete == false or drops_complete == false
-            or (monsters_complete == true and not world.monsters_known)
-            or (drops_complete == true and type(drops) ~= "table") then
-            world.metrics_complete = false
-        elseif monsters_complete == true and drops_complete == true then
-            world.metrics_complete = true
-        end
-        -- List coverage is not a kill ledger or a source for the actor's experience gain.
-        world.metrics_targets_complete, world.metrics_exp_attributable = false, false
-    end
     if type(drops) == "table" then
         world.drops = {}
         for _, drop in ipairs(drops) do

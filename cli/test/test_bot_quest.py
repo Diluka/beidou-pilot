@@ -9,16 +9,41 @@ from tools import bot_quest
 
 
 class BotQuestContract(unittest.TestCase):
+    def test_hunt_runs_dedicated_quest_entry_for_the_selected_workbench(self) -> None:
+        with patch.object(bot_quest, "workbench") as workbench:
+            workbench.return_value.returncode = 0
+            bot_quest.run_hunt("dev/hero", 120)
+            workbench.assert_called_once_with(
+                "dev/hero", "script", "run", "/opt/beidou-pilot/bot/quest/hunt.lua", "--seconds", "120"
+            )
+
     def test_write_conf_contains_objectives(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            with patch.object(bot_quest, "REPO_ROOT", root):
+            (root / "private/workbenches/dev/hero").mkdir(parents=True)
+            with patch.object(bot_quest, "main_worktree", return_value=root):
                 path = bot_quest.write_conf("dev/hero", 1037, [100100, 100101], 10, 2010002, 120)
+                self.assertEqual(path, root / "private/workbenches/dev/hero/bot/quest.conf")
                 text = path.read_text()
         self.assertEqual(
             "quest_id=1037\nmob_ids=100100,100101\ncount=10\nseconds=120\nheal_item=2010002\n",
             text,
         )
+
+    def test_default_data_and_role_resolve_from_the_same_main_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / "private/workbenches/config/resources.json"
+            config.parent.mkdir(parents=True)
+            config.write_text('{"game_data":"Data"}')
+            with (
+                patch.object(bot_quest, "main_worktree", return_value=root),
+                patch.object(bot_quest, "QuestImages") as images,
+                patch.object(bot_quest, "inspect_quests", return_value=[]),
+                patch("sys.stdout.write"),
+            ):
+                self.assertEqual(0, bot_quest.main(["objectives", "dev/hero"]))
+                images.assert_called_once_with(config.parent / "Data/Quest")
 
     def test_progress_reads_started_record(self) -> None:
         response = {
@@ -67,8 +92,9 @@ class BotQuestContract(unittest.TestCase):
             self.assertEqual(1, bot_quest.main(["--quest-directory", "/tmp", "hunt", "dev/hero", "1"]))
 
     def test_workbench_name_requires_partition(self) -> None:
-        with self.assertRaises(bot_quest.QuestToolError):
-            bot_quest.role_directory("hero")
+        for name in ("hero", "dev/../live/hero", "dev/.."):
+            with self.subTest(name=name), self.assertRaises(bot_quest.QuestToolError):
+                bot_quest.role_directory(name)
 
 
 if __name__ == "__main__":

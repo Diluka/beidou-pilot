@@ -212,17 +212,9 @@ context.tick.time = 1000 + {retry_delay}
         self.assertEqual("revive_dialog_unavailable", raised.exception.code)
         self.run_script.assert_not_called()
 
-    def test_revive_after_dynamic_fault_allows_only_released_bundled_protection(self) -> None:
-        guard = {
-            "id": "guard",
-            "status": "running",
-            "error": None,
-            "control_released": False,
-            "module_root": r"Z:\opt\beidou-pilot\bot",
-            "modules": [{"name": "lib.survival"}],
-        }
+    def test_revive_after_dynamic_fault_requires_every_session_released(self) -> None:
         fault = {"id": "dynamic", "status": "cancelled", "control_released": True}
-        self.native_state.update(scripts=[guard, fault], command={"status": "running", "script_id": "guard"})
+        self.native_state.update(scripts=[fault], command={"status": "cancelled", "script_id": "dynamic"})
         with (
             patch.object(self.backend, "read", side_effect=[self.before, self.after]),
             patch("beidou_pilot.recovery.read_ui", side_effect=[self.ui([self.window]), self.ui([])]),
@@ -231,8 +223,9 @@ context.tick.time = 1000 + {retry_delay}
         self.run_script.assert_called_once()
         for facts, code in (
             ({"held_keys": ["use_item"]}, "input_busy"),
-            ({"scripts": [guard, {**fault, "control_released": False}]}, "input_busy"),
-            ({"scripts": [guard, {**fault, "status": "running"}]}, "input_busy"),
+            ({"scripts": [{**fault, "control_released": False}]}, "input_busy"),
+            ({"scripts": [{**fault, "status": "running"}]}, "input_busy"),
+            ({"command": {"status": "running"}}, "input_busy"),
             ({"run_id": "Different"}, "bridge_identity_changed"),
         ):
             self.run_script.reset_mock()

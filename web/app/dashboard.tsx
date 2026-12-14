@@ -10,7 +10,7 @@ import CombatForm from "./combat-form";
 import FleetPanel from "./fleet-panel";
 import HuntAnalysisPanel from "./hunt-analysis";
 import HuntForm from "./hunt-form";
-import LegacyMoveForm from "./legacy-move-form";
+import DestinationForm from "./destination-form";
 import MoveForm from "./move-form";
 import PartyPanel from "./party-panel";
 import QuestPicker from "./quest-picker";
@@ -153,7 +153,6 @@ function jobStatusPresentation(job: Job): { title: string; icon: string } {
   if (job.status === "cancelled") return { title: `${job.action === "move" ? "移动" : operation}已停止`, icon: "■" };
   if (job.status === "partial") return { title: "补给部分完成", icon: "!" };
   if (job.status === "succeeded" && job.action === "party-invite") return { title: "邀请已发出", icon: "→" };
-  if (job.status === "succeeded" && job.supplyStatus === "already_full") return { title: "无需补货", icon: "✓" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
   return { title: `${operation}失败`, icon: "!" };
 }
@@ -180,7 +179,7 @@ export default function Dashboard() {
   const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "stopping" | null>>({});
   const [idleFeedback, setIdleFeedback] = useState<Record<string, IdleFeedback | undefined>>({});
   const [quickTab, setQuickTab] = useState<QuickTab>("move");
-  const [moveChoice, setMoveMode] = useState<"legacy" | "reference" | null>(null);
+  const [moveChoice, setMoveMode] = useState<"destination" | "reference" | null>(null);
   const [followTarget, setFollowTarget] = useState("");
   const [error, setError] = useState("");
 
@@ -204,7 +203,7 @@ export default function Dashboard() {
   const selectedStatus = status?.roleId === selectedId && status.containerId === selectedContainerId ? status : null;
   const sampleStale = selectedStatus?.bot.reason === "stale_bridge_state";
   const selectedStatusText = statusText(selectedStatus?.value, sampleStale);
-  const moveMode = moveChoice ?? (selectedStatus?.targets ? "reference" : "legacy");
+  const moveMode = moveChoice ?? (selectedStatus?.targets ? "reference" : "destination");
   const quick = selected?.running ? selectedStatus?.quick ?? null : null;
   const idle = idleNotice(idleFeedback[selectedId], selectedId, quick, job, selectedStatus?.bot.ready ?? null);
   const submitted = huntRuns[selectedId];
@@ -435,6 +434,8 @@ export default function Dashboard() {
         if (!quick || !sameQuickRun(quick, fresh.quick) || fresh.bot.reason === "stale_bridge_state") {
           throw new Error("无法确认仍是同一次运行的角色，未提交操作。请核对刷新后的状态。");
         }
+        const currentBot = botCommandAvailability(fresh.bot);
+        if (currentBot.stopOnly || (body.action === "supply" && !currentBot.enabled)) throw new Error(currentBot.message);
         if (partyAction && fresh.quick?.mapId !== quick.mapId) throw new Error("地图已变化，请重新选择队伍操作。");
         if (body.action === "revive" && fresh.quick?.hp !== 0) throw new Error("未确认角色仍处于死亡状态，未提交复活。");
       }
@@ -626,17 +627,17 @@ export default function Dashboard() {
                 </div>
                 {idle && <div className={`idle-feedback ${idle.tone}`} role="status" aria-live="polite" aria-atomic="true">
                   <p>{idle.message}</p>
-                  {idle.recovery && <p>请先刷新状态。若仍未就绪，在下方「命令与作业输出」运行 <code>script status</code>，确认没有运行中的主控或交接后，再手动运行 <code>script start</code> 启动机器人。</p>}
+                  {idle.recovery && !botAvailability.stopOnly && <p>请先刷新状态。若仍未就绪，在下方「命令与作业输出」运行 <code>script status</code>，确认没有运行中的主控或交接后，再手动运行 <code>script start</code> 启动机器人。</p>}
                 </div>}
               </div>
-              {quick && quickTab === "party" ? (
+              {quick && !botAvailability.stopOnly && quickTab === "party" ? (
                 <p className="hint">组队无需启动机器人。未组队时，本客户端会自动接受邀请。</p>
               ) : (
                 <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
                   {botAvailability.message}
                 </p>
               )}
-              {quick ? (
+              {botAvailability.stopOnly ? null : quick ? (
                 <div className="quick-targets" key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}>
                   <div className="command-tabs" role="tablist" aria-label="快捷指令">
                     {QUICK_TABS.map(({ id, label }) => (
@@ -649,19 +650,19 @@ export default function Dashboard() {
                     {quickTab === "move" && (
                       <>
                         <div className="segmented" role="group" aria-label="移动方式">
-                          <button aria-pressed={moveMode === "legacy"} onClick={() => setMoveMode("legacy")}>目的地输入</button>
+                          <button aria-pressed={moveMode === "destination"} onClick={() => setMoveMode("destination")}>目的地输入</button>
                           <button aria-pressed={moveMode === "reference"} onClick={() => setMoveMode("reference")}>当前地图参照物</button>
                         </div>
-                        {moveMode === "legacy" ? (
-                          <LegacyMoveForm disabled={!availability.move}
+                        {moveMode === "destination" ? (
+                          <DestinationForm disabled={!availability.move}
                             run={(kind, target) => void submitAction({ action: "move", kind, target })} />
                         ) : (
                           <MoveForm disabled={!availability.move} targets={selectedStatus?.targets ?? null}
                             run={(kind, target, preference) => void submitAction({ action: "move", kind, target, ...preference })} />
                         )}
                         <p className="hint">
-                          {moveMode === "legacy"
-                            ? "新版常驻机器人支持跨图。搜索结果不代表可达，传送可能消耗金币。"
+                          {moveMode === "destination"
+                            ? "可前往指定地图、同图 NPC 或配置地点。搜索结果不代表可达，传送可能消耗金币。"
                             : "选择当前地图的 NPC、玩家、平台或传送门。默认只赶路。"}
                         </p>
                       </>
@@ -689,7 +690,7 @@ export default function Dashboard() {
                           {job?.action === "supply" && (job.status === "queued" || job.status === "running")
                             ? "等待补给结果…" : "开始补给"}
                         </button>
-                        <p className="hint">新版主控按缺口补充药品、弹药、回城卷和宠物食品。旧版按需撤退补货。</p>
+                        <p className="hint">主控就绪后可补充药品、弹药、回城卷和宠物食品。自动补给进行中时，会加入本轮。</p>
                       </div>
                     )}
                     {quickTab === "revive" && (
@@ -713,8 +714,6 @@ export default function Dashboard() {
                         <div className="shortcut-actions">
                           <button disabled={!availability.botCommands}
                             onClick={() => void submitAction({ action: "bot", kind: "status", ttl: 10 })}>状态</button>
-                          <button disabled={!availability.botCommands}
-                            onClick={() => void submitAction({ action: "bot", kind: "hunt", ttl: 10 })}>打猎</button>
                         </div>
                         <div className="ref-row">
                           <input aria-label="跟随目标" value={followTarget} onChange={(event) => setFollowTarget(event.target.value)}
@@ -722,7 +721,7 @@ export default function Dashboard() {
                           <button disabled={!followTarget.trim() || !availability.botCommands}
                             onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
                         </div>
-                        <p className="hint">这里保留旧行为机器人的邮箱指令。使用新框架时，请到「狩猎」页设置并查看全图狩猎。</p>
+                        <p className="hint">按角色名指定跟随目标。请到「狩猎」页设置并查看全图狩猎。</p>
                       </div>
                     )}
                   </div>

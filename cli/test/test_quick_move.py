@@ -19,7 +19,6 @@ class QuickMoveTests(unittest.TestCase):
         (self.queue / "done").mkdir(parents=True)
         (self.queue / "rejected").mkdir()
         self.backend = SimpleNamespace(root=Path(self.tmp.name), name="beidou", instance="default")
-        self.legacy_state = {"scripts": [{"status": "running", "id": "session", "modules": [{"name": "lib.idle"}]}]}
         self.agent_state = {"scripts": [{"status": "running", "id": "session", "module_root": "Z:\\opt\\beidou-pilot\\bot",
                                           "modules": [{"name": "lib.agent.manager"}]}]}
         self.observed = {"instance_id": "instance", "native_values_valid": True, "character": {"id": 7},
@@ -27,7 +26,7 @@ class QuickMoveTests(unittest.TestCase):
 
     def context(self, state, observed=None, char_id=7):
         observed = observed or self.observed
-        return state, observed, {"id": char_id}
+        return state, observed, {"id": char_id, "action_idle": True}
 
     def test_manager_importing_scheduler_receives_map_and_stop_not_the_workers(self):
         manager = self.agent_state["scripts"][0]
@@ -83,41 +82,53 @@ class QuickMoveTests(unittest.TestCase):
             sent.assert_not_called()
 
     def test_move_waits_for_terminal_not_acceptance(self):
+        self.backend.read = lambda _: self.observed
+        (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100, "npcs": [{"name": "guide"}]}))
         def publish(queue, kind, request_id, *args, **kwargs):
             self.assertEqual("move", kind)
             (queue / "done" / request_id).write_text("ok\n")
             (queue / "move-results" / request_id).write_text("ok\n")
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.legacy_state)), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)), \
              patch("beidou_pilot.quick_move.BridgeClient") as bridge, \
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
-            bridge.return_value.snapshot.return_value = self.legacy_state
+            bridge.return_value.snapshot.return_value = self.agent_state
             result = quick_move(self.backend, "npc", "guide")
         self.assertEqual("arrived", result["status"])
         self.assertTrue(result["request_id"])
 
     def test_map_route_and_cancelled_terminal(self):
         self.backend.read = lambda engine: self.observed if engine == "observe" else {}
-        observer = SimpleNamespace(route=lambda start, goal: {"status": "ok", "legs": [
-            {"from": 100, "portal": "east", "portal_at": [[42, 5]], "to": 200}]})
         def publish(queue, kind, request_id, *args, **kwargs):
-            path = Path(kwargs["route_path"])
-            self.assertEqual(request_id + ".json", path.name)
-            self.assertEqual({"from": 100, "goal": 200, "legs": [{"map": 100, "portal": "east", "x": 42, "y": 5}]},
-                             json.loads(path.read_text()))
+            self.assertEqual((kwargs["move_kind"], kwargs["target"]), ("map", "200"))
             (queue / "done" / request_id).write_text("ok\n")
             (queue / "move-results" / request_id).write_text("rejected=cancelled\n")
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.legacy_state)), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)), \
              patch("beidou_pilot.quick_move.BridgeClient") as bridge, \
-             patch("beidou_pilot.quick_move.NativeObserver", return_value=observer), \
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
-            bridge.return_value.snapshot.return_value = self.legacy_state
+            bridge.return_value.snapshot.return_value = self.agent_state
             with self.assertRaises(ClientError) as error:
                 quick_move(self.backend, "map", "200")
             self.assertEqual("cancelled", error.exception.code)
             self.assertIn("已停止移动", str(error.exception))
             self.assertTrue(error.exception.details["request_id"])
+
+    def test_named_point_is_resolved_by_the_active_manager(self):
+        self.backend.read = lambda _: self.observed
+
+        def publish(queue, kind, request_id, *args, **kwargs):
+            self.assertEqual((kind, kwargs["move_kind"], kwargs["target"]), ("move", "point", "入口"))
+            (queue / "move-results" / request_id).write_text("ok\n")
+
+        with (
+            patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()),
+            patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)),
+            patch("beidou_pilot.quick_move.BridgeClient") as bridge,
+            patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish),
+        ):
+            bridge.return_value.snapshot.return_value = self.agent_state
+            self.assertEqual(quick_move(self.backend, "point", "入口")["status"], "arrived")
 
     def test_agent_move_rejects_changed_map_before_publish(self):
         (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100, "npcs": [{"name": "guide"}]}))
@@ -148,42 +159,24 @@ class QuickMoveTests(unittest.TestCase):
         with patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)):
             self.assertEqual(100, quick_targets(self.backend)["map_id"])
 
-    def test_plugin_driver_session_is_sidecar(self):
-        from beidou_pilot.bot_package import is_bot_sidecar
-
-        root = "Z:\\opt\\beidou-pilot\\bot"
-        driver = {"id": "driver", "status": "running", "module_root": root, "modules": [{"name": "lib.growth_admission"}]}
-        main = {
-            "id": "main",
-            "status": "running",
-            "module_root": root,
-            "modules": [{"name": "lib.plugin_host"}, {"name": "lib.growth_admission"}],
-        }
-        self.assertTrue(is_bot_sidecar(driver))
-        self.assertFalse(is_bot_sidecar(main))
-
-    def test_idle_ignores_plugin_driver_session(self):
-        state = {"scripts": [
-            {"id": "main", "status": "running", "module_root": "Z:\\opt\\beidou-pilot\\bot",
-             "modules": [{"name": "lib.plugin_host"}, {"name": "lib.idle"}]},
-            {"id": "driver", "status": "running", "module_root": "Z:\\opt\\beidou-pilot\\bot",
-             "modules": [{"name": "lib.growth_admission"}]},
-        ]}
-        def publish(queue, kind, request_id, *args):
-            self.assertEqual("stop", kind)
-            self.assertEqual("main", args[1])
-            (queue / "done" / request_id).write_text("ok\n")
-        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move._current_context", return_value=self.context(state)), \
-             patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
-            self.assertEqual("idle", quick_idle(self.backend)["status"])
+    def test_unknown_session_cannot_receive_stop(self):
+        state = {"scripts": [{"id": "other", "status": "running", "modules": []}]}
+        with (
+            patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()),
+            patch("beidou_pilot.quick_move._current_context", return_value=self.context(state)),
+            patch("beidou_pilot.quick_move.publish_quick_command") as publish,
+        ):
+            with self.assertRaises(ClientError) as error:
+                quick_idle(self.backend)
+            self.assertEqual(error.exception.code, "input_busy")
+            publish.assert_not_called()
 
     def test_idle_waits_for_receipt(self):
         def publish(queue, kind, request_id, *args):
             self.assertEqual("stop", kind)
             (queue / "done" / request_id).write_text("ok\n")
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.legacy_state)), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)), \
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
             self.assertEqual("idle", quick_idle(self.backend)["status"])
 
@@ -250,35 +243,36 @@ class QuickMoveTests(unittest.TestCase):
         self.assertEqual("portal", published["move_kind"])
         self.assertEqual("east", published["target"])
 
-    def test_missing_executor_requires_current_character_confirmation(self):
-        goal = {"kind": "idle", "status": "ready", "character_id": 7}
-        observer = {"id": "resident-primary-goal", "status": "running", "return_value": goal}
-        state = {"scripts": [{"id": "old", "status": "failed", "control_released": True}], "observers": [observer]}
-        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
-             patch("beidou_pilot.quick_move._current_context", return_value=self.context(state)), \
-             patch("beidou_pilot.quick_move.publish_quick_command") as publish:
+    def test_missing_manager_requires_confirmed_idle_and_release(self):
+        session = dict(self.agent_state["scripts"][0], status="failed", control_released=True)
+        state = {"scripts": [session], "command": {"status": "failed"}, "held_keys": []}
+        with (
+            patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()),
+            patch("beidou_pilot.quick_move._current_context") as current,
+            patch("beidou_pilot.quick_move.publish_quick_command") as publish,
+        ):
+            current.return_value = self.context(state)
             idle = quick_idle(self.backend)
             self.assertEqual("idle", idle["status"])
             self.assertIs(idle["manager_running"], False)
             for changes in (
-                {"status": "waiting_release"}, {"status": "transaction_unknown"}, {"status": "stopped"},
-                {"character_id": 8}, {"executor_session_id": "old"},
+                {"scripts": [dict(session, control_released=False)]}, {"scripts": [dict(session, status="pending")]},
+                {"scripts": None}, {"held_keys": [37]}, {"held_keys": None}, {"command": {"status": "running"}},
             ):
-                with self.subTest(changes=changes):
-                    observer["return_value"] = goal | changes
-                    with self.assertRaises(ClientError) as error:
-                        quick_idle(self.backend)
-                    self.assertEqual("idle_not_confirmed", error.exception.code)
-                    self.assertEqual("no_active_session", error.exception.details["reason"])
+                with self.subTest(changes=changes), self.assertRaises(ClientError):
+                    current.return_value = self.context(state | changes)
+                    quick_idle(self.backend)
+            for actor in ({"id": 7}, {"id": 7, "action_idle": False}):
+                current.return_value = state, self.observed, actor
+                with self.assertRaises(ClientError):
+                    quick_idle(self.backend)
             publish.assert_not_called()
 
     def test_idle_fences_only_pending_reward_for_the_last_released_manager(self):
         session = "d" * 32
         manager = dict(self.agent_state["scripts"][0], id=session, status="completed", control_released=True,
                        return_reason="reward_handoff", return_value={"character_id": 7, "session": session})
-        goal = {"kind": "idle", "status": "ready", "character_id": 7}
-        observer = {"id": "resident-primary-goal", "status": "running", "return_value": goal}
-        state = {"scripts": [manager], "observers": [observer], "held_keys": []}
+        state = {"scripts": [manager], "command": {"status": "completed"}, "held_keys": []}
         wake = self.queue.parent / "reward.request"
         stop = self.queue.parent / "reward.stop"
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \

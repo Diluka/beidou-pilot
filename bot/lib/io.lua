@@ -125,7 +125,7 @@ local function parse_command(path)
 
     local COMMAND_FIELDS = {
         id = true, kind = true, target = true, ttl = true, source = true, created_ms = true,
-        session_id = true, character_id = true, move_kind = true, route_path = true,
+        session_id = true, character_id = true, move_kind = true,
         avoid_damage = true, mode = true, object_ids = true, mob_ids = true,
         skill_id = true, area_skill_id = true, map_id = true,
         proximity_range = true, hp_floor = true,
@@ -155,7 +155,7 @@ local function parse_command(path)
             or not require("lib.combat.mob_filter").parse(fields.mob_ids) then return fields, "invalid_mob_ids" end
     end
     if fields.kind == "hunt" then
-        if fields.route_path or fields.move_kind or fields.mode or fields.object_ids or fields.proximity_range
+        if fields.move_kind or fields.mode or fields.object_ids or fields.proximity_range
             or fields.region_left or fields.region_top or fields.region_right or fields.region_bottom then
             return fields, "unknown_field"
         end
@@ -183,8 +183,6 @@ local function parse_command(path)
         elseif fields.move_kind ~= "npc" and fields.move_kind ~= "point" and fields.move_kind ~= "player"
             and fields.move_kind ~= "portal" then
             return fields, "invalid_move_kind"
-        elseif fields.route_path then
-            return fields, "unexpected_route"
         end
         if fields.avoid_damage ~= nil and fields.avoid_damage ~= "0" and fields.avoid_damage ~= "1" then
             return fields, "invalid_avoid_damage"
@@ -239,7 +237,7 @@ local function parse_command(path)
             return fields, "invalid_proximity_range"
         end
         if fields.hp_floor and not tonumber(fields.hp_floor) then return fields, "invalid_hp_floor" end
-    elseif fields.move_kind or fields.route_path or fields.avoid_damage or fields.mode or fields.object_ids
+    elseif fields.move_kind or fields.avoid_damage or fields.mode or fields.object_ids
         or fields.skill_id or fields.proximity_range or fields.hp_floor or fields.region_left
         or ((fields.session_id or fields.character_id)
         and fields.kind ~= "revive" and fields.kind ~= "supply" and fields.kind ~= "stop" and fields.kind ~= "stay") then
@@ -351,25 +349,17 @@ function M.publish(ctx, world, now, mode)
     local force = ctx.state and ctx.state.force_publish
     if not force and last_publish ~= nil and now - last_publish < 1 then return true end
 
-    local character, owner = world.character or {}, world.owner
-    local retreat = ctx.state and ctx.state.supply_retreat
+    local character = world.character or {}
     local status = {
         schema = 1, ts_ms = os.time() * 1000,
         session_id = ctx.tick and ctx.tick.script_id or JSON_NULL,
-        version = "bot-0.1.0", mode = mode or bot.phase or bot.behavior_kind or "recover",
+        version = "bot-0.1.0", mode = mode or "unknown",
         map_id = world.map_id or JSON_NULL, scene_generation = world.scene_generation or JSON_NULL,
         x = character.x or JSON_NULL, y = character.y or JSON_NULL,
         hp = character.hp or JSON_NULL, max_hp = character.max_hp or JSON_NULL,
         mp = character.mp or JSON_NULL, max_mp = character.max_mp or JSON_NULL,
-        owner = owner and {
-            present = owner.present == nil and JSON_NULL or owner.present,
-            name = owner.name or JSON_NULL, distance = owner.distance or JSON_NULL,
-        } or JSON_NULL,
         target = bot.target or JSON_NULL, last_command = bot.last_command or JSON_NULL,
-        supply_retreat = retreat and {status = retreat.status, goal = retreat.goal,
-            failure = retreat.failed, reason = retreat.protection_reason, handoff_id = retreat.handoff_id,
-            trigger = retreat.reason, request_id = retreat.request_id, resume_kind = retreat.resume_kind} or JSON_NULL,
-        resident = bot.resident or JSON_NULL, last_error = bot.last_error or JSON_NULL,
+        last_error = bot.last_error or JSON_NULL,
         maintenance = ctx.state and ctx.state.maintenance,
         condition = ctx.state and ctx.state.condition_report,
         profession = ctx.state and ctx.state.profession_report,
@@ -407,7 +397,7 @@ function M.publish(ctx, world, now, mode)
             and (not ctx.state.slow_reported_at or wall - ctx.state.slow_reported_at >= 60) then
             local tick = ctx.tick or {}
             local action = ctx.state.travel and "travel" or ctx.state.hunt_action
-                or mode or bot.phase or bot.behavior_kind or "unknown"
+                or mode or "unknown"
             local ok = append_event(root, {ts_ms = wall * 1000, type = "tick/slow", data = {
                 reason = "unknown", kind = "state_publish_gap", wall_gap_seconds = wall - previous,
                 session_id = tick.script_id or JSON_NULL, index = tick.index or JSON_NULL,

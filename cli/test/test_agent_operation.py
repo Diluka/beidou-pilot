@@ -961,8 +961,8 @@ class AgentOperationTest(AgentOperationCase):
         self.handoff["resume"] = {"kind": "supply", "id": request.request_id}
         event = {"type": "agent/supply", "data": {"request_id": request.request_id, "status": "complete"}}
         (self.supervisor.bot_root / "events.jsonl").write_text(json.dumps(event))
-        _, _, result = self.supervisor._await_handoff(request, timeout=0)
-        self.assertEqual(result, {"agent_result": "complete"})
+        result, _ = self.supervisor._await_supply(request, timeout=0)
+        self.assertEqual(result, "complete")
         self.assertEqual(self.resumes[0]["result"]["status"], "bought")
 
     def test_file_is_not_an_action_and_unknown_partition_never_dispatches(self):

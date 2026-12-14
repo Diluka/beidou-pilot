@@ -2,12 +2,12 @@ schemaVersion: 1
 map:
   id: character-care
   title: 角色维护
-  summary: 原版 GUI 的人工维护、世界地图自动规划补给与装备交易编排，以及常驻原生装备升级与 AP/SP 分配；自动化只在事实完整、条件安全且结果可确认时执行。
+  summary: 角色复活、换装、快捷键绑定、领奖及职业养成。常驻装备与商店交易由伴游主控统一执行。
 nodes:
   - id: character-care
     kind: domain
     name: 角色维护
-    summary: 提供背包换装、死亡复活、快捷键绑定、世界地图自动规划补给、自动装备交易和常驻角色养成；装备只替换或购买明确更优实例，严格支配证明只授权出售一件内容等价旧装备，未来可用或未知装备继续保留，所有结果按实际变化确认。
+    summary: 人工换装和按键绑定由客户端处理；主控根据实际职业、生命、任务和回执安排养成或恢复，所有操作以实际变化为准。
     aliases: [角色经营, 角色维护, 养成]
     anchors:
       - kind: document
@@ -36,63 +36,6 @@ nodes:
       - kind: document
         value: docs/CLI.md
         description: equip 的 GUI 支持范围。
-  - id: character-care.resident-equipment
-    kind: scenario
-    name: 安全换上明确更优的装备
-    summary: 常驻模块读取实际装备实例；默认只在无怪城镇换装，野外与挂绳地图须先真机验收并显式加入白名单，再在同用途候选严格支配且角色当前可穿时通过原生背包移动事务换装。
-    aliases: [自动换装, 装备升级, resident equipment]
-    anchors:
-      - kind: file
-        value: bot/legacy/lib/equipment.lua
-        description: 实例比较、未来保护、安全移动、换装确认和定量自动出售证明。
-      - kind: file
-        value: beidou-ijl15/ezorsia/AgentBridge.cpp
-        description: 游戏更新线程中的原生装备移动门禁、身份重验和一次派发。
-      - kind: document
-        value: docs/COMPANION_BOT.md
-        description: 常驻装备模块的优先级与阶段边界。
-  - id: character-care.future-equipment
-    kind: invariant
-    name: 未来可用和未知装备默认保留
-    summary: 仅因等级或四维不足而暂时不能穿的路线兼容装备进入保护前沿；要求、实例属性、职业路线或特殊价值未知时同样保留，不因换下或占用背包就自动出售。
-    aliases: [未来装备保护, 装备保留]
-    anchors:
-      - kind: file
-        value: bot/legacy/lib/equipment.lua
-        description: 可穿时机分类、非支配前沿和失败关闭规则。
-  - id: character-care.equipment-sale-proof
-    kind: invariant
-    name: 严格支配证明只授权出售一件
-    summary: 换下装备须由已确认穿上的同用途实例在全部已覆盖属性、实例有效期、武器静态攻速和剩余升级潜力上严格支配；一次确认换装只生成一份数量为一的内容出售证明。普通装备指纹只证明内容等价，不证明物理身份；宿主须原子领取证明，并在游戏线程重新核对目标槽内容和当前支配者后才可出售。
-    aliases: [装备待售证明, 支配关系, 自动出售证明]
-    anchors:
-      - kind: file
-        value: bot/legacy/lib/equipment.lua
-        description: 换装后的定量支配证明、持久队列和防重复发布。
-      - kind: file
-        value: tools/bot_supply.py
-        description: 证明领取、现场重验、出售回执与 unknown 防重放。
-      - kind: file
-        value: beidou-ijl15/ezorsia/AgentBridge.cpp
-        description: 游戏线程发送前核对目标装备和已装备支配者的内容指纹。
-  - id: character-care.equipment-commerce
-    kind: scenario
-    name: 在安全商店自动出售和购买装备
-    summary: 已确认停止常驻脚本并到达白名单商店后，自动出售已领取且现场重验成立的单件旧装备；补给完成后可按现场报价、预算和静态装备事实购买至多一件当前可穿的严格升级，再交给 resident 按实际实例复核并原生换装。
-    aliases: [装备交易, 自动卖装备, 自动买装备, equipment commerce]
-    anchors:
-      - kind: file
-        value: tools/bot_supply.py
-        description: 白名单到店、出售证明、装备购买计划、交易 fence 和恢复编排。
-      - kind: file
-        value: cli/beidou_pilot/catalog.py
-        description: 客户端静态装备资料的规范投影；不替代实际实例确认。
-      - kind: file
-        value: bot/legacy/shop_approach.lua
-        description: 精确 NPC 身份和保守路径的商店接近。
-      - kind: document
-        value: tools/BOT_SUPPLY.md
-        description: 自动装备交易的配置、预算、失败与防重放边界。
   - id: character-care.bind
     kind: operation
     name: 配置物品或技能快捷键
@@ -117,30 +60,6 @@ nodes:
       - kind: document
         value: docs/CLI.md
         description: 复活的前提、一次确认和结果核对。
-  - id: character-care.inventory-clean
-    kind: scenario
-    name: 按保护规则清理背包
-    summary: 独立清包默认按保护规则筛选并出售，可只预览或按物品 ID、槽位缩小范围。保留任务、收藏和日常补给品；策略出售装备仅考虑被身上同槽装备明确支配的已知实例。
-    aliases: [清包, junk]
-    anchors:
-      - kind: file
-        value: tools/bot_supply.py
-        description: 候选筛选、可选预览与安全出售。
-      - kind: document
-        value: tools/BOT_SUPPLY.md
-        description: 操作步骤、保护范围及失败处理。
-  - id: character-care.supply
-    kind: scenario
-    name: 按角色状态补足四组补给
-    summary: 按当前 HP/MP 上限与装备武器选择药水和匹配弹药，不依赖职业编号。可交易核心项目按共同比例补到四组；弹药不能补充或库存未达到安全低水位时不恢复狩猎。
-    aliases: [补给, restock, 四组补给]
-    anchors:
-      - kind: file
-        value: tools/bot_supply.py
-        description: 动态物品选择、商店筛选、比例减量交易和配置同步。
-      - kind: document
-        value: tools/BOT_SUPPLY.md
-        description: 补给目标、部分购买和恢复边界。
   - id: character-care.condition
     kind: scenario
     name: 新版机器人维持角色状态
@@ -152,22 +71,6 @@ nodes:
       - {kind: file, value: bot/lib/agent/condition_skills.lua, description: 从已学技能和本级资料取得增益属性。}
       - {kind: file, value: bot/lib/agent/condition_items.lua, description: 区分普通怪物掉落药和万能药可解除的疾病。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativeBuffs.cpp, description: 读取本角色实际收到和撤销的临时属性。}
-  - id: character-care.survival
-    kind: scenario
-    name: 旧版独立维持角色生命和法力
-    summary: 旧版 Bot 先启动生存会话，再受理独立养成和动态会话。战斗或寻路出错只停止动态会话；角色仍在线时，生存会话按角色和背包事实继续补药。
-    aliases: [生存保护, 用药, sustain]
-    anchors:
-      - kind: file
-        value: bot/legacy/survival.lua
-        description: 旧版 Bot 的独立用药入口。
-      - kind: file
-        value: bot/legacy/lib/sustain.lua
-        description: 原有 HP 和 MP 阈值、药品选择及无药处理。
-      - kind: symbol
-        file: cli/beidou_pilot/cli.py
-        value: start_default_bot
-        description: 先受理或复用唯一生存会话，再受理动态会话。
   - id: character-care.profession
     kind: scenario
     name: 按四转目标自动培养冒险家
@@ -177,22 +80,6 @@ nodes:
       - {kind: file, value: bot/lib/profession/init.lua, description: 校验路线并依角色事实决定转职或加点。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 启动前检查职业计划，交接快捷服务。}
       - {kind: file, value: bot/lib/agent/profession.lua, description: 野图中等到避险就位才退出执行体，保留原目标交接转职。}
-  - id: character-care.resident-allocation
-    kind: scenario
-    name: 常驻调度角色维护
-    summary: 装备、AP、SP 各自观察和确认，生存用药时让行。有合格候选才申请短时窗口；旧行为放键且已派门户结果明确后，主控才授予一个会话。
-    aliases: [常驻加点, resident allocation]
-    notes: 会话与本角色、主目标代际和当前场景绑定；撤销窗口后只观察已提交的结果。AP/SP 在派发前保存角色收据，客户端重启后结果未知也不会重放。
-    anchors:
-      - kind: file
-        value: bot/legacy/lib/growth_admission.lua
-        description: 确认输入空闲、轮流授权和等待原生释放。
-      - kind: file
-        value: bot/legacy/lib/growth_resident.lua
-        description: 独立会话的授权和结果观察。
-      - kind: file
-        value: bot/lib/profession/growth_receipt.lua
-        description: 持久保存已尝试的 AP/SP 提交，重启后只以角色事实确认。
   - id: character-care.auto-ap
     kind: scenario
     name: 用原版规则自动分配 AP
@@ -250,7 +137,7 @@ nodes:
   - id: character-care.support-boundary
     kind: invariant
     name: 维护入口按人工 GUI 与常驻原生事务分层
-    summary: 人工装备和快捷键仍走 GUI CLI，补给工具只组合观察、普通商店交易与下一次机器人会话配置；自动装备、AP 和 SP 只暴露窄化原生事务，不提供通用窗口、快捷键、坐标点击、任意物品移动或任意职业加点入口。
+    summary: 人工装备和快捷键走 GUI CLI；主控自动换装、AP 和 SP 使用受限事务，不提供通用窗口或任意职业加点入口。
     aliases: [能力分层, 能力边界]
     anchors:
       - kind: document
@@ -265,36 +152,20 @@ relations:
   - {from: character-care.profession, type: invokes, to: companion-bot.idle-refuge, summary: 在野图转职前立即寻找安全位置，不等空闲计时。}
   - {from: character-care.rewards, type: part_of, to: character-care, summary: 新版机器人负责按日领取角色签到与账号在线奖励。}
   - {from: character-care.rewards, type: invokes, to: world-interaction.quick-service, summary: 一次只执行本次签到或指定时长档位。}
-  - {from: character-care.supply, type: part_of, to: character-care, summary: 世界地图自动规划补给编排属于角色维护。}
-  - {from: character-care.supply, type: reads, to: game-observation.facts, summary: 读取角色上限、装备、库存和地图选择补给。}
-  - {from: character-care.supply, type: constrained_by, to: character-care.confirmation, summary: 购买、配置同步和恢复狩猎分别按可观察结果确认。}
-  - {from: character-care.inventory-clean, type: part_of, to: character-care, summary: 人工确认的清包属于角色维护。}
   - {from: character-care.equip, type: part_of, to: character-care, summary: 人工装备更换归角色维护。}
-  - {from: character-care.resident-equipment, type: part_of, to: character-care.resident-allocation, summary: 换装在独立窗口内检查安全锚点和实际装备。}
-  - {from: character-care.future-equipment, type: part_of, to: character-care.resident-equipment, summary: 暂不可穿和未知装备由自动换装模块负责保护。}
-  - {from: character-care.equipment-sale-proof, type: part_of, to: character-care.resident-equipment, summary: 换下实例只有具备严格支配证明才生成单件出售授权。}
-  - {from: character-care.equipment-commerce, type: part_of, to: character-care, summary: 自动装备买卖在安全维护停机窗口内执行，往返路径由原生世界地图规划。}
-  - {from: character-care.equipment-commerce, type: constrained_by, to: character-care.equipment-sale-proof, summary: 每份已领取证明最多出售一件内容等价旧装备。}
-  - {from: character-care.equipment-commerce, type: constrained_by, to: character-care.future-equipment, summary: 未来可用、要求未知或价值未知的装备不出售也不作为自动购买依据。}
-  - {from: character-care.equipment-commerce, type: invokes, to: world-interaction.shop-lifecycle, summary: 到达精确 NPC 后通过原生生命周期打开并关闭普通商店，不依赖桌面或图形输入。}
-  - {from: character-care.equipment-commerce, type: invokes, to: world-interaction.trade, summary: 实际买卖复用原生普通商店交易与库存、金币确认。}
+  - {from: agent-care.equipment, type: constrained_by, to: character-care.confirmation, summary: 自动换装与保留判定由主控按当前实例处理。}
+  - {from: agent-care.supply, type: constrained_by, to: character-care.confirmation, summary: 清包和购装与补给共用行程及逐笔核对。}
   - {from: character-care.bind, type: part_of, to: character-care, summary: 快捷键绑定归角色维护。}
   - {from: character-care.revive, type: part_of, to: character-care, summary: 死亡复活归角色维护。}
   - {from: character-care.condition, type: part_of, to: character-care, summary: 新版主控独立于战斗目标维护当前角色。}
   - {from: character-care.condition, type: invokes, to: character-care.revive, summary: 死亡时自动请求一次普通复活，手动指令共用确认。}
   - {from: character-care.condition, type: reads, to: game-observation.facts, summary: 以同角色的生命、法力、背包和临时状态为准。}
-  - {from: character-care.survival, type: part_of, to: character-care, summary: 独立用药保护归角色维护。}
-  - {from: character-care.resident-allocation, type: part_of, to: character-care, summary: 常驻装备、AP 和 SP 调度归角色维护。}
-  - {from: character-care.auto-ap, type: part_of, to: character-care.resident-allocation, summary: AP 在装备事务未接管时执行。}
-  - {from: character-care.auto-sp, type: part_of, to: character-care.resident-allocation, summary: SP 在装备和 AP 均未接管时逐点执行。}
+  - {from: character-care.auto-ap, type: part_of, to: character-care.profession, summary: 按当前职业和点数安排 AP。}
+  - {from: character-care.auto-sp, type: part_of, to: character-care.profession, summary: 按当前阶段容量逐点分配 SP。}
   - {from: character-care.skill-route, type: part_of, to: character-care.auto-sp, summary: 冒险家路线和阶段容量约束自动 SP。}
   - {from: character-care.confirmation, type: part_of, to: character-care, summary: 角色维护结果以实际变化确认。}
   - {from: character-care.support-boundary, type: part_of, to: character-care, summary: 角色维护明确 GUI 操作与常驻原生事务的分层范围。}
   - {from: character-care.equip, type: reads, to: game-observation.facts, summary: 比较装备背包和已装备槽位。}
-  - {from: character-care.resident-equipment, type: reads, to: game-observation.facts, summary: 读取实际实例属性、装备要求、负槽、动作和绳索事实。}
-  - {from: character-care.resident-equipment, type: constrained_by, to: character-care.future-equipment, summary: 未来可用或未知实例必须保留。}
-  - {from: character-care.resident-equipment, type: constrained_by, to: character-care.equipment-sale-proof, summary: 只有换装成功且旧实例被严格支配才生成数量为一的自动出售证明。}
-  - {from: character-care.resident-equipment, type: constrained_by, to: character-care.confirmation, summary: 原生派发后必须确认目标负槽实例指纹、引用作用域和提交源槽对象消失，未知结果不重放。}
   - {from: character-care.bind, type: reads, to: game-observation.facts, summary: 读取真实快捷键表确认目标绑定。}
   - {from: character-care.revive, type: invokes, to: game-observation.observe, summary: 核对已识别确认框与同角色恢复状态。}
   - {from: character-care.revive, type: reads, to: game-observation.facts, summary: 复活前后读取角色 HP 与位置。}
@@ -374,7 +245,7 @@ flows:
     startsAt: [plan]
     steps:
       - {id: plan, kind: decision, name: 四转目标明确且与角色相符吗？, summary: 初心者可选任一冒险家路线，已转职角色必须在指定链上。}
-      - {id: invalid, kind: outcome, name: 报告配置错误，不启动机器人, summary: 不猜测分支，也不沿用旧版的自动技能模板。}
+      - {id: invalid, kind: outcome, name: 报告配置错误，不启动机器人, summary: 必须指定唯一且与当前职业相符的四转目标。}
       - {id: due, kind: decision, name: 已达到下一阶段的转职等级吗？, summary: 法师一转 8 级，其余一转 10 级，后续为 30、70、120 级。}
       - {id: place, kind: decision, name: 当前地图确认无刷点且无怪吗？, summary: 普通加点不打开转职菜单，无须避险。}
       - {id: refuge, kind: decision, name: 已在安全位置停稳吗？, summary: 暂停狩猎，立即寻找安全平台或绳内点。连续两次复核位置不变且未掉血再交接。, notes: 受击或镜头移动会改变菜单布局读数。无路或观察不全时不打开菜单，继续复核。}
@@ -404,167 +275,13 @@ flows:
       - {from: sp, to: check}
       - {from: check, when: 是, to: due}
       - {from: check, when: 否, to: wait}
-  - id: character-care.survival.flow
-    name: 动态脚本异常后继续用药保护
-    summary: 默认 Bot 用不同的 Lua 会话分别执行用药和动态行为，二者可以共享同一角色而各自释放输入。
-    scenario: character-care.survival
-    startsAt: start
-    steps:
-      - {id: start, kind: action, name: 先受理或复用生存会话, summary: 核对同一客户端实例中只有一个活动生存会话。, concept: character-care.survival}
-      - {id: play, kind: action, name: 启动动态会话并独立判断用药, summary: 角色存活且达阈值时提交配置药品，移动和攻击可继续。}
-      - {id: outcome, kind: decision, name: 本次运行发生了什么, summary: 动态异常与主动交接分别处理。}
-      - {id: protect, kind: outcome, name: 动态停止并放键，生存继续, summary: 操作者可重新启动动态层，复用已活动的生存会话。}
-      - {id: stop, kind: outcome, name: 停止保护并释放其用药输入, summary: 确认安全图补给交接、显式停止保护或离开角色后结束。}
-    transitions:
-      - {from: start, to: play}
-      - {from: play, to: outcome}
-      - {from: outcome, to: play, when: 动态与生存均继续运行}
-      - {from: outcome, to: protect, when: 战斗或寻路脚本异常}
-      - {from: outcome, to: stop, when: 安全补给交接或停止保护}
-  - id: character-care.resident-allocation.flow
-    name: 分配单一养成窗口并确认放键
-    summary: 换装、AP、SP 独立观察，协调会话一次只放行一个；生存和补给继续遵循各自入口。
-    scenario: character-care.resident-allocation
-    startsAt: check
-    steps:
-      - {id: check, kind: decision, name: 当前角色是否有可执行养成候选, summary: 使用当前角色和场景的准确会话需求；没有候选不暂停行为。}
-      - {id: wait, kind: outcome, name: 等待下一次机会, summary: 生存用药、补给、在用事务或门户结果未知时不发养成事务。}
-      - {id: drain, kind: decision, name: 旧动作是否已放键且门户已确认, summary: 暂撤行为授权，独立生存不停止。}
-      - {id: grant, kind: action, name: 授予一个准确绑定的会话, summary: 候选仍有效时轮流发短期窗口，禁止窗口借用。}
-      - {id: outcome, kind: decision, name: 是否有已提交但未确认的事务, summary: 继续观察本会话的效果；未知不得重放，各模块保留自己的状态。}
-      - {id: observe, kind: action, name: 用同一角色的实际变化核对, summary: AP 或 SP 从持久收据恢复观察，过期或重启不能证明失败。}
-      - {id: release, kind: outcome, name: 确认原生放键后恢复主行为, summary: 窗口结束只撤自身输入，不停止独立生存会话。}
-    transitions:
-      - {from: check, to: wait, when: 没有可执行候选}
-      - {from: check, to: drain, when: 当前候选成立}
-      - {from: drain, to: wait, when: 尚不能确认或被新任务抢先}
-      - {from: drain, to: grant, when: 旧动作与门户均确认}
-      - {from: grant, to: outcome}
-      - {from: outcome, to: observe, when: 效果尚未确认}
-      - {from: outcome, to: release, when: 没有事务或效果明确}
-      - {from: observe, to: release}
-  - id: character-care.resident-equipment.flow
-    name: 发现并安全换上明确升级
-    summary: 从完整实例观察中选择严格支配当前装备的同用途候选；战斗时等待，野外先到已验证安全锚点，原生派发后按实例指纹确认并保护其他装备。
-    scenario: character-care.resident-equipment
-    startsAt: observe
-    steps:
-      - {id: observe, kind: action, name: 读取装备实例与角色条件, summary: 背包装备、已装备负槽、实际属性、要求、身份和动作事实必须完整。}
-      - {id: comparable, kind: decision, name: 是否存在明确更优且当前可穿的候选, summary: 只处理普通唯一槽位；同用途实例全部已覆盖属性不低、有效期不更早、武器攻速不变慢，且至少一项更优，剩余升级潜力不得降低。}
-      - {id: protect, kind: outcome, name: 保留未来可用或未知装备, summary: 仅差等级或四维的路线兼容实例进入保护前沿；事实或价值未知同样保留。, concept: character-care.future-equipment}
-      - {id: combat, kind: decision, name: 当前是否可安全接管, summary: 战斗、攻击、动作忙、死亡、转场或位置未知时不移动也不换装。}
-      - {id: wait, kind: outcome, name: 保留候选并等待安全时机, summary: 等待期间不阻断正常战斗和 AP/SP 重新评估。}
-      - {id: anchor, kind: decision, name: 是否已在安全锚点, summary: 无怪城镇可继续；野外或挂绳须 map_id 已经真机验收并显式列入白名单，再使用静态刷怪模型或原生绳索事实。}
-      - {id: seek, kind: action, name: 前往最近可达安全平台, summary: 取得动态层控制权，释放旧移动和攻击意图；没有已验证锚点时停止等待。}
-      - {id: request, kind: action, name: 持久化防重放边界并提交一次原生装备移动, summary: 先保存未决 fence，再绑定运行、角色、场景、源槽、对象引用、实例指纹和目标负槽；保存失败不派发，不开背包、不发按键、不做图形点击。}
-      - {id: confirmed, kind: decision, name: 目标负槽与源槽是否共同确认, summary: 目标负槽出现同一实例指纹、引用作用域匹配且提交源槽不再持有同一 object_ref；派发成功本身不算换装成功。, concept: character-care.confirmation}
-      - {id: queue, kind: action, name: 生成单件自动出售证明, summary: 新装备确认后再次证明旧内容被严格支配；一次确认换装只持久化并发布一份数量为一的证明。, concept: character-care.equipment-sale-proof}
-      - {id: done, kind: outcome, name: 释放装备事务并继续常驻调度, summary: 下一周期重新扫描实际背包和装备。}
-      - {id: unknown, kind: outcome, name: 保留现场且禁止自动重放, summary: 身份变化、确认超时、脚本重启仍有未决 fence 或事实矛盾时停止本次事务；候选与其他装备继续受保护。}
-    transitions:
-      - {from: observe, to: comparable}
-      - {from: comparable, to: protect, when: 保护未知与未来项后仍没有当前可穿的明确升级}
-      - {from: comparable, to: combat, when: 存在一个或多个明确升级并已确定性选出最佳候选}
-      - {from: combat, to: wait, when: 战斗、动作忙或状态不安全}
-      - {from: combat, to: anchor, when: 角色空闲且场景稳定}
-      - {from: anchor, to: request, when: 已在已验证安全平台或稳定绳索}
-      - {from: anchor, to: seek, when: 野外当前平台不安全且存在可达安全平台}
-      - {from: anchor, to: wait, when: 没有已验证安全锚点}
-      - {from: seek, to: anchor}
-      - {from: request, to: confirmed}
-      - {from: confirmed, to: queue, when: 目标负槽指纹与引用作用域匹配且提交源槽已不持有同一 object_ref}
-      - {from: confirmed, to: unknown, when: 超时、身份变化或结果矛盾}
-      - {from: queue, to: done}
-  - id: character-care.equipment-commerce.flow
-    name: 到店安全出售旧装备并购买一次升级
-    summary: 复用补给维护的停手、世界地图自动路线和商店窗口；每份证明最多卖一件，补给后按实际报价购买至多一件静态明确升级，并由 resident 对买入实例作最终换装确认。
-    scenario: character-care.equipment-commerce
-    startsAt: proofs
-    steps:
-      - {id: proofs, kind: action, name: 读取可领取出售证明, summary: proof 必须是 resident 已确认换装生成的数量一授权；pending 或 unknown 不回到 ready 且冻结后续自动交易，done 等 resident 清理。, concept: character-care.equipment-sale-proof}
-      - {id: claim, kind: decision, name: 是否能原子领取证明, summary: apply 前把 ready 移到 pending；dry-run 只展示，不改变证明状态。}
-      - {id: recheck, kind: decision, name: 当前旧内容和支配者是否仍匹配, summary: 每卖一件前重新读取正槽内容签名和目标负槽支配者；事实变化、保护状态或规则版本不符即保留。}
-      - {id: sell, kind: action, name: 游戏线程重验并出售一件, summary: 原生请求绑定旧装备 fingerprint、当前支配者槽位和 fingerprint；不符明确拒绝且不发包。, concept: world-interaction.commerce}
-      - {id: sale-result, kind: decision, name: 出售结果是否已确认, summary: 同时核对目标槽清空、背包数量与金币；确认后 proof 进入 done，未知进入 unknown。}
-      - {id: offers, kind: action, name: 查找授权装备并读取现场报价, summary: 从共用索引反查明确授权的装备和普通入口，比较到店和回程的原版路线；打开后仍核对精确 NPC、商品与现价。, concept: world-interaction.shop-lifecycle}
-      - {id: upgrade, kind: decision, name: 是否有当前可穿的唯一严格升级, summary: Catalog 静态资料完整、同槽同武器类别、换下旧装备后仍满足要求、原生 FILETIME 期限不提前、全部比较属性不降且至少一项更优；歧义时不买。}
-      - {id: budget, kind: decision, name: 预算和装备栏是否允许购买, summary: 补给优先；实际报价不超装备预算，扣款后保留配置金币，装备栏至少一个空槽。}
-      - {id: buy, kind: action, name: 持久化 fence 并购买一件, summary: fence 先落盘再提交一次原生交易；本轮只提交一个候选。, concept: world-interaction.commerce}
-      - {id: buy-result, kind: decision, name: 买入结果是否已确认, summary: 库存增加和金币按现场报价准确减少才确认；unknown fence 禁止重放。}
-      - {id: resident, kind: decision, name: resident 是否确认实际买入实例为升级, summary: 关闭商店后由常驻模块读取实际实例并按原生 fence 换装；宿主以后验 item、目标槽、fingerprint、对象指针身份和源正槽消失确认是同一买入实例，静态预期或同内容副本不能替代。}
-      - {id: resume, kind: outcome, name: 按世界地图路线恢复狩猎, summary: 出售、购买及 resident 换装均无 unknown 后，重新依据当前地图和绑定 hunt_map 规划路线并恢复狩猎；本轮至多购买一件。}
-      - {id: keep, kind: outcome, name: 保留装备并继续其他维护, summary: 无证明、证明失效、无唯一升级、预算不足或容量不足时不交易该装备。}
-      - {id: unknown, kind: outcome, name: 冻结证明或购买 fence, summary: 交易可能已发送但无法确认时保留现场，后续会话不得自动重放。}
-    transitions:
-      - {from: proofs, to: claim}
-      - {from: claim, to: recheck, when: 已领取一份 ready proof}
-      - {from: claim, to: offers, when: 没有可领取证明}
-      - {from: recheck, to: sell, when: 当前内容与支配者仍匹配}
-      - {from: recheck, to: keep, when: 任何事实变化或不完整}
-      - {from: sell, to: sale-result}
-      - {from: sale-result, to: offers, when: 库存、槽位和金币均确认}
-      - {from: sale-result, to: unknown, when: 成交结果未知}
-      - {from: offers, to: upgrade}
-      - {from: upgrade, to: budget, when: 存在唯一严格升级}
-      - {from: upgrade, to: keep, when: 没有升级或存在歧义}
-      - {from: budget, to: buy, when: 报价、余额和容量均满足}
-      - {from: budget, to: keep, when: 预算或容量不足}
-      - {from: buy, to: buy-result}
-      - {from: buy-result, to: resident, when: 库存和金币变化已确认}
-      - {from: buy-result, to: unknown, when: 成交结果未知}
-      - {from: resident, to: resume, when: 实际实例已确认换装且 fence 清除}
-      - {from: resident, to: keep, when: 实际实例不再严格升级}
-      - {from: resident, to: unknown, when: 换装结果未知}
-  - id: character-care.supply.flow
-    name: 补足四组核心补给与回城卷储备
-    summary: 先选择满足恢复和武器条件的完整商店，按约束同比减量购买核心补给，再用剩余条件机会性补足10个回城卷；回城卷不足不阻止安全恢复。
-    scenario: character-care.supply
-    startsAt: observe
-    steps:
-      - {id: observe, kind: action, name: 读取角色与库存, summary: 读取 HP/MP 上限、武器槽与库存。弹药需求不按职业判断。, concept: character-care.supply}
-      - {id: select, kind: decision, name: 是否有完整且可达的补给商店, summary: 查版本化共用店铺索引，筛出覆盖本轮核心缺口的普通商店，再从角色当前位置比较原版路线；近处资料不明时停手并说明。补充式弹药不可交易时仍计划补药。}
-      - {id: unavailable, kind: outcome, name: 保持停手并报告缺口, summary: 缺少物品资料、兼容普通弹药、可达商店或核心商品报价时停止。}
-      - {id: target, kind: action, name: 计算核心与储备目标, summary: HP、MP 和弹药各以四组为核心目标；同店可买通用回城卷时另以10个为储备目标，已有库存分别扣除。}
-      - {id: quote, kind: decision, name: 现场报价和容量是否可核对, summary: 到店读取核心商品、实时报价、金币、数量上限和消费栏容量；回城卷现场不存在时只跳过储备。}
-      - {id: cleanup, kind: action, name: 在同店按保护规则清包, summary: 启用时优先选可达且货品齐全的杂货店，到店核对候选槽位、数量和报价上限。, concept: character-care.inventory-clean}
-      - {id: cleanup-result, kind: decision, name: 清包是否有未决交易, summary: 核对每笔已提交交易；未启用或已知超限跳过不阻碍补货。}
-      - {id: reduce, kind: action, name: 核心同比减量后补储备, summary: 预算、总数量或背包不足时核心类别按同一完成比例缩减；核心成交后才用剩余额度补回城卷，不反向挤占核心补给。}
-      - {id: buy, kind: action, name: 分批购买并核对成交, summary: 单批不超过交易上限；逐批核对库存与金币，已确认的核心和回城卷成交都保留回执。, concept: world-interaction.commerce}
-      - {id: confirmed, kind: decision, name: 计划批次是否全部确认, summary: 未知批次不重放，已完成批次保留结构化回执。}
-      - {id: unknown, kind: outcome, name: 保留已确认交易并停止, summary: 报告未知批次与已确认回执，并尝试关店；关店失败一并报告。}
-      - {id: sync, kind: action, name: 同步使用和低水位配置, summary: 方案无未知交易后写入实际 HP/MP 药及弹药 ID；零购买也同步，并以一组作为每类安全低水位。}
-      - {id: safe, kind: decision, name: 核心类别是否达到安全低水位, summary: 可交易核心类别至少各达一组，且无未支持弹药，才能继续装备购买或回图。回城卷不足不阻止。}
-      - {id: equipment, kind: action, name: 处理自动装备买卖, summary: 补给安全后消费可领取旧装备证明，并在已核验装备商店按预算购买至多一件严格升级。, concept: character-care.equipment-commerce}
-      - {id: equipment-result, kind: decision, name: 装备交易是否可安全结束, summary: 已完成、无候选或明确跳过可以恢复；unknown 或需人工核对时停在安全地图。}
-      - {id: hold, kind: outcome, name: 保留部分补给并停在安全地图, summary: 报告补给差额或装备交易未决，不恢复狩猎。}
-      - {id: resume, kind: outcome, name: 自动规划并恢复狩猎, summary: 装备交易无 unknown 后，根据当前地图和绑定 hunt_map 生成世界地图路线，新会话加载同步后的补给配置；请求恢复不等于已回图成功。}
-    transitions:
-      - {from: observe, to: select}
-      - {from: select, to: unavailable, when: 选择条件不完整}
-      - {from: select, to: target, when: 找到可达完整商店}
-      - {from: target, to: quote}
-      - {from: quote, to: unavailable, when: 现场商品或观察不可核对}
-      - {from: quote, to: cleanup, when: 现场条件可核对}
-      - {from: cleanup, to: cleanup-result}
-      - {from: cleanup-result, to: reduce, when: 清包无未决交易}
-      - {from: cleanup-result, to: hold, when: 出售结果未知，保留现场并不再交易}
-      - {from: reduce, to: buy}
-      - {from: buy, to: confirmed}
-      - {from: confirmed, to: unknown, when: 任一批次结果未知}
-      - {from: confirmed, to: sync, when: 计划批次均确认}
-      - {from: sync, to: safe}
-      - {from: safe, to: hold, when: 任一类低于一组或弹药无法补充}
-      - {from: safe, to: equipment, when: 各类达到一组且无未补弹药}
-      - {from: equipment, to: equipment-result}
-      - {from: equipment-result, to: resume, when: 装备交易完成、跳过或没有候选}
-      - {from: equipment-result, to: hold, when: 装备交易出现 unknown 或需人工核对}
   - id: character-care.auto-ap.flow
     name: 常驻分配全部剩余 AP
     summary: 到期检查有点才接管；停止动态输入并调用一次原版 workflow，实际变化未确认时不重放。
     scenario: character-care.auto-ap
     startsAt: due
     steps:
-      - {id: due, kind: action, name: 到期读取角色 AP, summary: scheduler 空闲周期为1秒，事务确认周期为0.2秒。, concept: character-care.resident-allocation}
+      - {id: due, kind: action, name: 读取角色 AP, summary: 职业模块按同一份角色观察决定下一步。}
       - {id: available, kind: decision, name: 冒险家是否有剩余 AP, summary: 职业必须在精确冒险家白名单内，角色、AP 和四项基础属性事实可用且 AP 大于0。}
       - {id: idle, kind: outcome, name: 保持当前动态模式, summary: 没有 AP 或事实不可用时不提交。}
       - {id: stop, kind: action, name: 停止动态输入并接管动作槽, summary: 在 AP 事务前释放移动和旧动作。}
@@ -587,7 +304,7 @@ flows:
     startsAt: read
     steps:
       - {id: read, kind: action, name: 读取职业、等级、SP 与技能表, summary: skills_complete 必须为 true，事实缺失时不规划。}
-      - {id: route, kind: decision, name: 当前职业路线是否唯一可用, summary:  exact job 链必须匹配；飞侠和海盗一转 auto 不猜分支。, concept: character-care.skill-route}
+      - {id: route, kind: decision, name: 当前职业路线是否唯一可用, summary: 当前职业须属于目标四转职业链。, concept: character-care.skill-route}
       - {id: wait-route, kind: outcome, name: 等待路线或转职事实, summary: 路线未指定、分支不匹配或达到转职等级但 job 未变化时不提交。}
       - {id: target, kind: action, name: 计算本阶段下一个绝对目标, summary: 现有点数填差额，表外同阶投入计入阶段容量；四转未解锁或 master 卡点跳过。}
       - {id: budget, kind: decision, name: 阶段容量是否允许再加1点, summary: 二至四转分别使用等级对应的累计 SP 上限，不拿低阶剩余点灌高阶。}
@@ -608,31 +325,6 @@ flows:
       - {from: request, to: confirmed}
       - {from: confirmed, to: next, when: 同角色同职业的目标技能基础等级恰好加1}
       - {from: confirmed, to: unknown, when: 超时、身份变化或等级变化矛盾}
-  - id: character-care.inventory-clean.flow
-    name: 筛选并出售可清理物品
-    summary: 默认按保护规则筛选并出售；可只预览或缩小筛选范围。结果未知时不重放。
-    scenario: character-care.inventory-clean
-    startsAt: screen
-    steps:
-      - {id: screen, kind: action, name: 按保护规则筛选背包, summary: 核对角色与物品，保留受保护或无法判定的物品；指定 ID 或槽位可缩小范围。, concept: character-care.inventory-clean}
-      - {id: mode, kind: decision, name: 是否只预览, summary: 指定预览时只返回候选；默认按筛选结果执行。}
-      - {id: preview, kind: outcome, name: 返回候选清单, summary: 展示筛选结果，不出售物品。}
-      - {id: no-sale, kind: outcome, name: 保留物品, summary: 没有符合条件的槽位或无法核对现场时不出售。}
-      - {id: shop, kind: decision, name: 商店与槽位是否可核对, summary: 独立清包需要已开普通商店，补货在同一商店处理。}
-      - {id: sell, kind: action, name: 按槽出售并核对回执, summary: 策略模式按整槽和总量计划；原生核对实际报价和剩余额度，并重验出售装备和支配者。, concept: character-care.inventory-clean}
-      - {id: confirmed, kind: decision, name: 出售结果能否确认, summary: 成交需看到槽位腾出和按实价收到金币；已知报价超限的槽位保留。}
-      - {id: done, kind: outcome, name: 返回已确认回执, summary: 独立清包留在商店，补货编排继续采购、关店及回图。}
-      - {id: unknown, kind: outcome, name: 停止并保留现场, summary: 策略交易不明时保留当前商店和待核对记录，停止后续补货与回图。}
-    transitions:
-      - {from: screen, to: mode}
-      - {from: mode, to: preview, when: 指定只预览}
-      - {from: mode, to: no-sale, when: 执行时没有符合条件的物品}
-      - {from: mode, to: shop, when: 执行时有符合条件的物品}
-      - {from: shop, to: no-sale, when: 商店或槽位不可核对}
-      - {from: shop, to: sell, when: 条件已满足}
-      - {from: sell, to: confirmed}
-      - {from: confirmed, to: done, when: 所有回执已确认}
-      - {from: confirmed, to: unknown, when: 观察失败或结果未知}
   - id: character-care.revive.flow
     name: 一次确认并等待角色恢复
     summary: 存活跳过，死亡时仅操作已识别确认框，不重复提交。

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import fcntl
 import hashlib
@@ -18,19 +18,19 @@ import time
 from typing import cast
 import uuid
 
-from .bot_package import IMAGE_BOT_ROOT, is_survival_script
+from .bot_package import IMAGE_BOT_ROOT, agent_executor_kind, is_agent_manager
 from .bridge import BridgeScript
 from .catalog import Catalog
-from .control_lease import TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
+from .control_lease import CHARACTER_ENV, TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject, JsonValue
 from .quest_catalog import AmbiguousQuestName, QuestCatalog, QuestRecord
-from .workflow_window import WorkflowWindow
 
 
 SLOTS = range(1, 9)
 MAX_REQUEST_BYTES = 16 * 1024
 MAX_REQUEST_AGE_MS = 5 * 60 * 1000
 CLI = "/usr/local/bin/beidou-pilot"
+QUEST_SCRIPTS = IMAGE_BOT_ROOT / "quest"
 HANS_MAP = 101000003
 HANS_TOWN_MAP = 101000000
 HANS_ENTRY_PORTAL = "jobin00"
@@ -72,6 +72,7 @@ class QuestRequest:
     selector: str
     created_ms: int = field(default_factory=lambda: int(time.time() * 1000))
     run_id: str = field(default_factory=lambda: os.environ.get("RUN_ID", "test-run"))
+    character_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -203,7 +204,6 @@ class QuestSupervisor:
         self.workflow_lock_path = client_root / "state/maple-workflow.lock"
         self.input_lock_path.parent.mkdir(parents=True, exist_ok=True)
         self.identity_check = identity_check
-        self._window: WorkflowWindow | None = None
         if read_only or direct:
             return
         self.lock_file = (self.root / ".supervisor.lock").open("a+", encoding="utf-8")
@@ -327,7 +327,7 @@ class QuestSupervisor:
                     previous_token = os.environ.get(TOKEN_ENV)
                     os.environ[TOKEN_ENV] = stale_token
                     try:
-                        self._ensure_lua_released(request, "lease-recovery")
+                        self._ensure_lua_released(request, "lease-recovery", cleanup=True)
                     finally:
                         if previous_token is None:
                             os.environ.pop(TOKEN_ENV, None)
@@ -371,16 +371,22 @@ class QuestSupervisor:
                 + "\n",
             )
         previous_token = os.environ.get(TOKEN_ENV)
+        previous_character = os.environ.get(CHARACTER_ENV)
         release_lease = False
         os.environ[TOKEN_ENV] = token
+        if request.character_id is not None:
+            os.environ[CHARACTER_ENV] = str(request.character_id)
         try:
             yield
             release_lease = True
         except SupervisorError as error:
-            release_lease = not error.retain_lease and not (self._window is not None and error.uncertain)
+            release_lease = not error.retain_lease
             raise
         finally:
-            window, self._window = self._window, None
+            if previous_character is None:
+                os.environ.pop(CHARACTER_ENV, None)
+            else:
+                os.environ[CHARACTER_ENV] = previous_character
             if previous_token is None:
                 os.environ.pop(TOKEN_ENV, None)
             else:
@@ -390,8 +396,6 @@ class QuestSupervisor:
             except (OSError, ValueError):
                 lease = None
             if release_lease and isinstance(lease, dict) and lease.get("token") == token:
-                if window is not None:
-                    window.release()
                 durable_unlink(self.control_lease_path)
 
     def _write_fence(self, request: QuestRequest, status: str, *, step: str, message: str | None = None) -> None:
@@ -488,7 +492,11 @@ class QuestSupervisor:
     def _inventory_counts(self) -> dict[int, int]:
         inventory = self._data(["inspect", "inventory"])
         items, equipped = inventory.get("items"), inventory.get("equipped")
-        if not isinstance(items, list) or not isinstance(equipped, list):
+        if (
+            inventory.get("native_values_valid") is not True
+            or not isinstance(items, list)
+            or not isinstance(equipped, list)
+        ):
             raise SupervisorError("背包状态不可用，已停下。")
         counts: dict[int, int] = {}
         for item in [*items, *equipped]:
@@ -774,14 +782,23 @@ class QuestSupervisor:
         return "\n".join(messages) if messages else "当前没有已接任务，也没有可完整核验为可接的任务。"
 
     def _script_status(self) -> JsonObject:
-        return self._data(["script", "status"])
+        report = self._data(["script", "status"])
+        sessions = report.get("scripts")
+        if not isinstance(sessions, list) or not all(isinstance(script, dict) for script in sessions):
+            raise SupervisorError("Lua 会话列表无法确认，未接管输入。", uncertain=True)
+        return report
 
     @staticmethod
-    def _script_released(report: JsonObject) -> bool:
+    def _script_released(report: JsonObject, session: str | None = None) -> bool:
         script = report.get("script")
         terminal = {"completed", "cancelled", "failed", "rejected"}
-        return script is None or (
-            isinstance(script, dict) and script.get("status") in terminal and script.get("control_released") is True
+        if script is None:
+            return session is None
+        return (
+            isinstance(script, dict)
+            and (session is None or script.get("id") == session)
+            and script.get("status") in terminal
+            and script.get("control_released") is True
         )
 
     @classmethod
@@ -803,58 +820,40 @@ class QuestSupervisor:
                     return False
         return isinstance(held_keys, list) and not held_keys and cls._script_released(report)
 
-    def _phase_released(self, report: JsonObject) -> bool:
-        if self._window is None:
-            return self._released(report)
-        try:
-            return self._window.ready(report)
-        except ClientError as error:
-            raise SupervisorError(error.message, uncertain=True, retain_lease=True) from error
-
-    def _ensure_lua_released(self, request: QuestRequest, step: str, *, interaction: bool = False) -> None:
+    def _ensure_lua_released(self, request: QuestRequest, step: str, *, cleanup: bool = False) -> None:
         try:
             report = self._script_status()
         except SupervisorError as error:
             raise SupervisorError(
                 "Lua 会话状态无法确认，已保留控制租约。", uncertain=True, retain_lease=True
             ) from error
-        if self._window is None and (token := os.environ.get(TOKEN_ENV)):
-            self._window = WorkflowWindow.from_status(self.bot_root, "quest", token, report)
-            if self._window is not None and self._window.run != request.run_id:
-                raise SupervisorError("任务记录与当前客户端运行不匹配。", uncertain=True, retain_lease=True)
-        if self._window is not None:
-            try:
-                self._window.project(report, seconds=25 if interaction else 0)
-                deadline = time.monotonic() + 5.0
-                for _ in range(25):
-                    if self._window.ready(self._script_status(), interaction=interaction):
-                        return
-                    if time.monotonic() >= deadline:
-                        break
-                    self.sleep(0.2)
-            except (ClientError, OSError) as error:
-                raise SupervisorError(str(error), uncertain=True, retain_lease=True) from error
-            raise SupervisorError("任务输入释放未确认，保留交接，不停止无关会话。", uncertain=True, retain_lease=True)
-        scripts = report.get("scripts")
-        sessions_to_cancel: dict[str, bool] = {}
-        if isinstance(scripts, list):
-            for script in scripts:
-                if (
-                    isinstance(script, dict)
-                    and (script.get("status") == "running" or script.get("control_released") is not True)
-                    and isinstance(script.get("id"), str)
-                ):
-                    sessions_to_cancel[cast(str, script["id"])] = is_survival_script(cast(BridgeScript, script))
+        sessions = cast(list[BridgeScript], report["scripts"])
         current = report.get("script")
-        if (
-            isinstance(current, dict)
-            and (current.get("status") == "running" or current.get("control_released") is not True)
-            and isinstance(current.get("id"), str)
-        ):
-            current_id = cast(str, current["id"])
-            sessions_to_cancel.setdefault(current_id, is_survival_script(cast(BridgeScript, current)))
-        # Keep potions available until movement and attack controllers have released.
-        for script_id in sorted(sessions_to_cancel, key=sessions_to_cancel.__getitem__):
+        if current is not None and current not in sessions and not self._script_released(report):
+            raise SupervisorError("当前脚本不在会话列表，未接管输入。", uncertain=cleanup, retain_lease=cleanup)
+        if self._released(report):
+            return
+
+        # 先核对整组会话。先停主控，防止停止执行体时主控又拉起新的执行体。
+        owned: dict[str, str] = {}
+        for script in sessions:
+            if script.get("status") in {"completed", "cancelled", "failed", "rejected"} and script.get("control_released") is True:
+                continue
+            kind = "manager" if is_agent_manager(script) else agent_executor_kind(script)
+            if (
+                cleanup
+                and script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == IMAGE_BOT_ROOT.as_posix()
+                and any(module["name"].startswith("lib.quest.") for module in script.get("modules", []))
+            ):
+                kind = "quest"
+            session = script.get("id")
+            if not kind or kind in owned or not isinstance(session, str) or not session or session in owned.values():
+                raise SupervisorError("有其他脚本或会话归属不明，未接管输入。", uncertain=cleanup, retain_lease=cleanup)
+            owned[kind] = session
+        if not owned or ("quest" in owned and len(owned) != 1) or (not cleanup and "manager" not in owned):
+            raise SupervisorError("无法确认唯一主控或空闲输入，未接管。", uncertain=cleanup, retain_lease=cleanup)
+        for kind in sorted(owned, key=lambda name: name != "manager"):
+            script_id = owned[kind]
             self._write_fence(request, "processing", step=step + ":cancel:" + script_id)
             try:
                 response = self._call(["script", "cancel", "--session", script_id], 10)
@@ -863,7 +862,9 @@ class QuestSupervisor:
                     "Lua 取消结果未知，已保留控制租约。", uncertain=True, retain_lease=True
                 ) from error
             cancel_report = response.get("data") if response.get("ok") is True else None
-            if not isinstance(cancel_report, dict) or not self._script_released(cast(JsonObject, cancel_report)):
+            if not isinstance(cancel_report, dict) or not self._script_released(
+                cast(JsonObject, cancel_report), script_id
+            ):
                 raise SupervisorError("Lua 未确认终止并释放输入，已保留控制租约。", uncertain=True, retain_lease=True)
         try:
             final = self._script_status()
@@ -884,7 +885,7 @@ class QuestSupervisor:
                 [
                     "script",
                     "run",
-                    str(IMAGE_BOT_ROOT / Path(script).relative_to("bot")),
+                    str(QUEST_SCRIPTS / script),
                     "--seconds",
                     str(seconds),
                     "--budget-ms",
@@ -894,7 +895,7 @@ class QuestSupervisor:
             )
         except SupervisorError as error:
             try:
-                self._ensure_lua_released(request, step + ":result-unknown")
+                self._ensure_lua_released(request, step + ":result-unknown", cleanup=True)
             except SupervisorError as cleanup_error:
                 raise cleanup_error from error
             raise
@@ -908,16 +909,9 @@ class QuestSupervisor:
             script_report = report.get("script")
             return_reason = script_report.get("return_reason") if isinstance(script_report, dict) else None
             failure = return_reason if isinstance(return_reason, str) and return_reason else _error_text(response)
-        settled = (
-            self._released(report)
-            if self._window is None
-            else isinstance(report.get("script"), dict) and self._script_released(report)
-        )
-        if not settled:
-            self._ensure_lua_released(request, step + ":release-unknown")
+        if not self._released(report):
+            self._ensure_lua_released(request, step + ":release-unknown", cleanup=True)
             raise SupervisorError("Lua 运行结果未确认放键，已停下。", uncertain=True)
-        if self._window is not None:
-            self._ensure_lua_released(request, step + ":released")
         return report, failure
 
     def _run_hunt(
@@ -941,7 +935,7 @@ class QuestSupervisor:
                 [
                     "script",
                     "start",
-                    str(IMAGE_BOT_ROOT / "legacy" / "quest_hunt.lua"),
+                    str(QUEST_SCRIPTS / "hunt.lua"),
                     "--continuous",
                     "--budget-ms",
                     "100",
@@ -951,7 +945,7 @@ class QuestSupervisor:
         except SupervisorError as error:
             request_stop()
             try:
-                self._ensure_lua_released(request, "hunt:start-unknown")
+                self._ensure_lua_released(request, "hunt:start-unknown", cleanup=True)
             except SupervisorError as cleanup_error:
                 raise cleanup_error from error
             stop_path.unlink(missing_ok=True)
@@ -962,7 +956,7 @@ class QuestSupervisor:
             report = _dictionary(cast(JsonValue | None, details))
             if not self._released(report):
                 request_stop()
-                self._ensure_lua_released(request, "hunt:start-failed")
+                self._ensure_lua_released(request, "hunt:start-failed", cleanup=True)
                 stop_path.unlink(missing_ok=True)
             script_report = report.get("script")
             return_reason = script_report.get("return_reason") if isinstance(script_report, dict) else None
@@ -975,7 +969,7 @@ class QuestSupervisor:
         script_id = started.get("script_id")
         if not isinstance(script_id, str) or not script_id:
             request_stop()
-            self._ensure_lua_released(request, "hunt:missing-session")
+            self._ensure_lua_released(request, "hunt:missing-session", cleanup=True)
             stop_path.unlink(missing_ok=True)
             raise SupervisorError("狩猎脚本会话身份不可用，已停下。", uncertain=True)
 
@@ -994,23 +988,10 @@ class QuestSupervisor:
                             report = self._script_status()
                         except SupervisorError:
                             break
-                        scripts = report.get("scripts")
-                        current = report.get("script")
-                        running = (
-                            isinstance(current, dict)
-                            and current.get("id") == script_id
-                            and current.get("status") == "running"
-                        )
-                        if isinstance(scripts, list):
-                            running = running or any(
-                                isinstance(script, dict)
-                                and script.get("id") == script_id
-                                and script.get("status") == "running"
-                                for script in scripts
-                            )
-                        if not running:
-                            if not self._phase_released(report):
-                                break
+                        scripts = cast(list[BridgeScript], report["scripts"])
+                        if not any(script.get("id") == script_id for script in scripts):
+                            break
+                        if self._released(report):
                             release_confirmed = True
                             return
                 self._write_fence(request, "processing", step=step + ":cancel:" + script_id)
@@ -1021,14 +1002,16 @@ class QuestSupervisor:
                         "狩猎脚本取消结果未知，已保留控制租约。", uncertain=True, retain_lease=True
                     ) from error
                 cancel_report = cancelled.get("data") if cancelled.get("ok") is True else None
-                if not isinstance(cancel_report, dict) or not self._script_released(cast(JsonObject, cancel_report)):
+                if not isinstance(cancel_report, dict) or not self._script_released(
+                    cast(JsonObject, cancel_report), script_id
+                ):
                     raise SupervisorError(
                         "狩猎脚本未确认终止并释放输入，已保留控制租约。",
                         uncertain=True,
                         retain_lease=True,
                     )
                 try:
-                    released = self._phase_released(self._script_status())
+                    released = self._released(self._script_status())
                 except SupervisorError as error:
                     raise SupervisorError(
                         "狩猎脚本终止后的放键状态未知，已保留控制租约。",
@@ -1072,7 +1055,7 @@ class QuestSupervisor:
                 if not isinstance(script_report, dict):
                     raise SupervisorError("狩猎脚本状态无法确认，未重放。", uncertain=True)
                 if script_report.get("status") != "running":
-                    if script_report.get("control_released") is not True or not self._phase_released(report):
+                    if script_report.get("control_released") is not True or not self._released(report):
                         raise SupervisorError("狩猎脚本结束后的放键状态未知，已停下。", uncertain=True)
                     return_reason = script_report.get("return_reason")
                     failure = return_reason if isinstance(return_reason, str) and return_reason else None
@@ -1163,11 +1146,10 @@ class QuestSupervisor:
             and dialog.get("choices") == []
         ):
             return False
-        self._ensure_lua_released(request, step + ":preflight", interaction=True)
+        self._ensure_lua_released(request, step + ":preflight")
         self._write_fence(request, "processing", step=step + ":dispatch")
-        with self._window.interaction() if self._window is not None else nullcontext():
-            if self._call(["dialog", "advance", "--seconds", "5"], 10).get("ok") is not True:
-                raise SupervisorError("任务引导窗口关闭结果未知，未重放。", uncertain=True)
+        if self._call(["dialog", "advance", "--seconds", "5"], 10).get("ok") is not True:
+            raise SupervisorError("任务引导窗口关闭结果未知，未重放。", uncertain=True)
         if not self._dialog_closed(self._data(["dialog", "read"])):
             raise SupervisorError("任务引导窗口关闭无法确认，未重放。", uncertain=True)
         return True
@@ -1198,7 +1180,7 @@ class QuestSupervisor:
             else:
                 route = self._data(["world-map", "route", str(start), str(route_goal)], 20)
             self._write_route(start, route_goal, route)
-            _, failure = self._run_script(request, "bot/legacy/travel.lua", 240, step + ":travel", budget_ms=500)
+            _, failure = self._run_script(request, "travel.lua", 240, step + ":travel", budget_ms=500)
             if failure is not None:
                 if not guide_closed and self._close_quest_guide(request, step + ":guide-close"):
                     guide_closed = True
@@ -1279,22 +1261,31 @@ class QuestSupervisor:
         self._ensure_lua_released(request, phase + ":stop")
         self._navigate(request, plan.map_id, phase + ":navigate")
         self._write_quest_target(plan)
-        _, approach_failure = self._run_script(
-            request, "bot/legacy/quest_approach.lua", 35, phase + ":approach", budget_ms=500
-        )
+        approach, approach_failure = self._run_script(request, "approach.lua", 35, phase + ":approach", budget_ms=500)
         if approach_failure is not None:
             raise SupervisorError("任务 NPC 接近失败，已停下：" + approach_failure)
 
         def dispatch(arguments: list[str], name: str, timeout: float = 15) -> None:
             step = phase + ":" + name
-            self._ensure_lua_released(request, step + ":preflight", interaction=True)
+            self._ensure_lua_released(request, step + ":preflight")
             self._write_fence(request, "processing", step=step + ":dispatch")
-            with self._window.interaction() if self._window is not None else nullcontext():
-                if self._call(arguments, timeout).get("ok") is not True:
-                    raise SupervisorError("NPC 操作结果未知，未重放。", uncertain=True)
+            result = self._call(arguments, timeout)
+            if result.get("ok") is not True:
+                raise SupervisorError(f"NPC 操作结果未知，未重放。{_error_text(result)}", uncertain=True)
 
-        dispatch(["talk", str(plan.npc_id)], "talk")
+        script = _dictionary(approach.get("script"))
+        opened = script.get("return_reason") == "target_dialog_opened"
+        if not opened:
+            dispatch(["talk", str(plan.npc_id)], "talk")
         dialog = self._data(["dialog", "read"])
+        if opened and (
+            dialog.get("dialog_open") is not True
+            or dialog.get("npc_id") != plan.npc_id
+            or dialog.get("focused_talk_dialog_open") is not True
+            or dialog.get("registered_talk_dialog_open") is not True
+            or dialog.get("registered_talk_count") != 1
+        ):
+            raise SupervisorError("接近时打开的 NPC 页面已变化，未重放。", uncertain=True)
         choices = dialog.get("choices")
         if not isinstance(choices, list):
             raise SupervisorError("NPC 任务选项无法确认，未重放。", uncertain=True)
@@ -1351,9 +1342,7 @@ class QuestSupervisor:
             dialog = self._data(["dialog", "read"])
         if not self._dialog_closed(dialog):
             raise SupervisorError("NPC 窗口关闭无法确认，未重放。", uncertain=True)
-        movement_report, movement_failure = self._run_script(
-            request, "bot/legacy/movement_probe.lua", 5, phase + ":movement-probe"
-        )
+        movement_report, movement_failure = self._run_script(request, "movement_probe.lua", 5, phase + ":movement-probe")
         movement_script = movement_report.get("script")
         movement_reason = movement_script.get("return_reason") if isinstance(movement_script, dict) else None
         if movement_failure is not None or movement_reason != "movement_confirmed":
@@ -1545,7 +1534,7 @@ class QuestSupervisor:
                     encoding="utf-8",
                 )
                 try:
-                    report, failure = self._run_script(request, "bot/legacy/quest_consumable.lua", 10, "use")
+                    report, failure = self._run_script(request, "consumable.lua", 10, "use")
                     script = _dictionary(report.get("script"))
                     released_session = (
                         isinstance(script.get("id"), str)
@@ -1636,7 +1625,6 @@ class QuestSupervisor:
             self._write_fence(request, "processing", step="hunt:stop")
             self._ensure_lua_released(request, "hunt:stop")
             self._navigate(request, target_map, "hunt:navigate")
-            self._write_quest_conf(quest, tuple(sorted(mob_ids)), objectives.missing_items)
             try:
                 observed = self._inspect_quest(quest)
             except SupervisorError as error:
@@ -1647,13 +1635,19 @@ class QuestSupervisor:
             if observed.state != "started":
                 raise SupervisorError("狩猎前的任务状态无法确认，未重放。", uncertain=True)
             observed_objectives = self._objective_status(quest, observed)
-            if observed_objectives.complete:
+            if (
+                observed_objectives.complete
+                or observed_objectives.unsupported is not None
+                or observed_objectives.missing_mobs != objectives.missing_mobs
+                or observed_objectives.missing_items != objectives.missing_items
+            ):
                 state = observed
                 continue
+            self._write_quest_conf(quest, tuple(sorted(mob_ids)), observed_objectives.missing_items)
             observed, observed_objectives, failure = self._run_hunt(request, quest, observed, observed_objectives)
             safety_note = ""
             if failure in {"low_supply_hp", "low_supply_mp", "skill_mp_unavailable"}:
-                safety_report, safety_failure = self._run_script(request, "bot/legacy/safe_spot.lua", 30, "hunt:safe-spot")
+                safety_report, safety_failure = self._run_script(request, "safe_spot.lua", 30, "hunt:safe-spot")
                 safety_script = safety_report.get("script")
                 safety_reason = safety_script.get("return_reason") if isinstance(safety_script, dict) else None
                 safety_note = (

@@ -25,7 +25,7 @@ from beidou_pilot.profile import (
     validate_login_request,
 )
 from beidou_pilot.session import open_game
-from .test_bridge import BridgeFiles, bot_controller_script, bot_session_scripts
+from .test_bridge import BridgeFiles, bot_controller_script, bot_session_scripts, write_agent_package
 
 
 class LoginProfileContract(unittest.TestCase):
@@ -169,10 +169,7 @@ class LoginProfileContract(unittest.TestCase):
             self.assertTrue(error["details"]["client_ready"])
             launch.assert_not_called()
 
-            bot.mkdir(parents=True)
-            (bot / "main.lua").write_text(
-                'local function main(context)\n    return "image bot"\nend\n', encoding="utf-8"
-            )
+            write_agent_package(bot, 'local function main(context)\n    return "image bot"\nend\n')
             module_root = "Z:" + str(bot).replace("/", "\\")
             controller_id = "bot-session"
             hosted, hosted_list = bot_session_scripts(module_root)
@@ -193,15 +190,10 @@ class LoginProfileContract(unittest.TestCase):
             open_game_mock.assert_called()
             reported = json.loads(output.getvalue())["data"]["bot"]
             self.assertEqual(controller_id, reported["script_id"])
-            self.assertEqual(hosted["survival"], reported["survival_session_id"])
-            self.assertEqual(
-                {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
-                reported["behavior_sessions"],
-            )
-            self.assertEqual({kind: hosted[kind] for kind in ("equipment", "ap", "sp")}, reported["growth_sessions"])
+            self.assertEqual(hosted, reported["agent_sessions"])
+            self.assertEqual(str(bot / "agent_main.lua"), reported["script_file"])
             self.assertEqual(1, launch.call_count)
             self.assertIn('"plugin_root"', launch.call_args.kwargs["code"])
-            self.assertNotIn("survival_session_id", launch.call_args.kwargs["code"])
             self.assertIsNone(launch.call_args.kwargs["seconds"])
             self.assertTrue(launch.call_args.kwargs["wait_for_start"])
             self.assertEqual(str(bot), launch.call_args.kwargs["package_root"])
@@ -215,19 +207,14 @@ class LoginProfileContract(unittest.TestCase):
             reused = json.loads(output.getvalue())["data"]["bot"]
             self.assertTrue(reused["reused"])
             self.assertEqual(controller_id, reused["script_id"])
-            self.assertEqual(hosted["survival"], reused["survival_session_id"])
-            self.assertEqual(
-                {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
-                reused["behavior_sessions"],
-            )
+            self.assertEqual(hosted, reused["agent_sessions"])
             self.assertEqual(1, launch.call_count)
 
     def test_live_open_starts_maintenance_and_resumes_without_repeating_login(self) -> None:
         from .img_fixture import write_img
 
         bot = self.root / "image/bot"
-        bot.mkdir(parents=True)
-        (bot / "agent_main.lua").write_text("local function main(context)\nend\n")
+        write_agent_package(bot)
         mailbox = self.root / "bot"
         (mailbox / "queue/done").mkdir(parents=True)
         (mailbox / "queue/rejected").mkdir()
@@ -285,8 +272,7 @@ class LoginProfileContract(unittest.TestCase):
 
     def test_open_recovers_from_unanswered_stage_and_autostarts_without_replaying_selection(self) -> None:
         bot = self.root / "image" / "bot"
-        bot.mkdir(parents=True)
-        (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+        write_agent_package(bot)
         bot_state = self.root / "workbench" / "bot"
         (bot_state / "queue/done").mkdir(parents=True)
         (bot_state / "queue/rejected").mkdir()
@@ -347,8 +333,7 @@ class LoginProfileContract(unittest.TestCase):
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
-            patch("beidou_pilot.cli._await_hosted_sessions",
-                return_value={"survival_session_id": None, "behavior_sessions": {}, "growth_sessions": {}}),
+            patch("beidou_pilot.cli._await_agent_sessions", return_value={"agent_sessions": {}}),
             patch.object(Backend, "desktop") as desktop,
             patch.object(BridgeClient, "login_action") as select,
             patch.object(
@@ -441,8 +426,7 @@ class LoginProfileContract(unittest.TestCase):
 
     def test_open_does_not_replay_bot_admission_when_result_is_unknown(self) -> None:
         bot = self.root / "image" / "bot"
-        bot.mkdir(parents=True)
-        (bot / "main.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+        write_agent_package(bot)
         bot_state = self.root / "workbench" / "bot"
         (bot_state / "queue/done").mkdir(parents=True)
         (bot_state / "queue/rejected").mkdir()

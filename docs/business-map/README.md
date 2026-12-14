@@ -14,8 +14,9 @@
 | Lua 脚本执行 | 策略作者运行、观察和取消指定实例中的 tick 脚本 | 会话、档位调度与输入所有权；装载、等待、取消、终态及真实放键 | [script-execution.yaml](script-execution.yaml) |
 | 动作意图与效果确认 | 脚本作者通过 tick Lua 提交方向与动作意图并核对结果 | 共享 player、独立输入槽、运动观察、所属输入释放与效果边界；不提供寻路或内置打法 | [field-play.yaml](field-play.yaml) |
 | 世界交互与交易 | 操作者处理当前 NPC 正文和普通商店买卖 | 对话选择、当前窗口上下文、报价与交易结果核对；打开、推进、需决策时停下、买卖及关闭 | [world-interaction.yaml](world-interaction.yaml) |
-| 角色维护 | 操作者维护装备、复活、快捷键与补给，常驻机器人安全升级装备并分配 AP/SP | 装备实例比较、未来保护、安全换装、补给选择、比例交易、配置同步及各项变更的前提与结果确认 | [character-care.yaml](character-care.yaml) |
-| 伴游机器人应用策略 | 长期运行角色在无任务时避免站桩受击，并保持命令可抢占 | Lua 应用层模式、动态避险、击飞恢复和无路线时的有限反击；不改变客户端动作契约 | [companion-bot.yaml](companion-bot.yaml) |
+| 角色维护 | 操作者维护装备、复活、快捷键与养成 | 复活确认、装备槽和职业链、AP 与 SP 的结果核验 | [character-care.yaml](character-care.yaml) |
+| 主控维护 | 角色照料、换装、补给、清包与购装 | 现场需求、交易保护、返程和恢复条件 | [agent-care.yaml](agent-care.yaml) |
+| 伴游机器人应用策略 | 自动待机、跟随、导航与狩猎 | 目标切换、避险、移动与战斗；不改变客户端动作契约 | [companion-bot.yaml](companion-bot.yaml) |
 | 持续狩猎 | 角色独立选场，或与同图互见的实际游戏队友动态分区 | 选场、动态改道、入区、边界补位与退队或失联后恢复独立狩猎 | [hunt.yaml](hunt.yaml) |
 | Web 工作台控制台 | 浏览器操作者通过认证界面查看和控制单宿主工作台 | 游戏队伍和同图玩家列表、快捷动作与作业；登录会话、工作台 API 和远程控制的认证边界 | [web-console.yaml](web-console.yaml) |
 
@@ -40,10 +41,11 @@ GUI 与常驻原生事务共同构成角色维护支持面。Lua 执行管理通
 | 方向与动作意图提交及运动观察 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[shared/scripts/examples](../../shared/scripts/examples/) | 共享 player 与独立输入槽；派发、动画与游戏效果分别判断 |
 | 打开 NPC、推进对话、当前引用操作和窗口焦点 | 世界交互；[dialogs.py](../../cli/beidou_pilot/dialogs.py)、[ui.py](../../cli/beidou_pilot/ui.py) | 当前上下文与对话流程；任务、奖励与文本输入的选择由操作者确认 |
 | 买卖、数量框和关店 | 世界交互；[shop.py](../../cli/beidou_pilot/shop.py) | 普通交易和关闭流程；库存与金币双确认，未确认时先观察 |
-| 人工换装、常驻装备升级、复活与快捷键绑定 | 角色维护；[equipment.lua](../../bot/legacy/lib/equipment.lua)、[items.py](../../cli/beidou_pilot/items.py)、[hotkeys.py](../../cli/beidou_pilot/hotkeys.py)、[cli.py](../../cli/beidou_pilot/cli.py) | 人工 GUI 操作与常驻窄化原生换装分别确认；未来可用或未知装备默认保护 |
-| 按当前上限和武器补足四组核心补给，并机会性补足10个回城卷 | 角色维护；[bot_supply.py](../../tools/bot_supply.py)、[补给工具说明](../../tools/BOT_SUPPLY.md) | 完整商店选择、核心同比减量、剩余额度补储备、成交确认、配置同步和安全恢复判断；飞镖/子弹不支持 |
-| 常驻分配 AP 与 SP | 角色维护；[growth_admission.lua](../../bot/legacy/lib/growth_admission.lua)、[growth_resident.lua](../../bot/legacy/lib/growth_resident.lua)、[ap_guard.lua](../../bot/legacy/lib/ap_guard.lua)、[skill_allocator.lua](../../bot/legacy/lib/skill_allocator.lua) | 养成会话自主申请动作窗口；AP 使用原版自动规则，SP 按固化冒险家路线逐点确认；unknown 不重放 |
-| idle 野外避险与击飞后重选 | 伴游机器人应用策略；[默认待机](../../bot/lib/agent/idle_refuge.lua)、[旧版防御](../../bot/legacy/lib/idle.lua) | 默认版持续空闲后找平台或绳内点，随时让出控制；无路线时只有旧版会有限反击 |
+| 人工换装、自动装备升级、复活与快捷键绑定 | [角色维护](character-care.yaml)；[装备判断](../../bot/lib/equipment/init.lua)、[人工换装](../../cli/beidou_pilot/items.py)、[快捷键](../../cli/beidou_pilot/hotkeys.py) | 人工 GUI 操作和主控换装分别确认；未来可用或未知装备默认保护 |
+| 按现况补给、清包、购装及返程 | [主控维护](agent-care.yaml)；[补给计划](../../bot/lib/supply/plan.lua)、[交易核验](../../tools/BOT_SUPPLY.md) | 每轮核实实际库存、价格与回执；历史未决和保留装备仍受保护 |
+| 常驻分配 AP 与 SP | [职业模块](../../bot/lib/profession/init.lua)、[AP 核对](../../bot/lib/profession/ap_guard.lua)、[技能分配](../../bot/lib/profession/skill_allocator.lua) | 按目标职业链确定阶段，AP 使用原版自动规则，SP 逐点确认，未知不重放 |
+| 野外待机与击飞后重选 | [主控待机](../../bot/lib/agent/idle_refuge.lua) | 持续空闲后找平台或绳内点，随时让出控制；无路线时停止移动 |
+| 工作台指定任务 | [任务流程](script-execution.yaml)、[任务编排](../../cli/beidou_pilot/quest_supervisor.py)、[定向收集](../../bot/quest/hunt.lua) | 按目标缺口拾取，核对任务、背包和释放结果 |
 | tick 动作槽中的技能、恢复品与回城卷轴 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp) | 技能和恢复品提交持续意图；已验证回城卷轴走独立一次性事务，消耗、恢复与换图均由现场观察确认 |
 | 有限命令批次 | 既有领域入口；[cli.py](../../cli/beidou_pilot/cli.py) | 批次是同实例的有限编排，遇错即停；按键与技能命令已退役，动作写 tick Lua |
 | 截图及有界录制 | 观察支持；[desktop.py](../../cli/beidou_pilot/engines/desktop.py)、[record.py](../../cli/beidou_pilot/engines/record.py) | GUI 画面证据 |

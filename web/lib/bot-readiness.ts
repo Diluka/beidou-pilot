@@ -3,9 +3,15 @@ export interface BotReadiness {
   reason: string | null;
 }
 
+function unconfirmedSessions(reason: string | null) {
+  return reason === "unknown_script_running" || reason === "native_script_ambiguous" || reason === "native_scripts_invalid";
+}
+
 export function controllerStatus(readiness: BotReadiness | null) {
   if (readiness?.ready === true) return "机器人已就绪";
   if (readiness?.ready !== false) return "机器人状态未知";
+  if (readiness.reason === "legacy_bot_running") return "旧版机器人运行中";
+  if (unconfirmedSessions(readiness.reason)) return "脚本占用待核对";
   if (readiness.reason === "stale_bridge_state") return "机器人状态待确认";
   return readiness.reason === "state_stale" ? "机器人状态过期" : "机器人未就绪";
 }
@@ -38,6 +44,7 @@ export function botCommandAvailability(readiness: BotReadiness | null): {
   enabled: boolean;
   message: string;
   warning: boolean;
+  stopOnly?: true;
 } {
   if (!readiness) {
     return { enabled: false, message: "机器人就绪状态未知：正在查询当前角色。", warning: true };
@@ -50,6 +57,14 @@ export function botCommandAvailability(readiness: BotReadiness | null): {
     };
   }
   if (readiness.ready === false) {
+    if (readiness.reason === "legacy_bot_running" || unconfirmedSessions(readiness.reason)) {
+      return {
+        enabled: false, warning: true, stopOnly: true,
+        message: readiness.reason === "legacy_bot_running"
+          ? "旧版机器人仍在运行。请先停止当前动作，核对放键和未决操作后再关闭客户端并更新镜像。"
+          : "无法确认脚本占用情况。请先用 script status 核对当前会话和输入占用，不要重复启动机器人。",
+      };
+    }
     if (readiness.reason === "stale_bridge_state") {
       return {
         enabled: false,

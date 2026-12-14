@@ -33,6 +33,9 @@ nodes:
     aliases: [狩猎分析, 单人采样, 收益统计, 平台热度, 狩猎轨迹]
     anchors:
       - {kind: document, value: docs/HUNT_ANALYSIS.md, description: 样本边界、收益口径和使用方式。}
+      - {kind: file, value: bot/observation/map_heat_observer.lua, description: 独立观察站位，为同场狩猎发布短时有效的贡献奖励。}
+      - {kind: symbol, file: beidou-ijl15/ezorsia/AgentBridge.cpp, value: TickMapHeatObserver, description: 由原生客户端启动只读观察会话，不占动作槽。}
+      - {kind: file, value: bot/lib/observation/map_heat.lua, description: 区分角色、打法和地形，计算站位的有效时间与经验。}
       - {kind: file, value: bot/lib/hunt/observations.lua, description: 观察角色、指令、实地平台和怪物，独立核实贡献奖励。}
       - {kind: file, value: bot/lib/hunt/sampling.lua, description: 按角色和狩猎请求留存样本，交接或中断不续算。}
       - {kind: file, value: web/lib/hunt-statistics.ts, description: 按连续有效区间核算收益、时间和平台间的转移。}
@@ -88,7 +91,7 @@ flows:
     startsAt: request
     steps:
       - {id: request, kind: decision, name: 仍是同一轮有效狩猎吗, summary: 按主控会话、请求、角色、地图和场景区分。停止、替换或交接不延续旧轮。}
-      - {id: record, kind: action, name: 在角色本地记录观察, summary: 保留角色经验与金币、贡献奖励、当前阶段、队伍条件、站位和活怪观察。写入失败不阻塞游戏动作。}
+      - {id: record, kind: action, name: 在角色本地记录观察, summary: 保留角色经验与金币、贡献奖励、当前阶段、队伍条件、站位和活怪观察。写入失败不阻塞游戏动作。, notes: 只读观察会话独立于主控。贡献奖励必须匹配本轮、角色、地图和场景，过期或缺失时保持未知。站位热力另需 30 秒内三份有效奖励，不用它推断本轮击杀。}
       - {id: window, kind: decision, name: 相邻观察可以比较吗, summary: 核对时间、序号和运行条件，分别判断每项数据是否可用。}
       - {id: skip, kind: action, name: 标出缺口, summary: 不能证明的收益不填零，不能确认的区间不连接轨迹。}
       - {id: aggregate, kind: action, name: 累计有效区间, summary: 按有效时间计算速率，观察平台驻留、移动和怪物分布。}

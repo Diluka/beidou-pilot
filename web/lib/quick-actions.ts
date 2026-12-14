@@ -32,7 +32,7 @@ export function quickActionAvailability({ quick, botReady, submitting, jobActive
     move: inGame && botCommands,
     combat: inGame && botCommands,
     idle: inGame && !submitting,
-    supply: inGame && !busy,
+    supply: inGame && botCommands,
     revive: inGame && !busy && quick.hp === 0,
     quest: inGame && !busy,
   };
@@ -123,7 +123,7 @@ export function filterQuests(choices: QuestChoices, search: string): QuestChoice
   return { ...choices, accepted: choices.accepted.filter(matches), available: choices.available.filter(matches) };
 }
 
-export type SupplyStatus = "completed" | "already_full" | "partial";
+export type SupplyStatus = "completed" | "partial";
 
 export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"]): {
   message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string; supplyStatus?: SupplyStatus;
@@ -142,7 +142,7 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
     if (action === "party-invite" && data.status !== "dispatched") return null;
     if ((action === "party-leave" || action === "party-disband") && data.status !== "completed") return null;
     if (action === "supply") {
-      if (data.status !== "completed" && data.status !== "already_full" && data.status !== "partial") return null;
+      if (data.status !== "completed" && data.status !== "partial") return null;
       return { message: data.message, confirmed: true, supplyStatus: data.status };
     }
     if (action === "hunt") {
@@ -254,7 +254,7 @@ export function temporarySkillIssue(reason?: string) {
 }
 
 export function attackSkillChoices(targets: MoveTargets | null, value: string, hunt?: { kind: SkillKind; otherSelected: boolean }) {
-  // 独立战斗、沿途防御和旧版狩猎都只接受单体；旧版技能行没有 kind。
+  // 独立战斗、沿途防御和单栏狩猎都只接受单体；单栏技能行没有 kind。
   const skills = (targets?.skills ?? []).filter((skill) => hunt ? skill.kind === hunt.kind : skill.kind !== "area");
   const automatic = hunt?.kind === "area" ? targets?.autoAreaSkillId : targets?.autoSkillId;
   const preview = automatic === undefined ? (hunt ? " · 暂无可用技能" : "") : automatic === 0 ? " · 新手普攻" :
@@ -358,7 +358,7 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
     skills.sort((left, right) => left.id - right.id);
   }
   const targets: MoveTargets = { mapId: outer.map_id, options, mobs, skills };
-  // 未发布目录（旧版）与本图暂时没有候选是两种状态；数量来自同端快照，不重复累加。
+  // 未发布目录与本图暂时没有候选是两种状态；数量来自同端快照，不重复累加。
   if (outer.mob_filter_supported === true && Array.isArray(outer.mob_types)) {
     const byId = new Map<number, MobType>();
     for (const item of outer.mob_types) {

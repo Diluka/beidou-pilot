@@ -3,7 +3,7 @@
 
 每个航点表示"在 map 地图走到 (x,y) 传送门并按上"。航点表写入角色的
 `/work/bot/route.json`（宿主路径 `<workbench>/bot/route.json`），由
-`bot/travel.lua` 执行。world-map 图不含出租车/船等脚本交通；遇到
+`bot/quest/travel.lua` 执行。world-map 图不含出租车/船等脚本交通；遇到
 `no_route` 时本工具返回非零并由调用方人工分段。
 """
 

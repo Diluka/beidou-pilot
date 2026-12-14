@@ -22,7 +22,7 @@ from beidou_pilot.strategies import (
     override_tick_budget,
 )
 from beidou_pilot.strategy_scene import scene_context
-from .test_bridge import BridgeFiles, bot_controller_script, bot_session_scripts
+from .test_bridge import BridgeFiles, bot_controller_script, bot_session_scripts, write_agent_package
 
 
 POLICY = """--- 示例策略入口。
@@ -116,7 +116,7 @@ class LuaStrategyContract(unittest.TestCase):
                     error = json.loads(output)["error"]
                     if action == "start":
                         self.assertEqual((2, "image_bot_package_missing"), (code, error["code"]))
-                        self.assertEqual(str(self.files.root / "image/bot/main.lua"), error["details"]["path"])
+                        self.assertEqual(str(self.files.root / "image/bot/agent_main.lua"), error["details"]["path"])
                     else:
                         self.assertEqual((2, "usage"), (code, error["code"]))
             backend.assert_not_called()
@@ -125,12 +125,12 @@ class LuaStrategyContract(unittest.TestCase):
         scripts = self.files.root / "scripts"
         local_bot = scripts / "bot"
         image_bot = self.files.root / "image" / "bot"
-        for root, label in ((local_bot, "local bot"), (image_bot, "image bot")):
-            root.mkdir(parents=True)
-            (root / "main.lua").write_text(
-                f'-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\n    return "{label}"\nend\n',
-                encoding="utf-8",
-            )
+        local_bot.mkdir(parents=True)
+        (local_bot / "main.lua").write_text(
+            '-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\n    return "local bot"\nend\n',
+            encoding="utf-8",
+        )
+        write_agent_package(image_bot, 'local function main(context)\n    return "image bot"\nend\n')
         for arguments, duration, bot, label in (
             ([], None, image_bot, "image bot"),
             (["--seconds", "30"], 30, image_bot, "image bot"),
@@ -142,7 +142,7 @@ class LuaStrategyContract(unittest.TestCase):
 
             def launch(*args: object, **kwargs: object) -> dict:
                 self.files.state["scripts"] = [bot_controller_script(controller_id, module_root), *hosted_list]
-                return {"status": "running", "script_id": "dynamic"}
+                return {"status": "running", "script_id": controller_id}
 
             self.files.state["scripts"] = []
             with (
@@ -155,22 +155,13 @@ class LuaStrategyContract(unittest.TestCase):
                 code, output = self.cli("script", "start", *arguments)
                 self.assertEqual(0, code, output)
                 report = json.loads(output)["data"]
-                self.assertEqual(str(bot / "main.lua"), report["script_file"])
+                self.assertEqual(
+                    str(bot / ("agent_main.lua" if bot == image_bot else "main.lua")), report["script_file"]
+                )
+                bridge_launch.assert_called_once()
                 if bot == image_bot:
-                    self.assertEqual(hosted["survival"], report["survival_session_id"])
-                    self.assertEqual(
-                        {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
-                        report["behavior_sessions"],
-                    )
-                    self.assertEqual(
-                        {kind: hosted[kind] for kind in ("equipment", "ap", "sp")}, report["growth_sessions"]
-                    )
-                    bridge_launch.assert_called_once()
+                    self.assertEqual(hosted, report["agent_sessions"])
                     self.assertIn('"plugin_root"', bridge_launch.call_args.kwargs["code"])
-                    self.assertNotIn("survival_session_id", bridge_launch.call_args.kwargs["code"])
-                else:
-                    self.assertNotIn("survival_session_id", report)
-                    bridge_launch.assert_called_once()
                 self.assertEqual(str(bot), bridge_launch.call_args.kwargs["package_root"])
                 self.assertIn(f'return "{label}"', bridge_launch.call_args.kwargs["code"])
                 self.assertEqual(bot == image_bot, 'package.cpath = ""' in bridge_launch.call_args.kwargs["code"])
@@ -192,13 +183,13 @@ class LuaStrategyContract(unittest.TestCase):
                 self.assertEqual((2, "bot_input_contract_mismatch"), (code, json.loads(output)["error"]["code"]))
             launch.assert_not_called()
 
-    def test_image_quest_entry_uses_shared_root_despite_nested_lib(self) -> None:
+    def test_image_quest_entry_uses_shared_root(self) -> None:
         image_bot = self.files.root / "image" / "bot"
-        legacy = image_bot / "legacy"
-        (legacy / "lib").mkdir(parents=True)
-        (legacy / "lib" / "npc_approach.lua").write_text("return {}\n")
-        entry = legacy / "quest_approach.lua"
-        entry.write_text('local approach = require("legacy.lib.npc_approach")\nlocal function main(context)\nend\n')
+        (image_bot / "lib/quest").mkdir(parents=True)
+        (image_bot / "lib/quest/npc_approach.lua").write_text("return {}\n")
+        entry = image_bot / "quest/approach.lua"
+        entry.parent.mkdir()
+        entry.write_text('local approach = require("lib.quest.npc_approach")\nlocal function main(context)\nend\n')
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
             patch.object(BridgeClient, "run_script", return_value={}) as launch,

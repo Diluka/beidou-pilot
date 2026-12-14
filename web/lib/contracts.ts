@@ -316,6 +316,9 @@ export function parseActionRequest(value: unknown): ActionRequest {
     if (input.avoidDamage !== undefined && typeof input.avoidDamage !== "boolean") {
       throw new Error("「尽量不受伤害」偏好必须是布尔值。");
     }
+    if (input.avoidDamage && (kind === "map" || kind === "point")) {
+      throw new Error("前往地图或配置地点不支持沿途防御，请改选当前地图参照物。");
+    }
     const skillId = parseOptionalSkillId(input.skillId);
     const proximityRange = parseOptionalProximityRange(input.proximityRange, skillId);
     if (skillId !== undefined && !input.avoidDamage) throw new Error("指定沿途攻击技能时请勾选「尽量不受伤害」。");

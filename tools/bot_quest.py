@@ -13,15 +13,16 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from observer.observe_clients import ObserverError, main_worktree  # noqa: E402
 from quest_data import QuestDataError, QuestImages, quest_definition  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_QUEST_DIRECTORY = REPO_ROOT / "private/client-assets/client/BeiDou-Client/Data/Quest"
 
 
 class QuestToolError(Exception):
@@ -39,9 +40,12 @@ def workbench(workbench_name: str, *arguments: str) -> subprocess.CompletedProce
 
 
 def role_directory(workbench_name: str) -> Path:
-    if not (workbench_name.startswith("live/") or workbench_name.startswith("dev/")):
+    if not re.fullmatch(r"(?:live|dev)/[A-Za-z0-9][A-Za-z0-9_.-]*", workbench_name):
         raise QuestToolError(f"工作台必须是 live/NAME 或 dev/NAME：{workbench_name}")
-    return REPO_ROOT / "private/workbenches" / workbench_name
+    role = main_worktree(REPO_ROOT) / "private/workbenches" / workbench_name
+    if not role.is_dir() or role.resolve() != role or (role / "bot").is_symlink():
+        raise QuestToolError(f"工作台不存在或目录不属于当前角色：{workbench_name}")
+    return role
 
 
 def inspect_quests(workbench_name: str) -> list[dict[str, object]]:
@@ -80,21 +84,23 @@ def write_conf(
     ]
     if heal_item is not None:
         lines.append(f"heal_item={heal_item}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    temporary = path.with_suffix(".hunt.tmp")
+    temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    temporary.replace(path)
     return path
 
 
 def run_hunt(workbench_name: str, seconds: int) -> None:
     result = workbench(
-        workbench_name, "script", "run", "/opt/beidou-pilot/bot/legacy/quest_hunt.lua", "--seconds", str(seconds)
+        workbench_name, "script", "run", "/opt/beidou-pilot/bot/quest/hunt.lua", "--seconds", str(seconds)
     )
     if result.returncode != 0:
-        raise QuestToolError(f"quest_hunt 执行失败：{result.stdout[-500:] or result.stderr[-500:]}")
+        raise QuestToolError(f"任务狩猎执行失败：{result.stdout[-500:] or result.stderr[-500:]}")
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--quest-directory", type=Path, default=DEFAULT_QUEST_DIRECTORY, help="原版 Data/Quest 目录")
+    parser.add_argument("--quest-directory", type=Path, help="原版 Data/Quest 目录，默认使用主检出共享游戏资源")
     sub = parser.add_subparsers(dest="command", required=True)
     objectives = sub.add_parser("objectives", help="列出已开始任务的击杀目标")
     objectives.add_argument("workbench")
@@ -114,8 +120,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "progress":
+            print(json.dumps(quest_progress(args.workbench, args.quest_id), ensure_ascii=False))
+            return 0
+        directory = args.quest_directory
+        if directory is None:
+            resources = main_worktree(REPO_ROOT) / "private/workbenches/config/resources.json"
+            try:
+                data = json.loads(resources.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise QuestToolError("无法读取主检出共享资源配置，请核对工作台或指定 --quest-directory。") from error
+            if (
+                not isinstance(data, dict)
+                or not isinstance(data.get("game_data"), str)
+                or not data["game_data"].strip()
+            ):
+                raise QuestToolError("工作台资源配置缺少 game_data。")
+            directory = resources.parent / data["game_data"] / "Quest"
+        images = QuestImages(directory)
         if args.command == "objectives":
-            images = QuestImages(args.quest_directory)
             started = [record for record in inspect_quests(args.workbench) if record.get("state") == "started"]
             definitions = []
             for record in started:
@@ -128,11 +151,7 @@ def main(argv: list[str] | None = None) -> int:
                 definitions.append(definition)
             print(json.dumps(definitions, ensure_ascii=False, indent=2))
             return 0
-        if args.command == "progress":
-            print(json.dumps(quest_progress(args.workbench, args.quest_id), ensure_ascii=False))
-            return 0
         if args.command == "hunt":
-            images = QuestImages(args.quest_directory)
             definition = quest_definition(images, args.quest_id)
             objectives = definition.get("objectives") or []
             if not objectives:
@@ -153,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
             return 0
-    except QuestToolError as error:
+    except (QuestToolError, QuestDataError, ObserverError) as error:
         print(f"任务打怪失败：{error}", file=sys.stderr)
         return 1
     parser.error("未知子命令")

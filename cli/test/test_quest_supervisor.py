@@ -15,11 +15,12 @@ from beidou_pilot.errors import ClientError
 from beidou_pilot.quest_catalog import ItemCondition, Objective, Prerequisite, QuestRecord
 
 
-TRAVEL_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "legacy" / "travel.lua")
-QUEST_APPROACH_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "legacy" / "quest_approach.lua")
-QUEST_HUNT_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "legacy" / "quest_hunt.lua")
-SAFE_SPOT_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "legacy" / "safe_spot.lua")
-MOVEMENT_PROBE_SCRIPT = str(quest_supervisor.IMAGE_BOT_ROOT / "legacy" / "movement_probe.lua")
+QUEST_SCRIPTS = quest_supervisor.IMAGE_BOT_ROOT / "quest"
+TRAVEL_SCRIPT = str(QUEST_SCRIPTS / "travel.lua")
+QUEST_APPROACH_SCRIPT = str(QUEST_SCRIPTS / "approach.lua")
+QUEST_HUNT_SCRIPT = str(QUEST_SCRIPTS / "hunt.lua")
+SAFE_SPOT_SCRIPT = str(QUEST_SCRIPTS / "safe_spot.lua")
+MOVEMENT_PROBE_SCRIPT = str(QUEST_SCRIPTS / "movement_probe.lua")
 
 
 def response(command: str, data: dict[str, object]) -> dict[str, object]:
@@ -178,7 +179,10 @@ class FakeCli:
         self.release_on_cancel = release_on_cancel
         self.hunt_progress = hunt_progress
         self.calls: list[list[str]] = []
-        self.script = {"id": "a" * 32, "status": "running", "control_released": False} if running_script else None
+        self.script = {
+            "id": "a" * 32, "status": "running", "control_released": False,
+            "module_root": r"Z:\opt\beidou-pilot\bot", "modules": [{"name": "lib.agent.manager"}],
+        } if running_script else None
 
     def __call__(self, arguments: list[str], _timeout: float) -> dict[str, object]:
         self.calls.append(arguments)
@@ -284,6 +288,8 @@ class FakeCli:
         if arguments[:3] == ["script", "start", QUEST_HUNT_SCRIPT]:
             self.script = {
                 "id": "c" * 32,
+                "module_root": r"Z:\opt\beidou-pilot\bot",
+                "modules": [{"name": "lib.quest.combat"}],
                 "status": "failed" if self.hunt_failure else "running",
                 "control_released": self.hunt_failure is not None,
             }
@@ -299,7 +305,10 @@ class FakeCli:
             )
         if arguments[:3] == ["script", "run", SAFE_SPOT_SCRIPT]:
             if self.safe_run_timeout:
-                self.script = {"id": "d" * 32, "status": "running", "control_released": False}
+                self.script = {
+                    "id": "d" * 32, "status": "running", "control_released": False,
+                    "module_root": r"Z:\opt\beidou-pilot\bot", "modules": [{"name": "lib.quest.refuge"}],
+                }
                 raise quest_supervisor.SupervisorError("safe spot timeout", uncertain=True)
             if self.safe_failure:
                 return {
@@ -914,7 +923,7 @@ class QuestSupervisorContract(unittest.TestCase):
                     fake.calls.append(arguments)
                     return response(
                         "inspect",
-                        {"items": [], "equipped": [{"item_id": 1042003, "quantity": 1}]},
+                        {"native_values_valid": True, "items": [], "equipped": [{"item_id": 1042003, "quantity": 1}]},
                     )
                 return fake(arguments, timeout)
 
@@ -1003,6 +1012,31 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertIn("mob_ids=130100", quest_conf)
         self.assertIn("item_targets=4000003:3", quest_conf)
 
+    def test_item_collection_stops_on_actual_inventory_and_checks_release_before_delivery(self) -> None:
+        quest = replace(
+            QUEST_2132,
+            objectives=(Objective("item", 4000003, 3),),
+            referenced_mobs=(130100,),
+            referenced_maps=(101020000,),
+        )
+        for valid in (True, False):
+            with self.subTest(valid=valid), tempfile.TemporaryDirectory() as temporary:
+                fake = FakeCli(progress="", hunt_progress="")
+                supervisor = self.make_supervisor(Path(temporary), fake, quest)
+
+                def runner(args, timeout):
+                    reply = fake(args, timeout)
+                    if args == ["inspect", "inventory"] and fake.script is not None:
+                        reply["data"].update(native_values_valid=valid, items=[{"item_id": 4000003, "quantity": 3}])
+                    return reply
+
+                supervisor.runner = runner
+                result = supervisor.process(quest_supervisor.QuestRequest("collect", "web", "2132"))
+                self.assertEqual(result.status, "success" if valid else "unknown")
+                self.assertEqual(1, sum(args[:3] == ["script", "start", QUEST_HUNT_SCRIPT] for args in fake.calls))
+                self.assertTrue(fake.script["control_released"])
+                self.assertEqual(any(args[0] == "talk" for args in fake.calls), valid)
+
     def test_item_collection_with_multiple_text_references_stops_before_control(self) -> None:
         item_quest = replace(
             QUEST_2132,
@@ -1033,7 +1067,7 @@ class QuestSupervisorContract(unittest.TestCase):
             def owned_item(arguments: list[str], timeout: float) -> dict[str, object]:
                 if arguments == ["inspect", "inventory"]:
                     fake.calls.append(arguments)
-                    return response("inspect", {"items": [{"item_id": 4000003, "quantity": 1}], "equipped": []})
+                    return response("inspect", {"native_values_valid": True, "items": [{"item_id": 4000003, "quantity": 1}], "equipped": []})
                 return fake(arguments, timeout)
 
             self.write_bot_config(root)
@@ -1162,16 +1196,16 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertIn(["script", "cancel", "--session", "d" * 32], fake.calls)
         self.assertFalse(lease_exists)
 
-    def test_handoff_cancels_and_checks_dynamic_before_ending_survival(self) -> None:
+    def test_handoff_cancels_agent_manager_before_its_executors_and_checks_release(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             supervisor = self.make_supervisor(Path(temporary), FakeCli())
-            dynamic = {"id": "dynamic", "status": "running", "control_released": False}
-            guard = {**dynamic, "id": "survival", "module_root": r"Z:\opt\beidou-pilot\bot",
-                     "modules": [{"name": "lib.survival"}]}
-            before = {"script": dynamic, "scripts": [guard, dynamic], "held_keys": ["left", "use_item"]}
-            ends = [{**script, "status": "cancelled", "control_released": True} for script in (dynamic, guard)]
+            manager = {"id": "manager", "status": "running", "control_released": False,
+                       "module_root": r"Z:\opt\beidou-pilot\bot", "modules": [{"name": "lib.agent.manager"}]}
+            worker = {**manager, "id": "worker", "modules": [{"name": "lib.movement.executor"}]}
+            before = {"script": worker, "scripts": [worker, manager], "held_keys": ["left"]}
+            ends = [{**script, "status": "cancelled", "control_released": True} for script in (manager, worker)]
             after = {"script": ends[-1], "scripts": ends, "held_keys": []}
-            request = quest_supervisor.QuestRequest("survival-handoff", "玩家", "2132")
+            request = quest_supervisor.QuestRequest("agent-handoff", "玩家", "2132")
             with (
                 patch.object(supervisor, "_script_status", side_effect=[before, after]),
                 patch.object(supervisor, "_write_fence"),
@@ -1180,7 +1214,22 @@ class QuestSupervisorContract(unittest.TestCase):
                 ]) as call,
             ):
                 supervisor._ensure_lua_released(request, "handoff")
-            self.assertEqual(["dynamic", "survival"], [invocation.args[0][-1] for invocation in call.call_args_list])
+            self.assertEqual(["manager", "worker"], [invocation.args[0][-1] for invocation in call.call_args_list])
+
+    def test_handoff_refuses_unrelated_ambiguous_or_orphaned_occupants_before_any_cancel(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fake = FakeCli(running_script=True)
+            supervisor = self.make_supervisor(Path(temporary), fake)
+            manager = fake.script
+            worker = {**manager, "id": "worker", "modules": [{"name": "lib.movement.executor"}]}
+            probe = {**manager, "id": "probe", "module_root": "/work/scripts/probe"}
+            quest = {**manager, "id": "another", "modules": [{"name": "lib.quest.combat"}]}
+            for scripts in ([probe], [manager, worker, probe], [manager, dict(manager, id="second")], [worker], [quest]):
+                with self.subTest(scripts=scripts), patch.object(
+                    supervisor, "_script_status", return_value={"scripts": scripts, "held_keys": []}
+                ), self.assertRaises(quest_supervisor.SupervisorError):
+                    supervisor._ensure_lua_released(quest_supervisor.QuestRequest("busy", "玩家", "2132"), "handoff")
+            self.assertFalse(fake.calls)
 
     def test_released_rejects_terminal_session_without_release_confirmation(self) -> None:
         report = {
@@ -1194,6 +1243,23 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertFalse(quest_supervisor.QuestSupervisor._released(report))
         report["scripts"][1] = {"id": "y", "status": "rejected", "control_released": True}
         self.assertTrue(quest_supervisor.QuestSupervisor._released(report))
+
+    def test_foreign_cancellation_receipt_retains_control_and_blocks_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fake = FakeCli(running_script=True)
+            supervisor = self.make_supervisor(Path(temporary), fake)
+
+            def runner(args, timeout):
+                reply = fake(args, timeout)
+                if args[:2] == ["script", "cancel"]:
+                    reply["data"]["script"]["id"] = "another-session"
+                return reply
+
+            supervisor.runner = runner
+            result = supervisor.process(quest_supervisor.QuestRequest("late-receipt", "web", "2132"))
+            self.assertEqual(result.status, "unknown")
+            self.assertTrue(supervisor.control_lease_path.exists())
+            self.assertFalse(any(args[:2] in (["script", "start"], ["script", "run"]) for args in fake.calls))
 
     def test_low_supply_runs_safe_spot_and_reports_confirmation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1261,6 +1327,29 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual(2, len(approach_calls))
         for call in approach_calls:
             self.assertIn(["--budget-ms", "500"], [call[index : index + 2] for index in range(len(call) - 1)])
+
+    def test_approach_opening_target_page_does_not_send_another_talk(self) -> None:
+        for npc in (1032001, 999):
+            with self.subTest(npc=npc), tempfile.TemporaryDirectory() as temporary:
+                fake = FakeCli(progress="008")
+                supervisor = self.make_supervisor(Path(temporary), fake)
+
+                def runner(args, timeout):
+                    reply = fake(args, timeout)
+                    if args[:3] == ["script", "run", QUEST_APPROACH_SCRIPT]:
+                        reply["data"]["script"]["return_reason"] = "target_dialog_opened"
+                        fake.dialog_open = True
+                        fake.dialog_choices = ["新手法师的第一次修炼 (可完成)"]
+                    elif args == ["dialog", "read"] and fake.dialog_open:
+                        reply["data"].update(npc_id=npc, focused_talk_dialog_open=True,
+                                             registered_talk_dialog_open=True, registered_talk_count=1)
+                    return reply
+
+                supervisor.runner = runner
+                result = supervisor.process(quest_supervisor.QuestRequest("approach-open", "web", "2132"))
+                self.assertEqual(result.status, "success" if npc == 1032001 else "unknown")
+                self.assertFalse(any(args[0] == "talk" for args in fake.calls))
+                self.assertEqual(any(args[:2] == ["dialog", "select"] for args in fake.calls), npc == 1032001)
 
     def test_direct_accept_prompt_selects_verified_confirmation_before_hunt(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1451,14 +1540,18 @@ class QuestSupervisorContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             supervisor = self.make_supervisor(root, FakeCli())
-            request = quest_supervisor.QuestRequest("lease-1", "玩家", "2132")
+            request = quest_supervisor.QuestRequest("lease-1", "玩家", "2132", character_id=7)
+            previous_character = os.environ.get(control_lease.CHARACTER_ENV)
             with supervisor._workflow_control(request):
                 lease = json.loads(supervisor.control_lease_path.read_text(encoding="utf-8"))
                 self.assertEqual(os.environ[control_lease.TOKEN_ENV], lease["token"])
+                self.assertEqual(os.environ[control_lease.CHARACTER_ENV], "7")
                 with patch.dict(os.environ, {control_lease.TOKEN_ENV: "other-token"}):
                     with self.assertRaises(ClientError):
                         control_lease.require_control_lease_owner(supervisor.control_lease_path)
             self.assertFalse(supervisor.control_lease_path.exists())
+
+            self.assertEqual(os.environ.get(control_lease.CHARACTER_ENV), previous_character)
 
     def test_next_workflow_recovers_retained_lease_with_original_token(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1532,7 +1625,7 @@ class QuestSupervisorContract(unittest.TestCase):
             root = Path(temporary)
             lease = root / "state/maple-input.lease"
             lease.parent.mkdir(parents=True)
-            lease.write_text('{"token":"legacy","run_id":"test-run"}\n', encoding="utf-8")
+            lease.write_text('{"token":"ownerless","run_id":"test-run"}\n', encoding="utf-8")
             supervisor = self.make_supervisor(root, FakeCli())
             try:
                 self.assertTrue(lease.exists())
@@ -1584,7 +1677,10 @@ class QuestSupervisorContract(unittest.TestCase):
                 '"pid":1,"created_ms":1}\n', encoding="utf-8"
             )
             fake = FakeCli()
-            fake.script = {"id": "terminal", "status": "failed", "control_released": False}
+            fake.script = {
+                "id": "terminal", "status": "failed", "control_released": False,
+                "module_root": r"Z:\opt\beidou-pilot\bot", "modules": [{"name": "lib.quest.combat"}],
+            }
             supervisor = self.make_supervisor(root, fake)
             try:
                 self.assertTrue(lease.exists())

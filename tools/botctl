@@ -45,30 +45,69 @@ def get_scripts(data):
     return scripts
 
 
-def has_bundled_module(script, names):
-    if isinstance(names, str):
-        names = (names,)
-    return (
-        isinstance(script.get("module_root"), str)
-        and script["module_root"].replace("\\", "/").removeprefix("Z:") == "/opt/beidou-pilot/bot"
-        and any(isinstance(module, dict) and module.get("name") in names for module in script.get("modules", []))
-    )
+IMAGE_BOT = "/opt/beidou-pilot/bot"
+AGENT_EXECUTORS = {"lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor", "lib.combat_executor"}
+# 只用于识别、停止尚未更新的实例。旧镜像曾把同一组模块放在包根或 legacy 子目录。
+OLD_BEHAVIORS = {
+    "lib.idle_resident",
+    "lib.navigate_resident",
+    "lib.follow_resident",
+    "lib.hunt_resident",
+}
+OLD_WORKERS = OLD_BEHAVIORS | {"lib.growth_resident", "lib.growth_admission"}
+TERMINAL = ("completed", "cancelled", "failed", "rejected")
 
 
-LEGACY_PREFIX = ("legacy.", "")
-SURVIVAL_MODULES = tuple(prefix + "lib.survival" for prefix in LEGACY_PREFIX)
-GROWTH_MODULES = tuple(prefix + "lib.growth_resident" for prefix in LEGACY_PREFIX)
-BEHAVIOR_MODULES = tuple(
-    prefix + f"lib.{kind}_resident" for kind in ("idle", "navigate", "follow", "hunt") for prefix in LEGACY_PREFIX
-)
-PLUGIN_HOST_MODULES = tuple(prefix + "lib.plugin_host" for prefix in LEGACY_PREFIX)
-GROWTH_ADMISSION_MODULES = tuple(prefix + "lib.growth_admission" for prefix in LEGACY_PREFIX)
-AGENT_EXECUTORS = ("lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor", "lib.combat_executor")
-
-
-def is_agent_sidecar(script):
-    # 与镜像内 bot_package 的判定一致，主控加载调度模块时也只能算主控。
-    return has_bundled_module(script, AGENT_EXECUTORS) and not has_bundled_module(script, "lib.agent.manager")
+def active_bot_sessions(scripts):
+    """识别一组同源会话；取消顺序为主控、子会话、旧版生存保障。"""
+    manager = None
+    workers = []
+    behaviors = set()
+    guard = None
+    group = None
+    for script in scripts:
+        if script.get("status") in TERMINAL and script.get("control_released") is True:
+            continue
+        root, modules = script.get("module_root"), script.get("modules")
+        if script.get("status") != "running" or not isinstance(root, str) or not isinstance(modules, list):
+            raise ValueError("unknown_script_running")
+        root = root.replace("\\", "/").removeprefix("Z:").rstrip("/")
+        names = {m["name"] for m in modules if isinstance(m, dict) and isinstance(m.get("name"), str)}
+        session = script.get("id")
+        if not isinstance(session, str) or not session:
+            raise ValueError("native_scripts_invalid")
+        # 主控本身也可能引用调度模块；旧待命子会话同样会加载 lib.idle。
+        if root == IMAGE_BOT and ("lib.agent.manager" in names or names & AGENT_EXECUTORS):
+            family = "agent"
+            main = "lib.agent.manager" in names
+        elif root in (IMAGE_BOT, "/work/scripts/bot"):
+            family = "legacy"
+            names = {name.removeprefix("legacy.") for name in names}
+            main = "lib.plugin_host" in names or ("lib.idle" in names and not names & OLD_WORKERS)
+            if not main and not names & OLD_WORKERS and "lib.survival" not in names:
+                raise ValueError("unknown_script_running")
+            if names & behaviors:
+                raise ValueError("native_script_ambiguous")
+            behaviors.update(names & OLD_BEHAVIORS)
+        else:
+            raise ValueError("unknown_script_running")
+        if group is not None and group != (root, family):
+            raise ValueError("native_script_ambiguous")
+        group = root, family
+        if main:
+            if manager is not None:
+                raise ValueError("native_script_ambiguous")
+            manager = session
+        elif family == "legacy" and "lib.survival" in names:
+            if guard is not None:
+                raise ValueError("native_script_ambiguous")
+            guard = session
+        else:
+            workers.append(session)
+    sessions = ([manager] if manager else []) + workers + ([guard] if guard else [])
+    if len(set(sessions)) != len(sessions):
+        raise ValueError("native_script_ambiguous")
+    return group[1] if group else None, manager, sessions
 
 
 def hunt_scope(snapshot):
@@ -86,9 +125,6 @@ def hunt_scope(snapshot):
 
 
 def bot_readiness(data, state_path, now_ms):
-    queue = state_path.parent / "queue"
-    if not (queue / "done").is_dir() or not (queue / "rejected").is_dir():
-        return False, "mailbox_missing", False
     instance_id, run_id = data.get("instance_id"), data.get("run_id")
     if not isinstance(instance_id, str) or not instance_id or not isinstance(run_id, str) or not run_id:
         return False, "native_identity_missing", False
@@ -96,30 +132,18 @@ def bot_readiness(data, state_path, now_ms):
         scripts = get_scripts(data)
     except ValueError:
         return False, "native_scripts_invalid", False
-    bot_roots = (
-        "/opt/beidou-pilot/bot",
-        "Z:/opt/beidou-pilot/bot",
-        "/work/scripts/bot",
-        "Z:/work/scripts/bot",
-    )
-    running_bots = [
-        candidate
-        for candidate in scripts
-        if candidate.get("status") == "running"
-        and candidate.get("error") is None
-        and isinstance(candidate.get("module_root"), str)
-        and candidate["module_root"].replace("\\", "/").rstrip("/") in bot_roots
-        and not has_bundled_module(candidate, SURVIVAL_MODULES)
-        and not has_bundled_module(candidate, GROWTH_MODULES)
-        and not any(has_bundled_module(candidate, name) for name in BEHAVIOR_MODULES)
-        and not is_agent_sidecar(candidate)
-        # R2：主控插件主机启动的非 legacy 调度会话不算另一个 Bot。
-        and not (
-            has_bundled_module(candidate, GROWTH_ADMISSION_MODULES)
-            and not has_bundled_module(candidate, PLUGIN_HOST_MODULES)
-        )
-    ]
-    native_bot_running = len(running_bots) == 1
+    try:
+        family, manager, sessions = active_bot_sessions(scripts)
+    except ValueError as error:
+        return False, str(error), False
+    if family == "legacy":
+        return False, "legacy_bot_running", False
+    if sessions and not manager:
+        return False, "unknown_script_running", False
+    queue = state_path.parent / "queue"
+    if not (queue / "done").is_dir() or not (queue / "rejected").is_dir():
+        return False, "mailbox_missing", False
+    native_bot_running = manager is not None
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -145,15 +169,14 @@ def bot_readiness(data, state_path, now_ms):
     if len(matching) != 1:
         return False, "native_script_ambiguous", False
     script = matching[0]
-    module_root = script.get("module_root")
-    if not isinstance(module_root, str) or module_root.replace("\\", "/").rstrip("/") not in bot_roots:
-        return False, "module_root_mismatch", False
     if script.get("status") != "running":
         if native_bot_running:
             return False, "session_mismatch", True
         reason = script.get("reason") or script.get("error")
         reason = reason if isinstance(reason, str) and reason else "script_not_running"
         return False, reason, False
+    if session_id != manager:
+        return False, "session_mismatch", native_bot_running
     error = script.get("error")
     if error is not None:
         return False, error if isinstance(error, str) and error else "script_error", False
@@ -165,14 +188,11 @@ def bot_readiness(data, state_path, now_ms):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Manage a bot using workbench script lifecycle")
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("install", "start", "legacy", "status", "ready", "stop", "logs", "targets"):
+    for command in ("install", "start", "status", "ready", "stop", "logs", "targets"):
         item = sub.add_parser(command)
         item.add_argument("name")
         if command == "logs":
             item.add_argument("--lines", type=int, default=50)
-    plan = sub.add_parser("plan")
-    plan.add_argument("name")
-    plan.add_argument("--hunt-map", type=int, required=True)
     send = sub.add_parser("send")
     send.add_argument("name")
     send.add_argument("--kind", required=True, choices=("follow", "hunt", "stay", "status", "stop"))
@@ -208,97 +228,6 @@ def main(argv=None):
             return False, "workbench_status_invalid", False
         return bot_readiness(data, role / "bot/state.json", time.time_ns() // 1_000_000)
 
-    if args.command == "plan":
-        if args.hunt_map < 0:
-            parser.error("--hunt-map 必须是非负地图号")
-        bot_dir = role / "bot"
-        if not bot_dir.is_dir():
-            print("机器人目录不存在，请先 install", file=sys.stderr)
-            return 1
-        plan_path = bot_dir / "plan.conf"
-        lines = plan_path.read_text(encoding="utf-8").splitlines() if plan_path.exists() else []
-        safe_lines = [line for line in lines if line.partition("=")[0].strip() == "safe_map"]
-        safe_maps = [
-            match.group(1)
-            for line in safe_lines
-            if (match := re.fullmatch(r"\s*safe_map\s*=\s*(\d+)\s*", line)) is not None
-        ]
-        if safe_lines and not (len(safe_lines) == len(safe_maps) == 1):
-            print("角色计划 safe_map 非法或不唯一；补给未配置", file=sys.stderr)
-            return 1
-        safe_map = int(safe_maps[0]) if safe_maps else None
-        scene = subprocess.run(
-            [str(ROOT / "workbenches/workbench"), args.name, "inspect", "scene"],
-            text=True,
-            capture_output=True,
-        )
-        if scene.returncode:
-            sys.stderr.write(scene.stderr)
-            return scene.returncode
-        try:
-            data = read_response(scene.stdout)
-            start = data.get("map_id")
-            if type(start) is not int or start < 0:
-                raise ValueError("当前场景没有有效的 map_id")
-        except ValueError as error:
-            print(f"无法读取当前地图：{error}", file=sys.stderr)
-            return 1
-        route = subprocess.run(
-            [sys.executable, str(WORKTREE / "tools/bot_route.py"), args.name, str(start), str(args.hunt_map)],
-            text=True,
-            capture_output=True,
-        )
-        if route.returncode:
-            sys.stderr.write(route.stderr)
-            return route.returncode
-        revision = str(time.time_ns())
-        supply = None
-        if safe_map is not None:
-            supply = subprocess.run(
-                [
-                    sys.executable,
-                    str(WORKTREE / "tools/bot_supply.py"),
-                    "render-plan",
-                    args.name,
-                    "--hunt-map",
-                    str(args.hunt_map),
-                    "--safe-map",
-                    str(safe_map),
-                    "--plan-revision",
-                    revision,
-                ],
-                text=True,
-                capture_output=True,
-            )
-            if supply.returncode:
-                sys.stderr.write(supply.stderr)
-                return supply.returncode
-            if not supply.stdout.startswith("version=2\n"):
-                print("补给规划没有返回 version=2 配置，未发布", file=sys.stderr)
-                return 1
-        lines = [line for line in lines if line.partition("=")[0].strip() not in ("hunt_map", "route", "plan_revision")]
-        lines.extend((f"hunt_map={args.hunt_map}", f"plan_revision={revision}"))
-        replacements = [
-            (bot_dir / "route.json", route.stdout),
-            (plan_path, "\n".join(lines) + "\n"),
-        ]
-        if supply is not None:
-            replacements.append((bot_dir / "supply.conf", supply.stdout))
-        prepared: list[tuple[Path, Path]] = []
-        try:
-            for path, content in replacements:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", dir=bot_dir, prefix=".plan-", delete=False
-                ) as file:
-                    temporary = Path(file.name)
-                    file.write(content)
-                prepared.append((temporary, path))
-            for temporary, path in prepared:
-                os.replace(temporary, path)
-        finally:
-            for temporary, _path in prepared:
-                temporary.unlink(missing_ok=True)
-        return 0
     if args.command == "install":
         if not role.is_dir() or role.resolve() != role:
             print("工作台须为所属分区内的现存目录。", file=sys.stderr)
@@ -307,8 +236,6 @@ def main(argv=None):
             (role / "bot/queue/done").mkdir(parents=True, exist_ok=True)
             (role / "bot/queue/rejected").mkdir(parents=True, exist_ok=True)
             (role / "bot/maps").mkdir(parents=True, exist_ok=True)
-            for status in ("ready", "pending", "done", "unknown"):
-                (role / "bot/equipment-sales" / status).mkdir(parents=True, exist_ok=True)
         except OSError as error:
             print(f"无法准备机器人邮箱或数据目录：{error}", file=sys.stderr)
             return 1
@@ -408,11 +335,6 @@ def main(argv=None):
                 return 1
         sys.stdout.write(raw)
         return 0
-    if args.command == "legacy":
-        result = call("start", "--legacy")
-        sys.stdout.write(result.stdout)
-        sys.stderr.write(result.stderr)
-        return result.returncode
     if args.command == "start":
         result = call("start")
         sys.stdout.write(result.stdout)
@@ -434,81 +356,16 @@ def main(argv=None):
         if state.exists():
             print(state.read_text())
         return 0
-    command = data.get("command")
-    command = command if isinstance(command, dict) else {}
-    active = [script for script in scripts if script.get("status") == "running"]
-    command_session = command.get("script_id") if command.get("status") == "running" else None
-    protection = [script for script in active if has_bundled_module(script, "lib.survival")]
-    behavior = [script for script in active if any(has_bundled_module(script, name) for name in BEHAVIOR_MODULES)]
-    growth = [script for script in active if has_bundled_module(script, "lib.growth_resident")]
-    plugins = [
-        script
-        for script in active
-        if has_bundled_module(script, "lib.growth_admission") and not has_bundled_module(script, "lib.plugin_host")
-    ]
-    managers = [script for script in active if has_bundled_module(script, "lib.agent.manager")]
-    agent_sidecars = [script for script in active if is_agent_sidecar(script)]
-    if managers:
-        if len(managers) != 1 or any(
-            script.get("module_root") != managers[0].get("module_root") for script in agent_sidecars
-        ):
-            print("新执行框架会话身份不唯一；未执行取消", file=sys.stderr)
-            return 1
-        sessions = [script.get("id") for script in (*managers, *agent_sidecars)]
-        sessions = [session for session in sessions if isinstance(session, str) and session]
-        if not sessions:
-            print("无法确定新执行框架会话；未执行取消", file=sys.stderr)
-            return 1
-        for session in sessions:
-            cancelled = call("cancel", "--session", session)
-            sys.stdout.write(cancelled.stdout)
-            sys.stderr.write(cancelled.stderr)
-            if cancelled.returncode:
-                return cancelled.returncode
-        verify = call("status")
-        sys.stdout.write(verify.stdout)
-        sys.stderr.write(verify.stderr)
-        if verify.returncode:
-            return verify.returncode
-        try:
-            final = read_response(verify.stdout)
-            all_scripts = get_scripts(final)
-            for session in sessions:
-                matching = [script for script in all_scripts if script.get("id") == session]
-                if len(matching) != 1:
-                    raise ValueError("取消后未找到唯一的脚本终态")
-                if matching[0].get("status") == "running" or matching[0].get("control_released") is not True:
-                    raise ValueError("脚本终态或 control_released 未确认")
-        except ValueError as error:
-            print(f"停止状态未核实：{error}", file=sys.stderr)
-            return 1
-        return 0
-    if protection:
-        other = [
-            script
-            for script in active
-            if script not in protection and script not in behavior and script not in growth and script not in plugins
-        ]
-        if (
-            len(protection) != 1
-            or len(other) > 1
-            or any(sum(has_bundled_module(script, name) for script in behavior) > 1 for name in BEHAVIOR_MODULES)
-            or any(
-                script.get("module_root") != protection[0].get("module_root")
-                or not any(
-                    isinstance(module, dict) and module.get("name") == "lib.idle"
-                    for module in script.get("modules", [])
-                )
-                for script in other
-            )
-        ):
-            print("活动会话不只包含默认机器人的动态/常驻会话；未执行取消", file=sys.stderr)
-            return 1
-        sessions = [script.get("id") for script in (*other, *behavior, *growth, *protection, *plugins)]
-    else:
-        sessions = [command_session or (active[0].get("id") if len(active) == 1 else None)]
-    if not all(isinstance(session, str) and session for session in sessions):
+    try:
+        _, _, sessions = active_bot_sessions(scripts)
+    except ValueError as error:
+        print(f"无法识别唯一的 Bot 会话组（{error}）；未执行取消，请核对 script status。", file=sys.stderr)
+        return 1
+    if not sessions:
         print("无法确定运行中的 script.id；未执行取消", file=sys.stderr)
+        return 1
+    if not all(isinstance(data.get(field), str) and data[field] for field in ("instance_id", "run_id")):
+        print("无法确认原生实例和运行身份；未执行取消", file=sys.stderr)
         return 1
     for session in sessions:
         cancelled = call("cancel", "--session", session)
@@ -523,18 +380,22 @@ def main(argv=None):
         return verify.returncode
     try:
         final = read_response(verify.stdout)
+        if any(final.get(field) != data[field] for field in ("instance_id", "run_id")):
+            raise ValueError("原生实例或运行身份已变化")
         all_scripts = get_scripts(final)
         for session in sessions:
             matching = [script for script in all_scripts if script.get("id") == session]
             if len(matching) != 1:
                 raise ValueError("取消后未找到唯一的脚本终态")
-            if matching[0].get("status") == "running" or matching[0].get("control_released") is not True:
-                raise ValueError("脚本终态或 control_released 未确认")
+        if any(
+            script.get("status") not in TERMINAL or script.get("control_released") is not True for script in all_scripts
+        ):
+            raise ValueError("仍有活动、未释放或状态未知的脚本会话")
         final_command = final.get("command")
         if isinstance(final_command, dict) and final_command.get("status") == "running":
             raise ValueError("脚本命令仍在运行")
-        if final.get("held_keys"):
-            raise ValueError("仍有按键处于按下状态")
+        if final.get("held_keys") != []:
+            raise ValueError("未确认按键已全部释放")
     except ValueError as error:
         print(f"停止状态未核实：{error}", file=sys.stderr)
         return 1

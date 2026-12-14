@@ -8,8 +8,8 @@
 | --- | --- |
 | `workbenches/` | 宿主入口、开发服装配与无私密配置示例；定位角色、按提交构建客户端、核验分区目标并管理容器 |
 | `cli/beidou-pilot`、`cli/beidou_pilot/` | 容器内 CLI、原生观察投影、参数和结果边界 |
-| `bot/` | 伴游机器人应用层：新执行框架入口/执行体与共享原语；`bot/legacy/` 保留旧主控、行为/生存/养成会话与插件主机；随 GUI 镜像构建 |
-| `tools/` | 宿主侧 Python 工具：补给与清包、路线、商店索引、格式检查 |
+| `bot/` | 伴游机器人应用层：Agent 主控、调度与执行体、独立工作台任务和热力观察及共享原语；随 GUI 镜像构建 |
+| `tools/` | 宿主工具：主控操作、狩猎分析、商店索引、格式检查 |
 | `shared/scripts/` | 随镜像固定的 tick 示例与有界运动校准探针；不含内置策略或函数库。伴游机器人是用户/应用层，不在客户端内置 |
 | `shared/lua-runtime/` | tick Lua 运行环境：调度、预算、只读领域、共享 player 状态机及输入生命周期 |
 | `shared/img/` | 原版 `Data/**/*.img` 的只读解析库（`libbeidou-img.so`），CLI Catalog 与 GUI 镜像共用 |
@@ -111,7 +111,7 @@ GUI 准备和统一入口见 [CLI](CLI.md#原版-gui)。
 | 正常复活 | CLI 与 tick Lua 以已知 HP=0 为准提交一次请求；原版确认按钮只操作一次，并核对同角色 HP、地图与位置有效，CLI 另确认窗口消失 |
 | 通用控件交互 | 原版 GUI 激活当前引用 |
 | AP 自动分配 | CLI 或 tick Lua 无参数直接调用原版 Auto Assign workflow；不打开窗口或发送快捷键，不支持的版本明确拒绝 |
-| 装备/AP/SP 养成 | 常驻 bot 在生存之后依次处理安全换装、原版 auto-ap 和冒险家模板 `player.skill_up`；未来可用与未知装备默认保护。宿主补给周期可自动出售 resident 的单件严格支配证明，并从已核验商店按预算购买至多一件静态明确升级，最终仍由 resident 对实际实例复核；不提供手动 AP |
+| 装备/AP/SP 养成 | Agent 根据角色和装备事实安排安全换装与职业链加点，普通商店按实际报价和授权清包购装，未知交易不重放，未决凭证和保留装备继续受保护；不提供手动 AP |
 | 聊天与队伍 | 独立 [NativeParty](../beidou-ijl15/ezorsia/NativeParty.cpp) 处理自动接受、邀请、退队和解散；Web 通过 [quick party](CLI.md#游戏队伍) 操作。GUI 的 tick [context.chat](LUA_TICK_API.md#游戏聊天) 收发私聊和队聊；`game.character.party` 只读队号、队长、成员 ID 和本地代次，Lua 没有组队动作 |
 | 必要 GUI 窗口 | 原版 GUI 命令内部使用背包等必要窗口；只提供 `ui read` 读取 |
 | 内容专属 NPC 命令、快捷键、普通商店 | 专属对话与快捷键走既有 GUI 工作流；普通商店开关和买卖走串行的游戏线程原版语义函数，不依赖桌面或图形输入 |

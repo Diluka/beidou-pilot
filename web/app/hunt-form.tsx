@@ -47,7 +47,7 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
   const [hpText, setHpText] = useState("");
   const [avoidDamage, setAvoidDamage] = useState(true);
 
-  if (!botReady || !targets) return <p className="hint">等待新框架机器人就绪并发布当前地图。旧行为机器人请用「机器人 → 打猎」。</p>;
+  if (!botReady || !targets) return <p className="hint">等待机器人就绪并发布当前地图。</p>;
   if (!targets.huntSupported) return <p className="hint warning">当前版本未提供全图狩猎，请重新构建客户端并启动新版机器人。</p>;
   if (targets.characterId !== quick.characterId || targets.mapId !== quick.mapId) {
     return <p className="hint warning">狩猎状态与当前角色或地图不符，等待更新。</p>;
