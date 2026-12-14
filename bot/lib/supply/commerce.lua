@@ -1,8 +1,20 @@
 -- 清包和购装共用普通商店行程。装备优劣只由 lib.equipment 判断；这里处理库存、报价和交接。
 local equipment = require("lib.equipment")
+local config = require("lib.config")
 local condition_items = require("lib.agent.condition_items")
 local receipt = require("lib.profession.growth_receipt")
 local M = {}
+
+local permissions = {
+    shop_buy = "restock", shop_buy_group = "restock", shop_recharge = "restock",
+    shop_sell = "sell_items", shop_sell_equipment = "sell_equipment", shop_buy_equipment = "buy_equipment",
+}
+
+-- 选货与真正提交可能隔着多拍放键。只拦截新交易，不拦截关店和已派发交易的核验。
+function M.allowed(root, kind)
+    local key = permissions[kind]
+    return not key or config.enabled(root, key)
+end
 
 local protected = {
     [4000003] = true, [4000004] = true, [4000008] = true, [4000010] = true, [4000016] = true, [4161001] = true,
@@ -70,11 +82,14 @@ function M.plan(self, game, p, job)
     report.commerce_error = policy.blocked or self.trade_error
     report.cleanup_candidates = 0
     if report.commerce_error or not p.mesos then return end
-    local evaluation = self.gear.enabled and equipment.inspect(self.gear.state, game) or nil
+    local sell_items = config.enabled(self.root, "sell_items")
+    local sell_equipment = config.enabled(self.root, "sell_equipment")
+    local buy_equipment = config.enabled(self.root, "buy_equipment")
+    local evaluation = (sell_equipment or buy_equipment) and equipment.inspect(self.gear.state, game) or nil
     local sales, pressure = {}, {}
     for _, row in ipairs(inventory.items) do
         local kind = row.inventory_type
-        if free[kind] and self.catalog.accepts[kind] then
+        if free[kind] and self.catalog.accepts[kind] and (kind == 1 and sell_equipment or kind ~= 1 and sell_items) then
             local sale, proof = eligible(policy, row, evaluation)
             -- 本次启动后新拾取的装备还没有 IMG 用途标记。仅在该栏紧张、实例已确认为淘汰件时
             -- 允许去店刷新目录；没有静态复核绝不形成出售请求。
@@ -96,7 +111,7 @@ function M.plan(self, game, p, job)
     report.cleanup_candidates = #sales
     p.sales, p.evaluation = sales, evaluation
     if #pressure > 0 then p.pressure = table.concat(pressure, ",") end
-    if evaluation and free[1] and free[1] > 0 and p.safe_to_resume and job and not job.purchase_attempted
+    if buy_equipment and evaluation and free[1] and free[1] > 0 and p.safe_to_resume and job and not job.purchase_attempted
         and policy.equipment_max_cost > 0 and p.mesos > policy.equipment_mesos_reserve then
         p.can_buy_equipment = true
     end
@@ -130,9 +145,17 @@ local function upgrade(p, shop, policy, live)
     end
 end
 
+local function accepted(self, p, shop)
+    for _, sale in ipairs(p.sales or {}) do
+        if (not shop or shop.accepts and shop.accepts[sale.category]) and M.allowed(self.root, sale.op.kind) then
+            return sale
+        end
+    end
+end
+
 function M.needs_shop(self, p)
-    if p.refresh_gear or p.sales and #p.sales > 0 then return true end
-    if p.can_buy_equipment then
+    if p.refresh_gear and config.enabled(self.root, "sell_equipment") or accepted(self, p) then return true end
+    if p.can_buy_equipment and config.enabled(self.root, "buy_equipment") then
         for _, shop in ipairs(self.catalog.shops) do
             if not self.cycle.skipped[shop.map_id .. ":" .. shop.npc_id] and upgrade(p, shop, self.catalog.commerce) then
                 return true
@@ -142,29 +165,31 @@ function M.needs_shop(self, p)
     return false
 end
 
-local function accepted(p, shop)
-    for _, sale in ipairs(p.sales or {}) do
-        if shop.accepts and shop.accepts[sale.category] then return sale end
-    end
-end
-
 -- 优先使用补给选中的同一窗口；仅清包或授权购装时也能选到普通装备店。
 function M.choose(self, p, supplies)
-    if not p.sales then return supplies end
-    if supplies and (not p.pressure or accepted(p, supplies)) then return supplies end
+    if supplies and not config.enabled(self.root, "restock") then supplies = nil end
+    if supplies and (not p.pressure or accepted(self, p, supplies)) then return supplies, "restock" end
+    if not p.sales then return end
+    local refresh = p.refresh_gear and config.enabled(self.root, "sell_equipment")
+    local buying = not supplies and p.can_buy_equipment and config.enabled(self.root, "buy_equipment")
     local seller, buyer
     for _, shop in ipairs(self.catalog.shops) do
         if shop.reachable and not self.cycle.skipped[shop.map_id .. ":" .. shop.npc_id] then
-            if (not seller or shop.cost < seller.cost) and (accepted(p, shop) or p.refresh_gear and shop.accepts[1]) then
+            if (not seller or shop.cost < seller.cost) and (accepted(self, p, shop) or refresh and shop.accepts[1]) then
                 seller = shop
             end
-            if not supplies and (not buyer or shop.cost < buyer.cost) and upgrade(p, shop, self.catalog.commerce) then
+            if buying and (not buyer or shop.cost < buyer.cost) and upgrade(p, shop, self.catalog.commerce) then
                 buyer = shop
             end
         end
     end
-    if buyer and seller and buyer.cost <= seller.cost and accepted(p, buyer) then return buyer end
-    return seller or supplies or buyer
+    if buyer and seller and buyer.cost <= seller.cost and accepted(self, p, buyer) then seller = buyer end
+    if seller then
+        local sale = accepted(self, p, seller)
+        return seller, sale and permissions[sale.op.kind] or "sell_equipment"
+    end
+    if supplies then return supplies, "restock" end
+    if buyer then return buyer, "buy_equipment" end
 end
 
 function M.order(self, shop, buying)
@@ -172,8 +197,11 @@ function M.order(self, shop, buying)
     if not p.sales or self.trade_error or job.close or job.purchased_ref or live.busy ~= false
         or live.open ~= true or live.npc_id ~= shop.npc_id or shop.map_id ~= p.map_id then return end
     local policy = self.catalog.commerce
-    if buying then return upgrade(p, shop, policy, live) end
-    local sale = accepted(p, shop)
+    if buying then
+        if config.enabled(self.root, "buy_equipment") then return upgrade(p, shop, policy, live) end
+        return
+    end
+    local sale = accepted(self, p, shop)
     if not sale then return end
     job.sale_proof = sale.proof
     local op = sale.op
@@ -189,6 +217,7 @@ end
 
 -- 无论是否需要交接，先记下本笔，再允许提交。未核对的交易不能被下一轮当成新订单。
 function M.stage(self, context, op, quantity)
+    if not M.allowed(self.root, op.kind) then return "management_disabled" end
     local fence = {session = context.tick.script_id, character = context.game.character.id,
         operation = op, mesos = self.stock.mesos, proof = self.job.sale_proof, quantity = quantity,
         map_id = context.game.world.map_id, scene_generation = context.game.world.scene_generation,
@@ -251,7 +280,7 @@ function M.confirm(self, context, response)
     return M.clear(self)
 end
 
-function M.equipped(self)
+function M.finish_purchase(self)
     if not self.trade_fence or self.trade_fence.operation.kind ~= "shop_buy_equipment" then
         return "purchase_receipt_mismatch"
     end

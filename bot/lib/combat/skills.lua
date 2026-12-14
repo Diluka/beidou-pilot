@@ -1,5 +1,6 @@
 -- 快捷战斗与 Web 选项共用同一个可用性判定。配置中的旧普攻模式不能覆盖本次选择。
 local range = require("lib.hunt_range")
+local config = require("lib.config")
 local M = {}
 
 -- 资源中的伤害系数、目标数只描述效果，不能代替已核验的射程和职业分支。
@@ -100,6 +101,14 @@ function M.choose(character, inventory, id, options)
 end
 
 local temporary = {mp_insufficient = true, projectile_ammo_unverified = true, hp_floor = true}
+
+-- 仅在没有替代攻击时判断。观察暂缺先停手重读；不能假定未托管的角色会用药或补货。
+function M.stop_reason(root, reason)
+    if reason == "skills_unavailable" or reason == "mp_unknown" then return nil end
+    if reason == "mp_insufficient" and config.enabled(root, "potions") then return nil end
+    if reason == "projectile_ammo_unverified" and config.enabled(root, "restock") then return nil end
+    return reason
+end
 
 function M.loadout(character, inventory, spec, options)
     if not character or not character.skills then return nil, "skills_unavailable" end

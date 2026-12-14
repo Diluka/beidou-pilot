@@ -63,6 +63,49 @@ class Result:
 
 
 class BotctlTests(unittest.TestCase):
+    def test_management_is_offline_and_scoped_to_the_role(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dev = root / "private/workbenches/dev/hero"
+            live = root / "private/workbenches/live/hero"
+            live.mkdir(parents=True)
+            (dev / "bot").mkdir(parents=True)
+            path = dev / "bot/config.conf"
+            path.write_text("# keep\npot_hp=77\nresident_ap_enabled=0\ncoordination=off\ntarget_job=112\n")
+            (dev / "bot/supply_host.json").write_text('{"equipment_enabled":false}')
+            legacy = botctl.management_settings(dev, None)
+            self.assertFalse({"ap", "coordination", "buy_equipment"}.intersection(legacy["enabled"]))
+            full = botctl.management_settings(live, None)
+            self.assertEqual(full["enabled"], botctl.MODULES)
+            hunt = {"enabled": ["hunt", "potions", "buffs"], "targetJob": None}
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code, calls = self.run_botctl(["settings", "dev/hero", "--save", json.dumps(hunt)], [], root)
+            self.assertEqual((code, calls), (0, []))
+            self.assertEqual(json.loads(output.getvalue())["revision"], "hunt,potions,buffs:0")
+            self.assertEqual(json.loads(output.getvalue()), botctl.management_settings(dev, None))
+            self.assertEqual(botctl.management_settings(live, None), full)
+            self.assertIn("# keep\npot_hp=77\n", path.read_text())
+            self.assertTrue((dev / "bot/queue/done").is_dir())
+            for invalid in (["sp"], ["advance"], ["hunt\nmanage_cash=1"]):
+                with self.assertRaises(ValueError):
+                    botctl.management_settings(dev, json.dumps({**hunt, "enabled": invalid}))
+            self.assertEqual(botctl.management_settings(dev, None)["enabled"], hunt["enabled"])
+            botctl.management_settings(dev, json.dumps({"enabled": full["enabled"], "targetJob": 112}))
+            self.assertEqual(botctl.management_settings(dev, None)["enabled"], full["enabled"])
+
+    def test_management_report_requires_current_native_session(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = install_mailbox(root).parent / "state.json"
+            state = {"session_id": SESSION, "ts_ms": NOW_MS, "mode": "agent", "management": "hunt:0"}
+            path.write_text(json.dumps(state))
+            report = {}
+            botctl.bot_readiness(native_status(session=OTHER_SESSION), path, NOW_MS, report)
+            self.assertFalse(report)
+            botctl.bot_readiness(native_status(), path, NOW_MS, report)
+            self.assertEqual(report, {"management": "hunt:0"})
+
     def run_botctl(self, argv, responses, root):
         calls = []
 

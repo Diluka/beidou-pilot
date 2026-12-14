@@ -4,6 +4,7 @@ import sys
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
+from .bot_management import bot_root, require_management
 from .quest_supervisor import QuestRequest, QuestSupervisor, SupervisorError
 from .quick_mailbox import quick_observe
 
@@ -25,6 +26,7 @@ def quick_quest(backend: Backend, quest_id: int | str) -> JsonObject:
             or (selector.isdecimal() and not 1 <= int(selector) <= 2_147_483_647)):
         raise ClientError("quest_blocked", "请输入正整数任务 ID 或精确任务名称。")
 
+    require_management(bot_root(backend.root), "quest")
     state, character = quick_observe(backend)
 
     def validate() -> None:

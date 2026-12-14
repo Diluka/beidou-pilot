@@ -4,6 +4,13 @@ local maintenance = require("lib.agent.maintenance")
 local supply = require("lib.supply.plan")
 local dir = "tmp/bot-test-build"
 local root = dir .. "/agent-operation.request"
+local config = require("lib.config")
+local function settings(values)
+    local read=config.read
+    config.read=function() return values or {} end
+    config.refresh(dir)
+    config.read=read
+end
 local game = {
     character = {status="ok", id=42, level=20, max_hp=100, max_mp=60, hp=100, x=10, y=20, on_ground=true,
         mesos_checksum_valid=true, mesos=50000},
@@ -53,6 +60,18 @@ context.agent_login,game.dialog.npc_id=nil,nil
 game.dialog.dialog_open=false
 local check=action(checking,"pet_check")
 assert(check.operation.item_id==5000001 and check.operation.slot==1)
+do
+    local disabled=init()
+    action(disabled,"pet_check")
+    settings({manage_pet="0"})
+    assert(not maintenance.step(init(),context))
+    assert(maintenance.release(disabled,context,{}).status=="management_disabled")
+    local pending=reply(check,{ok=true,status="stored"})
+    assert(maintenance.step(pending,context).status=="management_disabled" and not pending.handoff)
+    settings({manage_cash="0",manage_pet_buy="0"})
+    assert(action(reply(check,{ok=true,status="stored"}),"pet_summon"))
+    settings()
+end
 local already=reply(check,{ok=true,status="active"})
 assert(maintenance.step(already,context).status=="active" and not already.handoff)
 local stored=reply(check,{ok=true,status="stored"})
@@ -172,9 +191,11 @@ do
     assert(not maintenance.step(care,context) and calls==1 and clears==0)
     item.dispatched=true
     game.inventory.items[5].quantity=199
+    settings({manage_pet="0"})
     assert(not maintenance.step(care,context) and clears==1 and #events==0)
     row.fullness=99
     assert(not maintenance.step(care,context) and calls==1 and care.medicine.checks.feed=="confirmed")
+    settings()
     local data=assert(events[1])
     assert(data.status=="fed" and data.slot==4 and data.before==200 and data.after==199)
     assert(data.slot_before==200 and data.slot_after==199 and data.fullness_before==69 and data.fullness_after==99)
@@ -197,6 +218,11 @@ do
     assert(fed.report.login_hp_item==2000001 and fed.report.login_mp_item==0)
     fed.job={kind="potion",auto=true,request=hp.request}
     local binding=action(fed,"pet_hp")
+    settings({manage_potions="0"})
+    local disabled=init()
+    disabled.pet.done=true
+    assert(not maintenance.step(disabled,context) and not disabled.care_request)
+    settings()
     local stale=reply(binding,{ok=true,status="bound",instance=4,column="hp"})
     assert(maintenance.step(stale,context).status=="potion_unconfirmed")
     facts.hp_item,facts.login_hp_item=2000001,0
@@ -251,7 +277,14 @@ assert(maintenance.step(missing,context).status=="supply_catalog_unavailable" an
 game.character.mesos=49900
 game.inventory.items[2].quantity=400
 worker=reply(bought,{ok=true,shop=live})
+settings({manage_restock="0"}) -- 已成交仍需对账和关店，不能补下另一单。
 local close=action(worker,"shop_close")
+assert(close.resume.batches==1)
+settings({manage_return_trip="0"})
+local staying=reply(close,{ok=true})
+staying.job.origin=120
+assert(maintenance.step(staying,context).status=="management_disabled" and not staying.query)
+settings()
 worker=reply(close,{ok=true})
 local done=assert(maintenance.step(worker,context))
 assert(done.status=="complete" and done.ok and not worker.job)
@@ -260,6 +293,10 @@ context.tick.time=20
 game.dialog={dialog_open=true}
 assert(not maintenance.step(worker,context), "不在教程对话中开始移动")
 game.dialog.dialog_open=false
+settings({manage_restock="0"})
+assert(not maintenance.step(worker,context,nil,false,true) and worker.report.short and not worker.query,
+    "即使上一拍缓存了短缺，仅狩猎也不能中断任务补货")
+settings()
 assert(maintenance.step(worker,context).kind=="start_supply")
 assert(maintenance.start(worker,"supply",nil))
 assert(not maintenance.step(worker,context) and worker.query)
@@ -283,20 +320,33 @@ local function prepare_scroll(n)
     local query = test.query
     local data = assert(io.open(query.path..".result", "wb"))
     assert(data:write(query.header,"\nG\t100000000\nT\t100000000\t800\ttown\nend\n")); assert(data:close())
-    maintenance.step(test,context)
-    return test
+    return test,maintenance.step(test,context)
 end
 local scroll_calls=0
 game.player={status=function() return {busy=false,held={},slots={}} end,
     return_scroll=function(id) assert(id==2030000); scroll_calls=scroll_calls+1; return true end}
 assert(prepare_scroll(10).handoff.operation.kind=="teleport")
+do
+    local paid=prepare_scroll(10)
+    settings({manage_paid_travel="0"})
+    assert(maintenance.release(paid,context,{}).status=="management_disabled")
+    local denied,result=prepare_scroll(10)
+    assert(not denied.handoff and not denied.job and result.status=="no_route")
+    local draft=prepare_scroll(11)
+    settings({manage_scroll="0"})
+    assert(maintenance.step(draft,context).status=="management_disabled" and scroll_calls==0)
+    assert(prepare_scroll(11).handoff.operation.kind=="teleport")
+    settings()
+end
 local scroll=prepare_scroll(11)
 assert(scroll.scroll and not maintenance.step(scroll,context) and scroll_calls==1)
+settings({manage_scroll="0"})
 game.world.map_id,game.world.scene_generation=100000000,8
 assert(not maintenance.step(scroll,context) and scroll.job)
 game.inventory.items[1].quantity=10
 assert(not maintenance.step(scroll,context))
 assert(maintenance.step(scroll,context).status=="arrived" and scroll_calls==1)
+settings()
 local timeout=prepare_scroll(12)
 assert(not maintenance.step(timeout,context))
 context.tick.time=context.tick.time+9
@@ -312,12 +362,32 @@ do
     data.portals={{name="town",type=2,x=30,y=20,target_map_id=100000000}}
     game.inventory.items[1].quantity=11
     game.scene.monsters={{active=false},{active=true,hp_percent=0},{hp=0}}
+    for _,key in ipairs({"manage_pet_buy","manage_cash"}) do
+        settings({[key]="0"})
+        local disabled=init()
+        assert(not maintenance.step(disabled,context) and not disabled.pet_window and not disabled.job)
+    end
+    settings({manage_rewards="0"})
+    local purchase=init()
+    local quote=action(purchase,"pet_set")
+    local prices=quote.operation.manifest:gsub(":0;",":500;")
+    local denied=reply(quote,{ok=true,status="insufficient_credit",character_id=42,credit=0,manifest=prices})
+    game.character.pet_care.generation=6
+    assert(maintenance.step(denied,context).status=="management_disabled" and not denied.handoff)
+    settings()
     assert(action(init(),"pet_set").map_id==100030000 and scroll_calls==2, "无活怪无刷点原地开窗")
     data.monster_spawns={{x=10,y=20}}
+    settings({manage_refuge="0"})
+    assert(maintenance.step(init(),context).status=="management_disabled" and scroll_calls==2)
+    settings()
     local portal=init()
     assert(maintenance.step(portal,context).kind=="move" and not portal.pet_window.scroll)
     assert(portal.child.portal=="town" and not portal.handoff and scroll_calls==2)
     data.portals=nil
+    settings({manage_scroll="0"})
+    local no_scroll=init()
+    assert(not maintenance.step(no_scroll,context) and not no_scroll.pet_window.scroll and no_scroll.pet_window.request)
+    settings()
     game.scene.monsters_complete=false
     local unknown=init()
     assert(not maintenance.step(unknown,context) and not unknown.pet_window.scroll and not unknown.handoff)

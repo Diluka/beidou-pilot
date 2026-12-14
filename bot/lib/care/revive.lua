@@ -10,7 +10,7 @@ local waiting_for_window = {
     input_busy = true,
 }
 
-function M.step(context, world, pending)
+function M.step(context, world, pending, allowed)
     local player = context.game.player
     local character = world.character
     if character and character.id ~= nil and character.id ~= pending.character_id then
@@ -41,6 +41,8 @@ function M.step(context, world, pending)
         if now - pending.started_at >= 10 then return false, "revive_not_confirmed" end
         return nil, "waiting_for_revive_confirmation"
     end
+    -- 本拍的反馈可能刚把 submitted 清空；撤销授权后不能随即重试。
+    if not pending.submitted and not allowed then return false, "revive_disabled" end
     if now - pending.started_at >= 3 then
         return false, pending.reason or "revive_not_confirmed"
     end

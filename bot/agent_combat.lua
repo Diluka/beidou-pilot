@@ -15,6 +15,7 @@ ensure_package_path()
 -- combat 执行体会话（#816 契约入口）：只写 skill 槽；目标区域/模式/目标来自
 -- directive，Goal 只表示一场战斗会话；不移动、不用物品。状态/终态通过共享事实和事件汇报。
 local protocol = require("lib.agent.protocol")
+local config = require("lib.config")
 local combat_executor = require("lib.combat.executor")
 local world_module = require("lib.world")
 local hunt_range = require("lib.hunt_range")
@@ -23,6 +24,7 @@ local io_module = require("lib.io")
 
 local function env_of(context, now)
     return {
+        bot_root = config.root(context),
         now = now,
         real_now = context.tick.time,
         character = context.game.character,

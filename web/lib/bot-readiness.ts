@@ -1,6 +1,7 @@
 export interface BotReadiness {
   ready: boolean | null;
   reason: string | null;
+  management?: string;
 }
 
 function unconfirmedSessions(reason: string | null) {
@@ -31,13 +32,15 @@ export function parseBotctlReadiness(value: unknown): BotReadiness {
   }
   const payload = value as Record<string, unknown>;
   if (
-    Object.keys(payload).some((key) => key !== "ready" && key !== "reason") ||
+    Object.keys(payload).some((key) => key !== "ready" && key !== "reason" && key !== "management") ||
+    (payload.management !== undefined && typeof payload.management !== "string") ||
     typeof payload.ready !== "boolean" ||
     (payload.reason !== null && typeof payload.reason !== "string")
   ) {
     throw new Error("机器人就绪状态格式无效。");
   }
-  return { ready: payload.ready, reason: payload.reason };
+  return { ready: payload.ready, reason: payload.reason,
+    ...(payload.ready && typeof payload.management === "string" && { management: payload.management }) };
 }
 
 export function botCommandAvailability(readiness: BotReadiness | null): {

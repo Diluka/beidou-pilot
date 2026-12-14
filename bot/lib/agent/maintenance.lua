@@ -16,6 +16,7 @@ local route = require("lib.navigation.route")
 local scroll = require("lib.navigation.scroll")
 local io_module = require("lib.io")
 local terrain = require("lib.terrain")
+local config = require("lib.config")
 local M = {}
 
 -- 现金栏正槽可以证明持有，但空栏不证明没有宠物（已穿戴、商城保管箱未覆盖）。
@@ -55,7 +56,12 @@ end
 
 function M.new(context)
     local data, reason = inventory_catalog.read(context.supply_catalog)
+    if data and data.commerce and data.commerce.legacy_purchase_off then
+        context.state.legacy_purchase_off = true
+        context.state.management = config.refresh(context.state.bot_root, true)
+    end
     local self = {
+        root = context.state.bot_root,
         gear = outfit.new(context.state.bot_root), trade_path = context.state.bot_root .. "/agent-trade.receipt.lua",
         catalog = data and supplies.compile(data), pet = pet.new(), medicine = medicine.new(), unconfirmed_food = {},
         next_check = 0, report = {supply = reason or context.supply_error or "watching", catalog_error = context.supply_error},
@@ -91,6 +97,28 @@ end
 function M.trading(self)
     -- 只用当前会话已落盘的本笔收据判定在途；不另设可能被跳帧打断的等待标记。
     return self.shop_identity and self.trade_fence and self.trade_fence.started and not self.trade_error
+end
+
+-- 派发移动子段和唤醒宿主前都复核。已经提交的交易、用卷和交接回执另行结算。
+function M.allowed(self)
+    local job, root = self.job, self.root
+    if not job then return true end
+    local op = self.handoff and self.handoff.operation or self.pet_window and self.pet_window.operation
+    if op and op.kind == "teleport" and not config.enabled(root, "paid_travel") then return false end
+    if job.kind == "move" or job.kind == "notice" then return config.enabled(root, "travel") end
+    if job.kind == "revive_return" then return config.enabled(root, "return_trip") and config.enabled(root, "hunt") end
+    if job.kind == "potion" then return pet.allowed(root, job.request.kind) end
+    if job.kind == "pet" then
+        if self.child and not config.enabled(root, "refuge") then return false end
+        local pending = job.pending_pet or op
+        return pet.allowed(root, pending and pending.kind)
+    end
+    if job.kind == "supply" then
+        if job.returning then return config.enabled(root, "return_trip") end
+        if job.shop_permission and not config.enabled(root, job.shop_permission) then return false end
+        if op then return commerce.allowed(root, op.kind) end
+    end
+    return true
 end
 
 function M.cancel(self, context)
@@ -180,6 +208,12 @@ end
 function M.release(self, context, sessions)
     local action = self.handoff
     local game = context.game
+    if not M.allowed(self) then
+        if not self.live or self.job.kind ~= "supply" then return finish(self, context, "management_disabled") end
+        -- 交易仍在等放键，尚无已派发收据。撤掉订单，只交接关闭本店。
+        self.job.tx, self.job.sale_proof, self.cycle.pending = nil, nil, nil
+        action.operation = {kind = "shop_close", npc_id = self.job.npc}
+    end
     if game.character.id ~= action.character_id then return finish(self, context, "handoff_scene_changed") end
     local changed = game.world.map_id ~= action.map_id or game.world.scene_generation ~= action.scene_generation
     if self.pet_window and (changed or not pet_refuge.confirm(self.pet_window, context)) then
@@ -269,17 +303,19 @@ local function observe(self, context, now, view)
     local target, original = feeding.pets(game, self.feeding)
     self.report.fullness = target and target.fullness
     local result
+    local pet_enabled = config.enabled(self.root, "pet")
     if self.feeding then
-        result = feeding.poll(self, context, target, original, p)
+        -- 撤下未派发的食品意图；已派发的仍按原宠物和库存核验。
+        result = feeding.poll(self, context, pet_enabled and target, original, p)
         if not result then return end
     end
     local blocked = target and self.unconfirmed_food[target.instance] == facts.generation
-    local available = self.pet.done and not self.job and not self.suppress and not game.world.dead
+    local available = pet_enabled and self.pet.done and not self.job and not self.suppress and not game.world.dead
         and game.character.hp and game.character.hp > 0 and not (game.dialog and game.dialog.dialog_open)
         and not (game.shop and game.shop.open)
     local columns = {hp = self.report.current_hp_item, mp = self.report.current_mp_item}
-    local worn = available and target and facts.active_count == 1 and columns.hp and columns.hp >= 0
-        and columns.mp and columns.mp >= 0 and facts.equipment
+    local worn = available and config.enabled(self.root, "potions") and target and facts.active_count == 1
+        and columns.hp and columns.hp >= 0 and columns.mp and columns.mp >= 0 and facts.equipment
     local action = medicine.step(self.medicine, {now = now, owned = has_pet, supply = p, restocked = self.restocked,
         result = result, active = available and target ~= nil and not blocked,
         fullness = self.report.fullness, slots = columns,
@@ -305,7 +341,8 @@ local function observe(self, context, now, view)
         end
     end
     self.report.medicine, self.restocked = self.medicine.checks, nil
-    self.shortage = p.low and table.concat({p.map_id, p.mesos or "?", p.weapon_id or "?", p.free_slots,
+    self.shortage = config.enabled(self.root, "restock") and p.low and table.concat({
+        p.map_id, p.mesos or "?", p.weapon_id or "?", p.free_slots,
         p.roles.hp and p.roles.hp.have or "?", p.roles.mp and p.roles.mp.have or "?",
         p.roles.ammo and p.roles.ammo.have or "?", self.report.food or "?", self.report.scrolls or "?",
         p.pressure or ""}, ":") or p.pressure
@@ -324,11 +361,12 @@ local function request_routes(self, context, goals, batch)
 end
 
 local function plan_route(self, game, target, options)
-    options.teleport_ready = self.job.kind ~= "revive_return" and not self.job.no_teleport
+    local normal = self.job.kind ~= "revive_return"
+    options.teleport_ready = normal and config.enabled(self.root, "paid_travel") and not self.job.no_teleport
     local actor = game.character
     options.mesos = actor.mesos_checksum_valid and actor.mesos or nil
     options.scroll_count = self.report.scrolls
-    options.scrolls = self.job.kind ~= "revive_return" and not self.scroll_used and scroll.edges or nil
+    options.scrolls = normal and config.enabled(self.root, "scroll") and not self.scroll_used and scroll.edges or nil
     return route.plan(game.world.map_id, target, options)
 end
 
@@ -339,6 +377,7 @@ end
 
 local function travel(self, context)
     local job, game = self.job, context.game
+    if not M.allowed(self) then return finish(self, context, "management_disabled") end
     if not self.plan then
         local routes, why = request_routes(self, context, {job.target}, false)
         if not routes then
@@ -357,12 +396,14 @@ local function travel(self, context)
     if result.status ~= "action" then return finish(self, context, result.reason or result.status) end
     local leg = result.leg
     if leg.kind == "teleport" then
+        if not config.enabled(self.root, "paid_travel") then return finish(self, context, "management_disabled") end
         return handoff(self, context, {kind = "teleport", destination = leg.to})
     elseif leg.kind == "portal" then
         local point = leg.portal_at[1]
         return move(self, {target_kind = "crossing", map_id = leg.from, target_map_id = leg.to,
             portal = leg.portal, x = point[1], y = point[2]})
     end
+    if not config.enabled(self.root, "scroll") then return finish(self, context, "management_disabled") end
     local pending, reason = scroll.begin(context, leg)
     if not pending then return finish(self, context, reason) end
     self.scroll = pending
@@ -381,8 +422,13 @@ local function select_shop(self, context)
         shop.fare = evaluated[id] and evaluated[id].mesos or nil
     end
     observe(self, context, context.tick.time)
-    local store, reason = trade.choose(self.cycle, self.stock, self.catalog.shops)
-    return commerce.choose(self, self.stock, store), reason
+    local store, reason
+    if config.enabled(self.root, "restock") then
+        store, reason = trade.choose(self.cycle, self.stock, self.catalog.shops)
+    end
+    local shop, permission = commerce.choose(self, self.stock, store)
+    self.job.shop_permission = permission
+    return shop, reason
 end
 
 local function shop_target(game, npc_id)
@@ -468,6 +514,7 @@ local function return_from_operation(self, context)
     end
     self.live = result.shop
     if not self.live then return result.shop_error or "shop_unconfirmed" end
+    job.shop_permission = nil -- 已经进店；每笔交易单独授权，不妨碍关店。
     if context.game.player and context.game.player.shop_trade then
         self.shop_identity = {character = receipt.character_id, map = result.map_id, scene = result.scene_generation}
     end
@@ -481,14 +528,15 @@ local function supply_step(self, context)
     if not p or p.error then return finish(self, context, p and p.error or "supply_catalog_unavailable") end
     if job.equip_error then return finish(self, context, job.equip_error) end
     if job.purchased_ref and not job.target then
-        if not job.equipped then return end -- 关店后的下一拍由主控核实并换上本次新购实例。
-        local reason = commerce.equipped(self)
+        if not job.equipped and not job.equip_skipped then return end -- 关店后由主控核实新购实例。
+        local reason = commerce.finish_purchase(self)
         if reason then return finish(self, context, reason) end
-        job.equipped, job.sales_done = nil, true
+        job.equipped, job.equip_skipped, job.sales_done = nil, nil, true
         observe(self, context, context.tick.time)
         p = self.stock
         if p.error then return finish(self, context, p.error) end
     end
+    local restock = config.enabled(self.root, "restock")
     local ammo = p.roles.ammo
     if ammo and ammo.family and not job.family then
         job.needs_groups, job.family, job.new_groups = true, ammo.family, ammo.missing_groups
@@ -502,7 +550,7 @@ local function supply_step(self, context)
         local shop, reason
         -- 没有金币或所有待购物品都装不下时，换商店也无济于事。已有组可原槽充值。
         local possible = false
-        for _, order in ipairs(p.orders) do
+        for _, order in ipairs(restock and p.orders or {}) do
             if order.kind == "recharge" or p.free_slots > 0 then possible = true; break end
             if order.kind == "buy" and order.stack_max then
                 for _, row in pairs(p.slots) do
@@ -524,6 +572,7 @@ local function supply_step(self, context)
             if not p.safe_to_resume or not job.origin or game.world.map_id == job.origin then
                 return finish(self, context, job.outcome)
             end
+            if not config.enabled(self.root, "return_trip") then return finish(self, context, "management_disabled") end
             job.returning, job.target = true, job.origin
             return
         end
@@ -570,7 +619,7 @@ local function supply_step(self, context)
         if p.error then return finish(self, context, p.error) end
     end
     local op = commerce.order(self, shop, false)
-    local tx = not op and not job.close and trade.step(self.cycle, p, shop, view)
+    local tx = restock and not op and not job.close and trade.step(self.cycle, p, shop, view)
     if tx and tx.kind == "buy" then
         op = {kind = "shop_buy", npc_id = job.npc, item_id = tx.item_id,
             count = tx.count, unit_price = tx.cost // tx.count}
@@ -659,6 +708,7 @@ local function check_pet(self, context, busy)
     local inspect_locker = not owned and facts and facts.character_id == game.character.id and facts.inventory_complete
         and facts.pets and #facts.pets == 0 and facts.active_count == 0
         and game.inventory.status == "ok" and game.inventory.checksums_valid
+    if inspect_locker and not pet.allowed(self.root, "pet_set") then return end
     if (not inspect_locker and (not id or not slot)) or not context.agent_maintenance then
         pet.step(self.pet, {owned = owned})
         self.report.pet = self.pet.reason
@@ -779,6 +829,7 @@ function M.step(self, context, status, busy, has_request, scheduler)
         return
     end
     if self.job and self.child then
+        if not M.allowed(self) then return finish(self, context, "management_disabled") end
         if not status or status.request_id ~= self.child.request_id then return end
         if status.state == "failed" and status.reason == "dialog_open" then
             -- movement 确认尚未触发门户才会交还。释放旧的接近点，从当前位置重新计算。
@@ -787,6 +838,10 @@ function M.step(self, context, status, busy, has_request, scheduler)
             return finish(self, context, status.reason or status.state)
         elseif status.state ~= "done" then return end
         self.child = nil
+    end
+    local revision = config.revision(self.root)
+    if revision ~= self.revision then
+        self.revision, self.next_check = revision, 0
     end
     if not self.shop_identity and (self.feeding or now >= self.next_check or self.receipt or self.restocked
         or self.job and not self.stock) then
@@ -798,12 +853,17 @@ function M.step(self, context, status, busy, has_request, scheduler)
         local reason = return_from_operation(self, context)
         if reason then return finish(self, context, reason) end
     end
-    if not self.pet_window and not self.pet.done and (not self.job or self.job.kind == "pet") then
+    local pet_enabled = config.enabled(self.root, "pet")
+    if not self.pet_window and not self.pet.done and (not self.job or self.job.kind == "pet")
+        and (pet_enabled or self.receipt) then
         local result = check_pet(self, context, busy or has_request or self.suppress)
         if result and result.kind == "finish" then return result end
         if result then self.pet_window = {operation = result, character_id = game.character.id} end
     end
     if self.pet_window then
+        if not M.allowed(self) and not (self.pet_window.scroll and self.pet_window.scroll.sent) then
+            return finish(self, context, "management_disabled")
+        end
         -- 日常续穿只借用当前安全地面；不能因窗口或危险改变让旧任务无限等待或来回跑图。
         if self.job.upkeep and not pet_refuge.confirm(self.pet_window, context) then
             return finish(self, context, "pet_wear_rejected")
@@ -843,7 +903,8 @@ function M.step(self, context, status, busy, has_request, scheduler)
     if not job then
         local dialog = game.dialog
         if not (dialog and dialog.dialog_open) then self.notice_generation = nil end
-        if context.agent_maintenance and not self.suppress and not busy and not game.world.dead and game.character.hp ~= 0
+        if context.agent_maintenance and config.enabled(self.root, "travel") and not self.suppress
+            and not busy and not game.world.dead and game.character.hp ~= 0
             and dialog and dialog.dialog_open and notice_page(dialog) and not (game.shop and game.shop.open)
             and self.notice_generation ~= game.world.scene_generation then
             return {kind = "start_notice"}
@@ -851,10 +912,12 @@ function M.step(self, context, status, busy, has_request, scheduler)
         if self.care_request then
             local request = self.care_request
             self.care_request, self.medicine.pending = nil, nil
-            if not busy and not self.suppress then return {kind = "start_care", request = request} end
+            if not busy and not self.suppress and pet.allowed(self.root, request.kind) then
+                return {kind = "start_care", request = request}
+            end
             self.medicine.checks[request.kind:sub(5)] = "deferred"
         end
-        if context.agent_maintenance and self.pet.done and not busy and not self.suppress then
+        if context.agent_maintenance and pet_enabled and self.pet.done and not busy and not self.suppress then
             local wear = check_wear(self, context, now)
             if wear then return wear end
         end
@@ -868,6 +931,10 @@ function M.step(self, context, status, busy, has_request, scheduler)
         return
     end
     if game.world.dead or game.character.hp == 0 then return finish(self, context, "character_dead") end
+    if not (self.scroll and self.scroll.sent) and (not M.allowed(self)
+        or self.scroll and not config.enabled(self.root, "scroll")) then
+        return finish(self, context, "management_disabled")
+    end
     if job.kind == "potion" then return handoff(self, context, job.request) end
     -- 已提交的用卷先确认落点和扣卷；未派发时可撤掉草稿，弹窗关闭后再规划。
     if self.scroll and (self.scroll.sent or not (game.dialog and game.dialog.dialog_open)) then
@@ -878,6 +945,7 @@ function M.step(self, context, status, busy, has_request, scheduler)
         io_module.event(context, "agent/scroll", {before = self.scroll.before, after = result, map_id = game.world.map_id})
         self.scroll, self.report.scrolls, self.next_check = nil, result, 0
         self.scroll_confirmed = true
+        if not M.allowed(self) then return finish(self, context, "management_disabled") end
         if not (game.dialog and game.dialog.dialog_open) then return travel(self, context) end
     end
     local waiting = wait_dialog(self, context)

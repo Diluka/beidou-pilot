@@ -21,6 +21,70 @@ COMMON_GIT = Path(
 ROOT = COMMON_GIT.parent
 STATE_MAX_AGE_MS = 5_000
 
+MODULES = (
+    "hunt potions buffs refuge restock sell_items sell_equipment buy_equipment equip ap sp advance revive "
+    "return_trip pet pet_buy cash rewards travel paid_travel scroll party coordination chat quest metrics map_heat buff_items"
+).split()
+LEGACY = {
+    "ap": "resident_ap_enabled", "sp": "resident_sp_enabled", "rewards": "resident_rewards_enabled",
+    "equip": "resident_equipment_enabled", "sell_equipment": "resident_equipment_enabled",
+    "potions": "resident_condition_enabled", "buffs": "resident_condition_enabled", "revive": "resident_condition_enabled",
+    "buff_items": "resident_condition_enabled",
+    "metrics": "metrics_enabled", "map_heat": "map_heat_enabled", "refuge": "idle_refuge_delay",
+}
+TARGETS = {112, 122, 132, 212, 222, 232, 312, 322, 412, 422, 512, 522}
+
+
+def management_settings(role, save):
+    bot = role / "bot"
+    path = bot / "config.conf"
+    if not role.is_dir() or path.resolve() != path:
+        raise ValueError("工作台须为所属分区内的现存目录，配置不允许重定向。")
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    values = dict(line.split("=", 1) for line in lines if "=" in line)
+    if save is not None:
+        request = json.loads(save)
+        if not isinstance(request, dict) or set(request) != {"enabled", "targetJob"}:
+            raise ValueError("请提交完整托管设置。")
+        selected, target = request["enabled"], request["targetJob"]
+        if not isinstance(selected, list) or any(key not in MODULES for key in selected):
+            raise ValueError("托管模块无效。")
+        if target is not None and (type(target) is not int or target not in TARGETS):
+            raise ValueError("请选择支持的四转目标。")
+        if not target and ("sp" in selected or "advance" in selected):
+            raise ValueError("自动分配 SP 或转职需要选择四转目标。")
+        updates = {f"manage_{key}": str(int(key in selected)) for key in MODULES}
+        lines = [line for line in lines if line.partition("=")[0] not in {*updates, "target_job"}]
+        if target:
+            lines.append(f"target_job={target}")
+        lines.extend(f"{key}={value}" for key, value in updates.items())
+        bot.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=bot, delete=False) as file:
+            file.write("\n".join(lines) + "\n")
+        os.replace(file.name, path)
+        enabled = [key for key in MODULES if key in selected]
+    else:
+        target = next((job for job in TARGETS if str(job) == values.get("target_job")), None)
+        if sum(line.startswith("target_job=") for line in lines) > 1:
+            target = None
+        supply = bot / "supply_host.json"
+        if "manage_buy_equipment" not in values and supply.is_file() and supply.resolve() == supply:
+            policy = json.loads(supply.read_text(encoding="utf-8"))
+            if isinstance(policy, dict) and policy.get("equipment_enabled") is False:
+                values["manage_buy_equipment"] = "0"
+        enabled = []
+        for key in MODULES:
+            raw = values.get(f"manage_{key}")
+            if raw is not None:
+                active = raw == "1"
+            elif key == "coordination":
+                active = values.get("coordination", "auto") == "auto"
+            else:
+                active = values.get(LEGACY.get(key), "1").strip() != "0"
+            if active:
+                enabled.append(key)
+    return {"enabled": enabled, "targetJob": target, "revision": f"{','.join(enabled)}:{target or 0}"}
+
 
 def read_response(text):
     try:
@@ -124,7 +188,7 @@ def hunt_scope(snapshot):
     return session, map_id, scene
 
 
-def bot_readiness(data, state_path, now_ms):
+def bot_readiness(data, state_path, now_ms, report=None):
     instance_id, run_id = data.get("instance_id"), data.get("run_id")
     if not isinstance(instance_id, str) or not instance_id or not isinstance(run_id, str) or not run_id:
         return False, "native_identity_missing", False
@@ -182,12 +246,17 @@ def bot_readiness(data, state_path, now_ms):
         return False, error if isinstance(error, str) and error else "script_error", False
     if mode == "recover":
         return False, "bot_recovering", True
+    if report is not None and isinstance(state.get("management"), str):
+        report["management"] = state["management"]
     return True, None, False
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Manage a bot using workbench script lifecycle")
     sub = parser.add_subparsers(dest="command", required=True)
+    settings = sub.add_parser("settings", help="查看或保存工作台托管设置")
+    settings.add_argument("name")
+    settings.add_argument("--save", metavar="JSON")
     for command in ("install", "start", "status", "ready", "stop", "logs", "targets"):
         item = sub.add_parser(command)
         item.add_argument("name")
@@ -209,7 +278,7 @@ def main(argv=None):
     def call(*params):
         return subprocess.run([str(workbench), args.name, "script", *params], text=True, capture_output=True)
 
-    def readiness():
+    def readiness(report=None):
         result = call("status")
         if result.returncode:
             # 只透传桥明确报告的采样过期。未发布、身份不符和其它查询失败都不能当作长帧。
@@ -226,9 +295,21 @@ def main(argv=None):
             data = read_response(result.stdout)
         except ValueError:
             return False, "workbench_status_invalid", False
-        return bot_readiness(data, role / "bot/state.json", time.time_ns() // 1_000_000)
+        return bot_readiness(data, role / "bot/state.json", time.time_ns() // 1_000_000, report)
 
-    if args.command == "install":
+    if args.command == "settings":
+        try:
+            result = management_settings(role, args.save)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
+        except OSError:
+            print("读写托管设置失败，请检查工作台目录权限。", file=sys.stderr)
+            return 1
+        if args.save is None:
+            print(json.dumps(result))
+            return 0
+    if args.command in ("install", "settings"):
         if not role.is_dir() or role.resolve() != role:
             print("工作台须为所属分区内的现存目录。", file=sys.stderr)
             return 1
@@ -239,10 +320,13 @@ def main(argv=None):
         except OSError as error:
             print(f"无法准备机器人邮箱或数据目录：{error}", file=sys.stderr)
             return 1
+        if args.command == "settings":
+            print(json.dumps(result))
         return 0
     if args.command == "ready":
-        ready, reason, _ = readiness()
-        print(json.dumps({"ready": ready, "reason": reason}, ensure_ascii=False))
+        report = {}
+        ready, reason, _ = readiness(report)
+        print(json.dumps({"ready": ready, "reason": reason, **report}, ensure_ascii=False))
         return 0
     if args.command == "send":
         queue = role / "bot/queue"

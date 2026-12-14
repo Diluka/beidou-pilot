@@ -1,6 +1,5 @@
 -- 可选的同图分区。只改变当前 Hunt 的范围，不持有 Goal、任务或输入。
 local config = require("lib.config")
-local defaults = require("defaults")
 local protocol = require("lib.agent.protocol")
 local orders = require("lib.agent.hunt_order")
 local band = require("lib.hunt.band")
@@ -235,11 +234,10 @@ end
 function M.step(ctx, manager, world, now, paused, handoff)
     local root = ctx.state.bot_root
     if not manager.coord then
-        local settings = config.read_values(root) or {}
-        local policy = settings.coordination or defaults.coordination
-        manager.coord = {policy = policy == "auto" and "auto" or "off", retired = {}, scope_seq = 0, wall = 0}
+        manager.coord = {retired = {}, scope_seq = 0, wall = 0}
     end
     local s, previous = manager.coord, ctx.state.coordination
+    s.policy = config.enabled(root, "coordination") and "auto" or "off"
     local scene, terrain = ctx.game.scene, ctx.scene and ctx.scene.terrain
     local nav = terrain and terrain.navigation
     local request = manager.active_request

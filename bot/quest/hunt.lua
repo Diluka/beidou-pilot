@@ -10,6 +10,7 @@ local patrol = require("lib.quest.patrol")
 local loot = require("lib.quest.loot")
 local move = require("lib.move")
 local sustain = require("lib.quest.sustain")
+local management = require("lib.quest.management")
 local terrain = require("lib.terrain")
 local world_module = require("lib.world")
 
@@ -94,6 +95,7 @@ local function annotate_platforms(graph, world)
 end
 
 local function main(context)
+    if management.blocked(context, "hunt") then return "failed", "management_disabled" end
     local state = context.state
     local root = state.bot_root or "/work/bot"
     if not state.quest then state.quest = task_definition(root) end

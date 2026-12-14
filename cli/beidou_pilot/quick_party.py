@@ -6,6 +6,7 @@ import uuid
 from typing import Literal
 
 from .backend import Backend, ClientError, JsonObject
+from .bot_management import bot_root, require_management
 from .bridge import BridgeCharacter, BridgeParty
 from .quick_mailbox import quick_observe
 
@@ -127,6 +128,7 @@ def quick_party(
     elif action == "disband" and role != "leader":
         raise ClientError("party_blocked", "只有队长可以解散队伍。")
 
+    require_management(bot_root(backend.root), "party")
     request_id = uuid.uuid4().hex
     deadline_ms = int(time.time() * 1000) + 3000
     temporary = backend.paths.bridge / f"party-action-{request_id}.tmp"

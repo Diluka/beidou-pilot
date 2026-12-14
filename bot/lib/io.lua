@@ -361,6 +361,7 @@ function M.publish(ctx, world, now, mode)
         target = bot.target or JSON_NULL, last_command = bot.last_command or JSON_NULL,
         last_error = bot.last_error or JSON_NULL,
         maintenance = ctx.state and ctx.state.maintenance,
+        management = ctx.state and ctx.state.management,
         condition = ctx.state and ctx.state.condition_report,
         profession = ctx.state and ctx.state.profession_report,
         rewards = ctx.state and ctx.state.rewards_report,

@@ -9,6 +9,23 @@ from beidou_pilot.quick_revive import quick_revive
 
 
 class QuickReviveTests(unittest.TestCase):
+    def test_disabled_revive_neither_falls_back_nor_queues(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            backend = MagicMock(root=Path(directory))
+            (backend.root / "bot").mkdir()
+            (backend.root / "bot/config.conf").write_text("manage_revive=0\n", encoding="utf-8")
+            with (
+                patch("beidou_pilot.cli.control", return_value=nullcontext()),
+                patch("beidou_pilot.quick_revive.quick_observe", return_value=({"scripts": []}, {"hp": 0})),
+                patch("beidou_pilot.quick_revive.publish_quick_command") as publish,
+                patch("beidou_pilot.quick_revive.revive") as fallback,
+                self.assertRaises(ClientError) as error,
+            ):
+                quick_revive(backend)
+            self.assertEqual(error.exception.code, "management_disabled")
+            publish.assert_not_called()
+            fallback.assert_not_called()
+
     def test_active_bot_receipt_confirms_without_restarting_bot(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             role = Path(directory)

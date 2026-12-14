@@ -186,10 +186,11 @@ def _online(service: _Service, tier: int) -> str:
 
 
 def claim_daily(backend: Backend, *, request_id: str | None = None) -> JsonObject:
-    return _run(backend, request_id, _daily, reward="daily")
+    return _run(backend, request_id, _daily, module="rewards", reward="daily")
 
 
 def claim_online(backend: Backend, *, tier: int, request_id: str | None = None) -> JsonObject:
     if tier not in TIERS:
         raise ClientError("usage", "未知在线奖励档位。")
-    return {**_run(backend, request_id, lambda service: _online(service, tier), reward="online"), "tier": tier}
+    result = _run(backend, request_id, lambda service: _online(service, tier), module="rewards", reward="online")
+    return {**result, "tier": tier}

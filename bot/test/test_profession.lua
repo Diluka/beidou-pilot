@@ -155,6 +155,22 @@ character.skills = {[4001002] = 1}
 assert(not profession.wants(ctx, memory, world))
 assert(profession.step(ctx, memory, world, true).reason == "route_budget_exhausted" and #calls == 3)
 
+-- SP 单独启用；关停时不需要保留路线，但仍须核对加点回执，后续不能续投。
+configure("target_job=422\nmanage_advance=0\nmanage_ap=0\nmanage_sp=1\n")
+character.level = 20
+character.skills = {[4001002] = 3, [4001003] = 1, [4000000] = 3, [4000001] = 8}
+memory = assert(profession.new(root, character))
+assert(profession.wants(ctx, memory, world))
+assert(profession.step(ctx, memory, world, true).status == "claiming" and calls[4] == 4001334)
+configure("manage_advance=0\nmanage_ap=0\nmanage_sp=0\n")
+profession.refresh(memory)
+assert(profession.step(ctx, memory, world, true).reason == "skill_confirmation_pending")
+character.sp, character.skills[4001334] = 0, 1
+assert(profession.step(ctx, memory, world, true).reason == "skill_confirmed" and not receipt.load(sp_path))
+character.sp = 2
+assert(not profession.wants(ctx, memory, world) and profession.step(ctx, memory, world, true).status == "disabled")
+assert(#calls == 4)
+
 local broken = assert(io.open(sp_path, "w"))
 assert(broken:write("return {{"))
 assert(broken:close())

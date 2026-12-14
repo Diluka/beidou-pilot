@@ -2,6 +2,8 @@
 local idle = require("lib.agent.idle_refuge")
 local protocol = require("lib.agent.protocol")
 local scroll = require("lib.navigation.scroll")
+local config = require("lib.config")
+local pet = require("lib.care.pet")
 local io_module = require("lib.io")
 local M = {}
 
@@ -26,7 +28,8 @@ end
 -- 不让角色为找高台反复穿越刷怪层，也绝不把脚本门、付费传送当作回城。
 function M.return_portal(worker, ctx)
     local window, world = worker.pet_window, ctx.game.world
-    if window.checked_exit or window.scroll or not needs_return(window, ctx) then return end
+    if window.checked_exit or window.scroll or not config.enabled(worker.root, "refuge")
+        or not needs_return(window, ctx) then return end
     local data = ctx.scene.terrain
     local target = data and data.return_map
     if not target or target == world.map_id then return end
@@ -52,8 +55,10 @@ function M.step(worker, ctx, scheduler)
     local world, c = game.world, game.character
     if c.id ~= window.character_id then return nil, "pet_target_changed" end
     if world.dead or c.hp == 0 then return nil, "character_dead" end
+    local refuge = config.enabled(worker.root, "refuge")
+    local use_scroll = refuge and config.enabled(worker.root, "scroll")
     if window.scroll then
-        if not window.scroll.sent and not needs_return(window, ctx) then
+        if not window.scroll.sent and (not use_scroll or not needs_return(window, ctx)) then
             window.scroll = nil
             return
         end
@@ -64,6 +69,7 @@ function M.step(worker, ctx, scheduler)
         io_module.event(ctx, "agent/scroll", {before = window.scroll.before, after = result, map_id = world.map_id})
         worker.report.scrolls, worker.next_check, window.scroll = result, 0, nil
     end
+    if not pet.allowed(worker.root, window.operation.kind) then return nil, "management_disabled" end
     if blocked(window, game) then
         window.request, worker.report.pet_refuge = nil, "window_blocked"
         return
@@ -72,8 +78,9 @@ function M.step(worker, ctx, scheduler)
         window.request, worker.report.pet_refuge = nil, nil
         return true
     end
+    if not refuge then return nil, "management_disabled" end
     -- 没有可信直达门再用已实测的回城卷，执行前重查风险，卷模块复核余量和实际扣卷。
-    if not window.checked_exit and not worker.scroll_used and (worker.report.scrolls or 0) > 10
+    if use_scroll and not window.checked_exit and not worker.scroll_used and (worker.report.scrolls or 0) > 10
         and needs_return(window, ctx) then
         for _, edge in ipairs(scroll.edges) do
             if edge.verified and edge.from == world.map_id then

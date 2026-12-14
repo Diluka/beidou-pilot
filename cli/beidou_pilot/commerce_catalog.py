@@ -52,6 +52,7 @@ class Commerce:
     max_proceeds: int = 100_000
     item_ids: frozenset[int] = frozenset()
     equipment_max_cost: int = 0
+    legacy_purchase_off: bool = False
     equipment_mesos_reserve: int = 0
     equipment: dict[tuple[int, int], set[int]] = field(default_factory=dict)
     reserved: set[str] = field(default_factory=set)
@@ -111,14 +112,14 @@ def _settings(bot: Path, shops: list[Shop]) -> Commerce:
     if not isinstance(cleanup, dict) or cleanup.keys() - {"item_ids", "max_count", "max_proceeds"}:
         raise ValueError("无法识别清包策略")
     ids = cleanup.get("item_ids", [])
-    enabled = raw.get("equipment_enabled", False)
+    enabled = raw.get("equipment_enabled", True)
     grants = raw.get("equipment_shops", [])
     if (
         not isinstance(ids, list)
         or any(type(i) is not int or i // 1_000_000 not in (1, 2, 4) for i in ids)
         or type(enabled) is not bool
         or not isinstance(grants, list)
-        or (enabled and not grants)
+        or (raw.get("equipment_enabled") is True and not grants)
     ):
         raise ValueError("清包或购装范围无效")
     commerce = Commerce(
@@ -126,6 +127,7 @@ def _settings(bot: Path, shops: list[Shop]) -> Commerce:
         max_proceeds=cleanup.get("max_proceeds", Commerce.max_proceeds),
         item_ids=frozenset(ids),
         equipment_max_cost=raw.get("equipment_max_cost", 0),
+        legacy_purchase_off=not enabled,
         equipment_mesos_reserve=raw.get("equipment_mesos_reserve", 0),
     )
     for value, minimum in (
@@ -155,8 +157,8 @@ def _settings(bot: Path, shops: list[Shop]) -> Commerce:
             or not set(items).issubset(offered.get(key) or ())
         ):
             raise ValueError("授权装备未在唯一普通商店核实")
-        if enabled:
-            commerce.equipment.setdefault(key, set()).update(items)
+        # 目录只投影可交易范围；是否购买由每拍的托管设置决定。
+        commerce.equipment.setdefault(key, set()).update(items)
     return commerce
 
 
@@ -294,7 +296,7 @@ def project(backend: Backend, game_data: Path, commerce: Commerce, accepts: int,
         if accepts & 4:
             rows.extend(_etc(game_data, ids))
     header = (
-        commerce.blocked or "ok",
+        commerce.blocked or ("legacy_purchase_off" if commerce.legacy_purchase_off else "ok"),
         commerce.max_count,
         commerce.max_proceeds,
         commerce.equipment_max_cost,

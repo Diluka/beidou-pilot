@@ -39,6 +39,10 @@ local function ready_to_advance(ctx, state, world, report)
         return true
     end
     report.status, report.reason = "waiting", "advance_refuge"
+    if not config.enabled(ctx.state.bot_root, "refuge") then
+        plan.refuge, plan.landing, report.reason = nil, nil, "refuge_disabled"
+        return false
+    end
     -- 无避险点时仍允许用户指定位置离开，停止命令也先让出移动控制。
     if state.active_request and state.active_request.kind == "navigate"
         or plan.resume_at and ctx.tick.time < plan.resume_at then
@@ -75,6 +79,7 @@ end
 
 function M.step(ctx, state, world)
     local plan, actor = state.profession, world.character
+    profession.refresh(plan)
     local report = {target_job = plan.target_job, job = actor and actor.job, level = actor and actor.level}
     ctx.state.profession_report = report
     if plan.previous then

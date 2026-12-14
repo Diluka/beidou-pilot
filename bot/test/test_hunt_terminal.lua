@@ -3,9 +3,18 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local manager = require("lib.agent.manager")
 local root = "tmp/bot-test-build/hunt-terminal"
 assert(os.execute("mkdir -p " .. root))
-local config = assert(io.open(root .. "/config.conf", "w"))
-config:write("target_job=232\nresident_rewards_enabled=0\nresident_condition_enabled=0\nidle_refuge_delay=0\n")
-config:close()
+-- 不设成长路线，只授权狩猎。关掉避险时，待命请求不让调度器启动移动。
+local function configure(hunt)
+    local config = assert(io.open(root .. "/config.conf", "w"))
+    config:write("manage_hunt=", hunt, "\n")
+    for key in ("potions buffs buff_items refuge restock sell_items sell_equipment buy_equipment equip ap sp advance revive "
+        .. "return_trip pet pet_buy cash rewards travel paid_travel scroll party coordination chat quest metrics map_heat")
+        :gmatch("%S+") do
+        config:write("manage_", key, "=0\n")
+    end
+    config:close()
+end
+configure(1)
 
 local data = dofile("bot/test/fixtures/synthetic.lua")
 data.status, data.monster_spawns = "available", {}
@@ -79,7 +88,7 @@ game.dialog = {dialog_open = true, npc_id = 9900001}
 now = now + 105.75
 assert(not main.shared.read("agent.goal.status") and schedule() == result)
 game.dialog = nil
-assert(step(now + 163.6).kind == "idle" and not state.active_request)
+assert(step(now + 163.6).kind == "maintenance" and not state.active_request)
 assert(targets():find('"phase":"stopped"') and targets():find('"reason":"executor_missing"'))
 schedule()
 assert(scheduler.state.agent.next_goal == 1)
@@ -97,9 +106,9 @@ end
 assert(state.hunt.version > 0)
 assert(step(now + 105.75).request_id == "next")
 assert(targets():find('"phase":"paused"') and targets():find('"reason":"progress_stale"'))
-assert(step(now + 0.1, "stop").kind == "idle")
+assert(step(now + 0.1, "stop").kind == "maintenance")
 assert(state.hunt.phase == "stopped" and targets():find('"reason":"cancelled"'))
-assert(step(now + 163.6).kind == "idle" and targets():find('"reason":"cancelled"'))
+assert(step(now + 163.6).kind == "maintenance" and targets():find('"reason":"cancelled"'))
 -- 尚未见过首份有效指令时仍显示准备；维护接管须撤下旧 Goal。
 assert(step(now + 0.1, "late").request_id == "late" and state.hunt.phase == "starting")
 local progress = schedule()
@@ -110,7 +119,7 @@ assert(step(now + 105.75).request_id == "late" and state.hunt.reason == "progres
 main.shared.publish("agent.goal.request", {kind = "maintenance"}, 3000)
 local cancelled = schedule()
 assert(cancelled.request_id == "late" and cancelled.state == "cancelled")
-assert(step(now + 163.6).kind == "idle" and state.hunt.phase == "stopped")
+assert(step(now + 163.6).kind == "maintenance" and state.hunt.phase == "stopped")
 assert(scheduler.state.agent.next_goal == 3)
 -- 用真实插件包装和会话归属验证 10Hz 决策、30Hz 动作错相。两执行器先于下一次调度
 -- 获得回调时，主控的停止/换单已经生效；没有新授权时旧任务不能多走或多打一拍。
@@ -139,7 +148,7 @@ local function execute()
 end
 step(now + 0.1, "managed")
 for _ = 1, 8 do step(now + 0.1); schedule(); execute() end
-assert(held.skill and casts > 0)
+assert(held.skill == 2001005 and casts > 0 and targets():find('"auto_skill_id":2001005'))
 local before = casts
 for i = 1, 6 do
     step(now + 1.5)
@@ -184,8 +193,46 @@ end
 before = casts
 for _ = 1, 6 do step(now + 1.5); schedule(); execute() end
 assert(casts > before and state.active_request.request_id == "restart" and scheduler.state.agent.next_goal == 1)
-step(now + 0.1, "stop"); schedule(); execute()
-assert(not held.skill and not held.direction)
+-- 禁用用药与补货后，耗尽 MP 要把真实原因交还主控，不能等补给或自然回蓝后重启。
+main.agent_maintenance = true
+actor.mp = 0
+step(now + 0.1)
+local stopped = schedule()
+execute()
+assert(stopped.state == "failed" and stopped.reason == "mp_insufficient")
+assert(not held.skill and not held.direction and not state.maintenance.job)
+assert(step(now + 1.1).kind == "maintenance" and state.hunt.phase == "stopped")
+assert(state.hunt.reason == "mp_insufficient" and targets():find('"hunt_unavailable":"mp_insufficient"'))
+actor.mp = 150
+assert(step(now + 1.1).kind == "maintenance" and not state.active_request and not state.maintenance.job)
+
+-- 换成弩手，按当拍装备和技能选弩箭；剩余弓箭不能替代弩箭，也不能触发购物。
+actor.job, actor.attack_profile = 320, {family = "crossBow", weapon_id = 1462003, action_set = 4, move_action = 8}
+actor.skills = {[3000002] = {level = 8}, [3001005] = {level = 4, resource = {mpCon = 10, damage = 98, bulletCount = 2}}}
+game.inventory = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1462003}},
+    items = {{item_id = 2061000, quantity = 2}, {item_id = 2060000, quantity = 100}}}
+game.scene.monsters[1].x = 45
+game.scene.monsters[1].attack_rect = {left = 29, right = 61, top = 70, bottom = 100}
+step(now + 0.1, "arrows"); schedule(); execute()
+assert(held.skill == 3001005)
+game.inventory.items[1].quantity = 1
+step(now + 0.1); stopped = schedule(); execute()
+assert(stopped.state == "failed" and stopped.reason == "projectile_ammo_unverified" and not held.skill)
+assert(step(now + 1.1).kind == "maintenance" and not state.maintenance.job)
+assert(targets():find('"hunt_unavailable":"projectile_ammo_unverified"'))
+game.inventory.items[1].quantity = 2
+
+-- 本次调度后、下次主控前关闭狩猎，执行器也必须撤销攻击，不等待下一份任务。
+step(now + 0.1, "switch"); schedule(); execute()
+assert(held.skill == 3001005)
+before = casts
+configure(0)
+now = now + 0.03
+execute()
+assert(not held.skill and casts == before)
+assert(step(now + 0.1).kind == "maintenance" and state.hunt.reason == "hunt_disabled")
+schedule(); execute()
+assert(not held.direction and not held.skill)
 sessions[main.tick.script_id].status = "cancelled"
 local done, why = session.entry.main(scheduler)
 assert(done == "done" and why == "manager_ended")

@@ -73,9 +73,11 @@ workbenches/workbench dev/NAME close
 
 `list [live|dev]` 列出角色；追加 `--status-json` 时用一次 Docker 列表和至多一次批量 inspect 返回全部角色的 `running/stopped/error` 摘要。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`remote` 是 Web 控制台专用的无参数 RFB 标准流入口，不直接发布 VNC 端口。`close` 只回收所属客户端，不停止游戏服务器。
 
-用 `tools/botctl install dev/NAME` 准备 Bot 邮箱后，在角色 `bot/config.conf` 写入唯一的[四转目标](../bot/README.md#新版职业模块)，例如 `target_job=112`。`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回主控 `script_id`。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若启动即需转职，`handoff=advance` 表示已交接给快捷服务，续启后按新会话查询。维护或领奖交接后也应按当前会话核验。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；修正职业配置后可执行 `script start`。公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
+用 `tools/botctl install dev/NAME` 准备 Bot 邮箱，或通过 `tools/botctl settings dev/NAME --save JSON` 一并保存[托管设置](../bot/README.md#按角色设置托管)。新工作台默认全开；只在开启 SP 分配或转职时要求指定唯一的[四转目标](../bot/README.md#新版职业模块)，例如 `target_job=112`。`tools/botctl settings dev/NAME` 读取配置，不启动客户端。
 
-客户端使用权限为 `0600` 的 `account.json`：必填 `username`、`password`，已有角色的 `open` 还要求真实 `character_id`（正 int32）；`world/channel` 可选、为0基索引，默认各为0。GUI 仅支持世界0、第1至20频道，并按CID选角。密码只从账号文件读取。
+启用邮箱后，`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回主控 `script_id`。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若启动即需转职，`handoff=advance` 表示已交接给快捷服务，续启后按新会话查询。维护或领奖交接后也应按当前会话核验。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；修正职业配置后可执行 `script start`。公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
+
+客户端使用权限为 `0600` 的 `account.json`：必填 `username`，省略 `password` 时由宿主在运行快照补入默认值；已有角色的 `open` 还要求真实 `character_id`（正 int32）。`world/channel` 可选、为0基索引，默认各为0。GUI 仅支持世界0、第1至20频道，并按CID选角。密码只从账号文件读取。
 
 ### 首次登录与建角
 
@@ -339,7 +341,7 @@ workbenches/workbench dev/NAME skill-up-reconcile 1000 --request-id 0123456789ab
 
 ## 正常复活
 
-新版机器人运行时，`quick revive` 将请求交给当前主控，按实例、角色和会话核对，同一轮自动复活不另点一次。回执等到同一角色恢复且位置可见才成功。未启动机器人且没有活动输入时才走独立复活路径。死亡时启动新版主控，复活换图会暂停原生采样；发现子会话时只在原期限内重读过期快照，不重发启动请求。
+`quick revive` 要求开启 `revive`。新版机器人运行时，请求交给当前主控，按实例、角色和会话核对，同一轮自动复活不另点一次。回执等到同一角色恢复且位置可见才成功。未启动机器人且没有活动输入时才走独立复活路径。死亡时启动新版主控，复活换图会暂停原生采样；发现子会话时只在原期限内重读过期快照，不重发启动请求。
 
 `revive` 提交一次普通复活请求。HP 已知为正时返回 `already_alive` 且不发送请求；角色或 HP 读数不可用时拒绝操作。命令调用共享 tick Lua 的 `player.revive()`，只在唯一已识别复活窗口及其启用的确认按钮可验证时调用原版窗口确认动作。请求派发不表示恢复成功：命令只在同一角色 ID 的 HP 为正、地图与位置有效且复活窗口消失时返回 `revived`。超时或身份变化时停止，不重发。
 
@@ -435,7 +437,7 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 
 `plan` 不打开菜单也不移动角色。目录包含 72 个不同落点，其中城镇和练级图共 56 个可中转，其余副本类落点仅可直达。目标本身在目录中时只返回零跳直达候选；也可以在仓库根用 `cli/beidou-pilot quick teleport plan --to 101000000 --json` 离线查询。其他目标按当前实例原生普通门户路线的剩余段数、参考价和地图号排序；没有运行实例或无法核实时返回 `unavailable`。选点不替代跨图路线规划。
 
-上述写操作要求已入图、无活动动作脚本、输入已释放且对话和商店已关闭。一次操作从打开脚本中心到结果确认持有输入锁，单步 `quick center/choose/click` 使用同一把锁。接收可选 `--request-id`（32 位小写十六进制），同一运行目录内同号不重新执行，返回 `duplicate`。请检查 `data.status`，不能把顶层 `ok` 当作成功。`rejected` 表示未提交最终动作或游戏明确拒绝；`unknown` 表示结果不明，先看实际对话和角色状态，不重发。
+领奖、转职和付费传送分别要求开启 `rewards`、`advance` 和 `paid_travel`。上述写操作要求已入图、无活动动作脚本、输入已释放且对话和商店已关闭。一次操作从打开脚本中心到结果确认持有输入锁，单步 `quick center/choose/click` 使用同一把锁。接收可选 `--request-id`（32 位小写十六进制），同一运行目录内同号不重新执行，返回 `duplicate`。请检查 `data.status`，不能把顶层 `ok` 当作成功。`rejected` 表示未提交最终动作或游戏明确拒绝；`unknown` 表示结果不明，先看实际对话和角色状态，不重发。
 
 - `claim newbie` 只处理新人福利。确认页显示的数额必须与领取前后实际金币和点券差额都一致，才返回 `claimed`；已领页返回 `already_claimed`。已有领取结论但未能关窗时另报 `close_error`。
 - `claim daily` 点选即签到。开发服先登记再给物品，消耗栏没有空位时拒绝操作；只有看到成功提示且背包内 `2430033` 总数增加一本才返回 `claimed`。已签提示返回 `already_claimed`。
@@ -496,7 +498,7 @@ workbenches/workbench dev/NAME quick supply
 workbenches/workbench dev/NAME quick revive
 ```
 
-`quick quests` 的 `data.accepted` 和 `data.available` 分别列出已接任务和可接候选，`incomplete` 表示记录不完整。`quick quest` 只执行指定任务。需要控制角色时，先核验并停止本角色的公共主控与执行体，其他脚本占用时拒绝接管。任务收集按背包缺口定向拾取，低补给时转入有界避险；详见[任务流程](../bot/README.md#工作台指定任务)。操作结果看 `data.status` 或错误原因；结果不明时核对现场，不自动重发。
+`quick quests` 的 `data.accepted` 和 `data.available` 分别列出已接任务和可接候选，`incomplete` 表示记录不完整。`quick quest` 只执行指定任务。关闭 `quest` 时仍可查列表，但执行请求不会接管角色。需要控制角色时，先核验并停止本角色的公共主控与执行体，其他脚本占用时拒绝接管。任务收集按背包缺口定向拾取，低补给且允许避险时转入有界避险；详见[任务流程](../bot/README.md#工作台指定任务)。操作结果看 `data.status` 或错误原因；结果不明时核对现场，不自动重发。
 
 ## 游戏队伍
 
@@ -512,11 +514,11 @@ workbenches/workbench dev/NAME quick party disband --scene-generation SCENE --pa
 
 - `role=none`（无队）或 `leader`（队长）可邀请。队伍满 6 人或 `players_complete=false` 时不能邀请。`players` 只列客户端已同步、同图且能确认 ID 和姓名的其他玩家，排除本队成员。`dispatched` 只表示邀请已发出，是否入队请重新查看 `members`；成员的姓名或等级暂时不可见时为 `null`。
 - `member`（普通成员）只能用 `leave` 退出。队长用 `disband` 解散整个队伍。两者都在收到对应的退队或解散通知且确认本角色已无队后才返回 `completed`；仅看到本人已离队不能证明整队已解散。`unknown` 表示无法确认队伍，只能查看。
-- 队伍操作直接使用原生桥，不依赖机器人，狩猎期间也能使用。旧桥未提供队伍信息时须更新客户端。操作结果不明时先重新查询，命令不会自动重发。
+- 队伍操作直接使用原生桥，不依赖主控，狩猎期间也能使用。关闭 `party` 时仍可查列表，但快捷指令不能邀请、退队或解散；受邀客户端原生自动接受的行为不变。旧桥未提供队伍信息时须更新客户端。操作结果不明时先重新查询，命令不会自动重发。
 
 ## 机器人补给
 
-**`live` 和 `dev` 的新版无限期默认 Bot 在没有宠物时都会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，主控放键并交接 `pet login-buy-set` 或 `pet buy-set`，同一次进店核价、逐件购买并取出。余额不足先退出，最多尝试一次新人福利并重新核对原单。独立 `pet offers` 不会下单。未知交付不自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度、当前药栏及装备；`cashshop read --debug` 的 `locker` 只有 `complete=true` 才可判断是否为空，`last_withdrawal` 记录本场最近一次已核实的物品、SN、实例和目的槽。
+**开启 `pet`、`pet_buy` 和 `cash` 后，`live` 和 `dev` 的新版无限期主控在没有宠物时都会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，主控放键并交接 `pet login-buy-set` 或 `pet buy-set`，同一次进店核价、逐件购买并取出。余额不足先退出，允许领奖时最多尝试一次新人福利并重新核对原单。独立 `pet offers` 不会下单。未知交付不自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度、当前药栏及装备；`cashshop read --debug` 的 `locker` 只有 `complete=true` 才可判断是否为空，`last_withdrawal` 记录本场最近一次已核实的物品、SN、实例和目的槽。
 
 **新版补给**：Web「开始补给」调用 `quick supply`，与游戏内 `#补给` 和低库存触发共用同一 Lua 补给模块。同版客户端和服务使用 [Bot 共享商店资料](../tools/BOT_SUPPLY.md#共用店铺索引) 选择目的地，每轮按真实库存、金币和现场报价补足全部适用物资，由唯一活动主控处理，不依赖固定练级图或安全图。`completed` 表示已全部补足或无需购买，`partial` 表示仍有缺口；`supply_not_confirmed` 时先核对库存及收据，不重放。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
 

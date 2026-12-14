@@ -153,6 +153,7 @@ assert(#calls == 2 and calls[1] == "move_nil" and calls[2] == "skill_nil")
 ctx = context()
 local saved_open = io.open
 io.open = function(path)
+    if path == "/work/bot/config.conf" then return nil end
     assert(path == "/work/bot/quest.stop")
     return {close = function() end}
 end

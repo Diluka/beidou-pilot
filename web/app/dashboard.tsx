@@ -7,6 +7,8 @@ import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-s
 import { parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
 import CombatForm from "./combat-form";
+import CreateWorkbench from "./create-workbench";
+import ManagementPanel from "./management-panel";
 import FleetPanel from "./fleet-panel";
 import HuntAnalysisPanel from "./hunt-analysis";
 import HuntForm from "./hunt-form";
@@ -574,6 +576,16 @@ export default function Dashboard() {
 
         {error && <div className="error-banner dismissible">{error}<button onClick={() => setError("")}>×</button></div>}
 
+        <CreateWorkbench key={`create:${environment}`} environment={environment} onCreated={async (id) => {
+          await rolesRequest.current;
+          if (environmentRef.current !== environment) return;
+          selectRole(id);
+          await refreshRoles();
+        }} />
+        {selected && selected.environment === environment && (
+          <ManagementPanel key={`management:${selected.id}`} endpoint={endpoint} running={selected.running}
+            bot={selectedStatus?.bot} targets={selectedStatus?.targets} />
+        )}
         <FleetPanel key={environment} environment={environment} roles={visibleRoles} selectedId={selectedId} />
         {selected && selected.environment === environment && (
           <HuntAnalysisPanel key={selected.id} roleId={selected.id} targets={selectedStatus?.targets} />

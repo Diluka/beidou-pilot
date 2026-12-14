@@ -1,6 +1,5 @@
 -- 只安排下一次签到或一个在线档位。是否可领以及实际到账都由快捷服务核对。
 local config = require("lib.config")
-local defaults = require("defaults")
 local handoff = require("lib.agent.handoff")
 local io_module = require("lib.io")
 local receipt = require("lib.profession.growth_receipt")
@@ -14,7 +13,6 @@ end
 function M.start(ctx, world)
     local root, now = ctx.state.bot_root, os.time()
     local plan = {
-        enabled = config.flag(root, "resident_rewards_enabled", defaults.resident_rewards_enabled) ~= 0,
         character_id = world.character.id, path = root .. "/reward.receipt.lua",
         -- 续启时避免紧接上一次关窗触发 NPC 冷却（服务端要求间隔大于 500ms，os.time 精度为秒）。
         ready_at = now + 2,
@@ -95,7 +93,7 @@ function M.step(ctx, state, world)
     local report = {status = "waiting"}
     ctx.state.rewards_report = report
     if plan.error then report.status, report.reason = "fault", plan.error; return false end
-    if not plan.enabled then report.status = "disabled"; return false end
+    if not config.enabled(ctx.state.bot_root, "rewards") then report.status = "disabled"; return false end
     local history, day = plan.history, game_day(now)
     if not history or history.day ~= day or history.character_id ~= plan.character_id then
         history = {day = day, character_id = plan.character_id, online = {}}

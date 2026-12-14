@@ -1,10 +1,16 @@
 -- 主控内的聊天入口。原生只接收与发送；控制指令和邮箱请求由 manager 一起裁决。
 local text = require("lib.agent.chat_text")
 local mailbox = require("lib.io")
+local enabled = require("lib.config").enabled
 local M = {}
 
 local labels = {hunt = "打猎", stop = "停止", supply = "补给", revive = "复活", follow = "跟随"}
 local reasons = {
+    hunt_disabled = "已关闭狩猎",
+    party_disabled = "已关闭组队与跟随",
+    revive_disabled = "已关闭复活",
+    travel_disabled = "已关闭跨图与换频道",
+    restock_disabled = "已关闭补货",
     superseded = "已被更新的指令替换",
     character_alive = "角色仍然存活",
     character_dead = "角色已死亡",
@@ -35,6 +41,7 @@ local reasons = {
 }
 
 local function reply(context, sender, line)
+    if not enabled(context.state.bot_root, "chat") then return end
     for _, part in ipairs(text.parts(line)) do
         local ok, reason = context.chat.whisper(sender, part)
         if not ok then
@@ -137,6 +144,8 @@ local function receive(context, state, message, commands, config)
         local channel = tonumber(argument:match("^%d+$") or "")
         if not channel or channel < 1 or channel > 20 then
             reply(context, sender, "用法：#频道 数字（1 到 20）")
+        elseif not enabled(context.state.bot_root, "travel") then
+            reply(context, sender, reasons.travel_disabled)
         elseif context.chat.info().channel == channel then
             reply(context, sender, "已在频道 " .. channel)
         else
@@ -153,6 +162,8 @@ end
 function M.poll(context, state, commands)
     if not context.chat then return end
     local messages, reason = context.chat.poll()
+    -- 仍消费收件队列，避免重新开启后执行停用期间积压的旧指令。
+    if not enabled(context.state.bot_root, "chat") then return end
     if not messages then
         if state.chat_error ~= reason then mailbox.event(context, "agent/chat/unavailable", {reason = reason}) end
         state.chat_error = reason

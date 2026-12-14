@@ -204,8 +204,12 @@ rewards.kills = {{sequence = 4, age_ms = 0, experience = 10}, {sequence = 3, age
 assert(not tick(36, "standing_context_unavailable").reward_exp)
 full, rewards.source = false, "other"
 assert(not tick(37, "kill_rewards_unavailable").reward_seq)
-observer.state, settings.metrics_enabled, rewards.source = {}, 0, "beidou_1_12_contributor_kill_reward"
+settings.metrics_enabled, rewards.source = 0, "beidou_1_12_contributor_kill_reward"
 assert(not tick(38, "standing_context_unavailable").reward_exp)
-observer.state, settings.map_heat_enabled = {}, 0
-assert(observe(observer) == "done")
+settings.map_heat_enabled = 0
+assert(not tick(39, "disabled").reward_exp and not observer.state.heat)
+settings.manage_metrics = "1"
+assert(tick(40, "disabled").reward_exp == 30 and not observer.state.heat)
+settings.manage_map_heat = "1"
+assert(tick(41, "standing_context_unavailable").reward_exp == 30 and observer.state.heat)
 print("hunt observation tests passed")

@@ -1,5 +1,6 @@
 -- 放键与安全位置由主控负责；本模块在提交前重新盘点，独占一笔换装直到核对或超时。
 local receipt = require("lib.profession.growth_receipt")
+local config = require("lib.config")
 local rules = require("lib.equipment.rules")
 local M = { purchase = rules.purchase }
 
@@ -47,7 +48,7 @@ local function append(state, line)
 end
 
 function M.new(root)
-    local state = { path = root .. "/equipment.receipt.lua", ledger = root .. "/equipment-proofs.log",
+    local state = { root = root, path = root .. "/equipment.receipt.lua", ledger = root .. "/equipment-proofs.log",
         proofs = {}, sequence = 0 }
     load_proofs(state)
     if state.error then return state end
@@ -155,6 +156,7 @@ end
 function M.step(state, ctx, expected_ref)
     if state.error then return "unknown", state.error end
     if state.pending or state.unknown then return poll(state, ctx, state.pending or state.unknown) end
+    if not config.enabled(state.root, "equip") then return "disabled" end
     local game = ctx.game
     local plan, reason = rules.plan(state, game, expected_ref)
     local item = plan and plan.candidate
