@@ -9,14 +9,6 @@ export type MovePreference = {
   skillId?: number;
 };
 
-const escortPhases: Record<string, string> = {
-  travelling: "正在赶路", engaged: "正在应对挡路怪", waiting_position: "等待出手机会",
-};
-const escortReasons: Record<string, string> = {
-  route_clear: "前方暂无挡路怪", movement_priority: "优先移动",
-  out_of_range_x: "怪物不在横向射程内", out_of_range_y: "与怪物的高度差过大",
-};
-
 export default function MoveForm({ disabled, targets, run }: {
   disabled: boolean;
   targets: MoveTargets | null;
@@ -95,14 +87,6 @@ export default function MoveForm({ disabled, targets, run }: {
         {avoidDamage && !escort && !skillText && targets && targets.autoSkillId === undefined && !skill.unavailable && (
           <p className="hint warning">客户端未报告自动选技结果。没有可用技能时只赶路。</p>
         )}
-        {escort && <p className="hint" role="status">
-          {escortPhases[escort.phase] ?? "沿途防御"}
-          {escort.reason && `：${escortReasons[escort.reason] ?? combatReason(escort.reason)}`}
-          {escort.skillId > 0 && ` · ${targets.skills.find((item) => item.id === escort.skillId)?.name ?? escort.skillId}`}
-          {escort.targetId > 0 && ` · ${targets.mobs.find((mob) => mob.objectId === escort.targetId)?.label ?? `怪物 ${escort.targetId}`}`}
-          {escort.attacks > 0 && ` · 已请求攻击 ${escort.attacks} 次`}
-          {escort.hits > 0 && ` · 观察到目标掉血 ${escort.hits} 次`}
-        </p>}
       </div>
       <button disabled={!canStart}>前往</button>
     </form>

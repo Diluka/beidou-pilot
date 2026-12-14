@@ -250,7 +250,24 @@ export type MoveTargets = {
   huntUnavailable?: string;
   combat?: CombatProgress;
   escort?: CombatProgress;
+  follow?: { target: string; phase: string; goal?: number };
 };
+
+// 已停止的狩猎快照会保留至下一轮。优先显示主控正在执行的动作，不用网页作业猜测当前目标。
+export function currentGoal(quick: QuickContext | null, targets: MoveTargets | null, acceptedId?: string, previousId?: string) {
+  if (!quick || !targets || targets.mapId !== quick.mapId ||
+      (targets.characterId !== quick.characterId && (targets.characterId !== undefined || targets.huntSupported))) return null;
+  if (targets.combat) return { kind: "combat", progress: targets.combat, targets } as const;
+  if (targets.escort) return { kind: "escort", progress: targets.escort, targets } as const;
+  if (targets.follow && targets.follow.phase !== "stopped") return { kind: "follow", progress: targets.follow } as const;
+  if (!targets.huntSupported) return null;
+  const hunt = targets.hunt;
+  // 点击前已知的旧请求不能确认新一轮。补给归来、聊天接管等新请求则以主控回报为准。
+  const another = !!acceptedId && !!hunt && hunt.requestId !== acceptedId;
+  if (acceptedId && (!hunt || (another && hunt.requestId === previousId))) return { kind: "pending", another } as const;
+  if (!hunt) return null;
+  return { kind: hunt.phase === "stopped" ? "last" : "hunt", progress: hunt, targets, another } as const;
+}
 
 export function temporarySkillIssue(reason?: string) {
   return reason === "mp_insufficient" || reason === "projectile_ammo_unverified";
@@ -385,6 +402,11 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
   if (outer.hunt_loadout_supported === true) {
     targets.huntLoadoutSupported = true;
     if (positiveInt32(outer.auto_area_skill_id)) targets.autoAreaSkillId = outer.auto_area_skill_id;
+  }
+  const follow = record(outer.follow);
+  if (follow && typeof follow.target === "string" && follow.target && typeof follow.phase === "string" &&
+      (follow.map_id === undefined || follow.map_id === targets.mapId)) {
+    targets.follow = { target: follow.target, phase: follow.phase, ...(positiveInt32(follow.goal) && { goal: follow.goal }) };
   }
   for (const key of ["combat", "escort", "hunt"] as const) {
     const progress = record(outer[key]);

@@ -56,7 +56,7 @@ nodes:
   - id: web-console.jobs
     kind: scenario
     name: 发起并跟踪工作台作业
-    summary: 操作者为不同工作台发起构建或管理动作；控制台分别保留和轮询各工作台的作业，切换时同步显示对应输出，区分成功、部分完成与失败。
+    summary: 控制台按工作台跟踪作业，默认只展示结果摘要，展开后查看完整输出或读取运行日志。
     aliases: [工作台构建, Web 作业, 构建日志]
     anchors:
       - kind: file
@@ -65,12 +65,15 @@ nodes:
       - kind: file
         value: web/lib/jobs.ts
         description: 服务端作业队列、输出和每工作台并发边界。
+      - {kind: file, value: web/app/runtime-logs.tsx, description: 只在展开时读取所选工作台的容器日志或机器人事件。}
   - id: web-console.quick-actions
     kind: scenario
     name: 指挥当前角色待命、移动或执行任务
     summary: 操作者对当前运行角色发出明确指令；控制台区分受理与实际结果，切换工作台或实例时清除旧输入和任务列表。
-    aliases: [快捷指令, 游戏补给, 手动复活, 任务选框, 前往目的地]
+    aliases: [快捷指令, 当前目标, 游戏补给, 手动复活, 任务选框, 前往目的地]
     anchors:
+      - {kind: file, value: web/app/goal-panel.tsx, description: 独立展示主控回报的目标、阶段、策略与等待原因。}
+      - {kind: symbol, file: web/lib/quick-actions.ts, value: currentGoal, description: 区分实际进度、待确认请求与上次狩猎结束记录。}
       - kind: file
         value: web/app/destination-form.tsx
         description: 按名称、地区或编号搜索地图；只有选定或直接输入的地图 ID 可提交。
@@ -278,7 +281,7 @@ flows:
       - {id: supply-handoff, kind: decision, name: 本角色的唯一主控是否就绪？, summary: 由客户端核对当前角色与活动主控，确认后只提交一次。}
       - {id: supply-agent, kind: action, name: 盘点全部适用物资，按缺口补货, summary: 已在自动补给时加入本轮，不另开一单。, concept: agent-care.supply}
       - {id: supply-result, kind: action, name: 等待并核对本轮补给回执, summary: 区分完成和部分完成，保留缺口或停止原因。未确认时先核对现场，不自动重发。}
-      - {id: result, kind: action, name: 显示受理与实际结果, summary: 移动以实际到达为准；未确认不显示成功，也不自动重放。}
+      - {id: result, kind: action, name: 分开查看当前目标与作业结果, summary: 切换指令页不影响目标刷新，受理不代表已执行。, notes: 狩猎、战斗、沿途防御和跟随按主控实际回报展示；已结束的狩猎不覆盖新动作。移动以实际到达为准，未确认不显示成功，也不自动重放。}
     transitions:
       - {from: select-role, to: choose-action}
       - {from: choose-action, to: party, when: 要组队或离队}
@@ -314,7 +317,7 @@ flows:
     scenario: web-console.jobs
     startsAt: select
     steps:
-      - {id: select, kind: action, name: 选择一个工作台, summary: 页面显示该工作台最后一次 Web 作业、醒目状态提示及当前输出；确认当前机器人会话与新鲜心跳后才开放邮箱快捷操作。}
+      - {id: select, kind: action, name: 选择一个工作台, summary: 默认收起命令输出和运行日志，只显示本工作台的作业摘要。, notes: 展开命令区可发令、查完整输出和退出码；运行日志展开后才读取。确认机器人会话与新鲜心跳后才开放邮箱快捷操作。}
       - {id: start, kind: action, name: 点击启动、重启或其他操作, summary: 未运行显示启动，运行中显示重启；两者都可选择本次不等待 CI。}
       - {id: prepare-kind, kind: decision, name: 本次操作需要准备镜像吗, summary: 启动和重启需要镜像；退出与其他操作不需要。}
       - {id: reuse, kind: decision, name: 是否直接复用本工作台的镜像, summary: 取消重新构建且现用或上次使用的镜像仍存在时，直接复用，不比较所选版本。}

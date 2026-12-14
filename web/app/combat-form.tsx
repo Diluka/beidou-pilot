@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import type { CombatMode, MobPreference } from "@/lib/contracts";
-import { attackSkillChoices, combatReason, maxMobTypes, mobTypeNames, type MobType, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import { attackSkillChoices, combatReason, maxMobTypes, type MobType, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 
 export type CombatPreference = MobPreference & {
   mode: CombatMode;
@@ -90,7 +90,6 @@ export default function CombatForm({ disabled, targets, quick, huntTab, renderHu
     {renderHunt({ control, valid, preference }, () => setMode("hunt"))}
   </div>;
   const mobs = targets?.mobs ?? [];
-  const skills = targets?.skills ?? [];
   const selectedObject = objectId || String(mobs[0]?.objectId ?? "");
   const width = positiveInteger(halfWidth);
   const height = positiveInteger(halfHeight);
@@ -108,11 +107,6 @@ export default function CombatForm({ disabled, targets, quick, huntTab, renderHu
   const canStart = !disabled && regionValid && objectsValid && hpValid && !unavailable && (mode === "objects" || valid) &&
     (!targets?.mobTypes || current);
   const combat = targets?.combat;
-  const phases: Record<string, string> = {
-    starting: "准备战斗", positioning: "正在走位", need_facing: "正在转身", need_position: "正在寻找站位",
-    waiting_position: "等待站位", waiting_observation: "等待场景更新", engaged: "正在攻击",
-  };
-
   function submit() {
     if (mode === "hunt") return;
     const command: CombatPreference = {
@@ -190,14 +184,6 @@ export default function CombatForm({ disabled, targets, quick, huntTab, renderHu
       {!objectsValid && targets && !objectId && <p className="hint warning">当前没有可指定的怪物。</p>}
       {!hpValid && <p className="hint warning">HP 下限请填写 0 至 1 之间的数，或留空。</p>}
       <button disabled={!canStart}>开始战斗</button>
-      {combat && <p className="hint" role="status">
-        {phases[combat.phase] ?? "等待战斗状态"}{combat.reason ? `：${combatReason(combat.reason)}` : ""}
-        {combat.mobIds && ` · 主攻：${mobTypeNames(combat.mobIds, types)}`}
-        {combat.skillId > 0 && ` · ${skills.find((skill) => skill.id === combat.skillId)?.name ?? combat.skillId}`}
-        {combat.targetId > 0 && ` · ${mobs.find((mob) => mob.objectId === combat.targetId)?.label ?? `怪物 ${combat.targetId}`}`}
-        {` · 已请求攻击 ${combat.attacks} 次`}
-        {combat.hits > 0 && ` · 观察到目标掉血 ${combat.hits} 次`}
-      </p>}
     </form>
   );
 }

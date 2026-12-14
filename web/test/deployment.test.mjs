@@ -97,10 +97,10 @@ test("客户端与机器人状态分开；停止回执和手动恢复建议显�
   assert.doesNotMatch(dashboard, /commandLine:\s*["']script start/);
 });
 
-test("长帧导致原生采样中断时，页头和狩猎面板给出明确提示", () => {
+test("长帧导致原生采样中断时，页头和目标面板使用同一过期状态", () => {
   assert.match(dashboard, /data\?\.running === true && stale\) return "运行中 · 原生采样过期"/);
-  assert.match(dashboard, /quickTab === "hunt"\) && \(sampleStale[\s\S]*原生采样过期.*狩猎进度/);
-  assert.match(dashboard, /当前角色尚未重新确认.*狩猎进度.*自动更新/);
+  assert.match(dashboard, /<GoalPanel goal=\{goal\} stale=\{sampleStale\}/);
+  assert.match(dashboard, /当前角色尚未重新确认.*自动更新/);
 });
 
 test("工作台作业最终结果使用明显的成功或失败提示", () => {

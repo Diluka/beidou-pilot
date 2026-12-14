@@ -6,7 +6,7 @@ import { formFixture, nodes } from "./form-fixture.mjs";
 const endpoint = "/api/workbenches/dev/probe";
 const quick = { runId: "run1", instanceId: "client1", characterId: 22, mapId: 100, hp: 0 };
 
-async function dashboard(t, bot = { ready: true, reason: null }) {
+async function dashboard(t, bot = { ready: true, reason: null }, targets = null) {
   const page = formFixture("dashboard");
   const requests = [];
   let current = quick;
@@ -16,7 +16,7 @@ async function dashboard(t, bot = { ready: true, reason: null }) {
     const body = {
       "/api/session": { authenticated: true, configured: true },
       "/api/workbenches": { workbenches: [{ id: "dev/probe", environment: "dev", name: "probe", running: true, containerId: "1" }] },
-      [`${endpoint}/status`]: { quick: current, bot },
+      [`${endpoint}/status`]: { quick: current, bot, targets },
       [`${endpoint}/actions`]: { job: { role: "dev/probe", action: request?.action, status: "succeeded" } },
       [`${endpoint}/quests`]: { quests: { available: [{ id: 123, name: "入门" }], accepted: [], incomplete: false } },
     }[url];
@@ -34,6 +34,26 @@ async function dashboard(t, bot = { ready: true, reason: null }) {
   requests.length = 0;
   return { click, requests, render: page.render, update(next) { current = next; } };
 }
+
+test("独立目标跨标签显示，切区后清除；命令输出默认收起", async t => {
+  const targets = { characterId: 22, mapId: 100, options: [], skills: [], mobs: [], huntSupported: true,
+    hunt: { requestId: "h", phase: "fight", attacks: 7, hits: 4, version: 2, count: 3, skillId: 0, targetId: 0 } };
+  const page = await dashboard(t, { ready: true, reason: null }, targets);
+  for (const tab of ["狩猎", "战斗", "补给", "移动"]) {
+    page.click(tab);
+    const view = page.render();
+    const panel = nodes(view, "./goal-panel");
+    assert.equal(panel.length, 1);
+    assert.equal(panel[0].props.goal.progress.attacks, 7);
+    const commands = nodes(view, "section").find(node => node.props.className === "panel command-panel");
+    assert.equal(nodes(commands, "./goal-panel").length, 0);
+    const terminal = nodes(view, "details").find(node => nodes(node, "summary").some(s => JSON.stringify(s).includes("命令与作业输出")));
+    assert.equal(terminal.props.open, undefined);
+    assert.equal(nodes(view, "./runtime-logs")[0].props.endpoint, endpoint);
+  }
+  page.click("常驻服");
+  assert.equal(nodes(page.render(), "./goal-panel").length, 0);
+});
 
 test("创建入口只在工作台列表内，管理入口针对点击的角色", async t => {
   const page = await dashboard(t);

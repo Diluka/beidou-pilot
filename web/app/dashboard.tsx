@@ -4,9 +4,10 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { botCommandAvailability, controllerStatus, type BotReadiness } from "@/lib/bot-readiness";
 import { idleNotice, type IdleFeedback } from "@/lib/idle-feedback";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
-import { parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import { currentGoal, parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
 import CombatForm from "./combat-form";
+import GoalPanel from "./goal-panel";
 import CreateWorkbench from "./create-workbench";
 import WorkbenchMaintenance from "./workbench-maintenance";
 import ManagementPanel from "./management-panel";
@@ -18,6 +19,7 @@ import MoveForm from "./move-form";
 import PartyPanel from "./party-panel";
 import QuestPicker from "./quest-picker";
 import RemoteConsole from "./remote-console";
+import RuntimeLogs from "./runtime-logs";
 
 type Environment = WorkbenchEnvironment;
 
@@ -113,19 +115,6 @@ async function loadStatus(role: Pick<Role, "environment" | "name">): Promise<Loa
   }
 }
 
-async function loadLogs(role: Pick<Role, "environment" | "name">, source: "container" | "bot"): Promise<string> {
-  const response = await fetch(
-    `/api/workbenches/${role.environment}/${encodeURIComponent(role.name)}/logs?source=${source}&lines=300`,
-    { cache: "no-store" },
-  );
-  const body = await response.text();
-  if (!response.ok) {
-    const parsed = JSON.parse(body) as { error?: { message?: string } };
-    throw new Error(parsed.error?.message || "日志读取失败。");
-  }
-  return body || "（暂无日志）";
-}
-
 function statusText(status: unknown, stale: boolean): string {
   if (typeof status !== "object" || status === null) return "未知";
   const root = status as Record<string, unknown>;
@@ -176,8 +165,6 @@ export default function Dashboard() {
   const [checkVersion, setCheckVersion] = useState(true);
   const [skipCi, setSkipCi] = useState(false);
   const [commandLine, setCommandLine] = useState("snapshot");
-  const [logs, setLogs] = useState("");
-  const [logSource, setLogSource] = useState<"container" | "bot">("container");
   const [jobs, setJobs] = useState<Record<string, Job>>({});
   const [huntRuns, setHuntRuns] = useState<Record<string, QuickContext & { previousId?: string }>>({});
   const submittingRoles = useRef(new Set<string>());
@@ -195,9 +182,6 @@ export default function Dashboard() {
   const selectedContainerId = selected?.containerId ?? null;
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
-  // 全图作业只等受理；两个入口都要持续刷新实际进展、可见种类和数量。
-  const trackingProgress = ((quickTab === "hunt" || quickTab === "combat") && selected?.running) ||
-    (job?.status === "running" && (job.action === "combat" || job.action === "move"));
   const activeJobKey = Object.values(jobs)
     .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
     // 轮询只依赖活跃作业的身份，不能因更新输出而提前重新触发。
@@ -214,6 +198,11 @@ export default function Dashboard() {
   const submitted = huntRuns[selectedId];
   const currentHuntRun = submitted && quick && submitted.instanceId === quick.instanceId &&
     submitted.characterId === quick.characterId && submitted.mapId === quick.mapId ? submitted.runId : undefined;
+  const goal = currentGoal(quick, selectedStatus?.bot.ready ? selectedStatus.targets : null,
+    currentHuntRun === quick?.runId ? job?.huntRequestId : undefined, submitted?.previousId);
+  // 发令页需要刷新候选怪物；有活动目标时，所有标签页都保持相同的进度刷新频率。
+  const trackingProgress = !!selected?.running && (quickTab === "hunt" || quickTab === "combat" ||
+    (!!goal && goal.kind !== "last") || (job?.status === "running" && (job.action === "combat" || job.action === "move")));
   const jobPresentation = job && (job.action !== "idle" || idle) &&
     (job.status !== "accepted" || (quick && currentHuntRun === quick.runId)) ? jobStatusPresentation(job) : null;
   const endpoint = selected ? `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}` : "";
@@ -258,15 +247,6 @@ export default function Dashboard() {
     setStatus({ roleId, containerId: selectedContainerId, ...nextStatus });
     return nextStatus;
   }, [selectedContainerId, selectedEnvironment, selectedId, selectedName]);
-
-  const refreshLogs = useCallback(async () => {
-    if (!selectedEnvironment || !selectedName) return;
-    try {
-      setLogs(await loadLogs({ environment: selectedEnvironment, name: selectedName }, logSource));
-    } catch (requestError) {
-      setLogs(`日志读取失败：${message(requestError)}`);
-    }
-  }, [logSource, selectedEnvironment, selectedName]);
 
   useEffect(() => {
     let active = true;
@@ -322,21 +302,6 @@ export default function Dashboard() {
   }, [trackingProgress, selectedContainerId, selectedEnvironment, selectedId, selectedName]);
 
   useEffect(() => {
-    if (!selectedEnvironment || !selectedName || !selectedId) return;
-    let active = true;
-    void loadLogs({ environment: selectedEnvironment, name: selectedName }, logSource)
-      .then((nextLogs) => {
-        if (active) setLogs(nextLogs);
-      })
-      .catch((requestError) => {
-        if (active) setLogs(`日志读取失败：${message(requestError)}`);
-      });
-    return () => {
-      active = false;
-    };
-  }, [logSource, selectedEnvironment, selectedId, selectedName]);
-
-  useEffect(() => {
     if (!activeJobKey) return;
     const jobIds = activeJobKey.split(",").map((key) => key.split(":"));
     let active = true;
@@ -359,10 +324,7 @@ export default function Dashboard() {
             // 同步实例状态后再解除作业对启停按钮的禁用。
             await refreshRoles().catch((requestError) => { if (active) setError(message(requestError)); });
             if (!active) return;
-            if (response.job.role === selectedIdRef.current) {
-              void refreshStatus();
-              void refreshLogs();
-            }
+            if (response.job.role === selectedIdRef.current) void refreshStatus();
           }
           setJobs((current) => current[response.job.role]?.id === response.job.id
             ? { ...current, [response.job.role]: response.job }
@@ -385,7 +347,7 @@ export default function Dashboard() {
       active = false;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [activeJobKey, refreshLogs, refreshRoles, refreshStatus]);
+  }, [activeJobKey, refreshRoles, refreshStatus]);
 
   async function authenticate(event: FormEvent) {
     event.preventDefault();
@@ -581,7 +543,7 @@ export default function Dashboard() {
                 delete next[id];
                 return next;
               });
-              if (selectedIdRef.current === id) { selectRole(""); setLogs(""); }
+              if (selectedIdRef.current === id) selectRole("");
             } else if (selectedIdRef.current === id) {
               setRepairCount(count => count + 1);
               await refreshStatus();
@@ -702,15 +664,14 @@ export default function Dashboard() {
                       </>
                     )}
                     {(quickTab === "combat" || quickTab === "hunt") && (sampleStale ? (
-                      <p className="hint warning" role="status">原生采样过期，暂时无法确认战斗或狩猎进度。请等待更新。</p>
+                      <p className="hint warning" role="status">原生采样过期，请等待更新后再发令。</p>
                     ) : (
                       <CombatForm disabled={!availability.combat} key={quick.mapId} quick={quick}
                         huntTab={quickTab === "hunt"} targets={selectedStatus?.targets ?? null}
                         run={(preference) => void submitAction({ action: "combat", ...preference })}
                         renderHunt={(selection, showHunt) => (
-                          <HuntForm disabled={busy} botReady={botAvailability.enabled} quick={quick} selection={selection}
-                            targets={selectedStatus?.targets ?? null} acceptedId={job?.huntRequestId} submittedRun={currentHuntRun}
-                            previousId={submitted?.previousId}
+                          <HuntForm disabled={busy || goal?.kind === "pending"} botReady={botAvailability.enabled} quick={quick} selection={selection}
+                            targets={selectedStatus?.targets ?? null} huntBusy={goal?.kind === "hunt"}
                             run={(preference) => {
                               showHunt();
                               void submitAction({ action: "hunt", ...preference });
@@ -755,18 +716,22 @@ export default function Dashboard() {
                           <button disabled={!followTarget.trim() || !availability.botCommands}
                             onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
                         </div>
-                        <p className="hint">按角色名指定跟随目标。请到「狩猎」页设置并查看全图狩猎。</p>
+                        <p className="hint">按角色名指定跟随目标。全图狩猎可在「狩猎」页设置。</p>
                       </div>
                     )}
                   </div>
                 </div>
               ) : sampleStale ? (
-                <p className="hint warning" role="status">当前角色尚未重新确认，暂时无法查看狩猎进度或发送快捷指令。采样恢复后会自动更新。</p>
+                <p className="hint warning" role="status">当前角色尚未重新确认，暂时无法发送快捷指令。采样恢复后会自动更新。</p>
               ) : <p className="hint">入图并确认当前角色后，可移动、战斗、组队或执行其它快捷指令。</p>}
             </section>
 
-            <section className="panel terminal-panel">
-              <div className="panel-heading"><h2>命令与作业输出</h2></div>
+            <details key={selectedId} className="panel diagnostic-panel terminal-panel">
+              <summary><strong>命令与作业输出</strong>
+                {job && jobPresentation && <span className={`job-summary ${job.status}`} role="status">
+                  {jobPresentation.icon} {jobPresentation.title}
+                </span>}
+              </summary>
               <form className="terminal-form" onSubmit={(event) => { event.preventDefault(); void submitAction({ action: "cli", commandLine }); }}>
                 <input aria-label="工作台命令" value={commandLine} onChange={(event) => setCommandLine(event.target.value)} spellCheck={false} />
                 <button className="primary" disabled={!selected || busy}>发送</button>
@@ -786,10 +751,11 @@ export default function Dashboard() {
                   {job.output && <pre className="terminal-output">{job.output}</pre>}
                 </>
               ) : <p className="hint">尚无 Web 作业。</p>}
-            </section>
+            </details>
           </div>
 
           <div className="dashboard-column">
+            {selected?.running && <GoalPanel goal={goal} stale={sampleStale} ready={!!quick && !!selectedStatus?.bot.ready} />}
             <section className="panel monitor-panel">
               {selected ? (
                 <RemoteConsole
@@ -806,19 +772,7 @@ export default function Dashboard() {
               )}
             </section>
 
-            <section className="panel logs-panel">
-              <div className="panel-heading">
-                <h2>运行日志</h2>
-                <div className="logs-toolbar">
-                  <div className="segmented" role="group" aria-label="日志来源">
-                    <button aria-pressed={logSource === "container"} onClick={() => setLogSource("container")}>容器</button>
-                    <button aria-pressed={logSource === "bot"} onClick={() => setLogSource("bot")}>机器人事件</button>
-                  </div>
-                  <button className="ghost" onClick={() => void refreshLogs()} disabled={!selected}>刷新日志</button>
-                </div>
-              </div>
-              <pre className="logs">{logs || "选择工作台后读取日志。"}</pre>
-            </section>
+            <RuntimeLogs key={selectedId} endpoint={endpoint} finishedAt={job?.finishedAt} />
           </div>
         </div>
       </section>
