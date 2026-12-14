@@ -227,7 +227,7 @@ end
 -- 长期任务可能在跨平台动作中丢失指挥或观察，此时还要撤回本会话按住的跳跃。
 local function wait_for_input(state, env, phase, reason)
     if state.jump then state.jump, state.jump_reason = nil, "jump_interrupted" end
-    if state.params.hunt or state.params.goal_kind == "follow" then release_owned(env) else release_move(env) end
+    release_owned(env)
     publish_state(state, env, phase, reason)
     return true
 end
@@ -276,6 +276,7 @@ local function finish(state, env, status, reason)
             hp_loss = state.hp_loss,
         }
         event(env, protocol.result_topic("movement"), value)
+        env.receipt = value
         event(env, "movement.result", value)
     end
     state.finished_task_id = task_id
@@ -346,7 +347,6 @@ local function accept_task(state, fact, env)
     state.edge_attempts, state.edge_offset = 0, 0
     state.edge_misses = {}
     state.on_rope, state.rope_index, state.rope_node = false, nil, nil
-    if not fact.hunt then protocol.ack(env, fact) end
     event(env, "movement.accept", {task_id = state.task_id, goal_kind = state.params.goal_kind})
     return true
 end
@@ -356,6 +356,7 @@ local function read_task(env)
     if type(fact) ~= "table" or type(fact.value) ~= "table" then return nil end
     local value = fact.value
     if value.executor ~= "movement" or type(value.task_id) ~= "string" then return nil end
+    if not protocol.current_task(env, value, fact.session_id) then return nil end
     return {fact = fact, value = value}
 end
 
@@ -957,11 +958,10 @@ local function airborne_timeout(state, env)
     return true
 end
 
-local function tick(state, env)
+local function tick(state, env, task)
     local previous_walk = state.walk_to
     state.walk_to = nil
     state.grounded, state.finishing_edge = false, false
-    local task = read_task(env)
     local control = read_control(env)
     if control and control.action == "cancel" and state.task_id and control.task_id == state.task_id then
         finish(state, env, "cancelled", "goal_cancelled")
@@ -1046,6 +1046,9 @@ local function tick(state, env)
     end
     local ml = state.edge_state and state.edge_state.ml
     local portal = ml and ml.edge.kind == "portal" and ml
+    if task.value.hold_input and not (portal and portal.pressed_at) then
+        return wait_for_input(state, env, "holding", "executor_recheck")
+    end
     if (task.value.scene_generation and task.value.scene_generation ~= world.scene_generation)
         or (portal and state.graph_generation ~= world.scene_generation) then
         -- 不能让重建地形清掉待确认的门，继而在新场景重按。
@@ -1265,10 +1268,35 @@ local function tick(state, env)
     return true
 end
 
+local function run(state, env)
+    local task = read_task(env)
+    if state.task_id and not state.params.hunt and env.real_now and state.last_real_step
+        and env.real_now - state.last_real_step >= protocol.TASK_TTL_MS / 1000 then
+        -- 普通移动和跟随按复帧后的实际位置重新规划，不续按旧跳抓或助跑。
+        -- 同图门仍由原边核实落点和时限，跨图门已派发的记录也不能丢。
+        local ml = state.edge_state and state.edge_state.ml
+        if not ml or ml.edge.kind ~= "portal" then
+            release_owned(env)
+            state.plan, state.edge_index, state.edge_state = nil, nil, nil
+            state.edge_attempts, state.edge_offset = 0, 0
+        elseif not ml.pressed_at then
+            ml.phase = "align"
+        end
+        if state.crossing then state.crossing.settling = nil end
+    end
+    state.last_real_step = env.real_now
+    tick(state, env, task)
+    -- 跨图后核实原生放键也是在处理本任务，不能让失联判定抢走过门结果。
+    if task and not task.value.hunt and state.task_id == task.value.task_id
+        and state.phase ~= "paused" and not (state.finishing and state.finishing.status == "cancelled") then
+        protocol.ack(env, task.value)
+    end
+end
+
 function M.step(state, env)
     if type(state) ~= "table" or type(env) ~= "table" then return false, "invalid_context" end
     env.now = tonumber(env.now) or 0
-    local ok, result = pcall(tick, state, env)
+    local ok, result = pcall(run, state, env)
     if not ok then
         finish(state, env, "failed", "runtime_error")
         return false, tostring(result)

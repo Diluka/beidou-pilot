@@ -66,7 +66,7 @@ local function schedule()
     session.accepted_return_reason = reason
     return reason
 end
-assert(not schedule())
+assert(schedule().state == "active")
 for i = 1, 25 do
     step(1 + i * 0.125)
     schedule()
@@ -89,7 +89,7 @@ assert(step(now + 1, "next").request_id == "next")
 session.return_reason = {request_id = "next", state = "failed", reason = "executor_missing"}
 facts["agent.goal.status"] = {session_id = "stale", value = session.return_reason, expires = now + 3}
 assert(step(now + 0.1).request_id == "next" and state.hunt.phase == "starting")
-assert(not schedule())
+assert(schedule().state == "active")
 for _ = 1, 10 do
     step(now + 0.125)
     schedule()
@@ -102,13 +102,90 @@ assert(state.hunt.phase == "stopped" and targets():find('"reason":"cancelled"'))
 assert(step(now + 163.6).kind == "idle" and targets():find('"reason":"cancelled"'))
 -- 尚未见过首份有效指令时仍显示准备；维护接管须撤下旧 Goal。
 assert(step(now + 0.1, "late").request_id == "late" and state.hunt.phase == "starting")
-assert(not schedule())
-assert(step(now + 105.75).request_id == "late" and state.hunt.phase == "starting")
+local progress = schedule()
+assert(progress.state == "active" and progress.hunt_version and not progress.x)
+assert(step(now + 1.5).request_id == "late" and state.hunt.phase == "observing")
+assert(state.hunt.reason == "slow_updates" and not state.hunt.x and state.hunt.target_id == 0)
+assert(step(now + 105.75).request_id == "late" and state.hunt.reason == "progress_stale")
 main.shared.publish("agent.goal.request", {kind = "maintenance"}, 3000)
 local cancelled = schedule()
 assert(cancelled.request_id == "late" and cancelled.state == "cancelled")
 assert(step(now + 163.6).kind == "idle" and state.hunt.phase == "stopped")
 assert(scheduler.state.agent.next_goal == 3)
+-- 用真实插件包装和会话归属验证 10Hz 决策、30Hz 动作错相。两执行器先于下一次调度
+-- 获得回调时，主控的停止/换单已经生效；没有新授权时旧任务不能多走或多打一拍。
+local actors, held, casts = {}, {}, 0
+game.world.facing = "Right"
+game.scene.monsters = {{object_id = 8, template_id = 100100, x = 89, y = 100, active = true,
+    attack_rect = {left = 78, right = 100, top = 70, bottom = 100}}}
+game.player = {
+    skill = function(skill) if skill then casts = casts + 1 end; held.skill = skill; return true end,
+    move = function(dir) held.direction = dir; return true end,
+    jump = function() return true end,
+    stop = function() held.direction = nil end,
+}
+for _, role in ipairs({"movement", "combat"}) do
+    actors[role] = context(state.sessions["agent:" .. role].session_id)
+end
+local function execute()
+    for _, role in ipairs({"movement", "combat"}) do
+        local ctx = actors[role]
+        ctx.tick.time = now
+        local worker = sessions[ctx.tick.script_id]
+        local ok, receipt = worker.entry.main(ctx)
+        assert(ok == true)
+        worker.accepted_return_reason = receipt
+    end
+end
+step(now + 0.1, "managed")
+for _ = 1, 8 do step(now + 0.1); schedule(); execute() end
+assert(held.skill and casts > 0)
+local before = casts
+for i = 1, 6 do
+    step(now + 1.5)
+    local report = schedule()
+    execute()
+    assert(report.state == "active" and report.request_id == "managed")
+    if i == 1 then assert(not held.skill and not held.direction and before == casts) end
+end
+assert(casts > before and scheduler.state.agent.next_goal == 4)
+before = casts
+step(now + 0.03, "replacement")
+execute()
+assert(not held.skill and not held.direction and casts == before)
+schedule(); execute()
+assert(held.skill and casts > before)
+before = casts
+step(now + 0.03, "stop"); execute()
+assert(not held.skill and not held.direction and casts == before)
+assert(schedule().state == "cancelled")
+assert(state.hunt.reason == "cancelled" and scheduler.state.agent.next_goal == 5)
+
+-- Runtime 只追加插件。调度重启的第一轮是旧执行器在前，不能等到每轮派发都过期才发现。
+step(now + 0.1, "restart"); schedule(); execute()
+local old_id = id
+session.status = "completed"
+step(now + 1.5)
+id = state.sessions["agent:scheduler"].session_id
+assert(id ~= old_id)
+session, scheduler = sessions[id], context(id)
+for _, ctx in pairs(actors) do
+    local old = sessions[ctx.tick.script_id]
+    local done, why = old.entry.main(ctx)
+    assert(done == "done" and why == "scheduler_changed")
+    old.status = "completed"
+end
+step(now + 1.5); schedule()
+for role, ctx in pairs(actors) do
+    local fresh = state.sessions["agent:" .. role].session_id
+    assert(fresh and fresh ~= ctx.tick.script_id)
+    actors[role] = context(fresh)
+end
+before = casts
+for _ = 1, 6 do step(now + 1.5); schedule(); execute() end
+assert(casts > before and state.active_request.request_id == "restart" and scheduler.state.agent.next_goal == 1)
+step(now + 0.1, "stop"); schedule(); execute()
+assert(not held.skill and not held.direction)
 sessions[main.tick.script_id].status = "cancelled"
 local done, why = session.entry.main(scheduler)
 assert(done == "done" and why == "manager_ended")

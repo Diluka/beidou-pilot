@@ -142,6 +142,7 @@ local function finish(state, env, status, reason)
             hits = state.hits or 0,
         }
         event(env, protocol.result_topic("combat"), value)
+        env.receipt = value
         event(env, "combat.result", value)
     end
     state.finished_task_id = task_id
@@ -180,7 +181,6 @@ local function accept_task(state, fact, env)
     state.directive, state.pending_hits = nil, {}
     state.task_missing_since, state.last_state_at = nil, nil
     state.dead_zone = state.dead_zone or dead_zone.new()
-    if not fact.hunt then protocol.ack(env, fact) end
     -- directive 更新不产生 accept；只有新 Goal/Task 才进入这里。
     event(env, "combat.accept", {task_id = state.task_id, goal_id = tostring(state.goal_id or "")})
     return true
@@ -191,6 +191,9 @@ local function read_task(env)
     if type(fact) ~= "table" or type(fact.value) ~= "table" then return nil end
     local value = fact.value
     if value.executor ~= "combat" or type(value.task_id) ~= "string" then return nil end
+    local request = protocol.current_task(env, value, fact.session_id)
+    if not request then return nil end
+    if value.controller and value.mode == "objects" then value.object_ids = request.object_ids end
     return value
 end
 
@@ -615,8 +618,7 @@ local function prepare_hunt(state, task, world, env)
     return route, nil, shot
 end
 
-local function tick(state, env)
-    local task = read_task(env)
+local function tick(state, env, task)
     local control = read_control(env)
     if control and control.action == "cancel" and control.task_id == state.task_id then
         finish(state, env, "cancelled", "goal_cancelled")
@@ -640,16 +642,21 @@ local function tick(state, env)
     end
     if task.task_id ~= state.task_id then accept_task(state, task, env) end
     if not state.task_id then return true end
+    if control and control.action == "cancel" and control.task_id == state.task_id then
+        finish(state, env, "cancelled", "goal_cancelled")
+        return true
+    end
     if state.type_error then
         finish(state, env, "failed", state.type_error)
         return true
     end
-    if task.hunt and control and control.action == "cancel" and control.task_id == state.task_id then
-        finish(state, env, "cancelled", "goal_cancelled")
-        return true
-    end
     state.task_missing_since = nil
     state.can_engage, state.hunt_count, state.hold_position, state.route_target_id = nil, nil, nil, nil
+    if task.hold_input then
+        release_skill(env)
+        publish_state(state, env, "paused", "executor_recheck")
+        return true
+    end
     if task.positioning and env.now - state.progress_at > STALL_SECONDS then
         finish(state, env, "failed", state.reason == "attack_stance_unavailable" and state.reason or "attack_stalled")
         return true
@@ -946,10 +953,24 @@ local function tick(state, env)
     return true
 end
 
+local function run(state, env)
+    local task = read_task(env)
+    -- 站位战斗的无进展预算只扣这次无法观察的活动时间，不能清零此前累计的等待。
+    -- 即使复帧先看到任务过期，也不能把旧站位或旧攻击的未命中样本带进下一次决策。
+    if state.task_id and not state.params.hunt and state.params.positioning and env.real_now and state.last_real_step
+        and env.real_now - state.last_real_step >= protocol.TASK_TTL_MS / 1000 then
+        state.progress_at = state.progress_at + (env.now - state.last_step)
+        state.stance, state.pending_hits, state.last_state_at = nil, {}, nil
+    end
+    state.last_real_step, state.last_step = env.real_now, env.now
+    tick(state, env, task)
+    if task and not task.hunt and state.task_id == task.task_id then protocol.ack(env, task) end
+end
+
 function M.step(state, env)
     if type(state) ~= "table" or type(env) ~= "table" then return false, "invalid_context" end
     env.now = tonumber(env.now) or 0
-    local ok, result = pcall(tick, state, env)
+    local ok, result = pcall(run, state, env)
     if not ok then
         finish(state, env, "failed", "runtime_error")
         return false, tostring(result)
