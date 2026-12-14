@@ -42,9 +42,21 @@ class NpcTalkProtocolContract(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / "npc-talk-contract"
+            # Exercise the actual per-frame click dispatcher with only Windows I/O and game state stubbed.
+            bridge = (root / "beidou-ijl15/ezorsia/AgentBridge.cpp").read_text()
+            production = []
+            for start, end in (
+                ("const MapleControl::Value& Member(const MapleControl::Value& object, const std::string& name) {",
+                 "std::string Quote("),
+                ("std::string NpcDialogTarget(", "unsigned int __fastcall KeyPressedHook"),
+            ):
+                pos = bridge.index(start)
+                production.append(bridge[pos:bridge.index(end, pos)])
+            (Path(directory) / "modal_input.inc").write_text("\n".join(production))
             subprocess.run(
                 [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I" + str(root / "beidou-ijl15/ezorsia"),
+                 "-I" + str(root / "beidou-ijl15/ezorsia"), "-I" + directory,
+                 "-I" + str(root / "shared/lua-runtime"), str(root / "shared/lua-runtime/Observation.cpp"),
                  str(root / "cli/test/npc_talk_contract.cpp"), "-o", str(executable)],
                 check=True,
             )

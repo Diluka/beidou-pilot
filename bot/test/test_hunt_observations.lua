@@ -4,7 +4,7 @@ local observations = require("lib.hunt.observations")
 local terrain = require("lib.terrain")
 local world = require("lib.world")
 local config = require("lib.config")
-local observe = dofile("bot/legacy/map_heat_observer.lua").main
+local observe = dofile("bot/observation/map_heat_observer.lua").main
 local settings = {map_heat_enabled = 1, metrics_enabled = 1}
 config.read = function(path) if path:match("/config.conf$") then return settings end end
 

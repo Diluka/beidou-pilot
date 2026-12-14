@@ -491,17 +491,17 @@ button.ghost {
   container-type: inline-size;
 }
 
-.legacy-move-form {
+.destination-form {
   position: relative;
   grid-template-columns: 5.25rem minmax(0, 1fr) auto;
 }
 
 @container (max-width: 370px) {
-  .legacy-move-form {
+  .destination-form {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .legacy-move-form select {
+  .destination-form select {
     grid-column: 1 / -1;
   }
 }

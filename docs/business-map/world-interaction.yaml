@@ -682,6 +682,7 @@ flows:
     kind: outcome
     name: 目标交互已打开
     summary: 返回本次确认的对话、商店或精确自定义 window descriptor。
+    notes: 原版 NPC 调用可能等待窗口关闭才返回。其间只允许当前角色在原场景点击该 NPC 聚焦对话的已核对选项或按钮，普通交易及其他窗口不得借此接管输入。点击结果不明时只观察，不重发。
   - id: unconfirmed
     kind: outcome
     name: 打开未确认

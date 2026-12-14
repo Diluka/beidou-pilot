@@ -15,8 +15,6 @@ SOURCES = {
         "tools/quest_data.py",
         "tools/bot_quest.py",
         "cli/test/test_bot_quest.py",
-        "tools/bot_supply.py",
-        "cli/test/test_bot_supply.py",
         "cli/test/test_shop.py",
         "cli/test/test_native_shop.py",
         "cli/beidou_pilot/cli.py",

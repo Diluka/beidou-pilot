@@ -15,7 +15,9 @@ mkdir -p "$BUILD_DIR"
 
 cd "$ROOT"
 "$BUILD_DIR/lua" bot/test/run.lua
-"$BUILD_DIR/lua" bot/legacy/test/run.lua
+"$BUILD_DIR/lua" bot/test/shared/run.lua
+"$BUILD_DIR/lua" bot/test/quest/run.lua
+"$BUILD_DIR/lua" bot/test/observation/run.lua
 "$BUILD_DIR/lua" bot/test/agent_manager.lua
 "$BUILD_DIR/lua" bot/test/test_hunt_terminal.lua
 "$BUILD_DIR/lua" bot/test/test_chat_text.lua

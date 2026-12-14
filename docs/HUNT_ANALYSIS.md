@@ -37,7 +37,7 @@ tools/hunt-stats dev/NAME
 
 ## 数据与保留范围
 
-[主控](../bot/lib/agent/manager.lua) 在本端执行新版 Hunt 时调用[采样模块](../bot/lib/hunt/sampling.lua)，约每秒一条，按原始单调时钟记录 `elapsed_ms`；`ts_ms` 是秒精度墙钟，用于显示。原主控按场景生成的地形可用时，复用它做[站位和活怪投影](../bot/lib/hunt/observations.lua)，约每 30 秒重复静态平台。受管的 [resident-map-heat](../bot/legacy/map_heat_observer.lua) 仅在本角色同场 Hunt 中借用现有奖励观察，发布短时的场景事实。未启用该观察器或共享信息不可用时，贡献奖励显示未知，其他字段照常采。原有[站位热力图](../bot/README.md#动态狩猎热力图)的三次奖励门槛不变，它与本轮分析、旧版 `metrics.json` 不混算。
+[主控](../bot/lib/agent/manager.lua) 在本端执行新版 Hunt 时调用[采样模块](../bot/lib/hunt/sampling.lua)，约每秒一条，按原始单调时钟记录 `elapsed_ms`；`ts_ms` 是秒精度墙钟，用于显示。主控按场景生成的地形可用时，复用它做[站位和活怪投影](../bot/lib/hunt/observations.lua)，约每 30 秒重复静态平台。受管的 [resident-map-heat](../bot/observation/map_heat_observer.lua) 仅在本角色同场 Hunt 中借用现有奖励观察，发布短时的场景事实。`map_heat_enabled=0` 或共享信息不可用时贡献奖励显示未知，其他样本字段照常采。`metrics_enabled=0` 关闭本轮采样和奖励共享，不会关闭独立站位热力。原有[站位热力图](../bot/README.md#动态狩猎热力图)的三次奖励门槛不变，它与本轮分析不混算。
 
 - 本地 `private/workbenches/<分区>/<名称>/bot/hunt.jsonl` 及 `hunt.1.jsonl` 各限 2 MiB，超过后轮转。保留时长取决于怪物和平台数量；它是近期样本，不是永久档案。长期研究需在轮转前自行归档。只读入口最多汇总最近 12 轮，界面只绘制最近 180 个位置和按时间顺序稀疏抽取的累计经验趋势。轮转造成缺头时明确标注片段。旧轮不与新轮合并。
 - 每条记录格式见 [HuntSample](../web/lib/hunt-analysis.ts)。不记录聊天、账号或背包明细。`mobs` 是稀疏的 `[平台号或0, 模板号, 数量]`，`platforms` 是 `[平台号, 左端, 右端, 参考高度, 刷点数]`。单次批量观察最多 512 个对象、256 组和 65,536 次估算检查；超限时略过对应投影，不把半张地图当完整列表。

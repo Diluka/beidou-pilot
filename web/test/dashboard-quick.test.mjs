@@ -6,7 +6,7 @@ import { formFixture, nodes } from "./form-fixture.mjs";
 const endpoint = "/api/workbenches/dev/probe";
 const quick = { runId: "run1", instanceId: "client1", characterId: 22, mapId: 100, hp: 0 };
 
-async function dashboard(t) {
+async function dashboard(t, bot = { ready: true, reason: null }) {
   const page = formFixture("dashboard");
   const requests = [];
   let current = quick;
@@ -16,7 +16,7 @@ async function dashboard(t) {
     const body = {
       "/api/session": { authenticated: true, configured: true },
       "/api/workbenches": { workbenches: [{ id: "dev/probe", environment: "dev", name: "probe", running: true, containerId: "1" }] },
-      [`${endpoint}/status`]: { quick: current, bot: { ready: false, reason: null } },
+      [`${endpoint}/status`]: { quick: current, bot },
       [`${endpoint}/actions`]: { job: { role: "dev/probe", action: request?.action, status: "succeeded" } },
       [`${endpoint}/quests`]: { quests: { available: [{ id: 123, name: "入门" }], accepted: [], incomplete: false } },
     }[url];
@@ -36,7 +36,7 @@ async function dashboard(t) {
 }
 
 test("任务选择只查询工作台，复核后提交选中的任务 ID", async (t) => {
-  const page = await dashboard(t);
+  const page = await dashboard(t, { ready: false, reason: null });
   page.click("任务");
   const picker = formFixture("quest-picker");
   const render = () => picker.render(nodes(page.render(), "./quest-picker")[0].props);
@@ -47,6 +47,35 @@ test("任务选择只查询工作台，复核后提交选中的任务 ID", async
   click("执行所选任务");
   await setImmediate();
   assert.deepEqual(page.requests, [`${endpoint}/quests`, `${endpoint}/status`, [`${endpoint}/actions`, { action: "quest", questId: 123 }]]);
+});
+
+test("旧版主控或未知脚本占用时，快捷区仅保留停止并提示核对", async (t) => {
+  const bot = { ready: false, reason: "legacy_bot_running" };
+  const page = await dashboard(t, bot);
+  for (const [reason, message] of [
+    ["legacy_bot_running", /旧版机器人仍在运行/], ["unknown_script_running", /无法确认脚本占用/],
+    ["native_script_ambiguous", /无法确认脚本占用/], ["native_scripts_invalid", /无法确认脚本占用/],
+  ]) {
+    bot.reason = reason;
+    page.click("刷新状态");
+    await setImmediate();
+    const panel = nodes(page.render(), "section").find(({ props }) => props.className === "panel command-panel");
+    assert.match(JSON.stringify(panel), message);
+    assert.deepEqual(nodes(panel, "button").map(({ props }) => [props.children, props.disabled]), [["停止", false]]);
+  }
+});
+
+test("主控在补给前失去就绪状态时不投递，仍允许查询任务", async (t) => {
+  const bot = { ready: true, reason: null };
+  const page = await dashboard(t, bot);
+  page.click("补给");
+  bot.ready = false;
+  page.click("开始补给");
+  await setImmediate();
+  assert.deepEqual(page.requests, [`${endpoint}/status`]);
+  assert.equal(nodes(page.render(), "button").find(({ props }) => props.children === "开始补给").props.disabled, true);
+  page.click("任务");
+  assert.equal(nodes(page.render(), "./quest-picker")[0].props.disabled, false);
 });
 
 test("复核发现运行、实例或角色变化以及失去读数时中止，刷新后才能发起新操作", async (t) => {

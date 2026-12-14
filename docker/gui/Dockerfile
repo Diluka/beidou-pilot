@@ -77,14 +77,11 @@ COPY third_party/detours/LICENSE.md /usr/share/licenses/beidou-pilot/detours.LIC
 COPY third_party/lua/lua.h /usr/share/licenses/beidou-pilot/lua.LICENSE.h
 COPY cli/beidou-pilot cli/runtime-ui.py /opt/beidou-pilot/cli/
 COPY cli/beidou_pilot/ /opt/beidou-pilot/cli/beidou_pilot/
-COPY --chmod=755 tools/bot_supply.py /opt/beidou-pilot/tools/bot_supply.py
 COPY tools/shop_index.py tools/shop_selection.py /opt/beidou-pilot/tools/
 COPY bot/*.lua /opt/beidou-pilot/bot/
 COPY bot/lib/ /opt/beidou-pilot/bot/lib/
-COPY bot/legacy/*.lua /opt/beidou-pilot/bot/legacy/
-COPY bot/legacy/lib/ /opt/beidou-pilot/bot/legacy/lib/
-COPY bot/legacy/plugins.conf /opt/beidou-pilot/bot/legacy/plugins.conf
-COPY bot/legacy/plugins/ /opt/beidou-pilot/bot/legacy/plugins/
+COPY bot/observation/ /opt/beidou-pilot/bot/observation/
+COPY bot/quest/ /opt/beidou-pilot/bot/quest/
 COPY bot/lib/terrain.lua bot/lib/move.lua /opt/beidou-pilot/ship-guard/lib/
 COPY --from=img-parser-build /libbeidou-img.so /opt/beidou-pilot/lib/libbeidou-img.so
 COPY shared/scripts/ /opt/beidou-pilot/shared/scripts/

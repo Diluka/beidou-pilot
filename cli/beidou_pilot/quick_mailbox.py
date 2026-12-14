@@ -38,7 +38,7 @@ def quick_observe(backend: Backend, *, original: BridgeSnapshot | None = None) -
 def publish_quick_command(
     queue: Path, kind: Literal["supply", "revive", "stop", "move", "combat", "hunt"], request_id: str,
     created_ms: int, session_id: str,
-    character_id: int, *, move_kind: str | None = None, target: str | None = None, route_path: str | None = None,
+    character_id: int, *, move_kind: str | None = None, target: str | None = None,
     extra: Mapping[str, str | int | float] | None = None,
 ) -> None:
     if not (queue / "done").is_dir() or not (queue / "rejected").is_dir():
@@ -51,8 +51,6 @@ def publish_quick_command(
         )
         if move_kind is not None:
             file.write(f"move_kind={move_kind}\ntarget={target}\n")
-            if route_path is not None:
-                file.write(f"route_path={route_path}\n")
         for key, value in (extra or {}).items():
             if value is not None:
                 file.write(f"{key}={value}\n")

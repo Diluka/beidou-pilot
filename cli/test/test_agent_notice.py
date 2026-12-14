@@ -133,7 +133,6 @@ class AgentNoticeTest(unittest.TestCase):
             (os.environ, {"BEIDOU_WORKBENCH_ENV": "unknown"}),
             (os.environ, {CHARACTER_ENV: "5"}),
             (os.environ, {TOKEN_ENV: "other"}),
-            (os.environ, {dialogs.INTERACTION_ENV: "quest"}),
             (self.state, {"held_keys": [38]}),
             (self.state, {"scripts": [{"status": "completed", "control_released": False}]}),
             (self.state, {"character": {"id": 6}}),

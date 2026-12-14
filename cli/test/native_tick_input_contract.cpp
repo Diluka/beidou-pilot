@@ -17,7 +17,7 @@ std::uint64_t sequence = 1, sceneGeneration = 7, clockMs = 10;
 const std::string instanceId = "test", runId = "run";
 bool nativeShopLaneBusy = false;
 int calls = 0;
-enum class Change { None, Reenter, Withdraw, Expire, Reject } change = Change::None;
+enum class Change { None, Reenter, Withdraw, Expire, Reject, TakeControl } change = Change::None;
 
 struct NativeContext {
     std::uint32_t user = 1, field = 2, stats = 3;
@@ -32,8 +32,6 @@ struct {
     bool controls = true;
 
     bool Controlling() const { return controls; }
-
-    bool WorkflowInputIdle(const std::string& token, std::uint32_t, std::uint64_t) const { return token == "scoped"; }
 } tickRuntime;
 
 struct {
@@ -61,6 +59,7 @@ std::uint64_t UnixMilliseconds() {
 }
 
 MapleControl::State CaptureState(NativeContext&) {
+    if (change == Change::TakeControl) tickRuntime.controls = true;
     return live;
 }
 
@@ -71,11 +70,6 @@ bool SecureInteger(std::uint32_t, std::uint32_t& amount) {
 
 bool NativeShopInputIdle(const MapleControl::State& state) {
     return state.actionIdle == MapleControl::Fact::True;
-}
-
-bool NativeShopLifecycleInputIdle(const MapleControl::State& state, const std::string& token, std::uint32_t actor,
-                                  std::uint64_t scene) {
-    return NativeShopInputIdle(state) && tickRuntime.WorkflowInputIdle(token, actor, scene);
 }
 
 bool TickTransactionIdentityMatches() {
@@ -189,10 +183,13 @@ int main() {
     change = Change::None;
     transactionInput.ReleaseAction();
     assert(!DispatchNativeShop(request, false, reason, price));
-    request.workflowToken = "scoped";
-    assert(DispatchNativeShop(request, false, reason, price));
-    request.workflowToken.clear();
+    assert(std::string(reason) == "shop_action_busy_or_scene_changed");
+    tickRuntime.controls = false;
+    change = Change::TakeControl;
+    assert(!DispatchNativeShop(request, false, reason, price));
+    assert(std::string(reason) == "shop_action_state_changed");
+    change = Change::None;
     tickRuntime.controls = false;
     assert(DispatchNativeShop(request, false, reason, price));
-    assert(!transactionInput.Result().dispatched && calls == 4);
+    assert(!transactionInput.Result().dispatched && calls == 3);
 }

@@ -1,4 +1,4 @@
--- 新执行框架与共享原语的烟雾测试入口（旧行为模块见 bot/legacy/test/run.lua）。
+-- Agent 与共享原语的烟雾测试入口。
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
 local expected = {
@@ -287,38 +287,15 @@ end
 
 local defaults = require("defaults")
 local expected_defaults = {
-    owner_name = "",
-    owner_character_id = 0,
-    attack_skill_id = 0,
-    hp_item = 0,
-    mp_item = 0,
     follow_distance = 80,
     stop_distance = 40,
     pot_hp = 60,
     pot_mp = 30,
-    loot_radius = 150,
     idle_refuge_delay = 5,
-    idle_threat_radius = 180,
     idle_rope_clearance = 50,
     metrics_enabled = 1,
     map_heat_enabled = 1,
-    memory_enabled = 0,
-    action_proxy = 1,
-    survival_arbiter = 1,
-    behavior_arbiter = 1,
-    growth_arbiter = 1,
-    external_intake = 1,
-    domain_channel = 0,
     coordination = "auto",
-    attack_mode = "melee",
-    attack_range = 110,
-    min_range = 60,
-    ranged_skill_id = 3000002,
-    ranged_skill_bonus_per_level = 15,
-    ranged_skill_level = 0,
-    skill_mp_cost = 10,
-    ammo_item_id = 2060000,
-    ammo_low = 50,
     resident_equipment_enabled = 1,
     resident_equipment_safe_maps = "",
     resident_ap_enabled = 1,
@@ -326,7 +303,6 @@ local expected_defaults = {
     resident_rewards_enabled = 1,
     resident_condition_enabled = 1,
     target_job = 0,
-    skill_template = "auto",
 }
 local default_count = 0
 for key, value in pairs(defaults) do

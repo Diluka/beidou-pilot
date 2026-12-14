@@ -17,7 +17,7 @@
 
 能力以当前 `capabilities`、领域响应和真实结果为准。文档没有写到的能力不等于已支持。
 
-伴游机器人（跟随、狩猎、组队任务、BOSS）是建立在本工具之上的应用层 Lua 包，能力与缺口见 [机器人手册](bot/README.md)，设计见 [伴游机器人设计与路线](docs/COMPANION_BOT.md)。
+伴游机器人使用随镜像发布的 Agent 主控进行跟随、狩猎和角色维护。工作台指定任务另有定向收集脚本；站位热力由独立只读会话采集。启动和操作见[机器人手册](bot/README.md)，组队任务、BOSS 等方向见[伴游机器人设计与路线](docs/COMPANION_BOT.md)。
 
 ## 它不做什么
 
@@ -68,7 +68,7 @@ workbenches/workbench dev/NAME close      # 只关闭所属客户端
 workbenches/    宿主统一入口、部署说明与公开配置示例
 cli/            容器内 beidou-pilot、观察与测试
 bot/            伴游机器人应用层 Lua 与宿主辅助
-tools/          宿主侧 Python 工具：补给、路线、商店索引、格式检查
+tools/          宿主工具：机器人操作、狩猎分析、商店索引、格式检查
 web/            Docker 部署的 Next.js 工作台控制台
 docker/         GUI 客户端镜像、运行入口与独立开发服
 shared/         lua-runtime/、img/、scripts/ 三份共用组件

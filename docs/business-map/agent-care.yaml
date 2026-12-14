@@ -60,7 +60,7 @@ nodes:
     aliases: [自动补给, 飞镖, 枪弹, 箭矢, 弹药充值, 通用回城卷, 清包, 购装]
     anchors:
       - {kind: file, value: bot/lib/supply/commerce.lua, description: 整槽保护、出售证明、购装及单笔回执。}
-      - {kind: file, value: cli/beidou_pilot/commerce_catalog.py, description: 提供静态物品、收购类别和逐店购装授权。}
+      - {kind: file, value: cli/beidou_pilot/commerce_catalog.py, description: 核对历史未决交易、受保护装备及购装授权。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: rechargeable, description: 飞镖与枪弹共用持有组、可用容量和缺组判断。}
       - {kind: symbol, file: cli/beidou_pilot/supply_catalog.py, value: prepare, description: 合并客户端物品和 Bot 共享的匹配版本商店目录，缺可靠目录时仍保留背包护理。}
@@ -86,7 +86,7 @@ nodes:
 relations:
   - {from: agent-care.equipment, type: part_of, to: agent-care.login, summary: 背包换装独立检查，不依赖商店。}
   - {from: agent-care.supply, type: invokes, to: agent-care.equipment, summary: 清包和采购复用装备判断，购后核对新增实例。}
-  - {from: agent-care.login, type: part_of, to: companion-bot, summary: 新版主控维护角色，不沿用旧版生存会话。}
+  - {from: agent-care.login, type: part_of, to: companion-bot, summary: 主控按本角色实际状态安排维护。}
   - {from: agent-care.pet, type: part_of, to: agent-care.login, summary: 登录准备后仍可按实物续穿，不进商城补单。}
   - {from: agent-care.medicine, type: part_of, to: agent-care.login, summary: 宠物准备结束后仍定时照料。}
   - {from: agent-care.pet, type: invokes, to: world-interaction.quick-service, summary: 首购预算不足时的福利请求交由同一快捷服务处理。}
@@ -238,7 +238,7 @@ flows:
       - {id: dialog, kind: decision, name: 是否为意外出现的任务说明页？, summary: 保留原目标，核对唯一窗口、任务代理、说明类型和结束按钮。交易与选择窗口不代答。}
       - {id: dismiss, kind: action, name: 只点一次结束并核实关闭, summary: 重验角色、场景和说明页，结果不明不重复点击。}
       - {id: paused, kind: decision, name: 对话是否已结束且仍是原目标？, summary: 不抢占其他模块的对话，等待期间放键。恢复时复核原角色、位置和库存，不重复传送、用卷或下单。}
-      - {id: quote, kind: decision, name: 店里还有可执行的买卖吗？, summary: 先按收购类别和保护规则整槽清包，再按缺口补货；达安全量后才考虑授权装备。, notes: 默认每轮策略清包最多 2000 件、收入最多 100000 金币，显式额度优先，超量不拆堆。新拾取的淘汰件到店复核资料。逐件核对待售装备及身上同槽实例。只在现有行程内按预算和金币保留额买至多一件明确升级，关店后确认换装再返程。}
+      - {id: quote, kind: decision, name: 店里还有可执行的买卖吗？, summary: 核对历史未决和装备保留凭证，再按保护规则清包、补货和按授权购装。, notes: 未决交易不能重发；更换镜像不清空历史凭证。默认每轮策略清包最多 2000 件、收入最多 100000 金币，显式额度优先，超量不拆堆。新拾取的淘汰件到店复核资料。逐件核对待售装备及身上同槽实例。只在现有行程内按预算和金币保留额买至多一件明确升级，关店后确认换装再返程。}
       - id: trade
         kind: decision
         name: 买卖或原槽充值确认成交了吗？

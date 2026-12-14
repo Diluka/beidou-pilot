@@ -11,7 +11,6 @@ from .backend import Backend, ClientError, JsonObject
 from .snapshot import BUTTONS, collect
 from .bridge import BridgeClient, require_input_idle
 from .control_lease import CHARACTER_ENV, TOKEN_ENV, require_maintenance
-from .workflow_window import INTERACTION_ENV, require_interaction_window
 
 
 TASK_DIALOG_PROXY = 9010000
@@ -53,8 +52,6 @@ def click_rect(
         raise ClientError("target_offscreen", "目标当前不在游戏窗口内，未发送点击。", {"rect": rect})
     if before_dispatch is not None:
         before_dispatch()
-    if INTERACTION_ENV in os.environ:
-        require_interaction_window(BridgeClient(backend.root, backend.name, backend.instance).snapshot(), "quest")
     win32_input.click_root(backend, x, y)
     return {"input": "win32_window_message"}
 
@@ -109,14 +106,7 @@ def dismiss_notice(backend: Backend, npc_id: int | None) -> JsonObject:
         require_maintenance()
         cid = backend.runtime.character_id
         token = os.environ.get(TOKEN_ENV)
-        if (
-            npc_id != 9000066
-            or not cid
-            or cid <= 0
-            or not token
-            or os.environ.get(CHARACTER_ENV) != str(cid)
-            or INTERACTION_ENV in os.environ
-        ):
+        if npc_id != 9000066 or not cid or cid <= 0 or not token or os.environ.get(CHARACTER_ENV) != str(cid):
             raise ClientError("notice_target_invalid", "缺少原角色的主控交接或目标不是探索说明页。")
         try:
             lease = json.loads(backend.paths.control_lease.read_text(encoding="utf-8"))

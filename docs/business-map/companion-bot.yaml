@@ -2,15 +2,18 @@ schemaVersion: 1
 map:
   id: companion-bot
   title: 伴游机器人应用策略
-  summary: 伴游机器人在客户端动作与观察能力之上运行。默认模式在野图持续空闲后找安全位置待机，只有旧版会在无路线时有限反击。
+  summary: 主控管理长期目标，调度器协调移动和战斗；待命时按当前场景寻找避险位置。
 nodes:
   - id: companion-bot
     kind: domain
     name: 伴游机器人应用策略
     summary: 负责角色长期运行时的模式、避险、跟随、狩猎和恢复决策；它是 Lua 应用层，不改变客户端动作与效果确认契约。
     aliases: [伴游机器人, bot 应用层, 长期策略]
-    notes: 镜像默认入口先启动或绑定生存、四个行为和三个养成会话，再启动唯一主控；受理未知时不重发。待命、导航、跟随和狩猎由获授权的独立 Lua 会话运行。换装和 AP/SP 只在有合格候选时申请窗口；主控先确认旧行为放键及已派门户结果，再允许单一养成会话操作，结束并放键后重新授予行为。没有候选时不中断行为，生存一直独立处理用药。只有角色、场景、目标代次和执行会话均匹配时才可提交动作；撤权后由原生确认放键，不向后继转交旧动作。跟随会话自己查找离图搭档。跟随或导航提交跨图门户后，协调者分别确认旧输入释放和预期地图到达，再授予后继；取消执行者仍可读取该回调已接收的凭据，错图或逾期保持结果未确认，不重发。地图绑定保持原计划与补给前置条件，由导航会话执行路线，落图后确认放键并恢复先前的待命或狩猎。伴游 Bot 按同一场景中的怪物实例累计相邻有效 HP 样本的正下降。重复序号不计，升血不计，缺样或跳号不补计；结果不归因于自身、队友或他人，不参与战斗决策。狩猎期间按实际接地的平台记录访问窗口；同一平台的短跳或单拍定位抖动不分窗。换平台、切图、死亡、撤退或离开狩猎时记录窗口和原因，不影响狩猎决策。指标窗口要求怪物和掉落列表均完整；缺观察、切图或采样中断不参与击杀和经验速率。列表完整不证明击杀或经验归因，来源未验证时对应计数保持未知。客户端为热力图运行独立只读会话，不参与动作控制权交接。入图或换图后先等待；30 秒内收到三份有本人伤害贡献的单怪经验奖励才按实际站位采样，怪物模板不限，奖励不足时暂停。站位统计有效时长和怪物奖励；如动作会话提供目标注记，另记站位到目标平台的选中目标和 HP 下降，不分摊经验。Lua 只读匹配当前角色、打法和地形的样本，样本不足时不返回经验率。
+    notes: 镜像只启动 Agent 主控，主控监督调度、移动、战斗会话。只有角色、场景、目标代次和执行会话均匹配时才可提交动作。换装、加点和维护在确认让出输入后接管，不恢复已被替换的目标。普通狩猎只负责移动和战斗，任务定向收集使用独立任务脚本。只读热力观察不参与动作交接，贡献奖励不可用时不计为零。
     anchors:
+      - {kind: file, value: bot/agent_main.lua, description: 唯一公共主控入口。}
+      - {kind: file, value: bot/lib/agent/manager.lua, description: 管理当前目标、子会话和维护交接。}
+      - {kind: file, value: cli/beidou_pilot/quick_move.py, description: 核对活动主控，失败后只凭可验证的放键与待命事实报告状态。}
       - kind: document
         value: docs/COMPANION_BOT.md
         description: 机器人模式、优先级、安全与恢复设计。
@@ -69,121 +72,42 @@ nodes:
       - {kind: file, value: bot/lib/agent/idle_refuge.lua, description: 延迟选点、跟进移动并复核落点。}
       - {kind: file, value: bot/lib/refuge.lua, description: 估算地面怪可达范围和绳段净空。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 同图移动，核实接地或挂绳并放键。}
-  - id: companion-bot.idle-defense
-    kind: scenario
-    name: 旧版空闲时保护野外角色
-    summary: 无任务时先持续到达并复核安全平台或绳内点；被击飞后从新落点重规划，无避险路线时才原地攻击已进入范围的同平台威胁。
-    aliases: [idle 防御, 安全挂机, 击飞恢复]
-    anchors:
-      - kind: symbol
-        file: bot/legacy/lib/idle.lua
-        value: M.step
-        description: idle 防御状态、击飞恢复、避险和有限反击入口。
-      - kind: symbol
-        file: bot/legacy/main.lua
-        value: main
-        description: 常驻优先级、命令抢占和 idle 模式接线。
-  - id: companion-bot.revive-on-demand
-    kind: scenario
-    name: 旧版收到动作指令后按需复活
-    summary: 死亡时结束旧动作并放键；仅在新的合法指令需要角色存活时尝试复活，确认恢复后执行该指令。
-    aliases: [死亡待命, 按需复活]
-    anchors:
-      - kind: symbol
-        file: bot/legacy/main.lua
-        value: main
-        description: 常驻指令的死亡门禁、放键及恢复后派发。
-      - kind: symbol
-        file: bot/lib/care/revive.lua
-        value: M.step
-        description: 等待原版确认框，区分失败与已派发未确认，并核对同角色恢复。
-      - kind: symbol
-        file: cli/beidou_pilot/quest_supervisor.py
-        value: QuestSupervisor.process
-        description: 任务列表只读，实际任务在现有控制租约内恢复角色再重新观察。
-  - id: companion-bot.refuge
-    kind: operation
-    name: 选择当前模型下的避险点
-    summary: 先找当前怪物按同平台行走和向下掉落无法到达的玩家可达平台；没有平台时才找有足够净空且顶部可回平台的绳内点。
-    aliases: [安全平台, 绳上避险, refuge]
-    anchors:
-      - kind: symbol
-        file: bot/legacy/lib/refuge.lua
-        value: M.find
-        description: 动态平台安全和绳内点候选选择。
-      - kind: file
-        value: bot/legacy/safe_spot.lua
-        description: 复用同一平台规则的一次性诊断脚本。
-  - id: companion-bot.defensive-combat
-    kind: operation
-    name: 无避险路线时原地防御
-    summary: 只处理同平台近身活动怪；角色接地且动作空闲时提交攻击，禁止靠近、跨平台追击和无进展换位。
-    aliases: [有限反击, defensive combat, 原地防御]
-    anchors:
-      - kind: symbol
-        file: bot/legacy/lib/combat.lua
-        value: M.step
-        description: defensive 选项约束现有战斗执行器。
   - id: companion-bot.claw-combat
     kind: scenario
     name: 狩猎时用拳套投掷飞镖
     summary: 怪离得太近时停掉地面攻击，面向目标起跳，确认离地后再出镖；距离合适时仍在地面攻击。
     aliases: [跳镖, 飞侠贴身战斗]
     anchors:
-      - kind: symbol
-        file: bot/legacy/lib/combat.lua
-        value: M.step
-        description: 常驻狩猎和任务狩猎共用的距离判断、跳镖与输入清理。
+      - kind: file
+        value: bot/lib/combat/jump_throw.lua
+        description: 判断原地起跳和初升出手窗口。
+      - {kind: file, value: bot/lib/movement/executor.lua, description: 仅移动执行体提交战斗跳跃。}
   - id: companion-bot.refuge-model
     kind: invariant
     name: 避险结论保持有限
-    summary: 仅估计普通地面怪接触风险，默认版也考虑静态刷点。怪物平台未知时不能确认平台安全；不保证避开远程攻击、飞行、瞬移、召唤或机关。
+    summary: 根据静态刷点及地面怪可达性估计接触风险。平台未知时不确认安全，不保证避开飞行、远程攻击、瞬移、召唤或机关。
     aliases: [当前模型安全, 未知失败关闭, 非绝对安全]
     anchors:
       - kind: document
         value: docs/CLIENT_LIMITATIONS.md
         description: 怪物观察和 idle 避险模型限制。
-  - id: companion-bot.ranged-hunt
-    kind: scenario
-    name: 从安全站位跨平台狩猎
-    summary: 按当前攻击的距离选择站位，不按职业排除近战；有合适站位才优先跨平台攻击，失效后重新选位或恢复普通狩猎。
-    aliases: [安全站位, 跨平台攻击, 远程打怪]
-    notes: 优先选不刷怪且地面怪到不了的平台，其次选不刷怪但地面怪可能到达的平台，最后选已清空的刷怪平台。当前有怪的平台不参加安全站位排序。
-    anchors:
-      - {kind: symbol, file: bot/legacy/lib/combat.lua, value: M.select, description: 按当前怪物、射程和可达性选择射位和目标。}
-      - {kind: symbol, file: bot/legacy/lib/combat.lua, value: M.step, description: 前往射位、接地复核并持续核对攻击条件。}
-      - {kind: symbol, file: bot/legacy/lib/refuge.lua, value: M.ranged_risk, description: 根据静态刷怪点和当前活动怪物区分风险档位。}
   - id: companion-bot.travel-jump-recovery
     kind: scenario
-    name: 跨图行走与跳跃后恢复路线
+    name: 任务跨图行走与跳跃后恢复路线
     summary: 结合跳跃是否提交及提交后的掉血观察决定是否暂时排除动作；未提交的方向准备失败仅在唯一确认实际接地平台后有限重算，普通地面路线的方向跳跃（上跳或横跳）尚未提交、在助跑阶段腾空且恢复额度耗尽时，先放键，在同场景最多观察1秒；唯一平台的接地位置连续稳定0.3秒后记录实际落点并结束。平台序号仅用于当前图；按当前地形规划，不指定某张地图的起跑点。暂停期间的观测不用于证明连续落地，不重发旧边。
     aliases: [跨图跳跃, 落点偏差, 跳跃受扰]
     notes: 方向跳跃在 directional_prepare 或 directional_runup 阶段失败且确认未发射时，只有角色实际 grounded、独立投影单一候选确认接地平台并与旧 source 不同时，才按未提交动作恢复；候选不唯一、绳门或已发门、过期数据及无证据的 runup_unavailable 均不触发。该恢复与受扰恢复共用最多四次额度且不禁用边。HP 下降是可能受扰的线索，不证明伤害来源或落点偏差的因果。助跑期间掉血不算本次跳跃证据；没有观察到下降也不表示一定没有受伤。药品与其他移动策略不在此规则内。
     anchors:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 跟踪本次跳跃提交、HP 变化和实际落点。}
-      - {kind: symbol, file: bot/legacy/lib/travel.lua, value: M.step, description: 依据落地诊断决定本段路线是否排除动作，以及从何处重算。}
-  - id: companion-bot.supply-retreat
-    kind: scenario
-    name: 低补给时撤退或保持保护
-    summary: 任一所需药品或适用普通弹药严格低于该项目标 5% 时，停止原动作并逐图核对撤退；抵达并放键后接续一次补货，生存会话不退出。
-    notes: 角色补给观察独立于生存通知。库存未知不算零；未知交易不重放。原版确认所有必需类别达到各自安全量并放键后，才恢复原目标。同图避险不是安全图抵达。
-    aliases: [补给撤退, 路线中段, 补给保护]
-    anchors:
-      - {kind: symbol, file: bot/legacy/lib/supply_pressure.lua, value: M.check, description: 每种所需消耗品按自己的计划目标比较，保留未知原因。}
-      - {kind: file, value: bot/legacy/supply_observer.lua, description: 观察者分别核对当前角色、装备、库存并发布场景事实，不执行动作。}
-      - {kind: symbol, file: cli/beidou_pilot/supply_supervisor.py, value: SupplySupervisor._poll_arrived, description: 自动轮次只消费本次已确认的放键到达，复用既有租约和防重放。}
-      - {kind: symbol, file: bot/legacy/main.lua, value: main, description: 发布 retreat 或 supply_hold 与实际保护状态，只有确认目标地图才完成交接。}
-      - {kind: symbol, file: bot/legacy/lib/travel.lua, value: M.retreat_start, description: 校验保存路线目标和唯一选段。}
-      - {kind: symbol, file: tools/bot_supply.py, value: supply_cycle, description: 同一租约内先关店，再临时授权装备驻留只处理本次确认购入的对象；核验负槽并放键后才允许恢复。}
-      - {kind: symbol, file: bot/legacy/lib/idle.lua, value: M.step, description: 路线失败后禁止防御攻击并只在完整观察下验证同图避险。}
+      - {kind: file, value: bot/lib/quest/travel.lua, description: 依据落地诊断判断排除动作或从实际落点重算。}
   - id: companion-bot.travel
     kind: scenario
-    name: 走普通传送门到目标地图
+    name: 按任务路线走普通门到目标地图
     aliases: [跨图寻路, 普通门户, 出口换路]
     summary: 世界路线提供途经地图；若新请求开始时角色已挂在唯一近地绳索，Bot 先沿绳下到真实地面，再从实际平台核对出口；普通地面门选择起始平台时，优先使用同场景同次更新可唯一映射的原生接地支撑，缺失时沿用位置投影；图内断路时仍可改走能接回行程的普通出口。
     notes: 开局交接只适用于尚无路径、门户等待或恢复状态的普通地面门。角色必须明确挂在当前场景唯一匹配的绳索，绳尾下方有唯一且不高于绳尾的近地平台；只提交一次 Down，并在同地图、同代次确认实际接地后才规划。挂绳未知或为假、绳索或落点歧义、对话、换代、绳上门户、异常位置和超时都先放键并停止或保持原有安全边界，不按 Up、Jump 或坐标猜测脱绳。反向助跑接近外沿起跑点时，源平台走廊至多90像素，规划速度不超过125像素/秒，原起跑点距外沿8像素，提前放键后按原合同仍须保留至少30像素助跑。连续同高制动区保持既有规则：高差至少40像素的上跳，或外沿开口、目标不高于起点且落差不超过浅落上限的推导横跳，须有不超过规划值的外向实速，并同时落入起跑点内侧大于4、至多14像素的窗口。普通推导横跳（含正高差）或原定向上跳若制动区有坡度，只在当前地图和代次的同拍原生观察可映射到真实源支撑、物理横坐标与显示横坐标都在同一 `(4,14]` 窗口、到开放外唇连续且原动作合同仍合法时，才提前提交同一个 neutral；坡面不假定更短制动距离，也不新增速度上限。停稳后仍须以同代同支撑、双坐标在原走廊、有限且低于1像素/秒的原生横速及至少30像素实际助跑确认，才进入原助跑。原生观察丢失、离地、错台、出走廊、实际助跑不足或半秒内未停稳即有界失败，不重试、不补 Jump。14像素仍只依据原版额外一帧3.75像素及松键制动9.825像素；不纳入推导深落或提升的下跳，后续 start、launch、min_speed、起跳窗口、速度和落点门禁不变。普通路径的下跳抓绳已经成功预按 Down 后，若同一场景的原生观察明确挂绳，且当前位置只能属于计划中的目标绳，便从真实挂接位置沿该绳走到已计划节点后再交接后续边；不把提前挂接位置冒充计划节点，不补 Jump，也不接受挂绳未知、不同绳、绳索歧义或绳上门户。
     anchors:
-      - {kind: symbol, file: bot/legacy/lib/travel.lua, value: M.step, description: 出口可达检查、换路与实际换图确认。}
+      - {kind: file, value: bot/lib/quest/travel.lua, description: 任务出口可达检查、换路与实际换图确认。}
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 方向跳准备和接地助跑核对源平台；窄台按证据放键；同图快捷门冻结接近预算。}
       - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的同拍支撑段复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
 relations:
@@ -197,26 +121,10 @@ relations:
   - {from: companion-bot.quick-combat, type: constrained_by, to: field-play.effect, summary: 请求受理不代表已出手，出手不代表已命中。}
   - {from: companion-bot.travel-jump-recovery, type: part_of, to: companion-bot.travel, summary: 跳跃落点偏差由图内移动恢复处理。}
   - {from: companion-bot.travel-jump-recovery, type: reads, to: game-observation.facts, summary: 只使用客户端当前动作与角色的观测。}
-  - {from: companion-bot.supply-retreat, type: part_of, to: companion-bot, summary: 补给撤退中止原动作并独立报告结果。}
-  - {from: companion-bot.supply-retreat, type: invokes, to: companion-bot.refuge, summary: 路线失败后只复用同图避险，不以避险替代安全地图到达。}
-  - {from: companion-bot.ranged-hunt, type: part_of, to: companion-bot, summary: 安全射位是远程狩猎的优先策略。}
-  - {from: companion-bot.ranged-hunt, type: constrained_by, to: companion-bot.refuge-model, summary: 地面可达性不代表怪物攻击或弹道范围。}
-  - {from: companion-bot.ranged-hunt, type: constrained_by, to: field-play.effect, summary: 以怪物血量或其他实际变化核对命中，不以动作受理代替。}
   - {from: companion-bot.idle-refuge, type: part_of, to: companion-bot, summary: 默认机器人持续空闲时自动避险。}
   - {from: companion-bot.idle-refuge, type: constrained_by, to: companion-bot.refuge-model, summary: 待机位置只能降低接触风险。}
-  - {from: companion-bot.idle-defense, type: part_of, to: companion-bot, summary: 空闲防御是伴游机器人模式决策的一部分。}
-  - {from: companion-bot.refuge, type: part_of, to: companion-bot, summary: 避险点选择服务于机器人安全与恢复。}
-  - {from: companion-bot.defensive-combat, type: part_of, to: companion-bot, summary: 原地防御是无避险路线时的降级动作。}
   - {from: companion-bot.refuge-model, type: part_of, to: companion-bot, summary: 模型限制约束所有避险结论。}
-  - {from: companion-bot.idle-defense, type: invokes, to: companion-bot.refuge, summary: idle 先选择并前往避险点。}
-  - {from: companion-bot.idle-defense, type: invokes, to: companion-bot.defensive-combat, summary: 没有可达避险点且目标已在范围内时才反击。}
-  - {from: companion-bot.idle-defense, type: reads, to: game-observation.facts, summary: 平台、角色动作和怪物位置来自当前场景观察。}
-  - {from: companion-bot.idle-defense, type: invokes, to: field-play.primitive, summary: 避险移动与攻击通过共享 player 动作槽提交。}
-  - {from: companion-bot.refuge, type: constrained_by, to: companion-bot.refuge-model, summary: 候选只能表达当前近似模型下的避险。}
-  - {from: companion-bot.defensive-combat, type: constrained_by, to: field-play.effect, summary: 攻击受理不等于命中或击杀，目标消失等效果另行观察。}
-  - {from: companion-bot.revive-on-demand, type: part_of, to: companion-bot, summary: 死亡待命和恢复后的指令派发由伴游机器人负责。}
-  - {from: companion-bot.revive-on-demand, type: invokes, to: character-care.revive, summary: 复用原版确认与效果核对，不因新指令绕过复活门禁。}
-  - {from: companion-bot.travel, type: part_of, to: companion-bot, summary: 普通跨图由 Bot 执行图内移动并核对跨图结果。}
+  - {from: companion-bot.travel, type: part_of, to: script-execution.quest-handoff, summary: 指定任务的跨图路段由任务脚本独立执行。}
   - {from: companion-bot.travel, type: reads, to: game-observation.facts, summary: 使用当前角色位置、地形和普通门户事实；不从地图号推断图内可达。}
   - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
@@ -392,51 +300,29 @@ flows:
       - {from: confirm, to: arrived, when: 已确认到指定地图}
       - {from: confirm, to: failed, when: 结果未知或到达意外地图}
   - id: companion-bot.claw-combat.flow
-    name: 按怪物距离选择地面出镖或跳镖
-    summary: 只在本次战斗起跳后的空中窗口提交贴身攻击；目标失效或动作被打断时放键。
+    name: 拳套近身时核对跳镖条件
+    summary: 移动执行体负责起跳，战斗执行体只在同一次起跳的初升窗口出手。
     scenario: companion-bot.claw-combat
     startsAt: range
     steps:
       - {id: range, kind: decision, name: 判断目标的水平距离, summary: 按当前装备区分地面射程、近身跳镖窗口和完全贴身。}
       - {id: ground, kind: outcome, name: 保持普通远程走位与地面出镖, summary: 在适当距离按配置用技能或普攻。}
-      - {id: retreat, kind: outcome, name: 拉开距离并寻找其他目标, summary: 拉距方向有合适目标时顺手出镖，否则先脱离重叠。}
-      - {id: jump, kind: action, name: 停止地面攻击并起跳, summary: 后方安全时先反向迈步积累后撤速度，再面向目标起跳。}
+      - {id: retreat, kind: outcome, name: 重新判断站位, summary: 完全重叠时不授权本次跳镖。}
+      - {id: jump, kind: action, name: 核实原地起跳条件, summary: 核对朝向、实际目标与上方净空，移动执行体确认后原地起跳。}
       - {id: airborne, kind: decision, name: 是否已离地且仍能朝目标出镖, summary: 继续核对原目标、朝向和角色动作。}
-      - {id: throw, kind: action, name: 空中提交一次飞镖攻击, summary: 使用配置技能，或出普通飞镖。}
-      - {id: room, kind: decision, name: 已出镖且有后撤余量吗, summary: 核对原生派发、同平台落脚空间、墙和近身怪；预留已有惯性的位移。}
-      - {id: steer, kind: action, name: 空中保持后撤方向, summary: 落地或失去余量就停止。}
+      - {id: throw, kind: action, name: 空中提交一次飞镖攻击, summary: 根据当拍装备、弹药和目标重新核对。}
+      - {id: room, kind: outcome, name: 回到常规战斗判断, summary: 按最新落点和目标位置继续。}
+      - {id: steer, kind: action, name: 改用走位, summary: 未进入出手窗口时撤销本次攻击。}
       - {id: clear, kind: outcome, name: 撤掉战斗方向和动作输入, summary: 没有合适窗口或战斗中断就放键；落地后重新判断。}
     transitions:
       - {from: range, to: ground, when: 目标不需要跳镖或拉距}
       - {from: range, to: retreat, when: 目标完全贴身}
       - {from: range, to: jump, when: 在近身跳镖区间}
       - {from: jump, to: airborne}
-      - {from: airborne, to: throw, when: 已确认腾空且目标与动作条件满足}
-      - {from: airborne, to: clear, when: 未能起跳、没有出手窗口或战斗中断}
+      - {from: airborne, to: throw, when: 目标和姿态均可确认且处于初升窗口}
+      - {from: airborne, to: steer, when: 未确认或已错过窗口}
       - {from: throw, to: room}
-      - {from: room, to: steer, when: 是}
-      - {from: room, to: clear, when: 否}
       - {from: steer, to: clear}
-  - id: companion-bot.revive-on-demand.flow
-    name: 旧版从死亡待命到按需恢复
-    summary: 保留一个等待恢复的新动作指令；复活确认后派发，失败或取消后不补跑。
-    scenario: companion-bot.revive-on-demand
-    startsAt: stop
-    steps:
-      - {id: stop, kind: action, name: 停止旧动作并放键, summary: 进入死亡待命，不自动恢复死亡前的活动。}
-      - {id: command, kind: decision, name: 新指令是否需要角色存活, summary: 查状态、查任务列表和停止不触发复活。}
-      - {id: wait, kind: outcome, name: 保持死亡待命, summary: 继续发布状态；收到新的动作指令后可继续判断。}
-      - {id: revive, kind: action, name: 尝试一次普通复活, summary: 仅操作已识别的原版确认框。, concept: character-care.revive}
-      - {id: confirm, kind: decision, name: 是否确认同角色已恢复, summary: 确认前不派发依赖存活的指令；已点击但结果未知不重放。}
-      - {id: run, kind: outcome, name: 派发等待中的动作指令, summary: 使用恢复后的现场状态开始执行。}
-      - {id: failed, kind: outcome, name: 明确结束未执行的指令, summary: 返回原因；取消或失败的指令不在人工复活后补跑。}
-    transitions:
-      - {from: stop, to: command}
-      - {from: command, to: wait, when: 尚无动作指令，或本次不需要角色存活}
-      - {from: command, to: revive, when: 合法的新指令必须在存活时执行}
-      - {from: revive, to: confirm}
-      - {from: confirm, to: run, when: 同一角色已确认恢复且指令未取消}
-      - {from: confirm, to: failed, when: 取消或期限内无法确认恢复}
   - id: companion-bot.idle-refuge.flow
     name: 在野图找安全位置待机
     summary: 空闲满默认 5 秒后才选点。新指令随时优先，停止或换场景后重新计时。
@@ -462,58 +348,3 @@ flows:
       - {from: result, to: wait, when: 移动失败或观察中断}
       - {from: result, to: yield, when: 收到新指令或场景变化}
       - {from: wait, to: idle}
-  - id: companion-bot.idle-defense.flow
-    name: 旧版空闲时避险与有限反击
-    summary: 持续执行已有避险边，到点复核；失去锚点后从新落点重规划，无路线时才原地反击，其他情况放键等待。
-    scenario: companion-bot.idle-defense
-    startsAt: observe
-    steps:
-      - {id: observe, kind: action, name: 读取角色地形与当前怪物, summary: 只使用同一场景代次中的接地、平台、动作空闲、怪物位置和活动状态。}
-      - {id: moving, kind: decision, name: 是否已有避险移动, summary: 已开始的路径保持到当前边结束，不停下来清怪。}
-      - {id: continue, kind: action, name: 继续完成避险路径, summary: 执行平台、跳跃、掉落或攀绳边，并保留实际失败原因。}
-      - {id: verify, kind: decision, name: 避险锚点是否仍成立, summary: 核对真实平台或 mover 确认的绳附着；击飞、掉层和掉绳都使旧锚点失效。}
-      - {id: choose, kind: action, name: 从当前落点选择最近避险点, summary: 平台优先，平台不可用时才选择有顶部出口和足够净空的绳内点。, concept: companion-bot.refuge}
-      - {id: route, kind: decision, name: 是否有可达避险路线, summary: 有路线就开始移动；未知怪物平台不宣称平台安全。}
-      - {id: attackable, kind: decision, name: 近身威胁能否原地攻击, summary: 仅同平台、活动、进入配置半径，且角色接地、动作空闲、无需靠近时成立。}
-      - {id: defend, kind: action, name: 提交有限防御攻击, summary: 不追击、不跨平台、不换位；超出实际攻击范围或无进展就停止。, concept: companion-bot.defensive-combat}
-      - {id: wait, kind: action, name: 在避险点或降级放键等待, summary: 保持安全锚点；观察未知、腾空或候选失败时停止输入并限频报告。}
-    transitions:
-      - {from: observe, to: moving}
-      - {from: moving, to: continue, when: mover 正在执行避险路径}
-      - {from: moving, to: verify, when: 没有活动路径或当前边结束}
-      - {from: continue, to: observe}
-      - {from: verify, to: wait, when: 平台或绳锚点仍成立}
-      - {from: verify, to: choose, when: 未到避险点或被击飞、掉层、掉绳}
-      - {from: choose, to: route}
-      - {from: route, to: continue, when: 找到可达平台或绳路线}
-      - {from: route, to: attackable, when: 没有可达避险路线}
-      - {from: attackable, to: defend, when: 同平台威胁已在可攻击状态}
-      - {from: attackable, to: wait, when: 威胁不可可靠攻击}
-      - {from: defend, to: observe}
-      - {from: wait, to: observe}
-  - id: companion-bot.ranged-hunt.flow
-    name: 选安全站位跨平台打怪
-    summary: 按实际要用的技能或普攻核对怪物受击框；和站位的可达性分别判断，优先沿用最安全的可打位置。
-    scenario: companion-bot.ranged-hunt
-    startsAt: observe
-    steps:
-      - {id: observe, kind: action, name: 读取静态刷怪点与当前怪物, summary: 任务狩猎排除非任务怪；若非任务怪也可能被原版选中，先停手。}
-      - id: range
-        kind: decision
-        name: 当前攻击能否可靠判断范围
-        summary: 缺蓝时改查普攻。按原版动作、被动和弹道核对攻击条件。
-        notes: 魔法双击不受墙阻挡；魔法弹按当前站位的原版有向弹道复核。已核验的近战要求候选动作都覆盖目标；已核验的物理投射要求各扫描起点和弹道都成立，并排除可能触发的近身挥击。
-      - {id: choose, kind: decision, name: 是否有可达的跨平台站位, summary: 以实际攻击范围筛选，再核对落脚余量和安全档位。}
-      - {id: stay, kind: action, name: 留在站位跨平台攻击, summary: 不追到怪物平台；持续复查，失去站位或射程时停手。}
-      - {id: move, kind: action, name: 前往附近更安全的攻击站位, summary: 使用有界地形路径；落地复核后才攻击。}
-      - {id: fallback, kind: action, name: 重新选择目标或继续巡逻, summary: 缺攻击证据先放键，不采用默认射程继续出手。}
-    transitions:
-      - {from: observe, to: range}
-      - {from: range, to: choose, when: 已取得适用的攻击范围与目标观察}
-      - {from: range, to: fallback, when: 必要的攻击事实仍未知}
-      - {from: choose, to: stay, when: 当前站位可攻击且没有更安全的可达候选}
-      - {from: choose, to: move, when: 有可用站位但尚未到达}
-      - {from: choose, to: fallback, when: 未能确认任何安全站位}
-      - {from: move, to: observe}
-      - {from: stay, to: observe}
-      - {from: fallback, to: observe}

@@ -17,11 +17,11 @@ from beidou_pilot.bridge import BridgeClient, BridgeScript
 from beidou_pilot.cli import main
 from beidou_pilot.errors import ClientError, JsonObject
 from .test_bridge import (
-    BOT_SESSION_MODULES,
     BridgeFiles,
     bot_controller_script,
     bot_session_script,
     bot_session_scripts,
+    write_agent_package,
 )
 from .test_native_scripts import script_state
 
@@ -84,10 +84,12 @@ class TickCliContract(unittest.TestCase):
         from beidou_pilot.cli import start_default_bot
 
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
+        bot = self.files.root / "image/bot"
+        write_agent_package(bot)
+        self.enterContext(patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot))
         for reason, released in (
             (None, True),
-            ("supply_handoff", False),
-            ("supply_handoff", True),
+            ("advance_handoff", False),
             ("advance_handoff", True),
             ("reward_handoff", True),
             ("reward_handoff", False),
@@ -113,8 +115,7 @@ class TickCliContract(unittest.TestCase):
 
     def test_start_exposes_snapshot_failure_before_and_after_publication(self):
         bot = self.files.root / "image/bot"
-        bot.mkdir(parents=True)
-        (bot / "agent_main.lua").write_text(TICK_SOURCE)
+        write_agent_package(bot)
         self.enterContext(patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot))
         self.enterContext(patch("beidou_pilot.cli.maintenance_supported", return_value=False))
         # 主控发现、场景准备和锁内检查均在发布之前，第四次快照已经在等待命令回执。
@@ -145,8 +146,7 @@ class TickCliContract(unittest.TestCase):
 
     def test_controller_discovery_failure_does_not_allow_start_replay(self):
         bot = self.files.root / "image/bot"
-        bot.mkdir(parents=True)
-        (bot / "agent_main.lua").write_text(TICK_SOURCE)
+        write_agent_package(bot)
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.cli.maintenance_supported", return_value=False),
@@ -157,11 +157,28 @@ class TickCliContract(unittest.TestCase):
             self.assertEqual(code, 2, result)
             self.assertEqual(result["error"]["details"], {"script_submitted": True, "script_id": "accepted"})
 
+    def test_partial_agent_session_discovery_preserves_original_submission(self):
+        bot = self.files.root / "image/bot"
+        write_agent_package(bot)
+        with (
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.cli.AGENT_SESSION_WAIT_SECONDS", 0),
+            patch(
+                "beidou_pilot.cli.launch_script", return_value={"status": "running", "script_id": "accepted"}
+            ) as launch,
+        ):
+            code, result = self.cli("script", "start")
+        launch.assert_called_once()
+        self.assertEqual(code, 2)
+        self.assertEqual(result["error"]["code"], "bot_sessions_unconfirmed")
+        details = result["error"]["details"]
+        self.assertTrue(details["script_submitted"])
+        self.assertEqual(details["script_id"], "accepted")
+        self.assertEqual(details["missing"], ["combat", "movement", "scheduler"])
+
     def test_only_known_unbounded_default_manager_can_handoff(self):
         bot = self.files.root / "image/bot"
-        bot.mkdir(parents=True)
-        (bot / "agent_main.lua").write_text(TICK_SOURCE)
-        (bot / "main.lua").write_text(TICK_SOURCE)
+        write_agent_package(bot)
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.supply_catalog.prepare", return_value=None) as prepare,
@@ -171,7 +188,6 @@ class TickCliContract(unittest.TestCase):
             for env, args, enabled in (
                 (None, [], False),
                 ("unknown", [], False),
-                ("live", ["--legacy"], False),
                 ("live", ["--seconds", "5"], False),
                 ("dev", [], True),
                 ("live", [], True),
@@ -186,7 +202,7 @@ class TickCliContract(unittest.TestCase):
                     self.assertEqual(code, 0, result)
                     context = launch.call_args.kwargs["extra_context"]
                     self.assertEqual(context.get("agent_maintenance", False), enabled)
-                    if env in (None, "unknown") or "--legacy" in args:
+                    if env in (None, "unknown"):
                         prepare.assert_not_called()
                         self.assertNotIn("supply_catalog", context)
                         condition.assert_not_called()
@@ -201,7 +217,7 @@ class TickCliContract(unittest.TestCase):
                         self.assertEqual(condition.call_args.args[1], expected)
 
     def test_scheduler_session_is_not_the_manager_that_imports_it(self):
-        from beidou_pilot.bot_package import is_agent_executor, is_agent_manager, is_bot_sidecar
+        from beidou_pilot.bot_package import is_agent_executor, is_agent_manager
         from beidou_pilot.cli import _agent_session_ids
 
         root = Path("/opt/beidou-pilot/bot")
@@ -214,8 +230,7 @@ class TickCliContract(unittest.TestCase):
         scheduler = dict(manager, id="worker", modules=[{"name": "lib.agent.scheduler"}])
         self.assertTrue(is_agent_manager(manager))
         self.assertFalse(is_agent_executor(manager))
-        self.assertFalse(is_bot_sidecar(manager))
-        self.assertTrue(is_bot_sidecar(scheduler))
+        self.assertTrue(is_agent_executor(scheduler))
         self.assertEqual(_agent_session_ids([manager], root), {})
         self.assertEqual(_agent_session_ids([manager, scheduler], root), {"scheduler": "worker"})
 
@@ -227,6 +242,7 @@ class TickCliContract(unittest.TestCase):
             {"status": "running", "module_root": str(root), "modules": [{"name": name}], "id": name}
             for name in ("lib.agent.scheduler", "lib.combat.executor", "lib.movement.executor")
         ]
+        workers.append(bot_controller_script("manager", str(root)))
         with (
             patch.object(
                 self.client, "snapshot", side_effect=[ClientError("stale_bridge_state", "换图"), {"scripts": workers}]
@@ -243,12 +259,22 @@ class TickCliContract(unittest.TestCase):
             _await_agent_sessions(self.client, [], controller_id="manager", package_root=root)
         self.assertEqual(error.exception.code, "bridge_session_mismatch")
 
+    def test_agent_discovery_checks_controller_even_with_all_workers(self):
+        from beidou_pilot.cli import _await_agent_sessions
+
+        root = "/opt/beidou-pilot/bot"
+        _, workers = bot_session_scripts(root)
+        manager = bot_controller_script("manager", root)
+        for status in ("failed", "cancelled"):
+            failed = dict(manager, status=status, control_released=True, return_reason="reward_handoff")
+            with self.subTest(status=status), self.assertRaises(ClientError) as error:
+                _await_agent_sessions(self.client, [failed, *workers], controller_id="manager")
+            self.assertEqual(error.exception.code, "bot_start_failed")
+
     def test_explicit_bounded_manager_keeps_deadline_for_handoffs(self):
         bot = self.files.root / "image" / "bot"
-        (bot / "lib").mkdir(parents=True)
-        (bot / "lib/helper.lua").write_text("return {}")
+        write_agent_package(bot)
         entry = bot / "agent_main.lua"
-        entry.write_text(TICK_SOURCE)
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.cli.time.time", return_value=1234),
@@ -264,101 +290,114 @@ class TickCliContract(unittest.TestCase):
             self.assertEqual(self.cli("script", "start", str(entry), "--continuous")[0], 0)
             self.assertNotIn("bot_deadline_ms", launch.call_args.kwargs["extra_context"])
 
-    def test_default_bot_launches_only_controller_and_discovers_hosted_sessions(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
-
-        root = r"Z:\opt\beidou-pilot\bot"
+    def test_default_bot_launches_and_reuses_only_the_agent(self) -> None:
+        bot = self.files.root / "image" / "bot"
+        write_agent_package(bot)
+        root = "Z:" + str(bot).replace("/", "\\")
         controller_id = "c" * 32
-        hosted, hosted_list = bot_session_scripts(root)
+        sessions, workers = bot_session_scripts(root)
 
         def launch(bridge, entry, source, options, **kwargs):
-            self.files.state["scripts"] = [bot_controller_script(controller_id, root), *hosted_list]
+            self.files.state["scripts"] = [bot_controller_script(controller_id, root), *workers]
             self.files.publish()
             return {"status": "running", "script_id": controller_id, "instance_id": "i", "run_id": "r"}
 
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with patch("beidou_pilot.cli.launch_script", side_effect=launch) as start:
-            result = start_default_bot(backend, self.client, TICK_SOURCE, {})
+        with (
+            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.cli.launch_script", side_effect=launch) as start,
+        ):
+            for reused in (False, True):
+                code, response = self.cli("script", "start")
+                self.assertEqual(code, 0, response)
+                result = response["data"]
+                self.assertEqual(result.get("reused", False), reused)
+                self.assertEqual(controller_id, result["script_id"])
+                self.assertEqual(sessions, result["agent_sessions"])
         start.assert_called_once()
-        self.assertEqual("main.lua", start.call_args.args[1].name)
-        self.assertEqual(
-            {"plugin_root": "/opt/beidou-pilot/bot", "plugin_package_root": root},
-            start.call_args.kwargs["extra_context"],
-        )
-        self.assertEqual(controller_id, result["script_id"])
-        self.assertEqual(hosted["survival"], result["survival_session_id"])
-        self.assertEqual(
-            {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")},
-            result["behavior_sessions"],
-        )
-        self.assertEqual(
-            {kind: hosted[kind] for kind in ("equipment", "ap", "sp")},
-            result["growth_sessions"],
-        )
+        self.assertEqual(bot / "agent_main.lua", start.call_args.args[1])
+        self.assertEqual(start.call_args.kwargs["extra_context"]["plugin_package_root"], root)
 
-    def test_default_bot_reuses_running_controller_and_discovers_sessions(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
+    def test_default_bot_requires_executors_before_admission(self) -> None:
+        bot = self.files.root / "image" / "bot"
+        write_agent_package(bot)
+        missing = bot / "agent_scheduler.lua"
+        missing.unlink()
+        with patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot), patch("beidou_pilot.cli.launch_script") as launch:
+            code, response = self.cli("script", "start")
+        self.assertEqual(code, 2)
+        self.assertEqual(response["error"]["code"], "image_bot_package_missing")
+        self.assertEqual(response["error"]["details"]["path"], str(missing))
+        launch.assert_not_called()
 
-        root = r"Z:\opt\beidou-pilot\bot"
-        controller_id = "c" * 32
-        ids = {kind: f"{index + 40:032x}" for index, kind in enumerate(BOT_SESSION_MODULES)}
-        _, hosted_list = bot_session_scripts(root, ids)
-        self.files.state["scripts"] = [bot_controller_script(controller_id, root), *hosted_list]
-        self.files.publish()
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with patch("beidou_pilot.cli.launch_script") as start:
-            result = start_default_bot(backend, self.client, TICK_SOURCE, {})
-        start.assert_not_called()
-        self.assertTrue(result["reused"])
-        self.assertEqual(controller_id, result["script_id"])
-        self.assertEqual(ids["survival"], result["survival_session_id"])
-        self.assertEqual(
-            {kind: ids[kind] for kind in ("idle", "navigate", "follow", "hunt")},
-            result["behavior_sessions"],
-        )
-        self.assertEqual({kind: ids[kind] for kind in ("equipment", "ap", "sp")}, result["growth_sessions"])
-
-    def test_orphan_hosted_sessions_block_new_start(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
-
-        root = r"Z:\opt\beidou-pilot\bot"
-        orphan_id = "d" * 32
-        self.files.state["scripts"] = [bot_session_script(orphan_id, root, ["lib.idle_resident"])]
-        self.files.publish()
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with patch("beidou_pilot.cli.launch_script") as start:
-            with self.assertRaises(ClientError) as raised:
-                start_default_bot(backend, self.client, TICK_SOURCE, {})
-        self.assertEqual("bot_orphan_sessions", raised.exception.code)
-        self.assertEqual([orphan_id], raised.exception.details["sessions"])
-        start.assert_not_called()
+    def test_conflicting_or_unreleased_sessions_block_agent_start(self) -> None:
+        bot = self.files.root / "image" / "bot"
+        write_agent_package(bot)
+        root = str(bot)
+        manager = bot_controller_script("a" * 32, root)
+        unknown = bot_session_script("b" * 32, root, ["lib.unrecognized"])
+        with patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot), patch("beidou_pilot.cli.launch_script") as start:
+            for scripts in (
+                [unknown],
+                [manager, unknown],
+                [manager, dict(manager, id="d" * 32)],
+                [dict(manager, module_root="/work/scripts")],
+                [dict(unknown, status="completed", control_released=False)],
+                [bot_session_script("c" * 32, root, ["lib.movement.executor"])],
+            ):
+                with self.subTest(scripts=scripts):
+                    self.files.state["scripts"] = scripts
+                    self.files.publish()
+                    code, response = self.cli("script", "start")
+                    self.assertEqual(code, 2, response)
+                    self.assertIn(response["error"]["code"], ("input_busy", "bot_orphan_sessions"))
+            start.assert_not_called()
 
     def test_automatic_start_is_not_replayed_after_attempt(self) -> None:
         from types import SimpleNamespace
         from beidou_pilot.cli import start_default_bot
 
         (self.files.root / "bot-autostart.attempt").touch()
+        bot = self.files.root / "image" / "bot"
+        write_agent_package(bot)
         backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with patch("beidou_pilot.cli.launch_script") as start:
+        with patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot), patch("beidou_pilot.cli.launch_script") as start:
             with self.assertRaises(ClientError) as raised:
                 start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
         self.assertEqual("bot_autostart_already_attempted", raised.exception.code)
         start.assert_not_called()
 
-    def test_growth_marker_requires_bundled_root(self) -> None:
-        from beidou_pilot.bot_package import is_growth_script
+    def test_explicit_image_entry_cannot_start_second_manager(self):
+        bot = self.files.root / "image/bot"
+        write_agent_package(bot)
+        self.files.state["scripts"] = [bot_controller_script("a" * 32, str(bot))]
+        with patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot):
+            for action, path in (("start", bot), ("run", bot / "agent_main.lua")):
+                self.files.publish()
+                code, result = self.cli("script", action, str(path))
+                self.assertEqual((code, result["error"]["code"]), (2, "input_busy"))
+                self.assertFalse((self.files.directory / "command.txt").exists())
 
-        worker = {
-            **tick_state("d" * 32),
-            "module_root": r"Z:\opt\beidou-pilot\bot",
-            "modules": [{"name": "lib.growth_resident", "file": "lib/growth_resident.lua"}],
-        }
-        self.assertTrue(is_growth_script(worker))
-        worker["module_root"] = "/work/scripts"
-        self.assertFalse(is_growth_script(worker))
+    def test_unknown_owner_or_held_input_prevents_start(self):
+        bot = self.files.root / "image/bot"
+        write_agent_package(bot)
+        with patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot), patch("beidou_pilot.cli.launch_script") as launch:
+            for changes in (
+                {"script": tick_state("e" * 32)},
+                {"held_keys": [39]},
+                {"command": {"status": "running"}},
+            ):
+                with self.subTest(changes=changes), patch.dict(self.files.state, changes):
+                    self.files.publish()
+                    code, result = self.cli("script", "start")
+                    self.assertEqual((code, result["error"]["code"]), (2, "input_busy"))
+            launch.assert_not_called()
+
+    def test_window_inputs_require_released_scripts(self):
+        self.files.state["scripts"] = [tick_state("e" * 32)]
+        for command in (("shop", "close"), ("dialog", "end"), ("talk", "1012108")):
+            self.files.publish()
+            code, result = self.cli(*command)
+            self.assertEqual((code, result["error"]["code"]), (2, "input_busy"))
 
     def test_shop_group_quote_requires_a_known_partition(self) -> None:
         item = {"item_id": 2070000, "bundle_quantity": 1, "unit_price": 500, "raw_price": 500}
@@ -1123,71 +1162,3 @@ class TickCliContract(unittest.TestCase):
             self.client.run_script(code=TICK_SOURCE, package_root="relative/path")
         self.assertEqual("invalid_bridge_options", invalid.exception.code)
         self.assertFalse((self.files.directory / "scripts").exists())
-
-
-class HostedSessionDiscoveryContract(unittest.TestCase):
-    """按 Runtime 会话状态与模块标记发现业务会话；CLI 不再解析 legacy 清单（T4.3 R5）。"""
-
-    def setUp(self) -> None:
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.files = BridgeFiles(Path(temporary.name))
-        self.enterContext(patch.dict(os.environ, self.files.environment))
-        self.files.state.update(script=None, scripts=[])
-        self.files.publish()
-        self.client = BridgeClient(self.files.root)
-
-    def test_default_bot_discovers_hosted_sessions_without_reading_manifest(self) -> None:
-        from types import SimpleNamespace
-        from beidou_pilot.cli import start_default_bot
-
-        bot = self.files.root / "image" / "bot"
-        bot.mkdir(parents=True)
-        # 清单非法原本由 CLI 报 bot_plugin_manifest_invalid；现在只由插件主机的 plugin.* 事件体现。
-        (bot / "plugins.conf").write_text("plugin.survival.enabled=maybe\n", encoding="utf-8")
-        root = "Z:" + str(bot).replace("/", "\\")
-        controller_id = "c" * 32
-        hosted = {kind: f"{index + 70:032x}" for index, kind in enumerate(BOT_SESSION_MODULES)}
-        _, hosted_list = bot_session_scripts(root, hosted)
-
-        def launch(bridge, entry, source, options, **kwargs):
-            self.files.state["scripts"] = [bot_controller_script(controller_id, root), *hosted_list]
-            self.files.publish()
-            return {"status": "running", "script_id": controller_id, "instance_id": "i", "run_id": "r"}
-
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
-        with (
-            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
-            patch("beidou_pilot.cli.launch_script", side_effect=launch) as start,
-        ):
-            result = start_default_bot(backend, self.client, TICK_SOURCE, {})
-        start.assert_called_once()
-        self.assertEqual("main.lua", start.call_args.args[1].name)
-        self.assertEqual(hosted["survival"], result["survival_session_id"])
-        self.assertEqual(
-            {kind: hosted[kind] for kind in ("idle", "navigate", "follow", "hunt")}, result["behavior_sessions"]
-        )
-        self.assertEqual({kind: hosted[kind] for kind in ("equipment", "ap", "sp")}, result["growth_sessions"])
-
-    def test_await_hosted_sessions_backfills_only_discovered_markers(self) -> None:
-        from beidou_pilot.cli import _await_hosted_sessions
-
-        root = r"Z:\opt\beidou-pilot\bot"
-        survival_id = "a" * 32
-        idle_id = "b" * 32
-        scripts = [
-            bot_session_script(survival_id, root, BOT_SESSION_MODULES["survival"]),
-            bot_session_script(idle_id, root, BOT_SESSION_MODULES["idle"]),
-            bot_session_script("e" * 32, root, ["lib.growth_admission"]),
-        ]
-        report = _await_hosted_sessions(self.client, scripts, seconds=0)
-        self.assertEqual(survival_id, report["survival_session_id"])
-        self.assertEqual({"idle": idle_id}, report["behavior_sessions"])
-        self.assertEqual({}, report["growth_sessions"])
-
-    def test_cli_no_longer_exposes_legacy_manifest_parser(self) -> None:
-        from beidou_pilot import cli
-
-        for name in ("read_bot_plugins", "_parse_bot_plugins", "LegacyBotPlugin", "DEFAULT_LEGACY_BOT_PLUGINS"):
-            with self.subTest(name=name):
-                self.assertFalse(hasattr(cli, name))

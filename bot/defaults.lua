@@ -1,35 +1,12 @@
 return {
-    owner_name = "", -- 跨图跟随 owner 显示名；空表示按当前跟随目标解析
-    owner_character_id = 0, -- 跨图跟随 owner 角色 ID；0 表示未配置
-    attack_skill_id = 0,
-    attack_mode = "melee", -- melee|ranged|skill
-    attack_range = 110, -- 远程基础射程（弓/弩），远程箭加成另计
-    min_range = 60, -- 过近后撤阈值
-    ranged_skill_id = 3000002, -- 远程箭（弓箭手 1 转，8 级共 +120）
-    ranged_skill_bonus_per_level = 15, -- 远程箭每级射程增量
-    ranged_skill_level = 0, -- 技能观察不可读时的兜底档位
-    skill_mp_cost = 10,
-    ammo_item_id = 2060000, -- 远程弹药（弓矢）
-    ammo_low = 50, -- 低弹药阈值，低于时发布 combat/ammo_low
-    hp_item = 0,
-    mp_item = 0,
     follow_distance = 80,
     stop_distance = 40,
     pot_hp = 60,
     pot_mp = 30,
-    loot_radius = 150,
     idle_refuge_delay = 5, -- 新框架：连续空闲多少秒后寻找避险点，0 关闭
-    idle_threat_radius = 180, -- idle 同平台近身威胁半径
     idle_rope_clearance = 50, -- 绳上避险点离端点、平台层和怪物的最小距离
     metrics_enabled = 1, -- 1: collect passive metrics, 0: disabled
     map_heat_enabled = 1, -- 1: collect standing and target-platform observations
-    memory_enabled = 0, -- 1: 旧 bot 命名空间模式/位置 reconcile 与 memory/repair
-    action_proxy = 1, -- 1: item/equip/auto_ap/skill_up 由主控代理提交；0: 本地直提
-    survival_arbiter = 1, -- 1: 生存 item 槽意图仲裁；0: 旧本地直提路径
-    behavior_arbiter = 1, -- 1: idle/navigate/follow/hunt 意图仲裁；0: 直接运行旧路径
-    growth_arbiter = 1, -- 1: equipment/ap/sp 成长事务意图仲裁；0: 旧本地直提路径
-    external_intake = 1, -- 1: CLI/Web/聊天命令经统一外部意图入口；0: 逐条立即处理
-    domain_channel = 0, -- 1: 启用域通道（T6 预留）；0: 关闭
     coordination = "auto", -- 新版 Hunt 可加入宿主分区；off 始终独立狩猎
     resident_equipment_enabled = 1, -- 1: 城镇保守装备升级与持久待售队列
     resident_equipment_safe_maps = "", -- 逗号分隔、已真机验收地面威胁模型的野外 map_id
@@ -38,5 +15,4 @@ return {
     resident_rewards_enabled = 1, -- 1: 新版主控自动签到并按菜单累计时长分档领奖
     resident_condition_enabled = 1, -- 1: 自动复活、恢复和维持增益；手动普通复活不受影响
     target_job = 0, -- 新主控必须配置冒险家四转职业 ID；0 表示未配置，拒绝启动
-    skill_template = "auto", -- 仅旧版主控使用
 }

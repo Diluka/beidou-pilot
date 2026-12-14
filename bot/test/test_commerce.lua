@@ -190,6 +190,18 @@ assert(dress() and worker.job.equipped and not dress())
 -- 无法确认是否有宠物时，核心补给安全但不宣称全部补齐。
 assert(step().status=="partial_safe" and not worker.trade_fence and worker.report.purchased==1002033)
 assert(worker.report.sold==3 and worker.report.proceeds==9 and #submitted==2)
+-- 旧证明保留的指纹覆盖同内容副本；即使本轮有换下证明，也不得借新证明重复出售。
+do
+    local p = {mesos=game.character.mesos,safe_to_resume=true}
+    local protected = items[5].equipment.instance_fingerprint
+    assert(items[6].equipment.instance_fingerprint == protected)
+    policy.reserved[protected] = true
+    commerce.plan(worker,game,p,{})
+    assert(#p.sales == 0 and policy.reserved[protected], "历史证明保护的两件装备均不可卖")
+    policy.reserved[protected] = nil
+    commerce.plan(worker,game,p,{})
+    assert(#p.sales == 1 and p.sales[1].proof, "未保留时仍只允许按本次换装证明卖一件")
+end
 visit()
 op=request("shop_sell_equipment")
 assert(op.item_id==1002008 and op.slot==2 and op.count==1 and op.dominator_slot==-1 and worker.job.sale_proof)

@@ -64,7 +64,7 @@ test("快捷动作由工作台指定当前角色，复活无需目标，列表�
   assert.throws(() => parseActionRequest({ action: "revive", target: "other" }), /未知字段/);
 });
 
-test("两个分区都只提交一次绑定角色的补给，等待期限覆盖撤退、预检与补货", () => {
+test("两个分区都只提交一次绑定角色的补给，等待期限覆盖主控执行和收尾", () => {
   const request = parseActionRequest({ action: "supply" });
   for (const environment of ["live", "dev"]) {
     const role = parseRole(environment, "test-role");
@@ -72,7 +72,7 @@ test("两个分区都只提交一次绑定角色的补给，等待期限覆盖�
     assert.equal(steps.length, 1);
     assert.deepEqual(steps[0].arguments, [role.id, "quick", "supply"]);
     assert.equal(steps[0].quickReceipt, true);
-    assert.ok(steps[0].timeoutMs > (60 + 20 + 20) * 60_000);
+    assert.equal(steps[0].timeoutMs, 65 * 60_000);
   }
 });
 
@@ -94,6 +94,9 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
     ["dev/test-role", "quick", "idle"]);
   assert.throws(() => parseActionRequest({ action: "idle", target: "other" }), /未知字段/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "map", target: "-1" }), /有效/);
+  for (const [kind, target] of [["map", "100000000"], ["point", "桥头"]]) {
+    assert.throws(() => parseActionRequest({ action: "move", kind, target, avoidDamage: true }), /当前地图参照物/);
+  }
   assert.throws(() => parseActionRequest({ action: "move", kind: "unknown", target: "夏" }), /目的地类型/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "npc", target: "人\nkind=stop" }), /有效/);
   assert.throws(() => parseActionRequest({ action: "quest", questSelector: "0" }), /任务 ID/);
@@ -101,17 +104,18 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
   assert.throws(() => parseActionRequest({ action: "quest", questSelector: "导游", questId: 123 }), /未知字段/);
 });
 
-test("已入图的空闲角色可独立申请补给和执行任务，Bot 邮箱仍需就绪", () => {
+test("已入图的空闲角色可独立执行任务，补给和移动需要主控就绪", () => {
   const state = { quick: { ...identity, runId: "current-run", hp: 100 }, botReady: false,
     submitting: false, jobActive: false };
   const available = quickActionAvailability(state);
-  assert.deepEqual(available, { busy: false, botCommands: false, move: false, combat: false, idle: true, supply: true, revive: false, quest: true });
+  assert.deepEqual(available, { busy: false, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quest: true });
   const beforeEntry = quickActionAvailability({ ...state, quick: null, botReady: true });
   assert.equal(beforeEntry.supply, false);
   assert.equal(beforeEntry.quest, false);
   assert.equal(beforeEntry.move, false);
   const ready = quickActionAvailability({ ...state, botReady: true });
   assert.equal(ready.botCommands, true);
+  assert.equal(ready.supply, true);
   assert.equal(ready.move, true);
   assert.equal(ready.idle, true);
   assert.equal(quickActionAvailability({ ...state, quick: { ...state.quick, hp: 0 } }).revive, true);
@@ -147,8 +151,8 @@ test("任务可按名字和 ID 筛选且保持原分组", () => {
 
 test("只有结构化游戏结果可以标为确认，HTTP 受理不计成功", () => {
   assert.equal(quickJobReceipt({ ok: true, job: { status: "queued" } }), null);
-  assert.deepEqual(quickJobReceipt({ ok: true, data: { status: "already_full", message: "无需补货。" } }),
-    { confirmed: true, message: "无需补货。" });
+  assert.deepEqual(quickJobReceipt({ ok: true, data: { status: "completed", message: "补给完成。" } }, "supply"),
+    { confirmed: true, message: "补给完成。", supplyStatus: "completed" });
   assert.deepEqual(quickJobReceipt({ ok: false, error: { code: "unknown", message: "尚未确认购买。" } }),
     { confirmed: false, message: "尚未确认购买。", errorCode: "unknown" });
 });

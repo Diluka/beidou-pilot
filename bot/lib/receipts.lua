@@ -1,6 +1,4 @@
--- 邮箱回执出口（T4.3 R2）：主控命令应用结果与 Intake 拒绝结果统一写入同一个
--- outbox，由 io.publish 落盘到 mailbox queue。回执不再由调用方直接改
--- state.pending_receipts；后续动作代理/仲裁结果也通过这里收口。
+-- 主控的成功和拒绝回执统一交由 io.publish 落盘；失败后保留待写队列。
 local M = {}
 
 local KEY = "receipt_outbox"

@@ -134,9 +134,9 @@ test("区域预览只计主攻，指定实例不带模板，零只不自动解�
   nodes(nodes(view(), "fieldset")[0], "button")[0].props.onClick();
   submit(view());
   assert.equal(calls[3].mobIds, undefined);
-  const legacy = view({ mob_filter_supported: false, hunt_supported: false });
-  assert.equal(nodes(legacy, "fieldset").length, 0);
-  assert.equal(nodes(legacy, "option").find((o) => o.props.value === "hunt").props.disabled, true);
+  const unsupported = view({ mob_filter_supported: false, hunt_supported: false });
+  assert.equal(nodes(unsupported, "fieldset").length, 0);
+  assert.equal(nodes(unsupported, "option").find((o) => o.props.value === "hunt").props.disabled, true);
 });
 
 test("从狩猎发令后回到战斗页显示同一轮全图进度，主攻类型最多可勾选 32 种", () => {

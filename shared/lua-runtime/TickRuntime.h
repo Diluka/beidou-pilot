@@ -105,7 +105,7 @@ public:
     // Managed observer: no deadline or player input API. The id is outside the
     // public command namespace; a terminal observer with the same id is replaced.
     bool StartObserverPackage(const std::string& id, const std::string& source, const std::string& packageRoot,
-                              std::string& error, bool receivesHeatHints = true);
+                              std::string& error);
     // Call every host update after native state/action-completion facts advance.
     // Cadence gates main/core reads only, never lifecycle, input release or drain.
     void Tick(bool sceneChanged = false);
@@ -115,9 +115,6 @@ public:
     // Both include native release drain; only Running also counts observers.
     bool Controlling() const;
     bool Running() const;
-    // Internal native handoff gate. This is read-only and does not change the
-    // ordinary controlling or stop lifecycle.
-    bool WorkflowInputIdle(const std::string& token, std::uint32_t characterId, std::uint64_t sceneGeneration) const;
 
     // Null for an unknown id; otherwise the tick session status. Each tick
     // status includes runtime-lifetime profile plus the session's fixed-phase
@@ -143,8 +140,8 @@ private:
     // tick, where the caller already holds an UpdateScope. Failed admissions are
     // retained as rejected sessions (public ids keep their existing behavior).
     bool StartSession(const std::string& id, const std::string& source, std::uint32_t limitMs,
-                      const std::string& packageRoot, bool observer, std::string& error, bool receivesHeatHints = false,
-                      bool allowBusy = false, bool plugin = false);
+                      const std::string& packageRoot, bool observer, std::string& error, bool allowBusy = false,
+                      bool plugin = false);
     void CancelSessions(const std::string& reason, bool includeObservers);
 
     struct Impl;
