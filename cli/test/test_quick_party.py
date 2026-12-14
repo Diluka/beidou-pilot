@@ -69,6 +69,22 @@ class QuickPartyTests(unittest.TestCase):
 
         self.snapshot.side_effect = snapshot
 
+    def test_disabled_party_allows_observation_without_publishing(self):
+        root = self.backend.root / "role/bot"
+        root.mkdir(parents=True)
+        with patch.dict("os.environ", {"BEIDOU_BOT_ROOT": str(root)}):
+            (root / "config.conf").write_text("manage_party=1\nmanage_party=0\n", encoding="utf-8")
+            self.assertEqual(self.command("list")["role"], "leader")
+            for action, party in (("invite", NONE), ("leave", MEMBER), ("disband", LEADER)):
+                self.state["character"]["party"] = party
+                with self.subTest(action=action), self.assertRaises(ClientError) as error:
+                    self.command(action)
+                self.assertEqual(error.exception.code, "management_disabled")
+                self.assertFalse(self.request.exists())
+            (root / "config.conf").write_text("manage_party=0\nmanage_party=1\n", encoding="utf-8")
+            self.reply()
+            self.assertEqual(self.command("invite")["status"], "dispatched")
+
     def test_required_parameters(self):
         for action in ("invite", "leave", "disband"):
             params = [*GENERATIONS]

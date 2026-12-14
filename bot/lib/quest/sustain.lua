@@ -1,5 +1,6 @@
 local config = require("lib.config")
 local io_module = require("lib.io")
+local management = require("lib.quest.management")
 local M = {}
 
 function M.step(ctx, world)
@@ -42,6 +43,12 @@ function M.step(ctx, world)
     end
     if kind then
         local id = memory.config[kind .. "_item"]
+        local root = config.root(ctx)
+        if not config.enabled(root, "potions") or not management.item_enabled(root, id) then
+            if memory.potion then player.use_item(nil) end
+            memory.potion = nil
+            return false, "management_disabled"
+        end
         for _, item in ipairs(world.inventory) do
             if id > 0 and id <= 2147483647 and id % 1 == 0 and item.item_id == id
                 and type(item.quantity) == "number" and item.quantity > 0 then

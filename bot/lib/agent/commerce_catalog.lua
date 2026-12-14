@@ -93,7 +93,8 @@ function M.read(lines)
     local header = split(lines())
     if not header or #header < 7 or not header[1]:match("^[a-z_]+$") then return end
     local c = {reserved = {}, items = {}, item_ids = {}}
-    if header[1] ~= "ok" then c.blocked = header[1] end
+    if header[1] == "legacy_purchase_off" then c.legacy_purchase_off = true
+    elseif header[1] ~= "ok" then c.blocked = header[1] end
     c.max_count = integer(header[2], 1, math.maxinteger)
     c.max_proceeds = integer(header[3], 1, 0xffffffff)
     c.equipment_max_cost = integer(header[4], 0, math.maxinteger)

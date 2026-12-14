@@ -1,4 +1,5 @@
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -17,6 +18,18 @@ class QuickQuestsTest(unittest.TestCase):
         self.snapshot = self.enterContext(
             patch("beidou_pilot.quick_mailbox.BridgeClient.snapshot", return_value=self.state)
         )
+
+    @patch("beidou_pilot.quick_actions.QuestSupervisor")
+    def test_disabled_quest_keeps_list_but_never_accepts_execution(self, supervisor):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict("os.environ", {"BEIDOU_BOT_ROOT": str(root)}))
+        (root / "config.conf").write_text("manage_quest=0\n", encoding="utf-8")
+        with self.assertRaises(ClientError) as error:
+            quick_quest(self.backend, 3)
+        self.assertEqual(error.exception.code, "management_disabled")
+        supervisor.assert_not_called()
+        supervisor.return_value.structured_list.return_value = {"accepted": []}
+        self.assertEqual(quick_quests(self.backend), {"accepted": []})
 
     @patch("beidou_pilot.quick_actions.QuestSupervisor")
     def test_quest_requires_choice_and_structured_success(self, supervisor):

@@ -14,6 +14,7 @@ ensure_package_path()
 --
 -- 默认主控发布外部请求。只有没有请求时才读取开发服静态目标。
 local protocol = require("lib.agent.protocol")
+local config = require("lib.config")
 local scheduler = require("lib.agent.scheduler")
 local navigate_handler = require("lib.agent.navigate_handler")
 local crossing = require("lib.movement.crossing")
@@ -104,6 +105,7 @@ end
 
 local function env_of(context)
     return {
+        bot_root = config.root(context),
         now = 0,
         real_now = context.tick.time,
         character = context.game and context.game.character,

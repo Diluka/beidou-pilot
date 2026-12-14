@@ -8,6 +8,18 @@
 namespace BeiDouBridge {
 namespace NativeParty {
 
+// Match bot/lib/config.lua: missing keys default on; the last exact key wins.
+inline const char* ManagementError(std::istream& config) {
+    bool enabled = true;
+    for (std::string line; std::getline(config, line);) {
+        if (line.rfind("manage_party=", 0) != 0) continue;
+        if (line.back() == '\r') line.pop_back();
+        enabled = line == "manage_party=1";
+    }
+    if (config.bad() || !config.eof()) return "management_unavailable";
+    return enabled ? nullptr : "management_disabled";
+}
+
 // Resolve a CID again at dispatch. The Web/CLI request never contains a player name.
 struct Request {
     std::string instance, run, requestId, action;

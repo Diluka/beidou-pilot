@@ -37,6 +37,9 @@ local expected = {
     config = {
         read = 1,
         read_values = 1,
+        enabled = 2,
+        revision = 1,
+        refresh = 2,
         flag = 3,
         root = 1,
     },
@@ -75,6 +78,30 @@ for name, functions in pairs(expected) do
 end
 
 -- 新执行框架模块只要求可加载并返回表；契约由各自离线测试锁定。
+local cfg = modules.config
+local original_read = cfg.read
+local snapshot = {resident_condition_enabled = "0", coordination = "off", resident_ap_enabled = "0"}
+cfg.read = function() return snapshot end
+local before = cfg.refresh("test-role")
+assert(not cfg.enabled("test-role", "ap") and not cfg.enabled("test-role", "potions"))
+assert(not cfg.enabled("test-role", "coordination") and cfg.enabled("test-role", "cash"))
+snapshot = {manage_ap = "1", resident_ap_enabled = "0", manage_cash = "0"}
+assert(cfg.revision("test-role") == before and cfg.enabled("test-role", "cash"))
+assert(cfg.refresh("test-role") ~= before and not cfg.enabled("test-role", "cash"))
+assert(cfg.enabled("test-role", "ap"))
+snapshot = {}
+cfg.refresh("test-role", true)
+assert(not cfg.enabled("test-role", "buy_equipment"))
+snapshot = {manage_buy_equipment = "1"}
+cfg.refresh("test-role", true)
+assert(cfg.enabled("test-role", "buy_equipment"))
+snapshot = {management_generation = "0123456789abcdef"}
+local saved = cfg.refresh("test-role")
+assert(saved:match(":0:0123456789abcdef$"))
+snapshot = {management_generation = "abcdef0123456789"}
+assert(cfg.refresh("test-role") ~= saved)
+cfg.read = original_read
+
 for _, name in ipairs({
     "lib.agent.protocol", "lib.agent.slots", "lib.agent.scheduler", "lib.agent.manager",
     "lib.agent.navigate_handler", "lib.agent.attack_handler", "lib.agent.dev_goal",

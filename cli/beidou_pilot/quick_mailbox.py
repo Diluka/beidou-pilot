@@ -6,13 +6,13 @@ import tempfile
 from typing import Literal, Mapping
 
 from .backend import Backend, ClientError
+from .bot_management import bot_root
 from .bridge import BridgeCharacter, BridgeClient, BridgeSnapshot
 
 
 def bot_mailbox(backend: Backend) -> Path:
     # GUI runtime is per run, while Lua and the native chat bridge share the role's persistent mailbox.
-    root = Path(os.environ["BEIDOU_BOT_ROOT"]) if "BEIDOU_BOT_ROOT" in os.environ else backend.root / "bot"
-    return root / "queue"
+    return bot_root(backend.root) / "queue"
 
 
 def quick_observe(backend: Backend, *, original: BridgeSnapshot | None = None) -> tuple[BridgeSnapshot, BridgeCharacter]:

@@ -1,6 +1,5 @@
 -- Passive observations owned by this manager, never by the coordinator or browser.
 local config = require("lib.config")
-local defaults = require("defaults")
 local mailbox = require("lib.io")
 local observations = require("lib.hunt.observations")
 local M = {}
@@ -47,10 +46,6 @@ local function record(ctx, run, point)
 end
 
 local function update(ctx, manager, world, paused, ending)
-    if manager.metrics_enabled == nil then
-        manager.metrics_enabled = config.flag(ctx.state.bot_root, "metrics_enabled", defaults.metrics_enabled) ~= 0
-    end
-    if not manager.metrics_enabled then return true end
     local request, run = manager.active_request, manager.sampling
     local now, actor = ctx.tick.time, world.character
     if not request or request.kind ~= "hunt" then request = nil end
@@ -100,7 +95,10 @@ end
 function M.step(ctx, manager, world, paused, ending)
     local request, run = manager.active_request, manager.sampling
     if not run and (not request or request.kind ~= "hunt") then return end
-    if manager.metrics_enabled == false then return end
+    if not config.enabled(ctx.state.bot_root, "metrics") then
+        manager.sampling = nil -- 恢复采样时从新轮次开始，不把关闭期间的变化算进来。
+        return
+    end
     local now = ctx.tick.time
     if run then
         if ctx.tick.overrun or not world.ready or not world.character or not world.character.hp then run.gap = true end
@@ -111,7 +109,6 @@ function M.step(ctx, manager, world, paused, ending)
     local called, wrote, reason = pcall(update, ctx, manager, world, paused, ending)
     if called and wrote then return end
     if manager.sampling then manager.sampling.gap = true end
-    if manager.metrics_enabled == nil then manager.metrics_enabled = false end
     if not manager.sample_error_at or now - manager.sample_error_at >= 60 then
         manager.sample_error_at = now
         mailbox.event(ctx, "hunt/sampling_error", {reason = called and reason or "observation_failed"})

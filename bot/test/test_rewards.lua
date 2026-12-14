@@ -213,6 +213,20 @@ for _, kind in ipairs({"navigate", "combat"}) do
     ctx.game.dialog = nil
     assert(manager.step(ctx, state) and active.kind == "idle" and not io.open(name))
 end
+-- 放键过程中撤回授权，不派发奖励；原目标在交接空档被禁用也不能恢复。
+now = now + 301
+state.active_request = {kind="hunt", request_id="revoked"}
+state.hunt = {phase="starting", request_id="revoked"}
+take(10)
+configure("manage_hunt=0\n")
+start({status="rejected", reason="dialog_changed", reward_submitted=false})
+assert(active.kind == "idle" and not state.active_request and state.hunt.reason == "hunt_disabled")
+now = now + 301
+assert(manager.step(ctx, state) and next(stops))
+configure("manage_rewards=0\n")
+released = true
+assert(manager.step(ctx, state) and ctx.state.rewards_report.status == "disabled")
+assert(not io.open(wake) and not receipt.load(path))
 configure("resident_rewards_enabled=0\n")
 assert(start().status == "disabled")
 now = now + 3600

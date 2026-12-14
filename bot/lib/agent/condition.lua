@@ -13,20 +13,15 @@ local io_module = require("lib.io")
 local M = {}
 
 function M.new(ctx, worker, character_id)
-    local enabled = config.flag(ctx.state.bot_root, "resident_condition_enabled", defaults.resident_condition_enabled)
-        ~= 0
-    local report = { status = enabled and "watching" or "disabled" }
+    local report = { status = "watching" }
     ctx.state.condition_report = report
-    local self =
-        { enabled = enabled, actor = character_id, report = report, cooldown = {}, unknown = {}, next_scan = 0 }
-    if enabled then
-        self.catalog, report.catalog_error = catalog.read(ctx.condition_catalog)
-        if worker then
-            self.items = worker.catalog and worker.catalog.by_id
-        elseif ctx.supply_catalog then
-            local data = supply.read(ctx.supply_catalog)
-            if data then self.items = require("lib.supply.plan").compile(data).by_id end
-        end
+    local self = { actor = character_id, report = report, cooldown = {}, unknown = {}, next_scan = 0 }
+    self.catalog, report.catalog_error = catalog.read(ctx.condition_catalog)
+    if worker then
+        self.items = worker.catalog and worker.catalog.by_id
+    elseif ctx.supply_catalog then
+        local data = supply.read(ctx.supply_catalog)
+        if data then self.items = require("lib.supply.plan").compile(data).by_id end
     end
     return self
 end
@@ -69,7 +64,7 @@ local function release(self, ctx)
     end
 end
 
-local function withdraw(self, ctx)
+function M.withdraw(self, ctx)
     local pending = self.pending
     if pending and pending.held then
         if pending.kind == "skill" then
@@ -85,15 +80,18 @@ end
 function M.recover(self, ctx, sessions, world)
     local death = self.death
     if not death.started_at then
-        withdraw(self, ctx)
+        M.withdraw(self, ctx)
         self.pending = nil
         death.started_at = world.now
         record(self, ctx, death, "reviving")
     end
-    local ready = exclusive(self, ctx, sessions)
+    local allowed = config.enabled(ctx.state.bot_root, "revive")
+    local ready = allowed and exclusive(self, ctx, sessions)
     local ok, reason
-    if ready or death.submitted or (world.character and world.character.hp and world.character.hp > 0) then
-        ok, reason = revive.step(ctx, world, death)
+    if not allowed and not death.submitted then
+        ok, reason = false, "revive_disabled"
+    elseif ready or death.submitted or (world.character and world.character.hp and world.character.hp > 0) then
+        ok, reason = revive.step(ctx, world, death, allowed)
     elseif world.now - death.started_at >= 3 then
         ok, reason = false, "release_pending"
     end
@@ -266,7 +264,7 @@ local function confirm(self, ctx, actor, pending, active, stock, urgent)
                 and (pending.kind == "skill" or slot.dispatched == false)
                 and slot.reason
         end
-        withdraw(self, ctx)
+        M.withdraw(self, ctx)
     end
     if not confirmed and not rejected and not urgent and now - pending.sent < 2 then return true end
     self.pending = nil
@@ -286,11 +284,19 @@ end
 -- 返回 true 时只推迟其它主控事务。物品槽不暂停移动和攻击；技能只在放键和提交窗口独占。
 function M.step(self, ctx, state, world)
     local c, now, game = world.character, ctx.tick.time, ctx.game
-    if not self.enabled then return false end
     if not world.ready or not c or c.id ~= self.actor or not c.hp or c.hp <= 0 then
-        withdraw(self, ctx)
+        M.withdraw(self, ctx)
         return false
     end
+    local potions = config.enabled(ctx.state.bot_root, "potions")
+    local buffs = config.enabled(ctx.state.bot_root, "buffs")
+    local buff_items = config.enabled(ctx.state.bot_root, "buff_items")
+    if not potions and not buffs and not buff_items and not self.pending then
+        release(self, ctx)
+        self.report.status = "disabled"
+        return false
+    end
+    if self.report.status == "disabled" then self.report.status = "watching" end
     self.now = now
     local hp_low = c.max_hp and c.hp < c.max_hp * defaults.pot_hp / 100
     local mp_low = c.mp and c.max_mp and c.mp < c.max_mp * defaults.pot_mp / 100
@@ -304,6 +310,7 @@ function M.step(self, ctx, state, world)
     local worker = state.maintenance
     local pending = self.pending
     local urgent = (pending or worker and worker.feeding)
+        and potions
         and hp_low
         and stock
         and self.items
@@ -326,13 +333,13 @@ function M.step(self, ctx, state, world)
         return false
     end
     local action
-    if hp_low and stock and self.items and now < (self.next_item or 0) then return true end
-    local usable = stock and now >= (self.next_item or 0) and not (state.maintenance and state.maintenance.scroll)
+    if potions and hp_low and stock and self.items and now < (self.next_item or 0) then return true end
+    local usable = (potions or buff_items) and stock and now >= (self.next_item or 0) and not (worker and worker.scroll)
     if usable then
         local slot = game.player.status().slots.item
         usable = not slot.input_action and not slot.protected and not slot.protection_releasing
     end
-    if usable then
+    if usable and potions then
         if self.items and hp_low and not self.unknown.hp then action = potion(self, c, stock, "hp", 1) end
         if not action and not self.unknown[2050004] and now >= (self.cooldown[2050004] or 0) then
             action = items.cleanse(stock, active)
@@ -341,23 +348,22 @@ function M.step(self, ctx, state, world)
             action = potion(self, c, stock, "mp", 2)
         end
     end
-    if not action and (self.exclusive or now >= self.next_scan) then
+    if (buffs or buff_items) and not action and (self.exclusive or now >= self.next_scan) then
         self.next_scan = now + 0.5
         if
             active
-            and c.skills_complete
+            and (not buffs or c.skills_complete and self.catalog)
             and c.on_ground
             and not c.on_rope
             and not state.profession.refuge
             and not state.profession.allocating
             and not (worker and worker.job)
             and not state.return_hunt
-            and self.catalog
             and c.action_idle
         then
             local floor = math.max(defaults.pot_hp / 100, state.active_request and state.active_request.hp_floor or 0)
-            local candidates = skills.candidates(c, self.catalog, active, game.inventory, floor)
-            if usable then items.add_buffs(candidates, stock) end
+            local candidates = buffs and skills.candidates(c, self.catalog, active, game.inventory, floor) or {}
+            if usable and buff_items then items.add_buffs(candidates, stock) end
             local ready, blocked = {}, {}
             -- 上一笔可能已生效但尚未观测到，不能换一个来源覆盖同一属性。
             for id, unknown in pairs(self.unknown) do

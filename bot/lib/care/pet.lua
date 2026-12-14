@@ -1,6 +1,18 @@
 -- 每次登录一次准备。商城只发整套请求；出战和穿戴共用同一套实物核验。
 local catalog = require("lib.care.catalog")
+local config = require("lib.config")
 local M = {}
+
+-- 商城整套操作可能直接成交，询价前就要具备消费权限。已有实物召唤和续穿不花点券。
+function M.allowed(root, kind)
+    if not config.enabled(root, "pet") then return false end
+    if kind == "pet_set" or kind == "pet_set_login" or kind == "claim_newbie" then
+        return config.enabled(root, "pet_buy") and config.enabled(root, "cash")
+            and (kind ~= "claim_newbie" or config.enabled(root, "rewards"))
+    end
+    if kind == "pet_hp" or kind == "pet_mp" then return config.enabled(root, "potions") end
+    return true
+end
 
 function M.new()
     return {done = false}

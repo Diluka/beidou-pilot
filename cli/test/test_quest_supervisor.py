@@ -604,6 +604,40 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertEqual("已接任务：2132 新手法师的第一次修炼（进行中；绿水灵 3/8）", message)
         self.assertEqual([["inspect", "quests"], ["inspect", "inventory"], ["inspect", "character"]], fake.calls)
 
+    def test_disabled_quest_or_required_step_keeps_manager_and_read_only_queries(self) -> None:
+        for module in ("quest", "hunt", "travel", "revive"):
+            with self.subTest(module=module), tempfile.TemporaryDirectory() as temporary:
+                fake = FakeCli(running_script=True)
+                if module == "revive":
+                    fake.hp = 0
+                supervisor = self.make_supervisor(Path(temporary), fake)
+                (supervisor.bot_root / "config.conf").write_text(f"manage_{module}=0\n", encoding="utf-8")
+                self.assertEqual(supervisor.structured_list()["accepted"][0]["id"], 2132)
+                self.assertIn("2132", supervisor.process(quest_supervisor.QuestRequest("list", "玩家", "")))
+                result = supervisor.process(quest_supervisor.QuestRequest("run", "玩家", "2132"))
+                self.assertEqual(result.status, "blocked")
+                self.assertIn(f"manage_{module}", result)
+                self.assertTrue(all(call[0] == "inspect" for call in fake.calls), fake.calls)
+                self.assertFalse(supervisor.control_lease_path.exists())
+
+    def test_disabling_quest_after_approach_blocks_npc_input(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fake = FakeCli(progress="008")
+            supervisor = self.make_supervisor(Path(temporary), fake)
+
+            def run(args, timeout):
+                response = fake(args, timeout)
+                if args[:3] == ["script", "run", QUEST_APPROACH_SCRIPT]:
+                    (supervisor.bot_root / "config.conf").write_text("manage_quest=0\n", encoding="utf-8")
+                return response
+
+            supervisor.runner = run
+            result = supervisor.process(quest_supervisor.QuestRequest("run", "玩家", "2132"))
+            self.assertEqual(result.status, "blocked")
+            self.assertIn("manage_quest", result)
+            self.assertNotIn(["talk", "1032001"], fake.calls)
+            self.assertFalse(supervisor.control_lease_path.exists())
+
     def test_actionable_task_revives_before_workflow_or_reports_failure(self) -> None:
         for error in (None, "未识别复活确认窗口"):
             with self.subTest(error=error), tempfile.TemporaryDirectory() as temporary:

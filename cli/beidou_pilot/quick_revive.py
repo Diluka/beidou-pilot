@@ -5,6 +5,7 @@ import time
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
+from .bot_management import require_management
 from .bot_package import is_agent_executor, is_agent_manager
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .recovery import revive
@@ -22,6 +23,7 @@ def quick_revive(backend: Backend) -> JsonObject:
         if hp != 0:
             raise ClientError("character_alive", "角色未死亡，无需复活。")
 
+        require_management(queue.parent, "revive")
         scripts = state.get("scripts")
         if not isinstance(scripts, list):
             raise ClientError("input_busy", "无法核实当前脚本占用，未请求复活。")

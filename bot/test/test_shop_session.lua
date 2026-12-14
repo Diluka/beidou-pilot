@@ -1,10 +1,19 @@
 -- 原版商店动作的 Lua 闭环：同店清包→逐笔补差→只交接关店。替换客户端，不替换交易策略。
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local maintenance = require("lib.agent.maintenance")
+local config = require("lib.config")
+local commerce = require("lib.supply.commerce")
 local supplies = require("lib.supply.plan")
 local root = "tmp/bot-test-build/shop-session"
 assert(os.execute("mkdir -p " .. root))
 local path = root .. "/agent-trade.receipt.lua"
+local function configure(values)
+    local f = assert(io.open(root .. "/config.conf", "wb"))
+    assert(f:write(values))
+    assert(f:close())
+    config.refresh(root)
+end
+os.remove(root .. "/config.conf")
 local function fixture()
     os.remove(path)
     local tab, ref = 1, "0x500:0xaa:0x0"
@@ -59,6 +68,29 @@ local function fixture()
         return feedback
     end
     return worker,ctx,requests,step,dispatch
+end
+
+-- 本拍已经提交的一笔仍须核对；关闭清包后允许补货，关闭补货后只关店。
+do
+    local w,ctx,orders,step,dispatch=fixture()
+    local g=ctx.game
+    assert(not step() and orders[1].kind=="shop_sell")
+    configure("manage_sell_items=0\n")
+    dispatch(0)
+    table.remove(g.inventory.items,5)
+    assert(not step() and not w.trade_fence and w.job.sold==200)
+    assert(not step() and orders[2].kind=="shop_buy")
+    local op=orders[2]
+    configure("manage_sell_items=0\nmanage_restock=0\n")
+    for _,kind in ipairs({"shop_buy","shop_recharge","shop_buy_group"}) do
+        assert(not commerce.allowed(root,kind))
+    end
+    dispatch(op.unit_price)
+    table.insert(g.inventory.items,{inventory_type=2,slot=5,item_id=op.item_id,quantity=op.count})
+    g.character.mesos=g.character.mesos-op.count*op.unit_price
+    assert(not step() and not w.trade_fence and w.job.batches==1)
+    assert(step().kind=="yield" and w.handoff.operation.kind=="shop_close" and #orders==2)
+    configure("")
 end
 
 do
@@ -161,4 +193,5 @@ for _,change in ipairs({"window","actor","scene","quantity","wallet","cancel","p
     assert(maintenance.step(restart,ctx).status=="trade_unconfirmed" and #orders==1)
 end
 os.remove(path)
+os.remove(root .. "/config.conf")
 print("shop session: one window, zero-price cleanup, sequential trades and no replay passed")

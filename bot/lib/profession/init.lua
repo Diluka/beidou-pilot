@@ -1,5 +1,5 @@
--- 新主控只接受一个确定的四转目标；职业链和 SP 目标都来自同一份模板。
-local defaults = require("defaults")
+-- 转职和 SP 共用四转目标；原版自动 AP 只依赖实际职业。
+local config = require("lib.config")
 local routes = require("lib.profession.skill_templates")
 local receipt = require("lib.profession.growth_receipt")
 local ap = require("lib.profession.ap_guard")
@@ -14,56 +14,60 @@ local function stage_of(template, character)
     return stage
 end
 
-function M.new(root, character)
-    -- 通用配置读取会覆盖重复键；职业目标不能按最后一行猜测。
-    local file = io.open(root .. "/config.conf", "r")
-    if not file then return nil, "target_job_required" end
-    local target
-    local ap_enabled, sp_enabled = defaults.resident_ap_enabled, defaults.resident_sp_enabled
-    for line in file:lines() do
-        local key, value = line:match("^([%w_]+)=(.-)\r?$")
-        if key == "target_job" then
-            if target ~= nil then
-                file:close()
-                return nil, "target_job_duplicate"
-            end
-            target = value
-        elseif key == "resident_ap_enabled" then
-            ap_enabled = tonumber(value) or defaults.resident_ap_enabled
-        elseif key == "resident_sp_enabled" then
-            sp_enabled = tonumber(value) or defaults.resident_sp_enabled
-        end
-    end
-    file:close()
+local function route(root)
+    if not config.enabled(root, "sp") and not config.enabled(root, "advance") then return end
+    local settings = config.read_values(root) or {}
+    if settings.target_job_duplicate then return nil, "target_job_duplicate" end
+    local target = settings.target_job
     if not target or target == "" then return nil, "target_job_required" end
     local target_job = target:match("^%d%d%d$") and tonumber(target)
     local template = routes.templates[routes.by_job[target_job]]
     if not template or template.jobs[4] ~= target_job then return nil, "target_job_invalid" end
-    local stage, reason = stage_of(template, character)
-    if not stage then return nil, reason end
+    return template
+end
 
+-- 切换路线时只替换计划；保留所有已派发事务及原角色身份，直到实际点数核实。
+function M.refresh(memory)
+    local root = memory.root
+    local revision = config.revision(root)
+    if memory.revision == revision then return end
+    memory.revision = revision
+    memory.template, memory.route_error = route(root)
+    memory.target_job = memory.template and memory.template.jobs[4]
+    memory.sp.profession_template = memory.template
+    memory.refuge, memory.landing = nil, nil
+end
+
+function M.new(root, character)
     -- 沿用每个角色的原收据，切换版本或关掉开关也必须先确认已派发的动作。
     local ap_path, sp_path = root .. "/growth-ap.receipt.lua", root .. "/growth-sp.receipt.lua"
     local previous_ap, ap_error = receipt.load(ap_path)
     if ap_error then return nil, ap_error end
     local previous_sp, sp_error = receipt.load(sp_path)
     if sp_error then return nil, sp_error end
-    return {
-        target_job = target_job,
+    local memory = {
+        root = root,
         character_id = character.id,
-        template = template,
-        ap_enabled = ap_enabled ~= 0,
-        sp_enabled = sp_enabled ~= 0,
         ap = {growth_receipt_path = ap_path, ap_guard = {unknown = previous_ap}},
-        sp = {growth_receipt_path = sp_path, skill_allocator = {unknown = previous_sp}, profession_template = template},
+        sp = {growth_receipt_path = sp_path, skill_allocator = {unknown = previous_sp}},
     }
+    M.refresh(memory)
+    if memory.route_error then return nil, memory.route_error end
+    if memory.template then
+        local stage, reason = stage_of(memory.template, character)
+        if not stage then return nil, reason end
+    end
+    return memory
 end
 
 -- 只看当前职业与等级，不把预计转职当作已经成功，跨多级也只返回紧邻一阶。
 function M.due(memory, character)
+    if memory.route_error then return nil, memory.route_error end
+    if not character or character.id ~= memory.character_id then return nil, "character_changed" end
+    if not memory.template then return end
     local stage, reason = stage_of(memory.template, character)
     if not stage then return nil, reason end
-    if character.id ~= memory.character_id then return nil, "character_changed" end
+    if not config.enabled(memory.root, "advance") then return end
     if type(character.level) ~= "number" then return nil, "character_unavailable" end
     local level = routes.advance_level(memory.template, stage)
     if level and character.level >= level then return memory.template.jobs[stage + 1] end
@@ -87,8 +91,8 @@ function M.wants(ctx, memory, world)
     if reason then return false end
     if job then return true end
     if character.job == 0 then return false end
-    if memory.ap_enabled and ap.wants({state = memory.ap, game = ctx.game}, world) then return true end
-    return memory.sp_enabled and sp.wants({state = memory.sp, game = ctx.game}, world) == true
+    if config.enabled(memory.root, "ap") and ap.wants({state = memory.ap, game = ctx.game}, world) then return true end
+    return config.enabled(memory.root, "sp") and sp.wants({state = memory.sp, game = ctx.game}, world) == true
 end
 
 function M.step(ctx, memory, world, can_submit)
@@ -108,16 +112,17 @@ function M.step(ctx, memory, world, can_submit)
     local character = world.character
     local job, reason = M.due(memory, character)
     if reason then return {status = "fault", reason = reason} end
+    if not memory.template and not config.enabled(memory.root, "ap") then return {status = "disabled"} end
     if not can_submit then return {status = "idle", reason = "admission_unavailable"} end
     if character.hp == 0 then return {status = "waiting", reason = "character_dead"} end
     if job then return {status = "advance", job = job, reason = "job_advancement_due"} end
     if character.job == 0 then return {status = "idle", reason = "awaiting_first_job"} end
     local result
-    if memory.ap_enabled then
+    if config.enabled(memory.root, "ap") then
         result = ap.step({state = memory.ap, game = ctx.game}, world, false)
         if result.status ~= "idle" then return result end
     end
-    if memory.sp_enabled then return sp.step({state = memory.sp, game = ctx.game}, world, false) end
+    if config.enabled(memory.root, "sp") then return sp.step({state = memory.sp, game = ctx.game}, world, false) end
     return result or {status = "idle", reason = "disabled"}
 end
 

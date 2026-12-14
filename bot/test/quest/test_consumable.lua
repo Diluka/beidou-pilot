@@ -3,10 +3,12 @@ assert(source:match("^%-%- @tick%.gear 4\n"), "use requests must clear on the ne
 local tick = assert(load(source .. "\nreturn main"))()
 local original = io.open
 local config = {"item_id=2000000", "character_id=42", "map_id=100000000", "scene_generation=1", "instance_id=instance-1"}
+local switches = {}
 io.open = function(path, mode)
-    assert(path == "/work/bot/quest/consumable.conf" and mode == "r")
+    assert((path == "/work/bot/quest/consumable.conf" or path == "/work/bot/config.conf") and mode == "r")
+    local lines = path == "/work/bot/config.conf" and switches or config
     local i = 0
-    return {lines=function() return function() i=i+1; return config[i] end end, close=function() end}
+    return {lines=function() return function() i=i+1; return lines[i] end end, close=function() end}
 end
 local uses, releases, accept, feedback = 0, 0, true, {}
 local ctx = {state={}, tick={scene_generation=1,script_id="use-session"}, scene={instance_id="instance-1",character_id=42,map_id=100000000,scene_generation=1},
@@ -41,5 +43,14 @@ ctx.state={}; ctx.game.inventory.checksums_valid=true; ctx.game.inventory.items[
 assert(tick(ctx)==nil); feedback={reason="native_input_rejected"}
 status, reason=tick(ctx); assert(status=="failed" and reason=="dispatch_unknown")
 assert(releases==10)
+for module, id in pairs({quest = 2000000, potions = 2000000, scroll = 2030000, buff_items = 2002000}) do
+    switches = {"manage_" .. module .. "=0"}
+    config[1] = "item_id=" .. id
+    ctx.game.inventory.items[1].item_id = id
+    ctx.state = {}
+    before = uses
+    status, reason = tick(ctx)
+    assert(status == "failed" and reason == "management_disabled" and uses == before)
+end
 io.open=original
 print("quest consumable tests passed")

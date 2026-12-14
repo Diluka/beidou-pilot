@@ -1,6 +1,7 @@
 -- Hunt 只负责在当前地图指挥。整场只申请一次 move 和 skill，两个执行体
 -- 读取同一条指令；清空、到达、暂时受阻均是阶段反馈，不是任务终态。
 local protocol = require("lib.agent.protocol")
+local config = require("lib.config")
 local orders = require("lib.agent.hunt_order")
 local terrain = require("lib.terrain")
 local movement_graph = require("lib.movement.graph")
@@ -288,6 +289,7 @@ local function pause(goal, env, reason)
 end
 
 local function direct(goal, env)
+    if not config.enabled(env.bot_root, "hunt") then return "hunt_disabled" end
     local spec, s = goal.spec, goal.runtime
     local world = env.observe()
     local c = world.character
@@ -333,7 +335,10 @@ local function direct(goal, env)
     if goal.recheck_at then return pause(goal, env, "executor_recheck") end
     if world.monsters_complete ~= true or not world.mobs then return pause(goal, env, "monsters_incomplete") end
     local loadout, reason = skills.loadout(c, world.inventory_info, spec)
-    if not loadout then return pause(goal, env, reason) end
+    if not loadout then
+        if skills.stop_reason(env.bot_root, reason) then return reason end
+        return pause(goal, env, reason)
+    end
     -- 选场优先从单攻能打到的位置接战，只有另一项能覆盖时再换范围。
     local shot = loadout.single or loadout.area
     if loadout.single then shot.alternate = loadout.area end

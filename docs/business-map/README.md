@@ -43,13 +43,14 @@ GUI 与常驻原生事务共同构成角色维护支持面。Lua 执行管理通
 | 买卖、数量框和关店 | 世界交互；[shop.py](../../cli/beidou_pilot/shop.py) | 普通交易和关闭流程；库存与金币双确认，未确认时先观察 |
 | 人工换装、自动装备升级、复活与快捷键绑定 | [角色维护](character-care.yaml)；[装备判断](../../bot/lib/equipment/init.lua)、[人工换装](../../cli/beidou_pilot/items.py)、[快捷键](../../cli/beidou_pilot/hotkeys.py) | 人工 GUI 操作和主控换装分别确认；未来可用或未知装备默认保护 |
 | 按现况补给、清包、购装及返程 | [主控维护](agent-care.yaml)；[补给计划](../../bot/lib/supply/plan.lua)、[交易核验](../../tools/BOT_SUPPLY.md) | 每轮核实实际库存、价格与回执；历史未决和保留装备仍受保护 |
-| 常驻分配 AP 与 SP | [职业模块](../../bot/lib/profession/init.lua)、[AP 核对](../../bot/lib/profession/ap_guard.lua)、[技能分配](../../bot/lib/profession/skill_allocator.lua) | 按目标职业链确定阶段，AP 使用原版自动规则，SP 逐点确认，未知不重放 |
+| 常驻分配 AP 与 SP | [职业模块](../../bot/lib/profession/init.lua)、[AP 核对](../../bot/lib/profession/ap_guard.lua)、[技能分配](../../bot/lib/profession/skill_allocator.lua) | AP 使用原版自动规则，不要求目标；SP 与转职共用四转目标，逐点确认，未知不重放 |
 | 野外待机与击飞后重选 | [主控待机](../../bot/lib/agent/idle_refuge.lua) | 持续空闲后找平台或绳内点，随时让出控制；无路线时停止移动 |
 | 工作台指定任务 | [任务流程](script-execution.yaml)、[任务编排](../../cli/beidou_pilot/quest_supervisor.py)、[定向收集](../../bot/quest/hunt.lua) | 按目标缺口拾取，核对任务、背包和释放结果 |
 | tick 动作槽中的技能、恢复品与回城卷轴 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp) | 技能和恢复品提交持续意图；已验证回城卷轴走独立一次性事务，消耗、恢复与换图均由现场观察确认 |
 | 有限命令批次 | 既有领域入口；[cli.py](../../cli/beidou_pilot/cli.py) | 批次是同实例的有限编排，遇错即停；按键与技能命令已退役，动作写 tick Lua |
 | 截图及有界录制 | 观察支持；[desktop.py](../../cli/beidou_pilot/engines/desktop.py)、[record.py](../../cli/beidou_pilot/engines/record.py) | GUI 画面证据 |
 | 旁观录制一张地图 | 游戏事实观察；[旁观录制地图](../CLI.md#旁观录制地图)、[map_recording.py](../../cli/beidou_pilot/map_recording.py) | 不裁剪本端场景，保留打怪广播、时间与采集缺口 |
+| 创建工作台与确认托管设置 | [Web 工作台](web-console.yaml)、[托管权限](companion-bot.yaml)、[配置读取](../../bot/lib/config.lua) | 绑定已有角色，按分区和工作台独立保存；入图前先设置，运行时以主控回报为准 |
 | Web 控制台登录、重启恢复与退出撤销 | Web 工作台控制台；[auth.ts](../../web/lib/auth.ts)、[session route](../../web/app/api/session/route.ts)、[compose.yaml](../../web/compose.yaml) | 随机 HttpOnly 会话持久化到宿主私有状态目录；重启后恢复，页面打开时续期，主动退出或令牌轮换撤销 |
 | 镜像构建、CI 和依赖维护 | 工程交付支持；[workbench](../../workbenches/workbench)、[CI.md](../CI.md)、[DEPENDENCIES.md](../DEPENDENCIES.md) | 工程交付支持，游戏结果由各业务领域负责；客户端交付统一经版本化镜像入口 |
 

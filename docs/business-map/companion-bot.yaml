@@ -20,6 +20,17 @@ nodes:
       - kind: document
         value: bot/README.md
         description: 当前已实现模块、配置、事件和运行限制。
+  - id: companion-bot.permissions
+    kind: invariant
+    name: 每个角色只执行已开启的托管行为
+    summary: 同一工作台的自动维护、Web、CLI 和游戏指令共用权限。启用即授权，关闭后不再发起新动作。
+    aliases: [托管权限, 模块开关, 托管预设]
+    notes: 自动启动、手动启动、重启和交接恢复都要先读取本角色的设置。运行中关闭模块时，已提交的交易和加点仍须核对，未确认不重放。身份核验、生命安全、停止放键和装备保护始终有效。玩家仍可在原版客户端自行操作。
+    anchors:
+      - {kind: symbol, file: bot/lib/config.lua, value: M.refresh, description: 读取该工作台本轮的实际开关与目标职业。}
+      - {kind: symbol, file: bot/lib/agent/manager.lua, value: disabled_reason, description: 对新指令、当前任务和交接后恢复的目标核对权限。}
+      - {kind: symbol, file: cli/beidou_pilot/bot_management.py, value: require_management, description: 不依赖主控的快捷操作也核对本角色设置。}
+      - {kind: file, value: bot/lib/io.lua, description: 随主控状态回报生效设置。}
   - id: companion-bot.chat
     kind: scenario
     name: 用游戏聊天指挥新版机器人
@@ -111,6 +122,8 @@ nodes:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 方向跳准备和接地助跑核对源平台；窄台按证据放键；同图快捷门冻结接近预算。}
       - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的同拍支撑段复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
 relations:
+  - {from: companion-bot.permissions, type: part_of, to: companion-bot, summary: 由机器人按角色落实已保存的托管范围。}
+  - {from: companion-bot.chat, type: constrained_by, to: companion-bot.permissions, summary: 聊天入口和被请求的动作分别受限。}
   - {from: companion-bot.follow, type: part_of, to: companion-bot, summary: 跟随是一个可随时停止或替换的持续目标。}
   - {from: companion-bot.chat, type: part_of, to: companion-bot, summary: 新版主控在处理角色目标时持续接收指令。}
   - {from: companion-bot.travel-defense, type: part_of, to: companion-bot, summary: 由同一导航目标协调移动和战斗。}
@@ -135,7 +148,7 @@ flows:
     summary: 新版主控接收私聊和队聊。每条消息只处理一次，排队不算执行成功。
     startsAt: listening
     steps:
-      - {id: listening, kind: decision, name: 有脚本接收聊天吗？, summary: 只把新消息交给当前接收脚本。}
+      - {id: listening, kind: decision, name: 已开启聊天并有主控接收吗？, summary: 只把新消息交给当前接收脚本。}
       - {id: silent, kind: outcome, name: 不应答也不执行, summary: 游戏正常显示消息，后续启动的脚本不会补收。}
       - {id: receive, kind: decision, name: 玩家发来了什么？, summary: 识别固定指令和全局别名，普通私聊保留简短问路。}
       - {id: ignore, kind: outcome, name: 不响应普通聊天, summary: 不把自由文本当作控制指令。}
@@ -147,8 +160,8 @@ flows:
       - {id: rejected, kind: action, name: 说明未执行的原因, summary: 被替换或条件不符不报成功。}
       - {id: reply, kind: outcome, name: 私聊答复发件人, summary: 队聊指令也只私聊回复。}
     transitions:
-      - {from: listening, when: 无接收者, to: silent}
-      - {from: listening, when: 新版主控接收, to: receive}
+      - {from: listening, when: 聊天关闭或无接收者, to: silent}
+      - {from: listening, when: 已开启且新版主控接收, to: receive}
       - {from: receive, when: 普通聊天, to: ignore}
       - {from: receive, when: 查询、问路或不支持的指令, to: query}
       - {from: receive, when: 任务或切换频道, to: service}
@@ -156,7 +169,7 @@ flows:
       - {from: choose, when: 受理跟随, to: follow}
       - {from: follow, to: reply}
       - {from: choose, when: 受理其他动作, to: accepted}
-      - {from: choose, when: 拒绝或被替换, to: rejected}
+      - {from: choose, when: 对应行为关闭、其他拒绝或被替换, to: rejected}
       - {from: accepted, to: reply}
       - {from: rejected, to: reply}
       - {from: query, to: reply}
@@ -183,7 +196,7 @@ flows:
       - {from: observe, when: 确认不在本图, to: locate}
       - {from: locate, when: 目标同图或重新可见, to: observe}
       - {from: locate, when: 路线有效, to: cross}
-      - {from: locate, when: 离线、跨频道或无路, to: end}
+      - {from: locate, when: 跨图关闭、离线、跨频道或无路, to: end}
       - {from: cross, when: 到达, to: observe}
       - {from: cross, when: 失败或未确认, to: end}
       - {from: observe, when: 停止、替换或身份不符, to: end}
@@ -329,7 +342,7 @@ flows:
     scenario: companion-bot.idle-refuge
     startsAt: idle
     steps:
-      - {id: idle, kind: decision, name: 需要提前避险或持续空闲到期了吗？, summary: 转职和宠物操作前不等空闲时限。}
+      - {id: idle, kind: decision, name: 已开启避险且需要移动吗？, summary: 转职和宠物操作前不等空闲时限。关闭避险不等于可在危险位置操作。}
       - {id: yield, kind: outcome, name: 不占用移动控制, summary: 让出控制，等待下一次空闲。}
       - {id: observe, kind: decision, name: 野图中当前位置需要避险吗？, summary: 结合静态刷点、当前活怪和角色实际落点复核。}
       - {id: choose, kind: decision, name: 有可达的避险点吗？, summary: 优先地面怪走不到、落不到的平台。宠物开窗前不用绳段。, notes: 刷点悬空时可用地图给出的唯一落脚点确认来源。实时怪物无法定位时不宣称安全。}
@@ -337,7 +350,7 @@ flows:
       - {id: result, kind: decision, name: 本次避险移动如何结束？, summary: 到点后还要核对实际位置和威胁。}
       - {id: wait, kind: action, name: 放键待机并定期复核, summary: 观察不全不确认安全。被击落后从新落点重选。}
     transitions:
-      - {from: idle, to: yield, when: 无提前避险需求且不满足待机条件}
+      - {from: idle, to: yield, when: 避险关闭或尚不需要避险}
       - {from: idle, to: observe, when: 转职或宠物开窗前、持续空闲到期}
       - {from: observe, to: wait, when: 无风险、已在安全点或观察不足}
       - {from: observe, to: choose, when: 当前站处有风险且可以规划}

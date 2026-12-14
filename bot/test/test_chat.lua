@@ -181,4 +181,59 @@ assert(supply:find("id=" .. worker.job.id .. "\nsender=Bob\n",1,true))
 assert(supply:find("instance_id=test-instance\ncreated_ms=1800000000123\nrun_id=chat-test\n",1,true))
 message("#补给")
 assert(tick():find("其他补给请求") and not io.open(root.."/supply/slot2.request"))
+
+-- 启动时不需要目标职业；运行中的权限变化同时约束三种指令来源，不能重启主控。
+local limited = "manage_ap=0\nmanage_sp=0\nmanage_advance=0\nmanage_rewards=0\nmanage_refuge=0\n"
+    .. "manage_revive=0\nmanage_restock=0\nmanage_travel=0\nmanage_party=0\nmanage_metrics=0\n"
+state = manager.new()
+write("config.conf", limited .. "manage_chat=0\n")
+message("#打猎")
+message("#频道 1")
+actor.ap, actor.sp = 5, 2
+assert(tick() == "" and not state.active_request and facts["agent.goal.request"].kind == "maintenance")
+assert(context.state.profession_report.status == "disabled" and context.state.rewards_report.status == "disabled")
+local scheduler = state.sessions["agent:scheduler"].session_id
+write("config.conf", limited .. "manage_chat=1\n")
+assert(tick() == "" and not state.active_request)
+message("#打猎")
+assert(tick():find("请求已受理") and state.active_request.kind == "hunt" and not state.sampling)
+local running = state.active_request
+for line, why in pairs({["#补给"]="已关闭补货", ["#复活"]="已关闭复活", ["#跟随"]="已关闭组队",
+    ["#频道 5"]="已关闭跨图"}) do
+    message(line)
+    assert(tick():find(why) and state.active_request == running and channel == 20)
+end
+write("config.conf", limited .. "manage_hunt=0\n")
+write("queue/slot1.cmd", "id=blocked_cli\nsource=cli\nkind=hunt\nttl=0\n")
+tick()
+assert(not state.active_request and facts["agent.goal.cancel"].request_id == running.request_id)
+assert(read("queue/rejected/blocked_cli") == "rejected=hunt_disabled\n")
+write("queue/slot1.cmd", "id=blocked_web\nsource=web\nkind=move\nmove_kind=map\ntarget=123\nttl=0\n"
+    .. "session_id=main\ncharacter_id=42\n")
+tick()
+assert(read("queue/rejected/blocked_web") == "rejected=travel_disabled\n")
+write("config.conf", limited)
+message("#打猎")
+assert(tick():find("请求已受理"))
+message("#停止")
+message("#补给")
+assert(tick():find("停止请求已受理") and not state.active_request)
+write("config.conf", limited .. "manage_party=1\n")
+message("#跟随 Bob")
+assert(tick():find("跟随请求已受理") and state.follow.leg.kind == "follow")
+scene.players = {}
+tick()
+assert(tick():find("已关闭跨图") and not state.follow and not io.open(root .. "/follow-find.active"))
+message("#打猎")
+assert(tick():find("请求已受理"))
+actor.hp = 0
+message("#复活")
+assert(tick():find("已关闭复活") and not state.active_request and not state.return_hunt)
+assert(tick() == "" and revives == 1 and state.sessions["agent:scheduler"].session_id == scheduler)
+write("config.conf", limited:gsub("manage_revive=0", "manage_revive=1"))
+tick(); tick()
+assert(revives == 2 and not state.return_hunt)
+actor.hp = 100
+tick(); tick()
+assert(not state.active_request and not state.condition.dead)
 print("agent chat: ok")

@@ -18,6 +18,7 @@ import time
 from typing import cast
 import uuid
 
+from .bot_management import bot_root, require_management
 from .bot_package import IMAGE_BOT_ROOT, agent_executor_kind, is_agent_manager
 from .bridge import BridgeScript
 from .catalog import Catalog
@@ -189,7 +190,7 @@ class QuestSupervisor:
     ) -> None:
         self.client_root = client_root
         configured = os.environ.get("BEIDOU_QUEST_ROOT")
-        self.root = quest_root or (Path(configured) if configured else client_root / "bot/quest")
+        self.root = quest_root or (Path(configured) if configured else bot_root(client_root) / "quest")
         self.root.mkdir(parents=True, exist_ok=True)
         self.bot_root = self.root.parent
         self.fences = self.root / "fences"
@@ -553,6 +554,12 @@ class QuestSupervisor:
             allowed.update(range(branch, job + 1))
         return allowed
 
+    def _require_management(self, *modules: str) -> None:
+        try:
+            require_management(self.bot_root, "quest", *modules)
+        except ClientError as error:
+            raise SupervisorError(error.message) from error
+
     def _combat_unavailable(self) -> str | None:
         try:
             lines = (self.bot_root / "config.conf").read_text(encoding="utf-8").splitlines()
@@ -713,6 +720,7 @@ class QuestSupervisor:
             mob_ids.add(quest.referenced_mobs[0])
         if not mob_ids:
             return QuestStep(None, f"{label}：当前目标缺少可执行的怪物或物品来源。", status)
+        self._require_management("hunt")
         unavailable = self._combat_unavailable()
         if unavailable is not None:
             return QuestStep(None, f"{label}：狩猎步骤不支持（{unavailable}）。", status)
@@ -821,6 +829,9 @@ class QuestSupervisor:
         return isinstance(held_keys, list) and not held_keys and cls._script_released(report)
 
     def _ensure_lua_released(self, request: QuestRequest, step: str, *, cleanup: bool = False) -> None:
+        # 每个 GUI 操作和脚本交接都经过这里；中途关闭托管仍须允许清理已提交的输入。
+        if not cleanup:
+            self._require_management()
         try:
             report = self._script_status()
         except SupervisorError as error:
@@ -1205,6 +1216,7 @@ class QuestSupervisor:
         start = self._current_map()
         if start in eligible:
             return start
+        self._require_management("travel")
         scored: list[tuple[int, int]] = []
         for goal in eligible:
             route_goal = HANS_TOWN_MAP if goal == HANS_MAP else goal
@@ -1470,6 +1482,7 @@ class QuestSupervisor:
             if plan.message is not None:
                 return QuestResult(plan.message, "success" if state.state == "completed" else "blocked")
             if plan.kind == "use":
+                self._require_management()
                 item_id = quest.consumable_item_id
                 character_data = self._data(["inspect", "character"])
                 character = _dictionary(character_data.get("character"))
@@ -1544,6 +1557,7 @@ class QuestSupervisor:
                     if (
                         failure
                         in {
+                            "management_disabled",
                             "invalid_config",
                             "identity_mismatch",
                             "inventory_unknown",
@@ -1647,6 +1661,7 @@ class QuestSupervisor:
             observed, observed_objectives, failure = self._run_hunt(request, quest, observed, observed_objectives)
             safety_note = ""
             if failure in {"low_supply_hp", "low_supply_mp", "skill_mp_unavailable"}:
+                self._require_management("refuge")
                 safety_report, safety_failure = self._run_script(request, "safe_spot.lua", 30, "hunt:safe-spot")
                 safety_script = safety_report.get("script")
                 safety_reason = safety_script.get("return_reason") if isinstance(safety_script, dict) else None
@@ -1692,6 +1707,7 @@ class QuestSupervisor:
         if not request.selector:
             return self._list_message()
         try:
+            self._require_management()
             quest = self._resolve(request.selector)
             state = self._inspect_quest(quest)
             plan = self._plan(quest, state)
@@ -1707,6 +1723,7 @@ class QuestSupervisor:
                     if observation.get("native_values_valid") is not True or type(hp) is not int or hp < 0:
                         raise SupervisorError("角色 HP 无法确认，任务未执行。")
                     if hp == 0:
+                        self._require_management("revive")
                         self._ensure_lua_released(request, "revive:preflight")
                         self._write_fence(request, "processing", step="revive:request")
                         try:

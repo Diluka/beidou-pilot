@@ -14,6 +14,7 @@ ensure_package_path()
 -- 主控启动调度、移动和战斗会话，将外部指令转换为目标。
 local protocol = require("lib.agent.protocol")
 local manager = require("lib.agent.manager")
+local config = require("lib.config")
 local io_module = require("lib.io")
 
 local function env(context)
@@ -39,6 +40,7 @@ function main(context)
         return "done"
     end
     local state = context.state
+    state.management = config.refresh(state.bot_root, state.legacy_purchase_off)
     state.agent_manager = state.agent_manager or manager.new()
     local ok, reason = manager.step(context, state.agent_manager)
     if type(ok) == "table" and ok.kind == "agent_operation" then return ok, "agent_handoff" end

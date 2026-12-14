@@ -159,7 +159,7 @@ config:close()
 e = scenario(root)
 assert(not e.tick(0) and not e.tick(100), "automatic refuge can be disabled")
 
--- 转职不等空闲倒计时，也不受普通待机关停影响。原狩猎请求不能因内部撤单而结算。
+-- 禁用避险时转职不能借道移动；重新授权覆盖旧的零延迟，不打断原狩猎请求。
 do
     local manager = require("lib.agent.manager")
     local config_file = assert(io.open(root .. "/config.conf", "a"))
@@ -189,7 +189,15 @@ do
     f.scheduler_id = state.sessions["agent:scheduler"].session_id
     f.tick(0)
     assert(f.facts["agent.goal.status"].state == "active")
-    f.c.level, f.hunting = 30, false
+    f.c.level = 30
+    assert(control(0.05) and ctx.state.profession_report.reason == "refuge_disabled")
+    assert(f.facts["agent.goal.request"].request_id == "carry" and not next(stopped))
+    config_file = assert(io.open(root .. "/config.conf", "a"))
+    config_file:write("manage_refuge=1\n")
+    config_file:close()
+    local idle = scenario(root)
+    assert(not idle.tick(0) and idle.tick(5).platform == 2)
+    f.hunting = false
     assert(control(0.1) and not next(stopped))
     assert(f.tick(0.1).platform == 2 and f.facts["agent.control.combat"].action == "cancel")
     assert(f.facts["agent.goal.status"].state == "active")

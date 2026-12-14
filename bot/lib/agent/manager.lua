@@ -8,6 +8,7 @@
 --
 -- 只做接线和协议翻译，不自己写游戏输入；旧 main.lua 保留为手动启动入口。
 local protocol = require("lib.agent.protocol")
+local config = require("lib.config")
 local defaults = require("defaults")
 local io_module = require("lib.io")
 local receipts = require("lib.receipts")
@@ -322,7 +323,7 @@ local function write_targets(context, state, world, graph)
             end
         end
     end
-    local loadout = skills.loadout(world.character, world.inventory_info, {}, targets.skills)
+    local loadout, hunt_reason = skills.loadout(world.character, world.inventory_info, {}, targets.skills)
     -- 快捷战斗和独立导航仍只用单体预览。仅有群攻时，不能把它的可用性冒充为单体可用。
     local shot, reason = loadout and loadout.single
     if not shot then shot, reason = skills.choose(world.character, world.inventory_info) end
@@ -496,6 +497,7 @@ local function write_targets(context, state, world, graph)
     if loadout and loadout.area then
         file:write(',"auto_area_skill_id":', tostring(loadout.area.skill_id))
     end
+    if not loadout and hunt_reason then file:write(',"hunt_unavailable":', json_string(hunt_reason)) end
     local request = state.active_request
     if state.hunt then file:write(',"hunt":', io_module.encode(hunt_progress(context, state))) end
     if state.follow_report then file:write(',"follow":', io_module.encode(state.follow_report)) end
@@ -774,9 +776,12 @@ local function handle_hunt(context, state, command)
     }
     -- 只校验本次请求，不把自动选中的技能固化到 Goal；补给和交接后仍用原始偏好重新选择。
     local loadout, why = skills.loadout(c, world.inventory_info, request)
-    if not loadout and why ~= "mp_insufficient" and why ~= "projectile_ammo_unverified"
-        and (request.skill_id or request.area_skill_id or why == "hp_floor") then
-        return reject_command(context, command, why)
+    if not loadout then
+        local stop = skills.stop_reason(bot_root(context), why)
+        if stop or (why ~= "mp_insufficient" and why ~= "projectile_ammo_unverified"
+            and (request.skill_id or request.area_skill_id or why == "hp_floor")) then
+            return reject_command(context, command, stop or why)
+        end
     end
     cancel_active(context, state, "superseded")
     publish_hunt(context, state, request)
@@ -792,6 +797,23 @@ local function handle_cancel(context, state, command)
     end
     state.idle_epoch = command.id -- 已在待机途中再次停止，也要撤销移动并重新计时。
     accept_command(context, command)
+end
+
+-- 同一规则用于新指令、运行中的目标和交接时暂存的目标。维护子段由原 job 判断授权。
+local function disabled_reason(root, command)
+    local kind = command.kind
+    if kind == "hunt" or kind == "combat" or tonumber(command.avoid_damage) == 1 then
+        if not config.enabled(root, "hunt") then return "hunt_disabled" end
+    elseif kind == "revive" and not config.enabled(root, "revive") then
+        return "revive_disabled"
+    elseif kind == "supply" and not config.enabled(root, "restock") then
+        return "restock_disabled"
+    elseif kind == "follow" and not config.enabled(root, "party") then
+        return "party_disabled"
+    end
+    if kind == "move" and command.move_kind == "map" and not config.enabled(root, "travel") then
+        return "travel_disabled"
+    end
 end
 
 local function handle_command(context, state, command, now)
@@ -865,7 +887,11 @@ local function poll_commands(context, state, now)
     -- 毫秒相同按收件顺序；查询和复活独立处理，格式错误不替换目标。
     local latest
     for _, command in ipairs(commands) do
-        local invalid = command._ok and command.kind == "follow" and follow.validate(context, command.target)
+        -- 未授权的命令不能挤掉同一拍合法的停止指令。
+        local invalid = command._ok and disabled_reason(bot_root(context), command)
+        if command._ok and not invalid and command.kind == "follow" then
+            invalid = follow.validate(context, command.target)
+        end
         if not command._ok then
             if not command._skip_receipt then receipts.offer(context, command) end
         elseif invalid then
@@ -930,10 +956,16 @@ end
 local function publish_active_request(context, state)
     -- 显式待命覆盖旧请求；不能把主控掉线、事实过期或单独运行的调度器当作待命。
     -- 等待路线、用卷和商店交接期间不是待机，不能再启动避险移动。
-    local window = state.maintenance and state.maintenance.pet_window
-    local request = state.profession.refuge or state.active_request or (window and window.request)
-        or (state.maintenance and state.maintenance.job and {kind = "maintenance"})
-        or {kind = "idle", epoch = state.idle_epoch or context.tick.script_id}
+    local worker = state.maintenance
+    local refuge = config.enabled(bot_root(context), "refuge")
+    local request = state.profession.refuge or state.active_request
+    if not request and refuge and worker and worker.pet_window and maintenance.allowed(worker) then
+        request = worker.pet_window.request
+    end
+    if not request then
+        request = refuge and not (worker and worker.job)
+            and {kind = "idle", epoch = state.idle_epoch or context.tick.script_id} or {kind = "maintenance"}
+    end
     if request.kind == "follow" then request = state.follow.leg or {kind = "maintenance"} end
     -- 任务正文可能接近共享值上限，监督身份另发；只有同一主控可以更新这张表。
     local sessions = state.sessions
@@ -1055,10 +1087,39 @@ function M.step(context, state)
         if reason then state.maintenance.pet.done, state.maintenance.pet.reason = true, reason end
     end
     local worker, actor = state.maintenance, world.character
+    local root = bot_root(context)
+    local active = state.active_request
+    local disabled = active and disabled_reason(root, active)
+    if state.follow and state.follow.leg and state.follow.leg.target_kind == "crossing"
+        and not config.enabled(root, "travel") then disabled = "travel_disabled" end
+    if disabled and state.follow then chat.follow_failed(context, active, disabled) end
+    if disabled then cancel_active(context, state, disabled) end
+    local job = worker and worker.job
+    if job and job.previous then
+        local previous = job.previous
+        local reason = disabled_reason(root, previous)
+        if reason then
+            job.previous = nil
+            if previous.command_id then
+                state.pending_moves[previous.request_id] = {command_id = previous.command_id, result_reason = reason}
+            end
+        end
+    end
+    if worker and worker.child and not maintenance.allowed(worker) then
+        cancel_goal(context, state, worker.child)
+        state.active_request = nil
+    end
+    if state.return_hunt and (not config.enabled(root, "return_trip") or not config.enabled(root, "hunt")) then
+        state.return_hunt = nil
+    end
+    if state.profession.refuge and (not config.enabled(root, "refuge") or not config.enabled(root, "advance")) then
+        state.profession.refuge, state.profession.landing = nil, nil
+    end
     state.condition = state.condition or condition.new(context, worker, state.profession.character_id)
     local plan = state.condition
     local status = read_status(context, state)
-    if not plan.dead and world.ready and actor and actor.id == plan.actor and actor.hp == 0 then
+    local dead = world.ready and actor and actor.id == plan.actor and actor.hp == 0
+    if not plan.dead and dead then
         -- 调度器可能先看到了死亡，也可能在上一拍已经按生命下限结束狩猎。
         if status and not (status.state == "failed" and status.reason == "character_dead") then
             finish_pending(context, state, status)
@@ -1067,10 +1128,18 @@ function M.step(context, state)
         cancel_active(context, state, "character_dead")
         state.profession.refuge, state.profession.landing = nil, nil
         plan.dead = true
-        if plan.enabled then
-            plan.death = {kind = "revive", priority = 0, character_id = actor.id}
-            if previous and previous.kind == "hunt" then state.return_hunt = previous end
+        condition.withdraw(plan, context)
+        plan.pending = nil
+        if previous and previous.kind == "hunt" and config.enabled(root, "revive")
+            and config.enabled(root, "return_trip") then
+            state.return_hunt = previous
         end
+    end
+    -- 死亡后才开启复活时，只允许新建未派发过的请求，不重试结果不明的事务或找回旧目标。
+    if dead and not plan.death and (not plan.failed or plan.failed == "revive_disabled")
+        and config.enabled(root, "revive") then
+        plan.failed = nil
+        plan.death = {kind = "revive", priority = 0, character_id = actor.id}
     end
     local reward, window = state.rewards, state.rewards.check_window
     if window then

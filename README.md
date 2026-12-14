@@ -11,7 +11,7 @@
 | tick Lua：动作槽、预算、会话、取消与放键 | 已交付 | [Tick Lua API](docs/LUA_TICK_API.md) |
 | 静态地形/导航数据、世界门户路线只读查询 | 已交付 | [CLI](docs/CLI.md) |
 | 脚本目录包、模块装载、怪物与物理观察 | 已交付 | [CLI](docs/CLI.md) |
-| Web 工作台控制台：按同图玩家列表组队、生命周期、日志、批量状态、noVNC 远程控制 | 已交付 | [web/README.md](web/README.md) |
+| Web 工作台控制台：绑定已有角色、按角色设置托管、组队、生命周期、日志、批量状态、noVNC 远程控制 | 已交付 | [web/README.md](web/README.md) |
 | tick Lua 私聊与队聊、当前队伍观察、原生组队指令、世界门户路线查询 | 已交付 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
 | Lua 内组队动作、玩家交易、运行时路线注入、手动 AP | 缺口 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
 
@@ -36,7 +36,9 @@ workbenches/workbench --help
 
 再按[工作台指南](workbenches/README.md)准备主检出 `private/workbenches/config/`：`resources.json` 指向只读原版资源，`live.server.json` 和 `dev.server.json` 各指定本区服务器。角色按 `dev/NAME`（隔离开发服）或 `live/NAME`（常驻服）选择，整个角色目录挂载到容器 `/work`，`account.json` 权限为 `0600`。
 
-角色就绪后，一次完整的只读流程：
+已有账号和角色可在 [Web 创建工作台](web/README.md#创建工作台与托管设置)。**已启用机器人邮箱的工作台入图后会自动启动主控。** 新工作台托管开关默认全开，可能触发买卖、加点和游戏点券消费。只想在当前地图打怪，先保存[仅狩猎](bot/README.md#按角色设置托管)，再启动。
+
+核对工作台、启动客户端并查看现场：
 
 ```bash
 workbenches/workbench list dev            # 找出可用角色

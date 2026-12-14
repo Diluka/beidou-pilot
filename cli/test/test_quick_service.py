@@ -121,6 +121,32 @@ class TestQuickService(QuickServiceCase):
     def apply(self):
         return teleport_apply(self.backend, destination=101000000, request_id=REQUEST)
 
+    def test_disabled_services_never_open_center(self):
+        root = self.backend.root / "bot"
+        root.mkdir()
+        for key, action in (
+            ("rewards", lambda: claim_newbie(self.backend)),
+            ("advance", lambda: advance_job(self.backend, job=110)),
+            ("paid_travel", self.apply),
+        ):
+            with self.subTest(key=key):
+                (root / "config.conf").write_text(f"manage_{key}=0\n", encoding="utf-8")
+                result = action()
+                self.assertEqual((result["status"], result["reason"]), ("rejected", "management_disabled"))
+                self.assertEqual(self.commands, [])
+
+    def test_disable_after_fare_display_blocks_payment(self):
+        def disable():
+            (self.backend.root / "bot").mkdir()
+            (self.backend.root / "bot/config.conf").write_text("manage_paid_travel=0\n", encoding="utf-8")
+            return TOWNS
+
+        self.pages = [home(1200, 300), MENU, disable, self.arrive]
+        result = self.apply()
+        self.assertEqual((result["status"], result["reason"]), ("rejected", "management_disabled"))
+        self.assertEqual(len(self.commands), 3)
+        self.assertEqual(self.mesos, 1200)
+
     def test_advance_verifies_job_and_current_menu_for_each_stage(self):
         for before, target, text in (
             (0, 100, "战士"),

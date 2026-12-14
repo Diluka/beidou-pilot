@@ -2,10 +2,12 @@
 
 ## 发起与核对补给
 
-已入图并有唯一运行中的 Agent 主控时，使用 `workbenches/workbench dev/NAME quick supply`、Web「开始补给」或游戏内 `#补给`。不传自己的角色、实例或会话号，不需要为补给手写库存快照或绑定固定地图。没有唯一主控时，先核实 `script status` 和 `tools/botctl ready dev/NAME`，不要根据上一次运行的状态发起交易。
+在[托管设置](../bot/README.md#按角色设置托管)开启 `restock`，入图并确认唯一的 Agent 主控就绪后，使用 `workbenches/workbench dev/NAME quick supply`、Web「开始补给」或游戏内 `#补给`（还需开启 `chat`）。不传自己的角色、实例或会话号，不需要为补给手写库存快照或绑定固定地图。没有唯一主控时，先核实 `script status` 和 `tools/botctl ready dev/NAME`，不要根据上一次运行的状态发起交易。
+
+**吃药、补货、出售杂物、出售装备、购装、换装分别控制。** 想让角色补药但不卖东西，关闭 `sell_items` 和 `sell_equipment`。这样即使背包紧张或手动发起补给，也不会出售。只关 `restock` 仍可能因允许出售的物品占满背包而出发清包。要保留原图战斗且不外出，直接保存「仅狩猎」。
 
 - 主控按当下的角色属性、装备、库存和金币盘点，自动补给与手动请求共用选店、交易和验收。手动请求可以加入已在进行的自动补给；已有显式请求时不再接收第二笔。药品按当前上限选择，普通消费品的堆叠容量优先用 `info.slotMax`，缺省按 100。弹药按当前武器判断，充值类物资按各自原槽和可用上限核对。
-- 自动补给打断活动目标时保留出发地图。库存达到安全水位且存在原地图时才尝试返程；恢复 Hunt 还须核对原角色、原图及生命值。手动新开一轮补给不会凭历史记录重启狩猎。`quick supply` 返回 `completed` 表示全部补齐，`partial` 表示仍有缺口，二者都不能代替对实际地图和目标恢复情况的确认。
+- 自动补给打断活动目标时保留出发地图。只有开启 `return_trip`、库存达到安全水位且存在原地图时才尝试返程；恢复 Hunt 还须核对狩猎权限、原角色、原图及生命值。付费传送和使用回城卷分别受 `paid_travel`、`scroll` 控制。手动新开一轮补给不会凭历史记录重启狩猎。`quick supply` 返回 `completed` 表示全部补齐，`partial` 表示仍有缺口，二者都不能代替对实际地图和目标恢复情况的确认。
 - 控制台与 CLI 按请求号等 `agent/supply` 终态，游戏内聊天由容器监听器传回对应结果。监听器同时处理主控释放输入后的单笔交接，不单独启动第二轮补给。操作结果不明时先查 `status`、`script status`、`inspect inventory` 以及角色 `bot/events.jsonl` 中的 `agent/supply`、`agent/trade`，不要直接重发。
 
 ## 共用店铺索引
@@ -39,12 +41,11 @@ python3 tools/shop_index.py query "$index" --shop 1051002
 
 无限期运行的 Agent 主控直接在 Lua 盘点和决策。普通补给、显式 `quick supply` 和背包预警都使用相同的选店与逐笔核实流程。装备、消费、其他栏中有一栏剩余不超过 3 个空槽，且该栏有已知普通商店可收购的候选时，可独立出发。新拾取的淘汰装备可以触发到店复核，资料仍不足就保留。普通 ETC 和 200–202 中仅提供临时攻防、命中或回避且角色状态管理不会使用的普通消耗品按整槽出售。任务、特殊标记、未知效果和保护名单优先；原生明确拒绝超出本轮收入上限的槽位时，跳过这一槽继续检查其余物品。
 
-默认每轮策略清包不超过 2000 件和 100000 金币，普通材料一格 200 件时最多可卖十个满格。按整格计入本轮累计，剩余额度不足不拆堆。可在角色的 `bot/supply_host.json` 收窄清包范围，或按地图、NPC 和物品显式启用购装。例如下面的 `cleanup.max_count=100` 会使 200 件整格不入选：
+默认每轮策略清包不超过 2000 件和 100000 金币，普通材料一格 200 件时最多可卖十个满格。按整格计入本轮累计，剩余额度不足不拆堆。可在角色的 `bot/supply_host.json` 收窄清包范围，指定购装预算、保留金币和商店商品范围。例如下面的 `cleanup.max_count=100` 会使 200 件整格不入选：
 
 ```json
 {
   "cleanup": {"item_ids": [4000000], "max_count": 100, "max_proceeds": 100000},
-  "equipment_enabled": true,
   "equipment_max_cost": 10000,
   "equipment_mesos_reserve": 500000,
   "equipment_shops": [{"map_id": 100000101, "npc_id": 1011000, "items": [1302007]}]
@@ -57,7 +58,9 @@ python3 tools/shop_index.py query "$index" --shop 1051002
 
 飞镖和子弹的充值、买组仍单笔交接。卖完材料后可从其他页签切入消费页。明确未点过充值行且本端操作受阻时，本轮不为它另换店；其他可补物资继续按缺口处理，未充满不报齐。交接时快照过旧只限时重读状态，不重发动作。
 
-购装默认关闭。仅在本轮核心补给达到安全量后，按索引及现场报价购买至多一件明确升级，不能用购买填空槽，背包已有等价或更好升级时不买。成交后核对新增实例、关店并指定换装。`equipment.receipt.lua` 记录未决换装，`equipment-proofs.log` 记录换下与售出，购装的交易收据在确认穿戴后才清除。
+开启 `buy_equipment` 即授权购装，不另行确认。`equipment_max_cost` 和 `equipment_mesos_reserve` 默认都是 0；预算为 0 或 `equipment_shops` 没有候选时不会购买。旧配置中的 `equipment_enabled: false` 只在尚未设置 `manage_buy_equipment` 时生效，不用另加 `equipment_enabled: true`。
+
+只在已有行程中、核心补给达到安全量后，按预算、保留金币、商店范围和现场报价购买至多一件明确升级。不能用购买填空槽，背包已有等价或更好升级时不买。成交后核对新增实例和余额，关店后只在开启 `equip` 时安排换装，否则留在背包。`equipment.receipt.lua` 记录未决换装，`equipment-proofs.log` 记录换下与售出。
 
 ## 既有装备与交易凭证
 

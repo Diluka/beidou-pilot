@@ -132,6 +132,7 @@ function M.step(context, state, world, status)
         return
     end
     job.leg = nil
+    if not config.enabled(context.state.bot_root, "travel") then return "travel_disabled" end
     if not job.query then
         local query, reason = find.new(context, request.target)
         if not query then return reason end

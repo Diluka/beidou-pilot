@@ -379,7 +379,7 @@ flows:
       - {id: resolve, kind: decision, name: 是否唯一解析真实任务资料, summary: 从只读原版 Quest IMG 读取名称、接取和交付 NPC、前置条件、怪物与物品目标；任务不存在或名称重复时不进入执行。}
       - {id: inspect, kind: action, name: 读取可信任务和背包状态, summary: 精确观察必须返回请求的同一任务 ID；全量观察拒绝重复、越界和无效记录，并保留不可用标记。可信 started、completed、记录缺失或 unknown 保留原始进度，再以任务目标结构解析可确认的击杀计数和物品数量。, concept: game-observation.quest-state}
       - {id: plan, kind: decision, name: 规划当前具体步骤, summary: 已完成或状态未知直接回复；未接任务核对原版资格后规划接取；已接任务按未完成目标规划狩猎或收集，全部满足后规划交付。}
-      - {id: capability, kind: decision, name: 当前步骤能力是否可用, summary: 只依据目标位置、可观察进度、当前攻击配置和对话结构判断本步骤；任务 ID、职业和技能均不使用代码白名单。}
+      - {id: capability, kind: decision, name: 当前步骤已获允许且能执行吗？, summary: 开启任务不会自动开启打怪、跨图、用药、用卷、避险或复活。, notes: 还要核对目标位置、可观察进度、当前攻击配置和对话结构；任务 ID、职业和技能均不使用代码白名单。, concept: companion-bot.permissions}
       - {id: terminal, kind: action, name: 形成直接、阻断或不支持回复, summary: 已完成、状态未知、原版任务条件不满足、当前具体步骤不支持或已确认失败时不发送副作用。}
       - {id: lease, kind: action, name: 建立实例控制租约, summary: 仅在已有可执行步骤时协调 GUI 输入锁和桥发布锁后写 owner token。, concept: script-execution.control-lease}
       - {id: lease-result, kind: decision, name: 是否取得独占控制权, summary: 已有控制者时不执行任何任务动作。}
@@ -400,7 +400,8 @@ flows:
       - {id: reply, kind: outcome, name: 返回工作台执行结果, summary: 返回已确认的状态或保守停止原因。}
     transitions:
       - {from: entry, to: receive, when: 游戏聊天查询}
-      - {from: entry, to: resolve, when: 工作台快捷任务}
+      - {from: entry, to: resolve, when: 已开启任务执行，工作台指定任务}
+      - {from: entry, to: reply, when: 任务执行关闭，说明原因且不接管角色}
       - {from: receive, to: freshness}
       - {from: freshness, to: stale, when: 跨运行或超过五分钟}
       - {from: stale, to: whisper}

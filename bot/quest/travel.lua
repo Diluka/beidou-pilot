@@ -4,8 +4,10 @@
 local travel = require("lib.quest.travel")
 local world = require("lib.world")
 local sustain = require("lib.quest.sustain")
+local management = require("lib.quest.management")
 
 local function main(context)
+    if management.blocked(context, "travel") then return "failed", "management_disabled" end
     if not context.state.travel then
         local legs, goal = travel.load_route("/work/bot/route.json")
         if not legs then

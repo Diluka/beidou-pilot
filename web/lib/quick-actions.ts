@@ -193,6 +193,8 @@ const combatReasons: Record<string, string> = {
   skills_unavailable: "未读全技能列表，请刷新状态",
   skill_resource_unavailable: "未读到该等级的技能数据，请检查客户端技能资源和桥版本",
   skill_range_unverified: "当前技能和装备组合的射程尚未核验",
+  skill_level_unverified: "尚未核验技能等级",
+  hunt_disabled: "托管设置已关闭狩猎",
   weapon_mismatch: "请更换适合该技能的武器",
   weapon_unknown: "无法确认已装备的武器",
   job_mismatch: "当前职业不能使用该技能",
@@ -245,6 +247,7 @@ export type MoveTargets = {
   autoSkillId?: number;
   autoAreaSkillId?: number;
   combatUnavailable?: string;
+  huntUnavailable?: string;
   combat?: CombatProgress;
   escort?: CombatProgress;
 };
@@ -376,6 +379,7 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
     targets.autoSkillId = outer.auto_skill_id;
   }
   if (typeof outer.combat_unavailable === "string") targets.combatUnavailable = outer.combat_unavailable;
+  if (typeof outer.hunt_unavailable === "string") targets.huntUnavailable = outer.hunt_unavailable;
   if (positiveInt32(outer.character_id)) targets.characterId = outer.character_id;
   if (outer.hunt_supported === true) targets.huntSupported = true;
   if (outer.hunt_loadout_supported === true) {

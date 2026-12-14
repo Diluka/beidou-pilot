@@ -23,9 +23,13 @@ local ctx = {
 local state = manager.new()
 local ok, reason = manager.step(ctx, state)
 assert(not ok and reason == "target_job_required" and not next(starts))
-local config = assert(io.open(root .. "/config.conf", "w"))
-config:write("target_job=112\n")
-config:close()
+local function configure(settings)
+    local file = assert(io.open(root .. "/config.conf", "w"))
+    file:write(settings)
+    file:close()
+end
+local ap_only = "manage_sp=0\nmanage_advance=0\n"
+configure(ap_only .. "manage_ap=1\n")
 assert(manager.step(ctx, state) and next(starts))
 state.active_request = {kind = "hunt", request_id = "hunt"}
 state.hunt = {phase = "starting", request_id = "hunt", hp_floor = 0.3, avoid_damage = true}
@@ -37,11 +41,17 @@ assert(manager.step(ctx, state) and requests["agent.profession.allocating"] == t
 assert(manager.step(ctx, state) and points == 0 and not next(stops))
 released = true
 assert(manager.step(ctx, state) and points == 1)
+configure(ap_only .. "manage_ap=0\n")
+assert(manager.step(ctx, state) and ctx.state.profession_report.reason == "ap_confirmation_pending")
 actor.ap, actor.strength = 0, 17
 assert(manager.step(ctx, state) and manager.step(ctx, state))
-assert(requests["agent.profession.allocating"] == false and not next(stops))
+assert(requests["agent.profession.allocating"] == false and not next(stops) and points == 1)
+assert(not io.open(root .. "/growth-ap.receipt.lua"))
 released = false
 actor.level = 30
+configure("target_job=112\nmanage_advance=0\n")
+assert(manager.step(ctx, state) and not next(stops))
+configure("target_job=112\nmanage_advance=1\n")
 assert(manager.step(ctx, state) and next(stops) and not io.open(wake))
 assert(manager.step(ctx, state) and not io.open(wake))
 released = true
@@ -53,6 +63,7 @@ marker:close()
 assert(os.remove(wake))
 ctx.tick.script_id = string.rep("d", 32)
 ctx.advance_resume = {status = "unknown", session = session}
+configure(ap_only .. "manage_ap=0\n")
 local resumed = manager.new()
 assert(manager.step(ctx, resumed) and not io.open(wake))
 assert(ctx.state.profession_report.status == "unknown" and requests["agent.goal.request"].request_id == "hunt")
@@ -63,6 +74,7 @@ assert(manager.step(ctx, resumed) and not io.open(receipt))
 
 -- 明确拒绝后重启仍能与未知结果区分；同级不重发，新等级重新判断。
 actor.level = 70
+configure("target_job=112\n")
 assert(manager.step(ctx, resumed))
 local third = manager.step(ctx, resumed)
 assert(third.done and third.job == 111)

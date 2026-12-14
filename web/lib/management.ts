@@ -1,0 +1,31 @@
+export const groups = [
+  ["战斗辅助", { hunt: "狩猎与攻击", potions: "使用恢复药品", buffs: "施放增益技能", buff_items: "使用增益药品", refuge: "待命避险" }],
+  ["补给与装备", { restock: "外出补货", sell_items: "出售杂物", sell_equipment: "出售装备", buy_equipment: "购买装备", equip: "自动换装" }],
+  ["角色成长", { ap: "分配 AP", sp: "分配 SP", advance: "自动转职" }],
+  ["生存与交通", { revive: "死亡复活", return_trip: "自动返程", travel: "跨图移动", paid_travel: "付费传送", scroll: "使用回城卷" }],
+  ["宠物与奖励", { pet: "管理宠物", pet_buy: "购买宠物", cash: "消费游戏点券", rewards: "签到与领奖" }],
+  ["协作与聊天", { party: "组队与跟随", coordination: "协同狩猎", chat: "聊天指令", quest: "执行快捷任务" }],
+  ["统计", { metrics: "狩猎统计", map_heat: "地图热度" }],
+] as const;
+
+export const jobs = {
+  112: "英雄", 122: "圣骑士", 132: "黑骑士", 212: "火毒魔导师", 222: "冰雷魔导师", 232: "主教",
+  312: "神射手", 322: "箭神", 412: "隐士", 422: "侠盗", 512: "冲锋队长", 522: "船长",
+};
+
+export type Management = { enabled: string[]; targetJob: number | null; revision: string };
+const hunt = ["hunt", "potions", "buffs"];
+export const presets = {
+  仅狩猎: hunt,
+  自动练级: [...hunt, "restock", "ap", "sp", "advance", "revive", "return_trip", "refuge", "metrics", "map_heat"],
+  全权托管: groups.flatMap(([, options]) => Object.keys(options)),
+};
+
+export function presetName(enabled: string[]) {
+  return Object.entries(presets).find(([, keys]) =>
+    keys.length === enabled.length && keys.every((key) => enabled.includes(key)))?.[0] ?? "自定义";
+}
+
+export function needsRoute(enabled: string[]) {
+  return enabled.includes("advance") || enabled.includes("sp");
+}

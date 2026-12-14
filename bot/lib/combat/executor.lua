@@ -5,6 +5,7 @@
 -- 提供，更新 directive 不重建 Goal、不释放 skill 槽。观察/几何判定通过 env 注入，
 -- 便于离线测试；入口用 lib.world + lib.hunt_range 实现。
 local protocol = require("lib.agent.protocol")
+local config = require("lib.config")
 local hunt_order = require("lib.agent.hunt_order")
 local band = require("lib.hunt.band")
 local audit = require("lib.combat.audit")
@@ -644,6 +645,11 @@ local function tick(state, env, task)
     if not state.task_id then return true end
     if control and control.action == "cancel" and control.task_id == state.task_id then
         finish(state, env, "cancelled", "goal_cancelled")
+        return true
+    end
+    -- 执行体可能先于下一轮调度看到配置，旧指令不可续按或在起跳后补打一拍。
+    if not config.enabled(env.bot_root, "hunt") then
+        finish(state, env, "failed", "hunt_disabled")
         return true
     end
     if state.type_error then

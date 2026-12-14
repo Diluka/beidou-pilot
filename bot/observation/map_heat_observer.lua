@@ -3,7 +3,6 @@
 -- @tick.overrun skip
 -- Managed by the client instance. This session never submits player actions.
 local config = require("lib.config")
-local defaults = require("defaults")
 local map_heat = require("lib.observation.map_heat")
 local terrain = require("lib.terrain")
 
@@ -45,12 +44,16 @@ end
 
 local function main(context)
     local state = context.state
-    if not state.initialized then
-        state.initialized = true
-        local settings = config.read_values() or {}
-        if (tonumber(settings.map_heat_enabled) or defaults.map_heat_enabled) == 0 then return "done", "disabled" end
-        state.share_enabled = (tonumber(settings.metrics_enabled) or defaults.metrics_enabled) ~= 0
-        state.heat = map_heat.new(MAPS)
+    local root = config.root(context)
+    local collect = config.enabled(root, "map_heat")
+    state.share_enabled = config.enabled(root, "metrics")
+    if not collect then
+        -- 观察会话仍随客户端常驻；停用期间不写热力，也不跨越停用区间累加驻留时间。
+        state.heat, state.visit, state.candidate, state.was_enabled = nil, nil, nil, nil
+        if not state.share_enabled then
+            state.reward_exp, state.reward_seq = nil, nil
+            return "waiting", "disabled"
+        end
     end
     local tick, game = context.tick, context.game
     local world, character = game.world, game.character
@@ -85,6 +88,8 @@ local function main(context)
         wait_reason = "actor_unavailable"
     end
 
+    if not collect then return "waiting", "disabled" end
+    state.heat = state.heat or map_heat.new(MAPS)
     local previous_visit = state.visit
     local platform, key, target
     if enabled then

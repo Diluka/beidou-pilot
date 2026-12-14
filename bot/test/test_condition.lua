@@ -385,4 +385,80 @@ assert(
 red.quantity, c.hp = 0, 100
 tick(57.2)
 assert(state.active_request.kind == "hunt")
+-- 同一会话关掉药品不影响技能，关掉增益药不影响救命；已经提交的消耗仍需结算。
+do
+    local config = require("lib.config")
+    local function settings(values)
+        local read = config.read
+        config.read = function() return values end
+        config.refresh(ctx.state.bot_root)
+        config.read = read
+    end
+    local before, cast = uses, shots
+    state = { sessions = {}, profession = {} }
+    plan = condition.new(ctx, nil, c.id)
+    plan.catalog = { skills = { [2001002] = { [20] = { x = 80, mpCon = 12, time = 600 } } } }
+    plan.items, inv.items, c.buffs, c.skills_complete = {}, {}, {}, true
+    red = medicine(2000001, 100, 0)
+    medicine(2002003, 0, 0)
+    c.hp, c.mp = 100, 100
+    settings({ manage_potions = "0", manage_buff_items = "0" })
+    assert(step(60) and plan.exclusive and uses == before)
+    settings({ manage_buffs = "0", manage_buff_items = "0" })
+    assert(not step(60.1) and not plan.exclusive and shots == cast and uses == before)
+    settings({ manage_potions = "0", manage_buff_items = "0" })
+    assert(step(61) and step(61.1) and shots == cast + 1 and uses == before)
+    settings({ manage_buffs = "0", manage_potions = "0", manage_buff_items = "0" })
+    c.buffs = { { stat = "MAGIC_GUARD", value = 80 } }
+    assert(step(61.2) and not step(61.3) and events[#events].status == "confirmed")
+    settings({ manage_buff_items = "0" })
+    assert(not step(62) and uses == before)
+    c.hp = 10
+    assert(step(63) and plan.pending.id == red.item_id and uses == before + 1)
+    settings({ manage_buffs = "0", manage_potions = "0", manage_buff_items = "0" })
+    red.quantity, c.hp = 2, 50
+    assert(not step(63.1) and events[#events].status == "confirmed")
+    assert(not step(64) and uses == before + 1)
+    settings({ manage_buffs = "0", manage_potions = "0", manage_buff_items = "1" })
+    plan.catalog = nil
+    assert(step(64.1) and plan.pending.id == 2002003 and uses == before + 2)
+    inv.items[2].quantity = 2
+    c.buffs = { { stat = "MATK", value = 10 } }
+    assert(step(64.2) and not step(64.3) and events[#events].status == "confirmed")
+    -- 原生拒绝和撤销复活权限同拍时，不能再次提交；已派发时仍等待复活事实。
+    local count = revives
+    settings({ manage_revive = "0" })
+    c.hp, world.now = 0, 65
+    for _, dispatched in ipairs({ false, true }) do
+        plan.death = { kind = "revive", character_id = c.id, submitted = true, started_at = 64 }
+        slots.transaction = {
+            feedback_session_id = "manager",
+            effect = "rejected",
+            reason = dispatched and "revive_request_dispatched" or "input_busy",
+        }
+        local ok, reason = condition.recover(plan, ctx, {}, world)
+        if dispatched then
+            assert(ok == nil and plan.death.dispatched)
+            c.hp, world.map_id = 100, 11
+            assert(condition.recover(plan, ctx, {}, world))
+        else
+            assert(ok == false and reason == "revive_disabled")
+        end
+    end
+    assert(revives == count)
+    -- 仅狩猎遇到死亡：撤销旧目标，复活和返程均不启动。
+    settings({
+        manage_sp = "0",
+        manage_advance = "0",
+        manage_revive = "0",
+        manage_return_trip = "0",
+        manage_rewards = "0",
+    })
+    hunt()
+    c.hp = 0
+    tick(70)
+    tick(71)
+    assert(state.condition.dead and state.hunt.reason == "character_dead" and not state.active_request)
+    assert(not state.return_hunt and not state.condition.death and revives == count)
+end
 print("condition: ok")

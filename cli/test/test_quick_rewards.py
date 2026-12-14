@@ -60,6 +60,14 @@ class TestQuickRewards(QuickServiceCase):
             return self.inventory
         return super().read(domain)
 
+    def test_disabled_rewards_skip_daily_and_online_submission(self):
+        (self.backend.root / "bot").mkdir()
+        (self.backend.root / "bot/config.conf").write_text("manage_rewards=0\n", encoding="utf-8")
+        for result in (claim_daily(self.backend), claim_online(self.backend, tier=10)):
+            self.assertEqual(result["reason"], "management_disabled")
+            self.assertFalse(result["reward_submitted"])
+        self.assertEqual(self.commands, [])
+
     def test_daily_immediate_grant_and_preexisting_stack(self):
         def sign():
             self.books["quantity"] += 1

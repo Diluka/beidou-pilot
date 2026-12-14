@@ -5,13 +5,21 @@ local protocol = require("lib.agent.protocol")
 local outfit = require("lib.agent.outfit")
 local supply = require("lib.supply.plan")
 local commerce = require("lib.supply.commerce")
+local config = require("lib.config")
 local observe = require("lib.world").observe
 local root = "tmp/bot-test-build/commerce"
 assert(os.execute("mkdir -p tmp/bot-test-build/commerce"))
 local function reset()
+    os.remove(root .. "/config.conf")
     os.remove(root .. "/equipment.receipt.lua")
     os.remove(root .. "/equipment-proofs.log")
     os.remove(root .. "/agent-trade.receipt.lua")
+end
+local function configure(values)
+    local f = assert(io.open(root .. "/config.conf", "wb"))
+    assert(f:write(values))
+    assert(f:close())
+    config.refresh(root)
 end
 reset()
 local function hat(id, slot, pointer, defense)
@@ -80,6 +88,20 @@ do
         assert(p.pressure==key)
         caps[bag]=24
     end
+    caps["1"], caps["2"], caps["4"] = 4, 7, 5
+    configure("manage_sell_items=0\nmanage_equip=0\n")
+    commerce.plan(worker,game,p)
+    assert(p.pressure=="1:1:1002008" and #p.sales==1 and p.sales[1].op.kind=="shop_sell_equipment")
+    local old = p.sales[1].op
+    configure("manage_sell_equipment=0\n")
+    assert(not commerce.needs_shop(worker,p) and commerce.stage(worker,ctx,old)=="management_disabled")
+    commerce.plan(worker,game,p)
+    assert(p.pressure=="4:2:4000000,2:4:2020012" and #p.sales==2)
+    configure("manage_sell_items=0\nmanage_sell_equipment=0\n")
+    commerce.plan(worker,game,p)
+    assert(not p.pressure and #p.sales==0 and not commerce.needs_shop(worker,p))
+    configure("")
+    caps["1"], caps["2"] = 24, 24
     caps["4"],items[5].quantity=5,200
     commerce.plan(worker,game,p)
     assert(not p.pressure and #p.sales==2, "超出显式额度的整槽不能触发；保护物品也不能触发")
@@ -95,11 +117,17 @@ ctx.scene.terrain.monster_spawns={{x=1,y=2}}
 assert(not dress() and not held[protocol.EQUIPMENT_TOPIC])
 ctx.scene.terrain.monster_spawns={}
 assert(dress() and held[protocol.EQUIPMENT_TOPIC] and #submitted==0)
+configure("manage_equip=0\n")
+assert(not dress() and not held[protocol.EQUIPMENT_TOPIC] and #submitted==0)
+configure("")
+assert(dress() and held[protocol.EQUIPMENT_TOPIC])
 assert(not protocol.active_time(ctx))
 assert(dress() and submitted[1]==items[6].equipment.object_ref)
+configure("manage_equip=0\n")
 game.inventory.equipped[1]=hat(1002008,-1,"aa",5)
 items[6]=nil
-assert(dress() and not held[protocol.EQUIPMENT_TOPIC] and #submitted==1)
+assert(dress() and not held[protocol.EQUIPMENT_TOPIC] and #submitted==1 and worker.report.equipment=="confirmed")
+configure("")
 local function step() return maintenance.step(worker,ctx) end
 local function request(kind)
     local action=assert(step())
@@ -126,6 +154,50 @@ local function visit()
     f:write(q.header,"\nG\t100\nend\n");f:close()
     assert(request("shop_open").npc_id==11)
     reply({ok=true})
+end
+-- 只缺药时禁补货不出发；同一库存允许清包时，按清包权限选店。
+do
+    local previous = worker
+    items[1].quantity = 1
+    configure("manage_restock=0\nmanage_sell_items=0\n")
+    worker = create()
+    assert(not step() and worker.stock.low and not worker.stock.pressure)
+    configure("manage_restock=0\n")
+    assert(step().kind=="start_supply" and worker.stock.pressure)
+    visit()
+    assert(worker.job.shop_permission=="sell_items")
+    assert(step().kind=="yield" and worker.handoff.operation.kind=="shop_sell")
+    ctx.tick.control_release_pending = true
+    assert(not maintenance.release(worker,ctx,{}))
+    configure("manage_restock=0\nmanage_sell_items=0\n")
+    ctx.tick.control_release_pending = false
+    local close = assert(maintenance.release(worker,ctx,{}))
+    assert(close.operation.kind=="shop_close" and not worker.trade_fence)
+    os.remove(root .. "/agent-operation.request")
+    worker, items[1].quantity = previous, 400
+    configure("")
+end
+-- 购装不要求允许换装。买入已发出后再关购装，核实到货和钱包、关店，保留背包中的新件。
+do
+    local previous = worker
+    configure("manage_sell_items=0\nmanage_sell_equipment=0\nmanage_equip=0\n")
+    game.character.mesos = 1000
+    worker = create()
+    visit()
+    assert(request("shop_buy_equipment").item_id == 1002033)
+    configure("manage_buy_equipment=0\nmanage_sell_items=0\nmanage_sell_equipment=0\nmanage_equip=0\n")
+    items[6] = hat(1002033,2,"bb",8)
+    local bought = items[6].equipment
+    game.character.mesos = 500
+    reply({ok=true,status="bought",object_ref=bought.object_ref,fingerprint=bought.instance_fingerprint,slot=2})
+    request("shop_close")
+    reply({ok=true})
+    assert(not step() and worker.job.purchased_ref and worker.trade_fence)
+    assert(not dress() and worker.job.equip_skipped and not worker.job.equipped)
+    assert(step().status=="partial_safe" and not worker.trade_fence and worker.report.purchased==1002033)
+    assert(#submitted==1 and items[6].equipment==bought and worker.report.equipment=="disabled")
+    worker, items[6], game.character.mesos = previous, nil, 999
+    configure("")
 end
 -- 每次续启只提交一格。跨会话累计到上限后不拆堆，也不因相同剩余候选立即重新出发。
 do
@@ -243,6 +315,10 @@ items[5]=hat(1002009,1,"dd",3)
 game.inventory.capacities["1"]=2
 commerce.plan(worker,game,p,{sales_done=true})
 assert(p.refresh_gear and p.pressure and #p.sales==0 and commerce.needs_shop(worker,p))
+configure("manage_sell_equipment=0\n")
+commerce.plan(worker,game,p,{sales_done=true,purchase_attempted=true})
+assert(not p.refresh_gear and not p.pressure and not commerce.needs_shop(worker,p))
+configure("")
 commerce.plan(worker,game,p,{gear_checked=true,sales_done=true})
 assert(not p.refresh_gear and #p.sales==0)
 items[5],game.inventory.capacities["1"]=previous,24
@@ -257,6 +333,11 @@ live.buy_items[1].body_slots={}
 assert(not commerce.order(worker,shop,true), "静态槽位不能替代当前角色的真实可穿位置")
 live.buy_items[1].body_slots={-1}
 assert(commerce.order(worker,shop,true))
+configure("manage_buy_equipment=0\n")
+assert(not commerce.order(worker,shop,true))
+commerce.plan(worker,game,p,worker.job)
+assert(not p.can_buy_equipment and commerce.order(worker,shop,false))
+configure("")
 worker.job.purchase_attempted=true
 commerce.plan(worker,game,p,worker.job)
 assert(not commerce.order(worker,shop,true))

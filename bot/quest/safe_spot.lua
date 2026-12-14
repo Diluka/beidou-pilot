@@ -10,6 +10,7 @@ local terrain = require("lib.terrain")
 local shortcut = require("lib.shortcut")
 local move = require("lib.move")
 local refuge = require("lib.quest.refuge")
+local management = require("lib.quest.management")
 
 local function movement_world(context)
     local character = context.game and context.game.character or {}
@@ -40,6 +41,7 @@ local function release_input(memory)
 end
 
 local function main(context)
+    if management.blocked(context, "refuge") then return "failed", "management_disabled" end
     local memory = context.state
     local scene = context.scene
     local terrain_scene = scene and scene.terrain

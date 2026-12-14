@@ -4,6 +4,7 @@
 #include "NativeParty.h"
 #include "NativeObservation.h"
 #include <array>
+#include <fstream>
 #include <vector>
 
 namespace BeiDouBridge {
@@ -135,8 +136,21 @@ std::string Claim(const std::string& path) {
     return std::string(bytes.data(), length);
 }
 
-// The legacy party-cmd.txt channel still accepts local CP936 names. Apply the same
-// invitation privilege here. Manual accept/deny cannot re-answer an auto-consumed invitation.
+// The role mount is independent of the current run's bridge directory.
+const char* CheckManagement() {
+    constexpr auto path = "Z:\\work\\bot\\config.conf";
+    std::ifstream config(path, std::ios::binary);
+    if (!config && GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+        const auto error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return nullptr;
+    }
+    const auto reason = ManagementError(config);
+    // An invitation or quick action can preempt a partially dispatched legacy batch.
+    if (reason) commands.clear();
+    return reason;
+}
+
+// The legacy party-cmd.txt channel still accepts local CP936 names.
 void LegacyCommand(const std::string& directory, std::uint32_t actor) {
     if (commands.empty()) {
         std::istringstream lines(Claim(directory + "\\party-cmd.txt"));
@@ -146,7 +160,7 @@ void LegacyCommand(const std::string& directory, std::uint32_t actor) {
             commands.push_back(line.substr(first, line.find_last_not_of(" \t\r") - first + 1));
         }
     }
-    if (commands.empty()) return;
+    if (commands.empty() || CheckManagement()) return;
     const auto command = commands.front();
     commands.erase(commands.begin());
     if (command == "create" && party.CanInvite(actor) && !party.Joined(actor))
@@ -174,6 +188,8 @@ void Tick(const MapleControl::State& state, const std::string& directory, const 
     if (!state.ready || !state.characterKnown || directory.empty()) return;
     const auto actor = state.character.id;
     if (const auto id = party.TakeInvitation(actor)) {
+        // Consume only our pending auto-response. Leave the game's dialog to the player.
+        if (CheckManagement()) return;
         if (!AcceptNotification(id)) SendPartyPacket(kPartyAcceptOperation, id);
         return;
     }
@@ -182,7 +198,8 @@ void Tick(const MapleControl::State& state, const std::string& directory, const 
     Request request;
     if (!request.Parse(line)) return;
     std::string name;
-    const char* reason = request.Check(state, party, run, now, name);
+    const char* reason = CheckManagement();
+    if (!reason) reason = request.Check(state, party, run, now, name);
     if (!reason && request.action == "invite") {
         name = GameName(name);
         if (name.empty()) reason = "target_unavailable";

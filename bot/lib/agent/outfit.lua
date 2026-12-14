@@ -1,6 +1,5 @@
 -- 主控只在确有升级且位置安全时短暂借用输入。商店交易和常驻检查走同一次换装确认。
 local config = require("lib.config")
-local defaults = require("defaults")
 local equipment = require("lib.equipment")
 local handoff = require("lib.agent.handoff")
 local io_module = require("lib.io")
@@ -16,8 +15,7 @@ function M.new(root)
         if not id or id <= 0 then maps = {}; break end
         maps[id] = true
     end
-    return {state = equipment.new(root), allowed = maps, next_check = 0,
-        enabled = (tonumber(settings.resident_equipment_enabled) or defaults.resident_equipment_enabled) == 1}
+    return {state = equipment.new(root), allowed = maps, next_check = 0}
 end
 
 local function safe(self, ctx, world)
@@ -40,17 +38,23 @@ end
 function M.step(worker, ctx, world, sessions, busy)
     local self, report, job = worker.gear, worker.report, worker.job
     local now, c = ctx.tick.time, world.character
-    if job and (job.equipped or job.equip_error) then return false end
+    if job and (job.equipped or job.equip_skipped or job.equip_error) then return false end
     local expected = job and not job.target and job.purchased_ref or nil
-    local unavailable = not self.enabled or busy or worker.suppress or worker.feeding or worker.child
+    local enabled = config.enabled(worker.root, "equip")
+    local unavailable = not enabled or busy or worker.suppress or worker.feeding or worker.child
         or worker.receipt or worker.live or worker.trade_error or worker.scroll or worker.query
         or (job and (job.kind ~= "supply" or job.returning or job.purchased_ref and not expected
             or job.target and job.target ~= world.map_id))
     if not self.state.pending and not self.state.unknown then
         if unavailable then
             release(self, ctx)
-            if not self.enabled then report.equipment = "disabled" end
-            if expected and (not self.enabled or worker.trade_error) then job.equip_error = "purchase_unconfirmed" end
+            if not enabled then
+                self.deadline = nil
+                report.equipment, report.equipment_reason = "disabled", nil
+                -- 购入实例和钱包已核对。留在背包，不把跳过穿戴报告成已换装。
+                if expected then job.equip_skipped = true end
+            end
+            if expected and worker.trade_error then job.equip_error = "purchase_unconfirmed" end
             return false
         end
         if not expected and not self.anchor and now < self.next_check then return false end

@@ -1,6 +1,9 @@
 -- @tick.gear 4
 -- /work/bot/quest/consumable.conf: item_id, character_id, map_id, scene_generation (decimal integers).
 -- A session submits once only. Results describe dispatch, never game effect.
+local config = require("lib.config")
+local management = require("lib.quest.management")
+
 local function main(context)
     local state, player = context.state, context.game.player
     if state.consumable_result then return state.consumable_result[1], state.consumable_result[2] end
@@ -20,7 +23,10 @@ local function main(context)
         end
         return finish(reason == "dispatched" and "done" or "failed", reason)
     end
-    local file = io.open("/work/bot/quest/consumable.conf", "r")
+    -- 已提交时只核对回执并清槽，不能把切换开关误报成未派发。
+    local root = config.root(context)
+    if not config.enabled(root, "quest") then return finish("failed", "management_disabled") end
+    local file = io.open(root .. "/quest/consumable.conf", "r")
     if not file then return finish("failed", "invalid_config") end
     local values, valid = {}, true
     for line in file:lines() do
@@ -39,6 +45,7 @@ local function main(context)
     end
     if not values.instance_id or not values.scene_generation or values.scene_generation < 0 or values.scene_generation > 2147483647 then valid = false end
     if not valid then return finish("failed", "invalid_config") end
+    if not management.item_enabled(root, values.item_id) then return finish("failed", "management_disabled") end
     local scene, world = context.scene, context.game.world
     if not scene or not world or world.ready ~= true or scene.character_id ~= values.character_id
         or scene.map_id ~= values.map_id or world.map_id ~= values.map_id

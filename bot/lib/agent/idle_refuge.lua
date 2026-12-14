@@ -155,6 +155,7 @@ function M.step(ctx, env, epoch, advance, ground_only)
     if not idle then
         local settings = config.read_values(config.root(ctx)) or {}
         local delay = tonumber(settings.idle_refuge_delay) or defaults.idle_refuge_delay
+        if delay <= 0 and settings.manage_refuge == "1" then delay = defaults.idle_refuge_delay end
         local clearance = tonumber(settings.idle_rope_clearance) or defaults.idle_rope_clearance
         idle = {epoch = epoch, map_id = scene.map_id, generation = scene.scene_generation,
             character_id = scene.character_id, next_scan = advance and now or delay > 0 and now + delay or math.huge,

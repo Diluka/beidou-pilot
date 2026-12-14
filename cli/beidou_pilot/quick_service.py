@@ -8,6 +8,7 @@ import uuid
 
 from . import dialogs, script_center
 from .backend import Backend
+from .bot_management import bot_root, require_management
 from .bridge import BridgeClient, BridgeSnapshot, require_input_idle
 from .errors import ClientError, JsonObject
 from .teleport_catalog import destination_for
@@ -55,8 +56,10 @@ def _option(page: JsonObject, index: int) -> JsonObject:
 
 
 class _Service:
-    def __init__(self, backend: Backend, request_id: str) -> None:
+    def __init__(self, backend: Backend, request_id: str, module: str) -> None:
         self.backend = backend
+        self.bot_root = bot_root(backend.root)
+        self.module = module
         self.bridge = BridgeClient(backend.root, backend.name, backend.instance)
         self.result: JsonObject = {"request_id": request_id}
         self.sent = False
@@ -129,6 +132,7 @@ class _Service:
                 raise ClientError("camera_unsettled", "未确认转职前镜头停稳，未打开脚本中心。")
             previous = viewport
             time.sleep(0.2)
+        require_management(self.bot_root, self.module)
         page = cast(JsonObject, script_center.open_center(self.backend)["dialog"])
         text = _text(page)
         balance = re.findall(r"当前点券：([0-9]+)当前抵用券：[0-9]+当前信用券：[0-9]+当前金币：([0-9]+)", text)
@@ -245,6 +249,9 @@ class _Service:
         if commit and self.reward_reset_at is not None and time.time() + 2 >= self.reward_reset_at:
             self.close(page, verified=True)
             raise ClientError("reward_day_changed", "奖励即将重置或已跨日，未提交领取。")
+        # 事务中途关闭托管时，不再推进菜单或提交，仍允许核实后的关窗清理。
+        if commit or link is not None or button == 8193:
+            require_management(self.bot_root, self.module)
         try:
             self.bridge.script_center("click", x=x, y=y)
         except ClientError as error:
@@ -587,13 +594,13 @@ class _Service:
 
 
 def _run(
-    backend: Backend, request_id: str | None, action: Callable[[_Service], str], *, reward: str | None = None
+    backend: Backend, request_id: str | None, action: Callable[[_Service], str], *, module: str, reward: str | None = None
 ) -> JsonObject:
     if request_id is None:
         request_id = uuid.uuid4().hex
     elif not re.fullmatch(r"[0-9a-f]{32}", request_id):
         raise ClientError("usage", "request-id 必须是 32 位小写十六进制。")
-    service = _Service(backend, request_id)
+    service = _Service(backend, request_id, module)
     if reward:
         service.result.update(reward=reward)
     if reward in ("daily", "online"):
@@ -609,6 +616,7 @@ def _run(
     except OSError as error:
         raise ClientError("reservation_failed", "无法保留快捷服务请求号，未发送。") from error
     try:
+        require_management(service.bot_root, module)
         service.bind()
         status = action(service)
     except ClientError as error:
@@ -621,12 +629,12 @@ def _run(
 
 
 def claim_newbie(backend: Backend, *, request_id: str | None = None) -> JsonObject:
-    return _run(backend, request_id, _Service.claim, reward="newbie")
+    return _run(backend, request_id, _Service.claim, module="rewards", reward="newbie")
 
 
 def advance_job(backend: Backend, *, job: int, request_id: str | None = None) -> JsonObject:
-    return _run(backend, request_id, lambda service: service.change_job(job))
+    return _run(backend, request_id, lambda service: service.change_job(job), module="advance")
 
 
 def teleport_apply(backend: Backend, *, destination: int, request_id: str | None = None) -> JsonObject:
-    return _run(backend, request_id, lambda service: service.teleport(destination))
+    return _run(backend, request_id, lambda service: service.teleport(destination), module="paid_travel")

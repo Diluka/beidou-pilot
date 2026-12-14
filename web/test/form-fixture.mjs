@@ -5,6 +5,7 @@ import * as mapSearch from "../lib/map-search.ts";
 import * as botReadiness from "../lib/bot-readiness.ts";
 import * as idleFeedback from "../lib/idle-feedback.ts";
 import * as workbenchSelection from "../lib/workbench-selection.ts";
+import * as management from "../lib/management.ts";
 
 export function formFixture(file, browser = globalThis) {
   const source = readFileSync(new URL(`../app/${file}.tsx`, import.meta.url), "utf8");
@@ -33,6 +34,7 @@ export function formFixture(file, browser = globalThis) {
     if (name === "@/lib/bot-readiness") return botReadiness;
     if (name === "@/lib/idle-feedback") return idleFeedback;
     if (name === "@/lib/workbench-selection") return workbenchSelection;
+    if (name === "@/lib/management") return management;
     if (file === "dashboard" && name.startsWith("./")) return { default: name };
     throw new Error(name);
   });

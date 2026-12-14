@@ -124,6 +124,10 @@ local function active()
     assert(tick().applied.result == "positioning")
 end
 
+active()
+write("config.conf", "target_job=212\nresident_rewards_enabled=0\nmanage_coordination=0\n")
+assert(tick().reason == "disabled" and assignment().phase == "release" and not state.coord.live)
+assert(state.active_request.request_id == "hunt-a")
 setup("coordination=off\n")
 issue("hold", 1)
 local open = io.open

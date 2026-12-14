@@ -288,6 +288,16 @@ class SupplyCatalogTest(unittest.TestCase):
             lines,
         )
 
+    def test_purchase_scope_is_available_for_live_management_changes(self) -> None:
+        self.commerce_index()
+        policy = {"equipment_shops": [{"map_id": 1, "npc_id": 11, "items": [1322007]}], "equipment_max_cost": 1000}
+        for legacy, status in (({}, "ok"), ({"equipment_enabled": False}, "legacy_purchase_off")):
+            (self.bot / "supply_host.json").write_text(json.dumps(policy | legacy))
+            self.assertIsNone(prepare(self.backend, self.path))
+            lines = self.path.read_text().splitlines()
+            self.assertIn("1\t11\t21\t0\t0\t1322007", lines)
+            self.assertTrue(any(line.startswith(f"{status}\t2000\t100000\t1000\t") for line in lines))
+
     def test_invalid_config_disables_commerce_only(self) -> None:
         self.commerce_index()
         for config in (
