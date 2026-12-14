@@ -28,6 +28,7 @@ local function env_of(context, now)
         character = context.game.character,
         script_id = context.tick and context.tick.script_id,
         controller = context.state.controller,
+        scheduler = context.state.scheduler,
         player = context.game.player,
         navigation = function()
             local terrain = context.scene and context.scene.terrain

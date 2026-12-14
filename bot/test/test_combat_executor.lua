@@ -383,10 +383,10 @@ end
 -- 慢调度下一次调用前，主控已经取消了战斗：旧任务虽尚在 TTL 内，也须马上撤攻击。
 do
     local e, s = fake_env(), {}
-    e.controller = "combat"
-    set_task(e, {mode = "objects", object_ids = "7", controller = e.controller, worker = e.script_id,
+    e.controller, e.scheduler = "combat", "combat"
+    set_task(e, {mode = "objects", controller = e.controller, worker = e.script_id,
         request_kind = "combat", request_id = "old"})
-    e.facts["agent.goal.request"] = {kind = "combat", request_id = "old"}
+    e.facts["agent.goal.request"] = {kind = "combat", request_id = "old", object_ids = "7"}
     assert(step(e, s) and attacks(e) == 1)
     e.facts["agent.goal.cancel"] = {request_id = "old"}
     e.facts[protocol.ack_topic("combat")] = nil

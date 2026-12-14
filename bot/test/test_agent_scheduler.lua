@@ -184,6 +184,18 @@ do
     assert(scheduler.step(s, e) and #goal_events(e, "done") == 1)
 end
 
+do
+    local e, s = fake_env(), new_scheduler()
+    local id = assert(scheduler.submit_goal(s, {kind = "navigate", target = {kind = "point", x = 1, y = 2}}, 0))
+    local publish = e.publish
+    e.publish = function(topic, value)
+        if topic == protocol.task_topic("movement") then return false, "shared_full" end
+        return publish(topic, value)
+    end
+    assert(scheduler.step(s, e) and scheduler.goal_status(s, id).reason == "shared_full")
+    assert(e.read(protocol.control_topic("movement")).value.action == "cancel" and not next(s.slots.owners))
+end
+
 -- 5) 取消目标：发布 cancel 控制、释放槽、终态 cancelled。
 env, state = fake_env(), new_scheduler()
 goal_id = assert(scheduler.submit_goal(state, {kind = "navigate", target = {kind = "point", x = 1, y = 1}}, env.now))
@@ -269,7 +281,7 @@ for _, path in ipairs({"bot/agent_scheduler.lua", "bot/agent_movement.lua"}) do
 end
 
 -- 正式入口联动：同图跟随只持有一个移动任务。撤下续订或取消都不能留下追人的移动槽。
-for _, ending in ipairs({"expired", "idle", "maintenance", "cancel"}) do
+for _, ending in ipairs({"expired", "idle", "maintenance", "cancel", "long_frames"}) do
     local e = fake_env()
     local fixture = dofile("bot/test/fixtures/synthetic.lua")
     local scene = {ready = true, map_id = fixture.map_id, scene_generation = 1, character_id = 5,
@@ -288,6 +300,7 @@ for _, ending in ipairs({"expired", "idle", "maintenance", "cancel"}) do
     local s, m = context("scheduler"), context("movement")
     local receipt
     s.state.controller, m.state.controller = "scheduler", "scheduler"
+    m.state.scheduler = "scheduler"
     s.tick.session_status = function(id)
         assert(id == "movement")
         return {status = "running", accepted_return_reason = receipt}
@@ -316,7 +329,15 @@ for _, ending in ipairs({"expired", "idle", "maintenance", "cancel"}) do
     end
     actor.x = 10
     assert(tick(6.1).phase == "executing" and held == "right" and s.state.agent.next_task == 1)
-    if ending == "expired" then
+    local finish = 6.2
+    if ending == "long_frames" then
+        for _, t in ipairs({10.1, 50.1, 156.1}) do
+            assert(tick(t).reason == "executor_recheck" and not held and receipt.state == "running")
+        end
+        assert(tick(156.2).phase == "executing" and held == "right" and s.state.agent.next_task == 1)
+        finish = 156.3
+        e.publish("agent.goal.request", {kind = "idle", epoch = "stop"})
+    elseif ending == "expired" then
         e.facts["agent.goal.request"] = nil
         assert(tick(6.15).phase == "waiting_task" and not held)
         e.publish("agent.goal.request", request)
@@ -327,7 +348,7 @@ for _, ending in ipairs({"expired", "idle", "maintenance", "cancel"}) do
     else
         e.publish("agent.goal.request", {kind = ending, epoch = "stop"})
     end
-    assert(tick(6.2).phase == "stopped" and not held, ending)
+    assert(tick(finish).phase == "stopped" and not held, ending)
     assert(not s.state.agent.slots.owners.move and e.facts["agent.goal.status"].value.state == "cancelled", ending)
 end
 

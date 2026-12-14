@@ -160,6 +160,10 @@ for _, interval in ipairs({0.6, 1, 1.5, 2.9759868}) do
     e.mobs(1, 0, 0)
     local casts = e.casts
     assert(e.step(3, interval).phase == "fight" and e.casts > casts and not e.direction)
+    for i = 1, 5 do
+        e.mobs(i % 2, 6, 0)
+        assert(e.step(1, interval).reason == "nearby" and not e.direction, "有怪后须重新确认连续空区")
+    end
     assert(e.moves == 1 and e.accepts == 1)
     e.cancel(interval)
     assert(e.status().state == "cancelled" and not e.skill and not e.direction)
@@ -217,7 +221,7 @@ do
     local old = delayed.step(24)
     assert(old.phase == "travel" and delayed.direction == "right")
     delayed.c.x = -1200
-    for _, interval in ipairs({40, 106, 163}) do
+    for _, interval in ipairs({3, 3, 40, 106, 163}) do
         local paused = delayed.step(1, interval)
         assert(delayed.status().state == "active" and not delayed.skill and not delayed.direction)
         assert(paused.phase == "paused" and paused.reason == "executor_recheck" and not paused.x)

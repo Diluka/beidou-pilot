@@ -103,8 +103,11 @@ local function publish_task(state, task, env)
     if spec.controller then
         value.controller, value.request_kind, value.epoch = spec.controller, spec.request_kind, spec.epoch
         value.request_id, value.worker = spec.request_id, env.workers[task.executor]
+        -- 大量指定对象已经随主控请求发送，重复打包会挤掉任务身份并超过 1024 字节。
+        value.object_ids = nil
+        if not value.hunt and env.hold_input then value.hold_input = true end
     end
-    env.publish(protocol.task_topic(task.executor), value, state.config.task_ttl_ms)
+    return env.publish(protocol.task_topic(task.executor), value, state.config.task_ttl_ms)
 end
 
 local function publish_control(state, task, action, env)
@@ -300,7 +303,7 @@ local function check_liveness(state, env)
     local expired = elapsed >= protocol.ACK_TTL_MS / 1000
     local gap = env.now - (state.last_step or env.now)
     -- 同一请求只有在连续慢拍、且每次仍处于失联期限内，才能按轮次而非墙钟复核。
-    local slow = expired and elapsed <= stale_ms / 1000 and env.workers ~= nil and gap >= protocol.ACK_TTL_MS / 1000
+    local slow = expired and elapsed < stale_ms / 1000 and env.workers ~= nil and gap >= protocol.ACK_TTL_MS / 1000
     for _, id in ipairs(state.task_order) do
         local task = state.tasks[id]
         if task and task.state == "active" then
@@ -312,7 +315,8 @@ local function check_liveness(state, env)
                 -- 单次停顿不消耗缺席预算。连续低帧率下每次派发仍有一次实际处理机会，
                 -- 未回应的一轮最多计入任务有效期，不能无限免除缺席。
                 local missed = env.workers and task.missed_gap and not seen and math.min(gap, state.config.task_ttl_ms / 1000) or 0
-                task.last_seen = task.last_seen + gap - missed
+                -- 换图时入口可能已经按本拍重开过门确认窗口，不能再把它推到未来。
+                task.last_seen = math.min(env.now, task.last_seen + gap - missed)
                 if hunt and (not slow or not task.slow or not seen) then goal.recheck_at = now end
             end
             task.missed_gap, task.slow = expired and not seen, slow
@@ -328,6 +332,7 @@ local function check_liveness(state, env)
     end
     state.last_step, state.last_real_step = env.now, now
     env.slow_frame = elapsed >= protocol.STATE_TTL_MS / 1000
+    env.hold_input = elapsed >= stale_ms / 1000
 end
 
 local function activate_pending(state, env)
@@ -410,7 +415,8 @@ function M.step(state, env)
         local task = state.tasks[id]
         if task and task.state == "active" then
             publish_control(state, task, "run", env)
-            publish_task(state, task, env)
+            local ok, reason = publish_task(state, task, env)
+            if ok == false then complete_task(state, task, "failed", reason or "task_publish_failed", env) end
         end
     end
     return true

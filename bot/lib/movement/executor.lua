@@ -356,7 +356,7 @@ local function read_task(env)
     if type(fact) ~= "table" or type(fact.value) ~= "table" then return nil end
     local value = fact.value
     if value.executor ~= "movement" or type(value.task_id) ~= "string" then return nil end
-    if not protocol.current_task(env, value) then return nil end
+    if not protocol.current_task(env, value, fact.session_id) then return nil end
     return {fact = fact, value = value}
 end
 
@@ -1046,6 +1046,9 @@ local function tick(state, env, task)
     end
     local ml = state.edge_state and state.edge_state.ml
     local portal = ml and ml.edge.kind == "portal" and ml
+    if task.value.hold_input and not (portal and portal.pressed_at) then
+        return wait_for_input(state, env, "holding", "executor_recheck")
+    end
     if (task.value.scene_generation and task.value.scene_generation ~= world.scene_generation)
         or (portal and state.graph_generation ~= world.scene_generation) then
         -- 不能让重建地形清掉待确认的门，继而在新场景重按。

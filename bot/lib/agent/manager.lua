@@ -47,7 +47,7 @@ local function now_of(context)
     return type(time) == "number" and time or 0
 end
 
-local function read_source(context, entry)
+local function read_source(context, entry, scheduler)
     local root = context.plugin_root
     if type(root) ~= "string" or root == "" then root = "/opt/beidou-pilot/bot/" end
     if root:sub(-1) ~= "/" then root = root .. "/" end
@@ -57,7 +57,8 @@ local function read_source(context, entry)
     file:close()
     if type(source) ~= "string" or source == "" then return nil, "source_invalid" end
     -- 无论主控是否限时，托管会话都不能比本次主控活得更久。
-    source = source .. string.format('\nreturn require("lib.agent.protocol").bounded(main, %q)\n', context.tick.script_id)
+    source = source .. string.format('\nreturn require("lib.agent.protocol").bounded(main, %q, %q)\n',
+        context.tick.script_id, scheduler)
     return source
 end
 
@@ -125,7 +126,13 @@ local function step_sessions(context, state, now)
             end
         end
         if now < (entry.next_at or 0) then goto continue end
-        local source, reason = read_source(context, spec.entry)
+        -- Runtime 按创建顺序调用。执行会话必须在所属调度器之后入队，不能抢在续订之前运行。
+        local scheduler
+        if spec.id ~= "agent:scheduler" then
+            scheduler = state.sessions["agent:scheduler"].session_id
+            if not scheduler then goto continue end
+        end
+        local source, reason = read_source(context, spec.entry, scheduler)
         if not source then
             entry.next_at = now + SESSION_RESTART_DELAY
             publish_session_event(context, spec, nil, reason or "source_unavailable")

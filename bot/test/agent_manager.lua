@@ -160,7 +160,18 @@ local function assert_scheduled(request, expected)
     local task = sent["agent.task.combat"]
     assert(task.controller == parent and task.worker == workers.combat and task.dispatch == 1)
     assert(task.mob_ids == expected and task.map_id == request.map_id and task.request_id == request.request_id)
+    if request.object_ids then
+        assert(not task.object_ids and task.mode == "objects")
+        local env = {controller = parent, scheduler = workers.scheduler, script_id = workers.combat,
+            read = function(topic) if topic == "agent.goal.request" then return {value = request, session_id = parent} end end}
+        assert(not protocol.current_task(env, task, "old-scheduler"))
+        assert(protocol.current_task(env, task, workers.scheduler).object_ids == request.object_ids)
+    end
 end
+local objects = {}
+for i = 1, 58 do objects[i] = 1000000000 + i end
+assert_scheduled({kind = "combat", request_id = ("r"):rep(32), command_id = ("r"):rep(32), mode = "objects",
+    object_ids = table.concat(objects, ","), map_id = 104040000, selection_epoch = 12000.4567, skill_id = 4001344})
 local original_id = mobs[1].template_id
 mobs[1].template_id = full_ids[1]
 for _, mode in ipairs({"area_single", "area_continuous"}) do

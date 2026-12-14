@@ -393,6 +393,7 @@ local function direct(goal, env)
         -- 不能退回反复等待过期的 area_empty；保留先清附近和空区二次确认。
         local local_area = nearby_field(c, here, a)
         if #fields.members(s.graph, world, local_area, s.skipped, s.types) > 0 then
+            s.slow_empty = nil
             return issue(goal, env, "fight", "nearby", local_area)
         end
         if not s.slow_empty then

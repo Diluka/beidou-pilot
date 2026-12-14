@@ -125,7 +125,7 @@ assert(#state_results(env) == result_count, "terminal task must not be replayed 
 do
     local e, s = fake_env(), {}
     local ack = protocol.ack_topic("movement")
-    e.controller = e.script_id
+    e.controller, e.scheduler = e.script_id, e.script_id
     set_task(e, {dispatch = 1, controller = e.controller, worker = e.script_id, request_kind = "navigate", request_id = "walk"})
     e.facts["agent.goal.request"] = {kind = "navigate", request_id = "walk"}
     local task = e.facts[TASK_TOPIC]

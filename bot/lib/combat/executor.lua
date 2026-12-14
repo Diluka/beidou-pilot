@@ -191,7 +191,9 @@ local function read_task(env)
     if type(fact) ~= "table" or type(fact.value) ~= "table" then return nil end
     local value = fact.value
     if value.executor ~= "combat" or type(value.task_id) ~= "string" then return nil end
-    if not protocol.current_task(env, value) then return nil end
+    local request = protocol.current_task(env, value, fact.session_id)
+    if not request then return nil end
+    if value.controller and value.mode == "objects" then value.object_ids = request.object_ids end
     return value
 end
 
@@ -650,6 +652,11 @@ local function tick(state, env, task)
     end
     state.task_missing_since = nil
     state.can_engage, state.hunt_count, state.hold_position, state.route_target_id = nil, nil, nil, nil
+    if task.hold_input then
+        release_skill(env)
+        publish_state(state, env, "paused", "executor_recheck")
+        return true
+    end
     if task.positioning and env.now - state.progress_at > STALL_SECONDS then
         finish(state, env, "failed", state.reason == "attack_stance_unavailable" and state.reason or "attack_stalled")
         return true

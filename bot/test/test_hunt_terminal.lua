@@ -160,6 +160,32 @@ step(now + 0.03, "stop"); execute()
 assert(not held.skill and not held.direction and casts == before)
 assert(schedule().state == "cancelled")
 assert(state.hunt.reason == "cancelled" and scheduler.state.agent.next_goal == 5)
+
+-- Runtime 只追加插件。调度重启的第一轮是旧执行器在前，不能等到每轮派发都过期才发现。
+step(now + 0.1, "restart"); schedule(); execute()
+local old_id = id
+session.status = "completed"
+step(now + 1.5)
+id = state.sessions["agent:scheduler"].session_id
+assert(id ~= old_id)
+session, scheduler = sessions[id], context(id)
+for _, ctx in pairs(actors) do
+    local old = sessions[ctx.tick.script_id]
+    local done, why = old.entry.main(ctx)
+    assert(done == "done" and why == "scheduler_changed")
+    old.status = "completed"
+end
+step(now + 1.5); schedule()
+for role, ctx in pairs(actors) do
+    local fresh = state.sessions["agent:" .. role].session_id
+    assert(fresh and fresh ~= ctx.tick.script_id)
+    actors[role] = context(fresh)
+end
+before = casts
+for _ = 1, 6 do step(now + 1.5); schedule(); execute() end
+assert(casts > before and state.active_request.request_id == "restart" and scheduler.state.agent.next_goal == 1)
+step(now + 0.1, "stop"); schedule(); execute()
+assert(not held.skill and not held.direction)
 sessions[main.tick.script_id].status = "cancelled"
 local done, why = session.entry.main(scheduler)
 assert(done == "done" and why == "manager_ended")
