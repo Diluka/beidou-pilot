@@ -2,6 +2,8 @@
 """Install and control the companion bot through the workbench CLI."""
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 import re
@@ -33,6 +35,167 @@ LEGACY = {
     "metrics": "metrics_enabled", "map_heat": "map_heat_enabled", "refuge": "idle_refuge_delay",
 }
 TARGETS = {112, 122, 132, 212, 222, 232, 312, 322, 412, 422, 512, 522}
+
+
+@contextmanager
+def lifecycle(role):
+    # 与 workbench open/rebuild/close 共用同一把锁。不能在归档后重新建出原角色目录。
+    lock = role / "runtime/default/lifecycle.lock"
+    if not role.is_dir() or lock.resolve() != lock or (lock.exists() and not lock.is_file()):
+        raise ValueError("工作台须为所属分区内的现存目录，运行目录不能是链接。")
+    (role / "runtime").mkdir(exist_ok=True)
+    lock.parent.mkdir(exist_ok=True)
+    with lock.open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("该工作台正在启停或维护，请稍后重试。") from error
+        if not os.path.samefile(lock, handle.fileno()):
+            raise ValueError("工作台已变更，请刷新列表。")
+        yield
+
+
+def require_stopped(role, archive):
+    zone = role.parent.name
+    unknown = "无法确认工作台已停止，请核对容器状态后重试。"
+    try:
+        result = subprocess.run(
+            [str(ROOT / "workbenches/workbench"), "list", zone, "--status-json"],
+            capture_output=True, text=True, timeout=15,
+        )
+        payload = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise ValueError(unknown) from error
+    if not isinstance(payload, dict) or payload.get("ok") is not True or not isinstance(payload.get("data"), dict):
+        raise ValueError(unknown)
+    rows = payload["data"].get("workbenches")
+    if not isinstance(rows, list):
+        raise ValueError(unknown)
+    matches = [row for row in rows if isinstance(row, dict) and row.get("id") == f"{zone}/{role.name}"]
+    if len(matches) != 1:
+        raise ValueError(unknown)
+    row = matches[0]
+    if row.get("status") == "running" or row.get("running") is True:
+        raise ValueError("客户端仍在运行，请先退出客户端。")
+    if (
+        row.get("status") != "stopped" or row.get("running") is not False or row.get("error", "") is not None
+        or row.get("environment") != zone or row.get("name") != role.name
+    ):
+        raise ValueError(unknown)
+    if row.get("container_id", "") is None and row.get("docker_state", "") is None:
+        return
+    if not isinstance(row.get("container_id"), str) or not row["container_id"] or row.get("docker_state") != "exited":
+        raise ValueError(unknown)
+    if archive:
+        raise ValueError("工作台仍有关联容器，请先用 workbench 的 close 命令清理后再删除。")
+
+
+def backup_directory(role, category):
+    parent = role.parents[1] / category
+    if parent.resolve() != parent:
+        raise ValueError("备份目录不能是符号链接。")
+    parent.mkdir(mode=0o700, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime())
+    batch = Path(tempfile.mkdtemp(prefix=stamp, dir=parent))
+    zone = batch / role.parent.name
+    zone.mkdir(mode=0o700)
+    return zone / role.name
+
+
+def repair_role(role):
+    # 只读取和替换本工作台的配置。账号是用户输入，不从历史运行快照反推，也不重写。
+    account = role / "account.json"
+    bot = role / "bot"
+    settings = role / "workbench.json"
+    config = bot / "config.conf"
+    obsolete = [role / "server.json", role / "resources.json"]
+    for path in [settings, config, *obsolete]:
+        if path.resolve() != path or (path.exists() and not path.is_file()):
+            raise ValueError("工作台配置须为普通文件，不支持符号链接。")
+    for path in (role / "scripts", bot / "queue/done", bot / "queue/rejected", bot / "maps"):
+        if path.resolve() != path or (path.exists() and not path.is_dir()):
+            raise ValueError("脚本或机器人目录无效，请先核对文件和符号链接。")
+    try:
+        profile = json.loads(account.read_text(encoding="utf-8"))
+    except ValueError:
+        profile = None
+    invalid = "账号配置损坏，请人工核对账号、密码和角色绑定，不会自动重置。"
+    if not isinstance(profile, dict) or "username" not in profile:
+        raise ValueError(invalid)
+    for key in ("username", "password"):
+        if key in profile:
+            value = profile[key]
+            if not isinstance(value, str) or not value.strip() or any(ord(c) < 32 for c in value):
+                raise ValueError(invalid)
+    for key, low, high in (("character_id", 1, 2147483647), ("world", 0, 255), ("channel", 0, 255)):
+        if key in profile and (type(profile[key]) is not int or not low <= profile[key] <= high):
+            raise ValueError(invalid)
+    changes = []
+    replacements = {}
+    if settings.exists():
+        try:
+            raw = json.loads(settings.read_text(encoding="utf-8"))
+        except ValueError:
+            raw = None
+        valid = {}
+        if isinstance(raw, dict):
+            for key, value in raw.items():
+                if key == "timeout" and type(value) in (int, float) and 5 <= value <= 180:
+                    valid[key] = value
+                elif key in ("ref", "bridge_artifact", "cache_dir") and isinstance(value, str) and value.strip():
+                    if "\0" not in value and (key != "cache_dir" or value.startswith("/")):
+                        valid[key] = value
+        if valid != raw:
+            replacements[settings] = (json.dumps(valid, indent=2) + "\n").encode()
+            changes.append("清理工作台的过时或无效字段" if isinstance(raw, dict) else "恢复默认工作台配置")
+    if config.exists():
+        original = config.read_bytes()
+        # 仅补全有明确来源的开关；不走 settings --save，避免启用邮箱或覆盖职业、用户偏好。
+        values = dict(line.removesuffix("\r").split("=", 1) for line in original.decode("utf-8").split("\n") if "=" in line)
+        additions = []
+        for key, source in {**LEGACY, "coordination": "coordination"}.items():
+            if f"manage_{key}" in values or source not in values:
+                continue
+            raw = values[source]
+            if key == "coordination":
+                active = raw == "auto"
+            elif key == "refuge" and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw.strip()):
+                active = float(raw) > 0
+            elif raw.strip() in ("0", "1"):
+                active = raw.strip() == "1"
+            else:
+                continue  # 不猜测非标准旧值的含义，保留原读取规则。
+            additions.append(f"manage_{key}={int(active)}\n")
+        if additions:
+            replacements[config] = original + (b"" if original.endswith(b"\n") else b"\n") + "".join(additions).encode()
+            changes.append(f"迁移 {len(additions)} 项旧托管开关")
+    moved = [path for path in obsolete if path.exists()]
+    backup = None
+    if replacements or moved:
+        backup = backup_directory(role, ".backups")
+        backup.mkdir(mode=0o700)
+        for path in replacements:
+            copy = backup / path.relative_to(role)
+            copy.parent.mkdir(mode=0o700, exist_ok=True)
+            copy.write_bytes(path.read_bytes())
+            copy.chmod(0o600)
+        for path in moved:
+            path.rename(backup / path.name)
+            changes.append(f"移出角色目录中已弃用的 {path.name}")
+        for path, content in replacements.items():
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+                file.write(content)
+            os.replace(file.name, path)
+    if account.stat().st_mode & 0o7777 != 0o600:
+        account.chmod(0o600)
+        changes.append("修正账号文件权限为 0600")
+    if not (role / "scripts").is_dir():
+        (role / "scripts").mkdir()
+        changes.append("补齐脚本目录")
+    if (bot / "queue/done").is_dir() and (bot / "queue/rejected").is_dir() and not (bot / "maps").is_dir():
+        prepare_bot(bot)
+        changes.append("补齐已启用机器人的地图目录")
+    return backup, changes
 
 
 def prepare_bot(bot):
@@ -276,7 +439,7 @@ def main(argv=None):
     settings = sub.add_parser("settings", help="查看或保存工作台托管设置")
     settings.add_argument("name")
     settings.add_argument("--save", metavar="JSON")
-    for command in ("install", "start", "status", "ready", "stop", "logs", "targets"):
+    for command in ("archive", "repair", "install", "start", "status", "ready", "stop", "logs", "targets"):
         item = sub.add_parser(command)
         item.add_argument("name")
         if command == "logs":
@@ -316,9 +479,34 @@ def main(argv=None):
             return False, "workbench_status_invalid", False
         return bot_readiness(data, role / "bot/state.json", time.time_ns() // 1_000_000, report)
 
+    if args.command in ("archive", "repair"):
+        try:
+            account = role / "account.json"
+            if not account.is_file() or account.resolve() != account or account.stat().st_nlink != 1:
+                raise ValueError("请选择已有工作台，账号文件不能是链接。")
+            with lifecycle(role):
+                require_stopped(role, args.command == "archive")
+                if args.command == "archive":
+                    backup = backup_directory(role, ".trash")
+                    role.rename(backup)
+                    changes = ["已归档整个工作台，可从归档目录手动恢复"]
+                else:
+                    backup, changes = repair_role(role)
+            relative = str(backup.relative_to(role.parents[1])) if backup else None
+            print(json.dumps({"backup": relative, "changes": changes}, ensure_ascii=False))
+            return 0
+        except (OSError, UnicodeError):
+            print("工作台维护失败，请检查目录权限、配置编码与备份目录。", file=sys.stderr)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+        return 1
     if args.command == "settings":
         try:
-            result = management_settings(role, args.save)
+            if args.save is None:
+                result = management_settings(role, None)
+            else:
+                with lifecycle(role):
+                    result = management_settings(role, args.save)
         except ValueError as error:
             print(error, file=sys.stderr)
             return 1

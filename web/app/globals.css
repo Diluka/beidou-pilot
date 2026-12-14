@@ -295,8 +295,38 @@ button.ghost {
   margin: 18px 0;
 }
 
+.create-workbench {
+  margin-bottom: 7px;
+  background: rgb(216 255 62 / 5%);
+  border-color: rgb(216 255 62 / 25%);
+  color: var(--accent);
+  font-weight: 650;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.role-row {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+}
+
+.role-more {
+  flex-shrink: 0;
+  padding: 0 8px;
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+  font-size: 19px;
+}
+
+.role-more:hover:not(:disabled) { color: var(--cyan); }
+
 .role {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -306,7 +336,7 @@ button.ghost {
   text-align: left;
 }
 
-.role.active {
+.role-row.active {
   border-color: #34434d;
   background: #151c21;
 }
@@ -343,6 +373,7 @@ button.ghost {
 }
 
 .role-status {
+  white-space: nowrap;
   margin-left: auto;
   color: #64717d;
   font-family: var(--mono);
@@ -377,6 +408,37 @@ button.ghost {
 .sidebar-actions button {
   flex: 1 0 auto;
 }
+
+.workbench-dialog {
+  width: min(510px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: clamp(16px, 4vw, 26px);
+  border: 1px solid #34434d;
+  border-radius: 12px;
+  box-shadow: 0 24px 90px #000a;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.workbench-dialog::backdrop { background: rgb(2 6 9 / 75%); }
+.workbench-dialog :is(form, .maintenance-body) { display: grid; gap: 18px; }
+.workbench-dialog :is(header, footer) { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.workbench-dialog h2 { font-size: 19px; }
+.workbench-dialog h3 { font-size: 15px; margin-bottom: 4px; }
+.workbench-dialog p:not(.error-banner) { color: #afbdc9; }
+.workbench-dialog .role-id { color: var(--cyan); font: 16px var(--mono); }
+.workbench-dialog .field-label { text-transform: none; font-size: 12px; }
+.workbench-dialog ul { padding-left: 18px; margin-bottom: 10px; }
+.workbench-dialog code { color: var(--cyan); }
+.workbench-dialog .maintenance-blocked { background: var(--panel-raised); border-left: 2px solid var(--cyan); padding: 10px; }
+.workbench-dialog footer { justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 16px; }
+.workbench-dialog footer .danger:first-child { margin-right: auto; }
+.binding-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 14px; }
+.workbench-dialog input { margin-top: 5px; font-size: 14px; }
 
 .workspace {
   min-width: 0;
@@ -1107,9 +1169,9 @@ details pre {
     margin: 4px 0 0;
   }
 
-  .role {
+  .role-row, .create-workbench {
     flex: 0 0 auto;
-    width: auto;
+    margin: 0;
   }
 }
 

@@ -6,6 +6,8 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { NextRequest } from "next/server.js";
 import { POST } from "../app/api/workbenches/route.ts";
+import { POST as maintain } from "../app/api/workbenches/[environment]/[name]/maintenance/route.ts";
+import { startJob, withMaintenance } from "../lib/jobs.ts";
 import { login, sessionCookie } from "../lib/auth.ts";
 
 const origin = "https://console.example";
@@ -92,4 +94,38 @@ test("不沿符号链接写凭据；安装失败不公开半成品，允许修�
   assert.equal(existsSync(directory), false);
   copyFileSync(new URL("../../tools/botctl", import.meta.url), botctl);
   assert.equal((await post(binding)).status, 201);
+});
+
+test("工作台维护需要登录、同源和精确删除确认；与该角色作业互斥", async t => {
+  const { post, cookie, directory, botctl } = fixture(t);
+  assert.equal((await post(binding)).status, 201);
+  const params = Promise.resolve({ environment: binding.environment, name: binding.name });
+  const request = (body: unknown, headers = { origin, cookie }) => maintain(new NextRequest(
+    `${origin}/api/workbenches/dev/probe-1/maintenance`, { method: "POST", headers, body: JSON.stringify(body) },
+  ), { params });
+  const repair = { action: "repair" };
+  const archive = { action: "archive", confirmation: binding.name };
+  assert.equal((await request(archive, { origin, cookie: "" })).status, 401);
+  assert.equal((await request(archive, { origin: "https://other.example", cookie })).status, 403);
+  assert.equal((await request({ action: "archive" })).status, 400);
+  assert.equal((await request({ ...archive, confirmation: "other" })).status, 400);
+  assert.equal((await request({ action: "open" })).status, 400);
+  assert.equal((await request({ ...archive, confirmation: "a".repeat(1025) })).status, 413);
+  await withMaintenance("dev/probe-1", async () => {
+    await assert.rejects(startJob("dev/probe-1", "open", "启动", []), /运行中的/);
+    assert.match(await (await request(repair)).text(), /运行中的/);
+  });
+  assert.ok(existsSync(directory));
+  // 只替换此临时仓库的宿主入口，验证固定参数数组与对浏览器公开的字段。
+  writeFileSync(botctl, `#!/bin/sh
+test "$2" = dev/probe-1 && test "$#" = 2 || exit 1
+case "$1" in
+  archive) echo '{"backup":".trash/sample/dev/probe-1","changes":["已归档"],"private":"secret"}' ;;
+  repair) echo '{"backup":null,"changes":[]}' ;;
+  *) exit 1 ;;
+esac\n`);
+  assert.deepEqual(await (await request(repair)).json(), { ok: true, ...repair, backup: null, changes: [] });
+  assert.deepEqual(await (await request(archive)).json(), {
+    ok: true, action: "archive", backup: ".trash/sample/dev/probe-1", changes: ["已归档"],
+  });
 });

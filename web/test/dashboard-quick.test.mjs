@@ -35,6 +35,16 @@ async function dashboard(t, bot = { ready: true, reason: null }) {
   return { click, requests, render: page.render, update(next) { current = next; } };
 }
 
+test("创建入口只在工作台列表内，管理入口针对点击的角色", async t => {
+  const page = await dashboard(t);
+  const view = page.render();
+  const list = nodes(view, "nav")[0];
+  assert.equal(nodes(view, "./create-workbench").length, 1);
+  assert.equal(nodes(list, "./create-workbench")[0].props.environment, "dev");
+  nodes(list, "button").find(node => node.props["aria-label"] === "管理工作台 dev/probe").props.onClick();
+  assert.equal(nodes(page.render(), "./workbench-maintenance")[0].props.role.id, "dev/probe");
+});
+
 test("任务选择只查询工作台，复核后提交选中的任务 ID", async (t) => {
   const page = await dashboard(t, { ready: false, reason: null });
   page.click("任务");
