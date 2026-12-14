@@ -199,6 +199,7 @@ test("受理不代表出手；显示最新一轮的真实改道、战斗、等�
     ["paused", "movement_priority", /暂停.*等待当前移动结束/], ["paused", "terrain_unavailable", /暂停.*地形信息/],
     ["paused", "progress_stale", /狩猎暂停.*尚未收到最新狩猎进度/],
     ["paused", "executor_recheck", /狩猎暂停.*等待移动和战斗重新确认/],
+    ["observing", "slow_updates", /更新较慢.*暂时无法确认当前动作/],
     ["stopped", "directive_unavailable", /已停止.*无法发布狩猎指令/], ["stopped", "character_changed", /已停止.*角色已变化/],
     ["stopped", "handler_error", /已停止.*狩猎指挥异常/], ["stopped", "executor_missing", /已停止.*执行器未就绪/],
     ["stopped", "hp_floor", /已停止.*停止下限.*开始全图狩猎/],
@@ -209,7 +210,7 @@ test("受理不代表出手；显示最新一轮的真实改道、战斗、等�
     const text = JSON.stringify(render({ ...options, targets }));
     assert.match(text, message);
     assert.doesNotMatch(text, /击杀|另一轮/);
-    if (reason === "progress_stale" || reason === "executor_recheck") {
+    if (reason === "progress_stale" || reason === "executor_recheck" || reason === "slow_updates") {
       assert.doesNotMatch(text, /准备狩猎|已停止|平台 5|蓝蜗牛|已请求攻击/);
     }
     if (phase !== "stopped") {

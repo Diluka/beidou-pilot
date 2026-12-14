@@ -196,7 +196,8 @@ function M.step(ctx, env, epoch, advance, ground_only)
     end
     if target then
         target.map_id, target.scene_generation = idle.map_id, idle.generation
-        idle.goal_id, reason = scheduler.submit_goal(agent, {kind = "navigate", target = target}, now)
+        idle.goal_id, reason = scheduler.submit_goal(agent, {kind = "navigate", target = target,
+            controller = env.controller, request_kind = advance and "advance_refuge" or "idle", epoch = epoch}, now)
         if idle.goal_id then
             idle.target, reason, anchor = target, "moving_" .. target.kind, target.platform or target.rope
         end

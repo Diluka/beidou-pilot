@@ -7,7 +7,7 @@ import type { MobSelection } from "./combat-form";
 
 const phases: Record<string, string> = {
   starting: "准备狩猎", fight: "清理当前区域", travel: "前往下一群", scout: "探查刷怪点",
-  wait: "等待目标", paused: "狩猎暂停", stopped: "狩猎已停止",
+  wait: "等待目标", paused: "狩猎暂停", stopped: "狩猎已停止", observing: "狩猎进度更新较慢",
 };
 
 const tactics: Record<string, string> = {
@@ -25,6 +25,7 @@ const reasons: Record<string, string> = {
   character_changed: "当前角色已变化", session_changed: "机器人会话已变化", goal_cancelled: "已取消狩猎",
   movement_priority: "等待当前移动结束", terrain_unavailable: "等待地图地形信息恢复",
   progress_stale: "尚未收到最新狩猎进度，等待更新", executor_recheck: "等待移动和战斗重新确认",
+  slow_updates: "本轮任务仍在，暂时无法确认当前动作",
   directive_unavailable: "无法发布狩猎指令，请检查机器人日志",
   executor_missing: "移动或战斗执行器未就绪", resource_unavailable: "暂时无法分配动作资源",
   handler_error: "狩猎指挥异常，请查看机器人日志", failed: "狩猎任务失败，请查看机器人日志",
@@ -59,7 +60,8 @@ export default function HuntForm({ disabled, botReady, quick, targets, acceptedI
   const hunt = another && targets.hunt?.requestId === previousId ? undefined : targets.hunt;
   const pending = !!acceptedId && !hunt;
   const active = hunt && hunt.phase !== "stopped";
-  const rechecking = hunt?.phase === "paused" && (hunt.reason === "progress_stale" || hunt.reason === "executor_recheck");
+  const rechecking = hunt?.phase === "observing" ||
+    (hunt?.phase === "paused" && (hunt.reason === "progress_stale" || hunt.reason === "executor_recheck"));
   const travelling = hunt?.phase === "travel" || hunt?.phase === "scout";
   const dual = targets.huntLoadoutSupported;
   const manual = !!(skillText || (dual && areaText));

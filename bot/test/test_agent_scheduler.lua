@@ -15,7 +15,7 @@ end
 local function fake_env()
     local env = {now = 0, facts = {}, log = {}, queue = {}, seq = 0}
     function env.publish(topic, value)
-        env.facts[topic] = {value = copy(value), session_id = "scheduler"}
+        env.facts[topic] = {value = copy(value), session_id = value.session_id or "scheduler"}
         return true
     end
     function env.read(topic)
@@ -42,7 +42,8 @@ local function fake_env()
     end
     function env.touch(task_id, executor)
         executor = executor or "movement"
-        local value = {task_id = task_id, executor = executor, phase = "executing"}
+        local value = {task_id = task_id, executor = executor, phase = "executing", session_id = executor,
+            state = "running", sent_at = env.real_now or env.now}
         env.facts[protocol.ack_topic(executor)] = {value = value, session_id = executor}
         env.facts[protocol.state_topic(executor)] = {value = value, session_id = executor}
     end
@@ -154,6 +155,35 @@ do
     end
 end
 
+do
+    -- 即使站位、ACK 和结果事件都过期，也只能核销本任务的真实受理终态。
+    local e, s = fake_env(), new_scheduler()
+    local session = {status = "running"}
+    e.workers, e.session_status = {movement = "new"}, function(id) assert(id == "new"); return session end
+    local id = assert(scheduler.submit_goal(s, {kind = "navigate", request_id = "walk", controller = "main",
+        request_kind = "navigate", target = {kind = "point", x = 1, y = 2}}, 0))
+    assert(scheduler.step(s, e))
+    local task = e.read(protocol.task_topic("movement")).value
+    assert(task.request_id == "walk" and task.worker == "new" and task.controller == "main")
+    e.result(task.task_id, "arrived")
+    e.queue[1].source = "old"
+    session.return_reason = e.queue[1].value
+    e.now = 0.6
+    assert(scheduler.step(s, e) and scheduler.goal_status(s, id).state == "active")
+    for i = 1, 12 do
+        local current = e.read(protocol.task_topic("movement")).value
+        session.accepted_return_reason = {task_id = current.task_id, executor = "movement", state = "running",
+            session_id = "new", sent_at = e.now, dispatch = current.dispatch}
+        e.now = e.now + (i % 2 == 1 and 0.6 or 1.5)
+        assert(scheduler.step(s, e) and scheduler.goal_status(s, id).state == "active")
+    end
+    session.accepted_return_reason = session.return_reason
+    e.now = e.now + 106
+    assert(scheduler.step(s, e) and scheduler.goal_status(s, id).state == "done")
+    assert(e.read(protocol.control_topic("movement")).value.action == "cancel")
+    assert(scheduler.step(s, e) and #goal_events(e, "done") == 1)
+end
+
 -- 5) 取消目标：发布 cancel 控制、释放槽、终态 cancelled。
 env, state = fake_env(), new_scheduler()
 goal_id = assert(scheduler.submit_goal(state, {kind = "navigate", target = {kind = "point", x = 1, y = 1}}, env.now))
@@ -256,10 +286,19 @@ for _, ending in ipairs({"expired", "idle", "maintenance", "cancel"}) do
             events = {publish = e.event, poll = e.poll}}
     end
     local s, m = context("scheduler"), context("movement")
+    local receipt
+    s.state.controller, m.state.controller = "scheduler", "scheduler"
+    s.tick.session_status = function(id)
+        assert(id == "movement")
+        return {status = "running", accepted_return_reason = receipt}
+    end
+    e.publish(protocol.WORKERS_TOPIC, {scheduler = "scheduler", movement = "movement"})
     local function tick(now)
         s.tick.time, m.tick.time = now, now
         assert(entries["bot/agent_scheduler.lua"](s))
-        assert(entries["bot/agent_movement.lua"](m))
+        local ok, result = entries["bot/agent_movement.lua"](m)
+        assert(ok)
+        receipt = result
         return e.facts["agent.state.movement"].value
     end
     local request = {kind = "follow", request_id = "follow-1", target = other.name, target_id = other.character_id,
@@ -279,6 +318,10 @@ for _, ending in ipairs({"expired", "idle", "maintenance", "cancel"}) do
     assert(tick(6.1).phase == "executing" and held == "right" and s.state.agent.next_task == 1)
     if ending == "expired" then
         e.facts["agent.goal.request"] = nil
+        assert(tick(6.15).phase == "waiting_task" and not held)
+        e.publish("agent.goal.request", request)
+        assert(tick(6.18).phase == "executing" and held == "right" and s.state.agent.next_task == 1)
+        e.publish("agent.goal.request", {kind = "idle", epoch = "stop"})
     elseif ending == "cancel" then
         e.publish("agent.goal.cancel", {request_id = request.request_id})
     else

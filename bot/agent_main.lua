@@ -1,4 +1,4 @@
--- @tick.gear 3
+-- @tick.gear 1
 -- @tick.budget_ms 250
 -- @tick.overrun skip
 -- 手动 script start 绝对路径时，确保能按包根 require lib.*。

@@ -35,6 +35,9 @@ local function scenario(navigation, spawns, mob_ids)
     local s, id
     local m, b, events, facts = {}, {}, {}, {}
     local env = {c = c, character = c, world = world, now = 0, face = "right", accepts = 0, moves = 0, casts = 0}
+    local workers = {movement = {status = "running"}, combat = {status = "running"}}
+    env.workers = {movement = "movement", combat = "combat"}
+    env.session_status = function(key) return workers[key] end
     function env.restart(session)
         s = scheduler.new({handlers = {hunt = handler}, session_id = session})
         id = assert(scheduler.submit_goal(s, spec, env.now))
@@ -52,12 +55,12 @@ local function scenario(navigation, spawns, mob_ids)
         if fact and fact.expires > (env.real_now or env.now) then
             local result = {}
             for k,v in pairs(fact.value) do result[k] = v end
-            return {value = result}
+            return {value = result, session_id = fact.session_id}
         end
     end
     env.publish = function(topic, value, ttl)
         assert(protocol.flat(value) and #require("lib.io").encode(value) <= 1024)
-        facts[topic] = {value = value, expires = (env.real_now or env.now)+ttl/1000}
+        facts[topic] = {value = value, session_id = env.script_id, expires = (env.real_now or env.now)+ttl/1000}
         return true
     end
     env.event = function(topic, value, options)
@@ -66,7 +69,7 @@ local function scenario(navigation, spawns, mob_ids)
         if topic == "combat.accept" then env.accepts = env.accepts + 1 end
         if topic == "combat.attack" then env.attack = value end
         if topic == "movement.accept" then env.moves = env.moves + 1 end
-        events[#events+1] = {topic = topic, value = value}
+        events[#events+1] = {topic = topic, value = value, source = env.script_id}
     end
     env.poll = function() local batch = events; events = {}; return {events = batch} end
     local move_api = {move = function(d) env.direction = d; return true end,
@@ -76,15 +79,24 @@ local function scenario(navigation, spawns, mob_ids)
         if sid then assert(sid == 2001005); env.casts = env.casts + 1 end
         env.skill = sid; return true
     end}
-    function env.move_only() env.player = move_api; assert(movement.step(m, env)) end
+    function env.move_only()
+        env.player, env.script_id, env.receipt = move_api, "movement", nil
+        assert(movement.step(m, env))
+        workers.movement.accepted_return_reason = env.receipt
+    end
+    function env.fight_only()
+        env.player, env.script_id, env.receipt = skill_api, "combat", nil
+        assert(combat.step(b, env))
+        workers.combat.accepted_return_reason = env.receipt
+    end
     function env.step(n, interval, offline)
         for _ = 1, n or 1 do
             env.now = env.now + (interval or 0.05)
             if env.real_now then env.real_now = env.real_now + (interval or 0.05) end
-            env.player = nil -- 指挥层不持有 player。
+            env.player, env.script_id = nil, "scheduler" -- 指挥层不持有 player。
             assert(scheduler.step(s, env))
             if offline ~= "movement" and offline ~= "both" then env.move_only() end
-            if offline ~= "combat" and offline ~= "both" then env.player = skill_api; assert(combat.step(b, env)) end
+            if offline ~= "combat" and offline ~= "both" then env.fight_only() end
         end
         return facts[orders.TOPIC].value
     end
@@ -129,6 +141,49 @@ for _, paused in ipairs({false, true}) do
     assert(slow.status().state == "active" and slow.moves == 1 and slow.accepts == 1, slow.status().reason)
     assert(not slow.direction and (not paused or not slow.skill and slow.casts == casts))
     slow.cancel()
+end
+
+-- 位置和战斗反馈已经过期，不能一直清空的附近。超过心跳周期时首拍必须停手，
+-- 之后每次只用两端刚处理的同一轮回执，重新观察战场，不重发 Goal。
+for _, interval in ipairs({0.6, 1, 1.5, 2.9759868}) do
+    local e = scenario()
+    e.mobs(1, 0, 0)
+    local initial = e.step(8)
+    assert(e.skill)
+    e.mobs(0, 6, 0)
+    local first = e.step(1, interval)
+    if interval >= 1 then assert(first.reason == "executor_recheck" and not e.skill and not e.direction) end
+    local travel = e.step(3, interval)
+    assert(travel.phase == "travel" and e.direction == "right" and travel.goal_id == initial.goal_id)
+    e.mobs(0, 0, 5)
+    assert(e.step(2, interval).phase == "travel" and e.direction == "left")
+    e.mobs(1, 0, 0)
+    local casts = e.casts
+    assert(e.step(3, interval).phase == "fight" and e.casts > casts and not e.direction)
+    assert(e.moves == 1 and e.accepts == 1)
+    e.cancel(interval)
+    assert(e.status().state == "cancelled" and not e.skill and not e.direction)
+end
+
+-- 不能靠历史成功、错误来源或实际没提交的返回值拼出双确认。
+for _, role in ipairs({"movement", "combat"}) do
+    for _, key in ipairs({"task_id", "dispatch", "session_id", "scene_generation", "executor", "map_id", "state"}) do
+        local e = scenario()
+        e.mobs(1, 0, 0)
+        e.step(8)
+        assert(e.step(1, 1.5).reason == "executor_recheck")
+        local worker = e.session_status(role)
+        local receipt = worker.accepted_return_reason
+        worker.return_reason = receipt
+        worker.accepted_return_reason = {}
+        for k,v in pairs(receipt) do worker.accepted_return_reason[k] = v end
+        worker.accepted_return_reason[key] = "wrong"
+        assert(e.step(1, 1.5, role).reason == "executor_recheck" and not e.direction and not e.skill, key)
+        worker.accepted_return_reason = receipt
+        assert(e.step(1, 1.5, role).reason == "executor_recheck" and not e.direction and not e.skill, key)
+        e.step(4, 1.5, role)
+        assert(e.status().reason == "executor_missing", key)
+    end
 end
 
 -- 最后一拍之后只剩旧的 ACK 和状态；重读旧事实不能从读取时刻再多给一次超时。

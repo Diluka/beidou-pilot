@@ -121,6 +121,40 @@ local result_count = #state_results(env)
 for _ = 1, 10 do step(env, state) end
 assert(#state_results(env) == result_count, "terminal task must not be replayed from a stale task fact")
 
+-- 普通任务每次续订都确认。共享任务失效时只放键，不能给缺席、已到达或旧任务报活。
+do
+    local e, s = fake_env(), {}
+    local ack = protocol.ack_topic("movement")
+    e.controller = e.script_id
+    set_task(e, {dispatch = 1, controller = e.controller, worker = e.script_id, request_kind = "navigate", request_id = "walk"})
+    e.facts["agent.goal.request"] = {kind = "navigate", request_id = "walk"}
+    local task = e.facts[TASK_TOPIC]
+    e.real_now = 1
+    step(e, s)
+    assert(e.facts[ack].sent_at == 1 and e.calls[#e.calls].direction == "right")
+    task.dispatch, e.real_now = 2, 1.1
+    step(e, s)
+    assert(e.facts[ack].sent_at == 1.1 and e.receipt.dispatch == 2)
+    e.facts[ack], e.facts[TASK_TOPIC] = nil, nil
+    e.now, e.real_now = 40, 41
+    step(e, s)
+    assert(s.phase == "waiting_task" and e.calls[#e.calls].stop == "owned" and not e.facts[ack])
+    assert(not s.plan and not s.edge_state)
+    e.world.character.x = 94
+    task.dispatch, e.real_now, e.facts[TASK_TOPIC] = 3, 41.1, task
+    e.facts["agent.goal.request"] = {kind = "idle"}
+    step(e, s)
+    assert(s.phase == "waiting_task" and e.calls[#e.calls].stop == "owned" and not e.facts[ack])
+    e.facts["agent.goal.request"] = {kind = "navigate", request_id = "walk"}
+    step(e, s)
+    assert(e.facts[ack].sent_at == 41.1 and e.calls[#e.calls].direction == "left")
+    e.facts[ack], e.world.character.x = nil, 60
+    step(e, s)
+    assert(e.receipt.status == "arrived" and e.receipt.task_id == task.task_id and not e.facts[ack])
+    step(e, s)
+    assert(#state_results(e) == 1 and not e.facts[ack])
+end
+
 -- 2) 世界观察不可用：不发输入、只等待，不产生终态。
 env, state = fake_env(), {avoid = {}}
 env.world.ready = false
@@ -235,6 +269,28 @@ c.y, c.on_rope, c.on_ground = -85, false, true
 step(env, state)
 assert(not next(state.avoid), "crossing the rope top between ticks must not block a successful climb")
 
+-- 同一跳抓若跨过宿主长帧，未确认落点时撤下旧的上键和跳跃，落地后按真实位置收尾。
+do
+    local e, s = fake_env(), {}
+    e.scene, e.movement, e.velocity = env.scene, env.movement, env.velocity
+    e.real_now, e.world.map_id = 1, 104040000
+    local actor = e.world.character
+    actor.x, actor.y, actor.on_rope = 640, 215, false
+    local held
+    e.player.jump = function(value) held = value ~= false; return true end
+    e.player.stop = function(scope) assert(scope == "owned"); held = false; return true end
+    set_task(e, {goal_kind = "platform", platform = 6, x = 630, y = -85})
+    step(e, s)
+    assert(s.edge_state.ml.phase == "grab_flight" and held)
+    e.now, e.real_now = 106, 107
+    actor.x, actor.y, actor.on_ground = 674, 138, false
+    step(e, s)
+    assert(not s.plan and not held and not e.calls[#e.calls].direction and not next(s.avoid))
+    actor.x, actor.y, actor.on_ground = 631, -85, true
+    step(e, s)
+    assert(e.receipt.status == "arrived" and e.receipt.elapsed_ms >= 106000)
+end
+
 local function follow(e, target)
     set_task(e, {goal_kind = "follow", request_id = "leg-1", target = "Alice", target_id = 7,
         follow_distance = 80, stop_distance = 40, map_id = e.world.map_id, scene_generation = 1})
@@ -323,6 +379,14 @@ c.y = 120
 step(env, state)
 assert(state.plan == climb and env.calls[#env.calls].direction == "up" and #state_results(env) == 0)
 
+-- 真正的长帧后不能沿用停顿前的上攀动作，回到地面后按队友新位置转向。
+env.real_now = 1
+step(env, state)
+env.real_now, env.now = 107, 106
+c.x, c.y, c.on_rope, c.on_ground, target.x = 640, 215, false, true, 310
+step(env, state)
+assert(state.plan ~= climb and env.calls[#env.calls].direction == "left" and not state_results(env)[1])
+
 -- 触发同图门后，即使目标已经回头，也必须等完成本次落地观察，不能再次按门。
 env, state = fake_env(), {}
 local village = dofile("bot/test/fixtures/map_100000000.lua")
@@ -336,16 +400,21 @@ env.movement = function() return {max_speed = 125, max_jump_height = 77} end
 c = env.world.character
 c.x, c.y, target.x, target.y = 5801, 454, -377, 273
 follow(env, target)
+env.real_now = 1
 step(env, state)
 env.now = 0.2
 step(env, state)
 assert(state.edge_state.ml.phase == "press" and env.calls[#env.calls].direction == "up")
+env.real_now, env.now = 41, 40
 target.x, target.y = 5801, 454
 step(env, state)
 assert(state.edge_state.ml.phase == "wait" and not env.calls[#env.calls].direction)
 c.x, c.y = -377, 274
 step(env, state)
 assert(not state.plan and not state_results(env)[1])
+local ups = 0
+for _, call in ipairs(env.calls) do if call.direction == "up" then ups = ups + 1 end end
+assert(ups == 1, "a dispatched portal must not be pressed again after a frame gap")
 step(env, state)
 assert(state.params.x == target.x and state.edge_state.ml.phase == "settle")
 env.world.map_id = 104000000

@@ -138,11 +138,16 @@ assert(loadfile("bot/agent_scheduler.lua", "t", schedule))()
 local protocol = require("lib.agent.protocol")
 local function assert_scheduled(request, expected)
     local sent = {}
+    local parent = ("d"):rep(32)
+    local workers = {scheduler = ("a"):rep(32), movement = ("b"):rep(32), combat = ("c"):rep(32)}
     assert(protocol.flat(request) and #mailbox.encode(request) <= 1024)
     assert(schedule.main({
-        state = {}, tick = {time = 30, script_id = string.rep("a", 32)},
+        state = {controller = parent}, tick = {time = 30, script_id = workers.scheduler},
         shared = {
-            read = function(topic) if topic == "agent.goal.request" then return {value=request} end end,
+            read = function(topic)
+                if topic == "agent.goal.request" then return {value = request, session_id = parent} end
+                if topic == protocol.WORKERS_TOPIC then return {value = workers, session_id = parent} end
+            end,
             publish = function(topic, value)
                 assert(protocol.flat(value) and #mailbox.encode(value) <= 1024, topic)
                 sent[topic] = value
@@ -153,6 +158,7 @@ local function assert_scheduled(request, expected)
     }))
     assert(sent["agent.goal.status"].state == "active")
     local task = sent["agent.task.combat"]
+    assert(task.controller == parent and task.worker == workers.combat and task.dispatch == 1)
     assert(task.mob_ids == expected and task.map_id == request.map_id and task.request_id == request.request_id)
 end
 local original_id = mobs[1].template_id

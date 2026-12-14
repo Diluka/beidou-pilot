@@ -27,6 +27,7 @@ local function env_of(context, now)
         real_now = context.tick.time,
         character = context.game.character,
         script_id = context.tick and context.tick.script_id,
+        controller = context.state.controller,
         player = context.game.player,
         navigation = function()
             local terrain = context.scene and context.scene.terrain
@@ -62,7 +63,7 @@ function main(context)
     local now = protocol.active_time(context)
     if not now then
         context.game.player.stop("owned")
-        return true
+        return true, context.state.result
     end
     local state = context.state
     state.combat = state.combat or {}
@@ -76,5 +77,5 @@ function main(context)
         })
         return "done"
     end
-    return true
+    return true, protocol.receipt(state, env)
 end
