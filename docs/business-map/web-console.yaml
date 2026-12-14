@@ -40,11 +40,14 @@ nodes:
         description: 把宿主私有状态目录挂载为单写者会话存储。
   - id: web-console.management
     kind: scenario
-    name: 绑定已有角色并设置托管范围
-    summary: 按分区和工作台绑定账号角色，启动前或运行中设置权限；保存结果和主控实际生效状态分开核实。
-    aliases: [创建工作台, 托管设置, 仅狩猎, 自动练级, 全权托管, 自定义]
+    name: 管理角色工作台与托管范围
+    summary: 在分区列表创建、重建或归档工作台；启动前或运行中设置权限，分别核实保存结果和主控实际生效状态。
+    aliases: [创建工作台, 重建工作台, 删除工作台, 托管设置, 仅狩猎, 自动练级, 全权托管, 自定义]
     anchors:
       - {kind: file, value: web/app/create-workbench.tsx, description: 在当前分区提交已有账号与角色绑定。}
+      - {kind: file, value: web/app/workbench-maintenance.tsx, description: 从列表行核对身份、确认删除、查看备份及结果。}
+      - {kind: file, value: 'web/app/api/workbenches/[environment]/[name]/maintenance/route.ts', description: 验证请求及删除确认，排除同角色作业。}
+      - {kind: symbol, file: tools/botctl, value: repair_role, description: 停机后备份并修复当前工作台的配置。}
       - {kind: symbol, file: web/lib/create-workbench.ts, value: createWorkbench, description: 独占创建角色目录，初始化邮箱后才发布账号文件。}
       - {kind: file, value: web/app/management-panel.tsx, description: 区分草稿、保存结果、当前主控回报和角色实际攻击能力。}
       - {kind: file, value: web/lib/management.ts, description: 展示实际开关组合、预设和职业选择。}
@@ -141,7 +144,7 @@ nodes:
         description: 控制台高权限边界与部署要求。
 relations:
   - {from: web-console.management, type: part_of, to: web-console, summary: 操作者可以在启动前选定角色和托管范围。}
-  - {from: web-console.management, type: constrained_by, to: web-console.access-boundary, summary: 创建和保存都要求登录并校验同源。}
+  - {from: web-console.management, type: constrained_by, to: web-console.access-boundary, summary: 创建、重建、删除和保存都要求登录并校验同源。}
   - {from: web-console.management, type: constrained_by, to: companion-bot.permissions, summary: 预设和逐项修改控制同一组权限。}
   - {from: web-console.login, type: part_of, to: web-console, summary: 登录会话为控制台管理能力提供认证入口。}
   - {from: web-console.session, type: part_of, to: web-console, summary: 控制台拥有随机会话的创建、恢复和撤销生命周期。}
@@ -161,12 +164,17 @@ relations:
   - {from: web-console.hunt-analysis, type: constrained_by, to: web-console.access-boundary, summary: 登录后按工作台身份查阅报告。}
 flows:
   - id: web-console.management.flow
-    name: 创建工作台与确认托管设置
+    name: 管理工作台与确认托管设置
     scenario: web-console.management
     summary: 创建只绑定已有角色。入图就可能执行维护，先核对本角色允许的操作，再启动客户端。
     startsAt: role
     steps:
       - {id: role, kind: decision, name: 所选分区已有该角色的工作台吗？, summary: 常驻服与开发服分开管理，同名工作台也不共用设置。}
+      - {id: choose, kind: decision, name: 选择工作台还是维护目录？, summary: 点名称查看托管设置，点该行更多操作重建或删除。}
+      - {id: stopped, kind: decision, name: 能确认客户端已停止且工作台空闲吗？, summary: 校验作业占用，持有生命周期锁时复核容器状态。}
+      - {id: retained, kind: outcome, name: 保留工作台并说明原因, summary: 退出客户端、核对分区和名称后再操作。}
+      - {id: repair, kind: outcome, name: 就地修复配置并列出改动, summary: 先备份配置，保留账号、脚本和历史；不启动客户端，不扩大托管范围。}
+      - {id: archive, kind: outcome, name: 移出列表并显示归档位置, summary: 完整保留角色目录，不删除游戏角色；可由宿主管理员恢复。}
       - {id: create, kind: decision, name: 能为已有账号和角色创建工作台吗？, summary: 填写工作台名称、账号、可选密码和角色编号，初始化邮箱并保存绑定。}
       - {id: refused, kind: outcome, name: 保留已有目录，说明创建失败原因, summary: 创建结果不明时先刷新列表，避免重复提交。}
       - {id: bound, kind: action, name: 新工作台出现在所选分区, summary: 不注册账号、不建角、不登录。实际角色在入图时核对。}
@@ -177,7 +185,12 @@ flows:
       - {id: pending, kind: outcome, name: 已保存，等待主控确认, summary: 离线可稍后启动，运行中等待新回报。不能凭保存成功判断已切换。}
       - {id: active, kind: outcome, name: 确认当前生效的托管范围, summary: 根据攻击读数区分设置关闭、角色条件不足和客户端暂不支持。}
     transitions:
-      - {from: role, when: 有, to: edit}
+      - {from: role, when: 有, to: choose}
+      - {from: choose, when: 选择角色, to: edit}
+      - {from: choose, when: 重建或删除, to: stopped}
+      - {from: stopped, when: 无法确认、账号待核对或删除确认不符, to: retained}
+      - {from: stopped, when: 空闲且账号有效，选择重建, to: repair}
+      - {from: stopped, when: 空闲无残留容器且输入名称确认删除, to: archive}
       - {from: role, when: 没有, to: create}
       - {from: create, when: 初始化和绑定成功, to: bound}
       - {from: create, when: 名称冲突、输入错误或初始化失败, to: refused}

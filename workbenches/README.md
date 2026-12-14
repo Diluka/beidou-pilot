@@ -33,6 +33,19 @@ private/workbenches/                 # 整体忽略，不进镜像
   dev/observer/                      # 双端验收时的第二个独立角色，例如 GUI 观察端
 ```
 
+## 重建、删除与恢复
+
+Web 工作台列表每行的「⋯」和以下宿主命令操作同一个角色目录。先关闭客户端并确认没有启停或维护任务。`repair` 修复工作台，与 `workbench dev/NAME rebuild` 重启客户端是两件事。
+
+```bash
+tools/botctl repair dev/NAME
+tools/botctl archive dev/NAME  # 直接归档，请先核对分区和名称
+```
+
+- **重建**保留账号内容、角色绑定、脚本、运行历史和已有托管选择。修正账号文件权限，补齐脚本目录及已启用机器人的地图目录；将能确定含义的旧托管开关补为 `manage_*`，不覆盖已有新开关，也不启用原本未启用的机器人。保留有效的工作台启动选项，损坏的 `workbench.json` 恢复默认；将角色目录中已弃用的 `server.json`、`resources.json` 移入备份，不修改共享部署配置。账号内容损坏时先人工核对。
+- **删除**把整个工作台移到 `private/workbenches/.trash/批次/分区/名称`，不会清空磁盘数据。如果仍有关联容器，先用该工作台的 `close` 清理，再重新确认。
+- **恢复**：在主检出的 `private/workbenches/` 下按结果中的相对路径定位。确认无运行实例、作业或同名目录后，把归档的完整角色目录放回原分区原名称。要回退重建，在停机后从 `.backups/批次/分区/名称` 按原相对路径恢复所需配置，先保存当前版本，不覆盖新角色。备份和归档可能含凭据，不要提交或分享。
+
 ## 首次准备及选服
 
 1. 在主检出的 `private/workbenches/` 下建立 `config/`、`live/` 和 `dev/`。从 [examples](examples/) 复制对应样例，去掉文件名的 `.example`；按本机实际安装填写 `resources.json` 的 `gui_client` 和 `game_data`。相对资源路径以该配置文件所在目录为基准。

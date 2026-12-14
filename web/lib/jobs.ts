@@ -199,3 +199,16 @@ export function getJob(id: string): JobSnapshot | null {
   const job = store.jobs.get(id);
   return job ? { ...job } : null;
 }
+
+// 维护直接返回结果，不进作业历史；使用同一角色占用表，避免与启动、构建等并行。
+export async function withMaintenance<T>(role: string, operation: () => Promise<T>): Promise<T> {
+  if (store.activeByRole.has(role) || store.idleInterrupts.has(role)) {
+    throw new Error("该工作台已有运行中的作业，请等待结束。");
+  }
+  store.activeByRole.set(role, "maintenance");
+  try {
+    return await operation();
+  } finally {
+    store.activeByRole.delete(role);
+  }
+}

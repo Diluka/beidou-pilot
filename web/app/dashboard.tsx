@@ -8,6 +8,7 @@ import { parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTarg
 import type { JobSnapshot as Job } from "@/lib/jobs";
 import CombatForm from "./combat-form";
 import CreateWorkbench from "./create-workbench";
+import WorkbenchMaintenance from "./workbench-maintenance";
 import ManagementPanel from "./management-panel";
 import FleetPanel from "./fleet-panel";
 import HuntAnalysisPanel from "./hunt-analysis";
@@ -163,6 +164,8 @@ export default function Dashboard() {
   const [session, setSession] = useState<Session | null>(null);
   const [token, setToken] = useState("");
   const [roles, setRoles] = useState<Role[]>([]);
+  const [maintaining, setMaintaining] = useState<Role | null>(null);
+  const [repairCount, setRepairCount] = useState(0);
   const rolesRequest = useRef<Promise<void> | null>(null);
   const [environment, setEnvironment] = useState<Environment>("live");
   const environmentRef = useRef<Environment>("live");
@@ -539,27 +542,52 @@ export default function Dashboard() {
           <button className="ghost" onClick={() => void logout()}>退出登录</button>
         </div>
         <nav className="role-list" aria-label="工作台列表">
+          <CreateWorkbench key={`create:${environment}`} environment={environment} onCreated={async (id) => {
+            await rolesRequest.current;
+            if (environmentRef.current !== environment) return;
+            selectRole(id);
+            await refreshRoles();
+          }} />
           {visibleRoles.map((role) => {
             const roleJob = jobs[role.id];
             const activeJob = roleJob?.status === "queued" || roleJob?.status === "running";
             const displayStatus: RoleDisplayStatus = activeJob ? "loading" : role.status;
             const detail = role.error ?? role.dockerState ?? roleStatusText(displayStatus);
             return (
-              <button
-                key={role.id}
-                className={role.id === selectedId ? "role active" : "role"}
-                onClick={() => selectRole(role.id)}
-                title={detail}
-                aria-current={role.id === selectedId ? "true" : undefined}
-              >
-                <span className={`status-dot ${displayStatus}`} aria-hidden="true" />
-                <strong>{role.name}</strong>
-                <span className={`role-status ${displayStatus}`}>{roleStatusText(displayStatus)}</span>
-              </button>
+              <div key={role.id} className={role.id === selectedId ? "role-row active" : "role-row"}>
+                <button className="role" onClick={() => selectRole(role.id)} title={detail}
+                  aria-current={role.id === selectedId ? "true" : undefined}>
+                  <span className={`status-dot ${displayStatus}`} aria-hidden="true" />
+                  <strong>{role.name}</strong>
+                  <span className={`role-status ${displayStatus}`}>{roleStatusText(displayStatus)}</span>
+                </button>
+                <button className="role-more" aria-label={`管理工作台 ${role.id}`} aria-haspopup="dialog"
+                  title="重建或删除工作台" onClick={() => setMaintaining(role)}>⋯</button>
+              </div>
             );
           })}
           {!visibleRoles.length && <p className="empty">该分区没有可见工作台。</p>}
         </nav>
+        {maintaining && <WorkbenchMaintenance role={maintaining}
+          busy={Boolean(pendingActions[maintaining.id]) || ["running", "queued"].includes(jobs[maintaining.id]?.status)}
+          onClose={() => setMaintaining(null)} onComplete={async (action) => {
+            const id = maintaining.id;
+            // 维护前发出的列表请求无论成败都已过期，等它结束再取最新列表。
+            if (rolesRequest.current) await Promise.allSettled([rolesRequest.current]);
+            if (action === "archive") {
+              setRoles(current => current.filter(item => item.id !== id));
+              setJobs(current => {
+                const next = { ...current };
+                delete next[id];
+                return next;
+              });
+              if (selectedIdRef.current === id) { selectRole(""); setLogs(""); }
+            } else if (selectedIdRef.current === id) {
+              setRepairCount(count => count + 1);
+              await refreshStatus();
+            }
+            await refreshRoles();
+          }} />}
       </aside>
 
       <section className="workspace">
@@ -576,14 +604,8 @@ export default function Dashboard() {
 
         {error && <div className="error-banner dismissible">{error}<button onClick={() => setError("")}>×</button></div>}
 
-        <CreateWorkbench key={`create:${environment}`} environment={environment} onCreated={async (id) => {
-          await rolesRequest.current;
-          if (environmentRef.current !== environment) return;
-          selectRole(id);
-          await refreshRoles();
-        }} />
         {selected && selected.environment === environment && (
-          <ManagementPanel key={`management:${selected.id}`} endpoint={endpoint} running={selected.running}
+          <ManagementPanel key={`management:${selected.id}:${repairCount}`} endpoint={endpoint} running={selected.running}
             bot={selectedStatus?.bot} targets={selectedStatus?.targets} />
         )}
         <FleetPanel key={environment} environment={environment} roles={visibleRoles} selectedId={selectedId} />
