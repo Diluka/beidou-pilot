@@ -373,7 +373,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 
 | 命令组 | 用途 |
 | --- | --- |
-| `talk TARGET`、`dialog` | 原版 NPC 对话；talk 由游戏线程调用原版交互，后续页面按钮仍按当前 GUI 布局处理 |
+| `talk TARGET`、`dialog` | 游戏线程调用原版 NPC 交互。原版等待关窗期间，只接续同一角色、场景及 NPC 聚焦对话中已核对的选项或按钮点击；结果不明时观察现场，不重发。 |
 | `taxi fixed POLICY`、`taxi status` | 停手后执行精确白名单固定出租车事务，或只读查看 pending fence |
 | `ship ticket/board/await POLICY`、`ship status` | 分阶段完成精确白名单定时船事务、挂载安全 guard、等待到站或只读查看航行 fence |
 | `quick center`、`quick click SELECTOR` | 原生打开脚本中心，并通过客户端窗口消息点击当前对话页选项；不移动桌面光标 |

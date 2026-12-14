@@ -1713,6 +1713,10 @@ struct NativeNpcTalkAdmission {
     BeiDouBridge::NpcTalk::AdmissionFence fence;
 };
 
+// The original NPC call can run a nested update loop until CUITalk closes.
+// Only that call stack can advance the focused dialogue; the shop lane stays busy.
+thread_local const NativeNpcTalkAdmission* activeNpcTalk = nullptr;
+
 bool ValidateNativeNpcTalk(const BeiDouBridge::NpcTalk::Request& request, NativeNpcTalkAdmission& admission,
                            const char*& reason) {
     using namespace BeiDouBridge::NpcTalk;
@@ -1780,17 +1784,20 @@ BeiDouBridge::NpcTalk::Result InvokeNativeNpcTalk(const NativeNpcTalkAdmission& 
     if (!NativeNpcStillMatches(final.npc)) return {Status::Rejected, "npc_talk_final_state_changed"};
     return InvokeWithFinalFence(
         admitted.request, admitted.fence, final.fence, UnixMilliseconds, invocationStarted, [&] {
-            nativeShopLaneBusy = true;
-            try {
-                InvokeNpcTalk(
-                    reinterpret_cast<void*>(final.fence.user), final.npc.reference,
-                    [](NativeNpcReference* reference) { nativeNpcAddRef(reference); },
-                    [](void* user, NativeNpcReference reference) { nativeNpcTalk(user, reference); });
-            } catch (...) {
-                nativeShopLaneBusy = false;
-                throw;
-            }
-            nativeShopLaneBusy = false;
+            struct TalkScope {
+                explicit TalkScope(const NativeNpcTalkAdmission& admission) {
+                    nativeShopLaneBusy = true;
+                    activeNpcTalk = &admission;
+                }
+                ~TalkScope() {
+                    activeNpcTalk = nullptr;
+                    nativeShopLaneBusy = false;
+                }
+            } scope(final);
+            InvokeNpcTalk(
+                reinterpret_cast<void*>(final.fence.user), final.npc.reference,
+                [](NativeNpcReference* reference) { nativeNpcAddRef(reference); },
+                [](void* user, NativeNpcReference reference) { nativeNpcTalk(user, reference); });
         });
 }
 
@@ -1889,8 +1896,8 @@ HWND FindClientGameWindow() {
     return context.window;
 }
 
-bool PostScriptCenterClick(std::int32_t x, std::int32_t y, int step) {
-    const HWND window = FindClientGameWindow();
+bool PostScriptCenterClick(std::int32_t x, std::int32_t y, int step, HWND window = nullptr) {
+    if (!window) window = FindClientGameWindow();
     if (window == nullptr) return false;
     const auto pointer = ((static_cast<std::uint32_t>(y) & 0xFFFFu) << 16) | (static_cast<std::uint32_t>(x) & 0xFFFFu);
     switch (step) {
@@ -2112,7 +2119,41 @@ void WriteWin32InputResult(const BeiDouBridge::Win32Input::Request& request,
     if (ok && resultClosed) MoveFileExA((prefix + ".tmp").c_str(), (prefix + ".json").c_str(), MOVEFILE_WRITE_THROUGH);
 }
 
-bool TickWin32Input() {
+std::string NpcDialogTarget(const BeiDouBridge::NpcTalk::Request& talk, const BeiDouBridge::Win32Input::Request& click,
+                            const MapleControl::Value& dialog) {
+    using Kind = MapleControl::Value::Kind;
+    const auto& address = Member(dialog, "dialog_address").Text();
+    if (click.action != BeiDouBridge::Win32Input::Action::Click || click.character != talk.character
+        || click.scene != talk.scene || !Member(dialog, "dialog_open").Boolean()
+        || !Member(dialog, "focused_talk_dialog_open").Boolean()
+        || Member(dialog, "npc_id").Number() != talk.npcTemplate || address.empty()
+        || Member(Member(dialog, "focused_window"), "address").Text() != address)
+        return {};
+    const auto inside = [&](double left, double top, double right, double bottom) {
+        return left <= click.x && click.x < right && top <= click.y && click.y < bottom;
+    };
+    const auto prefix = talk.requestId + ":" + address;
+    for (const auto& choice : Member(dialog, "choices").Elements()) {
+        const auto& rect = Member(choice, "game_rect");
+        if (Member(choice, "click_validation").Text() == "verified-observed-case"
+            && inside(Member(rect, "left").Number(), Member(rect, "top").Number(), Member(rect, "right").Number(),
+                      Member(rect, "bottom").Number()))
+            return prefix + ":link:" + std::to_string(Member(choice, "link_id").Number());
+    }
+    for (const auto& button : Member(dialog, "buttons").Elements()) {
+        const auto& x = Member(button, "game_x");
+        const auto& y = Member(button, "game_y");
+        const auto id = Member(button, "control_id").Number();
+        if (x.Type() == Kind::Number && y.Type() == Kind::Number
+            && (id == 1 || id == 2 || id == 6 || id == 7 || id == 8192 || id == 8193)
+            && inside(x.Number(), y.Number(), x.Number() + Member(button, "width").Number(),
+                      y.Number() + Member(button, "height").Number()))
+            return prefix + ":button:" + std::to_string(id);
+    }
+    return {};
+}
+
+bool TickWin32Input(const NativeNpcTalkAdmission* modal = nullptr) {
     using namespace BeiDouBridge::Win32Input;
 
     struct PendingClick {
@@ -2120,18 +2161,35 @@ bool TickWin32Input() {
         Request request;
         int step = 0;
         std::uint64_t nextAt = 0;
+        std::string dialogTarget;
+        HWND dialogWindow = nullptr;
     };
 
     static PendingClick pending;
     const auto now = GetTickCount64();
     if (pending.active) {
         if (now < pending.nextAt) return true;
-        if (Expired(pending.request, UnixMilliseconds())) {
+        // Once down is posted, always release on the same HWND, even if the page changed.
+        const bool releasing = pending.dialogWindow && pending.step == 2;
+        const bool expired = Expired(pending.request, UnixMilliseconds());
+        if (!releasing && expired) {
             WriteWin32InputResult(pending.request, {Status::Rejected, "win32_input_expired"});
             pending.active = false;
             return true;
         }
-        if (!PostScriptCenterClick(pending.request.x, pending.request.y, pending.step)) {
+        if (!releasing && (modal || pending.dialogWindow)) {
+            if (!modal || !pending.dialogWindow || !previousState.ready || !previousState.characterKnown
+                || previousState.dead != MapleControl::Fact::False || currentNative.user != modal->fence.user
+                || previousState.character.id != pending.request.character || sceneGeneration != pending.request.scene
+                || !NativeShopLifecycleInputIdle(previousState) || FindClientGameWindow() != pending.dialogWindow
+                || NpcDialogTarget(modal->request, pending.request, NativeObservation::Collect("dialog").data)
+                       != pending.dialogTarget) {
+                WriteWin32InputResult(pending.request, {Status::Rejected, "win32_input_state_changed"});
+                pending.active = false;
+                return true;
+            }
+        }
+        if (!PostScriptCenterClick(pending.request.x, pending.request.y, pending.step, pending.dialogWindow)) {
             WriteWin32InputResult(pending.request, {Status::Rejected, "win32_input_window_unavailable"});
             pending.active = false;
             return true;
@@ -2139,7 +2197,8 @@ bool TickWin32Input() {
         ++pending.step;
         pending.nextAt = now + 50;
         if (pending.step > 2) {
-            WriteWin32InputResult(pending.request, {Status::Sent, "win32_input_click_sent"});
+            WriteWin32InputResult(pending.request, expired ? Result{Status::Unknown, "win32_input_expired"}
+                                                           : Result{Status::Sent, "win32_input_click_sent"});
             pending.active = false;
         }
         return true;
@@ -2178,6 +2237,15 @@ bool TickWin32Input() {
                 const bool mapReady = state.ready && state.dead == MapleControl::Fact::False && state.characterKnown
                                       && state.character.id == claimed.character && claimed.scene == sceneGeneration
                                       && NativeShopLifecycleInputIdle(state);
+                pending.dialogWindow = nullptr;
+                if (modal) {
+                    if (!mapReady || native.user != modal->fence.user || claimed.action != Action::Click)
+                        return Result{Status::Rejected, "win32_input_state_changed"};
+                    pending.dialogTarget =
+                        NpcDialogTarget(modal->request, claimed, NativeObservation::Collect("dialog").data);
+                    if (pending.dialogTarget.empty() || !(pending.dialogWindow = FindClientGameWindow()))
+                        return Result{Status::Rejected, "win32_input_window_unavailable"};
+                }
                 // 现金商城会移除场景角色，state.ready 为 false；商城内点击只要求同一原生进程、
                 // 同一场景代次与角色，并确认商城窗口仍在活动窗口表中且无脚本或按键占用。
                 bool cashShopReady = false;
@@ -3924,6 +3992,8 @@ void Tick() {
                 [](const BeiDouBridge::NativeShopAction::Request& request, const char*& reason, std::uint32_t& quote) {
                     return DispatchNativeShop(request, false, reason, quote);
                 });
+    } else if (activeNpcTalk) {
+        TickWin32Input(activeNpcTalk);
     }
     BeiDouBridge::NativeSkillUp::Tick(directory, instanceId, runId,
                                       [](const BeiDouBridge::NativeSkillUp::Request& request, const char*& reason) {

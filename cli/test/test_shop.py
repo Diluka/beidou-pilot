@@ -173,7 +173,7 @@ class ShopNativeContract(unittest.TestCase):
         self.assertIn("reinterpret_cast<NativeNpcAddRef>(0x006D9BAD)", bridge)
         self.assertIn("reinterpret_cast<NativeShopButton>(0x00754087)", bridge)
         self.assertIn("NativeShopLifecycleNpcStillMatches(admission)", bridge)
-        talk_tick = bridge.index("TickNativeNpcTalk()")
+        talk_tick = bridge.index("TickNativeNpcTalk()", bridge.index("if (!nativeShopLaneBusy) {"))
         cashshop_tick = bridge.index("TickCashShop()", talk_tick)
         center_tick = bridge.index("TickScriptCenter()", cashshop_tick)
         win32_tick = bridge.index("TickWin32Input()", center_tick)
@@ -190,6 +190,8 @@ class ShopNativeContract(unittest.TestCase):
         self.assertIn("(npcTalkClaimed || cashShopClaimed || scriptCenterClaimed) ? false : TickWin32Input()", lane)
         self.assertIn(": TickNativeShopLifecycle()", lane)
         self.assertIn("if (!npcTalkClaimed && !cashShopClaimed && !scriptCenterClaimed && !win32InputClaimed", lane)
+        modal = bridge[trade_tick : bridge.index("BeiDouBridge::NativeSkillUp::Tick(", trade_tick)]
+        self.assertEqual(modal.split("} else if (activeNpcTalk) {")[1].strip(), "TickWin32Input(activeNpcTalk);\n    }")
 
     def test_cli_parses_equipment_sale_guard(self) -> None:
         args = parser().parse_args(
