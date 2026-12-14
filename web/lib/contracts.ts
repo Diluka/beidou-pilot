@@ -1,4 +1,4 @@
-import { parseCharacterIdentity, positiveInt32, validGeneration, validMobIds, type CharacterIdentity, type PartyContext } from "./quick-actions.ts";
+import { positiveInt32, validGeneration, validMobIds, type PartyContext } from "./quick-actions.ts";
 
 export type WorkbenchEnvironment = "live" | "dev";
 
@@ -38,10 +38,10 @@ export type ActionRequest =
   | { action: "rebuild"; ref: string; skipCi?: boolean; reuseImage?: boolean }
   | { action: "cli"; arguments: string[]; commandLine: string }
   | { action: "bot"; kind: BotCommandKind; target?: string; ttl: number }
-  | ({ action: "supply" } & CharacterIdentity)
-  | ({ action: "revive" } & CharacterIdentity)
-  | ({ action: "quest"; questId: number } & CharacterIdentity)
-  | ({ action: "quest"; questSelector: string } & CharacterIdentity)
+  | { action: "supply" }
+  | { action: "revive" }
+  | { action: "quest"; questId: number }
+  | { action: "quest"; questSelector: string }
   | {
       action: "move"; kind: MoveKind; target: string;
       avoidDamage?: boolean; skillId?: number; proximityRange?: number;
@@ -378,45 +378,35 @@ export function parseActionRequest(value: unknown): ActionRequest {
       ...(hpFloor !== undefined ? { hpFloor } : {}),
     };
   }
-  if (input.action === "idle") {
+  if (input.action === "idle" || input.action === "supply" || input.action === "revive") {
     exactKeys(input, ["action"]);
-    return { action: "idle" };
+    return { action: input.action };
   }
   if (input.action === "party-invite" || input.action === "party-leave" || input.action === "party-disband") {
-    const identity = parseCharacterIdentity(input.instanceId, input.characterId);
     const { action, sceneGeneration, partyGeneration, targetId } = input;
-    const keys = ["action", "instanceId", "characterId", "sceneGeneration", "partyGeneration"];
+    const keys = ["action", "sceneGeneration", "partyGeneration"];
     exactKeys(input, action === "party-invite" ? [...keys, "targetId"] : keys);
     if (!validGeneration(sceneGeneration) || !validGeneration(partyGeneration)) {
       throw new Error("无法核对地图和队伍，请刷新后再试。");
     }
     if (action === "party-invite") {
-      if (!positiveInt32(targetId) || targetId === identity.characterId) throw new Error("请选择其他同图玩家。");
-      return { action, ...identity, sceneGeneration, partyGeneration, targetId };
+      if (!positiveInt32(targetId)) throw new Error("请选择其他同图玩家。");
+      return { action, sceneGeneration, partyGeneration, targetId };
     }
-    return { action, ...identity, sceneGeneration, partyGeneration };
+    return { action, sceneGeneration, partyGeneration };
   }
-  if (input.action === "supply" || input.action === "revive" || input.action === "quest") {
-    const identity = parseCharacterIdentity(input.instanceId, input.characterId);
-    const keys = ["action", "instanceId", "characterId"];
-    if (input.action === "quest") {
-      if ("questSelector" in input) {
-        exactKeys(input, [...keys, "questSelector"]);
-        const questSelector = parseQuickTarget(input.questSelector, "任务名称或 ID");
-        if (/^[0-9]+$/.test(questSelector) && (Number(questSelector) < 1 || Number(questSelector) > 2_147_483_647)) {
-          throw new Error("任务 ID 必须是正整数。");
-        }
-        return { action: "quest", questSelector, ...identity };
+  if (input.action === "quest") {
+    if ("questSelector" in input) {
+      exactKeys(input, ["action", "questSelector"]);
+      const questSelector = parseQuickTarget(input.questSelector, "任务名称或 ID");
+      if (/^[0-9]+$/.test(questSelector) && !positiveInt32(Number(questSelector))) {
+        throw new Error("任务 ID 必须是正整数。");
       }
-      exactKeys(input, [...keys, "questId"]);
-      const questId = input.questId;
-      if (typeof questId !== "number" || !Number.isInteger(questId) || questId <= 0 || questId > 2_147_483_647) {
-        throw new Error("请选择有效任务。");
-      }
-      return { action: "quest", questId, ...identity };
+      return { action: "quest", questSelector };
     }
-    exactKeys(input, keys);
-    return { action: input.action, ...identity };
+    exactKeys(input, ["action", "questId"]);
+    if (!positiveInt32(input.questId)) throw new Error("请选择有效任务。");
+    return { action: "quest", questId: input.questId };
   }
   if (input.action === "click") {
     exactKeys(input, ["action", "x", "y", "double"]);

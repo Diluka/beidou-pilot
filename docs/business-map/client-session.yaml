@@ -90,12 +90,14 @@ nodes:
   - id: client-session.identity
     kind: invariant
     name: 控制与关闭必须属于所选实例
-    summary: 按实例名选择并继续核对容器、镜像、run_id及原生instance_id；身份不符时拒绝接管或操作。
+    summary: 选择工作台后由系统核对所属容器、镜像、运行和原生实例；身份不符时拒绝接管或操作。
+    notes: 当前角色取自本次运行的新鲜观察，须匹配启动时的角色绑定。查询建角结果时按请求号从原尝试记录找回提交身份；无法匹配时不重发或绑定。
     aliases: [实例隔离, 身份核验]
     anchors:
       - kind: file
         value: cli/beidou_pilot/bridge.py
         description: 按实例身份核对原生 instance_id/run_id 与桥状态。
+      - {kind: file, value: cli/beidou_pilot/first_character.py, description: 按请求号核验原建角记录与回执。}
       - kind: document
         value: docs/CONTROL.md
         description: 说明后续桥请求的原生实例与运行身份核对规则。

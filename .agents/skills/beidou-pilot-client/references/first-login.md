@@ -33,7 +33,7 @@ beidou-pilot --json inspect stage
 workbenches/workbench dev/NAME login --accept-terms --gender female
 workbenches/workbench dev/NAME login
 workbenches/workbench dev/NAME character create --name NAME --gender female --job JOB --face FACE --hair HAIR --hair-color COLOR --skin SKIN --top TOP --bottom BOTTOM --shoes SHOES --weapon WEAPON
-workbenches/workbench dev/NAME character result REQUEST_ID --instance-id INSTANCE_ID --run-id RUN_ID
+workbenches/workbench dev/NAME character result REQUEST_ID
 ```
 
 将示例中的占位符替换为所选角色参数；`--hair` 是基础发型，`--hair-color` 是独立必填项，不能省略或并入 `--hair`。宿主 `login` 的选项仅用于新启动，运行中只观察、不重放选项；容器内 `beidou-pilot --json login --timeout N` 不带授权选项时只观察。GUI 容器内可显式传 `--gender male|female` 发起登录动作，需要同意声明时另加 `--accept-terms`；GUI 动作必须指定性别，由原生桥在游戏线程调用原版客户端内部入口完成。建角是独立的单次请求，不自动入图。

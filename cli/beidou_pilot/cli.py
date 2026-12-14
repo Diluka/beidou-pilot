@@ -83,10 +83,12 @@ def script_path(text: str) -> Path:
 
 
 def find_script_package_root(path: Path) -> Path | None:
-    """Find the nearest Lua module package containing lib/ around a script file."""
+    """镜像 Bot 共用包根，其他单文件入口从所在目录向上查找 lib/。"""
     resolved = path.resolve()
     if resolved.is_dir():
         return resolved
+    if resolved.is_relative_to(IMAGE_BOT_ROOT):
+        return IMAGE_BOT_ROOT
     for parent in (resolved.parent, *resolved.parent.parents):
         if parent == Path(parent.anchor):
             break
@@ -100,14 +102,30 @@ def find_script_package_root(path: Path) -> Path | None:
 
 
 def parser() -> Parser:
+    p = Parser(prog="beidou-pilot", description="北斗客户端：登录、状态观察、tick Lua脚本与GUI操作。")
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument(
-        "--json", action="store_true", default=argparse.SUPPRESS, help="单个JSON结果；watch与events watch使用JSONL"
-    )
-    common.add_argument("--root", type=Path, default=argparse.SUPPRESS, help="本容器运行目录，默认CLIENT_ROOT")
-    common.add_argument("--debug", action="store_true", default=argparse.SUPPRESS, help="保留引擎原始来源和布局细节")
-    common.add_argument("--instance", default=argparse.SUPPRESS, help="核对本容器实例名，默认MAPLE_INSTANCE")
-    p = Parser(prog="beidou-pilot", description="北斗客户端：登录、状态观察、tick Lua脚本与GUI操作。", parents=[common])
+    # 容器选项仍可放在子命令后，但只在容器 CLI 顶层介绍；宿主工作台已经提供这些上下文。
+    for target in (p, common):
+        target.add_argument(
+            "--json",
+            action="store_true",
+            default=argparse.SUPPRESS,
+            help="单个JSON结果；watch与events watch使用JSONL" if target is p else argparse.SUPPRESS,
+        )
+        target.add_argument(
+            "--root",
+            type=Path,
+            default=argparse.SUPPRESS,
+            help="本容器运行目录，默认CLIENT_ROOT" if target is p else argparse.SUPPRESS,
+        )
+        target.add_argument(
+            "--instance",
+            default=argparse.SUPPRESS,
+            help="核对本容器实例名，默认MAPLE_INSTANCE" if target is p else argparse.SUPPRESS,
+        )
+        target.add_argument(
+            "--debug", action="store_true", default=argparse.SUPPRESS, help="保留引擎原始来源和布局细节"
+        )
     p.add_argument("--version", action="version", version="beidou-pilot " + __version__)
     sub = p.add_subparsers(dest="command", required=True, parser_class=Parser)
 
@@ -126,10 +144,8 @@ def parser() -> Parser:
         create.add_argument("--" + option, type=int, required=True)
     create.add_argument("--gender", choices=["male", "female"], required=True)
     create.add_argument("--timeout", type=float, default=None, help="等待秒数；GUI默认90秒")
-    result = actions.add_parser("result", parents=[common])
-    result.add_argument("request_id")
-    result.add_argument("--run-id", required=True, help="提交时的原运行身份")
-    result.add_argument("--instance-id", required=True, help="提交时的原生实例身份")
+    result = actions.add_parser("result", parents=[common], allow_abbrev=False)
+    result.add_argument("request_id", help="原建角请求号，按本次运行的建角记录核对结果")
     command("status", "当前客户端阶段与角色，不启动、不输入")
     command("capabilities", "读取原生动作能力与静态观察支持范围，不启动客户端")
     q = command("cashshop", "现金商城观察、原生进出与已校验的点击购买", allow_abbrev=False)
@@ -170,12 +186,12 @@ def parser() -> Parser:
     q.add_argument("--timeout", type=float, default=90)
     command("close", "提示通过宿主工作台生命周期入口关闭本容器")
     command("stop", "显式释放当前客户端遗留控制")
-    q = command("quick", "网页快捷操作", allow_abbrev=False)
+    q = command("quick", "当前工作台角色的快捷操作", allow_abbrev=False)
     actions = q.add_subparsers(dest="quick_action", required=True, parser_class=Parser)
     for name in ("quests", "quest", "supply", "revive", "idle", "move", "targets", "combat", "hunt"):
         action = actions.add_parser(name, parents=[common], allow_abbrev=False)
         if name == "quest":
-            action.add_argument("quest_id")
+            action.add_argument("quest_id", help="任务编号或精确名称，见 quick quests")
         if name == "move":
             action.add_argument("move_kind", choices=["map", "npc", "point", "platform", "player", "portal"])
             action.add_argument("target")
@@ -206,19 +222,18 @@ def parser() -> Parser:
             action.add_argument("--skill-id", type=int, help="只用指定的已学单体技能，默认自动选择")
             action.add_argument("--proximity-range", type=int, help="代理射程（开发服无武器几何时使用）")
             action.add_argument("--hp-floor", type=float, help="HP 比例下限（0 至 1），达到或低于时停止战斗")
-        if name in ("quest", "quests", "supply", "revive"):
-            action.add_argument("--instance-id", required=True)
-            action.add_argument("--character-id", type=int, required=True)
     party = actions.add_parser("party", parents=[common], allow_abbrev=False, help="查看队伍、邀请同图玩家、退出或解散")
     party.set_defaults(scene_generation=None, party_generation=None, target_id=0)
     operations = party.add_subparsers(dest="party_action", required=True, parser_class=Parser)
     for name in ("list", "invite", "leave", "disband"):
         operation = operations.add_parser(name, parents=[common], allow_abbrev=False)
-        operation.add_argument("--instance-id", required=True)
-        operation.add_argument("--character-id", type=positive_integer, required=True)
         if name != "list":
-            operation.add_argument("--scene-generation", type=positive_integer, required=True)
-            operation.add_argument("--party-generation", type=positive_integer, required=True)
+            operation.add_argument(
+                "--scene-generation", type=positive_integer, required=True, help="选择时的场景代次，见 quick party list"
+            )
+            operation.add_argument(
+                "--party-generation", type=positive_integer, required=True, help="选择时的队伍代次，见 quick party list"
+            )
         if name == "invite":
             operation.add_argument("--target-id", type=positive_integer, required=True)
     actions.add_parser("center", parents=[common], allow_abbrev=False)
@@ -804,8 +819,6 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
 
         return quick_party(
             backend,
-            args.instance_id,
-            args.character_id,
             args.party_action,
             scene_generation=args.scene_generation,
             party_generation=args.party_generation,
@@ -814,19 +827,19 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     if cmd == "quick" and args.quick_action == "quests":
         from .quick_actions import quick_quests
 
-        return quick_quests(backend, args.instance_id, args.character_id)
+        return quick_quests(backend)
     if cmd == "quick" and args.quick_action == "quest":
         from .quick_actions import quick_quest
 
-        return quick_quest(backend, args.instance_id, args.character_id, args.quest_id)
+        return quick_quest(backend, args.quest_id)
     if cmd == "quick" and args.quick_action == "supply":
         from .quick_supply import quick_supply
 
-        return quick_supply(backend, args.instance_id, args.character_id)
+        return quick_supply(backend)
     if cmd == "quick" and args.quick_action == "revive":
         from .quick_revive import quick_revive
 
-        return quick_revive(backend, args.instance_id, args.character_id)
+        return quick_revive(backend)
     if cmd == "quick" and args.quick_action == "idle":
         from .quick_move import quick_idle
 

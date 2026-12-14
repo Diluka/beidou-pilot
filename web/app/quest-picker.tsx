@@ -1,13 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { filterQuests, type CharacterIdentity, type QuestChoices } from "@/lib/quick-actions";
+import { filterQuests, type QuestChoices } from "@/lib/quick-actions";
 
 type QuestQuery = { state: "idle" | "loading" } | { state: "error"; message: string } | { state: "ready"; choices: QuestChoices };
 
-export default function QuestPicker({ endpoint, identity, disabled, run, runExact }: {
+export default function QuestPicker({ endpoint, disabled, run, runExact }: {
   endpoint: string;
-  identity: CharacterIdentity;
   disabled: boolean;
   run: (questId: number) => void;
   runExact: (selector: string) => void;
@@ -27,8 +26,7 @@ export default function QuestPicker({ endpoint, identity, disabled, run, runExac
     setSearch("");
     setSelectedId("");
     try {
-      const params = new URLSearchParams({ instanceId: identity.instanceId, characterId: String(identity.characterId) });
-      const response = await fetch(`${endpoint}/quests?${params}`, { cache: "no-store" });
+      const response = await fetch(`${endpoint}/quests`, { cache: "no-store" });
       const data = await response.json() as { quests?: QuestChoices; error?: { message: string } };
       if (!response.ok || !data.quests) throw new Error(data.error?.message ?? "任务列表读取失败。");
       setQuery({ state: "ready", choices: data.quests });

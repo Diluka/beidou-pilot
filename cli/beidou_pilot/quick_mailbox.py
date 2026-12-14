@@ -5,8 +5,8 @@ from pathlib import Path
 import tempfile
 from typing import Literal, Mapping
 
-from .backend import Backend, ClientError, JsonObject
-from .bridge import BridgeClient, BridgeSnapshot
+from .backend import Backend, ClientError
+from .bridge import BridgeCharacter, BridgeClient, BridgeSnapshot
 
 
 def bot_mailbox(backend: Backend) -> Path:
@@ -15,18 +15,23 @@ def bot_mailbox(backend: Backend) -> Path:
     return root / "queue"
 
 
-def quick_observe(backend: Backend, instance_id: str, character_id: int) -> tuple[BridgeSnapshot, JsonObject]:
+def quick_observe(backend: Backend, *, original: BridgeSnapshot | None = None) -> tuple[BridgeSnapshot, BridgeCharacter]:
+    """从同一份新鲜桥快照取角色与会话；交接时仍须属于首次观察的进程。"""
     state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
-    if state["instance_id"] != instance_id:
+    if not state.get("instance_id") or (
+        original is not None and (state["instance_id"] != original["instance_id"] or state["run_id"] != original["run_id"])
+    ):
         raise ClientError("bridge_identity_changed", "运行实例已变化，请刷新后再试。")
-    observed = backend.read("observe")
-    if observed.get("instance_id") != instance_id:
-        raise ClientError("bridge_identity_changed", "运行实例已变化，请刷新后再试。")
-    character = observed.get("character")
-    if not isinstance(character, dict) or observed.get("native_values_valid") is not True:
-        raise ClientError("character_unavailable", "无法确认当前角色读数，未执行操作。")
-    if character.get("id") != character_id:
-        raise ClientError("character_changed", "当前角色已变化，请刷新后再试。")
+    character = state.get("character")
+    if (
+        state.get("ready") is not True
+        or not isinstance(character, dict)
+        or type(character.get("id")) is not int
+        or not 0 < character["id"] < 2**31
+    ):
+        raise ClientError("character_unavailable", "无法确认当前角色读数，请刷新后核对。")
+    if character["id"] != backend.runtime.character_id:
+        raise ClientError("character_changed", "当前角色与工作台启动时绑定的角色不符，请核对运行状态。")
     return state, character
 
 

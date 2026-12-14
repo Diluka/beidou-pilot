@@ -28,7 +28,7 @@ class QuickReviveTests(unittest.TestCase):
                 patch("beidou_pilot.quick_revive.publish_quick_command", side_effect=publish),
                 patch("beidou_pilot.quick_revive.revive") as fallback,
             ):
-                self.assertEqual(quick_revive(backend, "instance-1", 22)["status"], "revived")
+                self.assertEqual(quick_revive(backend)["status"], "revived")
                 root = r"Z:\opt\beidou-pilot\bot"
                 state["scripts"] = [
                     {
@@ -44,10 +44,10 @@ class QuickReviveTests(unittest.TestCase):
                         "modules": [{"name": "lib.combat.executor"}],
                     },
                 ]
-                self.assertEqual(quick_revive(backend, "instance-1", 22)["status"], "revived")
+                self.assertEqual(quick_revive(backend)["status"], "revived")
                 state["scripts"].pop(0)
                 with self.assertRaises(ClientError) as busy:
-                    quick_revive(backend, "instance-1", 22)
+                    quick_revive(backend)
                 self.assertEqual(busy.exception.code, "input_busy")
                 fallback.assert_not_called()
 
@@ -59,7 +59,7 @@ class QuickReviveTests(unittest.TestCase):
             "module_root": r"Z:\opt\beidou-pilot\bot",
             "modules": [{"name": "lib.survival"}],
         }
-        state = {"run_id": "dev-run", "scripts": [guard]}
+        state = {"instance_id": "instance-1", "run_id": "dev-run", "scripts": [guard]}
         with (
             patch("beidou_pilot.cli.control", return_value=nullcontext()),
             patch("beidou_pilot.quick_revive.bot_mailbox"),
@@ -67,7 +67,7 @@ class QuickReviveTests(unittest.TestCase):
             patch("beidou_pilot.quick_revive.publish_quick_command") as publish,
             patch("beidou_pilot.quick_revive.revive", return_value={"status": "revived"}) as fallback,
         ):
-            self.assertEqual("revived", quick_revive(backend, "instance-1", 22)["status"])
+            self.assertEqual("revived", quick_revive(backend)["status"])
         fallback.assert_called_once_with(backend, expected_run=("instance-1", "dev-run"))
         publish.assert_not_called()
 
@@ -80,7 +80,7 @@ class QuickReviveTests(unittest.TestCase):
             patch("beidou_pilot.quick_revive.revive") as fallback,
         ):
             with self.assertRaises(ClientError) as error:
-                quick_revive(backend, "instance-1", 22)
+                quick_revive(backend)
             self.assertEqual(error.exception.code, "character_unavailable")
             publish.assert_not_called()
             fallback.assert_not_called()

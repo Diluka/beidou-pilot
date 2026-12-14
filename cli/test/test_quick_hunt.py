@@ -35,7 +35,8 @@ class QuickHuntTests(unittest.TestCase):
         }
         self.observed = dict(self.state, native_values_valid=True, map_checksum_valid=True)
         self.backend = SimpleNamespace(
-            root=Path(tmp.name), name="beidou", instance="default", read=lambda _: self.observed
+            root=Path(tmp.name), name="beidou", instance="default", read=lambda _: self.observed,
+            runtime=SimpleNamespace(character_id=7),
         )
         self.parser = parser()
 

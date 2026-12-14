@@ -44,7 +44,7 @@ class QuickSupplyTest(unittest.TestCase):
                 patch("beidou_pilot.quick_supply.quick_observe", return_value=(state, {"id": 7})),
                 patch("beidou_pilot.supply_supervisor.SupplySupervisor._events", side_effect=events),
             ):
-                self.assertEqual(quick_supply(SimpleNamespace(root=root), "instance", 7)["status"], "partial")
+                self.assertEqual(quick_supply(SimpleNamespace(root=root))["status"], "partial")
 
     def test_mailbox_binding_and_structured_outcome(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -57,11 +57,13 @@ class QuickSupplyTest(unittest.TestCase):
                 root=root,
                 name="gui",
                 instance="default",
-                read=lambda _: {"instance_id": "instance", "native_values_valid": True, "character": {"id": 7}},
+                runtime=SimpleNamespace(character_id=7),
             )
             state = {
                 "run_id": "run",
                 "instance_id": "instance",
+                "ready": True,
+                "character": {"id": 7},
                 "scripts": [{"id": "session", "status": "running", "modules": [{"name": "lib.idle"}]}],
             }
 
@@ -78,9 +80,12 @@ class QuickSupplyTest(unittest.TestCase):
                 patch("beidou_pilot.supply_supervisor.SupplySupervisor._process", process),
             ):
                 bridge.return_value.snapshot.return_value = state
-                self.assertEqual(quick_supply(backend, "instance", 7), {"status": "already_full", "message": "已满"})
-                with self.assertRaises(ClientError):
-                    quick_supply(backend, "wrong", 7)
+                self.assertEqual(quick_supply(backend), {"status": "already_full", "message": "已满"})
+                bridge.return_value.snapshot.return_value = dict(state, instance_id="another")
+                with self.assertRaises(ClientError) as error:
+                    quick_supply(backend)
+                self.assertEqual(error.exception.code, "supply_identity")
+                self.assertFalse((root / "bot/queue/slot2.cmd").exists())
 
     def test_can_continue_same_run_automatic_retreat_without_mailbox_consumer(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -114,13 +119,13 @@ class QuickSupplyTest(unittest.TestCase):
                 patch("beidou_pilot.supply_supervisor.SupplySupervisor._data", return_value={**state, "script": script}),
                 patch("beidou_pilot.supply_supervisor._run_supply_tool", side_effect=cycle) as run,
             ):
-                self.assertEqual(quick_supply(backend, "instance", 7)["status"], "completed")
+                self.assertEqual(quick_supply(backend)["status"], "completed")
                 self.assertEqual(run.call_count, 2)
                 for update in ({"character_id": 8}, {"character_id": None}, {"request_id": "existing-explicit-request"}):
                     events_path.write_text(json.dumps({**event, "data": {**event["data"], **update}}) + "\n")
                     with self.assertRaisesRegex(ClientError, "没有当前角色可接续的自动低补给撤退"):
-                        quick_supply(backend, "instance", 7)
+                        quick_supply(backend)
                 state["scripts"] = []
                 with self.assertRaisesRegex(ClientError, "没有可确认的撤退交接"):
-                    quick_supply(backend, "instance", 7)
+                    quick_supply(backend)
                 self.assertEqual(run.call_count, 2)

@@ -1,5 +1,5 @@
 import type { JobSnapshot } from "./jobs.ts";
-import type { QuickContext } from "./quick-actions.ts";
+import { sameQuickRun, type QuickContext } from "./quick-actions.ts";
 
 export type IdleFeedback = { role: string; quick: QuickContext } & (
   | { kind: "submitting" }
@@ -11,8 +11,7 @@ export type IdleFeedback = { role: string; quick: QuickContext } & (
 // 打断直接返回停止回执，普通停止则从自己的作业轮询取结果；两者都不能沿用上一个实例的反馈。
 export function idleNotice(attempt: IdleFeedback | undefined, role: string, quick: QuickContext | null,
   currentJob: JobSnapshot | null, ready: boolean | null) {
-  if (!attempt || !quick || attempt.role !== role || attempt.quick.instanceId !== quick.instanceId ||
-      attempt.quick.runId !== quick.runId || attempt.quick.characterId !== quick.characterId) return null;
+  if (!attempt || attempt.role !== role || !sameQuickRun(attempt.quick, quick)) return null;
   if (attempt.kind === "submitting") return { tone: "pending", message: "正在请求停止当前动作…" };
   if (attempt.kind === "error") return { tone: "failed", message: `未确认停止：${attempt.message}` };
   const job = attempt.kind === "interrupt" ? attempt.result : currentJob;

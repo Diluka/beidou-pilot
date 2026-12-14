@@ -12,7 +12,7 @@ from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
 
 
-def quick_supply(backend: Backend, expected_instance_id: str, expected_character_id: int) -> JsonObject:
+def quick_supply(backend: Backend) -> JsonObject:
     from .cli import control
 
     queue = bot_mailbox(backend)
@@ -20,7 +20,7 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
 
     def check_character() -> None:
         try:
-            quick_observe(backend, expected_instance_id, expected_character_id)
+            quick_observe(backend, original=state)
         except ClientError as error:
             raise SupplySupervisorError(error.message, uncertain=True) from error
 
@@ -29,16 +29,14 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
 
     arrived_session = None
     with control(backend, "quick supply"):
-        state, _ = quick_observe(backend, expected_instance_id, expected_character_id)
+        state, character = quick_observe(backend)
         active = [
             script
             for script in state.get("scripts", [])
             if script["status"] == "running" and not is_bot_sidecar(script)
         ]
         created_ms = time.time_ns() // 1_000_000
-        request = SupplyRequest(
-            request_id, "cli", created_ms, state["run_id"], expected_instance_id, expected_character_id
-        )
+        request = SupplyRequest(request_id, "cli", created_ms, state["run_id"], state["instance_id"], character["id"])
         supervisor = SupplySupervisor(
             backend.root, consume_slots=False, progress=progress, character_check=check_character
         )
@@ -51,7 +49,7 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
         except (OSError, ValueError):
             bot = None
         if len(active) == 1 and is_agent_manager(active[0]):
-            publish_quick_command(queue, "supply", request_id, created_ms, active[0]["id"], expected_character_id)
+            publish_quick_command(queue, "supply", request_id, created_ms, active[0]["id"], character["id"])
         elif active:
             if len(active) != 1 or not any(module["name"] == "lib.idle" for module in active[0].get("modules", [])):
                 raise ClientError("input_busy", "其他脚本正在运行，未请求补给。")
@@ -68,7 +66,7 @@ def quick_supply(backend: Backend, expected_instance_id: str, expected_character
             ):
                 arrived_session = controller
             else:
-                publish_quick_command(queue, "supply", request_id, created_ms, controller, expected_character_id)
+                publish_quick_command(queue, "supply", request_id, created_ms, controller, character["id"])
         else:
             if any(
                 script["status"] == "running" and behavior_worker(script) is not None

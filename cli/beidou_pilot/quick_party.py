@@ -6,7 +6,8 @@ import uuid
 from typing import Literal
 
 from .backend import Backend, ClientError, JsonObject
-from .bridge import BridgeCharacter, BridgeClient, BridgeParty, BridgeSnapshot
+from .bridge import BridgeCharacter, BridgeParty
+from .quick_mailbox import quick_observe
 
 
 PARTY_SIZE = 6
@@ -16,22 +17,7 @@ def _valid_id(value: object) -> bool:
     return type(value) is int and 0 < value <= 2_147_483_647
 
 
-def _party(state: BridgeSnapshot, instance_id: str, character_id: int) -> tuple[BridgeCharacter, BridgeParty]:
-    if state["instance_id"] != instance_id:
-        raise ClientError("bridge_identity_changed", "运行实例已变化，请刷新。")
-    character = state["character"]
-    if (
-        state["ready"] is not True
-        or character is None
-        or not _valid_id(character["id"])
-        or type(state["map_id"]) is not int
-        or not 0 <= state["map_id"] <= 2_147_483_647
-        or type(state["scene_generation"]) is not int
-        or state["scene_generation"] <= 0
-    ):
-        raise ClientError("character_unavailable", "无法确认角色已入图。")
-    if character["id"] != character_id:
-        raise ClientError("character_changed", "当前角色已变化，请刷新。")
+def _party(character: BridgeCharacter) -> BridgeParty:
     party = character.get("party")
     if not isinstance(party, dict):
         raise ClientError("unsupported_capability", "当前原生桥不支持队伍管理，请更新客户端。")
@@ -41,7 +27,7 @@ def _party(state: BridgeSnapshot, instance_id: str, character_id: int) -> tuple[
         generation = 0
     else:
         if party.get("status") == "none" and not any(key in party for key in ("id", "leader_id", "member_ids")):
-            return character, party
+            return party
         if (
             party.get("status") == "joined"
             and _valid_id(party.get("id"))
@@ -50,12 +36,12 @@ def _party(state: BridgeSnapshot, instance_id: str, character_id: int) -> tuple[
             and 1 <= len(members) <= PARTY_SIZE
             and all(_valid_id(member) for member in members)
             and len(set(members)) == len(members)
-            and character_id in members
+            and character["id"] in members
             and party["leader_id"] in members
         ):
-            return character, party
+            return party
     # 队伍事实缺失时不能推断为无队，也不能凭残缺名单推断队长。
-    return character, {"status": "unknown", "generation": generation}
+    return {"status": "unknown", "generation": generation}
 
 
 def _person(cid: int, name: str | None, level: int | None) -> JsonObject:
@@ -68,17 +54,23 @@ def _person(cid: int, name: str | None, level: int | None) -> JsonObject:
 
 def quick_party(
     backend: Backend,
-    instance_id: str,
-    character_id: int,
     action: Literal["list", "invite", "leave", "disband"],
     *,
     scene_generation: int | None = None,
     party_generation: int | None = None,
     target_id: int = 0,
 ) -> JsonObject:
-    bridge = BridgeClient(backend.root, backend.name, backend.instance)
-    state = bridge.snapshot()
-    character, party = _party(state, instance_id, character_id)
+    state, character = quick_observe(backend)
+    if (
+        type(state["map_id"]) is not int
+        or not 0 <= state["map_id"] <= 2_147_483_647
+        or type(state["scene_generation"]) is not int
+        or state["scene_generation"] <= 0
+    ):
+        raise ClientError("character_unavailable", "无法确认角色已入图。")
+    instance_id = state["instance_id"]
+    character_id = character["id"]
+    party = _party(character)
     role: str = party["status"]
     if role == "joined":
         role = "leader" if party["leader_id"] == character_id else "member"
@@ -137,14 +129,14 @@ def quick_party(
 
     request_id = uuid.uuid4().hex
     deadline_ms = int(time.time() * 1000) + 3000
-    temporary = bridge.directory / f"party-action-{request_id}.tmp"
+    temporary = backend.paths.bridge / f"party-action-{request_id}.tmp"
     try:
         with temporary.open("x", encoding="ascii") as handle:
             handle.write(
                 f"1 {instance_id} {state['run_id']} {character_id} {scene_generation} {party_generation} "
                 f"{request_id} {deadline_ms} {action} {target_id}\n"
             )
-        os.link(temporary, bridge.directory / "party-action.txt")
+        os.link(temporary, backend.paths.bridge / "party-action.txt")
     except FileExistsError as error:
         raise ClientError("party_busy", "已有队伍操作正在处理，请稍后刷新。") from error
     except OSError as error:
@@ -155,10 +147,10 @@ def quick_party(
     until = time.monotonic() + 4
     dispatched = False
     while time.monotonic() < until:
-        current = bridge.snapshot()
-        if any(current[key] != state[key] for key in ("run_id", "pid", "scene_generation", "map_id")):
+        current, actor = quick_observe(backend, original=state)
+        if any(current[key] != state[key] for key in ("pid", "scene_generation", "map_id")):
             raise ClientError("bridge_identity_changed", "运行身份或场景已变化，队伍操作结果未知，请刷新。")
-        _, observed = _party(current, instance_id, character_id)
+        observed = _party(actor)
         receipt = current.get("party_action")
         if isinstance(receipt, dict) and receipt.get("request_id") == request_id and receipt.get("action") == action:
             if receipt.get("status") == "rejected":

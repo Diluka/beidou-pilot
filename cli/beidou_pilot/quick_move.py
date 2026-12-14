@@ -15,22 +15,19 @@ from .bot_package import LEGACY_MAIN_MARKERS, is_agent_manager, is_bot_sidecar
 from .bridge import BridgeClient, BridgeSnapshot
 from .control_lease import atomic_write_text
 from .observations import NativeObserver
-from .quick_mailbox import bot_mailbox, publish_quick_command
+from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 
 
 def _current_context(backend: Backend):
-    state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+    state, character = quick_observe(backend)
     observed = backend.read("observe")
-    character = observed.get("character")
-    if (
-        observed.get("native_values_valid") is not True
-        or not isinstance(character, dict)
-        or not isinstance(character.get("id"), int)
-        or character["id"] <= 0
-    ):
+    actor = observed.get("character")
+    if observed.get("native_values_valid") is not True or not isinstance(actor, dict):
         raise ClientError("character_unavailable", "无法确认当前角色，未执行操作。")
-    if state.get("instance_id") != observed.get("instance_id"):
+    if state["instance_id"] != observed.get("instance_id"):
         raise ClientError("bridge_identity_changed", "运行实例已变化，请刷新后再试。")
+    if character["id"] != actor.get("id"):
+        raise ClientError("character_changed", "当前角色已变化，请刷新后再试。")
     return state, observed, character
 
 

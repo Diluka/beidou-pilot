@@ -3,9 +3,9 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { formFixture, nodes } from "./form-fixture.mjs";
 
-const identity = { instanceId: "run-11", characterId: 11 };
-const context = { ...identity, sceneGeneration: 7, partyGeneration: 2 };
-const solo = { ...context, role: "none", partyId: null, leaderId: null, members: [], mapId: 100,
+const quick = { instanceId: "run-11", characterId: 11, runId: "run", mapId: 100, hp: 200 };
+const context = { sceneGeneration: 7, partyGeneration: 2 };
+const solo = { ...context, instanceId: "run-11", characterId: 11, role: "none", partyId: null, leaderId: null, members: [], mapId: 100,
   players: [{ id: 31, name: "星星", level: 42 }], playersComplete: true };
 const leader = { ...solo, role: "leader", partyId: 96, leaderId: 11,
   members: [{ id: 11, name: "秋叶", level: 27 }, { id: 12, name: null, level: null }] };
@@ -25,11 +25,11 @@ async function panel(t, initial = solo) {
     clearTimeout() { poll = null; },
     confirm() { return confirmed; },
   });
-  const render = (disabled = false) => fixture.render({ endpoint: "/dev/test", identity, disabled, run: (body) => actions.push(body) });
+  const render = (disabled = false) => fixture.render({ endpoint: "/dev/test", quick, disabled, run: (body) => actions.push(body) });
   render();
   t.after(fixture.mountEffect());
   await setImmediate();
-  assert.deepEqual(requests, ["/dev/test/party?instanceId=run-11&characterId=11"]);
+  assert.deepEqual(requests, ["/dev/test/party"]);
   return {
     actions, render,
     async refresh(next) { current = next; await poll(); },
@@ -54,13 +54,14 @@ test("无队时只能从同图列表选人，选择不提交，点击邀请只�
   assert.equal(page.buttons()[0].disabled, true);
 });
 
-test("玩家离开、换图、同图重入、队伍变化、列表不全及读取失败都清除已选目标", async (t) => {
+test("实例或角色变化、玩家离开、换图、同图重入、队伍变化、列表不全及读取失败都清除已选目标", async (t) => {
   const page = await panel(t);
-  for (const change of [{ players: [] }, { mapId: 101 }, { sceneGeneration: 8 }, { partyGeneration: 3 },
+  for (const change of [{ instanceId: "new" }, { characterId: 12 }, { players: [] }, { mapId: 101 }, { sceneGeneration: 8 }, { partyGeneration: 3 },
     { playersComplete: false }, { role: "unknown" }, null]) {
     page.choose();
     await page.refresh(change && { ...solo, ...change });
     assert.ok(page.buttons().every((button) => button.disabled));
+    if (change?.instanceId || change?.characterId || change?.mapId) assert.match(page.render().props.children.join(""), /不符/);
     if (!change) assert.match(page.render().props.children.join(""), /请更新客户端/);
     await page.refresh(solo);
     assert.equal(page.buttons()[0].disabled, true);

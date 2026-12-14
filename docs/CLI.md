@@ -2,6 +2,8 @@
 
 宿主使用 [workbench](../workbenches/workbench)；从仓库根调用 `workbenches/workbench live/NAME COMMAND` 或 `workbenches/workbench dev/NAME COMMAND`。`NAME` 是分区内已准备的角色目录名，不传任意宿主路径。容器内命令都叫 `beidou-pilot`。
 
+工作台负责定位所属容器、运行目录和实例，并为客户端命令指定 JSON 输出。子命令的 `--help` 只列业务选项和 `--debug` 等诊断选项；容器入口的通用选项见 `beidou-pilot --help`。参数与配置的取舍见[工作台输入设计](WORKBENCH_INPUTS.md)。
+
 ## 工作目录配置
 
 角色目录在主检出的 `private/workbenches/{live,dev}/NAME/`。`account.json`、可选 `workbench.json`、`scripts/` 和运行数据归该角色。常驻角色在 `PLAN.md` 接续养成；开发角色在 `STATE.md` 记录可复现条件及最近核验。
@@ -85,8 +87,10 @@ workbenches/workbench dev/NAME close
 workbenches/workbench dev/NAME login --accept-terms --gender female
 workbenches/workbench dev/NAME login
 workbenches/workbench dev/NAME character create --name NAME --gender female --job JOB --face FACE --hair HAIR --hair-color COLOR --skin SKIN --top TOP --bottom BOTTOM --shoes SHOES --weapon WEAPON
-workbenches/workbench dev/NAME character result REQUEST_ID --instance-id INSTANCE_ID --run-id RUN_ID
+workbenches/workbench dev/NAME character result REQUEST_ID
 ```
+
+`REQUEST_ID` 取自原建角回执。客户端核对本次运行保存的建角记录，从中恢复原实例和运行身份。记录不可用时返回 `gui_character_identity_unconfirmed`，请求号不匹配时返回 `login_bridge_invalid_request`；都不会发起新建角或绑定角色。
 
 角色外观等数值须按实际选择填写；`--hair` 是基础发型，`--hair-color` 是独立必填项，不能省略或并入 `--hair`。建角是独立的一次请求，不自动入图。运行中再次 `login` 只观察，不能重新应用启动选项；容器内 `beidou-pilot login [--timeout N]` 不带授权选项时只观察，不接受宿主启动选项。GUI 容器内可显式传 `--gender male|female` 发起首次登录动作，需要同意声明时另加 `--accept-terms`；GUI 动作必须指定性别。GUI 的账号提交、声明接受、性别、世界、频道与建角步骤由原生桥在游戏线程调用原版客户端内部入口完成，Python 只核对实例身份与页面、保持一次性去重并投影结果，不使用桌面键鼠坐标。已有角色账号若服务端仍要求设置性别，安全收紧后不再依据 CID 隐式选择性别；CID 不代表授权选择。`dev` 测试账号由执行会话按验收需要选择性别；`live` 账号须经用户确认。随后关闭所属实例并核对退出，以 `login --gender male|female` 新启动完成选择并核对角色列表，再关闭该实例、核对退出，最后按真实已有 CID `open`。此迁移路径尚未真实游戏实测。`live` 账号若同时需要接受声明，须另有明确授权并添加 `--accept-terms`；`dev` 测试账号直接添加。
 
@@ -255,6 +259,8 @@ workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 | `script status [--session SCRIPT_ID]` | 只读全部会话 `scripts` 与最新 `script`，可按 ID 选择；tick 会话含调度、动作与所属输入释放事实。 |
 | `script cancel --session SCRIPT_ID` | 精确取消指定会话并等待所属输入释放，其他会话保持。 |
 | `stop`、`bridge stop` | 停止全部会话并释放输入；`stop` 保留为释放遗留按键的轻量入口。 |
+
+镜像公共 Bot 中的单文件入口共用 `/opt/beidou-pilot/bot` 作为模块根目录。任务和补给脚本即使位于 `legacy/` 下也无需传 `--package-root`；不能与工作台脚本混用模块根目录。
 
 例如：`beidou-pilot --json script start`，再执行 `beidou-pilot --json script status --session SCRIPT_ID`，其中 ID 取自启动结果的 `data.script_id`。完整状态的 `scripts` 列出主控与全部托管会话。动态会话失败或被精确取消时，原生运行时只清理它所属的输入。显式全停用 `beidou-pilot --json bridge stop`，或用 `tools/botctl stop dev/NAME` 取消并核对默认 Bot 的全部会话；危险地图结束验证时也可直接关闭所属客户端。
 
@@ -479,18 +485,29 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 **覆盖边界**：服务器决定实体和攻击广播范围，有些地图配置下会按距离发送；不裁剪视窗不等于服务器全图覆盖。当前不包含未同步实体、其他攻击类型、键盘按键、目标玩家的背包/经验、击杀或掉落归属。攻击显示数字、怪物血量样本及对象消失是独立证据，不能互相代替。
 
-## 游戏队伍
+## 当前角色的快捷操作
 
-从本角色的 `status` 取 `instance_id` 和角色 ID。先运行 `list`，再从结果取 `scene_generation`、`party_generation` 和邀请对象的 `players[].id`。下面后三条命令按当前身份和意图选一条；换图或队伍变化后须重新查询。
+`quick` 不接收调用者自己的实例和角色 ID。补给、复活、任务和队伍管理从新鲜桥快照确认当前角色，并核对本次启动绑定。旧脚本请去掉这两个选项；更新 Web 控制台时也要更新客户端镜像，运行中的旧实例仍用原版 CLI。
 
 ```bash
-workbenches/workbench dev/NAME quick party list --instance-id INSTANCE_ID --character-id CID
-workbenches/workbench dev/NAME quick party invite --instance-id INSTANCE_ID --character-id CID \
+workbenches/workbench dev/NAME quick quests      # 列出已接和静态条件符合的任务
+workbenches/workbench dev/NAME quick quest 123   # 替换为实际任务编号或精确名称
+workbenches/workbench dev/NAME quick supply
+workbenches/workbench dev/NAME quick revive
+```
+
+`quick quests` 的 `data.accepted` 和 `data.available` 分别列出已接任务和可接候选，`incomplete` 表示记录不完整。`quick quest` 只执行指定任务。操作结果看 `data.status` 或错误原因；结果不明时核对现场，不自动重发。
+
+## 游戏队伍
+
+先运行 `quick party list`，再从结果取 `scene_generation`、`party_generation` 和邀请对象的 `players[].id`。下面后三条命令按当前身份和意图选一条；换图、队伍变化或重启后须重新查询。
+
+```bash
+workbenches/workbench dev/NAME quick party list
+workbenches/workbench dev/NAME quick party invite \
   --scene-generation SCENE --party-generation PARTY --target-id TARGET_ID
-workbenches/workbench dev/NAME quick party leave --instance-id INSTANCE_ID --character-id CID \
-  --scene-generation SCENE --party-generation PARTY
-workbenches/workbench dev/NAME quick party disband --instance-id INSTANCE_ID --character-id CID \
-  --scene-generation SCENE --party-generation PARTY
+workbenches/workbench dev/NAME quick party leave --scene-generation SCENE --party-generation PARTY
+workbenches/workbench dev/NAME quick party disband --scene-generation SCENE --party-generation PARTY
 ```
 
 - `role=none`（无队）或 `leader`（队长）可邀请。队伍满 6 人或 `players_complete=false` 时不能邀请。`players` 只列客户端已同步、同图且能确认 ID 和姓名的其他玩家，排除本队成员。`dispatched` 只表示邀请已发出，是否入队请重新查看 `members`；成员的姓名或等级暂时不可见时为 `null`。
@@ -501,7 +518,7 @@ workbenches/workbench dev/NAME quick party disband --instance-id INSTANCE_ID --c
 
 **`live` 和 `dev` 的新版无限期默认 Bot 在没有宠物时都会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，主控放键并交接 `pet login-buy-set` 或 `pet buy-set`，同一次进店核价、逐件购买并取出。余额不足先退出，最多尝试一次新人福利并重新核对原单。独立 `pet offers` 不会下单。未知交付不自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度、当前药栏及装备；`cashshop read --debug` 的 `locker` 只有 `complete=true` 才可判断是否为空，`last_withdrawal` 记录本场最近一次已核实的物品、SN、实例和目的槽。
 
-**新版补给**：Web「开始补给」调用 `quick supply --instance-id INSTANCE_ID --character-id CID`，与游戏内 `#补给` 和低库存触发共用同一 Lua 补给模块。同版客户端和服务使用 [Bot 共享商店资料](../tools/BOT_SUPPLY.md#共用店铺索引) 选择目的地，每轮按真实库存、金币和现场报价补足全部适用物资，不需要旧版的狩猎图绑定。`completed` 才表示已全部补足，`partial` 表示仍有缺口。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
+**新版补给**：Web「开始补给」调用 `quick supply`，与游戏内 `#补给` 和低库存触发共用同一 Lua 补给模块。同版客户端和服务使用 [Bot 共享商店资料](../tools/BOT_SUPPLY.md#共用店铺索引) 选择目的地，每轮按真实库存、金币和现场报价补足全部适用物资，不需要旧版的狩猎图绑定。`completed` 才表示已全部补足，`partial` 表示仍有缺口。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
 
 `workbenches/workbench dev/NAME quick move map 101000000` 把目标地图交给新版统一导航。该模式不支持 `--avoid-damage`，有资格时可能用超级传送扣除游戏金币。目录可列出城镇首屏之外的落点和活动项目；主控不把城镇链接 25 起的屏外目标或无明确金币标价的活动当作可用传送。补给选店和返程共用导航。`handoff=agent` 表示主控已交出输入供单次操作使用，不表示任务完成。原生实际支持范围与交接方式见[常驻维护与跨图导航](BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
 
@@ -553,7 +570,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - 技能名和当前等级的耗蓝、攻击系数及弹药数来自当前客户端的只读 IMG。等级数据缺失时返回 `skill_resource_unavailable`，请核对资源目录和原生桥版本；仅名称缺失时用技能 ID 显示。无需生成技能表。
 - `--hp-floor 0.3` 表示生命值不高于 30% 时停止。长时间没有走位或出手进展会停止并说明原因，可随时用 `quick idle` 中断。`tools/botctl targets dev/NAME` 可看自动选择、不可用原因和正在执行的战斗阶段；请求攻击不等于命中，目标离开可见列表不等于击杀。
 
-单次请求可使用游戏内 `#补给`、Web 快捷补给，或运行 `workbenches/workbench dev/NAME quick supply --instance-id INSTANCE_ID --character-id CID`，其中两个身份值取自该角色的新鲜 `status`。有唯一活动的公共 Bot 时由其撤退或放键交接；已在配置的安全地图时可以首次补给，不要求手写 `supply.conf`。若同一次运行的公共 Bot 已因低补给自动退到安全地图并正常放键，也可显式接续补货。药水按角色当前上限选择，弹药按武器槽选择，不按职业编号；当前不能自动补充飞镖或子弹，有这类需求时只补可确认的药水，返回未完成原因且不自动回图。无法证明交接、位置不符或该会话已有补货记录时不操作。该命令与宿主自动监听不要并用。`resume_requested` 表示已请求恢复，应另用 `status` 和 Bot 状态核对原主目标及实际地图；结果不明时先核对库存、金币和会话，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md)。
+旧版公共 Bot 可用 `workbenches/workbench dev/NAME quick supply` 请求一次补给。有唯一活动的公共 Bot 时由其撤退或放键交接；已在配置的安全地图时可以首次补给，不要求手写 `supply.conf`。若同一次运行的公共 Bot 已因低补给自动退到安全地图并正常放键，也可显式接续补货。药水按角色当前上限选择，弹药按武器槽选择，不按职业编号；当前不能自动补充飞镖或子弹，有这类需求时只补可确认的药水，返回未完成原因且不自动回图。无法证明交接、位置不符或该会话已有补货记录时不操作。该命令与宿主自动监听不要并用。`resume_requested` 表示已请求恢复，应另用 `status` 和 Bot 状态核对原主目标及实际地图；结果不明时先核对库存、金币和会话，不重放。配置、回图限制和交易保护见 [补给工具说明](../tools/BOT_SUPPLY.md)。
 
 ## 有限批次
 
