@@ -36,7 +36,6 @@ struct Request {
     std::int32_t dominatorSlot = 0;
     std::string dominatorFingerprint;
     std::uint64_t deadlineMs = 0;
-    std::string workflowToken;
 
     bool EquipmentGuarded() const { return !subjectFingerprint.empty(); }
 };
@@ -73,7 +72,7 @@ inline bool ValidEquipmentGuard(const Request& request) {
 }
 
 // Decode only the exact opaque identity emitted by ObserveUi::CaptureWindow.
-// Tick input does not produce a file request or take a CLI workflow token.
+// Tick input does not produce a file request.
 inline bool TickRequest(const MapleControl::Action& action, Request& request) {
     if (action.kind != MapleControl::ActionKind::ShopTrade) return false;
     const auto& trade = action.shop;
@@ -213,10 +212,6 @@ inline bool ParseSigned(const std::string& text, std::int32_t& value) {
     return true;
 }
 
-inline bool ValidWorkflowToken(const std::string& token) {
-    return token.size() == 32 && token.find_first_not_of("0123456789abcdef") == std::string::npos;
-}
-
 inline bool Parse(const std::string& line, Request& request) {
     request = Request{};
     std::istringstream stream(line);
@@ -243,14 +238,12 @@ inline bool Parse(const std::string& line, Request& request) {
         return false;
     if (version == "2") {
         if (!(stream >> deadline)) return false;
-    } else if (version == "3" || version == "4") {
+    } else if (version == "3") {
         if (!(stream >> subjectFingerprint >> dominatorSlot >> dominatorFingerprint >> deadline)
             || !ParseSigned(dominatorSlot, request.dominatorSlot))
             return false;
         if (subjectFingerprint != "-") request.subjectFingerprint = subjectFingerprint;
         if (dominatorFingerprint != "-") request.dominatorFingerprint = dominatorFingerprint;
-        if (version == "4" && (!(stream >> request.workflowToken) || !ValidWorkflowToken(request.workflowToken)))
-            return false;
     } else
         return false;
     if ((stream >> extra) || !LoginAction::ValidRequestId(request.requestId)) return false;

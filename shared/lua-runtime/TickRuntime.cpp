@@ -435,15 +435,14 @@ struct TickRuntime::Impl {
     enum class WaitSlot { None, Item, MoveX, MoveY };
 
     struct Session {
-        Session(Impl& owner, bool readOnly, bool heatHints)
-            : runtime(owner), observer(readOnly), receivesHeatHints(heatHints) {}
+        Session(Impl& owner, bool readOnly) : runtime(owner), observer(readOnly) {}
 
         ~Session() {
             if (lua != nullptr) lua_close(lua);
         }
 
         Impl& runtime;
-        const bool observer, receivesHeatHints;
+        const bool observer;
         // Plugin sessions are admitted through context.plugins; their rejected
         // diagnostics share a bounded retention window.
         bool plugin = false;
@@ -2618,13 +2617,13 @@ bool TickRuntime::StartPackage(const std::string& scriptId, const std::string& s
 }
 
 bool TickRuntime::StartObserverPackage(const std::string& id, const std::string& source, const std::string& packageRoot,
-                                       std::string& error, bool receivesHeatHints) {
-    return StartSession(id, source, 0, packageRoot, true, error, receivesHeatHints);
+                                       std::string& error) {
+    return StartSession(id, source, 0, packageRoot, true, error);
 }
 
 bool TickRuntime::StartSession(const std::string& scriptId, const std::string& source, std::uint32_t limitMs,
-                               const std::string& packageRoot, bool observer, std::string& error,
-                               bool receivesHeatHints, bool allowBusy, bool plugin) {
+                               const std::string& packageRoot, bool observer, std::string& error, bool allowBusy,
+                               bool plugin) {
     auto& runtime = *impl;
     error.clear();
     if (runtime.updating && !allowBusy) {
@@ -2653,7 +2652,7 @@ bool TickRuntime::StartSession(const std::string& scriptId, const std::string& s
     const auto oldIndex = existing == runtime.sessions.end()
                               ? runtime.sessions.size()
                               : static_cast<std::size_t>(existing - runtime.sessions.begin());
-    auto created = std::make_unique<Impl::Session>(runtime, observer, receivesHeatHints);
+    auto created = std::make_unique<Impl::Session>(runtime, observer);
     auto& session = *created;
     session.id = scriptId;
     session.plugin = plugin;
@@ -2824,8 +2823,7 @@ void TickRuntime::Tick(bool sceneChanged) {
             runtime.ClearDomains(session);
             const auto callAt = runtime.now();
             const auto* hint = frameTarget;
-            if (session.receivesHeatHints && hint == nullptr && runtime.heatHint.owner
-                && callAt < runtime.heatHint.expires)
+            if (session.observer && hint == nullptr && runtime.heatHint.owner && callAt < runtime.heatHint.expires)
                 hint = &runtime.heatHint.sample;
             if (!session.invoked) session.nextDue = callAt;
             session.delta = session.invoked ? std::chrono::duration<double>(callAt - session.previous).count() : 0;
@@ -2996,8 +2994,7 @@ void TickRuntime::Tick(bool sceneChanged) {
             // The periodic due set stays fixed at frame start; a forced call
             // before its time does not shift the next periodic deadline.
             const bool due = session->Due(now);
-            const auto* hint = session->receivesHeatHints ? target : nullptr;
-            if (due || (hint && session->Active())) runSession(*session, hint, due);
+            if (due || (target && session->Active())) runSession(*session, target, due);
         }
     }
     if (controlling) runtime.Commit();
@@ -3014,7 +3011,7 @@ void TickRuntime::Tick(bool sceneChanged) {
                                             [&](const auto& item) { return item->id == request.id; });
             if (exists) continue;
             std::string ignored;
-            StartSession(request.id, request.source, 0, request.packageRoot, false, ignored, false, true, true);
+            StartSession(request.id, request.source, 0, request.packageRoot, false, ignored, true, true);
         }
     }
     // Keep recent rejected admissions observable for plugin diagnostics without
@@ -3063,77 +3060,6 @@ bool TickRuntime::Controlling() const {
 bool TickRuntime::Running() const {
     return std::any_of(impl->sessions.begin(), impl->sessions.end(),
                        [](const auto& session) { return session->status == "running"; });
-}
-
-bool TickRuntime::WorkflowInputIdle(const std::string& token, std::uint32_t characterId,
-                                    std::uint64_t sceneGeneration) const {
-    const auto& runtime = *impl;
-    if (runtime.updating || token.empty() || characterId == 0 || sceneGeneration == 0) return false;
-
-    const auto current = runtime.adapter.Observe();
-    const auto& observed = runtime.observed;
-    if (!current.ready || !current.inGame || !current.characterKnown || !observed.ready || !observed.inGame
-        || !observed.characterKnown || current.character.id != characterId || observed.character.id != characterId
-        || current.sceneGeneration != sceneGeneration || observed.sceneGeneration != sceneGeneration
-        || current.instanceId != observed.instanceId)
-        return false;
-
-    if (runtime.adapter.ReleasePending() || !runtime.adapter.Released() || !runtime.adapter.HeldKeysSettled()
-        || !runtime.WantedKeys().empty() || !runtime.held.empty()
-        || std::any_of(runtime.movementOwner.begin(), runtime.movementOwner.end(),
-                       [](const auto* owner) { return owner != nullptr; })
-        || std::any_of(runtime.actionOwner.begin(), runtime.actionOwner.end(),
-                       [](const auto* owner) { return owner != nullptr; })
-        || std::any_of(runtime.inputActive.begin(), runtime.inputActive.end(), [](bool active) { return active; })
-        || std::any_of(runtime.movementProtection.begin(), runtime.movementProtection.end(),
-                       [](const auto& protection) { return protection.owner != nullptr || protection.releasing; })
-        || std::any_of(runtime.protectionOwner.begin(), runtime.protectionOwner.end(),
-                       [](const auto* owner) { return owner != nullptr; })
-        || std::any_of(runtime.protectionReleasing.begin(), runtime.protectionReleasing.end(),
-                       [](bool releasing) { return releasing; }))
-        return false;
-
-    const auto at = runtime.now();
-    const auto fact = std::find_if(runtime.sharedFacts.begin(), runtime.sharedFacts.end(), [&](const auto& candidate) {
-        return candidate.topic == "bot.workflow_input" && !candidate.roleScope
-               && candidate.generation == sceneGeneration && at < candidate.expires && candidate.owner->observer
-               && candidate.owner->id == "resident-primary-goal" && candidate.owner->Active()
-               && runtime.SameSharedRole(*candidate.owner);
-    });
-    if (fact == runtime.sharedFacts.end() || !fact->value.object) return false;
-
-    constexpr std::array<const char*, 10> names{
-        "token", "controller", "survival", "idle", "navigate", "follow", "hunt", "equipment", "ap", "sp",
-    };
-    std::array<const SharedScalar*, names.size()> fields{};
-    for (const auto& field : fact->value.fields) {
-        const auto name = std::find(names.begin(), names.end(), field.first);
-        if (name == names.end() || field.second.integral || field.second.value.Type() != Value::Kind::String)
-            return false;
-        auto& stored = fields[static_cast<std::size_t>(name - names.begin())];
-        if (stored != nullptr) return false;
-        stored = &field.second;
-    }
-    if (fields[0] == nullptr || fields[0]->value.Text() != token || fields[1] == nullptr || fields[2] == nullptr)
-        return false;
-
-    std::set<std::string> declared;
-    for (std::size_t i = 1; i < fields.size(); ++i)
-        if (fields[i] != nullptr
-            && (fields[i]->value.Text().empty() || !declared.insert(fields[i]->value.Text()).second))
-            return false;
-    const auto& controller = fields[1]->value.Text();
-    const auto& survival = fields[2]->value.Text();
-    bool controllerActive = false, survivalActive = false;
-    for (const auto& session : runtime.sessions) {
-        if (session->observer || session->status != "running") continue;
-        if (!runtime.SameSharedRole(*session) || declared.find(session->id) == declared.end()
-            || runtime.OwnsInput(*session))
-            return false;
-        if (session->Active() && session->id == controller) controllerActive = true;
-        if (session->Active() && session->id == survival) survivalActive = true;
-    }
-    return controllerActive && survivalActive;
 }
 
 Value TickRuntime::CurrentStatus(const std::string& scriptId) const {

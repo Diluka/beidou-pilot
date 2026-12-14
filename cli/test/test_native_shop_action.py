@@ -1,4 +1,4 @@
-"""原生商店交易 v2/v3/v4、Tick 一次性输入及共用门禁合同。"""
+"""原生商店交易 v2/v3、Tick 一次性输入及共用门禁合同。"""
 
 from pathlib import Path
 import shutil
@@ -32,24 +32,16 @@ class NativeShopActionContract(unittest.TestCase):
             )
             subprocess.run([str(executable)], check=True, timeout=10)
 
-    def test_v4_uses_scoped_gate_and_final_native_idle_without_changing_shop_checks(self) -> None:
+    def test_cli_uses_exclusive_dispatch_and_checks_equipment_and_window_before_sending(self) -> None:
         source = (Path(__file__).resolve().parents[2] / "beidou-ijl15/ezorsia/AgentBridge.cpp").read_text()
         start = source.index("BeiDouBridge::NativeShopAction::Tick(")
         end = source.index("BeiDouBridge::NativeSkillUp::Tick(", start)
         self.assertIn("DispatchNativeShop(request, false, reason, quote)", source[start:end])
         lane = source[source.index("bool DispatchNativeShop(") : source.index("bool DeliverTickTransaction(")]
 
-        self.assertGreaterEqual(lane.count("request.workflowToken.empty()"), 2)
-        self.assertIn("tickRuntime.WorkflowInputIdle(request.workflowToken, request.character, request.scene)", lane)
-        self.assertIn("NativeShopLifecycleInputIdle(", lane)
-        self.assertIn("state, request.workflowToken, request.character, request.scene", " ".join(lane.split()))
-        self.assertLess(lane.index("WorkflowInputIdle("), lane.index("CaptureState(native)"))
-        self.assertLess(lane.index("CaptureState(native)"), lane.index("NativeShopLifecycleInputIdle("))
-        self.assertLess(lane.index("NativeShopLifecycleInputIdle("), lane.index("NativeShopEquipmentGuardMatches("))
+        self.assertLess(lane.index("CaptureState(native)"), lane.index("NativeShopEquipmentGuardMatches("))
         self.assertLess(lane.index("NativeShopEquipmentGuardMatches("), lane.index("NativeShopWindowMatches("))
         self.assertLess(lane.index("NativeShopWindowMatches("), lane.index("SendNativeShop("))
-        self.assertIn('reason = "shop_action_busy_or_scene_changed"', lane)
-        self.assertIn('reason = "shop_action_state_changed"', lane)
 
     def test_dispatch_revalidates_before_native_entry(self) -> None:
         compiler = shutil.which("g++") or shutil.which("clang++")

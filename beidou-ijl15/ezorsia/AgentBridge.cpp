@@ -346,10 +346,8 @@ MapleControl::TickRuntime tickRuntime(tickAdapter);
 std::unique_ptr<MapleControl::EventTransport> eventTransport;
 
 constexpr char kMapHeatObserverId[] = "resident-map-heat";
-constexpr char kPrimaryGoalObserverId[] = "resident-primary-goal";
-constexpr char kSupplyObserverId[] = "resident-supply";
 
-struct ResidentObserver {
+struct MapHeatObserver {
     std::string packageRoot;
     std::uint32_t character = 0;
     std::uint64_t scene = 0;
@@ -359,9 +357,7 @@ struct ResidentObserver {
     bool sourceUnavailable = false;
 };
 
-ResidentObserver residentMapHeat;
-ResidentObserver residentPrimaryGoal;
-ResidentObserver residentSupply;
+MapHeatObserver residentMapHeat;
 
 template <typename T> bool ReadAt(std::uintptr_t address, T& value) {
     SIZE_T count = 0;
@@ -1496,11 +1492,8 @@ bool NativeShopInputIdle(const MapleControl::State& state) {
     return true;
 }
 
-bool NativeShopLifecycleInputIdle(const MapleControl::State& state, const std::string& token, std::uint32_t character,
-                                  std::uint64_t scene) {
-    const bool allowed =
-        token.empty() ? !tickRuntime.Controlling() : tickRuntime.WorkflowInputIdle(token, character, scene);
-    return allowed && tickAdapter.Released() && NativeShopInputIdle(state);
+bool NativeShopLifecycleInputIdle(const MapleControl::State& state) {
+    return !tickRuntime.Controlling() && tickAdapter.Released() && NativeShopInputIdle(state);
 }
 
 bool NativeShopLifecycleWindows(const BeiDouBridge::NativeShopLifecycle::Request& request,
@@ -1627,7 +1620,7 @@ bool ValidateNativeShopLifecycle(const BeiDouBridge::NativeShopLifecycle::Reques
     const auto state = CaptureState(native);
     if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
         || state.character.id != request.character || request.scene != sceneGeneration
-        || !NativeShopLifecycleInputIdle(state, request.workflowToken, request.character, request.scene)) {
+        || !NativeShopLifecycleInputIdle(state)) {
         reason = "shop_lifecycle_state_changed";
         return false;
     }
@@ -1737,8 +1730,7 @@ bool ValidateNativeNpcTalk(const BeiDouBridge::NpcTalk::Request& request, Native
     const auto state = CaptureState(native);
     if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
         || state.character.id != request.character || request.scene != sceneGeneration || !state.positionKnown
-        || native.user == 0
-        || !NativeShopLifecycleInputIdle(state, request.workflowToken, request.character, request.scene)) {
+        || native.user == 0 || !NativeShopLifecycleInputIdle(state)) {
         reason = "npc_talk_state_changed";
         return false;
     }
@@ -1999,7 +1991,7 @@ bool TickScriptCenter() {
                 const auto state = CaptureState(native);
                 if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
                     || state.character.id != claimed.character || claimed.scene != sceneGeneration
-                    || !NativeShopLifecycleInputIdle(state, "", claimed.character, claimed.scene))
+                    || !NativeShopLifecycleInputIdle(state))
                     return Result{Status::Rejected, "script_center_state_changed"};
                 // The caller binds talk_more to the dialog page it just observed; the V17 user
                 // object does not expose a stable "dialog open" word for this bridge to re-check.
@@ -2089,7 +2081,7 @@ bool TickCashShop() {
                 const auto state = CaptureState(native);
                 if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
                     || state.character.id != claimed.character || claimed.scene != sceneGeneration
-                    || !NativeShopLifecycleInputIdle(state, "", claimed.character, claimed.scene))
+                    || !NativeShopLifecycleInputIdle(state))
                     return Result{Status::Rejected, "cashshop_state_changed"};
                 invocationStarted = true;
                 // 原版进入现金商城请求；打开后客户端离开场景，后续点击由 Win32 输入通道按
@@ -2185,7 +2177,7 @@ bool TickWin32Input() {
                 const auto state = CaptureState(native);
                 const bool mapReady = state.ready && state.dead == MapleControl::Fact::False && state.characterKnown
                                       && state.character.id == claimed.character && claimed.scene == sceneGeneration
-                                      && NativeShopLifecycleInputIdle(state, "", claimed.character, claimed.scene);
+                                      && NativeShopLifecycleInputIdle(state);
                 // 现金商城会移除场景角色，state.ready 为 false；商城内点击只要求同一原生进程、
                 // 同一场景代次与角色，并确认商城窗口仍在活动窗口表中且无脚本或按键占用。
                 bool cashShopReady = false;
@@ -2828,31 +2820,14 @@ bool Publish(const MapleControl::State& state) {
             << ",\"status\":\"rejected\",\"reason\":" << Quote(rejectedReason) << '}';
     out << ",\"script\":" << (latestScriptId.empty() ? "null" : tickRuntime.CurrentStatus(latestScriptId).Dump());
     out << ",\"scripts\":" << tickRuntime.Statuses().Dump();
-    const auto runtimeObservers = tickRuntime.ObserverStatuses();
-    auto observers = MapleControl::Value::Array();
-    for (const auto& status : runtimeObservers.Elements()) {
-        const auto id = Member(status, "id").Text();
-        if ((id == kMapHeatObserverId && residentMapHeat.sourceUnavailable)
-            || (id == kPrimaryGoalObserverId && residentPrimaryGoal.sourceUnavailable)
-            || (id == kSupplyObserverId && residentSupply.sourceUnavailable))
-            continue;
-        observers.Add(status);
-    }
-    const auto projectObserver = [&](const ResidentObserver& observer, const char* id) {
-        if (observer.packageRoot.empty()) return;
-        bool found = false;
-        for (const auto& status : observers.Elements())
-            if (Member(status, "id").Text() == id) found = true;
-        if (found) return;
+    auto observers = residentMapHeat.sourceUnavailable ? MapleControl::Value::Array() : tickRuntime.ObserverStatuses();
+    if (!residentMapHeat.packageRoot.empty() && observers.Elements().empty()) {
         observers.Add(MapleControl::Value::Object(
-            {{"id", id},
-             {"status", observer.sourceUnavailable ? "failed" : "waiting"},
-             {"reason", observer.sourceUnavailable ? "observer_source_unavailable" : "waiting_for_character"},
+            {{"id", kMapHeatObserverId},
+             {"status", residentMapHeat.sourceUnavailable ? "failed" : "waiting"},
+             {"reason", residentMapHeat.sourceUnavailable ? "observer_source_unavailable" : "waiting_for_character"},
              {"control_released", true}}));
-    };
-    projectObserver(residentMapHeat, kMapHeatObserverId);
-    projectObserver(residentPrimaryGoal, kPrimaryGoalObserverId);
-    projectObserver(residentSupply, kSupplyObserverId);
+    }
     out << ",\"observers\":" << observers.Dump();
     out << ",\"tick_profile\":" << tickRuntime.Profile().Dump();
     out << ",\"host_profile\":";
@@ -3211,12 +3186,8 @@ bool DispatchNativeShop(const BeiDouBridge::NativeShopAction::Request& request, 
         reason = "shop_action_expired";
         return false;
     }
-    const bool inputBusy =
-        resident ? !residentReady()
-        : request.workflowToken.empty()
-            ? tickRuntime.Controlling()
-            : !tickRuntime.WorkflowInputIdle(request.workflowToken, request.character, request.scene);
-    if (nativeShopLaneBusy || inputBusy || (!resident && !tickAdapter.Released()) || request.scene != sceneGeneration) {
+    const bool inputBusy = resident ? !residentReady() : tickRuntime.Controlling() || !tickAdapter.Released();
+    if (nativeShopLaneBusy || inputBusy || request.scene != sceneGeneration) {
         reason = "shop_action_busy_or_scene_changed";
         return false;
     }
@@ -3235,9 +3206,7 @@ bool DispatchNativeShop(const BeiDouBridge::NativeShopAction::Request& request, 
         resident ? !residentReady() || !NativeShopInputIdle(state) || native.user != transactionIdentity.native.user
                        || native.field != transactionIdentity.native.field
                        || native.stats != transactionIdentity.native.stats || state.mapId != transactionIdentity.map
-        : request.workflowToken.empty()
-            ? tickRuntime.Controlling() || !tickAdapter.Released()
-            : !NativeShopLifecycleInputIdle(state, request.workflowToken, request.character, request.scene);
+                 : tickRuntime.Controlling() || !tickAdapter.Released();
     if (!state.ready || state.dead != MapleControl::Fact::False || !state.characterKnown
         || state.character.id != request.character || request.scene != sceneGeneration || inputChanged) {
         reason = "shop_action_state_changed";
@@ -3827,13 +3796,13 @@ void ReconcileResidentSkillUp(bool identityChanged) {
     }
 }
 
-void TickResidentObserver(ResidentObserver& observer, const char* id, const char* script, ULONGLONG now,
-                          bool receivesHeatHints = true) {
+void TickMapHeatObserver(ULONGLONG now) {
+    auto& observer = residentMapHeat;
     if (observer.packageRoot.empty()) return;
     const auto& state = previousState;
     const auto character = state.ready ? state.character.id : 0;
     if (observer.character != 0 && (currentNative.loginStage || (character != 0 && observer.character != character))) {
-        tickRuntime.Cancel(id, currentNative.loginStage ? "left_game" : "character_changed");
+        tickRuntime.Cancel(kMapHeatObserverId, currentNative.loginStage ? "left_game" : "character_changed");
         observer.character = 0;
         observer.scene = 0;
         observer.attempts = 0;
@@ -3853,16 +3822,17 @@ void TickResidentObserver(ResidentObserver& observer, const char* id, const char
     }
     if (state.characterUpdates - observer.firstUpdate < 2 || now < observer.checkAt || observer.attempts >= 3) return;
     observer.checkAt = now + 5000;
-    const auto status = Member(tickRuntime.CurrentStatus(id), "status").Text();
+    const auto status = Member(tickRuntime.CurrentStatus(kMapHeatObserverId), "status").Text();
     if (status == "running" || (status == "completed" && observer.attempts != 0)) return;
 
     observer.character = character;
     ++observer.attempts;
     std::string source;
-    observer.sourceUnavailable = !ReadScriptSource(observer.packageRoot + "\\" + script, source);
+    observer.sourceUnavailable =
+        !ReadScriptSource(observer.packageRoot + "\\observation\\map_heat_observer.lua", source);
     if (observer.sourceUnavailable) return;
     std::string error;
-    tickRuntime.StartObserverPackage(id, source, observer.packageRoot, error, receivesHeatHints);
+    tickRuntime.StartObserverPackage(kMapHeatObserverId, source, observer.packageRoot, error);
 }
 
 void Tick() {
@@ -3920,9 +3890,7 @@ void Tick() {
         tickAdapter.Release();
 
     ReadCommand();
-    TickResidentObserver(residentMapHeat, kMapHeatObserverId, "legacy\\map_heat_observer.lua", now);
-    TickResidentObserver(residentPrimaryGoal, kPrimaryGoalObserverId, "legacy\\primary_coordinator.lua", now, false);
-    TickResidentObserver(residentSupply, kSupplyObserverId, "legacy\\supply_observer.lua", now, false);
+    TickMapHeatObserver(now);
     trajectoryGameThread = true;
     tickRuntime.Tick(changed);
     trajectoryGameThread = false;
@@ -4195,11 +4163,8 @@ bool AgentBridge::Install() {
     if (dataLength > 0 && dataLength < data.size()) sceneDataRoot.assign(data.data(), dataLength);
     const DWORD observerLength =
         GetEnvironmentVariableA("MAPLE_OBSERVER_PACKAGE_ROOT", path.data(), static_cast<DWORD>(path.size()));
-    if (observerLength > 0 && observerLength < path.size()) {
+    if (observerLength > 0 && observerLength < path.size())
         residentMapHeat.packageRoot.assign(path.data(), observerLength);
-        residentPrimaryGoal.packageRoot = residentMapHeat.packageRoot;
-        residentSupply.packageRoot = residentMapHeat.packageRoot;
-    }
     if (!CreateDirectoryA(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
     std::array<char, 128> run{};
     const DWORD runLength = GetEnvironmentVariableA("RUN_ID", run.data(), static_cast<DWORD>(run.size()));
