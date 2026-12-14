@@ -82,7 +82,7 @@ class BotctlTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 code, calls = self.run_botctl(["settings", "dev/hero", "--save", json.dumps(hunt)], [], root)
             self.assertEqual((code, calls), (0, []))
-            self.assertEqual(json.loads(output.getvalue())["revision"], "hunt,potions,buffs:0")
+            self.assertRegex(json.loads(output.getvalue())["revision"], r"^hunt,potions,buffs:0:[0-9a-f]{16}$")
             self.assertEqual(json.loads(output.getvalue()), botctl.management_settings(dev, None))
             self.assertEqual(botctl.management_settings(live, None), full)
             self.assertIn("# keep\npot_hp=77\n", path.read_text())
@@ -93,6 +93,21 @@ class BotctlTests(unittest.TestCase):
             self.assertEqual(botctl.management_settings(dev, None)["enabled"], hunt["enabled"])
             botctl.management_settings(dev, json.dumps({"enabled": full["enabled"], "targetJob": 112}))
             self.assertEqual(botctl.management_settings(dev, None)["enabled"], full["enabled"])
+            again = botctl.management_settings(dev, json.dumps(hunt))
+            self.assertNotEqual(again["revision"], json.loads(output.getvalue())["revision"])
+
+    def test_failed_mailbox_setup_does_not_publish_permissions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            role = Path(temp) / "private/workbenches/dev/hero"
+            bot = role / "bot"
+            bot.mkdir(parents=True)
+            (bot / "maps").write_text("not a directory")
+            path = bot / "config.conf"
+            path.write_text("manage_cash=0\n")
+            with self.assertRaises(FileExistsError):
+                botctl.management_settings(role, json.dumps({"enabled": botctl.MODULES, "targetJob": 112}))
+            self.assertEqual(path.read_text(), "manage_cash=0\n")
+            self.assertFalse((bot / "queue").exists())
 
     def test_management_report_requires_current_native_session(self):
         with tempfile.TemporaryDirectory() as temp:

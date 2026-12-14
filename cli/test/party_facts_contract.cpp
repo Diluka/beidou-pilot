@@ -42,6 +42,21 @@ Bytes Roster(unsigned char type, unsigned party, std::initializer_list<unsigned>
 }
 
 int main() {
+    using BeiDouBridge::NativeParty::ManagementError;
+    const auto management = [](const std::string& text) {
+        std::istringstream config(text);
+        const auto reason = ManagementError(config);
+        return std::string(reason ? reason : "");
+    };
+    assert(management("").empty());
+    assert(management("manage_coordination=0\n#manage_party=0\n").empty());
+    assert(management("manage_party=1\nmanage_party=0") == "management_disabled");
+    assert(management("manage_party=0\r\nmanage_party=1\r\n").empty());
+    assert(management("manage_party=yes\n") == "management_disabled");
+    std::istringstream unreadable;
+    unreadable.setstate(std::ios::badbit);
+    assert(std::string(ManagementError(unreadable)) == "management_unavailable");
+
     BeiDouBridge::NativePartyFacts::State party;
     const auto observe = [&](const Bytes& packet) { party.Observe(packet.data(), packet.size()); };
     const auto status = [&]() { return party.Character(11)["status"].Text(); };

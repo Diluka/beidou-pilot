@@ -87,14 +87,14 @@ nodes:
   - id: web-console.party
     kind: scenario
     name: 在工作台组队或离队
-    summary: 从同图玩家列表选人邀请。无队或队长可邀请，普通成员只可退队；客户端自动接受邀请。
+    summary: 无队或队长可邀请同图玩家。邀请方和受邀方各自的组队开关决定能否代为操作。
     aliases: [组队, 邀请入队, 队长, 自动接受邀请, 退队, 解散队伍]
     anchors:
       - {kind: file, value: web/app/party-panel.tsx, description: 刷新队伍及同图玩家，按当前权限提供操作。}
       - {kind: file, value: web/lib/contracts.ts, description: 邀请须指定目标玩家，队伍操作保留选择时的场景和队伍代次。}
       - {kind: symbol, file: cli/beidou_pilot/quick_party.py, value: quick_party, description: 查询当前队伍和同图列表，提交一次操作并核实回执。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativeParty.h, description: 游戏线程复核当前角色、队长、请求期限及邀请目标。}
-      - {kind: file, value: beidou-ijl15/ezorsia/NativeParty.cpp, description: 发送队伍请求，自动接受有效邀请，不接管移动或战斗。}
+      - {kind: file, value: beidou-ijl15/ezorsia/NativeParty.cpp, description: 自动接受、快捷操作和旧命令都须核对本角色的组队开关。}
   - id: web-console.hunt-analysis
     kind: scenario
     name: 查看角色本轮和历史狩猎
@@ -172,8 +172,8 @@ flows:
       - {id: bound, kind: action, name: 新工作台出现在所选分区, summary: 不注册账号、不建角、不登录。实际角色在入图时核对。}
       - {id: edit, kind: action, name: 选择工作台，核对或调整托管设置, summary: 预设会列出实际开关，可逐项调整。新工作台默认全开。, notes: 仅狩猎只开狩猎、恢复药和增益技能。自动练级另开补货、成长、复活、返程、避险和统计。全权托管包括装备买卖、购宠和点券消费，不逐笔询问。}
       - {id: save, kind: decision, name: 本工作台的设置保存成功了吗？, summary: 仅自动分配技能点或转职需要目标。保存时准备邮箱，下次入图自动启动主控。, concept: companion-bot.permissions}
-      - {id: failed, kind: outcome, name: 显示失败原因，重新核对设置, summary: 不能将编辑中的开关当作已生效。}
-      - {id: confirm, kind: decision, name: 当前主控回报的设置与保存值一致吗？, summary: 核对当前工作台的新鲜心跳，切换角色后不沿用旧回报。}
+      - {id: failed, kind: outcome, name: 显示失败原因，重新核对设置, summary: 邮箱准备失败时保留原配置，不发布新权限。}
+      - {id: confirm, kind: decision, name: 当前主控确认了本次保存吗？, summary: 心跳须匹配工作台、保存批次与实际设置，切回相同组合也不能沿用旧回报。}
       - {id: pending, kind: outcome, name: 已保存，等待主控确认, summary: 离线可稍后启动，运行中等待新回报。不能凭保存成功判断已切换。}
       - {id: active, kind: outcome, name: 确认当前生效的托管范围, summary: 根据攻击读数区分设置关闭、角色条件不足和客户端暂不支持。}
     transitions:
@@ -226,7 +226,8 @@ flows:
       - {id: status, kind: decision, name: 当前角色能执行哪些组队操作？, summary: 读取实际队伍和队长；关闭组队时只查看，不提交操作。}
       - {id: choose, kind: action, name: 从当前地图的玩家列表选择, summary: 排除自己和已有队友，队伍满员或列表不完整不能邀请。}
       - {id: invite, kind: decision, name: 邀请发出后由谁回应, summary: 点击邀请时复核权限和同图目标，若目前无队则由游戏随邀请建队。}
-      - {id: join, kind: action, name: 受邀客户端自动接受, summary: 无队的受邀客户端按原行为自动响应一次，真人是否同意由本人决定。}
+      - {id: join, kind: action, name: 受邀客户端自动接受, summary: 只响应一次，仍以实际成员更新为准。}
+      - {id: manual, kind: action, name: 由受邀玩家自行决定, summary: 保留游戏内邀请，重新开启组队也不会补答。}
       - {id: leave, kind: action, name: 退出队伍, summary: 普通成员不能邀请或解散。}
       - {id: disband, kind: action, name: 确认解散队伍, summary: 仅当前队长可解散，取消确认不会发出指令。}
       - {id: wait, kind: outcome, name: 不提交组队操作, summary: 关闭时只查看；状态不明不当作无队，换图或成员变化后重新选择。}
@@ -237,8 +238,9 @@ flows:
       - {from: status, to: disband, when: 已开启，队长要解散}
       - {from: status, to: wait, when: 组队关闭、尚未同步或不可读}
       - {from: choose, to: invite}
-      - {from: invite, to: join, when: 受邀方使用本客户端且可接受}
-      - {from: invite, to: result, when: 其他玩家自行响应}
+      - {from: invite, to: join, when: 受邀方使用本客户端、无队且开启组队}
+      - {from: invite, to: manual, when: 受邀方关闭组队、配置不可读或使用其他客户端}
+      - {from: manual, to: result}
       - {from: join, to: result}
       - {from: leave, to: result}
       - {from: disband, to: result}

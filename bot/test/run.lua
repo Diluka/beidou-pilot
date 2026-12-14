@@ -95,6 +95,11 @@ assert(not cfg.enabled("test-role", "buy_equipment"))
 snapshot = {manage_buy_equipment = "1"}
 cfg.refresh("test-role", true)
 assert(cfg.enabled("test-role", "buy_equipment"))
+snapshot = {management_generation = "0123456789abcdef"}
+local saved = cfg.refresh("test-role")
+assert(saved:match(":0:0123456789abcdef$"))
+snapshot = {management_generation = "abcdef0123456789"}
+assert(cfg.refresh("test-role") ~= saved)
 cfg.read = original_read
 
 for _, name in ipairs({

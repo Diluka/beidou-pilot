@@ -35,6 +35,13 @@ LEGACY = {
 TARGETS = {112, 122, 132, 212, 222, 232, 312, 322, 412, 422, 512, 522}
 
 
+def prepare_bot(bot):
+    for directory in (bot / "maps", bot / "queue/done", bot / "queue/rejected"):
+        if directory.resolve() != directory:
+            raise ValueError("机器人数据目录不能是符号链接。")
+        directory.mkdir(parents=True, exist_ok=True)
+
+
 def management_settings(role, save):
     bot = role / "bot"
     path = bot / "config.conf"
@@ -54,16 +61,25 @@ def management_settings(role, save):
         if not target and ("sp" in selected or "advance" in selected):
             raise ValueError("自动分配 SP 或转职需要选择四转目标。")
         updates = {f"manage_{key}": str(int(key in selected)) for key in MODULES}
-        lines = [line for line in lines if line.partition("=")[0] not in {*updates, "target_job"}]
+        # A → B → A 快速切换时，不能把第一次 A 的心跳当作最后一次保存的回执。
+        generation = secrets.token_hex(8)
+        updates["management_generation"] = generation
+        replaced = {*updates, "target_job"}
+        lines = [line for line in lines if line.partition("=")[0] not in replaced]
         if target:
             lines.append(f"target_job={target}")
         lines.extend(f"{key}={value}" for key, value in updates.items())
         bot.mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=bot, delete=False) as file:
             file.write("\n".join(lines) + "\n")
-        os.replace(file.name, path)
+        try:
+            prepare_bot(bot)
+            os.replace(file.name, path)
+        finally:
+            Path(file.name).unlink(missing_ok=True)
         enabled = [key for key in MODULES if key in selected]
     else:
+        generation = values.get("management_generation", "")
         target = next((job for job in TARGETS if str(job) == values.get("target_job")), None)
         if sum(line.startswith("target_job=") for line in lines) > 1:
             target = None
@@ -83,7 +99,10 @@ def management_settings(role, save):
                 active = values.get(LEGACY.get(key), "1").strip() != "0"
             if active:
                 enabled.append(key)
-    return {"enabled": enabled, "targetJob": target, "revision": f"{','.join(enabled)}:{target or 0}"}
+    revision = f"{','.join(enabled)}:{target or 0}"
+    if re.fullmatch("[0-9a-f]{16}", generation):
+        revision += ":" + generation
+    return {"enabled": enabled, "targetJob": target, "revision": revision}
 
 
 def read_response(text):
@@ -306,22 +325,17 @@ def main(argv=None):
         except OSError:
             print("读写托管设置失败，请检查工作台目录权限。", file=sys.stderr)
             return 1
-        if args.save is None:
-            print(json.dumps(result))
-            return 0
-    if args.command in ("install", "settings"):
+        print(json.dumps(result))
+        return 0
+    if args.command == "install":
         if not role.is_dir() or role.resolve() != role:
             print("工作台须为所属分区内的现存目录。", file=sys.stderr)
             return 1
         try:
-            (role / "bot/queue/done").mkdir(parents=True, exist_ok=True)
-            (role / "bot/queue/rejected").mkdir(parents=True, exist_ok=True)
-            (role / "bot/maps").mkdir(parents=True, exist_ok=True)
-        except OSError as error:
+            prepare_bot(role / "bot")
+        except (OSError, ValueError) as error:
             print(f"无法准备机器人邮箱或数据目录：{error}", file=sys.stderr)
             return 1
-        if args.command == "settings":
-            print(json.dumps(result))
         return 0
     if args.command == "ready":
         report = {}

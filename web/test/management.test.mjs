@@ -26,7 +26,8 @@ test("保存不冒充已应用，按主控心跳核对当前预设和技能", as
     assert.equal(url, `${endpoint}/management`);
     if (init.method === "POST") assert.deepEqual(JSON.parse(init.body), { enabled: presets.仅狩猎, targetJob: null });
     const enabled = init.method ? presets.仅狩猎 : ["hunt"];
-    return { ok: true, json: async () => ({ ok: true, settings: { enabled, targetJob: null, revision: `${enabled}:0` } }) };
+    const revision = init.method ? `${enabled}:0:abcdef0123456789` : `${enabled}:0`;
+    return { ok: true, json: async () => ({ ok: true, settings: { enabled, targetJob: null, revision } }) };
   });
   render();
   t.after(panel.mountEffect());
@@ -36,7 +37,9 @@ test("保存不冒充已应用，按主控心跳核对当前预设和技能", as
   click("保存托管设置");
   await setImmediate();
   assert.match(JSON.stringify(render()), /等待主控确认/);
-  bot.management = "hunt,potions,buffs:0";
+  bot.management = "hunt,potions,buffs:0:0123456789abcdef";
+  assert.match(JSON.stringify(render()), /等待主控确认/);
+  bot.management = "hunt,potions,buffs:0:abcdef0123456789";
   assert.match(JSON.stringify(render()), /已生效/);
   assert.match(JSON.stringify(render()), /角色条件不满足/);
   bot.ready = false;

@@ -54,7 +54,7 @@ function M.enabled(root, key)
     return enabled(M.read_values(root) or {}, key)
 end
 
--- 回报实际开关而非保存请求号，手改配置和未保存过的工作台也能核对。
+-- 回报当拍实际组合和保存批次。手改配置也能核对，旧心跳不会确认下一次相同的组合。
 local function fingerprint(values)
     local names = {}
     for _, key in ipairs(modules) do
@@ -63,7 +63,9 @@ local function fingerprint(values)
     local target = values.target_job or "0"
     if values.target_job_duplicate then target = "duplicate"
     elseif target ~= "0" and not target:match("^%d%d%d$") then target = "invalid" end
-    return table.concat(names, ",") .. ":" .. target
+    local generation = values.management_generation or ""
+    local suffix = #generation == 16 and generation:match("^[0-9a-f]+$") and ":" .. generation or ""
+    return table.concat(names, ",") .. ":" .. target .. suffix
 end
 
 function M.refresh(root, legacy_purchase_off)

@@ -643,7 +643,7 @@ export default function Dashboard() {
                 </div>}
               </div>
               {quick && !botAvailability.stopOnly && quickTab === "party" ? (
-                <p className="hint">组队无需启动机器人。未组队时，本客户端会自动接受邀请。</p>
+                <p className="hint">查看队伍无需启动机器人。开启「组队与跟随」后可操作队伍，未组队时会自动接受邀请。</p>
               ) : (
                 <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
                   {botAvailability.message}

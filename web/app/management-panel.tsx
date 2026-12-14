@@ -64,7 +64,7 @@ export default function ManagementPanel({ endpoint, running, bot, targets }: {
       <strong>托管设置</strong>
       {saved && <span>{presetName(saved.enabled)} · {saved.enabled.length} 项</span>}
       <span className={applied ? "pill online" : "pill"}>{state}</span>
-      {current && !applied && <span>当前生效：{presetName(current.split(":")[0].split(","))}</span>}
+      {current && !applied && <span>上次主控回报：{presetName(current.split(":")[0].split(","))}</span>}
       {dirty && <span>有未保存的修改</span>}
     </summary>
     {error && <p role="alert" className="error-banner">{error} {!saved && <button onClick={() => { setError(""); setReload(reload + 1); }}>重试</button>}</p>}
