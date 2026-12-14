@@ -106,8 +106,8 @@ flows:
     steps:
       - {id: login, kind: action, name: 登录后只检查已开启的维护项目, summary: 每项单独判断，交接后重新核对权限，不重复准备宠物。, concept: companion-bot.permissions}
       - {id: equipment, kind: outcome, name: 复核普通装备, summary: 发现升级时等待安全换装机会。, concept: agent-care.equipment}
-      - {id: pet, kind: outcome, name: 每次登录确认一次宠物出战, summary: 已有只激活，确认无宠才考虑首购；不明则报告未完成。, concept: agent-care.pet}
-      - {id: medicine, kind: outcome, name: 常驻核药与喂食, summary: 有宠时按实况检查，缺药与其他物资一并补给。, concept: agent-care.medicine}
+      - {id: pet, kind: outcome, name: 开启宠物管理后核对出战, summary: 已有只激活，确认无宠才考虑首购；不明则报告未完成。, concept: agent-care.pet}
+      - {id: medicine, kind: outcome, name: 常驻核药与喂食, summary: 有宠时按实况检查，允许补货时缺药与其他物资一并采购。, concept: agent-care.medicine}
       - {id: supply, kind: outcome, name: 监测库存和背包余量, summary: 只为允许的补货或清包需求出发，到店后逐项核对权限。, concept: agent-care.supply}
     transitions:
       - {from: login, to: pet}

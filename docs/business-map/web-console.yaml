@@ -167,11 +167,11 @@ flows:
     startsAt: role
     steps:
       - {id: role, kind: decision, name: 所选分区已有该角色的工作台吗？, summary: 常驻服与开发服分开管理，同名工作台也不共用设置。}
-      - {id: create, kind: decision, name: 能为已有账号和角色创建工作台吗？, summary: 填写工作台名称、账号、可选密码和角色编号。}
+      - {id: create, kind: decision, name: 能为已有账号和角色创建工作台吗？, summary: 填写工作台名称、账号、可选密码和角色编号，初始化邮箱并保存绑定。}
       - {id: refused, kind: outcome, name: 保留已有目录，说明创建失败原因, summary: 创建结果不明时先刷新列表，避免重复提交。}
-      - {id: bound, kind: action, name: 初始化邮箱并保存角色绑定, summary: 不注册账号、不建角、不登录。实际角色在入图时核对。}
+      - {id: bound, kind: action, name: 新工作台出现在所选分区, summary: 不注册账号、不建角、不登录。实际角色在入图时核对。}
       - {id: edit, kind: action, name: 选择工作台，核对或调整托管设置, summary: 预设会列出实际开关，可逐项调整。新工作台默认全开。, notes: 仅狩猎只开狩猎、恢复药和增益技能。自动练级另开补货、成长、复活、返程、避险和统计。全权托管包括装备买卖、购宠和点券消费，不逐笔询问。}
-      - {id: save, kind: decision, name: 本工作台的设置保存成功了吗？, summary: 仅自动分配技能点或转职需要填写目标职业。, concept: companion-bot.permissions}
+      - {id: save, kind: decision, name: 本工作台的设置保存成功了吗？, summary: 仅自动分配技能点或转职需要目标。保存时准备邮箱，下次入图自动启动主控。, concept: companion-bot.permissions}
       - {id: failed, kind: outcome, name: 显示失败原因，重新核对设置, summary: 不能将编辑中的开关当作已生效。}
       - {id: confirm, kind: decision, name: 当前主控回报的设置与保存值一致吗？, summary: 核对当前工作台的新鲜心跳，切换角色后不沿用旧回报。}
       - {id: pending, kind: outcome, name: 已保存，等待主控确认, summary: 离线可稍后启动，运行中等待新回报。不能凭保存成功判断已切换。}
@@ -179,7 +179,7 @@ flows:
     transitions:
       - {from: role, when: 有, to: edit}
       - {from: role, when: 没有, to: create}
-      - {from: create, when: 参数有效且成功建立新目录, to: bound}
+      - {from: create, when: 初始化和绑定成功, to: bound}
       - {from: create, when: 名称冲突、输入错误或初始化失败, to: refused}
       - {from: bound, to: edit}
       - {from: edit, to: save}
@@ -232,9 +232,9 @@ flows:
       - {id: wait, kind: outcome, name: 不提交组队操作, summary: 关闭时只查看；状态不明不当作无队，换图或成员变化后重新选择。}
       - {id: result, kind: outcome, name: 核对队伍更新, summary: 邀请已发送和玩家已入队分开显示；离队和解散需确认本人无队。}
     transitions:
-      - {from: status, to: choose, when: 无队或队长要邀请}
-      - {from: status, to: leave, when: 普通成员}
-      - {from: status, to: disband, when: 队长要解散}
+      - {from: status, to: choose, when: 已开启，无队或队长要邀请}
+      - {from: status, to: leave, when: 已开启，普通成员要退队}
+      - {from: status, to: disband, when: 已开启，队长要解散}
       - {from: status, to: wait, when: 组队关闭、尚未同步或不可读}
       - {from: choose, to: invite}
       - {from: invite, to: join, when: 受邀方使用本客户端且可接受}

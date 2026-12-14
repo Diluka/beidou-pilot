@@ -29,6 +29,7 @@ nodes:
     anchors:
       - {kind: symbol, file: bot/lib/config.lua, value: M.refresh, description: 读取该工作台本轮的实际开关与目标职业。}
       - {kind: symbol, file: bot/lib/agent/manager.lua, value: disabled_reason, description: 对新指令、当前任务和交接后恢复的目标核对权限。}
+      - {kind: symbol, file: cli/beidou_pilot/bot_management.py, value: require_management, description: 不依赖主控的快捷操作也核对本角色设置。}
       - {kind: file, value: bot/lib/io.lua, description: 随主控状态回报生效设置。}
   - id: companion-bot.chat
     kind: scenario

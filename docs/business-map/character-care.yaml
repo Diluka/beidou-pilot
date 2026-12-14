@@ -260,8 +260,8 @@ flows:
       - {id: check, kind: decision, name: 属性或技能变化已确认吗？, summary: 同角色属性增量覆盖 AP，或目标技能恰好加一级。, concept: character-care.confirmation}
       - {id: wait, kind: outcome, name: 等待新的角色事实，不重复提交, summary: 仍有未决收据时只观察实际变化。}
     transitions:
-      - {from: growth, when: 开启技能加点或转职, to: plan}
-      - {from: growth, when: 只开能力值分配, to: points}
+      - {from: growth, when: 无未决动作且开启技能加点或转职, to: plan}
+      - {from: growth, when: 无未决动作且只开能力值分配, to: points}
       - {from: growth, when: 全部关闭或仍有待核实动作, to: wait}
       - {from: plan, when: 否, to: invalid}
       - {from: plan, when: 是, to: due}
