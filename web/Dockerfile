@@ -50,9 +50,8 @@ ENV DOCKER_CONFIG=/tmp/docker-config
 COPY --from=build /app/.next ./.next
 COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY package.json next.config.ts server.mjs ./
-COPY lib/remote-path.mjs lib/rfb-input.mjs ./lib/
-COPY lib/fleet/ ./lib/fleet/
-RUN chmod 755 ./lib/fleet && chmod 644 ./lib/fleet/*.ts
+# The custom server and its workers run outside the Next bundle.
+COPY --chmod=u=rwX,go=rX lib/ ./lib/
 EXPOSE 3000
 USER node
 CMD ["node", "server.mjs"]

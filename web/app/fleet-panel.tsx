@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { TacticsPanel } from "./tactics-panel";
+import { useCoopView } from "./use-coop-view";
 import type { FleetView } from "@/lib/fleet-view";
 
 type Group = FleetView["groups"][number];
@@ -37,48 +39,8 @@ export default function FleetPanel({ environment, roles, selectedId }: {
   roles: { id: string; running: boolean }[];
   selectedId: string;
 }) {
-  const [status, setStatus] = useState<FleetView | string>("正在读取…");
-
-  useEffect(() => {
-    let active = true;
-    let request: AbortController;
-    let next: number, expiry: number, timeout: number;
-    async function poll() {
-      const started = Date.now();
-      request = new AbortController();
-      timeout = window.setTimeout(() => request.abort(), 3000);
-      try {
-        const response = await fetch(`/api/fleet/${environment}`, { cache: "no-store", signal: request.signal });
-        const body = await response.json() as { ok: boolean; fleet?: FleetView };
-        if (!active) return;
-        const view = body.fleet;
-        if (!response.ok || !body.ok || view?.environment !== environment) throw new Error("协调器状态读取失败");
-        // 不能等下一次请求返回才撤掉旧分区；传输耗时也计入有效期。
-        window.clearTimeout(expiry);
-        const remaining = view.validForMs - (Date.now() - started);
-        const expire = () => setStatus("状态已过期，等待刷新");
-        if (view.service !== "online") setStatus(view);
-        else if (remaining > 0) {
-          setStatus(view);
-          expiry = window.setTimeout(expire, remaining);
-        } else expire();
-      } catch {
-        if (!active) return;
-        window.clearTimeout(expiry);
-        setStatus(request.signal.aborted ? "读取超时，将自动重试" : "读取失败，将自动重试");
-      }
-      window.clearTimeout(timeout);
-      next = window.setTimeout(poll, 1000);
-    }
-    void poll();
-    return () => {
-      active = false;
-      request.abort();
-      window.clearTimeout(timeout);
-      window.clearTimeout(expiry);
-      window.clearTimeout(next);
-    };
-  }, [environment]);
+  const [open, setOpen] = useState(true);
+  const status = useCoopView("fleet", environment, open);
 
   const fleet = typeof status !== "string" && status.environment === environment ? status : null;
   const online = fleet?.service === "online";
@@ -117,13 +79,14 @@ export default function FleetPanel({ environment, roles, selectedId }: {
           <code>主区 [{band.x_min}, {band.x_max}{band.x_max_inclusive ? "]" : ")"}</code>
           <span>补位 {band.assist_px} px</span>
         </>}
+        {confirmed?.platform && <code>平台（编号:左:右）{confirmed.platform.platforms} · 地形 {confirmed.platform.terrain_version}</code>}
         {confirmed && confirmed.leaseMs !== null && <span>租期剩余 {elapsed(confirmed.leaseMs)}</span>}
       </li>
     );
   }
 
   return (
-    <details className="panel fleet-panel" open>
+    <details className="panel fleet-panel" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>
         <strong>协调器 · {environment === "live" ? "常驻服" : "开发服"}</strong>
         {fleet ? <>
@@ -133,10 +96,11 @@ export default function FleetPanel({ environment, roles, selectedId }: {
           <strong className="fleet-state" data-steady={online && stable > 0}>{!online ? "协同状态未知" : !groups.length ? "暂无协同组"
             : groups.length === 1 ? phases[groups[0].phase] : stable ? `${stable} / ${groups.length} 组稳定协同`
             : `${groups.length} 组均未稳定`}</strong>
-        </> : <span role="status">{typeof status === "string" ? status : "正在读取…"}</span>}
+        </> : open && <span role="status">{typeof status === "string" ? status : "正在读取…"}</span>}
       </summary>
       {fleet && <div className="fleet-body">
         {fleet.error && <p className="hint warning">{fleet.error}</p>}
+        {online && <TacticsPanel environment={environment} teams={fleet.tactics ?? []} />}
         {groups.map((group) => (
           <section className="fleet-group" key={`${group.partyId}:${group.mapId}`}>
             <div className="fleet-heading">

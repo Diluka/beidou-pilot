@@ -108,6 +108,7 @@ nodes:
     aliases: [狩猎分析, 历史狩猎, 经验趋势, 平台热点]
     anchors:
       - {kind: file, value: web/app/hunt-analysis.tsx, description: 展开才读取，切角色清除旧数据，区分近期、已结束和过期。}
+      - {kind: file, value: web/lib/coop/views.ts, description: 登录后按视图订阅，权限失效停止推送。}
       - {kind: file, value: web/lib/hunt-log.ts, description: 只读所选工作台的轮转记录，跳过损坏行并标出可用范围。}
       - {kind: file, value: tools/hunt-stats, description: 在宿主离线查看同口径的报告。}
   - id: web-console.coordinator
@@ -119,6 +120,7 @@ nodes:
       - {kind: file, value: web/server.mjs, description: Web 服务启动后自动分别协调常驻服和开发服，切换或关闭网页不影响运行。}
       - {kind: file, value: web/lib/fleet/worker.ts, description: 每区独立发现角色、持锁和重试，无合格队伍时待命。}
       - {kind: file, value: web/app/fleet-panel.tsx, description: 按当前分区展示心跳、分组、主区及未参与的原因。}
+      - {kind: file, value: web/app/tactics-panel.tsx, description: 对照各战术的共同覆盖和收益，按当前名册选择偏好。}
       - {kind: file, value: web/lib/fleet/status.ts, description: 只报告可核实的当前状态，过期或历史分配不算正在协同。}
   - id: web-console.build-proxy
     kind: data
@@ -210,11 +212,13 @@ flows:
     startsAt: select
     steps:
       - {id: select, kind: action, name: 选择工作台并展开分析, summary: 默认跟随最新，可锁定历史。切区和切角色不能沿用上一角色的记录。}
-      - {id: available, kind: decision, name: 有可读的狩猎记录吗, concept: hunt.analysis, summary: 只读两代本地采样，在浏览器展示汇总而非原始会话。}
+      - {id: sync, kind: action, name: 读取首屏并订阅当前角色, summary: 断线或漏版重读快照；收起、切换或退出时撤销订阅。}
+      - {id: available, kind: decision, name: 有可读的狩猎记录吗, concept: hunt.analysis, summary: 后台汇总不可用时读本地记录，浏览器只看脱敏结果。}
       - {id: missing, kind: outcome, name: 区分没有样本与读取失败, summary: 不把无数据判为零收益或仍在运行。}
       - {id: compare, kind: outcome, name: 对照收益与移动代价, summary: 看有效覆盖、阶段占比、经验趋势、平台驻留和轨迹；不跨缺口补算。}
     transitions:
-      - {from: select, to: available}
+      - {from: select, to: sync}
+      - {from: sync, to: available}
       - {from: available, to: missing, when: 记录为空或读取失败}
       - {from: available, to: compare, when: 有可用数据}
   - id: web-console.coordinator.flow
@@ -225,12 +229,17 @@ flows:
     steps:
       - {id: heartbeat, kind: decision, name: 当前分区的协调服务在线吗, summary: 两区随 Web 服务自动运行，页面只查看所选分区的心跳。}
       - {id: offline, kind: outcome, name: 没有可信的实时分区, summary: 分清未启动、停止、心跳过期与读取失败，不沿用旧范围。}
+      - {id: policy, kind: decision, name: 查看或调整当前队伍的战术, summary: 比较共同有效时间内的收益和转场成本。偏好受理不等于到位。, notes: 默认等宽。经验优先只在地形和可达性证据充分时试行，未测收益不当作实测。旧名册不能改新队伍。}
+      - {id: free, kind: outcome, name: 自由行动, summary: 撤销旧分工，不替队友重发狩猎请求。}
       - {id: group, kind: decision, name: 同队同图的狩猎角色都到位了吗, concept: hunt.coordination, summary: 核实成员、停手确认、分配和本次租期。}
       - {id: reason, kind: outcome, name: 查看未参与或等待的原因, summary: 区分主控观察过期、未组队、人数不足、正在入区和已解除。}
       - {id: active, kind: outcome, name: 查看各自负责的主区, summary: 核对工作台、切点、补位带和续租次数。}
     transitions:
       - {from: heartbeat, to: offline, when: 未在线或无法确认}
-      - {from: heartbeat, to: group, when: 心跳有效}
+      - {from: heartbeat, to: policy, when: 心跳有效}
+      - {from: policy, to: free, when: 当前队伍选择自由行动且解除完成}
+      - {from: policy, to: group, when: 查看分区或切换中}
+      - {from: policy, to: reason, when: 未成队或名册变更}
       - {from: group, to: reason, when: 尚未全部到位或不满足条件}
       - {from: group, to: active, when: 当轮已稳定}
   - id: web-console.party.flow

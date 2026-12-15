@@ -5,6 +5,9 @@
 !docker/gui/
 !docker/gui/Dockerfile
 !docker/gui/*.sh
+!docker/gui/vnc-tunnel.py
+!docker/gui/network/
+!docker/gui/network/*.sh
 !docker/gui/chinese-fontlink.reg
 !cli/
 !cli/beidou-pilot

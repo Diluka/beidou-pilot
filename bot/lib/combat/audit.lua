@@ -4,7 +4,8 @@ local M = {}
 
 function M.new(a, task_id)
     local counts = {task_id = task_id, scope_seq = a.scope_seq, generation = a.generation,
-        x_min = a.x_min, x_max = a.x_max, x_max_inclusive = a.x_max_inclusive, assist_px = a.assist_px}
+        x_min = a.x_min, x_max = a.x_max, x_max_inclusive = a.x_max_inclusive, assist_px = a.assist_px,
+        terrain_version = a.terrain_version}
     for _, kind in ipairs({"primary", "edge", "clear", "escort", "stance"}) do
         for _, metric in ipairs({"checked", "blocked", "sent", "violations"}) do
             counts[kind .. "_" .. metric] = 0
@@ -26,16 +27,16 @@ end
 function M.room(a, audit, standable)
     if not audit then return band.room(a, standable) end
     return function(x, y, tolerance)
-        return M.check(audit, "stance", band.inside(a, x)) and (not standable or standable(x, y, tolerance))
+        return M.check(audit, "stance", band.inside(a, x, y)) and (not standable or standable(x, y, tolerance))
     end
 end
 
 -- 在外部接口接受后以实际提交的坐标复核，不能用候选数或节流日志推导。
-function M.sent(state, kind, x, target_x)
+function M.sent(state, kind, point, target)
     local a, counts = state.assignment, state.audit.counts
     counts[kind .. "_sent"] = counts[kind .. "_sent"] + 1
     local scope = kind == "edge" and "edge" or "primary"
-    if not band.inside(a, x) or kind ~= "stance" and not band.target(a, target_x, scope) then
+    if not band.inside(a, point.x, point.y) or kind ~= "stance" and not band.target(a, target, scope) then
         counts[kind .. "_violations"] = counts[kind .. "_violations"] + 1
     end
     state.audit.changed = true

@@ -1,10 +1,12 @@
 # Bot 协调服务：按游戏队伍动态分区狩猎
 
-本文描述已交付的文件通信和等宽分区。里程碑 #2 后续的 Socket.IO、集中分析、平台分工与分图任务见[多角色协作设计](BOT_COOPERATION.md)，不作为当前版本的安装条件。
+本文以独立 CLI 的文件通信和默认等宽分区为基线。Web 通过 [Socket.IO 网关](../web/lib/coop/gateway.ts) 与角色端 `bot-link` 交接分配，使用同一分区锁、停手和到位规则。通信与分析的部署见 [Web 手册](../web/README.md#在-web-服务内运行协调器)，跨场景模型与验收范围见[多角色协作设计](BOT_COOPERATION.md)。
 
 新版 [Hunt](BOT_EXECUTION_MODEL.md#持续狩猎) 的可选协作方式，对应[里程碑 #2](https://github.com/Diluka/beidou-pilot/milestone/2)。**在游戏里组队，宿主不用填队名、工作台名单或角色编号。** 同图但未组队时各自狩猎；组队后自动分区，退队后自动解除。用法见[操作者入口](#31-操作者入口)。
 
-两个角色各自开始全图狩猎，一人负责左侧、一人负责右侧。主区无缝相接。左侧暂时没怪时，左侧角色可以从本区补打分界线附近的怪，不跟着右侧角色追远处的怪群。操作者仍能随时单独叫停任一角色。
+默认等宽时，两个角色各自开始全图狩猎，一人负责左侧、一人负责右侧。主区无缝相接。左侧暂时没怪时，左侧角色可以从本区补打分界线附近的怪，不跟着右侧角色追远处的怪群。操作者仍能随时单独叫停任一角色。
+
+Web 的「自由行动」解除约束；「经验优先」按[共同覆盖和交接成本](HUNT_ANALYSIS.md#数据与保留范围)预演，平台证据不足时沿用基线。责任平台按地形版本和平台集合核对，不适用等宽切点和边界补位规则。分配改动须先清退旧轮并重新确认。未连接、能力不匹配或混用旧版时不以文件旁路接管；需要独立 CLI 时先停止 Web 协调并等待旧租期清退。
 
 2026-12-13 维护者确认沿用[可选附件方案](https://github.com/Diluka/beidou-pilot/blob/a4725d3e900addb84256afe0ef5e869a4a9ea92b/docs/BOT_COORDINATION_SERVICE.md)：**协调器未启动、明确解除或租约到期，仍有效的 Hunt 恢复独立选场，允许重叠。** 解除的是范围限制，不是发送一条新的狩猎指令。原任务已结束就不恢复。早期[完整队伍协同设想](https://github.com/Diluka/beidou-pilot/blob/97098c83f9201de10fee11d3c2cd43b131545a3b/docs/BOT_COORDINATION_SERVICE.md)中的单怪、集火、人类协作和拾取分工保留为后续方向。
 
@@ -156,7 +158,7 @@ workbenches/workbench dev/NAME quick idle
 
 `eligible` 由主控按第 4 节本端条件计算，认领中的计划暂停不算退出。`visible_ids` 来自本拍 `game.scene.players`，仅在本地用于配对，不记录未入编队者的姓名、轨迹或聊天。未知字段用 `null`，从未接管时 `applied=null`。`sample_seq` 在主控会话内递增；常规每秒发布，资格、身份、应用结果或续租回执变化时 `force_publish`，一拍最多写一次。`applied.result` 取 `hold/positioning/active/released/expired/rejected`，后三者须保留原请求、Goal、地图、代次和原因直到下次认领或主控结束，不把旧回执算给新请求。
 
-**宿主 → Bot**：每个工作台只读自己 `/work/bot/coord.conf` 的完整快照。宿主写同目录临时文件后原子替换。固定、扁平的 UTF-8 `key=value`，每键一次，拒绝重复、未知、缺失、非法值或不相容版本；不能套用会忽略坏行的普通角色配置读取器。
+**协调者 → Bot**：每个工作台只读自己 `/work/bot/coord.conf` 的完整快照。独立 CLI 由宿主写，Web 模式由持有本轮授权的 [bot-link 写入端](../cli/beidou_pilot/coop_assignment.py)核验下行后写入，不因断线切换写者。写同目录临时文件后原子替换。固定、扁平的 UTF-8 `key=value`，每键一次，拒绝重复、未知、缺失、非法值或不相容版本；不能套用会忽略坏行的普通角色配置读取器。
 
 ```ini
 schema=2

@@ -15,7 +15,7 @@ export function formFixture(file, browser = globalThis) {
   let index = 0;
   const jsx = (type, props) => ({ type, props });
   const exports = {};
-  new Function("exports", "window", "require", compiled)(exports, browser, (name) => {
+  function load(name) {
     if (name === "react") return {
       useMemo: (calculate) => calculate(),
       useCallback: (callback) => callback,
@@ -35,9 +35,19 @@ export function formFixture(file, browser = globalThis) {
     if (name === "@/lib/idle-feedback") return idleFeedback;
     if (name === "@/lib/workbench-selection") return workbenchSelection;
     if (name === "@/lib/management") return management;
+    if (name === "./tactics-panel") return { TacticsPanel: name };
+    if (name === "socket.io-client") return { io: () => ({ connected: false, on() {}, disconnect() {} }) };
+    if (name === "./use-coop-view") {
+      const hook = readFileSync(new URL("../app/use-coop-view.ts", import.meta.url), "utf8");
+      const { outputText } = ts.transpileModule(hook, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
+      const api = {};
+      new Function("exports", "require", "setTimeout", "clearTimeout", outputText)(api, load, browser.setTimeout, browser.clearTimeout);
+      return api;
+    }
     if (file === "dashboard" && name.startsWith("./")) return { default: name };
     throw new Error(name);
-  });
+  }
+  new Function("exports", "window", "require", compiled)(exports, browser, load);
   return {
     render(props) { index = effects.length = 0; return exports.default(props); },
     mountEffect(position = -1) { return effects.at(position)(); },

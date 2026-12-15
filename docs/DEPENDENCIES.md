@@ -7,6 +7,8 @@
 | JSON、Lua、Detours | 固定官方提交的子模块，保持上游源码原样 |
 | NoLifeWzToNx 派生 IMG 解码逻辑 | 已并入资源适配器内部，不再维护独立转换器目录；来源与许可保留于 NOTICE，密钥数据单独存放于 ImgKeys.cpp |
 | BeiDou-ijl15 | 本仓库直接维护的DLL工程及共享 tick Lua Runtime |
+| 协作通信 | [Web 锁文件](../web/pnpm-lock.yaml) 固定 Socket.IO 服务端、浏览器客户端及 Redis 客户端；[GUI 镜像](../docker/gui/Dockerfile) 单独安装 python-socketio、python-engineio 与 aiohttp，不要求宿主 CLI 安装通信依赖 |
+| Web 私有缓存 | [Compose](../web/compose.yaml) 按摘要固定 Redis，许可、内存和网络隔离见[缓存说明](../web/lib/coop/STORE.md) |
 
 ## 初始化和更新
 

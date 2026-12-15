@@ -3,6 +3,7 @@ local config = require("lib.config")
 local protocol = require("lib.agent.protocol")
 local orders = require("lib.agent.hunt_order")
 local band = require("lib.hunt.band")
+local geometry = require("lib.hunt.geometry")
 local M = {}
 
 -- 角色配置允许忽略坏行，分配快照不允许。数字只接受十进制整数。
@@ -11,9 +12,10 @@ local fields = {
     bot_id = "^[%a]+/[%w\128-\255][%w_.\128-\255-]*$",
     session_id = "^[a-f0-9]+$", character_id = 1, request_id = "^[%w_-]+$", goal_id = "^[a-f0-9]+:g[1-9]%d*$",
     map_id = 0, scene_generation = 1, epoch = "^[a-f0-9]+$", generation = 1, revision = 1,
-    phase = "^%a+$", issued_ms = 1, lease_until_ms = 1, x_min = -2147483648, x_max = -2147483648,
-    x_max_inclusive = "^[01]$", assist_px = 0,
+    phase = "^%a+$", issued_ms = 1, lease_until_ms = 1,
 }
+local fixed = {x_min = -2147483648, x_max = -2147483648, x_max_inclusive = "^[01]$", assist_px = 0}
+local platform = {terrain_version = "^t1%-[0-9a-f]+$", platforms = "^[0-9,:%-]+$"}
 
 local function read_assignment(root)
     local file = io.open(root .. "/coord.conf", "rb")
@@ -25,7 +27,7 @@ local function read_assignment(root)
     local a = {}
     for line in text:gmatch("([^\n]*)\n") do
         local key, raw = line:match("^([%a_]+)=([^%s=]+)\r?$")
-        local rule = fields[key]
+        local rule = fields[key] or fixed[key] or platform[key]
         if not rule or a[key] ~= nil then return end
         if type(rule) == "string" then
             if not raw:match(rule) then return end
@@ -37,9 +39,17 @@ local function read_assignment(root)
         end
     end
     for key in pairs(fields) do if a[key] == nil then return end end
-    if a.schema ~= 2 or #a.session_id ~= 32 or #a.epoch ~= 32 or a.assist_px > 20
+    if #a.session_id ~= 32 or #a.epoch ~= 32
         or not (a.bot_id:match("^dev/") or a.bot_id:match("^live/"))
         or a.lease_until_ms <= a.issued_ms or a.lease_until_ms - a.issued_ms > 8000 then return end
+    if a.schema == 3 then
+        for key in pairs(fixed) do if a[key] ~= nil then return end end
+        if a.phase ~= "active" or not a.terrain_version or #a.terrain_version ~= 11
+            or not a.platforms or #a.platforms > 480 then return end
+        return a
+    end
+    for key in pairs(fixed) do if a[key] == nil then return end end
+    if a.schema ~= 2 or a.platforms or a.terrain_version or a.assist_px > 20 then return end
     a.x_max_inclusive = a.x_max_inclusive == "1"
     if a.phase == "active" then
         if a.x_min >= a.x_max then return end
@@ -98,7 +108,8 @@ local function eligible(ctx, manager, world, s, sample, paused, handoff)
     s.sessions = sessions
     if live and (live.request_id ~= request.request_id or live.character_id ~= c.id or live.map_id ~= world.map_id
         or live.scene_generation ~= world.scene_generation) then return "identity_changed" end
-    if live and (live.terrain_left ~= sample.terrain_left or live.terrain_right ~= sample.terrain_right) then
+    if live and (live.terrain_left ~= sample.terrain_left or live.terrain_right ~= sample.terrain_right
+        or live.platforms and live.terrain_version ~= sample.terrain_version) then
         return "bounds_conflict"
     end
     if paused and not live then return "paused" end
@@ -140,6 +151,7 @@ local function publish(ctx, s, a, phase)
         request_id = a.request_id, goal_id = a.goal_id, map_id = a.map_id, scene_generation = a.scene_generation,
         phase = phase, scope_seq = s.scope_seq, generation = a.generation, revision = a.revision,
         x_min = a.x_min, x_max = a.x_max, x_max_inclusive = a.x_max_inclusive, assist_px = a.assist_px,
+        terrain_version = a.terrain_version, platforms = a.platforms,
         terrain_left = a.terrain_left, terrain_right = a.terrain_right,
         deadline = a.deadline, lease_until_ms = a.lease_until_ms,
     }, 9000, "scene")
@@ -153,6 +165,7 @@ local function applied(a, result, reason, version)
         epoch = a.epoch, generation = a.generation, revision = a.revision, phase = a.phase, result = result,
         lease_until_ms = a.lease_until_ms, x_min = a.x_min, x_max = a.x_max, x_max_inclusive = a.x_max_inclusive,
         assist_px = a.assist_px, hunt_version = version, reason = reason,
+        terrain_version = a.terrain_version, platforms = a.platforms,
     }
 end
 
@@ -190,10 +203,18 @@ local function receive(ctx, s, a, now, wall, sample)
         end
         if old.phase == "hold" then
             if not s.applied or s.applied.result ~= "hold" then return close(ctx, s, "rejected", "hold_unconfirmed") end
-            if not valid_band(a, a.terrain_left, a.terrain_right, index, count) then return end
+            if a.platforms then
+                if a.terrain_version ~= sample.terrain_version then
+                    return close(ctx, s, "rejected", "bounds_conflict", a)
+                end
+                -- 拒绝非法平台串时只回显已确认的认领，避免把坏串写回状态快照。
+                if not band.bind(a, ctx.scene.terrain.navigation) then return close(ctx, s, "rejected", "bounds_conflict") end
+            elseif not valid_band(a, a.terrain_left, a.terrain_right, index, count) then return end
         elseif old.x_min ~= a.x_min or old.x_max ~= a.x_max or old.x_max_inclusive ~= a.x_max_inclusive
-            or old.assist_px ~= a.assist_px then
+            or old.assist_px ~= a.assist_px or old.platforms ~= a.platforms or old.terrain_version ~= a.terrain_version then
             return close(ctx, s, "rejected", "bounds_conflict")
+        elseif a.platforms then
+            a.zones, a.navigation = old.zones, old.navigation
         end
     end
     if not old or old.phase ~= a.phase then
@@ -215,6 +236,7 @@ local function confirm(ctx, s, order, feedback)
         if a.phase == "hold" and (state.phase ~= "paused" or state.reason ~= "coord_hold") then return end
     end
     local result = order.coord_entry and "positioning" or "active"
+    if a.platforms and (order.phase == "paused" or not band.standing(a, ctx.game.character)) then result = "positioning" end
     if a.phase == "hold" then
         if order.phase ~= "paused" or order.reason ~= "coord_hold" then return end
         -- session_status 只看已提交的原生状态。首次读到两份反馈时不能同拍确认放键。
@@ -246,6 +268,10 @@ function M.step(ctx, manager, world, now, paused, handoff)
     sample.request_id = request and request.kind == "hunt" and request.request_id or nil
     sample.terrain_left = nav and nav.terrain_left and math.floor(nav.terrain_left)
     sample.terrain_right = nav and nav.terrain_right and math.ceil(nav.terrain_right)
+    if terrain and terrain.status == "available" and nav then
+        sample.terrain_version = geometry.version(nav)
+        if sample.terrain_version then sample.platform_version = 1 end
+    end
     local reason, order, feedback = eligible(ctx, manager, world, s, sample, paused, handoff)
     local wall = (os.time() + 1) * 1000
     local live = s.live

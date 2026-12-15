@@ -323,6 +323,7 @@ timeout=90
 name="beidou-pilot-$workbench_id-$instance"
 state="$workbench/runtime/$instance"
 record="$state/host.json"
+source "$here/coop-network"
 id=
 inspect=
 running=false
@@ -470,6 +471,7 @@ case "$command" in
         exec 8>"$state/lifecycle.lock"
         flock -n 8 || fail lifecycle_busy '该实例正在启停。'
         locate
+        coop_revoke
         if [ -n "$id" ]; then
             docker stop --time 10 "$id" >/dev/null
             docker inspect "$id" | jq -e '.[0].State | (.Running|not) and .Pid == 0' >/dev/null ||
@@ -870,6 +872,7 @@ if "$running" && [ "$command" != rebuild ]; then
     exit $?
 fi
 previous_root=
+coop_revoke
 if "$running"; then
     previous_root=$(jq -r '.Config.Labels["beidou.client.root"]' <<<"$inspect")
     docker stop --time 10 "$id" >/dev/null
@@ -970,6 +973,12 @@ if [ "$command" = login ]; then export MAPLE_LOGIN_MODE=account; fi
 export RENDER_GID="$(stat -c %g /dev/dri/renderD128)"
 export BEIDOU_CACHE_DIR_HOST="$cache_dir" BEIDOU_CHAT_CONFIG_DIR="$chat_config_dir" BEIDOU_WORKBENCH_ENV="$environment"
 export BEIDOU_SHOP_DIR_HOST="$shop_dir" BEIDOU_SHOP_SERVER_VERSION
+unset BEIDOU_COOP_CLIENT BEIDOU_COOP_GATEWAY
+if ! coop_prepare; then
+    echo '协作网络不可用，本次仅启动本地客户端。' >&2
+    export BEIDOU_COOP_CLIENT="$run_root/coop"
+    mkdir -p "$BEIDOU_COOP_CLIENT"
+fi
 set -- docker compose --project-name "$name" -f "$repository/docker/compose.yaml"
 "$@" up -d --no-build --pull never client >&2
 id=$(docker inspect "$name" --format '{{.Id}}')
@@ -977,6 +986,10 @@ jq -nc --arg id "$id" --arg image "$image" --arg revision "$revision" --arg back
     --arg server "$server_id" --slurpfile target "$target" --argjson identity "$identity" \
     '$identity + {container_id:$id,image:$image,source_revision:$revision,backend:$backend,run_id:$run,
     target_container_id:$server,target:$target[0]}' >"$record"
+if [ -n "${BEIDOU_COOP_GATEWAY:-}" ] && ! coop_connect; then
+    coop_revoke
+    echo '协作网络接入失败，本次不签发凭据。' >&2
+fi
 flock -u 7
 flock -u 8
 locate

@@ -23,9 +23,15 @@ function M.read(state, task, world, env)
     local assignment = band.current(env, task)
     if order.scope_seq ~= (assignment and assignment.scope_seq) then return nil, "coord_scope_changed" end
     if assignment and assignment.phase == "hold" and order.phase ~= "paused" then return nil, "coord_hold" end
+    if assignment and assignment.platforms and order.phase ~= "paused" then
+        if not assignment.zones or order.target_scope == "edge"
+            or (order.phase == "fight" or order.phase == "travel") and not assignment.zones[order.platform] then
+            return nil, "outside_band"
+        end
+    end
     if order.phase == "travel" or order.phase == "scout" then
         if type(order.x) ~= "number" or type(order.y) ~= "number" then return nil, "invalid_destination" end
-        if not order.leave_rope and not band.inside(assignment, order.x) then return nil, "outside_band" end
+        if not order.leave_rope and not band.inside(assignment, order.x, order.y) then return nil, "outside_band" end
     elseif order.phase ~= "fight" and order.phase ~= "wait" and order.phase ~= "paused" then
         return nil, "invalid_phase"
     end

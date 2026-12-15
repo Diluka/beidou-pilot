@@ -1,0 +1,51 @@
+schemaVersion: 1
+map:
+  id: cooperation
+  title: 队伍协作
+  summary: 同队成员可以分图取证；重新集合后按本次尝试检查证据和站位。
+nodes:
+  - id: cooperation
+    kind: domain
+    name: 队伍协作
+    summary: 队伍共享任务，不按地图编号合并不同成员看到的对象。
+    aliases: [协作任务, 分组]
+    anchors:
+      - {kind: document, value: docs/BOT_COOPERATION.md, description: 分组、核验与恢复边界。}
+  - id: cooperation.reunion
+    kind: scenario
+    name: 分图取证后集合
+    summary: 检查当前成员的线索、站位和操作结果。提交仅用于无副作用演练。
+    aliases: [任务阶段, 屏障, 黑板, 唯一提交]
+    anchors:
+      - {kind: file, value: web/lib/coop/mission/model.ts, description: 参与者、场景证据和操作身份。}
+      - {kind: file, value: web/lib/coop/mission/checkpoint.ts, description: 保存关键变更和待复核的结果。}
+      - {kind: file, value: web/lib/coop/mission/index.ts, description: 改组、就绪与唯一提交许可。}
+relations:
+  - {from: cooperation.reunion, type: part_of, to: cooperation, summary: 组别和场景可变，只有当前任务与尝试的证据可以放行。}
+flows:
+  - id: cooperation.reunion.flow
+    scenario: cooperation.reunion
+    name: 分图取证｜集合后怎样确认可以提交
+    summary: 现场观察属于各自角色。演练只核实协作条件，不会点击机关或交付物品。
+    startsAt: register
+    steps:
+      - {id: register, kind: action, name: 按实际名册登记任务和分组, summary: 每次尝试单独核对成员、角色运行和场景。}
+      - {id: collect, kind: decision, name: 各组线索能否汇合, summary: 记录来源、时效和冲突。仅提升规则允许的线索，不共享现场对象。}
+      - {id: ready, kind: decision, name: 必需成员同时在位吗, summary: 重新集合后重新确认。离位、失联或换图即撤回。}
+      - {id: hold, kind: outcome, name: 暂不放行, summary: 保留冲突，改组或重试时撤销旧就绪和许可。}
+      - {id: claim, kind: decision, name: 唯一提交者的许可仍有效吗, summary: 复核同一版本、尝试、持有者与截止。}
+      - {id: submit, kind: action, name: 记录意图并模拟一次提交, summary: 同一操作重连不换编号。}
+      - {id: result, kind: decision, name: 能核实这次提交的结果吗, summary: 收到消息不等于执行成功。}
+      - {id: check, kind: outcome, name: 保留未知结果，等待复核, summary: 不自动再提交，也不将未知记为失败。}
+      - {id: finish, kind: outcome, name: 记录可核实的演练结果, summary: 失败重试保留已试组合，不继承旧许可。}
+    transitions:
+      - {from: register, to: collect}
+      - {from: collect, to: hold, when: 冲突、已过期或缺失}
+      - {from: collect, to: ready, when: 已核实}
+      - {from: ready, to: hold, when: 否}
+      - {from: ready, to: claim, when: 是}
+      - {from: claim, to: hold, when: 否}
+      - {from: claim, to: submit, when: 是}
+      - {from: submit, to: result}
+      - {from: result, to: finish, when: 有充分证据}
+      - {from: result, to: check, when: 提交后失联或结果不明}

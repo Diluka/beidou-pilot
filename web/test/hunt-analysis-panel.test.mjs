@@ -42,8 +42,9 @@ async function panel(t, initial = analysis) {
     if (current === "pending") return new Promise((_, reject) => {
       options.signal.addEventListener("abort", () => reject(options.signal.reason));
     });
+    const generatedAt = now;
     now += latency;
-    return { ok: !!current, json: async () => ({ ok: !!current, analysis: current }) };
+    return { ok: !!current, json: async () => ({ ok: !!current, analysis: current, generatedAt, serverAt: generatedAt, version: 0 }) };
   });
   const fixture = formFixture("hunt-analysis", {
     setTimeout(callback, ms) { timers.set(callback, now + ms); return callback; },

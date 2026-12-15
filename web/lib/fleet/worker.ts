@@ -3,13 +3,18 @@ import { parentPort, workerData } from "node:worker_threads";
 import { coordinate, FleetBusy } from "./runtime.ts";
 import { FleetStore } from "./store.ts";
 import type { Environment } from "./protocol.ts";
+import type { FleetInput } from "../coop/dispatch.ts";
+import { HuntLink, Observers } from "./remote.ts";
 
 const { root, environment }: { root: string; environment: Environment } = workerData;
 
 let stop: (() => void) | undefined;
 let retry: NodeJS.Timeout;
 let lastError = "";
+const observers = new Observers();
+let link: HuntLink | undefined;
 function failed(error: unknown) {
+  link = undefined;
   const message = error instanceof FleetBusy ? "已有协调器，等待原进程释放锁" : String(error);
   if (message !== lastError) console.error(`[botfleet:${environment}] ${message}`);
   lastError = message;
@@ -19,7 +24,10 @@ function failed(error: unknown) {
 function start() {
   try {
     const store = new FleetStore(root, environment, "web");
-    stop = coordinate(store, false, failed);
+    stop = coordinate(store, false, failed, clock => {
+      link = new HuntLink(root, store, observers, plan => parentPort!.postMessage(plan), clock);
+      return link;
+    });
     console.log(`[botfleet:${environment}] 协调器已启动`);
     lastError = "";
   } catch (error) {
@@ -27,7 +35,12 @@ function start() {
   }
 }
 
-parentPort!.once("message", () => {
+parentPort!.on("message", (input: FleetInput | "stop") => {
+  if (input !== "stop") {
+    if (input.event === "assignment.result") link?.result(input.message);
+    else observers.receive(input);
+    return;
+  }
   clearTimeout(retry);
   stop?.();
   parentPort!.close();

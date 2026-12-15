@@ -1,0 +1,49 @@
+# Sourced by workbench under the per-role lifecycle lock. Nothing under /work
+# can replace the launcher's server-side registration.
+coop_dir="$main_root/private/coop-bindings/$environment/${workbench##*/}"
+coop_network="${BEIDOU_COOP_PREFIX:-beidou-coop}-$environment"
+if [ "$environment" = dev ]; then coop_net=${BEIDOU_COOP_DEV_NET:-10.251.240}
+else coop_net=${BEIDOU_COOP_LIVE_NET:-10.251.241}; fi
+
+coop_revoke() {
+    [ "$(realpath -m "$coop_dir/client")" = "$coop_dir/client" ] || return 1
+    rm -f -- "$coop_dir/registration.json" "$coop_dir/client/client.json"
+}
+
+coop_prepare() {
+    local info
+    [[ "$coop_net" =~ ^10\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
+    [[ "$coop_network" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] && [ "$coop_network" != "$network" ] || return 1
+    if ! info=$(docker network inspect "$coop_network" 2>/dev/null); then
+        # Match Web Compose when the GUI is launched first. Dynamic peers can
+        # never take the .2 address, even when Web is offline or recreated.
+        docker network create --internal --subnet "$coop_net.0/24" --ip-range "$coop_net.128/25" \
+            --label "com.docker.compose.project=${BEIDOU_COOP_PROJECT:-beidou-pilot-web}" \
+            --label "com.docker.compose.network=coop-$environment" "$coop_network" >/dev/null || return 1
+        info=$(docker network inspect "$coop_network") || return 1
+    fi
+    jq -e --arg zone "coop-$environment" --arg net "$coop_net" '.[0] | .Internal and .Driver == "bridge"
+        and .Labels["com.docker.compose.network"] == $zone and (.IPAM.Config | length == 1)
+        and .IPAM.Config[0].Subnet == ($net + ".0/24") and .IPAM.Config[0].IPRange == ($net + ".128/25")' \
+        <<<"$info" >/dev/null || return 1
+    mkdir -p "$coop_dir/client" || return 1
+    export BEIDOU_COOP_CLIENT="$coop_dir/client" BEIDOU_COOP_GATEWAY="$coop_net.2"
+}
+
+coop_connect() {
+    local address digest temporary
+    docker network connect --gw-priority -1 --driver-opt com.docker.network.endpoint.ifname=coop0 \
+        "$coop_network" "$id" || return 1
+    address=$(docker inspect "$id" | jq -er --arg game "$network" --arg coop "$coop_network" --arg net "$coop_net" '
+        .[0].NetworkSettings.Networks | select((.[$game].IPAddress | strings | length > 0) and length == 2)
+        | .[$coop].IPAddress | select(startswith($net + ".") and (split(".")[-1] | tonumber >= 128))') || return 1
+    temporary=$(mktemp "$coop_dir/client/.pending.XXXXXXXX") || return 1
+    od -An -N32 -tx1 /dev/urandom | tr -d ' \n' | jq -Rce --arg env "$environment" --arg wb "${workbench##*/}" \
+        --arg run "$run_id" --arg url "http://$BEIDOU_COOP_GATEWAY:3000" 'select(length == 64) |
+        {environment:$env,workbench:$wb,runId:$run,token:.,url:$url}' >"$temporary" || return 1
+    digest=$(jq -jr .token "$temporary" | sha256sum | cut -d' ' -f1) || return 1
+    jq -nc --arg run "$run_id" --arg container "$id" --arg address "$address" --arg hash "$digest" \
+        --arg cid "$character_id" '{runId:$run,containerId:$container,address:$address,tokenHash:$hash,
+        characterId:(if $cid == "" then null else ($cid | tonumber) end)}' >"$coop_dir/registration.json" || return 1
+    mv -- "$temporary" "$coop_dir/client/client.json"
+}

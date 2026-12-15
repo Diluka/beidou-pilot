@@ -196,7 +196,7 @@ function M.candidates(world, directive, shot)
             end
             if include and (not directive.types or directive.types[mob.template_id])
                 and (not directive.assignment or audit.check(directive.audit, directive.kind,
-                    band.target(directive.assignment, mob.x, directive.target_scope))) then
+                    band.target(directive.assignment, mob, directive.target_scope))) then
                 result[#result + 1] = mob
             end
         end

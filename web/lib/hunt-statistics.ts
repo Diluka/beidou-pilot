@@ -22,7 +22,9 @@ function consumption(before?: number, after?: number) {
 function continuous(a: HuntSample, b: HuntSample, dt: number) {
   return !b.gap && b.seq === a.seq + 1 && dt > 0 && dt <= 2500 && b.ts_ms >= a.ts_ms
     && a.mode === b.mode && a.party_id === b.party_id && a.party_generation === b.party_generation
-    && a.scope === b.scope && a.job === b.job && a.weapon === b.weapon;
+    && a.scope === b.scope && a.job === b.job && a.weapon === b.weapon
+    && a.terrain_version === b.terrain_version && a.equipment === b.equipment && a.skill_profile === b.skill_profile
+    && a.policy === b.policy && a.roster === b.roster && a.zone === b.zone && a.participant_count === b.participant_count;
 }
 
 // Input is a nonempty log window from a single run, in recording order.

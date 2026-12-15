@@ -216,4 +216,36 @@ for _, x in ipairs({69, 70}) do
         assert(e.casts == 0 and not s.jump_id and s.target_id == 0)
     end
 end
+-- 位置不变而上下换层也要撤键；借道层、飞行怪、离地与越出闭区间均不接战。
+nav.platforms[2] = {index = 2, left = -500, right = 980, segments = {-500, 980, 140, 140}}
+local function platform_session(phase)
+    local e = setup(100, "primary", phase)
+    e.a.x_min, e.a.x_max, e.a.x_max_inclusive, e.a.assist_px = nil, nil, nil, nil
+    e.a.platforms, e.a.terrain_version = "1:-25:90", require("lib.hunt.geometry").version(nav)
+    e.order.x, e.order.y = 90, 100
+    e.w.mobs = {mob(1, 90), mob(2, 89, nil, 140), mob(3, 91)}
+    return e
+end
+e = platform_session()
+e.task.skill_id = 2001004
+assert(e.step().target_id == 1 and e.held == 2001004)
+assert(e.attack.platform == 1 and e.attack.target_platform == 1 and e.audit.primary_violations == 0)
+e.w.mobs[1] = mob(1, 90, nil, 140)
+assert(e.step().phase == "area_empty" and not e.held)
+e.w.mobs[1] = mob(1, 90)
+e.w.mobs[1].can_fly = true
+assert(e.step().phase == "area_empty" and not e.held)
+e.w.mobs[1].can_fly, e.c.y = false, 140
+assert(e.step().reason == "outside_band" and not e.held)
+e.c.y, e.c.on_ground = 100, false
+assert(e.step().reason == "outside_band" and not e.held)
+e.c.on_ground = true
+assert(e.step().target_id == 1 and e.held)
+e.a.terrain_version = "t1-00000000"
+assert(e.step().phase == "waiting_directive" and not e.held)
+e = platform_session("travel")
+e.c.y = 140
+assert(e.step().reason == "outside_band" and not e.held)
+e.c.y, e.order.y = 100, 140
+assert(e.step().phase == "waiting_directive" and not e.held)
 print("combat band: live targets, stance, area, escort, obstruction, jump and audit ok")

@@ -55,7 +55,7 @@ function M.coverage(shot, list, c, facing, incidental, assignment, scope)
         if first and incidental and n < shot.mob_count then
             for _, other in ipairs(incidental) do
                 if other.active ~= false and (not other.hp_percent or other.hp_percent > 0)
-                    and band.target(assignment, other.x, scope)
+                    and band.target(assignment, other, scope)
                     and other.object_id and not seen[other.object_id] and range.evaluate(shot, c, other, dir) == "inside" then
                     seen[other.object_id] = true
                     n = n + 1

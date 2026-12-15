@@ -25,8 +25,8 @@ class MaintenanceTests(unittest.TestCase):
         for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"):
             self.env.pop(name, None)
         subprocess.run(["git", "init", "-q"], cwd=self.repo, env=self.env, check=True)
-        for path in ("tools/botctl", "workbenches/workbench"):
-            (self.repo / path).parent.mkdir()
+        for path in ("tools/botctl", "workbenches/workbench", "workbenches/coop-network"):
+            (self.repo / path).parent.mkdir(exist_ok=True)
             shutil.copy(source / path, self.repo / path)
         self.docker = self.repo / "docker"
         self.docker.write_text(f"#!{sys.executable}\n" + SERVER_DOCKER)

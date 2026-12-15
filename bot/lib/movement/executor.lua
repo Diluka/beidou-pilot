@@ -414,7 +414,7 @@ local function arrived(state, character, platform, goal_platform)
     local goal_x = params_goal_x(state)
     if goal_x == nil then return false end
     return math.abs(character.x - goal_x) <= state.params.tolerance and character.on_ground ~= false
-        and (state.params.leave_rope or band.inside(state.assignment, character.x))
+        and (state.params.leave_rope or band.standing(state.assignment, character))
 end
 
 local function plan_walk(state, character, goal_x, now)
@@ -737,7 +737,7 @@ local function edge_step(state, env, world, character, graph)
     local tolerance = state.edge_index == #plan and state.params.tolerance or EDGE_TOLERANCE
     local edge_state = state.edge_state or {started_at = env.now, last_x = character.x, no_progress = 0}
     state.edge_state = edge_state
-    if math.abs(delta) <= tolerance and (state.edge_index < #plan or band.inside(state.assignment, character.x)) then
+    if math.abs(delta) <= tolerance and (state.edge_index < #plan or band.standing(state.assignment, character)) then
         release_move(env)
         if state.edge_index < #plan then
             state.edge_index = state.edge_index + 1
@@ -811,8 +811,8 @@ local function combat_jump(state, env, world, graph, request)
         for _, mob in ipairs(world.mobs or {}) do
             if mob.object_id == request.target_id then target = mob; break end
         end
-        if state.assignment and (not band.inside(state.assignment, c.x)
-            or not band.target(state.assignment, target and target.x, state.target_scope)) then target = nil end
+        if state.assignment and (not band.standing(state.assignment, c)
+            or not band.target(state.assignment, target, state.target_scope)) then target = nil end
         local facing = env.facing()
         if jump then
             if c.on_ground and jump.airborne then
@@ -1123,12 +1123,24 @@ local function tick(state, env, task)
         if not matching_combat(state, desired) then desired = nil end
         -- 清障仅借用当前行走段，路线仍属于原主攻。正常提前接战只走完同目标最后一段。
         local target_id = desired and (desired.route_target_id or desired.target_id)
+        if state.assignment and state.assignment.platforms and desired and target_id and target_id > 0 then
+            -- 战斗反馈可能落后一拍。怪物已换层时不再沿旧站位追，等本轮战斗重新选怪。
+            local allowed = false
+            for _, mob in ipairs(world.mobs or {}) do
+                if mob.object_id == target_id then
+                    allowed = world.monsters_complete and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
+                        and band.target(state.assignment, mob, "primary")
+                    break
+                end
+            end
+            if not allowed then desired, target_id = nil, nil end
+        end
         local walking = params.hunt and desired and desired.phase == "engaged" and target_id == state.target_id
             and not desired.hold_position and state.plan and (desired.route_target_id and previous_walk
                 or state.edge_index == #state.plan and state.plan[state.edge_index].kind == "walk")
         if params.hunt then state.target_id = target_id end
         if params.hunt and combat_jump(state, env, world, graph, desired) then return true end
-        if desired and desired.phase == "positioning" and not band.inside(state.assignment, desired.x) then
+        if desired and desired.phase == "positioning" and not band.inside(state.assignment, desired.x, desired.y) then
             finish(state, env, "blocked", "stance_outside_band")
             return true
         end
@@ -1144,6 +1156,7 @@ local function tick(state, env, task)
             end
             if desired and desired.phase == "need_facing"
                 and (desired.reason == "left" or desired.reason == "right") and character.on_ground
+                and band.standing(state.assignment, character)
                 and env.facing() ~= desired.reason then
                 player(env).move(desired.reason)
                 publish_state(state, env, "turning", desired.reason)

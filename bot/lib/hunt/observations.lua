@@ -1,5 +1,6 @@
 -- 只投影这一拍的本端观察；不借用主控为状态面板保留的旧目标或累计数。
 local band = require("lib.hunt.band")
+local geometry_info = require("lib.hunt.geometry")
 local orders = require("lib.agent.hunt_order")
 local protocol = require("lib.agent.protocol")
 local terrain = require("lib.terrain")
@@ -41,8 +42,15 @@ local function inventory(inv, sample)
     if not inv or inv.status ~= "ok" or inv.checksums_valid ~= true or inv.unavailable and #inv.unavailable > 0 then
         return
     end
+    local equipment = {}
     for _, item in ipairs(inv.equipped or {}) do
-        if item.slot == -11 and item.item_id and item.item_id > 0 then sample.weapon = item.item_id; break end
+        if not item.slot or not item.item_id or item.item_id <= 0 then return end
+        if item.slot == -11 then sample.weapon = item.item_id end
+        equipment[#equipment + 1] = ("%d:%d"):format(item.slot, item.item_id)
+    end
+    if inv.equipped then
+        table.sort(equipment)
+        sample.equipment = geometry_info.digest(equipment)
     end
     if not inv.items or not inv.capacities or not inv.capacities["2"] then return end
     -- 沿用背包查询的药品和食物、弹药分类。任一栈数量未知就舍弃该类总数。
@@ -122,13 +130,30 @@ function M.capture(ctx, manager, world, graph, paused, geometry)
         sample.mode = "solo"
     elseif party.party_status == "joined" then
         sample.mode = "party"
+        local roster = party.party_member_ids
+        table.sort(roster)
+        sample.roster = geometry_info.digest({table.concat(roster, ",")})
+        if not live then sample.policy = "free" end
         -- 主控已在本拍核实租期。续订不改变分区；未收到执行体确认的首次分配不算采纳。
+        local participants
+        if live then participants = select(2, band.position(live, party)) end
         if live and live.phase == "active" and live.request_id == request.request_id and live.map_id == world.map_id
-            and live.scene_generation == world.scene_generation and band.position(live, party)
+            and live.scene_generation == world.scene_generation and participants
             and applied and applied.epoch == live.epoch and applied.generation == live.generation
             and (applied.result == "active" or applied.result == "positioning") then
             sample.mode, sample.scope = "coordinated", live.epoch .. ":" .. live.generation
+            sample.policy = live.platforms and "experience" or "fixed"
+            sample.participant_count = participants
+            sample.zone = live.platforms
+            sample.positioning = applied.result == "positioning"
         end
+    end
+    if character.skills_complete and character.skills then
+        local skills = {}
+        for id, row in pairs(character.skills) do skills[#skills + 1] = ("%s:%d"):format(id, row.level) end
+        table.sort(skills)
+        skills[#skills + 1] = ("%d:%d"):format(request.skill_id or 0, request.area_skill_id or 0)
+        sample.skill_profile = geometry_info.digest(skills)
     end
     if not paused then execution(ctx, manager, sample) end
     inventory(world.inventory_info, sample)
@@ -149,7 +174,11 @@ function M.capture(ctx, manager, world, graph, paused, geometry)
         if character.on_ground == true and not character.on_rope and cost <= MAX_CHECKS then
             sample.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
         end
-        if geometry then sample.platforms = platforms(ctx, graph, cost) end
+        sample.terrain_version = geometry_info.version(graph.navigation)
+        if geometry then
+            sample.platforms = platforms(ctx, graph, cost)
+            if sample.platforms and sample.terrain_version then sample.edges = geometry_info.edges(graph) end
+        end
     end
     sample.mobs = visible(world, graph, cost)
     return sample

@@ -98,7 +98,7 @@ local function state_value(state, phase, reason)
 end
 
 local function publish_state(state, env, phase, reason)
-    if state.assignment and phase == "positioning" and not band.inside(state.assignment, state.stance.x) then
+    if state.assignment and phase == "positioning" and not band.inside(state.assignment, state.stance.x, state.stance.y) then
         audit.check(state.audit, "stance", false)
         state.target_id = nil
         phase, reason = "waiting_position", "outside_band"
@@ -116,7 +116,7 @@ local function publish_state(state, env, phase, reason)
     state.last_state_at = env.now
     local value = state_value(state, phase, reason)
     local ok = publish(env, protocol.state_topic("combat"), value)
-    if ok and state.audit and value.x then audit.sent(state, "stance", value.x) end
+    if ok and state.audit and value.x then audit.sent(state, "stance", value) end
 end
 
 local function travel(state, env, reason)
@@ -317,7 +317,7 @@ local function swing(state, env, shot, direction, world, target)
     if a then
         if state.params.escort then kind, scope = "escort", "primary"
         elseif state.tactic == "clear_path" then kind, scope = "clear", "primary" end
-        if not audit.check(state.audit, kind, band.inside(a, world.character.x) and band.target(a, target.x, scope)) then
+        if not audit.check(state.audit, kind, band.standing(a, world.character) and band.target(a, target, scope)) then
             release_skill(env)
             state.target_id, state.skill_id = nil, nil
             publish_state(state, env, "waiting_position", "outside_band")
@@ -354,7 +354,7 @@ local function swing(state, env, shot, direction, world, target)
         caster = caster,
         region = target_region,
     }
-    local first = a and audit.sent(state, kind, world.character.x, target.x) == 1
+    local first = a and audit.sent(state, kind, world.character, target) == 1
     if first or state.jump or not state.attack_event_at or env.now - state.attack_event_at >= ATTACK_EVENT_INTERVAL then
         state.attack_event_at = env.now
         local attack = {
@@ -375,6 +375,11 @@ local function swing(state, env, shot, direction, world, target)
             attack.generation, attack.coord_revision = a.generation, a.revision
             attack.x_min, attack.x_max = a.x_min, a.x_max
             attack.x_max_inclusive, attack.assist_px = a.x_max_inclusive, a.assist_px
+            if a.platforms then
+                attack.terrain_version, attack.y, attack.target_y = a.terrain_version, world.character.y, target.y
+                attack.platform = terrain.platform_at(a.navigation, attack.x, attack.y, 12)
+                attack.target_platform = terrain.platform_at(a.navigation, target.x, target.y, 12)
+            end
         end
         event(env, "combat.attack", attack)
     end
@@ -443,7 +448,7 @@ local function prepare_hunt(state, task, world, env)
         publish_state(state, env, order.phase, order.reason)
         return
     end
-    if order.coord_entry or not band.inside(a, world.character.x) then
+    if order.coord_entry or not band.standing(a, world.character) then
         state.pending_hits, state.tactic = {}, nil
         travel(state, env, order.coord_entry and "coord_entry" or "outside_band")
         return
@@ -459,7 +464,7 @@ local function prepare_hunt(state, task, world, env)
         local target = find_mob(world, state.target_id)
         local scope = (state.params.escort or state.tactic == "clear_path") and "primary" or state.target_scope
         if not target or target.active == false or (target.hp_percent and target.hp_percent <= 0)
-            or not band.target(a, target.x, scope)
+            or not band.target(a, target, scope)
             or state.jump and (not target.y or target.x < order.region_left or target.x > order.region_right
                 or target.y < order.region_top or target.y > order.region_bottom) then
             release_skill(env)
@@ -548,7 +553,7 @@ local function prepare_hunt(state, task, world, env)
         end
         state.hunt_count = #list
         if order.phase == "fight" then
-            if contact and band.target(a, contact.x, order.target_scope) then
+            if contact and band.target(a, contact, order.target_scope) then
                 local primary = not state.types or state.types[contact.template_id]
                 local obstacle = false
                 if not primary and task.avoid_damage ~= false and #list > 0 and order.target_scope ~= "edge" then
@@ -611,7 +616,7 @@ local function prepare_hunt(state, task, world, env)
         return
     end
     route.assignment, route.audit, route.kind = a, state.audit, "escort"
-    if contact and contact_dir == route.direction and band.inside(a, contact.x)
+    if contact and contact_dir == route.direction and band.target(a, contact, "primary")
         and (contact.x - c.x) * (contact.x - route.walk_to) <= 0 then
         route.contact_dir = contact_dir
         return route, {contact}, shot
@@ -890,7 +895,9 @@ local function tick(state, env, task)
                 end
             end
             if directive.direct_only then return blocked(state, env, "attack_stance_unavailable") end
-            if task.hunt and state.technique and state.technique.can_start and directive.move and state.jump_attempt ~= target.object_id
+            -- 平台分工要求实际接地后才出手，不能启动只能在空中完成的跳镖。
+            if task.hunt and not (state.assignment and state.assignment.platforms)
+                and state.technique and state.technique.can_start and directive.move and state.jump_attempt ~= target.object_id
                 and range_status ~= "blocked" and range_reason ~= "terrain_clearance_unknown" then
                 local launch = state.technique.can_start(env.navigation(), character, target, shot, world, facing,
                     env.attack_terrain())

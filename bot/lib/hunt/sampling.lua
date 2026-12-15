@@ -42,6 +42,7 @@ local function record(ctx, run, point)
     point.character_id, point.map_id, point.scene_generation = run.actor, run.map, run.scene
     point.gap = run.gap
     point.mobs, point.platforms = mailbox.array(point.mobs), mailbox.array(point.platforms)
+    point.edges = mailbox.array(point.edges)
     return append(ctx.state.bot_root, point)
 end
 

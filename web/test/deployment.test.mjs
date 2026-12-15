@@ -16,7 +16,7 @@ const workbench = await readFile(new URL("../../workbenches/workbench", import.m
 test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
   assert.match(dockerfile, /apk add [^\n]*\bpython3\b/);
   assert.match(dockerfile, /COPY package\.json next\.config\.ts server\.mjs/);
-  assert.match(dockerfile, /lib\/rfb-input\.mjs/);
+  assert.match(dockerfile, /^COPY .*lib\/ \.\/lib\/$/m);
   assert.match(dockerfile, /CMD \["node", "server\.mjs"\]/);
 });
 

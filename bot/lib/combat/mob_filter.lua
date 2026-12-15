@@ -23,7 +23,7 @@ function M.projectiles(shot, graph, types, region, assignment)
     if not types or not shot.effects[1].geometry.melee_guard then return end
     shot.intervening = function(stance, target, other)
         if not other.template_id or types[other.template_id] or not other.x or not other.y
-            or not band.inside(assignment, other.x)
+            or not band.target(assignment, other, "primary")
             or (other.x - stance.x) * (target.x - other.x) <= 0 then return false end
         if region and (other.x < region.left or other.x > region.right or other.y < region.top
             or other.y > region.bottom) then return false end

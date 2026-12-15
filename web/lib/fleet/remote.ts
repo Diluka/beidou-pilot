@@ -1,0 +1,147 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { FleetInput } from "../coop/dispatch.ts";
+import { MissionEngine, contextFor, sameSource, type Mission, type Plan } from "../coop/mission/index.ts";
+import type { CoopMessage } from "../coop/protocol.ts";
+import { HuntTactics } from "../coop/tactics/index.ts";
+import type { Members } from "./engine.ts";
+import type { Ack, Assignment } from "./protocol.ts";
+import type { FleetStore } from "./store.ts";
+
+type Peer = { serverId: string; capabilities: string[]; state?: CoopMessage<"state.update"> };
+
+// Keep receiving snapshots even while an independent CLI owns the lock. A new
+// connection is a new Peer, including when the native instance did not change.
+export class Observers {
+  readonly peers = new Map<string, Peer>();
+  receive(input: Exclude<FleetInput, { event: "assignment.result" }>) {
+    if (input.event === "disconnect") {
+      this.peers.delete(input.bot);
+      return;
+    }
+    const { environment, workbench } = input.message.source;
+    const bot = `${environment}/${workbench}`;
+    if (input.event === "session.hello") {
+      this.peers.set(bot, { serverId: input.serverId, capabilities: input.message.payload.capabilities });
+    } else {
+      const peer = this.peers.get(bot);
+      if (peer && (!peer.state || !sameSource(peer.state.source, input.message.source) ||
+          input.message.sequence > peer.state.sequence)) peer.state = input.message;
+    }
+  }
+}
+
+type Route = { peer: Peer; assignmentId: string; generation: number };
+
+export class HuntLink {
+  readonly tactics: HuntTactics;
+  private readonly engine: MissionEngine;
+  private readonly missions = new Map<number, Mission>();
+  private readonly routes = new Map<string, Route>();
+  private readonly store: FleetStore;
+  private readonly observers: Observers;
+  private readonly post: (plan: Plan) => void;
+  private sequence = 0;
+
+  constructor(root: string, store: FleetStore, observers: Observers, post: (plan: Plan) => void, clock = Date.now) {
+    this.store = store;
+    this.observers = observers;
+    this.post = post;
+    const directory = path.dirname(process.env.BEIDOU_WEB_SESSION_FILE ?? path.join(root, "private", "sessions.json"));
+    this.engine = new MissionEngine(path.join(directory, `hunt-${store.environment}.sqlite`), store.environment, clock);
+    for (const m of this.engine.active()) this.engine.finish(m, "cancelled");
+    this.tactics = new HuntTactics(root, store.environment);
+  }
+
+  compare(members: Members, now: number): string | null {
+    for (const [bot, sample] of Object.entries(members)) {
+      const peer = this.observers.peers.get(bot);
+      const state = peer?.state;
+      if (!peer || !state || state.expiresAt <= now || state.observedAt > now) return "link_offline";
+      if (!["assignment.update", "assignment.cancel", "assignment.result"].every(c => peer.capabilities.includes(c))) {
+        return "unsupported_capability";
+      }
+      const route = this.routes.get(bot);
+      const { coordination: c, sceneGeneration, mapId } = state.payload;
+      const id = sample.identity;
+      if ((route && route.peer !== peer) || state.source.sessionId !== id.session_id ||
+          state.source.characterId !== id.character_id || !c.eligible || c.policy !== "auto" ||
+          c.party_status !== "joined" || c.request_id !== id.request_id || c.goal_id !== id.goal_id ||
+          c.party_id !== id.party_id || c.party_generation !== id.party_generation ||
+          mapId !== id.map_id || sceneGeneration !== id.scene_generation ||
+          c.terrain_left !== sample.bounds[0] || c.terrain_right !== sample.bounds[1] ||
+          !isDeepStrictEqual(c.party_member_ids?.slice().sort(), sample.roster.slice().sort())) return "link_mismatch";
+      if (sample.platform_version !== c.platform_version || sample.terrain_version !== c.terrain_version) {
+        delete sample.platform_version;
+        delete sample.terrain_version;
+      }
+      // Both channels must have advanced before taking the second observation.
+      sample.stamp = Math.min(sample.stamp, state.observedAt);
+      sample.seq = Math.min(sample.seq, state.sequence);
+    }
+    return null;
+  }
+
+  receipt(bot: string): Ack | null {
+    return this.observers.peers.get(bot)?.state?.payload.coordination.applied ?? null;
+  }
+
+  begin(epoch: string, generation: number, samples: Members, partyRef: string, rosterVersion: number) {
+    const groupId = randomUUID();
+    const members = Object.entries(samples).map(([bot, { identity }]) => ({
+      source: this.observers.peers.get(bot)!.state!.source, characterId: identity.character_id,
+      groupId, viewId: randomUUID(), mapId: identity.map_id, sceneGeneration: identity.scene_generation,
+    }));
+    const spec = { missionId: randomUUID(), stageId: "hunt", kind: "hunt", partyRef, rosterVersion, members,
+      partyId: Object.values(samples)[0].identity.party_id, required: [], subjects: [] };
+    const m = this.engine.start(this.engine.create(spec), members);
+    this.missions.set(generation, m);
+    const participants = members.map(member => member.characterId).sort((a, b) => a - b).join(",");
+    // Install all grants before the first hold. A grant contains no action or
+    // range. The sole executable assignment arrives via the authenticated link.
+    for (const member of members) {
+      const bot = `${m.environment}/${member.source.workbench}`;
+      const peer = this.observers.peers.get(bot)!;
+      const assignmentId = randomUUID();
+      this.store.transfer(bot, JSON.stringify({ serverId: peer.serverId, target: member.source, epoch, generation,
+        assignmentId, context: contextFor(m, member), participants, identity: samples[bot].identity }));
+      this.routes.set(bot, { peer, generation, assignmentId });
+    }
+  }
+
+  send(assignment: Assignment) {
+    const { bot_id: bot, generation, issued_ms: observedAt, lease_until_ms: expiresAt } = assignment;
+    const route = this.routes.get(bot)!;
+    const m = this.missions.get(generation)!;
+    const member = m.members.find(item => item.characterId === assignment.character_id)!;
+    const updated = this.engine.assign(m, [{ v: 1, messageId: randomUUID(), sequence: ++this.sequence,
+      observedAt, expiresAt, source: { environment: m.environment, serverId: route.peer.serverId },
+      target: member.source!, context: contextFor(m, member), payload: { assignmentId: route.assignmentId, assignment } }]);
+    this.missions.set(generation, updated);
+    this.post(updated.outbox[0]);
+  }
+
+  result(message: CoopMessage<"assignment.result">) {
+    const { generation } = message.payload.assignment;
+    const m = this.missions.get(generation);
+    if (!m || m.missionId !== message.context.missionId) return;
+    try {
+      this.missions.set(generation, this.engine.result(m, message));
+    } catch (error) {
+      if (!(error instanceof Error) || !["identity_mismatch", "stale_assignment", "stale_attempt"].includes(error.message)) throw error;
+      this.store.event({ event: "ignored_result", reason: error.message, generation, time_ms: Date.now() });
+    }
+  }
+
+  end(generation: number) {
+    this.engine.finish(this.missions.get(generation)!, "cancelled");
+    this.missions.delete(generation);
+    for (const [bot, route] of this.routes) if (route.generation === generation) this.routes.delete(bot);
+  }
+
+  close() {
+    this.engine.close();
+    this.tactics.close();
+  }
+}
