@@ -58,12 +58,15 @@ test("真实 worker 在接管后恢复握手，结果 IPC 只在检查点收讫�
     rmSync(root, { recursive: true, force: true });
   });
   dispatch.addWorker("dev", worker);
-  const { target, context, payload, expiresAt } = await next.promise;
+  const { target, context, payload, observedAt, expiresAt } = await next.promise;
   assert.equal(payload.assignment.phase, "hold");
+  // This synthetic peer replies in the same logical millisecond as the grant. A separate
+  // Date.now() can be one millisecond ahead of the worker's monotonic clock at receipt.
   const receipt: CoopMessage<"assignment.result"> = { v: 1, source: target, context, sequence: 1,
-    messageId: "result1", observedAt: Date.now(), expiresAt, payload: { ...payload, result: "accepted" } };
-  assert.equal((await dispatch.receive("assignment.result", { ...receipt, context: { ...context, attempt: 3 } })).ok, false);
-  assert.ok((await dispatch.receive("assignment.result", receipt)).ok);
+    messageId: "result1", observedAt, expiresAt, payload: { ...payload, result: "accepted" } };
+  const old = await dispatch.receive("assignment.result", { ...receipt, context: { ...context, attempt: 3 } });
+  assert.deepEqual(old, { ok: false, code: "stale_attempt" });
+  assert.deepEqual(await dispatch.receive("assignment.result", receipt), { ok: true });
   assert.equal((await dispatch.receive("assignment.result", receipt)).code, "duplicate");
   assert.equal(store.loadState()?.groups["7:42"].phase, "attaching");
 });
