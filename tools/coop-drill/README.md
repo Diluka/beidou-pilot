@@ -25,7 +25,7 @@
    bash tools/coop-drill/run.sh --isolated-dev dev/A dev/B | tee tmp/observer/drill.jsonl
    ```
 
-   如已约定两个站位，命令末尾加四个整数 `AX AY BX BY`。两端各自 x、y 均允许偏差 24 px；两个框不可重叠。未指定时，重新集合后首次满足两人 x 或 y 相距超过 48 px 即冻结两人当时的位置，查看 `stations_frozen.stations`。冻结后还要分别收到两份新鲜站位报告。
+   如已约定两个站位，命令末尾加四个整数 `AX AY BX BY`。两端各自 x、y 均允许偏差 24 px；两个框不可重叠。未指定时，两人 x 或 y 需相距超过 48 px，且各自连续两次新鲜观察的位置不变才冻结，查看 `stations_frozen.stations`。实测换图后首拍可能仍在下落，若位置变化或样本过期就重新取点。冻结后仍须分别获得新的站位报告才就绪。
 
 3. 另开终端，从持有这两个测试实例的检出操作。以下每一步都同时核对本端 `tools/botctl status dev/A`、B 的 `map_id`、`scene_generation`、位置和队伍，以及演练 JSONL 中角色 A、B 的 `sequence`、`observedAt`、地图、分组、场景与任务版本。`session.hello` 只证明网关握手，移动受理或管理指令成功都不能代替现场观察。
 

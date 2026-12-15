@@ -15,6 +15,7 @@ export function observe(engine: MissionEngine, names: string[], stations: Statio
   let phase = "waiting";
   let scene = 0;
   let invalidated = false;
+  let candidate: State[] = [];
 
   function report(event: string, pair: State[]) {
     const m = mission!;
@@ -79,6 +80,7 @@ export function observe(engine: MissionEngine, names: string[], stations: Statio
     if (!mission || next !== phase || mission.members.some((m, i) => m.mapId !== pair[i].payload.mapId ||
       m.sceneGeneration !== pair[i].payload.sceneGeneration || (m.scene && m.scene.expiresAt <= now))) {
       phase = next;
+      candidate = [];
       scene++;
       const members: Member[] = pair.map(({ source, payload }, i) => ({
         characterId: source.characterId, source, groupId: split ? labels[i] : "pair", viewId: `v${scene}-${labels[i]}`,
@@ -112,7 +114,14 @@ export function observe(engine: MissionEngine, names: string[], stations: Statio
     }
     if (phase !== "assembly") return;
     if (!stations.length) {
-      if (Math.abs(a.payload.x - b.payload.x) <= 48 && Math.abs(a.payload.y - b.payload.y) <= 48) return;
+      // The first observation after a map change can still show a falling character.
+      if (!candidate.length || candidate.some(({ payload: p, expiresAt }, i) => expiresAt <= now ||
+          p.x !== pair[i].payload.x || p.y !== pair[i].payload.y)) {
+        candidate = pair;
+        return;
+      }
+      if (candidate.some((s, i) => pair[i].sequence <= s.sequence) ||
+          (Math.abs(a.payload.x - b.payload.x) <= 48 && Math.abs(a.payload.y - b.payload.y) <= 48)) return;
       stations = pair.map(({ payload: { x, y } }) => ({ x, y }));
       return report("stations_frozen", pair);
     }

@@ -52,7 +52,11 @@ function fixture(t: TestContext) {
     return observer.update(verdict.message);
   }
   const a = (x = 50, visible = true) => send(sample(0, 1, home, x, visible));
-  const b = (generation = 3, map = home) => send(sample(1, generation, map, 150, map === home));
+  const b = (generation = 3, map = home, y = 454) => {
+    const current = sample(1, generation, map, 150, map === home);
+    current.payload.y = y;
+    return send(current);
+  };
   const read = () => engine.read("m1");
   function assemble() {
     a();
@@ -66,9 +70,16 @@ function fixture(t: TestContext) {
     assert.notEqual(split.members[0].scene, split.members[1].scene);
     assert.deepEqual(read().facts.map(f => [f.payload.subject, f.payload.value, f.shared]), [["map", home, false], ["map", away, false]]);
     now += 100;
-    assert.equal(b()?.event, "scene_unverified"); // Same map, but A has not observed B.
+    // Real dev observation: B first appeared at y=392 and landed at y=454.
+    assert.equal(b(3, home, 392)?.event, "scene_unverified");
     assert.equal(a()?.event, "assembly");
-    assert.equal(a()?.event, "stations_frozen");
+    assert.equal(a(), undefined);
+    assert.equal(a(), undefined); // A alone cannot confirm B's first observed height.
+    assert.equal(b(), undefined);
+    assert.equal(a(), undefined);
+    const frozen = b();
+    assert.equal(frozen?.event, "stations_frozen");
+    assert.equal(frozen.stations[1].y, 454);
     assert.equal(b(), undefined);
     const opened = a();
     assert.equal(opened?.event, "ready");
