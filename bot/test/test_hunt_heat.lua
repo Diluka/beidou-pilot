@@ -212,7 +212,10 @@ if not arg[1] then
     ctx.tick.time = resumed + 1
     sampling.step(ctx, manager, world)
     local _, after = heat.snapshot(manager.sampling.heat)
-    assert(#after.cells == 0 and output[ctx.state.bot_root .. "/hunt.jsonl"]:find('"gap":true', 1, true))
+    assert(#after.cells == 0, "a paused interval cannot be assigned to the original cell")
+    local observed = output[ctx.state.bot_root .. "/hunt.jsonl"]
+    assert(not observed:find('"gap":true', 1, true) and observed:find('"seq":2', 1, true),
+        "a brief local pause is not a missing role observation")
     ctx.tick.time, actor.experience = resumed + 2, actor.experience + 1
     sampling.step(ctx, manager, world)
     _, after = heat.snapshot(manager.sampling.heat)

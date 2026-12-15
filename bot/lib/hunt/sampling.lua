@@ -156,14 +156,15 @@ function M.step(ctx, manager, world, paused, ending)
     local now = ctx.tick.time
     if run then
         if ctx.tick.overrun or not world.ready or not world.character or not world.character.hp then run.gap = true end
-        -- A short pause or an acknowledged move into a new zone can start and
-        -- end between 1 Hz samples. Break only the first affected interval.
+        -- A potion or positioning can interrupt a standing interval between two
+        -- complete 1 Hz observations. Drop the spatial attribution, not the
+        -- observed role deltas (in particular the inventory cost of that potion).
         local coord = manager.coord
         local live, applied = coord and coord.live, coord and coord.applied
         local positioning = live and live.request_id == run.request and applied and applied.epoch == live.epoch
             and applied.generation == live.generation and applied.result == "positioning"
         if run.heat and run.heat.previous and (paused or positioning) then
-            run.gap, run.heat.previous = true, nil
+            run.heat.previous = nil
             release(ctx, run)
         end
         if not ending and request and request.kind == "hunt" and request.request_id == run.request
