@@ -26,6 +26,7 @@ const reasons = new Map(Object.entries({
   previous_lease: "等待旧分区解除", lease_expired: "租期已失效", released: "分区已解除", rejected: "分区被拒绝",
   write_failed: "分配写入失败", publish_failed: "任务发布失败", backoff: "失败后等待重试", paused: "已暂停",
   expired: "分区已过期", shutdown: "服务已停止",
+  strategy_changed: "分工已更新，等待旧分区解除", free: "自由行动，不分配责任区",
 }));
 
 function elapsed(ms: number) {
@@ -79,7 +80,7 @@ export default function FleetPanel({ environment, roles, selectedId }: {
           <code>主区 [{band.x_min}, {band.x_max}{band.x_max_inclusive ? "]" : ")"}</code>
           <span>补位 {band.assist_px} px</span>
         </>}
-        {confirmed?.platform && <code>平台（编号:左:右）{confirmed.platform.platforms} · 地形 {confirmed.platform.terrain_version}</code>}
+        {confirmed?.platform && <code>责任平台（编号:左:右）{confirmed.platform.platforms} · 地形 {confirmed.platform.terrain_version}</code>}
         {confirmed && confirmed.leaseMs !== null && <span>租期剩余 {elapsed(confirmed.leaseMs)}</span>}
       </li>
     );
@@ -100,22 +101,26 @@ export default function FleetPanel({ environment, roles, selectedId }: {
       </summary>
       {fleet && <div className="fleet-body">
         {fleet.error && <p className="hint warning">{fleet.error}</p>}
-        {online && <TacticsPanel environment={environment} teams={fleet.tactics ?? []} />}
-        {groups.map((group) => (
-          <section className="fleet-group" key={`${group.partyId}:${group.mapId}`}>
-            <div className="fleet-heading">
-              <strong>队伍 #{group.partyId} · 地图 {group.mapId}</strong>
-              <strong className="fleet-state" data-steady={online && group.phase === "steady"}>{online ? phases[group.phase] : "仅候选"}</strong>
-              <span>候选 {group.candidates.length} 人</span>
-              {online && group.generation !== null && <span>第 {group.generation} 轮 · 续租 {group.renewals} 次</span>}
-              {online && group.durationMs !== null && <span>已持续 {elapsed(group.durationMs)}</span>}
-            </div>
-            {group.reason && <p className="hint warning">{group.reason === "paused" ? "连续失败，已暂停重试" : reasons.get(group.reason) ?? group.reason}
-              {online && group.retryInMs !== null && ` · ${elapsed(group.retryInMs)}后重试`}</p>}
-            {online && group.waiting.length > 0 && <p>等待回执：{group.waiting.map((id) => id.split("/")[1]).join("、")}</p>}
-            <ul>{group.candidates.map((id) => member(id, group))}</ul>
-          </section>
-        ))}
+        {groups.map((group) => {
+          const team = online && fleet.tactics?.find(t => t.partyId === group.partyId && t.mapId === group.mapId);
+          return (
+            <section className="fleet-group" key={`${group.partyId}:${group.mapId}`}>
+              <div className="fleet-heading">
+                <strong>队伍 #{group.partyId} · 地图 {group.mapId}</strong>
+                <strong className="fleet-state" data-steady={online && group.phase === "steady"}>{online ? phases[group.phase] : "仅候选"}</strong>
+                <span>候选 {group.candidates.length} 人</span>
+                {online && group.generation !== null && <span>第 {group.generation} 轮 · 续租 {group.renewals} 次</span>}
+                {online && group.durationMs !== null && <span>已持续 {elapsed(group.durationMs)}</span>}
+              </div>
+              {team && <TacticsPanel key={team.partyRef} environment={environment} team={team} bots={bots} />}
+              {group.reason && <p className={group.reason === "free" ? "hint" : "hint warning"}>
+                {group.reason === "paused" ? "连续失败，已暂停重试" : reasons.get(group.reason) ?? group.reason}
+                {online && group.retryInMs !== null && ` · ${elapsed(group.retryInMs)}后重试`}</p>}
+              {online && group.waiting.length > 0 && <p>等待回执：{group.waiting.map((id) => id.split("/")[1]).join("、")}</p>}
+              <ul>{group.candidates.map((id) => member(id, group))}</ul>
+            </section>
+          );
+        })}
         {excluded.length > 0 && <section className="fleet-group">
           <strong>未参与 · {excluded.length} 人</strong>
           <ul>{excluded.map((id) => member(id))}</ul>

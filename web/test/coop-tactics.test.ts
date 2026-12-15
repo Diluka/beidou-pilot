@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { NextRequest } from "next/server.js";
 import { GET, POST } from "../app/api/fleet/[environment]/tactics/route.ts";
@@ -10,6 +11,7 @@ import { HuntTactics } from "../lib/coop/tactics/index.ts";
 import { refreshTactics } from "../lib/coop/tactics/refresh.ts";
 import { readTactics } from "../lib/coop/tactics/store.ts";
 import type { HuntPreview } from "../lib/coop/preview/index.ts";
+import { emptyReport } from "../lib/coop/preview/windows.ts";
 import type { Members } from "../lib/fleet/engine.ts";
 
 const terrain = "t1-1234abcd";
@@ -79,6 +81,8 @@ test("同源登录仅受理当前队伍偏好，受理不等于执行，预演�
   assert.equal(result.teams[0].plan.policy, "fixed");
   assert.doesNotMatch(JSON.stringify(result), /local-hunt|home:g1|session_id/);
   assert.deepEqual(tactics.current(now), before);
+  assert.equal((await post({ ...body, policy: "auto" })).status, 202);
+  assert.equal(tactics.current(now)[0].policy, "auto");
   assert.equal((await post({ ...body, policy: "free" })).status, 202);
   assert.equal(tactics.decide(party(now), now).policy, "free");
   tactics.decide(party(now, 3), now);
@@ -231,9 +235,10 @@ test("切换后不沿用上一方案的建议；试行中始终未达到共同�
   assert.equal(tactics.current(start + 120000)[0].plan.rollback, true);
 });
 
-test("后台无页面也按当前角色读取共同窗口，预演 150 EXP/分不触发分区", async t => {
+test("手选等宽时后台仍读取共同窗口，预演 150 EXP/分不触发分区", async t => {
   const start = Date.now() - 120000;
-  const { root, tactics } = fixture(t, start);
+  const { root, tactics, team } = fixture(t, start);
+  assert.ok(tactics.accept({ ...team, policy: "fixed" }, start));
   const now = start + 120000;
   t.mock.method(Date, "now", () => now);
   tactics.decide(party(now), now);
@@ -258,4 +263,160 @@ test("后台无页面也按当前角色读取共同窗口，预演 150 EXP/分�
   assert.equal(view.preview?.reports.find(r => r.policy === "fixed")?.perMinute, 150);
   assert.equal(view.preview?.decision, "trial");
   assert.equal(tactics.decide(party(now), now).policy, "fixed");
+});
+
+test("旧库仅未选择过策略的等宽默认行升级为自动，手动等宽不变，重启不恢复分工", t => {
+  for (const version of [0, 1]) {
+    const { root, team, now, restart } = fixture(t);
+    const db = new DatabaseSync(path.join(root, "private/botfleet/dev/tactics.sqlite"));
+    db.prepare("UPDATE tactics SET policy='fixed', version=?").run(version);
+    db.close();
+    const worker = restart();
+    assert.deepEqual(worker.current(now), []);
+    const next = worker.decide(party(now), now);
+    assert.notEqual(next.partyRef, team.partyRef);
+    assert.equal(next.policy, "fixed");
+    assert.equal(worker.current(now)[0].policy, version ? "fixed" : "auto");
+    assert.equal(worker.current(now)[0].version, version);
+  }
+});
+
+test("间歇接地、每 5 秒一次热力仍能自动试行，基线退出遥测窗口后可采纳并保持", async t => {
+  const start = 1_800_000_000_000;
+  const { root, tactics } = fixture(t, start);
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const refresh = async (seconds: number) => {
+    now = start + seconds * 1000;
+    tactics.decide(party(now), now);
+    await refreshTactics(root, "dev", { async eval(_environment, _script, keys) {
+      const id = keys[0] === "telemetry:A:samples" ? 1 : 2;
+      const rows = [];
+      // After three seconds of handoff only the new generation remains in the reader.
+      const assigned = seconds >= 75;
+      for (let i = assigned ? 75 : 0; i <= seconds; i++) {
+        const ms = i * 1000;
+        const heat = i >= 30 && i % 5 === 0 ? {
+          from_ms: 0, to_ms: ms, other_players: "seen", party_relation: "teammate", exp_sharing: "unknown",
+          cells: [[id, 0, 101, 30000, 60, 30000, 5, 30000, 30000, ms, ms, ms, 30000, 30000]],
+        } : undefined;
+        rows.push([`${start + ms}-0`, JSON.stringify({
+          schema: 1, run: `${String(id).repeat(32)}:1`, seq: i + 1, ts_ms: start + ms, elapsed_ms: ms,
+          character_id: id, map_id: 42, scene_generation: id, party_id: 3, party_generation: 1, roster: "t1-abcd1234",
+          level: 42, job: 100, equipment: "eq", skill_profile: "skill", phase: "fight", mode: "coordinated",
+          scope: assigned ? "e:2" : "e:1", policy: assigned ? "experience" : "fixed", zone: assigned ? `${id}:0:100` : undefined,
+          participant_count: 2, positioning: false, terrain_version: terrain, platform: id, hp: 500, hp_margin: 300,
+          rope: !assigned && i % 6 === 2 * id,
+          exp: assigned ? 72 + 2 * (i - 75) : i, heat, platforms: [[1, 0, 100, 0, 2], [2, 0, 100, 50, 2]], edges: [],
+        }), "1"]);
+      }
+      return ["", `${now}-0`, rows.length, ...rows];
+    } });
+    const preview = tactics.current(now)[0].preview!;
+    tactics.decide(party(now), now);
+    return { preview, plan: readTactics(root, "dev", now)[0].plan };
+  };
+  for (let s = 60; s < 72; s += 2) {
+    const { plan, preview } = await refresh(s);
+    assert.equal(plan.policy, "fixed");
+    assert.equal(preview.decision, s % 6 === 0 ? "trial" : "hold", preview.reason);
+  }
+  const trial = await refresh(72);
+  assert.equal(trial.plan.trial, true, trial.preview.reason);
+  assert.deepEqual(trial.plan.platforms, { "dev/A": evidence.platforms.A, "dev/B": evidence.platforms.B });
+  for (let s = 74; s < 136; s += 2) assert.equal((await refresh(s)).plan.trial, true);
+  const adopted = await refresh(136);
+  assert.equal(adopted.preview.decision, "adopt", adopted.preview.reason);
+  assert.equal(adopted.plan.trial, false);
+  assert.equal(adopted.preview.reports.find(r => r.policy === "fixed")?.exp, null);
+  for (let s = 140; s <= 200; s += 4) assert.equal((await refresh(s)).plan.since, trial.plan.since);
+});
+
+function autoFixture(t: TestContext) {
+  const { tactics, now, team, root } = fixture(t);
+  const first: HuntPreview = { ...evidence,
+    auto: { key: "first", profile: "same", changed: ["A", "B"], members: [] },
+    reports: (["fixed", "experience"] as const).map(policy => ({ ...emptyReport(policy, []),
+      coveredMs: 60000, settledMs: 60000, exp: 120, perMinute: 120 })),
+  };
+  const second: HuntPreview = { ...first, auto: { ...first.auto!, key: "second" },
+    platforms: { A: evidence.platforms.B, B: evidence.platforms.A } };
+  const tick = (second: number, preview: HuntPreview) => {
+    const at = now + second * 1000;
+    tactics.record(tactics.current(at, "3:42")[0], preview, at);
+    tactics.decide(party(at), at);
+    return tactics.current(at)[0].plan;
+  };
+  assert.equal(readTactics(root, "dev", now)[0].policy, "auto");
+  for (let i = 60; i < 70; i += 2) assert.equal(tick(i, first).policy, "fixed");
+  const trial = tick(70, first);
+  assert.equal(trial.trial, true);
+  assert.equal(trial.auto?.baseline?.policy, "fixed");
+  return { tactics, now, team, tick, first, second, trial };
+}
+
+test("自动从等宽试行、采纳后不重复交接，持续新候选才能再分工，成本过高恢复原平台", t => {
+  const { tactics, now, team, tick, first, second, trial } = autoFixture(t);
+  const adopted = tick(132, { ...first, decision: "adopt" });
+  assert.equal(adopted.trial, false);
+  assert.equal(adopted.since, trial.since);
+  for (let i = 134; i < 300; i += 2) assert.equal(tick(i, i % 6 === 4 ? first : second).since, trial.since);
+  for (let i = 300; i < 310; i += 2) assert.equal(tick(i, second).since, trial.since);
+  const next = tick(310, second);
+  assert.equal(next.trial, true);
+  assert.equal(next.auto?.baseline?.policy, "experience");
+  assert.notDeepEqual(next.platforms, trial.platforms);
+  assert.equal(tactics.current(now + 310000)[0].preview, null);
+  const restored = tick(372, { ...second, decision: "rollback", reason: "换台代价过高" });
+  assert.deepEqual(restored.platforms, trial.platforms);
+  assert.match(restored.reason, /换台代价过高/);
+  for (let i = 374; i <= 490; i += 2) assert.equal(tick(i, second).since, restored.since);
+  assert.ok(tactics.accept({ ...team, policy: "fixed" }, now + 490000));
+  assert.equal(tick(492, first).policy, "fixed");
+});
+
+test("自动试行超时、明确风险或执行失败不重试；缓存或地形失效撤约，重新累积证据才恢复", t => {
+  for (const mode of ["timeout", "expired", "terrain", "failed", "unsafe"]) {
+    const { tactics, team, now, tick, first } = autoFixture(t);
+    const at = now + 76000;
+    if (mode === "timeout") {
+      assert.equal(tick(190, { ...first, decision: "hold" }).policy, "fixed");
+    } else if (mode === "unsafe") {
+      assert.equal(tick(76, { ...first, auto: { ...first.auto!, unsafe: true } }).policy, "fixed");
+    } else {
+      const members = party(at);
+      if (mode === "terrain") delete members["dev/A"].terrain_version;
+      if (mode === "failed") tactics.failed(team.partyRef, "band_unreachable", at);
+      assert.equal(tactics.decide(members, at).policy, "fixed");
+    }
+    if (mode === "expired" || mode === "terrain") {
+      for (let i = 78; i < 146; i += 2) assert.equal(tick(i, first).policy, "fixed");
+      assert.equal(tick(146, first).trial, true);
+    } else {
+      for (let i = 250; i <= 270; i += 2) assert.equal(tick(i, first).policy, "fixed");
+    }
+  }
+});
+
+test("自动试行时手选自由行动优先，迟到证据不恢复分工；同轮重连仅恢复偏好，新任务重新等宽起步", t => {
+  const { tactics, team, now, first } = autoFixture(t);
+  const at = now + 70000;
+  const [prior] = tactics.current(at);
+  assert.ok(tactics.accept({ ...team, policy: "free" }, at));
+  tactics.record(prior, { ...first, decision: "adopt" }, at + 500);
+  assert.equal(tactics.decide(party(at + 500), at + 500).policy, "free");
+  tactics.finish(at + 500);
+  tactics.finish(at + 1000);
+  const restored = tactics.decide(party(at + 1500), at + 1500);
+  assert.equal(restored.policy, "free");
+  assert.notEqual(restored.partyRef, prior.partyRef);
+  assert.ok(tactics.accept({ ...restored, policy: "auto" }, at + 1500));
+  assert.equal(tactics.decide(party(at + 1600), at + 1600).policy, "fixed");
+  const members = party(at + 2000);
+  members["dev/A"].identity.goal_id = "home:g2";
+  assert.equal(tactics.decide(members, at + 2000).policy, "fixed");
+  const [fresh] = tactics.current(at + 2000);
+  assert.equal(fresh.policy, "auto");
+  assert.equal(fresh.version, 0);
+  assert.equal(fresh.preview, null);
 });

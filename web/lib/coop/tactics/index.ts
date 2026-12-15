@@ -2,11 +2,102 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Members } from "../../fleet/engine.ts";
 import { FRESH, type Environment } from "../../fleet/protocol.ts";
-import { HOLD_MS, TRIAL_MS } from "../preview/index.ts";
+import { HOLD_MS, TRIAL_MS, type HuntPreview } from "../preview/index.ts";
 import { PREVIEW_TTL, TacticsStore, type Plan, type Team } from "./store.ts";
+
+const CONFIRM_MS = 2 * PREVIEW_TTL;
+
+function areas(members: Members, preview: HuntPreview) {
+  const platforms: NonNullable<Plan["platforms"]> = {};
+  for (const [bot, member] of Object.entries(members)) {
+    const area = preview.platforms[bot.split("/")[1]];
+    if (member.platform_version !== 1 || !preview.terrainVersion || preview.mapId !== member.identity.map_id ||
+        !area?.platforms || area.platforms.length > 480 || area.terrain_version !== member.terrain_version ||
+        area.terrain_version !== preview.terrainVersion) return;
+    platforms[bot] = area;
+  }
+  return platforms;
+}
+
+function rollback(auto: NonNullable<Plan["auto"]>, now: number, reason: string, cause: "trial" | "unsafe" | "missing"): Plan {
+  const { previous, profile, key, rejected = [] } = auto;
+  // Retain only a bounded set of recently disproved layouts for this exact profile.
+  const avoid = key && cause !== "missing" ? [...rejected, key].slice(-6) : rejected;
+  if (previous && cause === "trial") {
+    return { policy: "experience", since: now, reason: `恢复上次分工：${reason}`, rollback: true,
+      platforms: previous.platforms, auto: { profile, key: previous.key, rejected: avoid } };
+  }
+  return { policy: "fixed", since: now, reason: `退回等宽：${reason}`, rollback: true,
+    auto: { profile, rejected: avoid } };
+}
+
+function automatic({ plan, preview, observed }: Team, members: Members, now: number): Plan {
+  if (!plan.auto) return { policy: "fixed", since: now, reason: "自动分工从等宽开始，等待共同实收", auto: {} };
+  const auto = plan.auto;
+  const candidate = preview?.auto;
+  const age = now - plan.since;
+  // A missing refresh (e.g. a member is on a rope) cannot authorize a switch.
+  // Retain only the proposal identity, never executable areas, across short gaps.
+  const waiting = auto.pending && now - auto.pending.observed < CONFIRM_MS ? auto.pending : undefined;
+  if (plan.policy === "experience") {
+    if (Object.entries(members).some(([bot, m]) => m.platform_version !== 1 ||
+        plan.platforms?.[bot]?.terrain_version !== m.terrain_version)) {
+      return rollback(auto, now, "平台能力或地形已变化", "missing");
+    }
+    if (!preview) {
+      if (now - Math.max(plan.since, observed) < PREVIEW_TTL) return plan;
+      return rollback(auto, now, "预演证据已过期", "missing");
+    }
+    if (candidate?.unsafe || (candidate && candidate.profile !== auto.profile)) {
+      return rollback(auto, now, candidate.unsafe ? preview.reason : "队伍画像变化，重新采集基线", "unsafe");
+    }
+    if (preview.decision === "rollback") return rollback(auto, now, preview.reason, "trial");
+    if (plan.trial) {
+      if (age >= TRIAL_MS) return rollback(auto, now, "试行到期，未证实收益改善", "trial");
+      if (candidate && preview.decision === "adopt" && preview.recommended === "experience") {
+        return { ...plan, trial: false, reason: preview.reason,
+          auto: { profile: auto.profile, key: auto.key, rejected: auto.rejected } };
+      }
+      return { ...plan, reason: `限时试行：${preview.reason}` };
+    }
+    if (!candidate) {
+      // Restoring a prior layout starts a new measurement window. Its first minute
+      // cannot yet satisfy the common-time requirement, even at perfect coverage.
+      const missingSince = plan.missingSince ?? Math.max(observed, plan.since + HOLD_MS);
+      if (now - missingSince >= HOLD_MS) return rollback(auto, now, "连续 60 秒缺少可比证据", "missing");
+      return { ...plan, missingSince, auto: { ...auto, pending: waiting }, reason: `暂时保留分工：${preview.reason}` };
+    }
+  }
+
+  const stable = { ...plan, missingSince: undefined, auto: { ...auto, pending: candidate ? undefined : waiting } };
+  if (!candidate || preview?.decision !== "trial" || preview.recommended !== "experience" || age < HOLD_MS) {
+    return { ...stable, reason: plan.rollback ? plan.reason : preview?.reason ?? "等宽采样，等待共同实收" };
+  }
+  const { profile, key } = candidate;
+  const rejected = profile === auto.profile ? auto.rejected : undefined;
+  if (rejected?.includes(key)) return { ...stable, reason: "此分工已回退，等待画像或候选变化" };
+  const platforms = areas(members, preview);
+  if (!platforms) return { ...stable, reason: "等待全员平台能力和地形确认" };
+  if (isDeepStrictEqual(platforms, plan.platforms)) return { ...stable, reason: "现有责任区未变化" };
+
+  // Count consecutive background observations, not repeated lease ticks over one cached proposal.
+  const pending = auto.pending;
+  const since = pending?.key === key && profile === auto.profile && observed - pending.observed < CONFIRM_MS
+    ? pending.since : observed;
+  if (observed - since < CONFIRM_MS) {
+    return { ...stable, reason: "候选需连续稳定 10 秒，维持当前分工",
+      auto: { ...auto, profile, rejected, pending: { key, since, observed } } };
+  }
+  const baseline = preview.reports.find(report => report.policy === plan.policy);
+  if (!baseline) return { ...stable, reason: "等待当前方案的共同实收基线" };
+  const previous = plan.platforms && auto.key ? { platforms: plan.platforms, key: auto.key } : undefined;
+  return { policy: "experience", since: now, reason: preview.reason, trial: true, platforms,
+    auto: { profile, key, rejected, baseline, previous } };
+}
 
 function choose(team: Team, members: Members, now: number): Plan {
   const { policy, plan, preview } = team;
+  if (policy === "auto") return automatic(team, members, now);
   if (policy !== "experience") {
     return { policy, since: policy === plan.policy ? plan.since : now,
       reason: policy === "free" ? "解除分区，继续原狩猎任务" : "使用等宽分区" };
@@ -42,13 +133,8 @@ function choose(team: Team, members: Members, now: number): Plan {
   if (!capable || preview.mapId !== entries[0][1].identity.map_id || !preview.terrainVersion) {
     return { ...plan, reason: "全队平台能力或地形尚未核实，维持现方案" };
   }
-  const platforms: NonNullable<Plan["platforms"]> = {};
-  for (const [bot, member] of entries) {
-    const area = preview.platforms[bot.split("/")[1]];
-    if (!area?.platforms || area.platforms.length > 480 || area.terrain_version !== member.terrain_version ||
-        area.terrain_version !== preview.terrainVersion) return { ...plan, reason: "责任平台不完整或地形不一致" };
-    platforms[bot] = area;
-  }
+  const platforms = areas(members, preview);
+  if (!platforms) return { ...plan, reason: "责任平台不完整或地形不一致" };
   return { policy: next, since: now, reason: preview.reason, trial: preview.decision === "trial", platforms };
 }
 
@@ -59,6 +145,8 @@ export class HuntTactics extends TacticsStore {
   constructor(root: string, environment: Environment) {
     super(root, environment);
     this.suspend();
+    // Legacy rows were created as fixed/version 0. Even selecting fixed once incremented version.
+    this.db.exec("UPDATE tactics SET policy='auto' WHERE policy='fixed' AND version=0");
   }
 
   private suspend(scene: string | null = null): void {
@@ -82,8 +170,8 @@ export class HuntTactics extends TacticsStore {
       const baseline: Plan = { policy: "fixed", since: now, reason: "等待本轮证据" };
       if (!team || !isDeepStrictEqual(team.members, roster)) {
         team = { partyRef: randomUUID(), rosterVersion: (team?.rosterVersion ?? 0) + 1, members: roster,
-          policy: "fixed", version: 0, plan: baseline, preview: null, observed: 0, expires };
-        this.db.prepare("INSERT OR REPLACE INTO tactics VALUES (?, ?, ?, ?, ?, 'fixed', 0, ?, NULL, 0, 1)")
+          policy: "auto", version: 0, plan: baseline, preview: null, observed: 0, expires };
+        this.db.prepare("INSERT OR REPLACE INTO tactics VALUES (?, ?, ?, ?, ?, 'auto', 0, ?, NULL, 0, 1)")
           .run(scene, team.partyRef, team.rosterVersion, JSON.stringify(roster), expires, JSON.stringify(baseline));
       } else if (team.expires === 0) {
         // Restore only the preference of the exact same Hunt. No old controls or receipts survive.
@@ -92,7 +180,7 @@ export class HuntTactics extends TacticsStore {
         this.db.prepare("UPDATE tactics SET partyRef=? WHERE scene=?").run(team.partyRef, scene);
       }
       const plan = choose(team, members, now);
-      if (team.plan.policy !== plan.policy) {
+      if (team.plan.policy !== plan.policy || team.plan.since !== plan.since) {
         this.db.prepare("UPDATE tactics SET preview=NULL WHERE scene=?").run(scene);
       }
       this.db.prepare("UPDATE tactics SET plan=?, expires=?, eligible=1 WHERE scene=?").run(JSON.stringify(plan), expires, scene);
@@ -104,7 +192,12 @@ export class HuntTactics extends TacticsStore {
   }
 
   failed(partyRef: string, reason: string, now: number): void {
-    const plan: Plan = { policy: "fixed", since: now, rollback: true, reason: `平台分工未完成：${reason}` };
+    const row = this.db.prepare("SELECT plan FROM tactics WHERE partyRef=?").get(partyRef);
+    if (!row) return;
+    const active: Plan = JSON.parse(String(row.plan));
+    const message = `平台分工未完成：${reason}`;
+    const plan: Plan = active.auto ? rollback(active.auto, now, message, "unsafe") :
+      { policy: "fixed", since: now, rollback: true, reason: message };
     this.db.prepare(`UPDATE tactics SET plan=?, preview=NULL WHERE partyRef=? AND json_extract(plan,'$.policy')='experience'`)
       .run(JSON.stringify(plan), partyRef);
   }

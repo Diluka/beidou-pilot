@@ -98,6 +98,25 @@ test("运行中、当前和未参与的角色直接显示原因，其他过期�
   assert.match(text(other), /旧角色/);
 });
 
+test("仅把订阅中的战术交给同队同图，失去心跳即撤下控件和责任平台", async t => {
+  const team = { partyId: 17, mapId: 100, policy: "auto", partyRef: "t1" };
+  const current = { ...fleet, tactics: [team], groups: [group,
+    { ...group, mapId: 101, candidates: [] }, { ...group, partyId: 18, candidates: [] }],
+    bots: [{ ...fleet.bots[0], band: null, platform: { platforms: "1:-70:100", terrain_version: "t1-12345678" } }],
+  };
+  const page = await panel(t, current);
+  const view = page.render();
+  const sections = nodes(view, "section");
+  const [tactics] = nodes(view, "./tactics-panel");
+  assert.deepEqual(sections.map(s => nodes(s, "./tactics-panel").length), [1, 0, 0]);
+  assert.deepEqual(tactics.props.team, team);
+  assert.equal(tactics.props.bots.get("dev/秋叶").platform.platforms, "1:-70:100");
+  assert.match(text(view), /秋叶.*已到位.*责任平台.*1:-70:100/);
+  await page.advance(1000, { ...current, service: "stale", validForMs: 0 });
+  assert.equal(nodes(page.render(), "./tactics-panel").length, 0);
+  assert.doesNotMatch(text(page.render()), /责任平台|已到位/);
+});
+
 test("接管、入区、退避与未启动时的候选均不算稳定协同", async (t) => {
   const page = await panel(t, { ...fleet, groups: [{ ...group, phase: "attaching" }],
     bots: fleet.bots.map((bot) => ({ ...bot, result: "hold", band: null })) });

@@ -19,6 +19,29 @@ function coordinate(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 2147483648;
 }
 
+function validHeat(value: unknown, elapsed: number) {
+  if (!value || typeof value !== "object" || Object.keys(value).length !== 6) return false;
+  const { from_ms: from, to_ms: to, other_players, party_relation, exp_sharing, cells } = value as Record<string, unknown>;
+  if (!natural(from) || !natural(to) || to < from || to > elapsed || to - from > 300_000 ||
+      typeof other_players !== "string" || !["none", "seen", "incomplete"].includes(other_players) ||
+      typeof party_relation !== "string" || !["teammate", "non_teammate", "mixed", "unknown"].includes(party_relation) ||
+      exp_sharing !== "unknown" || !Array.isArray(cells) || cells.length > 32) return false;
+  const distinct = new Set<string>();
+  for (const row of cells) {
+    if (!Array.isArray(row) || row.length !== 14 || !row.every(Number.isSafeInteger)) return false;
+    const [platform, left, right, expMs, exp, hpMs, loss, mobMs, countMs, lastExp, lastHp, lastMob, recentMs, recentCount] = row;
+    const key = `${platform}:${left}:${right}`;
+    if (distinct.has(key) || platform < 1 || platform > 256 || !coordinate(left) || !coordinate(right) || left >= right ||
+        row.slice(3).some(n => n < 0) || recentMs > Math.min(60_000, mobMs) || recentCount > countMs ||
+        recentCount > recentMs * 512 || countMs > mobMs * 512) return false;
+    distinct.add(key);
+    for (const [ms, amount, last] of [[expMs, exp, lastExp], [hpMs, loss, lastHp], [mobMs, countMs, lastMob]]) {
+      if (ms > to - from || (ms ? last < from || last > to : amount !== 0 || last !== 0)) return false;
+    }
+  }
+  return true;
+}
+
 export function isHuntSample(value: unknown): value is HuntSample {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const s = value as Record<string, unknown>;
@@ -27,6 +50,8 @@ export function isHuntSample(value: unknown): value is HuntSample {
       !natural(s.ts_ms, 1) || s.ts_ms > 8640000000000000 || !natural(s.elapsed_ms) ||
       (s.wall_precision_ms !== undefined && s.wall_precision_ms !== 1000)) return false;
   if (s.end_reason !== undefined) return typeof s.end_reason === "string" && /^[a-z0-9_:.-]{1,96}$/.test(s.end_reason);
+  if (s.hp_margin !== undefined && (!natural(s.hp_margin) || !natural(s.hp) || s.hp_margin > s.hp)) return false;
+  if (s.heat !== undefined && (!s.terrain_version || !validHeat(s.heat, s.elapsed_ms))) return false;
   if (typeof s.phase !== "string" || !["fight", "travel", "wait", "paused", "unknown"].includes(s.phase) ||
       typeof s.mode !== "string" || !["solo", "party", "coordinated", "unknown"].includes(s.mode) ||
       (s.mode === "coordinated" && !s.scope) || ((s.mode === "party" || s.mode === "coordinated") && !s.party_id) ||

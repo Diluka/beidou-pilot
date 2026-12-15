@@ -229,7 +229,7 @@ flows:
     steps:
       - {id: heartbeat, kind: decision, name: 当前分区的协调服务在线吗, summary: 两区随 Web 服务自动运行，页面只查看所选分区的心跳。}
       - {id: offline, kind: outcome, name: 没有可信的实时分区, summary: 分清未启动、停止、心跳过期与读取失败，不沿用旧范围。}
-      - {id: policy, kind: decision, name: 查看或调整当前队伍的战术, summary: 比较共同有效时间内的收益和转场成本。偏好受理不等于到位。, notes: 默认等宽。经验优先在地形、可达性和等宽基线充分时才试行。共同到位至少 60 秒、覆盖至少八成，扣除交接后须比基线改善至少一成。试行 120 秒没有足够证据则回退。已采纳方案短时缺证不立即改派，连续缺证 60 秒回退；预演失联或地形失效另行撤约。旧名册不能改新队伍。}
+      - {id: policy, kind: decision, name: 查看自动分工或手动指定战术, summary: 查看各自负责哪里和调整原因。受理不等于已到位。, notes: 新队伍默认自动，不用预先指派。先用等宽积累可比基线，再按实收、压力、可达性及换区成本试行或维持分工。可改为固定等宽、自由或经验优先，旧名册不能改新队伍。}
       - {id: free, kind: outcome, name: 自由行动, summary: 撤销旧分工，不替队友重发狩猎请求。}
       - {id: group, kind: decision, name: 同队同图的狩猎角色都到位了吗, concept: hunt.coordination, summary: 核实成员、停手确认、分配和本次租期。}
       - {id: reason, kind: outcome, name: 查看未参与或等待的原因, summary: 区分主控观察过期、未组队、人数不足、正在入区和已解除。}

@@ -5,7 +5,8 @@ export type Participant = {
   name: string; characterId: number; mapId?: number; partyId?: number;
   sceneGeneration?: number; partyGeneration?: number; sessionId?: string;
 };
-export type Member = Participant & { samples: readonly HuntSample[]; live?: boolean };
+export type Member = Participant & { samples: readonly HuntSample[]; live?: boolean; heatLive?: boolean };
+export const HOLD_MS = 60_000, TRIAL_MS = 120_000, IMPROVEMENT = 0.1;
 const profileKeys = ["map_id", "scene_generation", "party_id", "party_generation", "roster", "terrain_version",
   "job", "level", "equipment", "skill_profile"] as const;
 export type Report = {
@@ -14,6 +15,18 @@ export type Report = {
   members: { name: string; exp: number | null; transfers: number; transferMs: number;
     ropeMs: number; waitMs: number; positioningMs: number; platform: number | null }[];
 };
+
+export function reliable(r: Report) {
+  return r.perMinute !== null && r.settledMs >= HOLD_MS && r.missingMs <= r.coveredMs / 4;
+}
+
+// Charge handoff only once; positioning and waiting are already in coveredMs.
+// Never manufacture an advantage from uncertain boundary gains in the baseline.
+export function improves(a: Report, b: Report) {
+  const proposal = a.exp! / (a.coveredMs + a.handoffMs);
+  const ceiling = (b.exp! + b.boundaryExp) / (b.coveredMs + b.handoffMs);
+  return proposal > ceiling && proposal * 100 >= ceiling * (100 + IMPROVEMENT * 100);
+}
 
 export function emptyReport(policy: Policy, members: readonly Participant[]): Report {
   return { policy, coveredMs: 0, missingMs: 0, settledMs: 0, handoffMs: 0, exp: null, boundaryExp: 0, perMinute: null, peakVisible: null,

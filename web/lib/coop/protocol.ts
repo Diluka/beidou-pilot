@@ -79,7 +79,7 @@ const pointKeys = ["schema", "run", "seq", "ts_ms", "wall_precision_ms", "elapse
 const metricKeys = ["phase", "mode", "party_id", "party_generation", "scope", "level", "job", "weapon", "skill",
   "x", "y", "platform", "rope", "hp", "mp", "exp", "mesos", "ammo", "potions", "attacks", "combat_task",
   "reward_exp", "reward_seq", "mobs", "platforms", "gap", "terrain_version", "equipment", "skill_profile", "roster",
-  "edges", "policy", "positioning", "zone", "participant_count"];
+  "edges", "policy", "positioning", "zone", "participant_count", "hp_margin", "heat"];
 function batch(samples: unknown, now: number): samples is HuntSample[] {
   return Array.isArray(samples) && samples.length > 0 && samples.length <= 64 && samples.every(s =>
     isHuntSample(s) && only(s, ...pointKeys, ...(s.end_reason ? ["end_reason", "gap"] : metricKeys)) &&

@@ -2,6 +2,8 @@
 local config = require("lib.config")
 local mailbox = require("lib.io")
 local observations = require("lib.hunt.observations")
+local cells = require("lib.hunt.cells")
+local heat = require("lib.hunt.heat")
 local M = {}
 
 local LIMIT = 2 * 1024 * 1024
@@ -33,7 +35,56 @@ local function append(root, point)
     return true
 end
 
-local function record(ctx, run, point)
+-- Encoding a dense 10-bin map in one callback can cost tens of milliseconds.
+-- Drain just 12 immutable cell rows per 10 Hz tick, with no file open between
+-- callbacks. A stopped run drops unfinished work rather than blocking handoff.
+local function flush_map(ctx, run)
+    local pending = run.pending_map
+    if not pending then return end
+    local rows, chunks = pending.rows, pending.chunks
+    for i = #chunks + 1, math.min(#chunks + 12, #rows) do chunks[i] = mailbox.encode(rows[i]) end
+    if #chunks < #rows then return end
+    run.pending_map = nil
+    local ok, why = cells.publish(ctx.state.bot_root .. "/hunt-heat.json", pending.head .. table.concat(chunks, ",") .. "]}}")
+    local now = ctx.tick.time
+    if not ok and now >= (run.map_error_at or 0) then
+        run.map_error_at = now + 60
+        mailbox.event(ctx, "hunt/heat_error", {reason = why})
+    end
+end
+
+local function sample_map(ctx, run, point, frame)
+    local now = ctx.tick.time
+    local active = frame and point.phase ~= "paused" and not point.positioning
+    local before = run.heat
+    run.heat = heat.observe(before, point, frame)
+    if run.shared_heat and (not active or point.gap or run.heat ~= before or run.heat.previous.key ~= run.shared_heat) then
+        ctx.shared.publish("agent.hunt.heat", {inactive = true}, 1, "scene")
+        run.shared_heat = nil
+    end
+    if not active then return end
+    local scene = {run_id = run.id, request_id = run.request, character_id = run.actor, map_id = run.map,
+        generation = run.scene, terrain_version = point.terrain_version}
+    ctx.shared.publish("agent.hunt.scene", {run_id = run.id, request_id = run.request, character_id = run.actor,
+        map_id = run.map, generation = run.scene, terrain_version = point.terrain_version,
+        start = run.start, observed_at = now, elapsed_ms = point.elapsed_ms}, 2500, "scene")
+    if now < (run.heat_at or run.start + 5) then return end
+    run.heat_at = now + 5
+    local map, summary = heat.snapshot(run.heat)
+    scene.level, scene.party_id, scene.party_generation = point.level, point.party_id, point.party_generation
+    scene.scope_seq = frame.scope_seq
+    if heat.share(ctx, scene, summary) then run.shared_heat = run.heat.previous.key end
+    for _, row in ipairs(summary.cells) do row[15], row[16] = nil, nil end
+    summary.cells = mailbox.array(summary.cells)
+    point.heat = summary
+    local rows = map.cells
+    map.cells = nil
+    local header = mailbox.encode({schema = "beidou-hunt-maps/v1", ts_ms = point.ts_ms, scene = scene})
+    local head = header:sub(1, -2) .. ',"heatmap":' .. mailbox.encode(map):sub(1, -2) .. ',"cells":['
+    run.pending_map = {head = head, rows = rows, chunks = {}}
+end
+
+local function record(ctx, run, point, frame)
     local now = ctx.tick.time
     run.seq = run.seq + 1
     point.schema, point.run, point.seq = 1, run.id, run.seq
@@ -42,6 +93,7 @@ local function record(ctx, run, point)
     point.elapsed_ms = math.max(0, math.floor((now - run.start) * 1000 + 0.5))
     point.character_id, point.map_id, point.scene_generation = run.actor, run.map, run.scene
     point.gap = run.gap
+    if not point.end_reason then sample_map(ctx, run, point, frame) end
     point.mobs, point.platforms = mailbox.array(point.mobs), mailbox.array(point.platforms)
     point.edges = mailbox.array(point.edges)
     return append(ctx.state.bot_root, point)
@@ -83,10 +135,12 @@ local function update(ctx, manager, world, paused, ending)
             start = now, seq = 0, geometry_at = now}
         manager.sampling = run
     end
+    flush_map(ctx, run)
+    if run.next_at and now < run.next_at then return true end
     run.next_at = now + 1
     local graph = manager.targets_map == run.map and manager.targets_generation == run.scene and manager.observed_graph
-    local point = observations.capture(ctx, manager, world, graph or nil, not not paused, now >= run.geometry_at)
-    local ok, why = record(ctx, run, point)
+    local point, frame = observations.capture(ctx, manager, world, graph or nil, not not paused, now >= run.geometry_at)
+    local ok, why = record(ctx, run, point, frame)
     if ok then
         run.gap = nil
         if point.platforms then run.geometry_at = now + 30 end
@@ -106,7 +160,7 @@ function M.step(ctx, manager, world, paused, ending)
         if ctx.tick.overrun or not world.ready or not world.character or not world.character.hp then run.gap = true end
         if not ending and request and request.kind == "hunt" and request.request_id == run.request
             and world.map_id == run.map and world.scene_generation == run.scene and world.character
-            and world.character.id == run.actor and now < (run.next_at or 0) then return end
+            and world.character.id == run.actor and now < (run.next_at or 0) and not run.pending_map then return end
     end
     local called, wrote, reason = pcall(update, ctx, manager, world, paused, ending)
     if called and wrote then return end

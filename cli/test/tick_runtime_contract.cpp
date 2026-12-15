@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "../../beidou-ijl15/ezorsia/NativeCombatRewards.h"
 #include "../../beidou-ijl15/ezorsia/NativeMobHp.h"
+#include "../../beidou-ijl15/ezorsia/NativeRemoteAttackView.h"
 #include "TickRuntime.h"
 
 #include <algorithm>
@@ -1036,7 +1037,79 @@ void SceneScript(const std::string& path) {
           "compiled and direct entries must cross scenes in one unchanged native session");
 }
 
+void RemoteAttackDomain() {
+    using namespace BeiDouBridge::NativeRemoteAttacks;
+
+    struct RemoteBoundary final : NativeBoundary {
+        Window window;
+        bool installed = false;
+
+        Observation ObserveDomain(const std::string& domain) const override {
+            if (domain != "remote_attacks") return NativeBoundary::ObserveDomain(domain);
+            ++queries[domain];
+            return TickView(window, state, installed);
+        }
+    } native;
+
+    TickRuntime runtime(native);
+    const auto script = Source(R"lua(
+function main(c)
+  local i=c.tick.index
+  if i==1 then return end
+  local w=c.game.remote_attacks
+  assert(w==game.remote_attacks)
+  if i==2 then assert(w.status=='unsupported' and w.events==nil); return end
+  if i==3 then assert(w.status=='unavailable' and w.events==nil); return end
+  assert(w.status=='ok' and w.map_id==game.world.map_id and w.scene_generation==game.world.scene_generation)
+  if i==4 then
+    assert(#w.events==0 and w.first_seq==1 and w.last_seq==0)
+  elseif i==5 then
+    assert(w.first_seq==2 and w.last_seq==129 and #w.events==128)
+    for j,event in ipairs(w.events) do assert(event.seq==j+1) end
+    local e=w.events[1]
+    assert(e.character_id==7 and e.age_ms==250 and e.parsed==true)
+    local n=0; for k in pairs(e) do n=n+1 end; assert(n==4)
+    assert(not pcall(function() e.seq=5 end))
+    assert(w.events[128].character_id==nil and w.events[128].parsed==false)
+    c.state.old=w
+  else
+    assert(w.map_id==50001 and w.scene_generation==2 and #w.events==0)
+    assert(w.first_seq==130 and w.last_seq==129 and c.state.old.events[1].seq==2)
+    return 'done'
+  end
+end
+)lua");
+    Start(runtime, "remote-a", script);
+    Start(runtime, "remote-b", script);
+    Step(native, runtime);
+    Check(native.queries["remote_attacks"] == 0, "unused remote window must not be projected");
+    Step(native, runtime);
+    native.installed = true;
+    Step(native, runtime);
+    native.window.Bind(native.state.sceneGeneration);
+    Step(native, runtime);
+    Attack attack;
+    attack.kind = Kind::Magic;
+    attack.character = 7;
+    attack.parsed = true;
+    attack.skill = 2001004;
+    attack.targets.push_back({9, {500}});
+    native.state.observedAtMs = 1250;
+    for (int i = 0; i < 128; ++i) native.window.Record(attack, 1000);
+    const unsigned char incomplete[]{0xBC, 0};
+    native.window.Record(Parse(incomplete, sizeof(incomplete)), 1100);
+    Step(native, runtime);
+    native.state.mapId = 50001;
+    native.window.Bind(++native.state.sceneGeneration);
+    Step(native, runtime);
+    Step(native, runtime);
+    StatusIs(runtime, "remote-a", "completed", "script_returned");
+    StatusIs(runtime, "remote-b", "completed", "script_returned");
+    Check(native.queries["remote_attacks"] == 5, "both Lua sessions must share one remote window per reading frame");
+}
+
 void Domains() {
+    RemoteAttackDomain();
     NativeBoundary native;
     native.terrains[50000] = Terrain(50000, 10);
     TickRuntime runtime(native);
