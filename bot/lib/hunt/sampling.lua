@@ -38,6 +38,7 @@ local function record(ctx, run, point)
     run.seq = run.seq + 1
     point.schema, point.run, point.seq = 1, run.id, run.seq
     point.ts_ms = os.time() * 1000
+    if not point.end_reason then point.wall_precision_ms = 1000 end
     point.elapsed_ms = math.max(0, math.floor((now - run.start) * 1000 + 0.5))
     point.character_id, point.map_id, point.scene_generation = run.actor, run.map, run.scene
     point.gap = run.gap

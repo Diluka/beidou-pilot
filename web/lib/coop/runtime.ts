@@ -73,9 +73,21 @@ export function createRuntime(root: string) {
       }
       return { ok: true };
     }
-    if (event === "session.hello" || event === "assignment.result") {
-      return dispatch.receive(event, message);
+    if (event === "session.hello") {
+      const result = dispatch.receive(event, message);
+      const hello = message as CoopMessage<"session.hello">;
+      if (!result.ok || store.health() !== "ready" || !hello.payload.capabilities.includes("telemetry.samples")) {
+        return result;
+      }
+      try {
+        return { ...result, cursors: await analytics.cursors(hello.source) };
+      } catch (error) {
+        // Losing the cache during a handshake only costs a bounded replay of both log generations.
+        if (!(error instanceof StoreError)) throw error;
+        return result;
+      }
     }
+    if (event === "assignment.result") return dispatch.receive(event, message);
     return { ok: false, code: "unsupported_event" };
   };
 

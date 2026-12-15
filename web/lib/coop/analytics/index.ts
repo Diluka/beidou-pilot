@@ -1,7 +1,7 @@
 import { parseRole, type WorkbenchEnvironment } from "../../contracts.ts";
 import type { HuntAnalysis, HuntSample } from "../../hunt-analysis.ts";
 import { huntRound, readHuntAnalysis } from "../../hunt-log.ts";
-import type { CoopMessage } from "../protocol.ts";
+import type { BotSource, CoopMessage } from "../protocol.ts";
 import { StoreError, type CoopStore } from "../store.ts";
 import { advance, hour, metrics, profile, subject, sumMetric, windows, type Progress } from "./intervals.ts";
 
@@ -33,13 +33,15 @@ local ttl, capacity = tonumber(ARGV[4]), tonumber(ARGV[5])
 local now = redis.call('TIME')
 local min = now[1] * 1000 + math.floor(now[2] / 1000) - ttl
 redis.call('XTRIM', KEYS[1], 'MINID', tostring(min) .. '-0')
-local excess = redis.call('XLEN', KEYS[1]) + (#ARGV - 7) / 2 - capacity
+local recent = cjson.decode(redis.call('GET', KEYS[4]) or '[]')
+local latest = cjson.decode(ARGV[8])
+local excess = redis.call('XLEN', KEYS[1]) + (#ARGV - 8) / 2 - capacity
 if excess > 0 then
   for _, row in ipairs(redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', excess)) do
     redis.call('HDEL', KEYS[2], row[2][2])
   end
 end
-for i = 8, #ARGV, 2 do
+for i = 9, #ARGV, 2 do
   local id = redis.call('XADD', KEYS[1], '*', 'k', ARGV[i], 'p', ARGV[i+1], 'live', ARGV[6])
   redis.call('HSET', KEYS[2], ARGV[i], id)
   redis.call('HPEXPIRE', KEYS[2], ttl, 'FIELDS', 1, ARGV[i])
@@ -48,10 +50,21 @@ redis.call('XTRIM', KEYS[1], 'MAXLEN', capacity)
 redis.call('PEXPIRE', KEYS[1], ttl)
 for i, bucket in ipairs(cjson.decode(ARGV[7])) do
   for field, amount in pairs(bucket.totals) do
-    redis.call('HINCRBYFLOAT', KEYS[3+i], field, amount)
+    redis.call('HINCRBYFLOAT', KEYS[4+i], field, amount)
   end
-  redis.call('PEXPIREAT', KEYS[3+i], bucket.untilMs)
+  redis.call('PEXPIREAT', KEYS[4+i], bucket.untilMs)
 end
+for i, row in ipairs(recent) do
+  if row.key == latest.key then
+    latest.at = math.max(latest.at, row.at)
+    table.remove(recent, i)
+    break
+  end
+end
+table.insert(recent, latest)
+table.sort(recent, function(a,b) return a.at > b.at end)
+recent[13] = nil
+redis.call('SET', KEYS[4], cjson.encode(recent), 'PXAT', recent[1].at + ttl)
 redis.call('SET', KEYS[3], ARGV[2], 'PXAT', ARGV[3])
 return 1`;
 
@@ -164,6 +177,15 @@ export function readHuntSnapshot(root: string, environment: string, name: string
 
 export function createAnalytics(store: Storage, root: string) {
   const listeners = new Set<(role: string) => void>();
+  async function cursors(source: BotSource): Promise<Record<string, number>> {
+    if (source.characterId === undefined) return {};
+    const saved = await store.eval(source.environment, "return redis.call('GET', KEYS[1])",
+      [`telemetry:${source.workbench}:recent:${source.characterId}`], []) as string | null;
+    if (!saved) return {};
+    const recent: { key: string; at: number; cursor: string }[] = JSON.parse(saved);
+    const since = Date.now() - retention;
+    return Object.fromEntries(recent.filter(row => row.at > since).map(row => [row.key, Number(row.cursor)]));
+  }
   async function ingest({ source, payload }: CoopMessage<"telemetry.samples">) {
     const { environment, workbench: name } = source;
     const points = payload.samples;
@@ -177,10 +199,12 @@ export function createAnalytics(store: Storage, root: string) {
     const { samples, progress, buckets, cursor } = advance(name, points, previous, rows.map(row => JSON.parse(row)), now);
     if (samples.length) {
       const changes = buckets.map(({ until, totals }) => ({ untilMs: until, totals }));
-      const ok = await store.eval(environment, commit, keys.concat(buckets.map(b => b.key)), [
+      const recent = `telemetry:${name}:recent:${points[0].character_id}`;
+      const ok = await store.eval(environment, commit, [...keys, recent, ...buckets.map(b => b.key)], [
         saved, JSON.stringify(progress), String(Math.max(progress.until, now + retention)), String(retention), String(capacity),
         source.characterId === points[0].character_id && source.sessionId === points[0].run.split(":")[0] ? "1" : "0",
         JSON.stringify(changes),
+        JSON.stringify({ key: huntRound(points[0]), at: Math.max(...samples.map(p => p.ts_ms)), cursor: String(cursor) }),
         ...samples.flatMap(p => [field(p.seq), JSON.stringify(p)]),
       ]);
       if (ok !== 1) throw new StoreError("rejected"); // Retry this batch, not a later watermark.
@@ -198,7 +222,7 @@ export function createAnalytics(store: Storage, root: string) {
   };
   runtime.beidouHuntSnapshot = snapshot;
   return {
-    ingest, snapshot,
+    ingest, cursors, snapshot,
     subscribe(listener: (role: string) => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

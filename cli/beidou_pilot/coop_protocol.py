@@ -79,6 +79,7 @@ _SAMPLE = (
         "policy",
         "positioning",
         "participant_count",
+        "wall_precision_ms",
         "zone",
         "edges",
         "platforms",
@@ -98,13 +99,14 @@ def is_hunt_sample(value: object) -> bool:
         or not _matches(s["run"], r"[a-fA-F0-9]{32}:[1-9][0-9]{0,12}")
         or not all(_integer(s[k], 1) for k in ("character_id", "scene_generation", "seq", "ts_ms"))
         or s["ts_ms"] > 8640000000000000
+        or s.get("wall_precision_ms", 1000) != 1000
         or not _integer(s["elapsed_ms"], 0)
         or not _integer(s["map_id"], 0)
     ):
         return False
     if "end_reason" in s:
         return (
-            s.keys() <= _POINT | {"end_reason", "gap"}
+            s.keys() <= _POINT | {"end_reason", "gap", "wall_precision_ms"}
             and isinstance(s.get("gap", False), bool)
             and _matches(s["end_reason"], r"[a-z0-9_:.-]{1,96}")
         )

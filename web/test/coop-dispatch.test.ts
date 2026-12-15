@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { Worker } from "node:worker_threads";
+import { FleetDispatch } from "../lib/coop/dispatch.ts";
 import type { Plan } from "../lib/coop/mission/index.ts";
 import { validateEvent, type CoopMessage } from "../lib/coop/protocol.ts";
 import { Fleet } from "../lib/fleet/engine.ts";
@@ -11,6 +14,59 @@ import { HuntLink, Observers } from "../lib/fleet/remote.ts";
 import { FleetStore } from "../lib/fleet/store.ts";
 
 const capabilities = ["assignment.update", "assignment.cancel", "assignment.result", "state.update"];
+
+test("真实 worker 在接管后恢复握手，结果 IPC 只在检查点收讫后确认", async t => {
+  const root = mkdtempSync(join(tmpdir(), "hunt-worker-"));
+  const store = new FleetStore(root, "dev");
+  const next = Promise.withResolvers<Plan>();
+  const dispatch = new FleetDispatch("web", (event, message) => {
+    if (event === "assignment.update") next.resolve(message as Plan);
+    return true;
+  });
+  const publish = [1, 2].map(id => {
+    const workbench = `B${id}`;
+    const source = { environment: "dev" as const, workbench, characterId: id, sessionId: String(id).repeat(32),
+      runId: `r${id}`, instanceId: `i${id}` };
+    const folder = join(store.workbenches, workbench, "bot");
+    mkdirSync(folder, { recursive: true });
+    dispatch.receive("session.hello", { v: 1, messageId: "hello", source, context: {}, observedAt: Date.now(),
+      sequence: 1, payload: { capabilities } });
+    let sequence = 0;
+    return () => {
+      const observedAt = Date.now();
+      const coordination = { schema: 2 as const, sample_seq: ++sequence, policy: "auto" as const, eligible: true,
+        party_status: "joined" as const, party_id: 7, party_generation: id, party_member_ids: [1, 2],
+        character_id: id, request_id: "hunt", goal_id: `${"b".repeat(32)}:g1`, players_complete: true,
+        visible_ids: [3 - id], terrain_left: 0, terrain_right: 1200 };
+      writeFileSync(join(folder, "state.json"), JSON.stringify({ mode: "agent", session_id: source.sessionId,
+        coordination, map_id: 42, scene_generation: id, x: 1, y: 2 }));
+      dispatch.receive("state.update", { v: 1, source, context: {}, messageId: `s${sequence}`, sequence,
+        observedAt, expiresAt: observedAt + 2500, payload: { coordination, x: 1, y: 2, mapId: 42, sceneGeneration: id } });
+    };
+  });
+  const worker = new Worker(new URL("../lib/fleet/worker.ts", import.meta.url), {
+    workerData: { root, environment: "dev" }, env: { ...process.env, BEIDOU_WEB_SESSION_FILE: join(root, "private", "sessions.json") },
+  });
+  const done = once(worker, "exit");
+  const deadline = setTimeout(() => next.reject(new Error("未收到 hold")), 8000);
+  const timer = setInterval(() => publish.forEach(send => send()), 200);
+  t.after(async () => {
+    clearInterval(timer);
+    clearTimeout(deadline);
+    worker.postMessage("stop");
+    await done;
+    rmSync(root, { recursive: true, force: true });
+  });
+  dispatch.addWorker("dev", worker);
+  const { target, context, payload, expiresAt } = await next.promise;
+  assert.equal(payload.assignment.phase, "hold");
+  const receipt: CoopMessage<"assignment.result"> = { v: 1, source: target, context, sequence: 1,
+    messageId: "result1", observedAt: Date.now(), expiresAt, payload: { ...payload, result: "accepted" } };
+  assert.equal((await dispatch.receive("assignment.result", { ...receipt, context: { ...context, attempt: 3 } })).ok, false);
+  assert.ok((await dispatch.receive("assignment.result", receipt)).ok);
+  assert.equal((await dispatch.receive("assignment.result", receipt)).code, "duplicate");
+  assert.equal(store.loadState()?.groups["7:42"].phase, "attaching");
+});
 
 function replay(t: TestContext, count = 2) {
   const root = mkdtempSync(join(tmpdir(), "hunt-link-"));
@@ -57,15 +113,16 @@ function replay(t: TestContext, count = 2) {
         payload: { mapId: 42, sceneGeneration: id, x: 123, y: 12, coordination: structuredClone(c) } } });
     }
     const latest = () => delivered.findLast(plan => plan.target.characterId === id)!;
-    function apply(result: string) {
+    function apply(result: string, deliver = true) {
       const { payload, context } = latest();
       const a = payload.assignment;
       c.applied = { ...Object.fromEntries(Object.entries(a).filter(([key]) => !["schema", "bot_id", "issued_ms"].includes(key))),
         result, hunt_version: 17 };
       const response: CoopMessage<"assignment.result"> = { v: 1, messageId: `receipt${c.sample_seq}`, context,
         source, sequence: c.sample_seq, expiresAt: a.lease_until_ms, observedAt: now,
-        payload: { ...payload, result: result === "active" ? "observed" : result === "positioning" ? "executing" : "accepted" } };
-      link.result(response);
+        payload: { ...payload, result: result === "released" ? "released" :
+          result === "active" ? "observed" : result === "positioning" ? "executing" : "accepted" } };
+      if (deliver) assert.ok(link.result(response).ok);
       return response;
     }
     return { bot, folder, hello, c, publish, latest, apply };
@@ -141,6 +198,31 @@ test("重连不能沿用旧确认，断链不自动改文件；CLI 接手先收�
   assert.notEqual(state.epoch, old.epoch);
   assert.equal(state.draining?.[roles[0].bot].lease_until_ms, old.lease_until_ms);
   assert.equal(state.groups["7:42"].phase, "detaching");
+});
+
+test("清退等待精确解除回执；ACK 丢失后原消息可重发，不重复记账或放行", t => {
+  const { roles, link, step, now, root } = replay(t);
+  step(0);
+  step(1000);
+  roles.forEach(r => r.apply("hold"));
+  step(500);
+  roles.forEach(r => r.apply("active"));
+  assert.equal(step(500).phase, "steady");
+  const team = link.tactics.current(now())[0];
+  assert.ok(link.tactics.accept({ ...team, policy: "free" }, now()));
+  assert.equal(step(500).phase, "detaching");
+  const [a, b] = roles.map(r => r.apply("released", false));
+  assert.equal(step(500).phase, "detaching");
+  assert.ok(link.result(a).ok);
+  assert.equal(link.result(a).code, "duplicate");
+  assert.equal(link.result({ ...b, context: { ...b.context, attempt: 2 } }).ok, false);
+  assert.equal(step(500).phase, "detaching");
+  assert.ok(link.result(b).ok);
+  assert.equal(step(500).reason, "free");
+  assert.equal(link.result(b).code, "duplicate");
+  assert.equal(link.result({ ...b, messageId: "later", sequence: b.sequence + 1 }).ok, false);
+  const audit = readFileSync(join(root, "private/botfleet/dev/events.jsonl"), "utf8");
+  assert.equal(audit.split("\n").filter(line => line.includes('"release_result"')).length, 2);
 });
 
 test("平台方案另用 schema 3，切自由行动只撤约，旧终态不续签", t => {

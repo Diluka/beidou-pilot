@@ -10,7 +10,7 @@ export type HuntPreview = {
 };
 
 export async function readPreview(store: Pick<CoopStore, "eval">, environment: Environment,
-  members: readonly Participant[], nowMs: number, current: Policy, sinceMs: number): Promise<HuntPreview> {
+  members: readonly Participant[], nowMs: number, current: Policy, sinceMs: number, isTrial = true): Promise<HuntPreview> {
   const { readTelemetryWindow } = await import("../analytics/index.ts");
   const { huntRound } = await import("../../hunt-log.ts");
   const input = await Promise.all(members.map(async m => {
@@ -18,15 +18,15 @@ export async function readPreview(store: Pick<CoopStore, "eval">, environment: E
     const last = samples.findLast(p => p.run === samples[0].run);
     return { ...m, samples, live: !!last && live.has(`${huntRound(last)}:${last.seq}`) };
   }));
-  return previewHunt(input, nowMs, current, sinceMs);
+  return previewHunt(input, nowMs, current, sinceMs, isTrial);
 }
 
-export function previewHunt(members: readonly Member[], nowMs: number, current: Policy, sinceMs: number): HuntPreview {
+export function previewHunt(members: readonly Member[], nowMs: number, current: Policy, sinceMs: number, isTrial = true): HuntPreview {
   const fixed = emptyReport("fixed", members), free = emptyReport("free", members), trial = emptyReport("experience", members);
   const age = nowMs - sinceMs;
   const result: HuntPreview = { mapId: null, terrainVersion: null, platforms: {}, reports: [free, fixed, trial],
     recommended: current, decision: "hold", reason: "" };
-  const insufficient = (reason: string): HuntPreview => current === "experience" && age >= TRIAL_MS
+  const insufficient = (reason: string): HuntPreview => isTrial && current === "experience" && age >= TRIAL_MS
     ? { ...result, decision: "rollback", recommended: "fixed", reason: `试行到期，退回等宽：${reason}` }
     : { ...result, reason };
   const tracks = members.map(m => track(m, members.length)).filter((t): t is Track => !!t);
@@ -58,8 +58,12 @@ export function previewHunt(members: readonly Member[], nowMs: number, current: 
   if (!reliable(fixed)) return insufficient(`等宽基线缺少 60 秒共同到位观察或覆盖不足。${candidate.reason}`);
   // Raw reports keep the common-time denominator. For decisions only, charge
   // the initial handoff and reclaims as time with no attributable gain.
-  const net = (r: Report) => r.exp! * 60_000 / (r.coveredMs + r.handoffMs);
-  const improves = (a: Report, b: Report) => net(a) > net(b) && net(a) - net(b) >= net(b) * IMPROVEMENT;
+  const improves = (a: Report, b: Report) => {
+    const proposal = a.exp! / (a.coveredMs + a.handoffMs);
+    // Uncertain baseline gains cannot be used to manufacture an advantage.
+    const ceiling = (b.exp! + b.boundaryExp) / (b.coveredMs + b.handoffMs);
+    return proposal > ceiling && proposal * 100 >= ceiling * (100 + IMPROVEMENT * 100);
+  };
   const baseline = reliable(free) && improves(free, fixed) ? free : fixed;
   if (current === "experience") {
     if (!reliable(trial)) return insufficient("等待平台方案满 60 秒共同到位且覆盖达到 80%");

@@ -9,7 +9,7 @@ export type Policy = "free" | "fixed" | "experience";
 export const PREVIEW_TTL = 2 * FRESH;
 export type Selection = { partyRef: string; rosterVersion: number; policy: Policy };
 export type Plan = {
-  policy: Policy; since: number; reason: string; trial?: boolean; rollback?: boolean;
+  policy: Policy; since: number; reason: string; trial?: boolean; rollback?: boolean; missingSince?: number;
   platforms?: Record<string, Platform>;
 };
 export type Team = Selection & {
@@ -56,7 +56,7 @@ export class TacticsStore {
   }
 
   record(team: Team, preview: HuntPreview, observed: number): void {
-    this.db.prepare(`UPDATE tactics SET preview=?, observed=? WHERE partyRef=? AND rosterVersion=?
+    this.db.prepare(`UPDATE tactics SET preview=?, observed=? WHERE eligible AND partyRef=? AND rosterVersion=?
       AND version=? AND json_extract(plan,'$.since')=? AND json_extract(plan,'$.policy')=? AND observed < ?`)
       .run(JSON.stringify(preview), observed, team.partyRef, team.rosterVersion, team.version,
         team.plan.since, team.plan.policy, observed);

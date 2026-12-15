@@ -55,6 +55,7 @@ class Link:
         self.capabilities = set()
         self.reader = None
         self.last_state = 0
+        self.receipt: JsonObject | None = None
         self.heartbeat_at = 0
         self.retry_at = 0
         self.delay = 1
@@ -82,7 +83,10 @@ class Link:
         state = self.current()
         if not state or state["source"] != self.source:
             return {"ok": False, "code": "identity_mismatch"}
-        return self.writer.apply(event, message, self.source, self.server_id)
+        ack = self.writer.apply(event, message, self.source, self.server_id)
+        if ack["ok"]:
+            self.receipt = None  # 新修订或取消已替代旧回执，迟到的 ACK 不得跨版本推进。
+        return ack
 
     def envelope(self, payload: JsonObject, observed: int) -> JsonObject:
         self.sequence = max(self.sequence + 1, time.time_ns() // 1000)
@@ -102,6 +106,7 @@ class Link:
         if source != self.source:
             self.source = source
             self.writer = AssignmentWriter(self.folder)
+            self.receipt = None
             self.capabilities.clear()
             self.last_state = 0
             ack = await self.call("session.hello", self.envelope({"capabilities": CAPABILITIES}, clock()))
@@ -114,14 +119,25 @@ class Link:
             if not ack.get("ok") and ack.get("code") != "duplicate":
                 return
             self.last_state = state["sequence"]
-            if "assignment.result" in self.capabilities:
-                result = self.writer.result(state["payload"]["coordination"])
-                if result:
-                    context, payload = result
-                    expires = payload["assignment"]["lease_until_ms"]
-                    if expires > clock():
-                        reply = self.envelope(payload, state["observedAt"])
-                        await self.call("assignment.result", {**reply, "context": context, "expiresAt": expires})
+        if state and state["sequence"] == self.last_state and "assignment.result" in self.capabilities:
+            # ACK 可能在新状态发布之前丢失；重试不依赖 sample_seq 再次增长。
+            result = self.writer.result(state["payload"]["coordination"])
+            now = clock()
+            if not result or min(state["expiresAt"], result[1]["assignment"]["lease_until_ms"]) <= now:
+                self.receipt = None
+            else:
+                context, payload = result
+                if not self.receipt or self.receipt["payload"] != payload or self.receipt["context"] != context:
+                    self.receipt = {
+                        **self.envelope(payload, state["observedAt"]),
+                        "context": context,
+                        "expiresAt": payload["assignment"]["lease_until_ms"],
+                    }
+                receipt = self.receipt
+                ack = await self.call("assignment.result", receipt)
+                if self.receipt is receipt and (ack.get("ok") is True or ack.get("code") == "duplicate"):
+                    self.writer.acknowledge(payload)
+                    self.receipt = None
         if time.monotonic() >= self.heartbeat_at and "presence.heartbeat" in self.capabilities:
             now = clock()
             await self.call("presence.heartbeat", {**self.envelope({}, now), "expiresAt": now + 5000})

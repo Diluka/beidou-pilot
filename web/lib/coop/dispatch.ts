@@ -1,12 +1,13 @@
-import type { Worker } from "node:worker_threads";
+import { MessageChannel, type MessagePort, type Worker } from "node:worker_threads";
 import type { Environment } from "../fleet/protocol.ts";
 import type { CoopEvent, CoopMessage } from "./protocol.ts";
 import type { Plan } from "./mission/model.ts";
 
+type Ack = { ok: boolean; code?: string };
 export type FleetInput =
   | { event: "session.hello"; message: CoopMessage<"session.hello">; serverId: string }
   | { event: "state.update"; message: CoopMessage<"state.update"> }
-  | { event: "assignment.result"; message: CoopMessage<"assignment.result"> }
+  | { event: "assignment.result"; message: CoopMessage<"assignment.result">; reply: MessagePort }
   | { event: "disconnect"; bot: string };
 
 // Only the authenticated gateway calls receive. The worker holding the environment
@@ -40,14 +41,30 @@ export class FleetDispatch {
     });
   }
 
-  receive(event: CoopEvent, message: CoopMessage): { ok: boolean; code?: string } {
+  receive(event: "state.update" | "session.hello", message: CoopMessage): Ack;
+  receive(event: CoopEvent, message: CoopMessage): Ack | Promise<Ack>;
+  receive(event: CoopEvent, message: CoopMessage): Ack | Promise<Ack> {
     if (event === "session.hello") {
       const hello = message as CoopMessage<"session.hello">;
       this.hellos.set(`${hello.source.environment}/${hello.source.workbench}`, hello);
     }
     const worker = this.workers.get(message.source.environment);
     if (!worker) return { ok: false, code: "worker_unavailable" };
-    if (event !== "session.hello" && event !== "state.update" && event !== "assignment.result") {
+    if (event === "assignment.result") {
+      // Only receipts await a checkpoint. A lost IPC reply lets bot-link retry
+      // the same message; state observations never queue behind a slow write.
+      const { port1, port2 } = new MessageChannel();
+      return new Promise<Ack>(resolve => {
+        const timeout = setTimeout(() => port1.close(), 1000);
+        port1.once("message", (ack: Ack) => { resolve(ack); port1.close(); });
+        port1.once("close", () => {
+          clearTimeout(timeout);
+          resolve({ ok: false, code: "worker_unavailable" });
+        });
+        worker.postMessage({ event, message, reply: port2 }, [port2]);
+      });
+    }
+    if (event !== "session.hello" && event !== "state.update") {
       return { ok: false, code: "unsupported_event" };
     }
     worker.postMessage({ event, message, serverId: this.serverId });

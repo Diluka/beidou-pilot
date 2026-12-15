@@ -236,7 +236,7 @@ export class Fleet {
       this.release(bot, msg, now);
     }
     this.event(now, plan, "detaching", { reason, phase: plan.phase, waiting: plan.waiting(), renewals: plan.renewals });
-    this.link?.end(plan.generation);
+    this.link?.retire(plan.generation);
     if (["shutdown", "identity_changed", "members_changed", "local_override", "safety_exit", "strategy_changed",
       "free", "link_offline", "link_mismatch", "unsupported_capability"].includes(reason)) return;
     if (plan.strategy.platforms && plan.strategy.partyRef) this.link?.tactics.failed(plan.strategy.partyRef, reason, now);
@@ -317,7 +317,8 @@ export class Fleet {
         delete this.draining[bot];
       } else if ("map_id" in msg) {
         if (fresh && ((sample.identity && !sameIdentity(msg, sample.identity)) ||
-            (msg.phase === "release" && sample.applied?.result === "released" && matches(sample.applied, msg)))) {
+            (msg.phase === "release" && sample.applied?.result === "released" && matches(sample.applied, msg) &&
+              (!this.link || msg.epoch !== this.epoch || this.link.released(msg))))) {
           delete this.draining[bot];
         } else {
           // An absent member may still own its band even after every responsive member released.
@@ -331,6 +332,7 @@ export class Fleet {
   tick(now: number, preview = false): FleetState {
     const { groups, bots } = this.scan(now);
     const draining = this.drainingGroups(now);
+    this.link?.finishDrained(now);
     const details: FleetState["groups"] = {};
     const keys = new Set([...Object.keys(groups), ...Object.keys(this.plans), ...Object.keys(this.probes), ...draining]);
     for (const group of [...keys].sort()) {
@@ -466,7 +468,7 @@ export class Fleet {
     const plans = Object.values(this.plans);
     for (const plan of plans) {
       for (const [bot, msg] of Object.entries(plan.sent)) this.release(bot, msg, now);
-      this.link?.end(plan.generation);
+      this.link?.retire(plan.generation);
     }
     this.store.saveState({ epoch: this.epoch, heartbeat_ms: now, stopped: true, groups: {}, bots: {}, draining: this.draining });
     for (const plan of plans) this.event(now, plan, "detaching", { reason: "shutdown", renewals: plan.renewals });

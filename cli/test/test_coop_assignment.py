@@ -124,5 +124,9 @@ class AssignmentTest(unittest.TestCase):
         self.assertIsNone(self.writer.result({"applied": {**ack, "revision": 1, "result": "active"}}))
         for phase, result in (("positioning", "executing"), ("active", "observed")):
             c = {"applied": {**ack, "result": phase}}
-            self.assertEqual(self.writer.result(c), (self.context, {**active["payload"], "result": result}))
+            payload = {**active["payload"], "result": result}
+            self.assertEqual(self.writer.result(c), (self.context, payload))
+            self.writer.acknowledge({**self.message(1, "hold")["payload"], "result": result})
+            self.assertEqual(self.writer.result(c), (self.context, payload))
+            self.writer.acknowledge(payload)
             self.assertIsNone(self.writer.result(c))

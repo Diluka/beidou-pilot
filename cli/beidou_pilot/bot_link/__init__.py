@@ -99,13 +99,18 @@ def observation(
     return None
 
 
+def cursor_key(point: JsonObject) -> str:
+    return f"{point['run']}:{point['character_id']}:{point['map_id']}:{point['scene_generation']}"
+
+
 class HuntReader:
     """每个连接从服务端水位恢复，只保留两代文件的字节位置和一个待确认批次。"""
 
     def __init__(self, folder: Path, character_id: int, cursors: dict[str, int]):
         self.folder = folder
         self.character_id = character_id
-        self.cursors = cursors
+        self.cursors = cursors.copy()
+        self.rescanned = False
         self.offsets: dict[int, int] = {}
         self.pending: list[JsonObject] = []
         self.message_id = ""
@@ -138,8 +143,7 @@ class HuntReader:
                     except (ValueError, RecursionError):
                         point = None
                     if is_hunt_sample(point) and point["character_id"] == self.character_id:
-                        key = f"{point['run']}:{self.character_id}:{point['map_id']}:{point['scene_generation']}"
-                        if point["seq"] <= self.cursors.get(key, 0):
+                        if point["seq"] <= self.cursors.get(cursor_key(point), 0):
                             self.offsets[inode] = file.tell()
                             continue
                         if self.pending and (
@@ -171,6 +175,16 @@ class HuntReader:
         left = [point for point in self.pending if point["seq"] > cursor and point["seq"] not in committed]
         if len(left) == len(self.pending):
             return False
+        key = cursor_key(self.pending[0])
         self.pending = left
         self.message_id = uuid4().hex
+        if not self.rescanned and cursor < self.cursors.get(key, 0):
+            # 服务端清空后新点能单独提交，但连续水位会回退。核销本批后废弃旧快照，
+            # 每次连接只回看一次两代原件，避免缺口或反复拒写触发循环重放。
+            self.rescanned = True
+            self.offsets.clear()
+            self.cursors.clear()
+        self.cursors[key] = cursor
+        if len(self.cursors) > 12:
+            self.cursors.pop(next(iter(self.cursors)))
         return True

@@ -66,6 +66,7 @@ export function TacticsPanel({ environment, teams }: { environment: Environment;
           {preview && <>
             <p>{preview.reason} · 地形 {preview.terrainVersion ?? "未知"}</p>
             <p className="hint">只比较同队、同场景与相同角色条件。共同有效时间满 60 秒才显示速率，交接和入区计入决策成本。</p>
+            <p className="hint">实机按秒对齐，每段首尾无法确定归属的经验不计入收益，显示的是保守估计。</p>
             {Object.entries(preview.platforms).map(([name, area]) => (
               <p key={name}>候选 · {name} <code>{zones(area.platforms)}</code></p>
             ))}

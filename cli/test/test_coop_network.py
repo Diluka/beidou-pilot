@@ -33,7 +33,7 @@ if [ "$run_id" != close ] && coop_prepare; then coop_connect || coop_revoke; fi
 
 class CoopNetworkTest(unittest.TestCase):
     def test_cold_start_rebuild_and_close(self):
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             binding = base / 'private/coop-bindings/dev/A'
             registration = binding / 'registration.json'

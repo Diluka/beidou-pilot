@@ -24,7 +24,8 @@ export function isHuntSample(value: unknown): value is HuntSample {
   const s = value as Record<string, unknown>;
   if (s.schema !== 1 || typeof s.run !== "string" || !/^[a-fA-F0-9]{32}:[1-9]\d{0,12}$/.test(s.run) ||
       !natural(s.character_id, 1) || !natural(s.map_id) || !natural(s.scene_generation, 1) || !natural(s.seq, 1) ||
-      !natural(s.ts_ms, 1) || s.ts_ms > 8640000000000000 || !natural(s.elapsed_ms)) return false;
+      !natural(s.ts_ms, 1) || s.ts_ms > 8640000000000000 || !natural(s.elapsed_ms) ||
+      (s.wall_precision_ms !== undefined && s.wall_precision_ms !== 1000)) return false;
   if (s.end_reason !== undefined) return typeof s.end_reason === "string" && /^[a-z0-9_:.-]{1,96}$/.test(s.end_reason);
   if (typeof s.phase !== "string" || !["fight", "travel", "wait", "paused", "unknown"].includes(s.phase) ||
       typeof s.mode !== "string" || !["solo", "party", "coordinated", "unknown"].includes(s.mode) ||

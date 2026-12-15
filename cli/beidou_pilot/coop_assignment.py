@@ -67,6 +67,8 @@ class AssignmentWriter:
             "context": grant.get("context"),
             "assignment": {"assignmentId": grant.get("assignmentId"), "assignment": expected},
         }
+        if self.current and self.current["payload"]["assignmentId"] == grant.get("assignmentId"):
+            options.update(lastMessageId=self.current["messageId"], lastSequence=self.current["sequence"])
         decision = validate_event(event, message, options)
         if not decision["ok"]:
             return {"ok": False, "code": decision["code"]}
@@ -134,5 +136,13 @@ class AssignmentWriter:
         result = _RESULTS.get(ack.get("result"))
         if not result or result == self.reported:
             return None
-        self.reported = result
         return self.current["context"], {**payload, "result": result}
+
+    def matches(self, payload: JsonObject) -> bool:
+        return self.current is not None and all(
+            self.current["payload"][key] == payload.get(key) for key in ("assignmentId", "assignment")
+        )
+
+    def acknowledge(self, payload: JsonObject) -> None:
+        if self.matches(payload):
+            self.reported = payload["result"]

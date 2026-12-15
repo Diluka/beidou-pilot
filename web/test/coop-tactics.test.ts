@@ -116,6 +116,38 @@ test("重启只恢复相同狩猎的偏好；名册顺序不影响，未知、�
   assert.deepEqual(restarted.current(now + 500), []);
 });
 
+for (const policy of ["free", "experience"] as const) {
+  test(`断链一轮撤下控件与计划，原队重连只恢复 ${policy} 偏好，换人不继承`, t => {
+    const { tactics, team, now } = fixture(t);
+    const selection = { ...team, policy };
+    assert.ok(tactics.accept(selection, now));
+    tactics.record(tactics.current(now)[0], evidence, now);
+    assert.equal(tactics.decide(party(now), now).policy, policy);
+    tactics.finish(now);
+    const [old] = tactics.current(now);
+    // A link_offline scan omits decide; the last observation is still within FRESH.
+    tactics.finish(now + 500);
+    assert.deepEqual(tactics.current(now + 500), []);
+    assert.equal(tactics.accept(selection, now + 500), false);
+    tactics.record(old, evidence, now + 600);
+    const next = tactics.decide(party(now + 1000), now + 1000);
+    const [restored] = tactics.current(now + 1000);
+    assert.notEqual(next.partyRef, team.partyRef);
+    assert.equal(tactics.accept(selection, now + 1000), false);
+    assert.equal(restored.policy, policy);
+    assert.equal(restored.version, 1);
+    assert.equal(restored.preview, null);
+    assert.equal(next.policy, policy === "free" ? "free" : "fixed");
+    assert.equal(next.platforms, undefined);
+    tactics.finish(now + 1000);
+    tactics.finish(now + 1500);
+    const changed = tactics.decide(party(now + 2000, 3), now + 2000);
+    assert.equal(changed.policy, "fixed");
+    assert.equal(tactics.current(now + 2000)[0].version, 0);
+    assert.equal(tactics.accept({ ...next, policy }, now + 2000), false);
+  });
+}
+
 test("仅全员有能力且地形相符的方案进入试行；短时覆盖不足保持，部分采用失败后退回且不反复试行", t => {
   const { tactics, team, now } = fixture(t);
   const [before] = tactics.current(now);
@@ -162,6 +194,22 @@ test("实测采用后可退回自由行动，过期证据和未知地形绝不�
     if (i) delete samples["dev/B"].terrain_version;
     assert.equal(tactics.decide(samples, start + elapsed).policy, "fixed");
   }
+});
+
+test("已采纳超过试行期后，短暂停顿保持分工，恢复清除计时，连续一个保持期缺证才退回", t => {
+  const { tactics, team, now } = fixture(t);
+  tactics.accept({ ...team, policy: "experience" }, now);
+  tactics.record(tactics.current(now)[0], evidence, now);
+  const trial = tactics.decide(party(now), now);
+  for (let second = 1; second <= 240; second++) {
+    const at = now + second * 1000;
+    const paused = second < 62 || second === 121 || second >= 180;
+    tactics.record(tactics.current(at)[0], { ...evidence, decision: paused ? "hold" : "adopt" }, at);
+    const next = tactics.decide(party(at), at);
+    if (second < 240) assert.deepEqual(next, trial);
+    else assert.equal(next.policy, "fixed");
+  }
+  assert.match(tactics.current(now + 240000)[0].plan.reason, /连续 60 秒/);
 });
 
 test("切换后不沿用上一方案的建议；试行中始终未达到共同证据门槛，最晚两分钟回退", t => {

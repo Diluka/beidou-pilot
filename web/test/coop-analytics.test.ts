@@ -68,6 +68,8 @@ test("事件时间固定到期；地形不兼容不合并，过期区间不能�
   assert.equal(sumMetric(advance("a", [a, b], empty, [], epoch).buckets, "exp").value, null);
   assert.equal(summarizeHunt([a, b], epoch).coveredMs, 0);
   assert.equal(isHuntSample({ ...b, participant_count: 3 }), false);
+  assert.equal(isHuntSample({ ...b, wall_precision_ms: 1000 }), true);
+  assert.equal(isHuntSample({ ...b, wall_precision_ms: 1 }), false);
   assert.equal(isHuntSample({ ...b, mode: "coordinated", party_id: 1, scope: "x", participant_count: 3 }), true);
   assert.equal(isHuntSample({ ...b, edges: [[1, 256]], policy: "free", zone: "5:-999:1" }), true);
   for (const extra of [{ edges: [[0, 1]] }, { edges: new Array(513).fill([1, 2]) }, { zone: "bad" }, { policy: ["free"] }]) {
@@ -121,6 +123,11 @@ test("隔离 Redis：提交后丢 ACK、进程重启、迟到、历史补传、�
   const first = createAnalytics(store, root);
   const initial = message(name, [points[0], ...points.slice(2)]);
   assert.equal((await first.ingest(initial)).cursor, 1);
+  const key = `${points[0].run}:7:42:3`;
+  assert.deepEqual(await first.cursors(initial.source), { [key]: 1 });
+  assert.deepEqual(await first.cursors({ ...initial.source, characterId: undefined }), {});
+  assert.deepEqual(await first.cursors({ ...initial.source, characterId: 8 }), {});
+  assert.deepEqual(await first.cursors({ ...initial.source, environment: "live" }), {});
   assert.equal((await readRollingStats(store, "dev", name, points[0], 10000, 7)).gap, true);
   first.close();
   store.close();
@@ -130,6 +137,7 @@ test("隔离 Redis：提交后丢 ACK、进程重启、迟到、历史补传、�
   const unsubscribe = again.subscribe(role => notifications.push(role));
   assert.equal((await again.ingest(initial)).cursor, 1);
   assert.deepEqual(await again.ingest(message(name, [points[1]])), { ok: true, cursor: 61, committed: [2] });
+  assert.deepEqual(await again.cursors(initial.source), { [key]: 61 });
   unsubscribe();
   await again.ingest({ ...initial, source: { ...initial.source, runId: "another" } });
   assert.deepEqual(notifications, [`dev/${name}`]);
@@ -156,6 +164,14 @@ test("隔离 Redis：提交后丢 ACK、进程重启、迟到、历史补传、�
   old.source = { environment: "dev", workbench: `${name}-old`, runId: "old" };
   await again.ingest(old);
   assert.equal((await again.snapshot("dev", `${name}-old`)).validForMs, 0);
+  for (let i = 1; i <= 14; i++) {
+    await again.ingest(message(name, [{ ...point(1, start + i * 1000), map_id: 100 + i }]));
+  }
+  const watermarks = await again.cursors(initial.source);
+  assert.equal(Object.keys(watermarks).length, 12);
+  assert.equal(watermarks[key], 61);
+  assert.equal(watermarks[`${points[0].run}:7:103:3`], undefined);
+  assert.equal(watermarks[`${points[0].run}:7:104:3`], 1);
   assert.deepEqual(await readTelemetry(store, "dev", name, Date.now() + 2 * hour), []);
 });
 

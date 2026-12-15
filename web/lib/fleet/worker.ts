@@ -37,8 +37,10 @@ function start() {
 
 parentPort!.on("message", (input: FleetInput | "stop") => {
   if (input !== "stop") {
-    if (input.event === "assignment.result") link?.result(input.message);
-    else observers.receive(input);
+    if (input.event === "assignment.result") {
+      input.reply.postMessage(link?.result(input.message) ?? { ok: false, code: "worker_unavailable" });
+      input.reply.close();
+    } else observers.receive(input);
     return;
   }
   clearTimeout(retry);

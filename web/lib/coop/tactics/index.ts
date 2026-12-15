@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Members } from "../../fleet/engine.ts";
 import { FRESH, type Environment } from "../../fleet/protocol.ts";
-import { TRIAL_MS } from "../preview/index.ts";
+import { HOLD_MS, TRIAL_MS } from "../preview/index.ts";
 import { PREVIEW_TTL, TacticsStore, type Plan, type Team } from "./store.ts";
 
 function choose(team: Team, members: Members, now: number): Plan {
@@ -21,9 +21,14 @@ function choose(team: Team, members: Members, now: number): Plan {
     }
     if (!preview) return now - plan.since < PREVIEW_TTL ? plan : fallback("预演证据已过期");
     if (preview.decision === "adopt" && preview.recommended === "experience") {
-      return { ...plan, trial: false, reason: preview.reason };
+      return { ...plan, trial: false, missingSince: undefined, reason: preview.reason };
     }
     if (plan.trial && now - plan.since >= TRIAL_MS) return fallback("试行到期，未证实收益改善");
+    if (!plan.trial && preview.decision === "hold") {
+      const missingSince = plan.missingSince ?? team.observed;
+      if (now - missingSince >= HOLD_MS) return fallback("已采纳的方案连续 60 秒缺少可比证据");
+      return { ...plan, missingSince, reason: `暂时保留已采纳方案：${preview.reason}` };
+    }
     if (preview.decision === "hold" || preview.decision === "trial") return plan;
   }
   if (!preview || preview.decision === "hold") {
@@ -53,7 +58,14 @@ export class HuntTactics extends TacticsStore {
 
   constructor(root: string, environment: Environment) {
     super(root, environment);
-    this.db.exec("UPDATE tactics SET expires=0, preview=NULL, observed=0");
+    this.suspend();
+  }
+
+  private suspend(scene: string | null = null): void {
+    // Link loss does not prove that the Hunt ended. Keep its binding and preference, never the grant.
+    const idle: Plan = { policy: "fixed", since: 0, reason: "等待队伍重新确认" };
+    this.db.prepare(`UPDATE tactics SET expires=0, eligible=0, plan=?, preview=NULL, observed=0
+      WHERE expires <> 0 AND (? IS NULL OR scene=?)`).run(JSON.stringify(idle), scene, scene);
   }
 
   decide(members: Members, now: number) {
@@ -74,7 +86,7 @@ export class HuntTactics extends TacticsStore {
         this.db.prepare("INSERT OR REPLACE INTO tactics VALUES (?, ?, ?, ?, ?, 'fixed', 0, ?, NULL, 0, 1)")
           .run(scene, team.partyRef, team.rosterVersion, JSON.stringify(roster), expires, JSON.stringify(baseline));
       } else if (team.expires === 0) {
-        // Restore only the preference of the exact same Hunt. No pre-restart controls or receipts survive.
+        // Restore only the preference of the exact same Hunt. No old controls or receipts survive.
         team.partyRef = randomUUID();
         team.plan = baseline;
         this.db.prepare("UPDATE tactics SET partyRef=? WHERE scene=?").run(team.partyRef, scene);
@@ -110,15 +122,16 @@ export class HuntTactics extends TacticsStore {
   finish(now: number): void {
     // On startup the gateway may still be reconnecting. Inactive rows cannot be read or selected via HTTP.
     for (const row of this.db.prepare("SELECT scene, expires FROM tactics WHERE expires <> 0").all()) {
-      if (!this.seen.has(String(row.scene)) || Number(row.expires) < now) {
-        this.db.prepare("DELETE FROM tactics WHERE scene=?").run(row.scene);
-      }
+      if (!this.seen.has(String(row.scene)) || Number(row.expires) <= now) this.suspend(String(row.scene));
     }
     this.seen.clear();
   }
 
   override close(): void {
-    this.db.exec("UPDATE tactics SET expires=0");
-    super.close();
+    try {
+      this.suspend();
+    } finally {
+      super.close();
+    }
   }
 }

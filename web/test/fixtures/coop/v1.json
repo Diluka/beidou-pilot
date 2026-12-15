@@ -79,6 +79,8 @@
       "variants":[["message.payload.samples",[],"invalid_payload"],["message.payload.samples.0.seq",0,"invalid_payload"],
         ["message.payload.samples.0.mode","party","invalid_payload"],["message.payload.samples.0.mobs",[[1,2,513]],"invalid_payload"],
         ["message.payload.samples.0.participant_count",3,"invalid_payload"],["message.payload.samples.0.ts_ms",1800000001001,"invalid_payload"],
+        ["message.payload.samples.0.wall_precision_ms",1000,"accept"],["message.payload.samples.0.wall_precision_ms",1,"invalid_payload"],
+        ["message.payload.samples.1.wall_precision_ms",1000,"accept"],["message.payload.samples.1.wall_precision_ms","1000","invalid_payload"],
         ["message.payload.samples.0.edges",[[1,256]],"accept"],["message.payload.samples.0.edges",[[1,257]],"invalid_payload"],
         ["message.payload.samples.1.character_id",8,"invalid_payload"],["message.payload.samples.1.exp",100,"invalid_payload"],
         ["message.payload.samples.1.gap",true,"accept"],["message.payload.samples.1.gap",1,"invalid_payload"],

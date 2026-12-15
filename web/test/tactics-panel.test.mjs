@@ -31,6 +31,7 @@ test("预演只读，受理经验优先不显示已到位，再切自由行动�
   const panel = formFixture("tactics-panel");
   const render = (current = team) => panel.render({ environment: "dev", teams: [current] })[0];
   const tree = render();
+  assert.match(text(tree), /实机按秒对齐.*保守估计/);
   assert.match(text(tree), /战术预演.*建议试行平台分工.*#1 \[0, 100\].*#2 \[0, 100\].*150 EXP\/分.*平台分工 · 未测/);
   assert.deepEqual(calls, []);
   await nodes(tree, "button").find(b => text(b) === "经验优先").props.onClick();

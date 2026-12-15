@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { test, type TestContext } from "node:test";
@@ -18,7 +19,7 @@ function hello(source: BotSource = machine) {
 }
 
 async function fixture(t: TestContext, browser = false) {
-  const root = fs.mkdtempSync(path.resolve(".gateway-test-"));
+  const root = fs.mkdtempSync(path.join(tmpdir(), "beidou-gateway-test-"));
   const original = process.env.BEIDOU_COOP_DEV_NET;
   process.env.BEIDOU_COOP_DEV_NET = "127.0.0";
   t.after(() => {

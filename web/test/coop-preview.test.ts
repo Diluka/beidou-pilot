@@ -30,6 +30,22 @@ test("共同 120 秒 A +120、B +180；多出的 60 秒、贡献奖励不重复�
   assert.equal(result.decision, "hold");
 });
 
+test("真实墙钟只有秒精度；剔除两侧不确定增量，不把 60 个同秒间隔当作 60 秒共同时间", () => {
+  const team = [1, 2].map(id => role(id, 61, i => ({
+    wall_precision_ms: 1000, exp: i === 0 ? 0 : i === 61 ? 50_000 : 10_000 + i,
+  })));
+  const fixed = previewHunt(team, start + 61_000, "fixed", start).reports[1];
+  assert.equal(fixed.coveredMs, 60_000);
+  assert.equal(fixed.missingMs, 1000);
+  assert.equal(fixed.exp, 118);
+  assert.equal(fixed.perMinute, 118);
+  for (const m of team) m.samples.pop();
+  const r = previewHunt(team, start + 60_000, "fixed", start);
+  assert.equal(r.reports[1].coveredMs, 59_000);
+  assert.equal(r.reports[1].perMinute, null);
+  assert.equal(r.decision, "hold");
+});
+
 test("异步首尾只取完整增量；半秒错位不可摊分，断档不桥接", () => {
   const a = role(1, 62);
   const b = role(2, 62, i => ({ ts_ms: start + 1000 * i + (i === 0 || i === 62 ? 250 : 0), exp: i === 0 ? 0 : i + 100 }));
@@ -89,6 +105,21 @@ test("装备、技能、职业、跨级、名册与场景变化只保留匹配�
   assert.match(previewHunt([a, b], start + 60_000, "fixed", start).reason, /地形版本/);
 });
 
+test("一人升级后，旧画像十分钟不抵扣新画像覆盖；新画像内短暂缺失仍算缺口", () => {
+  const team = [1, 2].map(id => role(id, 721, i => ({ wall_precision_ms: 1000,
+    level: id === 1 && i >= 601 ? 13 : 12, exp: id === 1 && i >= 601 ? i - 601 : i })));
+  const compare = () => previewHunt(team, start + 721_000, "fixed", start);
+  const fixed = compare().reports[1];
+  assert.equal(fixed.coveredMs, 119_000);
+  assert.equal(fixed.missingMs, 1000);
+  assert.equal(fixed.handoffMs, 0);
+  assert.equal(compare().decision, "trial");
+  delete team[1].samples[681].equipment;
+  const broken = compare().reports[1];
+  assert.equal(broken.coveredMs, 116_000);
+  assert.equal(broken.missingMs, 4000);
+});
+
 test("几何单向、仅去无回均不分配第二层；有向往返与转移代价分别实测", () => {
   const a = role(1);
   const b = role(2, 60, i => ({ platform: i === 9 ? undefined : i < 10 ? 2 : 1, rope: i === 9, phase: i < 8 ? "wait" : "fight" }));
@@ -134,6 +165,33 @@ test("平台试行保持、改善门槛与回退：交接不计经验，入区�
   assert.equal(costly.decision, "rollback");
   assert.equal(play(115, 119, 65).decision, "hold");
   assert.equal(play(115, 120, 65).decision, "rollback");
+});
+
+test("固定→自由→固定→平台：中间一分钟自由行动不计入等宽交接，不把下降 10% 误判为改善", () => {
+  const team = [1, 2].map(id => role(id, 243, i => {
+    if (i <= 60) return {};
+    if (i <= 121) return { policy: "free", mode: "party", scope: undefined, participant_count: undefined, exp: 60 };
+    if (i <= 182) return { scope: "e:2", exp: i - 62 };
+    return { policy: "experience", scope: "e:3", zone: `${id}:0:100`, exp: 120 + Math.floor((i - 183) * 0.9) };
+  }));
+  const r = previewHunt(team, start + 243_000, "experience", start + 183_000);
+  assert.equal(r.reports[1].handoffMs, 0);
+  assert.equal(r.reports[1].perMinute, 120);
+  assert.equal(r.reports[2].perMinute, 108);
+  assert.equal(r.decision, "rollback");
+});
+
+test("已采纳后第 121 秒只有一人短暂停顿，保留原方案，不重启试行时钟", () => {
+  const team = [1, 2].map(id => role(id, 183, i => i <= 60 ? {} : {
+    policy: "experience", scope: "e:2", zone: `${id}:0:100`, exp: 60 + (i - 61) * 2,
+    phase: i === 182 && id === 1 ? "paused" : "fight",
+  }));
+  for (const [i, expected] of ["adopt", "hold", "adopt"].entries()) {
+    const subset = team.map(m => ({ ...m, samples: m.samples.slice(0, 182 + i) }));
+    const r = previewHunt(subset, start + (181 + i) * 1000, "experience", start + 61_000, false);
+    assert.equal(r.decision, expected);
+    assert.equal(r.recommended, "experience");
+  }
 });
 
 test("可比的自由行动胜出，不能把等待签收的部分采用当成自由行动", () => {

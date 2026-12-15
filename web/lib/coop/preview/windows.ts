@@ -6,15 +6,17 @@ export type Participant = {
   sceneGeneration?: number; partyGeneration?: number; sessionId?: string;
 };
 export type Member = Participant & { samples: readonly HuntSample[]; live?: boolean };
+const profileKeys = ["map_id", "scene_generation", "party_id", "party_generation", "roster", "terrain_version",
+  "job", "level", "equipment", "skill_profile"] as const;
 export type Report = {
   policy: Policy; coveredMs: number; missingMs: number; settledMs: number; handoffMs: number;
-  exp: number | null; perMinute: number | null; peakVisible: number | null;
+  exp: number | null; boundaryExp: number; perMinute: number | null; peakVisible: number | null;
   members: { name: string; exp: number | null; transfers: number; transferMs: number;
     ropeMs: number; waitMs: number; positioningMs: number; platform: number | null }[];
 };
 
 export function emptyReport(policy: Policy, members: readonly Participant[]): Report {
-  return { policy, coveredMs: 0, missingMs: 0, settledMs: 0, handoffMs: 0, exp: null, perMinute: null, peakVisible: null,
+  return { policy, coveredMs: 0, missingMs: 0, settledMs: 0, handoffMs: 0, exp: null, boundaryExp: 0, perMinute: null, peakVisible: null,
     members: members.map(({ name }) => ({ name, exp: null, transfers: 0, transferMs: 0, ropeMs: 0,
       waitMs: 0, positioningMs: 0, platform: null })) };
 }
@@ -36,21 +38,25 @@ export function track(member: Member, count: number) {
   const at = new Map<number, number>();
   const segments: number[] = [];
   const transfers = new Map<number, { from: number; to: number; start: number }>();
+  // An observed change starts a new comparison. A missing field is merely a
+  // gap; dropping the prefix on every bad observation would hide poor coverage.
+  const changed = points.findLastIndex(p => profileKeys.some(key => p[key] !== undefined && p[key] !== last[key]) ||
+    (p.participant_count !== undefined && p.participant_count !== count));
+  const profileSince = changed < 0 ? 0 : points[changed + 1]?.ts_ms ?? last.ts_ms;
   let segment = 0, ground = -1;
-  for (const [i, p] of points.entries()) {
-    const a = points[i - 1];
+  for (let i = changed + 1; i < points.length; i++) {
+    const p = points[i], a = points[i - 1];
     if (a && p.ts_ms < a.ts_ms) return;
-    if (p.map_id !== last.map_id || p.scene_generation !== last.scene_generation || p.party_id !== last.party_id ||
-        p.party_generation !== last.party_generation || p.roster !== last.roster || p.terrain_version !== last.terrain_version ||
-        p.job !== last.job || p.level !== last.level || p.weapon !== last.weapon || p.skill_profile !== last.skill_profile ||
-        p.equipment !== last.equipment || p.exp === undefined || !p.policy || p.phase === "paused" ||
+    if (profileKeys.some(key => p[key] !== last[key]) || p.weapon !== last.weapon ||
+        p.exp === undefined || !p.policy || p.phase === "paused" ||
         (p.policy === "free" ? p.mode !== "party" : p.mode !== "coordinated" || !p.scope ||
           p.participant_count !== count || p.positioning === undefined) ||
         (p.policy === "experience" && !p.zone)) continue;
     if (!i || segments[i - 1] === undefined || p.seq !== a.seq + 1 || p.gap || p.ts_ms <= a.ts_ms ||
         p.elapsed_ms <= a.elapsed_ms || p.elapsed_ms - a.elapsed_ms > 2500 ||
         Math.abs((p.ts_ms - a.ts_ms) - (p.elapsed_ms - a.elapsed_ms)) >= 1000 ||
-        p.exp < a.exp! || p.policy !== a.policy || p.scope !== a.scope || p.zone !== a.zone) {
+        p.exp < a.exp! || p.policy !== a.policy || p.scope !== a.scope || p.zone !== a.zone ||
+        p.wall_precision_ms !== a.wall_precision_ms) {
       segment++;
       ground = -1;
     }
@@ -63,7 +69,7 @@ export function track(member: Member, count: number) {
       ground = i;
     }
   }
-  return { name: member.name, points, last, at, segments, transfers };
+  return { name: member.name, points, last, at, segments, transfers, profileSince };
 }
 export type Track = NonNullable<ReturnType<typeof track>>;
 
@@ -71,6 +77,7 @@ export type Track = NonNullable<ReturnType<typeof track>>;
 // extra observations inside a continuous interval, but both ends must match.
 export function measure(tracks: Track[], report: Report, sinceMs?: number) {
   const { policy } = report;
+  const earliest = Math.max(sinceMs ?? 0, ...tracks.map(t => t.profileSince));
   // Union of observation spans. Include long outages within a policy, not the
   // time a different policy ran. Only the intersection may earn experience.
   const spans = new Map<number, number>();
@@ -78,7 +85,7 @@ export function measure(tracks: Track[], report: Report, sinceMs?: number) {
   for (const t of tracks) {
     let start: number | undefined;
     for (const p of t.points) {
-      if (sinceMs !== undefined && p.ts_ms < sinceMs) continue;
+      if (p.ts_ms < earliest) continue;
       if (p.policy && p.policy !== policy) start = undefined;
       if (p.policy !== policy) continue;
       start ??= p.ts_ms;
@@ -87,47 +94,71 @@ export function measure(tracks: Track[], report: Report, sinceMs?: number) {
       if (!spans.has(start)) spans.set(start, start);
     }
   }
-  let previous: number[] | undefined, end: number | undefined, scope: string | undefined;
-  let possible = 0, coveredUntil = 0, continuousFrom = 0;
+  const blocks: { start: number[]; end: number[] }[] = [];
+  let possible = 0, coveredUntil = 0;
   for (const [time, until] of [...spans].sort(([a], [b]) => a - b)) {
     possible += Math.max(0, until - Math.max(coveredUntil, time));
     coveredUntil = Math.max(coveredUntil, until);
     const indexes = tracks.map(t => t.at.get(time) ?? -1);
     const points = tracks.map((t, j) => t.points[indexes[j]]);
     if (!points.every((p, j) => p?.policy === policy && p.scope === points[0].scope && p.zone === zones[j])) continue;
-    const start = previous;
-    previous = indexes;
-    if (!start || !tracks.every((t, j) => t.segments[start[j]] === t.segments[indexes[j]])) continue;
+    const last = blocks.at(-1);
+    if (last && tracks.every((t, j) => t.segments[last.end[j]] === t.segments[indexes[j]])) last.end = indexes;
+    else blocks.push({ start: indexes, end: indexes });
+  }
+  let previous: number[] | undefined;
+  for (const { start, end } of blocks) {
     const from = tracks[0].points[start[0]].ts_ms;
-    const dt = time - from;
-    if (from !== end) continuousFrom = from;
-    if (end === undefined && sinceMs !== undefined) report.handoffMs = from - sinceMs;
-    if (end !== undefined && scope !== points[0].scope) report.handoffMs += from - end;
-    scope = points[0].scope;
-    end = time;
-    report.coveredMs += dt;
-    let settled = true;
+    const until = tracks[0].points[end[0]].ts_ms;
+    // A timestamp rounded down to a second denotes [stamp, stamp+1000).
+    // Only [latest possible start, earliest possible end] is guaranteed common.
+    // Discard *whole* EXP increments crossing either boundary, even if huge.
+    const lower = from + Math.max(...tracks.map((t, j) => t.points[start[j]].wall_precision_ms ?? 0));
+    const included = tracks.map(({ points }, j) => {
+      let a = start[j], b = end[j];
+      while (a < b && points[a].ts_ms < lower) a++;
+      while (a < b && points[b].ts_ms + (points[b].wall_precision_ms ?? 0) > until) b--;
+      return { a, b };
+    });
+    if (included.some(({ a, b }) => a >= b)) continue;
+    const prior = previous;
+    if (!prior && sinceMs !== undefined) report.handoffMs = from - earliest;
+    if (prior && tracks[0].points[prior[0]].scope !== tracks[0].points[start[0]].scope &&
+        !tracks.some((t, j) => t.points.slice(prior[j] + 1, start[j]).some(p => p.policy && p.policy !== policy))) {
+      report.handoffMs += from - tracks[0].points[prior[0]].ts_ms;
+    }
+    previous = end;
+    report.coveredMs += until - lower;
+    const positioning: [number, number][] = [];
     tracks.forEach(({ points, transfers }, j) => {
       const role = report.members[j];
-      const gain = points[indexes[j]].exp! - points[start[j]].exp!;
+      const { a, b } = included[j];
+      const gain = points[b].exp! - points[a].exp!;
+      report.boundaryExp += points[end[j]].exp! - points[start[j]].exp! - gain;
       role.exp = (role.exp ?? 0) + gain;
       report.exp = (report.exp ?? 0) + gain;
-      for (let i = start[j]; i < indexes[j]; i++) {
-        const p = points[i], ms = points[i + 1].ts_ms - p.ts_ms;
+      for (let i = start[j]; i < end[j]; i++) {
+        const p = points[i], at = Math.max(lower, p.ts_ms), ms = points[i + 1].ts_ms - at;
+        if (ms <= 0) continue;
         if (p.phase === "wait") role.waitMs += ms;
         if (p.rope) role.ropeMs += ms;
-        if (p.positioning) { role.positioningMs += ms; settled = false; }
+        if (p.positioning) { role.positioningMs += ms; positioning.push([at, at + ms]); }
         if (p.platform) role.platform = p.platform;
         // No shared monster identity: a single complete viewpoint is a lower bound, not a team sum.
         if (p.mobs) report.peakVisible = Math.max(report.peakVisible ?? 0, p.mobs.reduce((n, row) => n + row[2], 0));
         const move = transfers.get(i + 1);
-        if (move && points[move.start].ts_ms >= continuousFrom) {
+        if (move && points[move.start].ts_ms >= lower) {
           role.transfers++;
           role.transferMs += points[i + 1].ts_ms - points[move.start].ts_ms;
         }
       }
     });
-    if (settled) report.settledMs += dt;
+    let cursor = lower;
+    for (const [a, b] of positioning.sort(([a], [b]) => a - b)) {
+      report.settledMs += Math.max(0, a - cursor);
+      cursor = Math.max(cursor, b);
+    }
+    report.settledMs += until - cursor;
   }
   report.missingMs = Math.max(0, possible - report.coveredMs);
   if (report.coveredMs >= 60_000) report.perMinute = report.exp! * 60_000 / report.coveredMs;

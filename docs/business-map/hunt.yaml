@@ -40,6 +40,7 @@ nodes:
       - {kind: file, value: bot/lib/hunt/sampling.lua, description: 按角色和狩猎请求留存样本，交接或中断不续算。}
       - {kind: file, value: web/lib/hunt-statistics.ts, description: 按连续有效区间核算收益、时间和平台间的转移。}
       - {kind: file, value: web/lib/coop/analytics/index.ts, description: 按事件时间滚动计算，补传不重计。}
+      - {kind: file, value: web/lib/coop/preview/windows.ts, description: 比较共同有效区间，秒级观察舍弃无法归因的边界增量，不把其他战术用时算成交接。}
       - {kind: file, value: web/app/hunt-analysis.tsx, description: 可查看当前和历史狩猎，不依赖网页常开。}
   - id: hunt.coordination
     kind: scenario

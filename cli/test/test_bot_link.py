@@ -84,6 +84,22 @@ class LogTest(TestCase):
         self.current.symlink_to(private)
         self.assertEqual(self.reader.poll(), [])
 
+    def test_lost_contiguous_cursor_replays_both_files_only_once(self):
+        self.previous.write_text(point(1))
+        self.current.write_text(point(2))
+        for seq in (1, 2):
+            self.assertEqual([seq], [p["seq"] for p in self.reader.poll()])
+            self.assertTrue(self.reader.acknowledge({"ok": True, "cursor": seq, "committed": [seq]}))
+        with self.current.open("a") as file:
+            file.write(point(3))
+        self.assertEqual([3], [p["seq"] for p in self.reader.poll()])
+        self.assertTrue(self.reader.acknowledge({"ok": True, "cursor": 0, "committed": [3]}))
+        self.assertEqual([1], [p["seq"] for p in self.reader.poll()])
+        self.assertTrue(self.reader.acknowledge({"ok": True, "cursor": 1, "committed": [1]}))
+        self.assertEqual([2, 3], [p["seq"] for p in self.reader.poll()])
+        self.assertTrue(self.reader.acknowledge({"ok": True, "cursor": 0, "committed": [2, 3]}))
+        self.assertEqual(self.reader.poll(), [])
+
     def test_optional_process_exit_is_not_a_gui_failure(self):
         script = (Path(__file__).resolve().parents[2] / "docker/gui/bootstrap.sh").read_text()
         start = script.split("game_pid=$!", 1)[1].split("while true;", 1)[0]
@@ -232,6 +248,53 @@ class LinkTest(IsolatedAsyncioTestCase):
         self.assertEqual(
             [5, 5], [msg["payload"]["samples"][0]["seq"] for name, msg in self.events if name == "telemetry.samples"]
         )
+
+    async def test_assignment_retries_same_envelope_until_ack_or_replacement(self):
+        await self.link.pump()
+        state = self.link.current()
+        self.enterContext(patch.object(self.link, "current", return_value=state))
+        replies = []
+        answers = iter([{}, {"ok": False, "code": "busy"}, {"ok": True}, {}, {}, {"ok": False, "code": "duplicate"}])
+
+        async def receive(name, event):
+            if name == "assignment.result":
+                replies.append(event.copy())
+                return next(answers)
+            return {"ok": True}
+
+        def update(revision, phase, result):
+            assignment = {"revision": revision, "phase": phase, "lease_until_ms": NOW + 1500}
+            self.link.writer.current = {
+                "context": {"attempt": 1},
+                "payload": {"assignmentId": "p1", "assignment": assignment},
+            }
+            state["payload"]["coordination"]["applied"] = {**assignment, "result": result}
+
+        self.link.call = receive
+        update(1, "hold", "hold")
+        await self.link.pump()
+        self.assertIsNone(self.link.writer.reported)
+        await self.link.pump()
+        self.assertIsNone(self.link.writer.reported)
+        state.update(sequence=2, observedAt=NOW + 100)
+        self.clock.return_value += 100
+        await self.link.pump()
+        await self.link.pump()
+        self.assertEqual([replies[0]] * 3, replies)
+        self.assertEqual(self.link.writer.reported, "accepted")
+        update(2, "active", "active")
+        await self.link.pump()
+        update(3, "release", "released")
+        await self.link.pump()
+        await self.link.pump()
+        await self.link.pump()
+        self.assertEqual([r["payload"]["result"] for r in replies[3:]], ["observed", "released", "released"])
+        self.assertEqual(replies[-2], replies[-1])
+        self.assertEqual(self.link.writer.reported, "released")
+        self.clock.return_value = NOW + 1500
+        update(4, "hold", "hold")
+        await self.link.pump()
+        self.assertEqual(len(replies), 6)
 
     async def test_late_credential_backoff_and_rejection_until_rotation(self):
         prefix = "beidou_pilot.bot_link.__main__."

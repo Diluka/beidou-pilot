@@ -39,6 +39,8 @@ export class HuntLink {
   private readonly engine: MissionEngine;
   private readonly missions = new Map<number, Mission>();
   private readonly routes = new Map<string, Route>();
+  private readonly retiring = new Set<number>();
+  private readonly committed = new Map<string, CoopMessage<"assignment.result">>();
   private readonly store: FleetStore;
   private readonly observers: Observers;
   private readonly post: (plan: Plan) => void;
@@ -123,21 +125,45 @@ export class HuntLink {
   }
 
   result(message: CoopMessage<"assignment.result">) {
-    const { generation } = message.payload.assignment;
+    const { generation, bot_id: bot, phase, revision, epoch } = message.payload.assignment;
+    if (isDeepStrictEqual(this.committed.get(bot), message)) return { ok: true, code: "duplicate" };
     const m = this.missions.get(generation);
-    if (!m || m.missionId !== message.context.missionId) return;
+    if (!m || m.missionId !== message.context.missionId || (this.retiring.has(generation) && phase !== "release")) {
+      return { ok: false, code: "stale_assignment" };
+    }
     try {
       this.missions.set(generation, this.engine.result(m, message));
     } catch (error) {
       if (!(error instanceof Error) || !["identity_mismatch", "stale_assignment", "stale_attempt"].includes(error.message)) throw error;
       this.store.event({ event: "ignored_result", reason: error.message, generation, time_ms: Date.now() });
+      return { ok: false, code: error.message };
     }
+    this.committed.set(bot, message);
+    if (phase === "release") this.store.event({ event: "release_result", epoch, generation, revision, bot,
+      result: message.payload.result, time_ms: message.observedAt });
+    return { ok: true };
   }
 
-  end(generation: number) {
-    this.engine.finish(this.missions.get(generation)!, "cancelled");
-    this.missions.delete(generation);
+  retire(generation: number) {
+    this.retiring.add(generation);
     for (const [bot, route] of this.routes) if (route.generation === generation) this.routes.delete(bot);
+  }
+
+  released(assignment: Assignment): boolean {
+    const receipt = this.committed.get(assignment.bot_id);
+    return receipt?.payload.result === "released" && isDeepStrictEqual(receipt.payload.assignment, assignment);
+  }
+
+  finishDrained(now: number) {
+    for (const generation of this.retiring) {
+      const m = this.missions.get(generation)!;
+      if (m.assignments.some(({ payload: { assignment }, expiresAt }) =>
+        assignment.phase === "release" && expiresAt > now && !this.released(assignment))) continue;
+      this.engine.finish(m, "cancelled");
+      this.missions.delete(generation);
+      this.retiring.delete(generation);
+    }
+    for (const [bot, message] of this.committed) if (message.expiresAt <= now) this.committed.delete(bot);
   }
 
   close() {

@@ -75,7 +75,7 @@ function coordinate(x: unknown) { return typeof x === "number" && Number.isFinit
 function oneOf(x: unknown, list: readonly string[]) { return typeof x === "string" && list.includes(x); }
 function same(actual: Fields, expected: Fields) { return Object.keys(expected).every(k => actual[k] === expected[k]); }
 
-const pointKeys = ["schema", "run", "seq", "ts_ms", "elapsed_ms", "character_id", "map_id", "scene_generation"];
+const pointKeys = ["schema", "run", "seq", "ts_ms", "wall_precision_ms", "elapsed_ms", "character_id", "map_id", "scene_generation"];
 const metricKeys = ["phase", "mode", "party_id", "party_generation", "scope", "level", "job", "weapon", "skill",
   "x", "y", "platform", "rope", "hp", "mp", "exp", "mesos", "ammo", "potions", "attacks", "combat_task",
   "reward_exp", "reward_seq", "mobs", "platforms", "gap", "terrain_version", "equipment", "skill_profile", "roster",
