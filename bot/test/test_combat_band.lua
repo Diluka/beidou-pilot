@@ -120,6 +120,33 @@ e.real_now = 41
 s = e.step(.01)
 assert(s.phase == "waiting_directive" and not s.scope_seq and not e.held and e.audit.edge_sent == 2)
 
+-- 104000100 实录：右侧没有主攻目标，蓝蜗牛在 339 ms 内穿过左侧补位带再退出。
+-- 只复用观察轨迹；将切点 990 平移到 0，替身预先站在主区内，不能据此断言实机命中。
+do
+    local right = setup(500, "edge")
+    right.a.x_min, right.c.x, right.order.x = 0, 60, 60
+    right.a.participants, right.c.party.member_ids = "6,7", {6, 7}
+    right.order.region_left, right.order.region_right = -20, -1
+    right.facing = function() return "left" end
+    local elapsed = 0
+    local track = {
+        {0, 969}, {78, 975}, {127, 977}, {199, 981}, {231, 981},
+        {289, 981}, {322, 980}, {383, 977}, {417, 974}, {503, 967},
+    }
+    for _, point in ipairs(track) do
+        local at, x = point[1], point[2]
+        right.w.mobs = {mob(1, x - 990), mob(2, 945 - 990)}
+        local result = right.step((at - elapsed) / 1000)
+        elapsed = at
+        if x >= 970 then
+            assert(result.target_id == 1 and right.held and right.attack.target_scope == "edge")
+        else
+            assert(not right.held and result.target_id == 0)
+        end
+    end
+    assert(right.audit.edge_sent > 0 and right.audit.edge_violations == 0)
+end
+
 -- 目标窗口裁成 20px 后，飞行短移仍可在主区拉开；不能跨线找原本更近的站位。
 e = setup(80, "edge")
 e.order.region_left, e.order.region_right = 80, 100
