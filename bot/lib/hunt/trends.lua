@@ -3,7 +3,6 @@ local band = require("lib.hunt.band")
 local cells = require("lib.hunt.cells")
 local geometry = require("lib.hunt.geometry")
 local mailbox = require("lib.io")
-local terrain = require("lib.terrain")
 local M = {}
 
 local SAMPLE, BIN, KEEP = 50, 250, 8
@@ -75,7 +74,7 @@ end
 
 local function cell_id(window, nav, entity, tolerance)
     if not window.grid or not tolerance then return end
-    local platform = terrain.platform_at(nav, entity.x, entity.y, tolerance)
+    local platform = cells.platform_at(nav, entity.x, entity.y, tolerance)
     local cell = cells.at(window.grid, platform, entity.x)
     return cell and cell.id
 end
@@ -206,6 +205,8 @@ function M.sample(state, env, world, mobs, nav)
     local at = ms - ms % BIN
     encounter(w, env, world, nav, at, ms)
     local graph, targets = w.graph, {}
+    -- 首笔增量从上一桶末拍算起。采样有抖动时，即使仅八桶也可能略超两秒。
+    if ms - graph.encounter[1].from_ms > BIN * KEEP then table.remove(graph.encounter, 1) end
     for i, mob in ipairs(mobs) do
         local id = mob.object_id
         local target = w.tracks[id]
@@ -215,6 +216,7 @@ function M.sample(state, env, world, mobs, nav)
         end
         local cell = cell_id(w, nav, mob, not mob.can_fly and 12)
         local p = point(target.points, at, ms, mob.x, mob.y, cell)
+        if target.points[1].at_ms < graph.encounter[1].at_ms then table.remove(target.points, 1) end
         local dx, dy, n = mob.x - c.x, mob.y - c.y, p.samples
         p.relative_dx = ((p.relative_dx or 0) * (n - 1) + dx) / n
         p.relative_dy = ((p.relative_dy or 0) * (n - 1) + dy) / n

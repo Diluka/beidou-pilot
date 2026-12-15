@@ -37,6 +37,13 @@ local function scenario()
     local order, fact
     function env.read(topic)
         if topic == band.TOPIC then return env.assignment and {value = env.assignment} end
+        if topic == "agent.hunt.scene" then
+            if env.inactive then return end
+            return {session_id = env.owner or "owner", scope = "scene", value = {
+                run_id = env.run or "owner:1", request_id = "hunt", character_id = 7, map_id = 1,
+                generation = 8, terrain_version = geometry.version(nav), start = env.start or 20,
+                observed_at = env.heartbeat or env.real_now}}
+        end
         if topic == "agent.hunt.heat" then env.reads = env.reads + 1; return fact end
         local moving = topic == "agent.state.movement"
         return {value = {request_id = "hunt", goal_id = "goal", task_id = moving and "move" or "combat",
@@ -105,13 +112,32 @@ assert(e.step().version == preferred.version, "不被原来怪更多的窗口立
 e.character.hp = 32
 assert(e.step().x > 0, "同一份快照也要按当前 HP 余量重新检查站位风险")
 
+-- 同请求重开 metrics，旧站位的风险既不能从 1 秒缓存恢复，也不能从仍存活的 7 秒事实恢复。
+do
+    local s = scenario()
+    s.share()
+    local order = s.select()
+    assert(order.x < 0)
+    s.run, s.start, s.character.hp = "owner:2", s.real_now, 32
+    assert(s.step().version == order.version and s.reads == 1)
+    -- 还原余量，确认新轮无图时按原本怪群比较重新选场。
+    s.character.hp = 100
+    assert(s.step().x > 0 and s.reads >= 2)
+end
+
 for _, alter in ipairs({
+    function(s) s.inactive = true end,
+    function(s) s.owner = "old" end,
+    function(s) s.heartbeat = 99 end,
+    function(s) s.heartbeat = 102 end,
+    function(s) s.run = "owner:2" end,
     function(s) s.identity.generation = 9 end,
     function(s) s.identity.request_id = "old" end,
     function(s) s.identity.character_id = 8 end,
     function(s) s.identity.level = 24 end,
     function(s) s.identity.party_generation = 5 end,
     function(s) s.identity.scope_seq = 1 end,
+    function(s) s.map.exp_sharing = "confirmed" end,
     function(s) s.identity.terrain_version = "t1-ffffffff" end,
     function(s) s.map.cells[2][4] = 1000 end, -- 一次奖励造成的虚高
     function(s) s.map.cells[1][4] = 0 end, -- 未知基准不能按零处理
@@ -151,6 +177,20 @@ for _, left in ipairs({-1800, -200}) do
     assert(order.scope_seq == 1 and order.target_scope == "primary" and (order.x < 0) == (left == -1800))
 end
 
+-- 探路也先比较收益；近处密度明显上升不能盖过远处已观测的更高实收率。
+do
+    local s = scenario()
+    s.world.mobs = {}
+    s.map.cells = {
+        {2, 0, 200, 12000, 20, 12000, 0, 30000, 40000, 77000, 77000, 80000, 10000, 40000, 20000, 0},
+        {2, 1000, 1200, 12000, 50, 12000, 0, 30000, 0, 62000, 62000, 80000, 10000, 0, 20000, 0},
+    }
+    s.share()
+    assert(s.select().phase == "wait")
+    for _ = 1, 3 do s.step() end
+    local probe = s.step()
+    assert(probe.phase == "scout" and probe.x == 1100 and probe.selection_basis == "exp_yield")
+end
 -- 只允许相邻两桶充分覆盖的密度上升改变既有探路顺序；缺样不能当成从零增长。
 for _, previous in ipairs({0, 20000}) do
     local s = scenario()

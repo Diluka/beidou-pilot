@@ -34,8 +34,8 @@
 - [工作台 CLI 参数与配置设计](WORKBENCH_INPUTS.md)：区分启动绑定、用户意图、实例现场和历史请求，避免重复传参或维护运行状态的配置副本。
 - [伴游机器人设计与路线](COMPANION_BOT.md)：运行时自主决策、非实时外部工具、内容包、LLM 参谋、多机器人编队和 P0–P9 阶段。
 - [Bot 执行模型：目标、任务、执行体与调度](BOT_EXECUTION_MODEL.md)：Agent 主控、目标协议、任务调度、执行体与动作槽、运行时组合及验证依据。
-- [单角色狩猎分析](HUNT_ANALYSIS.md)：独立采样、按轮次查看收益与时间分布、平台驻留、移动轨迹及样本边界。
-- [多角色协作设计](BOT_COOPERATION.md)：里程碑 #2 下一阶段。用 Socket.IO 和 Redis 支持独立采样、队伍战术与分图任务；区分已交付基线、计划和验收。
+- [单角色狩猎分析](HUNT_ANALYSIS.md)：独立采样、按轮次查看收益与时间分布、平台驻留、移动轨迹及样本边界；[双图复盘](../tools/HUNT_MAPS.md)查看分格热力、交战趋势与目标顺位。
+- [多角色协作设计](BOT_COOPERATION.md)：Socket.IO、Redis、队伍战术与分图任务的设计和验收边界；[自动分工](../web/lib/coop/preview/README.md)说明如何比较和调整职责。
 - [Bot 协调服务](BOT_COORDINATION_SERVICE.md)：[在 Web 查看协调状态](../web/README.md#协调器)、[按游戏队伍动态分区](BOT_COORDINATION_SERVICE.md#31-操作者入口)、边界补位、双执行体停手确认和退队或失联恢复。
 - [多动作并发迁移记录](MULTI_ACTION_PROPOSAL.md)：五槽意图从单槽迁移的历史设计记录，现行语义见 tick API。
 - [Issue 分类与筛选](ISSUE_LABELS.md)：维护者需要建单/筛选时使用；旧单只作历史参考。

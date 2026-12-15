@@ -75,10 +75,10 @@ test("从工作台采集两份快照，导出后回放仅标历史；目录与�
   t.after(() => tmp.remove());
   const root = tmp.path, dev = join(root, "private/workbenches/dev"), bot = join(dev, "local/bot");
   mkdirSync(bot, { recursive: true });
-  assert.equal((await readMaps(root, "local")).aligned, null);
+  assert.equal((await readMaps(root, "dev", "local")).aligned, null);
   writeFileSync(join(bot, "hunt-heat.json"), JSON.stringify(heat));
   writeFileSync(join(bot, "hunt-trends.json"), JSON.stringify(trend));
-  const maps = await readMaps(root, "local", 100500);
+  const maps = await readMaps(root, "dev", "local", 100500);
   assert.equal(maps.trend?.status, "recent");
   const file = join(root, "replay.json");
   writeFileSync(file, JSON.stringify(maps));
@@ -87,13 +87,21 @@ test("从工作台采集两份快照，导出后回放仅标历史；目录与�
   assert.deepEqual(replay.heat?.heatmap, maps.heat?.heatmap);
   assert.deepEqual(replay.trend?.trends, maps.trend?.trends);
   assert.deepEqual(replay.trend?.ranking, maps.trend?.ranking);
-  symlinkSync(join(dev, "local"), join(dev, "alias"));
-  await assert.rejects(readMaps(root, "alias"));
+  const live = join(root, "private/workbenches/live/local");
+  mkdirSync(join(live, "bot"), { recursive: true });
+  writeFileSync(join(live, "bot/hunt-heat.json"), JSON.stringify({ ...heat, scene: { ...scene, map_id: 99 } }));
+  const otherEnvironment = await readMaps(root, "live", "local");
+  assert.equal(otherEnvironment.heat?.scene.map_id, 99);
+  assert.equal(otherEnvironment.trend, null);
+  assert.equal((await readMaps(root, "dev", "local")).heat?.scene.map_id, 42);
+  symlinkSync(live, join(dev, "alias"));
+  await assert.rejects(readMaps(root, "dev", "alias"));
   const other = join(dev, "other/bot");
   mkdirSync(other, { recursive: true });
   symlinkSync(join(bot, "hunt-heat.json"), join(other, "hunt-heat.json"));
-  await assert.rejects(readMaps(root, "other"));
-  await assert.rejects(readMaps(root, "../local"));
+  await assert.rejects(readMaps(root, "dev", "other"));
+  await assert.rejects(readMaps(root, "dev", "../local"));
+  await assert.rejects(readMaps(root, "other", "local"));
 });
 
 test("CLI 同源合成回放与脱敏：无脚本、路径或任意输入透传", t => {

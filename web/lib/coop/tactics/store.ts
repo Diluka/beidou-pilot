@@ -16,6 +16,7 @@ export type Plan = {
     profile?: string; key?: string; rejected?: string[];
     pending?: { key: string; since: number; observed: number };
     baseline?: Report; previous?: { platforms: Record<string, Platform>; key: string };
+    adopted?: Report; restored?: boolean; decline?: { since: number; observed: number };
   };
 };
 export type Team = Selection & {

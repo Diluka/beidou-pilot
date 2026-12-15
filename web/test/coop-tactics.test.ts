@@ -10,8 +10,8 @@ import { login, sessionCookie } from "../lib/auth.ts";
 import { HuntTactics } from "../lib/coop/tactics/index.ts";
 import { refreshTactics } from "../lib/coop/tactics/refresh.ts";
 import { readTactics } from "../lib/coop/tactics/store.ts";
-import type { HuntPreview } from "../lib/coop/preview/index.ts";
-import { emptyReport } from "../lib/coop/preview/windows.ts";
+import { previewHunt, type HuntPreview } from "../lib/coop/preview/index.ts";
+import { emptyReport, type Member } from "../lib/coop/preview/windows.ts";
 import type { Members } from "../lib/fleet/engine.ts";
 
 const terrain = "t1-1234abcd";
@@ -307,7 +307,8 @@ test("间歇接地、每 5 秒一次热力仍能自动试行，基线退出遥�
           scope: assigned ? "e:2" : "e:1", policy: assigned ? "experience" : "fixed", zone: assigned ? `${id}:0:100` : undefined,
           participant_count: 2, positioning: false, terrain_version: terrain, platform: id, hp: 500, hp_margin: 300,
           rope: !assigned && i % 6 === 2 * id,
-          exp: assigned ? 72 + 2 * (i - 75) : i, heat, platforms: [[1, 0, 100, 0, 2], [2, 0, 100, 50, 2]], edges: [],
+          exp: assigned ? 72 + 2 * (Math.min(i, 200) - 75) : i, heat,
+          platforms: [[1, 0, 100, 0, 2], [2, 0, 100, 50, 2]], edges: [],
         }), "1"]);
       }
       return ["", `${now}-0`, rows.length, ...rows];
@@ -330,6 +331,18 @@ test("间歇接地、每 5 秒一次热力仍能自动试行，基线退出遥�
   assert.equal(adopted.plan.trial, false);
   assert.equal(adopted.preview.reports.find(r => r.policy === "fixed")?.exp, null);
   for (let s = 140; s <= 200; s += 4) assert.equal((await refresh(s)).plan.since, trial.plan.since);
+  let decline = 0;
+  for (let s = 204; s <= 300; s += 4) {
+    const { plan, preview } = await refresh(s);
+    if (!decline && preview.auto?.declined) decline = s;
+    if (decline && s - decline >= 60) {
+      assert.equal(plan.policy, "fixed");
+      assert.match(plan.reason, /持续下降/);
+      return;
+    }
+    assert.equal(plan.since, trial.plan.since);
+  }
+  assert.fail("实收停滞后没有重新探索等宽区域");
 });
 
 function autoFixture(t: TestContext) {
@@ -360,9 +373,10 @@ test("自动从等宽试行、采纳后不重复交接，持续新候选才能�
   const adopted = tick(132, { ...first, decision: "adopt" });
   assert.equal(adopted.trial, false);
   assert.equal(adopted.since, trial.since);
-  for (let i = 134; i < 300; i += 2) assert.equal(tick(i, i % 6 === 4 ? first : second).since, trial.since);
-  for (let i = 300; i < 310; i += 2) assert.equal(tick(i, second).since, trial.since);
-  const next = tick(310, second);
+  for (let i = 134; i < 300; i += 2) assert.equal(tick(i, second).since, trial.since);
+  const lower = { ...second, auto: { ...second.auto!, declined: true } };
+  for (let i = 300; i < 310; i += 2) assert.equal(tick(i, lower).since, trial.since);
+  const next = tick(310, lower);
   assert.equal(next.trial, true);
   assert.equal(next.auto?.baseline?.policy, "experience");
   assert.notDeepEqual(next.platforms, trial.platforms);
@@ -370,7 +384,14 @@ test("自动从等宽试行、采纳后不重复交接，持续新候选才能�
   const restored = tick(372, { ...second, decision: "rollback", reason: "换台代价过高" });
   assert.deepEqual(restored.platforms, trial.platforms);
   assert.match(restored.reason, /换台代价过高/);
-  for (let i = 374; i <= 490; i += 2) assert.equal(tick(i, second).since, restored.since);
+  for (let i = 374; i <= 436; i += 2) {
+    const warming = tick(i, { ...first, decision: "hold", auto: undefined });
+    assert.equal(warming.since, restored.since);
+  }
+  const stable = tick(438, { ...first, decision: "adopt", reason: "保持现有分工" });
+  assert.equal(stable.reason, "保持现有分工");
+  assert.equal(stable.rollback, undefined);
+  for (let i = 440; i <= 490; i += 2) assert.equal(tick(i, second).since, restored.since);
   assert.ok(tactics.accept({ ...team, policy: "fixed" }, now + 490000));
   assert.equal(tick(492, first).policy, "fixed");
 });
@@ -398,6 +419,19 @@ test("自动试行超时、明确风险或执行失败不重试；缓存或地�
   }
 });
 
+test("局部候选曾经失败不阻断重探，短暂回暖会重新计算持续下降时间", t => {
+  const { tick, first, second } = autoFixture(t);
+  const firstAdopted = tick(132, { ...first, decision: "adopt" });
+  const lower = { ...second, auto: { ...second.auto!, declined: true } };
+  for (let s = 134; s <= 144; s += 2) tick(s, lower);
+  const restored = tick(210, { ...second, decision: "rollback" });
+  assert.deepEqual(restored.auto?.adopted, firstAdopted.auto?.adopted);
+  for (let s = 270; s < 328; s += 2) assert.equal(tick(s, lower).since, restored.since);
+  assert.equal(tick(328, { ...first, decision: "adopt" }).since, restored.since);
+  for (let s = 330; s < 390; s += 2) assert.equal(tick(s, lower).since, restored.since);
+  assert.equal(tick(390, lower).policy, "fixed");
+});
+
 test("自动试行时手选自由行动优先，迟到证据不恢复分工；同轮重连仅恢复偏好，新任务重新等宽起步", t => {
   const { tactics, team, now, first } = autoFixture(t);
   const at = now + 70000;
@@ -419,4 +453,63 @@ test("自动试行时手选自由行动优先，迟到证据不恢复分工；�
   assert.equal(fresh.policy, "auto");
   assert.equal(fresh.version, 0);
   assert.equal(fresh.preview, null);
+});
+
+test("不利试行回放：等宽 78 秒 +249，平台 68 秒 +75，回退后多次换格也不重复试行", t => {
+  const { tactics, now } = fixture(t);
+  // Reproduce the measured totals and waits with synthetic, anonymized timelines.
+  const tick = (s: number, cell: number, lower = false) => {
+    const at = now + s * 1000;
+    const [team] = tactics.current(at, "3:42");
+    const { policy, since, auto, platforms, trial } = team.plan;
+    const span = Math.min(120, (at - since) / 1000);
+    const members = ["A", "B"].map((name, i): Member => {
+      const platform = i ? 2 : 1 + cell * 2;
+      const total = (trial ? [36, 39] : lower ? [63, 62] : [129, 120])[i];
+      return { name, characterId: i + 1, samples: Array.from({ length: span + 1 }, (_, j) => ({
+        schema: 1, run: `${String(i + 1).repeat(32)}:1`, seq: s - span + j + 1,
+        ts_ms: at - (span - j) * 1000, elapsed_ms: (s - span + j) * 1000,
+        character_id: i + 1, map_id: 42, scene_generation: 1, party_id: 3, party_generation: 1, roster: "t1-abcd1234",
+        level: 42, job: 100, equipment: "eq", skill_profile: "skill", phase: trial && j < 46 + i ? "wait" : "fight",
+        mode: "coordinated", scope: `e:${since}`, policy, participant_count: 2, positioning: false,
+        terrain_version: terrain, platform, zone: platforms?.[`dev/${name}`].platforms,
+        hp: 500, hp_margin: 300, exp: Math.floor(j * total / (trial ? 68 : 78)), platforms: [[platform, 0, 100, 0, 2]], edges: [],
+        heat: j !== span ? undefined : { from_ms: (s - span) * 1000, to_ms: s * 1000,
+          other_players: "seen", party_relation: "teammate", exp_sharing: "unknown",
+          cells: [[platform, 0, 101, 30000, trial ? 15 : 60, 30000, 5, 30000, 30000,
+            s * 1000, s * 1000, s * 1000, 30000, 30000]] },
+      })) };
+    });
+    const preview = previewHunt(members, at, policy, since, !!trial, {
+      profile: auto?.profile, baseline: auto?.baseline, adopted: auto?.adopted,
+      platforms: platforms && { A: platforms["dev/A"], B: platforms["dev/B"] },
+    });
+    if (trial) {
+      const report = preview.reports.find(r => r.policy === "experience")!;
+      assert.equal(report.exp, 75);
+      assert.deepEqual(report.members.map(m => m.waitMs), [46000, 47000]);
+      assert.equal(preview.decision, "rollback", preview.reason);
+    } else {
+      assert.equal(preview.decision, "trial", preview.reason);
+      assert.equal(!!preview.auto?.declined, lower);
+    }
+    tactics.record(team, preview, at);
+    tactics.decide(party(at), at);
+    return tactics.current(at)[0].plan;
+  };
+  for (let s = 68; s < 78; s += 2) assert.equal(tick(s, 0).policy, "fixed");
+  assert.equal(tick(78, 0).trial, true);
+  const restored = tick(146, 0);
+  assert.equal(restored.policy, "fixed");
+  assert.equal(restored.auto?.adopted?.exp, 249);
+  for (let s = 206; s < 506; s += 2) {
+    const plan = tick(s, Math.floor((s - 206) / 50) + 1);
+    assert.equal(plan.since, restored.since);
+    assert.equal(plan.policy, "fixed");
+  }
+  for (let s = 506; s < 566; s += 2) assert.equal(tick(s, 7, s !== 564).policy, "fixed");
+  for (let s = 566; s < 626; s += 2) assert.equal(tick(s, 7, true).policy, "fixed");
+  const next = tick(626, 7, true);
+  assert.equal(next.trial, true);
+  assert.equal(next.auto?.baseline?.exp, Math.floor(63 * 120 / 78) + Math.floor(62 * 120 / 78));
 });

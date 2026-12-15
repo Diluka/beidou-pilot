@@ -22,7 +22,7 @@ export async function refreshTactics(root: string, environment: Environment, sto
       const { platforms } = plan;
       const preview = await readPreview(store, environment, members, now, plan.policy, plan.since,
         plan.trial === true, team.policy === "auto" ? {
-          profile: plan.auto?.profile, baseline: plan.auto?.baseline,
+          profile: plan.auto?.profile, baseline: plan.auto?.baseline, adopted: plan.auto?.adopted,
           platforms: platforms && Object.fromEntries(team.members.map(({ name }) => [name, platforms[`${environment}/${name}`]])),
         } : undefined);
       tactics.record(team, preview, now);

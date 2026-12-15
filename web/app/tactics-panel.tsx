@@ -89,13 +89,15 @@ export function TacticsPanel({ environment, team, bots }: Props) {
                 ? "不变" : <code>{zones(candidate.platforms)}</code>}</span>}
               {evidence && <span className="hint">
                 {current && report && `现方案实收 ${current.exp ?? "未知"} / ${seconds(report.coveredMs)} · `}
-                候选格实收 {evidence.expMs ? `${evidence.exp} EXP / ${seconds(evidence.expMs)}` : "未测"} · 可见 HP 下降 {evidence.hpMs
+                {evidence.anchor && <>锚点 <code>{zones(evidence.anchor)}</code> · </>}
+                范围内实测站位{evidence.prior && "（含近期历史站位）"}
+                {" · "}实收 {evidence.expMs ? `${evidence.exp} EXP / ${seconds(evidence.expMs)}` : "未测"} · 可见 HP 下降 {evidence.hpMs
                   ? `${evidence.hpDown} / ${seconds(evidence.hpMs)}` : "未测"} · 往返 {seconds(evidence.travelMs)} · 当前等待 {seconds(evidence.waitMs)}
               </span>}
             </li>
           );
         })}</ul>
-        {auto && <p className="hint">候选格取自本人观察，实收不代表换区后的收益。HP 下降反映自身承压，不是伤害输出。</p>}
+        {auto && <p className="hint">锚点是实测中心。实收和 HP 下降汇总候选范围内本人有记录的站位格，不代表整个平台的预期收益与承压。</p>}
         {preview && <details>
           <summary>实收与转场成本 · 三种执行方案</summary>
           <p className="hint">只比较同队、同场景与相同角色条件。共同有效时间满 60 秒才显示速率，交接和入区计入决策成本。</p>

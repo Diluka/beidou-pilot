@@ -12,7 +12,7 @@ const profileKeys = ["map_id", "scene_generation", "party_id", "party_generation
 export type Report = {
   policy: Policy; coveredMs: number; missingMs: number; settledMs: number; handoffMs: number;
   exp: number | null; boundaryExp: number; perMinute: number | null; peakVisible: number | null;
-  members: { name: string; exp: number | null; transfers: number; transferMs: number;
+  members: { name: string; exp: number | null; boundaryExp: number; transfers: number; transferMs: number;
     ropeMs: number; waitMs: number; positioningMs: number; platform: number | null }[];
 };
 
@@ -30,7 +30,7 @@ export function improves(a: Report, b: Report) {
 
 export function emptyReport(policy: Policy, members: readonly Participant[]): Report {
   return { policy, coveredMs: 0, missingMs: 0, settledMs: 0, handoffMs: 0, exp: null, boundaryExp: 0, perMinute: null, peakVisible: null,
-    members: members.map(({ name }) => ({ name, exp: null, transfers: 0, transferMs: 0, ropeMs: 0,
+    members: members.map(({ name }) => ({ name, exp: null, boundaryExp: 0, transfers: 0, transferMs: 0, ropeMs: 0,
       waitMs: 0, positioningMs: 0, platform: null })) };
 }
 
@@ -82,7 +82,11 @@ export function track(member: Member, count: number) {
       ground = i;
     }
   }
-  return { name: member.name, points, last, at, segments, transfers, profileSince };
+  const publication = points.findLastIndex(p => p.heat);
+  const heat = member.heatLive !== false && segments[publication] === segments[points.length - 1] &&
+    points[publication]?.heat && last.elapsed_ms - points[publication].heat.to_ms <= 10_000
+    ? points[publication].heat : undefined;
+  return { name: member.name, live: member.live, points, last, at, segments, transfers, profileSince, heat, publication };
 }
 export type Track = NonNullable<ReturnType<typeof track>>;
 
@@ -147,7 +151,9 @@ export function measure(tracks: Track[], report: Report, sinceMs?: number) {
       const role = report.members[j];
       const { a, b } = included[j];
       const gain = points[b].exp! - points[a].exp!;
-      report.boundaryExp += points[end[j]].exp! - points[start[j]].exp! - gain;
+      const boundary = points[end[j]].exp! - points[start[j]].exp! - gain;
+      role.boundaryExp += boundary;
+      report.boundaryExp += boundary;
       role.exp = (role.exp ?? 0) + gain;
       report.exp = (report.exp ?? 0) + gain;
       for (let i = start[j]; i < end[j]; i++) {

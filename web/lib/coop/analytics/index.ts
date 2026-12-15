@@ -110,7 +110,7 @@ async function loadWindow(store: Storage, environment: WorkbenchEnvironment, nam
 }
 
 export async function readTelemetryWindow(store: Storage, environment: WorkbenchEnvironment, name: string,
-  now = Date.now()): Promise<{ samples: HuntSample[]; live: Set<string> }> {
+  now = Date.now()): Promise<{ samples: HuntSample[]; live: Set<string>; heatLive: Set<string> }> {
   const role = parseRole(environment, name).id;
   const cache = caches.get(store) ?? new Map<string, Window>();
   caches.set(store, cache);
@@ -122,6 +122,7 @@ export async function readTelemetryWindow(store: Storage, environment: Workbench
     .then(rows => window.entries = rows).finally(() => { window.reading = undefined; });
   const rounds = new Map<string, HuntSample[]>();
   const live = new Set<string>();
+  const heatLive = new Set<string>();
   for (const { id, point: p, current } of await window.reading) {
     if (Number.parseInt(id) <= now - retention || p.ts_ms <= now - retention || p.ts_ms > now) continue;
     const key = huntRound(p);
@@ -129,10 +130,13 @@ export async function readTelemetryWindow(store: Storage, environment: Workbench
     points.push(p);
     rounds.set(key, points);
     if (current && now - p.ts_ms <= 5000) live.add(`${key}:${p.seq}`);
+    // Heat is published every ~5s. Allow two publication intervals, but never
+    // use this slower clock for presence, the current sample or the lease.
+    if (current && p.heat && now - p.ts_ms <= 10_000) heatLive.add(`${key}:${p.seq}`);
   }
   const ordered = [...rounds.values()].map(points => points.sort((a, b) => a.seq - b.seq));
   ordered.sort((a, b) => b.at(-1)!.ts_ms - a.at(-1)!.ts_ms);
-  return { samples: ordered.flat(), live };
+  return { samples: ordered.flat(), live, heatLive };
 }
 
 /** Private analytics input, not a console projection. */

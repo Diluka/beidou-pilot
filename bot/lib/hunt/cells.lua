@@ -1,7 +1,16 @@
 -- Shared spatial identity for the low-rate map and the independent encounter clock.
 local band = require("lib.hunt.band")
 local mailbox = require("lib.io")
+local terrain = require("lib.terrain")
 local M = {}
+
+-- The navigator breaks equal-distance ties by platform index. For evidence the
+-- lower index is not a better observation, and neither floor gets the sample.
+function M.platform_at(graph, x, y, tolerance)
+    local index, match = terrain.platform_at(graph, x, y, tolerance, true)
+    if index and match.ambiguous and match.distance == match.candidates[2].distance then return nil, true end
+    return index
+end
 
 -- Budget ~10 observations per station over 300 one-second samples. Split long
 -- platforms in proportion to walkable length, never finer than the movement model.

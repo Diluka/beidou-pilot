@@ -175,10 +175,17 @@ for ms = 750, 5500, 50 do
 end
 assert(latest.pressure == "limited" and latest.recent.pressure == "high" and latest.targets[1].basis == "recent")
 assert(facts[protocol.state_topic("combat")].value.target_id == 2)
+-- 同一个对象转为停留后不再有迫近优先权；随后观察到实收经验、对象远离，改按机会考虑。
+for ms = 5550, 6500, 50 do step(ms, 85) end
+assert(facts[protocol.state_topic("combat")].value.target_id == 1)
+actor.experience = 125
+for ms = 6550, 7500, 50 do step(ms, 85 + (ms - 6500) / 10) end
+assert(latest.targets[1].object_id == 2 and latest.targets[1].reason == "opportunity_with_exp")
+assert(latest.exp_received == 25 and facts[protocol.state_topic("combat")].value.target_id == 2)
 order.skip_ids = "1,2"
-for ms = 5550, 6200, 50 do step(ms, 95) end
+for ms = 7550, 8200, 50 do step(ms, 95) end
 assert(require("lib.io").encode(latest.targets) == "[]" and not held)
 actor.hp = 25
-step(6250, 94)
+step(8250, 94)
 assert(not held and ctx.state.result.status == "unsafe")
 print("hunt priority ok")

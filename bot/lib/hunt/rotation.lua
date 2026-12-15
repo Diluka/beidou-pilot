@@ -3,24 +3,37 @@ local band = require("lib.hunt.band")
 local cells = require("lib.hunt.cells")
 local geometry = require("lib.hunt.geometry")
 local heat = require("lib.hunt.heat")
-local terrain = require("lib.terrain")
 local M = {}
 
 -- 两个发布间隔才比较；离开两桶后不再拿旧站位当近期样本。
-local PUBLISH_MS, MIN_MS, MAX_AGE_MS = 5000, 10000, 60000
+local PUBLISH_MS, MIN_MS, MAX_AGE_MS = 5000, heat.MIN_MS, heat.MAX_AGE_MS
 
 function M.read(goal, env)
     if not env.controller then return end
     local s, spec, now = goal.runtime, goal.spec, env.real_now
+    -- 同一次 Hunt 关闭再开启采样会换轮。每次使用缓存前都复核主控的短心跳，
+    -- 新轮首张图发布前，旧轮仍在 TTL 内的共享值也不能参与选场。
+    local fact = env.read("agent.hunt.scene")
+    local scene = fact and fact.value
+    if not scene or not scene.run_id or fact.session_id ~= env.controller or fact.scope ~= "scene"
+        or scene.request_id ~= spec.request_id or scene.character_id ~= spec.character_id
+        or scene.map_id ~= spec.map_id or scene.generation ~= spec.scene_generation
+        or not scene.terrain_version or scene.terrain_version ~= geometry.version(s.graph.navigation)
+        or not scene.start or not scene.observed_at or scene.start > scene.observed_at
+        or scene.observed_at > now or now - scene.observed_at >= 2.5 then
+        s.heat, s.next_heat = nil, nil
+        return
+    end
     -- 选场/途中复核共用一次读取；不读磁盘，也不把共享事实的 7 秒租期延长。
     if not s.next_heat or now >= s.next_heat then
         s.heat, s.next_heat = heat.read(env), now + 1
     end
     local snapshot = s.heat
-    if not snapshot or snapshot.request_id ~= spec.request_id or snapshot.character_id ~= spec.character_id
+    if not snapshot or snapshot.run_id ~= scene.run_id or snapshot.observed_at < scene.start
+        or snapshot.request_id ~= spec.request_id or snapshot.character_id ~= spec.character_id
         or snapshot.map_id ~= spec.map_id or snapshot.generation ~= spec.scene_generation
         or snapshot.scope_seq ~= (s.band and s.band.scope_seq) or s.scope_at and snapshot.observed_at < s.scope_at
-        or not snapshot.terrain_version or snapshot.terrain_version ~= geometry.version(s.graph.navigation)
+        or snapshot.terrain_version ~= scene.terrain_version
         or snapshot.observed_at > now or now - snapshot.observed_at >= 7 then return end
 
     local c, map = env.character, snapshot.heat
@@ -59,8 +72,7 @@ end
 -- 怪物归属台与角色接战台可能不同；同高重叠且无法辨认的平台不借用任何一层的收益。
 function M.at(view, graph, point)
     if not view then return end
-    local index, match = terrain.platform_at(graph, point.x, point.y, graph.model.stand_height, true)
-    if not index or match.ambiguous and match.distance == match.candidates[2].distance then return end
+    local index = cells.platform_at(graph, point.x, point.y, graph.model.stand_height)
     return cells.at(view, index, point.x)
 end
 

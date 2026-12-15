@@ -85,13 +85,15 @@ local function visible(world, graph, cost, grid)
             if mob.active ~= true or not id or id <= 0 or not template or template <= 0 then return end
             if not seen[id] then
                 seen[id] = true
-                local index = graph and mob.can_fly ~= true and terrain.platform_at(graph, mob.x, mob.y, 12) or 0
+                local index, tied
+                if graph and mob.can_fly ~= true then index, tied = cells.platform_at(graph, mob.x, mob.y, 12) end
+                index = index or 0
                 if counts and mob.can_fly ~= true then
                     local cell = cells.at(grid, index, mob.x)
                     if cell then
                         counts[cell.id] = (counts[cell.id] or 0) + 1
-                    elseif not mob.x or not mob.y then
-                        counts = nil -- 无坐标的活怪可能在任意格，不能报全图零。
+                    elseif tied or not mob.x or not mob.y then
+                        counts = nil -- 无坐标或楼层有歧义，不能报全图零。
                     end
                 end
                 local group = groups[index] or {}
@@ -121,7 +123,7 @@ local function remote(ctx, world, graph, cost, grid, party)
     for _, player in ipairs(players) do
         local id = player.character_id
         if id ~= party.character_id then
-            local platform = terrain.platform_at(graph, player.x, player.y, 12)
+            local platform = cells.platform_at(graph, player.x, player.y, 12)
             local cell = cells.at(grid, platform, player.x)
             if cell then positions[id] = {cell = cell.id, relation = cells.relation(party, id)} end
         end
@@ -205,7 +207,7 @@ function M.capture(ctx, manager, world, graph, paused, geometry)
     if graph then
         for _, p in ipairs(graph.platforms) do cost = cost + 1 + #p.segments // 4 end
         if character.on_ground == true and not character.on_rope and cost <= MAX_CHECKS then
-            sample.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
+            sample.platform = cells.platform_at(graph, character.x, character.y, graph.model.stand_height)
         end
         sample.terrain_version = geometry_info.version(graph.navigation)
         if geometry then

@@ -76,8 +76,8 @@ test("动态证据随快照替换，区分已选、候选和实收，未测不�
   const plan = { policy: "experience", reason: "候选需连续稳定 10 秒，维持当前分工",
     platforms: { "dev/A": { platforms: "1:0:100" }, "dev/B": { platforms: "3:-100:100" } } };
   const auto = { changed: ["B"], members: [
-    { name: "A", exp: 0, expMs: 3000, hpDown: 0, hpMs: 0, travelMs: 0, waitMs: 2000 },
-    { name: "B", exp: 43, expMs: 8000, hpDown: 27, hpMs: 4000, travelMs: 2400, waitMs: 1000 },
+    { name: "A", zone: "1:0:100", exp: 0, expMs: 3000, hpDown: 0, hpMs: 0, travelMs: 0, waitMs: 2000 },
+    { name: "B", zone: "2:0:100", anchor: "2:10:24", prior: true, exp: 43, expMs: 8000, hpDown: 27, hpMs: 4000, travelMs: 2400, waitMs: 1000 },
   ] };
   const render = preview => panel.render({ environment: "dev", bots: new Map(), team: { ...team, plan, preview } });
   const reports = [{ policy: "experience", coveredMs: 65000, settledMs: 61000, perMinute: 80, exp: 87,
@@ -88,14 +88,17 @@ test("动态证据随快照替换，区分已选、候选和实收，未测不�
   assert.equal(nodes(view, "details").some(node => node.props.open), false);
   assert.equal(nodes(view, "p").some(node => node.props.role === "status"), false);
   const [a, b] = nodes(view, "li").map(text);
-  assert.match(a, /A #1.*候选 · 不变.*0 EXP \/ 3 秒.*HP 下降 未测/);
+  assert.match(a, /A #1.*候选 · 不变.*范围内实测站位.*0 EXP \/ 3 秒.*HP 下降 未测/);
+  assert.doesNotMatch(a, /近期历史站位/);
+  assert.match(b, /锚点 #2 \[10, 24\] · 范围内实测站位（含近期历史站位） · 实收 43 EXP/);
+  assert.match(text(view), /不代表整个平台/);
   assert.match(b, /B #2.*选用 · #3 \[-100, 100\].*候选 · #2 \[0, 100\].*现方案实收 40 \/ 65 秒.*43 EXP \/ 8 秒.*HP 下降 27 \/ 4 秒.*往返 2.4 秒.*当前等待 1 秒/);
   assert.doesNotMatch(text(view), /已到位：|undefined|NaN/);
   const risk = render({ ...team.preview, auto: { ...auto, unsafe: true, changed: [], members: [] }, platforms: {},
     decision: "rollback", recommended: "fixed", reason: "已到请求的生命下限" });
   assert.match(text(risk), /建议退回等宽分区.*生命下限/);
-  assert.doesNotMatch(text(risk), /分工不变|候选格/);
-  assert.doesNotMatch(text(render(null)), /拟调整|43 EXP|候选格/);
+  assert.doesNotMatch(text(risk), /分工不变|锚点/);
+  assert.doesNotMatch(text(render(null)), /拟调整|43 EXP|锚点/);
 });
 
 test("等宽对照只取同队、同图、同角色的回执", () => {

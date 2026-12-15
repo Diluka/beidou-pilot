@@ -25,15 +25,18 @@ function rollback(auto: NonNullable<Plan["auto"]>, now: number, reason: string, 
   const avoid = key && cause !== "missing" ? [...rejected, key].slice(-6) : rejected;
   if (previous && cause === "trial") {
     return { policy: "experience", since: now, reason: `恢复上次分工：${reason}`, rollback: true,
-      platforms: previous.platforms, auto: { profile, key: previous.key, rejected: avoid } };
+      platforms: previous.platforms, auto: { profile, key: previous.key, rejected: avoid, adopted: auto.adopted, restored: true } };
   }
+  // One lost trial is evidence about the cost of leaving equal bands, not just
+  // a single cell. Do not rotate through every slightly different proposal.
+  const adopted = cause !== "missing" && auto.baseline?.policy === "fixed" ? auto.baseline : undefined;
   return { policy: "fixed", since: now, reason: `退回等宽：${reason}`, rollback: true,
-    auto: { profile, rejected: avoid } };
+    auto: { profile, rejected: avoid, adopted } };
 }
 
 function automatic({ plan, preview, observed }: Team, members: Members, now: number): Plan {
   if (!plan.auto) return { policy: "fixed", since: now, reason: "自动分工从等宽开始，等待共同实收", auto: {} };
-  const auto = plan.auto;
+  const auto = { ...plan.auto };
   const candidate = preview?.auto;
   const age = now - plan.since;
   // A missing refresh (e.g. a member is on a rope) cannot authorize a switch.
@@ -51,12 +54,13 @@ function automatic({ plan, preview, observed }: Team, members: Members, now: num
     if (candidate?.unsafe || (candidate && candidate.profile !== auto.profile)) {
       return rollback(auto, now, candidate.unsafe ? preview.reason : "队伍画像变化，重新采集基线", "unsafe");
     }
-    if (preview.decision === "rollback") return rollback(auto, now, preview.reason, "trial");
+    if (preview.decision === "rollback" && !candidate?.declined) return rollback(auto, now, preview.reason, "trial");
     if (plan.trial) {
       if (age >= TRIAL_MS) return rollback(auto, now, "试行到期，未证实收益改善", "trial");
       if (candidate && preview.decision === "adopt" && preview.recommended === "experience") {
         return { ...plan, trial: false, reason: preview.reason,
-          auto: { profile: auto.profile, key: auto.key, rejected: auto.rejected } };
+          auto: { profile: auto.profile, key: auto.key, rejected: auto.rejected,
+            adopted: preview.reports.find(report => report.policy === "experience") } };
       }
       return { ...plan, reason: `限时试行：${preview.reason}` };
     }
@@ -68,13 +72,37 @@ function automatic({ plan, preview, observed }: Team, members: Members, now: num
       return { ...plan, missingSince, auto: { ...auto, pending: waiting }, reason: `暂时保留分工：${preview.reason}` };
     }
   }
+  // A hot alternative alone does not justify interrupting a productive team.
+  // A deteriorating platform can try one local correction while reachability
+  // evidence is still fresh. After a failed correction, prefer wider exploration.
+  const fixedBaseline = auto.adopted?.policy === "fixed" && candidate?.profile === auto.profile;
+  if (candidate && preview && (plan.policy === "experience" || fixedBaseline)) {
+    if (candidate.declined) {
+      const since = auto.decline && observed - auto.decline.observed < CONFIRM_MS ? auto.decline.since : observed;
+      auto.decline = { since, observed };
+      if (!fixedBaseline && observed - since >= HOLD_MS) return rollback(auto, now, "实收持续下降 60 秒，重新探索", "unsafe");
+      if (preview.decision !== "trial" || auto.restored || (!fixedBaseline && auto.rejected?.includes(candidate.key))) {
+        return { ...plan, missingSince: undefined, auto: { ...auto, pending: undefined },
+          reason: "实收下降，等待连续 60 秒确认，暂时保留原分工" };
+      }
+    } else {
+      delete auto.decline;
+      if (preview.decision === "trial") {
+        return { ...plan, missingSince: undefined, auto: { ...auto, pending: undefined },
+          reason: "当前实收稳定，不因局部热点重新交接" };
+      }
+    }
+  }
 
   const stable = { ...plan, missingSince: undefined, auto: { ...auto, pending: candidate ? undefined : waiting } };
+  if (plan.policy === "experience" && preview?.decision === "adopt") {
+    return { ...stable, rollback: undefined, reason: preview.reason };
+  }
   if (!candidate || preview?.decision !== "trial" || preview.recommended !== "experience" || age < HOLD_MS) {
     return { ...stable, reason: plan.rollback ? plan.reason : preview?.reason ?? "等宽采样，等待共同实收" };
   }
   const { profile, key } = candidate;
-  const rejected = profile === auto.profile ? auto.rejected : undefined;
+  const rejected = profile === auto.profile && !fixedBaseline ? auto.rejected : undefined;
   if (rejected?.includes(key)) return { ...stable, reason: "此分工已回退，等待画像或候选变化" };
   const platforms = areas(members, preview);
   if (!platforms) return { ...stable, reason: "等待全员平台能力和地形确认" };
@@ -84,15 +112,17 @@ function automatic({ plan, preview, observed }: Team, members: Members, now: num
   const pending = auto.pending;
   const since = pending?.key === key && profile === auto.profile && observed - pending.observed < CONFIRM_MS
     ? pending.since : observed;
-  if (observed - since < CONFIRM_MS) {
-    return { ...stable, reason: "候选需连续稳定 10 秒，维持当前分工",
-      auto: { ...auto, profile, rejected, pending: { key, since, observed } } };
+  const confirmingLoss = fixedBaseline && auto.decline && observed - auto.decline.since < HOLD_MS;
+  if (confirmingLoss || observed - since < CONFIRM_MS) {
+    return { ...stable, reason: confirmingLoss ? "等宽实收下降，等待连续 60 秒确认" : "候选需连续稳定 10 秒，维持当前分工",
+      auto: { ...auto, profile, rejected, adopted: profile === auto.profile ? auto.adopted : undefined,
+        pending: { key, since, observed } } };
   }
   const baseline = preview.reports.find(report => report.policy === plan.policy);
   if (!baseline) return { ...stable, reason: "等待当前方案的共同实收基线" };
   const previous = plan.platforms && auto.key ? { platforms: plan.platforms, key: auto.key } : undefined;
   return { policy: "experience", since: now, reason: preview.reason, trial: true, platforms,
-    auto: { profile, key, rejected, baseline, previous } };
+    auto: { profile, key, rejected, baseline, previous, adopted: previous ? auto.adopted : undefined } };
 }
 
 function choose(team: Team, members: Members, now: number): Plan {

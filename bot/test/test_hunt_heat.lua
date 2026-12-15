@@ -39,6 +39,12 @@ local ctx = {tick = {script_id = controller, time = 0}, game = {character = acto
         facts[topic] = {session_id = controller, scope = scope, value = value}
         return true
     end}}
+-- A tie is not authority to use the lower platform index, even for a remote
+-- player or a mob. Its unresolved location must not imply zero density.
+local tied = {platforms = {nav.platforms[1], nav.platforms[1]}, model = nav.model, navigation = nav}
+local ambiguous, frame = observations.capture(ctx, manager, world, tied, false, false)
+assert(not ambiguous.platform and not frame.actor and not frame.counts and not next(frame.remote.positions))
+assert(ambiguous.mobs[1][1] == 0)
 local function event(id, age)
     attacks.last_seq = attacks.last_seq + 1
     attacks.events[#attacks.events + 1] = {seq = attacks.last_seq, parsed = true, character_id = id, age_ms = age}
@@ -67,7 +73,8 @@ local first = row(a)
 assert(first.mob_presence.mean_count == 1 and first.actor_exposure.hp_down_observed.total == 10)
 assert(first.actor_exposure.potions_down_observed.total == 1 and not first.actor_exposure.hp_potions_used)
 assert(first.exp_yield.exp_received == 12 and first.exp_yield.observed_ms == 2000)
-assert(first.exp_yield.by_source.own_combat == 4 and first.exp_yield.by_source.unknown == 8)
+-- Even matching contributor deltas can arrive out of phase with the character counter.
+assert(not first.exp_yield.by_source.own_combat and first.exp_yield.by_source.unknown == 12)
 assert(first.player_context.party_relation == "mixed" and first.player_context.exp_sharing == "unknown")
 local activity = first.combat_activity
 assert(activity.covered_bins == 2 and activity.active_bins == 1 and not activity.active_bins_by_relation.self)
@@ -88,6 +95,7 @@ assert(first.actor_exposure.hp_down_observed.observed_ms == 5000 and first.actor
 assert(first.exp_yield.observed_ms == 5000 and first.exp_yield.exp_received == 12)
 scene.players = {stranger}; tick(13000); tick(14000)
 assert(row(a).player_context.party_relation == "non_teammate" and row(a).exp_yield.observed_ms == 1000)
+assert(row(b).combat_activity.active_bins_by_relation.non_teammate == 0)
 assert(row(a, "mixed").exp_yield.observed_ms == 5000)
 scene.players_complete = false; tick(15000); tick(16000)
 assert(row(a).player_context.other_players == "incomplete" and not row(a).combat_activity)
@@ -117,6 +125,28 @@ assert(row(b).mob_presence.observed_ms == 239500)
 actor.party.generation = 4; tick(302000)
 assert(not row(a).exp_yield and row(a).mob_presence.observed_ms == 0)
 
+-- The eight-cell fact must retain an observed high-loss station ahead of
+-- one-second transit cells. Once stale it no longer crowds out recent visits.
+state = nil
+for t = 0, 10 do
+    actor.hp, actor.experience = 100 - t * 6, 100 + t
+    tick(t * 1000)
+end
+for i = 1, 9 do
+    actor.x = grid[i <= 5 and 1 or 2][i].x_from
+    actor.y = i <= 5 and 100 or 300
+    tick((9 + i * 2) * 1000); tick((10 + i * 2) * 1000)
+end
+local _, compact = heat.snapshot(state)
+assert(heat.share(ctx, {run_id = "test", character_id = 7, generation = 3}, compact))
+local shared = heat.read({controller = controller, read = ctx.shared.read}).heat.cells
+assert(#shared <= 8 and shared[1].x_from == a.x_from and shared[1].platform == 1)
+assert(shared[1].hp_ms == 10000 and shared[1].hp_down == 60 and shared[1].exp_received == 10)
+tick(71000)
+_, compact = heat.snapshot(state)
+assert(compact.cells[1][1] == 2 and compact.cells[1][2] == actor.x)
+actor.x, actor.y, actor.hp, facts["agent.hunt.heat"] = 5, 100, 100, nil
+
 -- Optional argument preserves real JSON files for the cross-language validators.
 local open, rename, output = io.open, os.rename, {}
 if not arg[1] then
@@ -144,9 +174,57 @@ assert(result.observed_at == 10 and result.heat.cells[1].exp_ms == 10000 and res
 assert(result.heat.cells[1].platform == 1 and result.heat.cells[1].mob_ms_count == 0)
 env.controller = "old"; assert(not heat.read(env))
 if not arg[1] then
-    io.open, os.rename = open, rename
+    -- A 1.01 s clock crosses into a new bucket at 30.2 s. The network still
+    -- has enough recent coverage, while the local consumer sees both bins.
+    env.controller = controller
+    for t = 1, 20 do
+        ctx.tick.time = 10 + t * 1.01
+        sampling.step(ctx, manager, world)
+    end
+    local station = heat.read(env).heat.cells[1]
+    assert(station.recent_mob_ms == 200 and station.previous_mob_ms == 30000 and station.recent_mob_ms_count == 0)
+    local wire = output[ctx.state.bot_root .. "/hunt.jsonl"]
+    assert(wire:find(",30200,30200,0]", 1, true) and wire:find(",30200,30200,30200]", 1, true))
+    -- A missing bucket must not inherit last bucket's density or freshness.
+    world.monsters_complete = false
+    for t = 21, 50 do
+        ctx.tick.time = 10 + t * 1.01
+        sampling.step(ctx, manager, world)
+    end
+    assert(output[ctx.state.bot_root .. "/hunt.jsonl"]:find(",30200,0,0]", 1, true))
+    world.monsters_complete = true
+    local config = require("lib.config")
+    local enabled = config.enabled
+    config.enabled = function() return false end
+    sampling.step(ctx, manager, world)
+    assert(not manager.sampling and facts["agent.hunt.scene"].value.inactive and facts["agent.hunt.heat"].value.inactive)
+    config.enabled = enabled
     local sample = output[ctx.state.bot_root .. "/hunt.jsonl"]
     assert(sample:find('"hp_margin":40', 1, true) and sample:find('"heat":', 1, true))
     assert(output[ctx.state.bot_root .. "/hunt-heat.json"]:find('"schema":"beidou-hunt-maps/v1"', 1, true))
+    sampling.step(ctx, manager, world)
+    env.controller = controller
+    assert(facts["agent.hunt.scene"].value.run_id == controller .. ":2" and not heat.read(env))
+    local resumed = ctx.tick.time
+    ctx.tick.time, actor.experience = resumed + 0.5, actor.experience + 12
+    sampling.step(ctx, manager, world, true)
+    assert(facts["agent.hunt.scene"].value.inactive)
+    ctx.tick.time = resumed + 1
+    sampling.step(ctx, manager, world)
+    local _, after = heat.snapshot(manager.sampling.heat)
+    assert(#after.cells == 0 and output[ctx.state.bot_root .. "/hunt.jsonl"]:find('"gap":true', 1, true))
+    ctx.tick.time, actor.experience = resumed + 2, actor.experience + 1
+    sampling.step(ctx, manager, world)
+    _, after = heat.snapshot(manager.sampling.heat)
+    assert(after.cells[1][4] == 1000 and after.cells[1][5] == 1)
+    manager.coord = {live = {request_id = "test", epoch = "e", generation = 1},
+        applied = {epoch = "e", generation = 1, result = "positioning"}}
+    ctx.tick.time, actor.experience = resumed + 2.5, actor.experience + 12
+    sampling.step(ctx, manager, world)
+    manager.coord, ctx.tick.time = nil, resumed + 3
+    sampling.step(ctx, manager, world)
+    _, after = heat.snapshot(manager.sampling.heat)
+    assert(after.cells[1][4] == 1000 and after.cells[1][5] == 1)
+    io.open, os.rename = open, rename
 end
 print("Hunt heat projection, rolling coverage, remote activity and publication: ok")

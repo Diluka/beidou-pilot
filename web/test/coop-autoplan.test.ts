@@ -3,7 +3,7 @@ import test from "node:test";
 import type { HuntHeatCell, HuntSample } from "../lib/hunt-analysis.ts";
 import { previewHunt, readPreview, type AutoInput } from "../lib/coop/preview/index.ts";
 
-const start = 1_750_000_000_000, now = start + 60_000, version = "t1-11223354";
+const start = 1_750_000_000_000, now = start + 60_000, version = "t1-11223344";
 function cell(id: number, exp = 30, x = 0, ms = 60_000): HuntHeatCell {
   return [id, x, x + 100, 30_000, exp, 30_000, 6, 30_000, 60_000, ms, ms, ms, 30_000, 60_000];
 }
@@ -16,8 +16,8 @@ function team(count = 2, active = false, gains: number[] = []) {
       schema: 1, run: `${String(id).repeat(32)}:1`, seq: s + 1, elapsed_ms: s * 1000, ts_ms: start + s * 1000,
       character_id: id, map_id: 42, scene_generation: id, party_id: 3, party_generation: 5, roster: "t1-44332211",
       level: 12, job: 100, equipment: "a", skill_profile: "b", phase: "fight", mode: "coordinated",
-      scope: active ? "e:2" : "e:1", policy: active ? "experience" : "fixed", zone: active ? `${id}:0:99` : undefined,
-      participant_count: count, positioning: false, terrain_version: version, platform: id, x: 50, hp_margin: 50,
+      scope: active ? "e:2" : "e:1", policy: active ? "experience" : "fixed", zone: active ? `${id}:0:299` : undefined,
+      participant_count: count, positioning: false, terrain_version: version, platform: id, x: 50, hp: 200, hp_margin: 50,
       platforms: s ? undefined : platforms, edges: s ? undefined : [[1, 3], [3, 1]], mobs: [[1, 123, 4]],
       exp: Math.floor(s * (gains[j] ?? 60) / 60),
       heat: s < 60 ? undefined : { from_ms: 0, to_ms: 60_000, other_players: "seen", party_relation: "unknown",
@@ -41,7 +41,8 @@ test("冷启动 2～6 人按本端实收格错开，不叠加多端怪物；输�
     assert.equal(r.decision, "trial");
     assert.equal(r.reports[1].peakVisible, 4);
     assert.equal(r.reports[1].perMinute, n * 60);
-    assert.deepEqual(r.auto?.members.map(m => m.zone), group.map(m => `${m.characterId}:0:99`));
+    assert.deepEqual(r.auto?.members.map(m => m.anchor), group.map(m => `${m.characterId}:0:99`));
+    assert.deepEqual(r.auto?.members.map(m => m.zone), group.map(m => `${m.characterId}:0:299`));
     assert.deepEqual(group, before);
     assert.deepEqual(fixed(group.reverse()).auto, r.auto);
   }
@@ -61,17 +62,46 @@ test("同层同格两人观察不变成两份责任；让有替代选项者让�
   assert.equal(fixed(group).decision, "hold"); // 闭区间仍有一个点重叠
   a.cells[1] = cell(1, 45, 100);
   const r = fixed(group);
-  assert.equal(r.platforms.A.platforms, "1:100:199");
+  assert.equal(r.platforms.A.platforms, "1:100:299");
+  assert.equal(r.auto?.members[0].exp, 45); // 切分后不计让给 B 的格
   assert.equal(r.platforms.B.platforms, "1:0:99");
   assert.equal(r.auto?.members[1].exp, 50);
+  a.cells[1][4] = 10;
+  assert.equal(fixed(group).decision, "hold"); // 不能拿已让出的收益支撑新的试行
+});
+
+test("实测锚点扩到整台，锚点变动不换区；收益用已覆盖格总实收除以总时长", () => {
+  const group = team();
+  const a = group[0].samples[60].heat!;
+  const left = cell(1, 20), middle = cell(1, 30, 100), right = cell(1, 90, 200);
+  left[3] = left[5] = 10_000;
+  right[3] = right[5] = 1000;
+  a.cells = [left, middle, right];
+  const first = fixed(group);
+  assert.equal(first.auto?.members[0].anchor, "1:0:99");
+  assert.equal(first.auto?.members[0].zone, "1:0:299");
+  assert.equal(first.auto?.members[0].exp, 50);
+  assert.equal(first.auto?.members[0].expMs, 40_000);
+  middle[4] = 75;
+  const shifted = fixed(group);
+  assert.equal(shifted.auto?.members[0].anchor, "1:100:199");
+  assert.equal(shifted.auto?.key, first.auto?.key);
+  const active = team(2, true);
+  active[0].samples[60].heat!.cells = a.cells;
+  assert.equal(issued(active).decision, "adopt");
+  left[6] = 100;
+  assert.equal(issued(active).auto?.unsafe, true); // 不是锚点的格也须检查
 });
 
 test("实收高于密度偏好；HP 下降按自己的分母排除风险，未知与陈旧不能当成安全", () => {
   const group = team(), last = group[0].samples[60];
   const busy = cell(1, 30), better = cell(1, 45, 100);
-  busy[13] = 900_000;
+  busy[8] = busy[13] = 900_000;
   last.heat!.cells = [busy, better];
-  assert.equal(fixed(group).platforms.A.platforms, "1:100:199");
+  const wide = fixed(group);
+  assert.equal(wide.platforms.A.platforms, "1:0:299");
+  assert.equal(wide.auto?.members[0].exp, 75);
+  assert.equal(wide.auto?.members[0].expMs, 60_000);
   better[5] = 10_000; better[6] = 100; // 100 × 5000 / 10000 = 50，达到余量
   assert.equal(fixed(group).platforms.A.platforms, "1:0:99");
   for (const [index, value] of [[3, 9999], [5, 0], [11, 30_000], [12, 0], [13, 0]]) {
@@ -96,17 +126,21 @@ test("跨平台需要本人两向实测和几何；30 秒 35 EXP 抵得过 2 秒
   assert.equal(r.decision, "trial");
   assert.equal(r.auto?.members[0].travelMs, 2000);
   assert.deepEqual(r.auto?.changed, ["A"]);
-  assert.equal(r.platforms.B.platforms, "2:0:99");
+  assert.equal(r.platforms.B.platforms, "2:0:299");
   for (const i of [8, 9, 41, 42]) a[i].rope = true;
   assert.equal(issued(group).decision, "adopt");
 });
 
 test("当前仍有高产出则保持；冷却或实际等待一整桶，允许局部移往近期活跃且有实收的格", () => {
   const group = team(2, true), a = group[0].samples;
-  const hot = cell(1, 60), alternative = cell(1, 45, 100);
+  a[20].platform = 3;
+  const hot = cell(1, 60), alternative = cell(3, 45, 100);
   a[60].heat!.cells = [hot, alternative];
   assert.equal(issued(group).decision, "adopt");
   hot[13] = 0;
+  hot[12] = 0;
+  assert.equal(issued(group).decision, "adopt"); // 未覆盖不算清空
+  hot[12] = 30_000;
   const r = issued(group);
   assert.equal(r.decision, "trial");
   assert.deepEqual(r.auto?.changed, ["A"]);
@@ -119,6 +153,34 @@ test("当前仍有高产出则保持；冷却或实际等待一整桶，允许�
   assert.deepEqual(issued(group).auto?.changed, ["A"]);
 });
 
+test("限定责任区后，只用本人同条件的旧站位配合最新密度；不挪用旧热度或覆盖新承压", () => {
+  const group = team(2, true);
+  const a = group[0].samples, b = group[1].samples;
+  const next = cell(3, 0, 100, 120_000);
+  next[3] = next[5] = next[6] = next[9] = next[10] = 0;
+  for (const samples of [a, b]) {
+    for (const p of samples) { p.elapsed_ms += 60_000; p.seq += 60; }
+    const latest = samples[60].heat!;
+    latest.to_ms = 120_000;
+    latest.cells = [cell(samples[60].platform!, 30, 0, 120_000)];
+  }
+  a[20].platform = 3;
+  a[60].heat!.cells.push(next);
+  const old = { ...a[0], ts_ms: start - 1000, elapsed_ms: 59_000, seq: 60, scope: "e:1", policy: "fixed" as const,
+    zone: undefined, heat: { ...a[60].heat!, to_ms: 59_000, cells: [cell(3, 60, 100, 59_000)] } };
+  a.unshift(old);
+  assert.equal(issued(group).auto?.members[0].prior, true);
+  assert.deepEqual(issued(group).auto?.changed, ["A"]);
+  next[13] = 0;
+  assert.equal(issued(group).decision, "adopt");
+  next[13] = 40_000;
+  next[5] = 10_000; next[6] = 100; next[10] = 120_000;
+  assert.equal(issued(group).decision, "adopt");
+  next[5] = next[6] = next[10] = 0;
+  old.heat.other_players = "none";
+  assert.notEqual(issued(group).decision, "trial");
+});
+
 test("冻结已测基线：120/分 → 132/分刚好采纳；少一点、交接多一秒或一人停滞均退回", () => {
   assert.equal(issued(team(2, true, [66, 66]), true).decision, "adopt");
   assert.equal(issued(team(2, true, [66, 65]), true).decision, "rollback");
@@ -129,11 +191,28 @@ test("冻结已测基线：120/分 → 132/分刚好采纳；少一点、交接�
   assert.equal(issued(group, true).auto?.unsafe, true);
 });
 
+test("任一端已确认的生命风险优先于他端缺证，名单换序或一端悬空也须退出", () => {
+  const group = team(2, true), [a, b] = group;
+  a.samples[60].rope = true;
+  b.samples[60].heat!.cells[0][6] = 300;
+  for (const order of [[a, b], [b, a]]) {
+    const r = issued(order);
+    assert.equal(r.auto?.unsafe, true);
+    assert.equal(r.decision, "rollback");
+    assert.match(r.reason, /B/);
+  }
+  delete a.samples[60].heat;
+  assert.equal(issued(group).auto?.unsafe, true);
+  b.samples[60].hp_margin = 0;
+  delete b.samples[60].heat;
+  assert.equal(issued(group).auto?.unsafe, true);
+});
+
 test("缺证不签发，试行有期限；当前方案须本端确认，在场条件变化切断旧基线", () => {
   const group = team(2, true), a = group[0].samples;
   a[60].zone = "1:100:199";
   assert.equal(issued(group).decision, "hold");
-  a[60].zone = "1:0:99";
+  a[60].zone = "1:0:299";
   a[60].heat!.party_relation = "mixed";
   assert.equal(issued(group, true).auto?.unsafe, true);
   delete a[60].heat;
@@ -145,17 +224,58 @@ test("缺证不签发，试行有期限；当前方案须本端确认，在场�
   assert.equal(fixed(initial).decision, "hold");
 });
 
-test("最新一拍实时、热力来自补传时不能试行", async () => {
-  const group = team();
+test("采纳后低于原速率一成或原有进展停滞时建议重探；实收未知不当作零", () => {
+  const adopted = issued().reports[2];
+  const compare = (group: ReturnType<typeof team>) => previewHunt(group, now, "experience", start, false, { ...input, adopted });
+  assert.equal(compare(team(2, true, [54, 55])).decision, "adopt");
+  const slow = compare(team(2, true, [54, 54]));
+  assert.equal(slow.auto?.declined, true);
+  assert.equal(slow.recommended, "fixed");
+  const idle = team(2, true, [0, 150]);
+  for (let i = 0; i < 30; i++) idle[0].samples[i].phase = "wait";
+  assert.equal(compare(idle).auto?.declined, true);
+  idle[0].samples[20].platform = 3;
+  idle[0].samples[60].heat!.cells.push(cell(3, 40, 100));
+  assert.equal(compare(idle).decision, "trial");
+  assert.equal(compare(idle).auto?.declined, true);
+  assert.equal(issued(team(2, true, [0, 0])).auto?.declined, true);
+  delete idle[0].samples[30].exp;
+  assert.equal(compare(idle).decision, "hold");
+});
+
+test("只用本人的边界经验判断是否停滞，另一端的墙钟边界增量不能替其证明进展", () => {
+  const group = team(2, true, [120, 0]);
   for (const m of group) {
-    m.samples[59].heat = { ...m.samples[60].heat!, to_ms: 59_000, cells: [cell(m.characterId, 30, 0, 59_000)] };
-    delete m.samples[60].heat;
+    const p = m.samples[60];
+    m.samples.push({ ...p, ts_ms: now + 1000, elapsed_ms: 61_000, seq: 62, exp: m.name === "A" ? 122 : 0 });
+    for (const point of m.samples) {
+      point.wall_precision_ms = 1000;
+      if (m.name === "B") point.phase = "wait";
+    }
   }
-  const result = await readPreview({ async eval(_environment, _script, keys) {
-    const m = group.find(m => keys[0] === `telemetry:${m.name}:samples`)!;
-    const rows = m.samples.map(p => [`${p.ts_ms}-0`, JSON.stringify(p), m.name === "A" && p.heat ? "0" : "1"]);
-    return ["", rows.at(-1)![0], rows.length, ...rows];
-  } }, "dev", group, now, "fixed", start, false, {});
-  assert.equal(result.decision, "hold");
-  assert.match(result.reason, /补传/);
+  const compare = () => previewHunt(group, now + 1000, "experience", start, false, { ...input, adopted: first.reports[1] });
+  const r = compare();
+  assert.equal(r.reports[2].boundaryExp, 4);
+  assert.equal(r.auto?.declined, true);
+  group[1].samples[61].exp = 1;
+  assert.equal(compare().decision, "adopt");
+});
+
+test("六端热力错峰更新允许至多两次发布间隔，最新一拍实时也不用补传热力", async () => {
+  async function replay(age: number, backfill = false) {
+    const group = team(6);
+    for (const m of group) {
+      const s = m.name === "A" ? 60 - age : 60 - m.characterId;
+      m.samples[s].heat = { ...m.samples[60].heat!, to_ms: s * 1000, cells: [cell(m.characterId, 30, 0, s * 1000)] };
+      delete m.samples[60].heat;
+    }
+    return readPreview({ async eval(_environment, _script, keys) {
+      const m = group.find(m => keys[0] === `telemetry:${m.name}:samples`)!;
+      const rows = m.samples.map(p => [`${p.ts_ms}-0`, JSON.stringify(p), backfill && m.name === "A" && p.heat ? "0" : "1"]);
+      return ["", rows.at(-1)![0], rows.length, ...rows];
+    } }, "dev", group, now, "fixed", start, false, {});
+  }
+  assert.equal((await replay(10)).decision, "trial");
+  assert.equal((await replay(11)).decision, "hold");
+  assert.match((await replay(1, true)).reason, /补传/);
 });

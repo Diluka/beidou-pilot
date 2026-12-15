@@ -1,7 +1,7 @@
 -- One baseline and ten 30s bins. Nothing here selects a target or a route.
 local cells = require("lib.hunt.cells")
 local mailbox = require("lib.io")
-local M = {}
+local M = {MIN_MS = 10000, MAX_AGE_MS = 60000}
 local BIN, KEEP, GAP = 30000, 10, 2000
 local TOPIC = "agent.hunt.heat"
 local columns = {"platform", "x_from", "x_to", "exp_ms", "exp_received", "hp_ms", "hp_down", "mob_ms",
@@ -70,7 +70,9 @@ local function activity(bin, previous, now, events, dt)
     for id, player in pairs(now.positions) do
         local old = previous.positions[id]
         if old and old.cell == player.cell and old.relation == player.relation then
-            covered[player.cell] = covered[player.cell] or {}
+            local relations = covered[player.cell] or {}
+            relations[player.relation] = 0
+            covered[player.cell] = relations
         end
     end
     for _, event in ipairs(events) do
@@ -79,14 +81,18 @@ local function activity(bin, previous, now, events, dt)
             or player.cell ~= old.cell or player.relation ~= old.relation then
             return -- an unplaceable attack makes this interval incomplete
         end
-        covered[player.cell][player.relation] = true
+        covered[player.cell][player.relation] = 1
     end
     for id, relations in pairs(covered) do
         local row = bin.activity[id] or {covered = 0, active = 0, by_relation = {}}
         bin.activity[id] = row
         row.covered, row.last = row.covered + 1, now.at
-        if next(relations) then row.active = row.active + 1 end
-        for kind in pairs(relations) do row.by_relation[kind] = (row.by_relation[kind] or 0) + 1 end
+        local active = 0
+        for kind, n in pairs(relations) do
+            row.by_relation[kind] = (row.by_relation[kind] or 0) + n
+            active = math.max(active, n)
+        end
+        row.active = row.active + active
     end
 end
 
@@ -98,7 +104,7 @@ local function accumulate(bin, a, b, dt, until_ms)
         for id, n in pairs(a.counts) do bin.mobs[id] = (bin.mobs[id] or 0) + n * dt end
     end
     if not a.actor or a.actor ~= b.actor then return end
-    local row = bin.actors[a.actor] or {dwell = 0, hp = 0, hp_ms = 0, exp = 0, exp_ms = 0, own = 0,
+    local row = bin.actors[a.actor] or {dwell = 0, hp = 0, hp_ms = 0, exp = 0, exp_ms = 0,
         potions = 0, potions_ms = 0}
     bin.actors[a.actor] = row
     row.dwell, row.last = row.dwell + dt, until_ms
@@ -112,14 +118,9 @@ local function accumulate(bin, a, b, dt, until_ms)
     end
     if a.exp and b.exp and b.exp >= a.exp and a.level and a.level == b.level then
         row.exp_ms, row.exp_last = row.exp_ms + dt, until_ms
-        if until_ms == b.at then
-            local delta = b.exp - a.exp
-            row.exp = row.exp + delta
-            -- A positive contributor reward must reconcile with the character
-            -- counter in this same interval. Never infer shared XP from a roster.
-            if delta > 0 and a.reward_seq and b.reward_seq and b.reward_seq > a.reward_seq
-                and a.reward and b.reward and b.reward - a.reward == delta then row.own = row.own + delta end
-        end
+        -- HuntSample.reward_exp is on an independent observer clock. Matching
+        -- totals do not prove a reward belongs to the same standing interval.
+        if until_ms == b.at then row.exp = row.exp + (b.exp - a.exp) end
     end
 end
 
@@ -147,7 +148,7 @@ function M.observe(state, point, frame)
     state.contexts[key] = state.current
     local a = state.previous
     local b = {at = t, key = key, actor = frame.actor, counts = frame.counts, hp = point.hp, exp = point.exp,
-        level = point.level, potions = point.potions, reward = point.reward_exp, reward_seq = point.reward_seq}
+        level = point.level, potions = point.potions}
     local events
     if frame.remote then
         events, b.seq = cells.remote(frame.remote.source, point.map_id, point.scene_generation, a and a.seq)
@@ -174,22 +175,22 @@ local function project(state, group, cell)
     local id, series = cell.id, {}
     local mob_ms, mass, last_mob = 0, 0, nil
     local dwell, last, hp, hp_ms, hp_last, potions, potions_ms, potions_last = 0, nil, 0, 0, nil, 0, 0, nil
-    local exp, exp_ms, exp_last, own = 0, 0, nil, 0
+    local exp, exp_ms, exp_last = 0, 0, nil
     local covered, active, relations, attack_last = 0, 0, {}, nil
     for index = state.from // BIN, state.index do
         local bin = group.bins[index]
         local ms, count = bin and bin.mob_ms or 0, bin and bin.mobs[id] or 0
-        local entry = presence(ms, count, bin and bin.last)
+        local entry = presence(ms, count)
         entry.from_ms, entry.to_ms = math.max(state.from, index * BIN), math.min(state.to, (index + 1) * BIN)
         series[#series + 1] = entry
-        mob_ms, mass, last_mob = mob_ms + ms, mass + count, entry.last_sample_ms or last_mob
+        mob_ms, mass, last_mob = mob_ms + ms, mass + count, bin and bin.last or last_mob
         local row = bin and bin.actors[id]
         if row then
             dwell, last = dwell + row.dwell, row.last
             hp, hp_ms, hp_last = hp + row.hp, hp_ms + row.hp_ms, row.hp_last or hp_last
             potions, potions_ms = potions + row.potions, potions_ms + row.potions_ms
             potions_last = row.potions_last or potions_last
-            exp, exp_ms, exp_last, own = exp + row.exp, exp_ms + row.exp_ms, row.exp_last or exp_last, own + row.own
+            exp, exp_ms, exp_last = exp + row.exp, exp_ms + row.exp_ms, row.exp_last or exp_last
         end
         local attacks = bin and bin.activity[id]
         if attacks then
@@ -207,7 +208,7 @@ local function project(state, group, cell)
     end
     if exp_ms > 0 then
         row.exp_yield = {observed_ms = exp_ms, exp_received = exp, basis = "character_exp_delta",
-            by_source = {own_combat = own > 0 and own or nil, unknown = exp - own}, last_sample_ms = exp_last}
+            by_source = {unknown = exp}, last_sample_ms = exp_last}
     end
     if covered > 0 then
         row.combat_activity = {scope = "remote", covered_bins = covered, active_bins = active,
@@ -238,8 +239,13 @@ function M.snapshot(state)
             if #map.cells + #state.grid.cells <= 256 then append(group) else map.truncated = true end
         end
     end
-    -- Limit transport, not coverage: recent actor evidence before density-only rows.
+    -- Match rotation's two-publication HP floor and two-bin freshness horizon.
+    -- A few one-second transit cells must not evict a known high-loss station.
     table.sort(summary.cells, function(a, b)
+        local usable_a = a[6] >= M.MIN_MS and state.to - a[11] <= M.MAX_AGE_MS
+        local usable_b = b[6] >= M.MIN_MS and state.to - b[11] <= M.MAX_AGE_MS
+        if usable_a ~= usable_b then return usable_a end
+        if a[11] ~= b[11] then return a[11] > b[11] end
         if a[10] ~= b[10] then return a[10] > b[10] end
         if a[8] ~= b[8] then return a[8] > b[8] end
         if a[1] ~= b[1] then return a[1] < b[1] end
@@ -247,6 +253,28 @@ function M.snapshot(state)
     end)
     for i = #summary.cells, 33, -1 do summary.cells[i] = nil end
     return map, summary
+end
+
+-- The repeated, fixed numeric bins dominate encoding time on large maps. Avoid
+-- sorting and escaping the same four keys up to 2,560 times per publication.
+function M.encode(scene, timestamp, map)
+    local header = mailbox.encode({schema = "beidou-hunt-maps/v1", scene = scene, ts_ms = timestamp})
+    local rows = {}
+    for i, row in ipairs(map.cells) do
+        local bins, series = row.bins, {}
+        for j, bin in ipairs(bins) do
+            series[j] = ('{"from_ms":%d,"to_ms":%d,"observed_ms":%d,"mean_count":%s}'):format(
+                bin.from_ms, bin.to_ms, bin.observed_ms, bin.mean_count and ("%.14g"):format(bin.mean_count) or "null")
+        end
+        row.bins = nil
+        rows[i] = mailbox.encode(row):sub(1, -2) .. ',"bins":[' .. table.concat(series, ",") .. "]}"
+        row.bins = bins
+    end
+    local items = map.cells
+    map.cells = nil
+    local body = mailbox.encode(map)
+    map.cells = items
+    return header:sub(1, -2) .. ',"heatmap":' .. body:sub(1, -2) .. ',"cells":[' .. table.concat(rows, ",") .. "]}}"
 end
 
 return M

@@ -1,7 +1,7 @@
 import type { Environment, Platform } from "../../fleet/protocol.ts";
 import type { CoopStore } from "../store.ts";
 import { partition } from "./platforms.ts";
-import { autoPlan, type AutoInput, type AutoEvidence } from "./auto.ts";
+import { autoPlan, currentRisk, type AutoInput, type AutoEvidence } from "./auto.ts";
 import { emptyReport, measure, track, improves, reliable, HOLD_MS, TRIAL_MS,
   type Member, type Participant, type Policy, type Report, type Track } from "./windows.ts";
 
@@ -18,11 +18,11 @@ export async function readPreview(store: Pick<CoopStore, "eval">, environment: E
   const { readTelemetryWindow } = await import("../analytics/index.ts");
   const { huntRound } = await import("../../hunt-log.ts");
   const input = await Promise.all(members.map(async m => {
-    const { samples, live } = await readTelemetryWindow(store, environment, m.name, nowMs);
+    const { samples, live, heatLive } = await readTelemetryWindow(store, environment, m.name, nowMs);
     const last = samples.findLast(p => p.run === samples[0].run);
     const heat = auto && samples.findLast(p => p.run === last?.run && p.heat);
     return { ...m, samples, live: !!last && live.has(`${huntRound(last)}:${last.seq}`),
-      heatLive: !!heat && live.has(`${huntRound(heat)}:${heat.seq}`) };
+      heatLive: !!heat && heatLive.has(`${huntRound(heat)}:${heat.seq}`) };
   }));
   return previewHunt(input, nowMs, current, sinceMs, isTrial, auto);
 }
@@ -37,6 +37,13 @@ export function previewHunt(members: readonly Member[], nowMs: number, current: 
     ? { ...result, decision: "rollback", recommended: "fixed", reason: `试行到期，退回等宽：${reason}` }
     : { ...result, reason };
   const tracks = members.map(m => track(m, members.length)).filter((t): t is Track => !!t);
+  // Another actor may be on a rope, paused or missing data. None of those
+  // conditions cancels a confirmed hazard in an already assigned zone.
+  if (auto && current === "experience") {
+    const risk = currentRisk(tracks, auto, nowMs);
+    if (risk) return { ...result, decision: "rollback", recommended: "fixed", reason: risk,
+      auto: { key: "", profile: "", changed: [], members: [], unsafe: true } };
+  }
   if (tracks.length < 2 || tracks.length > 6 || tracks.length !== members.length || new Set(members.map(m => m.characterId)).size !== members.length ||
       new Set(members.map(m => m.name)).size !== members.length) return insufficient("角色、同轮样本或技能装备画像不完整");
   const first = tracks[0].last;
@@ -53,7 +60,7 @@ export function previewHunt(members: readonly Member[], nowMs: number, current: 
     // Sparse publications describe only their own actor. A change in anyone's
     // observed context starts a new common baseline, even on the same terrain.
     for (const t of tracks) {
-      const heat = t.points.findLast(p => p.heat)?.heat;
+      const heat = t.heat;
       if (!heat) continue;
       const changed = t.points.findLastIndex(p => p.heat && (p.heat.other_players !== heat.other_players ||
         p.heat.party_relation !== heat.party_relation || p.heat.exp_sharing !== heat.exp_sharing));

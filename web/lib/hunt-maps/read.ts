@@ -234,8 +234,8 @@ async function snapshot(file: string, replay = false): Promise<unknown> {
   }
 }
 
-export async function readMaps(root: string, name: string, now = Date.now()) {
-  const role = parseRole("dev", name);
+export async function readMaps(root: string, environment: string, name: string, now = Date.now()) {
+  const role = parseRole(environment, name);
   const folder = join(await realpath(root), "private/workbenches", role.id, "bot");
   const actual = await realpath(folder).catch(error => {
     if (error.code !== "ENOENT") throw error;

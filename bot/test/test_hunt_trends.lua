@@ -142,4 +142,36 @@ for i = 1, 33 do crowded[i] = {object_id = i, x = i, y = 100} end
 local result, keep = step(700, crowded)
 assert(not result and not keep)
 first(step(750))
+-- 相对距离也会因本人移动缩短；怪物的绝对位置不得随之改变。
+trends.reset(state)
+for ms = 0, 350, 50 do
+    actor.x = 10 + ms / 10
+    step(ms)
+end
+actor.x = 50
+g = assert(step(400))
+t = g.targets[1]
+assert(t.direction == "approaching" and t.points[1].x == t.points[2].x)
+assert(g.encounter[1].actor_x < g.encounter[2].actor_x)
+-- 抖动的时钟也不能让第一笔差量或目标轨迹越过 2 秒边界。
+for i = 1, 180 do
+    g = step(400 + i * 47)
+    if g then
+        assert(g.to_ms - g.from_ms <= 2000 and #g.encounter <= 8)
+        assert(g.targets[1].points[1].at_ms == g.encounter[1].at_ms)
+    end
+end
+-- x=100 处上下平台分别为 y=80/100。等距时只保留轨迹，不能把角色和怪物都吸到第一层。
+trends.reset(state)
+actor.x, actor.y, mob.x, mob.y = 100, 90, 100, 90
+g = assert(step(0))
+assert(not g.encounter[1].actor_cell_id and not g.targets[1].points[1].cell_id)
+assert(g.targets[1].points[1].distance == 0)
+actor.y, mob.y = 91, 89
+for ms = 50, 350, 50 do step(ms) end
+g = assert(step(400))
+assert(not g.encounter[1].actor_cell_id and not g.targets[1].points[1].cell_id)
+local grid = cells.grid(nav)
+assert(g.encounter[2].actor_cell_id == cells.at(grid, 1, 100).id)
+assert(g.targets[1].points[2].cell_id == cells.at(grid, 2, 100).id)
 print("hunt trends ok")
