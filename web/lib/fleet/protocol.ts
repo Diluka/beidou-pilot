@@ -16,21 +16,21 @@ export type Identity = {
 export type Band = { x_min: number; x_max: number; x_max_inclusive: boolean; assist_px: number };
 export const EMPTY: Band = { x_min: 0, x_max: 0, x_max_inclusive: false, assist_px: 0 };
 
-export type Assignment = Identity & Band & {
-  schema: 2;
+export type Platform = { terrain_version: string; platforms: string };
+export type Assignment = Identity & {
   bot_id: string;
   participants: string;
   epoch: string;
   generation: number;
   revision: number;
-  phase: "hold" | "active" | "release";
   issued_ms: number;
   lease_until_ms: number;
-};
+} & ((Band & { schema: 2; phase: "hold" | "active" | "release" }) | (Platform & { schema: 3; phase: "active" }));
 export type Ack = Record<string, unknown> & { result?: string; reason?: string | null };
 export type Sample = {
   session: string; seq: number; stamp: number; reason: string | null; applied: Ack | null;
   identity?: Identity; bounds?: [number, number]; peers?: number[]; roster?: number[];
+  platform_version?: number; terrain_version?: string;
 };
 
 export type BotInfo = Partial<Identity> & {
@@ -41,6 +41,7 @@ export type GroupInfo = {
   phase: Phase; reason: string | null; candidates: string[]; ranges: Record<string, Band>;
   generation?: number; since_ms?: number; waiting?: Record<string, number>; renewals?: number;
   sent?: Record<string, Assignment>; confirmed?: Record<string, Assignment>;
+  platforms?: Record<string, Platform>; partyRef?: string; rosterVersion?: number;
   failures?: number; retry_ms?: number | null;
 };
 export type FleetState = {
@@ -48,4 +49,5 @@ export type FleetState = {
   epoch?: string; heartbeat_ms?: number; age_ms?: number | null; stopped?: boolean;
   draining?: Record<string, Assignment | { lease_until_ms: number }>;
   owner?: "web" | "cli";
+  writer?: "bot-link" | "file";
 };

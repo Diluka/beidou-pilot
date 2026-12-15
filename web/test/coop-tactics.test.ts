@@ -1,0 +1,261 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+import { NextRequest } from "next/server.js";
+import { GET, POST } from "../app/api/fleet/[environment]/tactics/route.ts";
+import { login, sessionCookie } from "../lib/auth.ts";
+import { HuntTactics } from "../lib/coop/tactics/index.ts";
+import { refreshTactics } from "../lib/coop/tactics/refresh.ts";
+import { readTactics } from "../lib/coop/tactics/store.ts";
+import type { HuntPreview } from "../lib/coop/preview/index.ts";
+import type { Members } from "../lib/fleet/engine.ts";
+
+const terrain = "t1-1234abcd";
+const evidence: HuntPreview = {
+  mapId: 42, terrainVersion: terrain, decision: "trial", recommended: "experience", reason: "可试行", reports: [],
+  platforms: { A: { terrain_version: terrain, platforms: "1:0:100" }, B: { terrain_version: terrain, platforms: "2:0:100" } },
+};
+
+function party(stamp: number, second = 2): Members {
+  return Object.fromEntries([1, second].map((id, i) => {
+    const session = String(id).repeat(32);
+    return [i ? "dev/B" : "dev/A", { session, seq: 1, stamp, reason: null, applied: null, roster: [1, second],
+      bounds: [0, 100], platform_version: 1, terrain_version: terrain, identity: {
+        session_id: session, request_id: "local-hunt", goal_id: "home:g1", party_id: 3, map_id: 42,
+        character_id: id, scene_generation: id, party_generation: 1,
+      } }];
+  }));
+}
+
+function fixture(t: TestContext, now = Date.now()) {
+  const root = mkdtempSync(path.join(tmpdir(), "coop-tactics-"));
+  let tactics = new HuntTactics(root, "dev");
+  t.after(() => {
+    tactics.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const team = tactics.decide(party(now), now);
+  tactics.finish(now);
+  const restart = () => {
+    tactics.close();
+    tactics = new HuntTactics(root, "dev");
+    return tactics;
+  };
+  return { root, tactics, team, now, restart };
+}
+
+test("同源登录仅受理当前队伍偏好，受理不等于执行，预演查询不推进计划", async t => {
+  const { root, tactics, team, now } = fixture(t);
+  const previous = process.env;
+  process.env = { ...previous, BEIDOU_REPOSITORY_ROOT: root, BEIDOU_WEB_TOKEN: "test-token" };
+  delete process.env.BEIDOU_WEB_TOKEN_FILE;
+  delete process.env.BEIDOU_WEB_SESSION_FILE;
+  t.after(() => { process.env = previous; });
+  const origin = "https://console.example";
+  const cookie = `${sessionCookie}=${login("test-token")}`;
+  const body = { partyRef: team.partyRef, rosterVersion: team.rosterVersion, policy: "experience" };
+  const post = (selection: unknown, headers = { origin, cookie }, environment = "dev") => POST(
+    new NextRequest(`${origin}/api/fleet/${environment}/tactics`, { method: "POST", headers, body: JSON.stringify(selection) }),
+    { params: Promise.resolve({ environment }) });
+  assert.equal((await post(body, { origin, cookie: "" })).status, 401);
+  assert.equal((await post(body, { origin: "https://other.example", cookie })).status, 403);
+  assert.equal((await post(body, undefined, "other")).status, 400);
+  assert.equal((await post(body, undefined, "live")).status, 409);
+  assert.equal((await post({ ...body, policy: "focus" })).status, 400);
+  assert.equal((await post({ ...body, platforms: {} })).status, 400);
+  assert.equal((await post({ ...body, rosterVersion: 3 })).status, 409);
+  const accepted = await post(body);
+  assert.equal(accepted.status, 202);
+  assert.deepEqual(await accepted.json(), { ok: true, policy: "experience", status: "accepted" });
+  const before = tactics.current(now);
+  const view = await GET(new NextRequest(`${origin}/api/fleet/dev/tactics`, { headers: { cookie } }),
+    { params: Promise.resolve({ environment: "dev" }) });
+  assert.equal(view.status, 200);
+  const result = await view.json();
+  assert.equal(result.teams[0].version, 1);
+  assert.equal(result.teams[0].policy, "experience");
+  assert.equal(result.teams[0].plan.policy, "fixed");
+  assert.doesNotMatch(JSON.stringify(result), /local-hunt|home:g1|session_id/);
+  assert.deepEqual(tactics.current(now), before);
+  assert.equal((await post({ ...body, policy: "free" })).status, 202);
+  assert.equal(tactics.decide(party(now), now).policy, "free");
+  tactics.decide(party(now, 3), now);
+  assert.equal((await post(body)).status, 409);
+});
+
+test("重启只恢复相同狩猎的偏好；名册顺序不影响，未知、换人或新请求撤销旧控件", t => {
+  const { tactics, restart, team, now } = fixture(t);
+  const choice = { ...team, policy: "free" as const };
+  assert.ok(tactics.accept(choice, now));
+  const restarted = restart();
+  restarted.finish(now);
+  const same = party(now);
+  same["dev/B"].roster.reverse();
+  const current = restarted.decide(same, now);
+  assert.equal(current.policy, "free");
+  assert.notEqual(current.partyRef, team.partyRef);
+  assert.equal(restarted.accept(choice, now), false);
+  restarted.finish(now);
+  restarted.incomplete(same, now + 500);
+  restarted.finish(now + 500);
+  assert.deepEqual(restarted.current(now + 500), []);
+  assert.equal(restarted.accept(current, now + 500), false);
+  assert.deepEqual(restarted.decide(same, now + 1000), current);
+  assert.equal(restarted.accept(current, now + 2500), false);
+  const replacement = restarted.decide(party(now, 3), now);
+  assert.equal(replacement.policy, "fixed");
+  assert.ok(replacement.rosterVersion > current.rosterVersion);
+  restarted.accept({ ...replacement, policy: "free" }, now);
+  const other = party(now, 3);
+  other["dev/A"].identity.request_id = "next-hunt";
+  assert.equal(restarted.decide(other, now).policy, "fixed");
+  restarted.finish(now);
+  restarted.finish(now + 500);
+  assert.deepEqual(restarted.current(now + 500), []);
+});
+
+for (const policy of ["free", "experience"] as const) {
+  test(`断链一轮撤下控件与计划，原队重连只恢复 ${policy} 偏好，换人不继承`, t => {
+    const { tactics, team, now } = fixture(t);
+    const selection = { ...team, policy };
+    assert.ok(tactics.accept(selection, now));
+    tactics.record(tactics.current(now)[0], evidence, now);
+    assert.equal(tactics.decide(party(now), now).policy, policy);
+    tactics.finish(now);
+    const [old] = tactics.current(now);
+    // A link_offline scan omits decide; the last observation is still within FRESH.
+    tactics.finish(now + 500);
+    assert.deepEqual(tactics.current(now + 500), []);
+    assert.equal(tactics.accept(selection, now + 500), false);
+    tactics.record(old, evidence, now + 600);
+    const next = tactics.decide(party(now + 1000), now + 1000);
+    const [restored] = tactics.current(now + 1000);
+    assert.notEqual(next.partyRef, team.partyRef);
+    assert.equal(tactics.accept(selection, now + 1000), false);
+    assert.equal(restored.policy, policy);
+    assert.equal(restored.version, 1);
+    assert.equal(restored.preview, null);
+    assert.equal(next.policy, policy === "free" ? "free" : "fixed");
+    assert.equal(next.platforms, undefined);
+    tactics.finish(now + 1000);
+    tactics.finish(now + 1500);
+    const changed = tactics.decide(party(now + 2000, 3), now + 2000);
+    assert.equal(changed.policy, "fixed");
+    assert.equal(tactics.current(now + 2000)[0].version, 0);
+    assert.equal(tactics.accept({ ...next, policy }, now + 2000), false);
+  });
+}
+
+test("仅全员有能力且地形相符的方案进入试行；短时覆盖不足保持，部分采用失败后退回且不反复试行", t => {
+  const { tactics, team, now } = fixture(t);
+  const [before] = tactics.current(now);
+  tactics.accept({ ...team, policy: "experience" }, now);
+  tactics.record(before, evidence, now);
+  assert.equal(tactics.decide(party(now), now).policy, "fixed");
+  tactics.record(tactics.current(now)[0], evidence, now);
+  const old = party(now);
+  delete old["dev/A"].platform_version;
+  assert.equal(tactics.decide(old, now).policy, "fixed");
+  const unknown = party(now);
+  unknown["dev/B"].terrain_version = "t1-11111111";
+  assert.equal(tactics.decide(unknown, now).policy, "fixed");
+  const trial = tactics.decide(party(now), now);
+  assert.equal(trial.policy, "experience");
+  assert.deepEqual(trial.platforms, { "dev/A": evidence.platforms.A, "dev/B": evidence.platforms.B });
+  tactics.record(tactics.current(now)[0], { ...evidence, decision: "hold", platforms: {} }, now + 1000);
+  assert.deepEqual(tactics.decide(party(now + 1000), now + 1000), trial);
+  tactics.failed(team.partyRef, "band_unreachable", now + 1000);
+  tactics.record(tactics.current(now + 1000)[0], evidence, now + 2000);
+  assert.equal(tactics.decide(party(now + 2000), now + 2000).policy, "fixed");
+  assert.match(tactics.current(now + 2000)[0].plan.reason, /band_unreachable/);
+});
+
+test("实测采用后可退回自由行动，过期证据和未知地形绝不续签平台", t => {
+  const { tactics, team, now } = fixture(t);
+  tactics.accept({ ...team, policy: "experience" }, now);
+  tactics.record(tactics.current(now)[0], evidence, now);
+  tactics.decide(party(now), now);
+  const [trial] = tactics.current(now);
+  tactics.record(trial, { ...evidence, decision: "adopt" }, now + 65000);
+  assert.equal(tactics.decide(party(now + 65000), now + 65000).policy, "experience");
+  const [adopted] = tactics.current(now + 65000);
+  assert.equal(adopted.plan.trial, false);
+  tactics.record(adopted, { ...evidence, decision: "rollback", recommended: "free" }, now + 67000);
+  assert.equal(tactics.decide(party(now + 67000), now + 67000).policy, "free");
+  for (const [i, elapsed] of [5001, 1000].entries()) {
+    const start = now + 70000 + i * 10000;
+    tactics.decide(party(start), start);
+    tactics.accept({ ...team, policy: "experience" }, start);
+    tactics.record(tactics.current(start)[0], evidence, start);
+    assert.equal(tactics.decide(party(start), start).policy, "experience");
+    const samples = party(start + elapsed);
+    if (i) delete samples["dev/B"].terrain_version;
+    assert.equal(tactics.decide(samples, start + elapsed).policy, "fixed");
+  }
+});
+
+test("已采纳超过试行期后，短暂停顿保持分工，恢复清除计时，连续一个保持期缺证才退回", t => {
+  const { tactics, team, now } = fixture(t);
+  tactics.accept({ ...team, policy: "experience" }, now);
+  tactics.record(tactics.current(now)[0], evidence, now);
+  const trial = tactics.decide(party(now), now);
+  for (let second = 1; second <= 240; second++) {
+    const at = now + second * 1000;
+    const paused = second < 62 || second === 121 || second >= 180;
+    tactics.record(tactics.current(at)[0], { ...evidence, decision: paused ? "hold" : "adopt" }, at);
+    const next = tactics.decide(party(at), at);
+    if (second < 240) assert.deepEqual(next, trial);
+    else assert.equal(next.policy, "fixed");
+  }
+  assert.match(tactics.current(now + 240000)[0].plan.reason, /连续 60 秒/);
+});
+
+test("切换后不沿用上一方案的建议；试行中始终未达到共同证据门槛，最晚两分钟回退", t => {
+  const { tactics, team, now } = fixture(t);
+  const [fixed] = tactics.current(now);
+  tactics.record(fixed, evidence, now);
+  tactics.accept({ ...team, policy: "free" }, now);
+  tactics.decide(party(now + 100), now + 100);
+  tactics.accept({ ...team, policy: "experience" }, now + 100);
+  assert.equal(tactics.decide(party(now + 200), now + 200).policy, "free");
+  const start = now + 61000;
+  tactics.decide(party(start), start);
+  tactics.record(tactics.current(start)[0], evidence, start);
+  assert.equal(tactics.decide(party(start), start).policy, "experience");
+  const [trial] = tactics.current(start);
+  tactics.record(trial, { ...evidence, decision: "hold" }, start + 119000);
+  assert.equal(tactics.decide(party(start + 119000), start + 119000).policy, "experience");
+  assert.equal(tactics.decide(party(start + 120000), start + 120000).policy, "fixed");
+  assert.equal(tactics.current(start + 120000)[0].plan.rollback, true);
+});
+
+test("后台无页面也按当前角色读取共同窗口，预演 150 EXP/分不触发分区", async t => {
+  const start = Date.now() - 120000;
+  const { root, tactics } = fixture(t, start);
+  const now = start + 120000;
+  t.mock.method(Date, "now", () => now);
+  tactics.decide(party(now), now);
+  let reads = 0;
+  const refresh = () => refreshTactics(root, "dev", { async eval(environment, _script, keys) {
+    assert.equal(environment, "dev");
+    reads++;
+    const id = keys[0] === "telemetry:A:samples" ? 1 : 2;
+    const rows = Array.from({ length: 121 }, (_, i) => [`${start + i * 1000}-0`, JSON.stringify({
+      schema: 1, run: `${String(id).repeat(32)}:1`, seq: i + 1, ts_ms: start + i * 1000, elapsed_ms: i * 1000,
+      character_id: id, map_id: 42, scene_generation: id, party_id: 3, party_generation: 1, roster: "t1-abcd1234",
+      level: 42, job: 100, equipment: "eq", skill_profile: "skill", phase: "fight", mode: "coordinated", scope: "e:1",
+      policy: "fixed", participant_count: 2, positioning: false, terrain_version: terrain, platform: id,
+      exp: id === 1 ? i : Math.floor(1.5 * i),
+      platforms: [[1, 0, 100, 0, 2], [2, 0, 100, 50, 2]], edges: [],
+    }), "1"]);
+    return ["", `${now}-0`, rows.length, ...rows];
+  } });
+  await Promise.all([refresh(), refresh()]);
+  assert.equal(reads, 2);
+  const [view] = readTactics(root, "dev", now);
+  assert.equal(view.preview?.reports.find(r => r.policy === "fixed")?.perMinute, 150);
+  assert.equal(view.preview?.decision, "trial");
+  assert.equal(tactics.decide(party(now), now).policy, "fixed");
+});

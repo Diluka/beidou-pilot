@@ -597,6 +597,48 @@ do
     assert(not session.direction and not session.skill)
 end
 
+-- 上下重叠的平台。未落到指定层时即使同 X 可打也不出手，移动独立拒绝越层站位。
+do
+    local band = require("lib.hunt.band")
+    local session = scenario(scout_map)
+    session.c.party = {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
+    session.c.x = 120
+    pack(session.world.mobs, 0, 200, 1, 100)
+    pack(session.world.mobs, 10, 200, 1, 310)
+    local initial = session.step(4)
+    assert(session.skill)
+    local assignment = {request_id = initial.request_id, goal_id = initial.goal_id, map_id = initial.map_id,
+        character_id = 7, party_id = 42, party_generation = 6, participants = "7,8",
+        scene_generation = initial.scene_generation, phase = "hold", scope_seq = 1, revision = 1, deadline = 8}
+    session.publish(band.TOPIC, assignment, 9000)
+    assert(session.step(2).reason == "coord_hold" and not session.skill and not session.direction)
+    assignment.phase, assignment.scope_seq, assignment.revision = "active", 2, 2
+    assignment.platforms, assignment.terrain_version = "2:80:600", require("lib.hunt.geometry").version(scout_map)
+    session.publish(band.TOPIC, assignment, 9000)
+    local entry = session.step(2)
+    assert(entry.coord_entry and entry.y == 310 and not session.skill)
+    session.c.y, session.c.on_ground = 200, false
+    assert(session.step(3).coord_entry and not session.skill)
+    session.c.y, session.c.on_ground = 310, true
+    assert(session.step(5).phase == "fight" and session.attack.target_id == 11 and session.skill)
+    local position = session.read(protocol.state_topic("combat")).value
+    position.phase, position.x, position.y = "positioning", 250, 310
+    session.world.mobs[2].y = 100
+    session.publish(protocol.state_topic("combat"), position, 500)
+    session.move_only()
+    assert(session.read(protocol.state_topic("movement")).value.reason == "awaiting_position" and not session.direction)
+    session.world.mobs[2].y = 310
+    position.y = 100
+    session.publish(protocol.state_topic("combat"), position, 500)
+    session.move_only()
+    assert(session.read(protocol.state_topic("movement")).value.reason == "stance_outside_band" and not session.direction)
+    session.c.y = 100
+    session.fight_only()
+    assert(not session.skill)
+    session.cancel()
+    assert(not session.direction and not session.skill and session.accepts == 1 and session.moves == 1)
+end
+
 -- 复帧后不能沿用过期分区，也不能越过仍有效的队伍停手请求。
 do
     local band = require("lib.hunt.band")

@@ -1,6 +1,8 @@
 # 多角色协作：从独立狩猎到分图任务
 
-**目标设计，2026-12-14，里程碑 [#2](https://github.com/Diluka/beidou-pilot/milestone/2)。** 先用 Hunt 验证通信、统计和分工，再用分图取证、集合站位和合作解谜检验同一套机制。本文的协议、入口和验收场景是待交付约定。今天如何使用，请读[狩猎分析](HUNT_ANALYSIS.md)和[同图分区](BOT_COORDINATION_SERVICE.md)。
+**设计与验收基准，里程碑 [#2](https://github.com/Diluka/beidou-pilot/milestone/2)。** 先用 Hunt 验证通信、统计和分工，再用分图取证、集合站位和合作解谜检验同一套机制。下文的验收清单不是运行记录。部署见[协作网关](../web/lib/coop/GATEWAY.md)和[角色适配器](../cli/beidou_pilot/bot_link/README.md)，使用见[狩猎分析](HUNT_ANALYSIS.md)和[同图分区](BOT_COORDINATION_SERVICE.md)。
+
+实现入口：[事件契约](../web/lib/coop/PROTOCOL.md) · [缓存](../web/lib/coop/STORE.md) · [后台采样](../web/lib/coop/analytics/README.md) · [实时订阅](../web/lib/coop/VIEWS.md) · [任务检查点](../web/lib/coop/mission/README.md) · [战术选择](../web/lib/coop/tactics/README.md) · [分图演练](../tools/coop-drill/README.md)。分图工具只观察两个独立开发角色；机关提交只在模拟执行器中回放。
 
 **一个角色离开 Web 仍能正常玩；多个角色连上 Web 后才获得全局协作能力。** 例如三人刷一张多层图，先比较各自在哪里获得经验、花多久换层，再决定是否换区。若同一队分赴三张地图找线索，任务仍然存在，但三个场景的怪物、开关和站位绝不混在一起。这决定了系统的基本单位是一次协作任务，而不是一张地图。
 

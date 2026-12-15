@@ -1,6 +1,33 @@
 name: beidou-pilot-web
 
 services:
+  redis:
+    # Redis 8.12.0 Alpine. Only the Web backend mounts this socket; no TCP listener.
+    image: redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - redis-server
+      - --port
+      - "0"
+      - --unixsocket
+      - /data/redis.sock
+      - --unixsocketperm
+      - "666"
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - redis-socket:/data
+
   web:
     image: local/beidou-pilot-web:latest
     build:
@@ -15,6 +42,10 @@ services:
       BEIDOU_REPOSITORY_ROOT: "${BEIDOU_REPOSITORY_ROOT:?设置 beidou-pilot 主检出绝对路径}"
       BEIDOU_WEB_TOKEN_FILE: /run/secrets/beidou-web-token
       BEIDOU_WEB_SESSION_FILE: /var/lib/beidou-web/sessions.json
+      BEIDOU_REDIS_SOCKET: /run/beidou-redis/redis.sock
+      BEIDOU_COOP_PREFIX: "${BEIDOU_COOP_PREFIX:-beidou-coop}"
+      BEIDOU_COOP_DEV_NET: "${BEIDOU_COOP_DEV_NET:-10.251.240}"
+      BEIDOU_COOP_LIVE_NET: "${BEIDOU_COOP_LIVE_NET:-10.251.241}"
       GH_TOKEN_FILE: /run/secrets/beidou-github-token
       HTTP_PROXY: "${BEIDOU_BUILD_HTTP_PROXY:-}"
       HTTPS_PROXY: "${BEIDOU_BUILD_HTTPS_PROXY:-}"
@@ -25,7 +56,14 @@ services:
       - beidou-github-token
     ports:
       - "${BEIDOU_WEB_PORT:-3000}:3000"
+    networks:
+      default: {}
+      coop-dev:
+        ipv4_address: "${BEIDOU_COOP_DEV_NET:-10.251.240}.2"
+      coop-live:
+        ipv4_address: "${BEIDOU_COOP_LIVE_NET:-10.251.241}.2"
     volumes:
+      - redis-socket:/run/beidou-redis:ro
       - type: bind
         source: "${BEIDOU_WEB_STATE_DIR:?设置 Web 持久状态目录}"
         target: /var/lib/beidou-web
@@ -56,6 +94,25 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+volumes:
+  redis-socket:
+
+networks:
+  coop-dev:
+    name: "${BEIDOU_COOP_PREFIX:-beidou-coop}-dev"
+    internal: true
+    ipam:
+      config:
+        - subnet: "${BEIDOU_COOP_DEV_NET:-10.251.240}.0/24"
+          ip_range: "${BEIDOU_COOP_DEV_NET:-10.251.240}.128/25"
+  coop-live:
+    name: "${BEIDOU_COOP_PREFIX:-beidou-coop}-live"
+    internal: true
+    ipam:
+      config:
+        - subnet: "${BEIDOU_COOP_LIVE_NET:-10.251.241}.0/24"
+          ip_range: "${BEIDOU_COOP_LIVE_NET:-10.251.241}.128/25"
 
 secrets:
   beidou-web-token:

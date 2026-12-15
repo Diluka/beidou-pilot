@@ -39,11 +39,13 @@ nodes:
       - {kind: file, value: bot/lib/hunt/observations.lua, description: 观察角色、指令、实地平台和怪物，独立核实贡献奖励。}
       - {kind: file, value: bot/lib/hunt/sampling.lua, description: 按角色和狩猎请求留存样本，交接或中断不续算。}
       - {kind: file, value: web/lib/hunt-statistics.ts, description: 按连续有效区间核算收益、时间和平台间的转移。}
+      - {kind: file, value: web/lib/coop/analytics/index.ts, description: 按事件时间滚动计算，补传不重计。}
+      - {kind: file, value: web/lib/coop/preview/windows.ts, description: 比较共同有效区间，秒级观察舍弃无法归因的边界增量，不把其他战术用时算成交接。}
       - {kind: file, value: web/app/hunt-analysis.tsx, description: 可查看当前和历史狩猎，不依赖网页常开。}
   - id: hunt.coordination
     kind: scenario
     name: 多角色同图分区狩猎
-    summary: 游戏内同队、同图且互见的狩猎角色自动分区，主区无缝相接；主区空闲才补打边界怪。
+    summary: 同图互见的狩猎队友可自由行动、按宽度分区或按平台分工。仅等宽分区允许边界补位。
     aliases: [botfleet, 编队, 边界补位, 协同狩猎]
     anchors:
       - {kind: document, value: docs/BOT_COORDINATION_SERVICE.md, description: 操作者入口、时间预算和协同边界。}
@@ -92,6 +94,8 @@ flows:
     steps:
       - {id: request, kind: decision, name: 仍是同一轮有效狩猎吗, summary: 按主控会话、请求、角色、地图和场景区分。停止、替换或交接不延续旧轮。}
       - {id: record, kind: action, name: 在角色本地记录观察, summary: 保留角色经验与金币、贡献奖励、当前阶段、队伍条件、站位和活怪观察。写入失败不阻塞游戏动作。, notes: 只读观察会话独立于主控。贡献奖励必须匹配本轮、角色、地图和场景，过期或缺失时保持未知。站位热力另需 30 秒内三份有效奖励，不用它推断本轮击杀。}
+      - {id: upload, kind: decision, name: 后台确认收到样本了吗, summary: 无需打开页面。按来源和轮次去重，只确认已保存的序号。}
+      - {id: local, kind: action, name: 保留本地记录，恢复后补传, summary: 狩猎不等网络或存储，历史补传不能续期实时状态。}
       - {id: window, kind: decision, name: 相邻观察可以比较吗, summary: 核对时间、序号和运行条件，分别判断每项数据是否可用。}
       - {id: skip, kind: action, name: 标出缺口, summary: 不能证明的收益不填零，不能确认的区间不连接轨迹。}
       - {id: aggregate, kind: action, name: 累计有效区间, summary: 按有效时间计算速率，观察平台驻留、移动和怪物分布。}
@@ -99,7 +103,10 @@ flows:
     transitions:
       - {from: request, to: record, when: 正在狩猎}
       - {from: request, to: view, when: 停止或换轮}
-      - {from: record, to: window}
+      - {from: record, to: upload}
+      - {from: upload, to: window, when: 已确认}
+      - {from: upload, to: local, when: 未确认}
+      - {from: local, to: window}
       - {from: window, to: skip, when: 缺样或条件改变}
       - {from: window, to: aggregate, when: 证据连续}
       - {from: skip, to: view}
@@ -145,8 +152,9 @@ flows:
     steps:
       - {id: party, kind: decision, name: 在游戏中已经是队友吗, summary: 只认各端当前队号和互相包含的队伍名册。, notes: 不预设成员。邀请、血量消息或同图都不是入队证明。真人和没有在本图狩猎的角色不占分区。}
       - {id: peers, kind: decision, name: 狩猎中的队友能相互看到吗, summary: 同队同图有两至六个本地角色正在狩猎，核对地形和每份请求。, notes: 两次观察间隔至少一秒，核对各端未裁剪的玩家列表。同图号不证明同场，两端本地的队伍和场景代次可以不同。}
+      - {id: plan, kind: decision, name: 当前队伍采用哪种分工, summary: 只有一个协调者签发，切换前清退旧租期。, notes: 经验优先先对照共同覆盖、换层和交接成本，条件不足或试行不利时保留或退回等宽。断线不自动更换签发方。}
       - {id: stop, kind: decision, name: 全员都已暂停并放键吗, summary: 停止攻击，已开始的关键移动先收尾。只认本轮回执。}
-      - {id: enter, kind: decision, name: 分到主区后能实际到位吗, summary: 各自走向本区可达地点，入区途中不攻击。, notes: 主区无缝相接，切点归右。每人实际到位后就可在主区行动，全员到位才算分区稳定。}
+      - {id: enter, kind: decision, name: 分到主区后能实际到位吗, summary: 各自走向本区可达地点，入区途中不攻击。, notes: 等宽主区无缝相接，切点归右。平台分工按地形版本核实责任平台、目标、探路点和实际落点。全员到位才算稳定。}
       - {id: target, kind: decision, name: 本区有可打的主攻怪吗, summary: 先按角色原有偏好查整个主区，再看切线另一侧。}
       - {id: assist, kind: action, name: 从本区补打边界怪或等刷新, summary: 最多向相邻区看二十像素，不为此跨线追击。, notes: 边界允许共同出手。本区重新有目标时优先回来。两边都无合适目标才在主区探路或等刷新。}
       - {id: fight, kind: action, name: 在主区内选站位和目标, summary: 路线允许借道，经过邻区不接战。每次出手重新核对目标。}
@@ -156,14 +164,17 @@ flows:
     transitions:
       - {from: party, to: peers, when: 确认同队}
       - {from: party, to: solo, when: 不同队或不确定}
-      - {from: peers, to: stop, when: 确认且启用}
+      - {from: peers, to: plan, when: 确认且启用}
+      - {from: plan, to: stop, when: 等宽或平台分工}
+      - {from: plan, to: solo, when: 自由行动或无法统一签发}
       - {from: peers, to: solo, when: 不参与}
       - {from: stop, to: enter, when: 全员确认}
       - {from: stop, to: leave, when: 超时或成员变化}
       - {from: enter, to: target, when: 本端已到位}
       - {from: enter, to: leave, when: 不可达或解除}
       - {from: target, to: fight, when: 有}
-      - {from: target, to: assist, when: 无}
+      - {from: target, to: assist, when: 等宽分区且主区无目标}
+      - {from: target, to: keep, when: 责任平台无目标，区内探路或等待}
       - {from: fight, to: keep}
       - {from: assist, to: keep}
       - {from: keep, to: target, when: 有效}

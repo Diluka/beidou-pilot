@@ -53,8 +53,12 @@ export function fleetView(root: string, environment: Environment, now = Date.now
     if (confirmed.phase === "hold" && result === "hold") item.result = "hold";
     else if (confirmed.phase === "active" && (result === "active" || result === "positioning")) {
       item.result = result;
-      const { x_min, x_max, x_max_inclusive, assist_px } = confirmed;
-      item.band = { x_min, x_max, x_max_inclusive, assist_px };
+      if (confirmed.schema === 3) {
+        item.platform = { terrain_version: confirmed.terrain_version, platforms: confirmed.platforms };
+      } else {
+        const { x_min, x_max, x_max_inclusive, assist_px } = confirmed;
+        item.band = { x_min, x_max, x_max_inclusive, assist_px };
+      }
     } else continue;
     item.leaseMs = remaining;
     view.validForMs = Math.max(0, Math.min(view.validForMs, remaining - MARGIN, FRESH - bot.age_ms));

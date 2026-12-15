@@ -5,12 +5,14 @@ import {
   type Ack, type Assignment, type Band, type FleetState, type GroupInfo, type Identity, type Sample,
 } from "./protocol.ts";
 import type { FleetStore } from "./store.ts";
+import type { HuntLink } from "./remote.ts";
 
 type Member = Sample & Required<Pick<Sample, "identity" | "bounds" | "roster">>;
-type Members = Record<string, Member>;
+export type Members = Record<string, Member>;
 type Ranges = Record<string, Band>;
 type Identities = Record<string, Identity>;
-type Probe = { identities: Identities; ranges: Ranges; members: Members };
+type Strategy = Pick<GroupInfo, "platforms" | "partyRef" | "rosterVersion">;
+type Probe = { identities: Identities; ranges: Ranges; members: Members; strategy: Strategy };
 
 export function bands(left: number, right: number, n: number): Band[] {
   const width = right - left;
@@ -78,6 +80,7 @@ function activeReceipt(ack: Ack | null, confirmed: Assignment, sent?: Assignment
 }
 
 class Plan {
+  readonly strategy: Strategy;
   readonly generation: number;
   readonly identities: Identities;
   readonly ranges: Ranges;
@@ -89,7 +92,8 @@ class Plan {
   lastSeen: number;
   renewals = 0;
 
-  constructor(generation: number, identities: Identities, ranges: Ranges, now: number, lastSeen: number) {
+  constructor(generation: number, identities: Identities, ranges: Ranges, now: number, lastSeen: number, strategy: Strategy) {
+    this.strategy = strategy;
     this.generation = generation;
     this.identities = identities;
     this.ranges = ranges;
@@ -109,6 +113,7 @@ class Plan {
 
 export class Fleet {
   private readonly store: FleetStore;
+  private readonly link?: HuntLink;
   private readonly epoch = randomBytes(16).toString("hex");
   private generation = 0;
   private readonly revisions: Record<string, number> = {};
@@ -118,14 +123,16 @@ export class Fleet {
   private readonly draining: NonNullable<FleetState["draining"]> = {};
   private failures: Record<string, [number, number]> = {};
 
-  constructor(store: FleetStore) {
+  constructor(store: FleetStore, link?: HuntLink) {
     this.store = store;
+    this.link = link;
   }
 
   start(now: number, retry = false): void {
     this.failures = retry ? {} : this.store.loadFailures();
     this.store.saveFailures(this.failures);
     // An old epoch may have died between writes. Never adopt its acknowledgements.
+    for (const bot of this.store.discover("coord-writer.json")) this.store.transfer(bot);
     this.scan(now);
     for (const bot of this.store.discover("coord.conf")) {
       const old = this.store.residual(bot, now);
@@ -179,11 +186,16 @@ export class Fleet {
     // After leaving the party the manager stops reading this assignment. Only its exact rejection closes it.
     if (sample?.session === msg.session_id && now - sample.stamp <= FRESH &&
         ack?.result === "rejected" && ack.reason === "identity_changed" && matches(ack, msg)) return;
-    const release: Assignment = { ...msg, ...EMPTY, phase: "release", issued_ms: now, revision: msg.revision + 1 };
+    const { session_id, character_id, request_id, goal_id, map_id, scene_generation, party_id, party_generation,
+      epoch, generation, participants, lease_until_ms } = msg;
+    const release: Assignment = { schema: 2, bot_id: bot, session_id, character_id, request_id, goal_id, map_id,
+      scene_generation, party_id, party_generation, epoch, generation, participants, lease_until_ms,
+      ...EMPTY, phase: "release", issued_ms: now, revision: msg.revision + 1 };
     this.draining[bot] = release;
     if (sample?.session !== msg.session_id) return;
     try {
-      this.store.write(bot, release);
+      if (this.link && msg.epoch === this.epoch) this.link.send(release);
+      else this.store.write(bot, release);
     } catch (error) {
       // Keep the original lease barrier even when the workbench cannot accept the release.
       console.error(`${bot}: release write_failed:`, error);
@@ -194,13 +206,14 @@ export class Fleet {
     const participants = Object.keys(plan.ranges).map(bot => plan.identities[bot].character_id).join(",");
     for (const [bot, identity] of Object.entries(plan.identities)) {
       const revision = this.revisions[bot] = (this.revisions[bot] ?? 0) + 1;
-      const msg: Assignment = {
-        schema: 2, participants, bot_id: bot, ...identity, epoch: this.epoch,
-        generation: plan.generation, revision, phase, issued_ms: now, lease_until_ms: now + LEASE,
-        ...(phase === "active" ? plan.ranges[bot] : EMPTY),
-      };
+      const common = { participants, bot_id: bot, ...identity, epoch: this.epoch,
+        generation: plan.generation, revision, issued_ms: now, lease_until_ms: now + LEASE };
+      const msg: Assignment = phase === "active" && plan.strategy.platforms
+        ? { ...common, schema: 3, phase, ...plan.strategy.platforms[bot] }
+        : { ...common, schema: 2, phase, ...(phase === "active" ? plan.ranges[bot] : EMPTY) };
       try {
-        this.store.write(bot, msg);
+        if (this.link) this.link.send(msg);
+        else this.store.write(bot, msg);
       } catch (error) {
         this.event(now, plan, "write_failed", { bot, revision, error: String(error) });
         return "write_failed";
@@ -223,7 +236,10 @@ export class Fleet {
       this.release(bot, msg, now);
     }
     this.event(now, plan, "detaching", { reason, phase: plan.phase, waiting: plan.waiting(), renewals: plan.renewals });
-    if (["shutdown", "identity_changed", "members_changed", "local_override", "safety_exit"].includes(reason)) return;
+    this.link?.retire(plan.generation);
+    if (["shutdown", "identity_changed", "members_changed", "local_override", "safety_exit", "strategy_changed",
+      "free", "link_offline", "link_mismatch", "unsupported_capability"].includes(reason)) return;
+    if (plan.strategy.platforms && plan.strategy.partyRef) this.link?.tactics.failed(plan.strategy.partyRef, reason, now);
     const count = Math.min(3, (this.failures[plan.key]?.[0] ?? 0) + 1);
     this.failures[plan.key] = [count, now + 10_000 * 2 ** (count - 1)];
     this.store.saveFailures(this.failures);
@@ -237,17 +253,26 @@ export class Fleet {
     let positioning = false;
     for (const [bot, msg] of Object.entries(plan.sent)) {
       const ack = this.samples[bot].applied;
-      const current = matches(ack, msg);
+      const remote = this.link ? this.link.receipt(bot) : ack;
+      const current = matches(ack, msg) && matches(remote, msg);
       const confirmed = plan.confirmed[bot];
-      if (!ack || (!current && !matches(ack, confirmed))) {
+      // A renewal can reach one observer first. Keep the older confirmed lease
+      // until both observations describe the new revision and actual execution.
+      if (!ack || !remote || (!matches(ack, msg) && !matches(ack, confirmed)) ||
+          (!matches(remote, msg) && !matches(remote, confirmed))) {
         // An active message can supersede a hold before its new receipt arrives.
         if (confirmed === msg || !handshake) return "unconfirmed";
         continue;
       }
-      const result = ack.result;
-      if (result === "expired" || result === "rejected" || result === "released") return ack.reason || result;
+      for (const receipt of [ack, remote]) {
+        const result = receipt.result;
+        if (result === "expired" || result === "rejected" || result === "released") return receipt.reason || result;
+      }
       if (!current && confirmed.phase !== msg.phase) continue;
-      if (msg.phase === "hold" ? result !== "hold" : result !== "positioning" && result !== "active") return "unconfirmed";
+      const result = ack.result === "positioning" || remote.result === "positioning" ? "positioning" : ack.result;
+      if ([ack.result, remote.result].some(r => msg.phase === "hold" ? r !== "hold" : r !== "positioning" && r !== "active")) {
+        return "unconfirmed";
+      }
       if (current && confirmed !== msg) {
         if (!plan.renewals) {
           this.event(now, plan, "ack", { bot, revision: msg.revision, result, latency_ms: now - msg.issued_ms });
@@ -256,7 +281,9 @@ export class Fleet {
       }
       if (result === "positioning") positioning = true;
     }
-    const waiting = Object.keys(plan.waiting()).length > 0;
+    const pending = Object.keys(plan.waiting());
+    if (this.link) for (const bot of pending) this.link.retryMissing(bot, now);
+    const waiting = pending.length > 0;
     if (handshake && waiting) return null;
     const expiry = Math.min(...Object.values(plan.confirmed).map(msg => msg.lease_until_ms));
     if (plan.phase === "attaching") {
@@ -292,7 +319,8 @@ export class Fleet {
         delete this.draining[bot];
       } else if ("map_id" in msg) {
         if (fresh && ((sample.identity && !sameIdentity(msg, sample.identity)) ||
-            (msg.phase === "release" && sample.applied?.result === "released" && matches(sample.applied, msg)))) {
+            (msg.phase === "release" && sample.applied?.result === "released" && matches(sample.applied, msg) &&
+              (!this.link || msg.epoch !== this.epoch || this.link.released(msg))))) {
           delete this.draining[bot];
         } else {
           // An absent member may still own its band even after every responsive member released.
@@ -306,6 +334,7 @@ export class Fleet {
   tick(now: number, preview = false): FleetState {
     const { groups, bots } = this.scan(now);
     const draining = this.drainingGroups(now);
+    this.link?.finishDrained(now);
     const details: FleetState["groups"] = {};
     const keys = new Set([...Object.keys(groups), ...Object.keys(this.plans), ...Object.keys(this.probes), ...draining]);
     for (const group of [...keys].sort()) {
@@ -314,6 +343,18 @@ export class Fleet {
       const info: GroupInfo = { phase: "standby", candidates, ...grouping(members) };
       details[group] = info;
       if (preview) continue;
+      const strategy: Strategy = {};
+      if (this.link && (!info.reason || info.reason === "incomplete")) {
+        const conflict = this.link.compare(members, now);
+        if (conflict) info.reason = conflict;
+        else if (info.reason === "incomplete") this.link.tactics.incomplete(members, now);
+        else if (!info.reason) {
+          const { partyRef, rosterVersion, policy, platforms } = this.link.tactics.decide(members, now);
+          Object.assign(strategy, { partyRef, rosterVersion, platforms });
+          Object.assign(info, strategy);
+          if (policy === "free") info.reason = "free";
+        }
+      }
       const identities = Object.fromEntries(candidates.map(bot => [bot, members[bot].identity]));
       const lastSeen = Math.min(...Object.values(members).map(s => s.stamp));
       const { ranges } = info;
@@ -327,7 +368,8 @@ export class Fleet {
         } else if (info.reason === "incomplete") {
           info.reason = now - plan.lastSeen <= FRESH ? null : "observation_stale";
         } else if (!info.reason) {
-          if (!isDeepStrictEqual(ranges, plan.ranges)) info.reason = "bounds_conflict";
+          if (!isDeepStrictEqual(strategy, plan.strategy)) info.reason = "strategy_changed";
+          else if (!isDeepStrictEqual(ranges, plan.ranges)) info.reason = "bounds_conflict";
           else plan.lastSeen = lastSeen;
         }
         if (!info.reason) info.reason = this.advance(plan, now);
@@ -339,7 +381,7 @@ export class Fleet {
           if (busy) Object.assign(info, { phase: "detaching", reason: "previous_lease" });
           continue;
         }
-        plan = new Plan(this.generation + 1, identities, ranges, now, lastSeen);
+        plan = new Plan(this.generation + 1, identities, ranges, now, lastSeen, strategy);
         const [count, retry] = this.failures[plan.key] ?? [0, 0];
         if (count === 3 || retry > now) {
           info.reason = count === 3 ? "paused" : "backoff";
@@ -348,8 +390,9 @@ export class Fleet {
           continue;
         }
         const probe = this.probes[group];
-        if (!probe || !isDeepStrictEqual(probe.identities, identities) || !isDeepStrictEqual(probe.ranges, ranges)) {
-          this.probes[group] = { identities, ranges, members };
+        if (!probe || !isDeepStrictEqual(probe.identities, identities) || !isDeepStrictEqual(probe.ranges, ranges) ||
+            !isDeepStrictEqual(strategy, probe.strategy)) {
+          this.probes[group] = { identities, ranges, members, strategy };
           info.reason = "stabilizing";
           continue;
         }
@@ -361,8 +404,11 @@ export class Fleet {
         delete this.probes[group];
         this.generation++;
         this.plans[group] = plan;
-        this.event(now, plan, "attaching", { members: identities, ranges });
-        info.reason = this.publish(plan, "hold", now);
+        this.event(now, plan, "attaching", { members: identities, ranges, ...strategy });
+        if (this.link) {
+          info.reason = this.link.begin(this.epoch, plan.generation, members, strategy.partyRef!, strategy.rosterVersion!);
+        }
+        if (!info.reason) info.reason = this.publish(plan, "hold", now);
       }
       if (info.reason) {
         this.detach(group, now, info.reason);
@@ -370,12 +416,14 @@ export class Fleet {
         continue;
       }
       details[group] = {
-        ...info, phase: plan.phase, generation: plan.generation, since_ms: plan.since, waiting: plan.waiting(),
+        ...info, ...plan.strategy, phase: plan.phase, generation: plan.generation, since_ms: plan.since, waiting: plan.waiting(),
         sent: { ...plan.sent }, confirmed: { ...plan.confirmed }, renewals: plan.renewals, ranges: plan.ranges,
       };
     }
     if (preview) return { bots, groups: details };
-    return { epoch: this.epoch, heartbeat_ms: now, bots, groups: details, draining: { ...this.draining } };
+    this.link?.tactics.finish(now);
+    return { epoch: this.epoch, heartbeat_ms: now, bots, groups: details, draining: { ...this.draining },
+      writer: this.link ? "bot-link" : "file" };
   }
 
   status(now: number): FleetState {
@@ -424,6 +472,7 @@ export class Fleet {
     const plans = Object.values(this.plans);
     for (const plan of plans) {
       for (const [bot, msg] of Object.entries(plan.sent)) this.release(bot, msg, now);
+      this.link?.retire(plan.generation);
     }
     this.store.saveState({ epoch: this.epoch, heartbeat_ms: now, stopped: true, groups: {}, bots: {}, draining: this.draining });
     for (const plan of plans) this.event(now, plan, "detaching", { reason: "shutdown", renewals: plan.renewals });

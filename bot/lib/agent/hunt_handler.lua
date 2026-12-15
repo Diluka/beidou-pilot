@@ -105,7 +105,7 @@ local function select_field(goal, env, world, shot, options, reason)
     local s = goal.runtime
     options.best_only, options.target_scope = true, "primary"
     local best = fields.scan(s.graph, world, shot, options)[1]
-    if not best and s.band and s.band.assist_px > 0 then
+    if not best and s.band and s.band.assist_px and s.band.assist_px > 0 then
         options.target_scope = "edge"
         best = fields.scan(s.graph, world, shot, options)[1]
     end
@@ -133,7 +133,7 @@ local function select_next(goal, env, world, shot, here, options, reason)
     local waiting = s.types and "no_matching_monsters" or "no_monsters"
     for _, mob in ipairs(world.mobs) do
         if (not s.types or s.types[mob.template_id]) and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
-            and (band.inside(s.band, mob.x) or band.target(s.band, mob.x, "edge")) then
+            and (band.target(s.band, mob, "primary") or band.target(s.band, mob, "edge")) then
             waiting = "no_reachable_field"
             break
         end
@@ -322,12 +322,13 @@ local function direct(goal, env)
     if a then
         -- coord_hold 允许收尾已承诺的跨台动作；停帧后不能再依靠旧路线收尾。
         if a.phase == "hold" then return pause(goal, env, goal.recheck_at and "executor_recheck" or "coord_hold") end
+        if a.platforms and not a.zones then return pause(goal, env, "band_unreachable") end
         if s.order and s.order.reason == "band_unreachable" then return end
         local now = env.real_now or env.now
         -- 已有区内目的地的有效路线允许借道；击退离开战场或等待点则重新定位。
         routing = s.order and (s.order.phase == "travel" or s.order.phase == "scout")
             and not s.order.leave_rope and (not move or move.phase ~= "blocked" and move.phase ~= "arrived")
-        if not routing and (not band.inside(a, c.x) or not s.order and not c.on_ground) then
+        if not routing and (not band.standing(a, c) or not s.order and not c.on_ground) then
             s.entry_at = s.entry_at or now
         end
         if s.entry_at and now - s.entry_at >= ENTRY_TIMEOUT then return pause(goal, env, "band_unreachable") end
@@ -383,8 +384,12 @@ local function direct(goal, env)
     end
     local here = terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
     if not here then return pause(goal, env, "terrain_unavailable") end
+    if a and a.zones and (s.checked_from ~= here or s.checked_edges ~= s.blocked_edges) then
+        if not fields.reachable(s.graph, c, preferences(s, env)) then return pause(goal, env, "band_unreachable") end
+        s.checked_from, s.checked_edges = here, s.blocked_edges
+    end
     if s.entry_at then
-        if band.inside(a, c.x) then
+        if band.standing(a, c) then
             s.entry_at = nil
             return nearby(goal, env, c, here)
         end

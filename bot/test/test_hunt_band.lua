@@ -151,6 +151,35 @@ assert(step().reason == "monsters_incomplete" and order.scope_seq == 5)
 env.real_now, world.monsters_complete = a.deadline, true
 assert(step().reason == "nearby" and not order.scope_seq and order.region_right > 990)
 
+-- 相同 X 的上下层只有指定层允许接战、选站位和探路。临时禁边也参与本端判定。
+local function platforms(seq, text)
+    local p = assignment(seq, 0, 0)
+    p.deadline = env.real_now + 8
+    p.x_min, p.x_max, p.x_max_inclusive, p.assist_px = nil, nil, nil, nil
+    p.platforms, p.terrain_version = text, require("lib.hunt.geometry").version(nav)
+    return p
+end
+a, c.x, c.y = platforms(7, "2:200:900"), 300, 100
+world.mobs = {mob(1, 300, 100), mob(2, 450, 350), mob(3, 901, 350)}
+local down = step()
+assert(down.coord_entry and down.platform == 2 and down.y == 350 and down.x >= 200 and down.x <= 900)
+local scope = goal.runtime.band
+assert(not fields.reachable(graph, c, {band = scope, blocked = {["1:2"] = true}}))
+assert(fields.scout(graph, world, spawns, {}, {band = scope}).x == 300)
+assert(not fields.scout(graph, world, {{x=300,y=100}, {x=901,y=350}}, {}, {band = scope}))
+assert(not scan(scope, "edge"))
+local only = scan(scope, "primary")
+assert(only.count == 1 and only.ids[2] and only.platform == 2 and only.y == 350)
+c.y = 350
+assert(step().phase == "fight" and not order.coord_entry and order.platform == 2)
+c.y = 100
+assert(step().coord_entry)
+a = platforms(8, "1:0:900,3:0:900")
+assert(step().reason == "band_unreachable", "集合中部分不可达也不得认领")
+a = platforms(9, "1:0:900")
+a.terrain_version = "t1-00000000"
+assert(step().reason == "band_unreachable")
+
 -- 本区只有无法到达的高台时请求解除，不终止原 Hunt。
 nav.platforms[1].right, nav.platforms[1].segments[2] = 980, 980
 nav.platforms[2].right, nav.platforms[2].segments[2] = 980, 980

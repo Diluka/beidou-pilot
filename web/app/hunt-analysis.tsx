@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import type { HuntAnalysis, HuntReport } from "@/lib/hunt-analysis";
+import { useState } from "react";
+import type { HuntReport } from "@/lib/hunt-analysis";
+import { useCoopView } from "./use-coop-view";
 import type { MoveTargets } from "@/lib/quick-actions";
 
 const phases = { fight: "战斗", travel: "移动", wait: "等待", paused: "暂停", unknown: "未知" };
@@ -156,54 +157,19 @@ function report(run: HuntReport, targets?: MoveTargets | null) {
 export default function HuntAnalysisPanel({ roleId, targets }: { roleId: string; targets?: MoveTargets | null }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState("");
-  const [result, setResult] = useState<HuntAnalysis | string>("正在读取…");
-  useEffect(() => {
-    if (!open) return;
-    const path = roleId.split("/").map(encodeURIComponent).join("/");
-    let active = true;
-    let request: AbortController;
-    let timeout: number, next: number, expiry: number;
-    async function poll() {
-      request = new AbortController();
-      const started = Date.now();
-      timeout = window.setTimeout(() => request.abort(), 5000);
-      try {
-        const response = await fetch(`/api/workbenches/${path}/hunt-analysis`, { cache: "no-store", signal: request.signal });
-        const { ok, analysis } = await response.json() as { ok: boolean; analysis?: HuntAnalysis };
-        if (!active) return;
-        if (!response.ok || !ok || analysis?.role !== roleId) throw new Error("分析读取失败");
-        window.clearTimeout(expiry);
-        const remaining = analysis.validForMs - (Date.now() - started);
-        setResult({ ...analysis, validForMs: remaining });
-        if (remaining > 0) expiry = window.setTimeout(() => setResult({ ...analysis, validForMs: 0 }), remaining);
-      } catch {
-        if (!active) return;
-        window.clearTimeout(expiry);
-        setResult(request.signal.aborted ? "读取超时，将自动重试" : "读取失败，将自动重试");
-      }
-      window.clearTimeout(timeout);
-      next = window.setTimeout(poll, 3000);
-    }
-    void poll();
-    return () => {
-      active = false;
-      request.abort();
-      window.clearTimeout(timeout);
-      window.clearTimeout(next);
-      window.clearTimeout(expiry);
-    };
-  }, [open, roleId]);
+  const result = useCoopView("hunt", roleId, open);
 
   const analysis = typeof result !== "string" && result.role === roleId ? result : null;
   const runs = analysis?.runs ?? [];
   const run = selected ? runs.find((r) => r.id === selected) : runs[0];
   return <details className="panel hunt-analysis" onToggle={(event) => {
     setOpen(event.currentTarget.open);
-    if (!event.currentTarget.open) setResult("正在读取…");
   }}>
     <summary><strong>狩猎分析 · {roleId.split("/")[1]}</strong><span>收益、时间分布与平台热点</span></summary>
     {open && <div className="hunt-body">
       {!analysis ? <p role="status">{typeof result === "string" ? result : "正在读取…"}</p> : <>
+        {analysis.source && <p>数据来源：{analysis.source === "file" ? "本地记录" : "后台汇总"}</p>}
+        {analysis.gap && <p className="hint warning">后台采集不可用或存在缺口，仅展示可核实的记录。</p>}
         {(analysis.truncated || analysis.skipped > 0) && <p className="hint warning">
           {analysis.truncated && "历史已截断，仅显示最近记录。"}{analysis.skipped > 0 && `已跳过 ${analysis.skipped} 条无效记录。`}
         </p>}

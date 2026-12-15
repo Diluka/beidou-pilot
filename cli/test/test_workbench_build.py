@@ -106,6 +106,7 @@ class WorkbenchFixture(unittest.TestCase):
         self.entry = self.repository / "workbenches/workbench"
         self.entry.parent.mkdir(parents=True)
         shutil.copyfile(source / "workbenches/workbench", self.entry)
+        shutil.copyfile(source / "workbenches/coop-network", self.entry.parent / "coop-network")
         self.native = self.repository / "shared/lua-runtime/TickRuntime.cpp"
         self.native.parent.mkdir(parents=True)
         self.native.write_text("native version one\n")
@@ -117,7 +118,7 @@ class WorkbenchFixture(unittest.TestCase):
         self.git("init", "--initial-branch=main")
         self.git("config", "user.name", "Build contract")
         self.git("config", "user.email", "build-contract@example.invalid")
-        self.git("add", "workbenches/workbench", "shared/lua-runtime/TickRuntime.cpp", "docker/gui/Dockerfile", "docker/gui/vnc-tunnel.py")
+        self.git("add", "workbenches", "shared/lua-runtime/TickRuntime.cpp", "docker/gui/Dockerfile", "docker/gui/vnc-tunnel.py")
         self.git("commit", "-m", "fixture source")
         self.revision = self.git("rev-parse", "HEAD")
         self.default_bridge = self.directory / "default-bridge"

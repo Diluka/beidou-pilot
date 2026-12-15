@@ -335,4 +335,68 @@ tick(0.2)
 tick(0.2)
 assert(state.active_request and state.active_request.request_id ~= "hunt-a" and state.active_request.scene_generation == 4)
 assert(ctx.state.coordination.applied == stopped and stopped.request_id == "hunt-a" and stopped.scene_generation == 3)
+
+-- 继续用兼容的 hold/release；只有新端核对地形和实际站位后才可回执平台 active。
+local function platform_hold()
+    setup()
+    ctx.scene.terrain.navigation = dofile("bot/test/fixtures/synthetic.lua").navigation
+    hold()
+    local sample = tick()
+    assert(sample.platform_version == 1 and sample.terrain_version and not sample.applied)
+    assert(tick().applied.result == "hold")
+    return sample.terrain_version
+end
+local function assign_platform(revision, version, platforms, extra)
+    issue("active", revision, function(text)
+        local base = text:gsub("schema=2", "schema=3"):gsub("x_[%a_]+=[^\n]+\n", ""):gsub("assist_px=20\n", "")
+        return base .. "terrain_version=" .. version .. "\nplatforms=" .. platforms .. "\n" .. (extra or "")
+    end)
+    return tick(0.6)
+end
+local version = platform_hold()
+assert(assign_platform(2, version, "1:0:95", "x_min=0\n").applied.result == "hold")
+assert(assign_platform(2, version, "1:0:95,2:100:150").applied == nil)
+assert(assignment().phase == "active" and assignment().platforms == "1:0:95,2:100:150" and not assignment().x_min)
+adopt(3, "fight")
+actor.x, actor.y, actor.on_ground = 90, 100, false
+assert(tick().applied.result == "positioning")
+actor.on_ground, actor.y = true, 120
+assert(tick().applied.result == "positioning")
+actor.y = 100
+local applied = tick().applied
+assert(applied.result == "active" and applied.terrain_version == version and applied.platforms == assignment().platforms)
+assert(disk():find('"platform_version":1', 1, true) and disk():find('"platforms":"1:0:95,2:100:150"', 1, true))
+assign_platform(3, version, applied.platforms)
+adopt(3, "fight")
+assert(tick().applied.revision == 3 and tick().applied.result == "active")
+assert(assign_platform(4, version, "1:0:94").applied.reason == "bounds_conflict" and assignment().phase == "release")
+for _, malformed in ipairs({"2:90:150", "1:50:20", "1:0:50,1:55:95", "1:0:30,", "5:0:20", "1:00:2"}) do
+    version = platform_hold()
+    assert(assign_platform(2, version, malformed).applied.reason == "bounds_conflict", malformed)
+    assert(assignment().phase == "release" and state.active_request.kind == "hunt" and not assignment().platforms)
+end
+platform_hold()
+assert(assign_platform(2, "t1-00000000", "1:0:95").applied.reason == "bounds_conflict")
+version = platform_hold()
+assign_platform(2, version, "1:0:95")
+ctx.scene.terrain.status = "unavailable"
+assert(tick().applied.reason == "bounds_conflict" and assignment().phase == "release")
+version = platform_hold()
+assign_platform(2, version, "1:0:95")
+issue("release", 3)
+assert(tick(.6).applied.result == "released" and assignment().phase == "release")
+for _, exit in ipairs({"party", "map", "hp", "lease"}) do
+    version = platform_hold()
+    assign_platform(2, version, "1:0:95")
+    adopt(3, "fight")
+    assert(tick().applied.result == "active")
+    if exit == "party" then actor.party = {status = "none", generation = 7}
+    elseif exit == "map" then world.scene_generation = 4
+    elseif exit == "hp" then actor.hp = 30
+    else wall = wall + 8 end
+    local result = tick(.1, true).applied
+    assert(result.result == (exit == "lease" and "expired" or "rejected") and assignment().phase == "release", exit)
+    if exit == "hp" then assert(result.reason == "safety_exit") end
+    assert(tick(.6, true).applied == result and not state.coord.live)
+end
 print("coordination: ok")

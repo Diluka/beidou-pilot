@@ -4,6 +4,9 @@ import process from "node:process";
 import { Worker } from "node:worker_threads";
 import next from "next";
 import { WebSocket, WebSocketServer } from "ws";
+import { botNetwork } from "./lib/coop/bindings.ts";
+import { attachGateway, socketPath } from "./lib/coop/gateway.ts";
+import { createRuntime } from "./lib/coop/runtime.ts";
 import { createInputReleaseTracker } from "./lib/rfb-input.mjs";
 import { expectedOrigin, forwardedProtocol, parseRemotePath } from "./lib/remote-path.mjs";
 
@@ -68,8 +71,16 @@ function authenticated(request) {
   });
 }
 
-const server = http.createServer((request, response) => handle(request, response));
+const server = http.createServer((request, response) => {
+  if (botNetwork(request)) return response.writeHead(403).end();
+  return handle(request, response);
+});
+const runtime = createRuntime(repositoryRoot);
+const gateway = attachGateway(server, runtime, { root: repositoryRoot, authenticated });
+runtime.attach(gateway);
 server.on("upgrade", (request, socket, head) => {
+  if (socketPath(request.url)) return;
+  if (botNetwork(request)) return rejectUpgrade(socket, "403 Forbidden", "协作网络不提供远程控制。");
   let upgraded = false;
   void (async () => {
     if (shuttingDown) return rejectUpgrade(socket, "503 Service Unavailable", "Web 控制台正在停止。");
@@ -196,6 +207,7 @@ function startCoordinator(environment) {
   const worker = new Worker(new URL("./lib/fleet/worker.ts", import.meta.url), {
     workerData: { root: repositoryRoot, environment },
   });
+  runtime.addWorker(environment, worker);
   coordinators.add(worker);
   worker.on("error", error => console.error(`[botfleet:${environment}] 协调线程异常`, error));
   worker.once("exit", () => {
@@ -209,7 +221,8 @@ function shutdown() {
   shuttingDown = true;
   for (const worker of coordinators) worker.postMessage("stop");
   for (const session of sessions.values()) session.close(1001, "Web 控制台正在停止。");
-  server.close();
+  runtime.close();
+  void gateway.close();
   setInterval(() => {
     if (!sessions.size && !coordinators.size) process.exit(0);
   }, 50);

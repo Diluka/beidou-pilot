@@ -1,5 +1,7 @@
 -- 主控完成文件和身份校验。指挥、移动、战斗各自在本拍复核当前 Goal 和租期；
 -- 不把另一轮狩猎的约束或已过期指令带回自由狩猎。
+local terrain = require("lib.terrain")
+local geometry = require("lib.hunt.geometry")
 local M = {TOPIC = "agent.coord.assignment"}
 
 -- 原生观察和共享事实中的整数可能是浮点数。先归一化，避免把 10.0 拼进签约名单。
@@ -49,6 +51,22 @@ function M.position(a, sample)
     if index and count >= 2 then return index, count end
 end
 
+-- 共享事实只传扁平串。平台号只在本场景同版导航中有效，不能按 X 投影到另一层。
+function M.bind(a, nav)
+    if not nav or not a.terrain_version or geometry.version(nav) ~= a.terrain_version then return false end
+    local zones = {}
+    for item in (a.platforms .. ","):gmatch("([^,]*),") do
+        local index, left, right = item:match("^([1-9]%d*):(%-?%d+):(%-?%d+)$")
+        index, left, right = math.tointeger(index), math.tointeger(left), math.tointeger(right)
+        local p = nav.platforms[index]
+        if not p or zones[index] or not left or not right or left > right or left < p.left or right > p.right
+            or item ~= index .. ":" .. left .. ":" .. right then return false end
+        zones[index] = {left = left, right = right}
+    end
+    a.zones, a.navigation = zones, nav
+    return true
+end
+
 function M.current(env, task)
     local fact = env.read(M.TOPIC)
     local a = fact and fact.value
@@ -58,16 +76,39 @@ function M.current(env, task)
     if (env.real_now or env.now) >= a.deadline then return end
     if a.lease_until_ms and (os.time() + 1) * 1000 >= a.lease_until_ms then return end
     if not M.position(a, M.party(env.character)) then return end
+    if a.platforms then
+        local scene = env.scene and env.scene()
+        local nav = env.navigation and env.navigation() or scene and scene.terrain and scene.terrain.navigation
+        -- 未核实的约束仍占据本轮，指挥先停手并报告，不把范围丢失视为自由行动。
+        local local_scope = {}
+        for k, v in pairs(a) do local_scope[k] = v end
+        M.bind(local_scope, nav)
+        return local_scope
+    end
     return a
 end
 
-function M.inside(a, x)
+function M.inside(a, x, y)
+    if a and a.platforms then
+        local index, match = terrain.platform_at(a.navigation, x, y, 12, true)
+        local zone = index and a.zones[index]
+        return zone ~= nil and x >= zone.left and x <= zone.right
+            and (not match.ambiguous or match.distance < match.candidates[2].distance)
+    end
     return not a or x ~= nil and x >= a.x_min and (x < a.x_max or a.x_max_inclusive and x == a.x_max)
 end
 
+function M.standing(a, c)
+    return (not a or not a.platforms or c.on_ground == true and not c.on_rope) and M.inside(a, c.x, c.y)
+end
+
 -- 补位只扩展选怪，不扩大站位、探路或清障范围。窄区两条补位带分别向外延伸。
-function M.target(a, x, scope)
-    if scope ~= "edge" then return M.inside(a, x) end
+function M.target(a, mob, scope)
+    if not mob then return false end
+    local x = mob.x
+    -- 飞行怪没有稳定的脚下平台，不能靠与某层同高认领。
+    if a and a.platforms and (scope == "edge" or mob.can_fly) then return false end
+    if scope ~= "edge" then return M.inside(a, x, mob.y) end
     if not a or not x then return false end
     return (a.x_min ~= a.terrain_left and x >= a.x_min - a.assist_px and x < a.x_min)
         or (not a.x_max_inclusive and x >= a.x_max and x < a.x_max + a.assist_px)
@@ -76,7 +117,7 @@ end
 function M.room(a, standable)
     if not a then return standable end
     return function(x, y, tolerance)
-        return M.inside(a, x) and (not standable or standable(x, y, tolerance))
+        return M.inside(a, x, y) and (not standable or standable(x, y, tolerance))
     end
 end
 

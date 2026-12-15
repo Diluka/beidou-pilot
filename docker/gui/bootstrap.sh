@@ -69,6 +69,11 @@ fi
 cd "$CLIENT_ROOT/client"
 /opt/VirtualGL/bin/vglrun -d egl wine explorer /desktop=beidou,1920x1080 BeiDou.exe >>"$run_dir/wine.log" 2>&1 &
 game_pid=$!
+# 仅登记退出清理，不参与下方必需进程检查。离线、鉴权失败或适配器退出均不重启游戏。
+if [ "${BEIDOU_COOP:-0}" = 1 ]; then
+  PYTHONPATH="/opt/bot-link:$PYTHONPATH" python3 -P -m beidou_pilot.bot_link >>"$run_dir/bot-link.log" 2>&1 &
+  desktop_pids+=("$!")
+fi
 while true; do
   if ! kill -0 "$game_pid" 2>/dev/null; then
     wait "$game_pid"

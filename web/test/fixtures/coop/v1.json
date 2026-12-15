@@ -1,0 +1,173 @@
+{
+  "now": 1800000001000,
+  "machine": {"environment":"dev","workbench":"a","runId":"r7"},
+  "binding": {"environment":"dev","workbench":"a","runId":"r7","instanceId":"i7","characterId":7,"sessionId":"s7"},
+  "serverId": "gateway1",
+  "context": {"missionId":"m1","stageId":"search","attempt":2,"groupId":"east","rosterVersion":3,"sceneId":"c8"},
+  "assignment": {
+    "assignmentId":"plan7",
+    "assignment": {
+      "schema":2,"bot_id":"dev/a","participants":"7,8","session_id":"s7","character_id":7,"request_id":"req7","goal_id":"g7",
+      "map_id":42,"scene_generation":5,"party_id":91,"party_generation":2,"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "generation":3,"revision":4,"phase":"active","issued_ms":1800000000000,"lease_until_ms":1800000008000,
+      "x_min":-100,"x_max":100,"x_max_inclusive":false,"assist_px":20
+    }
+  },
+  "examples": [
+    {
+      "event":"fact.observed",
+      "message": {
+        "v": 1,
+        "messageId": "a-41",
+        "source": {"environment": "dev", "workbench": "a", "runId": "r7", "instanceId": "i7", "characterId": 7, "sessionId": "s7"},
+        "context": {"missionId": "m1", "stageId": "search", "attempt": 2, "groupId": "east", "rosterVersion": 3, "sceneId": "c8"},
+        "sequence": 41,
+        "observedAt": 1800000000000,
+        "expiresAt": 1800000030000,
+        "payload": {"kind": "puzzle.clue", "subject": "blue", "value": 7, "basis": "direct", "mapId": 42, "sceneGeneration": 5}
+      },
+      "variants": [
+        ["options.context.attempt",3,"stale_attempt"], ["options.binding.workbench","b","identity_mismatch"],
+        ["message.source.environment","live","identity_mismatch"], ["message.context.stageId","old","stale_attempt"],
+        ["message.context.rosterVersion",2,"stale_attempt"], ["message.context.sceneId","c7","stale_attempt"],
+        ["message.source.runId","r6","identity_mismatch"], ["message.source.instanceId","i6","identity_mismatch"],
+        ["message.source.characterId",8,"identity_mismatch"], ["message.source.sessionId","s6","identity_mismatch"],
+        ["options.lastSequence",42,"stale_sequence"], ["options.lastMessageId","a-41","duplicate"],
+        ["message.v",2,"unsupported_version"], ["message.sequence",true,"invalid_payload"],
+        ["message.payload.kind","scene.map","invalid_payload"], ["message.payload.basis","guess","invalid_payload"],
+        ["message.payload",{"kind":"scene.map","subject":"view7","value":42,"basis":"direct","mapId":42,"sceneGeneration":5},"accept"]
+      ]
+    },
+    {
+      "event":"session.hello","machine":true,
+      "message":{"v":1,"messageId":"h1","source":{"environment":"dev","workbench":"a","runId":"r7"},
+        "context":{},"sequence":1,"observedAt":1800000000000,"payload":{"capabilities":["state.update","telemetry.samples"]}},
+      "variants":[["message.payload.capabilities",["script.run"],"unsupported_capability"],["message.source.socketId","s7","invalid_payload"],
+        ["message.source.workbench","b","identity_mismatch"],["message.payload.capabilities",false,"invalid_payload"]]
+    },
+    {
+      "event":"sync.snapshot","machine":true,
+      "message":{"v":1,"messageId":"g1","source":{"environment":"dev","serverId":"gateway1"},
+        "target":{"environment":"dev","workbench":"a","runId":"r7"},"context":{},"sequence":1,"observedAt":1800000000000,
+        "payload":{"capabilities":["state.update","telemetry.samples"],"cursors":{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1":0}}},
+      "variants":[["message.source.serverId","gateway0","identity_mismatch"],["message.target.runId","r1","identity_mismatch"],
+        ["message.payload.cursors",{"r7":-1},"invalid_payload"],["options.capabilities",["state.update"],"unsupported_capability"]]
+    },
+    {
+      "event":"presence.heartbeat","machine":true,
+      "message":{"v":1,"messageId":"h2","source":{"environment":"dev","workbench":"a","runId":"r7"},
+        "context":{},"sequence":2,"observedAt":1800000000000,"expiresAt":1800000005000,"payload":{}},
+      "variants":[["message.payload",{"playing":true},"invalid_payload"],["message.expiresAt",1800000005001,"invalid_payload"],
+        ["options.lastSequence",2,"stale_sequence"],["options.now",1800000005000,"expired"]]
+    },
+    {
+      "event":"state.update",
+      "message":{"v":1,"messageId":"s1","source":{"environment":"dev","workbench":"a","runId":"r7","instanceId":"i7","characterId":7,"sessionId":"s7"},
+        "context":{},"sequence":12,"observedAt":1800000000000,"expiresAt":1800000002500,
+        "payload":{"mapId":42,"sceneGeneration":5,"x":-57.25,"y":12,"coordination":{"schema":2,"sample_seq":12,"character_id":7,"policy":"off","eligible":false,"party_status":"none","applied":null}}},
+      "variants":[["message.payload.coordination.sample_seq",11,"invalid_payload"],["message.expiresAt",1800000002501,"invalid_payload"],
+        ["message.payload.coordination.applied",{"result":"active"},"invalid_payload"],["message.payload.coordination.script","x","invalid_payload"],
+        ["message.payload.x",false,"invalid_payload"],["message.payload.coordination.party_member_ids",[1,true],"invalid_payload"],
+        ["options.binding",{"environment":"dev","workbench":"a","runId":"r7"},"identity_mismatch"],["options.now",1800000002500,"expired"]]
+    },
+    {
+      "event":"telemetry.samples","machine":true,
+      "message":{"v":1,"messageId":"t1","source":{"environment":"dev","workbench":"a","runId":"r7"},
+        "context":{},"sequence":8,"observedAt":1799999900000,
+        "payload":{"samples":[{"schema":1,"run":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1","seq":11,"ts_ms":1799999899000,"elapsed_ms":10000,"character_id":7,"map_id":42,"scene_generation":5,"mode":"solo","phase":"fight"},
+          {"schema":1,"run":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1","seq":12,"ts_ms":1799999900000,"elapsed_ms":11000,"character_id":7,"map_id":42,"scene_generation":5,"end_reason":"idle"}]}},
+      "variants":[["message.payload.samples",[],"invalid_payload"],["message.payload.samples.0.seq",0,"invalid_payload"],
+        ["message.payload.samples.0.mode","party","invalid_payload"],["message.payload.samples.0.mobs",[[1,2,513]],"invalid_payload"],
+        ["message.payload.samples.0.participant_count",3,"invalid_payload"],["message.payload.samples.0.ts_ms",1800000001001,"invalid_payload"],
+        ["message.payload.samples.0.wall_precision_ms",1000,"accept"],["message.payload.samples.0.wall_precision_ms",1,"invalid_payload"],
+        ["message.payload.samples.1.wall_precision_ms",1000,"accept"],["message.payload.samples.1.wall_precision_ms","1000","invalid_payload"],
+        ["message.payload.samples.0.edges",[[1,256]],"accept"],["message.payload.samples.0.edges",[[1,257]],"invalid_payload"],
+        ["message.payload.samples.1.character_id",8,"invalid_payload"],["message.payload.samples.1.exp",100,"invalid_payload"],
+        ["message.payload.samples.1.gap",true,"accept"],["message.payload.samples.1.gap",1,"invalid_payload"],
+        ["message.source.characterId",8,"identity_mismatch"],["message.expiresAt",1800000008000,"invalid_payload"],
+        ["message.context",{"missionId":"m1"},"invalid_payload"],["options.capabilities",[],"unsupported_capability"]]
+    },
+    {
+      "event":"barrier.ready",
+      "message":{"v":1,"messageId":"r1","source":{"environment":"dev","workbench":"a","runId":"r7","instanceId":"i7","characterId":7,"sessionId":"s7"},
+        "context":{"missionId":"m1","stageId":"search","attempt":2,"groupId":"east","rosterVersion":3,"sceneId":"c8"},
+        "sequence":9,"observedAt":1800000000000,"expiresAt":1800000002000,"payload":{"mapId":42,"sceneGeneration":5,"barrierId":"door","ready":true}},
+      "variants":[["message.payload.ready",false,"accept"],["message.payload.ready",1,"invalid_payload"],["message.context.attempt",1,"stale_attempt"],["options.now",1800000002000,"expired"]]
+    },
+    {
+      "event":"assignment.update",
+      "message":{"v":1,"messageId":"p1","source":{"environment":"dev","serverId":"gateway1"},"target":{"environment":"dev","workbench":"a","runId":"r7","instanceId":"i7","characterId":7,"sessionId":"s7"},
+        "context":{"missionId":"m1","stageId":"search","attempt":2,"groupId":"east","rosterVersion":3,"sceneId":"c8"},
+        "sequence":4,"observedAt":1800000000000,"expiresAt":1800000008000,"payload":{"assignmentId":"plan7","assignment":{
+          "schema":2,"bot_id":"dev/a","participants":"7,8","session_id":"s7","character_id":7,"request_id":"req7","goal_id":"g7",
+          "map_id":42,"scene_generation":5,"party_id":91,"party_generation":2,"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "generation":3,"revision":4,"phase":"active","issued_ms":1800000000000,"lease_until_ms":1800000008000,
+          "x_min":-100,"x_max":100,"x_max_inclusive":false,"assist_px":20}}},
+      "variants":[["message.payload.assignment.request_id","old","identity_mismatch"],["message.payload.assignment.goal_id","old","identity_mismatch"],
+        ["message.payload.assignment.party_generation",1,"identity_mismatch"],["message.payload.assignment.scene_generation",1,"identity_mismatch"],
+        ["message.payload.assignmentId","plan6","identity_mismatch"],["message.payload.assignment.epoch","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","identity_mismatch"],
+        ["message.payload.assignment.generation",2,"identity_mismatch"],["options.assignment.assignment.revision",5,"identity_mismatch"],
+        ["message.payload.assignment.script","run","invalid_payload"],["message.target.characterId",8,"identity_mismatch"],
+        ["options.lastSequence",4,"stale_sequence"],["message.expiresAt",1800000009000,"invalid_payload"],["options.now",1800000008000,"expired"],
+        ["event","assignment.execute","unsupported_event"],["options.capabilities",["state.update"],"unsupported_capability"]]
+    },
+    {
+      "event":"assignment.update",
+      "assignment":{"assignmentId":"plan7","assignment":{
+          "schema":3,"bot_id":"dev/a","participants":"7,8","session_id":"s7","character_id":7,"request_id":"req7","goal_id":"g7",
+          "map_id":42,"scene_generation":5,"party_id":91,"party_generation":2,"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "generation":3,"revision":4,"phase":"active","issued_ms":1800000000000,"lease_until_ms":1800000008000,
+          "terrain_version":"t1-abc01234","platforms":"1:-100:0,2:10:50"}},
+      "message":{"v":1,"messageId":"p3","source":{"environment":"dev","serverId":"gateway1"},"target":{"environment":"dev","workbench":"a","runId":"r7","instanceId":"i7","characterId":7,"sessionId":"s7"},
+        "context":{"missionId":"m1","stageId":"search","attempt":2,"groupId":"east","rosterVersion":3,"sceneId":"c8"},
+        "sequence":4,"observedAt":1800000000000,"expiresAt":1800000008000,"payload":{"assignmentId":"plan7","assignment":{
+          "schema":3,"bot_id":"dev/a","participants":"7,8","session_id":"s7","character_id":7,"request_id":"req7","goal_id":"g7",
+          "map_id":42,"scene_generation":5,"party_id":91,"party_generation":2,"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "generation":3,"revision":4,"phase":"active","issued_ms":1800000000000,"lease_until_ms":1800000008000,
+          "terrain_version":"t1-abc01234","platforms":"1:-100:0,2:10:50"}}},
+      "variants":[["message.payload.assignment.platforms","1:0:30,1:40:50","invalid_payload"],
+        ["message.payload.assignment.platforms","1:-0:3","invalid_payload"],["message.payload.assignment.platforms","1:00:3","invalid_payload"],
+        ["message.payload.assignment.platforms","257:0:3","invalid_payload"],
+        ["message.payload.assignment.platforms","1:30:-30","invalid_payload"],["message.payload.assignment.x_min",0,"invalid_payload"],
+        ["message.payload.assignment.terrain_version","t1-00000000","identity_mismatch"]]
+    },
+    {
+      "event":"assignment.cancel",
+      "assignment":{"assignmentId":"plan7","assignment":{
+          "schema":2,"bot_id":"dev/a","participants":"7,8","session_id":"s7","character_id":7,"request_id":"req7","goal_id":"g7",
+          "map_id":42,"scene_generation":5,"party_id":91,"party_generation":2,"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "generation":3,"revision":5,"phase":"release","issued_ms":1800000000000,"lease_until_ms":1800000008000,
+          "x_min":0,"x_max":0,"x_max_inclusive":false,"assist_px":0}},
+      "message":{"v":1,"messageId":"p2","source":{"environment":"dev","serverId":"gateway1"},"target":{"environment":"dev","workbench":"a","runId":"r7","instanceId":"i7","characterId":7,"sessionId":"s7"},
+        "context":{"missionId":"m1","stageId":"search","attempt":2,"groupId":"east","rosterVersion":3,"sceneId":"c8"},
+        "sequence":5,"observedAt":1800000000000,"expiresAt":1800000008000,"payload":{"assignmentId":"plan7","assignment":{
+          "schema":2,"bot_id":"dev/a","participants":"7,8","session_id":"s7","character_id":7,"request_id":"req7","goal_id":"g7",
+          "map_id":42,"scene_generation":5,"party_id":91,"party_generation":2,"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "generation":3,"revision":5,"phase":"release","issued_ms":1800000000000,"lease_until_ms":1800000008000,
+          "x_min":0,"x_max":0,"x_max_inclusive":false,"assist_px":0}}},
+      "variants":[["message.payload.assignment.phase","active","invalid_payload"],["message.target.sessionId","s6","identity_mismatch"]]
+    },
+    {
+      "event":"assignment.result",
+      "message":{"v":1,"messageId":"r2","source":{"environment":"dev","workbench":"a","runId":"r7","instanceId":"i7","characterId":7,"sessionId":"s7"},
+        "context":{"missionId":"m1","stageId":"search","attempt":2,"groupId":"east","rosterVersion":3,"sceneId":"c8"},
+        "sequence":6,"observedAt":1800000000500,"expiresAt":1800000008000,"payload":{"assignmentId":"plan7","result":"unknown","assignment":{
+          "schema":2,"bot_id":"dev/a","participants":"7,8","session_id":"s7","character_id":7,"request_id":"req7","goal_id":"g7",
+          "map_id":42,"scene_generation":5,"party_id":91,"party_generation":2,"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "generation":3,"revision":4,"phase":"active","issued_ms":1800000000000,"lease_until_ms":1800000008000,
+          "x_min":-100,"x_max":100,"x_max_inclusive":false,"assist_px":20}}},
+      "variants":[["message.payload.result","ok","invalid_payload"],["message.payload.result","observed","accept"],["message.payload.assignment.bot_id","live/a","identity_mismatch"]]
+    },
+    {
+      "event":"fault.reported",
+      "message":{"v":1,"messageId":"f1","source":{"environment":"dev","workbench":"a","runId":"r7","instanceId":"i7","characterId":7,"sessionId":"s7"},
+        "context":{"missionId":"m1","stageId":"search","attempt":2,"groupId":"east","rosterVersion":3,"sceneId":"c8"},
+        "sequence":7,"observedAt":1800000000500,"expiresAt":1800000008000,"payload":{"assignmentId":"plan7","code":"band_unreachable","assignment":{
+          "schema":2,"bot_id":"dev/a","participants":"7,8","session_id":"s7","character_id":7,"request_id":"req7","goal_id":"g7",
+          "map_id":42,"scene_generation":5,"party_id":91,"party_generation":2,"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "generation":3,"revision":4,"phase":"active","issued_ms":1800000000000,"lease_until_ms":1800000008000,
+          "x_min":-100,"x_max":100,"x_max_inclusive":false,"assist_px":20}}},
+      "variants":[["message.payload.code","/tmp/private","invalid_payload"],["message.payload.assignment.revision",2,"identity_mismatch"]]
+    }
+  ]
+}

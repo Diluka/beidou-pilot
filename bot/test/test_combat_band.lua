@@ -120,6 +120,33 @@ e.real_now = 41
 s = e.step(.01)
 assert(s.phase == "waiting_directive" and not s.scope_seq and not e.held and e.audit.edge_sent == 2)
 
+-- 104000100 实录：右侧没有主攻目标，蓝蜗牛在 339 ms 内穿过左侧补位带再退出。
+-- 只复用观察轨迹；将切点 990 平移到 0，替身预先站在主区内，不能据此断言实机命中。
+do
+    local right = setup(500, "edge")
+    right.a.x_min, right.c.x, right.order.x = 0, 60, 60
+    right.a.participants, right.c.party.member_ids = "6,7", {6, 7}
+    right.order.region_left, right.order.region_right = -20, -1
+    right.facing = function() return "left" end
+    local elapsed = 0
+    local track = {
+        {0, 969}, {78, 975}, {127, 977}, {199, 981}, {231, 981},
+        {289, 981}, {322, 980}, {383, 977}, {417, 974}, {503, 967},
+    }
+    for _, point in ipairs(track) do
+        local at, x = point[1], point[2]
+        right.w.mobs = {mob(1, x - 990), mob(2, 945 - 990)}
+        local result = right.step((at - elapsed) / 1000)
+        elapsed = at
+        if x >= 970 then
+            assert(result.target_id == 1 and right.held and right.attack.target_scope == "edge")
+        else
+            assert(not right.held and result.target_id == 0)
+        end
+    end
+    assert(right.audit.edge_sent > 0 and right.audit.edge_violations == 0)
+end
+
 -- 目标窗口裁成 20px 后，飞行短移仍可在主区拉开；不能跨线找原本更近的站位。
 e = setup(80, "edge")
 e.order.region_left, e.order.region_right = 80, 100
@@ -216,4 +243,36 @@ for _, x in ipairs({69, 70}) do
         assert(e.casts == 0 and not s.jump_id and s.target_id == 0)
     end
 end
+-- 位置不变而上下换层也要撤键；借道层、飞行怪、离地与越出闭区间均不接战。
+nav.platforms[2] = {index = 2, left = -500, right = 980, segments = {-500, 980, 140, 140}}
+local function platform_session(phase)
+    local e = setup(100, "primary", phase)
+    e.a.x_min, e.a.x_max, e.a.x_max_inclusive, e.a.assist_px = nil, nil, nil, nil
+    e.a.platforms, e.a.terrain_version = "1:-25:90", require("lib.hunt.geometry").version(nav)
+    e.order.x, e.order.y = 90, 100
+    e.w.mobs = {mob(1, 90), mob(2, 89, nil, 140), mob(3, 91)}
+    return e
+end
+e = platform_session()
+e.task.skill_id = 2001004
+assert(e.step().target_id == 1 and e.held == 2001004)
+assert(e.attack.platform == 1 and e.attack.target_platform == 1 and e.audit.primary_violations == 0)
+e.w.mobs[1] = mob(1, 90, nil, 140)
+assert(e.step().phase == "area_empty" and not e.held)
+e.w.mobs[1] = mob(1, 90)
+e.w.mobs[1].can_fly = true
+assert(e.step().phase == "area_empty" and not e.held)
+e.w.mobs[1].can_fly, e.c.y = false, 140
+assert(e.step().reason == "outside_band" and not e.held)
+e.c.y, e.c.on_ground = 100, false
+assert(e.step().reason == "outside_band" and not e.held)
+e.c.on_ground = true
+assert(e.step().target_id == 1 and e.held)
+e.a.terrain_version = "t1-00000000"
+assert(e.step().phase == "waiting_directive" and not e.held)
+e = platform_session("travel")
+e.c.y = 140
+assert(e.step().reason == "outside_band" and not e.held)
+e.c.y, e.order.y = 100, 140
+assert(e.step().phase == "waiting_directive" and not e.held)
 print("combat band: live targets, stance, area, escort, obstruction, jump and audit ok")

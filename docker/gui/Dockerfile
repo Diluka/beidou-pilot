@@ -54,6 +54,17 @@ RUN localedef -i zh_CN -f UTF-8 zh_CN.UTF-8 \
     && install -d -o 1000 -g 1000 /work \
     && install -d -m 1777 /tmp/.X11-unix
 
+# 与运行镜像使用同一 Python，只把通信依赖复制到 bot-link 私有目录。
+FROM ${GUI_BASE_IMAGE} AS bot-link-build
+USER root
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-pip
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python3 -m pip install --target /opt/bot-link --only-binary=:all: \
+        'python-socketio[asyncio_client]==5.16.0' python-engineio==4.15.3 aiohttp==3.14.5
+
 # 应用镜像：IMG 解析器从基础镜像起编，运行层只装载 CLI、Lua 与桥工件。
 FROM ${GUI_BASE_IMAGE} AS img-parser-build
 USER root
@@ -69,6 +80,8 @@ RUN g++ -std=c++17 -O2 -fPIC -shared shared/img/ImgResources.cpp \
 FROM ${GUI_BASE_IMAGE} AS runtime
 USER root
 
+COPY --from=bot-link-build /opt/bot-link/ /opt/bot-link/
+COPY docker/gui/network/ /opt/beidou/network/
 COPY --chmod=755 docker/gui/entrypoint.sh docker/gui/bootstrap.sh docker/gui/prepare-client.sh \
     docker/gui/vnc-tunnel.py /opt/beidou/
 COPY docker/gui/chinese-fontlink.reg /opt/beidou/

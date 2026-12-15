@@ -19,12 +19,13 @@ function coordinate(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 2147483648;
 }
 
-function valid(value: unknown): value is HuntSample {
+export function isHuntSample(value: unknown): value is HuntSample {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const s = value as Record<string, unknown>;
   if (s.schema !== 1 || typeof s.run !== "string" || !/^[a-fA-F0-9]{32}:[1-9]\d{0,12}$/.test(s.run) ||
       !natural(s.character_id, 1) || !natural(s.map_id) || !natural(s.scene_generation, 1) || !natural(s.seq, 1) ||
-      !natural(s.ts_ms, 1) || s.ts_ms > 8640000000000000 || !natural(s.elapsed_ms)) return false;
+      !natural(s.ts_ms, 1) || s.ts_ms > 8640000000000000 || !natural(s.elapsed_ms) ||
+      (s.wall_precision_ms !== undefined && s.wall_precision_ms !== 1000)) return false;
   if (s.end_reason !== undefined) return typeof s.end_reason === "string" && /^[a-z0-9_:.-]{1,96}$/.test(s.end_reason);
   if (typeof s.phase !== "string" || !["fight", "travel", "wait", "paused", "unknown"].includes(s.phase) ||
       typeof s.mode !== "string" || !["solo", "party", "coordinated", "unknown"].includes(s.mode) ||
@@ -35,6 +36,15 @@ function valid(value: unknown): value is HuntSample {
   for (const key of [s.combat_task, s.scope]) {
     if (key !== undefined && (typeof key !== "string" || !/^[\w:.-]{1,96}$/.test(key))) return false;
   }
+  for (const tag of [s.terrain_version, s.equipment, s.skill_profile, s.roster]) {
+    if (tag !== undefined && (typeof tag !== "string" || !/^[\w:.-]{1,32}$/.test(tag))) return false;
+  }
+  if ((s.policy !== undefined && (typeof s.policy !== "string" || !["free", "fixed", "experience"].includes(s.policy))) ||
+      (s.participant_count !== undefined && (s.mode !== "coordinated" || !natural(s.participant_count, 2) || s.participant_count > 6)) ||
+      (s.positioning !== undefined && typeof s.positioning !== "boolean") ||
+      (s.zone !== undefined && (typeof s.zone !== "string" || !/^[0-9:.,-]{1,1024}$/.test(s.zone))) ||
+      (s.edges !== undefined && (!Array.isArray(s.edges) || s.edges.length > 512 ||
+        !s.edges.every(e => Array.isArray(e) && e.length === 2 && e.every(id => natural(id, 1) && id <= 256))))) return false;
   if (s.platforms !== undefined && (!Array.isArray(s.platforms) || s.platforms.length > 256 ||
       !s.platforms.every(p => Array.isArray(p) && p.length === 5 && natural(p[0], 1) &&
         coordinate(p[1]) && coordinate(p[2]) && p[1] <= p[2] && coordinate(p[3]) && natural(p[4])))) return false;
@@ -66,20 +76,24 @@ async function readLog(file: string) {
   }
 }
 
-export async function readHuntAnalysis(root: string, environment: string, name: string, nowMs = Date.now()): Promise<HuntAnalysis> {
+export function huntRound(point: HuntSample): string {
+  return `${point.run}:${point.character_id}:${point.map_id}:${point.scene_generation}`;
+}
+
+export async function readHuntAnalysis(root: string, environment: string, name: string, nowMs = Date.now(),
+  telemetry?: { samples: readonly HuntSample[]; live: ReadonlySet<string> }): Promise<HuntAnalysis> {
   const role = parseRole(environment, name);
   const result: HuntAnalysis = { role: role.id, validForMs: 0, runs: [], skipped: 0, truncated: false };
   const folder = path.join(await realpath(root), "private/workbenches", role.id, "bot");
   const actual = await realpath(folder).catch(error => {
     if (error.code !== "ENOENT") throw error;
   });
-  if (!actual) return result;
-  if (actual !== folder) throw new Error("角色目录不能指向其他工作台。");
+  if (actual && actual !== folder) throw new Error("角色目录不能指向其他工作台。");
 
   // Read newest first and keep only a bounded number of runs. Group by identity, not
   // by wall clock: os.time() is second-granularity and may move backwards.
   const rounds = new Map<string, HuntSample[]>();
-  for (const file of ["hunt.jsonl", "hunt.1.jsonl"]) {
+  for (const file of actual ? ["hunt.jsonl", "hunt.1.jsonl"] : []) {
     const log = await readLog(path.join(folder, file));
     if (!log) continue;
     const lines = log.split("\n");
@@ -94,8 +108,8 @@ export async function readHuntAnalysis(root: string, environment: string, name: 
         result.skipped++;
         continue;
       }
-      if (!valid(point)) { result.skipped++; continue; }
-      const key = `${point.run}:${point.character_id}:${point.map_id}:${point.scene_generation}`;
+      if (!isHuntSample(point)) { result.skipped++; continue; }
+      const key = huntRound(point);
       let round = rounds.get(key);
       if (!round) {
         if (rounds.size === HISTORY) { result.truncated = true; break; }
@@ -107,10 +121,40 @@ export async function readHuntAnalysis(root: string, environment: string, name: 
     if (result.truncated) break;
   }
 
+  // File order is authoritative across rounds, even after a clock adjustment.
+  // Recovered points fill holes inside a round, never append a second copy of it.
+  const received = new Map<string, Set<number>>();
+  if (telemetry) {
+    result.source = "redis";
+    for (const point of telemetry.samples) {
+      const key = huntRound(point);
+      let round = rounds.get(key);
+      if (!round) {
+        if (rounds.size === HISTORY) { result.truncated = true; continue; }
+        round = [];
+        rounds.set(key, round);
+      }
+      const ids = received.get(key) ?? new Set<number>();
+      ids.add(point.seq);
+      received.set(key, ids);
+      round.push(point);
+    }
+    for (const [key, points] of rounds) {
+      const ids = received.get(key);
+      if (!ids) continue;
+      if (points.some(p => !ids.has(p.seq))) result.gap = true;
+      points.sort((a, b) => b.seq - a.seq);
+    }
+  }
   let latest = true;
   for (const [key, points] of rounds) {
     const report = summarizeHunt(points.reverse(), nowMs);
     report.id = createHash("sha256").update(`${role.id}:${key}`).digest("hex").slice(0, 24);
+    if (telemetry && latest) {
+      const last = points.at(-1)!;
+      if (!received.get(key)?.has(last.seq)) result.source = "file";
+      else if (report.status === "recent" && !telemetry.live.has(`${key}:${last.seq}`)) report.status = "stale";
+    }
     if (!latest && report.status === "recent") report.status = "stale";
     latest = false;
     if (!report.samples) { result.truncated = true; continue; }
@@ -118,5 +162,6 @@ export async function readHuntAnalysis(root: string, environment: string, name: 
     if (report.partial) result.truncated = true;
     result.runs.push(report);
   }
+  if (telemetry) result.gap ||= result.source === "file" || result.skipped > 0 || result.runs.some(r => r.partial || r.gaps > 0);
   return result;
 }

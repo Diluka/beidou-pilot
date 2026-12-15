@@ -2,7 +2,7 @@
 export type HuntMode = "solo" | "party" | "coordinated" | "unknown";
 export type HuntPhase = "fight" | "travel" | "wait" | "paused" | "unknown";
 export type HuntSample = {
-  schema: 1; run: string; seq: number; ts_ms: number; elapsed_ms: number;
+  schema: 1; run: string; seq: number; ts_ms: number; elapsed_ms: number; wall_precision_ms?: 1000;
   character_id: number; map_id: number; scene_generation: number;
   end_reason?: string; // Terminal marker only. No metrics on that line.
   phase?: HuntPhase; mode?: HuntMode; party_id?: number; party_generation?: number;
@@ -16,6 +16,9 @@ export type HuntSample = {
   mobs?: [number, number, number][];
   // Static geometry repeated periodically: [platform, left, right, reference y, spawn points].
   platforms?: [number, number, number, number, number][];
+  terrain_version?: string; edges?: [number, number][];
+  equipment?: string; skill_profile?: string; roster?: string;
+  policy?: "free" | "fixed" | "experience"; positioning?: boolean; zone?: string; participant_count?: number;
   gap?: boolean; // No continuous interval from the previous sample.
 };
 
@@ -46,4 +49,6 @@ export type HuntAnalysis = {
   runs: HuntReport[]; // newest first
   skipped: number; // Malformed or incomplete records.
   truncated: boolean;
+  source?: "redis" | "file";
+  gap?: boolean; // Background collection unavailable or incomplete.
 };

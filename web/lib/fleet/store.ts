@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { LEASE, type Assignment, type Environment, type FleetState, type Identity, type Sample } from "./protocol.ts";
@@ -58,19 +59,22 @@ function regularDirectory(folder: string) {
 }
 
 function assignment(value: unknown, bot: string): value is Assignment {
-  return record(value) && identity(value) && value.schema === 2 && value.bot_id === bot &&
+  return record(value) && identity(value) && value.bot_id === bot &&
     typeof value.epoch === "string" && /^[0-9a-f]{32}$/.test(value.epoch) &&
     typeof value.participants === "string" && /^\d+(,\d+){1,5}$/.test(value.participants) &&
     positive(value.generation) && positive(value.revision) && positive(value.issued_ms) && positive(value.lease_until_ms) &&
     value.lease_until_ms > value.issued_ms && value.lease_until_ms - value.issued_ms <= LEASE &&
-    (value.phase === "hold" || value.phase === "active" || value.phase === "release") &&
-    Number.isSafeInteger(value.x_min) && Number.isSafeInteger(value.x_max) && typeof value.x_max_inclusive === "boolean" &&
-    Number.isSafeInteger(value.assist_px);
+    ((value.schema === 2 && (value.phase === "hold" || value.phase === "active" || value.phase === "release") &&
+      Number.isSafeInteger(value.x_min) && Number.isSafeInteger(value.x_max) && typeof value.x_max_inclusive === "boolean" &&
+      Number.isSafeInteger(value.assist_px) && !("platforms" in value) && !("terrain_version" in value)) ||
+     (value.schema === 3 && value.phase === "active" && text(value.terrain_version) && text(value.platforms) &&
+      !("x_min" in value) && !("x_max" in value) && !("x_max_inclusive" in value) && !("assist_px" in value)));
 }
 
 const numeric = new Set(["schema", "character_id", "map_id", "scene_generation", "party_id", "party_generation",
   "generation", "revision", "issued_ms", "lease_until_ms", "x_min", "x_max", "assist_px"]);
-const strings = new Set(["session_id", "request_id", "goal_id", "epoch", "phase", "participants", "bot_id"]);
+const strings = new Set(["session_id", "request_id", "goal_id", "epoch", "phase", "participants", "bot_id",
+  "platforms", "terrain_version"]);
 
 export class FleetStore {
   readonly directory: string;
@@ -89,15 +93,21 @@ export class FleetStore {
     }
   }
 
-  discover(filename: "state.json" | "coord.conf"): string[] {
+  discover(filename: "state.json" | "coord.conf" | "coord-writer.json"): string[] {
     if (!regularDirectory(this.workbenches)) return [];
     const bots: string[] = [];
     for (const entry of fs.readdirSync(this.workbenches, { withFileTypes: true })) {
       if (!entry.isDirectory() || !/^[\p{L}\p{N}][\p{L}\p{N}_.-]*$/u.test(entry.name)) continue;
       const folder = path.join(this.workbenches, entry.name, "bot");
-      if (fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() &&
-          !fs.lstatSync(path.join(folder, "coord.conf"), { throwIfNoEntry: false })?.isSymbolicLink() &&
-          fs.lstatSync(path.join(folder, filename), { throwIfNoEntry: false })?.isFile()) {
+      if (!fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() ||
+          fs.lstatSync(path.join(folder, "coord.conf"), { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+      const file = path.join(folder, filename);
+      const published = fs.lstatSync(file, { throwIfNoEntry: false });
+      // Wine can require remove + rename. Discover the writer through that gap, but never
+      // read its temporary file or refresh a sample's timestamp until observe sees the rename.
+      if (published?.isFile() || (!published && filename === "state.json" &&
+          (fs.lstatSync(`${file}.tmp`, { throwIfNoEntry: false })?.isFile() ||
+           fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()))) {
         bots.push(`${this.environment}/${entry.name}`);
       }
     }
@@ -148,6 +158,10 @@ export class FleetStore {
     if (!identity(who) || !Number.isFinite(state.x) || !Number.isFinite(state.y) || typeof left !== "number" ||
         typeof right !== "number" || !Number.isSafeInteger(Math.floor(left)) || !Number.isSafeInteger(Math.ceil(right))) return previous;
     sample.identity = who;
+    if (c.platform_version === 1 && text(c.terrain_version)) {
+      sample.platform_version = 1;
+      sample.terrain_version = c.terrain_version;
+    }
     sample.roster = roster;
     sample.bounds = [Math.floor(left), Math.ceil(right)];
     if (c.players_complete === true && Array.isArray(c.visible_ids) && c.visible_ids.every(Number.isSafeInteger)) {
@@ -168,7 +182,7 @@ export class FleetStore {
       else if (key === "x_max_inclusive" && /^[01]$/.test(raw)) fields[key] = raw === "1";
       else return "invalid";
     }
-    if (fields.schema !== 2 || fields.bot_id !== bot) return;
+    if ((fields.schema !== 2 && fields.schema !== 3) || fields.bot_id !== bot) return;
     if (!assignment(fields, bot) || fields.lease_until_ms > now + LEASE) return "invalid";
     return fields.lease_until_ms > now ? fields : undefined;
   }
@@ -176,8 +190,27 @@ export class FleetStore {
   write(bot: string, msg: Assignment) {
     const folder = this.folder(bot);
     if (!regularDirectory(folder)) throw new Error("工作台目录已变化");
+    if (fs.existsSync(path.join(folder, "coord-writer.json"))) throw new Error("bot-link 仍持有写权");
     const data = Object.entries(msg).map(([k, v]) => `${k}=${typeof v === "boolean" ? Number(v) : v}\n`).join("");
     replace(path.join(folder, "coord.conf"), data);
+  }
+
+  // Fence a delayed delivery across a worker crash or CLI takeover. The environment
+  // lock serializes publishers; bot-link holds this shorter lock through its rename.
+  transfer(bot: string, grant?: string) {
+    const folder = this.folder(bot);
+    if (!regularDirectory(folder)) throw new Error("工作台目录已变化");
+    const file = path.join(folder, "coord-writer.json");
+    const fd = fs.openSync(folder, fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY);
+    try {
+      const result = spawnSync("flock", ["-w", "1", "3"], { stdio: ["ignore", "ignore", "inherit", fd] });
+      if (result.error) throw result.error;
+      if (result.status !== 0) throw new Error("工作台写权交接超时");
+      if (grant) replace(file, grant);
+      else fs.unlinkSync(file);
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   event(record: Record<string, unknown>) {

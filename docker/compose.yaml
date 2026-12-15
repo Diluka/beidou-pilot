@@ -36,6 +36,7 @@ services:
       BEIDOU_QUEST_ROOT: /work/bot/quest
       BEIDOU_SUPPLY_ROOT: /work/bot/supply
       BEIDOU_WORKBENCH_ENV: ${BEIDOU_WORKBENCH_ENV:?需要已选定工作台分区}
+      BEIDOU_COOP_GATEWAY: ${BEIDOU_COOP_GATEWAY:-}
       BEIDOU_SHOP_INDEX: ${BEIDOU_SHOP_SERVER_VERSION:+/bot-data/shops/${BEIDOU_SHOP_SERVER_VERSION}.json}
       BEIDOU_SHOP_SERVER_VERSION: ${BEIDOU_SHOP_SERVER_VERSION:-}
       MAPLE_RESOURCES_CONFIG: ${CLIENT_RUNTIME_ROOT:?需要容器内实例目录}/config/resources.json
@@ -54,6 +55,12 @@ services:
       - "host.docker.internal:host-gateway"
     network_mode: ${TARGET_NETWORK:?需要工作台解析出的目标网络模式}
     volumes:
+      - type: bind
+        source: ${BEIDOU_COOP_CLIENT:-${CLIENT_ROOT}/coop}
+        target: /run/beidou-coop
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ${BEIDOU_CLIENT_DIR:?需要原客户端目录}
         target: /client

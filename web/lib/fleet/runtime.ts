@@ -4,6 +4,7 @@ import path from "node:path";
 import { Fleet } from "./engine.ts";
 import { POLL } from "./protocol.ts";
 import type { FleetStore } from "./store.ts";
+import type { HuntLink } from "./remote.ts";
 
 export class FleetBusy extends Error {}
 
@@ -25,9 +26,11 @@ function acquire(directory: string) {
   }
 }
 
-export function coordinate(store: FleetStore, retry: boolean, onError: (error: unknown) => void) {
-  const fleet = new Fleet(store);
+export function coordinate(store: FleetStore, retry: boolean, onError: (error: unknown) => void,
+                           connect?: (clock: () => number) => HuntLink) {
   const fd = acquire(store.directory);
+  let link: HuntLink | undefined;
+  let fleet: Fleet;
   const offset = Date.now() - performance.now();
   const clock = () => Math.round(performance.now() + offset);
   let stopped = false;
@@ -40,7 +43,7 @@ export function coordinate(store: FleetStore, retry: boolean, onError: (error: u
     try {
       fleet.shutdown(clock());
     } finally {
-      fs.closeSync(fd);
+      try { link?.close(); } finally { fs.closeSync(fd); }
     }
   }
 
@@ -57,9 +60,11 @@ export function coordinate(store: FleetStore, retry: boolean, onError: (error: u
   }
 
   try {
+    link = connect?.(clock);
+    fleet = new Fleet(store, link);
     fleet.start(clock(), retry);
   } catch (error) {
-    fs.closeSync(fd);
+    try { link?.close(); } finally { fs.closeSync(fd); }
     throw error;
   }
   timer = setTimeout(poll, 0);
