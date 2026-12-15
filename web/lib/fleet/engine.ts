@@ -401,10 +401,12 @@ export class Fleet {
         }
         delete this.probes[group];
         this.generation++;
-        if (this.link) this.link.begin(this.epoch, plan.generation, members, strategy.partyRef!, strategy.rosterVersion!);
         this.plans[group] = plan;
-        this.event(now, plan, "attaching", { members: identities, ranges });
-        info.reason = this.publish(plan, "hold", now);
+        this.event(now, plan, "attaching", { members: identities, ranges, ...strategy });
+        if (this.link) {
+          info.reason = this.link.begin(this.epoch, plan.generation, members, strategy.partyRef!, strategy.rosterVersion!);
+        }
+        if (!info.reason) info.reason = this.publish(plan, "hold", now);
       }
       if (info.reason) {
         this.detach(group, now, info.reason);

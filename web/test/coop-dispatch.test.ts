@@ -172,6 +172,15 @@ test("从两端到六端：能力和双路观察缺一不可，落盘与传输 A
   }
 });
 
+test("单端写权交接失败不发送任何 hold，且按原认领失败策略退避", t => {
+  const { roles, delivered, step } = replay(t);
+  step(0);
+  mkdirSync(join(roles[1].folder, "coord-writer.json"));
+  assert.equal(step(1000).reason, "write_failed");
+  assert.equal(step(500).reason, "backoff");
+  assert.equal(delivered.length, 0);
+});
+
 test("重连不能沿用旧确认，断链不自动改文件；CLI 接手先收回写权并清退最后已发租期", t => {
   const { root, roles, step, now, observers } = replay(t);
   step(0);

@@ -106,10 +106,18 @@ export class HuntLink {
       const bot = `${m.environment}/${member.source.workbench}`;
       const peer = this.observers.peers.get(bot)!;
       const assignmentId = randomUUID();
-      this.store.transfer(bot, JSON.stringify({ serverId: peer.serverId, target: member.source, epoch, generation,
-        assignmentId, context: contextFor(m, member), participants, identity: samples[bot].identity }));
+      try {
+        this.store.transfer(bot, JSON.stringify({ serverId: peer.serverId, target: member.source, epoch, generation,
+          assignmentId, context: contextFor(m, member), participants, identity: samples[bot].identity }));
+      } catch (error) {
+        // A disappearing workbench must not interrupt unrelated parties. No
+        // assignment has left this worker, even for previously granted peers.
+        this.store.event({ event: "write_failed", bot, epoch, generation, time_ms: m.changedAt, error: String(error) });
+        return "write_failed";
+      }
       this.routes.set(bot, { peer, generation, assignmentId });
     }
+    return null;
   }
 
   send(assignment: Assignment) {
