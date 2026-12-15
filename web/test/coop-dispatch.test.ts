@@ -172,6 +172,25 @@ test("从两端到六端：能力和双路观察缺一不可，落盘与传输 A
   }
 });
 
+test("单端漏收续租只补投一次原修订，旧租到期仍须整组清退", t => {
+  const { roles, delivered, step } = replay(t);
+  step(0);
+  step(1000);
+  roles.forEach(r => r.apply("hold"));
+  step(500);
+  roles.forEach(r => r.apply("active"));
+  assert.equal(step(500).phase, "steady");
+  assert.equal(step(3500).renewals, 1);
+  const missing = roles[0].latest();
+  roles[1].apply("active");
+  const before = delivered.length;
+  step(500);
+  step(500);
+  assert.deepEqual(delivered.slice(before), [missing]);
+  assert.equal(step(1500).reason, "lease_expired");
+  for (const role of roles) assert.equal(role.latest().payload.assignment.phase, "release");
+});
+
 test("单端写权交接失败不发送任何 hold，且按原认领失败策略退避", t => {
   const { roles, delivered, step } = replay(t);
   step(0);

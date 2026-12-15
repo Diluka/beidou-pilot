@@ -13,6 +13,7 @@
 
 - `hold` 的放键确认和 `active` 的入区观察均核对真实主控回执及其网络投影。写入成功、传输 ACK、单端到位均不能使全组进入 `steady`。等宽沿用 schema 2；平台仅在 `active` 使用 schema 3 的 `terrain_version` 和 `platforms`，实际责任区以 `confirmed` 为准。切换方案要先撤旧再全员 `hold`，自由行动不重发 Hunt。
 - `assignment.result` 只有在持锁 worker 核验并写入检查点后才确认；同一份结果重试不重复生效。清退期仍接收精确匹配的解除回执，记录 `release_result`。本地已解除但回执丢失时，仍按原截止保守等待；身份已明确变化则旧分工不再适用。停机无法继续收回执时由下次接管复核。
+- 实机发现过单侧漏收续租，另一侧已采纳但整组因等待旧租期而退出。下发不等于已落盘：下次轮询仍未确认时，同一连接、同一轮且本地尚未发布该修订，最多补投一次原消息（`redelivery`）。不改版本、不延长截止、不重发游戏动作。已落盘、对端变化或无法核实文件时不补投，仍按原期限清退。
 - 新鲜度 2.5 秒、租期 8 秒、剩余 4 秒续期、确认裕量 1.5 秒、连续入区上限 30 秒。断流、过期或拒绝都不能续租。长帧后的本地核验与放键仍由 Lua 负责。
 
 定向验证：在 `web/` 执行 `node --test test/coop-dispatch.test.ts test/fleet-engine.test.ts test/fleet-runtime.test.ts`，在仓库根执行 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest test.test_coop_assignment -v`。这些夹具不能证明真实游戏进展或放键。

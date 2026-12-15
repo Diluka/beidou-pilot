@@ -281,7 +281,9 @@ export class Fleet {
       }
       if (result === "positioning") positioning = true;
     }
-    const waiting = Object.keys(plan.waiting()).length > 0;
+    const pending = Object.keys(plan.waiting());
+    if (this.link) for (const bot of pending) this.link.retryMissing(bot, now);
+    const waiting = pending.length > 0;
     if (handshake && waiting) return null;
     const expiry = Math.min(...Object.values(plan.confirmed).map(msg => msg.lease_until_ms));
     if (plan.phase === "attaching") {

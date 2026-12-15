@@ -99,9 +99,15 @@ export class FleetStore {
     for (const entry of fs.readdirSync(this.workbenches, { withFileTypes: true })) {
       if (!entry.isDirectory() || !/^[\p{L}\p{N}][\p{L}\p{N}_.-]*$/u.test(entry.name)) continue;
       const folder = path.join(this.workbenches, entry.name, "bot");
-      if (fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() &&
-          !fs.lstatSync(path.join(folder, "coord.conf"), { throwIfNoEntry: false })?.isSymbolicLink() &&
-          fs.lstatSync(path.join(folder, filename), { throwIfNoEntry: false })?.isFile()) {
+      if (!fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() ||
+          fs.lstatSync(path.join(folder, "coord.conf"), { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+      const file = path.join(folder, filename);
+      const published = fs.lstatSync(file, { throwIfNoEntry: false });
+      // Wine can require remove + rename. Discover the writer through that gap, but never
+      // read its temporary file or refresh a sample's timestamp until observe sees the rename.
+      if (published?.isFile() || (!published && filename === "state.json" &&
+          (fs.lstatSync(`${file}.tmp`, { throwIfNoEntry: false })?.isFile() ||
+           fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()))) {
         bots.push(`${this.environment}/${entry.name}`);
       }
     }

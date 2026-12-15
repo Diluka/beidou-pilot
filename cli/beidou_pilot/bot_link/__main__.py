@@ -55,6 +55,7 @@ class Link:
         self.capabilities = set()
         self.reader = None
         self.last_state = 0
+        self.state_until = 0
         self.receipt: JsonObject | None = None
         self.heartbeat_at = 0
         self.retry_at = 0
@@ -102,9 +103,14 @@ class Link:
 
     async def pump(self) -> None:
         state = self.current()
+        # Wine can briefly remove state.json before renaming its replacement. Stay silent
+        # during a missed read: no synthetic logout, stale report, heartbeat or renewal.
+        if not state and clock() < self.state_until:
+            return
         source = state["source"] if state else self.machine
         if source != self.source:
             self.source = source
+            self.state_until = state["expiresAt"] if state else 0
             self.writer = AssignmentWriter(self.folder)
             self.receipt = None
             self.capabilities.clear()
@@ -119,6 +125,7 @@ class Link:
             if not ack.get("ok") and ack.get("code") != "duplicate":
                 return
             self.last_state = state["sequence"]
+            self.state_until = state["expiresAt"]
         if state and state["sequence"] == self.last_state and "assignment.result" in self.capabilities:
             # ACK 可能在新状态发布之前丢失；重试不依赖 sample_seq 再次增长。
             result = self.writer.result(state["payload"]["coordination"])

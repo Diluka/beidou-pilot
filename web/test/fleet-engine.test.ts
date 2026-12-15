@@ -524,6 +524,18 @@ test("不支持的协议、非法或单方队伍信息不能触发认领", (t) =
   for (const bot of [a, b]) assert.equal(existsSync(bot.conf), false);
 });
 
+test("主控替换状态文件的间隙不等于退队，临时文件不能刷新观察", t => {
+  const r = new Replay(t);
+  r.attach();
+  const [a, b] = r.bots;
+  writeFileSync(`${b.file}.tmp`, "{");
+  unlinkSync(b.file);
+  assert.equal(r.group(500, [a]).phase, "steady");
+  assert.equal(r.group(500).generation, 1);
+  unlinkSync(b.file);
+  assert.equal(r.group(2501, [a]).reason, "observation_stale");
+});
+
 test("动态发现工作台，移除后等旧租期结束再接纳回归角色", (t) => {
   const r = new Replay(t);
   const [a, b] = r.bots;

@@ -234,6 +234,23 @@ class LinkTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.events[-1][1]["source"], MACHINE)
         self.assertFalse(self.link.apply("assignment.update", {})["ok"])
 
+    async def test_missed_publication_does_not_rebind_or_extend_the_old_state(self):
+        await self.link.pump()
+        await self.link.pump()
+        self.events.clear()
+        with patch.object(self.link, "current", return_value=None):
+            self.clock.return_value += 500
+            await self.link.pump()
+            self.assertFalse(self.link.apply("assignment.update", {})["ok"])
+            self.assertEqual(self.events, [])
+        self.state(2, stamp=NOW + 500)
+        await self.link.pump()
+        self.assertEqual([name for name, _ in self.events], ["state.update"])
+        self.clock.return_value += 2500
+        await self.link.pump()
+        self.assertEqual(self.events[-1][0], "session.hello")
+        self.assertEqual(self.events[-1][1]["source"], MACHINE)
+
     async def test_reconnect_replays_unconfirmed_points_without_renewing_observation(self):
         (self.folder / "hunt.jsonl").write_text(point(5, gap=True))
         await self.link.pump()

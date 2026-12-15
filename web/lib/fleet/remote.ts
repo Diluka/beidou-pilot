@@ -6,7 +6,7 @@ import { MissionEngine, contextFor, sameSource, type Mission, type Plan } from "
 import type { CoopMessage } from "../coop/protocol.ts";
 import { HuntTactics } from "../coop/tactics/index.ts";
 import type { Members } from "./engine.ts";
-import type { Ack, Assignment } from "./protocol.ts";
+import { POLL, type Ack, type Assignment } from "./protocol.ts";
 import type { FleetStore } from "./store.ts";
 
 type Peer = { serverId: string; capabilities: string[]; state?: CoopMessage<"state.update"> };
@@ -32,7 +32,7 @@ export class Observers {
   }
 }
 
-type Route = { peer: Peer; assignmentId: string; generation: number };
+type Route = { peer: Peer; assignmentId: string; generation: number; pending?: Plan };
 
 export class HuntLink {
   readonly tactics: HuntTactics;
@@ -129,7 +129,31 @@ export class HuntLink {
       observedAt, expiresAt, source: { environment: m.environment, serverId: route.peer.serverId },
       target: member.source!, context: contextFor(m, member), payload: { assignmentId: route.assignmentId, assignment } }]);
     this.missions.set(generation, updated);
+    if (assignment.phase !== "release") route.pending = updated.outbox[0];
     this.post(updated.outbox[0]);
+  }
+
+  // A transport send is not a receipt. If the authorized writer still has the preceding
+  // revision after one poll, repeat the exact envelope once. Never move either deadline.
+  retryMissing(bot: string, now: number) {
+    const route = this.routes.get(bot);
+    const plan = route?.pending;
+    if (!route || !plan || now - plan.observedAt < POLL) return;
+    delete route.pending;
+    if (route.peer !== this.observers.peers.get(bot) || plan.expiresAt <= now) return;
+    let published;
+    try {
+      published = this.store.residual(bot, now);
+    } catch (error) {
+      this.store.event({ event: "redelivery_skipped", reason: "read_failed", bot, time_ms: now, error: String(error) });
+      return;
+    }
+    const next = plan.payload.assignment;
+    if (published === "invalid" || (published && (published.epoch !== next.epoch ||
+        published.generation !== next.generation || published.revision >= next.revision || published.phase === "release"))) return;
+    this.store.event({ event: "redelivery", bot, epoch: next.epoch, generation: next.generation,
+      revision: next.revision, time_ms: now });
+    this.post(plan);
   }
 
   result(message: CoopMessage<"assignment.result">) {
