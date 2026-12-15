@@ -210,9 +210,14 @@ end
 | `game.character` | 当前玩家实体：共享可移动物体的 `x/y/velocity`，以及 `id/name/level/job/hp/max_hp/mp/max_mp`；`max_hp/max_mp` 是客户端已应用装备与技能后的当前有效上限，不另以这两个字段发布基础上限；有效上限无法认证时角色观察保持未知，不回退成基础值。长字段 `strength/dexterity/intelligence/luck/ability_points/skill_points/experience` 及简写 `str/dex/int/luk/ap/sp/exp`；`movement` 是角色能力参考，`on_ground/on_rope/attacking/action_idle/native_updates` 是本角色原生事实，未知时为 `nil`；与本端可读取的角色领域事实合并。`skills` 以技能 ID 字符串为键，包含已学等级 `level`、可选的 `master_level` 以及下述资源字段。`skills_complete` 只表明已学记录是否完整；缺失或为 `false` 时表示观察不完整，不能当成未学习；`buffs` 是本地角色当前的临时状态（buff）列表，来自 GIVE_BUFF/CANCEL_BUFF 收包跟踪，每项含 `stat`（服务端 BuffStat 名）、`label`（中文名）、`value`、`buff_id`、`duration_ms`、`remaining_ms`，`buffs_status` 为 `ok` 表示数据可用，脚本续 buff 可据此判断 |
 | `game.world` | `instance_id/scene_generation/ready/in_game/map_id`；既有角色快照位置仍提供 `x/y` 和 `position={x,y}`，`facing` 沿用 `Left/Right`；`settled/dead/revive_requestable` 未知时不提供。新实体运动字段不挂在此领域，GUI `settled` 保持未知 |
 | `game.scene` | `players/monsters/npcs/projectiles/drops` 的实体列表按本端支持范围提供，各行共享可移动物体的位置与向量契约；怪物项可带 `controlled`（本端是否持有该怪物控制权）：GUI 端保持未知；集合或字段不可读保留未知，不把不支持的集合写成空列表；完整性按本端实际能力声明 |
+| `game.remote_attacks` | 本端被动收到的其他角色出手广播，按需读取当前场景最近 128 条。只说明本端观察到出手展示，不能据此确定施放位置、命中、伤害或击杀。 |
 | `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域。普通装备的 `equipment` 含 opaque `object_ref`、`body_slots`、实际实例 RUC/CUC、四维、HP/MP、攻魔、防御、命中/回避/hands/速度/跳跃、静态武器 `attack_speed`、十进制字符串 `expiration`、`instance_fingerprint`，以及 `requirements_known` 和静态 IMG `requirements={level,job,strength,dexterity,intelligence,luck,pop}`；未知要求或武器攻速不补零为已知。任务动态性仍遵循本端来源声明 |
 | `game.chat` | GUI 不提供历史快照，`status="unsupported"`；实时收发用 [context.chat](#游戏聊天) |
 | `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致，不增加窗口动作 API。tick Lua 暂无 `player.interact` 入口，GUI 的原生对话命令另行可用 |
+
+`game.remote_attacks.status="ok"` 时提供 `map_id/scene_generation/first_seq/last_seq/events`。`events` 按 `seq` 递增，每项只含序号 `seq`、本端收到至采样的毫秒数 `age_ms`、角色 ID `character_id`（未知为 `nil`）和整条广播是否解析成功 `parsed`。解析失败也占序号。领域缺失或状态非 `ok` 表示未知，不能当作空窗口。
+
+空窗口满足 `first_seq=last_seq+1`，初始为 `1/0`。换场景清空事件但序号延续。脚本应按实例、地图和场景代次重建游标；同场景只消费上次 `last_seq` 之后的事件。如果 `first_seq` 大于上次 `last_seq+1`，说明漏读了事件，不能把该时段当作完整样本。首次读取没有此前的覆盖保证。
 
 `game.character.party` 是当前 GUI 登录角色的只读队伍观察。只有 `status="joined"` 时才有正整数 `id`（游戏队号）、`leader_id`（队长角色 ID）和含本人的 `member_ids`（1～6 个角色 ID，数值升序，不表示队长或队伍槽序）。单人建队也可能是 `joined`。`status="none"` 表示登录同步完成且无队伍，或已确认退队、被踢或解散；后者的 `departure` 分别为 `leave/expel/disband`。`unknown` 或字段缺失时身份尚未确认。不能把邀请、接受请求、血量公告或同图玩家当作名册。`generation` 在成员或队伍身份变化时更新，不能跨客户端比较；普通换图或仅换队长不会重排，判断队长要比较本拍 `leader_id`。北斗 1.12 在原队长下线后可能发出未实际完成的转交通知，此时以完整名册为准。名册不表示在线、同图或正在狩猎。组队动作见 [CLI](CLI.md#游戏队伍)，不增加 Lua 指令。
 

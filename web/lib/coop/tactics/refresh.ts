@@ -18,8 +18,13 @@ export async function refreshTactics(root: string, environment: Environment, sto
         name, characterId: id.character_id, partyId: id.party_id, mapId: id.map_id, sceneGeneration: id.scene_generation,
         partyGeneration: id.party_generation, sessionId: id.session_id,
       }));
-      const preview = await readPreview(store, environment, members, now, team.plan.policy, team.plan.since,
-        team.plan.trial === true);
+      const { plan } = team;
+      const { platforms } = plan;
+      const preview = await readPreview(store, environment, members, now, plan.policy, plan.since,
+        plan.trial === true, team.policy === "auto" ? {
+          profile: plan.auto?.profile, baseline: plan.auto?.baseline, adopted: plan.auto?.adopted,
+          platforms: platforms && Object.fromEntries(team.members.map(({ name }) => [name, platforms[`${environment}/${name}`]])),
+        } : undefined);
       tactics.record(team, preview, now);
     }
   } finally {

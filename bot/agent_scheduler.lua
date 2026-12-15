@@ -111,6 +111,7 @@ local function env_of(context)
         character = context.game and context.game.character,
         observe = function() return world.observe(context) end,
         scene = function() return context.scene end,
+        players = function() return context.game.scene end,
         movement = function() return context.game.character.movement end,
         publish = function(topic, value, ttl_ms)
             if not protocol.flat(value) then return false, "invalid_value" end

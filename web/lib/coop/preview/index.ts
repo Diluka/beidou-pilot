@@ -1,27 +1,34 @@
 import type { Environment, Platform } from "../../fleet/protocol.ts";
 import type { CoopStore } from "../store.ts";
 import { partition } from "./platforms.ts";
-import { emptyReport, measure, track, type Member, type Participant, type Policy, type Report, type Track } from "./windows.ts";
+import { autoPlan, currentRisk, type AutoInput, type AutoEvidence } from "./auto.ts";
+import { emptyReport, measure, track, improves, reliable, HOLD_MS, TRIAL_MS,
+  type Member, type Participant, type Policy, type Report, type Track } from "./windows.ts";
 
-export const HOLD_MS = 60_000, TRIAL_MS = 120_000, IMPROVEMENT = 0.1;
+export { HOLD_MS, TRIAL_MS, IMPROVEMENT } from "./windows.ts";
+export type { AutoInput, AutoEvidence, AutoMember } from "./auto.ts";
 export type HuntPreview = {
   mapId: number | null; terrainVersion: string | null; platforms: Record<string, Platform>;
+  auto?: AutoEvidence;
   reports: Report[]; recommended: Policy; decision: "hold" | "trial" | "adopt" | "rollback"; reason: string;
 };
 
 export async function readPreview(store: Pick<CoopStore, "eval">, environment: Environment,
-  members: readonly Participant[], nowMs: number, current: Policy, sinceMs: number, isTrial = true): Promise<HuntPreview> {
+  members: readonly Participant[], nowMs: number, current: Policy, sinceMs: number, isTrial = true, auto?: AutoInput): Promise<HuntPreview> {
   const { readTelemetryWindow } = await import("../analytics/index.ts");
   const { huntRound } = await import("../../hunt-log.ts");
   const input = await Promise.all(members.map(async m => {
-    const { samples, live } = await readTelemetryWindow(store, environment, m.name, nowMs);
+    const { samples, live, heatLive } = await readTelemetryWindow(store, environment, m.name, nowMs);
     const last = samples.findLast(p => p.run === samples[0].run);
-    return { ...m, samples, live: !!last && live.has(`${huntRound(last)}:${last.seq}`) };
+    const heat = auto && samples.findLast(p => p.run === last?.run && p.heat);
+    return { ...m, samples, live: !!last && live.has(`${huntRound(last)}:${last.seq}`),
+      heatLive: !!heat && heatLive.has(`${huntRound(heat)}:${heat.seq}`) };
   }));
-  return previewHunt(input, nowMs, current, sinceMs, isTrial);
+  return previewHunt(input, nowMs, current, sinceMs, isTrial, auto);
 }
 
-export function previewHunt(members: readonly Member[], nowMs: number, current: Policy, sinceMs: number, isTrial = true): HuntPreview {
+export function previewHunt(members: readonly Member[], nowMs: number, current: Policy, sinceMs: number, isTrial = true,
+  auto?: AutoInput): HuntPreview {
   const fixed = emptyReport("fixed", members), free = emptyReport("free", members), trial = emptyReport("experience", members);
   const age = nowMs - sinceMs;
   const result: HuntPreview = { mapId: null, terrainVersion: null, platforms: {}, reports: [free, fixed, trial],
@@ -30,7 +37,14 @@ export function previewHunt(members: readonly Member[], nowMs: number, current: 
     ? { ...result, decision: "rollback", recommended: "fixed", reason: `试行到期，退回等宽：${reason}` }
     : { ...result, reason };
   const tracks = members.map(m => track(m, members.length)).filter((t): t is Track => !!t);
-  if (tracks.length < 2 || tracks.length !== members.length || new Set(members.map(m => m.characterId)).size !== members.length ||
+  // Another actor may be on a rope, paused or missing data. None of those
+  // conditions cancels a confirmed hazard in an already assigned zone.
+  if (auto && current === "experience") {
+    const risk = currentRisk(tracks, auto, nowMs);
+    if (risk) return { ...result, decision: "rollback", recommended: "fixed", reason: risk,
+      auto: { key: "", profile: "", changed: [], members: [], unsafe: true } };
+  }
+  if (tracks.length < 2 || tracks.length > 6 || tracks.length !== members.length || new Set(members.map(m => m.characterId)).size !== members.length ||
       new Set(members.map(m => m.name)).size !== members.length) return insufficient("角色、同轮样本或技能装备画像不完整");
   const first = tracks[0].last;
   if (tracks.some(({ last }) => last.party_id !== first.party_id || last.roster !== first.roster || last.map_id !== first.map_id)) {
@@ -42,11 +56,32 @@ export function previewHunt(members: readonly Member[], nowMs: number, current: 
     return insufficient("地形版本缺失或不一致");
   }
   result.terrainVersion = version;
-  for (const report of result.reports) measure(tracks, report, report.policy === current ? sinceMs : undefined);
+  if (auto) {
+    // Sparse publications describe only their own actor. A change in anyone's
+    // observed context starts a new common baseline, even on the same terrain.
+    for (const t of tracks) {
+      const heat = t.heat;
+      if (!heat) continue;
+      const changed = t.points.findLastIndex(p => p.heat && (p.heat.other_players !== heat.other_players ||
+        p.heat.party_relation !== heat.party_relation || p.heat.exp_sharing !== heat.exp_sharing));
+      if (changed >= 0) {
+        const first = t.points.find((p, i) => i > changed && p.heat)!;
+        t.profileSince = Math.max(t.profileSince, first.ts_ms);
+      }
+    }
+  }
+  // A long successful run must not hide a recent stall. Keep a full trial window
+  // for auto comparisons; manual previews retain their original lifetime reports.
+  const start = auto ? Math.max(sinceMs, nowMs - TRIAL_MS) : sinceMs;
+  for (const report of result.reports) measure(tracks, report, report.policy === current ? start : undefined);
   const aligned = tracks.every(({ last, at }, j) => members[j].live !== false && at.has(last.ts_ms) && last.policy === current &&
     last.scope === first.scope && last.phase !== "paused" &&
     nowMs >= last.ts_ms && nowMs - last.ts_ms <= 5000);
   if (!aligned) return insufficient("等待同一分配代次的全员新鲜样本");
+  if (auto) {
+    if (members.some(m => m.heatLive === false)) return insufficient("等待各端实时热力，补传不能触发换区");
+    return autoPlan(result, tracks, auto, version, age, isTrial && current === "experience");
+  }
   const candidate = partition(tracks, version);
   result.platforms = candidate.platforms;
   if (current === "experience" && tracks.every(t => t.last.zone && t.last.scope)) {
@@ -54,16 +89,7 @@ export function previewHunt(members: readonly Member[], nowMs: number, current: 
     result.platforms = Object.fromEntries(tracks.map(t => [t.name, { terrain_version: version, platforms: t.last.zone! }]));
   }
   if (age < HOLD_MS) return insufficient(`最短保持期 60 秒，暂不切换。${candidate.reason}`);
-  const reliable = (r: Report) => r.perMinute !== null && r.settledMs >= HOLD_MS && r.missingMs <= r.coveredMs / 4;
   if (!reliable(fixed)) return insufficient(`等宽基线缺少 60 秒共同到位观察或覆盖不足。${candidate.reason}`);
-  // Raw reports keep the common-time denominator. For decisions only, charge
-  // the initial handoff and reclaims as time with no attributable gain.
-  const improves = (a: Report, b: Report) => {
-    const proposal = a.exp! / (a.coveredMs + a.handoffMs);
-    // Uncertain baseline gains cannot be used to manufacture an advantage.
-    const ceiling = (b.exp! + b.boundaryExp) / (b.coveredMs + b.handoffMs);
-    return proposal > ceiling && proposal * 100 >= ceiling * (100 + IMPROVEMENT * 100);
-  };
   const baseline = reliable(free) && improves(free, fixed) ? free : fixed;
   if (current === "experience") {
     if (!reliable(trial)) return insufficient("等待平台方案满 60 秒共同到位且覆盖达到 80%");

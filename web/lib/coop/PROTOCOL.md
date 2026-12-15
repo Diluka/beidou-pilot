@@ -20,6 +20,19 @@
 | `fact.observed` / `barrier.ready` | 来源观察含本端地图和场景代次。线索区分直接、转述、推断；`scene.map` 只接受直接观察且值等于 `mapId`。就绪可用 `ready:false` 撤回。 |
 | `assignment.update` / `assignment.cancel` / `assignment.result` / `fault.reported` | [分工](../fleet/protocol.ts)沿用本地 `request_id、goal_id、map_id、scene_generation、party_id、party_generation、epoch、generation、revision` 等字段；`expiresAt` 与 `lease_until_ms` 一致，租期最多 8 秒。等宽和解除用 schema 2，平台范围仅用于 schema 3 的 `active`，实际地形由接收端复核。回执的 `unknown` 不等于未提交。 |
 
+## 自动分工的低频证据
+
+普通 HuntSample 仍使用 `schema=1`。可选 `hp_margin` 是本端 HP 高于本轮停手线的非负整数余量，不能大于当前 HP。`heat` 是有地形版本时的可选投影，不携带逐帧坐标、怪物号或原始攻击广播。未收到摘要不能视为空地图。偏好 `auto` 由 Web 维护，客户端仍只报告实际执行的 `free`、`fixed` 或 `experience`。
+
+`from_ms`、`to_ms` 和各末次观察均相对**本角色这一轮**的 `elapsed_ms`，最长 300000 ms。`other_players` 区分 `none/seen/incomplete`，`party_relation` 为 `teammate/non_teammate/mixed/unknown`，`exp_sharing` 目前只认 `unknown`。`cells` 最多 32 行，每行顺序见 [HuntHeatCell](../hunt-analysis.ts)：
+
+```text
+[平台号, x起点, x终点(不含), 实收覆盖ms, 实收经验, HP覆盖ms, HP下降,
+ 怪物覆盖ms, 怪数×ms, 末次实收观察ms, 末次HP观察ms, 末次怪物观察ms, 近期怪物覆盖ms, 近期怪数×ms]
+```
+
+每项各用自己的分母。覆盖为零时该项累计和时标也为零，表示未知；有覆盖、累计为零才是实测零。摘要有重叠窗口，消费时取匹配当前条件的最新一份，不跨发布版本累加，不用 A 的时标判断 B 的新鲜度。完整图及本地优先级通过 `tools/hunt-maps` 读取。
+
 ## 离线复跑
 
 从仓库根目录运行下列命令。两端测试读取同一份[合成夹具](../../test/fixtures/coop/v1.json)，每个原例预期通过，每个变体只改一个值。安装后的验证器不依赖夹具路径。

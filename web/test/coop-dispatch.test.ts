@@ -7,6 +7,7 @@ import test, { type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
 import { FleetDispatch } from "../lib/coop/dispatch.ts";
 import type { Plan } from "../lib/coop/mission/index.ts";
+import { emptyReport } from "../lib/coop/preview/windows.ts";
 import { validateEvent, type CoopMessage } from "../lib/coop/protocol.ts";
 import { Fleet } from "../lib/fleet/engine.ts";
 import type { Ack, Assignment } from "../lib/fleet/protocol.ts";
@@ -288,4 +289,54 @@ test("平台方案另用 schema 3，切自由行动只撤约，旧终态不续�
   }
   assert.equal(step(8000).reason, "free");
   assert.equal(delivered.length, 6);
+});
+
+test("默认自动换区通过原双端撤约屏障；收到全员释放再握手，试行期间续租不重发 hold", t => {
+  const { roles, link, step, now, delivered } = replay(t);
+  const terrain = "t1-12345678";
+  const platforms = Object.fromEntries(roles.map(({ bot }, i) => [bot.split("/")[1], {
+    terrain_version: terrain, platforms: `${i + 1}:0:500`,
+  }]));
+  step(0);
+  const start = now();
+  step(1000);
+  roles.forEach(r => r.apply("hold"));
+  step(500);
+  roles.forEach(r => r.apply("active"));
+  assert.equal(step(500).phase, "steady");
+  const record = (trial: boolean) => link.tactics.record(link.tactics.current(now())[0], {
+    mapId: 42, terrainVersion: terrain, platforms,
+    reports: [{ ...emptyReport("fixed", []), exp: 120, perMinute: 120, settledMs: 60000, coveredMs: 60000 }],
+    decision: trial ? "trial" : "hold", recommended: "experience", reason: "自动试行",
+    auto: { key: "one", profile: "same", changed: ["A1", "A2"], members: [] },
+  }, now());
+  while (now() - start < 70000) {
+    if (now() - start >= 60000 && (now() - start) % 2000 === 0) record(true);
+    const sent = delivered.length;
+    const group = step(1000);
+    assert.equal(group.phase, "steady", group.reason ?? "等宽基线期间分工应保持稳定");
+    if (delivered.length !== sent) roles.forEach(r => r.apply("active"));
+  }
+  record(true);
+  assert.equal(step(500).phase, "detaching");
+  roles.forEach(r => assert.equal(r.latest().payload.assignment.phase, "release"));
+  roles[0].apply("released");
+  assert.equal(step(500).reason, "previous_lease");
+  roles[1].apply("released");
+  assert.equal(step(500).reason, "stabilizing");
+  assert.equal(step(1000).phase, "attaching");
+  roles.forEach(r => r.apply("hold"));
+  record(false);
+  assert.equal(step(500).phase, "activating");
+  roles.forEach(r => {
+    assert.equal(r.latest().payload.assignment.schema, 3);
+    r.apply("active");
+  });
+  for (let i = 0; i < 8; i++) {
+    record(false);
+    const sent = delivered.length;
+    assert.equal(step(1000).phase, "steady");
+    if (delivered.length !== sent) roles.forEach(r => r.apply("active"));
+  }
+  assert.equal(delivered.filter(d => d.payload.assignment.phase === "hold").length, 4);
 });

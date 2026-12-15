@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { createAnalytics, readHuntSnapshot, readRollingStats, readTelemetry } from "../lib/coop/analytics/index.ts";
+import { createAnalytics, readHuntSnapshot, readRollingStats, readTelemetry, readTelemetryWindow } from "../lib/coop/analytics/index.ts";
 import { advance, hour, sumMetric, type Progress } from "../lib/coop/analytics/intervals.ts";
 import type { CoopMessage } from "../lib/coop/protocol.ts";
 import { CoopStore, StoreError } from "../lib/coop/store.ts";
@@ -31,6 +31,21 @@ function fixture(t: TestContext) {
   mkdirSync(bot, { recursive: true });
   return { root, bot };
 }
+
+test("热力可跨一个发布间隔，不能延长实时状态或让补传触发换区", async () => {
+  const sample = point(6);
+  sample.heat = { from_ms: 0, to_ms: 5000, other_players: "none", party_relation: "unknown", exp_sharing: "unknown", cells: [] };
+  const id = `${sample.ts_ms}-0`;
+  async function window(age: number, current: boolean) {
+    const store = { eval: async () => ["", id, 1, [id, JSON.stringify(sample), current ? "1" : "0"]] };
+    return readTelemetryWindow(store, "dev", "a", sample.ts_ms + age);
+  }
+  const result = await window(6000, true);
+  assert.equal(result.live.size, 0);
+  assert.equal(result.heatLive.size, 1);
+  assert.equal((await window(10_001, true)).heatLive.size, 0);
+  assert.equal((await window(100, false)).heatLive.size, 0);
+});
 
 test("乱序补点替换缺口；游标和有效分母不受重复、跨级、时钟倒退或未知指标污染", () => {
   const points = Array.from({ length: 66 }, (_, i) => point(i + 1));

@@ -1,6 +1,19 @@
 // Private per-workbench log format. A line is a point-in-time observation, not a delta.
 export type HuntMode = "solo" | "party" | "coordinated" | "unknown";
 export type HuntPhase = "fight" | "travel" | "wait" | "paused" | "unknown";
+// A bounded projection of the current actor's comparable heat cells, not a stream of entities.
+export type HuntHeatCell = [
+  platform: number, left: number, rightExclusive: number,
+  expMs: number, received: number, hpMs: number, hpDown: number, mobMs: number, mobCountMs: number,
+  lastExpMs: number, lastHpMs: number, lastMobMs: number, recentMobMs: number, recentMobCountMs: number,
+];
+export type HuntHeat = {
+  from_ms: number; to_ms: number;
+  other_players: "none" | "seen" | "incomplete";
+  party_relation: "teammate" | "non_teammate" | "mixed" | "unknown";
+  exp_sharing: "unknown";
+  cells: HuntHeatCell[];
+};
 export type HuntSample = {
   schema: 1; run: string; seq: number; ts_ms: number; elapsed_ms: number; wall_precision_ms?: 1000;
   character_id: number; map_id: number; scene_generation: number;
@@ -10,6 +23,7 @@ export type HuntSample = {
   level?: number; job?: number; weapon?: number; skill?: number;
   x?: number; y?: number; platform?: number; rope?: boolean;
   hp?: number; mp?: number; exp?: number; mesos?: number; ammo?: number; potions?: number;
+  hp_margin?: number; heat?: HuntHeat;
   attacks?: number; combat_task?: string;
   reward_exp?: number; reward_seq?: number;
   // Sparse complete observation: [platform (0 = unassigned), template, visible count].

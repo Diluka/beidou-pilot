@@ -30,6 +30,7 @@
 #include "NativeWeaponAttackProfile.h"
 #include "NativeCombatRewards.h"
 #include "NativeRemoteAttacks.h"
+#include "NativeRemoteAttackView.h"
 #include "NativeDeath.h"
 #include "NativeSceneTerrain.h"
 #include "NativeParty.h"
@@ -249,6 +250,9 @@ public:
 
     MapleControl::Observation ObserveDomain(const std::string& domain) const override {
         if (domain == "terrain") return BeiDouBridge::ObserveSceneTerrain(previousState, sceneDataRoot);
+        if (domain == "remote_attacks")
+            return BeiDouBridge::NativeRemoteAttacks::TickView(
+                remoteAttacks, previousState, BeiDouBridge::NativeRemoteAttacks::ReceiveHookInstalled());
         if (domain == "combat_rewards" && combatRewards.ready) {
             auto kills = MapleControl::Value::Array();
             const auto now = GetTickCount64();

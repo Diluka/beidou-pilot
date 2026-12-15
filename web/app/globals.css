@@ -1478,6 +1478,44 @@ details pre {
   color: var(--ink);
 }
 
+.tactics {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 6px 0;
+}
+
+.tactics .segmented {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.tactics button {
+  min-height: 44px;
+  padding-inline: 2px;
+}
+
+.tactics button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px var(--accent);
+  opacity: 1;
+}
+
+.tactics summary {
+  color: var(--cyan);
+  padding: 6px 0;
+}
+
+.tactics details .fleet-heading {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+  margin-top: 6px;
+}
+
+@media (max-width: 360px) {
+  .tactics .segmented {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .hunt-body,
 .hunt-metrics,
 .hunt-grid {

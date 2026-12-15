@@ -24,6 +24,7 @@ local io_module = require("lib.io")
 
 local function env_of(context, now)
     return {
+        context = context,
         bot_root = config.root(context),
         now = now,
         real_now = context.tick.time,
@@ -65,6 +66,7 @@ function main(context)
     end
     local now = protocol.active_time(context)
     if not now then
+        if context.state.combat then combat_executor.reset_encounter(context.state.combat) end
         context.game.player.stop("owned")
         return true, context.state.result
     end

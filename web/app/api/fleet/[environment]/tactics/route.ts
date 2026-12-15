@@ -11,7 +11,7 @@ function valid(value: unknown): value is Selection {
   const { partyRef, rosterVersion, policy } = value as Partial<Selection>;
   return typeof partyRef === "string" && /^[\w-]{1,64}$/.test(partyRef) &&
     typeof rosterVersion === "number" && Number.isSafeInteger(rosterVersion) && rosterVersion > 0 &&
-    (policy === "free" || policy === "fixed" || policy === "experience");
+    (policy === "auto" || policy === "free" || policy === "fixed" || policy === "experience");
 }
 
 async function handle(request: NextRequest, context: Context) {

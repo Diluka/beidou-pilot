@@ -1,0 +1,27 @@
+#!/usr/bin/env node
+// Read-only CLI: the shell controls redirection, no output file is opened here.
+import { execFileSync } from "node:child_process";
+import { dirname } from "node:path";
+import { readMaps, replayMaps } from "../web/lib/hunt-maps/read.ts";
+import { renderMaps } from "../web/lib/hunt-maps/render.ts";
+
+const args = process.argv.slice(2);
+const html = args.at(-1) === "--html";
+if (html) args.pop();
+const replay = args[0] === "--replay" && args.length === 2;
+if (!replay && (args.length !== 1 || !/^(dev|live)\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(args[0]))) {
+  console.error("用法：tools/hunt-maps dev/NAME 或 live/NAME [--html]；离线：tools/hunt-maps --replay FILE [--html]");
+  process.exitCode = args[0] === "--help" ? 0 : 2;
+} else {
+  try {
+    const [environment, name] = args[0].split("/");
+    const maps = replay ? await replayMaps(args[1]) : await readMaps(dirname(execFileSync("git",
+      ["-C", import.meta.dirname, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()), environment, name);
+    console.log(html ? renderMaps(maps) : JSON.stringify(maps, null, 2));
+  } catch {
+    // Filesystem and parser errors can include private paths or snippets of the input.
+    console.error("无法读取狩猎图。请检查工作台、文件权限、快照格式与大小；写入中请稍后重试。");
+    process.exitCode = 1;
+  }
+}

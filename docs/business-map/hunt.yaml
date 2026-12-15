@@ -2,7 +2,7 @@ schemaVersion: 1
 map:
   id: hunt
   title: 全图狩猎与动态转场
-  summary: Hunt 持续指挥，战斗和移动各自执行。转场途中持续比较战场，不使用热力图。
+  summary: 已开猎的角色按现场和分格收益选择活动区，同队成员默认自动分工。本端始终核验安全和实际可执行性。
 nodes:
   - id: hunt.loop
     kind: scenario
@@ -38,6 +38,12 @@ nodes:
       - {kind: file, value: bot/lib/observation/map_heat.lua, description: 区分角色、打法和地形，计算站位的有效时间与经验。}
       - {kind: file, value: bot/lib/hunt/observations.lua, description: 观察角色、指令、实地平台和怪物，独立核实贡献奖励。}
       - {kind: file, value: bot/lib/hunt/sampling.lua, description: 按角色和狩猎请求留存样本，交接或中断不续算。}
+      - {kind: file, value: bot/lib/hunt/heat.lua, description: 按平台区段、在场关系和有效覆盖记录怪物活动、站位压力、经验和交战。}
+      - {kind: file, value: bot/lib/hunt/trends.lua, description: 按本端短时观察整理相对轨迹、缺口与周围压力。}
+      - {kind: file, value: bot/lib/hunt/priority.lua, description: 按迫近、机会和近期压力解释顺位，不做技能与路线选择。}
+      - {kind: file, value: bot/lib/hunt/rotation.lua, description: 复核本端可比站位、实收经验和 HP 下降代理。}
+      - {kind: file, value: beidou-ijl15/ezorsia/NativeRemoteAttackView.h, description: 只读出手广播及覆盖边界，不据此推断伤害和击杀。}
+      - {kind: file, value: tools/hunt-maps, description: 用同一份本地观察输出图表和脚本可读数据。}
       - {kind: file, value: web/lib/hunt-statistics.ts, description: 按连续有效区间核算收益、时间和平台间的转移。}
       - {kind: file, value: web/lib/coop/analytics/index.ts, description: 按事件时间滚动计算，补传不重计。}
       - {kind: file, value: web/lib/coop/preview/windows.ts, description: 比较共同有效区间，秒级观察舍弃无法归因的边界增量，不把其他战术用时算成交接。}
@@ -45,12 +51,14 @@ nodes:
   - id: hunt.coordination
     kind: scenario
     name: 多角色同图分区狩猎
-    summary: 同图互见的狩猎队友可自由行动、按宽度分区或按平台分工。仅等宽分区允许边界补位。
+    summary: 同图互见的狩猎队友自动选择责任范围，允许手动指定战术。仅等宽分区允许边界补位。
     aliases: [botfleet, 编队, 边界补位, 协同狩猎]
     anchors:
       - {kind: document, value: docs/BOT_COORDINATION_SERVICE.md, description: 操作者入口、时间预算和协同边界。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativePartyFacts.h, description: 以角色实际在队名册为准；退队、解散或重组后旧计划不再有效。}
       - {kind: file, value: web/lib/fleet/engine.ts, description: 每轮按游戏队伍和地图核对互见、停手、分区、到位与租期。}
+      - {kind: file, value: web/lib/coop/tactics/index.ts, description: 确认偏好、保持期与回退，不因每次采样重分。}
+      - {kind: file, value: web/lib/coop/preview/index.ts, description: 用可比的收益和转场成本判断何时试行、保持或退回。}
       - {kind: file, value: web/lib/fleet/store.ts, description: 只发现所选环境的工作台，通过状态和分配文件与角色交换信息。}
       - {kind: file, value: web/lib/fleet/runtime.ts, description: 网页服务与独立命令共用协调逻辑和同一把环境锁。}
       - {kind: file, value: bot/lib/agent/coordination.lua, description: 本端决定是否参加，核对任务、执行体放键和实际采纳。}
@@ -94,7 +102,8 @@ flows:
     steps:
       - {id: request, kind: decision, name: 仍是同一轮有效狩猎吗, summary: 按主控会话、请求、角色、地图和场景区分。停止、替换或交接不延续旧轮。}
       - {id: record, kind: action, name: 在角色本地记录观察, summary: 保留角色经验与金币、贡献奖励、当前阶段、队伍条件、站位和活怪观察。写入失败不阻塞游戏动作。, notes: 只读观察会话独立于主控。贡献奖励必须匹配本轮、角色、地图和场景，过期或缺失时保持未知。站位热力另需 30 秒内三份有效奖励，不用它推断本轮击杀。}
-      - {id: upload, kind: decision, name: 后台确认收到样本了吗, summary: 无需打开页面。按来源和轮次去重，只确认已保存的序号。}
+      - {id: maps, kind: action, name: 区分长期站位和当前交战, summary: 近五分钟按平台分格；最近两秒按对象观察相对移动。, notes: 同一横坐标不同楼层分开。实收经验、站位损失、交战活动和怪物驻留各用自己的有效覆盖。短时压力不分摊给单怪，场景改变或断档后不续推方向。}
+      - {id: upload, kind: decision, name: 后台确认收到样本了吗, summary: 只传低频样本和分格摘要，短时目标轨迹留在本地。}
       - {id: local, kind: action, name: 保留本地记录，恢复后补传, summary: 狩猎不等网络或存储，历史补传不能续期实时状态。}
       - {id: window, kind: decision, name: 相邻观察可以比较吗, summary: 核对时间、序号和运行条件，分别判断每项数据是否可用。}
       - {id: skip, kind: action, name: 标出缺口, summary: 不能证明的收益不填零，不能确认的区间不连接轨迹。}
@@ -103,7 +112,8 @@ flows:
     transitions:
       - {from: request, to: record, when: 正在狩猎}
       - {from: request, to: view, when: 停止或换轮}
-      - {from: record, to: upload}
+      - {from: record, to: maps}
+      - {from: maps, to: upload}
       - {from: upload, to: window, when: 已确认}
       - {from: upload, to: local, when: 未确认}
       - {from: local, to: window}
@@ -121,6 +131,7 @@ flows:
       - {id: check, kind: decision, name: 现在能继续狩猎吗, summary: 检查狩猎开关、停止指令、执行体、生命、资源和现场信息。, notes: 主控和调度每秒最多约十次常规决策，移动和战斗保留三十赫兹目标频率，每次先核对主控最新意图。共同停顿先停手，按当前任务与场景重新确认。反复慢帧时只认两个当前执行会话对上一轮派发的已提交确认，重新观察选场，不沿用过期位置或攻击指令。真实缺席超过三个活动秒才判失联。关闭狩猎、停止、新命令、换图、死亡或触及 HP 下限结束本图执行并放键。只有死亡时仍在执行的狩猎可在获准复活后由主控重新安排；已因低血量停止的不重启。无可核实的攻击方式时说明原因并停止。缺蓝或缺弹且无替代技能时，只有对应的用药或补货托管已开启才暂停等待，狩猎本身不补给。怪物列表没读全就不判清空。}
       - {id: scope, kind: decision, name: 这次狩猎需要分区吗, concept: hunt.coordination, summary: 独立时全图选场；分区时先确认停手和实际入区。, notes: 角色始终自己决定如何移动、战斗和自保。协调中止只解除范围，停止或已被替换的任务不能重来。}
       - {id: local, kind: decision, name: 本区还有合适的怪吗, summary: 附近能打到的飞行怪不要求脚下有平台。, notes: 初始窗口左右各 200、上下各 120 像素。地面怪同平台优先，邻层只选当前就能打到的。飞行怪以同端资源核实，不能根据一次离地或跳跃推断。战斗按当前受击框、朝向、射程和弹道复核；飞行怪只允许在已到达的接战平台局部调整，不跨层尾追。若整区连续两次观察为空或剩余对象都受阻，再比较下一群。}
+      - {id: priority, kind: action, name: 从可执行目标中判断先后, summary: 看持续逼近、错失机会与近期压力，证据不足沿用本端打法。, notes: 排序与职业技能无关，不产生按键或站位。近不等于危险，远离不等于低收益。仍按当拍主攻偏好、责任范围和可执行性决定是否出手。}
       - {id: fight, kind: action, name: 有机会就保持攻击意图, summary: 先顺着当前方向清怪，掉层后从实际落点重新选场。, notes: 由原版决定出手和命中，观察掉血不阻塞。战斗走位也能沿路清障，不为杂怪另找站位。未偏离战场时不因别处多刷几只就折返。能覆盖多只才优先群攻，只有群攻也能出手。所有职业都可从邻台接战。只启用本职业技巧：弓手和弩手按各自的动作框与箭矢判断，单怪贴身时持续朝它攻击，未击退也不按次数退让，拉开后接射；多怪再评估站位。拳套飞侠只能在授权的战斗起跳后尝试一次初升投镖。普通导航跳跃和攀绳期间不攻击。}
       - {id: pick, kind: decision, name: 下一群在哪里, summary: 主攻偏好决定去向，能原地接战就先打。, concept: hunt.destination, notes: 未选则不限。按本图怪物模板号匹配当拍实例，刷新后新出现的同类也参与。其它怪不吸引转场，不单独追击；挡路时允许清理，群攻覆盖的其它怪也能一起打。}
       - {id: travel, kind: decision, name: 途中继续走还是改道, summary: 边走边评估，沿途只打挡路怪。进入详图看切换条件。, concept: hunt.redirect, notes: 选场和移动只比较可执行的路线。抓绳、攀爬、离绳分段规划；某一段失败就另找路，不再把同一根整绳当成捷径。平台交叠太窄不能直跳时可从侧面助跑上跳。沿途只处理当前行走段威胁。改道只更新指令，不重开任务。能接战时不必走到怪群中心。}
@@ -135,12 +146,13 @@ flows:
       - {from: check, to: end, when: 停止或不安全}
       - {from: check, to: pause, when: 暂缺观察或等待已授权的恢复}
       - {from: pause, to: check}
-      - {from: local, to: fight, when: 有}
+      - {from: local, to: priority, when: 有}
+      - {from: priority, to: fight}
       - {from: fight, to: check}
       - {from: local, to: pick, when: 没有}
       - {from: pick, to: travel, when: 找到可达怪群}
       - {from: pick, to: scout, when: 暂无候选}
-      - {from: travel, to: fight, when: 已能接战}
+      - {from: travel, to: priority, when: 已能接战}
       - {from: travel, to: pick, when: 旧战场失效}
       - {from: travel, to: check, when: 暂停或停止条件触发}
       - {from: scout, to: check}
@@ -152,7 +164,7 @@ flows:
     steps:
       - {id: party, kind: decision, name: 在游戏中已经是队友吗, summary: 只认各端当前队号和互相包含的队伍名册。, notes: 不预设成员。邀请、血量消息或同图都不是入队证明。真人和没有在本图狩猎的角色不占分区。}
       - {id: peers, kind: decision, name: 狩猎中的队友能相互看到吗, summary: 同队同图有两至六个本地角色正在狩猎，核对地形和每份请求。, notes: 两次观察间隔至少一秒，核对各端未裁剪的玩家列表。同图号不证明同场，两端本地的队伍和场景代次可以不同。}
-      - {id: plan, kind: decision, name: 当前队伍采用哪种分工, summary: 只有一个协调者签发，切换前清退旧租期。, notes: 经验优先先对照共同覆盖、换层和交接成本，条件不足或试行不利时保留或退回等宽。断线不自动更换签发方。}
+      - {id: plan, kind: decision, name: 当前队伍采用哪种分工, summary: 默认自动评估，不需要提前分配角色。手动偏好优先。, notes: 冷启动用等宽建立基线。比较本人可达范围、有效站位收益、风险和换层代价。只有可靠变化才重分，试行收益不足则退回；同一分工续租不要求全员再停手。只有一个协调者签发，切换前清退旧租期，断线不自动换写者。}
       - {id: stop, kind: decision, name: 全员都已暂停并放键吗, summary: 停止攻击，已开始的关键移动先收尾。只认本轮回执。}
       - {id: enter, kind: decision, name: 分到主区后能实际到位吗, summary: 各自走向本区可达地点，入区途中不攻击。, notes: 等宽主区无缝相接，切点归右。平台分工按地形版本核实责任平台、目标、探路点和实际落点。全员到位才算稳定。}
       - {id: target, kind: decision, name: 本区有可打的主攻怪吗, summary: 先按角色原有偏好查整个主区，再看切线另一侧。}
@@ -188,8 +200,8 @@ flows:
     steps:
       - {id: observe, kind: action, name: 确定能从哪里接战, summary: 地面怪按脚下分组，攻击站台可以不同。, notes: 根据实际受击框、近身挥击、可用站立区和来路筛选，不按地图编号或职业规定固定间距。平台太窄或挤满怪物时，改从能覆盖目标的其它可达平台攻击，不能把跨台当成无伤保证。只有确认有飞行动作的怪才走空中判定。同一只可从多处攻击的飞行怪允许参与不同平台的比较，但单个区域内只计一次。战场复核使用新位置和新受击框。}
       - {id: window, kind: action, name: 在各平台滑动同样大的选区, summary: 统计区内有可行攻击站位的怪，按数量分组。, notes: 沿用左右各 200、上下各 120 像素。重叠窗口分别计数，不将多个窗口相加。}
-      - {id: candidate, kind: decision, name: 比较可接战的怪群, summary: 优先眼前，其余按数量和实际路程一起比较。, notes: 选场和移动共用同图门及临时避让。入口只按一次上，核对同场景落点，不能确认时保留普通路线。不会只因另一层多一只怪就放弃当前位置能打的一群。}
-      - {id: win, kind: outcome, name: 选定怪群和接战位置, summary: 顺着当前清理方向衔接，换层要值得。, notes: 先选能原地接战的窗口。其余沿用每只怪折算两秒，扣除到接战点的预计秒数、跨层与折返代价。只为主攻选场，别处明显更好或同层清空时仍可跨层。}
+      - {id: candidate, kind: decision, name: 比较可接战的怪群, summary: 先排除不安全和不可达候选，再比较同条件实收率与转场代价。, notes: 仅在当前职责内比较。交战多并不意味着本人经验多，密度变化只提示可以重新观察。样本不足时沿用原有选场。选场和移动共用同图门及临时避让。入口只按一次上，核对同场景落点，不能确认时保留普通路线。}
+      - {id: win, kind: outcome, name: 选定怪群和接战位置, summary: 有可比实收时偏向更高收益的安全站位。, notes: 收益相同或证据不足时优先能原地接战的窗口。其余沿用每只怪折算两秒，扣除到接战点的预计秒数、跨层与折返代价。只为主攻选场，不因一次热度变化中断已开始的战斗。}
       - {id: next, kind: action, name: 继续比较其它候选, summary: 小群也能凭更近的站位胜出。}
       - {id: empty, kind: outcome, name: 暂无可达怪群, summary: 区分未见活怪和有怪但无可达战场。, notes: 回到主流程，等待或短程探路，不报全图清空。}
     transitions:

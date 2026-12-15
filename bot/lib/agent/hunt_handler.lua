@@ -9,6 +9,7 @@ local skills = require("lib.combat.skills")
 local mob_filter = require("lib.combat.mob_filter")
 local fields = require("lib.hunt.fields")
 local band = require("lib.hunt.band")
+local rotation = require("lib.hunt.rotation")
 local M = {}
 
 local SCAN_INTERVAL, REDIRECT_COOLDOWN, ENTRY_TIMEOUT = 0.5, 2, 30
@@ -59,6 +60,7 @@ local function issue(goal, env, phase, reason, field)
     end
     if field then
         order.platform, order.count = field.platform, field.count
+        order.selection_basis = field.selection_basis
         order.x, order.y, order.leave_rope = field.x, field.y, field.leave_rope
         if phase ~= "scout" then
             order.mode, order.local_area = "area_continuous", field.local_area
@@ -103,6 +105,7 @@ end
 
 local function select_field(goal, env, world, shot, options, reason)
     local s = goal.runtime
+    options.heat = options.heat or rotation.read(goal, env)
     options.best_only, options.target_scope = true, "primary"
     local best = fields.scan(s.graph, world, shot, options)[1]
     if not best and s.band and s.band.assist_px and s.band.assist_px > 0 then
@@ -141,11 +144,12 @@ local function select_next(goal, env, world, shot, here, options, reason)
     if not s.order or s.order.phase ~= "wait" or s.order.reason ~= waiting then issue(goal, env, "wait", waiting) end
 end
 
-local function challenger(current, candidates)
+local function challenger(current, candidates, destination)
     -- 与初选使用同一代价，且途中改道必须有足够的额外收益。
     local best, gain
     for _, other in ipairs(candidates) do
-        if other.count >= current.count and not fields.same(current, other) then
+        if other.count >= current.count and not fields.same(current, other)
+            and not (destination and destination.rate and other.rate and other.rate < destination.rate) then
             local value = other.score - current.score
             if value >= 4 and (not gain or value > gain) then best, gain = other, value end
         end
@@ -167,13 +171,25 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
         return select_next(goal, env, world, shot, here, options, reason == "empty" and "field_empty" or "route_blocked")
     end
     s.empty = false
+    options.heat = rotation.read(goal, env)
+    local destination = rotation.at(options.heat, s.graph, s.field)
+    local adjusted = rotation.at(options.heat, s.graph, current)
+    if destination and destination.unsafe or adjusted and adjusted.unsafe then
+        s.challenger = nil
+        if move.can_redirect then return select_next(goal, env, world, shot, here, options, "exposure_risk") end
+        return
+    end
     -- ETA 为零可能只是预计几何重叠；提前交接必须由战斗核实弹道。
     if move.can_redirect and (fight.can_engage or move.phase == "arrived") then
         return issue(goal, env, "fight", "field_selected", current)
     end
     options.min_count, options.target_scope = current.count, current.target_scope
     current.score = fields.score(current, s.graph, world.character, here, options.direction)
-    local better = challenger(current, fields.scan(s.graph, world, shot, options))
+    -- 有可比实收依据的转场不因途中一波怪折返；清空、受阻或站位风险仍会重新选场。
+    local better
+    if not (s.field.selection_basis and destination and destination.rate) then
+        better = challenger(current, fields.scan(s.graph, world, shot, options), destination)
+    end
     if move.can_redirect and better and s.challenger and fields.same(s.challenger, better)
         and env.now >= (s.redirect_at or 0) then
         s.redirect_at = env.now + REDIRECT_COOLDOWN
@@ -228,6 +244,7 @@ local function decide(goal, env, world, shot, here, move, fight)
         if not blocked and not fight.can_engage and env.now < s.next_scan then return end
         local options = preferences(s, env)
         options.best_only = true
+        options.heat = rotation.read(goal, env)
         local primary = fields.scan(s.graph, world, shot, options)[1]
         if primary then
             return issue(goal, env, primary.eta == 0 and "fight" or "travel", "primary_available", primary)
@@ -270,6 +287,11 @@ local function decide(goal, env, world, shot, here, move, fight)
         table.insert(s.excluded, s.field)
     elseif phase == "scout" and not blocked then
         if move.phase == "arrived" then return select_next(goal, env, world, shot, here, options) end
+        options.heat = rotation.read(goal, env)
+        local destination = rotation.at(options.heat, s.graph, s.field)
+        if destination and destination.unsafe then
+            return select_next(goal, env, world, shot, here, options, "exposure_risk")
+        end
         -- 探路途中发现真实候选就接战或改去那一群；没有则保持当前探路目的地。
         select_field(goal, env, world, shot, options)
         return
@@ -301,6 +323,7 @@ local function direct(goal, env)
         -- 换区或停帧后只保留同场导航与原请求偏好，不恢复旧战场、路线和暂停快照。
         -- 同一分区的入区期限仍按原始时钟计算，停帧不能延长它。
         s = {version = s.version, types = s.types, graph = s.graph, spawns = s.spawns,
+            scope_at = changed and (env.real_now or env.now) or s.scope_at,
             entry_at = not changed and s.entry_at or nil,
             blocked_edges = s.blocked_edges, blocked = s.blocked,
             skipped = {}, excluded = {}, visited = {}, scout_at = not changed and s.scout_at or nil,

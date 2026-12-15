@@ -84,8 +84,74 @@ _SAMPLE = (
         "edges",
         "platforms",
         "mobs",
+        "hp_margin",
+        "heat",
     }
 )
+
+
+def _valid_heat(value: object, elapsed: int) -> bool:
+    if not isinstance(value, dict) or value.keys() != {
+        "from_ms",
+        "to_ms",
+        "other_players",
+        "party_relation",
+        "exp_sharing",
+        "cells",
+    }:
+        return False
+    start, end, cells = value["from_ms"], value["to_ms"], value["cells"]
+    if (
+        not _integer(start, 0)
+        or not _integer(end, start)
+        or end > elapsed
+        or end - start > 300_000
+        or value["other_players"] not in ("none", "seen", "incomplete")
+        or value["party_relation"] not in ("teammate", "non_teammate", "mixed", "unknown")
+        or value["exp_sharing"] != "unknown"
+        or not isinstance(cells, list)
+        or len(cells) > 32
+    ):
+        return False
+    distinct = set()
+    for row in cells:
+        if not isinstance(row, list) or len(row) != 14 or not all(map(_integer, row)):
+            return False
+        (
+            platform,
+            left,
+            right,
+            exp_ms,
+            exp,
+            hp_ms,
+            loss,
+            mob_ms,
+            count_ms,
+            last_exp,
+            last_hp,
+            last_mob,
+            recent_ms,
+            recent_count,
+        ) = row
+        key = (platform, left, right)
+        if (
+            key in distinct
+            or not 1 <= platform <= 256
+            or not _coordinate(left)
+            or not _coordinate(right)
+            or left >= right
+            or min(row[3:]) < 0
+            or recent_ms > min(60_000, mob_ms)
+            or recent_count > count_ms
+            or recent_count > recent_ms * 512
+            or count_ms > mob_ms * 512
+        ):
+            return False
+        distinct.add(key)
+        for ms, amount, last in ((exp_ms, exp, last_exp), (hp_ms, loss, last_hp), (mob_ms, count_ms, last_mob)):
+            if ms > end - start or (not start <= last <= end if ms else amount != 0 or last != 0):
+                return False
+    return True
 
 
 def is_hunt_sample(value: object) -> bool:
@@ -112,6 +178,10 @@ def is_hunt_sample(value: object) -> bool:
         )
     if (
         not s.keys() <= _SAMPLE
+        or "hp_margin" in s
+        and (not _integer(s["hp_margin"], 0) or not _integer(s.get("hp"), s["hp_margin"]))
+        or "heat" in s
+        and (not s.get("terrain_version") or not _valid_heat(s["heat"], s["elapsed_ms"]))
         or s.get("phase") not in ("fight", "travel", "wait", "paused", "unknown")
         or s.get("mode") not in ("solo", "party", "coordinated", "unknown")
         or s["mode"] == "coordinated"

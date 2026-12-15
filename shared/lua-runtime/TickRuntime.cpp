@@ -2094,8 +2094,9 @@ struct TickRuntime::Impl {
             return 1;
         }
         const auto* key = lua_tostring(lua, 2);
-        static const char* domains[]{"character", "world", "scene", "inventory", "quests",      "chat",
-                                     "dialog",    "shop",  "ui",    "hotkeys",   "interaction", "notifications"};
+        static const char* domains[]{"character",   "world",         "scene",         "inventory", "quests",
+                                     "chat",        "dialog",        "shop",          "ui",        "hotkeys",
+                                     "interaction", "notifications", "remote_attacks"};
         const bool observerRewards = session.observer && std::strcmp(key, "combat_rewards") == 0;
         if (!observerRewards && std::none_of(std::begin(domains), std::end(domains), [key](const char* name) {
                 return std::string(name) == key;

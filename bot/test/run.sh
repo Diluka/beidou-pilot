@@ -28,6 +28,10 @@ RUN_ID=chat-test "$BUILD_DIR/lua" bot/test/test_chat.lua "$CHAT_DIR"
 "$BUILD_DIR/lua" bot/test/test_coordination.lua
 "$BUILD_DIR/lua" bot/test/test_hunt_band.lua
 "$BUILD_DIR/lua" bot/test/test_hunt_observations.lua
+"$BUILD_DIR/lua" bot/test/test_hunt_heat.lua
+"$BUILD_DIR/lua" bot/test/test_hunt_trends.lua "$(mktemp -d "$BUILD_DIR/hunt-trends.XXXXXX")"
+"$BUILD_DIR/lua" bot/test/test_hunt_priority.lua
+"$BUILD_DIR/lua" bot/test/test_hunt_rotation.lua
 "$BUILD_DIR/lua" bot/test/preview.lua
 SAMPLE_DIR=$(mktemp -d "$BUILD_DIR/hunt-sampling.XXXXXX")
 mkdir -p "$SAMPLE_DIR"/queue/{done,rejected,move-results}

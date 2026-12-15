@@ -1,5 +1,6 @@
 -- 只投影这一拍的本端观察；不借用主控为状态面板保留的旧目标或累计数。
 local band = require("lib.hunt.band")
+local cells = require("lib.hunt.cells")
 local geometry_info = require("lib.hunt.geometry")
 local orders = require("lib.agent.hunt_order")
 local protocol = require("lib.agent.protocol")
@@ -73,17 +74,28 @@ end
 
 -- platform_at 最坏会走遍所有平台及其段。超出预算就不做批量定位，不截取半张地图。
 local MAX_ROWS, MAX_OBJECTS, MAX_CHECKS = 256, 512, 65536
-local function visible(world, graph, cost)
+local function visible(world, graph, cost, grid)
     local mobs = world.mobs
     if world.monsters_complete ~= true or not mobs or #mobs > MAX_OBJECTS or #mobs * cost > MAX_CHECKS then return end
     local seen, groups, rows = {}, {}, {}
+    local counts = grid and {}
     for _, mob in ipairs(mobs) do
         if mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0) then
             local id, template = mob.object_id, mob.template_id
             if mob.active ~= true or not id or id <= 0 or not template or template <= 0 then return end
             if not seen[id] then
                 seen[id] = true
-                local index = graph and mob.can_fly ~= true and terrain.platform_at(graph, mob.x, mob.y, 12) or 0
+                local index, tied
+                if graph and mob.can_fly ~= true then index, tied = cells.platform_at(graph, mob.x, mob.y, 12) end
+                index = index or 0
+                if counts and mob.can_fly ~= true then
+                    local cell = cells.at(grid, index, mob.x)
+                    if cell then
+                        counts[cell.id] = (counts[cell.id] or 0) + 1
+                    elseif tied or not mob.x or not mob.y then
+                        counts = nil -- 无坐标或楼层有歧义，不能报全图零。
+                    end
+                end
                 local group = groups[index] or {}
                 groups[index] = group
                 local row = group[template]
@@ -96,7 +108,27 @@ local function visible(world, graph, cost)
             end
         end
     end
-    return rows
+    return rows, counts
+end
+
+-- Only keep one baseline of remote positions. A packet has no attack coordinates;
+-- the reducer requires the same player in the same cell at both ends of the interval.
+local function remote(ctx, world, graph, cost, grid, party)
+    local players = ctx.game.scene.players
+    if #players * cost > MAX_CHECKS then return end
+    local source = ctx.game.remote_attacks
+    if not source or source.status ~= "ok" or source.map_id ~= world.map_id
+        or source.scene_generation ~= world.scene_generation then return end
+    local positions = {}
+    for _, player in ipairs(players) do
+        local id = player.character_id
+        if id ~= party.character_id then
+            local platform = cells.platform_at(graph, player.x, player.y, 12)
+            local cell = cells.at(grid, platform, player.x)
+            if cell then positions[id] = {cell = cell.id, relation = cells.relation(party, id)} end
+        end
+    end
+    return {positions = positions, source = source}
 end
 
 local function platforms(ctx, graph, cost)
@@ -126,6 +158,9 @@ function M.capture(ctx, manager, world, graph, paused, geometry)
         hp = character.hp, mp = character.mp, exp = character.experience,
         mesos = character.mesos_checksum_valid == true and character.mesos or nil,
     }
+    if request.hp_floor and character.hp and character.max_hp and character.max_hp > 0 then
+        sample.hp_margin = math.floor(math.max(0, character.hp - request.hp_floor * character.max_hp))
+    end
     if party.party_status == "none" then
         sample.mode = "solo"
     elseif party.party_status == "joined" then
@@ -172,7 +207,7 @@ function M.capture(ctx, manager, world, graph, paused, geometry)
     if graph then
         for _, p in ipairs(graph.platforms) do cost = cost + 1 + #p.segments // 4 end
         if character.on_ground == true and not character.on_rope and cost <= MAX_CHECKS then
-            sample.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
+            sample.platform = cells.platform_at(graph, character.x, character.y, graph.model.stand_height)
         end
         sample.terrain_version = geometry_info.version(graph.navigation)
         if geometry then
@@ -180,8 +215,16 @@ function M.capture(ctx, manager, world, graph, paused, geometry)
             if sample.platforms and sample.terrain_version then sample.edges = geometry_info.edges(graph) end
         end
     end
-    sample.mobs = visible(world, graph, cost)
-    return sample
+    local grid = sample.terrain_version and cells.grid(graph)
+    local counts
+    sample.mobs, counts = visible(world, graph, cost, grid)
+    if not grid then return sample end
+    local context = cells.context(character, ctx.game.scene)
+    local actor = cells.at(grid, sample.platform, character.x)
+    local frame = {context = context, grid = grid, counts = counts, actor = actor and actor.id}
+    if sample.mode == "coordinated" then frame.scope_seq = coord.scope_seq end
+    if context.other_players == "seen" then frame.remote = remote(ctx, world, graph, cost, grid, party) end
+    return sample, frame
 end
 
 return M

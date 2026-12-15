@@ -8,6 +8,10 @@ local protocol = require("lib.agent.protocol")
 local config = require("lib.config")
 local hunt_order = require("lib.agent.hunt_order")
 local band = require("lib.hunt.band")
+local trends = require("lib.hunt.trends")
+local priority = require("lib.hunt.priority")
+local recent = require("lib.combat.recent")
+local range = require("lib.hunt_range")
 local audit = require("lib.combat.audit")
 local directive_module = require("lib.combat.directive")
 local mob_filter = require("lib.combat.mob_filter")
@@ -126,9 +130,18 @@ local function travel(state, env, reason)
     return true
 end
 
+function M.reset_encounter(state)
+    if state.priorities then
+        trends.reset(state)
+        state.priorities = nil
+    end
+end
+
 local function finish(state, env, status, reason)
     local task_id = state.task_id
     release_skill(env)
+    M.reset_encounter(state)
+    state.recent = nil
     audit.flush(state, env, true)
     state.assignment, state.audit, state.target_scope = nil, nil, nil
     if task_id then
@@ -417,6 +430,43 @@ local function resume_jump(state, world, env, move)
     end
 end
 
+-- 只在趋势桶更新时排序。两次更新之间只保留连续出现的候选，离场后重现的同号对象不继承顺位。
+local function observe_encounter(state, env, world, list, navigation)
+    local graph, continuing = trends.sample(state, env, world, list, navigation)
+    state.sampled = true
+    if continuing then return end
+    local active = {}
+    if graph then
+        local ranking = priority.rank(graph, graph.last_sample_ms, recent.observe(state, graph))
+        trends.publish(state, env, graph, ranking)
+        for _, row in ipairs(ranking.targets) do
+            if row.tier > 0 then active[row.object_id] = row.tier end
+        end
+    end
+    state.priorities = active
+end
+
+-- 原打法已找到可直接出手的对象。只为更高档的同向候选多核验一次真实弹道；
+-- 遮挡、未知、死区一律保留原选择，不因优先级改变走位、职业技巧或中断续按。
+local function preferred_target(state, env, world, shot, list, target, facing)
+    local tiers, c = state.priorities, world.character
+    local best, tier = nil, tiers[target.object_id] or 0
+    for _, mob in ipairs(list) do
+        local value = tiers[mob.object_id]
+        if value and value > tier and range.may_overlap(shot, c, mob, facing) then
+            local caster, region = attack_region(shot, c, mob, facing)
+            if not dead_zone.covers(state.dead_zone, shot.skill_id or 0, caster, region) then
+                best, tier = mob, value
+            end
+        end
+    end
+    if best then
+        local status, _, direction = env.aim(shot, c, best, facing, env.attack_terrain(), world)
+        if status == "inside" and direction == facing then return best end
+    end
+    return target
+end
+
 local function prepare_hunt(state, task, world, env)
     local previous = state.hunt_order_version
     local order, why, a = hunt_order.read(state, task, world, env)
@@ -553,6 +603,7 @@ local function prepare_hunt(state, task, world, env)
         end
         state.hunt_count = #list
         if order.phase == "fight" then
+            if env.context then observe_encounter(state, env, world, list, graph) end
             if contact and band.target(a, contact, order.target_scope) then
                 local primary = not state.types or state.types[contact.template_id]
                 local obstacle = false
@@ -832,6 +883,11 @@ local function tick(state, env, task)
                 end
             end
         end
+        if task.hunt and task.positioning and state.sampled and next(state.priorities) and #list > 1
+            and not directive.focus_object_id and range_status == "inside" and direction == facing then
+            target = preferred_target(state, env, world, shot, list, target, facing)
+            state.target_id = target.object_id
+        end
         if task.hunt and task.positioning and directive.area and shot ~= directive.area and range_status ~= "inside" then
             local best, _, dir = space.coverage(directive.area, list, character, facing)
             if best then
@@ -976,7 +1032,9 @@ local function run(state, env)
         state.stance, state.pending_hits, state.last_state_at = nil, {}, nil
     end
     state.last_real_step, state.last_step = env.real_now, env.now
+    state.sampled = nil
     tick(state, env, task)
+    if not state.sampled then M.reset_encounter(state) end
     if task and not task.hunt and state.task_id == task.task_id then protocol.ack(env, task) end
 end
 

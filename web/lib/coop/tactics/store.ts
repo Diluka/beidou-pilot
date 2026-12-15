@@ -4,13 +4,20 @@ import { DatabaseSync } from "node:sqlite";
 import { FleetStore } from "../../fleet/store.ts";
 import { FRESH, type Environment, type Identity, type Platform } from "../../fleet/protocol.ts";
 import type { HuntPreview } from "../preview/index.ts";
+import type { Policy as Execution, Report } from "../preview/windows.ts";
 
-export type Policy = "free" | "fixed" | "experience";
+export type Policy = "auto" | Execution;
 export const PREVIEW_TTL = 2 * FRESH;
 export type Selection = { partyRef: string; rosterVersion: number; policy: Policy };
 export type Plan = {
-  policy: Policy; since: number; reason: string; trial?: boolean; rollback?: boolean; missingSince?: number;
+  policy: Execution; since: number; reason: string; trial?: boolean; rollback?: boolean; missingSince?: number;
   platforms?: Record<string, Platform>;
+  auto?: {
+    profile?: string; key?: string; rejected?: string[];
+    pending?: { key: string; since: number; observed: number };
+    baseline?: Report; previous?: { platforms: Record<string, Platform>; key: string };
+    adopted?: Report; restored?: boolean; decline?: { since: number; observed: number };
+  };
 };
 export type Team = Selection & {
   members: { name: string; identity: Identity; roster: number[] }[];
@@ -49,9 +56,10 @@ export class TacticsStore {
 
   accept({ partyRef, rosterVersion, policy }: Selection, now: number): boolean {
     const result = this.db.prepare(`UPDATE tactics SET policy=?, version=version+1,
-      plan=json_remove(plan,'$.rollback')
+      preview=CASE WHEN policy=? THEN preview ELSE NULL END,
+      plan=CASE WHEN policy='auto' AND ?='auto' THEN plan ELSE json_remove(plan,'$.rollback','$.auto') END
       WHERE eligible AND partyRef=? AND rosterVersion=? AND expires > ? AND expires <= ?`)
-      .run(policy, partyRef, rosterVersion, now, now + FRESH);
+      .run(policy, policy, policy, partyRef, rosterVersion, now, now + FRESH);
     return result.changes === 1;
   }
 
@@ -64,7 +72,9 @@ export class TacticsStore {
 }
 
 export function project(team: Team) {
-  const { partyRef, rosterVersion, version, policy, preview, plan } = team;
+  const { partyRef, rosterVersion, version, policy, preview } = team;
+  const plan = { ...team.plan };
+  delete plan.auto; // Internal baseline, rejected candidates and timers are not part of the public plan.
   const { party_id: partyId, map_id: mapId } = team.members[0].identity;
   return { partyRef, rosterVersion, version, partyId, mapId, policy, preview, plan, expires: team.expires,
     members: team.members.map(({ name, identity }) => ({ name, characterId: identity.character_id })) };

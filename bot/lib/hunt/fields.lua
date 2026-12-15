@@ -5,6 +5,7 @@ local range = require("lib.hunt_range")
 local space = require("lib.combat.space")
 local mob_filter = require("lib.combat.mob_filter")
 local band = require("lib.hunt.band")
+local rotation = require("lib.hunt.rotation")
 local M = {}
 
 -- 战场用闭区间表示整数脚点；中间分区的两条补位带不能合成一个窗口。
@@ -346,8 +347,12 @@ function M.scan(graph, world, shot, options)
                 if M.same(candidate, failed) then candidate = nil; break end
             end
             if candidate then
+                local evidence = rotation.at(options.heat, graph, candidate)
+                if evidence and evidence.unsafe then goto continue end
+                candidate.rate = evidence and evidence.rate
                 candidate.score = M.score(candidate, graph, c, here, options.direction)
-                if options.best_only then
+                -- 有站位样本时不能按怪数裁掉另一处实收更高的小群。
+                if options.best_only and not options.heat then
                     if not result[1] or before(candidate, result[1]) then result[1] = candidate end
                     if result[1].eta == 0 then minimum = math.max(minimum, result[1].score / 2) end
                 else
@@ -355,8 +360,10 @@ function M.scan(graph, world, shot, options)
                 end
             end
         end
+        ::continue::
     end
     table.sort(result, before)
+    if options.best_only and options.heat then return {rotation.best(result)} end
     return result
 end
 
@@ -398,8 +405,8 @@ function M.entry(graph, world, options)
 end
 
 function M.scout(graph, world, spawns, visited, options)
-    local arrivals, best
-    for _, spawn in ipairs(spawns) do
+    local arrivals, candidates = nil, {}
+    for i, spawn in ipairs(spawns) do
         local index, match = terrain.platform_at(graph, spawn.x, spawn.y, graph.model.stand_height, true)
         local known = graph.foothold_platform[spawn.foothold]
         if known and index and known ~= index then
@@ -410,15 +417,27 @@ function M.scout(graph, world, spawns, visited, options)
         end
         if index and not visited[index] and band.inside(options.band, spawn.x, match.height) then
             arrivals = arrivals or routes(graph, world.character, options)
+            local point = {platform = index, x = spawn.x, y = match.height}
+            local evidence = rotation.at(options.heat, graph, point)
+            if evidence and evidence.unsafe then goto continue end
             for _, landing in ipairs(arrivals[index] or {}) do
                 local eta = landing.eta + math.abs(landing.x - spawn.x) / (options.speed or 100)
-                if not best or eta < best.eta or eta == best.eta and index < best.platform then
-                    best = {platform = index, x = spawn.x, y = match.height, eta = eta}
-                end
+                if not point.eta or eta < point.eta then point.eta = eta end
+            end
+            if point.eta then
+                point.rate, point.rising = evidence and evidence.rate, evidence and evidence.rising
+                point.spawn = i
+                candidates[#candidates + 1] = point
             end
         end
+        ::continue::
     end
-    return best
+    table.sort(candidates, function(a, b)
+        if a.eta ~= b.eta then return a.eta < b.eta end
+        if a.platform ~= b.platform then return a.platform < b.platform end
+        return a.spawn < b.spawn
+    end)
+    return rotation.best(candidates)
 end
 
 return M
