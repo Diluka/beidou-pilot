@@ -892,6 +892,83 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertTrue(lease_exists)
         self.assertFalse(any(call[:3] == ["script", "run", TRAVEL_SCRIPT] for call in fake.calls))
 
+    def test_final_status_failure_recovers_only_original_released_sessions_without_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake = FakeCli(running_script=True)
+            supervisor = self.make_supervisor(root, fake)
+            request = quest_supervisor.QuestRequest("lost", "web", "2132", character_id=7, instance_id="gui")
+            reads = []
+            snapshot = {}
+
+            def runner(args, timeout):
+                reads.append(args)
+                if args == ["script", "status"] and reads.count(args) == 2:
+                    return {"ok": False, "error": {"code": "state_stale", "message": "private diagnostic"}}
+                if args == ["bridge", "status"]:
+                    if not snapshot:
+                        raise quest_supervisor.SupervisorError("timeout", uncertain=True)
+                    return response("bridge", snapshot)
+                return fake(args, timeout)
+
+            supervisor.runner = runner
+            result = supervisor.process(request)
+            self.assertEqual(result.status, "unknown")
+            self.assertIn("state_stale", result)
+            self.assertNotIn("private diagnostic", result)
+            self.assertFalse(any(args[:2] == ["script", "run"] for args in reads))
+            fence = supervisor._read_fence(request)
+            self.assertEqual(fence["status"], "unknown")
+            self.assertTrue(fence["step"].endswith(":final-status"))
+            lease = supervisor.control_lease_path
+            original = lease.read_bytes()
+            self.assertNotIn(json.loads(original)["token"], json.dumps(fence))
+            supervisor.close()
+            supervisor = self.make_supervisor(root, fake)
+            supervisor.runner = runner
+            self.assertEqual(lease.read_bytes(), original)
+            with self.assertRaises(quest_supervisor.SupervisorError), supervisor._workflow_control(
+                replace(request, request_id="other")
+            ):
+                self.fail("new workflow must not cancel sessions or bypass the pending check")
+            reads.clear()
+            supervisor.poll_once()
+            self.assertEqual(reads, [["bridge", "status"]])
+            self.assertEqual(lease.read_bytes(), original)
+            released = dict(fake.script)
+            good = {"ready": True, "run_id": request.run_id, "instance_id": "gui", "character": {"id": 7},
+                    "command": {"status": "idle"}, "held_keys": [], "scripts": [released]}
+            for change in (
+                {"ready": False}, {"run_id": "different"}, {"instance_id": "different"}, {"character": {"id": 8}},
+                {"held_keys": [39]}, {"command": {"status": "running"}}, {"scripts": []},
+                {"scripts": [{**released, "id": "unrelated"}]}, {"scripts": [{**released, "control_released": False}]},
+                {"scripts": [released, {"id": "other", "status": "running", "control_released": True}]},
+            ):
+                with self.subTest(change=change):
+                    snapshot = {**good, **change}
+                    supervisor._recover_release()
+                    self.assertEqual(lease.read_bytes(), original)
+            snapshot = good
+            fence_path = supervisor._fence_path(request)
+            fence_path.write_text(json.dumps({**fence, "status": "processing"}))
+            supervisor._recover_release()
+            self.assertTrue(lease.exists())
+            fence_path.write_text(json.dumps(fence))
+            with control_lease.hold_workflow_lock(supervisor.workflow_lock_path):
+                supervisor._recover_release()
+                self.assertTrue(lease.exists())
+            lease.write_text(json.dumps({**json.loads(original), "token": "replacement"}))
+            supervisor._recover_release()
+            self.assertTrue(lease.exists())
+            lease.write_bytes(original)
+            supervisor.next_release_check = 0
+            supervisor.poll_once()
+            self.assertFalse(lease.exists())
+            self.assertEqual(supervisor._read_fence(request), fence)
+            self.assertIn("未重放", supervisor.process(request))
+            self.assertTrue(all(args == ["bridge", "status"] for args in reads))
+            supervisor.close()
+
     def test_interrupted_processing_becomes_unknown_reply_without_cli(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

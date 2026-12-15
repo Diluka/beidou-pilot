@@ -208,6 +208,10 @@ nodes:
         file: cli/beidou_pilot/quest_supervisor.py
         value: QuestSupervisor._ensure_lua_released
         description: 核验主控及执行体身份与终态；其他脚本占用时拒绝接管。
+      - kind: symbol
+        file: cli/beidou_pilot/quest_supervisor.py
+        value: QuestSupervisor._recover_release
+        description: 常驻编排器核对原任务租约和现场放键，只归还控制权，不续跑任务。
       - {kind: file, value: bot/quest/travel.lua, description: 逐段执行任务路线，确认地图变化。}
       - {kind: file, value: bot/quest/consumable.lua, description: 对明确任务物品提交一次使用。}
       - {kind: file, value: bot/quest/movement_probe.lua, description: 对话后实测移动恢复。}
@@ -385,6 +389,8 @@ flows:
       - {id: lease-result, kind: decision, name: 是否取得独占控制权, summary: 已有控制者时不执行任何任务动作。}
       - {id: stop, kind: action, name: 按会话交接控制, summary: 先停止唯一公共主控，再停止其执行体；其他脚本或未知占用不接管。结束后不恢复旧目标。, concept: script-execution.cancel}
       - {id: released, kind: decision, name: 是否确认控制释放, summary: 只有终态、control_released=true 且无持键才允许继续。}
+      - {id: recheck, kind: decision, name: 原任务停止后能确认放键吗？, summary: 保留租约与未知记录，独立核对原实例、角色和会话。}
+      - {id: recovered, kind: outcome, name: 归还控制权，不重放任务, summary: 只释放原租约，原请求结果仍未知。}
       - {id: fence, kind: outcome, name: 记录未知且不重放, summary: 无法确认释放、CLI 超时、中断、GUI 结果或任务状态时持久化同一请求 fence。}
       - {id: navigate, kind: action, name: 导航到当前步骤目标地图, summary: 优先使用当前场景；否则从任务中的地图引用或原版地图生命索引选择可达 NPC/怪物地图，再按普通世界路线和已验证地图级特殊入口移动并复核实际地图。, concept: companion-bot.travel}
       - {id: navigation-result, kind: decision, name: 导航结果是否确认, summary: 只在实际地图匹配时继续；未知结果进入防重放停止。}
@@ -420,7 +426,10 @@ flows:
       - {from: lease-result, to: reply, when: 已有其他控制者}
       - {from: lease-result, to: stop, when: owner token 已建立}
       - {from: stop, to: released}
-      - {from: released, to: fence, when: 终态或输入释放无法确认}
+      - {from: released, to: recheck, when: 取消已确认，但最终状态读取失败}
+      - {from: recheck, to: recovered, when: 租约归属一致、原会话均终止并放键、无持键}
+      - {from: recheck, to: recheck, when: 证据不全或仍有占用，保留租约稍后再查}
+      - {from: released, to: fence, when: 其他终态或输入释放无法确认}
       - {from: released, to: navigate, when: 控制权已确认交接且步骤需要导航}
       - {from: released, to: consume, when: 控制权已确认交接且步骤为使用物品}
       - {from: consume, to: consume-result}

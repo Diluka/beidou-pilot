@@ -74,6 +74,7 @@ class QuestRequest:
     created_ms: int = field(default_factory=lambda: int(time.time() * 1000))
     run_id: str = field(default_factory=lambda: os.environ.get("RUN_ID", "test-run"))
     character_id: int | None = None
+    instance_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -90,11 +91,26 @@ class QuestResult(str):
 
 
 class SupervisorError(Exception):
-    def __init__(self, message: str, *, uncertain: bool = False, retain_lease: bool = False) -> None:
+    def __init__(
+        self, message: str, *, uncertain: bool = False, retain_lease: bool = False, code: str = "invalid_status"
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.uncertain = uncertain
         self.retain_lease = retain_lease
+        self.code = code
+
+
+class FinalStatusError(SupervisorError):
+    def __init__(self, step: str, code: str, sessions: list[str]) -> None:
+        super().__init__(
+            f"Lua 最终放键状态无法确认（{step}:final-status，{code}），已保留控制租约。"
+            "将自动复核放键，不会重放原任务。",
+            uncertain=True, retain_lease=True, code=code,
+        )
+        self.step = step + ":final-status"
+        self.sessions = sessions
+        self.lease_digest: str | None = None
 
 
 Runner = Callable[[list[str], float], JsonObject]
@@ -111,13 +127,13 @@ def run_cli(arguments: list[str], timeout: float) -> JsonObject:
             check=False,
         )
     except subprocess.TimeoutExpired as error:
-        raise SupervisorError("客户端命令超时，结果未知。", uncertain=True) from error
+        raise SupervisorError("客户端命令超时，结果未知。", uncertain=True, code="timeout") from error
     except OSError as error:
-        raise SupervisorError("客户端命令不可用。", uncertain=True) from error
+        raise SupervisorError("客户端命令不可用。", uncertain=True, code="cli_unavailable") from error
     try:
         response = json.loads(result.stdout)
     except json.JSONDecodeError as error:
-        raise SupervisorError("客户端命令没有返回可核对结果。", uncertain=True) from error
+        raise SupervisorError("客户端命令没有返回可核对结果。", uncertain=True, code="invalid_json") from error
     if not isinstance(response, dict):
         raise SupervisorError("客户端命令结果格式无效。", uncertain=True)
     return cast(JsonObject, response)
@@ -205,6 +221,7 @@ class QuestSupervisor:
         self.workflow_lock_path = client_root / "state/maple-workflow.lock"
         self.input_lock_path.parent.mkdir(parents=True, exist_ok=True)
         self.identity_check = identity_check
+        self.next_release_check = 0.0
         if read_only or direct:
             return
         self.lock_file = (self.root / ".supervisor.lock").open("a+", encoding="utf-8")
@@ -218,7 +235,8 @@ class QuestSupervisor:
             try:
                 with hold_workflow_lock(self.workflow_lock_path):
                     lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
-                    if self._quest_lease_valid(lease) and self._released(self._script_status()):
+                    if (self._quest_lease_valid(lease) and "release_check" not in lease
+                            and self._released(self._script_status())):
                         durable_unlink(self.control_lease_path)
             except (ClientError, OSError, ValueError, SupervisorError):
                 pass
@@ -243,7 +261,11 @@ class QuestSupervisor:
     def _data(self, arguments: list[str], timeout: float = 10) -> JsonObject:
         response = self._call(arguments, timeout)
         if response.get("ok") is not True:
-            raise SupervisorError(_error_text(response))
+            error = response.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+            if not isinstance(code, str) or not code.isascii() or not code.isidentifier() or len(code) > 64:
+                code = "cli_error"
+            raise SupervisorError(_error_text(response), code=code)
         return _dictionary(response.get("data"))
 
     def _quest_data(self) -> QuestCatalog:
@@ -309,6 +331,8 @@ class QuestSupervisor:
                     raise SupervisorError(
                         "控制租约缺少完整 quest 身份或属于其他编排器；本次任务未执行。", uncertain=True
                     )
+                if "release_check" in existing_lease:
+                    raise SupervisorError("上次任务仍在复核放键，未执行新任务。", uncertain=True)
                 try:
                     report = self._script_status()
                 except SupervisorError as error:
@@ -374,6 +398,7 @@ class QuestSupervisor:
         previous_token = os.environ.get(TOKEN_ENV)
         previous_character = os.environ.get(CHARACTER_ENV)
         release_lease = False
+        pending = None
         os.environ[TOKEN_ENV] = token
         if request.character_id is not None:
             os.environ[CHARACTER_ENV] = str(request.character_id)
@@ -382,6 +407,8 @@ class QuestSupervisor:
             release_lease = True
         except SupervisorError as error:
             release_lease = not error.retain_lease
+            if isinstance(error, FinalStatusError):
+                pending = error
             raise
         finally:
             if previous_character is None:
@@ -398,8 +425,17 @@ class QuestSupervisor:
                 lease = None
             if release_lease and isinstance(lease, dict) and lease.get("token") == token:
                 durable_unlink(self.control_lease_path)
+            elif (pending and self._quest_lease_valid(lease) and lease["token"] == token
+                  and lease["request_id"] == request.request_id):
+                # 仍持有工作流锁。只标记本次确已取消的会话，不处理其他未知副作用。
+                lease.update(release_check=request.sender, instance_id=request.instance_id,
+                             character_id=request.character_id, sessions=pending.sessions)
+                record = json.dumps(lease, ensure_ascii=False, separators=(",", ":")) + "\n"
+                atomic_write_text(self.control_lease_path, record)
+                pending.lease_digest = hashlib.sha256(record.encode()).hexdigest()
 
-    def _write_fence(self, request: QuestRequest, status: str, *, step: str, message: str | None = None) -> None:
+    def _write_fence(self, request: QuestRequest, status: str, *, step: str, message: str | None = None,
+                     lease_digest: str | None = None) -> None:
         self.fences.mkdir(parents=True, exist_ok=True)
         value: JsonObject = {
             "schema": 2,
@@ -413,6 +449,8 @@ class QuestSupervisor:
         }
         if message is not None:
             value["message"] = message
+        if lease_digest is not None:
+            value["lease_digest"] = lease_digest
         atomic_write_text(
             self._fence_path(request), json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n"
         )
@@ -880,9 +918,9 @@ class QuestSupervisor:
         try:
             final = self._script_status()
         except SupervisorError as error:
-            raise SupervisorError(
-                "Lua 最终放键状态无法确认，已保留控制租约。", uncertain=True, retain_lease=True
-            ) from error
+            if step == "lease-recovery":
+                raise SupervisorError(f"旧租约放键复核失败（{error.code}），未执行新任务。", uncertain=True) from error
+            raise FinalStatusError(step, error.code, list(owned.values())) from error
         if not self._released(final):
             raise SupervisorError("Lua 输入释放状态无法确认，已保留控制租约。", uncertain=True, retain_lease=True)
 
@@ -1742,7 +1780,11 @@ class QuestSupervisor:
         except OSError:
             return QuestResult("任务状态文件读写失败，结果未知，已停下；请人工核查。", "unknown")
         except SupervisorError as error:
-            if error.uncertain:
+            if isinstance(error, FinalStatusError):
+                self._write_fence(
+                    request, "unknown", step=error.step, message=error.message, lease_digest=error.lease_digest
+                )
+            elif error.uncertain:
                 self._write_fence(request, "unknown", step="unknown", message=error.message)
             else:
                 self._write_fence(request, "completed", step="stopped", message=error.message)
@@ -1784,7 +1826,59 @@ class QuestSupervisor:
         self._write_reply(slot, request, message)
         processing.unlink(missing_ok=True)
 
+    def _recover_release(self) -> None:
+        if not self.control_lease_path.exists() or (self.bot_root / "workflow-input.conf").exists():
+            return
+        try:
+            with hold_workflow_lock(self.workflow_lock_path):
+                record = self.control_lease_path.read_bytes()
+                lease = json.loads(record)
+                if not self._quest_lease_valid(lease) or "release_check" not in lease:
+                    return
+                sender = lease["release_check"]
+                sessions = lease.get("sessions")
+                instance = lease.get("instance_id")
+                character = lease.get("character_id")
+                if (
+                    not isinstance(sender, str) or not sender or not isinstance(instance, str) or not instance
+                    or type(character) is not int or character <= 0
+                    or not isinstance(sessions, list) or not sessions
+                    or not all(isinstance(s, str) and s for s in sessions)
+                ):
+                    return
+                # 未知记录在原命令退出工作流后落盘，未齐全前不能交还控制权。
+                request = QuestRequest(lease["request_id"], sender, "")
+                fence = json.loads(self._fence_path(request).read_bytes())
+                if (
+                    not isinstance(fence, dict) or fence.get("status") != "unknown"
+                    or fence.get("run_id") != lease["run_id"] or fence.get("id") != request.request_id
+                    or fence.get("sender") != sender or fence.get("lease_digest") != hashlib.sha256(record).hexdigest()
+                ):
+                    return
+                state = self._data(["bridge", "status"], 2)
+                scripts = state.get("scripts")
+                command = _dictionary(state.get("command"))
+                if (
+                    state.get("ready") is not True or state.get("instance_id") != instance
+                    or state.get("run_id") != lease["run_id"]
+                    or _dictionary(state.get("character")).get("id") != character
+                    or command.get("status") not in ("idle", "completed", "cancelled", "failed", "rejected")
+                    or not isinstance(scripts, list) or not self._released(state)
+                    or not all(any(s.get("id") == session for s in scripts) for session in sessions)
+                ):
+                    return
+                if self.control_lease_path.read_bytes() != record:
+                    return
+                durable_unlink(self.control_lease_path)
+                print(f"任务 {request.request_id} 已确认放键，控制权已归还；原请求仍为 unknown，未重放。", flush=True)
+        except (ClientError, OSError, ValueError, SupervisorError):
+            # 锁忙、记录或现场暂不可读：保留原租约，下一轮只读复核。
+            return
+
     def poll_once(self) -> int:
+        if time.monotonic() >= self.next_release_check:
+            self.next_release_check = time.monotonic() + 2
+            self._recover_release()
         self.root.mkdir(parents=True, exist_ok=True)
         handled = 0
         for slot in SLOTS:

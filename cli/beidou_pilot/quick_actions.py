@@ -37,7 +37,10 @@ def quick_quest(backend: Backend, quest_id: int | str) -> JsonObject:
         validate()
         print("任务请求已受理，正在等待执行结果。", file=sys.stderr, flush=True)
         result = supervisor.process(
-            QuestRequest(uuid.uuid4().hex, "web", selector, run_id=state["run_id"], character_id=character["id"])
+            QuestRequest(
+                uuid.uuid4().hex, "web", selector, run_id=state["run_id"], character_id=character["id"],
+                instance_id=state["instance_id"],
+            )
         )
     except SupervisorError as error:
         raise ClientError("quest_unknown" if error.uncertain else "quest_blocked", error.message) from error
