@@ -101,6 +101,17 @@ test("动态证据随快照替换，区分已选、候选和实收，未测不�
   assert.doesNotMatch(text(render(null)), /拟调整|43 EXP|锚点/);
 });
 
+test("过期预演只保留历史解读，禁用所有偏好并隐藏旧主区", () => {
+  const panel = formFixture("tactics-panel");
+  const bot = { partyId: 42, mapId: 10, characterId: 1, band: { x_min: -50, x_max: 50, x_max_inclusive: false } };
+  const render = expired => panel.render({ environment: "dev", team, bots: new Map([["dev/A", bot]]), expired });
+  const old = render(true);
+  assert.match(text(old), /上次偏好.*上次选用.*历史预演/);
+  assert.doesNotMatch(text(old), /主区|协调器选用/);
+  assert.ok(nodes(old, "button").every(button => button.props.disabled));
+  assert.equal(nodes(render(false), "button").filter(button => !button.props.disabled).length, 3);
+});
+
 test("等宽对照只取同队、同图、同角色的回执", () => {
   const panel = formFixture("tactics-panel");
   const bot = { partyId: 42, mapId: 10, characterId: 1, band: { x_min: -50, x_max: 50, x_max_inclusive: false } };

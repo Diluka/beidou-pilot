@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { TacticsPanel } from "./tactics-panel";
-import { useCoopView } from "./use-coop-view";
+import { fleetExpired, useCoopView } from "./use-coop-view";
 import type { FleetView } from "@/lib/fleet-view";
 
 type Group = FleetView["groups"][number];
@@ -43,8 +43,14 @@ export default function FleetPanel({ environment, roles, selectedId }: {
   const [open, setOpen] = useState(true);
   const status = useCoopView("fleet", environment, open);
 
-  const fleet = typeof status !== "string" && status.environment === environment ? status : null;
-  const online = fleet?.service === "online";
+  // A lease can expire between two one-second pushes. Keep the roster and
+  // disclosure nodes for reading, never the grant or an actionable control.
+  const [previous, setPrevious] = useState<FleetView | null>(null);
+  const current = typeof status !== "string" && status.environment === environment ? status : null;
+  const expired = open && status === fleetExpired && previous?.environment === environment;
+  if (!expired && previous !== current) setPrevious(current);
+  const fleet = expired ? previous : current;
+  const online = !expired && fleet?.service === "online";
   const groups = fleet?.groups ?? [];
   const stable = groups.filter((group) => group.phase === "steady").length;
   const bots = new Map(fleet?.bots.map((bot) => [bot.id, bot]));
@@ -70,18 +76,18 @@ export default function FleetPanel({ environment, roles, selectedId }: {
     const role = workbenches.get(id);
     return (
       <li key={id} aria-current={id === selectedId ? "true" : undefined}>
-        <strong>{id.split("/")[1]}{id === selectedId && " · 当前"}</strong>
-        {bot?.characterId != null && <span>#{bot.characterId}</span>}
-        {confirmed?.result ? <span>{results[confirmed.result]}</span>
-          : bot?.reason ? <span>{reasons.get(bot.reason) ?? bot.reason}</span>
-          : group ? <span>候选</span>
-          : <span>{role && !role.running ? "工作台未运行" : "未收到机器人状态"}</span>}
-        {band && <>
-          <code>主区 [{band.x_min}, {band.x_max}{band.x_max_inclusive ? "]" : ")"}</code>
-          <span>补位 {band.assist_px} px</span>
+        <span><strong>{id.split("/")[1]}{id === selectedId && " · 当前"}</strong>
+          {bot?.characterId != null && ` #${bot.characterId}`}</span>
+        <span>{expired ? "待刷新" : confirmed?.result ? results[confirmed.result]
+          : bot?.reason ? reasons.get(bot.reason) ?? bot.reason
+          : group ? "候选" : role && !role.running ? "工作台未运行" : "未收到机器人状态"}</span>
+        {group && <>
+          <span className="fleet-area">{band ? <><code>主区 [{band.x_min}, {band.x_max}{band.x_max_inclusive ? "]" : ")"}</code>
+            {` · 补位 ${band.assist_px} px`}</> : confirmed?.platform
+            ? <code>责任平台 {confirmed.platform.platforms} · 地形 {confirmed.platform.terrain_version}</code> : "分区待确认"}</span>
+          <span className="fleet-lease">{confirmed && confirmed.leaseMs !== null ? `租期剩余 ${elapsed(confirmed.leaseMs)}` : "租期 —"}</span>
+          <span className="fleet-ack">{online && group.waiting.includes(id) ? "等待回执" : ""}</span>
         </>}
-        {confirmed?.platform && <code>责任平台（编号:左:右）{confirmed.platform.platforms} · 地形 {confirmed.platform.terrain_version}</code>}
-        {confirmed && confirmed.leaseMs !== null && <span>租期剩余 {elapsed(confirmed.leaseMs)}</span>}
       </li>
     );
   }
@@ -91,8 +97,8 @@ export default function FleetPanel({ environment, roles, selectedId }: {
       <summary>
         <strong>协调器 · {environment === "live" ? "常驻服" : "开发服"}</strong>
         {fleet ? <>
-          <span className={`pill ${online ? "online" : ""}`}>{services[fleet.service]}</span>
-          {fleet.ageMs !== null && <span>上次心跳 {elapsed(fleet.ageMs)}前</span>}
+          <span className={`pill ${online ? "online" : ""}`}>{expired ? "等待刷新" : services[fleet.service]}</span>
+          <span className="fleet-age">{expired ? "状态已过期" : fleet.ageMs !== null ? `上次心跳 ${elapsed(fleet.ageMs)}前` : ""}</span>
           {fleet.owner && <span>{online ? "运行方" : "上次运行方"}：{fleet.owner === "web" ? "Web" : "CLI"}</span>}
           <strong className="fleet-state" data-steady={online && stable > 0}>{!online ? "协同状态未知" : !groups.length ? "暂无协同组"
             : groups.length === 1 ? phases[groups[0].phase] : stable ? `${stable} / ${groups.length} 组稳定协同`
@@ -102,26 +108,27 @@ export default function FleetPanel({ environment, roles, selectedId }: {
       {fleet && <div className="fleet-body">
         {fleet.error && <p className="hint warning">{fleet.error}</p>}
         {groups.map((group) => {
-          const team = online && fleet.tactics?.find(t => t.partyId === group.partyId && t.mapId === group.mapId);
+          const team = (online || expired) && fleet.tactics?.find(t => t.partyId === group.partyId && t.mapId === group.mapId);
           return (
             <section className="fleet-group" key={`${group.partyId}:${group.mapId}`}>
-              <div className="fleet-heading">
+              <div className="fleet-heading fleet-overview">
                 <strong>队伍 #{group.partyId} · 地图 {group.mapId}</strong>
                 <strong className="fleet-state" data-steady={online && group.phase === "steady"}>{online ? phases[group.phase] : "仅候选"}</strong>
                 <span>候选 {group.candidates.length} 人</span>
-                {online && group.generation !== null && <span>第 {group.generation} 轮 · 续租 {group.renewals} 次</span>}
-                {online && group.durationMs !== null && <span>已持续 {elapsed(group.durationMs)}</span>}
+                <span>{online && group.generation !== null ? `第 ${group.generation} 轮 · 续租 ${group.renewals} 次` : "轮次 —"}</span>
+                <span>{online && group.durationMs !== null ? `已持续 ${elapsed(group.durationMs)}` : "持续时间 —"}</span>
               </div>
-              {team && <TacticsPanel key={team.partyRef} environment={environment} team={team} bots={bots} />}
-              {group.reason && <p className={group.reason === "free" ? "hint" : "hint warning"}>
-                {group.reason === "paused" ? "连续失败，已暂停重试" : reasons.get(group.reason) ?? group.reason}
-                {online && group.retryInMs !== null && ` · ${elapsed(group.retryInMs)}后重试`}</p>}
-              {online && group.waiting.length > 0 && <p>等待回执：{group.waiting.map((id) => id.split("/")[1]).join("、")}</p>}
-              <ul>{group.candidates.map((id) => member(id, group))}</ul>
+              <p className={`fleet-note hint${expired || (group.reason && group.reason !== "free") ? " warning" : ""}`}>
+                {expired ? "状态已过期，暂仅显示上次名册和战术" : group.reason
+                  ? group.reason === "paused" ? "连续失败，已暂停重试" : reasons.get(group.reason) ?? group.reason
+                  : `成员回执 · ${group.candidates.length} 人`}
+                {online && group.retryInMs !== null && ` · ${elapsed(group.retryInMs)}后重试`}</p>
+              <ul className="fleet-members">{group.candidates.map((id) => member(id, group))}</ul>
+              {team && <TacticsPanel key={team.partyRef} environment={environment} team={team} bots={bots} expired={expired} />}
             </section>
           );
         })}
-        {excluded.length > 0 && <section className="fleet-group">
+        {excluded.length > 0 && <section className="fleet-group fleet-excluded">
           <strong>未参与 · {excluded.length} 人</strong>
           <ul>{excluded.map((id) => member(id))}</ul>
         </section>}

@@ -7,6 +7,7 @@ import type { FleetView } from "../lib/fleet-view.ts";
 import type { HuntAnalysis } from "../lib/hunt-analysis.ts";
 
 type Result = FleetView | HuntAnalysis | string;
+export const fleetExpired = "状态已过期，等待刷新";
 type Connection = {
   connected: boolean;
   on(event: "connect", listener: () => void): void;
@@ -47,7 +48,7 @@ export function watchCoopView(identity: ViewIdentity, socket: Connection, displa
     // Convert the server's absolute deadline using the earliest possible local
     // response time. A delayed push or cached snapshot cannot restart the lease.
     const remaining = update.data.validForMs - Math.max(0, Date.now() + clockOffset - update.generatedAt);
-    const expire = () => display(update.view === "hunt" ? { ...update.data, validForMs: 0 } : "状态已过期，等待刷新");
+    const expire = () => display(update.view === "hunt" ? { ...update.data, validForMs: 0 } : fleetExpired);
     if (update.view === "fleet" && update.data.service !== "online") display(update.data);
     else if (remaining <= 0) expire();
     else {

@@ -1421,30 +1421,50 @@ details pre {
   color: var(--ink);
 }
 
+.fleet-panel {
+  container-type: inline-size;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.fleet-age { min-width: 10em; }
+
 .fleet-panel > summary .fleet-state {
   margin-left: auto;
+  min-width: 7em;
+  text-align: right;
 }
 
 .fleet-body {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 20px;
-  border-top: 1px solid var(--line);
-  padding: 12px 0;
-  max-height: min(40vh, 340px);
-  overflow: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-bottom: 14px;
 }
 
-.fleet-body > details,
-.fleet-body > p {
-  flex-basis: 100%;
+.fleet-body > * {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
   color: var(--muted);
 }
 
 .fleet-group {
-  flex: 1 1 400px;
   min-width: 0;
   line-height: 1.6;
+  padding-bottom: 14px;
+}
+
+.fleet-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 8em 6em 13em 9em;
+  font-size: 13px;
+}
+
+.fleet-overview > strong:first-child { font-size: 15px; }
+.fleet-note { margin-block: 6px; }
+.fleet-excluded > ul, .fleet-body > details > ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 4px 10px;
 }
 
 .fleet-heading strong,
@@ -1462,11 +1482,19 @@ details pre {
 }
 
 .fleet-panel li {
-  margin-top: 4px;
-  padding: 5px 8px;
+  margin-top: 6px;
+  padding: 9px 12px;
   background: var(--panel-raised);
   border-left: 2px solid var(--line);
 }
+
+.fleet-members > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9em minmax(0, 1.6fr) 10em 5em;
+  font-size: 13px;
+}
+
+.fleet-ack { color: #e7bf78; text-align: right; }
 
 .fleet-panel li[aria-current] {
   border-color: var(--accent);
@@ -1475,15 +1503,30 @@ details pre {
 
 .fleet-panel code {
   font-family: var(--mono);
+  vertical-align: top;
   color: var(--ink);
 }
 
 .tactics {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
-  padding: 6px 0;
+  grid-template-columns: minmax(0, 1fr) minmax(350px, 44%);
+  gap: 12px 20px;
+  margin-top: 16px;
 }
+
+.tactics > :is(p, details, .tactics-plan) { grid-column: 1 / -1; }
+.tactics-plan {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+.tactics-plan > p:last-child { flex-basis: 100%; min-height: 1.6em; color: var(--ink); }
+.tactics[data-expired="true"] .fleet-state { color: #e7bf78; }
+.tactics .hint { font-size: 13px; }
+.tactics > details { border-top: 1px solid var(--line); }
+.tactics > details[open] { padding-bottom: 6px; }
+.tactics-reason { color: var(--ink); min-height: 1.6em; }
 
 .tactics .segmented {
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1501,7 +1544,7 @@ details pre {
 
 .tactics summary {
   color: var(--cyan);
-  padding: 6px 0;
+  padding: 10px 0 4px;
 }
 
 .tactics details .fleet-heading {
@@ -1510,7 +1553,37 @@ details pre {
   margin-top: 6px;
 }
 
-@media (max-width: 360px) {
+@container (max-width: 840px) {
+  .fleet-overview { grid-template-columns: 7em 1fr 9em; }
+  .fleet-overview > strong:first-child { grid-column: span 2; }
+  .fleet-members > li { grid-template-columns: minmax(0, 1fr) 10em 6em; }
+  .fleet-area { grid-row: 2; }
+  .fleet-lease { grid-row: 2; grid-column: 2 / -1; }
+  .tactics { grid-template-columns: minmax(0, 1fr); }
+  .tactics-plan > p:last-child, .tactics-reason { min-height: 3.2em; }
+}
+
+@container (max-width: 550px) {
+  .fleet-panel > summary { display: grid; grid-template-columns: auto 1fr auto; gap: 6px; }
+  .fleet-age { grid-column: 2; min-width: 0; }
+  .fleet-panel > summary .fleet-state { grid-column: 2 / -1; margin: 0; text-align: left; }
+  .fleet-overview { grid-template-columns: 1fr 1fr; }
+  .fleet-overview > strong:first-child { grid-column: 1 / -1; }
+  .fleet-members > li { grid-template-columns: minmax(0, 1fr) 6em; }
+  .fleet-area { grid-column: 1 / -1; }
+  .fleet-lease { grid-row: 3; grid-column: 1; }
+  .fleet-ack { grid-row: 3; grid-column: 2; }
+  .tactics > details > ul > li > strong { flex-basis: 100%; }
+  .tactics-plan { display: grid; }
+  .tactics-plan > .hint { min-height: 3.3em; }
+  .tactics-plan > p:last-child, .tactics-reason { min-height: 4.8em; }
+}
+
+@container (max-width: 320px) {
+  .fleet-panel > summary { font-size: 12px; }
+  .fleet-overview { grid-template-columns: 1.35fr 1fr; }
+  .fleet-note { min-height: 3.3em; }
+  .fleet-area { min-height: 3.2em; }
   .tactics .segmented {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

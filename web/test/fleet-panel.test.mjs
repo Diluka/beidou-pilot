@@ -71,7 +71,10 @@ test("无需选中工作台也能查看各队同图候选、已确认的主区�
   assert.equal(nodes(view, "button").length, 0);
   assert.match(text(nodes(view, "summary")[0]), /开发服.*心跳正常.*运行方：Web.*1 \/ 2 组稳定协同/);
   const [left, right] = nodes(view, "section").map(text);
-  assert.match(left, /队伍 #17 · 地图 100.*稳定协同.*续租 4 次.*等待回执：星星/);
+  assert.match(left, /队伍 #17 · 地图 100.*稳定协同.*续租 4 次/);
+  const rows = nodes(view, "li");
+  assert.doesNotMatch(text(rows[0]), /等待回执/);
+  assert.match(text(rows[1]), /星星.*等待回执/);
   assert.match(left, /秋叶.*主区 \[-500, 0\).*补位 20 px.*星星.*主区 \[0, 500\]/);
   assert.match(right, /地图 101.*待命.*需 2–6 名候选.*月亮/);
   const selected = nodes(page.render({ selectedId: "dev/星星" }), "li").filter((li) => li.props["aria-current"]);
@@ -149,6 +152,25 @@ test("失去心跳、状态未知、请求失败或切换分区时撤下稳定�
     await page.advance(1000, fleet);
     assert.match(text(page.render()), /稳定协同/);
   }
+});
+
+test("续租等待和临时过期不卸载成员及预演，过期立即撤回确认，切区不沿用", async t => {
+  const team = { partyId: 17, mapId: 100, partyRef: "t1" };
+  const current = { ...fleet, tactics: [team] };
+  const page = await panel(t, current);
+  const slots = view => nodes(view, "li").map(row => nodes(row, "span").map(slot => slot.props.className));
+  const before = slots(page.render());
+  await page.advance(1000, { ...current, groups: [{ ...group, waiting: [] }] });
+  assert.deepEqual(slots(page.render()), before);
+  assert.doesNotMatch(text(page.render()), /等待回执/);
+  await page.advance(1000, "pending");
+  await page.advance(1100);
+  const expired = page.render();
+  assert.deepEqual(slots(expired), before);
+  assert.equal(nodes(expired, "./tactics-panel")[0].props.expired, true);
+  assert.match(text(expired), /状态已过期.*秋叶/);
+  assert.doesNotMatch(text(expired), /稳定协同|已到位|主区|租期剩余|心跳正常/);
+  assert.doesNotMatch(text(page.render({ environment: "live" })), /秋叶/);
 });
 
 test("扣除传输耗时，后续请求阻塞期间也按期失效，超时中断并重试", async (t) => {
