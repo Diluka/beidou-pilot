@@ -199,11 +199,14 @@ function M.step(ctx, env, epoch, advance, ground_only)
     if watch then
         -- 击退离地的第一拍仍属于原点。落在别层、换绳或继续腾空后，不再把损血记到旧点。
         local airborne = c.on_ground == false and not c.on_rope
+        local stationary = c.x == watch.x and c.y == watch.y
         local attached = watch.kind == "rope" and c.on_rope and not c.on_ground and c.x == watch.x
-            or watch.kind == "platform" and c.on_ground and (c.x == watch.x and c.y == watch.y
+            or watch.kind == "platform" and c.on_ground and (stationary
                 or terrain.platform_at(idle.graph, c.x, c.y, idle.graph.model.stand_height) == watch.anchor)
+        -- 刚决定改道时角色可能仍停在原点；真正迈步后，同层沿途损血也不归给原点。
+        if idle.target and not stationary then attached = false end
         if (attached or airborne) and c.hp < watch.hp then
-            local repeat_hit = idle.hit[watch.key] and now - idle.hit[watch.key] <= RETRY_SECONDS
+            local repeat_hit = idle.hit[watch.key] ~= nil
             idle.hit[watch.key], idle.next_scan, idle.landing = now, now, nil
             if repeat_hit then
                 idle.failed[watch.key], idle.watch = math.huge, nil
@@ -225,7 +228,7 @@ function M.step(ctx, env, epoch, advance, ground_only)
         local key = kind .. ":" .. anchor
         idle.watch = {key = key, kind = kind, anchor = anchor, hp = c.hp, x = c.x, y = c.y}
         if idle.hit[key] and now - idle.hit[key] <= CONTACT_PROTECTION then reason = "hp_loss" end
-    elseif target or reason == "clear" then
+    elseif reason == "clear" then
         idle.watch = nil
     end
     if advance then

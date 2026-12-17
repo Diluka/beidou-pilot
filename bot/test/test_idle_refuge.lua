@@ -92,6 +92,45 @@ do
     assert(task and task.platform == 20, "排除可能被邻层巡逻怪碰到的 19 层，不将碰到误作走到")
 end
 do
+    -- 开发服 104040000：猪猪两次跳到 19 号平台相隔 23.5 秒，中间角色回过血、换过落点。
+    local f = scenario()
+    f.scene.map_id = 104040000
+    f.data.navigation = dofile("bot/test/fixtures/map_104040000.lua")
+    f.mobs[1] = {x = 80, y = -565}
+    f.c.x, f.c.y, f.c.hp = 1062, -632, 104
+    f.tick(0); f.tick(5)
+    assert(f.reason == "safe_platform")
+    f.c.on_ground, f.c.hp, f.c.x, f.c.y = false, 87, 1070, -640
+    f.mobs[1].x, f.mobs[1].y = 1059, -637; f.tick(22)
+    f.mobs[1].y = -565
+    f.c.on_ground, f.c.x, f.c.y = true, 1064, -687; f.tick(23.1)
+    f.c.x, f.c.y, f.c.hp = 1044, -632, 132; f.tick(27.5)
+    assert(not f.danger and f.reason == "safe_platform")
+    -- 在冲撞前一拍已决定改道，但角色仍在原地，不能提前丢掉归因。
+    f.mobs[1].x, f.mobs[1].y = 1070, -636
+    assert(f.tick(45.4, true).platform == 20)
+    f.c.on_ground, f.c.hp, f.c.x, f.c.y = false, 115, 1036, -640
+    f.mobs[1].x, f.mobs[1].y = 1066, -632; f.tick(45.5, true)
+    assert(f.danger.anchor == 19 and f.danger.hp_before == 132 and f.danger.hp_after == 115)
+    f.c.on_ground, f.c.y, f.mobs[1].y = true, -632, -565
+    f.facts["agent.goal.request"].epoch = "retry"
+    f.tick(46.6)
+    assert(f.tick(51.7).platform == 20, "回到同一平台再次损血，避开该平台")
+end
+do
+    local f = scenario()
+    f.scene.map_id = 104040000
+    f.data.navigation = dofile("bot/test/fixtures/map_104040000.lua")
+    f.c.x, f.c.y, f.mobs[1] = 1044, -632, {x = 80, y = -565}
+    f.tick(0); f.tick(5)
+    f.c.hp = 90; f.tick(5.1)
+    f.mobs[1].x, f.mobs[1].y = 1070, -636
+    assert(f.tick(7, true).platform == 20)
+    f.c.x = 1060; f.tick(7.1, true)
+    f.c.on_ground, f.c.hp = false, 80; f.tick(7.2, true)
+    assert(not f.danger, "改道后已在原平台迈步，不再将路上损血计到原避险点")
+end
+do
     -- 途中两次损血不能污染终点。到位后的首次损血即使很快补回也必须保留证据。
     local f = scenario()
     local nav = f.data.navigation
@@ -124,8 +163,6 @@ do
     assert(ready())
     f.c.hp = 90; f.tick(1.2)
     assert(not ready(), "掉血立即撤销交接")
-    f.c.hp = 80; f.tick(12)
-    assert(not f.danger, "相隔较久的两次损血不算连续")
     f.c.hp, f.c.on_ground = 70, false; f.tick(13.6)
     f.c.on_ground = true; f.tick(14.7)
     assert(f.danger.anchor == 2 and f.reason == "no_refuge" and not ready() and not f.held)
@@ -140,8 +177,10 @@ do
     local f = scenario()
     f.c.x, f.c.y = 150, 40
     f.tick(0); f.tick(5)
-    f.c.hp = 90; f.tick(5.1)
-    f.c.y, f.game.scene.monsters_complete = 100, false
+    f.c.hp, f.c.on_ground = 90, false; f.tick(5.1)
+    f.c.hp = 85; f.tick(5.2)
+    assert(not f.danger, "已被击离平台，后续空中损血不属于旧点")
+    f.c.y, f.c.on_ground, f.game.scene.monsters_complete = 100, true, false
     f.tick(6.2)
     f.c.hp = 80; f.tick(6.8)
     f.c.y, f.game.scene.monsters_complete = 40, true

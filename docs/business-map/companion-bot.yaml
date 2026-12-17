@@ -350,7 +350,7 @@ flows:
       - {id: choose, kind: decision, name: 有可达的避险点吗？, summary: 排除怪物走到、落到或可能碰到的地方及已知危险点。, notes: 优先平台，宠物开窗前不用绳段。刷点悬空时可用地图给出的唯一落脚点确认来源。考虑相邻平台接缝和怪物活动空间，实时怪物无法定位时不宣称安全。}
       - {id: move, kind: action, name: 在本图移动或攀绳, summary: 跳跃或攀绳中途不因怪物位置变化改道，已挂绳时沿原绳就位。}
       - {id: result, kind: decision, name: 本次避险移动如何结束？, summary: 到点后还要核对实际位置和威胁。}
-      - {id: watch, kind: decision, name: 到位后是否仍然安全？, summary: 逐拍检查掉血，定期复核威胁。交接前再次确认落点。, notes: 途中掉血不归给终点。首次掉血撤销稳定结论，跨过触怪保护期后再确认。连续两次掉血时按危险点处理，不能凭短暂回血放行。}
+      - {id: watch, kind: decision, name: 到位后是否仍然安全？, summary: 逐拍检查掉血，定期复核威胁。交接前再次确认落点。, notes: 途中掉血不归给终点。首次掉血撤销稳定结论，跨过触怪保护期后再确认。回血、暂时离开或怪物隔一阵才回来，都不清除本场景的首次损血记录。}
       - {id: avoid, kind: action, name: 记下危险平台或绳索并重选, summary: 同一调度会话在本场景内不再选它。换场景后重新判断。}
       - {id: wait, kind: action, name: 放键等待并定期复核, summary: 观察不全或无路不确认安全。被击落后从新落点重选。}
     transitions:
@@ -358,7 +358,7 @@ flows:
       - {from: idle, to: observe, when: 转职或宠物开窗前、持续空闲到期}
       - {from: observe, to: wait, when: 无怪且无刷点，或观察不足}
       - {from: observe, to: watch, when: 已在候选安全点}
-      - {from: watch, to: avoid, when: 同一落点在 10 秒内两次掉血}
+      - {from: watch, to: avoid, when: 在同一平台或绳索到位后再次掉血}
       - {from: watch, to: idle, when: 继续待机、复核或让出控制}
       - {from: avoid, to: observe}
       - {from: observe, to: choose, when: 当前站处有风险且可以规划}
