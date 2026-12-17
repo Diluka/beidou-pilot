@@ -300,6 +300,7 @@ flows:
       - {id: check, kind: decision, name: 本段结果符合预期吗？, summary: 确认实际到图才继续；落地对话结束后只走剩余路程。, notes: 已核实的意外探索说明页只点一次结束，其他窗口释放前不再发出移动、传送或用卷。继续观察已派发步骤的结果。}
       - {id: arrived, kind: outcome, name: 已到目标地图, summary: 把后续定位、购物或任务恢复交还调用方。}
       - {id: stop, kind: outcome, name: 不再推进本段行程, summary: 无可用路线、落点不符或交易不明时不重复付费。}
+      - {id: idle, kind: outcome, name: 保留未知结果，回到待命接令, summary: 传送回执未确认时不重发，核实同角色安全落地后只接受新目标。, notes: 保留原请求防重记录，不恢复旧行程或自动维护。必须仍为同一运行、原主控终态且输入已释放；被接管或无法核实不启动。}
     transitions:
       - {from: plan, when: 已在目标图, to: arrived}
       - {from: plan, when: 走门户, to: portal}
@@ -311,4 +312,5 @@ flows:
       - {from: teleport, to: check}
       - {from: check, when: 已到目标, to: arrived}
       - {from: check, when: 到达中转图，继续余程, to: portal}
-      - {from: check, when: 失败或结果不明, to: stop}
+      - {from: check, when: 传送结果未确认但已核实原交接和安全落点, to: idle}
+      - {from: check, when: 其他失败或无法核实安全落点, to: stop}

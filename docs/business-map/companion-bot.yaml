@@ -81,6 +81,8 @@ nodes:
       - {kind: file, value: bot/lib/agent/manager.lua, description: 区分主控待命与外部请求，停止时重新计时。}
       - {kind: file, value: bot/agent_scheduler.lua, description: 区分待机、转职和宠物操作前避险，交接时不结算原目标。}
       - {kind: file, value: bot/lib/agent/idle_refuge.lua, description: 延迟选点、跟进移动并复核落点。}
+      - {kind: file, value: bot/lib/agent/profession.lua, description: 转职放键期间按实时威胁复核原落点。}
+      - {kind: file, value: bot/lib/agent/pet_refuge.lua, description: 宠物开窗前复核原地面落点。}
       - {kind: file, value: bot/lib/refuge.lua, description: 估算地面怪可达范围和绳段净空。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 同图移动，核实接地或挂绳并放键。}
   - id: companion-bot.claw-combat
@@ -345,14 +347,20 @@ flows:
       - {id: idle, kind: decision, name: 已开启避险且需要移动吗？, summary: 转职和宠物操作前不等空闲时限。关闭避险不等于可在危险位置操作。}
       - {id: yield, kind: outcome, name: 不占用移动控制, summary: 让出控制，等待下一次空闲。}
       - {id: observe, kind: decision, name: 野图中当前位置需要避险吗？, summary: 结合静态刷点、当前活怪和角色实际落点复核。}
-      - {id: choose, kind: decision, name: 有可达的避险点吗？, summary: 优先地面怪走不到、落不到的平台。宠物开窗前不用绳段。, notes: 刷点悬空时可用地图给出的唯一落脚点确认来源。实时怪物无法定位时不宣称安全。}
-      - {id: move, kind: action, name: 在本图移动或攀绳, summary: 跳跃或攀绳中途不因怪物位置变化改道，已挂绳时沿原绳就位。}
+      - {id: choose, kind: decision, name: 有可达的避险点吗？, summary: 排除怪物走到、落到或可能碰到的地方及已知危险点。, notes: 优先平台，宠物开窗前不用绳段。刷点悬空时可用地图给出的唯一落脚点确认来源。考虑相邻平台接缝和怪物活动空间，实时怪物无法定位时不宣称安全。}
+      - {id: move, kind: action, name: 在本图移动或攀绳, summary: 选点和实际寻路都绕开带跨图门的绳梯。, notes: 跨图门可能在攀爬途中触发，不能仅检查终点。已挂在这种绳上时放键，不自动继续攀爬。其他绳上沿原绳就位，跳跃或攀绳中途不因怪物位置变化改道。}
       - {id: result, kind: decision, name: 本次避险移动如何结束？, summary: 到点后还要核对实际位置和威胁。}
-      - {id: wait, kind: action, name: 放键待机并定期复核, summary: 观察不全不确认安全。被击落后从新落点重选。}
+      - {id: watch, kind: decision, name: 到位后是否仍然安全？, summary: 逐拍检查掉血，定期复核威胁。交接前再次确认落点。, notes: 途中掉血不归给终点。首次掉血撤销稳定结论，跨过触怪保护期后再确认。回血、暂时离开或怪物隔一阵才回来，都不清除本场景的首次损血记录。}
+      - {id: avoid, kind: action, name: 记下危险平台或绳索并重选, summary: 同一调度会话在本场景内不再选它。换场景后重新判断。}
+      - {id: wait, kind: action, name: 放键等待并定期复核, summary: 观察不全或无路不确认安全。被击落后从新落点重选。}
     transitions:
       - {from: idle, to: yield, when: 避险关闭或尚不需要避险}
       - {from: idle, to: observe, when: 转职或宠物开窗前、持续空闲到期}
-      - {from: observe, to: wait, when: 无风险、已在安全点或观察不足}
+      - {from: observe, to: wait, when: 无怪且无刷点，或观察不足}
+      - {from: observe, to: watch, when: 已在候选安全点}
+      - {from: watch, to: avoid, when: 在同一平台或绳索到位后再次掉血}
+      - {from: watch, to: idle, when: 继续待机、复核或让出控制}
+      - {from: avoid, to: observe}
       - {from: observe, to: choose, when: 当前站处有风险且可以规划}
       - {from: choose, to: move, when: 有可达位置}
       - {from: choose, to: wait, when: 暂时无路}

@@ -253,11 +253,13 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertEqual(len(writes), 6)
         self.assertFalse(supervisor.control_lease_path.exists())
 
-    def reward_case(self, supervisor, *, starts=(), samples=(), receipt=None):
-        path, session, state, _, _ = self.quick_handoff("reward", reward="online", tier=240)
+    def reward_case(self, supervisor, *, starts=(), samples=(), receipt=None, continuous=False):
+        path, session, state, _, action = self.quick_handoff("reward", reward="online", tier=240)
+        if continuous:
+            del action["deadline_ms"]
         path.write_text(session + "\n")
         state["command"]["id"] = "original"
-        case = SimpleNamespace(session=session, claims=0, starts=[], checks=0, now=100000)
+        case = SimpleNamespace(session=session, claims=0, starts=[], idle=[], checks=0, now=100000)
         supervisor.now_ms = lambda: case.now
         supervisor.sleep = lambda seconds: setattr(case, "now", case.now + round(seconds * 1000))
         outcomes, rechecks = iter(starts), iter(samples)
@@ -287,6 +289,7 @@ class SupplySupervisorContract(unittest.TestCase):
                     | (receipt or {})
                 )
             self.assertEqual(args[:2], ["script", "start"])
+            case.idle.append(os.environ.get("BEIDOU_HANDOFF_IDLE"))
             case.starts.append((args, json.loads(os.environ["BEIDOU_REWARD_RESUME"])))
             result = next(outcomes, response({"status": "running"}))
             if isinstance(result, Exception):
@@ -295,6 +298,36 @@ class SupplySupervisorContract(unittest.TestCase):
 
         supervisor.runner = run
         return case
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_continuous_reward_survives_long_frame_without_losing_the_goal(self):
+        supervisor = self.supervisor()
+
+        def long_frame(state):
+            if case.now < 113000:
+                return {"ok": False, "error": {"code": "stale_bridge_state"}}
+            return response(state)
+
+        case = self.reward_case(supervisor, continuous=True, samples=[long_frame] * 50)
+        self.assertTrue(supervisor.poll_once())
+        self.assertEqual((case.claims, case.idle), (1, [None]))
+        self.assertEqual(case.starts[0][1]["status"], "claimed")
+        self.assertGreaterEqual(case.now, 113000)
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_continuous_reward_exhaustion_recovers_only_idle_on_fresh_frame(self):
+        supervisor = self.supervisor()
+        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
+        case = self.reward_case(supervisor, continuous=True, samples=[lambda _: stale] * 36)
+        self.assertTrue(supervisor.poll_once())
+        self.assertFalse(case.starts)
+        self.assertFalse(supervisor.poll_once())
+        self.assertFalse(supervisor.control_lease_path.exists())
+        self.assertTrue(supervisor.poll_once())
+        self.assertEqual((case.claims, case.idle), (1, ["reward"]))
+        self.assertEqual(case.starts[0][1]["status"], "claimed")
+        self.assertNotIn("BEIDOU_HANDOFF_IDLE", os.environ)
+        self.assertFalse(supervisor.poll_once())
 
     @patch.dict(os.environ, {"RUN_ID": "run-1"})
     def test_reward_rechecks_before_each_unsubmitted_retry_without_reclaiming(self):

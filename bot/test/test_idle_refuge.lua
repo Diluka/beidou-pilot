@@ -32,7 +32,10 @@ local function scenario(root)
     }
     local events = {
         publish = function(topic, value)
-            if topic == "idle.refuge" then e.reason = value.reason end
+            if topic == "idle.refuge" then
+                e.reason = value.reason
+                if value.reason == "repeated_hp_loss" then e.danger = value end
+            end
             if topic == "movement.accept" then e.accepts = e.accepts + 1 end
             if topic == "movement.result" then e.result = value.status end
             queue[#queue+1] = {topic = topic, value = value}
@@ -62,6 +65,156 @@ local function scenario(root)
 end
 
 local e = scenario()
+do
+    -- 实图 8 号绳中部的 in00：向平台 23 攀爬时会换图，不能把它当中转或停留点。
+    local f = scenario()
+    f.scene.map_id = 104040000
+    f.data.navigation = dofile("bot/test/fixtures/map_104040000.lua")
+    f.data.portals = {
+        {index = 7, name = "in00", type = 3, x = 958, y = -851, target_map_id = 104040001},
+        {index = 15, name = "st01", type = 1, x = 1058, y = -695, target_map_id = 999999999},
+    }
+    local graph = require("lib.movement.graph")
+    local terrain = require("lib.terrain")
+    local options = {start_x = 1062, current_attributes = true, allow_overhead_drop = true, allow_walkoff_drop = true}
+    assert(terrain.plan(graph.build(f.data, f.scene.map_id), 19, 23, options), "普通导航不改动")
+    local safe = graph.build(f.data, f.scene.map_id, true)
+    assert(not terrain.plan(safe, 19, 23, options), "避险不能经跨图绳去上层")
+    assert(terrain.plan(safe, 19, 20, options), "邻层无跨图风险仍可用")
+    f.c.x, f.c.y, f.c.on_ground, f.c.on_rope = 958, -805, false, true
+    f.mobs[1] = {x = 80, y = -565}
+    f.tick(0)
+    assert(not f.tick(5) and f.reason == "no_refuge" and not f.held, "已挂在跨图绳上不再攀爬")
+    -- 执行体独立读取地形，即便收到指向这根绳的旧任务也不提交 Up。
+    local worker = f.context("movement")
+    worker.tick.time = 5.1
+    f.facts["agent.task.movement"] = {task_id = "old", executor = "movement", goal_kind = "rope",
+        request_kind = "idle", rope = 8, x = 958, y = -900, map_id = f.scene.map_id, scene_generation = 1}
+    f.facts["agent.control.movement"] = {task_id = "old", action = "run"}
+    assert(move(worker) and f.result == "blocked" and not f.held and not f.jump)
+end
+do
+    -- 角色的行走终点容差可能吞掉短接缝；无刷点的远端也与刷点连续相通。
+    local f = scenario()
+    local nav = f.data.navigation
+    nav.platforms = {
+        {index = 1, left = 0, right = 100, segments = {0, 100, 100, 100}, open_left = true, open_right = true},
+        {index = 2, left = 100, right = 110, segments = {100, 110, 100, 100}, open_left = true, open_right = true},
+        {index = 3, left = 110, right = 200, segments = {110, 200, 100, 100}, open_left = true, open_right = true},
+        {index = 4, left = 200, right = 300, segments = {200, 300, 100, 100}, open_left = true, open_right = true},
+    }
+    nav.candidates.jumpup, nav.candidates.walk = {}, {2, 3, 103, 124, 0, 3, 4, 192, 214, 0}
+    f.data.monster_spawns, f.mobs[1], f.c.x = {{x = 20, y = 100}}, nil, 250
+    f.tick(0)
+    assert(not f.tick(5) and f.reason == "no_refuge", "刷点威胁沿短接缝和多段步行边传递")
+end
+do
+    -- 104040000 的 18 和 19 层相差 67 像素。怪目前在另一端，但走到台下时体形可能覆盖落点。
+    local f = scenario()
+    f.scene.map_id = 104040000
+    f.data.navigation = dofile("bot/test/fixtures/map_104040000.lua")
+    f.c.x, f.c.y = 1064, -632
+    f.mobs[1] = {x = 80, y = -565, attack_rect = {left = 60, right = 100, top = -635, bottom = -565}}
+    f.tick(0)
+    local task = f.tick(5)
+    assert(task and task.platform == 20, "排除可能被邻层巡逻怪碰到的 19 层，不将碰到误作走到")
+end
+do
+    -- 开发服 104040000：猪猪两次跳到 19 号平台相隔 23.5 秒，中间角色回过血、换过落点。
+    local f = scenario()
+    f.scene.map_id = 104040000
+    f.data.navigation = dofile("bot/test/fixtures/map_104040000.lua")
+    f.mobs[1] = {x = 80, y = -565}
+    f.c.x, f.c.y, f.c.hp = 1062, -632, 104
+    f.tick(0); f.tick(5)
+    assert(f.reason == "safe_platform")
+    f.c.on_ground, f.c.hp, f.c.x, f.c.y = false, 87, 1070, -640
+    f.mobs[1].x, f.mobs[1].y = 1059, -637; f.tick(22)
+    f.mobs[1].y = -565
+    f.c.on_ground, f.c.x, f.c.y = true, 1064, -687; f.tick(23.1)
+    f.c.x, f.c.y, f.c.hp = 1044, -632, 132; f.tick(27.5)
+    assert(not f.danger and f.reason == "safe_platform")
+    -- 在冲撞前一拍已决定改道，但角色仍在原地，不能提前丢掉归因。
+    f.mobs[1].x, f.mobs[1].y = 1070, -636
+    assert(f.tick(45.4, true).platform == 20)
+    f.c.on_ground, f.c.hp, f.c.x, f.c.y = false, 115, 1036, -640
+    f.mobs[1].x, f.mobs[1].y = 1066, -632; f.tick(45.5, true)
+    assert(f.danger.anchor == 19 and f.danger.hp_before == 132 and f.danger.hp_after == 115)
+    f.c.on_ground, f.c.y, f.mobs[1].y = true, -632, -565
+    f.facts["agent.goal.request"].epoch = "retry"
+    f.tick(46.6)
+    assert(f.tick(51.7).platform == 20, "回到同一平台再次损血，避开该平台")
+end
+do
+    local f = scenario()
+    f.scene.map_id = 104040000
+    f.data.navigation = dofile("bot/test/fixtures/map_104040000.lua")
+    f.c.x, f.c.y, f.mobs[1] = 1044, -632, {x = 80, y = -565}
+    f.tick(0); f.tick(5)
+    f.c.hp = 90; f.tick(5.1)
+    f.mobs[1].x, f.mobs[1].y = 1070, -636
+    assert(f.tick(7, true).platform == 20)
+    f.c.x = 1060; f.tick(7.1, true)
+    f.c.on_ground, f.c.hp = false, 80; f.tick(7.2, true)
+    assert(not f.danger, "改道后已在原平台迈步，不再将路上损血计到原避险点")
+end
+do
+    -- 途中两次损血不能污染终点。到位后的首次损血即使很快补回也必须保留证据。
+    local f = scenario()
+    local nav = f.data.navigation
+    nav.platforms[3] = {index = 3, left = 100, right = 200, segments = {100, 200, -20, -20},
+        open_left = true, open_right = true}
+    nav.candidates.jumpup = {1, 2, 150, 150, 60, 2, 3, 150, 150, 60}
+    f.tick(0)
+    assert(f.tick(5).platform == 2)
+    f.c.hp = 90; f.tick(5.1)
+    f.c.hp = 80; f.tick(5.2)
+    f.c.x, f.c.y = 150, 40
+    f.tick(5.3); f.tick(5.4); f.tick(5.5)
+    assert(f.reason == "safe_platform" and not f.danger)
+    f.c.hp = 70; f.tick(5.6)
+    assert(f.reason == "hp_loss" and not f.danger)
+    f.c.hp = 100; f.tick(5.7)
+    f.game.scene.monsters_complete = false; f.tick(6.7)
+    f.game.scene.monsters_complete, f.c.hp = true, 90
+    local alternate = f.tick(7.2)
+    assert(f.danger.kind == "platform" and f.danger.anchor == 2 and alternate.platform == 3)
+    assert(f.accepts == 2, "到位后连续掉血立即改选其他平台")
+end
+do
+    local f = scenario()
+    f.c.x, f.c.y = 150, 40
+    f.facts["agent.goal.request"] = {kind = "advance_refuge", epoch = "a", map_id = 1,
+        scene_generation = 1, character_id = 7, ground_only = true}
+    f.tick(0); f.tick(1.1)
+    local function ready() return f.facts["agent.profession.refuge"].ready end
+    assert(ready())
+    f.c.hp = 90; f.tick(1.2)
+    assert(not ready(), "掉血立即撤销交接")
+    f.c.hp, f.c.on_ground = 70, false; f.tick(13.6)
+    f.c.on_ground = true; f.tick(14.7)
+    assert(f.danger.anchor == 2 and f.reason == "no_refuge" and not ready() and not f.held)
+    f.facts["agent.goal.request"].epoch = "b"
+    f.tick(30); f.tick(31.1)
+    assert(not ready() and f.reason == "no_refuge", "同图重新申请不能重用实测危险点")
+    f.scene.scene_generation, f.facts["agent.goal.request"].scene_generation = 2, 2
+    f.tick(32); f.tick(33.1)
+    assert(ready(), "新场景重新评估同编号平台")
+end
+do
+    local f = scenario()
+    f.c.x, f.c.y = 150, 40
+    f.tick(0); f.tick(5)
+    f.c.hp, f.c.on_ground = 90, false; f.tick(5.1)
+    f.c.hp = 85; f.tick(5.2)
+    assert(not f.danger, "已被击离平台，后续空中损血不属于旧点")
+    f.c.y, f.c.on_ground, f.game.scene.monsters_complete = 100, true, false
+    f.tick(6.2)
+    f.c.hp = 80; f.tick(6.8)
+    f.c.y, f.game.scene.monsters_complete = 40, true
+    f.tick(8)
+    assert(not f.danger and f.reason == "safe_platform", "离开后即使观察缺失，异地损血也不算到旧点")
+end
 do
     -- 原图刷点高于平台 97 像素；落脚点编号能确认来源，不能放宽实时怪物判断。
     local high = scenario()
@@ -208,14 +361,20 @@ do
     f.tick(1.5)
     assert(control(1.5) and not next(stopped), "damage restarts the stability check")
     f.tick(2.6)
+    assert(control(2.6) and not next(stopped), "普通触怪保护期内不能据一次静止就交接")
+    f.tick(3.7); f.tick(4.8)
     local publisher = f.scheduler_id
     f.scheduler_id = "stale"
-    assert(control(2.6) and not next(stopped), "another scheduler cannot approve an advance")
+    assert(control(4.8) and not next(stopped), "another scheduler cannot approve an advance")
     f.scheduler_id = publisher
-    assert(control(2.7) and next(stopped) and not io.open(root .. "/advance.request"))
+    f.mobs[2] = {x = 180, y = 40}
+    assert(control(4.9) and not next(stopped), "转职放键前，即使站位和血量不变也要重查新进入的怪物")
+    f.mobs[2] = nil
+    f.tick(5); f.tick(6.1)
+    assert(control(6.1) and next(stopped) and not io.open(root .. "/advance.request"))
     f.facts["agent.profession.refuge"] = nil -- 执行体退出时运行时收回其事实。
     released = true
-    local action, reason = control(2.8)
+    local action, reason = control(6.2)
     assert(action.job == 230 and reason == "advance_handoff")
     local path = root .. "/growth-advance.receipt.lua"
     local pending = assert(require("lib.profession.growth_receipt").load(path))
@@ -495,4 +654,10 @@ assert(e.tick(15).rope == 1 and e.held == "down" and not e.jump, "resume on the 
 e.c.y = 20
 e.tick(15.1); e.tick(15.2); e.tick(15.3)
 assert(e.reason == "safe_rope" and not e.held and not e.jump)
+e.mobs[1].y = -100; e.tick(17)
+assert(e.reason == "monster_unlocated", "挂绳时也不能用未知威胁确认安全")
+e.mobs[1].y = 100; e.tick(18.1)
+e.c.hp = 90; e.tick(18.2)
+e.c.hp = 80; e.tick(19.8)
+assert(e.danger.kind == "rope" and e.danger.anchor == 1 and e.reason == "no_refuge" and not e.held)
 print("idle refuge integration tests passed")

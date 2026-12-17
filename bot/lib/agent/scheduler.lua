@@ -100,8 +100,9 @@ local function publish_task(state, task, env)
     local spec = state.goals[task.goal_id].spec
     local value = task_fact(task)
     value.dispatch = state.dispatch
+    value.request_kind = spec.request_kind
     if spec.controller then
-        value.controller, value.request_kind, value.epoch = spec.controller, spec.request_kind, spec.epoch
+        value.controller, value.epoch = spec.controller, spec.epoch
         value.request_id, value.worker = spec.request_id, env.workers[task.executor]
         -- 大量指定对象已经随主控请求发送，重复打包会挤掉任务身份并超过 1024 字节。
         value.object_ids = nil

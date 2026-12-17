@@ -12,7 +12,7 @@ from .bot_package import is_agent_manager
 from .bridge import BridgeScript
 from .control_lease import maintenance_supported
 from .errors import ClientError, JsonObject, JsonValue
-from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
+from .supply_supervisor import HANDOFF_DELAYS, IdleRecovery, SupplyRequest, SupplySupervisor, SupplySupervisorError
 
 
 _SALE_FIELDS = ("npc_id", "item_id", "slot", "count", "max_proceeds")
@@ -60,6 +60,10 @@ _RANGES = {
 }
 _TTL_MS = 30_000
 _RESUME = "BEIDOU_AGENT_RESUME"
+
+
+class _TeleportUnconfirmed(SupplySupervisorError):
+    """同一笔传送已返回，但不能交还原行程。仅允许另行复核待命。"""
 
 
 def _complete(value: JsonValue) -> bool:
@@ -236,10 +240,9 @@ def _check_scene(
     original_scene = cast(int, handoff["scene_generation"])
     # 快捷服务已核实本次传送的落点和精确扣款。独立的后验读取可能撞到过渡帧，
     # 只重读状态，不重新执行传送；原角色、运行和放键条件始终不变。
-    attempts = 5 if arrived else 1
-    for index in range(attempts):
-        if index:
-            supervisor.sleep(0.15)
+    for delay in HANDOFF_DELAYS if arrived else (0,):
+        if delay:
+            supervisor.sleep(delay)
         if str(operation["kind"]).startswith("shop_"):
             state = _shop_observation(supervisor, request, operation)
         else:
@@ -283,7 +286,7 @@ def _check_scene(
         ):
             raise SupplySupervisorError(f"主控交接的场景代次不符：{original_scene} → {scene}。")
         return {"map_id": target, "scene_generation": scene}
-    raise SupplySupervisorError("传送回执已收到，但未读到新鲜、就绪的落地场景，未重发。")
+    raise _TeleportUnconfirmed("传送回执已收到，但未读到新鲜、就绪的落地场景，未重发。")
 
 
 def _shop(
@@ -490,6 +493,8 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         if status == "rejected":
             return {"ok": False, "status": status, "reason": data.get("reason")}
         if kind == "teleport":
+            if status == "unknown" and data.get("destination") == operation["destination"]:
+                raise _TeleportUnconfirmed(f"传送结果未确认：{data.get('reason')}。未重发。")
             if status != "arrived" or data.get("map_id") != operation["destination"]:
                 raise SupplySupervisorError("传送结果未确认。")
         elif status not in ("claimed", "already_claimed"):
@@ -740,6 +745,8 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         )
     except SupplySupervisorError as error:
         supervisor._write_fence(request, "unknown", "agent:stopped", error.message, session)
+        if isinstance(error, _TeleportUnconfirmed):
+            raise
         raise SupplySupervisorError(error.message, uncertain=True, retain_lease=True) from error
 
     # 落盘先于续启。即使续启回执丢失，也不可重做已完成的交易。
@@ -878,9 +885,24 @@ def poll(supervisor: SupplySupervisor) -> bool:
                 consumed = True
                 if supervisor._read_fence(request) is not None:
                     return True
-                payload = _execute(supervisor, request, handoff)
+                command = report.get("command")
+                if (
+                    not isinstance(command, dict)
+                    or command.get("status") != "completed"
+                    or command.get("reason") != "script_returned"
+                ):
+                    raise SupplySupervisorError("原交接命令终态不符。")
+                command = command.copy()
                 try:
-                    _resume(supervisor, payload)
+                    payload = _execute(supervisor, request, handoff)
+                except _TeleportUnconfirmed:
+                    supervisor.pending_idle = IdleRecovery(request, handoff, command)
+                    raise
+                try:
+                    if handoff["operation"]["kind"] == "teleport":
+                        supervisor.resume_handoff(request, handoff, command, payload)
+                    else:
+                        _resume(supervisor, payload)
                     queue_result = None
                 except SupplySupervisorError as error:
                     if error.uncertain:

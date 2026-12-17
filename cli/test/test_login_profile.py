@@ -269,6 +269,12 @@ class LoginProfileContract(unittest.TestCase):
             self.assertTrue(context["agent_maintenance"])
             self.assertFalse(context["agent_login"])
             self.assertEqual(context["agent_resume"], resume)
+            del os.environ["BEIDOU_AGENT_RESUME"]
+            with patch.dict(os.environ, BEIDOU_HANDOFF_IDLE="teleport"), redirect_stdout(io.StringIO()):
+                self.assertEqual(main([*command, "script", "start"]), 0)
+                context = launch.call_args.kwargs["extra_context"]
+                self.assertEqual(context["handoff_idle"], "teleport")
+                self.assertNotIn("agent_resume", context)
 
     def test_open_recovers_from_unanswered_stage_and_autostarts_without_replaying_selection(self) -> None:
         bot = self.root / "image" / "bot"

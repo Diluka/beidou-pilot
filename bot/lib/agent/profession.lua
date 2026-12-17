@@ -5,6 +5,7 @@ local io_module = require("lib.io")
 local protocol = require("lib.agent.protocol")
 local config = require("lib.config")
 local handoff = require("lib.agent.handoff")
+local refuge = require("lib.agent.idle_refuge")
 local M = {}
 
 function M.start(ctx, world)
@@ -67,9 +68,8 @@ local function ready_to_advance(ctx, state, world, report)
         plan.landing = fact.value
     end
     local point = plan.landing
-    local attached = point.reason == "safe_rope" and actor.on_rope and not actor.on_ground
-    if not world.monsters_complete or not actor.hp or actor.x ~= point.x or actor.y ~= point.y or actor.hp < point.hp
-        or not (attached or point.reason == "safe_platform" and actor.on_ground) then
+    if not actor.hp or actor.x ~= point.x or actor.y ~= point.y or actor.hp < point.hp
+        or not refuge.safe_here(ctx, world, point) then
         request.epoch = ctx.tick.script_id .. ":" .. ctx.tick.index
         plan.landing = nil
         return false

@@ -92,6 +92,7 @@ class AgentOperationCase(unittest.TestCase):
         }
         self.actions = []
         self.resumes = []
+        self.idle = []
         self.after = {}
 
     def run_cli(self, args, timeout):
@@ -103,6 +104,10 @@ class AgentOperationCase(unittest.TestCase):
         if args in (["shop", "read"], ["shop", "read", "--include-recharges"]):
             return {"ok": True, "data": self.shop}
         if args == ["script", "start"]:
+            if idle := os.environ.get("BEIDOU_HANDOFF_IDLE"):
+                self.assertNotIn("BEIDOU_AGENT_RESUME", os.environ)
+                self.idle.append(idle)
+                return {"ok": True, "data": {"status": "running"}}
             self.resumes.append(json.loads(os.environ["BEIDOU_AGENT_RESUME"]))
             return {"ok": True, "data": {"status": "running"}}
         self.actions.append(args)
@@ -828,6 +833,66 @@ class AgentOperationTest(AgentOperationCase):
         self.assertFalse(pending)
         self.assertEqual(len(self.actions), 1)
         self.assertEqual(self.resumes[0]["result"]["map_id"], 200)
+
+    def test_unconfirmed_charge_rejects_old_move_but_allows_fresh_idle(self):
+        result = self.move()
+        self.response["data"].update(status="unknown", destination=200, reason="charge_not_confirmed")
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(result.read_text(), "rejected=agent_handoff_failed\n")
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["teleport"])
+        self.assertFalse(self.resumes)
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertEqual(len(self.actions), 1)
+
+    def test_confirmed_teleport_rechecks_unsubmitted_start_before_idle(self):
+        result = self.move()
+        self.supervisor.sleep = lambda _: None
+        attempts = []
+
+        def stale_start(args, timeout):
+            if args == ["script", "start"] and "BEIDOU_AGENT_RESUME" in os.environ:
+                attempts.append(json.loads(os.environ["BEIDOU_AGENT_RESUME"]))
+                return {"ok": False, "error": {"code": "stale_bridge_state", "details": {"script_submitted": False}}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = stale_start
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(attempts[0], attempts[-1])
+        self.assertEqual(result.read_text(), "rejected=agent_handoff_failed\n")
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["teleport"])
+        self.assertEqual(self.fence()["status"], "completed")
+        self.assertEqual(len(self.actions), 1)
+
+    def test_teleport_ambiguous_start_never_issues_an_idle_start(self):
+        result = self.move()
+        starts = []
+
+        def unknown_start(args, timeout):
+            if args == ["script", "start"]:
+                starts.append(args)
+                return {"ok": False, "error": {"code": "stale_bridge_state"}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = unknown_start
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertFalse(result.exists())
+        self.assertEqual((len(starts), len(self.actions)), (1, 1))
+
+    def test_delayed_idle_never_takes_over_a_changed_command(self):
+        self.move()
+        self.response["data"].update(status="unknown", destination=200)
+        self.assertTrue(self.supervisor.poll_once())
+        self.state["command"] = {"id": "another", "status": "completed", "reason": "script_returned"}
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertIsNone(self.supervisor.pending_idle)
+        self.assertFalse(self.idle or self.resumes)
 
     def test_arrival_with_another_character_is_not_a_transient(self):
         self.move()

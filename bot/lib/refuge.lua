@@ -49,6 +49,11 @@ local function drops_to(source, target, model)
     return gap <= model.drop_max and height_at(source, source_x) - height_at(target, target_x) < -model.drop_min
 end
 
+-- 原生导航会省略终点过短、角色无法确认走完的接缝。怪物仍可能沿连续地面通过。
+local function joins(a, b)
+    return a.open_right and b.open_left and a.right == b.left and height_at(a, a.right) == height_at(b, b.left)
+end
+
 -- Lower ranks mean less exposure to ordinary ground monsters. Static analysis
 -- is shared by ticks of the same immutable scene graph, not by different maps.
 local ranked_graph, ground_edges, spawn_platforms, spawn_reachable
@@ -93,7 +98,9 @@ function M.ranged_risk(graph, spawns, mobs)
         for from, source in ipairs(graph.platforms) do
             edges[from] = {}
             for to, target in ipairs(graph.platforms) do
-                if from ~= to and drops_to(source, target, graph.model) then edges[from][#edges[from] + 1] = to end
+                if from ~= to and (joins(source, target) or joins(target, source) or drops_to(source, target, graph.model)) then
+                    edges[from][#edges[from] + 1] = to
+                end
             end
         end
         for _, kind in ipairs({"walk", "step"}) do
@@ -115,7 +122,63 @@ function M.ranged_risk(graph, spawns, mobs)
     return risk
 end
 
-function M.rope_candidates(graph, monsters, clearance, failed)
+-- 怪物可能走到本层另一端。按可达地面的各段估算挤占范围，不把隔空能碰到的邻台再当作行走起点。
+-- 选怪框只能提示体形；没有框时沿用避险净空，不把脚点当作完整碰撞框。
+function M.contact_check(graph, risk, mobs, clearance)
+    local ranges, occupied = {}, {}
+    for _, mob in ipairs(mobs) do
+        local r = mob.attack_rect
+        if r then
+            local size = ranges[mob.platform] or {width = clearance, height = clearance}
+            size.width = math.max(size.width, mob.x - r.left + graph.model.wall_margin, r.right - mob.x + graph.model.wall_margin)
+            size.height = math.max(size.height, mob.y - r.top)
+            ranges[mob.platform] = size
+            -- 跳起时本拍的框可能已经高于平台，不能只看沿平台移动的投影。
+            occupied[#occupied + 1] = {left = r.left - graph.model.wall_margin, right = r.right + graph.model.wall_margin,
+                top = r.top, bottom = r.bottom + graph.model.stand_height}
+        end
+    end
+    for index, platform in ipairs(graph.platforms) do
+        if risk[index] ~= 1 then
+            local size, s = ranges[index], platform.segments
+            local width, height = size and size.width or clearance, size and size.height or clearance
+            for i = 1, #s, 4 do
+                occupied[#occupied + 1] = {left = s[i] - width, right = s[i + 1] + width,
+                    top = math.min(s[i + 2], s[i + 3]) - height,
+                    bottom = math.max(s[i + 2], s[i + 3]) + graph.model.stand_height}
+            end
+        end
+    end
+    local function clear(left, right, top, bottom)
+        for _, area in ipairs(occupied) do
+            if left <= area.right and right >= area.left and top <= area.bottom and bottom >= area.top then return false end
+        end
+        return true
+    end
+    return function(platform, x, y)
+        if not platform then return clear(x, x, y, y) end
+        -- 导航只保证到达目标平台，不保证停在中点。
+        local s = platform.segments
+        for i = 1, #s, 4 do
+            if not clear(s[i], s[i + 1], math.min(s[i + 2], s[i + 3]), math.max(s[i + 2], s[i + 3])) then return false end
+        end
+        return true
+    end
+end
+
+function M.rope_clear(rope, monsters, clearance, x, y)
+    if math.abs(y - rope.y1) < clearance or math.abs(y - rope.y2) < clearance then return false end
+    for index = 2, #(rope.platforms or {}), 2 do
+        if math.abs(rope.platforms[index] - y) < clearance then return false end
+    end
+    for _, mob in ipairs(monsters) do
+        local dx, dy = mob.x - x, mob.y - y
+        if dx * dx + dy * dy < clearance * clearance then return false end
+    end
+    return true
+end
+
+function M.rope_candidates(graph, monsters, clearance, failed, contact_clear)
     local rope_targets, rope_candidates = {}, {}
     for _, rope in ipairs(graph.ropes or {}) do
         local key = "rope:" .. tostring(rope.index)
@@ -127,7 +190,7 @@ function M.rope_candidates(graph, monsters, clearance, failed)
                 break
             end
         end
-        if not failed[key] and exit_platform then
+        if not failed[key] and exit_platform and not (graph.blocked_ropes and graph.blocked_ropes[rope.index]) then
             local heights = { top, math.max(rope.y1, rope.y2) }
             for index = 2, #(rope.platforms or {}), 2 do
                 heights[#heights + 1] = rope.platforms[index]
@@ -141,16 +204,8 @@ function M.rope_candidates(graph, monsters, clearance, failed)
                     target_y = (heights[index + 1] + heights[index]) / 2
                 end
             end
-            local clear = target_y ~= nil and gap / 2 >= clearance
-            if clear then
-                for _, mob in ipairs(monsters) do
-                    local dx, dy = mob.x - rope.x, mob.y - target_y
-                    if dx * dx + dy * dy < clearance * clearance then
-                        clear = false
-                        break
-                    end
-                end
-            end
+            local clear = target_y ~= nil and M.rope_clear(rope, monsters, clearance, rope.x, target_y)
+            if clear and contact_clear then clear = contact_clear(nil, rope.x, target_y) end
             if clear then
                 rope_targets[#rope_targets + 1] = { index = rope.index, y = target_y }
                 rope_candidates[rope.index] = {

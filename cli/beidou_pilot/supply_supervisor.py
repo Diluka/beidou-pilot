@@ -30,6 +30,8 @@ MAX_REQUEST_BYTES = 16 * 1024
 MAX_REQUEST_AGE_MS = 5 * 60 * 1000
 CLI = "/usr/local/bin/beidou-pilot"
 _TRANSIENT_BRIDGE = {"stale_bridge_state", "bridge_not_ready", "bridge_unavailable"}
+# 先用原有的五次短采样，再覆盖实测 13 秒长帧及换图等待。每次均重新核实身份。
+HANDOFF_DELAYS = (0, 0.15, 0.15, 0.15, 0.15) + (1,) * 30
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,14 @@ class SupplyRequest:
     run_id: str
     instance_id: str
     character_id: int | None = None
+
+
+@dataclass(frozen=True)
+class IdleRecovery:
+    request: SupplyRequest
+    action: JsonObject
+    command: JsonObject
+    reward: JsonObject | None = None
 
 
 class SupplySupervisorError(Exception):
@@ -54,12 +64,16 @@ class _QuickFailure(SupplySupervisorError):
     """错误码不能单独证明脚本尚未发布。未知状态不允许重发。"""
 
     def __init__(self, stage: str, code: str, submitted: bool | None = None) -> None:
-        if stage != "reward.start":
+        if not stage.endswith(".start"):
             submitted = False
         flag = "unknown" if submitted is None else str(submitted).lower()
         super().__init__(f"stage={stage} code={code} script_submitted={flag}", uncertain=submitted is None)
         self.code = code
         self.submitted = submitted
+
+    @property
+    def retryable(self) -> bool:
+        return self.submitted is False and self.code in _TRANSIENT_BRIDGE | {"strategy_scene_unavailable"}
 
 
 Runner = Callable[[list[str], float], JsonObject]
@@ -130,6 +144,7 @@ class SupplySupervisor:
         self.character_check = character_check
         self.active: set[Path] = set()
         self.consume_slots = consume_slots
+        self.pending_idle: IdleRecovery | None = None
         self.control_lease_path = client_root / "state/maple-input.lease"
         self.workflow_lock_path = client_root / "state/maple-workflow.lock"
         self.input_lock_path = client_root / "state/maple-input.lock"
@@ -388,7 +403,8 @@ class SupplySupervisor:
                 self._validate_identity(request)
                 if self.control_lease_path.exists():
                     raise SupplySupervisorError("客户端已有控制租约，未执行操作。", uncertain=True)
-                report = self._data(["script", "status"], stage="reward.release" if request.sender == "reward" else "")
+                stage = "reward.release" if request.sender == "reward" else "agent.release"
+                report = self._data(["script", "status"], stage=stage)
                 if not self._released(report):
                     raise SupplySupervisorError("Lua 输入尚未全部释放，未执行操作。")
                 atomic_write_text(
@@ -512,49 +528,71 @@ class SupplySupervisor:
     ) -> None:
         manager = self._quick_manager(current, request.request_id)
         actor = current.get("character")
+        travel = request.sender == "agent-operation"
         if (
             not manager
             or manager.get("status") != "completed"
             or manager.get("reason") != "script_returned"
-            or manager.get("return_reason") != f"{request.sender}_handoff"
+            or manager.get("return_reason") != ("agent_handoff" if travel else f"{request.sender}_handoff")
             or manager.get("return_value") != action
-            or not self._released(current)
+            or not self._released(current, request.request_id if travel else None)
             or current.get("command") != command
             or current.get("run_id") != request.run_id
             or current.get("instance_id") != request.instance_id
-            or current.get("scene_generation") != action.get("scene_generation")
-            or current.get("map_id") not in (None, action["map_id"])
+            or not travel and current.get("scene_generation") != action.get("scene_generation")
+            or not travel and current.get("map_id") not in (None, action["map_id"])
             or actor is not None
             and (
                 not isinstance(actor, dict)
                 or actor.get("id") != request.character_id
-                or actor.get("job") != action["before"]
+                or not travel and actor.get("job") != action["before"]
             )
         ):
             raise _QuickFailure(stage, "handoff_changed")
         if current.get("ready") is not True or current.get("map_id") is None or actor is None:
             raise _QuickFailure(stage, "bridge_not_ready")
+        if travel:
+            operation = cast(JsonObject, action["operation"])
+            scene = current.get("scene_generation")
+            if type(scene) is not int or not (
+                current["map_id"] == operation["destination"] and scene > cast(int, action["scene_generation"])
+                or current["map_id"] == action["map_id"] and scene == action["scene_generation"]
+            ):
+                raise _QuickFailure(stage, "unexpected_scene")
 
-    def _resume_reward(
+    def resume_handoff(
         self, request: SupplyRequest, action: JsonObject, command: JsonObject, resume: JsonObject
     ) -> None:
-        # 与传送落地复核一样，只短时重采。每次启动前都重验原主控、场景及租约；绝不重进领取。
+        # 重采和续启都不能重新进入快捷服务；限时任务不延长。
+        travel = request.sender == "agent-operation"
+        kind = "teleport" if travel else "reward"
+        variable = "BEIDOU_AGENT_RESUME" if travel else "BEIDOU_REWARD_RESUME"
+        recheck = f"{kind}.recheck"
         deadline = action.get("deadline_ms")
         starts = 0
-        for attempt in range(5):
-            if attempt:
-                self.sleep(0.15)
+        delays = HANDOFF_DELAYS[:5] if deadline is not None else HANDOFF_DELAYS
+        for attempt, delay in enumerate(delays, 1):
+            if delay:
+                self.sleep(delay)
             try:
-                current = self._data(["bridge", "status"], 3, stage="reward.recheck")
-                self._check_quick(request, action, command, current, "reward.recheck")
+                current = self._data(["bridge", "status"], 3, stage=recheck)
+                self._check_quick(request, action, command, current, recheck)
+                if travel:
+                    result = cast(JsonObject, resume["result"])
+                    if any(current[key] != result[key] for key in ("map_id", "scene_generation")):
+                        raise _QuickFailure(recheck, "unexpected_scene")
             except _QuickFailure as error:
-                if error.code not in _TRANSIENT_BRIDGE or attempt == 4:
+                if error.code not in _TRANSIENT_BRIDGE:
+                    raise
+                if attempt == len(delays):
+                    if deadline is None:
+                        self.pending_idle = IdleRecovery(request, action, command, None if travel else resume)
                     raise
                 continue
             try:
                 lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as error:
-                raise _QuickFailure("reward.recheck", "lease_unavailable") from error
+                raise _QuickFailure(recheck, "lease_unavailable") from error
             if (
                 not isinstance(lease, dict)
                 or lease.get("run_id") != request.run_id
@@ -562,7 +600,7 @@ class SupplySupervisor:
                 or lease.get("session_id") != request.request_id
                 or lease.get("token") != os.environ[TOKEN_ENV]
             ):
-                raise _QuickFailure("reward.recheck", "lease_changed")
+                raise _QuickFailure(recheck, "lease_changed")
             args = ["script", "start"]
             if isinstance(deadline, int):
                 remaining = deadline - self.now_ms()
@@ -570,23 +608,22 @@ class SupplySupervisor:
                     return
                 args.extend(["--seconds", str(remaining / 1000)])
             starts += 1
-            os.environ["BEIDOU_REWARD_RESUME"] = json.dumps(resume)
+            os.environ[variable] = json.dumps(resume)
             try:
-                started = self._data(args, 20, stage="reward.start")
+                started = self._data(args, 20, stage=f"{kind}.start")
             except _QuickFailure as error:
-                if (
-                    error.submitted is not False
-                    or error.code not in _TRANSIENT_BRIDGE | {"strategy_scene_unavailable"}
-                    or starts == 3
-                    or attempt == 4
-                ):
+                if not error.retryable:
+                    raise
+                if starts == 3 or attempt == len(delays):
+                    if deadline is None:
+                        self.pending_idle = IdleRecovery(request, action, command, None if travel else resume)
                     raise
                 print(f"主控续启将复核：{error} attempt={starts}", file=sys.stderr, flush=True)
                 continue
             finally:
-                del os.environ["BEIDOU_REWARD_RESUME"]
+                del os.environ[variable]
             if started.get("reused") or not (started.get("status") == "running" or started.get("handoff")):
-                raise _QuickFailure("reward.start", "unexpected_controller")
+                raise _QuickFailure(f"{kind}.start", "unexpected_controller")
             return
 
     def _poll_quick(self, kind: str) -> bool:
@@ -681,8 +718,11 @@ class SupplySupervisor:
                 else:
                     resume = self._claim_reward(request, action)
                 try:
-                    self._resume_reward(request, action, command, resume)
+                    self.resume_handoff(request, action, command, resume)
                 except _QuickFailure as error:
+                    if self.pending_idle:
+                        print(f"领奖续启转待命复核：{error}", file=sys.stderr, flush=True)
+                        return True
                     submitted = resume.get("reward_submitted")
                     if resume["status"] == "claimed":
                         submitted = True
@@ -720,9 +760,45 @@ class SupplySupervisor:
                 del os.environ[variable]
         return True
 
+    def _recover_idle(self, pending: IdleRecovery) -> bool:
+        # 只保留本进程亲自交接、明确未启动的恢复意图。等新鲜帧时不占用控制租约，
+        # 不从历史记录猜测是否应重启，也不再进入 quick 或恢复旧任务。
+        request, action = pending.request, pending.action
+        kind = "reward" if pending.reward is not None else "teleport"
+        self.pending_idle = None
+        try:
+            with self._workflow_control(request):
+                state = self._data(["bridge", "status"], 3, stage="idle.recheck")
+                self._check_quick(request, action, pending.command, state, "idle.recheck")
+                os.environ["BEIDOU_HANDOFF_IDLE"] = kind
+                if pending.reward is not None:
+                    os.environ["BEIDOU_REWARD_RESUME"] = json.dumps(pending.reward)
+                try:
+                    started = self._data(["script", "start"], 20, stage="idle.start")
+                finally:
+                    del os.environ["BEIDOU_HANDOFF_IDLE"]
+                    if pending.reward is not None:
+                        del os.environ["BEIDOU_REWARD_RESUME"]
+                if started.get("reused") or started.get("status") != "running":
+                    raise _QuickFailure("idle.start", "unexpected_controller")
+        except _QuickFailure as error:
+            if not error.retryable:
+                raise
+            self.pending_idle = pending
+            self.sleep(1)
+            return False
+        print(f"交接失败后已恢复待命：{kind}", file=sys.stderr, flush=True)
+        return True
+
     def poll_once(self) -> bool:
         from . import agent_operation
 
+        if self.pending_idle:
+            try:
+                return self._recover_idle(self.pending_idle)
+            except (OSError, SupplySupervisorError) as error:
+                print(f"待命恢复停止：{error}", file=sys.stderr, flush=True)
+                return False
         if agent_operation.poll(self):
             return True
         try:

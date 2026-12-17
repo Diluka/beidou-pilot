@@ -244,7 +244,7 @@ nodes:
   - {kind: file, value: cli/beidou_pilot/quick_rewards.py, description: 核实签到和分档在线奖励的页面、余额和物品变化。}
   - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: advance_job, description: 逐页核对转职选项和实际职业。}
   - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: claim_newbie, description: 比较新人福利的实际到账和领取状态。}
-  - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: teleport_apply, description: 核实菜单目的地和实际到图。}
+  - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: _Service.teleport, description: 选定目的地后只读核实换场、落点和实扣。}
   - {kind: symbol, file: cli/beidou_pilot/teleport_catalog.py, value: teleport_plan, description: 提供目录落点与原生门户余程。}
 relations:
 - {from: world-interaction.quick-service, type: part_of, to: world-interaction, summary: 快捷服务负责脚本中心交互，不负责选择完整出行路线。}
@@ -429,7 +429,11 @@ flows:
   - {id: change, kind: decision, name: 选择一次目标后是否提示条件不足？, summary: 观察当前转职官的回复及实际职业。, notes: 已变成目标职业且弹出新手传话列表时只结束该列表，不选择任务。}
   - {id: refused, kind: outcome, name: 返回拒绝提示，职业不变, summary: 关闭已识别的提示页。}
   - {id: price, kind: decision, name: 目的地和标价可核实且金币足够吗？, summary: 核对类别和具体落点，目录参考价不替代页面实价。}
-  - {id: transfer, kind: action, name: 选择一次目标落点, summary: 比较实到地图和实际扣费。}
+  - id: transfer
+    kind: action
+    name: 选择一次目标落点
+    summary: 同一角色换场到达目标后，单独核对余额差与页面标价。
+    notes: 点击回执不明也只观察，不补点。换图或采样延迟时可多等一轮，停在原图不续期。到图后余额暂不可读或扣款滞后时限时复核；身份变化立即停止。未确认时保留原因、已核实的落点和可用余额。
   - {id: check, kind: decision, name: 实际变化与本次操作相符吗？, summary: 不能仅凭菜单翻页或请求发出就认定成功。}
   - {id: done, kind: outcome, name: 返回已核实的结果, summary: 返回实际到账、职业变化或实到地图。}
   - {id: stop, kind: outcome, name: 不提交最终操作, summary: 重复请求或前置条件不符时保留原状。}

@@ -889,6 +889,11 @@ local function poll_commands(context, state, now)
     for _, command in ipairs(commands) do
         -- 未授权的命令不能挤掉同一拍合法的停止指令。
         local invalid = command._ok and disabled_reason(bot_root(context), command)
+        -- 交接前写入的旧移动不能在新主控中抢掉本拍指令或重新起步。
+        if command._ok and not invalid and command.kind == "move" and command.move_kind ~= "map" then
+            local _, reason = battle_world(context, command)
+            invalid = reason
+        end
         if command._ok and not invalid and command.kind == "follow" then
             invalid = follow.validate(context, command.target)
         end
@@ -962,7 +967,9 @@ local function publish_active_request(context, state)
     if not request and refuge and worker and worker.pet_window and maintenance.allowed(worker) then
         request = worker.pet_window.request
     end
-    if not request then
+    if state.rewards.window_blocked then
+        request = {kind = "maintenance"}
+    elseif not request then
         request = refuge and not (worker and worker.job)
             and {kind = "idle", epoch = state.idle_epoch or context.tick.script_id} or {kind = "maintenance"}
     end
@@ -1059,6 +1066,7 @@ function M.step(context, state)
     context.state.bot_root = context.state.bot_root or "/work/bot"
     local now = now_of(context)
     local world = world_module.observe(context)
+    local idle = context.handoff_idle
     if not state.profession then
         local plan, reason = growth.start(context, world)
         if not plan then return false, reason end
@@ -1070,7 +1078,7 @@ function M.step(context, state)
             state.pending_moves[cancelled.request_id] = {command_id = cancelled.command_id, result_reason = "cancelled"}
         end
         if state.rewards.resume then plan = state.rewards end
-        if plan.resume then
+        if plan.resume and not idle then
             state.active_request = plan.resume
             if plan.resume.kind == "hunt" then
                 state.hunt = plan.hunt
@@ -1083,6 +1091,7 @@ function M.step(context, state)
     end
     if context.agent_maintenance and not state.maintenance then
         state.maintenance = maintenance.new(context)
+        state.maintenance.report.handoff_idle = idle
         local reason = state.rewards.pet_reason or state.profession.pet_reason
         if reason then state.maintenance.pet.done, state.maintenance.pet.reason = true, reason end
     end
@@ -1130,7 +1139,7 @@ function M.step(context, state)
         plan.dead = true
         condition.withdraw(plan, context)
         plan.pending = nil
-        if previous and previous.kind == "hunt" and config.enabled(root, "revive")
+        if not idle and previous and previous.kind == "hunt" and config.enabled(root, "revive")
             and config.enabled(root, "return_trip") then
             state.return_hunt = previous
         end
@@ -1142,16 +1151,17 @@ function M.step(context, state)
         plan.death = {kind = "revive", priority = 0, character_id = actor.id}
     end
     local reward, window = state.rewards, state.rewards.check_window
-    if window then
-        if world.ready and actor and (world.map_id ~= window.map or world.scene_generation ~= window.generation
+    -- 传送失败没有恢复收据；两种故障待命都要防止残窗或迟到的脚本中心被当成空闲现场。
+    if window or (idle and not state.active_request and not job) then
+        if window and world.ready and actor and (world.map_id ~= window.map or world.scene_generation ~= window.generation
             or actor.id ~= reward.character_id) then
             cancel_active(context, state, "reward_scene_changed")
         end
         if not plan.dead and (not world.ready or not actor or rewards.window_open(context.game)) then
             reward.window_blocked = true
-            context.state.rewards_report = {status = "waiting", reason = "window_blocked",
+            context.state.rewards_report = {status = "waiting", reason = "window_blocked", handoff_idle = idle,
                 last = reward.history and reward.history.last}
-        else
+        elseif window or reward.window_blocked then
             reward.check_window, reward.window_blocked, state.targets_at = nil, nil, nil
         end
     end
@@ -1162,15 +1172,18 @@ function M.step(context, state)
     end
     poll_commands(context, state, now)
     update_targets(context, state, world)
+    if idle and (reward.window_blocked or plan.dead) then step_sessions(context, state, now) end
     if reward.window_blocked then
         -- 交接时旧执行体已经放键退出。保留收件和停止能力，不发布旧目标，也不触发待机避险。
+        condition.withdraw(plan, context) -- 迟到的窗口也要撤下本会话上一拍的用药或技能输入。
         for id, move in pairs(state.pending_moves) do
             if move.result_reason then finish_pending(context, state, {request_id = id}) end
         end
-        context.shared.publish(REQUEST_TOPIC, {kind = "maintenance"}, REQUEST_TTL_MS, "role")
+        publish_active_request(context, state)
         coordination.step(context, state, world, now, true)
         io_module.publish(context, world, now, "agent")
         sampling.step(context, state, world, true)
+        if idle then return true end -- 宿主须等三个新会话就绪，不能以领奖进度代替。
         return {rewards = context.state.rewards_report}
     end
     if plan.dead then
@@ -1237,15 +1250,16 @@ function M.step(context, state)
     -- 移动子段自己放键并确认已派发的门户。临时说明页不能取消整个补给目标。
     local paused, handoff = caring
     local crossing = state.follow and state.follow.leg and state.follow.leg.target_kind == "crossing"
-    if not paused and not crossing
+    -- 故障会话保留安全保护与新指令，不让自主任务再次交出控制权。
+    if not idle and not paused and not crossing
         and not (worker and (worker.job or worker.feeding or worker.gear.state.pending or worker.gear.anchor)) then
         paused, handoff = growth.step(context, state, world)
     end
-    if worker and not paused and not state.profession.refuge then
+    if worker and (not idle or worker.job) and not paused and not state.profession.refuge then
         local child = worker.child
         local busy = crossing or (state.active_request and state.active_request.kind ~= "hunt"
             and state.active_request.kind ~= "follow" and state.active_request.mode ~= "area_continuous")
-        paused = outfit.step(worker, context, world, state.sessions, busy)
+        if not idle then paused = outfit.step(worker, context, world, state.sessions, busy) end
         local result
         if not paused then
             result = maintenance.step(worker, context, status, busy, state.active_request ~= nil,
