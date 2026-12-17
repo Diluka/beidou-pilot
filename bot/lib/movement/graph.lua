@@ -43,13 +43,29 @@ local function endpoint(graph, portal, index_count)
     if platform and not match.ambiguous then return platform end
 end
 
-function M.build(data, map_id)
+function M.build(data, map_id, for_refuge)
     local graph, reason = terrain.build(data and data.navigation)
     if not graph then return nil, reason end
     graph.supported_edges = supported_edges
     graph.shortcuts = {}
     graph.portals = data.portals or {}
     if not map_id or map_id == 999999999 or data.map_id and data.map_id ~= map_id then return graph end
+
+    -- 实图上的跨图门可在攀爬途中触发（包括 type=3），不能只检查最终停留高度。
+    if for_refuge then
+        graph.blocked_ropes = {}
+        for _, p in ipairs(graph.portals) do
+            if p.x and p.y and p.type ~= 0 and p.target_map_id and p.target_map_id ~= 999999999
+                and p.target_map_id ~= map_id then
+                for _, rope in ipairs(graph.ropes) do
+                    if math.abs(rope.x - p.x) < 25 and p.y >= math.min(rope.y1, rope.y2)
+                        and p.y <= math.max(rope.y1, rope.y2) then
+                        graph.blocked_ropes[rope.index] = true
+                    end
+                end
+            end
+        end
+    end
 
     -- 先索引全部记录，不能让不合格的同名门消失后把歧义误作唯一。
     local named, counts = {}, {}

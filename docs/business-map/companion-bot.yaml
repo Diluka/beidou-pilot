@@ -348,7 +348,7 @@ flows:
       - {id: yield, kind: outcome, name: 不占用移动控制, summary: 让出控制，等待下一次空闲。}
       - {id: observe, kind: decision, name: 野图中当前位置需要避险吗？, summary: 结合静态刷点、当前活怪和角色实际落点复核。}
       - {id: choose, kind: decision, name: 有可达的避险点吗？, summary: 排除怪物走到、落到或可能碰到的地方及已知危险点。, notes: 优先平台，宠物开窗前不用绳段。刷点悬空时可用地图给出的唯一落脚点确认来源。考虑相邻平台接缝和怪物活动空间，实时怪物无法定位时不宣称安全。}
-      - {id: move, kind: action, name: 在本图移动或攀绳, summary: 跳跃或攀绳中途不因怪物位置变化改道，已挂绳时沿原绳就位。}
+      - {id: move, kind: action, name: 在本图移动或攀绳, summary: 选点和实际寻路都绕开带跨图门的绳梯。, notes: 跨图门可能在攀爬途中触发，不能仅检查终点。已挂在这种绳上时放键，不自动继续攀爬。其他绳上沿原绳就位，跳跃或攀绳中途不因怪物位置变化改道。}
       - {id: result, kind: decision, name: 本次避险移动如何结束？, summary: 到点后还要核对实际位置和威胁。}
       - {id: watch, kind: decision, name: 到位后是否仍然安全？, summary: 逐拍检查掉血，定期复核威胁。交接前再次确认落点。, notes: 途中掉血不归给终点。首次掉血撤销稳定结论，跨过触怪保护期后再确认。回血、暂时离开或怪物隔一阵才回来，都不清除本场景的首次损血记录。}
       - {id: avoid, kind: action, name: 记下危险平台或绳索并重选, summary: 同一调度会话在本场景内不再选它。换场景后重新判断。}

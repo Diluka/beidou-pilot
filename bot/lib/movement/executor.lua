@@ -303,6 +303,7 @@ local function accept_task(state, fact, env)
     state.params = {
         hunt = fact.hunt,
         maintenance = fact.maintenance,
+        refuge = fact.request_kind == "idle" or fact.request_kind == "advance_refuge",
         goal_kind = fact.goal_kind,
         rope = fact.rope,
         x = tonumber(fact.x),
@@ -369,7 +370,7 @@ end
 local function ensure_graph(state, world, scene)
     if not scene.terrain.navigation then return nil, "terrain_unavailable" end
     if state.graph and state.graph_generation == world.scene_generation then return state.graph end
-    local graph, reason = movement_graph.build(scene.terrain, world.map_id)
+    local graph, reason = movement_graph.build(scene.terrain, world.map_id, state.params.refuge)
     if not graph then return nil, reason or "terrain_invalid" end
     state.graph, state.graph_generation = graph, world.scene_generation
     state.plan, state.edge_index, state.edge_state = nil, nil, nil
@@ -1179,6 +1180,11 @@ local function tick(state, env, task)
         end
     end
     if state.on_rope then
+        if graph.blocked_ropes and graph.blocked_ropes[state.rope_index] then
+            release_move(env)
+            finish(state, env, "blocked", "refuge_cross_map_rope")
+            return true
+        end
         local edge = state.plan and state.plan[state.edge_index]
         if not edge and params.rope and character.on_rope and params.rope == state.rope_index then
             -- 停止后可能仍附着在目标绳上，直接爬到目标高度，不跳回有怪的地面。

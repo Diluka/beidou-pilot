@@ -32,7 +32,7 @@ local function choose(idle, world, data, ground_only)
     end
     if #threats == 0 and #data.monster_spawns == 0 then return nil, "clear" end
     if not idle.graph then
-        idle.graph = movement_graph.build(data, world.map_id)
+        idle.graph = movement_graph.build(data, world.map_id, true)
         if not idle.graph then return nil, "terrain_unavailable" end
     end
     local graph = idle.graph

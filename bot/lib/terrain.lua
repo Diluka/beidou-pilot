@@ -1366,6 +1366,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                         or blocked[tostring(edge.from) .. ":" .. tostring(edge.to) .. ":" .. edge.kind])
                     local key = node_key(edge.to, edge.destination)
                     if not closed[key] and not forbidden and (not supported or supported[edge.kind])
+                        and not (graph.blocked_ropes and graph.blocked_ropes[edge.rope_index])
                         and not (avoid_descending_rope and descending_rope)
                         and not (avoid_beyond_reference and beyond_reference_edges[edge]) then
                         local action = motion[edge]

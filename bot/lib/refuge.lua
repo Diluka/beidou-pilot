@@ -190,7 +190,7 @@ function M.rope_candidates(graph, monsters, clearance, failed, contact_clear)
                 break
             end
         end
-        if not failed[key] and exit_platform then
+        if not failed[key] and exit_platform and not (graph.blocked_ropes and graph.blocked_ropes[rope.index]) then
             local heights = { top, math.max(rope.y1, rope.y2) }
             for index = 2, #(rope.platforms or {}), 2 do
                 heights[#heights + 1] = rope.platforms[index]

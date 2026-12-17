@@ -66,6 +66,34 @@ end
 
 local e = scenario()
 do
+    -- 实图 8 号绳中部的 in00：向平台 23 攀爬时会换图，不能把它当中转或停留点。
+    local f = scenario()
+    f.scene.map_id = 104040000
+    f.data.navigation = dofile("bot/test/fixtures/map_104040000.lua")
+    f.data.portals = {
+        {index = 7, name = "in00", type = 3, x = 958, y = -851, target_map_id = 104040001},
+        {index = 15, name = "st01", type = 1, x = 1058, y = -695, target_map_id = 999999999},
+    }
+    local graph = require("lib.movement.graph")
+    local terrain = require("lib.terrain")
+    local options = {start_x = 1062, current_attributes = true, allow_overhead_drop = true, allow_walkoff_drop = true}
+    assert(terrain.plan(graph.build(f.data, f.scene.map_id), 19, 23, options), "普通导航不改动")
+    local safe = graph.build(f.data, f.scene.map_id, true)
+    assert(not terrain.plan(safe, 19, 23, options), "避险不能经跨图绳去上层")
+    assert(terrain.plan(safe, 19, 20, options), "邻层无跨图风险仍可用")
+    f.c.x, f.c.y, f.c.on_ground, f.c.on_rope = 958, -805, false, true
+    f.mobs[1] = {x = 80, y = -565}
+    f.tick(0)
+    assert(not f.tick(5) and f.reason == "no_refuge" and not f.held, "已挂在跨图绳上不再攀爬")
+    -- 执行体独立读取地形，即便收到指向这根绳的旧任务也不提交 Up。
+    local worker = f.context("movement")
+    worker.tick.time = 5.1
+    f.facts["agent.task.movement"] = {task_id = "old", executor = "movement", goal_kind = "rope",
+        request_kind = "idle", rope = 8, x = 958, y = -900, map_id = f.scene.map_id, scene_generation = 1}
+    f.facts["agent.control.movement"] = {task_id = "old", action = "run"}
+    assert(move(worker) and f.result == "blocked" and not f.held and not f.jump)
+end
+do
     -- 角色的行走终点容差可能吞掉短接缝；无刷点的远端也与刷点连续相通。
     local f = scenario()
     local nav = f.data.navigation
