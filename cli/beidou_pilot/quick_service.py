@@ -582,6 +582,8 @@ class _Service:
             raise ClientError("already_there", "角色已在目标地图。")
         if target.requires_scroll:
             raise ClientError("target_offscreen", "目标不在城镇首屏，当前无法核对滚动后的选项，未打开菜单。")
+        # 开窗或翻页回执也可能超时。请求目的地不代表实到，落点只由 _wait_landing 记录。
+        self.result.update(destination=target.map_id)
         home, mesos, _ = self.center()
         menu = self.advance(home, 71, "超级传送")
         page = self.advance(menu, target.category_index, _CATEGORIES[target.category_index])
@@ -591,7 +593,7 @@ class _Service:
         if not price:
             raise ClientError("destination_changed", "目标名称或页面标价无法核实。", {"option": text})
         fare = int(price[1]) * {"": 1, "百": 100, "千": 1000, "万": 10000}[price[2]]
-        self.result.update(destination=target.map_id, price=fare, mesos_before=mesos)
+        self.result.update(price=fare, mesos_before=mesos)
         if self.mesos() != mesos:
             raise ClientError("wallet_changed", "传送前金币已变化。")
         if mesos < fare:

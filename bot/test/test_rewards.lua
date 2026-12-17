@@ -289,6 +289,14 @@ for _, service in ipairs({"reward", "teleport"}) do
     assert(manager.step(ctx, state) == true and active.kind == "maintenance" and withdrawn)
     ctx.game.shop, ctx.game.player = nil, nil
     ctx.tick.time = ctx.tick.time + 3
+    local old = "stale-" .. service
+    send(old, "move", "session_id=old\ncharacter_id=12\nmove_kind=point\ntarget=next\n")
+    assert(manager.step(ctx, state) == true and not state.active_request)
+    local rejected = assert(io.open(root .. "/queue/rejected/" .. old))
+    assert(rejected:read("a"):find("session_changed", 1, true))
+    rejected:close()
+    assert(os.remove(root .. "/queue/rejected/" .. old))
+    ctx.tick.time = ctx.tick.time + 1
     local id = "after-" .. service
     send(id, "move", "session_id=" .. ctx.tick.script_id .. "\ncharacter_id=12\nmove_kind=point\ntarget=next\n")
     assert(manager.step(ctx, state) == true and active.request_id == id)

@@ -885,19 +885,24 @@ def poll(supervisor: SupplySupervisor) -> bool:
                 consumed = True
                 if supervisor._read_fence(request) is not None:
                     return True
+                command = report.get("command")
+                if (
+                    not isinstance(command, dict)
+                    or command.get("status") != "completed"
+                    or command.get("reason") != "script_returned"
+                ):
+                    raise SupplySupervisorError("原交接命令终态不符。")
+                command = command.copy()
                 try:
                     payload = _execute(supervisor, request, handoff)
                 except _TeleportUnconfirmed:
-                    command = report.get("command")
-                    if (
-                        isinstance(command, dict)
-                        and command.get("status") == "completed"
-                        and command.get("reason") == "script_returned"
-                    ):
-                        supervisor.pending_idle = IdleRecovery(request, handoff, command.copy())
+                    supervisor.pending_idle = IdleRecovery(request, handoff, command)
                     raise
                 try:
-                    _resume(supervisor, payload)
+                    if handoff["operation"]["kind"] == "teleport":
+                        supervisor.resume_handoff(request, handoff, command, payload)
+                    else:
+                        _resume(supervisor, payload)
                     queue_result = None
                 except SupplySupervisorError as error:
                     if error.uncertain:

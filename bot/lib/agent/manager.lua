@@ -889,6 +889,11 @@ local function poll_commands(context, state, now)
     for _, command in ipairs(commands) do
         -- 未授权的命令不能挤掉同一拍合法的停止指令。
         local invalid = command._ok and disabled_reason(bot_root(context), command)
+        -- 交接前写入的旧移动不能在新主控中抢掉本拍指令或重新起步。
+        if command._ok and not invalid and command.kind == "move" and command.move_kind ~= "map" then
+            local _, reason = battle_world(context, command)
+            invalid = reason
+        end
         if command._ok and not invalid and command.kind == "follow" then
             invalid = follow.validate(context, command.target)
         end

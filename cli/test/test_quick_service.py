@@ -454,6 +454,17 @@ class TestQuickService(QuickServiceCase):
         self.assertEqual((result["status"], result["mesos_after"]), ("arrived", 400))
         self.assertEqual(len(self.commands), 4)
 
+    def test_menu_timeout_preserves_requested_destination_without_claiming_arrival(self):
+        def lost():
+            raise ClientError("script_center_not_confirmed", "翻页未确认")
+
+        self.pages = [home(1200, 300), lost]
+        result = self.apply()
+        self.assertEqual((result["status"], result["destination"]), ("unknown", 101000000))
+        self.assertNotIn("map_id", result)
+        self.assertNotIn("price", result)
+        self.assertEqual(len(self.commands), 2)
+
     def test_long_load_then_delayed_wallet_only_observes_original_payment(self):
         elapsed = 0
 
