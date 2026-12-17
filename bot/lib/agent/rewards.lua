@@ -26,7 +26,7 @@ function M.start(ctx, world)
 
     local result = ctx.reward_resume
     if handoff.matches(result, previous, world) then
-        if result.reason == "cancelled" then
+        if ctx.handoff_idle or result.reason == "cancelled" then
             plan.cancelled = previous.active_request
         else
             plan.resume, plan.hunt = previous.active_request, previous.hunt
@@ -90,10 +90,13 @@ end
 
 function M.step(ctx, state, world)
     local plan, actor, now = state.rewards, world.character, os.time()
-    local report = {status = "waiting"}
+    local report = {status = "waiting", handoff_idle = ctx.handoff_idle}
     ctx.state.rewards_report = report
     if plan.error then report.status, report.reason = "fault", plan.error; return false end
-    if not config.enabled(ctx.state.bot_root, "rewards") then report.status = "disabled"; return false end
+    if not ctx.handoff_idle and not config.enabled(ctx.state.bot_root, "rewards") then
+        report.status = "disabled"
+        return false
+    end
     local history, day = plan.history, game_day(now)
     if not history or history.day ~= day or history.character_id ~= plan.character_id then
         history = {day = day, character_id = plan.character_id, online = {}}
@@ -101,6 +104,7 @@ function M.step(ctx, state, world)
     end
     report.daily, report.online, report.last = history.daily, history.online, history.last
     report.online_minutes = history.minutes
+    if ctx.handoff_idle then report.reason = "handoff_idle"; return false end
     local reward, tier, due = "daily", nil, history.daily_retry or 0
     if history.daily and (not history.daily_retry or due > now) then
         reward = "online"

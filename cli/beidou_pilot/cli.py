@@ -652,6 +652,11 @@ def start_default_bot(
         else:
             extra["condition_catalog"] = str(condition_path)
         resume = os.environ.get("BEIDOU_AGENT_RESUME")
+        if idle := os.environ.get("BEIDOU_HANDOFF_IDLE"):
+            if idle not in ("reward", "teleport") or resume or not os.environ.get(TOKEN_ENV) or seconds is not None:
+                raise ClientError("agent_resume_invalid", "交接待命只能由原编排器单独启动。")
+            require_workflow_character((state.get("character") or {}).get("id"))
+            extra["handoff_idle"] = idle
         if resume:
             payload = json.loads(resume)
             if not isinstance(payload, dict) or not os.environ.get(TOKEN_ENV) or seconds is not None:
