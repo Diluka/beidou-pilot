@@ -490,7 +490,7 @@ local function native_directional_fall(platforms,from,to,x,destination,fall,wall
     return source_y-target_y
 end
 
-local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise, apex_time, speed)
+local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise, apex_time, speed, round_trip)
     local source_width = source.right - source.left
     local target_width = target.right - target.left
     local margin = math.min(8, source_width / 4, target_width / 4)
@@ -519,7 +519,7 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
 
     local gap = math.max(0, -overlap)
     local beyond_reference
-    if rise > 0 and gap > speed * (apex_time + NORMAL_STEP_SECONDS) then
+    if (round_trip or rise > 0) and gap > speed * (apex_time + NORMAL_STEP_SECONDS) then
         -- Best case: start at the source lip with the highest possible launch
         -- in the existing command window.
         local behind = rightward and -1 or 1
@@ -530,7 +530,7 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
         -- Native detachment floors y - 1. Give it the full 2px gain and
         -- compare against the target's lowest foothold.
         local best_rise = best_y - 2 - lowest_target
-        if best_rise > 0 then
+        if round_trip or best_rise > 0 then
             -- Keep speed carried from any slope along the final runup, not
             -- just the foothold at the lip.
             local runup_start = source_edge + behind * (RUNUP_EDGE_INSET + RUNUP_MAX_DISTANCE)
@@ -865,7 +865,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
             if from ~= to and target.left - source.right <= reach and source.left - target.right <= reach
                 and not edge_blocked(from, to) then
                 local x, destination, rise, beyond_reference = horizontal_launch(source, target, from, to, platforms, walls,
-                    model, max_rise, apex_time, speed)
+                    model, max_rise, apex_time, speed, round_trip)
                 if x then
                     local launch = directional_launch(source, target, from, to, x, destination, rise,
                         walls, speed, max_rise, "horizontal_jump")

@@ -226,6 +226,7 @@ local function publish_state(state, env, phase, reason)
     if phase == "displacing" and d then
         value.motion_skill, value.motion_ready, value.direction = d.skill_id, d.ready, d.direction
         value.launch_hp, value.floor_y, value.sample = d.hp, d.y, env.real_now
+        value.motion_goal = d.goal_x
         value.speed, value.height = d.speed, d.height
     end
     publish(env, protocol.state_topic("movement"), value,
@@ -1089,6 +1090,7 @@ local function tick(state, env, task)
         return true
     end
     character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
+    state.grounded = character.on_ground == true and character.platform ~= nil
     -- 位置状态互斥：地面优先，其次绳，最后空中；绳在平台端点附近时
     -- 不能因为几何距离把已落地角色误判成绳上。
     if character.on_ground == true then
@@ -1113,7 +1115,16 @@ local function tick(state, env, task)
     if state.displacement then
         local d = state.displacement
         state.x, state.y, state.platform = character.x, character.y, character.platform
-        local running, result = displacement.step(d, env, character, hurt or d.generation ~= world.scene_generation)
+        local fact = env.read(protocol.state_topic("combat"))
+        local ack = fact and fact.value
+        local authorized = matching_combat(state, ack) and ack.request_id == params.request_id
+            and ack.motion_task == state.task_id and ack.motion_sample and ack.motion_sample <= env.real_now
+            and env.real_now - ack.motion_sample <= 0.15 and displacement.clear(world, character.x, d.goal_x, d.y)
+        local running, result = displacement.step(d, env, character, hurt or d.generation ~= world.scene_generation, authorized)
+        if d.launch and not d.reported then
+            event(env, "movement.quote", d)
+            d.reported = true
+        end
         if running then
             publish_state(state, env, "displacing")
             return true
@@ -1304,18 +1315,18 @@ local function tick(state, env, task)
             if last then state.plan = nil end
             state.quoted = {speed = m.max_speed, height = m.max_jump_height}
             local trip, reason = displacement.estimate(graph, env.character, goal_platform, params.x, state.avoid,
-                params.auto_motion and not last and not hurt and not env.dialog_open and world.monsters_complete
-                    and #world.mobs == 0 and env.real_now ~= nil)
+                params.auto_motion and not last and not hurt and not env.dialog_open and env.real_now ~= nil
+                    and displacement.clear(world, character.x, params.x, character.y))
             local quote = trip or {}
             quote.task_id, quote.reason, quote.x, quote.y, quote.goal_x = state.task_id, reason, character.x, character.y, params.x
             quote.speed, quote.height, quote.mp_before = m.max_speed, m.max_jump_height, character.mp
-            event(env, "movement.quote", quote)
             if quote.skill_id then
                 quote.start, quote.hp, quote.generation = env.now, character.hp, world.scene_generation
                 state.displacement = quote
                 publish_state(state, env, "displacing")
                 return true
             end
+            event(env, "movement.quote", quote)
         end
     end
     if not state.plan then

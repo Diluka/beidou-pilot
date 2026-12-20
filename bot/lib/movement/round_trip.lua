@@ -64,10 +64,11 @@ function M.estimate(graph, character, goal_platform, goal_x, blocked)
             if buff.stat == "SPEED" or buff.stat == "JUMP" then
                 if not buff.remaining_ms or buff.duration_ms == 0 then
                     result.reason = "buff_duration_unknown"
+                    break
                 elseif buff.remaining_ms <= (out + back) * 1000 then
                     result.reason = "buff_expiring"
+                    result.valid_ms = math.min(result.valid_ms or math.huge, buff.remaining_ms)
                 end
-                if result.reason then break end
             end
         end
     end

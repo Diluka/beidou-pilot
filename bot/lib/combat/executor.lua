@@ -825,9 +825,13 @@ local function tick(state, env, task)
         if task.escort and not task.skill_id and not task.proximity_range then
             local move = directive_module.movement(task, world, env)
             if move and move.phase == "displacing" then
-                if not (world.monsters_complete and #world.mobs == 0 and move.sample
-                    and displacement.submit(state, env, move)) then release_skill(env) end
-                publish_state(state, env, "travel", "displacing")
+                local clear = displacement.clear(world, move.x, move.motion_goal, move.floor_y)
+                if not (clear and displacement.submit(state, env, move)) then release_skill(env) end
+                local value = state_value(state, "travelling", "displacing")
+                if clear and not move.motion_ready and displacement.ready(state, env, move) then
+                    value.motion_task, value.motion_sample = move.task_id, move.sample
+                end
+                publish(env, protocol.state_topic("combat"), value)
                 return true
             end
         end

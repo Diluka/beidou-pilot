@@ -92,4 +92,8 @@ c.movement.max_speed, c.movement.max_jump_height = 175, 110.889
 assert(estimate(gap, c, 2, 200).total_ms)
 gap.walls = {128, -120, 120}
 assert(not estimate(gap, c, 2, 200))
+nav.platforms[2].left, nav.platforms[2].segments = 200, {200,300,0,0}
+local wide = assert(movement_graph.build({navigation=nav}))
+c.movement.max_speed, c.movement.max_jump_height = 125, 77
+assert(not estimate(wide,c,2,250), "100px gap is outside the level flight envelope")
 print("ordinary movement round trip ok")
