@@ -135,6 +135,81 @@ setup(heal)
 report(1000)
 skip("无怪、双方满血")
 
+-- 地铁实测单人缺 1 HP 也会申请独占。沿用真实主控选择、短租约和输入，仅替换执行体反馈。
+local function fighting()
+    setup(heal)
+    local order = {request_id = "hunt-a", map_id = 101, scene_generation = 4, goal_id = "g", version = 8,
+        phase = "fight", combat_id = "c", movement_id = "m"}
+    local function fact(topic, session, value)
+        state.sessions["agent:" .. session] = {session_id = session}
+        ctx.shared.publish(topic, value)
+        ctx.shared.read(topic).session_id = session
+    end
+    fact(require("lib.agent.hunt_order").TOPIC, "scheduler", order)
+    local combat = {request_id = "hunt-a", map_id = 101, scene_generation = 4, goal_id = "g", hunt_version = 8,
+        task_id = "c", phase = "engaged", target_id = 99}
+    fact(protocol.state_topic("combat"), "combat", combat)
+    local move = {request_id = "hunt-a", map_id = 101, scene_generation = 4, goal_id = "g", hunt_version = 8,
+        task_id = "m", phase = "holding", can_redirect = true}
+    fact(protocol.state_topic("movement"), "movement", move)
+    ctx.game.scene.monsters = {{object_id = 99, template_id = 2130103, active = true, x = 860, y = -200}}
+    report(999)
+    return order, combat, move
+end
+
+local order, combat, move = fighting()
+skip("微量治疗不能为了申请独占先打断交战")
+assert(not plan.exclusive and not plan.pending and not plan.receiving)
+ctx.state.coordination.sample_seq = 9
+report(350)
+assert(step(0.6) and step() and shots[1] == heal, "同场损血扩大，不能沿用上拍让行")
+for _, change in ipairs({
+    function(o) o.version = 9 end,
+    function(o) o.request_id = "previous" end,
+    function(_, c) c.scene_generation = 3 end,
+    function(_, c) c.phase = "blocked" end,
+    function() ctx.game.scene.monsters = {} end,
+    function() state.sessions["agent:combat"].session_id = "replacement" end,
+    function() ctx.shared.read(protocol.state_topic("combat")).value = nil end,
+}) do
+    change(fighting())
+    cast(heal)
+end
+order, combat, move = fighting()
+order.phase, move.phase = "travel", "executing"
+skip("正在赶路时不抢微量恢复")
+order, combat, move = fighting()
+move.phase, move.can_redirect = "executing", false
+report(350)
+skip("原移动尚未交还时不申请技能独占")
+move.can_redirect = true
+assert(step(0.6) and step() and shots[1] == heal)
+order, combat, move = fighting()
+order.scope_seq = 2
+move.phase, move.reason, move.scope_seq = "executing", "finishing_edge", 1
+skip("分区变化但明确还在收尾，不为支援抢断")
+move.reason = nil
+assert(step(0.6) and step() and shots[1] == heal, "旧分区行走不能续期")
+fighting()
+actor.hp = 700
+cast(heal)
+fighting()
+actor.max_mp, actor.mp = 30, 30
+report(350)
+cast(heal)
+fighting()
+actor.job = 232
+actor.buffs = {{stat = "INFINITY", value = 1, remaining_ms = 10000}}
+skip("免蓝不免打断，单个最小生命单位不能抢走交战窗口")
+ctx.state.coordination.sample_seq = 9
+report(900)
+assert(step(0.6) and step() and shots[1] == heal)
+fighting()
+actor.party.member_ids[3] = 31
+ctx.game.scene.players[2] = {character_id = 31, x = 800, y = -200}
+report(999, nil, nil, "300 500 5 50")
+assert(step() and step() and shots[1] == heal, "同一技能有其他实质受益人")
+
 setup(heal)
 report(350)
 actor.buffs = {{stat = "ZOMBIFY", disease = true}}
