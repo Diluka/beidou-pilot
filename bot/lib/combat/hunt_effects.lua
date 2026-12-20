@@ -22,14 +22,14 @@ local function available(state, path)
 end
 
 -- 只缓存技能是否有独立的攻击和非攻击分支，不缓存等级、消耗、姿态或目标。
-local function mixed(state, game)
+local function mixed(state, game, source)
     state.mixed = state.mixed or {}
     local found = {}
     for key, skill in pairs(game.character.skills) do
         local id = tonumber(key)
         if id and skill.level and skill.level > 0 then
             if state.mixed[id] == nil then
-                local action = capabilities.inspect(game, id, state.effect_catalog).action
+                local action = capabilities.inspect(game, id, source).action
                 local attack, other = false, false
                 for _, effect in ipairs(action and action.effects or {}) do
                     if effect.kind == "damage" then attack = true else other = true end
@@ -47,7 +47,7 @@ function M.fallback(state, world, spec, character, path, reason)
     if spec.skill_id or spec.area_skill_id or not character or not character.skills_complete
         or not character.skills or not available(state, path) then return nil, reason end
     local game = {character = character, inventory = world.inventory_info}
-    for _, id in ipairs(mixed(state, game)) do
+    for _, id in ipairs(mixed(state, game, state.effect_catalog)) do
         local cap = capabilities.inspect(game, id, state.effect_catalog, nil, spec.hp_floor)
         if cap.usable then
             for _, effect in ipairs(cap.action.effects) do
@@ -121,30 +121,51 @@ local function candidate(scene, cap, list, facing, frame)
     end
 end
 
-function M.choose(state, env, task, list, shot, target, facing, can_attack)
-    local ctx = env.context
-    if task.skill_id or task.area_skill_id or not ctx or not ctx.game then return end
+local function candidates(ctx, state, source, floor, list, facing, frame)
     local game, c = ctx.game, ctx.game.character
-    if not c or not c.skills or not c.skills_complete then return end
-    if not available(state, M.path(env)) then return end
-    local ids = mixed(state, game)
+    local ids = mixed(state, game, source)
     if #ids == 0 then return end
     if game.dialog and game.dialog.dialog_open or game.shop and game.shop.open then return nil, "dialog_open" end
-    local fact = observe(ctx, state.effect_catalog)
+    local fact = observe(ctx, source)
     if not fact or not fact.monsters_complete or fact.actor ~= c.id then return end
     local scene = snapshot(ctx, fact)
     if not scene then return end
-    local frame = {actor_id = c.id, active = true, now = env.now}
     local choices = {}
     for _, id in ipairs(ids) do
-        local cap = capabilities.inspect(game, id, state.effect_catalog, nil, state.hp_floor)
+        local cap = capabilities.inspect(game, id, source, nil, floor)
         if cap.dispatch_reason == "restricted" then return nil, "restricted" end
         if cap.dispatchable then
             local option = candidate(scene, cap, list, facing, frame)
             if option then choices[#choices + 1] = option end
         end
     end
-    if #choices == 0 then return end
+    if #choices > 0 then return choices end
+end
+
+-- 同拍的已到位投入只问原地能覆盖几只合法主攻怪；不发指令，不外传对象号。
+function M.capacity(ctx, plan, request, list)
+    if request.skill_id or request.area_skill_id or not plan.catalog or not plan.catalog.undead then return 0 end
+    local c = ctx.game.character
+    if not c.skills or not c.skills_complete or not c.action_idle then return 0 end
+    local facing = ctx.game.world and ctx.game.world.facing
+    facing = type(facing) == "string" and facing:lower() or nil
+    if facing ~= "left" and facing ~= "right" then return 0 end
+    local frame = {actor_id = c.id, active = true, now = ctx.tick.time}
+    local choices = candidates(ctx, plan, plan.catalog, request.hp_floor, list, facing, frame)
+    local maximum = 0
+    for _, option in ipairs(choices or {}) do maximum = math.max(maximum, option.count) end
+    return maximum
+end
+
+function M.choose(state, env, task, list, shot, target, facing, can_attack)
+    local ctx = env.context
+    if task.skill_id or task.area_skill_id or not ctx or not ctx.game then return end
+    local c = ctx.game.character
+    if not c or not c.skills or not c.skills_complete then return end
+    if not available(state, M.path(env)) then return end
+    local frame = {actor_id = c.id, active = true, now = env.now}
+    local choices, reason = candidates(ctx, state, state.effect_catalog, state.hp_floor, list, facing, frame)
+    if not choices then return nil, reason end
     -- 原已验证的单攻只记当前能直接打的一个对象。没有人数上限不能推断没有攻击能力。
     can_attack = can_attack and not shot.projection_only
     if can_attack and state.try_original == target.object_id then return end
