@@ -63,6 +63,7 @@ local function issue(goal, env, phase, reason, field)
         if s.band.phase == "active" then order.target_scope = field and field.target_scope or "primary" end
     end
     if field then
+        if phase == "travel" and field.eta then s.arrival = env.now + field.eta else s.arrival = nil end
         order.platform, order.count = field.platform, field.count
         order.selection_basis = field.selection_basis
         order.x, order.y, order.leave_rope = field.x, field.y, field.leave_rope
@@ -166,6 +167,7 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
     local s = goal.runtime
     local current, reason = fields.refresh(s.graph, world, shot, s.field, options)
     if not current then
+        s.arrival = nil
         s.challenger = nil
         if reason == "empty" and not s.empty then s.empty = true; return end
         if not move.can_redirect then return end
@@ -176,6 +178,7 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
         return select_next(goal, env, world, shot, here, options, reason == "empty" and "field_empty" or "route_blocked")
     end
     s.empty = false
+    s.arrival = current.eta > 0 and env.now + current.eta or nil
     options.heat = rotation.read(goal, env)
     local destination = rotation.at(options.heat, s.graph, s.field)
     local adjusted = rotation.at(options.heat, s.graph, current)
@@ -248,7 +251,8 @@ local function local_position(goal, env, world, shot, here, move, fight, blocked
     local target = nearby_field(best,here,s.band)
     target.x,target.y,target.hp,target.joint = best.x,best.y,c.hp,true
     target.peer,target.kind,target.skill = best.peer,best.kind,best.skill
-    target.until_time = env.now + best.prediction.cost.travel_ms/1000 + SCAN_INTERVAL
+    target.eta = best.prediction.cost.travel_ms / 1000
+    target.until_time = env.now + target.eta + SCAN_INTERVAL
     issue(goal,env,"travel",best.peer and "support_position" or "attack_position",target)
     return true
 end
@@ -497,7 +501,10 @@ end
 function M.update(goal, env)
     local reason = direct(goal, env)
     if reason then return {status = "failed", reason = reason} end
-    local ok, why = env.publish(orders.TOPIC, goal.runtime.order, protocol.STATE_TTL_MS)
+    local s = goal.runtime
+    s.order.eta_ms = s.order.phase == "travel" and s.arrival and s.arrival > env.now
+        and math.ceil((s.arrival - env.now) * 1000) or nil
+    local ok, why = env.publish(orders.TOPIC, s.order, protocol.STATE_TTL_MS)
     if ok == false then return {status = "failed", reason = why or "directive_unavailable"} end
 end
 

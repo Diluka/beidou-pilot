@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ..control_lease import atomic_write_text
-from ..coop_protocol import RESOURCES, validate_event
+from ..coop_protocol import INTENT_FIELDS, RESOURCES, validate_event
 from ..errors import JsonObject
 
 
@@ -94,6 +94,11 @@ def _projection(state: JsonObject, ack: JsonObject, now: int) -> tuple[str, str]
         field = remote.get("battlefield")
         if fields and field and field["terrain"] == c["terrain_version"]:
             rows = ";".join(",".join(str(int(n)) for n in row) for row in field["rows"]) or "-"
+            if "intent" in remote:
+                intent = remote["intent"]
+                rows += " " + ",".join(
+                    intent[k] if isinstance(intent[k], str) else str(int(intent[k])) for k in INTENT_FIELDS
+                )
             fields.append(
                 f"field {identity} {field['terrain']} {int(field['complete'])} {int(field['platform'])} {rows}\n"
             )

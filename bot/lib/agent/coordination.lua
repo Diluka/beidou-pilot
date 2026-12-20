@@ -302,6 +302,13 @@ function M.step(ctx, manager, world, now, paused, handoff)
     local worker = manager.maintenance
     local busy = paused or handoff or manager.profession.refuge or worker and (worker.job or worker.handoff)
     ctx.state.support_activity = busy and "busy" or not request and "idle" or not reason and "hunt" or "busy"
+    -- 只转交这一拍已核对会话、任务和指令版本的反馈。缺反馈时保留租约不等于仍在投入。
+    local current = not paused and not busy and not reason and order and feedback
+        and feedback.combat.hunt_version == order.version and feedback.movement.hunt_version == order.version
+        and feedback.combat.phase ~= "blocked" and feedback.combat.phase ~= "waiting_observation"
+        and feedback.combat.phase ~= "paused" and feedback.movement.phase ~= "blocked" and not order.coord_entry
+        and (order.phase == "travel" or order.phase == "fight" and feedback.combat.phase ~= "area_empty")
+    ctx.state.field_order = current and order or nil
     sample.applied = s.applied
     if scene and type(scene.players) == "table" then
         local ids = {}

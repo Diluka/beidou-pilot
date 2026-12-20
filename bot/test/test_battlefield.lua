@@ -24,11 +24,11 @@ local function write(name, text)
     local file = assert(io.open(root .. "/" .. name .. ".conf", "wb"))
     assert(file:write(text)); file:close()
 end
-local function snapshot(seq, data, partial, version, generation, observed)
+local function snapshot(seq, data, partial, version, generation, observed, layer)
     local base = ("v1 self 7 10 2 42 1 %d %d\n"):format(sample.sample_seq, stamp + 2400)
     local p = ("8 friend %d 9 %d %d %d "):format(generation or 3, seq, observed or stamp - 100, (observed or stamp - 100) + 2500)
     write("support", base .. "peer " .. p .. "70 30 hunt 100 100 20 30 0\n")
-    write("battlefield", base .. "field " .. p .. (version or sample.terrain_version) .. (partial and " 0 " or " 1 ") .. "2 " .. data .. "\n")
+    write("battlefield", base .. "field " .. p .. (version or sample.terrain_version) .. (partial and " 0 " or " 1 ") .. (layer or 2) .. " " .. data .. "\n")
     ctx.state.force_publish = true
     assert(mailbox.publish(ctx, world, ctx.tick.time, "agent"))
     local file = assert(io.open(root .. "/state.json"))
@@ -67,6 +67,59 @@ sample.visible_ids, world.scene_generation = {8}, 4
 world.mobs = {mob(5,30,false)}
 s = snapshot(107,"1,12,2")
 assert(not s["8"] and not s["7"].change)
+-- 前后两端投向同一层同一窗口；自己的在途和到达都只算一次，另一端的输出不能填平补血缺口。
+world.scene_generation=2
+world.mobs={mob(8,10,false)}
+world.mobs[1].attack_rect={left=41,right=59,top=-30,bottom=10}
+world.mobs[1].x=50
+a.x,a.skills_complete,a.magic_origin_is_caster,a.job=0,true,true,200
+a.skills={[2001005]={level=20,resource={mpCon=20,mad=40}}}
+sample.request_id,sample.goal_id,sample.eligible="mine","g1",true
+ctx.state.field_order={phase="travel",version=3,map_id=10,scene_generation=2,request_id="mine",goal_id="g1",
+    platform=1,x=-55,y=10,eta_ms=900,region_left=0,region_right=100,region_top=-100,region_bottom=110}
+ctx.state.agent_manager={active_request={kind="hunt",request_id="mine",hp_floor=0.4},condition={actor=7}}
+local travel="1,12,1 first,goal:2,9,travel,1,0,100,500,1,0"
+local start=stamp-100
+s,text=snapshot(108,travel)
+assert(s["7"].intent.phase=="travel" and s["7"].intent.damage==1 and s["8"].intent.version==9)
+local demand=s["7"].demand
+assert(demand.travel==1 and demand.arrived==0 and demand.covered==1 and demand.targets==1
+    and demand.additional_damage==0 and not demand.damage_open and demand.heal_open)
+-- 同一个来源、同一个序号，单独撤回意向不能污染战场，重放旧尾部不能复活。
+local function repeat_report(data)
+    stamp=start+100
+    local sources=snapshot(108,data,false,nil,3,start)
+    assert(sources["8"].counts["1"]==1 and not sources["8"].intent)
+    assert(sources["7"].demand.additional_damage==1 and sources["7"].demand.travel==0)
+end
+repeat_report("1,12,1"); repeat_report(travel)
+s=snapshot(109,"1,12,1 first,goal:2,10,arrived,1,0,100,0,1,1",false,nil,3,nil,1)
+assert(s["7"].demand.arrived==1 and s["7"].demand.travel==0 and not s["7"].demand.heal_open)
+s=snapshot(110,"1,12,1 first,goal:2,11,travel,2,0,100,1000,1,0")
+assert(s["7"].demand.damage_open and s["7"].demand.additional_damage==1 and s["7"].demand.heal_open)
+s=snapshot(111,"1,12,1 first,goal:2,12,arrived,1,0,100,0,1,1")
+assert(not s["8"].intent and s["7"].demand.damage_open, "不在目标层，不能宣告抵达")
+s=snapshot(112,"1,12,1 first,goal:2,13,travel,1,0,100,9000,1,0")
+assert(s["8"].intent and s["7"].demand.travel==0, "远期不影响当前投入")
+ctx.state.field_order.eta_ms,ctx.state.field_order.x,ctx.state.field_order.count=8900,-600,1
+s=snapshot(113,"1,12,1 first,goal:2,13,travel,1,0,100,9000,1,0")
+assert(s["7"].demand.travel==1 and s["7"].demand.additional_damage==0, "同时在途，不因旧落点和预计接战较远而漏计")
+ctx.state.field_order.x,ctx.state.field_order.count=-55,nil
+ctx.state.field_order.phase="fight"
+world.mobs[1].x,world.mobs[1].attack_rect=95,{left=85,right=105,top=-30,bottom=10}
+s=snapshot(114,"1,12,1")
+assert(s["7"].intent.phase=="arrived" and s["7"].demand.arrived==0 and s["7"].demand.additional_damage==1)
+a.skills={[2001004]={level=1,resource={mpCon=6,mad=20}}}
+ctx.game.attack_terrain=function(id,object,side) return id==2001004 and object==8 and side=="right" end
+assert(snapshot(114,"1,12,1")["7"].intent.damage==1)
+ctx.game.attack_terrain=function() return false end
+assert(not snapshot(115,"1,12,1")["7"].intent)
+ctx.state.field_order.phase="travel"
+ctx.game.attack_terrain=function() error("途中不从脚下校验远端弹道") end
+assert(snapshot(116,"1,12,1")["7"].intent.damage==1)
+ctx.state.field_order=nil
+s=snapshot(117,"1,12,1")
+assert(not s["7"].intent and not s["7"].demand)
 world.mobs = nil
 assert(not field.observe(ctx, world, sample, root, {}, graph, stamp))
 assert(not ctx.state.field_previous)

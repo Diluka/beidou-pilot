@@ -397,10 +397,47 @@ def valid_battlefield(value: object, terrain: object) -> bool:
     return True
 
 
+INTENT_FIELDS = ("request_id", "goal_id", "version", "phase", "platform", "left", "right", "eta_ms", "damage", "heal")
+_INTENT_BOUNDS = {
+    "version": (1, 2_147_483_647),
+    "platform": (1, 256),
+    "left": (-32768, 32767),
+    "right": (-32768, 32767),
+    "eta_ms": (0, 60000),
+    "damage": (0, 15),
+    "heal": (0, 1),
+}
+
+
+def valid_intent(value: object, payload: JsonObject) -> bool:
+    """仅绑定同一份已经校验的现场与狩猎请求。"""
+    c = payload["coordination"]
+    if (
+        "battlefield" not in payload
+        or payload["support"]["activity"] != "hunt"
+        or not c["eligible"]
+        or c["policy"] != "auto"
+        or not isinstance(value, dict)
+        or value.keys() != set(INTENT_FIELDS)
+        or any(
+            not _matches(value[k], r"[A-Za-z0-9_:-]{1,128}") or value[k] != c.get(k) for k in ("request_id", "goal_id")
+        )
+        or any(not _integer(value[k], low) or value[k] > high for k, (low, high) in _INTENT_BOUNDS.items())
+        or not 0 <= value["right"] - value["left"] <= 400
+        or value["damage"] + value["heal"] < 1
+    ):
+        return False
+    if value["phase"] == "travel":
+        return value["eta_ms"] > 0
+    return (
+        value["phase"] == "arrived" and value["eta_ms"] == 0 and payload["battlefield"]["platform"] == value["platform"]
+    )
+
+
 def _state(p, bot, seq):
     c = p.get("coordination")
     if (
-        p.keys() - {"support", "battlefield"} != {"mapId", "sceneGeneration", "x", "y", "coordination"}
+        p.keys() - {"support", "battlefield", "intent"} != {"mapId", "sceneGeneration", "x", "y", "coordination"}
         or "support" in p
         and (p["support"] is None or support_snapshot(p["support"]) != p["support"])
         or not _integer(p["mapId"], 0)
@@ -428,6 +465,8 @@ def _state(p, bot, seq):
         and not _matches(c["terrain_version"], r"t1-[a-f0-9]{8}")
         or "battlefield" in p
         and ("support" not in p or not valid_battlefield(p["battlefield"], c.get("terrain_version")))
+        or "intent" in p
+        and not valid_intent(p["intent"], p)
     ):
         return False
     for key in ("party_member_ids", "visible_ids"):

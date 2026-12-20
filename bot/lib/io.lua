@@ -385,7 +385,7 @@ function M.publish(ctx, world, now, mode)
         -- 只在真正发布的这一拍采样。共享的空间格也使用本模块的编码器，故在装载完成后取模块。
         if status.support and ctx.state.field_graph then
             local field = require("lib.hunt.battlefield")
-            status.battlefield, status.battle = field.observe(ctx, world, sample, root, status.teammates,
+            status.battlefield, status.battle, status.intent = field.observe(ctx, world, sample, root, status.teammates,
                 ctx.state.field_graph, wall)
             if status.battlefield then
                 status.battlefield.rows = M.array(status.battlefield.rows)

@@ -7,7 +7,7 @@ import stat
 from uuid import uuid4
 
 from ..bridge import BridgeClient, script_by_id
-from ..coop_protocol import is_hunt_sample, support_snapshot, valid_battlefield, validate_event
+from ..coop_protocol import is_hunt_sample, support_snapshot, valid_battlefield, valid_intent, validate_event
 from ..errors import ClientError, JsonObject
 
 FRESH_MS = 2500
@@ -101,6 +101,8 @@ def observation(
         return None
     if support and valid_battlefield(state.get("battlefield"), coordination.get("terrain_version")):
         event["payload"]["battlefield"] = state["battlefield"]
+        if valid_intent(state.get("intent"), event["payload"]):
+            event["payload"]["intent"] = state["intent"]
     return event
 
 

@@ -110,6 +110,24 @@ assert(heal.kind == "restore_hp" and heal.skill_id == 2301002 and heal.mp == 24)
 assert(heal.min_x == 470 and heal.max_x == 1050 and heal.min_y == -100 and heal.max_y == 300)
 assert(bless.kind == "attribute" and bless.mp == 20 and bless.skill_id == 2301004)
 assert(read(0.25)[1].offers[1].remaining_ms == heal.remaining_ms - 250 and not read(2.5))
+-- 不把能打到的怪群窗口等同于治疗框；只在双执行体确认同一指令时报告。
+do
+    local w = world.observe(ctx)
+    local function plan()
+        coordination.step(ctx,state,w,tick.time)
+        local _,_,intent=require("lib.hunt.battlefield").observe(ctx,w,ctx.state.coordination,root,{},graph,os.time()*1000)
+        return intent
+    end
+    order.phase,order.platform,order.region_left,order.region_right="fight",1,180,580
+    order.region_top,order.region_bottom=-110,130
+    assert(not plan())
+    order.region_left,order.region_right=0,270
+    assert(plan().heal==1)
+    order.version=2
+    assert(not plan())
+    order.phase,order.version="wait",1
+    assert(not plan())
+end
 local fact = facts[opportunity.TOPIC]
 for key, value in pairs({session_id = "other", scope = "role"}) do
     local old = fact[key]; fact[key] = value; assert(not read()); fact[key] = old

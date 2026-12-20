@@ -4,7 +4,7 @@ import type { BotSource, CoopMessage } from "./protocol.ts";
 type Snapshot = CoopMessage<"state.update">;
 export type SupportReply = { forMessage: string; peers: Snapshot[] };
 export type SupportVisible = (state: Snapshot, now: number) => {
-  advanced: boolean; battlefield: boolean; sees(id: number): boolean;
+  advanced: boolean; battlefield: boolean; intent: boolean; sees(id: number): boolean;
 } | undefined;
 type Session = { source: BotSource; support?: Observation };
 
@@ -29,15 +29,17 @@ export function supportPeers(self: Observation, sessions: Iterable<Session>, now
     const other = visible(state, now);
     if (!other?.sees(source.characterId)) continue;
     // A receipt may still describe a previous party. Forward only the evidence needed by the reader.
-    const { battlefield, ...report } = state.payload;
+    const { battlefield, intent, ...report } = state.payload;
     const share = latest.battlefield && other.battlefield && battlefield && battlefield.terrain === payload.battlefield?.terrain &&
       (fieldAfter === undefined || state.observedAt > fieldAfter);
+    const sharedIntent = share && other.intent ? intent : undefined;
     const { schema, sample_seq, character_id, policy, eligible, party_status, party_id, party_generation,
       party_member_ids, players_complete, visible_ids, terrain_version, platform_version } = report.coordination;
-    peers.push({ ...state, payload: { ...report, ...(share && { battlefield }), coordination: {
+    peers.push({ ...state, payload: { ...report, ...(share && { battlefield }), ...(sharedIntent && { intent: sharedIntent }), coordination: {
       schema, sample_seq, character_id, policy, eligible, party_status, party_id, party_generation,
       party_member_ids, players_complete, visible_ids,
       ...(share && { terrain_version }), ...(share && platform_version && { platform_version }),
+      ...(sharedIntent && { request_id: sharedIntent.request_id, goal_id: sharedIntent.goal_id }),
     } } });
   }
   return peers;
