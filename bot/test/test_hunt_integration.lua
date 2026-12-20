@@ -102,11 +102,75 @@ local function scenario(navigation, spawns, mob_ids)
     end
     function env.cancel(interval) scheduler.cancel_goal(s, id, env.now); env.step(2, interval) end
     function env.status() return scheduler.goal_status(s, id) end
+    function env.overrun()
+        -- 在派发新决定前模拟原生预算钩子。真实入口下一拍恰好被维护暂停，不能漏掉 overrun。
+        local publish, dispatch = env.publish, s.dispatch
+        env.publish = function(topic, ...)
+            if topic == orders.TOPIC then error("main.lua:117: tick execution budget exceeded", 0) end
+            return publish(topic, ...)
+        end
+        local ok, reason = pcall(env.step)
+        env.publish = publish
+        assert(not ok and reason == "main.lua:117: tick execution budget exceeded")
+        assert(s.dispatch == dispatch and env.status().state == "active")
+        local script = setmetatable({}, {__index = _G})
+        assert(loadfile("bot/agent_scheduler.lua", "t", script))()
+        assert(script.main({state = {agent = s, agent_goal_id = id}, tick = {time = env.now, overrun = true},
+            shared = {read = function() return {value = true} end}, events = {}}))
+        return s.goals[id].runtime.order
+    end
     function env.mobs(near, right, left)
         world.mobs = {}
         pack(world.mobs, 0, 100, near); pack(world.mobs, 10, 1100, right); pack(world.mobs, 20, -1100, left)
     end
     return env
+end
+
+-- 同一次 Hunt 被跳过后，旧确认、旧目标和移动方向都不能直接延续；两执行体重新确认后才重选。
+do
+    local e = scenario()
+    e.mobs(1, 0, 0)
+    local old = e.step(6)
+    assert(old.phase == "fight" and e.skill)
+    e.world.monsters_complete = false
+    local pending = e.overrun()
+    assert(pending.reason == "monsters_incomplete" and pending.version > old.version)
+    assert(e.read(orders.TOPIC).value.version == old.version, "未提交的暂停不能当作放键回执")
+    e.fight_only()
+    e.world.monsters_complete = true
+    e.mobs(0, 0, 6)
+    local stop = e.step(1, 0.3, "combat")
+    assert(stop.version > pending.version and stop.request_id == old.request_id and stop.reason == "executor_recheck")
+    assert(e.step(2, 0.05, "combat").phase == "paused")
+    e.fight_only()
+    assert(not e.skill and not e.direction)
+    local next_order = e.step(25)
+    assert(next_order.phase == "travel" and next_order.x < 0 and next_order.version > stop.version,
+        require("lib.io").encode(next_order))
+    assert(next_order.goal_id == old.goal_id and e.accepts == 1 and e.moves == 1)
+    e.overrun()
+    e.cancel()
+    assert(e.status().state == "cancelled" and not e.skill and not e.direction)
+end
+for _, failure in ipairs({"not a tick execution budget exceeded", {reason = "invalid"}}) do
+    local e = scenario()
+    e.mobs(1, 0, 0)
+    e.step(4)
+    local observe, event = e.observe, e.event
+    e.observe = function() error(failure, 0) end
+    e.event = function(topic, ...) if topic ~= "agent.handler_error" then return event(topic, ...) end end
+    e.step(1, 0.05, "both")
+    e.observe = observe
+    assert(e.status().reason == "handler_error")
+end
+for _, reason in ipairs({"hp_floor", "map_changed"}) do
+    local e = scenario()
+    e.mobs(1, 0, 0)
+    e.step(4)
+    e.overrun()
+    if reason == "hp_floor" then e.c.hp = 30 else e.world.scene_generation = 9 end
+    e.step(2)
+    assert(e.status().reason == reason and not e.skill and not e.direction)
 end
 
 -- 相邻两拍跨过沿途攻击反馈的 150ms，不等于移动执行体失联。

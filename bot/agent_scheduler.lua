@@ -183,6 +183,11 @@ function main(context)
         context.state.agent_unavailable = "shared_or_events_unavailable"
         return "done"
     end
+    -- skip 不回滚 Lua 状态。只标记原来的活动目标，维护暂停或缺主控心跳时也不能丢掉这次中断。
+    if context.tick.overrun and context.state.agent then
+        local goal = context.state.agent.goals[context.state.agent_goal_id]
+        if goal and goal.state == "active" and goal.spec.kind == "hunt" then goal.interrupted = true end
+    end
     local now = protocol.active_time(context)
     if not now then
         -- 取消只发布一次；加点期间也要记住它，不能让原目标因取消事实到期而恢复。
