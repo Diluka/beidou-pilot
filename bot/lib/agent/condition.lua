@@ -3,6 +3,7 @@ local catalog = require("lib.agent.condition_catalog")
 local skills = require("lib.agent.condition_skills")
 local items = require("lib.agent.condition_items")
 local receiver = require("lib.agent.receiver")
+local arbitration = require("lib.agent.arbitration")
 local hunt_order = require("lib.agent.hunt_order")
 local potion_support = require("lib.agent.potion_support")
 local supply = require("lib.agent.supply_catalog")
@@ -41,6 +42,8 @@ local function record(self, ctx, action, status, reason)
         mp = actor and actor.mp,
         character_id = self.actor,
         dispatched = action.dispatched,
+        compared_id = action.compared_id,
+        basis = action.basis,
         quantity_before = action.quantity,
         disease = action.cleanses and next(action.cleanses),
     }
@@ -128,28 +131,36 @@ end
 
 -- 必须至少提升一项，且不降低任何已有属性。先排除已有更好效果的候选，
 -- 再比较本轮可用来源，避免先用弱药再用强技能。相同效果优先技能。
-function M.choose(candidates, active, allow_skill)
+function M.choose(candidates, active, allow_skill, frame, choices)
+    frame = frame or {active = true, actor_id = "self"}
+    choices = choices or {}
+    -- 一次技能同时影响本人和队友，保留带接收者的完整预测，不能再加一个自用副本。
+    local shared = {}
+    for _, choice in ipairs(choices) do shared[choice.action.id] = true end
     local eligible = {}
     for _, action in ipairs(candidates) do
-        local gain = 0
+        local effects = {}
         for stat, value in pairs(action.effects) do
             local old = active[stat]
             local delta = old and compare(stat, value, old.value) or 1
             if delta < 0 then
-                gain = -1
+                effects = nil
                 break
             end
-            if delta > 0 then gain = gain + 1 end
+            if delta > 0 then
+                effects[#effects + 1] = {kind = "attribute", stat = stat, targets = {
+                    {id = frame.actor_id, kind = "self", status = "inside", improves = true},
+                }}
+            end
         end
-        if gain > 0 then
-            action.gain = gain
-            eligible[#eligible + 1] = action
+        if effects and #effects > 0 then
+            action.gain = #effects
+            eligible[action] = effects
         end
     end
-    local best
-    for _, action in ipairs(eligible) do
+    for action, effects in pairs(eligible) do
         local weaker = false
-        for _, other in ipairs(eligible) do
+        for other in pairs(eligible) do
             if action ~= other then
                 local covers, stronger = true, false
                 for stat, value in pairs(action.effects) do
@@ -174,22 +185,29 @@ function M.choose(candidates, active, allow_skill)
             end
         end
         -- 已承诺的移动只挡技能出手。技能仍参与同属性择强，避免为了短暂冲突先吃弱药。
-        if
-            not weaker
-            and not (allow_skill == false and action.kind == "skill")
-            and (
-                not best
-                or action.priority < best.priority
-                or (
-                    action.priority == best.priority
-                    and (action.gain > best.gain or (action.gain == best.gain and action.id < best.id))
-                )
-            )
-        then
-            best = action
+        if not weaker and not shared[action.id] and not (allow_skill == false and action.kind == "skill") then
+            local cost = {travel_ms = 0, mp = action.mp_cost, hp = action.hp_cost}
+            if action.kind == "item" then cost.item, cost.quantity = action.id, 1 end
+            -- 现有 pending 一次只核对一笔。临时比较槽不占执行器的移动或攻击输入。
+            choices[#choices + 1] = {id = tostring(action.id), frame = frame, slots = {"condition", action.kind},
+                safe = true, feasible = true, permitted = true, prediction = {effects = effects, cost = cost},
+                upkeep = action, action = action}
         end
     end
-    return best
+    local plan = arbitration.choose(frame, choices)
+    local winner = plan.selected[1]
+    if not winner then return nil, plan.deferred and plan.deferred.action end
+    -- 日志只列一名不同来源的落选者（按编号稳定取样），不把未提交的候选写成实收。
+    local selected = winner.action
+    selected.compared_id, selected.basis = nil, nil
+    for _, row in pairs(plan.rows) do
+        local other = row.action
+        if (other.upkeep == nil) ~= (winner.upkeep == nil) and row.winner == winner.id
+            and (not selected.compared_id or other.action.id < selected.compared_id) then
+            selected.compared_id, selected.basis = other.action.id, row.basis
+        end
+    end
+    return selected
 end
 
 local function counts(inv)
@@ -452,9 +470,10 @@ function M.step(self, ctx, state, world)
                 end
                 if not conflict and now >= (self.cooldown[option.id] or 0) then ready[#ready + 1] = option end
             end
-            local deferred
-            if allow_skill then action, deferred = receiver.choose(self, ctx, state, world, ready, floor, continuing) end
-            action = action or M.choose(ready, active, allow_skill)
+            local frame = {now = now, active = true, actor_id = self.actor, continuing = continuing, max_mp = c.max_mp}
+            local choices, deferred = {}
+            if allow_skill then receiver.collect(self, ctx, state, world, ready, floor, frame, choices) end
+            action, deferred = M.choose(ready, active, allow_skill, frame, choices)
             if deferred and not action then
                 io_module.event(ctx, "agent/hunt/continue", {phase = continuing, request_id = order.request_id,
                     version = order.version, target_id = target, skill_id = deferred.id,
