@@ -168,15 +168,18 @@ function M.choose(self, ctx, state, world, ready, floor, continuing)
                     -- 没有被选为受益人的队员不计入；同一次恢复也可能对本人有价值。
                     if continuing and action.assist_kind == "restore_hp" and scene.actor.max_hp
                         and scene.actor.hp > floor * scene.actor.max_hp then
-                        local room = (scene.actor.max_hp - scene.actor.hp) / scene.actor.max_hp
+                        local missing = scene.actor.max_hp - scene.actor.hp
+                        local room = missing / scene.actor.max_hp
                         for _, p in pairs(action.receivers) do
                             if p.hp <= floor * p.max_hp then room = nil; break end
+                            missing = missing + p.missing_hp
                             room = room + p.missing_hp / p.max_hp
                         end
-                        action.room = room
+                        if room then action.room, action.missing = room, missing end
                     end
                     choices[#choices + 1] = {frame = frame, id = tostring(id), slots = {"skill"}, safe = true,
-                        permitted = true, feasible = true, prediction = projection, action = action, room = action.room}
+                        permitted = true, feasible = true, prediction = projection, action = action,
+                        room = action.room, missing = action.missing}
                 end
             end
         end

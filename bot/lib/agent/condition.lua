@@ -457,7 +457,7 @@ function M.step(self, ctx, state, world)
             if deferred and not action then
                 io_module.event(ctx, "agent/hunt/continue", {phase = continuing, request_id = order.request_id,
                     version = order.version, target_id = target, skill_id = deferred.id,
-                    room = deferred.room, mp_cost = deferred.mp_cost, max_mp = c.max_mp})
+                    room = deferred.room, missing_hp = deferred.missing, mp_cost = deferred.mp_cost, max_mp = c.max_mp})
             end
         end
     end

@@ -198,6 +198,13 @@ actor.max_mp, actor.mp = 30, 30
 report(350)
 cast(heal)
 fighting()
+actor.job = 232
+actor.buffs = {{stat = "INFINITY", value = 1, remaining_ms = 10000}}
+skip("免蓝不免打断，单个最小生命单位不能抢走交战窗口")
+ctx.state.coordination.sample_seq = 9
+report(900)
+assert(step(0.6) and step() and shots[1] == heal)
+fighting()
 actor.party.member_ids[3] = 31
 ctx.game.scene.players[2] = {character_id = 31, x = 800, y = -200}
 report(999, nil, nil, "300 500 5 50")

@@ -103,8 +103,9 @@ function M.choose(frame, actions)
             opportunities(row, used, groups)
             if row.total == 0 then row.reason = row.uncertain or "no_effect"
             elseif frame.continuing and action.room and not row.urgent and not row.damage
-                and frame.max_mp and frame.max_mp > 0 and cost.mp and action.room <= cost.mp / frame.max_mp then
-                -- 仅在有真实打断代价时比较资源占比。恢复空间即使全兑现也太小，保留原任务。
+                and (action.missing == 1 or frame.max_mp and frame.max_mp > 0 and cost.mp
+                    and action.room <= cost.mp / frame.max_mp) then
+                -- 免蓝仍要付出打断代价，不为总共一个最小生命单位停手。其余比较恢复空间与消耗比例。
                 row.reason = "continue_hunt"
                 plan.deferred = action
             elseif row.current then
