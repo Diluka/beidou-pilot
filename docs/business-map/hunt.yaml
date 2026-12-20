@@ -159,7 +159,7 @@ flows:
   - id: hunt.coordination.flow
     name: 同图协作｜什么时候分开打，什么时候补位
     scenario: hunt.coordination
-    summary: 协调器仅分配区域，不接管角色。一端退场，其余角色恢复原本的狩猎。
+    summary: 硬分区要求撤旧和放键。没有分区时，只用短期建议打破同分平局；各端自行选场。
     startsAt: party
     steps:
       - {id: party, kind: decision, name: 在游戏中已经是队友吗, summary: 只认各端当前队号和互相包含的队伍名册。, notes: 不预设成员。邀请、血量消息或同图都不是入队证明。真人和没有在本图狩猎的角色不占分区。}
@@ -172,13 +172,16 @@ flows:
       - {id: fight, kind: action, name: 在主区内选站位和目标, summary: 路线允许借道，经过邻区不接战。每次出手重新核对目标。}
       - {id: keep, kind: decision, name: 仍是同一队和原任务吗, summary: 退队、解散或成员变化时撤销旧范围。仍有足够队友会自动重分。, notes: 即使重新加入同一队也要重新确认。停止、死亡和维护优先。成员失联或不可达时解除整组。}
       - {id: leave, kind: outcome, name: 退出分区，遵循本端当前任务, summary: 原狩猎有效才继续独立选场；新命令不被覆盖。}
+      - {id: shared, kind: action, name: 两端能否共享同一片战场, summary: 无分区、同队互见且建议新鲜时，原本同分同耗时的候选可优先选择包含队友的位置。, notes: 只参考本端可见坐标。建议不发命令、不授予许可、不改变入区或停手条件，失效时沿用本地决策。}
       - {id: solo, kind: outcome, name: 保持独立狩猎, summary: 未组队、关闭协同或同场证据不足时照常执行。}
     transitions:
       - {from: party, to: peers, when: 确认同队}
       - {from: party, to: solo, when: 不同队或不确定}
       - {from: peers, to: plan, when: 确认且启用}
       - {from: plan, to: stop, when: 等宽或平台分工}
-      - {from: plan, to: solo, when: 自由行动或无法统一签发}
+      - {from: plan, to: shared, when: 无有效硬分区且有同队建议}
+      - {from: shared, to: solo}
+      - {from: plan, to: solo, when: 没有有效分区和建议}
       - {from: peers, to: solo, when: 不参与}
       - {from: stop, to: enter, when: 全员确认}
       - {from: stop, to: leave, when: 超时或成员变化}

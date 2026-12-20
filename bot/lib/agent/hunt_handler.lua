@@ -9,6 +9,7 @@ local skills = require("lib.combat.skills")
 local mob_filter = require("lib.combat.mob_filter")
 local fields = require("lib.hunt.fields")
 local band = require("lib.hunt.band")
+local advice = require("lib.hunt.advice")
 local rotation = require("lib.hunt.rotation")
 local M = {}
 
@@ -106,6 +107,7 @@ end
 local function select_field(goal, env, world, shot, options, reason)
     local s = goal.runtime
     options.heat = options.heat or rotation.read(goal, env)
+    options.peer = advice.current(goal, env)
     options.best_only, options.target_scope = true, "primary"
     local best = fields.scan(s.graph, world, shot, options)[1]
     if not best and s.band and s.band.assist_px and s.band.assist_px > 0 then

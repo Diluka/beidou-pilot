@@ -14,6 +14,7 @@ from ..coop_protocol import validate_event
 from ..errors import JsonObject
 from ..runtime import load_runtime
 from . import HuntReader, observation, publication
+from .advice import AdviceWriter
 
 CREDENTIAL = Path("/run/beidou-coop/client.json")
 NAMESPACE = "/bots"
@@ -47,6 +48,7 @@ class Link:
         self.machine = machine
         self.call = call
         self.sequence = 0
+        self.advice = AdviceWriter(self.folder)
         self.reset()
 
     def reset(self) -> None:
@@ -121,7 +123,14 @@ class Link:
                 self.capabilities.clear()
             return  # 等待握手期间地图、主控或角色均可能变化，下一拍重新观察。
         if state and state["sequence"] > self.last_state and "state.update" in self.capabilities:
+            binding = self.source
             ack = await self.call("state.update", state)
+            # 等待中可能断线并以同一角色重新握手，旧 ACK 不能推进新连接。
+            if self.source is not binding:
+                return
+            can_project = self.server_id and "state.update" in self.capabilities and "advice" in ack
+            current = self.current() if can_project else None
+            self.advice.update(state, ack, current, clock())
             if not ack.get("ok") and ack.get("code") != "duplicate":
                 return
             self.last_state = state["sequence"]

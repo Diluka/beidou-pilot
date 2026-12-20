@@ -1,5 +1,6 @@
 import type { Worker } from "node:worker_threads";
 import type { Environment } from "../fleet/protocol.ts";
+import { candidate, sharedAdvice, type Observation } from "./advice.ts";
 import { createAnalytics } from "./analytics/index.ts";
 import { FleetDispatch } from "./dispatch.ts";
 import type { Gateway, GatewayRuntime } from "./gateway.ts";
@@ -8,12 +9,19 @@ import { CoopStore, StoreError } from "./store.ts";
 import { refreshTactics } from "./tactics/refresh.ts";
 import { refreshHuntView } from "./views.ts";
 
+type Watermark = { observedAt: number; scene: number; party: number };
+function publicationKey(event: string, { environment, workbench, runId, instanceId, characterId, sessionId }: BotSource) {
+  return JSON.stringify([event, environment, workbench, runId, instanceId, characterId, sessionId]);
+}
+
 // One runtime per HTTP server. Workers, not socket handlers, own the per-environment leases.
 export function createRuntime(root: string) {
   const store = new CoopStore();
   const analytics = createAnalytics(store, root);
   const unsubscribe = analytics.subscribe(refreshHuntView);
-  const recent = new Map<string, { id: string; sequence: number; expires: number }>();
+  const recent = new Map<string, { id: string; sequence: number; expires: number; basis?: Watermark }>();
+  const sessions = new Map<string, { key: string; observation?: Observation }>();
+  let current: Gateway["current"];
   let dispatch: FleetDispatch;
   let closed = false;
   let health: ReturnType<CoopStore["health"]> | undefined;
@@ -32,6 +40,9 @@ export function createRuntime(root: string) {
   function update() {
     const now = Date.now();
     for (const [key, mark] of recent) if (mark.expires <= now) recent.delete(key);
+    for (const session of sessions.values()) {
+      if (session.observation && session.observation.state.expiresAt <= now) delete session.observation;
+    }
     void refresh().catch(error => console.error("[coop] 后台预演未更新", error));
   }
   update();
@@ -51,19 +62,34 @@ export function createRuntime(root: string) {
     }
     if (event === "presence.heartbeat" || event === "state.update") {
       const snapshot = message as CoopMessage<"presence.heartbeat" | "state.update">;
-      const { environment, workbench, runId, instanceId, characterId, sessionId } = snapshot.source;
+      const { environment, workbench } = snapshot.source;
       const ttl = snapshot.expiresAt - Date.now();
       if (ttl <= 0) return { ok: false, code: "expired" };
       // A reconnect can resend the last publication. Do not count it as a second observation.
-      const key = JSON.stringify([event, environment, workbench, runId, instanceId, characterId, sessionId]);
+      const key = publicationKey(event, snapshot.source);
       const previous = recent.get(key);
       if (previous?.id === snapshot.messageId) return { ok: true, code: "duplicate" };
       if (previous && previous.sequence >= snapshot.sequence) return { ok: false, code: "stale_sequence" };
+      let basis = previous?.basis;
+      let advice;
       if (event === "state.update") {
         const result = dispatch.receive(event, message);
         if (!result.ok) return result;
+        const state = message as CoopMessage<"state.update">;
+        const session = sessions.get(`${environment}/${workbench}`);
+        if (session?.key === key) {
+          // Generation counters are local to this source, not shared between party members.
+          const { observedAt, payload: { sceneGeneration: scene, coordination } } = state;
+          const party = coordination.party_generation ?? basis?.party ?? 0;
+          delete session.observation;
+          if (!basis || (observedAt >= basis.observedAt && scene >= basis.scene && party >= basis.party)) {
+            basis = { observedAt, scene, party };
+            session.observation = candidate(state);
+            if (session.observation) advice = sharedAdvice(session.observation, sessions.values(), Date.now(), current);
+          }
+        }
       }
-      recent.set(key, { id: snapshot.messageId, sequence: snapshot.sequence, expires: snapshot.expiresAt });
+      recent.set(key, { id: snapshot.messageId, sequence: snapshot.sequence, expires: snapshot.expiresAt, basis });
       // Diagnostic projections only. A missing cache cannot block control or extend freshness.
       if (store.health() === "ready") {
         const kind = event === "state.update" ? "state" : "presence";
@@ -71,11 +97,14 @@ export function createRuntime(root: string) {
           if (!(error instanceof StoreError) || error.reason === "rejected") console.error("[coop] 状态投影未保存", error);
         });
       }
-      return { ok: true };
+      return advice ? { ok: true, advice } : { ok: true };
     }
     if (event === "session.hello") {
       const result = dispatch.receive(event, message);
       const hello = message as CoopMessage<"session.hello">;
+      const bot = `${hello.source.environment}/${hello.source.workbench}`;
+      if (result.ok && hello.source.sessionId) sessions.set(bot, { key: publicationKey("state.update", hello.source) });
+      else sessions.delete(bot);
       if (!result.ok || store.health() !== "ready" || !hello.payload.capabilities.includes("telemetry.samples")) {
         return result;
       }
@@ -93,6 +122,7 @@ export function createRuntime(root: string) {
 
   return {
     attach(gateway: Gateway) {
+      current = gateway.current;
       dispatch = new FleetDispatch(gateway.serverId, (event, message) => gateway.send(event, message));
     },
     addWorker(environment: Environment, worker: Worker) {
@@ -100,6 +130,7 @@ export function createRuntime(root: string) {
     },
     onBot,
     onDisconnect(source: BotSource) {
+      sessions.delete(`${source.environment}/${source.workbench}`);
       dispatch.disconnect(source.environment, source.workbench);
     },
     close() {

@@ -2,6 +2,7 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local manager = require("lib.agent.manager")
 local coord = require("lib.agent.coordination")
+local advice = require("lib.hunt.advice")
 local band = require("lib.hunt.band")
 local mailbox = require("lib.io")
 local protocol = require("lib.agent.protocol")
@@ -51,6 +52,7 @@ end
 local function setup(policy)
     write("config.conf", "target_job=212\nresident_rewards_enabled=0\n" .. (policy or ""))
     write("coord.conf", "")
+    write("advice.conf", "")
     state, facts, sessions, fail_publish = manager.new(), {}, {}, false
     actor.hp, world.scene_generation = 100, 3
     actor.party = {status = "joined", id = 37.0, generation = 6.0, member_ids = {102.0, 9.0, 101.0}}
@@ -123,6 +125,52 @@ local function active()
     adopt(3, "scout", "coord_entry")
     assert(tick().applied.result == "positioning")
 end
+
+-- 同一 Hunt 的软建议没有分配权。只使用当前可见的本端位置，旧建议不能跨撤约复活。
+setup()
+ctx.game.scene.players = { { character_id = 102, x = 1340, y = 35 } }
+local sample = tick()
+local function hint(seq, peer)
+    return ("shared %s 101 hunt-a %s 104000100 3 37 6 %d %d %d %d\n"):format(
+        ctx.tick.script_id, packet.goal_id, seq, peer, wall * 1000, wall * 1000 + 2500)
+end
+local function current()
+    return advice.current({runtime = {band = state.coord.live}, id = packet.goal_id, spec = packet}, {
+        controller = ctx.tick.script_id, real_now = clock, character = actor, players = function() return ctx.game.scene end,
+        read = ctx.shared.read })
+end
+local raw = hint(sample.sample_seq, 102)
+write("advice.conf", raw)
+tick(0.51)
+local fact = assert(facts[advice.TOPIC])
+assert(protocol.flat(fact.value) and #mailbox.encode(fact.value) <= 1024 and not assignment())
+fact.scope = "scene"
+assert(current().x == 1340 and not state.coord.applied)
+actor.party.generation = 7
+assert(not current())
+actor.party.generation = 6
+ctx.game.scene.players_complete = false
+assert(not current())
+ctx.game.scene.players_complete = true
+local deadline = fact.value.deadline
+tick(0.51)
+assert(current() and facts[advice.TOPIC].value.deadline == deadline)
+tick(1.1)
+assert(not current() and not assignment())
+for _, invalid in ipairs({raw:gsub("hunt%-a", "old"), raw:gsub(" 37 6 ", " 37 5 "),
+        hint(ctx.state.coordination.sample_seq, 999), raw .. "phase=active\n"}) do
+    write("advice.conf", invalid)
+    tick(0.51)
+    assert(not current() and not assignment())
+end
+write("advice.conf", hint(ctx.state.coordination.sample_seq, 102))
+issue("hold", 1)
+tick(0.51)
+assert(assignment().phase == "hold" and not current())
+issue("release", 2)
+tick(0.51)
+assert(assignment().phase == "release" and not current())
+assert(state.active_request.request_id == "hunt-a")
 
 active()
 write("config.conf", "target_job=212\nresident_rewards_enabled=0\nmanage_coordination=0\n")

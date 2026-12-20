@@ -20,6 +20,14 @@
 | `fact.observed` / `barrier.ready` | 来源观察含本端地图和场景代次。线索区分直接、转述、推断；`scene.map` 只接受直接观察且值等于 `mapId`。就绪可用 `ready:false` 撤回。 |
 | `assignment.update` / `assignment.cancel` / `assignment.result` / `fault.reported` | [分工](../fleet/protocol.ts)沿用本地 `request_id、goal_id、map_id、scene_generation、party_id、party_generation、epoch、generation、revision` 等字段；`expiresAt` 与 `lease_until_ms` 一致，租期最多 8 秒。等宽和解除用 schema 2，平台范围仅用于 schema 3 的 `active`，实际地形由接收端复核。回执的 `unknown` 不等于未提交。 |
 
+## 共享战场的可选建议
+
+当同区、同图、双方启用协同且正在 Hunt 的成员名册一致、地形相容、列表完整并能互见，且两端都没有待执行或生效的分区回执时，`state.update` 的成功 ACK 可附带 `advice:{kind:"shared",forMessage,peerId,observedAt,expiresAt}`。`forMessage` 只对应本次上报；`peerId` 为按现场距离选出的同队角色，`observedAt` 是对方原始采样时间，截止取双方原截止较早者。各自的场景、队伍代次只在来源内比较。心跳、重连和遥测补传不产生新建议。
+
+`bot-link` 重新核对当次现场后将建议单独投影为 `advice.conf`，不能写分区文件、生成回执或消费一次性许可。本端主控核对原请求、Goal、队伍、会话、时间与采样水位，指挥再查本拍名册与对方位置。只在自由选场时对原有可达且同分、同耗时、相同收益证据的候选打破平局。没有建议照常狩猎，不重发任务；停止或失效即不再据此择优，断联至迟在原期限失效。`hunt.advice` 记录本端接收或撤下参考，不是选中、出手或命中证据。
+
+自由行动仍可各自选择同一区域。切入等宽或平台分区必须走原 `hold`、放键、`active` 握手，解除分区也只认原撤约流程。局部建议不改变分配代次、续租或当前移动，不能代替任务许可。
+
 ## 自动分工的低频证据
 
 普通 HuntSample 仍使用 `schema=1`。可选 `hp_margin` 是本端 HP 高于本轮停手线的非负整数余量，不能大于当前 HP。`heat` 是有地形版本时的可选投影，不携带逐帧坐标、怪物号或原始攻击广播。未收到摘要不能视为空地图。偏好 `auto` 由 Web 维护，客户端仍只报告实际执行的 `free`、`fixed` 或 `experience`。
