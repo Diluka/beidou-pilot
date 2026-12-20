@@ -1,11 +1,14 @@
--- 首行：版本、等级行数。各行：技能 ID、等级、稀疏的原版整数属性（保留负数和显式 0）。
+-- 首行：版本、等级行数，v2 增加怪物行数。技能行：技能 ID、等级、稀疏整数属性。
+-- v2 末尾追加模板 ID、亡灵标志。怪物段不完整时仍保留技能，未确认的模板不补 false。
 local M = {}
 
 local function parse(text)
-    if not text or text:sub(-1) ~= "\n" then return end
+    if not text then return end
     local lines = text:gmatch("([^\n]*)\n")
-    local header = lines():match("^1\t(%d+)$")
-    local count = tonumber(header)
+    local header = lines()
+    if not header then return end
+    local level_count, mob_count = header:match("^2\t(%d+)\t(%d+)$")
+    local count = tonumber(level_count or header:match("^1\t(%d+)$"))
     if not count or count == 0 then return end
     local skills = {}
     for _ = 1, count do
@@ -26,7 +29,23 @@ local function parse(text)
         levels[level] = values
         skills[id] = levels
     end
-    if not lines() then return { skills = skills } end
+    local catalog = { skills = skills, undead = {} }
+    local complete = text:sub(-1) == "\n"
+    if not mob_count then
+        if not complete or lines() then return end
+        return catalog
+    end
+    local undead = {}
+    for _ = 1, tonumber(mob_count) do
+        local line = lines()
+        if not line then return catalog end
+        local id, flag = line:match("^(%d+)\t([01])$")
+        id = tonumber(id)
+        if not id or id == 0 or id > 9999999 or undead[id] ~= nil then return catalog end
+        undead[id] = flag == "1"
+    end
+    if complete and not lines() then catalog.undead = undead end
+    return catalog
 end
 
 function M.read(path)
