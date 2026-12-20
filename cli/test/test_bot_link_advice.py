@@ -211,6 +211,13 @@ class AdviceTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.file.read_bytes(), b"")
         self.assertEqual(self.events[-2:], ["state.update", "assignment.result"])
         self.assertEqual(self.link.writer.reported, "accepted")
+        rejected = {**assignment, "result": "rejected"}
+        self.publish(3, applied=rejected, request_id="r-2")
+        await self.link.pump()
+        self.assertEqual(self.file.read_bytes(), b"")
+        self.publish(4, applied={**rejected, "lease_until_ms": NOW - 1}, request_id="r-2")
+        await self.link.pump()
+        self.assertTrue(self.file.read_bytes())
 
     async def test_disconnect_during_ack_and_replay_cannot_renew(self):
         await self.link.pump()

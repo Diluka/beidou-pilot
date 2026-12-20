@@ -40,7 +40,7 @@ async function fixture(t: TestContext) {
     rmSync(root, { recursive: true, force: true });
   });
   const revoked = new Set<number>();
-  runtime.attach({ serverId: "test", current: source => !revoked.has(source.characterId),
+  runtime.attach({ serverId: "test", current: snapshot => !revoked.has(snapshot.source.characterId),
     send: () => assert.fail("建议不能触发分配"), close: async () => {} });
   runtime.addWorker("dev", worker);
   const hello = (source: BotSource) => runtime.onBot("session.hello", {
@@ -116,6 +116,8 @@ test("失去资格立即覆盖旧证据，双方均须无硬约束，明确释�
   for (const result of ["released", "expired"]) {
     assert.equal((await send(state(2, ++seq, { applied: { ...applied, result } }))).advice?.peerId, 1);
   }
+  const rejected = { ...applied, result: "rejected", lease_until_ms: now - 1 };
+  assert.equal((await send(state(2, ++seq, { applied: rejected, request_id: "new" }))).advice?.peerId, 1);
   const older = state(2, ++seq);
   older.observedAt--;
   older.expiresAt--;

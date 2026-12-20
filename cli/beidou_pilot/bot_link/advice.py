@@ -23,6 +23,10 @@ def _line(state: JsonObject, ack: JsonObject, now: int) -> str:
     source, payload = state["source"], state["payload"]
     c = payload["coordination"]
     members = c.get("party_member_ids") or []
+    prior = c.get("applied")
+    if prior and prior["result"] not in ("released", "expired"):
+        if prior["result"] != "rejected" or prior["lease_until_ms"] > state["observedAt"]:
+            return ""
     if (
         not 0 < observed <= now < expires <= min(state["expiresAt"], observed + FRESH_MS)
         or c["policy"] != "auto"
@@ -35,7 +39,6 @@ def _line(state: JsonObject, ack: JsonObject, now: int) -> str:
         or peer not in members
         or not c.get("players_complete")
         or (c.get("visible_ids") or []).count(peer) != 1
-        or (c.get("applied") and c["applied"]["result"] not in ("released", "expired"))
     ):
         return ""
     # 身份与代次只取已校验的本端 state；协议允许整数值浮点数，文件只写十进制整数。

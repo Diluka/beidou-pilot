@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
-import type { BotSource } from "./protocol.ts";
+import type { BotSource, CoopMessage } from "./protocol.ts";
 
 function fields(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -62,7 +62,7 @@ export function authenticateBot(root: string, request: IncomingMessage, auth: un
   if (!record) return;
   const characterId = record.characterId;
   const bridge = path.join(runtime, runId, "runtime/bridge/state.json");
-  function matches(source: BotSource, now: number) {
+  function matches(source: BotSource, now: number, state?: CoopMessage<"state.update">) {
     if (source.instanceId === undefined && source.characterId === undefined && source.sessionId === undefined) return true;
     if (!source.instanceId || !source.sessionId || source.characterId !== characterId || !characterId) return false;
     const native = publication(bridge)?.data;
@@ -72,7 +72,11 @@ export function authenticateBot(root: string, request: IncomingMessage, auth: un
       fields(native.character) && native.character.id === characterId && Array.isArray(native.scripts) &&
       native.scripts.some(s => fields(s) && s.id === source.sessionId && s.status === "running") &&
       !!bot && now - bot.stamp < 2500 && bot.data.mode === "agent" && bot.data.session_id === source.sessionId &&
-      fields(bot.data.coordination) && bot.data.coordination.character_id === characterId;
+      fields(bot.data.coordination) && bot.data.coordination.character_id === characterId &&
+      (!state || (native.map_id === state.payload.mapId && native.scene_generation === state.payload.sceneGeneration &&
+        bot.data.coordination.sample_seq === state.sequence && bot.data.coordination.eligible === true &&
+        bot.data.coordination.request_id === state.payload.coordination.request_id &&
+        bot.data.coordination.goal_id === state.payload.coordination.goal_id));
   }
   return { binding, characterId, current, matches };
 }

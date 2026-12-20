@@ -1,4 +1,4 @@
-import type { CoopMessage, SessionSource } from "./protocol.ts";
+import type { CoopMessage } from "./protocol.ts";
 
 type Snapshot = CoopMessage<"state.update">;
 export type SharedAdvice = {
@@ -14,7 +14,9 @@ export function candidate(state: Snapshot) {
       !roster?.includes(c.character_id) || new Set(roster).size !== roster.length ||
       !c.players_complete || !c.visible_ids || c.terrain_left == null || c.terrain_right == null ||
       c.terrain_left >= c.terrain_right ||
-      (c.applied && c.applied.result !== "released" && c.applied.result !== "expired")) return;
+      (c.applied && c.applied.result !== "released" && c.applied.result !== "expired" &&
+        !(c.applied.result === "rejected" && typeof c.applied.lease_until_ms === "number" &&
+          c.applied.lease_until_ms <= state.observedAt))) return;
   return { state, roster: roster.toSorted((a, b) => a - b).join(","), visible: c.visible_ids };
 }
 
@@ -26,7 +28,7 @@ function seesOnce(visible: number[], id: number) {
 export type Observation = NonNullable<ReturnType<typeof candidate>>;
 
 export function sharedAdvice(self: Observation, peers: Iterable<{ observation?: Observation }>, now: number,
-  current?: (source: SessionSource, now: number) => boolean): SharedAdvice | undefined {
+  current?: (state: Snapshot, now: number) => boolean): SharedAdvice | undefined {
   const { source, payload, messageId, expiresAt, observedAt } = self.state;
   if (observedAt > now || expiresAt <= now) return;
   const c = payload.coordination;
@@ -42,7 +44,7 @@ export function sharedAdvice(self: Observation, peers: Iterable<{ observation?: 
         p.party_id !== c.party_id || p.terrain_left !== c.terrain_left || p.terrain_right !== c.terrain_right ||
         (p.terrain_version && c.terrain_version && p.terrain_version !== c.terrain_version) ||
         !seesOnce(self.visible, peerId) || !seesOnce(peer.visible, source.characterId) ||
-        (current && !current(other.source, now))) continue;
+        (current && !current(other, now))) continue;
     const d = (other.payload.x - payload.x) ** 2 + (other.payload.y - payload.y) ** 2;
     if (d < distance || (d === distance && nearest && peerId < nearest.peerId)) {
       distance = d;
