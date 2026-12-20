@@ -85,17 +85,33 @@ local e = setup()
 local report = e.step(heal)
 assert(report.hits == 0 and e.attack.skill_id == heal and e.attack.template_id == ghost)
 assert(e.attack.coverage == 2 and e.attack.mp_before == 500 and e.attack.basis == "coverage")
+local sent, targets = report.mixed_at, report.mixed_targets
+assert(sent == e.real_now and targets:find("11:3230101",1,true) and targets:find("12:3230101",1,true))
 local target = e.scene.monsters[report.target_id == 11 and 1 or 2]
 assert(target.object_id == report.target_id and e.attack.target_id == report.target_id)
 e.character.mp = e.character.mp - 24
 e.character.action_idle = false
 report = e.step()
 assert(report.reason == "posture_busy" and report.hits == 0, "MP consumption is not a hit")
+assert(report.mixed_at == sent and report.mixed_targets == targets, "收招不会续期或重选")
 target.hp_percent, target.hp_sequence = 75, 2
 e.character.action_idle = true
 assert(e.step(heal).hits == 1)
 target.hp_percent, target.hp_sequence = 50, 4
 assert(e.step(heal).hits == 1, "a missing HP update must not count as a hit")
+
+-- 同技能连续续按不是新的按下边沿。中途换掉副目标也不能给上一发换名单或续期。
+e = setup()
+report = e.step(heal)
+local index = report.target_id == 11 and 2 or 1
+e.scene.monsters[index] = mob(15, ghost, 155)
+local held = e.step(heal)
+assert(held.mixed_at == report.mixed_at and held.mixed_targets == report.mixed_targets)
+e.character.action_idle = false
+assert(e.step().mixed_at == report.mixed_at)
+e.character.action_idle = true
+local fresh = e.step(heal)
+assert(fresh.mixed_at == e.real_now and fresh.mixed_targets:find("15:3230101", 1, true))
 
 e = setup()
 report = e.step(heal)

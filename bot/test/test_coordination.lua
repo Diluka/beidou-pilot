@@ -279,9 +279,12 @@ combat.coord_revision = 3
 assert(tick().applied.revision == 3 and disk():find('"revision":3', 1, true))
 local expiry = assignment().deadline
 write("coord.conf", "incomplete")
+combat.mixed_targets, combat.mixed_at = "1:12,2:12", ctx.tick.time
 assert(tick(0.6).applied.result == "active" and assignment().deadline == expiry)
+assert(ctx.state.field_attack)
 issue("release", 4)
 local released = tick(0.6).applied
+assert(not ctx.state.field_attack and not ctx.state.field_order, "分区释放当拍不得借用旧反馈")
 assert(released.result == "released" and released.phase == "release" and released.x_min == 0 and released.revision == 4)
 assert(assignment().phase == "release" and assignment().scope_seq > original.scope_seq and not facts["agent.goal.cancel"])
 order.scope_seq = nil

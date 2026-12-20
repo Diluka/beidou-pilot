@@ -117,8 +117,88 @@ assert(not snapshot(115,"1,12,1")["7"].intent)
 ctx.state.field_order.phase="travel"
 ctx.game.attack_terrain=function() error("途中不从脚下校验远端弹道") end
 assert(snapshot(116,"1,12,1")["7"].intent.damage==1)
+-- 同一角色同时学有普通单攻和混合攻击。只有落地时才知道当前选人占位。
+do
+    local manager,order=ctx.state.agent_manager,ctx.state.field_order
+    a.job,a.mp,a.max_mp,a.action_idle,a.on_rope=231,100,100,true,false
+    a.skills={[2001005]={level=20,resource={mpCon=20,mad=40}},
+        [2301002]={level=30,resource={mpCon=24,mobCount=6}}}
+    a.party={status="joined",id=42,generation=1,member_ids={7,8}}
+    manager.condition={actor=7,unknown={},cooldown={},catalog={undead={[12]=true},skills={[2301002]={[30]={mpCon=24}}}}}
+    ctx.tick.index=100
+    ctx.game.world={ready=true,map_id=10,scene_generation=2,instance_id="local"}
+    world.mobs={}
+    for i=1,5 do
+        local m=mob(i,10,false)
+        m.x=50+i*10
+        m.attack_rect={left=m.x-4,right=m.x+4,top=-20,bottom=10}
+        world.mobs[i]=m
+    end
+    local peer={character_id=8,x=20,y=10}
+    ctx.game.scene={monsters_complete=true,monsters=world.mobs,players_complete=true,players={peer}}
+    local seq=116
+    local function capacity()
+        seq=seq+1
+        local source=snapshot(seq,"1,12,1")["7"]
+        return source.intent and source.intent.damage,source.demand
+    end
+    assert(capacity()==1,"在途不预支落地时才知道的伤害名额")
+    order.phase="fight"
+    assert(capacity()==1,"战斗仍在等朝向，不能先报新增覆盖")
+    ctx.game.world.facing="Right"
+    local damage,work=capacity()
+    assert(damage==4 and work.additional_damage==4,"本人和一名队友预留 2，群疗剩 4，不能只报普通单攻或与单攻相加")
+    peer.x=350
+    assert(capacity()==5)
+    order.region_right=85
+    assert(capacity()==3,"框内另两只不在主攻窗口，不能算作本区投入")
+    world.mobs[1].y=30
+    assert(capacity()==2,"即使攻击框相交，另一平台也不归同层投入")
+    world.mobs[1].y=10
+    a.action_idle=false
+    assert(capacity()==1,"姿态不允许原地施放时不增加混合攻击覆盖")
+    ctx.state.field_attack={mixed_at=ctx.tick.time-0.2,mixed_targets="1:12,2:12,3:12,4:12"}
+    assert(capacity()==3,"收招时只保留仍在窗口内的已投入对象")
+    assert(capacity()==1,"同一条反馈不得延长原提交时间")
+    ctx.state.field_attack.mixed_at=ctx.tick.time-0.1
+    world.mobs[1].template_id=14
+    assert(capacity()==2,"替换对象不能沿用先前的投入")
+    world.mobs[1].template_id,ctx.state.field_attack=12,nil
+    a.action_idle=true
+    order.skip_ids="1"
+    assert(capacity()==2)
+    world.mobs[2].template_id=14
+    assert(capacity()==1,"未核实的亡灵不能计入")
+    world.mobs[2].template_id,order.skip_ids=12,nil
+    manager.active_request.skill_id=2001005
+    local manual=capacity()
+    assert(manual==1,"手选关闭混合候选："..tostring(manual))
+    manager.active_request.skill_id=nil
+    a.mp=20
+    assert(capacity()==1)
+    a.mp,ctx.game.scene.players_complete=100,false
+    assert(capacity()==1)
+    ctx.game.scene.players_complete,a.buffs=true,{{stat="ZOMBIFY",disease=true}}
+    assert(capacity()==1)
+    a.buffs={}
+    assert(capacity()==3)
+    manager.active_request.mob_ids="14"
+    assert((capacity() or 0)==0,"指定模板之外不计入")
+    manager.active_request.mob_ids="12"
+    order.target_scope="edge"
+    assert(capacity()==1,"边缘补位不扩大常规投入")
+    order.target_scope="primary"
+    a.party.member_ids={7,8,9,10,11,12}
+    peer.x=10
+    for id=9,12 do ctx.game.scene.players[id-7]={character_id=id,x=id,y=10} end
+    assert(capacity()==1,"六人占满不猜测选怪上限，常规单攻仍有效")
+    a.skills[2001005]=nil
+    assert((capacity() or 0)==0,"只剩名额未知的伤害分支，不承诺有输出")
+    peer.x,ctx.game.scene.players[2].x=400,410
+    assert(capacity()==2,"只剩混合攻击时，选人名额与有效主攻目标都要重查")
+end
 ctx.state.field_order=nil
-s=snapshot(117,"1,12,1")
+s=snapshot(140,"1,12,1")
 assert(not s["7"].intent and not s["7"].demand)
 world.mobs = nil
 assert(not field.observe(ctx, world, sample, root, {}, graph, stamp))

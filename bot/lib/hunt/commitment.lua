@@ -1,5 +1,7 @@
 -- 短期投入仅解释当前一份战场观察，不是预约、任务、命中或接战确认。
 local skills = require("lib.combat.skills")
+local effects = require("lib.combat.hunt_effects")
+local protocol = require("lib.agent.protocol")
 local filter = require("lib.combat.mob_filter")
 local range = require("lib.hunt_range")
 local opportunity = require("lib.hunt.opportunity")
@@ -74,46 +76,63 @@ local function local_mobs(world, seen)
 end
 
 -- 一次实际可选攻击的几何覆盖上限；备用技能和左右方向取最大而非相加。
-local function damage_at(order, request, world, mobs, stance, query)
+local function damage_at(ctx, order, request, world, mobs, stance, query)
     local loadout = skills.loadout(world.character, world.inventory_info, request)
-    if not loadout then return 0 end
-    local types = filter.parse(request.mob_ids)
+    local types, invalid = filter.parse(request.mob_ids)
+    if invalid then return 0 end
     local skipped = {}
     for id in (order.skip_ids or ""):gmatch("%d+") do
         skipped[tonumber(id)] = true
     end
+    local targets = {}
+    for _, mob in ipairs(mobs) do
+        if mob.x >= order.region_left and mob.x <= order.region_right
+            and mob.y >= order.region_top and mob.y <= order.region_bottom
+            and not skipped[mob.object_id] and (not types or types[mob.template_id]) then
+            targets[#targets + 1] = mob
+        end
+    end
     local maximum = 0
-    for _, shot in pairs(loadout) do
+    for _, shot in pairs(loadout or {}) do
         if not order.scope_seq and shot.effects[1].geometry.melee_guard then shot.free_aim = true end
         for _, side in ipairs({ "left", "right" }) do
             local n = 0
-            for _, mob in ipairs(mobs) do
+            for _, mob in ipairs(targets) do
+                -- 正常转场由 fields.scan/refresh 确认仍有可达接战点。怪可走出旧落点的射程，
+                -- 仍在原窗口且路线有效时保留一次单目标投入，不按整群数量承诺命中。
+                if order.phase == "travel" and order.count and order.count > 0 then
+                    maximum = math.max(maximum, 1)
+                end
+                local status, why = range.evaluate(shot, stance, mob, side, query, world)
+                -- 在途只报落点几何上限，不能在当前位置代查目标位置的弹道。
                 if
-                    mob.x >= order.region_left
-                    and mob.x <= order.region_right
-                    and mob.y >= order.region_top
-                    and mob.y <= order.region_bottom
-                    and not skipped[mob.object_id]
-                    and (not types or types[mob.template_id])
+                    status == "inside"
+                    or order.phase == "travel"
+                        and (why == "terrain_clearance_unknown" or why == "projectile_stance_unknown")
                 then
-                    -- 正常转场由 fields.scan/refresh 确认仍有可达接战点。怪可走出旧落点的射程，
-                    -- 仍在原窗口且路线有效时保留一次单目标投入，不按整群数量承诺命中。
-                    if order.phase == "travel" and order.count and order.count > 0 then
-                        maximum = math.max(maximum, 1)
-                    end
-                    local status, why = range.evaluate(shot, stance, mob, side, query, world)
-                    -- 在途只报落点几何上限，不能在当前位置代查目标位置的弹道。
-                    if
-                        status == "inside"
-                        or order.phase == "travel"
-                            and (why == "terrain_clearance_unknown" or why == "projectile_stance_unknown")
-                    then
-                        n = n + 1
-                        if n >= math.min(15, shot.mob_count) then break end
-                    end
+                    n = n + 1
+                    if n >= math.min(15, shot.mob_count) then break end
                 end
             end
             maximum = math.max(maximum, n)
+        end
+    end
+    -- 在途不能拿当前队友位置预测落地名额；不把窗口之外的附带命中扩成跨区投入。
+    if order.phase == "fight" and order.target_scope ~= "edge" and maximum < #targets then
+        local attack = ctx.state.field_attack
+        if ctx.game.character.action_idle then
+            maximum = math.max(maximum, effects.capacity(ctx, ctx.state.agent_manager.condition, request, targets))
+        elseif ctx.game.character.action_idle == false and attack and attack.mixed_at
+            and ctx.tick.time >= attack.mixed_at and ctx.tick.time - attack.mixed_at < protocol.STATE_TTL_MS / 1000 then
+            -- 此次攻击已提交，忙碌不等于没有投入。只数本端同模板且仍在本区的候选，不预测下一发。
+            local recent, count = {}, 0
+            for id, template in attack.mixed_targets:gmatch("(%d+):(%d+)") do
+                recent[tonumber(id)] = tonumber(template)
+            end
+            for _, mob in ipairs(targets) do
+                if recent[mob.object_id] == mob.template_id then count = count + 1 end
+            end
+            maximum = math.max(maximum, count)
         end
     end
     return maximum
@@ -173,7 +192,7 @@ local function local_intent(ctx, world, sample, own, layers)
     end
     local stance = travel and { x = order.x, y = order.y, magic_origin_is_caster = c.magic_origin_is_caster } or c
     local damage =
-        damage_at(order, request, world, layers[order.platform] or {}, stance, not travel and ctx.game.attack_terrain)
+        damage_at(ctx, order, request, world, layers[order.platform] or {}, stance, not travel and ctx.game.attack_terrain)
     local cap = opportunity.outgoing(ctx, manager.condition, request)
     local eta = travel and order.eta_ms or 0
     local heal = heal_covers(cap, stance, order, state.field_graph.platforms[order.platform], eta) and 1 or 0
