@@ -12,6 +12,8 @@ local fields = require("lib.hunt.fields")
 local band = require("lib.hunt.band")
 local advice = require("lib.hunt.advice")
 local rotation = require("lib.hunt.rotation")
+local position = require("lib.hunt.position")
+local opportunity = require("lib.hunt.opportunity")
 local M = {}
 
 local SCAN_INTERVAL, REDIRECT_COOLDOWN, ENTRY_TIMEOUT = 0.5, 2, 30
@@ -211,11 +213,55 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
     s.challenger = better
 end
 
+-- 在原来的接战/等待窗口比较短步行。行进期间只校验原停点，不随队友坐标连续重定向。
+local function local_position(goal, env, world, shot, here, move, fight, blocked)
+    local s,c = goal.runtime,world.character
+    local field = s.field
+    local travelling = field and field.joint
+    if not move.can_redirect and not blocked then return travelling end
+    if travelling then
+        local options = preferences(s,env)
+        options.heat = rotation.read(goal,env)
+        if not blocked and move.phase ~= "arrived" and fight.phase ~= "waiting_observation" and env.now < field.until_time
+            and position.valid(s.graph,world,here,options,opportunity.read(goal,env,world),field,shot) then return true end
+        s.joint_at = env.now + REDIRECT_COOLDOWN
+        issue(goal, env, "fight", move.phase == "arrived" and "position_reached" or "position_recheck",
+            nearby_field(c, here, s.band))
+        return true
+    end
+    if blocked or (s.order.phase ~= "fight" and s.order.phase ~= "wait") or s.order.target_scope == "edge"
+        or fight.phase == "jump_throw" or fight.phase == "waiting_observation" or shot.projection_only
+        or goal.spec.skill_id or goal.spec.area_skill_id or env.now < (s.joint_at or 0) then return end
+    s.joint_at = env.now + SCAN_INTERVAL
+    local peers = opportunity.read(goal,env,world)
+    if not peers then return end
+    local options = preferences(s,env)
+    options.heat = rotation.read(goal,env)
+    local best,audit = position.compare(s.graph,world,shot,here,options,peers,env.now)
+    if not audit then return end
+    if fight.phase == "engaged" and (audit.stay == 0 or best and best.damage < audit.stay) then
+        best,audit.reason = nil,"continue_engaged"
+    end
+    audit.request_id,audit.version = goal.spec.request_id,s.version
+    env.event("hunt.position",audit,{level="normal",ttl_ms=protocol.RESULT_TTL_MS})
+    if not best then return end
+    local target = nearby_field(best,here,s.band)
+    target.x,target.y,target.hp,target.joint = best.x,best.y,c.hp,true
+    target.peer,target.kind,target.skill = best.peer,best.kind,best.skill
+    target.until_time = env.now + best.prediction.cost.travel_ms/1000 + SCAN_INTERVAL
+    issue(goal,env,"travel",best.peer and "support_position" or "attack_position",target)
+    return true
+end
+
 local function decide(goal, env, world, shot, here, move, fight)
     local s = goal.runtime
     local phase = s.order and s.order.phase
     if phase == "paused" and s.resume then
         local saved = s.resume
+        if saved.field and saved.field.joint then
+            s.resume = nil
+            return nearby(goal,env,world.character,here)
+        end
         if saved.phase == "travel" and #fields.members(s.graph, world, saved.field, s.skipped, s.types) == 0 then
             if not s.empty then s.empty = true; s.next_scan = env.now + SCAN_INTERVAL; return end
             if env.now < s.next_scan then return end
@@ -228,6 +274,7 @@ local function decide(goal, env, world, shot, here, move, fight)
     if not phase or phase == "paused" then return nearby(goal, env, world.character, here) end
     if not move or not fight then return end
     local blocked = move.phase == "blocked" or fight.phase == "blocked"
+    if local_position(goal,env,world,shot,here,move,fight,blocked) then return end
     if phase == "fight" and move.can_redirect and not blocked then
         -- 允许在邻台原地打。落到新平台后若已不能接战，不再为旧窗口横穿整层找站位。
         if s.fighting_from and s.fighting_from ~= here and here ~= s.field.platform
@@ -353,7 +400,7 @@ local function direct(goal, env)
         local now = env.real_now or env.now
         -- 已有区内目的地的有效路线允许借道；击退离开战场或等待点则重新定位。
         routing = s.order and (s.order.phase == "travel" or s.order.phase == "scout")
-            and not s.order.leave_rope and (not move or move.phase ~= "blocked" and move.phase ~= "arrived")
+            and not s.field.joint and not s.order.leave_rope and (not move or move.phase ~= "blocked" and move.phase ~= "arrived")
         if not routing and (not band.standing(a, c) or not s.order and not c.on_ground) then
             s.entry_at = s.entry_at or now
         end
@@ -394,7 +441,7 @@ local function direct(goal, env)
             return move.reason or "route_blocked"
         end
         if s.entry_at and s.order and not s.order.coord_entry then return pause(goal, env, "movement_priority") end
-        if s.order and s.order.phase == "travel" and move and fight and env.now >= s.next_scan then
+        if s.order and s.order.phase == "travel" and not s.field.joint and move and fight and env.now >= s.next_scan then
             -- 暂以最近脚下平台估算优先级，落地前不提交转向。
             move.can_redirect = false
             s.deferred, s.next_scan = true, env.now + SCAN_INTERVAL

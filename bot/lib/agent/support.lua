@@ -95,6 +95,7 @@ function M.receive(ctx, world, sample, root, now, wall, own)
     local seq = sample.sample_seq
     local function unavailable(reason)
         state.support_floor = seq
+        state.support_sources = nil
         return {reason = reason}
     end
     if sample.policy ~= "auto" then return unavailable("disabled") end
@@ -131,6 +132,8 @@ function M.receive(ctx, world, sample, root, now, wall, own)
     end
     if now >= state.support_deadline then return unavailable("expired") end
     state.support_floor = basis
+    -- 行动前重读可能早于下一次主控发布。只记已通过互见和时效检查的来源，不因本端 ACK 换号延长机会。
+    local sources = {}
     for line in lines do
         local p = peer(line, wall, expiry)
         if not p or not members[p.character_id] or p.session_id == ctx.tick.script_id then return unavailable("invalid") end
@@ -138,8 +141,10 @@ function M.receive(ctx, world, sample, root, now, wall, own)
         members[id] = nil
         if visible[id] == 1 and basis >= (floors[id] or 1) then
             report[tostring(id)] = p.expires_ms > wall and p or {reason = "expired"}
+            if p.expires_ms > wall then sources[#sources + 1] = (p.states and "+" or "-") .. line end
         end
     end
+    state.support_sources = table.concat(sources, "\n")
     return {sample_seq = basis, expires_ms = expiry, peers = report}
 end
 

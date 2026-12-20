@@ -14,6 +14,8 @@ nodes:
       - {kind: file, value: web/app/hunt-form.tsx, description: 选择攻击偏好，查看实际阶段和停止原因。}
       - {kind: symbol, file: cli/beidou_pilot/quick_hunt.py, value: quick_hunt, description: 校验身份并等待受理。}
       - {kind: file, value: bot/lib/agent/hunt_handler.lua, description: 同一目标持续指挥移动和战斗。}
+      - {kind: file, value: bot/lib/hunt/opportunity.lua, description: 核实短期队友需要、已有实收和同层投入线索，撤销失效的机会。}
+      - {kind: file, value: bot/lib/hunt/position.lua, description: 比较原地、同层攻怪与支援落点，过滤危险和越区，再由原指挥发出短步行。}
       - {kind: symbol, file: bot/lib/agent/scheduler.lua, value: check_liveness, description: 根据当前任务的执行确认判断失联，短时站位反馈过期不等于停机。}
       - {kind: file, value: bot/lib/agent/hunt_order.lua, description: 校验指令版本、归属和场景。}
       - {kind: file, value: bot/lib/combat/executor.lua, description: 根据本拍指令选怪并报告战斗结果。}

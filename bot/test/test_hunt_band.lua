@@ -183,8 +183,17 @@ local only = scan(scope, "primary")
 assert(only.count == 1 and only.ids[2] and only.platform == 2 and only.y == 350)
 c.y = 350
 assert(step().phase == "fight" and not order.coord_entry and order.platform == 2)
+local opportunity = require("lib.hunt.opportunity")
+local previous_read, previous_mobs = opportunity.read, world.mobs
+opportunity.read = function()
+    return {{id=8,x=660,y=350,offers={{kind="restore_hp",skill_id=2301002,min_x=360,max_x=960,
+        min_y=200,max_y=500,remaining_ms=1500,mp=24}}}}
+end
+world.mobs = {}
+assert(step().reason == "support_position")
+opportunity.read,world.mobs = previous_read,previous_mobs
 c.y = 100
-assert(step().coord_entry)
+assert(step().coord_entry, "同层相遇途中被推离授权层必须重新入区，不借道")
 a = platforms(8, "1:0:900,3:0:900")
 assert(step().reason == "band_unreachable", "集合中部分不可达也不得认领")
 a = platforms(9, "1:0:900")
