@@ -597,6 +597,35 @@ do
     assert(not session.direction and not session.skill)
 end
 
+-- 在切线内 14px 处被推 80px。实际执行体允许提前 12px 刹停，同向再推仍应留在区内。
+do
+    local session = scenario()
+    session.c.party = {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
+    session.c.x, session.face = -14, "left"
+    pack(session.world.mobs, 0, -175, 1)
+    local initial = session.step(3)
+    local assignment = {request_id = initial.request_id, goal_id = initial.goal_id, map_id = 1,
+        character_id = 7, party_id = 42, party_generation = 6, participants = "7,8",
+        scene_generation = 8, phase = "active", scope_seq = 1, revision = 1, deadline = 8,
+        platforms = "1:-800:0", terrain_version = require("lib.hunt.geometry").version(nav)}
+    session.publish(require("lib.hunt.band").TOPIC, assignment, 9000)
+    assert(session.step(4).phase == "fight" and session.skill)
+    session.c.x, session.c.on_ground = 20, false
+    assert(session.step(2).phase == "paused" and not session.skill)
+    session.c.x, session.c.on_ground = 66, true
+    local recovery = session.step(3)
+    assert(recovery.coord_entry and session.direction == "left" and not session.skill)
+    while session.c.x > recovery.x + 12 do
+        assert(session.step(1, 0.05).coord_entry and session.direction == "left" and not session.skill)
+        session.c.x = math.max(session.c.x - 6, recovery.x + 12)
+    end
+    assert(session.step(4).phase == "fight" and session.skill)
+    session.c.x = session.c.x + 80
+    assert(not session.step(2).coord_entry and session.skill, "同向位移不能再次越界")
+    session.cancel()
+    assert(not session.direction and not session.skill)
+end
+
 -- 上下重叠的平台。未落到指定层时即使同 X 可打也不出手，移动独立拒绝越层站位。
 do
     local band = require("lib.hunt.band")

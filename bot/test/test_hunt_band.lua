@@ -200,6 +200,55 @@ a = platforms(9, "1:0:900")
 a.terrain_version = "t1-00000000"
 assert(step().reason == "band_unreachable")
 
+-- 同层战斗中越界，落回最近入口仍可能一击出区。首次入区与换层不额外深入。
+for _, sign in ipairs({1, -1}) do
+    local edge = sign == 1 and 900 or 200
+    local function x(distance) return edge - sign * distance end
+    handler.start(goal)
+    a, c.x, c.y = platforms(10, "1:200:900"), x(-80), 100
+    world.mobs = {mob(1, x(180))}
+    assert(step().x == x(16))
+    c.x = x(20)
+    assert(step().phase == "fight")
+    step("engaged")
+    c.x, c.on_ground = x(-10), false
+    assert(step().reason == "movement_priority")
+    c.x, c.on_ground = x(-60), true
+    local recovery = step()
+    assert(recovery.coord_entry and recovery.x == x(96) and recovery.selection_basis == "reentry_clearance",
+        "回区按实际位移留空间并计入刹车余量")
+    c.x = x(2)
+    assert(step(nil, 0.05).version == recovery.version, "刚过线不立即放弃短距离回位")
+    c.x = x(98)
+    assert(step(nil, 0.05).phase == "fight" and not order.coord_entry)
+    step("engaged")
+    c.x = x(-20)
+    world.mobs = {mob(2, x(45), 80)}
+    assert(step().x == x(16), "不为回位穿过已观察到的怪物")
+    c.x = x(10)
+    assert(step().phase == "fight")
+    c.x, world.mobs = x(-60), {mob(3, x(45), -400)}
+    world.mobs[1].can_fly = true
+    assert(step().selection_basis == "reentry_clearance", "高空飞行怪不阻塞地面")
+    world.mobs[1].attack_rect = nil
+    assert(step().x == x(16), "尚未入区时信息缺失即退回普通入口")
+    c.x, world.mobs = x(5), {}
+    assert(step().phase == "fight")
+    c.x, c.on_ground = x(-60), false
+    assert(step().phase == "paused")
+    world.monsters_complete = false
+    assert(step(nil, 0.05).reason == "monsters_incomplete")
+    c.on_ground, world.monsters_complete = true, true
+    assert(step(nil, 0.05).x == x(16), "不恢复缺样前的离区脚点")
+    c.x = x(25)
+    assert(step().phase == "fight")
+    c.x = x(-60)
+    assert(step().selection_basis == "reentry_clearance")
+    c.x = x(1)
+    assert(step(nil, 0.05).coord_entry)
+    assert(step(nil, 1.01).phase == "fight", "卡在区内也不持续占用回位")
+end
+
 -- 本区只有无法到达的高台时请求解除，不终止原 Hunt。
 nav.platforms[1].right, nav.platforms[1].segments[2] = 980, 980
 nav.platforms[2].right, nav.platforms[2].segments[2] = 980, 980
