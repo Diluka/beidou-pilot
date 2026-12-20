@@ -96,6 +96,11 @@ local function damage_at(order, request, world, mobs, stance, query)
                     and not skipped[mob.object_id]
                     and (not types or types[mob.template_id])
                 then
+                    -- 正常转场由 fields.scan/refresh 确认仍有可达接战点。怪可走出旧落点的射程，
+                    -- 仍在原窗口且路线有效时保留一次单目标投入，不按整群数量承诺命中。
+                    if order.phase == "travel" and order.count and order.count > 0 then
+                        maximum = math.max(maximum, 1)
+                    end
                     local status, why = range.evaluate(shot, stance, mob, side, query, world)
                     -- 在途只报落点几何上限，不能在当前位置代查目标位置的弹道。
                     if
@@ -207,7 +212,7 @@ local function match(window, mobs, spans)
 end
 
 -- 仅给出同屏覆盖的乐观上限，不能证明怪物将死，更不能据此把同伴赶走。
-function M.assess(window, sources, self_id, mobs, injured, wall)
+function M.assess(window, sources, self_id, mobs, injured, wall, horizon)
     local pending, arrived, healing, spans = 0, 0, {}, {}
     local own
     for id, source in pairs(sources) do
@@ -219,9 +224,9 @@ function M.assess(window, sources, self_id, mobs, injured, wall)
             and plan.right >= window.left
             and source.expires_ms > wall
         then
-            -- 路上超过本轮短窗口只作远期线索。时间到了也不能推定已经落地。
+            -- 对比同一预计接战时刻，而非把远处同时赶来的两人都当成零投入。ETA 不证明已落地。
             local age = id == self_id and 0 or math.max(0, wall - source.observed_ms)
-            if plan.eta_ms - age <= 2500 then
+            if plan.eta_ms - age <= horizon + 2500 then
                 if id == self_id then
                     own = plan
                 else
@@ -292,16 +297,18 @@ function M.project(ctx, world, sample, own, report, battle, seen)
             list[#list + 1] = member.x
         end
     end
-    for _, source in pairs(battle.sources) do
+    for id, source in pairs(battle.sources) do
         local plan = source.intent
         if plan then
+            local age = id == self_id and 0 or math.max(0, battle.checked_ms - source.observed_ms)
             source.demand = M.assess(
                 plan,
                 battle.sources,
                 self_id,
                 layers[plan.platform] or {},
                 injured[plan.platform] or {},
-                battle.checked_ms
+                battle.checked_ms,
+                math.max(0, plan.eta_ms - age)
             )
         end
     end

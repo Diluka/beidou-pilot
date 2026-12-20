@@ -101,9 +101,13 @@ s=snapshot(111,"1,12,1 first,goal:2,12,arrived,1,0,100,0,1,1")
 assert(not s["8"].intent and s["7"].demand.damage_open, "不在目标层，不能宣告抵达")
 s=snapshot(112,"1,12,1 first,goal:2,13,travel,1,0,100,9000,1,0")
 assert(s["8"].intent and s["7"].demand.travel==0, "远期不影响当前投入")
+ctx.state.field_order.eta_ms,ctx.state.field_order.x,ctx.state.field_order.count=8900,-600,1
+s=snapshot(113,"1,12,1 first,goal:2,13,travel,1,0,100,9000,1,0")
+assert(s["7"].demand.travel==1 and s["7"].demand.additional_damage==0, "同时在途，不因旧落点和预计接战较远而漏计")
+ctx.state.field_order.x,ctx.state.field_order.count=-55,nil
 ctx.state.field_order.phase="fight"
 world.mobs[1].x,world.mobs[1].attack_rect=95,{left=85,right=105,top=-30,bottom=10}
-s=snapshot(113,"1,12,1")
+s=snapshot(114,"1,12,1")
 assert(s["7"].intent.phase=="arrived" and s["7"].demand.arrived==0 and s["7"].demand.additional_damage==1)
 a.skills={[2001004]={level=1,resource={mpCon=6,mad=20}}}
 ctx.game.attack_terrain=function(id,object,side) return id==2001004 and object==8 and side=="right" end

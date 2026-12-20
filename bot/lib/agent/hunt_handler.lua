@@ -167,6 +167,7 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
     local s = goal.runtime
     local current, reason = fields.refresh(s.graph, world, shot, s.field, options)
     if not current then
+        s.arrival = nil
         s.challenger = nil
         if reason == "empty" and not s.empty then s.empty = true; return end
         if not move.can_redirect then return end
@@ -177,7 +178,7 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
         return select_next(goal, env, world, shot, here, options, reason == "empty" and "field_empty" or "route_blocked")
     end
     s.empty = false
-    if current.eta > 0 then s.arrival = env.now + current.eta end
+    s.arrival = current.eta > 0 and env.now + current.eta or nil
     options.heat = rotation.read(goal, env)
     local destination = rotation.at(options.heat, s.graph, s.field)
     local adjusted = rotation.at(options.heat, s.graph, current)
