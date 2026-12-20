@@ -93,10 +93,7 @@ local function rope_at(graph, character)
     return nil
 end
 
-local function leave_rope_plan(state, graph, character)
-    local rope = state.rope_index and graph.ropes[state.rope_index] or rope_at(graph, character)
-    if not rope then return false, "on_rope_unknown" end
-    state.rope_index = rope.index
+local function rope_exit(graph, rope, character)
     local bottom = math.max(rope.y1, rope.y2)
     local target, target_y
     for index, platform in ipairs(graph.platforms) do
@@ -107,11 +104,21 @@ local function leave_rope_plan(state, graph, character)
             end
         end
     end
-    if not target then return false, "on_rope_no_exit" end
+    if not target then return nil end
     local platform = graph.platforms[target]
     local destination = math.max(platform.left + 8, math.min(platform.right - 8, rope.x))
-    state.plan = {{kind = "rope_leave", from = 0, to = target, x = rope.x, destination = destination,
-        rise = target_y - character.y, rope_index = rope.index}}
+    return {kind = "rope_leave", from = 0, to = target, x = rope.x, destination = destination,
+        rise = target_y - character.y, rope_index = rope.index}
+end
+
+local function leave_rope_plan(state, graph, character)
+    -- 资源编号与数组顺序无关。恢复要以本拍脚点重新认绳，不能复用暂停前的索引。
+    local rope = rope_at(graph, character)
+    if not rope then return false, "on_rope_unknown" end
+    state.rope_index = rope.index
+    local exit = rope_exit(graph, rope, character)
+    if not exit then return false, "on_rope_no_exit" end
+    state.plan = {exit}
     state.edge_index = 1
     state.edge_state = {started_at = 0, last_x = character.x, no_progress = 0}
     state.on_rope = true
@@ -893,9 +900,19 @@ local function apply_hunt(state, env, task, world, portal)
     local changing = reason == "coord_scope_changed" or order and order.reason == "coord_hold"
     local must_finish = portal and portal.pressed_at or not portal and (not idle or changing) and committed(state)
     if version ~= state.applied_version and must_finish then
-        -- 指挥与执行的观察可相差一拍。只完成手上这一段，下拍重读最新指令。
-        state.finishing_edge = true
-        return true
+        -- 普通改道不能拆分绳路。协调停手不要求换边，已挂稳且有恢复出口就能直接放键。
+        -- 必须看本拍附着与当前绳轴，不能用上次的 rope_index 或附近的绳推测。恢复后重新选出口。
+        local c = world.character
+        local edge = state.plan and state.plan[state.edge_index]
+        local rope = order and order.reason == "coord_hold" and assignment and assignment.phase == "hold"
+            and edge and edge.kind == "rope_climb" and c.on_rope == true and c.on_ground == false
+            and rope_at(state.graph, c)
+        if not rope or rope.index ~= edge.rope_index or not rope_exit(state.graph, rope, c) then
+            state.finishing_edge = true
+            return true
+        end
+        event(env, "movement.rope_hold", {task_id = state.task_id, scope_seq = order.scope_seq,
+            version = version, rope_index = rope.index, x = c.x, y = c.y})
     end
     state.assignment, state.target_scope = assignment, order and order.target_scope
     if version ~= state.applied_version then

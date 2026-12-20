@@ -230,7 +230,7 @@ assist_px=20
 1. [manager](../bot/lib/agent/manager.lua) 根据当前 `active_request`、归属正确的 `agent.goal.status` 和 `agent.combat.directive` 选择本轮 Hunt。收件时校验文件，向 `agent.coord.assignment` 发布有期限的 `scene` 共享事实。把身份、阶段、分区、本地截止和本次范围变更序号 `scope_seq` 扁平传入，不经命令队列。没有有效认领时不改变已有独立 Hunt。
 2. [调度入口](../bot/agent_scheduler.lua) 将当前约束和未扣暂停的时钟交给处理器。`hold`、首次激活、解除和过期都换指令版本，清理旧战场、暂停前的 `resume`、改道候选、探路访问记录、目标跳过与旧站位，不清空同场仍有效的导航禁边。只续租不改变 `scope_seq`、指令版本、选场、定位计时或任务 ID。
 3. [Hunt 指令](../bot/lib/agent/hunt_order.lua) 带上 `scope_seq`，两个执行体都要核对当前约束、请求、Goal、任务、场景、有效期和本地指令版本。协调指令缺对应事实或过期时先撤本会话旧输入，不能自行把旧区指令解释成自由攻击。主控用明确解除事实覆盖旧分配，或由本地截止使它过期；Hunt 确认解除或到期后才发布新的独立指令。短期指令本身丢失时照常等待新指令。主控或调度失联沿用原任务失效规则，不靠协调附件保活。
-4. `hold` 时 combat 立即停止提交攻击并清空目标；movement 不开新边，已提交的跳跃、攀绳或门户按原有安全边界收尾。两端反馈要匹配请求、Goal、各自任务、**实际采用**的版本与 `scope_seq`。移动反馈的 `hunt_version` 可能在 `finishing_edge` 时已读到新值，需报告 `applied_version`，不能只凭读过新版本确认停手。
+4. `hold` 时 combat 立即停止提交攻击并清空目标；movement 按安全边界收尾，跳抓、离绳飞行及已按门户不提前交接。若本拍确认角色已附着于当前攀爬段对应的绳轴，且能按绳上恢复规则找到出口，`coord_hold` 可以原处放键，不再连续爬完所有节点。`movement.rope_hold` 只记录选择停手的位置，不是放键回执。激活或解除后按实际位置重新规划，不恢复旧绳路。两端反馈要匹配请求、Goal、各自任务、**实际采用**的版本与 `scope_seq`。移动反馈的 `hunt_version` 可能在 `finishing_edge` 时已读到新值，需报告 `applied_version`，不能只凭读过新版本确认停手。
 5. 主控收到两个执行体本轮暂停反馈，再在后续回调核实对应执行会话 `control_released=true` 且 `control_release_pending=false`，才对外确认 `hold`。会话未知、版本不符、仍在收尾均不确认。激活和续租时，两个执行体分别在 `agent.state.movement` 和 `agent.state.combat` 回传所采用的 `scope_seq` 和 `coord_revision`。沿途反馈只保留 150 ms，慢帧时可能已经过期。若三个原生会话仍在运行且身份未变，缺样时只保留已有租期，不能确认、激活或续租；收到解除仍立即处理。确认的是输入撤销或约束生效，不是动画完成或伤害结果。
 
 [共享事实和事件](LUA_TICK_API.md#同一角色的会话间共享事实) 只传浅层标量，每值不超过 1024 字节，共享事实每客户端最多 32 条。完整成员表、怪物集合与回执历史不塞进任务。最坏值测试要覆盖最长 `mob_ids`、`skip_ids`、临时禁边和跳跃反馈，核对实际编码大小、同时存活主题和发布结果。发布失败不得报告已应用，丢失约束的旧指令不继续出手。

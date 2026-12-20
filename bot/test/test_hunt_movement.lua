@@ -181,6 +181,65 @@ do
     assert(step().phase == "holding" and not p.direction and env.accepts == 1 and #env.results == 0)
 end
 
+-- 认领可以在确实附着的攀爬段放键。跳抓没有挂稳前不能提前确认，解除也不重放旧路线。
+for _, mode in ipairs({"release", "activate", "cancel", "no_exit"}) do
+    local step, c, p, env, facts, task = setup(260, 120)
+    local ropes = env.scene().terrain.navigation.ropes
+    if mode == "no_exit" then ropes[1].y2 = 500 end
+    if mode == "activate" then
+        -- 绳的资源编号并非数组下标，不能从同一位置误取另一根绳。
+        ropes[2] = {index = 2, x = 30, y1 = 400, y2 = 700, platforms = {}}
+        ropes[1], ropes[2] = ropes[2], ropes[1]
+    end
+    c.id, c.party = 7, {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
+    env.character = c
+    local report = step(1, "travel", 280, 160)
+    for _ = 1, 15 do
+        report = step()
+        if report.edge_phase == "grab_flight" then break end
+    end
+    assert(p.held)
+    local a = {request_id = task.request_id, goal_id = task.goal_id, map_id = task.map_id, scene_generation = 1,
+        character_id = 7, party_id = 42, party_generation = 6, participants = "7,8", phase = "hold",
+        scope_seq = 3, revision = 3, deadline = 10}
+    facts[require("lib.hunt.band").TOPIC] = a
+    local order = facts[directive]
+    order.version, order.phase, order.reason, order.scope_seq = 2, "paused", "coord_hold", 3
+    c.on_ground = false
+    assert(step().reason == "finishing_edge" and p.held)
+    c.on_rope = true
+    assert(step().reason == "finishing_edge")
+    c.y = 130
+    report = step()
+    if mode == "no_exit" then
+        assert(report.reason == "finishing_edge" and p.direction == "down" and not report.applied_version)
+        goto continue
+    end
+    assert(report.phase == "paused" and report.reason == "coord_hold" and report.on_rope, "挂稳后仍在沿旧绳路移动")
+    assert(report.scope_seq == 3 and report.applied_version == 2 and not p.direction and not p.held)
+    assert(step().phase == "paused" and not p.direction and not p.held)
+    if mode == "cancel" then
+        facts[control_topic] = {action = "cancel", task_id = task.task_id}
+        assert(step().phase == "stopped" and not p.direction and not p.held)
+    else
+        a.phase, a.scope_seq, a.revision = mode == "activate" and "active" or "release", 4, 4
+        a.x_min, a.x_max = 0, 301
+        order.scope_seq, order.version = mode == "activate" and 4 or nil, 3
+        order.phase, order.reason, order.leave_rope, order.x, order.y = "scout", "scouting", true, c.x, c.y
+        report = step()
+        assert(report.hunt_version == 3 and report.edge == "rope_leave" and report.phase == "executing")
+        for _ = 1, 5 do
+            report = step()
+            if report.edge_phase == "flight" then break end
+        end
+        assert(report.edge_phase == "flight" and p.held)
+        c.on_rope, c.on_ground, c.x, c.y = false, true, 270, 160
+        assert(step().phase == "arrived" and not p.held and not p.direction)
+        assert(env.accepts == 1 and #env.results == 0)
+    end
+    ::continue::
+end
+
 -- 训练场Ⅰ：中间绳的离绳段暂不可用时，直接走侧面绳路，不重复规划整段 rope。
 do
     local fixture = {map_id = 104040000, navigation = dofile("bot/test/fixtures/map_104040000.lua")}
