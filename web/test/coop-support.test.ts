@@ -45,6 +45,37 @@ test("support 区分未知、实测空和不同类别的同名状态；只接受
   }
 });
 
+const terrain = "t1-abcdef01";
+function fieldState(id: number, sequence = 1, version = terrain) {
+  const sample = state(id, sequence, { terrain_version: version, platform_version: 1 });
+  sample.payload.battlefield = { terrain: version, complete: id === 1, platform: id, rows: [[-1, 1, id], [id, 1, 3]] };
+  return sample;
+}
+
+test("战场只接受同地形的有界原始分组，缺失和实测空列表含义不同", () => {
+  const sample = fieldState(1);
+  const check = (battlefield: unknown, payload = sample.payload) => validateEvent("state.update",
+    { ...sample, payload: { ...payload, battlefield } }, { binding: sample.source, now }).code;
+  const field = sample.payload.battlefield!;
+  const rows = Array.from({ length: 96 }, (_, i) => [65535, 9_999_999 - i, 1]);
+  for (const values of [[], rows, [[0, 1, 512]], [[-1, 1, 1], [0, 1, 1], [65535, 9_999_999, 510]]]) {
+    assert.equal(check({ ...field, rows: values, platform: 0, complete: false }), "accept");
+  }
+  assert.equal(check(field, state(1).payload), "invalid_payload");
+  const unsupported = fieldState(1);
+  delete unsupported.payload.support;
+  assert.equal(check(field, unsupported.payload), "invalid_payload");
+  for (const value of [null, {}, { ...field, extra: 1 }, { ...field, complete: 1 }, { ...field, terrain: "t1-abcdef02" },
+    ...[-1, 65536, 0.5, null].map(platform => ({ ...field, platform })),
+    ...[null, {}, [null], [...rows, [1, 1, 1]], [[1, 1, 1], [1, 1, 2]], [[0, 2, 512], [1, 2, 1]],
+      ...[[1, 2], [1, 2, 3, 4], [-2, 1, 1], [65536, 1, 1], [false, 1, 1], [0, 0, 1], [0, 10_000_000, 1],
+        [0, 1.5, 1], [0, 1, 0], [0, 1, 513], [0, 1, 1.5]].map(row => [row])].map(rows => ({ ...field, rows }))]) {
+    assert.equal(check(value), "invalid_payload", JSON.stringify(value));
+  }
+  const upper = fieldState(1, 1, "t1-ABCDEF01");
+  assert.equal(check(upper.payload.battlefield, upper.payload), "invalid_payload");
+});
+
 async function fixture(t: TestContext, first?: SupportVisible) {
   t.mock.timers.enable({ apis: ["Date"], now });
   const root = mkdtempSync(join(tmpdir(), "coop-support-"));
@@ -62,14 +93,17 @@ async function fixture(t: TestContext, first?: SupportVisible) {
     rmSync(root, { recursive: true, force: true });
   });
   t.mock.method(worker, "postMessage", (input: FleetInput) => {
-    if (input.event === "state.update") assert(!("support" in input.message.payload));
+    if (input.event === "state.update") {
+      assert(!("support" in input.message.payload));
+      assert(!("battlefield" in input.message.payload));
+    }
   });
   const latest = new Map<number, number[] | undefined>();
   runtime.attach({ serverId: "test", current: s => s.payload.coordination.eligible,
     supportVisible(s, time) {
       if (first && s.source.characterId === 1) return first(s, time);
       const ids = latest.has(s.source.characterId) ? latest.get(s.source.characterId) : s.payload.coordination.visible_ids;
-      if (ids) return { advanced: false, sees: id => ids.filter(n => n === id).length === 1 };
+      if (ids) return { advanced: false, battlefield: !!s.payload.battlefield, sees: id => ids.filter(n => n === id).length === 1 };
     },
     send: () => assert.fail("支援观察不能产生分配"), close: async () => {} });
   runtime.addWorker("dev", worker);
@@ -84,6 +118,36 @@ async function fixture(t: TestContext, first?: SupportVisible) {
   }
   return { runtime, hello, send, latest };
 }
+
+test("战场双向转发各自原观察，任一方缺失或地形冲突仅保留支援", async t => {
+  const { send } = await fixture(t);
+  const peer = fieldState(2);
+  peer.observedAt -= 200;
+  peer.expiresAt -= 200;
+  await send(peer);
+  const self = fieldState(1);
+  const reply = await send(self);
+  assert.deepEqual(reply.support?.peers, [peer]);
+  assert.equal(validateEvent("state.update", reply.support?.peers[0], { binding: peer.source, now }).code, "accept");
+  assert.deepEqual((await send(fieldState(2, 2))).support?.peers, [self]);
+  assert.deepEqual((await send(fieldState(1, 2, "t1-00000000"))).support?.peers, [state(2, 2)]);
+  assert.deepEqual((await send(state(1, 3))).support?.peers, [state(2, 2)]);
+  assert.deepEqual((await send(fieldState(2, 3))).support?.peers, [state(1, 3)]);
+  const away = fieldState(1, 4);
+  away.payload.mapId++;
+  away.payload.sceneGeneration++;
+  await send(away);
+  assert.deepEqual((await send(fieldState(2, 4))).support?.peers, []);
+  await send(fieldState(1, 5)); // 旧的同图代次不能恢复战场。
+  assert.deepEqual((await send(fieldState(2, 5))).support?.peers, []);
+  const back = fieldState(1, 6);
+  back.payload.sceneGeneration += 2;
+  back.expiresAt = now + 500;
+  await send(back);
+  assert.deepEqual((await send(fieldState(2, 6))).support?.peers, [back]);
+  t.mock.timers.tick(500);
+  assert.deepEqual((await send(fieldState(2, 7))).support?.peers, []);
+});
 
 test("非 Hunt 和分区中保留对端原观察；旧端不收支援，符合条件时建议与支援共存", async t => {
   const { send } = await fixture(t);
@@ -235,6 +299,33 @@ function bindingFixture(t: TestContext) {
   publish(`${role}/bot/state.json`, bot);
   return { machine, s, native, party, bot, role, bridge, publish };
 }
+
+test("同拍战场须与磁盘吻合；领先一拍仅能撤下旧战场，不能换用新数据或跨重入", async t => {
+  const { machine, native, bot, role, bridge, publish } = bindingFixture(t);
+  const { send } = await fixture(t, machine.supportVisible);
+  const first = fieldState(1);
+  const disk = `${role}/bot/state.json`;
+  const { coordination, battlefield } = first.payload;
+  const local = { ...bot, coordination, battlefield };
+  publish(disk, local);
+  await send(fieldState(2));
+  assert.deepEqual((await send(first)).support?.peers, [fieldState(2)]);
+  publish(disk, { ...local, battlefield: { ...battlefield, rows: [] } });
+  assert.deepEqual((await send(fieldState(2, 2))).support?.peers, [state(1)]);
+  t.mock.timers.tick(1000);
+  const newer = { ...local, coordination: { ...coordination, sample_seq: 2 }, battlefield: { ...battlefield, rows: [] } };
+  publish(disk, newer, now + 1000);
+  assert.deepEqual((await send(fieldState(2, 3))).support?.peers, [first]);
+  let seq = 3;
+  for (const change of [{ battlefield: undefined }, { battlefield: null }, { battlefield: { ...battlefield, rows: [[]] } },
+    { coordination: { ...newer.coordination, terrain_version: "t1-00000000" } }]) {
+    publish(disk, { ...newer, ...change }, now + 1000);
+    assert.deepEqual((await send(fieldState(2, ++seq))).support?.peers, [state(1)]);
+  }
+  publish(disk, newer, now + 1000);
+  publish(bridge, { ...native, scene_generation: 2 });
+  assert.deepEqual((await send(fieldState(2, ++seq))).support?.peers, []);
+});
 
 test("网关以原生队伍、现场、脚本和最新磁盘序号复核，支援不要求分工资格", t => {
   const { machine, s, native, party, bot, role, bridge, publish } = bindingFixture(t);

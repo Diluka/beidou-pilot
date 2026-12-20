@@ -376,6 +376,18 @@ function M.publish(ctx, world, now, mode)
         status.support = support.local_state(ctx, world, sample)
         if status.support then status.support.states = M.array(status.support.states) end
         status.teammates = support.receive(ctx, world, sample, root, now, wall, status.support)
+        -- 只在真正发布的这一拍采样。共享的空间格也使用本模块的编码器，故在装载完成后取模块。
+        if status.support and ctx.state.field_graph then
+            local field = require("lib.hunt.battlefield")
+            status.battlefield, status.battle = field.observe(ctx, world, sample, root, status.teammates,
+                ctx.state.field_graph, wall)
+            if status.battlefield then
+                status.battlefield.rows = M.array(status.battlefield.rows)
+                for _, source in pairs(status.battle.sources) do source.rows = M.array(source.rows) end
+            end
+        else
+            ctx.state.field_previous = nil
+        end
     end
     local temporary = root .. "/state.json.tmp"
     local file = io.open(temporary, "w")

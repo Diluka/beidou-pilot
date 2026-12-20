@@ -7,7 +7,7 @@ import stat
 from uuid import uuid4
 
 from ..bridge import BridgeClient, script_by_id
-from ..coop_protocol import is_hunt_sample, support_snapshot, validate_event
+from ..coop_protocol import is_hunt_sample, support_snapshot, valid_battlefield, validate_event
 from ..errors import ClientError, JsonObject
 
 FRESH_MS = 2500
@@ -97,9 +97,11 @@ def observation(
     support = support_snapshot(state.get("support"))
     if support:
         event["payload"]["support"] = support
-    if validate_event("state.update", event, {"binding": source, "now": now})["ok"]:
-        return event
-    return None
+    if not validate_event("state.update", event, {"binding": source, "now": now})["ok"]:
+        return None
+    if support and valid_battlefield(state.get("battlefield"), coordination.get("terrain_version")):
+        event["payload"]["battlefield"] = state["battlefield"]
+    return event
 
 
 def cursor_key(point: JsonObject) -> str:

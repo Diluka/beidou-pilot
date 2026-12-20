@@ -27,8 +27,7 @@ def _roster(state: JsonObject) -> set[int] | None:
     return roster
 
 
-def _peer_line(peer: JsonObject) -> str:
-    source, payload = peer["source"], peer["payload"]
+def _peer_line(identity: str, payload: JsonObject) -> str:
     support = payload["support"]
     resources = " ".join(str(int(support[k])) if k in support else "-" for k in RESOURCES)
     states = "-"
@@ -39,15 +38,10 @@ def _peer_line(peer: JsonObject) -> str:
             fields.extend(str(int(row[k])) if k in row else "-" for k in ("value", "source", "remaining_ms"))
             rows.append(",".join(fields))
         states = ";".join(rows) or "0"
-    return (
-        f"peer {int(source['characterId'])} {source['sessionId']} {int(payload['sceneGeneration'])} "
-        f"{int(payload['coordination']['party_generation'])} {int(peer['sequence'])} "
-        f"{int(peer['observedAt'])} {int(peer['expiresAt'])} {int(payload['x'])} {int(payload['y'])} "
-        f"{support['activity']} {resources} {states}\n"
-    )
+    return f"peer {identity} {int(payload['x'])} {int(payload['y'])} {support['activity']} {resources} {states}\n"
 
 
-def _projection(state: JsonObject, ack: JsonObject, now: int) -> str:
+def _projection(state: JsonObject, ack: JsonObject, now: int) -> tuple[str, str]:
     report = ack.get("support")
     roster = _roster(state)
     if (
@@ -61,55 +55,73 @@ def _projection(state: JsonObject, ack: JsonObject, now: int) -> str:
         or not isinstance(report["peers"], list)
         or len(report["peers"]) > len(roster) - 1
     ):
-        return ""
+        return "", ""
     source, payload = state["source"], state["payload"]
     c = payload["coordination"]
-    lines = [
+    header = (
         f"v1 {source['sessionId']} {int(source['characterId'])} {int(payload['mapId'])} "
         f"{int(payload['sceneGeneration'])} {int(c['party_id'])} {int(c['party_generation'])} "
         f"{int(state['sequence'])} {int(state['expiresAt'])}\n"
-    ]
+    )
+    lines = [header]
+    fields = [header] if "battlefield" in payload else []
     seen = {k: {source[k]} for k in ("characterId", "workbench", "sessionId")}
     for peer in report["peers"]:
         if not isinstance(peer, dict) or not isinstance(peer.get("source"), dict):
-            return ""
+            return "", ""
         other = peer["source"]
         binding = {**other, "environment": source["environment"]}
         if not validate_event("state.update", peer, {"binding": binding, "now": now})["ok"]:
-            return ""
-        p = peer["payload"]["coordination"]
+            return "", ""
+        remote = peer["payload"]
+        p = remote["coordination"]
         if (
             any(other[k] in ids for k, ids in seen.items())
             or _roster(peer) != roster
-            or peer["payload"]["mapId"] != payload["mapId"]
+            or remote["mapId"] != payload["mapId"]
             or p["party_id"] != c["party_id"]
             or c["visible_ids"].count(other["characterId"]) != 1
             or p["visible_ids"].count(source["characterId"]) != 1
         ):
-            return ""
+            return "", ""
         for key, ids in seen.items():
             ids.add(other[key])
-        lines.append(_peer_line(peer))
+        identity = (
+            f"{int(other['characterId'])} {other['sessionId']} {int(remote['sceneGeneration'])} "
+            f"{int(p['party_generation'])} {int(peer['sequence'])} {int(peer['observedAt'])} {int(peer['expiresAt'])}"
+        )
+        lines.append(_peer_line(identity, remote))
+        field = remote.get("battlefield")
+        if fields and field and field["terrain"] == c["terrain_version"]:
+            rows = ";".join(",".join(str(int(n)) for n in row) for row in field["rows"]) or "-"
+            fields.append(
+                f"field {identity} {field['terrain']} {int(field['complete'])} {int(field['platform'])} {rows}\n"
+            )
     text = "".join(lines)
-    return text if text.isascii() else ""
+    return (text, "".join(fields)) if text.isascii() else ("", "")
 
 
 class SupportWriter:
     def __init__(self, folder: Path):
-        self.path = folder / "support.conf"
+        self.support = folder / "support.conf"
+        self.battlefield = folder / "battlefield.conf"
         self.session = None
         self.sequence = 0
-        self.published = self.path.exists()
+        self.published = {path for path in (self.support, self.battlefield) if path.exists()}
 
-    def publish(self, text: str) -> None:
-        if not text and not self.published:
-            return
-        try:
-            atomic_write_text(self.path, text)
-        except OSError:
-            print("同队状态写入失败，旧状态按原期限失效。", flush=True)
-            return
-        self.published = bool(text)
+    def publish(self, support: str, battlefield: str = "") -> None:
+        for path, text in ((self.support, support), (self.battlefield, battlefield)):
+            if not text and path not in self.published:
+                continue
+            try:
+                atomic_write_text(path, text)
+            except OSError:
+                print(f"{path.name} 写入失败，旧状态按原期限失效。", flush=True)
+                continue
+            if text:
+                self.published.add(path)
+            else:
+                self.published.discard(path)
 
     def update(self, state: JsonObject, ack: JsonObject, current: JsonObject | None, now: int) -> None:
         # 跨重连保留本端水位，重发同一份样本不能重新挂上已撤回的队友。
@@ -118,4 +130,7 @@ class SupportWriter:
             self.publish("")
             return
         self.session, self.sequence = session, sequence
-        self.publish(_projection(state, ack, now) if state == current else "")
+        if state != current:
+            self.publish("")
+            return
+        self.publish(*_projection(state, ack, now))

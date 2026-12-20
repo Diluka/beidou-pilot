@@ -3,7 +3,9 @@ import type { BotSource, CoopMessage } from "./protocol.ts";
 
 type Snapshot = CoopMessage<"state.update">;
 export type SupportReply = { forMessage: string; peers: Snapshot[] };
-export type SupportVisible = (state: Snapshot, now: number) => { advanced: boolean; sees(id: number): boolean } | undefined;
+export type SupportVisible = (state: Snapshot, now: number) => {
+  advanced: boolean; battlefield: boolean; sees(id: number): boolean;
+} | undefined;
 type Session = { source: BotSource; support?: Observation };
 
 // A connected session can disambiguate an identity, never attest to activity or freshness.
@@ -27,11 +29,14 @@ export function supportPeers(self: Observation, sessions: Iterable<Session>, now
     const other = visible(state, now);
     if (!other?.sees(source.characterId)) continue;
     // A receipt may still describe a previous party. Forward only the evidence needed by the reader.
+    const { battlefield, ...report } = state.payload;
+    const share = latest.battlefield && other.battlefield && battlefield && battlefield.terrain === payload.battlefield?.terrain;
     const { schema, sample_seq, character_id, policy, eligible, party_status, party_id, party_generation,
-      party_member_ids, players_complete, visible_ids } = state.payload.coordination;
-    peers.push({ ...state, payload: { ...state.payload, coordination: {
+      party_member_ids, players_complete, visible_ids, terrain_version, platform_version } = report.coordination;
+    peers.push({ ...state, payload: { ...report, ...(share && { battlefield }), coordination: {
       schema, sample_seq, character_id, policy, eligible, party_status, party_id, party_generation,
       party_member_ids, players_complete, visible_ids,
+      ...(share && { terrain_version }), ...(share && platform_version && { platform_version }),
     } } });
   }
   return peers;
