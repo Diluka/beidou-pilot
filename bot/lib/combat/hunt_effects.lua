@@ -6,7 +6,6 @@ local prediction = require("lib.combat.prediction")
 local protocol = require("lib.agent.protocol")
 local observe = require("lib.observation.effects").observe
 local band = require("lib.hunt.band")
-local effects = require("lib.skill_effects")
 local range = require("lib.hunt_range")
 local M = {}
 
@@ -80,6 +79,7 @@ local function snapshot(ctx, fact)
         local members = {}
         for _, id in ipairs(team.party_member_ids) do members[id] = true end
         for _, player in ipairs(scene.players) do
+            if not player.character_id then return end
             if members[player.character_id] and player.character_id ~= c.id then
                 party[#party + 1] = {kind = "party", id = player.character_id, present = true, x = player.x, y = player.y}
             end
@@ -93,13 +93,12 @@ end
 local function candidate(scene, cap, list, facing, frame)
     local result = prediction.predict(scene, {kind = "cast", capability = cap, facing = facing})
     if result.reason then return end
+    local reserved
     for _, effect in ipairs(result.effects) do
+        if effect.reserved then reserved = effect.reserved end
         if effect.kind == "damage" then
             -- 排除未知对象后只数符合条件的主攻机会；不拿人数上限当实收。
-            local limit = effect.limit
-            if not limit and effect.uncertain == "recipient_count_unknown" then
-                limit = effects.monster_limit(cap.action, 1 + #scene.party)
-            end
+            local limit = effect.limit or effect.reserved_limit
             if not limit or limit < 1 then return end
             local inside, rows, first = {}, {}, nil
             for _, row in ipairs(effect.targets) do
@@ -116,7 +115,8 @@ local function candidate(scene, cap, list, facing, frame)
             effect.targets, effect.max_targets = rows, math.min(limit, #rows)
             return {id = tostring(cap.id), frame = frame, slots = {"skill"}, prediction = result,
                 safe = true, feasible = true, permitted = true, target = first, count = effect.max_targets,
-                shot = {action = "skill", skill_id = cap.id, effects = cap.action.effects, may_redirect = true, targets = rows}}
+                shot = {action = "skill", skill_id = cap.id, effects = cap.action.effects, may_redirect = true,
+                    targets = rows, present = 1 + #scene.party, reserved = reserved, damage_limit = limit}}
         end
     end
 end

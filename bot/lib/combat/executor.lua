@@ -424,6 +424,7 @@ local function swing(state, env, shot, direction, world, target)
             direction = direction,
             tactic = state.tactic,
             coverage = shot.coverage, basis = shot.basis,
+            present = shot.present, reserved = shot.reserved, damage_limit = shot.damage_limit,
             mp_before = shot.coverage and world.character.mp,
         }
         if target.can_fly == true then

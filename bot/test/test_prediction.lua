@@ -69,13 +69,17 @@ local origin = predict(scene, cast)
 assert(origin.effects[1].selected == 2 and origin.effects[2].uncertain == "magic_origin_unknown")
 actor.magic_origin_is_caster = true
 ally.revive_pose = nil
-assert(predict(scene, cast).effects[2].uncertain == "recipient_count_unknown")
+local uncertain = predict(scene, cast).effects
+assert(uncertain[1].selected == 1 and uncertain[1].reserved == 2)
+assert(uncertain[2].uncertain == "recipient_count_unknown" and uncertain[2].reserved_limit == 4)
+assert(not uncertain[2].limit and not uncertain[2].max_targets)
 ally.revive_pose = true
 assert(predict(scene, cast).effects[2].limit == 5)
 ally.revive_pose, ally.x = false, 819
 assert(predict(scene, cast).effects[1].uncertain == "point_edge")
 ally.x, scene.party_complete = 289, false
-assert(not predict(scene, cast).effects[2].limit)
+local incomplete = predict(scene, cast).effects[2]
+assert(not incomplete.limit and not incomplete.reserved_limit)
 scene.party_complete = true
 for _, case in ipairs({ { monster(1, 699, true), "scaled_edge" }, { monster(1, 520, nil), "undead_unknown" },
     { { object_id = 1, kind = "monster", undead = true }, "target_rect_unknown" } }) do

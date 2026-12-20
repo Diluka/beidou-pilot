@@ -61,13 +61,14 @@ end
 
 local function recipients(scene, stance, effect, travel_ms)
     local result = { kind = effect.kind, stat = effect.stat, targets = {}, selected = 0, duration = effect.duration }
-    local seen = {}
+    local seen, possible, invalid = {}, 0, false
     local function add(target)
-        if not target.id or seen[target.id] then result.uncertain = "recipient_identity"; return end
+        if not target.id or seen[target.id] then invalid = true; return end
         seen[target.id] = true
         local status, reason = recipient(effect, stance, target)
         local row = { id = target.id, kind = target.kind, status = status, reason = reason }
         result.targets[#result.targets + 1] = row
+        if status ~= "outside" then possible = possible + 1 end
         if status == "inside" then
             result.selected = result.selected + 1
             benefit(row, effect, target, travel_ms)
@@ -78,7 +79,14 @@ local function recipients(scene, stance, effect, travel_ms)
     add(scene.actor)
     if effect.target == "self_and_party" then
         for _, member in ipairs(scene.party or {}) do add(member) end
-        if not scene.party_complete or not scene.party then result.uncertain = "party_incomplete" end
+        if not scene.party_complete or not scene.party then
+            result.uncertain = "party_incomplete"
+        elseif invalid then
+            result.uncertain = "recipient_identity"
+        elseif effect.count_role == "selected_first" then
+            -- 姿态、坐标或贴边未知只影响这一名队员；预留不代表实际选中或有治疗收益。
+            result.reserved = possible
+        end
     end
     return result
 end
@@ -187,14 +195,21 @@ function M.predict(scene, candidate)
     if not point or not point.x or not point.y then out.reason = "origin_unknown"; return out end
     local stance = { x = point.x, y = point.y, magic_origin_is_caster = actor.magic_origin_is_caster }
     if not moving then stance.attack_profile = actor.attack_profile end
-    local selected
+    local selected, reserved
     for _, effect in ipairs(action.effects) do
         local result
         if effect.kind == "damage" then
             result = damage(action, effect, scene, stance, candidate.facing, selected, moving)
+            if not moving and reserved and result.uncertain == "recipient_count_unknown" then
+                -- 精确上限仍是未知。只给原地比较保留最大占位下的选怪预算，不填 max_targets。
+                result.reserved_limit = effects.monster_limit(action, reserved)
+            end
         else
             result = recipients(scene, stance, effect, cost.travel_ms)
-            if effect.count_role == "selected_first" and not result.uncertain then selected = result.selected end
+            if effect.count_role == "selected_first" then
+                reserved = result.reserved
+                if not result.uncertain then selected = result.selected end
+            end
         end
         out.effects[#out.effects + 1] = result
     end
