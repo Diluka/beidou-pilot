@@ -157,6 +157,13 @@ do
     world.mobs[1].y=10
     a.action_idle=false
     assert(capacity()==1,"姿态不允许原地施放时不增加混合攻击覆盖")
+    ctx.state.field_attack={mixed_at=ctx.tick.time-0.2,mixed_targets="1:12,2:12,3:12,4:12"}
+    assert(capacity()==3,"收招时只保留仍在窗口内的已投入对象")
+    assert(capacity()==1,"同一条反馈不得延长原提交时间")
+    ctx.state.field_attack.mixed_at=ctx.tick.time-0.1
+    world.mobs[1].template_id=14
+    assert(capacity()==2,"替换对象不能沿用先前的投入")
+    world.mobs[1].template_id,ctx.state.field_attack=12,nil
     a.action_idle=true
     order.skip_ids="1"
     assert(capacity()==2)

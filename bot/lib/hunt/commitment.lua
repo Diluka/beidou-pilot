@@ -1,6 +1,7 @@
 -- 短期投入仅解释当前一份战场观察，不是预约、任务、命中或接战确认。
 local skills = require("lib.combat.skills")
 local effects = require("lib.combat.hunt_effects")
+local protocol = require("lib.agent.protocol")
 local filter = require("lib.combat.mob_filter")
 local range = require("lib.hunt_range")
 local opportunity = require("lib.hunt.opportunity")
@@ -118,7 +119,21 @@ local function damage_at(ctx, order, request, world, mobs, stance, query)
     end
     -- 在途不能拿当前队友位置预测落地名额；不把窗口之外的附带命中扩成跨区投入。
     if order.phase == "fight" and order.target_scope ~= "edge" and maximum < #targets then
-        maximum = math.max(maximum, effects.capacity(ctx, ctx.state.agent_manager.condition, request, targets))
+        local attack = ctx.state.field_attack
+        if ctx.game.character.action_idle then
+            maximum = math.max(maximum, effects.capacity(ctx, ctx.state.agent_manager.condition, request, targets))
+        elseif ctx.game.character.action_idle == false and attack and attack.mixed_at
+            and ctx.tick.time >= attack.mixed_at and ctx.tick.time - attack.mixed_at < protocol.STATE_TTL_MS / 1000 then
+            -- 此次攻击已提交，忙碌不等于没有投入。只数本端同模板且仍在本区的候选，不预测下一发。
+            local recent, count = {}, 0
+            for id, template in attack.mixed_targets:gmatch("(%d+):(%d+)") do
+                recent[tonumber(id)] = tonumber(template)
+            end
+            for _, mob in ipairs(targets) do
+                if recent[mob.object_id] == mob.template_id then count = count + 1 end
+            end
+            maximum = math.max(maximum, count)
+        end
     end
     return maximum
 end

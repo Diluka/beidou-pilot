@@ -146,7 +146,7 @@ end
 function M.capacity(ctx, plan, request, list)
     if request.skill_id or request.area_skill_id or not plan.catalog or not plan.catalog.undead then return 0 end
     local c = ctx.game.character
-    if not c.skills or not c.skills_complete or not c.action_idle then return 0 end
+    if not c.skills or not c.skills_complete then return 0 end
     local facing = ctx.game.world and ctx.game.world.facing
     facing = type(facing) == "string" and facing:lower() or nil
     if facing ~= "left" and facing ~= "right" then return 0 end

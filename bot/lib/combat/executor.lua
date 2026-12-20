@@ -88,6 +88,10 @@ local function state_value(state, phase, reason)
         end
         value.can_engage, value.count = state.can_engage == true, state.hunt_count
         value.tactic = state.tactic
+        local recovery = state.effect_recovery
+        if recovery and recovery.targets and (phase == "engaged" or reason == "posture_busy") then
+            value.mixed_at, value.mixed_targets = recovery.at, recovery.targets
+        end
         if phase == "engaged" then
             value.direction = state.attack_direction
             value.hold_position = state.hold_position
@@ -373,7 +377,19 @@ local function swing(state, env, shot, direction, world, target)
     state.attack_direction = direction
     state.target_id = target.object_id
     state.skill_id = shot.skill_id
-    state.effect_recovery = shot.coverage ~= nil
+    state.effect_recovery = shot.coverage and {at = env.real_now}
+    if shot.coverage and shot.coverage > 1 and env.real_now then
+        -- 本端反馈只保留不超过选怪预算的候选，供主控在收招时复核；不是命中名单。
+        local targets = {}
+        for _, row in ipairs(shot.targets) do
+            local mob = find_mob(world, row.object_id)
+            if mob and mob.template_id then
+                targets[#targets + 1] = ("%d:%d"):format(row.object_id, mob.template_id)
+                if #targets == shot.coverage then break end
+            end
+        end
+        if #targets > 1 then state.effect_recovery.targets = table.concat(targets, ",") end
+    end
     state.try_original = nil
     if state.params.escort and not state.hold_position then state.last_shot_x = world.character.x end
     -- 每拍写的是当前意图。续按同一技能不重置观察起点，也不把每个 tick 计为一次新请求。

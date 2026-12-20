@@ -309,6 +309,8 @@ function M.step(ctx, manager, world, now, paused, handoff)
         and feedback.combat.phase ~= "paused" and feedback.movement.phase ~= "blocked" and not order.coord_entry
         and (order.phase == "travel" or order.phase == "fight" and feedback.combat.phase ~= "area_empty")
     ctx.state.field_order = current and order or nil
+    -- 仅借本端同版本反馈核对收招中的投入；不能用反馈续期，也不转发对象号。
+    ctx.state.field_attack = current and feedback.combat.mixed_targets and feedback.combat or nil
     sample.applied = s.applied
     if scene and type(scene.players) == "table" then
         local ids = {}
