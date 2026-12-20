@@ -183,6 +183,17 @@ int main() {
 
     std::array<std::int32_t, 2> nearDistances{};
     std::uint32_t nearCount = 0;
+    for (std::uint32_t id = 1450000; id < 1480000; ++id) {
+        using BeiDouBridge::NativeWeaponAttackProfile::VerifiedTuple;
+        const bool arrow = VerifiedTuple(id, 3, "bow") || VerifiedTuple(id, 4, "crossBow");
+        for (auto skill : {3001004, 3001005}) {
+            assert(PhysicalNearCandidates(id, skill, nearDistances, nearCount) == arrow);
+            assert(ValidPhysicalFarDistance(id, skill, 420) == arrow);
+        }
+        const bool claw = VerifiedTuple(id, 7, "swordOL");
+        assert(PhysicalNearCandidates(id, 4001344, nearDistances, nearCount) == claw);
+        assert(ValidPhysicalFarDistance(id, 4001344, 400) == claw);
+    }
     assert(PhysicalNearCandidates(1452051, 3001004, nearDistances, nearCount));
     assert(nearCount == 2 && nearDistances[0] == 30 && nearDistances[1] == 65);
     assert(PhysicalNearCandidates(1462003, 3001005, nearDistances, nearCount));
@@ -229,7 +240,7 @@ int main() {
         ret = 1;
         return true;
     };
-    auto physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1452051, 3001004, 300,
+    auto physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1452000, 3001004, 300,
                                                Direction::Right, physicalRead, physicalRect, allClear);
     assert(physical.status == Status::Clear && physical.reason == Reason::None && physical.rayCount == 2);
     assert((physical.start == Point{100, 172}) && physical.footholdSn == 42);
@@ -301,7 +312,7 @@ int main() {
         ret = 1;
         return true;
     };
-    physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1472061, 4001344, 400, Direction::Right,
+    physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1472000, 4001344, 400, Direction::Right,
                                           physicalRead, clawRect, clawClear);
     assert(physical.status == Status::Clear && physical.reason == Reason::None && physical.rayCount == 1
            && physicalCalls == 1 && physical.rays[0].nearDistance == 65 && physical.rays[0].requestedEnd.x == 200);

@@ -72,18 +72,45 @@ template <class Read> bool Family(const Read& read, std::uintptr_t user, std::st
     return true;
 }
 
-// The 64 V17 Character/Weapon entries with attack=4 and afterImage=crossBow.
+// V17 Character/Weapon: only IDs whose info.attack and info.afterImage match
+// the tuple below. Gaps in each weapon category are intentionally excluded.
+inline bool VerifiedTwoHandedSword(std::uint32_t id) {
+    return (id >= 1402002 && id <= 1402005) || (id >= 1402011 && id <= 1402012) || (id >= 1402015 && id <= 1402037)
+           || (id >= 1402039 && id <= 1402051) || id == 1402053 || (id >= 1402056 && id <= 1402059) || id == 1402061
+           || id == 1402068;
+}
+
+inline bool VerifiedSpear(std::uint32_t id) {
+    return (id >= 1432000 && id <= 1432035) || (id >= 1432038 && id <= 1432050) || (id >= 1432054 && id <= 1432059)
+           || id == 1432061;
+}
+
+inline bool VerifiedBow(std::uint32_t id) {
+    return (id >= 1452000 && id <= 1452023) || (id >= 1452025 && id <= 1452042) || (id >= 1452044 && id <= 1452046)
+           || id == 1452048 || id == 1452051 || id == 1452057 || (id >= 1452059 && id <= 1452060) || id == 1452062
+           || (id >= 1452066 && id <= 1452071) || id == 1452073 || (id >= 1452077 && id <= 1452079)
+           || (id >= 1452083 && id <= 1452085);
+}
+
 inline bool VerifiedCrossbow(std::uint32_t id) {
     return (id >= 1462000 && id <= 1462019) || (id >= 1462021 && id <= 1462037)
            || (id >= 1462039 && id <= 1462041) || (id >= 1462043 && id <= 1462056)
            || (id >= 1462059 && id <= 1462063) || id == 1462066 || (id >= 1462069 && id <= 1462071) || id == 1462075;
 }
 
+inline bool VerifiedClaw(std::uint32_t id) {
+    return (id >= 1472000 && id <= 1472049) || (id >= 1472051 && id <= 1472056) || (id >= 1472058 && id <= 1472069)
+           || (id >= 1472071 && id <= 1472075) || id == 1472077 || (id >= 1472083 && id <= 1472084) || id == 1472086
+           || id == 1472089 || (id >= 1472093 && id <= 1472095) || id == 1472100;
+}
+
 inline bool VerifiedTuple(std::uint32_t weaponId, std::uint32_t actionSet, const std::string& family) {
     return (weaponId == 1322005 && actionSet == 1 && family == "mace")
-           || (weaponId == 1452051 && actionSet == 3 && family == "bow")
+           || (actionSet == 5 && family == "swordTL" && VerifiedTwoHandedSword(weaponId))
+           || (actionSet == 2 && family == "spear" && VerifiedSpear(weaponId))
+           || (actionSet == 3 && family == "bow" && VerifiedBow(weaponId))
            || (actionSet == 4 && family == "crossBow" && VerifiedCrossbow(weaponId))
-           || (weaponId == 1472061 && actionSet == 7 && family == "swordOL");
+           || (actionSet == 7 && family == "swordOL" && VerifiedClaw(weaponId));
 }
 
 template <class Read> Result Capture(std::uintptr_t user, const Read& read) {
