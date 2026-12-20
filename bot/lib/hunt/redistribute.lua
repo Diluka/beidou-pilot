@@ -112,7 +112,7 @@ local function value(s, env, world, field, facts)
     }
 end
 
-local function log(goal, env, base, other, reason)
+local function log(goal, env, base, other, reason, mode)
     local s = goal.runtime
     local record = {
         request_id = goal.spec.request_id,
@@ -132,6 +132,8 @@ local function log(goal, env, base, other, reason)
         record.new_out_ms, record.new_back_ms, record.gain_ms = other.out, other.back, other.score - base.score
     end
     env.event("hunt.contribution", record, { level = "normal", ttl_ms = protocol.RESULT_TTL_MS })
+    record.at, record.goal_id, record.mode = env.real_now, goal.id, mode
+    s.verdict = record
 end
 
 -- 原密度改道仍可发现新的独立热点，但不能绕过本拍已经核实的投入。
@@ -151,7 +153,7 @@ function M.compare(goal, env, world, baseline, candidates, facts, mode)
     local owner = relief(baseline, facts, world.character, base.out, base.mobs)
     local moving = mode ~= "select"
     if moving and (base.covered == 0 or not owner or base.support > 0) then
-        log(goal, env, base, nil, base.support > 0 and "support_here" or "keep_work")
+        log(goal, env, base, nil, base.support > 0 and "support_here" or "keep_work", mode)
         return
     end
     local best, checked = nil, 0
@@ -167,7 +169,7 @@ function M.compare(goal, env, world, baseline, candidates, facts, mode)
     end
     local price = mode == "fight" and 4000 or moving and 2000 or 0
     if not best or best.score <= base.score + price or not moving and base.covered == 0 and best.support == 0 then
-        log(goal, env, base, best, "keep_cost")
+        log(goal, env, base, best, "keep_cost", mode)
         return
     end
     if moving then
@@ -189,7 +191,7 @@ function M.compare(goal, env, world, baseline, candidates, facts, mode)
                 field = best.field,
                 version = s.version,
             }
-            log(goal, env, base, best, "confirm_backlog")
+            log(goal, env, base, best, "confirm_backlog", mode)
             return
         end
         if witness.sequence <= probe.sequence or env.real_now - probe.at < 0.5 then
@@ -197,7 +199,7 @@ function M.compare(goal, env, world, baseline, candidates, facts, mode)
             return
         end
     end
-    log(goal, env, base, best, "redistribute")
+    log(goal, env, base, best, "redistribute", mode)
     return best.field
 end
 

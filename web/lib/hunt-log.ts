@@ -42,6 +42,40 @@ function validHeat(value: unknown, elapsed: number) {
   return true;
 }
 
+const assistCounts = ["hp_before", "hp_after", "missing_hp", "before_seq", "after_seq", "before_ms", "after_ms",
+  "mp_cost", "target_scene", "target_party_generation"];
+const assistKeys = new Set([...assistCounts, "elapsed_ms", "cast", "skill", "target", "kind", "status", "dispatched", "target_session",
+  "hunting_before", "hunting_after", "rejected"]);
+const candidateKeys = ["to", "to_left", "new_covered", "new_remaining", "new_support", "new_out_ms", "new_back_ms", "gain_ms"];
+const verdictKeys = new Set([...candidateKeys, "elapsed_ms", "version", "reason", "mode", "platform", "left", "covered", "remaining",
+  "support", "out_ms", "back_ms"]);
+
+function validEvidence(s: Record<string, unknown>, elapsed: number) {
+  if ([s.max_hp, s.max_mp, s.assist_dropped, s.order_version].some(n => n !== undefined && !natural(n))) return false;
+  if (s.buff_stats !== undefined && (!Array.isArray(s.buff_stats) || s.buff_stats.length > 64 ||
+      !s.buff_stats.every(k => typeof k === "string" && /^[A-Za-z0-9_]{1,48}$/.test(k)) ||
+      new Set(s.buff_stats).size !== s.buff_stats.length)) return false;
+  if (s.assists !== undefined && (!Array.isArray(s.assists) || s.assists.length > 16 || !s.assists.every(a =>
+    a && typeof a === "object" && Object.keys(a).every(k => assistKeys.has(k)) && natural(a.cast, 1) &&
+    natural(a.skill, 1) && natural(a.target, 1) && natural(a.elapsed_ms) && a.elapsed_ms <= elapsed &&
+    ["submitted", "observed", "unchanged", "unknown"].includes(a.status) &&
+    ["restore_hp", "attribute", "cleanse"].includes(a.kind) &&
+    [a.dispatched, a.hunting_before, a.hunting_after].every(v => v === undefined || typeof v === "boolean") &&
+    (a.rejected === undefined || typeof a.rejected === "string" && /^[\w:.-]{1,96}$/.test(a.rejected)) &&
+    (a.target_session === undefined || typeof a.target_session === "string" && /^[\w:.-]{1,96}$/.test(a.target_session)) &&
+    assistCounts.every(k => a[k] === undefined || natural(a[k]))))) return false;
+  if (s.verdict === undefined) return true;
+  const v = s.verdict as Record<string, unknown>;
+  return v && typeof v === "object" && Object.keys(v).every(k => verdictKeys.has(k)) &&
+    (v.mode === "select" || v.mode === "travel" || v.mode === "fight") &&
+    natural(v.elapsed_ms) && v.elapsed_ms <= elapsed && natural(v.version, 1) && natural(v.platform, 1) && coordinate(v.left) &&
+    typeof v.reason === "string" && ["keep_work", "support_here", "keep_cost", "confirm_backlog", "redistribute"].includes(v.reason) &&
+    [v.covered, v.remaining, v.support, v.out_ms, v.back_ms].every(n => natural(n)) &&
+    (v.to === undefined ? v.reason !== "redistribute" && candidateKeys.every(k => v[k] === undefined) :
+      natural(v.to, 1) && coordinate(v.to_left) && Number.isSafeInteger(v.gain_ms) &&
+      [v.new_covered, v.new_remaining, v.new_support, v.new_out_ms, v.new_back_ms].every(n => natural(n)));
+}
+
 export function isHuntSample(value: unknown): value is HuntSample {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const s = value as Record<string, unknown>;
@@ -50,6 +84,7 @@ export function isHuntSample(value: unknown): value is HuntSample {
       !natural(s.ts_ms, 1) || s.ts_ms > 8640000000000000 || !natural(s.elapsed_ms) ||
       (s.wall_precision_ms !== undefined && s.wall_precision_ms !== 1000)) return false;
   if (s.end_reason !== undefined) return typeof s.end_reason === "string" && /^[a-z0-9_:.-]{1,96}$/.test(s.end_reason);
+  if (!validEvidence(s, s.elapsed_ms)) return false;
   if (s.hp_margin !== undefined && (!natural(s.hp_margin) || !natural(s.hp) || s.hp_margin > s.hp)) return false;
   if (s.heat !== undefined && (!s.terrain_version || !validHeat(s.heat, s.elapsed_ms))) return false;
   if (typeof s.phase !== "string" || !["fight", "travel", "wait", "paused", "unknown"].includes(s.phase) ||
@@ -107,6 +142,12 @@ export function huntRound(point: HuntSample): string {
 
 export async function readHuntAnalysis(root: string, environment: string, name: string, nowMs = Date.now(),
   telemetry?: { samples: readonly HuntSample[]; live: ReadonlySet<string> }): Promise<HuntAnalysis> {
+  return (await readHuntHistory(root, environment, name, nowMs, telemetry)).analysis;
+}
+
+// Keep raw identities local. Only an explicit offline comparison needs the latest points.
+export async function readHuntHistory(root: string, environment: string, name: string, nowMs = Date.now(),
+  telemetry?: { samples: readonly HuntSample[]; live: ReadonlySet<string> }) {
   const role = parseRole(environment, name);
   const result: HuntAnalysis = { role: role.id, validForMs: 0, runs: [], skipped: 0, truncated: false };
   const folder = path.join(await realpath(root), "private/workbenches", role.id, "bot");
@@ -172,6 +213,7 @@ export async function readHuntAnalysis(root: string, environment: string, name: 
     }
   }
   let latest = true;
+  let samples: HuntSample[] = [];
   for (const [key, points] of rounds) {
     const report = summarizeHunt(points.reverse(), nowMs);
     report.id = createHash("sha256").update(`${role.id}:${key}`).digest("hex").slice(0, 24);
@@ -183,10 +225,11 @@ export async function readHuntAnalysis(root: string, environment: string, name: 
     if (!latest && report.status === "recent") report.status = "stale";
     latest = false;
     if (!report.samples) { result.truncated = true; continue; }
+    if (!samples.length) samples = points;
     if (report.status === "recent") result.validForMs = Math.max(0, report.lastMs + 5000 - nowMs);
     if (report.partial) result.truncated = true;
     result.runs.push(report);
   }
   if (telemetry) result.gap ||= result.source === "file" || result.skipped > 0 || result.runs.some(r => r.partial || r.gaps > 0);
-  return result;
+  return { analysis: result, samples };
 }

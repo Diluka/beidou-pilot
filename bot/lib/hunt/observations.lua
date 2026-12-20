@@ -26,6 +26,7 @@ local function execution(ctx, manager, sample)
         or order.scope_seq ~= (coord and coord.live and coord.scope_seq)
         or not order.version or order.version < 1 or not phases[order.phase] then return end
     sample.phase = phases[order.phase]
+    sample.order_version = order.version
     local entry = manager.sessions["agent:combat"]
     local combat = owned(ctx, entry, protocol.state_topic("combat"))
     if not combat or combat.phase == "stopped" or combat.request_id ~= request.request_id

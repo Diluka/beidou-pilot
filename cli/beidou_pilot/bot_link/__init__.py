@@ -149,6 +149,18 @@ class HuntReader:
                         point = json.loads(line) if len(line) <= 32768 else None
                     except (ValueError, RecursionError):
                         point = None
+                    if isinstance(point, dict):
+                        # 本机复盘含接收者身份，只上传原有采样投影；其他未知字段仍由协议拒绝。
+                        for field in (
+                            "max_hp",
+                            "max_mp",
+                            "buff_stats",
+                            "assists",
+                            "assist_dropped",
+                            "order_version",
+                            "verdict",
+                        ):
+                            point.pop(field, None)
                     if is_hunt_sample(point) and point["character_id"] == self.character_id:
                         if point["seq"] <= self.cursors.get(cursor_key(point), 0):
                             self.offsets[inode] = file.tell()

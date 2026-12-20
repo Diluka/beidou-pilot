@@ -14,6 +14,21 @@ export type HuntHeat = {
   exp_sharing: "unknown";
   cells: HuntHeatCell[];
 };
+export type Assist = {
+  cast: number; elapsed_ms: number; skill: number; target: number;
+  kind: "restore_hp" | "attribute" | "cleanse"; status: "submitted" | "observed" | "unchanged" | "unknown";
+  dispatched?: boolean; hp_before?: number; hp_after?: number; missing_hp?: number;
+  hunting_before?: boolean; hunting_after?: boolean; rejected?: string;
+  before_seq?: number; after_seq?: number; before_ms?: number; after_ms?: number; mp_cost?: number;
+  target_scene?: number; target_session?: string; target_party_generation?: number;
+};
+export type Verdict = {
+  mode: "select" | "travel" | "fight";
+  elapsed_ms: number; version: number; reason: "keep_work" | "support_here" | "keep_cost" | "confirm_backlog" | "redistribute";
+  platform: number; left: number; covered: number; remaining: number; support: number; out_ms: number; back_ms: number;
+  to?: number; to_left?: number; new_covered?: number; new_remaining?: number; new_support?: number;
+  new_out_ms?: number; new_back_ms?: number; gain_ms?: number;
+};
 export type HuntSample = {
   schema: 1; run: string; seq: number; ts_ms: number; elapsed_ms: number; wall_precision_ms?: 1000;
   character_id: number; map_id: number; scene_generation: number;
@@ -24,6 +39,8 @@ export type HuntSample = {
   x?: number; y?: number; platform?: number; rope?: boolean;
   hp?: number; mp?: number; exp?: number; mesos?: number; ammo?: number; potions?: number;
   hp_margin?: number; heat?: HuntHeat;
+  max_hp?: number; max_mp?: number; buff_stats?: string[]; assists?: Assist[]; assist_dropped?: number;
+  order_version?: number; verdict?: Verdict;
   attacks?: number; combat_task?: string;
   reward_exp?: number; reward_seq?: number;
   // Sparse complete observation: [platform (0 = unassigned), template, visible count].
