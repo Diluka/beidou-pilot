@@ -7,6 +7,7 @@ local trip = require("lib.movement.round_trip")
 local terrain = require("lib.terrain")
 local protocol = require("lib.agent.protocol")
 local M = {}
+local TRAVEL_PRICE_MS = 2000
 
 -- 只记刚离开的区域用来解释重选，既不保存旧路线，也不将它加入候选。
 local function overlaps(a, b) return a.platform == b.platform and a.left <= b.right and b.left <= a.right end
@@ -69,22 +70,31 @@ local function relief(field, facts, c, eta, mobs)
     return owner
 end
 
-local function value(s, env, world, field, facts)
+local function value(s, env, world, field, facts, density)
     local platform = terrain.platform_at(s.graph, field.x, field.y, s.graph.model.stand_height)
     if not platform then return end
-    local route = trip.estimate(s.graph, env.character, platform, field.x, s.blocked)
-    if not route or not route.total_ms then return end
-    local out = math.max(route.out_ms, math.ceil(field.eta * 1000))
-    local mobs, used = {}, {}
+    local route, reason = trip.estimate(s.graph, env.character, platform, field.x, s.blocked)
+    local quoted = route and route.total_ms
+    if not quoted and not density then return end
+    local out = math.max(route and route.out_ms or 0, math.ceil(field.eta * 1000))
+    local mobs, used, airborne = {}, {}, 0
     for _, m in ipairs(world.mobs) do
         if field.ids[m.object_id] and not used[m.object_id] then
             -- 空中和未知层不因同层报告被错误扣减。
-            if m.can_fly ~= false then return end
-            mobs[#mobs + 1], used[m.object_id] = m, true
+            if m.can_fly == false then
+                mobs[#mobs + 1] = m
+            elseif density then
+                airborne = airborne + 1
+            else
+                return
+            end
+            used[m.object_id] = true
         end
     end
     table.sort(mobs, function(a, b) return a.x < b.x end)
     local demand = commitment.assess(field, facts.peers, tostring(world.character.id), mobs, {}, facts.wall, out)
+    demand.remaining = demand.remaining + airborne
+    if not quoted then return nil, reason, demand end
     local support = 0
     for _, peer in ipairs(facts.offers or {}) do
         for _, offer in ipairs(peer.offers) do
@@ -136,10 +146,24 @@ local function log(goal, env, base, other, reason, mode)
     s.verdict = record
 end
 
--- 原密度改道仍可发现新的独立热点，但不能绕过本拍已经核实的投入。
-function M.duplicate(goal, env, world, field, facts)
-    local candidate = value(goal.runtime, env, world, field, facts)
-    return candidate and candidate.remaining == 0 and candidate.support == 0
+-- 原密度判据只筛出一个挑战者。两边从同一落脚点重新算去程和回程，不惩罚已经走过的路。
+-- 缺少共享事实时只使用本地工作量；归层或运动参数不足时保留原选场，不把未知当零成本。
+function M.redirect(goal, env, world, current, candidate, facts, confirmed)
+    local s = goal.runtime
+    local local_view = facts or { peers = {}, wall = 0 }
+    local other, reason, partial = value(s, env, world, candidate, local_view, true)
+    if reason == "no_return_path" or reason == "no_path" then return false end
+    if other and other.remaining == 0 and other.support == 0 then return false end
+    local base = facts and facts.travel or value(s, env, world, current, local_view, true)
+    if not other or not base then
+        -- 报价缺样不能抹掉另一端已经覆盖的目标。仅从新区原分扣除重复工作，不借此鼓励离开。
+        local demand = other or partial
+        return not demand or demand.covered == 0
+            or demand.remaining > 0 and candidate.score - 2 * demand.covered >= current.score + 4
+    end
+    local worth = other.score > base.score + TRAVEL_PRICE_MS
+    log(goal, env, base, other, worth and (confirmed and "redistribute" or "confirm_backlog") or "keep_cost", "travel")
+    return worth
 end
 
 -- 首选时只在原本就要换场的窗口改变比较；中途改向还要两份独立证据并付中断成本。
@@ -149,7 +173,10 @@ function M.compare(goal, env, world, baseline, candidates, facts, mode)
     local probe = s.shift_probe
     s.shift_probe = nil
     if not base then return end
-    if mode == "travel" and base.covered > 0 then facts.compared = true end
+    if mode == "travel" then
+        facts.travel = base
+        if base.covered > 0 then facts.compared = true end
+    end
     local owner = relief(baseline, facts, world.character, base.out, base.mobs)
     local moving = mode ~= "select"
     if moving and (base.covered == 0 or not owner or base.support > 0) then
@@ -167,7 +194,7 @@ function M.compare(goal, env, world, baseline, candidates, facts, mode)
             if checked == 4 then break end
         end
     end
-    local price = mode == "fight" and 4000 or moving and 2000 or 0
+    local price = mode == "fight" and 4000 or moving and TRAVEL_PRICE_MS or 0
     if not best or best.score <= base.score + price or not moving and base.covered == 0 and best.support == 0 then
         log(goal, env, base, best, "keep_cost", mode)
         return

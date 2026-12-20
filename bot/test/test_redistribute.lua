@@ -227,6 +227,80 @@ for _, incoming in ipairs({ false, true }) do
         assert(order.version == 2, order.reason)
     end
 end
+-- 新区有六只，但已有队友能处理五只，剩余一只不值得折返。覆盖撤走后允许再评估。
+do
+    local a = run()
+    a.mobs(1, 7, 760)
+    a.step(1)
+    assert(a.step(1).reason == "marginal_gain")
+    a.character.x = 320
+    a.peer.intent.damage = 5
+    a.mobs(6, 1, 760)
+    for _ = 1, 7 do
+        assert(a.step().version == 2, "不能只识别全满窗口而忽略部分覆盖")
+    end
+    assert(a.last.new_remaining == 1 and a.last.new_covered == 5 and a.last.gain_ms <= 2000)
+    a.character.buffs_status = "unavailable"
+    for _ = 1, 3 do
+        assert(a.step().version == 2, "返程报价缺样时也不能抹掉同伴投入")
+    end
+    a.character.buffs_status = "ok"
+    a.active = false
+    assert(a.step().version == 2 and a.last.reason == "confirm_backlog")
+    assert(a.step().reason == "better_field" and a.last.reason == "redistribute")
+end
+-- 同一处下跳，绳子在远端时回到当前落脚点要横穿整层；绳子就在脚边则值得转向。
+do
+    local redirect = require("lib.hunt.redistribute").redirect
+    local a = run()
+    local c = a.character
+    c.x, c.y = 0, 0
+    a.mobs(1, 4, 0)
+    a.world.mobs[1].x, a.world.mobs[1].y = 375, 0
+    for i = 2, 5 do
+        a.world.mobs[i].y = 260
+    end
+    local goal = { spec = { request_id = "r" }, id = "g", runtime = { version = 5 } }
+    local here = { platform = 1, x = 375, y = 0, left = 300, right = 500, eta = 3, ids = { [1] = true } }
+    local below = {
+        platform = 2,
+        x = 0,
+        y = 260,
+        left = -100,
+        right = 100,
+        eta = 0.6,
+        ids = { [11] = true, [12] = true, [13] = true, [14] = true },
+    }
+    local layout = dofile("bot/test/fixtures/synthetic.lua").navigation
+    layout.platforms, layout.walls = {}, {}
+    layout.terrain_left, layout.terrain_right = -1200, 1200
+    for kind in pairs(layout.candidates) do
+        layout.candidates[kind] = {}
+    end
+    for i, y in ipairs({ 0, 260 }) do
+        layout.platforms[i] = {
+            index = i,
+            left = -1200,
+            right = 1200,
+            open_left = false,
+            open_right = false,
+            segments = { -1200, 1200, y, y },
+        }
+    end
+    for _, x in ipairs({ 1000, 0, false }) do
+        layout.ropes = x and { { index = 1, x = x, y1 = 0, y2 = 235, platforms = { 1, 0 } } } or {}
+        goal.runtime.graph = assert(require("lib.movement.graph").build({ navigation = layout }, 1))
+        local score = require("lib.hunt.fields").score
+        here.count, below.count = 1, 4
+        here.score, below.score = score(here, goal.runtime.graph, c, 1), score(below, goal.runtime.graph, c, 1)
+        assert(below.score - here.score >= 4)
+        a.last = nil
+        assert(redirect(goal, a, a.world, here, below) == (x == 0))
+        if x then
+            assert(a.last.new_out_ms < a.last.out_ms and (a.last.gain_ms > 2000) == (x == 0))
+        end
+    end
+end
 local start = os.clock()
 local u = run()
 u.peer.x = 100
