@@ -349,8 +349,13 @@ function M.publish(ctx, world, now, mode)
     local bot = ctx.state and ctx.state.bot or {}
     local wall = mode == "agent" and ctx.state and support.wall(ctx.state, now, os.time())
     local force = ctx.state and (ctx.state.force_publish or ctx.state.opportunity_live
-        and ctx.state.opportunity_management ~= ctx.state.management)
-    if not force and last_publish ~= nil and now - last_publish < 1 then return true end
+        and ctx.state.opportunity_live.management ~= ctx.state.management)
+    if not force and last_publish ~= nil and now - last_publish < 1 then
+        if mode == "agent" and ctx.state and ctx.state.opportunity_live then
+            require("lib.hunt.opportunity").recheck(ctx)
+        end
+        return true
+    end
 
     local character = world.character or {}
     local status = {

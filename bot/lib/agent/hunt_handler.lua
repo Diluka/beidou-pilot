@@ -222,7 +222,7 @@ local function local_position(goal, env, world, shot, here, move, fight, blocked
     if travelling then
         local options = preferences(s,env)
         options.heat = rotation.read(goal,env)
-        if not blocked and move.phase ~= "arrived" and env.now < field.until_time
+        if not blocked and move.phase ~= "arrived" and fight.phase ~= "waiting_observation" and env.now < field.until_time
             and position.valid(s.graph,world,here,options,opportunity.read(goal,env,world),field,shot) then return true end
         s.joint_at = env.now + REDIRECT_COOLDOWN
         issue(goal, env, "fight", move.phase == "arrived" and "position_reached" or "position_recheck",
@@ -247,7 +247,6 @@ local function local_position(goal, env, world, shot, here, move, fight, blocked
     if not best then return end
     local target = nearby_field(best,here,s.band)
     target.x,target.y,target.hp,target.joint = best.x,best.y,c.hp,true
-    target.magic_origin_is_caster = c.magic_origin_is_caster
     target.peer,target.kind,target.skill = best.peer,best.kind,best.skill
     target.until_time = env.now + best.prediction.cost.travel_ms/1000 + SCAN_INTERVAL
     issue(goal,env,"travel",best.peer and "support_position" or "attack_position",target)
@@ -401,7 +400,7 @@ local function direct(goal, env)
         local now = env.real_now or env.now
         -- 已有区内目的地的有效路线允许借道；击退离开战场或等待点则重新定位。
         routing = s.order and (s.order.phase == "travel" or s.order.phase == "scout")
-            and not s.order.leave_rope and (not move or move.phase ~= "blocked" and move.phase ~= "arrived")
+            and not s.field.joint and not s.order.leave_rope and (not move or move.phase ~= "blocked" and move.phase ~= "arrived")
         if not routing and (not band.standing(a, c) or not s.order and not c.on_ground) then
             s.entry_at = s.entry_at or now
         end

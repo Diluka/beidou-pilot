@@ -133,6 +133,33 @@ assert(not publish({withdraw = true}) and facts[opportunity.TOPIC].value.withdra
 assert(not publish({seq = 1}), "B2 已淘汰的旧序号不回填")
 row = publish({no_field = true})[1]
 assert(not row.platform and not row.active and #row.offers == 2, "单独 B1 提供支援但不假设同层")
+-- 秒内新事实优先。限制只影响对应分支，不能继续依赖旧实学、成本或强度。
+for _, stat in ipairs({"SEAL", "STUN", "MONSTER_RIDING"}) do
+    c.buffs = {{stat = stat, disease = stat ~= "MONSTER_RIDING"}}
+    assert(not read(), stat)
+end
+c.buffs = {{stat = "ZOMBIFY", disease = true}}
+assert(read()[1].offers[1].kind == "attribute")
+c.buffs = {{stat = "WDEF", value = 30}}
+assert(#read()[1].offers == 1 and read()[1].offers[1].kind == "restore_hp")
+c.buffs, c.skills = {}, {}
+assert(not read())
+c.skills = {["2301002"] = learned["2301002"]}
+local ttl = publish()[1].offers[1].remaining_ms
+tick.time, tick.index = tick.time + 0.5, tick.index + 1
+assert(manager.step(ctx, state))
+assert(read()[1].offers[1].remaining_ms == ttl - 500, "行动前重读同份报告不续期、不提前撤回")
+for _, change in ipairs({"withdraw", "full"}) do
+    p.hp = 500
+    assert(publish()[1].offers[1].remaining_ms > 1000)
+    local seq = ctx.state.coordination.sample_seq
+    if change == "full" then p.hp = 1000 end
+    assert(not publish({manager = true, delta = 0.55, withdraw = change == "withdraw"}))
+    assert(ctx.state.coordination.sample_seq == seq and facts[opportunity.TOPIC].value.withdrawn,
+        "行动前已读到撤回或满血，未到发布周期也须撤销，不能靠强制读盘")
+    if change == "withdraw" then assert(not publish(), "撤回后旧 ACK 不能恢复") end
+end
+c.skills = learned
 p.hp = 1000
 assert(publish()[1].offers[1].kind == "attribute")
 p.states = "WDEF,0,20,1,30000;MDEF,0,20,1,30000;ACC,0,20,1,30000;AVOID,0,20,1,30000"
@@ -144,6 +171,8 @@ assert(not publish())
 p.hp = 700
 c.buffs = {{stat = "INFINITY", remaining_ms = 200}}
 assert(publish()[1].offers[1].remaining_ms == 200 and not read(0.21))
+c.buffs = {}
+assert(not read(), "实际减免已消失")
 c.buffs = {{stat = "SEAL", disease = true}}
 assert(not publish())
 c.buffs = {}
@@ -196,6 +225,9 @@ for i = 0, 6 do
 end
 assert(state.condition.assistance.period and rows and rows[1].offers[1].kind == "incoming")
 assert(rows[1].offers[1].min_x == 520 and rows[1].offers[1].mp == nil)
+c.buffs = {{stat = "POISON", disease = true}}
+assert(not read())
+c.buffs = {}
 c.hp = c.max_hp
 assert(not read())
 c.hp = 850

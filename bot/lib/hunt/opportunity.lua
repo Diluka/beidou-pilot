@@ -10,6 +10,12 @@ local skills = require("lib.agent.condition_skills")
 local M = {TOPIC = "agent.hunt.opportunity"}
 local HEAL, BLESS = 2301002, 2301004
 
+local function discount(active)
+    if active["buff:INFINITY"] then return "INFINITY" end
+    local concentrate = active["buff:CONCENTRATE"]
+    return concentrate and concentrate.value
+end
+
 -- 与 receiver.choose 一致，只认有实学、成本和已核验队伍选框的能力。未确认的同属性也不能覆盖。
 local function outgoing(ctx, plan, request)
     local c, now = ctx.game.character, ctx.tick.time
@@ -80,7 +86,7 @@ local function snapshot(ctx, world, sample, report, battle, wall)
         party_generation = sample.party_generation, at = now, wall = wall}
     local heal, bless = outgoing(ctx, plan, request)
     if bless and improvement(bless, states(ctx.game.character)) == nil then bless = nil end
-    local count, lifetime = 0, 0
+    local count, lifetime, trace = 0, 0
     -- shared 只支持 1 KiB 的浅表；一份事实原子替换全部队友，技能成本和等级只传一次。
     for key, peer in pairs(report.peers) do
         local source = battle and battle.sources[key]
@@ -112,21 +118,39 @@ local function snapshot(ctx, world, sample, report, battle, wall)
                 elseif gain and capabilities.matches(bless.action.effects[1], target) then fact["bless" .. i] = true end
             end
             if peer.states then fact["incoming" .. i] = incoming(ctx, world, sample, plan.assistance, peer) end
+            if fact["incoming" .. i] then trace = plan.assistance end
         end
     end
     if lifetime <= 0 then return end
     if heal then fact.heal, fact.heal_mp, fact.heal_ms = heal.level, heal.mp, heal.mp_discount_ms end
-    if bless then fact.bless, fact.bless_mp, fact.bless_ms = bless.level, bless.mp, bless.mp_discount_ms end
-    return fact, lifetime
+    if bless then
+        fact.bless, fact.bless_mp, fact.bless_ms = bless.level, bless.mp, bless.mp_discount_ms
+        for _, effect in ipairs(bless.action.effects) do fact[effect.stat] = effect.strength.value end
+    end
+    if fact.heal_ms or fact.bless_ms then fact.discount = discount(states(ctx.game.character)) end
+    return fact, lifetime, trace
+end
+
+local function withdraw(ctx)
+    if ctx.state.opportunity_live and ctx.shared.publish(M.TOPIC, {withdrawn = true}, 500, "scene") then
+        ctx.state.opportunity_live = nil
+    end
+end
+
+-- 秒间只撤销，不重读投影、不替新报告补作 B2，也不为原快照续期。
+function M.recheck(ctx)
+    local state, live = ctx.state, ctx.state.opportunity_live
+    if live.sources ~= state.support_sources or state.support_activity ~= "hunt"
+        or live.trace and live.trace ~= state.agent_manager.condition.assistance then withdraw(ctx) end
 end
 
 function M.publish(ctx, world, sample, report, battle, wall)
-    local fact, ttl = snapshot(ctx, world, sample, report, battle, wall)
+    local fact, ttl, trace = snapshot(ctx, world, sample, report, battle, wall)
     local state = ctx.state
     if fact and ctx.shared.publish(M.TOPIC, fact, ttl, "scene") then
-        state.opportunity_live, state.opportunity_management = true, state.management
-    elseif state.opportunity_live and ctx.shared.publish(M.TOPIC, {withdrawn = true}, 500, "scene") then
-        state.opportunity_live = nil
+        state.opportunity_live = {sources = state.support_sources, management = state.management, trace = trace}
+    else
+        withdraw(ctx)
     end
 end
 
@@ -170,6 +194,27 @@ function M.read(goal, env, world)
         if not p.character_id or visible[p.character_id] then lost.all = true; return end
         visible[p.character_id] = p
     end
+    -- 主控的技能成本和强度来自实学目录；读取时另查本拍的限制、实学、减免及本人覆盖。
+    local active = states(c)
+    local allowed = active and c.skills_complete and c.skills and c.mp and c.on_ground and c.on_rope == false and c.action_idle
+    local receiving = active and c.hp and c.max_hp and c.hp < c.max_hp
+    for _, buff in ipairs(c.buffs or {}) do
+        if buff.stat == "SEAL" or buff.stat == "STUN" or buff.stat == "MONSTER_RIDING" then allowed = false end
+        if buff.disease then receiving = false end
+    end
+    if allowed and f.discount and discount(active) ~= f.discount then allowed = false end
+    local function learned(id, level, mp)
+        local entry = allowed and level and (c.skills[tostring(id)] or c.skills[id])
+        return entry and entry.level == level and c.mp >= mp
+    end
+    local heal = learned(HEAL, f.heal, f.heal_mp) and not active["disease:ZOMBIFY"]
+    local bless = learned(BLESS, f.bless, f.bless_mp)
+    if bless then
+        for stat in pairs(skills.rule(BLESS).effects) do
+            local old = active["buff:" .. stat]
+            if old and (not old.value or old.value > f[stat]) then bless = false end
+        end
+    end
     for i = 1, 5 do
         local id = f["id" .. i]
         if not id then break end
@@ -183,13 +228,13 @@ function M.read(goal, env, world)
             end
             local row = {id = id, x = p.x, y = p.y, platform = platform, active = platform ~= nil and f["active" .. i] == true,
                 offers = {}}
-            if f.heal and f["heal" .. i] and c.mp and c.mp >= f.heal_mp then
+            if heal and f["heal" .. i] then
                 add(row, x, y, "restore_hp", HEAL, f.heal, math.min(ttl, f.heal_ms or ttl) - elapsed, f.heal_mp)
             end
-            if f.bless and f["bless" .. i] and c.mp and c.mp >= f.bless_mp then
+            if bless and f["bless" .. i] then
                 add(row, x, y, "attribute", BLESS, f.bless, math.min(ttl, f.bless_ms or ttl) - elapsed, f.bless_mp)
             end
-            if f["incoming" .. i] and c.hp and c.max_hp and c.hp < c.max_hp then
+            if receiving and f["incoming" .. i] then
                 add(row, x, y, "incoming", HEAL, 1, math.min(ttl, f["incoming" .. i]) - elapsed)
             end
             if row.active or #row.offers > 0 then rows[#rows + 1] = row end
