@@ -125,6 +125,9 @@ function M.matches(effect, target)
         if target.kind == "self" then return true end
         if target.kind ~= "party" then return false end
         if effect.target_filter == "unverified" then return nil, "selection_unknown" end
+        -- 本端玩家表不含姿态。仅在可见且有接收端存活实读时采用服务端的活人条件，
+        -- 这仍只是选取机会；显式复活姿态优先排除。
+        if target.present and target.revive_pose == nil and target.observed_ms and (target.hp or 0) > 0 then return true end
         if target.present == nil or target.revive_pose == nil then return nil, "party_pose_unknown" end
         return target.present and not target.revive_pose
     end

@@ -2,6 +2,7 @@
 local catalog = require("lib.agent.condition_catalog")
 local skills = require("lib.agent.condition_skills")
 local items = require("lib.agent.condition_items")
+local receiver = require("lib.agent.receiver")
 local supply = require("lib.agent.supply_catalog")
 local config = require("lib.config")
 local defaults = require("defaults")
@@ -242,7 +243,14 @@ local function confirm(self, ctx, actor, pending, active, stock, urgent)
     local now = ctx.tick.time
     local confirmed, rejected
     local consumed = pending.quantity and stock and (stock[pending.id] or 0) == pending.quantity - 1
-    if pending.resource then
+    if pending.receivers then
+        -- 下一拍撤回技能输入；另行跟踪接收者，不占用原自救和解药确认窗口。
+        M.withdraw(self, ctx)
+        self.pending = nil
+        self.cooldown[pending.id] = now + (pending.cooltime or 0)
+        self.report.status = "watching"
+        return false
+    elseif pending.resource then
         confirmed = consumed and actor[pending.resource] and actor[pending.resource] > pending.before
     elseif pending.cleanses then
         confirmed = consumed and active ~= nil
@@ -291,6 +299,7 @@ function M.step(self, ctx, state, world)
     local potions = config.enabled(ctx.state.bot_root, "potions")
     local buffs = config.enabled(ctx.state.bot_root, "buffs")
     local buff_items = config.enabled(ctx.state.bot_root, "buff_items")
+    receiver.check(self, ctx, state, world)
     if not potions and not buffs and not buff_items and not self.pending then
         release(self, ctx)
         self.report.status = "disabled"
@@ -397,7 +406,8 @@ function M.step(self, ctx, state, world)
                 end
                 if not conflict and now >= (self.cooldown[option.id] or 0) then ready[#ready + 1] = option end
             end
-            action = M.choose(ready, active)
+            if buffs then action = receiver.choose(self, ctx, state, world, ready, floor) end
+            action = action or M.choose(ready, active)
         end
     end
     if not action then
@@ -426,6 +436,7 @@ function M.step(self, ctx, state, world)
         return false
     end
     action.sent, action.held, self.pending = now, true, action
+    if action.receivers then receiver.sent(self, ctx, action) end
     record(self, ctx, action, "submitted", action.resource)
     return true
 end

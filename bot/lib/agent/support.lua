@@ -89,7 +89,7 @@ local function peer(row, wall, expiry)
     return p
 end
 
--- 只在主控发布时读取同一份原子投影。每次从空结果重建，不让离场或关协同前的样本复活。
+-- 主控发布与行动前均读取本拍原子投影。每次从空结果重建，不让离场或关协同前的样本复活。
 function M.receive(ctx, world, sample, root, now, wall, own)
     local state = ctx.state
     local seq = sample.sample_seq
