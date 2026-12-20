@@ -143,7 +143,7 @@ test("战场双向转发各自原观察，任一方缺失或地形冲突仅保�
   const back = fieldState(1, 6);
   back.payload.sceneGeneration += 2;
   back.expiresAt = now + 500;
-  await send(back);
+  assert.deepEqual((await send(back)).support?.peers, [state(2, 5)]); // 重入方不能收到离场前的旧战场。
   assert.deepEqual((await send(fieldState(2, 6))).support?.peers, [back]);
   t.mock.timers.tick(500);
   assert.deepEqual((await send(fieldState(2, 7))).support?.peers, []);

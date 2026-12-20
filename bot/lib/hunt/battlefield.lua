@@ -16,7 +16,7 @@ local function capture(world, graph, terrain)
     local rows, seen, groups = {}, {}, {}
     for _, mob in ipairs(mobs) do
         if mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0) then
-            local id, kind = mob.object_id, mob.template_id
+            local id, kind = mob.object_id, math.tointeger(mob.template_id)
             if mob.active ~= true or not id or id <= 0 or not kind or kind <= 0 or kind > 9999999 then
                 complete = false
             else
@@ -52,14 +52,17 @@ local function peers(ctx, world, sample, root, report, limit)
     file:close()
     if not text or #text > 16384 or text:sub(-1) ~= "\n" then return end
     local lines = text:gmatch("([^\n]*)\n")
-    if lines() ~= table.concat({"v1", ctx.tick.script_id, sample.character_id, world.map_id, world.scene_generation,
-        sample.party_id, sample.party_generation, report.sample_seq, report.expires_ms}, " ") then return end
-    local result = {}
+    if lines() ~= ("v1 %s %d %d %d %d %d %d %d"):format(ctx.tick.script_id, sample.character_id, world.map_id,
+        world.scene_generation, sample.party_id, sample.party_generation, report.sample_seq, report.expires_ms) then return end
+    local result, listed = {}, {}
     for line in lines do
         local id, session, scene, party, seq, stamp, expiry, terrain, full, platform, data = line:match(
             "^field (%d+) (%S+) (%d+) (%d+) (%d+) (%d+) (%d+) (%S+) ([01]) (%d+) (%S+)$")
         local p = report.peers[id]
-        if not p or not p.sequence or result[id] or session ~= p.session_id or tonumber(scene) ~= p.scene_generation
+        if not p or listed[id] then return end
+        listed[id] = true
+        if not p.sequence then goto withdrawn end
+        if session ~= p.session_id or tonumber(scene) ~= p.scene_generation
             or tonumber(party) ~= p.party_generation or tonumber(seq) ~= p.sequence or tonumber(stamp) ~= p.observed_ms
             or math.min(tonumber(expiry), report.expires_ms) ~= p.expires_ms or terrain ~= sample.terrain_version
             or tonumber(platform) > limit then return end
@@ -75,11 +78,34 @@ local function peers(ctx, world, sample, root, report, limit)
                 rows[#rows + 1] = {a, b, n}
             end
         end
-        result[id] = {session_id = session, scene_generation = p.scene_generation, party_generation = p.party_generation,
+        result[id] = {wire = line, session_id = session, scene_generation = p.scene_generation, party_generation = p.party_generation,
             sequence = p.sequence, observed_ms = p.observed_ms, expires_ms = p.expires_ms, activity = p.activity,
             platform = tonumber(platform), complete = full == "1", rows = rows}
+        ::withdrawn::
     end
     return result
+end
+
+-- 水位与增量分开：临时缺测只切断增量，不能让迟到的旧序号、退回的代次或改写的同序样本复活。
+local function fresh(water, id, source, last)
+    local record = water[id]
+    local wire = source.wire
+    source.wire = nil
+    if record then
+        if source.observed_ms < record.stamp then return false end
+        if record.session == source.session_id then
+            if source.sequence < record.seq or source.scene_generation < record.scene
+                or source.party_generation < record.party then return false end
+            if source.sequence == record.seq then
+                if not last or wire ~= record.wire or source.activity ~= record.activity then return false end
+                source.expires_ms = math.min(source.expires_ms, record.expires)
+                return true
+            end
+        elseif source.observed_ms == record.stamp then return false end
+    end
+    water[id] = {session = source.session_id, stamp = source.observed_ms, seq = source.sequence, wire = wire,
+        scene = source.scene_generation, party = source.party_generation, activity = source.activity, expires = source.expires_ms}
+    return true
 end
 
 -- 同端相邻观察的区域净变化。缺样、未知归层和不连续序号都不能产生消失或空场证据。
@@ -104,6 +130,12 @@ function M.observe(ctx, world, sample, root, report, graph, wall)
     if not before or before.key ~= key or now - before.time > 2 or ctx.tick.overrun then before = nil end
     local local_id = tostring(sample.character_id)
     local sources = peers(ctx, world, sample, root, report, #graph.platforms) or {}
+    local water = {}
+    for _, member in ipairs(sample.party_member_ids or {}) do
+        local id = tostring(member)
+        water[id] = state.field_water and state.field_water[id]
+    end
+    state.field_water = water
     local stamp = os.time() * 1000
     sources[local_id] = {session_id = ctx.tick.script_id, scene_generation = world.scene_generation,
         party_generation = sample.party_generation, sequence = sample.sample_seq, observed_ms = stamp,
@@ -115,9 +147,7 @@ function M.observe(ctx, world, sample, root, report, graph, wall)
         local last = before and before.sources[id]
         if last and (last.session_id ~= source.session_id or last.scene_generation ~= source.scene_generation
             or last.party_generation ~= source.party_generation) then last = nil end
-        if last and (source.sequence < last.sequence or source.observed_ms < last.observed_ms
-            or source.sequence == last.sequence and source.observed_ms ~= last.observed_ms) then
-            current.sources[id] = last
+        if id ~= local_id and (not fresh(water, id, source, last) or source.expires_ms <= wall) then
             sources[id] = nil
         else
             local counts = totals(source)
@@ -141,7 +171,7 @@ function M.observe(ctx, world, sample, root, report, graph, wall)
                     source.change.entered, source.change.left = added, lost
                 end
             end
-            for layer in pairs(counts) do layers[layer] = {} end
+            for layer in pairs(counts) do if layer ~= "0" then layers[layer] = {} end end
             current.sources[id] = source
         end
     end

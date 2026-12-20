@@ -10,7 +10,7 @@ import { supportPeers, type SupportReply } from "./support.ts";
 import { refreshTactics } from "./tactics/refresh.ts";
 import { refreshHuntView } from "./views.ts";
 
-type Watermark = { observedAt: number; scene: number; party: number };
+type Watermark = { observedAt: number; scene: number; party: number; fieldAfter?: number };
 function publicationKey(event: string, { environment, workbench, runId, instanceId, characterId, sessionId }: BotSource) {
   return JSON.stringify([event, environment, workbench, runId, instanceId, characterId, sessionId]);
 }
@@ -96,12 +96,15 @@ export function createRuntime(root: string) {
           delete session.support;
           if (state.payload.support) support = { forMessage: state.messageId, peers: [] };
           if (!basis || (observedAt >= basis.observedAt && scene >= basis.scene && party >= basis.party)) {
-            basis = { observedAt, scene, party };
+            // On re-entry the other client may still see the party member from before departure.
+            // Only a newer observation can establish its battlefield in this new encounter.
+            const fieldAfter = basis && (scene !== basis.scene || party !== basis.party) ? observedAt : basis?.fieldAfter;
+            basis = { observedAt, scene, party, fieldAfter };
             session.observation = candidate(state);
             if (session.observation) advice = sharedAdvice(session.observation, sessions.values(), Date.now(), current);
             if (support) {
               session.support = session.observation ?? partyObservation(state);
-              if (session.support) support.peers = supportPeers(session.support, sessions.values(), Date.now(), supportVisible);
+              if (session.support) support.peers = supportPeers(session.support, sessions.values(), Date.now(), supportVisible, fieldAfter);
             }
           }
         }
