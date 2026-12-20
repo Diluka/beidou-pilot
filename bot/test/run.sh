@@ -45,3 +45,4 @@ mkdir -p "$SAMPLE_DIR"/queue/{done,rejected,move-results}
 "$BUILD_DIR/lua" bot/test/test_condition_catalog.lua
 "$BUILD_DIR/lua" bot/test/test_condition_skills.lua
 "$BUILD_DIR/lua" bot/test/test_condition.lua
+"$BUILD_DIR/lua" bot/test/test_receiver_support.lua "$(mktemp -d "$BUILD_DIR/receiver-support.XXXXXX")"

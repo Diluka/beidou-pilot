@@ -26,6 +26,7 @@ local buffs = {
 
 -- UseItemHandler 的万能药走 dispelDebuffs：包含减速，不含眩晕、诱惑和活死人。
 local curable = { CURSE = true, DARKNESS = true, POISON = true, SEAL = true, WEAKEN = true, SLOW = true }
+M.curable = curable
 
 function M.reserved(id)
     return id == 2050004 or buffs[id] ~= nil

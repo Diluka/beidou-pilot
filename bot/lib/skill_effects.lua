@@ -103,9 +103,13 @@ function M.describe(request)
     elseif stats[sid] or self_buff then
         attributes(action, row, stats[sid] or self_buff)
     elseif sid == 2311001 then
-        local cleanse = party_effect("cleanse", nil, "dispel")
+        -- 北斗 1.12 Skill/231 的二十档 lt/rb，奇数级上短下长一像素。
+        -- StatEffect.applyBuff 按存活队员位置入框，applyTo 对接收者分别按 prop 判定。
+        local x = 100 + 10 * action.level
+        local box = { kind = "rectangle", min_x = -x, max_x = x, min_y = -(x * 3 // 4), max_y = (x * 3 + 3) // 4 }
+        local cleanse = party_effect("cleanse", row.prop and box, "dispel")
         cleanse.strength = amount("prop", row.prop)
-        cleanse.missing[2] = "removable_conditions"
+        cleanse.missing[#cleanse.missing + 1] = "chance_result"
         action.effects[1] = cleanse
     elseif limit then
         local distance = amount("range", row.range).value

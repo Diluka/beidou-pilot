@@ -3,6 +3,7 @@
 local capabilities = require("lib.combat.capabilities")
 local effects = require("lib.skill_effects")
 local ranges = require("lib.hunt_range")
+local curable = require("lib.agent.condition_items").curable
 local M = {}
 
 local function recipient(effect, stance, target)
@@ -40,6 +41,17 @@ local function benefit(row, effect, target, travel_ms)
         end
         local sign = effect.stat == "BOOSTER" and -1 or 1
         row.max_gain = math.max(0, sign * (strength - (current and current.value or 0)))
+    elseif effect.kind == "cleanse" then
+        local chance = effect.strength.value
+        if not target.states or not chance or chance > 100 then row.unknown = "removable_conditions"; return end
+        row.chance, row.max_gain, row.cleanses = chance, 0, {}
+        for stat in pairs(curable) do
+            if target.states["disease:" .. stat] then
+                row.cleanses[stat] = true
+                row.max_gain = row.max_gain + 1
+            end
+        end
+        if chance < 100 then row.unknown = "chance_result" end
     elseif effect.kind == "displacement" then
         row.distance, row.unknown = effect.geometry.distance, "valid_landing"
     else

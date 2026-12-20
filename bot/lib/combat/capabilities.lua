@@ -106,6 +106,9 @@ end
 local function window(character, active, cooldown, row, first)
     if not active then return "buffs_unknown" end
     if active.STUN or active.SEAL or active.MONSTER_RIDING then return "restricted" end
+    -- 北斗 StatEffect.calcHPChange 检查的是施法者。活死人会把群疗变成负值，
+    -- 即使另一分支能打亡灵也不能提交同一技能。
+    if first.kind == "restore_hp" and active.ZOMBIFY and active.ZOMBIFY.disease then return "reversed_healing" end
     if character.on_ground == nil or character.on_rope == nil or character.action_idle == nil then return "posture_unknown" end
     if character.on_rope or not character.on_ground or not character.action_idle then return "posture_busy" end
     -- 快速移动有独立的原生冷却，不因 IMG 没有 cooltime 就放行。落点仍由具体移动候选验证。
@@ -125,6 +128,9 @@ function M.matches(effect, target)
         if target.kind == "self" then return true end
         if target.kind ~= "party" then return false end
         if effect.target_filter == "unverified" then return nil, "selection_unknown" end
+        -- 本端玩家表不含姿态。仅在可见且有接收端存活实读时采用服务端的活人条件，
+        -- 这仍只是选取机会；显式复活姿态优先排除。
+        if target.present and target.revive_pose == nil and target.observed_ms and (target.hp or 0) > 0 then return true end
         if target.present == nil or target.revive_pose == nil then return nil, "party_pose_unknown" end
         return target.present and not target.revive_pose
     end

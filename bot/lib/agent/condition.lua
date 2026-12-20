@@ -2,6 +2,7 @@
 local catalog = require("lib.agent.condition_catalog")
 local skills = require("lib.agent.condition_skills")
 local items = require("lib.agent.condition_items")
+local receiver = require("lib.agent.receiver")
 local supply = require("lib.agent.supply_catalog")
 local config = require("lib.config")
 local defaults = require("defaults")
@@ -238,17 +239,43 @@ local function observe_buffs(actor)
     return active
 end
 
+local function cleared(active, action)
+    if not active then return false end
+    for stat in pairs(action.cleanses) do
+        if active[stat] and active[stat].disease then return false end
+    end
+    return true
+end
+
 local function confirm(self, ctx, actor, pending, active, stock, urgent)
     local now = ctx.tick.time
     local confirmed, rejected
     local consumed = pending.quantity and stock and (stock[pending.id] or 0) == pending.quantity - 1
-    if pending.resource then
+    if pending.receivers then
+        -- 下一拍撤回技能输入；另行跟踪接收者，不占用原自救和解药确认窗口。
+        local slot = ctx.game.player.status().slots.attack
+        if slot.feedback_session_id == ctx.tick.script_id and slot.input_skill_id == pending.id then
+            pending.dispatched = slot.dispatched
+            rejected = slot.effect == "rejected" and slot.reason
+        end
+        M.withdraw(self, ctx)
+        self.pending = nil
+        if rejected then
+            self.receiving = nil
+            self.cooldown[pending.id] = now + 3
+            record(self, ctx, pending, "rejected", rejected)
+            return false
+        end
+        if pending.effects and (not active or not meets(active, pending.effects)) then
+            self.unknown[pending.id] = pending
+        end
+        self.cooldown[pending.id] = now + (pending.cooltime or 0)
+        self.report.status = "watching"
+        return false
+    elseif pending.resource then
         confirmed = consumed and actor[pending.resource] and actor[pending.resource] > pending.before
     elseif pending.cleanses then
-        confirmed = consumed and active ~= nil
-        for stat in pairs(pending.cleanses) do
-            if active and active[stat] and active[stat].disease then confirmed = false end
-        end
+        confirmed = consumed and cleared(active, pending)
     elseif active and meets(active, pending.effects) then
         -- 初始值之后可能还有同属性的有效值重发，不能按第一拍的临时峰值结算。
         confirmed = pending.observed and (pending.kind == "skill" or consumed)
@@ -291,6 +318,7 @@ function M.step(self, ctx, state, world)
     local potions = config.enabled(ctx.state.bot_root, "potions")
     local buffs = config.enabled(ctx.state.bot_root, "buffs")
     local buff_items = config.enabled(ctx.state.bot_root, "buff_items")
+    receiver.check(self, ctx, state, world)
     if not potions and not buffs and not buff_items and not self.pending then
         release(self, ctx)
         self.report.status = "disabled"
@@ -307,6 +335,11 @@ function M.step(self, ctx, state, world)
     end
     local active = observe_buffs(game.character)
     local stock = counts(game.inventory)
+    local cure = self.unknown[2050004]
+    if cure and stock and (stock[cure.id] or 0) == cure.quantity - 1 and cleared(active, cure) then
+        self.unknown[cure.id] = nil
+        record(self, ctx, cure, "confirmed", "late_observation")
+    end
     local worker = state.maintenance
     local pending = self.pending
     local urgent = (pending or worker and worker.feeding)
@@ -365,6 +398,10 @@ function M.step(self, ctx, state, world)
             local candidates = buffs and skills.candidates(c, self.catalog, active, game.inventory, floor) or {}
             if usable and buff_items then items.add_buffs(candidates, stock) end
             local ready, blocked = {}, {}
+            if self.receiving and self.receiving.effects then
+                -- 一次施放同时影响本人和队友。对端报告尚在路上时，自用候选也不能重放。
+                for stat in pairs(self.receiving.effects) do blocked[stat] = true end
+            end
             -- 上一笔可能已生效但尚未观测到，不能换一个来源覆盖同一属性。
             for id, unknown in pairs(self.unknown) do
                 if unknown.effects then
@@ -397,7 +434,8 @@ function M.step(self, ctx, state, world)
                 end
                 if not conflict and now >= (self.cooldown[option.id] or 0) then ready[#ready + 1] = option end
             end
-            action = M.choose(ready, active)
+            if buffs then action = receiver.choose(self, ctx, state, world, ready, floor) end
+            action = action or M.choose(ready, active)
         end
     end
     if not action then
@@ -426,6 +464,7 @@ function M.step(self, ctx, state, world)
         return false
     end
     action.sent, action.held, self.pending = now, true, action
+    if action.receivers then receiver.sent(self, ctx, action) end
     record(self, ctx, action, "submitted", action.resource)
     return true
 end
