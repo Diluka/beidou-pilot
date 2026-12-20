@@ -891,6 +891,17 @@ local function escort_walk(state, character)
     end
 end
 
+-- 同区重选只要求离绳时，已在执行的同绳动作可直接用于这个目的。
+-- 只保留到第一处离绳，不能把旧路线后续的走、跳、过门算作入区动作。
+local function climbing_exit(state, rope)
+    for i = state.edge_index, #state.plan do
+        local edge = state.plan[i]
+        if edge.rope_index ~= rope.index then return end
+        if edge.kind == "rope_leave" then return i end
+        if edge.kind ~= "rope_climb" then return end
+    end
+end
+
 local function apply_hunt(state, env, task, world, portal)
     local order, reason, assignment = hunt_order.read(state, task, world, env)
     local params = state.params
@@ -899,27 +910,40 @@ local function apply_hunt(state, env, task, world, portal)
     -- 认领分区与普通暂停不同：不新开一段，也不在半空丢掉正在执行的边。
     local changing = reason == "coord_scope_changed" or order and order.reason == "coord_hold"
     local must_finish = portal and portal.pressed_at or not portal and (not idle or changing) and committed(state)
+    local exit_index
     if version ~= state.applied_version and must_finish then
-        -- 普通改道不能拆分绳路。协调停手不要求换边，已挂稳且有恢复出口就能直接放键。
-        -- 必须看本拍附着与当前绳轴，不能用上次的 rope_index 或附近的绳推测。恢复后重新选出口。
+        -- 必须看本拍附着与当前绳轴，不能用上次的 rope_index 或附近的绳推测。
         local c = world.character
         local edge = state.plan and state.plan[state.edge_index]
-        local rope = order and order.reason == "coord_hold" and assignment and assignment.phase == "hold"
-            and edge and edge.kind == "rope_climb" and c.on_rope == true and c.on_ground == false
+        local rope = assignment and edge and edge.kind == "rope_climb" and c.on_rope == true and c.on_ground == false
             and rope_at(state.graph, c)
-        if not rope or rope.index ~= edge.rope_index or not rope_exit(state.graph, rope, c) then
+        if rope and assignment.phase == "active" and state.assignment and state.assignment.scope_seq == order.scope_seq
+            and order.phase == "scout" and order.coord_entry and order.leave_rope then
+            exit_index = climbing_exit(state, rope)
+        end
+        if exit_index then
+            event(env, "movement.rope_entry", {task_id = state.task_id, scope_seq = order.scope_seq,
+                version = version, rope_index = rope.index, x = c.x, y = c.y, platform = state.plan[exit_index].to})
+        elseif rope and rope.index == edge.rope_index and order.reason == "coord_hold" and assignment.phase == "hold"
+            and rope_exit(state.graph, rope, c) then
+            event(env, "movement.rope_hold", {task_id = state.task_id, scope_seq = order.scope_seq,
+                version = version, rope_index = rope.index, x = c.x, y = c.y})
+        else
             state.finishing_edge = true
             return true
         end
-        event(env, "movement.rope_hold", {task_id = state.task_id, scope_seq = order.scope_seq,
-            version = version, rope_index = rope.index, x = c.x, y = c.y})
     end
     state.assignment, state.target_scope = assignment, order and order.target_scope
     if version ~= state.applied_version then
         if state.jump then state.jump, state.jump_reason = nil, "jump_interrupted" end
-        if not idle then release_owned(env) end
+        if not idle and not exit_index then release_owned(env) end
         state.applied_version, state.blocked_reason, state.target_id = version, nil, nil
-        state.plan, state.edge_index, state.edge_state = nil, nil, nil
+        if exit_index then
+            for i = #state.plan, exit_index + 1, -1 do state.plan[i] = nil end
+            state.goal_platform = state.plan[exit_index].to
+        else
+            state.plan, state.edge_index, state.edge_state = nil, nil, nil
+        end
         state.walk_to, state.retry_x = nil, nil
         state.attempts, state.replans, state.platform_changes, state.edge_misses = 0, 0, 0, {}
         state.edge_attempts, state.edge_offset = 0, 0
@@ -934,6 +958,10 @@ local function apply_hunt(state, env, task, world, portal)
             else
                 params.x, params.y = order.x, order.y
                 params.leave_rope = order.phase == "scout" and order.leave_rope
+                if exit_index then
+                    local exit = state.plan[exit_index]
+                    params.goal_kind, params.platform, params.x = "platform", exit.to, exit.destination
+                end
             end
         end
     end
