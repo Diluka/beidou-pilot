@@ -24,9 +24,9 @@
 
 主控报告本人的 `support`：`activity` 取 `idle/hunt/busy`，可选完整资源组 `hp/max_hp/mp/max_mp` 和最多 32 项 `states`。每项包含属性 `stat`、异常标记 `disease` 和可读的 `value/source/remaining_ms`。来源是状态包编号，不能证明施法者。属性冲突或列表不可读时省略列表，空数组只说明当前收包缓存无记录，不证明入场前没有效果。活动、持有技能或在线都不保证可提供支援。
 
-同区双方开启协同、当前同队同图、完整名册一致且互见，网关再查活跃会话、原生现场和主控发布。成功 `state.update` ACK 可携带 `support:{forMessage,peers}`，仅包含对应此次上报的至多五份原始队友上报，不经 Redis、硬分工、网页或遥测补发。此路径不要求双方正在 Hunt。场景与队伍代次只在来源内比较。
+同区双方开启协同、当前同队同图、完整名册一致且互见，网关再查活跃会话、原生现场和主控发布。成功 `state.update` ACK 可携带 `support:{forMessage,peers}`，至多包含五份队友原观察，剔除旧分工回执与任务详情，不经 Redis、硬分工、网页或遥测补发。双方同时发布时，若队友磁盘刚好领先一拍，仍须复核新版与当前原生现场的身份、时效和互见；只能返回原已认证观察，不拿新版续期。此路径不要求双方正在 Hunt。场景与队伍代次只在来源内比较。
 
-[适配器](../../../cli/beidou_pilot/bot_link/support.py) 在 ACK 后重查本人，独立写 `support.conf`。主控在本地 `state.json` 查看 `teammates.peers[角色号]`，不转发该视图。`missing_hp` 为实读缺口，0 表示满血，缺字段表示未知；`states` 按 `buff:`、`disease:` 区分。`observed_ms` 是远端原发布时间，`expires_ms` 取双方原截止较早者，读取历史快照时也必须检查期限。Lua 以当前秒上界保守扣减时长。`not_visible`、`no_fresh_report`、`expired` 等原因只表示不能沿用旧事实，不推测离场动机、技能可用性或净化许可。
+[适配器](../../../cli/beidou_pilot/bot_link/support.py) 在 ACK 后重查本人，独立写 `support.conf`。主控在本地 `state.json` 查看 `teammates.peers[角色号]`，不转发该视图。`missing_hp` 为实读缺口，0 表示满血，缺字段表示未知；`states` 按 `buff:`、`disease:` 区分。`observed_ms` 是远端原发布时间，`expires_ms` 取双方原截止较早者，读取历史快照时也必须检查期限。Lua 用跨秒前最后一拍收紧秒级时钟的时间上界，据此保守扣减时长。原生零时长状态不按时间清除，仍受上报截止限制。`not_visible`、`no_fresh_report`、`expired` 等原因只表示不能沿用旧事实，不推测离场动机、技能可用性或净化许可。
 
 ## 共享战场的可选建议
 

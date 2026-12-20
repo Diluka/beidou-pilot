@@ -10,6 +10,7 @@ import { authenticateBot } from "../lib/coop/bindings.ts";
 import type { FleetInput } from "../lib/coop/dispatch.ts";
 import { validateEvent, type BotSource, type CoopMessage } from "../lib/coop/protocol.ts";
 import { createRuntime } from "../lib/coop/runtime.ts";
+import type { SupportVisible } from "../lib/coop/support.ts";
 
 type State = CoopMessage<"state.update">;
 const now = 1_800_000_000_000;
@@ -44,7 +45,7 @@ test("support 区分未知、实测空和不同类别的同名状态；只接受
   }
 });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, first?: SupportVisible) {
   t.mock.timers.enable({ apis: ["Date"], now });
   const root = mkdtempSync(join(tmpdir(), "coop-support-"));
   const previous = process.env.BEIDOU_REDIS_SOCKET;
@@ -65,7 +66,11 @@ async function fixture(t: TestContext) {
   });
   const latest = new Map<number, number[] | undefined>();
   runtime.attach({ serverId: "test", current: s => s.payload.coordination.eligible,
-    supportVisible: s => latest.has(s.source.characterId) ? latest.get(s.source.characterId) : s.payload.coordination.visible_ids ?? undefined,
+    supportVisible(s, time) {
+      if (first && s.source.characterId === 1) return first(s, time);
+      const ids = latest.has(s.source.characterId) ? latest.get(s.source.characterId) : s.payload.coordination.visible_ids;
+      if (ids) return { advanced: false, sees: id => ids.filter(n => n === id).length === 1 };
+    },
     send: () => assert.fail("支援观察不能产生分配"), close: async () => {} });
   runtime.addWorker("dev", worker);
   runtime.addWorker("live", worker);
@@ -91,17 +96,22 @@ test("非 Hunt 和分区中保留对端原观察；旧端不收支援，符合�
   assert.deepEqual(await send(a), { ok: true, support: { forMessage: a.messageId, peers: [b] } });
   const hunt = { eligible: true, request_id: "hunt", goal_id: "g", terrain_left: 0, terrain_right: 100 };
   const active = state(2, 2, { ...hunt, applied: { session_id: "s2", character_id: 2, request_id: "hunt", goal_id: "g",
-    map_id: 42, scene_generation: 2, party_id: 7, party_generation: 2, epoch: "a".repeat(32), participants: "1,2",
+    map_id: 42, scene_generation: 2, party_id: 6, party_generation: 1, epoch: "a".repeat(32), participants: "2,3",
     generation: 3, revision: 4, phase: "active", result: "active", lease_until_ms: now + 8000,
     x_min: 0, x_max: 100, x_max_inclusive: true, assist_px: 20 } });
   active.payload.support = { activity: "hunt", ...resources, hp: 20, states: [] };
   await send(active);
   const next = state(1, 2, hunt);
-  assert.deepEqual(await send(next), { ok: true, support: { forMessage: next.messageId, peers: [active] } });
+  const projected = state(2, 2, { eligible: true });
+  projected.payload.support = active.payload.support;
+  const ack = await send(next);
+  assert.deepEqual(ack, { ok: true, support: { forMessage: next.messageId, peers: [projected] } });
+  assert.equal(validateEvent("state.update", ack.support?.peers[0], { binding: active.source, now }).code, "accept");
+  assert.equal(active.payload.coordination.applied?.party_id, 6);
   const free = state(2, 3, hunt);
   const reply = await send(free);
   assert.equal(reply.advice?.peerId, 1);
-  assert.deepEqual(reply.support, { forMessage: free.messageId, peers: [next] });
+  assert.deepEqual(reply.support, { forMessage: free.messageId, peers: [state(1, 2, { eligible: true })] });
   const legacy = state(1, 3);
   delete legacy.payload.support;
   assert.deepEqual(await send(legacy), { ok: true });
@@ -197,14 +207,14 @@ test("断联、旧会话、回退代次和补传不续期；入场后只取新�
   assert.deepEqual((await send(state(1, 5))).support?.peers, []);
 });
 
-test("网关以原生队伍、现场、脚本和最新磁盘序号复核，支援不要求分工资格", t => {
+function bindingFixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "coop-support-binding-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const publish = (file: string, data: unknown) => {
+  const publish = (file: string, data: unknown, stamp = now) => {
     const path = join(root, "private", file);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify(data));
-    utimesSync(path, now / 1000, now / 1000);
+    utimesSync(path, stamp / 1000, stamp / 1000);
   };
   const s = state(1);
   const token = randomBytes(32).toString("hex");
@@ -218,11 +228,17 @@ test("网关以原生队伍、现场、脚本和最新磁盘序号复核，支�
   const party = { status: "joined", id: 7, generation: 1, member_ids: [2, 1] };
   const native = { run_id: "r1", instance_id: "i1", ready: true, observed_at_ms: now, character: { id: 1, party },
     map_id: 42, scene_generation: 1, players_complete: true, players: [{ character_id: 2 }], scripts: [{ id: "s1", status: "running" }] };
-  const bot = { mode: "agent", session_id: "s1", map_id: 42, scene_generation: 1, coordination: s.payload.coordination };
+  const bot = { mode: "agent", session_id: "s1", map_id: 42, scene_generation: 1, coordination: s.payload.coordination,
+    support: s.payload.support };
   const bridge = `${role}/runtime/default/r1/runtime/bridge/state.json`;
   publish(bridge, native);
   publish(`${role}/bot/state.json`, bot);
-  assert.deepEqual(machine.supportVisible(s, now), [2]);
+  return { machine, s, native, party, bot, role, bridge, publish };
+}
+
+test("网关以原生队伍、现场、脚本和最新磁盘序号复核，支援不要求分工资格", t => {
+  const { machine, s, native, party, bot, role, bridge, publish } = bindingFixture(t);
+  assert.equal(machine.supportVisible(s, now)?.sees(2), true);
   assert.equal(machine.matches(s.source, now, s), false);
   for (const change of [{ scripts: [] }, { observed_at_ms: now - 1001 }, { map_id: 43 }, { scene_generation: 2 },
     { players_complete: false }, { character: { id: 1, party: { ...party, generation: 2 } } }]) {
@@ -232,4 +248,58 @@ test("网关以原生队伍、现场、脚本和最新磁盘序号复核，支�
   publish(bridge, native);
   publish(`${role}/bot/state.json`, { ...bot, coordination: { ...bot.coordination, sample_seq: 2 } });
   assert.equal(machine.supportVisible(s, now), undefined);
+});
+
+test("同步发布时先上报者仍收到队友上一拍；只准对端领先一拍，不挪用新数据和新期限", async t => {
+  const { machine, s, native, bot, role, bridge, publish } = bindingFixture(t);
+  const { send } = await fixture(t, machine.supportVisible);
+  const first = state(2);
+  await send(first);
+  assert.deepEqual((await send(s)).support?.peers, [first]);
+  t.mock.timers.tick(1000);
+  const newer = { ...bot, support: { activity: "busy", ...resources },
+    coordination: { ...bot.coordination, sample_seq: 2, visible_ids: [2, 9] } };
+  const disk = `${role}/bot/state.json`;
+  publish(disk, newer, now + 1000);
+  const second = { ...state(2, 2), observedAt: now + 1000, expiresAt: now + 3500 };
+  assert.deepEqual((await send(second)).support?.peers, [s]);
+  const next = state(1, 2, { visible_ids: [2, 9] });
+  next.payload.support = { activity: "busy", ...resources };
+  next.observedAt += 1000;
+  next.expiresAt += 1000;
+  assert.deepEqual((await send(next)).support?.peers, [second]);
+  t.mock.timers.tick(1000);
+  publish(bridge, { ...native, observed_at_ms: now + 2000 });
+  publish(disk, { ...newer, coordination: { ...newer.coordination, sample_seq: 3 } }, now + 2000);
+  const third = { ...state(2, 3), observedAt: now + 2000, expiresAt: now + 4500 };
+  assert.deepEqual((await send(third)).support?.peers, [next]);
+  t.mock.timers.tick(1500);
+  publish(bridge, { ...native, observed_at_ms: now + 3500 });
+  const fourth = { ...state(2, 4), observedAt: now + 3500, expiresAt: now + 6000 };
+  assert.deepEqual((await send(fourth)).support?.peers, []);
+});
+
+test("先到的磁盘样本不能覆盖撤销、身份丢失、失去互见、时间异常或跳序", async t => {
+  const { machine, s, bot, role, publish } = bindingFixture(t);
+  const { send } = await fixture(t, machine.supportVisible);
+  const disk = `${role}/bot/state.json`;
+  const coordination = { ...bot.coordination, sample_seq: 2 };
+  const newer = { ...bot, coordination };
+  await send(state(2));
+  t.mock.timers.tick(1000);
+  publish(disk, newer, now + 1000);
+  assert.deepEqual((await send(s)).support?.peers, []); // 本人必须精确匹配。
+  let seq = 1;
+  assert.deepEqual((await send(state(2, ++seq))).support?.peers, [s]);
+  for (const stamp of [now - 1000, now, now + 2000]) {
+    publish(disk, newer, stamp);
+    assert.deepEqual((await send(state(2, ++seq))).support?.peers, []);
+  }
+  for (const change of [{ support: undefined }, { support: null }, { support: { activity: "busy", hp: 2 } }, { session_id: "new" },
+    { scene_generation: 2 }, ...[{ sample_seq: 3 }, { policy: "off" }, { party_id: 8 }, { party_member_ids: [1, 3] },
+      { party_generation: 2 }, { players_complete: false }, { visible_ids: [] }, { visible_ids: [2, 2] }]
+      .map(fields => ({ coordination: { ...coordination, ...fields } }))]) {
+    publish(disk, { ...newer, ...change }, now + 1000);
+    assert.deepEqual((await send(state(2, ++seq))).support?.peers, []);
+  }
 });

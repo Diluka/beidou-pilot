@@ -2,6 +2,19 @@
 local effects = require("lib.observation.effects")
 local M = {}
 
+-- 同一秒内两端发布相位不同，永远向上取整一秒会让早上报的一端持续失明。
+-- 跨秒前最后一拍给出秒边界的下界；只用它收紧当前时间上界，首次读数仍取整秒。
+function M.wall(state, now, second)
+    if second ~= state.support_second then
+        state.support_boundary = second == (state.support_second or second) + 1 and state.support_tick or nil
+        state.support_second = second
+    end
+    state.support_tick = now
+    local start = state.support_boundary
+    local offset = start and math.ceil((now - start) * 1000) + 1 or 1000
+    return second * 1000 + math.min(1000, offset)
+end
+
 function M.local_state(ctx, world, sample)
     local c = ctx.game.character
     if sample.policy ~= "auto" or sample.party_status ~= "joined" or not world.ready or not c
@@ -15,6 +28,8 @@ function M.local_state(ctx, world, sample)
         local rows = {}
         for _, row in pairs(observed) do
             if #rows == 32 then return result end
+            -- 原生缓存不按时长清除的属性仍受本份上报原截止约束。
+            if row.remaining_ms == 0 then row.remaining_ms = nil end
             rows[#rows + 1] = row
         end
         result.states = rows
@@ -85,14 +100,16 @@ function M.receive(ctx, world, sample, root, now, wall, own)
     if sample.policy ~= "auto" then return unavailable("disabled") end
     if not own then return unavailable("local_unavailable") end
     if not sample.players_complete or not sample.visible_ids then return unavailable("visibility_unknown") end
-    local visible, members, report = {}, {}, {}
+    local visible, members, report, floors = {}, {}, {}, {}
     for _, id in ipairs(sample.visible_ids) do visible[id] = (visible[id] or 0) + 1 end
     for _, id in ipairs(sample.party_member_ids) do
         if id ~= sample.character_id then
             members[id] = true
+            floors[id] = visible[id] ~= 1 and seq or state.peer_floors and state.peer_floors[id]
             report[tostring(id)] = {reason = visible[id] == 1 and "no_fresh_report" or "not_visible"}
         end
     end
+    state.peer_floors = floors
     local file = io.open(root .. "/support.conf", "rb")
     if not file then return unavailable("no_projection") end
     local text = file:read(16385)
@@ -119,7 +136,7 @@ function M.receive(ctx, world, sample, root, now, wall, own)
         if not p or not members[p.character_id] or p.session_id == ctx.tick.script_id then return unavailable("invalid") end
         local id = p.character_id
         members[id] = nil
-        if visible[id] == 1 then
+        if visible[id] == 1 and basis >= (floors[id] or 1) then
             report[tostring(id)] = p.expires_ms > wall and p or {reason = "expired"}
         end
     end

@@ -347,6 +347,7 @@ end
 
 function M.publish(ctx, world, now, mode)
     local bot = ctx.state and ctx.state.bot or {}
+    local wall = mode == "agent" and ctx.state and support.wall(ctx.state, now, os.time())
     local force = ctx.state and ctx.state.force_publish
     if not force and last_publish ~= nil and now - last_publish < 1 then return true end
 
@@ -374,7 +375,7 @@ function M.publish(ctx, world, now, mode)
         local sample = ctx.state.coordination
         status.support = support.local_state(ctx, world, sample)
         if status.support then status.support.states = M.array(status.support.states) end
-        status.teammates = support.receive(ctx, world, sample, root, now, status.ts_ms + 1000, status.support)
+        status.teammates = support.receive(ctx, world, sample, root, now, wall, status.support)
     end
     local temporary = root .. "/state.json.tmp"
     local file = io.open(temporary, "w")

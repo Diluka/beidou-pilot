@@ -3,7 +3,7 @@ import type { BotSource, CoopMessage } from "./protocol.ts";
 
 type Snapshot = CoopMessage<"state.update">;
 export type SupportReply = { forMessage: string; peers: Snapshot[] };
-export type SupportVisible = (state: Snapshot, now: number) => number[] | undefined;
+export type SupportVisible = (state: Snapshot, now: number) => { advanced: boolean; sees(id: number): boolean } | undefined;
 type Session = { source: BotSource; support?: Observation };
 
 // A connected session can disambiguate an identity, never attest to activity or freshness.
@@ -15,7 +15,7 @@ export function supportPeers(self: Observation, sessions: Iterable<Session>, now
     (other.characterId === bot.characterId || other.sessionId === bot.sessionId));
   if (!unique(source)) return [];
   const latest = visible(self.state, now);
-  if (!latest) return [];
+  if (!latest || latest.advanced) return [];
   const peers: Snapshot[] = [];
   for (const { support: peer } of local) {
     if (!peer || peer.roster !== self.roster) continue;
@@ -23,9 +23,16 @@ export function supportPeers(self: Observation, sessions: Iterable<Session>, now
     const id = state.source.characterId;
     if (id === source.characterId || state.observedAt > now || state.expiresAt <= now ||
         state.payload.mapId !== payload.mapId || state.payload.coordination.party_id !== payload.coordination.party_id ||
-        !seesOnce(self.visible, id) || !seesOnce(peer.visible, source.characterId) || !seesOnce(latest, id) || !unique(state.source)) continue;
+        !seesOnce(self.visible, id) || !seesOnce(peer.visible, source.characterId) || !latest.sees(id) || !unique(state.source)) continue;
     const other = visible(state, now);
-    if (other && seesOnce(other, source.characterId)) peers.push(state);
+    if (!other?.sees(source.characterId)) continue;
+    // A receipt may still describe a previous party. Forward only the evidence needed by the reader.
+    const { schema, sample_seq, character_id, policy, eligible, party_status, party_id, party_generation,
+      party_member_ids, players_complete, visible_ids } = state.payload.coordination;
+    peers.push({ ...state, payload: { ...state.payload, coordination: {
+      schema, sample_seq, character_id, policy, eligible, party_status, party_id, party_generation,
+      party_member_ids, players_complete, visible_ids,
+    } } });
   }
   return peers;
 }

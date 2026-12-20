@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
-import type { BotSource, CoopMessage } from "./protocol.ts";
+import { seesOnce } from "./advice.ts";
+import { validateEvent, type BotSource, type CoopMessage } from "./protocol.ts";
 
 function fields(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -95,12 +96,22 @@ export function authenticateBot(root: string, request: IncomingMessage, auth: un
     if (!latest) return;
     const { native, party, bot, sample } = latest;
     const { mapId, sceneGeneration, coordination: c } = state.payload;
+    // Synchronized publishers can be one disk sample ahead of the ACK. The new
+    // sample can veto the old observation, but cannot extend or replace it.
+    const stamp = Math.floor(bot.stamp);
+    const advanced = sample.sample_seq === state.sequence + 1;
+    if (advanced) {
+      if (stamp <= state.observedAt || stamp > now || !validateEvent("state.update", {
+        ...state, payload: { ...state.payload, support: bot.data.support },
+      }, { binding: state.source, now }).ok) return;
+    } else if (stamp !== state.observedAt || sample.sample_seq !== state.sequence) return;
+    const published = sample.visible_ids;
     if (native.map_id !== mapId || native.scene_generation !== sceneGeneration ||
         bot.data.map_id !== mapId || bot.data.scene_generation !== sceneGeneration ||
-        Math.floor(bot.stamp) !== state.observedAt || sample.sample_seq !== state.sequence ||
         sample.policy !== "auto" || sample.party_status !== "joined" || sample.party_id !== c.party_id ||
         sample.party_generation !== c.party_generation || !sameIds(sample.party_member_ids, c.party_member_ids) ||
-        sample.players_complete !== true || !sameIds(sample.visible_ids, c.visible_ids) ||
+        sample.players_complete !== true || !Array.isArray(published) ||
+        (advanced ? !published.every(id => Number.isSafeInteger(id) && id > 0) : !sameIds(published, c.visible_ids)) ||
         !fields(party) || party.status !== "joined" || party.id !== c.party_id || party.generation !== c.party_generation ||
         !sameIds(party.member_ids, c.party_member_ids) || native.players_complete !== true || !Array.isArray(native.players)) return;
     const ids: number[] = [];
@@ -109,7 +120,7 @@ export function authenticateBot(root: string, request: IncomingMessage, auth: un
           !Number.isSafeInteger(player.character_id) || player.character_id <= 0) return;
       ids.push(player.character_id);
     }
-    return ids;
+    return { advanced, sees: (id: number) => seesOnce(ids, id) && seesOnce(published, id) };
   }
   return { binding, characterId, current, matches, supportVisible };
 }

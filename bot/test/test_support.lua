@@ -16,6 +16,9 @@ local raw = file:read("a")
 assert(raw:find('"states":[]', 1, true) and raw:find('"reason":"no_projection"', 1, true))
 c.buffs = {{stat = "PAD", disease = false, value = 20, buff_id = 123, remaining_ms = 60000}}
 assert(own().states[1].source == 123)
+c.buffs[2] = {stat = "SPEED", disease = false, duration_ms = 0, remaining_ms = 0, value = 10}
+local attrs = own().states
+assert(#attrs == 2 and (attrs[1].stat == "SPEED" and attrs[1] or attrs[2]).remaining_ms == nil)
 c.buffs_status = "unknown"
 assert(not own().states)
 c.mp = nil
@@ -53,6 +56,18 @@ local old = view()
 assert(read(old).peers['30'].hp == 70)
 assert(read(old, 3).reason == "expired")
 assert(read(old).reason == "stale_sequence")
+old = view()
+assert(read(old).peers['30'].hp == 70)
+sample.visible_ids = {}
+assert(read(old).peers['30'].reason == "not_visible")
+sample.visible_ids = {30}
+assert(read(old).peers['30'].reason == "no_fresh_report")
+assert(read(view()).peers['30'].hp == 70)
+local clock = {}
+assert(support.wall(clock, 10.98, 10) == 11000)
+local upper = support.wall(clock, 11.1, 11)
+assert(upper >= 11100 and upper < 11850)
+assert(support.wall(clock, 13.1, 13) == 14000)
 sample.players_complete = false
 assert(read(view()).reason == "visibility_unknown")
 sample.policy = "off"
