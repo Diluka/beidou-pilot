@@ -3,6 +3,7 @@ local config = require("lib.config")
 local protocol = require("lib.agent.protocol")
 local orders = require("lib.agent.hunt_order")
 local band = require("lib.hunt.band")
+local advice = require("lib.hunt.advice")
 local geometry = require("lib.hunt.geometry")
 local M = {}
 
@@ -295,6 +296,7 @@ function M.step(ctx, manager, world, now, paused, handoff)
         end
         if s.live then confirm(ctx, s, order, feedback) end
     end
+    advice.update(ctx, s, sample, world, now, wall, not reason and feedback and not s.live and not s.pending_release)
     s.wall = math.max(s.wall, wall)
     sample.eligible, sample.reason = not reason, reason
     sample.applied = s.applied

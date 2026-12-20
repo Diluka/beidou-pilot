@@ -351,8 +351,14 @@ function M.scan(graph, world, shot, options)
                 if evidence and evidence.unsafe then goto continue end
                 candidate.rate = evidence and evidence.rate
                 candidate.score = M.score(candidate, graph, c, here, options.direction)
+                -- 仅替代同分同耗时下的平台编号排序，不改变可达性、热力风险或途中改道门槛。
+                local peer = options.peer
+                if peer and not options.band then
+                    candidate.shared = peer.x >= candidate.left and peer.x <= candidate.right
+                        and peer.y >= candidate.top and peer.y <= candidate.bottom
+                end
                 -- 有站位样本时不能按怪数裁掉另一处实收更高的小群。
-                if options.best_only and not options.heat then
+                if options.best_only and not options.heat and not options.peer then
                     if not result[1] or before(candidate, result[1]) then result[1] = candidate end
                     if result[1].eta == 0 then minimum = math.max(minimum, result[1].score / 2) end
                 else
@@ -363,7 +369,18 @@ function M.scan(graph, world, shot, options)
         ::continue::
     end
     table.sort(result, before)
-    if options.best_only and options.heat then return {rotation.best(result)} end
+    if options.best_only and (options.heat or options.peer) then
+        local best = options.heat and rotation.best(result) or result[1]
+        if best and options.peer and not options.band and not best.shared then
+            for _, other in ipairs(result) do
+                if other.shared and other.score == best.score and other.eta == best.eta and other.rate == best.rate then
+                    other.selection_basis = best.selection_basis
+                    return {other}
+                end
+            end
+        end
+        return {best}
+    end
     return result
 end
 

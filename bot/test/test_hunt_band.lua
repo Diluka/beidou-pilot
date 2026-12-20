@@ -31,6 +31,17 @@ local function assignment(seq, left, right)
         x_max_inclusive = right == 1980, assist_px = 20}
 end
 local left, right = assignment(2, 0, 990), assignment(4, 990, 1980)
+-- 两处原地可打、同分同耗时。只在没有硬区、风险或收益差时才可参考同场队友。
+world.mobs = {mob(1, 550), mob(2, 1050)}
+local peer = {x = 1050, y = 100}
+local options = {best_only = true, target_scope = "primary", peer = peer}
+assert(fields.scan(graph, world, shot, {best_only = true})[1].left == 350)
+assert(fields.scan(graph, world, shot, options)[1].left == 850)
+options.band = left
+assert(fields.scan(graph, world, shot, options)[1].left == 350)
+options.band = nil
+world.mobs[3] = mob(3, 550)
+assert(fields.scan(graph, world, shot, options)[1].left == 350)
 local function scan(a, scope)
     return fields.scan(graph, world, shot, {band = a, target_scope = scope})[1]
 end

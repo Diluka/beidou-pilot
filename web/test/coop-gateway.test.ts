@@ -40,12 +40,14 @@ async function fixture(t: TestContext, browser = false) {
   register(token);
   publish("workbenches/dev/A/runtime/default/host.json", { run_id: "r7", container_id: "gui", character_id: 7 });
   publish("workbenches/dev/A/account.json", { character_id: 7 });
-  function enter(characterId: number) {
+  function enter(characterId: number, eligible = true) {
     publish("workbenches/dev/A/runtime/default/r7/runtime/bridge/state.json", {
       run_id: "r7", instance_id: "i7", ready: true, character: { id: characterId }, observed_at_ms: Date.now(),
-      scripts: [{ id: "s7", status: "running" }],
+      map_id: 42, scene_generation: 3, scripts: [{ id: "s7", status: "running" }],
     });
-    publish("workbenches/dev/A/bot/state.json", { mode: "agent", session_id: "s7", coordination: { character_id: characterId } });
+    publish("workbenches/dev/A/bot/state.json", { mode: "agent", session_id: "s7", coordination: {
+      character_id: characterId, eligible, sample_seq: eligible ? 1 : 2, request_id: "hunt", goal_id: "g",
+    } });
   }
   const events: string[] = [];
   let signedIn = true;
@@ -86,6 +88,24 @@ async function fixture(t: TestContext, browser = false) {
 function wait<T>(socket: Socket, event: string) {
   return new Promise<T>(resolve => socket.once(event, resolve));
 }
+
+test("队友停止 Hunt 但同一个主控仍在线时，不能用旧缓存签发新建议", async t => {
+  const { gateway, enter, connect } = await fixture(t);
+  enter(7);
+  const bot = connect();
+  assert.equal((await bot.emitWithAck("session.hello", hello(session))).ok, true);
+  const now = Date.now();
+  const sample: CoopMessage<"state.update"> = {
+    v: 1, source: session, sequence: 1, messageId: "current", observedAt: now, expiresAt: now + 2500, context: {},
+    payload: { x: 1, y: 1, mapId: 42, sceneGeneration: 3, coordination: {
+      schema: 2, character_id: 7, eligible: true, policy: "auto", sample_seq: 1, request_id: "hunt", goal_id: "g",
+      party_status: "joined", party_id: 1, party_generation: 1,
+    } },
+  };
+  assert.equal(gateway.current?.(sample, now), true);
+  enter(7, false);
+  assert.equal(gateway.current?.(sample, Date.now()), false);
+});
 
 test("machine handshake binds launch, partition and native session; only registered roles can receive assignments", { timeout: 8000 }, async t => {
   const { auth, gateway, connect, events, enter } = await fixture(t);
