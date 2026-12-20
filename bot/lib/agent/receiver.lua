@@ -9,7 +9,7 @@ local config = require("lib.config")
 local io_module = require("lib.io")
 local M = {}
 
-local function observe(ctx, world, request)
+function M.observe(ctx, world, request)
     local game, state, now = ctx.game, ctx.state, ctx.tick.time
     local c, scene = game.character, game.scene
     if not request or request.kind ~= "hunt" or request.character_id ~= c.id or request.map_id ~= world.map_id
@@ -60,7 +60,7 @@ function M.check(self, ctx, state, world)
     local action = self.receiving
     if not action or ctx.tick.time < action.check_at then return end
     action.check_at = ctx.tick.time + 0.2
-    local scene = observe(ctx, world, state.active_request)
+    local scene = M.observe(ctx, world, state.active_request)
     local same = scene and scene.request_id == action.request_id and scene.scene_generation == action.scene_generation
         and scene.party_generation == action.party_generation and scene.party_id == action.party_id
     for id, before in pairs(action.receivers) do
@@ -144,7 +144,7 @@ local function offer(scene, cap, option)
 end
 
 function M.choose(self, ctx, state, world, ready, floor)
-    local scene = observe(ctx, world, state.active_request)
+    local scene = M.observe(ctx, world, state.active_request)
     if not scene then return end
     local frame = {now = ctx.tick.time, active = true, actor_id = self.actor}
     local choices, options = {}, {}

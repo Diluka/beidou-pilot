@@ -3,6 +3,7 @@ local catalog = require("lib.agent.condition_catalog")
 local skills = require("lib.agent.condition_skills")
 local items = require("lib.agent.condition_items")
 local receiver = require("lib.agent.receiver")
+local potion_support = require("lib.agent.potion_support")
 local supply = require("lib.agent.supply_catalog")
 local config = require("lib.config")
 local defaults = require("defaults")
@@ -66,6 +67,7 @@ local function release(self, ctx)
 end
 
 function M.withdraw(self, ctx)
+    self.assistance = nil
     local pending = self.pending
     if pending and pending.held then
         if pending.kind == "skill" then
@@ -320,6 +322,7 @@ function M.step(self, ctx, state, world)
     local buff_items = config.enabled(ctx.state.bot_root, "buff_items")
     receiver.check(self, ctx, state, world)
     if not potions and not buffs and not buff_items and not self.pending then
+        self.assistance = nil
         release(self, ctx)
         self.report.status = "disabled"
         return false
@@ -328,13 +331,16 @@ function M.step(self, ctx, state, world)
     self.now = now
     local hp_low = c.max_hp and c.hp < c.max_hp * defaults.pot_hp / 100
     local mp_low = c.mp and c.max_mp and c.mp < c.max_mp * defaults.pot_mp / 100
+    local recheck = potion_support.observe(self, ctx, state, world, counts,
+        potions and self.items and self.catalog and not mp_low and not (game.dialog and game.dialog.dialog_open)
+            and not (game.shop and game.shop.open) and not (state.maintenance and state.maintenance.job))
     if c.max_hp and c.max_hp > 0 and not hp_low then self.unknown.hp = nil end
     if c.mp and c.max_mp and c.max_mp > 0 and not mp_low then self.unknown.mp = nil end
     if not self.pending and not self.exclusive and not hp_low and not mp_low and now < self.next_scan then
         return false
     end
     local active = observe_buffs(game.character)
-    local stock = counts(game.inventory)
+    local stock = self.assistance and self.assistance.stock or counts(game.inventory)
     local cure = self.unknown[2050004]
     if cure and stock and (stock[cure.id] or 0) == cure.quantity - 1 and cleared(active, cure) then
         self.unknown[cure.id] = nil
@@ -374,6 +380,11 @@ function M.step(self, ctx, state, world)
     end
     if usable and potions then
         if self.items and hp_low and not self.unknown.hp then action = potion(self, c, stock, "hp", 1) end
+        if action and recheck then
+            potion_support.defer(self, ctx, recheck)
+            -- 等待期间不要开始喂宠、交易或交接；不发布技能独占，移动和战斗继续运行。
+            return true
+        end
         if not action and not self.unknown[2050004] and now >= (self.cooldown[2050004] or 0) then
             action = items.cleanse(stock, active)
         end
