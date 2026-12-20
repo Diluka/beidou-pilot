@@ -564,6 +564,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 
 - `quick move KIND TARGET [--avoid-damage [--skill-id ID]]`：按当前地图的 `npc|platform|player|portal` 前往目标，平台取中心，传送门按名称或序号取站位。`point` 使用 `bot/targets.conf` 中的同图命名地点，格式 `地图号:point:名称=x,y`。`map` 和 `point` 都不支持 `--avoid-damage`。途中可借同图门到达目标，不主动触发作为终点的门。默认只赶路。
 - `workbenches/workbench dev/NAME quick move platform 7 --avoid-damage`：在有平台 7 的地图上，尝试沿途少受伤。只在当前行走段顺势攻击前方的同台地面怪、压住下一跳落点的怪或处于射程内的飞行怪，不折返追怪、不等清场。自动选技同快捷战斗；加 `--skill-id 2001004` 则只尝试魔法弹。射程不符、没有可用攻击或需要跳跃、攀绳、过门时继续移动，之后再检查。这个偏好不保证无伤，也不自动喝药。开发服测试可在指定技能时另加 `--proximity-range N`，正常使用不需要。
+  - 自动选技时，足够长、没有近处威胁的同台平路也可用一次已验证的位移，可能消耗 13 MP。默认赶路和指定攻击技能时不用。往返耗时只供比较，到达后不会自行折返。
 - `tools/botctl targets dev/NAME` 的 `escort` 仅表示当前移动请求的沿途战斗状态。`quick idle` 会停止二者；没有怪不算到达，移动完成也不表示沿途怪物都已清除。
 
 `quick combat [--mode area_continuous|area_single|objects] [--half-width N] [--half-height N] [--mob-ids LIST] [--target-map-id ID] [--object-ids LIST] [--skill-id ID] [--proximity-range N] [--hp-floor R]` 在当前角色附近区域发起独立战斗。

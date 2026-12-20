@@ -53,14 +53,16 @@ nodes:
   - id: companion-bot.travel-defense
     kind: scenario
     name: 前往目的地时尽量少受伤
-    aliases: [移动减伤, 顺路清怪, 沿途防御, avoid_damage]
+    aliases: [移动减伤, 顺路清怪, 沿途防御, avoid_damage, 往返成本, 快速移动, 二段跳, 轻功]
     summary: 可选偏好，只在当前路段处理挡路怪，移动仍以到达原目的地为准。沿途观察过期就停火，移动单独报告处理情况；停止或换单后不执行旧指令。
     anchors:
       - {kind: file, value: web/app/move-form.tsx, description: 前往时选择减伤偏好和可选技能。}
       - {kind: symbol, file: cli/beidou_pilot/quick_move.py, value: quick_move, description: 提交同图目的地和可选偏好。}
       - {kind: file, value: bot/lib/agent/navigate_handler.lua, description: 移动决定终态，战斗只协助通过。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 提供当前可协同的行走段，掌握移动输入。}
-      - {kind: file, value: bot/lib/combat/executor.lua, description: 仅使用技能槽，按实时射程和行走方向清障。}
+      - {kind: file, value: bot/lib/movement/round_trip.lua, description: 从目标重新搜索返程，按当前速度、跳高和增益有效期给出时间估计。}
+      - {kind: file, value: bot/lib/movement/displacement.lua, description: 在有自动技能权限的同台长直路比较实测位移与步行，落地后按实况重选。}
+      - {kind: file, value: bot/lib/combat/executor.lua, description: 仅使用技能槽，按实时射程和行走方向清障，位移窗口只提交一次对应技能。}
   - id: companion-bot.quick-combat
     kind: scenario
     name: 用已学技能完成指定范围的战斗

@@ -49,7 +49,8 @@ local function route(skill, x, platform)
     env.poll = function() local batch = queue; queue = {}; return {events = batch} end
     local move_api = {
         move = function(direction) env.direction = direction; return true end,
-        stop = function(scope) assert(scope == "owned"); env.direction = nil end,
+        jump = function(active) env.jumped = active ~= false; return true end,
+        stop = function(scope) assert(scope == "owned"); env.direction, env.jumped = nil, false end,
     }
     local fight_api = {skill = function(id)
         env.current = id
@@ -186,5 +187,32 @@ do
     approach.c.x = -195
     approach.step()
     assert(not approach.current and not approach.direction)
+end
+-- 同一调度链上，战斗未授权时不得起跳；已有授权也不能跨取消或场景沿用。
+nav.platforms[2], nav.candidates.jumpup = nil, {}
+for _, mode in ipairs({"cancel", "lost", "change", "cast"}) do
+    local run = route()
+    local c = run.c
+    run.character = c
+    c.job, c.on_rope, c.buffs_status, c.buffs = 411, false, "ok", {}
+    c.movement = {model="v17_normal_continuous_v1", max_speed=125, max_jump_height=77, effective_speed=100, effective_jump=100}
+    c.skills = {["4111006"]={level=20,resource={mpCon=13}}}
+    for i=1,11 do
+        run.real_now = i/30
+        if mode=="lost" then run.facts[protocol.state_topic("combat")]={value={}} end
+        if mode=="change" and i==3 then c.movement.max_speed=175 end
+        run.step()
+        c.x=c.x+4
+        if run.jumped then break end
+    end
+    if mode=="cast" then
+        assert(run.jumped and run.events["movement.quote"].skill_id==4111006)
+        c.on_ground,c.y=false,65
+        for _=1,5 do run.real_now=run.real_now+0.035; run.step() end
+        assert(#run.casts==1 and run.casts[1]==4111006)
+    elseif mode=="cancel" then assert(run.jumped)
+    else assert(not run.jumped and not run.current) end
+    run.cancel()
+    assert(not run.current and not run.direction and not run.jumped)
 end
 print("travel defense coordination tests passed")

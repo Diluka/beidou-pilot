@@ -11,6 +11,7 @@ local terrain = require("lib.terrain")
 local edges = require("lib.movement.edges")
 local crossing = require("lib.movement.crossing")
 local movement_graph = require("lib.movement.graph")
+local displacement = require("lib.movement.displacement")
 
 local M = {}
 
@@ -220,12 +221,21 @@ local function publish_state(state, env, phase, reason)
     if not state.task_id then return end
     if STATE_INTERVAL > 0 and state.last_state_at and env.now - state.last_state_at < STATE_INTERVAL then return end
     state.last_state_at = env.now
-    publish(env, protocol.state_topic("movement"), state_value(state, phase, reason),
-        state.walk_to and protocol.ESCORT_TTL_MS or protocol.STATE_TTL_MS)
+    local value = state_value(state, phase, reason)
+    local d = state.displacement
+    if phase == "displacing" and d then
+        value.motion_skill, value.motion_ready, value.direction = d.skill_id, d.ready, d.direction
+        value.launch_hp, value.floor_y, value.sample = d.hp, d.y, env.real_now
+        value.motion_goal = d.goal_x
+        value.speed, value.height = d.speed, d.height
+    end
+    publish(env, protocol.state_topic("movement"), value,
+        (state.walk_to or d) and protocol.ESCORT_TTL_MS or protocol.STATE_TTL_MS)
 end
 
 -- 长期任务可能在跨平台动作中丢失指挥或观察，此时还要撤回本会话按住的跳跃。
 local function wait_for_input(state, env, phase, reason)
+    state.displacement = nil
     if state.jump then state.jump, state.jump_reason = nil, "jump_interrupted" end
     release_owned(env)
     publish_state(state, env, phase, reason)
@@ -297,6 +307,7 @@ local function accept_task(state, fact, env)
         finish(state, env, "cancelled", "superseded")
     end
     state.task_id = fact.task_id
+    state.displacement, state.quoted, state.motion = nil, nil, nil
     state.jump_id, state.jump_reason = nil, nil
     state.hunt_order_version, state.applied_version, state.blocked_reason, state.target_id = nil, nil, nil, nil
     state.assignment, state.target_scope = nil, nil
@@ -314,6 +325,7 @@ local function accept_task(state, fact, env)
         position_topic = fact.position_topic,
         goal_id = fact.goal_id,
         avoid_damage = fact.avoid_damage,
+        auto_motion = fact.auto_motion,
         request_id = fact.request_id,
     }
     state.task_map_id = fact.map_id
@@ -1078,6 +1090,7 @@ local function tick(state, env, task)
         return true
     end
     character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
+    state.grounded = character.on_ground == true and character.platform ~= nil
     -- 位置状态互斥：地面优先，其次绳，最后空中；绳在平台端点附近时
     -- 不能因为几何距离把已落地角色误判成绳上。
     if character.on_ground == true then
@@ -1099,6 +1112,30 @@ local function tick(state, env, task)
     end
     -- 导航跳抓时，接近顶点恰好会失去脚下平台投影；仍须由当前动作保持上键并确认挂绳。
     local follow = params.goal_kind == "follow"
+    if state.displacement then
+        local d = state.displacement
+        state.x, state.y, state.platform = character.x, character.y, character.platform
+        local fact = env.read(protocol.state_topic("combat"))
+        local ack = fact and fact.value
+        local authorized = matching_combat(state, ack) and ack.request_id == params.request_id
+            and ack.motion_task == state.task_id and ack.motion_sample and ack.motion_sample <= env.real_now
+            and env.real_now - ack.motion_sample <= 0.15 and displacement.clear(world, character.x, d.goal_x, d.y)
+        local running, result = displacement.step(d, env, character, hurt or d.generation ~= world.scene_generation, authorized)
+        if d.launch and not d.reported then
+            event(env, "movement.quote", d)
+            d.reported = true
+        end
+        if running then
+            publish_state(state, env, "displacing")
+            return true
+        end
+        event(env, "movement.landing", {task_id = state.task_id, reason = result, x = character.x, y = character.y,
+            elapsed_ms = math.floor((env.now-d.start)*1000), mp = character.mp, platform = character.platform})
+        state.displacement, state.plan = nil, nil
+        release_owned(env)
+        publish_state(state, env, "holding", result)
+        return true
+    end
     if params.hunt or follow or portal_pending or (ml and ml.phase == "grab_flight" and not character.on_rope) then
         cleanup_avoid(state, env.now) -- 等待刷新期间也要让临时禁边按时过期。
         state.x, state.y, state.platform = character.x, character.y, character.platform
@@ -1270,6 +1307,28 @@ local function tick(state, env, task)
     end
     if leg then leg.settling = nil end
     if follow then params.chasing = true end
+    if not params.hunt and not params.maintenance and not params.position_topic and not params.refuge
+        and (params.goal_kind == "platform" or params.goal_kind == "point") and character.on_ground
+        and env.character and env.character.movement and not committed(state) then
+        local m, last = env.character.movement, state.quoted
+        if not last or last.speed ~= m.max_speed or last.height ~= m.max_jump_height or hurt then
+            if last then state.plan = nil end
+            state.quoted = {speed = m.max_speed, height = m.max_jump_height}
+            local trip, reason = displacement.estimate(graph, env.character, goal_platform, params.x, state.avoid,
+                params.auto_motion and not last and not hurt and not env.dialog_open and env.real_now ~= nil
+                    and displacement.clear(world, character.x, params.x, character.y))
+            local quote = trip or {}
+            quote.task_id, quote.reason, quote.x, quote.y, quote.goal_x = state.task_id, reason, character.x, character.y, params.x
+            quote.speed, quote.height, quote.mp_before = m.max_speed, m.max_jump_height, character.mp
+            if quote.skill_id then
+                quote.start, quote.hp, quote.generation = env.now, character.hp, world.scene_generation
+                state.displacement = quote
+                publish_state(state, env, "displacing")
+                return true
+            end
+            event(env, "movement.quote", quote)
+        end
+    end
     if not state.plan then
         local planned, reason = plan_from(state, graph, character, goal_platform, env)
         if not planned then
