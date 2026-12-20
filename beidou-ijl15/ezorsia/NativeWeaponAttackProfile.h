@@ -99,6 +99,8 @@ inline bool VerifiedCrossbow(std::uint32_t id) {
 }
 
 inline bool VerifiedClaw(std::uint32_t id) {
+    // The magic glove has the same appearance but uses arrows, not throwing stars.
+    if (id == 1472063) return false;
     return (id >= 1472000 && id <= 1472049) || (id >= 1472051 && id <= 1472056) || (id >= 1472058 && id <= 1472069)
            || (id >= 1472071 && id <= 1472075) || id == 1472077 || (id >= 1472083 && id <= 1472084) || id == 1472086
            || id == 1472089 || (id >= 1472093 && id <= 1472095) || id == 1472100;

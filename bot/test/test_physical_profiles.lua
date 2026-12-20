@@ -95,6 +95,16 @@ for _, case in ipairs(cases) do
         assert(step().reason == "projectile_ammo_unverified")
         item.item_id = case.ammo
         step(case.skill)
+        if case.skill == 4001344 then
+            for id, level in pairs({ [2070007] = 70, [2070018] = 70, [2070016] = 50 }) do
+                item.item_id, c.level = id, level - 1
+                assert(step().reason == "projectile_ammo_unverified")
+                inventory.items[2] = { item_id = case.ammo, quantity = 2 }
+                step(case.skill)
+                inventory.items[2], c.level = nil, level
+                step(case.skill)
+            end
+        end
     else
         assert(loadout.area.skill_id == 1001005)
         -- V17 动作表：长剑 52、枪 60 可触及全部普通动作，但分别漏掉 swingTF、swingPF。

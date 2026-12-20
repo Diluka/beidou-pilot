@@ -1,5 +1,6 @@
 -- Attack geometry is distinct from navigation safety and native cast admission.
 local skill_range = require("lib.skill_range")
+local ammo = require("lib.ammo")
 local M = {}
 
 -- 原生 attack_profile 只发布逐件核对过的 V17 武器和现场形象组合。
@@ -73,7 +74,8 @@ function M.resolve(config, character, inventory)
     elseif g.kind == "forward_bands" and g.far_x and actions.near and actions.skills[attack.skill_id] then
         local available = false
         for _, item in ipairs(inventory.items or {}) do
-            if item.item_id // 1000 == actions.ammo and item.quantity >= (config.bullet_count or 1) then
+            if item.item_id // 1000 == actions.ammo and ammo.usable(character.level, item.item_id)
+                and item.quantity >= (config.bullet_count or 1) then
                 available = true
                 break
             end
