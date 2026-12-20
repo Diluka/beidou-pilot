@@ -181,6 +181,60 @@ do
     assert(step().phase == "holding" and not p.direction and env.accepts == 1 and #env.results == 0)
 end
 
+-- 同区慢拍后在绳上重选：新指令只让离绳。只执行到第一出口，不能再走向原目标。
+for _, mode in ipairs({"entry", "changed", "travel", "expired"}) do
+    local step, c, p, env, facts, task = setup(260, 120)
+    -- 在 4 号出口后再跨到 5 号平台，确认离绳时原路线尾段确已截断。
+    local nav = env.scene().terrain.navigation
+    nav.terrain_right = 400
+    nav.platforms[5] = {index = 5, left = 300, right = 400, open_left = false, open_right = true,
+        segments = {300, 400, 200, 200}}
+    nav.candidates.step = {4, 5, 300, 320, -40}
+    c.id, c.party = 7, {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
+    env.character = c
+    local topic = require("lib.hunt.band").TOPIC
+    local a = {request_id = task.request_id, goal_id = task.goal_id, map_id = task.map_id, scene_generation = 1,
+        character_id = 7, party_id = 42, party_generation = 6, participants = "7,8", phase = "active",
+        scope_seq = 3, revision = 3, deadline = 10, x_min = 305, x_max = 401}
+    step(1, "wait")
+    facts[topic] = a
+    local order = facts[directive]
+    order.scope_seq, order.version = 3, 2
+    order.phase, order.x, order.y = "travel", 340, 200
+    for _ = 1, 15 do
+        if step().edge_phase == "grab_flight" then break end
+    end
+    assert(p.held)
+    c.on_ground, c.on_rope = false, true
+    step()
+    assert(step().edge == "rope_climb" and p.direction == "down")
+    c.y = 130
+    facts[topic] = {revision = 4}
+    for k, v in pairs(a) do if k ~= "revision" then facts[topic][k] = v end end
+    if mode == "changed" then facts[topic].scope_seq, order.scope_seq = 4, 4 end
+    if mode == "expired" then facts[topic].deadline = env.now end
+    order.version = 3
+    if mode ~= "travel" then
+        order.phase, order.reason, order.x, order.y = "scout", "coord_entry", c.x, c.y
+        order.coord_entry, order.leave_rope = true, true
+    end
+    local report = step()
+    if mode == "entry" then
+        assert(report.applied_version == 3 and report.coord_revision == 4, "仍在旧指令上收尾，未落实同绳离绳")
+        assert(report.edge == "rope_climb" and not report.can_redirect and p.direction == "down")
+        facts[topic].revision = 5
+        assert(step().coord_revision == 5)
+        c.y = 160
+        step()
+        assert(step().edge_phase == "dismount")
+        c.on_ground, c.on_rope, c.x = true, false, 268
+        assert(step().phase == "arrived" and not p.direction)
+        assert(step().phase == "arrived" and not p.direction and env.accepts == 1 and #env.results == 0)
+    else
+        assert(report.reason == "finishing_edge" and report.applied_version == 2 and report.coord_revision == 3)
+    end
+end
+
 -- 认领可以在确实附着的攀爬段放键。跳抓没有挂稳前不能提前确认，解除也不重放旧路线。
 for _, mode in ipairs({"release", "activate", "cancel", "no_exit"}) do
     local step, c, p, env, facts, task = setup(260, 120)
