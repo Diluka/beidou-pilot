@@ -184,6 +184,48 @@ report(350)
 skip("原移动尚未交还时不申请技能独占")
 move.can_redirect = true
 assert(step(0.6) and step() and shots[1] == heal)
+-- 同一地面空闲帧的移动还未交还。祝福不能占技能槽，也不能挡住独立的魔攻药。
+for _, mode in ipairs({"independent", "covered", "disabled", "protected", "urgent", "motion"}) do
+    local decision, _, moving = fighting()
+    decision.phase, moving.edge_phase = "travel", "settle"
+    moving.phase, moving.can_redirect = "executing", false
+    actor.skills[tostring(bless)] = {level = 20, resource = {mpCon = 24}}
+    if mode == "urgent" then actor.hp = 300 end
+    write("config.conf", "manage_coordination=1\nmanage_buffs=1\nmanage_potions=1\nmanage_buff_items="
+        .. (mode == "disabled" and "0" or "1") .. "\n")
+    config.refresh(root)
+    local inventory = ctx.game.inventory.items
+    inventory[1] = {inventory_type = 2, item_id = 2002008, quantity = 2, slot = 1} -- 命中 +10，被祝福覆盖
+    if mode ~= "covered" then inventory[2] = {inventory_type = 2, item_id = 2002003, quantity = 2, slot = 2} end
+    if mode == "motion" then
+        inventory[1].item_id, inventory[2] = 2002001, nil
+        actor.skills[tostring(bless)] = nil
+    end
+    inventory[#inventory + 1] = {inventory_type = 2, item_id = 2000001, quantity = 2, slot = 3}
+    plan.items = {[2000001] = {req_level = 0, recovery = {hp = 150, mp = 0, hpR = 0, mpR = 0}}}
+    local used
+    ctx.game.player.status = function() return {slots = {item = {protected = mode == "protected"}}} end
+    ctx.game.player.use_item = function(id)
+        if id then assert(not used); used = id end
+        return true
+    end
+    if mode == "independent" then
+        assert(step() and used == 2002003 and protocol.active_time(ctx), "不得用被锁住的技能挡掉独立物品")
+        inventory[2].quantity = 1
+        actor.buffs = {{stat = "MATK", value = 10, buff_id = -2002003, remaining_ms = 10000}}
+        assert(step() and not step() and plan.report.last.status == "confirmed")
+    elseif mode == "urgent" then
+        assert(step() and used == 2000001 and protocol.active_time(ctx))
+    elseif mode == "motion" then
+        skip("已进入起跳准备时不能改变移速")
+        moving.edge_phase, moving.can_redirect = "align", true
+        assert(not used and step(0.6) and used == 2002001 and protocol.active_time(ctx))
+    else
+        skip(mode)
+        assert(not used)
+    end
+    assert(not plan.exclusive and #shots == 0)
+end
 order, combat, move = fighting()
 order.scope_seq = 2
 move.phase, move.reason, move.scope_seq = "executing", "finishing_edge", 1

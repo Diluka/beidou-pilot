@@ -128,7 +128,7 @@ end
 
 -- 必须至少提升一项，且不降低任何已有属性。先排除已有更好效果的候选，
 -- 再比较本轮可用来源，避免先用弱药再用强技能。相同效果优先技能。
-function M.choose(candidates, active)
+function M.choose(candidates, active, allow_skill)
     local eligible = {}
     for _, action in ipairs(candidates) do
         local gain = 0
@@ -173,8 +173,10 @@ function M.choose(candidates, active)
                 end
             end
         end
+        -- 已承诺的移动只挡技能出手。技能仍参与同属性择强，避免为了短暂冲突先吃弱药。
         if
             not weaker
+            and not (allow_skill == false and action.kind == "skill")
             and (
                 not best
                 or action.priority < best.priority
@@ -409,7 +411,7 @@ function M.step(self, ctx, state, world)
         then
             local floor = math.max(defaults.pot_hp / 100, state.active_request and state.active_request.hp_floor or 0)
             local continuing, order, target = hunt_order.continuation(ctx, state, world)
-            -- 地面空闲不代表执行体已经放弃起跳或位移。只让出冲突的技能，不占用物品槽。
+            -- 地面空闲不代表执行体已交还起跳。移速药会改变助跑条件，不能只看输入槽。
             local allow_skill = buffs and continuing ~= "committed"
             local candidates = buffs and skills.candidates(c, self.catalog, active, game.inventory, floor) or {}
             if usable and buff_items then items.add_buffs(candidates, stock) end
@@ -441,7 +443,7 @@ function M.step(self, ctx, state, world)
                 end
             end
             for _, option in ipairs(candidates) do
-                local conflict = false
+                local conflict = continuing == "committed" and option.kind == "item" and option.effects.SPEED ~= nil
                 for stat in pairs(option.effects) do
                     if blocked[stat] then
                         conflict = true
@@ -452,8 +454,7 @@ function M.step(self, ctx, state, world)
             end
             local deferred
             if allow_skill then action, deferred = receiver.choose(self, ctx, state, world, ready, floor, continuing) end
-            action = action or M.choose(ready, active)
-            if not allow_skill and action and action.kind == "skill" then action = nil end
+            action = action or M.choose(ready, active, allow_skill)
             if deferred and not action then
                 io_module.event(ctx, "agent/hunt/continue", {phase = continuing, request_id = order.request_id,
                     version = order.version, target_id = target, skill_id = deferred.id,
