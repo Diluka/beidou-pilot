@@ -145,4 +145,45 @@ for _, sample in ipairs({{640, 125, 77, "right"}, {733, -175, 111, "left"}}) do
     assert(edges.step(s, 1.3, c, p, 0) == "done" and not p.jump_held)
 end
 
+-- 长绳跳向较低的窄台，再从台沿跳抓另一根绳。镜像和整体平移都不影响选择。
+for _, sign in ipairs({1, -1}) do
+    local function platform(i, a, b, y)
+        if sign < 0 then a, b = -b, -a end
+        return {index = i, left = a, right = b, open_left = true, open_right = true, segments = {a,b,y,y}}
+    end
+    local nav = {model = graph.model, terrain_left = -1400, terrain_right = 1400, walls = {},
+        platforms = {platform(1,-1300,100,540), platform(2,90,166,205), platform(3,270,470,20)},
+        ropes = {{index=1,x=0,y1=0,y2=480,platforms={1,540}},
+            {index=2,x=230*sign,y1=-80,y2=400,platforms={}}},
+        candidates = {walk={},step={},drop={},jumpup={},rope={}}}
+    local g = assert(require("lib.movement.graph").build({navigation=nav}, 1))
+    local options = {start_x=-1200*sign, speed=125, max_jump_height=77, current_attributes=true}
+    local path = assert(terrain.plan(g,1,3,options))
+    local side
+    for i, e in ipairs(path) do
+        if e.kind == "rope_grab" and e.from == 2 then
+            assert(path[i-1].kind == "rope_leave" and path[i-1].to == 2)
+            side = e
+        end
+    end
+    assert(side and side.directional_launch)
+    local c = {x=-1200*sign,y=540,on_ground=true,on_rope=false,hp=100}
+    local p = new_player()
+    local s = edges.new(path[1],g,c,0,{motion={speed=125,jump=77}})
+    c.x = -75*sign
+    assert(edges.step(s,10.1,c,p,125*sign)=="running", "长途仍在接近，不应按近距离抓绳超时")
+    assert(edges.step(s,35,c,p,0)=="failed", "停滞仍须有界退出")
+    c.x,c.y = 102*sign,205
+    p = new_player()
+    s = edges.new(side,g,c,0,{motion={speed=125,jump=77}})
+    for i=1,20 do
+        c.x = (100+i*3)*sign
+        assert(edges.step(s,i*0.03,c,p,sign*125)=="running")
+        if p.jump_held then break end
+    end
+    assert(p.jump_held and p.last_direction=="up" and math.abs(c.x)<166, "不能走出源平台才尝试抓绳")
+    c.x,c.y,c.on_ground,c.on_rope=230*sign,side.grab_y,false,true
+    assert(edges.step(s,1.3,c,p,0)=="done" and not p.jump_held)
+end
+
 print("movement M3 rope tests passed")
