@@ -12,8 +12,9 @@ end
 -- 圣甲术 1001003 由 SkillFactory 的 action/0 = alert2 识别，和魔法铠甲同属 WDEF。
 register(2, { 1001003, 11001001, 2001003, 12001002 }, { WDEF = "pdd" })
 register(2, { 1301006 }, { WDEF = "pdd", MDEF = "mdd" })
-register(2, { 2301004 }, { WDEF = "pdd", MDEF = "mdd", ACC = "acc", AVOID = "eva" })
-register(2, { 1301007 }, { HYPERBODYHP = "x", HYPERBODYMP = "y" })
+for id, effects in pairs(require("lib.party_stats")) do
+    register(2, { id }, effects)
+end
 register(2, { 2001002, 12001001 }, { MAGIC_GUARD = "x" })
 register(2, { 2301003 }, { INVINCIBLE = "x" })
 register(2, { 2321005 }, { HOLY_SHIELD = "x" })
