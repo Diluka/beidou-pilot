@@ -16,6 +16,11 @@ export type AssignmentRef = { assignmentId: string; assignment: Assignment };
 type Scene = { mapId: number; sceneGeneration: number };
 type State = Scene & {
   x: number; y: number;
+  support?: {
+    activity: "hunt" | "idle" | "busy";
+    hp?: number; max_hp?: number; mp?: number; max_mp?: number;
+    states?: { stat: string; disease: boolean; value?: number; source?: number; remaining_ms?: number }[];
+  };
   coordination: {
     schema: 2; sample_seq: number; character_id: number; policy: "auto" | "off";
     eligible: boolean; party_status: "joined" | "none" | "unknown";
@@ -119,9 +124,35 @@ function plan(a: Fields) {
   return true;
 }
 
+function int32(x: unknown): x is number {
+  return typeof x === "number" && Number.isInteger(x) && x >= -2147483648 && x <= 2147483647;
+}
+
+function support(value: unknown) {
+  if (!record(value) || !only(value, "activity", "hp", "max_hp", "mp", "max_mp", "states") ||
+      !oneOf(value.activity, ["hunt", "idle", "busy"])) return false;
+  const { hp, max_hp, mp, max_mp, states } = value;
+  if (["hp", "max_hp", "mp", "max_mp"].some(key => key in value) &&
+      (!int32(hp) || !int32(max_hp) || !int32(mp) || !int32(max_mp) || hp <= 0 || hp > max_hp || mp < 0 || mp > max_mp)) return false;
+  if (!("states" in value)) return true;
+  if (!Array.isArray(states) || states.length > 32) return false;
+  const seen = new Set<string>();
+  for (const item of states) {
+    if (!record(item) || !only(item, "stat", "disease", "value", "source", "remaining_ms") ||
+        typeof item.stat !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(item.stat) || typeof item.disease !== "boolean" ||
+        ("value" in item && !int32(item.value)) || ("source" in item && !int32(item.source)) ||
+        ("remaining_ms" in item && (!int32(item.remaining_ms) || item.remaining_ms < 0))) return false;
+    const key = `${item.disease}:${item.stat}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
 function state(p: Fields, bot: Fields, seq: number) {
   const c = p.coordination;
-  if (!only(p, "mapId", "sceneGeneration", "x", "y", "coordination") || !natural(p.mapId) || !positive(p.sceneGeneration) ||
+  if (!only(p, "mapId", "sceneGeneration", "x", "y", "coordination", "support") || ("support" in p && !support(p.support)) ||
+      !natural(p.mapId) || !positive(p.sceneGeneration) ||
       !coordinate(p.x) || !coordinate(p.y) || !record(c) || !only(c, "schema", "sample_seq", "character_id", "policy",
         "eligible", "party_status", "party_id", "party_generation", "party_member_ids", "request_id", "goal_id", "reason",
         "terrain_left", "terrain_right", "players_complete", "visible_ids", "applied", "terrain_version", "platform_version") ||

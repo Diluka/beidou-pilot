@@ -7,7 +7,7 @@ import stat
 from uuid import uuid4
 
 from ..bridge import BridgeClient, script_by_id
-from ..coop_protocol import is_hunt_sample, validate_event
+from ..coop_protocol import is_hunt_sample, support_snapshot, validate_event
 from ..errors import ClientError, JsonObject
 
 FRESH_MS = 2500
@@ -94,6 +94,9 @@ def observation(
             "coordination": coordination,
         },
     }
+    support = support_snapshot(state.get("support"))
+    if support:
+        event["payload"]["support"] = support
     if validate_event("state.update", event, {"binding": source, "now": now})["ok"]:
         return event
     return None

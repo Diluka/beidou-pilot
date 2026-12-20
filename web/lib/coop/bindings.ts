@@ -2,10 +2,17 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
-import type { BotSource, CoopMessage } from "./protocol.ts";
+import { seesOnce } from "./advice.ts";
+import { validateEvent, type BotSource, type CoopMessage } from "./protocol.ts";
 
 function fields(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function sameIds(ids: unknown, expected?: number[] | null) {
+  if (!Array.isArray(ids) || !expected || ids.length !== expected.length || !ids.every(Number.isSafeInteger)) return false;
+  const sorted = expected.toSorted();
+  return ids.toSorted().every((id, i) => id === sorted[i]);
 }
 
 // All these files are replaced during normal startup, close and role changes.
@@ -62,21 +69,58 @@ export function authenticateBot(root: string, request: IncomingMessage, auth: un
   if (!record) return;
   const characterId = record.characterId;
   const bridge = path.join(runtime, runId, "runtime/bridge/state.json");
-  function matches(source: BotSource, now: number, state?: CoopMessage<"state.update">) {
-    if (source.instanceId === undefined && source.characterId === undefined && source.sessionId === undefined) return true;
-    if (!source.instanceId || !source.sessionId || source.characterId !== characterId || !characterId) return false;
+  function evidence(source: BotSource, now: number) {
+    if (!source.instanceId || !source.sessionId || source.characterId !== characterId || !characterId) return;
     const native = publication(bridge)?.data;
     const bot = publication(path.join(role, "bot/state.json"));
-    return !!native && native.run_id === runId && native.instance_id === source.instanceId && native.ready === true &&
+    if (native && native.run_id === runId && native.instance_id === source.instanceId && native.ready === true &&
       typeof native.observed_at_ms === "number" && native.observed_at_ms <= now && now - native.observed_at_ms <= 1000 &&
       fields(native.character) && native.character.id === characterId && Array.isArray(native.scripts) &&
       native.scripts.some(s => fields(s) && s.id === source.sessionId && s.status === "running") &&
       !!bot && now - bot.stamp < 2500 && bot.data.mode === "agent" && bot.data.session_id === source.sessionId &&
-      fields(bot.data.coordination) && bot.data.coordination.character_id === characterId &&
-      (!state || (native.map_id === state.payload.mapId && native.scene_generation === state.payload.sceneGeneration &&
-        bot.data.coordination.sample_seq === state.sequence && bot.data.coordination.eligible === true &&
-        bot.data.coordination.request_id === state.payload.coordination.request_id &&
-        bot.data.coordination.goal_id === state.payload.coordination.goal_id));
+      fields(bot.data.coordination) && bot.data.coordination.character_id === characterId) {
+      return { native, party: native.character.party, bot, sample: bot.data.coordination };
+    }
   }
-  return { binding, characterId, current, matches };
+  function matches(source: BotSource, now: number, state?: CoopMessage<"state.update">) {
+    if (source.instanceId === undefined && source.characterId === undefined && source.sessionId === undefined) return true;
+    const latest = evidence(source, now);
+    if (!latest) return false;
+    const { native, sample } = latest;
+    return !state || (native.map_id === state.payload.mapId && native.scene_generation === state.payload.sceneGeneration &&
+      sample.sample_seq === state.sequence && sample.eligible === true &&
+      sample.request_id === state.payload.coordination.request_id && sample.goal_id === state.payload.coordination.goal_id);
+  }
+  function supportVisible(state: CoopMessage<"state.update">, now: number) {
+    const latest = evidence(state.source, now);
+    if (!latest) return;
+    const { native, party, bot, sample } = latest;
+    const { mapId, sceneGeneration, coordination: c } = state.payload;
+    // Synchronized publishers can be one disk sample ahead of the ACK. The new
+    // sample can veto the old observation, but cannot extend or replace it.
+    const stamp = Math.floor(bot.stamp);
+    const advanced = sample.sample_seq === state.sequence + 1;
+    if (advanced) {
+      if (stamp <= state.observedAt || stamp > now || !validateEvent("state.update", {
+        ...state, payload: { ...state.payload, support: bot.data.support },
+      }, { binding: state.source, now }).ok) return;
+    } else if (stamp !== state.observedAt || sample.sample_seq !== state.sequence) return;
+    const published = sample.visible_ids;
+    if (native.map_id !== mapId || native.scene_generation !== sceneGeneration ||
+        bot.data.map_id !== mapId || bot.data.scene_generation !== sceneGeneration ||
+        sample.policy !== "auto" || sample.party_status !== "joined" || sample.party_id !== c.party_id ||
+        sample.party_generation !== c.party_generation || !sameIds(sample.party_member_ids, c.party_member_ids) ||
+        sample.players_complete !== true || !Array.isArray(published) ||
+        (advanced ? !published.every(id => Number.isSafeInteger(id) && id > 0) : !sameIds(published, c.visible_ids)) ||
+        !fields(party) || party.status !== "joined" || party.id !== c.party_id || party.generation !== c.party_generation ||
+        !sameIds(party.member_ids, c.party_member_ids) || native.players_complete !== true || !Array.isArray(native.players)) return;
+    const ids: number[] = [];
+    for (const player of native.players) {
+      if (!fields(player) || typeof player.character_id !== "number" ||
+          !Number.isSafeInteger(player.character_id) || player.character_id <= 0) return;
+      ids.push(player.character_id);
+    }
+    return { advanced, sees: (id: number) => seesOnce(ids, id) && seesOnce(published, id) };
+  }
+  return { binding, characterId, current, matches, supportVisible };
 }

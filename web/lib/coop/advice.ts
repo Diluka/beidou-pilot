@@ -6,26 +6,31 @@ export type SharedAdvice = {
 };
 
 // Only validated state publications reach here. Never use presence or arrival time as evidence.
-export function candidate(state: Snapshot) {
+export function partyObservation(state: Snapshot) {
   const { coordination: c } = state.payload;
   const roster = c.party_member_ids;
-  if (!c.eligible || c.policy !== "auto" || !c.request_id || !c.goal_id ||
-      c.party_status !== "joined" || !c.party_id || !c.party_generation ||
+  if (c.policy !== "auto" || c.party_status !== "joined" || !c.party_id || !c.party_generation ||
       !roster?.includes(c.character_id) || new Set(roster).size !== roster.length ||
-      !c.players_complete || !c.visible_ids || c.terrain_left == null || c.terrain_right == null ||
+      !c.players_complete || !c.visible_ids) return;
+  return { state, roster: roster.toSorted((a, b) => a - b).join(","), visible: c.visible_ids };
+}
+
+export function candidate(state: Snapshot) {
+  const { coordination: c } = state.payload;
+  if (!c.eligible || !c.request_id || !c.goal_id || c.terrain_left == null || c.terrain_right == null ||
       c.terrain_left >= c.terrain_right ||
       (c.applied && c.applied.result !== "released" && c.applied.result !== "expired" &&
         !(c.applied.result === "rejected" && typeof c.applied.lease_until_ms === "number" &&
           c.applied.lease_until_ms <= state.observedAt))) return;
-  return { state, roster: roster.toSorted((a, b) => a - b).join(","), visible: c.visible_ids };
+  return partyObservation(state);
 }
 
-function seesOnce(visible: number[], id: number) {
+export function seesOnce(visible: number[], id: number) {
   const index = visible.indexOf(id);
   return index >= 0 && index === visible.lastIndexOf(id);
 }
 
-export type Observation = NonNullable<ReturnType<typeof candidate>>;
+export type Observation = NonNullable<ReturnType<typeof partyObservation>>;
 
 export function sharedAdvice(self: Observation, peers: Iterable<{ observation?: Observation }>, now: number,
   current?: (state: Snapshot, now: number) => boolean): SharedAdvice | undefined {

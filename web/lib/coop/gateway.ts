@@ -5,9 +5,13 @@ import { expectedOrigin } from "../remote-path.mjs";
 import type { SharedAdvice } from "./advice.ts";
 import { authenticateBot, botNetwork, hasWorkbench } from "./bindings.ts";
 import { UPSTREAM_EVENTS, validateEvent, type BotSource, type CoopEvent, type CoopMessage, type MissionContext } from "./protocol.ts";
+import type { SupportReply, SupportVisible } from "./support.ts";
 import { parseView, subscribeView } from "./views.ts";
 
-type Ack = { ok: boolean; code?: string; cursor?: number; committed?: number[]; cursors?: Record<string, number>; advice?: SharedAdvice };
+type Ack = {
+  ok: boolean; code?: string; cursor?: number; committed?: number[]; cursors?: Record<string, number>;
+  advice?: SharedAdvice; support?: SupportReply;
+};
 export type GatewayRuntime = {
   onBot(event: CoopEvent, message: CoopMessage): Promise<Ack>;
   onDisconnect(source: BotSource): void;
@@ -16,6 +20,7 @@ export type GatewayRuntime = {
 export type Gateway = {
   serverId: string;
   current?(state: CoopMessage<"state.update">, now: number): boolean;
+  supportVisible?: SupportVisible;
   send(event: CoopEvent, message: CoopMessage): boolean;
   close(): Promise<void>;
 };
@@ -180,14 +185,20 @@ export function attachGateway(server: HttpServer, runtime: GatewayRuntime, { roo
     });
   });
 
+  function connected(source: BotSource) {
+    const peer = peers.get(room(source));
+    if (peer?.synced && peer.source.sessionId === source.sessionId && peer.source.runId === source.runId &&
+        peer.source.instanceId === source.instanceId && peer.source.characterId === source.characterId &&
+        peer.machine.current()) return peer.machine;
+  }
+
   return {
     serverId,
     current(state, now) {
-      const source = state.source;
-      const peer = peers.get(room(source));
-      return !!peer?.synced && peer.source.sessionId === source.sessionId && peer.source.runId === source.runId &&
-        peer.source.instanceId === source.instanceId && peer.source.characterId === source.characterId &&
-        !!peer.machine.current() && peer.machine.matches(source, now, state);
+      return connected(state.source)?.matches(state.source, now, state) ?? false;
+    },
+    supportVisible(state, now) {
+      return connected(state.source)?.supportVisible(state, now);
     },
     send(event, message) {
       if ((event !== "assignment.update" && event !== "assignment.cancel") || !("target" in message)) return false;

@@ -10,7 +10,7 @@ from . import FRESH_MS
 def _line(state: JsonObject, ack: JsonObject, now: int) -> str:
     advice = ack.get("advice")
     if (
-        ack.keys() != {"ok", "advice"}
+        ack.keys() - {"support"} != {"ok", "advice"}
         or ack["ok"] is not True
         or not isinstance(advice, dict)
         or advice.keys() != {"kind", "forMessage", "peerId", "observedAt", "expiresAt"}
