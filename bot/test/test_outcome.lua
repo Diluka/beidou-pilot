@@ -6,7 +6,7 @@ local observations = require("lib.hunt.observations")
 local actor = {id = 29, level = 80, job = 231, hp = 900, max_hp = 900, mp = 500, max_mp = 550,
     x = 750, y = -200, on_ground = true, on_rope = false, action_idle = true,
     skills_complete = true, skills = {["2301002"] = {level = 30, resource = {mpCon = 24, mobCount = 6}}},
-    buffs_status = "ok", buffs = {}, party = {status = "joined", id = 80, generation = 1, member_ids = {29, 30, 31}}}
+    buffs_status = "ok", buffs = {}, party = {status = "joined", id = 80, generation = 1, member_ids = {29, 30, 31, 34}}}
 local world = {ready = true, map_id = 101, scene_generation = 4, character = actor}
 local plan = {actor = 29, unknown = {}, cooldown = {}, report = {}, catalog = {skills = {[2301002] = {[30] = {mpCon = 24}}}}}
 local manager = {condition = plan, sessions = {}, active_request = {
@@ -14,7 +14,8 @@ local manager = {condition = plan, sessions = {}, active_request = {
 local ctx = {
     tick = {script_id = "me", time = 10}, state = {bot_root = "memory", coordination = {sample_seq = 8}},
     game = {character = actor, world = world, scene = {players_complete = true, players = {
-        {character_id = 30, x = 800, y = -200}, {character_id = 31, x = 810, y = -200}}},
+        {character_id = 30, x = 800, y = -200}, {character_id = 31, x = 810, y = -200},
+        {character_id = 34, x = 820, y = -200}}},
         inventory = {status = "ok", checksums_valid = true, items = {}, equipped = {{slot = -11, item_id = 1372016}}}},
     shared = {read = function() end},
 }
@@ -31,6 +32,9 @@ io.open = function(path)
             report = report .. ("peer %d peer-%d 9 3 %d %d %d 800 -200 hunt %d 1000 5 50 0\n")
                 :format(id, id, seq, ms - 100, ms + 2400, hp)
         end
+        -- 废矿第一笔：龙骑生命增加 22 的同时，上限变为原来的 1.6 倍。
+        report = report .. ("peer 34 peer-34 9 3 %d %d %d 820 -200 hunt %s 5 50 0\n")
+            :format(seq, ms - 100, ms + 2400, seq == 8 and "5528 5550" or "5550 8880")
         return {read = function() return report end, close = function() end}
     end
     assert(path == "memory/hunt.jsonl" or path == "memory/events.jsonl")
@@ -63,23 +67,25 @@ sample(10.3)
 actor.buffs = {{stat = "WDEF"}, {stat = "SEAL", disease = true}, {stat = "BOOSTER", value = -2}}
 line = sample(11)
 assert(has(line, '"buff_stats":["BOOSTER","WDEF"]'))
-assert(count(line, '"status":"submitted"') == 2 and not has(line, '"hp_after"'))
+assert(count(line, '"status":"submitted"') == 3 and not has(line, '"hp_after"'))
 assert(has(line, '"target_session":"peer-30"') and has(line, '"target_session":"peer-31"'))
 for _, field in ipairs({'"cast":1', '"elapsed_ms":200,', '"skill":2301002', '"kind":"restore_hp"', '"mp_cost":24',
-    '"target_scene":9', '"target_party_generation":3', '"before_ms":9900', '"before_seq":8', '"missing_hp":650'}) do
-    assert(count(line, field) == 2, field)
+    '"target_scene":9', '"target_party_generation":3', '"before_ms":9900', '"before_seq":8'}) do
+    assert(count(line, field) == 3, field)
 end
+assert(count(line, '"missing_hp":650') == 2 and has(line, '"missing_hp":22'))
 ctx.state.coordination.sample_seq = 9
 ctx.tick.time, action.dispatched = 12, true
 receiver.check(plan, ctx, manager, world)
 actor.buffs_status = "unavailable"
 line = sample(12)
 assert(not has(line, "buff_stats") and not has(line, "submitted"))
-assert(count(line, '"cast":1') == 2 and count(line, '"elapsed_ms":200,') == 2)
-assert(count(line, '"after_ms":11900') == 2 and count(line, '"after_seq":9') == 2)
-assert(count(line, '"dispatched":true') == 2 and plan.report.support.attribution == "unknown")
+assert(count(line, '"cast":1') == 3 and count(line, '"elapsed_ms":200,') == 3)
+assert(count(line, '"after_ms":11900') == 3 and count(line, '"after_seq":9') == 3)
+assert(count(line, '"dispatched":true') == 3 and plan.report.support.attribution == "unknown")
 assert(has(line, '"status":"observed","target":30') and has(line, '"hp_after":700'))
 assert(has(line, '"status":"unchanged","target":31') and has(line, '"hp_after":350'))
+assert(has(line, '"status":"unknown","target":34') and has(line, '"hp_after":5550'), "上限变化不能判为恢复或无改善")
 assert(not has(sample(13), "assists"))
 
 local function submit(t, session)
