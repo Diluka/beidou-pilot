@@ -558,6 +558,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - `tools/hunt-stats dev/NAME` 只读显示该工作台新版 Hunt 的[收益、时间分布、平台驻留与移动历史](HUNT_ANALYSIS.md)。无需启动协调器或 Web；按指标单独计算有效时间，不把角色总经验归因于击杀。
 - 新版移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
 - 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
+- `quick idle` 在投递前遇到过期的原生桥快照时，最多多等半秒读取新快照。仍须核实本次运行、角色与当前主控，不使用旧值，也不重发停令。持续过期时会报错，不能据此认为狩猎已停止。
 - `quick idle` 不退出客户端，也不启动新主控。没有活动主控且已确认当前角色待命和放键时，返回 `status=idle, manager_running=false`。若没有执行会话但观察器未确认待命，返回 `idle_not_confirmed`，`details.reason=no_active_session`。已有交接占用输入时会明确拒绝，不能据此认为旧目标已取消。
 
 如果只需移动到指定地点，可单独使用快捷移动：

@@ -17,8 +17,24 @@ from .control_lease import atomic_write_text
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
 
 
-def _current_context(backend: Backend):
-    state, character = quick_observe(backend)
+def _current_context(backend: Backend, *, stopping: bool = False):
+    # 长帧可能让停止在读取身份时就被拒。只等新快照，不能重放邮箱写入或未确认的停止。
+    deadline = time.monotonic() + 0.5 if stopping else None
+    while True:
+        try:
+            state, character = quick_observe(backend)
+            break
+        except ClientError as error:
+            if deadline is None or error.code != "stale_bridge_state":
+                raise
+            age = error.details.get("age_seconds")
+            if not isinstance(age, (int, float)) or age <= 0:
+                raise
+            if time.monotonic() + 0.05 > deadline:
+                raise
+            time.sleep(0.05)
+    if stopping and state["run_id"] != backend.runtime.run_id:
+        raise ClientError("bridge_identity_changed", "运行会话已变化，未请求待命。")
     observed = backend.read("observe")
     actor = observed.get("character")
     if observed.get("native_values_valid") is not True or not isinstance(actor, dict):
@@ -199,7 +215,7 @@ def quick_idle(backend: Backend) -> JsonObject:
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
     with control(backend, "quick idle"):
-        state, _observed, character = _current_context(backend)
+        state, _observed, character = _current_context(backend, stopping=True)
         active = _active_scripts(state)
         if not active:
             # 主控退出后不能由缓存的目标判断待命；只认本次运行的原生角色、命令和全部会话。

@@ -285,7 +285,7 @@ flows:
       - {id: list-result, kind: decision, name: 任务列表有没有可选项, summary: 列表为空或查询失败时给出对应提示，可刷新重试。}
       - {id: choose-quest, kind: action, name: 搜索并选择任务后点执行, summary: 可用名称或编号查找；读取与选择均不改变游戏状态。}
       - {id: request, kind: action, name: 核对托管权限和运行条件, summary: 任务执行、复活和跨图分别检查开关，关闭时说明原因。停止始终可请求。, concept: companion-bot.permissions}
-      - {id: stop, kind: decision, name: 当前主控是否唯一且可接收停止？, summary: 旧镜像或无法识别的占用不接收新目标，先核对工作台会话。}
+      - {id: stop, kind: decision, name: 当前主控是否唯一且可接收停止？, summary: 旧镜像或无法识别的占用不接收新目标，先核对工作台会话。, notes: 停止投递前若桥快照过期，最多多等半秒读新快照。只认本轮角色和当前主控，不凭过期信息确认，也不重发停令。}
       - {id: idle, kind: decision, name: 主控退出后能确认待命吗？, summary: 仅当本角色动作空闲、命令已结束或空闲、全部动作会话终止且释放控制、没有持键时确认。}
       - {id: supply-handoff, kind: decision, name: 本角色的唯一主控是否就绪？, summary: 由客户端核对当前角色与活动主控，确认后只提交一次。}
       - {id: supply-agent, kind: action, name: 盘点全部适用物资，按缺口补货, summary: 已在自动补给时加入本轮，不另开一单。, concept: agent-care.supply}
