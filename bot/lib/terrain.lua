@@ -1006,13 +1006,22 @@ local function plan(graph, from_index, to_index, options, all_landings)
         for _, rope in ipairs(ropes) do
             local launch_x = math.max(source.left, math.min(source.right, rope.x))
             local gap = math.abs(rope.x-launch_x)
-            local directional = gap > 6 and gap <= 70 and directional_launch(source, nil, from, nil,
+            local direct = graph.supported_edges and 10 or 6
+            local directional = gap > direct and gap <= 70 and directional_launch(source, nil, from, nil,
                 launch_x, rope.x, 0, walls, speed, math.min(model.jump_rise,max_jump_height), "rope_grab") or nil
+            if graph.supported_edges and directional and not directional.unavailable then
+                -- 侧抓只在下降段生效。高速靠近时让绳轴落在顶点之后，保留原助跑走廊。
+                local early = math.min(speed * apex_time, math.abs(rope.x - directional.start_x) - 12)
+                if early > math.abs(rope.x - directional.launch_x) then
+                    directional.launch_x = rope.x - directional.sign * early
+                    directional.runup_distance = math.abs(directional.start_x - directional.launch_x)
+                end
+            end
             local corridor_launch_x = directional and directional.launch_x or launch_x
             local launch_y = height_range(source, corridor_launch_x, corridor_launch_x, true)
             local horizontal = math.abs(rope.x - corridor_launch_x)
             local horizontal_limit = 70 + math.abs(corridor_launch_x-launch_x)
-            if launch_y and horizontal <= horizontal_limit then
+            if launch_y and horizontal <= horizontal_limit and not (graph.supported_edges and directional and directional.unavailable) then
                 local span_left, span_right = math.min(corridor_launch_x, rope.x), math.max(corridor_launch_x, rope.x)
                 local grab_rise = round_trip and max_rise or model.jump_rise
                 local apex_y = launch_y - grab_rise
@@ -1451,7 +1460,14 @@ local function plan(graph, from_index, to_index, options, all_landings)
     end
     -- Apply the reference preference within each existing rope phase.
     local path, selected, selected_rope
-    if prefer_fall then path, selected, selected_rope = search_route(true) end
+    if prefer_fall and supported and has_reference_edges then
+        -- 新执行体先找参考范围内的路径，即使需要向下离绳，也优于明知超程的直接横跳。
+        path, selected, selected_rope = search(true, true)
+        if not path then path, selected, selected_rope = search(false, true) end
+        if not path then path, selected, selected_rope = search(true, false) end
+        if not path then path, selected, selected_rope = search(false, false) end
+        if not path then return nil, "no_path" end
+    elseif prefer_fall then path, selected, selected_rope = search_route(true) end
     if not path then path, selected, selected_rope = search_route(false) end
     if path then
         for _, edge in ipairs(path) do edge.cost = nil end
