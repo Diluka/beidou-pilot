@@ -37,6 +37,13 @@ test("双目标施放、重传、同期用药和净恢复均不增加可归因�
   assert.deepEqual(b.buffs, [{ stat: "ACC", bothEndsMs: 2000 }]);
 });
 
+test("协作交接不抹去同轮回读，交接区间仍不累计资源或经验", () => {
+  const [r] = auditHunts([[{ ...actor[0], policy: "free" }, { ...actor[1], phase: "paused" }], receiver]);
+  assert.equal(r.assists[0].result, "observed");
+  assert.equal(r.unmatched, 0);
+  assert.equal(r.mpNet, null);
+});
+
 test("角色换场、断样、升级与目标重连不串联", () => {
   for (const issue of [{ gap: true }, { level: 21 }, { seq: 6 }, { party_generation: 10 }]) {
     const [a] = auditHunts([[actor[0], { ...actor[1], ...issue }], receiver]);

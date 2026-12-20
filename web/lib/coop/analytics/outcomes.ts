@@ -21,6 +21,15 @@ function comparable(a: HuntSample, b: HuntSample) {
   return a.level !== undefined && a.level === b.level && continuous(a, b, b.elapsed_ms - a.elapsed_ms);
 }
 
+// Handing off a zone breaks the yield comparison, not the identity of an in-flight receipt.
+// Keep this weaker continuity local to readbacks; it never contributes to a rate or total.
+function receiptContinuous(a: HuntSample, b: HuntSample) {
+  const dt = b.elapsed_ms - a.elapsed_ms;
+  return !b.gap && b.seq === a.seq + 1 && dt > 0 && dt <= 2500 && b.ts_ms >= a.ts_ms &&
+    Math.abs(b.ts_ms - a.ts_ms - dt) < 1000 && a.level !== undefined && a.level === b.level &&
+    a.party_id === b.party_id && a.party_generation === b.party_generation && a.roster === b.roster;
+}
+
 // Use an enclosing window, not the nearest timestamp: the wall clock is rounded down.
 // The receiver's own bag delta and status are context only, not an extra heal.
 function receipt({ point, result, completed }: Entry, peers: Map<number, HuntSample[]>) {
@@ -53,7 +62,7 @@ function receipt({ point, result, completed }: Entry, peers: Map<number, HuntSam
   for (let i = start; i <= end; i++) {
     const p = points[i], prev = points[i - 1];
     if (p.party_generation !== result.target_party_generation || p.party_id !== point.party_id || p.roster !== point.roster ||
-        (i > start && (!comparable(prev, p) || Math.abs(p.ts_ms - prev.ts_ms - (p.elapsed_ms - prev.elapsed_ms)) >= 1000))) {
+        (i > start && !receiptContinuous(prev, p))) {
       return { reason: "receiver_gap" };
     }
     if (i > start) {
@@ -83,7 +92,7 @@ function audit(points: HuntSample[], peers: Map<number, HuntSample[]>) {
   const calls = new Map<string, Entry>();
   const casts = new Set<number>();
   let buffCoveredMs = 0, mpCoveredMs = 0, mpNet = 0, dropped = 0, unmatched = 0;
-  let decisionCount = 0, missingIntervals = 0, instrumentedSamples = 0;
+  let decisionCount = 0, missingIntervals = 0, instrumentedSamples = 0, receiptSegment = 0;
   const decisions = [];
   const returns = [];
   let lastGround: HuntSample | undefined;
@@ -91,6 +100,7 @@ function audit(points: HuntSample[], peers: Map<number, HuntSample[]>) {
   let returnCount = 0;
   for (const [i, p] of points.entries()) {
     const prev = points[i - 1], next = points[i + 1];
+    if (prev && !receiptContinuous(prev, p)) receiptSegment++;
     if (p.max_hp !== undefined || p.verdict || p.assists) instrumentedSamples++;
     if (prev && comparable(prev, p)) {
       const dt = p.elapsed_ms - prev.elapsed_ms;
@@ -139,9 +149,9 @@ function audit(points: HuntSample[], peers: Map<number, HuntSample[]>) {
       const key = `${action.cast}:${action.target}`;
       const old = calls.get(key);
       if (action.status === "submitted") {
-        if (!old) calls.set(key, { action, point: p, segment: missingIntervals });
+        if (!old) calls.set(key, { action, point: p, segment: receiptSegment });
         casts.add(action.cast);
-      } else if (!old || old.segment !== missingIntervals || old.action.skill !== action.skill || old.action.kind !== action.kind ||
+      } else if (!old || old.segment !== receiptSegment || old.action.skill !== action.skill || old.action.kind !== action.kind ||
           old.action.elapsed_ms !== action.elapsed_ms || old.action.target_session !== action.target_session ||
           old.action.target_scene !== action.target_scene || old.action.target_party_generation !== action.target_party_generation ||
           old.action.before_seq !== action.before_seq || old.action.before_ms !== action.before_ms ||
