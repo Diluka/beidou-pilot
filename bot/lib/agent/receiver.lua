@@ -31,7 +31,7 @@ local function observe(ctx, world, request)
     local party, by_id = {}, {}
     for _, p in pairs(report.peers) do
         local player = visible[p.character_id]
-        if player and player.x and player.y and p.hp and p.states then
+        if player and player.x and player.y and p.states then
             p.id, p.kind, p.present = p.character_id, "party", true
             p.report_x, p.report_y, p.x, p.y = p.x, p.y, player.x, player.y
             party[#party + 1], by_id[p.id] = p, p
@@ -49,6 +49,7 @@ local function result(self, ctx, action, before, after, status)
     local event = {id = action.id, level = action.level, status = status, target_id = before.id,
         session_id = before.session_id, sequence = before.sequence, hp_before = before.hp, missing_hp = before.missing_hp,
         hp_after = after and after.hp, after_sequence = after and after.sequence, chance = action.chance,
+        dispatched = action.dispatched,
         disease = before.cleanses and next(before.cleanses), attribution = "unknown"}
     self.report.support = event
     io_module.event(ctx, "agent/support", event)
@@ -65,7 +66,7 @@ function M.check(self, ctx, state, world)
     for id, before in pairs(action.receivers) do
         local p = same and scene.by_id[id]
         local status
-        if p and p.session_id == before.session_id and p.scene_generation == before.scene_generation
+        if p and p.hp and p.session_id == before.session_id and p.scene_generation == before.scene_generation
             and p.party_generation == before.party_generation and p.sequence > before.sequence and p.observed_ms > action.sent_ms then
             local improved = p.hp > before.hp and p.max_hp == before.max_hp
             if action.chance then
@@ -105,12 +106,16 @@ local function offer(scene, cap, option)
         local effect = cap.action.effects[i]
         if branch.kind ~= "damage" then
             for _, row in ipairs(branch.targets) do
+                local p = scene.by_id[row.id]
+                if branch.kind == "attribute" then
+                    local old = p.states["buff:" .. branch.stat]
+                    local box = effect.geometry
+                    local x, y = (p.report_x or p.x) - scene.actor.x, (p.report_y or p.y) - scene.actor.y
+                    local possible = row.status ~= "outside" or x >= box.min_x and x <= box.max_x
+                        and y >= box.min_y and y <= box.max_y
+                    if possible and old and (not old.value or old.value > effect.strength.value) then return nil, "conflict" end
+                end
                 if row.status == "inside" then
-                    local p = scene.by_id[row.id]
-                    if branch.kind == "attribute" then
-                        local old = p.states["buff:" .. branch.stat]
-                        if old and (not old.value or old.value > effect.strength.value) then return nil, "conflict" end
-                    end
                     if row.kind == "party" and (row.max_gain or 0) > 0 then
                         -- 本端当前点和队友自报点都须在已核验的原框内。不能把在途坐标当作已到位。
                         local box = effect.geometry
@@ -130,7 +135,7 @@ local function offer(scene, cap, option)
     if not next(recipients) then return end
     local first = cap.action.effects[1]
     local action = {kind = "skill", id = cap.id, priority = 2}
-    if option then action.effects, action.cooltime = option.effects, option.cooltime end
+    if option then action.effects, action.cooltime, action.duration = option.effects, option.cooltime, option.duration end
     action.receivers, action.level, action.sent_ms = recipients, cap.level, scene.wall
     action.request_id, action.scene_generation = scene.request_id, scene.scene_generation
     action.party_id, action.party_generation = scene.party_id, scene.party_generation
