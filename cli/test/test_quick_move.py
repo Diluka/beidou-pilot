@@ -28,6 +28,72 @@ class QuickMoveTests(unittest.TestCase):
         observed = observed or self.observed
         return state, observed, {"id": char_id, "action_idle": True}
 
+    def test_idle_waits_for_fresh_identity_before_single_stop(self):
+        self.backend.runtime = SimpleNamespace(run_id="run", character_id=7)
+        self.backend.read = lambda _: self.observed
+        stale = ClientError("stale_bridge_state", "长帧", {"age_seconds": 1.1255})
+        state = dict(self.agent_state, instance_id="instance", run_id="run", ready=True, character={"id": 7})
+
+        def publish(queue, kind, request_id, _created, session_id, cid):
+            self.assertEqual((kind, session_id, cid), ("stop", "session", 7))
+            (queue / "done" / request_id).write_text("ok\n")
+
+        with (
+            patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()),
+            patch("beidou_pilot.quick_mailbox.BridgeClient.snapshot", side_effect=[stale, state]) as read,
+            patch("beidou_pilot.quick_move.time.sleep") as sleep,
+            patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish) as sent,
+        ):
+            self.assertEqual(quick_idle(self.backend)["status"], "idle")
+            self.assertEqual(read.call_count, 2)
+            sleep.assert_called_once_with(0.05)
+            sent.assert_called_once()
+            read.side_effect = [state]
+            sent.side_effect = stale
+            with self.assertRaises(ClientError):
+                quick_idle(self.backend)
+            self.assertEqual(sent.call_count, 2)
+
+    def test_idle_cannot_follow_replacement_or_wait_forever(self):
+        self.backend.runtime = SimpleNamespace(run_id="run", character_id=7)
+        self.backend.read = lambda _: self.observed
+        stale = ClientError("stale_bridge_state", "长帧", {"age_seconds": 1.15})
+        state = dict(self.agent_state, instance_id="instance", run_id="run", ready=True, character={"id": 7})
+        for readings, code, ticks in (
+            ([stale, stale], "stale_bridge_state", [0, 0, 0.5]),
+            ([ClientError("stale_bridge_state", "未来", {"age_seconds": -1})], "stale_bridge_state", [0]),
+            ([stale, dict(state, run_id="next")], "bridge_identity_changed", [0, 0]),
+            ([stale, dict(state, instance_id="other")], "bridge_identity_changed", [0, 0]),
+            ([stale, dict(state, character={"id": 8})], "character_changed", [0, 0]),
+            ([stale, dict(state, ready=False)], "character_unavailable", [0, 0]),
+            ([stale, dict(state, scripts=[], held_keys=[39], character={"id": 7, "action_idle": True})],
+             "idle_not_confirmed", [0, 0]),
+        ):
+            with (
+                self.subTest(code=code, readings=readings),
+                patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()),
+                patch("beidou_pilot.quick_move.time.monotonic", side_effect=ticks),
+                patch("beidou_pilot.quick_move.time.sleep"),
+                patch("beidou_pilot.quick_mailbox.BridgeClient.snapshot", side_effect=readings),
+                patch("beidou_pilot.quick_move.publish_quick_command") as sent,
+            ):
+                with self.assertRaises(ClientError) as error:
+                    quick_idle(self.backend)
+                self.assertEqual(error.exception.code, code)
+                sent.assert_not_called()
+
+    def test_target_read_does_not_wait_on_stale_snapshot(self):
+        stale = ClientError("stale_bridge_state", "长帧", {"age_seconds": 1.15})
+        with (
+            patch("beidou_pilot.quick_mailbox.BridgeClient.snapshot", side_effect=stale) as read,
+            patch("beidou_pilot.quick_move.time.sleep") as sleep,
+            self.assertRaises(ClientError) as error,
+        ):
+            quick_targets(self.backend)
+        self.assertIs(error.exception, stale)
+        read.assert_called_once()
+        sleep.assert_not_called()
+
     def test_manager_importing_scheduler_receives_map_and_stop_not_the_workers(self):
         manager = self.agent_state["scripts"][0]
         manager["modules"].append({"name": "lib.agent.scheduler"})
