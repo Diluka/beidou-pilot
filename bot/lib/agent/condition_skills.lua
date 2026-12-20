@@ -87,7 +87,7 @@ end
 -- StatEffect.calcMPChange：魔力激化对增益也生效；观察不全时不能把缺失的被动当作未学。
 local amplification =
     { [211] = 2110001, [212] = 2110001, [221] = 2210001, [222] = 2210001, [1211] = 12110001, [1212] = 12110001 }
-local function mp_percent(character, skills, active)
+function M.mp_percent(character, skills, active)
     if active.INFINITY then return 0 end
     local id = amplification[character.job]
     if not id then return 100 end
@@ -96,6 +96,37 @@ local function mp_percent(character, skills, active)
     if passive.level == 0 then return 100 end
     local row = skills[id] and skills[id][passive.level]
     if row and (row.x or 0) >= 100 then return row.x end
+end
+
+function M.rule(id)
+    return rules[id]
+end
+
+function M.base_mp(id, row)
+    if rules[id] and rules[id].effects.INFINITY and (row.mpCon == nil or row.mpCon == 0) then return 0 end
+    if row.mpCon and row.mpCon > 0 then return row.mpCon end
+end
+
+function M.stat_value(stat, field, row)
+    local value = field == 1 and 1 or row[field]
+    if stat == "BOOSTER" then
+        if value and value < 0 then return value end -- 攻速等级越低越快。
+    elseif value and value > 0 then
+        if stat ~= "SHARP_EYES" then return value end
+        if (row.y or 0) > 0 then return value << 8 | row.y end
+    end
+end
+
+function M.mp_cost(mp, percent, active)
+    if mp == 0 then return 0 end
+    if not percent then return end
+    mp = mp * percent // 100
+    if active.CONCENTRATE then
+        local reduction = active.CONCENTRATE.value
+        if not reduction or reduction < 0 or reduction > 100 then return end
+        mp = mp - mp * reduction // 100
+    end
+    return mp
 end
 
 local function candidate(id, rule, row, character, active, percent, hp_floor)
@@ -127,26 +158,15 @@ local function candidate(id, rule, row, character, active, percent, hp_floor)
     end
 
     -- 只有终极无限的原版等级没有 mpCon，不能将其他技能的缺失成本按免费处理。
-    local mp = row.mpCon or (rule.effects.INFINITY and 0)
-    if not mp or mp < 0 or (mp == 0 and not rule.effects.INFINITY) then return end
-    if mp > 0 then
-        if not percent then return end
-        mp = mp * percent // 100
-        if active.CONCENTRATE then mp = mp - mp * active.CONCENTRATE.value // 100 end
-    end
-    if mp > character.mp then return end
+    local mp = M.base_mp(id, row)
+    if not mp then return end
+    mp = M.mp_cost(mp, percent, active)
+    if not mp or mp > character.mp then return end
 
     local effects = {}
     for stat, field in pairs(rule.effects) do
-        local value = field == 1 and 1 or row[field]
-        if stat == "BOOSTER" then
-            if not value or value >= 0 then return end -- 攻速等级越低越快，保留原始负值。
-        elseif not value or value <= 0 then
-            return
-        elseif stat == "SHARP_EYES" then
-            if (row.y or 0) <= 0 then return end
-            value = value << 8 | row.y
-        end
+        local value = M.stat_value(stat, field, row)
+        if not value then return end
         effects[stat] = value
     end
     return {
@@ -174,7 +194,7 @@ function M.candidates(character, catalog, active, inventory, hp_floor)
         return result
     end
     local weapon = weapon_type(inventory)
-    local percent = mp_percent(character, catalog.skills, active)
+    local percent = M.mp_percent(character, catalog.skills, active)
     for key, learned in pairs(character.skills) do
         local id = tonumber(key)
         local rule = rules[id]
