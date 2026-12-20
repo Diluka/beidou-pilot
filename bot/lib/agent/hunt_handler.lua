@@ -6,6 +6,7 @@ local orders = require("lib.agent.hunt_order")
 local terrain = require("lib.terrain")
 local movement_graph = require("lib.movement.graph")
 local skills = require("lib.combat.skills")
+local hunt_effects = require("lib.combat.hunt_effects")
 local mob_filter = require("lib.combat.mob_filter")
 local fields = require("lib.hunt.fields")
 local band = require("lib.hunt.band")
@@ -361,6 +362,9 @@ local function direct(goal, env)
     if goal.recheck_at then return pause(goal, env, "executor_recheck") end
     if world.monsters_complete ~= true or not world.mobs then return pause(goal, env, "monsters_incomplete") end
     local loadout, reason = skills.loadout(c, world.inventory_info, spec)
+    if not loadout then
+        loadout, reason = hunt_effects.fallback(s, world, spec, env.character, hunt_effects.path(env), reason)
+    end
     if not loadout then
         if skills.stop_reason(env.bot_root, reason) then return reason end
         return pause(goal, env, reason)
