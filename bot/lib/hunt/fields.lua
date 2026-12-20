@@ -358,7 +358,7 @@ function M.scan(graph, world, shot, options)
                         and peer.y >= candidate.top and peer.y <= candidate.bottom
                 end
                 -- 有站位样本时不能按怪数裁掉另一处实收更高的小群。
-                if options.best_only and not options.heat and not options.peer then
+                if options.best_only and not options.heat and not options.peer and not options.compare_team then
                     if not result[1] or before(candidate, result[1]) then result[1] = candidate end
                     if result[1].eta == 0 then minimum = math.max(minimum, result[1].score / 2) end
                 else
@@ -369,6 +369,7 @@ function M.scan(graph, world, shot, options)
         ::continue::
     end
     table.sort(result, before)
+    if options.compare_team then options.candidates = result end
     if options.best_only and (options.heat or options.peer) then
         local best = options.heat and rotation.best(result) or result[1]
         if best and options.peer and not options.band and not best.shared then

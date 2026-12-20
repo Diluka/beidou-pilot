@@ -13,6 +13,7 @@ local band = require("lib.hunt.band")
 local advice = require("lib.hunt.advice")
 local rotation = require("lib.hunt.rotation")
 local position = require("lib.hunt.position")
+local redistribute = require("lib.hunt.redistribute")
 local opportunity = require("lib.hunt.opportunity")
 local M = {}
 
@@ -53,6 +54,7 @@ end
 local function issue(goal, env, phase, reason, field)
     local s, spec = goal.runtime, goal.spec
     s.version = s.version + 1
+    s.shift_probe = nil
     local order = {
         goal_id = goal.id, request_id = spec.request_id, movement_id = goal.tasks[1], combat_id = goal.tasks[2],
         map_id = spec.map_id, scene_generation = spec.scene_generation, version = s.version,
@@ -113,7 +115,19 @@ local function select_field(goal, env, world, shot, options, reason)
     options.heat = options.heat or rotation.read(goal, env)
     options.peer = advice.current(goal, env)
     options.best_only, options.target_scope = true, "primary"
+    local facts = not shot.projection_only and redistribute.scene(goal, env, world)
+    options.compare_team = facts and true
     local best = fields.scan(s.graph, world, shot, options)[1]
+    if best and facts then
+        local alternative = redistribute.compare(goal, env, world, best, options.candidates, facts, "select")
+        if alternative then
+            reason = redistribute.remember(s, env, s.field, alternative)
+            best = alternative
+        elseif s.departure and env.real_now < s.departure.until_time and best.platform == s.departure.platform
+            and best.left <= s.departure.right and best.right >= s.departure.left then
+            best.selection_basis, s.departure = "return_demand", nil
+        end
+    end
     if not best and s.band and s.band.assist_px and s.band.assist_px > 0 then
         options.target_scope = "edge"
         best = fields.scan(s.graph, world, shot, options)[1]
@@ -191,12 +205,27 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
     if move.can_redirect and (fight.can_engage or move.phase == "arrived") then
         return issue(goal, env, "fight", "field_selected", current)
     end
-    options.min_count, options.target_scope = current.count, current.target_scope
+    local facts = move.can_redirect and current.target_scope ~= "edge" and not shot.projection_only
+        and redistribute.scene(goal, env, world)
+    options.min_count, options.target_scope = not facts and current.count or nil, current.target_scope
     current.score = fields.score(current, s.graph, world.character, here, options.direction)
     -- 有可比实收依据的转场不因途中一波怪折返；清空、受阻或站位风险仍会重新选场。
     local better
-    if not (s.field.selection_basis and destination and destination.rate) then
-        better = challenger(current, fields.scan(s.graph, world, shot, options), destination)
+    local anchored = s.field.selection_basis == "exp_yield" and destination and destination.rate
+    if facts or not anchored then
+        local candidates = fields.scan(s.graph, world, shot, options)
+        if facts and env.now >= (s.redirect_at or 0) then
+            current.rate = adjusted and adjusted.rate
+            local shift = redistribute.compare(goal, env, world, current, candidates, facts, "travel")
+            if shift then
+                local why = redistribute.remember(s, env, current, shift)
+                return issue(goal, env, shift.eta == 0 and "fight" or "travel", why, shift)
+            end
+        end
+        if not anchored and not (facts and facts.compared) then
+            better = challenger(current, candidates, destination)
+            if better and facts and redistribute.duplicate(goal, env, world, better, facts) then better = nil end
+        end
     end
     if move.can_redirect and better and s.challenger and fields.same(s.challenger, better)
         and env.now >= (s.redirect_at or 0) then
@@ -315,6 +344,26 @@ local function decide(goal, env, world, shot, here, move, fight)
     end
     if phase == "fight" and not blocked and fight.phase ~= "area_empty" then
         s.empty = false
+        if move.can_redirect and s.order.target_scope ~= "edge" and fight.phase == "engaged"
+            and env.now >= (s.redirect_at or 0) and env.now >= s.next_scan and not shot.projection_only then
+            s.next_scan = env.now + SCAN_INTERVAL
+            local facts = redistribute.scene(goal, env, world)
+            if facts then
+                local options = preferences(s, env)
+                options.heat = rotation.read(goal, env)
+                local current = fields.refresh(s.graph, world, shot, s.field, options)
+                if current and current.eta == 0 then
+                    local evidence = rotation.at(options.heat, s.graph, current)
+                    current.rate = evidence and evidence.rate
+                    local candidates = fields.scan(s.graph, world, shot, options)
+                    local shift = redistribute.compare(goal, env, world, current, candidates, facts, "fight")
+                    if shift then
+                        local why = redistribute.remember(s, env, current, shift)
+                        return issue(goal, env, shift.eta == 0 and "fight" or "travel", why, shift)
+                    end
+                end
+            end
+        end
         return
     end
     if not move.can_redirect and not blocked and phase ~= "travel" then return end

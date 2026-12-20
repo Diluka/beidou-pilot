@@ -354,6 +354,9 @@ function M.publish(ctx, world, now, mode)
         if mode == "agent" and ctx.state and ctx.state.opportunity_live then
             require("lib.hunt.opportunity").recheck(ctx)
         end
+        if mode == "agent" and ctx.state and ctx.state.field_live then
+            require("lib.hunt.field_view").recheck(ctx)
+        end
         return true
     end
 
@@ -397,6 +400,9 @@ function M.publish(ctx, world, now, mode)
         if ctx.state.agent_manager then
             require("lib.hunt.opportunity").publish(ctx, world, sample, status.teammates, status.battle, wall)
         end
+    end
+    if mode == "agent" and ctx.state and ctx.state.agent_manager then
+        require("lib.hunt.field_view").publish(ctx, world, ctx.state.coordination, status.battle)
     end
     local temporary = root .. "/state.json.tmp"
     local file = io.open(temporary, "w")
