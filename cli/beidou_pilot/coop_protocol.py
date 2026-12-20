@@ -362,10 +362,45 @@ def support_snapshot(value: object) -> JsonObject | None:
     return result
 
 
+def valid_battlefield(value: object, terrain: object) -> bool:
+    """只接受本次地形的原始分组；不截断、合并或转发附加字段。"""
+    if (
+        not isinstance(value, dict)
+        or value.keys() != {"terrain", "complete", "platform", "rows"}
+        or not _matches(value["terrain"], r"t1-[a-f0-9]{8}")
+        or value["terrain"] != terrain
+        or not isinstance(value["complete"], bool)
+        or not _integer(value["platform"], 0)
+        or value["platform"] > 65535
+        or not isinstance(value["rows"], list)
+        or len(value["rows"]) > 96
+    ):
+        return False
+    seen = set()
+    total = 0
+    for row in value["rows"]:
+        if not isinstance(row, list) or len(row) != 3:
+            return False
+        platform, template, count = row
+        if (
+            not _integer(platform, -1)
+            or platform > 65535
+            or not _integer(template, 1)
+            or template > 9_999_999
+            or not _integer(count, 1)
+            or total + count > 512
+            or (platform, template) in seen
+        ):
+            return False
+        total += count
+        seen.add((platform, template))
+    return True
+
+
 def _state(p, bot, seq):
     c = p.get("coordination")
     if (
-        p.keys() - {"support"} != {"mapId", "sceneGeneration", "x", "y", "coordination"}
+        p.keys() - {"support", "battlefield"} != {"mapId", "sceneGeneration", "x", "y", "coordination"}
         or "support" in p
         and (p["support"] is None or support_snapshot(p["support"]) != p["support"])
         or not _integer(p["mapId"], 0)
@@ -391,6 +426,8 @@ def _state(p, bot, seq):
         and not (_integer(c["platform_version"]) and c["platform_version"] == 1)
         or c.get("terrain_version") is not None
         and not _matches(c["terrain_version"], r"t1-[a-f0-9]{8}")
+        or "battlefield" in p
+        and ("support" not in p or not valid_battlefield(p["battlefield"], c.get("terrain_version")))
     ):
         return False
     for key in ("party_member_ids", "visible_ids"):

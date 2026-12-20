@@ -21,6 +21,10 @@ type State = Scene & {
     hp?: number; max_hp?: number; mp?: number; max_mp?: number;
     states?: { stat: string; disease: boolean; value?: number; source?: number; remaining_ms?: number }[];
   };
+  battlefield?: {
+    terrain: string; complete: boolean; platform: number;
+    rows: [platform: number, template: number, count: number][];
+  };
   coordination: {
     schema: 2; sample_seq: number; character_id: number; policy: "auto" | "off";
     eligible: boolean; party_status: "joined" | "none" | "unknown";
@@ -149,14 +153,34 @@ function support(value: unknown) {
   return true;
 }
 
+export function validBattlefield(value: unknown, version: unknown) {
+  if (!record(value) || !only(value, "terrain", "complete", "platform", "rows") ||
+      !terrain(value.terrain) || value.terrain !== version || typeof value.complete !== "boolean" ||
+      !natural(value.platform) || value.platform > 65535 || !Array.isArray(value.rows) || value.rows.length > 96) return false;
+  const seen = new Set<string>();
+  let total = 0;
+  for (const row of value.rows) {
+    if (!Array.isArray(row) || row.length !== 3) return false;
+    const [platform, template, count] = row;
+    if (!int32(platform) || platform < -1 || platform > 65535 || !positive(template) || template > 9_999_999 ||
+        !positive(count) || total + count > 512) return false;
+    const key = `${platform}:${template}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    total += count;
+  }
+  return true;
+}
+
 function state(p: Fields, bot: Fields, seq: number) {
   const c = p.coordination;
-  if (!only(p, "mapId", "sceneGeneration", "x", "y", "coordination", "support") || ("support" in p && !support(p.support)) ||
+  if (!only(p, "mapId", "sceneGeneration", "x", "y", "coordination", "support", "battlefield") || ("support" in p && !support(p.support)) ||
       !natural(p.mapId) || !positive(p.sceneGeneration) ||
       !coordinate(p.x) || !coordinate(p.y) || !record(c) || !only(c, "schema", "sample_seq", "character_id", "policy",
         "eligible", "party_status", "party_id", "party_generation", "party_member_ids", "request_id", "goal_id", "reason",
         "terrain_left", "terrain_right", "players_complete", "visible_ids", "applied", "terrain_version", "platform_version") ||
       (c.platform_version != null && c.platform_version !== 1) || (c.terrain_version != null && !terrain(c.terrain_version)) ||
+      ("battlefield" in p && (!("support" in p) || !validBattlefield(p.battlefield, c.terrain_version))) ||
       c.schema !== 2 || c.sample_seq !== seq || c.character_id !== bot.characterId || !oneOf(c.policy, ["auto", "off"]) ||
       typeof c.eligible !== "boolean" || !oneOf(c.party_status, ["joined", "none", "unknown"]) ||
       [c.request_id, c.goal_id, c.reason].some(x => x != null && !id(x)) ||

@@ -15,7 +15,7 @@
 | 事件 | 数据和范围 |
 | --- | --- |
 | `session.hello` / `sync.snapshot` | 初连上行能力列表、下行已协商能力与可选 `cursors`（本地轮次到连续序号），空 `context`。 |
-| `presence.heartbeat` / `state.update` | 连接心跳空载荷，最多 5 秒。主控快照来自[本地发布](../../../bot/lib/io.lua)，传地图、场景代次、坐标、`coordination` 和可选 `support` 白名单；序号为 `sample_seq`，最长 2.5 秒，连接心跳不能续期。 |
+| `presence.heartbeat` / `state.update` | 连接心跳空载荷，最多 5 秒。主控快照来自[本地发布](../../../bot/lib/io.lua)，传地图、场景代次、坐标、`coordination` 和可选 `support`、`battlefield` 白名单；序号为 `sample_seq`，最长 2.5 秒，连接心跳不能续期。 |
 | `telemetry.samples` | 空 `context`，无 `expiresAt`。每批 1～64 个原格式 [HuntSample](../hunt-analysis.ts)，同轮次、角色、地图、场景代次；终态可带 `gap`。独猎不要求队伍或任务。旧日志只用机器身份回补，按 `ts_ms` 入桶，不更新当前角色。 |
 | `fact.observed` / `barrier.ready` | 来源观察含本端地图和场景代次。线索区分直接、转述、推断；`scene.map` 只接受直接观察且值等于 `mapId`。就绪可用 `ready:false` 撤回。 |
 | `assignment.update` / `assignment.cancel` / `assignment.result` / `fault.reported` | [分工](../fleet/protocol.ts)沿用本地 `request_id、goal_id、map_id、scene_generation、party_id、party_generation、epoch、generation、revision` 等字段；`expiresAt` 与 `lease_until_ms` 一致，租期最多 8 秒。等宽和解除用 schema 2，平台范围仅用于 schema 3 的 `active`，实际地形由接收端复核。回执的 `unknown` 不等于未提交。 |
@@ -27,6 +27,12 @@
 同区双方开启协同、当前同队同图、完整名册一致且互见，网关再查活跃会话、原生现场和主控发布。成功 `state.update` ACK 可携带 `support:{forMessage,peers}`，至多包含五份队友原观察，剔除旧分工回执与任务详情，不经 Redis、硬分工、网页或遥测补发。双方同时发布时，若队友磁盘刚好领先一拍，仍须复核新版与当前原生现场的身份、时效和互见；只能返回原已认证观察，不拿新版续期。此路径不要求双方正在 Hunt。场景与队伍代次只在来源内比较。
 
 [适配器](../../../cli/beidou_pilot/bot_link/support.py) 在 ACK 后重查本人，独立写 `support.conf`。主控在本地 `state.json` 查看 `teammates.peers[角色号]`，不转发该视图。`missing_hp` 为实读缺口，0 表示满血，缺字段表示未知；`states` 按 `buff:`、`disease:` 区分。`observed_ms` 是远端原发布时间，`expires_ms` 取双方原截止较早者，读取历史快照时也必须检查期限。Lua 用跨秒前最后一拍收紧秒级时钟的时间上界，据此保守扣减时长。原生零时长状态不按时间清除，仍受上报截止限制。`not_visible`、`no_fresh_report`、`expired` 等原因只表示不能沿用旧事实，不推测离场动机、技能可用性或净化许可。
+
+## 同队战场观察
+
+带 `support` 的快照可同时报告 `battlefield:{terrain,complete,platform,rows}`。`terrain` 为 `t1-` 加八位小写十六进制数，必须等于 `coordination.terrain_version`。`complete` 为布尔值，`platform` 为本人的站位平台（1～65535，0 表示未知）。`rows` 是最多 96 个 `[平台,模板,数量]` 整数组，平台另允许 -1 表示飞行、0 表示未定位，模板为 1～9999999，数量为正、合计不超过 512。同一平台与模板组合不得重复。允许空数组，但缺报、非完整观察都不能证明无怪；`null` 非法。
+
+网关沿用支援 ACK，只在双方都报告且地形一致时，附上队友原始 `battlefield`、`coordination.terrain_version` 和已上报的 `platform_version:1`。同拍数据须与本地发布一致，队友磁盘领先一拍时新版仍须有合法的同地形观察。战场不符只撤下这部分，保留通过复核的支援事实。各来源分开传递，不拼接数量或刷新期限。
 
 ## 共享战场的可选建议
 

@@ -320,6 +320,8 @@ function M.step(ctx, manager, world, now, paused, handoff)
         ctx.state.force_publish = true
     end
     s.map_id, s.scene_generation = world.map_id, world.scene_generation
+    ctx.state.field_graph = manager.targets_map == world.map_id and manager.targets_generation == world.scene_generation
+        and manager.observed_graph or nil
     ctx.state.coordination = sample
 end
 

@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { seesOnce } from "./advice.ts";
-import { validateEvent, type BotSource, type CoopMessage } from "./protocol.ts";
+import { validBattlefield, validateEvent, type BotSource, type CoopMessage } from "./protocol.ts";
 
 function fields(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -120,7 +121,10 @@ export function authenticateBot(root: string, request: IncomingMessage, auth: un
           !Number.isSafeInteger(player.character_id) || player.character_id <= 0) return;
       ids.push(player.character_id);
     }
-    return { advanced, sees: (id: number) => seesOnce(ids, id) && seesOnce(published, id) };
+    const field = state.payload.battlefield;
+    const battlefield = !!field && sample.terrain_version === field.terrain &&
+      (advanced ? validBattlefield(bot.data.battlefield, field.terrain) : isDeepStrictEqual(bot.data.battlefield, field));
+    return { advanced, battlefield, sees: (id: number) => seesOnce(ids, id) && seesOnce(published, id) };
   }
   return { binding, characterId, current, matches, supportVisible };
 }
