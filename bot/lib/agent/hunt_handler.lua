@@ -426,7 +426,13 @@ local function direct(goal, env)
     if a and a.goal_id ~= goal.id then a = nil end
     local changed = (a and a.scope_seq) ~= (s.order and s.order.scope_seq)
     local stale = (goal.recheck_at or goal.rescan) and (s.resume or s.order and s.order.phase ~= "paused")
-    if changed or stale then
+    if goal.interrupted then
+        -- 处理器可能停在任意一次写入之间。保留版本上界和原请求约束，丢弃半成品及旧路线。
+        local same = a and s.band and a.scope_seq == s.band.scope_seq
+        s = {version = s.version, types = s.types, skipped = {}, excluded = {}, visited = {},
+            scope_at = same and s.scope_at or (a and (env.real_now or env.now)), entry_at = same and s.entry_at or nil}
+        goal.runtime, goal.interrupted, goal.recheck_at = s, nil, env.real_now or env.now
+    elseif changed or stale then
         -- 换区或停帧后只保留同场导航与原请求偏好，不恢复旧战场、路线和暂停快照。
         -- 同一分区的入区期限仍按原始时钟计算，停帧不能延长它。
         s = {version = s.version, types = s.types, graph = s.graph, spawns = s.spawns,
