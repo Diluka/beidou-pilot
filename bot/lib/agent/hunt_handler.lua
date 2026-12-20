@@ -224,11 +224,13 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
         end
         if not anchored and not (facts and facts.compared) then
             better = challenger(current, candidates, destination)
-            if better and facts and redistribute.duplicate(goal, env, world, better, facts) then better = nil end
         end
     end
-    if move.can_redirect and better and s.challenger and fields.same(s.challenger, better)
-        and env.now >= (s.redirect_at or 0) then
+    local confirmed = better and s.challenger and fields.same(s.challenger, better) and env.now >= (s.redirect_at or 0)
+    if move.can_redirect and better and not redistribute.redirect(goal, env, world, current, better, facts, confirmed) then
+        better = nil
+    end
+    if move.can_redirect and better and confirmed then
         s.redirect_at = env.now + REDIRECT_COOLDOWN
         return issue(goal, env, better.eta == 0 and "fight" or "travel", "better_field", better)
     end
