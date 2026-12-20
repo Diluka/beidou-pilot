@@ -145,4 +145,71 @@ for _, sample in ipairs({{640, 125, 77, "right"}, {733, -175, 111, "left"}}) do
     assert(edges.step(s, 1.3, c, p, 0) == "done" and not p.jump_held)
 end
 
+-- 长绳跳向较低的窄台，再从台沿跳抓另一根绳。镜像和整体平移都不影响选择。
+for _, sign in ipairs({1, -1}) do
+    local function platform(i, a, b, y)
+        if sign < 0 then a, b = -b, -a end
+        return {index = i, left = a, right = b, open_left = true, open_right = true, segments = {a,b,y,y}}
+    end
+    local nav = {model = graph.model, terrain_left = -1400, terrain_right = 1400, walls = {90*sign,-95,-53},
+        platforms = {platform(1,-1300,100,540), platform(2,90,166,205), platform(3,270,470,20)},
+        ropes = {{index=1,x=0,y1=0,y2=480,platforms={1,540}},
+            {index=2,x=230*sign,y1=-80,y2=400,platforms={}}},
+        candidates = {walk={},step={},drop={},jumpup={},rope={}}}
+    local g = assert(require("lib.movement.graph").build({navigation=nav}, 1))
+    local options = {start_x=-1200*sign, speed=125, max_jump_height=77, current_attributes=true}
+    local path = assert(terrain.plan(g,1,3,options))
+    local side
+    for i, e in ipairs(path) do
+        if e.kind == "rope_grab" and e.from == 2 then
+            assert(path[i-1].kind == "rope_leave" and path[i-1].to == 2)
+            side = e
+        end
+    end
+    assert(side and side.directional_launch)
+    local c = {x=-1200*sign,y=540,on_ground=true,on_rope=false,hp=100}
+    local p = new_player()
+    local s = edges.new(path[1],g,c,0,{motion={speed=125,jump=77}})
+    c.x = -75*sign
+    assert(edges.step(s,10.1,c,p,125*sign)=="running", "长途仍在接近，不应按近距离抓绳超时")
+    assert(edges.step(s,35,c,p,0)=="failed", "停滞仍须有界退出")
+    c.x,c.y = 102*sign,205
+    p = new_player()
+    s = edges.new(side,g,c,0,{motion={speed=125,jump=77}})
+    for i=1,20 do
+        c.x = (100+i*3)*sign
+        assert(edges.step(s,i*0.03,c,p,sign*125)=="running")
+        if p.jump_held then break end
+    end
+    assert(p.jump_held and p.last_direction=="up" and math.abs(c.x)<166, "不能走出源平台才尝试抓绳")
+    c.x,c.y,c.on_ground,c.on_rope=230*sign,side.grab_y,false,true
+    assert(edges.step(s,1.3,c,p,0)=="done" and not p.jump_held)
+    nav.walls = {20*sign,-95,-53}
+    local blocked = assert(require("lib.movement.graph").build({navigation=nav}, 1))
+    assert(not terrain.plan(blocked,1,3,options), "同样的悬墙移近，离绳时尚未落到墙底以下")
+end
+
+local function across(left, axis, target_x, target_y)
+    local nav = {model=graph.model, terrain_left=-300, terrain_right=400, walls={},
+        platforms={{index=1,left=left,right=0,open_left=true,open_right=true,segments={left,0,0,0}},
+            {index=2,left=target_x,right=target_x+140,open_left=true,open_right=true,
+                segments={target_x,target_x+140,target_y,target_y}}},
+        ropes={{index=1,x=axis,y1=-20,y2=60,platforms={}}},
+        candidates={walk={},step={},drop={},jumpup={},rope={}}}
+    return assert(require("lib.movement.graph").build({navigation=nav}, 1))
+end
+local normal = {speed=125,max_jump_height=77,current_attributes=true}
+local path = assert(terrain.plan(across(-150,50,110,100),1,2,normal))
+assert(path[1].kind=="rope_grab", "有合理的下降绳通路时不能先尝试超程横跳")
+local narrow = across(-16,50,110,100)
+assert(not terrain.plan(narrow,1,2,{blocked={["1:2"]=true}}), "助跑距离不足不能按绳节点反复选边")
+local near = across(-100,7,110,205)
+local close = assert(terrain.plan(near,1,nil,{rope_target={index=1,y=0},speed=175,max_jump_height=77}))[1]
+local c = {x=-1,y=0,on_ground=true,on_rope=false,hp=100}
+local p = new_player()
+local s = edges.new(close,near,c,0,{motion={speed=175,jump=77}})
+edges.step(s,0,c,p,0)
+edges.step(s,0.03,c,p,0)
+assert(p.last_direction=="up" and p.jumps==0, "已在地面直抓范围内不反向助跑")
+
 print("movement M3 rope tests passed")

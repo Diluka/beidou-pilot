@@ -490,7 +490,7 @@ local function native_directional_fall(platforms,from,to,x,destination,fall,wall
     return source_y-target_y
 end
 
-local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise, apex_time, speed, round_trip)
+local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise, apex_time, speed, check_gap)
     local source_width = source.right - source.left
     local target_width = target.right - target.left
     local margin = math.min(8, source_width / 4, target_width / 4)
@@ -519,7 +519,7 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
 
     local gap = math.max(0, -overlap)
     local beyond_reference
-    if (round_trip or rise > 0) and gap > speed * (apex_time + NORMAL_STEP_SECONDS) then
+    if (check_gap or rise > 0) and gap > speed * (apex_time + NORMAL_STEP_SECONDS) then
         -- Best case: start at the source lip with the highest possible launch
         -- in the existing command window.
         local behind = rightward and -1 or 1
@@ -530,7 +530,7 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
         -- Native detachment floors y - 1. Give it the full 2px gain and
         -- compare against the target's lowest foothold.
         local best_rise = best_y - 2 - lowest_target
-        if round_trip or best_rise > 0 then
+        if check_gap or best_rise > 0 then
             -- Keep speed carried from any slope along the final runup, not
             -- just the foothold at the lip.
             local runup_start = source_edge + behind * (RUNUP_EDGE_INSET + RUNUP_MAX_DISTANCE)
@@ -865,7 +865,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
             if from ~= to and target.left - source.right <= reach and source.left - target.right <= reach
                 and not edge_blocked(from, to) then
                 local x, destination, rise, beyond_reference = horizontal_launch(source, target, from, to, platforms, walls,
-                    model, max_rise, apex_time, speed, round_trip)
+                    model, max_rise, apex_time, speed, round_trip or graph.supported_edges ~= nil)
                 if x then
                     local launch = directional_launch(source, target, from, to, x, destination, rise,
                         walls, speed, max_rise, "horizontal_jump")
@@ -1006,13 +1006,22 @@ local function plan(graph, from_index, to_index, options, all_landings)
         for _, rope in ipairs(ropes) do
             local launch_x = math.max(source.left, math.min(source.right, rope.x))
             local gap = math.abs(rope.x-launch_x)
-            local directional = gap > 6 and gap <= 70 and directional_launch(source, nil, from, nil,
+            local direct = graph.supported_edges and 10 or 6
+            local directional = gap > direct and gap <= 70 and directional_launch(source, nil, from, nil,
                 launch_x, rope.x, 0, walls, speed, math.min(model.jump_rise,max_jump_height), "rope_grab") or nil
+            if graph.supported_edges and directional and not directional.unavailable then
+                -- 侧抓只在下降段生效。高速靠近时让绳轴落在顶点之后，保留原助跑走廊。
+                local early = math.min(speed * apex_time, math.abs(rope.x - directional.start_x) - 12)
+                if early > math.abs(rope.x - directional.launch_x) then
+                    directional.launch_x = rope.x - directional.sign * early
+                    directional.runup_distance = math.abs(directional.start_x - directional.launch_x)
+                end
+            end
             local corridor_launch_x = directional and directional.launch_x or launch_x
             local launch_y = height_range(source, corridor_launch_x, corridor_launch_x, true)
             local horizontal = math.abs(rope.x - corridor_launch_x)
             local horizontal_limit = 70 + math.abs(corridor_launch_x-launch_x)
-            if launch_y and horizontal <= horizontal_limit then
+            if launch_y and horizontal <= horizontal_limit and not (graph.supported_edges and directional and directional.unavailable) then
                 local span_left, span_right = math.min(corridor_launch_x, rope.x), math.max(corridor_launch_x, rope.x)
                 local grab_rise = round_trip and max_rise or model.jump_rise
                 local apex_y = launch_y - grab_rise
@@ -1124,7 +1133,19 @@ local function plan(graph, from_index, to_index, options, all_landings)
                     local discriminant = hop_up * hop_up + 2 * hop_gravity * rise
                     local airtime = (hop_up + math.sqrt(discriminant)) / hop_gravity
                     local horizontal = math.abs(destination - rope.x)
-                    if horizontal <= hop_speed * airtime - 10 then
+                    local required = horizontal + 10
+                    -- V17 普通场地下落达到终速后匀速，不再按无限加速缩短滞空时间。
+                    -- 新执行体按实际落台判定，目的点已经内缩；10px 余量从近唇算，不能再扣一次。
+                    local terminal = 670
+                    local to_limit = (terminal + hop_up) / hop_gravity
+                    if graph.supported_edges and airtime > to_limit then
+                        local fall = (terminal * terminal - hop_up * hop_up) / (2 * hop_gravity)
+                        airtime = to_limit + (rise - fall) / terminal
+                        local target = platforms[to]
+                        local gap = math.max(0, target.left - rope.x, rope.x - target.right)
+                        required = math.max(horizontal, gap + 10)
+                    end
+                    if required <= hop_speed * airtime then
                         local span_left = math.min(rope.x, destination)
                         local span_right = math.max(rope.x, destination)
                         local apex_y = rope_y - 19
@@ -1144,6 +1165,16 @@ local function plan(graph, from_index, to_index, options, all_landings)
                                 if wall_x > span_left and wall_x < span_right then
                                     local clear_above = math.max(0, rope_y - top) <= 19
                                     local pass_below = math.min(rope_y, target_y) - model.stand_height >= bottom
+                                    if not pass_below and graph.supported_edges and bottom < apex_y and rise > 0 then
+                                        -- 悬墙靠近落台时角色已下落。按最早进入墙边余量区的时刻核对头顶净空。
+                                        local t = (math.abs(wall_x - rope.x) - model.wall_margin) / math.max(hop_speed, speed * 1.3)
+                                            - NORMAL_STEP_SECONDS
+                                        if t > hop_up / hop_gravity then
+                                            local u = math.min(to_limit, t)
+                                            local y = rope_y - hop_up * u + hop_gravity / 2 * u * u + terminal * (t-u)
+                                            pass_below = y - model.stand_height >= bottom
+                                        end
+                                    end
                                     if not clear_above and not pass_below then
                                         clear = false
                                         break
@@ -1429,7 +1460,14 @@ local function plan(graph, from_index, to_index, options, all_landings)
     end
     -- Apply the reference preference within each existing rope phase.
     local path, selected, selected_rope
-    if prefer_fall then path, selected, selected_rope = search_route(true) end
+    if prefer_fall and supported and has_reference_edges then
+        -- 新执行体先找参考范围内的路径，即使需要向下离绳，也优于明知超程的直接横跳。
+        path, selected, selected_rope = search(true, true)
+        if not path then path, selected, selected_rope = search(false, true) end
+        if not path then path, selected, selected_rope = search(true, false) end
+        if not path then path, selected, selected_rope = search(false, false) end
+        if not path then return nil, "no_path" end
+    elseif prefer_fall then path, selected, selected_rope = search_route(true) end
     if not path then path, selected, selected_rope = search_route(false) end
     if path then
         for _, edge in ipairs(path) do edge.cost = nil end

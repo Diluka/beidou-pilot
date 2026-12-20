@@ -169,6 +169,11 @@ function M.new(edge, graph, character, now, options)
     if edge.kind == "drop" or edge.kind == "downjump" or edge.kind == "rope_grab"
         or edge.kind == "portal" then
         state.phase = "align"
+        if edge.kind == "rope_grab" then
+            local speed = state.motion and state.motion.speed
+            local walk = speed and speed > 0 and math.abs(character.x - edge.x) / speed or 0
+            state.approach_timeout = 10 + walk
+        end
     elseif JUMP_KINDS[edge.kind] then
         setup_jump(state, character, now)
     elseif ROPE_KINDS[edge.kind] then
@@ -500,7 +505,31 @@ local function step_rope_grab(state, now, character, player, velocity)
         end
         local platform = platform_at(state.graph, character)
         if platform ~= edge.from then return fail(state, player, "rope_source_mismatch") end
-        if now - state.started_at > 10 then return fail(state, player, "rope_source_mismatch") end
+        if now - state.started_at > state.approach_timeout then return fail(state, player, "rope_source_mismatch") end
+        -- 侧绳轴在平台之外，不能走到绳下再起跳。按规划的支撑走廊助跑，错过窗口不能补跳。
+        local launch = edge.directional_launch
+        if launch then
+            if launch.unavailable then return fail(state, player, "runup_unavailable") end
+            local sign = launch.sign
+            local remaining = (launch.launch_x - character.x) * sign
+            local fast = velocity and velocity * sign >= launch.min_speed
+            if not state.approaching and not fast and remaining < 30 then
+                local back = math.min(30, launch.runup_distance)
+                if remaining < back - 2 then
+                    if not player.move(sign > 0 and "left" or "right") then return fail(state, player, "move_rejected") end
+                    return "running"
+                end
+            end
+            if remaining < -launch.window_after then return fail(state, player, "launch_overshoot") end
+            state.approaching = true
+            if not player.move(launch.direction) then return fail(state, player, "move_rejected") end
+            state.walk_to = launch.launch_x
+            if remaining > launch.window_before then return "running" end
+            if not fast then return fail(state, player, "runup_unavailable") end
+            if not player.move("up") or not player.jump() then return fail(state, player, "jump_rejected") end
+            state.phase, state.phase_at, state.jump_held = "grab_flight", now, true
+            return "running"
+        end
         local drop = edge.grab_y and edge.grab_y > character.y + 10
         local dx = target_x - character.x
         -- 用当前横速和跳高估算到顶点的位移。顺路经过绳轴时直接跳，不另找助跑点。
