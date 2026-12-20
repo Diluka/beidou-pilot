@@ -25,6 +25,10 @@ type State = Scene & {
     terrain: string; complete: boolean; platform: number;
     rows: [platform: number, template: number, count: number][];
   };
+  intent?: {
+    request_id: string; goal_id: string; version: number; phase: "travel" | "arrived";
+    platform: number; left: number; right: number; eta_ms: number; damage: number; heal: number;
+  };
   coordination: {
     schema: 2; sample_seq: number; character_id: number; policy: "auto" | "off";
     eligible: boolean; party_status: "joined" | "none" | "unknown";
@@ -132,7 +136,7 @@ function int32(x: unknown): x is number {
   return typeof x === "number" && Number.isInteger(x) && x >= -2147483648 && x <= 2147483647;
 }
 
-function support(value: unknown) {
+export function validSupport(value: unknown) {
   if (!record(value) || !only(value, "activity", "hp", "max_hp", "mp", "max_mp", "states") ||
       !oneOf(value.activity, ["hunt", "idle", "busy"])) return false;
   const { hp, max_hp, mp, max_mp, states } = value;
@@ -172,15 +176,30 @@ export function validBattlefield(value: unknown, version: unknown) {
   return true;
 }
 
+export function validIntent(value: unknown, c: Fields, support: unknown, battlefield: unknown): value is NonNullable<State["intent"]> {
+  if (!record(battlefield) || !record(support) || support.activity !== "hunt" || c.eligible !== true || c.policy !== "auto" ||
+      !record(value) || !only(value, "request_id", "goal_id", "version", "phase", "platform", "left", "right", "eta_ms", "damage", "heal")) return false;
+  const { request_id, goal_id, version, phase, platform, left, right, eta_ms, damage, heal } = value;
+  return request_id === c.request_id && goal_id === c.goal_id &&
+    [request_id, goal_id].every(key => typeof key === "string" && /^[A-Za-z0-9_:-]{1,128}$/.test(key)) &&
+    positive(version) && version <= 2147483647 && positive(platform) && platform <= 256 &&
+    int32(left) && int32(right) && left >= -32768 && right <= 32767 && left <= right && right - left <= 400 &&
+    natural(damage) && damage <= 15 && natural(heal) && heal <= 1 && damage + heal >= 1 &&
+    (phase === "travel" ? positive(eta_ms) && eta_ms <= 60000 :
+      phase === "arrived" && eta_ms === 0 && battlefield.platform === platform);
+}
+
 function state(p: Fields, bot: Fields, seq: number) {
   const c = p.coordination;
-  if (!only(p, "mapId", "sceneGeneration", "x", "y", "coordination", "support", "battlefield") || ("support" in p && !support(p.support)) ||
+  if (!only(p, "mapId", "sceneGeneration", "x", "y", "coordination", "support", "battlefield", "intent") ||
+      ("support" in p && !validSupport(p.support)) ||
       !natural(p.mapId) || !positive(p.sceneGeneration) ||
       !coordinate(p.x) || !coordinate(p.y) || !record(c) || !only(c, "schema", "sample_seq", "character_id", "policy",
         "eligible", "party_status", "party_id", "party_generation", "party_member_ids", "request_id", "goal_id", "reason",
         "terrain_left", "terrain_right", "players_complete", "visible_ids", "applied", "terrain_version", "platform_version") ||
       (c.platform_version != null && c.platform_version !== 1) || (c.terrain_version != null && !terrain(c.terrain_version)) ||
       ("battlefield" in p && (!("support" in p) || !validBattlefield(p.battlefield, c.terrain_version))) ||
+      ("intent" in p && !validIntent(p.intent, c, p.support, p.battlefield)) ||
       c.schema !== 2 || c.sample_seq !== seq || c.character_id !== bot.characterId || !oneOf(c.policy, ["auto", "off"]) ||
       typeof c.eligible !== "boolean" || !oneOf(c.party_status, ["joined", "none", "unknown"]) ||
       [c.request_id, c.goal_id, c.reason].some(x => x != null && !id(x)) ||

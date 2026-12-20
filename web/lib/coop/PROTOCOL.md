@@ -15,7 +15,7 @@
 | 事件 | 数据和范围 |
 | --- | --- |
 | `session.hello` / `sync.snapshot` | 初连上行能力列表、下行已协商能力与可选 `cursors`（本地轮次到连续序号），空 `context`。 |
-| `presence.heartbeat` / `state.update` | 连接心跳空载荷，最多 5 秒。主控快照来自[本地发布](../../../bot/lib/io.lua)，传地图、场景代次、坐标、`coordination` 和可选 `support`、`battlefield` 白名单；序号为 `sample_seq`，最长 2.5 秒，连接心跳不能续期。 |
+| `presence.heartbeat` / `state.update` | 连接心跳空载荷，最多 5 秒。主控快照来自[本地发布](../../../bot/lib/io.lua)，传地图、场景代次、坐标、`coordination` 和可选 `support`、`battlefield`、`intent` 白名单；序号为 `sample_seq`，最长 2.5 秒，连接心跳不能续期。 |
 | `telemetry.samples` | 空 `context`，无 `expiresAt`。每批 1～64 个原格式 [HuntSample](../hunt-analysis.ts)，同轮次、角色、地图、场景代次；终态可带 `gap`。独猎不要求队伍或任务。旧日志只用机器身份回补，按 `ts_ms` 入桶，不更新当前角色。 |
 | `fact.observed` / `barrier.ready` | 来源观察含本端地图和场景代次。线索区分直接、转述、推断；`scene.map` 只接受直接观察且值等于 `mapId`。就绪可用 `ready:false` 撤回。 |
 | `assignment.update` / `assignment.cancel` / `assignment.result` / `fault.reported` | [分工](../fleet/protocol.ts)沿用本地 `request_id、goal_id、map_id、scene_generation、party_id、party_generation、epoch、generation、revision` 等字段；`expiresAt` 与 `lease_until_ms` 一致，租期最多 8 秒。等宽和解除用 schema 2，平台范围仅用于 schema 3 的 `active`，实际地形由接收端复核。回执的 `unknown` 不等于未提交。 |
@@ -33,6 +33,20 @@
 带 `support` 的快照可同时报告 `battlefield:{terrain,complete,platform,rows}`。`terrain` 为 `t1-` 加八位小写十六进制数，必须等于 `coordination.terrain_version`。`complete` 为布尔值，`platform` 为本人的站位平台（1～65535，0 表示未知）。`rows` 是最多 96 个 `[平台,模板,数量]` 整数组，平台另允许 -1 表示飞行、0 表示未定位，模板为 1～9999999，数量为正、合计不超过 512。同一平台与模板组合不得重复。允许空数组，但缺报、非完整观察都不能证明无怪；`null` 非法。
 
 网关沿用支援 ACK，只在双方都报告且地形一致时，附上队友原始 `battlefield`、`coordination.terrain_version` 和已上报的 `platform_version:1`。同拍数据须与本地发布一致，队友磁盘领先一拍时新版仍须有合法的同地形观察。战场不符只撤下这部分，保留通过复核的支援事实。各来源分开传递，不拼接数量或刷新期限。
+
+## 同队短期行动意向
+
+已带 `battlefield`、`support.activity=hunt` 且 `coordination` 满足 `eligible=true`、`policy=auto` 的快照，可在 `payload` 与 `battlefield` 同级报告 `intent`。缺报即无意向，不接受 `null`。以下字段全部必填，不允许额外字段，数值均为整数：
+
+| 字段 | 约束 |
+| --- | --- |
+| `request_id`、`goal_id` | 各为 1～128 个 ASCII 字符 `[A-Za-z0-9_:-]`，与该快照的 `coordination` 同名字段分别相等。 |
+| `version`、`platform` | 意向版本 1～2147483647，目标平台 1～256。 |
+| `left`、`right` | 目标区间端点各在 -32768～32767，`0 <= right - left <= 400`。 |
+| `phase`、`eta_ms` | `travel` 时预计到达还需 1～60000 毫秒；`arrived` 时为 0，且 `battlefield.platform` 必须等于目标平台。 |
+| `damage`、`heal` | 分别为 0～15、0～1，合计至少 1。 |
+
+网关只随通过上述复核的队友战场转发意向，且仅此时在 ACK 的队友 `coordination` 中保留 `request_id`、`goal_id`。同拍意向须与本地发布一致；磁盘领先一拍时，最新报告必须仍符合条件且意向除 `eta_ms` 外不变。撤销、换活动或意向不符时撤下意向，不影响独立通过复核的战场和支援。始终使用原样本的估计值、观察时间和截止时间；预计到达不证明已经到达，也不会延长有效期。
 
 ## 共享战场的可选建议
 

@@ -1,5 +1,6 @@
 -- 每份观察只描述一个来源的当前可见列表。对象号不跨端、不跨帧；热力时间桶不回填现场。
 local cells = require("lib.hunt.cells")
+local commitment = require("lib.hunt.commitment")
 local M = {}
 
 local function capture(world, graph, terrain)
@@ -56,8 +57,8 @@ local function peers(ctx, world, sample, root, report, limit)
         world.scene_generation, sample.party_id, sample.party_generation, report.sample_seq, report.expires_ms) then return end
     local result, listed = {}, {}
     for line in lines do
-        local id, session, scene, party, seq, stamp, expiry, terrain, full, platform, data = line:match(
-            "^field (%d+) (%S+) (%d+) (%d+) (%d+) (%d+) (%d+) (%S+) ([01]) (%d+) (%S+)$")
+        local id, session, scene, party, seq, stamp, expiry, terrain, full, platform, data, tail = line:match(
+            "^field (%d+) (%S+) (%d+) (%d+) (%d+) (%d+) (%d+) (%S+) ([01]) (%d+) (%S+)(.*)$")
         local p = report.peers[id]
         if not p or listed[id] then return end
         listed[id] = true
@@ -78,9 +79,11 @@ local function peers(ctx, world, sample, root, report, limit)
                 rows[#rows + 1] = {a, b, n}
             end
         end
-        result[id] = {wire = line, session_id = session, scene_generation = p.scene_generation, party_generation = p.party_generation,
+        result[id] = {wire = line:sub(1, #line - #tail), intent_wire = tail,
+            session_id = session, scene_generation = p.scene_generation, party_generation = p.party_generation,
             sequence = p.sequence, observed_ms = p.observed_ms, expires_ms = p.expires_ms, activity = p.activity,
             platform = tonumber(platform), complete = full == "1", rows = rows}
+        if tail ~= "" then result[id].intent = commitment.decode(tail:match("^ (%S+)$"), result[id], limit) end
         ::withdrawn::
     end
     return result
@@ -89,8 +92,8 @@ end
 -- 水位与增量分开：临时缺测只切断增量，不能让迟到的旧序号、退回的代次或改写的同序样本复活。
 local function fresh(water, id, source, last)
     local record = water[id]
-    local wire = source.wire
-    source.wire = nil
+    local wire, intent_wire = source.wire, source.intent_wire
+    source.wire, source.intent_wire = nil, nil
     if record then
         if source.observed_ms < record.stamp then return false end
         if record.session == source.session_id then
@@ -98,12 +101,14 @@ local function fresh(water, id, source, last)
                 or source.party_generation < record.party then return false end
             if source.sequence == record.seq then
                 if not last or wire ~= record.wire or source.activity ~= record.activity then return false end
+                -- 网关复核到下一拍取消时，可以单独撤销同序意向。旧尾部不得随后重新挂回。
+                if intent_wire ~= record.intent_wire then record.intent_wire, source.intent = nil, nil end
                 source.expires_ms = math.min(source.expires_ms, record.expires)
                 return true
             end
         elseif source.observed_ms == record.stamp then return false end
     end
-    water[id] = {session = source.session_id, stamp = source.observed_ms, seq = source.sequence, wire = wire,
+    water[id] = {session = source.session_id, stamp = source.observed_ms, seq = source.sequence, wire = wire, intent_wire = intent_wire,
         scene = source.scene_generation, party = source.party_generation, activity = source.activity, expires = source.expires_ms}
     return true
 end
@@ -192,7 +197,8 @@ function M.observe(ctx, world, sample, root, report, graph, wall)
         region.disputed = region.min ~= region.max
     end
     state.field_previous = current
-    return own, {terrain = own.terrain, checked_ms = wall, sources = sources, regions = layers}
+    local battle = {terrain = own.terrain, checked_ms = wall, sources = sources, regions = layers}
+    return own, battle, commitment.project(ctx, world, sample, own, report, battle, seen)
 end
 
 return M

@@ -4,7 +4,7 @@ import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { seesOnce } from "./advice.ts";
-import { validBattlefield, validateEvent, type BotSource, type CoopMessage } from "./protocol.ts";
+import { validBattlefield, validIntent, validSupport, type BotSource, type CoopMessage } from "./protocol.ts";
 
 function fields(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -102,9 +102,7 @@ export function authenticateBot(root: string, request: IncomingMessage, auth: un
     const stamp = Math.floor(bot.stamp);
     const advanced = sample.sample_seq === state.sequence + 1;
     if (advanced) {
-      if (stamp <= state.observedAt || stamp > now || !validateEvent("state.update", {
-        ...state, payload: { ...state.payload, support: bot.data.support },
-      }, { binding: state.source, now }).ok) return;
+      if (stamp <= state.observedAt || stamp > now || !validSupport(bot.data.support)) return;
     } else if (stamp !== state.observedAt || sample.sample_seq !== state.sequence) return;
     const published = sample.visible_ids;
     if (native.map_id !== mapId || native.scene_generation !== sceneGeneration ||
@@ -124,7 +122,12 @@ export function authenticateBot(root: string, request: IncomingMessage, auth: un
     const field = state.payload.battlefield;
     const battlefield = !!field && sample.terrain_version === field.terrain &&
       (advanced ? validBattlefield(bot.data.battlefield, field.terrain) : isDeepStrictEqual(bot.data.battlefield, field));
-    return { advanced, battlefield, sees: (id: number) => seesOnce(ids, id) && seesOnce(published, id) };
+    const original = state.payload.intent;
+    const currentIntent = bot.data.intent;
+    // ETA can move between publications; only the original estimate and deadline are shared.
+    const intent = battlefield && !!original && validIntent(currentIntent, sample, bot.data.support, bot.data.battlefield) &&
+      isDeepStrictEqual(advanced ? { ...currentIntent, eta_ms: original.eta_ms } : currentIntent, original);
+    return { advanced, battlefield, intent, sees: (id: number) => seesOnce(ids, id) && seesOnce(published, id) };
   }
   return { binding, characterId, current, matches, supportVisible };
 }

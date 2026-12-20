@@ -17,7 +17,7 @@ local function discount(active)
 end
 
 -- 与 receiver.choose 一致，只认有实学、成本和已核验队伍选框的能力。未确认的同属性也不能覆盖。
-local function outgoing(ctx, plan, request)
+function M.outgoing(ctx, plan, request)
     local c, now = ctx.game.character, ctx.tick.time
     if not config.enabled(ctx.state.bot_root, "buffs") or not c.skills_complete or not plan.catalog
         or plan.pending or plan.receiving or plan.exclusive or not states(c) then return end
@@ -84,7 +84,7 @@ local function snapshot(ctx, world, sample, report, battle, wall)
     local fact = {request_id = sample.request_id, goal_id = sample.goal_id, character_id = sample.character_id,
         map_id = world.map_id, scene_generation = world.scene_generation, party_id = sample.party_id,
         party_generation = sample.party_generation, at = now, wall = wall}
-    local heal, bless = outgoing(ctx, plan, request)
+    local heal, bless = M.outgoing(ctx, plan, request)
     if bless and improvement(bless, states(ctx.game.character)) == nil then bless = nil end
     local count, lifetime, trace = 0, 0
     -- shared 只支持 1 KiB 的浅表；一份事实原子替换全部队友，技能成本和等级只传一次。

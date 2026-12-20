@@ -76,6 +76,53 @@ test("战场只接受同地形的有界原始分组，缺失和实测空列表�
   assert.equal(check(upper.payload.battlefield, upper.payload), "invalid_payload");
 });
 
+function intentState(id: number, sequence = 1) {
+  const sample = fieldState(id, sequence);
+  const ids = { request_id: `hunt:${id}-A`, goal_id: `goal_${id}` };
+  sample.payload.support = { activity: "hunt" };
+  sample.payload.coordination = { ...sample.payload.coordination, ...ids, eligible: true };
+  sample.payload.intent = { ...ids, version: 1, phase: "travel", platform: 256, left: -32768, right: -32368,
+    eta_ms: 60000, damage: 15, heal: 0 };
+  return sample;
+}
+
+test("意向须绑定本轮自动狩猎与战场，严格限制区域、阶段、预计时间和贡献", () => {
+  const sample = intentState(1);
+  const { coordination, intent } = sample.payload;
+  const check = (value: unknown, change = {}, context = {}) => validateEvent("state.update", {
+    ...sample, payload: { ...sample.payload, intent: value, coordination: { ...coordination, ...context }, ...change },
+  }, { binding: sample.source, now }).code;
+  assert.equal(check(intent), "accept");
+  const arrived = { ...intent, phase: "arrived", platform: 1, eta_ms: 0, version: 2147483647,
+    left: 32767, right: 32767, damage: 0, heal: 1 };
+  assert.equal(check(arrived), "accept");
+  for (const name of ["request_id", "goal_id"]) {
+    for (const key of ["a", "A".repeat(128)]) {
+      const ids = { [name]: key };
+      assert.equal(check({ ...intent, ...ids }, {}, ids), "accept");
+    }
+    for (const key of ["a.a", "x".repeat(129), "中文", "", null]) {
+      const ids = { [name]: key };
+      assert.equal(check({ ...intent, ...ids }, {}, ids), "invalid_payload");
+    }
+  }
+  const noField = { ...sample.payload };
+  delete noField.battlefield;
+  assert.equal(validateEvent("state.update", { ...sample, payload: noField }, { binding: sample.source, now }).code, "invalid_payload");
+  for (const activity of ["idle", "busy"]) assert.equal(check(intent, { support: { activity } }), "invalid_payload");
+  for (const context of [{ policy: "off" }, { eligible: false }, { request_id: "other" }, { goal_id: null }]) {
+    assert.equal(check(intent, {}, context), "invalid_payload");
+  }
+  for (const value of [null, {}, { ...arrived, platform: 2 }, { ...arrived, eta_ms: 1 },
+    ...[{ extra: 1 }, { version: 0 }, { version: 2147483648 }, { platform: 0 }, { platform: 257 },
+      { left: -32769, right: -32769 }, { left: 32768, right: 32768 }, { right: -32367 }, { left: 1, right: 0 },
+      { phase: "stop" }, { eta_ms: 0 }, { eta_ms: 60001 }, { damage: -1 }, { damage: 16 }, { damage: 0 },
+      { heal: -1 }, { heal: 2 }, ...["version", "platform", "left", "right", "eta_ms", "damage", "heal"]
+        .flatMap(key => [{ [key]: 0.5 }, { [key]: true }])].map(change => ({ ...intent, ...change }))]) {
+    assert.equal(check(value), "invalid_payload", JSON.stringify(value));
+  }
+});
+
 async function fixture(t: TestContext, first?: SupportVisible) {
   t.mock.timers.enable({ apis: ["Date"], now });
   const root = mkdtempSync(join(tmpdir(), "coop-support-"));
@@ -96,6 +143,7 @@ async function fixture(t: TestContext, first?: SupportVisible) {
     if (input.event === "state.update") {
       assert(!("support" in input.message.payload));
       assert(!("battlefield" in input.message.payload));
+      assert(!("intent" in input.message.payload));
     }
   });
   const latest = new Map<number, number[] | undefined>();
@@ -103,7 +151,8 @@ async function fixture(t: TestContext, first?: SupportVisible) {
     supportVisible(s, time) {
       if (first && s.source.characterId === 1) return first(s, time);
       const ids = latest.has(s.source.characterId) ? latest.get(s.source.characterId) : s.payload.coordination.visible_ids;
-      if (ids) return { advanced: false, battlefield: !!s.payload.battlefield, sees: id => ids.filter(n => n === id).length === 1 };
+      if (ids) return { advanced: false, battlefield: !!s.payload.battlefield, intent: !!s.payload.intent,
+        sees: id => ids.filter(n => n === id).length === 1 };
     },
     send: () => assert.fail("支援观察不能产生分配"), close: async () => {} });
   runtime.addWorker("dev", worker);
@@ -147,6 +196,51 @@ test("战场双向转发各自原观察，任一方缺失或地形冲突仅保�
   assert.deepEqual((await send(fieldState(2, 6))).support?.peers, [back]);
   t.mock.timers.tick(500);
   assert.deepEqual((await send(fieldState(2, 7))).support?.peers, []);
+});
+
+test("意向只随同场互见战场转发；撤销后旧轮、重连补传和过期均不能恢复", async t => {
+  const { send, hello, runtime, latest } = await fixture(t);
+  const first = intentState(2);
+  await send(first);
+  assert.deepEqual((await send(fieldState(1))).support?.peers, [first]);
+  const supportOnly = state(2, 1, { eligible: true });
+  supportOnly.payload.support = { activity: "hunt" };
+  assert.deepEqual((await send(fieldState(1, 2, "t1-00000000"))).support?.peers, [supportOnly]);
+  latest.set(2, []);
+  assert.deepEqual((await send(fieldState(1, 3))).support?.peers, []);
+  latest.clear();
+  const cancel = intentState(2, 2);
+  delete cancel.payload.intent;
+  await send(cancel);
+  assert.equal((await send(first)).code, "stale_sequence");
+  const fieldOnly = fieldState(2, 2);
+  fieldOnly.payload.support = { activity: "hunt" };
+  fieldOnly.payload.coordination.eligible = true;
+  assert.deepEqual((await send(fieldState(1, 4))).support?.peers, [fieldOnly]);
+  const next = intentState(2, 3);
+  await send(next);
+  runtime.onDisconnect(next.source);
+  await hello(next.source);
+  assert.equal((await send(next)).code, "duplicate");
+  assert.deepEqual((await send(fieldState(1, 5))).support?.peers, []);
+  const fresh = intentState(2, 4);
+  fresh.expiresAt = now + 100;
+  await send(fresh);
+  assert.deepEqual((await send(fieldState(1, 6))).support?.peers, [fresh]);
+  const away = fieldState(1, 7);
+  away.payload.mapId++;
+  away.payload.sceneGeneration++;
+  assert.deepEqual((await send(away)).support?.peers, []);
+  const back = fieldState(1, 8);
+  back.payload.sceneGeneration += 2;
+  const oldSupport = state(2, 4, { eligible: true });
+  oldSupport.payload.support = { activity: "hunt" };
+  oldSupport.expiresAt = fresh.expiresAt;
+  assert.deepEqual((await send(back)).support?.peers, [oldSupport]);
+  t.mock.timers.tick(100);
+  const after = fieldState(1, 9);
+  after.payload.sceneGeneration = back.payload.sceneGeneration;
+  assert.deepEqual((await send(after)).support?.peers, []);
 });
 
 test("非 Hunt 和分区中保留对端原观察；旧端不收支援，符合条件时建议与支援共存", async t => {
@@ -325,6 +419,37 @@ test("同拍战场须与磁盘吻合；领先一拍仅能撤下旧战场，不�
   publish(disk, newer, now + 1000);
   publish(bridge, { ...native, scene_generation: 2 });
   assert.deepEqual((await send(fieldState(2, ++seq))).support?.peers, []);
+});
+
+test("同拍与磁盘核对意向；领先一拍仅允许预计时间变化，撤销或换轮不替换原观察", async t => {
+  const { machine, bot, role, publish } = bindingFixture(t);
+  const { send } = await fixture(t, machine.supportVisible);
+  const first = intentState(1);
+  const { coordination, battlefield, support, intent } = first.payload;
+  const disk = `${role}/bot/state.json`;
+  const local = { ...bot, coordination, battlefield, support, intent };
+  const fieldOnly = fieldState(1);
+  fieldOnly.payload.support = support;
+  fieldOnly.payload.coordination.eligible = true;
+  publish(disk, local);
+  await send(first);
+  assert.deepEqual((await send(fieldState(2))).support?.peers, [first]);
+  const updated = { ...intent, eta_ms: 1 };
+  publish(disk, { ...local, intent: updated });
+  assert.deepEqual((await send(fieldState(2, 2))).support?.peers, [fieldOnly]);
+  t.mock.timers.tick(1000);
+  const advanced = { ...coordination, sample_seq: 2 };
+  const newer = { ...local, coordination: advanced, intent: updated, battlefield: { ...battlefield, rows: [] } };
+  publish(disk, newer, now + 1000);
+  assert.deepEqual((await send(fieldState(2, 3))).support?.peers, [first]);
+  let seq = 3;
+  for (const change of [{ intent: undefined }, { support: { activity: "idle" } }, { coordination: { ...advanced, eligible: false } },
+    { coordination: { ...advanced, goal_id: "new" } }, { coordination: { ...advanced, request_id: "next" }, intent: { ...intent, request_id: "next" } },
+    ...[{ version: 2 }, { right: -32369 }, { platform: 1 }, { damage: 3 }, { eta_ms: 0 }, { phase: "arrived", eta_ms: 0 }]
+      .map(change => ({ intent: { ...intent, ...change } }))]) {
+    publish(disk, { ...newer, ...change }, now + 1000);
+    assert.deepEqual((await send(fieldState(2, ++seq))).support?.peers, [fieldOnly]);
+  }
 });
 
 test("网关以原生队伍、现场、脚本和最新磁盘序号复核，支援不要求分工资格", t => {
