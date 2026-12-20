@@ -158,6 +158,24 @@ e.scene.players_complete = true
 e.scene.players[5].character_id = 8
 e.step(claw)
 
+-- 不提供双击：名额耗尽或身份不明必须停手，而非只在同分时输给原攻击。
+e = setup()
+e.character.skills["2001005"] = nil
+e.character.party = {status = "joined", generation = 1, id = 9, member_ids = {7, 8, 9, 10, 11, 12}}
+for i = 1, 5 do e.scene.players[i] = {character_id = 7 + i, x = 120, y = 100} end
+e.step()
+e.scene.players[5].x = 321
+e.step(heal)
+assert(e.attack.reserved == 5 and e.attack.damage_limit == 1 and e.attack.coverage == 1)
+e.scene.players[5].character_id = nil
+e.step()
+e.scene.players[5].character_id = 12
+e.character.party.status = "unknown"
+e.step()
+e.character.party = {status = "joined", generation = 2, id = 10, member_ids = {7, 12}}
+e.step(heal)
+assert(e.attack.present == 2 and e.attack.reserved == 1 and e.attack.damage_limit == 5)
+
 -- 每次先占用技能槽，再撤掉前提；不能只清报告、留下旧输入，或同拍先施放再放键。
 e = setup()
 e.step(heal)
