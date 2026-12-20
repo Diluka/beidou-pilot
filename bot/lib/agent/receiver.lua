@@ -51,6 +51,9 @@ local function result(self, ctx, action, before, after, status)
         hp_after = after and after.hp, after_sequence = after and after.sequence, chance = action.chance,
         dispatched = action.dispatched,
         disease = before.cleanses and next(before.cleanses), attribution = "unknown"}
+    if before.changed_max_hp then
+        event.reason, event.max_hp_before, event.changed_max_hp = "max_hp_changed", before.max_hp, before.changed_max_hp
+    end
     self.report.support = event
     io_module.event(ctx, "agent/support", event)
 end
@@ -68,7 +71,7 @@ function M.check(self, ctx, state, world)
         local status
         if p and p.hp and p.session_id == before.session_id and p.scene_generation == before.scene_generation
             and p.party_generation == before.party_generation and p.sequence > before.sequence and p.observed_ms > action.sent_ms then
-            local improved = p.hp > before.hp and p.max_hp == before.max_hp
+            local improved
             if action.chance then
                 improved = true
                 for stat in pairs(before.cleanses) do
@@ -80,9 +83,13 @@ function M.check(self, ctx, state, world)
                     local row = p.states["buff:" .. stat]
                     if not row or not row.value or row.value < value then improved = false end
                 end
+            else
+                -- 同一笔恢复期间见过上限变化，即使随后回落也不能拿旧缺口计算净恢复。
+                if p.max_hp ~= before.max_hp then before.changed_max_hp = before.changed_max_hp or p.max_hp end
+                improved = not before.changed_max_hp and p.hp > before.hp
             end
             if improved then status = "observed"
-            elseif ctx.tick.time - action.sent >= 1 then status = "unchanged" end
+            elseif ctx.tick.time - action.sent >= 1 then status = before.changed_max_hp and "unknown" or "unchanged" end
         else
             p = nil
         end

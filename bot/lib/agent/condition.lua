@@ -293,7 +293,8 @@ local function confirm(self, ctx, actor, pending, active, stock, urgent)
         if pending.effects and (not active or not meets(active, pending.effects)) then
             self.unknown[pending.id] = pending
         end
-        self.cooldown[pending.id] = now + (pending.cooltime or 0)
+        -- 长帧后接收端回读可能已在本拍结算，撤输入不能缩短它设下的保护期。
+        self.cooldown[pending.id] = math.max(self.cooldown[pending.id] or 0, now + (pending.cooltime or 0))
         self.report.status = "watching"
         return false
     elseif pending.resource then

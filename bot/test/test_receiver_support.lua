@@ -72,11 +72,12 @@ local function setup(id)
     if id == dispel then actor.skills[tostring(heal)] = learned[heal] end
 end
 
-local function report(hp, states, session, other_vitals)
+local function report(hp, states, session, other_vitals, max_hp)
     local seq = ctx.state.coordination.sample_seq
     local ms = os.time() * 1000
-    local text = ("v1 me 29 101 4 80 1 %d %d\npeer 30 %s 9 3 %d %d %d %d %d hunt %d 1000 5 50 %s\n")
-        :format(seq, ms + 2400, session or "teammate", seq + 25, ms - 100, ms + 2400, peer.x, peer.y, hp, states or "0")
+    local text = ("v1 me 29 101 4 80 1 %d %d\npeer 30 %s 9 3 %d %d %d %d %d hunt %d %d 5 50 %s\n")
+        :format(seq, ms + 2400, session or "teammate", seq + 25, ms - 100, ms + 2400, peer.x, peer.y,
+            hp, max_hp or 1000, states or "0")
     local other = ctx.game.scene.players[2]
     if other then
         text = text .. ("peer 31 other 7 2 88 %d %d %d %d hunt %s WDEF,0,40,2001003,60000\n")
@@ -105,7 +106,7 @@ local function skip(reason)
 end
 
 -- 扣蓝、本人已有状态和同一份队友报告都不能作为施法结果。
-local function outcome(hp, states, expected)
+local function outcome(hp, states, expected, max_hp)
     actor.mp = actor.mp - actor.skills[tostring(shots[1])].resource.mpCon
     step()
     assert(releases == 1 and protocol.active_time(ctx))
@@ -113,7 +114,7 @@ local function outcome(hp, states, expected)
     assert(not plan.report.support or plan.report.support.status ~= "observed")
     clock = clock + 1.8
     ctx.state.coordination.sample_seq = ctx.state.coordination.sample_seq + 1
-    report(hp, states)
+    report(hp, states, nil, nil, max_hp)
     step()
     step(1)
     assert(plan.report.support.status == expected, "接收端结果应为 " .. expected)
@@ -130,6 +131,47 @@ released = true
 assert(step() and shots[1] == heal)
 outcome(1000, "0", "observed")
 assert(plan.report.support.missing_hp == 650 and plan.report.support.hp_after == 1000)
+
+for _, maximum in ipairs({800, 1600}) do
+    setup(heal)
+    report(350)
+    cast(heal)
+    outcome(700, "0", "unknown", maximum)
+    local event = plan.report.support
+    assert(event.reason == "max_hp_changed" and event.max_hp_before == 1000 and event.changed_max_hp == maximum)
+    assert(event.hp_after == 700 and not plan.receiving and plan.cooldown[heal] > clock)
+end
+
+-- 先见上限变化、再回到原值。未满一秒仍等新报，但不能把这段变化回证成恢复。
+setup(heal)
+clock = 10.55
+-- 提供上一秒的真实时钟边界，保证 10.9s 的短报晚于本次提交的保守时间上界。
+ctx.state.support_second, ctx.state.support_tick = os.time() - 1, 9.95
+report(350)
+cast(heal)
+clock, ctx.state.coordination.sample_seq = 11, 9
+report(500, "0", nil, nil, 1600)
+step()
+assert(plan.receiving and plan.receiving.receivers[30].changed_max_hp == 1600 and plan.report.support.status == "submitted")
+clock, ctx.state.coordination.sample_seq = 12, 10
+report(700)
+step()
+assert(plan.report.support.status == "unknown" and plan.report.support.changed_max_hp == 1600)
+assert(not plan.receiving and #shots == 1 and protocol.active_time(ctx))
+
+-- 长帧：第一次撤输入时接收端已经回报上限变化，撤输入不能抹掉同一拍的保护冷却。
+setup(heal)
+report(350)
+cast(heal)
+clock, ctx.state.coordination.sample_seq = clock + 2, 9
+report(700, "0", nil, nil, 1600)
+step()
+assert(plan.report.support.status == "unknown" and not plan.pending and not plan.receiving)
+assert(plan.cooldown[heal] >= clock + 2.5 and protocol.active_time(ctx), "迟到的输入确认覆盖了恢复保护期")
+assert(not step(0.6) and #shots == 1 and protocol.active_time(ctx), "不能立即重复施放")
+clock, ctx.state.coordination.sample_seq = clock + 2.1, 10
+report(700, "0", nil, nil, 1600)
+assert(step() and step() and #shots == 2, "保护期结束后依新报告恢复施法")
 
 setup(heal)
 report(1000)
@@ -361,7 +403,8 @@ end
 blessed()
 report(1000)
 cast(bless)
-outcome(1000, covered, "observed")
+outcome(1000, covered, "observed", 1600)
+assert(not plan.report.support.reason, "生命上限变化不影响属性确认")
 
 -- 同一笔祝福也可能已作用于本人。队友失联、本人收包尚未更新，不能切回自身路径重复提交。
 setup(bless)

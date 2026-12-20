@@ -26,6 +26,7 @@ tools/hunt-stats dev/NAME
 1. 先核对各人 `runs[0]` 的角色、地图、开始与结束、有效区间与跳过行，再看 `latestAudit.instrumentedSamples`。旧样本没有新记录，不能把记录条数零当作从未决策或从未施法。多人必须确认同队同图、同一完整名册摘要和地形版本；分区还要求所选人数及分配代次吻合。`profileSinceMs` 和 `excludedSamples` 说明最新可比画像之前的排除量。`comparison.reports` 的 `exp` 已是所选成员在共同有效时段的合计，不能再加个人值、奖励或 `boundaryExp`。单端暂停、升级和断档不按比例折算；`reason` 说明不适用或覆盖不足。
 2. `decisions` 按样本序号和时间对照局部选场。`prediction` 是本地上一份候选比较，`covered` 为其他人预计能覆盖的目标数；`remaining` 是其余量，`new_*` 是替代处；`gain_ms` 是比较分差，非节约时长。`redistribute` 改选，`confirm_backlog` 等待确认，`keep_work`、`keep_cost`、`support_here` 保持。版本吻合才列当前阶段和下一连续样本的变化；不等于已到达或经验由这次转场产生。`returns` 是接地观察 A→B→A 的总历时（含停留），不与预测往返时间相加。秒间多次选择只保留最新可核实的一次。
 3. `assists` 每个 `cast` 按目标单列，`submittedCasts` 不因多人受益增加。提交不等于原生派发，派发不等于接收端受益。`roomHp` 为预测时可恢复空间的上界；`readback` 为同一接收者后续短报，`observed` 仅表示观察到相应变化。`receiver` 用接收者本轮独立样本包围前后短报，核对会话、场景、队伍和连续性。秒精度可能包含其他变化；`concurrent_inventory_drop` 说明同期药品类库存下降。自然恢复、多人同时命中、同窗用药、期间受击无法拆分；不把净增长当作有效技能量，溢出、归因和省药量未知。
+   治疗提交后至回执结算前，如果同一接收者的新读数显示生命上限发生变化，这笔恢复记为 `unknown`，`hpDelta` 不计算。即使上限回到原值也不补算。可从主控 `agent/support` 事件的 `reason=max_hp_changed`、`max_hp_before` 和 `changed_max_hp` 核对原上限及首次读到的不同上限。旧记录不追溯改写。
 4. 增益以接收端 `buffCoveredMs` 为分母，按属性累计两端均存在的 `bothEndsMs`，不保证区间内未掉效或来源相同。`mpNet` 在上限不变的连续样本累计净变化，与预测 `mpCost` 不同。药品、弹药、攻击和收益仍看个人报告的独立覆盖。每次采样最多 16 条支援记录，`dropped` / `unmatched` 说明丢弃或无法配对的数量。明细各取末 64 条，计数针对全轮；停手尾段不补报。
 
 ## 本地双图与选怪
