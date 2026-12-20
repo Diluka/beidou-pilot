@@ -348,7 +348,8 @@ end
 function M.publish(ctx, world, now, mode)
     local bot = ctx.state and ctx.state.bot or {}
     local wall = mode == "agent" and ctx.state and support.wall(ctx.state, now, os.time())
-    local force = ctx.state and ctx.state.force_publish
+    local force = ctx.state and (ctx.state.force_publish or ctx.state.opportunity_live
+        and ctx.state.opportunity_management ~= ctx.state.management)
     if not force and last_publish ~= nil and now - last_publish < 1 then return true end
 
     local character = world.character or {}
@@ -387,6 +388,9 @@ function M.publish(ctx, world, now, mode)
             end
         else
             ctx.state.field_previous = nil
+        end
+        if ctx.state.agent_manager then
+            require("lib.hunt.opportunity").publish(ctx, world, sample, status.teammates, status.battle, wall)
         end
     end
     local temporary = root .. "/state.json.tmp"
