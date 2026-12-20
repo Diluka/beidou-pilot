@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from beidou_pilot.backend import Backend
 from beidou_pilot.condition_catalog import prepare
 from beidou_pilot.errors import ClientError
-from test.img_fixture import write_img
+from test.img_fixture import Canvas, Real, write_img
 
 
 class ConditionCatalogTest(unittest.TestCase):
@@ -53,6 +53,27 @@ class ConditionCatalogTest(unittest.TestCase):
             self.path.read_text(),
             "1\t3\n1\t1\tx=105\n3001003\t1\tacc=12\tmpCon=0\tpdd=-5\n3001003\t2\ttime=90\tx=7\n",
         )
+
+    def test_only_explicit_undead_flags_from_configured_mob_images(self):
+        root = self.backend.root
+        config = root / "resources.json"
+        config.write_text('{"game_data":"configured"}')
+        os.environ["MAPLE_RESOURCES_CONFIG"] = str(config)
+        write_img(root / "configured/Skill/000.img", {"skill": {"1": {"level": {"1": {"x": 12}}}}})
+        write_img(root / "Data/Mob/0000001.img", {"info": {"undead": 0}})
+        mobs = root / "configured/Mob"
+        write_img(mobs / "0000001.img", {"info": {"undead": 1}})
+        (mobs / "0000002.img").write_bytes(b"PKG4")
+        write_img(mobs / "0000003.img", {"info": {"undead": 0}})
+        write_img(mobs / "0000004.img", {"info": {"link": "0000001", "undead": 0}})
+        write_img(mobs / "0000005.img", {"info": {"link": 1}})
+        write_img(mobs / "0000006.img", {"info": {"level": 1}})
+        write_img(mobs / "0000007.img", {"undead": 1})
+        write_img(mobs / "0000011.img", {"info": Canvas(1, 1, {"undead": 1})})
+        for name, value in [("0000008", "1"), ("0000009", 2), ("0000010", Real(0)), ("invalid", 1), ("0000000", 1)]:
+            write_img(mobs / f"{name}.img", {"info": {"undead": value}})
+        prepare(self.backend, self.path, 0)
+        self.assertEqual(self.path.read_text(), "2\t1\t2\n1\t1\tx=12\n1\t1\n3\t0\n")
 
     def test_unavailable(self):
         write_img(self.skills / "300.img", {"skill": {"3001003": {"level": {"1": {"mpCon": "bad"}}}}})

@@ -1,4 +1,4 @@
-"""从客户端 Skill IMG 投影当前职业大类的等级数值；已学等级和使用时机由 Lua 判断。"""
+"""从本端 IMG 投影职业技能等级数值和怪物模板亡灵属性；运行时判断留给 Lua。"""
 
 from pathlib import Path
 
@@ -16,12 +16,30 @@ FIELDS = frozenset(
 )
 
 
+def _undead_rows(root: Path) -> list[str]:
+    rows = []
+    for image in sorted(root.glob("???????.img")):
+        if not image.stem.isascii() or not image.stem.isdecimal() or int(image.stem) == 0:
+            continue
+        try:
+            info, _ = ImgDirectory(image, single_file=True).read_tree(("info",))
+        except (ClientError, OSError, ValueError):
+            continue  # 单个模板损坏只让该模板未知，不影响技能和其余模板。
+        if info is None or info.tag != "imgdir" or info.find("./*[@name='link']") is not None:
+            continue
+        undead = _properties(info).get("undead")
+        if type(undead) is int and undead in (0, 1):
+            rows.append(f"{int(image.stem)}\t{undead}")
+    return rows
+
+
 def prepare(backend: Backend, path: Path, job: int | None) -> None:
     try:
         if type(job) is not int or job // 100 not in (0, 1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 15, 20, 21):
             raise ValueError("未识别角色职业")
         # 保留初心者与同系各转的全部等级；不把动画、其他职业或运行时技能表带入初始化。
-        root = load_resources(backend.root).game_data / "Skill"
+        game_data = load_resources(backend.root).game_data
+        root = game_data / "Skill"
         images = ImgDirectory(root)
         rows = []
         for image in sorted(root.glob("*.img")):
@@ -50,6 +68,8 @@ def prepare(backend: Backend, path: Path, job: int | None) -> None:
                         rows.append("\t".join([str(skill_id), level.attrib["name"], *fields]))
         if not rows:
             raise ValueError("未找到客户端技能等级资料")
-        atomic_write_text(path, f"1\t{len(rows)}\n" + "\n".join(rows) + "\n")
+        undead = _undead_rows(game_data / "Mob")
+        header = f"2\t{len(rows)}\t{len(undead)}" if undead else f"1\t{len(rows)}"
+        atomic_write_text(path, "\n".join([header, *rows, *undead]) + "\n")
     except (ClientError, OSError, ValueError) as error:
         raise ClientError("condition_catalog_unavailable", "技能静态目录不可用。", {"reason": str(error)}) from error
