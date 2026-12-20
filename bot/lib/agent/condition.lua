@@ -263,6 +263,7 @@ local function confirm(self, ctx, actor, pending, active, stock, urgent)
         M.withdraw(self, ctx)
         self.pending = nil
         if rejected then
+            pending.assist_rejection = rejected
             self.receiving = nil
             self.cooldown[pending.id] = now + 3
             record(self, ctx, pending, "rejected", rejected)

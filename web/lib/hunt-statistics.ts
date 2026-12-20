@@ -19,7 +19,7 @@ function consumption(before?: number, after?: number) {
   if (before !== undefined && after !== undefined) return Math.max(0, before - after);
 }
 
-function continuous(a: HuntSample, b: HuntSample, dt: number) {
+export function continuous(a: HuntSample, b: HuntSample, dt: number) {
   return !b.gap && b.seq === a.seq + 1 && dt > 0 && dt <= 2500 && b.ts_ms >= a.ts_ms
     && a.mode === b.mode && a.party_id === b.party_id && a.party_generation === b.party_generation
     && a.scope === b.scope && a.job === b.job && a.weapon === b.weapon

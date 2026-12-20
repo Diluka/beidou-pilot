@@ -40,6 +40,10 @@ nodes:
       - {kind: file, value: bot/lib/observation/map_heat.lua, description: 区分角色、打法和地形，计算站位的有效时间与经验。}
       - {kind: file, value: bot/lib/hunt/observations.lua, description: 观察角色、指令、实地平台和怪物，独立核实贡献奖励。}
       - {kind: file, value: bot/lib/hunt/sampling.lua, description: 按角色和狩猎请求留存样本，交接或中断不续算。}
+      - {kind: file, value: bot/lib/hunt/outcome.lua, description: 分目标记录支援提交和后续读数，增益来自接收端。}
+      - {kind: file, value: bot/lib/hunt/verdict.lua, description: 保留本轮近期可核实的选场比较，不把候选当成执行。}
+      - {kind: file, value: web/lib/coop/analytics/outcomes.ts, description: 按时间和身份关联候选与接收结果，用药和净恢复不归因到一次施法。}
+      - {kind: file, value: web/lib/coop/analytics/comparison.ts, description: 明确选择成员后按共同窗口分列已确认经验、边界和缺口。}
       - {kind: file, value: bot/lib/hunt/heat.lua, description: 按平台区段、在场关系和有效覆盖记录怪物活动、站位压力、经验和交战。}
       - {kind: file, value: bot/lib/hunt/trends.lua, description: 按本端短时观察整理相对轨迹、缺口与周围压力。}
       - {kind: file, value: bot/lib/hunt/priority.lua, description: 按迫近、机会和近期压力解释顺位，不做技能与路线选择。}

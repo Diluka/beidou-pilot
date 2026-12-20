@@ -5,6 +5,7 @@ local capabilities = require("lib.combat.capabilities")
 local prediction = require("lib.combat.prediction")
 local arbitration = require("lib.agent.arbitration")
 local effects = require("lib.observation.effects")
+local outcome = require("lib.hunt.outcome")
 local config = require("lib.config")
 local io_module = require("lib.io")
 local M = {}
@@ -89,6 +90,7 @@ function M.check(self, ctx, state, world)
         if not status and (ctx.tick.time - action.sent >= 4 or not state.active_request) then status = "unknown" end
         if status then
             result(self, ctx, action, before, p, status)
+            outcome.result(state.sampling, action, before, p, status)
             -- 同一笔未证实的需求不能立刻再提交。随机失败可依据后续新样本重新评估。
             if status ~= "observed" then
                 self.cooldown[action.id] = math.max(self.cooldown[action.id] or 0, ctx.tick.time + 2.5)
@@ -124,8 +126,9 @@ local function offer(scene, cap, option)
                             row.status = "unknown"
                         else
                             recipients[p.id] = {id = p.id, session_id = p.session_id, scene_generation = p.scene_generation,
-                                party_generation = p.party_generation, sequence = p.sequence, hp = p.hp,
-                                max_hp = p.max_hp, missing_hp = p.missing_hp, cleanses = row.cleanses}
+                                party_generation = p.party_generation, sequence = p.sequence, observed_ms = p.observed_ms,
+                                hp = p.hp, max_hp = p.max_hp, missing_hp = p.missing_hp, activity = p.activity,
+                                cleanses = row.cleanses}
                         end
                     end
                 end
@@ -135,6 +138,7 @@ local function offer(scene, cap, option)
     if not next(recipients) then return end
     local first = cap.action.effects[1]
     local action = {kind = "skill", id = cap.id, priority = 2}
+    action.assist_kind, action.mp_cost = first.kind, cap.mp
     if option then action.effects, action.cooltime, action.duration = option.effects, option.cooltime, option.duration end
     action.receivers, action.level, action.sent_ms = recipients, cap.level, scene.wall
     action.request_id, action.scene_generation = scene.request_id, scene.scene_generation

@@ -555,6 +555,16 @@ function M.update(goal, env)
         and math.ceil((s.arrival - env.now) * 1000) or nil
     local ok, why = env.publish(orders.TOPIC, s.order, protocol.STATE_TTL_MS)
     if ok == false then return {status = "failed", reason = why or "directive_unavailable"} end
+    -- 主控已有采样心跳时才附送短期诊断；不预占正式指令的位置，也不另读配置。
+    if s.verdict then
+        local record = s.verdict
+        s.verdict = nil
+        local scene = env.read("agent.hunt.scene")
+        if scene and scene.session_id == env.controller and scene.value.request_id == record.request_id then
+            record.scope_seq = s.order.scope_seq
+            env.publish("agent.hunt.verdict", record, 1500)
+        end
+    end
 end
 
 return M

@@ -54,3 +54,5 @@ mkdir -p "$SAMPLE_DIR"/queue/{done,rejected,move-results}
 "$BUILD_DIR/lua" bot/test/test_hunt_position.lua
 "$BUILD_DIR/lua" bot/test/test_field_view.lua
 "$BUILD_DIR/lua" bot/test/test_redistribute.lua
+"$BUILD_DIR/lua" bot/test/test_verdict.lua
+"$BUILD_DIR/lua" bot/test/test_outcome.lua

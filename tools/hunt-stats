@@ -2,18 +2,27 @@
 // The same read-only projection as the Web dashboard, without a running server.
 import { execFileSync } from "node:child_process";
 import { dirname } from "node:path";
-import { readHuntAnalysis } from "../web/lib/hunt-log.ts";
+import { readHuntHistory } from "../web/lib/hunt-log.ts";
+import { compareHunts } from "../web/lib/coop/analytics/comparison.ts";
+import { auditHunts } from "../web/lib/coop/analytics/outcomes.ts";
 
-const [role, ...extra] = process.argv.slice(2);
-if (!role || extra.length || role === "--help" || role.split("/").length !== 2) {
-  console.error("用法：tools/hunt-stats dev/NAME 或 live/NAME");
-  process.exitCode = role === "--help" ? 0 : 2;
+const roles = process.argv.slice(2);
+const environment = roles[0]?.split("/")[0];
+if (!roles.length || roles.length > 6 || roles.some(r => r.split("/").length !== 2 || r.split("/")[0] !== environment)) {
+  console.error("用法：tools/hunt-stats dev/NAME [dev/OTHER ...] 或 live/NAME [live/OTHER ...]；同一环境最多六人");
+  process.exitCode = roles[0] === "--help" ? 0 : 2;
 } else {
-  const [environment, name] = role.split("/");
   try {
     const common = execFileSync("git", ["-C", import.meta.dirname, "rev-parse", "--path-format=absolute", "--git-common-dir"],
       { encoding: "utf8" }).trim();
-    console.log(JSON.stringify(await readHuntAnalysis(dirname(common), environment, name), null, 2));
+    const members = [];
+    for (const role of roles) {
+      const name = role.split("/")[1];
+      members.push({ name, ...await readHuntHistory(dirname(common), environment, name) });
+    }
+    const audits = auditHunts(members.map(m => m.samples));
+    const reports = members.map(({ analysis }, i) => ({ ...analysis, latestAudit: audits[i] }));
+    console.log(JSON.stringify(roles.length === 1 ? reports[0] : { members: reports, comparison: compareHunts(members) }, null, 2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

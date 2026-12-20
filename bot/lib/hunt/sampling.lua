@@ -2,6 +2,8 @@
 local config = require("lib.config")
 local mailbox = require("lib.io")
 local observations = require("lib.hunt.observations")
+local outcome = require("lib.hunt.outcome")
+local verdict = require("lib.hunt.verdict")
 local cells = require("lib.hunt.cells")
 local heat = require("lib.hunt.heat")
 local M = {}
@@ -10,8 +12,19 @@ local LIMIT = 2 * 1024 * 1024
 
 -- No read/modify/write of past rounds on the game thread. A torn final line is
 -- ignored by readers; start the next record on a fresh line after a hard exit.
-local function append(root, point)
+local function append(root, point, run)
     local line = mailbox.encode(point) .. "\n"
+    if #line > 32768 then
+        -- 诊断数据不能挤掉原有的热力和地形；本行连丢失数都放不下时延至下一拍报告。
+        outcome.drop(run)
+        point.assists, point.assist_dropped = nil, run.assist_dropped
+        point.max_hp, point.max_mp, point.buff_stats, point.verdict, point.order_version = nil, nil, nil, nil, nil
+        line = mailbox.encode(point) .. "\n"
+        if #line > 32768 and point.assist_dropped then
+            point.assist_dropped = nil
+            line = mailbox.encode(point) .. "\n"
+        end
+    end
     if #line > 32768 and point.heat then
         point.heat = nil -- Preserve the existing terrain/measurement record before optional transport.
         line = mailbox.encode(point) .. "\n"
@@ -95,7 +108,7 @@ local function record(ctx, run, point, frame)
     if point.end_reason then release(ctx, run) else sample_map(ctx, run, point, frame) end
     point.mobs, point.platforms = mailbox.array(point.mobs), mailbox.array(point.platforms)
     point.edges = mailbox.array(point.edges)
-    return append(ctx.state.bot_root, point)
+    return append(ctx.state.bot_root, point, run)
 end
 
 local function update(ctx, manager, world, paused, ending)
@@ -124,7 +137,7 @@ local function update(ctx, manager, world, paused, ending)
     end
     if not world.ready or not world.map_id or not world.scene_generation
         or not actor or not actor.id or not actor.hp or actor.hp <= 0 then
-        if run then run.gap = true end
+        if run then run.gap = true; outcome.drop(run) end
         return true
     end
     if not run then
@@ -133,12 +146,17 @@ local function update(ctx, manager, world, paused, ending)
             actor = request.character_id, map = request.map_id, scene = request.scene_generation,
             start = now, seq = 0, geometry_at = now}
         manager.sampling = run
+        outcome.track(run, manager.condition, now)
     end
-    run.next_at = now + 1
+    run.sample_at = now
     local graph = manager.targets_map == run.map and manager.targets_generation == run.scene and manager.observed_graph
     local point, frame = observations.capture(ctx, manager, world, graph or nil, not not paused, now >= run.geometry_at)
+    verdict.capture(ctx, run, point)
+    outcome.capture(ctx.game.character, run, point)
     local ok, why = record(ctx, run, point, frame)
     if ok then
+        run.assists = nil
+        if point.assist_dropped then run.assist_dropped = nil end
         run.gap = nil
         if point.platforms then run.geometry_at = now + 30 end
     end
@@ -156,6 +174,8 @@ function M.step(ctx, manager, world, paused, ending)
     local now = ctx.tick.time
     if run then
         if ctx.tick.overrun or not world.ready or not world.character or not world.character.hp then run.gap = true end
+        outcome.track(run, manager.condition, now)
+        if run.gap or now - run.sample_at > 2.5 or now < run.sample_at then outcome.drop(run) end
         -- A potion or positioning can interrupt a standing interval between two
         -- complete 1 Hz observations. Drop the spatial attribution, not the
         -- observed role deltas (in particular the inventory cost of that potion).
@@ -169,11 +189,14 @@ function M.step(ctx, manager, world, paused, ending)
         end
         if not ending and request and request.kind == "hunt" and request.request_id == run.request
             and world.map_id == run.map and world.scene_generation == run.scene and world.character
-            and world.character.id == run.actor and now < (run.next_at or 0) then return end
+            and world.character.id == run.actor and now < run.sample_at + 1 then return end
     end
     local called, wrote, reason = pcall(update, ctx, manager, world, paused, ending)
     if called and wrote then return end
-    if manager.sampling then manager.sampling.gap = true end
+    if manager.sampling then
+        manager.sampling.gap = true
+        outcome.drop(manager.sampling)
+    end
     if not manager.sample_error_at or now - manager.sample_error_at >= 60 then
         manager.sample_error_at = now
         mailbox.event(ctx, "hunt/sampling_error", {reason = called and reason or "observation_failed"})

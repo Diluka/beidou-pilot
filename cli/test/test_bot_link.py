@@ -45,6 +45,23 @@ class LogTest(TestCase):
         self.previous = self.folder / "hunt.1.jsonl"
         self.reader = HuntReader(self.folder, 7, {})
 
+    def test_local_audit_does_not_drop_or_extend_telemetry(self):
+        self.current.write_text(
+            point(
+                1,
+                exp=20,
+                max_hp=100,
+                max_mp=90,
+                buff_stats=["ACC"],
+                assists=[{"target_session": SESSION}],
+                assist_dropped=1,
+                order_version=9,
+                verdict={"reason": "keep_work"},
+            )
+            + point(2, exp=22, private="secret", max_hp=100)
+        )
+        self.assertEqual([json.loads(point(1, exp=20))], self.reader.poll())
+
     def test_partial_line_rotation_and_crash(self):
         self.current.write_text(point(1) + point(2).rstrip())
         self.assertEqual([1], [p["seq"] for p in self.reader.poll()])
