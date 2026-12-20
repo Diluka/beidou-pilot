@@ -3,7 +3,6 @@ local support = require("lib.agent.support")
 local band = require("lib.hunt.band")
 local capabilities = require("lib.combat.capabilities")
 local prediction = require("lib.combat.prediction")
-local arbitration = require("lib.agent.arbitration")
 local effects = require("lib.observation.effects")
 local outcome = require("lib.hunt.outcome")
 local config = require("lib.config")
@@ -147,12 +146,11 @@ local function offer(scene, cap, option)
     return action, predicted
 end
 
-function M.choose(self, ctx, state, world, ready, floor, continuing)
+-- 只产生候选，不在这里决定是否抢占本人的维护窗口。属性冲突对自用路径同样有效。
+function M.collect(self, ctx, state, world, ready, floor, frame, choices)
     local scene = M.observe(ctx, world, state.active_request)
     if not scene then return end
-    local frame = {now = ctx.tick.time, active = true, actor_id = self.actor, continuing = continuing,
-        max_mp = world.character.max_mp}
-    local choices, options = {}, {}
+    local options = {}
     for i, option in ipairs(ready) do if option.kind == "skill" then options[option.id] = i end end
     for key, entry in pairs(ctx.game.character.skills) do
         local id = tonumber(key)
@@ -166,28 +164,26 @@ function M.choose(self, ctx, state, world, ready, floor, continuing)
                     ready[at] = false
                 elseif action and not self.receiving then
                     -- 没有被选为受益人的队员不计入；同一次恢复也可能对本人有价值。
-                    if continuing and action.assist_kind == "restore_hp" and scene.actor.max_hp
-                        and scene.actor.hp > floor * scene.actor.max_hp then
+                    local rescue = false
+                    if action.assist_kind == "restore_hp" and scene.actor.max_hp then
                         local missing = scene.actor.max_hp - scene.actor.hp
                         local room = missing / scene.actor.max_hp
+                        rescue = scene.actor.hp <= floor * scene.actor.max_hp
                         for _, p in pairs(action.receivers) do
-                            if p.hp <= floor * p.max_hp then room = nil; break end
+                            if p.hp <= floor * p.max_hp then rescue = true end
                             missing = missing + p.missing_hp
                             room = room + p.missing_hp / p.max_hp
                         end
-                        if room then action.room, action.missing = room, missing end
+                        if frame.continuing and not rescue then action.room, action.missing = room, missing end
                     end
-                    choices[#choices + 1] = {frame = frame, id = tostring(id), slots = {"skill"}, safe = true,
+                    choices[#choices + 1] = {frame = frame, id = tostring(id), slots = {"condition", "skill"}, safe = true,
                         permitted = true, feasible = true, prediction = projection, action = action,
-                        room = action.room, missing = action.missing}
+                        rescue = rescue, room = action.room, missing = action.missing}
                 end
             end
         end
     end
     for i = #ready, 1, -1 do if not ready[i] then table.remove(ready, i) end end
-    local plan = arbitration.choose(frame, choices)
-    local winner = plan.selected[1]
-    return winner and winner.action, plan.deferred and plan.deferred.action
 end
 
 function M.sent(self, ctx, action)

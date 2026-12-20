@@ -292,6 +292,65 @@ for reason, change in pairs({
 end
 
 local covered = "WDEF,0,20,2301004,60000;MDEF,0,20,2301004,60000;ACC,0,20,2301004,60000;AVOID,0,20,2301004,60000"
+-- 同一维护窗口：仅队友生命和已有状态变化，本人缺祝福。用真实选择、放键重查与提交路径。
+local function compete(hp, states)
+    setup(heal)
+    actor.skills[tostring(bless)] = {level = 20, resource = {mpCon = 24}}
+    report(hp, states)
+end
+for _, hp in ipairs({1000, 999}) do
+    compete(hp, covered)
+    assert(step() and step() and shots[1] == bless and not plan.receiving,
+        "微量恢复不能绕过本人防护的比较")
+    if hp == 999 then assert(plan.report.last.compared_id == heal and plan.report.last.basis == "personal") end
+end
+compete(350, covered)
+cast(heal)
+assert(plan.report.last.compared_id == bless and plan.report.last.basis == "health_floor")
+for _, boundary in ipairs({{0.3, 600}, {0.8, 800}}) do
+    local requested, hp = table.unpack(boundary)
+    compete(hp, covered)
+    state.active_request.hp_floor = requested
+    cast(heal)
+    compete(hp + 1, covered)
+    state.active_request.hp_floor = requested
+    assert(step() and step() and shots[1] == bless and plan.report.last.basis == "personal")
+end
+for _, hp in ipairs({350, 999, 600}) do
+    setup(heal)
+    report(hp)
+    write("config.conf", "manage_coordination=1\nmanage_buffs=1\nmanage_buff_items=1\n")
+    config.refresh(root)
+    ctx.game.inventory.items = {{inventory_type = 2, item_id = 2002003, quantity = 2, slot = 1}}
+    local used
+    ctx.game.player.use_item = function(id) used = id; return true end
+    if hp == 350 then
+        cast(heal)
+        assert(not used and plan.report.last.compared_id == 2002003)
+    else
+        if hp == 600 then
+            assert(step() and not protocol.active_time(ctx) and not used)
+            ctx.state.coordination.sample_seq = 9
+            report(999)
+        end
+        assert(step() and used == 2002003 and #shots == 0 and not plan.exclusive and not plan.receiving)
+        assert(plan.report.last.compared_id == heal and plan.report.last.basis == "personal")
+    end
+end
+compete(350, "0")
+cast(heal) -- 已到保护线，不能用更高的祝福人数替代。
+compete(999, "0")
+cast(bless) -- 同一祝福覆盖本人和队友，只交一次，保留接收端核验。
+compete(999, covered)
+assert(step() and not protocol.active_time(ctx))
+ctx.state.coordination.sample_seq = 9
+report(350, covered)
+assert(step() and shots[1] == heal and plan.receiving, "放键期间恶化必须重选")
+compete(350, covered)
+assert(step() and not protocol.active_time(ctx))
+write("support.conf", "")
+assert(step() and shots[1] == bless and not plan.receiving, "失联不执行旧支援，保留自主维护")
+
 local function blessed()
     setup(bless)
     for _, stat in ipairs({"WDEF", "MDEF", "ACC", "AVOID"}) do

@@ -16,7 +16,7 @@ local function discount(active)
     return concentrate and concentrate.value
 end
 
--- 与 receiver.choose 一致，只认有实学、成本和已核验队伍选框的能力。未确认的同属性也不能覆盖。
+-- 与 receiver.collect 一致，只认有实学、成本和已核验队伍选框的能力。未确认的同属性也不能覆盖。
 function M.outgoing(ctx, plan, request)
     local c, now = ctx.game.character, ctx.tick.time
     if not config.enabled(ctx.state.bot_root, "buffs") or not c.skills_complete or not plan.catalog

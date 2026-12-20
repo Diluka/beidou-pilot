@@ -33,7 +33,7 @@ local function opportunities(row, used, groups)
             if target.status == "inside" then
                 if effect.kind == "damage" then
                     if effect.max_targets then targets[target.object_id] = true end
-                elseif (target.max_gain or 0) > 0 and target.unknown ~= "coverage_at_arrival" then
+                elseif (target.improves or (target.max_gain or 0) > 0) and target.unknown ~= "coverage_at_arrival" then
                     local recipient = effect.kind .. ":" .. target.id
                     local key = effect.stat and recipient .. ":" .. effect.stat or recipient
                     if not used[key] then
@@ -68,9 +68,17 @@ end
 local function before(a, b)
     if a.urgent ~= b.urgent then return a.urgent, "self_preservation" end
     if a.urgent and a.delay ~= b.delay then return a.delay < b.delay, "sooner" end
+    if (a.action.rescue == true) ~= (b.action.rescue == true) then return a.action.rescue == true, "health_floor" end
     if a.total ~= b.total then return a.total > b.total, "coverage" end
     if a.current ~= b.current then return a.current, "continuity" end
     if a.own ~= b.own then return a.own > b.own, "personal" end
+    -- 纯自用属性候选等覆盖时沿用维护顺序。提升项数不计入受益人数。
+    local x, y = a.action.upkeep, b.action.upkeep
+    if x and y then
+        if x.priority ~= y.priority then return x.priority < y.priority, "maintenance_priority" end
+        if x.gain ~= y.gain then return x.gain > y.gain, "improved_stats" end
+        return x.id < y.id, "stable_id"
+    end
     if a.delay ~= b.delay then return a.delay < b.delay, "sooner" end
     local ac, bc = a.action.prediction.cost, b.action.prediction.cost
     for _, field in ipairs({"travel_ms", "interrupt_ms", "action_ms", "hp", "mp", "quantity", "ammo"}) do

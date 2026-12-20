@@ -172,6 +172,8 @@ local function candidate(id, rule, row, character, active, percent, hp_floor)
     return {
         kind = "skill",
         id = id,
+        mp_cost = mp,
+        hp_cost = hp,
         priority = rule.priority,
         effects = effects,
         cooltime = row.cooltime or 0,
