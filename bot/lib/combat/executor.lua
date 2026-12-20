@@ -17,6 +17,7 @@ local directive_module = require("lib.combat.directive")
 local mob_filter = require("lib.combat.mob_filter")
 local dead_zone = require("lib.combat.dead_zone")
 local positioning = require("lib.combat.positioning")
+local hunt_effects = require("lib.combat.hunt_effects")
 local skills = require("lib.combat.skills")
 local space = require("lib.combat.space")
 local tactics = require("lib.combat.tactics")
@@ -164,6 +165,7 @@ local function finish(state, env, status, reason)
     state.phase, state.target_id, state.locked_id = "idle", nil, nil
     state.directive, state.attacks, state.hits, state.engaged = nil, 0, 0, false
     state.pending_hits, state.last_state_at = nil, nil
+    state.effect_recovery = nil
     state.task_missing_since, state.selection_epoch = nil, nil
 end
 
@@ -281,12 +283,15 @@ local function observe_hit(state, world, env, id, pending)
         return
     end
     local hp = mob.hp_percent
+    if pending.sequence and (mob.template_id ~= pending.template_id or mob.hp_source ~= "server_mob_hp"
+        or mob.hp_sequence ~= pending.sequence + 1) then hp = nil end
     if hp and pending.hp and hp < pending.hp then
         state.pending_hits[id] = nil
         if not state.params.escort then dead_zone.record_hit(state.dead_zone) end
         state.progress_at = env.now
         state.hits = state.hits + 1
-        event(env, "combat.hit", {task_id = state.task_id, target_id = id, killed = hp <= 0 and 1 or 0})
+        event(env, "combat.hit", {task_id = state.task_id, target_id = id, killed = hp <= 0 and 1 or 0,
+            skill_id = pending.skill_id, before = pending.hp, after = hp})
         return
     end
     -- 原版弹道及 HP 回包需要时间，不能把施法后的下一帧当成未命中。
@@ -349,6 +354,7 @@ local function swing(state, env, shot, direction, world, target)
     state.attack_direction = direction
     state.target_id = target.object_id
     state.skill_id = shot.skill_id
+    state.effect_recovery = shot.coverage ~= nil
     if state.params.escort and not state.hold_position then state.last_shot_x = world.character.x end
     -- 每拍写的是当前意图。续按同一技能不重置观察起点，也不把每个 tick 计为一次新请求。
     local pending = state.pending_hits[state.target_id]
@@ -367,8 +373,16 @@ local function swing(state, env, shot, direction, world, target)
         caster = caster,
         region = target_region,
     }
+    if shot.coverage then
+        local hit = state.pending_hits[state.target_id]
+        if target.hp_source == "server_mob_hp" and target.hp_sequence then
+            hit.sequence, hit.template_id = target.hp_sequence, target.template_id
+        else
+            hit.hp = nil
+        end
+    end
     local first = a and audit.sent(state, kind, world.character, target) == 1
-    if first or state.jump or not state.attack_event_at or env.now - state.attack_event_at >= ATTACK_EVENT_INTERVAL then
+    if first or state.jump or shot.coverage or not state.attack_event_at or env.now - state.attack_event_at >= ATTACK_EVENT_INTERVAL then
         state.attack_event_at = env.now
         local attack = {
             task_id = state.task_id,
@@ -378,6 +392,8 @@ local function swing(state, env, shot, direction, world, target)
             skill_id = shot.skill_id or 0,
             direction = direction,
             tactic = state.tactic,
+            coverage = shot.coverage, basis = shot.basis,
+            mp_before = shot.coverage and world.character.mp,
         }
         if target.can_fly == true then
             attack.can_fly, attack.target_x, attack.target_y = true, target.x, target.y
@@ -479,6 +495,7 @@ local function prepare_hunt(state, task, world, env)
     state.assignment, state.target_scope = a, order and (order.target_scope or "primary")
     if not order or order.version ~= previous then
         release_skill(env)
+        state.effect_recovery = nil
         state.directive, state.stance, state.target_id, state.skill_id = nil, nil, nil, nil
         state.jump, state.jump_attempt, state.tactic, state.contact_id = nil, nil, nil, nil
         state.pending_hits, state.engaged = {}, false
@@ -777,6 +794,12 @@ local function tick(state, env, task)
     state.directive = directive
     -- 换目标不等上一发，也不把上一只怪稍后收到的伤害记到新目标上。
     for id, pending in pairs(state.pending_hits) do observe_hit(state, world, env, id, pending) end
+    if state.effect_recovery and not character.action_idle then
+        release_skill(env)
+        publish_state(state, env, "waiting_position", "posture_busy")
+        return true
+    end
+    state.effect_recovery = nil
     if task.escort and not shot and not task.proximity_range then
         shot, resolve_reason = env.resolve(character, world.inventory_info, task.skill_id)
         if not shot then return travel(state, env, resolve_reason) end
@@ -895,6 +918,19 @@ local function tick(state, env, task)
                 state.target_id, state.skill_id, state.tactic = best.object_id, shot.skill_id, "area"
             end
         end
+        if task.hunt and task.positioning then
+            local option, reason = hunt_effects.choose(state, env, task, list, shot, target, facing,
+                range_status == "inside" and direction == facing)
+            if reason then
+                release_skill(env)
+                publish_state(state, env, "waiting_observation", reason)
+                return true
+            end
+            if option then
+                shot, target, direction, range_status = option.shot, option.target, facing, "inside"
+                state.target_id, state.skill_id, state.tactic = target.object_id, shot.skill_id, "multi_effect"
+            end
+        end
         -- 还打不到主攻时，可先从当前站位清掉挡路怪。没有出手窗口仍只为主攻找站位。
         local blockers
         local defend = task.hunt and task.positioning and task.avoid_damage ~= false
@@ -1010,7 +1046,7 @@ local function tick(state, env, task)
         local graph = env.navigation()
         local here = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
         local there = target.can_fly ~= true and terrain.platform_at(graph, target.x, target.y, 12)
-        if here and there and here ~= there then state.tactic = "cross_platform" end
+        if here and there and here ~= there and not shot.coverage then state.tactic = "cross_platform" end
     end
     local ok, reason = swing(state, env, shot, direction, world, target)
     if ok == nil then return true end

@@ -58,8 +58,9 @@ local function read_source(context, entry, scheduler)
     file:close()
     if type(source) ~= "string" or source == "" then return nil, "source_invalid" end
     -- 无论主控是否限时，托管会话都不能比本次主控活得更久。
-    source = source .. string.format('\nreturn require("lib.agent.protocol").bounded(main, %q, %q)\n',
-        context.tick.script_id, scheduler)
+    local catalog = entry == "agent_combat.lua" and context.condition_catalog or nil
+    source = source .. string.format('\nreturn require("lib.agent.protocol").bounded(main, %q, %q, %q)\n',
+        context.tick.script_id, scheduler, catalog)
     return source
 end
 
