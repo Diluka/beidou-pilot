@@ -1,4 +1,5 @@
 local receipts_out = require("lib.receipts")
+local support = require("lib.agent.support")
 local M = {}
 local EVENT_LIMIT = 1024 * 1024
 
@@ -369,6 +370,12 @@ function M.publish(ctx, world, now, mode)
         uptime_s = now - (ctx.state and ctx.state.started_at or now),
     }
     local root = root_for(ctx)
+    if mode == "agent" and status.coordination and ctx.state.support_activity then
+        local sample = ctx.state.coordination
+        status.support = support.local_state(ctx, world, sample)
+        if status.support then status.support.states = M.array(status.support.states) end
+        status.teammates = support.receive(ctx, world, sample, root, now, status.ts_ms + 1000, status.support)
+    end
     local temporary = root .. "/state.json.tmp"
     local file = io.open(temporary, "w")
     if not file then return false, "state_open_failed" end

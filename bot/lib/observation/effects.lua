@@ -2,7 +2,7 @@
 -- 主动请求/扣蓝不是命中证据；状态来源可确认技能种类，不能由此确认施法者。
 local M = {}
 
-local function states(c)
+function M.states(c)
     if c.buffs_status ~= "ok" or not c.buffs then return end
     local result = {}
     for _, b in ipairs(c.buffs) do
@@ -55,7 +55,7 @@ function M.observe(ctx, catalog, prev, max_interval)
     if not w or not w.ready or not w.instance_id or not w.scene_generation or not w.map_id or not c or not c.id
         or not t.script_id or not t.index or not t.time then return nil, "identity_unknown" end
     local s = { instance = w.instance_id, session = t.script_id, actor = c.id, map = w.map_id, scene = w.scene_generation,
-        index = t.index, time = t.time, hp = c.hp, max_hp = c.max_hp, mp = c.mp, max_mp = c.max_mp, states = states(c) }
+        index = t.index, time = t.time, hp = c.hp, max_hp = c.max_hp, mp = c.mp, max_mp = c.max_mp, states = M.states(c) }
     local linked = continuous(prev, s, max_interval)
     s.mobs = creatures(g.scene, catalog, linked and prev.mobs, t.index)
     -- ok 只代表本端收包缓存可读，不能保证入场前和特殊状态包齐全。

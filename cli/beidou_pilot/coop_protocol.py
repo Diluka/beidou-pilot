@@ -322,10 +322,52 @@ _COORDINATION = {
 }
 
 
+RESOURCES = ("hp", "max_hp", "mp", "max_mp")
+_STATE_FIELDS = {"stat", "disease", "value", "source", "remaining_ms"}
+
+
+def _int32(value):
+    return _integer(value, -(2**31)) and value < 2**31
+
+
+def support_snapshot(value: object) -> JsonObject | None:
+    """本地按白名单取完整的资源组和状态列表；部分列表不能证明某个状态不存在。"""
+    if not isinstance(value, dict) or value.get("activity") not in ("hunt", "idle", "busy"):
+        return None
+    result = {"activity": value["activity"]}
+    if (
+        all(_int32(value.get(k)) for k in RESOURCES)
+        and 0 < value["hp"] <= value["max_hp"]
+        and 0 <= value["mp"] <= value["max_mp"]
+    ):
+        result.update({k: value[k] for k in RESOURCES})
+    states = value.get("states")
+    if not isinstance(states, list) or len(states) > 32:
+        return result
+    seen = set()
+    rows = []
+    for row in states:
+        if (
+            not isinstance(row, dict)
+            or not _matches(row.get("stat"), r"[A-Za-z][A-Za-z0-9_]{0,47}")
+            or not isinstance(row.get("disease"), bool)
+            or any(k in row and not _int32(row[k]) for k in ("value", "source", "remaining_ms"))
+            or row.get("remaining_ms", 0) < 0
+            or (row["disease"], row["stat"]) in seen
+        ):
+            return result
+        seen.add((row["disease"], row["stat"]))
+        rows.append({k: row[k] for k in _STATE_FIELDS & row.keys()})
+    result["states"] = rows
+    return result
+
+
 def _state(p, bot, seq):
     c = p.get("coordination")
     if (
-        p.keys() != {"mapId", "sceneGeneration", "x", "y", "coordination"}
+        p.keys() - {"support"} != {"mapId", "sceneGeneration", "x", "y", "coordination"}
+        or "support" in p
+        and (p["support"] is None or support_snapshot(p["support"]) != p["support"])
         or not _integer(p["mapId"], 0)
         or not _integer(p["sceneGeneration"], 1)
         or not _coordinate(p["x"])

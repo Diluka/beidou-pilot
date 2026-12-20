@@ -26,6 +26,7 @@ mkdir -p "$CHAT_DIR"/queue/{done,rejected,move-results} "$CHAT_DIR"/{quest,suppl
 RUN_ID=chat-test "$BUILD_DIR/lua" bot/test/test_chat.lua "$CHAT_DIR"
 "$BUILD_DIR/lua" bot/test/test_find_player.lua "$(mktemp -d "$BUILD_DIR/find-player.XXXXXX")"
 "$BUILD_DIR/lua" bot/test/test_coordination.lua
+"$BUILD_DIR/lua" bot/test/test_support.lua "$(mktemp -d "$BUILD_DIR/support.XXXXXX")"
 "$BUILD_DIR/lua" bot/test/test_hunt_band.lua
 "$BUILD_DIR/lua" bot/test/test_hunt_observations.lua
 "$BUILD_DIR/lua" bot/test/test_hunt_heat.lua

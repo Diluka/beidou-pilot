@@ -165,6 +165,7 @@ flows:
     startsAt: party
     steps:
       - {id: party, kind: decision, name: 在游戏中已经是队友吗, summary: 只认各端当前队号和互相包含的队伍名册。, notes: 不预设成员。邀请、血量消息或同图都不是入队证明。真人和没有在本图狩猎的角色不占分区。}
+      - {id: support, kind: action, name: 核对同队接收者的现场状态, summary: 同区同队、同图互见且双方开启协同时，回传各自新鲜的血蓝、增益和异常读数。, notes: 待机也能报告；连接不证明能施法。离场、失联或资料过期时撤下旧事实，未知不能当满血或缺增益。这里不发技能、不决定分工。}
       - {id: peers, kind: decision, name: 狩猎中的队友能相互看到吗, summary: 同队同图有两至六个本地角色正在狩猎，核对地形和每份请求。, notes: 两次观察间隔至少一秒，核对各端未裁剪的玩家列表。同图号不证明同场，两端本地的队伍和场景代次可以不同。}
       - {id: plan, kind: decision, name: 当前队伍采用哪种分工, summary: 默认自动评估，不需要提前分配角色。手动偏好优先。, notes: 冷启动用等宽建立基线。比较本人可达范围、有效站位收益、风险和换层代价。只有可靠变化才重分，试行收益不足则退回；同一分工续租不要求全员再停手。只有一个协调者签发，切换前清退旧租期，断线不自动换写者。}
       - {id: stop, kind: decision, name: 全员都已暂停并放键吗, summary: 停止攻击，已开始的关键移动先收尾。只认本轮回执。}
@@ -177,7 +178,8 @@ flows:
       - {id: shared, kind: action, name: 两端能否共享同一片战场, summary: 无分区、同队互见且建议新鲜时，原本同分同耗时的候选可优先选择包含队友的位置。, notes: 只参考本端可见坐标。建议不发命令、不授予许可、不改变入区或停手条件，失效时沿用本地决策。}
       - {id: solo, kind: outcome, name: 保持独立狩猎, summary: 未组队、关闭协同或同场证据不足时照常执行。}
     transitions:
-      - {from: party, to: peers, when: 确认同队}
+      - {from: party, to: support, when: 确认同队}
+      - {from: support, to: peers}
       - {from: party, to: solo, when: 不同队或不确定}
       - {from: peers, to: plan, when: 确认且启用}
       - {from: plan, to: stop, when: 等宽或平台分工}

@@ -15,6 +15,7 @@ from ..errors import JsonObject
 from ..runtime import load_runtime
 from . import HuntReader, observation, publication
 from .advice import AdviceWriter
+from .support import SupportWriter
 
 CREDENTIAL = Path("/run/beidou-coop/client.json")
 NAMESPACE = "/bots"
@@ -49,9 +50,11 @@ class Link:
         self.call = call
         self.sequence = 0
         self.advice = AdviceWriter(self.folder)
+        self.support = SupportWriter(self.folder)
         self.reset()
 
     def reset(self) -> None:
+        self.support.publish("")
         self.source = None
         self.server_id = None
         self.capabilities = set()
@@ -111,6 +114,7 @@ class Link:
             return
         source = state["source"] if state else self.machine
         if source != self.source:
+            self.support.publish("")
             self.source = source
             self.state_until = state["expiresAt"] if state else 0
             self.writer = AssignmentWriter(self.folder)
@@ -128,9 +132,12 @@ class Link:
             # 等待中可能断线并以同一角色重新握手，旧 ACK 不能推进新连接。
             if self.source is not binding:
                 return
-            can_project = self.server_id and "state.update" in self.capabilities and "advice" in ack
+            can_project = (
+                self.server_id and "state.update" in self.capabilities and ("advice" in ack or "support" in ack)
+            )
             current = self.current() if can_project else None
             self.advice.update(state, ack, current, clock())
+            self.support.update(state, ack, current, clock())
             if not ack.get("ok") and ack.get("code") != "duplicate":
                 return
             self.last_state = state["sequence"]

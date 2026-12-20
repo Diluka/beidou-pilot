@@ -15,10 +15,18 @@
 | 事件 | 数据和范围 |
 | --- | --- |
 | `session.hello` / `sync.snapshot` | 初连上行能力列表、下行已协商能力与可选 `cursors`（本地轮次到连续序号），空 `context`。 |
-| `presence.heartbeat` / `state.update` | 连接心跳空载荷，最多 5 秒。主控快照来自[本地发布](../../../bot/lib/io.lua)，只传地图、场景代次、坐标和 `coordination` 白名单；序号为 `sample_seq`，最长 2.5 秒，连接心跳不能续期。 |
+| `presence.heartbeat` / `state.update` | 连接心跳空载荷，最多 5 秒。主控快照来自[本地发布](../../../bot/lib/io.lua)，传地图、场景代次、坐标、`coordination` 和可选 `support` 白名单；序号为 `sample_seq`，最长 2.5 秒，连接心跳不能续期。 |
 | `telemetry.samples` | 空 `context`，无 `expiresAt`。每批 1～64 个原格式 [HuntSample](../hunt-analysis.ts)，同轮次、角色、地图、场景代次；终态可带 `gap`。独猎不要求队伍或任务。旧日志只用机器身份回补，按 `ts_ms` 入桶，不更新当前角色。 |
 | `fact.observed` / `barrier.ready` | 来源观察含本端地图和场景代次。线索区分直接、转述、推断；`scene.map` 只接受直接观察且值等于 `mapId`。就绪可用 `ready:false` 撤回。 |
 | `assignment.update` / `assignment.cancel` / `assignment.result` / `fault.reported` | [分工](../fleet/protocol.ts)沿用本地 `request_id、goal_id、map_id、scene_generation、party_id、party_generation、epoch、generation、revision` 等字段；`expiresAt` 与 `lease_until_ms` 一致，租期最多 8 秒。等宽和解除用 schema 2，平台范围仅用于 schema 3 的 `active`，实际地形由接收端复核。回执的 `unknown` 不等于未提交。 |
+
+## 同队支援事实
+
+主控报告本人的 `support`：`activity` 取 `idle/hunt/busy`，可选完整资源组 `hp/max_hp/mp/max_mp` 和最多 32 项 `states`。每项包含属性 `stat`、异常标记 `disease` 和可读的 `value/source/remaining_ms`。来源是状态包编号，不能证明施法者。属性冲突或列表不可读时省略列表，空数组只说明当前收包缓存无记录，不证明入场前没有效果。活动、持有技能或在线都不保证可提供支援。
+
+同区双方开启协同、当前同队同图、完整名册一致且互见，网关再查活跃会话、原生现场和主控发布。成功 `state.update` ACK 可携带 `support:{forMessage,peers}`，仅包含对应此次上报的至多五份原始队友上报，不经 Redis、硬分工、网页或遥测补发。此路径不要求双方正在 Hunt。场景与队伍代次只在来源内比较。
+
+[适配器](../../../cli/beidou_pilot/bot_link/support.py) 在 ACK 后重查本人，独立写 `support.conf`。主控在本地 `state.json` 查看 `teammates.peers[角色号]`，不转发该视图。`missing_hp` 为实读缺口，0 表示满血，缺字段表示未知；`states` 按 `buff:`、`disease:` 区分。`observed_ms` 是远端原发布时间，`expires_ms` 取双方原截止较早者，读取历史快照时也必须检查期限。Lua 以当前秒上界保守扣减时长。`not_visible`、`no_fresh_report`、`expired` 等原因只表示不能沿用旧事实，不推测离场动机、技能可用性或净化许可。
 
 ## 共享战场的可选建议
 

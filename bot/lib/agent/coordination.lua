@@ -299,6 +299,9 @@ function M.step(ctx, manager, world, now, paused, handoff)
     advice.update(ctx, s, sample, world, now, wall, not reason and feedback and not s.live and not s.pending_release)
     s.wall = math.max(s.wall, wall)
     sample.eligible, sample.reason = not reason, reason
+    local worker = manager.maintenance
+    local busy = paused or handoff or manager.profession.refuge or worker and (worker.job or worker.handoff)
+    ctx.state.support_activity = busy and "busy" or not request and "idle" or not reason and "hunt" or "busy"
     sample.applied = s.applied
     if scene and type(scene.players) == "table" then
         local ids = {}
