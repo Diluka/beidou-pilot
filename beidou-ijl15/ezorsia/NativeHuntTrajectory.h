@@ -286,7 +286,12 @@ inline bool MagicSelection(const Point& origin, Direction direction, Rect& outpu
 
 inline bool ArrowSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
     return (skillId == 3001004 || skillId == 3001005)
-           && (equipmentId == 1452051 || NativeWeaponAttackProfile::VerifiedCrossbow(equipmentId));
+           && (NativeWeaponAttackProfile::VerifiedBow(equipmentId)
+               || NativeWeaponAttackProfile::VerifiedCrossbow(equipmentId));
+}
+
+inline bool ClawSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
+    return skillId == 4001344 && NativeWeaponAttackProfile::VerifiedClaw(equipmentId);
 }
 
 // For an already verified ground attack profile, 0x950921 starts at
@@ -300,7 +305,7 @@ inline bool PhysicalNearCandidates(std::uint32_t equipmentId, std::uint32_t skil
         count = 2;
         return true;
     }
-    if (equipmentId == 1472061 && skillId == 4001344) {
+    if (ClawSkill(equipmentId, skillId)) {
         output = {{65, 0}};
         count = 1;
         return true;
@@ -316,7 +321,7 @@ inline bool ValidPhysicalFarDistance(std::uint32_t equipmentId, std::uint32_t sk
                                      std::int32_t farDistance) {
     if (ArrowSkill(equipmentId, skillId))
         return farDistance >= 300 && farDistance <= 420 && (farDistance - 300) % 15 == 0;
-    if (equipmentId == 1472061 && skillId == 4001344)
+    if (ClawSkill(equipmentId, skillId))
         return farDistance >= 200 && farDistance <= 400 && (farDistance - 200) % 25 == 0;
     return false;
 }

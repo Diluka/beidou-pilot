@@ -38,6 +38,7 @@ SAMPLE_DIR=$(mktemp -d "$BUILD_DIR/hunt-sampling.XXXXXX")
 mkdir -p "$SAMPLE_DIR"/queue/{done,rejected,move-results}
 "$BUILD_DIR/lua" bot/test/test_hunt_sampling.lua "$SAMPLE_DIR"
 "$BUILD_DIR/lua" bot/test/test_combat_band.lua
+"$BUILD_DIR/lua" bot/test/test_physical_profiles.lua
 "$BUILD_DIR/lua" bot/test/test_maintenance.lua
 "$BUILD_DIR/lua" bot/test/test_agent_equipment.lua
 "$BUILD_DIR/lua" bot/test/test_commerce.lua

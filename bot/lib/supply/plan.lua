@@ -225,12 +225,7 @@ local function capacity(c, item)
     if not mastery and c.skills_complete == true then return item.base_stack_max end
 end
 
--- 与 RangedAttackHandler 对齐：等级不足的组不是可用余量。
-local function usable(c, id)
-    if id == 2070007 or id == 2070018 or id == 2331000 or id == 2332000 then return c.level >= 70 end
-    if id == 2070016 then return c.level >= 50 end
-    return id // 10000 ~= 233 or c.level >= (id % 10) * 20 + 10
-end
+local usable = require("lib.ammo").usable
 
 local function rechargeable(p, catalog, c, family)
     local ammo = { family = family, groups = 0, target_groups = 8, have = 0, target = 0 }
@@ -241,7 +236,7 @@ local function rechargeable(p, catalog, c, family)
             -- 等级不足也不能把仍持有的组算成缺组，再买一组替代。
             ammo.groups = ammo.groups + 1
         end
-        if id // 10000 == family and usable(c, id) then
+        if id // 10000 == family and usable(c.level, id) then
             local max = capacity(c, catalog.by_id[id])
             if not max or not quantity or quantity > max then
                 gap(p, "ammo", "group_unavailable")
@@ -269,7 +264,7 @@ local function rechargeable(p, catalog, c, family)
     if p.unknown.ammo then return gap(p, "missing_groups", "group_unavailable") end
     local basic
     for id, item in pairs(catalog.by_id) do
-        if id // 10000 == family and item.basic == true and offered(catalog, id) and usable(c, id)
+        if id // 10000 == family and item.basic == true and offered(catalog, id) and usable(c.level, id)
             and capacity(c, item) and (not basic or id < basic.item_id) then basic = item end
     end
     if not basic then return gap(p, "missing_groups", "basic_group_unavailable") end

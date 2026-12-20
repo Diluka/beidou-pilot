@@ -3,6 +3,7 @@
 local effects = require("lib.skill_effects")
 local buffs = require("lib.agent.condition_skills")
 local ranges = require("lib.hunt_range")
+local usable = require("lib.ammo").usable
 local paths = require("lib.profession.skill_templates")
 local M = {}
 
@@ -24,11 +25,11 @@ local function weapon_id(inv)
     return id
 end
 
-local function stock(inv, id, family)
+local function stock(inv, id, family, level)
     if not inv or inv.status ~= "ok" or inv.checksums_valid ~= true or not inv.items then return end
     local n = 0
     for _, item in ipairs(inv.items) do
-        if (id and item.item_id == id) or (family and item.item_id // 1000 == family) then
+        if (id and item.item_id == id) or (family and item.item_id // 1000 == family and usable(level, item.item_id)) then
             if not item.quantity or item.quantity < 0 then return end
             -- 不能把两个不足一次投射的弹药槽拼成一组。
             n = family and math.max(n, item.quantity) or n + item.quantity
@@ -62,7 +63,7 @@ local function resources(out, character, inventory, active, catalog, row, hp_flo
             local ammo = kind == 147 and 2070 or kind == 146 and 2061 or 2060
             local need = row.bulletConsume or row.bulletCount or (id == 3001004 and 1)
             if not need or need <= 0 then return "ammo_cost_unknown" end
-            out.ammo = { family = ammo, need = need, available = stock(inventory, nil, ammo) }
+            out.ammo = { family = ammo, need = need, available = stock(inventory, nil, ammo, character.level) }
             if not out.ammo.available then return "inventory_unknown" end
             if out.ammo.available < need then return "ammo_insufficient" end
         end

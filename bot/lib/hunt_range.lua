@@ -1,22 +1,31 @@
 -- Attack geometry is distinct from navigation safety and native cast admission.
 local skill_range = require("lib.skill_range")
+local ammo = require("lib.ammo")
 local M = {}
 
--- V17 Afterimage resource rectangles, normalized to positive forward X.
--- Every listed appearance variant has these same values. A verified live
--- avatar family and action set are required in addition to the inventory ID.
+-- 原生 attack_profile 只发布逐件核对过的 V17 武器和现场形象组合。
+-- 武器类型只选候选表，仍须核对装备槽、动作组和形象，不能按编号前缀放行。
 local arrow_skills = {[3001004] = true, [3001005] = true}
--- 原生 attack_profile 已逐项限制 V17 有效弩。共享投射起点，但不能沿用弓的第二个挥击框或箭矢。
-local crossbow = {family = "crossBow", action_set = 4, ammo = 2061, near = {30, 65}, skills = arrow_skills,
-    ordinary = {{0, -81, 30, 5}, {0, -26, 30, -10}}}
 local weapon_actions = {
-    [1322005] = {family = "mace", action_set = 1,
+    [132] = {family = "mace", action_set = 1,
         ordinary = {{0, -61, 77, -9}, {-12, -55, 69, 11}, {20, -50, 94, -14},
             {17, -30, 82, -14}, {14, -30, 82, -12}},
         final = {{3, -40, 118, 1}, {36, -32, 108, -10}}},
-    [1452051] = {family = "bow", action_set = 3, ammo = 2060, near = {30, 65}, skills = arrow_skills,
+    -- 双手长剑的第 10 号变体挥击较远，保留两种可能，不能只按较远的框判定。
+    [140] = {family = "swordTL", action_set = 5,
+        ordinary = {{47, -95, 100, 2}, {31, -87, 86, -8}, {28, -83, 87, 24},
+            {16, -32, 110, -10}, {44, -32, 127, -10},
+            {47, -95, 110, 2}, {31, -87, 96, -8}, {28, -83, 92, 24}},
+        final = {{55, -106, 116, 10}, {50, -34, 135, -6}, {55, -106, 123, 10}}},
+    [143] = {family = "spear", action_set = 2,
+        ordinary = {{51, -120, 133, 24}, {47, -122, 116, 20}, {52, -125, 120, 20},
+            {36, -33, 130, -4}, {24, -46, 111, 0}},
+        final = {{67, -123, 144, 23}, {10, -34, 124, -1}}},
+    [145] = {family = "bow", action_set = 3, ammo = 2060, near = {30, 65}, skills = arrow_skills,
         ordinary = {{0, -81, 30, 5}, {0, -73, 30, 14}}},
-    [1472061] = {family = "swordOL", action_set = 7, ammo = 2070, near = {65}, skills = {[4001344] = true},
+    [146] = {family = "crossBow", action_set = 4, ammo = 2061, near = {30, 65}, skills = arrow_skills,
+        ordinary = {{0, -81, 30, 5}, {0, -26, 30, -10}}},
+    [147] = {family = "swordOL", action_set = 7, ammo = 2070, near = {65}, skills = {[4001344] = true},
         ordinary = {{20, -30, 84, -15}, {12, -30, 83, -16}}},
 }
 
@@ -49,8 +58,8 @@ function M.resolve(config, character, inventory)
         level = learned and learned.level or nil, weapon = weapon, job = character.job,
         passives = skills, passives_complete = character.skills_complete,
     })
-    local effect, profile, actions = attack.effects[1], character.attack_profile, weapon_actions[weapon]
-    if weapon and weapon // 10000 == 146 then actions = crossbow end
+    local effect, profile = attack.effects[1], character.attack_profile
+    local actions = weapon and weapon_actions[weapon // 10000]
     if not effect or not profile or not actions or profile.weapon_id ~= weapon
         or profile.family ~= actions.family or profile.action_set ~= actions.action_set then return attack end
     local g = effect.geometry
@@ -65,7 +74,8 @@ function M.resolve(config, character, inventory)
     elseif g.kind == "forward_bands" and g.far_x and actions.near and actions.skills[attack.skill_id] then
         local available = false
         for _, item in ipairs(inventory.items or {}) do
-            if item.item_id // 1000 == actions.ammo and item.quantity >= (config.bullet_count or 1) then
+            if item.item_id // 1000 == actions.ammo and ammo.usable(character.level, item.item_id)
+                and item.quantity >= (config.bullet_count or 1) then
                 available = true
                 break
             end
