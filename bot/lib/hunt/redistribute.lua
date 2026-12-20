@@ -1,0 +1,217 @@
+-- 比较本次能补上的工作量，仍由原 Hunt 发出唯一一份指令。没有共享事实就走原选场。
+local fields = require("lib.hunt.fields")
+local view = require("lib.hunt.field_view")
+local commitment = require("lib.hunt.commitment")
+local opportunity = require("lib.hunt.opportunity")
+local trip = require("lib.movement.round_trip")
+local terrain = require("lib.terrain")
+local protocol = require("lib.agent.protocol")
+local M = {}
+
+-- 只记刚离开的区域用来解释重选，既不保存旧路线，也不将它加入候选。
+local function overlaps(a, b) return a.platform == b.platform and a.left <= b.right and b.left <= a.right end
+
+function M.scene(goal, env, world)
+    local s = goal.runtime
+    if
+        not env.controller
+        or not world.monsters_complete
+        or #world.mobs > 64
+        or not world.character.on_ground
+        or world.character.on_rope
+        or not env.character
+    then
+        return
+    end
+    local facts = view.read(goal, env, world)
+    if not facts then
+        s.shift_probe = nil
+        return
+    end
+    facts.offers = opportunity.read(goal, env, world)
+    return facts
+end
+
+-- 用实际可见目标而非各自的窗口中心比较远近。已在接战的优先留下；同一组重叠者
+-- 只让当前距离最远的一人先比较转场，其他人等局面变化再评估，不分配任何长期职责。
+local function relief(field, facts, c, eta, mobs)
+    local function distance(actor, plan)
+        local best = math.huge
+        for _, mob in ipairs(mobs) do
+            if plan.left <= mob.x and mob.x <= plan.right then
+                best = math.min(best, math.abs(actor.x - mob.x) + math.abs(actor.y - mob.y))
+            end
+        end
+        return best
+    end
+    local nearest, owner = math.huge, nil
+    local mine = distance(c, field)
+    for id, p in pairs(facts.peers) do
+        local plan = p.intent
+        if
+            plan
+            and plan.damage > 0
+            and overlaps(field, plan)
+            and plan.eta_ms - (facts.wall - p.observed_ms) <= eta + 2500
+        then
+            local d = distance(p, plan)
+            if d < math.huge then
+                if eta == 0 and plan.phase == "travel" then return end
+                if (eta == 0) == (plan.phase == "arrived") and (d > mine or d == mine and tonumber(id) > c.id) then
+                    return
+                end
+                if d < nearest or d == nearest and tonumber(id) < owner then
+                    nearest, owner = d, tonumber(id)
+                end
+            end
+        end
+    end
+    return owner
+end
+
+local function value(s, env, world, field, facts)
+    local platform = terrain.platform_at(s.graph, field.x, field.y, s.graph.model.stand_height)
+    if not platform then return end
+    local route = trip.estimate(s.graph, env.character, platform, field.x, s.blocked)
+    if not route or not route.total_ms then return end
+    local out = math.max(route.out_ms, math.ceil(field.eta * 1000))
+    local mobs, used = {}, {}
+    for _, m in ipairs(world.mobs) do
+        if field.ids[m.object_id] and not used[m.object_id] then
+            -- 空中和未知层不因同层报告被错误扣减。
+            if m.can_fly ~= false then return end
+            mobs[#mobs + 1], used[m.object_id] = m, true
+        end
+    end
+    table.sort(mobs, function(a, b) return a.x < b.x end)
+    local demand = commitment.assess(field, facts.peers, tostring(world.character.id), mobs, {}, facts.wall, out)
+    local support = 0
+    for _, peer in ipairs(facts.offers or {}) do
+        for _, offer in ipairs(peer.offers) do
+            if
+                offer.remaining_ms > out
+                and field.x > offer.min_x + 12
+                and field.x < offer.max_x - 12
+                and field.y > offer.min_y
+                and field.y < offer.max_y
+            then
+                support = 1
+            end
+        end
+    end
+    -- 沿用选场每个目标两秒的比较尺度。支援机会至多计一次；明确折返成本替代固定换层罚分。
+    return {
+        field = field,
+        mobs = mobs,
+        out = out,
+        back = route.back_ms,
+        covered = demand.covered,
+        remaining = demand.remaining,
+        support = support,
+        score = 2000 * (demand.remaining + support) - out - route.back_ms,
+    }
+end
+
+local function log(goal, env, base, other, reason)
+    local s = goal.runtime
+    local record = {
+        request_id = goal.spec.request_id,
+        version = s.version,
+        reason = reason,
+        platform = base.field.platform,
+        left = base.field.left,
+        remaining = base.remaining,
+        covered = base.covered,
+        support = base.support,
+        out_ms = base.out,
+        back_ms = base.back,
+    }
+    if other then
+        record.to, record.to_left = other.field.platform, other.field.left
+        record.new_remaining, record.new_covered, record.new_support = other.remaining, other.covered, other.support
+        record.new_out_ms, record.new_back_ms, record.gain_ms = other.out, other.back, other.score - base.score
+    end
+    env.event("hunt.contribution", record, { level = "normal", ttl_ms = protocol.RESULT_TTL_MS })
+end
+
+-- 原密度改道仍可发现新的独立热点，但不能绕过本拍已经核实的投入。
+function M.duplicate(goal, env, world, field, facts)
+    local candidate = value(goal.runtime, env, world, field, facts)
+    return candidate and candidate.remaining == 0 and candidate.support == 0
+end
+
+-- 首选时只在原本就要换场的窗口改变比较；中途改向还要两份独立证据并付中断成本。
+function M.compare(goal, env, world, baseline, candidates, facts, mode)
+    local s = goal.runtime
+    local base = value(s, env, world, baseline, facts)
+    local probe = s.shift_probe
+    s.shift_probe = nil
+    if not base then return end
+    if mode == "travel" and base.covered > 0 then facts.compared = true end
+    local owner = relief(baseline, facts, world.character, base.out, base.mobs)
+    local moving = mode ~= "select"
+    if moving and (base.covered == 0 or not owner or base.support > 0) then
+        log(goal, env, base, nil, base.support > 0 and "support_here" or "keep_work")
+        return
+    end
+    local best, checked = nil, 0
+    for _, field in ipairs(candidates) do
+        if not fields.same(baseline, field) and not (baseline.rate and field.rate and field.rate < baseline.rate) then
+            local other = value(s, env, world, field, facts)
+            if other and other.remaining + other.support > 0 and (not best or other.score > best.score) then
+                best = other
+            end
+            checked = checked + 1
+            if checked == 4 then break end
+        end
+    end
+    local price = mode == "fight" and 4000 or moving and 2000 or 0
+    if not best or best.score <= base.score + price or not moving and base.covered == 0 and best.support == 0 then
+        log(goal, env, base, best, "keep_cost")
+        return
+    end
+    if moving then
+        local witness = facts.peers[tostring(owner)]
+        if not witness then return end
+        if
+            not probe
+            or probe.owner ~= owner
+            or probe.session ~= witness.session_id
+            or probe.version ~= s.version
+            or env.real_now - probe.at >= 2.5
+            or not fields.same(probe.field, best.field)
+        then
+            s.shift_probe = {
+                owner = owner,
+                session = witness.session_id,
+                sequence = witness.sequence,
+                at = env.real_now,
+                field = best.field,
+                version = s.version,
+            }
+            log(goal, env, base, best, "confirm_backlog")
+            return
+        end
+        if witness.sequence <= probe.sequence or env.real_now - probe.at < 0.5 then
+            s.shift_probe = probe
+            return
+        end
+    end
+    log(goal, env, base, best, "redistribute")
+    return best.field
+end
+
+function M.remember(s, env, origin, selected)
+    local from = s.departure
+    local returning = from and env.real_now < from.until_time and overlaps(from, selected)
+    if origin and origin.left and not overlaps(origin, selected) then
+        s.departure = { platform = origin.platform, left = origin.left, right = origin.right, until_time = env.real_now
+            + 30 }
+    end
+    s.shift_probe = nil
+    s.redirect_at = env.now + 2
+    selected.selection_basis = returning and "return_demand" or "marginal_gain"
+    return selected.selection_basis
+end
+
+return M

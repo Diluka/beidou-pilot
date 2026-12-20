@@ -66,6 +66,8 @@ nodes:
       - {kind: file, value: bot/lib/agent/coordination.lua, description: 本端决定是否参加，核对任务、执行体放键和实际采纳。}
       - {kind: file, value: bot/lib/hunt/battlefield.lua, description: 按来源和时间核对各层可见怪数，空中、未定位和未观测分开保留。}
       - {kind: file, value: bot/lib/hunt/commitment.lua, description: 按同一有效来源区分在途与到达，只对本端可见目标估算新增覆盖和治疗缺口，不预约或下令。}
+      - {kind: file, value: bot/lib/hunt/field_view.lua, description: 本端主控向调度共享限时投入线索，复核同伴身份、互见及实际站立层。}
+      - {kind: file, value: bot/lib/hunt/redistribute.lua, description: 按目标增量、有效支援和双向路程比较保持和局部转场，切换仍由原 Hunt 指挥。}
       - {kind: file, value: cli/beidou_pilot/bot_link/support.py, description: 写入同一份应答的队友和战场投影，不转发合并结果。}
       - {kind: file, value: web/lib/coop/support.ts, description: 在双方互见的同场读数中筛选可比的地形和来源。}
       - {kind: file, value: bot/lib/hunt/band.lua, description: 三个会话按同一范围和期限判断。}
