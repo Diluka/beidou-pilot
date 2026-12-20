@@ -71,10 +71,8 @@ local function recipients(scene, stance, effect, travel_ms)
     return result
 end
 
--- 构造私有攻击视图，只有通过对象过滤才交给原有空间判断；不修改效果描述或共享扫描缓存。
-local function damage(action, effect, scene, stance, facing, selected, moving)
-    local result = { kind = "damage", targets = {}, eligible = 0 }
-    result.limit, result.uncertain = effects.monster_limit(action, selected)
+-- 只对已单独过滤过对象的几何查询使用，不能作为独立出手许可。
+function M.geometry(action, effect)
     local geometry = effect.geometry
     local scaled = geometry.kind == "scaled_rectangle"
     if scaled then
@@ -84,8 +82,16 @@ local function damage(action, effect, scene, stance, facing, selected, moving)
         end
         geometry = box
     end
-    local view = { skill_id = action.skill_id, effects = { { target = effect.target, origin = effect.origin,
+    return { skill_id = action.skill_id, effects = { { target = effect.target, origin = effect.origin,
         facing = effect.facing, branch = effect.branch, geometry = geometry, obstruction = effect.obstruction } } }
+end
+
+local function damage(action, effect, scene, stance, facing, selected, moving)
+    local result = { kind = "damage", targets = {}, eligible = 0 }
+    result.limit, result.uncertain = effects.monster_limit(action, selected)
+    local view = M.geometry(action, effect)
+    local geometry = view.effects[1].geometry
+    local scaled = effect.geometry.kind == "scaled_rectangle"
     -- 观察层以原生对象号为键；物理投射物的遮挡扫描则要求稠密数组。
     local mobs, seen = {}, {}
     for _, mob in pairs(scene.mobs or {}) do

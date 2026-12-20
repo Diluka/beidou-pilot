@@ -165,7 +165,7 @@ local function finish(state, env, status, reason)
     state.phase, state.target_id, state.locked_id = "idle", nil, nil
     state.directive, state.attacks, state.hits, state.engaged = nil, 0, 0, false
     state.pending_hits, state.last_state_at = nil, nil
-    state.effect_recovery = nil
+    state.effect_recovery, state.try_original = nil, nil
     state.task_missing_since, state.selection_epoch = nil, nil
 end
 
@@ -283,20 +283,33 @@ local function observe_hit(state, world, env, id, pending)
         return
     end
     local hp = mob.hp_percent
-    if pending.sequence and (mob.template_id ~= pending.template_id or mob.hp_source ~= "server_mob_hp"
-        or mob.hp_sequence ~= pending.sequence + 1) then hp = nil end
+    if pending.sequence then
+        local tick = env.context.tick
+        if tick.index ~= pending.index + 1 or tick.time - pending.time >= protocol.STATE_TTL_MS / 1000
+            or mob.template_id ~= pending.template_id or mob.hp_source ~= "server_mob_hp"
+            or not hp or not mob.hp_sequence or mob.hp_sequence < pending.sequence
+            or mob.hp_sequence > pending.sequence + 1 or mob.hp_sequence == pending.sequence and hp ~= pending.hp then
+            state.pending_hits[id] = nil
+            return
+        end
+        pending.index, pending.time = tick.index, tick.time
+    end
     if hp and pending.hp and hp < pending.hp then
         state.pending_hits[id] = nil
         if not state.params.escort then dead_zone.record_hit(state.dead_zone) end
         state.progress_at = env.now
         state.hits = state.hits + 1
         event(env, "combat.hit", {task_id = state.task_id, target_id = id, killed = hp <= 0 and 1 or 0,
-            skill_id = pending.skill_id, before = pending.hp, after = hp})
+            intent_skill_id = pending.skill_id, attribution = "unknown", before = pending.hp, after = hp})
         return
     end
     -- 原版弹道及 HP 回包需要时间，不能把施法后的下一帧当成未命中。
     if (state.params.positioning or state.params.escort) and env.now - pending.since < 1 then return end
     state.pending_hits[id] = nil
+    if pending.sequence and id == state.target_id and hp and hp >= pending.hp then
+        -- 一个完整观察窗没有看到目标掉血。不判定未命中，只给已核验的原攻击一次机会。
+        state.try_original = id
+    end
     if state.params.escort then return end  -- 赶路中不把移动目标的血量用于学习站位死区。
     if id ~= state.target_id or not hp or not pending.hp or pending.ambiguous then return end
     local skill_id = pending.skill_id or 0
@@ -329,6 +342,11 @@ local function attack_region(shot, character, target, direction)
 end
 
 local function swing(state, env, shot, direction, world, target)
+    if shot.projection_only then
+        release_skill(env)
+        publish_state(state, env, "waiting_observation", "effect_unconfirmed")
+        return nil
+    end
     local api = env.player
     if not api then return false, "player_unavailable" end
     local a, scope, kind = state.assignment, state.target_scope, state.target_scope
@@ -355,31 +373,43 @@ local function swing(state, env, shot, direction, world, target)
     state.target_id = target.object_id
     state.skill_id = shot.skill_id
     state.effect_recovery = shot.coverage ~= nil
+    state.try_original = nil
     if state.params.escort and not state.hold_position then state.last_shot_x = world.character.x end
     -- 每拍写的是当前意图。续按同一技能不重置观察起点，也不把每个 tick 计为一次新请求。
     local pending = state.pending_hits[state.target_id]
     local ambiguous = state.hold_position or shot.may_redirect or shot.interchangeable ~= nil or shot.intervening ~= nil
+    if shot.targets then
+        -- 选取顺序未知，逐对象观察可能覆盖的集合，不把提交、扣蓝或消失当作伤害。
+        local tick = env.context.tick
+        for _, row in ipairs(shot.targets) do
+            local id = row.object_id
+            local prior = state.pending_hits[id]
+            if not prior or prior.skill_id ~= shot.skill_id then
+                local mob = find_mob(world, id)
+                local hit = {skill_id = shot.skill_id, since = env.now, ambiguous = true}
+                if mob and mob.hp_source == "server_mob_hp" and mob.hp_sequence and mob.hp_percent then
+                    hit.sequence, hit.template_id, hit.hp = mob.hp_sequence, mob.template_id, mob.hp_percent
+                    hit.index, hit.time = tick.index, tick.time
+                end
+                state.pending_hits[id] = hit
+            end
+        end
+    end
     if pending and not state.jump and state.phase == "engaged" and pending.skill_id == shot.skill_id then
         pending.ambiguous = pending.ambiguous or ambiguous
         return true
     end
     state.attacks = (state.attacks or 0) + 1
-    local caster, target_region = attack_region(shot, world.character, target, direction)
-    state.pending_hits[state.target_id] = {
-        skill_id = shot.skill_id,
-        hp = type(target.hp_percent) == "number" and target.hp_percent or nil,
-        since = env.now,
-        ambiguous = ambiguous,
-        caster = caster,
-        region = target_region,
-    }
-    if shot.coverage then
-        local hit = state.pending_hits[state.target_id]
-        if target.hp_source == "server_mob_hp" and target.hp_sequence then
-            hit.sequence, hit.template_id = target.hp_sequence, target.template_id
-        else
-            hit.hp = nil
-        end
+    if not shot.targets then
+        local caster, target_region = attack_region(shot, world.character, target, direction)
+        state.pending_hits[state.target_id] = {
+            skill_id = shot.skill_id,
+            hp = type(target.hp_percent) == "number" and target.hp_percent or nil,
+            since = env.now,
+            ambiguous = ambiguous,
+            caster = caster,
+            region = target_region,
+        }
     end
     local first = a and audit.sent(state, kind, world.character, target) == 1
     if first or state.jump or shot.coverage or not state.attack_event_at or env.now - state.attack_event_at >= ATTACK_EVENT_INTERVAL then
@@ -495,7 +525,7 @@ local function prepare_hunt(state, task, world, env)
     state.assignment, state.target_scope = a, order and (order.target_scope or "primary")
     if not order or order.version ~= previous then
         release_skill(env)
-        state.effect_recovery = nil
+        state.effect_recovery, state.try_original = nil, nil
         state.directive, state.stance, state.target_id, state.skill_id = nil, nil, nil, nil
         state.jump, state.jump_attempt, state.tactic, state.contact_id = nil, nil, nil, nil
         state.pending_hits, state.engaged = {}, false
@@ -556,11 +586,23 @@ local function prepare_hunt(state, task, world, env)
     end
     local c = world.character
     local technique = tactics(state, c.job)
+    local native = env.character
+    for _, status in ipairs(native and native.buffs or {}) do
+        if status.stat == "STUN" or status.stat == "SEAL" or status.stat == "MONSTER_RIDING" then
+            release_skill(env)
+            state.jump = nil
+            publish_state(state, env, "waiting_observation", "restricted")
+            return
+        end
+    end
     if state.jump then
         resume_jump(state, world, env, move)
         return
     end
     local loadout, reason = skills.loadout(c, world.inventory_info, task)
+    if not loadout then
+        loadout, reason = hunt_effects.fallback(state, world, task, native, hunt_effects.path(env), reason)
+    end
     if not loadout then
         release_skill(env)
         state.target_id, state.skill_id, state.pending_hits = nil, nil, {}
@@ -649,7 +691,7 @@ local function prepare_hunt(state, task, world, env)
                     end
                 end
             end
-            if #list == 0 and not order.skip_ids then
+            if #list == 0 and not order.skip_ids and not shot.projection_only then
                 local next_mob = directive_module.continue_here(order, world, graph, shot, env, state.types, a, state.audit)
                 if next_mob then
                     return {mode = order.mode, direct_only = true, continuation = true}, {next_mob}, shot
@@ -674,7 +716,7 @@ local function prepare_hunt(state, task, world, env)
         end
     end
     if a then shot.interchangeable, shot.intervening = nil, nil end
-    if task.avoid_damage == false or not loadout.single then
+    if task.avoid_damage == false or not loadout.single or shot.projection_only then
         travel(state, env, "movement_priority")
         return
     end
@@ -753,7 +795,7 @@ local function tick(state, env, task)
         state.progress_at, state.progress_x, state.progress_y = env.now, character.x, character.y
     end
     -- 没有可比较的 HP 样本时，真实的 MP 消耗也表明角色在出手；重复提交意图本身不算进展。
-    if next(state.pending_hits) and character.mp and state.last_mp and character.mp < state.last_mp then
+    if not state.effect_recovery and next(state.pending_hits) and character.mp and state.last_mp and character.mp < state.last_mp then
         state.progress_at = env.now
     end
     state.last_mp = character.mp

@@ -2,12 +2,25 @@
 local arbitrate = require("lib.agent.arbitration").choose
 local catalog = require("lib.agent.condition_catalog")
 local capabilities = require("lib.combat.capabilities")
-local predict = require("lib.combat.prediction").predict
+local prediction = require("lib.combat.prediction")
+local protocol = require("lib.agent.protocol")
 local observe = require("lib.observation.effects").observe
 local band = require("lib.hunt.band")
 local effects = require("lib.skill_effects")
 local range = require("lib.hunt_range")
 local M = {}
+
+function M.path(env)
+    if not env.controller then return env.context and env.context.condition_catalog end
+    local workers = env.read(protocol.WORKERS_TOPIC)
+    if workers and workers.session_id == env.controller then return workers.value.condition_catalog end
+end
+
+local function available(state, path)
+    if not path then return false end
+    if state.effect_catalog == nil then state.effect_catalog = catalog.read(path) or false end
+    return state.effect_catalog and state.effect_catalog.undead
+end
 
 -- 只缓存技能是否有独立的攻击和非攻击分支，不缓存等级、消耗、姿态或目标。
 local function mixed(state, game)
@@ -28,6 +41,31 @@ local function mixed(state, game)
         end
     end
     return found
+end
+
+-- 只有混合攻击可用时，给选场和走位提供已筛选的几何。该视图本身绝不能提交技能。
+function M.fallback(state, world, spec, character, path, reason)
+    if spec.skill_id or spec.area_skill_id or not character or not character.skills_complete
+        or not character.skills or not available(state, path) then return nil, reason end
+    local game = {character = character, inventory = world.inventory_info}
+    for _, id in ipairs(mixed(state, game)) do
+        local cap = capabilities.inspect(game, id, state.effect_catalog, nil, spec.hp_floor)
+        if cap.usable then
+            for _, effect in ipairs(cap.action.effects) do
+                if effect.kind == "damage" and effect.target_filter == "undead" then
+                    local view = prediction.geometry(cap.action, effect)
+                    view.projection_only, view.mob_count = true, 1
+                    local targets = {}
+                    for _, mob in ipairs(world.mobs or {}) do
+                        if state.effect_catalog.undead[mob.template_id] then targets[#targets + 1] = mob end
+                    end
+                    world.mobs = targets
+                    return {single = view}
+                end
+            end
+        elseif cap.reason == "mp_insufficient" then reason = cap.reason end
+    end
+    return nil, reason
 end
 
 local function snapshot(ctx, fact)
@@ -53,7 +91,7 @@ end
 -- 不知道队友姿态时按最多可能占用的人数预留名额，不把他们当作有恢复收益。
 -- 作用框里可以有其他怪；只有原主攻列表中的合法对象能让一次攻击成立。
 local function candidate(scene, cap, list, facing, frame)
-    local result = predict(scene, {kind = "cast", capability = cap, facing = facing})
+    local result = prediction.predict(scene, {kind = "cast", capability = cap, facing = facing})
     if result.reason then return end
     for _, effect in ipairs(result.effects) do
         if effect.kind == "damage" then
@@ -78,7 +116,7 @@ local function candidate(scene, cap, list, facing, frame)
             effect.targets, effect.max_targets = rows, math.min(limit, #rows)
             return {id = tostring(cap.id), frame = frame, slots = {"skill"}, prediction = result,
                 safe = true, feasible = true, permitted = true, target = first, count = effect.max_targets,
-                shot = {action = "skill", skill_id = cap.id, effects = cap.action.effects, may_redirect = true}}
+                shot = {action = "skill", skill_id = cap.id, effects = cap.action.effects, may_redirect = true, targets = rows}}
         end
     end
 end
@@ -88,10 +126,7 @@ function M.choose(state, env, task, list, shot, target, facing, can_attack)
     if task.skill_id or task.area_skill_id or not ctx or not ctx.game then return end
     local game, c = ctx.game, ctx.game.character
     if not c or not c.skills or not c.skills_complete then return end
-    if state.effect_catalog == nil then
-        state.effect_catalog = catalog.read(ctx.state and ctx.state.condition_catalog) or false
-    end
-    if not state.effect_catalog or not state.effect_catalog.undead then return end
+    if not available(state, M.path(env)) then return end
     local ids = mixed(state, game)
     if #ids == 0 then return end
     if game.dialog and game.dialog.dialog_open or game.shop and game.shop.open then return nil, "dialog_open" end
@@ -111,6 +146,8 @@ function M.choose(state, env, task, list, shot, target, facing, can_attack)
     end
     if #choices == 0 then return end
     -- 原已验证的单攻只记当前能直接打的一个对象。没有人数上限不能推断没有攻击能力。
+    can_attack = can_attack and not shot.projection_only
+    if can_attack and state.try_original == target.object_id then return end
     if can_attack then
         local damage = {kind = "damage", max_targets = 1, targets = {{object_id = target.object_id, status = "inside"}}}
         if (shot.mob_count or 1) > 1 then

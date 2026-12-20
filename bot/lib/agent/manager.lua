@@ -17,6 +17,7 @@ local follow = require("lib.agent.follow")
 local world_module = require("lib.world")
 local terrain = require("lib.terrain")
 local skills = require("lib.combat.skills")
+local hunt_effects = require("lib.combat.hunt_effects")
 local directives = require("lib.combat.directive")
 local maintenance = require("lib.agent.maintenance")
 local outfit = require("lib.agent.outfit")
@@ -58,9 +59,8 @@ local function read_source(context, entry, scheduler)
     file:close()
     if type(source) ~= "string" or source == "" then return nil, "source_invalid" end
     -- 无论主控是否限时，托管会话都不能比本次主控活得更久。
-    local catalog = entry == "agent_combat.lua" and context.condition_catalog or nil
-    source = source .. string.format('\nreturn require("lib.agent.protocol").bounded(main, %q, %q, %q)\n',
-        context.tick.script_id, scheduler, catalog)
+    source = source .. string.format('\nreturn require("lib.agent.protocol").bounded(main, %q, %q)\n',
+        context.tick.script_id, scheduler)
     return source
 end
 
@@ -778,6 +778,9 @@ local function handle_hunt(context, state, command)
     -- 只校验本次请求，不把自动选中的技能固化到 Goal；补给和交接后仍用原始偏好重新选择。
     local loadout, why = skills.loadout(c, world.inventory_info, request)
     if not loadout then
+        loadout, why = hunt_effects.fallback(state, world, request, context.game.character, context.condition_catalog, why)
+    end
+    if not loadout then
         local stop = skills.stop_reason(bot_root(context), why)
         if stop or (why ~= "mp_insufficient" and why ~= "projectile_ammo_unverified"
             and (request.skill_id or request.area_skill_id or why == "hp_floor")) then
@@ -979,7 +982,7 @@ local function publish_active_request(context, state)
     local sessions = state.sessions
     local scheduler, movement, combat = sessions["agent:scheduler"], sessions["agent:movement"], sessions["agent:combat"]
     if scheduler and scheduler.session_id then
-        context.shared.publish(protocol.WORKERS_TOPIC, {scheduler = scheduler.session_id,
+        context.shared.publish(protocol.WORKERS_TOPIC, {scheduler = scheduler.session_id, condition_catalog = context.condition_catalog,
             movement = movement and movement.session_id, combat = combat and combat.session_id}, REQUEST_TTL_MS, "role")
     end
     context.shared.publish(REQUEST_TOPIC, request, REQUEST_TTL_MS, "role")

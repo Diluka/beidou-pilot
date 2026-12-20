@@ -19,7 +19,7 @@ M.REFUGE_TOPIC = "agent.profession.refuge"
 M.WORKERS_TOPIC = "agent.workers"
 
 -- 主控被原生运行时终止时已经不能执行清理；执行体自行结束，避免阻塞下次启动。
-function M.bounded(run, controller, scheduler, condition_catalog)
+function M.bounded(run, controller, scheduler)
     return {context = {}, main = function(ctx)
         local parent = ctx.tick.session_status(controller)
         if not parent or parent.status ~= "running" then return "done", "manager_ended" end
@@ -32,7 +32,6 @@ function M.bounded(run, controller, scheduler, condition_catalog)
             end
         end
         ctx.state.controller, ctx.state.scheduler = controller, scheduler
-        ctx.state.condition_catalog = condition_catalog
         return run(ctx)
     end}
 end
