@@ -170,7 +170,7 @@ local function finish(state, env, status, reason)
     state.phase, state.target_id, state.locked_id = "idle", nil, nil
     state.directive, state.attacks, state.hits, state.engaged = nil, 0, 0, false
     state.pending_hits, state.last_state_at = nil, nil
-    state.effect_recovery, state.try_original = nil, nil
+    state.effect_recovery, state.try_original, state.held_mixed = nil, nil, nil
     state.task_missing_since, state.selection_epoch = nil, nil
 end
 
@@ -377,8 +377,14 @@ local function swing(state, env, shot, direction, world, target)
     state.attack_direction = direction
     state.target_id = target.object_id
     state.skill_id = shot.skill_id
-    state.effect_recovery = shot.coverage and {at = env.real_now}
-    if shot.coverage and shot.coverage > 1 and env.real_now then
+    -- 同一技能连续写入不产生新的按下边沿。放键或换技能后才重新取时间和候选。
+    local prior = state.held_mixed
+    local index = shot.coverage and env.context.tick.index
+    local held = index and prior and prior.index == index - 1 and prior.id == shot.skill_id
+    state.effect_recovery = shot.coverage and (held and prior or {at = env.real_now, id = shot.skill_id})
+    state.held_mixed = state.effect_recovery
+    if state.held_mixed then state.held_mixed.index = index end
+    if not held and shot.coverage and shot.coverage > 1 and env.real_now then
         -- 本端反馈只保留不超过选怪预算的候选，供主控在收招时复核；不是命中名单。
         local targets = {}
         for _, row in ipairs(shot.targets) do
@@ -543,7 +549,7 @@ local function prepare_hunt(state, task, world, env)
     state.assignment, state.target_scope = a, order and (order.target_scope or "primary")
     if not order or order.version ~= previous then
         release_skill(env)
-        state.effect_recovery, state.try_original = nil, nil
+        state.effect_recovery, state.try_original, state.held_mixed = nil, nil, nil
         state.directive, state.stance, state.target_id, state.skill_id = nil, nil, nil, nil
         state.jump, state.jump_attempt, state.tactic, state.contact_id = nil, nil, nil, nil
         state.pending_hits, state.engaged = {}, false

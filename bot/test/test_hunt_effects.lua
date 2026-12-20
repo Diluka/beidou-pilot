@@ -100,6 +100,19 @@ assert(e.step(heal).hits == 1)
 target.hp_percent, target.hp_sequence = 50, 4
 assert(e.step(heal).hits == 1, "a missing HP update must not count as a hit")
 
+-- 同技能连续续按不是新的按下边沿。中途换掉副目标也不能给上一发换名单或续期。
+e = setup()
+report = e.step(heal)
+local index = report.target_id == 11 and 2 or 1
+e.scene.monsters[index] = mob(15, ghost, 155)
+local held = e.step(heal)
+assert(held.mixed_at == report.mixed_at and held.mixed_targets == report.mixed_targets)
+e.character.action_idle = false
+assert(e.step().mixed_at == report.mixed_at)
+e.character.action_idle = true
+local fresh = e.step(heal)
+assert(fresh.mixed_at == e.real_now and fresh.mixed_targets:find("15:3230101", 1, true))
+
 e = setup()
 report = e.step(heal)
 local secondary = e.scene.monsters[report.target_id == 11 and 2 or 1]
