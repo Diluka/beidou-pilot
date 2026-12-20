@@ -94,6 +94,8 @@ local function resources(out, character, inventory, active, catalog, row, hp_flo
     local mp = buffs.mp_cost(base, percent, active)
     if not mp then return "mp_cost_unknown" end
     out.mp = mp
+    local discount = active.INFINITY or active.CONCENTRATE
+    if base > 0 and discount then out.mp_discount_ms = discount.remaining_ms or 0 end
     if not character.mp then return "mp_unknown" end
     if mp > character.mp then return "mp_insufficient" end
     if not character.hp or not character.max_hp then return "hp_unknown" end
