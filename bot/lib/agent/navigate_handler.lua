@@ -59,6 +59,8 @@ function M.start(goal, _now)
     }}
     if kind ~= "crossing" and target.avoid_damage == true then
         params.avoid_damage, params.request_id = true, spec.request_id
+        params.auto_motion = (kind == "point" or kind == "platform") and not target.maintenance
+            and not target.combat_skill_id and not target.combat_proximity_range
         tasks[#tasks + 1] = {
             executor = "combat",
             slots = {"skill"},

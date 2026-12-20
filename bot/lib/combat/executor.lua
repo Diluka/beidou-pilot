@@ -14,6 +14,7 @@ local recent = require("lib.combat.recent")
 local range = require("lib.hunt_range")
 local audit = require("lib.combat.audit")
 local directive_module = require("lib.combat.directive")
+local displacement = require("lib.movement.displacement")
 local mob_filter = require("lib.combat.mob_filter")
 local dead_zone = require("lib.combat.dead_zone")
 local positioning = require("lib.combat.positioning")
@@ -821,6 +822,15 @@ local function tick(state, env, task)
         if not directive then return true end
         task = state.params -- 本拍按指令使用站位或沿途防御策略，不改共享任务。
     else
+        if task.escort and not task.skill_id and not task.proximity_range then
+            local move = directive_module.movement(task, world, env)
+            if move and move.phase == "displacing" then
+                if not (world.monsters_complete and #world.mobs == 0 and move.sample
+                    and displacement.submit(state, env, move)) then release_skill(env) end
+                publish_state(state, env, "travel", "displacing")
+                return true
+            end
+        end
         directive, directive_reason = directive_module.resolve(state, task, world, env)
     end
     if not directive then

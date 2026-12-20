@@ -857,6 +857,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
 
     -- Keep the ordinary-flight estimate separate from geometry and edge costs.
     local max_rise = math.min(model.jump_rise, max_jump_height)
+    local round_trip = all_landings and options.round_trip
     local reach = max_rise + model.stand_height
     local apex_time = math.sqrt(2 * math.max(0, max_jump_height) / NORMAL_GRAVITY)
     for from, source in ipairs(platforms) do
@@ -1013,7 +1014,8 @@ local function plan(graph, from_index, to_index, options, all_landings)
             local horizontal_limit = 70 + math.abs(corridor_launch_x-launch_x)
             if launch_y and horizontal <= horizontal_limit then
                 local span_left, span_right = math.min(corridor_launch_x, rope.x), math.max(corridor_launch_x, rope.x)
-                local apex_y = launch_y - model.jump_rise
+                local grab_rise = round_trip and max_rise or model.jump_rise
+                local apex_y = launch_y - grab_rise
                 local overhangs = {}
                 for index, platform in ipairs(platforms) do
                     if index ~= from then
@@ -1037,7 +1039,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                             for index = 1, #walls, 3 do
                                 local wall_x, top, bottom = walls[index], walls[index + 1], walls[index + 2]
                                 if wall_x > span_left and wall_x < span_right then
-                                    local clear_above = math.max(0, launch_y - top) <= model.jump_rise
+                                    local clear_above = math.max(0, launch_y - top) <= grab_rise
                                     local pass_below = math.min(launch_y, grab_y) - model.stand_height >= bottom
                                     if not clear_above and not pass_below then
                                         clear = false
@@ -1309,7 +1311,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
     end
     local prefer_fall = not target_platforms and source_y and target_y and target_y > source_y
     local supported = graph.supported_edges
-    local function search(avoid_descending_rope, avoid_beyond_reference, origin, x0)
+    local function search(avoid_descending_rope, avoid_beyond_reference, origin, x0, portal_ready)
         local landings = all_landings and {} or nil
         origin, x0 = origin or from_index, x0 or start_x
         local position_keys = {}
@@ -1322,7 +1324,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
         end
         local first = node_key(origin, x0)
         local distances = {[first] = 0}
-        local open = {{index=origin, key=first, x=positioned and x0 or nil,
+        local open = {{index=origin, key=first, x=positioned and x0 or nil, portal_ready=portal_ready,
             from=origin, to=origin, kind="", cost=0, estimate=heuristic(origin, x0)}}
         -- 逆序维护候选表，每次只插入新候选，取最低代价时不再整表排序、搬移。
         local function enqueue(candidate)
@@ -1344,7 +1346,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                     or rope or (rank and rank == best_rank)
                 if landings and current.index <= platform_count then
                     local points = landings[current.index] or {}
-                    points[#points + 1] = {x = current.x, eta = current.cost}
+                    points[#points + 1] = {x = current.x, eta = current.cost, portal_ready = current.portal_ready}
                     landings[current.index] = points
                 elseif preferred and not positioned then
                     selected, selected_rope = current, rope
@@ -1373,7 +1375,13 @@ local function plan(graph, from_index, to_index, options, all_landings)
                         local cost = action and action.cost + math.abs(current.x - action.align_x) / effective_speed
                             or edge.cost
                         -- 连续按门的间隔扣除上一段已计入的传送时间，走到入口的时间可抵等待。
-                        if action and edge.kind == "portal" and current.edge and current.edge.reuse_delay then
+                        local ready = current.portal_ready
+                        if round_trip and edge.kind == "portal" then
+                            -- 折返点不是一次新的进图。上次按门后的等待可由中途步行、跳跃等抵扣。
+                            local trigger = shortcut_costs[edge]
+                            if ready then cost = math.max(cost, ready - current.cost + trigger) end
+                            ready = edge.reuse_delay and current.cost + cost - trigger + edge.reuse_delay
+                        elseif action and edge.kind == "portal" and current.edge and current.edge.reuse_delay then
                             cost = math.max(cost, current.edge.reuse_delay - shortcut_costs[current.edge] + action.cost)
                         end
                         local distance = current.cost + cost
@@ -1383,7 +1391,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                                 index=edge.to, key=key, x=positioned and edge.destination or nil,
                                 from=edge.from, to=edge.to, kind=edge.kind, cost=distance,
                                 estimate=distance + heuristic(edge.to, edge.destination),
-                                parent=current, edge=edge,
+                                parent=current, edge=edge, portal_ready=ready,
                             })
                         end
                     end
@@ -1400,8 +1408,9 @@ local function plan(graph, from_index, to_index, options, all_landings)
         return path, selected.index, selected_rope
     end
     if all_landings then
-        return function(origin, x)
-            return search(false, false, origin, x)
+        return function(origin, x, portal_ready)
+            -- 超出运动参考的末选尝试可以留给执行器，不能据此声称存在返程。
+            return search(false, round_trip, origin, x, portal_ready)
         end
     end
     local has_reference_edges = next(beyond_reference_edges) ~= nil
@@ -1437,9 +1446,11 @@ end
 
 -- 同一地形和移动属性只生成一次边。每个起点一次搜索，保留各平台的不同落脚横坐标，
 -- 调用方再加落地到各目标的步行时间。仅供比较耗时，具体执行仍由 plan 选择路线。
+-- round_trip 模式中搜索函数第三参和落点 portal_ready 都以本段起步为零点，单位为秒。
 function M.arrivals(graph, options)
     return plan(graph, nil, nil, {
         speed = options.speed, max_jump_height = options.max_jump_height, blocked = options.blocked,
+        round_trip = options.round_trip == true,
         allow_overhead_drop = true, allow_walkoff_drop = true,
     }, true)
 end
