@@ -3,6 +3,7 @@ local catalog = require("lib.agent.condition_catalog")
 local skills = require("lib.agent.condition_skills")
 local items = require("lib.agent.condition_items")
 local receiver = require("lib.agent.receiver")
+local hunt_order = require("lib.agent.hunt_order")
 local potion_support = require("lib.agent.potion_support")
 local supply = require("lib.agent.supply_catalog")
 local config = require("lib.config")
@@ -407,6 +408,9 @@ function M.step(self, ctx, state, world)
             and c.action_idle
         then
             local floor = math.max(defaults.pot_hp / 100, state.active_request and state.active_request.hp_floor or 0)
+            local continuing, order, target = hunt_order.continuation(ctx, state, world)
+            -- 地面空闲不代表执行体已经放弃起跳或位移。只让出冲突的技能，不占用物品槽。
+            local allow_skill = buffs and continuing ~= "committed"
             local candidates = buffs and skills.candidates(c, self.catalog, active, game.inventory, floor) or {}
             if usable and buff_items then items.add_buffs(candidates, stock) end
             local ready, blocked = {}, {}
@@ -446,8 +450,15 @@ function M.step(self, ctx, state, world)
                 end
                 if not conflict and now >= (self.cooldown[option.id] or 0) then ready[#ready + 1] = option end
             end
-            if buffs then action = receiver.choose(self, ctx, state, world, ready, floor) end
+            local deferred
+            if allow_skill then action, deferred = receiver.choose(self, ctx, state, world, ready, floor, continuing) end
             action = action or M.choose(ready, active)
+            if not allow_skill and action and action.kind == "skill" then action = nil end
+            if deferred and not action then
+                io_module.event(ctx, "agent/hunt/continue", {phase = continuing, request_id = order.request_id,
+                    version = order.version, target_id = target, skill_id = deferred.id,
+                    room = deferred.room, mp_cost = deferred.mp_cost, max_mp = c.max_mp})
+            end
         end
     end
     if not action then

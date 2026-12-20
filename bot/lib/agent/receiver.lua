@@ -147,10 +147,11 @@ local function offer(scene, cap, option)
     return action, predicted
 end
 
-function M.choose(self, ctx, state, world, ready, floor)
+function M.choose(self, ctx, state, world, ready, floor, continuing)
     local scene = M.observe(ctx, world, state.active_request)
     if not scene then return end
-    local frame = {now = ctx.tick.time, active = true, actor_id = self.actor}
+    local frame = {now = ctx.tick.time, active = true, actor_id = self.actor, continuing = continuing,
+        max_mp = world.character.max_mp}
     local choices, options = {}, {}
     for i, option in ipairs(ready) do if option.kind == "skill" then options[option.id] = i end end
     for key, entry in pairs(ctx.game.character.skills) do
@@ -164,15 +165,26 @@ function M.choose(self, ctx, state, world, ready, floor)
                 if projection == "conflict" then
                     ready[at] = false
                 elseif action and not self.receiving then
+                    -- 没有被选为受益人的队员不计入；同一次恢复也可能对本人有价值。
+                    if continuing and action.assist_kind == "restore_hp" and scene.actor.max_hp
+                        and scene.actor.hp > floor * scene.actor.max_hp then
+                        local room = (scene.actor.max_hp - scene.actor.hp) / scene.actor.max_hp
+                        for _, p in pairs(action.receivers) do
+                            if p.hp <= floor * p.max_hp then room = nil; break end
+                            room = room + p.missing_hp / p.max_hp
+                        end
+                        action.room = room
+                    end
                     choices[#choices + 1] = {frame = frame, id = tostring(id), slots = {"skill"}, safe = true,
-                        permitted = true, feasible = true, prediction = projection, action = action}
+                        permitted = true, feasible = true, prediction = projection, action = action, room = action.room}
                 end
             end
         end
     end
     for i = #ready, 1, -1 do if not ready[i] then table.remove(ready, i) end end
-    local winner = arbitration.choose(frame, choices).selected[1]
-    return winner and winner.action
+    local plan = arbitration.choose(frame, choices)
+    local winner = plan.selected[1]
+    return winner and winner.action, plan.deferred and plan.deferred.action
 end
 
 function M.sent(self, ctx, action)
