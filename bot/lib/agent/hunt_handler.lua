@@ -18,6 +18,7 @@ local opportunity = require("lib.hunt.opportunity")
 local M = {}
 
 local SCAN_INTERVAL, REDIRECT_COOLDOWN, ENTRY_TIMEOUT = 0.5, 2, 30
+local REENTRY_WINDOW = 2 * SCAN_INTERVAL
 local SKIP_SECONDS, SCOUT_DELAY, REST_SECONDS = 8, 2, 5
 
 function M.start(goal)
@@ -406,6 +407,7 @@ end
 
 local function pause(goal, env, reason)
     local s, order = goal.runtime, goal.runtime.order
+    if reason ~= "movement_priority" then s.displaced, s.foot = nil, nil end
     if order and order.reason == "band_unreachable" then return end
     if not s.band and order and order.phase ~= "paused" then
         s.resume = {phase = order.phase, reason = order.reason, field = s.field}
@@ -457,6 +459,7 @@ local function direct(goal, env)
         routing = s.order and (s.order.phase == "travel" or s.order.phase == "scout")
             and not s.field.joint and not s.order.leave_rope and (not move or move.phase ~= "blocked" and move.phase ~= "arrived")
         if not routing and (not band.standing(a, c) or not s.order and not c.on_ground) then
+            if not s.entry_at and s.order and s.order.phase == "fight" and not c.on_rope then s.displaced = s.foot end
             s.entry_at = s.entry_at or now
         end
         if s.entry_at and now - s.entry_at >= ENTRY_TIMEOUT then return pause(goal, env, "band_unreachable") end
@@ -521,14 +524,31 @@ local function direct(goal, env)
     end
     if s.entry_at then
         if band.standing(a, c) then
-            s.entry_at = nil
+            local point = s.field
+            if routing and point.retreat and here == point.platform and (point.x - c.x) * point.retreat > 0 then
+                local now = env.real_now or env.now
+                s.inside_at = s.inside_at or now
+                if now - s.inside_at < REENTRY_WINDOW and fields.clear_entry(s.graph, world,
+                    rotation.read(goal, env), point) then return end
+            end
+            s.entry_at, s.displaced, s.inside_at = nil, nil, nil
+            s.foot = {platform = here, x = c.x}
             return nearby(goal, env, c, here)
         end
-        if routing then return end
-        local point = fields.entry(s.graph, world, preferences(s, env))
+        if routing and (not s.field.retreat or here == s.field.platform and
+            fields.clear_entry(s.graph, world, rotation.read(goal, env), s.field)) then return end
+        local options = preferences(s, env)
+        local point = fields.entry(s.graph, world, options)
         if not point then return pause(goal, env, "band_unreachable") end
+        if s.displaced and s.displaced.platform == here and point.platform == here and options.speed
+            and (env.real_now or env.now) - s.entry_at < REENTRY_WINDOW then
+            options.heat = rotation.read(goal, env)
+            point = fields.reentry(s.graph, world, options, point, s.displaced.x, REENTRY_WINDOW) or point
+        end
+        s.displaced = nil
         return issue(goal, env, "scout", "coord_entry", point)
     end
+    if a then s.foot = band.standing(a, c) and {platform = here, x = c.x} or nil end
     if goal.rescan then
         -- 两侧都处理过上一轮，但旧反馈已经过期。只有当拍场景可以决定站位、选怪和转场。
         -- 不能退回反复等待过期的 area_empty；保留先清附近和空区二次确认。

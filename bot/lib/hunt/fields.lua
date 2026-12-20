@@ -422,6 +422,63 @@ function M.entry(graph, world, options)
     return best
 end
 
+-- 普通入口只为刹车留余量。刚从战斗区被推到同台外侧时，按实际位移向内多走一小段。
+-- 仅调整同一落脚台的终点，不改变分区、借道路径或攻击权限。
+function M.reentry(graph, world, options, point, origin, horizon)
+    if graph.shortcuts and #graph.shortcuts > 0 then return end
+    local a, c = options.band, world.character
+    local zone = a.zones and a.zones[point.platform]
+    local platform = graph.platforms[point.platform]
+    local lo = math.max(platform.left, zone and zone.left or a.x_min)
+    local hi = math.min(platform.right, zone and zone.right or (a.x_max_inclusive and a.x_max or a.x_max - 1))
+    if c.x >= lo and c.x <= hi or origin < lo or origin > hi then return end
+    local sign = c.x < lo and 1 or -1
+    local edge = sign == 1 and lo or hi
+    -- 原入口的 16px 刹车余量覆盖执行器 12px 到达容差；不能刚走满位移就提前刹停。
+    local depth = math.min(math.abs(c.x - origin) + 16, (hi - lo) / 2, options.speed * horizon)
+    local x = edge + sign * depth
+    if (x - point.x) * sign <= 0 then return end
+    local segments = platform.segments
+    for i = 1, #segments, 4 do
+        local left, right, y1, y2 = segments[i], segments[i+1], segments[i+2], segments[i+3]
+        if left <= x and x <= right and left < right then
+            local y = y1 + (x - left) * (y2 - y1) / (right - left)
+            local target = {platform = point.platform, x = x, y = y, retreat = sign, selection_basis = "reentry_clearance"}
+            if M.clear_entry(graph, world, options.heat, target) and band.inside(a, x, y) then return target end
+            return
+        end
+    end
+end
+
+function M.clear_entry(graph, world, heat, target)
+    local risk = rotation.at(heat, graph, target)
+    if risk and risk.unsafe then return false end
+    local from, x = world.character.x, target.x
+    local left, right = math.min(from, x) - 12, math.max(from, x) + 12
+    local seg = graph.platforms[target.platform].segments
+    local covered, top, bottom = left, math.huge, -math.huge
+    for i = 1, #seg, 4 do
+        if seg[i] <= right and seg[i+1] >= left then
+            if seg[i] > covered then return false end
+            covered = math.max(covered, seg[i+1])
+            top, bottom = math.min(top, seg[i+2], seg[i+3]), math.max(bottom, seg[i+2], seg[i+3])
+        end
+    end
+    if covered < right then return false end
+    top = top - graph.model.stand_height
+    for i = 1, #graph.walls, 3 do
+        local walls = graph.walls
+        if left <= walls[i] and walls[i] <= right and walls[i+1] <= bottom and walls[i+2] >= top then return false end
+    end
+    for _, mob in ipairs(world.mobs) do
+        if mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0) then
+            local r = mob.attack_rect
+            if not r or r.right >= left and r.left <= right and r.top <= bottom and r.bottom >= top then return false end
+        end
+    end
+    return true
+end
+
 function M.scout(graph, world, spawns, visited, options)
     local arrivals, candidates = nil, {}
     for i, spawn in ipairs(spawns) do
