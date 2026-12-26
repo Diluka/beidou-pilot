@@ -166,17 +166,21 @@ local function select_next(goal, env, world, shot, here, options, reason)
     if not s.order or s.order.phase ~= "wait" or s.order.reason ~= waiting then issue(goal, env, "wait", waiting) end
 end
 
-local function challenger(current, candidates, destination)
-    -- 与初选使用同一代价，且途中改道必须有足够的额外收益。
-    local best, gain
+local function challengers(current, candidates, destination)
+    -- 小群可能靠路程胜出，但被同伴覆盖时不应挡住原本可选的群。最多复核两处往返。
+    local smaller, regular
     for _, other in ipairs(candidates) do
-        if not fields.same(current, other)
+        if other.score - current.score >= REDIRECT_GAIN and not fields.same(current, other)
             and not (destination and destination.rate and other.rate and other.rate < destination.rate) then
-            local value = other.score - current.score
-            if value >= REDIRECT_GAIN and (not gain or value > gain) then best, gain = other, value end
+            if other.count < current.count then
+                if not smaller or other.score > smaller.score then smaller = other end
+            elseif not regular or other.score > regular.score then
+                regular = other
+            end
         end
     end
-    return best
+    if smaller and (not regular or smaller.score > regular.score) then return smaller, regular end
+    return regular, smaller
 end
 
 local function reassess(goal, env, world, shot, here, move, fight, options)
@@ -212,7 +216,7 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
     options.target_scope = current.target_scope
     current.score = fields.score(current, s.graph, world.character, here, options.direction)
     -- 有可比实收依据的转场不因途中一波怪折返；清空、受阻或站位风险仍会重新选场。
-    local better
+    local better, fallback
     local anchored = s.field.selection_basis == "exp_yield" and destination and destination.rate
     if facts or not anchored then
         -- 每个目标最多贡献两秒。只剪掉零路程也不够改道的窗口；团队另算剩余工作量。
@@ -227,16 +231,17 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
             end
         end
         if not anchored and not (facts and facts.compared) then
-            better = challenger(current, candidates, destination)
+            better, fallback = challengers(current, candidates, destination)
         end
     end
-    local confirmed = better and s.challenger and fields.same(s.challenger, better) and env.now >= (s.redirect_at or 0)
-    if move.can_redirect and better and not redistribute.redirect(goal, env, world, current, better, facts, confirmed) then
-        better = nil
-    end
-    if move.can_redirect and better and confirmed then
-        s.redirect_at = env.now + REDIRECT_COOLDOWN
-        return issue(goal, env, better.eta == 0 and "fight" or "travel", "better_field", better)
+    while move.can_redirect and better do
+        local confirmed = s.challenger and fields.same(s.challenger, better) and env.now >= (s.redirect_at or 0)
+        if redistribute.redirect(goal, env, world, current, better, facts, confirmed) then
+            if not confirmed then break end
+            s.redirect_at = env.now + REDIRECT_COOLDOWN
+            return issue(goal, env, better.eta == 0 and "fight" or "travel", "better_field", better)
+        end
+        better, fallback = fallback, nil
     end
     -- 同一群可能有多个近似等价的跨层落点。原落点仍能接战，或尚未到达
     -- 最后一段平台时，不因怪物来回走动而重启长途路线。换区不受此限制。

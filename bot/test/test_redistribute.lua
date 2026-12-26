@@ -249,6 +249,26 @@ do
     assert(a.step().version == 2 and a.last.reason == "confirm_backlog")
     assert(a.step().reason == "better_field" and a.last.reason == "redistribute")
 end
+-- 队友已覆盖近处单怪：它不能遮住中途出现的两只，也不能替中群凑一次确认。
+do
+    local a = run()
+    a.phase = "area_empty"
+    a.mobs(0, 2, 1497)
+    a.step()
+    local far = a.step()
+    assert(far.phase == "travel" and far.x > 1000)
+    a.phase = nil
+    local distant = a.world.mobs
+    a.mobs(1, 2, 697)
+    for i, mob in ipairs(distant) do
+        a.world.mobs[i + 1].object_id = 20 + i
+        table.insert(a.world.mobs, mob)
+    end
+    assert(a.step().version == far.version)
+    local middle = a.step()
+    assert(middle.reason == "better_field" and middle.region_left < 700 and middle.region_right > 703)
+    assert(a.last.new_remaining == 2 and a.last.reason == "redistribute")
+end
 -- 同一处下跳，绳子在远端时回到当前落脚点要横穿整层；绳子就在脚边则值得转向。
 do
     local redirect = require("lib.hunt.redistribute").redirect
