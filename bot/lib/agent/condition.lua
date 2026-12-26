@@ -225,6 +225,11 @@ local function counts(inv)
     return result
 end
 
+-- 原生技能和物品 ID 都是正数，且可能同号。技能保留支援和狩猎共用的正键，物品用负键。
+local function cooldown_key(kind, id)
+    return kind == "item" and -id or id
+end
+
 local function potion(self, actor, stock, name, priority)
     local maximum, current = actor["max_" .. name], actor[name]
     if not maximum or maximum <= 0 or not current or current >= maximum then return end
@@ -238,7 +243,7 @@ local function potion(self, actor, stock, name, priority)
             local missing = maximum - current
             if
                 value > 0
-                and (self.cooldown[id] or 0) <= self.now
+                and (self.cooldown[cooldown_key("item", id)] or 0) <= self.now
                 and (
                     not amount
                     or (amount < missing and value > amount)
@@ -321,11 +326,12 @@ local function confirm(self, ctx, actor, pending, active, stock, urgent)
     end
     if not confirmed and not rejected and not urgent and now - pending.sent < 2 then return true end
     self.pending = nil
+    local key = cooldown_key(pending.kind, pending.id)
     if confirmed then
-        self.cooldown[pending.id] = pending.sent + (pending.cooltime or 0)
+        self.cooldown[key] = pending.sent + (pending.cooltime or 0)
         record(self, ctx, pending, "confirmed", pending.resource)
     elseif rejected then
-        self.cooldown[pending.id] = now + 3
+        self.cooldown[key] = now + 3
         record(self, ctx, pending, "rejected", rejected)
     else
         self.unknown[pending.resource or pending.id] = pending
@@ -409,7 +415,7 @@ function M.step(self, ctx, state, world)
             -- 等待期间不要开始喂宠、交易或交接；不发布技能独占，移动和战斗继续运行。
             return true
         end
-        if not action and not self.unknown[2050004] and now >= (self.cooldown[2050004] or 0) then
+        if not action and not self.unknown[2050004] and now >= (self.cooldown[cooldown_key("item", 2050004)] or 0) then
             action = items.cleanse(stock, active)
         end
         if not action and self.items and mp_low and not self.unknown.mp then
@@ -454,7 +460,7 @@ function M.step(self, ctx, state, world)
                         )
                     then
                         self.unknown[id] = nil
-                        self.cooldown[id] = unknown.sent + (unknown.cooltime or 0)
+                        self.cooldown[cooldown_key(unknown.kind, id)] = unknown.sent + (unknown.cooltime or 0)
                     else
                         for stat in pairs(unknown.effects) do
                             blocked[stat] = true
@@ -470,7 +476,9 @@ function M.step(self, ctx, state, world)
                         break
                     end
                 end
-                if not conflict and now >= (self.cooldown[option.id] or 0) then ready[#ready + 1] = option end
+                if not conflict and now >= (self.cooldown[cooldown_key(option.kind, option.id)] or 0) then
+                    ready[#ready + 1] = option
+                end
             end
             -- 等待由本轮指令确认。没读到反馈时，只认完整空场，不把临时停顿当成空档。
             local live = state.coord and state.coord.live
@@ -512,7 +520,7 @@ function M.step(self, ctx, state, world)
     end
     if not ok then
         release(self, ctx)
-        self.cooldown[action.id] = now + 3
+        self.cooldown[cooldown_key(action.kind, action.id)] = now + 3
         record(self, ctx, action, "rejected", reason)
         return false
     end
