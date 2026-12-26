@@ -75,7 +75,14 @@ Value LearnedSkills(const std::string& dataRoot, const std::map<std::uint32_t, s
                     }
                     resource[field] = value;
                 }
-                if (resource.Type() == Value::Kind::Object) entry->second["resource"] = std::move(resource);
+                if (resource.Type() == Value::Kind::Object) {
+                    std::int32_t left, top, right, bottom;
+                    if (row["lt"].Vector(left, top) && row["rb"].Vector(right, bottom)) {
+                        resource["lt"] = Value::Object({{"x", left}, {"y", top}});
+                        resource["rb"] = Value::Object({{"x", right}, {"y", bottom}});
+                    }
+                    entry->second["resource"] = std::move(resource);
+                }
             }
         }
         auto record = entry->second;

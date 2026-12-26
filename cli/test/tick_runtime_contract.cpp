@@ -87,7 +87,9 @@ public:
 
     Fact AttackTerrain(std::uint32_t skill, std::uint32_t object, bool facingLeft, std::int32_t far) const override {
         ++queries["attack_terrain"];
-        if (object != 7 || !((skill == 2001004 && far == 0) || (skill == 3001005 && far == 420))) return Fact::Unknown;
+        const bool magic = (skill == 2001004 || skill == 2301005) && far == 0;
+        const bool arrow = (skill == 3001005 || skill == 3111006) && far == 420;
+        if (object != 7 || (!magic && !arrow)) return Fact::Unknown;
         return facingLeft ? Fact::False : Fact::True;
     }
 
@@ -1583,14 +1585,18 @@ void MobHpFacts() {
   assert(not pcall(c.game.attack_terrain, 3001005, 7, 'right', 0))
   assert(c.game.attack_terrain(3001005, 7, 'right', 420) == true)
   assert(c.game.attack_terrain(3001005, 7, 'right') == nil)
-  for i=1,6 do assert(c.game.attack_terrain(2001004, 7, 'right') == true) end
+  assert(c.game.attack_terrain(2301005, 7, 'left') == false)
+  assert(c.game.attack_terrain(3111006, 7, 'right', 420) == true)
+  assert(c.game.attack_terrain(3111006, 7, 'left', 420) == false)
+  assert(c.game.attack_terrain(3111006, 7, 'right', 420) == nil) -- only one ray left
+  assert(c.game.attack_terrain(2301005, 7, 'right') == true)
   assert(c.game.attack_terrain(2001004, 7, 'right') == nil)
   return 'done'
 end)lua"));
     Step(native, runtime);
     StatusIs(runtime, "mob-hp", "completed", "script_returned");
-    Check(native.queries["attack_terrain"] == 11 && native.intentCalls == 0 && native.heldCalls == 0,
-          "only bounded read-only queries reach the adapter; the two bow rays consume two slots");
+    Check(native.queries["attack_terrain"] == 9 && native.intentCalls == 0 && native.heldCalls == 0,
+          "only bounded read-only queries reach the adapter; each bow query with a range consumes two slots");
 }
 
 void Draft() {

@@ -6,7 +6,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from .img_fixture import write_img
+from .img_fixture import Vector, write_img
 
 
 class GuiSkillData(unittest.TestCase):
@@ -102,6 +102,24 @@ class GuiSkillData(unittest.TestCase):
         self.assertEqual(second["resource"], projectile)
         for level, record in enumerate(invalid, 3):
             self.assertEqual(record, {"level": level, "master_level": None})
+
+    def test_only_complete_vector_pairs_are_projected_at_the_learned_level(self):
+        scalars = {"mpCon": 0, "damage": 130, "mobCount": 6}
+        lt, rb = Vector(-320, -90), Vector(0, 24)
+        levels = {
+            "1": {**scalars, "lt": lt, "rb": rb},
+            "2": {**scalars, "lt": lt},
+            "3": {**scalars, "rb": rb},
+            "4": {**scalars, "lt": {"x": -320, "y": -90}, "rb": rb},
+            "5": {**scalars, "lt": lt, "rb": 0},
+            "6": {"lt": Vector(-400, 0), "rb": Vector(200, 30)},
+        }
+        write_img(self.root / "Skill/100.img", {"skill": {"1001005": {"level": levels}}})
+        first, *partial, last = self.observe(*[(self.root, 1001005, level, 10) for level in range(1, 7)])
+        self.assertEqual(first["resource"], {**scalars, "lt": {"x": -320, "y": -90}, "rb": {"x": 0, "y": 24}})
+        for level, record in enumerate(partial, 2):
+            self.assertEqual(record, {"level": level, "master_level": 10, "resource": scalars})
+        self.assertEqual(last["resource"], {"lt": {"x": -400, "y": 0}, "rb": {"x": 200, "y": 30}})
 
     def test_missing_or_malformed_resources_preserve_native_learned_levels(self):
         write_img(self.root / "String/Skill.img", {"0001000": {"name": "新手技能"}})

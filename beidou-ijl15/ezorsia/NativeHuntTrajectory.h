@@ -284,7 +284,12 @@ inline bool MagicSelection(const Point& origin, Direction direction, Rect& outpu
     return true;
 }
 
+inline bool MagicBulletSkill(std::uint32_t skillId, std::int32_t farDistance) {
+    return (skillId == 2001004 || skillId == 2301005) && farDistance == 0;
+}
+
 inline bool ArrowSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
+    if (skillId == 3111006) return NativeWeaponAttackProfile::VerifiedBow(equipmentId);
     return (skillId == 3001004 || skillId == 3001005)
            && (NativeWeaponAttackProfile::VerifiedBow(equipmentId)
                || NativeWeaponAttackProfile::VerifiedCrossbow(equipmentId));

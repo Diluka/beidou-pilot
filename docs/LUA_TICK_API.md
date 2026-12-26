@@ -227,6 +227,8 @@ end
 
 每条 `game.character.skills["技能ID"]` 还可带 `name`（名称）和 `resource`（当前已学等级的原始整数字段 `mpCon/hpCon/damage/mad/attackCount/mobCount/bulletCount/bulletConsume/range`，只含实际存在的项）。原生桥按需读取本端 `String/Skill.img` 和技能所属职业分组的 IMG；按资源目录、技能 ID 和等级缓存结果，换目录或重启客户端后重新读取。名称与等级资源独立，缺文件、缺等级或字段类型损坏不会抹掉已学等级，不补零。`mobCount` 是技能资源中的目标数，不是已命中的怪数，也不能用攻击段数或投射物数替代。`range` 不是通用命中距离，出手前仍须结合技能分支、被动、装备、怪物判定框和地形核验。
 
+若该等级含一对原生向量，`resource.lt`、`resource.rb` 还分别提供 `{x=整数, y=整数}`；任一缺失或类型不符时两者都省略，其余有效整数字段不受影响。例如已学枪连击 Lv30 时，`game.character.skills["1311001"].resource.rb.x` 是 `-16`。这是左向的原始近边，向右施放时还须镜像；雷电术、冰咆哮的当级矩形则直接平移到普通施法原点。不要把任意技能的原框当作攻击区域；冰冻术、圣箭术和箭扫射没有这种等级框，使用[各自的选怪规则](V17_SKILL_RANGE_RESEARCH.md)。
+
 buff 归 `game.character`，不在 `player.status()`。GUI 桥按 GIVE_BUFF/CANCEL_BUFF 收包跟踪维护该列表，`buffs_status` 为 `ok` 时没有已跟踪的 buff 才是空列表。收包观察未启用时为 `unavailable`，不应据此补放技能或吃增益药。列表只反映本端已收包的事实，不通过服务端查询补齐，也不伪造未收到的记录。
 
 `game.character.pet_care` 只投影本次登录的本角色事件。`character_id` 必须与当前角色一致；`generation` 是登录或进入商城时的快照代次，不是普通换图的 `scene_generation`。`inventory_complete=true` 时才可据 `pets` 判断现金栏中的全部宠物，不能用空现金栏推断商城保管箱为空。每行包含原 `slot`、`item_id`、十进制字符串 `instance`、`active`、最近一次实际 `fullness` 与读数年龄 `age_ms`。`active_count` 只反映已核实的出战槽，不是所有权数量。未知不等于空槽或未出战。
@@ -500,8 +502,8 @@ local ok, reason = game.player.shop_trade({kind="shop_buy", window_ref=game.shop
 
 普通动作会话可在 `main(context)` 中调用 `game.attack_terrain(skill_id, object_id, direction [, far_x])`。它询问当前角色位置与当前场景活动对象之间的有向原版弹道：`true` 表示通畅，`false` 表示地形截断，`nil` 表示该分支、对象或几何不可核验，或多个候选弹道的结果不一致。两个 ID 均为正 uint32，方向只接受 `"left"` / `"right"`。同一会话每拍最多核对 12 条射线；弓和弩的两个起点占两条，预算用完则返回 `nil`。
 
-- 魔法弹 `game.attack_terrain(2001004, mob.object_id, "left")` 使用普通角色原点，不传 `far_x`。
-- V17 [已核验弓、弩和拳套](V17_SKILL_RANGE_RESEARCH.md#精确装备的近端候选)的箭技 `3001004` / `3001005` 或双飞斩 `4001344` 必须传入调用方按已核验的当前技能和被动等级算出的远端。例如 `game.attack_terrain(3001005, mob.object_id, "right", 420)` 查询远程箭 Lv8 对应的场景；它不代查被动等级。`far_x` 必须为正整数且属于该武器的可用远端值，并要求当前武器动作形象匹配、角色接地。射线取当前原点和脚下落点，行走中、攻击后均可查询，不按 `move_action` 判断施法时机。
+- 魔法弹 `2001004` 和圣箭术 `2301005` 使用普通角色原点，不传 `far_x`，例如 `game.attack_terrain(2301005, mob.object_id, "left")`。
+- V17 [已核验弓、弩和拳套](V17_SKILL_RANGE_RESEARCH.md#精确装备的近端候选)的箭技 `3001004` / `3001005`、箭扫射 `3111006`（仅弓）或双飞斩 `4001344` 必须传入调用方按已核验的当前技能和被动等级算出的远端。例如 `game.attack_terrain(3111006, mob.object_id, "right", 420)` 查询远程箭 Lv8 对应的场景；它不代查被动等级。`far_x` 必须为正整数且属于该武器的可用远端值，并要求当前武器动作形象匹配、角色接地。射线取当前原点和脚下落点，行走中、攻击后均可查询，不按 `move_action` 判断施法时机。
 
 该查询不模拟未来站位、不派发输入，也不证明目标被原版选中、施法准入或实际命中。
 

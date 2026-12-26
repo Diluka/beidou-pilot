@@ -8,13 +8,23 @@ from typing import NotRequired, TypedDict, cast
 from ..observations import observe_domain
 
 
+class SkillVector(TypedDict):
+    x: int
+    y: int
+
+
 class SkillResource(TypedDict, total=False):
     mpCon: int
+    hpCon: int
     damage: int
     mad: int
     attackCount: int
+    mobCount: int
     bulletCount: int
+    bulletConsume: int
     range: int
+    lt: SkillVector
+    rb: SkillVector
 
 
 class LearnedSkill(TypedDict):
