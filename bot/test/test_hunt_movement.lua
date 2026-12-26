@@ -192,6 +192,57 @@ do
     held() -- 贴身怪仍在分区外。
 end
 
+-- 慢拍重扫与战斗用同一份群攻覆盖；没有原地机会时只为当前同台主攻短移。
+do
+    local fixture = dofile("bot/test/fixtures/synthetic.lua")
+    local nav = fixture.navigation
+    nav.platforms[3].right, nav.platforms[3].segments[2], nav.terrain_right = 600, 600, 600
+    nav.platforms[4], nav.ropes, nav.candidates.rope = nil, {}, {}
+    local step, c, p, env, facts, task = setup(300, 120, fixture)
+    c.job, c.mp, c.skills_complete = 100, 100, true
+    c.attack_profile = {weapon_id = 1322005, family = "mace", action_set = 1}
+    c.skills = {[1001005] = {level = 1, resource = {damage = 72, hpCon = 8, mpCon = 6, mobCount = 6}}}
+    local world = env.observe()
+    world.inventory_info = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1322005}}}
+    local function mob(id, x)
+        return {object_id = id, template_id = 100, x = x, y = 120, active = true,
+            attack_rect = {left = x - 16, right = x + 16, top = 89, bottom = 120}}
+    end
+    env.aim, env.attack_terrain = require("lib.hunt_range").aim, function() return nil end
+    env.facing = function() return "left" end
+    task.rescan = true
+    world.monsters_complete, world.mobs = true, {mob(1, 251), mob(2, 346), mob(3, 358)}
+    step(1, "wait")
+    local order = facts[directive]
+    order.phase, order.region_right, order.version = "fight", 500, 2
+    assert(step().phase == "turning" and p.direction == "right")
+    c.skills[1001004] = {level = 1, resource = {damage = 108, mpCon = 6}}
+    order.version = 3
+    assert(step().phase == "turning" and p.direction == "right")
+    task.skill_id, order.version = 1001004, 4
+    assert(step().phase == "holding" and not p.direction)
+    task.skill_id, task.area_skill_id, order.version = nil, 1001005, 5
+    world.mobs = {mob(4, 490)}
+    local report = step()
+    assert(report.phase == "executing" and report.walk_to > c.x and report.walk_to < 490
+        and report.target_id == 4 and p.direction == "right" and p.jumps == 0)
+    c.x, order.version = 375, 6 -- 只进入部分动作框，必须继续找可靠站位。
+    assert(step().walk_to > c.x and p.direction == "right")
+    order.version, world.monsters_complete = 7, false
+    assert(step().phase == "holding" and not p.direction)
+    order.version, world.monsters_complete, world.mobs[1].can_fly = 8, true, true
+    assert(step().phase == "holding" and not p.direction)
+    order.version, world.mobs[1].can_fly, order.region_right = 9, false, 480
+    assert(step().phase == "holding" and not p.direction)
+    -- 补位允许选到右侧邻区的怪，不能为它走出当前分区。
+    c.id, c.party, env.character = 7, {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}, c
+    facts[require("lib.hunt.band").TOPIC] = {request_id = task.request_id, goal_id = task.goal_id, map_id = task.map_id,
+        scene_generation = 1, character_id = 7, party_id = 42, party_generation = 6, participants = "7,8",
+        phase = "active", scope_seq = 3, revision = 3, deadline = 10, x_min = 350, x_max = 385, assist_px = 120}
+    order.version, order.scope_seq, order.target_scope, order.region_right = 10, 3, "edge", 500
+    assert(step().phase == "holding" and not p.direction)
+end
+
 -- 真实助跑、跳跃：改道不打断关键动作。空中没有可投影平台，落地后只执行最新版本。
 do
     local step, c, p, env = setup(8, 100)

@@ -102,7 +102,7 @@ local function publish_task(state, task, env)
     local value = task_fact(task)
     value.dispatch = state.dispatch
     value.request_kind = spec.request_kind
-    if value.hunt and task.executor == "movement" and goal.rescan then value.rescan = true end
+    if value.hunt and goal.rescan then value.rescan = true end
     if spec.controller then
         value.controller, value.epoch = spec.controller, spec.epoch
         value.request_id, value.worker = spec.request_id, env.workers[task.executor]

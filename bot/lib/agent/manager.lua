@@ -95,6 +95,19 @@ local function publish_session_event(context, spec, session_id, reason)
     }, {level = "normal", ttl_ms = 2000})
 end
 
+-- 同步启动失败和启动后退出共用连续故障上限；前者仍按原间隔退避。
+local function session_fault(context, spec, entry, now, start_error)
+    if start_error then
+        entry.next_at = now + SESSION_RESTART_DELAY
+        publish_session_event(context, spec, nil, start_error)
+    end
+    entry.faults = entry.faults + 1
+    if entry.faults >= SESSION_MAX_FAULTS then
+        entry.disabled_at = now
+        publish_session_event(context, spec, nil, "disabled")
+    end
+end
+
 local function step_sessions(context, state, now)
     for _, spec in ipairs(SESSIONS) do
         local entry = state.sessions[spec.id]
@@ -116,16 +129,10 @@ local function step_sessions(context, state, now)
         if entry.session_id and not status and now < (entry.next_at or 0) then
             goto continue
         end
-        if entry.session_id and (not status or status.status ~= "starting") then
+        if entry.session_id then
             entry.session_id, entry.stopping = nil, nil
-            entry.faults = entry.faults + 1
-            if entry.faults >= SESSION_MAX_FAULTS then
-                if not entry.disabled_at then
-                    entry.disabled_at = now
-                    publish_session_event(context, spec, entry.session_id, "disabled")
-                end
-                goto continue
-            end
+            session_fault(context, spec, entry, now)
+            if entry.disabled_at then goto continue end
         end
         if now < (entry.next_at or 0) then goto continue end
         -- Runtime 按创建顺序调用。执行会话必须在所属调度器之后入队，不能抢在续订之前运行。
@@ -136,8 +143,7 @@ local function step_sessions(context, state, now)
         end
         local source, reason = read_source(context, spec.entry, scheduler)
         if not source then
-            entry.next_at = now + SESSION_RESTART_DELAY
-            publish_session_event(context, spec, nil, reason or "source_unavailable")
+            session_fault(context, spec, entry, now, reason)
             goto continue
         end
         entry.sequence = entry.sequence + 1
@@ -147,8 +153,7 @@ local function step_sessions(context, state, now)
         local ok, started, start_reason = pcall(
             context.plugins.start, id, source, context.plugin_package_root)
         if not ok or not started then
-            entry.next_at = now + SESSION_RESTART_DELAY
-            publish_session_event(context, spec, nil, tostring(start_reason or started or "start_failed"))
+            session_fault(context, spec, entry, now, tostring(start_reason or started or "start_failed"))
             goto continue
         end
         entry.session_id = started

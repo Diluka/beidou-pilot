@@ -80,7 +80,7 @@ local function scenario(navigation, spawns, mob_ids)
             env.direction = nil
         end}
     local skill_api = {skill = function(sid)
-        if sid then assert(sid == 2001005); env.casts = env.casts + 1 end
+        if sid then assert(c.skills[sid] or c.skills[tostring(sid)]); env.casts = env.casts + 1 end
         env.skill = sid; return true
     end}
     function env.move_only()
@@ -296,6 +296,46 @@ do
     assert(order.leave_rope and t.direction and not t.skill)
     t.c.x, t.c.y, t.c.on_ground, t.c.on_rope = 270, 120, true, false
     assert(t.step(12).phase == "fight" and t.status().state == "active" and t.skill)
+end
+
+-- 慢拍时即使背后也有一只可打怪，仍按本拍群攻覆盖转向；同台超距重新求站位。
+for _, interval in ipairs({0.5, 0.6, 1.25, 2.9759868}) do
+    for _, mode in ipairs({"turn", "walk"}) do
+        local t = scenario()
+        t.c.job = 100
+        t.c.attack_profile = {weapon_id = 1322005, family = "mace", action_set = 1}
+        t.c.skills = {[1001005] = {level = 1, resource = {damage = 72, hpCon = 8, mpCon = 6, mobCount = 6}}}
+        t.world.inventory_info = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1322005}}}
+        if mode == "turn" then
+            t.face = "left"
+            pack(t.world.mobs, 0, 34, 2)
+            pack(t.world.mobs, 2, -61, 1)
+        else
+            pack(t.world.mobs, 0, 178, 1)
+        end
+        local first = t.step()
+        if interval >= 1 then
+            assert(t.step(1, interval).reason == "executor_recheck" and not t.direction and not t.skill)
+        end
+        local order = t.step(1, interval)
+        local move = t.read(protocol.state_topic("movement")).value
+        assert(order.version > first.version and t.direction == "right" and not t.skill)
+        if mode == "turn" then
+            assert(move.phase == "turning")
+        else
+            assert(move.phase == "executing" and move.walk_to and move.walk_to > t.c.x and move.walk_to < 190)
+            t.c.x = 75 -- 中途仅部分动作框可命中，不能停在原地。
+            t.step(1, interval)
+            move = t.read(protocol.state_topic("movement")).value
+            assert(move.walk_to > t.c.x and t.direction == "right" and not t.skill)
+            t.c.x = move.walk_to
+        end
+        t.face = t.direction
+        assert(t.step(1, interval).goal_id == first.goal_id and t.skill == 1001005 and not t.direction)
+        assert(t.moves == 1 and t.accepts == 1 and not t.jumps)
+        t.cancel(interval)
+        assert(not t.direction and not t.skill)
+    end
 end
 
 -- 位置和战斗反馈已经过期，不能一直清空的附近。超过心跳周期时首拍必须停手，
@@ -560,7 +600,7 @@ assert(e.step(25).version == a.version)
 e.c.on_ground = true
 assert(e.step(2).reason == "field_empty" and e.direction == "left")
 
--- 两只飞怪的射线持续未知。第一只先解禁，不得每次都在第二只判阻前抢回目标。
+-- 两只飞怪的射线持续未知。解禁不重启战斗；即使旧怪反复被选中也能转向新刷的远群。
 do
     local t = scenario()
     t.c.skills = {["2001004"] = {level = 1, resource = {mpCon = 6, mad = 20}}}
@@ -570,51 +610,85 @@ do
         return function(_, id) if id > 10 then return true end end
     end
     local order = t.step(128, 0.125)
-    assert(order.skip_ids == "1" and t.read(protocol.state_topic("combat")).value.target_id == 2)
+    assert(order.skip_ids)
     pack(t.world.mobs, 10, 1100, 6)
     local renewed = t.step(64, 0.125)
     assert(not renewed.skip_ids and renewed.version == order.version)
-    assert(t.read(protocol.state_topic("combat")).value.target_id == 2)
     local travel = t.step(64, 0.125)
     assert(travel.phase == "travel" and travel.x > 0 and t.direction == "right" and t.casts == 0)
 end
 
--- 同区新刷的第三只也要有出手机会；确认掉血后撤掉本轮偏好，不必等第三次停滞。
+-- 三只近怪均无弹道结果。慢拍或周期性丢失一拍观察，不能使它们长期挡住新目标。
+for _, interval in ipairs({0.125, 0.6, 1.25, 2.97}) do
+    local t = scenario()
+    t.c.skills = {[2001004] = {level = 1, resource = {mpCon = 6, mad = 20}}}
+    t.mobs(3, 0, 0)
+    for _, mob in ipairs(t.world.mobs) do mob.can_fly = true end
+    t.attack_terrain = function() return function(_, id) if id > 10 then return true end end end
+    local order
+    for i = 1, math.ceil(90 / interval) do
+        if i == math.ceil(16 / interval) then pack(t.world.mobs, 10, 1100, 6) end
+        t.world.monsters_complete = interval ~= 0.125 or i % 100 ~= 0
+        order = t.step(1, interval)
+        if order.phase == "travel" then break end
+        assert(not t.skill and not t.direction)
+    end
+    assert(order.phase == "travel" and t.direction == "right" and t.casts == 0, interval)
+end
+
+-- 群攻按覆盖选怪，附近首战能原地打邻台。两者都可能在解禁后重新选择第一只。
+for _, mode in ipairs({"area", "mixed", "adjacent"}) do
+    local t
+    if mode == "adjacent" then
+        local two = {}
+        for k, v in pairs(nav) do two[k] = v end
+        two.platforms = {nav.platforms[1], {index = 2, left = 80, right = 300, open_left = false, open_right = false,
+            segments = {80, 300, 80, 80}}}
+        t = scenario(two)
+        pack(t.world.mobs, 0, 100, 2, 80)
+    else
+        t = scenario()
+        t.c.job = 100
+        t.c.attack_profile = {weapon_id = 1322005, family = "mace", action_set = 1}
+        t.c.skills = {[1001005] = {level = 1, resource = {damage = 72, hpCon = 8, mpCon = 6, mobCount = 6}}}
+        if mode == "mixed" then t.c.skills[1001004] = {level = 1, resource = {damage = 108, mpCon = 6}} end
+        t.world.inventory_info = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1322005}}}
+        pack(t.world.mobs, 0, 34, 2)
+    end
+    pack(t.world.mobs, 10, 1100, 6)
+    t.step(2, 0.125)
+    assert(t.skill == (mode == "adjacent" and 2001005 or 1001005), mode .. ": " .. tostring(t.skill))
+    local travel = t.step(254, 0.125)
+    assert(travel.phase == "travel" and travel.x > 0 and t.direction == "right", mode)
+end
+
+-- 同区新刷的第三只也要有出手机会，不能在前两只之间无限轮回。
 do
     local t = scenario()
     t.mobs(2, 6, 0)
     for _, mob in ipairs(t.world.mobs) do mob.hp_percent = 100 end
     t.step(128, 0.125)
-    pack(t.world.mobs, 2, 168, 2)
-    local fresh = t.world.mobs[#t.world.mobs - 1]
-    fresh.hp_percent = 100
-    local order = t.step(192, 0.125)
-    local topic = protocol.state_topic("combat")
-    assert(not order.skip_ids and t.read(topic).value.target_id == 3 and t.skill)
-    fresh.hp_percent = 70
-    t.step(3, 0.125)
-    assert(t.read(topic).value.hits == 1 and t.read(topic).value.target_id == 1)
+    pack(t.world.mobs, 2, 168, 1)
+    t.step(120, 0.125)
+    assert(t.read(protocol.state_topic("combat")).value.target_id == 3 and t.skill)
 end
 
--- 解禁后，离场、实际扣蓝和同向替选均能立即恢复正常选怪。受击位移不算站位进展。
-for _, change in ipairs({"gone", "mp", "facing"}) do
+-- 命中、实际扣蓝清除无进展记录；已离场或失活的对象不继承旧尝试记录。
+for _, change in ipairs({"hit", "mp", "gone", "outside"}) do
     local t = scenario()
-    t.mobs(2, 0, 0)
-    local order = t.step(192, 0.125)
-    local topic = protocol.state_topic("combat")
-    assert(t.read(topic).value.target_id == 2 and not order.skip_ids)
-    t.c.x = 24
-    t.step(2, 0.125)
-    assert(t.read(topic).value.target_id == 2)
-    if change == "gone" then t.world.mobs[2].active = false
+    t.mobs(2, 6, 0)
+    local first, second = t.world.mobs[1], t.world.mobs[2]
+    if change == "hit" then first.hp_percent = 100 end
+    t.step(192, 0.125)
+    if change == "hit" then first.hp_percent = 70
     elseif change == "mp" then t.c.mp = t.c.mp - 20
-    else
-        t.world.mobs[2].x = -100
-        t.world.mobs[2].attack_rect = {left = -116, right = -84, top = 69, bottom = 100}
-    end
-    local restored = t.step(3, 0.125)
-    assert(not restored.focus_object_id and restored.version == order.version)
-    assert(t.read(topic).value.target_id == 1 and t.skill)
+    elseif change == "gone" then second.active = false
+    else second.x = 400 end
+    t.step(4, 0.125)
+    second.active, second.x = true, 124
+    local restored = t.step((change == "hit" or change == "mp") and 124 or 52, 0.125)
+    assert(restored.phase == "fight" and restored.skip_ids == "1", change)
+    assert(t.read(protocol.state_topic("combat")).value.target_id == 2 and t.skill)
 end
 
 -- 跳过战斗当前报告的对象，而非移动上一拍的目标；到期后同区可重新选择。
@@ -639,7 +713,7 @@ do
     mob.hp_percent = 70
     local refreshed = t.step(1, 0.125)
     assert(t.read(protocol.state_topic("combat")).value.hits == 1)
-    assert(not refreshed.skip_ids and not refreshed.focus_object_id and refreshed.version == order.version)
+    assert(not refreshed.skip_ids and refreshed.version == order.version)
     mob.active = false
     t.step(2, 0.125)
     assert(t.read(protocol.state_topic("combat")).value.target_id == 2 and t.skill)
