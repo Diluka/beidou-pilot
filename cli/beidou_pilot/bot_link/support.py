@@ -38,7 +38,9 @@ def _peer_line(identity: str, payload: JsonObject) -> str:
             fields.extend(str(int(row[k])) if k in row else "-" for k in ("value", "source", "remaining_ms"))
             rows.append(",".join(fields))
         states = ";".join(rows) or "0"
-    return f"peer {identity} {int(payload['x'])} {int(payload['y'])} {support['activity']} {resources} {states}\n"
+    pressure = " pressure" if "pressure" in support else ""
+    position = f"{int(payload['x'])} {int(payload['y'])}"
+    return f"peer {identity} {position} {support['activity']} {resources} {states}{pressure}\n"
 
 
 def _projection(state: JsonObject, ack: JsonObject, now: int) -> tuple[str, str]:

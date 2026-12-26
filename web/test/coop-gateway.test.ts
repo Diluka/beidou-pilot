@@ -89,6 +89,22 @@ function wait<T>(socket: Socket, event: string) {
   return new Promise<T>(resolve => socket.once(event, resolve));
 }
 
+test("网关只接收受伤 Hunt 角色的布尔恢复压力", async t => {
+  const { enter, connect, events } = await fixture(t);
+  enter(7);
+  const bot = connect();
+  assert.equal((await bot.emitWithAck("session.hello", hello(session))).ok, true);
+  const now = Date.now();
+  const sample = { v: 1, source: session, sequence: 1, messageId: "s1", observedAt: now, expiresAt: now + 2500, context: {},
+    payload: { x: 0, y: 0, mapId: 42, sceneGeneration: 3,
+      coordination: { schema: 2, character_id: 7, eligible: false, policy: "auto", sample_seq: 1, party_status: "none" },
+      support: { activity: "hunt", hp: 20, max_hp: 20, mp: 0, max_mp: 0, pressure: true } } };
+  assert.equal((await bot.emitWithAck("state.update", sample)).code, "invalid_payload");
+  sample.payload.support.hp--;
+  assert.equal((await bot.emitWithAck("state.update", sample)).ok, true);
+  assert.deepEqual(events, ["session.hello", "state.update"]);
+});
+
 test("队友停止 Hunt 但同一个主控仍在线时，不能用旧缓存签发新建议", async t => {
   const { gateway, enter, connect } = await fixture(t);
   enter(7);

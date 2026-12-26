@@ -56,7 +56,7 @@ local function exclusive(self, ctx, sessions)
     local ok = ctx.shared.publish(protocol.CONDITION_TOPIC, true, protocol.STATE_TTL_MS, "role")
     local started = self.exclusive
     if not ok then
-        self.exclusive = nil
+        self.exclusive, self.interrupted = nil, nil
         return false
     end
     self.exclusive = started or ctx.tick.time
@@ -64,6 +64,7 @@ local function exclusive(self, ctx, sessions)
 end
 
 local function release(self, ctx)
+    self.interrupted = nil
     if self.exclusive then
         ctx.shared.publish(protocol.CONDITION_TOPIC, false, protocol.STATE_TTL_MS, "role")
         self.exclusive = nil
@@ -471,15 +472,17 @@ function M.step(self, ctx, state, world)
                 end
                 if not conflict and now >= (self.cooldown[option.id] or 0) then ready[#ready + 1] = option end
             end
-            local frame = {now = now, active = true, actor_id = self.actor, continuing = continuing, max_mp = c.max_mp}
+            local frame = {now = now, active = true, actor_id = self.actor, continuing = continuing}
             local choices, deferred = {}
             if allow_skill then receiver.collect(self, ctx, state, world, ready, floor, frame, choices) end
             action, deferred = M.choose(ready, active, allow_skill, frame, choices)
             if deferred and not action then
                 io_module.event(ctx, "agent/hunt/continue", {phase = continuing, request_id = order.request_id,
                     version = order.version, target_id = target, skill_id = deferred.id,
-                    room = deferred.room, missing_hp = deferred.missing, mp_cost = deferred.mp_cost, max_mp = c.max_mp})
+                    reason = "no_pressure", missing_hp = deferred.missing, mp_cost = deferred.mp_cost, max_mp = c.max_mp})
             end
+            -- 交接时执行体会暂停。不能把这次暂停当成新的空档，沿用已撤销的求助。
+            if action and action.kind == "skill" and (continuing or action.protection) then self.interrupted = true end
         end
     end
     if not action then

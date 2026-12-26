@@ -35,7 +35,11 @@ test("support 区分未知、实测空和不同类别的同名状态；只接受
   for (const data of [{}, resources, { states: [] }, { states }, { states: [buff, { ...buff, disease: true }] }]) {
     assert.equal(check({ activity: "busy", ...data }), "accept");
   }
+  const injured = { activity: "hunt", ...resources, pressure: true };
+  assert.equal(check(injured), "accept");
   for (const data of [null, {}, { activity: "other" }, { activity: "idle", cast: true }, { activity: "hunt", hp: 1 },
+    { activity: "hunt", pressure: true }, { ...injured, hp: 20 }, { ...injured, activity: "idle" }, { ...injured, activity: "busy" },
+    ...[false, 1, "true", null].map(pressure => ({ ...injured, pressure })),
     ...[{ hp: 0 }, { hp: 21 }, { max_hp: 2147483648 }, { mp: -1 }, { mp: 1 }, { mp: 0.5 }, { max_mp: null }]
       .map(change => ({ activity: "idle", ...resources, ...change })),
     ...[null, {}, [buff, buff], [...states, buff], ...[{ stat: "1" }, { stat: "A".repeat(49) }, { stat: "x-y" },
@@ -393,6 +397,27 @@ function bindingFixture(t: TestContext) {
   publish(`${role}/bot/state.json`, bot);
   return { machine, s, native, party, bot, role, bridge, publish };
 }
+
+test("恢复压力随原支援快照转发，磁盘领先一拍不续期，下一份无标记的上报清除压力", async t => {
+  const { machine, s, bot, role, publish } = bindingFixture(t);
+  const { send } = await fixture(t, machine.supportVisible);
+  const disk = `${role}/bot/state.json`;
+  s.payload.support = { activity: "hunt", ...resources, pressure: true };
+  publish(disk, { ...bot, support: s.payload.support });
+  await send(s);
+  t.mock.timers.tick(500);
+  const next = state(1, 2);
+  next.observedAt += 500;
+  next.expiresAt += 500;
+  next.payload.support = { ...s.payload.support, hp: 9 };
+  publish(disk, { ...bot, coordination: next.payload.coordination, support: next.payload.support }, now + 500);
+  assert.deepEqual((await send(state(2))).support?.peers, [s]);
+  delete next.payload.support.pressure;
+  publish(disk, { ...bot, coordination: next.payload.coordination, support: next.payload.support }, now + 500);
+  assert.deepEqual((await send(state(2, 2))).support?.peers, [], "撤销已落盘，不等来源发出下一份消息");
+  await send(next);
+  assert.deepEqual((await send(state(2, 3))).support?.peers, [next]);
+});
 
 test("同拍战场须与磁盘吻合；领先一拍仅能撤下旧战场，不能换用新数据或跨重入", async t => {
   const { machine, native, bot, role, bridge, publish } = bindingFixture(t);

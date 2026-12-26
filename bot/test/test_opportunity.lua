@@ -83,8 +83,8 @@ local function publish(options)
     for _, player in ipairs(scene.players) do
         local id = player.character_id
         local key = ("%d mate%d 2 3 %d %d %d "):format(id, id, options.seq or sample.sample_seq + 25, stamp, stamp + 2500)
-        support = support .. ("peer %s%d %d %s %d 1000 %d 500 %s\n"):format(key, player.report_x, player.y,
-            player.activity, player.hp, player.mp, player.states or "0")
+        support = support .. ("peer %s%d %d %s %d 1000 %d 500 %s%s\n"):format(key, player.report_x, player.y,
+            player.activity, player.hp, player.mp, player.states or "0", player.pressure and " pressure" or "")
         field = field .. ("field %s%s 1 2 %s\n"):format(key, sample.terrain_version, player.data or "-")
     end
     write("support.conf", options.withdraw and "" or support)
@@ -105,11 +105,11 @@ c.skills = learned
 local rows = assert(publish({manager = true, delta = 0.1}))
 local row = rows[1]
 assert(#rows == 1 and row.id == p.character_id and row.x == p.x and row.y == p.y and not row.active and row.platform == 2)
-local heal, bless = row.offers[1], row.offers[2]
-assert(heal.kind == "restore_hp" and heal.skill_id == 2301002 and heal.mp == 24)
-assert(heal.min_x == 470 and heal.max_x == 1050 and heal.min_y == -100 and heal.max_y == 300)
+local bless = row.offers[1]
+assert(#row.offers == 1, "不能为队友缺血预排追人落点")
 assert(bless.kind == "attribute" and bless.mp == 20 and bless.skill_id == 2301004)
-assert(read(0.25)[1].offers[1].remaining_ms == heal.remaining_ms - 250 and not read(2.5))
+assert(bless.min_x == 470 and bless.max_x == 1050 and bless.min_y == -100 and bless.max_y == 300)
+assert(read(0.25)[1].offers[1].remaining_ms == bless.remaining_ms - 250 and not read(2.5))
 -- 不把能打到的怪群窗口等同于治疗框；只在双执行体确认同一指令时报告。
 do
     local w = world.observe(ctx)
@@ -150,7 +150,7 @@ assert(not read() and publish(), "重入不能恢复旧样本")
 assert(not publish({withdraw = true}) and facts[opportunity.TOPIC].value.withdrawn)
 assert(not publish({seq = 1}), "B2 已淘汰的旧序号不回填")
 row = publish({no_field = true})[1]
-assert(not row.platform and not row.active and #row.offers == 2, "单独 B1 提供支援但不假设同层")
+assert(not row.platform and not row.active and #row.offers == 1, "单独 B1 提供支援但不假设同层")
 -- 秒内新事实优先。限制只影响对应分支，不能继续依赖旧实学、成本或强度。
 for _, stat in ipairs({"SEAL", "STUN", "MONSTER_RIDING"}) do
     c.buffs = {{stat = stat, disease = stat ~= "MONSTER_RIDING"}}
@@ -159,25 +159,34 @@ end
 c.buffs = {{stat = "ZOMBIFY", disease = true}}
 assert(read()[1].offers[1].kind == "attribute")
 c.buffs = {{stat = "WDEF", value = 30}}
-assert(#read()[1].offers == 1 and read()[1].offers[1].kind == "restore_hp")
+assert(not read())
 c.buffs, c.skills = {}, {}
 assert(not read())
 c.skills = {["2301002"] = learned["2301002"]}
+assert(not publish())
+p.activity, p.pressure = "hunt", true
+assert(not publish(), "即使有求助也不改变远处选场和走位")
+p.activity, p.pressure = "idle", nil
+c.skills = {["2301004"] = learned["2301004"]}
+for _, stat in ipairs({"WDEF", "MDEF", "ACC", "AVOID"}) do
+    c.buffs[#c.buffs + 1] = {stat = stat, value = 20, buff_id = 2301004, remaining_ms = 60000}
+end
 local ttl = publish()[1].offers[1].remaining_ms
 tick.time, tick.index = tick.time + 0.5, tick.index + 1
 assert(manager.step(ctx, state))
 assert(read()[1].offers[1].remaining_ms == ttl - 500, "行动前重读同份报告不续期、不提前撤回")
-for _, change in ipairs({"withdraw", "full"}) do
+for _, change in ipairs({"withdraw", "stronger"}) do
     p.hp = 500
     assert(publish()[1].offers[1].remaining_ms > 1000)
     local seq = ctx.state.coordination.sample_seq
-    if change == "full" then p.hp = 1000 end
+    if change == "stronger" then p.states = "WDEF,0,40,1,30000" end
     assert(not publish({manager = true, delta = 0.55, withdraw = change == "withdraw"}))
     assert(ctx.state.coordination.sample_seq == seq and facts[opportunity.TOPIC].value.withdrawn,
-        "行动前已读到撤回或满血，未到发布周期也须撤销，不能靠强制读盘")
+        "行动前已读到撤回或属性冲突，未到发布周期也须撤销，不能靠强制读盘")
     if change == "withdraw" then assert(not publish(), "撤回后旧 ACK 不能恢复") end
 end
 c.skills = learned
+p.states = nil
 p.hp = 1000
 assert(publish()[1].offers[1].kind == "attribute")
 p.states = "WDEF,0,20,1,30000;MDEF,0,20,1,30000;ACC,0,20,1,30000;AVOID,0,20,1,30000"
@@ -211,17 +220,17 @@ local other = {character_id = 8, x = 500, y = 100, report_x = 500, activity = "h
     mp = 500, states = "WDEF,0,40,1,30000"}
 c.party.member_ids[3], scene.players[2] = 8, other
 rows = publish()
-assert(rows[1].id == 8 and rows[1].active and rows[2].id == 30 and not rows[2].active)
-assert(#rows[1].offers == 1 and #rows[2].offers == 1, "另一名可见成员更强，不能据此引导群体降档")
+assert(#rows == 1 and rows[1].id == 8 and rows[1].active)
+assert(#rows[1].offers == 0, "另一名可见成员更强，不能据此引导群体降档")
 other.hp = 1000
 rows = publish()
 assert(rows[1].active and #rows[1].offers == 0, "重复风险可以独立于支援收益存在")
 other.hp = 400
 assert(publish())
 other.y = 10
-assert(not read()[1].active and not read()[1].platform)
+assert(not read())
 other.y, other.data = 100, "1,12,1"
-assert(not publish()[1].active, "队友站位与怪物观察不同层")
+assert(not publish(), "队友站位与怪物观察不同层")
 other.states = nil
 for i = 3, 5 do
     local id = 2000000000 + i
@@ -230,7 +239,7 @@ for i = 3, 5 do
         activity = "hunt", data = "2,12,1"}
 end
 rows = publish()
-assert(#rows == 5 and rows[5].id == 2000000005 and #rows[5].offers == 2 and rows[5].active)
+assert(#rows == 5 and rows[5].id == 2000000005 and #rows[5].offers == 1 and rows[5].active)
 
 -- 不靠角色职业；两次由本端实际回升与相邻队友报告的扣蓝配对。
 c.party.member_ids, scene.players = {29, 30}, {p}

@@ -104,6 +104,10 @@ export function authenticateBot(root: string, request: IncomingMessage, auth: un
     if (advanced) {
       if (stamp <= state.observedAt || stamp > now || !validSupport(bot.data.support)) return;
     } else if (stamp !== state.observedAt || sample.sample_seq !== state.sequence) return;
+    // A new local observation can revoke a distress report before the next network update arrives.
+    if (state.payload.support?.pressure && (!fields(bot.data.support) || bot.data.support.pressure !== true ||
+        bot.data.support.max_hp !== state.payload.support.max_hp || sample.request_id !== c.request_id ||
+        sample.goal_id !== c.goal_id)) return;
     const published = sample.visible_ids;
     if (native.map_id !== mapId || native.scene_generation !== sceneGeneration ||
         bot.data.map_id !== mapId || bot.data.scene_generation !== sceneGeneration ||

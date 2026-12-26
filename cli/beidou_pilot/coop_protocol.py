@@ -341,6 +341,8 @@ def support_snapshot(value: object) -> JsonObject | None:
         and 0 <= value["mp"] <= value["max_mp"]
     ):
         result.update({k: value[k] for k in RESOURCES})
+        if value.get("pressure") is True and value["activity"] == "hunt" and value["hp"] < value["max_hp"]:
+            result["pressure"] = True
     states = value.get("states")
     if not isinstance(states, list) or len(states) > 32:
         return result

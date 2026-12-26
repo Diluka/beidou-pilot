@@ -33,7 +33,8 @@ local function opportunities(row, used, groups)
             if target.status == "inside" then
                 if effect.kind == "damage" then
                     if effect.max_targets then targets[target.object_id] = true end
-                elseif (target.improves or (target.max_gain or 0) > 0) and target.unknown ~= "coverage_at_arrival" then
+                elseif not target.unchanged and (target.improves or (target.max_gain or 0) > 0)
+                    and target.unknown ~= "coverage_at_arrival" then
                     local recipient = effect.kind .. ":" .. target.id
                     local key = effect.stat and recipient .. ":" .. effect.stat or recipient
                     if not used[key] then
@@ -68,7 +69,8 @@ end
 local function before(a, b)
     if a.urgent ~= b.urgent then return a.urgent, "self_preservation" end
     if a.urgent and a.delay ~= b.delay then return a.delay < b.delay, "sooner" end
-    if (a.action.rescue == true) ~= (b.action.rescue == true) then return a.action.rescue == true, "health_floor" end
+    if a.action.protection and not b.action.protection then return true, a.action.protection end
+    if b.action.protection and not a.action.protection then return false, b.action.protection end
     if a.total ~= b.total then return a.total > b.total, "coverage" end
     if a.current ~= b.current then return a.current, "continuity" end
     if a.own ~= b.own then return a.own > b.own, "personal" end
@@ -110,10 +112,8 @@ function M.choose(frame, actions)
             row.preferred = hint ~= nil and hint.id == action.id and hint.observed <= frame.now and frame.now < hint.deadline
             opportunities(row, used, groups)
             if row.total == 0 then row.reason = row.uncertain or "no_effect"
-            elseif frame.continuing and action.room and not row.urgent and not row.damage
-                and (action.missing == 1 or frame.max_mp and frame.max_mp > 0 and cost.mp
-                    and action.room <= cost.mp / frame.max_mp) then
-                -- 免蓝仍要付出打断代价，不为总共一个最小生命单位停手。其余比较恢复空间与消耗比例。
+            elseif frame.continuing and action.recovery and not action.protection and not row.urgent and not row.damage then
+                -- 有效行动有打断成本，单看缺口无法证明需要抢救。攻击自带的恢复没有这笔成本。
                 row.reason = "continue_hunt"
                 plan.deferred = action
             elseif row.current then
