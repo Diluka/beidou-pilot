@@ -473,8 +473,11 @@ function M.step(self, ctx, state, world)
                 if not conflict and now >= (self.cooldown[option.id] or 0) then ready[#ready + 1] = option end
             end
             -- 等待由本轮指令确认。没读到反馈时，只认完整空场，不把临时停顿当成空档。
-            local spare = world.monsters_complete and (order and order.phase == "wait" or not order and #world.mobs == 0)
-            local frame = {now = now, active = true, actor_id = self.actor, continuing = continuing, spare = spare}
+            local live = state.coord and state.coord.live
+            local spare = world.monsters_complete and not (live and live.phase == "hold")
+                and (order and order.phase == "wait" and order.scope_seq == (live and state.coord.scope_seq)
+                    or not order and not live and #world.mobs == 0)
+            local frame = {now = now, active = true, actor_id = self.actor, spare = spare}
             local choices, deferred = {}
             if allow_skill then receiver.collect(self, ctx, state, world, ready, floor, frame, choices) end
             action, deferred = M.choose(ready, active, allow_skill, frame, choices)

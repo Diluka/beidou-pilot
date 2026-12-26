@@ -260,6 +260,17 @@ skip("地铁交接时两人各缺 1 HP，停手不等于有空")
 order.phase = "wait"
 assert(step(0.6) and step() and shots[1] == heal, "相同缺口下，已确认等待才有空档")
 order = fighting()
+state.coord = {live = {phase = "hold"}, scope_seq = 2}
+ctx.game.scene.monsters = {}
+ctx.shared.read(require("lib.agent.hunt_order").TOPIC).value = nil
+skip("交接中指令先过期，空场也不能擅自开槽")
+order = fighting()
+state.coord = {live = {phase = "active"}, scope_seq = 2}
+order.phase, order.scope_seq = "wait", 1
+skip("旧分区等待不能代表新分区有空")
+order.scope_seq = 2
+assert(step(0.6) and step() and shots[1] == heal, "当前分区等待可重评")
+order = fighting()
 order.phase = "wait"
 assert(step() and plan.exclusive)
 order.phase = "fight"
