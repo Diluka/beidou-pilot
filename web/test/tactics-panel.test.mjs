@@ -51,6 +51,16 @@ test("预演只读，受理经验优先不显示已到位，再切自由行动�
   assert.doesNotMatch(text(render({ ...team, version: 2 })), /名册已变化/);
 });
 
+test("自动建议与手动约束分开说明，兼容旧端时不宣称已启用建议", () => {
+  const panel = formFixture("tactics-panel");
+  const render = plan => text(panel.render({ environment: "dev", bots: new Map(), team: { ...team, plan } }));
+  const advisory = render({ ...team.plan, advisory: true });
+  assert.match(advisory, /选场.*不要求返区.*手选.*按区行动.*自由行动不分区/);
+  assert.match(advisory, /共同观察/);
+  assert.doesNotMatch(advisory, /共同到位|仍按原分区执行/);
+  assert.match(render(team.plan), /仍按原分区执行/);
+});
+
 test("自动回退不重复提交，人工偏好回退可重试并可交还自动分工", async t => {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
@@ -76,7 +86,7 @@ test("动态证据随快照替换，区分已选、候选和实收，未测不�
   const plan = { policy: "experience", reason: "候选需连续稳定 10 秒，维持当前分工",
     platforms: { "dev/A": { platforms: "1:0:100" }, "dev/B": { platforms: "3:-100:100" } } };
   const auto = { changed: ["B"], members: [
-    { name: "A", zone: "1:0:100", exp: 0, expMs: 3000, hpDown: 0, hpMs: 0, travelMs: 0, waitMs: 2000 },
+    { name: "A", zone: "1:0:100", exp: 0, expMs: 3000, hpDown: 0, hpMs: 0, travelMs: null, waitMs: 2000 },
     { name: "B", zone: "2:0:100", anchor: "2:10:24", prior: true, exp: 43, expMs: 8000, hpDown: 27, hpMs: 4000, travelMs: 2400, waitMs: 1000 },
   ] };
   const render = preview => panel.render({ environment: "dev", bots: new Map(), team: { ...team, plan, preview } });
@@ -88,7 +98,7 @@ test("动态证据随快照替换，区分已选、候选和实收，未测不�
   assert.equal(nodes(view, "details").some(node => node.props.open), false);
   assert.equal(nodes(view, "p").some(node => node.props.role === "status"), false);
   const [a, b] = nodes(view, "li").map(text);
-  assert.match(a, /A #1.*候选 · 不变.*范围内实测站位.*0 EXP \/ 3 秒.*HP 下降 未测/);
+  assert.match(a, /A #1.*候选 · 不变.*范围内实测站位.*0 EXP \/ 3 秒.*HP 下降 未测.*往返 未测/);
   assert.doesNotMatch(a, /近期历史站位/);
   assert.match(b, /锚点 #2 \[10, 24\] · 范围内实测站位（含近期历史站位） · 实收 43 EXP/);
   assert.match(text(view), /不代表整个平台/);

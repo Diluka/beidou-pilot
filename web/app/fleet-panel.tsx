@@ -78,13 +78,13 @@ export default function FleetPanel({ environment, roles, selectedId }: {
       <li key={id} aria-current={id === selectedId ? "true" : undefined}>
         <span><strong>{id.split("/")[1]}{id === selectedId && " · 当前"}</strong>
           {bot?.characterId != null && ` #${bot.characterId}`}</span>
-        <span>{expired ? "待刷新" : confirmed?.result ? results[confirmed.result]
+        <span>{expired ? "待刷新" : confirmed?.advisory ? "已确认建议" : confirmed?.result ? results[confirmed.result]
           : bot?.reason ? reasons.get(bot.reason) ?? bot.reason
           : group ? "候选" : role && !role.running ? "工作台未运行" : "未收到机器人状态"}</span>
         {group && <>
-          <span className="fleet-area">{band ? <><code>主区 [{band.x_min}, {band.x_max}{band.x_max_inclusive ? "]" : ")"}</code>
-            {` · 补位 ${band.assist_px} px`}</> : confirmed?.platform
-            ? <code>责任平台 {confirmed.platform.platforms} · 地形 {confirmed.platform.terrain_version}</code> : "分区待确认"}</span>
+          <span className="fleet-area">{band ? <><code>{confirmed.advisory ? "建议区" : "主区"} [{band.x_min}, {band.x_max}{band.x_max_inclusive ? "]" : ")"}</code>
+            {!confirmed.advisory && ` · 补位 ${band.assist_px} px`}</> : confirmed?.platform
+            ? <code>{confirmed.advisory ? "建议平台" : "责任平台"} {confirmed.platform.platforms} · 地形 {confirmed.platform.terrain_version}</code> : "分区待确认"}</span>
           <span className="fleet-lease">{confirmed && confirmed.leaseMs !== null ? `租期剩余 ${elapsed(confirmed.leaseMs)}` : "租期 —"}</span>
           <span className="fleet-ack">{online && group.waiting.includes(id) ? "等待回执" : ""}</span>
         </>}

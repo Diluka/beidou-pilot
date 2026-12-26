@@ -70,9 +70,9 @@ local function issue(goal, env, phase, reason, field)
         map_id = spec.map_id, scene_generation = spec.scene_generation, version = s.version,
         phase = phase, reason = reason,
     }
-    if s.band then
-        order.scope_seq, order.coord_entry = s.band.scope_seq, s.entry_at and true
-        if s.band.phase == "active" then order.target_scope = field and field.target_scope or "primary" end
+    if s.lease then
+        order.scope_seq, order.coord_entry = s.lease.scope_seq, s.entry_at and true
+        if s.band and s.band.phase == "active" then order.target_scope = field and field.target_scope or "primary" end
     end
     if field then
         if phase == "travel" and field.eta then s.arrival = env.now + field.eta else s.arrival = nil end
@@ -113,15 +113,78 @@ local function preferences(s, env)
         direction = s.direction}
 end
 
+-- 和往返报价一样按毫秒比较，避免恰好相差一拍时被浮点尾差判成超限。
+local function over_interval(a, b)
+    return math.floor(math.abs(a - b) * 1000 + 0.5) > SCAN_INTERVAL * 1000
+end
+
+-- 按怪群窗口的中心和所属平台匹配建议，不拿角色的射击站位代替目标群的位置。
+-- 沿用本轮完整扫描与至多四处团队报价；不为诊断另算路线，也不让建议触发扫描。
+local function prefer(s, best, candidates, facts)
+    if not best and s.advisory_empty then return end
+    s.advisory_empty = not best
+    local lease, matches, matched = s.lease, {}, false
+    for _, field in ipairs(candidates or {}) do
+        local x = (field.left + field.right) / 2
+        local zone = lease.zones and lease.zones[field.platform]
+        if zone and x >= zone.left and x <= zone.right or not lease.zones and band.inside(lease, x) then
+            matches[#matches + 1] = field
+            if field == best then matched = true end
+        end
+    end
+    local advised = matched and best or rotation.best(matches)
+    local reason
+    if not best then reason = "no_field"
+    elseif matched then reason = "aligned"
+    elseif not advised then reason = "no_candidate"
+    elseif best.eta == 0 then reason = "engage_here"
+    -- 两边均需出发，耗时和包含转向、换层代价的原分只容许相差一次重扫间隔。
+    elseif advised.eta == 0 or over_interval(advised.eta, best.eta)
+        or over_interval(advised.score, best.score) or advised.count < best.count
+        or best.rate and (not advised.rate or advised.rate < best.rate) or fields.same(best, advised) then
+        reason = "local_better"
+    elseif facts then
+        local base, other = facts.quotes[best], facts.quotes[advised]
+        if not base or not other or other.remaining + other.support == 0
+            or other.remaining < base.remaining or other.support < base.support
+            or other.out + other.back > base.out + base.back + SCAN_INTERVAL * 1000
+            or best.selection_basis == "marginal_gain" or best.selection_basis == "return_demand" then
+            reason = "team_evidence"
+        end
+    end
+    local record = {
+        kind = lease.zones and "platform" or "fixed",
+        reason = reason or "tie_break", matched = matched, available = advised ~= nil,
+        chosen = not best and "none" or reason and "local" or "advised",
+    }
+    local function describe(prefix, field)
+        if not field then return end
+        record[prefix .. "_platform"] = field.platform
+        record[prefix .. "_x"] = (field.left + field.right) / 2
+        record[prefix .. "_count"] = field.count
+        record[prefix .. "_eta_ms"] = math.ceil(field.eta * 1000)
+    end
+    describe("local", best)
+    describe("advised", advised)
+    s.advisory_record = record
+    if reason then return best end
+    -- 团队比较的 keep_cost 描述的是原首选，不能把它挂到实际改选的另一群上。
+    s.verdict = nil
+    advised.selection_basis = best.selection_basis
+    return advised
+end
+
 local function select_field(goal, env, world, shot, options, reason)
     local s = goal.runtime
+    local advisory = s.lease and s.lease.advisory
     options.heat = options.heat or rotation.read(goal, env)
-    options.peer = advice.current(goal, env)
+    if not advisory then options.peer = advice.current(goal, env) end
     options.best_only, options.target_scope = true, "primary"
     local facts = not shot.projection_only and redistribute.scene(goal, env, world)
-    options.compare_team = facts and true
+    options.compare_team = advisory or facts and true
     local best = fields.scan(s.graph, world, shot, options)[1]
     if best and facts then
+        if advisory then facts.quotes = {} end
         local alternative = redistribute.compare(goal, env, world, best, options.candidates, facts, "select")
         if alternative then
             reason = redistribute.remember(s, env, s.field, alternative)
@@ -131,7 +194,9 @@ local function select_field(goal, env, world, shot, options, reason)
             best.selection_basis, s.departure = "return_demand", nil
         end
     end
-    if not best and s.band and s.band.assist_px and s.band.assist_px > 0 then
+    if advisory then
+        best = prefer(s, best, options.candidates, facts)
+    elseif not best and s.band and s.band.assist_px and s.band.assist_px > 0 then
         options.target_scope = "edge"
         best = fields.scan(s.graph, world, shot, options)[1]
     end
@@ -468,8 +533,9 @@ local function direct(goal, env)
     local stale = (goal.recheck_at or goal.rescan) and (s.resume or s.order and s.order.phase ~= "paused")
     if goal.interrupted then
         -- 处理器可能停在任意一次写入之间。保留版本上界和原请求约束，丢弃半成品及旧路线。
-        local same = a and s.band and a.scope_seq == s.band.scope_seq
+        local same = a and s.lease and a.scope_seq == s.lease.scope_seq
         s = {version = s.version, types = s.types, skipped = {}, excluded = {}, visited = {},
+            advisory_empty = same and s.advisory_empty,
             scope_at = same and s.scope_at or (a and (env.real_now or env.now)), entry_at = same and s.entry_at or nil}
         goal.runtime, goal.interrupted, goal.recheck_at = s, nil, env.real_now or env.now
     elseif changed or stale then
@@ -492,11 +558,14 @@ local function direct(goal, env)
         s = {version = s.version, types = s.types, graph = s.graph, spawns = s.spawns,
             scope_at = changed and (env.real_now or env.now) or s.scope_at,
             entry_at = not changed and s.entry_at or nil,
+            advisory_empty = not changed and s.advisory_empty,
             blocked_edges = s.blocked_edges, blocked = s.blocked,
             skipped = skip, slow_tried = tried, excluded = {}, visited = {}, scout_at = not changed and s.scout_at or nil,
             slow_empty = not changed and goal.rescan and s.slow_empty}
         goal.runtime = s
     end
+    s.lease = a
+    a = band.constraint(a)
     s.band = a
     -- 选场和战斗本拍共用同一份有效名单。到期随指令续租发布，不换版重置路线、待命中和改道确认。
     local expired = false
@@ -637,7 +706,7 @@ local function direct(goal, env)
         -- 不能退回反复等待过期的 area_empty；保留先清附近和空区二次确认。
         local local_area = nearby_field(c, here, a)
         if #fields.members(s.graph, world, local_area, s.skipped, s.types) > 0 then
-            s.slow_empty = nil
+            s.slow_empty, s.advisory_empty = nil, nil
             return issue(goal, env, "fight", "nearby", local_area)
         end
         if not s.slow_empty then
@@ -660,6 +729,12 @@ function M.update(goal, env)
         and math.ceil((s.arrival - env.now) * 1000) or nil
     local ok, why = env.publish(orders.TOPIC, s.order, protocol.STATE_TTL_MS)
     if ok == false then return {status = "failed", reason = why or "directive_unavailable"} end
+    if s.advisory_record then
+        local record = s.advisory_record
+        s.advisory_record = nil
+        record.version = s.order.version
+        env.event("hunt.advisory", record, {level = "normal", ttl_ms = protocol.RESULT_TTL_MS})
+    end
     -- 主控已有采样心跳时才附送短期诊断；不预占正式指令的位置，也不另读配置。
     if s.verdict then
         local record = s.verdict

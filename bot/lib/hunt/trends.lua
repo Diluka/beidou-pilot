@@ -152,7 +152,7 @@ function M.sample(state, env, world, mobs, nav)
     local run, start, version = identity(state, env, world, nav)
     local ms = math.floor((env.real_now - start) * 1000 + 0.5)
     local w = state.trend_window
-    local scope = state.assignment and state.assignment.scope_seq
+    local scope = state.lease and state.lease.scope_seq
     local context = cells.context(env.character, env.context.game.scene)
     local party = band.party(env.character)
     context.party_status, context.party_id = party.party_status, party.party_id

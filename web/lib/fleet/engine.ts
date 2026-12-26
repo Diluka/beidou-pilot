@@ -6,12 +6,13 @@ import {
 } from "./protocol.ts";
 import type { FleetStore } from "./store.ts";
 import type { HuntLink } from "./remote.ts";
+import type { Policy } from "../coop/tactics/store.ts";
 
 type Member = Sample & Required<Pick<Sample, "identity" | "bounds" | "roster">>;
 export type Members = Record<string, Member>;
 type Ranges = Record<string, Band>;
 type Identities = Record<string, Identity>;
-type Strategy = Pick<GroupInfo, "platforms" | "partyRef" | "rosterVersion">;
+type Strategy = Pick<GroupInfo, "platforms" | "partyRef" | "rosterVersion"> & { sourcePolicy?: Policy; advisory?: true };
 type Probe = { identities: Identities; ranges: Ranges; members: Members; strategy: Strategy };
 
 export function bands(left: number, right: number, n: number): Band[] {
@@ -70,7 +71,7 @@ export function sameIdentity(msg: Assignment, identity: Partial<Identity>) {
 }
 
 export function matches(ack: Ack | null, sent: Assignment | undefined) {
-  return !!ack && !!sent && Object.entries(sent).every(([key, value]) =>
+  return !!ack && !!sent && ack.advisory === sent.advisory && Object.entries(sent).every(([key, value]) =>
     key === "bot_id" || key === "schema" || key === "issued_ms" || ack[key] === value);
 }
 
@@ -208,9 +209,10 @@ export class Fleet {
       const revision = this.revisions[bot] = (this.revisions[bot] ?? 0) + 1;
       const common = { participants, bot_id: bot, ...identity, epoch: this.epoch,
         generation: plan.generation, revision, issued_ms: now, lease_until_ms: now + LEASE };
-      const msg: Assignment = phase === "active" && plan.strategy.platforms
-        ? { ...common, schema: 3, phase, ...plan.strategy.platforms[bot] }
-        : { ...common, schema: 2, phase, ...(phase === "active" ? plan.ranges[bot] : EMPTY) };
+      const msg: Assignment = phase === "hold" ? { ...common, schema: 2, phase, ...EMPTY }
+        : plan.strategy.platforms ? { ...common, schema: 3, phase, ...plan.strategy.platforms[bot] }
+        : { ...common, schema: 2, phase, ...plan.ranges[bot] };
+      if (msg.phase === "active" && plan.strategy.advisory) msg.advisory = true;
       try {
         if (this.link) this.link.send(msg);
         else this.store.write(bot, msg);
@@ -347,10 +349,18 @@ export class Fleet {
       if (this.link && (!info.reason || info.reason === "incomplete")) {
         const conflict = this.link.compare(members, now);
         if (conflict) info.reason = conflict;
-        else if (info.reason === "incomplete") this.link.tactics.incomplete(members, now);
-        else if (!info.reason) {
-          const { partyRef, rosterVersion, policy, platforms } = this.link.tactics.decide(members, now);
-          Object.assign(strategy, { partyRef, rosterVersion, platforms });
+        else if (info.reason === "incomplete") {
+          // Visibility grace can retain a lease, not authorize a different mode.
+          const mode = this.link.tactics.incomplete(members, now);
+          const prior = this.plans[group]?.strategy;
+          if (prior && !mode) info.reason = "observation_stale";
+          else if (prior && mode && (prior.advisory !== mode.advisory || prior.sourcePolicy !== mode.sourcePolicy)) {
+            info.reason = "strategy_changed";
+          }
+        } else if (!info.reason) {
+          const { policy, ...selected } = this.link.tactics.decide(members, now,
+            { epoch: this.epoch, generation: this.generation + 1 });
+          Object.assign(strategy, selected);
           Object.assign(info, strategy);
           if (policy === "free") info.reason = "free";
         }

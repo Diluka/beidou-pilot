@@ -12,6 +12,7 @@ import { validateEvent, type CoopMessage } from "../lib/coop/protocol.ts";
 import { Fleet } from "../lib/fleet/engine.ts";
 import type { Ack, Assignment } from "../lib/fleet/protocol.ts";
 import { HuntLink, Observers } from "../lib/fleet/remote.ts";
+import { fleetView } from "../lib/fleet/status.ts";
 import { FleetStore } from "../lib/fleet/store.ts";
 
 const capabilities = ["assignment.update", "assignment.cancel", "assignment.result", "state.update"];
@@ -176,6 +177,79 @@ test("从两端到六端：能力和双路观察缺一不可，落盘与传输 A
   }
 });
 
+test("自动等宽与手选等宽即使边界相同也须换代；旧端沿用硬分区", t => {
+  for (const capable of [true, false]) {
+    const { root, roles, link, step, now } = replay(t);
+    for (const r of capable ? roles : roles.slice(1)) Object.assign(r.c, { advisory_version: 1 });
+    step(0);
+    for (const [index, policy] of (["auto", "fixed", "auto"] as const).entries()) {
+      if (index) {
+        assert.ok(link.tactics.accept({ ...link.tactics.current(now())[0], policy }, now()));
+        assert.equal(step(500).reason, "strategy_changed");
+        for (const r of roles) {
+          assert.equal(r.latest().payload.assignment.phase, "release");
+          assert.ok(!("advisory" in r.latest().payload.assignment));
+          r.apply("released");
+        }
+        assert.equal(step(500).reason, "stabilizing");
+      }
+      assert.equal(step(1000).generation, index + 1);
+      for (const r of roles) {
+        assert.equal(r.latest().payload.assignment.phase, "hold");
+        assert.ok(!("advisory" in r.latest().payload.assignment));
+        r.apply("hold");
+      }
+      assert.equal(step(500).phase, "activating");
+      const advisory = capable && policy === "auto" ? true : undefined;
+      for (const r of roles) {
+        const msg = r.latest().payload.assignment;
+        assert.equal(msg.schema, 2);
+        assert.equal(msg.advisory, advisory);
+        r.apply("active");
+      }
+      // A matching revision alone is insufficient in either direction.
+      const applied = roles[0].c.applied!;
+      if (advisory) delete applied.advisory;
+      else applied.advisory = true;
+      assert.equal(step(500).phase, "activating");
+      roles[0].apply("active");
+      assert.equal(step(500).phase, "steady");
+      const view = fleetView(root, "dev", now());
+      assert.equal(view.groups[0].phase, "steady");
+      assert.ok(view.bots.every(b => b.result === "active" && b.advisory === advisory));
+      assert.equal(link.tactics.current(now())[0].plan.advisory, advisory);
+    }
+  }
+});
+
+test("本地单独升级不签发建议，双路全员确认后先撤旧租", t => {
+  const { roles, step } = replay(t);
+  step(0);
+  step(1000);
+  roles.forEach(r => r.apply("hold"));
+  step(500);
+  roles.forEach(r => r.apply("active"));
+  assert.equal(step(500).phase, "steady");
+  roles.forEach(r => Object.assign(r.c, { advisory_version: 1 }));
+  assert.equal(step(500, false).phase, "steady");
+  assert.equal(step(500).reason, "strategy_changed");
+});
+
+test("互见短暂不完整时，放键后失去建议能力或手选等宽也不能沿用旧代激活", t => {
+  for (const change of ["capability", "policy"]) {
+    const { roles, step, link, now } = replay(t);
+    roles.forEach(r => Object.assign(r.c, { advisory_version: 1 }));
+    step(0);
+    assert.equal(step(1000).phase, "attaching");
+    roles.forEach(r => r.apply("hold"));
+    roles[0].c.players_complete = false;
+    if (change === "capability") Object.assign(roles[1].c, { advisory_version: undefined });
+    else assert.ok(link.tactics.accept({ ...link.tactics.current(now())[0], policy: "fixed" }, now()));
+    assert.equal(step(500).reason, "strategy_changed");
+    assert.ok(roles.every(r => r.latest().payload.assignment.phase === "release"));
+  }
+});
+
 test("单端漏收续租只补投一次原修订，旧租到期仍须整组清退", t => {
   const { roles, delivered, step } = replay(t);
   step(0);
@@ -259,12 +333,14 @@ test("清退等待精确解除回执；ACK 丢失后原消息可重发，不重�
 
 test("平台方案另用 schema 3，切自由行动只撤约，旧终态不续签", t => {
   const { roles, link, step, delivered, now } = replay(t);
+  roles.forEach(r => Object.assign(r.c, { advisory_version: 1 }));
   const platforms = Object.fromEntries(roles.map(({ bot }, i) => [bot.split("/")[1], {
     terrain_version: "t1-12345678", platforms: `${i + 1}:0:500`,
   }]));
   step(0);
   const team = link.tactics.current(now())[0];
   assert.ok(link.tactics.accept({ ...team, policy: "experience" }, now()));
+  assert.equal(step(500).reason, "stabilizing");
   link.tactics.record(link.tactics.current(now())[0], { mapId: 42, terrainVersion: "t1-12345678", reports: [],
     decision: "trial", recommended: "experience", reason: "已通过平台预演", platforms }, now());
   assert.equal(step(500).reason, "stabilizing");
@@ -274,6 +350,7 @@ test("平台方案另用 schema 3，切自由行动只撤约，旧终态不续�
   for (const role of roles) {
     const plan: Assignment = role.latest().payload.assignment;
     assert.equal(plan.schema, 3);
+    assert.ok(!("advisory" in plan));
     assert.equal(plan.platforms, platforms[role.latest().target.workbench].platforms);
     assert.ok(!("x_min" in plan));
     role.apply("active");
@@ -293,6 +370,7 @@ test("平台方案另用 schema 3，切自由行动只撤约，旧终态不续�
 
 test("默认自动换区通过原双端撤约屏障；收到全员释放再握手，试行期间续租不重发 hold", t => {
   const { roles, link, step, now, delivered } = replay(t);
+  roles.forEach(r => Object.assign(r.c, { advisory_version: 1 }));
   const terrain = "t1-12345678";
   const platforms = Object.fromEntries(roles.map(({ bot }, i) => [bot.split("/")[1], {
     terrain_version: terrain, platforms: `${i + 1}:0:500`,
@@ -339,4 +417,8 @@ test("默认自动换区通过原双端撤约屏障；收到全员释放再握�
     if (delivered.length !== sent) roles.forEach(r => r.apply("active"));
   }
   assert.equal(delivered.filter(d => d.payload.assignment.phase === "hold").length, 4);
+  for (const { payload: { assignment } } of delivered) {
+    if (assignment.phase === "active") assert.equal(assignment.advisory, true);
+    else assert.ok(!("advisory" in assignment));
+  }
 });

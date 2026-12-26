@@ -180,9 +180,8 @@ class AdviceTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.link.last_state, 2)
         self.assertFalse(self.file.exists())
 
-    async def test_hard_hold_revokes_advice_and_still_reports_acceptance(self):
-        await self.link.pump()
-        assignment = dict(
+    def assignment(self):
+        return dict(
             session_id=SESSION,
             character_id=7,
             request_id="r-1",
@@ -202,6 +201,53 @@ class AdviceTest(IsolatedAsyncioTestCase):
             x_max_inclusive=False,
             assist_px=0,
         )
+
+    async def test_advisory_projection_requires_a_fresh_gateway_handshake(self):
+        reports = []
+        hello = {"ok": True, "advisory_version": 1}
+
+        async def receive(name, event):
+            ack = await self.receive(name, event)
+            if name == "state.update":
+                reports.append(event["payload"]["coordination"])
+            return hello if name == "session.hello" else ack
+
+        self.link.call = receive
+        applied = dict(self.assignment(), phase="active", x_max=50, advisory=True, result="active")
+        self.publish(2, advisory_version=1, applied=applied)
+        self.link.reset()
+        await self.link.pump()
+        await self.link.pump()
+        self.assertEqual(reports[-1]["advisory_version"], 1)
+        self.assertEqual(reports[-1]["applied"], applied)
+        self.assertFalse(self.file.exists())
+        for hello in ({"ok": True}, {"ok": True, "advisory_version": True}):
+            self.link.reset()
+            await self.link.pump()
+            await self.link.pump()
+            self.assertNotIn("advisory_version", reports[-1])
+            self.assertNotIn("applied", reports[-1])
+            self.assertEqual(self.link.current()["payload"]["coordination"]["applied"], applied)
+        del applied["advisory"]
+        self.publish(3, advisory_version=1, applied=applied)
+        await self.link.pump()
+        self.assertNotIn("advisory_version", reports[-1])
+        self.assertEqual(reports[-1]["applied"], applied)
+
+    async def test_advisory_observation_rejects_malformed_or_unadvertised_receipts(self):
+        applied = dict(self.assignment(), phase="active", x_max=50, advisory=True, result="active")
+        self.publish(2, applied=applied)
+        self.assertIsNone(self.link.current())
+        for version in (True, None, 2, "1"):
+            self.publish(2, advisory_version=version)
+            self.assertIsNone(self.link.current())
+        for change in ({"advisory": False}, {"advisory": 1}, {"result": "positioning"}, self.assignment()):
+            self.publish(2, advisory_version=1, applied={**applied, **change})
+            self.assertIsNone(self.link.current())
+
+    async def test_hard_hold_revokes_advice_and_still_reports_acceptance(self):
+        await self.link.pump()
+        assignment = self.assignment()
         self.link.writer.current = {
             "context": {"attempt": 1},
             "payload": {"assignmentId": "p1", "assignment": assignment},

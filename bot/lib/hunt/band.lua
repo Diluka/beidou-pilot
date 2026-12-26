@@ -82,10 +82,15 @@ function M.current(env, task)
         -- 未核实的约束仍占据本轮，指挥先停手并报告，不把范围丢失视为自由行动。
         local local_scope = {}
         for k, v in pairs(a) do local_scope[k] = v end
-        M.bind(local_scope, nav)
+        if not M.bind(local_scope, nav) and a.advisory then return end
         return local_scope
     end
     return a
+end
+
+-- 租约负责核身、换代与回执；只有固定分区和交接停手进入选怪、战斗与移动约束。
+function M.constraint(lease)
+    if lease and not lease.advisory then return lease end
 end
 
 function M.inside(a, x, y)

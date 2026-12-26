@@ -19,6 +19,7 @@ export type FleetView = {
     id: string; characterId: number | null; partyId: number | null; mapId: number | null;
     ageMs: number | null; reason: string | null;
     result: "hold" | "positioning" | "active" | null;
+    advisory?: true;
     band: Band | null; // Confirmed only; never inferred from a preview.
     platform?: { terrain_version: string; platforms: string };
     leaseMs: number | null;

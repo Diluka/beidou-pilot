@@ -64,8 +64,9 @@ function M.read(state, task, world, env)
     if not version or version < 1 or version < (state.hunt_order_version or 0) then
         return nil, "directive_stale"
     end
-    local assignment = band.current(env, task)
-    if order.scope_seq ~= (assignment and assignment.scope_seq) then return nil, "coord_scope_changed" end
+    local lease = band.current(env, task)
+    if order.scope_seq ~= (lease and lease.scope_seq) then return nil, "coord_scope_changed" end
+    local assignment = band.constraint(lease)
     if assignment and assignment.phase == "hold" and order.phase ~= "paused" then return nil, "coord_hold" end
     if assignment and assignment.platforms and order.phase ~= "paused" then
         if not assignment.zones or order.target_scope == "edge"
@@ -89,7 +90,7 @@ function M.read(state, task, world, env)
         end
     end
     state.hunt_order_version = version
-    return order, nil, assignment
+    return order, nil, assignment, lease
 end
 
 return M

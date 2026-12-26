@@ -13,12 +13,13 @@ from ..errors import ClientError, JsonObject
 FRESH_MS = 2500
 COORDINATION = frozenset(
     "schema sample_seq character_id policy eligible reason request_id goal_id party_status party_id party_generation "
-    "party_member_ids terrain_left terrain_right visible_ids players_complete applied platform_version terrain_version".split()
+    "party_member_ids terrain_left terrain_right visible_ids players_complete applied platform_version terrain_version "
+    "advisory_version".split()
 )
 APPLIED = frozenset(
     "session_id character_id request_id party_id party_generation participants goal_id map_id scene_generation epoch "
     "generation revision phase result lease_until_ms x_min x_max x_max_inclusive assist_px hunt_version reason "
-    "terrain_version platforms".split()
+    "terrain_version platforms advisory".split()
 )
 
 

@@ -109,6 +109,56 @@ class AssignmentTest(unittest.TestCase):
         self.assertEqual(self.apply(hold), "local_override")
         self.assertFalse(self.file.exists())
 
+    def test_advisory_requires_both_capabilities_and_exact_receipt(self):
+        self.assertEqual(self.apply(self.message(1, "hold")), "accepted")
+        active = self.message(2, "active", x_max=500, advisory=True)
+        self.local["advisory_version"] = 1
+        self.publish()
+        self.assertEqual(self.apply(active), "unsupported_capability")
+        self.writer.gateway_advisory = True
+        for version in (None, True, 0, "1", 2):
+            self.local["advisory_version"] = version
+            self.publish()
+            self.assertEqual(self.apply(active), "unsupported_capability")
+        self.assertIn("phase=hold\n", self.file.read_text())
+        self.local["advisory_version"] = 1
+        self.publish()
+        self.assertEqual(self.apply(active), "accepted")
+        self.assertIn("advisory=1\n", self.file.read_text())
+        ack = {k: v for k, v in active["payload"]["assignment"].items() if k not in ("schema", "bot_id", "issued_ms")}
+        ack["result"] = "active"
+        self.assertEqual(
+            self.writer.result({"applied": ack}), (self.context, {**active["payload"], "result": "observed"})
+        )
+        del ack["advisory"]
+        self.assertIsNone(self.writer.result({"applied": ack}))
+        self.assertEqual(self.apply(self.message(3, "release"), "assignment.cancel"), "accepted")
+        self.assertNotIn("advisory", self.file.read_text())
+
+    def test_advisory_platform_still_requires_terrain_support(self):
+        self.writer.gateway_advisory = True
+        self.local["advisory_version"] = 1
+        self.publish()
+        self.assertEqual(self.apply(self.message(1, "hold")), "accepted")
+        platform = self.message(2, "active", schema=3, terrain_version="t1-12345678", platforms="1:4:55", advisory=True)
+        self.assertEqual(self.apply(platform), "unsupported_capability")
+        self.local.update(platform_version=1, terrain_version="t1-12345678")
+        self.publish()
+        self.assertEqual(self.apply(platform), "accepted")
+        self.assertIn("advisory=1\n", self.file.read_text())
+
+    def test_advisory_only_accepts_true_on_active(self):
+        self.assertEqual(self.apply(self.message(1, "hold", advisory=True)), "invalid_payload")
+        self.assertEqual(self.apply(self.message(1, "hold")), "accepted")
+        for value in (False, None, 1, "true"):
+            self.assertEqual(self.apply(self.message(2, "active", x_max=40, advisory=value)), "invalid_payload")
+        self.assertEqual(self.apply(self.message(2, "release", advisory=True), "assignment.cancel"), "invalid_payload")
+        manual = self.message(2, "active", x_max=40)
+        self.assertEqual(self.apply(manual), "accepted")
+        self.assertNotIn("advisory", self.file.read_text())
+        ack = {**manual["payload"]["assignment"], "result": "active", "advisory": True}
+        self.assertIsNone(self.writer.result({"applied": ack}))
+
     def test_platform_receipt_requires_exact_execution_evidence(self):
         self.assertEqual(self.apply(self.message(1, "hold")), "accepted")
         active = self.message(2, "active", schema=3, terrain_version="t1-12345678", platforms="2:-150:20")

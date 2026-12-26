@@ -2,10 +2,15 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Members } from "../../fleet/engine.ts";
 import { FRESH, type Environment } from "../../fleet/protocol.ts";
-import { HOLD_MS, TRIAL_MS, type HuntPreview } from "../preview/index.ts";
+import { HOLD_MS, TRIAL_MS, type EvidenceWindow, type HuntPreview } from "../preview/index.ts";
 import { PREVIEW_TTL, TacticsStore, type Plan, type Team } from "./store.ts";
 
 const CONFIRM_MS = 2 * PREVIEW_TTL;
+
+function mode(sourcePolicy: Team["policy"], members: Members) {
+  const advisory = sourcePolicy === "auto" && Object.values(members).every(m => m.advisory_version === 1);
+  return { sourcePolicy, advisory: advisory ? true as const : undefined };
+}
 
 function areas(members: Members, preview: HuntPreview) {
   const platforms: NonNullable<Plan["platforms"]> = {};
@@ -186,7 +191,7 @@ export class HuntTactics extends TacticsStore {
       WHERE expires <> 0 AND (? IS NULL OR scene=?)`).run(JSON.stringify(idle), scene, scene);
   }
 
-  decide(members: Members, now: number) {
+  decide(members: Members, now: number, next?: EvidenceWindow["next"]) {
     const roster = Object.keys(members).sort().map(bot => ({
       name: bot.split("/")[1], identity: members[bot].identity, roster: [...members[bot].roster].sort((a, b) => a - b),
     }));
@@ -197,7 +202,7 @@ export class HuntTactics extends TacticsStore {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       let [team] = this.current(now, scene);
-      const baseline: Plan = { policy: "fixed", since: now, reason: "等待本轮证据" };
+      const baseline: Plan = { policy: "fixed", since: now, reason: "等待本轮证据", window: { since: now, next } };
       if (!team || !isDeepStrictEqual(team.members, roster)) {
         team = { partyRef: randomUUID(), rosterVersion: (team?.rosterVersion ?? 0) + 1, members: roster,
           policy: "auto", version: 0, plan: baseline, preview: null, observed: 0, expires };
@@ -209,13 +214,23 @@ export class HuntTactics extends TacticsStore {
         team.plan = baseline;
         this.db.prepare("UPDATE tactics SET partyRef=? WHERE scene=?").run(team.partyRef, scene);
       }
+      const { sourcePolicy, advisory } = mode(team.policy, members);
+      // A hard partition and a suggestion are different trials even with identical endpoints.
+      const modeChanged = team.plan.advisory !== advisory;
+      if (modeChanged) {
+        team.plan = baseline;
+        team.preview = null;
+      }
       const plan = choose(team, members, now);
-      if (team.plan.policy !== plan.policy || team.plan.since !== plan.since) {
+      plan.window = team.plan.window;
+      if (advisory) plan.advisory = true;
+      if (modeChanged || team.plan.policy !== plan.policy || team.plan.since !== plan.since) {
         this.db.prepare("UPDATE tactics SET preview=NULL WHERE scene=?").run(scene);
       }
       this.db.prepare("UPDATE tactics SET plan=?, expires=?, eligible=1 WHERE scene=?").run(JSON.stringify(plan), expires, scene);
       this.db.exec("COMMIT");
-      return { partyRef: team.partyRef, rosterVersion: team.rosterVersion, policy: plan.policy, platforms: plan.platforms };
+      return { partyRef: team.partyRef, rosterVersion: team.rosterVersion, sourcePolicy,
+        policy: plan.policy, platforms: plan.platforms, advisory };
     } finally {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
     }
@@ -228,11 +243,13 @@ export class HuntTactics extends TacticsStore {
     const message = `平台分工未完成：${reason}`;
     const plan: Plan = active.auto ? rollback(active.auto, now, message, "unsafe") :
       { policy: "fixed", since: now, rollback: true, reason: message };
+    if (active.advisory) plan.advisory = true;
+    plan.window = active.window;
     this.db.prepare(`UPDATE tactics SET plan=?, preview=NULL WHERE partyRef=? AND json_extract(plan,'$.policy')='experience'`)
       .run(JSON.stringify(plan), partyRef);
   }
 
-  incomplete(members: Members, now: number): void {
+  incomplete(members: Members, now: number) {
     const { party_id, map_id } = Object.values(members)[0].identity;
     const scene = `${party_id}:${map_id}`;
     // Keep an existing binding through the engine's short visibility grace, but withdraw controls.
@@ -240,6 +257,7 @@ export class HuntTactics extends TacticsStore {
     if (!team || team.expires <= now) return;
     this.seen.add(scene);
     this.db.prepare("UPDATE tactics SET eligible=0 WHERE scene=?").run(scene);
+    return mode(team.policy, members);
   }
 
   finish(now: number): void {

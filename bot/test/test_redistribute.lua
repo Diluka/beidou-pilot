@@ -62,8 +62,10 @@ local function run(id, x)
     }
     function e.event(topic, value)
         if topic == "hunt.contribution" then e.last = value end
+        if topic == "hunt.advisory" then e.comparison = value end
     end
     function e.read(topic)
+        if topic == "agent.coord.assignment" then return e.lease and { value = e.lease } end
         if not order or topic ~= "agent.state.movement" and topic ~= "agent.state.combat" then return end
         local moving = topic == "agent.state.movement"
         return {
@@ -198,6 +200,41 @@ end
 group({ 40, 80, 0 })
 group({ 0, 0, 0 })
 group({ 80, 0, 40 })
+-- 两处窗口路程相近，队友已覆盖右侧时不能为建议抢同一只怪；同伴未投入时允许破平。
+for _, covered in ipairs({ false, true }) do
+    local t = run()
+    t.character.party = { status = "joined", id = 42, generation = 6, member_ids = { 7, 8 } }
+    t.lease = {
+        goal_id = "g", request_id = "r", map_id = 1, scene_generation = 2, character_id = 8,
+        party_id = 42, party_generation = 6, participants = "7,8", phase = "active", deadline = 8,
+        scope_seq = 2, advisory = true, x_min = 0, x_max = 1600, x_max_inclusive = true,
+    }
+    t.phase = "area_empty"
+    t.mobs(1, 1, 570)
+    local left = t.world.mobs[1]
+    left.x, left.attack_rect.left, left.attack_rect.right = -560, -572, -548
+    if covered then t.peer.x, t.peer.intent.left, t.peer.intent.right = 570, 370, 770 end
+    local read, publish, predictions = t.read, t.publish, {}
+    function t.read(topic)
+        if topic == "agent.hunt.scene" then return { session_id = "self", value = { request_id = "r" } } end
+        return read(topic)
+    end
+    function t.publish(topic, value)
+        if topic ~= "agent.hunt.verdict" then return publish(topic, value) end
+        predictions[#predictions + 1] = value
+        return true
+    end
+    assert(t.step().reason == "nearby")
+    t.step()
+    local order = t.step()
+    assert(order.phase == "travel" and t.comparison.available and not t.comparison.matched)
+    assert((order.x < 0) == covered and t.comparison.reason == (covered and "team_evidence" or "tie_break"))
+    if covered then
+        assert(#predictions == 1 and predictions[1].left == order.region_left)
+    else
+        assert(#predictions == 0, "改去右侧后不得把左侧的保留预测记在新指令上")
+    end
+end
 -- 不按未扣贡献的原始怪数抢回已饱和窗口。收到另一端先到时即使有热力也重评。
 for _, incoming in ipairs({ false, true }) do
     local t = run()

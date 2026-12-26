@@ -82,6 +82,16 @@ test("无需选中工作台也能查看各队同图候选、已确认的主区�
   assert.match(text(selected), /星星 · 当前/);
 });
 
+test("确认建议不显示到位或补位，等宽和平台均标作建议", async t => {
+  const page = await panel(t, { ...fleet, bots: [
+    { ...fleet.bots[0], advisory: true },
+    { ...fleet.bots[1], advisory: true, band: null, platform: { platforms: "1:20:90", terrain_version: "t1-11223344" } },
+  ] });
+  const members = text(nodes(page.render(), "li"));
+  assert.match(members, /秋叶.*已确认建议.*建议区 \[-500, 0\).*星星.*已确认建议.*建议平台 1:20:90/);
+  assert.doesNotMatch(members, /已到位|补位|主区|责任平台/);
+});
+
 test("运行中、当前和未参与的角色直接显示原因，其他过期角色收起", async (t) => {
   const page = await panel(t, { ...fleet, groups: [], owner: "cli", bots: [
     { id: "dev/新手", reason: "not_joined" }, { id: "dev/小雪", reason: "observation_stale" },

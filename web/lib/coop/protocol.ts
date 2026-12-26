@@ -1,5 +1,5 @@
 // Wire boundary shared with beidou_pilot.coop_protocol. Keep disk schema 2 and HuntSample intact.
-import { FRESH, LEASE, type Ack, type Assignment, type Environment } from "../fleet/protocol.ts";
+import { FRESH, LEASE, validAdvisory, type Ack, type Assignment, type Environment } from "../fleet/protocol.ts";
 import type { HuntSample } from "../hunt-analysis.ts";
 import { isHuntSample } from "../hunt-log.ts";
 
@@ -36,7 +36,7 @@ type State = Scene & {
     party_id?: number | null; party_generation?: number | null; party_member_ids?: number[] | null;
     request_id?: string | null; goal_id?: string | null; reason?: string | null;
     terrain_left?: number | null; terrain_right?: number | null;
-    platform_version?: 1 | null; terrain_version?: string | null;
+    platform_version?: 1 | null; terrain_version?: string | null; advisory_version?: 1;
     players_complete?: boolean | null; visible_ids?: number[] | null;
     applied?: Ack | null;
   };
@@ -104,10 +104,10 @@ function batch(samples: unknown, now: number): samples is HuntSample[] {
 
 const planKeys = ["session_id", "character_id", "request_id", "goal_id", "map_id", "scene_generation", "party_id",
   "party_generation", "participants", "epoch", "generation", "revision", "phase", "lease_until_ms", "x_min",
-  "x_max", "x_max_inclusive", "assist_px", "terrain_version", "platforms"];
+  "x_max", "x_max_inclusive", "assist_px", "terrain_version", "platforms", "advisory"];
 function terrain(x: unknown) { return typeof x === "string" && /^t1-[a-f0-9]{8}$/.test(x); }
 function plan(a: Fields) {
-  if (!id(a.session_id) || !id(a.request_id) || !id(a.goal_id) || !natural(a.map_id) ||
+  if (!validAdvisory(a) || !id(a.session_id) || !id(a.request_id) || !id(a.goal_id) || !natural(a.map_id) ||
       ![a.character_id, a.scene_generation, a.party_id, a.party_generation, a.generation, a.revision, a.lease_until_ms].every(positive) ||
       typeof a.epoch !== "string" || !/^[a-f0-9]{32}$/.test(a.epoch) || !oneOf(a.phase, ["hold", "active", "release"]) ||
       typeof a.participants !== "string" || !/^[1-9]\d*(,[1-9]\d*){1,5}$/.test(a.participants)) return false;
@@ -199,7 +199,8 @@ function state(p: Fields, bot: Fields, seq: number) {
       !natural(p.mapId) || !positive(p.sceneGeneration) ||
       !coordinate(p.x) || !coordinate(p.y) || !record(c) || !only(c, "schema", "sample_seq", "character_id", "policy",
         "eligible", "party_status", "party_id", "party_generation", "party_member_ids", "request_id", "goal_id", "reason",
-        "terrain_left", "terrain_right", "players_complete", "visible_ids", "applied", "terrain_version", "platform_version") ||
+        "terrain_left", "terrain_right", "players_complete", "visible_ids", "applied", "terrain_version", "platform_version", "advisory_version") ||
+      ("advisory_version" in c && c.advisory_version !== 1) ||
       (c.platform_version != null && c.platform_version !== 1) || (c.terrain_version != null && !terrain(c.terrain_version)) ||
       ("battlefield" in p && (!("support" in p) || !validBattlefield(p.battlefield, c.terrain_version))) ||
       ("intent" in p && !validIntent(p.intent, c, p.support, p.battlefield)) ||
@@ -213,6 +214,7 @@ function state(p: Fields, bot: Fields, seq: number) {
       (c.visible_ids != null && (!Array.isArray(c.visible_ids) || !c.visible_ids.every(positive)))) return false;
   const ack = c.applied;
   return ack == null || (record(ack) && only(ack, ...planKeys, "result", "reason", "hunt_version") && plan(ack) &&
+    (!("advisory" in ack) || c.advisory_version === 1) &&
     oneOf(ack.result, ["hold", "positioning", "active", "released", "expired", "rejected"]) &&
     (ack.reason == null || id(ack.reason)) && (ack.hunt_version == null || positive(ack.hunt_version)));
 }

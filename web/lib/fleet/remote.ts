@@ -74,6 +74,7 @@ export class HuntLink {
           mapId !== id.map_id || sceneGeneration !== id.scene_generation ||
           c.terrain_left !== sample.bounds[0] || c.terrain_right !== sample.bounds[1] ||
           !isDeepStrictEqual(c.party_member_ids?.slice().sort(), sample.roster.slice().sort())) return "link_mismatch";
+      if (sample.advisory_version !== c.advisory_version) delete sample.advisory_version;
       if (sample.platform_version !== c.platform_version || sample.terrain_version !== c.terrain_version) {
         delete sample.platform_version;
         delete sample.terrain_version;

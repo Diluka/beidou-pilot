@@ -1,4 +1,4 @@
-import type { Environment, Platform } from "../../fleet/protocol.ts";
+import type { Assignment, Environment, Platform } from "../../fleet/protocol.ts";
 import type { CoopStore } from "../store.ts";
 import { partition } from "./platforms.ts";
 import { autoPlan, currentRisk, type AutoInput, type AutoEvidence } from "./auto.ts";
@@ -7,6 +7,7 @@ import { emptyReport, measure, track, improves, reliable, HOLD_MS, TRIAL_MS,
 
 export { HOLD_MS, TRIAL_MS, IMPROVEMENT } from "./windows.ts";
 export type { AutoInput, AutoEvidence, AutoMember } from "./auto.ts";
+export type EvidenceWindow = { since: number; next?: Pick<Assignment, "epoch" | "generation"> };
 export type HuntPreview = {
   mapId: number | null; terrainVersion: string | null; platforms: Record<string, Platform>;
   auto?: AutoEvidence;
@@ -14,13 +15,23 @@ export type HuntPreview = {
 };
 
 export async function readPreview(store: Pick<CoopStore, "eval">, environment: Environment,
-  members: readonly Participant[], nowMs: number, current: Policy, sinceMs: number, isTrial = true, auto?: AutoInput): Promise<HuntPreview> {
+  members: readonly Participant[], nowMs: number, current: Policy, sinceMs: number, isTrial = true, auto?: AutoInput,
+  window?: EvidenceWindow): Promise<HuntPreview> {
   const { readTelemetryWindow } = await import("../analytics/index.ts");
   const { huntRound } = await import("../../hunt-log.ts");
   const input = await Promise.all(members.map(async m => {
-    const { samples, live, heatLive } = await readTelemetryWindow(store, environment, m.name, nowMs);
-    const last = samples.findLast(p => p.run === samples[0].run);
-    const heat = auto && samples.findLast(p => p.run === last?.run && p.heat);
+    const { samples: history, live, heatLive } = await readTelemetryWindow(store, environment, m.name, nowMs);
+    // A retiring lease can still publish after the preference changed. Filter
+    // before computing any report, reachability or historical heat, not just EXP.
+    const samples = history.filter(p => {
+      if (p.run !== history[0].run || (window && p.ts_ms < window.since)) return false;
+      if (!window?.next || p.mode !== "coordinated") return true;
+      const generation = Number(p.scope!.slice(window.next.epoch.length + 1));
+      return Number.isSafeInteger(generation) && generation >= window.next.generation &&
+        p.scope === `${window.next.epoch}:${generation}`;
+    });
+    const last = samples.at(-1);
+    const heat = auto && samples.findLast(p => p.heat);
     return { ...m, samples, live: !!last && live.has(`${huntRound(last)}:${last.seq}`),
       heatLive: !!heat && heatLive.has(`${huntRound(heat)}:${heat.seq}`) };
   }));

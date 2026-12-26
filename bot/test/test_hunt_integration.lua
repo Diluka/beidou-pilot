@@ -969,6 +969,66 @@ do
     assert(not session.direction and not session.skill)
 end
 
+-- 同一份建议穿过调度、移动和战斗。跨线时保持接战，当前群清空后可继续向区外转场。
+for _, platform in ipairs({false, true}) do
+    local session = scenario()
+    session.c.party = {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
+    session.c.x = -30
+    session.mobs(1, 0, 0)
+    local initial = session.step(3)
+    local lease = {request_id = initial.request_id, goal_id = initial.goal_id, map_id = 1,
+        character_id = 7, party_id = 42, party_generation = 6, participants = "7,8",
+        scene_generation = 8, phase = "active", advisory = true, scope_seq = 2, revision = 2, deadline = 8}
+    if platform then
+        lease.platforms, lease.terrain_version = "1:-2200:0", require("lib.hunt.geometry").version(nav)
+    else
+        lease.x_min, lease.x_max, lease.x_max_inclusive, lease.assist_px = -2200, 0, false, 20
+    end
+    local topic = require("lib.hunt.band").TOPIC
+    session.publish(topic, lease, 9000)
+    local nearby = session.step(4)
+    assert(nearby.phase == "fight" and not nearby.target_scope and not nearby.coord_entry and session.skill)
+    assert(session.attack.target_id == 1 and nearby.region_right > 112)
+    session.c.x, lease.revision = 30, 3
+    session.publish(topic, lease, 9000)
+    assert(session.step(5).version == nearby.version and session.skill and not session.direction)
+    for _, role in ipairs({"movement", "combat"}) do
+        local report = session.read(protocol.state_topic(role)).value
+        assert(report.scope_seq == 2 and report.coord_revision == 3 and report.hunt_version == nearby.version)
+        if role == "movement" then assert(report.applied_version == nearby.version) end
+    end
+    session.mobs(0, 3, 0)
+    local travel = session.step(30)
+    assert(travel.phase == "travel" and travel.x > 0 and session.direction == "right" and not travel.coord_entry)
+    session.real_now = 10
+    session.mobs(1, 0, 0)
+    assert(not session.step(4).scope_seq and session.skill and session.moves == 1 and session.accepts == 1)
+    session.cancel()
+end
+
+-- 连续慢拍会重建指挥运行态，但同一租约的连续空场只上报一次。新分区需重新记录。
+do
+    local session = scenario()
+    session.c.party = {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
+    local initial = session.step(3)
+    local lease = {request_id = initial.request_id, goal_id = initial.goal_id, map_id = 1,
+        character_id = 7, party_id = 42, party_generation = 6, participants = "7,8",
+        scene_generation = 8, phase = "active", advisory = true, x_min = -2200, x_max = 0, assist_px = 20}
+    local event, empty = session.event, 0
+    function session.event(topic, value, options)
+        if topic == "hunt.advisory" and value.reason == "no_field" then empty = empty + 1 end
+        return event(topic, value, options)
+    end
+    for i = 1, 2 do
+        lease.scope_seq, lease.revision, lease.deadline = i, i, session.now + 8
+        session.publish(require("lib.hunt.band").TOPIC, lease, 9000)
+        session.step(3)
+        session.step(9, 0.55)
+        assert(empty == i)
+    end
+    session.cancel()
+end
+
 -- 在切线内 14px 处被推 80px。实际执行体允许提前 12px 刹停，同向再推仍应留在区内。
 do
     local session = scenario()

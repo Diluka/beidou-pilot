@@ -160,6 +160,35 @@ test("二至六人分区无缝覆盖，只有最右区含右端点，窄图限�
   new Replay(t, 6).attach();
 });
 
+test("文件协调器不主动签发建议；接管有效建议时按原期限解除，拒绝非法标志", t => {
+  const r = new Replay(t);
+  r.bots.forEach(b => Object.assign(b.c, { advisory_version: 1 }));
+  const state = r.attach();
+  const [a] = r.bots;
+  const sent = state.groups["7:42"].sent![a.id];
+  assert.equal(sent.phase, "active");
+  assert.ok(!("advisory" in sent));
+  const suggestion = { ...sent, advisory: true as const };
+  r.store.write(a.id, suggestion);
+  const text = readFileSync(a.conf, "utf8");
+  assert.match(text, /^advisory=1$/m);
+  assert.deepEqual(r.store.residual(a.id, r.now), suggestion);
+  for (const invalid of ["advisory=0", "advisory=true", "advisory=1\nadvisory=1"]) {
+    writeFileSync(a.conf, text.replace("advisory=1", invalid));
+    assert.equal(r.store.residual(a.id, r.now), "invalid");
+  }
+  for (const phase of ["hold", "release"]) {
+    writeFileSync(a.conf, text.replace("phase=active", `phase=${phase}`));
+    assert.equal(r.store.residual(a.id, r.now), "invalid");
+  }
+  writeFileSync(a.conf, text);
+  r.start();
+  const release = wire(a);
+  assert.equal(release.phase, "release");
+  assert.equal(+release.lease_until_ms, sent.lease_until_ms);
+  assert.ok(!("advisory" in release));
+});
+
 test("同图候选互见与地形必须一致，第三人回图要先解除旧组", (t) => {
   const r = new Replay(t, 3);
   const [a, b, c] = r.bots;
