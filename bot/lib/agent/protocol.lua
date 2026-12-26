@@ -18,6 +18,13 @@ M.CONDITION_TOPIC = "agent.condition.exclusive"
 M.REFUGE_TOPIC = "agent.profession.refuge"
 M.WORKERS_TOPIC = "agent.workers"
 
+-- @tick.overrun skip 不提交本拍共享事实、事件或回执，Lua 内存却会保留。
+-- 让原生预算钩子穿过 pcall，避免把未提交的失败留作同一任务不可重入的终态。
+function M.is_budget_error(reason)
+    return type(reason) == "string" and (reason == "tick execution budget exceeded"
+        or reason:match(":%d+: tick execution budget exceeded$") ~= nil)
+end
+
 -- 主控被原生运行时终止时已经不能执行清理；执行体自行结束，避免阻塞下次启动。
 function M.bounded(run, controller, scheduler)
     return {context = {}, main = function(ctx)

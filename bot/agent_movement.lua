@@ -18,6 +18,7 @@ ensure_package_path()
 local protocol = require("lib.agent.protocol")
 local executor = require("lib.movement.executor")
 local world_module = require("lib.world")
+local hunt_range = require("lib.hunt_range")
 local io_module = require("lib.io")
 
 local function env_of(context, now)
@@ -30,6 +31,8 @@ local function env_of(context, now)
         scheduler = context.state.scheduler,
         player = context.game.player,
         dialog_open = context.game.dialog and context.game.dialog.dialog_open,
+        aim = hunt_range.aim,
+        attack_terrain = function() return context.game.attack_terrain end,
         facing = function()
             local facing = context.game.world.facing
             return facing and facing:lower()

@@ -95,6 +95,19 @@ local function publish_session_event(context, spec, session_id, reason)
     }, {level = "normal", ttl_ms = 2000})
 end
 
+-- 同步启动失败和启动后退出共用连续故障上限；前者仍按原间隔退避。
+local function session_fault(context, spec, entry, now, start_error)
+    if start_error then
+        entry.next_at = now + SESSION_RESTART_DELAY
+        publish_session_event(context, spec, nil, start_error)
+    end
+    entry.faults = entry.faults + 1
+    if entry.faults >= SESSION_MAX_FAULTS then
+        entry.disabled_at = now
+        publish_session_event(context, spec, nil, "disabled")
+    end
+end
+
 local function step_sessions(context, state, now)
     for _, spec in ipairs(SESSIONS) do
         local entry = state.sessions[spec.id]
@@ -116,16 +129,10 @@ local function step_sessions(context, state, now)
         if entry.session_id and not status and now < (entry.next_at or 0) then
             goto continue
         end
-        if entry.session_id and (not status or status.status ~= "starting") then
+        if entry.session_id then
             entry.session_id, entry.stopping = nil, nil
-            entry.faults = entry.faults + 1
-            if entry.faults >= SESSION_MAX_FAULTS then
-                if not entry.disabled_at then
-                    entry.disabled_at = now
-                    publish_session_event(context, spec, entry.session_id, "disabled")
-                end
-                goto continue
-            end
+            session_fault(context, spec, entry, now)
+            if entry.disabled_at then goto continue end
         end
         if now < (entry.next_at or 0) then goto continue end
         -- Runtime 按创建顺序调用。执行会话必须在所属调度器之后入队，不能抢在续订之前运行。
@@ -136,8 +143,7 @@ local function step_sessions(context, state, now)
         end
         local source, reason = read_source(context, spec.entry, scheduler)
         if not source then
-            entry.next_at = now + SESSION_RESTART_DELAY
-            publish_session_event(context, spec, nil, reason or "source_unavailable")
+            session_fault(context, spec, entry, now, reason)
             goto continue
         end
         entry.sequence = entry.sequence + 1
@@ -147,8 +153,7 @@ local function step_sessions(context, state, now)
         local ok, started, start_reason = pcall(
             context.plugins.start, id, source, context.plugin_package_root)
         if not ok or not started then
-            entry.next_at = now + SESSION_RESTART_DELAY
-            publish_session_event(context, spec, nil, tostring(start_reason or started or "start_failed"))
+            session_fault(context, spec, entry, now, tostring(start_reason or started or "start_failed"))
             goto continue
         end
         entry.session_id = started
@@ -803,11 +808,31 @@ local function handle_cancel(context, state, command)
     accept_command(context, command)
 end
 
+local function hunt_executor_missing(state)
+    for _, spec in ipairs(SESSIONS) do
+        local entry = state.sessions[spec.id]
+        if entry and entry.disabled_at then return true end
+    end
+    return false
+end
+
+local function supervise(context, state, world, now)
+    step_sessions(context, state, now)
+    -- 监督晚于本拍收件和维护续启；一旦熔断，立即撤回本拍授权并刷新快照。
+    local request = state.active_request
+    if request and request.kind == "hunt" and hunt_executor_missing(state) then
+        cancel_goal(context, state, request)
+        finish_hunt(state, "executor_missing")
+        update_targets(context, state, world)
+    end
+end
+
 -- 同一规则用于新指令、运行中的目标和交接时暂存的目标。维护子段由原 job 判断授权。
-local function disabled_reason(root, command)
+local function disabled_reason(root, command, state)
     local kind = command.kind
     if kind == "hunt" or kind == "combat" or tonumber(command.avoid_damage) == 1 then
         if not config.enabled(root, "hunt") then return "hunt_disabled" end
+        if kind == "hunt" and hunt_executor_missing(state) then return "executor_missing" end
     elseif kind == "revive" and not config.enabled(root, "revive") then
         return "revive_disabled"
     elseif kind == "supply" and not config.enabled(root, "restock") then
@@ -892,7 +917,7 @@ local function poll_commands(context, state, now)
     local latest
     for _, command in ipairs(commands) do
         -- 未授权的命令不能挤掉同一拍合法的停止指令。
-        local invalid = command._ok and disabled_reason(bot_root(context), command)
+        local invalid = command._ok and disabled_reason(bot_root(context), command, state)
         -- 交接前写入的旧移动不能在新主控中抢掉本拍指令或重新起步。
         if command._ok and not invalid and command.kind == "move" and command.move_kind ~= "map" then
             local _, reason = battle_world(context, command)
@@ -1102,7 +1127,7 @@ function M.step(context, state)
     local worker, actor = state.maintenance, world.character
     local root = bot_root(context)
     local active = state.active_request
-    local disabled = active and disabled_reason(root, active)
+    local disabled = active and disabled_reason(root, active, state)
     if state.follow and state.follow.leg and state.follow.leg.target_kind == "crossing"
         and not config.enabled(root, "travel") then disabled = "travel_disabled" end
     if disabled and state.follow then chat.follow_failed(context, active, disabled) end
@@ -1110,7 +1135,7 @@ function M.step(context, state)
     local job = worker and worker.job
     if job and job.previous then
         local previous = job.previous
-        local reason = disabled_reason(root, previous)
+        local reason = disabled_reason(root, previous, state)
         if reason then
             job.previous = nil
             if previous.command_id then
@@ -1122,7 +1147,8 @@ function M.step(context, state)
         cancel_goal(context, state, worker.child)
         state.active_request = nil
     end
-    if state.return_hunt and (not config.enabled(root, "return_trip") or not config.enabled(root, "hunt")) then
+    if state.return_hunt and (not config.enabled(root, "return_trip")
+        or disabled_reason(root, state.return_hunt, state)) then
         state.return_hunt = nil
     end
     if state.profession.refuge and (not config.enabled(root, "refuge") or not config.enabled(root, "advance")) then
@@ -1176,7 +1202,7 @@ function M.step(context, state)
     end
     poll_commands(context, state, now)
     update_targets(context, state, world)
-    if idle and (reward.window_blocked or plan.dead) then step_sessions(context, state, now) end
+    if idle and (reward.window_blocked or plan.dead) then supervise(context, state, world, now) end
     if reward.window_blocked then
         -- 交接时旧执行体已经放键退出。保留收件和停止能力，不发布旧目标，也不触发待机避险。
         condition.withdraw(plan, context) -- 迟到的窗口也要撤下本会话上一拍的用药或技能输入。
@@ -1286,7 +1312,7 @@ function M.step(context, state)
         follow.stop(context, state, service .. "_handoff")
         state.active_request = nil
     end
-    if (not paused or caring) and not (worker and worker.handoff) then step_sessions(context, state, now) end
+    if (not paused or caring) and not (worker and worker.handoff) then supervise(context, state, world, now) end
     publish_active_request(context, state)
     coordination.step(context, state, world, now, paused, handoff)
     io_module.publish(context, world, now, "agent")

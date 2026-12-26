@@ -7,6 +7,11 @@ local protocol = require("lib.agent.protocol")
 local hunt_order = require("lib.agent.hunt_order")
 local band = require("lib.hunt.band")
 local tactics = require("lib.combat.tactics")
+local directive = require("lib.combat.directive")
+local skills = require("lib.combat.skills")
+local mob_filter = require("lib.combat.mob_filter")
+local space = require("lib.combat.space")
+local range = require("lib.hunt_range")
 local terrain = require("lib.terrain")
 local edges = require("lib.movement.edges")
 local crossing = require("lib.movement.crossing")
@@ -978,7 +983,64 @@ local function apply_hunt(state, env, task, world, portal)
         finish(state, env, "arrived")
         return false
     end
-    return true
+    return true, order
+end
+
+-- 连续慢拍下，移动先于战斗运行，每次拿到的都是新版，上一轮的战斗回报已经过期。
+-- 从本拍重新核实转向或同台短移。不能拿过期站位追怪，也不代替战斗判断出手或起跳。
+local function rescan_position(state, env, task, world, order)
+    local c, facing = world.character, env.facing()
+    if not state.grounded or c.on_rope or state.jump or not c.hp or not c.max_hp or c.max_hp <= 0
+        or not world.monsters_complete or not world.mobs or facing ~= "left" and facing ~= "right"
+        or order.coord_entry or not band.standing(state.assignment, c) then return end
+    for _, status in ipairs(env.character and env.character.buffs or {}) do
+        if status.stat == "STUN" or status.stat == "SEAL" or status.stat == "MONSTER_RIDING" then return end
+    end
+    local types, reason = mob_filter.parse(task.mob_ids)
+    if reason then return end
+    local loadout = skills.loadout(c, world.inventory_info, task)
+    if not loadout then return end
+    local graph, a, area = state.graph, state.assignment, loadout.area
+    local shot = loadout.single or area
+    -- 与战斗一致：自由狩猎允许原版替选，不能为避开窗口外的另一只怪反而穿怪。
+    if not a and shot.effects[1].geometry.melee_guard then shot.free_aim = true end
+    local list, direct_only = directive.hunt_candidates(order, world, graph, shot, env, types, a)
+    local area_dir
+    if area then
+        local group = area == shot and list or directive.hunt_candidates(order, world, graph, area, env, types, a)
+        local _, count, dir = space.coverage(area, group, c, facing, types and world.mobs, a, order.target_scope)
+        if count >= 2 then return nil, dir end
+        area_dir = dir
+    end
+    local technique, contact, contact_dir = tactics(state, c.job)
+    if technique and technique.contact then contact, contact_dir = technique.contact(graph, world, shot, facing) end
+    directive.interchangeable(shot, list)
+    local turn, target, distance
+    for _, mob in ipairs(list) do
+        if not order.focus_object_id or order.focus_object_id == mob.object_id then
+            if mob == contact then return nil, contact_dir end
+            local status, _, direction = env.aim(shot, c, mob, facing, env.attack_terrain(), world)
+            if status == "inside" then
+                if direction == facing then return end
+                turn = direction
+            -- 步行中可能只有部分动作框够到，仍需走到全覆盖站位；弹道未知或受阻不据此移动。
+            elseif (status == "outside" or status == "variable") and not direct_only and not mob.can_fly
+                and c.platform == order.platform then
+                local d = (c.x - mob.x)^2 + (c.y - mob.y)^2
+                if not target or d < distance or d == distance and mob.object_id < target.object_id then
+                    target, distance = mob, d
+                end
+            end
+        end
+    end
+    if turn or area_dir then return nil, turn or area_dir end
+    if not target then return end
+    local platform = graph.platforms[c.platform]
+    local room = space.room(world, platform, shot, target, c.x)
+    local point = range.approach(shot, c, target, platform, world, nil, nil, band.room(a, room))
+    if point and terrain.platform_at(graph, point.x, point.y, graph.model.stand_height) == c.platform then
+        return {phase = "positioning", x = point.x, y = point.y, target_id = target.object_id}
+    end
 end
 
 local function apply_follow(state, env, graph, portal)
@@ -1181,11 +1243,16 @@ local function tick(state, env, task)
         publish_state(state, env, "holding", result)
         return true
     end
+    local order
     if params.hunt or follow or portal_pending or (ml and ml.phase == "grab_flight" and not character.on_rope) then
         cleanup_avoid(state, env.now) -- 等待刷新期间也要让临时禁边按时过期。
         state.x, state.y, state.platform = character.x, character.y, character.platform
         state.grounded = character.on_ground == true and character.platform ~= nil
-        if params.hunt and not apply_hunt(state, env, task.value, world, portal) then return true end
+        if params.hunt then
+            local proceed, current = apply_hunt(state, env, task.value, world, portal)
+            if not proceed then return true end
+            order = current
+        end
         if follow and not portal_pending and not apply_follow(state, env, graph, portal) then return true end
         -- 下落边可能一直等不到接地样本，沿用无路线时的滞空上限，避免指挥永久等候。
         if character.on_ground or state.on_rope then
@@ -1204,6 +1271,10 @@ local function tick(state, env, task)
         local fact = env.read(params.position_topic)
         local desired = fact and fact.value
         if not matching_combat(state, desired) then desired = nil end
+        local turn
+        if not desired and task.value.rescan and order and order.phase == "fight" then
+            desired, turn = rescan_position(state, env, task.value, world, order)
+        end
         -- 清障仅借用当前行走段，路线仍属于原主攻。正常提前接战只走完同目标最后一段。
         local target_id = desired and (desired.route_target_id or desired.target_id)
         if state.assignment and state.assignment.platforms and desired and target_id and target_id > 0 then
@@ -1237,12 +1308,11 @@ local function tick(state, env, task)
                 state.attempts, state.replans = 0, 0
                 state.edge_attempts, state.edge_offset = 0, 0
             end
-            if desired and desired.phase == "need_facing"
-                and (desired.reason == "left" or desired.reason == "right") and character.on_ground
-                and band.standing(state.assignment, character)
-                and env.facing() ~= desired.reason then
-                player(env).move(desired.reason)
-                publish_state(state, env, "turning", desired.reason)
+            if desired and desired.phase == "need_facing" then turn = desired.reason end
+            if (turn == "left" or turn == "right") and character.on_ground
+                and band.standing(state.assignment, character) and env.facing() ~= turn then
+                player(env).move(turn)
+                publish_state(state, env, "turning", turn)
             else
                 publish_state(state, env, "holding", "awaiting_position")
             end
@@ -1421,6 +1491,10 @@ function M.step(state, env)
     env.now = tonumber(env.now) or 0
     local ok, result = pcall(run, state, env)
     if not ok then
+        if state.params and state.params.hunt and protocol.is_budget_error(result) then
+            release_owned(env)
+            error(result, 0)
+        end
         finish(state, env, "failed", "runtime_error")
         return false, tostring(result)
     end

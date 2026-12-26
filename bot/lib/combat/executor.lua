@@ -175,6 +175,7 @@ local function finish(state, env, status, reason)
 end
 
 local function accept_task(state, fact, env)
+    state.ray_wait = nil
     if state.finished_task_id and state.finished_task_id ~= fact.task_id then
         state.finished_task_id = nil
     end
@@ -1061,6 +1062,17 @@ local function tick(state, env, task)
             if task.hunt and target.can_fly == true then
                 if range_status == "blocked" then return blocked(state, env, range_reason) end
                 if range_reason == "terrain_clearance_unknown" then
+                    -- 重扫和短暂缺样会撤销旧指令，但不能反复抹掉已经等过的时间。
+                    -- 只累计相邻两拍都在同一窗口等弹道的活动时间，不把暂停算作受阻。
+                    local wait = state.ray_wait
+                    local scope = state.assignment and state.assignment.scope_seq
+                    if not wait or wait.scope ~= scope or wait.platform ~= directive.platform or wait.skill ~= shot.skill_id then
+                        wait = {scope = scope, platform = directive.platform, skill = shot.skill_id, elapsed = 0}
+                        state.ray_wait = wait
+                    end
+                    if wait.at then wait.elapsed = wait.elapsed + env.now - wait.at end
+                    wait.at = env.now
+                    if wait.elapsed > STALL_SECONDS then return blocked(state, env, "attack_stalled") end
                     publish_state(state, env, "waiting_observation", range_reason)
                     return true
                 end
@@ -1149,6 +1161,22 @@ local function run(state, env)
     state.last_real_step, state.last_step = env.real_now, env.now
     state.sampled = nil
     tick(state, env, task)
+    if state.ray_wait then
+        if task and state.phase == "paused" and (state.reason == "monsters_incomplete"
+            or state.reason == "weapon_unknown" or state.reason == "skill_range_unverified") then
+            state.ray_wait.at = nil
+        elseif state.ray_wait.at == env.now or state.reason == "attack_stalled" then
+            -- 普通反馈只有半秒。给慢拍留下本轮尝试与失败证据，不带任何可用于输入的方向或落点。
+            local stalled = state.reason == "attack_stalled"
+            if task and task.rescan then
+                publish(env, "agent.hunt.ray_wait", {task_id = state.task_id, hunt_version = state.hunt_order_version,
+                    goal_id = state.goal_id, target_id = state.target_id, stalled = stalled}, protocol.RESULT_TTL_MS)
+            end
+            if stalled then state.ray_wait = nil end
+        else
+            state.ray_wait = nil
+        end
+    end
     if not state.sampled then M.reset_encounter(state) end
     if task and not task.hunt and state.task_id == task.task_id then protocol.ack(env, task) end
 end
@@ -1158,6 +1186,10 @@ function M.step(state, env)
     env.now = tonumber(env.now) or 0
     local ok, result = pcall(run, state, env)
     if not ok then
+        if state.params and state.params.hunt and protocol.is_budget_error(result) then
+            release_skill(env)
+            error(result, 0)
+        end
         finish(state, env, "failed", "runtime_error")
         return false, tostring(result)
     end

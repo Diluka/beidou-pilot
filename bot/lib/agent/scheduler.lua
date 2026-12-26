@@ -97,10 +97,12 @@ local function task_fact(task)
 end
 
 local function publish_task(state, task, env)
-    local spec = state.goals[task.goal_id].spec
+    local goal = state.goals[task.goal_id]
+    local spec = goal.spec
     local value = task_fact(task)
     value.dispatch = state.dispatch
     value.request_kind = spec.request_kind
+    if value.hunt and goal.rescan then value.rescan = true end
     if spec.controller then
         value.controller, value.epoch = spec.controller, spec.epoch
         value.request_id, value.worker = spec.request_id, env.workers[task.executor]
@@ -371,13 +373,7 @@ local function update_handlers(state, env)
                 goal.rescan = env.slow_frame and confirmed
                 local ok, decision = pcall(handler.update, goal, env)
                 if not ok then
-                    -- 原生预算钩子也会穿过 pcall。交还运行时按 @tick.overrun 处理，
-                    -- 不把未提交的 Hunt 决策改写为永久失败，也不继续派发本拍任务。
-                    if goal.spec.kind == "hunt" and type(decision) == "string"
-                        and (decision == "tick execution budget exceeded"
-                            or decision:match(":%d+: tick execution budget exceeded$")) then
-                        error(decision, 0)
-                    end
+                    if goal.spec.kind == "hunt" and protocol.is_budget_error(decision) then error(decision, 0) end
                     publish_event(env, "agent.handler_error", {goal_id = id, reason = tostring(decision):sub(1, 240)})
                     decision = {status = "failed", reason = "handler_error"}
                 end
