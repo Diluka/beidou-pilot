@@ -83,8 +83,8 @@ local function state_value(state, phase, reason)
     if state.params.hunt then
         value.map_id, value.scene_generation = state.params.map_id, state.params.scene_generation
         value.hunt_version = state.hunt_order_version or 0
-        if state.assignment then
-            value.scope_seq, value.coord_revision = state.assignment.scope_seq, state.assignment.revision
+        if state.lease then
+            value.scope_seq, value.coord_revision = state.lease.scope_seq, state.lease.revision
         end
         value.can_engage, value.count = state.can_engage == true, state.hunt_count
         value.tactic = state.tactic
@@ -149,7 +149,7 @@ local function finish(state, env, status, reason)
     M.reset_encounter(state)
     state.recent = nil
     audit.flush(state, env, true)
-    state.assignment, state.audit, state.target_scope = nil, nil, nil
+    state.lease, state.assignment, state.audit, state.target_scope = nil, nil, nil, nil
     if task_id then
         local value = {
             task_id = task_id,
@@ -540,13 +540,14 @@ end
 
 local function prepare_hunt(state, task, world, env)
     local previous = state.hunt_order_version
-    local order, why, a = hunt_order.read(state, task, world, env)
+    local order, why, a, lease = hunt_order.read(state, task, world, env)
     if state.audit and (not a or state.audit.counts.scope_seq ~= a.scope_seq) then
         audit.flush(state, env, true)
         if order then state.audit = nil end
     end
     if a and a.phase == "active" and not state.audit then state.audit = audit.new(a, state.task_id) end
-    if a and (not state.assignment or a.revision ~= state.assignment.revision) then state.last_state_at = nil end
+    if lease and (not state.lease or lease.revision ~= state.lease.revision) then state.last_state_at = nil end
+    state.lease = lease
     state.assignment, state.target_scope = a, order and (order.target_scope or "primary")
     if not order or order.version ~= previous then
         release_skill(env)
@@ -1065,7 +1066,7 @@ local function tick(state, env, task)
                     -- 重扫和短暂缺样会撤销旧指令，但不能反复抹掉已经等过的时间。
                     -- 只累计相邻两拍都在同一窗口等弹道的活动时间，不把暂停算作受阻。
                     local wait = state.ray_wait
-                    local scope = state.assignment and state.assignment.scope_seq
+                    local scope = state.lease and state.lease.scope_seq
                     if not wait or wait.scope ~= scope or wait.platform ~= directive.platform or wait.skill ~= shot.skill_id then
                         wait = {scope = scope, platform = directive.platform, skill = shot.skill_id, elapsed = 0}
                         state.ray_wait = wait

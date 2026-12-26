@@ -205,12 +205,14 @@ order.phase = "wait"
 local sample = tick()
 assert(sample.eligible and sample.terrain_left == -669 and sample.terrain_right == 2649)
 assert(sample.schema == 2 and sample.party_status == "joined" and sample.party_id == 37 and sample.party_generation == 6)
+assert(sample.advisory_version == 1 and disk():find('"advisory_version":1', 1, true))
 assert(disk():find('"party_member_ids":[102,9,101]', 1, true))
 assert(disk():find('"visible_ids":[102,102]', 1, true) and disk():find('"applied":null', 1, true))
 ctx.game.scene.players = {}
 assert(tick(0.1).sample_seq == sample.sample_seq)
 assert(tick(1).sample_seq == sample.sample_seq + 1 and disk():find('"visible_ids":[]', 1, true))
 for _, bad in ipairs({
+    function(t) return t .. "advisory=1\n" end,
     function(t) return t .. "unknown=1\n" end, function(t) return t .. "schema=2\n" end,
     function(t) return t:gsub("schema=2", "schema=1") end, function(t) return t:gsub("schema=2\n", "") end,
     function(t) return t:gsub("party_id=37", "party_id=38") end,
@@ -404,7 +406,40 @@ local function assign_platform(revision, version, platforms, extra)
     end)
     return tick(0.6)
 end
+-- 建议不免除认领、双执行体回执和地形校验，不以角色所在区间判断到位。
+setup()
+hold()
+assert(not tick().applied and tick().applied.result == "hold")
+for _, bad in ipairs({"0", "2", "true", "01", "1\nadvisory=1"}) do
+    packet.advisory = bad
+    issue("active", 2)
+    assert(tick(0.6).applied.result == "hold" and assignment().phase == "hold")
+end
+packet.advisory, actor.x = 1, 1500
+issue("active", 2)
+assert(not tick(0.6).applied and assignment().advisory == true)
+adopt(3, "fight")
+combat.coord_revision = 1
+assert(not tick().applied)
+combat.coord_revision, move.applied_version = 2, 2
+assert(not tick().applied)
+move.applied_version = 3
+assert(tick().applied.result == "active" and state.coord.applied.advisory == true)
+assert(disk():find('"advisory":true', 1, true))
+issue("release", 3)
+assert(tick(0.6).applied.result == "active", "撤销不得夹带建议标志")
+packet.advisory = nil
+issue("active", 3)
+assert(tick(0.6).applied.reason == "bounds_conflict", "同一代续约不能把建议切成硬范围")
+assert(assignment().phase == "release" and assignment().advisory == nil)
 local version = platform_hold()
+assert(not assign_platform(2, version, "1:0:95", "advisory=1\n").applied)
+adopt(3, "fight")
+assert(tick().applied.result == "active" and state.coord.applied.advisory == true)
+assert(tick(8).applied.result == "expired" and not assignment().advisory)
+platform_hold()
+assert(assign_platform(2, "t1-00000000", "1:0:95", "advisory=1\n").applied.reason == "bounds_conflict")
+version = platform_hold()
 assert(assign_platform(2, version, "1:0:95", "x_min=0\n").applied.result == "hold")
 assert(assign_platform(2, version, "1:0:95,2:100:150").applied == nil)
 assert(assignment().phase == "active" and assignment().platforms == "1:0:95,2:100:150" and not assignment().x_min)

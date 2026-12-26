@@ -46,6 +46,11 @@ def _integer(x, minimum=-9007199254740991):
     return (type(x) is int or isinstance(x, float) and x.is_integer()) and minimum <= x <= 9007199254740991
 
 
+def supports_advisory(report: JsonObject) -> bool:
+    version = report.get("advisory_version")
+    return _integer(version) and version == 1
+
+
 def _coordinate(x):
     return type(x) in (int, float) and abs(x) <= 2147483648
 
@@ -244,7 +249,9 @@ def _plan(a, extra):
     platform = "platforms" in a
     keys = _PLAN | ({"terrain_version", "platforms"} if platform else _BAND)
     if (
-        not keys <= a.keys() <= keys | extra
+        not keys <= a.keys() <= keys | extra | {"advisory"}
+        or "advisory" in a
+        and (a["phase"] != "active" or a["advisory"] is not True)
         or not all(_id(a[k]) for k in ("session_id", "request_id", "goal_id"))
         or not all(
             _integer(a[k], 1)
@@ -319,6 +326,7 @@ _COORDINATION = {
     "applied",
     "terrain_version",
     "platform_version",
+    "advisory_version",
 }
 
 
@@ -463,6 +471,8 @@ def _state(p, bot, seq):
         and not isinstance(c["players_complete"], bool)
         or c.get("platform_version") is not None
         and not (_integer(c["platform_version"]) and c["platform_version"] == 1)
+        or "advisory_version" in c
+        and not supports_advisory(c)
         or c.get("terrain_version") is not None
         and not _matches(c["terrain_version"], r"t1-[a-f0-9]{8}")
         or "battlefield" in p
@@ -484,6 +494,7 @@ def _state(p, bot, seq):
     return ack is None or (
         _plan(ack, {"result", "reason", "hunt_version"})
         and ack.get("result") in ("hold", "positioning", "active", "released", "expired", "rejected")
+        and ("advisory" not in ack or "advisory_version" in c and ack["result"] != "positioning")
         and (ack.get("reason") is None or _id(ack["reason"]))
         and (ack.get("hunt_version") is None or _integer(ack["hunt_version"], 1))
     )

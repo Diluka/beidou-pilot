@@ -53,6 +53,7 @@ export function fleetView(root: string, environment: Environment, now = Date.now
     if (confirmed.phase === "hold" && result === "hold") item.result = "hold";
     else if (confirmed.phase === "active" && (result === "active" || result === "positioning")) {
       item.result = result;
+      if (confirmed.advisory) item.advisory = true;
       if (confirmed.schema === 3) {
         item.platform = { terrain_version: confirmed.terrain_version, platforms: confirmed.platforms };
       } else {

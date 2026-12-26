@@ -20,6 +20,12 @@
 | `fact.observed` / `barrier.ready` | 来源观察含本端地图和场景代次。线索区分直接、转述、推断；`scene.map` 只接受直接观察且值等于 `mapId`。就绪可用 `ready:false` 撤回。 |
 | `assignment.update` / `assignment.cancel` / `assignment.result` / `fault.reported` | [分工](../fleet/protocol.ts)沿用本地 `request_id、goal_id、map_id、scene_generation、party_id、party_generation、epoch、generation、revision` 等字段；`expiresAt` 与 `lease_until_ms` 一致，租期最多 8 秒。等宽和解除用 schema 2，平台范围仅用于 schema 3 的 `active`，实际地形由接收端复核。回执的 `unknown` 不等于未提交。 |
 
+## 自动分工的区域建议
+
+`session.hello` 成功 ACK 顶层返回 `advisory_version:1`，不改严格校验的 `sync.snapshot`。新版 bot-link 仅在收到此版本后透传主控的 `coordination.advisory_version:1` 及建议回执。该版本是可选数字，缺省即不支持。Web 只在队伍偏好为 `auto` 且所有参与者的磁盘和网络快照都确认该能力时签发建议。手选分区、独立文件协调器或旧端混队沿用原硬分区。
+
+等宽和平台的 `phase=active` 分配可带 `advisory:true`（`coord.conf` 中为 `advisory=1`），只供本端选场参考。`coordination.applied` 必须原样回显，且同一快照须报告支持版本；生效回执为 `result=active`，不接受 `positioning`。硬分区、`hold`、`release` 均省略标志，不能传 `false`、数字或 `null`。自动和手选互换或建议能力变化时，即使范围未变也先撤约再换代。遥测沿用 `fixed` / `experience` 和实际签发的范围，按 `scope` 区分代次。此建议与下文无分区租约时的共享战场建议相互独立。
+
 ## 同队支援事实
 
 主控报告本人的 `support`：`activity` 取 `idle/hunt/busy`，可选完整资源组 `hp/max_hp/mp/max_mp` 和最多 32 项 `states`。每项包含属性 `stat`、异常标记 `disease` 和可读的 `value/source/remaining_ms`。来源是状态包编号，不能证明施法者。属性冲突或列表不可读时省略列表，空数组只说明当前收包缓存无记录，不证明入场前没有效果。活动、持有技能或在线都不保证可提供支援。

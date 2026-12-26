@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { LEASE, type Assignment, type Environment, type FleetState, type Identity, type Sample } from "./protocol.ts";
+import { LEASE, validAdvisory, type Assignment, type Environment, type FleetState, type Identity, type Sample } from "./protocol.ts";
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -59,7 +59,7 @@ function regularDirectory(folder: string) {
 }
 
 function assignment(value: unknown, bot: string): value is Assignment {
-  return record(value) && identity(value) && value.bot_id === bot &&
+  return record(value) && validAdvisory(value) && identity(value) && value.bot_id === bot &&
     typeof value.epoch === "string" && /^[0-9a-f]{32}$/.test(value.epoch) &&
     typeof value.participants === "string" && /^\d+(,\d+){1,5}$/.test(value.participants) &&
     positive(value.generation) && positive(value.revision) && positive(value.issued_ms) && positive(value.lease_until_ms) &&
@@ -143,7 +143,8 @@ export class FleetStore {
     const seq = c.sample_seq;
     if (!positive(seq) || (previous?.session === session && previous.seq >= seq)) return previous;
     const ack = c.applied;
-    const applied = record(ack) && typeof ack.result === "string" && (ack.reason == null || typeof ack.reason === "string")
+    const applied = record(ack) && validAdvisory(ack) && (!("advisory" in ack) || c.advisory_version === 1) &&
+      typeof ack.result === "string" && (ack.reason == null || typeof ack.reason === "string")
       ? { ...ack, result: ack.result, reason: ack.reason ?? null } : null;
     const sample: Sample = { session, seq, stamp, reason: null, applied };
     if (c.policy !== "auto") return { ...sample, reason: "disabled" };
@@ -158,6 +159,7 @@ export class FleetStore {
     if (!identity(who) || !Number.isFinite(state.x) || !Number.isFinite(state.y) || typeof left !== "number" ||
         typeof right !== "number" || !Number.isSafeInteger(Math.floor(left)) || !Number.isSafeInteger(Math.ceil(right))) return previous;
     sample.identity = who;
+    if (c.advisory_version === 1) sample.advisory_version = 1;
     if (c.platform_version === 1 && text(c.terrain_version)) {
       sample.platform_version = 1;
       sample.terrain_version = c.terrain_version;
@@ -179,6 +181,7 @@ export class FleetStore {
       if (extra !== undefined || !text(raw) || Object.hasOwn(fields, key)) return "invalid";
       if (numeric.has(key) && /^-?\d+$/.test(raw)) fields[key] = Number(raw);
       else if (strings.has(key)) fields[key] = raw;
+      else if (key === "advisory" && raw === "1") fields[key] = true;
       else if (key === "x_max_inclusive" && /^[01]$/.test(raw)) fields[key] = raw === "1";
       else return "invalid";
     }

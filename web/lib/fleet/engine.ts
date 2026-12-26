@@ -6,13 +6,19 @@ import {
 } from "./protocol.ts";
 import type { FleetStore } from "./store.ts";
 import type { HuntLink } from "./remote.ts";
+import type { Policy } from "../coop/tactics/store.ts";
 
 type Member = Sample & Required<Pick<Sample, "identity" | "bounds" | "roster">>;
 export type Members = Record<string, Member>;
 type Ranges = Record<string, Band>;
 type Identities = Record<string, Identity>;
-type Strategy = Pick<GroupInfo, "platforms" | "partyRef" | "rosterVersion">;
-type Probe = { identities: Identities; ranges: Ranges; members: Members; strategy: Strategy };
+type Strategy = Pick<GroupInfo, "platforms" | "partyRef" | "rosterVersion"> & { sourcePolicy?: Policy; advisory?: true };
+type Probe = { identities: Identities; ranges: Ranges; members: Members; strategy?: Strategy };
+
+function advanced(members: Members, previous: Members) {
+  return Object.entries(members).every(([bot, member]) => member.stamp - previous[bot].stamp >= 1000 &&
+    member.seq > previous[bot].seq);
+}
 
 export function bands(left: number, right: number, n: number): Band[] {
   const width = right - left;
@@ -70,7 +76,7 @@ export function sameIdentity(msg: Assignment, identity: Partial<Identity>) {
 }
 
 export function matches(ack: Ack | null, sent: Assignment | undefined) {
-  return !!ack && !!sent && Object.entries(sent).every(([key, value]) =>
+  return !!ack && !!sent && ack.advisory === sent.advisory && Object.entries(sent).every(([key, value]) =>
     key === "bot_id" || key === "schema" || key === "issued_ms" || ack[key] === value);
 }
 
@@ -208,9 +214,10 @@ export class Fleet {
       const revision = this.revisions[bot] = (this.revisions[bot] ?? 0) + 1;
       const common = { participants, bot_id: bot, ...identity, epoch: this.epoch,
         generation: plan.generation, revision, issued_ms: now, lease_until_ms: now + LEASE };
-      const msg: Assignment = phase === "active" && plan.strategy.platforms
-        ? { ...common, schema: 3, phase, ...plan.strategy.platforms[bot] }
-        : { ...common, schema: 2, phase, ...(phase === "active" ? plan.ranges[bot] : EMPTY) };
+      const msg: Assignment = phase === "hold" ? { ...common, schema: 2, phase, ...EMPTY }
+        : plan.strategy.platforms ? { ...common, schema: 3, phase, ...plan.strategy.platforms[bot] }
+        : { ...common, schema: 2, phase, ...plan.ranges[bot] };
+      if (msg.phase === "active" && plan.strategy.advisory) msg.advisory = true;
       try {
         if (this.link) this.link.send(msg);
         else this.store.write(bot, msg);
@@ -343,22 +350,44 @@ export class Fleet {
       const info: GroupInfo = { phase: "standby", candidates, ...grouping(members) };
       details[group] = info;
       if (preview) continue;
+      const identities = Object.fromEntries(candidates.map(bot => [bot, members[bot].identity]));
+      const { ranges } = info;
+      const probe = this.probes[group];
+      const sameProbe = probe && isDeepStrictEqual(probe.identities, identities) && isDeepStrictEqual(probe.ranges, ranges);
+      let confirmedSubset = false;
+      let plan = this.plans[group];
       const strategy: Strategy = {};
       if (this.link && (!info.reason || info.reason === "incomplete")) {
         const conflict = this.link.compare(members, now);
         if (conflict) info.reason = conflict;
-        else if (info.reason === "incomplete") this.link.tactics.incomplete(members, now);
-        else if (!info.reason) {
-          const { partyRef, rosterVersion, policy, platforms } = this.link.tactics.decide(members, now);
-          Object.assign(strategy, { partyRef, rosterVersion, platforms });
+        else if (info.reason === "incomplete") {
+          // Visibility grace can retain a lease, not authorize a different mode.
+          const mode = this.link.tactics.incomplete(members, now);
+          const prior = this.plans[group]?.strategy;
+          if (prior && !mode) info.reason = "observation_stale";
+          else if (prior && mode && (prior.advisory !== mode.advisory || prior.sourcePolicy !== mode.sourcePolicy)) {
+            info.reason = "strategy_changed";
+          }
+        } else if ((!plan || candidates.length < Object.keys(plan.identities).length) &&
+            this.link.tactics.isSubset(group, members, now)) {
+          // Missing Hunt eligibility is not a roster edit. Let finish suspend the old
+          // controls and detach any lease, but do not replace the preference on one poll.
+          if (!sameProbe || probe.strategy || candidates.some(bot =>
+            members[bot].advisory_version !== probe.members[bot].advisory_version)) {
+            this.probes[group] = { identities, ranges, members };
+            info.reason = "stabilizing";
+          } else if (advanced(members, probe.members)) confirmedSubset = true;
+          else info.reason = "stabilizing";
+        }
+        if (!info.reason) {
+          const { policy, ...selected } = this.link.tactics.decide(members, now,
+            { epoch: this.epoch, generation: this.generation + 1 });
+          Object.assign(strategy, selected);
           Object.assign(info, strategy);
           if (policy === "free") info.reason = "free";
         }
       }
-      const identities = Object.fromEntries(candidates.map(bot => [bot, members[bot].identity]));
       const lastSeen = Math.min(...Object.values(members).map(s => s.stamp));
-      const { ranges } = info;
-      let plan = this.plans[group];
       if (plan) {
         if (!isDeepStrictEqual(identities, plan.identities)) {
           const previous = Object.keys(plan.identities);
@@ -377,7 +406,7 @@ export class Fleet {
         const busy = draining.has(group) || candidates.some(bot =>
           this.draining[bot] || Object.values(this.plans).some(p => p.identities[bot]));
         if (busy || info.reason) {
-          delete this.probes[group];
+          if (info.reason !== "stabilizing") delete this.probes[group];
           if (busy) Object.assign(info, { phase: "detaching", reason: "previous_lease" });
           continue;
         }
@@ -389,15 +418,12 @@ export class Fleet {
           info.retry_ms = count === 3 ? null : retry;
           continue;
         }
-        const probe = this.probes[group];
-        if (!probe || !isDeepStrictEqual(probe.identities, identities) || !isDeepStrictEqual(probe.ranges, ranges) ||
-            !isDeepStrictEqual(strategy, probe.strategy)) {
+        if (!sameProbe || (!confirmedSubset && !isDeepStrictEqual(strategy, probe.strategy))) {
           this.probes[group] = { identities, ranges, members, strategy };
           info.reason = "stabilizing";
           continue;
         }
-        if (candidates.some(bot => members[bot].stamp - probe.members[bot].stamp < 1000 ||
-            members[bot].seq <= probe.members[bot].seq)) {
+        if (!advanced(members, probe.members)) {
           info.reason = "stabilizing";
           continue;
         }

@@ -94,7 +94,7 @@ local function damage_at(ctx, order, request, world, mobs, stance, query)
     end
     local maximum = 0
     for _, shot in pairs(loadout or {}) do
-        if not order.scope_seq and shot.effects[1].geometry.melee_guard then shot.free_aim = true end
+        if not order.target_scope and shot.effects[1].geometry.melee_guard then shot.free_aim = true end
         for _, side in ipairs({ "left", "right" }) do
             local n = 0
             for _, mob in ipairs(targets) do

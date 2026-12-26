@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { FleetStore } from "../../fleet/store.ts";
 import { FRESH, type Environment, type Identity, type Platform } from "../../fleet/protocol.ts";
-import type { HuntPreview } from "../preview/index.ts";
+import type { EvidenceWindow, HuntPreview } from "../preview/index.ts";
 import type { Policy as Execution, Report } from "../preview/windows.ts";
 
 export type Policy = "auto" | Execution;
@@ -11,6 +11,8 @@ export const PREVIEW_TTL = 2 * FRESH;
 export type Selection = { partyRef: string; rosterVersion: number; policy: Policy };
 export type Plan = {
   policy: Execution; since: number; reason: string; trial?: boolean; rollback?: boolean; missingSince?: number;
+  advisory?: true;
+  window?: EvidenceWindow;
   platforms?: Record<string, Platform>;
   auto?: {
     profile?: string; key?: string; rejected?: string[];
@@ -65,9 +67,10 @@ export class TacticsStore {
 
   record(team: Team, preview: HuntPreview, observed: number): void {
     this.db.prepare(`UPDATE tactics SET preview=?, observed=? WHERE eligible AND partyRef=? AND rosterVersion=?
-      AND version=? AND json_extract(plan,'$.since')=? AND json_extract(plan,'$.policy')=? AND observed < ?`)
+      AND version=? AND json_extract(plan,'$.since')=? AND json_extract(plan,'$.policy')=?
+      AND json_extract(plan,'$.advisory') IS ? AND observed < ?`)
       .run(JSON.stringify(preview), observed, team.partyRef, team.rosterVersion, team.version,
-        team.plan.since, team.plan.policy, observed);
+        team.plan.since, team.plan.policy, team.plan.advisory ? 1 : null, observed);
   }
 }
 
@@ -75,6 +78,7 @@ export function project(team: Team) {
   const { partyRef, rosterVersion, version, policy, preview } = team;
   const plan = { ...team.plan };
   delete plan.auto; // Internal baseline, rejected candidates and timers are not part of the public plan.
+  delete plan.window;
   const { party_id: partyId, map_id: mapId } = team.members[0].identity;
   return { partyRef, rosterVersion, version, partyId, mapId, policy, preview, plan, expires: team.expires,
     members: team.members.map(({ name, identity }) => ({ name, characterId: identity.character_id })) };

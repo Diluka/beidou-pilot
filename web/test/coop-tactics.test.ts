@@ -345,8 +345,14 @@ test("间歇接地、每 5 秒一次热力仍能自动试行，基线退出遥�
   assert.fail("实收停滞后没有重新探索等宽区域");
 });
 
-function autoFixture(t: TestContext) {
+function autoFixture(t: TestContext, advisory = false) {
   const { tactics, now, team, root } = fixture(t);
+  const members = (at: number) => {
+    const group = party(at);
+    if (advisory) for (const member of Object.values(group)) member.advisory_version = 1;
+    return group;
+  };
+  if (advisory) tactics.decide(members(now), now, { epoch: "e", generation: 1 });
   const first: HuntPreview = { ...evidence,
     auto: { key: "first", profile: "same", changed: ["A", "B"], members: [] },
     reports: (["fixed", "experience"] as const).map(policy => ({ ...emptyReport(policy, []),
@@ -357,7 +363,7 @@ function autoFixture(t: TestContext) {
   const tick = (second: number, preview: HuntPreview) => {
     const at = now + second * 1000;
     tactics.record(tactics.current(at, "3:42")[0], preview, at);
-    tactics.decide(party(at), at);
+    tactics.decide(members(at), at);
     return tactics.current(at)[0].plan;
   };
   assert.equal(readTactics(root, "dev", now)[0].policy, "auto");
@@ -365,8 +371,73 @@ function autoFixture(t: TestContext) {
   const trial = tick(70, first);
   assert.equal(trial.trial, true);
   assert.equal(trial.auto?.baseline?.policy, "fixed");
-  return { tactics, now, team, tick, first, second, trial };
+  return { tactics, now, team, tick, first, second, trial, root, members };
 }
+
+test("建议平台切手动经验优先：撤掉旧预演，排除交接期间的旧代，硬等宽和首次硬试行仍能对照", async t => {
+  const { tactics, now: start, team, tick, first, root, members } = autoFixture(t, true);
+  const old = tick(140, { ...first, decision: "hold" });
+  assert.equal(old.advisory, true);
+  assert.equal(old.policy, "experience");
+  let now = start + 140_100;
+  t.mock.method(Date, "now", () => now);
+  assert.ok(tactics.accept({ ...team, policy: "experience" }, now));
+  const [pending] = tactics.current(now);
+  // The reader sees the new preference while the outgoing plan still has advisory evidence.
+  await refreshTactics(root, "dev", { async eval() { assert.fail("交接前不按手选规则评估旧建议"); } });
+  tactics.record(pending, { ...first, decision: "adopt" }, now);
+  now = start + 140_500;
+  const decide = (generation: number) => tactics.decide(members(now), now, { epoch: "e", generation });
+  assert.equal(decide(3).policy, "fixed");
+  assert.equal(tactics.current(now)[0].preview, null);
+  tactics.record(pending, { ...first, decision: "adopt" }, now + 1);
+  assert.equal(tactics.current(now + 1)[0].preview, null);
+
+  const refresh = async (seconds: number) => {
+    now = start + seconds * 1000;
+    await refreshTactics(root, "dev", { async eval(_env, _script, keys) {
+      const id = keys[0] === "telemetry:A:samples" ? 1 : 2;
+      const rows = Array.from({ length: seconds + 1 }, (_, i) => {
+        const generation = i < 73 ? 1 : i < 144 ? 2 : i < 208 ? 3 : 4;
+        const platform = generation % 2 === 0;
+        return [`${start + i * 1000}-0`, JSON.stringify({
+          schema: 1, run: `${String(id).repeat(32)}:1`, seq: i + 1, ts_ms: start + i * 1000, elapsed_ms: i * 1000,
+          wall_precision_ms: 1000, character_id: id, map_id: 42, scene_generation: id, party_id: 3, party_generation: 1,
+          roster: "t1-abcd1234", level: 42, job: 100, equipment: "eq", skill_profile: "skill", phase: "fight",
+          mode: "coordinated", scope: `e:${generation}`, policy: platform ? "experience" : "fixed",
+          zone: platform ? `${id}:0:100` : undefined, participant_count: 2, positioning: false, terrain_version: terrain,
+          platform: generation < 3 ? 3 - id : id, platforms: [[1, 0, 100, 0, 2], [2, 0, 100, 50, 2]], edges: [],
+          exp: i < 144 ? i * 10 : 1440 + (i - 144) + Math.max(0, i - 208),
+        }), "1"];
+      });
+      return ["", `${now}-0`, rows.length, ...rows];
+    } });
+    return readTactics(root, "dev", now)[0].preview!;
+  };
+  now = start + 207_000;
+  decide(4);
+  const baseline = await refresh(207);
+  assert.deepEqual(baseline.reports.map(r => r.coveredMs), [0, 62000, 0]);
+  assert.equal(baseline.decision, "trial", baseline.reason);
+  assert.equal(decide(4).policy, "experience");
+  assert.equal(tactics.current(now)[0].plan.trial, true);
+  now = start + 273_000;
+  // Keep the current plan eligible for the reader without expiring its preview.
+  tactics.record(tactics.current(now, "3:42")[0], { ...baseline, decision: "hold" }, now - 1);
+  decide(5);
+  const trial = await refresh(273);
+  assert.deepEqual(trial.reports.map(r => r.coveredMs), [0, 62000, 64000]);
+  assert.equal(trial.decision, "adopt", trial.reason);
+  assert.equal(decide(5).policy, "experience");
+  assert.equal(tactics.current(now)[0].plan.trial, false);
+  assert.ok(!("window" in readTactics(root, "dev", now)[0].plan));
+  tactics.finish(now);
+  tactics.finish(now + 500);
+  now = start + 274_000;
+  assert.equal(tactics.decide(members(now), now, { epoch: "new", generation: 1 }).policy, "fixed");
+  const reconnected = await refresh(276);
+  assert.deepEqual(reconnected.reports.map(r => r.coveredMs), [0, 0, 0]);
+});
 
 test("自动从等宽试行、采纳后不重复交接，持续新候选才能再分工，成本过高恢复原平台", t => {
   const { tactics, now, team, tick, first, second, trial } = autoFixture(t);

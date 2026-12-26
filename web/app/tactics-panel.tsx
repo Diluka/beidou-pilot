@@ -63,10 +63,12 @@ export function TacticsPanel({ environment, team, bots, expired = false }: Props
             onClick={() => select(policy)}>{policies[policy]}</button>
         ))}
       </div>
+      <p className="hint">自动分工只在选场时参考建议区，不要求返区。手选等宽或经验优先时，分区生效后须按区行动；自由行动不分区。</p>
       {!expired && feedback?.version === version && <p role="status">{feedback.message}</p>}
       <div className="tactics-plan">
         <strong className="fleet-state">{expired ? "上次选用" : plan.rollback ? "已回退" : plan.trial ? "限时试行" : "协调器选用"}：{plans[plan.policy]}</strong>
-        <p className="hint">{report ? `共同到位 ${seconds(report.settledMs)} · 实收 ${report.exp ?? "未知"} · ${report.perMinute === null
+        {team.policy === "auto" && !plan.advisory && !expired && <p className="hint">全员确认支持建议前，仍按原分区执行。</p>}
+        <p className="hint">{report ? `${plan.advisory ? "共同观察" : "共同到位"} ${seconds(report.settledMs)} · 实收 ${report.exp ?? "未知"} · ${report.perMinute === null
           ? "速率待测" : `${Number(report.perMinute.toFixed(1))} EXP/分`}` : "等待共同实收样本"}</p>
         <p>{plan.reason}</p>
       </div>
@@ -74,7 +76,7 @@ export function TacticsPanel({ environment, team, bots, expired = false }: Props
         <summary>{expired ? "历史预演" : "战术预演"} · {preview ? `${decisions[preview.decision]}${plans[preview.recommended]}` : "等待有效样本"}
           {changes && (changes.length === 0 ? " · 分工不变" : ` · 拟调整 ${changes.length > 2 ? `${changes.length} 人` : changes.join("、")}`)}</summary>
         <p className="tactics-reason">{preview && preview.reason !== plan.reason ? preview.reason : "预演依据同上"}</p>
-        <p className="hint">选用和候选均不代表已到位，实际分工见成员回执。{preview && `地形 ${preview.terrainVersion ?? "未知"}`}</p>
+        <p className="hint">实际分工见成员回执。确认建议和获得经验都不代表已进入建议区。{preview && `地形 ${preview.terrainVersion ?? "未知"}`}</p>
         <ul>{team.members.map(({ name, characterId }) => {
           const id = `${environment}/${name}`;
           const bot = bots.get(id);
@@ -86,8 +88,8 @@ export function TacticsPanel({ environment, team, bots, expired = false }: Props
           return (
             <li key={name}>
               <strong>{name} #{characterId}</strong>
-              <span>选用 · {area ? <code>{zones(area.platforms)}</code> : plan.policy === "fixed" && band
-                ? <code>主区 [{band.x_min}, {band.x_max}{band.x_max_inclusive ? "]" : ")"}</code> : plans[plan.policy]}</span>
+              <span>{plan.advisory ? "建议" : "选用"} · {area ? <code>{zones(area.platforms)}</code> : plan.policy === "fixed" && band && bot?.advisory === plan.advisory
+                ? <code>{plan.advisory ? "建议区" : "主区"} [{band.x_min}, {band.x_max}{band.x_max_inclusive ? "]" : ")"}</code> : plans[plan.policy]}</span>
               {candidate && <span>候选 · {candidate.platforms === area?.platforms && candidate.terrain_version === area.terrain_version
                 ? "不变" : <code>{zones(candidate.platforms)}</code>}</span>}
               {evidence && <span className="hint">
@@ -95,7 +97,7 @@ export function TacticsPanel({ environment, team, bots, expired = false }: Props
                 {evidence.anchor && <>锚点 <code>{zones(evidence.anchor)}</code> · </>}
                 范围内实测站位{evidence.prior && "（含近期历史站位）"}
                 {" · "}实收 {evidence.expMs ? `${evidence.exp} EXP / ${seconds(evidence.expMs)}` : "未测"} · 可见 HP 下降 {evidence.hpMs
-                  ? `${evidence.hpDown} / ${seconds(evidence.hpMs)}` : "未测"} · 往返 {seconds(evidence.travelMs)} · 当前等待 {seconds(evidence.waitMs)}
+                  ? `${evidence.hpDown} / ${seconds(evidence.hpMs)}` : "未测"} · 往返 {evidence.travelMs === null ? "未测" : seconds(evidence.travelMs)} · 当前等待 {seconds(evidence.waitMs)}
               </span>}
             </li>
           );
@@ -111,7 +113,7 @@ export function TacticsPanel({ environment, team, bots, expired = false }: Props
                 <strong>{plans[report.policy]} · {report.perMinute === null ? report.coveredMs ? "覆盖不足" : "未测"
                   : `${Number(report.perMinute.toFixed(1))} EXP/分`}</strong>
                 <span>实收 {report.exp ?? "未知"} · 共同 {seconds(report.coveredMs)} · 缺失 {seconds(report.missingMs)}</span>
-                <span>到位 {seconds(report.settledMs)} · 交接 {seconds(report.handoffMs)} · 单端可见峰值 {report.peakVisible ?? "未知"}</span>
+                <span>扣除入区后 {seconds(report.settledMs)} · 交接 {seconds(report.handoffMs)} · 单端可见峰值 {report.peakVisible ?? "未知"}</span>
               </div>
               {report.coveredMs > 0 && <ul>{report.members.map(member => (
                 <li key={member.name}><strong>{member.name}</strong>平台 {member.platform ?? "未知"} · 实收 {member.exp ?? "未知"}

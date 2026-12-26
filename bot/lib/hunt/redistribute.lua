@@ -173,6 +173,7 @@ function M.compare(goal, env, world, baseline, candidates, facts, mode)
     local probe = s.shift_probe
     s.shift_probe = nil
     if not base then return end
+    if facts.quotes then facts.quotes[baseline] = base end
     if mode == "travel" then
         facts.travel = base
         if base.covered > 0 then facts.compared = true end
@@ -187,6 +188,7 @@ function M.compare(goal, env, world, baseline, candidates, facts, mode)
     for _, field in ipairs(candidates) do
         if not fields.same(baseline, field) and not (baseline.rate and field.rate and field.rate < baseline.rate) then
             local other = value(s, env, world, field, facts)
+            if facts.quotes then facts.quotes[field] = other end
             if other and other.remaining + other.support > 0 and (not best or other.score > best.score) then
                 best = other
             end

@@ -249,12 +249,67 @@ for _, sign in ipairs({1, -1}) do
     assert(step(nil, 1.01).phase == "fight", "卡在区内也不持续占用回位")
 end
 
+-- 同一场景反事实：只有本来就要换场、两边都要走且耗时相差不超过一拍时参考建议。
+do
+    local events = {}
+    function env.event(topic, value)
+        if topic ~= "hunt.advisory" then return end
+        assert(require("lib.agent.protocol").flat(value) and #require("lib.io").encode(value) <= 1024)
+        assert(not value.request_id and not value.goal_id and not value.character_id and not value.target_id)
+        events[#events + 1] = value
+    end
+    local function choose(lease, mobs)
+        handler.start(goal)
+        a, c.x, c.y, world.mobs = lease, 800, 100, mobs
+        if a then a.advisory, a.deadline = true, env.real_now + 8 end
+        local n = #events
+        assert(step().reason == "nearby" and not order.coord_entry)
+        assert(step("engaged").version == 1 and #events == n)
+        assert(step().version == 1 and #events == n)
+        local next_order = step()
+        assert(#events == n + (lease and 1 or 0))
+        return next_order, events[n + 1]
+    end
+    local pair = {mob(1, 250), mob(2, 1380)}
+    local natural = choose(nil, pair)
+    assert(natural.phase == "travel" and natural.x < 800)
+    local selected, event = choose(assignment(11, 990, 1980), pair)
+    assert(selected.x > 990 and event.reason == "tie_break" and event.chosen == "advised" and event.available)
+    assert(not event.matched and event.kind == "fixed" and selected.version == event.version)
+    assert(event.local_count == 1 and event.advised_count == 1 and event.local_x == 250 and event.advised_x == 1380)
+    assert(event.local_eta_ms < event.advised_eta_ms and event.advised_eta_ms - event.local_eta_ms <= 500)
+    local movement = env.movement
+    env.movement = function() return {max_speed = 120} end
+    for _, x in ipairs({1339, 1340}) do
+        local target, result = choose(assignment(11, 990, 1980), {mob(1, 321), mob(2, x)})
+        assert((target.x > 990) == (x == 1339), "相差半秒仍同档，再远一个像素保留本地首选")
+        assert((result.advised_eta_ms - result.local_eta_ms == 500) == (x == 1339))
+    end
+    env.movement = movement
+    local aligned, hit = choose(platforms(12, "1:0:990"), pair)
+    assert(aligned.x == natural.x and hit.matched and hit.reason == "aligned" and hit.chosen == "local")
+    local remote, miss = choose(platforms(13, "3:0:1980"), pair)
+    assert(remote.x == natural.x and not miss.available and miss.reason == "no_candidate")
+    assert(miss.kind == "platform" and not miss.advised_count and not miss.advised_eta_ms)
+    for _, mobs in ipairs({{mob(1, 250), mob(2, 1800)}, {mob(1, 250), mob(2, 1380), mob(3, 255)}}) do
+        local better, rejected = choose(platforms(14, "1:990:1980"), mobs)
+        assert(better.x < 800 and rejected.available and rejected.reason == "local_better")
+    end
+    local here, stay = choose(assignment(15, 990, 1980), {mob(1, 550), mob(2, 1050)})
+    assert(here.phase == "fight" and stay.reason == "engage_here" and stay.chosen == "local")
+    local wait, empty = choose(platforms(16, "1:0:990"), {})
+    assert(wait.phase == "wait" and empty.reason == "no_field" and empty.chosen == "none")
+    local n = #events
+    for _ = 1, 5 do step() end
+    assert(#events == n, "空图不按扫描频率重复记录")
+end
+
 -- 本区只有无法到达的高台时请求解除，不终止原 Hunt。
 nav.platforms[1].right, nav.platforms[1].segments[2] = 980, 980
 nav.platforms[2].right, nav.platforms[2].segments[2] = 980, 980
 handler.start(goal)
 a = right
-a.deadline = 150
+a.deadline = env.real_now + 8
 assert(step().reason == "band_unreachable")
 c.party.generation = 7 -- 主控还没发布解除，但成员已改变。
 assert(step().phase == "fight" and not order.scope_seq)

@@ -10,7 +10,7 @@ import { parseView, subscribeView } from "./views.ts";
 
 type Ack = {
   ok: boolean; code?: string; cursor?: number; committed?: number[]; cursors?: Record<string, number>;
-  advice?: SharedAdvice; support?: SupportReply;
+  advice?: SharedAdvice; support?: SupportReply; advisory_version?: 1;
 };
 export type GatewayRuntime = {
   onBot(event: CoopEvent, message: CoopMessage): Promise<Ack>;
@@ -104,7 +104,7 @@ export function attachGateway(server: HttpServer, runtime: GatewayRuntime, { roo
         };
         socket.emit("sync.snapshot", snapshot);
         peer.synced = true;
-        return { ok: true, ...payload };
+        return { ok: true, ...payload, advisory_version: 1 };
       }
       if (!peer?.synced || peers.get(key) !== peer) return mismatch;
       const historical = event === "telemetry.samples";

@@ -153,7 +153,7 @@ test("当前仍有高产出则保持；冷却或实际等待一整桶，允许�
   assert.deepEqual(issued(group).auto?.changed, ["A"]);
 });
 
-test("限定责任区后，只用本人同条件的旧站位配合最新密度；不挪用旧热度或覆盖新承压", () => {
+test("限定责任区后，只用本人同条件、同模式的旧站位配合最新密度；不挪用旧热度或覆盖新承压", async () => {
   const group = team(2, true);
   const a = group[0].samples, b = group[1].samples;
   const next = cell(3, 0, 100, 120_000);
@@ -171,6 +171,14 @@ test("限定责任区后，只用本人同条件的旧站位配合最新密度�
   a.unshift(old);
   assert.equal(issued(group).auto?.members[0].prior, true);
   assert.deepEqual(issued(group).auto?.changed, ["A"]);
+  const replay = (generation: number) => readPreview({ async eval(_environment, _script, keys) {
+    const m = group.find(m => keys[0] === `telemetry:${m.name}:samples`)!;
+    const rows = m.samples.map(p => [`${p.ts_ms}-0`, JSON.stringify(p), "1"]);
+    return ["", rows.at(-1)![0], rows.length, ...rows];
+  } }, "dev", group, now, "experience", start, false, { ...input, advisory: true },
+  { since: start - 2000, next: { epoch: "e", generation } });
+  assert.deepEqual((await replay(1)).auto?.changed, ["A"]);
+  assert.deepEqual((await replay(2)).auto?.changed, []); // 上一模式的末拍晚于切换，不能借用
   next[13] = 0;
   assert.equal(issued(group).decision, "adopt");
   next[13] = 40_000;
@@ -189,6 +197,47 @@ test("冻结已测基线：120/分 → 132/分刚好采纳；少一点、交接�
   const group = team(2, true);
   group[0].samples[60].heat!.cells[0][6] = 300;
   assert.equal(issued(group, true).auto?.unsafe, true);
+});
+
+test("建议区外的实收仍可验收，但不计入建议区，也不凭区外热点重分", () => {
+  const group = team(2, true, [66, 66]);
+  const a = group[0].samples;
+  for (const p of a) p.platform = 3;
+  a[60].heat!.cells = [cell(3, 100)];
+  const preview = (trial = true) => previewHunt(group, now, "experience", start, trial, { ...input, advisory: true });
+  assert.equal(issued(group, true).decision, "hold");
+  const result = preview();
+  assert.equal(result.decision, "adopt");
+  assert.equal(result.reports[2].exp, 132);
+  assert.deepEqual(result.platforms, input.platforms);
+  assert.equal(result.auto?.members[0].expMs, 0);
+  assert.deepEqual(preview(false).auto?.changed, []);
+  a[60].exp = 65;
+  assert.equal(preview().decision, "rollback");
+  delete a[30].exp;
+  assert.equal(preview().decision, "hold");
+  a[60].heat!.cells.push(cell(1));
+  a[60].heat!.cells[1][6] = 300;
+  assert.equal(preview().auto?.unsafe, true);
+});
+
+test("留在区外时区内站位和往返分开判断，未测往返不记为零也不覆盖他人实测", () => {
+  const group = team(2, true);
+  for (const { samples } of group) {
+    samples[0].edges = [[1, 3], [3, 1], [2, 3], [3, 2]];
+    for (const p of samples.slice(30)) p.platform = 3;
+  }
+  const preview = () => previewHunt(group, now, "experience", start, false, { ...input, advisory: true });
+  const oneWay = preview();
+  assert.equal(oneWay.decision, "adopt");
+  assert.match(oneWay.reason, /双向通行/);
+  assert.doesNotMatch(oneWay.reason, /站位证据不足/);
+  assert.deepEqual(oneWay.auto?.members.map(m => [m.expMs, m.hpMs, m.travelMs]), [[30000, 30000, null], [30000, 30000, null]]);
+  group[0].samples[60].heat!.cells = [cell(3)];
+  group[1].samples[10].platform = 3;
+  const mixed = preview();
+  assert.match(mixed.reason, /站位证据不足/);
+  assert.deepEqual(mixed.auto?.members.map(m => m.travelMs), [null, 2000]);
 });
 
 test("任一端已确认的生命风险优先于他端缺证，名单换序或一端悬空也须退出", () => {

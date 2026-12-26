@@ -222,25 +222,25 @@ flows:
       - {from: available, to: missing, when: 记录为空或读取失败}
       - {from: available, to: compare, when: 有可用数据}
   - id: web-console.coordinator.flow
-    name: 协调器｜两人是否真的分开打
+    name: 协调器｜确认的是建议还是硬分区
     scenario: web-console.coordinator
-    summary: 服务在线不代表已协同。只有全员确认到位的当前计划才显示稳定分区。
+    summary: 服务在线不代表已协同。自动建议核对本轮确认，硬分区还要核对到位。
     startsAt: heartbeat
     steps:
       - {id: heartbeat, kind: decision, name: 当前分区的协调服务在线吗, summary: 两区随 Web 服务自动运行，页面只查看所选分区的心跳。}
       - {id: offline, kind: outcome, name: 没有可信的实时分区, summary: 分清未启动、停止、心跳过期与读取失败，不沿用旧范围。}
-      - {id: policy, kind: decision, name: 查看自动分工或手动指定战术, summary: 查看各自负责哪里和调整原因。受理不等于已到位。, notes: 新队伍默认自动，不用预先指派。先用等宽积累可比基线，再按实收、压力、可达性及换区成本试行或维持分工。可改为固定等宽、自由或经验优先，旧名册不能改新队伍。}
+      - {id: policy, kind: decision, name: 查看自动分工或手动指定战术, summary: 查看建议范围和调整原因。确认建议不代表入区。, notes: 新队伍默认自动。全员支持时只建议换场方向，旧端混队保持原分区。先用等宽积累基线，再按实收、压力、可达性及往返成本评估。手选固定等宽或经验优先执行硬范围，自由则撤约。建议与硬分区切换时重新签约并分开评价，旧名册不能改新队伍。}
       - {id: free, kind: outcome, name: 自由行动, summary: 撤销旧分工，不替队友重发狩猎请求。}
-      - {id: group, kind: decision, name: 同队同图的狩猎角色都到位了吗, concept: hunt.coordination, summary: 核实成员、停手确认、分配和本次租期。}
+      - {id: group, kind: decision, name: 同队同图的狩猎角色都确认了吗, concept: hunt.coordination, summary: 核实成员、停手确认、分配和本次租期。只有硬范围要求实际到位。, notes: 资格短暂缺失，撤约并暂停展示。其余人身份和游戏名册未变时，须经两路至少间隔一秒的有效观察才认定参与者减少。原班人马及时恢复只保留手选偏好，旧授权及旧页面引用不能重用。换名册、换任务不继承。}
       - {id: reason, kind: outcome, name: 查看未参与或等待的原因, summary: 区分主控观察过期、未组队、人数不足、正在入区和已解除。}
-      - {id: active, kind: outcome, name: 查看各自负责的主区, summary: 核对工作台、切点、补位带和续租次数。}
+      - {id: active, kind: outcome, name: 查看各自的建议或责任区, summary: 区分建议已确认和分区已到位，核对本轮范围和续租次数。}
     transitions:
       - {from: heartbeat, to: offline, when: 未在线或无法确认}
       - {from: heartbeat, to: policy, when: 心跳有效}
       - {from: policy, to: free, when: 当前队伍选择自由行动且解除完成}
       - {from: policy, to: group, when: 查看分区或切换中}
       - {from: policy, to: reason, when: 未成队或名册变更}
-      - {from: group, to: reason, when: 尚未全部到位或不满足条件}
+      - {from: group, to: reason, when: 尚未确认、硬分区未到位或不满足条件}
       - {from: group, to: active, when: 当轮已稳定}
   - id: web-console.party.flow
     name: 组队｜谁能邀请，谁能退队

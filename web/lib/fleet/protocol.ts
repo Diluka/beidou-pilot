@@ -25,12 +25,16 @@ export type Assignment = Identity & {
   revision: number;
   issued_ms: number;
   lease_until_ms: number;
-} & ((Band & { schema: 2; phase: "hold" | "active" | "release" }) | (Platform & { schema: 3; phase: "active" }));
+} & ((Band & { schema: 2; phase: "hold" | "release"; advisory?: never }) |
+  ({ phase: "active"; advisory?: true } & ((Band & { schema: 2 }) | (Platform & { schema: 3 }))));
+export function validAdvisory(value: Record<string, unknown>) {
+  return !("advisory" in value) || (value.phase === "active" && value.advisory === true && value.result !== "positioning");
+}
 export type Ack = Record<string, unknown> & { result?: string; reason?: string | null };
 export type Sample = {
   session: string; seq: number; stamp: number; reason: string | null; applied: Ack | null;
   identity?: Identity; bounds?: [number, number]; peers?: number[]; roster?: number[];
-  platform_version?: number; terrain_version?: string;
+  platform_version?: number; terrain_version?: string; advisory_version?: 1;
 };
 
 export type BotInfo = Partial<Identity> & {

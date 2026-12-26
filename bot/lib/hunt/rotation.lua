@@ -32,7 +32,7 @@ function M.read(goal, env)
     if not snapshot or snapshot.run_id ~= scene.run_id or snapshot.observed_at < scene.start
         or snapshot.request_id ~= spec.request_id or snapshot.character_id ~= spec.character_id
         or snapshot.map_id ~= spec.map_id or snapshot.generation ~= spec.scene_generation
-        or snapshot.scope_seq ~= (s.band and s.band.scope_seq) or s.scope_at and snapshot.observed_at < s.scope_at
+        or snapshot.scope_seq ~= (s.lease and s.lease.scope_seq) or s.scope_at and snapshot.observed_at < s.scope_at
         or snapshot.terrain_version ~= scene.terrain_version
         or snapshot.observed_at > now or now - snapshot.observed_at >= 7 then return end
 

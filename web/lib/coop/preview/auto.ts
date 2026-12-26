@@ -4,9 +4,9 @@ import type { HuntHeatCell } from "../../hunt-analysis.ts";
 import type { HuntPreview } from "./index.ts";
 import { HOLD_MS, TRIAL_MS, IMPROVEMENT, improves, reliable, type Report, type Track } from "./windows.ts";
 
-export type AutoInput = { platforms?: Record<string, Platform>; baseline?: Report; adopted?: Report; profile?: string };
+export type AutoInput = { advisory?: true; platforms?: Record<string, Platform>; baseline?: Report; adopted?: Report; profile?: string };
 export type AutoMember = {
-  name: string; zone: string; exp: number; expMs: number; hpDown: number; hpMs: number; travelMs: number; waitMs: number;
+  name: string; zone: string; exp: number; expMs: number; hpDown: number; hpMs: number; travelMs: number | null; waitMs: number;
   prior?: boolean; anchor?: string;
 };
 export type AutoEvidence = {
@@ -14,7 +14,7 @@ export type AutoEvidence = {
 };
 
 type Choice = {
-  actor: number; id: number; left: number; right: number; evidence: AutoMember; rate: number; changed: boolean;
+  actor: number; id: number; left: number; right: number; evidence: AutoMember & { travelMs: number }; rate: number; changed: boolean;
   lo: number; hi: number; cells: Station[]; anchorRate: number;
 };
 
@@ -57,7 +57,7 @@ export function currentRisk(tracks: Track[], input: AutoInput, nowMs: number) {
     for (const row of heat?.cells ?? []) {
       const { id, left, right, hpMs, hpDown, lastHp } = observation(row);
       if (id === platform && left <= hi && right >= lo && hpMs >= 10_000 && last.elapsed_ms - lastHp <= TRIAL_MS &&
-          dangerous(hpMs, hpDown, last.hp_margin)) return `${name} 当前责任格的 5 秒 HP 下降估计已达生命余量`;
+          dangerous(hpMs, hpDown, last.hp_margin)) return `${name} 当前分配范围的 5 秒 HP 下降估计已达生命余量`;
     }
   }
 }
@@ -103,11 +103,13 @@ export function autoPlan(result: HuntPreview, tracks: Track[], input: AutoInput,
 
   const roles = [...tracks].sort((a, b) => a.name.localeCompare(b.name));
   const profiles = [], choices: Choice[] = [];
+  const retained: AutoMember[] = [];
+  const missing = new Set<string>();
   for (const [actor, t] of roles.entries()) {
     const { name, last, points, heat } = t;
     const issued = active ? input.platforms?.[name] : undefined;
     if (active && (issued?.terrain_version !== version || issued.platforms !== last.zone)) {
-      return hold(`${name} 尚未确认当前责任区`);
+      return hold(`${name} 尚未确认当前分配`);
     }
     if (last.hp_margin === undefined) return hold(`${name} 缺少本端生命余量`);
     if (last.hp_margin <= 0) return unsafe(`${name} 已到请求的生命下限`);
@@ -118,13 +120,15 @@ export function autoPlan(result: HuntPreview, tracks: Track[], input: AutoInput,
       last.job, last.level, last.weapon, last.equipment, last.skill_profile, heat.other_players, heat.party_relation, heat.exp_sharing]);
     const geometry = points.findLast(p => p.terrain_version === version && p.platforms?.length && p.edges);
     if (!geometry?.platforms || !geometry.edges || !last.platform || last.rope || last.positioning ||
-        !geometry.platforms.some(([id]) => id === last.platform)) return hold(`${name} 等待地形、接地和本端到位确认`);
+        !geometry.platforms.some(([id]) => id === last.platform)) return hold(`${name} 等待地形、接地和分配确认`);
     const costs = new Map<string, number>();
     for (const [end, { start, from, to }] of t.transfers) {
       if (last.elapsed_ms - points[start].elapsed_ms <= TRIAL_MS && geometry.edges.some(([a, b]) => a === from && b === to)) {
         costs.set(`${from}:${to}`, points[end].elapsed_ms - points[start].elapsed_ms);
       }
     }
+    const roundTrip = (id: number) => last.platform === id ? 0 : (costs.get(`${last.platform}:${id}`) ?? Infinity) +
+      (costs.get(`${id}:${last.platform}`) ?? Infinity);
     const role = current.members.find(m => m.name === name)!;
     // Signing a new zone resets the local heat accumulator. Without the last
     // comparable standing observation a settled actor could never volunteer
@@ -171,8 +175,7 @@ export function autoPlan(result: HuntPreview, tracks: Track[], input: AutoInput,
         else { lo = 1; hi = 0; break; }
       }
       if (lo > hi || (last.platform === id && last.x !== undefined && (last.x < lo || last.x > hi) && changed)) continue;
-      const travelMs = last.platform === id ? 0 : (costs.get(`${last.platform}:${id}`) ?? Infinity) +
-        (costs.get(`${id}:${last.platform}`) ?? Infinity);
+      const travelMs = roundTrip(id);
       if (!Number.isFinite(travelMs)) continue;
       const evidence = { name, anchor: anchor.zone, travelMs, waitMs: role.waitMs, ...coverage(cells, id, lo, hi) };
       const { exp, expMs } = evidence;
@@ -187,7 +190,18 @@ export function autoPlan(result: HuntPreview, tracks: Track[], input: AutoInput,
       options.push({ actor, id, left, right, evidence, rate, changed, lo, hi, cells, anchorRate: anchor.exp / anchor.expMs });
     }
     const staying = options.find(c => !c.changed);
-    if (active && !staying) return hold(`${name} 当前责任格缺少有效实收或承压覆盖`);
+    if (active && !staying && (!input.advisory || !cells.some(c => !c.prior))) {
+      return hold(`${name} 缺少有效实收、承压或往返依据`);
+    }
+    if (input.advisory && issued) {
+      // The team can measure a trial without ever visiting the suggested zone.
+      // Preserve its bounds, but never attribute outside earnings to those cells.
+      const area = coverage(cells, currentId, currentLo, currentHi);
+      const travelMs = roundTrip(currentId);
+      if (!area.expMs) missing.add("建议区内站位证据不足");
+      if (!Number.isFinite(travelMs)) missing.add("缺少双向通行实测");
+      retained.push({ name, travelMs: Number.isFinite(travelMs) ? travelMs : null, waitMs: role.waitMs, ...area });
+    }
     for (const c of options) {
       if (!staying || !c.changed || (!trial && c.rate > staying.rate && c.rate * 100 >= staying.rate * (100 + IMPROVEMENT * 100))) {
         choices.push(c);
@@ -196,15 +210,15 @@ export function autoPlan(result: HuntPreview, tracks: Track[], input: AutoInput,
   }
   const profile = createHash("sha256").update(JSON.stringify(profiles)).digest("hex");
   if (active && input.profile && profile !== input.profile) return unsafe("角色画像、玩家在场或共享条件已改变，重新观察");
-  if (age < HOLD_MS || !reliable(current)) return hold("等待当前方案保持并共同到位 60 秒，覆盖至少 80%");
-  const best = match(choices, roles.length);
-  if (!best) return hold("无法为全员找到互不重叠、安全可达、有本人实收和承压覆盖的活跃格，保留原分工");
+  if (age < HOLD_MS || !reliable(current)) return hold("等待当前方案共同有效观察满 60 秒，覆盖至少 80%");
+  const selected = missing.size ? [] : match(choices, roles.length)?.choices;
+  if (!selected) return hold("无法为全员找到互不重叠、安全可达、有本人实收和承压覆盖的活跃格，保留原分工");
   // Neighbouring anchors split their common platform at an integer midpoint.
   // Keep unchanged territories intact when nobody on that platform moves.
-  const affected = new Set(best.choices.filter(c => c.changed).map(c => c.id));
-  const members = [];
-  for (const c of best.choices.sort((a, b) => a.actor - b.actor)) {
-    const peers = best.choices.filter(other => c.id === other.id && c !== other);
+  const affected = new Set(selected.filter(c => c.changed).map(c => c.id));
+  const members = missing.size ? retained : [];
+  for (const c of selected.sort((a, b) => a.actor - b.actor)) {
+    const peers = selected.filter(other => c.id === other.id && c !== other);
     if (!affected.has(c.id) || !peers.length) { members.push(c.evidence); continue; }
     let { lo, hi } = c;
     for (const other of peers) {
@@ -253,7 +267,8 @@ export function autoPlan(result: HuntPreview, tracks: Track[], input: AutoInput,
       const cause = idle ? `${idle.name} 实收停滞且等待至少 30 秒` : peak === 0 ? "全员实收为零" : "较采纳时实收下降至少 10%";
       if (!changed.length) return { ...result, decision: "rollback", recommended: "fixed", reason: `${cause}，若持续则退回等宽重新探索` };
     }
-    if (!changed.length) return { ...result, decision: "adopt", reason: "暂无值得换区的同条件实收改善，保持现有责任格" };
+    if (!changed.length) return { ...result, decision: "adopt", reason: missing.size
+      ? `${[...missing].join("、")}，按全队实收保留原建议` : "暂无值得换区的同条件实收改善，保持现有分工" };
   }
   return { ...result, decision: "trial", recommended: "experience",
     reason: active ? `${changed.join("、")} 有实收更高的活跃格，扣除往返后局部重分，限时试行 120 秒`

@@ -177,6 +177,22 @@ for _, left in ipairs({-1800, -200}) do
     assert(order.scope_seq == 1 and order.target_scope == "primary" and (order.x < 0) == (left == -1800))
 end
 
+-- 建议仍沿用同租约的实收和风险证据；不因解除硬边界而丢掉热力快照。
+do
+    local s = scenario()
+    s.assignment = {goal_id = "goal", request_id = "hunt", map_id = 1, scene_generation = 8, scope_seq = 1,
+        character_id = 7, party_id = 42, party_generation = 6, participants = "7,8", phase = "active", deadline = 150,
+        x_min = 0, x_max = 1800, x_max_inclusive = true, advisory = true}
+    assert(s.step().reason == "nearby")
+    s.identity.scope_seq = 1
+    s.share()
+    s.step()
+    local order = s.step()
+    assert(order.scope_seq == 1 and not order.target_scope and order.selection_basis == "exp_yield" and order.x < 0)
+    s.character.hp = 32
+    assert(s.step().x > 0)
+end
+
 -- 探路也先比较收益；近处密度明显上升不能盖过远处已观测的更高实收率。
 do
     local s = scenario()

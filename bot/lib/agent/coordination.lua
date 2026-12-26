@@ -17,6 +17,7 @@ local fields = {
 }
 local fixed = {x_min = -2147483648, x_max = -2147483648, x_max_inclusive = "^[01]$", assist_px = 0}
 local platform = {terrain_version = "^t1%-[0-9a-f]+$", platforms = "^[0-9,:%-]+$"}
+local optional = {advisory = "^1$"}
 
 local function read_assignment(root)
     local file = io.open(root .. "/coord.conf", "rb")
@@ -28,7 +29,7 @@ local function read_assignment(root)
     local a = {}
     for line in text:gmatch("([^\n]*)\n") do
         local key, raw = line:match("^([%a_]+)=([^%s=]+)\r?$")
-        local rule = fields[key] or fixed[key] or platform[key]
+        local rule = fields[key] or fixed[key] or platform[key] or optional[key]
         if not rule or a[key] ~= nil then return end
         if type(rule) == "string" then
             if not raw:match(rule) then return end
@@ -40,6 +41,10 @@ local function read_assignment(root)
         end
     end
     for key in pairs(fields) do if a[key] == nil then return end end
+    if a.advisory then
+        if a.phase ~= "active" then return end
+        a.advisory = true
+    end
     if #a.session_id ~= 32 or #a.epoch ~= 32
         or not (a.bot_id:match("^dev/") or a.bot_id:match("^live/"))
         or a.lease_until_ms <= a.issued_ms or a.lease_until_ms - a.issued_ms > 8000 then return end
@@ -151,6 +156,7 @@ local function publish(ctx, s, a, phase)
         participants = a.participants,
         request_id = a.request_id, goal_id = a.goal_id, map_id = a.map_id, scene_generation = a.scene_generation,
         phase = phase, scope_seq = s.scope_seq, generation = a.generation, revision = a.revision,
+        advisory = phase == "active" and a.advisory or nil,
         x_min = a.x_min, x_max = a.x_max, x_max_inclusive = a.x_max_inclusive, assist_px = a.assist_px,
         terrain_version = a.terrain_version, platforms = a.platforms,
         terrain_left = a.terrain_left, terrain_right = a.terrain_right,
@@ -164,6 +170,7 @@ local function applied(a, result, reason, version)
         party_id = a.party_id, party_generation = a.party_generation, participants = a.participants,
         goal_id = a.goal_id, map_id = a.map_id, scene_generation = a.scene_generation,
         epoch = a.epoch, generation = a.generation, revision = a.revision, phase = a.phase, result = result,
+        advisory = a.advisory,
         lease_until_ms = a.lease_until_ms, x_min = a.x_min, x_max = a.x_max, x_max_inclusive = a.x_max_inclusive,
         assist_px = a.assist_px, hunt_version = version, reason = reason,
         terrain_version = a.terrain_version, platforms = a.platforms,
@@ -211,7 +218,8 @@ local function receive(ctx, s, a, now, wall, sample)
                 -- 拒绝非法平台串时只回显已确认的认领，避免把坏串写回状态快照。
                 if not band.bind(a, ctx.scene.terrain.navigation) then return close(ctx, s, "rejected", "bounds_conflict") end
             elseif not valid_band(a, a.terrain_left, a.terrain_right, index, count) then return end
-        elseif old.x_min ~= a.x_min or old.x_max ~= a.x_max or old.x_max_inclusive ~= a.x_max_inclusive
+        elseif old.advisory ~= a.advisory or old.x_min ~= a.x_min or old.x_max ~= a.x_max
+            or old.x_max_inclusive ~= a.x_max_inclusive
             or old.assist_px ~= a.assist_px or old.platforms ~= a.platforms or old.terrain_version ~= a.terrain_version then
             return close(ctx, s, "rejected", "bounds_conflict")
         elseif a.platforms then
@@ -236,8 +244,9 @@ local function confirm(ctx, s, order, feedback)
             or role == "movement" and state.applied_version ~= order.version then return end
         if a.phase == "hold" and (state.phase ~= "paused" or state.reason ~= "coord_hold") then return end
     end
-    local result = order.coord_entry and "positioning" or "active"
-    if a.platforms and (order.phase == "paused" or not band.standing(a, ctx.game.character)) then result = "positioning" end
+    local result = "active"
+    if not a.advisory and (order.coord_entry or a.platforms and (order.phase == "paused"
+        or not band.standing(a, ctx.game.character))) then result = "positioning" end
     if a.phase == "hold" then
         if order.phase ~= "paused" or order.reason ~= "coord_hold" then return end
         -- session_status 只看已提交的原生状态。首次读到两份反馈时不能同拍确认放键。
@@ -266,6 +275,7 @@ function M.step(ctx, manager, world, now, paused, handoff)
     local request = manager.active_request
     local sample = band.party(ctx.game.character)
     sample.schema, sample.policy, sample.sample_seq = 2, s.policy, previous and previous.sample_seq or 0
+    sample.advisory_version = 1
     sample.request_id = request and request.kind == "hunt" and request.request_id or nil
     sample.terrain_left = nav and nav.terrain_left and math.floor(nav.terrain_left)
     sample.terrain_right = nav and nav.terrain_right and math.ceil(nav.terrain_right)

@@ -203,8 +203,8 @@ local function state_value(state, phase, reason)
     end
     if state.params.hunt then
         value.hunt_version = state.hunt_order_version or 0
-        if state.assignment then
-            value.scope_seq, value.coord_revision = state.assignment.scope_seq, state.assignment.revision
+        if state.lease then
+            value.scope_seq, value.coord_revision = state.lease.scope_seq, state.lease.revision
             value.applied_version = state.applied_version
         end
         value.on_rope = state.on_rope == true
@@ -322,7 +322,7 @@ local function accept_task(state, fact, env)
     state.displacement, state.quoted, state.motion = nil, nil, nil
     state.jump_id, state.jump_reason = nil, nil
     state.hunt_order_version, state.applied_version, state.blocked_reason, state.target_id = nil, nil, nil, nil
-    state.assignment, state.target_scope = nil, nil
+    state.lease, state.assignment, state.target_scope = nil, nil, nil
     state.params = {
         hunt = fact.hunt,
         maintenance = fact.maintenance,
@@ -815,7 +815,7 @@ end
 local function matching_combat(state, combat)
     return combat and combat.goal_id == state.params.goal_id and (not state.params.hunt
         or (combat.request_id == state.params.request_id and combat.hunt_version == state.applied_version
-            and combat.scope_seq == (state.assignment and state.assignment.scope_seq)
+            and combat.scope_seq == (state.lease and state.lease.scope_seq)
             and combat.map_id == state.task_map_id and combat.scene_generation == state.graph_generation
             and (not state.combat_id or combat.task_id == state.combat_id)))
 end
@@ -908,7 +908,7 @@ local function climbing_exit(state, rope)
 end
 
 local function apply_hunt(state, env, task, world, portal)
-    local order, reason, assignment = hunt_order.read(state, task, world, env)
+    local order, reason, assignment, lease = hunt_order.read(state, task, world, env)
     local params = state.params
     local version = order and order.version
     local idle = not order or order.phase == "wait" or order.phase == "paused"
@@ -938,7 +938,7 @@ local function apply_hunt(state, env, task, world, portal)
             return true
         end
     end
-    state.assignment, state.target_scope = assignment, order and order.target_scope
+    state.lease, state.assignment, state.target_scope = lease, assignment, order and order.target_scope
     if version ~= state.applied_version then
         if state.jump then state.jump, state.jump_reason = nil, "jump_interrupted" end
         if not idle and not exit_index then release_owned(env) end

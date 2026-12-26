@@ -131,8 +131,9 @@ test("machine handshake binds launch, partition and native session; only registe
   assert.equal((await wait<Error>(connect({}, "/console"), "connect_error")).message, "unauthorized");
   const bot = connect();
   const snapshot = wait<CoopMessage<"sync.snapshot">>(bot, "sync.snapshot");
-  assert.deepEqual(await bot.emitWithAck("session.hello", hello()), { ok: true, capabilities, cursors: {} });
+  assert.deepEqual(await bot.emitWithAck("session.hello", hello()), { ok: true, capabilities, cursors: {}, advisory_version: 1 });
   const sync = await snapshot;
+  assert.deepEqual(sync.payload, { capabilities, cursors: {} });
   assert.deepEqual(sync.target, machine);
   assert.equal(sync.source.serverId, gateway.serverId);
   assert.equal((await bot.emitWithAck("view.subscribe", { environment: "dev", workbench: "B" })).code, "unsupported_event");

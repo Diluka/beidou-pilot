@@ -10,7 +10,7 @@ from uuid import uuid4
 from ..bot_management import bot_root
 from ..bridge import BridgeClient
 from ..coop_assignment import AssignmentWriter
-from ..coop_protocol import validate_event
+from ..coop_protocol import supports_advisory, validate_event
 from ..errors import JsonObject
 from ..runtime import load_runtime
 from . import HuntReader, observation, publication
@@ -122,13 +122,26 @@ class Link:
             self.capabilities.clear()
             self.last_state = 0
             ack = await self.call("session.hello", self.envelope({"capabilities": CAPABILITIES}, clock()))
-            if not ack.get("ok") or not self.server_id or not self.capabilities:
+            if self.source is not source:
+                return
+            if ack.get("ok") is not True or not self.server_id or not self.capabilities:
                 self.source = None
                 self.capabilities.clear()
+            else:
+                self.writer.gateway_advisory = supports_advisory(ack)
             return  # 等待握手期间地图、主控或角色均可能变化，下一拍重新观察。
         if state and state["sequence"] > self.last_state and "state.update" in self.capabilities:
             binding = self.source
-            ack = await self.call("state.update", state)
+            # 旧网关严格校验字段。建议回执须整条省略，不能把它伪装成已执行的固定分区。
+            report = state
+            c = state["payload"]["coordination"]
+            if not self.writer.gateway_advisory and "advisory_version" in c:
+                legacy = c.copy()
+                del legacy["advisory_version"]
+                if legacy.get("applied") and legacy["applied"].get("advisory"):
+                    del legacy["applied"]
+                report = {**state, "payload": {**state["payload"], "coordination": legacy}}
+            ack = await self.call("state.update", report)
             # 等待中可能断线并以同一角色重新握手，旧 ACK 不能推进新连接。
             if self.source is not binding:
                 return

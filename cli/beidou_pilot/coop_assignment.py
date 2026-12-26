@@ -1,4 +1,4 @@
-"""只把本机协调者授予当前角色的约束交给 Lua；执行回执只来自主控观察。"""
+"""只把本机协调者授予当前角色的分区或建议交给 Lua；执行回执只来自主控观察。"""
 
 import fcntl
 import os
@@ -8,7 +8,7 @@ import time
 from uuid import uuid4
 
 from .bot_link import publication
-from .coop_protocol import validate_event
+from .coop_protocol import supports_advisory, validate_event
 from .errors import JsonObject
 
 _RESULTS = {
@@ -25,6 +25,7 @@ class AssignmentWriter:
     def __init__(self, directory: Path):
         self.directory = directory
         self.offset = time.time_ns() - time.monotonic_ns()
+        self.gateway_advisory = False
         self.current: JsonObject | None = None
         self.reported: str | None = None
 
@@ -85,6 +86,8 @@ class AssignmentWriter:
             return {"ok": False, "code": "identity_mismatch"}
         if event == "assignment.update" and (c.get("eligible") is not True or c.get("policy") != "auto"):
             return {"ok": False, "code": "local_override"}
+        if assignment.get("advisory") and not (self.gateway_advisory and supports_advisory(c)):
+            return {"ok": False, "code": "unsupported_capability"}
         if assignment["schema"] == 3 and (
             c.get("platform_version") != 1 or c.get("terrain_version") != assignment["terrain_version"]
         ):
@@ -131,7 +134,10 @@ class AssignmentWriter:
         if not self.current or not isinstance(ack, dict):
             return None
         payload = self.current["payload"]
-        if any(ack.get(k) != v for k, v in payload["assignment"].items() if k not in ("bot_id", "issued_ms", "schema")):
+        assignment = payload["assignment"]
+        if ack.get("advisory") is not assignment.get("advisory"):
+            return None
+        if any(ack.get(k) != v for k, v in assignment.items() if k not in ("bot_id", "issued_ms", "schema")):
             return None
         result = _RESULTS.get(ack.get("result"))
         if not result or result == self.reported:
