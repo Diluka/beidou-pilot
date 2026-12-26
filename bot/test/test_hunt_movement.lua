@@ -121,6 +121,77 @@ do
     assert(#env.results == 1 and env.accepts == 1)
 end
 
+-- 只有双确认后的慢拍重扫能自行复核转向；不沿用旧目标、站位、射线或朝向。
+do
+    local step, c, p, env, facts, task = setup(250, 120)
+    c.job, c.mp, c.skills_complete, c.magic_origin_is_caster = 200, 100, true, true
+    c.skills = {[2001004] = {level = 1, resource = {mpCon = 6, mad = 20}}}
+    local mob = {object_id = 41, template_id = 100, x = 185, y = 120, active = true,
+        attack_rect = {left = 175, right = 195, top = 90, bottom = 120}}
+    local world = env.observe()
+    world.monsters_complete, world.mobs = true, {mob}
+    local clear = true
+    env.aim = require("lib.hunt_range").aim
+    local function trajectory(skill, target, direction)
+        assert(skill == 2001004 and target == mob.object_id and direction == "left")
+        return clear
+    end
+    env.attack_terrain = function() return trajectory end
+    local function held(version)
+        assert(step(version, "fight").phase == "holding" and not p.direction)
+    end
+    held(1)
+    task.rescan, task.mob_ids = true, "100"
+    assert(step(2, "fight").phase == "turning" and p.direction == "left")
+    clear = false
+    held(3)
+    clear = nil
+    held(4)
+    clear, world.monsters_complete = true, false
+    held(5)
+    world.monsters_complete, task.mob_ids = true, "200"
+    held(6)
+    task.mob_ids, c.mp = nil, 0
+    held(7)
+    c.mp, mob.active = 100, false
+    held(8)
+    mob.active, c.on_ground = true, false
+    held(9)
+    c.on_ground = true
+    facts[directive].skip_ids = "41"
+    assert(step().phase == "holding" and not p.direction)
+    task.skill_id = 2001005
+    held(10)
+    task.skill_id, env.character, c.buffs = nil, c, {{stat = "STUN"}}
+    held(11)
+    c.buffs = nil
+    facts[directive].region_left = 200
+    held()
+    facts[directive].movement_id = "other"
+    assert(step().reason == "directive_task_mismatch" and not p.direction)
+    assert(step(12, "paused").phase == "paused" and not p.direction)
+
+    -- 上一版仍可读也不能按它指示的方向走；贴身转向只认本轮主攻与实际动作框。
+    facts[combat_topic] = {goal_id = task.goal_id, request_id = task.request_id, task_id = "attack",
+        map_id = task.map_id, scene_generation = 1, hunt_version = 11, phase = "need_facing", reason = "right"}
+    c.job, c.level, c.attack_profile = 300, 30, {weapon_id = 1452051, family = "bow", action_set = 3}
+    c.skills = {[3000002] = {level = 8}, [3001005] = {level = 4, resource = {mpCon = 10, damage = 98, bulletCount = 2}}}
+    world.inventory_info = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1452051}},
+        items = {{item_id = 2060000, quantity = 2}}}
+    mob.x, mob.attack_rect.left, mob.attack_rect.right = 230, 220, 240
+    assert(step(13, "fight").phase == "turning" and p.direction == "left" and p.jumps == 0)
+    world.inventory_info.items[1].quantity = 1
+    held(14)
+    world.inventory_info.items[1].quantity = 2
+    c.id, c.party = 7, {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
+    facts[require("lib.hunt.band").TOPIC] = {request_id = task.request_id, goal_id = task.goal_id, map_id = task.map_id,
+        scene_generation = 1, character_id = 7, party_id = 42, party_generation = 6, participants = "7,8",
+        phase = "active", scope_seq = 3, revision = 3, deadline = 10, x_min = 240, x_max = 260}
+    assert(step().reason == "coord_scope_changed" and not p.direction)
+    facts[directive].scope_seq = 3
+    held() -- 贴身怪仍在分区外。
+end
+
 -- 真实助跑、跳跃：改道不打断关键动作。空中没有可投影平台，落地后只执行最新版本。
 do
     local step, c, p, env = setup(8, 100)

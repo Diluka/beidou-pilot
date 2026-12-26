@@ -271,7 +271,7 @@ local function select_target(state, world, directive, list)
         state.locked_id = mob and tonumber(mob.object_id) or nil
         return mob
     end
-    return choose_target(list, world.character, focus)
+    return choose_target(list, world.character, focus or directive.retry_target_id)
 end
 
 -- 观察窗口内只对同一实例有前后两次血量的下降计数。离开可见列表不是击杀凭据。
@@ -706,8 +706,11 @@ local function prepare_hunt(state, task, world, env)
                     return {mode = order.mode, contact_dir = contact_dir, clear = not primary}, {contact}, shot
                 end
             end
+            -- 停滞轮换只替代按距离选最近，不压过接射、同向可打目标或本拍的战斗优先级。
+            local requested, retry = order.focus_object_id
+            if order.reason == "attack_stalled" then requested, retry = nil, requested end
             -- 被推开后先接射同一只，再恢复普通扫图；不把这次近战变成额外追击。
-            if previous_contact and not contact and not order.focus_object_id then
+            if previous_contact and not contact and not requested then
                 for _, mob in ipairs(list) do
                     if mob.object_id == previous_contact and positioning.may_hit(shot, c, mob) then
                         focus = previous_contact
@@ -721,7 +724,7 @@ local function prepare_hunt(state, task, world, env)
                     return {mode = order.mode, direct_only = true, continuation = true}, {next_mob}, shot
                 end
             end
-            return {mode = order.mode, focus_object_id = focus or order.focus_object_id,
+            return {mode = order.mode, focus_object_id = focus or requested, retry_target_id = retry,
                 area = area, platform = order.platform, move = move, types = state.types,
                 direct_only = direct_only, flight_point = flight_point}, list, shot
         end
@@ -1158,6 +1161,10 @@ function M.step(state, env)
     env.now = tonumber(env.now) or 0
     local ok, result = pcall(run, state, env)
     if not ok then
+        if state.params and state.params.hunt and protocol.is_budget_error(result) then
+            release_skill(env)
+            error(result, 0)
+        end
         finish(state, env, "failed", "runtime_error")
         return false, tostring(result)
     end

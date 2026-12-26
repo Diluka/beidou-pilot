@@ -3,14 +3,14 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local manager = require("lib.agent.manager")
 local root = "tmp/bot-test-build/hunt-terminal"
 assert(os.execute("mkdir -p " .. root))
--- 不设成长路线，只授权狩猎。关掉避险时，待命请求不让调度器启动移动。
-local function configure(hunt)
+-- 默认只授权狩猎。关掉避险时，待命请求不让调度器启动移动。
+local function configure(hunt, travel)
     local config = assert(io.open(root .. "/config.conf", "w"))
     config:write("manage_hunt=", hunt, "\n")
     for key in ("potions buffs buff_items refuge restock sell_items sell_equipment buy_equipment equip ap sp advance revive "
         .. "return_trip pet pet_buy cash rewards travel paid_travel scroll party coordination chat quest metrics map_heat")
         :gmatch("%S+") do
-        config:write("manage_", key, "=0\n")
+        config:write("manage_", key, "=", key == "travel" and travel or 0, "\n")
     end
     config:close()
 end
@@ -236,5 +236,45 @@ assert(not held.direction and not held.skill)
 sessions[main.tick.script_id].status = "cancelled"
 local done, why = session.entry.main(scheduler)
 assert(done == "done" and why == "manager_ended")
+
+-- 主控在新会话首次确认运行前就看到退出。前七次保留请求，第八次熔断必须撤销授权。
+configure(1, 1)
+local replies
+require("lib.receipts").offer = function(_, command) replies[command.id] = command end
+for _, role in ipairs({"scheduler", "movement", "combat", "maintenance"}) do
+    state, sessions, facts, replies = manager.new(), {[main.tick.script_id] = {status = "running"}}, {}, {}
+    local request = step(now + 1, role)
+    assert(request.request_id == role and replies[role]._ok)
+    local broken = state.sessions["agent:" .. (role == "maintenance" and "scheduler" or role)]
+    for _ = 1, 7 do
+        sessions[broken.session_id].status = "cancelled"
+        assert(step(now + 0.55).request_id == role and not broken.disabled_at)
+    end
+    if role == "maintenance" then
+        -- 说明页接管时暂存原请求；关窗成功也不能让已熔断的调度器续启狩猎。
+        game.dialog = {dialog_open = true, npc_id = 9000066, dialog_type = 0, script_dialog_open = false,
+            registered_talk_count = 1, focused_talk_dialog_open = true, choices = {}, lines = {"notice"}}
+    end
+    sessions[broken.session_id].status = "cancelled"
+    local current = step(now + 0.55)
+    assert(broken.disabled_at and not broken.session_id and broken.sequence == 8)
+    assert(current.kind == "maintenance" and not state.active_request and state.hunt.phase == "stopped", role)
+    if role == "maintenance" then
+        assert(state.maintenance.job.kind == "notice")
+        game.dialog = nil
+        assert(step(now + 1).kind == "maintenance" and not state.maintenance.job and not state.active_request)
+        assert(state.maintenance.report.notice == "dismissed" and state.hunt.phase == "stopped")
+    else
+        assert(state.hunt.reason == "executor_missing" and targets():find('"reason":"executor_missing"'))
+    end
+    commands = {{id = "stop", kind = "stop", _ok = true}, {id = "blocked", kind = "hunt", _ok = true}}
+    assert(step(now + 1).kind == "maintenance" and replies.stop._ok)
+    assert(not replies.blocked._ok and replies.blocked._reason == "executor_missing")
+    assert(step(now + 60, "retry").kind == "maintenance" and not state.active_request)
+    assert(not replies.retry._ok and replies.retry._reason == "executor_missing" and broken.sequence == 8)
+    for _, entry in pairs(state.sessions) do
+        if entry ~= broken then assert(entry.session_id and entry.sequence == 1) end
+    end
+end
 assert(os.remove(root .. "/config.conf"))
 print("hunt terminal and long-frame progress tests passed")

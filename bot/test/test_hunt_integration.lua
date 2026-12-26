@@ -198,6 +198,31 @@ do
     slow.cancel()
 end
 
+-- 超预算的执行体不会提交终态或回执，但 Lua 状态还在。下一拍必须能接续同一任务。
+for _, role in ipairs({"movement", "combat"}) do
+    local t = scenario()
+    t.mobs(1, 0, 0)
+    local first = t.step(4)
+    local observe, publish, event = t.observe, t.publish, t.event
+    t.observe = function()
+        if t.script_id == role then error("main.lua:117: tick execution budget exceeded", 0) end
+        return observe()
+    end
+    t.publish = function(...)
+        if t.script_id ~= role then return publish(...) end
+        return false
+    end
+    t.event = function(...) if t.script_id ~= role then return event(...) end end
+    local ok, why = pcall(t.step)
+    assert(not ok and why:find("tick execution budget exceeded", 1, true))
+    if role == "combat" then assert(not t.skill) else assert(not t.direction) end
+    t.observe, t.publish, t.event = observe, publish, event
+    local casts = t.casts
+    assert(t.step(42, 0.1).goal_id == first.goal_id and t.status().state == "active" and t.casts > casts)
+    t.cancel()
+    assert(not t.direction and not t.skill)
+end
+
 -- 全程站定接战或按指令停手，慢帧时旧的 500ms 反馈已失效。只保活，不赋予业务权限。
 for _, paused in ipairs({false, true}) do
     local slow = scenario()
@@ -209,6 +234,68 @@ for _, paused in ipairs({false, true}) do
     assert(slow.status().state == "active" and slow.moves == 1 and slow.accepts == 1, slow.status().reason)
     assert(not slow.direction and (not paused or not slow.skill and slow.casts == casts))
     slow.cancel()
+end
+
+-- 慢拍时移动先于战斗；上轮转向已过期，必须从现场重算，不能一直等下一版反馈。
+for _, interval in ipairs({0.5, 0.6, 1.25, 2.9759868}) do
+    local e = scenario()
+    e.face = "left"
+    e.mobs(1, 0, 0)
+    local first = e.step()
+    assert(not e.direction and not e.skill and e.read(protocol.state_topic("combat")).value.reason == "right")
+    e.world.mobs = {}
+    pack(e.world.mobs, 40, -124, 1)
+    if interval >= 1 then
+        assert(e.step(1, interval).reason == "executor_recheck" and not e.direction and not e.skill)
+    end
+    assert(e.step(1, interval).phase == "fight" and e.skill and not e.direction, "不能照上轮要求朝右转")
+    e.mobs(1, 0, 0)
+    local turn = e.step(1, interval)
+    assert(turn.version > first.version and e.direction == "right" and not e.skill)
+    e.face = e.direction
+    assert(e.step(1, interval).goal_id == first.goal_id and e.skill and not e.direction)
+    assert(e.moves == 1 and e.accepts == 1)
+    e.cancel(interval)
+    assert(not e.direction and not e.skill)
+end
+
+-- 当前装备的读数中断只暂停；重新观察后才继续，换成不支持的武器不能借用旧射程。
+for _, gap in ipairs({"inventory", "profile", "changed"}) do
+    local t = scenario()
+    local c = t.c
+    c.job, c.level = 300, 30
+    c.skills = {[3000002] = {level = 8}, [3001005] = {level = 4, resource = {mpCon = 10, damage = 98, bulletCount = 2}}}
+    local profile = {family = "bow", weapon_id = 1452051, action_set = 3, move_action = 8}
+    c.attack_profile = profile
+    local inv = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1452051}},
+        items = {{item_id = 2060000, quantity = 400}}}
+    t.world.inventory_info = inv
+    t.mobs(0, 5, 0)
+    assert(t.step(15, 0.1).phase == "travel" and t.direction == "right")
+    if gap == "inventory" then inv.checksums_valid = false else c.attack_profile = nil end
+    t.step(2)
+    assert(not t.direction and not t.skill and t.status().state == "active")
+    if gap == "changed" then
+        inv.equipped[1].item_id = 1402000
+        t.step(2)
+        assert(t.status().state == "failed" and not t.direction and not t.skill)
+    else
+        inv.checksums_valid, c.attack_profile = true, profile
+        assert(t.step(10).phase == "travel" and t.direction == "right" and t.status().state == "active")
+    end
+end
+
+-- 战斗中意外挂绳，移动等站位而战斗等接地。双方均无承诺动作时，复用从绳上开猎的离绳流程。
+do
+    local t = scenario(dofile("bot/test/fixtures/synthetic.lua").navigation)
+    t.c.x, t.c.y, t.face = 245, 120, "left"
+    pack(t.world.mobs, 0, 185, 1, 120)
+    assert(t.step(4).phase == "fight")
+    t.c.x, t.c.y, t.c.on_ground, t.c.on_rope = 260, 140, false, true
+    local order = t.step(3)
+    assert(order.leave_rope and t.direction and not t.skill)
+    t.c.x, t.c.y, t.c.on_ground, t.c.on_rope = 270, 120, true, false
+    assert(t.step(12).phase == "fight" and t.status().state == "active" and t.skill)
 end
 
 -- 位置和战斗反馈已经过期，不能一直清空的附近。超过心跳周期时首拍必须停手，
@@ -473,6 +560,63 @@ assert(e.step(25).version == a.version)
 e.c.on_ground = true
 assert(e.step(2).reason == "field_empty" and e.direction == "left")
 
+-- 两只飞怪的射线持续未知。第一只先解禁，不得每次都在第二只判阻前抢回目标。
+do
+    local t = scenario()
+    t.c.skills = {["2001004"] = {level = 1, resource = {mpCon = 6, mad = 20}}}
+    t.mobs(2, 0, 0)
+    for _, mob in ipairs(t.world.mobs) do mob.can_fly, mob.hp_percent = true, 100 end
+    t.attack_terrain = function()
+        return function(_, id) if id > 10 then return true end end
+    end
+    local order = t.step(128, 0.125)
+    assert(order.skip_ids == "1" and t.read(protocol.state_topic("combat")).value.target_id == 2)
+    pack(t.world.mobs, 10, 1100, 6)
+    local renewed = t.step(64, 0.125)
+    assert(not renewed.skip_ids and renewed.version == order.version)
+    assert(t.read(protocol.state_topic("combat")).value.target_id == 2)
+    local travel = t.step(64, 0.125)
+    assert(travel.phase == "travel" and travel.x > 0 and t.direction == "right" and t.casts == 0)
+end
+
+-- 同区新刷的第三只也要有出手机会；确认掉血后撤掉本轮偏好，不必等第三次停滞。
+do
+    local t = scenario()
+    t.mobs(2, 6, 0)
+    for _, mob in ipairs(t.world.mobs) do mob.hp_percent = 100 end
+    t.step(128, 0.125)
+    pack(t.world.mobs, 2, 168, 2)
+    local fresh = t.world.mobs[#t.world.mobs - 1]
+    fresh.hp_percent = 100
+    local order = t.step(192, 0.125)
+    local topic = protocol.state_topic("combat")
+    assert(not order.skip_ids and t.read(topic).value.target_id == 3 and t.skill)
+    fresh.hp_percent = 70
+    t.step(3, 0.125)
+    assert(t.read(topic).value.hits == 1 and t.read(topic).value.target_id == 1)
+end
+
+-- 解禁后，离场、实际扣蓝和同向替选均能立即恢复正常选怪。受击位移不算站位进展。
+for _, change in ipairs({"gone", "mp", "facing"}) do
+    local t = scenario()
+    t.mobs(2, 0, 0)
+    local order = t.step(192, 0.125)
+    local topic = protocol.state_topic("combat")
+    assert(t.read(topic).value.target_id == 2 and not order.skip_ids)
+    t.c.x = 24
+    t.step(2, 0.125)
+    assert(t.read(topic).value.target_id == 2)
+    if change == "gone" then t.world.mobs[2].active = false
+    elseif change == "mp" then t.c.mp = t.c.mp - 20
+    else
+        t.world.mobs[2].x = -100
+        t.world.mobs[2].attack_rect = {left = -116, right = -84, top = 69, bottom = 100}
+    end
+    local restored = t.step(3, 0.125)
+    assert(not restored.focus_object_id and restored.version == order.version)
+    assert(t.read(topic).value.target_id == 1 and t.skill)
+end
+
 -- 跳过战斗当前报告的对象，而非移动上一拍的目标；到期后同区可重新选择。
 local function report_blocked(t, id)
     local topic = protocol.state_topic("combat")
@@ -495,7 +639,7 @@ do
     mob.hp_percent = 70
     local refreshed = t.step(1, 0.125)
     assert(t.read(protocol.state_topic("combat")).value.hits == 1)
-    assert(not refreshed.skip_ids and refreshed.version == order.version)
+    assert(not refreshed.skip_ids and not refreshed.focus_object_id and refreshed.version == order.version)
     mob.active = false
     t.step(2, 0.125)
     assert(t.read(protocol.state_topic("combat")).value.target_id == 2 and t.skill)

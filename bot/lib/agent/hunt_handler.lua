@@ -380,6 +380,20 @@ local function decide(goal, env, world, shot, here, move, fight)
             local id = fight.phase == "blocked" and fight.target_id or move.target_id
             if id and id > 0 and not s.skipped[id] then
                 s.skipped[id] = env.now + SKIP_SECONDS
+                if fight.phase == "blocked" and fight.reason == "attack_stalled" then
+                    -- 只在下一次真实停滞时重避本战场仍在场的旧对象，让新怪先试；
+                    -- 若全都试过，沿用空区复核和转场，名单仍按原期限解禁。
+                    local ids = {[id] = true}
+                    if s.field.stalled then
+                        for _, mob in ipairs(fields.members(s.graph, world, s.field, nil, s.types)) do
+                            if s.field.stalled.ids[mob.object_id] then
+                                ids[mob.object_id], s.skipped[mob.object_id] = true, s.skipped[id]
+                            end
+                        end
+                    end
+                    local c = world.character
+                    s.field.stalled = {ids = ids, hits = fight.hits, x = c.x, y = c.y, mp = c.mp}
+                end
                 return issue(goal, env, "fight", "attack_stalled", s.field)
             end
         elseif not s.empty then
@@ -459,6 +473,21 @@ local function direct(goal, env)
     if c.hp <= spec.hp_floor * c.max_hp then return "hp_floor" end
     local move = s.order and feedback(env, s.order, "movement")
     local fight = s.order and feedback(env, s.order, "combat")
+    local round = s.field and s.field.stalled
+    if round and fight then
+        -- 与战斗的站位进展使用同一位移尺度。单纯续按不算进展。
+        if fight.hits ~= round.hits
+            or fight.phase == "positioning" and math.abs(c.x - round.x) + math.abs(c.y - round.y) >= 24
+            or fight.phase == "engaged" and c.mp and round.mp and c.mp < round.mp then
+            s.field.stalled, s.order.focus_object_id = nil, nil
+        elseif expired and fight.target_id and fight.target_id > 0 and not round.ids[fight.target_id]
+            and fight.tactic ~= "clear_path" then
+            -- 解禁早于下一次停滞判定。只续当前对象，打不到时战斗仍能换回已解禁的怪。
+            s.order.focus_object_id = fight.target_id
+        elseif s.order.focus_object_id ~= fight.target_id then
+            s.order.focus_object_id = nil
+        end
+    end
     local routing
     if a then
         -- coord_hold 允许收尾已承诺的跨台动作；停帧后不能再依靠旧路线收尾。
@@ -482,11 +511,24 @@ local function direct(goal, env)
         loadout, reason = hunt_effects.fallback(s, world, spec, env.character, hunt_effects.path(env), reason)
     end
     if not loadout then
+        -- 读不到不等于卸下或换装。上次核实的编号只用于识别同一武器缺样，绝不据此出手。
+        if reason == "weapon_unknown" or reason == "skill_range_unverified" then
+            local inv = world.inventory_info
+            if not inv or inv.status ~= "ok" or not inv.checksums_valid or not inv.equipped then
+                return pause(goal, env, reason)
+            end
+            if not c.attack_profile and goal.verified_weapon then
+                for _, item in ipairs(inv.equipped) do
+                    if item.slot == -11 and item.item_id == goal.verified_weapon then return pause(goal, env, reason) end
+                end
+            end
+        end
         if skills.stop_reason(env.bot_root, reason) then return reason end
         return pause(goal, env, reason)
     end
     -- 选场优先从单攻能打到的位置接战，只有另一项能覆盖时再换范围。
     local shot = loadout.single or loadout.area
+    goal.verified_weapon = shot.weapon_id
     if loadout.single then shot.alternate = loadout.area end
     if not s.graph then
         local scene = env.scene()
@@ -516,7 +558,11 @@ local function direct(goal, env)
             s.deferred, s.next_scan = true, env.now + SCAN_INTERVAL
             reassess(goal, env, world, shot, nil, move, fight, preferences(s, env))
         end
-        if not s.order or s.order.phase == "paused" or s.order.phase == "wait" then
+        -- 战斗在等接地，移动在等站位；已承诺的跳跃、绳路或待核落点的门不会回报此状态。
+        local dangling = c.on_rope and s.order and s.order.phase == "fight"
+            and move and move.phase == "holding" and move.reason == "awaiting_position"
+            and fight and fight.phase == "waiting_position" and fight.reason == "movement_priority"
+        if not s.order or s.order.phase == "paused" or s.order.phase == "wait" or dangling then
             if c.on_rope then
                 s.resume = nil
                 issue(goal, env, "scout", s.entry_at and "coord_entry" or "scouting",
