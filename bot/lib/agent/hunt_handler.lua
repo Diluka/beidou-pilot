@@ -53,6 +53,12 @@ local function feedback(env, order, role)
     end
 end
 
+local function skip_ids(skipped)
+    local ids = {}
+    for id in pairs(skipped) do ids[#ids + 1] = string.format("%d", id) end
+    if #ids > 0 then return table.concat(ids, ",") end
+end
+
 local function issue(goal, env, phase, reason, field)
     local s, spec = goal.runtime, goal.spec
     s.version = s.version + 1
@@ -75,11 +81,7 @@ local function issue(goal, env, phase, reason, field)
             order.mode, order.local_area = "area_continuous", field.local_area
             order.region_left, order.region_right = field.left, field.right
             order.region_top, order.region_bottom = field.top, field.bottom
-            local ids = {}
-            for id, until_time in pairs(s.skipped) do
-                if until_time > env.now then ids[#ids + 1] = string.format("%d", id) end
-            end
-            if #ids > 0 then order.skip_ids = table.concat(ids, ",") end
+            order.skip_ids = skip_ids(s.skipped)
         end
     end
     if phase == "fight" and field ~= s.field then s.fighting_from = nil end
@@ -99,9 +101,6 @@ local function nearby(goal, env, c, platform)
 end
 
 local function preferences(s, env)
-    for id, expiry in pairs(s.skipped) do
-        if expiry <= env.now then s.skipped[id] = nil end
-    end
     for i = #s.excluded, 1, -1 do
         if s.excluded[i].expiry <= env.now then table.remove(s.excluded, i) end
     end
@@ -345,14 +344,6 @@ local function decide(goal, env, world, shot, here, move, fight)
         end
         if phase == "fight" and not blocked and fight.phase ~= "area_empty" then s.next_scan = env.now + SCAN_INTERVAL end
     end
-    if s.order.skip_ids and move.can_redirect and not blocked then
-        for _, expiry in pairs(s.skipped) do
-            if expiry <= env.now then
-                preferences(s, env)
-                return issue(goal, env, phase, "field_selected", s.field)
-            end
-        end
-    end
     if phase == "fight" and not blocked and fight.phase ~= "area_empty" then
         s.empty = false
         if move.can_redirect and s.order.target_scope ~= "edge" and fight.phase == "engaged"
@@ -452,6 +443,12 @@ local function direct(goal, env)
         goal.runtime = s
     end
     s.band = a
+    -- 选场和战斗本拍共用同一份有效名单。到期随指令续租发布，不换版重置路线、待命中和改道确认。
+    local expired = false
+    for id, expiry in pairs(s.skipped) do
+        if expiry <= env.now then s.skipped[id], expired = nil, true end
+    end
+    if expired and s.order.skip_ids then s.order.skip_ids = skip_ids(s.skipped) end
     if not world.ready or not c or not world.map_id or not world.scene_generation then
         return pause(goal, env, "world_unavailable")
     end

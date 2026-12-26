@@ -34,7 +34,7 @@ local function scenario(navigation, spawns, mob_ids)
         hp_floor = 0.3, request_id = "hunt1", avoid_damage = true, mob_ids = mob_ids}
     local s, id
     local m, b, events, facts = {}, {}, {}, {}
-    local env = {c = c, character = c, world = world, now = 0, face = "right", accepts = 0, moves = 0, casts = 0}
+    local env = {c = c, character = c, world = world, now = 0, face = "right", accepts = 0, moves = 0, casts = 0, stops = 0}
     local workers = {movement = {status = "running"}, combat = {status = "running"}}
     env.workers = {movement = "movement", combat = "combat"}
     env.session_status = function(key) return workers[key] end
@@ -74,7 +74,11 @@ local function scenario(navigation, spawns, mob_ids)
     env.poll = function() local batch = events; events = {}; return {events = batch} end
     local move_api = {move = function(d) env.direction = d; return true end,
         jump = function(held) if held ~= false then env.jumps = (env.jumps or 0) + 1 end; return true end,
-        stop = function(scope) assert(scope == "owned"); env.direction = nil end}
+        stop = function(scope)
+            assert(scope == "owned")
+            env.stops = env.stops + 1
+            env.direction = nil
+        end}
     local skill_api = {skill = function(sid)
         if sid then assert(sid == 2001005); env.casts = env.casts + 1 end
         env.skill = sid; return true
@@ -470,12 +474,54 @@ e.c.on_ground = true
 assert(e.step(2).reason == "field_empty" and e.direction == "left")
 
 -- 跳过战斗当前报告的对象，而非移动上一拍的目标；到期后同区可重新选择。
-e = scenario(); e.mobs(2, 0, 0); e.step(2)
-local f = e.read(protocol.state_topic("combat")).value
-f.phase, f.target_id = "blocked", 2
-e.publish(protocol.state_topic("combat"), f, 500)
-assert(e.step().skip_ids == "2")
-assert(not e.step(165).skip_ids)
+local function report_blocked(t, id)
+    local topic = protocol.state_topic("combat")
+    local f = t.read(topic).value
+    f.phase, f.target_id = "blocked", id
+    t.publish(topic, f, 500)
+    return t.step(1, 0.125)
+end
+do
+    local t = scenario()
+    t.mobs(2, 0, 0)
+    t.step(2, 0.125)
+    local order = report_blocked(t, 2)
+    assert(order.skip_ids == "2")
+    -- 第 64 拍恰好八秒。名单到期不能吞掉上一拍开始观察的另一只怪的掉血。
+    t.step(62, 0.125)
+    local mob = t.world.mobs[1]
+    mob.object_id, mob.hp_percent = 3, 90
+    assert(t.step(1, 0.125).skip_ids == "2" and t.skill)
+    mob.hp_percent = 70
+    local refreshed = t.step(1, 0.125)
+    assert(t.read(protocol.state_topic("combat")).value.hits == 1)
+    assert(not refreshed.skip_ids and refreshed.version == order.version)
+    mob.active = false
+    t.step(2, 0.125)
+    assert(t.read(protocol.state_topic("combat")).value.target_id == 2 and t.skill)
+end
+
+-- 两只旧怪先后解禁；原路线不能放键重走，已观察一次的竞争者仍能在下一轮确认。
+do
+    local t = scenario()
+    t.mobs(2, 6, 0)
+    t.step(2, 0.125)
+    report_blocked(t, 2)
+    report_blocked(t, 1)
+    t.mobs(0, 6, 0)
+    local travel = t.step(10, 0.125)
+    assert(travel.phase == "travel" and travel.skip_ids and t.direction == "right")
+    local stops = t.stops
+    -- 8.0 秒首次观察到左侧领先，8.375 秒恢复第一只，8.5 秒恢复第二只并确认改道。
+    while t.now < 8.375 do
+        t.c.x = t.c.x + 1
+        if t.now == 7.875 then t.mobs(0, 2, 7) end
+        assert(t.step(1, 0.125).version == travel.version)
+    end
+    assert(t.read(orders.TOPIC).value.skip_ids == "1" and t.stops == stops and t.direction == "right")
+    local redirected = t.step(1, 0.125)
+    assert(not redirected.skip_ids and redirected.reason == "better_field" and t.direction == "left")
+end
 
 -- 无候选不结束狩猎；刷新恢复，换图不沿用旧任务。
 e = scenario(); assert(e.step(90).reason == "no_monsters" and e.status().state == "active")
