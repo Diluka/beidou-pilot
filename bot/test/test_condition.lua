@@ -200,6 +200,47 @@ assert(not step(24) and uses == 5, "cannot switch to weaker source after uncerta
 c.buffs = { { stat = "MATK", value = 10, buff_id = -2002003 } }
 assert(not step(25) and not plan.unknown[2002003])
 inv.items = {}
+-- 魔法盾与回蓝药同为 2001002。拒绝只限制原动作，另一种动作的成功也不能抹掉它的等待期。
+do
+    local id = 2001002
+    local function setup(mp)
+        plan = condition.new(ctx, nil, c.id)
+        plan.catalog = { skills = { [id] = { [20] = { x = 80, mpCon = 12, time = 600 } } } }
+        plan.items, inv.items, c.buffs = {}, {}, {}
+        c.hp, c.mp = 100, mp
+        return medicine(id, 0, 80)
+    end
+    local potion = setup(100)
+    assert(step(1) and step(1.05) and plan.pending.kind == "skill")
+    slots.attack = {
+        feedback_session_id = "manager",
+        dispatched = true,
+        effect = "rejected",
+        reason = "native_skill_rejected",
+    }
+    assert(not step(1.1) and events[#events].status == "rejected")
+    slots.attack = {}
+    c.mp = 20
+    assert(step(1.15) and plan.pending.resource == "mp", "魔法盾被拒不应延迟同号蓝药")
+    c.mp, potion.quantity = 100, 2
+    assert(not step(1.2) and events[#events].status == "confirmed")
+    assert(not step(3) and not plan.exclusive, "蓝药确认不能提前解锁魔法盾")
+    assert(step(4.2) and step(4.25) and plan.pending.kind == "skill")
+    condition.withdraw(plan, ctx)
+
+    setup(20)
+    local use_item = ctx.game.player.use_item
+    ctx.game.player.use_item = function() return false, "input_busy" end
+    assert(not step(5) and events[#events].status == "rejected")
+    ctx.game.player.use_item = use_item
+    assert(step(5.3) and step(5.35) and plan.pending.kind == "skill", "蓝药被拒不应阻止同号魔法盾")
+    c.buffs = { { stat = "MAGIC_GUARD", value = 80 } }
+    assert(step(5.4) and not step(5.45) and events[#events].status == "confirmed")
+    assert(not step(7), "魔法盾确认不能提前解锁蓝药")
+    assert(step(8.1) and plan.pending.resource == "mp")
+    condition.withdraw(plan, ctx)
+    inv.items, c.buffs, c.mp = {}, {}, 100
+end
 -- 重启时游戏仍在冷却，单次未确认不能令移速类永久锁死；冷却和持续期都要过完。
 do
     local old_skill = ctx.game.player.skill

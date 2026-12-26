@@ -146,7 +146,7 @@ local function log(goal, env, base, other, reason, mode)
     s.verdict = record
 end
 
--- 原密度判据只筛出一个挑战者。两边从同一落脚点重新算去程和回程，不惩罚已经走过的路。
+-- 每个挑战者都与原场从同一落脚点重新算去程和回程，不惩罚已经走过的路。
 -- 缺少共享事实时只使用本地工作量；归层或运动参数不足时保留原选场，不把未知当零成本。
 function M.redirect(goal, env, world, current, candidate, facts, confirmed)
     local s = goal.runtime
