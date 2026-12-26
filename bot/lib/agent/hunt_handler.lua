@@ -18,6 +18,7 @@ local opportunity = require("lib.hunt.opportunity")
 local M = {}
 
 local SCAN_INTERVAL, REDIRECT_COOLDOWN, ENTRY_TIMEOUT = 0.5, 2, 30
+local REDIRECT_GAIN = 4
 local REENTRY_WINDOW = 2 * SCAN_INTERVAL
 local SKIP_SECONDS, SCOUT_DELAY, REST_SECONDS = 8, 2, 5
 
@@ -169,10 +170,10 @@ local function challenger(current, candidates, destination)
     -- 与初选使用同一代价，且途中改道必须有足够的额外收益。
     local best, gain
     for _, other in ipairs(candidates) do
-        if other.count >= current.count and not fields.same(current, other)
+        if not fields.same(current, other)
             and not (destination and destination.rate and other.rate and other.rate < destination.rate) then
             local value = other.score - current.score
-            if value >= 4 and (not gain or value > gain) then best, gain = other, value end
+            if value >= REDIRECT_GAIN and (not gain or value > gain) then best, gain = other, value end
         end
     end
     return best
@@ -208,12 +209,14 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
     end
     local facts = move.can_redirect and current.target_scope ~= "edge" and not shot.projection_only
         and redistribute.scene(goal, env, world)
-    options.min_count, options.target_scope = not facts and current.count or nil, current.target_scope
+    options.target_scope = current.target_scope
     current.score = fields.score(current, s.graph, world.character, here, options.direction)
     -- 有可比实收依据的转场不因途中一波怪折返；清空、受阻或站位风险仍会重新选场。
     local better
     local anchored = s.field.selection_basis == "exp_yield" and destination and destination.rate
     if facts or not anchored then
+        -- 每个目标最多贡献两秒。只剪掉零路程也不够改道的窗口；团队另算剩余工作量。
+        if not facts then options.min_count = math.max(1, math.ceil((current.score + REDIRECT_GAIN) / 2)) end
         local candidates = fields.scan(s.graph, world, shot, options)
         if facts and env.now >= (s.redirect_at or 0) then
             current.rate = adjusted and adjusted.rate

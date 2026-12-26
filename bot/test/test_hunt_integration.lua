@@ -403,6 +403,33 @@ assert(e.accepts == 1 and e.moves == 1 and e.status().state == "active")
 e.cancel()
 assert(e.status().state == "cancelled" and not e.direction and not e.skill)
 
+-- 原场仍在，眼前只有一只。短暂出现、节省的路程抵不过怪数差时都不应折返。
+for _, distant in ipairs({6, 2}) do
+    local t = scenario()
+    t.c.movement, t.c.on_rope, t.c.buffs_status, t.c.buffs = t.movement(), false, "ok", {}
+    t.mobs(0, distant, 0)
+    local travel = t.step(24)
+    assert(travel.phase == "travel" and travel.count == distant and t.direction == "right")
+    pack(t.world.mobs, 30, -120, 1)
+    assert(t.step(10).version == travel.version)
+    t.mobs(0, distant, 0)
+    assert(t.step(12).version == travel.version)
+    pack(t.world.mobs, 30, -120, 1)
+    local chosen = t.step(23)
+    if distant == 6 then
+        assert(chosen.version == travel.version and t.direction == "right")
+    else
+        assert(chosen.reason == "better_field" and chosen.phase == "fight" and chosen.count == 1,
+            "a smaller group in reach can save the long walk to two distant targets")
+        assert(t.direction == "left")
+        t.face = "left"
+        t.step(3)
+        assert(t.casts > 0 and t.moves == 1 and t.accepts == 1)
+    end
+    t.cancel()
+    assert(not t.direction and not t.skill)
+end
+
 -- 竞争者在空中领先但落地时消失：没有一次错误的反向移动。
 e = scenario(); e.mobs(0, 6, 3); a = e.step(24)
 e.c.on_ground = false; e.mobs(0, 1, 7)
