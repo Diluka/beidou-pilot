@@ -25,6 +25,7 @@ local expected = {
     },
     skill_range = {
         resolve = 1,
+        slot = 2,
     },
     io = {
         encode = 1,
@@ -350,6 +351,7 @@ dofile("bot/test/test_terrain.lua")
 dofile("bot/test/test_shortcut.lua")
 dofile("bot/test/test_hunt_range.lua")
 dofile("bot/test/test_skill_range.lua")
+dofile("bot/test/test_advanced_skills.lua")
 dofile("bot/test/test_skill_effects.lua")
 dofile("bot/test/test_capabilities.lua")
 dofile("bot/test/test_prediction.lua")

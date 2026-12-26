@@ -155,7 +155,7 @@ function M.select(world, options)
             local query = options.context.game.attack_terrain
             local remaining = 8 -- reserve query capacity for the actual dispatch check
             local function check(skill, object, direction, far)
-                local cost = (skill == 3001004 or skill == 3001005) and 2 or 1
+                local cost = (skill == 3001004 or skill == 3001005 or skill == 3111006) and 2 or 1
                 if not query or remaining < cost then return end
                 remaining = remaining - cost
                 if far then return query(skill, object, direction, far) end
@@ -373,7 +373,8 @@ function M.step(ctx, world, mob, mover, options)
         end
     end
     player.move(nil)
-    if shot.weapon_id and (character.attack_profile.move_action ~= 4 or observed.action_idle ~= true) then
+    if shot.weapon_id and (observed.action_idle ~= true or shot.effects[1].evidence ~= "melee_skill_rectangle"
+        and character.attack_profile.move_action ~= 4) then
         clear_attack()
         return "running", "attack_stance_settling"
     end

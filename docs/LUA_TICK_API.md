@@ -229,6 +229,17 @@ end
 
 若该等级含一对原生向量，`resource.lt`、`resource.rb` 还分别提供 `{x=整数, y=整数}`；任一缺失或类型不符时两者都省略，其余有效整数字段不受影响。例如已学枪连击 Lv30 时，`game.character.skills["1311001"].resource.rb.x` 是 `-16`。这是左向的原始近边，向右施放时还须镜像；雷电术、冰咆哮的当级矩形则直接平移到普通施法原点。不要把任意技能的原框当作攻击区域；冰冻术、圣箭术和箭扫射没有这种等级框，使用[各自的选怪规则](V17_SKILL_RANGE_RESEARCH.md)。
 
+所有已学技能共用这一查询。`resource.x` 为可选整数参数，如魔力激化的耗蓝百分比，并非通用横距。标量异常导致 `resource` 缺席时，独立的 `range_hints` 仅保留仍可读的 `range` 或成对向量；不能用它恢复消耗、目标数或出手许可。`summon_attacks` 以 `attack1`、`attack2` 等动作名为键，含原资源中存在的整数 `r`、向量 `sp` 或成对 `lt/rb`，与角色等级框分开。
+
+```lua
+local entry = game.character.skills[tostring(skill_id)]
+if entry then
+    local raw = entry.resource or entry.range_hints or {}
+    local distance, lt, rb = raw.range, raw.lt, raw.rb
+    local summons = entry.summon_attacks
+end
+```
+
 buff 归 `game.character`，不在 `player.status()`。GUI 桥按 GIVE_BUFF/CANCEL_BUFF 收包跟踪维护该列表，`buffs_status` 为 `ok` 时没有已跟踪的 buff 才是空列表。收包观察未启用时为 `unavailable`，不应据此补放技能或吃增益药。列表只反映本端已收包的事实，不通过服务端查询补齐，也不伪造未收到的记录。
 
 `game.character.pet_care` 只投影本次登录的本角色事件。`character_id` 必须与当前角色一致；`generation` 是登录或进入商城时的快照代次，不是普通换图的 `scene_generation`。`inventory_complete=true` 时才可据 `pets` 判断现金栏中的全部宠物，不能用空现金栏推断商城保管箱为空。每行包含原 `slot`、`item_id`、十进制字符串 `instance`、`active`、最近一次实际 `fullness` 与读数年龄 `age_ms`。`active_count` 只反映已核实的出战槽，不是所有权数量。未知不等于空槽或未出战。

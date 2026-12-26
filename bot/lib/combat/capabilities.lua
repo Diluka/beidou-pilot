@@ -40,14 +40,8 @@ end
 
 local function resources(out, character, inventory, active, catalog, row, hp_floor)
     local id, weapon = out.id, out.weapon
-    -- 只校验已学记录所属的转职链；不从模板目标或职业推断学会了某个技能。
-    local source = id // 10000
     if not character.job then return "job_unknown" end
-    if source ~= character.job and source ~= character.job // 1000 * 1000 then
-        local path = paths.templates[paths.by_job[character.job]]
-        local stage = path and paths.job_stage(path, source)
-        if not stage or stage > paths.job_stage(path, character.job) then return "job_mismatch" end
-    end
+    if not paths.belongs(character.job, id) then return "job_mismatch" end
     local rule = buffs.rule(id)
     local weapons = required[id] or rule and rule.weapons
     local family = projectile[id]
@@ -189,8 +183,7 @@ function M.inspect(game, id, catalog, remaining, hp_floor)
     -- 武器种类相符不代表当前客户端有可用动作框。只用现有原版 profile 补完，不能拿 range 字段顶替。
     local first = out.action.effects[1]
     if not out.reason and first and first.kind == "damage" and first.branch ~= "ordinary_cast" then
-        local shot = ranges.resolve({ attack_mode = "skill", attack_skill_id = id, skill_mp_cost = 0,
-            bullet_count = out.ammo and out.ammo.need }, c, inv)
+        local shot = ranges.query(id, c, inv, out.ammo and out.ammo.need)
         if shot.weapon_id and shot.skill_id == id then
             first.geometry = shot.effects[1].geometry
             first.obstruction = shot.effects[1].obstruction

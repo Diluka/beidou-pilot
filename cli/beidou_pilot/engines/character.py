@@ -13,7 +13,14 @@ class SkillVector(TypedDict):
     y: int
 
 
-class SkillResource(TypedDict, total=False):
+class SkillRangeHints(TypedDict, total=False):
+    range: int
+    lt: SkillVector
+    rb: SkillVector
+
+
+class SkillResource(SkillRangeHints, total=False):
+    x: int
     mpCon: int
     hpCon: int
     damage: int
@@ -22,7 +29,11 @@ class SkillResource(TypedDict, total=False):
     mobCount: int
     bulletCount: int
     bulletConsume: int
-    range: int
+
+
+class SummonAttackRange(TypedDict, total=False):
+    r: int
+    sp: SkillVector
     lt: SkillVector
     rb: SkillVector
 
@@ -32,6 +43,8 @@ class LearnedSkill(TypedDict):
     master_level: int | None
     name: NotRequired[str]
     resource: NotRequired[SkillResource]
+    range_hints: NotRequired[SkillRangeHints]
+    summon_attacks: NotRequired[dict[str, SummonAttackRange]]
 
 
 class CharacterSnapshot(TypedDict):
@@ -64,5 +77,5 @@ def main() -> None:
     print(json.dumps(read_character(), ensure_ascii=False))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

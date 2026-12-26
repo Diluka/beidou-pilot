@@ -2,12 +2,31 @@
 local skill_ids = require("lib.v17_skill_ids")
 local M = {}
 
-local limits = {
-    [1001004] = 20, [1001005] = 20, [2001004] = 20, [2001005] = 20,
-    [3001004] = 20, [3001005] = 20, [4001344] = 20,
-    [2111002] = 30, [2121005] = 30, [2301002] = 30, [2321008] = 30,
-    [3121006] = 30, [3221005] = 30,
+-- 仅记录原版已核验的分派路径。菜单与攻击查询共用；召唤、混合效果不进入普通攻击槽。
+local area_spell = {branch = "spell_box", limit = 30, area = true}
+local arrow_skill = {branch = "arrow", limit = 20}
+local direct = {
+    [1001004] = {branch = "swing", limit = 20},
+    [1001005] = {branch = "swing", limit = 20, area = true},
+    [1311001] = {branch = "weapon_box", weapon = "spear", limit = 30, by_count = true},
+    [2001004] = {branch = "spell", limit = 20, projectile = true},
+    [2001005] = {branch = "spell", limit = 20},
+    [2201004] = {branch = "spell", limit = 30},
+    [2301005] = {branch = "spell", limit = 30, projectile = true},
+    [2111002] = area_spell, [2201005] = area_spell, [2211002] = area_spell, [2321008] = area_spell,
+    [3001004] = arrow_skill, [3001005] = arrow_skill,
+    [3111006] = {branch = "bow", limit = 30},
+    [4001344] = {branch = "claw", limit = 20},
 }
+local limits = {[2121005] = 30, [2301002] = 30, [3121006] = 30, [3221005] = 30}
+
+function M.slot(id, row)
+    local rule = direct[id]
+    if not rule then return end
+    if rule.by_count and (not row or not row.mobCount or row.mobCount < 1) then return nil, "skill_resource_unavailable" end
+    return (rule.area or rule.by_count and row.mobCount > 1) and "area" or "single"
+end
+
 local passive_bonus = {[3000002] = 15, [13000001] = 15, [4000001] = 25, [14000001] = 25}
 local adventurer_jobs = {
     [0] = true, [100] = true, [110] = true, [111] = true, [112] = true,
@@ -66,6 +85,25 @@ end
 
 local function box(xmin, ymin, xmax, ymax)
     return {kind = "rectangle", min_x = xmin, min_y = ymin, max_x = xmax, max_y = ymax}
+end
+
+-- 只对明确使用等级矩形的分支做变换。带原框时绝不按等级表覆盖读数；
+-- 旧版离线查询和旧桥没有向量，仅保留过去已核对的三个兼容结果。
+local function level_box(sid, level, row, directional)
+    local lt, rb = row.lt, row.rb
+    if lt or rb then
+        if not lt or not rb or lt.x >= rb.x or lt.y >= rb.y then return end
+        -- 原框向左，求交器以向右为正。保留上下边界不对称。
+        if directional then return box(-rb.x, lt.y, -lt.x, rb.y) end
+        if lt.x == -rb.x then return box(lt.x, lt.y, rb.x, rb.y) end
+    elseif sid == 2111002 then
+        local old = explosion_boxes[(level - 1) // 3 + 1]
+        return box(-old[1], old[2], old[1], old[3])
+    elseif sid == 2321008 then
+        return box(-400, -350, 400, 250)
+    elseif sid == 2301002 then
+        return level <= 15 and box(-250, -150, 250, 150) or box(-300, -200, 300, 200)
+    end
 end
 
 local function attack_effect(source, origin, facing, obstruction, geometry, missing)
@@ -160,7 +198,8 @@ function M.resolve(request)
             end
             return out
         end
-        local limit = limits[sid]
+        local rule = direct[sid]
+        local limit = rule and rule.limit or limits[sid]
         if not limit then
             out.reason = "insufficient_evidence"
             return out
@@ -174,43 +213,53 @@ function M.resolve(request)
             return out
         end
         out.level = level
-        if sid == 2001004 or sid == 2001005 then
+        local branch = rule and rule.branch
+        if branch == "spell" then
             out.effects[1] = attack_effect("magic_single_target", "caster", "forward",
-                sid == 2001004 and "directed_terrain" or "ignore_terrain", band(50, 300), {})
+                rule.projectile and "directed_terrain" or "ignore_terrain", band(50, 300), {})
             out.effects[1].branch = "ordinary_cast"
-        elseif sid == 1001004 or sid == 1001005 then
+        elseif branch == "weapon_box" or branch == "spell_box" or sid == 2301002 then
+            if rule and rule.weapon and weapon ~= rule.weapon then
+                out.reason = weapon and "weapon_mismatch" or "weapon_unknown"
+                if weapon then out.applicability = "not_applicable" end
+                return out
+            end
+            local row = request.resource or {}
+            local geometry = level_box(sid, level, row, branch == "weapon_box")
+            if not geometry then
+                out.reason = "skill_resource_unavailable"
+                return out
+            end
+            if branch == "weapon_box" then
+                out.effects[1] = attack_effect("melee_skill_rectangle", "caster", "mirror_x", "ignore_terrain", geometry, {})
+                out.effects[1].multiple_targets = (row.mobCount or 0) > 1
+            else
+                if sid == 2301002 then
+                    geometry = {kind = "scaled_rectangle", raw = geometry, factor = 0.6, rounding = "toward_zero"}
+                end
+                out.effects[1] = attack_effect("magic_area_rectangle", "caster", "independent", "ignore_terrain",
+                    geometry, sid == 2301002 and {"exact_scaled_boundaries"} or {})
+                out.effects[1].branch = "ordinary_cast"
+                if sid == 2301002 then out.effects[1].target_filter = "undead" end
+            end
+        elseif branch == "swing" then
             out.effects[1] = melee_range(request.weapon ~= 1322005) -- only this item was tested with both skills
-            if sid == 1001005 then out.effects[1].multiple_targets = true end
-        elseif sid == 3001004 or sid == 3001005 or sid == 4001344 then
+            if rule.area then out.effects[1].multiple_targets = true end
+        elseif branch == "arrow" or branch == "bow" or branch == "claw" then
             if not weapon then
                 out.reason = "weapon_unknown"
                 return out
             end
-            if (sid == 4001344 and weapon ~= "claw") or (sid ~= 4001344 and projectile[weapon] ~= arrow) then
+            if branch == "arrow" and projectile[weapon] ~= arrow or branch ~= "arrow" and weapon ~= branch then
                 out.applicability, out.reason = "not_applicable", "weapon_mismatch"
                 return out
             end
-            local family = sid == 4001344 and 4 or 3
+            local family = branch == "claw" and 4 or 3
             if adventurer_jobs[job] and job // 100 ~= family or cygnus_jobs[job] then
                 out.applicability, out.reason = "not_applicable", "job_mismatch"
                 return out
             end
             out.effects[1] = physical_range(request, weapon, job)
-        elseif sid == 2111002 or sid == 2321008 or sid == 2301002 then
-            local geometry
-            if sid == 2111002 then
-                local row = explosion_boxes[(level - 1) // 3 + 1]
-                geometry = box(-row[1], row[2], row[1], row[3])
-            elseif sid == 2321008 then
-                geometry = box(-400, -350, 400, 250)
-            else
-                local raw = level <= 15 and box(-250, -150, 250, 150) or box(-300, -200, 300, 200)
-                geometry = {kind = "scaled_rectangle", raw = raw, factor = 0.6, rounding = "toward_zero"}
-            end
-            out.effects[1] = attack_effect("magic_area_rectangle", "caster", "independent", "ignore_terrain",
-                geometry, sid == 2301002 and {"exact_scaled_boundaries"} or {})
-            out.effects[1].branch = "ordinary_cast"
-            if sid == 2301002 then out.effects[1].target_filter = "undead" end
         elseif sid == 2121005 then
             out.effects[1] = attack_effect("summon_instance_rectangle", "summon", "summon_target_count", "unknown",
                 box(-200, -150, 0, 30), {"summon_position_at_attack", "obstruction"})

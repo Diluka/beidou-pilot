@@ -11,6 +11,14 @@
 namespace NativeObservation {
 using BeiDouBridge::ImgNode;
 
+static void AddBox(const ImgNode& node, Value& output) {
+    std::int32_t left, top, right, bottom;
+    if (node["lt"].Vector(left, top) && node["rb"].Vector(right, bottom)) {
+        output["lt"] = Value::Object({{"x", left}, {"y", top}});
+        output["rb"] = Value::Object({{"x", right}, {"y", bottom}});
+    }
+}
+
 // The pet equipment panel accepts a fixed or percentage recovery value.
 bool PotionRestores(const std::string& dataRoot, std::uint32_t item, bool mp) {
     if (dataRoot.empty() || item < 2000000 || item >= 2030000) return false;
@@ -60,7 +68,24 @@ Value LearnedSkills(const std::string& dataRoot, const std::map<std::uint32_t, s
             std::string name;
             if (image("String/Skill.img")[key.str()]["name"].String(name) && !name.empty())
                 entry->second["name"] = name;
-            const auto row = image(group.str())["skill"][key.str()]["level"][std::to_string(level)];
+            const auto skill = image(group.str())["skill"][key.str()];
+            auto attacks = Value::Object();
+            for (const auto& action : skill["summon"]) {
+                const auto actionName = action.name();
+                if (actionName.size() <= 6 || actionName.compare(0, 6, "attack") != 0
+                    || actionName.find_first_not_of("0123456789", 6) != std::string::npos)
+                    continue;
+                const auto range = action["info"]["range"];
+                auto hints = Value::Object();
+                std::int64_t radius;
+                if (range["r"].Integer(radius)) hints["r"] = radius;
+                std::int32_t x, y;
+                if (range["sp"].Vector(x, y)) hints["sp"] = Value::Object({{"x", x}, {"y", y}});
+                AddBox(range, hints);
+                if (!hints.Members().empty()) attacks[actionName] = std::move(hints);
+            }
+            if (!attacks.Members().empty()) entry->second["summon_attacks"] = std::move(attacks);
+            const auto row = skill["level"][std::to_string(level)];
             if (row) {
                 auto resource = Value::Object();
                 for (const auto* field : {"mpCon", "hpCon", "damage", "mad", "attackCount", "mobCount", "bulletCount",
@@ -76,12 +101,17 @@ Value LearnedSkills(const std::string& dataRoot, const std::map<std::uint32_t, s
                     resource[field] = value;
                 }
                 if (resource.Type() == Value::Kind::Object) {
-                    std::int32_t left, top, right, bottom;
-                    if (row["lt"].Vector(left, top) && row["rb"].Vector(right, bottom)) {
-                        resource["lt"] = Value::Object({{"x", left}, {"y", top}});
-                        resource["rb"] = Value::Object({{"x", right}, {"y", bottom}});
-                    }
+                    std::int64_t x;
+                    if (row["x"].Integer(x)) resource["x"] = x;
+                    AddBox(row, resource);
                     entry->second["resource"] = std::move(resource);
+                } else {
+                    // Keep spatial hints visible without making malformed costs or counts look usable.
+                    auto hints = Value::Object();
+                    std::int64_t distance;
+                    if (row["range"].Integer(distance)) hints["range"] = distance;
+                    AddBox(row, hints);
+                    if (!hints.Members().empty()) entry->second["range_hints"] = std::move(hints);
                 }
             }
         }

@@ -1,11 +1,11 @@
 -- Attack geometry is distinct from navigation safety and native cast admission.
 local skill_range = require("lib.skill_range")
 local ammo = require("lib.ammo")
+local costs = require("lib.agent.condition_skills")
 local M = {}
 
 -- 原生 attack_profile 只发布逐件核对过的 V17 武器和现场形象组合。
 -- 武器类型只选候选表，仍须核对装备槽、动作组和形象，不能按编号前缀放行。
-local arrow_skills = {[3001004] = true, [3001005] = true}
 local weapon_actions = {
     [132] = {family = "mace", action_set = 1,
         ordinary = {{0, -61, 77, -9}, {-12, -55, 69, 11}, {20, -50, 94, -14},
@@ -21,11 +21,11 @@ local weapon_actions = {
         ordinary = {{51, -120, 133, 24}, {47, -122, 116, 20}, {52, -125, 120, 20},
             {36, -33, 130, -4}, {24, -46, 111, 0}},
         final = {{67, -123, 144, 23}, {10, -34, 124, -1}}},
-    [145] = {family = "bow", action_set = 3, ammo = 2060, near = {30, 65}, skills = arrow_skills,
+    [145] = {family = "bow", action_set = 3, ammo = 2060, near = {30, 65},
         ordinary = {{0, -81, 30, 5}, {0, -73, 30, 14}}},
-    [146] = {family = "crossBow", action_set = 4, ammo = 2061, near = {30, 65}, skills = arrow_skills,
+    [146] = {family = "crossBow", action_set = 4, ammo = 2061, near = {30, 65},
         ordinary = {{0, -81, 30, 5}, {0, -26, 30, -10}}},
-    [147] = {family = "swordOL", action_set = 7, ammo = 2070, near = {65}, skills = {[4001344] = true},
+    [147] = {family = "swordOL", action_set = 7, ammo = 2070, near = {65},
         ordinary = {{20, -30, 84, -15}, {12, -30, 83, -16}}},
 }
 
@@ -34,12 +34,20 @@ function M.resolve(config, character, inventory)
     if mode ~= "melee" and mode ~= "ranged" and mode ~= "skill" then
         return {status = "unknown", reason = "attack_mode_unknown"}
     end
-    local skill_id, mp_cost = tonumber(config.attack_skill_id), tonumber(config.skill_mp_cost) or 10
+    local skill_id = tonumber(config.attack_skill_id)
     if mode == "skill" then
         if not skill_id or skill_id <= 0 then return {status = "unknown", reason = "skill_id_unknown"} end
         if character.mp == nil then return {status = "unknown", reason = "mp_unknown"} end
+        local shot = M.query(skill_id, character, inventory, config.bullet_count)
+        if shot.mp_unknown then return {status = "unknown", reason = "mp_unknown"} end
+        local threshold = tonumber(config.skill_mp_cost) or shot.mp_cost or 10
+        if character.mp >= math.max(threshold, shot.mp_cost or 0) then return shot end
     end
-    local use_skill = mode == "skill" and character.mp >= mp_cost
+    return M.query(nil, character, inventory)
+end
+
+-- 查询不给动作授权，不因缺蓝偷偷换成普通攻击。资源提示不流入求交或施放兜底。
+function M.query(skill_id, character, inventory, bullet_count)
     local weapon
     if inventory and inventory.status == "ok" and inventory.checksums_valid == true
         and type(inventory.equipped) == "table" then
@@ -52,13 +60,27 @@ function M.resolve(config, character, inventory)
         end
     end
     local skills = character.skills
-    local learned = use_skill and skills and (skills[tostring(math.tointeger(skill_id))] or skills[skill_id])
+    local learned = skill_id and skills and (skills[tostring(math.tointeger(skill_id))] or skills[skill_id])
     local attack = skill_range.resolve({
-        action = use_skill and "skill" or "attack", skill_id = use_skill and skill_id or nil,
-        level = learned and learned.level or nil, weapon = weapon, job = character.job,
+        action = skill_id and "skill" or "attack", skill_id = skill_id,
+        level = learned and learned.level or nil, resource = learned and learned.resource, weapon = weapon, job = character.job,
         passives = skills, passives_complete = character.skills_complete,
     })
+    if learned then
+        local hints = learned.resource or learned.range_hints or {}
+        attack.raw = {level = learned.level, lt = hints.lt, rb = hints.rb, range = hints.range,
+            summon_attacks = learned.summon_attacks}
+        if learned.resource and learned.resource.mpCon then
+            attack.mp_cost = costs.attack_mp(character, learned.resource.mpCon)
+            attack.mp_unknown = attack.mp_cost == nil
+        end
+    end
     local effect, profile = attack.effects[1], character.attack_profile
+    if effect and effect.evidence == "melee_skill_rectangle" then
+        -- 武器已由技能分支核对；原版取等级框，不访问普通挥击动作表。
+        attack.weapon_id = weapon
+        return attack
+    end
     local actions = weapon and weapon_actions[weapon // 10000]
     if not effect or not profile or not actions or profile.weapon_id ~= weapon
         or profile.family ~= actions.family or profile.action_set ~= actions.action_set then return attack end
@@ -67,15 +89,17 @@ function M.resolve(config, character, inventory)
         g.boxes = {table.unpack(actions.ordinary)}
         -- The native type-3 path consumes final actions; keep the ordinary
         -- alternatives too until those skill records' type is directly observed.
-        if use_skill then for _, box in ipairs(actions.final) do g.boxes[#g.boxes + 1] = box end end
+        if skill_id then for _, box in ipairs(actions.final) do g.boxes[#g.boxes + 1] = box end end
         g.far_x = 0
         for _, box in ipairs(g.boxes) do g.far_x = math.max(g.far_x, box[3], -box[1]) end
         effect.obstruction = "ignore_terrain"
-    elseif g.kind == "forward_bands" and g.far_x and actions.near and actions.skills[attack.skill_id] then
+    elseif effect.evidence == "physical_projectile" and g.far_x and actions.near and attack.skill_id then
+        local row = learned.resource or {}
+        local need = row.bulletConsume or row.bulletCount or bullet_count or 1
         local available = false
         for _, item in ipairs(inventory.items or {}) do
             if item.item_id // 1000 == actions.ammo and ammo.usable(character.level, item.item_id)
-                and item.quantity >= (config.bullet_count or 1) then
+                and item.quantity >= need then
                 available = true
                 break
             end
