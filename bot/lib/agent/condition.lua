@@ -472,14 +472,17 @@ function M.step(self, ctx, state, world)
                 end
                 if not conflict and now >= (self.cooldown[option.id] or 0) then ready[#ready + 1] = option end
             end
-            local frame = {now = now, active = true, actor_id = self.actor, continuing = continuing}
+            -- 等待由本轮指令确认。没读到反馈时，只认完整空场，不把临时停顿当成空档。
+            local spare = world.monsters_complete and (order and order.phase == "wait" or not order and #world.mobs == 0)
+            local frame = {now = now, active = true, actor_id = self.actor, continuing = continuing, spare = spare}
             local choices, deferred = {}
             if allow_skill then receiver.collect(self, ctx, state, world, ready, floor, frame, choices) end
             action, deferred = M.choose(ready, active, allow_skill, frame, choices)
-            if deferred and not action then
-                io_module.event(ctx, "agent/hunt/continue", {phase = continuing, request_id = order.request_id,
+            if deferred and not action and order then
+                io_module.event(ctx, "agent/hunt/continue", {phase = continuing or order.phase, request_id = order.request_id,
                     version = order.version, target_id = target, skill_id = deferred.id,
-                    reason = "no_pressure", missing_hp = deferred.missing, mp_cost = deferred.mp_cost, max_mp = c.max_mp})
+                    reason = continuing and "no_pressure" or "no_spare_window", missing_hp = deferred.missing,
+                    mp_cost = deferred.mp_cost, max_mp = c.max_mp})
             end
             -- 交接时执行体会暂停。不能把这次暂停当成新的空档，沿用已撤销的求助。
             if action and action.kind == "skill" and (continuing or action.protection) then self.interrupted = true end

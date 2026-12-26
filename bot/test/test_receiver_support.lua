@@ -243,13 +243,31 @@ for _, change in ipairs({
     function(o) o.request_id = "previous" end,
     function(_, c) c.scene_generation = 3 end,
     function(_, c) c.phase = "blocked" end,
-    function() ctx.game.scene.monsters = {} end,
+    function() ctx.game.scene.monsters_complete = false end,
+    function(o) o.phase = "paused"; o.reason = "coord_hold" end,
     function() state.sessions["agent:combat"].session_id = "replacement" end,
     function() ctx.shared.read(protocol.state_topic("combat")).value = nil end,
 }) do
     change(fighting())
-    cast(heal)
+    skip("没看到正在出手，不能据此断定没有战斗机会")
 end
+order = fighting()
+order.phase = "paused"
+actor.party.member_ids[3] = 31
+ctx.game.scene.players[2] = {character_id = 31, x = 800, y = -200}
+report(999, nil, nil, "499 500 5 50")
+skip("地铁交接时两人各缺 1 HP，停手不等于有空")
+order.phase = "wait"
+assert(step(0.6) and step() and shots[1] == heal, "相同缺口下，已确认等待才有空档")
+order = fighting()
+order.phase = "wait"
+assert(step() and plan.exclusive)
+order.phase = "fight"
+skip("交还时已有战斗，新动作必须重查")
+order = fighting()
+order.phase = "paused"
+report(350, "0 pressure")
+cast(heal)
 order, combat, move = fighting()
 order.phase, move.phase = "travel", "executing"
 skip("正在赶路时不抢微量恢复")
@@ -306,6 +324,7 @@ order.scope_seq = 2
 move.phase, move.reason, move.scope_seq = "executing", "finishing_edge", 1
 skip("分区变化但明确还在收尾，不为支援抢断")
 move.reason = nil
+report(350, "0 pressure")
 assert(step(0.6) and step() and shots[1] == heal, "旧分区行走不能续期")
 fighting()
 actor.hp = 700

@@ -112,7 +112,7 @@ function M.choose(frame, actions)
             row.preferred = hint ~= nil and hint.id == action.id and hint.observed <= frame.now and frame.now < hint.deadline
             opportunities(row, used, groups)
             if row.total == 0 then row.reason = row.uncertain or "no_effect"
-            elseif frame.continuing and action.recovery and not action.protection and not row.urgent and not row.damage then
+            elseif not frame.spare and action.recovery and not action.protection and not row.urgent and not row.damage then
                 -- 有效行动有打断成本，单看缺口无法证明需要抢救。攻击自带的恢复没有这笔成本。
                 row.reason = "continue_hunt"
                 plan.deferred = action

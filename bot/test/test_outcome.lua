@@ -57,7 +57,7 @@ local function count(line, pattern) return select(2, line:gsub(pattern, "")) end
 local line = sample(10)
 assert(has(line, '"max_hp":900') and has(line, '"max_mp":550') and has(line, '"buff_stats":[]'))
 ctx.tick.time = 10.2
-local frame, choices = {now = ctx.tick.time, actor_id = actor.id, active = true}, {}
+local frame, choices = {now = ctx.tick.time, actor_id = actor.id, active = true, spare = true}, {}
 receiver.collect(plan, ctx, manager, world, {}, 0.3, frame, choices)
 local action = assert(require("lib.agent.condition").choose({}, {}, true, frame, choices))
 action.sent = ctx.tick.time
