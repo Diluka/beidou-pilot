@@ -137,6 +137,23 @@ class SupportTest(IsolatedAsyncioTestCase):
         check(5, "- - - - -")
         self.assertEqual(hard.read_bytes(), b"hold\n")
 
+    async def test_pressure_follows_only_the_injured_hunt_sample(self):
+        hunt = dict(activity="hunt", **HP)
+        for seq, support, suffix in ((1, dict(**hunt, pressure=True), " pressure"), (2, hunt, "")):
+            self.publish(seq, support)
+            self.report["peers"] = [teammate(seq, **support)]
+            await self.link.pump()
+            self.assertEqual(self.sent["payload"]["support"], support)
+            header = f"v1 {SESSION} 7 42 4 99 2 {seq} {NOW + 2500}\n"
+            line = f"peer 8 {OTHER} 9 3 {seq} {NOW - 500} {NOW + 2000} -1 6 hunt 12 80 0 0 -"
+            self.assertEqual(self.file.read_bytes(), f"{header}{line}{suffix}\n".encode("ascii"))
+
+        self.publish(3, dict(**hunt, pressure=1))
+        self.report["peers"] = [teammate(3, **hunt, pressure=1)]
+        await self.link.pump()
+        self.assertEqual(self.sent["payload"]["support"], hunt)
+        self.assertEqual(self.file.read_bytes(), b"")
+
     async def test_five_distinct_peers_or_no_projection(self):
         members = [7, 8, 9, 10, 11, 12]
         peers = []
@@ -165,6 +182,13 @@ class SupportTest(IsolatedAsyncioTestCase):
         self.assertTrue(validate_event("state.update", event, options)["ok"])
         for change in (
             dict(activity="unknown"),
+            dict(pressure=False),
+            dict(pressure=None),
+            dict(pressure=1),
+            dict(pressure="true"),
+            dict(pressure=True, activity="idle"),
+            dict(pressure=True, activity="busy"),
+            dict(pressure=True, hp=80),
             dict(secret=True),
             dict(hp=0),
             dict(hp=True),
@@ -196,7 +220,7 @@ class SupportTest(IsolatedAsyncioTestCase):
             with self.subTest(change=change):
                 event["payload"]["support"] = {"activity": "hunt", **HP, **change}
                 self.assertEqual(validate_event("state.update", event, options)["code"], "invalid_payload")
-        for invalid in (None, {}, {"activity": "idle", "hp": 10}):
+        for invalid in (None, {}, {"activity": "idle", "hp": 10}, {"activity": "hunt", "pressure": True}):
             event["payload"]["support"] = invalid
             self.assertFalse(validate_event("state.update", event, options)["ok"])
 

@@ -24,6 +24,30 @@ assert(not own().states)
 c.mp = nil
 assert(not own().hp)
 c.mp = 0
+-- 本人两次独立上报均处于自保区且仍在损血；不是施法者拿自己的吃药线看别人。
+ctx.state.support_activity, sample.request_id = "hunt", "one"
+local request = {kind = "hunt", request_id = "one", hp_floor = 0.3}
+ctx.state.agent_manager = {active_request = request}
+local function observe(hp, now)
+    sample.sample_seq, ctx.tick.time, c.hp = sample.sample_seq + 1, now, hp
+    return own().pressure
+end
+assert(not observe(60, 1) and not own().pressure)
+assert(not observe(59, 1.5) and observe(45, 2) and not observe(46, 3) and not observe(46, 4))
+assert(not observe(35, 7))
+sample.request_id, request.request_id = "two", "two"
+assert(not observe(34, 8))
+sample.party_generation = 2
+assert(not observe(33, 9))
+c.max_hp = 150
+assert(not observe(22, 10))
+ctx.state.support_activity = "busy"
+assert(not observe(21, 11))
+ctx.state.support_activity = "hunt"
+assert(not observe(80, 12) and observe(60, 13))
+assert(not observe(130, 14) and not observe(30, 15))
+sample.party_generation, ctx.state.support_activity, c.hp, c.max_hp = 1, "idle", 112, 112
+ctx.state.agent_manager = nil
 local function read(text, now, wall)
     local f = assert(io.open(root .. "/support.conf", "wb"))
     assert(f:write(text))
@@ -41,6 +65,11 @@ assert(p and p.missing_hp == 30 and p.mp == 0 and p.activity == "hunt" and p.x =
 assert(p.session_id == "teammate" and p.party_generation == 3 and p.scene_generation == 9)
 assert(p.states['buff:PAD'].remaining_ms == 58900 and p.states['disease:SEAL'].disease)
 assert(report.peers['32'].reason == "not_visible")
+assert(not p.pressure and read(view("0 pressure")).peers['30'].pressure)
+assert(read(view("0 pressure", "100 100 8 123")).reason == "invalid")
+assert(read(view("0 pressure", "- - - -")).reason == "invalid")
+assert(read((view("0 pressure"):gsub("hunt", "busy"))).reason == "invalid")
+assert(read(view("0 other")).reason == "invalid")
 assert(read(view("0", "100 100 8 123")).peers['30'].missing_hp == 0)
 p = read(view("-", "- - - -")).peers['30']
 assert(not p.states and not p.missing_hp)

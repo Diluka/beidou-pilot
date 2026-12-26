@@ -84,7 +84,8 @@ local function snapshot(ctx, world, sample, report, battle, wall)
     local fact = {request_id = sample.request_id, goal_id = sample.goal_id, character_id = sample.character_id,
         map_id = world.map_id, scene_generation = world.scene_generation, party_id = sample.party_id,
         party_generation = sample.party_generation, at = now, wall = wall}
-    local heal, bless = M.outgoing(ctx, plan, request)
+    -- 缺血与求助都不是落点。施法者只在相遇时按双端实际范围评估恢复，不能借此引导走位或转场。
+    local _, bless = M.outgoing(ctx, plan, request)
     if bless and improvement(bless, states(ctx.game.character)) == nil then bless = nil end
     local count, lifetime, trace = 0, 0
     -- shared 只支持 1 KiB 的浅表；一份事实原子替换全部队友，技能成本和等级只传一次。
@@ -108,11 +109,8 @@ local function snapshot(ctx, world, sample, report, battle, wall)
                 fact["layer" .. i] = source.platform
                 if source.activity == "hunt" and source.counts[tostring(source.platform)] then fact["active" .. i] = true end
             end
-            local target = {kind = "party", present = true, hp = peer.hp, observed_ms = peer.observed_ms}
-            if heal and peer.states and (peer.missing_hp or 0) > 0 and capabilities.matches(heal.action.effects[1], target) then
-                fact["heal" .. i] = true
-            end
             if bless then
+                local target = {kind = "party", present = true, hp = peer.hp, observed_ms = peer.observed_ms}
                 local gain = improvement(bless, peer.states)
                 if gain == nil then bless = nil
                 elseif gain and capabilities.matches(bless.action.effects[1], target) then fact["bless" .. i] = true end
@@ -122,12 +120,11 @@ local function snapshot(ctx, world, sample, report, battle, wall)
         end
     end
     if lifetime <= 0 then return end
-    if heal then fact.heal, fact.heal_mp, fact.heal_ms = heal.level, heal.mp, heal.mp_discount_ms end
     if bless then
         fact.bless, fact.bless_mp, fact.bless_ms = bless.level, bless.mp, bless.mp_discount_ms
         for _, effect in ipairs(bless.action.effects) do fact[effect.stat] = effect.strength.value end
     end
-    if fact.heal_ms or fact.bless_ms then fact.discount = discount(states(ctx.game.character)) end
+    if fact.bless_ms then fact.discount = discount(states(ctx.game.character)) end
     return fact, lifetime, trace
 end
 
@@ -207,7 +204,6 @@ function M.read(goal, env, world)
         local entry = allowed and level and (c.skills[tostring(id)] or c.skills[id])
         return entry and entry.level == level and c.mp >= mp
     end
-    local heal = learned(HEAL, f.heal, f.heal_mp) and not active["disease:ZOMBIFY"]
     local bless = learned(BLESS, f.bless, f.bless_mp)
     if bless then
         for stat in pairs(skills.rule(BLESS).effects) do
@@ -228,9 +224,6 @@ function M.read(goal, env, world)
             end
             local row = {id = id, x = p.x, y = p.y, platform = platform, active = platform ~= nil and f["active" .. i] == true,
                 offers = {}}
-            if heal and f["heal" .. i] then
-                add(row, x, y, "restore_hp", HEAL, f.heal, math.min(ttl, f.heal_ms or ttl) - elapsed, f.heal_mp)
-            end
             if bless and f["bless" .. i] then
                 add(row, x, y, "attribute", BLESS, f.bless, math.min(ttl, f.bless_ms or ttl) - elapsed, f.bless_mp)
             end

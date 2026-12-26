@@ -80,8 +80,9 @@ local function report(hp, states, session, other_vitals, max_hp)
             hp, max_hp or 1000, states or "0")
     local other = ctx.game.scene.players[2]
     if other then
-        text = text .. ("peer 31 other 7 2 88 %d %d %d %d hunt %s WDEF,0,40,2001003,60000\n")
-            :format(ms - 100, ms + 2400, other.x, other.y, other_vitals or "500 500 5 50")
+        text = text .. ("peer 31 other 7 2 88 %d %d %d %d hunt %s %s\n")
+            :format(ms - 100, ms + 2400, other.x, other.y, other_vitals or "500 500 5 50",
+                other.states or "WDEF,0,40,2001003,60000")
     end
     write("support.conf", text)
 end
@@ -177,6 +178,24 @@ setup(heal)
 report(1000)
 skip("无怪、双方满血")
 
+-- 给空档施法一次机会。冷却结束后只见同一缺口，不能把新序号当作新收益。
+for _, change in ipairs({"loss", "pressure", "session"}) do
+    setup(heal)
+    report(400)
+    cast(heal)
+    outcome(400, "0", "unchanged")
+    for _ = 1, 4 do
+        clock, ctx.state.coordination.sample_seq = clock + 1, ctx.state.coordination.sample_seq + 1
+        report(400)
+        assert(not step() and protocol.active_time(ctx) and #shots == 1, "同样的缺口没有观察到净变化")
+    end
+    assert(clock > plan.cooldown[heal])
+    clock, ctx.state.coordination.sample_seq = clock + 1, ctx.state.coordination.sample_seq + 1
+    report(change == "loss" and 350 or 400, change == "pressure" and "0 pressure" or "0",
+        change == "session" and "new" or nil)
+    assert(step() and step() and #shots == 2 and shots[2] == heal, change)
+end
+
 -- 地铁实测单人缺 1 HP 也会申请独占。沿用真实主控选择、短租约和输入，仅替换执行体反馈。
 local function fighting()
     setup(heal)
@@ -204,25 +223,68 @@ skip("微量治疗不能为了申请独占先打断交战")
 assert(not plan.exclusive and not plan.pending and not plan.receiving)
 ctx.state.coordination.sample_seq = 9
 report(350)
-assert(step(0.6) and step() and shots[1] == heal, "同场损血扩大，不能沿用上拍让行")
+assert(not step(0.6) and not plan.exclusive, "一个缺口再大也不是对方发出的求助")
+report(350, "0 pressure")
+assert(step(0.6) and step() and shots[1] == heal and plan.report.support.pressure)
+order, combat, move = fighting()
+report(350, "0 pressure")
+assert(step() and plan.exclusive)
+combat.phase = "paused"
+ctx.state.coordination.sample_seq = 9
+report(350)
+skip("交接期间撤销求助，暂停不是新空档")
+fighting()
+peer.x = actor.x + 301
+report(350, "0 pressure")
+peer.x = actor.x + 25
+skip("本端见到不够，求助者实读也必须入框")
 for _, change in ipairs({
     function(o) o.version = 9 end,
     function(o) o.request_id = "previous" end,
     function(_, c) c.scene_generation = 3 end,
     function(_, c) c.phase = "blocked" end,
-    function() ctx.game.scene.monsters = {} end,
+    function() ctx.game.scene.monsters_complete = false end,
+    function(o) o.phase = "paused"; o.reason = "coord_hold" end,
     function() state.sessions["agent:combat"].session_id = "replacement" end,
     function() ctx.shared.read(protocol.state_topic("combat")).value = nil end,
 }) do
     change(fighting())
-    cast(heal)
+    skip("没看到正在出手，不能据此断定没有战斗机会")
 end
+order = fighting()
+order.phase = "paused"
+actor.party.member_ids[3] = 31
+ctx.game.scene.players[2] = {character_id = 31, x = 800, y = -200}
+report(999, nil, nil, "499 500 5 50")
+skip("地铁交接时两人各缺 1 HP，停手不等于有空")
+order.phase = "wait"
+assert(step(0.6) and step() and shots[1] == heal, "相同缺口下，已确认等待才有空档")
+order = fighting()
+state.coord = {live = {phase = "hold"}, scope_seq = 2}
+ctx.game.scene.monsters = {}
+ctx.shared.read(require("lib.agent.hunt_order").TOPIC).value = nil
+skip("交接中指令先过期，空场也不能擅自开槽")
+order = fighting()
+state.coord = {live = {phase = "active"}, scope_seq = 2}
+order.phase, order.scope_seq = "wait", 1
+skip("旧分区等待不能代表新分区有空")
+order.scope_seq = 2
+assert(step(0.6) and step() and shots[1] == heal, "当前分区等待可重评")
+order = fighting()
+order.phase = "wait"
+assert(step() and plan.exclusive)
+order.phase = "fight"
+skip("交还时已有战斗，新动作必须重查")
+order = fighting()
+order.phase = "paused"
+report(350, "0 pressure")
+cast(heal)
 order, combat, move = fighting()
 order.phase, move.phase = "travel", "executing"
 skip("正在赶路时不抢微量恢复")
 order, combat, move = fighting()
 move.phase, move.can_redirect = "executing", false
-report(350)
+report(350, "0 pressure")
 skip("原移动尚未交还时不申请技能独占")
 move.can_redirect = true
 assert(step(0.6) and step() and shots[1] == heal)
@@ -273,13 +335,17 @@ order.scope_seq = 2
 move.phase, move.reason, move.scope_seq = "executing", "finishing_edge", 1
 skip("分区变化但明确还在收尾，不为支援抢断")
 move.reason = nil
+report(350, "0 pressure")
 assert(step(0.6) and step() and shots[1] == heal, "旧分区行走不能续期")
 fighting()
 actor.hp = 700
+skip("本人和队友都有普通缺口，不能叠加成求助")
+fighting()
+actor.hp = 500
 cast(heal)
 fighting()
 actor.max_mp, actor.mp = 30, 30
-report(350)
+report(350, "0 pressure")
 cast(heal)
 fighting()
 actor.job = 232
@@ -287,12 +353,15 @@ actor.buffs = {{stat = "INFINITY", value = 1, remaining_ms = 10000}}
 skip("免蓝不免打断，单个最小生命单位不能抢走交战窗口")
 ctx.state.coordination.sample_seq = 9
 report(900)
-assert(step(0.6) and step() and shots[1] == heal)
+assert(not step(0.6) and not plan.exclusive, "免蓝也有停手成本")
 fighting()
 actor.party.member_ids[3] = 31
 ctx.game.scene.players[2] = {character_id = 31, x = 800, y = -200}
 report(999, nil, nil, "300 500 5 50")
-assert(step() and step() and shots[1] == heal, "同一技能有其他实质受益人")
+skip("多人缺口不等于求助")
+report(999, "0 pressure", nil, "300 500 5 50")
+assert(step(0.6) and step() and shots[1] == heal, "可见求助触发的施法仍保留所有接收者")
+assert(plan.receiving.receivers[30] and plan.receiving.receivers[31])
 
 setup(heal)
 report(350)
@@ -334,6 +403,22 @@ for reason, change in pairs({
 end
 
 local covered = "WDEF,0,20,2301004,60000;MDEF,0,20,2301004,60000;ACC,0,20,2301004,60000;AVOID,0,20,2301004,60000"
+-- A 的净变化持续为零，B 新缺血。不能因 A 凑足两人，使恢复压过本人缺少的祝福。
+setup(heal)
+actor.party.member_ids[3] = 31
+ctx.game.scene.players[2] = {character_id = 31, x = 800, y = -200, states = covered}
+report(400, covered)
+cast(heal)
+outcome(400, covered, "unchanged")
+for _ = 1, 2 do
+    clock, ctx.state.coordination.sample_seq = clock + 1, ctx.state.coordination.sample_seq + 1
+    report(400, covered)
+    assert(not step())
+end
+actor.skills[tostring(bless)] = {level = 20, resource = {mpCon = 24}}
+clock, ctx.state.coordination.sample_seq = clock + 1, ctx.state.coordination.sample_seq + 1
+report(400, covered, nil, "499 500 5 50")
+assert(step() and step() and shots[2] == bless and plan.report.last.basis == "personal", "旧缺口不得参与计分")
 -- 同一维护窗口：仅队友生命和已有状态变化，本人缺祝福。用真实选择、放键重查与提交路径。
 local function compete(hp, states)
     setup(heal)
@@ -346,21 +431,21 @@ for _, hp in ipairs({1000, 999}) do
         "微量恢复不能绕过本人防护的比较")
     if hp == 999 then assert(plan.report.last.compared_id == heal and plan.report.last.basis == "personal") end
 end
-compete(350, covered)
+compete(350, covered .. " pressure")
 cast(heal)
-assert(plan.report.last.compared_id == bless and plan.report.last.basis == "health_floor")
+assert(plan.report.last.compared_id == bless and plan.report.last.basis == "recovery_pressure")
 for _, boundary in ipairs({{0.3, 600}, {0.8, 800}}) do
     local requested, hp = table.unpack(boundary)
     compete(hp, covered)
     state.active_request.hp_floor = requested
-    cast(heal)
+    assert(step() and step() and shots[1] == bless, "本人的保护线不能替队友判断风险")
     compete(hp + 1, covered)
     state.active_request.hp_floor = requested
     assert(step() and step() and shots[1] == bless and plan.report.last.basis == "personal")
 end
 for _, hp in ipairs({350, 999, 600}) do
     setup(heal)
-    report(hp)
+    report(hp, hp ~= 999 and "0 pressure" or "0")
     write("config.conf", "manage_coordination=1\nmanage_buffs=1\nmanage_buff_items=1\n")
     config.refresh(root)
     ctx.game.inventory.items = {{inventory_type = 2, item_id = 2002003, quantity = 2, slot = 1}}
@@ -376,19 +461,25 @@ for _, hp in ipairs({350, 999, 600}) do
             report(999)
         end
         assert(step() and used == 2002003 and #shots == 0 and not plan.exclusive and not plan.receiving)
-        assert(plan.report.last.compared_id == heal and plan.report.last.basis == "personal")
+        if hp == 600 then
+            assert(not plan.report.last.compared_id, "撤销求助后不以独占造成的暂停为由重提")
+        else
+            assert(plan.report.last.compared_id == heal and plan.report.last.basis == "personal")
+        end
     end
 end
 compete(350, "0")
-cast(heal) -- 已到保护线，不能用更高的祝福人数替代。
+cast(bless) -- 没有求助，不把普通缺口当作风险。
+compete(350, "0 pressure")
+cast(heal)
 compete(999, "0")
 cast(bless) -- 同一祝福覆盖本人和队友，只交一次，保留接收端核验。
 compete(999, covered)
 assert(step() and not protocol.active_time(ctx))
 ctx.state.coordination.sample_seq = 9
-report(350, covered)
+report(350, covered .. " pressure")
 assert(step() and shots[1] == heal and plan.receiving, "放键期间恶化必须重选")
-compete(350, covered)
+compete(350, covered .. " pressure")
 assert(step() and not protocol.active_time(ctx))
 write("support.conf", "")
 assert(step() and shots[1] == bless and not plan.receiving, "失联不执行旧支援，保留自主维护")

@@ -49,7 +49,7 @@ local function result(self, ctx, action, before, after, status)
     local event = {id = action.id, level = action.level, status = status, target_id = before.id,
         session_id = before.session_id, sequence = before.sequence, hp_before = before.hp, missing_hp = before.missing_hp,
         hp_after = after and after.hp, after_sequence = after and after.sequence, chance = action.chance,
-        dispatched = action.dispatched,
+        dispatched = action.dispatched, pressure = before.pressure, protection = action.protection,
         disease = before.cleanses and next(before.cleanses), attribution = "unknown"}
     if before.changed_max_hp then
         event.reason, event.max_hp_before, event.changed_max_hp = "max_hp_changed", before.max_hp, before.changed_max_hp
@@ -98,6 +98,11 @@ function M.check(self, ctx, state, world)
             result(self, ctx, action, before, p, status)
             outcome.result(state.sampling, action, before, p, status)
             -- 同一笔未证实的需求不能立刻再提交。随机失败可依据后续新样本重新评估。
+            if status == "unchanged" and action.assist_kind == "restore_hp" and p.hp == before.hp then
+                -- 没有可见净变化，不推断技能失败。只记本轮该人的同一个缺口，不给别的对象降权。
+                self.flat_recovery = self.flat_recovery or {}
+                self.flat_recovery[id] = p
+            end
             if status ~= "observed" then
                 self.cooldown[action.id] = math.max(self.cooldown[action.id] or 0, ctx.tick.time + 2.5)
             end
@@ -107,7 +112,7 @@ function M.check(self, ctx, state, world)
     if not next(action.receivers) then self.receiving = nil end
 end
 
-local function offer(scene, cap, option)
+local function offer(scene, cap, option, flat)
     local predicted = prediction.predict(scene, {kind = "cast", capability = cap})
     local recipients = {}
     for i, branch in ipairs(predicted.effects) do
@@ -131,10 +136,14 @@ local function offer(scene, cap, option)
                         if dx <= box.min_x or dx >= box.max_x or dy <= box.min_y or dy >= box.max_y then
                             row.status = "unknown"
                         else
+                            -- 仍列入同次施法的回读名单，但不拿未变的普通缺口抬高本次收益。
+                            if branch.kind == "restore_hp" and flat and flat[p.id] and not p.pressure then
+                                row.unchanged = true
+                            end
                             recipients[p.id] = {id = p.id, session_id = p.session_id, scene_generation = p.scene_generation,
                                 party_generation = p.party_generation, sequence = p.sequence, observed_ms = p.observed_ms,
                                 hp = p.hp, max_hp = p.max_hp, missing_hp = p.missing_hp, activity = p.activity,
-                                cleanses = row.cleanses}
+                                pressure = p.pressure, cleanses = row.cleanses}
                         end
                     end
                 end
@@ -156,7 +165,20 @@ end
 -- 只产生候选，不在这里决定是否抢占本人的维护窗口。属性冲突对自用路径同样有效。
 function M.collect(self, ctx, state, world, ready, floor, frame, choices)
     local scene = M.observe(ctx, world, state.active_request)
+    -- 冷却期间也用新报告核对，遇间断、换人、换轮或生命变化就丢弃，不能靠本机重读续期。
+    for id, last in pairs(self.flat_recovery or {}) do
+        local p = scene and scene.by_id[id]
+        if p and p.session_id == last.session_id and p.party_generation == last.party_generation
+            and p.scene_generation == last.scene_generation and p.hp == last.hp and p.max_hp == last.max_hp
+            and p.sequence >= last.sequence and p.observed_ms >= last.observed_ms and p.observed_ms < last.expires_ms
+            and self.recovery_request == scene.request_id and self.recovery_party == scene.party_generation then
+            self.flat_recovery[id] = p
+        else
+            self.flat_recovery[id] = nil
+        end
+    end
     if not scene then return end
+    self.recovery_request, self.recovery_party = scene.request_id, scene.party_generation
     local options = {}
     for i, option in ipairs(ready) do if option.kind == "skill" then options[option.id] = i end end
     for key, entry in pairs(ctx.game.character.skills) do
@@ -166,29 +188,32 @@ function M.collect(self, ctx, state, world, ready, floor, frame, choices)
             local first = cap.dispatchable and cap.action.effects[1]
             local at = options[id]
             if first and first.target == "self_and_party" and first.geometry and (first.kind ~= "attribute" or at) then
-                local action, projection = offer(scene, cap, ready[at])
+                local action, projection = offer(scene, cap, ready[at], self.flat_recovery)
                 if projection == "conflict" then
                     ready[at] = false
                 elseif action and not self.receiving then
-                    -- 没有被选为受益人的队员不计入；同一次恢复也可能对本人有价值。
-                    local rescue = false
-                    if action.assist_kind == "restore_hp" and scene.actor.max_hp then
-                        local missing = scene.actor.max_hp - scene.actor.hp
-                        local room = missing / scene.actor.max_hp
-                        rescue = scene.actor.hp <= floor * scene.actor.max_hp
-                        for _, p in pairs(action.receivers) do
-                            if p.hp <= floor * p.max_hp then rescue = true end
+                    local recovery = action.assist_kind == "restore_hp"
+                    if recovery then
+                        -- 只在双方位置都入框之后判断。不能把施法者的用药线套给队友。
+                        local actor = scene.actor
+                        local own = actor.max_hp and actor.hp <= floor * actor.max_hp
+                        local fresh, missing, pressure = false, 0
+                        for target, p in pairs(action.receivers) do
+                            pressure = pressure or p.pressure
+                            fresh = fresh or not (self.flat_recovery and self.flat_recovery[target])
                             missing = missing + p.missing_hp
-                            room = room + p.missing_hp / p.max_hp
                         end
-                        if frame.continuing and not rescue then action.room, action.missing = room, missing end
+                        action.protection = own and "health_floor" or pressure and "recovery_pressure" or nil
+                        action.missing = missing
+                        if not action.protection and (not fresh or self.interrupted) then goto next_skill end
                     end
                     choices[#choices + 1] = {frame = frame, id = tostring(id), slots = {"condition", "skill"}, safe = true,
                         permitted = true, feasible = true, prediction = projection, action = action,
-                        rescue = rescue, room = action.room, missing = action.missing}
+                        protection = action.protection, recovery = recovery}
                 end
             end
         end
+        ::next_skill::
     end
     for i = #ready, 1, -1 do if not ready[i] then table.remove(ready, i) end end
 end

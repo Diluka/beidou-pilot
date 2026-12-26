@@ -19,6 +19,7 @@ type State = Scene & {
   support?: {
     activity: "hunt" | "idle" | "busy";
     hp?: number; max_hp?: number; mp?: number; max_mp?: number;
+    pressure?: true;
     states?: { stat: string; disease: boolean; value?: number; source?: number; remaining_ms?: number }[];
   };
   battlefield?: {
@@ -137,11 +138,13 @@ function int32(x: unknown): x is number {
 }
 
 export function validSupport(value: unknown) {
-  if (!record(value) || !only(value, "activity", "hp", "max_hp", "mp", "max_mp", "states") ||
+  if (!record(value) || !only(value, "activity", "hp", "max_hp", "mp", "max_mp", "states", "pressure") ||
       !oneOf(value.activity, ["hunt", "idle", "busy"])) return false;
   const { hp, max_hp, mp, max_mp, states } = value;
-  if (["hp", "max_hp", "mp", "max_mp"].some(key => key in value) &&
-      (!int32(hp) || !int32(max_hp) || !int32(mp) || !int32(max_mp) || hp <= 0 || hp > max_hp || mp < 0 || mp > max_mp)) return false;
+  if (["hp", "max_hp", "mp", "max_mp", "pressure"].some(key => key in value)) {
+    if (!int32(hp) || !int32(max_hp) || !int32(mp) || !int32(max_mp) || hp <= 0 || hp > max_hp || mp < 0 || mp > max_mp) return false;
+    if ("pressure" in value && (value.pressure !== true || value.activity !== "hunt" || hp >= max_hp)) return false;
+  }
   if (!("states" in value)) return true;
   if (!Array.isArray(states) || states.length > 32) return false;
   const seen = new Set<string>();

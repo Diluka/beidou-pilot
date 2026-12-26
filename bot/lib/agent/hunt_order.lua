@@ -35,14 +35,16 @@ function M.continuation(ctx, state, world)
         end
         if order.phase == "travel" or order.phase == "scout" then return "travel", order end
     end
-    if order.phase ~= "fight" or not world.monsters_complete then return end
+    -- 无法确认执行反馈也要交还当前指令，避免交接停顿被误作等待。
+    if order.phase ~= "fight" or not world.monsters_complete then return nil, order end
     local fight = feedback("combat")
-    if not fight or fight.phase ~= "engaged" and fight.phase ~= "positioning" then return end
+    if not fight or fight.phase ~= "engaged" and fight.phase ~= "positioning" then return nil, order end
     for _, mob in ipairs(world.mobs or {}) do
         if mob.object_id == fight.target_id and mob.active ~= false and mob.hp_percent ~= 0 then
             return fight.phase, order, mob.object_id
         end
     end
+    return nil, order
 end
 
 function M.read(state, task, world, env)

@@ -1,4 +1,5 @@
 -- 仅报告本端实读和当前可用的队友事实。不发布许可、技能意图或分区建议。
+local defaults = require("defaults")
 local effects = require("lib.observation.effects")
 local M = {}
 
@@ -17,11 +18,30 @@ end
 
 function M.local_state(ctx, world, sample)
     local c = ctx.game.character
+    local last = ctx.state.recovery_sample
+    ctx.state.recovery_sample = nil
     if sample.policy ~= "auto" or sample.party_status ~= "joined" or not world.ready or not c
         or c.id ~= sample.character_id or c.hp == 0 then return end
     local result = {activity = ctx.state.support_activity}
     if c.hp and c.max_hp and c.mp and c.max_mp and c.hp > 0 and c.hp <= c.max_hp and c.mp >= 0 and c.mp <= c.max_mp then
         result.hp, result.max_hp, result.mp, result.max_mp = c.hp, c.max_hp, c.mp, c.max_mp
+        -- 只在实际发布时观察自己。首次跨过吃药线不能代表自救不足；不等同伴回复，也不改变用药。
+        local request = ctx.state.agent_manager and ctx.state.agent_manager.active_request
+        if result.activity == "hunt" and request and request.kind == "hunt" and request.hp_floor
+            and sample.request_id and request.request_id == sample.request_id and c.hp < c.max_hp * defaults.pot_hp / 100 then
+            local now = ctx.tick.time
+            if last and last.request == sample.request_id and last.scene == world.scene_generation
+                and last.map == world.map_id and last.actor == c.id and last.party == sample.party_id
+                and last.generation == sample.party_generation and last.maximum == c.max_hp
+                and last.seq + 1 == sample.sample_seq and now > last.at and now - last.at < 2.5
+                -- 同样一段净损失再来一次就会触及本人停猎线。微小波动不等于需要救援。
+                and c.hp < last.hp and c.hp - (last.hp - c.hp) <= c.max_hp * request.hp_floor then
+                result.pressure = true
+            end
+            ctx.state.recovery_sample = {request = sample.request_id, scene = world.scene_generation, map = world.map_id,
+                actor = c.id, party = sample.party_id, generation = sample.party_generation, maximum = c.max_hp,
+                seq = sample.sample_seq, at = now, hp = c.hp}
+        end
     end
     local observed = effects.states(c)
     if observed then
@@ -69,6 +89,8 @@ local function states(text, age)
 end
 
 local function peer(row, wall, expiry)
+    local pressure = row:match("^(.+) pressure$")
+    row = pressure or row
     local f = fields(row, 16)
     if not f or f[1] ~= "peer" or not f[3]:match("^[%w_.:-]+$")
         or f[11] ~= "idle" and f[11] ~= "hunt" and f[11] ~= "busy" then return end
@@ -84,6 +106,10 @@ local function peer(row, wall, expiry)
         if not p.hp or not p.max_hp or not p.mp or not p.max_mp or p.hp <= 0 or p.hp > p.max_hp
             or p.mp < 0 or p.mp > p.max_mp then return end
         p.missing_hp = p.max_hp - p.hp
+    end
+    if pressure then
+        if p.activity ~= "hunt" or not p.missing_hp or p.missing_hp == 0 then return end
+        p.pressure = true
     end
     p.states = states(f[16], wall - p.observed_ms)
     return p
