@@ -231,7 +231,7 @@ flows:
       - {id: offline, kind: outcome, name: 没有可信的实时分区, summary: 分清未启动、停止、心跳过期与读取失败，不沿用旧范围。}
       - {id: policy, kind: decision, name: 查看自动分工或手动指定战术, summary: 查看建议范围和调整原因。确认建议不代表入区。, notes: 新队伍默认自动。全员支持时只建议换场方向，旧端混队保持原分区。先用等宽积累基线，再按实收、压力、可达性及往返成本评估。手选固定等宽或经验优先执行硬范围，自由则撤约。建议与硬分区切换时重新签约并分开评价，旧名册不能改新队伍。}
       - {id: free, kind: outcome, name: 自由行动, summary: 撤销旧分工，不替队友重发狩猎请求。}
-      - {id: group, kind: decision, name: 同队同图的狩猎角色都确认了吗, concept: hunt.coordination, summary: 核实成员、停手确认、分配和本次租期。只有硬范围要求实际到位。}
+      - {id: group, kind: decision, name: 同队同图的狩猎角色都确认了吗, concept: hunt.coordination, summary: 核实成员、停手确认、分配和本次租期。只有硬范围要求实际到位。, notes: 资格短暂缺失，撤约并暂停展示。其余人身份和游戏名册未变时，须经两路至少间隔一秒的有效观察才认定参与者减少。原班人马及时恢复只保留手选偏好，旧授权及旧页面引用不能重用。换名册、换任务不继承。}
       - {id: reason, kind: outcome, name: 查看未参与或等待的原因, summary: 区分主控观察过期、未组队、人数不足、正在入区和已解除。}
       - {id: active, kind: outcome, name: 查看各自的建议或责任区, summary: 区分建议已确认和分区已到位，核对本轮范围和续租次数。}
     transitions:

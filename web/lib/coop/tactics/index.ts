@@ -7,6 +7,12 @@ import { PREVIEW_TTL, TacticsStore, type Plan, type Team } from "./store.ts";
 
 const CONFIRM_MS = 2 * PREVIEW_TTL;
 
+function rosterOf(members: Members) {
+  return Object.keys(members).sort().map(bot => ({
+    name: bot.split("/")[1], identity: members[bot].identity, roster: [...members[bot].roster].sort((a, b) => a - b),
+  }));
+}
+
 function mode(sourcePolicy: Team["policy"], members: Members) {
   const advisory = sourcePolicy === "auto" && Object.values(members).every(m => m.advisory_version === 1);
   return { sourcePolicy, advisory: advisory ? true as const : undefined };
@@ -191,10 +197,14 @@ export class HuntTactics extends TacticsStore {
       WHERE expires <> 0 AND (? IS NULL OR scene=?)`).run(JSON.stringify(idle), scene, scene);
   }
 
+  isSubset(scene: string, members: Members, now: number) {
+    const [team] = this.current(now, scene);
+    if (!team || Object.keys(members).length >= team.members.length) return false;
+    return rosterOf(members).every(member => team.members.some(old => isDeepStrictEqual(old, member)));
+  }
+
   decide(members: Members, now: number, next?: EvidenceWindow["next"]) {
-    const roster = Object.keys(members).sort().map(bot => ({
-      name: bot.split("/")[1], identity: members[bot].identity, roster: [...members[bot].roster].sort((a, b) => a - b),
-    }));
+    const roster = rosterOf(members);
     const first = roster[0].identity;
     const scene = `${first.party_id}:${first.map_id}`;
     const expires = Math.min(...Object.values(members).map(member => member.stamp)) + FRESH;
