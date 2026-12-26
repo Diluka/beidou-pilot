@@ -1002,6 +1002,8 @@ local function rescan_position(state, env, task, world, order)
     if not loadout then return end
     local graph, a, area = state.graph, state.assignment, loadout.area
     local shot = loadout.single or area
+    -- 与战斗一致：自由狩猎允许原版替选，不能为避开窗口外的另一只怪反而穿怪。
+    if not a and shot.effects[1].geometry.melee_guard then shot.free_aim = true end
     local list, direct_only = directive.hunt_candidates(order, world, graph, shot, env, types, a)
     local area_dir
     if area then

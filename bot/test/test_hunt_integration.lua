@@ -298,6 +298,23 @@ do
     assert(t.step(12).phase == "fight" and t.status().state == "active" and t.skill)
 end
 
+-- 自由狩猎原版可能选到附近窗口之外的另一只。不能在已能站定射击时反而穿怪走位。
+for _, x in ipairs({210, 350}) do
+    for _, clear in ipairs({true, false}) do
+        local t = scenario()
+        t.c.job, t.c.level = 300, 30
+        t.c.skills = {[3000002] = {level = 8}, [3001005] = {level = 4, resource = {mpCon = 10, damage = 98, bulletCount = 2}}}
+        t.c.attack_profile = {family = "bow", weapon_id = 1452051, action_set = 3, move_action = 8}
+        t.world.inventory_info = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1452051}},
+            items = {{item_id = 2060000, quantity = 400}}}
+        pack(t.world.mobs, 0, 100, 1)
+        pack(t.world.mobs, 1, x - 12, 1)
+        if clear then t.attack_terrain = function() return function() return true end end end
+        t.step(3, 0.6)
+        assert(not t.direction and (t.skill == 3001005) == clear)
+    end
+end
+
 -- 慢拍时即使背后也有一只可打怪，仍按本拍群攻覆盖转向；同台超距重新求站位。
 for _, interval in ipairs({0.5, 0.6, 1.25, 2.9759868}) do
     for _, mode in ipairs({"turn", "walk"}) do
