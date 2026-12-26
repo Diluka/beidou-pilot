@@ -8,13 +8,34 @@ from typing import NotRequired, TypedDict, cast
 from ..observations import observe_domain
 
 
-class SkillResource(TypedDict, total=False):
+class SkillVector(TypedDict):
+    x: int
+    y: int
+
+
+class SkillRangeHints(TypedDict, total=False):
+    range: int
+    lt: SkillVector
+    rb: SkillVector
+
+
+class SkillResource(SkillRangeHints, total=False):
+    x: int
     mpCon: int
+    hpCon: int
     damage: int
     mad: int
     attackCount: int
+    mobCount: int
     bulletCount: int
-    range: int
+    bulletConsume: int
+
+
+class SummonAttackRange(TypedDict, total=False):
+    r: int
+    sp: SkillVector
+    lt: SkillVector
+    rb: SkillVector
 
 
 class LearnedSkill(TypedDict):
@@ -22,6 +43,8 @@ class LearnedSkill(TypedDict):
     master_level: int | None
     name: NotRequired[str]
     resource: NotRequired[SkillResource]
+    range_hints: NotRequired[SkillRangeHints]
+    summon_attacks: NotRequired[dict[str, SummonAttackRange]]
 
 
 class CharacterSnapshot(TypedDict):
@@ -54,5 +77,5 @@ def main() -> None:
     print(json.dumps(read_character(), ensure_ascii=False))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

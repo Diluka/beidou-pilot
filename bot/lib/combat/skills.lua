@@ -1,24 +1,13 @@
 -- 快捷战斗与 Web 选项共用同一个可用性判定。配置中的旧普攻模式不能覆盖本次选择。
 local range = require("lib.hunt_range")
+local slot = require("lib.skill_range").slot
+local paths = require("lib.profession.skill_templates")
 local config = require("lib.config")
 local M = {}
 
--- 资源中的伤害系数、目标数只描述效果，不能代替已核验的射程和职业分支。
-local single = {[1001004] = true, [2001004] = true, [2001005] = true,
-    [3001004] = true, [3001005] = true, [4001344] = true}
-local area_jobs = {
-    [1001005] = {[100]=true, [110]=true, [111]=true, [112]=true, [120]=true,
-        [121]=true, [122]=true, [130]=true, [131]=true, [132]=true},
-    [2111002] = {[211]=true, [212]=true},
-    [2321008] = {[232]=true},
-}
-
-local function resolve(character, inventory, id, entry, hp_floor)
-    local jobs = area_jobs[id]
-    if not single[id] and not (jobs and hp_floor) then return nil, "skill_range_unverified" end
-    if not character.job or character.job // 100 ~= id // 1000000 or jobs and not jobs[character.job] then
-        return nil, "job_mismatch"
-    end
+local function resolve(character, inventory, id, entry, hp_floor, kind)
+    if not kind or kind == "area" and not hp_floor then return nil, "skill_range_unverified" end
+    if not character.job or not paths.belongs(character.job, id) then return nil, "job_mismatch" end
     local row = entry.resource
     if not row or not row.mpCon or row.mpCon < 0 then return nil, "skill_resource_unavailable" end
     local power = row.damage or row.mad
@@ -27,22 +16,22 @@ local function resolve(character, inventory, id, entry, hp_floor)
     local consumed = row.bulletConsume or bullets
     local hp_cost = row.hpCon or 0
     if not power or power <= 0 or bullets <= 0 or count <= 0 or consumed <= 0 or hp_cost < 0
-        or jobs and (not row.mobCount or row.mobCount < 2)
+        or kind == "area" and (not row.mobCount or row.mobCount < 2)
+        or id == 1311001 and not row.attackCount
+        or id == 3111006 and not row.bulletCount
         or id == 1001005 and hp_cost == 0 then return nil, "skill_resource_unavailable" end
     if not character.mp then return nil, "mp_unknown" end
-    -- 先核验指定技能，不让 range.resolve 因缺蓝改查普攻而掩盖等级或武器错误。
-    local shot = range.resolve({
-        attack_mode = "skill", attack_skill_id = id, skill_mp_cost = 0, bullet_count = consumed,
-    }, character, inventory)
+    local shot = range.query(id, character, inventory)
     if shot.status == "unknown" then return nil, shot.reason end
     local effect = shot.effects[1]
     -- partial 只在 hunt_range 已用现场装备补完动作框/投射近端时才可执行。
     if effect.branch ~= "ordinary_cast" and not shot.weapon_id then return nil, "skill_range_unverified" end
     if hp_cost > 0 and (not character.hp or not character.max_hp or character.max_hp <= 0
         or character.hp - hp_cost <= (hp_floor or 0) * character.max_hp) then return nil, "hp_floor" end
-    if character.mp < row.mpCon then return nil, "mp_insufficient" end
-    shot.power, shot.mp_cost = power * count, row.mpCon
-    shot.mob_count, shot.hp_cost = jobs and row.mobCount or 1, hp_cost
+    if not shot.mp_cost then return nil, "mp_unknown" end
+    if character.mp < shot.mp_cost then return nil, "mp_insufficient" end
+    shot.power = power * count
+    shot.mob_count, shot.hp_cost = kind == "area" and row.mobCount or 1, hp_cost
     return shot
 end
 
@@ -52,10 +41,10 @@ local function requested(character, inventory, id, kind, hp_floor)
     if not entry or entry.level <= 0 then
         return nil, character.skills_complete and "skill_not_learned" or "skills_unavailable"
     end
-    if kind == "single" and area_jobs[id] or kind == "area" and single[id] then
-        return nil, "skill_kind_mismatch"
-    end
-    return resolve(character, inventory, id, entry, hp_floor)
+    local actual, reason = slot(id, entry.resource)
+    if reason then return nil, reason end
+    if kind and actual and kind ~= actual then return nil, "skill_kind_mismatch" end
+    return resolve(character, inventory, id, entry, hp_floor, actual)
 end
 
 -- 独立战斗不传 hp_floor，维持原来的单攻范围。Hunt 在同一次遍历中分别择优，并可生成菜单。
@@ -64,11 +53,13 @@ local function automatic(character, inventory, options, hp_floor)
     for raw_id, entry in pairs(character.skills) do
         local id = tonumber(raw_id)
         local row = entry.resource
-        if entry.level > 0 and (single[id] or hp_floor and area_jobs[id] or (row and (row.damage or row.mad or 0) > 0)) then
-            local shot, why = resolve(character, inventory, id, entry, hp_floor)
-            local kind = (area_jobs[id] or not single[id] and row and (row.mobCount or 0) > 1) and "area" or "single"
+        local kind, missing = slot(id, row)
+        if entry.level > 0 and (kind or missing or (row and (row.damage or row.mad or 0) > 0)) then
+            local shot, why = resolve(character, inventory, id, entry, hp_floor, kind)
+            why = missing or why
             if options then
-                options[#options + 1] = {id = id, name = entry.name or ("技能 " .. id), level = entry.level, kind = kind,
+                local label = kind or (row and (row.mobCount or 0) > 1 and "area" or "single")
+                options[#options + 1] = {id = id, name = entry.name or ("技能 " .. id), level = entry.level, kind = label,
                     master_level = entry.master_level, unavailable_reason = why}
             end
             if shot then

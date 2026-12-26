@@ -94,7 +94,7 @@ function M.mp_percent(character, skills, active)
     local passive = character.skills[tostring(id)] or character.skills[id]
     if not passive then return character.skills_complete and 100 or nil end
     if passive.level == 0 then return 100 end
-    local row = skills[id] and skills[id][passive.level]
+    local row = skills and skills[id] and skills[id][passive.level] or passive.resource
     if row and (row.x or 0) >= 100 then return row.x end
 end
 
@@ -127,6 +127,15 @@ function M.mp_cost(mp, percent, active)
         mp = mp - mp * reduction // 100
     end
     return mp
+end
+
+-- 未核实的蓝耗减免不提前支用；已学激化却缺少当级倍率时不能假定只扣基础值。
+function M.attack_mp(character, base)
+    local active = {}
+    if character.buffs_status == "ok" then
+        for _, buff in ipairs(character.buffs or {}) do active[buff.stat] = buff end
+    end
+    return M.mp_cost(base, M.mp_percent(character, nil, active), active)
 end
 
 local function candidate(id, rule, row, character, active, percent, hp_floor)

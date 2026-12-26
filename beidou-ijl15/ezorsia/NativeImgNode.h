@@ -42,6 +42,13 @@ public:
         return true;
     }
 
+    bool Vector(std::int32_t& x, std::int32_t& y) const {
+        if (!present || info.type != BEIDOU_IMG_NODE_VECTOR) return false;
+        x = info.vector_x;
+        y = info.vector_y;
+        return true;
+    }
+
     bool String(std::string& value) const {
         if (!present || info.type != BEIDOU_IMG_NODE_STRING) return false;
         std::size_t length = 0;

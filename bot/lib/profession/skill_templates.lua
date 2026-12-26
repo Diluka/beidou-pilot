@@ -213,6 +213,15 @@ local function job_stage(template, job)
     end
 end
 
+-- 只校验已学记录的转职链，不根据加点模板推断角色会用哪些技能。
+local function belongs(job, skill_id)
+    local source = skill_id // 10000
+    if source == job or source == job // 1000 * 1000 then return true end
+    local path = templates[by_job[job]]
+    local stage = path and job_stage(path, source)
+    return stage ~= nil and stage <= job_stage(path, job)
+end
+
 local advance_levels = {30, 70, 120}
 local function advance_level(template, stage)
     if stage == 0 then return template.first_job == 200 and 8 or 10 end
@@ -224,6 +233,7 @@ return {
     templates = templates,
     by_job = by_job,
     job_stage = job_stage,
+    belongs = belongs,
     advance_level = advance_level,
     first_job_defaults = {[100]="hero", [200]="fire-poison", [300]="bowmaster"},
     adventurer_jobs = adventurer_jobs,
