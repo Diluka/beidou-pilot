@@ -93,9 +93,43 @@ tick(); tick()
 assert(not state.kpq and state.active_request.target == "队友" and sessions[id].status == "cancelled")
 id = assert(enter())
 w.map_id = 103000000
+local teammate = table.remove(scene.players, 1)
 sessions[id].status, sessions[id].return_reason = "completed", "home"
 tick()
 assert(not state.kpq and state.active_request.target == "队友")
+-- 队友还在奖励图时不能经普通门户找人。城内领奖续启也要保留同一个等待期限。
+tick()
+local saved = require("lib.serialize")(state.active_request)
+local follow = require("lib.agent.follow")
+for _, field in ipairs({"deadline", "scene", "party", "generation"}) do
+    local old = assert(load(saved, "@follow-receipt", "t", {}))()
+    old.regroup[field] = 0
+    follow.start(ctx, state, old)
+    tick()
+    assert(not old.regroup and state.follow.missing_at and state.follow_report.phase == "waiting_observation")
+end
+local resumed = assert(load(saved, "@follow-receipt", "t", {}))()
+follow.start(ctx, state, resumed)
+tick()
+ctx.tick.time = ctx.tick.time + 55
+tick()
+assert(state.follow_report.phase == "waiting_party" and not state.follow.query and not state.follow.leg)
+assert(facts["agent.goal.request"].value.kind == "maintenance")
+table.insert(scene.players, 1, teammate)
+tick()
+assert(not resumed.regroup and state.follow.leg.target_id == 33 and state.follow_report.phase == "tracking")
+-- 新一局等待重逢时仍能停下，队友后来回城也不会重启。
+id = assert(enter())
+w.map_id = 103000000
+table.remove(scene.players, 1)
+sessions[id].status, sessions[id].return_reason = "completed", "home"
+tick(); tick()
+assert(state.follow_report.phase == "waiting_party")
+commands = {{kind = "stop", id = "stop2", _ok = true}}
+tick()
+table.insert(scene.players, 1, teammate)
+tick()
+assert(not state.follow and not state.active_request)
 -- 城内真人队长不接受代报名；纯 Bot 队长明确请求且在拉克里斯身边时才接受。
 local function signup()
     commands = {{kind = "kpq", id = "signup", _ok = true}}

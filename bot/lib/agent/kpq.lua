@@ -126,7 +126,8 @@ function M.step(ctx, state, read_source, session_id_for)
     local binding, session = run.binding, run.session
     local reason = disabled(ctx)
     if reason then return reason end
-    if now - run.start > 2100 then return "kpq_timeout" end
+    local deadline = run.start + 2100
+    if now > deadline then return "kpq_timeout" end
     if not ctx.game.world.ready then return end
     local roster, party = identity(ctx)
     if not roster or binding.actor ~= ctx.game.character.id or binding.roster ~= roster or binding.party ~= party.id
@@ -169,6 +170,18 @@ function M.step(ctx, state, read_source, session_id_for)
         if not status then return "kpq_session_missing" end
         if status.status ~= "running" and status.status ~= "starting" then
             if not status.control_released then return end
+            -- 队长可能仍在领奖，城里没有通往奖励图的普通门户。只为本局原队友保留重逢窗口；
+            -- 随原请求交接，避免城内在线领奖续启后立即跨图找人。
+            local previous = run.previous
+            if status.return_reason == "home" and previous and previous.kind == "follow" then
+                for _, id in ipairs(party.member_ids) do
+                    if id == previous.target_id then
+                        previous.regroup = {party = party.id, generation = party.generation,
+                            scene = ctx.game.world.scene_generation, deadline = deadline}
+                        break
+                    end
+                end
+            end
             return status.return_reason or status.reason or "kpq_session_ended"
         end
         local progress = status.accepted_return_reason
