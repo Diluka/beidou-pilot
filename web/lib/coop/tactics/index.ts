@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Members } from "../../fleet/engine.ts";
-import { FRESH, type Environment } from "../../fleet/protocol.ts";
+import { FRESH, type Environment, type Sample } from "../../fleet/protocol.ts";
 import { HOLD_MS, TRIAL_MS, type EvidenceWindow, type HuntPreview } from "../preview/index.ts";
-import { PREVIEW_TTL, TacticsStore, type Plan, type Team } from "./store.ts";
+import { isTacticsBusy, PREVIEW_TTL, TacticsStore, type Plan, type Team } from "./store.ts";
 
 const CONFIRM_MS = 2 * PREVIEW_TTL;
 
@@ -182,12 +182,38 @@ function choose(team: Team, members: Members, now: number): Plan {
 /** Construct only after acquiring the environment's fleet lock. Never recover an old trial as an active plan. */
 export class HuntTactics extends TacticsStore {
   private readonly seen = new Set<string>();
+  private busyAt?: number;
+  private readonly environment: Environment;
 
   constructor(root: string, environment: Environment) {
-    super(root, environment);
-    this.suspend();
-    // Legacy rows were created as fixed/version 0. Even selecting fixed once incremented version.
-    this.db.exec("UPDATE tactics SET policy='auto' WHERE policy='fixed' AND version=0");
+    super(root, environment, "worker");
+    this.environment = environment;
+    try {
+      this.suspend();
+      // Legacy rows were created as fixed/version 0. Even selecting fixed once incremented version.
+      this.db.exec("UPDATE tactics SET policy='auto' WHERE policy='fixed' AND version=0");
+    } catch (error) {
+      super.close();
+      throw error;
+    }
+  }
+
+  // Never retry a stale decision or wait out a second lock timeout in the same poll.
+  // A missed withdrawal must be persisted before the next decision, even on quick recovery.
+  tryUpdate(now: number, work: (tactics: this) => void): boolean {
+    if (this.busyAt === now) return false;
+    try {
+      if (this.busyAt !== undefined) this.suspend();
+      work(this);
+      this.busyAt = undefined;
+      return true;
+    } catch (error) {
+      if (!isTacticsBusy(error)) throw error;
+      if (this.busyAt === undefined) console.warn(`[botfleet:${this.environment}] 战术存储忙，暂停分配`);
+      this.seen.clear();
+      this.busyAt = now;
+      return false;
+    }
   }
 
   private suspend(scene: string | null = null): void {
@@ -197,10 +223,20 @@ export class HuntTactics extends TacticsStore {
       WHERE expires <> 0 AND (? IS NULL OR scene=?)`).run(JSON.stringify(idle), scene, scene);
   }
 
-  isSubset(scene: string, members: Members, now: number) {
+  subset(scene: string, members: Members, samples: Record<string, Sample>, now: number) {
     const [team] = this.current(now, scene);
-    if (!team || Object.keys(members).length >= team.members.length) return false;
-    return rosterOf(members).every(member => team.members.some(old => isDeepStrictEqual(old, member)));
+    if (!team || Object.keys(members).length >= team.members.length) return;
+    const roster = rosterOf(members);
+    if (!roster.every(member => team.members.some(old => isDeepStrictEqual(old, member)))) return;
+    for (const { name, identity, roster } of team.members) {
+      const sample = samples[`${this.environment}/${name}`];
+      const hunt = sample?.interrupted;
+      // This can veto shrinkage, never confer membership or renew a lease.
+      if (hunt && sample.stamp <= now && now - sample.stamp <= FRESH &&
+          isDeepStrictEqual(roster, sample.roster?.slice().sort((a, b) => a - b)) &&
+          isDeepStrictEqual(identity, { ...hunt, goal_id: hunt.goal_id ?? identity.goal_id })) return "interrupted";
+    }
+    return "smaller";
   }
 
   decide(members: Members, now: number, next?: EvidenceWindow["next"]) {
@@ -264,7 +300,7 @@ export class HuntTactics extends TacticsStore {
     const scene = `${party_id}:${map_id}`;
     // Keep an existing binding through the engine's short visibility grace, but withdraw controls.
     const [team] = this.current(now, scene);
-    if (!team || team.expires <= now) return;
+    if (!team || team.expires <= now || !isDeepStrictEqual(team.members, rosterOf(members))) return;
     this.seen.add(scene);
     this.db.prepare("UPDATE tactics SET eligible=0 WHERE scene=?").run(scene);
     return mode(team.policy, members);
@@ -281,6 +317,9 @@ export class HuntTactics extends TacticsStore {
   override close(): void {
     try {
       this.suspend();
+    } catch (error) {
+      if (!isTacticsBusy(error)) throw error;
+      console.warn(`[botfleet:${this.environment}] 战术存储忙，旧控件等待原有效期截止`);
     } finally {
       super.close();
     }

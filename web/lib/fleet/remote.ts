@@ -52,8 +52,13 @@ export class HuntLink {
     this.post = post;
     const directory = path.dirname(process.env.BEIDOU_WEB_SESSION_FILE ?? path.join(root, "private", "sessions.json"));
     this.engine = new MissionEngine(path.join(directory, `hunt-${store.environment}.sqlite`), store.environment, clock);
-    for (const m of this.engine.active()) this.engine.finish(m, "cancelled");
-    this.tactics = new HuntTactics(root, store.environment);
+    try {
+      for (const m of this.engine.active()) this.engine.finish(m, "cancelled");
+      this.tactics = new HuntTactics(root, store.environment);
+    } catch (error) {
+      this.engine.close();
+      throw error;
+    }
   }
 
   compare(members: Members, now: number): string | null {
@@ -79,7 +84,9 @@ export class HuntLink {
         delete sample.platform_version;
         delete sample.terrain_version;
       }
-      // Both channels must have advanced before taking the second observation.
+      // The link mirrors the file's sequence and timestamp. Remember the newer edge
+      // as the start of a probe: a lagging channel catching up is not a second sample.
+      sample.newest = { stamp: Math.max(sample.stamp, state.observedAt), seq: Math.max(sample.seq, state.sequence) };
       sample.stamp = Math.min(sample.stamp, state.observedAt);
       sample.seq = Math.min(sample.seq, state.sequence);
     }

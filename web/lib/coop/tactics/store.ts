@@ -6,6 +6,12 @@ import { FRESH, type Environment, type Identity, type Platform } from "../../fle
 import type { EvidenceWindow, HuntPreview } from "../preview/index.ts";
 import type { Policy as Execution, Report } from "../preview/windows.ts";
 
+// SQLite's primary result code is the low byte, including for BUSY_SNAPSHOT, etc.
+export function isTacticsBusy(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR" &&
+    "errcode" in error && typeof error.errcode === "number" && (error.errcode & 0xff) === 5;
+}
+
 export type Policy = "auto" | Execution;
 export const PREVIEW_TTL = 2 * FRESH;
 export type Selection = { partyRef: string; rosterVersion: number; policy: Policy };
@@ -30,21 +36,34 @@ export type Team = Selection & {
 // the background reader can only attach evidence to the exact plan it evaluated.
 export class TacticsStore {
   protected readonly db: DatabaseSync;
+  private readonly fleet: FleetStore;
 
-  constructor(root: string, environment: Environment) {
-    const { directory } = new FleetStore(root, environment);
+  constructor(root: string, environment: Environment, usage: "worker" | "preview" | "http" = "http") {
+    this.fleet = new FleetStore(root, environment);
+    const { directory } = this.fleet;
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path.join(directory, "tactics.sqlite"), { timeout: 250 });
-    this.db.exec(`CREATE TABLE IF NOT EXISTS tactics (
-      scene TEXT PRIMARY KEY, partyRef TEXT UNIQUE NOT NULL, rosterVersion INTEGER NOT NULL,
-      members TEXT NOT NULL, expires INTEGER NOT NULL, policy TEXT NOT NULL, version INTEGER NOT NULL,
-      plan TEXT NOT NULL, preview TEXT, observed INTEGER NOT NULL, eligible INTEGER NOT NULL DEFAULT 1
-    )`);
+    try {
+      // One local worker owns the journal mode. Avoid a disk sync under the writer lock
+      // for every half-second heartbeat and disposable preview. HTTP selections stay durable.
+      if (usage === "worker") this.db.exec("PRAGMA journal_mode=WAL");
+      if (usage !== "http") this.db.exec("PRAGMA synchronous=NORMAL");
+      this.db.exec(`CREATE TABLE IF NOT EXISTS tactics (
+        scene TEXT PRIMARY KEY, partyRef TEXT UNIQUE NOT NULL, rosterVersion INTEGER NOT NULL,
+        members TEXT NOT NULL, expires INTEGER NOT NULL, policy TEXT NOT NULL, version INTEGER NOT NULL,
+        plan TEXT NOT NULL, preview TEXT, observed INTEGER NOT NULL, eligible INTEGER NOT NULL DEFAULT 1
+      )`);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   close(): void { this.db.close(); }
 
   current(now: number, scene?: string): Team[] {
+    // The fleet heartbeat can withdraw controls even while the SQLite writer is blocked.
+    if (!scene && this.fleet.loadState()?.tactics_busy) return [];
     const rows = scene ? this.db.prepare("SELECT * FROM tactics WHERE scene=?").all(scene)
       : this.db.prepare("SELECT * FROM tactics WHERE eligible AND expires > ? AND expires <= ?").all(now, now + FRESH);
     return rows.map(row => ({
@@ -57,12 +76,21 @@ export class TacticsStore {
   }
 
   accept({ partyRef, rosterVersion, policy }: Selection, now: number): boolean {
-    const result = this.db.prepare(`UPDATE tactics SET policy=?, version=version+1,
-      preview=CASE WHEN policy=? THEN preview ELSE NULL END,
-      plan=CASE WHEN policy='auto' AND ?='auto' THEN plan ELSE json_remove(plan,'$.rollback','$.auto') END
-      WHERE eligible AND partyRef=? AND rosterVersion=? AND expires > ? AND expires <= ?`)
-      .run(policy, policy, policy, partyRef, rosterVersion, now, now + FRESH);
-    return result.changes === 1;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      // Recheck after any wait for the lock, before accepting an old page's choice.
+      const state = this.fleet.loadState();
+      if (state?.stopped || state?.tactics_busy) return false;
+      const result = this.db.prepare(`UPDATE tactics SET policy=?, version=version+1,
+        preview=CASE WHEN policy=? THEN preview ELSE NULL END,
+        plan=CASE WHEN policy='auto' AND ?='auto' THEN plan ELSE json_remove(plan,'$.rollback','$.auto') END
+        WHERE eligible AND partyRef=? AND rosterVersion=? AND expires > ? AND expires <= ?`)
+        .run(policy, policy, policy, partyRef, rosterVersion, now, now + FRESH);
+      this.db.exec("COMMIT");
+      return result.changes === 1;
+    } finally {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+    }
   }
 
   record(team: Team, preview: HuntPreview, observed: number): void {
