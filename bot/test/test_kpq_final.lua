@@ -179,9 +179,12 @@ local function answer(x, y, npc, body, action)
     at(x, y, nil)
     assert(#calls == 1 and calls[1].npc == npc and not calls[1].action)
     g.dialog = { dialog_open = true, dialog_address = "0xAB", npc_id = npc, lines = { body } }
+    g.dialog.buttons = { { control_id = action == "yes" and 6 or 1, game_x = 827, game_y = 406, width = 46, height = 18 } }
     at(x, y, nil)
     at(x, y, nil, 0.2)
     at(x, y, nil)
+    assert(#calls == 1)
+    at(x, y, nil, 0.3)
     assert(#calls == 2 and calls[2].npc == npc and calls[2].action == action)
 end
 for _, leader in ipairs({ false, true }) do

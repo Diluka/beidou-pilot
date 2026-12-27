@@ -24,6 +24,7 @@ local function setup(leader)
     local q = {leader = 104, is_leader = leader or false, members = {96, 104, 108}, crew = {96, 108},
         players = {[c.id] = c}, coupons = 0, passes = 0, ready = {}, pickups = {}}
     local d = {dialog_open = false, focused_talk_dialog_open = false, registered_talk_dialog_open = false}
+    d.buttons = {{control_id = 8193, game_x = 827, game_y = 406, width = 46, height = 18}}
     local tx = {}
     local p = {}
     function p.move(dir) e.dir = dir; return true end
@@ -217,7 +218,7 @@ for _, reason in ipairs({"npc_target_changed", "npc_page_mismatch", "dialog_chan
     assert(e.replies == 0)
     if reason == "dialog_changed" then e.d.dialog_address = "0xBB"
     else
-        e.step()
+        e.step(); e.step(0.3)
         assert(e.replies == 1)
         e.reject(reason)
     end
@@ -228,10 +229,27 @@ e = setup()
 e.step(); e.step()
 e.d.dialog_open, e.d.dialog_address, e.d.lines, e.d.npc_id = true, "0xAA", {questions[1][1]}, 9020001
 e.step(); e.step(); e.step()
+-- 拼接正文相同但分行或按钮变了，重新计时。不发试探点击。
+local text = questions[1][1]
+e.d.lines = {text:sub(1, 3), text:sub(4)}
+e.step(0.3)
+e.d.buttons[1].game_y = 412
+e.step(0.3)
+e.step(0.2)
+assert(e.replies == 0)
+e.step(0.1)
+assert(e.replies == 1)
 e.d.lines = {}
 for _ = 1, 6 do assert(not e.step() and e.q.phase == "question" and e.replies == 1) end
 e.d.dialog_open, e.d.focused_talk_dialog_open = false, nil
 assert(not e.step() and e.q.dialog)
 e.d.focused_talk_dialog_open = false
 assert(not e.step() and not e.q.dialog)
+e = setup()
+e.step(); e.step()
+e.d.dialog_open, e.d.dialog_address, e.d.lines, e.d.npc_id = true, "0xAA", {text}, 9020001
+e.d.buttons = {}
+e.step(); e.step(); e.step()
+local outcome, reason = e.step(8)
+assert(outcome == "failed" and reason == "npc_button_unstable" and e.replies == 0)
 print("kpq first: ok")

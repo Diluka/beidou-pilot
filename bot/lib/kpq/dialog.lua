@@ -8,6 +8,28 @@ local function page(d)
     end
 end
 
+-- 正文已可读时，原版还可能重排分行和按钮。等目标稳定，再交给原生核实并点击一次。
+local function settled(d, reply, now)
+    local target
+    for _, button in ipairs(d.buttons or {}) do
+        local id = button.control_id
+        if (reply.action == "yes" and id == 6) or (reply.action == "next" and (id == 8193 or id == 1)) then
+            if target or not button.game_x or not button.game_y or not button.width or not button.height then
+                reply.still = nil
+                return false
+            end
+            target = button
+        end
+    end
+    if not target then reply.still = nil; return false end
+    local x, y = target.game_x + target.width / 2, target.game_y + target.height / 2
+    local lines = table.concat(d.lines, "\n")
+    if not reply.still or reply.x ~= x or reply.y ~= y or reply.lines ~= lines then
+        reply.x, reply.y, reply.lines, reply.still = x, y, lines, now
+    end
+    return now - reply.still >= 0.25
+end
+
 -- 只有原生明确未派发时才允许重新申请。派发后不论是否见到窗口，都不能补点。
 local function dispatch(ctx, s, action)
     local player, now = ctx.game.player, ctx.tick.time
@@ -70,9 +92,12 @@ function M.attach(ctx, q)
         if not s or not s.open then return nil, "npc_not_opened" end
         if not s.reply then s.reply = {id = s.id, action = action, start = now} end
         if action ~= s.reply.action then return nil, "reply_changed" end
-        if not s.reply.pending and not s.reply.sent and (not d or d.npc_id ~= s.id
-            or d.dialog_address ~= s.address or page(d) ~= s.body) then
-            return nil, "dialog_changed"
+        if not s.reply.pending and not s.reply.sent then
+            if not d or d.npc_id ~= s.id or d.dialog_address ~= s.address or page(d) ~= s.body then
+                return nil, "dialog_changed"
+            end
+            if now - s.start > 8 then return nil, "npc_button_unstable" end
+            if not settled(d, s.reply, now) then return end
         end
         local ok, why = dispatch(ctx, s.reply, action)
         if not ok then return nil, why end
