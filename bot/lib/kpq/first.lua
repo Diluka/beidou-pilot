@@ -284,7 +284,8 @@ function M.gate(ctx, s, q)
     q.phase = "gate"
     if not q.clear then return fail(p, "gate_not_open") end
     if not s.enter then
-        if c.x < 510 or c.x > 760 or c.y < 100 or c.y > 121 then return fail(p, "not_at_cloto") end
+        -- 交证时可能走到了克鲁特左边的玩家身旁，仍在同一条通向门的地面。
+        if c.x < 420 or c.x > 760 or c.y < 100 or c.y > 121 then return fail(p, "not_at_cloto") end
         local dx = 716 - c.x
         if math.abs(dx) > 14 then return walk(p, dx > 0 and "right" or "left") end
         walk(p)

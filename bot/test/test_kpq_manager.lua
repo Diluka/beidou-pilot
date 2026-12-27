@@ -66,8 +66,19 @@ assert(ok == true and status.phase == "entering")
 scene.players_complete = true
 ok, status = plugin.main(worker)
 assert(ok == true and status.phase == "question")
+-- 交证后玩家已开门，不能等到下一次交接才把事务槽让给走门。
+local released, moved = false, false
+ctx.game.player.stop = function(scope) released = scope == "owned"; return true end
+ctx.game.player.move = function(dir) if dir then assert(released); moved = true end; return true end
+scene.party_events.clear = true
+c.x = 480
+assert(plugin.main(worker) and released and not moved)
+assert(plugin.main(worker) and moved)
+scene.party_events.clear, c.x = false, 545
 chat = {{channel = "party", sender = "队长", text = "#停止", created_ms = 2345, id = "stop1"}}
+commands = {{kind = "kpq", id = "wrong_map", _ok = true, created_ms = 2346}}
 tick(); tick()
+assert(not replies.wrong_map._ok and replies.wrong_map._reason == "kpq_leader_required")
 assert(not state.kpq and sessions[id].status == "cancelled" and not state.active_request)
 assert(plugin.main(worker) == "done")
 -- 仅换队长不改变队伍代次，仍须撤销当局，不能沿用原交接对象。
@@ -92,13 +103,41 @@ local function signup()
     return replies.signup._ok
 end
 assert(not signup())
+local sent = {}
+ctx.chat.party = function(text) sent[#sent + 1] = text; return true end
+local function message(sender, text)
+    chat = {{channel = "party", sender = sender, text = text}}
+    tick()
+end
+local check, ready = "废都准备报名，请队员确认等级。", "废都等级符合要求，我准备好了。"
+message("队友", check)
+c.level = 31
+message("队长", check)
+assert(#sent == 0 and not state.kpq)
+c.level = 28
+message("队长", check)
+assert(#sent == 1 and sent[1] == ready and not state.kpq)
 c.party.leader_id = c.id
 scene.npcs = {{template_id = 9020000, x = 540, y = 110}}
+scene.players[1].level = 3 -- 真实同伴本人是 30 级，不能信任其他客户端的等级读数
 tick()
 assert(not state.kpq and signup())
 tick()
 assert(state.kpq.binding.signup and state.kpq.binding.leader == c.id)
+assert(sent[2] == check and not state.kpq.session.session_id)
+message("外人", ready)
+message("队友", ready)
+message("队友", ready)
+assert(not state.kpq.session.session_id)
+message("队长", ready)
+assert(state.kpq.session.session_id)
 blocked = "party"
 tick()
 assert(not state.kpq and ctx.state.kpq.reason == "party_disabled")
+blocked = nil
+assert(signup())
+tick()
+ctx.tick.time = ctx.tick.time + 11
+tick()
+assert(not state.kpq and ctx.state.kpq.reason == "kpq_member_not_ready")
 print("KPQ manager: admission, interruption, party change, resume and explicit signup passed")

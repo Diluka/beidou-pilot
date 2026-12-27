@@ -21,7 +21,7 @@ workbenches/workbench dev/NAME quick idle
 - `tools/botctl stop dev/NAME` 停止已识别的 Bot 并核对放键，`workbenches/workbench dev/NAME close` 关闭所属客户端。`ready` 返回 `legacy_bot_running` 时只查看、停止或关闭，不再向旧实例投递。返回 `unknown_script_running` 时先用 `script status` 确认归属，再按授权用 `script cancel --session SCRIPT_ID` 精确停止。
 - 升级或回退都先确认原实例停止、没有未决操作，再用 `open --ref COMMIT` 启动对应镜像。保留原工作台、私有配置和历史凭证；切换版本不会把未确认交易变成可重试请求。
 
-`tools/botctl send dev/NAME --kind KIND` 支持 `follow`、`hunt`、`stay`、`status`、`stop`；跟随时加 `--target 角色名`。宿主通过 `queue/slot1.cmd` 至 `queue/slot8.cmd` 投递，按请求号查看 `queue/done/` 或 `queue/rejected/` 中的回执。命令被接受不表示动作已完成；实际到达、击杀和收益另查客户端。自动化脚本优先用[工作台快捷操作](../docs/CLI.md#当前角色的快捷操作)，无需自行组装邮箱文件。
+`tools/botctl send dev/NAME --kind KIND` 支持 `follow`、`hunt`、`stay`、`status`、`stop` 和[纯机器人队长报名 `kpq`](#废弃都市组队任务)；跟随时加 `--target 角色名`。宿主通过 `queue/slot1.cmd` 至 `queue/slot8.cmd` 投递，按请求号查看 `queue/done/` 或 `queue/rejected/` 中的回执。命令被接受不表示动作已完成；实际到达、击杀和收益另查客户端。自动化脚本优先用[工作台快捷操作](../docs/CLI.md#当前角色的快捷操作)，无需自行组装邮箱文件。
 
 ## 按角色设置托管
 
@@ -39,6 +39,19 @@ workbenches/workbench dev/NAME quick idle
 设置按分区和工作台写入角色 `bot/config.conf`。每项 `manage_<键>=1` 开、`=0` 关；只有缺少该项时才沿用对应旧开关，均未设置时默认开。保存完整组合会覆盖全部托管开关，保留其他配置。例如旧 `resident_condition_enabled=0` 对应关闭恢复药、增益技能、增益药和复活，`resident_equipment_enabled=0` 对应关闭换装和出售装备。旧购装配置见[清包与购装](../tools/BOT_SUPPLY.md#新版清包与购装)。升级时先核对实际组合，尤其是过去没有独立开关的项目。
 
 自动启动、手动启动、重启和交接恢复均先读取设置。运行中保存后，核对 `tools/botctl ready dev/NAME`：只有 `ready=true` 且 `management` 与 `settings` 的 `revision` 一致，才确认当前主控已采用这组设置。没有新鲜回报时先查会话和镜像版本，不能把保存成功当成已切换。
+
+## 废弃都市组队任务
+
+**玩家当游戏队长，带 2 或 3 个 Bot。** 所有人 21～30 级，在同一频道的废弃都市组队。每个 Bot 都要在报名之前启动新版主控，开启 `party`、`coordination`、`chat`、`quest`、`hunt`、`travel`、`rewards`。建议同时开启 `potions` 和 `buffs`，带足药水、弹药，装备、消耗和其他栏各留空位，收起会自动拾取的宠物。`rewards` 也会管理城内奖励，等日常领奖等交接结束再报名。
+
+1. **你找拉克里斯报名即可。** 队员从城里实际进入第一关时自动暂停跟随或狩猎，无需发 `#跟随`、`#狩猎` 或副本指令。中途才启动主控不会接手。
+2. **首关你可以帮忙打怪，不要捡优惠券。** Bot 各自找克鲁特领题，收够自己的数量后继续帮打。全部收齐才集合换证。请站在克鲁特身旁，等队员逐一当面丢证，自己捡起每一份。三人交 2 张、四人交 3 张，你找克鲁特交齐后过门。
+3. **绳子、平台、木桶各先找克鲁特领题。** 四人局你留在机关外；三人局你也要占一处，Bot 尽量配合你当前的位置。看队聊提示，站稳后由你双击克鲁特检查。错题后等大家换好再检查，需要你换位置时会提示。开门后各自过门。
+4. **末关全队打怪收齐 10 张通行证。** 回克鲁特旁亲自捡起队员交来的证，凑齐后提交。交完再对话一次领自己的奖。各人单独领奖，在奖励图和退场图分别找内拉回城。等所有队员回城再解散。
+
+纯 Bot 队伍把实际队长移到拉克里斯身旁（200 像素内），只对队长执行一次 `tools/botctl send dev/NAME --kind kpq`。队长通过队聊核对成员准备情况后报名。回执表示接单，入场以全队实际换图为准；不因没有弹窗就再次报名。
+
+`tools/botctl status dev/NAME` 的 `kpq` 记录当前阶段、券证数量和停止原因。正常回城后仅恢复仍适用的原目标。`#停止`、工作台待命或其他有效新目标可打断本局；更换队长、名册变化或关闭所需权限也会停止，不会在同一局自动重启。未确认的丢证、交付和领奖不会补点。异常时请先核对角色、队聊、背包及窗口，必要时正常退出后重新组队。
 
 ## 新框架的游戏聊天指令
 

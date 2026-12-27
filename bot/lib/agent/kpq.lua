@@ -6,6 +6,8 @@ local handoff = require("lib.agent.handoff")
 local M = {}
 
 local city, first = 103000000, 103000800
+local check = "废都准备报名，请队员确认等级。"
+local ready = "废都等级符合要求，我准备好了。"
 
 local function disabled(ctx)
     for _, key in ipairs({"party", "coordination", "quest", "chat", "hunt", "travel", "rewards"}) do
@@ -61,7 +63,7 @@ end
 local function report(ctx, value)
     local last = ctx.state.kpq
     ctx.state.kpq = value
-    if not last or value.phase ~= last.phase or value.map_id ~= last.map_id or value.passes ~= last.passes
+    if not last or value.phase ~= last.phase or value.map_id ~= last.map_id or value.passes ~= last.passes or value.clear ~= last.clear
         or value.coupons ~= last.coupons or value.wrong ~= last.wrong or value.reason ~= last.reason then
         ctx.state.force_publish = true
         io_module.event(ctx, "agent/kpq", value)
@@ -93,7 +95,27 @@ end
 
 function M.forward(ctx, state, message)
     local run = state.kpq
-    if not run or not run.session.session_id or message.channel ~= "party" then return end
+    -- 其它客户端看到的队友等级可能失真。仅答复城内同队队长，不据此启动、切换或恢复目标。
+    if message.text == check and not run then
+        local c, w = ctx.game.character, ctx.game.world
+        if not w.ready or w.map_id ~= city or ctx.handoff_idle or disabled(ctx) then return end
+        local _, party = identity(ctx)
+        if not party or party.leader_id == c.id or not c.level or c.level < 21 or c.level > 30
+            or not c.hp or c.hp <= 0 or not ctx.game.scene.players_complete then return end
+        for _, peer in ipairs(ctx.game.scene.players) do
+            if peer.character_id == party.leader_id and peer.name == message.sender then
+                ctx.chat.party(ready)
+                return
+            end
+        end
+        return
+    end
+    if not run then return end
+    if run.waiting and message.text == ready then
+        run.waiting[message.sender] = nil
+        return
+    end
+    if not run.session.session_id then return end
     if not (message.text:find("券") or message.text:find("证") or message.text:find("废都")) then return end
     ctx.events.publish("kpq.party", {sender = message.sender, text = message.text, scene = ctx.game.world.scene_generation},
         {ttl_ms = 5000})
@@ -110,9 +132,31 @@ function M.step(ctx, state, read_source, session_id_for)
     if not roster or binding.actor ~= ctx.game.character.id or binding.roster ~= roster or binding.party ~= party.id
         or binding.generation ~= party.generation or binding.leader ~= party.leader_id then return "kpq_party_changed" end
     if not session.session_id then
-        if now - run.start > 10 then return "kpq_release_timeout" end
+        if now - run.start > 10 then return run.waiting and "kpq_member_not_ready" or "kpq_release_timeout" end
         if not run.yielded then run.yielded = true; return end
         if not handoff.release(ctx, state.sessions) then return end
+        if binding.signup then
+            if ctx.game.world.map_id ~= city then return "unexpected_map" end
+            if not run.waiting then
+                local names = {}
+                for _, peer in ipairs(ctx.game.scene.players or {}) do
+                    if peer.character_id then names[peer.character_id] = peer.name end
+                end
+                run.waiting = {}
+                for _, id in ipairs(party.member_ids) do
+                    if id ~= binding.leader then
+                        if not names[id] then return "kpq_missing_member" end
+                        run.waiting[names[id]] = true
+                    end
+                end
+                local ok, why = ctx.chat.party(check)
+                if not ok then return why end
+                report(ctx, {map_id = city, phase = "check_party", leader = binding.leader})
+                return
+            end
+            if next(run.waiting) then return end
+            run.waiting = nil
+        end
         local source, why = read_source(ctx, "agent_kpq.lua")
         if not source then return why end
         state.leg = (state.leg or 0) + 1

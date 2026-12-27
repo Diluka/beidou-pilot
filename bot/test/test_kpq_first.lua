@@ -80,7 +80,7 @@ local function setup(leader)
         if early then q.coupons, q.passes = 0, 1 end
         -- 事务已派发，窗口和关闭反馈晚到，不补点。
         for _ = 1, 4 do assert(not e.step()) end
-        d.dialog_open, d.npc_id, d.lines = true, 9020001, {text}
+        d.dialog_open, d.npc_id, d.lines, d.dialog_address = true, 9020001, {text}, "0xAA"
         for _ = 1, 6 do assert(not e.step()) end
         assert(e.talks == n and e.replies == n)
         d.dialog_open = false
@@ -92,7 +92,8 @@ local function setup(leader)
         scene.monsters = {{object_id = 81, template_id = 9300001, x = -650, y = -218, active = true, hp_percent = 100,
             attack_rect = {left = -667, right = -633, top = -246, bottom = -218}}}
     end
-    e.c, e.q, e.scene = c, q, scene
+    e.c, e.q, e.scene, e.d = c, q, scene, d
+    function e.reject(reason) tx = {feedback_session_id = 15, effect = "rejected", dispatched = false, reason = reason} end
     return e
 end
 
@@ -183,6 +184,7 @@ e = setup()
 assert(e.gate(0) == "failed" and e.stopped)
 e = setup()
 e.q.clear = true
+e.c.x = 480 -- 刚把通行证送到靠左的玩家身旁
 assert(not e.gate(0) and e.dir == "right")
 e.c.x, e.c.physics.velocity.x = 716, 20
 assert(not e.gate(0.1) and not e.dir)
@@ -190,4 +192,33 @@ e.c.physics.velocity.x = 0
 assert(not e.gate(0.1) and e.dir == "up")
 assert(not e.gate(0.4) and not e.dir)
 assert(e.gate(5) == "failed" and e.stopped)
+-- 原生拒绝和换窗都不能重发。瞬时忙只在已确认没有派发时可重新申请。
+for _, reason in ipairs({"npc_target_changed", "npc_page_mismatch", "dialog_changed"}) do
+    e = setup()
+    e.step(); e.step()
+    e.reject("npc_talk_busy")
+    e.step(); e.step(0.3)
+    assert(e.talks == 2)
+    e.d.dialog_open, e.d.dialog_address, e.d.lines, e.d.npc_id = true, "0xAA", {questions[1][1]}, 9020001
+    e.step(); e.step()
+    assert(e.replies == 0)
+    if reason == "dialog_changed" then e.d.dialog_address = "0xBB"
+    else
+        e.step()
+        assert(e.replies == 1)
+        e.reject(reason)
+    end
+    local status, err = e.step()
+    assert(status == "failed" and err == reason and e.replies <= 1)
+end
+e = setup()
+e.step(); e.step()
+e.d.dialog_open, e.d.dialog_address, e.d.lines, e.d.npc_id = true, "0xAA", {questions[1][1]}, 9020001
+e.step(); e.step(); e.step()
+e.d.lines = {}
+for _ = 1, 6 do assert(not e.step() and e.q.phase == "question" and e.replies == 1) end
+e.d.dialog_open, e.d.focused_talk_dialog_open = false, nil
+assert(not e.step() and e.q.dialog)
+e.d.focused_talk_dialog_open = false
+assert(not e.step() and not e.q.dialog)
 print("kpq first: ok")

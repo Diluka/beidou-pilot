@@ -177,7 +177,7 @@ local function answer(x, y, npc, body, action)
     at(x, y, nil)
     at(x, y, nil)
     assert(#calls == 1 and calls[1].npc == npc and not calls[1].action)
-    g.dialog = { dialog_open = true, npc_id = npc, lines = { body } }
+    g.dialog = { dialog_open = true, dialog_address = "0xAB", npc_id = npc, lines = { body } }
     at(x, y, nil)
     at(x, y, nil, 0.2)
     at(x, y, nil)
@@ -208,7 +208,8 @@ enter(103000804)
 q.clear = true
 answer(288, -2715, 9020001, "小奖品", "next")
 g.dialog.lines = { "请先在你的背包里腾出空间！" }
-local status, reason = step(288, -2715)
+at(288, -2715, nil)
+local status, reason = step(288, -2715, 0.2)
 assert(status == "failed" and reason == "prize_inventory_full" and #calls == 2)
 enter(103000805)
 answer(567, 165, 9020002, "你准备好离开这张地图了吗？", "yes")

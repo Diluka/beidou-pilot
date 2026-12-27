@@ -21,13 +21,6 @@ struct Target {
     }
 };
 
-// A submitted talk owns subsequent pages, not every focused CUITalk in the client.
-struct Conversation {
-    std::string owner;
-    std::uint32_t npc = 0;
-    std::string answered;
-};
-
 inline bool Closed(Value& dialog) {
     // No active CUITalk leaves dialog_open unknown. Require both independent negatives.
     return !dialog["dialog_open"].Boolean() && !dialog["script_dialog_open"].Boolean()
@@ -36,6 +29,39 @@ inline bool Closed(Value& dialog) {
            && dialog["registered_talk_dialog_open"].Type() == Value::Kind::Boolean
            && !dialog["registered_talk_dialog_open"].Boolean();
 }
+
+// Bind the first CUITalk opened by this request. Before it appears, a closed
+// sample is normal. Afterwards a close ends ownership, even without a reply.
+struct Conversation {
+    std::string owner;
+    std::uint32_t npc = 0;
+    std::string window;
+    std::string answered;
+    std::uint64_t deadline = 0;
+
+    Conversation() = default;
+
+    Conversation(const Action& talk, std::uint64_t now)
+        : owner(talk.sessionId), npc(talk.npcId), deadline(now + 8000) {}
+
+    void Observe(Value dialog, std::uint64_t now) {
+        if (now >= deadline || (!window.empty() && Closed(dialog))) {
+            *this = {};
+            return;
+        }
+        if (!dialog["dialog_open"].Boolean()) return;
+        const auto address = dialog["dialog_address"].Text();
+        const auto id = dialog["npc_id"].Number();
+        if ((!window.empty() && !address.empty() && address != window) || (id && id != npc)) {
+            *this = {};
+            return;
+        }
+        if (window.empty() && !address.empty() && id == npc) {
+            window = address;
+            deadline = now + 8000;
+        }
+    }
+};
 
 inline const char* Resolve(const Action& action, const State& live, Value dialog, const Conversation& conversation,
                            Target& target) {
@@ -52,7 +78,7 @@ inline const char* Resolve(const Action& action, const State& live, Value dialog
     const auto right = view["right"].Number(), bottom = view["bottom"].Number();
     if (action.kind == ActionKind::NpcTalk) {
         if (!Closed(dialog)) return "npc_window_busy";
-        if (conversation.owner == action.sessionId && conversation.answered.empty()) return "npc_talk_pending";
+        if (!conversation.owner.empty()) return "npc_talk_pending";
         const MapleControl::Npc* match = nullptr;
         for (const auto& npc : live.npcs) {
             if (npc.templateId != id) continue;
@@ -65,12 +91,14 @@ inline const char* Resolve(const Action& action, const State& live, Value dialog
         target = {match->objectId, static_cast<int>(match->x), static_cast<int>(match->y), {}};
         return nullptr;
     }
-    if (conversation.owner != action.sessionId || conversation.npc != id) return "npc_dialog_not_owned";
     const auto address = dialog["dialog_address"].Text();
+    if (conversation.owner != action.sessionId || conversation.npc != id || address.empty()
+        || conversation.window != address)
+        return "npc_dialog_not_owned";
     if (!dialog["dialog_open"].Boolean() || !dialog["focused_talk_dialog_open"].Boolean()
         || dialog["registered_talk_count"].Type() != Value::Kind::Number || dialog["registered_talk_count"].Number() > 1
         || (dialog["registered_talk_count"].Number() == 0 && !dialog["script_dialog_open"].Boolean())
-        || dialog["npc_id"].Number() != id || address.empty() || dialog["focused_window"]["address"].Text() != address
+        || dialog["npc_id"].Number() != id || dialog["focused_window"]["address"].Text() != address
         || dialog["lines"].Elements().empty() || dialog["dialog_type"].Type() != Value::Kind::Number
         || dialog["dialog_type"].Number() != (action.npcYes ? 1 : 0) || !dialog["choices"].Elements().empty())
         return "npc_page_mismatch";

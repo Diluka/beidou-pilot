@@ -20,7 +20,7 @@ local function scene(ctx, s, b)
     if s.q and s.q.scene == w.scene_generation and s.q.map == map then return s.q end
     local old = s.q and s.q.map
     if map == city and old == exit then return nil, s.completed and "home" or "left_early" end
-    if old == bonus and map == exit then s.completed = true
+    if old == bonus and map == exit then s.completed = s.rewarded
     elseif old == last and map == bonus and s.q.clear then s.rewarded = true
     elseif old and map == exit then s.completed = false
     elseif not old and map == city and b.signup then s.bot_leader = true
@@ -125,6 +125,12 @@ end
 local function combat(ctx, q)
     if q.submitting and not q.submitted then return submit(ctx, q) end
     if q.clear then
+        -- 快速拾取后玩家可能已提交。清掉本会话仍持有的交证事务，再走门或领奖。
+        if not q.released then
+            ctx.game.player.stop("owned")
+            q.released = true
+            return
+        end
         if q.map == start then return first.gate(ctx, q.gate, q) end
         return prize.step(ctx, q.prize, q)
     end
@@ -158,9 +164,20 @@ local function advance(ctx, s, q)
     if q.map == city then
         q.phase = "signup"
         if not q.all then return "failed", "kpq_missing_member" end
+        if q.rejected then
+            local closed, why = q.reply("next")
+            if closed or why then return "failed", why or "signup_rejected" end
+            return
+        end
         -- 成功报名直接换图，不会出现对话。只允许一次实际派发。
         local text, why = q.talk(9020000)
-        if text or why then return "failed", why or "signup_rejected" end
+        if why then return "failed", why end
+        if text then
+            if not text:find("另一个队伍已经进入", 1, true) and not text:find("你目前无法开始", 1, true) then
+                return "failed", "signup_unexpected_dialog"
+            end
+            q.rejected = true
+        end
         return
     end
     if q.map == bonus or q.map == exit then return prize.step(ctx, q.prize, q) end
@@ -197,7 +214,7 @@ function M.step(ctx, s, b, hold)
     end
     local msg = q.outbox[1]
     return true, {phase = q.phase, map_id = q.map, leader = q.leader, all = q.all, bot_leader = q.bot_leader,
-        coupons = q.coupons, passes = q.passes, wrong = q.wrong, clear = q.clear,
+        coupons = q.coupons, goal = q.stage.goal, passes = q.passes, wrong = q.wrong, clear = q.clear,
         say = msg and msg.text, number = msg and msg.number}
 end
 

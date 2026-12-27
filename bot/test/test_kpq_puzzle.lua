@@ -37,6 +37,7 @@ local function party(map, count, human)
     local members = count == 3 and { 5, 10, 20 } or { 5, 10, 20, 30 }
     local crew = count == 3 and { 5, 20 } or { 5, 20, 30 }
     local team = { players = {}, bots = {}, wrong = 0, all = true, time = 0, told = {}, talks = 0, replies = 0 }
+    team.messages = {}
     function team:place(id, number)
         local c = self.players[id]
         c.x, c.y = table.unpack(points[map][number])
@@ -64,8 +65,13 @@ local function party(map, count, human)
                 crew = crew,
                 players = team.players,
                 say = function(text)
-                    assert(human and id == 5)
-                    table.insert(team.told, text)
+                    assert(id == (human and 5 or 10))
+                    if text:find("废都") then
+                        table.insert(team.messages, { id = id, text = text })
+                    else
+                        assert(human)
+                        table.insert(team.told, text)
+                    end
                 end,
                 talk = function(npc)
                     assert(id == 10 and npc == 9020001)
@@ -86,7 +92,13 @@ local function party(map, count, human)
     end
     function team:tick(delta)
         self.time = self.time + delta
-        for _, bot in pairs(self.bots) do
+        local batch = self.messages
+        self.messages = {}
+        for id, bot in pairs(self.bots) do
+            bot.q.messages = {}
+            for _, msg in ipairs(batch) do
+                if msg.id ~= id then table.insert(bot.q.messages, msg) end
+            end
             bot.ctx.tick.time = self.time
             bot.q.wrong, bot.q.clear, bot.q.all = self.wrong, self.clear, self.all
             local status, reason = puzzle.step(bot.ctx, bot.s, bot.q)
@@ -115,6 +127,55 @@ local function party(map, count, human)
     assert(team.replies == (human and 0 or 1))
     return team
 end
+
+-- 同一轮站位，某端较晚看到队友到达，玩家在该端未满 0.45 秒时就点了检查。
+for _, late in ipairs({ 5, 20 }) do
+    local skew = party(103000801, 4, true)
+    local original = skew:formation()
+    local lag = skew.bots[late]
+    lag.q.players =
+        { [5] = skew.players[5], [10] = skew.players[10], [20] = skew.players[20], [30] = { x = -348, y = 100 } }
+    skew:tick(0.1)
+    lag.q.players = skew.players
+    skew:tick(0.55)
+    skew.wrong = 1
+    skew:tick(0.1)
+    skew:tick(0.5)
+    assert((skew:formation() == original) == (late == 5))
+    if late == 5 then
+        skew:tick(1)
+        skew.wrong = 2
+        skew:tick(0.1)
+        skew:tick(0.1)
+        assert(skew:formation() ~= original)
+    end
+end
+
+-- 队聊可早于本端特效；非指挥发言、别关的排除记录、同一条重放均不能代替检查。
+local async = party(103000803, 4, true)
+async:formation()
+async:tick(0.1)
+async:tick(1.1)
+local captain, peer = async.bots[5], async.bots[20]
+local initial = peer.s.group
+captain.q.wrong = 1
+assert(not puzzle.step(captain.ctx, captain.s, captain.q))
+local report = assert(async.messages[1])
+peer.q.messages = { report }
+assert(not puzzle.step(peer.ctx, peer.s, peer.q))
+assert(peer.s.group == initial)
+peer.q.wrong, peer.q.messages = 1, {}
+assert(not puzzle.step(peer.ctx, peer.s, peer.q))
+assert(peer.s.group == captain.s.group and peer.s.group ~= initial)
+local nextGroup = peer.s.group
+peer.q.messages = {
+    report,
+    { id = 30, text = "废都第2次检查，中层右桶、底层中桶、底层右桶不对，换一组。" },
+    { id = 5, text = "废都第2次检查，左上绳、右上绳、右下绳不对，换一组。" },
+}
+peer.q.wrong = 2
+assert(not puzzle.step(peer.ctx, peer.s, peer.q))
+assert(peer.s.group == nextGroup)
 
 for map, n in pairs({ [103000801] = 4, [103000802] = 10, [103000803] = 20 }) do
     for count = 3, 4 do

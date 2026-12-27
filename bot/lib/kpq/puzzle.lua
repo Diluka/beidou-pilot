@@ -40,6 +40,46 @@ local function assign(s, q, group, anchor)
     s.ready, s.prompt = nil, nil
 end
 
+-- 通报实际排除的组合，而非让各端按自己的站稳时间各换一题。地点名称同时区分关卡。
+local function describe(map, group)
+    local labels = names[map]
+    return table.concat({ labels[group // 100], labels[group // 10 % 10], labels[group % 10] }, "、")
+end
+
+local function result(s, q, map, commander, mine, ready)
+    local wrong = q.wrong > s.wrong
+    local checked = not q.is_leader or s.checked == s.wrong
+    if wrong then
+        s.wrong, s.wait, s.prompt = q.wrong, nil, nil
+    end
+    if q.clear then return end
+    if mine then
+        if not wrong or not ready or not checked then return end
+        q.say(("废都第%d次检查，%s不对，换一组。"):format(q.wrong, describe(map, s.group)))
+        s.tried[s.group] = true
+    else
+        for _, msg in ipairs(q.messages) do
+            if msg.id == commander then
+                local n, places = msg.text:match("^废都第(%d+)次检查，(.+)不对，换一组。$")
+                if n then
+                    for _, group in ipairs(routes[map]) do
+                        if not s.tried[group] and describe(map, group) == places then s.pending[group] = tonumber(n) end
+                    end
+                end
+            end
+        end
+        -- 队聊与现场特效没有先后保证；单看队聊不能推进，也不能代替开门特效。
+        for group, n in pairs(s.pending) do
+            if n > 0 and n <= q.wrong then
+                s.tried[group], s.pending[group] = true, nil
+            end
+        end
+    end
+    if s.tried[s.group] then
+        s.group, s.ready, s.hint, s.changed = nil, nil, nil, true
+    end
+end
+
 -- 不能只看三名队员：四人局队长若也在判定区内，服务端同样会报错。
 local function settled(s, q, map, t)
     if not q.all then
@@ -92,25 +132,19 @@ local function dialog(s, q, t)
 end
 
 function M.step(ctx, s, q)
-    local c, p, map, t = ctx.game.character, ctx.game.player, ctx.game.world.map_id, ctx.tick.time
+    local c, map, t = ctx.game.character, ctx.game.world.map_id, ctx.tick.time
     if not s.move then
-        s.move, s.tried, s.x, s.y = {}, {}, {}, {}
+        s.move, s.tried, s.pending, s.x, s.y = {}, {}, {}, {}, {}
         s.wrong = q.wrong
     end
     local manual = not q.bot_leader and not q.is_leader
-    local speaker = manual and c.id == q.crew[1]
+    local commander = manual and q.crew[1] or q.leader
+    local speaker = manual and c.id == commander
     local leader = q.players[q.leader]
     local spot = leader and positions.at(map, leader) or 0
     local anchor = manual and #q.crew == 2 and spot or 0
     local ready = s.group and settled(s, q, map, t)
-    if q.wrong > s.wrong then
-        -- 一拍多个错题也只对应现场这一组。换位途中、站错、队伍不齐时只消耗事件。
-        s.wrong, s.wait, s.prompt = q.wrong, nil, nil
-        if ready and not q.clear then
-            s.tried[s.group] = true
-            s.group, s.ready, s.hint, s.changed = nil, nil, nil, t
-        end
-    end
+    result(s, q, map, commander, c.id == commander, ready)
     if s.dialog then
         q.phase = s.dialog
         return dialog(s, q, t)
@@ -124,13 +158,6 @@ function M.step(ctx, s, q)
     if s.wait then
         q.phase = "result"
         if t - s.wait > 5 then return "failed", "puzzle_result_missing" end
-        return
-    end
-    -- 保持片刻，避免先收到特效的队员已跳走、其他端看到的却是残缺站位。
-    if s.changed and t - s.changed < 0.35 then
-        q.phase = "change"
-        p.move(nil)
-        p.jump(false)
         return
     end
     if not s.group or (anchor ~= 0 and anchor ~= s.anchor) then

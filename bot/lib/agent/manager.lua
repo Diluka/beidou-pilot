@@ -871,8 +871,6 @@ local function handle_command(context, state, command, now)
     if state.rewards.window_blocked then return reject_command(context, command, "window_blocked") end
     if state.condition.dead then return reject_command(context, command, "character_dead") end
     if command.kind == "kpq" then
-        local reason = kpq.signup(context, state)
-        if reason then return reject_command(context, command, reason) end
         cancel_active(context, state, "superseded")
         kpq.begin(context, state, nil, true)
         return accept_command(context, command)
@@ -934,6 +932,9 @@ local function poll_commands(context, state, now)
         end
         if command._ok and not invalid and command.kind == "follow" then
             invalid = follow.validate(context, command.target)
+        end
+        if command._ok and not invalid and command.kind == "kpq" then
+            invalid = kpq.signup(context, state)
         end
         if not command._ok then
             if not command._skip_receipt then receipts.offer(context, command) end

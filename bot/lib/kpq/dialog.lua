@@ -2,13 +2,16 @@
 local M = {}
 
 local function page(d)
-    if d and d.dialog_open and d.lines then return table.concat(d.lines, "") end
+    if d and d.dialog_open and d.lines then
+        local text = table.concat(d.lines, "")
+        if text:find("%S") then return text end
+    end
 end
 
 -- 只有原生明确未派发时才允许重新申请。派发后不论是否见到窗口，都不能补点。
 local function dispatch(ctx, s, action)
     local player, now = ctx.game.player, ctx.tick.time
-    if now - s.start > 8 then return nil, "npc_unconfirmed" end
+    if now - s.start > 8 then return nil, s.reason or "npc_unconfirmed" end
     if s.sent then return true end
     if s.pending then
         local slot = player.status().slots.transaction
@@ -17,6 +20,9 @@ local function dispatch(ctx, s, action)
         player.stop("owned")
         s.pending = nil
         if slot.dispatched then s.sent = true; return true end
+        if slot.reason ~= "npc_talk_busy" and slot.reason ~= "input_busy" then
+            return nil, slot.reason or "npc_rejected"
+        end
         s.reason = slot.reason
         s.retry = now + 0.25
         return
@@ -24,7 +30,7 @@ local function dispatch(ctx, s, action)
     if now < (s.retry or 0) or ctx.tick.control_release_pending then return end
     local ok, why
     if action then ok, why = player.npc_reply(s.id, action) else ok, why = player.npc_talk(s.id) end
-    if ok then s.pending = true
+    if ok then s.pending, s.reason = true, nil
     elseif why ~= "input_busy" then return nil, why end
 end
 
@@ -41,11 +47,14 @@ function M.attach(ctx, q)
         end
         if s.id ~= id or s.reply then return nil, "npc_changed" end
         local ok, why = dispatch(ctx, s)
-        if not ok then return nil, why or (now - s.start > 7 and s.reason or nil) end
+        if not ok then return nil, why end
         if not d or not d.dialog_open then return end
         if d.npc_id ~= id then return nil, "unexpected_dialog" end
         local body = page(d)
-        if not body or body == "" then return end
+        if not d.dialog_address or d.dialog_address == "" then return end
+        if s.address and s.address ~= d.dialog_address then return nil, "dialog_changed" end
+        s.address = d.dialog_address
+        if not body then s.body = nil; return end
         if body ~= s.body then s.body, s.since = body, now; return end
         if now - s.since >= 0.12 then s.open = true; return body end
     end
@@ -54,14 +63,20 @@ function M.attach(ctx, q)
         if not s or not s.open then return nil, "npc_not_opened" end
         if not s.reply then s.reply = {id = s.id, action = action, start = now} end
         if action ~= s.reply.action then return nil, "reply_changed" end
-        if not s.reply.pending and not s.reply.sent and (not d or d.npc_id ~= s.id or page(d) ~= s.body) then
+        if not s.reply.pending and not s.reply.sent and (not d or d.npc_id ~= s.id
+            or d.dialog_address ~= s.address or page(d) ~= s.body) then
             return nil, "dialog_changed"
         end
         local ok, why = dispatch(ctx, s.reply, action)
         if not ok then return nil, why end
-        if not d or not d.dialog_open and (d.focused_talk_dialog_open ~= false
-            or d.registered_talk_dialog_open ~= false or d.script_dialog_open) then return end
-        if d.dialog_open and (d.npc_id ~= s.id or not page(d) or page(d) == s.body) then return end
+        if not d then return end
+        if d.dialog_open then
+            local body = page(d)
+            if d.npc_id ~= s.id or not body or body == s.body then s.next_body = nil; return end
+            if body ~= s.next_body then s.next_body, s.since = body, now; return end
+            if now - s.since < 0.12 then return end
+        elseif d.focused_talk_dialog_open ~= false or d.registered_talk_dialog_open ~= false
+            or d.script_dialog_open then return end
         q.dialog, q.cooldown = nil, now + 0.65
         return true
     end

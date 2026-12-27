@@ -3763,7 +3763,7 @@ bool DeliverTickNpc() {
     input.TakeDispatch(now);
     input.result.dispatched = true;
     input.result.reason = "npc_talk_dispatched";
-    tickConversation = {request.sessionId, request.npcId, {}};
+    tickConversation = {request, now};
     NativeDispatchScope modal(tickNpcInvoking);
     BeiDouBridge::NativeShopLifecycle::InvokeNpcTalk(
         reinterpret_cast<void*>(currentNative.user), npc.reference,
@@ -4117,10 +4117,8 @@ void Tick() {
     pendingDrop.Observe(previousState);
     if (changed || !previousState.ready || previousState.dead != MapleControl::Fact::False)
         tickConversation = {};
-    else if (!tickConversation.answered.empty()) {
-        auto dialog = NativeObservation::Collect("dialog");
-        if (BeiDouBridge::NativeTickNpc::Closed(dialog.data)) tickConversation = {};
-    }
+    else if (!tickConversation.owner.empty())
+        tickConversation.Observe(NativeObservation::Collect("dialog").data, now);
 
     const bool ready = previousState.ready;
     if (changed || !ready || !previousState.characterKnown) combatRewards = {};
