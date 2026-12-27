@@ -281,6 +281,30 @@ test("旧库仅未选择过策略的等宽默认行升级为自动，手动等�
   }
 });
 
+test("预演读快照未结束时仍可刷新名册，写锁引发的缺席不能让旧控件复活", t => {
+  const { root, tactics, team, now } = fixture(t);
+  assert.ok(tactics.accept({ ...team, policy: "free" }, now));
+  const db = new DatabaseSync(path.join(root, "private/botfleet/dev/tactics.sqlite"));
+  try {
+    db.exec("BEGIN; SELECT * FROM tactics");
+    assert.equal(tactics.decide(party(now + 500), now + 500).policy, "free");
+    tactics.finish(now + 500);
+    db.exec("ROLLBACK; BEGIN IMMEDIATE");
+    assert.equal(tactics.tryUpdate(now + 1000, t => t.finish(now + 1000)), false);
+    db.exec("ROLLBACK");
+    const next = now + 1500;
+    assert.equal(tactics.tryUpdate(next, t => {
+      const restored = t.decide(party(next), next);
+      assert.notEqual(restored.partyRef, team.partyRef);
+      assert.equal(restored.policy, "free");
+      assert.equal(t.accept(team, next), false);
+    }), true);
+    assert.throws(() => tactics.tryUpdate(next, () => db.exec("SELECT * FROM missing_table")), /no such table/);
+  } finally {
+    db.close();
+  }
+});
+
 test("间歇接地、每 5 秒一次热力仍能自动试行，基线退出遥测窗口后可采纳并保持", async t => {
   const start = 1_800_000_000_000;
   const { root, tactics } = fixture(t, start);

@@ -16,8 +16,10 @@ type Strategy = Pick<GroupInfo, "platforms" | "partyRef" | "rosterVersion"> & { 
 type Probe = { identities: Identities; ranges: Ranges; members: Members; strategy?: Strategy };
 
 function advanced(members: Members, previous: Members) {
-  return Object.entries(members).every(([bot, member]) => member.stamp - previous[bot].stamp >= 1000 &&
-    member.seq > previous[bot].seq);
+  return Object.entries(members).every(([bot, member]) => {
+    const first = previous[bot].newest ?? previous[bot];
+    return member.stamp - first.stamp >= 1000 && member.seq > first.seq;
+  });
 }
 
 export function bands(left: number, right: number, n: number): Band[] {
@@ -245,8 +247,9 @@ export class Fleet {
     this.event(now, plan, "detaching", { reason, phase: plan.phase, waiting: plan.waiting(), renewals: plan.renewals });
     this.link?.retire(plan.generation);
     if (["shutdown", "identity_changed", "members_changed", "local_override", "safety_exit", "strategy_changed",
-      "free", "link_offline", "link_mismatch", "unsupported_capability"].includes(reason)) return;
-    if (plan.strategy.platforms && plan.strategy.partyRef) this.link?.tactics.failed(plan.strategy.partyRef, reason, now);
+      "free", "link_offline", "link_mismatch", "unsupported_capability", "tactics_busy"].includes(reason)) return;
+    const { platforms, partyRef } = plan.strategy;
+    if (platforms && partyRef) this.link?.tactics.tryUpdate(now, t => t.failed(partyRef, reason, now));
     const count = Math.min(3, (this.failures[plan.key]?.[0] ?? 0) + 1);
     this.failures[plan.key] = [count, now + 10_000 * 2 ** (count - 1)];
     this.store.saveFailures(this.failures);
@@ -360,32 +363,42 @@ export class Fleet {
       if (this.link && (!info.reason || info.reason === "incomplete")) {
         const conflict = this.link.compare(members, now);
         if (conflict) info.reason = conflict;
-        else if (info.reason === "incomplete") {
-          // Visibility grace can retain a lease, not authorize a different mode.
-          const mode = this.link.tactics.incomplete(members, now);
-          const prior = this.plans[group]?.strategy;
-          if (prior && !mode) info.reason = "observation_stale";
-          else if (prior && mode && (prior.advisory !== mode.advisory || prior.sourcePolicy !== mode.sourcePolicy)) {
-            info.reason = "strategy_changed";
+        else if (!this.link.tactics.tryUpdate(now, tactics => {
+          if (info.reason === "incomplete") {
+            // Visibility grace can retain a lease, not authorize a different mode.
+            const mode = tactics.incomplete(members, now);
+            const prior = this.plans[group]?.strategy;
+            if (prior && !mode) info.reason = "observation_stale";
+            else if (prior && mode && (prior.advisory !== mode.advisory || prior.sourcePolicy !== mode.sourcePolicy)) {
+              info.reason = "strategy_changed";
+            }
+            return;
           }
-        } else if ((!plan || candidates.length < Object.keys(plan.identities).length) &&
-            this.link.tactics.isSubset(group, members, now)) {
-          // Missing Hunt eligibility is not a roster edit. Let finish suspend the old
-          // controls and detach any lease, but do not replace the preference on one poll.
-          if (!sameProbe || probe.strategy || candidates.some(bot =>
-            members[bot].advisory_version !== probe.members[bot].advisory_version)) {
-            this.probes[group] = { identities, ranges, members };
-            info.reason = "stabilizing";
-          } else if (advanced(members, probe.members)) confirmedSubset = true;
-          else info.reason = "stabilizing";
-        }
-        if (!info.reason) {
-          const { policy, ...selected } = this.link.tactics.decide(members, now,
+          const subset = (!plan || candidates.length < Object.keys(plan.identities).length) &&
+            tactics.subset(group, members, this.samples, now);
+          if (subset === "interrupted") {
+            info.reason = "hunt_interrupted";
+            return;
+          }
+          if (subset) {
+            if (!sameProbe || probe.strategy || candidates.some(bot =>
+              members[bot].advisory_version !== probe.members[bot].advisory_version)) {
+              this.probes[group] = { identities, ranges, members };
+              info.reason = "stabilizing";
+              return;
+            }
+            if (!advanced(members, probe.members)) {
+              info.reason = "stabilizing";
+              return;
+            }
+            confirmedSubset = true;
+          }
+          const { policy, ...selected } = tactics.decide(members, now,
             { epoch: this.epoch, generation: this.generation + 1 });
           Object.assign(strategy, selected);
           Object.assign(info, strategy);
           if (policy === "free") info.reason = "free";
-        }
+        })) info.reason = "tactics_busy";
       }
       const lastSeen = Math.min(...Object.values(members).map(s => s.stamp));
       if (plan) {
@@ -447,8 +460,9 @@ export class Fleet {
       };
     }
     if (preview) return { bots, groups: details };
-    this.link?.tactics.finish(now);
+    const updated = this.link?.tactics.tryUpdate(now, tactics => tactics.finish(now));
     return { epoch: this.epoch, heartbeat_ms: now, bots, groups: details, draining: { ...this.draining },
+      ...(updated === false ? { tactics_busy: true } : {}),
       writer: this.link ? "bot-link" : "file" };
   }
 

@@ -34,6 +34,9 @@ export type Ack = Record<string, unknown> & { result?: string; reason?: string |
 export type Sample = {
   session: string; seq: number; stamp: number; reason: string | null; applied: Ack | null;
   identity?: Identity; bounds?: [number, number]; peers?: number[]; roster?: number[];
+  // A local Hunt can still be present without execution feedback. Never use it as a grant identity.
+  interrupted?: Omit<Identity, "goal_id"> & { goal_id?: string };
+  newest?: { stamp: number; seq: number };
   platform_version?: number; terrain_version?: string; advisory_version?: 1;
 };
 
@@ -50,6 +53,7 @@ export type GroupInfo = {
 };
 export type FleetState = {
   bots: Record<string, BotInfo>; groups: Record<string, GroupInfo>;
+  tactics_busy?: true;
   epoch?: string; heartbeat_ms?: number; age_ms?: number | null; stopped?: boolean;
   draining?: Record<string, Assignment | { lease_until_ms: number }>;
   owner?: "web" | "cli";

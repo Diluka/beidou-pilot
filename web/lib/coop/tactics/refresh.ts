@@ -1,7 +1,7 @@
 import type { Environment } from "../../fleet/protocol.ts";
 import { readPreview } from "../preview/index.ts";
 import type { CoopStore } from "../store.ts";
-import { TacticsStore } from "./store.ts";
+import { isTacticsBusy, TacticsStore } from "./store.ts";
 
 const running = new Set<string>();
 
@@ -9,9 +9,10 @@ const running = new Set<string>();
 export async function refreshTactics(root: string, environment: Environment, store: Pick<CoopStore, "eval">) {
   const key = `${root}:${environment}`;
   if (running.has(key)) return;
-  const tactics = new TacticsStore(root, environment);
+  let tactics: TacticsStore | undefined;
   running.add(key);
   try {
+    tactics = new TacticsStore(root, environment, "preview");
     const now = Date.now();
     for (const team of tactics.current(now)) {
       // HTTP can change the preference one tick before the worker replaces the suggestion.
@@ -29,8 +30,11 @@ export async function refreshTactics(root: string, environment: Environment, sto
         } : undefined, plan.window);
       tactics.record(team, preview, now);
     }
+  } catch (error) {
+    if (!isTacticsBusy(error)) throw error;
+    console.warn(`[coop:${environment}] 战术存储忙，跳过本轮预演`);
   } finally {
-    tactics.close();
+    tactics?.close();
     running.delete(key);
   }
 }

@@ -20,6 +20,7 @@ const reasons = new Map(Object.entries({
   not_joined: "未组队", party_unknown: "无法确认队伍", party_unconfirmed: "队伍名册不一致",
   member_count: "同队同图需 2–6 名候选", peer_unconfirmed: "未确认彼此可见", incomplete: "同图玩家列表不完整",
   observation_stale: "机器人状态缺失或过期", heartbeat_stale: "服务心跳过期", stabilizing: "等待连续两次确认",
+  hunt_interrupted: "原狩猎仍在，等待执行反馈", tactics_busy: "战术存储忙，暂停分配并重新确认",
   identity_changed: "角色或任务已变化", members_changed: "成员已变化", bounds_conflict: "地图边界不一致",
   empty_band: "无法划分主区", band_unreachable: "无法到达主区", hold_timeout: "放键确认超时",
   activation_timeout: "分区确认超时", hold_unconfirmed: "放键未确认", unconfirmed: "回执未确认",

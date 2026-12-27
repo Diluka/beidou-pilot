@@ -148,11 +148,26 @@ export class FleetStore {
       ? { ...ack, result: ack.result, reason: ack.reason ?? null } : null;
     const sample: Sample = { session, seq, stamp, reason: null, applied };
     if (c.policy !== "auto") return { ...sample, reason: "disabled" };
-    if (c.eligible !== true) return { ...sample, reason: text(c.reason) ? c.reason : "not_hunting" };
+    if (c.eligible !== true) {
+      sample.reason = text(c.reason) ? c.reason : "not_hunting";
+      if (sample.reason !== "not_running" && sample.reason !== "paused") return sample;
+    }
     const roster = c.party_member_ids;
     if (c.party_status !== "joined" || !positive(c.party_id) || !positive(c.party_generation) || !positive(c.character_id) ||
         !Array.isArray(roster) || roster.length > 6 || !roster.every(positive) || new Set(roster).size !== roster.length ||
-        !roster.includes(c.character_id)) return { ...sample, reason: "party_unknown" };
+        !roster.includes(c.character_id)) return { ...sample, reason: sample.reason ?? "party_unknown" };
+    if (sample.reason) {
+      // The goal is published only after the scheduler has reported back. The manager
+      // still identifies the original request while movement/combat feedback is missing.
+      if (text(session) && text(c.request_id) && mapId(state.map_id) && positive(state.scene_generation) &&
+          (c.goal_id == null || text(c.goal_id))) {
+        sample.interrupted = { session_id: session, character_id: c.character_id, request_id: c.request_id,
+          goal_id: c.goal_id ?? undefined, map_id: state.map_id, scene_generation: state.scene_generation,
+          party_id: c.party_id, party_generation: c.party_generation };
+        sample.roster = roster;
+      }
+      return sample;
+    }
     const who = { session_id: session, character_id: c.character_id, request_id: c.request_id, goal_id: c.goal_id,
       map_id: state.map_id, scene_generation: state.scene_generation, party_id: c.party_id, party_generation: c.party_generation };
     const left = c.terrain_left, right = c.terrain_right;

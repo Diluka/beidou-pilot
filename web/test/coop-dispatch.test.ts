@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
 import { FleetDispatch } from "../lib/coop/dispatch.ts";
@@ -387,6 +388,131 @@ test("手选硬分区缺一人立即全员撤约，原人归队不能借用旧�
   assert.equal(step(500).reason, "stabilizing");
   assert.equal(step(1000).generation, 2);
   assert.ok(roles.every(r => r.latest().payload.assignment.phase === "hold"));
+});
+
+test("四人仍在原狩猎：两端交替停手超过确认窗口也不改成两人自动建议", t => {
+  const { roles, link, step, now, delivered } = replay(t, 4);
+  step(0);
+  const [original] = link.tactics.current(now());
+  assert.ok(link.tactics.accept({ ...original, policy: "free" }, now()));
+  const goal = roles[0].c.goal_id;
+  for (const missing of [[0, 2], [2, 3], [0], [1, 3]]) {
+    roles.forEach(({ c }, i) => Object.assign(c, missing.includes(i)
+      ? { eligible: false, reason: i % 2 ? "paused" : "not_running", goal_id: undefined }
+      : { eligible: true, reason: null, goal_id: goal }));
+    for (let i = 0; i < 6; i++) {
+      step(500);
+      assert.deepEqual(link.tactics.current(now()), []);
+      assert.equal(delivered.length, 0);
+    }
+  }
+  roles.forEach(({ c }) => Object.assign(c, { eligible: true, reason: null, goal_id: goal }));
+  assert.equal(step(500).reason, "free");
+  const [team] = link.tactics.current(now());
+  assert.equal(team.rosterVersion, original.rosterVersion);
+  assert.equal(team.version, 1);
+  assert.notEqual(team.partyRef, original.partyRef);
+  assert.equal(link.tactics.accept(original, now()), false);
+  assert.equal(delivered.length, 0);
+});
+
+test("暂时缺执行反馈不能给真缩员预先累计确认，换请求后按新队处理", t => {
+  const { roles, link, step, now, delivered } = replay(t, 4);
+  step(0);
+  const [team] = link.tactics.current(now());
+  assert.ok(link.tactics.accept({ ...team, policy: "free" }, now()));
+  roles[3].c.eligible = false;
+  step(500);
+  Object.assign(roles[3].c, { reason: "not_running" });
+  step(1000);
+  roles[3].c.request_id = "another-hunt";
+  assert.equal(step(500).reason, "stabilizing");
+  assert.equal(delivered.length, 0);
+  assert.equal(step(1000).phase, "attaching");
+  assert.equal(delivered.length, 3);
+  assert.equal(link.tactics.current(now())[0].policy, "auto");
+});
+
+test("互见缺样同时有成员停手，旧页面不能沿用全员恢复后的授权", t => {
+  const { roles, link, step, now, delivered } = replay(t, 4);
+  step(0);
+  const [original] = link.tactics.current(now());
+  assert.ok(link.tactics.accept({ ...original, policy: "free" }, now()));
+  roles[0].c.players_complete = false;
+  Object.assign(roles[3].c, { eligible: false, reason: "paused" });
+  step(500);
+  assert.deepEqual(link.tactics.current(now()), []);
+  roles[0].c.players_complete = true;
+  Object.assign(roles[3].c, { eligible: true, reason: null });
+  assert.equal(step(500).reason, "free");
+  assert.equal(link.tactics.accept(original, now()), false);
+  assert.equal(delivered.length, 0);
+});
+
+test("首次确认缩员时链路滞后，随后追平旧观察不能提前分区", t => {
+  const { roles, step, delivered } = replay(t, 4);
+  step(0);
+  Object.assign(roles[3].c, { eligible: false, reason: "not_running" });
+  step(500);
+  Object.assign(roles[3].c, { reason: "not_hunting" });
+  assert.equal(step(1000, false).reason, "stabilizing");
+  assert.equal(step(500).reason, "stabilizing");
+  assert.equal(delivered.length, 0);
+  assert.equal(step(500).phase, "attaching");
+});
+
+test("短写锁释放后至下一次轮询前，旧页面不能在数据库恢复瞬间覆盖手选", t => {
+  const { root, link, step, now, delivered } = replay(t);
+  step(0);
+  const [team] = link.tactics.current(now());
+  assert.ok(link.tactics.accept({ ...team, policy: "free" }, now()));
+  const db = new DatabaseSync(join(root, "private/botfleet/dev/tactics.sqlite"));
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    assert.equal(step(500).reason, "tactics_busy");
+  } finally {
+    db.close();
+  }
+  assert.deepEqual(link.tactics.current(now()), []);
+  assert.equal(link.tactics.accept(team, now()), false);
+  assert.equal(step(500).reason, "free");
+  assert.equal(delivered.length, 0);
+});
+
+test("战术库持续占写锁时撤旧约，不重启、不累计角色失败，恢复后须重新确认", t => {
+  const { root, roles, step, link, now, delivered } = replay(t);
+  step(0);
+  const [team] = link.tactics.current(now());
+  assert.ok(link.tactics.accept({ ...team, policy: "fixed" }, now()));
+  step(500);
+  step(1000);
+  roles.forEach(r => r.apply("hold"));
+  step(500);
+  roles.forEach(r => r.apply("active"));
+  assert.equal(step(500).phase, "steady");
+  const old = roles[0].latest().payload.assignment;
+  const db = new DatabaseSync(join(root, "private/botfleet/dev/tactics.sqlite"));
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    assert.equal(step(500).reason, "tactics_busy");
+    assert.ok(roles.every(r => r.latest().payload.assignment.phase === "release"));
+    roles.forEach(r => r.apply("released"));
+    for (let i = 0; i < 3; i++) assert.equal(step(1000).reason, "tactics_busy");
+    assert.deepEqual(link.tactics.current(now()), []);
+    assert.equal(delivered.length, 6);
+  } finally {
+    db.close();
+  }
+  assert.equal(step(500).reason, "stabilizing");
+  const [restored] = link.tactics.current(now());
+  assert.notEqual(restored.partyRef, team.partyRef);
+  assert.equal(restored.policy, "fixed");
+  assert.equal(link.tactics.accept(team, now()), false);
+  assert.equal(step(1000).phase, "attaching");
+  const next = roles[0].latest().payload.assignment;
+  assert.equal(next.epoch, old.epoch);
+  assert.ok(next.generation > old.generation);
+  assert.equal(next.phase, "hold");
 });
 
 test("稳定缩员只需原先一秒双路确认，三人新队不继承四人自由偏好", t => {
