@@ -267,7 +267,7 @@ local function stand(c, p, s, t, goal, third)
     end
 end
 
-function M.step(ctx, s, goal)
+function M.step(ctx, s, goal, wait_gate)
     local c, p, map, t = ctx.game.character, ctx.game.player, ctx.game.world.map_id, ctx.tick.time
     if s.goal ~= goal then
         s.goal, s.start, s.still, s.grab, s.jump, s.brake, s.stair = goal, t, nil, nil, nil, nil, nil
@@ -295,6 +295,7 @@ function M.step(ctx, s, goal)
     s.start, s.still = t, s.still or t
     if t - s.still < 0.32 then return end
     if goal ~= 9 then return true end
+    if wait_gate then return end
     s.enter = t
     p.move("up")
 end

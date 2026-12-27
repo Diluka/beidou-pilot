@@ -285,7 +285,7 @@ function M.gate(ctx, s, q)
         if math.abs(dx) > 14 then return walk(p, dx > 0 and "right" or "left") end
         walk(p)
         local vx = c.physics and c.physics.velocity and c.physics.velocity.x
-        if not c.on_ground or not vx or math.abs(vx) > 4 then return end
+        if q.wait_gate or not c.on_ground or not vx or math.abs(vx) > 4 then return end
         s.enter = now
     end
     if now - s.enter > 5 then return fail(p, "gate_not_confirmed") end

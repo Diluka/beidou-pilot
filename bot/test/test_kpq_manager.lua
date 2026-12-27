@@ -74,6 +74,21 @@ scene.party_events.clear = true
 c.x = 480
 assert(plugin.main(worker) and released and not moved)
 assert(plugin.main(worker) and moved)
+-- 前一名仍在原图、读数不全或刚离场时，只能走到门前，不能按上。
+local direction
+ctx.game.player.move = function(dir) direction = dir end
+c.x, c.y = 716, 115
+assert(plugin.main(worker) and not direction)
+local first_peer = table.remove(scene.players, 1)
+scene.players_complete = false
+worker.tick.time = 3
+assert(plugin.main(worker) and not direction)
+scene.players_complete = true
+worker.tick.time = 3.5
+assert(plugin.main(worker) and not direction)
+worker.tick.time = 4.1
+assert(plugin.main(worker) and direction == "up")
+table.insert(scene.players, 1, first_peer)
 scene.party_events.clear, c.x = false, 545
 chat = {{channel = "party", sender = "队长", text = "#停止", created_ms = 2345, id = "stop1"}}
 commands = {{kind = "kpq", id = "wrong_map", _ok = true, created_ms = 2346}}
@@ -165,6 +180,26 @@ message("队友", ready)
 assert(not state.kpq.session.session_id)
 message("队长", ready)
 assert(state.kpq.session.session_id)
+-- 机器人队长在名册中排第二位，也必须等最后一名队员离场。前人未过门时超时停手。
+worker.tick.script_id = state.kpq.session.session_id
+local peers = scene.players
+w.map_id, c.x, scene.party_events.clear = 103000800, 716, true
+for _, timeout in ipairs({true, false}) do
+    worker.state, worker.tick.time, scene.players = {}, 10, peers
+    assert(plugin.main(worker))
+    scene.players = {peers[2]}
+    worker.tick.time = 13
+    assert(plugin.main(worker) and not direction)
+    if timeout then
+        worker.tick.time = 71
+        local outcome, reason = plugin.main(worker)
+        assert(outcome == "failed" and reason == "gate_queue_timeout" and not direction)
+    else
+        scene.players, worker.tick.time = {}, 14.1
+        assert(plugin.main(worker) and direction == "up")
+    end
+end
+w.map_id, c.x, scene.party_events.clear, scene.players = 103000000, 545, false, peers
 blocked = "party"
 tick()
 assert(not state.kpq and ctx.state.kpq.reason == "party_disabled")

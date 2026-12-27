@@ -160,6 +160,20 @@ local function combat(ctx, q)
     end
 end
 
+-- 同时穿门曾导致一个客户端在新图一直看不见队友。按队员顺序放行，Bot 队长最后，
+-- 不要求玩家等候。旧图中前面的人离开只用于错开按上键，新图仍须重新核实全员。
+local function wait_gate(ctx, q)
+    local now, id = ctx.tick.time, ctx.game.character.id
+    for _, other in ipairs(q.crew) do
+        if other == id then break end
+        if ctx.game.scene.players_complete ~= true or q.players[other] then
+            q.gate_after = now + 1
+            return true
+        end
+    end
+    return q.gate_after and now < q.gate_after
+end
+
 local function advance(ctx, s, q)
     if q.map == city then
         q.phase = "signup"
@@ -187,6 +201,11 @@ local function advance(ctx, s, q)
             return
         end
         q.joined = true
+    end
+    if q.clear and q.map < last then
+        q.opened = q.opened or ctx.tick.time
+        q.wait_gate = wait_gate(ctx, q)
+        if q.wait_gate and ctx.tick.time - q.opened > 60 then return "failed", "gate_queue_timeout" end
     end
     if q.map == start and q.is_leader and not q.announced and ctx.tick.time - q.start > 3 then
         q.say(leading)

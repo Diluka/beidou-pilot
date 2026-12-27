@@ -210,9 +210,15 @@ for map, n in pairs({ [103000801] = 4, [103000802] = 10, [103000803] = 20 }) do
             team.all = false
             for id in pairs(team.bots) do
                 team:place(id, 9)
+                team.bots[id].q.wait_gate = true
             end
             team:tick(0.1)
             team:tick(0.4)
+            for _, bot in pairs(team.bots) do
+                assert(bot.ctx.game.player.side == nil)
+                bot.q.wait_gate = false
+            end
+            team:tick(0.1)
             for _, bot in pairs(team.bots) do
                 assert(bot.ctx.game.player.side == "up")
             end

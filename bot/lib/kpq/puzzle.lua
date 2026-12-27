@@ -151,7 +151,7 @@ function M.step(ctx, s, q)
     end
     if q.clear then
         q.phase = "gate"
-        local _, reason = positions.step(ctx, s.move, 9)
+        local _, reason = positions.step(ctx, s.move, 9, q.wait_gate)
         if reason then return "failed", reason end
         return
     end
