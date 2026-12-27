@@ -22,6 +22,7 @@
 #include "PetLoadout.h"
 #include "NativeEquipment.h"
 #include "NativeEquipAction.h"
+#include "NativeDropAction.h"
 #include "NativeObservation.h"
 #include "NativeMotion.h"
 #include "NativeHostProfile.h"
@@ -140,6 +141,8 @@ bool nativeSkillUpActionInvoked = false;
 BeiDouBridge::NativeEquipAction::Admission nativeEquipAdmission;
 std::uint64_t nativeEquipSequence = 0;
 bool nativeEquipInvoked = false;
+BeiDouBridge::NativeDropAction::Request nativeDropAdmission;
+BeiDouBridge::NativeDropAction::Pending pendingDrop;
 BeiDouBridge::NativeShopAction::Request nativeShopAdmission;
 bool nativeShopLaneBusy = false;
 BeiDouBridge::NativeKeyUnion nativeKeys{&tickInput.movement, &tickInput[ActionSlot::Attack].action,
@@ -294,7 +297,8 @@ public:
                    && transactionInput.Intent().kind != MapleControl::ActionKind::AutoAp
                    && BeiDouBridge::NativeAutoApTransaction::MayRequestInstall(autoApState))
                || kind == MapleControl::ActionKind::SkillUp || kind == MapleControl::ActionKind::Equip
-               || kind == MapleControl::ActionKind::SetPetPotion || kind == MapleControl::ActionKind::ShopTrade;
+               || kind == MapleControl::ActionKind::SetPetPotion || kind == MapleControl::ActionKind::ShopTrade
+               || kind == MapleControl::ActionKind::DropItem;
     }
 
     bool SupportsSkill() const override { return true; }
@@ -411,6 +415,13 @@ const auto nativeShopBuildSellItems = reinterpret_cast<NativeShopBuildSellItems>
 const auto nativeShopButton = reinterpret_cast<NativeShopButton>(0x00754087);
 const auto nativeNpcAddRef = reinterpret_cast<NativeNpcAddRef>(0x006D9BAD);
 const auto nativeNpcTalk = reinterpret_cast<NativeNpcTalk>(0x0095FE9E);
+
+// V17's original move entry is shared by equipping (negative destination)
+// and dropping a stack (zero destination and an explicit positive count).
+void MoveInventoryItem(std::uint32_t context, int type, int source, int destination, int count) {
+    using NativeMoveItem = void(__thiscall*)(void*, int, int, int, int);
+    reinterpret_cast<NativeMoveItem>(0x00A0900A)(reinterpret_cast<void*>(context), type, source, destination, count);
+}
 
 const char* NativeEquipFingerprintMismatch() {
     const std::array<unsigned char, 18> callSite{
@@ -1225,6 +1236,7 @@ bool CaptureInventory(std::uint32_t stats, std::vector<MapleControl::Item>& inve
                 item.quantity = 1;
                 item.quantityKnown = true;
             } else if (vtable == 0x00AF318C) {
+                item.stackObject = object;
                 std::array<unsigned char, 8> data{};
                 if (!ReadAt(object + 0x28, data)) return false;
                 std::uint32_t checksum = 0xBAADF00D;
@@ -2642,6 +2654,18 @@ bool BeiDouTickAdapter::SetActionIntent(ActionSlot slot, const MapleControl::Act
         nativeShopAdmission.deadlineMs = UnixMilliseconds() + 2000;
         return acceptTransaction();
     }
+    if (request.kind == ActionKind::DropItem) {
+        if (pendingDrop.character) {
+            error = "drop_confirmation_pending";
+            return false;
+        }
+        if (const auto reason = BeiDouBridge::NativeDropAction::Admit(previousState, runId, request, UnixMilliseconds(),
+                                                                      nativeDropAdmission)) {
+            error = reason;
+            return false;
+        }
+        return acceptTransaction();
+    }
     if (request.kind == MapleControl::ActionKind::Equip) {
         BeiDouBridge::NativeEquipAction::Reference source;
         if (!BeiDouBridge::NativeEquipAction::ParseReference(request.equipmentReference, source)
@@ -3144,14 +3168,16 @@ bool DeliverTickItem(BeiDouBridge::NativeTickAction& input, std::uint64_t frame,
     return true;
 }
 
-bool TickTransactionIdentityMatches() {
+bool TickTransactionIdentityMatches(MapleControl::State* checked = nullptr) {
     if (sceneGeneration != transactionIdentity.scene) return false;
     NativeContext liveNative;
-    const auto live = CaptureState(liveNative);
-    return live.ready && live.characterKnown && live.character.id == transactionIdentity.character
-           && live.mapId == transactionIdentity.map && liveNative.user == transactionIdentity.native.user
-           && liveNative.field == transactionIdentity.native.field
-           && liveNative.stats == transactionIdentity.native.stats;
+    auto live = CaptureState(liveNative);
+    if (!live.ready || !live.characterKnown || live.character.id != transactionIdentity.character
+        || live.mapId != transactionIdentity.map || liveNative.user != transactionIdentity.native.user
+        || liveNative.field != transactionIdentity.native.field || liveNative.stats != transactionIdentity.native.stats)
+        return false;
+    if (checked) *checked = std::move(live);
+    return true;
 }
 
 // V17 CUIEquip calls CFuncKeyMappedMan before it separately opens alert settings.
@@ -3409,6 +3435,48 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
         if (!current()) return false;
         input.result.reason = reason;
         input.result.effect = invoked ? "unknown" : "rejected";
+    } else if (kind == ActionKind::DropItem) {
+        input.TakeDispatch(now);
+        const auto request = nativeDropAdmission;
+        const auto& source = request.source;
+        const char* reason = nullptr;
+        if (NativeAutoApExecutableMatches() != NativeAutoApHash::Match || NativeEquipFingerprintMismatch())
+            reason = "drop_client_unsupported";
+        else if (!NativeObservation::DropAllowed(sceneDataRoot, source))
+            reason = "drop_item_restricted_or_unknown";
+        else {
+            const auto gate = reinterpret_cast<int(__stdcall*)(int)>(0x004F5697);
+            const bool allowed = gate(1) != 0;
+            if (!current()) return false;
+            MapleControl::State live;
+            const bool sameIdentity = allowed && TickTransactionIdentityMatches(&live);
+            if (!current()) return false;
+            std::uint32_t context = 0, character = 0;
+            std::uint64_t serial = 0;
+            if (!allowed)
+                reason = "drop_native_gate_closed";
+            else if (!sameIdentity || !ReadAt(0x00BE7918, context) || !context || !ReadAt(context + 0x20B8, character)
+                     || character != currentNative.stats)
+                reason = "transaction_identity_changed";
+            else if (!NativeShopInputIdle(live))
+                reason = "drop_input_busy";
+            else if (!ReadAt(source.stackObject + 0x18, serial) || serial != 0)
+                reason = "drop_not_ordinary";
+            else
+                reason = pendingDrop.Prepare(live, request, UnixMilliseconds());
+            if (!reason) {
+                // Bind the pending decrement before calling the reentrant client. A consumed
+                // intent alone is not a dispatch, and a dispatch is not a successful handoff.
+                input.result.dispatched = true;
+                input.result.reason = "drop_item_dispatched";
+                input.result.effect = "unknown";
+                MoveInventoryItem(context, source.inventoryType, source.slot, 0, request.count);
+                return current();
+            }
+        }
+        if (!current()) return false;
+        input.result.reason = reason;
+        input.result.effect = "rejected";
     } else if (kind == ActionKind::Equip) {
         input.TakeDispatch(now); // Consume before every validation/native entry; never replay this request.
         nativeEquipInvoked = false;
@@ -3444,10 +3512,8 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
                     nativeEquipInvoked = true;
                     input.result.reason = "equip_request_dispatched";
                     input.result.effect = "unknown";
-                    using NativeMoveItem = void(__thiscall*)(void*, int, int, int, int);
-                    reinterpret_cast<NativeMoveItem>(0x00A0900A)(reinterpret_cast<void*>(context), 1,
-                                                                 nativeEquipAdmission.source.slot,
-                                                                 nativeEquipAdmission.destination, -1);
+                    MoveInventoryItem(context, 1, nativeEquipAdmission.source.slot, nativeEquipAdmission.destination,
+                                      -1);
                     if (!current()) return false;
                     return true;
                 }
@@ -3928,9 +3994,8 @@ void Tick() {
     previousState = std::move(state);
     currentState = &previousState;
     haveScene = true;
-    NativeObservation::BindEquipmentContext(instanceId, runId,
-                                            previousState.characterKnown ? previousState.character.id : 0,
-                                            sceneGeneration, sceneDataRoot);
+    NativeObservation::BindInventoryContext(previousState, runId, sceneDataRoot);
+    pendingDrop.Observe(previousState);
 
     const bool ready = previousState.ready;
     if (changed || !ready || !previousState.characterKnown) combatRewards = {};

@@ -97,6 +97,8 @@ const char* ActionName(const Action& action) {
         return "skill_up";
     case ActionKind::Equip:
         return "equip";
+    case ActionKind::DropItem:
+        return "drop_item";
     case ActionKind::SetPetPotion:
         return "set_pet_potion";
     case ActionKind::ShopTrade:
@@ -110,8 +112,8 @@ bool SameAction(const Action& left, const Action& right) {
     return left.kind == right.kind && left.skillId == right.skillId && left.itemId == right.itemId
            && left.equipmentReference == right.equipmentReference
            && left.equipmentDestination == right.equipmentDestination && left.potionMp == right.potionMp
-           && left.previousPotion == right.previousPotion
-           && (left.kind != ActionKind::ShopTrade || left.shop == right.shop);
+           && left.previousPotion == right.previousPotion && left.dropReference == right.dropReference
+           && left.dropCount == right.dropCount && (left.kind != ActionKind::ShopTrade || left.shop == right.shop);
 }
 
 void PushValue(lua_State* lua, const Value& value) {
@@ -1697,6 +1699,31 @@ struct TickRuntime::Impl {
         return Reply(lua, true);
     }
 
+    static int DropItem(lua_State* lua) {
+        auto& session = Invocation(lua);
+        if (lua_gettop(lua) != 2) return luaL_error(lua, "drop_item accepts drop_ref and count");
+        std::size_t length = 0;
+        const auto* reference = lua_type(lua, 1) == LUA_TSTRING ? lua_tolstring(lua, 1, &length) : nullptr;
+        if (!reference || length == 0 || length > 512 || std::strlen(reference) != length)
+            return luaL_error(lua, "drop_ref must be a non-empty opaque string of at most 512 bytes");
+        if (!lua_isinteger(lua, 2)) return luaL_error(lua, "drop_item count must be an integer");
+        const auto count = lua_tointeger(lua, 2);
+        if (count < 1 || count > 32767) return luaL_error(lua, "drop_item count must be between 1 and 32767");
+        auto& runtime = session.runtime;
+        if (runtime.TransactionBusy()) return Reply(lua, false, "input_busy");
+        if (!runtime.adapter.Supports(ActionKind::DropItem)) return Reply(lua, false, "unsupported");
+        Action requested;
+        requested.kind = ActionKind::DropItem;
+        requested.sessionId = session.id;
+        requested.dropReference.assign(reference, length);
+        requested.dropCount = static_cast<std::uint32_t>(count);
+        const auto slot = static_cast<std::size_t>(ActionSlot::Transaction);
+        runtime.draft.actionSet[slot] = true;
+        runtime.draft.action[slot] = std::move(requested);
+        runtime.draft.actionOwner[slot] = &session;
+        return Reply(lua, true);
+    }
+
     static int Stop(lua_State* lua) {
         auto& session = Invocation(lua);
         const auto count = lua_gettop(lua);
@@ -1745,8 +1772,9 @@ struct TickRuntime::Impl {
         const auto* active = adapter.ActiveAction();
         const Action* desired = nullptr;
         const auto transaction = static_cast<std::size_t>(ActionSlot::Transaction);
-        const bool tradeDraft =
-            current && draft.actionSet[transaction] && draft.action[transaction].kind == ActionKind::ShopTrade;
+        const bool pendingReceipt = current && draft.actionSet[transaction]
+                                    && (draft.action[transaction].kind == ActionKind::ShopTrade
+                                        || draft.action[transaction].kind == ActionKind::DropItem);
         std::size_t desiredIndex = 0, count = 0;
         Value slots = Value::Object();
         Value keys = Value::Array();
@@ -1774,16 +1802,15 @@ struct TickRuntime::Impl {
                 entry["protected"] = intent && (staged || protectionOwner[i] != nullptr);
                 entry["protection_releasing"] = protectionReleasing[i];
             }
-            if (intent && intent->kind == ActionKind::ShopTrade) {
-                if (tradeDraft) {
-                    // A new draft has no receipt yet, even if the previous trade belonged to the same session.
-                    entry["feedback_session_id"] = Value{};
-                    entry["reason"] = "";
-                    entry["effect"] = "unknown";
-                    entry["dispatched"] = false;
-                } else if (inputError[i].empty() && result[i].dispatched && result[i].sessionId == intent->sessionId) {
-                    entry["shop_quote"] = result[i].shopQuote;
-                }
+            if (i == transaction && pendingReceipt) {
+                // A new draft has no receipt yet, even if the previous request belonged to the same session.
+                entry["feedback_session_id"] = Value{};
+                entry["reason"] = "";
+                entry["effect"] = "unknown";
+                entry["dispatched"] = false;
+            } else if (intent && intent->kind == ActionKind::ShopTrade && inputError[i].empty() && result[i].dispatched
+                       && result[i].sessionId == intent->sessionId) {
+                entry["shop_quote"] = result[i].shopQuote;
             }
             if (intent && intent->skillId) entry["input_skill_id"] = intent->skillId;
             if (intent && intent->itemId) entry["input_item_id"] = intent->itemId;
@@ -1832,7 +1859,7 @@ struct TickRuntime::Impl {
               desired && inputError[desiredIndex].empty() ? Value(result[desiredIndex].effect) : Value("unknown")},
              {"dispatched",
               desired && inputError[desiredIndex].empty() ? Value(result[desiredIndex].dispatched) : Value{}}});
-        if (tradeDraft) {
+        if (pendingReceipt) {
             value["reason"] = "";
             value["effect"] = "unknown";
             value["dispatched"] = false;
@@ -2147,6 +2174,7 @@ struct TickRuntime::Impl {
                                        {"auto_ap", AutoAp},
                                        {"skill_up", SkillUp},
                                        {"equip", Equip},
+                                       {"drop_item", DropItem},
                                        {"stop", Stop},
                                        {"status", PlayerStatus},
                                        {"set_pet_potion", SetPetPotion},

@@ -211,6 +211,7 @@ end
 | `game.world` | `instance_id/scene_generation/ready/in_game/map_id`；既有角色快照位置仍提供 `x/y` 和 `position={x,y}`，`facing` 沿用 `Left/Right`；`settled/dead/revive_requestable` 未知时不提供。新实体运动字段不挂在此领域，GUI `settled` 保持未知 |
 | `game.scene` | `players/monsters/npcs/projectiles/drops` 的实体列表按本端支持范围提供，各行共享可移动物体的位置与向量契约；怪物项可带 `controlled`（本端是否持有该怪物控制权）：GUI 端保持未知；集合或字段不可读保留未知，不把不支持的集合写成空列表；完整性按本端实际能力声明 |
 | `game.remote_attacks` | 本端被动收到的其他角色出手广播，按需读取当前场景最近 128 条。只说明本端观察到出手展示，不能据此确定施放位置、命中、伤害或击杀。 |
+| `game.inventory.items[]` | 消费栏 200～202 类、其他栏 400～402 类的堆叠行可带 `drop_ref`。它标识当前物品栈，不保证可丢。见[丢出物品](#丢出物品) |
 | `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域。普通装备的 `equipment` 含 opaque `object_ref`、`body_slots`、实际实例 RUC/CUC、四维、HP/MP、攻魔、防御、命中/回避/hands/速度/跳跃、静态武器 `attack_speed`、十进制字符串 `expiration`、`instance_fingerprint`，以及 `requirements_known` 和静态 IMG `requirements={level,job,strength,dexterity,intelligence,luck,pop}`；未知要求或武器攻速不补零为已知。任务动态性仍遵循本端来源声明 |
 | `game.chat` | GUI 不提供历史快照，`status="unsupported"`；实时收发用 [context.chat](#游戏聊天) |
 | `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致，不增加窗口动作 API。tick Lua 暂无 `player.interact` 入口，GUI 的原生对话命令另行可用 |
@@ -408,6 +409,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.auto_ap()` | 无参数；一次性调用客户端原版自动能力值分配流程。Runtime 自动绑定当前实例、角色和场景，不依赖属性窗口、快捷键、焦点或图形点击 |
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
+| `player.drop_item(drop_ref, count)` | 从指定堆叠丢出部分或整组物品。`count` 为 1～32767 的整数，不能超过该槽数量。与其他一次性事务共用互斥的 `transaction` 槽。见[丢出物品](#丢出物品) |
 | `player.shop_trade(op)` | 在已打开的唯一普通商店提交一笔购买或整槽出售。只接收普通表，不开关店、不整批排队。用法和完成判据见下文。 |
 | `player.set_pet_potion(column, item_id, previous)` | 一次性配置事务。`column` 为 `"hp"` 或 `"mp"`，`previous` 为预期旧药号（空栏传 0）。仅接受当前背包有余量、具备对应恢复属性的新药品，须确认单宠出战及对应挂件已穿。`dispatched` 仅表示调用原版配置函数，业务层还须回读原场景两栏、宠物和库存；不打开窗口、不改变警报阈值。 |
 | `player.jump(false)`、`player.skill(nil)`、`player.use_item(nil)`、`player.pickup(false)` | 分别只撤跳、攻击／技能、物品或拾取；不取消已开始的原生动作 |
@@ -445,7 +447,7 @@ local ok, reason = context.game.player.move("up", "protected")
 | 顶层 `input_action`、`input_skill_id/input_item_id` | 仅有一个输入槽可唯一投影时提供；决策优先读取对应槽 |
 | `action`、`skill_id/item_id` | 能归属的已开始原生动作，不被新输入B覆盖；无已知动作时为nil，不用意图猜测 |
 | `busy`、`phase` | 原生动作已知忙为true/running，已知闲为false/idle，否则nil/unknown；输入非空不等于busy |
-| `held` | 持续保持的方向与动作语义集合，不是GUI物理键或命中结果；一次性 `return_scroll`、`revive`、`auto_ap`、`skill_up`、`equip` 请求不计入 |
+| `held` | 持续保持的方向与动作语义集合，不是GUI物理键或命中结果；`drop_item` 等一次性事务不计入 |
 | `reason/effect/dispatched` | 已有的最近原生输入处理反馈；不承诺逐帧解释全部准入条件。GUI 等待原生准入时可保持intent_accepted、dispatched=false；`effect="unknown"` 不表示成功或失败 |
 
 技能诊断沿用上述同一份快照，不提供逐次施放事件历史：设置 `player.skill(id)` 的 `true` 仅表示草稿受理；`reason="native_skill_pending"` 表示原生技能请求尚在等待消费，`native_skill_rejected` 表示原生调用返回拒绝，`native_skill_admitted` 表示原生调用返回准入。拒绝的具体原因未知，不能由 `busy`、资源变化或任务计数猜测。当前 GUI tick 技能调用没有启用 helper 的方向门控；原生 pending 可在同一宿主更新内被消费，未出现 `native_skill_pending` 不代表没有等待，也不保证跨 tick 可见。保持同一意图时，先拒绝后准入是可能的；状态仅为最近反馈，Lua 档位和 CLI 采样可能错过中间状态，不能据此重建每次尝试。技能的 `dispatched=true` 可表示原生返回已知，拒绝时也可能为 true，不等于准入；`effect="unknown"` 不证明命中或未命中。
@@ -578,6 +580,22 @@ local function main(context)
     end
 end
 ```
+
+### 丢出物品
+
+角色落地停稳、动作空闲且原版允许操作背包时，从本端 `context.game.inventory.items` 选定带 `drop_ref` 的 `item`，只提交一次：
+
+```lua
+local ok, reason = context.game.player.drop_item(item.drop_ref, 1)
+```
+
+原样传入**同一拍**读取的引用，不跨拍缓存。`count` 必须是 Lua 整数。事务槽已占用时返回 `false, "input_busy"`。派发前重新核对客户端实例、本次运行、角色、场景、背包栏和槽位、物品号、数量及栈对象。即使同槽换成同号同量的另一栈，旧引用也失效。
+
+仅支持普通药食、材料和组队凭证。装备、商城物品、弹药、静态资料无法核实或已知受限（如标有 `cash`、`quest`、`tradeBlock`、`accountSharable`）的物品均拒绝。`pquest` 本身不等于 `quest`。静态检查无法排除物品实例或服务端的额外限制。
+
+`ok=true` 只表示本拍草稿受理。派发前取消不会丢出。后续读取 `player.status().slots.transaction`，先确认 `feedback_session_id` 属于本会话。`effect="rejected"` 且 `dispatched=false` 时读 `reason`；若在准入时被拒绝，`input_action` 和 `session_id` 可能为空。确认派发还须核对 `input_action="drop_item"` 和本会话 `session_id`。`dispatched=true` 只表示调用了一次原版物品移动请求。**结果未确认时不要补丢。**
+
+同一客户端未观察到该角色源槽和该物品总量都恰好减少指定数量前，后续丢物会被拒绝（`drop_confirmation_pending`）。停止或重开脚本不清除这项保护。交接时还应核实其他物品不变，双方看到同一件新落地物；接收方须自行拾取，并确认背包中该物品总量恰好增加指定数量，才算交接完成。
 
 ## 策略参数与静态场景
 

@@ -790,6 +790,11 @@ Value Inventory() {
                     {"item_id", identifier}, {"quantity", quantity}});
                 if (type == 1 && table == 0x00AF310C)
                     entry["equipment"] = EquipmentProperties(character, item, identifier, type, slot);
+                if (table == 0x00AF318C) {
+                    const auto ref = DropReference({type, static_cast<int>(slot), identifier,
+                                                    static_cast<int>(quantity.Number()), true, item});
+                    if (!ref.empty()) entry["drop_ref"] = ref;
+                }
                 if (Read<Address>(array + slot * 8 + 4) != item || Read<Address>(item) != table
                     || SecureValue(item + 0x0C) != identifier)
                     throw ReadError("An inventory item changed during instance observation.");

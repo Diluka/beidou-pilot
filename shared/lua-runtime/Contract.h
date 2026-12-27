@@ -24,7 +24,8 @@ enum class ActionKind {
     SkillUp,
     Equip,
     SetPetPotion,
-    ShopTrade
+    ShopTrade,
+    DropItem
 };
 
 struct AttackProfile {
@@ -104,6 +105,7 @@ struct Item {
     std::uint32_t itemId = 0;
     int quantity = 0;
     bool quantityKnown = false;
+    std::uintptr_t stackObject = 0; // GUI-local identity comparison only; never project this address.
 };
 
 struct Drop : MovableObject {
@@ -226,6 +228,8 @@ struct Action {
     bool potionMp = false;
     std::uint32_t previousPotion = 0;
     ShopTradeRequest shop;
+    std::string dropReference;
+    std::uint32_t dropCount = 0;
 };
 
 struct SkillResult {

@@ -124,10 +124,10 @@ public:
                 "ok", Value::Object({{"npcs", Value::Array({Value::Object({{"id", 99}, {"name", "guide"}})})}}), {}};
         }
         if (domain == "dialog") return {"ok", Value::Object({{"dialog_open", dialogOpen}}), {}};
-        if (domain == "inventory")
-            return {"ok",
-                    Value::Object({{"items", Value::Array({Value::Object({{"item_id", 2000000}, {"quantity", 2}})})}}),
-                    {}};
+        if (domain == "inventory") {
+            auto item = Value::Object({{"item_id", 2000000}, {"quantity", 2}, {"drop_ref", "opaque-stack"}});
+            return {"ok", Value::Object({{"items", Value::Array({item})}}), {}};
+        }
         if (domain == "combat_rewards") return {"ok", {}, {}};
         if (domain == "quests") return {"unavailable", {}, "quest_sample_missing"};
         return {"unsupported", {}, "unsupported_observation_domain"};
@@ -285,7 +285,7 @@ public:
             && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp
                 || desired.kind == ActionKind::SkillUp || desired.kind == ActionKind::Equip
                 || desired.kind == ActionKind::ReturnScroll || desired.kind == ActionKind::SetPetPotion
-                || desired.kind == ActionKind::ShopTrade)) {
+                || desired.kind == ActionKind::ShopTrade || desired.kind == ActionKind::DropItem)) {
             armed = false;
             delivered.push_back(desired);
             result.dispatched = true;
@@ -2266,6 +2266,110 @@ end)lua"));
     Check(native.delivered.size() == 1, "clearing equip must not replay it");
 }
 
+void DropItemAction() {
+    NativeBoundary native;
+    TickRuntime runtime(native);
+    auto& stale = native.slotResults[static_cast<std::size_t>(ActionSlot::Transaction)];
+    stale.sessionId = "drop";
+    stale.dispatched = true;
+    stale.reason = "previous_request";
+    Start(runtime, "drop", Source(R"lua(function main(c)
+  local p, item = c.game.player, c.game.inventory.items[1]
+  if c.tick.index==1 then
+    local drop = p.drop_item
+    assert(not pcall(drop) and not pcall(drop,item.drop_ref) and not pcall(drop,item.drop_ref,1,nil))
+    assert(not pcall(drop,nil,1) and not pcall(drop,item.drop_ref,nil))
+    for _,ref in ipairs({'', 123, false, {}, 'a\0b', string.rep('x',513)}) do
+      assert(not pcall(drop,ref,1))
+    end
+    for _,count in ipairs({0, -1, 32768, 4294967297, 1.0, 1.5, '1', true, {}}) do
+      assert(not pcall(drop,item.drop_ref,count))
+    end
+    local ok,reason = p.drop_item(item.drop_ref,1)
+    assert(ok and reason==nil)
+    local s = p.status()
+    local t = s.slots.transaction
+    assert(s.input_action=='drop_item' and #s.held==0 and not s.dispatched and s.reason=='')
+    assert(t.input_action=='drop_item' and t.session_id=='drop' and t.feedback_session_id==nil)
+    assert(not t.dispatched and t.effect=='unknown' and t.reason=='')
+    assert(not p.move('right') and not p.use_item(2000000) and not p.equip('gear',-5))
+  else
+    local t = p.status().slots.transaction
+    assert(t.feedback_session_id=='drop' and t.dispatched and t.effect=='unknown')
+  end
+  local ok,reason = p.drop_item(item.drop_ref,1)
+  assert(not ok and reason=='input_busy')
+  if c.tick.index==3 then return 'done' end
+end)lua"));
+    Step(native, runtime);
+    Check(native.currentSlot == ActionSlot::Transaction && native.requests.size() == 1 && native.delivered.empty(),
+          "drop must stage a transaction without immediate dispatch");
+    Drain(native, runtime, "drop", "completed", "script_returned");
+    Check(native.requests.size() == 1 && native.delivered.size() == 1 && native.Released(),
+          "drop must dispatch once and release on completion");
+    const auto& action = native.delivered.front();
+    Check(action.kind == ActionKind::DropItem && action.sessionId == "drop" && action.dropReference == "opaque-stack"
+              && action.dropCount == 1,
+          "drop must preserve the observed opaque reference, count and session");
+
+    class RejectDrop final : public NativeBoundary {
+    public:
+        bool Supports(ActionKind kind) const override { return kind != ActionKind::DropItem || supported; }
+
+        bool SetActionIntent(ActionSlot slot, const Action& action, std::string& error) override {
+            if (action.kind != ActionKind::DropItem) return NativeBoundary::SetActionIntent(slot, action, error);
+            error = "drop_ref_stale";
+            return false;
+        }
+
+        bool supported = false;
+    } rejected;
+
+    TickRuntime other(rejected);
+    Start(other, "reject", Source(R"lua(function main(c)
+  local p = c.game.player
+  if c.tick.index==1 then
+    local ok,reason = p.drop_item('stack',1)
+    assert(not ok and reason=='unsupported')
+    assert(p.move('right'))
+    ok,reason = p.drop_item('stack',1)
+    assert(not ok and reason=='input_busy')
+    p.stop()
+  elseif c.tick.index==2 then
+    assert(p.drop_item('stack',1))
+  else
+    local t = p.status().slots.transaction
+    assert(t.feedback_session_id=='reject' and not t.dispatched and t.effect=='rejected' and t.reason=='drop_ref_stale')
+    return 'done'
+  end
+end)lua"));
+    Step(rejected, other);
+    rejected.supported = true;
+    Drain(rejected, other, "reject", "completed", "script_returned");
+    Check(rejected.delivered.empty(), "rejected drop must not dispatch");
+
+    for (const std::string ending : {"return", "cancel_before", "cancel_after"}) {
+        NativeBoundary io;
+        TickRuntime engine(io);
+        const bool cancel = ending != "return";
+        Start(engine, "withdraw",
+              Source(std::string("function main(c) if c.tick.index==1 then "
+                                 "assert(c.game.player.drop_item(string.rep('x',512),32767)) end ")
+                     + (cancel ? "end" : "return 'done' end")));
+        Step(io, engine);
+        if (cancel) {
+            Check(io.armed && io.desired.dropCount == 32767 && io.desired.dropReference == std::string(512, 'x'),
+                  "drop upper bounds must survive staging");
+            if (ending == "cancel_after") Step(io, engine);
+            engine.Cancel("withdraw", "explicit_cancel");
+        }
+        Drain(io, engine, "withdraw", cancel ? "cancelled" : "completed");
+        Step(io, engine);
+        Check(io.Released() && io.delivered.size() == (ending == "cancel_after" ? 1u : 0u),
+              "ending must release input without dispatching or replaying a drop");
+    }
+}
+
 void IdleFacts() {
     NativeBoundary native;
     native.allowStart = false; // Native admission is external to draft acceptance.
@@ -4203,6 +4307,8 @@ int main(int argc, char** argv) {
         SkillUpAction();
     else if (scenario == "equip")
         EquipAction();
+    else if (scenario == "drop-item")
+        DropItemAction();
     else if (scenario == "pet-potion")
         PetPotionAction();
     else if (scenario == "shop-trade")
