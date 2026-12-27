@@ -214,7 +214,7 @@ end
 | `game.inventory.items[]` | 消费栏 200～202 类、其他栏 400～402 类的堆叠行可带 `drop_ref`。它标识当前物品栈，不保证可丢。见[丢出物品](#丢出物品) |
 | `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域。普通装备的 `equipment` 含 opaque `object_ref`、`body_slots`、实际实例 RUC/CUC、四维、HP/MP、攻魔、防御、命中/回避/hands/速度/跳跃、静态武器 `attack_speed`、十进制字符串 `expiration`、`instance_fingerprint`，以及 `requirements_known` 和静态 IMG `requirements={level,job,strength,dexterity,intelligence,luck,pop}`；未知要求或武器攻速不补零为已知。任务动态性仍遵循本端来源声明 |
 | `game.chat` | GUI 不提供历史快照，`status="unsupported"`；实时收发用 [context.chat](#游戏聊天) |
-| `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致，不增加窗口动作 API。tick Lua 暂无 `player.interact` 入口，GUI 的原生对话命令另行可用 |
+| `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致。没有通用窗口操作或 `player.interact` 入口；废都可用[指定 NPC 对话](#指定-npc-对话) |
 
 `game.remote_attacks.status="ok"` 时提供 `map_id/scene_generation/first_seq/last_seq/events`。`events` 按 `seq` 递增，每项只含序号 `seq`、本端收到至采样的毫秒数 `age_ms`、角色 ID `character_id`（未知为 `nil`）和整条广播是否解析成功 `parsed`。解析失败也占序号。领域缺失或状态非 `ok` 表示未知，不能当作空窗口。
 
@@ -410,6 +410,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
 | `player.drop_item(drop_ref, count)` | 从指定堆叠丢出部分或整组物品。`count` 为 1～32767 的整数，不能超过该槽数量。与其他一次性事务共用互斥的 `transaction` 槽。见[丢出物品](#丢出物品) |
+| `player.npc_talk(id)`、`player.npc_reply(id, action)` | 仅在废都指定地图发起一次交谈，或回复本会话打开的一页对话。见[指定 NPC 对话](#指定-npc-对话) |
 | `player.shop_trade(op)` | 在已打开的唯一普通商店提交一笔购买或整槽出售。只接收普通表，不开关店、不整批排队。用法和完成判据见下文。 |
 | `player.set_pet_potion(column, item_id, previous)` | 一次性配置事务。`column` 为 `"hp"` 或 `"mp"`，`previous` 为预期旧药号（空栏传 0）。仅接受当前背包有余量、具备对应恢复属性的新药品，须确认单宠出战及对应挂件已穿。`dispatched` 仅表示调用原版配置函数，业务层还须回读原场景两栏、宠物和库存；不打开窗口、不改变警报阈值。 |
 | `player.jump(false)`、`player.skill(nil)`、`player.use_item(nil)`、`player.pickup(false)` | 分别只撤跳、攻击／技能、物品或拾取；不取消已开始的原生动作 |
@@ -580,6 +581,15 @@ local function main(context)
     end
 end
 ```
+
+### 指定 NPC 对话
+
+`id` 是 NPC 模板整数：废弃都市 `103000000` 的拉克里斯 `9020000`、第一至第五关 `103000800`～`103000804` 的克鲁特 `9020001`、奖励图 `103000805` 和退场图 `103000890` 的内拉 `9020002`。只接受 `action="next"` 或 `"yes"`，不接受坐标、菜单项或任意按钮编号。
+
+1. 先调用 `player.stop("owned")`，等按键释放、角色动作空闲，再提交一次 `player.npc_talk(id)`。原生端要求本图只有一个匹配对象且在视口内，没有对话或商店占用。可以挂绳，不要求接地或距 NPC 在 200 像素内。
+2. 开窗和回复分别占用 `transaction` 槽。`false,"input_busy"` 表示尚未受理；`true` 只表示本拍草稿受理。后续按 `player.status().slots.transaction` 核对本会话 `feedback_session_id`。`effect="rejected"` 且未派发时读取 `reason`；`dispatched=true` 还须核对 `session_id`、`input_action`。拿到回执后用 `player.stop("owned")` 撤槽，再另拍提交下一步。对话期间 tick 继续运行。
+3. 按 `game.dialog.dialog_open`、`npc_id`、`focused_talk_dialog_open`、`dialog_address` 和 `focused_window.address` 确认当前页；`table.concat(game.dialog.lines, "")` 合并正文。核实内容后才提交一次 `player.npc_reply(id, action)`。`next` 仅匹配类型 0 的下一步或确认按钮，`yes` 仅匹配类型 1 的是按钮。按下前复核页面、焦点和按钮；派发前取消不会按下，已按下则仍向原窗口松开。未确认换页时不要重发。
+4. 实际结果看换图、换页或关页。关页时 `dialog_open` 可能是 `nil`；还要确认 `focused_talk_dialog_open`、`registered_talk_dialog_open` 都为 `false`，且 `script_dialog_open` 不为真。**派发不证明过关或领奖，结果不明时不要重试。**
 
 ### 丢出物品
 

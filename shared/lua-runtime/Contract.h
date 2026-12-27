@@ -25,7 +25,9 @@ enum class ActionKind {
     Equip,
     SetPetPotion,
     ShopTrade,
-    DropItem
+    DropItem,
+    NpcTalk,
+    NpcReply
 };
 
 struct AttackProfile {
@@ -230,6 +232,8 @@ struct Action {
     ShopTradeRequest shop;
     std::string dropReference;
     std::uint32_t dropCount = 0;
+    std::uint32_t npcId = 0;
+    bool npcYes = false;
 };
 
 struct SkillResult {

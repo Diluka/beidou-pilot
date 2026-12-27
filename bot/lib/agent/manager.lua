@@ -26,6 +26,7 @@ local growth = require("lib.agent.profession")
 local rewards = require("lib.agent.rewards")
 local hunt_order = require("lib.agent.hunt_order")
 local coordination = require("lib.agent.coordination")
+local kpq = require("lib.agent.kpq")
 local sampling = require("lib.hunt.sampling")
 
 local M = {}
@@ -725,6 +726,7 @@ local function cancel_goal(context, state, request)
 end
 
 cancel_active = function(context, state, reason)
+    if state.kpq then kpq.stop(context, state, reason) end
     state.return_hunt = nil
     if state.maintenance and state.maintenance.feeding then maintenance.cancel_feed(state.maintenance, context) end
     if state.maintenance and state.maintenance.job then
@@ -868,6 +870,13 @@ local function handle_command(context, state, command, now)
     if command.kind == "status" then return accept_command(context, command) end
     if state.rewards.window_blocked then return reject_command(context, command, "window_blocked") end
     if state.condition.dead then return reject_command(context, command, "character_dead") end
+    if command.kind == "kpq" then
+        local reason = kpq.signup(context, state)
+        if reason then return reject_command(context, command, reason) end
+        cancel_active(context, state, "superseded")
+        kpq.begin(context, state, nil, true)
+        return accept_command(context, command)
+    end
     if command.kind == "follow" then
         cancel_active(context, state, "superseded")
         follow.start(context, state, {
@@ -996,7 +1005,7 @@ local function publish_active_request(context, state)
     if not request and refuge and worker and worker.pet_window and maintenance.allowed(worker) then
         request = worker.pet_window.request
     end
-    if state.rewards.window_blocked then
+    if state.rewards.window_blocked or state.kpq then
         request = {kind = "maintenance"}
     elseif not request then
         request = refuge and not (worker and worker.job)
@@ -1195,6 +1204,15 @@ function M.step(context, state)
             reward.check_window, reward.window_blocked, state.targets_at = nil, nil, nil
         end
     end
+    -- 在旧地图的狩猎终态或跟随找人逻辑之前暂存目标；随后照常收件，新命令可当拍撤销。
+    if kpq.entered(context, state, world) and not plan.dead and not reward.window_blocked
+        and not (worker and (worker.handoff or worker.job or worker.feeding))
+        and (not active or active.kind == "hunt" or active.kind == "follow") then
+        local previous = state.active_request
+        cancel_active(context, state, "kpq_entered")
+        kpq.begin(context, state, previous, false)
+        status = nil
+    end
     -- 先结算已有狩猎，再落盘目标。下一次主控回调可能在数十秒以后。
     if state.active_request and state.active_request.kind == "hunt" then
         finish_pending(context, state, status)
@@ -1253,6 +1271,23 @@ function M.step(context, state)
         return true
     end
     finish_pending(context, state, status)
+    if state.kpq then
+        local previous = state.kpq.previous
+        condition.step(plan, context, state, world)
+        local reason = kpq.step(context, state, read_source, session_id_for)
+        if reason then
+            kpq.stop(context, state, reason)
+            if reason == "home" and previous and not disabled_reason(root, previous, state) then
+                handle_maintenance(context, state, {kind = "finish", ok = true, previous = previous})
+            end
+        end
+        supervise(context, state, world, now)
+        publish_active_request(context, state)
+        coordination.step(context, state, world, now, true)
+        io_module.publish(context, world, now, "agent")
+        sampling.step(context, state, world, true)
+        return true
+    end
     if state.follow and not state.profession.refuge then
         local previous = state.follow.leg
         local reason = follow.step(context, state, world, status)

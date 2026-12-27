@@ -173,6 +173,7 @@ function M.poll(context, state, commands)
     if #messages == 0 then return end
     local config
     for _, message in ipairs(messages) do
+        if state.kpq then require("lib.agent.kpq").forward(context, state, message) end
         if not config and message.text:sub(1, 1) == "#" then
             local file = io.open("/config/chat-shortcuts.conf", "rb")
             config = file and file:read(8193) or ""

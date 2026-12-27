@@ -1,0 +1,193 @@
+-- 以首关实跑的 NPC 页序、角色位置和背包反馈驱动真实对话与关卡逻辑。
+package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local dialog = require("lib.kpq.dialog")
+local first = require("lib.kpq.first")
+
+local questions = {
+    {"收集与战士首次转职所需最低等级相同数量的通行证。", 10},
+    {"收集与战士首次转职所需最低力量（STR）相同数量的通行证。", 35},
+    {"收集与魔法师首次转职所需最低智力（INT）相同数量的通行证。", 20},
+    {"收集与弓箭手首次转职所需最低敏捷（DEX）相同数量的通行证。", 25},
+    {"收集与飞侠首次转职所需最低敏捷（DEX）相同数量的通行证。", 25},
+    {"收集与二次转职所需最低等级相同数量的通行证。", 30},
+    {"收集与魔法师首次转职所需最低等级相同数量的通行证。", 8},
+}
+local success = "这是正确的答案！为此，你刚刚获得了一个通行证。请将它交给队伍的队长。"
+local wrong = "对不起，但那不是正确的答案！" .. questions[1][1]
+
+local function setup(leader)
+    local e = {talks = 0, replies = 0, picks = 0, attacks = 0}
+    local c = {id = leader and 104 or 96, x = 545, y = 111, on_ground = true, action_idle = true,
+        physics = {velocity = {x = 0}}, hp = 100, max_hp = 100, mp = 100, job = 200, skills_complete = true,
+        magic_origin_is_caster = true, skills = {[2001005] = {level = 20, resource = {mpCon = 20, mad = 40}}}}
+    local scene = {monsters = {}, drops = {}, monsters_complete = true, drops_complete = true}
+    local q = {leader = 104, is_leader = leader or false, members = {96, 104, 108}, crew = {96, 108},
+        players = {[c.id] = c}, coupons = 0, passes = 0, ready = {}, pickups = {}}
+    local d = {dialog_open = false, focused_talk_dialog_open = false, registered_talk_dialog_open = false}
+    local tx = {}
+    local p = {}
+    function p.move(dir) e.dir = dir; return true end
+    function p.jump(on) e.jump = on ~= false; return true end
+    function p.pickup(on)
+        e.pick = on ~= false
+        if e.pick then e.picks = e.picks + 1 end
+        return true
+    end
+    function p.skill(id)
+        e.skill = id
+        if id then e.attacks = e.attacks + 1 end
+        return true
+    end
+    function p.attack() e.attacks = e.attacks + 1; return true end
+    function p.stop(scope)
+        assert(scope == "owned")
+        e.dir, e.jump, e.pick, e.skill, e.stopped = nil, false, false, nil, true
+        return true
+    end
+    function p.status() return {slots = {transaction = tx}} end
+    function p.npc_talk(id)
+        assert(id == 9020001 and not d.dialog_open)
+        e.talks = e.talks + 1
+        tx = {feedback_session_id = 15, dispatched = true}
+        return true
+    end
+    function p.npc_reply(id, action)
+        assert(id == 9020001 and action == "next" and d.dialog_open)
+        e.replies = e.replies + 1
+        tx = {feedback_session_id = 15, dispatched = true}
+        return true
+    end
+    local game = {player = p, character = c, scene = scene, dialog = d, world = {map_id = 103000800, facing = "right"}}
+    local ctx = {game = game, tick = {time = 0, script_id = 15}}
+    local state, gate = {}, {}
+    function e.step(dt)
+        e.stopped = false
+        ctx.tick.time = ctx.tick.time + (dt or 0.2)
+        dialog.attach(ctx, q)
+        return first.step(ctx, state, q)
+    end
+    function e.gate(dt)
+        ctx.tick.time = ctx.tick.time + dt
+        return first.gate(ctx, gate, q)
+    end
+    function e.page(text, early)
+        local n = e.talks + 1
+        for _ = 1, 8 do
+            assert(not e.step())
+            if e.talks == n then break end
+        end
+        assert(e.talks == n)
+        if early then q.coupons, q.passes = 0, 1 end
+        -- 事务已派发，窗口和关闭反馈晚到，不补点。
+        for _ = 1, 4 do assert(not e.step()) end
+        d.dialog_open, d.npc_id, d.lines = true, 9020001, {text}
+        for _ = 1, 6 do assert(not e.step()) end
+        assert(e.talks == n and e.replies == n)
+        d.dialog_open = false
+        return e.step()
+    end
+    function e.floor()
+        c.x, c.y = -700, -218
+        scene.drops = {{item_id = 4001007, object_id = 61, x = -700, y = -218, landed = true}}
+        scene.monsters = {{object_id = 81, template_id = 9300001, x = -650, y = -218, active = true, hp_percent = 100,
+            attack_rect = {left = -667, right = -633, top = -246, bottom = -218}}}
+    end
+    e.c, e.q, e.scene = c, q, scene
+    return e
+end
+
+for _, sample in ipairs(questions) do
+    local e = setup()
+    assert(not e.page(sample[1]))
+    e.floor()
+    e.q.coupons = sample[2] - 1
+    e.scene.drops[1].landed = false
+    assert(not e.step() and not e.pick)
+    e.scene.drops[1].landed = true
+    assert(not e.step() and e.pick and not e.q.collected)
+    assert(not e.step() and not e.pick and e.picks == 1)
+    e.q.coupons = sample[2]
+    assert(not e.step() and e.q.collected and not e.pick and e.attacks == 1)
+    assert(not e.step(1) and e.picks == 1 and e.talks == 1)
+    e.q.returning = true
+    assert(not e.step() and e.dir == "down" and not e.skill)
+    e.c.x, e.c.y = 300, 111
+    assert(not e.step() and e.dir == "right" and e.talks == 1)
+    e.c.x = 545
+    assert(not e.page(success, true))
+    assert(e.step() == "gathered" and e.talks == 2 and e.replies == 2)
+end
+
+local e = setup(true)
+e.floor()
+assert(not e.step() and e.attacks == 1 and not e.pick and not e.q.collected)
+e.q.hold, e.skill = true, 123
+assert(not e.step() and e.skill == 123 and e.attacks == 1)
+e.q.hold, e.q.returning = false, true
+e.c.x, e.c.y = 545, 111
+assert(e.step() == "gathered" and e.talks == 0 and not e.pick)
+
+-- 题目未知、错答、库存不符都不能报到或再次申请兑换。
+e = setup()
+assert(e.page(wrong) == "failed" and e.stopped)
+for _, count in ipairs({9, 11}) do
+    e = setup()
+    assert(not e.page(questions[1][1]))
+    e.q.coupons, e.q.returning = count, true
+    assert(e.step() == "failed" and e.stopped and e.talks == 1)
+end
+e = setup()
+assert(not e.page(questions[1][1]))
+e.q.coupons, e.q.returning = 10, true
+assert(e.page(wrong) == "failed" and e.stopped and e.talks == 2)
+e = setup()
+assert(not e.page(questions[1][1]))
+e.q.coupons, e.q.returning = 10, true
+assert(not e.page(success))
+e.q.coupons, e.q.passes = 0, nil
+assert(not e.step(2))
+e.q.passes = 1
+assert(e.step() == "gathered" and e.talks == 2)
+e = setup()
+assert(not e.page(questions[1][1]))
+e.q.coupons, e.q.returning = 10, true
+assert(not e.page(success))
+e.q.passes = 1
+assert(not e.step())
+e.q.passes, e.q.coupons = 2, 0
+assert(not e.step())
+assert(e.step(6) == "failed" and e.stopped and e.talks == 2)
+
+-- 中绳起跳、场景里其它层的掉落、库存不可读时停手。
+e = setup()
+assert(not e.page(questions[1][1]))
+e.c.x = -437
+assert(not e.step() and e.dir == "up" and e.jump)
+e.c.on_rope, e.c.on_ground, e.c.y = true, false, -300
+e.scene.drops = {{item_id = 4001007, x = -590, y = -218, landed = true}}
+assert(not e.step() and e.dir == "left" and e.jump and not e.pick)
+e.q.coupons = nil
+assert(not e.step() and not e.pick and not e.jump and not e.dir)
+
+-- 四人局的第三位队员也能独立巡台；攀绳可能没有速度样本。
+e = setup()
+e.q.members, e.q.crew = {21, 37, 96, 104}, {21, 37, 96}
+assert(not e.page(questions[7][1]))
+e.c.x, e.c.y, e.c.on_rope, e.c.on_ground, e.c.physics = -437, -300, true, false, nil
+assert(not e.step() and e.dir == "up" and not e.jump)
+e.c.y = -810
+assert(not e.step() and e.dir == "left" and e.jump)
+
+-- 只在 clear 后过门，移到门前松键站稳，按上一次，换图等主控确认。
+e = setup()
+assert(e.gate(0) == "failed" and e.stopped)
+e = setup()
+e.q.clear = true
+assert(not e.gate(0) and e.dir == "right")
+e.c.x, e.c.physics.velocity.x = 716, 20
+assert(not e.gate(0.1) and not e.dir)
+e.c.physics.velocity.x = 0
+assert(not e.gate(0.1) and e.dir == "up")
+assert(not e.gate(0.4) and not e.dir)
+assert(e.gate(5) == "failed" and e.stopped)
+print("kpq first: ok")

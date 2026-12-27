@@ -41,7 +41,7 @@ struct NativeTickAction {
                && left.equipmentReference == right.equipmentReference
                && left.equipmentDestination == right.equipmentDestination && left.potionMp == right.potionMp
                && left.previousPotion == right.previousPotion && left.dropReference == right.dropReference
-               && left.dropCount == right.dropCount
+               && left.dropCount == right.dropCount && left.npcId == right.npcId && left.npcYes == right.npcYes
                && (left.kind != MapleControl::ActionKind::ShopTrade || left.shop == right.shop);
     }
 
@@ -84,7 +84,8 @@ struct NativeTickAction {
         using MapleControl::ActionKind;
         return kind == ActionKind::Revive || kind == ActionKind::AutoAp || kind == ActionKind::SkillUp
                || kind == ActionKind::Equip || kind == ActionKind::ReturnScroll || kind == ActionKind::SetPetPotion
-               || kind == ActionKind::ShopTrade || kind == ActionKind::DropItem;
+               || kind == ActionKind::ShopTrade || kind == ActionKind::DropItem || kind == ActionKind::NpcTalk
+               || kind == ActionKind::NpcReply;
     }
 
     bool SetIntent(const MapleControl::Action& request, std::uint32_t user) {
@@ -246,8 +247,9 @@ struct NativeTickAction {
             value.dispatched = false;
         else if (itemResult)
             value.dispatched = item.Dispatched();
-        else if (intent.kind == MapleControl::ActionKind::ShopTrade
-                 || intent.kind == MapleControl::ActionKind::DropItem)
+        else if (intent.kind == MapleControl::ActionKind::ShopTrade || intent.kind == MapleControl::ActionKind::DropItem
+                 || intent.kind == MapleControl::ActionKind::NpcTalk
+                 || intent.kind == MapleControl::ActionKind::NpcReply)
             // Consuming an intent prevents replay. Failed slot checks never dispatched a request.
             value.dispatched = dispatched && result.dispatched;
         else if (OneShot(intent.kind))

@@ -285,7 +285,8 @@ public:
             && (desired.kind == ActionKind::Revive || desired.kind == ActionKind::AutoAp
                 || desired.kind == ActionKind::SkillUp || desired.kind == ActionKind::Equip
                 || desired.kind == ActionKind::ReturnScroll || desired.kind == ActionKind::SetPetPotion
-                || desired.kind == ActionKind::ShopTrade || desired.kind == ActionKind::DropItem)) {
+                || desired.kind == ActionKind::ShopTrade || desired.kind == ActionKind::DropItem
+                || desired.kind == ActionKind::NpcTalk || desired.kind == ActionKind::NpcReply)) {
             armed = false;
             delivered.push_back(desired);
             result.dispatched = true;
@@ -2264,6 +2265,64 @@ end)lua"));
     runtime.Cancel("equip", "explicit_cancel");
     Drain(native, runtime, "equip", "cancelled");
     Check(native.delivered.size() == 1, "clearing equip must not replay it");
+}
+
+void NpcActions() {
+    class DialogBoundary final : public NativeBoundary {
+    public:
+        Observation ObserveDomain(const std::string& domain) const override {
+            if (domain != "dialog") return NativeBoundary::ObserveDomain(domain);
+            return {"ok",
+                    Value::Object({{"dialog_open", delivered.size() == 1},
+                                   {"npc_id", 9020001},
+                                   {"lines", Value::Array({"line", "two"})}}),
+                    {}};
+        }
+    } native;
+
+    TickRuntime runtime(native);
+    Start(runtime, "npc", Source(R"lua(function main(c)
+  local p, d = c.game.player, c.game.dialog
+  local t = p.status().slots.transaction
+  if c.tick.index==1 then
+    for _,id in ipairs({9019999,9020003,9020001.0,'9020001',false,{},4294967296+9020001}) do
+      assert(not pcall(p.npc_talk,id) and not pcall(p.npc_reply,id,'yes'))
+    end
+    for _,action in ipairs({'','no','yes\0','next\0','click',true,1,{}}) do
+      assert(not pcall(p.npc_reply,9020001,action))
+    end
+    assert(not pcall(p.npc_talk) and not pcall(p.npc_talk,9020001,10,20))
+    assert(not pcall(p.npc_reply,9020001) and not pcall(p.npc_reply,9020001,'next',nil))
+    assert(p.npc_talk(9020001) and not p.move('right') and not p.drop_item('slot',1))
+    local ok,why = p.npc_reply(9020001,'yes')
+    assert(not ok and why=='input_busy')
+    t=p.status().slots.transaction
+    assert(t.input_action=='npc_talk' and not t.dispatched and not t.feedback_session_id)
+  elseif c.tick.index==2 then
+    assert(t.dispatched and t.feedback_session_id=='npc' and d.dialog_open and d.npc_id==9020001)
+    assert(table.concat(d.lines,'')=='linetwo')
+    p.stop('owned')
+  elseif c.tick.index>=4 and not c.state.replied then
+    assert(p.npc_reply(9020001,'next'))
+    t=p.status().slots.transaction
+    assert(t.input_action=='npc_reply' and not t.dispatched and not t.feedback_session_id)
+    c.state.replied=true
+  elseif c.state.replied then
+    assert(t.dispatched and t.session_id=='npc' and not d.dialog_open)
+    return 'done'
+  end
+end)lua"));
+    Drain(native, runtime, "npc", "completed", "script_returned");
+    Check(native.delivered.size() == 2 && native.delivered[0].kind == ActionKind::NpcTalk
+              && native.delivered[0].npcId == 9020001 && native.delivered[1].kind == ActionKind::NpcReply
+              && !native.delivered[1].npcYes && native.Released(),
+          "talk and next must be distinct one-shot transactions");
+    Start(runtime, "leave", Source("function main(c) assert(c.game.player.npc_reply(9020002,'yes')) end"));
+    Step(native, runtime);
+    Check(native.armed && native.desired.npcYes && native.desired.npcId == 9020002, "stage exit confirmation");
+    runtime.Cancel("leave", "explicit_cancel");
+    Drain(native, runtime, "leave", "cancelled");
+    Check(native.delivered.size() == 2 && native.Released(), "cancelled reply must not reach the host");
 }
 
 void DropItemAction() {
@@ -4309,6 +4368,8 @@ int main(int argc, char** argv) {
         EquipAction();
     else if (scenario == "drop-item")
         DropItemAction();
+    else if (scenario == "npc")
+        NpcActions();
     else if (scenario == "pet-potion")
         PetPotionAction();
     else if (scenario == "shop-trade")

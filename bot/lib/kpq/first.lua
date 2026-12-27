@@ -1,0 +1,299 @@
+-- 废都首关：队员各自领题，队长和已收齐的队员只打怪，不捡券。
+local attack = require("lib.kpq.attack")
+local M = {}
+
+local answers = {
+    ["战士首次转职所需最低等级"] = 10,
+    ["战士首次转职所需最低力量（STR）"] = 35,
+    ["魔法师首次转职所需最低智力（INT）"] = 20,
+    ["弓箭手首次转职所需最低敏捷（DEX）"] = 25,
+    ["飞侠首次转职所需最低敏捷（DEX）"] = 25,
+    ["二次转职所需最低等级"] = 30,
+    ["魔法师首次转职所需最低等级"] = 8,
+}
+
+-- 首关中绳 x=-437。每行是平台的观测范围、行走边界和从中绳起跳的高度；
+-- 3 从 2 横跳，5 从 6 下落，均不直接从中绳跳入。
+local floors = {
+    {left = -870, right = -468, y = -218, dy = 54, from = -863, to = -473, jump = -278},
+    {left = -375, right = -135, y = -346, dy = 56, from = -369, to = -139, jump = -432},
+    {left = -50, right = 332, y = -357, dy = 58, from = -42, to = 328},
+    {left = -1030, right = -521, y = -488, dy = 72, from = -1025, to = -526, jump = -808},
+    {left = -882, right = -642, y = -674, dy = 48, from = -877, to = -647},
+    {left = -1015, right = -446, y = -937, dy = 74, from = -1010, to = -451, jump = -1050},
+    {left = -832, right = -452, y = -1148, dy = 58, from = -827, to = -457, jump = -1270},
+    {left = -340, right = 236, y = -572, dy = 81, from = -335, to = 231, jump = -840},
+    {left = -277, right = -61, y = -898, dy = 42, from = -272, to = -66, jump = -1240},
+}
+local patrol = {8, 6, 4}
+
+local function platform(v)
+    for i, f in ipairs(floors) do
+        if v.x >= f.left and v.x <= f.right and math.abs(v.y - f.y) < f.dy then return i end
+    end
+end
+
+local function route(ctx, s, q, need)
+    local scene, c = ctx.game.scene, ctx.game.character
+    local score = {0, 0, 0, -0.65, -1, -1, -1.3, -0.7, -1.35}
+    -- 每三轮分散巡一次高台，按本局名册分工；已落地的券仍优先于巡场。
+    s.round = (s.round or 0) + 1
+    if q.is_leader and s.round % 3 == 0 then
+        score[7] = 4
+    elseif s.round % 3 == 1 then
+        for i, id in ipairs(q.crew) do
+            if id == c.id then score[patrol[i]] = 3 end
+        end
+    end
+    for _, mob in ipairs(scene.monsters or {}) do
+        local k = platform(mob)
+        if k and mob.template_id == 9300001 then score[k] = score[k] + 1 end
+    end
+    for id, peer in pairs(q.players) do
+        local k = platform(peer)
+        if k and id ~= c.id then score[k] = score[k] - (need and 1.25 or 1.6) end
+    end
+    if need then
+        for _, drop in ipairs(scene.drops or {}) do
+            local k = platform(drop)
+            if k and drop.item_id == 4001007 then score[k] = score[k] + 10 end
+        end
+    end
+    score[2] = math.max(score[2], score[3] - 0.8)
+    score[6] = score[6] + math.max(0, score[5])
+    local best = (c.id + s.round) % 2 + 1
+    for _, i in ipairs({1, 2, 4, 6, 7, 8, 9}) do
+        if score[i] > score[best] then best = i end
+    end
+    return best
+end
+
+local function walk(p, dir)
+    p.move(nil)
+    if dir then p.move(dir) end
+end
+
+local function fail(p, reason)
+    p.stop("owned")
+    return "failed", reason
+end
+
+-- 对话打开时服务端就可能扣券。请求发出后只推进这一轮对话，绝不因库存先变而再点一次。
+local function dialog(ctx, s, q)
+    local p, now = ctx.game.player, ctx.tick.time
+    q.phase = s.dialog
+    if s.dialog == "confirm_pass" then
+        if q.coupons == 0 and q.passes == 1 then return "gathered" end
+        if now - s.closed > 5 then return fail(p, "pass_not_confirmed") end
+        return
+    end
+    if not s.page then
+        local text, reason = q.talk(9020001)
+        if reason then return fail(p, reason) end
+        if text then s.page = text:gsub("%s", "") end
+        return
+    end
+    local closed, reason = q.reply("next")
+    if reason then return fail(p, reason) end
+    if not closed then return end
+    local page = s.page
+    s.page = nil
+    if s.dialog == "question" then
+        s.goal = answers[page:match("^收集与(.-)相同数量的通行证。$")]
+        if not s.goal then return fail(p, "unknown_coupon_question") end
+        s.dialog = nil
+    else
+        -- 错答页也含“正确的答案”，且会重复题目。
+        if not page:find("^这是正确的答案！为此，你刚刚获得了一个通行证") then
+            return fail(p, "coupon_answer_rejected")
+        end
+        s.dialog, s.closed = "confirm_pass", now
+    end
+end
+
+function M.step(ctx, s, q)
+    local c, p, scene, now = ctx.game.character, ctx.game.player, ctx.game.scene, ctx.tick.time
+    local x, y = c.x, c.y
+    local vx = c.physics and c.physics.velocity and c.physics.velocity.x
+    p.pickup(false)
+    p.jump(false)
+    if q.hold then
+        p.move(nil)
+        return
+    end
+    p.skill(nil)
+    if s.dialog then return dialog(ctx, s, q) end
+    if q.coupons == nil or q.passes == nil then
+        p.move(nil)
+        return
+    end
+    if q.passes ~= 0 then return fail(p, "unexpected_pass_count") end
+    if q.coupons > (s.goal or 0) then return fail(p, "excess_coupons") end
+    local asking = not q.is_leader and not s.goal
+    local need = s.goal and q.coupons < s.goal
+    if s.goal and not need then q.collected = true end
+    if (q.returning or q.collected) and (asking or need) then return fail(p, "missing_coupons") end
+    q.phase = asking and "question" or q.returning and "return" or need and "collect" or "assist"
+
+    local function leap(dir)
+        s.leap, s.side = now + 0.45, dir
+        walk(p, dir)
+        p.jump()
+    end
+    local function lower()
+        if not s.down then
+            s.down = now
+            walk(p, "down")
+        elseif now - s.down < 0.18 then
+            p.move("down")
+            p.jump(now - s.down > 0.06)
+        elseif now - s.down > 0.8 then
+            s.down = nil
+            walk(p, x < -437 and "right" or "left")
+        end
+    end
+    if s.leap and now < s.leap then
+        p.move(s.side)
+        p.jump(now < s.leap - 0.3)
+        return
+    end
+    if asking or q.returning then
+        if c.on_rope then return leap("right") end
+        if not c.on_ground then return walk(p) end
+        if y < 70 then return lower() end
+        if math.abs(x - 545) >= 15 then return walk(p, x < 545 and "right" or "left") end
+        walk(p)
+        if not vx or math.abs(vx) > 4 then return end
+        if q.is_leader then return "gathered" end
+        s.dialog = asking and "question" or "redeem"
+        return dialog(ctx, s, q)
+    end
+
+    if c.on_rope then
+        s.grab = nil
+        if x == 138 then return walk(p, "up") end
+        if x ~= -437 then return leap("right") end
+        if y > -232 then return walk(p, "up") end
+        s.route = s.route or route(ctx, s, q, need)
+        if y > floors[s.route].jump then return walk(p, "up") end
+        local right = s.route == 2 or s.route >= 8
+        s.route = nil
+        return leap(right and "right" or "left")
+    end
+    if not c.on_ground then
+        if s.grab then p.move("up") end
+        return
+    end
+    s.grab = nil
+    local k = platform(c)
+    if not k then
+        if y >= 70 or (x < -369 and x >= -460) then
+            if not vx then return walk(p) end
+            local dx = -437 - x
+            if math.abs(dx) < 8 and math.abs(vx) < 4 then
+                s.grab = true
+                walk(p, "up")
+                p.jump()
+            elseif math.abs(dx) < 8 or dx * vx > 0 and math.abs(dx) < 15 and math.abs(vx) > 15 then
+                walk(p)
+            else
+                walk(p, dx > 0 and "right" or "left")
+            end
+        elseif y > -260 and x >= 20 and x <= 550 then
+            if math.abs(x - 138) < 7 then
+                s.grab = true
+                walk(p, "up")
+                p.jump()
+            else
+                walk(p, x < 138 and "right" or "left")
+            end
+        else
+            walk(p, x < -437 and "right" or "left")
+        end
+        return
+    end
+
+    local cross, other_coupon = false, false
+    local function nearest(list, field, id)
+        local target, distance = nil, math.huge
+        for _, v in ipairs(list or {}) do
+            if v[field] == id then
+                local i = platform(v)
+                if i == k then
+                    local dx = math.abs(v.x - x)
+                    if dx < distance then target, distance = v, dx end
+                elseif i then
+                    if (k == 2 or k == 3) and i == 5 - k then cross = true end
+                    if field == "item_id" then other_coupon = true end
+                end
+            end
+        end
+        return target, distance
+    end
+    local drop, distance
+    if need then drop, distance = nearest(scene.drops, "item_id", 4001007) end
+    local mob = nearest(scene.monsters, "template_id", 9300001)
+    local target = drop or mob
+    if target then
+        s.empty, s.down = nil, nil
+        if drop and distance < 15 then
+            walk(p)
+            -- 原版拾取是保持键；单拍脉冲后留出入包时间，数量只认背包。
+            if drop.landed and (not s.pick or now - s.pick > 0.55) then
+                p.pickup()
+                s.pick = now
+            end
+            return
+        end
+        if not drop then
+            local acted, reason = attack.step(ctx, s, q, mob)
+            if acted == nil then return fail(p, reason) end
+            if acted then return end
+        end
+        local f, margin = floors[k], drop and 5 or 19
+        local dest = math.max(f.from + margin, math.min(f.to - margin, target.x))
+        if math.abs(dest - x) < 9 then return walk(p) end
+        return walk(p, dest < x and "left" or "right")
+    end
+    s.empty = s.empty or now
+    if now - s.empty < 1.1 then return walk(p) end
+    if cross then
+        local dir = k == 2 and "right" or "left"
+        if k == 2 and x >= -173 or k == 3 and x <= -7 then return leap(dir) end
+        return walk(p, dir)
+    end
+    if not other_coupon and now - s.empty < 2.1 then return walk(p) end
+    if k >= 6 then
+        local dest = k <= 7 and -745 or -211
+        if math.abs(x - dest) > 35 then return walk(p, x < dest and "right" or "left") end
+    end
+    if k == 1 or k == 2 then
+        walk(p, k == 1 and "right" or "left")
+        if k == 1 and x >= -508 or k == 2 and x <= -350 then
+            s.grab = true
+            p.move("up")
+            p.jump()
+        end
+        return
+    end
+    lower()
+end
+
+function M.gate(ctx, s, q)
+    local c, p, now = ctx.game.character, ctx.game.player, ctx.tick.time
+    q.phase = "gate"
+    if not q.clear then return fail(p, "gate_not_open") end
+    if not s.enter then
+        if c.x < 510 or c.x > 760 or c.y < 100 or c.y > 121 then return fail(p, "not_at_cloto") end
+        local dx = 716 - c.x
+        if math.abs(dx) > 14 then return walk(p, dx > 0 and "right" or "left") end
+        walk(p)
+        local vx = c.physics and c.physics.velocity and c.physics.velocity.x
+        if not c.on_ground or not vx or math.abs(vx) > 4 then return end
+        s.enter = now
+    end
+    if now - s.enter > 5 then return fail(p, "gate_not_confirmed") end
+    p.move(now - s.enter < 0.3 and "up" or nil)
+end
+
+return M

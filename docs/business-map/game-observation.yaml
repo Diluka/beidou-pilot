@@ -84,8 +84,11 @@ nodes:
     name: 当前客户端事实
     summary: 原生阶段、角色、场景、背包、任务与适用GUI领域的取样值，携带运行身份、序列、时间、来源和不可用说明。
     aliases: [原生状态, observations, live_updates]
-    notes: 角色临时属性以客户端实际收到的增减消息为准。按两组掩码和疾病标记分别更新，值为当前效果，不用来源编号推断强度。无法接收消息时明确不可用；空列表不证明入场前的效果已收全。
+    notes: |-
+      角色临时属性以客户端实际收到的增减消息为准。按两组掩码和疾病标记分别更新，值为当前效果，不用来源编号推断强度。无法接收消息时明确不可用；空列表不证明入场前的效果已收全。
+      GUI 脚本只看本场景实收的组队任务过关特效、错题特效累计次数和最近 32 次拾取。按掉落物和角色编号区分谁捡了什么，另标宠物代捡；移除或消失本身不证明拾取，拾取也不证明他人当前库存。重复读取不消费事件，场景失效即清空。
     anchors:
+      - {kind: file, value: beidou-ijl15/ezorsia/NativePartyEvents.h, description: 只保留当前场景的过关、错题与拾取广播，排除音效、过期和爆炸。}
       - {kind: file, value: beidou-ijl15/ezorsia/BuffFacts.h, description: 按收到的完整消息读取、区分和撤销普通增益与疾病。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativePartyFacts.h, description: 从本次登录的游戏队伍通知提取队号、队长、成员和变化代次。邀请与血量消息不能证明角色已入队。}
       - kind: symbol

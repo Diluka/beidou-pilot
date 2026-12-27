@@ -19,6 +19,7 @@ cd "$ROOT"
 "$BUILD_DIR/lua" bot/test/quest/run.lua
 "$BUILD_DIR/lua" bot/test/observation/run.lua
 "$BUILD_DIR/lua" bot/test/agent_manager.lua
+for case in bot/test/test_kpq_*.lua; do "$BUILD_DIR/lua" "$case"; done
 "$BUILD_DIR/lua" bot/test/test_hunt_terminal.lua
 "$BUILD_DIR/lua" bot/test/test_chat_text.lua
 CHAT_DIR=$(mktemp -d "$BUILD_DIR/chat.XXXXXX")

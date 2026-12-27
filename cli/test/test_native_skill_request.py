@@ -16,7 +16,7 @@ class NativeTickSkillDispatchTest(unittest.TestCase):
         bridge = root / 'beidou-ijl15/ezorsia'
         source = (bridge / 'AgentBridge.cpp').read_text(encoding='utf-8')
         start = source.index('bool DeliverTickAction(')
-        end = source.index('bool DeliverTickInput()', start)
+        end = source.index("\n}", start) + 2
         with tempfile.TemporaryDirectory() as directory:
             build = Path(directory)
             # Compile the real dispatch function. The C++ fixture replaces only its Win32-facing dependencies.

@@ -4,6 +4,7 @@
 #include "TickRuntime.h"
 #include "NativeKeyUnion.h"
 #include "NativeTickInput.h"
+#include "NativeTickNpc.h"
 #include "NativeAutoApTransaction.h"
 #include "NativeSkillUp.h"
 #include "NativeSkillUpCalls.h"
@@ -35,6 +36,7 @@
 #include "NativeDeath.h"
 #include "NativeSceneTerrain.h"
 #include "NativeParty.h"
+#include "NativePartyEvents.h"
 #include "NativeChatQueue.h"
 #include "NativeBuffs.h"
 #include "NativeChatReply.h"
@@ -109,6 +111,7 @@ struct CombatRewardWindow {
 
 thread_local CombatRewardWindow combatRewards;
 thread_local BeiDouBridge::NativeRemoteAttacks::Window remoteAttacks;
+thread_local BeiDouBridge::NativePartyEvents::State partyEvents;
 std::string directory;
 std::string sceneDataRoot;
 std::string instanceId;
@@ -145,6 +148,18 @@ BeiDouBridge::NativeDropAction::Request nativeDropAdmission;
 BeiDouBridge::NativeDropAction::Pending pendingDrop;
 BeiDouBridge::NativeShopAction::Request nativeShopAdmission;
 bool nativeShopLaneBusy = false;
+BeiDouBridge::NativeTickNpc::Conversation tickConversation;
+BeiDouBridge::NativeTickNpc::Target tickNpcTarget;
+bool tickNpcInvoking = false;
+HWND tickReplyWindow = nullptr;
+std::uint64_t tickReplyDownAt = 0;
+
+struct ReplyRelease {
+    HWND window = nullptr;
+    int x = 0, y = 0;
+    std::uint64_t at = 0;
+} tickReplyRelease;
+
 BeiDouBridge::NativeKeyUnion nativeKeys{&tickInput.movement, &tickInput[ActionSlot::Attack].action,
                                         &tickInput[ActionSlot::Jump].action, &tickInput[ActionSlot::Pickup].action};
 bool scriptCommand = false;
@@ -271,6 +286,8 @@ public:
                                                        {"kills", std::move(kills)}})};
         }
         auto observation = NativeObservation::Collect(domain);
+        if (domain == "scene" && BeiDouBridge::NativeRemoteAttacks::ReceiveHookInstalled())
+            observation.data["party_events"] = partyEvents.Snapshot();
         if (domain == "ui") observation.data = TickUiView(observation.data);
         if (domain == "character") {
             observation.data = TickCharacterView(observation.data);
@@ -298,7 +315,8 @@ public:
                    && BeiDouBridge::NativeAutoApTransaction::MayRequestInstall(autoApState))
                || kind == MapleControl::ActionKind::SkillUp || kind == MapleControl::ActionKind::Equip
                || kind == MapleControl::ActionKind::SetPetPotion || kind == MapleControl::ActionKind::ShopTrade
-               || kind == MapleControl::ActionKind::DropItem;
+               || kind == MapleControl::ActionKind::DropItem || kind == MapleControl::ActionKind::NpcTalk
+               || kind == MapleControl::ActionKind::NpcReply;
     }
 
     bool SupportsSkill() const override { return true; }
@@ -308,7 +326,8 @@ public:
     const MapleControl::Action* ActiveAction() const override { return tickInput.ActiveAction(); }
 
     bool ActionIntentSettled(ActionSlot slot) const override {
-        return (slot != ActionSlot::Transaction || !transactionInvoking) && tickInput[slot].ActionIntentSettled();
+        return (slot != ActionSlot::Transaction || (!transactionInvoking && !tickReplyRelease.window))
+               && tickInput[slot].ActionIntentSettled();
     }
 
     bool SetHeldKeys(const std::vector<std::string>& keys, std::string& error) override;
@@ -334,7 +353,7 @@ public:
         if (transactionInput.Intent().kind == MapleControl::ActionKind::Revive
             || transactionInput.Intent().kind == MapleControl::ActionKind::SetPetPotion)
             result.dispatched = result.dispatched && transactionInput.result.dispatched;
-        result.controlReleased = !transactionInvoking && result.controlReleased;
+        result.controlReleased = !transactionInvoking && !tickReplyRelease.window && result.controlReleased;
         return result;
     }
 
@@ -342,9 +361,13 @@ public:
 
     void ReleaseAction(ActionSlot slot) override { tickInput[slot].ReleaseAction(); }
 
-    bool Released() const override { return !transactionInvoking && tickInput.AllReleased(); }
+    bool Released() const override {
+        return !transactionInvoking && !tickReplyRelease.window && tickInput.AllReleased();
+    }
 
-    bool ReleasePending() const override { return tickInput.AnyReleasePending() || transactionInvoking; }
+    bool ReleasePending() const override {
+        return tickInput.AnyReleasePending() || transactionInvoking || tickReplyRelease.window;
+    }
 
     bool Logs(const std::string& id, const std::vector<std::string>& lines) override { return NativeLogs(id, lines); }
 };
@@ -2514,7 +2537,7 @@ bool RequestNativeItem(MapleControl::ActionKind kind, std::uint32_t itemId, BeiD
 }
 
 bool BeiDouTickAdapter::SetHeldKeys(const std::vector<std::string>& names, std::string& error) {
-    if (!names.empty() && (transactionInput.HasIntent() || transactionInvoking)) {
+    if (!names.empty() && (transactionInput.HasIntent() || transactionInvoking || tickReplyRelease.window)) {
         error = "transaction_input_busy";
         return false;
     }
@@ -2555,7 +2578,7 @@ bool BeiDouTickAdapter::SetActionIntent(ActionSlot slot, const MapleControl::Act
         error = "unsupported: action_slot";
         return false;
     }
-    if (transactionInvoking || (!transaction && transactionInput.HasIntent())) {
+    if (transactionInvoking || tickReplyRelease.window || (!transaction && transactionInput.HasIntent())) {
         error = "transaction_input_busy";
         return false;
     }
@@ -2565,7 +2588,8 @@ bool BeiDouTickAdapter::SetActionIntent(ActionSlot slot, const MapleControl::Act
             error = "transaction_input_busy";
             return false;
         }
-        if (tickInput.ContinuousActive() || nativeShopLaneBusy) {
+        if (tickInput.ContinuousActive() || nativeShopLaneBusy
+            || (tickNpcInvoking && request.kind != ActionKind::NpcReply)) {
             error = "transaction_input_busy";
             return false;
         }
@@ -2652,6 +2676,15 @@ bool BeiDouTickAdapter::SetActionIntent(ActionSlot slot, const MapleControl::Act
         nativeShopAdmission.character = previousState.character.id;
         nativeShopAdmission.scene = sceneGeneration;
         nativeShopAdmission.deadlineMs = UnixMilliseconds() + 2000;
+        return acceptTransaction();
+    }
+    if (request.kind == ActionKind::NpcTalk || request.kind == ActionKind::NpcReply) {
+        if (const auto reason = BeiDouBridge::NativeTickNpc::Resolve(
+                request, previousState, NativeObservation::Collect("dialog").data, tickConversation, tickNpcTarget)) {
+            error = reason;
+            return false;
+        }
+        tickReplyWindow = nullptr;
         return acceptTransaction();
     }
     if (request.kind == ActionKind::DropItem) {
@@ -3339,6 +3372,8 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
     if (!input.DispatchPending() || !tickInput.ContinuousReleased()) return true;
     const auto revision = input.IntentRevision();
     const auto kind = input.Intent().kind;
+    // If a release completed during this flush, wait for the next unguarded NPC dispatch.
+    if (kind == ActionKind::NpcTalk || kind == ActionKind::NpcReply) return true;
     if (kind == ActionKind::ReturnScroll && !tickInput.itemThrottle.Allowed(now)) return true;
     const auto current = [&] { return sequence == frame && revision == input.IntentRevision(); };
     const auto reject = [&](const std::string& error) {
@@ -3658,9 +3693,92 @@ bool DeliverTickAction(ActionSlot slot, std::uint64_t frame, std::uint64_t now) 
     return true;
 }
 
+void ReleaseTickNpcButton(std::uint64_t now) {
+    // Once down is posted, release the same HWND even after cancellation or a scene change.
+    if (tickReplyRelease.window && now >= tickReplyRelease.at) {
+        PostScriptCenterClick(tickReplyRelease.x, tickReplyRelease.y, 2, tickReplyRelease.window);
+        tickReplyRelease = {};
+    }
+}
+
+bool DeliverTickNpc() {
+    using namespace BeiDouBridge::NativeTickNpc;
+    auto& input = transactionInput;
+    const auto now = GetTickCount64();
+    if (tickReplyWindow && now < tickReplyDownAt) return true;
+    const auto revision = input.IntentRevision();
+    const auto frame = sequence;
+    const auto request = input.Intent();
+    const auto reject = [&](const char* reason) {
+        input.TakeDispatch(now);
+        input.result.reason = reason;
+        input.result.effect = "rejected";
+        return true;
+    };
+    State live;
+    const bool same = TickTransactionIdentityMatches(&live);
+    if (sequence != frame || revision != input.IntentRevision()) return false;
+    if (!same || nativeShopLaneBusy || NativeAutoApExecutableMatches() != NativeAutoApHash::Match)
+        return reject("npc_context_changed");
+    Target target;
+    const auto changed = Resolve(request, live, NativeObservation::Collect("dialog").data, tickConversation, target);
+    if (sequence != frame || revision != input.IntentRevision()) return false;
+    if (changed) return reject(changed);
+    if (!(target == tickNpcTarget)) return reject("npc_target_changed");
+    if (request.kind == ActionKind::NpcReply) {
+        const auto window = FindClientGameWindow();
+        if (!window || (tickReplyWindow && window != tickReplyWindow)) return reject("npc_window_changed");
+        if (!tickReplyWindow) {
+            PostScriptCenterClick(target.x, target.y, 0, window);
+            tickReplyWindow = window;
+            tickReplyDownAt = now + 50;
+            return true;
+        }
+        input.TakeDispatch(now);
+        tickConversation.answered = target.page;
+        tickReplyRelease = {window, target.x, target.y, now + 50};
+        tickReplyWindow = nullptr;
+        input.result.dispatched = true;
+        input.result.reason = "npc_reply_dispatched";
+        PostScriptCenterClick(target.x, target.y, 1, window);
+        return true;
+    }
+
+    BeiDouBridge::NativeShopLifecycle::Request open;
+    open.action = BeiDouBridge::NativeShopLifecycle::Action::Open;
+    NativeShopLifecycleAdmission windows;
+    const char* reason = nullptr;
+    std::uint32_t talking = 0;
+    NativeNpcAdmission npc;
+    if (!NativeShopInputIdle(live) || !NativeShopLifecycleWindows(open, windows, reason)
+        || !ReadAt(currentNative.user + 0x3134, talking) || talking || tickNpcInvoking)
+        return reject("npc_talk_busy");
+    if (ReadUniqueNativeNpc(target.object, request.npcId, npc) != NativeNpcLookup::Matched
+        || npc.identity.coordinates[0] != target.x || npc.identity.coordinates[1] != target.y
+        || !NativeNpcStillMatches(npc))
+        return reject("npc_target_changed");
+
+    // CUITalk may run UpdateHook recursively. Publish the receipt before entering it,
+    // leaving the transaction and input dispatch guards free for the owner's next page.
+    input.TakeDispatch(now);
+    input.result.dispatched = true;
+    input.result.reason = "npc_talk_dispatched";
+    tickConversation = {request.sessionId, request.npcId, {}};
+    NativeDispatchScope modal(tickNpcInvoking);
+    BeiDouBridge::NativeShopLifecycle::InvokeNpcTalk(
+        reinterpret_cast<void*>(currentNative.user), npc.reference,
+        [](NativeNpcReference* reference) { nativeNpcAddRef(reference); },
+        [](void* user, NativeNpcReference reference) { nativeNpcTalk(user, reference); });
+    return sequence == frame && revision == input.IntentRevision();
+}
+
 bool DeliverTickInput() {
     static bool delivering = false;
     if (delivering) return false;
+    const auto kind = transactionInput.Intent().kind;
+    if (transactionInput.DispatchPending() && tickInput.ContinuousReleased()
+        && (kind == MapleControl::ActionKind::NpcTalk || kind == MapleControl::ActionKind::NpcReply))
+        return DeliverTickNpc();
     NativeDispatchScope scope(delivering);
     const auto frame = sequence;
     auto& movement = tickInput.movement;
@@ -3975,6 +4093,7 @@ void TickMapHeatObserver(ULONGLONG now) {
 
 void Tick() {
     const ULONGLONG now = GetTickCount64();
+    ReleaseTickNpcButton(now);
     NativeContext native;
     trajectoryMobs.clear();
     trajectoryPool = 0;
@@ -3996,11 +4115,19 @@ void Tick() {
     haveScene = true;
     NativeObservation::BindInventoryContext(previousState, runId, sceneDataRoot);
     pendingDrop.Observe(previousState);
+    if (changed || !previousState.ready || previousState.dead != MapleControl::Fact::False)
+        tickConversation = {};
+    else if (!tickConversation.answered.empty()) {
+        auto dialog = NativeObservation::Collect("dialog");
+        if (BeiDouBridge::NativeTickNpc::Closed(dialog.data)) tickConversation = {};
+    }
 
     const bool ready = previousState.ready;
     if (changed || !ready || !previousState.characterKnown) combatRewards = {};
     combatRewards.ready = ready && previousState.characterKnown;
-    remoteAttacks.Bind(ready && previousState.characterKnown && previousState.mapKnown ? sceneGeneration : 0);
+    const auto activeScene = ready && previousState.characterKnown && previousState.mapKnown ? sceneGeneration : 0;
+    remoteAttacks.Bind(activeScene);
+    partyEvents.Bind(activeScene);
     if (ready && previousState.characterKnown && previousState.character.known[6]
         && previousState.character.id == reviveDispatchedCharacter && previousState.character.values[6] > 0)
         reviveDispatchedCharacter = 0;
@@ -4046,7 +4173,7 @@ void Tick() {
     }
     NativeObservation::Tick(directory, instanceId, runId, sceneGeneration, sequence, sceneDataRoot);
     BeiDouBridge::LoginAction::Tick(directory, instanceId, runId);
-    if (!nativeShopLaneBusy) {
+    if (!nativeShopLaneBusy && !tickNpcInvoking && !tickReplyRelease.window) {
         const bool npcTalkClaimed = TickNativeNpcTalk();
         const bool cashShopClaimed = npcTalkClaimed ? false : TickCashShop();
         const bool scriptCenterClaimed = (npcTalkClaimed || cashShopClaimed) ? false : TickScriptCenter();
@@ -4230,6 +4357,10 @@ bool PacketSceneMatches() {
            && actor == previousState.character.id && SecureValue(field + 0x138, map) && map == previousState.mapId;
 }
 } // namespace
+
+void BeiDouBridge::NativePartyEvents::OnPacket(const unsigned char* data, std::size_t size) {
+    partyEvents.Observe(data, size, PacketSceneMatches);
+}
 
 void BeiDouBridge::NativeRemoteAttacks::OnPacket(const unsigned char* data, std::size_t size) {
     if (size < 2 || data[1] != 0 || data[0] < 0xBA || data[0] > 0xBC || !remoteAttacks.Ready() || !PacketSceneMatches())

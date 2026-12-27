@@ -32,7 +32,7 @@ nodes:
   - id: field-play.slot
     kind: invariant
     name: 独立输入槽与共享 player
-    summary: 同一角色共享 X、Y、跳跃、攻击/技能、物品五个独立槽，拾取另有独立槽。同槽后写取得所有权，其他槽保持；会话只撤仍拥有的槽。回城、复活、配点、装备和丢物品共用互斥的一次性事务槽。
+    summary: 同一角色共享 X、Y、跳跃、攻击/技能、物品五个独立槽，拾取另有独立槽。同槽后写取得所有权，其他槽保持；会话只撤仍拥有的槽。回城、复活、配点、装备、丢物品和 NPC 对话共用互斥的一次性事务槽。
     aliases: [共享玩家, 后写覆盖, 不排队, 替换意图]
     anchors:
       - kind: document
@@ -74,6 +74,14 @@ nodes:
       - kind: document
         value: docs/LUA_TICK_API.md
         description: player.status 与只读领域可确认的事实范围。
+  - id: field-play.npc
+    kind: scenario
+    name: 在废都与指定 NPC 对话
+    summary: 角色放键后可在画面内与指定 NPC 交谈，包括挂绳检查机关；只回答本会话打开并核实的页面。
+    aliases: [npc_talk, npc_reply]
+    anchors:
+      - {kind: file, value: beidou-ijl15/ezorsia/NativeTickNpc.h, description: 核对场景、NPC、当前页与按钮。}
+      - {kind: symbol, file: beidou-ijl15/ezorsia/AgentBridge.cpp, value: DeliverTickNpc, description: 一次派发原版交谈或页面回复。}
   - id: field-play.drop-item
     kind: scenario
     name: 当面丢出物品供队友拾取
@@ -134,6 +142,8 @@ nodes:
         value: shared/scripts/AGENTS.md
         description: 示例定位、未知事实边界与维护要求。
 relations:
+  - {from: field-play.npc, type: part_of, to: field-play, summary: 交谈和回复各提交一次。}
+  - {from: field-play.npc, type: reads, to: game-observation.facts, summary: 根据现场页面与地图确认结果。}
   - {from: field-play.drop-item, type: part_of, to: field-play, summary: 交出方只提交一次丢物动作。}
   - {from: field-play.drop-item, type: reads, to: game-observation.facts, summary: 双方分别核对背包和新落地物。}
   - {from: field-play.primitive, type: part_of, to: field-play, summary: 动作意图提交是动作领域的核心操作。}
@@ -160,6 +170,30 @@ relations:
   - {from: field-play.effect, type: constrained_by, to: script-execution.effect-boundary, summary: 效果判断沿用执行领域的终态/效果区分。}
   - {from: field-play.example, type: constrained_by, to: field-play.effect, summary: 示例不把派发、槽空或动画结束当作命中。}
 flows:
+  - id: field-play.npc.flow
+    scenario: field-play.npc
+    name: 在废都与指定 NPC 对话
+    summary: 报名找拉克里斯，关内找克鲁特，奖励及离场图找内拉。对话期间脚本继续运行。
+    startsAt: ready
+    steps:
+      - {id: ready, kind: decision, name: 已放键且目标在画面内唯一可见吗？, summary: 核对地图与 NPC，没有其他对话或商店占用。}
+      - {id: talk, kind: action, name: 发起一次原版交谈, summary: 不要求角色下绳或走到目标身旁。, concept: field-play.slot}
+      - {id: page, kind: decision, name: 当前页面可以回答吗？, summary: 核对本会话目标、焦点、正文和唯一匹配按钮。}
+      - {id: reply, kind: action, name: 对这一页点一次下一步或是, summary: 页面发生变化时撤销尚未发出的点击。}
+      - {id: check, kind: decision, name: 现场确认关页、换页或换图了吗？, summary: 以对话窗口和实际地图为准。}
+      - {id: done, kind: outcome, name: 依据新现场继续任务, summary: 窗口关闭不代表已过关或领奖。}
+      - {id: stop, kind: outcome, name: 停手核对，不重复提交, summary: 未知结果不可当作对话成功。}
+    transitions:
+      - {from: ready, when: 是, to: talk}
+      - {from: ready, when: 否, to: stop}
+      - {from: talk, to: page}
+      - {from: page, when: 直接换图, to: done}
+      - {from: page, when: 确认匹配, to: reply}
+      - {from: page, when: 不匹配或超时, to: stop}
+      - {from: reply, to: check}
+      - {from: check, when: 换页, to: page}
+      - {from: check, when: 关页或换图, to: done}
+      - {from: check, when: 结果不明, to: stop}
   - id: field-play.drop-item.flow
     name: 当面丢出物品供队友拾取
     summary: 脚本只负责本端动作。双方分别核对丢出和拾取，结果不明时不补丢。

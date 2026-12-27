@@ -140,10 +140,11 @@ local function parse_command(path)
     if fields.kind ~= "follow" and fields.kind ~= "hunt" and fields.kind ~= "stay"
         and fields.kind ~= "status" and fields.kind ~= "stop"
         and fields.kind ~= "supply" and fields.kind ~= "revive" and fields.kind ~= "move"
-        and fields.kind ~= "combat" then
+        and fields.kind ~= "combat" and fields.kind ~= "kpq" then
         return fields, "unknown_kind"
     end
     if fields.area_skill_id and fields.kind ~= "hunt" then return fields, "unknown_field" end
+    if fields.kind == "kpq" and fields.target then return fields, "unknown_field" end
     if (fields.map_id or fields.mob_ids) and fields.kind ~= "hunt" and fields.kind ~= "combat" then
         return fields, "unknown_field"
     end
@@ -376,6 +377,7 @@ function M.publish(ctx, world, now, mode)
         condition = ctx.state and ctx.state.condition_report,
         profession = ctx.state and ctx.state.profession_report,
         rewards = ctx.state and ctx.state.rewards_report,
+        kpq = ctx.state and ctx.state.kpq,
         coordination = ctx.state and coordination_snapshot(ctx.state.coordination),
         uptime_s = now - (ctx.state and ctx.state.started_at or now),
     }
