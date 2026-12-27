@@ -1,9 +1,9 @@
 # 项目导航与边界
 
-- 本项目首先是**游戏客户端自动化工具**：宿主 `workbenches/workbench` 选择角色，容器内 `beidou-pilot` 观察、提交 tick Lua、装载/取消脚本并核对结果。伴游机器人是建立在该工具之上的**应用层**，设计见 `docs/COMPANION_BOT.md`，不是客户端内置策略，也不是已交付能力。
+- 本项目首先是**游戏客户端自动化工具**：宿主 `workbenches/workbench` 选择角色，容器内 `beidou-pilot` 观察、提交 tick Lua、装载/取消脚本并核对结果。伴游机器人是建立在该工具之上的**应用层**，不是客户端内置策略。已实现的入口和权限见 `bot/README.md`，设计见 `docs/COMPANION_BOT.md`。
 - 文档按类别阅读：产品与使用、接口契约、设计与路线、研究记录、维护流程；入口是 `docs/README.md`。当前能力以 `docs/ARCHITECTURE.md`、`docs/CLI.md`、`docs/LUA_TICK_API.md` 和当前 `capabilities` 为准；研究记录（如 `docs/V17_*`）不是产品契约。
 - 旧 Issue/PR 是当时记录，不是当前路线图。需要长期保留的结论应整理进分层文档；不要从历史讨论推断现状，也不要把旧单勾选当作能力证明。
-- `AGENTS.md` 是维护约定入口：分区/授权/工作台/验证/合并/记忆维护。`docs/business-map/README.md` 按客户端领域导航；伴游机器人不单独作为客户端领域。
+- `AGENTS.md` 是维护约定入口：分区/授权/工作台/验证/合并/记忆维护。`docs/business-map/README.md` 按领域导航；伴游机器人的目标交接和废都组队任务等应用策略见 `docs/business-map/companion-bot.yaml`。
 - 运行实例由 Docker 容器拥有；Lua 动作返回/取消保持实例，`close` 独立结束容器。实例关闭与动作锁分别管理，活动 Lua 期间仍可正常关闭。
 - `shared/lua-runtime/TickRuntime.*` 是唯一 Lua 引擎（逐次决策）。脚本统一按 tick 执行、无需声明引擎；多会话共享客户端唯一 `player` 状态机，后写覆盖。入口与契约以 `docs/LUA_API.md`、`docs/LUA_TICK_API.md`、`docs/CONTROL.md` 为准，不在记忆复制 API。
 - GUI 聊天只向当前 Lua 接收者交付新私聊与队聊，无人接管时不执行、不补投。新版主控的 `#任务` 固定槽只查列表，工作台快捷任务另有执行入口，不能据此推断聊天能启动旧行为。详见 `bot/README.md`、`docs/CLIENT_LIMITATIONS.md`。

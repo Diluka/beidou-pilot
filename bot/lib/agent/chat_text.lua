@@ -160,6 +160,7 @@ function M.query(action, context, state)
     local task = (state.profession and state.profession.refuge) or (state.maintenance and state.maintenance.job)
         or state.active_request
     local mode = actor.hp == 0 and "死亡" or task and (modes[task.kind] or task.kind) or "待机"
+    if state.kpq and actor.hp ~= 0 then mode = "废都组队任务" end
     if task and task.kind == "follow" and actor.hp ~= 0 then mode = "跟随 " .. task.target end
     local exp, required = actor.experience, info.exp_required
     local progress = "等级 " .. value(actor.level) .. " 经验 " .. value(exp)

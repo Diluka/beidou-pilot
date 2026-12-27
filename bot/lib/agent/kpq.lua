@@ -1,0 +1,202 @@
+-- 主控只负责授权、原有目标交接、转发队聊和确认执行会话退出。
+-- 每次入场新建一个执行会话；同一局不重建，避免重放一次性操作。
+local config = require("lib.config")
+local io_module = require("lib.io")
+local handoff = require("lib.agent.handoff")
+local M = {}
+
+local city, first = 103000000, 103000800
+local check = "废都准备报名，请队员确认等级。"
+local ready = "废都等级符合要求，我准备好了。"
+
+local function disabled(ctx)
+    for _, key in ipairs({"party", "coordination", "quest", "chat", "hunt", "travel", "rewards"}) do
+        if not config.enabled(ctx.state.bot_root, key) then return key .. "_disabled" end
+    end
+end
+
+local function identity(ctx)
+    local c = ctx.game.character
+    local p = c and c.party
+    if not p or p.status ~= "joined" or #p.member_ids < 3 or #p.member_ids > 4 then return end
+    local ids, seen = {}, {}
+    for _, id in ipairs(p.member_ids) do
+        ids[#ids + 1] = math.tointeger(id)
+        seen[id] = true
+    end
+    if not seen[p.leader_id] or not seen[c.id] then return end
+    return table.concat(ids, ","), p
+end
+
+function M.signup(ctx, state)
+    local c, w = ctx.game.character, ctx.game.world
+    local roster, party = identity(ctx)
+    if not w.ready or w.map_id ~= city or not roster or party.leader_id ~= c.id then return "kpq_leader_required" end
+    if state.kpq or ctx.handoff_idle or state.maintenance and state.maintenance.handoff then return "busy" end
+    if not c.level or c.level < 21 or c.level > 30 then return "kpq_level" end
+    if not c.on_ground or not ctx.game.scene.players_complete then return "kpq_not_ready" end
+    local present = {[c.id] = true}
+    for _, other in ipairs(ctx.game.scene.players) do
+        if other.character_id then present[other.character_id] = true end
+    end
+    for _, id in ipairs(party.member_ids) do if not present[id] then return "kpq_missing_member" end end
+    for _, npc in ipairs(ctx.game.scene.npcs or {}) do
+        if npc.template_id == 9020000 and npc.x and npc.y and (npc.x-c.x)^2 + (npc.y-c.y)^2 <= 200^2 then
+            return disabled(ctx)
+        end
+    end
+    return "kpq_approach_npc"
+end
+
+-- 只认亲历的进场边沿。切换目标、主控重启或切换权限后仍在副本内，不重新取得控制权。
+function M.entered(ctx, state, world)
+    if not world.ready or not world.map_id then return end
+    local was_city = state.kpq_city
+    state.kpq_city = world.map_id == city
+    if state.kpq or ctx.handoff_idle or not was_city or world.map_id ~= first then return end
+    local actor = world.character
+    if not actor or actor.id ~= state.condition.actor or not actor.hp or actor.hp <= 0 then return end
+    local roster, party = identity(ctx)
+    return roster and party.leader_id ~= actor.id and not disabled(ctx)
+end
+
+local function report(ctx, value)
+    local last = ctx.state.kpq
+    ctx.state.kpq = value
+    if not last or value.phase ~= last.phase or value.map_id ~= last.map_id or value.passes ~= last.passes or value.clear ~= last.clear
+        or value.coupons ~= last.coupons or value.wrong ~= last.wrong or value.reason ~= last.reason then
+        ctx.state.force_publish = true
+        io_module.event(ctx, "agent/kpq", value)
+    end
+end
+
+function M.begin(ctx, state, previous, signup)
+    local roster, party = identity(ctx)
+    local binding = {actor = ctx.game.character.id, party = party.id, leader = party.leader_id,
+        generation = party.generation, roster = roster, signup = signup, catalog = ctx.condition_catalog}
+    state.kpq = {binding = binding, previous = previous, start = ctx.tick.time, session = {}}
+    state.sessions["agent:kpq"] = state.kpq.session
+    state.profession.refuge, state.profession.landing = nil, nil
+    report(ctx, {map_id = ctx.game.world.map_id, phase = "starting", leader = party.leader_id})
+end
+
+function M.stop(ctx, state, reason)
+    local run = state.kpq
+    if not run then return end
+    ctx.shared.publish("agent.kpq", false, 1000, "role")
+    local id = run.session.session_id
+    if id then
+        local status = ctx.tick.session_status(id)
+        if status and (status.status == "running" or status.status == "starting") then ctx.plugins.stop(id, reason) end
+    end
+    state.kpq, state.sessions["agent:kpq"] = nil, nil
+    report(ctx, {map_id = ctx.game.world.map_id, phase = reason == "home" and "completed" or "stopped", reason = reason})
+end
+
+function M.forward(ctx, state, message)
+    local run = state.kpq
+    -- 其它客户端看到的队友等级可能失真。仅答复城内同队队长，不据此启动、切换或恢复目标。
+    if message.text == check and not run then
+        local c, w = ctx.game.character, ctx.game.world
+        if not w.ready or w.map_id ~= city or ctx.handoff_idle or disabled(ctx) then return end
+        local _, party = identity(ctx)
+        if not party or party.leader_id == c.id or not c.level or c.level < 21 or c.level > 30
+            or not c.hp or c.hp <= 0 or not ctx.game.scene.players_complete then return end
+        for _, peer in ipairs(ctx.game.scene.players) do
+            if peer.character_id == party.leader_id and peer.name == message.sender then
+                ctx.chat.party(ready)
+                return
+            end
+        end
+        return
+    end
+    if not run then return end
+    if run.waiting and message.text == ready then
+        run.waiting[message.sender] = nil
+        return
+    end
+    if not run.session.session_id then return end
+    if not (message.text:find("券") or message.text:find("证") or message.text:find("废都")) then return end
+    ctx.events.publish("kpq.party", {sender = message.sender, text = message.text, scene = ctx.game.world.scene_generation},
+        {ttl_ms = 5000})
+end
+
+function M.step(ctx, state, read_source, session_id_for)
+    local run, now = state.kpq, ctx.tick.time
+    local binding, session = run.binding, run.session
+    local reason = disabled(ctx)
+    if reason then return reason end
+    local deadline = run.start + 2100
+    if now > deadline then return "kpq_timeout" end
+    if not ctx.game.world.ready then return end
+    local roster, party = identity(ctx)
+    if not roster or binding.actor ~= ctx.game.character.id or binding.roster ~= roster or binding.party ~= party.id
+        or binding.generation ~= party.generation or binding.leader ~= party.leader_id then return "kpq_party_changed" end
+    if not session.session_id then
+        if now - run.start > 10 then return run.waiting and "kpq_member_not_ready" or "kpq_release_timeout" end
+        if not run.yielded then run.yielded = true; return end
+        if not handoff.release(ctx, state.sessions) then return end
+        if binding.signup then
+            if ctx.game.world.map_id ~= city then return "unexpected_map" end
+            if not run.waiting then
+                local names = {}
+                for _, peer in ipairs(ctx.game.scene.players or {}) do
+                    if peer.character_id then names[peer.character_id] = peer.name end
+                end
+                run.waiting = {}
+                for _, id in ipairs(party.member_ids) do
+                    if id ~= binding.leader then
+                        if not names[id] then return "kpq_missing_member" end
+                        run.waiting[names[id]] = true
+                    end
+                end
+                local ok, why = ctx.chat.party(check)
+                if not ok then return why end
+                report(ctx, {map_id = city, phase = "check_party", leader = binding.leader})
+                return
+            end
+            if next(run.waiting) then return end
+            run.waiting = nil
+        end
+        local source, why = read_source(ctx, "agent_kpq.lua")
+        if not source then return why end
+        state.leg = (state.leg or 0) + 1
+        local id = session_id_for(ctx.tick.script_id .. "agent:kpq", state.leg)
+        local started, err = ctx.plugins.start(id, source, ctx.plugin_package_root)
+        if not started then return err or "kpq_start_failed" end
+        session.session_id, binding.worker = started, started
+    else
+        local status = ctx.tick.session_status(session.session_id)
+        if not status then return "kpq_session_missing" end
+        if status.status ~= "running" and status.status ~= "starting" then
+            if not status.control_released then return end
+            -- 队长可能仍在领奖，城里没有通往奖励图的普通门户。只为本局原队友保留重逢窗口；
+            -- 随原请求交接，避免城内在线领奖续启后立即跨图找人。
+            local previous = run.previous
+            if status.return_reason == "home" and previous and previous.kind == "follow" then
+                for _, id in ipairs(party.member_ids) do
+                    if id == previous.target_id then
+                        previous.regroup = {party = party.id, generation = party.generation,
+                            scene = ctx.game.world.scene_generation, deadline = deadline}
+                        break
+                    end
+                end
+            end
+            return status.return_reason or status.reason or "kpq_session_ended"
+        end
+        local progress = status.accepted_return_reason
+        if type(progress) == "table" and progress.map_id == ctx.game.world.map_id then
+            if progress.say and progress.number ~= binding.ack and now >= (run.next_chat or 0) then
+                local ok, why = ctx.chat.party(progress.say)
+                if ok then binding.ack = progress.number
+                elseif why ~= "chat_queue_full" then return why end
+                run.next_chat = now + 0.8
+            end
+            progress.say, progress.number = nil, nil
+            report(ctx, progress)
+        end
+    end
+    ctx.shared.publish("agent.kpq", binding, 1000, "role")
+end
+
+return M

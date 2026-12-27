@@ -210,11 +210,12 @@ end
 | `game.character` | 当前玩家实体：共享可移动物体的 `x/y/velocity`，以及 `id/name/level/job/hp/max_hp/mp/max_mp`；`max_hp/max_mp` 是客户端已应用装备与技能后的当前有效上限，不另以这两个字段发布基础上限；有效上限无法认证时角色观察保持未知，不回退成基础值。长字段 `strength/dexterity/intelligence/luck/ability_points/skill_points/experience` 及简写 `str/dex/int/luk/ap/sp/exp`；`movement` 是角色能力参考，`on_ground/on_rope/attacking/action_idle/native_updates` 是本角色原生事实，未知时为 `nil`；与本端可读取的角色领域事实合并。`skills` 以技能 ID 字符串为键，包含已学等级 `level`、可选的 `master_level` 以及下述资源字段。`skills_complete` 只表明已学记录是否完整；缺失或为 `false` 时表示观察不完整，不能当成未学习；`buffs` 是本地角色当前的临时状态（buff）列表，来自 GIVE_BUFF/CANCEL_BUFF 收包跟踪，每项含 `stat`（服务端 BuffStat 名）、`label`（中文名）、`value`、`buff_id`、`duration_ms`、`remaining_ms`，`buffs_status` 为 `ok` 表示数据可用，脚本续 buff 可据此判断 |
 | `game.world` | `instance_id/scene_generation/ready/in_game/map_id`；既有角色快照位置仍提供 `x/y` 和 `position={x,y}`，`facing` 沿用 `Left/Right`；`settled/dead/revive_requestable` 未知时不提供。新实体运动字段不挂在此领域，GUI `settled` 保持未知 |
 | `game.scene` | `players/monsters/npcs/projectiles/drops` 的实体列表按本端支持范围提供，各行共享可移动物体的位置与向量契约；怪物项可带 `controlled`（本端是否持有该怪物控制权）：GUI 端保持未知；集合或字段不可读保留未知，不把不支持的集合写成空列表；完整性按本端实际能力声明 |
+| `game.scene.party_events` | 本端在当前场景收到的组队任务通关特效 `clear`（布尔）、错误特效累计次数 `wrong` 和最近 32 条拾取广播 `pickups`。每条含 `seq`、`object_id`、`character_id`、`pet`；序号从 1 开始，换场景时与特效一起重置。没有收到不代表未发生；未安装接收回调时字段缺失。不能由物品消失推断拾取者、数量或入包成功。 |
 | `game.remote_attacks` | 本端被动收到的其他角色出手广播，按需读取当前场景最近 128 条。只说明本端观察到出手展示，不能据此确定施放位置、命中、伤害或击杀。 |
 | `game.inventory.items[]` | 消费栏 200～202 类、其他栏 400～402 类的堆叠行可带 `drop_ref`。它标识当前物品栈，不保证可丢。见[丢出物品](#丢出物品) |
 | `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域。普通装备的 `equipment` 含 opaque `object_ref`、`body_slots`、实际实例 RUC/CUC、四维、HP/MP、攻魔、防御、命中/回避/hands/速度/跳跃、静态武器 `attack_speed`、十进制字符串 `expiration`、`instance_fingerprint`，以及 `requirements_known` 和静态 IMG `requirements={level,job,strength,dexterity,intelligence,luck,pop}`；未知要求或武器攻速不补零为已知。任务动态性仍遵循本端来源声明 |
 | `game.chat` | GUI 不提供历史快照，`status="unsupported"`；实时收发用 [context.chat](#游戏聊天) |
-| `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致，不增加窗口动作 API。tick Lua 暂无 `player.interact` 入口，GUI 的原生对话命令另行可用 |
+| `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致。没有通用窗口操作或 `player.interact` 入口；废都可用[指定 NPC 对话](#指定-npc-对话) |
 
 `game.remote_attacks.status="ok"` 时提供 `map_id/scene_generation/first_seq/last_seq/events`。`events` 按 `seq` 递增，每项只含序号 `seq`、本端收到至采样的毫秒数 `age_ms`、角色 ID `character_id`（未知为 `nil`）和整条广播是否解析成功 `parsed`。解析失败也占序号。领域缺失或状态非 `ok` 表示未知，不能当作空窗口。
 
@@ -410,6 +411,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
 | `player.drop_item(drop_ref, count)` | 从指定堆叠丢出部分或整组物品。`count` 为 1～32767 的整数，不能超过该槽数量。与其他一次性事务共用互斥的 `transaction` 槽。见[丢出物品](#丢出物品) |
+| `player.npc_talk(id)`、`player.npc_reply(id, action)` | 仅在废都指定地图发起一次交谈，或回复本会话打开的一页对话。见[指定 NPC 对话](#指定-npc-对话) |
 | `player.shop_trade(op)` | 在已打开的唯一普通商店提交一笔购买或整槽出售。只接收普通表，不开关店、不整批排队。用法和完成判据见下文。 |
 | `player.set_pet_potion(column, item_id, previous)` | 一次性配置事务。`column` 为 `"hp"` 或 `"mp"`，`previous` 为预期旧药号（空栏传 0）。仅接受当前背包有余量、具备对应恢复属性的新药品，须确认单宠出战及对应挂件已穿。`dispatched` 仅表示调用原版配置函数，业务层还须回读原场景两栏、宠物和库存；不打开窗口、不改变警报阈值。 |
 | `player.jump(false)`、`player.skill(nil)`、`player.use_item(nil)`、`player.pickup(false)` | 分别只撤跳、攻击／技能、物品或拾取；不取消已开始的原生动作 |
@@ -500,7 +502,7 @@ end
 
 清槽、停止、取消和放键不受药品间隔限制。清空输入不停止空中运动、受击惯性或已经发生的动画；跳跃飞行/落地看物理事实。用药、拾取、技能派发以及 `action_idle=true` 均不是命中、消耗、恢复或buff生效凭据。
 
-完成、取消、期限、角色变化、离开游戏或错误只结束对应会话；清除该会话仍拥有的方向与动作输入，确认最新原生释放后发布终态，不清后来者的有效输入。动作会话使用独立 Lua 状态并共享角色动作槽；受管观察会话同样独立，但不提供 `game.player`，不拥有动作槽，也不参与任务、补给等的输入交接。`script status` 分别在 `scripts` 和 `observers` 中列出两类会话。`script cancel --session` 和 `bridge stop` 只作用于普通动作会话；实例关闭会结束两类会话。镜像只托管只读的 `resident-map-heat`，用于站位热力与贡献奖励；用户脚本不能自行声明为受管。无法核实的奖励保持未知。换图清旧意图，稳定后的新main须根据当前[只读静态场景](#当前静态场景与跨图)重新决定；地形刷新不将旧动作输入带入新图，也不以输入变更改写已知原生动作。普通控件、对话和商店开关仍由 CLI 操作；`auto_ap`、`skill_up`、`equip` 和 `shop_trade` 是窄化的原生一次性事务，不暴露通用窗口、快捷键或图形操作。
+完成、取消、期限、角色变化、离开游戏或错误只结束对应会话；清除该会话仍拥有的方向与动作输入，确认最新原生释放后发布终态，不清后来者的有效输入。动作会话使用独立 Lua 状态并共享角色动作槽；受管观察会话同样独立，但不提供 `game.player`，不拥有动作槽，也不参与任务、补给等的输入交接。`script status` 分别在 `scripts` 和 `observers` 中列出两类会话。`script cancel --session` 和 `bridge stop` 只作用于普通动作会话；实例关闭会结束两类会话。镜像只托管只读的 `resident-map-heat`，用于站位热力与贡献奖励；用户脚本不能自行声明为受管。无法核实的奖励保持未知。换图清旧意图，稳定后的新main须根据当前[只读静态场景](#当前静态场景与跨图)重新决定；地形刷新不将旧动作输入带入新图，也不以输入变更改写已知原生动作。除[废都指定 NPC](#指定-npc-对话)外，普通控件、对话和商店开关仍由 CLI 操作；`auto_ap`、`skill_up`、`equip` 和 `shop_trade` 是窄化的原生一次性事务，不暴露通用窗口、快捷键或图形操作。
 
 **同店买卖。** `game.player.shop_trade(op)` 的表必须只含对应字段，数字用 Lua 整数（观察值可用 `math.tointeger`）。共用 `kind`、`window_ref`（本拍 `game.shop.window.instance_ref`）、`npc_id`、`item_id`、`count`（1–1000）。例如只在已核验的购买行上调用一次：
 
@@ -580,6 +582,15 @@ local function main(context)
     end
 end
 ```
+
+### 指定 NPC 对话
+
+`id` 是 NPC 模板整数：废弃都市 `103000000` 的拉克里斯 `9020000`、第一至第五关 `103000800`～`103000804` 的克鲁特 `9020001`、奖励图 `103000805` 和退场图 `103000890` 的内拉 `9020002`。只接受 `action="next"` 或 `"yes"`，不接受坐标、菜单项或任意按钮编号。
+
+1. 先调用 `player.stop("owned")`，等按键释放、角色动作空闲，再提交一次 `player.npc_talk(id)`。原生端要求本图只有一个匹配对象且在视口内，没有对话或商店占用。可以挂绳，不要求接地或距 NPC 在 200 像素内。
+2. 开窗和回复分别占用 `transaction` 槽。`false,"input_busy"` 表示尚未受理；`true` 只表示本拍草稿受理。后续按 `player.status().slots.transaction` 核对本会话 `feedback_session_id`。`effect="rejected"` 且未派发时读取 `reason`；`dispatched=true` 还须核对 `session_id`、`input_action`。拿到回执后用 `player.stop("owned")` 撤槽，再另拍提交下一步。对话期间 tick 继续运行。
+3. 按 `game.dialog.dialog_open`、`npc_id`、`focused_talk_dialog_open`、`dialog_address` 和 `focused_window.address` 确认当前页；`table.concat(game.dialog.lines, "")` 合并正文。核实内容后才提交一次 `player.npc_reply(id, action)`。`next` 仅匹配类型 0 的下一步或确认按钮，`yes` 仅匹配类型 1 的是按钮。按下前复核页面、焦点和按钮；派发前取消不会按下，已按下则仍向原窗口松开。未确认换页时不要重发。
+4. 实际结果看换图、换页或关页。关页时 `dialog_open` 可能是 `nil`；还要确认 `focused_talk_dialog_open`、`registered_talk_dialog_open` 都为 `false`，且 `script_dialog_open` 不为真。**派发不证明过关或领奖，结果不明时不要重试。**
 
 ### 丢出物品
 

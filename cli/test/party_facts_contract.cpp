@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "NativeParty.h"
+#include "NativePartyEvents.h"
 #include <cassert>
 #include <vector>
 
@@ -41,7 +42,94 @@ Bytes Roster(unsigned char type, unsigned party, std::initializer_list<unsigned>
     return packet;
 }
 
+void TestSceneEvents() {
+    BeiDouBridge::NativePartyEvents::State events;
+    const auto observe = [&](const Bytes& packet) {
+        events.Observe(packet.data(), packet.size(), [] { return true; });
+    };
+    const auto effect = [](const std::string& path) {
+        Bytes packet{0x8A, 0, 3, static_cast<unsigned char>(path.size()), 0};
+        packet.insert(packet.end(), path.begin(), path.end());
+        return packet;
+    };
+    const auto pickup = [](unsigned object, unsigned character) {
+        Bytes packet{0x0D, 1, 2};
+        Int(packet, object);
+        Int(packet, character);
+        return packet;
+    };
+    const auto clear = effect("quest/party/clear");
+    const auto wrong = effect("quest/party/wrong_kor");
+    const auto player = pickup(0x12345678, 0x23456789);
+    auto pet = pickup(11, 12);
+    pet[2] = 5;
+    pet.push_back(0);
+    observe(clear);
+    assert(events.Snapshot().Type() == MapleControl::Value::Kind::Null);
+    events.Bind(7);
+    const auto empty = events.Snapshot().Dump();
+    assert(empty == R"({"clear":false,"wrong":0,"pickups":[]})");
+    for (const auto& packet : {clear, wrong, player, pet}) {
+        events.Observe(packet.data(), packet.size(), [] { return false; });
+        for (std::size_t n = 0; n < packet.size(); ++n) events.Observe(packet.data(), n, [] { return true; });
+        auto extra = packet;
+        extra.push_back(0);
+        observe(extra);
+    }
+    auto sound = clear;
+    sound[2] = 4;
+    observe(sound);
+    observe(effect("quest/party/wrong"));
+    observe(effect("quest/party/clear2"));
+    auto invalid = pet;
+    invalid.back() = 3;
+    observe(invalid);
+    observe(pickup(0, 1));
+    observe(pickup(1, 0));
+    observe({0x0D, 1, 0, 1, 0, 0, 0});
+    auto explode = player;
+    explode[2] = 4;
+    observe(explode);
+    assert(events.Snapshot().Dump() == empty);
+
+    observe(wrong);
+    observe(wrong);
+    observe(clear);
+    observe(clear);
+    observe(player);
+    observe(pet);
+    observe(player);
+    events.Bind(7);
+    auto view = events.Snapshot();
+    assert(view["clear"].Boolean() && view["wrong"].Number() == 2);
+    assert(view["pickups"].Elements().size() == 2);
+    auto first = view["pickups"].Elements().front();
+    assert(first["seq"].Number() == 1 && first["object_id"].Number() == 0x12345678);
+    assert(first["character_id"].Number() == 0x23456789 && first["pet"].Dump() == "false");
+    auto second = view["pickups"].Elements().back();
+    assert(second["seq"].Number() == 2 && second["character_id"].Number() == 12 && second["pet"].Boolean());
+    assert(view.Dump() == events.Snapshot().Dump());
+    for (unsigned i = 3; i <= 36; ++i) observe(pickup(100 + i, 12));
+    view = events.Snapshot();
+    assert(view["pickups"].Elements().size() == 32);
+    unsigned seq = 5;
+    for (auto row : view["pickups"].Elements()) {
+        assert(row["seq"].Number() == seq && row["object_id"].Number() == 100 + seq);
+        ++seq;
+    }
+    events.Bind(8);
+    assert(events.Snapshot().Dump() == empty);
+    observe(player);
+    auto restarted = events.Snapshot()["pickups"].Elements().front();
+    assert(restarted["seq"].Number() == 1);
+    events.Bind(0);
+    observe(wrong);
+    events.Bind(8);
+    assert(events.Snapshot().Dump() == empty);
+}
+
 int main() {
+    TestSceneEvents();
     using BeiDouBridge::NativeParty::ManagementError;
     const auto management = [](const std::string& text) {
         std::istringstream config(text);

@@ -40,6 +40,15 @@ nodes:
       - {kind: file, value: beidou-ijl15/ezorsia/NativeChatReply.cpp, description: 将私聊和队聊交给当前接收者；未接管的消息不排队。}
       - {kind: file, value: bot/lib/agent/chat.lua, description: 识别指令和别名，组织私聊答复。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 与其他入口共同决定本次受理的目标和拒绝原因。}
+  - id: companion-bot.kpq
+    kind: scenario
+    name: 跟队完成废弃都市组队任务
+    summary: 玩家带队入场即配合；纯机器人队伍由实际队长报名。每个队员自己读题、换证和领奖。
+    aliases: [废都, KPQ, 组队副本]
+    notes: 游戏队长以本端可信队伍名册为准。机器人只操作自己的客户端，按现场与队友进度协调，不读取玩家对话或背包。本端原版对话等正文分行和按钮位置稳定后才回复，换窗或派发不明不重放。发生停止、替换、失去授权或身份变化时撤回动作；不因仍在副本而重启。
+    anchors:
+      - {kind: file, value: bot/lib/agent/manager.lua, description: 主控处理自动切换与用户打断。}
+      - {kind: file, value: bot/lib/kpq/run.lua, description: 按真实入场、关卡、名册和现场反馈推进。}
   - id: companion-bot.follow
     kind: scenario
     name: 持续跟随指定角色
@@ -126,6 +135,8 @@ nodes:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 方向跳准备和接地助跑核对源平台；窄台按证据放键；同图快捷门冻结接近预算。}
       - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的同拍支撑段复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
 relations:
+  - {from: companion-bot.kpq, type: part_of, to: companion-bot, summary: 废都专用协作由主控接管。}
+  - {from: companion-bot.kpq, type: constrained_by, to: companion-bot.permissions, summary: 仅在已授权范围内行动。}
   - {from: companion-bot.permissions, type: part_of, to: companion-bot, summary: 由机器人按角色落实已保存的托管范围。}
   - {from: companion-bot.chat, type: constrained_by, to: companion-bot.permissions, summary: 聊天入口和被请求的动作分别受限。}
   - {from: companion-bot.follow, type: part_of, to: companion-bot, summary: 跟随是一个可随时停止或替换的持续目标。}
@@ -146,6 +157,37 @@ relations:
   - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
+  - id: companion-bot.kpq.flow
+    scenario: companion-bot.kpq
+    name: 与玩家或机器人队长通关废都
+    summary: 玩家正常报名，机器人自动配合；队长负责拾证、提交和检查答案。
+    startsAt: enter
+    steps:
+      - {id: enter, kind: decision, name: 队伍已实际入场且允许托管吗？, summary: 核实首关、三或四人名册、队长和队友互见。, notes: 玩家报名无需额外命令。纯机器人队长须明确请求报名，城内队聊逐人确认本人等级和权限后才找拉克里斯；准备回信不能启动副本。}
+      - {id: outside, kind: outcome, name: 不启动副本策略, summary: 报名请求、同图或同队均不能单独证明已入场。}
+      - {id: first, kind: action, name: 暂停原目标，队员各自领题收券, summary: 全员参战，收够就助攻，全部达标再集合换证。, notes: 首关落在右斜坡时下跳到底层，回中绳重新选台。首末关依可用单体技能与射程出手，未能读取原版动作框的近战仅在装备、资源和动作核实后同台近身尝试，不推定命中。机关和交证阶段保留恢复药，不发起额外增益施法。}
+      - {id: pass, kind: action, name: 逐人在队长面前丢证，队长自己捡, summary: 首关每位队员一张；末关合计十张。, notes: 以本端库存和落地物核对丢出，机器人队长还核对入包。外部队长以本人拾取反馈或实际过关为准，不能凭消失确认。结果不明不重丢。}
+      - {id: submit, kind: decision, name: 队长提交后确认过关了吗？, summary: 只按当前关卡的真实反馈继续。, notes: 首关和机关关确认开门后，机器人在门前松开方向并站稳，再按队员顺序错开过门，机器人队长最后走。前一位离开原图不等于已到新图，换图后仍逐端核实全员。}
+      - {id: puzzle, kind: action, name: 依次挂绳、站平台、站木桶, summary: 三人优先配合队长所在位置，四人由队员站位。, notes: 木桶关入口贴着阶壁起跳时，越过墙沿前不松方向。站稳后再提示玩家检查；机器人队长自己对话。三人时先尝试包含队长的组合，必要时再请玩家换位。}
+      - {id: check, kind: decision, name: 队长检查后，现场出现什么结果？, summary: 错误才换位，开门才过门，未收到结果不猜。}
+      - {id: last, kind: action, name: 合力清场，拾取通行证后返回克鲁特, summary: 检查三层怪物和遗留的通行证。}
+      - {id: reward, kind: action, name: 各自对话领奖，确认进奖励图再离开, summary: 机器人队长交证关窗后留出对话冷却，再单独领奖。通过内拉正常退场回城，未确认不重领。}
+      - {id: end, kind: outcome, name: 退出副本策略，按当前目标行动, summary: 只恢复仍适用且没有被替换的目标。, notes: 先回城时等待原跟随的同队角色出现，城内领奖续启也保留等待。重逢后恢复普通跟随；场景或队伍变化、本局等待期限到达时不再等候。}
+      - {id: stop, kind: outcome, name: 放键并停止本局动作, summary: 任意阶段停止、换目标或队伍身份改变时生效。}
+    transitions:
+      - {from: enter, when: 未确认或未授权, to: outside}
+      - {from: enter, when: 已确认, to: first}
+      - {from: first, to: pass}
+      - {from: pass, to: submit}
+      - {from: submit, when: 首关已过, to: puzzle}
+      - {from: submit, when: 末关已过, to: reward}
+      - {from: submit, when: 不再执行或结果不明且无法继续, to: stop}
+      - {from: puzzle, to: check}
+      - {from: check, when: 组合错误或进入下一机关, to: puzzle}
+      - {from: check, when: 已过木桶关, to: last}
+      - {from: check, when: 不再执行或无法确认, to: stop}
+      - {from: last, to: pass}
+      - {from: reward, to: end}
   - id: companion-bot.chat.flow
     scenario: companion-bot.chat
     name: 用游戏聊天指挥新版机器人

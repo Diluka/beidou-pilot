@@ -103,6 +103,7 @@ function M.step(context, state, world, status)
             phase(context, state, "waiting_observation")
             return
         end
+        request.regroup = nil
         request.target_id, report.target_id = player.character_id, player.character_id
         if not leg then
             leg = new_leg(context, state, "follow", world)
@@ -120,6 +121,16 @@ function M.step(context, state, world, status)
         withdraw(job)
         phase(context, state, "waiting_observation")
         return
+    end
+    local regroup = request.regroup
+    if regroup then
+        local party = context.game.character.party
+        if now < regroup.deadline and world.scene_generation == regroup.scene and party
+            and party.id == regroup.party and party.generation == regroup.generation then
+            phase(context, state, "waiting_party")
+            return
+        end
+        request.regroup = nil
     end
     if job.same_map_at then
         if now - job.same_map_at >= 30 then return "same_map" end

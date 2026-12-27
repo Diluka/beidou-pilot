@@ -99,6 +99,10 @@ const char* ActionName(const Action& action) {
         return "equip";
     case ActionKind::DropItem:
         return "drop_item";
+    case ActionKind::NpcTalk:
+        return "npc_talk";
+    case ActionKind::NpcReply:
+        return "npc_reply";
     case ActionKind::SetPetPotion:
         return "set_pet_potion";
     case ActionKind::ShopTrade:
@@ -113,7 +117,8 @@ bool SameAction(const Action& left, const Action& right) {
            && left.equipmentReference == right.equipmentReference
            && left.equipmentDestination == right.equipmentDestination && left.potionMp == right.potionMp
            && left.previousPotion == right.previousPotion && left.dropReference == right.dropReference
-           && left.dropCount == right.dropCount && (left.kind != ActionKind::ShopTrade || left.shop == right.shop);
+           && left.dropCount == right.dropCount && left.npcId == right.npcId && left.npcYes == right.npcYes
+           && (left.kind != ActionKind::ShopTrade || left.shop == right.shop);
 }
 
 void PushValue(lua_State* lua, const Value& value) {
@@ -1699,6 +1704,36 @@ struct TickRuntime::Impl {
         return Reply(lua, true);
     }
 
+    static int NpcAction(lua_State* lua, ActionKind kind) {
+        auto& session = Invocation(lua);
+        const bool reply = kind == ActionKind::NpcReply;
+        if (lua_gettop(lua) != (reply ? 2 : 1) || !lua_isinteger(lua, 1))
+            return luaL_error(lua, "expected npc_talk(id) or npc_reply(id, 'next'|'yes')");
+        const auto id = lua_tointeger(lua, 1);
+        if (id < 9020000 || id > 9020002) return luaL_error(lua, "unsupported NPC template");
+        bool yes = false;
+        if (reply) {
+            std::size_t size = 0;
+            const auto* text = lua_type(lua, 2) == LUA_TSTRING ? lua_tolstring(lua, 2, &size) : nullptr;
+            yes = size == 3 && std::memcmp(text, "yes", 3) == 0;
+            if (!yes && !(size == 4 && std::memcmp(text, "next", 4) == 0))
+                return luaL_error(lua, "npc_reply expects 'next' or 'yes'");
+        }
+        auto& runtime = session.runtime;
+        if (runtime.TransactionBusy()) return Reply(lua, false, "input_busy");
+        if (!runtime.adapter.Supports(kind)) return Reply(lua, false, "unsupported");
+        Action requested;
+        requested.kind = kind;
+        requested.sessionId = session.id;
+        requested.npcId = static_cast<std::uint32_t>(id);
+        requested.npcYes = yes;
+        const auto slot = static_cast<std::size_t>(ActionSlot::Transaction);
+        runtime.draft.actionSet[slot] = true;
+        runtime.draft.action[slot] = std::move(requested);
+        runtime.draft.actionOwner[slot] = &session;
+        return Reply(lua, true);
+    }
+
     static int DropItem(lua_State* lua) {
         auto& session = Invocation(lua);
         if (lua_gettop(lua) != 2) return luaL_error(lua, "drop_item accepts drop_ref and count");
@@ -1774,7 +1809,9 @@ struct TickRuntime::Impl {
         const auto transaction = static_cast<std::size_t>(ActionSlot::Transaction);
         const bool pendingReceipt = current && draft.actionSet[transaction]
                                     && (draft.action[transaction].kind == ActionKind::ShopTrade
-                                        || draft.action[transaction].kind == ActionKind::DropItem);
+                                        || draft.action[transaction].kind == ActionKind::DropItem
+                                        || draft.action[transaction].kind == ActionKind::NpcTalk
+                                        || draft.action[transaction].kind == ActionKind::NpcReply);
         std::size_t desiredIndex = 0, count = 0;
         Value slots = Value::Object();
         Value keys = Value::Array();
@@ -2175,6 +2212,8 @@ struct TickRuntime::Impl {
                                        {"skill_up", SkillUp},
                                        {"equip", Equip},
                                        {"drop_item", DropItem},
+                                       {"npc_talk", [](lua_State* l) { return NpcAction(l, ActionKind::NpcTalk); }},
+                                       {"npc_reply", [](lua_State* l) { return NpcAction(l, ActionKind::NpcReply); }},
                                        {"stop", Stop},
                                        {"status", PlayerStatus},
                                        {"set_pet_potion", SetPetPotion},

@@ -292,7 +292,13 @@ def get_scripts(data):
 
 
 IMAGE_BOT = "/opt/beidou-pilot/bot"
-AGENT_EXECUTORS = {"lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor", "lib.combat_executor"}
+AGENT_EXECUTORS = {
+    "lib.agent.scheduler",
+    "lib.movement.executor",
+    "lib.combat.executor",
+    "lib.combat_executor",
+    "lib.kpq.run",
+}
 # 只用于识别、停止尚未更新的实例。旧镜像曾把同一组模块放在包根或 legacy 子目录。
 OLD_BEHAVIORS = {
     "lib.idle_resident",
@@ -446,10 +452,14 @@ def main(argv=None):
             item.add_argument("--lines", type=int, default=50)
     send = sub.add_parser("send")
     send.add_argument("name")
-    send.add_argument("--kind", required=True, choices=("follow", "hunt", "stay", "status", "stop"))
+    send.add_argument("--kind", required=True, choices=("follow", "hunt", "stay", "status", "stop", "kpq"))
     send.add_argument("--target")
     send.add_argument("--ttl", type=int, default=0)
     args = parser.parse_args(argv)
+    if args.command == "send" and args.kind == "kpq":
+        if args.target is not None:
+            parser.error("kpq 使用当前队伍，无需指定目标")
+        args.ttl = args.ttl or 10
     if args.command == "send" and (args.ttl < 0 or (args.target and ("\n" in args.target or "\r" in args.target))):
         parser.error("ttl 必须非负且 target 不能包含换行")
     if not re.fullmatch(r"(live|dev)/[^\W_][\w.-]*", args.name):

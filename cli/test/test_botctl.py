@@ -630,7 +630,13 @@ class BotctlTests(unittest.TestCase):
     def test_stop_after_profession_resume_includes_current_combat_executor(self):
         sessions = [
             {"id": name, "status": "running", "module_root": "/opt/beidou-pilot/bot", "modules": [{"name": name}]}
-            for name in ("lib.agent.manager", "lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor")
+            for name in (
+                "lib.agent.manager",
+                "lib.agent.scheduler",
+                "lib.movement.executor",
+                "lib.combat.executor",
+                "lib.kpq.run",
+            )
         ]
         sessions[0]["modules"].append({"name": "lib.agent.scheduler"})
         code, calls = self.stop_group(sessions)

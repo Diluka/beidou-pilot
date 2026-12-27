@@ -1,0 +1,240 @@
+-- 一次入场、一份执行会话。按真实地图推进，过门后不复用对话、落地物或上一关的队聊。
+local dialog = require("lib.kpq.dialog")
+local first = require("lib.kpq.first")
+local final = require("lib.kpq.final")
+local handoff = require("lib.kpq.handoff")
+local puzzle = require("lib.kpq.puzzle")
+local prize = require("lib.kpq.prize")
+local M = {}
+local city, start, last, bonus, exit = 103000000, 103000800, 103000804, 103000805, 103000890
+local leading = "这局废都我来自动带队，大家按题收券。"
+local ready = "优惠券收齐了，我继续帮忙。"
+local delivered = "通行证已经由队长捡起。"
+
+local function scene(ctx, s, b)
+    local c, w = ctx.game.character, ctx.game.world
+    local p = c.party
+    local map = w.map_id
+    if not p or p.status ~= "joined" or p.id ~= b.party or p.generation ~= b.generation or p.leader_id ~= b.leader
+        or c.id ~= b.actor or not c.hp or c.hp <= 0 then return nil, "kpq_identity_changed" end
+    if s.q and s.q.scene == w.scene_generation and s.q.map == map then return s.q end
+    local old = s.q and s.q.map
+    if map == city and old == exit then return nil, s.completed and "home" or "left_early" end
+    if old == bonus and map == exit then s.completed = s.rewarded
+    elseif old == last and map == bonus and s.q.clear then s.rewarded = true
+    elseif old and map == exit then s.completed = false
+    elseif not old and map == city and b.signup then s.bot_leader = true
+    elseif map == start and (not old or old == city) then s.bot_leader = b.signup
+    elseif not old or map ~= old + 1 or map > last or not s.q.clear then return nil, "unexpected_map" end
+    local q = {scene = w.scene_generation, map = map, leader = b.leader, is_leader = c.id == b.leader,
+        crew = {}, members = {}, ready = {}, gathered = {}, received = {}, phase = "entering",
+        stage = {}, transfer = {}, gate = {}, prize = {}, outbox = {}, names = {}, start = ctx.tick.time}
+    for _, id in ipairs(p.member_ids) do
+        q.members[#q.members + 1] = math.tointeger(id)
+        if id ~= q.leader then q.crew[#q.crew + 1] = id end
+    end
+    if table.concat(q.members, ",") ~= b.roster then return nil, "unexpected_roster" end
+    q.say = function(text)
+        s.number = (s.number or 0) + 1
+        q.outbox[#q.outbox + 1] = {number = s.number, text = text}
+    end
+    if not s.catalog and b.catalog then s.catalog = require("lib.agent.condition_catalog").read(b.catalog) end
+    q.catalog = s.catalog
+    ctx.game.log(("废都进入 %d，队长 %d，队伍 %s"):format(map, b.leader, b.roster))
+    s.q = q
+    return q
+end
+
+local function observe(ctx, q)
+    local g, c = ctx.game, ctx.game.character
+    q.players, q.all = {[c.id] = c}, g.scene.players_complete == true
+    for _, peer in ipairs(g.scene.players or {}) do
+        if peer.character_id and peer.x and peer.y then
+            if q.players[peer.character_id] then q.all = false end
+            q.players[peer.character_id] = peer
+        end
+    end
+    for _, id in ipairs(q.members) do
+        local peer = q.players[id]
+        if not peer or not peer.name then q.all = false
+        elseif id ~= c.id then q.names[peer.name] = id end
+    end
+    local inv = g.inventory
+    q.passes, q.coupons = nil, nil
+    if inv.status == "ok" and inv.checksums_valid and #inv.unavailable == 0 then
+        q.passes, q.coupons = 0, 0
+        for _, item in ipairs(inv.items) do
+            if item.item_id == 4001007 then q.coupons = q.coupons + item.quantity
+            elseif item.item_id == 4001008 then q.passes = q.passes + item.quantity end
+        end
+    end
+    local events = g.scene.party_events
+    if events then
+        q.clear, q.wrong, q.pickups = events.clear, events.wrong, events.pickups
+    end
+    return events ~= nil
+end
+
+-- 只取本局主控转交、本人现场核实过的在队角色发言。消息只作进度提示，不能确认提交或开门。
+local function messages(ctx, s, q)
+    local batch = ctx.events.poll()
+    q.messages = q.messages or {}
+    for _, e in ipairs(batch and batch.events or {}) do
+        if e.source == s.controller and e.topic == "kpq.party" and e.value.scene == q.scene then
+            local id, text = q.names[e.value.sender], e.value.text
+            if id then
+                q.messages[#q.messages + 1] = {id = id, text = text}
+                if q.map == start and text == leading and id == q.leader then s.bot_leader = true end
+                if id ~= q.leader and text == ready then q.ready[id] = true end
+                local n = tonumber(text:match("^我已到克鲁特身边，带了(%d+)张通行证。$"))
+                if n and n <= 10 and not q.gathered[id] then
+                    q.gathered[id] = n
+                    if id == q.leader then s.bot_leader = true end
+                end
+                if text == delivered and id ~= q.leader and q.gathered[id] then q.received[id] = true end
+            end
+        end
+    end
+    q.bot_leader = s.bot_leader == true
+    if q.map == start then
+        q.returning = true
+        for _, id in ipairs(q.crew) do if not q.ready[id] then q.returning = false end end
+    end
+end
+
+local function submit(ctx, q)
+    q.phase = "submit"
+    if not q.approved then
+        local text, reason = q.talk(9020001)
+        if reason then return "failed", reason end
+        if not text then return end
+        local pass = q.map == start and "恭喜你通过了这个关卡" or "恭喜你通过了所有的阶段"
+        if not text:find(pass, 1, true) then return "failed", "submission_rejected" end
+        q.approved = true
+    end
+    if not q.closed then
+        local closed, reason = q.reply("next")
+        if reason then return "failed", reason end
+        if not closed then return end
+        q.closed = ctx.tick.time
+    end
+    if q.passes == 0 and q.clear then q.submitted = true
+    elseif ctx.tick.time - q.closed > 5 then return "failed", "submission_unconfirmed" end
+end
+
+local function combat(ctx, q)
+    if q.submitting and not q.submitted then return submit(ctx, q) end
+    if q.clear then
+        -- 快速拾取后玩家可能已提交。清掉本会话仍持有的交证事务，再走门或领奖。
+        if not q.released then
+            ctx.game.player.stop("owned")
+            q.released = true
+            return
+        end
+        if q.map == start then return first.gate(ctx, q.gate, q) end
+        return prize.step(ctx, q.prize, q)
+    end
+    local id = ctx.game.character.id
+    if q.gathered[id] == nil then
+        local module = q.map == start and first or final
+        local status, why = module.step(ctx, q.stage, q)
+        if q.collected and not q.ready[id] and not q.is_leader then
+            q.ready[id] = true
+            q.say(ready)
+        end
+        if status ~= "gathered" then return status, why end
+        if not q.passes then return end
+        q.gathered[id] = q.passes
+        q.say(("我已到克鲁特身边，带了%d张通行证。"):format(q.passes))
+    end
+    if q.received[id] then q.phase = "wait_clear"; return end
+    local result, why = handoff.step(ctx, q.transfer, q)
+    if result == "failed" then return result, why end
+    if result == "submitted_ready" then
+        q.submitting = true
+        ctx.game.player.stop("owned")
+    elseif result == "delivered" then
+        ctx.game.player.stop("owned")
+        q.received[id] = true
+        if q.gathered[id] > 0 then q.say(delivered) end
+    end
+end
+
+-- 同时穿门曾导致一个客户端在新图一直看不见队友。按队员顺序放行，Bot 队长最后，
+-- 不要求玩家等候。旧图中前面的人离开只用于错开按上键，新图仍须重新核实全员。
+local function wait_gate(ctx, q)
+    local now, id = ctx.tick.time, ctx.game.character.id
+    for _, other in ipairs(q.crew) do
+        if other == id then break end
+        if ctx.game.scene.players_complete ~= true or q.players[other] then
+            q.gate_after = now + 1
+            return true
+        end
+    end
+    return q.gate_after and now < q.gate_after
+end
+
+local function advance(ctx, s, q)
+    if q.map == city then
+        q.phase = "signup"
+        if not q.all then return "failed", "kpq_missing_member" end
+        if q.rejected then
+            local closed, why = q.reply("next")
+            if closed or why then return "failed", why or "signup_rejected" end
+            return
+        end
+        -- 成功报名直接换图，不会出现对话。只允许一次实际派发。
+        local text, why = q.talk(9020000)
+        if why then return "failed", why end
+        if text then
+            if not text:find("另一个队伍已经进入", 1, true) and not text:find("你目前无法开始", 1, true) then
+                return "failed", "signup_unexpected_dialog"
+            end
+            q.rejected = true
+        end
+        return
+    end
+    if q.map == bonus or q.map == exit then return prize.step(ctx, q.prize, q) end
+    if not q.joined then
+        if not q.all then
+            if ctx.tick.time - q.start > 60 then return "failed", "missing_party" end
+            return
+        end
+        q.joined = true
+    end
+    if q.clear and q.map < last then
+        q.opened = q.opened or ctx.tick.time
+        q.wait_gate = wait_gate(ctx, q)
+        if q.wait_gate and ctx.tick.time - q.opened > 60 then return "failed", "gate_queue_timeout" end
+    end
+    if q.map == start and q.is_leader and not q.announced and ctx.tick.time - q.start > 3 then
+        q.say(leading)
+        q.announced = true
+    end
+    if q.map == start or q.map == last then return combat(ctx, q) end
+    return puzzle.step(ctx, q.stage, q)
+end
+
+function M.step(ctx, s, b, hold)
+    local q, why = scene(ctx, s, b)
+    if not q then return why == "home" and "done" or "failed", why end
+    local available = observe(ctx, q)
+    messages(ctx, s, q)
+    if q.outbox[1] and q.outbox[1].number == b.ack then table.remove(q.outbox, 1) end
+    dialog.attach(ctx, q)
+    q.hold = hold
+    if hold or not available and q.map >= start and q.map <= last then
+        ctx.game.player.stop("owned")
+        if not available and ctx.tick.time - q.start > 5 then return "failed", "party_events_unknown" end
+    else
+        local status, reason = advance(ctx, s, q)
+        q.messages = nil
+        if status == "failed" then return status, reason end
+    end
+    local msg = q.outbox[1]
+    return true, {phase = q.phase, map_id = q.map, leader = q.leader, all = q.all, bot_leader = q.bot_leader,
+        coupons = q.coupons, goal = q.stage.goal, passes = q.passes, wrong = q.wrong, clear = q.clear,
+        say = msg and msg.text, number = msg and msg.number}
+end
+
+return M
