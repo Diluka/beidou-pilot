@@ -200,13 +200,8 @@ function M.step(ctx, s, q)
                 walk(p, dx > 0 and "right" or "left")
             end
         elseif y > -260 and x >= 20 and x <= 550 then
-            if math.abs(x - 138) < 7 then
-                s.grab = true
-                walk(p, "up")
-                p.jump()
-            else
-                walk(p, x < 138 and "right" or "left")
-            end
+            -- 右坡带横速起跳会反复越过短绳。下跳到底层，由中绳重新选台。
+            return lower()
         else
             walk(p, x < -437 and "right" or "left")
         end

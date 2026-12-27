@@ -171,6 +171,18 @@ assert(not e.step() and e.dir == "left" and e.jump and not e.pick)
 e.q.coupons = nil
 assert(not e.step() and not e.pick and not e.jump and not e.dir)
 
+-- 实测右侧斜坡 x=96..226 横穿短绳却抓不住。先下跳，再沿底层回中绳。
+e = setup()
+assert(not e.page(questions[2][1]))
+e.q.coupons = 29
+e.c.x, e.c.y, e.c.physics.velocity.x = 140, -152, 75
+assert(not e.step() and e.dir == "down" and not e.jump)
+assert(not e.step(0.1) and e.dir == "down" and e.jump)
+e.c.x, e.c.y = 96, 121
+assert(not e.step(0.8) and e.dir == "left" and not e.jump)
+e.c.x, e.c.physics.velocity.x = -437, 0
+assert(not e.step() and e.dir == "up" and e.jump and not e.pick)
+
 -- 四人局的第三位队员也能独立巡台；攀绳可能没有速度样本。
 e = setup()
 e.q.members, e.q.crew = {21, 37, 96, 104}, {21, 37, 96}
