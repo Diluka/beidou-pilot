@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "stdafx.h"
 #include "NativeObservation.h"
+#include "NativeDropAction.h"
 #include "NativeEquipAction.h"
 #include "NativePetFacts.h"
 #include "PetLoadout.h"
@@ -19,6 +20,7 @@ std::string equipmentRun;
 std::string equipmentDataRoot;
 std::uint32_t equipmentCharacter = 0;
 std::uint64_t equipmentScene = 0;
+std::uint64_t inventorySequence = 0;
 
 std::uint64_t UnixMs() {
     FILETIME time{};
@@ -28,13 +30,18 @@ std::uint64_t UnixMs() {
 }
 }
 
-void BindEquipmentContext(const std::string& instance, const std::string& run, std::uint32_t character,
-                          std::uint64_t generation, const std::string& dataRoot) {
-    equipmentInstance = character == 0 ? "" : instance;
-    equipmentRun = character == 0 ? "" : run;
-    equipmentCharacter = character;
-    equipmentScene = character == 0 ? 0 : generation;
+void BindInventoryContext(const MapleControl::State& state, const std::string& run, const std::string& dataRoot) {
+    equipmentCharacter = state.characterKnown ? state.character.id : 0;
+    equipmentInstance = equipmentCharacter == 0 ? "" : state.instanceId;
+    equipmentRun = equipmentCharacter == 0 ? "" : run;
+    equipmentScene = equipmentCharacter == 0 ? 0 : state.sceneGeneration;
+    inventorySequence = state.inventoryKnown ? state.sequence : 0;
     equipmentDataRoot = dataRoot;
+}
+
+std::string DropReference(const MapleControl::Item& item) {
+    return BeiDouBridge::NativeDropAction::Reference(equipmentInstance, equipmentRun, equipmentCharacter,
+                                                     equipmentScene, inventorySequence, item);
 }
 
 const std::string& EquipmentDataRoot() {

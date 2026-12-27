@@ -32,7 +32,7 @@ nodes:
   - id: field-play.slot
     kind: invariant
     name: 独立输入槽与共享 player
-    summary: 同一角色共享 X、Y、跳跃、攻击/技能、物品五个独立槽，拾取另有独立槽。同槽后写取得所有权，其他槽保持；会话只撤仍拥有的槽。一次性回城、复活、配点和装备保留原生门禁。
+    summary: 同一角色共享 X、Y、跳跃、攻击/技能、物品五个独立槽，拾取另有独立槽。同槽后写取得所有权，其他槽保持；会话只撤仍拥有的槽。回城、复活、配点、装备和丢物品共用互斥的一次性事务槽。
     aliases: [共享玩家, 后写覆盖, 不排队, 替换意图]
     anchors:
       - kind: document
@@ -74,6 +74,14 @@ nodes:
       - kind: document
         value: docs/LUA_TICK_API.md
         description: player.status 与只读领域可确认的事实范围。
+  - id: field-play.drop-item
+    kind: scenario
+    name: 当面丢出物品供队友拾取
+    summary: 交出方从指定背包槽丢出部分或整组物品，接收方自行拾取并核对入包数量。
+    aliases: [drop_item, drop_ref, 丢证]
+    anchors:
+      - {kind: symbol, file: beidou-ijl15/ezorsia/AgentBridge.cpp, value: DeliverTickTransaction, description: 派发前复核当前角色、场景和源栈，核对一次性事务回执。}
+      - {kind: document, value: docs/LUA_TICK_API.md, description: 从当前背包选取丢物引用并区分派发和交接结果。}
   - id: field-play.return-scroll
     kind: operation
     name: 单次提交已验证回城卷轴
@@ -126,6 +134,8 @@ nodes:
         value: shared/scripts/AGENTS.md
         description: 示例定位、未知事实边界与维护要求。
 relations:
+  - {from: field-play.drop-item, type: part_of, to: field-play, summary: 交出方只提交一次丢物动作。}
+  - {from: field-play.drop-item, type: reads, to: game-observation.facts, summary: 双方分别核对背包和新落地物。}
   - {from: field-play.primitive, type: part_of, to: field-play, summary: 动作意图提交是动作领域的核心操作。}
   - {from: field-play.slot, type: part_of, to: field-play, summary: 独立槽与共享 player 决定意图如何保持和覆盖。}
   - {from: field-play.motion, type: part_of, to: field-play, summary: 运动事实与参考模型支撑脚本判断动作时机。}
@@ -150,6 +160,29 @@ relations:
   - {from: field-play.effect, type: constrained_by, to: script-execution.effect-boundary, summary: 效果判断沿用执行领域的终态/效果区分。}
   - {from: field-play.example, type: constrained_by, to: field-play.effect, summary: 示例不把派发、槽空或动画结束当作命中。}
 flows:
+  - id: field-play.drop-item.flow
+    name: 当面丢出物品供队友拾取
+    summary: 脚本只负责本端动作。双方分别核对丢出和拾取，结果不明时不补丢。
+    scenario: field-play.drop-item
+    startsAt: select
+    steps:
+      - {id: select, kind: action, name: 停稳后选定源槽和数量, summary: 从当前背包选普通药食、材料或组队凭证，提交一次丢物草稿。, notes: 只选消费栏 200～202 类或其他栏 400～402 类。数量为 1～32767 的整数，不能超过该槽库存。引用只标识当前物品栈，不保证可丢。}
+      - {id: admit, kind: decision, name: 派发前仍允许丢出吗？, summary: 核对角色、场景、原栈、物品限制与事务冲突，要求角色落地空闲且可操作。, notes: 物品号、数量或栈对象变化均使原引用失效。静态资料无法核实或已知受限时拒绝，组队任务标记本身不等于任务物品限制。}
+      - {id: stop, kind: outcome, name: 不丢出物品, summary: 拒绝时查看原因；取消或结束时释放本会话输入。}
+      - {id: move, kind: action, name: 通过原版物品移动丢出一次, summary: 核对本会话事务回执，派发不保证物品落地。, concept: field-play.slot}
+      - {id: ground, kind: decision, name: 双方确认同一件新落地物了吗？, summary: 源槽与该物品总量须恰好减少指定数量，其他物品不变。}
+      - {id: receive, kind: decision, name: 接收方自行拾取后数量相符吗？, summary: 核对接收方背包内该物品总量的实际增量。}
+      - {id: done, kind: outcome, name: 确认交接完成, summary: 双方的库存变化与本次交接数量一致。}
+      - {id: unknown, kind: outcome, name: 保留交接未确认状态, summary: 停手核对双方现场，不重复丢出。}
+    transitions:
+      - {from: select, to: admit}
+      - {from: admit, to: stop, when: 拒绝或派发前取消}
+      - {from: admit, to: move, when: 全部通过且请求仍有效}
+      - {from: move, to: ground}
+      - {from: ground, to: receive, when: 源背包和双方落地物均已确认}
+      - {from: ground, to: unknown, when: 证据不足或不符}
+      - {from: receive, to: done, when: 恰好增加指定数量}
+      - {from: receive, to: unknown, when: 未确认拾取或增量不符}
   - id: field-play.return-scroll.flow
     name: 从精确匹配到单次回城确认
     summary: 只在选中已验证的卷轴路段且能保留十张通用卷时使用一次；须同时确认换图和消耗。

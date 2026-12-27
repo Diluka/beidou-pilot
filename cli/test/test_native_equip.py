@@ -43,7 +43,7 @@ class NativeEquipTests(unittest.TestCase):
         gate = equip.index("reinterpret_cast<int(__stdcall*)(int)>(0x004F5697)")
         self.assertLess(equip.index("input.TakeDispatch(now)"), validation)
         self.assertLess(validation, gate)
-        self.assertLess(gate, equip.index(native_call))
+        self.assertLess(gate, equip.index("MoveInventoryItem(context, 1, nativeEquipAdmission.source.slot"))
         self.assertIn("result.dispatched = result.dispatched && nativeEquipInvoked;", bridge)
         self.assertNotIn("click_window", equip)
         self.assertNotIn("SendOwnedKey", equip)

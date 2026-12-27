@@ -193,6 +193,7 @@
     <ClInclude Include="NativeObservation.h" />
     <ClInclude Include="NativeEquipment.h" />
     <ClInclude Include="NativeEquipAction.h" />
+    <ClInclude Include="NativeDropAction.h" />
     <ClInclude Include="NativeMotion.h" />
     <ClInclude Include="NativeHostProfile.h" />
     <ClInclude Include="NativeMobHp.h" />

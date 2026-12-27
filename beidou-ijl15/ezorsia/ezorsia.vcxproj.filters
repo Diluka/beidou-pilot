@@ -38,6 +38,7 @@
   <ItemGroup>
     <ClInclude Include="NativeEquipment.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NativeEquipAction.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="NativeDropAction.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NativeMotion.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NativeHostProfile.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NativeMobHp.h"><Filter>Header Files</Filter></ClInclude>

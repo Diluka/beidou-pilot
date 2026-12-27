@@ -48,8 +48,9 @@ void Players(std::vector<MapleControl::OtherPlayer>& output);
 void Npcs(std::vector<MapleControl::Npc>& output);
 Value Inventory();
 Value EquipmentBodySlots(std::uint32_t character, std::uint32_t identifier);
-void BindEquipmentContext(const std::string& instance, const std::string& run, std::uint32_t character,
-                          std::uint64_t generation, const std::string& dataRoot);
+void BindInventoryContext(const MapleControl::State& state, const std::string& run, const std::string& dataRoot);
+std::string DropReference(const MapleControl::Item& item);
+bool DropAllowed(const std::string& dataRoot, const MapleControl::Item& item);
 const std::string& EquipmentDataRoot();
 std::string EquipmentReference(std::uintptr_t item, std::uint32_t character, std::uint32_t inventoryType,
                                std::int32_t slot, const std::string& fingerprint);

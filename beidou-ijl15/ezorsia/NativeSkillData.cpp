@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "NativeObservation.h"
 #include "NativeImgNode.h"
+#include "NativeDropAction.h"
 
 #include <array>
 #include <filesystem>
@@ -19,21 +20,45 @@ static void AddBox(const ImgNode& node, Value& output) {
     }
 }
 
+static auto OpenItemImage(const std::string& dataRoot, const char* tab, std::uint32_t item) {
+    const auto path =
+        (std::filesystem::u8path(dataRoot) / "Item" / tab / ("0" + std::to_string(item / 10000) + ".img")).u8string();
+    std::array<char, 512> message{};
+    BeidouImgDirectory* opened = nullptr;
+    beidou_img_file_open(path.c_str(), &opened, message.data(), message.size());
+    return std::unique_ptr<BeidouImgDirectory, decltype(&beidou_img_directory_close)>(opened,
+                                                                                      beidou_img_directory_close);
+}
+
 // The pet equipment panel accepts a fixed or percentage recovery value.
 bool PotionRestores(const std::string& dataRoot, std::uint32_t item, bool mp) {
     if (dataRoot.empty() || item < 2000000 || item >= 2030000) return false;
-    const auto path =
-        (std::filesystem::u8path(dataRoot) / "Item" / "Consume" / ("0" + std::to_string(item / 10000) + ".img"))
-            .u8string();
-    std::array<char, 512> message{};
-    BeidouImgDirectory* opened = nullptr;
-    if (!beidou_img_file_open(path.c_str(), &opened, message.data(), message.size())) return false;
-    const std::unique_ptr<BeidouImgDirectory, decltype(&beidou_img_directory_close)> image(opened,
-                                                                                           beidou_img_directory_close);
+    const auto image = OpenItemImage(dataRoot, "Consume", item);
+    if (!image) return false;
     const auto spec = ImgNode(image.get(), 0)["0" + std::to_string(item)]["spec"];
     std::int64_t value = 0;
     return (spec[mp ? "mp" : "hp"].Integer(value) && value > 0)
            || (spec[mp ? "mpR" : "hpR"].Integer(value) && value > 0);
+}
+
+// The server can remove a restricted item without leaving a pickable drop.
+// Check only on a requested drop, never decode item files per inventory tick.
+bool DropAllowed(const std::string& dataRoot, const MapleControl::Item& item) {
+    if (dataRoot.empty() || !BeiDouBridge::NativeDropAction::Supported(item)) return false;
+    const auto image = OpenItemImage(dataRoot, item.inventoryType == 2 ? "Consume" : "Etc", item.itemId);
+    if (!image) return false;
+    const auto info = ImgNode(image.get(), 0)["0" + std::to_string(item.itemId)]["info"];
+    bool found = false;
+    for (const auto& field : info) {
+        found = true;
+        const auto name = field.name();
+        // pquest is distinct from quest; party passes must be transferable.
+        if (name == "cash" || name == "quest" || name == "tradeBlock" || name == "accountSharable") {
+            std::int64_t value = 0;
+            if (!field.Integer(value) || value != 0) return false;
+        }
+    }
+    return found;
 }
 
 // The client update thread owns the cache. Only the small projections survive an observation;

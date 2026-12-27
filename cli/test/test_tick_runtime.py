@@ -66,6 +66,9 @@ class TickRuntimeContract(unittest.TestCase):
     def test_equip_one_shot_lifecycle(self) -> None:
         self.run_contract("equip")
 
+    def test_drop_item_guards_receipt_and_one_shot_lifecycle(self) -> None:
+        self.run_contract("drop-item")
+
     def test_pet_potion_one_shot_lifecycle(self) -> None:
         self.run_contract("pet-potion")
 
