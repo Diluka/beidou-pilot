@@ -282,10 +282,16 @@ function M.gate(ctx, s, q)
         -- 交证时可能走到了克鲁特左边的玩家身旁，仍在同一条通向门的地面。
         if c.x < 420 or c.x > 760 or c.y < 100 or c.y > 121 then return fail(p, "not_at_cloto") end
         local dx = 716 - c.x
-        if math.abs(dx) > 14 then return walk(p, dx > 0 and "right" or "left") end
+        if math.abs(dx) > 14 then
+            s.still = nil
+            return walk(p, dx > 0 and "right" or "left")
+        end
         walk(p)
         local vx = c.physics and c.physics.velocity and c.physics.velocity.x
-        if q.wait_gate or not c.on_ground or not vx or math.abs(vx) > 4 then return end
+        if not c.on_ground or not vx or math.abs(vx) > 4 then s.still = nil; return end
+        -- 首位队员没有排队缓冲。实测刚停下就按上可能留在原图，和机关门一样先站稳。
+        s.still = s.still or now
+        if q.wait_gate or now - s.still < 0.32 then return end
         s.enter = now
     end
     if now - s.enter > 5 then return fail(p, "gate_not_confirmed") end

@@ -202,8 +202,14 @@ e.c.x = 480 -- 刚把通行证送到靠左的玩家身旁
 assert(not e.gate(0) and e.dir == "right")
 e.c.x, e.c.physics.velocity.x = 716, 20
 assert(not e.gate(0.1) and not e.dir)
+e.c.x, e.c.y, e.c.physics.velocity.x = 713, 115, 0
+assert(not e.gate(0.1) and not e.dir)
+assert(not e.gate(0.25) and not e.dir)
+e.c.physics.velocity.x = 8
+assert(not e.gate(0.1) and not e.dir)
 e.c.physics.velocity.x = 0
-assert(not e.gate(0.1) and e.dir == "up")
+assert(not e.gate(0.1) and not e.dir)
+assert(not e.gate(0.33) and e.dir == "up")
 assert(not e.gate(0.4) and not e.dir)
 assert(e.gate(5) == "failed" and e.stopped)
 -- 原生拒绝和换窗都不能重发。瞬时忙只在已确认没有派发时可重新申请。
