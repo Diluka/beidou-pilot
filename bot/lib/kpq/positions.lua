@@ -113,14 +113,16 @@ local function stand(c, p, s, t, goal, third)
     if s.jump and t - s.jump < 0.10 and c.on_ground then return end
     p.jump(false)
     if not c.on_ground then
-        if s.brake and vx * s.brake > 0 and t - s.jump > 0.095 then
+        if s.stair then
+            move(s.stair)
+        elseif s.brake and vx * s.brake > 0 and t - s.jump > 0.095 then
             move(-s.brake)
         else
             move(0)
         end
         return
     end
-    s.brake = nil
+    s.brake, s.stair = nil, nil
     local function leap(side, short)
         if s.jump and t - s.jump < 0.33 then
             move(0)
@@ -148,6 +150,8 @@ local function stand(c, p, s, t, goal, third)
             move(side)
         else
             leap(side)
+            -- 贴墙起跳会被挡到水平速度为零，只有越过墙沿之后才能开始横移。
+            if abs(edge - x) <= 4 then s.stair = side end
         end
     end
     local exit = goal == 0 or goal == 9
@@ -266,7 +270,7 @@ end
 function M.step(ctx, s, goal)
     local c, p, map, t = ctx.game.character, ctx.game.player, ctx.game.world.map_id, ctx.tick.time
     if s.goal ~= goal then
-        s.goal, s.start, s.still, s.grab, s.jump, s.brake = goal, t, nil, nil, nil, nil
+        s.goal, s.start, s.still, s.grab, s.jump, s.brake, s.stair = goal, t, nil, nil, nil, nil, nil
     end
     if s.enter then
         if t - s.enter < 0.30 then

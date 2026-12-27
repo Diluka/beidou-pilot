@@ -318,4 +318,23 @@ c.physics.velocity.x = -2
 positions.step(ctx, route, 2)
 assert(keys.side == nil)
 
+-- 木桶入口实测：贴着 x=798 阶壁起跳，腾空时 vx 仍是零。必须过墙后再撤方向。
+for _, sample in ipairs({ { 798, 195, "left", -1 }, { 957, 465, "right", 1 } }) do
+    route = {}
+    c.x, c.y, c.on_ground, c.physics.velocity.x = sample[1], sample[2], true, 0
+    positions.step(ctx, route, 4)
+    assert(keys.jumping and keys.side == sample[3])
+    c.on_ground, c.y = false, sample[2] - 17
+    ctx.tick.time = ctx.tick.time + 0.03
+    positions.step(ctx, route, 4)
+    assert(not keys.jumping and keys.side == sample[3])
+    c.x, c.y, c.physics.velocity.x = sample[1] + sample[4] * 3, sample[2] - 62, sample[4] * 9
+    ctx.tick.time = ctx.tick.time + 0.35
+    positions.step(ctx, route, 4)
+    assert(keys.side == sample[3])
+    c.y, c.on_ground = sample[2] - 60, true
+    positions.step(ctx, route, 4)
+    assert(not route.stair and not keys.jumping)
+end
+
 print("kpq puzzle ok")
