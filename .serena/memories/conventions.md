@@ -9,7 +9,7 @@
 - tick Lua 状态契约：`context.game.player` 动作设置返回 `ok, reason`，只表示本 tick 意图草稿受理；观察领域未知字段为 `nil` 或带 status/error，不把缺失字段当已知。核对脚本断言时不要按测试替身可造出的缺字段推断。
 - 写脚本先查 docs/LUA_API.md 导航，接口细节以 docs/LUA_TICK_API.md 为准；公共接口变化同步更新该文档，记忆只保存入口。
 - 文档按 docs/README.md 分层：当前能力、设计与路线、研究记录分开写；计划中的接口不能写成已支持，历史临时证据路径不能当作可访问入口。
-- shared/scripts 只保存随镜像固定的 tick 示例和校准探针，由调用方显式加载；真实策略写在用户工作台 /work/scripts，应用层（伴游机器人）也放在用户工作台。示例按实际游戏事实迭代，详见 shared/scripts/AGENTS.md；原生错误从源头修复。
+- `shared/scripts` 只保存随镜像固定的 tick 示例和校准探针，由调用方显式加载。伴游机器人公共策略在 `bot/`，使用镜像内的包；工作台 `/work/scripts` 放独立试验脚本，不能据此替换运行中的公共包。详见 `bot/README.md`、`shared/scripts/AGENTS.md`；原生错误从源头修复。
 - 客户端只有原版 GUI 后端；一个角色一个客户端/一个控制者。新版聊天业务归 Lua，原生只提供收发、观察、找人和异步回信；旧行为包用于参考，不作为聊天回退。能力以 `docs/CLIENT_LIMITATIONS.md` 和实际入口为准；养成走停手→handover→维护窗口→重启。
 - 原版 V17 跳跃绑定为 type5/id53，id51 是 sit；公共 jump 必须调用跳跃，GUI 专属补丁保留在 GUI 适配层。
 - 原生脚本由所属 TickRuntime 持有生命周期。script run 同步等结果，script start 等受理；CLI 中断、等待超时或观察失败只结束等待，已发布脚本继续运行。多会话从 scripts 按 script.id 核对状态，script 仅为最近接纳会话；明确取消用 script cancel --session 并核对该会话终态和放键，客户端另行 close。
