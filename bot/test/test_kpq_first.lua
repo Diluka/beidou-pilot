@@ -57,7 +57,8 @@ local function setup(leader)
         tx = {feedback_session_id = 15, dispatched = true}
         return true
     end
-    local game = {player = p, character = c, scene = scene, dialog = d, world = {map_id = 103000800, facing = "right"}}
+    local game = {player = p, character = c, scene = scene, dialog = d, log = function() end,
+        world = {map_id = 103000800, facing = "right"}}
     local ctx = {game = game, tick = {time = 0, script_id = 15}}
     local state, gate = {}, {}
     function e.step(dt)

@@ -33,6 +33,9 @@ function M.step(ctx, s, q)
     if not s.talking then
         if map == 103000804 then
             if not q.clear then return end
+            -- 队长刚关掉同一 NPC 的交证页。实测紧接着交谈可能不出领奖页，
+            -- 在首次派发前留出冷却，不把没有弹窗当作允许重试的信号。
+            if q.is_leader and q.closed and t - q.closed < 2 then return end
             s.route = s.route or {}
             local status, reason = final.step(ctx, s.route, q)
             if status ~= "gathered" then return status, reason end

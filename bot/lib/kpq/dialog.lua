@@ -11,7 +11,10 @@ end
 -- 只有原生明确未派发时才允许重新申请。派发后不论是否见到窗口，都不能补点。
 local function dispatch(ctx, s, action)
     local player, now = ctx.game.player, ctx.tick.time
-    if now - s.start > 8 then return nil, s.reason or "npc_unconfirmed" end
+    if now - s.start > 8 then
+        if s.sent then return nil, action and "npc_reply_unconfirmed" or "npc_page_missing" end
+        return nil, s.reason or "npc_dispatch_unconfirmed"
+    end
     if s.sent then return true end
     if s.pending then
         local slot = player.status().slots.transaction
@@ -19,7 +22,11 @@ local function dispatch(ctx, s, action)
         if not slot.dispatched and slot.effect ~= "rejected" then return end
         player.stop("owned")
         s.pending = nil
-        if slot.dispatched then s.sent = true; return true end
+        if slot.dispatched then
+            s.sent = true
+            ctx.game.log(("废都 NPC %d 已派发 %s，%.2f"):format(s.id, action or "talk", now))
+            return true
+        end
         if slot.reason ~= "npc_talk_busy" and slot.reason ~= "input_busy" then
             return nil, slot.reason or "npc_rejected"
         end

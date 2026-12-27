@@ -50,6 +50,7 @@ local closed = {
     script_dialog_open = false,
 }
 local g = {
+    log = function() end,
     character = c,
     player = p,
     scene = scene,
@@ -204,6 +205,17 @@ for _, leader in ipairs({ false, true }) do
     answer(-1060, 112, 9020002, "返回城市的路上，请沿着这条路走。", "next")
 end
 
+-- 原版曾在交十证后立即交谈未弹领奖页。冷却后只派发一次，过期不得补点。
+enter(103000804)
+q.clear, q.is_leader, q.closed = true, true, ctx.tick.time
+at(288, -2715, nil, 0.8)
+at(288, -2715, nil, 1)
+assert(#calls == 0)
+at(288, -2715, nil, 0.4)
+at(288, -2715, nil)
+at(288, -2715, nil)
+local timeout, why = step(288, -2715, 9)
+assert(timeout == "failed" and why == "npc_page_missing" and #calls == 1)
 enter(103000804)
 q.clear = true
 answer(288, -2715, 9020001, "小奖品", "next")

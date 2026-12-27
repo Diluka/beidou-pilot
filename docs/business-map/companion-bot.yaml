@@ -171,7 +171,7 @@ flows:
       - {id: puzzle, kind: action, name: 依次挂绳、站平台、站木桶, summary: 三人优先配合队长所在位置，四人由队员站位。, notes: 站稳后再提示玩家检查；机器人队长自己对话。三人时先尝试包含队长的组合，必要时再请玩家换位。}
       - {id: check, kind: decision, name: 队长检查后，现场出现什么结果？, summary: 错误才换位，开门才过门，未收到结果不猜。}
       - {id: last, kind: action, name: 合力清场，拾取通行证后返回克鲁特, summary: 检查三层怪物和遗留的通行证。}
-      - {id: reward, kind: action, name: 各自对话领奖，确认进奖励图再离开, summary: 通过内拉正常退场回城，未确认不重领。}
+      - {id: reward, kind: action, name: 各自对话领奖，确认进奖励图再离开, summary: 机器人队长交证关窗后留出对话冷却，再单独领奖。通过内拉正常退场回城，未确认不重领。}
       - {id: end, kind: outcome, name: 退出副本策略，按当前目标行动, summary: 只恢复仍适用且没有被替换的目标。}
       - {id: stop, kind: outcome, name: 放键并停止本局动作, summary: 任意阶段停止、换目标或队伍身份改变时生效。}
     transitions:
