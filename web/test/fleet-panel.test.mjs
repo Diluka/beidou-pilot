@@ -9,7 +9,7 @@ const group = {
 };
 const fleet = {
   environment: "dev", service: "online", owner: "web", ageMs: 120, validForMs: 2100,
-  error: null, groups: [group], bots: group.candidates.map((id, i) => ({
+  error: null, partyNames: { 17: "星星" }, groups: [group], bots: group.candidates.map((id, i) => ({
     id, characterId: i + 1, partyId: 17, mapId: 100, ageMs: 300, reason: null, result: "active", leaseMs: 3500,
     band: { x_min: i ? 0 : -500, x_max: i ? 500 : 0, x_max_inclusive: !!i, assist_px: 20 },
   })),
@@ -68,7 +68,7 @@ test("无需选中工作台也能查看各队同图候选、已确认的主区�
   assert.equal(page.requests[0].url, "/api/fleet/dev");
   assert.equal(page.requests[0].method ?? "GET", "GET");
   assert.equal(page.requests[0].cache, "no-store");
-  assert.equal(nodes(view, "button").length, 0);
+  assert.deepEqual(nodes(view, "button").map(text), ["星星"]);
   assert.match(text(nodes(view, "summary")[0]), /开发服.*心跳正常.*运行方：Web.*1 \/ 2 组稳定协同/);
   const [left, right] = nodes(view, "section").map(text);
   assert.match(left, /队伍 #17 · 地图 100.*稳定协同.*续租 4 次/);
@@ -80,6 +80,56 @@ test("无需选中工作台也能查看各队同图候选、已确认的主区�
   const selected = nodes(page.render({ selectedId: "dev/星星" }), "li").filter((li) => li.props["aria-current"]);
   assert.equal(selected.length, 1);
   assert.match(text(selected), /星星 · 当前/);
+});
+
+test("按队号切页，刷新和换队长保留手选，切角色时定位到新角色的队伍", async t => {
+  const second = { ...group, partyId: 18, candidates: ["dev/春雨"], phase: "standby", reason: "member_count" };
+  const current = { ...fleet, partyNames: { 17: "星星", 18: "春雨" }, groups: [group, second], bots: [
+    ...fleet.bots, { id: "dev/春雨", partyId: 18 }, { id: "dev/冬雪", partyId: 18, reason: "disabled" },
+    { id: "dev/孤舟", partyId: null, reason: "not_joined" }, { id: "dev/旧角色", partyId: null, reason: "observation_stale" },
+  ] };
+  const page = await panel(t, current);
+  const render = (selectedId = "dev/冬雪") => page.render({ selectedId });
+  const tabs = view => nodes(view, "button").filter(node => node.props.role === "tab");
+  const selected = view => tabs(view).filter(node => node.props["aria-selected"]).map(text);
+  const body = view => text(nodes(view, "div").find(node => node.props.role === "tabpanel"));
+  const view = render();
+  assert.deepEqual(tabs(view).map(text), ["星星", "春雨", "未分组"]);
+  assert.deepEqual(selected(view), ["春雨"]);
+  assert.match(body(view), /队伍 #18.*春雨.*未参与.*冬雪 · 当前.*已关闭自动协同/);
+  assert.doesNotMatch(body(view), /秋叶|孤舟|旧角色/);
+  assert.doesNotMatch(text(nodes(view, "summary")[0]), /稳定协同/);
+  tabs(view)[0].props.onClick();
+  assert.deepEqual(selected(render()), ["星星"]);
+  await page.advance(1000, { ...current, groups: [second, group], partyNames: { 17: "秋叶" } });
+  assert.deepEqual(selected(render()), ["秋叶"]);
+  assert.match(body(render()), /队伍 #17.*秋叶.*星星/);
+  assert.doesNotMatch(body(render()), /春雨|冬雪|孤舟|旧角色/);
+  assert.deepEqual(selected(render("dev/春雨")), ["队伍 #18"]);
+  tabs(render())[2].props.onClick();
+  assert.match(body(render()), /孤舟未组队.*其他工作台.*旧角色/);
+  assert.doesNotMatch(body(render()), /秋叶|星星|春雨|冬雪/);
+  assert.deepEqual(selected(page.render({ selectedId: "dev/孤舟", roles: [{ id: "dev/孤舟", running: true }] })), ["未分组"]);
+  await page.advance(1000, fleet);
+  assert.deepEqual(selected(render("dev/秋叶")), ["星星"]);
+  assert.equal(page.requests.length, 3);
+});
+
+test("没有狩猎候选时仍按队伍展示，手选的队伍消失后不留下空页", async t => {
+  const current = { ...fleet, groups: [], bots: [
+    { id: "dev/星星", partyId: 17, reason: "not_hunting" }, { id: "dev/春雨", partyId: 19, reason: "paused" },
+  ] };
+  const page = await panel(t, current);
+  const view = page.render();
+  assert.deepEqual(nodes(view, "button").map(text), ["星星", "队伍 #19"]);
+  assert.match(text(nodes(view, "summary")[0]), /本队未参与协同/);
+  assert.match(text(nodes(view, "li")), /星星未执行狩猎/);
+  nodes(view, "button")[1].props.onClick();
+  assert.equal(text(nodes(page.render(), "li")), "春雨已暂停");
+  await page.advance(1000, fleet);
+  assert.match(text(nodes(page.render(), "li")), /秋叶.*星星/);
+  await page.advance(1000, current);
+  assert.equal(text(nodes(page.render(), "li")), "星星未执行狩猎");
 });
 
 test("确认建议不显示到位或补位，等宽和平台均标作建议", async t => {
@@ -121,10 +171,14 @@ test("仅把订阅中的战术交给同队同图，失去心跳即撤下控件�
   const view = page.render();
   const sections = nodes(view, "section");
   const [tactics] = nodes(view, "./tactics-panel");
-  assert.deepEqual(sections.map(s => nodes(s, "./tactics-panel").length), [1, 0, 0]);
+  assert.deepEqual(sections.map(s => nodes(s, "./tactics-panel").length), [1, 0]);
   assert.deepEqual(tactics.props.team, team);
   assert.equal(tactics.props.bots.get("dev/秋叶").platform.platforms, "1:-70:100");
   assert.match(text(view), /秋叶.*已到位.*责任平台.*1:-70:100/);
+  nodes(view, "button")[1].props.onClick();
+  assert.equal(nodes(page.render(), "./tactics-panel").length, 0);
+  assert.doesNotMatch(text(page.render()), /责任平台|已到位/);
+  nodes(view, "button")[0].props.onClick();
   await page.advance(1000, { ...current, service: "stale", validForMs: 0 });
   assert.equal(nodes(page.render(), "./tactics-panel").length, 0);
   assert.doesNotMatch(text(page.render()), /责任平台|已到位/);

@@ -8,6 +8,7 @@ export type FleetView = {
   service: "online" | "stopped" | "stale" | "absent" | "error";
   error: string | null; // Operator-facing text, never an exception or a path.
   tactics?: TacticsView[];
+  partyNames: Record<number, string>;
   ageMs: number | null;
   validForMs: number;
   groups: {
