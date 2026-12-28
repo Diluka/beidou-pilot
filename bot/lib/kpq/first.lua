@@ -138,6 +138,15 @@ function M.step(ctx, s, q)
     local vx = c.physics and c.physics.velocity and c.physics.velocity.x
     p.pickup(false)
     p.jump(false)
+    -- 续盾等动作可能吃掉第一次起跳。原生保持键不会连跳，至少空出一整拍放键。
+    local pressed = s.pressed
+    s.pressed = nil
+    local function hop()
+        if c.action_idle and not pressed then
+            s.pressed = true
+            p.jump()
+        end
+    end
     if q.hold then
         p.move(nil)
         return
@@ -199,7 +208,7 @@ function M.step(ctx, s, q)
         return
     end
     if asking or q.returning or bottom then
-        s.route, s.grab = nil, nil
+        s.grab = nil
         if s.fields then fields.finish(ctx, s.fields, "task") end
         if c.on_rope then return leap("right") end
         -- 在克鲁特旁 (541,107) 丢出的券会落到坡脚 (541,55)。上跳接近落点时就能捡。
@@ -210,7 +219,7 @@ function M.step(ctx, s, q)
         if bottom then
             if under then
                 walk(p)
-                if vx and math.abs(vx) < 4 then p.jump() end
+                if vx and math.abs(vx) < 4 then hop() end
                 return
             end
             return walk(p, x < bottom.x and "right" or "left")
@@ -226,15 +235,17 @@ function M.step(ctx, s, q)
     s.leap = nil
     local field, k = fields.observe(ctx, s, q)
     if c.on_rope then
-        s.grab = nil
+        s.grab, s.empty = nil, nil
         if x == 138 then return walk(p, "up") end
-        if x ~= -437 then return leap("right") end
+        if not fields.on_middle(c) then return leap("right") end
         if y > -232 then return walk(p, "up") end
-        s.route = s.route or fields.route(ctx, field, q, need)
-        if not s.route then return walk(p) end
-        if y > floors[s.route].jump then return walk(p, "up") end
-        local right = s.route == 2 or s.route >= 8
-        s.route = nil
+        local route = fields.route(ctx, field, q, need)
+        if not route then return walk(p) end
+        if field.descend and y < floors[route].jump then return walk(p, "down") end
+        field.descend = nil
+        if y > floors[route].jump then return walk(p, "up") end
+        if not fields.depart(ctx, field) then return walk(p) end
+        local right = route == 2 or route >= 8
         return leap(right and "right" or "left")
     end
     if not c.on_ground then
@@ -249,7 +260,7 @@ function M.step(ctx, s, q)
             if math.abs(dx) < 8 and math.abs(vx) < 4 then
                 s.grab = true
                 walk(p, "up")
-                p.jump()
+                hop()
             elseif math.abs(dx) < 8 or dx * vx > 0 and math.abs(dx) < 15 and math.abs(vx) > 15 then
                 walk(p)
             else
@@ -264,24 +275,27 @@ function M.step(ctx, s, q)
         return
     end
 
-    local cross, cross_coupon, other_coupon = false, false, false
+    local other_coupon, below
+    local candidates, margin = {}, 19
     local function nearest(list, key, id)
         local target, distance = nil, math.huge
         for _, v in ipairs(list or {}) do
             if v[key] == id then
                 local i = platform(v)
                 -- 从绳上、隔壁或本台选怪共用同一份覆盖证据。
-                if key == "template_id" and (v.active == false or fields.covered(field, v, i, now)) then i = nil end
-                if key == "item_id" and i and i ~= k and not fields.can_collect(ctx, field, i) then i = nil end
+                if key == "template_id" then
+                    if v.active == false or v.hp_percent == 0 or fields.covered(field, v, i, now) then
+                        i = nil
+                    else
+                        candidates[#candidates+1] = {mob = v, here = i == k}
+                    end
+                end
                 if i == k then
                     local dx = math.abs(v.x - x)
                     if dx < distance then target, distance = v, dx end
-                elseif i then
-                    if (k == 2 or k == 3) and i == 5 - k then
-                        cross = true
-                        if key == "item_id" and v.landed then cross_coupon = true end
-                    end
-                    if key == "item_id" and v.landed then other_coupon = true end
+                elseif i and key == "item_id" and v.landed and fields.can_collect(ctx, field, i, v) then
+                    other_coupon = true
+                    if floors[i].via == k then below = v end
                 end
             end
         end
@@ -290,40 +304,51 @@ function M.step(ctx, s, q)
     local drop, distance
     if need then drop, distance = nearest(scene.drops, "item_id", 4001007) end
     local mob = nearest(scene.monsters, "template_id", 9300001)
+    local ready, uncertain
     if drop then
         fields.finish(ctx, field, "pickup")
         field.leave = nil
     elseif other_coupon and not (field.trip and field.trip.pickup and field.trip.k ~= k) then
         fields.finish(ctx, field, "pickup")
+        if below then fields.start(ctx, field, platform(below), below) end
         mob = nil
-    elseif mob and (field.leave == k or not fields.engage(ctx, field, k, mob)) then
-        field.leave, mob = k, nil
+    elseif field.leave == k or field.trip and field.trip.pickup and field.trip.k ~= k then
+        mob = nil
+    else
+        ready, uncertain = attack.ready(ctx, candidates, floors[k], margin)
+        if ready then mob = ready.mob end
+        if mob and not fields.engage(ctx, field, k, mob, ready) then
+            if not field.trip or field.trip.k == k then field.leave = k end
+            mob = nil
+        end
     end
     local target = drop or mob
     if target then
         s.empty, s.down = nil, nil
         if drop and distance < 15 then return pickup(p, s, drop, now) end
         if not drop then
-            local acted, reason = attack.step(ctx, s, q, mob)
+            local acted, reason, aimed = attack.step(ctx, s, q, mob, ready)
             if acted == nil then return fail(p, reason) end
+            if aimed then fields.aimed(ctx, field, mob) end
             if acted then return end
         end
-        local f, margin = floors[k], drop and 5 or 19
-        local dest = math.max(f.from + margin, math.min(f.to - margin, target.x))
+        local f, inset = floors[k], drop and 5 or margin
+        local dest = math.max(f.from + inset, math.min(f.to - inset, target.x))
         if math.abs(dest - x) < 9 then return walk(p) end
         return walk(p, dest < x and "left" or "right")
     end
     local transit = field.trip and field.trip.k ~= k
     s.empty = s.empty or now
-    if not other_coupon and not transit and not field.leave and now - s.empty < 1.1 then return walk(p) end
+    if not other_coupon and (not transit or uncertain) and not field.leave and now - s.empty < 1.1 then return walk(p) end
     if not transit then fields.finish(ctx, field, "leave") end
-    if cross and (not other_coupon or cross_coupon) and fields.cross(ctx, field, 5 - k, cross_coupon) then
-        local dir = k == 2 and "right" or "left"
-        if k == 2 and x >= -173 or k == 3 and x <= -7 then return leap(dir) end
-        return walk(p, dir)
-    end
     if not other_coupon and not transit and not field.leave and now - s.empty < 2.1 then return walk(p) end
-    if k >= 6 then
+    -- 横向能攻击不代表能跳过缺口。借道时只需走到两台重叠处，从那里下跳。
+    local destination = transit and field.trip.k
+    if destination and floors[destination].via == k then
+        local upper, lower_floor = floors[k], floors[destination]
+        if x < math.max(upper.from, lower_floor.from) + margin then return walk(p, "right") end
+        if x > math.min(upper.to, lower_floor.to) - margin then return walk(p, "left") end
+    elseif k >= 6 then
         local dest = k <= 7 and -745 or -211
         if math.abs(x - dest) > 35 then return walk(p, x < dest and "right" or "left") end
     end
@@ -332,7 +357,7 @@ function M.step(ctx, s, q)
         if k == 1 and x >= -508 or k == 2 and x <= -350 then
             s.grab = true
             p.move("up")
-            p.jump()
+            hop()
         end
         return
     end

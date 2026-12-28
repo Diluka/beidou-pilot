@@ -1,4 +1,4 @@
--- 关卡负责选同台目标、撤旧攻击和接近；此处只控制同台出手和让出贴身盲区。
+-- 关卡负责候选、撤旧攻击和接近。原地能打的目标不要求和角色站在同一个平台。
 local skills = require("lib.combat.skills")
 local capabilities = require("lib.combat.capabilities")
 local range = require("lib.hunt_range")
@@ -28,7 +28,37 @@ local function swing(game, catalog, menu, verified_weapon)
     return nil, "skill_range_unverified"
 end
 
-function M.step(ctx, s, q, mob)
+-- 离台前用当前站位实查，不拿接近点、未知动作框或可能切为近挥的弹道作出手依据。
+-- 原地能打的目标统一按是否要转身、距离比较。结果仅限本拍消费。
+function M.ready(ctx, candidates, floor, margin)
+    local g = ctx.game
+    local c, scene = g.character, g.scene
+    local facing = g.world.facing and g.world.facing:lower()
+    if not scene.monsters_complete or (facing ~= "left" and facing ~= "right") then return nil, true end
+    if not candidates[1] then return end
+    local shot = skills.choose(c, g.inventory)
+    if not shot then return end
+    local best, rank, distance, uncertain
+    for _, candidate in ipairs(candidates) do
+        local mob = candidate.mob
+        local status, _, face = range.aim(shot, c, mob, facing, g.attack_terrain, scene, scene.monsters)
+        if status == "unknown" and not candidate.here then
+            uncertain = true
+        elseif status == "inside" then
+            local turn = face ~= facing
+            local priority = turn and 1 or 0
+            local dx = math.abs(mob.x - c.x)
+            local edge = turn and not candidate.here and (face == "left" and c.x < floor.from + margin
+                or face == "right" and c.x > floor.to - margin)
+            if not edge and (not best or priority < rank or priority == rank and dx < distance) then
+                best, rank, distance = {mob = mob, shot = shot, face = face}, priority, dx
+            end
+        end
+    end
+    return best, uncertain
+end
+
+function M.step(ctx, s, q, mob, ready)
     if q.hold then return true end
     local game = ctx.game
     local c, p, scene = game.character, game.player, game.scene
@@ -38,10 +68,16 @@ function M.step(ctx, s, q, mob)
     if facing ~= "left" and facing ~= "right" then return true end
 
     s.attack = s.attack or {}
-    local menu = {}
-    local shot, reason = skills.choose(c, game.inventory, nil, menu)
+    local menu, shot, reason
+    if not ready then
+        menu = {}
+        shot, reason = skills.choose(c, game.inventory, nil, menu)
+    end
     local direction, skill
-    if shot then
+    if ready then
+        s.attack.verified_weapon = ready.shot.weapon_id
+        direction, skill = ready.face, ready.shot.skill_id
+    elseif shot then
         s.attack.verified_weapon = shot.weapon_id
         skill = shot.skill_id
         local status, _, face = range.aim(shot, c, mob, facing, game.attack_terrain, scene, scene.monsters)
@@ -77,7 +113,7 @@ function M.step(ctx, s, q, mob)
     else
         ok, why = p.attack()
     end
-    return ok or nil, why
+    return ok or nil, why, ok and direction == facing
 end
 
 return M

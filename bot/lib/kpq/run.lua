@@ -166,18 +166,20 @@ local function combat(ctx, q)
     end
 end
 
--- 同时穿门曾导致一个客户端在新图一直看不见队友。按队员顺序放行，Bot 队长最后，
--- 不要求玩家等候。旧图中前面的人离开只用于错开按上键，新图仍须重新核实全员。
+-- 按队员顺序放行，Bot 队长最后，不要求玩家等候。实测前人离场约一秒后本端才报新图，
+-- 此后还会停在加载落点。只从完整缺席起留两秒错开首次按上，新图仍须重新核实全员。
 local function wait_gate(ctx, q)
     local now, id = ctx.tick.time, ctx.game.character.id
+    if q.crew[1] == id then return false end
     for _, other in ipairs(q.crew) do
         if other == id then break end
         if ctx.game.scene.players_complete ~= true or q.players[other] then
-            q.gate_after = now + 1
+            q.gate_empty = nil
             return true
         end
     end
-    return q.gate_after and now < q.gate_after
+    q.gate_empty = q.gate_empty or now
+    return now - q.gate_empty < 2
 end
 
 local function advance(ctx, s, q)
