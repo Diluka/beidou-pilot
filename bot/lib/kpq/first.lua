@@ -275,7 +275,7 @@ function M.step(ctx, s, q)
         return
     end
 
-    local cross, cross_coupon, other_coupon = false, false, false
+    local other_coupon, below
     local candidates, margin = {}, 19
     local function nearest(list, key, id)
         local target, distance = nil, math.huge
@@ -290,16 +290,12 @@ function M.step(ctx, s, q)
                         candidates[#candidates+1] = {mob = v, here = i == k}
                     end
                 end
-                if key == "item_id" and i and i ~= k and not fields.can_collect(ctx, field, i) then i = nil end
                 if i == k then
                     local dx = math.abs(v.x - x)
                     if dx < distance then target, distance = v, dx end
-                elseif i then
-                    if (k == 2 or k == 3) and i == 5 - k then
-                        cross = true
-                        if key == "item_id" and v.landed then cross_coupon = true end
-                    end
-                    if key == "item_id" and v.landed then other_coupon = true end
+                elseif i and key == "item_id" and v.landed and fields.can_collect(ctx, field, i, v) then
+                    other_coupon = true
+                    if floors[i].via == k then below = v end
                 end
             end
         end
@@ -314,6 +310,7 @@ function M.step(ctx, s, q)
         field.leave = nil
     elseif other_coupon and not (field.trip and field.trip.pickup and field.trip.k ~= k) then
         fields.finish(ctx, field, "pickup")
+        if below then fields.start(ctx, field, platform(below), below) end
         mob = nil
     elseif field.leave == k or field.trip and field.trip.pickup and field.trip.k ~= k then
         mob = nil
@@ -344,13 +341,14 @@ function M.step(ctx, s, q)
     s.empty = s.empty or now
     if not other_coupon and (not transit or uncertain) and not field.leave and now - s.empty < 1.1 then return walk(p) end
     if not transit then fields.finish(ctx, field, "leave") end
-    if cross and (not other_coupon or cross_coupon) and fields.cross(ctx, field, 5 - k, cross_coupon) then
-        local dir = k == 2 and "right" or "left"
-        if k == 2 and x >= -173 or k == 3 and x <= -7 then return leap(dir) end
-        return walk(p, dir)
-    end
     if not other_coupon and not transit and not field.leave and now - s.empty < 2.1 then return walk(p) end
-    if k >= 6 then
+    -- 横向能攻击不代表能跳过缺口。借道时只需走到两台重叠处，从那里下跳。
+    local destination = transit and field.trip.k
+    if destination and floors[destination].via == k then
+        local upper, lower_floor = floors[k], floors[destination]
+        if x < math.max(upper.from, lower_floor.from) + margin then return walk(p, "right") end
+        if x > math.min(upper.to, lower_floor.to) - margin then return walk(p, "left") end
+    elseif k >= 6 then
         local dest = k <= 7 and -745 or -211
         if math.abs(x - dest) > 35 then return walk(p, x < dest and "right" or "left") end
     end

@@ -2,17 +2,18 @@
 local yield = require("lib.combat.field_yield")
 local M = {}
 
--- 中绳 x=-437。每行是观测范围、行走边界和起跳高度。3 从 2 横跳，5 从 6 下落。
+-- 中绳 x=-437。每行是观测范围、行走边界和起跳高度。3 从 8 下落，5 从 6 下落。
 local floors = {
     {left = -870, right = -468, y = -218, dy = 54, from = -863, to = -473, jump = -278},
     {left = -375, right = -135, y = -346, dy = 56, from = -369, to = -139, jump = -432},
-    {left = -50, right = 332, y = -357, dy = 58, from = -42, to = 328, via = 2},
+    {left = -50, right = 332, y = -357, dy = 58, from = -42, to = 328, via = 8},
     {left = -1030, right = -521, y = -488, dy = 72, from = -1025, to = -526, jump = -808},
     {left = -882, right = -642, y = -674, dy = 48, from = -877, to = -647, via = 6},
     {left = -1015, right = -446, y = -937, dy = 74, from = -1010, to = -451, jump = -1050},
     {left = -832, right = -452, y = -1148, dy = 58, from = -827, to = -457, jump = -1270},
     {left = -340, right = 236, y = -572, dy = 81, from = -335, to = 231, jump = -840},
-    {left = -277, right = -61, y = -898, dy = 42, from = -272, to = -66, jump = -1240},
+    -- 从 -1240 离绳到台面时 x 约 -300，仍在左沿外。绳顶 -1471，多爬 210 可多横移约 51。
+    {left = -277, right = -61, y = -898, dy = 42, from = -272, to = -66, jump = -1450},
 }
 M.floors = floors
 
@@ -22,8 +23,9 @@ function M.platform(v)
     end
 end
 
-local function start(ctx, f, k, pickup)
-    f.trip = { k = k, start = ctx.tick.time, hp = ctx.game.character.hp, loss = 0, pickup = pickup, stock = f.stock }
+function M.start(ctx, f, k, drop)
+    f.trip = { k = k, start = ctx.tick.time, hp = ctx.game.character.hp, loss = 0, stock = f.stock,
+        pickup = drop ~= nil, coupon = drop and drop.object_id }
 end
 
 -- 贡献广播可能在离地之后才读到。按实际事件时间计入接战区间，不吃掉下一趟的奖励。
@@ -43,7 +45,15 @@ end
 function M.finish(ctx, f, reason)
     local v, now = f.trip, ctx.tick.time
     f.trip = nil
-    if not v or v.pickup then return end
+    if not v then return end
+    if v.pickup then
+        -- 取券落错台，只记这张券的绕路成本，不把取券当成战斗失败。
+        if reason == "miss" and v.coupon then
+            f.detours = f.detours or {}
+            yield.record(f.detours, v.coupon, now, {travel = now - v.start, fight = 0, recovery = 0, failed = true})
+        end
+        return
+    end
     if v.fallen then reason = "fall" end
     if not v.target and reason ~= "miss" and reason ~= "fall" and reason ~= "retreat" then
         if reason ~= "leave" or not v.landed or not ctx.game.scene.monsters_complete then return end
@@ -64,8 +74,8 @@ function M.finish(ctx, f, reason)
         f.fight = (f.fight or 0) + v.fight
         f.progress = (f.progress or 0) + v.progress
     end
-    -- 就地和横跳没有走这条绳路。未知战果不当零伤害，没到、掉台和撤退的时间仍已付出。
-    if v.travel > 0 and not v.from and (v.progress or v.lost or v.failed) then
+    -- 就地接战没有走这条绳路。未知战果不当零伤害，没到、掉台和撤退的时间仍已付出。
+    if v.travel > 0 and (v.progress or v.lost or v.failed) then
         f.routes = f.routes or {}
         local row = f.routes[v.k] or {paid = 0, progress = 0}
         row.paid = row.paid + now - v.start
@@ -117,6 +127,26 @@ function M.covered(f, mob, k, now)
     return row and row.k == k and row.covered and now - row.covered < 2
 end
 
+local function deferred(f, drop, now)
+    local row = f.detours and f.detours[drop.object_id]
+    return row and now < row.retry
+end
+
+-- 绳上和借道途中共用。换成同台另一张券时，后续空跑只记在当前对象上。
+local function continue_pickup(ctx, f, v)
+    if not M.can_collect(ctx, f, v.k) then return false end
+    local scene, now = ctx.game.scene, ctx.tick.time
+    if not scene.drops_complete then return true end
+    for _, drop in ipairs(scene.drops) do
+        if not drop.item_id and not drop.money then return true end
+        if drop.item_id == 4001007 and M.platform(drop) == v.k and not deferred(f, drop, now) then
+            v.coupon = drop.object_id
+            return true
+        end
+    end
+    return false
+end
+
 function M.observe(ctx, s, q)
     local g, now = ctx.game, ctx.tick.time
     local c = g.character
@@ -156,8 +186,10 @@ function M.observe(ctx, s, q)
                 f.entries = f.entries or {}
                 f.entries[here] = {x = c.x, flight = now - v.launch}
             end
-        elseif here and here ~= (v.from or floors[v.k].via) or c.on_rope and not v.route then
+        elseif here and here ~= floors[v.k].via or c.on_rope and not v.route then
             M.finish(ctx, f, "miss")
+        elseif here and v.pickup and not continue_pickup(ctx, f, v) then
+            M.finish(ctx, f, "pickup")
         end
     end
     if here and f.leave ~= here or c.on_rope then f.leave = nil end
@@ -175,8 +207,8 @@ local function safety(ctx, f, k)
     return yield.safety(f.book, k, ctx.tick.time, available)
 end
 
-function M.can_collect(ctx, f, k)
-    return not safety(ctx, f, k)
+function M.can_collect(ctx, f, k, drop)
+    return not safety(ctx, f, k) and not (drop and deferred(f, drop, ctx.tick.time))
 end
 
 -- 只有本人从中绳直接跳到过的台，才有可供参考的落点和飞行时间。选怪框只提示拥挤。
@@ -217,7 +249,7 @@ local function compare(ctx, f, need, exclude)
     if need then
         for _, drop in ipairs(scene.drops or {}) do
             local k = M.platform(drop)
-            if k and drop.item_id == 4001007 and drop.landed then drops[k] = true end
+            if k and drop.item_id == 4001007 and drop.landed and not deferred(f, drop, now) then drops[k] = drop end
         end
     end
     local best, rate, pickup, skip = nil, 0, nil, {}
@@ -244,7 +276,8 @@ local function compare(ctx, f, need, exclude)
             if score > rate then best, rate = k, score end
         end
     end
-    return {best = best, rate = rate, pickup = pickup, count = count, covered = covered, skip = skip}
+    return {best = best, rate = rate, pickup = pickup, coupon = drops[pickup],
+        count = count, covered = covered, skip = skip}
 end
 
 local patrol = {8, 6, 4}
@@ -254,11 +287,7 @@ function M.route(ctx, f, q, need)
     local v, scene = f.trip, ctx.game.scene
     if v and v.route then
         if v.pickup then
-            if not scene.drops_complete then return v.route end
-            for _, drop in ipairs(scene.drops) do
-                if not drop.item_id and not drop.money then return v.route end
-                if drop.item_id == 4001007 and M.platform(drop) == v.k then return v.route end
-            end
+            if continue_pickup(ctx, f, v) then return v.route end
         elseif not (need and v.wait and scene.drops and scene.drops[1]) then
             return v.route
         end
@@ -297,21 +326,10 @@ function M.route(ctx, f, q, need)
     end
     f.waiting = not k
     if k then
-        start(ctx, f, k, pickup)
+        M.start(ctx, f, k, result.coupon)
         f.trip.route = floors[k].via or k
         return f.trip.route
     end
-end
-
-function M.cross(ctx, f, k, pickup)
-    local unsafe, delay = safety(ctx, f, k)
-    if unsafe or (not pickup and delay > 0) then return false end
-    if f.trip and f.trip.fallen then M.finish(ctx, f, "fall") end
-    if not f.trip then
-        start(ctx, f, k, pickup)
-        f.trip.from = 5 - k
-    end
-    return true
 end
 
 function M.engage(ctx, f, k, mob, ready)
@@ -323,7 +341,7 @@ function M.engage(ctx, f, k, mob, ready)
         if unsafe or delay > 0 then return false end
         if not v or v.fallen or v.pickup then
             if v and v.fallen then M.finish(ctx, f, "fall") end
-            start(ctx, f, k)
+            M.start(ctx, f, k)
             v = f.trip
             v.landed = now
         elseif v.k ~= k then

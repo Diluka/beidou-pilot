@@ -398,6 +398,9 @@ local function climb(award)
     end
     c.on_ground, c.on_rope, c.x = false, true, -437
     for y = -240, -1240, -100 do c.y = y; a.step(1) end
+    assert(not a.jump and a.dir == "up")
+    c.y = -1460
+    a.step(1)
     assert(a.jump and a.dir == "right" and lines[1]:find("接战 台9"))
     a.scene.monsters[7] = {object_id = 7, template_id = 9300001, x = -240, y = -346}
     c.on_ground, c.on_rope, c.x, c.y = true, false, -232, -898
@@ -582,6 +585,47 @@ do
     assert(a.dir == "left" and a.jump and not a.state.fields.book[4])
 end
 
+-- 两人追同一张券，各从 -1240 附近起跳 8 次全落在下方。台沿 x=-272，绳顶 y=-1471。
+for _, outcome in ipairs({"land", "miss", "another", "local", "retry"}) do
+    local a = setup()
+    assert(not a.page(questions[1][1]))
+    local coupon = {object_id = 50, item_id = 4001007, x = -89, y = -906, landed = true}
+    a.scene.drops = {coupon}
+    a.c.x, a.c.on_ground, a.c.on_rope = -437, false, true
+    for y = -240, -1440, -100 do
+        a.c.y = y
+        a.step(1)
+        assert(not a.jump and a.dir == "up")
+    end
+    a.c.y = -1460
+    a.step()
+    assert(a.jump and a.dir == "right")
+    a.c.on_ground, a.c.on_rope = true, false
+    if outcome == "land" then
+        a.c.x, a.c.y = -248, -898
+        a.step(1.2)
+        assert(a.dir == "right" and not a.jump and not a.pick)
+    else
+        a.c.x, a.c.y = -230, -619
+        a.scene.monsters = {{object_id = 41, template_id = 9300001, x = -80, y = -590,
+            attack_rect = {left = -123, top = -620, right = -37, bottom = -590}}}
+        a.step(1.3)
+        assert(a.skill and not a.state.fields.book[9])
+    end
+    if outcome == "local" or outcome == "land" then
+        a.c.x, a.c.y = coupon.x, coupon.y
+        a.step()
+        assert(a.pick and not a.skill)
+    else
+        if outcome == "another" then coupon.object_id = 51 end
+        if outcome == "retry" then for _ = 1, 15 do a.step(1) end end
+        a.scene.monsters[2] = {object_id = 42, template_id = 9300001, x = -640, y = -218}
+        a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -240, false, true
+        a.step(1)
+        assert(a.state.fields.trip.k == (outcome == "miss" and 1 or 9))
+    end
+end
+
 -- 已知上次实际落点和回绳代价。离绳前只短等可能挤占该落点的怪，落券和借道不等。
 for _, mode in ipairs({"clear", "busy", "moving", "pickup", "unknown", "overrun", "new"}) do
     local a = setup(mode ~= "pickup" and mode ~= "new")
@@ -664,18 +708,31 @@ do
     assert(a.jump and a.dir == "right")
 end
 
--- 即便正在借道去 3，站在 2 就能打时也不横跳。进展跟实际对象，路线与失台记在脚下。
-for _, transit in ipairs({false, true}) do
+-- 借道 6 去 5，实机见过的 6→9 隔台机会也可接战。首拍缺读不能直接下跳。
+do
+    local a = setup(true)
+    a.scene.monsters = {{object_id = 11, template_id = 9300001, x = -720, y = -675}}
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -1055, false, true
+    a.step()
+    assert(a.jump and a.state.fields.trip.k == 5)
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -538, -891, true, false
+    a.scene.monsters_complete = false
+    a.step(0.6)
+    assert(not a.dir and not a.jump and not a.skill)
+    a.scene.monsters_complete = true
+    a.scene.monsters[2] = {object_id = 39, template_id = 9300001, x = -245, y = -897,
+        attack_rect = {left = -288, top = -926, right = -202, bottom = -897}}
+    a.step()
+    assert(a.skill == 2001005 and a.state.fields.trip.k == 6 and a.state.fields.trip.target_floor == 9)
+end
+
+-- 进展跟实际对象，路线与失台记在脚下。
+do
     local a = setup(true)
     local m = {object_id = 71, template_id = 9300001, x = 20, y = -357, active = true,
         hp_source = "server_mob_hp", hp_sequence = 1, hp_percent = 90,
         attack_rect = {left = 3, right = 37, top = -385, bottom = -357}}
     a.scene.monsters = {m}
-    if transit then
-        a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -440, false, true
-        a.step()
-        assert(a.jump and a.state.fields.trip.k == 3)
-    end
     a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -160, -346, true, false
     a.step(0.6)
     assert(a.skill == 2001005 and not a.jump and not a.dir and a.state.fields.trip.k == 2)
@@ -687,11 +744,13 @@ for _, transit in ipairs({false, true}) do
     a.step(0.3)
     assert(not a.skill and a.attacks == 2)
     a.step(1.2)
-    assert(a.jump and a.dir == "right" and a.state.fields.book[2].progress == 0.3)
+    assert(not a.jump and a.state.fields.book[2].progress == 0.3)
+    a.step(1)
+    assert(a.dir == "left" and not a.jump)
 end
 
 -- 旧版实测 +1437.929：台 2 右端朝右，台 3 鳄鱼受击框已进射程，下一拍却跳进缺口。
--- 借道时首次落脚读数不完整也要让下一拍有机会复核；忙拍不能把意图当成战果。
+-- 首次落脚读数不完整也要让下一拍有机会复核；忙拍不能把意图当成战果。
 do
     local a = setup(true)
     a.scene.monsters = {{object_id = 176, template_id = 9300001, active = true, x = 88, y = -341,
@@ -706,8 +765,8 @@ do
     a.scene.monsters_complete, a.c.action_idle = true, false
     a.step(0.05)
     assert(a.skill == 2001005 and not a.jump and not a.dir and not a.state.fields.trip.progress)
-    -- 连续没有任何进展，终会撤下这次攻击。
-    for i = 1, 16 do a.step(0.5) end
+    -- 连续没有任何进展，超过借道 8 再到 3 的估计时间（9.08 秒）后撤下攻击。
+    for i = 1, 20 do a.step(0.5) end
     assert(not a.skill and a.state.fields.book[2].missed > 0)
 end
 
@@ -788,7 +847,7 @@ for _, case in ipairs({"rect", "scene", "blocked", "mp", "low", "pick", "hold"})
     assert(not a.skill and not a.jump and (case ~= "pick" or a.pick))
 end
 
--- 在台 2/3 为另一侧的落券让出战斗，不能又为了邻台的怪横跳回去。
+-- 两台间有 97 像素缺口，实机追 (46,-350) 的券时反复跳落底层。借道 8，从重叠处下跳。
 do
     local a = setup()
     assert(not a.page(questions[1][1]))
@@ -798,12 +857,85 @@ do
     a.scene.drops = {{item_id = 4001007, x = -700, y = -218, landed = true}}
     a.step()
     assert(a.dir == "left" and not a.jump and not a.skill)
-    a.scene.drops[1].x, a.scene.drops[1].y = 20, -357
+    a.scene.drops[1] = {object_id = 129, item_id = 4001007, x = 46, y = -350, landed = true}
+    a.step()
+    assert(a.dir == "left" and not a.jump and not a.skill)
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -435, false, true
+    a.step()
+    assert(not a.jump and a.dir == "up" and a.state.fields.trip.k == 3)
+    a.c.y = -842
     a.step()
     assert(a.dir == "right" and a.jump)
-    a.c.x, a.c.y = 20, -357
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -302, -624, true, false
+    a.step(0.8)
+    assert(a.dir == "right" and not a.jump)
+    a.c.x, a.c.y = 46, -614
+    a.step()
+    assert(a.dir == "down" and not a.jump)
+    a.step(0.09)
+    assert(a.dir == "down" and a.jump)
+    a.c.x, a.c.y = 46, -340
     a.step(0.6)
     assert(a.pick and not a.jump)
+end
+
+-- 离绳后还要在借道平台复核。缺读不撤，确认消失立即接战，换券后只给新券记空跑。
+for _, replacement in ipairs({false, true}) do
+    local a = setup()
+    assert(not a.page(questions[1][1]))
+    a.scene.drops = {{object_id = 129, item_id = 4001007, x = 46, y = -350, landed = true}}
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -842, false, true
+    a.step()
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -302, -624, true, false
+    a.scene.monsters = {{object_id = 1, template_id = 9300001, x = -160, y = -620,
+        attack_rect = {left = -203, top = -649, right = -117, bottom = -620}}}
+    a.scene.drops_complete, a.scene.drops = false, {}
+    a.step(0.8)
+    assert(a.dir == "right" and not a.skill)
+    a.scene.drops_complete = true
+    if replacement then a.scene.drops[1] = {object_id = 130, item_id = 4001007, x = 46, y = -350, landed = true} end
+    a.step()
+    if replacement then
+        assert(a.dir == "right" and not a.skill)
+        a.c.x, a.c.y = -220, -346
+        a.step(0.6)
+        local detours = a.state.fields.detours
+        assert(detours[130] and not detours[129])
+    else
+        assert(a.skill == 2001005 and not a.dir and not a.state.fields.detours)
+    end
+end
+
+-- 已在上层才看到下方的券也要记录取券行程，不因每拍都看得到而重置起点。
+for _, pos in ipairs({{-301, -624, 46, -350, -230, -346}, {-535, -891, -770, -675, -650, -476}}) do
+    local a = setup()
+    assert(not a.page(questions[1][1]))
+    a.c.x, a.c.y = pos[1], pos[2]
+    a.scene.drops = {{object_id = 129, item_id = 4001007, x = pos[3], y = pos[4], landed = true}}
+    a.step()
+    local t = a.ctx.tick.time
+    a.step(1)
+    assert(a.state.fields.trip.start == t)
+    a.c.x, a.c.y = pos[5], pos[6]
+    a.step(0.5)
+    assert(a.state.fields.detours[129].travel == a.ctx.tick.time - t)
+end
+
+-- 出发时有足够生命，借道时受击后不再适合下跳；不能拿旧的取券目标越过风险判定。
+do
+    local a = setup()
+    assert(not a.page(questions[1][1]))
+    local book = {}
+    require("lib.combat.field_yield").record(book, 3, a.ctx.tick.time,
+        {travel = 2, fight = 1, recovery = 1, loss = 50, lost = true})
+    a.state.fields = {book = book, seen = {}}
+    a.scene.drops = {{object_id = 129, item_id = 4001007, x = 46, y = -350, landed = true}}
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -842, false, true
+    a.step()
+    assert(a.jump and a.state.fields.trip.k == 3)
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope, a.c.hp = -302, -624, true, false, 50
+    a.step(0.8)
+    assert(not a.state.fields.trip and not a.dir and not a.jump)
 end
 
 -- 取券可以越过接战暂缓，但不能越过风险判定。落地与中绳采用同一口径。
@@ -842,7 +974,7 @@ do
     assert(fields.can_collect(ctx, f, 2))
 end
 
--- 同样的队友进展也适用于横跳决策；不跳去抢正在处理的唯一目标。
+-- 同样的队友进展也适用于隔台接战；不抢正在处理的唯一目标。
 do
     local a = setup(true)
     a.c.x, a.c.y = -160, -346
