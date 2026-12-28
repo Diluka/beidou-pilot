@@ -29,7 +29,7 @@ local function swing(game, catalog, menu, verified_weapon)
 end
 
 -- 离台前用当前站位实查，不拿接近点、未知动作框或可能切为近挥的弹道作出手依据。
--- 先保留脚下能打的目标，再选隔台机会；同等条件优先不用转身。结果仅限本拍消费。
+-- 原地能打的目标统一按是否要转身、距离比较。结果仅限本拍消费。
 function M.ready(ctx, candidates, floor, margin)
     local g = ctx.game
     local c, scene = g.character, g.scene
@@ -46,7 +46,7 @@ function M.ready(ctx, candidates, floor, margin)
             uncertain = true
         elseif status == "inside" then
             local turn = face ~= facing
-            local priority = (candidate.here and 0 or 2) + (turn and 1 or 0)
+            local priority = turn and 1 or 0
             local dx = math.abs(mob.x - c.x)
             local edge = turn and not candidate.here and (face == "left" and c.x < floor.from + margin
                 or face == "right" and c.x > floor.to - margin)

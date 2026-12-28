@@ -711,6 +711,25 @@ do
     assert(not a.skill and a.state.fields.book[2].missed > 0)
 end
 
+-- 实测 +92.862：两侧都在射程内，不因脚下刷怪就掉头，也不因对岸残血就强制回头。
+for _, facing in ipairs({"right", "left"}) do
+    local a = setup(true)
+    a.c.x, a.c.y, a.ctx.game.world.facing = -174, -344, facing
+    local across = {object_id = 21, template_id = 9300001, active = true, x = 44, y = -339,
+        hp_source = "server_mob_hp", hp_sequence = 3, hp_percent = 22,
+        attack_rect = {left = 5, top = -386, right = 96, bottom = -339}}
+    local near = {object_id = 27, template_id = 9300001, active = true, x = -233, y = -345,
+        attack_rect = {left = -276, top = -375, right = -190, bottom = -345}}
+    a.scene.monsters = {near, across}
+    a.step()
+    assert(a.skill == 2001005 and not a.dir and not a.jump)
+    assert(a.state.fields.trip.target == (facing == "right" and 21 or 27))
+    -- 目标离场后重新判断，转向另一侧，不锁目标。
+    if facing == "right" then across.active = false else near.active = false end
+    a.step()
+    assert(not a.skill and a.dir == (facing == "right" and "left" or "right"))
+end
+
 -- 转身还没有提交攻击，队友在对岸打掉的半条血不能算成本站台的成果。
 do
     local a = setup(true)
