@@ -78,6 +78,18 @@ assert(plugin.main(worker) and moved)
 local direction
 ctx.game.player.move = function(dir) direction = dir end
 c.x, c.y = 716, 115
+-- 首位队员只等本人站稳。不能让他等还在队尾的其他人先走。
+do
+    local run, s = require("lib.kpq.run"), {}
+    local b = {actor = 33, party = 19, leader = 71, generation = 2, roster = "33,42,71"}
+    local first = {game = ctx.game, events = ctx.events, tick = {time = 1, script_id = id}}
+    c.id, scene.players[1].character_id = 33, 42
+    assert(run.step(first, s, b))
+    assert(run.step(first, s, b) and not direction)
+    first.tick.time = 1.35
+    assert(run.step(first, s, b) and direction == "up")
+    c.id, scene.players[1].character_id = 42, 33
+end
 assert(plugin.main(worker) and not direction)
 local first_peer = table.remove(scene.players, 1)
 scene.players_complete = false
@@ -87,6 +99,15 @@ scene.players_complete = true
 worker.tick.time = 3.5
 assert(plugin.main(worker) and not direction)
 worker.tick.time = 4.1
+assert(plugin.main(worker) and not direction)
+-- 先前从最后一次缺读计时，4.1 就会放行，实际从第一帧完整缺席算仅过去 0.6 秒。
+scene.players_complete, worker.tick.time = false, 5.4
+assert(plugin.main(worker) and not direction)
+scene.players_complete, worker.tick.time = true, 6
+assert(plugin.main(worker) and not direction)
+worker.tick.time = 7.9
+assert(plugin.main(worker) and not direction)
+worker.tick.time = 8.1
 assert(plugin.main(worker) and direction == "up")
 table.insert(scene.players, 1, first_peer)
 scene.party_events.clear, c.x = false, 545
@@ -196,7 +217,21 @@ for _, timeout in ipairs({true, false}) do
         assert(outcome == "failed" and reason == "gate_queue_timeout" and not direction)
     else
         scene.players, worker.tick.time = {}, 14.1
+        assert(plugin.main(worker) and not direction)
+        -- 上一人换图实测约一秒才见到首帧；若旧图重新见到前人，不能沿用之前的窗口。
+        scene.players, worker.tick.time = {peers[2]}, 15.3
+        assert(plugin.main(worker) and not direction)
+        scene.players, worker.tick.time = {}, 15.5
+        assert(plugin.main(worker) and not direction)
+        worker.tick.time = 17.4
+        assert(plugin.main(worker) and not direction)
+        worker.tick.time = 17.6
         assert(plugin.main(worker) and direction == "up")
+        worker.tick.time = 18
+        assert(plugin.main(worker) and not direction)
+        worker.tick.time = 23
+        local outcome, reason = plugin.main(worker)
+        assert(outcome == "failed" and reason == "gate_not_confirmed" and not direction)
     end
 end
 w.map_id, c.x, scene.party_events.clear, scene.players = 103000000, 545, false, peers
