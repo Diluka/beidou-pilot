@@ -1,5 +1,7 @@
 -- 废都首关：队员各自领题，队长和已收齐的队员只打怪，不捡券。
 local attack = require("lib.kpq.attack")
+local fields = require("lib.kpq.fields")
+local floors, platform = fields.floors, fields.platform
 local M = {}
 
 local answers = {
@@ -11,62 +13,6 @@ local answers = {
     ["二次转职所需最低等级"] = 30,
     ["魔法师首次转职所需最低等级"] = 8,
 }
-
--- 首关中绳 x=-437。每行是平台的观测范围、行走边界和从中绳起跳的高度；
--- 3 从 2 横跳，5 从 6 下落，均不直接从中绳跳入。
-local floors = {
-    {left = -870, right = -468, y = -218, dy = 54, from = -863, to = -473, jump = -278},
-    {left = -375, right = -135, y = -346, dy = 56, from = -369, to = -139, jump = -432},
-    {left = -50, right = 332, y = -357, dy = 58, from = -42, to = 328},
-    {left = -1030, right = -521, y = -488, dy = 72, from = -1025, to = -526, jump = -808},
-    {left = -882, right = -642, y = -674, dy = 48, from = -877, to = -647},
-    {left = -1015, right = -446, y = -937, dy = 74, from = -1010, to = -451, jump = -1050},
-    {left = -832, right = -452, y = -1148, dy = 58, from = -827, to = -457, jump = -1270},
-    {left = -340, right = 236, y = -572, dy = 81, from = -335, to = 231, jump = -840},
-    {left = -277, right = -61, y = -898, dy = 42, from = -272, to = -66, jump = -1240},
-}
-local patrol = {8, 6, 4}
-
-local function platform(v)
-    for i, f in ipairs(floors) do
-        if v.x >= f.left and v.x <= f.right and math.abs(v.y - f.y) < f.dy then return i end
-    end
-end
-
-local function route(ctx, s, q, need)
-    local scene, c = ctx.game.scene, ctx.game.character
-    local score = {0, 0, 0, -0.65, -1, -1, -1.3, -0.7, -1.35}
-    -- 每三轮分散巡一次高台，按本局名册分工；已落地的券仍优先于巡场。
-    s.round = (s.round or 0) + 1
-    if q.is_leader and s.round % 3 == 0 then
-        score[7] = 4
-    elseif s.round % 3 == 1 then
-        for i, id in ipairs(q.crew) do
-            if id == c.id then score[patrol[i]] = 3 end
-        end
-    end
-    for _, mob in ipairs(scene.monsters or {}) do
-        local k = platform(mob)
-        if k and mob.template_id == 9300001 then score[k] = score[k] + 1 end
-    end
-    for id, peer in pairs(q.players) do
-        local k = platform(peer)
-        if k and id ~= c.id then score[k] = score[k] - (need and 1.25 or 1.6) end
-    end
-    if need then
-        for _, drop in ipairs(scene.drops or {}) do
-            local k = platform(drop)
-            if k and drop.item_id == 4001007 then score[k] = score[k] + 10 end
-        end
-    end
-    score[2] = math.max(score[2], score[3] - 0.8)
-    score[6] = score[6] + math.max(0, score[5])
-    local best = (c.id + s.round) % 2 + 1
-    for _, i in ipairs({1, 2, 4, 6, 7, 8, 9}) do
-        if score[i] > score[best] then best = i end
-    end
-    return best
-end
 
 local function walk(p, dir)
     p.move(nil)
@@ -254,6 +200,7 @@ function M.step(ctx, s, q)
     end
     if asking or q.returning or bottom then
         s.route, s.grab = nil, nil
+        if s.fields then fields.finish(ctx, s.fields, "task") end
         if c.on_rope then return leap("right") end
         -- 在克鲁特旁 (541,107) 丢出的券会落到坡脚 (541,55)。上跳接近落点时就能捡。
         local under = bottom and math.abs(x - bottom.x) < 15
@@ -276,12 +223,15 @@ function M.step(ctx, s, q)
         return dialog(ctx, s, q)
     end
 
+    s.leap = nil
+    local field, k = fields.observe(ctx, s, q)
     if c.on_rope then
         s.grab = nil
         if x == 138 then return walk(p, "up") end
         if x ~= -437 then return leap("right") end
         if y > -232 then return walk(p, "up") end
-        s.route = s.route or route(ctx, s, q, need)
+        s.route = s.route or fields.route(ctx, field, q, need)
+        if not s.route then return walk(p) end
         if y > floors[s.route].jump then return walk(p, "up") end
         local right = s.route == 2 or s.route >= 8
         s.route = nil
@@ -292,7 +242,6 @@ function M.step(ctx, s, q)
         return
     end
     s.grab = nil
-    local k = platform(c)
     if not k then
         if y >= 70 or (x < -369 and x >= -460) then
             if not vx then return walk(p) end
@@ -315,18 +264,24 @@ function M.step(ctx, s, q)
         return
     end
 
-    local cross, other_coupon = false, false
-    local function nearest(list, field, id)
+    local cross, cross_coupon, other_coupon = false, false, false
+    local function nearest(list, key, id)
         local target, distance = nil, math.huge
         for _, v in ipairs(list or {}) do
-            if v[field] == id then
+            if v[key] == id then
                 local i = platform(v)
+                -- 从绳上、隔壁或本台选怪共用同一份覆盖证据。
+                if key == "template_id" and (v.active == false or fields.covered(field, v, i, now)) then i = nil end
+                if key == "item_id" and i and i ~= k and not fields.can_collect(ctx, field, i) then i = nil end
                 if i == k then
                     local dx = math.abs(v.x - x)
                     if dx < distance then target, distance = v, dx end
                 elseif i then
-                    if (k == 2 or k == 3) and i == 5 - k then cross = true end
-                    if field == "item_id" then other_coupon = true end
+                    if (k == 2 or k == 3) and i == 5 - k then
+                        cross = true
+                        if key == "item_id" and v.landed then cross_coupon = true end
+                    end
+                    if key == "item_id" and v.landed then other_coupon = true end
                 end
             end
         end
@@ -335,6 +290,15 @@ function M.step(ctx, s, q)
     local drop, distance
     if need then drop, distance = nearest(scene.drops, "item_id", 4001007) end
     local mob = nearest(scene.monsters, "template_id", 9300001)
+    if drop then
+        fields.finish(ctx, field, "pickup")
+        field.leave = nil
+    elseif other_coupon and not (field.trip and field.trip.pickup and field.trip.k ~= k) then
+        fields.finish(ctx, field, "pickup")
+        mob = nil
+    elseif mob and (field.leave == k or not fields.engage(ctx, field, k, mob)) then
+        field.leave, mob = k, nil
+    end
     local target = drop or mob
     if target then
         s.empty, s.down = nil, nil
@@ -349,14 +313,16 @@ function M.step(ctx, s, q)
         if math.abs(dest - x) < 9 then return walk(p) end
         return walk(p, dest < x and "left" or "right")
     end
+    local transit = field.trip and field.trip.k ~= k
     s.empty = s.empty or now
-    if now - s.empty < 1.1 then return walk(p) end
-    if cross then
+    if not other_coupon and not transit and not field.leave and now - s.empty < 1.1 then return walk(p) end
+    if not transit then fields.finish(ctx, field, "leave") end
+    if cross and (not other_coupon or cross_coupon) and fields.cross(ctx, field, 5 - k, cross_coupon) then
         local dir = k == 2 and "right" or "left"
         if k == 2 and x >= -173 or k == 3 and x <= -7 then return leap(dir) end
         return walk(p, dir)
     end
-    if not other_coupon and now - s.empty < 2.1 then return walk(p) end
+    if not other_coupon and not transit and not field.leave and now - s.empty < 2.1 then return walk(p) end
     if k >= 6 then
         local dest = k <= 7 and -745 or -211
         if math.abs(x - dest) > 35 then return walk(p, x < dest and "right" or "left") end

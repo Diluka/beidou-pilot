@@ -212,4 +212,20 @@ settings.manage_metrics = "1"
 assert(tick(40, "disabled").reward_exp == 30 and not observer.state.heat)
 settings.manage_map_heat = "1"
 assert(tick(41, "standing_context_unavailable").reward_exp == 30 and observer.state.heat)
+
+-- 首关在热力尚未开启时也收到本人贡献；不复用普通狩猎的累计数。
+facts["agent.kpq"] = {session_id = "m", value = {actor = 7, worker = "first"}}
+request.kind = "kpq"
+rewards.kills = {{sequence = 5, age_ms = 250, experience = 10}}
+rewards.total_experience = 40
+tick(42)
+local award = facts["agent.kpq.reward"].value
+assert(award.worker == "first" and award.actor == 7 and award.scene == 2 and award.sequence == 5 and award.at == 41.75)
+facts["agent.kpq.reward"] = nil
+rewards.kills[1].age_ms = 1000
+tick(43)
+assert(not facts["agent.kpq.reward"])
+rewards.kills[1].age_ms, facts["agent.kpq"].value.actor = 100, 8
+tick(44)
+assert(not facts["agent.kpq.reward"])
 print("hunt observation tests passed")

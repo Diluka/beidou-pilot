@@ -9,6 +9,7 @@ local skills = require("lib.combat.skills")
 local hunt_effects = require("lib.combat.hunt_effects")
 local mob_filter = require("lib.combat.mob_filter")
 local fields = require("lib.hunt.fields")
+local visits = require("lib.hunt.visits")
 local band = require("lib.hunt.band")
 local advice = require("lib.hunt.advice")
 local rotation = require("lib.hunt.rotation")
@@ -86,6 +87,8 @@ local function issue(goal, env, phase, reason, field)
             order.skip_ids = skip_ids(s.skipped)
         end
     end
+    visits.order(s, env, phase, reason, field)
+    s.fallen = nil
     if phase == "fight" and field ~= s.field then s.fighting_from = nil end
     s.order, s.field, s.next_scan = order, field, env.now + SCAN_INTERVAL
     s.challenger, s.empty, s.deferred = nil, false, false
@@ -110,7 +113,7 @@ local function preferences(s, env)
     return {speed = motion.max_speed and motion.max_speed > 0 and motion.max_speed or nil,
         max_jump_height = motion.max_jump_height and motion.max_jump_height > 0 and motion.max_jump_height or nil,
         skip_ids = s.skipped, exclude = s.excluded, blocked = s.blocked, types = s.types, band = s.band,
-        direction = s.direction}
+        direction = s.direction, history = s.history}
 end
 
 -- 和往返报价一样按毫秒比较，避免恰好相差一拍时被浮点尾差判成超限。
@@ -208,6 +211,7 @@ end
 
 local function select_next(goal, env, world, shot, here, options, reason)
     local s = goal.runtime
+    visits.finish(s, env)
     if select_field(goal, env, world, shot, options, reason) then return end
     -- 客户端列表为空不等于全图清空。静态出生点只做一圈探路，不计入密度。
     s.visited[here] = true
@@ -268,7 +272,8 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
     options.heat = rotation.read(goal, env)
     local destination = rotation.at(options.heat, s.graph, s.field)
     local adjusted = rotation.at(options.heat, s.graph, current)
-    if destination and destination.unsafe or adjusted and adjusted.unsafe then
+    current.score = fields.score(current, s.graph, world.character, here, options.direction, s.history)
+    if not current.score or destination and destination.unsafe or adjusted and adjusted.unsafe then
         s.challenger = nil
         if move.can_redirect then return select_next(goal, env, world, shot, here, options, "exposure_risk") end
         return
@@ -280,7 +285,6 @@ local function reassess(goal, env, world, shot, here, move, fight, options)
     local facts = move.can_redirect and current.target_scope ~= "edge" and not shot.projection_only
         and redistribute.scene(goal, env, world)
     options.target_scope = current.target_scope
-    current.score = fields.score(current, s.graph, world.character, here, options.direction)
     -- 有可比实收依据的转场不因途中一波怪折返；清空、受阻或站位风险仍会重新选场。
     local better, fallback
     local anchored = s.field.selection_basis == "exp_yield" and destination and destination.rate
@@ -414,6 +418,12 @@ local function decide(goal, env, world, shot, here, move, fight)
         end
     end
     local blocked = move.phase == "blocked" or fight.phase == "blocked"
+    if s.fallen and move.can_redirect then
+        s.fallen, s.direction = nil, nil
+        if fight.phase ~= "engaged" then
+            return select_next(goal, env, world, shot, here, preferences(s, env), "landed")
+        end
+    end
     if local_position(goal,env,world,shot,here,move,fight,blocked) then return end
     if phase == "fight" and move.can_redirect and not blocked then
         -- 允许在邻台原地打。落到新平台后若已不能接战，不再为旧窗口横穿整层找站位。
@@ -454,6 +464,7 @@ local function decide(goal, env, world, shot, here, move, fight)
                 if current and current.eta == 0 then
                     local evidence = rotation.at(options.heat, s.graph, current)
                     current.rate = evidence and evidence.rate
+                    current.factor = visits.factor(s.history, here, 0, current.count) or 0
                     local candidates = fields.scan(s.graph, world, shot, options)
                     local shift = redistribute.compare(goal, env, world, current, candidates, facts, "fight")
                     if shift then
@@ -494,6 +505,7 @@ local function decide(goal, env, world, shot, here, move, fight)
         end
     elseif phase == "travel" then
         if not blocked then return reassess(goal, env, world, shot, here, move, fight, options) end
+        if move.phase == "blocked" then visits.finish(s, env, false, true) end
         s.field.expiry = env.now + SKIP_SECONDS
         table.insert(s.excluded, s.field)
     elseif phase == "scout" and not blocked then
@@ -640,6 +652,8 @@ local function direct(goal, env)
         s.blocked_edges, s.blocked = move.blocked_edges, {}
         for edge in (s.blocked_edges or ""):gmatch("[^,]+") do s.blocked[edge] = true end
     end
+    local here = c.on_ground and terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
+    visits.observe(s, env, world, here, move, fight, shot, spec.hp_floor)
     if not c.on_ground then
         -- 绳上没有落点或长时间未接地时，没有可用的地面起点供再次选路。
         if move and move.phase == "blocked" then
@@ -668,7 +682,6 @@ local function direct(goal, env)
         end
         return
     end
-    local here = terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
     if not here then return pause(goal, env, "terrain_unavailable") end
     if a and a.zones and (s.checked_from ~= here or s.checked_edges ~= s.blocked_edges) then
         if not fields.reachable(s.graph, c, preferences(s, env)) then return pause(goal, env, "band_unreachable") end

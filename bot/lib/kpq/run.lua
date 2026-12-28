@@ -60,12 +60,18 @@ local function observe(ctx, q)
         elseif id ~= c.id then q.names[peer.name] = id end
     end
     local inv = g.inventory
-    q.passes, q.coupons = nil, nil
+    q.passes, q.coupons, q.potions = nil, nil, nil
     if inv.status == "ok" and inv.checksums_valid and #inv.unavailable == 0 then
-        q.passes, q.coupons = 0, 0
+        q.passes, q.coupons, q.potions = 0, 0, 0
         for _, item in ipairs(inv.items) do
             if item.item_id == 4001007 then q.coupons = q.coupons + item.quantity
-            elseif item.item_id == 4001008 then q.passes = q.passes + item.quantity end
+            elseif item.item_id == 4001008 then q.passes = q.passes + item.quantity
+            elseif q.potions and item.inventory_type == 2 and item.item_id then
+                local group = item.item_id // 10000
+                if group >= 200 and group <= 202 or group == 205 then
+                    q.potions = item.quantity and q.potions + item.quantity
+                end
+            end
         end
     end
     local events = g.scene.party_events

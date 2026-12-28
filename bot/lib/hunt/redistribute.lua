@@ -118,7 +118,7 @@ local function value(s, env, world, field, facts, density)
         covered = demand.covered,
         remaining = demand.remaining,
         support = support,
-        score = 2000 * (demand.remaining + support) - out - route.back_ms,
+        score = 2000 * (demand.remaining * (field.factor or 1) + support) - out - route.back_ms,
     }
 end
 
@@ -159,7 +159,7 @@ function M.redirect(goal, env, world, current, candidate, facts, confirmed)
         -- 报价缺样不能抹掉另一端已经覆盖的目标。仅从新区原分扣除重复工作，不借此鼓励离开。
         local demand = other or partial
         return not demand or demand.covered == 0
-            or demand.remaining > 0 and candidate.score - 2 * demand.covered >= current.score + 4
+            or demand.remaining > 0 and candidate.score - 2 * demand.covered * (candidate.factor or 1) >= current.score + 4
     end
     local worth = other.score > base.score + TRAVEL_PRICE_MS
     log(goal, env, base, other, worth and (confirmed and "redistribute" or "confirm_backlog") or "keep_cost", "travel")
