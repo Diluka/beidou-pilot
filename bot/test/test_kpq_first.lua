@@ -422,6 +422,85 @@ for _, award in ipairs({false, 77, 15}) do
     end
 end
 
+-- 实机从 2 掉到 1，若 1 只是借道，不能在此提前结算，让回绳的 6 秒吃掉暂缓。
+for _, landing in ipairs({"fight", "empty", "unsafe"}) do
+    local a = setup(true)
+    a.floor()
+    local m = a.scene.monsters[1]
+    a.scene.monsters = {{object_id = 2, template_id = 9300001, x = -249, y = -345}}
+    a.c.x, a.c.y = -310, -345
+    a.step()
+    a.c.on_ground, a.c.hp = false, 90
+    a.step(0.4)
+    a.c.on_ground, a.c.x, a.c.y = true, -700, -218
+    if landing ~= "empty" then a.scene.monsters[2] = m end
+    if landing == "unsafe" then
+        require("lib.combat.field_yield").record(a.state.fields.book, 1, a.ctx.tick.time,
+            {travel = 1, fight = 1, recovery = 0, loss = 80})
+    end
+    a.step(0.4)
+    local f = a.state.fields
+    if landing == "fight" then
+        assert(f.book[2].recovery < 0.5 and f.trip.k == 1 and a.skill)
+    else
+        assert(not f.book[2])
+        a.c.on_ground, a.c.x, a.c.y = false, -437, 60
+        for i = 1, 6 do a.step(1) end
+        a.c.y, a.c.on_rope = -245, true
+        a.step(0.1)
+        assert(f.book[2].recovery > 6 and not f.trip and not a.dir)
+    end
+end
+
+-- 近台短暂打断，绕一圈后旧评分已衰减。不能永远只试相同几个便宜的台。
+do
+    local a, fields = setup(true), require("lib.kpq.fields")
+    local ctx, f = a.ctx, {book = {}, seen = {}}
+    for i, k in ipairs({1, 2, 8}) do
+        local floor = fields.floors[k]
+        a.scene.monsters[i] = {object_id = i, template_id = 9300001, x = floor.from, y = floor.y}
+    end
+    local function visit(k, progress)
+        assert(fields.route(ctx, f, a.q) == k)
+        f.trip.landed, f.trip.air, f.trip.progress = ctx.tick.time + 2, ctx.tick.time + 3, progress
+        ctx.tick.time = ctx.tick.time + 9
+        fields.finish(ctx, f, "fall")
+        ctx.tick.time = ctx.tick.time + 23
+    end
+    visit(1, 0.05)
+    -- 路过另一处，目标消失但无收益证据，不能解除之前的受挫记录。
+    f.trip = {k = 2, start = 28, landed = 30, target = 2, loss = 0}
+    fields.finish(ctx, f, "leave")
+    assert(f.tried[1] and not f.tried[2])
+    visit(2)
+    visit(8, 2)
+    assert(not f.tried)
+    assert(fields.route(ctx, f, a.q) == 1)
+    -- 一轮试完仍能重选；高风险或暂让中的候选不能借此绕过限制。
+    f.tried, f.trip = {[1] = true, [2] = true, [8] = true}, nil
+    require("lib.combat.field_yield").record(f.book, 1, ctx.tick.time,
+        {travel = 1, fight = 1, recovery = 0, loss = 80})
+    assert(fields.route(ctx, f, a.q) == 2 and not f.tried)
+end
+
+-- 近台已试过，下一处实际候选还要十几秒。不能按已经让出的近台成本撤掉当前接战。
+do
+    local a, fields = setup(true), require("lib.kpq.fields")
+    local ctx, f = a.ctx, {book = {}, seen = {}, tried = {[1] = true}}
+    for i, k in ipairs({1, 8, 9}) do
+        local floor = fields.floors[k]
+        a.scene.monsters[i] = {object_id = i, template_id = 9300001, x = floor.from, y = floor.y}
+    end
+    assert(fields.route(ctx, f, a.q) == 8)
+    ctx.tick.time, f.trip.landed = 7, 7
+    assert(fields.engage(ctx, f, 8, a.scene.monsters[2]))
+    ctx.tick.time = 11
+    assert(fields.engage(ctx, f, 8, a.scene.monsters[2]))
+    ctx.tick.time = 21
+    assert(not fields.engage(ctx, f, 8, a.scene.monsters[2]))
+    assert(fields.route(ctx, f, a.q) == 9)
+end
+
 -- 奖励在落台后才读到：只认接战期间产生的贡献，不把恢复期间的新奖励算回原台。
 for _, offset in ipairs({-0.1, 0.1}) do
     local a = setup(true)

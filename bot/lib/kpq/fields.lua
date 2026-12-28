@@ -44,6 +44,7 @@ function M.finish(ctx, f, reason)
     local v, now = f.trip, ctx.tick.time
     f.trip = nil
     if not v or v.pickup then return end
+    if v.fallen then reason = "fall" end
     if not v.target and reason ~= "miss" and reason ~= "fall" then
         if reason ~= "leave" or not v.landed or not ctx.game.scene.monsters_complete then return end
         -- 到场后确认没有工作可做，只有路程和等待成本，不是打了零伤害。
@@ -57,6 +58,13 @@ function M.finish(ctx, f, reason)
     observe_reward(ctx, v)
     if v.awards then v.progress = math.max(v.awards, v.progress or 0) end
     yield.record(f.book, v.k, now, v)
+    -- 回爬几趟就能耗完短期窗口。连续中断时记住本轮试过哪些台，免得只轮换最近的几个。
+    if (v.lost or v.failed) and (not v.progress or v.progress < 1) then
+        f.tried = f.tried or {}
+        f.tried[v.k] = true
+    elseif v.progress and v.progress > 0 then
+        f.tried = nil
+    end
     local spent = v.stock and f.stock and math.max(0, v.stock - f.stock)
     ctx.game.log(("废都结算 台%d %s 去%.1f 战%.1f 恢复%.1f 损血%d 药食%s 进展%s"):format(
         v.k, reason, v.travel, v.fight, v.recovery, v.loss, spent or "?", v.progress and ("%.2f"):format(v.progress) or "?"))
@@ -119,7 +127,7 @@ function M.observe(ctx, s, q)
         local loss = math.max(0, v.hp - c.hp)
         v.hp, v.loss, v.burst = c.hp, v.loss + loss, math.max(v.burst or 0, loss)
         if v.landed then
-            if here == v.k then
+            if here == v.k and not v.fallen then
                 v.air = nil
                 if v.pending then
                     v.progress = (v.progress or 0) + v.pending
@@ -127,8 +135,9 @@ function M.observe(ctx, s, q)
                 end
             else
                 v.air = v.air or now
-                -- 掉到底层的回绳路也是成本；掉到另一战场可以就地重新接战。
-                if here or c.on_rope and c.y <= -232 then M.finish(ctx, f, "fall") end
+                -- 借道不可接战的落脚点仍在恢复。到能选台的中绳或接手新目标才结算。
+                if here then v.fallen = true end
+                if c.on_rope and c.x == -437 and c.y <= -232 then M.finish(ctx, f, "fall") end
             end
         elseif here == v.k then
             v.landed = now
@@ -162,24 +171,13 @@ function M.can_collect(ctx, f, k)
     return not estimate(ctx, f, k, 1).unsafe
 end
 
-local patrol = {8, 6, 4}
-
-function M.route(ctx, f, q, need)
-    local c, scene, now = ctx.game.character, ctx.game.scene, ctx.tick.time
-    if f.recheck and now < f.recheck then return end
-    local inv = ctx.game.inventory
-    if inv.status == "ok" and inv.checksums_valid and inv.equipped then
-        local weapon = 0
-        for _, item in ipairs(inv.equipped) do
-            if item.slot == -11 then weapon = item.item_id end
-        end
-        if f.weapon and (f.weapon ~= weapon or f.level ~= c.level) then f.book = {} end
-        f.weapon, f.level = weapon, c.level
-    end
+-- 撤离时也用绳上的选择顺序。已让出的近台不能用来压低试探另一处的时间预算。
+local function compare(ctx, f, need, exclude)
+    local scene, now = ctx.game.scene, ctx.tick.time
     local count, covered, drops = {}, {}, {}
     for _, mob in ipairs(scene.monsters or {}) do
         local k = M.platform(mob)
-        if k and mob.template_id == 9300001 and mob.active ~= false then
+        if k and k ~= exclude and mob.template_id == 9300001 and mob.active ~= false then
             count[k] = (count[k] or 0) + 1
             if M.covered(f, mob, k, now) then covered[k] = (covered[k] or 0) + 1 end
         end
@@ -191,6 +189,7 @@ function M.route(ctx, f, q, need)
         end
     end
     local best, rate, pickup, skip = nil, 0, nil, {}
+    local retry, retry_rate = nil, 0
     for k, floor in ipairs(floors) do
         local work = (count[k] or 0) - (covered[k] or 0)
         local result = estimate(ctx, f, k, work)
@@ -202,12 +201,43 @@ function M.route(ctx, f, q, need)
             skip[#skip+1] = ("%d暂让%.1fs"):format(k, result.delay)
         elseif covered[k] and work == 0 then
             skip[#skip+1] = k .. "队友推进"
+        elseif f.tried and f.tried[k] then
+            if result.rate > retry_rate then retry, retry_rate = k, result.rate end
         elseif result.rate > rate then
             best, rate = k, result.rate
         end
     end
+    if not pickup and retry then
+        if not best then
+            -- 本轮没有别的可用目标，仍按最新收益重选；不绕过风险、暂让或覆盖检查。
+            best, rate = retry, retry_rate
+        elseif retry_rate > rate then
+            skip[#skip+1] = ("%d本轮已中断，试新台"):format(retry)
+        end
+    end
+    return {best = best, rate = rate, pickup = pickup, reset = retry and best == retry and not pickup,
+        count = count, covered = covered, skip = skip}
+end
+
+local patrol = {8, 6, 4}
+
+function M.route(ctx, f, q, need)
+    local c, now = ctx.game.character, ctx.tick.time
+    if f.recheck and now < f.recheck then return end
+    local inv = ctx.game.inventory
+    if inv.status == "ok" and inv.checksums_valid and inv.equipped then
+        local weapon = 0
+        for _, item in ipairs(inv.equipped) do
+            if item.slot == -11 then weapon = item.item_id end
+        end
+        if f.weapon and (f.weapon ~= weapon or f.level ~= c.level) then f.book, f.tried = {}, nil end
+        f.weapon, f.level = weapon, c.level
+    end
+    local result = compare(ctx, f, need)
+    if result.reset then f.tried = nil end
+    local best, pickup = result.best, result.pickup
     -- 尚无活怪读数时分散探路。巡台不再定期覆盖实战结果。
-    if not best and not pickup and not next(count) and not next(f.book) and reserve(c) > 0 then
+    if not best and not pickup and not next(result.count) and not next(f.book) and reserve(c) > 0 then
         best = 7
         for i, id in ipairs(q.crew) do if id == c.id then best = patrol[i] end end
     end
@@ -215,8 +245,8 @@ function M.route(ctx, f, q, need)
     f.recheck = not k and now + 0.5 or nil
     if k or not f.waiting then
         ctx.game.log(("废都选台 %s 台%d 怪%d 已覆盖%d 估计%.3f/s %s"):format(
-            pickup and "取券" or best and "接战" or "等待", k or 0, count[k] or 0, covered[k] or 0,
-            pickup and 0 or rate, table.concat(skip, ",")))
+            pickup and "取券" or best and "接战" or "等待", k or 0, result.count[k] or 0, result.covered[k] or 0,
+            pickup and 0 or result.rate, table.concat(result.skip, ",")))
     end
     f.waiting = not k
     if k then
@@ -228,6 +258,7 @@ end
 function M.cross(ctx, f, k, pickup)
     local result = estimate(ctx, f, k, 1)
     if result.unsafe or (not pickup and result.delay > 0) then return false end
+    if f.trip and f.trip.fallen then M.finish(ctx, f, "fall") end
     if not f.trip then
         start(ctx, f, k, pickup)
         f.trip.from = 5 - k
@@ -238,11 +269,12 @@ end
 function M.engage(ctx, f, k, mob)
     local c, now = ctx.game.character, ctx.tick.time
     local v = f.trip
-    if v and v.k ~= k then return false end
-    if not v or not v.target then
+    if v and not v.fallen and v.k ~= k then return false end
+    if not v or v.fallen or not v.target then
         local result = estimate(ctx, f, k, 1)
         if result.unsafe or result.delay > 0 then return false end
-        if not v or v.pickup then
+        if not v or v.fallen or v.pickup then
+            if v and v.fallen then M.finish(ctx, f, "fall") end
             start(ctx, f, k)
             v = f.trip
             v.landed = now
@@ -255,18 +287,9 @@ function M.engage(ctx, f, k, mob)
     local stalled = elapsed > 2 + v.landed - v.start and v.loss - (v.loss_at_progress or 0) >= reserve(c)
     if elapsed > 2 and not stalled and now >= (v.check or 0) then
         v.check = now + 0.5
-        for _, other in ipairs(ctx.game.scene.monsters or {}) do
-            local next_k = M.platform(other)
-            if other.template_id == 9300001 and other.active ~= false and next_k and next_k ~= k
-                and not M.covered(f, other, next_k, now) then
-                local alternative = estimate(ctx, f, next_k, 1)
-                -- 给另一处从进场到完成一次接战的时间；血条缺样只触发试探，不认定零伤害。
-                if not alternative.unsafe and alternative.delay == 0 and elapsed * alternative.rate > 1 then
-                    stalled = true
-                    break
-                end
-            end
-        end
+        -- 给替代战场从进场到完成一次接战的时间；缺样只触发试探，不认定零伤害。
+        local next_k = compare(ctx, f, false, k).best
+        if next_k then stalled = elapsed * estimate(ctx, f, next_k, 1).rate > 1 end
     end
     if reserve(c) <= (v.burst or 0) or stalled then
         M.finish(ctx, f, "retreat")
