@@ -119,7 +119,7 @@ local function coupons(scene, x)
         if not drop.item_id and not drop.money then empty = false end
         if drop.item_id == 4001007 and drop.landed ~= false then
             empty = false
-            if drop.landed and drop.y >= 70 and (not bottom or math.abs(drop.x - x) < math.abs(bottom.x - x)) then
+            if drop.landed and drop.y >= 0 and (not bottom or math.abs(drop.x - x) < math.abs(bottom.x - x)) then
                 bottom = drop
             end
         end
@@ -161,7 +161,7 @@ local function share(ctx, s, q, vx)
 
     if not c.on_ground or not vx then return end
     -- 克鲁特旁要留空给队长捡通行证，最后一份余券也不能挡住交接。
-    if c.y >= 70 and c.x > 320 then return walk(p, "left") end
+    if c.y >= 0 and c.x > 320 then return walk(p, c.y < 70 and "right" or "left") end
     if math.abs(vx) > 4 or not c.action_idle or ctx.tick.control_release_pending then return end
     for _, item in ipairs(ctx.game.inventory.items) do
         if item.inventory_type == 4 and item.item_id == 4001007 and item.drop_ref then
@@ -255,10 +255,17 @@ function M.step(ctx, s, q)
     if asking or q.returning or bottom then
         s.route, s.grab = nil, nil
         if c.on_rope then return leap("right") end
+        -- 在克鲁特旁 (541,107) 丢出的券会落到坡脚 (541,55)。上跳接近落点时就能捡。
+        local under = bottom and math.abs(x - bottom.x) < 15
+        if under and math.abs(y - bottom.y) < 30 then return pickup(p, s, bottom, now) end
         if not c.on_ground then return walk(p) end
         if y < 70 then return lower() end
         if bottom then
-            if math.abs(x - bottom.x) < 15 then return pickup(p, s, bottom, now) end
+            if under then
+                walk(p)
+                if vx and math.abs(vx) < 4 then p.jump() end
+                return
+            end
             return walk(p, x < bottom.x and "right" or "left")
         end
         if math.abs(x - 545) >= 15 then return walk(p, x < 545 and "right" or "left") end

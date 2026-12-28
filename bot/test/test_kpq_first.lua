@@ -253,6 +253,27 @@ end
 e = take(1, 2, 5)
 assert(not e.q.collected and e.q.phase == "collect" and #e.drops == 0)
 
+-- 玩家站在克鲁特旁，整叠券实际落在高 52 像素的坡上。上跳捡到后走下斜坡再分券。
+e = setup()
+assert(not e.page(questions[7][1]))
+e.stock(5)
+e.scene.drops = {{item_id = 4001007, x = 541, y = 55, landed = true}}
+e.c.x, e.c.y, e.c.physics.velocity.x = 541, 107, 30
+assert(not e.step() and not e.jump and not e.pick and not e.dir)
+e.c.physics.velocity.x = 0
+assert(not e.step() and e.jump and not e.pick)
+e.c.on_ground, e.c.y = false, 77
+assert(not e.step() and e.pick and not e.jump)
+e.stock(16)
+assert(not e.step() and not e.pick and #e.drops == 0)
+e.c.on_ground, e.c.y = true, 65
+assert(not e.step() and e.dir == "right" and #e.drops == 0)
+e.c.x, e.c.y = 556, 105
+assert(not e.step() and e.dir == "left" and #e.drops == 0)
+e.c.x = 307
+assert(not e.step() and e.drops[1].count == 8)
+assert(confirm(e, 8) == 8)
+
 -- 跨栈时先确认整栈出包，再按最新槽位丢另一栈的一部分。
 e = setup()
 assert(not e.page(questions[1][1]))
