@@ -365,6 +365,23 @@ do
     assert(not a.step() and not a.jump and a.dir == "up" and a.q.coupons == 20)
 end
 
+-- 原版从绳底挂上时横坐标还在归中。此时向右蹬会落回底层，白跑一趟。
+do
+    local a = setup()
+    assert(not a.page(questions[2][1]))
+    a.c.x, a.c.y = -434, 121
+    assert(not a.step() and a.jump and a.dir == "up")
+    a.c.on_ground, a.c.on_rope, a.c.y = false, false, 113
+    assert(not a.step() and not a.jump and a.dir == "up")
+    a.c.on_rope, a.c.x, a.c.y = true, -436, 43
+    assert(not a.step() and not a.jump and a.dir == "up")
+    a.c.x, a.c.y = -437, 40
+    assert(not a.step() and not a.jump and a.dir == "up")
+    -- 真正的另一条绳仍要离开。
+    a.c.x, a.c.y = -337, -1040
+    assert(not a.step() and a.jump and a.dir == "right")
+end
+
 -- 实测右侧斜坡 x=96..226 横穿短绳却抓不住。先下跳到底层，再沿底层回中绳。
 e = setup()
 assert(not e.page(questions[2][1]))
@@ -468,9 +485,10 @@ for _, landing in ipairs({"fight", "empty", "unsafe"}) do
         assert(not f.book[2])
         a.c.on_ground, a.c.x, a.c.y = false, -437, 60
         for i = 1, 6 do a.step(1) end
-        a.c.y, a.c.on_rope = -245, true
+        -- 低台横跳时原生先报挂绳，尚差 6 像素。恢复应在这里结算，不丢掉实付时间。
+        a.c.x, a.c.y, a.c.on_rope = -443, -253, true
         a.step(0.1)
-        assert(f.book[2].recovery > 6 and not f.trip and not a.dir)
+        assert(f.book[2].recovery > 6 and not f.trip and not a.dir and not a.jump)
     end
 end
 

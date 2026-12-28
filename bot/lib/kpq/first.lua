@@ -237,7 +237,7 @@ function M.step(ctx, s, q)
     if c.on_rope then
         s.grab, s.empty = nil, nil
         if x == 138 then return walk(p, "up") end
-        if x ~= -437 then return leap("right") end
+        if not fields.on_middle(c) then return leap("right") end
         if y > -232 then return walk(p, "up") end
         local route = fields.route(ctx, field, q, need)
         if not route then return walk(p) end

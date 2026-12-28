@@ -17,6 +17,11 @@ local floors = {
 }
 M.floors = floors
 
+-- 原生挂绳先于横坐标归中。沿用通用移动的附着容差；本图最近的其他绳轴相距 100 像素。
+function M.on_middle(c)
+    return c.on_rope and math.abs(c.x + 437) <= 10
+end
+
 function M.platform(v)
     for i, f in ipairs(floors) do
         if v.x >= f.left and v.x <= f.right and math.abs(v.y - f.y) < f.dy then return i end
@@ -160,7 +165,7 @@ function M.observe(ctx, s, q)
     if ctx.tick.overrun or f.at and now - f.at > 2 then
         f.seen = {}
         -- 战斗证据断开，但仍在中绳上时不能重置已付去程与等落点的起点。
-        if not (c.on_rope and c.x == -437 and f.trip and f.trip.route) then f.trip = nil end
+        if not (M.on_middle(c) and f.trip and f.trip.route) then f.trip = nil end
     end
     if not f.at or now - f.at >= 0.2 then observe_mobs(ctx, f, q) end
     local v = f.trip
@@ -178,7 +183,7 @@ function M.observe(ctx, s, q)
                 v.air = v.air or now
                 -- 借道不可接战的落脚点仍在恢复。到能选台的中绳或接手新目标才结算。
                 if here then v.fallen = true end
-                if c.on_rope and c.x == -437 and c.y <= -232 then M.finish(ctx, f, "fall") end
+                if M.on_middle(c) and c.y <= -232 then M.finish(ctx, f, "fall") end
             end
         elseif here == v.k then
             v.landed = now
