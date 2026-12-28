@@ -111,14 +111,79 @@ local function dialog(ctx, s, q)
     end
 end
 
--- 看本端全部掉落，不限当前平台或视口。读不全时不能断言没有券。
-local function no_coupon(scene)
-    if not scene.drops_complete then return false end
+-- 看本端全部掉落，不限当前平台或视口。玩家也会在底层走廊整叠补券。
+local function coupons(scene, x)
+    if not scene.drops_complete then return end
+    local empty, bottom = true, nil
     for _, drop in ipairs(scene.drops) do
-        if not drop.item_id and not drop.money then return false end
-        if drop.item_id == 4001007 and drop.landed ~= false then return false end
+        if not drop.item_id and not drop.money then empty = false end
+        if drop.item_id == 4001007 and drop.landed ~= false then
+            empty = false
+            if drop.landed and drop.y >= 70 and (not bottom or math.abs(drop.x - x) < math.abs(bottom.x - x)) then
+                bottom = drop
+            end
+        end
     end
-    return true
+    return empty, bottom
+end
+
+-- 原版一次拾取可能入包一整叠。只归还本人超出的部分，不指定下一位，也不替别人确认收齐。
+local function share(ctx, s, q, vx)
+    local c, p, now = ctx.game.character, ctx.game.player, ctx.tick.time
+    q.phase = "share_coupons"
+    walk(p)
+    local pending = s.sharing
+    if pending then
+        if now - pending.start > 6 then return fail(p, "coupon_drop_unconfirmed") end
+        local tx = p.status().slots.transaction
+        if tx.feedback_session_id == ctx.tick.script_id then
+            if tx.effect == "rejected" and not tx.dispatched then return fail(p, tx.reason) end
+            if tx.dispatched and tx.input_action == "drop_item" and tx.session_id == ctx.tick.script_id then
+                pending.sent = true
+            end
+        end
+        if not pending.sent or not q.coupons or q.coupons == pending.before then return end
+        local remaining = 0
+        for _, item in ipairs(ctx.game.inventory.items) do
+            if item.inventory_type == 4 and item.slot == pending.slot then
+                if item.item_id ~= 4001007 then return fail(p, "coupon_slot_changed") end
+                remaining = item.quantity
+            end
+        end
+        if remaining ~= pending.remaining or q.coupons ~= pending.before - pending.count then
+            return fail(p, "coupon_count_changed")
+        end
+        p.stop("owned")
+        ctx.game.log(("废都已放回 %d 张优惠券，剩 %d/%d"):format(pending.count, q.coupons, s.goal))
+        s.sharing = nil
+        return
+    end
+
+    if not c.on_ground or not vx then return end
+    -- 克鲁特旁要留空给队长捡通行证，最后一份余券也不能挡住交接。
+    if c.y >= 70 and c.x > 320 then return walk(p, "left") end
+    if math.abs(vx) > 4 or not c.action_idle or ctx.tick.control_release_pending then return end
+    for _, item in ipairs(ctx.game.inventory.items) do
+        if item.inventory_type == 4 and item.item_id == 4001007 and item.drop_ref then
+            local count = math.tointeger(math.min(q.coupons - s.goal, item.quantity))
+            local ok, reason = p.drop_item(item.drop_ref, count)
+            if ok then
+                s.sharing = {start = now, slot = item.slot, remaining = item.quantity - count,
+                    before = q.coupons, count = count}
+            elseif reason ~= "input_busy" then return fail(p, reason) end
+            return
+        end
+    end
+    return fail(p, "coupon_source_unavailable")
+end
+
+local function pickup(p, s, drop, now)
+    walk(p)
+    -- 原版拾取是保持键；单拍脉冲后留出入包时间，数量只认背包。
+    if drop.landed and (not s.pick or now - s.pick > 0.55) then
+        p.pickup()
+        s.pick = now
+    end
 end
 
 function M.step(ctx, s, q)
@@ -133,24 +198,28 @@ function M.step(ctx, s, q)
     end
     p.skill(nil)
     if s.dialog then return dialog(ctx, s, q) end
+    if s.sharing then return share(ctx, s, q, vx) end
     if q.coupons == nil or q.passes == nil then
         s.no_coupon_since = nil
         p.move(nil)
         return
     end
     if q.passes ~= 0 then return fail(p, "unexpected_pass_count") end
-    if q.coupons > (s.goal or 0) then return fail(p, "excess_coupons") end
+    if s.goal and q.coupons > s.goal then return share(ctx, s, q, vx) end
+    if q.is_leader and q.coupons > 0 then return fail(p, "excess_coupons") end
     local asking = not q.is_leader and not s.goal
     local need = s.goal and q.coupons < s.goal
     if s.goal and not need then q.collected = true end
     if (q.returning or q.collected) and (asking or need) then return fail(p, "missing_coupons") end
     q.phase = asking and "question" or q.returning and "return" or need and "collect" or "assist"
 
+    local empty, bottom
+    if need then empty, bottom = coupons(scene, x) end
     if need and s.reported_count ~= q.coupons then
         if s.last_count ~= q.coupons then
             s.last_count, s.no_coupon_since = q.coupons, nil
         end
-        if no_coupon(scene) then
+        if empty then
             s.no_coupon_since = s.no_coupon_since or now
             if now - s.no_coupon_since >= 30 then
                 q.say(("我还差 %d 张优惠券（%d/%d），暂时没看到能捡的。"):format(s.goal - q.coupons, q.coupons, s.goal))
@@ -183,10 +252,15 @@ function M.step(ctx, s, q)
         p.jump(now < s.leap - 0.3)
         return
     end
-    if asking or q.returning then
+    if asking or q.returning or bottom then
+        s.route, s.grab = nil, nil
         if c.on_rope then return leap("right") end
         if not c.on_ground then return walk(p) end
         if y < 70 then return lower() end
+        if bottom then
+            if math.abs(x - bottom.x) < 15 then return pickup(p, s, bottom, now) end
+            return walk(p, x < bottom.x and "right" or "left")
+        end
         if math.abs(x - 545) >= 15 then return walk(p, x < 545 and "right" or "left") end
         walk(p)
         if not vx or math.abs(vx) > 4 then return end
@@ -257,15 +331,7 @@ function M.step(ctx, s, q)
     local target = drop or mob
     if target then
         s.empty, s.down = nil, nil
-        if drop and distance < 15 then
-            walk(p)
-            -- 原版拾取是保持键；单拍脉冲后留出入包时间，数量只认背包。
-            if drop.landed and (not s.pick or now - s.pick > 0.55) then
-                p.pickup()
-                s.pick = now
-            end
-            return
-        end
+        if drop and distance < 15 then return pickup(p, s, drop, now) end
         if not drop then
             local acted, reason = attack.step(ctx, s, q, mob)
             if acted == nil then return fail(p, reason) end

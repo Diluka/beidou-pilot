@@ -47,6 +47,15 @@ local function setup(leader)
         return true
     end
     function p.status() return {slots = {transaction = tx}} end
+    e.drops = {}
+    function p.drop_item(ref, count)
+        assert(not e.pick and not e.skill and not e.dir and math.type(count) == "integer")
+        e.drops[#e.drops + 1] = {ref = ref, count = count}
+        return true
+    end
+    function e.dispatched(id)
+        tx = {input_action = "drop_item", feedback_session_id = id, session_id = id, dispatched = true}
+    end
     function p.npc_talk(id)
         assert(id == 9020001 and not d.dialog_open)
         e.talks = e.talks + 1
@@ -59,10 +68,17 @@ local function setup(leader)
         tx = {feedback_session_id = 15, dispatched = true}
         return true
     end
-    local game = {player = p, character = c, scene = scene, dialog = d, log = function() end,
+    local game = {player = p, character = c, scene = scene, dialog = d, inventory = {}, log = function() end,
         world = {map_id = 103000800, facing = "right"}}
     local ctx = {game = game, tick = {time = 0, script_id = 15}}
     local state, gate = {}, {}
+    function e.stock(n, extra)
+        q.coupons = n + (extra or 0)
+        local items = {{inventory_type = 4, item_id = 4001126, slot = 5, quantity = 27, drop_ref = "unrelated"}}
+        if n > 0 then items[2] = {inventory_type = 4, item_id = 4001007, slot = 6, quantity = n, drop_ref = "first"} end
+        if extra then items[#items+1] = {inventory_type = 4, item_id = 4001007, slot = 7, quantity = extra, drop_ref = "next"} end
+        game.inventory.items = items
+    end
     function e.step(dt)
         e.stopped = false
         ctx.tick.time = ctx.tick.time + (dt or 0.2)
@@ -193,15 +209,89 @@ e.q.hold, e.q.returning = false, true
 e.c.x, e.c.y = 545, 111
 assert(e.step() == "gathered" and e.talks == 0 and not e.pick)
 
+-- 队长在底层扔一整叠，按每个人的实际入包量接力。谁先捡都只保留自己的份额。
+local function take(question, held, stack)
+    local bot = setup()
+    assert(not bot.page(questions[question][1]))
+    bot.floor()
+    bot.stock(held)
+    bot.scene.drops = {{item_id = 4001007, x = 545, y = 96, landed = true}}
+    assert(not bot.step() and bot.dir == "down")
+    bot.c.x, bot.c.y = -450, 120
+    assert(not bot.step() and bot.dir == "right")
+    bot.c.x, bot.c.y = 545, 106
+    assert(not bot.step() and bot.pick)
+    bot.scene.drops = {}
+    bot.stock(held + stack)
+    assert(not bot.step() and not bot.pick and #bot.drops == 0)
+    if held + stack > questions[question][2] then
+        assert(not bot.q.collected and bot.dir == "left")
+        bot.c.x = 310
+        assert(not bot.step() and #bot.drops == 1 and bot.drops[1].ref == "first")
+    end
+    return bot
+end
+local function confirm(bot, keep)
+    bot.dispatched(15)
+    assert(not bot.step() and not bot.q.collected and #bot.drops == 1)
+    bot.stock(keep)
+    assert(not bot.step() and bot.stopped)
+    bot.scene.drops = {{item_id = 4001007, x = 310, y = 98, landed = true}}
+    assert(not bot.step() and bot.q.collected and not bot.pick and #bot.drops == 1)
+    return bot.drops[1].count
+end
+e = take(1, 9, 10)
+assert(e.drops[1].count == 9)
+e = take(1, 1, confirm(e, 10))
+assert(e.q.collected and #e.drops == 0)
+local rest = 75
+for _, sample in ipairs({{2, 7, 47}, {1, 3, 40}, {4, 12, 27}}) do
+    e = take(sample[1], sample[2], rest)
+    rest = confirm(e, questions[sample[1]][2])
+    assert(rest == sample[3])
+end
+e = take(1, 2, 5)
+assert(not e.q.collected and e.q.phase == "collect" and #e.drops == 0)
+
+-- 跨栈时先确认整栈出包，再按最新槽位丢另一栈的一部分。
+e = setup()
+assert(not e.page(questions[1][1]))
+e.floor(); e.stock(100, 24)
+e.c.action_idle = false
+assert(not e.step() and not e.pick and #e.drops == 0)
+e.c.action_idle = true
+assert(not e.step() and e.drops[1].count == 100)
+e.dispatched(15); e.stock(0, 24)
+assert(not e.step() and e.stopped and not e.q.collected)
+assert(not e.step() and e.drops[2].ref == "next" and e.drops[2].count == 14)
+e.stock(0, 10); e.dispatched(15)
+assert(not e.step() and e.stopped)
+assert(not e.step() and e.q.collected and not e.pick and #e.drops == 2)
+
+-- 拒绝、未确认、他人回执、总数或源槽不符都不补丢，也不宣告收齐。
+for _, result in ipairs({"reject", "missing", "foreign", "count", "slot"}) do
+    e = take(1, 9, 10)
+    if result == "reject" then e.reject("drop_source_changed")
+    elseif result == "foreign" then e.dispatched(22); e.stock(10)
+    else
+        e.dispatched(15)
+        if result == "count" then e.stock(9) elseif result == "slot" then e.stock(0, 10) end
+    end
+    local status = e.step()
+    if not status then status = e.step(7) end
+    assert(status == "failed" and e.stopped and not e.q.collected and #e.drops == 1)
+end
+
 -- 题目未知、错答、库存不符都不能报到或再次申请兑换。
 e = setup()
 assert(e.page(wrong) == "failed" and e.stopped)
-for _, count in ipairs({9, 11}) do
-    e = setup()
-    assert(not e.page(questions[1][1]))
-    e.q.coupons, e.q.returning = count, true
-    assert(e.step() == "failed" and e.stopped and e.talks == 1)
-end
+e = setup()
+assert(not e.page(questions[1][1]))
+e.q.coupons, e.q.returning = 9, true
+assert(e.step() == "failed" and e.stopped and e.talks == 1)
+e = setup(true)
+e.stock(11)
+assert(e.step() == "failed" and #e.drops == 0)
 e = setup()
 assert(not e.page(questions[1][1]))
 e.q.coupons, e.q.returning = 10, true
