@@ -111,7 +111,7 @@ local function setup(leader)
         scene.monsters = {{object_id = 81, template_id = 9300001, x = -650, y = -218, active = true, hp_percent = 100,
             attack_rect = {left = -667, right = -633, top = -246, bottom = -218}}}
     end
-    e.c, e.q, e.scene, e.d = c, q, scene, d
+    e.c, e.q, e.scene, e.d, e.ctx, e.state = c, q, scene, d, ctx, state
     function e.reject(reason) tx = {feedback_session_id = 15, effect = "rejected", dispatched = false, reason = reason} end
     return e
 end
@@ -366,6 +366,239 @@ e.c.x, e.c.y, e.c.on_rope, e.c.on_ground, e.c.physics = -437, -300, true, false,
 assert(not e.step() and e.dir == "up" and not e.jump)
 e.c.y = -810
 assert(not e.step() and e.dir == "left" and e.jump)
+
+-- 队长靠中绳重选。密集小台上挥击过，掉到底层后还有另一只怪可打。
+local function climb(award)
+    local a = setup(true)
+    local c, lines = a.c, {}
+    a.ctx.game.log = function(line) lines[#lines+1] = line end
+    for i = 1, 6 do
+        a.scene.monsters[i] = {object_id = i, template_id = 9300001, x = -150, y = -898, active = true,
+            hp_source = "server_mob_hp", hp_sequence = 1, hp_percent = 100,
+            attack_rect = {left = -166, right = -134, top = -932, bottom = -898}}
+    end
+    a.scene.monsters[7] = {object_id = 7, template_id = 9300001, x = -240, y = -346}
+    c.on_ground, c.on_rope, c.x = false, true, -437
+    for y = -240, -1240, -100 do c.y = y; a.step(1) end
+    assert(a.jump and a.dir == "right" and lines[1]:find("接战 台9"))
+    c.on_ground, c.on_rope, c.x, c.y = true, false, -232, -898
+    a.step(0.6)
+    assert(a.attacks == 1)
+    if award then
+        local at = a.ctx.tick.time
+        a.ctx.shared = { read = function()
+            return {session_id = "resident-map-heat", scope = "scene", value = {
+                actor = c.id, worker = award, at = at, sequence = 1, scene = 1}}
+        end }
+        a.ctx.game.world.scene_generation = 1
+    end
+    a.scene.monsters[1].hp_sequence, a.scene.monsters[1].hp_percent = 2, 95
+    c.hp, c.on_ground = 80, false
+    a.step(0.3)
+    c.y, c.on_ground = -898, true
+    a.step(0.3) -- 受击又落回原台，不算掉台。
+    assert(#lines == 1 and a.attacks == 2)
+    c.on_ground = false
+    a.step(0.3)
+    c.x, c.y, c.on_ground = -436, 110, true
+    -- 回到底层后原目标的后续血量下降不再是这一趟的成果。
+    a.scene.monsters[1].hp_sequence, a.scene.monsters[1].hp_percent = 3, 1
+    a.step(1)
+    c.x, c.y, c.on_ground, c.on_rope = -437, -240, false, true
+    return a, lines
+end
+
+for _, award in ipairs({false, 77, 15}) do
+    local a, log = climb(award)
+    a.step(1)
+    assert(log[2]:find("台9 fall") and log[2]:find("恢复2.0", 1, true) and log[2]:find("损血20"))
+    if award == 15 then
+        assert(log[2]:find("进展1.00", 1, true) and not log[3]:find("9暂让"))
+    else
+        assert(log[2]:find("进展0.05", 1, true) and log[3]:find("接战 台2") and log[3]:find("9暂让"))
+        a.c.y = -440
+        a.step()
+        assert(a.jump and a.dir == "right")
+    end
+end
+
+-- 实机从 2 掉到 1，若 1 只是借道，不能在此提前结算，让回绳的 6 秒吃掉暂缓。
+for _, landing in ipairs({"fight", "empty", "unsafe"}) do
+    local a = setup(true)
+    a.floor()
+    local m = a.scene.monsters[1]
+    a.scene.monsters = {{object_id = 2, template_id = 9300001, x = -249, y = -345}}
+    a.c.x, a.c.y = -310, -345
+    a.step()
+    a.c.on_ground, a.c.hp = false, 90
+    a.step(0.4)
+    a.c.on_ground, a.c.x, a.c.y = true, -700, -218
+    if landing ~= "empty" then a.scene.monsters[2] = m end
+    if landing == "unsafe" then
+        require("lib.combat.field_yield").record(a.state.fields.book, 1, a.ctx.tick.time,
+            {travel = 1, fight = 1, recovery = 0, loss = 80})
+    end
+    a.step(0.4)
+    local f = a.state.fields
+    if landing == "fight" then
+        assert(f.book[2].recovery < 0.5 and f.trip.k == 1 and a.skill)
+    else
+        assert(not f.book[2])
+        a.c.on_ground, a.c.x, a.c.y = false, -437, 60
+        for i = 1, 6 do a.step(1) end
+        a.c.y, a.c.on_rope = -245, true
+        a.step(0.1)
+        assert(f.book[2].recovery > 6 and not f.trip and not a.dir)
+    end
+end
+
+-- 近台短暂打断，绕一圈后旧评分已衰减。不能永远只试相同几个便宜的台。
+do
+    local a, fields = setup(true), require("lib.kpq.fields")
+    local ctx, f = a.ctx, {book = {}, seen = {}}
+    for i, k in ipairs({1, 2, 8}) do
+        local floor = fields.floors[k]
+        a.scene.monsters[i] = {object_id = i, template_id = 9300001, x = floor.from, y = floor.y}
+    end
+    local function visit(k, progress)
+        assert(fields.route(ctx, f, a.q) == k)
+        f.trip.landed, f.trip.air, f.trip.progress = ctx.tick.time + 2, ctx.tick.time + 3, progress
+        ctx.tick.time = ctx.tick.time + 9
+        fields.finish(ctx, f, "fall")
+        ctx.tick.time = ctx.tick.time + 23
+    end
+    visit(1, 0.05)
+    -- 路过另一处，目标消失但无收益证据，不能解除之前的受挫记录。
+    f.trip = {k = 2, start = 28, landed = 30, target = 2, loss = 0}
+    fields.finish(ctx, f, "leave")
+    assert(f.tried[1] and not f.tried[2])
+    visit(2)
+    visit(8, 2)
+    assert(not f.tried)
+    assert(fields.route(ctx, f, a.q) == 1)
+    -- 一轮试完仍能重选；高风险或暂让中的候选不能借此绕过限制。
+    f.tried, f.trip = {[1] = true, [2] = true, [8] = true}, nil
+    require("lib.combat.field_yield").record(f.book, 1, ctx.tick.time,
+        {travel = 1, fight = 1, recovery = 0, loss = 80})
+    assert(fields.route(ctx, f, a.q) == 2 and not f.tried)
+end
+
+-- 近台已试过，下一处实际候选还要十几秒。不能按已经让出的近台成本撤掉当前接战。
+do
+    local a, fields = setup(true), require("lib.kpq.fields")
+    local ctx, f = a.ctx, {book = {}, seen = {}, tried = {[1] = true}}
+    for i, k in ipairs({1, 8, 9}) do
+        local floor = fields.floors[k]
+        a.scene.monsters[i] = {object_id = i, template_id = 9300001, x = floor.from, y = floor.y}
+    end
+    assert(fields.route(ctx, f, a.q) == 8)
+    ctx.tick.time, f.trip.landed = 7, 7
+    assert(fields.engage(ctx, f, 8, a.scene.monsters[2]))
+    ctx.tick.time = 11
+    assert(fields.engage(ctx, f, 8, a.scene.monsters[2]))
+    ctx.tick.time = 21
+    assert(not fields.engage(ctx, f, 8, a.scene.monsters[2]))
+    assert(fields.route(ctx, f, a.q) == 9)
+end
+
+-- 奖励在落台后才读到：只认接战期间产生的贡献，不把恢复期间的新奖励算回原台。
+for _, offset in ipairs({-0.1, 0.1}) do
+    local a = setup(true)
+    a.floor()
+    a.ctx.game.world.scene_generation = 8
+    a.step()
+    a.c.on_ground = false
+    a.step(0.5)
+    local at = a.ctx.tick.time + offset
+    a.ctx.shared = {read = function()
+        return {session_id = "resident-map-heat", scope = "scene", value = {
+            actor = a.c.id, worker = 15, at = at, sequence = 2, scene = 8}}
+    end}
+    a.c.x, a.c.y, a.c.on_rope = -437, -250, true
+    a.step(0.3)
+    assert(a.state.fields.book[1].progress == (offset < 0 and 1 or 0))
+end
+
+-- 同台队友站着不等于在清怪，有持续血条下降才让出这个目标。掉台暂缓也不能抢走领券和交证。
+for _, working in ipairs({true, false}) do
+    local a = setup(true)
+    a.q.members, a.q.all = {104, 96}, true
+    a.q.players[96] = {x = -660, y = -218}
+    a.scene.monsters = {{object_id = 21, template_id = 9300001, x = -700, y = -218,
+        hp_source = "server_mob_hp", hp_sequence = 1, hp_percent = 80},
+        {object_id = 22, template_id = 9300001, x = -240, y = -346}}
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -190, false, true
+    a.step()
+    if working then a.scene.monsters[1].hp_sequence, a.scene.monsters[1].hp_percent = 2, 50 end
+    a.c.y = -300
+    a.step(0.3)
+    if working then assert(not a.jump and a.dir == "up") else assert(a.jump and a.dir == "left") end
+end
+do
+    local a, log = climb()
+    a.scene.monsters[7] = nil
+    a.step(1)
+    assert(not a.dir and not a.jump and log[3]:find("等待"))
+    a.step(1)
+    assert(not a.dir and #log == 3)
+    a.q.returning = true
+    a.step()
+    assert(a.jump and a.dir == "right")
+end
+
+-- 在台 2/3 为另一侧的落券让出战斗，不能又为了邻台的怪横跳回去。
+do
+    local a = setup()
+    assert(not a.page(questions[1][1]))
+    a.q.coupons, a.c.x, a.c.y = 9, -160, -346
+    a.scene.monsters = {{object_id = 1, template_id = 9300001, x = -220, y = -346},
+        {object_id = 2, template_id = 9300001, x = 20, y = -357}}
+    a.scene.drops = {{item_id = 4001007, x = -700, y = -218, landed = true}}
+    a.step()
+    assert(a.dir == "left" and not a.jump and not a.skill)
+    a.scene.drops[1].x, a.scene.drops[1].y = 20, -357
+    a.step()
+    assert(a.dir == "right" and a.jump)
+    a.c.x, a.c.y = 20, -357
+    a.step(0.6)
+    assert(a.pick and not a.jump)
+end
+
+-- 取券可以越过接战暂缓，但不能越过风险判定。落地与中绳采用同一口径。
+for _, hp in ipairs({50, 100}) do
+    local a = setup()
+    assert(not a.page(questions[1][1]))
+    a.floor()
+    local book = {}
+    require("lib.combat.field_yield").record(book, 2, a.ctx.tick.time,
+        {travel = 2, fight = 1, recovery = 1, loss = 50, lost = true})
+    a.state.fields = {book = book, seen = {}}
+    a.scene.drops = {{item_id = 4001007, x = -180, y = -346, landed = true}}
+    a.c.hp = hp
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -300, false, true
+    a.step()
+    if hp == 50 then assert(a.jump and a.dir == "left") else assert(not a.jump and a.dir == "up") end
+    if hp == 50 then
+        a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -700, -218, true, false
+        a.step(0.6)
+        assert(a.skill and not a.jump)
+    end
+end
+
+-- 同样的队友进展也适用于横跳决策；不跳去抢正在处理的唯一目标。
+do
+    local a = setup(true)
+    a.c.x, a.c.y = -160, -346
+    a.q.members, a.q.all, a.q.players[96] = {104, 96}, true, {x = 15, y = -357}
+    local m = {object_id = 2, template_id = 9300001, x = 20, y = -357, hp_source = "server_mob_hp"}
+    a.scene.monsters = {m}
+    for i = 1, 10 do
+        m.hp_sequence, m.hp_percent = i, 100 - 5*i
+        a.step(0.25)
+        assert(not a.jump)
+    end
+    assert(a.dir == "left")
+end
 
 -- 只在 clear 后过门，移到门前松键站稳，按上一次，换图等主控确认。
 e = setup()

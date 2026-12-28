@@ -83,11 +83,13 @@ nodes:
   - id: hunt.destination
     kind: scenario
     name: 选择下一处怪群
-    summary: 比较同样大小的区域，先接着打眼前的怪，再权衡怪数、路程和换层。
+    summary: 先接着打眼前的怪，转场时结合实际接战得失、怪数和路程选站台。
     aliases: [怪群, 选点, 怪物密度]
     anchors:
       - {kind: document, value: docs/BOT_EXECUTION_MODEL.md, description: 同平台窗口计数与到达代价示例。}
       - {kind: file, value: bot/lib/hunt/fields.lua, description: 活怪分组、站位筛选、战场比较与探路。}
+      - {kind: file, value: bot/lib/hunt/visits.lua, description: 在本轮狩猎中按角色实际接战台记录赶路、脱身代价与目标推进。}
+      - {kind: file, value: bot/lib/combat/field_yield.lua, description: 按近期实战结果估算能兑现的收益和生命风险。}
       - {kind: file, value: bot/lib/movement/graph.lua, description: 按当前图的源门、目标和平台生成有向边。}
       - {kind: file, value: bot/lib/movement/edges.lua, description: 对齐入口、单次触发与落点确认。}
       - {kind: file, value: bot/lib/terrain.lua, description: 估计各平台可达落点与路程。}
@@ -221,20 +223,22 @@ flows:
       - {from: keep, to: enter, when: 被击出硬分区}
       - {from: keep, to: leave, when: 解除或失效}
   - id: hunt.destination.flow
-    name: 选点｜怎样判断哪里怪多
+    name: 选点｜下一群怪值得过去打吗
     scenario: hunt.destination
-    summary: 比较局部集中程度，不用整个平台总数。长平台分散的 8 只不一定胜过挤在一起的 5 只。
+    summary: 比较局部怪群和实际接战效果。反复爬上去就被打落的密集怪群，不一定胜过能站稳的小群。
     startsAt: observe
     steps:
       - {id: observe, kind: action, name: 确定能从哪里接战, summary: 地面怪按脚下分组，攻击站台可以不同。, notes: 根据实际受击框、近身挥击、可用站立区和来路筛选，不按地图编号或职业规定固定间距。平台太窄或挤满怪物时，改从能覆盖目标的其它可达平台攻击，不能把跨台当成无伤保证。只有确认有飞行动作的怪才走空中判定。同一只可从多处攻击的飞行怪允许参与不同平台的比较，但单个区域内只计一次。战场复核使用新位置和新受击框。}
       - {id: window, kind: action, name: 在各平台滑动同样大的选区, summary: 统计区内有可行攻击站位的怪，按数量分组。, notes: 沿用左右各 200、上下各 120 像素。重叠窗口分别计数，不将多个窗口相加。}
-      - {id: candidate, kind: decision, name: 比较可接战的怪群, summary: 先排除不安全和不可达候选，再比较同条件实收率与转场代价。, notes: 仅在当前职责内比较。交战多并不意味着本人经验多，密度变化只提示可以重新观察。样本不足时沿用原有选场。选场和移动共用同图门及临时避让。入口只按一次上，核对同场景落点，不能确认时保留普通路线。}
-      - {id: win, kind: outcome, name: 选定怪群和接战位置, summary: 有可比实收时偏向更高收益的安全站位。, notes: 收益相同或证据不足时优先能原地接战的窗口。其余沿用每只怪折算两秒，扣除到接战点的预计秒数、跨层与折返代价。只为主攻选场，不因一次热度变化中断已开始的战斗。}
+      - {id: results, kind: action, name: 核对上次在这里能打多久、打掉多少血, summary: 按自己的站台核算赶路、接战、损血和掉落后恢复时间。, notes: 只沿用本轮同场景同打法的结果。到站后还没来得及出手就被打落，也计入这趟的损失。主动改道或换层不记失败。路线受阻只暂避原窗口，不连带排除同台其它怪群。只凭在台期间同一目标连续可核实的血条下降估算推进，换目标或离台即断开，不以出手、消失或队伍经验推断击杀。}
+      - {id: candidate, kind: decision, name: 比较可接战的怪群, summary: 排除不可达和危险站位，反复失足且收益差的站台暂缓再去。, notes: 只在当前职责内比较，按实战折算怪群收益，再比较同条件实收率与转场代价。暂缓期满重新评估；缺少记录沿用原有选场。选场和移动共用同图门及临时避让。入口只按一次上，核对同场景落点，不能确认时保留普通路线。}
+      - {id: win, kind: outcome, name: 选定怪群和接战位置, summary: 有可比实收时偏向更高收益的安全站位。, notes: 收益相同或证据不足时优先能原地接战的窗口。其余按每只怪最多两秒折算，扣除到接战点的预计秒数、跨层与折返代价。只为主攻选场，不因一次热度变化中断已开始的战斗。}
       - {id: next, kind: action, name: 继续比较其它候选, summary: 小群也能凭更近的站位胜出。}
       - {id: empty, kind: outcome, name: 暂无可达怪群, summary: 区分未见活怪和有怪但无可达战场。, notes: 回到主流程，等待或短程探路，不报全图清空。}
     transitions:
       - {from: observe, to: window}
-      - {from: window, to: candidate}
+      - {from: window, to: results}
+      - {from: results, to: candidate}
       - {from: candidate, to: win, when: 已找到最佳可达位置}
       - {from: candidate, to: next, when: 还有可能更好的候选}
       - {from: next, to: candidate}
@@ -249,7 +253,7 @@ flows:
       - {id: valid, kind: decision, name: 原战场还值得去吗, summary: 用最新怪数、可达性和实际接战条件判断。, notes: 列表不全或暂时看不到该处不能证明清空。连续两次可信观察为空、确认无路或整区无攻击站位才判失效。}
       - {id: lost, kind: outcome, name: 作废原目的地，重新选点, summary: 不等冷却，不再朝旧目标发起新路段。, notes: 若正处在跳跃、攀绳等动作中，先安全落脚；不沿用已失效的攻击范围。}
       - {id: arrive, kind: outcome, name: 交给战斗清理目标区, summary: 已能安全接战，不必走到怪群中心。}
-      - {id: compare, kind: decision, name: 新战场持续明显更好吗, summary: 小群也能靠节省的路程胜出，不只比较怪数。, notes: 每只折算 2 秒，扣除接战耗时、换层 4 秒和相对上一攻击方向折返 2 秒。较小群和不比原场小的群各取最优，先核对高分者，若已有人处理或往返不值，再核对另一组。连续两次同一候选净收益至少 4 秒、且距离上次改道已满 2 秒才换。地面两处往返可核实时，还要扣去同伴已覆盖的工作，按实际来回代价重算后仍超过途中切换成本。缺少同伴读数只看本地，不恢复旧投入。相邻重叠窗口不算不同战场。}
+      - {id: compare, kind: decision, name: 新战场持续明显更好吗, summary: 小群也能靠节省的路程胜出，不只比较怪数。, notes: 每只以 2 秒为基准按近期接战效果折算，扣除接战耗时、换层 4 秒和相对上一攻击方向折返 2 秒。较小群和不比原场小的群各取最优，先核对高分者，若已有人处理或往返不值，再核对另一组。连续两次同一候选净收益至少 4 秒、且距离上次改道已满 2 秒才换。地面两处往返可核实时，还要扣去同伴已覆盖的工作，按实际来回代价重算后仍超过途中切换成本。缺少同伴读数只看本地，不恢复旧投入。相邻重叠窗口不算不同战场。}
       - {id: keep, kind: action, name: 保持当前目的地, summary: 仅更新观察，不重置路线和攻击节奏。}
       - {id: safe, kind: decision, name: 现在可以安全转向吗, summary: 地面行走可直接转向，关键动作中先记候选。}
       - {id: defer, kind: action, name: 落脚后再看一次, summary: 只记最新候选，不在空中折返。落地后重新比较。}

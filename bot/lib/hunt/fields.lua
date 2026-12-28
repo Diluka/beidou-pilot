@@ -6,6 +6,7 @@ local space = require("lib.combat.space")
 local mob_filter = require("lib.combat.mob_filter")
 local band = require("lib.hunt.band")
 local rotation = require("lib.hunt.rotation")
+local visits = require("lib.hunt.visits")
 local M = {}
 
 -- 战场用闭区间表示整数脚点；中间分区的两条补位带不能合成一个窗口。
@@ -260,10 +261,12 @@ function M.refresh(graph, world, shot, field, options)
 end
 
 -- 沿用改道时每只怪折算的两秒。用实际接战台计算换层，能从本台射到邻层时不算换层。
-function M.score(field, graph, c, here, direction)
+function M.score(field, graph, c, here, direction, history)
     local stance = terrain.platform_at(graph, field.x, field.y, graph.model.stand_height)
+    field.stance, field.factor = stance, visits.factor(history, stance, field.eta, field.count)
+    if not field.factor then return end
     local turn = direction and (field.left + field.right - 2 * c.x) * direction < 0
-    return 2 * field.count - field.eta - (stance ~= here and 4 or 0) - (turn and 2 or 0)
+    return 2 * field.count * field.factor - field.eta - (stance ~= here and 4 or 0) - (turn and 2 or 0)
 end
 
 local function before(a, b)
@@ -350,7 +353,8 @@ function M.scan(graph, world, shot, options)
                 local evidence = rotation.at(options.heat, graph, candidate)
                 if evidence and evidence.unsafe then goto continue end
                 candidate.rate = evidence and evidence.rate
-                candidate.score = M.score(candidate, graph, c, here, options.direction)
+                candidate.score = M.score(candidate, graph, c, here, options.direction, options.history)
+                if not candidate.score then goto continue end
                 -- 仅替代同分同耗时下的平台编号排序，不改变可达性、热力风险或途中改道门槛。
                 local peer = options.peer
                 if peer and not options.band then
@@ -499,7 +503,7 @@ function M.scout(graph, world, spawns, visited, options)
                 local eta = landing.eta + math.abs(landing.x - spawn.x) / (options.speed or 100)
                 if not point.eta or eta < point.eta then point.eta = eta end
             end
-            if point.eta then
+            if point.eta and visits.factor(options.history, index, point.eta, 1) then
                 point.rate, point.rising = evidence and evidence.rate, evidence and evidence.rising
                 point.spawn = i
                 candidates[#candidates + 1] = point

@@ -25,12 +25,27 @@ local function active_kill_window(rewards)
     return false, "awaiting_three_kills", highest
 end
 
--- Only the managed observer can read contributor rewards. Use one short-lived
--- scene slot while a Hunt is running; a full board must not affect map heat.
+-- Only the managed observer can read contributor rewards. Publish to the active
+-- worker only; a full board must not affect map heat or stop combat.
 local function share_rewards(context, character, rewards, highest)
     local state, now = context.state, context.tick.time
     if not state.share_enabled or not context.shared or now < (state.next_share or 0) then return end
     state.next_share = now + 0.5
+    local party = context.shared.read("agent.kpq")
+    local binding = party and party.value
+    if binding and binding.actor == character.id and binding.worker then
+        -- 首关只用新鲜的本人贡献佐证本趟进展，不从累计经验反推某只怪的归属。
+        for _, kill in ipairs(rewards.kills) do
+            if kill.sequence == highest and kill.age_ms >= 0 and kill.age_ms < 900 then
+                context.shared.publish("agent.kpq.reward", {
+                    worker = binding.worker, actor = character.id, scene = rewards.scene_generation,
+                    at = now - kill.age_ms / 1000, sequence = highest,
+                }, 900, "scene")
+                break
+            end
+        end
+        return
+    end
     local fact = context.shared.read("agent.goal.request")
     local request = fact and fact.value
     if type(request) ~= "table" or request.kind ~= "hunt" or request.character_id ~= character.id
