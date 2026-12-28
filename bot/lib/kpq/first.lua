@@ -235,7 +235,7 @@ function M.step(ctx, s, q)
     s.leap = nil
     local field, k = fields.observe(ctx, s, q)
     if c.on_rope then
-        s.grab = nil
+        s.grab, s.empty = nil, nil
         if x == 138 then return walk(p, "up") end
         if x ~= -437 then return leap("right") end
         if y > -232 then return walk(p, "up") end
@@ -276,13 +276,20 @@ function M.step(ctx, s, q)
     end
 
     local cross, cross_coupon, other_coupon = false, false, false
+    local candidates, margin = {}, 19
     local function nearest(list, key, id)
         local target, distance = nil, math.huge
         for _, v in ipairs(list or {}) do
             if v[key] == id then
                 local i = platform(v)
                 -- 从绳上、隔壁或本台选怪共用同一份覆盖证据。
-                if key == "template_id" and (v.active == false or fields.covered(field, v, i, now)) then i = nil end
+                if key == "template_id" then
+                    if v.active == false or v.hp_percent == 0 or fields.covered(field, v, i, now) then
+                        i = nil
+                    else
+                        candidates[#candidates+1] = {mob = v, here = i == k}
+                    end
+                end
                 if key == "item_id" and i and i ~= k and not fields.can_collect(ctx, field, i) then i = nil end
                 if i == k then
                     local dx = math.abs(v.x - x)
@@ -301,32 +308,41 @@ function M.step(ctx, s, q)
     local drop, distance
     if need then drop, distance = nearest(scene.drops, "item_id", 4001007) end
     local mob = nearest(scene.monsters, "template_id", 9300001)
+    local ready, uncertain
     if drop then
         fields.finish(ctx, field, "pickup")
         field.leave = nil
     elseif other_coupon and not (field.trip and field.trip.pickup and field.trip.k ~= k) then
         fields.finish(ctx, field, "pickup")
         mob = nil
-    elseif mob and (field.leave == k or not fields.engage(ctx, field, k, mob)) then
-        field.leave, mob = k, nil
+    elseif field.leave == k or field.trip and field.trip.pickup and field.trip.k ~= k then
+        mob = nil
+    else
+        ready, uncertain = attack.ready(ctx, candidates, floors[k], margin)
+        if ready then mob = ready.mob end
+        if mob and not fields.engage(ctx, field, k, mob, ready) then
+            if not field.trip or field.trip.k == k then field.leave = k end
+            mob = nil
+        end
     end
     local target = drop or mob
     if target then
         s.empty, s.down = nil, nil
         if drop and distance < 15 then return pickup(p, s, drop, now) end
         if not drop then
-            local acted, reason = attack.step(ctx, s, q, mob)
+            local acted, reason, aimed = attack.step(ctx, s, q, mob, ready)
             if acted == nil then return fail(p, reason) end
+            if aimed then fields.aimed(ctx, field, mob) end
             if acted then return end
         end
-        local f, margin = floors[k], drop and 5 or 19
-        local dest = math.max(f.from + margin, math.min(f.to - margin, target.x))
+        local f, inset = floors[k], drop and 5 or margin
+        local dest = math.max(f.from + inset, math.min(f.to - inset, target.x))
         if math.abs(dest - x) < 9 then return walk(p) end
         return walk(p, dest < x and "left" or "right")
     end
     local transit = field.trip and field.trip.k ~= k
     s.empty = s.empty or now
-    if not other_coupon and not transit and not field.leave and now - s.empty < 1.1 then return walk(p) end
+    if not other_coupon and (not transit or uncertain) and not field.leave and now - s.empty < 1.1 then return walk(p) end
     if not transit then fields.finish(ctx, field, "leave") end
     if cross and (not other_coupon or cross_coupon) and fields.cross(ctx, field, 5 - k, cross_coupon) then
         local dir = k == 2 and "right" or "left"

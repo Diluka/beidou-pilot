@@ -664,6 +664,111 @@ do
     assert(a.jump and a.dir == "right")
 end
 
+-- 即便正在借道去 3，站在 2 就能打时也不横跳。进展跟实际对象，路线与失台记在脚下。
+for _, transit in ipairs({false, true}) do
+    local a = setup(true)
+    local m = {object_id = 71, template_id = 9300001, x = 20, y = -357, active = true,
+        hp_source = "server_mob_hp", hp_sequence = 1, hp_percent = 90,
+        attack_rect = {left = 3, right = 37, top = -385, bottom = -357}}
+    a.scene.monsters = {m}
+    if transit then
+        a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -440, false, true
+        a.step()
+        assert(a.jump and a.state.fields.trip.k == 3)
+    end
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -160, -346, true, false
+    a.step(0.6)
+    assert(a.skill == 2001005 and not a.jump and not a.dir and a.state.fields.trip.k == 2)
+    m.hp_sequence, m.hp_percent = 2, 60
+    a.step(0.4)
+    assert(a.state.fields.trip.progress == 0.3 and a.attacks == 2)
+    -- 怪走远后不再持续对空施法。
+    m.x, m.attack_rect.left, m.attack_rect.right = 292, 275, 309
+    a.step(0.3)
+    assert(not a.skill and a.attacks == 2)
+    a.step(1.2)
+    assert(a.jump and a.dir == "right" and a.state.fields.book[2].progress == 0.3)
+end
+
+-- 旧版实测 +1437.929：台 2 右端朝右，台 3 鳄鱼受击框已进射程，下一拍却跳进缺口。
+-- 借道时首次落脚读数不完整也要让下一拍有机会复核；忙拍不能把意图当成战果。
+do
+    local a = setup(true)
+    a.scene.monsters = {{object_id = 176, template_id = 9300001, active = true, x = 88, y = -341,
+        attack_rect = {left = 44, top = -370, right = 129, bottom = -340}}}
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -440, false, true
+    a.state.empty = -10
+    a.step()
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -178, -345, true, false
+    a.scene.monsters_complete = false
+    a.step(0.6)
+    assert(not a.dir and not a.jump and not a.skill)
+    a.scene.monsters_complete, a.c.action_idle = true, false
+    a.step(0.05)
+    assert(a.skill == 2001005 and not a.jump and not a.dir and not a.state.fields.trip.progress)
+    -- 连续没有任何进展，终会撤下这次攻击。
+    for i = 1, 16 do a.step(0.5) end
+    assert(not a.skill and a.state.fields.book[2].missed > 0)
+end
+
+-- 转身还没有提交攻击，队友在对岸打掉的半条血不能算成本站台的成果。
+do
+    local a = setup(true)
+    a.c.x, a.c.y, a.ctx.game.world.facing = -160, -346, "left"
+    a.q.members, a.q.all, a.q.players[96] = {104, 96}, true, {x = 25, y = -357}
+    local m = {object_id = 17, template_id = 9300001, active = true, x = 20, y = -357,
+        hp_source = "server_mob_hp", hp_sequence = 1, hp_percent = 90,
+        attack_rect = {left = 3, right = 37, top = -385, bottom = -357}}
+    a.scene.monsters = {m}
+    a.step()
+    assert(a.dir == "right" and not a.skill)
+    m.hp_sequence, m.hp_percent = 2, 40
+    a.step(0.3)
+    local f = a.state.fields
+    assert(not f.trip.progress and f.seen[17].covered and a.attacks == 0 and not a.dir)
+end
+
+-- 反向可转身，当前朝向不符时不直接施法。只有隔台可打时不为远处的同台怪放弃机会。
+do
+    local a = setup(true)
+    a.c.x, a.c.y = 20, -357
+    a.scene.monsters = {
+        {object_id = 1, template_id = 9300001, x = 329, y = -357,
+            attack_rect = {left = 320, right = 338, top = -383, bottom = -357}},
+        {object_id = 2, template_id = 9300001, x = -160, y = -346,
+            attack_rect = {left = -177, right = -143, top = -374, bottom = -346}},
+    }
+    a.step()
+    assert(a.dir == "left" and not a.jump and not a.skill)
+    a.ctx.game.world.facing = "left"
+    a.step()
+    assert(a.skill == 2001005 and not a.jump and not a.dir)
+end
+
+-- 隔台不能用目测距离替代技能、方向、地形或可见性证据。取券仍具有优先权。
+for _, case in ipairs({"rect", "scene", "blocked", "mp", "low", "pick", "hold"}) do
+    local a = setup(case ~= "pick")
+    if case == "pick" then
+        assert(not a.page(questions[1][1]))
+        a.scene.drops = {{item_id = 4001007, x = -160, y = -346, landed = true}}
+    end
+    a.c.x, a.c.y = -160, -346
+    local m = {object_id = 4, template_id = 9300001, x = 20, y = -357,
+        attack_rect = {left = 3, right = 37, top = -385, bottom = -357}}
+    a.scene.monsters = {m}
+    if case == "rect" then m.attack_rect = nil end
+    if case == "scene" then a.scene.monsters_complete = false end
+    if case == "low" then a.c.hp = 21 end
+    if case == "hold" then a.q.hold = true end
+    if case == "mp" then a.c.mp = 0 end
+    if case == "blocked" then
+        a.c.skills = {[2001004] = {level = 1, resource = {mpCon = 6, mad = 20}}}
+        a.ctx.game.attack_terrain = function() return false end
+    end
+    a.step()
+    assert(not a.skill and not a.jump and (case ~= "pick" or a.pick))
+end
+
 -- 在台 2/3 为另一侧的落券让出战斗，不能又为了邻台的怪横跳回去。
 do
     local a = setup()

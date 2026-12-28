@@ -45,7 +45,7 @@ function M.finish(ctx, f, reason)
     f.trip = nil
     if not v or v.pickup then return end
     if v.fallen then reason = "fall" end
-    if not v.target and reason ~= "miss" and reason ~= "fall" then
+    if not v.target and reason ~= "miss" and reason ~= "fall" and reason ~= "retreat" then
         if reason ~= "leave" or not v.landed or not ctx.game.scene.monsters_complete then return end
         -- 到场后确认没有工作可做，只有路程和等待成本，不是打了零伤害。
         reason = "empty"
@@ -95,10 +95,10 @@ local function observe_mobs(ctx, f, q)
                 local old = f.seen[id]
                 local row = { k = k, peer = peers[k], hp = mob.hp_percent, seq = mob.hp_sequence }
                 seen[id] = row
-                if k and old and old.k == k and row.seq >= old.seq then
+                if old and old.k == k and row.seq >= old.seq then
                     local change = row.seq > old.seq and row.hp < old.hp
                     local v = f.trip
-                    if v and v.k == k and v.target == id then
+                    if v and v.target == id and v.target_floor == k then
                         -- 离地时暂存，只有回到同台才采纳；回绳路上队友的战果不抵扣本次失台。
                         if change then v.pending = (v.pending or 0) + (old.hp - row.hp) / 100 end
                     elseif row.peer and row.peer == old.peer then
@@ -314,11 +314,11 @@ function M.cross(ctx, f, k, pickup)
     return true
 end
 
-function M.engage(ctx, f, k, mob)
+function M.engage(ctx, f, k, mob, ready)
     local c, now = ctx.game.character, ctx.tick.time
     local v = f.trip
-    if v and not v.fallen and v.k ~= k then return false end
-    if not v or v.fallen or not v.target then
+    if v and not v.fallen and v.k ~= k and (v.pickup or not ready) then return false end
+    if not v or v.fallen or not v.last then
         local unsafe, delay = safety(ctx, f, k)
         if unsafe or delay > 0 then return false end
         if not v or v.fallen or v.pickup then
@@ -326,10 +326,12 @@ function M.engage(ctx, f, k, mob)
             start(ctx, f, k)
             v = f.trip
             v.landed = now
+        elseif v.k ~= k then
+            -- 还在借道就能打到。保留已付的去程，风险和战果记在实际站台。
+            v.k, v.landed = k, now
         end
-        v.since, v.last = now, now
+        v.last = now
     end
-    v.target = mob.object_id
     -- 只看上次推进之后的付出。仅仅挥过一次不重置；受击风险和时间成本独立判断。
     local elapsed = now - v.last
     local check = elapsed > 2 + v.landed - v.start
@@ -338,13 +340,23 @@ function M.engage(ctx, f, k, mob)
         v.check = now + 0.5
         -- 给替代战场从进场到完成一次接战的时间；缺样只触发试探，不认定零伤害。
         local other = compare(ctx, f, false, k)
-        stalled = elapsed * other.rate > 1
+        stalled = elapsed * other.rate > 1 or (M.platform(mob) ~= k and not other.best)
     end
     if reserve(c) <= (v.burst or 0) or stalled then
         M.finish(ctx, f, "retreat")
         return false
     end
     return true
+end
+
+-- 移动、转身和等待不切换血条跟踪对象；提交攻击意图也不是命中证明。
+function M.aimed(ctx, f, mob)
+    local v, target_floor = f.trip, M.platform(mob)
+    if target_floor ~= v.k and v.target ~= mob.object_id then
+        ctx.game.log(("废都隔台 站%d 目标%s 对象%s"):format(v.k, target_floor or "?", mob.object_id))
+    end
+    v.since = v.since or ctx.tick.time
+    v.target, v.target_floor = mob.object_id, target_floor
 end
 
 return M
