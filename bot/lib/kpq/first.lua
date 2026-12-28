@@ -111,6 +111,16 @@ local function dialog(ctx, s, q)
     end
 end
 
+-- 看本端全部掉落，不限当前平台或视口。读不全时不能断言没有券。
+local function no_coupon(scene)
+    if not scene.drops_complete then return false end
+    for _, drop in ipairs(scene.drops) do
+        if not drop.item_id and not drop.money then return false end
+        if drop.item_id == 4001007 and drop.landed ~= false then return false end
+    end
+    return true
+end
+
 function M.step(ctx, s, q)
     local c, p, scene, now = ctx.game.character, ctx.game.player, ctx.game.scene, ctx.tick.time
     local x, y = c.x, c.y
@@ -124,6 +134,7 @@ function M.step(ctx, s, q)
     p.skill(nil)
     if s.dialog then return dialog(ctx, s, q) end
     if q.coupons == nil or q.passes == nil then
+        s.no_coupon_since = nil
         p.move(nil)
         return
     end
@@ -134,6 +145,21 @@ function M.step(ctx, s, q)
     if s.goal and not need then q.collected = true end
     if (q.returning or q.collected) and (asking or need) then return fail(p, "missing_coupons") end
     q.phase = asking and "question" or q.returning and "return" or need and "collect" or "assist"
+
+    if need and s.reported_count ~= q.coupons then
+        if s.last_count ~= q.coupons then
+            s.last_count, s.no_coupon_since = q.coupons, nil
+        end
+        if no_coupon(scene) then
+            s.no_coupon_since = s.no_coupon_since or now
+            if now - s.no_coupon_since >= 30 then
+                q.say(("我还差 %d 张优惠券（%d/%d），暂时没看到能捡的。"):format(s.goal - q.coupons, q.coupons, s.goal))
+                s.reported_count = q.coupons
+            end
+        else
+            s.no_coupon_since = nil
+        end
+    end
 
     local function leap(dir)
         s.leap, s.side = now + 0.45, dir
