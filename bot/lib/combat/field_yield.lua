@@ -35,6 +35,20 @@ function M.record(book, key, now, sample)
     row.retry = now + math.min(WINDOW, (travel + fight + recovery) * miss * row.missed)
 end
 
+-- 未知下一次会暴露多久时，按近期整趟平均损血，不能用别处的快打记录缩短风险窗口。
+function M.safety(book, key, now, reserve, horizon)
+    local row = book[key]
+    local w = weight(row, now)
+    if w == 0 then return false, 0 end
+    local unsafe = false
+    if reserve and row.loss > 0 then
+        local exposure = row.travel + row.fight + row.recovery
+        local duration = math.min(exposure / row.visits, horizon or math.huge)
+        unsafe = exposure > 0 and row.loss * w / exposure * duration >= reserve
+    end
+    return unsafe, math.max(0, row.retry - now)
+end
+
 function M.estimate(book, key, now, options)
     local travel, work, seconds = options.travel, options.work, options.seconds
     local row = book[key]
@@ -54,13 +68,8 @@ function M.estimate(book, key, now, options)
         result.factor = result.rate / rate
     end
     -- 至少要有打一次和脱身的余量。不用整场累计损血冒充一次伤害，也不预支未来的治疗。
-    if options.reserve and row.loss > 0 then
-        local exposure = row.travel + row.fight + row.recovery
-        local horizon = math.min(exposure / row.visits, out + per_target + recovery)
-        result.unsafe = exposure > 0 and row.loss * w / exposure * horizon >= options.reserve
-    end
+    result.unsafe, result.delay = M.safety(book, key, now, options.reserve, out + per_target + recovery)
     result.visits = row.visits
-    result.delay = math.max(0, row.retry - now)
     return result
 end
 

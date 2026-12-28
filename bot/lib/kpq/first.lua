@@ -138,6 +138,15 @@ function M.step(ctx, s, q)
     local vx = c.physics and c.physics.velocity and c.physics.velocity.x
     p.pickup(false)
     p.jump(false)
+    -- 续盾等动作可能吃掉第一次起跳。原生保持键不会连跳，至少空出一整拍放键。
+    local pressed = s.pressed
+    s.pressed = nil
+    local function hop()
+        if c.action_idle and not pressed then
+            s.pressed = true
+            p.jump()
+        end
+    end
     if q.hold then
         p.move(nil)
         return
@@ -199,7 +208,7 @@ function M.step(ctx, s, q)
         return
     end
     if asking or q.returning or bottom then
-        s.route, s.grab = nil, nil
+        s.grab = nil
         if s.fields then fields.finish(ctx, s.fields, "task") end
         if c.on_rope then return leap("right") end
         -- 在克鲁特旁 (541,107) 丢出的券会落到坡脚 (541,55)。上跳接近落点时就能捡。
@@ -210,7 +219,7 @@ function M.step(ctx, s, q)
         if bottom then
             if under then
                 walk(p)
-                if vx and math.abs(vx) < 4 then p.jump() end
+                if vx and math.abs(vx) < 4 then hop() end
                 return
             end
             return walk(p, x < bottom.x and "right" or "left")
@@ -230,11 +239,13 @@ function M.step(ctx, s, q)
         if x == 138 then return walk(p, "up") end
         if x ~= -437 then return leap("right") end
         if y > -232 then return walk(p, "up") end
-        s.route = s.route or fields.route(ctx, field, q, need)
-        if not s.route then return walk(p) end
-        if y > floors[s.route].jump then return walk(p, "up") end
-        local right = s.route == 2 or s.route >= 8
-        s.route = nil
+        local route = fields.route(ctx, field, q, need)
+        if not route then return walk(p) end
+        if field.descend and y < floors[route].jump then return walk(p, "down") end
+        field.descend = nil
+        if y > floors[route].jump then return walk(p, "up") end
+        if not fields.depart(ctx, field) then return walk(p) end
+        local right = route == 2 or route >= 8
         return leap(right and "right" or "left")
     end
     if not c.on_ground then
@@ -249,7 +260,7 @@ function M.step(ctx, s, q)
             if math.abs(dx) < 8 and math.abs(vx) < 4 then
                 s.grab = true
                 walk(p, "up")
-                p.jump()
+                hop()
             elseif math.abs(dx) < 8 or dx * vx > 0 and math.abs(dx) < 15 and math.abs(vx) > 15 then
                 walk(p)
             else
@@ -332,7 +343,7 @@ function M.step(ctx, s, q)
         if k == 1 and x >= -508 or k == 2 and x <= -350 then
             s.grab = true
             p.move("up")
-            p.jump()
+            hop()
         end
         return
     end

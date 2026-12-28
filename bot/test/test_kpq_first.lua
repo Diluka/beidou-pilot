@@ -262,6 +262,8 @@ e.c.x, e.c.y, e.c.physics.velocity.x = 541, 107, 30
 assert(not e.step() and not e.jump and not e.pick and not e.dir)
 e.c.physics.velocity.x = 0
 assert(not e.step() and e.jump and not e.pick)
+assert(not e.step() and not e.jump and not e.pick)
+assert(not e.step(0.5) and e.jump and not e.pick)
 e.c.on_ground, e.c.y = false, 77
 assert(not e.step() and e.pick and not e.jump)
 e.stock(16)
@@ -346,7 +348,24 @@ assert(not e.step() and e.dir == "left" and e.jump and not e.pick)
 e.q.coupons = nil
 assert(not e.step() and not e.pick and not e.jump and not e.dir)
 
--- 实测右侧斜坡 x=96..226 横穿短绳却抓不住。先下跳，再沿底层回中绳。
+-- 20/35 时抵达绳底恰逢续盾。原生只消费按下边沿，同一拍撤下再按不会触发第二次跳跃。
+do
+    local a = setup()
+    assert(not a.page(questions[2][1]))
+    a.q.coupons, a.c.x, a.c.y, a.c.action_idle = 20, -438, 121, false
+    assert(not a.step() and not a.jump and a.dir == "up")
+    a.c.action_idle = true
+    assert(not a.step() and a.jump)
+    -- 即使更新延迟，下一拍仍要完整放键；保持上方向，等角色实际离地或重试。
+    assert(not a.step(0.6) and not a.jump and a.dir == "up")
+    assert(not a.step(0.5) and a.jump and a.dir == "up")
+    a.c.on_ground, a.c.y = false, 55
+    assert(not a.step() and not a.jump and a.dir == "up")
+    a.c.x, a.c.on_rope = -437, true
+    assert(not a.step() and not a.jump and a.dir == "up" and a.q.coupons == 20)
+end
+
+-- 实测右侧斜坡 x=96..226 横穿短绳却抓不住。先下跳到底层，再沿底层回中绳。
 e = setup()
 assert(not e.page(questions[2][1]))
 e.q.coupons = 29
@@ -377,10 +396,10 @@ local function climb(award)
             hp_source = "server_mob_hp", hp_sequence = 1, hp_percent = 100,
             attack_rect = {left = -166, right = -134, top = -932, bottom = -898}}
     end
-    a.scene.monsters[7] = {object_id = 7, template_id = 9300001, x = -240, y = -346}
     c.on_ground, c.on_rope, c.x = false, true, -437
     for y = -240, -1240, -100 do c.y = y; a.step(1) end
     assert(a.jump and a.dir == "right" and lines[1]:find("接战 台9"))
+    a.scene.monsters[7] = {object_id = 7, template_id = 9300001, x = -240, y = -346}
     c.on_ground, c.on_rope, c.x, c.y = true, false, -232, -898
     a.step(0.6)
     assert(a.attacks == 1)
@@ -452,53 +471,152 @@ for _, landing in ipairs({"fight", "empty", "unsafe"}) do
     end
 end
 
--- 近台短暂打断，绕一圈后旧评分已衰减。不能永远只试相同几个便宜的台。
+-- 上次近台掉下去，暂让期间换台；恢复后不能只因为远台没试过、怪多就绕远。
 do
     local a, fields = setup(true), require("lib.kpq.fields")
     local ctx, f = a.ctx, {book = {}, seen = {}}
-    for i, k in ipairs({1, 2, 8}) do
+    for i, k in ipairs({1, 9, 9, 9, 9, 9, 9, 9, 9, 9}) do
         local floor = fields.floors[k]
         a.scene.monsters[i] = {object_id = i, template_id = 9300001, x = floor.from, y = floor.y}
     end
-    local function visit(k, progress)
-        assert(fields.route(ctx, f, a.q) == k)
-        f.trip.landed, f.trip.air, f.trip.progress = ctx.tick.time + 2, ctx.tick.time + 3, progress
-        ctx.tick.time = ctx.tick.time + 9
-        fields.finish(ctx, f, "fall")
-        ctx.tick.time = ctx.tick.time + 23
-    end
-    visit(1, 0.05)
-    -- 路过另一处，目标消失但无收益证据，不能解除之前的受挫记录。
-    f.trip = {k = 2, start = 28, landed = 30, target = 2, loss = 0}
-    fields.finish(ctx, f, "leave")
-    assert(f.tried[1] and not f.tried[2])
-    visit(2)
-    visit(8, 2)
-    assert(not f.tried)
     assert(fields.route(ctx, f, a.q) == 1)
-    -- 一轮试完仍能重选；高风险或暂让中的候选不能借此绕过限制。
-    f.tried, f.trip = {[1] = true, [2] = true, [8] = true}, nil
-    require("lib.combat.field_yield").record(f.book, 1, ctx.tick.time,
-        {travel = 1, fight = 1, recovery = 0, loss = 80})
-    assert(fields.route(ctx, f, a.q) == 2 and not f.tried)
+    f.trip.landed, f.trip.air, ctx.tick.time = 1, 1.1, 6
+    fields.finish(ctx, f, "fall")
+    assert(fields.route(ctx, f, a.q) == 9)
+    ctx.tick.time = 17.4
+    fields.finish(ctx, f, "miss")
+    assert(fields.route(ctx, f, a.q) == 1)
+    fields.finish(ctx, f, "task")
+    ctx.tick.time = 90
+    assert(fields.route(ctx, f, a.q) == 1)
 end
 
--- 近台已试过，下一处实际候选还要十几秒。不能按已经让出的近台成本撤掉当前接战。
+-- 实测台 6 去 8.7 秒、战 44.1 秒有一份进展。去程相近、未到就失败的台不能独享两秒快打假设。
 do
     local a, fields = setup(true), require("lib.kpq.fields")
-    local ctx, f = a.ctx, {book = {}, seen = {}, tried = {[1] = true}}
-    for i, k in ipairs({1, 8, 9}) do
+    local ctx, f = a.ctx, {book = {}, seen = {}}
+    for i, k in ipairs({6, 8}) do
         local floor = fields.floors[k]
         a.scene.monsters[i] = {object_id = i, template_id = 9300001, x = floor.from, y = floor.y}
     end
+    f.trip = {k = 6, start = 0, landed = 8.7, target = 1, loss = 0, progress = 1}
+    ctx.tick.time = 52.8
+    fields.finish(ctx, f, "leave")
     assert(fields.route(ctx, f, a.q) == 8)
-    ctx.tick.time, f.trip.landed = 7, 7
-    assert(fields.engage(ctx, f, 8, a.scene.monsters[2]))
-    ctx.tick.time = 11
-    assert(fields.engage(ctx, f, 8, a.scene.monsters[2]))
-    ctx.tick.time = 21
-    assert(not fields.engage(ctx, f, 8, a.scene.monsters[2]))
-    assert(fields.route(ctx, f, a.q) == 9)
+    ctx.tick.time = 61.5
+    fields.finish(ctx, f, "miss")
+    ctx.tick.time = 72
+    assert(fields.route(ctx, f, a.q) == 6)
+    ctx.tick.time, f.trip.landed = 81, 81
+    assert(fields.engage(ctx, f, 6, a.scene.monsters[1]))
+    ctx.tick.time = 94
+    assert(fields.engage(ctx, f, 6, a.scene.monsters[1]))
+    -- 换去 8 号台还要计入上次未到的 8.7 秒：44.1 + 7.08 + 8.7。
+    ctx.tick.time = 140
+    assert(fields.engage(ctx, f, 6, a.scene.monsters[1]))
+    ctx.tick.time = 141
+    assert(not fields.engage(ctx, f, 6, a.scene.monsters[1]))
+    assert(fields.route(ctx, f, a.q) == 8)
+end
+
+-- 反复回绳的时间足以让旧风险过期，但不能因此忘记低产路线的账。
+-- 用原版三人局的实测行程固定重放；不把这个压力测试当作通关成绩。
+do
+    local a, fields = setup(true), require("lib.kpq.fields")
+    local ctx, f = a.ctx, {book = {}, seen = {}}
+    a.c.hp, a.c.max_hp, a.c.y, a.c.on_rope = 1376, 1376, -232, true
+    local samples = {
+        [1] = {1, 8.9, 5.3, 0.13, 690},
+        [2] = {2.3, 2.5, 5.5, nil, 342},
+        [3] = {5.4, 0, 0, nil, 173},
+        [4] = {6.7, 8.4, 8.4, 0.06, 512},
+        [6] = {8.9, 32, 0, 1, 1895},
+    }
+    for k in pairs(samples) do
+        local floor = fields.floors[k]
+        a.scene.monsters[#a.scene.monsters+1] = {object_id = k, template_id = 9300001, x = floor.from, y = floor.y}
+    end
+    local productive = 0
+    while ctx.tick.time < 1800 do
+        if fields.route(ctx, f, a.q) then
+            assert(fields.depart(ctx, f))
+            local v = f.trip
+            local go, fight, recovery, progress, loss = table.unpack(samples[v.k], 1, 5)
+            v.loss, v.progress = loss, progress
+            if fight > 0 then v.landed, v.target = v.start + go, v.k end
+            if recovery > 0 then v.air = v.landed + fight end
+            ctx.tick.time = v.start + go + fight + recovery
+            fields.finish(ctx, f, recovery > 0 and "fall" or fight > 0 and "leave" or "miss")
+            if v.k == 6 and v.start > 900 then productive = productive + fight end
+            if recovery == 0 then ctx.tick.time = ctx.tick.time + 6 end
+        else
+            ctx.tick.time = ctx.tick.time + 0.5
+        end
+    end
+    assert(productive > 0, "后半局应再次选择能稳定推进的平台")
+end
+
+-- 实机追 4 号台的券，爬到 -343 已被捡走。缺读不撤，确认消失后回到 1 的起跳高度。
+do
+    local a = setup()
+    assert(not a.page(questions[1][1]))
+    a.floor()
+    a.scene.drops[1].x, a.scene.drops[1].y = -651, -476
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -232, false, true
+    a.step()
+    assert(a.dir == "up" and not a.jump)
+    a.c.y, a.scene.drops, a.scene.drops_complete = -343, {}, false
+    a.step()
+    assert(a.dir == "up" and not a.jump)
+    a.scene.drops_complete, a.scene.drops = true, {{object_id = 61, x = -651, y = -476}}
+    a.step()
+    assert(a.dir == "up" and not a.jump)
+    a.scene.drops = {}
+    a.step()
+    assert(a.dir == "down" and not a.jump)
+    a.c.y = -275
+    a.step()
+    assert(a.dir == "up" and not a.jump)
+    a.c.y = -288
+    a.step()
+    assert(a.dir == "left" and a.jump and not a.state.fields.book[4])
+end
+
+-- 已知上次实际落点和回绳代价。离绳前只短等可能挤占该落点的怪，落券和借道不等。
+for _, mode in ipairs({"clear", "busy", "moving", "pickup", "unknown", "overrun", "new"}) do
+    local a = setup(mode ~= "pickup" and mode ~= "new")
+    if not a.q.is_leader then assert(not a.page(questions[1][1])) end
+    a.floor()
+    a.scene.drops = {}
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -285, false, true
+    a.step()
+    assert(a.jump and a.dir == "left")
+    a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -516, -211, true, false
+    a.step(0.6)
+    a.c.hp, a.c.on_ground = 90, false
+    a.step(0.1)
+    a.c.x, a.c.y, a.c.on_rope = -437, -285, true
+    a.step(1)
+    assert(not a.jump)
+    local m = a.scene.monsters[1]
+    m.x = -516
+    m.attack_rect.left, m.attack_rect.right = -533, -499
+    if mode == "moving" then
+        m.x, m.attack_rect.left, m.attack_rect.right, m.velocity = -576, -593, -559, {x = 100}
+    elseif mode == "pickup" then
+        a.scene.drops = {{item_id = 4001007, x = -596, y = -226, landed = true}}
+    elseif mode == "unknown" then
+        m.attack_rect = nil
+    end
+    a.step(1.9)
+    if mode ~= "pickup" and mode ~= "unknown" then
+        assert(not a.jump and not a.dir)
+        if mode == "clear" then m.x, m.attack_rect.left, m.attack_rect.right = -720, -737, -703 end
+        if mode == "overrun" then a.ctx.tick.overrun = true end
+        if mode == "new" then a.scene.drops = {{item_id = 4001007, x = -230, y = -346, landed = true}} end
+        a.step((mode == "clear" or mode == "new") and 0.1 or 1.05)
+    end
+    if mode == "new" then assert(not a.jump and a.dir == "up") else assert(a.jump and a.dir == "left") end
 end
 
 -- 奖励在落台后才读到：只认接战期间产生的贡献，不把恢复期间的新奖励算回原台。
@@ -583,6 +701,21 @@ for _, hp in ipairs({50, 100}) do
         a.step(0.6)
         assert(a.skill and not a.jump)
     end
+end
+
+-- 别的台仅用 0.2 秒打掉 1% 血，不能据此压低台 2 的生命风险。
+do
+    local a, fields = setup(), require("lib.kpq.fields")
+    local ctx, f = a.ctx, {book = {}, seen = {}}
+    a.c.y, a.c.hp, a.c.on_rope = -232, 75, true
+    require("lib.combat.field_yield").record(f.book, 2, 0, {travel = 2, fight = 1, recovery = 1, loss = 50, lost = true})
+    f.trip = {k = 1, start = 0, landed = 0, target = 1, loss = 0, progress = 0.01}
+    ctx.tick.time = 0.2
+    fields.finish(ctx, f, "leave")
+    ctx.tick.time = 0.4
+    assert(not fields.can_collect(ctx, f, 2))
+    ctx.tick.time = 61
+    assert(fields.can_collect(ctx, f, 2))
 end
 
 -- 同样的队友进展也适用于横跳决策；不跳去抢正在处理的唯一目标。
