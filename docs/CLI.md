@@ -33,7 +33,7 @@
 
 客户端镜像按 `workbench.json.ref`（默认 `main`）的已提交 SHA 及固定子模块构建或复用；GUI 运行时装配使用当前宿主启动器配套的 Compose。`build/open --ref REF` 可为本次准备或新建临时覆盖配置，`rebuild --ref REF` 省略时明确使用 `main`；默认用 `git rev-parse --verify --end-of-options` 解析本地 ref，不自动 fetch，也不写回私密配置。已有实例继续运行启动时的 CLI、内置 Lua 和原生组件，实际版本查 `status` 的 `source_revision/image/run_id`。
 
-`open` 和 `rebuild` 可附加 `--reuse-image`，例如 `workbenches/workbench dev/NAME rebuild --ref BRANCH --reuse-image`。只要该工作台现用或上次使用的 GUI 镜像仍可用，就按镜像 ID 复用，不解析所选 ref、不比较版本，也不准备桥工件。找不到该镜像时按原流程使用 ref。`rebuild` 的实际版本仍由 `data.source_revision` 报告；直接复用时 `preparation.client_image.source` 为 `workbench`。
+`open` 和 `rebuild` 可附加 `--reuse-image`，例如 `workbenches/workbench dev/NAME rebuild --ref BRANCH --reuse-image`。工作台用当前容器或上次运行记录的源码提交查找本地标签 `local/beidou-pilot-beidou:<提交>`。找到时直接使用该标签当前指向的镜像，即使重新构建后镜像 ID 已变化，也无需解析所选 ref 或准备桥工件。找不到标签时按原流程使用 ref。`rebuild` 在 `data.source_revision` 报告实际提交；直接复用时 `preparation.client_image.source` 为 `workbench`。
 
 没有目标镜像、显式桥工件或有效的目标提交桥缓存时，`build`、创建实例的 `open` 和 `rebuild` 默认查询并限时等待该提交的 Windows 桥 CI。工作台在等待、下载和重试时向标准错误输出进展；CI 终止未成功、查询失败、超过等待上限或无法下载和校验工件时，报告具体错误，镜像准备失败不会关闭运行中的旧实例。
 

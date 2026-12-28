@@ -2,8 +2,8 @@ name: beidou-pilot-web
 
 services:
   redis:
-    # Redis 8.12.0 Alpine. Only the Web backend mounts this socket; no TCP listener.
-    image: redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    # Only the Web backend mounts this socket; no TCP listener.
+    image: redis:8-alpine
     restart: unless-stopped
     network_mode: none
     read_only: true

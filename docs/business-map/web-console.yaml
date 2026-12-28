@@ -329,7 +329,7 @@ flows:
       - {id: select, kind: action, name: 选择一个工作台, summary: 默认收起命令输出和运行日志，只显示本工作台的作业摘要。, notes: 展开命令区可发令、查完整输出和退出码；运行日志展开后才读取。确认机器人会话与新鲜心跳后才开放邮箱快捷操作。}
       - {id: start, kind: action, name: 点击启动、重启或其他操作, summary: 未运行显示启动，运行中显示重启；两者都可选择本次不等待 CI。}
       - {id: prepare-kind, kind: decision, name: 本次操作需要准备镜像吗, summary: 启动和重启需要镜像；退出与其他操作不需要。}
-      - {id: reuse, kind: decision, name: 是否直接复用本工作台的镜像, summary: 取消重新构建且现用或上次使用的镜像仍存在时，直接复用，不比较所选版本。}
+      - {id: reuse, kind: decision, name: 是否按工作台的镜像标签复用, summary: 取消重新构建时，优先使用当前或上次提交标签指向的本地镜像。, notes: 同一标签重新构建后使用新镜像。找不到标签时，按所选版本准备。}
       - {id: bridge-mode, kind: decision, name: 已有目标镜像或选择不等待 CI 吗, summary: 按所选提交查找镜像；缺少镜像时按本次选择取得 Windows 桥。}
       - {id: default-bridge, kind: decision, name: 默认方式有可用的桥工件吗, summary: 校验指定工件或目标提交缓存；指定工件不匹配时明确拒绝。}
       - {id: wait-bridge, kind: decision, name: 目标提交的 Windows 桥已就绪吗, summary: 缺桥时自动显示进度并限时等待 CI；成功后下载并校验工件，下载失败可有限重试。}
@@ -344,8 +344,8 @@ flows:
       - {from: start, to: prepare-kind}
       - {from: prepare-kind, to: reuse, when: 需要准备镜像}
       - {from: prepare-kind, to: poll, when: 无需准备镜像}
-      - {from: reuse, to: launch, when: 取消重新构建且有工作台镜像}
-      - {from: reuse, to: bridge-mode, when: 勾选重新构建或没有工作台镜像}
+      - {from: reuse, to: launch, when: 取消重新构建且本地标签可用}
+      - {from: reuse, to: bridge-mode, when: 勾选重新构建或找不到本地标签}
       - {from: bridge-mode, to: launch, when: 复用目标提交的已有镜像}
       - {from: bridge-mode, to: default-bridge, when: 没有镜像且沿用默认方式}
       - {from: bridge-mode, to: local-bridge, when: 没有镜像且选择不等待 CI}

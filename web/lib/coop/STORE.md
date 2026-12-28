@@ -2,7 +2,7 @@
 
 按 [Web 手册](../../README.md) 启动整套 Compose，服务 `redis` 同时启动。Web 不等待 Redis 就绪；无需为角色设置地址、端口或密码。开发时只启动 Node，未挂载套接字即按离线运行。
 
-[Compose](../../compose.yaml) 按镜像摘要固定 Redis 8.12.0 Alpine，采用 [Redis 8 提供的 AGPLv3 许可](https://redis.io/legal/licenses/#1)。Node 客户端 `redis` 按 [锁文件](../../pnpm-lock.yaml) 安装，许可 MIT。Redis 使用 `network_mode: none`、`port 0`，不加入任一游戏或协作网络。项目私有卷 `redis-socket` 只有 Redis 和 Web 挂载，Web 只读挂载；套接字允许不同 UID 连接，访问边界是卷的挂载权限。不要把卷共享给 GUI、其他项目或不可信进程。后端通过 `BEIDOU_REDIS_SOCKET` 读取路径，默认 `/run/beidou-redis/redis.sock`，不回退到宿主 TCP 服务。
+[Compose](../../compose.yaml) 使用 `redis:8-alpine` 镜像，采用 [Redis 8 提供的 AGPLv3 许可](https://redis.io/legal/licenses/#1)。Node 客户端 `redis` 按 [锁文件](../../pnpm-lock.yaml) 安装，许可 MIT。Redis 使用 `network_mode: none`、`port 0`，不加入任一游戏或协作网络。项目私有卷 `redis-socket` 只有 Redis 和 Web 挂载，Web 只读挂载；套接字允许不同 UID 连接，访问边界是卷的挂载权限。不要把卷共享给 GUI、其他项目或不可信进程。后端通过 `BEIDOU_REDIS_SOCKET` 读取路径，默认 `/run/beidou-redis/redis.sock`，不回退到宿主 TCP 服务。
 
 ## 故障判定
 

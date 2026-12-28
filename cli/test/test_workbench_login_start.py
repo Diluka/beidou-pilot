@@ -39,14 +39,16 @@ elif a[0] == 'run' and '-d' in a:
     s['client'] = {'Id':'client', 'Image':a[-1], 'State':{'Running':True}, 'Config':{'User':'1000:1000', 'Env':env, 'Labels':labels}, 'HostConfig':{'Privileged':False, 'NetworkMode':'fixture_game', 'PortBindings':{}}}
     p.write_text(json.dumps(s))
 elif a[0] == 'compose':
-    keys = ['CLIENT_ROOT', 'CLIENT_RUNTIME_ROOT', 'BEIDOU_WINEPREFIX_HOST', 'WORKBENCH_ROOT', 'CLIENT_IMAGE_ID', 'TARGET_CONTAINER_ID', 'TARGET_NETWORK', 'TARGET_IP', 'MAPLE_LOGIN_MODE', 'CHARACTER_ID', 'WORLD_ID', 'MAPLE_INSTANCE']
+    keys = ['CLIENT_ROOT', 'CLIENT_RUNTIME_ROOT', 'BEIDOU_WINEPREFIX_HOST', 'WORKBENCH_ROOT', 'CLIENT_IMAGE', 'CLIENT_IMAGE_ID', 'TARGET_CONTAINER_ID', 'TARGET_NETWORK', 'TARGET_IP', 'MAPLE_LOGIN_MODE', 'CHARACTER_ID', 'WORLD_ID', 'MAPLE_INSTANCE']
     values = {key: os.environ[key] for key in keys}
     s['compose_env'] = values
     root = Path(values['CLIENT_ROOT'])
     (root / 'state').mkdir(parents=True)
     (root / 'state/container.json').write_text('{}')
     labels = {'beidou.workbench': values['WORKBENCH_ROOT'], 'beidou.client.root': str(root), 'beidou.client.instance': values['MAPLE_INSTANCE'], 'beidou.task': 'client-v17-maintained', 'beidou.backend': 'beidou', 'beidou.character.id': values['CHARACTER_ID']}
-    s['client'] = {'Id': 'client', 'Image': values['CLIENT_IMAGE_ID'], 'State': {'Running': True}, 'Config': {'User': '1000:1000', 'Env': ['CLIENT_ROOT=' + values['CLIENT_RUNTIME_ROOT']], 'Labels': labels}, 'HostConfig': {'Privileged': False, 'NetworkMode': 'fixture_game', 'PortBindings': {}}}
+    image = s['images'][values['CLIENT_IMAGE']]
+    labels.update(image['Config']['Labels'])
+    s['client'] = {'Id': 'client', 'Image': image['Id'], 'State': {'Running': True}, 'Config': {'User': '1000:1000', 'Env': ['CLIENT_ROOT=' + values['CLIENT_RUNTIME_ROOT']], 'Labels': labels}, 'HostConfig': {'Privileged': False, 'NetworkMode': 'fixture_game', 'PortBindings': {}}}
     p.write_text(json.dumps(s))
 elif a[0] == 'stop':
     s['client']['State'] = {'Running': False, 'Pid': 0, 'ExitCode': 0, 'FinishedAt': '2026-11-28T00:00:00Z'}
@@ -118,6 +120,10 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         state = json.loads(self.state_path.read_text())
         calls = state['calls']
         profile = next(c for c in calls if c[0] == 'run' and '--entrypoint' in c)
+        tag = f'local/beidou-pilot-beidou:{self.revision}'
+        self.assertEqual(tag, profile[profile.index('python3') + 1])
+        self.assertEqual(tag, state['compose_env']['CLIENT_IMAGE'])
+        self.assertEqual('gui-image', state['compose_env']['CLIENT_IMAGE_ID'])
         self.assertEqual(['--mode', 'account'], profile[-2:])
         client = state['client']
         self.assertEqual('account', state['compose_env']['MAPLE_LOGIN_MODE'])
@@ -183,14 +189,9 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         self.assertTrue(state['client']['State']['Running'])
         self.assertFalse(any(call[0] in ('stop', 'rm', 'compose') for call in state['calls'][calls_before:]))
 
-    def test_reuse_image_restarts_current_and_reopens_last_image_without_resolving_ref(self):
+    def test_reuse_image_follows_rebuilt_tag_for_current_and_last_run_without_resolving_ref(self):
         self.prepare(cid=True)
-        image_id = 'sha256:' + '1' * 64
-        state = json.loads(self.state_path.read_text())
-        image = state['images'][f'local/beidou-pilot-beidou:{self.revision}']
-        image['Id'] = image_id
-        state['images'][image_id] = image
-        self.state_path.write_text(json.dumps(state))
+        tag = f'local/beidou-pilot-beidou:{self.revision}'
         opened = self.invoke('open')
         self.assertEqual(0, opened.returncode, opened.stderr + opened.stdout)
         record = self.workbench / 'runtime/default/host.json'
@@ -203,30 +204,42 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         calls = json.loads(self.state_path.read_text())['calls'][count:]
         self.assertFalse(any(call[0] in ('stop', 'rm', 'compose') for call in calls))
 
+        state = json.loads(self.state_path.read_text())
+        state['images'][tag]['Id'] = 'rebuilt-image'
+        self.state_path.write_text(json.dumps(state))
         restarted = self.invoke('rebuild', '--ref', 'missing-ref', '--reuse-image', '--skip-ci')
         self.assertEqual(0, restarted.returncode, restarted.stderr + restarted.stdout)
         data = json.loads(restarted.stdout)['data']
         self.assertEqual(self.revision, data['source_revision'])
         self.assertEqual({'client_image'}, set(data['preparation']))
         self.assertEqual('workbench', data['preparation']['client_image']['source'])
+        self.assertEqual(tag, data['preparation']['client_image']['tag'])
+        self.assertEqual('rebuilt-image', json.loads(record.read_text())['image'])
+        self.assertFalse(data['previous_instance']['matches_prepared_image'])
         self.assertNotEqual(first_run, json.loads(record.read_text())['run_id'])
         calls = json.loads(self.state_path.read_text())['calls'][count:]
-        self.assertEqual([['image', 'inspect', image_id]], [call for call in calls if call[0] == 'image'])
+        self.assertEqual([['image', 'inspect', tag]], [call for call in calls if call[0] == 'image'])
         self.assertFalse(any(call[0] == 'build' for call in calls))
 
         closed = self.invoke('close')
         self.assertEqual(0, closed.returncode, closed.stderr + closed.stdout)
+        state = json.loads(self.state_path.read_text())
+        state['images'][tag]['Id'] = 'recreated-image'
+        self.state_path.write_text(json.dumps(state))
         reopened = self.invoke('open', '--ref', 'missing-ref', '--reuse-image')
         self.assertEqual(0, reopened.returncode, reopened.stderr + reopened.stdout)
-        self.assertEqual(image_id, json.loads(record.read_text())['image'])
+        self.assertEqual('recreated-image', json.loads(record.read_text())['image'])
 
     def test_reuse_image_falls_back_to_selected_ref_if_recorded_image_is_missing(self):
         self.prepare(cid=True)
         record = self.workbench / 'runtime/default/host.json'
         record.parent.mkdir(parents=True)
-        record.write_text(json.dumps({'image': 'sha256:' + '2' * 64, 'run_id': '20261128T010203.123456789Z'}))
+        record.write_text(json.dumps({'image': 'sha256:' + '2' * 64, 'source_revision': 'a' * 40,
+                                      'run_id': '20261128T010203.123456789Z'}))
         opened = self.invoke('open', '--ref', self.revision, '--reuse-image')
         self.assertEqual(0, opened.returncode, opened.stderr + opened.stdout)
+        calls = json.loads(self.state_path.read_text())['calls']
+        self.assertIn(['image', 'inspect', 'local/beidou-pilot-beidou:' + 'a' * 40], calls)
         self.assertEqual('gui-image', json.loads(record.read_text())['image'])
 
     def test_gui_account_start_and_repeat_preserve_instance(self):

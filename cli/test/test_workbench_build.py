@@ -46,7 +46,7 @@ elif args[0] == "build":
                             "manifest": json.loads(manifest_path.read_text()) if manifest_path.exists() else None}
     path.write_text(json.dumps(state))
 elif args[0] == "run":
-    print(json.dumps(next(image["manifest"] for image in state["images"].values() if image["Id"] == args[-2])))
+    print(json.dumps(state["images"][args[-2]]["manifest"]))
 else:
     print("unexpected Docker operation: " + repr(args), file=sys.stderr)
     sys.exit(99)

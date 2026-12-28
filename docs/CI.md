@@ -37,8 +37,8 @@ bash bot/test/run.sh
 ```bash
 mkdir -p tmp/ci-reproduction
 workbenches/workbench dev/NAME build > tmp/ci-reproduction/build.json
-image=$(jq -er .data.image tmp/ci-reproduction/build.json)
-docker run --rm --entrypoint beidou-pilot "$image" --help
+image_tag=$(jq -er .data.preparation.client_image.tag tmp/ci-reproduction/build.json)
+docker run --rm --pull never --entrypoint beidou-pilot "$image_tag" --help
 ```
 
 镜像构建不连接游戏服。CI job 内部直接使用 `docker/gui/Dockerfile`；工作台通过 `build` 使用选定的 Git 提交。打包检查显式选择 `beidou-pilot` 帮助入口。

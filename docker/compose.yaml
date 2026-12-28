@@ -3,7 +3,7 @@ name: beidou-pilot-gui
 services:
   client:
     container_name: ${CLIENT_CONTAINER_NAME:?需要实例专属容器名}
-    image: ${CLIENT_IMAGE:?需要启动器选择的固定版本 GUI 镜像}
+    image: ${CLIENT_IMAGE:?需要启动器选择的 GUI 镜像标签}
     build:
       context: ..
       dockerfile: docker/gui/Dockerfile
