@@ -45,6 +45,8 @@ end
 function M.step(ctx, s, q)
     local g, t = ctx.game, ctx.tick.time
     local c, p, scene = g.character, g.player, g.scene
+    local stopped = s.stopped
+    s.stopped = nil
     p.move(nil)
     p.jump(false)
     p.pickup(false)
@@ -99,7 +101,19 @@ function M.step(ctx, s, q)
     local function align(tx, margin)
         local dx = tx - x
         if math.abs(dx) <= margin then return math.abs(vx) < 4 end
-        if dx * vx <= 0 or math.abs(dx) >= 15 or math.abs(vx) < 15 then p.move(dx > 0 and "right" or "left") end
+        local dir = dx > 0 and "right" or "left"
+        -- 实机曾持右不走近五分钟。同拍松开再按不会产生边沿；连续停在同处只松一次。
+        if c.action_idle and vx == 0 and pose.update_id then
+            if not stopped or stopped.x ~= x or stopped.y ~= y or stopped.dir ~= dir then
+                stopped = { x = x, y = y, dir = dir, since = t, update = pose.update_id }
+            elseif not stopped.release and t - stopped.since >= 2 and pose.update_id > stopped.update then
+                stopped.release = t
+                g.log(("废都末关行走停滞 %s (%d,%d)，松开方向"):format(dir, x, y))
+            end
+            s.stopped = stopped
+            if stopped.release and t - stopped.release < 0.2 then return false end
+        end
+        if dx * vx <= 0 or math.abs(dx) >= 15 or math.abs(vx) < 15 then p.move(dir) end
         return false
     end
     local function portal(tx)

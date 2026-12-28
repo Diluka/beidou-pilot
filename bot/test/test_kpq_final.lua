@@ -148,6 +148,36 @@ for _, party in ipairs({
     assert(step(288, -2715) == "gathered" and not input.dir and not input.pick and not input.skill)
 end
 
+-- 实机带两张证去下一层：平地上持续右行却停在 x=163，动作空闲且物理步正常更新。
+do
+    s, q = { pending = { [3] = true } }, { passes = 2 }
+    c.physics.update_id = 56279
+    at(163, -1455, "right")
+    at(163, -1455, "right", 2.1) -- 不能用同一物理样本判断停滞。
+    c.physics.update_id = 56351
+    at(163, -1455, nil)
+    assert(not input.pick and not input.skill and #calls == 0)
+    c.physics.update_id = 56354
+    at(163, -1455, nil)
+    c.physics.update_id = 56359
+    at(163, -1455, "right", 0.15)
+    c.physics.update_id = 56429
+    at(163, -1455, "right", 2.1) -- 同一段停滞不循环脉冲。
+    c.physics.update_id = 56490
+    at(354, -1455, "right", 2.1) -- 有进展不松键。
+    c.action_idle = false
+    at(354, -1455, "right", 2.1)
+    c.action_idle, c.physics.update_id = true, 56496
+    at(354, -1455, "right")
+    c.physics.update_id = 56566
+    at(354, -1455, nil, 2.1)
+    -- 原地有证出现，重新决策而非无条件重放右键。
+    scene.drops = { { item_id = 4001008, x = 354, y = -1455, landed = true } }
+    at(354, -1455, nil)
+    assert(input.pick and not input.jump and #calls == 0)
+    c.physics.update_id, scene.drops = nil, {}
+end
+
 -- 提前召回也不能忽略仍在下层的证、活怪；离开视野后继续补查，直到在该层确认清空。
 s, q = {}, { returning = true, passes = 0 }
 scene.drops = { { item_id = 4001008, x = 145, y = -435, landed = true } }
