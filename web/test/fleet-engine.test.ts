@@ -411,6 +411,46 @@ test("面板区分未启动、在线、心跳过期与已停止；仅输出当�
   for (const bot of r.bots) assert.equal(wire(bot).phase, "release");
 });
 
+test("队名优先用队长工作台，即使队长未狩猎；外部队长只取同图可见名称", t => {
+  const r = new Replay(t);
+  const [a, b] = r.bots;
+  b.c.eligible = false;
+  b.c.reason = "not_hunting";
+  r.publish(0);
+  const view = () => fleetView(r.root, "dev", r.now);
+  function publish(bot: Role, leader: number, change = {}) {
+    const runtime = join(bot.dir, "../runtime/default");
+    const bridge = join(runtime, "run-1/runtime/bridge");
+    mkdirSync(bridge, { recursive: true });
+    const id = bot.c.character_id;
+    writeFileSync(join(runtime, "host.json"), JSON.stringify({ run_id: "run-1", character_id: id }));
+    writeFileSync(join(bridge, "state.json"), JSON.stringify({
+      run_id: "run-1", ready: true, observed_at_ms: r.now,
+      character: { id, party: { status: "joined", id: 7, generation: bot.c.party_generation, leader_id: leader, member_ids: [1, 2, 3] } },
+      players: [{ character_id: 2, name: "二号角色" }, { character_id: 3, name: "外部队长" }], ...change,
+    }));
+  }
+  assert.deepEqual(view().partyNames, {});
+  publish(a, 2);
+  publish(b, 2);
+  const current = view();
+  assert.deepEqual(current.partyNames, { 7: "角色2" });
+  assert.deepEqual(current.groups[0].candidates, [a.id]);
+  assert.equal(current.bots[1].partyId, 7);
+  assert.equal(current.bots[1].reason, "not_hunting");
+  assert.doesNotMatch(JSON.stringify(current), /run-1|二号角色|外部队长|member_ids/);
+  publish(a, 3);
+  assert.deepEqual(view().partyNames, {});
+  publish(b, 3);
+  assert.deepEqual(view().partyNames, { 7: "外部队长" });
+  publish(a, 3, { players: [] });
+  publish(b, 3, { observed_at_ms: r.now - 1001 });
+  assert.deepEqual(view().partyNames, {});
+  publish(a, 1, { run_id: "old" });
+  publish(b, 4);
+  assert.deepEqual(view().partyNames, {});
+});
+
 test("状态查询复核落盘心跳和已确认的保守租期", (t) => {
   const r = new Replay(t);
   const state = r.attach();

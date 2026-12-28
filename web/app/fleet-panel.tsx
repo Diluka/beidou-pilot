@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { TacticsPanel } from "./tactics-panel";
 import { fleetExpired, useCoopView } from "./use-coop-view";
 import type { FleetView } from "@/lib/fleet-view";
 
 type Group = FleetView["groups"][number];
+type PartyTab = number | "other";
 const services = {
   online: "心跳正常", stopped: "已停止", stale: "心跳过期", absent: "暂无心跳", error: "服务异常",
 };
@@ -52,12 +53,12 @@ export default function FleetPanel({ environment, roles, selectedId }: {
   if (!expired && previous !== current) setPrevious(current);
   const fleet = expired ? previous : current;
   const online = !expired && fleet?.service === "online";
-  const groups = fleet?.groups ?? [];
-  const stable = groups.filter((group) => group.phase === "steady").length;
+  const allGroups = fleet?.groups ?? [];
   const bots = new Map(fleet?.bots.map((bot) => [bot.id, bot]));
   const workbenches = new Map(roles.map((role) => [role.id, role]));
-  const grouped = new Set(groups.flatMap((group) => group.candidates));
-  const others: string[] = [], excluded: string[] = [];
+  const grouped = new Map(allGroups.flatMap(group => group.candidates.map(id => [id, group.partyId] as const)));
+  const parties = new Set(allGroups.map(group => group.partyId));
+  const others: string[] = [], unassigned: string[] = [];
   const ids = new Set<string>();
   if (selectedId) ids.add(selectedId);
   workbenches.forEach((role) => ids.add(role.id));
@@ -65,14 +66,28 @@ export default function FleetPanel({ environment, roles, selectedId }: {
   ids.forEach((id) => {
     if (grouped.has(id)) return;
     const bot = bots.get(id);
-    if (id === selectedId || workbenches.get(id)?.running || (bot && bot.reason !== "observation_stale")) excluded.push(id);
+    if (bot?.partyId != null) parties.add(bot.partyId);
+    else if (id === selectedId || workbenches.get(id)?.running || (bot && bot.reason !== "observation_stale")) unassigned.push(id);
     else others.push(id);
   });
 
+  const panelId = useId();
+  const tabs: PartyTab[] = Array.from(parties).sort((a, b) => a - b);
+  if (unassigned.length || others.length) tabs.push("other");
+  const [choice, setChoice] = useState<{ selectedId: string; tab: PartyTab } | null>(null);
+  const manual = choice?.selectedId === selectedId && tabs.includes(choice.tab) ? choice : null;
+  if (fleet && choice && !manual) setChoice(null);
+  const active = manual?.tab ?? grouped.get(selectedId) ?? bots.get(selectedId)?.partyId ??
+    (workbenches.get(selectedId)?.running ? "other" : tabs[0]);
+  const groups = allGroups.filter(group => group.partyId === active);
+  const stable = groups.filter(group => group.phase === "steady").length;
+  const idle = !parties.size ? "暂无协同组" : active === "other" ? "未分组" : "本队未参与协同";
+  const excluded = active === "other" ? unassigned : Array.from(ids).filter(id => !grouped.has(id) && bots.get(id)?.partyId === active);
+
   function member(id: string, group?: Group) {
     const bot = bots.get(id);
-    const confirmed = online && group && ["attaching", "activating", "positioning", "steady"].includes(group.phase)
-      && bot?.result ? bot : null;
+    const confirmed = online && group && bot?.partyId === group.partyId && bot.mapId === group.mapId &&
+      ["attaching", "activating", "positioning", "steady"].includes(group.phase) && bot.result ? bot : null;
     const band = confirmed?.band;
     const role = workbenches.get(id);
     return (
@@ -101,12 +116,32 @@ export default function FleetPanel({ environment, roles, selectedId }: {
           <span className={`pill ${online ? "online" : ""}`}>{expired ? "等待刷新" : services[fleet.service]}</span>
           <span className="fleet-age">{expired ? "状态已过期" : fleet.ageMs !== null ? `上次心跳 ${elapsed(fleet.ageMs)}前` : ""}</span>
           {fleet.owner && <span>{online ? "运行方" : "上次运行方"}：{fleet.owner === "web" ? "Web" : "CLI"}</span>}
-          <strong className="fleet-state" data-steady={online && stable > 0}>{!online ? "协同状态未知" : !groups.length ? "暂无协同组"
+          <strong className="fleet-state" data-steady={online && stable > 0}>{!online ? "协同状态未知" : !groups.length ? idle
             : groups.length === 1 ? phases[groups[0].phase] : stable ? `${stable} / ${groups.length} 组稳定协同`
             : `${groups.length} 组均未稳定`}</strong>
         </> : open && <span role="status">{typeof status === "string" ? status : "正在读取…"}</span>}
       </summary>
-      {fleet && <div className="fleet-body">
+      {fleet && parties.size > 0 && <div className="command-tabs fleet-tabs" role="tablist" aria-label="协调器队伍"
+        onKeyDown={event => {
+          const index = tabs.indexOf(active);
+          const next = event.key === "ArrowRight" ? (index + 1) % tabs.length
+            : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
+            : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1;
+          if (next < 0) return;
+          event.preventDefault();
+          setChoice({ selectedId, tab: tabs[next] });
+          event.currentTarget.querySelectorAll("button")[next].focus();
+        }}>
+        {tabs.map(tab => (
+          <button type="button" role="tab" key={tab} id={`${panelId}-${tab}`} aria-controls={panelId}
+            className={active === tab ? "active" : ""} aria-selected={active === tab} tabIndex={active === tab ? 0 : -1}
+            onClick={() => setChoice({ selectedId, tab })}>
+            {tab === "other" ? "未分组" : fleet.partyNames[tab] ?? `队伍 #${tab}`}
+          </button>
+        ))}
+      </div>}
+      {fleet && <div className="fleet-body" id={panelId} role={parties.size ? "tabpanel" : undefined}
+        aria-labelledby={parties.size ? `${panelId}-${active}` : undefined}>
         {fleet.error && <p className="hint warning">{fleet.error}</p>}
         {groups.map((group) => {
           const team = (online || expired) && fleet.tactics?.find(t => t.partyId === group.partyId && t.mapId === group.mapId);
@@ -133,8 +168,8 @@ export default function FleetPanel({ environment, roles, selectedId }: {
           <strong>未参与 · {excluded.length} 人</strong>
           <ul>{excluded.map((id) => member(id))}</ul>
         </section>}
-        {!groups.length && !excluded.length && <p>暂无参与协同的机器人。</p>}
-        {others.length > 0 && <details>
+        {!parties.size && !excluded.length && <p>暂无参与协同的机器人。</p>}
+        {active === "other" && others.length > 0 && <details>
           <summary>其他工作台 · {others.length}</summary>
           <ul>{others.map((id) => member(id))}</ul>
         </details>}

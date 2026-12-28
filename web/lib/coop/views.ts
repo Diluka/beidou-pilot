@@ -55,7 +55,7 @@ function fleet(environment: WorkbenchEnvironment, version: number, root = reposi
     console.error(`[botfleet:${environment}] 快照读取失败`, error);
     data = {
       environment, service: "error", ageMs: null, validForMs: 0,
-      owner: null, error: "无法核实协调状态，请检查状态文件或目录权限。", groups: [], bots: [],
+      owner: null, error: "无法核实协调状态，请检查状态文件或目录权限。", groups: [], bots: [], partyNames: {},
     };
   }
   if (data.service === "online" && data.owner === "web") {

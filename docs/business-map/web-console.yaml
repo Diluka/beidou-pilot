@@ -119,7 +119,8 @@ nodes:
     anchors:
       - {kind: file, value: web/server.mjs, description: Web 服务启动后自动分别协调常驻服和开发服，切换或关闭网页不影响运行。}
       - {kind: file, value: web/lib/fleet/worker.ts, description: 每区独立发现角色、持锁和重试，无合格队伍时待命。}
-      - {kind: file, value: web/app/fleet-panel.tsx, description: 按当前分区展示心跳、分组、主区及未参与的原因。}
+      - {kind: file, value: web/app/fleet-panel.tsx, description: 在当前分区按队伍切换标签，只展示所选队伍的各地图协同和未参与原因。}
+      - {kind: file, value: web/lib/coop/bindings.ts, description: 从当前客户端的队伍观察核对队长，不按候选顺序猜测。}
       - {kind: file, value: web/app/tactics-panel.tsx, description: 对照各战术的共同覆盖和收益，按当前名册选择偏好。}
       - {kind: file, value: web/lib/fleet/status.ts, description: 只报告可核实的当前状态，过期或历史分配不算正在协同。}
   - id: web-console.build-proxy
@@ -225,8 +226,9 @@ flows:
     name: 协调器｜确认的是建议还是硬分区
     scenario: web-console.coordinator
     summary: 服务在线不代表已协同。自动建议核对本轮确认，硬分区还要核对到位。
-    startsAt: heartbeat
+    startsAt: party
     steps:
+      - {id: party, kind: action, name: 按队长名切换队伍, summary: 每队一页，同队按地图分组，未确认归属的工作台单列。, notes: 优先打开所选角色所在队伍。标签沿用队长工作台名，外部队长可用同图角色名，无法确认时显示队号。切换标签不改变分工。}
       - {id: heartbeat, kind: decision, name: 当前分区的协调服务在线吗, summary: 两区随 Web 服务自动运行，页面只查看所选分区的心跳。}
       - {id: offline, kind: outcome, name: 没有可信的实时分区, summary: 分清未启动、停止、心跳过期与读取失败，不沿用旧范围。}
       - {id: policy, kind: decision, name: 查看自动分工或手动指定战术, summary: 查看建议范围和调整原因。确认建议不代表入区。, notes: 新队伍默认自动。全员支持时只建议换场方向，旧端混队保持原分区。先用等宽积累基线，再按实收、压力、可达性及往返成本评估。手选固定等宽或经验优先执行硬范围，自由则撤约。建议与硬分区切换时重新签约并分开评价，旧名册不能改新队伍。}
@@ -235,6 +237,7 @@ flows:
       - {id: reason, kind: outcome, name: 查看未参与或等待的原因, summary: 区分主控观察过期、未组队、人数不足、正在入区和已解除。}
       - {id: active, kind: outcome, name: 查看各自的建议或责任区, summary: 区分建议已确认和分区已到位，核对本轮范围和续租次数。}
     transitions:
+      - {from: party, to: heartbeat}
       - {from: heartbeat, to: offline, when: 未在线或无法确认}
       - {from: heartbeat, to: policy, when: 心跳有效}
       - {from: policy, to: free, when: 当前队伍选择自由行动且解除完成}

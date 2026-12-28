@@ -3,6 +3,7 @@ import fs from "node:fs";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { positiveInt32, validGeneration } from "../quick-actions.ts";
 import { seesOnce } from "./advice.ts";
 import { validBattlefield, validIntent, validSupport, type BotSource, type CoopMessage } from "./protocol.ts";
 
@@ -27,6 +28,28 @@ function publication(file: string) {
   } catch (error) {
     if (!(error instanceof SyntaxError || (error as NodeJS.ErrnoException).code)) throw error;
   }
+}
+
+// The coordination sample has a roster, but no captain. Only the current
+// client's party observation can name one, even for bots not hunting.
+export function readFleetParty(root: string, id: string, now: number) {
+  const runtime = path.join(root, "private/workbenches", id, "runtime/default");
+  const host = publication(path.join(runtime, "host.json"))?.data;
+  if (!host || typeof host.run_id !== "string" || !/^[a-zA-Z0-9][\w.-]*$/.test(host.run_id) ||
+      !positiveInt32(host.character_id)) return;
+  const native = publication(path.join(runtime, host.run_id, "runtime/bridge/state.json"))?.data;
+  if (!native || native.run_id !== host.run_id || native.ready !== true ||
+      typeof native.observed_at_ms !== "number" || native.observed_at_ms > now || now - native.observed_at_ms > 1000 ||
+      !fields(native.character) || native.character.id !== host.character_id) return;
+  const party = native.character.party;
+  if (!fields(party) || party.status !== "joined" || !positiveInt32(party.id) || !validGeneration(party.generation) ||
+      !positiveInt32(party.leader_id) || !Array.isArray(party.member_ids) || party.member_ids.length > 6 ||
+      !party.member_ids.every(positiveInt32) || new Set(party.member_ids).size !== party.member_ids.length ||
+      !party.member_ids.includes(host.character_id) || !party.member_ids.includes(party.leader_id)) return;
+  const visible = Array.isArray(native.players) ? native.players.filter(fields).filter(p => p.character_id === party.leader_id) : [];
+  const name = visible.length === 1 ? visible[0].name : null;
+  return { characterId: host.character_id, partyId: party.id, generation: party.generation,
+    leaderId: party.leader_id, leaderName: typeof name === "string" ? name.trim() : "" };
 }
 
 export function botNetwork(request: IncomingMessage) {
