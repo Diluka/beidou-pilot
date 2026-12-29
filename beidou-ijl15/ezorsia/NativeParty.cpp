@@ -180,6 +180,10 @@ MapleControl::Value Character(std::uint32_t cid) {
     return party.Character(cid);
 }
 
+std::uint64_t Generation() {
+    return party.Generation();
+}
+
 const MapleControl::Value& Receipt() {
     return receipt;
 }

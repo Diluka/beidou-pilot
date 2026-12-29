@@ -2863,7 +2863,8 @@ void ChatSessions() {
     class ChatBoundary final : public NativeBoundary {
     public:
         Value inbox = Value::Array();
-        int polls = 0, drops = 0;
+        Value receipts = Value::Array();
+        int polls = 0, drops = 0, sentReads = 0;
         std::vector<std::pair<std::string, std::string>> sent;
         std::vector<std::uint32_t> channels;
 
@@ -2872,9 +2873,15 @@ void ChatSessions() {
             return std::exchange(inbox, Value::Array());
         }
 
+        Value SentChat() override {
+            ++sentReads;
+            return std::exchange(receipts, Value::Array());
+        }
+
         void ReleaseChat() override {
             ++drops;
             inbox = Value::Array();
+            receipts = Value::Array();
         }
 
         Value ChatInfo() const override {
@@ -2905,17 +2912,23 @@ void ChatSessions() {
         if c.tick.index == 1 then
             assert(not pcall(function() c.chat = {} end))
             assert(not pcall(function() chat.poll = nil end))
+            local denied, reason = chat.sent()
+            assert(denied == nil and reason == "chat_busy")
             assert(#chat.poll() == 0)
+            assert(chat.sent(1) == nil and #chat.sent() == 0)
             assert(c.plugins.start("chat:child", "function main(c) assert(c.chat == nil); return 'done' end"))
             -- Retained callbacks must not reach native I/O when the VM is closed.
             c.state.guard = setmetatable({}, {__gc=function()
-                chat.party("outside main"); chat.change_channel(4); chat.poll()
+                chat.party("outside main"); chat.change_channel(4); chat.poll(); chat.sent()
             end})
         else
             local batch = assert(chat.poll())
             assert(#batch == 2 and batch[1].id == "b" and batch[2].id == "a")
             assert(batch[1].sender == "队友" and batch[1].text == "消息" and batch[1].channel == "party")
             assert(batch[1].bytes == 4 and batch[1].created_ms == 1800000000123 and batch[2].channel == "whisper")
+            local receipts = assert(chat.sent())
+            assert(#receipts == 1 and receipts[1].target == "队友" and receipts[1].text == "收到")
+            assert(#chat.sent() == 0)
             assert(#chat.poll() == 0)
         end
     end)lua"));
@@ -2924,9 +2937,12 @@ void ChatSessions() {
         local batch, err = chat.poll()
         if c.tick.index == 3 then
             assert(#batch == 0 and err == nil, "unread messages must not carry over")
+            assert(#chat.sent() == 0)
             return "done"
         end
         assert(batch == nil and err == "chat_busy")
+        local denied, reason = chat.sent()
+        assert(denied == nil and reason == "chat_busy")
         if c.tick.index == 2 then return end
         local info = assert(chat.info())
         assert(info.map_name == "村庄" and info.channel == 3 and info.exp_required == 1000)
@@ -2949,6 +2965,7 @@ void ChatSessions() {
                                     {"bytes", 4},
                                     {"created_ms", 1800000000123LL}}));
     native.inbox.Add(Value::Object({{"id", "a"}, {"channel", "whisper"}}));
+    native.receipts.Add(Value::Object({{"target", "队友"}, {"text", "收到"}}));
     Step(native, runtime);
     StatusIs(runtime, "receiver", "running");
     StatusIs(runtime, "sender", "running");
@@ -2956,9 +2973,11 @@ void ChatSessions() {
     StatusIs(runtime, "chat:child", "completed");
     Check(native.drops == 0, "non-receiving session must not drop chat");
     native.inbox.Add(Value::Object({{"id", "unread"}}));
+    native.receipts.Add(Value::Object({{"id", "unread_sent"}}));
     runtime.Cancel("receiver", "handoff");
     StatusIs(runtime, "receiver", "cancelled", "handoff");
     Check(native.drops == 1 && native.polls == 3, "cancel releases reception and closes access outside main");
+    Check(native.sentReads == 3, "only valid calls by the receiver reach sent history");
     Check(native.sent == decltype(native.sent){{"队友", "收到"}, {"", "就绪"}, {"", "失败"}}
               && native.channels == std::vector<std::uint32_t>{1, 20, 3},
           "non-owner can send UTF-8 and request one-based channels exactly once");

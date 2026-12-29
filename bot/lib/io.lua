@@ -382,6 +382,12 @@ function M.publish(ctx, world, now, mode)
         uptime_s = now - (ctx.state and ctx.state.started_at or now),
     }
     local root = root_for(ctx)
+    if mode == "agent" and ctx.state then
+        status.chat_actor = {
+            name = character.name, level = character.level, job = character.job,
+            enabled = ctx.state.chat_enabled == true,
+        }
+    end
     if mode == "agent" and status.coordination and ctx.state.support_activity then
         local sample = ctx.state.coordination
         status.support = support.local_state(ctx, world, sample)

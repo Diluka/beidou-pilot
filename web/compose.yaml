@@ -38,6 +38,8 @@ services:
     user: "${BEIDOU_UID:?设置运行用户 UID}:${BEIDOU_GID:?设置运行用户 GID}"
     group_add:
       - "${DOCKER_GID:?设置 Docker socket 的宿主 GID}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       BEIDOU_REPOSITORY_ROOT: "${BEIDOU_REPOSITORY_ROOT:?设置 beidou-pilot 主检出绝对路径}"
       BEIDOU_WEB_TOKEN_FILE: /run/secrets/beidou-web-token
@@ -46,6 +48,11 @@ services:
       BEIDOU_COOP_PREFIX: "${BEIDOU_COOP_PREFIX:-beidou-coop}"
       BEIDOU_COOP_DEV_NET: "${BEIDOU_COOP_DEV_NET:-10.251.240}"
       BEIDOU_COOP_LIVE_NET: "${BEIDOU_COOP_LIVE_NET:-10.251.241}"
+      BEIDOU_CHAT_ENVIRONMENTS: "${BEIDOU_CHAT_ENVIRONMENTS:-}"
+      BEIDOU_CHAT_BASE_URL: "${BEIDOU_CHAT_BASE_URL:-}"
+      BEIDOU_CHAT_API_KEY: "${BEIDOU_CHAT_API_KEY:-}"
+      BEIDOU_CHAT_MODEL: "${BEIDOU_CHAT_MODEL:-}"
+      BEIDOU_CHAT_REASONING: "${BEIDOU_CHAT_REASONING:-}"
       GH_TOKEN_FILE: /run/secrets/beidou-github-token
       HTTP_PROXY: "${BEIDOU_BUILD_HTTP_PROXY:-}"
       HTTPS_PROXY: "${BEIDOU_BUILD_HTTPS_PROXY:-}"

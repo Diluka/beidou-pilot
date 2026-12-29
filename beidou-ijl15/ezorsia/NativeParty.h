@@ -64,6 +64,7 @@ struct Request {
 void OnPacket(const unsigned char* data, std::size_t size);
 void Tick(const MapleControl::State& state, const std::string& directory, const std::string& run, std::uint64_t now);
 MapleControl::Value Character(std::uint32_t cid);
+std::uint64_t Generation();
 const MapleControl::Value& Receipt();
 
 } // namespace NativeParty

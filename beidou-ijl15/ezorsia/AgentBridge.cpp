@@ -249,6 +249,8 @@ public:
 
     MapleControl::Value PollChat() override { return BeiDouBridge::NativeChatReply::PollChat(); }
 
+    MapleControl::Value SentChat() override { return BeiDouBridge::NativeChatReply::SentChat(); }
+
     void ReleaseChat() override { BeiDouBridge::NativeChatReply::ReleaseChat(); }
 
     MapleControl::Value ChatInfo() const override { return BeiDouBridge::NativeChatReply::ChatInfo(); }

@@ -8,6 +8,7 @@
 #include "AgentBridge.h"
 #include "NativeChatQueue.h"
 #include "NativeObservation.h"
+#include "NativeParty.h"
 
 #include "../../shared/img/ImgResources.h"
 
@@ -288,13 +289,18 @@ std::string EnvironmentValue(const char* name) {
     return value;
 }
 
-void Receive(const char* channel, const std::string& sender, const std::string& text, std::size_t bytes) {
-    const auto created = NowMilliseconds();
+std::string NextChatId(std::uint64_t created) {
     static volatile LONG sequence = 0;
     const LONG next = InterlockedIncrement(&sequence);
-    const auto id = "chat_" + std::to_string(created) + "_" + std::to_string(GetCurrentProcessId()) + "_"
-                    + std::to_string(GetCurrentThreadId()) + "_" + std::to_string(next);
-    if (inbox.Receive(channel, sender, text, bytes, id, created) == Inbox::Delivery::DroppedOldest)
+    return "chat_" + std::to_string(created) + "_" + std::to_string(GetCurrentProcessId()) + "_"
+           + std::to_string(GetCurrentThreadId()) + "_" + std::to_string(next);
+}
+
+void Receive(const char* channel, const std::string& sender, const std::string& text, std::size_t bytes) {
+    const auto created = NowMilliseconds();
+    const auto id = NextChatId(created);
+    const auto generation = std::strcmp(channel, "party") == 0 ? NativeParty::Generation() : 0;
+    if (inbox.Receive(channel, sender, text, bytes, id, created, generation) == Inbox::Delivery::DroppedOldest)
         AppendLog(Timestamp() + " chat inbox full: oldest message dropped");
 }
 
@@ -660,6 +666,19 @@ MapleControl::Value PollChat() {
     return inbox.Poll();
 }
 
+MapleControl::Value SentChat() {
+    return inbox.Sent();
+}
+
+void OnChatSent(NativeChatQueue::Channel channel, const std::string& cp936Target, const std::string& cp936Text) {
+    const auto created = NowMilliseconds();
+    const auto generation = channel == NativeChatQueue::Channel::Party ? NativeParty::Generation() : 0;
+    if (inbox.RecordSent(channel, GbkToUtf8(cp936Target), GbkToUtf8(cp936Text), NextChatId(created), created,
+                         generation)
+        == Inbox::Delivery::DroppedOldest)
+        AppendLog(Timestamp() + " chat sent queue full: oldest message dropped");
+}
+
 void ReleaseChat() {
     inbox.Release();
 }
@@ -688,8 +707,15 @@ bool SendChat(const std::string& target, const std::string& text, std::string& e
         error = "chat_too_long";
         return false;
     }
-    if (target.empty() ? NativeChatQueue::Enqueue(NativeChatQueue::Channel::Party, body) : SendWhisper(name, body))
+    // The server broadcasts to the roster at dispatch, not at enqueue. Never carry a queued line into a new roster.
+    if (target.empty()) {
+        const auto generation = NativeParty::Generation();
+        if (NativeChatQueue::Enqueue(NativeChatQueue::Channel::Party, body, {},
+                                     [generation]() { return NativeParty::Generation() == generation; }))
+            return true;
+    } else if (SendWhisper(name, body)) {
         return true;
+    }
     error = "chat_queue_full";
     return false;
 }

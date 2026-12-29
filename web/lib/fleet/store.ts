@@ -122,6 +122,43 @@ export class FleetStore {
     return path.join(this.workbenches, name, "bot");
   }
 
+  // Keep chat separate from coordination and action files. Never use a name supplied by a request.
+  chat(bot: string) {
+    const folder = this.folder(bot);
+    if (!regularDirectory(folder)) return;
+    const state = path.join(folder, "state.json");
+    if (!fs.lstatSync(state, { throwIfNoEntry: false })?.isFile()) return;
+    const config = path.join(folder, "director.conf");
+    function slotBase(slot: number) {
+      if (!Number.isInteger(slot) || slot < 1 || slot > 8) throw new RangeError("聊天槽位无效");
+      return path.join(folder, `director${slot}`);
+    }
+    return {
+      state: read(state),
+      configure(content?: string) {
+        const stat = fs.lstatSync(config, { throwIfNoEntry: false });
+        if (stat && !stat.isFile()) return false;
+        if (content !== undefined) replace(config, content);
+        else if (stat) fs.unlinkSync(config);
+        return true;
+      },
+      take(slot: number) {
+        const file = `${slotBase(slot)}.request`;
+        if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return;
+        const request = read(file);
+        if (request) fs.unlinkSync(file);
+        return request?.content;
+      },
+      deliver(slot: number, content: string) {
+        const base = slotBase(slot);
+        if (fs.lstatSync(`${base}.request`, { throwIfNoEntry: false }) ||
+            fs.lstatSync(`${base}.reply`, { throwIfNoEntry: false })) return false;
+        replace(`${base}.reply`, content);
+        return true;
+      },
+    };
+  }
+
   observe(bot: string, previous: Sample | undefined, now: number): Sample | undefined {
     let state: unknown, stamp: number;
     try {

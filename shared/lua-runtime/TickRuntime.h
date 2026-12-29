@@ -31,6 +31,8 @@ public:
     // null means unsupported. Drop unread messages when the owning session ends.
     virtual Value PollChat() { return {}; }
 
+    virtual Value SentChat() { return {}; }
+
     virtual void ReleaseChat() {}
 
     virtual Value ChatInfo() const { return {}; }

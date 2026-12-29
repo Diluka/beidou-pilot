@@ -5,6 +5,7 @@ import { Worker } from "node:worker_threads";
 import next from "next";
 import { WebSocket, WebSocketServer } from "ws";
 import { botNetwork } from "./lib/coop/bindings.ts";
+import { chatConfig } from "./lib/coop/chat-config.ts";
 import { attachGateway, socketPath } from "./lib/coop/gateway.ts";
 import { createRuntime } from "./lib/coop/runtime.ts";
 import { createInputReleaseTracker } from "./lib/rfb-input.mjs";
@@ -18,6 +19,9 @@ if (!repositoryRoot) throw new Error("BEIDOU_REPOSITORY_ROOT 未配置。");
 
 const app = next({ dev: false, hostname: listenHost, port: listenPort });
 await app.prepare();
+// Pass credentials only to opted-in workers, never to spawned workbench jobs.
+const chat = { dev: chatConfig("dev", process.env), live: chatConfig("live", process.env) };
+delete process.env.BEIDOU_CHAT_API_KEY;
 const handle = app.getRequestHandler();
 const sessions = new Set();
 const webSocketServer = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
@@ -205,7 +209,7 @@ const coordinators = new Set();
 function startCoordinator(environment) {
   if (shuttingDown) return;
   const worker = new Worker(new URL("./lib/fleet/worker.ts", import.meta.url), {
-    workerData: { root: repositoryRoot, environment },
+    workerData: { root: repositoryRoot, environment, chat: chat[environment] },
   });
   runtime.addWorker(environment, worker);
   coordinators.add(worker);

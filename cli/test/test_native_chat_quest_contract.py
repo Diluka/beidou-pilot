@@ -18,6 +18,13 @@ class NativeChatQuestContract(unittest.TestCase):
     def test_source_keeps_utf8_bom_for_msvc(self) -> None:
         self.assertTrue(SOURCE.read_bytes().startswith(b"\xef\xbb\xbf"))
 
+    def test_party_messages_keep_their_roster_until_dispatch(self) -> None:
+        # The native queue drains after Lua returns. The roster lifetime itself is exercised in party_facts_contract.
+        send = self.source.split("bool SendChat(", 1)[1].split("void OnPacket(", 1)[0]
+        self.assertIn("const auto generation = NativeParty::Generation();", send)
+        self.assertRegex(send, r"Enqueue\(NativeChatQueue::Channel::Party, body, \{\},\s*\[generation\]")
+        self.assertIn("return NativeParty::Generation() == generation;", send)
+
     def test_only_deliver_to_current_reader(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / "chat-inbox"
