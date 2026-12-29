@@ -30,6 +30,8 @@ public:
 
     bool IsCanvas() const { return present && info.type == BEIDOU_IMG_NODE_BITMAP; }
 
+    bool IsDirectory() const { return present && info.type == BEIDOU_IMG_NODE_NONE; }
+
     ImgNode operator[](const std::string& key) const {
         for (const auto& child : *this)
             if (child.name() == key) return child;

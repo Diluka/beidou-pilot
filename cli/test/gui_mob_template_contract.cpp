@@ -10,9 +10,9 @@ int main() {
     while (std::getline(std::cin, root) && std::cin >> mob.templateId) {
         std::cin.ignore();
         mob.templateKnown = mob.templateId != 0;
-        NativeObservation::ObserveMobFlight(root, monsters);
+        NativeObservation::ObserveMobTemplates(root, monsters);
         auto document = MapleControl::Value::Object();
-        mob.AddFlightFact(document);
+        mob.templateFacts.AddTo(document);
         std::cout << document.Dump() << std::endl;
     }
 }

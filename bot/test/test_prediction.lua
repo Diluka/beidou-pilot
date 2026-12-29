@@ -110,9 +110,9 @@ local expired = predict(scene, move).effects[1].targets[2]
 assert(expired.max_gain == 20 and expired.unknown == "coverage_at_arrival")
 local sample = require("lib.observation.effects").observe({ game = { world = {
     ready = true, instance_id = "local", map_id = 1, scene_generation = 1 }, character = actor,
-    scene = { monsters_complete = true, monsters = { { object_id = 1234, template_id = 3230101,
+    scene = { monsters_complete = true, monsters = { { object_id = 1234, template_id = 3230101, undead = true,
         attack_rect = ghost.attack_rect, active = true } } } }, tick = { index = 1, time = 1, script_id = "local" }
-}, { undead = { [3230101] = true } })
+})
 scene.mobs, scene.monsters_complete = sample.mobs, sample.monsters_complete
 local actual = predict(scene, cast).effects[2]
 assert(actual.eligible == 1 and actual.targets[1].object_id == 1234 and actual.max_targets == 1)

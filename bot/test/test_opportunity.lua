@@ -14,7 +14,7 @@ local function write(name, text)
     assert(out:write(text))
     assert(out:close())
 end
-write("skills.tsv", "2\t2\t0\n2301002\t30\tmpCon=24\n2301004\t20\tmpCon=20\ttime=200\tpdd=20\tmdd=20\tacc=20\teva=20\n")
+write("skills.tsv", "1\t2\n2301002\t30\tmpCon=24\n2301004\t20\tmpCon=20\ttime=200\tpdd=20\tmdd=20\tacc=20\teva=20\n")
 write("supply.tsv", "2\t2120000\t1\t0\n2000001\t100\t0\t150\t0\t0\t0\n")
 local graph = {terrain_left = 0, terrain_right = 1600, platforms = {}, walls = {}, ropes = {}, model = {stand_height = 8},
     candidates = {walk = {}, step = {}, jumpup = {}, drop = {}, rope = {}}}

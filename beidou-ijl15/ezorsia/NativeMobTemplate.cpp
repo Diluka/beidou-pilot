@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <memory>
 #include <sstream>
+#include <tuple>
 
 namespace NativeObservation {
 using BeiDouBridge::ImgNode;
@@ -23,28 +24,22 @@ static bool HasFrames(const ImgNode& action) {
     return false;
 }
 
-void ObserveMobFlight(const std::string& dataRoot, std::vector<MapleControl::Monster>& monsters) {
-    // The game update thread owns the cache. Keep only the fact, including negative and unavailable results.
+void ObserveMobTemplates(const std::string& dataRoot, std::vector<MapleControl::Monster>& monsters) {
+    // The game update thread retains only the two facts per encountered template, including unknowns.
     static std::string cachedRoot;
-    static std::map<std::uint32_t, Fact> cache;
+    static std::map<std::uint32_t, MapleControl::MonsterTemplateFacts> cache;
     if (dataRoot != cachedRoot) {
         cachedRoot = dataRoot;
         cache.clear();
     }
     for (auto& monster : monsters) {
-        monster.canFly = Fact::Unknown;
-        if (!monster.templateKnown || dataRoot.empty()) continue;
+        monster.templateFacts = {};
         auto id = monster.templateId;
-        Fact result = Fact::Unknown;
-        std::vector<Fact*> chain;
-        while (id > 0 && id <= 9999999) {
-            // An in-progress entry terminates a circular link as unknown, without recursion.
-            const auto [entry, fresh] = cache.try_emplace(id, Fact::Unknown);
-            if (!fresh) {
-                result = entry->second;
-                break;
-            }
-            chain.push_back(&entry->second);
+        if (!monster.templateKnown || dataRoot.empty() || id == 0 || id > 9999999) continue;
+        auto [entry, fresh] = cache.try_emplace(id);
+        const auto& original = entry->second;
+        std::vector<Fact*> linkedFlight;
+        while (fresh) {
             std::ostringstream name;
             name << std::setfill('0') << std::setw(7) << id << ".img";
             const auto path = (std::filesystem::u8path(dataRoot) / "Mob" / name.str()).u8string();
@@ -54,25 +49,34 @@ void ObserveMobFlight(const std::string& dataRoot, std::vector<MapleControl::Mon
             const std::unique_ptr<BeidouImgDirectory, decltype(&beidou_img_directory_close)> image(
                 opened, beidou_img_directory_close);
             const ImgNode root(image.get(), 0);
-            if (const auto link = root["info"]["link"]) {
+            const auto info = root["info"];
+            if (const auto link = info["link"]) {
                 std::string text;
                 if (!link.String(text) || text.empty() || text.size() > 7
                     || text.find_first_not_of("0123456789") != std::string::npos)
                     break;
                 id = 0;
                 for (const char digit : text) id = id * 10 + (digit - '0');
+                if (id == 0) break;
+                // Only flight follows links. A cycle hits an in-progress entry with unknown flight.
+                linkedFlight.push_back(&entry->second.canFly);
+                std::tie(entry, fresh) = cache.try_emplace(id);
                 continue;
             }
+            auto& facts = entry->second;
+            std::int64_t undead;
+            if (info.IsDirectory() && info["undead"].Integer(undead) && (undead == 0 || undead == 1))
+                facts.undead = undead == 1 ? Fact::True : Fact::False;
             // flySpeed can be absent on a flyer or present on a walking monster.
             if (const auto fly = root["fly"]) {
-                if (HasFrames(fly)) result = Fact::True;
+                if (HasFrames(fly)) facts.canFly = Fact::True;
             } else if (HasFrames(root["move"]) || HasFrames(root["jump"])) {
-                result = Fact::False;
+                facts.canFly = Fact::False;
             }
             break;
         }
-        for (auto* fact : chain) *fact = result;
-        monster.canFly = result;
+        for (auto* flight : linkedFlight) *flight = entry->second.canFly;
+        monster.templateFacts = original;
     }
 }
 }

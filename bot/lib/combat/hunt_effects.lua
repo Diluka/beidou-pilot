@@ -18,7 +18,7 @@ end
 local function available(state, path)
     if not path then return false end
     if state.effect_catalog == nil then state.effect_catalog = catalog.read(path) or false end
-    return state.effect_catalog and state.effect_catalog.undead
+    return state.effect_catalog
 end
 
 -- 只缓存技能是否有独立的攻击和非攻击分支，不缓存等级、消耗、姿态或目标。
@@ -56,7 +56,7 @@ function M.fallback(state, world, spec, character, path, reason)
                     view.projection_only, view.mob_count = true, 1
                     local targets = {}
                     for _, mob in ipairs(world.mobs or {}) do
-                        if state.effect_catalog.undead[mob.template_id] then targets[#targets + 1] = mob end
+                        if mob.undead == true then targets[#targets + 1] = mob end
                     end
                     world.mobs = targets
                     return {single = view}
@@ -126,7 +126,7 @@ local function candidates(ctx, state, source, floor, list, facing, frame)
     local ids = mixed(state, game, source)
     if #ids == 0 then return end
     if game.dialog and game.dialog.dialog_open or game.shop and game.shop.open then return nil, "dialog_open" end
-    local fact = observe(ctx, source)
+    local fact = observe(ctx)
     if not fact or not fact.monsters_complete or fact.actor ~= c.id then return end
     local scene = snapshot(ctx, fact)
     if not scene then return end
@@ -144,7 +144,7 @@ end
 
 -- 同拍的已到位投入只问原地能覆盖几只合法主攻怪；不发指令，不外传对象号。
 function M.capacity(ctx, plan, request, list)
-    if request.skill_id or request.area_skill_id or not plan.catalog or not plan.catalog.undead then return 0 end
+    if request.skill_id or request.area_skill_id or not plan.catalog then return 0 end
     local c = ctx.game.character
     if not c.skills or not c.skills_complete then return 0 end
     local facing = ctx.game.world and ctx.game.world.facing

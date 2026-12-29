@@ -12,7 +12,7 @@ local function write(name, text)
     assert(file:close())
 end
 
-write("skills.tsv", "2\t4\t0\n2301002\t30\tmpCon=24\n"
+write("skills.tsv", "1\t4\n2301002\t30\tmpCon=24\n"
     .. "2301004\t20\tmpCon=24\ttime=200\tpdd=20\tmdd=20\tacc=20\teva=20\n"
     .. "1101006\t1\tmpCon=12\ttime=46\tpad=3\tpdd=-3\n"
     .. "2311001\t3\tmpCon=15\tprop=42\n")

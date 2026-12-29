@@ -65,6 +65,17 @@ struct Character : MovableObject {
     AttackProfile attackProfile;
 };
 
+struct MonsterTemplateFacts {
+    // Animation capability, not the current airborne pose.
+    Fact canFly = Fact::Unknown;
+    Fact undead = Fact::Unknown;
+
+    void AddTo(Value& document) const {
+        if (canFly != Fact::Unknown) document["can_fly"] = canFly == Fact::True;
+        if (undead != Fact::Unknown) document["undead"] = undead == Fact::True;
+    }
+};
+
 struct Monster : MovableObject {
     std::uint32_t objectId = 0;
     std::uint32_t templateId = 0;
@@ -74,18 +85,13 @@ struct Monster : MovableObject {
     // Local controller ownership of this monster. The GUI bridge keeps it
     // report it; the original client observation leaves it unknown.
     Fact controlled = Fact::Unknown;
-    // Template capability from the client's animation resource, not the current airborne pose.
-    Fact canFly = Fact::Unknown;
+    MonsterTemplateFacts templateFacts;
     int hpPercent = 0;
     std::uint64_t hpSequence = 0; // Zero means no server HP observation for this native object.
     bool attackRectKnown = false;
     // Absolute map coordinates from the same V17 body rectangle used by the
     // original client's target selector.
     std::array<std::int32_t, 4> attackRect{};
-
-    void AddFlightFact(Value& document) const {
-        if (canFly != Fact::Unknown) document["can_fly"] = canFly == Fact::True;
-    }
 
     void AddAttackRect(Value& document) const {
         if (!attackRectKnown) return;

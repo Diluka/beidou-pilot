@@ -6,23 +6,23 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from .img_fixture import Canvas, write_img
+from .img_fixture import Canvas, Real, write_img
 
 
-class GuiMobFlight(unittest.TestCase):
+class GuiMobTemplate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        build = TemporaryDirectory(prefix="gui-mob-flight-")
+        build = TemporaryDirectory(prefix="gui-mob-template-")
         cls.addClassCleanup(build.cleanup)
-        cls.executable = Path(build.name) / "mob-flight"
+        cls.executable = Path(build.name) / "mob-template"
         subprocess.run(
             [
                 "g++",
                 "-std=c++17",
                 "-Ishared/lua-runtime",
                 "-Ibeidou-ijl15/ezorsia",
-                "cli/test/gui_mob_flight_contract.cpp",
-                "beidou-ijl15/ezorsia/NativeMobFlight.cpp",
+                "cli/test/gui_mob_template_contract.cpp",
+                "beidou-ijl15/ezorsia/NativeMobTemplate.cpp",
                 "shared/lua-runtime/Observation.cpp",
                 "shared/img/ImgResources.cpp",
                 "shared/img/ImgKeys.cpp",
@@ -71,22 +71,45 @@ class GuiMobFlight(unittest.TestCase):
         self.assertEqual(self.observe(8, 9, 10), [{"can_fly": True}] * 3)
         self.assertEqual(self.observe(0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 99), [{}] * 12)
 
-    def test_template_cache_is_scoped_to_the_current_root(self):
+    def test_only_explicit_integer_undead_flags_on_unlinked_templates(self):
+        mobs = self.root / "Mob"
+        for mid, value in enumerate((1, 0, 2, "1", Real(0)), 1):
+            write_img(mobs / f"{mid:07}.img", {"info": {"undead": value}})
+        write_img(mobs / "0000006.img", {"undead": 1})
+        write_img(mobs / "0000007.img", {"info": Canvas(1, 1, {"undead": 1})})
+        write_img(mobs / "0000008.img", {"info": {"link": 1, "undead": 1}})
+        self.assertEqual(self.observe(1, 2, 3, 4, 5, 6, 7, 8), [{"undead": True}, {"undead": False}] + [{}] * 6)
+
+    def test_only_flight_is_inherited_in_either_lookup_order(self):
+        mobs = self.root / "Mob"
+        write_img(mobs / "0000001.img", {"info": {"link": "2", "undead": 0}})
+        write_img(mobs / "0000002.img", {"info": {"link": "3"}})
+        write_img(mobs / "0000003.img", {"info": {"undead": 1}, "fly": self.frames})
+        linked = {"can_fly": True}
+        target = {"can_fly": True, "undead": True}
+        self.assertEqual(self.observe(1, 2, 3, 1), [linked, linked, target, linked])
+        self.assertEqual(self.observe(3, 1, 2, 3), [target, linked, linked, target])
+
+    def test_only_encountered_templates_are_retained_until_the_root_changes(self):
         other = self.root / "other"
         path = self.root / "Mob/0000001.img"
-        write_img(path, {"fly": self.frames})
-        write_img(other / "Mob/0000001.img", {"move": self.frames})
+        unseen = self.root / "Mob/0000002.img"
+        write_img(path, {"fly": self.frames, "info": {"undead": 0}})
+        write_img(unseen, {"info": {"undead": 0}})
+        write_img(other / "Mob/0000001.img", {"move": self.frames, "info": {"undead": 1}})
         with subprocess.Popen([self.executable], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
 
-            def read(root):
-                process.stdin.write(f"{root}\n1\n")
+            def read(root, mid=1):
+                process.stdin.write(f"{root}\n{mid}\n")
                 process.stdin.flush()
                 return json.loads(process.stdout.readline())
 
-            self.assertEqual(read(self.root), {"can_fly": True})
+            self.assertEqual(read(self.root), {"can_fly": True, "undead": False})
             write_img(path, {"jump": self.frames})
-            self.assertEqual(read(self.root), {"can_fly": True})
-            self.assertEqual(read(other), {"can_fly": False})
+            write_img(unseen, {"info": {"undead": 1}})
+            self.assertEqual(read(self.root), {"can_fly": True, "undead": False})
+            self.assertEqual(read(self.root, 2), {"undead": True})
+            self.assertEqual(read(other), {"can_fly": False, "undead": True})
             self.assertEqual(read(""), {})
             process.stdin.close()
             self.assertEqual(process.wait(timeout=10), 0)
