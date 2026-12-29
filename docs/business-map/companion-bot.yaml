@@ -31,6 +31,17 @@ nodes:
       - {kind: symbol, file: bot/lib/agent/manager.lua, value: disabled_reason, description: 对新指令、当前任务和交接后恢复的目标核对权限。}
       - {kind: symbol, file: cli/beidou_pilot/bot_management.py, value: require_management, description: 不依赖主控的快捷操作也核对本角色设置。}
       - {kind: file, value: bot/lib/io.lua, description: 随主控状态回报生效设置。}
+  - id: companion-bot.dialog-recovery
+    kind: scenario
+    name: 清理无人使用的阻塞对话
+    summary: 业务收尾失败或远控忘记关窗时，主控只结束可安全取消的对话，核实关闭后继续当前目标。
+    aliases: [残窗, 自动关窗, 远控遗留, window_blocked]
+    anchors:
+      - {kind: file, value: bot/lib/agent/dialog_recovery.lua, description: 区分正在使用与遗留的对话，等待放键，核实关窗结果。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.claim_dialog, description: 让实际运行的专用流程优先认领，未接管时仍可恢复。}
+      - {kind: file, value: bot/lib/agent/manager.lua, description: 受阻时保留收件能力，恢复时只继续有效目标。}
+      - {kind: file, value: web/lib/rfb-input.mjs, description: 区分实际键鼠操作与旁观画面。}
+      - {kind: file, value: beidou-ijl15/ezorsia/NativeTickNpc.h, description: 只允许关闭同一个聚焦对话，不代答。}
   - id: companion-bot.chat
     kind: scenario
     name: 在私聊与队聊中和机器人交流
@@ -138,6 +149,7 @@ nodes:
       - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 方向跳准备和接地助跑核对源平台；窄台按证据放键；同图快捷门冻结接近预算。}
       - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的同拍支撑段复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
 relations:
+  - {from: companion-bot.dialog-recovery, type: part_of, to: companion-bot, summary: 主控不依赖原开窗者仍在线。}
   - {from: companion-bot.kpq, type: part_of, to: companion-bot, summary: 废都专用协作由主控接管。}
   - {from: companion-bot.kpq, type: constrained_by, to: companion-bot.permissions, summary: 仅在已授权范围内行动。}
   - {from: companion-bot.permissions, type: part_of, to: companion-bot, summary: 由机器人按角色落实已保存的托管范围。}
@@ -160,6 +172,27 @@ relations:
   - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
+  - id: companion-bot.dialog-recovery.flow
+    scenario: companion-bot.dialog-recovery
+    name: 从遗留对话恢复托管
+    summary: 不重做原业务，也不接管仍在使用的窗口。停止与目标替换在等待期间仍生效。
+    startsAt: [owner]
+    steps:
+      - {id: owner, kind: decision, name: 当前业务还在使用对话吗？, summary: 先让副本交谈、交易、维护交接等专用流程处理。}
+      - {id: leave, kind: outcome, name: 交给原业务继续处理, summary: 不抢关正在使用的窗口。}
+      - {id: check, kind: decision, name: 可以安全结束这个对话吗？, summary: 让出远控输入，核对角色、场景、焦点和结束按钮。, notes: 最近 15 秒有远控操作时不抢关。旁观连接不续期。没有明确结束按钮时不选项、不确认。}
+      - {id: wait, kind: action, name: 暂停动作，记录原因并复查, summary: 继续接收控制消息。换页或换窗后重新判断。, notes: 先结算已有事务，取消过期查询和待发用卷。受阻指令不替换同拍的停止，换图不恢复旧点位。}
+      - {id: close, kind: decision, name: 只按结束，对话已消失吗？, summary: 确认执行体放键，按下前再次核对原页。派发不等于关闭。}
+      - {id: resume, kind: outcome, name: 继续最新有效目标或待命, summary: 停止或被替换的目标不会恢复。}
+    transitions:
+      - {from: owner, when: 仍在使用, to: leave}
+      - {from: owner, when: 无业务使用, to: check}
+      - {from: check, when: 仍在操作或无法确认, to: wait}
+      - {from: check, when: 已解除, to: resume}
+      - {from: check, when: 可安全取消, to: close}
+      - {from: close, when: 确认关闭, to: resume}
+      - {from: close, when: 未确认，限制重试, to: wait}
+      - {from: wait, to: owner}
   - id: companion-bot.kpq.flow
     scenario: companion-bot.kpq
     name: 与玩家或机器人队长通关废都

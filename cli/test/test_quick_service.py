@@ -100,8 +100,13 @@ class QuickServiceCase(TestCase):
         wallet = {"mesos": self.mesos, "character_id": 42, "mesos_checksum_valid": True}
         return {"dialog": self.dialog, "shop": {"open": False}, "character": wallet}[domain]
 
-    def dispatch(self, action, *, x=None, y=None, timeout=2.0):
-        self.commands.append((action, x, y))
+    def dispatch(self, action, *, x=None, y=None, timeout=2.0, dialog_seq=None):
+        if action == "close":
+            self.assertIsNone(x)
+            self.assertIsNone(y)
+            self.commands.append((action, dialog_seq, None))
+        else:
+            self.commands.append((action, x, y))
         next_page = self.pages.pop(0)
         if callable(next_page):
             next_page = next_page()

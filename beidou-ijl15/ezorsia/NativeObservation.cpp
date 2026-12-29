@@ -236,7 +236,7 @@ MapleControl::Observation WorldRoute(const std::string& dataRoot, std::int64_t s
 }
 
 void Tick(const std::string& directory, const std::string& instance, const std::string& run, std::uint64_t generation,
-          std::uint64_t sequence, const std::string& dataRoot) {
+          std::uint64_t sequence, const std::string& dataRoot, ScriptCenterMenu& menu) {
     const std::string path = directory + "\\observation-request.txt";
     const HANDLE input = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -268,6 +268,7 @@ void Tick(const std::string& directory, const std::string& instance, const std::
                                  ? BeiDouBridge::NativeRemoteAttacks::Observe(static_cast<std::uint64_t>(after))
                              : domain == "world-route" ? WorldRoute(dataRoot, start, goal)
                                                        : Collect(domain);
+    menu.Observe(domain, observation, generation, sequence);
     const auto output = Value::Object({{"protocol", 1},
                                        {"instance_id", instance},
                                        {"run_id", run},

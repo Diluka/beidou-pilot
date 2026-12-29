@@ -196,6 +196,20 @@ class BridgeContract(unittest.TestCase):
             exit_code = main(["--root", str(self.files.root), "--json", *arguments])
         return exit_code, json.loads(output.getvalue())
 
+    def test_script_center_close_binds_only_dialog_sequence(self):
+        request = self.files.directory / "script-center-action.txt"
+        for args in ({}, {"dialog_seq": 0}, {"dialog_seq": True}, {"dialog_seq": 12, "x": 40, "y": 60}):
+            with self.assertRaises(ClientError) as error:
+                self.client.script_center("close", **args)
+            self.assertEqual(error.exception.code, "invalid_script_center_request")
+        self.assertFalse(request.exists())
+        with self.assertRaises(ClientError) as error:
+            self.client.script_center("close", dialog_seq=123, timeout=0.01)
+        self.assertEqual(error.exception.code, "script_center_not_confirmed")
+        fields = request.read_text(encoding="ascii").split()
+        self.assertEqual(fields[:4], ["4", "client-1", "bridge-contract", "123"])
+        self.assertEqual(fields[6:], ["1", "4", "123"])
+
     def test_cli_copies_compiled_tick_script_and_reports_identity(self) -> None:
         def peer() -> tuple[list[str], bytes]:
             command = self.files.command()

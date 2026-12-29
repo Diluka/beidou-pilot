@@ -204,6 +204,15 @@ local function handoff(self, context, operation)
     return {kind = "yield"}
 end
 
+function M.remote_active(root)
+    -- Web 只在实际操作时续写，同一角色的多个观看窗口不阻止恢复。
+    local file, _, code = io.open(root .. "/remote-input", "r")
+    if not file then return code ~= 2 end -- 文件不存在表示尚无远控输入。
+    local last = tonumber(file:read("l"))
+    file:close()
+    return not last or os.time() - last < 15
+end
+
 -- 只有主控观察到全部子会话释放输入，才允许唤醒宿主。文件不带任何操作参数。
 function M.release(self, context, sessions)
     local action = self.handoff
@@ -222,6 +231,7 @@ function M.release(self, context, sessions)
         return
     end
     if changed then return finish(self, context, "handoff_scene_changed") end
+    if action.operation.kind == "dismiss_notice" and M.remote_active(self.root) then return end
     local waiting = context.tick.control_release_pending
     for _, entry in pairs(sessions) do
         if entry.session_id then
@@ -769,6 +779,29 @@ local function notice_page(dialog)
         and dialog.choices and #dialog.choices == 0 and dialog.lines and #dialog.lines > 0
 end
 
+-- 新出现的专用页面先给维护流程一拍认领。仅凭 NPC 编号不能一直等一个没启动的任务。
+function M.claim_dialog(self, context, dialog)
+    local guide = dialog.npc_id == 9010000 and context.agent_login and not self.pet.done
+        and config.enabled(self.root, "pet")
+    local notice = notice_page(dialog) and self.notice_generation ~= context.game.world.scene_generation
+        and (self.job or config.enabled(self.root, "travel"))
+    if not guide and not notice then return false end
+    if self.job then
+        local op = self.pet_window and self.pet_window.operation.kind
+        return notice or op == "pet_login" or op == "pet_set_login"
+    end
+    local page = dialog.dialog_address or dialog.npc_id
+    if self.suppress or self.offered_dialog == page then return false end
+    self.offered_dialog = page
+    return true
+end
+
+function M.pause_route(self)
+    if self.query then query.cancel(self.query); self.query = nil end
+    self.plan, self.scroll, self.scroll_confirmed = nil, nil, nil
+    if self.pet_window then self.pet_window.scroll = nil end
+end
+
 local function wait_dialog(self, context)
     local job, game, now = self.job, context.game, context.tick.time
     local dialog, world = game.dialog, game.world
@@ -786,8 +819,7 @@ local function wait_dialog(self, context)
         return
     end
     if not waiting then
-        if self.query then query.cancel(self.query); self.query = nil end
-        self.plan, self.scroll, self.scroll_confirmed = nil, nil, nil
+        M.pause_route(self)
         self.dialog_wait = {character = game.character.id, generation = world.scene_generation,
             map = world.map_id, since = now}
         self.report.waiting_dialog = dialog.npc_id or true

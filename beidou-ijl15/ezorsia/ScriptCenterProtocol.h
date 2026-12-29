@@ -9,7 +9,7 @@
 namespace BeiDouBridge {
 namespace ScriptCenter {
 
-enum class Action { Open, TalkMore, Click };
+enum class Action { Open, TalkMore, Click, Close };
 
 inline const char* ActionName(Action action) {
     switch (action) {
@@ -19,6 +19,8 @@ inline const char* ActionName(Action action) {
         return "talk_more";
     case Action::Click:
         return "click";
+    case Action::Close:
+        return "close";
     }
     return "unknown";
 }
@@ -37,6 +39,7 @@ struct Request {
     std::int32_t selection = -1;
     std::int32_t x = 0;
     std::int32_t y = 0;
+    std::uint64_t dialogSequence = 0;
 };
 
 enum class Status { Rejected, Sent, Unknown };
@@ -111,6 +114,7 @@ inline bool ValidRequestId(const std::string& requestId) {
 // Open:      "1 <instance> <run> <pid> <requestId> <deadline> <scene> <character>"
 // Talk more: "2 <instance> <run> <pid> <requestId> <deadline> <scene> <character> <dialogType> <choice> <selection>"
 // Click:     "3 <instance> <run> <pid> <requestId> <deadline> <scene> <character> <x> <y>"
+// Close:     "4 <instance> <run> <pid> <requestId> <deadline> <scene> <character> <dialogSeq>"
 inline bool Parse(const std::string& line, Request& request) {
     request = Request{};
     std::istringstream stream(line);
@@ -132,6 +136,12 @@ inline bool Parse(const std::string& line, Request& request) {
         request.action = Action::Click;
         std::string x, y;
         if (!(stream >> x >> y) || !ParseSigned(x, 0, 8191, request.x) || !ParseSigned(y, 0, 8191, request.y))
+            return false;
+    } else if (version == "4") {
+        request.action = Action::Close;
+        std::string sequence;
+        if (!(stream >> sequence) || !ParseUnsigned(sequence, UINT64_MAX, request.dialogSequence)
+            || !request.dialogSequence)
             return false;
     } else {
         return false;
