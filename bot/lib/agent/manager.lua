@@ -734,6 +734,8 @@ cancel_active = function(context, state, reason)
         local job = state.maintenance.job
         if job.kind == "supply" then
             io_module.event(context, "agent/supply", {status = reason or "cancelled", request_id = job.id})
+        elseif job.kind == "follow_travel" and job.previous then
+            follow.stop(context, state, reason, job.previous)
         elseif job.id then
             state.pending_moves[job.id] = {result_reason = reason or "cancelled"}
         end
@@ -1067,6 +1069,7 @@ local function handle_maintenance(context, state, result)
             if result.ok and previous.character_id == context.game.character.id then
                 follow.start(context, state, previous)
             else
+                follow.stop(context, state, result.status or "character_changed", previous)
                 chat.follow_failed(context, previous, result.status or "character_changed")
             end
         elseif previous and previous.kind == "hunt" then
@@ -1151,6 +1154,10 @@ function M.step(context, state)
         local previous = job.previous
         local reason = disabled_reason(root, previous, state)
         if reason then
+            if job.kind == "follow_travel" then
+                chat.follow_failed(context, previous, reason)
+                follow.stop(context, state, reason, previous)
+            end
             job.previous = nil
             if previous.command_id then
                 state.pending_moves[previous.request_id] = {command_id = previous.command_id, result_reason = reason}
@@ -1303,10 +1310,15 @@ function M.step(context, state)
     end
     if state.follow and not state.profession.refuge then
         local previous = state.follow.leg
-        local reason = follow.step(context, state, world, status)
+        local reason, trip = follow.step(context, state, world, status)
         if reason then
             chat.follow_failed(context, state.active_request, reason)
             cancel_active(context, state, reason)
+        elseif trip then
+            -- 沿用地图移动的用卷、放键与传送交接；只暂存跟随意图，不恢复旧路线。
+            worker.job = {kind = "follow_travel", target = trip.legs[1].to, previous = state.active_request}
+            worker.plan = trip
+            state.follow, state.active_request = nil, nil
         elseif previous and not state.follow.leg then
             cancel_goal(context, state, previous)
         end
@@ -1327,7 +1339,7 @@ function M.step(context, state)
     end
     -- 移动子段自己放键并确认已派发的门户。临时说明页不能取消整个补给目标。
     local paused, handoff = caring
-    local crossing = state.follow and state.follow.leg and state.follow.leg.target_kind == "crossing"
+    local crossing = state.follow and (state.follow.trip ~= nil or state.follow.leg and state.follow.leg.target_kind == "crossing")
     -- 故障会话保留安全保护与新指令，不让自主任务再次交出控制权。
     if not idle and not paused and not crossing
         and not (worker and (worker.job or worker.feeding or worker.gear.state.pending or worker.gear.anchor)) then

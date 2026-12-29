@@ -41,8 +41,9 @@
 
 - `lib.agent.follow` 保存持续目标，首次看见玩家后绑定角色编号。同图由 `follow` 目标复用导航与 movement，一个移动任务持续读取相符玩家的新位置。默认在同台靠近至 40 像素时停下，走远超过 80 像素再跟；距离取角色配置 `stop_distance`、`follow_distance`，须满足 `0 < stop_distance < follow_distance`，否则使用默认组合。一次到达不结束目标。跟随本身不发攻击指令。
 - 未完整观察到同图玩家时不凭缺席推断换图。完整列表连续 1 秒找不到目标，才通过 `lib.navigation.find_player` 使用原生找人邮箱。只采纳本次身份、出发图和目标都相符的结果。原生报告同图时再等最多 30 秒观察；超时、跨频道或无路时停止并说明原因。
-- 异图时只取普通门户路线的第一段，提交 `navigate/crossing`。核对过门、实际落图、场景代次和放键后重新观察，必要时再找人，不盲走旧路线。自动维护或职业交接后仅恢复匹配的跟随意图，不恢复旧找人请求或过门步骤。角色死亡时撤销跟随。
-- `targets.json` 中 `follow.request_id` 对应整次意图，`target`、`target_id`、`phase`、`reason` 可核对具体阶段。`agent/follow` 记录变化；`tracking` 表示追踪，`holding` 表示靠近后等待，`waiting_observation` 等待现场，`locating` 正在找人，`crossing` 前往下一张地图，`stopped` 已结束。内部移动段各有单独的请求号。
+- 找人只确认目标地图，不要求普通门可达。异图时用与指定地图移动相同的路线邮箱和规划器。常驻主控按现有权限、有效余额和卷轴存量比较段数，等长优先不付费；限时主控只走普通门。私聊和队聊均适用。每次只执行第一段，过门使用 `navigate/crossing`，核对实际落图、场景代次和放键后重新观察。
+- 使用回城卷或付费传送前再次定位，目标换图则丢弃旧计划。用卷须核对落点和扣卷；超级传送复用地图移动的放键、宿主交接和实价扣款核验。到中转图也重新找人，见到同一目标前不再付费传送。消费结果不明不重放。自动维护或职业交接后只恢复仍有效的跟随意图，死亡时撤销跟随。
+- `targets.json` 中 `follow.request_id` 对应整次意图，`target`、`target_id`、`phase`、`reason` 可核对具体阶段。`agent/follow` 记录变化；`tracking` 表示追踪，`holding` 表示靠近后等待，`waiting_observation` 等待现场，`locating` 正在找人，`planning` 选路，`confirming` 消费前再定位，`crossing` 过门，`teleport` 传送，`scroll` 用卷，`stopped` 已结束。内部移动段各有单独的请求号。
 
 ### 角色状态管理
 

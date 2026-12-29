@@ -541,51 +541,6 @@ const MapleControl::Value* Member(const MapleControl::Value& object, const char*
     return nullptr;
 }
 
-bool WriteFollowRoute(std::uint32_t from, std::uint32_t goal, const std::string& requestId) {
-    const std::string path = "Z:\\work\\bot\\route.follow.json";
-    const auto observation =
-        NativeObservation::WorldRoute(DataRoot(), static_cast<std::int64_t>(from), static_cast<std::int64_t>(goal));
-    if (observation.status != "ok") return false;
-    const auto* status = Member(observation.data, "status");
-    const auto* legs = Member(observation.data, "legs");
-    if (status == nullptr || status->Type() != MapleControl::Value::Kind::String || status->Text() != "ok"
-        || legs == nullptr || legs->Type() != MapleControl::Value::Kind::Array
-        || (from != goal && legs->Elements().empty()))
-        return false;
-    std::ostringstream route;
-    route << "{\"request_id\":\"" << requestId << "\",";
-    route << "\"from\":" << from << ",\"goal\":" << goal << ",\"legs\":[";
-    bool first = true;
-    for (const auto& leg : legs->Elements()) {
-        const auto* map = Member(leg, "from");
-        const auto* portal = Member(leg, "portal");
-        const auto* portalAt = Member(leg, "portal_at");
-        if (map == nullptr || portal == nullptr || portalAt == nullptr) return false;
-        if (portalAt->Elements().empty() || portalAt->Elements()[0].Elements().size() < 2) return false;
-        const auto& point = portalAt->Elements()[0].Elements();
-        if (!first) route << ",";
-        first = false;
-        route << "{\"map\":" << static_cast<std::uint32_t>(map->Number()) << ",\"portal\":\"" << portal->Text()
-              << "\",\"x\":" << static_cast<int>(point[0].Number()) << ",\"y\":" << static_cast<int>(point[1].Number())
-              << "}";
-    }
-    route << "]}";
-    const std::string temporary = path + ".tmp";
-    HANDLE file =
-        CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    const std::string content = route.str();
-    DWORD written = 0;
-    const bool complete = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr) != 0
-                          && written == content.size();
-    CloseHandle(file);
-    if (!complete || !MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        DeleteFileA(temporary.c_str());
-        return false;
-    }
-    return true;
-}
-
 // Experience needed to reach the next level (server ExpTable, V0.83). The index
 // is the current level; the server caps the requirement above level 200.
 const std::uint32_t kExpTable[] = {
@@ -754,12 +709,9 @@ void OnPacket(void* packet) {
 
 // The bot publishes a single atomic request and verifies the id, target and
 // starting map again before consuming a result. No chat or bot command is sent.
-void WriteFollowResult(const std::string& id, const std::string& target, const std::string& status,
-                       std::uint32_t from = 0, std::uint32_t goal = 0) {
+void WriteFollowResult(const std::string& content) {
     const std::string path = "Z:\\work\\bot\\follow-find.result";
     const std::string temporary = path + ".tmp";
-    std::string content = "id=" + id + "\ntarget=" + target + "\nstatus=" + status + "\n";
-    if (status == "route_ready") content += "from=" + std::to_string(from) + "\ngoal=" + std::to_string(goal) + "\n";
     HANDLE file =
         CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -802,13 +754,13 @@ void PollFollowRequest() {
     const std::string targetGbk = Utf8ToGbk(target);
     const std::uint32_t map = AgentBridge::CurrentMapId();
     if (targetGbk.empty() || GbkToUtf8(targetGbk) != target || map == 0) {
-        if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "invalid");
+        if (FollowRequestActive(id, target)) WriteFollowResult(FollowFindProtocol::Result(request, "invalid"));
     } else if (findFlight.pending) {
-        if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "busy");
+        if (FollowRequestActive(id, target)) WriteFollowResult(FollowFindProtocol::Result(request, "busy"));
     } else if (!FollowRequestActive(id, target)) {
         return;
     } else if (!findFlight.Begin(targetGbk, now)) {
-        if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "uncertain");
+        if (FollowRequestActive(id, target)) WriteFollowResult(FollowFindProtocol::Result(request, "uncertain"));
     } else {
         const auto generation = findFlight.generation;
         if (!NativeChatQueue::Enqueue(
@@ -825,7 +777,7 @@ void PollFollowRequest() {
                     if (findFlight.pending && findFlight.generation == generation) findFlight.sent = true;
                 })) {
             findFlight.Finish(false);
-            if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "send_failed");
+            if (FollowRequestActive(id, target)) WriteFollowResult(FollowFindProtocol::Result(request, "send_failed"));
         } else {
             pendingFind = request;
             followRequestMap = map;
@@ -846,30 +798,16 @@ void Tick() {
     const auto now = GetTickCount64();
     if (findFlight.Expired(now)) {
         findFlight.Finish(true, now);
-        if (FollowRequestActive(id, target)) WriteFollowResult(id, target, "timeout_or_offline");
+        if (FollowRequestActive(id, target))
+            WriteFollowResult(FollowFindProtocol::Result(pendingFind, "timeout_or_offline"));
         return;
     }
     // HandleLocationResult already checked the response name and actual dispatch.
     if (!findResultReady) return;
     findFlight.Finish(false);
-    if (!FollowRequestActive(id, target)) return;
-    const std::uint32_t currentMap = AgentBridge::CurrentMapId();
-    const char* status = "invalid";
-    if (currentMap == followRequestMap) {
-        if (findResultType == 1) {
-            if (findResultField == currentMap)
-                status = "same_map";
-            else
-                status = WriteFollowRoute(currentMap, findResultField, id) ? "route_ready" : "no_route";
-        } else if (findResultType == 3)
-            status = "different_channel";
-        else if (findResultType == 2)
-            status = "cash_shop";
-        else if (findResultType == 0)
-            status = "itc";
-    }
     if (FollowRequestActive(id, target) && AgentBridge::CurrentMapId() == followRequestMap)
-        WriteFollowResult(id, target, status, currentMap, findResultField);
+        WriteFollowResult(
+            FollowFindProtocol::LocationResult(pendingFind, followRequestMap, findResultType, findResultField));
 }
 
 } // namespace NativeChatReply

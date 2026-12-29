@@ -66,11 +66,15 @@ nodes:
   - id: companion-bot.follow
     kind: scenario
     name: 持续跟随指定角色
-    summary: 跟随默认选择发令者，指定姓名则跟随另一个角色。同图持续追踪，离图后在同频道通过普通门户寻找。停顿恢复时重查目标和落点，已派发的门不重按。
+    summary: 跟随默认选择发令者，指定姓名则跟随另一个角色。同图持续追踪，离图后先确认同频道目标地图，再按通用交通规则选择下一段。每次到图重新找人。
     aliases: ["#跟随", "#follow", 指定玩家, 跨图跟随]
     anchors:
       - {kind: file, value: bot/lib/agent/chat.lua, description: 从私聊或队聊中选出要跟随的角色。}
-      - {kind: file, value: bot/lib/agent/follow.lua, description: 核对角色身份和找人结果，选择同图跟随或单段过门。}
+      - {kind: file, value: bot/lib/agent/follow.lua, description: 核对角色身份和找人结果，选择同图跟随或跨图行程。}
+      - {kind: file, value: bot/lib/navigation/route.lua, description: 比较普通门、已授权的传送和回城卷。}
+      - {kind: file, value: bot/lib/agent/maintenance.lua, description: 与地图移动共用选路和消费交接，按实际结果恢复跟随。}
+      - {kind: file, value: bot/lib/terrain.lua, description: 前往出口时按实时运动属性、飞行净空和落台余量判断能否跨过深落差。}
+      - {kind: file, value: bot/lib/movement/edges.lua, description: 核实助跑速度，深落远跳持续同向，实际落在目标平台才推进。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 接受跟随、改目标和停止请求。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 跟进同图角色，靠近时放键，过门后确认落点。}
   - id: companion-bot.travel-defense
@@ -278,8 +282,9 @@ flows:
       - {id: target, kind: action, name: 确定跟随对象, summary: 不带名字用发令者，带名字只用指定角色。}
       - {id: observe, kind: decision, name: 目标还在当前地图吗？, summary: 按姓名核对角色，首次看见后同时核对角色编号。}
       - {id: track, kind: action, name: 靠近并保持距离, summary: 靠近后放键，目标走远再跟上，不因一次到达而结束。}
-      - {id: locate, kind: decision, name: 能在同频道找到普通门户路线吗？, summary: 完整观察确认离图后查找本次目标，拒绝旧回信。}
-      - {id: cross, kind: decision, name: 已从指定门户到达下一图吗？, summary: 核对实际落点并放键。换图后重新寻找目标。}
+      - {id: locate, kind: decision, name: 能确认同频道的目标地图吗？, summary: 完整观察确认离图后查找本次目标，拒绝旧回信。}
+      - {id: plan, kind: decision, name: 哪条获准路线最短？, summary: 与指定地图移动共用普通门、回城卷和传送规则。等长优先不花金币。}
+      - {id: cross, kind: decision, name: 本段是否已到下一图？, summary: 核对实际落点与消费结果，换图后重新找人。结果不明不重复消费。, notes: 消费前再次定位，目标换图则放弃原计划。与目标重逢前最多付费传送一次。步行去出口时，跨过深落差须核实助跑、净空与落地支撑，不能把有门当作已经能走到门口。}
       - {id: wait, kind: action, name: 放键等待观察, summary: 看不到完整现场时不使用旧坐标。}
       - {id: end, kind: outcome, name: 停止本次跟随, summary: 失败向发令者说明原因。停止或换目标时撤销旧指令。}
     transitions:
@@ -290,8 +295,10 @@ flows:
       - {from: wait, to: observe}
       - {from: observe, when: 确认不在本图, to: locate}
       - {from: locate, when: 目标同图或重新可见, to: observe}
-      - {from: locate, when: 路线有效, to: cross}
-      - {from: locate, when: 跨图关闭、离线、跨频道或无路, to: end}
+      - {from: locate, when: 已定位到其他地图, to: plan}
+      - {from: locate, when: 跨图关闭、离线或跨频道, to: end}
+      - {from: plan, when: 选定下一段, to: cross}
+      - {from: plan, when: 没有可用路线, to: end}
       - {from: cross, when: 到达, to: observe}
       - {from: cross, when: 失败或未确认, to: end}
       - {from: observe, when: 停止、替换或身份不符, to: end}

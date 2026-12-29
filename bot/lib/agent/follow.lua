@@ -2,6 +2,8 @@
 local config = require("lib.config")
 local defaults = require("defaults")
 local find = require("lib.navigation.find_player")
+local routes = require("lib.navigation.query")
+local maintenance = require("lib.agent.maintenance")
 local io_module = require("lib.io")
 local protocol = require("lib.agent.protocol")
 local M = {}
@@ -38,11 +40,16 @@ end
 
 function M.withdraw(job)
     if job.query then find.cancel(job.query) end
+    if job.trip and job.trip.query then routes.cancel(job.trip.query) end
+    job.trip = nil
     job.query, job.missing_at, job.same_map_at = nil, nil, nil
 end
 
-function M.stop(context, state, reason)
-    M.withdraw(state.follow)
+function M.stop(context, state, reason, suspended)
+    if state.follow then M.withdraw(state.follow) end
+    if suspended and not state.follow_report then
+        state.follow_report = {request_id = suspended.request_id, target = suspended.target, target_id = suspended.target_id}
+    end
     state.follow = nil
     phase(context, state, "stopped", reason)
 end
@@ -93,17 +100,20 @@ function M.step(context, state, world, status)
     end
     if changed then
         M.withdraw(job)
+        report.goal = nil
         job.leg, leg = nil, nil
         job.map_id, job.generation, report.map_id = world.map_id, world.scene_generation, world.map_id
     end
 
     if player then
         M.withdraw(job)
+        report.goal = nil
         if not player.character_id or not player.x or not player.y then
             phase(context, state, "waiting_observation")
             return
         end
-        request.regroup = nil
+        -- 中转后只有亲眼重新见到同一个人，才结束这次追赶的付费限制。
+        request.regroup, request.no_teleport = nil, nil
         request.target_id, report.target_id = player.character_id, player.character_id
         if not leg then
             leg = new_leg(context, state, "follow", world)
@@ -144,26 +154,48 @@ function M.step(context, state, world, status)
     end
     job.leg = nil
     if not config.enabled(context.state.bot_root, "travel") then return "travel_disabled" end
-    if not job.query then
+    if not job.trip and not job.query then
         local query, reason = find.new(context, request.target)
         if not query then return reason end
         job.query = query
         phase(context, state, "locating")
         return
     end
-    local next_map, reason = find.poll(context, job.query)
+    if job.query then
+        local goal, reason = find.poll(context, job.query)
+        if reason == "pending" then return end
+        job.query = nil
+        if reason == "same_map" then
+            job.trip, job.same_map_at, report.goal = nil, now, nil
+            phase(context, state, "waiting_observation")
+            return
+        end
+        if not goal then return reason end
+        if job.trip and goal == job.trip.target then
+            -- 路线查询期间目标可能已离开。只有消费前的第二次定位一致才交接。
+            local plan = job.trip.plan
+            phase(context, state, plan.legs[1].kind)
+            return nil, plan
+        end
+        job.trip, report.goal = {target = goal}, goal
+        phase(context, state, "planning")
+    end
+    local trip = job.trip
+    local plan, reason = maintenance.plan_trip(state.maintenance, context, trip, trip.target, request.no_teleport)
     if reason == "pending" then return end
-    job.query, job.missing_at = nil, nil
-    if reason == "same_map" then
-        job.same_map_at = now
-        phase(context, state, "waiting_observation")
+    if not plan then return reason end
+    local next_leg = plan.legs[1]
+    if next_leg.kind ~= "portal" then
+        local query, why = find.new(context, request.target)
+        if not query then return why end
+        job.query, trip.plan = query, plan
+        phase(context, state, "confirming")
         return
     end
-    if not next_map then return reason end
+    job.trip, job.missing_at = nil, nil
     leg = new_leg(context, state, "navigate", world)
-    leg.target_kind, leg.target_map_id, leg.portal = "crossing", next_map.target_map_id, next_map.portal
-    leg.x, leg.y = next_map.x, next_map.y
-    report.goal = next_map.goal
+    leg.target_kind, leg.target_map_id, leg.portal = "crossing", next_leg.to, next_leg.portal
+    leg.x, leg.y = next_leg.portal_at[1][1], next_leg.portal_at[1][2]
     phase(context, state, "crossing")
 end
 
