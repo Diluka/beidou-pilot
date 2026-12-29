@@ -657,6 +657,14 @@ def start_default_bot(
                 raise ClientError("agent_resume_invalid", "交接待命只能由原编排器单独启动。")
             require_workflow_character((state.get("character") or {}).get("id"))
             extra["handoff_idle"] = idle
+            # 监督进程已复核原交接。待命只传失败通知的收件人，不传可恢复的任务或路线。
+            script = state.get("script")
+            if idle == "teleport" and script and is_agent_manager(script, package_root):
+                match script.get("return_value"):
+                    case {
+                        "resume": {"kind": "follow_travel", "previous": {"sender": str(sender), "target": str(target)}}
+                    }:
+                        extra["stopped_follow"] = {"sender": sender, "target": target}
         if resume:
             payload = json.loads(resume)
             if not isinstance(payload, dict) or not os.environ.get(TOKEN_ENV) or seconds is not None:

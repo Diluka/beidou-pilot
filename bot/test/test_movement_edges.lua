@@ -85,6 +85,57 @@ assert(status == "done", "horizontal_jump should land on target: " .. tostring(r
 assert(player.jumps == 1, "horizontal_jump should jump exactly once")
 assert(state.phase == "done")
 
+-- #986: integrate ordinary V17 air steps from the captured launch. Do not snap
+-- to the native steering point or declare a landing without observing contact.
+do
+    local fixture = dofile("bot/test/fixtures/map_103020000.lua")
+    local forest = assert(require("lib.movement.graph").build(fixture, fixture.map_id))
+    local function approach(speed)
+        local path = assert(terrain.plan(forest, 6, 1, {speed=speed, max_jump_height=77.00625,
+            current_attributes=true, allow_overhead_drop=true, allow_walkoff_drop=true}))
+        local bridge = path[1]
+        assert(bridge.kind == "horizontal_jump" and bridge.to == 1)
+        local c = {x=bridge.directional_launch.start_x, y=335, on_ground=true}
+        local p = new_player()
+        local s = edges.new(bridge, forest, c, 0)
+        assert(edges.step(s, 0, c, p, 0) == "running")
+        assert(edges.step(s, 0.15, c, p, 0) == "running")
+        assert(edges.step(s, 0.18, c, p, 0) == "running" and p.last_direction == "left")
+        c.x = 3577
+        return s, c, p
+    end
+    for _, speed in ipairs({125, 175}) do
+        local s, c, p = approach(speed)
+        assert(edges.step(s, 1, c, p, -speed) == "running" and p.jumps == 1)
+        c.on_ground, c.y = false, c.y - 1
+        local vy = -555
+        for step = 1, 40 do
+            assert(p.last_direction == "left")
+            local next_vy = math.min(vy + 60, 670)
+            c.y, c.x = c.y + (vy + next_vy) * 0.015, c.x - speed * 0.03
+            vy = next_vy
+            if c.y >= 575 then
+                assert(c.x < s.edge.destination and terrain.platform_at(forest, c.x, 575, 0) == 1)
+                c.y, c.on_ground = 575, true
+            end
+            local result = edges.step(s, 1 + step * 0.03, c, p, -speed)
+            if c.on_ground then assert(result == "done"); break end
+            assert(result == "running")
+        end
+        assert(s.phase == "done" and p.jumps == 1 and not p.jump_held and not p.last_direction)
+    end
+    local s, c, p = approach(125)
+    local result, failure = edges.step(s, 1, c, p, -50)
+    assert(result == "failed" and failure == "runup_unavailable" and p.jumps == 0 and not p.last_direction)
+    s, c, p = approach(125)
+    assert(edges.step(s, 1, c, p, -125) == "running" and p.jumps == 1)
+    c.on_ground = false
+    assert(edges.step(s, 1.1, c, p, -125) == "running")
+    c.on_ground = true
+    result, failure = edges.step(s, 1.2, c, p, 0)
+    assert(result == "failed" and failure == "landing_mismatch" and not p.jump_held and not p.last_direction)
+end
+
 -- 1b) 空中越过落点后只松手，不反向拉回，避免轻功速度下左右摇摆。
 do
     local over_character = {x = edge.destination + 20, y = 64, on_ground = false, on_rope = false, hp = 100}

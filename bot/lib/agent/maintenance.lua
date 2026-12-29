@@ -105,6 +105,9 @@ function M.allowed(self)
     if not job then return true end
     local op = self.handoff and self.handoff.operation or self.pet_window and self.pet_window.operation
     if op and op.kind == "teleport" and not config.enabled(root, "paid_travel") then return false end
+    if job.kind == "follow_travel" then
+        return job.previous ~= nil and config.enabled(root, "party") and config.enabled(root, "travel")
+    end
     if job.kind == "move" or job.kind == "notice" then return config.enabled(root, "travel") end
     if job.kind == "revive_return" then return config.enabled(root, "return_trip") and config.enabled(root, "hunt") end
     if job.kind == "potion" then return pet.allowed(root, job.request.kind) end
@@ -121,7 +124,18 @@ function M.allowed(self)
     return true
 end
 
+-- 同图超时或被新指令打断时，原生事务槽可能还没随换图释放。保留 scroll_used，不能重发。
+local function release_scroll(self, context)
+    local pending = self.scroll or self.pet_window and self.pet_window.scroll
+    if not (pending and pending.sent) then return end
+    local slot = context.game.player.status().slots.transaction
+    if slot and slot.session_id == context.tick.script_id and slot.input_action == "return_scroll" then
+        context.game.player.stop("owned")
+    end
+end
+
 function M.cancel(self, context)
+    release_scroll(self, context)
     if M.trading(self) then
         -- 取消只撤销本会话意图；若已发出而尚未确认，保留收据，不能重新下单。
         context.game.player.stop("owned")
@@ -152,7 +166,8 @@ end
 
 local function finish(self, context, reason)
     local job = self.job
-    local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe"
+    release_scroll(self, context)
+    local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe" or reason == "relocate"
         or reason == "bound" or reason == "dismissed"
     if self.query then query.cancel(self.query) end
     if job.kind == "pet" then
@@ -213,6 +228,16 @@ function M.remote_active(root)
     return not last or os.time() - last < 15
 end
 
+-- 放键或等待落地期间队友可能已经回到本图。消费前交还跟随，由它核对身份和坐标。
+local function relocate(job, scene)
+    if job.kind ~= "follow_travel" then return false end
+    if scene.players_complete ~= true or not scene.players then return true end
+    for _, player in ipairs(scene.players) do
+        if player.name == job.previous.target then return true end
+    end
+    return false
+end
+
 -- 只有主控观察到全部子会话释放输入，才允许唤醒宿主。文件不带任何操作参数。
 function M.release(self, context, sessions)
     local action = self.handoff
@@ -231,6 +256,7 @@ function M.release(self, context, sessions)
         return
     end
     if changed then return finish(self, context, "handoff_scene_changed") end
+    if relocate(self.job, game.scene) then return finish(self, context, "relocate") end
     if action.operation.kind == "dismiss_notice" and M.remote_active(self.root) then return end
     local waiting = context.tick.control_release_pending
     for _, entry in pairs(sessions) do
@@ -370,14 +396,22 @@ local function request_routes(self, context, goals, batch)
     return routes, reason
 end
 
-local function plan_route(self, game, target, options)
-    local normal = self.job.kind ~= "revive_return"
-    options.teleport_ready = normal and config.enabled(self.root, "paid_travel") and not self.job.no_teleport
+local function plan_route(self, game, target, options, no_teleport)
+    -- 限时主控没有消费交接，复活返程也只走普通门。
+    local normal = self and (not self.job or self.job.kind ~= "revive_return")
+    options.teleport_ready = normal and config.enabled(self.root, "paid_travel") and not no_teleport
     local actor = game.character
     options.mesos = actor.mesos_checksum_valid and actor.mesos or nil
-    options.scroll_count = self.report.scrolls
+    options.scroll_count = self and self.report.scrolls
     options.scrolls = normal and config.enabled(self.root, "scroll") and not self.scroll_used and scroll.edges or nil
     return route.plan(game.world.map_id, target, options)
+end
+
+-- 地图移动和跟随用同一份候选与预算。查询归发起者，换目标或换图时可独立撤销。
+function M.plan_trip(self, context, owner, target, no_teleport)
+    local routes, reason = request_routes(owner, context, {target}, false)
+    if not routes then return nil, reason end
+    return plan_route(self, context.game, target, routes[target], no_teleport)
 end
 
 local function move(self, request)
@@ -389,12 +423,8 @@ local function travel(self, context)
     local job, game = self.job, context.game
     if not M.allowed(self) then return finish(self, context, "management_disabled") end
     if not self.plan then
-        local routes, why = request_routes(self, context, {job.target}, false)
-        if not routes then
-            if why ~= "pending" then return finish(self, context, why) end
-            return
-        end
-        local plan, reason = plan_route(self, game, job.target, routes[job.target])
+        local plan, reason = M.plan_trip(self, context, self, job.target, job.no_teleport)
+        if reason == "pending" then return end
         if not plan then return finish(self, context, reason) end
         self.plan = plan
     end
@@ -427,7 +457,7 @@ local function select_shop(self, context)
     local evaluated = {}
     for _, shop in ipairs(self.catalog.shops) do
         local id = shop.map_id
-        if evaluated[id] == nil then evaluated[id] = plan_route(self, context.game, id, routes[id]) or false end
+        if evaluated[id] == nil then evaluated[id] = plan_route(self, context.game, id, routes[id], self.job.no_teleport) or false end
         shop.reachable, shop.cost = not not evaluated[id], evaluated[id] and evaluated[id].cost or nil
         shop.fare = evaluated[id] and evaluated[id].mesos or nil
     end
@@ -471,6 +501,7 @@ local function return_from_operation(self, context)
         job.no_teleport = true
         if not result.ok then return result.reason or "teleport_rejected" end
         if result.map_id ~= op.destination then return "teleport_unconfirmed" end
+        if job.kind == "follow_travel" and job.previous then job.previous.no_teleport = true end
         return
     end
     if job.kind ~= "supply" or job.npc ~= op.npc_id then return "invalid_supply_resume" end
@@ -970,15 +1001,22 @@ function M.step(self, context, status, busy, has_request, scheduler)
     if job.kind == "potion" then return handoff(self, context, job.request) end
     -- 已提交的用卷先确认落点和扣卷；未派发时可撤掉草稿，弹窗关闭后再规划。
     if self.scroll and (self.scroll.sent or not (game.dialog and game.dialog.dialog_open)) then
+        if not self.scroll.sent and relocate(job, game.scene) then return finish(self, context, "relocate") end
         local phase, result = scroll.step(self.scroll, context)
         if self.scroll.sent then self.scroll_used = true end
         if phase == "failed" then return finish(self, context, result) end
         if phase ~= "confirmed" then return end
         io_module.event(context, "agent/scroll", {before = self.scroll.before, after = result, map_id = game.world.map_id})
         self.scroll, self.report.scrolls, self.next_check = nil, result, 0
-        self.scroll_confirmed = true
         if not M.allowed(self) then return finish(self, context, "management_disabled") end
+        if job.kind == "follow_travel" then return finish(self, context, "arrived") end
+        self.scroll_confirmed = true
         if not (game.dialog and game.dialog.dialog_open) then return travel(self, context) end
+    end
+    -- 跟随只借用一个消费段。落图、被窗口打断或计划已撤销时交还找人，不能续走旧余程。
+    if job.kind == "follow_travel" then
+        if game.world.map_id == job.target then return finish(self, context, "arrived") end
+        if not self.plan or game.dialog and game.dialog.dialog_open then return finish(self, context, "relocate") end
     end
     local waiting = wait_dialog(self, context)
     if waiting then return waiting end

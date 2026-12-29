@@ -242,12 +242,18 @@ local function step_jump(state, now, character, player, velocity)
         local platform = platform_at(state.graph, character)
         if platform ~= edge.from then return fail(state, player, "source_mismatch") end
         local relative = (character.x - contract.launch_x) * state.sign
-        if relative >= -LAUNCH_WINDOW and relative <= LAUNCH_WINDOW then
+        local before = contract.carry and contract.window_before or LAUNCH_WINDOW
+        local after = contract.carry and contract.window_after or LAUNCH_WINDOW
+        if relative >= -before and relative <= after then
+            if contract.carry and (not finite(velocity) or velocity * state.sign < contract.min_speed
+                or velocity * state.sign > contract.model_speed) then
+                return fail(state, player, "runup_unavailable")
+            end
             if not player.jump() then return fail(state, player, "jump_rejected") end
             state.phase, state.phase_at = "flight", now
             state.jump_held, state.airborne = true, false
             return "running"
-        elseif relative > LAUNCH_WINDOW then
+        elseif relative > after then
             return fail(state, player, "launch_overshoot")
         end
         local direction = contract.direction or (state.sign > 0 and "right" or "left")
@@ -278,7 +284,10 @@ local function step_jump(state, now, character, player, velocity)
             local vx = velocity or 0
             -- 轻功的横向速度更大：接近小平台时先反推制动，避免冲过落点。
             local stop_distance = math.max(6, math.abs(vx) * 0.15)
-            if remaining <= 2 then
+            if state.contract and state.contract.carry then
+                -- 深落已按整段同向飞行核对支撑；不能在原生近唇引导点提前反推。
+                if not player.move(state.contract.direction) then return fail(state, player, "move_rejected") end
+            elseif remaining <= 2 then
                 release(player)
             elseif remaining <= stop_distance then
                 if not player.move(direction > 0 and "left" or "right") then

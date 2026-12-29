@@ -589,7 +589,8 @@ local function m2_edge_step(state, env, world, character, graph, edge)
                 state.plan, state.edge_index = nil, nil
                 return true
             end
-            if arrived(state, character, character.platform, state.goal_platform) then
+            -- 跨图的末跳即使正好落在门口，也要回到入口激活与换图确认流程。
+            if not state.crossing and arrived(state, character, character.platform, state.goal_platform) then
                 finish(state, env, "arrived")
                 return false
             end
@@ -1244,7 +1245,9 @@ local function tick(state, env, task)
         return true
     end
     local order
-    if params.hunt or follow or portal_pending or (ml and ml.phase == "grab_flight" and not character.on_rope) then
+    -- 长跳越过平台间隙时脚下没有投影，仍由已起跳的边保持方向、松跳并核实落台。
+    local carrying = ml and ml.phase == "flight" and ml.contract and ml.contract.carry
+    if params.hunt or follow or portal_pending or carrying or (ml and ml.phase == "grab_flight" and not character.on_rope) then
         cleanup_avoid(state, env.now) -- 等待刷新期间也要让临时禁边按时过期。
         state.x, state.y, state.platform = character.x, character.y, character.platform
         state.grounded = character.on_ground == true and character.platform ~= nil

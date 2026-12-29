@@ -9,6 +9,7 @@ import uuid
 from . import dialogs, script_center
 from .backend import Backend
 from .bot_management import bot_root, require_management
+from .bot_package import is_agent_manager
 from .bridge import BridgeClient, BridgeSnapshot, require_input_idle
 from .errors import ClientError, JsonObject
 from .teleport_catalog import destination_for
@@ -67,22 +68,33 @@ def _option(page: JsonObject, index: int) -> JsonObject:
 
 
 class _Service:
-    def __init__(self, backend: Backend, request_id: str, module: str) -> None:
+    def __init__(self, backend: Backend, request_id: str) -> None:
         self.backend = backend
         self.bot_root = bot_root(backend.root)
-        self.module = module
         self.bridge = BridgeClient(backend.root, backend.name, backend.instance)
         self.result: JsonObject = {"request_id": request_id}
         self.sent = False
         self.reward_reset_at: int | None = None
 
-    def bind(self) -> None:
+    def bind(self, module: str) -> None:
+        self.modules: tuple[str, ...] = (module,)
+        if module != "paid_travel":
+            require_management(self.bot_root, module)
         self.source = self.bridge.snapshot()
         character = self.source["character"]
         if not self.source["ready"] or not character or self.source["map_id"] is None:
             raise ClientError("character_unavailable", "当前角色或地图未知。")
         self.cid = character["id"]
         self.result.update(character_id=self.cid, before=self.source["map_id"])
+        # 传送拒绝也需携带原角色，监督进程才能核实未消费并续启主控。
+        if module == "paid_travel":
+            script = self.source.get("script")
+            # 只继承同一请求的主控交接；独立快捷传送不受上一次跟随影响。
+            if script and script["id"] == self.result["request_id"] and is_agent_manager(script):
+                match script.get("return_value"):
+                    case {"resume": {"kind": "follow_travel"}}:
+                        self.modules += ("party", "travel")
+            require_management(self.bot_root, *self.modules)
 
     def check(self, *, arrival: bool = False) -> BridgeSnapshot:
         require_input_idle(self.bridge, self.source["instance_id"], self.source["run_id"])
@@ -145,7 +157,7 @@ class _Service:
                 raise ClientError("camera_unsettled", "未确认转职前镜头停稳，未打开脚本中心。")
             previous = viewport
             time.sleep(0.2)
-        require_management(self.bot_root, self.module)
+        require_management(self.bot_root, *self.modules)
         page = cast(JsonObject, script_center.open_center(self.backend)["dialog"])
         text = _text(page)
         balance = re.findall(r"当前点券：([0-9]+)当前抵用券：[0-9]+当前信用券：[0-9]+当前金币：([0-9]+)", text)
@@ -264,7 +276,7 @@ class _Service:
             raise ClientError("reward_day_changed", "奖励即将重置或已跨日，未提交领取。")
         # 事务中途关闭托管时，不再推进菜单或提交，仍允许核实后的关窗清理。
         if commit or link is not None or button == 8193:
-            require_management(self.bot_root, self.module)
+            require_management(self.bot_root, *self.modules)
         try:
             self.bridge.script_center("click", x=x, y=y)
         except ClientError as error:
@@ -652,7 +664,7 @@ def _run(
         request_id = uuid.uuid4().hex
     elif not re.fullmatch(r"[0-9a-f]{32}", request_id):
         raise ClientError("usage", "request-id 必须是 32 位小写十六进制。")
-    service = _Service(backend, request_id, module)
+    service = _Service(backend, request_id)
     if reward:
         service.result.update(reward=reward)
     if reward in ("daily", "online"):
@@ -668,8 +680,7 @@ def _run(
     except OSError as error:
         raise ClientError("reservation_failed", "无法保留快捷服务请求号，未发送。") from error
     try:
-        require_management(service.bot_root, module)
-        service.bind()
+        service.bind(module)
         status = action(service)
     except ClientError as error:
         unknown = service.sent or error.code in _UNCONFIRMED

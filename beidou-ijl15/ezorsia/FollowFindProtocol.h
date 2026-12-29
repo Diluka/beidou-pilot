@@ -33,6 +33,20 @@ inline bool ParseIdentity(const std::string& text, Identity& value) {
 inline bool Matches(const Identity& left, const Identity& right) {
     return left.id == right.id && left.target == right.target;
 }
+inline std::string Result(const Identity& request, const std::string& status) {
+    return "id=" + request.id + "\ntarget=" + request.target + "\nstatus=" + status + "\n";
+}
+inline std::string LocationResult(const Identity& request, std::uint32_t from, unsigned char type,
+                                  std::uint32_t field) {
+    if (type == 1 && field > 0 && field < 999999999) {
+        if (field == from) return Result(request, "same_map");
+        return Result(request, "located") + "from=" + std::to_string(from) + "\ngoal=" + std::to_string(field) + "\n";
+    }
+    if (type == 3) return Result(request, "different_channel");
+    if (type == 2) return Result(request, "cash_shop");
+    if (type == 0) return Result(request, "itc");
+    return Result(request, "invalid");
+}
 inline bool CanSend(const Identity& request, const Identity& active, bool pending,
                     unsigned long long elapsed, unsigned int from, unsigned int current) {
     return pending && elapsed <= 8000 && from != 0 && from == current && Matches(request, active);

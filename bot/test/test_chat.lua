@@ -106,6 +106,7 @@ message("#停下")
 assert(tick():find("已被更新") and not state.active_request and facts["agent.goal.request"].kind == "idle")
 
 -- 同一个意图：私聊默认发令者，队聊可指向第三人，回信仍只给发令者。
+context.tick.script_id = ("a"):rep(32)
 local scene, world = context.game.scene, context.game.world
 local alice = {name="Alice", character_id=7, x=110, y=2}
 local bob = {name="Bob", character_id=8, x=210, y=2}
@@ -134,10 +135,12 @@ assert(not state.follow.query and state.active_request.target == "Bob")
 scene.players_complete = true
 tick(); tick()
 local lookup = read("follow-find.active")
-local id = assert(lookup:match("^id=([%w_-]+)\ntarget=Bob\n$"))
+assert(lookup:match("^id=([%w_-]+)\ntarget=Bob\n$"))
 assert(facts["agent.goal.cancel"].request_id == second.request_id)
-write("route.follow.json", ('{"request_id":"%s","from":100,"goal":200,"legs":[{"map":100,"portal":"east","x":8,"y":2}]}'):format(id))
-write("follow-find.result", lookup .. "status=route_ready\nfrom=100\ngoal=200\n")
+write("follow-find.result", lookup .. "status=located\nfrom=100\ngoal=200\n")
+tick()
+assert(state.follow_report.phase == "planning")
+write("agent-routes.result", read("agent-routes.request") .. "G\t200\nL\t100\t200\teast\t8,2\t\nend\n")
 tick()
 local crossing = facts["agent.goal.request"]
 assert(crossing.kind == "navigate" and crossing.target_kind == "crossing" and crossing.target_map_id == 200)
@@ -165,6 +168,109 @@ scene.players = {bob}
 assert(tick() == "" and read("queue/done/host_follow") == "ok\n" and state.follow)
 bob.character_id = 99
 assert(tick() == "" and not state.active_request and state.follow_report.reason == "target_changed")
+
+-- 同一个队聊入口，经真实的找人和行程邮箱选择旅程，只有消费、换图和外部观察由样本提供。
+do
+    local saved, config = state, read("config.conf")
+    local settings = config .. "manage_pet=0\nmanage_equip=0\nmanage_restock=0\n"
+    write("config.conf", settings)
+    context.agent_maintenance = true
+    actor.mesos, actor.mesos_checksum_valid = 800, true
+    state, scene.players = manager.new(), {}
+    local function locate(goal)
+        write("follow-find.result", read("follow-find.active") .. ("status=located\nfrom=%d\ngoal=%d\n"):format(world.map_id, goal))
+        return tick()
+    end
+    local function prepare(start)
+        world.map_id, world.scene_generation = start, world.scene_generation + 1
+        message("#跟随", "Alice", "party")
+        assert(tick():find("跟随请求已受理"))
+        tick(); locate(103000000)
+        assert(state.follow_report.phase == "planning")
+        return read("agent-routes.request") .. "G\t103000000\n"
+    end
+    local direct = "T\t103000000\t800\ttown\nend\n"
+    local last = "L\t103010000\t103000000\ttop00\t1556,307\t-2279,153\n"
+    local two = "L\t103020000\t103010000\twest00\t2412,575\t1530,1618\n" .. last
+    local function choose(start, legs)
+        write("agent-routes.result", prepare(start) .. legs .. direct)
+        return tick()
+    end
+    choose(103010000, last)
+    assert(state.follow.leg.portal == "top00" and not state.maintenance.handoff)
+    write("config.conf", settings .. "manage_paid_travel=0\n")
+    choose(103020000, two)
+    assert(state.follow.leg.portal == "west00" and not state.maintenance.handoff)
+    assert(choose(260000000, ""):find("没有可用的跨图路线"))
+    write("config.conf", settings)
+    actor.mesos = 799
+    assert(choose(260000000, ""):find("没有可用的跨图路线") and not state.maintenance.handoff)
+    actor.mesos = 800
+    prepare(260000000)
+    message("#停止"); tick()
+    assert(not io.open(root .. "/agent-routes.request") and not state.follow)
+    choose(103020000, two)
+    assert(state.follow_report.phase == "confirming" and not state.maintenance.handoff)
+    locate(101000000) -- 已换图，不可按上一目的地扣费。
+    assert(state.follow_report.goal == 101000000 and not state.maintenance.handoff)
+    choose(103020000, two); locate(103000000)
+    assert(state.maintenance.handoff.operation.destination == 103000000)
+    message("#停止"); tick()
+    assert(not state.maintenance.handoff and not state.maintenance.job and state.follow_report.phase == "stopped")
+    for _, complete in ipairs({true, false}) do
+        choose(260000000, ""); locate(103000000)
+        assert(state.maintenance.handoff)
+        scene.players_complete, scene.players = complete, complete and {alice} or {}
+        tick(); tick()
+        assert(not state.maintenance.handoff and not state.maintenance.job)
+        assert(state.follow_report.phase == (complete and "tracking" or "waiting_observation"))
+        scene.players_complete, scene.players = true, {}
+    end
+    choose(260000000, ""); locate(103000000)
+    message("#跟随 Bob"); scene.players = {bob}; tick()
+    assert(state.active_request.target == "Bob" and not state.maintenance.handoff)
+    scene.players = {}
+    choose(260000000, ""); locate(103000000)
+    local handoff = assert(state.maintenance.handoff)
+    assert(handoff.operation.kind == "teleport" and handoff.operation.destination == 103000000)
+    local old = handoff.resume.previous
+    assert(old.target == "Alice" and old.sender == "Alice" and old.character_id == actor.id)
+    world.map_id, world.scene_generation, scene.players = 103000000, world.scene_generation + 1, {alice}
+    context.tick.script_id = ("b"):rep(32)
+    context.agent_resume = {character_id=actor.id, operation=handoff.operation, resume=handoff.resume,
+        result={ok=true, status="arrived", map_id=world.map_id, scene_generation=world.scene_generation}}
+    state = manager.new()
+    tick(); tick()
+    assert(state.follow_report.request_id == old.request_id and state.follow.leg.target_id == alice.character_id)
+    local arrived = false
+    for line in read("events.jsonl"):gmatch("[^\n]+") do
+        if line:find('"type":"agent/follow_travel"',1,true) then arrived = line:find('"status":"arrived"',1,true) end
+    end
+    assert(arrived, "传送回执已确认，落图见到目标不能误记为消费前重新定位")
+    assert(not state.maintenance.handoff and not state.maintenance.job)
+    message("#停止"); tick()
+    context.agent_resume, scene.players = nil, {}
+    choose(260000000, ""); locate(103000000)
+    local paid = state.maintenance.handoff
+    world.map_id, world.scene_generation = 103000000, world.scene_generation + 1
+    context.agent_resume = {character_id=actor.id, operation=paid.operation, resume=paid.resume,
+        result={ok=true, status="arrived", map_id=world.map_id, scene_generation=world.scene_generation}}
+    state = manager.new()
+    tick(); tick(); tick(); locate(101000000)
+    write("agent-routes.result", read("agent-routes.request") .. "G\t101000000\nT\t101000000\t800\ttown\nend\n")
+    assert(tick():find("没有可用的跨图路线") and not state.maintenance.handoff, "重逢前不再扣费")
+    context.agent_resume, context.handoff_idle = nil, "teleport"
+    context.stopped_follow = {sender="Alice",target="Bob"}
+    state = manager.new()
+    assert(tick() == "Alice:已停止跟随 Bob：传送交接未完成，请核对位置和金币")
+    assert(tick() == "" and not state.active_request and not state.maintenance.job and not state.follow)
+    context.stopped_follow, context.handoff_idle = nil, nil
+    context.agent_resume, context.agent_maintenance = nil, nil
+    state, world.map_id, world.scene_generation, scene.players = saved, 200, 2, {bob}
+    actor.mesos, actor.mesos_checksum_valid = nil, nil
+    write("config.conf", config)
+end
+context.tick.script_id = "main"
 
 -- 复活只在实际确认后回复一次，不因未收到即时回执再派发。
 actor.hp = 0

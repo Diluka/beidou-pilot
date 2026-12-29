@@ -275,6 +275,20 @@ class LoginProfileContract(unittest.TestCase):
                 context = launch.call_args.kwargs["extra_context"]
                 self.assertEqual(context["handoff_idle"], "teleport")
                 self.assertNotIn("agent_resume", context)
+                self.assertNotIn("stopped_follow", context)
+                previous = {"sender": "Alice", "target": "Bob", "kind": "follow", "request_id": "old"}
+                self.files.state["script"] = {
+                    "id": "original",
+                    "status": "completed",
+                    "control_released": True,
+                    "module_root": str(bot),
+                    "modules": [{"name": "lib.agent.manager"}],
+                    "return_value": {"resume": {"kind": "follow_travel", "previous": previous}},
+                }
+                self.assertEqual(main([*command, "script", "start"]), 0)
+                context = launch.call_args.kwargs["extra_context"]
+                self.assertEqual(context["stopped_follow"], {"sender": "Alice", "target": "Bob"})
+                self.assertNotIn("agent_resume", context)
 
     def test_open_recovers_from_unanswered_stage_and_autostarts_without_replaying_selection(self) -> None:
         bot = self.root / "image" / "bot"

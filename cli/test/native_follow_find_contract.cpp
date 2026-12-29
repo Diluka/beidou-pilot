@@ -8,6 +8,15 @@ int main() {
     assert(ParseIdentity("id=run_1-2\ntarget=Owner\n", request));
     assert(ParseIdentity("target=Owner\r\nid=run_1-2\r\n", active));
     assert(Matches(request, active));
+    const std::string header = "id=run_1-2\ntarget=Owner\nstatus=";
+    assert(LocationResult(request, 100, 1, 200) == header + "located\nfrom=100\ngoal=200\n");
+    assert(LocationResult(request, 100, 1, 100) == header + "same_map\n");
+    assert(LocationResult(request, 100, 1, 0) == header + "invalid\n");
+    assert(LocationResult(request, 100, 1, 999999999) == header + "invalid\n");
+    assert(LocationResult(request, 100, 3, 200) == header + "different_channel\n");
+    assert(LocationResult(request, 100, 2, 200) == header + "cash_shop\n");
+    assert(LocationResult(request, 100, 0, 200) == header + "itc\n");
+    assert(LocationResult(request, 100, 4, 200) == header + "invalid\n");
     assert(CanSend(request, active, true, 8000, 100, 100));
     assert(!CanSend(request, active, false, 0, 100, 100));
     assert(!CanSend(request, active, true, 8001, 100, 100));

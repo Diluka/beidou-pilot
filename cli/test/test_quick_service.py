@@ -152,6 +152,55 @@ class TestQuickService(QuickServiceCase):
         self.assertEqual(len(self.commands), 3)
         self.assertEqual(self.mesos, 1200)
 
+    def follow_handoff(self, request):
+        self.state["script"] = {
+            "id": request,
+            "status": "completed",
+            "control_released": True,
+            "reason": "script_returned",
+            "return_reason": "agent_handoff",
+            "module_root": r"Z:\opt\beidou-pilot\bot",
+            "modules": [{"name": "lib.agent.manager"}],
+            "return_value": {
+                "kind": "agent_operation",
+                "operation": {"kind": "teleport", "destination": 101000000},
+                "resume": {"kind": "follow_travel"},
+            },
+        }
+        self.state["scripts"] = [self.state["script"]]
+
+    def test_follow_rechecks_party_and_travel_before_each_menu_click_and_payment(self):
+        config = self.backend.root / "bot/config.conf"
+        config.parent.mkdir()
+        for index, key in enumerate(("party", "travel")):
+            for step in (1, 2, 3):
+                with self.subTest(key=key, step=step):
+                    config.write_text("")
+                    self.state.update(map_id=100000000, scene_generation=5)
+                    self.mesos = 1200
+                    self.dialog = CLOSED
+                    self.commands.clear()
+                    request = f"{index}{step}" + "a" * 30
+                    self.follow_handoff(request)
+                    self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
+
+                    def disable(page=self.pages[step - 1], key=key):
+                        config.write_text(f"manage_{key}=0\n")
+                        return page
+
+                    self.pages[step - 1] = disable
+                    result = teleport_apply(self.backend, destination=101000000, request_id=request)
+                    self.assertEqual((result["status"], result.get("reason")), ("rejected", "management_disabled"))
+                    self.assertEqual(len(self.commands), step)
+                    self.assertEqual(self.mesos, 1200)
+
+    def test_independent_teleport_does_not_inherit_previous_follow_permissions(self):
+        self.follow_handoff("f" * 32)
+        (self.backend.root / "bot").mkdir()
+        (self.backend.root / "bot/config.conf").write_text("manage_party=0\nmanage_travel=0\n")
+        self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
+        self.assertEqual(self.apply()["status"], "arrived")
+
     def test_advance_verifies_job_and_current_menu_for_each_stage(self):
         for before, target, text in (
             (0, 100, "战士"),

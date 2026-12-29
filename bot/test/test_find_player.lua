@@ -29,15 +29,10 @@ local function start(target)
     return query, id, request
 end
 local function expect(query, wanted)
-    local leg, reason = find.poll(context, query)
-    assert(leg == nil and reason == wanted, tostring(reason) .. " ~= " .. wanted)
+    local goal, reason = find.poll(context, query)
+    assert(goal == nil and reason == wanted, tostring(reason) .. " ~= " .. wanted)
 end
-local function route(id, legs)
-    return ('{"request_id":"%s","from":100000000,"goal":104000100,"legs":[%s]}'):format(id, legs)
-end
-local receipt = "status=route_ready\nfrom=100000000\ngoal=104000100\n"
-local first = '{"map":100000000,"portal":"west00","x":-123,"y":0}'
-local second = '{"map":104000000,"portal":"east00","x":321,"y":-50}'
+local receipt = "status=located\nfrom=100000000\ngoal=104000100\n"
 local query, id, request = start("测试队友")
 expect(query, "pending")
 assert(not read("follow-find.request"), "等待时不能重新发布查询")
@@ -46,20 +41,17 @@ expect(query, "pending")
 write("follow-find.result", "id=" .. id .. "\ntarget=Other\nstatus=same_map\n")
 expect(query, "pending")
 write("follow-find.active", (request:gsub("\n", "\r\n")))
-write("route.follow.json", route(id, first .. "," .. second))
 write("follow-find.result", ((request .. receipt):gsub("\n", "\r\n")))
-local leg, reason = find.poll(context, query)
-assert(not reason and leg.map_id == 100000000 and leg.target_map_id == 104000000 and leg.goal == 104000100)
-assert(leg.portal == "west00" and leg.x == -123 and leg.y == 0)
+local goal, reason = find.poll(context, query)
+assert(not reason and goal == 104000100)
 assert(not read("follow-find.active"))
-assert(not find.poll(context, query), "已交出的门户不应重复派发")
+expect(query, "find_cancelled")
 
-local direct, next_id, header = start("测试队友")
+local next_query, next_id, header = start("测试队友")
 assert(next_id ~= id)
-expect(direct, "pending")
-write("route.follow.json", route(next_id, first) .. "\r\n")
+expect(next_query, "pending")
 write("follow-find.result", header .. receipt)
-assert(assert(find.poll(context, direct)).target_map_id == 104000100)
+assert(find.poll(context, next_query) == 104000100)
 for _, status in ipairs({"same_map", "different_channel", "timeout_or_offline", "no_route", "busy", "uncertain",
     "invalid", "send_failed", "itc", "cash_shop"}) do
     local current, _, data = start("Alice")
@@ -68,20 +60,12 @@ for _, status in ipairs({"same_map", "different_channel", "timeout_or_offline", 
     assert(not read("follow-find.active"))
 end
 
--- 同名旧回信、起点或最终图不符、门户串损坏，都不能启动移动。
+-- 只有完整、起点匹配且指向另一张有效地图的回信才能启动行程。
 for _, contents in ipairs({
-    route("old", first), route("ID", first):gsub('"from":100000000', '"from":1'),
-    route("ID", first):gsub('"goal":104000100', '"goal":2'), route("ID", second), route("ID", ""),
-    route("ID", first .. "," .. first), route("ID", first .. ",{}"), route("ID", first):sub(1, -3),
-    route("ID", first:gsub("west00", "")), route("ID", first:gsub("-123", "2147483648")),
+    "status=pending\n", "status=same_map\nstatus=invalid\n", "status=located\n", receipt .. "goal=1\n",
+    receipt:gsub("100000000", "1"), receipt:gsub("104000100", "0"), receipt:gsub("104000100", "999999999"),
+    receipt:gsub("104000100", "100000000"), "status=located\nfrom=100000000\ngoal=bad\n",
 }) do
-    local current, token, data = start("Alice")
-    write("route.follow.json", contents:gsub("ID", token))
-    write("follow-find.result", data .. receipt)
-    expect(current, "invalid_find_route")
-end
-for _, contents in ipairs({"status=pending\n", "status=same_map\nstatus=invalid\n", "status=route_ready\n",
-    receipt:gsub("100000000", "1"), receipt:gsub("104000100", "0"), "status=route_ready\nfrom=1\ngoal=2\n"}) do
     local current, _, data = start("Alice")
     write("follow-find.result", data .. contents)
     expect(current, "invalid_find_response")

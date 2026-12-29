@@ -78,6 +78,72 @@ for _,path in ipairs({forest_path,forest_safe}) do
 end
 assert(forest_rejected.count==1 and forest_rejected.first.from==13 and forest_rejected.first.to==11,
     "conservative planning still rejects the unproven 13->11 drop")
+-- #986: exercise the movement graph, not the legacy planner's whole-rope edges.
+do
+    local fixture = dofile("bot/test/fixtures/map_103020000.lua")
+    local graph = assert(require("lib.movement.graph").build(fixture, fixture.map_id))
+    local east, west = terrain.platform_at(graph, 4618, 335, 20), terrain.platform_at(graph, 2412, 575, 20)
+    assert(east == 5 and west == 3)
+    local options = {allow_overhead_drop = true, allow_walkoff_drop = true, action_penalty = 0.75,
+        current_attributes = true, blocked = {}, max_jump_height = 77.00625}
+    for _, speed in ipairs({125, 140, 160, 175}) do
+        options.speed = speed
+        for _, from in ipairs({east, west}) do
+            local to = from == east and west or east
+            options.start_x, options.goal_x = from == east and 4618 or 2412, to == east and 4618 or 2412
+            local path = assert(terrain.plan(graph, from, to, options))
+            local node, bridge = from, nil
+            for _, edge in ipairs(path) do
+                assert(edge.from == node and graph.supported_edges[edge.kind])
+                node = edge.to
+                local launch = edge.directional_launch
+                if edge.kind == "horizontal_jump" then
+                    assert(launch and not launch.unavailable and launch.start_x and launch.launch_x)
+                end
+                if edge.from == 6 and edge.to == 1 then bridge = edge end
+            end
+            assert(node == to)
+            if from == east then
+                assert(bridge and bridge.kind == "horizontal_jump" and bridge.rise == -240
+                    and bridge.directional_launch.carry and bridge.directional_launch.direction == "left")
+            else
+                assert(forest_bridge(path), "the established west-to-east bridge must remain available")
+            end
+        end
+    end
+    options.start_x, options.goal_x = 4618, 2412
+    local function rejected(label)
+        local path, reason = terrain.plan(graph, east, west, options)
+        assert(not path and reason == "no_path", label)
+    end
+    options.blocked["6:1"] = true
+    rejected("a failed bridge cannot be used again")
+    options.blocked["6:1"] = nil
+    options.speed = nil
+    rejected("do not substitute the fallback speed")
+    options.speed, options.max_jump_height = 125, nil
+    rejected("do not substitute the static jump height")
+    options.max_jump_height = 77.00625
+    -- All three obstacles are past the steering point (3522.5), but within the flight.
+    local landing, source = graph.platforms[1], graph.platforms[6]
+    local segments = landing.segments
+    landing.segments = {3490, 3549, 575, 575}
+    rejected("the native steering point alone is not a landing strip")
+    landing.segments = segments
+    local walls = graph.walls
+    graph.walls = {3460, 380, 490, table.unpack(walls)}
+    rejected("a wall in the descent must block the bridge")
+    graph.walls = walls
+    -- A new platform may supply a detour, but the direct fall cannot skip it.
+    local extra = #graph.platforms + 1
+    graph.platforms[extra] = {index=extra, left=3450, right=3470, segments={3450,3470,450,450}}
+    for _, edge in ipairs(terrain.plan(graph, east, west, options) or {}) do
+        assert(edge.from ~= 6 or edge.to ~= 1, "an intermediate platform can intercept the descent")
+    end
+    graph.platforms[extra] = nil
+    source.segments = {3561, 3584, 335, 335, 3590, 4179, 335, 335}
+    rejected("a disconnected runup cannot launch")
+end
 -- A native deep-fall candidate is not executable when a third platform at the
 -- source height intercepts the jump before the declared target.
 local market=assert(terrain.build(dofile("bot/test/fixtures/map_100030000.lua").navigation))
@@ -284,6 +350,24 @@ local function graph_for_candidate(kind, values)
     navigation.ropes = kind == "drop" and {} or synthetic.navigation.ropes
     navigation.candidates[kind] = values
     return assert(terrain.build(navigation))
+end
+
+-- 废都楼梯：P117→P111 只高 13 像素，但 x=438 是封闭台沿。可原地跳到上层 P109。
+do
+    local nav = navigation_with_platforms({
+        {index=1,left=438,right=478,open_left=false,open_right=true,segments={438,478,-465,-465}},
+        {index=2,left=361,right=426,open_left=true,open_right=true,segments={361,426,-478,-478}},
+        {index=3,left=340,right=458,open_left=true,open_right=true,segments={340,404,-502,-502,404,419,-502,-486,419,458,-486,-486}},
+    })
+    nav.walls = {438,-485,-465}
+    nav.candidates.step = {1,2,444,416,13}
+    nav.candidates.jumpup = {1,3,448,448,21}
+    local stairs = assert(terrain.build(nav))
+    local path = assert(terrain.plan(stairs, 1, 3, {start_x=438, speed=125, max_jump_height=77.00625}))
+    assert(path[1].kind == "jumpup" and path[1].to == 3)
+    for _, edge in ipairs(terrain.plan(stairs, 1, 2, {}) or {}) do
+        assert(edge.kind ~= "step" or edge.from ~= 1, "walking into a closed lip cannot reach a higher stair")
+    end
 end
 
 -- A lower platform reachable by drop must not use a cheaper rope shortcut.

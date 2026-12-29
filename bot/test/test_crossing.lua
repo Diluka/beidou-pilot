@@ -49,11 +49,18 @@ local function setup()
         scene = function() return test.scene end,
         await_vertical = function() return not test.busy end,
         velocity = function() return test.velocity or 0 end,
+        movement = function() return test.motion end,
         player = {
             status = function() return input end,
             stop = function(scope)
                 assert(scope == "owned")
                 input.moving_x, input.moving_y = nil, nil
+                input.slots.jump.input_action = nil
+                return true
+            end,
+            jump = function(pressed)
+                if pressed ~= false then test.jumps = (test.jumps or 0) + 1 end
+                input.slots.jump.input_action = pressed ~= false
                 return true
             end,
             move = function(direction, mode)
@@ -91,6 +98,8 @@ local function setup()
         assert(script.main(ctx) == true)
         assert(executor.step(state, env))
         test.goal = facts["agent.goal.status"].value
+        local movement = facts[protocol.state_topic("movement")]
+        test.movement = movement and movement.value
     end
     function test.trigger()
         test.tick()
@@ -215,5 +224,68 @@ t.tick()
 t.tick(0.2)
 t.tick()
 assert(t.up == 1 and t.goal.reason == "portal_input_failed")
+
+-- #986: start at the P6 runup of the real westbound route. Above the gap
+-- and during the descent there is no platform projection for several ticks.
+local function forest_jump(portal_x)
+    local forest = dofile("bot/test/fixtures/map_103020000.lua")
+    local s = setup()
+    s.world.map_id, s.scene.map_id, s.request.map_id = forest.map_id, forest.map_id, forest.map_id
+    s.scene.terrain.navigation = forest.navigation
+    s.portal.name, s.portal.x, s.portal.y, s.portal.target_map_id = "west00", portal_x, 575, 103010000
+    s.request.portal, s.request.x, s.request.y, s.request.target_map_id = "west00", portal_x, 575, 103010000
+    s.motion = {max_speed = 125, max_jump_height = 77.00625}
+    s.character.x, s.character.y = 3669, 335
+    s.tick(0)
+    s.tick(0.15)
+    s.tick(0.03)
+    assert(s.input.moving_x == "left")
+    s.character.x, s.velocity = 3577, -125
+    s.tick(0.82)
+    assert(s.jumps == 1 and s.input.slots.jump.input_action)
+    s.character.on_ground, s.character.x, s.character.y = false, 3573, 318
+    s.tick(0.03)
+    s.character.x, s.character.y = 3551, 262
+    s.tick(0.18)
+    assert(s.movement.phase == "executing" and s.movement.edge_phase == "flight" and not s.movement.platform)
+    assert(s.input.moving_x == "left" and s.input.slots.jump.input_action)
+    return s
+end
+
+for _, x in ipairs({2412, 3464}) do
+    t = forest_jump(x)
+    t.character.x, t.character.y = 3532, 264
+    t.tick(0.15)
+    assert(t.input.moving_x == "left" and not t.input.slots.jump.input_action)
+    t.character.x, t.character.y = 3487, 442
+    t.tick(0.36)
+    assert(t.input.moving_x == "left" and t.movement.edge_phase == "flight")
+    t.character.on_ground, t.character.x, t.character.y = true, 3464, 575
+    t.tick(0.2)
+    assert(t.jumps == 1 and not t.input.moving_x and not t.result and t.up == 0,
+        "landing is not a confirmed crossing at x=" .. x)
+    t.velocity = 0
+    if x == 2412 then
+        t.tick()
+        assert(t.input.moving_x == "left" and t.movement.platform == 1 and not t.result)
+    else
+        -- If the landing itself is the portal approach, still require a map change.
+        t.trigger()
+        t.world.map_id, t.world.scene_generation = 103010000, 2
+        t.tick()
+        t.tick()
+        assert(t.result.status == "arrived" and t.up == 1)
+    end
+end
+
+for _, cancel in ipairs({true, false}) do
+    t = forest_jump(2412)
+    if cancel then t.cancel = true else t.world.scene_generation = 2 end
+    t.tick()
+    assert(not t.input.moving_x and not t.input.slots.jump.input_action)
+    t.tick()
+    assert(t.result.reason == (cancel and "goal_cancelled" or "portal_result_unconfirmed"))
+    assert(t.up == 0 and t.jumps == 1)
+end
 
 print("navigation crossing tests passed")

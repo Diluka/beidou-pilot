@@ -16,6 +16,10 @@ test("当前战斗与跟随优先于历史狩猎；采样失效时隐藏目标�
   assert.match(view({ combat }), /当前目标.*正在攻击.*双飞斩.*蓝蜗牛.*请求攻击 6 次.*掉血 3 次/);
   const follow = { target: "Aurora", phase: "crossing", map_id: 1, goal: 100000000 };
   assert.match(view({ follow }), /跨图跟随.*Aurora.*目标地图 100000000/);
+  assert.match(view({ follow: { ...follow, phase: "planning" } }), /规划跨图路线.*Aurora/);
+  assert.match(view({ follow: { ...follow, phase: "confirming" } }), /重新确认队友位置.*Aurora/);
+  assert.match(view({ follow: { ...follow, phase: "teleport" } }), /使用超级传送.*目标地图 100000000/);
+  assert.match(view({ follow: { ...follow, phase: "scroll" } }), /使用回城卷.*目标地图 100000000/);
   assert.doesNotMatch(view({ follow }), /狩猎已停止/);
   assert.doesNotMatch(view({ follow: { ...follow, phase: "stopped" } }), /Aurora/);
   assert.doesNotMatch(view({ follow: { ...follow, map_id: 2 } }), /Aurora/);
