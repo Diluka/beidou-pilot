@@ -233,7 +233,7 @@ class Catalog:
 
     def _template_info(
         self, relative_path: str, unavailable: list[JsonValue]
-    ) -> tuple[ImgDirectory | None, JsonObject]:
+    ) -> tuple[ImgDirectory | None, ET.Element | None]:
         path = self.root / relative_path
         try:
             image = ImgDirectory(path, single_file=True)
@@ -241,12 +241,19 @@ class Catalog:
             if error.details.get("kind") != "missing_file":
                 raise
             unavailable.append(f"missing_file: {relative_path}")
-            return None, {}
+            return None, None
         node, used = image.read_tree(("info",), canvases="none", reference_root=path.parent)
         self._loaded_sources[relative_path] = used or (path,)
-        if node is not None and node.get("error"):
-            unavailable.append(f"{relative_path}/info: {node.get('error')}: {node.get('reason')}")
-        return image, _properties(node) if node is not None and node.tag == "imgdir" else {}
+        if node is not None:
+            if node.tag != "imgdir":
+                unavailable.append(
+                    f"{relative_path}/info: {node.get('error', 'invalid_node')}: {node.get('reason', node.tag)}"
+                )
+            for child in node.findall("./*[@error]"):
+                unavailable.append(
+                    f"{relative_path}/info/{child.get('name')}: {child.get('error')}: {child.get('reason')}"
+                )
+        return image, node
 
     def npc(self, npc_id: int) -> JsonObject:
         name = self.npc_name(npc_id)
@@ -258,20 +265,27 @@ class Catalog:
         while sprite_id not in visited:
             visited.add(sprite_id)
             relative_path = f"Npc/{sprite_id:07d}.img"
-            image, info = self._template_info(relative_path, unavailable)
+            image, node = self._template_info(relative_path, unavailable)
             if image is None:
                 break
             sources.append(relative_path)
+            if node is not None and node.tag != "imgdir":
+                break
+            info = _properties(node)
             keys = ("dcLeft", "dcTop", "dcRight", "dcBottom")
             if all(type(info.get(k)) is int for k in keys):
                 click_rect = dict(zip(("left", "top", "right", "bottom"), (info[k] for k in keys)))
                 break
-            link = info.get("link")
+            # A failed alias or a non-scalar link is not permission to use this template's own frame.
+            link = node.find("./*[@name='link']") if node is not None else None
             if link is not None:
-                if not str(link).isdecimal() or len(str(link)) > 7:
+                if link.get("error"):
+                    break
+                target = link.get("value", "")
+                if not target.isdecimal() or len(target) > 7:
                     unavailable.append(f"invalid_link: {relative_path}/info/link")
                     break
-                sprite_id = int(str(link))
+                sprite_id = int(target)
                 continue
             # Only the idle frame fallback needs bitmap dimensions, within the NPC resource domain.
             frame = None
@@ -323,9 +337,10 @@ class Catalog:
         if name is None:
             unavailable.append("本地静态资料没有该怪物名称，保留模板 ID。")
         sources = ["String/Mob.img"]
-        image, info = self._template_info(relative_path, unavailable)
+        image, node = self._template_info(relative_path, unavailable)
         if image is not None:
             sources.append(relative_path)
+        info = _properties(node) if node is not None and node.tag == "imgdir" else {}
         if not info:
             unavailable.append("本地静态资料没有该怪物属性。")
         return {

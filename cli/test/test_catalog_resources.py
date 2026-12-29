@@ -399,7 +399,13 @@ class CatalogResourceContract(unittest.TestCase):
         result = catalog.npc(2010)
         self.assertEqual(result["click_rect"], {"left": -22, "top": -50, "right": 22, "bottom": 10})
         self.assertIn(str(target), result["metadata_source"])
-        for link, code in [("bad", "invalid_link"), ("", "invalid_link"), ("0002011", "link_cycle")]:
+        for link, code in [
+            ("bad", "invalid_link"),
+            ("", "invalid_link"),
+            ("0002011", "link_cycle"),
+            (Vector(1, 2), "invalid_link"),
+            (Uol("../../missing.img/info/link"), "missing_file"),
+        ]:
             write_img(
                 npc / "0002011.img", {"info": {"link": link}, "stand": {"0": Canvas(22, 50, {"origin": Vector(1, 1)})}}
             )
