@@ -68,7 +68,6 @@ class TestManuals(QuickServiceCase):
         self.state["character"].update(hp=50, on_ground=True)
         self.options = self.backend.root / "bot/config.conf"
         self.options.parent.mkdir()
-        self.options.write_text("manage_manuals=1\nmanage_expand=1\nmanage_cash=1\n")
         self.inv = {
             "instance_id": "test",
             "client": {"run_id": "run"},
@@ -199,7 +198,7 @@ class TestManuals(QuickServiceCase):
 
     def test_expand_requires_both_switches_and_unchanged_capacity(self):
         with patch.object(manuals.cashshop, "expand") as buy:
-            for config in ("manage_expand=1\nmanage_cash=0", "manage_cash=1"):
+            for config in ("manage_cash=0", "manage_expand=0\nmanage_cash=1"):
                 self.options.write_text(config)
                 self.assertEqual(manuals.expand(self.backend, 8, None)["reason"], "management_disabled")
             self.options.write_text("manage_expand=1\nmanage_cash=1")

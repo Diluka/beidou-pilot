@@ -18,7 +18,7 @@ def bot_root(client_root: Path) -> Path:
 
 
 def require_management(root: Path, *modules: str) -> None:
-    # 与 lib.config 一致：兑换指导书和扩容必须显式开启，重复键取最后一项。
+    # 与 lib.config 一致：缺项沿用旧开关，否则默认开启；重复键取最后一项。
     try:
         lines = (root / "config.conf").read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
@@ -29,7 +29,7 @@ def require_management(root: Path, *modules: str) -> None:
     for module in modules:
         key = "manage_" + module
         legacy = _LEGACY.get(module)
-        default = module not in ("manuals", "expand") and (not legacy or values.get(legacy) != "0")
+        default = not legacy or values.get(legacy) != "0"
         enabled = values[key] == "1" if key in values else default
         if not enabled:
             raise ClientError("management_disabled", f"工作台已关闭 {key} 托管，未执行操作。")

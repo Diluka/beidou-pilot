@@ -257,8 +257,6 @@ def management_settings(role, save):
             raw = values.get(f"manage_{key}")
             if raw is not None:
                 active = raw == "1"
-            elif key in ("manuals", "expand"):
-                active = False
             elif key == "coordination":
                 active = values.get("coordination", "auto") == "auto"
             else:

@@ -75,7 +75,7 @@ export default function ManagementPanel({ endpoint, running, bot, targets }: {
         <span>{preset === "自定义" ? "自定义 · " : ""}已选 {draft.enabled.length} / {moduleKeys.length}</span>
       </div>
       <p>保存即授权，入图后自动启动。全权托管包括装备买卖、购买宠物和消费游戏点券。仅狩猎只在当前地图战斗，可用已有恢复药品与技能，死亡后停止。</p>
-      <p>所有预设都不含指导书兑换和消耗栏扩容，须单独勾选。扩容还需开启「消费游戏点券」，每次花费 6,800 点券增加 8 格。</p>
+      <p>默认和「全权托管」均开启指导书兑换和消耗栏扩容。扩容还需开启「消费游戏点券」，每次花费 6,800 点券增加 8 格，每天最多自动购买一次。</p>
       <div className="management-grid">
         {groups.map(([title, options]) => <section key={title}>
           <h3>{title}</h3>

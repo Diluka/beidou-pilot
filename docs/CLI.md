@@ -73,7 +73,7 @@ workbenches/workbench dev/NAME close
 
 `list [live|dev]` 列出角色；追加 `--status-json` 时用一次 Docker 列表和至多一次批量 inspect 返回全部角色的 `running/stopped/error` 摘要。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`remote` 是 Web 控制台专用的无参数 RFB 标准流入口，不直接发布 VNC 端口。`close` 只回收所属客户端，不停止游戏服务器。
 
-用 `tools/botctl install dev/NAME` 准备 Bot 邮箱，或通过 `tools/botctl settings dev/NAME --save JSON` 一并保存[托管设置](../bot/README.md#按角色设置托管)。新工作台默认开启除 `manuals` 和 `expand` 以外的托管项；只在开启 SP 分配或转职时要求指定唯一的[四转目标](../bot/README.md#新版职业模块)，例如 `target_job=112`。`tools/botctl settings dev/NAME` 读取配置，不启动客户端。
+用 `tools/botctl install dev/NAME` 准备 Bot 邮箱，或通过 `tools/botctl settings dev/NAME --save JSON` 一并保存[托管设置](../bot/README.md#按角色设置托管)。新工作台默认开启全部托管项，包括 `manuals` 兑换指导书和 `expand` 点券扩格；只在开启 SP 分配或转职时要求指定唯一的[四转目标](../bot/README.md#新版职业模块)，例如 `target_job=112`。`tools/botctl settings dev/NAME` 读取配置，不启动客户端。
 
 启用邮箱后，`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回主控 `script_id`。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若启动即需转职，`handoff=advance` 表示已交接给快捷服务，续启后按新会话查询。维护或领奖交接后也应按当前会话核验。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；修正职业配置后可执行 `script start`。公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
 

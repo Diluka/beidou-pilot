@@ -79,7 +79,7 @@ class BotctlTests(unittest.TestCase):
             legacy = botctl.management_settings(dev, None)
             self.assertFalse({"ap", "coordination", "buy_equipment"}.intersection(legacy["enabled"]))
             full = botctl.management_settings(live, None)
-            self.assertEqual(full["enabled"], [key for key in botctl.MODULES if key not in ("manuals", "expand")])
+            self.assertEqual(full["enabled"], botctl.MODULES)
             hunt = {"enabled": ["hunt", "potions", "buffs"], "targetJob": None}
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
@@ -99,7 +99,7 @@ class BotctlTests(unittest.TestCase):
             again = botctl.management_settings(dev, json.dumps(hunt))
             self.assertNotEqual(again["revision"], json.loads(output.getvalue())["revision"])
 
-    def test_manuals_and_expansion_require_separate_opt_in(self):
+    def test_manuals_and_expansion_default_on_and_respect_saved_settings(self):
         with tempfile.TemporaryDirectory() as temp:
             role = Path(temp)
             root = role / "bot"
@@ -108,11 +108,8 @@ class BotctlTests(unittest.TestCase):
             for content in (None, "manage_cash=1\nresident_rewards_enabled=1\n"):
                 if content is not None:
                     config.write_text(content)
-                require_management(root, "cash", "rewards")
-                for key in ("manuals", "expand"):
-                    self.assertNotIn(key, botctl.management_settings(role, None)["enabled"])
-                    with self.assertRaisesRegex(ClientError, "manage_" + key):
-                        require_management(root, key)
+                require_management(root, "cash", "rewards", "manuals", "expand")
+                self.assertEqual(botctl.management_settings(role, None)["enabled"], botctl.MODULES)
             for enabled in (["manuals"], ["expand"], ["cash", "manuals", "expand"]):
                 saved = botctl.management_settings(role, json.dumps({"enabled": enabled[::-1], "targetJob": None}))
                 self.assertEqual(botctl.management_settings(role, None), saved)

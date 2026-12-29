@@ -20,7 +20,7 @@ export const moduleKeys = groups.flatMap(([, options]) => Object.keys(options));
 export const presets = {
   仅狩猎: hunt,
   自动练级: [...hunt, "restock", "ap", "sp", "advance", "revive", "return_trip", "refuge", "metrics", "map_heat"],
-  全权托管: moduleKeys.filter((key) => key !== "manuals" && key !== "expand"),
+  全权托管: moduleKeys,
 };
 
 export function presetName(enabled: string[]) {
