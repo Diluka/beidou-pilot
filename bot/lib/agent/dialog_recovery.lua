@@ -60,7 +60,7 @@ function M.step(ctx, state, world)
     local address = d and d.dialog_address
     local usable = world.ready and actor and actor.id == state.condition.actor and actor.hp and actor.hp > 0
         and world.scene_generation and shop and shop.open == false and d and d.dialog_open and id and id > 0
-        and (d.registered_talk_count == 1 or d.registered_talk_count == 0 and d.script_dialog_open)
+        and (d.registered_talk_count == 1 or d.registered_talk_count == 0 and d.script_dialog_open ~= nil)
         and address and address ~= "" and d.focused_talk_dialog_open and d.focused_window
         and d.focused_window.type_name == "CUITalk" and d.focused_window.address == address and d.lines and #d.lines > 0
         and d.choices and (d.dialog_type == 0 and #d.choices == 0 or d.dialog_type == 4 and #d.choices > 0

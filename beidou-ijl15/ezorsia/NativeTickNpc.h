@@ -133,9 +133,12 @@ inline const char* Resolve(const Action& action, const State& live, Value dialog
         return "npc_dialog_not_owned";
     const auto count = dialog["registered_talk_count"].Number();
     const bool menu = close && dialog["dialog_type"].Number() == 4;
+    // Ordinary CUITalk menus can exist only in CWndMan's verified focus (e.g. medal NPC 9000040).
+    // This is sufficient for End, never for answering an unregistered conversation.
+    const bool focusOnly = close && dialog["script_dialog_open"].Type() == Value::Kind::Boolean;
     if (address.empty() || !dialog["dialog_open"].Boolean() || !dialog["focused_talk_dialog_open"].Boolean()
         || dialog["registered_talk_count"].Type() != Value::Kind::Number || (count != 0 && count != 1)
-        || (count == 0 && !dialog["script_dialog_open"].Boolean()) || dialog["npc_id"].Number() != id
+        || (count == 0 && !dialog["script_dialog_open"].Boolean() && !focusOnly) || dialog["npc_id"].Number() != id
         || dialog["focused_window"]["address"].Text() != address || dialog["lines"].Elements().empty()
         || dialog["dialog_type"].Type() != Value::Kind::Number
         || (!menu && (dialog["dialog_type"].Number() != (yes ? 1 : 0) || !dialog["choices"].Elements().empty())))

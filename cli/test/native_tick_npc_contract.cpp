@@ -383,6 +383,24 @@ void CloseDialog() {
     other.npcClosePage = MapleControl::NpcClosePage(center);
     assert(!transactionInput.SameIntent(close, other));
     assert(!Resolve(other, scene, center, {}, target) && target.x == 428 && target.y == 494);
+    // The medal menu is focused, but neither CScriptMan nor the active list tracks it.
+    auto medal = center;
+    medal["npc_id"] = 9000040;
+    medal["script_dialog_open"] = false;
+    medal["game_rect"] = Value::Object({{"left", 376}, {"top", 112}, {"right", 905}, {"bottom", 608}});
+    auto medalEnd = centerEnd;
+    medalEnd["game_y"] = 582;
+    medal["buttons"] = Value::Array({medalEnd, next});
+    other.npcId = 9000040;
+    other.npcClosePage = MapleControl::NpcClosePage(medal);
+    assert(!Resolve(other, scene, medal, {}, target) && target.x == 428 && target.y == 591);
+    medal["focused_talk_dialog_open"] = false;
+    other.npcClosePage = MapleControl::NpcClosePage(medal);
+    assert(Resolve(other, scene, medal, {}, target));
+    medal["focused_talk_dialog_open"] = true;
+    medal["script_dialog_open"] = {};
+    other.npcClosePage = MapleControl::NpcClosePage(medal);
+    assert(Resolve(other, scene, medal, {}, target));
     next["control_id"] = 1;
     center["buttons"] = Value::Array({centerEnd, next});
     reject(center);

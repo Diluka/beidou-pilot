@@ -194,4 +194,15 @@ command("new-on-map", "follow", "Alice")
 step(162)
 game.dialog = closed
 assert(step(163).target == "Alice")
+
+-- 德烈菜单只存在于焦点窗口；脚本信号明确为 false 和暂时无法观察不能混为一谈。
+game.dialog = dialog("0x104")
+game.dialog.npc_id, game.dialog.script_dialog_open = 9000040, nil
+step(164); step(166)
+assert(ctx.state.dialog_recovery.reason == "dialog_unverified")
+game.dialog.script_dialog_open = false
+step(167); step(168)
+assert(attempts[#attempts].id == 9000040 and attempts[#attempts].address == "0x104")
+game.dialog = closed
+assert(step(169).target == "Alice")
 print("dialog recovery tests passed")
