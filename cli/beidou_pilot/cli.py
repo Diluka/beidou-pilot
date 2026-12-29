@@ -230,6 +230,12 @@ def parser() -> Parser:
     claim.add_argument("reward", choices=["newbie", "daily", "online"])
     claim.add_argument("--tier", type=int, choices=TIERS, help="在线奖励档位（分钟），仅 online 必填")
     claim.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复领取")
+    redeem = actions.add_parser("redeem", parents=[common], allow_abbrev=False, help="按指定份数兑换北斗卫星指导书")
+    redeem.add_argument("--count", type=int, choices=range(1, 11), required=True)
+    redeem.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复兑换")
+    expand = actions.add_parser("expand", parents=[common], allow_abbrev=False, help="核对当前消耗栏容量并购买 8 格")
+    expand.add_argument("--capacity", type=positive_integer, required=True)
+    expand.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复购买")
     teleport = actions.add_parser("teleport", parents=[common], allow_abbrev=False, help="查询或执行超级传送")
     transfers = teleport.add_subparsers(dest="transfer", required=True, parser_class=Parser)
     plan = transfers.add_parser("plan", parents=[common], allow_abbrev=False, help="只读查询落点与余程")
@@ -838,6 +844,13 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if destination_for(args.to) is not None:
             return teleport_plan(args.to)
         return teleport_plan(args.to, NativeObserver(backend.root, backend.name, backend.instance).route)
+    if cmd == "quick" and args.quick_action in {"redeem", "expand"}:
+        from . import quick_manuals
+
+        with control(backend, f"quick {args.quick_action}"):
+            if args.quick_action == "redeem":
+                return quick_manuals.redeem(backend, args.count, args.request_id)
+            return quick_manuals.expand(backend, args.capacity, args.request_id)
     if cmd == "quick" and args.quick_action in {"center", "choose", "click", "claim", "teleport", "advance"}:
         from . import script_center
 

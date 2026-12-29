@@ -57,6 +57,7 @@ test("创建仅绑定已有角色，初始化邮箱和脚本目录，不启动�
   const settings = JSON.parse(execFileSync(botctl, ["settings", "dev/probe-1"], { cwd: root, encoding: "utf8" }));
   assert.equal(settings.targetJob, null);
   for (const key of ["hunt", "sp", "advance", "sell_equipment", "cash"]) assert.ok(settings.enabled.includes(key));
+  for (const key of ["manuals", "expand"]) assert.ok(!settings.enabled.includes(key));
   assert.equal((await post({ ...binding, environment: "live", password: undefined })).status, 201);
   const live = path.join(root, "private/workbenches/live/probe-1/account.json");
   assert.deepEqual(JSON.parse(readFileSync(live, "utf8")), { username: binding.username, character_id: 42 });

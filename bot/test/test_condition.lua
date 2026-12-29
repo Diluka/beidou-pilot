@@ -200,6 +200,29 @@ assert(not step(24) and uses == 5, "cannot switch to weaker source after uncerta
 c.buffs = { { stat = "MATK", value = 10, buff_id = -2002003 } }
 assert(not step(25) and not plan.unknown[2002003])
 inv.items = {}
+-- 奖励药只在同恢复量时打破平局。紧急缺口更大时仍先选能救命的药。
+do
+    for _, role in ipairs({ "hp", "mp" }) do
+        plan = condition.new(ctx, nil, c.id)
+        plan.items, inv.items = {}, {}
+        c.max_hp, c.hp, c.max_mp, c.mp = 400, 400, 400, 400
+        c[role] = 100
+        local reward = role == "hp" and 2000016 or 2000018
+        medicine(2000002, 300, 0)
+        medicine(2000006, 0, 300)
+        medicine(2000016, 300, 0)
+        medicine(2000018, 0, 300)
+        medicine(2000005, 800, 800)
+        assert(step(1) and plan.pending.id == reward and plan.pending.resource == role)
+        condition.withdraw(plan, ctx)
+        plan = condition.new(ctx, { catalog = { by_id = plan.items } }, c.id)
+        c["max_" .. role] = 900
+        assert(step(2) and plan.pending.id == 2000005)
+        condition.withdraw(plan, ctx)
+    end
+    inv.items = {}
+    c.max_hp, c.hp, c.max_mp, c.mp = 100, 100, 100, 100
+end
 -- 魔法盾与回蓝药同为 2001002。拒绝只限制原动作，另一种动作的成功也不能抹掉它的等待期。
 do
     local id = 2001002
