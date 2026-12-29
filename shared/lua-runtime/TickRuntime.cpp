@@ -117,7 +117,8 @@ bool SameAction(const Action& left, const Action& right) {
            && left.equipmentReference == right.equipmentReference
            && left.equipmentDestination == right.equipmentDestination && left.potionMp == right.potionMp
            && left.previousPotion == right.previousPotion && left.dropReference == right.dropReference
-           && left.dropCount == right.dropCount && left.npcId == right.npcId && left.npcYes == right.npcYes
+           && left.dropCount == right.dropCount && left.npcId == right.npcId && left.npcReply == right.npcReply
+           && left.npcClosePage == right.npcClosePage
            && (left.kind != ActionKind::ShopTrade || left.shop == right.shop);
 }
 
@@ -1707,26 +1708,45 @@ struct TickRuntime::Impl {
     static int NpcAction(lua_State* lua, ActionKind kind) {
         auto& session = Invocation(lua);
         const bool reply = kind == ActionKind::NpcReply;
-        if (lua_gettop(lua) != (reply ? 2 : 1) || !lua_isinteger(lua, 1))
-            return luaL_error(lua, "expected npc_talk(id) or npc_reply(id, 'next'|'yes')");
+        const auto count = lua_gettop(lua);
+        if (!lua_isinteger(lua, 1) || (!reply && count != 1))
+            return luaL_error(lua, "expected npc_talk(id) or npc_reply(id, action [, address])");
         const auto id = lua_tointeger(lua, 1);
-        if (id < 9020000 || id > 9020002) return luaL_error(lua, "unsupported NPC template");
-        bool yes = false;
+        auto response = NpcReply::Next;
+        auto& runtime = session.runtime;
+        Value* observedDialog = nullptr;
         if (reply) {
             std::size_t size = 0;
             const auto* text = lua_type(lua, 2) == LUA_TSTRING ? lua_tolstring(lua, 2, &size) : nullptr;
-            yes = size == 3 && std::memcmp(text, "yes", 3) == 0;
-            if (!yes && !(size == 4 && std::memcmp(text, "next", 4) == 0))
-                return luaL_error(lua, "npc_reply expects 'next' or 'yes'");
+            if (count == 3 && size == 5 && std::memcmp(text, "close", 5) == 0) {
+                response = NpcReply::Close;
+                if (id <= 0 || static_cast<std::uint64_t>(id) > UINT32_MAX)
+                    return luaL_error(lua, "invalid NPC template");
+                const auto* address = lua_type(lua, 3) == LUA_TSTRING ? lua_tolstring(lua, 3, &size) : nullptr;
+                if (!address || !size || std::strlen(address) != size)
+                    return luaL_error(lua, "close expects a non-empty dialog address");
+                const auto dialog = [](const auto& entry) { return entry.first == "dialog"; };
+                auto& samples = runtime.lazyDomains;
+                const auto sample = std::find_if(samples.begin(), samples.end(), dialog);
+                if (sample == samples.end() || std::none_of(session.domains.begin(), session.domains.end(), dialog)
+                    || sample->second["dialog_address"].Text() != address || sample->second["npc_id"].Number() != id)
+                    return Reply(lua, false, "npc_page_mismatch");
+                observedDialog = &sample->second;
+            } else if (count == 2 && size == 3 && std::memcmp(text, "yes", 3) == 0)
+                response = NpcReply::Yes;
+            else if (count != 2 || size != 4 || std::memcmp(text, "next", 4) != 0)
+                return luaL_error(lua, "npc_reply expects 'next', 'yes' or 'close', address");
         }
-        auto& runtime = session.runtime;
+        if (response != NpcReply::Close && (id < 9020000 || id > 9020002))
+            return luaL_error(lua, "unsupported NPC template");
         if (runtime.TransactionBusy()) return Reply(lua, false, "input_busy");
         if (!runtime.adapter.Supports(kind)) return Reply(lua, false, "unsupported");
         Action requested;
         requested.kind = kind;
         requested.sessionId = session.id;
         requested.npcId = static_cast<std::uint32_t>(id);
-        requested.npcYes = yes;
+        requested.npcReply = response;
+        if (observedDialog) requested.npcClosePage = NpcClosePage(*observedDialog);
         const auto slot = static_cast<std::size_t>(ActionSlot::Transaction);
         runtime.draft.actionSet[slot] = true;
         runtime.draft.action[slot] = std::move(requested);

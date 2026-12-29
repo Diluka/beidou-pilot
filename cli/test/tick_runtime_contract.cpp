@@ -2270,8 +2270,18 @@ end)lua"));
 void NpcActions() {
     class DialogBoundary final : public NativeBoundary {
     public:
+        bool menu = false;
+
         Observation ObserveDomain(const std::string& domain) const override {
             if (domain != "dialog") return NativeBoundary::ObserveDomain(domain);
+            if (menu)
+                return {"ok",
+                        Value::Object({{"dialog_open", true},
+                                       {"dialog_address", "0xabc"},
+                                       {"npc_id", 9900001},
+                                       {"dialog_type", 4},
+                                       {"lines", Value::Array({"menu"})}}),
+                        {}};
             return {"ok",
                     Value::Object({{"dialog_open", delivered.size() == 1},
                                    {"npc_id", 9020001},
@@ -2315,14 +2325,44 @@ end)lua"));
     Drain(native, runtime, "npc", "completed", "script_returned");
     Check(native.delivered.size() == 2 && native.delivered[0].kind == ActionKind::NpcTalk
               && native.delivered[0].npcId == 9020001 && native.delivered[1].kind == ActionKind::NpcReply
-              && !native.delivered[1].npcYes && native.Released(),
+              && native.delivered[1].npcReply == NpcReply::Next && native.Released(),
           "talk and next must be distinct one-shot transactions");
     Start(runtime, "leave", Source("function main(c) assert(c.game.player.npc_reply(9020002,'yes')) end"));
     Step(native, runtime);
-    Check(native.armed && native.desired.npcYes && native.desired.npcId == 9020002, "stage exit confirmation");
+    Check(native.armed && native.desired.npcReply == NpcReply::Yes && native.desired.npcId == 9020002,
+          "stage exit confirmation");
     runtime.Cancel("leave", "explicit_cancel");
     Drain(native, runtime, "leave", "cancelled");
     Check(native.delivered.size() == 2 && native.Released(), "cancelled reply must not reach the host");
+    native.menu = true;
+    Start(runtime, "cleanup", Source(R"lua(function main(c)
+  local p = c.game.player
+  if c.tick.index == 1 then
+    assert(not p.npc_reply(9900001, 'close', '0xabc'))
+    local d = c.game.dialog
+    local id, addr = math.tointeger(d.npc_id), d.dialog_address
+    assert(not pcall(p.npc_talk,id) and not pcall(p.npc_reply,id,'next') and not pcall(p.npc_reply,id,'yes'))
+    assert(not pcall(p.npc_reply,9020001,'close') and not pcall(p.npc_reply,id,'close',addr,2))
+    assert(not pcall(p.npc_reply,9020001,'yes',addr) and not pcall(p.npc_reply,id,'close\0',addr))
+    for _,bad in ipairs({false, '', 2, {}, '0xabc\0'}) do assert(not pcall(p.npc_reply,id,'close',bad)) end
+    for _,bad in ipairs({0, -1, 4294967296+id, '9900001', 9900001.0}) do
+      assert(not pcall(p.npc_reply,bad,'close',addr))
+    end
+    assert(not p.npc_reply(id,'close','0xdef') and not p.npc_reply(9020001,'close',addr))
+    assert(p.npc_reply(id,'close',addr) and not p.move('right'))
+    local ok, why = p.npc_reply(id,'close',addr)
+    assert(not ok and why == 'input_busy')
+  else
+    local t = p.status().slots.transaction
+    assert(t.dispatched and t.input_action=='npc_reply' and t.feedback_session_id=='cleanup')
+    return 'done'
+  end
+end)lua"));
+    Drain(native, runtime, "cleanup", "completed", "script_returned");
+    Check(native.delivered.size() == 3 && native.delivered.back().npcReply == NpcReply::Close
+              && native.delivered.back().npcId == 9900001
+              && native.delivered.back().npcClosePage.find("0xabc") != std::string::npos && native.Released(),
+          "close must bind the observed dialog as one transaction");
 }
 
 void DropItemAction() {

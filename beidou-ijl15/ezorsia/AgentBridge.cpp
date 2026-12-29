@@ -3735,7 +3735,7 @@ bool DeliverTickNpc() {
             return true;
         }
         input.TakeDispatch(now);
-        tickConversation.answered = target.page;
+        if (request.npcReply != MapleControl::NpcReply::Close) tickConversation.answered = target.page;
         tickReplyRelease = {window, target.x, target.y, now + 50};
         tickReplyWindow = nullptr;
         input.result.dispatched = true;

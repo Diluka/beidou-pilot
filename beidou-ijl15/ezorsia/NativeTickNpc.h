@@ -8,6 +8,7 @@ namespace NativeTickNpc {
 
 using MapleControl::Action;
 using MapleControl::ActionKind;
+using MapleControl::NpcReply;
 using MapleControl::State;
 using MapleControl::Value;
 
@@ -63,13 +64,47 @@ struct Conversation {
     }
 };
 
+inline bool EndButtonIsolated(Value& dialog, const Target& target) {
+    const auto valid = [](Value& rect) {
+        for (const auto* edge : {"left", "top", "right", "bottom"})
+            if (rect[edge].Type() != Value::Kind::Number) return false;
+        return rect["left"].Number() < rect["right"].Number() && rect["top"].Number() < rect["bottom"].Number();
+    };
+    const auto contains = [&](double left, double top, double right, double bottom) {
+        return left <= target.x && target.x < right && top <= target.y && target.y < bottom;
+    };
+    const auto hit = [&](Value& rect) {
+        return contains(rect["left"].Number(), rect["top"].Number(), rect["right"].Number(), rect["bottom"].Number());
+    };
+    if (!valid(dialog["game_rect"]) || !hit(dialog["game_rect"])) return false;
+    for (auto choice : dialog["choices"].Elements()) {
+        if (choice["click_validation"].Text() != "verified-observed-case"
+            || choice["link_id"].Type() != Value::Kind::Number || choice["text"].Text().empty()
+            || !valid(choice["game_rect"]) || hit(choice["game_rect"]))
+            return false;
+    }
+    for (auto button : dialog["buttons"].Elements()) {
+        if (button["control_id"].Number() == 2) continue;
+        if (dialog["dialog_type"].Number() == 4 && button["control_id"].Number() != 8193) return false;
+        const auto x = button["game_x"].Number(), y = button["game_y"].Number();
+        const auto width = button["width"].Number(), height = button["height"].Number();
+        if (button["game_x"].Type() != Value::Kind::Number || button["game_y"].Type() != Value::Kind::Number
+            || width <= 0 || height <= 0 || contains(x, y, x + width, y + height))
+            return false;
+    }
+    return true;
+}
+
 inline const char* Resolve(const Action& action, const State& live, Value dialog, const Conversation& conversation,
                            Target& target) {
     const auto id = action.npcId;
     const auto map = live.mapId;
-    if (!live.ready || live.dead != MapleControl::Fact::False || !live.mapKnown
-        || !((id == 9020000 && map == 103000000) || (id == 9020001 && map >= 103000800 && map <= 103000804)
-             || (id == 9020002 && (map == 103000805 || map == 103000890))))
+    const bool close = action.kind == ActionKind::NpcReply && action.npcReply == NpcReply::Close;
+    const bool yes = action.npcReply == NpcReply::Yes;
+    const bool allowedScene = (id == 9020000 && map == 103000000)
+                              || (id == 9020001 && map >= 103000800 && map <= 103000804)
+                              || (id == 9020002 && (map == 103000805 || map == 103000890));
+    if (!live.ready || live.dead != MapleControl::Fact::False || !live.mapKnown || !id || (!close && !allowedScene))
         return "npc_scene_mismatch";
     auto& view = dialog["camera_viewport"];
     for (const auto* edge : {"left", "top", "right", "bottom"})
@@ -92,23 +127,35 @@ inline const char* Resolve(const Action& action, const State& live, Value dialog
         return nullptr;
     }
     const auto address = dialog["dialog_address"].Text();
-    if (conversation.owner != action.sessionId || conversation.npc != id || address.empty()
-        || conversation.window != address)
+    if (!close
+        && (conversation.owner != action.sessionId || conversation.npc != id || address.empty()
+            || conversation.window != address))
         return "npc_dialog_not_owned";
-    if (!dialog["dialog_open"].Boolean() || !dialog["focused_talk_dialog_open"].Boolean()
-        || dialog["registered_talk_count"].Type() != Value::Kind::Number || dialog["registered_talk_count"].Number() > 1
-        || (dialog["registered_talk_count"].Number() == 0 && !dialog["script_dialog_open"].Boolean())
-        || dialog["npc_id"].Number() != id || dialog["focused_window"]["address"].Text() != address
-        || dialog["lines"].Elements().empty() || dialog["dialog_type"].Type() != Value::Kind::Number
-        || dialog["dialog_type"].Number() != (action.npcYes ? 1 : 0) || !dialog["choices"].Elements().empty())
+    const auto count = dialog["registered_talk_count"].Number();
+    const bool menu = close && dialog["dialog_type"].Number() == 4;
+    if (address.empty() || !dialog["dialog_open"].Boolean() || !dialog["focused_talk_dialog_open"].Boolean()
+        || dialog["registered_talk_count"].Type() != Value::Kind::Number || (count != 0 && count != 1)
+        || (count == 0 && !dialog["script_dialog_open"].Boolean()) || dialog["npc_id"].Number() != id
+        || dialog["focused_window"]["address"].Text() != address || dialog["lines"].Elements().empty()
+        || dialog["dialog_type"].Type() != Value::Kind::Number
+        || (!menu && (dialog["dialog_type"].Number() != (yes ? 1 : 0) || !dialog["choices"].Elements().empty())))
         return "npc_page_mismatch";
-    const auto page = address + ":" + dialog["dialog_type"].Dump() + ":" + dialog["lines"].Dump();
-    if (conversation.answered == page) return "npc_page_answered";
+    if (close
+        && (dialog["focused_window"]["type_name"].Text() != "CUITalk" || dialog["choices"].Type() != Value::Kind::Array
+            || (menu
+                && (dialog["button_layout_validation"].Text() != "observed-cases-verified"
+                    || dialog["choices"].Elements().empty() || dialog["buttons"].Elements().size() > 2))
+            || action.npcClosePage != MapleControl::NpcClosePage(dialog)))
+        return "npc_page_mismatch";
+    const auto page =
+        close ? action.npcClosePage : address + ":" + dialog["dialog_type"].Dump() + ":" + dialog["lines"].Dump();
+    if (!close && conversation.answered == page) return "npc_page_answered";
     bool found = false;
     for (auto button : dialog["buttons"].Elements()) {
         const auto control = button["control_id"].Number();
-        if (action.npcYes ? control != 6 : (control != 8193 && control != 1)) continue;
-        if (found || button["click_validation"].Text() != "verified-observed-case"
+        if (close ? control != 2 : (yes ? control != 6 : (control != 8193 && control != 1))) continue;
+        // ObserveUi verifies type 4 links and the layout, not the menu's sole End button.
+        if (found || button["click_validation"].Text() != (menu ? "not-covered" : "verified-observed-case")
             || button["game_x"].Type() != Value::Kind::Number || button["game_y"].Type() != Value::Kind::Number)
             return "npc_button_unverified";
         const auto x = button["game_x"].Number(), y = button["game_y"].Number();
@@ -116,6 +163,7 @@ inline const char* Resolve(const Action& action, const State& live, Value dialog
         if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > right - left || y + height > bottom - top)
             return "npc_button_unavailable";
         target = {0, static_cast<int>(x + width / 2), static_cast<int>(y + height / 2), page};
+        if (close && !EndButtonIsolated(dialog, target)) return "npc_button_unverified";
         found = true;
     }
     return found ? nullptr : "npc_button_unavailable";

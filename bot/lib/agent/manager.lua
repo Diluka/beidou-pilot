@@ -24,6 +24,7 @@ local outfit = require("lib.agent.outfit")
 local condition = require("lib.agent.condition")
 local growth = require("lib.agent.profession")
 local rewards = require("lib.agent.rewards")
+local dialog_recovery = require("lib.agent.dialog_recovery")
 local hunt_order = require("lib.agent.hunt_order")
 local coordination = require("lib.agent.coordination")
 local kpq = require("lib.agent.kpq")
@@ -251,7 +252,7 @@ end
 local function hunt_progress(context, state)
     local hunt = state.hunt
     if not hunt or hunt.phase == "stopped" then return hunt end
-    if state.rewards.window_blocked then
+    if state.rewards.window_blocked or state.recovery then
         hunt.phase, hunt.reason, hunt.target_id, hunt.tactic = "paused", "window_blocked", 0, nil
         return hunt
     end
@@ -868,7 +869,10 @@ local function handle_command(context, state, command, now)
     end
     if command.kind == "stop" or command.kind == "stay" then return handle_cancel(context, state, command) end
     if command.kind == "status" then return accept_command(context, command) end
-    if state.rewards.window_blocked then return reject_command(context, command, "window_blocked") end
+    if (state.rewards.window_blocked or state.recovery) and not (state.recovery and state.recovery.can_close
+        and (command.kind == "follow" or command.kind == "hunt")) then
+        return reject_command(context, command, "window_blocked")
+    end
     if state.condition.dead then return reject_command(context, command, "character_dead") end
     if command.kind == "kpq" then
         cancel_active(context, state, "superseded")
@@ -1006,7 +1010,7 @@ local function publish_active_request(context, state)
     if not request and refuge and worker and worker.pet_window and maintenance.allowed(worker) then
         request = worker.pet_window.request
     end
-    if state.rewards.window_blocked or state.kpq then
+    if state.rewards.window_blocked or state.recovery or state.kpq then
         request = {kind = "maintenance"}
     elseif not request then
         request = refuge and not (worker and worker.job)
@@ -1192,7 +1196,7 @@ function M.step(context, state)
     end
     local reward, window = state.rewards, state.rewards.check_window
     -- 传送失败没有恢复收据；两种故障待命都要防止残窗或迟到的脚本中心被当成空闲现场。
-    if window or (idle and not state.active_request and not job) then
+    if window or reward.window_blocked or (idle and not state.active_request and not job) then
         if window and world.ready and actor and (world.map_id ~= window.map or world.scene_generation ~= window.generation
             or actor.id ~= reward.character_id) then
             cancel_active(context, state, "reward_scene_changed")
@@ -1214,6 +1218,7 @@ function M.step(context, state)
         kpq.begin(context, state, previous, false)
         status = nil
     end
+    dialog_recovery.step(context, state, world)
     -- 先结算已有狩猎，再落盘目标。下一次主控回调可能在数十秒以后。
     if state.active_request and state.active_request.kind == "hunt" then
         finish_pending(context, state, status)
@@ -1221,18 +1226,19 @@ function M.step(context, state)
     end
     poll_commands(context, state, now)
     update_targets(context, state, world)
-    if idle and (reward.window_blocked or plan.dead) then supervise(context, state, world, now) end
-    if reward.window_blocked then
-        -- 交接时旧执行体已经放键退出。保留收件和停止能力，不发布旧目标，也不触发待机避险。
+    if state.recovery or idle and (reward.window_blocked or plan.dead) then supervise(context, state, world, now) end
+    if reward.window_blocked or state.recovery then
+        -- 遗留窗口不占用外部目标。执行体放键、暂停计时，收件后只保留最新意图。
+        if state.follow then follow.withdraw(state.follow) end -- 不能沿用远控期间过期的找人结果。
         condition.withdraw(plan, context) -- 迟到的窗口也要撤下本会话上一拍的用药或技能输入。
         for id, move in pairs(state.pending_moves) do
-            if move.result_reason then finish_pending(context, state, {request_id = id}) end
+            if move.result_reason ~= nil then finish_pending(context, state, {request_id = id}) end
         end
         publish_active_request(context, state)
         coordination.step(context, state, world, now, true)
         io_module.publish(context, world, now, "agent")
         sampling.step(context, state, world, true)
-        if idle then return true end -- 宿主须等三个新会话就绪，不能以领奖进度代替。
+        if idle or state.recovery then return true end -- 宿主须等三个新会话就绪，不能以领奖进度代替。
         return {rewards = context.state.rewards_report}
     end
     if plan.dead then

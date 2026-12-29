@@ -36,13 +36,13 @@ function M.start(context, state, request)
     phase(context, state, "starting")
 end
 
-local function withdraw(job)
+function M.withdraw(job)
     if job.query then find.cancel(job.query) end
     job.query, job.missing_at, job.same_map_at = nil, nil, nil
 end
 
 function M.stop(context, state, reason)
-    withdraw(state.follow)
+    M.withdraw(state.follow)
     state.follow = nil
     phase(context, state, "stopped", reason)
 end
@@ -92,13 +92,13 @@ function M.step(context, state, world, status)
         job.leg, leg, report.goal = nil, nil, nil
     end
     if changed then
-        withdraw(job)
+        M.withdraw(job)
         job.leg, leg = nil, nil
         job.map_id, job.generation, report.map_id = world.map_id, world.scene_generation, world.map_id
     end
 
     if player then
-        withdraw(job)
+        M.withdraw(job)
         if not player.character_id or not player.x or not player.y then
             phase(context, state, "waiting_observation")
             return
@@ -118,7 +118,7 @@ function M.step(context, state, world, status)
     end
 
     if scene.players_complete ~= true or not scene.players then
-        withdraw(job)
+        M.withdraw(job)
         phase(context, state, "waiting_observation")
         return
     end

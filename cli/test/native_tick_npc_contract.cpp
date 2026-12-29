@@ -159,7 +159,7 @@ void nativeNpcTalk(void*, NativeNpcReference) {
     wrong.sessionId = "other";
     assert(Resolve(wrong, scene, page, tickConversation, target));
     wrong = reply;
-    wrong.npcYes = true;
+    wrong.npcReply = NpcReply::Yes;
     assert(Resolve(wrong, scene, page, tickConversation, target));
     auto yes = page;
     yes["dialog_type"] = 1;
@@ -191,6 +191,170 @@ void nativeNpcTalk(void*, NativeNpcReference) {
     assert(DeliverTickNpc() && transactionInput.Result().dispatched && !transactionInput.DispatchPending());
     assert(tickReplyRelease.window == &window && clicks == std::vector<int>({0, 0, 1}));
     assert(Resolve(reply, scene, page, tickConversation, target));
+}
+
+void CloseDialog() {
+    scene.mapId = 100000000;
+    auto end = Value::Object({{"control_id", 2},
+                              {"game_x", 200},
+                              {"game_y", 100},
+                              {"width", 50},
+                              {"height", 20},
+                              {"click_validation", "not-covered"}});
+    auto link =
+        Value::Object({{"link_id", 2},
+                       {"text", "reward"},
+                       {"click_validation", "verified-observed-case"},
+                       {"game_rect", Value::Object({{"left", 100}, {"top", 50}, {"right", 260}, {"bottom", 70}})}});
+    page =
+        Value::Object({{"camera_viewport", Value::Object({{"left", 0}, {"top", 0}, {"right", 800}, {"bottom", 600}})},
+                       {"dialog_open", true},
+                       {"focused_talk_dialog_open", true},
+                       {"registered_talk_count", 0},
+                       {"script_dialog_open", true},
+                       {"dialog_address", "0xaa"},
+                       {"npc_id", 9900001},
+                       {"dialog_type", 4},
+                       {"focused_window", Value::Object({{"address", "0xaa"}, {"type_name", "CUITalk"}})},
+                       {"lines", Value::Array({"menu"})},
+                       {"choices", Value::Array({link})},
+                       {"button_layout_validation", "observed-cases-verified"},
+                       {"buttons", Value::Array({end})},
+                       {"game_rect", Value::Object({{"left", 10}, {"top", 10}, {"right", 390}, {"bottom", 240}})}});
+    Action close;
+    close.kind = ActionKind::NpcReply;
+    close.sessionId = "cleanup";
+    close.npcId = 9900001;
+    close.npcReply = NpcReply::Close;
+    close.npcClosePage = MapleControl::NpcClosePage(page);
+    Target target;
+    assert(!Resolve(close, scene, page, {}, target) && target.x == 225 && target.y == 110);
+    auto other = close;
+    other.kind = ActionKind::NpcTalk;
+    assert(Resolve(other, scene, page, {}, target));
+    other = close;
+    for (const auto answer : {NpcReply::Next, NpcReply::Yes}) {
+        other.npcReply = answer;
+        assert(!transactionInput.SameIntent(close, other) && Resolve(other, scene, page, {}, target));
+    }
+    const auto reject = [&](Value invalid) {
+        auto bound = close;
+        bound.npcClosePage = MapleControl::NpcClosePage(invalid);
+        assert(Resolve(bound, scene, invalid, {}, target));
+    };
+    // The script center has both End and Next. Link 2 is a reward, not control 2.
+    auto center = page;
+    center["camera_viewport"] = Value::Object({{"left", 0}, {"top", 0}, {"right", 1280}, {"bottom", 720}});
+    center["game_rect"] = Value::Object({{"left", 376}, {"top", 210}, {"right", 904}, {"bottom", 510}});
+    auto centerEnd = Value::Object({{"control_id", 2},
+                                    {"game_x", 386},
+                                    {"game_y", 485},
+                                    {"width", 85},
+                                    {"height", 19},
+                                    {"click_validation", "not-covered"}});
+    auto next = Value::Object({{"control_id", 8193},
+                               {"game_x", 827},
+                               {"game_y", 434},
+                               {"width", 46},
+                               {"height", 18},
+                               {"click_validation", "not-covered"}});
+    center["buttons"] = Value::Array({next, centerEnd});
+    center["choices"] = Value::Array();
+    for (int i = 0; i < 9; ++i) {
+        auto choice = link;
+        choice["link_id"] = i;
+        const int x = 550 + 80 * (i % 3), y = 376 + 18 * (i / 3);
+        choice["game_rect"] = Value::Object({{"left", x}, {"top", y}, {"right", x + 66}, {"bottom", y + 16}});
+        center["choices"].Add(choice);
+    }
+    other = close;
+    other.npcClosePage = MapleControl::NpcClosePage(center);
+    assert(!transactionInput.SameIntent(close, other));
+    assert(!Resolve(other, scene, center, {}, target) && target.x == 428 && target.y == 494);
+    next["control_id"] = 1;
+    center["buttons"] = Value::Array({centerEnd, next});
+    reject(center);
+    for (auto field : {"dialog_address", "npc_id", "focused_talk_dialog_open", "focused_window", "lines", "choices",
+                       "button_layout_validation", "buttons", "game_rect", "camera_viewport"}) {
+        auto invalid = page;
+        invalid[field] = {};
+        reject(invalid);
+    }
+    auto invalid = page;
+    invalid["registered_talk_count"] = 2;
+    reject(invalid);
+    invalid = page;
+    invalid["focused_window"]["address"] = "0xbb";
+    reject(invalid);
+    invalid["dialog_address"] = "0xbb";
+    assert(Resolve(close, scene, invalid, {}, target));
+    invalid = page;
+    invalid["buttons"].Add(end);
+    reject(invalid);
+    invalid = page;
+    invalid["game_rect"]["right"] = 225;
+    reject(invalid);
+    invalid = page;
+    auto overlap = link;
+    overlap["game_rect"]["bottom"] = 120;
+    invalid["choices"] = Value::Array({overlap});
+    reject(invalid);
+    for (int id : {1, 6, 7, 8193}) {
+        auto wrong = end;
+        wrong["control_id"] = id;
+        invalid["buttons"] = Value::Array({wrong});
+        invalid["choices"] = page["choices"];
+        reject(invalid);
+    }
+    const auto original = page;
+    const auto answered = tickConversation.answered;
+    clicks.clear();
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        page = original;
+        assert(!Resolve(close, scene, page, tickConversation, tickNpcTarget));
+        tickReplyWindow = nullptr;
+        assert(transactionInput.SetIntent(close, 10));
+        assert(DeliverTickNpc() && !transactionInput.Result().dispatched);
+        if (attempt == 0) {
+            auto changed = link;
+            changed["link_id"] = 71;
+            page["choices"] = Value::Array({changed});
+        } else if (attempt == 1) {
+            auto changed = end;
+            changed["width"] = 48;
+            changed["game_x"] = 201; // Same center, different button bounds.
+            page["buttons"] = Value::Array({changed});
+        }
+        nowMs += 50;
+        assert(DeliverTickNpc() && !transactionInput.DispatchPending());
+        assert(transactionInput.Result().dispatched == (attempt >= 2));
+        transactionInput.ReleaseAction();
+        nowMs += 50;
+        ReleaseTickNpcButton(nowMs);
+        assert(tickConversation.answered == answered);
+    }
+    assert(clicks == std::vector<int>({0, 0, 0, 1, 2, 0, 1, 2}));
+
+    close.npcId = 1010000;
+    page["npc_id"] = close.npcId;
+    page["registered_talk_count"] = 1;
+    page["script_dialog_open"] = false;
+    close.npcClosePage = MapleControl::NpcClosePage(page);
+    assert(!Resolve(close, scene, page, {}, target));
+    page["dialog_type"] = 0;
+    page["choices"] = Value::Array();
+    reject(page);
+    end["click_validation"] = "verified-observed-case";
+    auto confirm = end;
+    confirm["control_id"] = 1;
+    page["buttons"] = Value::Array({confirm, end});
+    reject(page);
+    confirm["game_x"] = 300;
+    page["buttons"] = Value::Array({confirm, end});
+    close.npcClosePage = MapleControl::NpcClosePage(page);
+    assert(!Resolve(close, scene, page, {}, target) && target.x == 225 && target.y == 110);
+    page["dialog_type"] = 1;
+    reject(page);
 }
 }
 
@@ -237,4 +401,5 @@ int main() {
     ReleaseTickNpcButton(nowMs + 50);
     ReleaseTickNpcButton(nowMs + 100);
     assert(!tickReplyRelease.window && clicks == std::vector<int>({0, 0, 1, 2}));
+    CloseDialog();
 }

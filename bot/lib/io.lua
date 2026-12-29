@@ -377,6 +377,7 @@ function M.publish(ctx, world, now, mode)
         condition = ctx.state and ctx.state.condition_report,
         profession = ctx.state and ctx.state.profession_report,
         rewards = ctx.state and ctx.state.rewards_report,
+        dialog_recovery = ctx.state and ctx.state.dialog_recovery,
         kpq = ctx.state and ctx.state.kpq,
         coordination = ctx.state and coordination_snapshot(ctx.state.coordination),
         uptime_s = now - (ctx.state and ctx.state.started_at or now),

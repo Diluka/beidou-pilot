@@ -211,6 +211,18 @@ struct ShopTradeRequest {
     }
 };
 
+enum class NpcReply { Next, Yes, Close };
+
+// Bind cancellation to the native sample exposed to Lua, not a later page in the same CUITalk.
+inline std::string NpcClosePage(Value& dialog) {
+    return Value::Array({dialog["dialog_open"], dialog["dialog_address"], dialog["npc_id"], dialog["dialog_type"],
+                         dialog["focused_talk_dialog_open"], dialog["focused_window"]["address"],
+                         dialog["focused_window"]["type_name"], dialog["registered_talk_count"],
+                         dialog["script_dialog_open"], dialog["lines"], dialog["choices"], dialog["game_rect"],
+                         dialog["button_layout_validation"], dialog["buttons"]})
+        .Dump();
+}
+
 struct Action {
     ActionKind kind = ActionKind::Stop;
     std::uint32_t itemId = 0;
@@ -233,7 +245,8 @@ struct Action {
     std::string dropReference;
     std::uint32_t dropCount = 0;
     std::uint32_t npcId = 0;
-    bool npcYes = false;
+    NpcReply npcReply = NpcReply::Next;
+    std::string npcClosePage;
 };
 
 struct SkillResult {

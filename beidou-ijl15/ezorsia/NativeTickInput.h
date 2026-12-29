@@ -41,7 +41,8 @@ struct NativeTickAction {
                && left.equipmentReference == right.equipmentReference
                && left.equipmentDestination == right.equipmentDestination && left.potionMp == right.potionMp
                && left.previousPotion == right.previousPotion && left.dropReference == right.dropReference
-               && left.dropCount == right.dropCount && left.npcId == right.npcId && left.npcYes == right.npcYes
+               && left.dropCount == right.dropCount && left.npcId == right.npcId && left.npcReply == right.npcReply
+               && left.npcClosePage == right.npcClosePage
                && (left.kind != MapleControl::ActionKind::ShopTrade || left.shop == right.shop);
     }
 

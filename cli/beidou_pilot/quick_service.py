@@ -296,7 +296,13 @@ class _Service:
         try:
             self.click(page, link=link)
         except ClientError as error:
-            if self.result.get("reward") != "online" or error.code not in _UNCONFIRMED:
+            if self.result.get("reward") != "online":
+                raise
+            if error.code == "script_center_rejected":
+                # 原生桥明确未发送选择，只复核并结束原页，关窗失败不覆盖拒绝原因。
+                self.close(page, verified=True)
+                raise
+            if error.code not in _UNCONFIRMED:
                 raise
             deadline = error.details.get("deadline_ms")
             remaining = deadline / 1000 - time.time() if type(deadline) is int else 2.0
