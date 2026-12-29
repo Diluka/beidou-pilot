@@ -4,7 +4,7 @@ export const groups = [
   ["角色成长", { ap: "分配 AP", sp: "分配 SP", advance: "自动转职" }],
   ["生存与交通", { revive: "死亡复活", return_trip: "自动返程", travel: "跨图移动", paid_travel: "付费传送", scroll: "使用回城卷" }],
   ["宠物与奖励", { pet: "管理宠物", pet_buy: "购买宠物", cash: "消费游戏点券", rewards: "签到与领奖" }],
-  ["协作与聊天", { party: "组队与跟随", coordination: "协同狩猎", chat: "聊天指令", quest: "执行快捷任务" }],
+  ["协作与聊天", { party: "组队与跟随", coordination: "协同狩猎", chat: "聊天指令与可选 AI 应答", quest: "执行快捷任务" }],
   ["统计", { metrics: "狩猎统计", map_heat: "地图热度" }],
 ] as const;
 

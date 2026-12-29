@@ -237,3 +237,135 @@ actor.hp = 100
 tick(); tick()
 assert(not state.active_request and not state.condition.dead)
 print("agent chat: ok")
+
+-- 走真实主控入口与文件槽。Web 只写原消息 ID 和单行台词，不能指定目标或动作。
+state = manager.new()
+write("config.conf", limited)
+os.time = function() return 1800000000 + context.tick.time end
+context.chat.party = function(line) replies[#replies + 1] = "party:" .. line; return true end
+actor.party = {status = "joined", id = 27, generation = 3, member_ids = {42, 8}, leader_id = 8}
+local function lease(owner, seconds)
+    write("director.conf", ("session_id=%s\nexpires_ms=%d\n"):format(owner or "main", (os.time() + (seconds or 60)) * 1000))
+end
+local function absent(name) assert(not io.open(root .. "/" .. name, "rb"), name) end
+local function answer(index, id, line)
+    write("director" .. index .. ".reply", "id=" .. id .. "\ntext=" .. line .. "\n")
+end
+local function request(index)
+    local name = "director" .. index .. ".request"
+    local data = read(name)
+    assert(os.remove(root .. "/" .. name))
+    return assert(data:match('"id":"([%w_]+)"')), data
+end
+for _, owner in ipairs({"", "other", "main"}) do
+    if owner ~= "" then lease(owner, owner == "main" and 0 or 60) end
+    message("没有授权")
+    assert(tick() == "")
+    absent("director1.request")
+end
+lease()
+message("#帮助")
+message("where")
+message("废都准备报名，请队员确认等级。", "Bob", "party")
+message("Bob，请把通行证交给我。", "Bob", "party")
+message("通行证已落地，队长请捡第44号物品。", "Bob", "party")
+message(" /命令")
+message("不应转发", "Bot", "party")
+message('秘密"内容')
+message("你去过废都吗？", "Bob", "party")
+assert(tick():find("我在村庄"))
+local whisper, private = request(1)
+local team, public = request(2)
+absent("director3.request")
+assert(private:find('"text":"秘密\\"内容"', 1, true) and not private:find('"party_'))
+assert(private:find('"character_id":42') and private:find('"session_id":"main"') and private:find('"channel":"whisper"'))
+assert(public:find('"party_id":27') and public:find('"party_generation":3') and public:find('"sender":"Bob"'))
+local snapshot = read("state.json")
+assert(snapshot:find('"chat_actor":{"enabled":true,"job":231,"level":72,"name":"Bot"}', 1, true))
+assert(not snapshot:find("秘密") and not read("events.jsonl"):find("秘密"))
+answer(1, team, "错槽")
+answer(2, team, "去过")
+assert(tick() == "party:去过")
+answer(1, whisper, "你好")
+answer(2, team, "重放")
+assert(tick() == "Alice:你好" and tick() == "")
+
+for _, line in ipairs({"#跟随", "  #别名", "　/指令", "!执行", "@指令", "a\n#停止", "a\rb", "a\0b", " ",
+    "废都等级符合要求，我准备好了。", "这局废都我来自动带队，大家按题收券。", "优惠券收齐了，我继续帮忙。",
+    "我已到克鲁特身边，带了2张通行证。", "通行证已经由队长捡起。", "废都第1次检查，左上绳不对，换一组。",
+    "队友，请把通行证交给我。", string.rep("甲", 61), "\255"}) do
+    message("聊聊", "Bob", "party")
+    assert(tick() == "")
+    local id = request(1)
+    answer(1, id, line)
+    assert(tick() == "" and not state.active_request)
+    absent("director1.reply")
+end
+
+for _, change in ipairs({"generation", "party", "actor", "session", "lease", "disabled", "expired"}) do
+    lease()
+    message("在吗", "Bob", "party")
+    assert(tick() == "")
+    local id = read("director1.request"):match('"id":"([%w_]+)"')
+    answer(1, id, "迟到")
+    if change == "generation" then actor.party.generation = 4
+    elseif change == "party" then actor.party.id = 88
+    elseif change == "actor" then actor.id, actor.party.member_ids[1] = 12, 12
+    elseif change == "session" then context.tick.script_id = "new"; lease("new")
+    elseif change == "lease" then lease("main", 0)
+    elseif change == "disabled" then write("config.conf", limited .. "manage_chat=0\n"); message("关停期间")
+    else context.tick.time = context.tick.time + 20 end
+    assert(tick() == "")
+    absent("director1.request")
+    absent("director1.reply")
+    if change == "disabled" then assert(read("state.json"):find('"chat_actor":{"enabled":false', 1, true)) end
+    write("config.conf", limited)
+    actor.id, actor.party.member_ids[1], actor.party.generation, actor.party.id, context.tick.script_id = 42, 42, 3, 27, "main"
+end
+
+lease()
+for i = 1, 9 do message("闲聊" .. i) end
+assert(tick() == "")
+absent("director9.request")
+local old = request(2)
+message("新消息", "Carol")
+assert(tick() == "")
+local current, data = request(2)
+assert(data:find("新消息") and read("director1.request"):find("闲聊1"))
+answer(2, old, "旧消息")
+assert(tick() == "")
+answer(2, current, string.rep("好", 60))
+assert(tick() == "Carol:" .. string.rep("好", 60))
+lease("other")
+assert(tick() == "")
+for i = 1, 8 do absent("director" .. i .. ".request") end
+
+-- 无待答时不轮询文件；有待答时不逐帧检查磁盘。原生拒绝不可编码文本后也不能再次发送。
+lease()
+local open, reads = io.open, 0
+io.open = function(path, mode)
+    if path:find("/director", 1, true) and mode == "rb" then reads = reads + 1 end
+    return open(path, mode)
+end
+tick(); tick()
+assert(reads == 0)
+message("好啊")
+tick()
+local id = request(1)
+answer(1, id, "😀")
+local attempts = 0
+context.chat.whisper = function(name, line)
+    assert(name == "Alice" and line == "😀")
+    attempts = attempts + 1
+    return false, "chat_encoding"
+end
+reads = 0
+context.tick.time = context.tick.time + 0.1
+require("lib.agent.chat").poll(context, state, {})
+assert(reads == 0 and attempts == 0)
+io.open = open
+tick()
+answer(1, id, "😀")
+tick()
+assert(attempts == 1)
+print("chat director: ok")

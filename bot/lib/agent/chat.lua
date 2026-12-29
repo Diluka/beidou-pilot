@@ -1,5 +1,6 @@
 -- 主控内的聊天入口。原生只接收与发送；控制指令和邮箱请求由 manager 一起裁决。
 local text = require("lib.agent.chat_text")
+local director = require("lib.agent.chat_director")
 local mailbox = require("lib.io")
 local enabled = require("lib.config").enabled
 local M = {}
@@ -119,7 +120,7 @@ local function receive(context, state, message, commands, config)
         end
         state.invalid_aliases = invalid
     end
-    if not action then return end
+    if not action then return director.plain(message.channel, message.text) end
     local sender = message.sender
     if action == "location" then
         if state.last_location and message.created_ms - state.last_location < 1500 then return end
@@ -160,18 +161,19 @@ local function receive(context, state, message, commands, config)
 end
 
 function M.poll(context, state, commands)
-    if not context.chat then return end
+    if not context.chat then return director.clear(state) end
     local messages, reason = context.chat.poll()
     -- 仍消费收件队列，避免重新开启后执行停用期间积压的旧指令。
-    if not enabled(context.state.bot_root, "chat") then return end
+    context.state.chat_enabled = enabled(context.state.bot_root, "chat")
+    if not context.state.chat_enabled then return director.clear(state) end
     if not messages then
+        director.clear(state)
         if state.chat_error ~= reason then mailbox.event(context, "agent/chat/unavailable", {reason = reason}) end
         state.chat_error = reason
         return
     end
     state.chat_error = nil
-    if #messages == 0 then return end
-    local config
+    local config, ordinary
     for _, message in ipairs(messages) do
         if message.channel == "party" then require("lib.agent.kpq").forward(context, state, message) end
         if not config and message.text:sub(1, 1) == "#" then
@@ -179,8 +181,12 @@ function M.poll(context, state, commands)
             config = file and file:read(8193) or ""
             if file then file:close() end
         end
-        receive(context, state, message, commands, config)
+        if receive(context, state, message, commands, config) then
+            ordinary = ordinary or {}
+            ordinary[#ordinary + 1] = message
+        end
     end
+    if ordinary or state.director then director.poll(context, state, ordinary) end
 end
 
 return M

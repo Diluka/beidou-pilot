@@ -12,7 +12,9 @@
     "test": "node --test test/*.test.ts test/*.test.mjs"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "3.0.112",
     "@novnc/novnc": "1.7.0",
+    "ai": "7.1.21",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
