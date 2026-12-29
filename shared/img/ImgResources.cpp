@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-#define NL_NO_PROGRESS_OUTPUT
-#define NL_PRESERVE_UNRESOLVED_UOL
 // IMG decoding is private to this resource provider. Upstream attribution: NOTICE.
 //////////////////////////////////////////////////////////////////////////////////
 //	This file is part of the continued NoLifeStory project						//
@@ -40,32 +38,20 @@
 #endif
 #include <cstdint>
 #include <cstring>
-#ifndef NL_NO_STD_FILESYSTEM
 #include <filesystem>
-namespace sys = std::filesystem;
-#else
-#include <boost/filesystem.hpp>
-namespace sys = boost::filesystem;
-#endif
-#include <iostream>
+#include <limits>
 #include <locale>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
-#include <sstream>
 
 namespace {
-std::string u8string(const sys::path& path) {
-#ifndef NL_NO_STD_FILESYSTEM
-    return path.u8string();
-#else
-    return path.native();
-#endif
+struct ImgError : std::runtime_error {
+    const char* code;
+    ImgError(const char* code, const std::string& message) : std::runtime_error(message), code(code) {}
+};
 }
-}
-
-using namespace std::string_literals;
 
 namespace nl {
 extern uint8_t key_bms[65536];
@@ -111,69 +97,81 @@ char16_t const cp1252[0x100] = {
 struct imapfile {
     char const* base = nullptr;
     char const* offset = nullptr;
+    size_t file_size = 0;
 #ifdef _WIN32
     void* file_handle = nullptr;
     void* map_handle = nullptr;
 
-    void open(std::string p) {
+    void open(const std::string& p, size_t size) {
+        reset();
+        file_size = size;
         file_handle = CreateFileA(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                   FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        if (file_handle == INVALID_HANDLE_VALUE) throw std::runtime_error("Failed to open file " + p);
+        if (file_handle == INVALID_HANDLE_VALUE) throw ImgError("io_error", "Failed to open file " + p);
         map_handle = CreateFileMappingA(file_handle, nullptr, PAGE_READONLY, 0, 0, nullptr);
-        if (map_handle == nullptr) throw std::runtime_error("Failed to create file mapping of file " + p);
+        if (map_handle == nullptr) throw ImgError("io_error", "Failed to create file mapping of file " + p);
         base = reinterpret_cast<char*>(MapViewOfFile(map_handle, FILE_MAP_READ, 0, 0, 0));
-        if (base == nullptr) throw std::runtime_error("Failed to map view of file " + p);
+        if (base == nullptr) throw ImgError("io_error", "Failed to map view of file " + p);
         offset = base;
     }
 
-    ~imapfile() {
+    void reset() {
         if (base) UnmapViewOfFile(base);
         if (map_handle) CloseHandle(map_handle);
         if (file_handle && file_handle != INVALID_HANDLE_VALUE) CloseHandle(file_handle);
+        base = nullptr;
+        map_handle = file_handle = nullptr;
     }
 #else
-    int file_handle = 0;
-    size_t file_size = 0;
-
-    void open(std::string p) {
-        if (base) {
-            munmap(const_cast<char*>(base), file_size);
-            close(file_handle);
-        }
-        file_handle = ::open(p.c_str(), O_RDONLY);
-        if (file_handle == -1) throw std::runtime_error("Failed to open file " + p);
-        struct stat finfo;
-        if (fstat(file_handle, &finfo) == -1)
-            throw std::runtime_error("Failed to obtain file information of file " + p);
-        file_size = finfo.st_size;
-        base = reinterpret_cast<char const*>(mmap(nullptr, file_size, PROT_READ, MAP_SHARED, file_handle, 0));
-        if (reinterpret_cast<intptr_t>(base) == -1)
-            throw std::runtime_error("Failed to create memory mapping of file " + p);
+    void open(const std::string& p, size_t size) {
+        reset();
+        file_size = size;
+        const int file = ::open(p.c_str(), O_RDONLY);
+        if (file == -1) throw ImgError("io_error", "Failed to open file " + p);
+        auto* mapping = mmap(nullptr, file_size, PROT_READ, MAP_SHARED, file, 0);
+        close(file);
+        if (mapping == MAP_FAILED) throw ImgError("io_error", "Failed to map file " + p);
+        base = static_cast<const char*>(mapping);
         offset = base;
     }
 
-    ~imapfile() {
-        if (base) {
-            munmap(const_cast<char*>(base), file_size);
-            close(file_handle);
-        }
+    void reset() {
+        if (base) munmap(const_cast<char*>(base), file_size);
+        base = nullptr;
     }
 #endif
+    ~imapfile() { reset(); }
+
     size_t tell() { return static_cast<size_t>(offset - base); }
 
-    void seek(size_t n) { offset = base + n; }
+    void seek(size_t n) {
+        if (n > file_size) throw ImgError("invalid_img", "IMG offset outside file");
+        offset = base + n;
+    }
 
-    void skip(size_t n) { offset += n; }
+    void skip(size_t n) {
+        if (n > file_size - tell()) throw ImgError("invalid_img", "Truncated IMG at byte " + std::to_string(tell()));
+        offset += n;
+    }
 
     template <typename T> T read() {
-        auto& v = *reinterpret_cast<T const*>(offset);
-        offset += sizeof(T);
-        return v;
+        const auto* start = offset;
+        skip(sizeof(T));
+        T value;
+        std::memcpy(&value, start, sizeof(value));
+        return value;
     }
 
     int32_t read_cint() {
         int8_t a = read<int8_t>();
         return a != -128 ? a : read<int32_t>();
+    }
+
+    uint32_t child_count() {
+        const auto count = read_cint();
+        if (count < 0 || count > UINT16_MAX || static_cast<size_t>(count) > file_size - tell())
+            throw ImgError("invalid_img", "Invalid IMG child count");
+        return static_cast<uint32_t>(count);
     }
 };
 
@@ -189,7 +187,9 @@ struct node {
         vector = 4,
         bitmap = 5,
         audio = 6,
-        uol = 7
+        uol = 7,
+        bitmap_link = 8,
+        invalid_bitmap = 9
     };
     uint32_t name = 0;
     uint32_t children = 0;
@@ -246,13 +246,8 @@ struct ImgDecoder {
     char16_t const* u16key = nullptr;
     std::vector<id_t> uol_path;
     std::vector<std::vector<id_t>> uols;
-    std::vector<id_t> link_path;
-    std::vector<std::vector<id_t>> links;
     std::vector<bitmap> bitmaps;
     std::vector<audio> audios;
-    std::string source_filename;
-
-    explicit ImgDecoder(sys::path filename) : source_filename(u8string(filename)) {}
 
     // Methods
     std::string convert_str(std::u16string const& p_str) {
@@ -277,6 +272,7 @@ struct ImgDecoder {
         if (len > 0) {
             auto slen = len == 127 ? in.read<uint32_t>() : len;
             auto ows = reinterpret_cast<char16_t const*>(in.offset);
+            if (slen > in.file_size / 2) throw ImgError("invalid_img", "Invalid IMG string length");
             in.skip(slen * 2u);
             auto mask = 0xAAAAu;
             wstr_buf.resize(slen);
@@ -338,8 +334,9 @@ struct ImgDecoder {
 
     void deduce_key() {
         auto len = in.read<int8_t>();
-        if (len >= 0) throw std::runtime_error("I give up");
+        if (len >= 0) throw ImgError("invalid_img", "Invalid IMG header");
         auto slen = len == -128 ? in.read<uint32_t>() : -len;
+        if (slen > 0x10000u || slen > in.file_size - in.tell()) throw ImgError("invalid_img", "Invalid IMG header length");
         u8key = nullptr;
         for (auto key : keys) {
             auto os = reinterpret_cast<char8_t const*>(in.offset);
@@ -357,7 +354,7 @@ struct ImgDecoder {
                 u16key = reinterpret_cast<char16_t const*>(key);
             }
         }
-        if (!u8key) throw std::runtime_error("Failed to identify the locale");
+        if (!u8key) throw ImgError("unsupported_img", "Unrecognized IMG locale");
         in.skip(slen);
     }
 
@@ -379,37 +376,6 @@ struct ImgDecoder {
         }
     }
 
-    //std::vector<std::string> name_path;
-    void find_links(id_t link_node, std::string const& str) {
-        auto& n = nodes[link_node];
-        auto& s = strings[n.name];
-        if (s == str) {
-            link_path.push_back(link_node);
-            //name_path.push_back(s);
-            links.push_back(link_path);
-            link_path.pop_back();
-            //name_path.pop_back();
-        } else if (n.num != 0) {
-            link_path.push_back(link_node);
-            //name_path.push_back(s);
-            for (auto i = 0u; i < n.num; ++i) find_links(n.children + i, str);
-            link_path.pop_back();
-            //name_path.pop_back();
-        }
-    }
-
-    id_t get_child(id_t parent_node, std::string const& str) {
-        if (parent_node == 0) return 0;
-        auto& n = nodes[parent_node];
-        auto first = nodes.begin() + n.children;
-        auto last = first + n.num;
-        auto it = std::lower_bound(first, last, str,
-                                   [this](node const& n, std::string const& s) { return strings[n.name] < s; });
-        if (it == last) return 0;
-        if (strings[it->name] != str) return 0;
-        return static_cast<id_t>(it - nodes.begin());
-    }
-
     id_t get_child_full(id_t parent_node, std::string const& str) {
         auto& n = nodes[parent_node];
         auto first = nodes.begin() + n.children;
@@ -421,10 +387,10 @@ struct ImgDecoder {
         return static_cast<id_t>(it - nodes.begin());
     }
 
-    bool resolve_uol(std::vector<id_t> uol, std::unordered_set<id_t> const& pending) {
+    bool resolve_uol(std::vector<id_t> uol) {
         auto& n = nodes[uol.back()];
         uol.pop_back();
-        if (n.data_type != node::type::uol) throw std::runtime_error("Welp. I failed.");
+        if (uol.empty()) return false;
         auto& s = strings[n.data.string];
         auto b = 0u;
         for (auto i = 0u; i < s.size(); ++i)
@@ -442,122 +408,13 @@ struct ImgDecoder {
         uol.push_back(get_child_full(uol.back(), s.substr(b)));
         if (uol.back() == 0) return false;
         auto& nr = nodes[uol.back()];
-        if (nr.data_type == node::type::uol || pending.find(uol.back()) != pending.end()) return false;
+        if (nr.data_type == node::type::uol) return false;
         n.data_type = nr.data_type;
         n.children = nr.children;
         n.num = nr.num;
         n.data.integer = nr.data.integer;
         n.source_file_id = nr.source_file_id;
         return true;
-    }
-
-    bool resolve_source(std::vector<id_t> link, std::unordered_set<id_t> const& pending) {
-        auto& n = nodes[link.back()];
-        link.pop_back();
-        auto& s = strings[n.data.string];
-        std::istringstream stream(s);
-        std::vector<std::string> parts;
-        std::string segment;
-        while (std::getline(stream, segment, '/')) parts.push_back(segment);
-        if (!parts.empty() && parts.front() == sys::path(source_filename).filename().string())
-            parts.erase(parts.begin());
-        id_t r = 0;
-        for (auto const& part : parts) {
-            r = get_child_full(r, part);
-            if (r == 0) return false;
-        }
-        if (pending.find(r) != pending.end()) return false;
-        auto& nr = nodes[r];
-        if (nr.data_type != node::type::bitmap) return false;
-        auto& pn = nodes[link.back()];
-        pn.data = nr.data;
-        pn.source_file_id = nr.source_file_id;
-        return true;
-    }
-
-    bool resolve_outlink(std::vector<id_t> link, std::unordered_set<id_t> const& pending) {
-        auto& n = nodes[link.back()];
-        link.pop_back();
-        auto& s = strings[n.data.string];
-        std::istringstream stream(s);
-        std::vector<std::string> parts;
-        std::string segment;
-        while (std::getline(stream, segment, '/')) parts.push_back(segment);
-        if (!parts.empty() && parts.front() == sys::path(source_filename).filename().string())
-            parts.erase(parts.begin());
-        id_t r = 0;
-        for (auto const& part : parts) {
-            r = get_child_full(r, part);
-            if (r == 0) return false;
-        }
-        if (pending.find(r) != pending.end()) return false;
-        auto& nr = nodes[r];
-        if (nr.data_type != node::type::bitmap) return false;
-        auto& pn = nodes[link.back()];
-        pn.data = nr.data;
-        pn.source_file_id = nr.source_file_id;
-        return true;
-    }
-
-    bool resolve_inlink(std::vector<id_t> link, std::unordered_set<id_t> const& pending) {
-        auto& n = nodes[link.back()];
-        link.pop_back();
-        auto& s = strings[n.data.string];
-        std::istringstream stream(s);
-        std::vector<std::string> parts;
-        std::string segment;
-        while (std::getline(stream, segment, '/')) parts.push_back(segment);
-        auto r = link.back();
-        auto& pn = nodes[r];
-        for (;;) {
-            //auto & p = nodes[r];
-            //auto & pn = strings[p.name];
-            for (auto const& part : parts) {
-                r = get_child_full(r, part);
-                if (r == 0) break;
-            }
-            if (r != 0) break;
-            link.pop_back();
-            if (link.size() == 0) break;
-            r = link.back();
-        }
-        if (r == 0 || pending.find(r) != pending.end()) return false;
-        auto& nr = nodes[r];
-        if (nr.data_type != node::type::bitmap) return false;
-        pn.data = nr.data;
-        pn.source_file_id = nr.source_file_id;
-        return true;
-    }
-
-    void uol_fail(std::vector<id_t>& uol) {
-        std::cerr << "Unresolved UOL: ";
-        for (auto id : uol) std::cerr << '/' << strings[nodes[id].name];
-        std::cerr << std::endl;
-        //std::cerr << "Invalid UOL: ";
-        //for (auto id : uol) {
-        //auto & n = nodes[id];
-        //std::cerr << '/' << strings[n.name];
-        //}
-        auto& n = nodes[uol.back()];
-        if (n.data_type == node::type::uol) {
-            //std::cerr << " = \"" << strings[n.data.string] << "\"" << std::endl;
-            // If we failed to resolve any uols, just turn them into useless empty nodes
-#ifndef NL_PRESERVE_UNRESOLVED_UOL
-            n.data_type = node::type::none;
-#endif
-        } else {
-            std::cerr << " claims to be an invalid UOL but isn't a UOL???" << std::endl;
-        }
-    }
-
-    void source_fail(std::vector<id_t>& link, std::string const& str) {
-        auto& n = nodes[link.back()];
-        std::cerr << "Failed to find " << str << " for [" << strings[n.data.string] << "]." << std::endl;
-        auto& parent = nodes[link[link.size() - 2]];
-        if (parent.data_type == node::type::bitmap) {
-            parent.data_type = node::type::none;
-            parent.source_file_id = UINT32_MAX;
-        }
     }
 
     void extended_property(id_t prop_node, size_t p_offset) {
@@ -576,16 +433,32 @@ struct ImgDecoder {
             // because sub_property may increase the size of nodes
             auto& nn = nodes[prop_node];
             nn.data_type = node::type::bitmap;
+            // These names also occur as ordinary metadata outside a Canvas.
+            for (id_t i = 0; i < nn.num; ++i) {
+                const auto& key = strings[nodes[nn.children + i].name];
+                if (key == "source" || key == "_outlink" || key == "_inlink") {
+                    nn.data_type = node::type::bitmap_link;
+                    break;
+                }
+            }
+            const auto start = in.tell();
+            const auto width = in.read_cint();
+            const auto height = in.read_cint();
+            if (nn.data_type == node::type::bitmap_link) return;
+            if (width <= 0 || height <= 0 || width > UINT16_MAX || height > UINT16_MAX) {
+                nn.data_type = node::type::invalid_bitmap;
+                return;
+            }
             nn.data.bitmap.id = static_cast<uint32_t>(bitmaps.size());
-            bitmaps.push_back({in.tell(), reinterpret_cast<uint8_t const*>(u8key)});
-            nn.data.bitmap.width = static_cast<uint16_t>(in.read_cint());
-            nn.data.bitmap.height = static_cast<uint16_t>(in.read_cint());
+            bitmaps.push_back({start, reinterpret_cast<uint8_t const*>(u8key)});
+            nn.data.bitmap.width = static_cast<uint16_t>(width);
+            nn.data.bitmap.height = static_cast<uint16_t>(height);
         } else if (st == "Shape2D#Vector2D") {
             n.data_type = node::type::vector;
             n.data.vector[0] = in.read_cint();
             n.data.vector[1] = in.read_cint();
         } else if (st == "Shape2D#Convex2D") {
-            auto count = static_cast<id_t>(in.read_cint());
+            auto count = in.child_count();
             auto ni = static_cast<id_t>(nodes.size());
             n.num = static_cast<uint16_t>(count);
             n.children = ni;
@@ -613,13 +486,13 @@ struct ImgDecoder {
             n.data_type = node::type::uol;
             n.data.string = read_prop_string(p_offset);
         } else {
-            throw std::runtime_error("Unknown sub property type: " + st);
+            throw ImgError("unsupported_img", "Unknown IMG property: " + st);
         }
     }
 
     void sub_property(id_t prop_node, size_t p_offset) {
         auto& n = nodes[prop_node];
-        auto count = static_cast<id_t>(in.read_cint());
+        auto count = in.child_count();
         auto ni = static_cast<id_t>(nodes.size());
         n.num = static_cast<uint16_t>(count);
         n.children = ni;
@@ -630,7 +503,6 @@ struct ImgDecoder {
             nn.name = read_prop_string(p_offset);
             auto type = in.read<uint8_t>();
             uint8_t num;
-            size_t p;
             switch (type) {
             case 0x00: // Turning null nodes into integers with an id. Useful for zmap.img
                 nn.data_type = node::type::integer;
@@ -662,11 +534,16 @@ struct ImgDecoder {
                 nn.data_type = node::type::string;
                 nn.data.string = read_prop_string(p_offset);
                 break;
-            case 0x09:
-                p = in.read<int32_t>() + in.tell();
+            case 0x09: {
+                const auto length = in.read<int32_t>();
+                if (length <= 0 || static_cast<size_t>(length) > in.file_size - in.tell())
+                    throw ImgError("invalid_img", "Invalid IMG property length");
+                const auto end = in.tell() + length;
                 extended_property(ni + i, p_offset);
-                in.seek(p);
+                if (in.tell() > end) throw ImgError("invalid_img", "IMG property exceeds declared length");
+                in.seek(end);
                 break;
+            }
             case 0x13:
                 nn.data_type = node::type::integer;
                 nn.data.integer = in.read_cint();
@@ -681,7 +558,7 @@ struct ImgDecoder {
                 }
                 break;
             default:
-                throw std::runtime_error("Unknown sub property type: " + std::to_string(type));
+                throw ImgError("unsupported_img", "Unknown IMG property type: " + std::to_string(type));
             }
         }
         nodes_to_sort.emplace_back(ni, count);
@@ -704,13 +581,13 @@ struct ImgDecoder {
         auto slen = static_cast<uint32_t>(in.read_cint());
         if (slen > 0x1ffff) throw std::runtime_error("Lua script is too long");
         auto os = reinterpret_cast<char8_t const*>(in.offset);
+        in.skip(slen);
         str_buf.resize(slen);
         auto key = key_kms;
         u8key = reinterpret_cast<char8_t const*>(key);
         for (auto i = 0u; i < slen; ++i) {
             str_buf[i] = static_cast<char8_t>(os[i] ^ u8key[i]);
         }
-        in.skip(slen);
         auto string = add_string(str_buf);
         auto& n = nodes[script_node];
         n.data_type = node::type::string;
@@ -719,44 +596,15 @@ struct ImgDecoder {
 
     void finish_parse() {
         for (auto const& n : nodes_to_sort) sort_nodes(n.first, n.second);
-#ifndef NL_NO_PROGRESS_OUTPUT
-        auto progress = [](char const* value) { std::cout << value; };
-#else
-        auto progress = [](char const*) {};
-#endif
-        progress("Parsing references...");
+        // Only structural aliases are needed for property access. Unresolved UOLs retain
+        // their path; canvas references are followed only by a geometry consumer.
         find_uols(0);
-        find_links(0, "source");
-        auto sources = std::move(links);
-        links.clear();
-        find_links(0, "_outlink");
-        auto outlinks = std::move(links);
-        links.clear();
-        find_links(0, "_inlink");
-        auto inlinks = std::move(links);
-        links.clear();
-
-        for (;;) {
-            std::unordered_set<id_t> pending;
-            for (auto const& uol : uols) pending.insert(uol.back());
-            for (auto const* group : {&sources, &outlinks, &inlinks})
-                for (auto const& link : *group) pending.insert(link[link.size() - 2]);
-
-            auto remaining = uols.size() + sources.size() + outlinks.size() + inlinks.size();
-            auto erase_resolved = [](auto& group, auto resolve) {
-                group.erase(std::remove_if(group.begin(), group.end(), resolve), group.end());
-            };
-            erase_resolved(uols, [this, &pending](auto const& path) { return resolve_uol(path, pending); });
-            erase_resolved(sources, [this, &pending](auto const& path) { return resolve_source(path, pending); });
-            erase_resolved(outlinks, [this, &pending](auto const& path) { return resolve_outlink(path, pending); });
-            erase_resolved(inlinks, [this, &pending](auto const& path) { return resolve_inlink(path, pending); });
-            if (remaining == uols.size() + sources.size() + outlinks.size() + inlinks.size()) break;
+        while (!uols.empty()) {
+            const auto before = uols.size();
+            uols.erase(std::remove_if(uols.begin(), uols.end(), [this](const auto& path) { return resolve_uol(path); }),
+                       uols.end());
+            if (before == uols.size()) break;
         }
-        for (auto& path : uols) uol_fail(path);
-        for (auto& path : sources) source_fail(path, "source");
-        for (auto& path : outlinks) source_fail(path, "_outlink");
-        for (auto& path : inlinks) source_fail(path, "_inlink");
-        progress("Done!\n");
     }
 };
 }
@@ -768,39 +616,26 @@ using ImgDecoder = wz::ImgDecoder;
 
 #include "ImgResources.h"
 
-#include <algorithm>
-#include <cstring>
-#include <filesystem>
-#include <memory>
-#include <limits>
-#include <stdexcept>
-#include <string>
-#include <vector>
-
 namespace {
 class DirectoryParser final : public nl::ImgDecoder {
 public:
-    DirectoryParser(std::filesystem::path source, bool base_only)
-        : nl::ImgDecoder(source), source(std::move(source)), base_only(base_only) {}
+    DirectoryParser(std::filesystem::path source, bool base_only) : source(std::move(source)), base_only(base_only) {}
 
     void parse() {
+        if (!std::filesystem::exists(source)) throw ImgError("missing_file", "Missing IMG directory: " + source.string());
         add_string({});
         add_directory(0, source);
         finish_parse();
     }
 
     void parse_file() {
-        if (!std::filesystem::is_regular_file(source) || source.extension() != ".img")
-            throw std::runtime_error("IMG file is unavailable: " + source.string());
-        const auto size = std::filesystem::file_size(source);
-        if (size == 0 || size > static_cast<uintmax_t>(std::numeric_limits<int32_t>::max()))
-            throw std::runtime_error("IMG file size is unsupported: " + source.string());
+        const auto status = std::filesystem::status(source);
+        if (!std::filesystem::exists(status)) throw ImgError("missing_file", "Missing IMG: " + source.string());
+        if (!std::filesystem::is_regular_file(status) || source.extension() != ".img")
+            throw ImgError("invalid_img", "Not an IMG file: " + source.string());
         add_string({});
         nodes[0].name = add_string(source.filename().string());
-        sources.push_back(source.string());
-        in.open(source.string());
-        img(0, static_cast<int32_t>(size));
-        assign_source(0, 0);
+        load(0, source);
         finish_parse();
     }
 
@@ -809,6 +644,24 @@ public:
     std::vector<std::string> sources;
 
 private:
+    void load(nl::id_t index, const std::filesystem::path& path) {
+        const auto size = std::filesystem::file_size(path);
+        if (size == 0) throw ImgError("invalid_img", "Empty IMG: " + path.string());
+        if (size > static_cast<uintmax_t>(std::numeric_limits<int32_t>::max()))
+            throw ImgError("unsupported_img", "Unsupported IMG size: " + path.string());
+        const auto source_id = static_cast<uint32_t>(sources.size());
+        sources.push_back(path.string());
+        in.open(sources.back(), static_cast<size_t>(size));
+        try {
+            img(index, static_cast<int32_t>(size));
+        } catch (const ImgError& error) {
+            throw ImgError(error.code, path.string() + ": " + error.what());
+        } catch (const std::runtime_error& error) {
+            throw ImgError("invalid_img", path.string() + ": " + error.what());
+        }
+        assign_source(index, source_id);
+    }
+
     void assign_source(nl::wz::id_t parent, uint32_t source_id) {
         auto& node = nodes[parent];
         node.source_file_id = source_id;
@@ -834,11 +687,7 @@ private:
             if (std::filesystem::is_directory(entry)) {
                 add_directory(child, entry);
             } else {
-                const auto source_id = static_cast<uint32_t>(sources.size());
-                sources.push_back(entry.string());
-                in.open(entry.string());
-                img(child, static_cast<int32_t>(std::filesystem::file_size(entry)));
-                assign_source(child, source_id);
+                load(child, entry);
             }
         }
         nodes_to_sort.emplace_back(first, entries.size());
@@ -865,36 +714,43 @@ struct BeidouImgDirectory {
     DirectoryParser parser;
 };
 
-extern "C" int beidou_img_directory_open(const char* path, int base_only, BeidouImgDirectory** result, char* error,
-                                         size_t error_capacity) {
+static const char* open_checked(const char* path, bool base_only, bool single_file, BeidouImgDirectory** result,
+                                char* error, size_t error_capacity) {
+    if (result) *result = nullptr;
     if (!path || !result) {
-        set_error(error, error_capacity, "IMG directory path and result are required");
-        return 0;
+        set_error(error, error_capacity, "IMG path and result are required");
+        return "invalid_img";
     }
     try {
-        *result = new BeidouImgDirectory(path, base_only != 0);
-        return 1;
-    } catch (std::exception const& failure) {
-        *result = nullptr;
+        *result = new BeidouImgDirectory(path, base_only, single_file);
+        return nullptr;
+    } catch (const ImgError& failure) {
         set_error(error, error_capacity, failure.what());
-        return 0;
+        return failure.code;
+    } catch (std::exception const& failure) {
+        set_error(error, error_capacity, failure.what());
+        return "io_error";
     }
+}
+
+extern "C" const char* beidou_img_directory_open_checked(const char* path, int base_only, BeidouImgDirectory** result,
+                                                         char* error, size_t error_capacity) {
+    return open_checked(path, base_only != 0, false, result, error, error_capacity);
+}
+
+extern "C" const char* beidou_img_file_open_checked(const char* path, BeidouImgDirectory** result, char* error,
+                                                    size_t error_capacity) {
+    return open_checked(path, false, true, result, error, error_capacity);
+}
+
+extern "C" int beidou_img_directory_open(const char* path, int base_only, BeidouImgDirectory** result, char* error,
+                                         size_t error_capacity) {
+    return beidou_img_directory_open_checked(path, base_only, result, error, error_capacity) == nullptr;
 }
 
 extern "C" int beidou_img_file_open(const char* path, BeidouImgDirectory** result, char* error,
                                     size_t error_capacity) {
-    if (!path || !result) {
-        set_error(error, error_capacity, "IMG file path and result are required");
-        return 0;
-    }
-    try {
-        *result = new BeidouImgDirectory(path, false, true);
-        return 1;
-    } catch (std::exception const& failure) {
-        *result = nullptr;
-        set_error(error, error_capacity, failure.what());
-        return 0;
-    }
+    return beidou_img_file_open_checked(path, result, error, error_capacity) == nullptr;
 }
 
 extern "C" void beidou_img_directory_close(BeidouImgDirectory* directory) {
@@ -947,6 +803,8 @@ extern "C" int beidou_img_directory_node(BeidouImgDirectory const* directory, si
         result->audio_id = source.data.audio.id;
         result->audio_length = source.data.audio.length;
         break;
+    case nl::wz::node::type::bitmap_link:
+    case nl::wz::node::type::invalid_bitmap:
     case nl::wz::node::type::none:
         break;
     }

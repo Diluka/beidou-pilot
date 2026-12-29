@@ -1567,7 +1567,10 @@ void MobHpFacts() {
     flyer.templateFacts.canFly = Fact::True;
     flyer.templateFacts.undead = Fact::True;
     native.state.monsters.push_back(flyer);
-    native.state.monsters.emplace_back();
+    auto& broken = native.state.monsters.emplace_back();
+    broken.templateKnown = true;
+    broken.templateId = 1000001;
+    broken.templateFacts.error = {"missing_file", 1000002};
     TickRuntime runtime(native);
     Start(runtime, "mob-hp", Source(R"lua(function main(c)
   local target, peer = c.game.scene.monsters[1], c.game.scene.monsters[2]
@@ -1580,6 +1583,9 @@ void MobHpFacts() {
   assert(c.game.scene.monsters[3].can_fly == true and c.game.scene.monsters[4].can_fly == nil)
   assert(target.undead == false and peer.undead == false)
   assert(c.game.scene.monsters[3].undead == true and c.game.scene.monsters[4].undead == nil)
+  local broken = c.game.scene.monsters[4]
+  assert(target.template_error == nil and broken.template_id == 1000001)
+  assert(broken.template_error.code == 'missing_file' and broken.template_error.template_id == 1000002)
   assert(c.game.character.magic_origin_is_caster == true)
   assert(not pcall(c.game.attack_terrain, 2001004, '7', 'right'))
   assert(not pcall(c.game.attack_terrain, 2001004, 7, 'up'))

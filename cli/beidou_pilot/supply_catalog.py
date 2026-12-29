@@ -27,7 +27,7 @@ def _items(game_data: Path, consumables: list[str] | None) -> dict[int, tuple[in
         path = game_data / f"Item/Consume/{group:04d}.img"
         if not path.is_file():
             continue
-        tree, _ = ImgDirectory(path, single_file=True).read_tree(())
+        tree, _ = ImgDirectory(path, single_file=True).read_tree((), canvases="none")
         if tree is None:
             continue
         for node in tree:

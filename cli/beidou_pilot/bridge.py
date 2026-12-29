@@ -239,6 +239,11 @@ class BridgeScript(TypedDict):
     modules: NotRequired[list[BridgeModule]]
 
 
+class BridgeMonsterTemplateError(TypedDict):
+    code: Literal["missing_file", "invalid_img", "unsupported_img", "io_error", "invalid_link", "link_cycle"]
+    template_id: int
+
+
 class BridgeMonster(TypedDict):
     object_id: int
     template_id: int | None
@@ -246,6 +251,9 @@ class BridgeMonster(TypedDict):
     x: float
     y: float
     active: bool
+    can_fly: NotRequired[bool]
+    undead: NotRequired[bool]
+    template_error: NotRequired[BridgeMonsterTemplateError]
     hp_percent: NotRequired[int | None]
     hp_sequence: NotRequired[int | None]
     hp_source: NotRequired[str | None]

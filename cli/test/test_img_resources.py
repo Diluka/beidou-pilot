@@ -7,8 +7,9 @@ import subprocess
 import tempfile
 import unittest
 
-from beidou_pilot.img_resources import _NodeInfo
-from test.img_fixture import Uol, write_img
+from beidou_pilot.errors import ClientError
+from beidou_pilot.img_resources import ImgDirectory, _NodeInfo
+from test.img_fixture import Canvas, Uol, Vector, write_img
 
 
 class ImgFileContract(unittest.TestCase):
@@ -142,6 +143,148 @@ class ImgFileContract(unittest.TestCase):
             self.assertEqual(888, value.integer)
             self.assertEqual(str(self.data / "b.img"), self.text(handle, value.source_file_id, source=True))
             self.assertEqual(2, self.library.beidou_img_directory_source_count(handle))
+
+    def test_metadata_does_not_follow_canvas_or_reinterpret_ordinary_fields(self) -> None:
+        source = write_img(
+            self.data / "a.img",
+            {
+                "info": {"source": 17, "_inlink": "plain text", "_outlink": 0, "copy": Uol("source")},
+                "fly": {"0": Canvas(1, 1, {"_outlink": "broken.img/stand/0"})},
+            },
+        )
+        (self.data / "broken.img").write_bytes(b"invalid")
+        with self.opened(source) as handle:
+            frame = self.node(handle, self.child(handle, self.child(handle, 0, "fly"), "0"))
+            self.assertEqual((frame.type, frame.bitmap_width, frame.bitmap_height), (8, 0, 0))
+        image = ImgDirectory(source, single_file=True)
+        tree, files = image.read_tree((), canvases="none", reference_root=self.data)
+        self.assertEqual(files, (source,))
+        self.assertEqual(
+            {child.get("name"): child.get("value") for child in tree.find("imgdir[@name='info']")},
+            {"source": "17", "copy": "17", "_inlink": "plain text", "_outlink": "0"},
+        )
+        self.assertIsNone(tree.find(".//*[@error]"))
+        self.assertIsNone(tree.find(".//canvas"))
+        self.assertEqual(image.read_tree(("info", "absent")), (None, ()))
+        linked, _ = image.read_tree(("fly", "0"), reference_root=self.data)
+        self.assertEqual(linked.get("error"), "invalid_img")
+
+    def test_explicit_geometry_follows_only_the_scoped_chain_and_keeps_local_origin(self) -> None:
+        root = self.data / "Mob"
+        source = write_img(
+            root / "a.img", {"walk": {"0": Canvas(1, 1, {"origin": Vector(152, 266), "source": "Mob/b.img/base"})}}
+        )
+        write_img(root / "b.img", {"base": Canvas(2, 2, {"_outlink": "_Canvas/c.img/alias"})})
+        target = write_img(
+            root / "_Canvas/c.img",
+            {
+                "alias": Uol("frame"),
+                "frame": Canvas(3, 3, {"_inlink": "stand/0"}),
+                "stand": {"0": Canvas(332, 192, {"origin": Vector(152, 206)})},
+            },
+        )
+        (root / "unrelated.img").write_bytes(b"not an IMG")
+        image = ImgDirectory(source, single_file=True)
+        restricted, _ = image.read_tree(("walk", "0"))
+        self.assertEqual(restricted.get("error"), "out_of_scope")
+        frame, files = image.read_tree(("walk", "0"), reference_root=root)
+        self.assertEqual((frame.tag, frame.get("width"), frame.get("height")), ("canvas", "332", "192"))
+        self.assertEqual(frame.find("vector[@name='origin']").get("y"), "266")
+        self.assertEqual(files, (source, target))
+        self.assertEqual(image.summary()["sources"], 1)
+
+    def test_missing_invalid_and_cyclic_targets_never_supply_placeholder_dimensions(self) -> None:
+        root = self.data / "Mob"
+        path = write_img(
+            root / "a.img",
+            {
+                "valid": Canvas(8, 6, {}),
+                "same": Canvas(1, 1, {"source": "Mob/a.img/valid"}),
+                "bad": Canvas(1, 1, {"source": 3}),
+                "value": 1,
+                "scalar": Canvas(1, 1, {"_inlink": "value"}),
+                "missing": Canvas(1, 1, {"_inlink": "absent"}),
+                "self": Canvas(1, 1, {"_inlink": "self"}),
+                "chain": Canvas(1, 1, {"_outlink": "b.img/next"}),
+                "outside": Canvas(1, 1, {"_outlink": "../other.img/frame"}),
+                "alias": Canvas(1, 1, {"source": "redirect.img/frame"}),
+                "late": Canvas(1, 1, {"source": "late.img/frame"}),
+            },
+        )
+        write_img(root / "b.img", {"next": Canvas(1, 1, {"source": "a.img/chain"})})
+        outside = write_img(self.data / "other.img", {"frame": Canvas(20, 30, {})})
+        (root / "redirect.img").symlink_to(outside)
+        image = ImgDirectory(path, single_file=True)
+        tree, _ = image.read_tree((), reference_root=root)
+        for name, kind in {
+            "bad": "invalid_link",
+            "scalar": "not_canvas",
+            "missing": "missing_node",
+            "self": "link_cycle",
+            "chain": "link_cycle",
+            "outside": "out_of_scope",
+            "alias": "out_of_scope",
+            "late": "missing_file",
+        }.items():
+            with self.subTest(name=name):
+                frame = tree.find(f"./*[@name='{name}']")
+                self.assertEqual((frame.tag, frame.get("error")), ("canvas_link", kind))
+                self.assertNotIn("width", frame.attrib)
+                self.assertTrue(frame.get("reason"))
+        self.assertEqual(tree.find("canvas[@name='same']").get("width"), "8")
+        write_img(root / "late.img", {"frame": Canvas(60, 70, {})})
+        frame, _ = image.read_tree(("late",), reference_root=root)
+        self.assertEqual(frame.get("height"), "70")
+
+    def test_external_alias_can_be_an_intermediate_directory(self) -> None:
+        root = self.data / "Npc"
+        source = write_img(
+            root / "a.img",
+            {
+                "stand": Uol("../b.img/idle"),
+                "mirror": Canvas(1, 1, {"source": "Npc/a.img/stand/0", "origin": Vector(9, 8)}),
+            },
+        )
+        target = write_img(root / "b.img", {"idle": {"0": Canvas(44, 60, {"origin": Vector(22, 50)})}})
+        image = ImgDirectory(source, single_file=True)
+        for path, origin in ((("stand", "0"), "22"), (("mirror",), "9")):
+            with self.subTest(path=path):
+                frame, files = image.read_tree(path, reference_root=root)
+                self.assertEqual(files, (source, target))
+                self.assertEqual((frame.tag, frame.get("name"), frame.get("width")), ("canvas", path[-1], "44"))
+                self.assertEqual(frame.find("vector").get("x"), origin)
+
+    def test_invalid_dimensions_do_not_poison_properties_or_propagate_to_an_alias(self) -> None:
+        for size in (-1, 0, 65537):
+            with self.subTest(size=size):
+                path = write_img(
+                    self.data / "a.img",
+                    {
+                        "level": 14,
+                        "bad": Canvas(size, 17, {}),
+                        "linked": Canvas(1, 1, {"_inlink": "bad"}),
+                    },
+                )
+                tree, _ = ImgDirectory(path, single_file=True).read_tree(())
+                self.assertEqual(tree.find("long").get("value"), "14")
+                self.assertEqual(len(tree.findall("./*[@error='invalid_dimensions']")), 2)
+                self.assertIsNone(tree.find("canvas"))
+
+    def test_file_failures_are_classified_and_truncation_is_not_read_as_zero(self) -> None:
+        valid = write_img(self.data / "truncated.img", {"info": {"undead": 1}})
+        valid.write_bytes(valid.read_bytes()[:-1])
+        unsupported = write_img(self.data / "unsupported.img", {"number": 5})
+        unsupported.write_bytes(unsupported.read_bytes()[:-2] + b"\x7e\x05")
+        for path, kind in (
+            (valid, "invalid_img"),
+            (unsupported, "unsupported_img"),
+            (self.data / "absent.img", "missing_file"),
+        ):
+            with self.subTest(path=path), self.assertRaises(ClientError) as raised:
+                ImgDirectory(path, single_file=True)
+            self.assertEqual(raised.exception.code, "metadata_unreadable")
+            self.assertEqual(raised.exception.details["kind"], kind)
+            self.assertIn(path.name, raised.exception.details["reason"])
 
     def test_missing_empty_wrong_kind_and_invalid_img_fail_explicitly(self) -> None:
         empty = self.data / "empty.img"

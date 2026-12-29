@@ -62,7 +62,10 @@ nodes:
     anchors:
       - kind: file
         value: cli/beidou_pilot/img_resources.py
-        description: 在 CLI 进程内加载解析库并读取 IMG 节点。
+        description: 按请求选择属性、首帧或完整子树。跨文件引用只在指定资源范围内查找，位图引用沿用本帧原点。
+      - kind: file
+        value: shared/img/ImgResources.cpp
+        description: 读取 IMG 结构，保留未解析的引用，不把普通目录里的同名属性当成位图链接。
       - kind: file
         value: shared/img/Makefile
         description: 定义 libbeidou-img.so 的构建目标。
@@ -71,7 +74,7 @@ nodes:
         description: 按技能 ID 和当前等级读取本地名称和数值，无需预生成中间资源。缺失时保留角色技能等级。
       - kind: file
         value: beidou-ijl15/ezorsia/NativeMobTemplate.cpp
-        description: 按场景中的模板号取本端资料，只保留属性结果。飞行能力可沿链接解析，亡灵标记仅采信无链接模板自身的明确值。
+        description: 按场景模板号取本端资料。只有飞行能力沿模板链接解析。文件失败记录错误和出错的模板号，5 秒后仍需要时重试。
   - id: game-resources.configure
     kind: operation
     name: 解析外部资源配置
@@ -178,7 +181,7 @@ flows:
       - {id: inspect, kind: action, name: 确定查询目标, summary: 按当前地图、NPC、怪物或物品 ID 选择静态查询。, concept: game-resources.query}
       - {id: configured, kind: decision, name: 资源配置与解析库是否可用, summary: 检查 game_data 路径、只读挂载与共享解析库加载结果。}
       - {id: refused, kind: outcome, name: 未开始查询, summary: 缺少配置或解析库不可用时明确报告，不猜造资料。}
-      - {id: read, kind: action, name: 读取原版 IMG 资料, summary: 在本地解析库中查询名称、分类、属性与几何。, concept: game-resources.catalog}
+      - {id: read, kind: action, name: 读取原版 IMG 资料, summary: 查询所需属性，只有几何依赖图像时才追踪位图引用。, concept: game-resources.catalog, notes: 怪物动作只核对帧是否存在。NPC 优先使用明确的点击范围，其次才取站立帧；引用缺失或循环时不用占位尺寸。}
       - {id: available, kind: decision, name: 资料是否存在且可解析, summary: 区分条目缺失、损坏与支持范围不足。}
       - {id: found, kind: outcome, name: 返回有来源的静态资料, summary: 返回实际消费的 IMG 路径、哈希与查询结果。}
       - {id: unknown, kind: outcome, name: 保留缺失或不可用, summary: 缺失条目保持未知，损坏条目明确报错，不向服务端补齐。}
