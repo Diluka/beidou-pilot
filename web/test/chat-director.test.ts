@@ -5,6 +5,7 @@ import test from "node:test";
 import { chatConfig } from "../lib/coop/chat-config.ts";
 import { ChatDirector, chatModel } from "../lib/coop/chat-director.ts";
 import { ChatLog } from "../lib/coop/chat-log.ts";
+import { chatSessions } from "../lib/coop/chat-log-view.ts";
 import type { ChatActor, ChatMessage } from "../lib/coop/chat-mailbox.ts";
 
 const alice: ChatActor = { bot: "dev/A", name: "小白", level: 30, job: 230, characterId: 1, sessionId: "aaa", enabled: true,
@@ -53,15 +54,27 @@ test("同队不同接收时间只导演一次，按人分槽；演员回声不�
   assert.deepEqual(scenes[0].actors.map(a => a.name), ["小白", "阿强"]);
   assert.deepEqual(scenes[0].history, [{ sender: "玩家", text: "在吗", source: "chat", focus: true }]);
   assert.equal(log.view().rows[0].sentCount, 2);
+  const sessionId = log.view().rows[0].sessionId;
+  assert.deepEqual(log.view(undefined, sessionId).session?.messages.map(m => [m.sender, m.text, m.outgoing]), [
+    ["玩家", "在吗", false], ["小白", "在呀", true], ["阿强", "我也在", true],
+  ]);
   poll(4100, message(alice, 4100, "在吗"), message(alice, 4170, "在吗"));
   poll(4600);
   assert.deepEqual(scenes[1].history.map(h => h.text), ["在吗", "在呀", "我也在", "在吗", "在吗"]);
   assert.deepEqual(scenes[1].history.map(h => h.source), ["chat", "director", "director", "chat", "chat"]);
   assert.doesNotMatch(JSON.stringify(scenes), /chat_100|chat_150|reply_to/);
+  const sessions = chatSessions(log.view().rows);
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].sent, 2);
+  assert.deepEqual(sessions[0].rounds.map(r => r.startedAt), [600, 4600]);
+  const session = log.view(undefined, sessionId).session!;
+  assert.deepEqual(session.messages.map(m => m.text), ["在吗", "在呀", "我也在", "在吗", "在吗"]);
+  assert.deepEqual(session.messages.filter(m => m.roundId).map(m => m.roundId), sessions[0].rounds.map(r => r.id));
+  assert.doesNotMatch(JSON.stringify(session), /listeners|characterId|instructions|arguments|chat_100/);
 });
 
 test("私聊按玩家与收件人隔离；队伍更换成员不继承；无关发言可沉默", async () => {
-  const { poll, scenes, sent } = stage(async () => lines());
+  const { poll, scenes, sent, log } = stage(async () => lines());
   poll(0, message(alice, 0, "私密", "甲", "whisper"), message(alice, 0, "普通", "乙", "whisper"),
     message(bob, 0, "你好", "甲", "whisper"), message(bob, 0, "队聊", "甲"));
   poll(500);
@@ -70,6 +83,17 @@ test("私聊按玩家与收件人隔离；队伍更换成员不继承；无关�
     message({ ...bob, party: { ...bob.party!, members: [2, 3] } }, 1000, "重新组队", "甲"));
   poll(1500);
   assert.deepEqual(scenes.map(s => s.history.map(h => h.text)), [["私密"], ["普通"], ["你好"], ["队聊"], ["私密", "还在吗"], ["重新组队"]]);
+  const sessions = chatSessions(log.view().rows);
+  assert.equal(sessions.length, 5);
+  const whisper = sessions.find(s => s.rounds.length === 2)!;
+  assert.equal(whisper.title, "甲 ↔ 小白");
+  assert.equal(whisper.latest.startedAt, 1500);
+  assert.doesNotMatch(JSON.stringify(log.view()), /私密|重新组队|还在吗/);
+  const other = sessions.find(s => s.id !== whisper.id)!;
+  const selected = log.view(other.latest.id, whisper.id);
+  assert.equal(selected.detail, undefined);
+  assert.deepEqual(selected.session?.messages.map(m => m.text), ["私密", "还在吗"]);
+  assert.equal(log.view(whisper.latest.id, whisper.id).detail?.scene.history.length, 2);
   assert.deepEqual(sent, []);
 });
 
@@ -128,7 +152,7 @@ test("写入槽但未实际发出的草稿不进入下一轮历史", async () =>
 });
 
 test("历史限三十二条，五分钟后新消息不带旧上下文", async () => {
-  const { poll, scenes } = stage(async () => lines());
+  const { poll, scenes, log } = stage(async () => lines());
   for (let i = 0; i < 35; i++) poll(i, message(alice, i, String(i)));
   poll(600);
   await Promise.resolve();
@@ -137,6 +161,27 @@ test("历史限三十二条，五分钟后新消息不带旧上下文", async ()
   poll(301000, message(alice, 301000, "新的"));
   poll(301500);
   assert.deepEqual(scenes[1].history, [{ sender: "玩家", text: "新的", source: "chat", focus: true }]);
+  const sessions = chatSessions(log.view().rows);
+  assert.equal(sessions.length, 2);
+  assert.deepEqual(log.view(undefined, sessions[0].id).session?.messages.map(m => m.text), ["新的"]);
+});
+
+test("同队换人提问仍是同一会话；滚动上下文不截断之前的轮次，同文同时间不误合并", async () => {
+  const { poll, log } = stage(async () => lines());
+  for (let i = 0; i < 34; i++) {
+    poll(i * 1000, message(alice, i * 1000, "相同", i % 2 ? "甲" : "乙"));
+    poll(i * 1000 + 500);
+    await Promise.resolve();
+  }
+  poll(34000, message(alice, 34000, "重复"), message(alice, 34000, "重复"));
+  poll(34500);
+  const [session] = chatSessions(log.view().rows);
+  assert.equal(session.rounds.length, 35);
+  assert.equal(session.latest.historyCount, 32);
+  const messages = log.view(undefined, session.id).session!.messages;
+  assert.equal(messages.length, 36);
+  assert.deepEqual(messages.slice(-2).map(m => m.text), ["重复", "重复"]);
+  assert.equal(messages.filter(m => m.roundId).length, 35);
 });
 
 test("真人插话撤销剩余台词，迟到的模型答案和停机中的请求不能投递", async () => {
@@ -259,14 +304,17 @@ test("投递失败终止后续发言，缺少原生记录只标为未确认", as
 test("日志最多保留一百轮且三十分钟清理，不改变五分钟的对话窗口", () => {
   const log = new ChatLog();
   const scene: Scene = { channel: "party", actors: [], history: [{ sender: "甲", text: "你好", source: "chat", focus: true }] };
-  const first = log.begin(scene, "提示", 0);
-  for (let i = 1; i <= 100; ++i) log.begin(scene, "提示", i);
+  const history = [{ ...scene.history[0], time: 0, seq: 1, outgoing: false }];
+  const first = log.begin(scene, "提示", 0, { id: "previous", history });
+  for (let i = 1; i <= 100; ++i) log.begin(scene, "提示", i, { id: `session-${i}`, history });
   assert.equal(log.view().rows.length, 100);
   assert.equal(log.view(first.id).detail, undefined);
+  assert.equal(log.view(undefined, first.sessionId).session, undefined);
   log.prune(1_800_099);
   assert.deepEqual(log.view().rows.map(row => row.startedAt), [100]);
   log.prune(1_800_100);
   assert.equal(log.view().rows.length, 0);
+  assert.equal(log.view(undefined, "session-100").session, undefined);
 });
 
 test("AI SDK 只声明 sendMessage，同轮多次调用不追加模型请求；未填思考强度则省略", async t => {

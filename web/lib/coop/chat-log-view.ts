@@ -6,6 +6,7 @@ export type Scene = {
 
 export type ChatSummary = {
   id: string;
+  sessionId: string;
   startedAt: number;
   elapsedMs?: number;
   channel: Scene["channel"];
@@ -33,9 +34,37 @@ export type ChatDetail = ChatSummary & {
   reason?: string;
 };
 
+export type ChatLine = {
+  seq: number; time: number; sender: string; text: string; source: string; outgoing: boolean;
+};
+
+export type ChatSession = {
+  id: string;
+  messages: (ChatLine & { roundId?: string })[];
+};
+
 export type ChatLogView = {
   mode: "disabled" | "waiting" | "ready";
   model?: string;
   rows: ChatSummary[];
+  session?: ChatSession;
   detail?: ChatDetail;
 };
+
+// Rows arrive newest first. Filter whole sessions, never remove surrounding turns.
+export function chatSessions(rows: ChatSummary[]) {
+  const groups = new Map<string, ChatSummary[]>();
+  for (const row of rows) {
+    const group = groups.get(row.sessionId);
+    if (group) group.push(row);
+    else groups.set(row.sessionId, [row]);
+  }
+  return Array.from(groups, ([id, rounds]) => {
+    const latest = rounds[0];
+    const names = new Set(rounds.reverse().flatMap(row => [row.sender, ...row.actors]));
+    return {
+      id, latest, rounds, title: [...names].join(latest.channel === "party" ? "、" : " ↔ "),
+      calls: rounds.reduce((n, r) => n + r.callCount, 0), sent: rounds.reduce((n, r) => n + r.sentCount, 0),
+    };
+  });
+}

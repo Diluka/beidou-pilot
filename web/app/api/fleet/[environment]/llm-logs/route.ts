@@ -11,7 +11,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const { environment } = await params;
   if (environment !== "dev" && environment !== "live") return errorResponse(new Error("未知分区"));
   const ids = request.nextUrl.searchParams.getAll("id");
-  if (ids.length > 1 || (ids.length && !uuid.test(ids[0]))) return errorResponse(new Error("日志编号无效"));
-  const view = await readChatLog(environment, ids[0]?.toLowerCase());
+  const sessions = request.nextUrl.searchParams.getAll("session");
+  if ([ids, sessions].some(values => values.length > 1 || values.some(value => !uuid.test(value)))) {
+    return errorResponse(new Error("日志编号无效"));
+  }
+  const view = await readChatLog(environment, ids[0]?.toLowerCase(), sessions[0]?.toLowerCase());
   return NextResponse.json({ ok: true, ...view }, { headers: noStoreHeaders });
 }

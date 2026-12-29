@@ -52,7 +52,7 @@ function start() {
 parentPort!.on("message", (input: FleetInput | ChatLogQuery | "stop") => {
   if (input !== "stop") {
     if (input.event === "chat.log") {
-      if (log) input.reply.postMessage(log.view(input.id));
+      if (log) input.reply.postMessage(log.view(input.id, input.sessionId));
       input.reply.close();
     } else if (input.event === "assignment.result") {
       input.reply.postMessage(link?.result(input.message) ?? { ok: false, code: "worker_unavailable" });
