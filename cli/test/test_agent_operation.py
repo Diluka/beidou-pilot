@@ -540,6 +540,79 @@ class AgentOperationTest(AgentOperationCase):
         self.assertFalse(self.actions)
         self.assertFalse(self.resumes[0]["result"]["ok"])
 
+    def test_redeem_manuals_once_and_resume_on_the_same_scene(self):
+        self.handoff["operation"] = {"kind": "redeem", "count": 3}
+        self.handoff["resume"] = {"kind": "redeem", "auto": True}
+        self.response["data"] = {"request_id": SESSION, "character_id": 7, "status": "claimed", "count": 3}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["quick", "redeem", "--count", "3", "--request-id", SESSION]])
+        self.assertEqual(self.resumes[0]["result"]["status"], "redeemed")
+        self.assertEqual(self.resumes[0]["result"]["count"], 3)
+        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 6)
+        self.assertFalse(poll(self.supervisor))
+
+    def test_mismatched_count_can_only_resume_with_an_unconfirmed_receipt(self):
+        self.handoff["operation"] = {"kind": "redeem", "count": 1}
+        self.handoff["resume"] = {"kind": "redeem", "auto": True}
+        self.response["data"] = {"request_id": SESSION, "character_id": 7, "status": "claimed", "count": 10}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.resumes[0]["result"]["status"], "unconfirmed")
+        self.assertFalse(self.resumes[0]["result"]["ok"])
+
+    def test_no_dispatch_when_batch_exceeds_the_maximum(self):
+        self.handoff["operation"] = {"kind": "redeem", "count": 11}
+        self.handoff["resume"] = {"kind": "redeem", "auto": True}
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions or self.resumes)
+
+    def configure_expand(self):
+        self.handoff["operation"] = {"kind": "expand", "capacity": 32}
+        self.handoff["resume"] = {"kind": "expand", "auto": True}
+        self.response["data"] = {
+            "request_id": SESSION, "character_id": 7, "status": "claimed",
+            "capacity_before": 32, "capacity_after": 40, "price": 6800,
+        }
+        self.after = {"scene_generation": 9}
+
+    def test_expand_checks_original_capacity_and_returns_from_the_shop(self):
+        self.configure_expand()
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["quick", "expand", "--capacity", "32", "--request-id", SESSION]])
+        result = self.resumes[0]["result"]
+        self.assertEqual((result["status"], result["capacity_after"], result["price"]), ("expanded", 40, 6800))
+        self.assertEqual(result["scene_generation"], 9)
+
+    def test_expansion_requires_a_new_scene_after_purchase(self):
+        self.configure_expand()
+        self.after = {}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+        self.assertFalse(self.resumes)
+        self.assertEqual(self.fence()["status"], "unknown")
+
+    def test_expansion_never_dispatches_for_other_jobs(self):
+        self.configure_expand()
+        self.handoff["resume"] = {"kind": "supply", "auto": True}
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions or self.resumes)
+
+    def test_unconfirmed_expansion_resumes_without_requesting_payment_again(self):
+        self.configure_expand()
+        self.response["data"].update(status="unknown", reason="cashshop_capacity_not_confirmed")
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.resumes[0]["result"]["ok"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "unconfirmed")
+        self.assertFalse(poll(self.supervisor))
+        self.assertEqual(len(self.actions), 1)
+
+    def test_expansion_denied_before_opening_the_shop_can_resume(self):
+        self.configure_expand()
+        self.after = {}
+        self.response["data"] = {"request_id": SESSION, "status": "rejected", "reason": "management_disabled"}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.resumes[0]["result"]["status"], "rejected")
+        self.assertEqual(self.resumes[0]["result"]["reason"], "management_disabled")
+
     def test_pet_return_from_shop_requires_new_scene_and_original_map(self):
         self.handoff["operation"] = {"kind": "pet_offers_login"}
         self.handoff["resume"] = {"kind": "pet", "purchase": True}

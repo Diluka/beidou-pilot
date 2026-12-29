@@ -4,7 +4,7 @@
 
 ## 启动和停止
 
-先按[工作台指南](../workbenches/README.md)准备资源、绑定已有角色。**入图后主控就可能开始维护，无需等你下达狩猎指令。** 新工作台托管开关默认全开，可能买卖装备、购买宠物和消费游戏点券。只想在当前地图刷怪，先在 [Web](../web/README.md#创建工作台与托管设置) 保存「仅狩猎」，或从仓库根目录执行以下示例（会替换该工作台的托管组合并清除四转目标）：
+先按[工作台指南](../workbenches/README.md)准备资源、绑定已有角色。**入图后主控就可能开始维护，无需等你下达狩猎指令。** 新工作台默认允许买卖装备、购买宠物和消费游戏点券。只想在当前地图刷怪，先在 [Web](../web/README.md#创建工作台与托管设置) 保存「仅狩猎」，或从仓库根目录执行以下示例（会替换该工作台的托管组合并清除四转目标）：
 
 ```bash
 tools/botctl settings dev/NAME --save '{"enabled":["hunt","potions","buffs"],"targetJob":null}'
@@ -34,9 +34,11 @@ workbenches/workbench dev/NAME quick idle
 | 全权托管 | 以上全部，加 `buff_items` 增益药、`sell_items` 出售杂物、`sell_equipment` 出售装备、`buy_equipment` 购装、`equip` 换装、`pet` 宠物管理、`pet_buy` 购宠、`cash` 点券消费、`rewards` 领奖、`travel` 跨图移动与换频道、`paid_travel` 付费传送、`scroll` 使用回城卷、`party` 组队与跟随、`coordination` 协同狩猎、`chat` 聊天指令、`quest` 快捷任务执行。 |
 | 自定义 | 任意其他组合。比如在仅狩猎基础上只加 `restock`，就能补药和弹药，不出售物品、不加点。 |
 
+**所有预设（含「全权托管」）都不含 `manuals` 兑换指导书和 `expand` 扩充消耗栏。** 要使用[闲时补药与扩格](#闲时补药与扩格)，选好预设后单独勾选所需项目；扩格还要开启 `cash`。
+
 启用即授权，预设与逐项设置效力相同。自动维护、Web、CLI 和聊天发起的 Bot 动作遵守相同开关；启用不绕过预算、装备保护、角色核验或生命安全检查。关闭模块后不再发起该项新动作，已经提交的交易、加点等仍先核对，不重放。停止和放键始终可用；玩家本人在原版客户端的操作不受限制。
 
-设置按分区和工作台写入角色 `bot/config.conf`。每项 `manage_<键>=1` 开、`=0` 关；只有缺少该项时才沿用对应旧开关，均未设置时默认开。保存完整组合会覆盖全部托管开关，保留其他配置。例如旧 `resident_condition_enabled=0` 对应关闭恢复药、增益技能、增益药和复活，`resident_equipment_enabled=0` 对应关闭换装和出售装备。旧购装配置见[清包与购装](../tools/BOT_SUPPLY.md#新版清包与购装)。升级时先核对实际组合，尤其是过去没有独立开关的项目。
+设置按分区和工作台写入角色 `bot/config.conf`。每项 `manage_<键>=1` 开、`=0` 关。新旧工作台缺少 `manage_manuals` 或 `manage_expand` 时对应项默认关；其余项缺失时沿用对应旧开关，均未设置时默认开。保存完整组合会覆盖全部托管开关，保留其他配置。例如旧 `resident_condition_enabled=0` 对应关闭恢复药、增益技能、增益药和复活，`resident_equipment_enabled=0` 对应关闭换装和出售装备。旧购装配置见[清包与购装](../tools/BOT_SUPPLY.md#新版清包与购装)。升级时先核对实际组合，尤其是过去没有独立开关的项目。
 
 自动启动、手动启动、重启和交接恢复均先读取设置。运行中保存后，核对 `tools/botctl ready dev/NAME`：只有 `ready=true` 且 `management` 与 `settings` 的 `revision` 一致，才确认当前主控已采用这组设置。没有新鲜回报时先查会话和镜像版本，不能把保存成功当成已切换。
 
@@ -243,6 +245,15 @@ target_job=112
 `state.json` 的 `rewards` 显示当日签到 `daily`、按分钟索引的 `online`、最近一次菜单时长 `online_minutes`、最近结果 `last` 和下一项的 `next_at`（Unix 秒）。`events.jsonl` 的 `agent/reward` 记录各次结果。`claimed` 表示实际到账，`already_claimed` 表示菜单显示已领。提交后 `unknown` 或交接中断不会当作成功，本日不重发该项，其他档位仍可继续。`reward.receipt.lua` 与 `reward-state.lua` 保留交接和当日进度，普通重启不恢复旧目标。
 
 签到与在线奖励只在同一聚焦页面内等布局稳定。在线奖励入口或选档被明确拒绝时，领奖流程核实并结束本次原页；发奖后只对本次已核实的同一张结果页重试关窗，不重领。`rewards.last` 和事件中的 `close_attempts`、`close_error` 分别记录结果页关窗次数与关窗错误。续启时若仍有窗口，`rewards.reason=window_blocked`。`state_stale` 表示状态过期，不等于主控仍在运行或已经退出；先核对 `script status` 和交接记录。
+
+## 闲时补药与扩格
+
+**只开 `rewards` 会领书，不会开书或买格子。** `manuals` 和 `expand` 可分别开启。常驻主控没有活动目标、角色落地、全图无活怪和刷点且窗口空闲时才检查，不会为此打断狩猎或专程回城。
+
+- **`manuals` 按需补药**：HP 或 MP 上限不超过 600 且对应药品不足时，每次兑换 1～10 本。每本给白色药水、活力神水各 10 瓶，另有万能疗伤药、召回石和高级快乐百宝券。两种奖励恢复药各自补后不超过 100 瓶；例如红药剩 10 瓶、蓝药剩 80 瓶，最多换 2 本。按消耗、其他、现金三栏缩量，消耗栏至少留 4 格。装不下就留书。实际吃药仍由 `potions` 控制；[补货时抵扣可替代的奖励药](../tools/BOT_SUPPLY.md#发起与核对补给)。
+- **`expand` + `cash` 购买消耗栏格子**：消耗栏只剩 3 格或更少，或确需换药却因消耗栏不足而连一份也放不下时，按当前容量决定是否购买。**每次实际花 6,800 点券增加 8 格，每个工作台按北京时间每天最多自动购买一次**。容量超过 88 格不买；其他栏或现金栏不足时单独扩消耗栏无助于兑换。
+
+查看 `maintenance.redeem`、`maintenance.expand` 和 `agent/redeem`、`agent/expand` 事件。成功兑换或明确拒绝后，至少 5 分钟再评估该项。结果不明时，角色 `bot/` 下的 `agent-redeem.receipt.lua` 或 `agent-expand.receipt.lua` 会暂停对应操作，重启或跨日也不重放。先关闭该项并停主控，按原请求核实扣书、实物、点券和栏位；不能确认就保留收据，勿换请求号重试。确认后再归档对应未决收据，保留 `.last.lua` 冷却记录；若已购入但未记下冷却，等次日再开启扩格。
 
 ## 遗留对话自动恢复
 

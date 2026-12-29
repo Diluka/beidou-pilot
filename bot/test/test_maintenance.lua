@@ -45,12 +45,129 @@ local function reply(handoff, result)
     result.map_id, result.scene_generation = game.world.map_id, game.world.scene_generation
     local resume = {}
     for k, v in pairs(handoff.resume) do resume[k]=v end
-    context.agent_resume = {character_id=42, operation=handoff.operation, result=result, resume=resume}
+    context.agent_resume = {character_id=42, previous_session=context.tick.script_id,
+        operation=handoff.operation, result=result, resume=resume}
     local worker = init()
     context.agent_resume = nil
     return worker
 end
 context.agent_maintenance=true
+do
+    -- 常驻、无怪、无窗口、没有其他命令时，才为单瓶仍能补回半量的缺药角色兑换。
+    local original, clock = game.inventory, os.time
+    local now = 20000 * 86400 - 8 * 3600 + 30
+    os.time = function() return now end
+    local caps = {["2"]=24, ["4"]=1, ["5"]=1}
+    local bag = {{inventory_type=2,slot=1,item_id=2430033,quantity=30}}
+    local function fill(free)
+        for i=#bag,2,-1 do bag[i]=nil end
+        for i=2,caps["2"]-free do bag[i]={inventory_type=2,slot=i,item_id=2030000,quantity=100} end
+    end
+    game.inventory = {status="ok", checksums_valid=true, equipped={}, capacities=caps, items=bag}
+    game.ui = {status="ok", windows={}}
+    local opts = {manage_pet="0", manage_restock="0", manage_manuals="1", manage_cash="1"}
+    settings({manage_pet="0", manage_restock="0"})
+    assert(not maintenance.step(init(),context))
+    settings(opts)
+    assert(not maintenance.step(init(),context,nil,false,true))
+    game.character.on_ground=false
+    assert(not maintenance.step(init(),context))
+    game.character.on_ground=true
+    context.scene.terrain.monster_spawns={{x=1,y=1}}
+    assert(not maintenance.step(init(),context))
+    context.scene.terrain.monster_spawns={}
+    game.ui.windows={{inventory={}}}
+    assert(not maintenance.step(init(),context))
+    game.ui.windows={}
+    game.character.max_hp,game.character.max_mp=601,601
+    assert(not maintenance.step(init(),context))
+    game.character.max_hp=600
+    bag[2]={inventory_type=2,slot=2,item_id=2000018,quantity=99}
+    assert(not maintenance.step(init(),context)) -- 蓝已积压，不能只为红药继续兑。
+    bag[2].quantity=61
+    assert(action(init(),"redeem").operation.count==3)
+    bag[2]=nil
+    assert(action(init(),"redeem").operation.count==10)
+    bag[2]={inventory_type=4,slot=1,item_id=4006001,quantity=95}
+    bag[3]={inventory_type=5,slot=1,item_id=5451000,quantity=99.0}
+    local one=action(init(),"redeem").operation.count
+    assert(one==1 and math.type(one)=="integer")
+    bag[3].quantity=100
+    assert(not maintenance.step(init(),context))
+    bag[2],bag[3]=nil,nil
+    game.character.max_hp,game.character.max_mp=100,60
+    bag[2],bag[3]=original.items[2],original.items[3]
+    assert(not maintenance.step(init(),context)) -- 同等或更强的可用存量足够。
+    bag[2],bag[3]=nil,nil
+    fill(6)
+    assert(not maintenance.step(init(),context)) -- 6 格空位，装完三种药后不足 4 格。
+    opts.manage_expand,opts.manage_cash="1","0"
+    settings(opts)
+    assert(not maintenance.step(init(),context))
+    opts.manage_cash="1"
+    settings(opts)
+    bag[2]={inventory_type=2,slot=2,item_id=2050004,quantity=97}
+    assert(action(init(),"redeem").operation.count==3) -- 限量合堆，不为较大批次付费。
+    fill(6)
+    local changed=init()
+    action(changed,"expand")
+    fill(23)
+    assert(maintenance.release(changed,context,{}).status=="stock_changed")
+    local denied=init()
+    action(denied,"redeem")
+    settings({manage_pet="0", manage_restock="0"})
+    assert(maintenance.release(denied,context,{}).status=="management_disabled")
+    settings(opts)
+    local unpublished=init()
+    action(unpublished,"redeem")
+    local rename=os.rename
+    os.rename=function(src,dst) if dst~=root then return rename(src,dst) end end
+    assert(maintenance.release(unpublished,context,{}).status=="handoff_publish_failed")
+    os.rename=rename
+    local function issue(kind)
+        local fresh=init()
+        local handoff=action(fresh,kind)
+        assert(maintenance.release(fresh,context,{})==handoff)
+        assert(os.remove(root))
+        return handoff
+    end
+    local refused=issue("redeem")
+    local w=reply(refused,{ok=false,status="rejected",reason="inventory_full"})
+    assert(w.report.redeem=="inventory_full" and not w.job and not maintenance.step(w,context))
+    now=now+299
+    assert(not maintenance.step(init(),context))
+    now=now+1
+    local exchange=issue("redeem")
+    local recovered=reply(exchange,{ok=true,status="redeemed",count=10})
+    assert(not recovered.job and recovered.report.redeem=="redeemed" and not maintenance.step(recovered,context))
+    now=now+300
+    local unknown=issue("redeem")
+    assert(reply(unknown,{ok=false,status="unconfirmed"}).report.redeem=="unconfirmed")
+    now=now+86400
+    assert(not maintenance.step(init(),context)) -- 跨日普通重启不重复使用未决的书。
+    assert(os.remove(dir.."/agent-redeem.receipt.lua"))
+    fill(6)
+    local expansion=issue("expand")
+    assert(expansion.operation.capacity==24)
+    caps["2"]=32
+    local after=reply(expansion,{ok=true,status="expanded",capacity_after=32,price=6800})
+    assert(after.report.expand=="expanded" and not after.job)
+    opts.manage_manuals="0"
+    settings(opts)
+    fill(3)
+    now=20002*86400-8*3600-1
+    assert(not maintenance.step(init(),context)) -- 一天一次，普通重启也不能连买。
+    now=now+1
+    assert(issue("expand"))
+    now=now+86400
+    assert(not maintenance.step(init(),context)) -- 交接中断，即使次日也不重购。
+    assert(os.remove(dir.."/agent-expand.receipt.lua"))
+    caps["2"]=92
+    fill(2)
+    assert(not maintenance.step(init(),context))
+    game.inventory,game.ui,os.time=original,nil,clock
+    settings()
+end
 local checking=init()
 game.dialog={dialog_open=true}
 assert(not maintenance.step(checking,context) and not checking.pet.done)

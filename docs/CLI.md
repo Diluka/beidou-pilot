@@ -73,7 +73,7 @@ workbenches/workbench dev/NAME close
 
 `list [live|dev]` 列出角色；追加 `--status-json` 时用一次 Docker 列表和至多一次批量 inspect 返回全部角色的 `running/stopped/error` 摘要。`notes` 读取所选角色的交接资料：常驻角色看养成计划，开发角色看状态记录。`plan` 只核对目标；`build` 准备镜像，`open` 构建或复用后确认入图，`rebuild` 在准备成功后切换实例。`logs` 读取当前容器或最近一次归档日志，`preview` 从活动容器的 Xvfb 根窗口输出一张 960×540 PNG。`remote` 是 Web 控制台专用的无参数 RFB 标准流入口，不直接发布 VNC 端口。`close` 只回收所属客户端，不停止游戏服务器。
 
-用 `tools/botctl install dev/NAME` 准备 Bot 邮箱，或通过 `tools/botctl settings dev/NAME --save JSON` 一并保存[托管设置](../bot/README.md#按角色设置托管)。新工作台默认全开；只在开启 SP 分配或转职时要求指定唯一的[四转目标](../bot/README.md#新版职业模块)，例如 `target_job=112`。`tools/botctl settings dev/NAME` 读取配置，不启动客户端。
+用 `tools/botctl install dev/NAME` 准备 Bot 邮箱，或通过 `tools/botctl settings dev/NAME --save JSON` 一并保存[托管设置](../bot/README.md#按角色设置托管)。新工作台默认开启除 `manuals` 和 `expand` 以外的托管项；只在开启 SP 分配或转职时要求指定唯一的[四转目标](../bot/README.md#新版职业模块)，例如 `target_job=112`。`tools/botctl settings dev/NAME` 读取配置，不启动客户端。
 
 启用邮箱后，`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回主控 `script_id`。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若启动即需转职，`handoff=advance` 表示已交接给快捷服务，续启后按新会话查询。维护或领奖交接后也应按当前会话核验。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；修正职业配置后可执行 `script start`。公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
 
@@ -382,6 +382,8 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `quick claim newbie` | 领取新人福利，核对金币与点券的实际变化 |
 | `quick claim daily` | 为当前角色签到一次，核对北斗卫星指导书增加一本 |
 | `quick claim online --tier MINUTES` | 按账号今日累计在线分钟数领取指定档位，核对到账和已领标记 |
+| `quick redeem --count N` | 兑换 1～10 本北斗卫星指导书；核对三栏空间、扣书、五项实物和余额 |
+| `quick expand --capacity N` | 确认消耗栏当前总容量为 N 后，花 6,800 点券购买 8 格并退店 |
 | `quick advance --job JOB_ID` | 从脚本中心快速转职一次，以同一角色实际转为指定职业为准 |
 | `quick teleport plan --to MAP_ID` | 只读查询超级传送候选落点、参考费用和剩余门户路线 |
 | `quick teleport apply --destination MAP_ID` | 选择指定的菜单落点，核对实际到图与扣费 |
@@ -430,6 +432,8 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 workbenches/workbench dev/NAME quick claim newbie
 workbenches/workbench dev/NAME quick claim daily
 workbenches/workbench dev/NAME quick claim online --tier 60
+workbenches/workbench dev/NAME quick redeem --count 1
+workbenches/workbench dev/NAME quick expand --capacity 24
 workbenches/workbench dev/NAME quick advance --job 110
 workbenches/workbench dev/NAME quick teleport plan --to 101000000
 workbenches/workbench dev/NAME quick teleport apply --destination 101000000
@@ -437,7 +441,14 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 
 `plan` 不打开菜单也不移动角色。目录包含 72 个不同落点，其中城镇和练级图共 56 个可中转，其余副本类落点仅可直达。目标本身在目录中时只返回零跳直达候选；也可以在仓库根用 `cli/beidou-pilot quick teleport plan --to 101000000 --json` 离线查询。其他目标按当前实例原生普通门户路线的剩余段数、参考价和地图号排序；没有运行实例或无法核实时返回 `unavailable`。选点不替代跨图路线规划。
 
-领奖、转职和付费传送分别要求开启 `rewards`、`advance` 和 `paid_travel`。上述写操作要求已入图、无活动动作脚本、输入已释放且对话和商店已关闭。一次操作从打开脚本中心到结果确认持有输入锁，单步 `quick center/choose/click` 使用同一把锁。接收可选 `--request-id`（32 位小写十六进制），同一运行目录内同号不重新执行，返回 `duplicate`。请检查 `data.status`，不能把顶层 `ok` 当作成功。`rejected` 表示未提交最终动作或游戏明确拒绝；`unknown` 表示结果不明，先看实际对话和角色状态，不重发。
+领奖、转职和付费传送分别要求开启 `rewards`、`advance` 和 `paid_travel`。兑换要求 `manuals`，扩格要求 `expand` 和 `cash`。上述写操作要求已入图、无活动动作脚本、输入已释放且对话和商店已关闭。一次操作全程持有输入锁，单步 `quick center/choose/click` 使用同一把锁。接收可选 `--request-id`（32 位小写十六进制），同一运行目录内同号不重新执行，返回 `duplicate`。请检查 `data.status`，不能把顶层 `ok` 当作成功。`rejected` 表示未提交最终动作或游戏明确拒绝；`unknown` 表示结果不明，先看实际对话和角色状态，不重发。
+
+**手动 `quick redeem` 和 `quick expand` 会实际扣书或消费点券，不受[主控闲时策略、冷却和每日次数](../bot/README.md#闲时补药与扩格)限制。** 先核对没有未决收据，角色落地并收起背包。最近 15 秒有 Web 远控输入时让出窗口。下列两项成功均返回 `claimed`：
+
+- `redeem` 按指定份数兑换，不自动缩量。按 1.12 默认堆叠计算，消耗栏接收三种药后至少留 4 格，其他栏能收召回石，现金栏能收高级快乐百宝券。不提前计算扣书腾出的空间。双击原版普通背包内的书，输入份数并逐项核对确认页，份数或奖励不符不兑换。回执 `items` 按物品号给出增减量，`mesos` 和 `credit` 分别为金币和点券增量；经验只核对奖励清单，不作到账判据。
+- `expand` 的 `--capacity` 是 `inspect inventory` 返回的 `capacities["2"]`，不是空格数或目标容量。示例为 24 → 32；若当前容量不同或超过 88 则不买。付款前核对授权、商品标价、余额和原容量，退店回到原地图后复核 `capacity_before`、`capacity_after` 和实付 `price`。独立的 `cashshop expand --type use` 是另一条手动商城购买命令，不走主控调度。
+
+其他快捷服务：
 
 - `claim newbie` 只处理新人福利。确认页显示的数额必须与领取前后实际金币和点券差额都一致，才返回 `claimed`；已领页返回 `already_claimed`。已有领取结论但未能关窗时另报 `close_error`。
 - `claim daily` 点选即签到。开发服先登记再给物品，消耗栏没有空位时拒绝操作；只有看到成功提示且背包内 `2430033` 总数增加一本才返回 `claimed`。已签提示返回 `already_claimed`。

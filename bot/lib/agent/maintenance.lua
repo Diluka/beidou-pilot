@@ -9,6 +9,7 @@ local inventory_catalog = require("lib.agent.supply_catalog")
 local pet = require("lib.care.pet")
 local startup = require("lib.care.startup")
 local pet_refuge = require("lib.agent.pet_refuge")
+local manuals = require("lib.agent.manuals")
 local medicine = require("lib.care.medicine")
 local feeding = require("lib.care.feeding")
 local query = require("lib.navigation.query")
@@ -99,6 +100,16 @@ function M.new(context)
         self.job, self.receipt = receipt.resume, receipt
         self.scroll_used, self.notice_generation = self.job.scroll_used, self.job.notice_generation
         self.pet.done, self.pet.reason = self.job.kind ~= "pet" and self.job.pet_reason ~= nil, self.job.pet_reason
+        local op = receipt.operation
+        if op.kind == "redeem" or op.kind == "expand" then
+            local status = manuals.settle(self, context, receipt)
+            self.report[op.kind] = status
+            io_module.event(context, "agent/" .. op.kind, {status = status, count = op.count,
+                request_id = receipt.previous_session, reason = receipt.result.reason, capacity_before = op.capacity,
+                capacity_after = receipt.result.capacity_after, price = receipt.result.price, automatic = true})
+            self.job, self.receipt = nil, nil
+            return self
+        end
         if self.job.kind == "supply" then self.cycle = new_cycle(self.job) end
         if self.job.kind == "pet" and self.job.pending_pet and receipt.operation.kind == "dismiss_notice" then
             self.pet_window = {operation = self.job.pending_pet, character_id = receipt.character_id,
@@ -130,6 +141,7 @@ function M.allowed(self)
         return job.previous ~= nil and config.enabled(root, "party") and config.enabled(root, "travel")
     end
     if job.kind == "move" or job.kind == "notice" then return config.enabled(root, "travel") end
+    if job.kind == "expand" or job.kind == "redeem" then return manuals.allowed(root, job.kind) end
     if job.kind == "revive_return" then return config.enabled(root, "return_trip") and config.enabled(root, "hunt") end
     if job.kind == "potion" then return pet.allowed(root, job.request.kind) end
     if job.kind == "pet" then
@@ -302,6 +314,10 @@ function M.release(self, context, sessions)
     if kind == "shop_sell" or kind == "shop_sell_equipment" or kind == "shop_buy_equipment" then
         local reason = commerce.stage(self, context, action.operation)
         if reason then return finish(self, context, reason) end
+    elseif kind == "expand" or kind == "redeem" then
+        if M.remote_active(self.root) then return finish(self, context, "remote_active") end
+        local reason = manuals.stage(self, context, action.operation)
+        if reason then return finish(self, context, reason) end
     elseif self.pet_window then
         if self.job.purchase then
             local ok, reason = startup.validate(self.job, game, action.operation)
@@ -324,10 +340,13 @@ function M.release(self, context, sessions)
     end
     local path = context.state.bot_root .. "/agent-operation.request"
     local file = io.open(path .. ".tmp", "wb")
-    if not file then return finish(self, context, "handoff_write_failed") end
-    local written = file:write(context.tick.script_id, "\n")
-    if not file:close() or not written or not os.rename(path .. ".tmp", path) then
-        return finish(self, context, "handoff_publish_failed")
+    local written = file and file:write(context.tick.script_id, "\n")
+    if not file or not file:close() or not written or not os.rename(path .. ".tmp", path) then
+        if kind == "expand" or kind == "redeem" then
+            local _, reason = receipt_store.clear(self.root .. "/agent-" .. kind .. ".receipt.lua")
+            if reason then return finish(self, context, reason) end
+        end
+        return finish(self, context, file and "handoff_publish_failed" or "handoff_write_failed")
     end
     action.created_ms = os.time() * 1000
     return action
@@ -967,9 +986,11 @@ function M.step(self, context, status, busy, has_request, scheduler)
     if revision ~= self.revision then
         self.revision, self.next_check = revision, 0
     end
+    local observed = false
     if not self.shop_identity and (self.feeding or now >= self.next_check or self.receipt or self.restocked
         or self.job and not self.stock) then
         observe(self, context, now)
+        observed = true
         self.next_check = now + 1
         if self.feeding then return end
     end
@@ -1052,6 +1073,14 @@ function M.step(self, context, status, busy, has_request, scheduler)
         if context.agent_maintenance and pet_enabled and self.pet.done and not busy and not self.suppress then
             local wear = check_wear(self, context, now)
             if wear then return wear end
+        end
+        if observed and context.agent_maintenance and not busy and not has_request
+            and not self.suppress and not self.trade_error then
+            local op = manuals.plan(self, context, self.stock)
+            if op and not M.remote_active(self.root) then
+                self.job = {kind = op.kind, auto = true}
+                return handoff(self, context, op)
+            end
         end
         if self.suppress then
             self.suppress, self.last_shortage = nil, self.shortage
