@@ -121,6 +121,94 @@ do
     assert(p.low and not trade.choose(trade.new(), p, catalog.shops))
 end
 
+-- 同效奖励药与普通药共用安全线和四组目标；原槽空间、成交前后数量仍按商品号核对。
+do
+    local game, data, add, shop, slots = fixture()
+    game.character.max_hp, game.character.max_mp = 600, 600
+    local white, water = 2000002, 2000006
+    local free_hp, free_mp = 2000016, 2000018
+    for _, id in ipairs({ white, water, free_hp, free_mp }) do
+        local role = (id == white or id == free_hp) and "hp" or "mp"
+        data.items[#data.items + 1] = { item_id = id, stack_max = 100, recovery = { [role] = 300 } }
+    end
+    shop.items = { white, water }
+    for i = 2, 9 do slots[i] = nil end
+    local red, reward = add(white, 9), add(free_hp, 10)
+    for _ = 1, 3 do add(water, 100) end
+    local blue = add(free_mp, 100)
+    local window = live(shop, white, 10)
+    window.buy_items[2] = { item_id = water, unit_price = 15, bundle_quantity = 1 }
+    local cycle = trade.new()
+    local p = supply.plan(game, data, false, shop, window)
+    assert(p.low and not p.safe_to_resume and p.roles.hp.have == 19 and p.roles.hp.missing == 381)
+    assert(p.roles.mp.missing == 0 and p.mp_item == free_mp and #p.orders == 1)
+    local tx = trade.step(cycle, p, shop, window)
+    assert(tx.item_id == white and tx.count == 1 and tx.quantity_before == 9)
+    game.character.mesos = game.character.mesos - tx.cost
+    reward.quantity = 11
+    assert(not trade.confirm(cycle, supply.plan(game, data, false)))
+    reward.quantity, red.quantity = 10, 10
+    p = supply.plan(game, data, false, shop, window)
+    assert(trade.confirm(cycle, p) and not p.low and p.safe_to_resume and p.items[white].count == 380)
+    assert(p.hp_item == free_hp)
+    game.inventory.capacities["2"] = #slots
+    tx = trade.step(cycle, supply.plan(game, data, false, shop, window), shop, window)
+    assert(tx.item_id == white and tx.count == 90, "不能把奖励药的半空槽当成普通药的容量")
+    blue.quantity = nil
+    p = supply.plan(game, data, false)
+    assert(p.unknown.mp == "quantity_unavailable" and not p.safe_to_resume and not p.items[water])
+end
+
+-- 等级够且能顶替小药才合并；缺大药时不能用小药冲抵，也不能把只剩一瓶的普通药优先绑给宠物。
+do
+    local game, data, add, shop, slots = fixture()
+    local gift = { item_id = 2000016, stack_max = 100, recovery = { hp = 300 } }
+    data.items[#data.items + 1] = gift
+    slots[2].quantity = 0
+    add(gift.item_id, 100)
+    local p = supply.plan(game, data, false)
+    assert(p.complete and p.roles.hp.have == 400 and p.counts[hp] == 300)
+    gift.req_level = 41
+    assert(supply.plan(game, data, false).items[hp].count == 100)
+    gift.req_level = 40
+    slots[3].quantity, slots[4].quantity, slots[5].quantity = 1, 0, 0
+    p = supply.plan(game, data, false)
+    assert(p.hp_item == gift.item_id and p.items[hp].count == 299)
+    slots[3].quantity = 0
+    local large = 2000007
+    data.items[#data.items + 1] = { item_id = large, stack_max = 100, recovery = { hp = 1000 } }
+    shop.items = { large, mp }
+    p = supply.plan(game, data, false, shop, live(shop, large, 50))
+    assert(p.items[large].count == 400 and p.hp_item == gift.item_id)
+end
+
+-- 两种奖励药各抵本栏，双恢复药只能抵扣一次；任一属性超过 600 时只对该栏停止折算。
+do
+    local game, data, add, shop, slots = fixture()
+    local both = 2000004
+    data.items[#data.items + 1] = { item_id = both, stack_max = 100, recovery = { hpR = 50, mpR = 50 } }
+    data.items[#data.items + 1] = { item_id = 2000016, stack_max = 100, recovery = { hp = 300 } }
+    data.items[#data.items + 1] = { item_id = 2000018, stack_max = 100, recovery = { mp = 300 } }
+    shop.items = { both }
+    for i = 2, 9 do slots[i] = nil end
+    game.character.max_hp, game.character.max_mp = 600, 600
+    add(2000016, 100)
+    add(2000018, 50)
+    local p = supply.plan(game, data, false)
+    assert(p.hp_item == 2000016 and p.mp_item == 2000018 and not p.low and #p.orders == 1)
+    assert(p.items[both].count == 650 and p.roles.hp.missing == 300 and p.roles.mp.missing == 350)
+    game.character.max_hp = 601
+    p = supply.plan(game, data, false)
+    assert(p.low and not p.hp_item and p.mp_item == 2000018 and p.items[both].count == 750)
+    game.character.max_hp = 600
+    for _ = 1, 6 do add(both, 100) end
+    p = supply.plan(game, data, false)
+    assert(p.items[both].count == 50 and p.roles.hp.missing == 0 and p.roles.mp.missing == 50)
+    add(both, 50)
+    p = supply.plan(game, data, false)
+    assert(p.complete and #p.orders == 0 and not trade.choose(trade.new(), p, data.shops))
+end
+
 do
     local game, data, add = fixture(1452000)
     add(2060001, 299)

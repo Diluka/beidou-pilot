@@ -8,6 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from beidou_pilot.bot_management import require_management
+from beidou_pilot.errors import ClientError
+
 MODULE = Path(__file__).resolve().parents[2] / "tools/botctl"
 spec = importlib.util.spec_from_loader("botctl", importlib.machinery.SourceFileLoader("botctl", str(MODULE)))
 botctl = importlib.util.module_from_spec(spec)
@@ -76,7 +79,7 @@ class BotctlTests(unittest.TestCase):
             legacy = botctl.management_settings(dev, None)
             self.assertFalse({"ap", "coordination", "buy_equipment"}.intersection(legacy["enabled"]))
             full = botctl.management_settings(live, None)
-            self.assertEqual(full["enabled"], botctl.MODULES)
+            self.assertEqual(full["enabled"], [key for key in botctl.MODULES if key not in ("manuals", "expand")])
             hunt = {"enabled": ["hunt", "potions", "buffs"], "targetJob": None}
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
@@ -95,6 +98,29 @@ class BotctlTests(unittest.TestCase):
             self.assertEqual(botctl.management_settings(dev, None)["enabled"], full["enabled"])
             again = botctl.management_settings(dev, json.dumps(hunt))
             self.assertNotEqual(again["revision"], json.loads(output.getvalue())["revision"])
+
+    def test_manuals_and_expansion_require_separate_opt_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            role = Path(temp)
+            root = role / "bot"
+            root.mkdir()
+            config = root / "config.conf"
+            for content in (None, "manage_cash=1\nresident_rewards_enabled=1\n"):
+                if content is not None:
+                    config.write_text(content)
+                require_management(root, "cash", "rewards")
+                for key in ("manuals", "expand"):
+                    self.assertNotIn(key, botctl.management_settings(role, None)["enabled"])
+                    with self.assertRaisesRegex(ClientError, "manage_" + key):
+                        require_management(root, key)
+            for enabled in (["manuals"], ["expand"], ["cash", "manuals", "expand"]):
+                saved = botctl.management_settings(role, json.dumps({"enabled": enabled[::-1], "targetJob": None}))
+                self.assertEqual(botctl.management_settings(role, None), saved)
+                self.assertEqual(saved["revision"].split(":")[0], ",".join(enabled))
+                require_management(root, *enabled)
+                for disabled in {"manuals", "expand", "cash"} - set(enabled):
+                    with self.assertRaisesRegex(ClientError, "manage_" + disabled):
+                        require_management(root, disabled)
 
     def test_failed_mailbox_setup_does_not_publish_permissions(self):
         with tempfile.TemporaryDirectory() as temp:

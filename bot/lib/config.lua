@@ -33,7 +33,7 @@ end
 local modules = {
     "hunt", "potions", "buffs", "refuge", "restock", "sell_items", "sell_equipment", "buy_equipment", "equip",
     "ap", "sp", "advance", "revive", "return_trip", "pet", "pet_buy", "cash", "rewards", "travel", "paid_travel",
-    "scroll", "party", "coordination", "chat", "quest", "metrics", "map_heat", "buff_items",
+    "scroll", "party", "coordination", "chat", "quest", "metrics", "map_heat", "buff_items", "manuals", "expand",
 }
 local legacy = {
     ap = "resident_ap_enabled", sp = "resident_sp_enabled", rewards = "resident_rewards_enabled",
@@ -46,6 +46,7 @@ local legacy = {
 local function enabled(values, key)
     local raw = values["manage_" .. key]
     if raw ~= nil then return raw == "1" end
+    if key == "manuals" or key == "expand" then return false end
     if key == "coordination" then return not values.coordination or values.coordination == "auto" end
     return tonumber(values[legacy[key]]) ~= 0
 end

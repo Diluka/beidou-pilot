@@ -20,6 +20,8 @@ _SALES = ("shop_sell", "shop_sell_equipment")
 _FIELDS = {
     "dismiss_notice": ("npc_id",),
     "claim_newbie": (),
+    "redeem": ("count",),
+    "expand": ("capacity",),
     "teleport": ("destination",),
     "pet_check": ("item_id", "slot"),
     "pet_login": ("item_id", "slot"),
@@ -103,6 +105,14 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
         return ["dialog", "dismiss-notice", "--npc-id", str(operation["npc_id"])]
     if kind == "claim_newbie":
         return ["quick", "claim", "newbie", "--request-id", session]
+    if kind == "redeem":
+        if operation["count"] > 10:
+            raise SupplySupervisorError("指导书兑换超过单批上限。")
+        return ["quick", "redeem", "--count", str(operation["count"]), "--request-id", session]
+    if kind == "expand":
+        if operation["capacity"] > 88:
+            raise SupplySupervisorError("消耗栏增加 8 格将超过 96 格。")
+        return ["quick", "expand", "--capacity", str(operation["capacity"]), "--request-id", session]
     if kind in ("pet_offers", "pet_offers_login"):
         return ["pet", "login-offers" if kind == "pet_offers_login" else "offers"]
     if kind == "pet_wear_set":
@@ -486,6 +496,25 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         ):
             raise SupplySupervisorError("任务说明页回执不属于当前角色或原窗口。")
         status = data["status"]
+    elif kind in ("redeem", "expand"):
+        status = data.get("status")
+        if data.get("request_id") != request.request_id or data.get("character_id") not in (None, request.character_id):
+            raise SupplySupervisorError("补给快捷服务回执身份不匹配。")
+        if status == "rejected":
+            return {"ok": False, "status": status, "reason": data.get("reason")}
+        # 未确认只恢复待命，主控保留该项未决收据，不会误把重复请求当作成交。
+        if status != "claimed" or data.get("character_id") != request.character_id:
+            return {"ok": False, "status": "unconfirmed", "reason": data.get("reason")}
+        if kind == "redeem" and type(data.get("count")) is int and data["count"] == operation["count"]:
+            return {"ok": True, "status": "redeemed", "count": data["count"]}
+        if (
+            kind == "expand"
+            and data.get("capacity_before") == operation["capacity"]
+            and data.get("capacity_after") == cast(int, operation["capacity"]) + 8
+            and data.get("price") == 6800
+        ):
+            return {"ok": True, "status": "expanded", "capacity_after": data["capacity_after"], "price": data["price"]}
+        return {"ok": False, "status": "unconfirmed", "reason": "receipt_mismatch"}
     elif kind in ("claim_newbie", "teleport"):
         status = data.get("status")
         if data.get("request_id") != request.request_id or data.get("character_id") != request.character_id:
@@ -656,6 +685,10 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
     operation = cast(JsonObject, handoff["operation"])
     args = _arguments(operation, session)
     kind = operation["kind"]
+    if kind in ("redeem", "expand"):
+        resume = cast(JsonObject, handoff["resume"])
+        if resume.get("kind") != kind or resume.get("auto") is not True or resume.get("previous"):
+            raise SupplySupervisorError("不是闲时补给的原交接。")
     if kind in ("pet_set", "pet_set_login"):
         resume = cast(JsonObject, handoff["resume"])
         startup = resume.get("startup")
@@ -720,7 +753,7 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
                 )
             except SupplySupervisorError as error:
                 result["shop_error"] = error.message
-        shopping = kind in ("pet_offers", "pet_offers_login", "pet_buy", "pet_set", "pet_set_login")
+        shopping = kind in ("pet_offers", "pet_offers_login", "pet_buy", "pet_set", "pet_set_login", "expand")
         potion_script = None
         if kind in ("pet_hp", "pet_mp"):
             potion_script = result.get("script_id")

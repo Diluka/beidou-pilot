@@ -86,6 +86,7 @@ cfg.read = function() return snapshot end
 local before = cfg.refresh("test-role")
 assert(not cfg.enabled("test-role", "ap") and not cfg.enabled("test-role", "potions"))
 assert(not cfg.enabled("test-role", "coordination") and cfg.enabled("test-role", "cash"))
+assert(not cfg.enabled("test-role", "manuals") and not cfg.enabled("test-role", "expand"))
 snapshot = {manage_ap = "1", resident_ap_enabled = "0", manage_cash = "0"}
 assert(cfg.revision("test-role") == before and cfg.enabled("test-role", "cash"))
 assert(cfg.refresh("test-role") ~= before and not cfg.enabled("test-role", "cash"))
@@ -101,6 +102,12 @@ local saved = cfg.refresh("test-role")
 assert(saved:match(":0:0123456789abcdef$"))
 snapshot = {management_generation = "abcdef0123456789"}
 assert(cfg.refresh("test-role") ~= saved)
+snapshot = {manage_manuals = "1", manage_expand = "0"}
+assert(cfg.refresh("test-role"):match("buff_items,manuals:0$"))
+assert(cfg.enabled("test-role", "manuals") and not cfg.enabled("test-role", "expand"))
+snapshot = {manage_manuals = "1", manage_expand = "1"}
+assert(cfg.refresh("test-role"):match("buff_items,manuals,expand:0$"))
+assert(cfg.enabled("test-role", "expand"))
 cfg.read = original_read
 
 for _, name in ipairs({
