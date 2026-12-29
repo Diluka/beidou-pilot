@@ -46,7 +46,6 @@ local legacy = {
 local function enabled(values, key)
     local raw = values["manage_" .. key]
     if raw ~= nil then return raw == "1" end
-    if key == "manuals" or key == "expand" then return false end
     if key == "coordination" then return not values.coordination or values.coordination == "auto" end
     return tonumber(values[legacy[key]]) ~= 0
 end

@@ -65,8 +65,8 @@ do
     end
     game.inventory = {status="ok", checksums_valid=true, equipped={}, capacities=caps, items=bag}
     game.ui = {status="ok", windows={}}
-    local opts = {manage_pet="0", manage_restock="0", manage_manuals="1", manage_cash="1"}
-    settings({manage_pet="0", manage_restock="0"})
+    local opts = {manage_pet="0", manage_restock="0"}
+    settings({manage_pet="0", manage_restock="0", manage_manuals="0"})
     assert(not maintenance.step(init(),context))
     settings(opts)
     assert(not maintenance.step(init(),context,nil,false,true))
@@ -100,11 +100,13 @@ do
     assert(not maintenance.step(init(),context)) -- 同等或更强的可用存量足够。
     bag[2],bag[3]=nil,nil
     fill(6)
+    opts.manage_expand="0"
+    settings(opts)
     assert(not maintenance.step(init(),context)) -- 6 格空位，装完三种药后不足 4 格。
-    opts.manage_expand,opts.manage_cash="1","0"
+    opts.manage_expand,opts.manage_cash=nil,"0"
     settings(opts)
     assert(not maintenance.step(init(),context))
-    opts.manage_cash="1"
+    opts.manage_cash=nil
     settings(opts)
     bag[2]={inventory_type=2,slot=2,item_id=2050004,quantity=97}
     assert(action(init(),"redeem").operation.count==3) -- 限量合堆，不为较大批次付费。
@@ -115,7 +117,7 @@ do
     assert(maintenance.release(changed,context,{}).status=="stock_changed")
     local denied=init()
     action(denied,"redeem")
-    settings({manage_pet="0", manage_restock="0"})
+    settings({manage_pet="0", manage_restock="0", manage_manuals="0"})
     assert(maintenance.release(denied,context,{}).status=="management_disabled")
     settings(opts)
     local unpublished=init()
