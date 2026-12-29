@@ -17,8 +17,10 @@ local function command(id, kind, target)
 end
 local function dialog(address, npc)
     return {dialog_open = true, npc_id = npc or 9900001, dialog_type = npc and 0 or 4,
-        dialog_address = address, focused_window = {address = address}, focused_talk_dialog_open = true,
-        registered_talk_count = 1, lines = {"测试对话"}, buttons = {{control_id = 2, game_x = 180, game_y = 110}}}
+        dialog_address = address, focused_window = {address = address, type_name = "CUITalk"}, focused_talk_dialog_open = true,
+        registered_talk_count = npc and 1 or 0, script_dialog_open = not npc, lines = {"测试对话"},
+        button_layout_validation = "observed-cases-verified", choices = npc and {} or {{link_id = 2, text = "在线奖励"}},
+        buttons = {{control_id = 2, game_x = 180, game_y = 110, click_validation = npc and "verified-observed-case" or "not-covered"}}}
 end
 local closed = {focused_talk_dialog_open = false, registered_talk_dialog_open = false, script_dialog_open = false}
 local now, released, attempts, stops = 0, true, {}, 0
@@ -33,7 +35,7 @@ local game = {
         npc_reply = function(id, action, address)
             assert(action == "close")
             attempts[#attempts + 1] = {id = id, address = address}
-            slot = {input_action = "npc_reply", feedback_session_id = "manager", dispatched = true}
+            slot = {input_action = "npc_reply", session_id = "manager", feedback_session_id = "manager", dispatched = true}
             return true
         end,
         status = function() return {slots = {transaction = slot}} end,
@@ -104,6 +106,10 @@ game.dialog.buttons[1].control_id = 2
 game.dialog.focused_window.address = "0xDD"
 step(26); step(29)
 game.dialog.focused_window.address = "0xCC"
+game.dialog.button_layout_validation = "unknown"
+step(29.5)
+assert(not state.recovery.can_close)
+game.dialog.button_layout_validation = "observed-cases-verified"
 game.shop.open = true
 step(30); step(34)
 game.shop.open = false
@@ -130,4 +136,62 @@ assert(state.active_request.target == "Alice")
 game.dialog = closed
 assert(step(91).target == "Alice" and not state.rewards.window_blocked)
 assert(ctx.state.dialog_recovery.phase == "closed")
+
+-- 交接待命不启动探索说明流程；窗口不可受理的移动不能覆盖前一个停止。
+game.dialog = dialog("0xFF", 9000066)
+game.dialog.script_dialog_open, game.dialog.choices = false, {}
+command("stop-first", "stop")
+write("queue/slot2.cmd", "id=blocked-move\nkind=move\nmove_kind=map\ntarget=200\nsession_id=manager\ncharacter_id=10\nttl=0\nsource=host\ncreated_ms=1\n")
+step(92); step(93)
+assert(not state.active_request and #attempts == 6 and attempts[6].id == 9000066)
+game.dialog = closed
+assert(step(94).kind == "idle" and not state.follow)
+
+-- 登录宠物维护关闭时，不以引导 NPC 编号永久让出。过期的路线和未派发用卷重新规划。
+ctx.handoff_idle, ctx.agent_login = nil, true
+game.dialog = dialog("0x100", 9010000)
+local worker = state.maintenance
+local route = {path = root .. "/agent-routes"}
+worker.query, worker.plan, worker.scroll = route, {}, {sent = false}
+step(95); step(96)
+assert(#attempts == 7 and attempts[7].id == 9010000)
+assert(route.reason == "route_cancelled" and not worker.query and not worker.plan and not worker.scroll)
+game.dialog = closed
+step(97)
+
+-- 人工阅读说明页期间不能被专用的 dismiss_notice 抢关。
+write("remote-input", tostring(os.time()))
+game.dialog = dialog("0x101", 9000066)
+game.dialog.script_dialog_open, game.dialog.choices = false, {}
+step(98); step(100)
+assert(not worker.job and not worker.handoff and ctx.state.dialog_recovery.reason == "remote_input")
+game.dialog = closed
+step(101)
+
+-- 加点和关窗共用 transaction，先让原状态机取回执并放槽，再允许取消对话。
+for _, pending in ipairs({state.profession.ap.ap_guard, state.profession.sp.skill_allocator}) do
+    local before, time = #attempts, now + 20
+    pending.pending = {character_id = 10, job = 112, scene_generation = 1, requested_at = time}
+    game.dialog = dialog("0x102")
+    step(time); step(time + 2.1)
+    assert(not pending.pending and pending.unknown and not state.recovery and #attempts == before)
+    step(time + 3); step(time + 4)
+    assert(#attempts == before + 1)
+    game.dialog, pending.unknown = closed, nil
+    step(time + 5)
+end
+
+-- 远控换图后撤掉旧图点位；新的有效跟随不会被上一笔领奖的原图约束取消。
+game.dialog = dialog("0x103")
+state.active_request = {kind = "navigate", request_id = "old-point", x = 2, y = 10}
+step(160)
+game.world.scene_generation = 2
+step(161)
+assert(not state.active_request)
+state.rewards.check_window = {map = game.world.map_id, generation = 1}
+state.rewards.resume = {kind = "follow", target = "Bob"}
+command("new-on-map", "follow", "Alice")
+step(162)
+game.dialog = closed
+assert(step(163).target == "Alice")
 print("dialog recovery tests passed")

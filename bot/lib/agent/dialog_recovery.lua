@@ -1,6 +1,7 @@
 -- 常驻主控只收起无人使用的对话。业务是否成功仍由原流程核对，不能通过再选一次来恢复。
 local handoff = require("lib.agent.handoff")
 local io_module = require("lib.io")
+local maintenance = require("lib.agent.maintenance")
 local protocol = require("lib.agent.protocol")
 local M = {}
 
@@ -11,15 +12,6 @@ local function report(ctx, job, phase, reason)
     local value = {phase = phase, reason = reason, npc_id = job.npc, attempts = job.attempts}
     ctx.state.dialog_recovery, ctx.state.force_publish = value, true
     io_module.event(ctx, "agent/dialog_recovery", value)
-end
-
-local function remote_active(root)
-    -- Web 只在实际操作时续写，同一角色的多个观看窗口不阻止恢复。
-    local file, _, code = io.open(root .. "/remote-input", "r")
-    if not file then return code ~= 2 end -- 文件不存在表示尚无远控输入。
-    local last = tonumber(file:read("l"))
-    file:close()
-    return not last or os.time() - last < 15
 end
 
 local function release(ctx, job)
@@ -33,14 +25,20 @@ function M.step(ctx, state, world)
     local job, worker = state.recovery, state.maintenance
     if not worker then return end
     local d, now = ctx.game.dialog, ctx.tick.time
-    if not job and not (d and d.dialog_open) then return end
+    if not (d and d.dialog_open) then
+        worker.offered_dialog = nil
+        if not job then return end
+    end
     local closed = d and not d.dialog_open and not d.script_dialog_open
         and d.focused_talk_dialog_open == false and d.registered_talk_dialog_open == false
-    -- 副本、商店、登录引导与探索说明有专用的应答流程。交接收据先由原业务结算。
+    -- 先让已占用动作槽的业务结算并撤槽；否则关闭请求会一直被同一主控自己的事务拒绝。
+    local pet_scroll = worker.pet_window and worker.pet_window.scroll
     local busy = state.kpq or state.condition.dead or worker.handoff or worker.receipt or worker.shop_identity
         or worker.feeding or worker.scroll and worker.scroll.sent or worker.gear.state.pending
-        or d and (d.npc_id == 9000066 and worker.notice_generation ~= world.scene_generation
-            or d.npc_id == 9010000 and ctx.agent_login and not worker.pet.done)
+        or pet_scroll and pet_scroll.sent or state.profession.ap.ap_guard.pending or state.profession.sp.skill_allocator.pending
+    local remote = not closed and not busy and maintenance.remote_active(ctx.state.bot_root)
+    if not busy and not remote and not job and not state.rewards.window_blocked and not ctx.handoff_idle
+        and maintenance.claim_dialog(worker, ctx, d) then return end
     if closed or busy then
         if job then
             release(ctx, job)
@@ -52,7 +50,8 @@ function M.step(ctx, state, world)
     end
 
     if not job then
-        job = {attempts = 0}
+        maintenance.pause_route(worker)
+        job = {attempts = 0, origin = state.targets_generation or world.scene_generation}
         state.recovery, state.targets_at = job, nil
     end
     local paused = ctx.shared.publish(protocol.DIALOG_TOPIC, true, protocol.STATE_TTL_MS, "role")
@@ -61,10 +60,11 @@ function M.step(ctx, state, world)
     local address = d and d.dialog_address
     local usable = world.ready and actor and actor.id == state.condition.actor and actor.hp and actor.hp > 0
         and world.scene_generation and shop and shop.open == false and d and d.dialog_open and id and id > 0
-        and (d.registered_talk_count == 0 or d.registered_talk_count == 1)
+        and (d.registered_talk_count == 1 or d.registered_talk_count == 0 and d.script_dialog_open)
         and address and address ~= "" and d.focused_talk_dialog_open and d.focused_window
-        and d.focused_window.address == address and d.lines and #d.lines > 0
-        and (d.dialog_type == 0 or d.dialog_type == 4)
+        and d.focused_window.type_name == "CUITalk" and d.focused_window.address == address and d.lines and #d.lines > 0
+        and d.choices and (d.dialog_type == 0 and #d.choices == 0 or d.dialog_type == 4 and #d.choices > 0
+            and d.button_layout_validation == "observed-cases-verified")
     local button
     if usable then
         for _, b in ipairs(d.buttons or {}) do
@@ -75,9 +75,10 @@ function M.step(ctx, state, world)
         end
     end
     job.can_close = button and button.game_x ~= nil and button.game_y ~= nil
+        and button.click_validation == (d.dialog_type == 4 and "not-covered" or "verified-observed-case")
     if not job.can_close then
         release(ctx, job)
-        job.since = nil
+        job.since, job.npc = nil, id
         return report(ctx, job, "waiting", "dialog_unverified")
     end
     local body = table.concat(d.lines, "\n")
@@ -87,7 +88,7 @@ function M.step(ctx, state, world)
         job.address, job.npc, job.generation = address, id, world.scene_generation
         job.body, job.kind, job.attempts, job.retry_at, job.since = body, d.dialog_type, 0, nil, nil
     end
-    if remote_active(ctx.state.bot_root) then
+    if remote then
         release(ctx, job)
         job.since = nil
         return report(ctx, job, "waiting", "remote_input")
@@ -95,7 +96,9 @@ function M.step(ctx, state, world)
     if job.pending then
         local slot = ctx.game.player.status().slots.transaction
         local ours = slot.feedback_session_id == ctx.tick.script_id
-        if ours and (slot.dispatched or slot.effect == "rejected") or now - job.pending >= 2 then
+        local dispatched = ours and slot.dispatched and slot.session_id == ctx.tick.script_id
+            and slot.input_action == "npc_reply"
+        if dispatched or ours and slot.effect == "rejected" or now - job.pending >= 2 then
             release(ctx, job)
             job.retry_at = now + (job.attempts >= 3 and 30 or 2)
             return report(ctx, job, "verifying", ours and slot.reason or "dispatch_unconfirmed")

@@ -869,10 +869,6 @@ local function handle_command(context, state, command, now)
     end
     if command.kind == "stop" or command.kind == "stay" then return handle_cancel(context, state, command) end
     if command.kind == "status" then return accept_command(context, command) end
-    if (state.rewards.window_blocked or state.recovery) and not (state.recovery and state.recovery.can_close
-        and (command.kind == "follow" or command.kind == "hunt")) then
-        return reject_command(context, command, "window_blocked")
-    end
     if state.condition.dead then return reject_command(context, command, "character_dead") end
     if command.kind == "kpq" then
         cancel_active(context, state, "superseded")
@@ -946,6 +942,10 @@ local function poll_commands(context, state, now)
             reject_command(context, command, invalid)
         elseif command.kind == "status" or command.kind == "revive" then
             handle_command(context, state, command, now)
+        elseif (state.rewards.window_blocked or state.recovery) and command.kind ~= "stop" and command.kind ~= "stay"
+            and not (state.recovery and state.recovery.can_close and (command.kind == "follow" or command.kind == "hunt")) then
+            -- 窗口前不能受理的指令不能把同拍的停止挤掉。
+            reject_command(context, command, "window_blocked")
         elseif not latest or (command.created_ms or 0) >= (latest.created_ms or 0) then
             if latest then reject_command(context, latest, "superseded") end
             latest = command
@@ -1197,7 +1197,8 @@ function M.step(context, state)
     local reward, window = state.rewards, state.rewards.check_window
     -- 传送失败没有恢复收据；两种故障待命都要防止残窗或迟到的脚本中心被当成空闲现场。
     if window or reward.window_blocked or (idle and not state.active_request and not job) then
-        if window and world.ready and actor and (world.map_id ~= window.map or world.scene_generation ~= window.generation
+        if window and reward.resume and state.active_request == reward.resume and world.ready and actor
+            and (world.map_id ~= window.map or world.scene_generation ~= window.generation
             or actor.id ~= reward.character_id) then
             cancel_active(context, state, "reward_scene_changed")
         end
@@ -1208,6 +1209,11 @@ function M.step(context, state)
         elseif window or reward.window_blocked then
             reward.check_window, reward.window_blocked, state.targets_at = nil, nil, nil
         end
+    end
+    -- 远控可能已经换图。跟随会重新找人，跨图子段自行核实落点；本图点位和战斗目标不能沿用。
+    if state.recovery and active and active == state.active_request and active.kind ~= "follow" and not active.maintenance
+        and world.ready and world.scene_generation ~= (active.scene_generation or state.recovery.origin) then
+        cancel_active(context, state, "scene_changed")
     end
     -- 在旧地图的狩猎终态或跟随找人逻辑之前暂存目标；随后照常收件，新命令可当拍撤销。
     if kpq.entered(context, state, world) and not plan.dead and not reward.window_blocked
