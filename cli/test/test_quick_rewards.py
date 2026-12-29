@@ -289,6 +289,72 @@ class TestQuickRewards(QuickServiceCase):
                 self.assertEqual(result["reward_submitted"], False)
                 self.assertEqual(len(self.commands), 3)
 
+    def reject_selection(self):
+        raise ClientError("script_center_rejected", "未发送选择。", {"step": "select"})
+
+    def test_rejected_online_link_only_ends_original_page_without_replay(self):
+        for pages, clicks in (
+            ([home(1200, 300)], [("click", 40, 60)]),
+            ([home(1200, 300), menu(30, "30分钟")], [("click", 40, 60), ("click", 35, 60)]),
+        ):
+            with self.subTest(clicks=clicks):
+                self.commands.clear()
+                self.dialog = CLOSED
+                pages[-1]["seq"] = 47
+                self.pages = [*pages, self.reject_selection, CLOSED]
+                request = str(len(pages)) * 32
+                result = claim_online(self.backend, tier=30, request_id=request)
+                self.assertEqual((result["status"], result["reason"]), ("rejected", "script_center_rejected"))
+                self.assertFalse(result["reward_submitted"])
+                self.assertNotIn("close_error", result)
+                self.assertEqual(self.dialog, CLOSED)
+                self.assertEqual(claim_online(self.backend, tier=30, request_id=request)["status"], "duplicate")
+                self.assertEqual(self.commands[1:], [*clicks, ("close", 47, None)])
+
+    def test_rejected_online_link_keeps_reason_when_close_unconfirmed(self):
+        self.pages = [{**home(1200, 300), "seq": 48}, self.reject_selection, home(1200, 300)]
+        result = claim_online(self.backend, tier=30)
+        self.assertEqual((result["status"], result["reason"]), ("rejected", "script_center_rejected"))
+        self.assertEqual((result["message"], result["details"]), ("未发送选择。", {"step": "select"}))
+        self.assertEqual(result["close_error"], "page_not_confirmed")
+        self.assertEqual(self.commands[1:], [("click", 40, 60), ("close", 48, None)])
+
+    def test_rejected_online_link_reports_active_operator_separately(self):
+        def remote():
+            raise ClientError("script_center_rejected", "远控中。", {"reason": "remote_input"})
+
+        self.pages = [{**home(1200, 300), "seq": 49}, self.reject_selection, remote]
+        result = claim_online(self.backend, tier=30)
+        self.assertEqual((result["reason"], result["close_error"]), ("script_center_rejected", "remote_input"))
+        self.assertFalse(result["reward_submitted"])
+        self.assertEqual(self.commands[1:], [("click", 40, 60), ("close", 49, None)])
+
+    def test_rejected_online_link_never_ends_changed_or_blocked_page(self):
+        for after, reason in (
+            (menu(30, "30分钟"), "dialog_changed"),
+            ({**home(1200, 300), "focused_talk_dialog_open": False}, "dialog_changed"),
+            ({**home(1200, 300), "registered_talk_count": 2}, "dialog_changed"),
+            (home(1200, 300), "window_blocked"),
+        ):
+            with self.subTest(after=after):
+
+                def blocked(domain):
+                    return {"open": True} if domain == "shop" else self.read(domain)
+
+                def reject():
+                    self.dialog = after
+                    if reason == "window_blocked":
+                        self.backend.read.side_effect = blocked
+                    self.reject_selection()
+
+                self.backend.read.side_effect = self.read
+                self.dialog = CLOSED
+                self.commands.clear()
+                self.pages = [home(1200, 300), reject]
+                result = claim_online(self.backend, tier=30)
+                self.assertEqual((result["reason"], result["close_error"]), ("script_center_rejected", reason))
+                self.assertEqual(self.commands[1:], [("click", 40, 60)])
+
     def test_unconfirmed_selection_still_on_menu_only_ends_after_expiry(self):
         def lost():
             raise ClientError("script_center_publish_failed", "选择结果未知。")

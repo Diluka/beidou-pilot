@@ -15,6 +15,7 @@ M.RESULT_TTL_MS = 5000
 M.ALLOCATION_TOPIC = "agent.profession.allocating"
 M.EQUIPMENT_TOPIC = "agent.equipment.changing"
 M.CONDITION_TOPIC = "agent.condition.exclusive"
+M.DIALOG_TOPIC = "agent.dialog.recovering"
 M.REFUGE_TOPIC = "agent.profession.refuge"
 M.WORKERS_TOPIC = "agent.workers"
 
@@ -49,6 +50,7 @@ function M.active_time(context)
     local fact = context.shared.read(M.ALLOCATION_TOPIC)
     if not fact or fact.value ~= true then fact = context.shared.read(M.CONDITION_TOPIC) end
     if not fact or fact.value ~= true then fact = context.shared.read(M.EQUIPMENT_TOPIC) end
+    if not fact or fact.value ~= true then fact = context.shared.read(M.DIALOG_TOPIC) end
     -- 脚本中心可能比续启主控晚一拍出现。执行体也按当拍窗口放键，避免把输入阻塞误报为无路。
     local dialog = context.game and context.game.dialog
     if fact and fact.value == true or dialog and dialog.npc_id == 9900001 and dialog.dialog_open then

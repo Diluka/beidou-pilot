@@ -36,11 +36,12 @@ function messageLength(buffer) {
   }
 }
 
-export function createInputReleaseTracker() {
+export function createInputReleaseTracker(onInput = () => {}) {
   const heldKeys = new Map();
   let pending = Buffer.alloc(0);
   let stage = "version";
   let invalid = false;
+  let pointerHeld = false;
   let pointerRelease = Buffer.from([5, 0, 0, 0, 0, 0]);
 
   function track(message) {
@@ -53,9 +54,7 @@ export function createInputReleaseTracker() {
       } else {
         heldKeys.delete(identity);
       }
-      return;
-    }
-    if (message[0] === 255) {
+    } else if (message[0] === 255) {
       const identity = `qemu:${message.readUInt32BE(8)}`;
       if (message.readUInt16BE(2)) {
         const release = Buffer.from(message);
@@ -64,11 +63,14 @@ export function createInputReleaseTracker() {
       } else {
         heldKeys.delete(identity);
       }
+    } else if (message[0] === 5) {
+      // Bit 7 only announces the extended button mask.
+      pointerHeld = Boolean((message[1] & 0x7f) || message[6]);
+      pointerRelease = Buffer.from([5, 0, message[2], message[3], message[4], message[5]]);
+    } else {
       return;
     }
-    if (message[0] === 5) {
-      pointerRelease = Buffer.from([5, 0, message[2], message[3], message[4], message[5]]);
-    }
+    onInput();
   }
 
   function parse() {
@@ -128,6 +130,10 @@ export function createInputReleaseTracker() {
       }
       pending = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk);
       parse();
+    },
+
+    renewHeld() {
+      if (!invalid && (heldKeys.size || pointerHeld)) onInput();
     },
 
     releaseFrames() {

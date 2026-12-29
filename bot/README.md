@@ -240,11 +240,17 @@ target_job=112
 
 `state.json` 的 `rewards` 显示当日签到 `daily`、按分钟索引的 `online`、最近一次菜单时长 `online_minutes`、最近结果 `last` 和下一项的 `next_at`（Unix 秒）。`events.jsonl` 的 `agent/reward` 记录各次结果。`claimed` 表示实际到账，`already_claimed` 表示菜单显示已领。提交后 `unknown` 或交接中断不会当作成功，本日不重发该项，其他档位仍可继续。`reward.receipt.lua` 与 `reward-state.lua` 保留交接和当日进度，普通重启不恢复旧目标。
 
-签到与在线奖励只在同一聚焦页面内等布局稳定，发奖后只对本次已核实的同一张结果页重试关窗，不重领。`rewards.last` 和事件中的 `close_attempts`、`close_error` 分别记录结果页关窗次数与关窗错误。续启时若仍有窗口，`rewards.reason=window_blocked`，主控不接管无关对话，不恢复移动和攻击，仍可用「停止」撤销旧目标。`state_stale` 表示状态过期，不等于主控仍在运行或已经退出；先核对 `script status` 和交接记录。
+签到与在线奖励只在同一聚焦页面内等布局稳定。在线奖励入口或选档被明确拒绝时，领奖流程核实并结束本次原页；发奖后只对本次已核实的同一张结果页重试关窗，不重领。`rewards.last` 和事件中的 `close_attempts`、`close_error` 分别记录结果页关窗次数与关窗错误。续启时若仍有窗口，`rewards.reason=window_blocked`。`state_stale` 表示状态过期，不等于主控仍在运行或已经退出；先核对 `script status` 和交接记录。
+
+## 遗留对话自动恢复
+
+即使关闭自动领奖，常驻主控也会处理遗留的脚本中心和有明确结束按钮的[可取消对话](../docs/LUA_TICK_API.md#指定-npc-对话)。等待时暂停移动和攻击，可查询和停止；可清理的对话前也能接收跟随或狩猎，关窗后只继续最新有效目标。当前副本和交易等专用流程优先。不会替你选菜单、确认买卖或点“是”。商店、确认框和无法核实的窗口不自动点。
+
+使用配套的 [Web 控制台](../web/README.md) 时，主控在最后一次实际键鼠操作后让出 15 秒，只看画面不计。请同步更新 Web 和客户端，旧控制台不提供输入时间。`state.json` 的 `dialog_recovery` 和 `agent/dialog_recovery` 事件记录阶段、原因、NPC 和本轮次数；`remote_input` 表示仍在让出操作，`dialog_unverified` 表示暂不能安全关闭。`submitted` 只是申请，`closed` 才表示已观察到对话消失。
 
 ## 交接故障后待命
 
-领奖或付费传送故障后，宿主若以待命模式续启，`state.json` 的 `rewards.handoff_idle` 标明来源：`reward` 或 `teleport`。常驻主控也在 `maintenance.handoff_idle` 显示同一标记。领奖结果仍按收据记账，旧目标作废。残留对话或商店打开时，主控保持调度、移动和战斗会话在线，只接受查询、停止等控制指令；`rewards.reason=window_blocked` 时请先核实并关闭窗口，再发新目标。
+领奖或付费传送故障后，宿主若以待命模式续启，`state.json` 的 `rewards.handoff_idle` 标明来源：`reward` 或 `teleport`。常驻主控也在 `maintenance.handoff_idle` 显示同一标记。领奖结果仍按收据记账，旧目标作废。主控保持调度、移动和战斗会话在线，并按上述规则处理残留对话。若商店或不支持的页面一直未关闭，请先核实现场，不要重发交易或领取。
 
 待命会话按托管设置保留用药、增益、复活和野图避险。它暂停自动领奖、转职与加点、换装、宠物管理、补给和复活返程，避免故障后再次自动交接。新指令仍按权限执行，包括明确要求的跨图移动或补给及其必要交接。暂停只对本次主控会话生效，不改托管设置；普通重启后恢复自动任务。
 

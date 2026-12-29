@@ -45,6 +45,12 @@ int main() {
     assert(click.action == Action::Click);
     assert(click.x == 640);
     assert(click.y == 360);
+    const auto closeLine = "4 " + std::string(kInstance) + " " + kRun + " 360 " + kRequest + " 1796266400000 7 4101 ";
+    Request close;
+    assert(Parse(closeLine + "82", close) && close.action == Action::Close && close.dialogSequence == 82);
+    assert(EncodeResult(close, {Status::Sent, "ok"}).find("\"action\":\"close\"") != std::string::npos);
+    for (const auto* invalid : {"", "-1", "0", "18446744073709551616", "640 360"})
+        assert(!Parse(closeLine + invalid, rejected));
     assert(!Parse("3 " + std::string(kInstance) + " " + kRun + " 360 " + kRequest + " 1796266400000 7 4101 9000 360",
                   rejected));
 
