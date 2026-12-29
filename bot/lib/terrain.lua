@@ -726,6 +726,12 @@ local function plan(graph, from_index, to_index, options, all_landings)
                 -- The step executor only walks and verifies landing with the same 20px tolerance used by move.lua.
                 -- Higher native "step" candidates require the jump executor or they walk off the source platform.
                 if valid and kind == "step" and rise > 20 then planned_kind = "jumpup" end
+                if valid and planned_kind == "step" then
+                    -- 跨间隙的候选可能刚好从墙端开始。步行不能穿过封闭台沿；不改相连台阶和跳跃边。
+                    local source, target = platforms[from], platforms[to]
+                    if target.right < source.left and not source.open_left
+                        or target.left > source.right and not source.open_right then valid = false end
+                end
                 if valid then
                     if planned_kind == "jumpup" then
                         local max_rise = math.min(model.jump_rise, max_jump_height)

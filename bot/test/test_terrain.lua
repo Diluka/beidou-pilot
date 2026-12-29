@@ -352,6 +352,24 @@ local function graph_for_candidate(kind, values)
     return assert(terrain.build(navigation))
 end
 
+-- 废都楼梯：P117→P111 只高 13 像素，但 x=438 是封闭台沿。可原地跳到上层 P109。
+do
+    local nav = navigation_with_platforms({
+        {index=1,left=438,right=478,open_left=false,open_right=true,segments={438,478,-465,-465}},
+        {index=2,left=361,right=426,open_left=true,open_right=true,segments={361,426,-478,-478}},
+        {index=3,left=340,right=458,open_left=true,open_right=true,segments={340,404,-502,-502,404,419,-502,-486,419,458,-486,-486}},
+    })
+    nav.walls = {438,-485,-465}
+    nav.candidates.step = {1,2,444,416,13}
+    nav.candidates.jumpup = {1,3,448,448,21}
+    local stairs = assert(terrain.build(nav))
+    local path = assert(terrain.plan(stairs, 1, 3, {start_x=438, speed=125, max_jump_height=77.00625}))
+    assert(path[1].kind == "jumpup" and path[1].to == 3)
+    for _, edge in ipairs(terrain.plan(stairs, 1, 2, {}) or {}) do
+        assert(edge.kind ~= "step" or edge.from ~= 1, "walking into a closed lip cannot reach a higher stair")
+    end
+end
+
 -- A lower platform reachable by drop must not use a cheaper rope shortcut.
 local descent_nav = navigation_with_platforms({
     {index=1,left=0,right=100,open_left=true,open_right=true,segments={0,100,100,100}},
