@@ -442,6 +442,117 @@ current.maintenance=worker.new(context)
 assert(manager.step(context,current) and current.maintenance.pet.reason=="active")
 assert(not current.maintenance.pet_window and not current.maintenance.handoff)
 pet.active,context.game.character.pet_care.active_count=false,0
+do
+    -- 登录时已经在避险：新跟随只更新后续目标，不能中止原宠准备。一直跟随也要有机会召唤。
+    local game, scene = context.game, context.scene
+    local care = game.character.pet_care
+    game.character.name,game.character.x,game.character.y,game.character.on_ground="Tester",0,0,true
+    game.scene.players={{name="Leader",character_id=43,x=500,y=0}}
+    game.scene.monsters_complete,game.scene.monsters=true,{}
+    game.world.map_id,game.world.scene_generation=1,1
+    scene.character_id,scene.map_id,scene.scene_generation=42,1,1
+    scene.terrain.status="available"
+    mobs[#mobs+1]={active=true} -- 野图有未定位的怪物，不能确认高台安全。
+    local function follow(id,target)
+        commands={{id=id,kind="follow",target=target,_ok=true}}
+        assert(manager.step(context,current))
+    end
+    local function begin()
+        current=manager.new()
+        context.agent_login=true
+        scene.terrain.monster_spawns={{template_id=100100}}
+        assert(manager.step(context,current))
+        local request=published["agent.goal.request"]
+        assert(request.ground_only)
+        follow("first","Other")
+        assert(published["agent.goal.request"].epoch==request.epoch, "跟随不应撤掉原宠避险")
+        return request
+    end
+    local function resume(action,status)
+        context.agent_login=false
+        context.agent_resume={character_id=42,resume=action.resume,operation=action.operation,
+            result={ok=true,status=status,map_id=1,scene_generation=1}}
+        current=manager.new()
+        assert(manager.step(context,current))
+        context.agent_resume=nil
+    end
+    begin()
+    scene.terrain.monster_spawns={}
+    follow("second","Leader")
+    local check=current.maintenance.handoff
+    assert(check.operation.kind=="pet_login" and not current.follow)
+    resume(check,"stored")
+    local summon=current.maintenance.handoff
+    assert(summon.operation.kind=="pet_summon" and not current.follow)
+    pet.active,care.active_count=true,1
+    resume(summon,"active")
+    assert(current.active_request.request_id=="second" and current.maintenance.report.pet=="active")
+    assert(manager.step(context,current) and published["agent.goal.request"].target=="Leader")
+    pet.active,care.active_count=false,0
+    assert(manager.step(context,current) and not current.maintenance.job, "出战后收起不再次召唤")
+    local function blocked()
+        local request=begin()
+        local scheduler=current.sessions["agent:scheduler"]
+        facts[protocol.REFUGE_TOPIC]={session_id=scheduler.session_id,value={epoch=request.epoch,reason="no_refuge"}}
+        follow("latest","Leader")
+        facts[protocol.REFUGE_TOPIC]=nil
+        assert(manager.step(context,current) and published["agent.goal.request"].target=="Leader")
+        assert(current.maintenance.report.pet=="deferred" and not current.maintenance.handoff)
+    end
+    blocked()
+    -- 领奖交接后移动尚未待位，安全即停下召唤。回执不明时仍继续跟随且不再双击。
+    local handoff=require("lib.agent.handoff")
+    local world=require("lib.world").observe(context)
+    local wake=assert(handoff.publish(context,current,world,"reward",current.rewards,
+        {reward="daily",history={day=1,character_id=42,online={}}}))
+    context.reward_resume={session=wake.session,status="confirmed"}
+    current=manager.new()
+    assert(manager.step(context,current) and current.follow_report.phase=="tracking")
+    context.reward_resume=nil
+    assert(os.remove(context.state.bot_root.."/reward.request"))
+    assert(os.remove(context.state.bot_root.."/reward-state.lua"))
+    scene.terrain.monster_spawns={}
+    assert(manager.step(context,current) and not current.follow)
+    summon=current.maintenance.handoff
+    assert(summon.operation.kind=="pet_summon" and summon.operation.item_id==pet.item_id)
+    resume(summon,"unconfirmed")
+    assert(current.maintenance.report.pet=="summon_unconfirmed" and current.active_request.request_id=="latest")
+    assert(manager.step(context,current) and not current.maintenance.job)
+    blocked()
+    pet.instance="5"
+    scene.terrain.monster_spawns={}
+    assert(manager.step(context,current) and current.follow and not current.maintenance.job)
+    assert(current.maintenance.report.pet=="pet_target_changed")
+    pet.instance="4"
+    blocked()
+    local previous=current.active_request
+    current.follow=nil
+    current.maintenance.job={kind="supply",auto=true,previous=previous}
+    current.active_request={kind="navigate",request_id="supply-leg",maintenance=true}
+    current.maintenance.child=current.active_request
+    follow("replacement","Leader")
+    assert(current.active_request.login_pet.instance=="4" and current.maintenance.report.pet=="deferred")
+    game.character.pet_care.inventory_complete=false
+    scene.terrain.monster_spawns={}
+    assert(manager.step(context,current) and current.follow and not current.maintenance.job)
+    game.character.pet_care.inventory_complete=true
+    assert(manager.step(context,current) and current.maintenance.handoff.operation.kind=="pet_summon")
+    assert(current.maintenance.job.previous.request_id=="replacement")
+    blocked()
+    pet.active,care.active_count=true,1
+    assert(manager.step(context,current) and current.follow and current.maintenance.report.pet=="active")
+    assert(not current.maintenance.handoff)
+    pet.active,care.active_count=false,0
+    blocked()
+    commands={{id="halt",kind="stop",_ok=true}}
+    assert(manager.step(context,current))
+    scene.terrain.monster_spawns={}
+    assert(manager.step(context,current) and not current.active_request and not current.maintenance.job)
+    assert(current.maintenance.report.pet=="cancelled")
+    mobs[#mobs]=nil
+    context.agent_login=false
+    scene.terrain.monster_spawns={{template_id=100100}}
+end
 for _,command in ipairs({{id="stop-pet",kind="stop",_ok=true},
     {id="move-now",kind="move",move_kind="npc",target='A\n"B',_ok=true}}) do
     current.maintenance=worker.new(context)

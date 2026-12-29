@@ -72,6 +72,29 @@ do
     assert(action(reply(check,{ok=true,status="stored"}),"pet_summon"))
     settings()
 end
+do
+    -- 关闭移动避险不应禁止之后在安全城内召唤；关闭宠物托管则不得再切换。
+    local row={item_id=5000001,slot=1,instance="4",active=false}
+    game.character.pet_care={character_id=42,inventory_complete=true,pets={row},active_count=0}
+    context.scene.terrain.monster_spawns={{x=10,y=20}}
+    local w=init()
+    assert(not maintenance.step(w,context) and w.pet_window.request)
+    local follow={kind="follow",target="Leader",character_id=42}
+    w.job.previous=follow
+    settings({manage_refuge="0"})
+    assert(maintenance.step(w,context).status=="deferred" and not w.handoff)
+    assert(not maintenance.follow_pet(w,context,follow))
+    context.scene.terrain.monster_spawns={}
+    local start=assert(maintenance.follow_pet(w,context,follow))
+    assert(start.window.operation.kind=="pet_summon")
+    w.job,w.pet_window=start.job,start.window
+    w.job.previous=follow
+    settings({manage_pet="0"})
+    assert(maintenance.step(w,context).status=="management_disabled" and not w.handoff)
+    settings()
+    assert(not maintenance.follow_pet(w,context,follow))
+    game.character.pet_care=nil
+end
 local already=reply(check,{ok=true,status="active"})
 assert(maintenance.step(already,context).status=="active" and not already.handoff)
 local stored=reply(check,{ok=true,status="stored"})

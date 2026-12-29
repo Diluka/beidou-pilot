@@ -128,7 +128,8 @@ flows:
       - {id: buy, kind: decision, name: 一次进店完成整套购买了吗？, summary: 每笔核对商品、单价、扣款和同一实例取出，再买下一件。, notes: 余额足够时在核价的同一次商城内完成整套。需要出店领取新人福利时，返回后重新核实原清单。全部取出才统一回图核对新增槽位；变价、交付不明或中途失败均停手，不重放。}
       - {id: active, kind: decision, name: 宠物是否已激活？, summary: 核对同角色的现金原槽、宠物实例和出战槽。已出战不再切换。, notes: 自动登录只关闭已核实的基本操作提示。没有原生字段的旧桥只识别已校准的空装饰格；不确定不双击。}
       - {id: landing, kind: decision, name: 当前落点能安全操作吗？, summary: 回图后按实际坐标和怪物重新判断，必要时先避险。, notes: 同地图不等于同位置。保留已经核实的整套购买进度，召唤、逐件穿戴前仍须核对安全。}
-      - {id: summon, kind: decision, name: 召唤一次后原宠物已出战吗？, summary: 核对实际出战身份，不把请求成功当成激活。}
+      - {id: follow, kind: decision, name: 跟随途中能安全召唤原宠吗？, summary: 召唤优先于跟随。无安全落点时才先跟随，途中持续复核。, notes: 只记住最新跟随对象和未召唤的唯一原宠。交接后也不等跟随结束；核对原角色、现金槽和实例，已出战不再切换。已发结果不明不重放，不转入首购。}
+      - {id: summon, kind: decision, name: 召唤一次后原宠物已出战吗？, summary: 核对实际出战身份，不把请求成功当成激活。, notes: 只在本次普通背包中定位原槽。原版焦点回到场景时可重新激活一次，滚动后必须确认向原槽靠近。双击前复核焦点、现金页、槽位和原宠仍收起；不确定时不双击并记录原因。}
       - {id: origin, kind: decision, name: 有可核实的整套装备待穿吗？, summary: 已有宠物不重买，只按完整持有的套装续穿。, notes: 只对唯一对应的原预设、已经穿好的前缀及背包中无重复的其余商品接续。缺件或冲突不补单。}
       - {id: outfit, kind: decision, name: 待穿清单的当前落点安全吗？, summary: 无怪图就地穿，有活怪或刷点时优先回城。按实际落点和威胁复核，不沿用商城或上次穿戴的结论。, concept: companion-bot.idle-refuge}
       - {id: gear, kind: decision, name: 功能装备和配饰都穿好了吗？, summary: 核对原版队伍血条，按顺序在前台背包逐件双击和核实。掉血、离地或移位就停下，不点下一件。, notes: 已双击的只等待结果。仅关闭本次确认的背包，回读实物与确认数量一致才重新避险并接续剩余项。连续两次未前进就停止本轮。}
@@ -152,6 +153,10 @@ flows:
       - {from: claim, when: 不够或无法确认, to: stop}
       - {from: buy, when: 全部确认并回图, to: landing}
       - {from: landing, when: 安全, to: active}
+      - {from: landing, when: 已有原宠，收到跟随且找不到安全地面, to: follow}
+      - {from: follow, when: 暂不能安全开窗，继续跟随, to: follow}
+      - {from: follow, when: 原宠可核实且位置安全，暂存最新跟随, to: active}
+      - {from: follow, when: 已停止、托管关闭或原宠被替换, to: stop}
       - {from: landing, when: 无法确认，延后操作, to: stop}
       - {from: buy, when: 变价或未确认, to: stop}
       - {from: active, when: 已出战, to: origin}

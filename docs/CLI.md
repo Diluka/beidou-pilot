@@ -388,7 +388,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `click REF` | GUI 激活引用或桌面坐标 |
 | `ui read`、`ui input-status` | 读取已识别窗口；后者汇总独立 UI、商店、桥状态以排查输入，均不发送输入 |
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |
-| `pet check ITEM --slot SLOT`、`pet summon ITEM --slot SLOT` | 单宠出战核验和受控召唤。需先停止脚本。只在明确收起时双击唯一现金栏正槽一次，已出战不再切换。不购买宠物。 |
+| `pet check ITEM --slot SLOT`、`pet summon ITEM --slot SLOT [--pet-instance INSTANCE]` | 单宠出战核验和受控召唤。需先停止脚本。传入实例号时须从原生快照确认同一只。普通现金页可滚回原槽，仅在明确收起且前台槽位复核一致时双击一次，已出战不切换。不购买宠物。 |
 | `pet offers` | 核对无宠、空保管箱、前 24 格空位、余额和原版在售单品，浏览后退出商城，不购买。 |
 | `dialog dismiss-notice --npc-id 9000066` | 仅限新版主控在原角色放键后交接，核实单一、非脚本、无选项的任务说明页，点一次结束并复读；不会选择任务或确认交易。 |
 | `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 核实原装备正槽及出战宠物，原版双击穿戴一件，在原图核对原槽清空、当前穿戴新增目标且旧件未丢失。 |

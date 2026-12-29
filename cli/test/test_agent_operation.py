@@ -775,6 +775,18 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.actions, [["pet", "check", "5000003", "--slot", "1"]])
         self.assertEqual(self.resumes[0]["result"]["status"], "stored")
 
+    def test_summon_preserves_original_instance_and_pre_click_refusal(self):
+        self.handoff["operation"] = {"kind": "pet_summon", "item_id": 5000003, "slot": 2}
+        self.handoff["resume"] = {
+            "kind": "pet",
+            "login_pet": {"character_id": 7, "slot": 2, "item_id": 5000003, "instance": "6"},
+        }
+        self.response = {"ok": False, "error": {"code": "pet_slot_unavailable", "details": {"cause": "cash_tab"}}}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["pet", "summon", "5000003", "--slot", "2", "--pet-instance", "6"]])
+        self.assertEqual(self.resumes[0]["result"]["status"], "rejected")
+        self.assertEqual(self.resumes[0]["result"]["cause"], "cash_tab")
+
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_teleport_requires_new_scene(self):
         self.handoff["operation"] = {"kind": "teleport", "destination": 200}

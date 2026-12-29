@@ -729,6 +729,9 @@ end
 cancel_active = function(context, state, reason)
     if state.kpq then kpq.stop(context, state, reason) end
     state.return_hunt = nil
+    if state.maintenance and state.maintenance.pet.reason == "deferred" and reason ~= "restock" and reason ~= "pet_care" then
+        state.maintenance.pet.reason, state.maintenance.report.pet = "cancelled", "cancelled"
+    end
     if state.maintenance and state.maintenance.feeding then maintenance.cancel_feed(state.maintenance, context) end
     if state.maintenance and state.maintenance.job then
         local job = state.maintenance.job
@@ -878,11 +881,20 @@ local function handle_command(context, state, command, now)
         return accept_command(context, command)
     end
     if command.kind == "follow" then
-        cancel_active(context, state, "superseded")
-        follow.start(context, state, {
-            kind = "follow", request_id = command.id, character_id = context.game.character.id,
-            target = command.target, sender = command.sender,
-        })
+        local request = {kind = "follow", request_id = command.id, character_id = context.game.character.id,
+            target = command.target, sender = command.sender}
+        local worker = state.maintenance
+        local job = worker and worker.job
+        if job and job.kind == "pet" and job.login_pet then
+            -- 召唤先完成，只替换之后要跟随的对象，不撤掉原宠避险或未结算的回执。
+            job.previous = request
+        else
+            local previous = job and job.previous or state.active_request
+            request.login_pet = previous and previous.login_pet
+            cancel_active(context, state, "superseded")
+            if request.login_pet then worker.pet.reason, worker.report.pet = "deferred", "deferred" end
+            follow.start(context, state, request)
+        end
         return accept_command(context, command)
     end
     if command.kind == "supply" or (command.kind == "move" and command.move_kind == "map") then
@@ -1041,7 +1053,7 @@ local function handle_maintenance(context, state, result)
         child.kind, child.version = "navigate", protocol.VERSION
         publish_request(context, state, child)
     elseif result.kind == "start_supply" or result.kind == "start_care" or result.kind == "start_notice"
-        or result.kind == "start_wear" then
+        or result.kind == "start_wear" or result.kind == "start_pet" then
         local previous = state.active_request
         if previous then
             state.pending_moves[previous.request_id] = nil
@@ -1049,7 +1061,7 @@ local function handle_maintenance(context, state, result)
         end
         if result.kind == "start_notice" then
             worker.job = {kind = "notice", auto = true}
-        elseif result.kind == "start_wear" then
+        elseif result.kind == "start_wear" or result.kind == "start_pet" then
             worker.job, worker.pet_window = result.job, result.window
         elseif result.kind == "start_care" then
             worker.job = {kind = "potion", auto = true, request = result.request}
@@ -1310,6 +1322,10 @@ function M.step(context, state)
         io_module.publish(context, world, now, "agent")
         sampling.step(context, state, world, true)
         return true
+    end
+    if state.follow and worker and not idle and not state.profession.refuge
+        and not (state.follow.leg and state.follow.leg.target_kind == "crossing") then
+        handle_maintenance(context, state, maintenance.follow_pet(worker, context, state.active_request, world))
     end
     if state.follow and not state.profession.refuge then
         local previous = state.follow.leg
