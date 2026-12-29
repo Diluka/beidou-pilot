@@ -132,7 +132,7 @@ function M.poll(ctx, state, incoming)
     end
     for _, message in ipairs(incoming or {}) do
         local team = message.channel == "party"
-        if message.sender ~= actor.name and (not team or sample.party_id)
+        if message.sender ~= actor.name and (not team or sample.party_id and message.party_generation == sample.party_generation)
             and message.created_ms <= wall and wall < message.created_ms + 20000 then
             local ok = offer(root, pending, {
                 id = message.id, session_id = session, character_id = sample.character_id, created_ms = message.created_ms,

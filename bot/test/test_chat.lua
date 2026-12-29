@@ -41,7 +41,7 @@ local state = manager.new()
 local function message(line, sender, kind, ms)
     local created = ms or 1800000000000 + context.tick.time * 1000
     inbox[#inbox+1] = {id=("chat_%d_%d"):format(created,#inbox+1), text=line, bytes=#line, sender=sender or "Alice",
-        channel=kind or "whisper", created_ms=created}
+        channel=kind or "whisper", created_ms=created, party_generation=kind == "party" and actor.party and actor.party.generation or nil}
 end
 local function tick()
     replies = {}
@@ -271,6 +271,8 @@ message("Bob，请把通行证交给我。", "Bob", "party")
 message("通行证已落地，队长请捡第44号物品。", "Bob", "party")
 message(" /命令")
 message("不应转发", "Bot", "party")
+message("收包时还在上一队", "Bob", "party")
+inbox[#inbox].party_generation = 2
 message('秘密"内容')
 message("你去过废都吗？", "Bob", "party")
 assert(tick():find("我在村庄"))

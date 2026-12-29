@@ -15,7 +15,7 @@ public:
     enum class Delivery { Ignored, Queued, DroppedOldest };
 
     Delivery Receive(const char* channel, const std::string& sender, const std::string& text, std::size_t bytes,
-                     const std::string& id, std::uint64_t created) {
+                     const std::string& id, std::uint64_t created, std::uint64_t partyGeneration = 0) {
         if (!listening || sender.empty() || text.empty() || sender.find_first_of("\r\n\0", 0, 3) != std::string::npos
             || text.find_first_of("\r\n\0", 0, 3) != std::string::npos)
             return Delivery::Ignored;
@@ -27,6 +27,7 @@ public:
                                                         {"sender", sender},
                                                         {"text", text},
                                                         {"bytes", bytes}}));
+        if (partyGeneration) messages.back()["party_generation"] = partyGeneration;
         return full ? Delivery::DroppedOldest : Delivery::Queued;
     }
 

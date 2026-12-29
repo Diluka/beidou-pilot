@@ -211,7 +211,7 @@ flows:
       - {id: receive, kind: decision, name: 玩家发来了什么？, summary: 识别固定指令和全局别名，普通私聊保留简短问路。}
       - {id: direct, kind: decision, name: 这轮需要谁回应？, summary: 仅在启用的分区处理普通玩家发言。同队多份收件合成一轮，私聊仅原收件角色参与。}
       - {id: ignore, kind: outcome, name: 保持沉默, summary: 未启用、机器人回声、无须回应、超时或失效时结束，不补发。}
-      - {id: speak, kind: outcome, name: 在原对话发言后结束, summary: 限定发言人和条数，插话撤销未发台词。回复不能发指令或触发下一轮。}
+      - {id: speak, kind: outcome, name: 在原对话发言后结束, summary: 插话撤销待投递台词，回复不触发下一轮。, notes: 推理前复核聊天授权。队聊从原生收件到排队发出均须是同一队伍代次，换人后丢弃旧台词。}
       - {id: query, kind: action, name: 查询角色或解释用法, summary: 根据当前观察回答，未知命令不改变目标。}
       - {id: service, kind: action, name: 查询任务列表或请求换频道, summary: 聊天只可查任务列表，指定任务不进入执行。}
       - {id: choose, kind: decision, name: 主控是否受理？, summary: 跟随、打猎、停止、补给与其他入口同权，取最新行为。复活单独核实。}

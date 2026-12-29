@@ -132,6 +132,10 @@ export class ChatMailbox {
     return { actors, messages };
   }
 
+  pending(message: ChatMessage) {
+    return this.leases.get(message.actor.bot)?.pending.get(message.slot) === message;
+  }
+
   reply(message: ChatMessage, text: string, now: number): boolean {
     const { actor: { bot }, slot } = message;
     const lease = this.leases.get(bot);

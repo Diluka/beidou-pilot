@@ -11,7 +11,7 @@ int main() {
     assert(inbox.Receive("whisper", "甲", "#打猎", 5, "a", 100) == Delivery::Ignored);
     assert(inbox.Receive("party", "乙", "#任务", 5, "b", 101) == Delivery::Ignored);
     assert(inbox.Poll().Elements().empty());
-    assert(inbox.Receive("party", "乙", "#跟随", 5, "c", 102) == Delivery::Queued);
+    assert(inbox.Receive("party", "乙", "#跟随", 5, "c", 102, 8) == Delivery::Queued);
     assert(inbox.Receive("whisper", "甲", "在哪", 4, "d", 103) == Delivery::Queued);
     assert(inbox.Receive("whisper", "", "#状态", 5, "e", 104) == Delivery::Ignored);
     assert(inbox.Receive("party", "甲", "a\nb", 3, "f", 105) == Delivery::Ignored);
@@ -19,6 +19,7 @@ int main() {
     assert(batch.size() == 2 && batch[0]["channel"].Text() == "party" && batch[0]["sender"].Text() == "乙");
     assert(batch[0]["id"].Text() == "c" && batch[0]["bytes"].Number() == 5 && batch[0]["text"].Text() == "#跟随");
     assert(batch[1]["created_ms"].Number() == 103 && batch[1]["text"].Text() == "在哪");
+    assert(batch[0]["party_generation"].Number() == 8 && batch[1].Dump().find("party_generation") == std::string::npos);
     assert(inbox.Poll().Elements().empty());
     assert(inbox.Receive("whisper", "甲", "#复活", 5, "g", 106) == Delivery::Queued);
     inbox.Release();

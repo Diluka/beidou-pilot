@@ -17,10 +17,11 @@ const first = { actor: "小白", text: "在呀" }, second = { actor: "阿强", t
 const lines = (...lines: unknown[]) => JSON.stringify({ lines });
 
 type Scene = Parameters<ReturnType<typeof chatModel>>[0];
-function stage(generate: (signal: AbortSignal) => Promise<string>) {
+function stage(generate: (signal: AbortSignal) => Promise<string>, pending = () => true) {
   const scenes: Scene[] = [], sent: [ChatMessage, string][] = [], inbox: ChatMessage[] = [];
   const director = new ChatDirector({
     poll: () => ({ actors: [alice, bob], messages: inbox.splice(0) }),
+    pending,
     reply: (message, text) => { sent.push([message, text]); return true; },
   }, (scene, signal) => { scenes.push(scene); return generate(signal); });
   return { scenes, sent, poll(now: number, ...messages: ChatMessage[]) { inbox.push(...messages); director.poll(now); }, director };
@@ -58,6 +59,18 @@ test("私聊按玩家与收件人隔离；队伍更换成员不继承；无关�
   poll(1500);
   assert.deepEqual(scenes.map(s => s.history.map(h => h.text)), [["私密"], ["普通"], ["你好"], ["队聊"], ["私密", "还在吗"], ["重新组队"]]);
   assert.deepEqual(sent, []);
+});
+
+test("合并收件期间撤销聊天授权，既不调用模型也不把未提交的私聊带到下一轮", () => {
+  let active = true;
+  const { poll, scenes } = stage(async () => lines(), () => active);
+  poll(0, message(alice, 0, "撤销前", "甲", "whisper"));
+  active = false;
+  poll(500);
+  active = true;
+  poll(1000, message(alice, 1000, "重开", "甲", "whisper"));
+  poll(1500);
+  assert.deepEqual(scenes.map(scene => scene.history.map(line => line.text)), [["重开"]]);
 });
 
 test("历史限十二条，五分钟后新消息不带旧上下文", async () => {
