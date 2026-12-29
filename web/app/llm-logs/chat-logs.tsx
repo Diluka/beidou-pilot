@@ -41,7 +41,8 @@ function Round({ detail }: { detail: ChatDetail }) {
           <summary>模型输入 · {detail.historyCount} 条</summary>
           {detail.scene.history.map((message, index) => (
             <div key={index} className={styles.message} data-focus={message.focus}>
-              <b>{message.focus && "本轮 · "}{message.sender} · {sources.get(message.source) ?? message.source}</b>
+              <b>{message.focus && "本轮 · "}{message.sender} · {message.role === "player" ? "玩家" :
+                message.canSpeak ? "本轮候选" : "托管角色（本轮不可发言）"} · {sources.get(message.source) ?? message.source}</b>
               <div>{message.text}</div>
             </div>
           ))}

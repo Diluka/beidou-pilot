@@ -1,7 +1,7 @@
 export type Scene = {
   channel: "whisper" | "party";
   actors: { name: string; level: number; job: number; voice: string }[];
-  history: { sender: string; text: string; source: string; focus?: boolean }[];
+  history: { sender: string; role: "player" | "actor"; canSpeak: boolean; text: string; source: string; focus?: boolean }[];
 };
 
 export type ChatSummary = {
