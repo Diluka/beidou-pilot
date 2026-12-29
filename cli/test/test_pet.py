@@ -97,11 +97,92 @@ class PetTest(unittest.TestCase):
         self.assertEqual(pet.inspect_pet(self.backend, 5000003, 1, summon=True)["status"], "unconfirmed")
         self.assertEqual(self.clicks, 1)
 
+    def test_scroll_back_to_original_cash_slot_and_verify_before_one_click(self):
+        self.bag["inventory"]["first_slot"] = 5
+        self.indicator.side_effect = lambda _: self.clicks == 1
+        keys = self.backend.read.return_value
+
+        def read(domain, *args):
+            if domain == "desktop":
+                self.assertEqual(args, ("scroll", "up", "--ticks", "1"))
+                self.assertEqual(self.clicks, 0)
+                self.bag["inventory"]["first_slot"] = 1
+            return keys
+
+        self.backend.read.side_effect = read
+        self.assertEqual(pet.inspect_pet(self.backend, 5000003, 1, summon=True)["status"], "active")
+        self.assertEqual(self.clicks, 1)
+
+    def test_cash_slot_rejects_no_scroll_progress_and_foreign_focus(self):
+        self.bag["inventory"]["first_slot"] = 5
+        with self.assertRaises(ClientError) as raised:
+            pet.inspect_pet(self.backend, 5000003, 1, summon=True)
+        self.assertEqual(raised.exception.details["cause"], "scroll_unconfirmed")
+        self.bag["inventory"]["first_slot"] = 1
+        self.ui.read_ui.side_effect = lambda _: {
+            "windows": list(self.windows.values())[-1:] if pet._BAG in self.windows else [],
+            "dialog": {"focused_window": {"address": "other", "vtables": ["other"]}},
+        }
+        with self.assertRaises(ClientError) as raised:
+            pet.inspect_pet(self.backend, 5000003, 1, summon=True)
+        self.assertEqual(raised.exception.details["cause"], "focus_changed")
+        self.assertEqual(self.clicks, 0)
+
+    def test_tab_change_can_return_focus_to_scene_before_summon(self):
+        self.bag["inventory"]["selected_type"] = 1
+        focus = {"address": "a"}
+        self.ui.read_ui.side_effect = lambda _: {
+            "windows": [self.bag] if pet._BAG in self.windows else [],
+            "dialog": {"focused_window": focus, "keyboard_handler": {"type_name": "CWndMan::IUIMsgHandler"}},
+        }
+
+        def click(backend, win, x, y):
+            if (x, y) == (155, 34):
+                self.bag["inventory"]["selected_type"] = 5
+                focus.update(address="scene", vtables=["0xb3f13c"])
+            else:
+                self.assertEqual((x, y), (20, 12))
+                focus.update(address="a", vtables=[pet._BAG])
+
+        self.ui.click_window.side_effect = click
+        self.indicator.side_effect = lambda _: self.clicks == 1
+        self.assertEqual(pet.inspect_pet(self.backend, 5000003, 1, summon=True)["status"], "active")
+        self.assertEqual(self.clicks, 1)
+
+    def test_cash_page_changed_after_verifying_pet_never_clicks(self):
+        def observe(panel):
+            if self.indicator.call_count == 3:
+                self.bag["inventory"]["first_slot"] = 5
+            return False
+
+        self.indicator.side_effect = observe
+        with self.assertRaises(ClientError) as raised:
+            pet.inspect_pet(self.backend, 5000003, 1, summon=True)
+        self.assertEqual(raised.exception.details["cause"], "slot_changed")
+        self.assertEqual(self.clicks, 0)
+
     def test_two_pets_or_changed_slot_never_open_windows(self):
         self.pets.append(dict(self.pets[0], slot=2))
         with self.assertRaises(ClientError):
             pet.inspect_pet(self.backend, 5000003, 1, summon=True)
         self.backend.desktop.assert_not_called()
+
+    def test_expected_instance_must_match_even_on_first_read(self):
+        result = pet.inspect_pet(self.backend, 5000003, 1, summon=True, instance=6)
+        self.assertEqual(result["status"], "unconfirmed")  # 旧桥没有实例，不能退回图像判定。
+        self.backend.read.return_value.update(
+            instance_id="i",
+            scene_generation=2,
+            pet_care={
+                "character_id": 6,
+                "inventory_complete": True,
+                "active_count": 0,
+                "pets": [dict(self.pets[0], instance="7", active=False)],
+            },
+        )
+        result = pet.inspect_pet(self.backend, 5000003, 1, summon=True, instance=6)
+        self.assertEqual(result["status"], "unconfirmed")
+        self.assertEqual(self.clicks, 0)
 
     def test_foreign_window_refused_before_layout_validation(self):
         self.windows[pet._BAG] = self.bag

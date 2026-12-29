@@ -1421,6 +1421,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             "hp": {"item", "slot", "pet_id", "pet_instance", "previous"},
             "mp": {"item", "slot", "pet_id", "pet_instance", "previous"},
         }
+        if args.action == "summon" and args.pet_instance is not None:
+            required["summon"] = {"item", "slot", "pet_instance"}
         if set(provided) != required.get(args.action, {"item", "slot"}):
             raise ClientError("usage", "宠物操作参数与指定动作不匹配。")
         if args.action in ("buy", "buy-set", "login-buy-set", "login-offers") and not os.environ.get(TOKEN_ENV):
@@ -1485,7 +1487,12 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             )
 
         return inspect_pet(
-            backend, args.item, args.slot, summon=args.action == "summon", login=args.action == "login-check"
+            backend,
+            args.item,
+            args.slot,
+            summon=args.action == "summon",
+            login=args.action == "login-check",
+            instance=args.pet_instance,
         )
     if cmd == "equip":
         from . import items

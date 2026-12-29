@@ -17,6 +17,16 @@ function M.confirm(window, ctx)
     return not blocked(window, ctx.game) and idle.confirm_ground(ctx, window.landing)
 end
 
+-- 只决定是否暂停跟随。野图高台仍须交回调度器连续两次核实，不能拿候选点直接开窗。
+function M.can_resume(worker, ctx, world, window)
+    if blocked(window, ctx.game) then return false end
+    local risk = idle.map_risk(ctx)
+    if not risk then return risk == false end
+    if not config.enabled(worker.root, "refuge") or ctx.tick.time < (worker.next_platform or 0) then return false end
+    worker.next_platform = ctx.tick.time + 1
+    return idle.safe_here(ctx, world)
+end
+
 local function needs_return(window, ctx)
     local kind, game = window.operation.kind, ctx.game
     return (kind == "pet_set" or kind == "pet_set_login" or kind == "pet_wear_set")

@@ -439,6 +439,8 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             "pet_indicator_unavailable",
         ):
             print(f"宠物核验停止：{code} {error.get('message', '')}", file=sys.stderr, flush=True)
+            if code == "pet_slot_unavailable":
+                return {"ok": False, "status": "rejected", "reason": code, "cause": cause}
             return {"ok": False, "status": "unconfirmed", "reason": code}
         if code == "pet_potion_rejected" and operation["kind"] in ("pet_hp", "pet_mp"):
             return {
@@ -685,6 +687,19 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
     operation = cast(JsonObject, handoff["operation"])
     args = _arguments(operation, session)
     kind = operation["kind"]
+    if kind == "pet_summon":
+        target = cast(JsonObject, handoff["resume"]).get("login_pet")
+        if target is not None:
+            if (
+                not isinstance(target, dict)
+                or target.get("character_id") != request.character_id
+                or target.get("slot") != operation["slot"]
+                or target.get("item_id") != operation["item_id"]
+                or not isinstance(target.get("instance"), str)
+                or not re.fullmatch(r"[1-9][0-9]*", target["instance"])
+            ):
+                raise SupplySupervisorError("召唤目标与登录时的原宠不符。")
+            args.extend(["--pet-instance", target["instance"]])
     if kind in ("redeem", "expand"):
         resume = cast(JsonObject, handoff["resume"])
         if resume.get("kind") != kind or resume.get("auto") is not True or resume.get("previous"):

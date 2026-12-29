@@ -33,6 +33,27 @@ local function ownership(inventory)
     if found then return true, found.item_id, found.slot end
 end
 
+-- 只把登录时可核实的唯一原宠带过跟随和宿主交接，不按同品种重新选一只。
+local function single_pet(game, target)
+    local c = game.character
+    local facts = c.pet_care
+    if not facts or not facts.inventory_complete or not facts.pets or not game.inventory
+        or game.inventory.status ~= "ok" or not game.inventory.checksums_valid then return nil, "unavailable" end
+    if facts.character_id ~= c.id or #facts.pets ~= 1 then return end
+    local row = facts.pets[1]
+    local _, id, slot = ownership(game.inventory)
+    if not id or not slot or slot <= 0 or row.item_id ~= id or row.slot ~= slot
+        or type(row.instance) ~= "string" or not row.instance:match("^[1-9]%d*$") or type(row.active) ~= "boolean"
+        or facts.active_count ~= (row.active and 1 or 0) then return end
+    if target and (target.character_id ~= c.id or target.item_id ~= id or target.slot ~= slot
+        or target.instance ~= row.instance) then return end
+    return row
+end
+
+local function login_pet(game, row)
+    return {character_id = game.character.id, item_id = row.item_id, slot = row.slot, instance = row.instance}
+end
+
 local function new_cycle(job)
     local cycle = trade.new()
     cycle.skipped = job.visited or {}
@@ -153,7 +174,7 @@ function M.cancel(self, context)
         context.game.player.stop("owned")
     end
     if self.trade_fence then self.trade_error = "trade_unconfirmed" end
-    if self.job and self.job.kind == "pet" then self.pet.done, self.pet.reason = true, "cancelled" end
+    if self.job and self.job.kind == "pet" then self.pet.done, self.pet.reason, self.report.pet = true, "cancelled", "cancelled" end
     self.pet_window, self.report.pet_refuge = nil, nil
     if self.query then query.cancel(self.query) end
     self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
@@ -186,8 +207,9 @@ local function finish(self, context, reason)
         self.pet.done, self.pet.reason, self.report.pet = true, reason, reason
         self.pet_window, self.report.pet_refuge = nil, nil
         self.next_wear = context.tick.time + 10
-        -- 未开始双击时原任务仍有效；已发出的未知结果不能按拒绝接续。
-        ok = job.upkeep == true and (reason == "ready" or reason == "pet_wear_rejected")
+        -- ok 决定是否交还暂存目标；召唤结果仍以 reason 为准，未确认也不能重发。
+        ok = job.login_pet ~= nil and job.previous ~= nil
+            or job.upkeep == true and (reason == "ready" or reason == "pet_wear_rejected")
         self.restocked = reason == "ready" or reason == "active"
         self.medicine.next_at = 0
         self.report.supply = "watching"
@@ -305,6 +327,10 @@ function M.release(self, context, sessions)
                 local c = game.character
                 action.origin = {x = c.x, y = c.y, hp = c.hp}
             end
+        elseif self.job.login_pet then
+            local row = single_pet(game, self.job.login_pet)
+            if not row then return finish(self, context, "pet_target_changed") end
+            if row.active then return finish(self, context, "active") end
         else
             local _, id, slot = ownership(game.inventory)
             if action.operation.item_id ~= id or action.operation.slot ~= slot then
@@ -746,12 +772,20 @@ local function check_pet(self, context, busy)
         end
         if op.item_id ~= id or op.slot ~= slot then return finish(self, context, "pet_target_changed") end
         if not result.ok or (result.status ~= "active" and result.status ~= "stored") then
+            self.report.pet_cause = result.cause
             return finish(self, context, result.reason or "summon_unconfirmed")
         end
         if op.kind ~= "pet_check" and op.kind ~= "pet_login" and op.kind ~= "pet_summon" then
             return finish(self, context, "pet_target_changed")
         end
+        if self.job.login_pet then
+            local row = single_pet(game, self.job.login_pet)
+            if not row then return finish(self, context, "pet_target_changed") end
+            if row.active ~= (result.status == "active") then return finish(self, context, "summon_unconfirmed") end
+        end
         if result.status == "active" then
+            if self.job.previous then return finish(self, context, "active") end -- 续穿留给日常检查。
+            self.job.login_pet = nil
             local wear = startup.resume_wear(self.job, game)
             if not wear then return finish(self, context, "active") end
             self.job.purchase = true
@@ -783,18 +817,45 @@ local function check_pet(self, context, busy)
             return op or finish(self, context, reason)
         end
         -- 已有宠物可直接由本角色实时快照核对。不要为了只读检查先在野图移动或打开装备页。
-        if not (game.dialog and game.dialog.dialog_open) and facts and facts.character_id == game.character.id
-            and facts.inventory_complete and facts.pets and #facts.pets == 1 and facts.active_count == 1 then
-            local row = facts.pets[1]
-            if row.active and row.instance and row.item_id == id and row.slot == slot then
-                local wear = startup.resume_wear(self.job, game)
-                if not wear then return finish(self, context, "active") end
-                self.job.purchase = true
-                return wear
-            end
+        local row = single_pet(game)
+        if row and not row.active then
+            self.job.login_pet = login_pet(game, row)
+        elseif row and not (game.dialog and game.dialog.dialog_open) then
+            local wear = startup.resume_wear(self.job, game)
+            if not wear then return finish(self, context, "active") end
+            self.job.purchase = true
+            return wear
         end
         return {kind = context.agent_login and "pet_login" or "pet_check", item_id = id, slot = slot}
     end
+end
+
+-- 在推进跟随前处理。跟随可以一直不结束，不能等 has_request 消失或已追到目标才检查。
+function M.follow_pet(self, context, request, world)
+    local target, game = request.login_pet, context.game
+    if self.job or self.suppress or self.feeding or self.pet.done and not target or not game.world.ready then return end
+    local row, missing = single_pet(game, target)
+    local reason
+    if not config.enabled(self.root, "pet") then
+        if not target then return end
+        reason = "management_disabled"
+    elseif not row then
+        if not target or missing then return end
+        reason = "pet_target_changed"
+    elseif row.active then
+        reason = "active"
+    else
+        local op = {kind = "pet_summon", item_id = row.item_id, slot = row.slot}
+        local window = {operation = op, character_id = game.character.id}
+        if target and not pet_refuge.can_resume(self, context, world, window) then return end
+        request.login_pet, self.pet = nil, pet.new()
+        return {kind = "start_pet", job = {kind = "pet", auto = true, login_pet = target or login_pet(game, row)},
+            window = window}
+    end
+    request.login_pet = nil
+    self.pet.done, self.pet.reason, self.report.pet = true, reason, reason
+    self.restocked = reason == "active"
+    io_module.event(context, "agent/pet", {status = reason, automatic = true})
 end
 
 -- 日常只从当前实物生成续穿操作，不重进首购或召唤。启动失败中只有明确未双击的拒绝可恢复。
@@ -966,8 +1027,16 @@ function M.step(self, context, status, busy, has_request, scheduler)
         local portal = pet_refuge.return_portal(self, context)
         if portal then return move(self, portal) end
         local ready, reason = pet_refuge.step(self, context, scheduler)
-        if reason then return finish(self, context, reason) end
         if ready then return handoff(self, context, self.pet_window.operation) end
+        local job, refuge = self.job, self.report.pet_refuge
+        if job.login_pet and job.previous and pet_enabled and (reason == "management_disabled"
+            or not reason and (refuge == "no_refuge" or refuge == "monster_unlocated"
+                or game.character.on_rope and (refuge == "waiting_landing" or refuge == "clear"))) then
+            -- 还没有派发召唤。让跟随带角色离开危险地面，只随最新目标传递原宠身份。
+            job.previous.login_pet = job.login_pet
+            return finish(self, context, "deferred")
+        end
+        if reason then return finish(self, context, reason) end
         return
     end
     if self.receipt and self.job.kind == "potion" then

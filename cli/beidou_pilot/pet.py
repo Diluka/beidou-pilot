@@ -9,6 +9,7 @@ from . import dialogs, ui
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient, require_input_idle
 from .control_lease import TOKEN_ENV, require_maintenance, require_workflow_character
+from .engines.dialog import DialogRect
 from .engines.ui import UIWindow
 from .items import read_inventory
 
@@ -134,7 +135,9 @@ def check_login_guide(backend: Backend) -> None:
             time.sleep(0.1)
 
 
-def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, login: bool = False) -> JsonObject:
+def inspect_pet(
+    backend: Backend, item_id: int, slot: int, *, summon: bool, login: bool = False, instance: int | None = None
+) -> JsonObject:
     require_maintenance()
     bridge = BridgeClient(backend.root, backend.name, backend.instance)
     source = bridge.snapshot()
@@ -179,7 +182,7 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
         ui.focus_game(backend)
         backend.desktop([{"action": "hold", "keys": [key], "seconds": 0.08}, {"action": "wait", "seconds": 0.25}])
 
-    original_instance = None
+    original_instance = str(instance) if instance is not None else None
 
     def read_active() -> bool | None:
         nonlocal original_instance
@@ -210,6 +213,8 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
                 return None
             original_instance = row["instance"]
             return row["active"]
+        if original_instance is not None:
+            return None  # 旧桥的装饰格不能证明是交接指定的实例。
         panel = _window(backend, _PANEL)
         if not panel or {b["control_id"] for b in panel["buttons"]} != {2000, 2001, 2002, 2003}:
             return None
@@ -231,6 +236,64 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
         ):
             return None
         return value
+
+    def cash_slot(bag: UIWindow) -> tuple[DialogRect, int]:
+        # 激活标题时背包会吸附移位，切页后焦点也可能回到场景。只调整本次背包，不重开或试点物品。
+        activated = ui.open_window(backend, "inventory")
+        if activated.get("instance_ref") != bag["instance_ref"]:
+            raise ClientError("pet_window_changed", "背包窗口已变化。")
+        refocused = False
+        selected = False
+        previous_first = None
+        verified = None
+        while True:
+            check()
+            screen = ui.read_ui(backend)
+            win = screen["windows"][-1] if screen["windows"] else None
+            if not win or win.get("instance_ref") != bag["instance_ref"] or win["address"] != bag["address"]:
+                raise ClientError("pet_slot_unavailable", "原背包不在最前，未双击。", {"cause": "bag_obscured"})
+            view, rect, focus = win["inventory"], win["root_rect"], screen["dialog"]["focused_window"]
+            if not rect or not view or view["expanded"] or not 1 <= view["first_slot"] <= 96:
+                raise ClientError("pet_slot_unavailable", "无法确认普通背包布局，未双击。", {"cause": "bag_layout"})
+            if not focus or focus["address"] != win["address"]:
+                handler = screen["dialog"].get("keyboard_handler")
+                if (
+                    not refocused
+                    and focus
+                    and focus["vtables"][0] == "0xb3f13c"
+                    and handler
+                    and handler["type_name"] == "CWndMan::IUIMsgHandler"
+                ):
+                    refocused = True
+                    ui.click_window(backend, win, 20, 12)
+                    verified = None
+                    continue
+                raise ClientError("pet_slot_unavailable", "原背包失去焦点，未双击。", {"cause": "focus_changed"})
+            first = view["first_slot"]
+            if verified is not None:
+                if view["selected_type"] != 5 or verified != (rect, first):
+                    raise ClientError("pet_slot_unavailable", "双击前现金页或位置已变化，未双击。", {"cause": "slot_changed"})
+                return rect, slot - first
+            if view["selected_type"] != 5:
+                if selected or previous_first is not None:
+                    raise ClientError("pet_slot_unavailable", "未确认切到现金页，未双击。", {"cause": "cash_tab"})
+                selected = True
+                ui.click_window(backend, win, 155, 34)
+                time.sleep(0.1)
+                continue
+            if 0 <= slot - first < 24:
+                verify_slot()
+                if read_active() is not False:
+                    raise ClientError("pet_state_changed", "无法再次确认收起状态，不切换出战。")
+                verified = rect, first
+                continue
+            if previous_first is not None and not (slot < first < previous_first or previous_first < first < slot):
+                raise ClientError("pet_slot_unavailable", "未确认现金页滚向原槽，未双击。", {"cause": "scroll_unconfirmed"})
+            # 原版背包在关闭后仍记住同一现金页的滚动位置。把光标放在栏间空隙，不点物品。
+            if previous_first is None:
+                ui.click_window(backend, win, 150, 90)
+            previous_first = first
+            backend.read("desktop", "scroll", "up" if slot < first else "down", "--ticks", "1")
 
     # 只读预检尚未提交任何动作。已有装备窗或背包（包括展开布局）一律不接管。
     try:
@@ -277,29 +340,7 @@ def inspect_pet(backend: Backend, item_id: int, slot: int, *, summon: bool, logi
             bag = _window(backend, _BAG)
             if not bag:
                 raise ClientError("pet_window_missing", "未能打开背包。")
-            focused = ui.open_window(backend, "inventory")
-            if focused.get("instance_ref") != bag["instance_ref"]:
-                raise ClientError("pet_window_changed", "背包窗口已变化。")
-            if not focused["inventory"] or focused["inventory"]["selected_type"] != 5:
-                ui.click_window(backend, focused, 155, 34)
-            verify_slot()
-            if read_active() is not False:
-                raise ClientError("pet_state_changed", "无法再次确认收起状态，不切换出战。")
-            screen = ui.read_ui(backend)
-            win = screen["windows"][-1]
-            view, rect, focus = win["inventory"], win["root_rect"], screen["dialog"]["focused_window"]
-            if (
-                not focus
-                or focus["address"] != win["address"]
-                or win.get("instance_ref") != bag["instance_ref"]
-                or not rect
-                or not view
-                or view["expanded"]
-                or view["selected_type"] != 5
-                or not 0 <= slot - view["first_slot"] < 24
-            ):
-                raise ClientError("pet_slot_unavailable", "现金栏原槽不可见，未双击。")
-            index = slot - view["first_slot"]
+            rect, index = cash_slot(bag)
             check()
             changed = True
             backend.desktop(

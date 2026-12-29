@@ -442,6 +442,46 @@ do
     f.facts["agent.profession.refuge"] = nil
     assert(not f.tick(2.2) and not f.facts["agent.profession.refuge"])
 end
+-- 挂绳没有可用的地面起点，先交还跟随；途中到达有刷点地图的安全高台仍要两次复核。
+do
+    local maintenance = require("lib.agent.maintenance")
+    local f = scenario(root)
+    local ctx = f.context(string.rep("c", 32))
+    ctx.agent_maintenance, ctx.tick.time, ctx.tick.index = true, 0, 1
+    f.scheduler_id = "pet-scheduler"
+    local scheduler = {session_id = f.scheduler_id}
+    local row = {inventory_type = 5, slot = 2, item_id = 5000001, instance = "4", active = false}
+    f.c.pet_care = {character_id = 7, inventory_complete = true, active_count = 0, pets = {row}}
+    f.game.inventory = {status = "ok", checksums_valid = true, items = {row}}
+    f.c.on_ground, f.c.on_rope, f.mobs[1] = false, true, nil
+    local worker = maintenance.new(ctx)
+    local function step(t)
+        ctx.tick.time, ctx.tick.index = t, ctx.tick.index + 1
+        return maintenance.step(worker, ctx, nil, false, false, scheduler)
+    end
+    assert(not step(0))
+    local follow = {kind = "follow", character_id = 7, target = "Leader"}
+    worker.job.previous = follow
+    f.facts["agent.goal.request"] = worker.pet_window.request
+    f.tick(0)
+    assert(step(0).status == "deferred" and follow.login_pet.instance == "4")
+    local function resume()
+        return maintenance.follow_pet(worker, ctx, follow, require("lib.world").observe(ctx))
+    end
+    assert(not resume() and not worker.handoff)
+    f.c.on_ground, f.c.on_rope, f.c.x, f.c.y = true, false, 150, 40
+    f.data.monster_spawns = {{x = 60, y = 100}}
+    local start = assert(resume())
+    worker.job, worker.pet_window, start.job.previous = start.job, start.window, follow
+    assert(not step(1))
+    f.facts["agent.goal.request"] = worker.pet_window.request
+    f.tick(1)
+    assert(not step(1) and not worker.handoff)
+    f.tick(2.1)
+    assert(step(2.1).kind == "yield" and worker.handoff.operation.kind == "pet_summon")
+    row.instance = "5"
+    assert(maintenance.release(worker, ctx, {}).status == "pet_target_changed" and not worker.handoff)
+end
 -- 商城回到同一张图会改变落点。整套已到账时只接续召唤、穿戴，不重选清单。
 do
     local maintenance = require("lib.agent.maintenance")
