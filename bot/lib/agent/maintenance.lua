@@ -999,11 +999,9 @@ function M.step(self, context, status, busy, has_request, scheduler)
         return finish(self, context, "management_disabled")
     end
     if job.kind == "potion" then return handoff(self, context, job.request) end
-    if not (self.scroll and self.scroll.sent) and relocate(job, game.scene) then
-        return finish(self, context, "relocate")
-    end
     -- 已提交的用卷先确认落点和扣卷；未派发时可撤掉草稿，弹窗关闭后再规划。
     if self.scroll and (self.scroll.sent or not (game.dialog and game.dialog.dialog_open)) then
+        if not self.scroll.sent and relocate(job, game.scene) then return finish(self, context, "relocate") end
         local phase, result = scroll.step(self.scroll, context)
         if self.scroll.sent then self.scroll_used = true end
         if phase == "failed" then return finish(self, context, result) end

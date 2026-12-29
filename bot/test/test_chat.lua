@@ -242,6 +242,11 @@ do
     state = manager.new()
     tick(); tick()
     assert(state.follow_report.request_id == old.request_id and state.follow.leg.target_id == alice.character_id)
+    local arrived = false
+    for line in read("events.jsonl"):gmatch("[^\n]+") do
+        if line:find('"type":"agent/follow_travel"',1,true) then arrived = line:find('"status":"arrived"',1,true) end
+    end
+    assert(arrived, "传送回执已确认，落图见到目标不能误记为消费前重新定位")
     assert(not state.maintenance.handoff and not state.maintenance.job)
     message("#停止"); tick()
     context.agent_resume, scene.players = nil, {}
