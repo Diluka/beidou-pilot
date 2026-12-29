@@ -3,11 +3,10 @@
 local config = require("lib.config")
 local io_module = require("lib.io")
 local handoff = require("lib.agent.handoff")
+local protocol = require("lib.kpq.protocol")
 local M = {}
 
 local city, first = 103000000, 103000800
-local check = "废都准备报名，请队员确认等级。"
-local ready = "废都等级符合要求，我准备好了。"
 
 local function disabled(ctx)
     for _, key in ipairs({"party", "coordination", "quest", "chat", "hunt", "travel", "rewards"}) do
@@ -93,32 +92,36 @@ function M.stop(ctx, state, reason)
     report(ctx, {map_id = ctx.game.world.map_id, phase = reason == "home" and "completed" or "stopped", reason = reason})
 end
 
-function M.forward(ctx, state, message)
-    local run = state.kpq
-    -- 其它客户端看到的队友等级可能失真。仅答复城内同队队长，不据此启动、切换或恢复目标。
-    if message.text == check and not run then
-        local c, w = ctx.game.character, ctx.game.world
-        if not w.ready or w.map_id ~= city or ctx.handoff_idle or disabled(ctx) then return end
-        local _, party = identity(ctx)
-        if not party or party.leader_id == c.id or not c.level or c.level < 21 or c.level > 30
-            or not c.hp or c.hp <= 0 or not ctx.game.scene.players_complete then return end
-        for _, peer in ipairs(ctx.game.scene.players) do
-            if peer.character_id == party.leader_id and peer.name == message.sender then
-                ctx.chat.party(ready)
-                return
-            end
+-- 其它客户端看到的队友等级可能失真。仅答复城内同队队长，不据此启动、切换或恢复目标。
+local function confirm_level(ctx, sender)
+    local c, w = ctx.game.character, ctx.game.world
+    if not w.ready or w.map_id ~= city or ctx.handoff_idle or disabled(ctx) then return end
+    local _, party = identity(ctx)
+    if not party or party.leader_id == c.id or not c.level or c.level < 21 or c.level > 30
+        or not c.hp or c.hp <= 0 or not ctx.game.scene.players_complete then return end
+    for _, peer in ipairs(ctx.game.scene.players) do
+        if peer.character_id == party.leader_id and peer.name == sender then
+            ctx.chat.party(protocol.level_ready, {source = "coordination"})
+            return
         end
-        return
     end
-    if not run then return end
-    if run.waiting and message.text == ready then
+end
+
+-- 是否识别为协议消息与当前角色有没有资格执行相互独立。
+function M.forward(ctx, state, message)
+    local signal = protocol.parse(message.text)
+    if not signal then return false end
+    local run = state.kpq
+    if signal.kind == "check" and not run then
+        confirm_level(ctx, message.sender)
+    elseif run and run.waiting and signal.kind == "level_ready" then
         run.waiting[message.sender] = nil
-        return
+    elseif run and run.session.session_id then
+        -- 事件总线只允许浅层字段，直接转发解析结果，不再传一份原文。
+        signal.sender, signal.scene = message.sender, ctx.game.world.scene_generation
+        ctx.events.publish("kpq.party", signal, {ttl_ms = 5000})
     end
-    if not run.session.session_id then return end
-    if not (message.text:find("券") or message.text:find("证") or message.text:find("废都")) then return end
-    ctx.events.publish("kpq.party", {sender = message.sender, text = message.text, scene = ctx.game.world.scene_generation},
-        {ttl_ms = 5000})
+    return true
 end
 
 function M.step(ctx, state, read_source, session_id_for)
@@ -150,7 +153,7 @@ function M.step(ctx, state, read_source, session_id_for)
                         run.waiting[names[id]] = true
                     end
                 end
-                local ok, why = ctx.chat.party(check)
+                local ok, why = ctx.chat.party(protocol.check, {source = "coordination"})
                 if not ok then return why end
                 report(ctx, {map_id = city, phase = "check_party", leader = binding.leader})
                 return
@@ -187,7 +190,7 @@ function M.step(ctx, state, read_source, session_id_for)
         local progress = status.accepted_return_reason
         if type(progress) == "table" and progress.map_id == ctx.game.world.map_id then
             if progress.say and progress.number ~= binding.ack and now >= (run.next_chat or 0) then
-                local ok, why = ctx.chat.party(progress.say)
+                local ok, why = ctx.chat.party(progress.say, {source = "coordination"})
                 if ok then binding.ack = progress.number
                 elseif why ~= "chat_queue_full" then return why end
                 run.next_chat = now + 0.8

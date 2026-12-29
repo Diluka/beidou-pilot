@@ -2,19 +2,19 @@ import { randomUUID } from "node:crypto";
 import type { ChatCall, ChatDetail, ChatSummary, Scene } from "./chat-log-view.ts";
 import type { ChatMessage } from "./chat-mailbox.ts";
 
-type Dispatch = { round: ChatDetail; call: ChatCall; key: string; at: number };
+type Dispatch = { round: ChatDetail; call: ChatCall; at: number };
 
-// Native sent events have their own ids, not the id of the incoming chat request.
-function matchKey(message: ChatMessage, text: string) {
+// The receiving client binds the original id to its queue entry, independent of model output.
+function matchKey(message: ChatMessage, requestId: string) {
   const { actor, channel, sender, target } = message;
-  return JSON.stringify([actor.bot, actor.sessionId, actor.characterId, channel,
-    channel === "whisper" ? target ?? sender : actor.party?.generation, text]);
+  return JSON.stringify([actor.bot, actor.sessionId, actor.characterId, channel, requestId,
+    channel === "whisper" ? target ?? sender : [actor.party!.id, actor.party!.generation]]);
 }
 
 // Owned by one environment's chat worker. Never publish chat bodies to the fleet stream or disk.
 export class ChatLog {
   private readonly rounds: ChatDetail[] = [];
-  private readonly pending = new Set<Dispatch>();
+  private readonly pending = new Map<string, Dispatch>();
 
   begin(scene: Scene, instructions: string, now: number) {
     const round: ChatDetail = {
@@ -27,30 +27,30 @@ export class ChatLog {
     return round;
   }
 
-  submitted(round: ChatDetail, call: ChatCall, message: ChatMessage, text: string, now: number) {
+  submitted(round: ChatDetail, call: ChatCall, message: ChatMessage, now: number) {
     call.state = "submitted";
+    call.replyTo = message.id;
     call.submittedAt = now;
     if (!round.calls.some(c => c.state === "pending")) round.status = "submitted";
-    this.pending.add({ round, call, key: matchKey(message, text), at: now });
+    this.pending.set(matchKey(message, message.id), { round, call, at: now });
   }
 
   observe(message: ChatMessage) {
-    const key = matchKey(message, message.text);
-    for (const item of this.pending) {
-      if (item.key !== key || item.at > message.created_ms || message.created_ms - item.at >= 20_000) continue;
-      item.call.state = "sent";
-      item.call.sentAt = message.created_ms;
-      if (++item.round.sentCount === item.round.callCount) item.round.status = "sent";
-      this.pending.delete(item);
-      break;
-    }
+    if (message.kind !== "sent" || message.source !== "director" || !message.reply_to) return;
+    const key = matchKey(message, message.reply_to);
+    const item = this.pending.get(key);
+    if (!item) return;
+    item.call.state = "sent";
+    item.call.sentAt = message.created_ms;
+    if (++item.round.sentCount === item.round.callCount) item.round.status = "sent";
+    this.pending.delete(key);
   }
 
   prune(now: number) {
     while (this.rounds.length && now - this.rounds.at(-1)!.startedAt >= 30 * 60_000) this.rounds.pop();
-    for (const item of this.pending) {
+    for (const [key, item] of this.pending) {
       if (now - item.at < 20_000 && this.rounds.includes(item.round)) continue;
-      this.pending.delete(item);
+      this.pending.delete(key);
       item.call.state = "unconfirmed";
       if (item.round.status === "submitted") item.round.status = "unconfirmed";
     }

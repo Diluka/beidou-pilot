@@ -190,7 +190,7 @@ flows:
       - {id: open, kind: decision, name: 当前会话能读取该分区吗？, summary: 从工作台进入独立页面，切换分区时清空先前的选择。}
       - {id: unavailable, kind: outcome, name: 提示登录或服务状态, summary: 区分会话失效、未启用、协调器不可用和暂无记录。}
       - {id: list, kind: action, name: 按时间、频道与结果定位轮次, summary: 列表不含正文。每区仅在内存保留最近 30 分钟内的 100 轮。}
-      - {id: detail, kind: outcome, name: 展开查看模型收发与工具状态, summary: 最终文本不转发，投递不代表已发出，发出不代表送达。, notes: 展示本轮输入、上下文、工具调用和处理结果，不收集服务密钥、请求头或异常原文。以同一角色、会话、频道和台词匹配本端发言。}
+      - {id: detail, kind: outcome, name: 展开查看模型收发与工具状态, summary: 最终文本不转发，投递不代表已发出，发出不代表送达。, notes: 展示本轮输入、上下文、工具调用和处理结果，不收集服务密钥、请求头或异常原文。只认同一角色和会话内带原收件编号的导演实发记录，不按台词猜测。}
     transitions:
       - {from: open, when: 无有效会话或没有可用记录, to: unavailable}
       - {from: open, when: 有可读记录, to: list}

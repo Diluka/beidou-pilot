@@ -368,7 +368,9 @@ Web 协调器按区持锁运行[聊天导演](../web/lib/coop/chat-director.ts)�
 
 登录控制台后从当前分区的「LLM 日志」核对[模型收发与发言情况](../web/README.md#llm-日志)。该日志不参与模型记忆，也不提供重放或控制入口。
 
-同宿主使用独立的[聊天收发槽](../web/lib/coop/chat-mailbox.ts)：主控心跳提供 `chat_actor`，`director.conf` 标识当前主控和短期有效期，`director1` 到 `director8` 的 `.request` 区分普通收件（`heard`）、仅作背景的收件（`context`）与原生队列已发出的聊天（`sent`）。只有普通收件可写 `.reply`，内容只有原消息 ID 与文本。[Lua 发送端](../bot/lib/agent/chat_director.lua)按原消息还原通道和私聊对象，复核主控、队伍代次、聊天开关和 20 秒期限，排除指令及组队任务信号。写入槽不算发言，原生发出也不等于对方已收到。
+同宿主使用独立的[聊天收发槽](../web/lib/coop/chat-mailbox.ts)：主控心跳提供 `chat_actor`，`director.conf` 标识当前主控和短期有效期，`director1` 到 `director8` 的 `.request` 区分普通收件（`heard`）、仅作背景的收件（`context`）与原生队列已发出的聊天（`sent`）。只有普通收件可写 `.reply`，内容只有原消息 ID 与文本。[Lua 收发桥](../bot/lib/agent/chat_bridge.lua)按原消息还原频道和私聊对象，复核主控、队伍代次、聊天开关和 20 秒期限。主控用[副本自身的解析器](../bot/lib/kpq/protocol.lua)识别会驱动协作的队聊，禁止模型冒充；增加纯通知不需要改聊天规则。
+
+本端在发送时标记 `source`：指令回执为 `command`，副本协作为 `coordination`，未标记的脚本默认为 `script`。导演发言为 `director`，收发桥另填 `reply_to` 指向原收件编号。原生发送成功后，Web 按同一角色、主控会话、对话和该编号确认发言，不用文案猜测。来源和编号不进入游戏包，也不作为授权凭证。写入槽不算发言，原生发出也不等于对方已收到。
 
 #### LLM 控制代理（暂缓）
 

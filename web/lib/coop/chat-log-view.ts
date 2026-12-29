@@ -1,7 +1,7 @@
 export type Scene = {
   channel: "whisper" | "party";
   actors: { name: string; level: number; job: number; voice: string }[];
-  history: { sender: string; text: string; focus?: boolean }[];
+  history: { sender: string; text: string; source: string; focus?: boolean }[];
 };
 
 export type ChatSummary = {
@@ -22,7 +22,7 @@ export type ChatSummary = {
 export type ChatCall = {
   id: string; name: string; arguments: string;
   state: "pending" | "rejected" | "cancelled" | "failed" | "submitted" | "sent" | "unconfirmed";
-  submittedAt?: number; sentAt?: number;
+  replyTo?: string; submittedAt?: number; sentAt?: number;
 };
 
 export type ChatDetail = ChatSummary & {

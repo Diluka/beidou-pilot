@@ -7,10 +7,14 @@ import type { WorkbenchEnvironment } from "@/lib/workbench-selection";
 import styles from "./chat-logs.module.css";
 
 const channels = { party: "队聊", whisper: "私聊" };
+const sources = new Map(Object.entries({
+  chat: "普通聊天", bot: "托管角色", context: "背景", command: "指令或回执",
+  coordination: "协作", director: "导演发言", script: "脚本",
+}));
 const modes = { ready: "正常", disabled: "未启用", waiting: "协调器不可用" };
 const results = {
   generating: "推理中", silent: "沉默", invalid: "输出无效", error: "推理出错", timeout: "超时",
-  cancelled: "已取消", dispatching: "提交中", submitted: "已提交", sent: "实发匹配", failed: "处理失败",
+  cancelled: "已取消", dispatching: "提交中", submitted: "已提交", sent: "已发出", failed: "处理失败",
   unconfirmed: "实发未确认",
 } satisfies Record<ChatSummary["status"], string>;
 const callResults = {
@@ -40,7 +44,7 @@ function Round({ detail }: { detail: ChatDetail }) {
         <h3>输入历史 · {detail.historyCount} 条</h3>
         {detail.scene.history.map((message, index) => (
           <div key={index} className={styles.message} data-focus={message.focus}>
-            <b>{message.focus && "本轮 · "}{message.sender}</b>
+            <b>{message.focus && "本轮 · "}{message.sender} · {sources.get(message.source) ?? message.source}</b>
             <div>{message.text}</div>
           </div>
         ))}
@@ -59,8 +63,8 @@ function Round({ detail }: { detail: ChatDetail }) {
         </details>
       </section>
       <section>
-        <h3>工具调用 · {detail.callCount} 次 · 实发匹配 {detail.sentCount} 条</h3>
-        <p>提交不代表发出。实发仅表示同一会话、频道内匹配到了相同角色和台词的原生发言，不代表送达。</p>
+        <h3>工具调用 · {detail.callCount} 次 · 实发 {detail.sentCount} 条</h3>
+        <p>提交后，客户端按原消息编号确认发出。已发出不代表对方已收到。</p>
         {detail.calls.map((call, index) => (
           <div className={styles.call} key={`${index}:${call.id}`}>
             <div className={styles.line}>
@@ -68,6 +72,7 @@ function Round({ detail }: { detail: ChatDetail }) {
               <strong data-status={call.state}>{callResults[call.state]}</strong>
             </div>
             <pre>{call.arguments || "（无参数）"}</pre>
+            <p>调用 ID：{call.id || "—"}{call.replyTo && ` · 原消息：${call.replyTo}`}</p>
             <p>提交 {call.submittedAt === undefined ? "—" : time(call.submittedAt)} · 实发 {call.sentAt === undefined ? "—" : time(call.sentAt)}</p>
           </div>
         ))}
@@ -196,7 +201,7 @@ export default function ChatLogs({ environment }: { environment: WorkbenchEnviro
                   <strong data-status={row.status}>{results[row.status]}</strong>
                 </span>
                 <span><b>{row.sender}</b> → 候选：{row.actors.join("、") || "无"}</span>
-                <span>耗时 {duration(row)} · 调用 {row.callCount} 次 · 实发匹配 {row.sentCount} 条</span>
+                <span>耗时 {duration(row)} · 调用 {row.callCount} 次 · 实发 {row.sentCount} 条</span>
               </button>
             ))}
           </div>

@@ -1,15 +1,8 @@
--- 导演只能给原消息填一句台词。目标、通道和有效期均由本端保管，不进入命令邮箱。
+-- Web 只给原消息填一句台词。客户端保管目标、频道和有效期，不进入命令邮箱。
 local encode = require("lib.io").encode
 local parts = require("lib.agent.chat_text").parts
 local party = require("lib.hunt.band").party
 local M = {}
-
--- 只隔离 KPQ 的协作语句，普通提及废都、优惠券或通行证仍可聊天。
-local protocol = {
-    "^废都准备报名", "^废都等级符合要求", "^这局废都我来自动带队", "^优惠券收齐了",
-    "^通行证已经由队长捡起", "^我已到克鲁特身边", "^通行证已落地", "^废都第%d+次检查",
-    "，请把通行证交给我。$",
-}
 
 function M.plain(channel, line)
     if channel ~= "whisper" and channel ~= "party" then return false end
@@ -17,11 +10,7 @@ function M.plain(channel, line)
         or line:find("\u{2028}") or line:find("\u{2029}") then return false end
     -- 所有固定指令及自定义别名都以 # 开始。
     local trimmed = line:gsub("　", " "):gsub("\u{a0}", " "):gsub("^%s+", "")
-    if trimmed == "" or trimmed:find("^[#/@!]") then return false end
-    if channel == "party" then
-        for _, pattern in ipairs(protocol) do if trimmed:find(pattern) then return false end end
-    end
-    return true
+    return trimmed ~= "" and not trimmed:find("^[#/@!]")
 end
 
 local function read(path)
@@ -38,18 +27,20 @@ local function discard(slot)
 end
 
 function M.clear(state)
-    if not state.director then return end
-    for _, binding in pairs(state.director) do discard(binding.slot) end
-    state.director = nil
+    if not state.chat_pending then return end
+    for _, binding in pairs(state.chat_pending) do discard(binding.slot) end
+    state.chat_pending = nil
 end
 
-local function send(ctx, binding, line)
+local function send(ctx, binding, line, partySignal)
     -- 不拆成多条；可否无损转为 CP936 仍由原生入口裁决，失败不重试。
     if not M.plain(binding.channel, line) or #parts(line) ~= 1 then return end
+    local meta = {source = "director", reply_to = binding.id}
     if binding.channel == "party" then
-        ctx.chat.party(line)
+        if partySignal(line) then return end
+        ctx.chat.party(line, meta)
     else
-        ctx.chat.whisper(binding.sender, line)
+        ctx.chat.whisper(binding.sender, line, meta)
     end
 end
 
@@ -92,11 +83,11 @@ local function offer(root, pending, request)
     return false
 end
 
-function M.poll(ctx, state, incoming)
+function M.poll(ctx, state, incoming, partySignal)
     local actor, session = ctx.game.character, ctx.tick.script_id
     local sample = party(actor)
     if not ctx.game.world.ready or not sample.character_id or not session or session == "" then return M.clear(state) end
-    local pending = state.director or {}
+    local pending = state.chat_pending or {}
     -- 不等磁盘轮询才检查身份；即使下一拍切回原角色或队伍也不能恢复旧绑定。
     for i, binding in pairs(pending) do
         if binding.session_id ~= session or binding.character_id ~= sample.character_id
@@ -108,8 +99,8 @@ function M.poll(ctx, state, incoming)
     end
     if not incoming and not next(pending) then return M.clear(state) end
     local now = ctx.tick.time
-    if not incoming and now < state.director_poll_at then return end
-    state.director_poll_at = now + 0.5
+    if not incoming and now < state.chat_poll_at then return end
+    state.chat_poll_at = now + 0.5
     local root = ctx.state.bot_root
     local conf = read(root .. "/director.conf") or ""
     local owner, expires = conf:match("^session_id=([^\r\n]+)\nexpires_ms=(%d+)\n$")
@@ -136,7 +127,7 @@ function M.poll(ctx, state, incoming)
                     pending[i] = nil
                     os.remove(binding.slot .. ".request")
                     local line = body:match("^text=([^\r\n]*)\n$")
-                    if line then send(ctx, binding, line) end
+                    if line then send(ctx, binding, line, partySignal) end
                 end
             end
         end
@@ -150,13 +141,14 @@ function M.poll(ctx, state, incoming)
             local ok = offer(root, pending, {
                 id = message.id, session_id = session, character_id = sample.character_id, created_ms = message.created_ms,
                 kind = message.kind, channel = message.channel, text = message.text,
+                source = message.source, reply_to = sent and message.reply_to or nil,
                 sender = sent and actor.name or message.sender, target = sent and not team and message.target or nil,
                 party_id = team and sample.party_id or nil, party_generation = team and sample.party_generation or nil,
             })
             if not ok then break end
         end
     end
-    state.director = next(pending) and pending or nil
+    state.chat_pending = next(pending) and pending or nil
 end
 
 return M

@@ -1,9 +1,7 @@
 -- 队聊只排交接顺序。丢证、拾取和入包分别在动作所属客户端核实。
+local protocol = require("lib.kpq.protocol")
 local M = {}
 local PASS = 4001008
-local READY = "通行证已落地，队长请捡第%d号物品。"
-
-local function invite(name) return name .. "，请把通行证交给我。" end
 
 -- 拾取键没有目标参数；从空地开始，范围内不得有第二件物品。
 local function ground(scene, c, turn)
@@ -109,7 +107,7 @@ local function outgoing(ctx, turn, q)
     -- 玩家可能在本端看到 landed 之前就捡起，须有同一新物件的本人实收事件。
     if turn.picked then return "delivered" end
     if turn.landed and not turn.notified then
-        q.say(q.bot_leader and READY:format(turn.object) or "通行证已落地，队长请捡。")
+        q.say(q.bot_leader and protocol.landed:format(turn.object) or "通行证已落地，队长请捡。")
         turn.notified = true
     end
 end
@@ -117,10 +115,7 @@ end
 local function incoming(ctx, s, q, turn, drop)
     local now, p, c = ctx.tick.time, ctx.game.player, ctx.game.character
     for _, msg in ipairs(q.messages) do
-        if msg.id == turn.id then
-            local id = tonumber(msg.text:match("^通行证已落地，队长请捡第(%d+)号物品。$"))
-            if id then turn.reported = id end
-        end
+        if msg.id == turn.id and msg.signal.kind == "landed" then turn.reported = msg.signal.object end
     end
     if turn.reported and turn.object and turn.reported ~= turn.object then
         return "failed", "handoff_object_mismatch"
@@ -186,7 +181,7 @@ local function step(ctx, s, q)
     q.phase = "wait_pass"
     if not q.is_leader and q.bot_leader and c.name then
         for _, msg in ipairs(q.messages) do
-            if msg.id == q.leader and msg.text == invite(c.name) then s.invited = true end
+            if msg.id == q.leader and msg.signal.kind == "invite" and msg.signal.name == c.name then s.invited = true end
         end
     end
     if q.bot_leader and q.gathered[q.leader] == nil then return end
@@ -251,7 +246,7 @@ local function step(ctx, s, q)
     if q.is_leader then
         if not q.players[id].name then return end
         s.turn = begin(ctx, q, id)
-        q.say(invite(q.players[id].name))
+        q.say(protocol.invite:format(q.players[id].name))
     else
         return give(ctx, s, q, id)
     end

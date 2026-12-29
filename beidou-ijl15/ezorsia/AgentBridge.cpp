@@ -255,8 +255,9 @@ public:
 
     MapleControl::Value ChatInfo() const override { return BeiDouBridge::NativeChatReply::ChatInfo(); }
 
-    bool SendChat(const std::string& target, const std::string& text, std::string& error) override {
-        return BeiDouBridge::NativeChatReply::SendChat(target, text, error);
+    bool SendChat(const std::string& target, const std::string& text, const MapleControl::ChatMetadata& meta,
+                  std::string& error) override {
+        return BeiDouBridge::NativeChatReply::SendChat(target, text, meta, error);
     }
 
     bool ChangeChannel(std::uint32_t channel, std::string& error) override {

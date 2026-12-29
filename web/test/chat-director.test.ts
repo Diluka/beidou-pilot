@@ -12,10 +12,11 @@ const alice: ChatActor = { bot: "dev/A", name: "小白", level: 30, job: 230, ch
 const bob: ChatActor = { ...alice, bot: "dev/B", name: "阿强", characterId: 2, sessionId: "bbb",
   party: { id: 77, generation: 2, members: [3, 2, 1] } };
 function message(actor: ChatActor, created_ms: number, text: string, sender = "玩家", channel: ChatMessage["channel"] = "party"): ChatMessage {
-  return { actor, slot: 1, id: `chat_${created_ms}`, created_ms, channel, sender, text, kind: "heard" };
+  return { actor, slot: 1, id: `chat_${created_ms}`, created_ms, channel, sender, text, kind: "heard", source: "chat" };
 }
-function outgoing(actor: ChatActor, time: number, text: string, target?: string): ChatMessage {
-  return { ...message(actor, time, text, actor.name, target ? "whisper" : "party"), kind: "sent", target };
+function outgoing(actor: ChatActor, time: number, text: string, target?: string, reply_to?: string): ChatMessage {
+  return { ...message(actor, time, text, actor.name, target ? "whisper" : "party"), kind: "sent", target,
+    source: reply_to ? "director" : "command", reply_to };
 }
 const first = { actor: "小白", text: "在呀" }, second = { actor: "阿强", text: "我也在" };
 type Generation = Awaited<ReturnType<ReturnType<typeof chatModel>>>;
@@ -36,24 +37,27 @@ function stage(generate: (signal: AbortSignal) => Promise<Generation>, pending =
 }
 
 test("同队不同接收时间只导演一次，按人分槽；演员回声不递归，真人重复发言仍可触发", async () => {
-  const { poll, scenes, sent } = stage(async () => lines(first, second));
+  const { poll, scenes, sent, log } = stage(async () => lines(first, second));
   const a = message(alice, 100, "在吗"), b = message(bob, 150, "在吗");
   poll(100, a);
   poll(600, b);
   await Promise.resolve();
   poll(1100);
-  poll(1600, outgoing(alice, 1300, "在呀"), message(bob, 1400, "在呀", "小白"));
+  poll(1600, outgoing(alice, 1300, "在呀", undefined, a.id), message(bob, 1400, "在呀", "小白"));
   assert.deepEqual(sent, [[a, "在呀"]]);
   poll(2600);
-  poll(3100, message(alice, 2800, "我也在", "阿强"), outgoing(bob, 2850, "我也在"));
+  poll(3100, message(alice, 2800, "我也在", "阿强"), outgoing(bob, 2850, "我也在", undefined, b.id));
   poll(4000);
   assert.deepEqual(sent, [[a, "在呀"], [b, "我也在"]]);
   assert.equal(scenes.length, 1);
   assert.deepEqual(scenes[0].actors.map(a => a.name), ["小白", "阿强"]);
-  assert.deepEqual(scenes[0].history, [{ sender: "玩家", text: "在吗", focus: true }]);
+  assert.deepEqual(scenes[0].history, [{ sender: "玩家", text: "在吗", source: "chat", focus: true }]);
+  assert.equal(log.view().rows[0].sentCount, 2);
   poll(4100, message(alice, 4100, "在吗"), message(alice, 4170, "在吗"));
   poll(4600);
   assert.deepEqual(scenes[1].history.map(h => h.text), ["在吗", "在呀", "我也在", "在吗", "在吗"]);
+  assert.deepEqual(scenes[1].history.map(h => h.source), ["chat", "director", "director", "chat", "chat"]);
+  assert.doesNotMatch(JSON.stringify(scenes), /chat_100|chat_150|reply_to/);
 });
 
 test("私聊按玩家与收件人隔离；队伍更换成员不继承；无关发言可沉默", async () => {
@@ -83,14 +87,16 @@ test("合并收件期间撤销聊天授权，既不调用模型也不把未提�
 
 test("队聊指令与私聊回执分别留在原对话，只有普通玩家发言能触发", () => {
   const { poll, scenes } = stage(async () => lines());
-  poll(100, { ...message(alice, 0, "#位置"), kind: "context" }, { ...message(bob, 80, "#位置"), kind: "context" });
+  poll(100, { ...message(alice, 0, "#位置"), kind: "context", source: "command" },
+    { ...message(bob, 80, "#位置"), kind: "context", source: "command" });
   poll(600, outgoing(alice, 400, "我在村庄（频道 1）", "玩家"), outgoing(bob, 450, "我在码头", "玩家"));
-  poll(1200, { ...message(alice, 1100, "where", "甲", "whisper"), kind: "context" }, outgoing(alice, 1200, "我在村庄", "甲"));
+  poll(1200, { ...message(alice, 1100, "where", "甲", "whisper"), kind: "context", source: "command" }, outgoing(alice, 1200, "我在村庄", "甲"));
   poll(1800);
   assert.equal(scenes.length, 0);
   poll(2000, message(alice, 2000, "我刚才发了什么？"), message(alice, 2000, "你刚才说几线？", "玩家", "whisper"),
     message(alice, 2000, "刚才说了啥？", "甲", "whisper"));
   poll(2500);
+  assert.deepEqual(scenes[2].history.map(h => h.source), ["command", "command", "chat"]);
   assert.deepEqual(scenes.map(s => s.history.map(h => [h.sender, h.text])), [
     [["玩家", "#位置"], ["玩家", "我刚才发了什么？"]],
     [["小白", "我在村庄（频道 1）"], ["玩家", "你刚才说几线？"]],
@@ -130,7 +136,7 @@ test("历史限三十二条，五分钟后新消息不带旧上下文", async ()
   assert.equal(scenes[0].history[0].text, "3");
   poll(301000, message(alice, 301000, "新的"));
   poll(301500);
-  assert.deepEqual(scenes[1].history, [{ sender: "玩家", text: "新的", focus: true }]);
+  assert.deepEqual(scenes[1].history, [{ sender: "玩家", text: "新的", source: "chat", focus: true }]);
 });
 
 test("真人插话撤销剩余台词，迟到的模型答案和停机中的请求不能投递", async () => {
@@ -141,7 +147,7 @@ test("真人插话撤销剩余台词，迟到的模型答案和停机中的请�
   pending[0].finish(lines(first, second));
   await Promise.resolve();
   poll(1000);
-  poll(1500, outgoing(alice, 1200, "在呀"), message(bob, 1500, "等等"));
+  poll(1500, outgoing(alice, 1200, "在呀", undefined, "chat_0"), message(bob, 1500, "等等"));
   poll(2000);
   poll(2500, message(bob, 2500, "算了"));
   assert.equal(pending[1].signal.aborted, true);
@@ -196,7 +202,7 @@ test("只有工具调用可以发言，旧剧本和普通最终文本都只供�
   }
 });
 
-test("列表不含正文，按需查看模型输入、调用、用量与匹配到的原生实发", async () => {
+test("列表不含正文；详情按来源、角色、会话、对端和原收件编号确认，同文回执不算", async () => {
   const { log, poll, sent } = stage(async () => ({ ...lines(first), inputTokens: 150, outputTokens: 22, text: "不发这句" }));
   poll(0, message(alice, 0, "保密问题", "甲", "whisper"));
   poll(500);
@@ -206,10 +212,13 @@ test("列表不含正文，按需查看模型输入、调用、用量与匹配�
   assert.equal(log.view().rows[0].status, "dispatching");
   poll(1000);
   assert.deepEqual(sent.map(([, text]) => text), ["在呀"]);
-  poll(1500, outgoing(alice, 1100, "在呀", "乙"), outgoing(bob, 1100, "在呀", "甲"), outgoing(alice, 1100, "在呀"),
-    outgoing({ ...alice, sessionId: "other" }, 1100, "在呀", "甲"), outgoing(alice, 1100, "别的", "甲"));
+  const receipt = outgoing(alice, 1700, "在呀", "甲", "chat_0");
+  poll(1500, outgoing(alice, 1100, "在呀", "甲"), outgoing(alice, 1100, "在呀", "乙", "chat_0"),
+    outgoing(bob, 1100, "在呀", "甲", "chat_0"), outgoing(alice, 1100, "在呀", undefined, "chat_0"),
+    outgoing({ ...alice, sessionId: "other" }, 1100, "在呀", "甲", "chat_0"), outgoing(alice, 1100, "在呀", "甲", "chat_other"),
+    { ...receipt, created_ms: 1200, source: "script" });
   assert.equal(log.view().rows[0].status, "submitted");
-  poll(2000, outgoing(alice, 1700, "在呀", "甲"));
+  poll(2000, receipt, receipt);
   assert.doesNotMatch(JSON.stringify(log.view()), /保密问题|不发这句|在呀|instructions|arguments/);
   assert.equal(log.view("wrong").detail, undefined);
   const detail = log.view(row.id).detail!;
@@ -219,7 +228,19 @@ test("列表不含正文，按需查看模型输入、调用、用量与匹配�
   assert.equal(detail.inputTokens, 150);
   assert.equal(detail.outputTokens, 22);
   assert.deepEqual(detail.calls, [{ id: "call_0", name: "sendMessage", arguments: JSON.stringify(first),
-    state: "sent", submittedAt: 1000, sentAt: 1700 }]);
+    state: "sent", replyTo: "chat_0", submittedAt: 1000, sentAt: 1700 }]);
+});
+
+test("队友听到回声不能确认实发；本端凭原收件编号确认，不靠两端时钟排序或台词比对", async () => {
+  const { log, poll } = stage(async () => lines(first));
+  poll(0, message(alice, 0, "在吗"));
+  poll(500);
+  await Promise.resolve();
+  poll(1000);
+  poll(1500, message(bob, 1050, "在呀", alice.name), outgoing({ ...alice, party: { ...alice.party!, generation: 10 } }, 1100, "在呀", undefined, "chat_0"));
+  assert.equal(log.view().rows[0].sentCount, 0);
+  poll(2000, outgoing(alice, 999, "在呀", undefined, "chat_0"));
+  assert.equal(log.view().rows[0].status, "sent");
 });
 
 test("投递失败终止后续发言，缺少原生记录只标为未确认", async () => {
@@ -237,7 +258,7 @@ test("投递失败终止后续发言，缺少原生记录只标为未确认", as
 
 test("日志最多保留一百轮且三十分钟清理，不改变五分钟的对话窗口", () => {
   const log = new ChatLog();
-  const scene: Scene = { channel: "party", actors: [], history: [{ sender: "甲", text: "你好", focus: true }] };
+  const scene: Scene = { channel: "party", actors: [], history: [{ sender: "甲", text: "你好", source: "chat", focus: true }] };
   const first = log.begin(scene, "提示", 0);
   for (let i = 1; i <= 100; ++i) log.begin(scene, "提示", i);
   assert.equal(log.view().rows.length, 100);
