@@ -28,6 +28,11 @@ from beidou_pilot.session import open_game
 from .test_bridge import BridgeFiles, bot_controller_script, bot_session_scripts, write_agent_package
 
 
+def character_windows():
+    return [{"vtables": ["0xaf6e3c"]}, {"address": "0x12340000", "vtables": ["0xaf6d90"],
+                                        "buttons": [{"control_id": 1000, "enabled": True}]}]
+
+
 class LoginProfileContract(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -481,6 +486,9 @@ class LoginProfileContract(unittest.TestCase):
         for observed in (desired,):
             with self.subTest(observed=observed["id"]):
                 pages = iter(("credentials", "channel"))
+                disabled = character_windows()
+                disabled[1]["buttons"][0]["enabled"] = False
+                selected = {**running, "stage": "CHARACTER_SELECT", "login": {**roster, "selected_index": 1}}
                 stages = iter(
                     (
                         {**running, "stage": "LOGIN"},
@@ -496,13 +504,12 @@ class LoginProfileContract(unittest.TestCase):
                         },
                         {**running, "stage": "CHARACTER_SELECT", "login": {**roster, "selected_index": 0}},
                         {**running, "stage": "STARTING", "observation_error": {"code": "native_observation_busy"}},
-                        {**running, "stage": "CHARACTER_SELECT", "login": {**roster, "selected_index": 1}},
-                        {
-                            **running,
-                            "stage": "CHARACTER_SELECT",
-                            "login": {**roster, "selected_index": 1},
-                            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
-                        },
+                        selected,
+                        {**selected, "windows": character_windows()[1:]},  # 有列表，但详情窗未就绪。
+                        selected,
+                        {**selected, "windows": disabled},
+                        selected,
+                        {**selected, "windows": character_windows()},
                         {**running, "stage": "IN_GAME", "world_id": 0, "channel": 2},
                     )
                 )
@@ -599,7 +606,7 @@ class LoginProfileContract(unittest.TestCase):
             **running,
             "stage": "CHARACTER_SELECT",
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
-            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
+            "windows": character_windows(),
         }
         stages = iter((character, character))
 
@@ -625,6 +632,80 @@ class LoginProfileContract(unittest.TestCase):
         login_action.assert_not_called()
         self.assertFalse((Path(self.files.runtime["run_dir"]) / "open-character-attempt.json").exists())
 
+    def test_stalled_selection_requires_the_same_idle_page_after_dispatch(self) -> None:
+        backend = Backend(self.root)
+        profile = load_profile(self.account)
+        run = self.files.runtime["run_id"]
+        identity = {"instance_id": "client-1", "run_id": run, "pid": 42}
+        login = {"characters_available": True, "characters": [{"id": 7, "index": 0}], "selected_index": 0,
+                 "request_pending": False, "transition_pending": False}
+        info, window = character_windows()
+        page = {"stage": "CHARACTER_SELECT", "running": True, "instance_id": "client-1", "client": {"run_id": run},
+                "login": login, "windows": [info, window], "unavailable": []}
+        attempt = Path(self.files.runtime["run_dir"]) / "open-character-attempt.json"
+        for incident, change in (
+            ("idle", {}), ("pending", {"login": {**login, "request_pending": True}}),
+            ("changing", {"login": {**login, "transition_pending": True}}),
+            ("window", {"windows": [info, {**window, "address": "other"}]}), ("no_info", {"windows": [window]}),
+            ("other", {"login": {**login, "characters": [{"id": 9, "index": 0}]}}),
+            ("lost", {}), ("gap", {}), ("unconfirmed", {}), ("prior", {}),
+        ):
+            now = 0.0
+            def sleep(seconds):
+                nonlocal now
+                now += seconds
+
+            def read(*args):
+                if now >= 5 or incident == "lost" and now > .6 or incident == "gap" and 1 <= now < 4:
+                    return {"stage": "STARTING", "observation_error": {"code": "native_observation_timeout"}}
+                return {**page, **change} if 1 <= now < 2 else page
+
+            if incident != "prior":
+                attempt.unlink(missing_ok=True)
+            with (
+                self.subTest(incident=incident), patch.object(backend, "read", side_effect=read),
+                patch("beidou_pilot.session.time.monotonic", side_effect=lambda: now),
+                patch("beidou_pilot.session.time.sleep", side_effect=sleep),
+                patch.object(BridgeClient, "snapshot", return_value=identity),
+                patch.object(BridgeClient, "login_action", return_value={"status": "dispatched"}) as action,
+                self.assertRaises(ClientError) as failed,
+            ):
+                if incident == "unconfirmed":
+                    action.side_effect = ClientError("gui_native_action_timeout", "timeout")
+                open_game(backend, profile=profile, timeout=5)
+            self.assertEqual(action.call_count, 0 if incident == "prior" else 1)
+            self.assertEqual(failed.exception.code, "open_character_result_unknown")
+            report = failed.exception.details["selection"]
+            self.assertEqual(report["last_stage"], "CHARACTER_SELECT")
+            self.assertEqual(report["stalled"], incident == "idle", incident)
+            self.assertEqual(json.loads(Path(failed.exception.details["diagnostic"]).read_text())["selection"], report)
+
+    def test_explicit_unpublished_selection_refreshes_before_one_dispatch(self) -> None:
+        backend = Backend(self.root)
+        profile = load_profile(self.account)
+        page = {"stage": "CHARACTER_SELECT", "login": {"characters_available": True,
+                "characters": [{"id": 7, "index": 0}], "selected_index": 0},
+                "windows": character_windows()}
+        attempt = Path(self.files.runtime["run_dir"]) / "open-character-attempt.json"
+        for reason in ("stale_bridge_state", "login_action_expired"):
+            attempt.unlink(missing_ok=True)
+            error = ClientError(reason, "snapshot") if reason == "stale_bridge_state" else ClientError(
+                "gui_native_action_rejected", "expired", {"reason": reason})
+            with (
+                self.subTest(reason=reason),
+                patch.object(backend, "read", side_effect=[page, page, page, page, {"stage": "IN_GAME"},
+                    {"native_values_valid": True, "position": {"x": 1, "y": 2}, "character": {"id": 7}}]),
+                patch.object(BridgeClient, "snapshot", return_value={"instance_id": "client-1",
+                             "run_id": self.files.runtime["run_id"], "pid": 42, "ready": True}),
+                patch.object(BridgeClient, "login_action", side_effect=[error, {"status": "dispatched"}]) as action,
+                patch("beidou_pilot.session.time.sleep"),
+            ):
+                result = open_game(backend, profile=profile, timeout=5)
+            self.assertEqual(result["actions"], ["character"])
+            self.assertEqual(action.call_count, 2)
+            self.assertNotEqual(action.call_args_list[0].kwargs["request_id"], action.call_args.kwargs["request_id"])
+            self.assertEqual(json.loads(attempt.read_text())["request_id"], action.call_args.kwargs["request_id"])
+
     def test_character_submit_timeout_is_fenced_across_open_calls(self) -> None:
         desired = {"id": 7, "name": "Desired", "index": 1}
         running = {
@@ -637,7 +718,7 @@ class LoginProfileContract(unittest.TestCase):
             **running,
             "stage": "CHARACTER_SELECT",
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
-            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
+            "windows": character_windows(),
         }
         stages = iter((character, character, {**running, "stage": "STOPPED"}))
 
@@ -699,7 +780,7 @@ class LoginProfileContract(unittest.TestCase):
             **running,
             "stage": "CHARACTER_SELECT",
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
-            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
+            "windows": character_windows(),
         }
         stages = iter((character, character))
 
@@ -742,7 +823,7 @@ class LoginProfileContract(unittest.TestCase):
             **running,
             "stage": "CHARACTER_SELECT",
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
-            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
+            "windows": character_windows(),
         }
         stages = iter((character, character))
 
@@ -784,7 +865,7 @@ class LoginProfileContract(unittest.TestCase):
             **running,
             "stage": "CHARACTER_SELECT",
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
-            "windows": [{"address": "0x12340000", "vtables": ["0xaf6d90"]}],
+            "windows": character_windows(),
         }
         attempt = Path(self.files.runtime["run_dir"]) / "open-character-attempt.json"
         real_unlink = Path.unlink

@@ -16,7 +16,7 @@ nodes:
   - id: client-session.open
     kind: scenario
     name: 打开或复用客户端
-    summary: 在目标与角色匹配时复用现有会话；最终选角提交绑定运行与目标角色，结果未知时只观察且同一运行不重放。
+    summary: 复用匹配的会话；同一运行不重放未知选角。新建时若确认已调用却持续停在空闲选角页，可换一次新实例。
     aliases: [启动, 登录, 重用实例]
     anchors:
       - kind: symbol
@@ -173,10 +173,12 @@ flows:
       - {id: select, kind: action, name: 选择并核验所属实例, summary: 按 live/NAME 或 dev/NAME 选择角色、读取登记并核验所属容器。, concept: client-session.open}
       - {id: existing, kind: decision, name: 是否已有运行会话, summary: 判断所选实例是否已有所属容器运行。}
       - {id: matching, kind: decision, name: 请求是否允许复用现有会话, summary: 核对可证明的显式目标和账号中的角色、世界与频道，不匹配时保留现场。}
-      - {id: continue-gui, kind: action, name: 继续已有GUI会话的登录与入图等待, summary: 最终选角前绑定并最终重验deadline、run、PID、窗口、索引与CID，先持久记录提交意图；明确未调用才可重试，结果未知只观察。, concept: client-session.open}
+      - {id: continue-gui, kind: action, name: 继续已有GUI会话的登录与入图等待, summary: 等角色详情与开始按钮就绪，核对目标后只调用一次。, notes: 先持久记录意图；调用前核验期限、运行、进程、窗口、索引与角色。频道或选角明确过期未调用才重读；已派发或结果不明确只观察。, concept: client-session.open}
       - {id: validate, kind: action, name: 核验新会话前置条件, summary: 核对目标、角色配置、资源、镜像和其他实例的角色占用。, concept: client-session.open}
       - {id: permitted, kind: decision, name: 是否允许建立会话, summary: 目标与配置有效且没有重复角色接管才允许启动。}
       - {id: launch, kind: action, name: 启动容器并等待入图, summary: 登记新运行身份，按同一最终选角防重放规则登录已有角色并读取原生就绪状态。, concept: client-session.open}
+      - {id: stalled, kind: decision, name: 新建实例一直停在空闲选角页吗？, summary: 已调用开始游戏且持续没有请求、切场或角色变化。, notes: 仅限本次新建的已有角色实例。最后一次采样超时不能代替真实阶段。重新取得生命周期锁，复核原运行、原角色、窗口与可用按钮；已有人操作、已有进展或无法核实都保留现场。}
+      - {id: replace, kind: decision, name: 已确认旧客户端退出吗？, summary: 沿用本次版本和角色，保留首次诊断。第二次失败不再重启。, concept: client-session.close}
       - {id: ready, kind: decision, name: 是否确认所选角色入图, summary: 暂态观察失败只在期限内继续观察，不重发输入；确认目标角色后才启动 Bot。}
       - {id: bot-installed, kind: decision, name: 角色是否已启用机器人邮箱, summary: 工作台脚本不启用自动启动；仅有完整邮箱回执目录的角色启动公共 Bot。}
       - {id: bot-start, kind: decision, name: Agent 主控是否已受理, summary: 每次运行只自动提交一次。与手动启动一样，在首个动作前核对本角色托管设置。, concept: companion-bot.permissions}
@@ -201,7 +203,12 @@ flows:
       - {from: bot-start, to: opened, when: 主控在运行或已确认维护交接}
       - {from: bot-start, to: bot-unavailable, when: 脚本不可用或未确认受理}
       - {from: ready, to: refused, when: 入图后角色或频道不匹配}
-      - {from: ready, to: interrupted, when: 退出或等待期限结束}
+      - {from: ready, to: interrupted, when: 退出、结果不明或复用实例超时}
+      - {from: ready, to: stalled, when: 首次新建且已派发选角后超时}
+      - {from: stalled, to: interrupted, when: 有进展、条件变化或无法确认}
+      - {from: stalled, to: replace, when: 复核仍是同一空闲选角页}
+      - {from: replace, to: launch, when: 已确认旧进程退出，限一次}
+      - {from: replace, to: interrupted, when: 无法确认退出}
   - id: client-session.close.flow
     name: 关闭与回收所属实例
     summary: 核实容器退出后保存结果，GUI网络清理不足不掩盖客户端已经关闭的事实。

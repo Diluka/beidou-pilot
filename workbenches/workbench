@@ -391,7 +391,8 @@ ensure_prefix() {
 }
 
 exec_cli() {
-    local token child result=0 interrupted=false cli_user
+    local token child result=0 cli_user
+    cli_interrupted=false
     local exec_directory=()
     if [ "${1-}" = script ]; then
         mkdir -p "$workbench/scripts"
@@ -400,7 +401,7 @@ exec_cli() {
     token=$(tr -d '-' </proc/sys/kernel/random/uuid)
     cli_user=1000:1000
     forward_cancel() {
-        interrupted=true
+        cli_interrupted=true
         docker exec --user "$cli_user" "$id" beidou-pilot --cancel-exec "$token" >/dev/null ||
             printf '%s\n' '调用中断尚未确认；保留所属实例，原生任务状态请另行查询。' >&2
     }
@@ -408,7 +409,7 @@ exec_cli() {
     setsid docker exec -i "${exec_directory[@]}" --user "$cli_user" --env "BEIDOU_EXEC_TOKEN=$token" "$id" beidou-pilot --json "$@" <&0 &
     child=$!
     wait "$child" || result=$?
-    if "$interrupted"; then
+    if "$cli_interrupted"; then
         result=0
         wait "$child" || result=$?
     fi
@@ -420,6 +421,60 @@ exec_open() {
     local root
     root=$(jq -r '.Config.Env[] | select(startswith("CLIENT_ROOT=")) | ltrimstr("CLIENT_ROOT=")' <<<"$inspect")
     exec_cli open --account "$root/account.json" --server "$root/server.json" --timeout "$timeout"
+}
+
+# exec_cli 在宿主进程中转发 INT/TERM。不能用 $(exec_open) 把信号处理移进子 shell。
+capture_login() {
+    local output code=0
+    output=$(mktemp "$state/.login.XXXXXXXX") || fail login_output_unavailable '无法准备登录结果文件。'
+    "$@" >"$output" || code=$?
+    login_output=$(<"$output")
+    rm -f -- "$output"
+    if "$cli_interrupted" || [ "$code" -eq 130 ]; then
+        jq -nc '{ok:false,error:{code:"interrupted",message:"登录等待已中断，保留当前实例。"}}'
+        exit 130
+    fi
+    return "$code"
+}
+
+# CLI 持续观察原页；宿主只对本次新建实例，在生命周期锁内再读一次。有人接手、
+# 原生回执未知或当前角色页无法核实，都保留原容器和选角记录。
+confirm_stalled_selection() {
+    local original=$id attempt
+    attempt=$(jq -ce --arg run "$run_id" --argjson cid "$character_id" '
+        select(.ok == false and .error.code == "open_character_result_unknown") | .error.details |
+        select(.selection.status == "dispatched" and .selection.stalled == true) | .character_attempt |
+        select(.run_id == $run and .character_id == $cid and (.instance_id | type) == "string"
+            and (.window | type) == "string" and (.selected_index | type) == "number")' <<<"$1") || return 1
+    flock -n 8 || return 1
+    locate
+    "$running" && [ "$id" = "$original" ] && [ -f "$record" ] &&
+        jq -e --arg run "$run_id" --arg server "$server_id" '.run_id==$run and .target_container_id==$server' "$record" >/dev/null || return 1
+    jq -es '.[0].password //= "123456" | .[0] == .[1]' "$account" "$run_root/account.json" >/dev/null || return 1
+    capture_login exec_cli inspect stage --debug || return 1
+    jq -e --argjson a "$attempt" '
+        .ok == true and (.data | .running == true and .stage == "CHARACTER_SELECT" and .unavailable == []
+        and .client.run_id == $a.run_id and .instance_id == $a.instance_id
+        and .login.request_pending == false and .login.transition_pending == false
+        and .login.characters_available == true and .login.selected_index == $a.selected_index
+        and ([.login.characters[] | select(.id==$a.character_id) | .index] == [$a.selected_index])
+        and any(.windows[]; .vtables[0]=="0xaf6e3c")
+        and ([.windows[] | select(.vtables[0]=="0xaf6d90")]
+             | length == 1 and .[0].address == $a.window and any(.[0].buttons[]; .control_id==1000 and .enabled==true)))
+    ' <<<"$login_output" >/dev/null || return 1
+    [ ! "$workbench/bot/remote-input" -nt "$run_root/account.json" ] &&
+        [ ! -e "$run_root/runtime/runs/$run_id/bot-autostart.attempt" ]
+}
+
+stop_client() {
+    docker stop --time 10 "$id" >/dev/null
+    docker inspect "$id" | jq -e '.[0].State | (.Running|not) and .Pid == 0' >/dev/null ||
+        fail close_not_confirmed '所属容器尚未确认退出。'
+    previous_root=$(jq -r '.Config.Labels["beidou.client.root"]' <<<"$inspect")
+    ensure_prefix "$previous_root"
+    archive_exit
+    docker rm "$id" >/dev/null
+    id=
 }
 
 wait_runtime() {
@@ -473,13 +528,7 @@ case "$command" in
         locate
         coop_revoke
         if [ -n "$id" ]; then
-            docker stop --time 10 "$id" >/dev/null
-            docker inspect "$id" | jq -e '.[0].State | (.Running|not) and .Pid == 0' >/dev/null ||
-                fail close_not_confirmed '所属容器尚未确认退出。'
-            previous_root=$(jq -r '.Config.Labels["beidou.client.root"]' <<<"$inspect")
-            ensure_prefix "$previous_root"
-            archive_exit
-            docker rm "$id" >/dev/null
+            stop_client
         fi
         jq -nc --arg instance "$instance" --argjson terminal "$(cat "$state/exit.json" 2>/dev/null || printf '{}')" \
             '{ok:true,command:"close",data:($terminal + {status:"closed",instance:$instance,cleanup_pending:false})}'
@@ -873,14 +922,7 @@ fi
 previous_root=
 coop_revoke
 if "$running"; then
-    previous_root=$(jq -r '.Config.Labels["beidou.client.root"]' <<<"$inspect")
-    docker stop --time 10 "$id" >/dev/null
-    docker inspect "$id" | jq -e '.[0].State | (.Running|not) and .Pid == 0' >/dev/null ||
-        fail close_not_confirmed '所属容器尚未确认退出。'
-    ensure_prefix "$previous_root"
-    archive_exit
-    docker rm "$id" >/dev/null
-    id=
+    stop_client
 elif [ -n "$id" ]; then
     previous_root=$(jq -r '.Config.Labels["beidou.client.root"]' <<<"$inspect")
     ensure_prefix "$previous_root"
@@ -931,68 +973,72 @@ if [ "$search_legacy" -eq 1 ]; then
     fi
 fi
 ensure_prefix "$previous_root"
-run_id=$(date -u +%Y%m%dT%H%M%S.%NZ)
-run_root="$state/$run_id"
-container_root="/work/runtime/$instance/$run_id"
-mkdir -p "$run_root"
-jq -ce 'if type == "object" then .password //= "123456" else error("account.json must be an object") end' \
-    "$account" >"$run_root/account.json" ||
-    fail account_config_invalid 'account.json 必须是有效的 JSON 对象。'
-profile_args=()
-if [ "$command" = login ]; then profile_args=(--mode account); fi
-identity=$(docker run --rm --pull never --network none --user "$(id -u):$(id -g)" \
-    --mount "type=bind,src=$workbench,dst=/work" --entrypoint python3 "$image_tag" \
-    -m beidou_pilot.profile "$container_root/account.json" "${profile_args[@]}")
-character_id=
-if [ "$command" = open ] || [ "$command" = rebuild ]; then character_id=$(jq -er .character_id <<<"$identity"); fi
-world=$(jq -er .world <<<"$identity")
-channel=$(jq -er .channel <<<"$identity")
-chat_config_dir="$config_root/chat"
-shop_dir="$main_root/private/bot-data/shops"
-mkdir -p "$chat_config_dir" "$shop_dir"
-exec 7>"$main_root/private/workbenches/.start.lock"
-flock 7
-if [ -f "$record" ]; then
-    previous_root="$state/$(jq -r .run_id "$record")"
-    mkdir -p "$previous_root"
-    for artifact in host.json exit.json container.log; do
-        if [ -f "$state/$artifact" ]; then cp "$state/$artifact" "$previous_root/$artifact"; fi
-    done
-fi
-rm -f "$record" "$state/exit.json"
-target="$run_root/server.json"
-jq -nc --arg project "$project" --arg service "$service" --arg network "$network" \
-    '{project:$project,service:$service,network:$network}' >"$target"
-export CLIENT_IMAGE="$image_tag" CLIENT_IMAGE_ID="$image" CLIENT_CONTAINER_NAME="$name" WORKBENCH_ROOT="$workbench"
-export CLIENT_ROOT="$run_root" CLIENT_RUNTIME_ROOT="$container_root" BEIDOU_WINEPREFIX_HOST="$prefix_root"
-export BEIDOU_CLIENT_DIR="$gui" GAME_DATA_DIR="$data" TARGET_IP="$target_ip" TARGET_NETWORK="$network"
-export TARGET_CONTAINER_ID="$server_id" RUN_ID="$run_id" MAPLE_INSTANCE="$instance" CHARACTER_ID="$character_id" WORLD_ID="$world"
-export MAPLE_LOGIN_MODE=character
-if [ "$command" = login ]; then export MAPLE_LOGIN_MODE=account; fi
-export RENDER_GID="$(stat -c %g /dev/dri/renderD128)"
-export BEIDOU_CACHE_DIR_HOST="$cache_dir" BEIDOU_CHAT_CONFIG_DIR="$chat_config_dir" BEIDOU_WORKBENCH_ENV="$environment"
-export BEIDOU_SHOP_DIR_HOST="$shop_dir" BEIDOU_SHOP_SERVER_VERSION
-unset BEIDOU_COOP_CLIENT BEIDOU_COOP_GATEWAY
-if ! coop_prepare; then
-    echo '协作网络不可用，本次仅启动本地客户端。' >&2
-    export BEIDOU_COOP_CLIENT="$run_root/coop"
-    mkdir -p "$BEIDOU_COOP_CLIENT"
-fi
-set -- docker compose --project-name "$name" -f "$repository/docker/compose.yaml"
-"$@" up -d --no-build --pull never client >&2
-id=$(docker inspect "$name" --format '{{.Id}}')
-jq -nc --arg id "$id" --arg image "$image" --arg revision "$revision" --arg backend "$backend" --arg run "$run_id" \
-    --arg server "$server_id" --slurpfile target "$target" --argjson identity "$identity" \
-    '$identity + {container_id:$id,image:$image,source_revision:$revision,backend:$backend,run_id:$run,
-    target_container_id:$server,target:$target[0]}' >"$record"
-if [ -n "${BEIDOU_COOP_GATEWAY:-}" ] && ! coop_connect; then
-    coop_revoke
-    echo '协作网络接入失败，本次不签发凭据。' >&2
-fi
-flock -u 7
-flock -u 8
-locate
-wait_runtime
+start_client() {
+    run_id=$(date -u +%Y%m%dT%H%M%S.%NZ)
+    run_root="$state/$run_id"
+    container_root="/work/runtime/$instance/$run_id"
+    mkdir -p "$run_root"
+    jq -ce 'if type == "object" then .password //= "123456" else error("account.json must be an object") end' \
+        "$account" >"$run_root/account.json" ||
+        fail account_config_invalid 'account.json 必须是有效的 JSON 对象。'
+    profile_args=()
+    if [ "$command" = login ]; then profile_args=(--mode account); fi
+    identity=$(docker run --rm --pull never --network none --user "$(id -u):$(id -g)" \
+        --mount "type=bind,src=$workbench,dst=/work" --entrypoint python3 "$image_tag" \
+        -m beidou_pilot.profile "$container_root/account.json" "${profile_args[@]}")
+    character_id=
+    if [ "$command" = open ] || [ "$command" = rebuild ]; then character_id=$(jq -er .character_id <<<"$identity"); fi
+    world=$(jq -er .world <<<"$identity")
+    channel=$(jq -er .channel <<<"$identity")
+    chat_config_dir="$config_root/chat"
+    shop_dir="$main_root/private/bot-data/shops"
+    mkdir -p "$chat_config_dir" "$shop_dir"
+    exec 7>"$main_root/private/workbenches/.start.lock"
+    flock 7
+    if [ -f "$record" ]; then
+        previous_root="$state/$(jq -r .run_id "$record")"
+        mkdir -p "$previous_root"
+        for artifact in host.json exit.json container.log; do
+            if [ -f "$state/$artifact" ]; then cp "$state/$artifact" "$previous_root/$artifact"; fi
+        done
+    fi
+    rm -f "$record" "$state/exit.json"
+    target="$run_root/server.json"
+    jq -nc --arg project "$project" --arg service "$service" --arg network "$network" \
+        '{project:$project,service:$service,network:$network}' >"$target"
+    export CLIENT_IMAGE="$image_tag" CLIENT_IMAGE_ID="$image" CLIENT_CONTAINER_NAME="$name" WORKBENCH_ROOT="$workbench"
+    export CLIENT_ROOT="$run_root" CLIENT_RUNTIME_ROOT="$container_root" BEIDOU_WINEPREFIX_HOST="$prefix_root"
+    export BEIDOU_CLIENT_DIR="$gui" GAME_DATA_DIR="$data" TARGET_IP="$target_ip" TARGET_NETWORK="$network"
+    export TARGET_CONTAINER_ID="$server_id" RUN_ID="$run_id" MAPLE_INSTANCE="$instance" CHARACTER_ID="$character_id" WORLD_ID="$world"
+    export MAPLE_LOGIN_MODE=character
+    if [ "$command" = login ]; then export MAPLE_LOGIN_MODE=account; fi
+    export RENDER_GID="$(stat -c %g /dev/dri/renderD128)"
+    export BEIDOU_CACHE_DIR_HOST="$cache_dir" BEIDOU_CHAT_CONFIG_DIR="$chat_config_dir" BEIDOU_WORKBENCH_ENV="$environment"
+    export BEIDOU_SHOP_DIR_HOST="$shop_dir" BEIDOU_SHOP_SERVER_VERSION
+    unset BEIDOU_COOP_CLIENT BEIDOU_COOP_GATEWAY
+    if ! coop_prepare; then
+        echo '协作网络不可用，本次仅启动本地客户端。' >&2
+        export BEIDOU_COOP_CLIENT="$run_root/coop"
+        mkdir -p "$BEIDOU_COOP_CLIENT"
+    fi
+    set -- docker compose --project-name "$name" -f "$repository/docker/compose.yaml"
+    "$@" up -d --no-build --pull never client >&2
+    id=$(docker inspect "$name" --format '{{.Id}}')
+    jq -nc --arg id "$id" --arg image "$image" --arg revision "$revision" --arg backend "$backend" --arg run "$run_id" \
+        --arg server "$server_id" --slurpfile target "$target" --argjson identity "$identity" \
+        '$identity + {container_id:$id,image:$image,source_revision:$revision,backend:$backend,run_id:$run,
+        target_container_id:$server,target:$target[0]}' >"$record"
+    if [ -n "${BEIDOU_COOP_GATEWAY:-}" ] && ! coop_connect; then
+        coop_revoke
+        echo '协作网络接入失败，本次不签发凭据。' >&2
+    fi
+    flock -u 7
+    flock -u 8
+    locate
+    wait_runtime
+}
+
+start_client
 if [ "$command" = login ]; then
     login_args=(login --timeout "$timeout")
     if [ "$accept_terms" = 1 ]; then login_args+=(--accept-terms); fi
@@ -1000,15 +1046,26 @@ if [ "$command" = login ]; then
         if [ "$female" = 1 ]; then login_args+=(--gender female); else login_args+=(--gender male); fi
     fi
     exec_cli "${login_args[@]}"
-elif [ "$command" = rebuild ]; then
-    rebuild_result=
-    rebuild_code=0
-    rebuild_result=$(exec_open) || rebuild_code=$?
+    exit $?
+fi
+open_code=0
+capture_login exec_open || open_code=$?
+open_result=$login_output
+if [ "$open_code" -eq 2 ] && confirm_stalled_selection "$open_result"; then
+    jq -nc --arg run "$run_id" '{event:"character_login_recovery",previous_run_id:$run}' >&2
+    coop_revoke
+    stop_client
+    start_client
+    open_code=0
+    capture_login exec_open || open_code=$?
+    open_result=$login_output
+fi
+if [ "$command" = rebuild ]; then
     jq -c --arg requested "$source_ref" --arg revision "$revision" --argjson preparation "$preparation" \
         --argjson previous "$current_instance" \
         '.command="rebuild" | .data=((.data // {}) + {requested_ref:$requested,source_revision:$revision,
-        preparation:$preparation,previous_instance:$previous})' <<<"$rebuild_result"
-    exit "$rebuild_code"
+        preparation:$preparation,previous_instance:$previous})' <<<"$open_result"
 else
-    exec_open
+    printf '%s\n' "$open_result"
 fi
+exit "$open_code"

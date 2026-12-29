@@ -419,6 +419,9 @@ class BridgeClient:
         now_ms = int(time.time() * 1000)
         if deadline_ms is None:
             deadline_ms = now_ms + max(1, math.ceil(timeout * 1000))
+        if action == "select_character" and type(deadline_ms) is int and deadline_ms <= now_ms:
+            raise ClientError("gui_native_action_rejected", "选角意图落盘期间已过期，未发布。",
+                              {"request_id": request_id, "reason": "login_action_expired"})
         if type(deadline_ms) is not int or deadline_ms <= now_ms:
             raise ClientError("invalid_bridge_request", "原生登录动作截止时间无效。")
         encoded = [
@@ -438,6 +441,9 @@ class BridgeClient:
                 handle.write(line)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if action == "select_character" and int(time.time() * 1000) >= deadline_ms:
+                raise ClientError("gui_native_action_rejected", "选角请求落盘期间已过期，未发布。",
+                                  {"request_id": request_id, "reason": "login_action_expired"})
             os.link(temporary, request_path)
             _fsync_directory(self.directory)
         except OSError as error:

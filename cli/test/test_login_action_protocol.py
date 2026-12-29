@@ -93,6 +93,21 @@ class LoginActionProtocolContract(unittest.TestCase):
             self.assertGreaterEqual(fsync.call_count, 2, "请求文件和目录均须 fsync")
             directory_sync.assert_called_once_with(files.directory)
 
+    def test_selection_expired_during_sync_is_never_published(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            files = BridgeFiles(Path(directory))
+            bridge = BridgeClient(Path(directory))
+            with (
+                patch.object(bridge, "snapshot", return_value=files.state),
+                patch("beidou_pilot.bridge.time.time", side_effect=[100, 102]),
+                patch("beidou_pilot.bridge.os.link") as publish,
+                self.assertRaises(ClientError) as raised,
+            ):
+                bridge.login_action("select_character", "0x12340000", "0", "7", deadline_ms=102000)
+            self.assertEqual(raised.exception.code, "gui_native_action_rejected")
+            self.assertEqual(raised.exception.details["reason"], "login_action_expired")
+            publish.assert_not_called()
+
     def test_python_publisher_directory_sync_failure_is_unknown_after_link(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
