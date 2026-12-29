@@ -281,7 +281,18 @@ def advance_existing_login(
             "账号仍需接受声明或选择性别，请先用 login --accept-terms --gender 处理授权。",
             {"page": page},
         )
-    _act(stage, page, runtime, bridge, profile, accept_terms=accept_terms, gender=gender)
+    try:
+        _act(stage, page, runtime, bridge, profile, accept_terms=accept_terms, gender=gender)
+    except ClientError as error:
+        # 仅已有角色的频道选择。原生调用前已过期才重读频道页；未知结果不撤销标记。
+        if page != "channel" or not (error.code == "stale_bridge_state" or
+                error.code == "gui_native_action_rejected" and error.details.get("reason") == "login_action_expired"):
+            raise
+        try:
+            (runtime.run_dir / "gui-channel-submitted").unlink()
+        except OSError as failure:
+            raise ClientError("gui_login_action_unknown", "频道提交记录无法清除，停止输入。") from failure
+        return None
     return page
 
 

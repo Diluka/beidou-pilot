@@ -23,6 +23,8 @@ elif a[:2] == ['image', 'inspect']:
     image = s['images'].get(a[2])
     if not image: sys.exit(1)
     print(image['Id'] if '--format' in a else json.dumps([image]))
+elif a[0] == 'run' and 'cat' in a:
+    print('{}')
 elif a[0] == 'run' and '--entrypoint' in a:
     index = a.index('beidou_pilot.profile')
     profile = Path(os.environ['WB']) / a[index + 1].removeprefix('/work/')
@@ -63,6 +65,38 @@ elif a[0] == 'exec':
     if not (root / 'state/container.json').is_file():
         print('runtime not ready', file=sys.stderr)
         sys.exit(8)
+    if '--cancel-exec' in a:
+        (root/'cancelled').touch()
+        sys.exit(0)
+    if s.get('interrupt') in a:
+        import time, signal
+        os.kill(int(os.environ['WB_PARENT']), signal.SIGTERM)
+        until = time.monotonic()+3
+        while not (root/'cancelled').exists() and time.monotonic()<until:
+            time.sleep(.01)
+        sys.exit(2)
+    if 'inspect' in a and 'stage' in a:
+        assert 'stall' in s
+        stage = {'stage':'CHARACTER_SELECT','running':True,'instance_id':'gui','client':{'run_id':root.name},'unavailable':[],
+                 'login':{'request_pending':False,'transition_pending':False,'selected_index':0,
+                          'characters_available':True,'characters':[{'index':0,'id':42}]},
+                 'windows':[{'vtables':['0xaf6e3c']},
+                            {'vtables':['0xaf6d90'],'address':'0xabc','buttons':[{'control_id':1000,'enabled':True}]}]}
+        stage.update(s.get('changed',{}))
+        print(json.dumps({'ok':True,'data':stage}))
+        sys.exit(0)
+    if 'open' in a and s.get('stall'):
+        s['stall'] -= 1
+        p.write_text(json.dumps(s))
+        if s.get('remote'):
+            remote = Path(os.environ['WB']) / 'bot/remote-input'
+            remote.parent.mkdir(exist_ok=True)
+            remote.write_text('1')
+        attempt = {'run_id':root.name,'instance_id':'gui','character_id':42,'selected_index':0,'window':'0xabc'}
+        selection = {'status':s.get('status','dispatched'),'stalled':s.get('idle',True)}
+        print(json.dumps({'ok':False,'error':{'code':'open_character_result_unknown',
+              'details':{'selection':selection,'character_attempt':attempt}}}))
+        sys.exit(2)
     print('{}')
 else:
     print('unexpected operation '+repr(a), file=sys.stderr)
@@ -153,6 +187,65 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         self.assertEqual('42', state['client']['Config']['Labels']['beidou.character.id'])
         execution = next(c for c in state['calls'] if c[0] == 'exec')
         self.assertIn('open', execution)
+
+    def stall(self, count, **overrides):
+        state = json.loads(self.state_path.read_text())
+        state.update(stall=count, **overrides)
+        self.state_path.write_text(json.dumps(state))
+
+    def test_fresh_open_replaces_one_confirmed_stalled_client(self):
+        self.prepare(cid=True)
+        self.stall(1)
+        result = self.invoke('open')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('character_login_recovery', result.stderr)
+        calls = json.loads(self.state_path.read_text())['calls']
+        phases = [c[0] for c in calls if c[0] in ('compose','stop','rm','exec')]
+        self.assertEqual(phases, ['compose','exec','exec','stop','rm','compose','exec'])
+        opens = [c for c in calls if c[0]=='exec' and 'open' in c]
+        self.assertNotEqual(opens[0][opens[0].index('--account')+1], opens[1][opens[1].index('--account')+1])
+
+    def test_interrupt_new_open_forwards_cancellation_without_replacement(self):
+        self.prepare(cid=True)
+        self.entry.write_text(self.entry.read_text().replace('umask 077', 'umask 077\nexport WB_PARENT=$$'))
+        for phase in ('open', 'inspect'):
+            with self.subTest(phase=phase):
+                self.stall(1, interrupt=phase)
+                before = len(json.loads(self.state_path.read_text())['calls'])
+                result = self.invoke('open')
+                self.assertEqual(result.returncode, 130, result.stderr)
+                self.assertEqual(json.loads(result.stdout)['error']['code'], 'interrupted')
+                calls = json.loads(self.state_path.read_text())['calls'][before:]
+                self.assertTrue(any('--cancel-exec' in call for call in calls))
+                self.assertFalse(any(call[0] in ('stop', 'rm') for call in calls))
+                self.assertEqual(self.invoke('close').returncode, 0)
+
+    def test_rebuild_stops_after_one_recovery_and_existing_open_never_restarts(self):
+        self.prepare(cid=True)
+        self.stall(3)
+        result = self.invoke('rebuild','--ref',self.revision)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['command'], 'rebuild')
+        self.assertEqual(result.stderr.count('character_login_recovery'), 1)
+        again = self.invoke('open')
+        self.assertEqual(again.returncode, 2)
+        calls = json.loads(self.state_path.read_text())['calls']
+        self.assertEqual([c[0] for c in calls if c[0] in ('compose','stop','rm')], ['compose','stop','rm','compose'])
+
+    def test_recovery_never_closes_changed_unconfirmed_or_controlled_client(self):
+        self.prepare(cid=True)
+        for case in ({'idle':False}, {'status':'unknown'}, {'changed':{'stage':'IN_GAME'}},
+                     {'changed':{'login':{'request_pending':True}}}, {'changed':{'instance_id':'other'}},
+                     {'changed':{'windows':[]}}, {'remote':True}):
+            with self.subTest(case=case):
+                self.stall(1, idle=case.get('idle',True), status=case.get('status','dispatched'),
+                           changed=case.get('changed',{}), remote=case.get('remote',False))
+                result = self.invoke('open')
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn('character_login_recovery', result.stderr)
+                self.assertEqual(json.loads(result.stdout)['error']['code'], 'open_character_result_unknown')
+                self.assertTrue(json.loads(self.state_path.read_text())['client']['State']['Running'])
+                self.assertEqual(self.invoke('close').returncode, 0)
 
     def test_missing_password_uses_default_in_runtime_snapshot(self):
         self.prepare()

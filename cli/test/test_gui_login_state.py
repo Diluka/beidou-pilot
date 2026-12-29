@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from beidou_pilot.errors import ClientError
-from beidou_pilot.gui_login import _channel_ready, _page, _window, execute
+from beidou_pilot.gui_login import _channel_ready, _page, _window, advance_existing_login, execute
 from beidou_pilot.profile import AccountProfile
 
 INSTANCE = "instance"
@@ -467,6 +467,26 @@ class GuiLoginExecuteTests(unittest.TestCase):
             self.run_login()
         self.assertEqual(retry.exception.code, "gui_login_action_unknown", "被拒绝的动作不得重放")
         self.assertEqual(self.bridge.login_action.call_count, 1, "拒绝后不得再次发布原生动作")
+
+    def test_existing_channel_rechecks_only_after_proven_expiration(self):
+        self.backend.read.return_value = channel_stage()
+        self.bridge.login_action.side_effect = [
+            ClientError("gui_native_action_rejected", "expired", {"reason": "login_action_expired"}),
+            ClientError("gui_native_action_timeout", "unknown"),
+        ]
+
+        def advance():
+            return advance_existing_login(self.backend, self.profile, accept_terms=False, gender="female", sent_page="world")
+
+        self.assertIsNone(advance())
+        self.assertFalse((self.runtime.run_dir / "gui-channel-submitted").exists())
+        with self.assertRaises(ClientError) as unknown:
+            advance()
+        self.assertEqual(unknown.exception.code, "gui_native_action_timeout")
+        with self.assertRaises(ClientError) as fenced:
+            advance()
+        self.assertEqual(fenced.exception.code, "gui_login_action_unknown")
+        self.assertEqual(self.bridge.login_action.call_count, 2)
 
     def test_runtime_identity_change_after_action_stops(self):
         self.backend.read.return_value = terms_stage()

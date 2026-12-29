@@ -30,6 +30,30 @@ def _persist_character_attempt(path: Path, attempt: JsonObject) -> None:
     _fsync_directory(path.parent)
 
 
+def _start_ready(windows: list[JsonObject], page: JsonObject) -> bool:
+    # V17：角色列表可以先于详情窗出现。详情窗与开始处理器共享“当前可选”的条件，
+    # 仅凭 selected_index 和按钮处理函数存在，可能在原版仍会直接返回时就消耗一次性请求。
+    buttons = cast(list[JsonObject], page.get("buttons") or [])
+    return (any(w.get("vtables", [None])[0] == "0xaf6e3c" for w in windows)
+            and any(b.get("control_id") == 1000 and b.get("enabled") is True for b in buttons))
+
+
+def _idle_selection(stage: JsonObject, attempt: JsonObject) -> bool:
+    """只有同一运行、同一空闲角色页的正面证据才允许宿主考虑换实例。"""
+    login, client, windows = stage.get("login"), stage.get("client"), stage.get("windows")
+    if (stage.get("stage") != "CHARACTER_SELECT" or stage.get("unavailable") != []
+            or not isinstance(client, dict) or client.get("run_id") != attempt["run_id"]
+            or stage.get("instance_id") != attempt["instance_id"] or not isinstance(login, dict)
+            or login.get("request_pending") is not False or login.get("transition_pending") is not False
+            or login.get("characters_available") is not True or login.get("selected_index") != attempt["selected_index"]
+            or not isinstance(windows, list)):
+        return False
+    matches = [c["index"] for c in login["characters"] if c["id"] == attempt["character_id"]]
+    pages = [w for w in windows if w["vtables"][0] == "0xaf6d90"]
+    return (matches == [attempt["selected_index"]] and len(pages) == 1 and pages[0]["address"] == attempt["window"]
+            and _start_ready(windows, pages[0]))
+
+
 def open_game(backend: Backend, *, profile: LoginProfile,
               server: Path | None = None,
               timeout: float = 90) -> JsonObject:
@@ -79,8 +103,25 @@ def open_game(backend: Backend, *, profile: LoginProfile,
     resumed = stage["stage"] == "IN_GAME"
     completed: list[str] = []
     sent_login_page: str | None = None
+    selection: JsonObject = {"status": "prior" if character_attempt else "not_started"}
+    idle_since = last_idle = 0.0
+    idle_samples = 0
+    progressed = False
+    refreshed = False
     while True:
         current = stage["stage"]
+        if character_attempt and "observation_error" not in stage:
+            selection["last_stage"] = current
+            if selection["status"] == "dispatched" and not progressed:
+                if _idle_selection(stage, character_attempt):
+                    now = time.monotonic()
+                    # 超过桥快照的一秒新鲜期不能算连续空闲；只统计确实观察到的时间。
+                    if not idle_samples or now - last_idle > 1:
+                        idle_since, idle_samples = now, 0
+                    last_idle = now
+                    idle_samples += 1
+                else:
+                    progressed = True
         if current == "IN_GAME" and time.monotonic() < deadline:
             if (backend.root / "state/agent-bridge-build.json").is_file():
                 from .bridge import BridgeClient
@@ -111,12 +152,17 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                     "source_revision": runtime.source_revision, "image": runtime.image,
                     "stage": stage, "state": observed}
         if current in {"STOPPED", "UNKNOWN"} or time.monotonic() >= deadline:
+            # 截止时的 STARTING 可能只是观察已超时，不用它覆盖最后的真实页面。原生动作的
+            # 两秒有效期内不能仅凭一次空闲采样判定停滞，宿主关闭前还要重新读同一页。
+            selection["idle_samples"] = idle_samples
+            selection["stalled"] = (not progressed and idle_samples >= 2 and last_idle - idle_since >= 2
+                                    and deadline - last_idle <= 1 and time.monotonic() >= deadline)
             diagnostic = backend.root / "runtime/runs" / ("open-diagnostic-" + uuid.uuid4().hex + ".json")
             diagnostic.parent.mkdir(parents=True, exist_ok=True)
             with diagnostic.open("x") as stream:
                 json.dump({"stage": stage, "completed_actions": completed,
                            "requested_channel": channel, "requested_character_id": profile.character_id,
-                           "character_attempt": character_attempt,
+                           "character_attempt": character_attempt, "selection": selection,
                            "server_file": str(backend.root / "server.json")},
                           stream, ensure_ascii=False, indent=2)
             code = ("open_character_result_unknown" if character_attempt is not None
@@ -126,7 +172,7 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                               if character_attempt is not None
                               else "客户端未达到可确认的入图状态，已保存诊断并保留现场。",
                               {"stage": stage, "completed_actions": completed,
-                               "character_attempt": character_attempt, "attempt": str(character_attempt_path),
+                               "character_attempt": character_attempt, "selection": selection, "attempt": str(character_attempt_path),
                                "diagnostic": str(diagnostic), "server_file": str(backend.root / "server.json")})
         if character_attempt is not None:
             stage = observe_stage(.1)
@@ -149,6 +195,9 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                         sent_page=sent_login_page,
                     )
                 except ClientError as error:
+                    if error.code == "stale_bridge_state":
+                        stage = observe_stage(.1)
+                        continue
                     raise ClientError(
                         "gui_login_action_unknown",
                         "登录页原生动作失败，已停止输入并保留现场。",
@@ -177,11 +226,11 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                     expected_index = 0 if active_index == -1 else active_index + (1 if active_index < desired_index else -1)
                     key = "Right" if active_index < desired_index else "Left"
                     win32_input.key(backend, 0x27 if key == "Right" else 0x25)
-                    selection = observe_stage()
-                    selected_login = selection.get("login")
-                    if (time.monotonic() >= deadline or selection["stage"] != "CHARACTER_SELECT"
+                    selected_page = observe_stage()
+                    selected_login = selected_page.get("login")
+                    if (time.monotonic() >= deadline or selected_page["stage"] != "CHARACTER_SELECT"
                             or not isinstance(selected_login, dict) or selected_login.get("selected_index") != expected_index):
-                        raise ClientError("character_selection_unconfirmed", "角色键盘选择未由客户端索引确认，未继续输入或开始游戏。", selection)
+                        raise ClientError("character_selection_unconfirmed", "角色键盘选择未由客户端索引确认，未继续输入或开始游戏。", selected_page)
                     active_index = expected_index
                 submission = observe_stage()
                 submission_login = submission.get("login")
@@ -199,14 +248,25 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                 if len(target_windows) != 1 or not isinstance(target_windows[0].get("address"), str):
                     raise ClientError("character_window_not_unique", "角色页最终确认窗口未唯一识别，未发布原生请求。",
                                       {"windows": windows})
+                if (submission_login.get("request_pending") or submission_login.get("transition_pending")
+                        or not _start_ready(windows, target_windows[0])):
+                    stage = observe_stage(.1)
+                    continue
                 from .bridge import BridgeClient
 
                 bridge = BridgeClient(backend.root)
-                identity = bridge.snapshot()
+                try:
+                    identity = bridge.snapshot()
+                except ClientError as error:
+                    if error.code != "stale_bridge_state":
+                        raise
+                    stage = observe_stage(.1)
+                    continue
                 if identity["run_id"] != runtime.run_id:
                     raise ClientError("bridge_identity_changed", "角色页原生桥运行身份与当前客户端 run 不一致，未发布选角请求。")
                 request_id = uuid.uuid4().hex
-                deadline_ms = int(time.time() * 1000) + 2000
+                started = time.monotonic()
+                deadline_ms = int(time.time() * 1000) + min(2000, int((deadline - started) * 1000))
                 character_attempt = {
                     "protocol": 1, "operation": "select_character", "request_id": request_id,
                     "instance_id": identity["instance_id"], "run_id": identity["run_id"],
@@ -224,13 +284,18 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                     raise ClientError("open_character_attempt_write_failed",
                                       "选角提交记录未持久化，未发布原生请求并保留现场。",
                                       {"attempt": str(character_attempt_path), "reason": str(error)}) from error
+                selection["persist_ms"] = round((time.monotonic() - started) * 1000)
+                selection.pop("reason", None)
                 try:
                     bridge.login_action("select_character", cast(str, target_windows[0]["address"]),
                                         str(desired_index), str(profile.character_id), request_id=request_id,
                                         deadline_ms=deadline_ms, expected_run_id=identity["run_id"],
                                         expected_pid=identity["pid"])
                 except ClientError as error:
-                    if error.code == "gui_native_action_rejected":
+                    # login_action 唯一一次 snapshot 在发布前；硬链接或回执失败都不走此分支。
+                    selection["reason"] = error.details.get("reason", error.code)
+                    if error.code in {"gui_native_action_rejected", "stale_bridge_state"}:
+                        selection["status"] = "not_invoked"
                         try:
                             character_attempt_path.unlink()
                             _fsync_directory(runtime.run_dir)
@@ -251,7 +316,15 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                                  "restore_reason": str(restore_error) if restore_error is not None else None},
                             ) from clear_error
                         character_attempt = None
+                        if (not refreshed and (error.code == "stale_bridge_state" or
+                                              error.details.get("reason") == "login_action_expired")):
+                            refreshed = True
+                            stage = observe_stage(.1)
+                            continue
                         raise
+                    selection["status"] = "unknown"
                 else:
+                    selection["status"] = "dispatched"
                     completed.append("character")
+                selection["elapsed_ms"] = round((time.monotonic() - started) * 1000)
         stage = observe_stage(.5)
