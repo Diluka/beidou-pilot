@@ -6,6 +6,7 @@ import next from "next";
 import { WebSocket, WebSocketServer } from "ws";
 import { botNetwork } from "./lib/coop/bindings.ts";
 import { chatConfig } from "./lib/coop/chat-config.ts";
+import { registerChatLog } from "./lib/coop/chat-log-reader.ts";
 import { attachGateway, socketPath } from "./lib/coop/gateway.ts";
 import { createRuntime } from "./lib/coop/runtime.ts";
 import { createInputReleaseTracker } from "./lib/rfb-input.mjs";
@@ -212,6 +213,7 @@ function startCoordinator(environment) {
     workerData: { root: repositoryRoot, environment, chat: chat[environment] },
   });
   runtime.addWorker(environment, worker);
+  if (chat[environment]) registerChatLog(environment, worker, chat[environment].model);
   coordinators.add(worker);
   worker.on("error", error => console.error(`[botfleet:${environment}] 协调线程异常`, error));
   worker.once("exit", () => {
