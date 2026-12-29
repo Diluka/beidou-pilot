@@ -7,6 +7,7 @@ export type ChatActor = {
 };
 export type ChatMessage = {
   actor: ChatActor; slot: number; id: string; created_ms: number; channel: "whisper" | "party"; sender: string; text: string;
+  kind: "heard" | "context" | "sent"; target?: string;
 };
 
 const lifetime = 20_000, leaseMs = 5000;
@@ -50,12 +51,19 @@ function parseMessage(raw: string, actor: ChatActor, slot: number, start: number
   if (!record(data) || data.session_id !== actor.sessionId || data.character_id !== actor.characterId ||
       typeof data.id !== "string" || !/^[\w.-]+$/.test(data.id) || !positive(data.created_ms) ||
       data.created_ms < start || data.created_ms > now || now - data.created_ms >= lifetime ||
-      !line(data.sender) || !line(data.text)) return;
+      !line(data.sender) || !line(data.text) ||
+      (data.kind !== "heard" && data.kind !== "context" && data.kind !== "sent")) return;
+  if (data.kind === "sent" && data.sender !== actor.name) return;
+  let target: string | undefined;
+  if (data.kind === "sent" && data.channel === "whisper") {
+    if (!line(data.target)) return;
+    target = data.target;
+  } else if ("target" in data) return;
   if (data.channel === "party") {
     if (!actor.party || data.party_id !== actor.party.id || data.party_generation !== actor.party.generation) return;
   } else if (data.channel !== "whisper" || "party_id" in data || "party_generation" in data) return;
   return Object.freeze({ actor, slot, id: data.id, created_ms: data.created_ms, channel: data.channel,
-    sender: data.sender, text: data.text });
+    kind: data.kind, sender: data.sender, target, text: data.text });
 }
 
 function current(message: ChatMessage, actor: ChatActor, now: number) {
@@ -118,7 +126,7 @@ export class ChatMailbox {
             const key = `${bot}/${message.id}`;
             if (this.seen.has(key)) continue;
             this.seen.set(key, message.created_ms + lifetime);
-            lease.pending.set(slot, message);
+            if (message.kind === "heard") lease.pending.set(slot, message);
             messages.push(message);
           } catch (error) {
             publicationError(error);

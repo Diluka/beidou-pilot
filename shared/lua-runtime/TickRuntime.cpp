@@ -1200,18 +1200,23 @@ struct TickRuntime::Impl {
         adapter.ReleaseChat();
     }
 
-    static int ReadChat(lua_State* lua, bool poll) {
+    enum class ChatRead { Poll, Sent, Info };
+
+    static int ReadChat(lua_State* lua, ChatRead read) {
         auto& session = Self(lua);
         auto& runtime = session.runtime;
+        const bool poll = read == ChatRead::Poll;
         const char* reason = nullptr;
         if (runtime.current != &session)
             reason = "outside_main";
         else if (lua_gettop(lua) != 0)
             reason = "invalid_options";
-        else if (poll && runtime.chatOwner && runtime.chatOwner != &session)
+        else if ((read == ChatRead::Sent || (poll && runtime.chatOwner)) && runtime.chatOwner != &session)
             reason = "chat_busy";
         else {
-            const auto value = poll ? runtime.adapter.PollChat() : runtime.adapter.ChatInfo();
+            const auto value = poll                     ? runtime.adapter.PollChat()
+                               : read == ChatRead::Sent ? runtime.adapter.SentChat()
+                                                        : runtime.adapter.ChatInfo();
             if (value.Type() != Value::Kind::Null) {
                 if (poll) runtime.chatOwner = &session;
                 PushValue(lua, value);
@@ -1225,9 +1230,11 @@ struct TickRuntime::Impl {
         return 2;
     }
 
-    static int PollChat(lua_State* lua) { return ReadChat(lua, true); }
+    static int PollChat(lua_State* lua) { return ReadChat(lua, ChatRead::Poll); }
 
-    static int ChatInfo(lua_State* lua) { return ReadChat(lua, false); }
+    static int SentChat(lua_State* lua) { return ReadChat(lua, ChatRead::Sent); }
+
+    static int ChatInfo(lua_State* lua) { return ReadChat(lua, ChatRead::Info); }
 
     static int SendChat(lua_State* lua, bool whisper) {
         auto& session = Self(lua);
@@ -2385,11 +2392,8 @@ struct TickRuntime::Impl {
         Protect(lua);
         lua_setfield(lua, context, "events");
         if (!session.observer && !session.plugin) {
-            static const luaL_Reg chat[]{{"poll", PollChat},
-                                         {"info", ChatInfo},
-                                         {"whisper", Whisper},
-                                         {"party", PartyChat},
-                                         {"change_channel", ChangeChannel},
+            static const luaL_Reg chat[]{{"poll", PollChat},   {"sent", SentChat},   {"info", ChatInfo},
+                                         {"whisper", Whisper}, {"party", PartyChat}, {"change_channel", ChangeChannel},
                                          {nullptr, nullptr}};
             luaL_newlib(lua, chat);
             Protect(lua);

@@ -257,10 +257,21 @@ local function request(index)
     assert(os.remove(root .. "/" .. name))
     return assert(data:match('"id":"([%w_]+)"')), data
 end
+local outbox = {}
+context.chat.sent = function()
+    local batch = outbox
+    outbox = {}
+    return batch
+end
+local function sent(channel, line, target, generation)
+    outbox[#outbox + 1] = {id = "sent_" .. #outbox + 1, created_ms = os.time() * 1000,
+        channel = channel, text = line, target = target, party_generation = generation}
+end
 for _, owner in ipairs({"", "other", "main"}) do
     if owner ~= "" then lease(owner, owner == "main" and 0 or 60) end
     message("没有授权")
-    assert(tick() == "")
+    sent("whisper", "没有授权", "Alice")
+    assert(tick() == "" and #outbox == 0)
     absent("director1.request")
 end
 lease()
@@ -273,11 +284,33 @@ message(" /命令")
 message("不应转发", "Bot", "party")
 message("收包时还在上一队", "Bob", "party")
 inbox[#inbox].party_generation = 2
+assert(tick():find("我在村庄"))
+for i, line in ipairs({"#帮助", "where", "废都准备报名", "Bob，请把通行证交给我。", "通行证已落地", " /命令"}) do
+    local id, data = request(i)
+    assert(data:find('"kind":"context"') and data:find(line, 1, true) and not data:find('"target"'))
+    if i >= 3 and i <= 5 then assert(data:find('"channel":"party"')) end
+    answer(i, id, "越权回复")
+end
+absent("director7.request")
+sent("whisper", "秘密回执", "Alice")
+sent("party", "优惠券收齐了", nil, 3)
+sent("party", "旧队", nil, 2)
+assert(tick() == "")
+local receipt, outgoing = request(1)
+local signal, broadcast = request(2)
+assert(outgoing:find('"kind":"sent"') and outgoing:find('"sender":"Bot"') and outgoing:find('"target":"Alice"'))
+assert(outgoing:find('"channel":"whisper"') and outgoing:find("秘密回执") and not outgoing:find('"party_'))
+assert(broadcast:find('"kind":"sent"') and broadcast:find('"sender":"Bot"') and not broadcast:find('"target"'))
+assert(broadcast:find('"party_generation":3') and broadcast:find("优惠券收齐了"))
+absent("director3.request")
+answer(1, receipt, "越权私聊")
+answer(2, signal, "越权队聊")
 message('秘密"内容')
 message("你去过废都吗？", "Bob", "party")
-assert(tick():find("我在村庄"))
+assert(tick() == "")
 local whisper, private = request(1)
 local team, public = request(2)
+assert(private:find('"kind":"heard"') and public:find('"kind":"heard"'))
 absent("director3.request")
 assert(private:find('"text":"秘密\\"内容"', 1, true) and not private:find('"party_'))
 assert(private:find('"character_id":42') and private:find('"session_id":"main"') and private:find('"channel":"whisper"'))
@@ -315,15 +348,32 @@ for _, change in ipairs({"generation", "party", "actor", "session", "lease", "di
     elseif change == "actor" then actor.id, actor.party.member_ids[1] = 12, 12
     elseif change == "session" then context.tick.script_id = "new"; lease("new")
     elseif change == "lease" then lease("main", 0)
-    elseif change == "disabled" then write("config.conf", limited .. "manage_chat=0\n"); message("关停期间")
+    elseif change == "disabled" then
+        write("config.conf", limited .. "manage_chat=0\n")
+        message("关停期间")
+        sent("whisper", "关停期间", "Alice")
     else context.tick.time = context.tick.time + 20 end
     assert(tick() == "")
     absent("director1.request")
     absent("director1.reply")
-    if change == "disabled" then assert(read("state.json"):find('"chat_actor":{"enabled":false', 1, true)) end
+    if change == "disabled" then assert(#outbox == 0 and read("state.json"):find('"chat_actor":{"enabled":false', 1, true)) end
     write("config.conf", limited)
     actor.id, actor.party.member_ids[1], actor.party.generation, actor.party.id, context.tick.script_id = 42, 42, 3, 27, "main"
 end
+
+lease()
+message("仍需回复")
+for i = 2, 7 do message("闲聊" .. i) end
+sent("whisper", "已发", "Bob")
+assert(tick() == "")
+local waiting = request(1)
+request(8)
+message("填补历史槽")
+assert(tick() == "" and read("director8.request"):find("填补历史槽"))
+answer(1, waiting, "还在")
+assert(tick() == "Alice:还在")
+lease("other")
+assert(tick() == "")
 
 lease()
 for i = 1, 9 do message("闲聊" .. i) end

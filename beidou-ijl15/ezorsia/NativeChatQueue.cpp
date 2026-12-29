@@ -7,6 +7,7 @@
 // enqueue and this queue paces delivery.
 #include "stdafx.h"
 #include "NativeChatQueue.h"
+#include "NativeChatReply.h"
 
 #include <array>
 #include <cstdint>
@@ -207,6 +208,8 @@ void Tick() {
     queue.pop_front();
     if (entry.stillValid && !entry.stillValid()) return;
     if (SendEntry(entry)) {
+        if (entry.channel == Channel::Whisper || entry.channel == Channel::Party)
+            NativeChatReply::OnChatSent(entry.channel, entry.target, entry.text);
         if (entry.onSent) entry.onSent();
         lastSendAt = now;
         AppendLog(Timestamp() + " chat sent: " + ChannelName(entry.channel));

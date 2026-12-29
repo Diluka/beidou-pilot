@@ -11,7 +11,7 @@ const actor = { name: "小明", level: 22, job: 0, enabled: true };
 const party = { character_id: 7, party_status: "joined", party_id: 25, party_generation: 4, party_member_ids: [7, 8] };
 const state = { mode: "agent", session_id: "main", chat_actor: actor, coordination: { ...party, eligible: false } };
 const request = { id: "chat_1", created_ms: now, character_id: 7, session_id: "main", channel: "whisper",
-  sender: "玩家", text: "你在哪里？" };
+  sender: "玩家", text: "你在哪里？", kind: "heard" };
 const team = { ...request, id: "chat_2", channel: "party", party_id: 25, party_generation: 4 };
 
 function publish(folder: string, data: unknown = state, stamp = now) {
@@ -83,6 +83,28 @@ test("非狩猎队聊核实名册与代次；无效槽、重复消息和单个�
   assert.deepEqual(box.poll(now + 600).messages, []);
   assert.equal(box.reply(messages[0], "一起走吧", now + 700), true);
   assert.equal(fs.readFileSync(join(folder, "director7.reply"), "utf8"), "id=chat_2\ntext=一起走吧\n");
+});
+
+test("收发历史不能绑定答复；拒绝伪造发件人、收件目标或未知类型", t => {
+  const { box, folder } = workspace(t);
+  const sent = { ...request, kind: "sent", sender: actor.name, target: "玩家", text: "在村庄" };
+  send(folder, 1, { ...team, kind: "context", text: "#位置" });
+  send(folder, 2, sent);
+  send(folder, 3, { ...team, id: "chat_3", kind: "sent", sender: actor.name });
+  send(folder, 4, { ...sent, id: "chat_4", target: undefined });
+  send(folder, 5, { ...sent, id: "chat_5", sender: "别人" });
+  send(folder, 6, { ...request, id: "chat_6", target: "别人" });
+  send(folder, 7, { ...request, id: "chat_7", kind: "command" });
+  send(folder, 8, { ...team, kind: "sent", id: "chat_8", sender: actor.name, target: "别人" });
+  const { messages } = box.poll(now + 500);
+  assert.deepEqual(messages.map(m => [m.slot, m.kind, m.target]), [
+    [1, "context", undefined], [2, "sent", "玩家"], [3, "sent", undefined],
+  ]);
+  for (const m of messages) {
+    assert.equal(box.pending(m), false);
+    assert.equal(box.reply(m, "不要发", now + 600), false);
+  }
+  assert.deepEqual(fs.readdirSync(folder).sort(), ["director.conf", "state.json"]);
 });
 
 test("回写重读心跳；主控、角色、队伍或开关变化后丢弃", t => {

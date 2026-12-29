@@ -163,7 +163,8 @@ end
 function M.poll(context, state, commands)
     if not context.chat then return director.clear(state) end
     local messages, reason = context.chat.poll()
-    -- 仍消费收件队列，避免重新开启后执行停用期间积压的旧指令。
+    -- 先取得收件权；停用期间也排空两个队列，避免重开后补执行或补记。
+    local sent = messages and context.chat.sent and context.chat.sent()
     context.state.chat_enabled = enabled(context.state.bot_root, "chat")
     if not context.state.chat_enabled then return director.clear(state) end
     if not messages then
@@ -173,7 +174,7 @@ function M.poll(context, state, commands)
         return
     end
     state.chat_error = nil
-    local config, ordinary
+    local config
     for _, message in ipairs(messages) do
         if message.channel == "party" then require("lib.agent.kpq").forward(context, state, message) end
         if not config and message.text:sub(1, 1) == "#" then
@@ -181,12 +182,13 @@ function M.poll(context, state, commands)
             config = file and file:read(8193) or ""
             if file then file:close() end
         end
-        if receive(context, state, message, commands, config) then
-            ordinary = ordinary or {}
-            ordinary[#ordinary + 1] = message
-        end
+        message.kind = receive(context, state, message, commands, config) and "heard" or "context"
     end
-    if ordinary or state.director then director.poll(context, state, ordinary) end
+    for _, message in ipairs(sent or {}) do
+        message.kind = "sent"
+        messages[#messages + 1] = message
+    end
+    if #messages > 0 or state.director then director.poll(context, state, #messages > 0 and messages or nil) end
 end
 
 return M

@@ -11,7 +11,10 @@ const alice: ChatActor = { bot: "dev/A", name: "小白", level: 30, job: 230, ch
 const bob: ChatActor = { ...alice, bot: "dev/B", name: "阿强", characterId: 2, sessionId: "bbb",
   party: { id: 77, generation: 2, members: [3, 2, 1] } };
 function message(actor: ChatActor, created_ms: number, text: string, sender = "玩家", channel: ChatMessage["channel"] = "party"): ChatMessage {
-  return { actor, slot: 1, id: `chat_${created_ms}`, created_ms, channel, sender, text };
+  return { actor, slot: 1, id: `chat_${created_ms}`, created_ms, channel, sender, text, kind: "heard" };
+}
+function outgoing(actor: ChatActor, time: number, text: string, target?: string): ChatMessage {
+  return { ...message(actor, time, text, actor.name, target ? "whisper" : "party"), kind: "sent", target };
 }
 const first = { actor: "小白", text: "在呀" }, second = { actor: "阿强", text: "我也在" };
 const lines = (...lines: unknown[]) => JSON.stringify({ lines });
@@ -34,15 +37,15 @@ test("同队不同接收时间只导演一次，按人分槽；演员回声不�
   poll(600, b);
   await Promise.resolve();
   poll(1100);
-  poll(1600, message(bob, 1400, "在呀", "小白"));
+  poll(1600, outgoing(alice, 1300, "在呀"), message(bob, 1400, "在呀", "小白"));
   assert.deepEqual(sent, [[a, "在呀"]]);
   poll(2600);
-  poll(3100, message(alice, 2800, "我也在", "阿强"));
+  poll(3100, message(alice, 2800, "我也在", "阿强"), outgoing(bob, 2850, "我也在"));
   poll(4000);
   assert.deepEqual(sent, [[a, "在呀"], [b, "我也在"]]);
   assert.equal(scenes.length, 1);
   assert.deepEqual(scenes[0].actors.map(a => a.name), ["小白", "阿强"]);
-  assert.deepEqual(scenes[0].history, [{ sender: "玩家", text: "在吗" }]);
+  assert.deepEqual(scenes[0].history, [{ sender: "玩家", text: "在吗", focus: true }]);
   poll(4100, message(alice, 4100, "在吗"), message(alice, 4170, "在吗"));
   poll(4600);
   assert.deepEqual(scenes[1].history.map(h => h.text), ["在吗", "在呀", "我也在", "在吗", "在吗"]);
@@ -73,16 +76,56 @@ test("合并收件期间撤销聊天授权，既不调用模型也不把未提�
   assert.deepEqual(scenes.map(scene => scene.history.map(line => line.text)), [["重开"]]);
 });
 
-test("历史限十二条，五分钟后新消息不带旧上下文", async () => {
+test("队聊指令与私聊回执分别留在原对话，只有普通玩家发言能触发", () => {
   const { poll, scenes } = stage(async () => lines());
-  for (let i = 0; i < 15; i++) poll(i, message(alice, i, String(i)));
+  poll(100, { ...message(alice, 0, "#位置"), kind: "context" }, { ...message(bob, 80, "#位置"), kind: "context" });
+  poll(600, outgoing(alice, 400, "我在村庄（频道 1）", "玩家"), outgoing(bob, 450, "我在码头", "玩家"));
+  poll(1200, { ...message(alice, 1100, "where", "甲", "whisper"), kind: "context" }, outgoing(alice, 1200, "我在村庄", "甲"));
+  poll(1800);
+  assert.equal(scenes.length, 0);
+  poll(2000, message(alice, 2000, "我刚才发了什么？"), message(alice, 2000, "你刚才说几线？", "玩家", "whisper"),
+    message(alice, 2000, "刚才说了啥？", "甲", "whisper"));
+  poll(2500);
+  assert.deepEqual(scenes.map(s => s.history.map(h => [h.sender, h.text])), [
+    [["玩家", "#位置"], ["玩家", "我刚才发了什么？"]],
+    [["小白", "我在村庄（频道 1）"], ["玩家", "你刚才说几线？"]],
+    [["甲", "where"], ["小白", "我在村庄"], ["甲", "刚才说了啥？"]],
+  ]);
+});
+
+test("收件合并期间的背景发言不改变问题和可回答的角色", () => {
+  const { poll, scenes } = stage(async () => lines());
+  poll(100, message(alice, 100, "谁在？"));
+  poll(600, outgoing(alice, 200, "正在准备"), message(bob, 250, "谁在？"),
+    { ...message(alice, 260, "#状态"), kind: "context" }, { ...message(bob, 280, "#状态"), kind: "context" });
+  assert.equal(scenes.length, 1);
+  assert.deepEqual(scenes[0].actors.map(a => a.name), ["小白", "阿强"]);
+  assert.deepEqual(scenes[0].history.map(h => h.text), ["谁在？", "正在准备", "#状态"]);
+  assert.deepEqual(scenes[0].history.filter(h => h.focus).map(h => h.text), ["谁在？"]);
+});
+
+test("写入槽但未实际发出的草稿不进入下一轮历史", async () => {
+  const { poll, scenes, sent } = stage(async () => lines(first));
+  poll(0, message(alice, 0, "在吗", "甲", "whisper"));
+  poll(500);
+  await Promise.resolve();
+  poll(1000);
+  assert.equal(sent.length, 1);
+  poll(1500, message(alice, 1500, "怎么不说话？", "甲", "whisper"));
+  poll(2000);
+  assert.deepEqual(scenes[1].history.map(h => h.text), ["在吗", "怎么不说话？"]);
+});
+
+test("历史限三十二条，五分钟后新消息不带旧上下文", async () => {
+  const { poll, scenes } = stage(async () => lines());
+  for (let i = 0; i < 35; i++) poll(i, message(alice, i, String(i)));
   poll(600);
   await Promise.resolve();
-  assert.equal(scenes[0].history.length, 12);
+  assert.equal(scenes[0].history.length, 32);
   assert.equal(scenes[0].history[0].text, "3");
   poll(301000, message(alice, 301000, "新的"));
   poll(301500);
-  assert.deepEqual(scenes[1].history, [{ sender: "玩家", text: "新的" }]);
+  assert.deepEqual(scenes[1].history, [{ sender: "玩家", text: "新的", focus: true }]);
 });
 
 test("真人插话撤销剩余台词，迟到的模型答案和停机中的请求不能投递", async () => {
@@ -93,7 +136,7 @@ test("真人插话撤销剩余台词，迟到的模型答案和停机中的请�
   pending[0].finish(lines(first, second));
   await Promise.resolve();
   poll(1000);
-  poll(1500, message(bob, 1500, "等等"));
+  poll(1500, outgoing(alice, 1200, "在呀"), message(bob, 1500, "等等"));
   poll(2000);
   poll(2500, message(bob, 2500, "算了"));
   assert.equal(pending[1].signal.aborted, true);

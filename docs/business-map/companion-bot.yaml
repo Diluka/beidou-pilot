@@ -208,7 +208,7 @@ flows:
     steps:
       - {id: listening, kind: decision, name: 已开启聊天并有主控接收吗？, summary: 只把新消息交给当前接收脚本。}
       - {id: silent, kind: outcome, name: 不应答也不执行, summary: 游戏正常显示消息，后续启动的脚本不会补收。}
-      - {id: receive, kind: decision, name: 玩家发来了什么？, summary: 识别固定指令和全局别名，普通私聊保留简短问路。}
+      - {id: receive, kind: decision, name: 玩家发来了什么？, summary: 识别固定指令和全局别名，普通私聊保留简短问路。, notes: 开启导演后按原对话保留最近 32 条收件与原生队列实际发言，空闲 5 分钟清除。指令、协作语句和回执只供后续对话参考，不唤醒模型。}
       - {id: direct, kind: decision, name: 这轮需要谁回应？, summary: 仅在启用的分区处理普通玩家发言。同队多份收件合成一轮，私聊仅原收件角色参与。}
       - {id: ignore, kind: outcome, name: 保持沉默, summary: 未启用、机器人回声、无须回应、超时或失效时结束，不补发。}
       - {id: speak, kind: outcome, name: 在原对话发言后结束, summary: 插话撤销待投递台词，回复不触发下一轮。, notes: 推理前复核聊天授权。队聊从原生收件到排队发出均须是同一队伍代次，换人后丢弃旧台词。}
@@ -218,7 +218,7 @@ flows:
       - {id: follow, kind: action, name: 跟随发令者或指定角色, summary: 回复发令者，持续追踪选定的角色。, concept: companion-bot.follow}
       - {id: accepted, kind: action, name: 由主控推进动作, summary: 区分受理和完成，复活等待实际结果，补给由服务回传结果。}
       - {id: rejected, kind: action, name: 说明未执行的原因, summary: 被替换或条件不符不报成功。}
-      - {id: reply, kind: outcome, name: 私聊答复发件人, summary: 队聊指令也只私聊回复。}
+      - {id: reply, kind: outcome, name: 私聊答复发件人, summary: 队聊指令也只私聊回复。指令留在队聊，回执只进对应的私聊历史。}
     transitions:
       - {from: listening, when: 聊天关闭或无接收者, to: silent}
       - {from: listening, when: 已开启且新版主控接收, to: receive}

@@ -53,6 +53,12 @@ local function send(ctx, binding, line)
     end
 end
 
+local function taken(slot)
+    local file, _, errno = io.open(slot .. ".request", "rb")
+    if file then file:close(); return false end
+    return errno == 2
+end
+
 local function offer(root, pending, request)
     local index, oldest
     for i = 1, 8 do
@@ -61,10 +67,9 @@ local function offer(root, pending, request)
     -- 无需应答时 Web 只取走请求。只有槽满且有新消息，才让最早已取走的请求让位。
     if not index then
         for i, binding in ipairs(pending) do
-            if not oldest or binding.created_ms < oldest then
-                local file, _, errno = io.open(binding.slot .. ".request", "rb")
-                if file then file:close()
-                elseif errno == 2 then index, oldest = i, binding.created_ms end
+            if (binding.kind ~= "heard" or not oldest or binding.created_ms < oldest) and taken(binding.slot) then
+                if binding.kind ~= "heard" then index = i; break end
+                index, oldest = i, binding.created_ms
             end
         end
     end
@@ -115,6 +120,12 @@ function M.poll(ctx, state, incoming)
         if wall >= binding.created_ms + 20000 then
             discard(binding.slot)
             pending[i] = nil
+        elseif binding.kind ~= "heard" then
+            -- 仅历史槽没有回复权，Web 取走后立即让位。
+            if taken(binding.slot) then
+                os.remove(binding.slot .. ".reply")
+                pending[i] = nil
+            end
         else
             local path = binding.slot .. ".reply"
             local data = read(path)
@@ -132,11 +143,14 @@ function M.poll(ctx, state, incoming)
     end
     for _, message in ipairs(incoming or {}) do
         local team = message.channel == "party"
-        if message.sender ~= actor.name and (not team or sample.party_id and message.party_generation == sample.party_generation)
+        local sent = message.kind == "sent"
+        if (team or message.channel == "whisper") and (sent or message.sender ~= actor.name)
+            and (not team or sample.party_id and message.party_generation == sample.party_generation)
             and message.created_ms <= wall and wall < message.created_ms + 20000 then
             local ok = offer(root, pending, {
                 id = message.id, session_id = session, character_id = sample.character_id, created_ms = message.created_ms,
-                channel = message.channel, sender = message.sender, text = message.text,
+                kind = message.kind, channel = message.channel, text = message.text,
+                sender = sent and actor.name or message.sender, target = sent and not team and message.target or nil,
                 party_id = team and sample.party_id or nil, party_generation = team and sample.party_generation or nil,
             })
             if not ok then break end
