@@ -52,7 +52,7 @@ test("同队不同接收时间只导演一次，按人分槽；演员回声不�
   assert.deepEqual(sent, [[a, "在呀"], [b, "我也在"]]);
   assert.equal(scenes.length, 1);
   assert.deepEqual(scenes[0].actors.map(a => a.name), ["小白", "阿强"]);
-  assert.deepEqual(scenes[0].history, [{ sender: "玩家", text: "在吗", source: "chat", focus: true }]);
+  assert.deepEqual(scenes[0].history, [{ sender: "玩家", role: "player", canSpeak: false, text: "在吗", source: "chat", focus: true }]);
   assert.equal(log.view().rows[0].sentCount, 2);
   const sessionId = log.view().rows[0].sessionId;
   assert.deepEqual(log.view(undefined, sessionId).session?.messages.map(m => [m.sender, m.text, m.outgoing]), [
@@ -62,6 +62,8 @@ test("同队不同接收时间只导演一次，按人分槽；演员回声不�
   poll(4600);
   assert.deepEqual(scenes[1].history.map(h => h.text), ["在吗", "在呀", "我也在", "在吗", "在吗"]);
   assert.deepEqual(scenes[1].history.map(h => h.source), ["chat", "director", "director", "chat", "chat"]);
+  assert.deepEqual(scenes[1].history.map(h => h.role), ["player", "actor", "actor", "player", "player"]);
+  assert.deepEqual(scenes[1].history.map(h => h.canSpeak), [false, true, false, false, false]);
   assert.doesNotMatch(JSON.stringify(scenes), /chat_100|chat_150|reply_to/);
   const sessions = chatSessions(log.view().rows);
   assert.equal(sessions.length, 1);
@@ -71,6 +73,26 @@ test("同队不同接收时间只导演一次，按人分槽；演员回声不�
   assert.deepEqual(session.messages.map(m => m.text), ["在吗", "在呀", "我也在", "在吗", "在吗"]);
   assert.deepEqual(session.messages.filter(m => m.roundId).map(m => m.roundId), sessions[0].rounds.map(r => r.id));
   assert.doesNotMatch(JSON.stringify(session), /listeners|characterId|instructions|arguments|chat_100/);
+});
+
+test("以已发生的对话为前提，只对最后的反问推理，原话归属与本轮候选相互独立", () => {
+  const greeting = "你好呀！初次见面，你也在组队里吗？";
+  const question = "这不废话么？不然你怎么在组队消息里面看见我说话";
+  for (const present of [true, false]) {
+    const { poll, scenes } = stage(async () => lines());
+    const history = [message(alice, 0, "大家好"), message(bob, 2900, greeting, alice.name),
+      outgoing(alice, 3000, greeting, undefined, "chat_0")];
+    poll(61_100, ...history, message(bob, 61_000, question), ...(present ? [message(alice, 61_050, question)] : []));
+    poll(61_600);
+    assert.equal(scenes.length, 1);
+    assert.deepEqual(scenes[0].history.map(h => [h.sender, h.role, h.source, h.text, !!h.focus]), [
+      ["玩家", "player", "chat", "大家好", false],
+      [alice.name, "actor", "director", greeting, false],
+      ["玩家", "player", "chat", question, true],
+    ]);
+    assert.deepEqual(scenes[0].actors.map(a => a.name), present ? [bob.name, alice.name] : [bob.name]);
+    assert.deepEqual(scenes[0].history.map(h => h.canSpeak), [false, present, false]);
+  }
 });
 
 test("私聊按玩家与收件人隔离；队伍更换成员不继承；无关发言可沉默", async () => {
@@ -121,6 +143,7 @@ test("队聊指令与私聊回执分别留在原对话，只有普通玩家发�
     message(alice, 2000, "刚才说了啥？", "甲", "whisper"));
   poll(2500);
   assert.deepEqual(scenes[2].history.map(h => h.source), ["command", "command", "chat"]);
+  assert.deepEqual(scenes[2].history.map(h => h.role), ["player", "actor", "player"]);
   assert.deepEqual(scenes.map(s => s.history.map(h => [h.sender, h.text])), [
     [["玩家", "#位置"], ["玩家", "我刚才发了什么？"]],
     [["小白", "我在村庄（频道 1）"], ["玩家", "你刚才说几线？"]],
@@ -160,7 +183,7 @@ test("历史限三十二条，五分钟后新消息不带旧上下文", async ()
   assert.equal(scenes[0].history[0].text, "3");
   poll(301000, message(alice, 301000, "新的"));
   poll(301500);
-  assert.deepEqual(scenes[1].history, [{ sender: "玩家", text: "新的", source: "chat", focus: true }]);
+  assert.deepEqual(scenes[1].history, [{ sender: "玩家", role: "player", canSpeak: false, text: "新的", source: "chat", focus: true }]);
   const sessions = chatSessions(log.view().rows);
   assert.equal(sessions.length, 2);
   assert.deepEqual(log.view(undefined, sessions[0].id).session?.messages.map(m => m.text), ["新的"]);
@@ -234,7 +257,7 @@ test("固定指令和已知 Bot 不唤醒；越权、重复、伪造指令和模
 });
 
 test("只有工具调用可以发言，旧剧本和普通最终文本都只供日志查看", async () => {
-  for (const text of ["你好", JSON.stringify({ lines: [first] })]) {
+  for (const text of ["你好", "沉默", JSON.stringify({ lines: [first] })]) {
     const { log, poll, sent } = stage(async () => ({ text, toolCalls: [] }));
     poll(0, message(alice, 0, "闲聊"));
     poll(500);
@@ -303,7 +326,7 @@ test("投递失败终止后续发言，缺少原生记录只标为未确认", as
 
 test("日志最多保留一百轮且三十分钟清理，不改变五分钟的对话窗口", () => {
   const log = new ChatLog();
-  const scene: Scene = { channel: "party", actors: [], history: [{ sender: "甲", text: "你好", source: "chat", focus: true }] };
+  const scene: Scene = { channel: "party", actors: [], history: [{ sender: "甲", role: "player", canSpeak: false, text: "你好", source: "chat", focus: true }] };
   const history = [{ ...scene.history[0], time: 0, seq: 1, outgoing: false }];
   const first = log.begin(scene, "提示", 0, { id: "previous", history });
   for (let i = 1; i <= 100; ++i) log.begin(scene, "提示", i, { id: `session-${i}`, history });
@@ -338,15 +361,24 @@ test("AI SDK 只声明 sendMessage，同轮多次调用不追加模型请求；�
   assert.equal(chatConfig("live", env), undefined);
   assert.equal(chatConfig("dev", { ...env, BEIDOU_CHAT_ENVIRONMENTS: "" }), undefined);
   assert.equal(chatConfig("dev", { ...env, BEIDOU_CHAT_API_KEY: "" }), undefined);
-  for (const effort of ["none", ""]) {
+  const actors = [alice, bob].map(({ name, level, job }) => ({ name, level, job, voice: "直爽" }));
+  const scene: Scene = { channel: "party", actors, history: [
+    { sender: alice.name, role: "actor", canSpeak: true, source: "director", text: "我喜欢雨天。" },
+    { sender: "玩家", role: "player", canSpeak: false, source: "chat", text: "为什么？", focus: true },
+  ] };
+  for (const [effort, prompt] of [["none"], [""], ["none", "对照提示"]] as const) {
     const config = chatConfig("dev", { ...env, BEIDOU_CHAT_REASONING: effort });
     assert.ok(config);
-    const actors = [alice, bob].map(({ name, level, job }) => ({ name, level, job, voice: "直爽" }));
-    const result = await chatModel(config)({ channel: "party", actors, history: [] }, AbortSignal.timeout(8000));
+    const result = await chatModel(config, prompt)(scene, AbortSignal.timeout(8000));
     assert.equal(result.finishReason, "tool-calls");
     assert.deepEqual(result.toolCalls.map(c => [c.toolName, c.input]), [["sendMessage", first], ["sendMessage", second]]);
   }
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
+  const messages = calls[0].body.messages;
+  assert.ok(Array.isArray(messages) && messages.length === 2 && messages[0].role === "system");
+  assert.notEqual(messages[0].content, "对照提示");
+  assert.equal(messages[1].content, JSON.stringify(scene));
+  assert.deepEqual(calls[2].body, { ...calls[0].body, messages: [{ ...messages[0], content: "对照提示" }, messages[1]] });
   assert.equal(calls[0].url, "/v1/chat/completions");
   assert.equal(calls[0].auth, "Bearer fake-key");
   assert.equal(calls[0].body.model, "demo");
