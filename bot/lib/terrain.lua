@@ -460,12 +460,13 @@ local function directional_launch(source, target, from, to, x, destination, rise
     return contract
 end
 
-local function native_directional_fall(platforms,from,to,x,destination,fall,walls,model,max_jump_height)
+local function native_directional_fall(graph,from,to,x,destination,fall,max_jump_height,options)
+    local platforms, walls, model = graph.platforms, graph.walls or {}, graph.model
     local source,target=platforms[from],platforms[to]
     local separated=source.right<=target.left or target.right<=source.left
     local gap=math.max(target.left-source.right,source.left-target.right,0)
     if not separated or gap>model.wall_margin
-        or fall<=model.drop_max or fall>model.drop_max+max_jump_height+model.stand_height
+        or fall<=model.drop_max
         or x==destination or math.abs(destination-x)>max_jump_height+model.stand_height then return nil end
     local source_y=height_range(source,x,x,true)
     local target_y=height_range(target,destination,destination,true)
@@ -473,6 +474,38 @@ local function native_directional_fall(platforms,from,to,x,destination,fall,wall
         or math.abs(target_y-source_y-fall)>0.001 then return nil end
     local left,right=math.min(x,destination),math.max(x,destination)
     local apex_y=source_y-max_jump_height
+    local carry = fall > model.drop_max + max_jump_height + model.stand_height
+    local sign = destination > x and 1 or -1
+    local lip = sign > 0 and target.left or target.right
+    if carry then
+        -- 超出旧短跳范围时，只允许新版执行体按实速助跑、全程同向飞到宽平地。
+        -- 原生 destination 是近唇内的引导点，不能用它代替最远落脚点。
+        local speed, height = options.speed, options.max_jump_height
+        if not graph.supported_edges or not options.current_attributes or not finite_number(speed) or speed <= 0
+            or not finite_number(height) or height <= 0 then return nil end
+        local edge = sign > 0 and source.right or source.left
+        if (edge - x) * sign ~= RUNUP_EDGE_INSET or not (sign > 0 and source.open_right or sign < 0 and source.open_left) then
+            return nil
+        end
+        local back = x - sign * RUNUP_WINDOW_BEFORE
+        local low, high = height_range(source, math.min(back, edge), math.max(back, edge), true)
+        if low ~= source_y or high ~= source_y then return nil end
+        -- 最早起跳、最低合格速度也须在降回源高度前越过两侧台沿。
+        local apex = math.sqrt(2 * height / NORMAL_GRAVITY)
+        if 0.8 * speed * (2 * apex - NORMAL_STEP_SECONDS) < (lip - back) * sign + RUNUP_EDGE_INSET then return nil end
+        -- V17 §4.3–4.5：脱地取整最多抬高 2px；从顶点加速到终速后匀速下降。
+        local terminal = 670
+        local descent = height + 2 + fall
+        local accelerated = math.min(descent, terminal * terminal / (2 * NORMAL_GRAVITY))
+        local flight = apex + math.sqrt(2 * accelerated / NORMAL_GRAVITY) + (descent - accelerated) / terminal
+        if flight + NORMAL_STEP_SECONDS >= 6 then return nil end -- movement 的飞行期限
+        local far = edge + sign * speed * (flight + NORMAL_STEP_SECONDS)
+        local stop = far + sign * (RUNUP_EDGE_INSET + speed * speed / (2 * 800))
+        low, high = height_range(target, math.min(lip, stop), math.max(lip, stop), true)
+        if low ~= target_y or high ~= target_y then return nil end
+        left, right = math.min(back, far), math.max(back, far)
+        apex_y = source_y - height - 2
+    end
     for index,platform in ipairs(platforms) do
         if index~=from and index~=to then
             local top,bottom=height_range(platform,left,right)
@@ -481,13 +514,17 @@ local function native_directional_fall(platforms,from,to,x,destination,fall,wall
     end
     for index=1,#walls,3 do
         local wall_x,top,bottom=walls[index],walls[index+1],walls[index+2]
-        if wall_x>left and wall_x<right then
+        if carry and wall_x >= left and wall_x <= right then
+            -- 在近唇之前已保证脚点高于源台；近唇之后不能有截住下降段的墙。
+            local floor = (wall_x - lip) * sign <= 0 and source_y or target_y
+            if top < floor and bottom >= apex_y - model.stand_height then return nil end
+        elseif wall_x>left and wall_x<right then
             local can_clear_above=math.max(0,source_y-top)<=max_jump_height
             local can_pass_below=source_y-model.stand_height>=bottom
             if not can_clear_above and not can_pass_below then return nil end
         end
     end
-    return source_y-target_y
+    return source_y-target_y, carry
 end
 
 local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise, apex_time, speed, check_gap)
@@ -682,7 +719,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                 local from, to = values[offset], values[offset + 1]
                 local x, destination, rise = values[offset + 2], values[offset + 3], values[offset + 4]
                 local rope_index = kind == "rope" and values[offset + 5] or nil
-                local planned_kind = kind
+                local planned_kind, carry = kind
                 local valid = valid_platform(from) and valid_platform(to)
                     and finite_number(x) and finite_number(destination) and finite_number(rise)
                     and not edge_blocked(from, to)
@@ -699,8 +736,9 @@ local function plan(graph, from_index, to_index, options, all_landings)
                         end
                     elseif planned_kind == "drop" then
                         if rise > model.drop_max then
-                            local directional_rise=native_directional_fall(platforms,from,to,x,destination,rise,
-                                walls,model,math.min(model.jump_rise,max_jump_height))
+                            local directional_rise
+                            directional_rise, carry = native_directional_fall(graph, from, to, x, destination, rise,
+                                math.min(model.jump_rise, max_jump_height), options)
                             if directional_rise then
                                 planned_kind,rise="horizontal_jump",directional_rise
                             else
@@ -747,6 +785,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                         rise, walls, speed, math.min(model.jump_rise, max_jump_height), planned_kind)
                     -- The mover cannot start a directional jump with a rejected runup contract.
                     valid = not launch.unavailable
+                    if carry then launch.carry = true end
                 end
                 if valid then
                     local dx = math.abs(platform_x[to] - platform_x[from])
