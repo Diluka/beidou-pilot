@@ -53,6 +53,16 @@ nodes:
       - {kind: file, value: web/lib/management.ts, description: 展示实际开关组合、预设和职业选择。}
       - {kind: file, value: 'web/app/api/workbenches/[environment]/[name]/management/route.ts', description: 认证后按所选分区和名称读写宿主托管设置。}
       - {kind: symbol, file: tools/botctl, value: management_settings, description: 按工作台读写开关及四转目标，给出可与心跳比对的版本。}
+  - id: web-console.llm-logs
+    kind: scenario
+    name: 核对聊天导演的模型请求和发言结果
+    summary: 登录后分区查看最近的模型调用，按需展开原对话、工具参数及逐句投递情况，不提供重放或控制操作。
+    aliases: [LLM 日志, 模型日志, 聊天导演, 工具调用]
+    anchors:
+      - {kind: file, value: 'web/app/llm-logs/[environment]/page.tsx', description: 从工作台当前分区进入独立页面。}
+      - {kind: file, value: 'web/app/api/fleet/[environment]/llm-logs/route.ts', description: 校验会话与分区，按需读取单轮详情。}
+      - {kind: file, value: web/lib/coop/chat-log.ts, description: 有限内存记录与无正文的列表投影。}
+      - {kind: file, value: web/lib/coop/chat-director.ts, description: 记录请求、工具选择、逐句投递及原生发言观察。}
   - id: web-console.jobs
     kind: scenario
     name: 发起并跟踪工作台作业
@@ -149,6 +159,8 @@ nodes:
         value: web/README.md
         description: 控制台高权限边界与部署要求。
 relations:
+  - {from: web-console.llm-logs, type: part_of, to: web-console, summary: 独立于各角色的容器日志，按分区查阅。}
+  - {from: web-console.llm-logs, type: constrained_by, to: web-console.access-boundary, summary: 列表与详情都需要有效控制台会话。}
   - {from: web-console.management, type: part_of, to: web-console, summary: 操作者可以在启动前选定角色和托管范围。}
   - {from: web-console.management, type: constrained_by, to: web-console.access-boundary, summary: 创建、重建、删除和保存都要求登录并校验同源。}
   - {from: web-console.management, type: constrained_by, to: companion-bot.permissions, summary: 预设和逐项修改控制同一组权限。}
@@ -169,6 +181,20 @@ relations:
   - {from: web-console.hunt-analysis, type: part_of, to: web-console, summary: 按所选角色查看历史。}
   - {from: web-console.hunt-analysis, type: constrained_by, to: web-console.access-boundary, summary: 登录后按工作台身份查阅报告。}
 flows:
+  - id: web-console.llm-logs.flow
+    scenario: web-console.llm-logs
+    name: LLM 日志｜为什么回复或沉默
+    summary: 在对应分区核对每轮模型收到的内容、选用的发言工具和实际处理结果。
+    startsAt: open
+    steps:
+      - {id: open, kind: decision, name: 当前会话能读取该分区吗？, summary: 从工作台进入独立页面，切换分区时清空先前的选择。}
+      - {id: unavailable, kind: outcome, name: 提示登录或服务状态, summary: 区分会话失效、未启用、协调器不可用和暂无记录。}
+      - {id: list, kind: action, name: 按时间、频道与结果定位轮次, summary: 列表不含正文。每区仅在内存保留最近 30 分钟内的 100 轮。}
+      - {id: detail, kind: outcome, name: 展开查看模型收发与工具状态, summary: 最终文本不转发，投递不代表已发出，发出不代表送达。, notes: 展示本轮输入、上下文、工具调用和处理结果，不收集服务密钥、请求头或异常原文。只认同一角色和会话内带原收件编号的导演实发记录，不按台词猜测。}
+    transitions:
+      - {from: open, when: 无有效会话或没有可用记录, to: unavailable}
+      - {from: open, when: 有可读记录, to: list}
+      - {from: list, to: detail}
   - id: web-console.management.flow
     name: 管理工作台与确认托管设置
     scenario: web-console.management

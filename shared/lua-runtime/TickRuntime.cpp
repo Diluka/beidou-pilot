@@ -1240,11 +1240,29 @@ struct TickRuntime::Impl {
     static int SendChat(lua_State* lua, bool whisper) {
         auto& session = Self(lua);
         if (session.runtime.current != &session) return Reply(lua, false, "outside_main");
-        if (lua_gettop(lua) != (whisper ? 2 : 1)) return Reply(lua, false, "invalid_options");
+        const int textIndex = whisper ? 2 : 1;
+        const int count = lua_gettop(lua);
+        ChatMetadata meta;
+        if (count == textIndex + 1 && lua_istable(lua, count)) {
+            lua_pushnil(lua);
+            while (lua_next(lua, count)) {
+                std::string key;
+                if (!ReadUtf8Text(lua, -2, key, 8) || (key != "source" && key != "reply_to"))
+                    return Reply(lua, false, "invalid_options");
+                auto& value = key == "source" ? meta.source : meta.replyTo;
+                if (!ReadChatText(lua, -1, value, key == "source" ? 32 : 128)
+                    || value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+                           != std::string::npos)
+                    return Reply(lua, false, "invalid_options");
+                lua_pop(lua, 1);
+            }
+        } else if (count != textIndex) {
+            return Reply(lua, false, "invalid_options");
+        }
         std::string target, text, error;
         if (whisper && !ReadChatText(lua, 1, target, kChatTargetBytes)) return Reply(lua, false, "invalid_target");
-        if (!ReadChatText(lua, -1, text, kChatTextBytes)) return Reply(lua, false, "invalid_text");
-        if (!session.runtime.adapter.SendChat(target, text, error)) return Reply(lua, false, error.c_str());
+        if (!ReadChatText(lua, textIndex, text, kChatTextBytes)) return Reply(lua, false, "invalid_text");
+        if (!session.runtime.adapter.SendChat(target, text, meta, error)) return Reply(lua, false, error.c_str());
         lua_pushboolean(lua, 1);
         return 1;
     }

@@ -31,11 +31,14 @@ public:
     }
 
     Delivery RecordSent(NativeChatQueue::Channel channel, const std::string& target, const std::string& text,
-                        const std::string& id, std::uint64_t created, std::uint64_t partyGeneration) {
+                        const std::string& id, std::uint64_t created, std::uint64_t partyGeneration,
+                        const MapleControl::ChatMetadata& meta = {}) {
         const bool party = channel == NativeChatQueue::Channel::Party;
         if (!listening || text.empty() || (!party && target.empty())) return Delivery::Ignored;
         auto message = MapleControl::Value::Object(
             {{"id", id}, {"created_ms", created}, {"channel", party ? "party" : "whisper"}, {"text", text}});
+        message["source"] = meta.source;
+        if (!meta.replyTo.empty()) message["reply_to"] = meta.replyTo;
         if (party)
             message["party_generation"] = partyGeneration;
         else
@@ -80,10 +83,12 @@ private:
 // TickRuntime owns the reader's lifetime. All strings are UTF-8.
 MapleControl::Value PollChat();
 MapleControl::Value SentChat();
-void OnChatSent(NativeChatQueue::Channel channel, const std::string& cp936Target, const std::string& cp936Text);
+void OnChatSent(NativeChatQueue::Channel channel, const std::string& cp936Target, const std::string& cp936Text,
+                const MapleControl::ChatMetadata& meta);
 void ReleaseChat();
 MapleControl::Value ChatInfo();
-bool SendChat(const std::string& target, const std::string& text, std::string& error);
+bool SendChat(const std::string& target, const std::string& text, const MapleControl::ChatMetadata& meta,
+              std::string& error);
 
 // Reads a decoded packet without changing the client's normal dispatch.
 void OnPacket(void* packet);

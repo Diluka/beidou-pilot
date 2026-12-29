@@ -22,7 +22,7 @@ class NativeChatQuestContract(unittest.TestCase):
         # The native queue drains after Lua returns. The roster lifetime itself is exercised in party_facts_contract.
         send = self.source.split("bool SendChat(", 1)[1].split("void OnPacket(", 1)[0]
         self.assertIn("const auto generation = NativeParty::Generation();", send)
-        self.assertRegex(send, r"Enqueue\(NativeChatQueue::Channel::Party, body, \{\},\s*\[generation\]")
+        self.assertRegex(send, r"Enqueue\(\s*NativeChatQueue::Channel::Party, body, \{\},\s*\[generation\]")
         self.assertIn("return NativeParty::Generation() == generation;", send)
 
     def test_only_deliver_to_current_reader(self) -> None:

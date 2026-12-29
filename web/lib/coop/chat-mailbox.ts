@@ -7,7 +7,7 @@ export type ChatActor = {
 };
 export type ChatMessage = {
   actor: ChatActor; slot: number; id: string; created_ms: number; channel: "whisper" | "party"; sender: string; text: string;
-  kind: "heard" | "context" | "sent"; target?: string;
+  kind: "heard" | "context" | "sent"; source: string; reply_to?: string; target?: string;
 };
 
 const lifetime = 20_000, leaseMs = 5000;
@@ -49,11 +49,17 @@ function actorFrom(bot: string, state: { stamp: number; content: string } | unde
 function parseMessage(raw: string, actor: ChatActor, slot: number, start: number, now: number): ChatMessage | undefined {
   const data: unknown = JSON.parse(raw);
   if (!record(data) || data.session_id !== actor.sessionId || data.character_id !== actor.characterId ||
-      typeof data.id !== "string" || !/^[\w.-]+$/.test(data.id) || !positive(data.created_ms) ||
+      typeof data.id !== "string" || !/^[\w.-]{1,128}$/.test(data.id) || !positive(data.created_ms) ||
       data.created_ms < start || data.created_ms > now || now - data.created_ms >= lifetime ||
       !line(data.sender) || !line(data.text) ||
       (data.kind !== "heard" && data.kind !== "context" && data.kind !== "sent")) return;
   if (data.kind === "sent" && data.sender !== actor.name) return;
+  // Older clients have no local attribution. Their sent history cannot confirm a tool call.
+  const source = data.source === undefined ? { heard: "chat", context: "context", sent: "script" }[data.kind] : data.source;
+  const { reply_to } = data;
+  if (typeof source !== "string" || !/^[\w.-]{1,32}$/.test(source) || (data.kind === "heard" && source !== "chat")) return;
+  if (reply_to !== undefined && (data.kind !== "sent" || typeof reply_to !== "string" || !/^[\w.-]{1,128}$/.test(reply_to))) return;
+  if (source === "director" && !reply_to) return;
   let target: string | undefined;
   if (data.kind === "sent" && data.channel === "whisper") {
     if (!line(data.target)) return;
@@ -63,7 +69,7 @@ function parseMessage(raw: string, actor: ChatActor, slot: number, start: number
     if (!actor.party || data.party_id !== actor.party.id || data.party_generation !== actor.party.generation) return;
   } else if (data.channel !== "whisper" || "party_id" in data || "party_generation" in data) return;
   return Object.freeze({ actor, slot, id: data.id, created_ms: data.created_ms, channel: data.channel,
-    kind: data.kind, sender: data.sender, target, text: data.text });
+    kind: data.kind, source, reply_to, sender: data.sender, target, text: data.text });
 }
 
 function current(message: ChatMessage, actor: ChatActor, now: number) {

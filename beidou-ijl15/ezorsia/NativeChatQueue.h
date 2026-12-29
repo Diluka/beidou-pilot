@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include "ChatMetadata.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -25,7 +27,8 @@ constexpr std::size_t MaxTextBytes = 120;
 // (the server answers through the same whisper opcode with a location result).
 // Returns false when the text is too long or the queue is full.
 bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& cp936WhisperTarget = {},
-             std::function<bool()> stillValid = {}, std::function<void()> onSent = {});
+             std::function<bool()> stillValid = {}, std::function<void()> onSent = {},
+             const MapleControl::ChatMetadata& meta = {});
 
 // Queues a channel switch request (RecvOpcode.CHANGE_CHANNEL). The value is the
 // zero-based in-packet channel index (display channel minus one).

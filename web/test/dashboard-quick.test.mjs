@@ -35,6 +35,15 @@ async function dashboard(t, bot = { ready: true, reason: null }, targets = null)
   return { click, requests, render: page.render, update(next) { current = next; } };
 }
 
+test("LLM 日志从当前分区独立打开，不要求选中角色", async t => {
+  const page = await dashboard(t);
+  const link = () => nodes(page.render(), "a").find(node => node.props.className === "log-link").props;
+  assert.equal(link().href, "/llm-logs/dev");
+  assert.equal(link().target, "_blank");
+  page.click("常驻服");
+  assert.equal(link().href, "/llm-logs/live");
+});
+
 test("独立目标跨标签显示，切区后清除；命令输出默认收起", async t => {
   const targets = { characterId: 22, mapId: 100, options: [], skills: [], mobs: [], huntSupported: true,
     hunt: { requestId: "h", phase: "fight", attacks: 7, hits: 4, version: 2, count: 3, skillId: 0, targetId: 0 } };

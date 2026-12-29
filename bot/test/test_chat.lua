@@ -15,6 +15,7 @@ local function read(name)
 end
 write("config.conf", "target_job=232\nresident_rewards_enabled=0\n")
 local inbox, replies, facts, channel, revives = {}, {}, {}, nil, 0
+local last_meta
 local actor = {id=42, name="Bot", level=72, job=231, hp=100, max_hp=100, mp=90, max_mp=100, skills={}, x=1, y=2}
 local context = {
     state = {bot_root=root}, plugin_root="bot", plugin_package_root="bot",
@@ -32,7 +33,11 @@ local context = {
     },
     chat = {
         poll = function() local batch = inbox; inbox = {}; return batch end,
-        whisper = function(name, line) replies[#replies+1] = name .. ":" .. line; return true end,
+        whisper = function(name, line, meta)
+            last_meta = meta
+            replies[#replies+1] = name .. ":" .. line
+            return true
+        end,
         info = function() return {channel=1, map_name="村庄"} end,
         change_channel = function(n) channel=n; return true end,
     },
@@ -343,7 +348,11 @@ print("agent chat: ok")
 state = manager.new()
 write("config.conf", limited)
 os.time = function() return 1800000000 + context.tick.time end
-context.chat.party = function(line) replies[#replies + 1] = "party:" .. line; return true end
+context.chat.party = function(line, meta)
+    last_meta = meta
+    replies[#replies + 1] = "party:" .. line
+    return true
+end
 actor.party = {status = "joined", id = 27, generation = 3, member_ids = {42, 8}, leader_id = 8}
 local function lease(owner, seconds)
     write("director.conf", ("session_id=%s\nexpires_ms=%d\n"):format(owner or "main", (os.time() + (seconds or 60)) * 1000))
@@ -364,9 +373,10 @@ context.chat.sent = function()
     outbox = {}
     return batch
 end
-local function sent(channel, line, target, generation)
+local function sent(channel, line, target, generation, meta)
     outbox[#outbox + 1] = {id = "sent_" .. #outbox + 1, created_ms = os.time() * 1000,
-        channel = channel, text = line, target = target, party_generation = generation}
+        channel = channel, text = line, target = target, party_generation = generation,
+        source = meta and meta.source, reply_to = meta and meta.reply_to}
 end
 for _, owner in ipairs({"", "other", "main"}) do
     if owner ~= "" then lease(owner, owner == "main" and 0 or 60) end
@@ -386,15 +396,20 @@ message("不应转发", "Bot", "party")
 message("收包时还在上一队", "Bob", "party")
 inbox[#inbox].party_generation = 2
 assert(tick():find("我在村庄"))
+assert(last_meta.source == "command" and not last_meta.reply_to)
 for i, line in ipairs({"#帮助", "where", "废都准备报名", "Bob，请把通行证交给我。", "通行证已落地", " /命令"}) do
     local id, data = request(i)
     assert(data:find('"kind":"context"') and data:find(line, 1, true) and not data:find('"target"'))
-    if i >= 3 and i <= 5 then assert(data:find('"channel":"party"')) end
+    if i >= 3 and i <= 5 then
+        assert(data:find('"channel":"party"') and data:find('"source":"coordination"'))
+    else
+        assert(data:find('"source":"command"'))
+    end
     answer(i, id, "越权回复")
 end
 absent("director7.request")
 sent("whisper", "秘密回执", "Alice")
-sent("party", "优惠券收齐了", nil, 3)
+sent("party", "优惠券收齐了", nil, 3, {source = "coordination"})
 sent("party", "旧队", nil, 2)
 assert(tick() == "")
 local receipt, outgoing = request(1)
@@ -403,15 +418,17 @@ assert(outgoing:find('"kind":"sent"') and outgoing:find('"sender":"Bot"') and ou
 assert(outgoing:find('"channel":"whisper"') and outgoing:find("秘密回执") and not outgoing:find('"party_'))
 assert(broadcast:find('"kind":"sent"') and broadcast:find('"sender":"Bot"') and not broadcast:find('"target"'))
 assert(broadcast:find('"party_generation":3') and broadcast:find("优惠券收齐了"))
+assert(outgoing:find('"source":"script"') and broadcast:find('"source":"coordination"'))
 absent("director3.request")
 answer(1, receipt, "越权私聊")
 answer(2, signal, "越权队聊")
 message('秘密"内容')
-message("你去过废都吗？", "Bob", "party")
+message("优惠券收齐了，你还缺几张？", "Bob", "party")
 assert(tick() == "")
 local whisper, private = request(1)
 local team, public = request(2)
 assert(private:find('"kind":"heard"') and public:find('"kind":"heard"'))
+assert(private:find('"source":"chat"') and public:find('"source":"chat"'))
 absent("director3.request")
 assert(private:find('"text":"秘密\\"内容"', 1, true) and not private:find('"party_'))
 assert(private:find('"character_id":42') and private:find('"session_id":"main"') and private:find('"channel":"whisper"'))
@@ -420,15 +437,21 @@ local snapshot = read("state.json")
 assert(snapshot:find('"chat_actor":{"enabled":true,"job":231,"level":72,"name":"Bot"}', 1, true))
 assert(not snapshot:find("秘密") and not read("events.jsonl"):find("秘密"))
 answer(1, team, "错槽")
-answer(2, team, "去过")
-assert(tick() == "party:去过")
+answer(2, team, "优惠券收齐了，谢谢！")
+assert(tick() == "party:优惠券收齐了，谢谢！")
+assert(last_meta.source == "director" and last_meta.reply_to == team)
 answer(1, whisper, "你好")
 answer(2, team, "重放")
 assert(tick() == "Alice:你好" and tick() == "")
+assert(last_meta.source == "director" and last_meta.reply_to == whisper)
+sent("whisper", "你好", "Alice", nil, last_meta)
+assert(tick() == "")
+local _, confirmed = request(1)
+assert(confirmed:find('"source":"director"') and confirmed:find('"reply_to":"' .. whisper .. '"'))
 
 for _, line in ipairs({"#跟随", "  #别名", "　/指令", "!执行", "@指令", "a\n#停止", "a\rb", "a\0b", " ",
     "废都等级符合要求，我准备好了。", "这局废都我来自动带队，大家按题收券。", "优惠券收齐了，我继续帮忙。",
-    "我已到克鲁特身边，带了2张通行证。", "通行证已经由队长捡起。", "废都第1次检查，左上绳不对，换一组。",
+    "我已到克鲁特身边，带了2张通行证。", "通行证已经由队长捡起。", "废都第2次检查，左上绳、右上绳、右下绳不对，换一组。",
     "队友，请把通行证交给我。", string.rep("甲", 61), "\255"}) do
     message("聊聊", "Bob", "party")
     assert(tick() == "")
@@ -521,4 +544,4 @@ tick()
 answer(1, id, "😀")
 tick()
 assert(attempts == 1)
-print("chat director: ok")
+print("chat bridge: ok")

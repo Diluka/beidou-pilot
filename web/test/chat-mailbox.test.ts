@@ -107,6 +107,22 @@ test("收发历史不能绑定答复；拒绝伪造发件人、收件目标或�
   assert.deepEqual(fs.readdirSync(folder).sort(), ["director.conf", "state.json"]);
 });
 
+test("来源和关联编号只作本端记录，非法元信息或带回复编号的收件不进入对话", t => {
+  const { box, folder } = workspace(t);
+  const sent = { ...team, kind: "sent", sender: actor.name, source: "director", reply_to: "chat_1" };
+  send(folder, 1, { ...request, source: "command" });
+  send(folder, 2, { ...request, source: "chat", reply_to: "chat_1" });
+  send(folder, 3, { ...sent, reply_to: undefined });
+  send(folder, 4, { ...sent, reply_to: "x".repeat(129) });
+  send(folder, 5, { ...sent, reply_to: "a\nb" });
+  send(folder, 6, { ...sent, source: "bad source" });
+  send(folder, 7, sent);
+  send(folder, 8, { ...request, source: "coordination", kind: "context" });
+  const { messages } = box.poll(now + 500);
+  assert.deepEqual(messages.map(m => [m.slot, m.source, m.reply_to]), [[7, "director", "chat_1"], [8, "coordination", undefined]]);
+  assert.ok(messages.every(m => !box.pending(m)));
+});
+
 test("回写重读心跳；主控、角色、队伍或开关变化后丢弃", t => {
   const { box, folder } = workspace(t);
   const changes = [

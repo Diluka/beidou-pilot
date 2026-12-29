@@ -1,6 +1,7 @@
 -- 主控内的聊天入口。原生只接收与发送；控制指令和邮箱请求由 manager 一起裁决。
 local text = require("lib.agent.chat_text")
-local director = require("lib.agent.chat_director")
+local bridge = require("lib.agent.chat_bridge")
+local partySignal = require("lib.kpq.protocol").parse
 local mailbox = require("lib.io")
 local enabled = require("lib.config").enabled
 local M = {}
@@ -49,7 +50,7 @@ local reasons = {
 local function reply(context, sender, line)
     if not enabled(context.state.bot_root, "chat") then return end
     for _, part in ipairs(text.parts(line)) do
-        local ok, reason = context.chat.whisper(sender, part)
+        local ok, reason = context.chat.whisper(sender, part, {source = "command"})
         if not ok then
             mailbox.event(context, "agent/chat/reply_failed", {sender = sender, reason = reason})
             return
@@ -125,7 +126,7 @@ local function receive(context, state, message, commands, config)
         end
         state.invalid_aliases = invalid
     end
-    if not action then return director.plain(message.channel, message.text) end
+    if not action then return bridge.plain(message.channel, message.text) end
     local sender = message.sender
     if action == "location" then
         if state.last_location and message.created_ms - state.last_location < 1500 then return end
@@ -166,14 +167,14 @@ local function receive(context, state, message, commands, config)
 end
 
 function M.poll(context, state, commands)
-    if not context.chat then return director.clear(state) end
+    if not context.chat then return bridge.clear(state) end
     local messages, reason = context.chat.poll()
     -- 先取得收件权；停用期间也排空两个队列，避免重开后补执行或补记。
     local sent = messages and context.chat.sent and context.chat.sent()
     context.state.chat_enabled = enabled(context.state.bot_root, "chat")
-    if not context.state.chat_enabled then return director.clear(state) end
+    if not context.state.chat_enabled then return bridge.clear(state) end
     if not messages then
-        director.clear(state)
+        bridge.clear(state)
         if state.chat_error ~= reason then mailbox.event(context, "agent/chat/unavailable", {reason = reason}) end
         state.chat_error = reason
         return
@@ -181,19 +182,26 @@ function M.poll(context, state, commands)
     state.chat_error = nil
     local config
     for _, message in ipairs(messages) do
-        if message.channel == "party" then require("lib.agent.kpq").forward(context, state, message) end
         if not config and message.text:sub(1, 1) == "#" then
             local file = io.open("/config/chat-shortcuts.conf", "rb")
             config = file and file:read(8193) or ""
             if file then file:close() end
         end
-        message.kind = receive(context, state, message, commands, config) and "heard" or "context"
+        if message.channel == "party" and require("lib.agent.kpq").forward(context, state, message) then
+            message.source = "coordination"
+        else
+            message.source = receive(context, state, message, commands, config) and "chat" or "command"
+        end
+        message.kind = message.source == "chat" and "heard" or "context"
     end
     for _, message in ipairs(sent or {}) do
         message.kind = "sent"
+        message.source = message.source or "script"
         messages[#messages + 1] = message
     end
-    if #messages > 0 or state.director then director.poll(context, state, #messages > 0 and messages or nil) end
+    if #messages > 0 or state.chat_pending then
+        bridge.poll(context, state, #messages > 0 and messages or nil, partySignal)
+    end
 end
 
 return M

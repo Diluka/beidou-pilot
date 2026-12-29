@@ -59,6 +59,7 @@ struct Entry {
     Channel channel = Channel::Whisper;
     std::string text;
     std::string target;
+    MapleControl::ChatMetadata meta;
     std::function<bool()> stillValid;
     std::function<void()> onSent;
 };
@@ -186,7 +187,7 @@ bool EnqueueChangeChannel(std::uint32_t zeroBasedChannel) {
 }
 
 bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& cp936WhisperTarget,
-             std::function<bool()> stillValid, std::function<void()> onSent) {
+             std::function<bool()> stillValid, std::function<void()> onSent, const MapleControl::ChatMetadata& meta) {
     if (cp936Text.empty() || cp936Text.size() > MaxTextBytes) return false;
     if (channel == Channel::Whisper && cp936WhisperTarget.empty()) return false;
     if (queue.size() >= kMaxQueueLength) return false;
@@ -194,6 +195,7 @@ bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& c
     entry.channel = channel;
     entry.text = cp936Text;
     entry.target = cp936WhisperTarget;
+    entry.meta = meta;
     entry.stillValid = std::move(stillValid);
     entry.onSent = std::move(onSent);
     queue.push_back(std::move(entry));
@@ -209,7 +211,7 @@ void Tick() {
     if (entry.stillValid && !entry.stillValid()) return;
     if (SendEntry(entry)) {
         if (entry.channel == Channel::Whisper || entry.channel == Channel::Party)
-            NativeChatReply::OnChatSent(entry.channel, entry.target, entry.text);
+            NativeChatReply::OnChatSent(entry.channel, entry.target, entry.text, entry.meta);
         if (entry.onSent) entry.onSent();
         lastSendAt = now;
         AppendLog(Timestamp() + " chat sent: " + ChannelName(entry.channel));

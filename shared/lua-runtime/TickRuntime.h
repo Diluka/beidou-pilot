@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include "ChatMetadata.h"
 #include "Contract.h"
 
 #include <chrono>
@@ -39,7 +40,7 @@ public:
 
     // UTF-8, empty target for party chat. Channels are one-based as displayed.
     // Success means queued, not delivered; these are not held player inputs.
-    virtual bool SendChat(const std::string&, const std::string&, std::string& error) {
+    virtual bool SendChat(const std::string&, const std::string&, const ChatMetadata&, std::string& error) {
         error = "unsupported";
         return false;
     }
