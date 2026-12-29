@@ -83,17 +83,31 @@ def _stock(service: _Service, count: int = 0) -> tuple[dict[int, int], int]:
     return totals, slot
 
 
-def _open_book(service: _Service, slot: int) -> str:
+def _toggle_bag(service: _Service, ref: str | None = None) -> str:
     backend = service.backend
-    if any(w["inventory"] for w in ui.read_ui(backend)["windows"]):
-        raise ClientError("window_blocked", "原有背包仍在，未接管。")
+    service.check()
+    spec = ui.WINDOWS["inventory"]
+    bags = [w.get("instance_ref") for w in ui.read_ui(backend)["windows"] if w["vtables"][0] == spec.vtable]
+    if bags != ([ref] if ref else []):
+        raise ClientError("window_blocked", "背包不是本次打开的窗口，未切换。")
     bindings = cast(list[JsonObject], backend.read("hotkeys")["bindings"])
     if [(b["type"], b["id"]) for b in bindings if b["key"] == "i"] != [(4, 1)]:
         raise ClientError("inventory_key_changed", "背包键位已改变。")
+    ui.focus_game(backend)
+    backend.desktop([{"action": "hold", "keys": ["i"], "seconds": 0.08}, {"action": "wait", "seconds": 0.25}])
+    bags = [w.get("instance_ref") for w in ui.read_ui(backend)["windows"] if w["vtables"][0] == spec.vtable]
+    if ref and not bags:
+        return ref
+    if not ref and len(bags) == 1 and bags[0]:
+        return bags[0]
+    raise ClientError("inventory_toggle_unconfirmed", "未确认背包开关结果，不重复按键。")
+
+
+def _open_book(service: _Service, slot: int, ref: str) -> None:
+    backend = service.backend
     win = ui.open_window(backend, "inventory")
-    ref = win.get("instance_ref")
-    if not ref:
-        raise ClientError("inventory_unavailable", "无法识别本次背包。")
+    if win.get("instance_ref") != ref:
+        raise ClientError("inventory_unavailable", "激活后背包已变化。")
     ui.click_window(backend, win, 54, 34)
     previous = 0
     while True:
@@ -119,7 +133,6 @@ def _open_book(service: _Service, slot: int) -> str:
     # 两次窗口消息不等于桌面双击；243 类物品不得走普通喝药入口。
     backend.desktop([{"action": "double-click", "x": rect["left"] + 24 + index % 4 * 36,
                       "y": rect["top"] + 66 + index // 4 * 34}])
-    return ref
 
 
 def redeem(backend: Backend, count: int, request_id: str | None) -> JsonObject:
@@ -130,8 +143,9 @@ def redeem(backend: Backend, count: int, request_id: str | None) -> JsonObject:
         service.close(home)
         if mesos + 1000 * count > 2147483647 or cash + 10000 * count > 2147483647:
             raise ClientError("reward_overflow", "余额不足以完整接收奖励。")
-        ref = _open_book(service, slot)
+        ref = _toggle_bag(service)
         try:
+            _open_book(service, slot, ref)
             page = service.wait_page({"lines": []})
             expected = (f"传说只要能集齐1本北斗卫星指导书即可获得以下奖励：{_listing(1)}"
                         f"你当前最多可以兑换{before[_BOOK]}份奖励，你想兑换多少份奖励？目前单次兑换上限：100份")
@@ -173,8 +187,7 @@ def redeem(backend: Backend, count: int, request_id: str | None) -> JsonObject:
             service.close(receipt)
         finally:
             if _closed(backend.read("dialog")) and any(w.get("instance_ref") == ref for w in ui.read_ui(backend)["windows"]):
-                service.check()
-                ui.close_window(backend, "inventory")
+                _toggle_bag(service, ref)
         time.sleep(0.6)  # 原版对话冷却，结束以后再开首页核实点券。
         home, new_mesos, new_cash = service.center()
         service.close(home)
