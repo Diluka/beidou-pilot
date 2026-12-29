@@ -349,8 +349,47 @@ assert(maintenance.step(scroll,context).status=="arrived" and scroll_calls==1)
 settings()
 local timeout=prepare_scroll(12)
 assert(not maintenance.step(timeout,context))
+local tx, stops = {session_id=context.tick.script_id, input_action="return_scroll"}, 0
+local original_status = game.player.status
+game.player.status=function() return {busy=true,held={},slots={transaction=tx}} end
+game.player.stop=function(scope) assert(scope=="owned"); stops=stops+1 end
 context.tick.time=context.tick.time+9
 assert(maintenance.step(timeout,context).status=="scroll_unconfirmed" and scroll_calls==2)
+assert(stops==1 and timeout.scroll_used and not timeout.scroll)
+game.player.status=original_status
+do
+    local calls = scroll_calls
+    game.scene.players_complete, game.scene.players = true, {}
+    local function follow_scroll()
+        local worker = prepare_scroll(11)
+        worker.job.kind, worker.job.previous = "follow_travel", {kind="follow", target="Alice"}
+        return worker
+    end
+    local draft=follow_scroll()
+    game.character.on_ground=false
+    assert(not maintenance.step(draft,context) and not draft.scroll.sent)
+    game.character.on_ground, game.scene.players = true, {{name="Alice"}}
+    assert(maintenance.step(draft,context).status=="relocate" and scroll_calls==calls)
+    game.scene.players={}
+    for _, owner in ipairs({context.tick.script_id, "other"}) do
+        local worker=follow_scroll()
+        assert(not maintenance.step(worker,context) and worker.scroll.sent)
+        tx.session_id=owner
+        game.player.status=function() return {slots={transaction=tx}} end
+        maintenance.cancel(worker,context)
+        assert(worker.scroll_used and not worker.scroll and not worker.job and stops==2)
+        game.player.status=original_status
+    end
+    local worker=follow_scroll()
+    assert(not maintenance.step(worker,context) and worker.scroll.sent)
+    game.scene.players, game.world.map_id, game.world.scene_generation = {{name="Alice"}}, 100000000, 8
+    assert(not maintenance.step(worker,context) and worker.scroll.sent, "扣卷未确认时不可先追人")
+    game.inventory.items[1].quantity=10
+    local result=maintenance.step(worker,context)
+    assert(result.status=="arrived" and result.previous.target=="Alice" and scroll_calls==calls+3)
+    game.scene.players_complete, game.scene.players = nil, nil
+    game.world.map_id, game.world.scene_generation, scroll_calls = 100030000, 7, calls
+end
 do
     -- 有刷点优先走普通直达门，没有门时用已实测的卷；无怪、库存不足或资料不全均不消费。
     local cash=table.remove(game.inventory.items,4)

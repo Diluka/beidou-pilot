@@ -212,6 +212,19 @@ do
     assert(state.maintenance.handoff.operation.destination == 103000000)
     message("#停止"); tick()
     assert(not state.maintenance.handoff and not state.maintenance.job and state.follow_report.phase == "stopped")
+    for _, complete in ipairs({true, false}) do
+        choose(260000000, ""); locate(103000000)
+        assert(state.maintenance.handoff)
+        scene.players_complete, scene.players = complete, complete and {alice} or {}
+        tick(); tick()
+        assert(not state.maintenance.handoff and not state.maintenance.job)
+        assert(state.follow_report.phase == (complete and "tracking" or "waiting_observation"))
+        scene.players_complete, scene.players = true, {}
+    end
+    choose(260000000, ""); locate(103000000)
+    message("#跟随 Bob"); scene.players = {bob}; tick()
+    assert(state.active_request.target == "Bob" and not state.maintenance.handoff)
+    scene.players = {}
     choose(260000000, ""); locate(103000000)
     local handoff = assert(state.maintenance.handoff)
     assert(handoff.operation.kind == "teleport" and handoff.operation.destination == 103000000)
@@ -226,6 +239,22 @@ do
     assert(state.follow_report.request_id == old.request_id and state.follow.leg.target_id == alice.character_id)
     assert(not state.maintenance.handoff and not state.maintenance.job)
     message("#停止"); tick()
+    context.agent_resume, scene.players = nil, {}
+    choose(260000000, ""); locate(103000000)
+    local paid = state.maintenance.handoff
+    world.map_id, world.scene_generation = 103000000, world.scene_generation + 1
+    context.agent_resume = {character_id=actor.id, operation=paid.operation, resume=paid.resume,
+        result={ok=true, status="arrived", map_id=world.map_id, scene_generation=world.scene_generation}}
+    state = manager.new()
+    tick(); tick(); tick(); locate(101000000)
+    write("agent-routes.result", read("agent-routes.request") .. "G\t101000000\nT\t101000000\t800\ttown\nend\n")
+    assert(tick():find("没有可用的跨图路线") and not state.maintenance.handoff, "重逢前不再扣费")
+    context.agent_resume, context.handoff_idle = nil, "teleport"
+    context.stopped_follow = {sender="Alice",target="Bob"}
+    state = manager.new()
+    assert(tick() == "Alice:已停止跟随 Bob：传送交接未完成，请核对位置和金币")
+    assert(tick() == "" and not state.active_request and not state.maintenance.job and not state.follow)
+    context.stopped_follow, context.handoff_idle = nil, nil
     context.agent_resume, context.agent_maintenance = nil, nil
     state, world.map_id, world.scene_generation, scene.players = saved, 200, 2, {bob}
     actor.mesos, actor.mesos_checksum_valid = nil, nil

@@ -1118,6 +1118,9 @@ function M.step(context, state)
         if not plan then return false, reason end
         state.profession = plan
         state.rewards = rewards.start(context, world)
+        if idle == "teleport" and context.stopped_follow then
+            chat.follow_failed(context, context.stopped_follow, "teleport_handoff_failed")
+        end
         -- 交接空档的停止不会再启动旧动作，但原移动、战斗命令还在等待各自的终态。
         local cancelled = state.rewards.cancelled
         if cancelled and cancelled.kind ~= "hunt" and cancelled.kind ~= "follow" then

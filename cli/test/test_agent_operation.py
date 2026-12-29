@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import patch
 
 from beidou_pilot.agent_operation import poll
-from beidou_pilot.cli import parser
+from beidou_pilot.backend import Backend
+from beidou_pilot.bridge import BridgeClient
+from beidou_pilot.cli import dispatch, parser
 from beidou_pilot.control_lease import CHARACTER_ENV, TOKEN_ENV
 from beidou_pilot.supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
 
@@ -783,6 +785,38 @@ class AgentOperationTest(AgentOperationCase):
             self.actions, [["quick", "teleport", "apply", "--destination", "200", "--request-id", SESSION]]
         )
         self.assertEqual(self.resumes[0]["result"]["scene_generation"], 7)
+
+    def test_disabled_follow_teleport_returns_rejection_and_releases_lease(self):
+        self.handoff.update(operation={"kind": "teleport", "destination": 101000000}, resume={"kind": "follow_travel"})
+        (self.supervisor.bot_root / "config.conf").write_text("manage_paid_travel=0\n")
+        with patch("beidou_pilot.backend.load_runtime"):
+            backend = Backend(self.supervisor.client_root)
+
+        def run(args, timeout):
+            if args[0] == "quick":
+                self.actions.append(args)
+                return {"ok": True, "data": dispatch(backend, parser().parse_args(args))}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = run
+        with patch.object(BridgeClient, "snapshot", return_value=self.state), patch.object(Backend, "read") as read:
+            self.assertTrue(poll(self.supervisor))
+            read.assert_not_called()
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.fence()["status"], "completed")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        (resume,) = self.resumes
+        self.assertEqual(resume["resume"], self.handoff["resume"])
+        self.assertEqual(resume["result"]["status"], "rejected")
+        self.assertEqual(resume["result"]["reason"], "management_disabled")
+
+    def test_disabled_teleport_without_verified_character_still_retains_lease(self):
+        self.handoff.update(operation={"kind": "teleport", "destination": 101000000}, resume={"kind": "follow_travel"})
+        self.response["data"] = {"request_id": SESSION, "status": "rejected", "reason": "management_disabled"}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertTrue(self.supervisor.control_lease_path.exists())
+        self.assertFalse(self.resumes)
 
     def test_pre_dispatch_rejection_returns_to_lua(self):
         self.response = {"ok": False, "error": {"code": "shop_quote_changed"}}

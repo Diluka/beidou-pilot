@@ -42,7 +42,7 @@ const combatPhases: Record<string, string> = {
 const followPhases: Record<string, string> = {
   starting: "准备跟随", locating: "查找队友位置", tracking: "跟随移动", holding: "保持距离",
   waiting_observation: "等待位置更新", planning: "规划跨图路线", confirming: "重新确认队友位置",
-  crossing: "前往传送门", teleport: "使用超级传送", scroll: "使用回城卷",
+  crossing: "跨图跟随 · 前往传送门", teleport: "使用超级传送", scroll: "使用回城卷",
 };
 
 const names = { hunt: "全图狩猎", pending: "全图狩猎", last: "全图狩猎", combat: "战斗", escort: "沿途防御", follow: "跟随" };

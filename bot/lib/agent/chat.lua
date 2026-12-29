@@ -34,6 +34,7 @@ local reasons = {
     route_timeout = "查询跨图路线超时",
     insufficient_mesos = "传送金币不足",
     teleport_unconfirmed = "传送结果未确认",
+    teleport_handoff_failed = "传送交接未完成，请核对位置和金币",
     scroll_unconfirmed = "回城卷使用结果未确认",
     no_path = "没有可达路径",
     find_timeout = "查找超时",

@@ -124,7 +124,18 @@ function M.allowed(self)
     return true
 end
 
+-- 同图超时或被新指令打断时，原生事务槽可能还没随换图释放。保留 scroll_used，不能重发。
+local function release_scroll(self, context)
+    local pending = self.scroll or self.pet_window and self.pet_window.scroll
+    if not (pending and pending.sent) then return end
+    local slot = context.game.player.status().slots.transaction
+    if slot and slot.session_id == context.tick.script_id and slot.input_action == "return_scroll" then
+        context.game.player.stop("owned")
+    end
+end
+
 function M.cancel(self, context)
+    release_scroll(self, context)
     if M.trading(self) then
         -- 取消只撤销本会话意图；若已发出而尚未确认，保留收据，不能重新下单。
         context.game.player.stop("owned")
@@ -155,6 +166,7 @@ end
 
 local function finish(self, context, reason)
     local job = self.job
+    release_scroll(self, context)
     local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe" or reason == "relocate"
         or reason == "bound" or reason == "dismissed"
     if self.query then query.cancel(self.query) end
@@ -216,6 +228,16 @@ function M.remote_active(root)
     return not last or os.time() - last < 15
 end
 
+-- 放键或等待落地期间队友可能已经回到本图。消费前交还跟随，由它核对身份和坐标。
+local function relocate(job, scene)
+    if job.kind ~= "follow_travel" then return false end
+    if scene.players_complete ~= true or not scene.players then return true end
+    for _, player in ipairs(scene.players) do
+        if player.name == job.previous.target then return true end
+    end
+    return false
+end
+
 -- 只有主控观察到全部子会话释放输入，才允许唤醒宿主。文件不带任何操作参数。
 function M.release(self, context, sessions)
     local action = self.handoff
@@ -234,6 +256,7 @@ function M.release(self, context, sessions)
         return
     end
     if changed then return finish(self, context, "handoff_scene_changed") end
+    if relocate(self.job, game.scene) then return finish(self, context, "relocate") end
     if action.operation.kind == "dismiss_notice" and M.remote_active(self.root) then return end
     local waiting = context.tick.control_release_pending
     for _, entry in pairs(sessions) do
@@ -976,6 +999,9 @@ function M.step(self, context, status, busy, has_request, scheduler)
         return finish(self, context, "management_disabled")
     end
     if job.kind == "potion" then return handoff(self, context, job.request) end
+    if not (self.scroll and self.scroll.sent) and relocate(job, game.scene) then
+        return finish(self, context, "relocate")
+    end
     -- 已提交的用卷先确认落点和扣卷；未派发时可撤掉草稿，弹窗关闭后再规划。
     if self.scroll and (self.scroll.sent or not (game.dialog and game.dialog.dialog_open)) then
         local phase, result = scroll.step(self.scroll, context)
