@@ -255,13 +255,13 @@ class ExpansionTest(unittest.TestCase):
     def test_guard_can_withdraw_permission_immediately_before_payment(self):
         def guard(page, phase):
             if phase == "confirm":
-                raise ClientError("disabled", "托管已关闭。")
+                raise ClientError("management_disabled", "托管已关闭。")
 
-        self.observe.side_effect = [self.page, self.confirm]
+        self.observe.side_effect = [self.page, self.confirm, self.confirm, self.page]
         with self.assertRaises(ClientError) as caught:
             cashshop.expand(self.backend, "use", dry_run=False, keep_open=True, guard=guard)
-        self.assertEqual(caught.exception.code, "disabled")
-        self.click.assert_called_once_with(self.backend, 613, 219)
+        self.assertEqual(caught.exception.code, "management_disabled")
+        self.assertEqual([call.args[1:] for call in self.click.call_args_list], [(613, 219), (727, 430)])
 
     def test_guarded_expansion_locates_product_and_confirms_exact_reserve_and_limit(self):
         self.observe.side_effect = [self.page, self.confirm, state(nx_credit=3200)]

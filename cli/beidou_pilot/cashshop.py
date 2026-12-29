@@ -759,7 +759,18 @@ def _purchase(
     modal_rect = _rect(modal_window)
     confirm_x, confirm_y = _button_center(modal_window, 1)
     if guard:
-        guard(state, "confirm")
+        try:
+            guard(state, "confirm")
+        except ClientError as error:
+            # 扩格在确认前撤销授权或栏位改变时，不能把付款窗留给下一次操作。
+            if capacity_type is not None and error.code in ("management_disabled", "management_unavailable", "capacity_changed"):
+                current = _observe_retry(backend)
+                guard(current, "dialog")
+                if (_count(current, "modal_count") == 1 and _count(current, "notice_count") == 0
+                        and current.get("modal") == modal):
+                    _cancel_modal(backend, modal)
+                    _wait(backend, lambda page: _count(page, "modal_count") == 0, timeout=2)
+            raise
     _click(backend, cast(int, modal_rect["left"]) + confirm_x, cast(int, modal_rect["top"]) + confirm_y)
     result_state, credit_after = _settle_purchase(backend, credit_before=credit_before, dismiss_timeout=not guard)
     _, point_after, prepaid_after = _balances(result_state)

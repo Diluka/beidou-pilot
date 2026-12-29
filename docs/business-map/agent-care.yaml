@@ -44,6 +44,20 @@ nodes:
       - {kind: symbol, file: cli/beidou_pilot/pet_potion.py, value: bind, description: 手动配置一栏，在原地图核对实际药栏、原宠和药品数量。}
       - {kind: symbol, file: beidou-ijl15/ezorsia/NativeObservation.cpp, value: Collect, description: 分别提供原版客户端的当前药栏和登录时收到的药品号。}
       - {kind: file, value: bot/test/test_care.lua, description: 以离线观测验证激活、首购、补货后换药和喂食。}
+  - id: agent-care.manuals
+    kind: scenario
+    name: 闲时用指导书补药或扩充消耗栏
+    summary: 对应药量不足且奖励药适用时才分批兑换；空间紧张时另按授权购买消耗栏格子。
+    aliases: [北斗卫星指导书, 奖励药, 背包扩容, 扩格]
+    anchors:
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.step, description: 没有活动目标时安排单笔维护。}
+      - {kind: symbol, file: bot/lib/agent/manuals.lua, value: M.plan, description: 按药量及三栏余量选择兑换份数或扩格。}
+      - {kind: symbol, file: bot/lib/agent/manuals.lua, value: M.stage, description: 放键后复算需求，先保存未决记录再交接。}
+      - {kind: symbol, file: bot/lib/agent/manuals.lua, value: M.settle, description: 核对原交易并记录下次允许时间。}
+      - {kind: symbol, file: cli/beidou_pilot/quick_manuals.py, value: redeem, description: 核实输入份数、奖励清单、扣书与实际到账。}
+      - {kind: symbol, file: cli/beidou_pilot/quick_manuals.py, value: expand, description: 核实消费授权、原容量与返回原图后的格数。}
+      - {kind: symbol, file: cli/beidou_pilot/cashshop.py, value: _purchase, description: 按原版报价和确认窗购买，核对实扣与容量增量。}
+      - {kind: symbol, file: cli/beidou_pilot/agent_operation.py, value: _receipt, description: 绑定原角色、请求及预期份数或格数。}
   - id: agent-care.equipment
     kind: scenario
     name: 比较普通装备并安全穿戴
@@ -62,6 +76,7 @@ nodes:
       - {kind: file, value: bot/lib/supply/commerce.lua, description: 整槽保护、出售证明、购装及单笔回执。}
       - {kind: file, value: cli/beidou_pilot/commerce_catalog.py, description: 核对历史未决交易、受保护装备及购装预算和范围。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
+      - {kind: symbol, file: bot/lib/supply/plan.lua, value: medicine, description: 分别抵扣足以替代拟购红药、蓝药的奖励药库存。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: rechargeable, description: 飞镖与枪弹共用持有组、可用容量和缺组判断。}
       - {kind: symbol, file: cli/beidou_pilot/supply_catalog.py, value: prepare, description: 合并客户端物品和 Bot 共享的匹配版本商店目录，缺可靠目录时仍保留背包护理。}
       - {kind: symbol, file: bot/lib/agent/supply_catalog.lua, value: parse, description: 区分完整选店资料和仅限背包物品的资料。}
@@ -91,6 +106,8 @@ relations:
   - {from: agent-care.login, type: part_of, to: companion-bot, summary: 主控按本角色实际状态安排维护。}
   - {from: agent-care.pet, type: part_of, to: agent-care.login, summary: 登录准备后仍可按实物续穿，不进商城补单。}
   - {from: agent-care.medicine, type: part_of, to: agent-care.login, summary: 宠物准备结束后仍定时照料。}
+  - {from: agent-care.manuals, type: part_of, to: agent-care.login, summary: 闲时按库存判断，不因刚领到书就兑换。}
+  - {from: agent-care.manuals, type: constrained_by, to: companion-bot.permissions, summary: 领书、兑换和扩格分别授权，扩格另需点券消费授权。}
   - {from: agent-care.pet, type: invokes, to: world-interaction.quick-service, summary: 首购预算不足时的福利请求交由同一快捷服务处理。}
   - {from: agent-care.supply, type: part_of, to: agent-care.login, summary: 无宠或宠物状态未知时仍监测角色物资。}
   - {from: agent-care.travel, type: part_of, to: companion-bot, summary: 新版主控统一规划跨图，不限补给用途。}
@@ -108,12 +125,49 @@ flows:
       - {id: equipment, kind: outcome, name: 复核普通装备, summary: 发现升级时等待安全换装机会。, concept: agent-care.equipment}
       - {id: pet, kind: outcome, name: 开启宠物管理后核对出战, summary: 已有只激活，确认无宠才考虑首购；不明则报告未完成。, concept: agent-care.pet}
       - {id: medicine, kind: outcome, name: 常驻核药与喂食, summary: 有宠时按实况检查，允许补货时缺药与其他物资一并采购。, concept: agent-care.medicine}
+      - {id: manuals, kind: outcome, name: 闲时检查指导书和消耗栏, summary: 按需换药或用点券扩格，两项默认关闭。, concept: agent-care.manuals}
       - {id: supply, kind: outcome, name: 监测库存和背包余量, summary: 只为允许的补货或清包需求出发，到店后逐项核对权限。, concept: agent-care.supply}
     transitions:
       - {from: login, to: pet}
       - {from: login, to: equipment}
       - {from: login, to: medicine}
+      - {from: login, to: manuals}
       - {from: login, to: supply}
+  - id: agent-care.manuals.flow
+    name: 闲时补药与消耗栏扩格
+    summary: 常驻主控每次只交接一笔。药量充足时留书，消耗栏紧张时另查扩格授权。
+    scenario: agent-care.manuals
+    startsAt: idle
+    steps:
+      - {id: idle, kind: decision, name: 角色空闲且能安全开窗吗？, summary: 已落地、全图无活怪和刷点，窗口和输入空闲。, notes: 不打断狩猎、跟随或补给，不为兑换专程回城。两项分别检查授权、未决记录和下次允许时间。}
+      - {id: room, kind: decision, name: 消耗栏还剩几格？, summary: 至多三格时先看能否扩格，不开书。}
+      - {id: needed, kind: decision, name: 已授权兑换且缺适用的药吗？, summary: 有书，且生命或法力上限不超过 600、对应储备不足。, notes: 每本各给十瓶白色药水和活力神水。每批一至十本，两种奖励药各自补后都不超过一百瓶。}
+      - {id: fit, kind: decision, name: 能容纳至少一份奖励吗？, summary: 合计三种药的占格，另查召回石和百宝券，消耗栏至少留四格。, notes: 先按其他栏和现金栏缩量，再看消耗栏。不能预借扣书后可能腾出的格子。}
+      - {id: expand, kind: decision, name: 今天还能获准扩格吗？, summary: 同时开启扩格和点券消费，当前容量至多 88 格，本日未自动购入。}
+      - {id: redeem, kind: action, name: 双击指导书，核对兑换份数和清单, summary: 放键并保存未决记录，输入本批数量。确认页不符不兑换。}
+      - {id: buy, kind: action, name: 按 6800 点券购买消耗栏 8 格, summary: 放键并保存未决记录，付款前复核授权、原容量、价格和余额。}
+      - {id: verify, kind: decision, name: 原角色的这笔操作结果明确吗？, summary: 换药核对扣书、五种物品和余额；扩格核对扣款、回图和容量。}
+      - {id: wait, kind: outcome, name: 暂不操作，继续监测, summary: 以后按最新库存和授权重新判断。}
+      - {id: later, kind: outcome, name: 五分钟后再判断该项, summary: 记录已兑换或明确拒绝，按实际库存重算。}
+      - {id: tomorrow, kind: outcome, name: 当天不再自动扩格, summary: 北京时间次日零点后才重新判断。}
+      - {id: pending, kind: outcome, name: 保留未决记录并暂停该项, summary: 重启或跨日都不重放，先核实实际库存和点券。}
+    transitions:
+      - {from: idle, when: 否, to: wait}
+      - {from: idle, when: 是, to: room}
+      - {from: room, when: 至多三格, to: expand}
+      - {from: room, when: 至少四格, to: needed}
+      - {from: needed, when: 否或本批会积压奖励药, to: wait}
+      - {from: needed, when: 是且还能补入奖励药, to: fit}
+      - {from: fit, when: 能, to: redeem}
+      - {from: fit, when: 仅消耗栏不足, to: expand}
+      - {from: fit, when: 其他栏或现金栏不足, to: wait}
+      - {from: expand, when: 是, to: buy}
+      - {from: expand, when: 否, to: wait}
+      - {from: redeem, to: verify}
+      - {from: buy, to: verify}
+      - {from: verify, when: 已兑换或明确拒绝, to: later}
+      - {from: verify, when: 已扩格, to: tomorrow}
+      - {from: verify, when: 结果不明, to: pending}
   - id: agent-care.pet.flow
     name: 登录时确认宠物出战｜决策规则
     summary: 每次登录核对出战；已持有时不重买。背包与保管箱都能确认没有宠物才开始首购。
@@ -230,7 +284,7 @@ flows:
         kind: action
         name: 重算全部药品、卷轴和食品缺口
         summary: 红蓝药各 4 组，通用卷保留 10、建议补至 20，有宠食品补至 200。
-        notes: 药品须满足等级且单次恢复至少达到对应上限的一半。同药兼用时合并目标，只扣一次库存。只备通用回城卷 2030000。食品 2120000 即便未触发预警也随其他物资一起补。
+        notes: 药品须满足等级且单次恢复至少达到对应上限的一半。奖励药达标且恢复量不低于拟购普通药时，先按红蓝用途分别抵扣。双恢复药合并目标后只扣一次原库存。只备通用回城卷 2030000。食品 2120000 即便未触发预警也随其他物资一起补。
       - id: ammo
         kind: action
         name: 按当前武器补适用弹药
