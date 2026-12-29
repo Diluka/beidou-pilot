@@ -20,6 +20,7 @@ class TickNpc(unittest.TestCase):
                     "BeiDouBridge::NativeKeyUnion nativeKeys",
                 ),
                 ("struct NativeDispatchScope {", "bool DeliverTickItem("),
+                ("bool RemoteInputActive() {", "bool TickScriptCenter() {"),
                 ("void ReleaseTickNpcButton(", "bool DeliverTickInput() {"),
             ):
                 pos = source.index(start)

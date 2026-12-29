@@ -300,7 +300,7 @@ class _Service:
                 raise
             if error.code == "script_center_rejected":
                 # 原生桥明确未发送选择，只复核并结束原页，关窗失败不覆盖拒绝原因。
-                self.close(page, verified=True)
+                self.close(page, verified=True, rejected_selection=True)
                 raise
             if error.code not in _UNCONFIRMED:
                 raise
@@ -446,16 +446,23 @@ class _Service:
                 break
         raise ClientError("reward_close_unconfirmed", "奖励结果窗口仍未关闭，未重发领取。")
 
-    def close(self, page: JsonObject, *, verified: bool = False) -> None:
+    def close(self, page: JsonObject, *, verified: bool = False, rejected_selection: bool = False) -> None:
         try:
             if self.result.get("reward") and page["dialog_type"] == 0:
                 self._close_reward_result(page)
                 return
-            self.click(page, button=1 if page["dialog_type"] == 0 else 2)
+            if rejected_selection:
+                # 传原生观察序号，不传坐标；桥在移动和按下前各复核这张菜单及结束按钮。
+                current = self._reward_layout(page, None, 2)
+                self.bridge.script_center("close", dialog_seq=cast(int, current.get("seq")))
+            else:
+                self.click(page, button=1 if page["dialog_type"] == 0 else 2)
             self.wait_page(page, closing=True)
         except ClientError as error:
             # 已有明确领取结论时，单独报告关窗失败，不让调用方误判为可以再领。
-            self.result.update(close_error=error.code)
+            # 选择与收尾可能都被拒绝。保留收尾的具体原因，区分远控让出与换页等情况。
+            reason = error.details.get("reason") if rejected_selection and error.code == "script_center_rejected" else None
+            self.result.update(close_error=reason or error.code)
             if not verified:
                 raise
 

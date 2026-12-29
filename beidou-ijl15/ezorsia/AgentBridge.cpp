@@ -1943,17 +1943,13 @@ bool PostScriptCenterClick(std::int32_t x, std::int32_t y, int step, HWND window
     case 0: {
         POINT point{x, y};
         if (ClientToScreen(window, &point)) SetCursorPos(point.x, point.y);
-        PostMessageA(window, WM_MOUSEMOVE, 0, static_cast<LPARAM>(pointer));
-        break;
+        return PostMessageA(window, WM_MOUSEMOVE, 0, static_cast<LPARAM>(pointer)) != FALSE;
     }
     case 1:
-        PostMessageA(window, WM_LBUTTONDOWN, MK_LBUTTON, static_cast<LPARAM>(pointer));
-        break;
+        return PostMessageA(window, WM_LBUTTONDOWN, MK_LBUTTON, static_cast<LPARAM>(pointer)) != FALSE;
     default:
-        PostMessageA(window, WM_LBUTTONUP, 0, static_cast<LPARAM>(pointer));
-        break;
+        return PostMessageA(window, WM_LBUTTONUP, 0, static_cast<LPARAM>(pointer)) != FALSE;
     }
-    return true;
 }
 
 void WriteScriptCenterResult(const BeiDouBridge::ScriptCenter::Request& request,
@@ -1970,38 +1966,82 @@ void WriteScriptCenterResult(const BeiDouBridge::ScriptCenter::Request& request,
     if (ok && resultClosed) MoveFileExA((prefix + ".tmp").c_str(), (prefix + ".json").c_str(), MOVEFILE_WRITE_THROUGH);
 }
 
+bool RemoteInputActive() {
+    // Each Wine container mounts just its own workbench at /work. Web atomically replaces this file.
+    HANDLE file = CreateFileA("Z:\\work\\bot\\remote-input", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return GetLastError() != ERROR_FILE_NOT_FOUND;
+    std::array<char, 24> bytes{};
+    DWORD size = 0;
+    const bool ok = ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &size, nullptr) != FALSE;
+    CloseHandle(file);
+    if (!ok || size == bytes.size()) return true;
+    if (size && bytes[size - 1] == '\n') --size;
+    std::uint64_t last = 0;
+    if (!BeiDouBridge::ScriptCenter::ParseUnsigned(std::string(bytes.data(), size), UINT64_MAX, last)) return true;
+    const auto now = UnixMilliseconds() / 1000;
+    return last > now || now - last < 15;
+}
+
+struct PendingScriptCenterClick {
+    bool active = false;
+    BeiDouBridge::ScriptCenter::Request request;
+    int step = 0;
+    std::uint64_t nextAt = 0;
+    HWND window = nullptr;
+    std::string menu;
+
+    void Advance(std::uint64_t now) {
+        using BeiDouBridge::ScriptCenter::Status;
+        if (now < nextAt) return;
+        const auto finish = [&](Status status, const char* reason) {
+            active = false;
+            WriteScriptCenterResult(request, {status, reason});
+        };
+        const auto current = FindClientGameWindow();
+        if (step == 2) {
+            // Down was posted: never classify a late or failed release as an unsent click.
+            const bool released = PostScriptCenterClick(request.x, request.y, step, window);
+            if (!released || current != window || Expired(request, UnixMilliseconds()))
+                return finish(Status::Unknown, "script_center_release_unconfirmed");
+            return finish(Status::Sent, "script_center_click_sent");
+        }
+        if (!current || (window && current != window))
+            return finish(Status::Rejected, "script_center_window_unavailable");
+        if (request.action == BeiDouBridge::ScriptCenter::Action::Close) {
+            if (request.scene != sceneGeneration || !previousState.characterKnown
+                || previousState.character.id != request.character || !NativeShopLifecycleInputIdle(previousState))
+                return finish(Status::Rejected, "script_center_state_changed");
+            MapleControl::Action close;
+            close.kind = MapleControl::ActionKind::NpcReply;
+            close.npcId = 9900001;
+            close.npcReply = MapleControl::NpcReply::Close;
+            close.npcClosePage = menu;
+            BeiDouBridge::NativeTickNpc::Target target;
+            if (const auto reason = BeiDouBridge::NativeTickNpc::Resolve(
+                    close, previousState, NativeObservation::Collect("dialog").data, {}, target))
+                return finish(Status::Rejected, reason);
+            if (RemoteInputActive()) return finish(Status::Rejected, "remote_input");
+            request.x = target.x;
+            request.y = target.y;
+        }
+        if (Expired(request, UnixMilliseconds())) return finish(Status::Rejected, "script_center_expired");
+        window = current;
+        if (!PostScriptCenterClick(request.x, request.y, step, window))
+            return finish(Status::Rejected, "script_center_window_unavailable");
+        ++step;
+        nextAt = now + 50;
+    }
+};
+
+NativeObservation::ScriptCenterMenu scriptCenterMenu;
+
 bool TickScriptCenter() {
     using namespace BeiDouBridge::ScriptCenter;
 
-    struct PendingClick {
-        bool active = false;
-        Request request;
-        int step = 0;
-        std::uint64_t nextAt = 0;
-    };
-
-    static PendingClick pending;
-    const auto now = GetTickCount64();
+    static PendingScriptCenterClick pending;
     if (pending.active) {
-        // Deliver one window message per update so the client UI consumes move, down and
-        // up on separate frames. A same-frame burst was not picked up by the dialog.
-        if (now < pending.nextAt) return true;
-        if (Expired(pending.request, UnixMilliseconds())) {
-            WriteScriptCenterResult(pending.request, {Status::Rejected, "script_center_expired"});
-            pending.active = false;
-            return true;
-        }
-        if (!PostScriptCenterClick(pending.request.x, pending.request.y, pending.step)) {
-            WriteScriptCenterResult(pending.request, {Status::Rejected, "script_center_window_unavailable"});
-            pending.active = false;
-            return true;
-        }
-        ++pending.step;
-        pending.nextAt = now + 50;
-        if (pending.step > 2) {
-            WriteScriptCenterResult(pending.request, {Status::Sent, "script_center_click_sent"});
-            pending.active = false;
-        }
+        pending.Advance(GetTickCount64());
         return true;
     }
     const std::string path = directory + "\\script-center-action.txt";
@@ -2044,10 +2084,14 @@ bool TickScriptCenter() {
                 if (claimed.action == Action::TalkMore && native.user == 0)
                     return Result{Status::Rejected, "script_center_user_unavailable"};
                 invocationStarted = true;
-                if (claimed.action == Action::Click) {
+                if (claimed.action == Action::Click || claimed.action == Action::Close) {
+                    pending = {};
+                    if (claimed.action == Action::Close) {
+                        pending.menu = scriptCenterMenu.Bind(claimed.scene, claimed.dialogSequence);
+                        if (pending.menu.empty()) return Result{Status::Rejected, "script_center_menu_changed"};
+                    }
                     pending.active = true;
                     pending.request = claimed;
-                    pending.step = 0;
                     pending.nextAt = GetTickCount64();
                     return Result{Status::Unknown, "script_center_click_armed"};
                 }
@@ -2229,7 +2273,8 @@ bool TickWin32Input(const NativeNpcTalkAdmission* modal = nullptr) {
             }
         }
         if (!PostScriptCenterClick(pending.request.x, pending.request.y, pending.step, pending.dialogWindow)) {
-            WriteWin32InputResult(pending.request, {Status::Rejected, "win32_input_window_unavailable"});
+            WriteWin32InputResult(pending.request, {pending.step == 2 ? Status::Unknown : Status::Rejected,
+                                                    "win32_input_window_unavailable"});
             pending.active = false;
             return true;
         }
@@ -3728,6 +3773,7 @@ bool DeliverTickNpc() {
     if (request.kind == ActionKind::NpcReply) {
         const auto window = FindClientGameWindow();
         if (!window || (tickReplyWindow && window != tickReplyWindow)) return reject("npc_window_changed");
+        if (request.npcReply == MapleControl::NpcReply::Close && RemoteInputActive()) return reject("remote_input");
         if (!tickReplyWindow) {
             PostScriptCenterClick(target.x, target.y, 0, window);
             tickReplyWindow = window;
@@ -4169,7 +4215,7 @@ void Tick() {
         commandReason = "stopped";
         stopCommand = false;
     }
-    NativeObservation::Tick(directory, instanceId, runId, sceneGeneration, sequence, sceneDataRoot);
+    NativeObservation::Tick(directory, instanceId, runId, sceneGeneration, sequence, sceneDataRoot, scriptCenterMenu);
     BeiDouBridge::LoginAction::Tick(directory, instanceId, runId);
     if (!nativeShopLaneBusy && !tickNpcInvoking && !tickReplyRelease.window) {
         const bool npcTalkClaimed = TickNativeNpcTalk();

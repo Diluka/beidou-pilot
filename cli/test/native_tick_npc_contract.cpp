@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#include "NativeObservation.h"
 #include "NativeShopLifecycleProtocol.h"
 #include "NativeTickInput.h"
 #include "NativeTickNpc.h"
+#include "ScriptCenterProtocol.h"
 
 #include <cassert>
 
@@ -9,9 +11,13 @@ namespace {
 using namespace BeiDouBridge::NativeTickNpc;
 using HWND = int*;
 int window;
+HWND currentWindow = &window;
+bool postOk = true;
 std::uint64_t nowMs = 0, sequence = 1;
 bool nativeShopLaneBusy = false;
 State scene;
+State& previousState = scene;
+std::uint64_t sceneGeneration = 3;
 Value page;
 BeiDouBridge::NativeTickAction transactionInput;
 std::vector<int> clicks;
@@ -46,6 +52,8 @@ bool TickTransactionIdentityMatches(State* live) {
 }
 
 namespace NativeObservation {
+using ::NativeObservation::ScriptCenterMenu;
+
 MapleControl::Observation Collect(const std::string& domain) {
     assert(domain == "dialog");
     return {"ok", page, {}};
@@ -53,13 +61,51 @@ MapleControl::Observation Collect(const std::string& domain) {
 }
 
 HWND FindClientGameWindow() {
-    return &window;
+    return currentWindow;
 }
 
 bool PostScriptCenterClick(int x, int y, int step, HWND hwnd) {
     assert(x == 225 && y == 110 && hwnd == &window);
     clicks.push_back(step);
+    return postOk;
+}
+
+namespace Center = BeiDouBridge::ScriptCenter;
+Center::Result receipt;
+
+void WriteScriptCenterResult(const Center::Request&, const Center::Result& result) {
+    receipt = result;
+}
+
+using DWORD = unsigned int;
+using HANDLE = int;
+constexpr int INVALID_HANDLE_VALUE = -1, ERROR_FILE_NOT_FOUND = 2, GENERIC_READ = 1, FILE_SHARE_READ = 1,
+              FILE_SHARE_DELETE = 4, OPEN_EXISTING = 3, FILE_ATTRIBUTE_NORMAL = 128, FALSE = 0;
+std::string remoteInput;
+int readError = ERROR_FILE_NOT_FOUND;
+
+HANDLE CreateFileA(const std::string& path, int, int, std::nullptr_t, int, int, std::nullptr_t) {
+    assert(path == "Z:\\work\\bot\\remote-input");
+    return readError ? INVALID_HANDLE_VALUE : 1;
+}
+
+int GetLastError() {
+    return readError;
+}
+
+bool ReadFile(HANDLE, char* bytes, DWORD limit, DWORD* size, std::nullptr_t) {
+    *size = static_cast<DWORD>(remoteInput.copy(bytes, limit));
     return true;
+}
+
+void CloseHandle(HANDLE) {}
+
+std::uint64_t UnixMilliseconds() {
+    return 100000;
+}
+
+bool NativeShopLifecycleInputIdle(const State& live) {
+    return live.actionIdle == MapleControl::Fact::True;
 }
 
 bool NativeShopInputIdle(const State& live) {
@@ -193,6 +239,72 @@ void nativeNpcTalk(void*, NativeNpcReference) {
     assert(Resolve(reply, scene, page, tickConversation, target));
 }
 
+void ScriptCenterClick() {
+    assert(!RemoteInputActive());
+    readError = 5;
+    assert(RemoteInputActive());
+    readError = 0;
+    for (const auto* stamp : {"", "bad", "86\n", "100\n", "101\n"}) {
+        remoteInput = stamp;
+        assert(RemoteInputActive());
+    }
+    remoteInput = "85\n";
+    assert(!RemoteInputActive());
+    scene.characterKnown = true;
+    scene.character.id = 42;
+    const auto menu = page;
+    PendingScriptCenterClick initial;
+    initial.active = true;
+    initial.request.action = Center::Action::Close;
+    initial.request.character = 42;
+    initial.request.scene = sceneGeneration;
+    initial.request.deadlineMs = UnixMilliseconds() + 1000;
+    scriptCenterMenu.Observe("dialog", NativeObservation::Collect("dialog"), sceneGeneration, 47);
+    scriptCenterMenu.Observe("shop", {}, sceneGeneration, 48);
+    assert(scriptCenterMenu.Bind(sceneGeneration + 1, 47).empty()
+           && scriptCenterMenu.Bind(sceneGeneration, 48).empty());
+    initial.menu = scriptCenterMenu.Bind(sceneGeneration, 47);
+    assert(!initial.menu.empty());
+    scriptCenterMenu.Observe("dialog", {"unavailable", {}, {}}, sceneGeneration, 49);
+    assert(scriptCenterMenu.Bind(sceneGeneration, 47).empty() && scriptCenterMenu.Bind(sceneGeneration, 49).empty());
+    for (int change = 0; change < 3; ++change) {
+        auto pending = initial;
+        clicks.clear();
+        pending.Advance(0);
+        assert(pending.active && clicks == std::vector<int>{0});
+        if (change == 0) page["lines"] = Value::Array({"replacement"});
+        if (change == 1) remoteInput = "100\n";
+        if (change == 2) pending.request.deadlineMs = UnixMilliseconds();
+        pending.Advance(50);
+        assert(!pending.active && receipt.status == Center::Status::Rejected && clicks.size() == 1);
+        page = menu;
+        remoteInput = "85\n";
+    }
+    for (int change = 0; change < 5; ++change) {
+        auto pending = initial;
+        if (change != 0) {
+            pending.request.action = Center::Action::Click;
+            pending.request.x = 225;
+            pending.request.y = 110;
+            remoteInput = "100\n"; // Existing business clicks do not use the cleanup guard.
+        }
+        clicks.clear();
+        pending.Advance(0);
+        pending.Advance(50);
+        assert(pending.active && clicks == std::vector<int>({0, 1}));
+        remoteInput = "100\n";
+        if (change == 1) pending.request.deadlineMs = UnixMilliseconds();
+        if (change == 2) currentWindow = nullptr;
+        if (change == 3) postOk = false;
+        pending.Advance(100);
+        assert(!pending.active && clicks == std::vector<int>({0, 1, 2}));
+        assert(receipt.status == (change == 0 || change == 4 ? Center::Status::Sent : Center::Status::Unknown));
+        currentWindow = &window;
+        postOk = true;
+    }
+    readError = ERROR_FILE_NOT_FOUND;
+}
+
 void CloseDialog() {
     scene.mapId = 100000000;
     auto end = Value::Object({{"control_id", 2},
@@ -308,6 +420,19 @@ void CloseDialog() {
     }
     const auto original = page;
     const auto answered = tickConversation.answered;
+    ScriptCenterClick();
+    clicks.clear();
+    assert(!Resolve(close, scene, page, tickConversation, tickNpcTarget));
+    assert(transactionInput.SetIntent(close, 10));
+    assert(DeliverTickNpc() && clicks == std::vector<int>{0});
+    readError = 0;
+    remoteInput = "100\n";
+    nowMs += 50;
+    assert(DeliverTickNpc() && !transactionInput.Result().dispatched
+           && transactionInput.Result().reason == "remote_input");
+    assert(clicks.size() == 1 && !tickReplyRelease.window);
+    transactionInput.ReleaseAction();
+    readError = ERROR_FILE_NOT_FOUND;
     clicks.clear();
     for (int attempt = 0; attempt < 4; ++attempt) {
         page = original;

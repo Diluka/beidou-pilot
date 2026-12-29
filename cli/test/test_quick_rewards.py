@@ -300,6 +300,7 @@ class TestQuickRewards(QuickServiceCase):
             with self.subTest(clicks=clicks):
                 self.commands.clear()
                 self.dialog = CLOSED
+                pages[-1]["seq"] = 47
                 self.pages = [*pages, self.reject_selection, CLOSED]
                 request = str(len(pages)) * 32
                 result = claim_online(self.backend, tier=30, request_id=request)
@@ -308,15 +309,25 @@ class TestQuickRewards(QuickServiceCase):
                 self.assertNotIn("close_error", result)
                 self.assertEqual(self.dialog, CLOSED)
                 self.assertEqual(claim_online(self.backend, tier=30, request_id=request)["status"], "duplicate")
-                self.assertEqual(self.commands[1:], [*clicks, ("click", 70, 190)])
+                self.assertEqual(self.commands[1:], [*clicks, ("close", 47, None)])
 
     def test_rejected_online_link_keeps_reason_when_close_unconfirmed(self):
-        self.pages = [home(1200, 300), self.reject_selection, home(1200, 300)]
+        self.pages = [{**home(1200, 300), "seq": 48}, self.reject_selection, home(1200, 300)]
         result = claim_online(self.backend, tier=30)
         self.assertEqual((result["status"], result["reason"]), ("rejected", "script_center_rejected"))
         self.assertEqual((result["message"], result["details"]), ("未发送选择。", {"step": "select"}))
         self.assertEqual(result["close_error"], "page_not_confirmed")
-        self.assertEqual(self.commands[1:], [("click", 40, 60), ("click", 70, 190)])
+        self.assertEqual(self.commands[1:], [("click", 40, 60), ("close", 48, None)])
+
+    def test_rejected_online_link_reports_active_operator_separately(self):
+        def remote():
+            raise ClientError("script_center_rejected", "远控中。", {"reason": "remote_input"})
+
+        self.pages = [{**home(1200, 300), "seq": 49}, self.reject_selection, remote]
+        result = claim_online(self.backend, tier=30)
+        self.assertEqual((result["reason"], result["close_error"]), ("script_center_rejected", "remote_input"))
+        self.assertFalse(result["reward_submitted"])
+        self.assertEqual(self.commands[1:], [("click", 40, 60), ("close", 49, None)])
 
     def test_rejected_online_link_never_ends_changed_or_blocked_page(self):
         for after, reason in (

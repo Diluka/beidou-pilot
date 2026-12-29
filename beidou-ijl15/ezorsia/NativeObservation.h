@@ -72,10 +72,31 @@ bool CashShopWindowPresent();
 Value Notifications();
 void PollNotifications(MapleControl::EventTransport& events, const MapleControl::State& state);
 MapleControl::Observation Collect(const std::string& domain);
+
+// Only CLI dialog reads replace this reference, not tick samples or shop checks.
+struct ScriptCenterMenu {
+    std::uint64_t scene = 0, sequence = 0;
+    std::string page;
+
+    void Observe(const std::string& domain, const MapleControl::Observation& sample, std::uint64_t generation,
+                 std::uint64_t seq) {
+        if (domain != "dialog") return;
+        *this = {};
+        if (sample.status != "ok") return;
+        auto dialog = sample.data;
+        if (dialog["npc_id"].Number() == 9900001 && dialog["dialog_type"].Number() == 4)
+            *this = {generation, seq, MapleControl::NpcClosePage(dialog)};
+    }
+
+    std::string Bind(std::uint64_t generation, std::uint64_t seq) const {
+        return generation == scene && seq == sequence ? page : std::string{};
+    }
+};
+
 // Local read-only world-map route query; the returned model never enters Lua.
 MapleControl::Observation WorldRoute(const std::string& dataRoot, std::int64_t start, std::int64_t goal);
 
 // Separate read-only request lane; it never replaces a running action/script request.
 void Tick(const std::string& directory, const std::string& instance, const std::string& run, std::uint64_t generation,
-          std::uint64_t sequence, const std::string& dataRoot);
+          std::uint64_t sequence, const std::string& dataRoot, ScriptCenterMenu& menu);
 }
