@@ -234,10 +234,6 @@ bool ReadString(const unsigned char* data, std::size_t size, std::size_t& offset
     return true;
 }
 
-bool SendWhisper(const std::string& target, const std::string& message) {
-    return NativeChatQueue::Enqueue(NativeChatQueue::Channel::Whisper, message, target);
-}
-
 std::string ReadFileText(const std::string& path) {
     HANDLE file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -670,11 +666,12 @@ MapleControl::Value SentChat() {
     return inbox.Sent();
 }
 
-void OnChatSent(NativeChatQueue::Channel channel, const std::string& cp936Target, const std::string& cp936Text) {
+void OnChatSent(NativeChatQueue::Channel channel, const std::string& cp936Target, const std::string& cp936Text,
+                const MapleControl::ChatMetadata& meta) {
     const auto created = NowMilliseconds();
     const auto generation = channel == NativeChatQueue::Channel::Party ? NativeParty::Generation() : 0;
     if (inbox.RecordSent(channel, GbkToUtf8(cp936Target), GbkToUtf8(cp936Text), NextChatId(created), created,
-                         generation)
+                         generation, meta)
         == Inbox::Delivery::DroppedOldest)
         AppendLog(Timestamp() + " chat sent queue full: oldest message dropped");
 }
@@ -696,7 +693,8 @@ MapleControl::Value ChatInfo() {
     return info;
 }
 
-bool SendChat(const std::string& target, const std::string& text, std::string& error) {
+bool SendChat(const std::string& target, const std::string& text, const MapleControl::ChatMetadata& meta,
+              std::string& error) {
     const auto name = Utf8ToGbk(target);
     const auto body = Utf8ToGbk(text);
     if (GbkToUtf8(name) != target || GbkToUtf8(body) != text) {
@@ -710,10 +708,11 @@ bool SendChat(const std::string& target, const std::string& text, std::string& e
     // The server broadcasts to the roster at dispatch, not at enqueue. Never carry a queued line into a new roster.
     if (target.empty()) {
         const auto generation = NativeParty::Generation();
-        if (NativeChatQueue::Enqueue(NativeChatQueue::Channel::Party, body, {},
-                                     [generation]() { return NativeParty::Generation() == generation; }))
+        if (NativeChatQueue::Enqueue(
+                NativeChatQueue::Channel::Party, body, {},
+                [generation]() { return NativeParty::Generation() == generation; }, {}, meta))
             return true;
-    } else if (SendWhisper(name, body)) {
+    } else if (NativeChatQueue::Enqueue(NativeChatQueue::Channel::Whisper, body, name, {}, {}, meta)) {
         return true;
     }
     error = "chat_queue_full";

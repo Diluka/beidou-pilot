@@ -64,8 +64,41 @@ scene.players_complete = false
 local ok, status = plugin.main(worker)
 assert(ok == true and status.phase == "entering")
 scene.players_complete = true
-ok, status = plugin.main(worker)
-assert(ok == true and status.phase == "question")
+-- 在场发言由主控识别，再由执行会话按本局名册、场景和角色消费。
+do
+    local kpq = require("lib.agent.kpq")
+    local events = {}
+    local original = ctx.events
+    ctx.events = {
+        publish = function(topic, value)
+            for _, v in pairs(value) do assert(type(v) ~= "table", "事件只支持浅层字段") end
+            events[#events + 1] = {source = "main", topic = topic, value = value}
+        end,
+        poll = function() return {events = events} end,
+    }
+    worker.events = ctx.events
+    local function forward(sender, text)
+        return kpq.forward(ctx, state, {sender = sender, text = text})
+    end
+    for _, text in ipairs({
+        "废都的优惠券怎么换通行证？", "优惠券收齐了，下一步呢？", "通行证已落地，队长请捡。",
+        "队长，请到克鲁特身边站好，我把通行证交给你。", "大家站稳了，请队长双击克鲁特检查。",
+        "废都第2次检查，站位不对，换一组。", "我已到克鲁特身边，带了11张通行证。",
+    }) do assert(forward("队友", text) == false) end
+    assert(#events == 0)
+    assert(forward("队长", "这局废都我来自动带队，大家按题收券。"))
+    assert(forward("队友", "优惠券收齐了，我继续帮忙。"))
+    assert(forward("队友", "我已到克鲁特身边，带了1张通行证。"))
+    assert(forward("队友", "通行证已经由队长捡起。"))
+    assert(forward("外人", "我已到克鲁特身边，带了10张通行证。"))
+    assert(#events == 5)
+    ok, status = plugin.main(worker)
+    assert(ok == true and status.phase == "question")
+    local q = worker.state.q
+    assert(q.bot_leader and q.ready[33] and q.gathered[33] == 1 and q.received[33])
+    assert(next(q.gathered) == 33 and not next(q.gathered, 33))
+    ctx.events, worker.events = original, original
+end
 -- 交证后玩家已开门，不能等到下一次交接才把事务槽让给走门。
 local released, moved = false, false
 ctx.game.player.stop = function(scope) released = scope == "owned"; return true end
@@ -174,7 +207,11 @@ local function signup()
 end
 assert(not signup())
 local sent = {}
-ctx.chat.party = function(text) sent[#sent + 1] = text; return true end
+ctx.chat.party = function(text, meta)
+    assert(meta.source == "coordination")
+    sent[#sent + 1] = text
+    return true
+end
 local function message(sender, text)
     chat = {{channel = "party", sender = sender, text = text}}
     tick()
@@ -201,6 +238,12 @@ message("队友", ready)
 assert(not state.kpq.session.session_id)
 message("队长", ready)
 assert(state.kpq.session.session_id)
+local notice = "通行证已落地，队长请捡。"
+local session = sessions[state.kpq.session.session_id]
+session.accepted_return_reason = {map_id = w.map_id, say = notice, number = 1}
+tick()
+assert(sent[3] == notice and state.kpq.binding.ack == 1)
+session.accepted_return_reason = nil
 -- 机器人队长在名册中排第二位，也必须等最后一名队员离场。前人未过门时超时停手。
 worker.tick.script_id = state.kpq.session.session_id
 local peers = scene.players

@@ -1,18 +1,7 @@
 local positions = require("lib.kpq.positions")
+local combinations = require("lib.kpq.combinations")
+local protocol = require("lib.kpq.protocol")
 local M = {}
-
--- 每行枚举全部三选组合，数字从左到右是三人的站位，换题尽量只动一人。
--- 三人时末位给队长：优先靠克鲁特，减少队长在检查间换位。没有预设正确答案。
-local routes = {
-    [103000801] = { 234, 134, 124, 123 },
-    [103000802] = { 123, 143, 243, 253, 153, 453, 154, 254, 214, 152 },
-    [103000803] = { 456, 356, 346, 246, 256, 236, 136, 156, 146, 126, 123, 143, 153, 253, 243, 453, 245, 145, 125, 124 },
-}
-local names = {
-    [103000801] = { "左下绳", "左上绳", "右上绳", "右下绳" },
-    [103000802] = { "左侧平台", "中下平台", "右侧平台", "右上平台", "左上平台" },
-    [103000803] = { "顶层木桶", "中层左桶", "中层右桶", "底层左桶", "底层中桶", "底层右桶" },
-}
 
 local function choose(route, tried, anchor)
     local first
@@ -40,12 +29,7 @@ local function assign(s, q, group, anchor)
     s.ready, s.prompt = nil, nil
 end
 
--- 通报实际排除的组合，而非让各端按自己的站稳时间各换一题。地点名称同时区分关卡。
-local function describe(map, group)
-    local labels = names[map]
-    return table.concat({ labels[group // 100], labels[group // 10 % 10], labels[group % 10] }, "、")
-end
-
+-- 通报实际排除的组合，而非让各端按自己的站稳时间各换一题。
 local function result(s, q, map, commander, mine, ready)
     local wrong = q.wrong > s.wrong
     local checked = not q.is_leader or s.checked == s.wrong
@@ -55,22 +39,18 @@ local function result(s, q, map, commander, mine, ready)
     if q.clear then return end
     if mine then
         if not wrong or not ready or not checked then return end
-        q.say(("废都第%d次检查，%s不对，换一组。"):format(q.wrong, describe(map, s.group)))
+        q.say(protocol.wrong:format(q.wrong, combinations.describe(map, s.group)))
         s.tried[s.group] = true
     else
         for _, msg in ipairs(q.messages) do
-            if msg.id == commander then
-                local n, places = msg.text:match("^废都第(%d+)次检查，(.+)不对，换一组。$")
-                if n then
-                    for _, group in ipairs(routes[map]) do
-                        if not s.tried[group] and describe(map, group) == places then s.pending[group] = tonumber(n) end
-                    end
-                end
+            local signal = msg.signal
+            if msg.id == commander and signal.kind == "wrong" and signal.map == map and not s.tried[signal.group] then
+                s.pending[signal.group] = signal.number
             end
         end
         -- 队聊与现场特效没有先后保证；单看队聊不能推进，也不能代替开门特效。
         for group, n in pairs(s.pending) do
-            if n > 0 and n <= q.wrong then
+            if n <= q.wrong then
                 s.tried[group], s.pending[group] = true, nil
             end
         end
@@ -161,7 +141,7 @@ function M.step(ctx, s, q)
         return
     end
     if not s.group or (anchor ~= 0 and anchor ~= s.anchor) then
-        local group = choose(routes[map], s.tried, anchor)
+        local group = choose(combinations.routes[map], s.tried, anchor)
         if not group then return "failed", "puzzle_combinations_exhausted" end
         assign(s, q, group, anchor)
         ready = false
@@ -173,7 +153,7 @@ function M.step(ctx, s, q)
     if reason then return "failed", reason end
     if speaker and q.all and not s.hint and spot ~= s.targets[q.leader] then
         if #q.crew == 2 then
-            local where = names[map][s.targets[q.leader]]
+            local where = combinations.names[map][s.targets[q.leader]]
             q.say(
                 s.changed and "队长，请换到" .. where .. "，我们配合你。"
                     or "队长，先找克鲁特领题，再请到" .. where .. "。"

@@ -561,7 +561,10 @@ export default function Dashboard() {
               {controllerStatus(selectedStatus?.bot ?? null)}
             </span>}
           </div>
-          <button className="ghost" onClick={() => void refreshStatus()} disabled={!selected}>刷新状态</button>
+          <div className="workspace-title">
+            <a className="log-link" href={`/llm-logs/${environment}`} target="_blank" rel="noreferrer">LLM 日志 ↗</a>
+            <button className="ghost" onClick={() => void refreshStatus()} disabled={!selected}>刷新状态</button>
+          </div>
         </header>
 
         {error && <div className="error-banner dismissible">{error}<button onClick={() => setError("")}>×</button></div>}

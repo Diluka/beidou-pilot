@@ -1,5 +1,6 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local handoff = require("lib.kpq.handoff")
+local parse = require("lib.kpq.protocol").parse
 
 local first, last, captain = 103000800, 103000804, 16
 local function object(id, landed, x)
@@ -143,9 +144,9 @@ local function party(map, counts)
             assert(not leader.tick())
             local line = leader.lines[#leader.lines]
             assert(line:find(sender.g.character.name, 1, true))
-            sender.q.messages = { { id = 27, text = line } }
+            sender.q.messages = { { id = 27, signal = parse(line) } }
             assert(not sender.tick() and not sender.tick() and sender.drops == 0)
-            sender.q.messages = { { id = captain, text = line } }
+            sender.q.messages = { { id = captain, signal = parse(line) } }
             sender.q.gathered = { [id] = counts[id] }
             assert(not sender.tick() and sender.drops == 0)
             sender.q.gathered = counts
@@ -155,7 +156,7 @@ local function party(map, counts)
             assert(not sender.tick() and #sender.lines == 1)
             leader.g.scene.drops = { object(id + 90, false) }
             local before = leader.pickups
-            q.messages = { { id = id, text = sender.lines[1] } }
+            q.messages = { { id = id, signal = parse(sender.lines[1]) } }
             assert(not leader.tick() and leader.pickups == before)
             leader.g.scene.drops[1].landed = true
             assert(not leader.tick() and leader.pickups == before + 1 and leader.held)
@@ -231,14 +232,14 @@ do
     local f = fixture(captain, first, { [3] = 1, [27] = 1, [16] = 0 }, true)
     assert(not f.tick())
     f.g.scene.drops = { object(44, true) }
-    f.q.messages = { { id = 27, text = "通行证已落地，队长请捡第44号物品。" } }
+    f.q.messages = { { id = 27, signal = parse("通行证已落地，队长请捡第44号物品。") } }
     assert(not f.tick() and f.pickups == 0)
-    f.q.messages = { { id = 3, text = "通行证已落地，队长请捡第45号物品。" } }
+    f.q.messages = { { id = 3, signal = parse("通行证已落地，队长请捡第45号物品。") } }
     assert(f.tick() == "failed" and f.pickups == 0)
     f = fixture(captain, last, { [3] = 6, [27] = 0, [16] = 4 }, true)
     assert(not f.tick())
     f.g.scene.drops = { object(44, true) }
-    f.q.messages = { { id = 3, text = "通行证已落地，队长请捡第44号物品。" } }
+    f.q.messages = { { id = 3, signal = parse("通行证已落地，队长请捡第44号物品。") } }
     assert(not f.tick() and f.pickups == 1)
     f.q.passes, f.q.received[3] = 10, true
     f.pick(45)

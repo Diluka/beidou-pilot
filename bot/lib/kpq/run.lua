@@ -5,11 +5,9 @@ local final = require("lib.kpq.final")
 local handoff = require("lib.kpq.handoff")
 local puzzle = require("lib.kpq.puzzle")
 local prize = require("lib.kpq.prize")
+local protocol = require("lib.kpq.protocol")
 local M = {}
 local city, start, last, bonus, exit = 103000000, 103000800, 103000804, 103000805, 103000890
-local leading = "这局废都我来自动带队，大家按题收券。"
-local ready = "优惠券收齐了，我继续帮忙。"
-local delivered = "通行证已经由队长捡起。"
 
 local function scene(ctx, s, b)
     local c, w = ctx.game.character, ctx.game.world
@@ -87,17 +85,17 @@ local function messages(ctx, s, q)
     q.messages = q.messages or {}
     for _, e in ipairs(batch and batch.events or {}) do
         if e.source == s.controller and e.topic == "kpq.party" and e.value.scene == q.scene then
-            local id, text = q.names[e.value.sender], e.value.text
+            local signal = e.value
+            local id = q.names[signal.sender]
             if id then
-                q.messages[#q.messages + 1] = {id = id, text = text}
-                if q.map == start and text == leading and id == q.leader then s.bot_leader = true end
-                if id ~= q.leader and text == ready then q.ready[id] = true end
-                local n = tonumber(text:match("^我已到克鲁特身边，带了(%d+)张通行证。$"))
-                if n and n <= 10 and not q.gathered[id] then
-                    q.gathered[id] = n
+                q.messages[#q.messages + 1] = {id = id, signal = signal}
+                if q.map == start and signal.kind == "leading" and id == q.leader then s.bot_leader = true end
+                if id ~= q.leader and signal.kind == "ready" then q.ready[id] = true end
+                if signal.kind == "gather" and not q.gathered[id] then
+                    q.gathered[id] = signal.count
                     if id == q.leader then s.bot_leader = true end
                 end
-                if text == delivered and id ~= q.leader and q.gathered[id] then q.received[id] = true end
+                if signal.kind == "delivered" and id ~= q.leader and q.gathered[id] then q.received[id] = true end
             end
         end
     end
@@ -146,12 +144,12 @@ local function combat(ctx, q)
         local status, why = module.step(ctx, q.stage, q)
         if q.collected and not q.ready[id] and not q.is_leader then
             q.ready[id] = true
-            q.say(ready)
+            q.say(protocol.ready)
         end
         if status ~= "gathered" then return status, why end
         if not q.passes then return end
         q.gathered[id] = q.passes
-        q.say(("我已到克鲁特身边，带了%d张通行证。"):format(q.passes))
+        q.say(protocol.gather:format(q.passes))
     end
     if q.received[id] then q.phase = "wait_clear"; return end
     local result, why = handoff.step(ctx, q.transfer, q)
@@ -162,7 +160,7 @@ local function combat(ctx, q)
     elseif result == "delivered" then
         ctx.game.player.stop("owned")
         q.received[id] = true
-        if q.gathered[id] > 0 then q.say(delivered) end
+        if q.gathered[id] > 0 then q.say(protocol.delivered) end
     end
 end
 
@@ -216,7 +214,7 @@ local function advance(ctx, s, q)
         if q.wait_gate and ctx.tick.time - q.opened > 60 then return "failed", "gate_queue_timeout" end
     end
     if q.map == start and q.is_leader and not q.announced and ctx.tick.time - q.start > 3 then
-        q.say(leading)
+        q.say(protocol.leading)
         q.announced = true
     end
     if q.map == start or q.map == last then return combat(ctx, q) end

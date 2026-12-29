@@ -2906,6 +2906,7 @@ void ChatSessions() {
         Value receipts = Value::Array();
         int polls = 0, drops = 0, sentReads = 0;
         std::vector<std::pair<std::string, std::string>> sent;
+        std::vector<MapleControl::ChatMetadata> metadata;
         std::vector<std::uint32_t> channels;
 
         Value PollChat() override {
@@ -2928,9 +2929,11 @@ void ChatSessions() {
             return Value::Object({{"map_name", "村庄"}, {"channel", 3}, {"exp_required", 1000}});
         }
 
-        bool SendChat(const std::string& target, const std::string& text, std::string& error) override {
+        bool SendChat(const std::string& target, const std::string& text, const MapleControl::ChatMetadata& meta,
+                      std::string& error) override {
             sent.emplace_back(target, text);
-            if (sent.size() <= 2) return true;
+            metadata.push_back(meta);
+            if (sent.size() <= 4) return true;
             error = "queue_full";
             return false;
         }
@@ -2968,6 +2971,7 @@ void ChatSessions() {
             assert(batch[1].bytes == 4 and batch[1].created_ms == 1800000000123 and batch[2].channel == "whisper")
             local receipts = assert(chat.sent())
             assert(#receipts == 1 and receipts[1].target == "队友" and receipts[1].text == "收到")
+            assert(receipts[1].source == "director" and receipts[1].reply_to == "chat_123")
             assert(#chat.sent() == 0)
             assert(#chat.poll() == 0)
         end
@@ -2988,6 +2992,8 @@ void ChatSessions() {
         assert(info.map_name == "村庄" and info.channel == 3 and info.exp_required == 1000)
         assert(chat.whisper("队友", "收到"))
         assert(chat.party("就绪"))
+        assert(chat.whisper("队友", "收到", {source="director", reply_to="chat_123"}))
+        assert(chat.party("就绪", {source=string.rep("Z", 32), reply_to=string.rep("a_.-", 32)}))
         local ok, reason = chat.party("失败")
         assert(ok == false and reason == "queue_full")
         assert(chat.change_channel(1) and chat.change_channel(20))
@@ -3005,7 +3011,8 @@ void ChatSessions() {
                                     {"bytes", 4},
                                     {"created_ms", 1800000000123LL}}));
     native.inbox.Add(Value::Object({{"id", "a"}, {"channel", "whisper"}}));
-    native.receipts.Add(Value::Object({{"target", "队友"}, {"text", "收到"}}));
+    native.receipts.Add(
+        Value::Object({{"target", "队友"}, {"text", "收到"}, {"source", "director"}, {"reply_to", "chat_123"}}));
     Step(native, runtime);
     StatusIs(runtime, "receiver", "running");
     StatusIs(runtime, "sender", "running");
@@ -3018,9 +3025,16 @@ void ChatSessions() {
     StatusIs(runtime, "receiver", "cancelled", "handoff");
     Check(native.drops == 1 && native.polls == 3, "cancel releases reception and closes access outside main");
     Check(native.sentReads == 3, "only valid calls by the receiver reach sent history");
-    Check(native.sent == decltype(native.sent){{"队友", "收到"}, {"", "就绪"}, {"", "失败"}}
+    Check(native.sent
+                  == decltype(native.sent){{"队友", "收到"}, {"", "就绪"}, {"队友", "收到"}, {"", "就绪"}, {"", "失败"}}
               && native.channels == std::vector<std::uint32_t>{1, 20, 3},
           "non-owner can send UTF-8 and request one-based channels exactly once");
+    Check(native.metadata[0].source == "script" && native.metadata[0].replyTo.empty()
+              && native.metadata[1].source == "script" && native.metadata[1].replyTo.empty()
+              && native.metadata[2].source == "director" && native.metadata[2].replyTo == "chat_123"
+              && native.metadata[3].source == std::string(32, 'Z') && native.metadata[3].replyTo.size() == 128
+              && native.metadata[4].source == "script" && native.metadata[4].replyTo.empty(),
+          "metadata belongs to individual calls even with identical text");
     Step(native, runtime);
     StatusIs(runtime, "sender", "completed");
     Check(native.drops == 2, "normal completion releases reception");
@@ -3038,6 +3052,14 @@ void ChatSessions() {
         end
         assert(chat.whisper(string.rep("x", 65), "hi") == false)
         assert(chat.whisper("user") == false and chat.party("hi", "extra") == false)
+        for _, meta in ipairs({false, {unknown=1}, {source=""}, {source=42}, {source="a b"},
+                              {source=string.rep("x",33)}, {reply_to=""}, {reply_to=42}, {reply_to="a\0b"},
+                              {reply_to="中文"}, {reply_to="a:b"}, {reply_to=string.rep("x",129)}}) do
+            local ok, reason = chat.party("hi", meta)
+            assert(ok == false and reason == "invalid_options")
+            assert(chat.whisper("user", "hi", meta) == false)
+        end
+        assert(chat.party("hi", {}, {}) == false)
         assert(chat.poll(1) == nil and chat.info(1) == nil)
         for _, channel in ipairs({0, 21, -1, 1.5, "1", false, math.maxinteger}) do
             assert(chat.change_channel(channel) == false)
@@ -3047,7 +3069,7 @@ void ChatSessions() {
     end)lua"));
     Step(native, runtime);
     StatusIs(runtime, "invalid", "completed");
-    Check(native.polls == 5 && native.drops == 3 && native.sent.size() == 3 && native.channels.size() == 3,
+    Check(native.polls == 5 && native.drops == 3 && native.sent.size() == 5 && native.channels.size() == 3,
           "invalid arguments never reach chat I/O or claim ownership");
 
     NativeBoundary unsupported;

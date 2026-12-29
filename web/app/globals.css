@@ -457,6 +457,14 @@ button.ghost {
   margin-bottom: 22px;
 }
 
+.log-link {
+  color: var(--cyan);
+  text-decoration: none;
+  padding: 8px 4px;
+}
+
+.log-link:hover { text-decoration: underline; }
+
 .topbar h1 {
   font-size: clamp(25px, 4vw, 38px);
   letter-spacing: -0.055em;

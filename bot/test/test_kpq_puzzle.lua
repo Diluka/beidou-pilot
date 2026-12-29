@@ -1,5 +1,6 @@
 package.path = "bot/?.lua;" .. package.path
 local puzzle = require("lib.kpq.puzzle")
+local parse = require("lib.kpq.protocol").parse
 local positions = require("lib.kpq.positions")
 
 -- 复现实测落点。夹具只模拟移动完成和原版回执，不向执行体提供答案。
@@ -66,8 +67,9 @@ local function party(map, count, human)
                 players = team.players,
                 say = function(text)
                     assert(id == (human and 5 or 10))
-                    if text:find("废都") then
-                        table.insert(team.messages, { id = id, text = text })
+                    local signal = parse(text)
+                    if signal then
+                        table.insert(team.messages, { id = id, signal = signal })
                     else
                         assert(human)
                         table.insert(team.told, text)
@@ -170,8 +172,8 @@ assert(peer.s.group == captain.s.group and peer.s.group ~= initial)
 local nextGroup = peer.s.group
 peer.q.messages = {
     report,
-    { id = 30, text = "废都第2次检查，中层右桶、底层中桶、底层右桶不对，换一组。" },
-    { id = 5, text = "废都第2次检查，左上绳、右上绳、右下绳不对，换一组。" },
+    { id = 30, signal = parse("废都第2次检查，中层右桶、底层中桶、底层右桶不对，换一组。") },
+    { id = 5, signal = parse("废都第2次检查，左上绳、右上绳、右下绳不对，换一组。") },
 }
 peer.q.wrong = 2
 assert(not puzzle.step(peer.ctx, peer.s, peer.q))
