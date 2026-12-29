@@ -12,7 +12,7 @@ local function write(name, text)
 end
 
 write("config.conf", "manage_coordination=1\nmanage_buffs=1\nmanage_potions=1\n")
-write("skills.tsv", "2\t1\t0\n2301002\t30\thp=300\tmpCon=24\n")
+write("skills.tsv", "1\t1\n2301002\t30\thp=300\tmpCon=24\n")
 write("supply.tsv", "2\t2120000\t2\t0\n2000001\t100\t0\t150\t0\t0\t0\n2070000\t500\t0\t0\t0\t0\t0\t1\n")
 config.refresh(root)
 local tick, actor, peer, red, ctx, state, plan, uses, releases

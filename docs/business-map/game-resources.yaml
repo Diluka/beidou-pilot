@@ -57,7 +57,7 @@ nodes:
   - id: game-resources.img-parser
     kind: operation
     name: 加载共享原生 IMG 解析库
-    summary: Python Catalog 和原生桥使用同一套 IMG 解析代码；已学技能按 ID 和等级读取本地名称和数值，不需要预生成中间资源文件。
+    summary: Python Catalog 和原生桥共用 IMG 解析代码。主控启动按分组准备技能和补给，不预扫怪物。现场怪物的飞行和亡灵标记共用一次模板读取。
     aliases: [libbeidou-img, 原生解析库]
     anchors:
       - kind: file
@@ -68,7 +68,10 @@ nodes:
         description: 定义 libbeidou-img.so 的构建目标。
       - kind: file
         value: beidou-ijl15/ezorsia/NativeSkillData.cpp
-        description: 对已学技能按当前等级读取、缓存本地 IMG 条目，缺失时保留角色等级。
+        description: 按技能 ID 和当前等级读取本地名称和数值，无需预生成中间资源。缺失时保留角色技能等级。
+      - kind: file
+        value: beidou-ijl15/ezorsia/NativeMobTemplate.cpp
+        description: 按场景中的模板号取本端资料，只保留属性结果。飞行能力可沿链接解析，亡灵标记仅采信无链接模板自身的明确值。
   - id: game-resources.configure
     kind: operation
     name: 解析外部资源配置

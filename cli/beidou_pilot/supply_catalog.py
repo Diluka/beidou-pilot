@@ -21,11 +21,13 @@ MEDICINE_GROUPS = (200, 201, 202)
 
 
 def _items(game_data: Path, consumables: list[str] | None) -> dict[int, tuple[int, ...]]:
-    # 只打开消费品目录；保留商店不卖、角色可能已经持有的药和待充值的组。
-    images = ImgDirectory(game_data / "Item" / "Consume")
+    # 只打开补给涉及的分组；保留商店不卖、角色可能已经持有的药和待充值的组。
     items = {}
     for group in (*MEDICINE_GROUPS, 203, 206, 207, 212, 233):
-        tree, _ = images.read_tree((f"{group:04d}.img",))
+        path = game_data / f"Item/Consume/{group:04d}.img"
+        if not path.is_file():
+            continue
+        tree, _ = ImgDirectory(path, single_file=True).read_tree(())
         if tree is None:
             continue
         for node in tree:

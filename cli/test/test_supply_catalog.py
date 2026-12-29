@@ -85,6 +85,8 @@ class SupplyCatalogTest(unittest.TestCase):
         self.source.write_text(json.dumps(self.index))
 
     def test_numeric_projection_and_unique_safe_ordinary_shops(self) -> None:
+        # 无关分组损坏不能影响补给资料；缺少的药品分组仍然跳过。
+        (self.backend.root / "Data/Item/Consume/0243.img").write_bytes(b"invalid")
         self.assertIsNone(prepare(self.backend, self.path))
         self.assertEqual(
             self.path.read_text(),

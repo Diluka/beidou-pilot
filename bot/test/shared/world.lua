@@ -23,8 +23,8 @@ assert(empty.monsters_known and empty.monsters_complete and #empty.mobs == 0)
 assert(empty.drops_complete == false and #empty.drops == 0)
 scene.monsters = {
     {object_id = 41, template_id = 100, x = 10, y = 11, hp_percent = 83, hp_sequence = 7, hp_source = "server_mob_hp"},
-    {object_id = 42, template_id = 100},
-    {object_id = 43, template_id = 100, hp = 5, max_hp = 10},
+    {object_id = 42, template_id = 101, undead = false},
+    {object_id = 43, template_id = 102, undead = true, hp = 5, max_hp = 10},
 }
 scene.drops = {{object_id = 30, item_id = 400, x = 12, y = 13, landed = true}}
 scene.drops_complete = true
@@ -41,3 +41,4 @@ assert(first.object_id == 41 and first.hp_percent == 83 and first.hp_sequence ==
     and first.hp_source == "server_mob_hp")
 assert(second.object_id == 42 and second.hp_percent == nil and second.hp_sequence == nil and second.hp_source == nil)
 assert(world.mobs[3].hp_percent == 50 and world.mobs[3].active)
+assert(first.undead == nil and second.undead == false and world.mobs[3].undead == true)

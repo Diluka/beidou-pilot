@@ -8,17 +8,17 @@ local nav = dofile("bot/test/fixtures/synthetic.lua").navigation
 nav.platforms = {{index = 1, left = 0, right = 300, segments = {0, 300, 100, 100}}}
 nav.walls, nav.ropes = {}, {}
 
--- TSV 只提供静态投影；攻击次数和目标数来自本端已学技能的资源行。
+-- TSV 只提供技能等级属性；怪物亡灵标记由当前场景提供。
 local heal, claw = 2301002, 2001005
 local ghost, normal = 3230101, 100101
 local path = os.tmpname()
 local cleanup <close> = setmetatable({}, {__close = function() assert(os.remove(path)) end})
 local file = assert(io.open(path, "wb"))
-assert(file:write("2\t2\t2\n2301002\t30\tmpCon=24\n2001005\t20\tmpCon=20\tmad=40\n3230101\t1\n100101\t0\n"))
+assert(file:write("1\t2\n2301002\t30\tmpCon=24\n2001005\t20\tmpCon=20\tmad=40\n"))
 assert(file:close())
 
-local function mob(id, template, x)
-    return {object_id = id, template_id = template, x = x, y = 100, active = true,
+local function mob(id, template, x, undead)
+    return {object_id = id, template_id = template, x = x, y = 100, active = true, undead = undead,
         hp_source = "server_mob_hp", hp_sequence = 1, hp_percent = 100,
         attack_rect = {left = x - 16, right = x + 16, top = 70, bottom = 100}}
 end
@@ -31,7 +31,7 @@ local function setup()
             ["2001005"] = {level = 20, resource = {mpCon = 20, mad = 40, attackCount = 2}},
         }}
     local scene = {players_complete = true, players = {}, monsters_complete = true,
-        monsters = {mob(11, ghost, 120), mob(12, ghost, 160)}}
+        monsters = {mob(11, ghost, 120, true), mob(12, ghost, 160, true)}}
     local game = {character = c, scene = scene,
         world = {instance_id = "local", map_id = 1, scene_generation = 8, ready = true, facing = "right"},
         inventory = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1372016}}, items = {}}}
@@ -80,6 +80,19 @@ local function setup()
     return e
 end
 
+-- 只有群体治愈时，选场/走位的候选和实际出手都只能采用现场明确的亡灵。
+do
+    local e = setup()
+    e.character.skills["2001005"] = nil
+    e.scene.monsters = {mob(9, normal, 60, false), mob(10, 9999999, 80), mob(11, ghost, 120, true)}
+    local view = e.observe()
+    local loadout = assert(require("lib.combat.hunt_effects").fallback({}, view, e.task, e.character, path))
+    assert(loadout.single.projection_only and #view.mobs == 1 and view.mobs[1].object_id == 11)
+    assert(e.step(heal).target_id == 11 and e.attack.coverage == 1)
+    e.scene.monsters[3].undead = nil
+    e.step()
+end
+
 -- 满血时只因两只有效亡灵选择群体治愈；更近的普通怪不能抢占攻击目标。
 local e = setup()
 local report = e.step(heal)
@@ -104,7 +117,7 @@ assert(e.step(heal).hits == 1, "a missing HP update must not count as a hit")
 e = setup()
 report = e.step(heal)
 local index = report.target_id == 11 and 2 or 1
-e.scene.monsters[index] = mob(15, ghost, 155)
+e.scene.monsters[index] = mob(15, ghost, 155, true)
 local held = e.step(heal)
 assert(held.mixed_at == report.mixed_at and held.mixed_targets == report.mixed_targets)
 e.character.action_idle = false
@@ -125,15 +138,15 @@ for _ = 1, 5 do e.step(heal) end
 assert(e.step(claw).hits == 0, "no observed progress: reconsider the original shot")
 
 e = setup()
-table.insert(e.scene.monsters, 1, mob(10, normal, 80))
+table.insert(e.scene.monsters, 1, mob(10, normal, 80, false))
 report = e.step(heal)
 assert((report.target_id == 11 or report.target_id == 12) and e.attack.template_id == ghost and e.attack.coverage == 2)
 -- 同号对象换模板也要重选；只剩一只亡灵，不能把两只普通怪计入群攻。
-local replacement = mob(report.target_id, normal, 120)
+local replacement = mob(report.target_id, normal, 120, false)
 replacement.hp_percent, replacement.hp_sequence = 60, 2
 e.scene.monsters[report.target_id == 11 and 2 or 3] = replacement
 assert(e.step(claw).hits == 0)
-e.scene.monsters = {mob(13, normal, 120), mob(14, normal, 160)}
+e.scene.monsters = {mob(13, normal, 120, false), mob(14, normal, 160, false)}
 e.step(claw)
 
 -- 现场有两只可覆盖的亡灵，但只有一只在本轮主攻列表里。
@@ -142,7 +155,7 @@ e.facts[e.task.directive_topic].skip_ids = "12"
 report = e.step(claw)
 assert(report.count == 1 and report.target_id == 11)
 e = setup()
-e.scene.monsters[2].template_id = 9999999
+e.scene.monsters[2] = mob(12, 9999999, 160)
 e.step(claw)
 e = setup()
 e.task.skill_id = claw
@@ -229,9 +242,9 @@ assert(e.receipt.reason == "map_changed")
 e = setup()
 e.character.skills["2001005"] = nil
 e.step(heal)
-e.scene.monsters = {mob(11, normal, 120)}
+e.scene.monsters = {mob(11, normal, 120, false)}
 e.step()
-e.scene.monsters = {mob(12, ghost, 120)}
+e.scene.monsters = {mob(12, ghost, 120, true)}
 e.step(heal)
 e = setup()
 e.step(heal)

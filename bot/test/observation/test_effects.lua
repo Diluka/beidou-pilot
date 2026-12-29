@@ -1,15 +1,14 @@
 local obs = require("lib.observation.effects")
-local catalog = { undead = { [5130108] = true, [4230107] = false } }
 local c = { id = 2, hp = 4947, max_hp = 5512, mp = 426, buffs_status = "ok", buffs = {} }
 local w = { instance_id = "local", ready = true, map_id = 211041600, scene_generation = 2 }
-local mob = { active = true, template_id = 5130108, object_id = 7 }
-local other = { active = true, template_id = 4230107, object_id = 8 }
+local mob = { active = true, template_id = 5130108, object_id = 7, undead = true }
+local other = { active = true, template_id = 4230107, object_id = 8, undead = false }
 local scene = { monsters_complete = true, monsters = { mob, other } }
 local t = { index = 0, time = 0, script_id = "session" }
 local ctx = { game = { world = w, character = c, scene = scene }, tick = t }
 local function sample(prev)
     t.index, t.time = t.index + 1, t.time + 0.05
-    return obs.observe(ctx, catalog, prev, 0.25)
+    return obs.observe(ctx, prev, 0.25)
 end
 
 local start = sample()
@@ -17,14 +16,14 @@ assert(start.mobs[7].undead and start.mobs[8].undead == false)
 local matches = require("lib.combat.capabilities").matches
 local damage = require("lib.skill_effects").describe({action="skill", skill_id=2301002, level=30}).effects[2]
 assert(matches(damage, start.mobs[7]) and matches(damage, start.mobs[8]) == false)
-other.template_id = nil
+other.template_id, other.undead = nil, nil
 local unknown = sample(start)
 assert(unknown.monsters_complete and unknown.mobs[8] and matches(damage, unknown.mobs[8]) == nil)
 assert(select(2, obs.target(start, unknown, 8)) == "template_unknown")
-other.template_id = 4230107
+other.template_id, other.undead = 4230107, false
 local returned = sample(unknown)
 assert(select(2, obs.target(start, returned, 8)) == "target_changed")
-other.template_id = 99
+other.template_id, other.undead = 99, nil
 c.mp = 402
 local paid = sample(returned)
 assert(paid.mp_delta == -24 and not paid.hp_delta and not paid.mobs[7].hp_delta and paid.mobs[8].undead == nil)

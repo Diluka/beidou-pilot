@@ -15,7 +15,7 @@ function M.states(c)
     return result
 end
 
-local function creatures(scene, catalog, previous, tick)
+local function creatures(scene, previous, tick)
     if not scene or not scene.monsters_complete or not scene.monsters then return end
     local mobs, seen = {}, {}
     for _, m in ipairs(scene.monsters) do
@@ -32,9 +32,8 @@ local function creatures(scene, catalog, previous, tick)
             if same and old.sequence and (not seq or seq < old.sequence or seq == old.sequence and hp ~= old.hp) then
                 same = false
             end
-            local mob = { kind = "monster", object_id = id, template_id = template,
+            local mob = { kind = "monster", object_id = id, template_id = template, undead = m.undead,
                 first_tick = same and old.first_tick or tick, hp = hp, sequence = seq }
-            if template and catalog and catalog.undead then mob.undead = catalog.undead[template] end
             local box = m.attack_rect
             if box then mob.attack_rect = { left = box.left, top = box.top, right = box.right, bottom = box.bottom } end
             mobs[id] = mob
@@ -49,7 +48,7 @@ local function continuous(a, b, max_interval)
 end
 
 -- prev 必须是相同观测者上一次返回的样本。max_interval 由调用者按采样节奏传入（秒）。
-function M.observe(ctx, catalog, prev, max_interval)
+function M.observe(ctx, prev, max_interval)
     local g, t = ctx.game, ctx.tick
     local w, c = g.world, g.character
     if not w or not w.ready or not w.instance_id or not w.scene_generation or not w.map_id or not c or not c.id
@@ -57,7 +56,7 @@ function M.observe(ctx, catalog, prev, max_interval)
     local s = { instance = w.instance_id, session = t.script_id, actor = c.id, map = w.map_id, scene = w.scene_generation,
         index = t.index, time = t.time, hp = c.hp, max_hp = c.max_hp, mp = c.mp, max_mp = c.max_mp, states = M.states(c) }
     local linked = continuous(prev, s, max_interval)
-    s.mobs = creatures(g.scene, catalog, linked and prev.mobs, t.index)
+    s.mobs = creatures(g.scene, linked and prev.mobs, t.index)
     -- ok 只代表本端收包缓存可读，不能保证入场前和特殊状态包齐全。
     s.monsters_complete, s.states_complete = s.mobs ~= nil, s.states ~= nil
     s.attribution = "unknown"

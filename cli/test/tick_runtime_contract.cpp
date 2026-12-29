@@ -1551,19 +1551,21 @@ void MobHpFacts() {
     monster.hpSequence = observed.sequence;
     monster.attackRectKnown = true;
     monster.attackRect = {-12, -25, 18, 4};
-    monster.canFly = Fact::False;
+    monster.templateFacts.canFly = Fact::False;
+    monster.templateFacts.undead = Fact::False;
     native.state.character.magicOriginIsCaster = Fact::True;
     Monster peer;
     peer.objectId = 8;
     peer.templateId = monster.templateId;
     peer.templateKnown = true;
-    peer.canFly = Fact::False;
+    peer.templateFacts = monster.templateFacts;
     native.state.monsters.push_back(peer);
     Monster flyer;
     flyer.objectId = 9;
     flyer.templateId = 2300100;
     flyer.templateKnown = true;
-    flyer.canFly = Fact::True;
+    flyer.templateFacts.canFly = Fact::True;
+    flyer.templateFacts.undead = Fact::True;
     native.state.monsters.push_back(flyer);
     native.state.monsters.emplace_back();
     TickRuntime runtime(native);
@@ -1576,6 +1578,8 @@ void MobHpFacts() {
   assert(peer.attack_rect == nil and target.attack_rect.top == -25 and target.attack_rect.right == 18)
   assert(target.can_fly == false and peer.can_fly == false)
   assert(c.game.scene.monsters[3].can_fly == true and c.game.scene.monsters[4].can_fly == nil)
+  assert(target.undead == false and peer.undead == false)
+  assert(c.game.scene.monsters[3].undead == true and c.game.scene.monsters[4].undead == nil)
   assert(c.game.character.magic_origin_is_caster == true)
   assert(not pcall(c.game.attack_terrain, 2001004, '7', 'right'))
   assert(not pcall(c.game.attack_terrain, 2001004, 7, 'up'))

@@ -54,7 +54,7 @@ function M.observe(ctx)
                 object_id = {"object_id", "id"}, template_id = {"template_id", "monster_id"}, name = {"name"},
                 x = {"x"}, y = {"y"}, active = {"active"},
                 hp_sequence = {"hp_sequence"}, hp_source = {"hp_source"},
-                attack_rect = {"attack_rect"}, can_fly = {"can_fly"},
+                attack_rect = {"attack_rect"}, can_fly = {"can_fly"}, undead = {"undead"},
             })
             if monster.hp ~= nil and monster.max_hp ~= nil and monster.max_hp > 0 then
                 mob.hp_percent = monster.hp * 100 / monster.max_hp

@@ -124,12 +124,13 @@ do
     a.skills={[2001005]={level=20,resource={mpCon=20,mad=40}},
         [2301002]={level=30,resource={mpCon=24,mobCount=6}}}
     a.party={status="joined",id=42,generation=1,member_ids={7,8}}
-    manager.condition={actor=7,unknown={},cooldown={},catalog={undead={[12]=true},skills={[2301002]={[30]={mpCon=24}}}}}
+    manager.condition={actor=7,unknown={},cooldown={},catalog={skills={[2301002]={[30]={mpCon=24}}}}}
     ctx.tick.index=100
     ctx.game.world={ready=true,map_id=10,scene_generation=2,instance_id="local"}
     world.mobs={}
     for i=1,5 do
         local m=mob(i,10,false)
+        m.undead=true
         m.x=50+i*10
         m.attack_rect={left=m.x-4,right=m.x+4,top=-20,bottom=10}
         world.mobs[i]=m
@@ -161,15 +162,15 @@ do
     assert(capacity()==3,"收招时只保留仍在窗口内的已投入对象")
     assert(capacity()==1,"同一条反馈不得延长原提交时间")
     ctx.state.field_attack.mixed_at=ctx.tick.time-0.1
-    world.mobs[1].template_id=14
+    world.mobs[1].template_id,world.mobs[1].undead=14,nil
     assert(capacity()==2,"替换对象不能沿用先前的投入")
-    world.mobs[1].template_id,ctx.state.field_attack=12,nil
+    world.mobs[1].template_id,world.mobs[1].undead,ctx.state.field_attack=12,true,nil
     a.action_idle=true
     order.skip_ids="1"
     assert(capacity()==2)
-    world.mobs[2].template_id=14
+    world.mobs[2].template_id,world.mobs[2].undead=14,nil
     assert(capacity()==1,"未核实的亡灵不能计入")
-    world.mobs[2].template_id,order.skip_ids=12,nil
+    world.mobs[2].template_id,world.mobs[2].undead,order.skip_ids=12,true,nil
     manager.active_request.skill_id=2001005
     local manual=capacity()
     assert(manual==1,"手选关闭混合候选："..tostring(manual))
