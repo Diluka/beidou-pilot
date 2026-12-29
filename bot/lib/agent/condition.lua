@@ -6,7 +6,8 @@ local receiver = require("lib.agent.receiver")
 local arbitration = require("lib.agent.arbitration")
 local hunt_order = require("lib.agent.hunt_order")
 local potion_support = require("lib.agent.potion_support")
-local supply = require("lib.agent.supply_catalog")
+local supply_catalog = require("lib.agent.supply_catalog")
+local supply = require("lib.supply.plan")
 local config = require("lib.config")
 local defaults = require("defaults")
 local handoff = require("lib.agent.handoff")
@@ -24,8 +25,8 @@ function M.new(ctx, worker, character_id)
     if worker then
         self.items = worker.catalog and worker.catalog.by_id
     elseif ctx.supply_catalog then
-        local data = supply.read(ctx.supply_catalog)
-        if data then self.items = require("lib.supply.plan").compile(data).by_id end
+        local data = supply_catalog.read(ctx.supply_catalog)
+        if data then self.items = supply.compile(data).by_id end
     end
     return self
 end
@@ -234,6 +235,7 @@ local function potion(self, actor, stock, name, priority)
     local maximum, current = actor["max_" .. name], actor[name]
     if not maximum or maximum <= 0 or not current or current >= maximum then return end
     local best, amount
+    local reward = supply.reward_potions[name]
     local other = self.unknown[name == "hp" and "mp" or "hp"]
     for id, n in pairs(stock) do
         local item = self.items[id]
@@ -248,7 +250,7 @@ local function potion(self, actor, stock, name, priority)
                     not amount
                     or (amount < missing and value > amount)
                     or (value >= missing and value < amount)
-                    or (value == amount and id < best.id)
+                    or (value == amount and (id == reward or (best.id ~= reward and id < best.id)))
                 )
             then
                 best = { kind = "item", id = id, priority = priority, resource = name, before = current, quantity = n }

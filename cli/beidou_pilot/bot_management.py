@@ -18,17 +18,18 @@ def bot_root(client_root: Path) -> Path:
 
 
 def require_management(root: Path, *modules: str) -> None:
-    # 与 lib.config 一致：配置缺失时默认开启，重复键取最后一项，显式开关优先于旧配置。
+    # 与 lib.config 一致：兑换指导书和扩容必须显式开启，重复键取最后一项。
     try:
         lines = (root / "config.conf").read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
-        return
+        lines = []
     except (OSError, UnicodeError) as error:
         raise ClientError("management_unavailable", "无法读取工作台托管配置，未执行操作。") from error
     values = dict(line.split("=", 1) for line in lines if "=" in line)
     for module in modules:
         key = "manage_" + module
         legacy = _LEGACY.get(module)
-        enabled = values[key] == "1" if key in values else not legacy or values.get(legacy) != "0"
+        default = module not in ("manuals", "expand") and (not legacy or values.get(legacy) != "0")
+        enabled = values[key] == "1" if key in values else default
         if not enabled:
             raise ClientError("management_disabled", f"工作台已关闭 {key} 托管，未执行操作。")

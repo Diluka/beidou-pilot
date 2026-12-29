@@ -1,5 +1,6 @@
 -- 只盘点，不操作客户端。主动监测和显式补给共用同一张差额清单。
 local M = {}
+M.reward_potions = { hp = 2000016, mp = 2000018 }
 
 local function positive(n)
     return type(n) == "number" and math.tointeger(n) and n > 0
@@ -95,11 +96,12 @@ local function add_order(p, order)
     p.orders[#p.orders + 1] = order
 end
 
-local function ordinary(p, name, id, stack, target, have, low, current_safe)
+local function ordinary(p, name, id, stack, target, have, low, current_safe, substitute)
     if have == false then return gap(p, name, "quantity_unavailable") end
     have = have or 0
-    local safe = current_safe or have >= low
-    p.roles[name] = { item_id = id, have = have, target = target, low = low, safe = safe }
+    local usable = have + (substitute or 0)
+    local safe = current_safe or usable >= low
+    p.roles[name] = { item_id = id, have = usable, target = target, low = low, safe = safe }
     if not safe or (name == "scroll" and have == 10) then p.low = true end
     if not safe and name ~= "food" then p.safe_to_resume = false end
     local order = p.items[id]
@@ -107,10 +109,11 @@ local function ordinary(p, name, id, stack, target, have, low, current_safe)
         order = { kind = "buy", item_id = id, stack_max = stack, have = have, target = 0, needed = 0, role = name }
         p.items[id] = order
     end
-    -- 同一瓶兼作红蓝药时先合并目标、再扣一次库存。安全线仍按每一栏检查。
+    -- 各栏先扣自身可替代的奖励药，再合并双恢复药的目标。商品原库存只扣一次，仍按原号验收。
+    target = math.max(0, target - (substitute or 0))
     order.target = order.target + target
     p.roles[name].missing = math.min(target, math.max(0, order.target - have))
-    if not safe then order.needed = math.max(order.needed, low - have) end
+    if not safe then order.needed = math.max(order.needed, low - usable) end
     if order.target > have then
         if not order.count then add_order(p, order) end
         order.count = order.target - have
@@ -144,17 +147,32 @@ end
 local function medicine(p, catalog, c, name, goods)
     local maximum = c["max_" .. name]
     if not positive(maximum) then return gap(p, name, "maximum_unavailable") end
+    local function strength(item)
+        if (item.req_level or 0) > c.level then return 0 end
+        local r = item.recovery
+        local value = (r[name] or 0) + maximum * (r[name .. "R"] or 0) / 100
+        return value * 2 >= maximum and value or 0
+    end
+
+    local reward_id = M.reward_potions[name]
+    local reward, quantity = catalog.by_id[reward_id], p.counts[reward_id] or 0
+    local reward_value = quantity > 0 and reward and not reward.mixed and strength(reward) or 0
+    local function substitute(item, value)
+        if item.item_id ~= reward_id and not item.mixed and reward_value >= value then return quantity end
+        return 0
+    end
+
     local options = {}
     local current, available, current_value, available_value, current_rank, can_reach
     for _, item in ipairs(catalog.medicines) do
-        local id, r = item.item_id, item.recovery
-        local value = (r[name] or 0) + maximum * (r[name .. "R"] or 0) / 100
-        if value * 2 >= maximum and (item.req_level or 0) <= c.level then
+        local id, value = item.item_id, strength(item)
+        if value > 0 then
             if p.counts[id] == false then return gap(p, name, "quantity_unavailable") end
             local count = p.counts[id] or 0
+            local usable = count + substitute(item, value)
             local target = item.stack_max * 4
             local reserved = p.items[id] and p.items[id].target or 0
-            local rank = count >= target + reserved and 2 or (count * 20 >= target and 1 or 0)
+            local rank = usable >= target + reserved and 2 or (usable * 20 >= target and 1 or 0)
             if count > 0 and prefer(item, value, rank, current, current_value, current_rank) then
                 current, current_value, current_rank = item, value, rank
             end
@@ -170,20 +188,29 @@ local function medicine(p, catalog, c, name, goods)
         end
     end
     p[name .. "_item"] = current and current.item_id
+    -- 宠物只绑定一个编号。等效时优先足量奖励药；普通药仅剩零头时不靠合计数把它绑上去。
+    if current and reward_value >= current_value then
+        local count = p.counts[current.item_id]
+        if (current_value == reward_value and quantity * 5 >= reward.stack_max)
+            or (count * 5 < current.stack_max and quantity >= count) then
+            p[name .. "_item"] = reward_id
+        end
+    end
     p.medicines[name] = options
-    local selected = current
+    local selected, value = current, current_value
     local sold = current and (goods and goods[current.item_id] or not goods and offered(catalog, current.item_id))
-    if not current or (not sold and current_rank < 2) then
-        selected = available or current
+    if available and (not current or (not sold and current_rank < 2)) then
+        selected, value = available, available_value
     end
     if not selected then
         if goods and next(options) then p.low = true end
         return gap(p, name, "medicine_unavailable")
     end
     local id, target = selected.item_id, selected.stack_max * 4
-    -- 购药候选与仍在用的药可能不同。此时低库存和返程只看实际可用的那一种。
+    -- 购药候选与仍在用的药可能不同。任何一组实有可替代库存达到安全量即可返程。
     local safe = current_rank and current_rank > 0
-    ordinary(p, name, id, selected.stack_max, target, p.counts[id], (target + 19) // 20, safe)
+    ordinary(p, name, id, selected.stack_max, target, p.counts[id], (target + 19) // 20, safe,
+        substitute(selected, value))
 end
 
 local function arrows(p, catalog, family, level)

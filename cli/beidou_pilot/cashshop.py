@@ -22,6 +22,8 @@ EXPANSIONS: dict[str, tuple[int, int, int, int]] = {
     "setup": (9113000, 50200099, 6800, 3),
     "etc": (9114000, 50200095, 6800, 4),
 }
+EXPANSION_SLOTS = 8
+SLOT_LIMIT = 96
 
 # 商城分类页签中心相对页签行绘制原点（1280x720 内容窗口校准）；第 N 项的索引即分类号。
 CATEGORY_TAB_OFFSETS = (28, 79, 130, 180, 230, 302, 358, 405)
@@ -612,7 +614,7 @@ def expansion_price(sn: int | None) -> int:
     return 0
 
 
-def _plan_blockers(state: JsonObject, price: int, *, capacity_type: int | None) -> list[str]:
+def _plan_blockers(state: JsonObject, price: int, *, reserve: int) -> list[str]:
     blockers: list[str] = []
     if _count(state, "grid_count") != 1:
         blockers.append("cashshop_closed")
@@ -622,12 +624,14 @@ def _plan_blockers(state: JsonObject, price: int, *, capacity_type: int | None) 
     if _count(state, "notice_count") != 0:
         blockers.append("notice_present")
     credit, _, _ = _balances(state)
-    if credit < price:
+    if credit < price + reserve:
         blockers.append("insufficient_cash")
     return blockers
 
 
-def _dry_run(backend: Backend, *, sn: int | None, item_id: int | None, capacity_type: int | None) -> JsonObject:
+def _dry_run(
+    backend: Backend, *, sn: int | None, item_id: int | None, capacity_type: int | None, reserve: int = 0
+) -> JsonObject:
     state = _observe_retry(backend)
     requested: JsonObject = {"sn": sn, "item_id": item_id}
     if capacity_type is not None:
@@ -662,7 +666,12 @@ def _dry_run(backend: Backend, *, sn: int | None, item_id: int | None, capacity_
         if candidates:
             sn = cast(int, candidates[0]["sn"])
             price = cast(int, candidates[0]["price"])
-    blockers = _plan_blockers(state, price, capacity_type=capacity_type)
+    blockers = _plan_blockers(state, price, reserve=reserve)
+    if capacity_type is not None:
+        if visible and visible.get("price_candidate") != expansion_price(sn):
+            blockers.append("price_mismatch")
+        if _capacity(backend, capacity_type) + EXPANSION_SLOTS > SLOT_LIMIT:
+            blockers.append("capacity_limit")
     category, subcategory = _derive_category(sn) if sn is not None else (None, None)
     return {
         "dry_run": True,
@@ -679,16 +688,19 @@ def _dry_run(backend: Backend, *, sn: int | None, item_id: int | None, capacity_
 
 def _purchase(
     backend: Backend, *, sn: int, item_id: int | None, capacity_type: int | None, keep_open: bool,
-    guard: PurchaseGuard | None = None,
+    guard: PurchaseGuard | None = None, reserve: int = 0,
 ) -> JsonObject:
-    # 严格事务由调用方定位原页；商品消失时禁止重进、扫描或寻找替代品。
-    state, opened_by_cli = (_observe_retry(backend), False) if guard else _open_if_needed(backend, timeout=20.0)
-    _require_clean(state)
-    credit_before, point_before, prepaid_before = _balances(state)
     capacity_before = _capacity(backend, capacity_type) if capacity_type is not None else None
-    if guard:
-        guard(state, "buy")
-    else:
+    if capacity_before is not None and capacity_before + EXPANSION_SLOTS > SLOT_LIMIT:
+        raise ClientError(
+            "cashshop_capacity_limit", "再扩 8 格将超出背包容量上限，未购买。",
+            {"inventory_type": capacity_type, "before": capacity_before, "limit": SLOT_LIMIT},
+        )
+    # 购宠由调用方定位原页，禁止重新扫描。扩容即使有托管检查也须自行定位商品。
+    positioned = guard is not None and capacity_type is None
+    state, opened_by_cli = (_observe_retry(backend), False) if positioned else _open_if_needed(backend, timeout=20.0)
+    _require_clean(state)
+    if not positioned:
         category, subcategory = _derive_category(sn)
         _select_category(backend, category)
         _select_subcategory(backend, category, subcategory)
@@ -696,6 +708,9 @@ def _purchase(
         # 分类/子分类/翻页点击后给客户端留出命中区域刷新时间，再确认目标仍在当前页。
         time.sleep(0.25)
         state = _observe_retry(backend)
+        _require_clean(state)
+    if guard:
+        guard(state, "buy")
     confirmed = _matching_item(state, sn, item_id)
     if confirmed is None:
         raise ClientError(
@@ -709,10 +724,18 @@ def _purchase(
     price = item.get("price_candidate")
     if item.get("secure_value_checksum_valid") is not True or type(price) is not int or price <= 0:
         raise ClientError("cashshop_item_unverified", "目标商品身份或售价校验未通过，未购买。", {"item": item})
-    credit, _, _ = _balances(state)
-    if credit < price:
+    if capacity_type is not None:
+        expected = expansion_price(sn)
+        if price != expected:
+            raise ClientError(
+                "cashshop_price_mismatch", "扩容商品售价与静态资料不一致，未点击购买。",
+                {"expected": expected, "observed": price},
+            )
+    credit_before, point_before, prepaid_before = _balances(state)
+    if credit_before < price + reserve:
         raise ClientError(
-            "cashshop_insufficient_cash", "点券余额不足，未点击购买。", {"price": price, "nx_credit": credit}
+            "cashshop_insufficient_cash", "点券可用余额不足，未点击购买。",
+            {"price": price, "nx_credit": credit_before, "reserve": reserve},
         )
     slot = item.get("slot")
     if type(slot) is not int or not 0 <= slot < 10:
@@ -729,6 +752,9 @@ def _purchase(
     x, y = _button_center(window, buy_control)
     _click(backend, grid_left + x, grid_top + y)
     state, modal = _wait_modal(backend, sn, item_id, price, timeout=8.0, guard=guard)
+    if capacity_type is not None and _balances(state) != (credit_before, point_before, prepaid_before):
+        _cancel_modal(backend, modal)
+        raise ClientError("cashshop_balance_changed", "确认扩容前余额已变化，已取消，未付款。")
     modal_window = _window_of(modal, "window")
     modal_rect = _rect(modal_window)
     confirm_x, confirm_y = _button_center(modal_window, 1)
@@ -756,7 +782,7 @@ def _purchase(
             {"price": price, "delta": delta, "credit_before": credit_before, "credit_after": credit_after},
         )
     capacity_after = _capacity(backend, capacity_type) if capacity_type is not None else None
-    if capacity_before is not None and capacity_after != capacity_before + 8:
+    if capacity_before is not None and capacity_after != capacity_before + EXPANSION_SLOTS:
         raise ClientError(
             "cashshop_capacity_not_confirmed",
             "点券已扣但目标背包栏位未增加 8 格，结果未知，未重放。",
@@ -792,22 +818,25 @@ def _purchase(
     return report
 
 
-def expand(backend: Backend, item_type: str, *, dry_run: bool, keep_open: bool) -> JsonObject:
-    """购买指定背包栏位的扩容商品，核对点券差额与栏位增量。"""
+def expand(
+    backend: Backend, item_type: str, *, dry_run: bool, keep_open: bool, reserve: int = 0,
+    guard: PurchaseGuard | None = None,
+) -> JsonObject:
+    """购买一份扩容并保留 reserve 点券。guard 在 buy、dialog、confirm、paid 时复核。
+
+    confirm 仅在付款点击前调用一次；等待弹窗的 dialog 和成交后关闭提示的 paid 可重复。
+    """
     product = EXPANSIONS.get(item_type)
     if product is None:
         raise ClientError("usage", "扩容类型无效。", {"type": item_type})
-    item_id, sn, price, capacity_type = product
+    if reserve < 0:
+        raise ClientError("usage", "扩容保留点券不能为负数。")
+    item_id, sn, _, capacity_type = product
     if dry_run:
-        return _dry_run(backend, sn=sn, item_id=item_id, capacity_type=capacity_type)
-    report = _purchase(backend, sn=sn, item_id=item_id, capacity_type=capacity_type, keep_open=keep_open)
-    if report.get("price") != price:
-        raise ClientError(
-            "cashshop_price_mismatch",
-            "扩容商品售价与静态资料不一致，结果未知。",
-            {"expected": price, "observed": report.get("price"), "report": report},
-        )
-    return report
+        return _dry_run(backend, sn=sn, item_id=item_id, capacity_type=capacity_type, reserve=reserve)
+    return _purchase(
+        backend, sn=sn, item_id=item_id, capacity_type=capacity_type, keep_open=keep_open, reserve=reserve, guard=guard
+    )
 
 
 def buy(backend: Backend, *, sn: int | None, item: int | None, dry_run: bool, keep_open: bool) -> JsonObject:

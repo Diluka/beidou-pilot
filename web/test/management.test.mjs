@@ -15,6 +15,30 @@ test("仅狩猎不需要路线，全权托管包括装备、宠物与消费，�
   }
 });
 
+test("兑换指导书和购买消耗栏扩容可以单独勾选，所有预设均不授权", async t => {
+  const panel = formFixture("management-panel");
+  const render = () => panel.render({ endpoint: "/api/workbenches/dev/test", running: false });
+  let settings = { enabled: presets.全权托管, targetJob: 112 };
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    if (init.method === "POST") settings = JSON.parse(init.body);
+    return { ok: true, json: async () => ({ ok: true, settings }) };
+  });
+  render();
+  t.after(panel.mountEffect());
+  await setImmediate();
+  for (const [key, title] of [["manuals", "兑换北斗卫星指导书"], ["expand", "用点券扩充消耗栏"]]) {
+    for (const enabled of Object.values(presets)) assert.ok(!enabled.includes(key));
+    const input = nodes(render(), "label").find(node => node.props.children[1] === title).props.children[0];
+    assert.equal(input.props.checked, false);
+    input.props.onChange({ target: { checked: true } });
+    const before = settings.enabled;
+    nodes(render(), "button").find(node => node.props.children === "保存托管设置").props.onClick();
+    await setImmediate();
+    assert.deepEqual(settings.enabled, [...before, key]);
+    assert.equal(presetName(settings.enabled), "自定义");
+  }
+});
+
 test("保存不冒充已应用，按主控心跳核对当前预设和技能", async t => {
   const panel = formFixture("management-panel");
   const endpoint = "/api/workbenches/dev/test";
