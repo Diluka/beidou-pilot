@@ -2,7 +2,7 @@ import { MessageChannel, type MessagePort, type Worker } from "node:worker_threa
 import type { Environment } from "../fleet/protocol.ts";
 import type { ChatLogView } from "./chat-log-view.ts";
 
-export type ChatLogQuery = { event: "chat.log"; id?: string; reply: MessagePort };
+export type ChatLogQuery = { event: "chat.log"; id?: string; sessionId?: string; reply: MessagePort };
 type Source = { model: string; worker?: Worker };
 
 // server.mjs and the bundled route share the main thread, not a module cache.
@@ -15,7 +15,7 @@ export function registerChatLog(environment: Environment, worker: Worker, model:
   worker.once("exit", () => { source.worker = undefined; });
 }
 
-export async function readChatLog(environment: Environment, id?: string): Promise<ChatLogView> {
+export async function readChatLog(environment: Environment, id?: string, sessionId?: string): Promise<ChatLogView> {
   const source = sources.get(environment);
   if (!source) return { mode: "disabled", rows: [] };
   const { model, worker } = source;
@@ -24,8 +24,9 @@ export async function readChatLog(environment: Environment, id?: string): Promis
   const { port1, port2 } = new MessageChannel();
   return new Promise<ChatLogView>(resolve => {
     const timeout = setTimeout(() => port1.close(), 1000);
-    port1.once("message", (view: Pick<ChatLogView, "rows" | "detail">) => {
+    port1.once("message", (view: Pick<ChatLogView, "rows" | "session" | "detail">) => {
       const result: ChatLogView = { mode: "ready", model, rows: view.rows };
+      if (view.session) result.session = view.session;
       if (view.detail) result.detail = view.detail;
       resolve(result);
       port1.close();
@@ -34,6 +35,6 @@ export async function readChatLog(environment: Environment, id?: string): Promis
       clearTimeout(timeout);
       resolve(waiting);
     });
-    worker.postMessage({ event: "chat.log", id, reply: port2 } satisfies ChatLogQuery, [port2]);
+    worker.postMessage({ event: "chat.log", id, sessionId, reply: port2 } satisfies ChatLogQuery, [port2]);
   });
 }

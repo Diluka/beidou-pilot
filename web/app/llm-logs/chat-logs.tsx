@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import type { ChatCall, ChatDetail, ChatLogView, ChatSummary } from "@/lib/coop/chat-log-view";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { chatSessions, type ChatCall, type ChatDetail, type ChatLogView, type ChatSession, type ChatSummary } from "@/lib/coop/chat-log-view";
 import type { WorkbenchEnvironment } from "@/lib/workbench-selection";
 import styles from "./chat-logs.module.css";
 
@@ -31,23 +31,21 @@ function duration(row: ChatSummary) {
 
 function Round({ detail }: { detail: ChatDetail }) {
   return (
-    <article className={styles.round}>
+    <section className={styles.round} aria-label="本轮模型处理详情">
       <header>
-        <div className={styles.line}>
-          <h2>{detail.sender} · {channels[detail.channel]}</h2>
-          <strong data-status={detail.status}>{results[detail.status]}</strong>
-        </div>
-        <p>{time(detail.startedAt)} · 耗时 {duration(detail)} · 输入 {detail.inputTokens ?? "—"} / 输出 {detail.outputTokens ?? "—"} tokens</p>
+        <p>请求 {time(detail.startedAt)} · 输入 {detail.inputTokens ?? "—"} / 输出 {detail.outputTokens ?? "—"} tokens</p>
         {detail.reason && <p className={styles.reason}>原因：{detail.reason}</p>}
       </header>
       <section>
-        <h3>输入历史 · {detail.historyCount} 条</h3>
-        {detail.scene.history.map((message, index) => (
-          <div key={index} className={styles.message} data-focus={message.focus}>
-            <b>{message.focus && "本轮 · "}{message.sender} · {sources.get(message.source) ?? message.source}</b>
-            <div>{message.text}</div>
-          </div>
-        ))}
+        <details>
+          <summary>模型输入 · {detail.historyCount} 条</summary>
+          {detail.scene.history.map((message, index) => (
+            <div key={index} className={styles.message} data-focus={message.focus}>
+              <b>{message.focus && "本轮 · "}{message.sender} · {sources.get(message.source) ?? message.source}</b>
+              <div>{message.text}</div>
+            </div>
+          ))}
+        </details>
         <details>
           <summary>候选角色 · {detail.scene.actors.length}</summary>
           {detail.scene.actors.map(actor => (
@@ -81,25 +79,71 @@ function Round({ detail }: { detail: ChatDetail }) {
         <h3>最终文本 · finalText（不转发）</h3>
         <pre>{detail.finalText || "（无文本）"}</pre>
       </section>
-    </article>
+    </section>
+  );
+}
+
+function Transcript({ session, rounds, expanded, toggle, detail }: {
+  session: ChatSession; rounds: ChatSummary[]; expanded: string; toggle: (id: string) => void; detail?: ChatDetail;
+}) {
+  const list = useRef<HTMLOListElement>(null);
+  const follow = useRef(true);
+  const latest = session.messages.at(-1)?.seq;
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (el && !expanded && follow.current) el.scrollTop = el.scrollHeight;
+  }, [latest, expanded]);
+  const turns = new Map(rounds.map((row, index) => [row.id, { row, number: index + 1 }]));
+  return (
+    <ol className={styles.transcript} ref={list} aria-label="会话消息" onScroll={({ currentTarget: el }) => {
+      follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+    }}>
+      {session.messages.map(message => {
+        const turn = message.roundId && turns.get(message.roundId);
+        const open = turn && expanded === turn.row.id;
+        return (
+          <li key={message.seq} data-outgoing={message.outgoing}>
+            <div className={styles.byline}>
+              <b>{message.sender}</b>
+              {message.source !== "chat" && <span>{sources.get(message.source) ?? message.source}</span>}
+              <time>{time(message.time)}</time>
+            </div>
+            <div className={styles.bubble}>{message.text}</div>
+            {turn && <button className={styles.inspect} aria-expanded={!!open} onClick={() => toggle(open ? "" : turn.row.id)}>
+              <span>{open ? "▾" : "▸"} 第 {turn.number} 轮</span>
+              <strong data-status={turn.row.status}>{results[turn.row.status]}</strong>
+              <span>{duration(turn.row)}</span>
+              <span>调用 {turn.row.callCount} 次</span>
+            </button>}
+            {open && (detail?.id === expanded ? <Round detail={detail} /> : <p role="status">正在读取本轮详情…</p>)}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
 export default function ChatLogs({ environment }: { environment: WorkbenchEnvironment }) {
   const [selected, setSelected] = useState("");
+  const [expanded, setExpanded] = useState("");
   const [channel, setChannel] = useState("");
   const [status, setStatus] = useState("");
   const [auto, setAuto] = useState(true);
   const [refresh, setRefresh] = useState(0);
-  const [snapshot, setSnapshot] = useState<{ view: ChatLogView; id: string; at: number }>();
+  const [snapshot, setSnapshot] = useState<{ view: ChatLogView; selection: string; at: number }>();
   const [error, setError] = useState("");
   const [expired, setExpired] = useState(false);
+
+  function choose(id: string) {
+    setSelected(id);
+    setExpanded("");
+  }
 
   useEffect(() => {
     if (expired) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const query = selected ? `?id=${encodeURIComponent(selected)}` : "";
+    const query = selected ? `?session=${encodeURIComponent(selected)}${expanded ? `&id=${encodeURIComponent(expanded)}` : ""}` : "";
     let timer: number | undefined;
     async function load() {
       try {
@@ -107,7 +151,7 @@ export default function ChatLogs({ environment }: { environment: WorkbenchEnviro
         if (signal.aborted) return;
         if (response.status === 401 || response.status === 403) {
           setSnapshot(undefined);
-          setSelected("");
+          choose("");
           setExpired(true);
           return;
         }
@@ -118,7 +162,7 @@ export default function ChatLogs({ environment }: { environment: WorkbenchEnviro
         }
         const view: ChatLogView = await response.json();
         if (signal.aborted) return;
-        setSnapshot({ view, id: selected, at: Date.now() });
+        setSnapshot({ view, selection: selected, at: Date.now() });
         setError("");
       } catch {
         if (!signal.aborted) {
@@ -134,7 +178,7 @@ export default function ChatLogs({ environment }: { environment: WorkbenchEnviro
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [environment, selected, refresh, auto, expired]);
+  }, [environment, selected, expanded, refresh, auto, expired]);
 
   if (expired) return (
     <main className="centered">
@@ -147,8 +191,10 @@ export default function ChatLogs({ environment }: { environment: WorkbenchEnviro
   );
 
   const view = snapshot?.view;
-  const rows = view?.rows.filter(row => (!channel || row.channel === channel) && (!status || row.status === status)) ?? [];
-  const detail = selected && view?.detail?.id === selected ? view.detail : undefined;
+  const sessions = chatSessions(view?.rows ?? []);
+  const visible = sessions.filter(s => (!channel || s.latest.channel === channel) && (!status || s.rounds.some(r => r.status === status)));
+  const current = sessions.find(s => s.id === selected);
+  const session = view?.session?.id === selected ? view.session : undefined;
   return (
     <main className={`workspace ${styles.page}`}>
       <header className="topbar">
@@ -166,54 +212,61 @@ export default function ChatLogs({ environment }: { environment: WorkbenchEnviro
         </nav>
       </header>
       <div className={styles.line}>
+        <p>最近 30 分钟 · 最多保留 100 轮推理</p>
         <div className={styles.controls}>
-          <select aria-label="频道" value={channel} onChange={event => { setChannel(event.target.value); setSelected(""); }}>
-            <option value="">全部频道</option>
-            {Object.entries(channels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-          </select>
-          <select aria-label="处理结果" value={status} onChange={event => { setStatus(event.target.value); setSelected(""); }}>
-            <option value="">全部结果</option>
-            {Object.entries(results).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-          </select>
-        </div>
-        <div className={styles.controls}>
-          {snapshot && <p>上次更新 {time(snapshot.at)}</p>}
-          <label><input type="checkbox" checked={auto} onChange={event => setAuto(event.target.checked)} />每 5 秒自动刷新</label>
+          {snapshot && <p>{time(snapshot.at)} 更新</p>}
+          <label><input type="checkbox" checked={auto} onChange={event => setAuto(event.target.checked)} />自动刷新 · 5 秒</label>
           <button onClick={() => setRefresh(value => value + 1)}>刷新</button>
         </div>
       </div>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <div className={styles.grid}>
-        <section className={styles.panel}>
+      <div className={styles.grid} data-open={!!selected}>
+        <section className={styles.panel} aria-label="会话列表">
           <div className={styles.heading}>
-            <h2>推理轮次 · {rows.length} / {view?.rows.length ?? 0}</h2>
-            <p>每区仅在内存保留最近 30 分钟内的 100 轮。</p>
+            <h2>会话列表 <small>{visible.length}{visible.length !== sessions.length && ` / ${sessions.length}`}</small></h2>
+            <div className={styles.filters}>
+              <select aria-label="频道" value={channel} onChange={event => { setChannel(event.target.value); choose(""); }}>
+                <option value="">全部频道</option>
+                {Object.entries(channels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              </select>
+              <select aria-label="包含处理结果" value={status} onChange={event => { setStatus(event.target.value); choose(""); }}>
+                <option value="">全部结果</option>
+                {Object.entries(results).map(([key, label]) => <option key={key} value={key}>包含{label}</option>)}
+              </select>
+            </div>
           </div>
           <div className={styles.list}>
-            {!rows.length && <p className={styles.empty}>
+            {!visible.length && <p className={styles.empty}>
               {!view ? (error ? "暂无可显示的数据" : "正在读取日志…") : view.mode === "disabled" ? "该分区尚未启用聊天导演。" :
-                view.mode === "waiting" ? "协调器暂不可用，请稍后刷新。" : view.rows.length ? "没有符合筛选条件的轮次。" : "最近 30 分钟暂无记录。"}
+                view.mode === "waiting" ? "协调器暂不可用，请稍后刷新。" : sessions.length ? "没有符合筛选条件的会话。" : "最近 30 分钟暂无记录。"}
             </p>}
-            {rows.map(row => (
-              <button key={row.id} aria-pressed={selected === row.id} onClick={() => setSelected(row.id)}>
+            {visible.map(({ id, latest, title, rounds, calls }) => (
+              <button key={id} aria-pressed={selected === id} onClick={() => choose(id)}>
                 <span className={styles.line}>
-                  <span><time>{time(row.startedAt)}</time> · {channels[row.channel]}</span>
-                  <strong data-status={row.status}>{results[row.status]}</strong>
+                  <span className={styles.channel} data-channel={latest.channel}>{channels[latest.channel]}</span>
+                  <time>{time(latest.startedAt)}</time>
                 </span>
-                <span><b>{row.sender}</b> → 候选：{row.actors.join("、") || "无"}</span>
-                <span>耗时 {duration(row)} · 调用 {row.callCount} 次 · 实发 {row.sentCount} 条</span>
+                <b>{title}</b>
+                <span className={styles.line}>
+                  <span>{rounds.length} 轮 · 调用 {calls} 次</span>
+                  <span>最近 <strong data-status={latest.status}>{results[latest.status]}</strong></span>
+                </span>
               </button>
             ))}
           </div>
         </section>
-        <section className={styles.panel} aria-label="轮次详情">
+        <section className={styles.panel} aria-label="会话详情">
           <div className={`${styles.heading} ${styles.line}`}>
-            <h2>轮次详情</h2>
-            {selected && <button className="ghost" onClick={() => setSelected("")}>关闭详情</button>}
+            <div>
+              <h2>{current ? <><span className={styles.channel} data-channel={current.latest.channel}>{channels[current.latest.channel]}</span> {current.title}</> : "会话详情"}</h2>
+              {current && <p>{current.rounds.length} 轮推理 · 调用 {current.calls} 次 · 实发 {current.sent} 条</p>}
+            </div>
+            {selected && <button className="ghost" onClick={() => choose("")}>返回列表</button>}
           </div>
-          {detail ? <Round key={detail.id} detail={detail} /> : <p className={styles.empty} role="status">
-            {!selected ? "选择一轮，查看输入历史、工具调用和最终文本。" : error ? "无法读取详情，请刷新。" :
-              snapshot?.id !== selected ? "正在读取详情…" : "该轮记录已过期或不存在，请重新选择。"}
+          {current && session ? <Transcript key={session.id} session={session} rounds={current.rounds}
+            expanded={expanded} toggle={setExpanded} detail={view?.detail} /> : <p className={styles.empty} role="status">
+            {!selected ? "从左侧选择一个会话，查看对话和每轮处理详情。" : error ? "无法读取详情，请刷新。" :
+              snapshot?.selection !== selected ? "正在读取会话…" : "该会话已过期或不存在，请重新选择。"}
           </p>}
         </section>
       </div>

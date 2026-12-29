@@ -27,16 +27,18 @@ test("日志查询先认证，限定分区和单个轮次，详情仅从选定�
   }
   const id = randomUUID();
   assert.equal((await get("dev", `?id=${id}`, "")).status, 401);
+  assert.equal((await get("dev", `?session=${id}`, "")).status, 401);
   assert.equal((await get("test", "?id=bad", "")).status, 401);
   assert.equal((await get("test")).status, 400);
-  for (const query of ["?id=", "?id=bad", `?id=${id}&id=${id}`]) {
+  for (const query of ["?id=", "?id=bad", `?id=${id}&id=${id}`, "?session=", `?session=bad&id=${id}`, `?session=${id}&session=${id}`]) {
     assert.equal((await get("dev", query)).status, 400);
   }
   const worker = new Worker(`
     const { parentPort, workerData } = require("node:worker_threads");
-    parentPort.on("message", ({ event, reply, id }) => {
+    parentPort.on("message", ({ event, reply, id, sessionId }) => {
       if (event !== "chat.log") throw new Error(event);
-      reply.postMessage({ rows: [], detail: id === workerData ? { id } : undefined });
+      reply.postMessage({ rows: [], detail: id === workerData ? { id } : undefined,
+        session: sessionId === workerData ? { id: sessionId, messages: [] } : undefined });
       reply.close();
     });`, { eval: true, workerData: id });
   t.after(async () => { await worker.terminate(); });
@@ -53,6 +55,8 @@ test("日志查询先认证，限定分区和单个轮次，详情仅从选定�
   assert.deepEqual(await detail.json(), { ...ready, detail: { id } });
   assert.deepEqual(await missing.json(), ready);
   assert.deepEqual(await disabled.json(), { ok: true, mode: "disabled", rows: [] });
+  assert.deepEqual(await (await get("dev", `?session=${id}`)).json(), { ...ready, session: { id, messages: [] } });
+  assert.deepEqual(await (await get("live", `?session=${id}`)).json(), { ok: true, mode: "disabled", rows: [] });
 });
 
 test("协调器未回复时查询超时降级，不阻塞后续请求", { timeout: 5000 }, async t => {
