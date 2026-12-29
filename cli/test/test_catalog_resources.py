@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from beidou_pilot.catalog import Catalog
+from beidou_pilot.errors import ClientError
 from beidou_pilot.img_resources import ImgDirectory
 from test.img_fixture import Canvas, Uol, Vector, write_img
 
@@ -350,6 +351,65 @@ class CatalogResourceContract(unittest.TestCase):
         canvas = tree.find("./imgdir[@name='stand']/canvas[@name='0']")
         self.assertEqual(("40", "60"), (canvas.attrib["width"], canvas.attrib["height"]))
         self.assertEqual({"0002015.img", "0002004.img"}, {path.name for path in sources})
+
+    def test_template_queries_follow_only_requested_properties_and_frames(self) -> None:
+        npc = self.data / "Npc"
+        (npc / "unrelated.img").write_bytes(b"invalid")
+        (self.data / "Mob/broken.img").write_bytes(b"invalid")
+        original = write_img(
+            npc / "0002010.img",
+            {
+                "stand": {
+                    "0": Canvas(10, 20, {"origin": Vector(3, 5)}),
+                    "1": Canvas(1, 1, {"_outlink": "Npc/0002004.img/stand/0"}),
+                }
+            },
+        )
+        write_img(self.data / "Mob/0100102.img", {"info": Uol("../0100100.img/info")})
+        catalog = Catalog(self.root)
+        monster = catalog.monster(100102)
+        self.assertEqual(monster["info"]["maxHP"], 8)
+        self.assertIn(str(self.data / "Mob/0100100.img"), monster["metadata_source"])
+        result = catalog.npc(2010)
+        self.assertEqual(result["click_rect"], {"left": -3, "top": -5, "right": 7, "bottom": 15})
+        self.assertEqual(set(result["metadata_source"]), {str(original), str(self.data / "String/Npc.img")})
+
+    def test_npc_retries_a_missing_reference_and_diagnoses_bad_links(self) -> None:
+        npc = self.data / "Npc"
+        write_img(
+            npc / "0002010.img",
+            {
+                "stand": {
+                    "0": Canvas(
+                        1,
+                        1,
+                        {
+                            "_outlink": "Npc/_Canvas/0002020.img/stand/0",
+                            "origin": Vector(22, 50),
+                        },
+                    )
+                }
+            },
+        )
+        catalog = Catalog(self.root)
+        result = catalog.npc(2010)
+        self.assertIsNone(result["click_rect"])
+        self.assertTrue(any("missing_file" in value and "0002020.img" in value for value in result["unavailable"]))
+        target = write_img(npc / "_Canvas/0002020.img", {"stand": {"0": Canvas(44, 60, {})}})
+        result = catalog.npc(2010)
+        self.assertEqual(result["click_rect"], {"left": -22, "top": -50, "right": 22, "bottom": 10})
+        self.assertIn(str(target), result["metadata_source"])
+        for link, code in [("bad", "invalid_link"), ("", "invalid_link"), ("0002011", "link_cycle")]:
+            write_img(
+                npc / "0002011.img", {"info": {"link": link}, "stand": {"0": Canvas(22, 50, {"origin": Vector(1, 1)})}}
+            )
+            result = catalog.npc(2011)
+            self.assertIsNone(result["click_rect"])
+            self.assertTrue(any(code in value for value in result["unavailable"]))
+        (npc / "0002012.img").mkdir()
+        with self.assertRaises(ClientError) as raised:
+            catalog.npc(2012)
+        self.assertEqual(raised.exception.details["kind"], "invalid_img")
 
     def test_legacy_xml_and_nx_are_not_catalog_sources(self) -> None:
         xml = self.root / "xml/String.wz/Mob.img.xml"

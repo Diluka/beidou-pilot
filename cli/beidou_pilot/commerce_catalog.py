@@ -209,7 +209,7 @@ def _gear(game_data: Path, item_id: int) -> str | None:
     sources = list((game_data / "Character").glob(f"*/{item_id:08d}.img"))
     if len(sources) != 1:
         return None
-    node, _ = ImgDirectory(sources[0], single_file=True).read_tree(("info",))
+    node, _ = ImgDirectory(sources[0], single_file=True).read_tree(("info",), canvases="none")
     info = _properties(node)
     if not info:
         return None
@@ -248,7 +248,7 @@ def _etc(game_data: Path, ids: set[int]) -> list[str]:
         try:
             image = ImgDirectory(path, single_file=True)
             if group in (400, 401, 402):
-                tree, _ = image.read_tree(())
+                tree, _ = image.read_tree((), canvases="none")
                 if tree is None:
                     continue
                 for node in tree:
@@ -260,7 +260,7 @@ def _etc(game_data: Path, ids: set[int]) -> list[str]:
                         by_flags.setdefault(_flags(info), []).append(int(name))
             else:
                 for item_id in selected:
-                    node, _ = image.read_tree((f"{item_id:08d}", "info"))
+                    node, _ = image.read_tree((f"{item_id:08d}", "info"), canvases="none")
                     info = _properties(node)
                     if info:
                         by_flags.setdefault(_flags(info), []).append(item_id)

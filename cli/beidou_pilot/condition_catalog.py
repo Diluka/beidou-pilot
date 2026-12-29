@@ -29,7 +29,7 @@ def prepare(backend: Backend, path: Path, job: int | None) -> None:
             group = int(image.stem)
             if group != job // 1000 * 1000 and group // 100 != job // 100:
                 continue
-            skills, _ = ImgDirectory(image, single_file=True).read_tree(("skill",))
+            skills, _ = ImgDirectory(image, single_file=True).read_tree(("skill",), canvases="none")
             if skills is None:
                 continue
             for skill in skills:

@@ -70,9 +70,16 @@ struct MonsterTemplateFacts {
     Fact canFly = Fact::Unknown;
     Fact undead = Fact::Unknown;
 
+    struct Error {
+        const char* code = nullptr; // Static error code; never a filesystem path or parser message.
+        std::uint32_t templateId = 0;
+    } error;
+
     void AddTo(Value& document) const {
         if (canFly != Fact::Unknown) document["can_fly"] = canFly == Fact::True;
         if (undead != Fact::Unknown) document["undead"] = undead == Fact::True;
+        if (error.code)
+            document["template_error"] = Value::Object({{"code", error.code}, {"template_id", error.templateId}});
     }
 };
 

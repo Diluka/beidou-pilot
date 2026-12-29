@@ -131,6 +131,10 @@ workbenches/workbench dev/NAME inspect character
 
 `inspect scene`、`bridge status` 与 `snapshot` 的怪物行也透传可选的 `hp_percent/hp_sequence/hp_source`。没有有效百分比样本时这三个键不提供；不能把缺失当作满血或 0%。
 
+`bridge status` 的怪物行可带 `template_error={code,template_id}`，表示现场模板或它引用的模板读取失败；属性缺省不报告文件错误。代码与重试时机见 [Tick Lua API](LUA_TICK_API.md#独立只读领域)。
+
+`inspect monster ID` 只取该模板的属性，不解析动画贴图。`inspect npc ID` 优先使用明确的点击范围，仅在需要站立帧时解析图片引用。查不到目标时 `click_rect` 保持 `null`，`unavailable` 说明缺失的文件、节点或失效链接；不能使用占位图尺寸推导点击范围。主文件损坏或格式不支持时 `metadata_unreadable` 的 `details.kind` 区分 `invalid_img` 与 `unsupported_img`，另有 `path` 和 `reason`。
+
 动作、脚本等参数由容器内客户端解释。核对容器归属后可用 `docker exec CONTAINER beidou-pilot --json status` 只读排查。中断脚本 CLI 只结束等待，脚本取消另行显式 `script cancel --session`。
 
 `snapshot` 与 `inspect character` 的 `character.physics` 是本端同一次原生更新的未插值物理末态（`update_id/step_ms/x/y/velocity/on_ground/support_foothold_id`），未知字段为 `null`；`support_foothold_id` 只在同拍接地且原生支撑对象为已核验类型时提供正整数，不输出指针；它与 `character.x/y` 显示位置、`character.velocity` 区间均速语义分开，CLI 只校验并透传，不做运动计算或补齐。字段语义与校准采样见 [Tick Lua API](LUA_TICK_API.md#运动观察与静止参考)。

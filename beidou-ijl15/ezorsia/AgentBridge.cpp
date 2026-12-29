@@ -4147,7 +4147,7 @@ void Tick() {
     trajectoryMobs.clear();
     trajectoryPool = 0;
     MapleControl::State state = CaptureState(native, true);
-    if (state.monstersKnown) NativeObservation::ObserveMobTemplates(sceneDataRoot, state.monsters);
+    if (state.monstersKnown) NativeObservation::ObserveMobTemplates(sceneDataRoot, state.monsters, now);
     const bool changed = haveScene
                          && (native.field != currentNative.field || native.stats != currentNative.stats
                              || native.user != currentNative.user || state.mapKnown != previousState.mapKnown

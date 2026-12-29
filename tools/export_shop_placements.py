@@ -136,7 +136,7 @@ def export_placements(
             continue
         parts = ("Map", source.parent.name, source.name, "life")
         try:
-            life, _ = parser.read_tree(parts)
+            life, _ = parser.read_tree(parts, canvases="none")
         except ClientError as error:
             unreadable.append(
                 {

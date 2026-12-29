@@ -40,7 +40,7 @@ def inventory(skill_root: Path) -> dict:
         if not path.stem.isdecimal():
             other_images.append(path.name)
             continue
-        group, _ = directory.read_tree((path.name, "skill"))
+        group, _ = directory.read_tree((path.name, "skill"), canvases="none")
         if group is None or group.tag != "imgdir":
             unparsed_groups.append(path.name)
             continue

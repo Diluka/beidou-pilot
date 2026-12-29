@@ -576,7 +576,7 @@ def _catalog_candidates(backend: Backend, item_id: int) -> list[JsonObject]:
     try:
         resources = load_resources(backend.root)
         directory = ImgDirectory(resources.game_data / "Etc")
-        tree, _ = directory.read_tree(("Commodity.img",))
+        tree, _ = directory.read_tree(("Commodity.img",), canvases="none")
     except (ClientError, OSError) as error:
         raise ClientError(
             "cashshop_catalog_unavailable",

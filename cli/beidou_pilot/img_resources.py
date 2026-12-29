@@ -24,10 +24,13 @@ from ctypes import (
 from functools import cache
 import os
 from pathlib import Path
+from typing import Literal
 import weakref
 import xml.etree.ElementTree as ET
 
 from .errors import ClientError
+
+CanvasPolicy = Literal["none", "first", "all"]
 
 
 class _NodeInfo(Structure):
@@ -76,10 +79,16 @@ def _library() -> CDLL:
         raise ClientError(
             "img_parser_unavailable", "共享 IMG 解析库无法载入。", {"path": str(path), "reason": str(error)}
         ) from error
-    library.beidou_img_directory_open.argtypes = [c_char_p, c_int, POINTER(c_void_p), c_char_p, c_size_t]
-    library.beidou_img_directory_open.restype = c_int
-    library.beidou_img_file_open.argtypes = [c_char_p, POINTER(c_void_p), c_char_p, c_size_t]
-    library.beidou_img_file_open.restype = c_int
+    if not hasattr(library, "beidou_img_directory_open_checked") or not hasattr(
+        library, "beidou_img_file_open_checked"
+    ):
+        raise ClientError(
+            "img_parser_unavailable", "共享 IMG 解析库版本不匹配，请按当前提交重新构建。", {"path": str(path)}
+        )
+    library.beidou_img_directory_open_checked.argtypes = [c_char_p, c_int, POINTER(c_void_p), c_char_p, c_size_t]
+    library.beidou_img_directory_open_checked.restype = c_char_p
+    library.beidou_img_file_open_checked.argtypes = [c_char_p, POINTER(c_void_p), c_char_p, c_size_t]
+    library.beidou_img_file_open_checked.restype = c_char_p
     library.beidou_img_directory_close.argtypes = [c_void_p]
     library.beidou_img_directory_close.restype = None
     library.beidou_img_directory_node_count.argtypes = [c_void_p]
@@ -100,19 +109,25 @@ def _library() -> CDLL:
 class ImgDirectory:
     def __init__(self, path: Path, *, single_file: bool = False) -> None:
         self.path = path
+        self._single_file = single_file
         self._library = _library()
         self._handle = c_void_p()
         error = create_string_buffer(4096)
-        # 单文件模式的根节点就是该 IMG，不扫描同目录文件，也不解析跨文件 UOL。
+        # 结构读取只打开指定文件。跨文件几何引用需要单独指定允许的目录。
         if single_file:
-            opened = self._library.beidou_img_file_open(os.fsencode(path), byref(self._handle), error, len(error))
+            failure = self._library.beidou_img_file_open_checked(
+                os.fsencode(path), byref(self._handle), error, len(error)
+            )
         else:
-            opened = self._library.beidou_img_directory_open(
+            failure = self._library.beidou_img_directory_open_checked(
                 os.fsencode(path), 0, byref(self._handle), error, len(error)
             )
-        if not opened:
-            reason = error.value.decode("utf-8", errors="replace")
-            raise ClientError("metadata_unreadable", "原版 IMG 资料无法读取。", {"path": str(path), "reason": reason})
+        if failure:
+            raise ClientError(
+                "metadata_unreadable",
+                "原版 IMG 资料无法读取。",
+                {"path": str(path), "reason": error.value.decode(errors="replace"), "kind": failure.decode()},
+            )
         self._finalizer = weakref.finalize(self, self._library.beidou_img_directory_close, self._handle)
         self._node_count = self._library.beidou_img_directory_node_count(self._handle)
         self._string_count = self._library.beidou_img_directory_string_count(self._handle)
@@ -158,18 +173,167 @@ class ImgDirectory:
             return None
         return first if self._string(self._node(first).name_string_id) == name else None
 
-    def _element(self, index: int, sources: list[int]) -> ET.Element:
-        node = self._node(index)
-        name = self._string(node.name_string_id)
-        attributes = {"name": name, "sourceOrder": str(node.source_order)}
-        if node.source_file_id != 0xFFFFFFFF and node.source_file_id not in sources:
-            sources.append(node.source_file_id)
+    def _lookup(self, parts: tuple[str, ...]) -> tuple[int, int] | None:
+        # An intermediate alias can point to a directory in another file. Let the query
+        # resolve it with the same root and cycle checks as an alias on the final node.
+        index = 0
+        for offset, part in enumerate(parts):
+            parent = self._node(index)
+            if parent.type == 7:
+                return index, offset
+            child = self._find_child(parent, part)
+            if child is None:
+                return None
+            index = child
+        return index, len(parts)
+
+    def read_tree(
+        self, parts: tuple[str, ...], *, canvases: CanvasPolicy = "all", reference_root: Path | None = None
+    ) -> tuple[ET.Element | None, tuple[Path, ...]]:
+        """Read attributes, the first usable frame or the full subtree. External files require an explicit root."""
+        found = self._lookup(parts)
+        if found is None:
+            return None, ()
+        index, consumed = found
+        query = _TreeRead(self, canvases, reference_root)
+        tree = query.element(self, index, parts[: max(0, consumed - 1)], parts[consumed:])
+        return tree, tuple(query.sources)
+
+
+class _TreeRead:
+    """A projection owns its dependency handles only while building the requested subtree."""
+
+    def __init__(self, image: ImgDirectory, canvases: CanvasPolicy, reference_root: Path | None) -> None:
+        self.canvases = canvases
+        self.sources: dict[Path, None] = {}
+        self.files: dict[Path, ImgDirectory] = {}
+        self.active: set[tuple[ImgDirectory, int]] = set()
+        self.root = image.path
+        self.allow_external = not image._single_file or reference_root is not None
+        if image._single_file and (canvases != "none" or reference_root is not None):
+            self.root = (reference_root or image.path.parent).resolve()
+            file = image.path.resolve()
+            if not file.is_relative_to(self.root):
+                raise ValueError("IMG is outside the reference root")
+            self.files[file] = image
+
+    def _target(
+        self, image: ImgDirectory, node: _NodeInfo, path: tuple[str, ...], kind: str, target: str
+    ) -> tuple[ImgDirectory, tuple[str, ...]]:
+        detail = f"{kind}: {target}"
+        parts = tuple(target.split("/"))
+        if any(not part or part == "." for part in parts) or any(c in target for c in ("\\", ":", "\0")):
+            raise ClientError("invalid_link", detail)
+        if kind in ("uol", "_inlink"):
+            source = image._sources[node.source_file_id]
+            file_parts = (source.resolve() if image._single_file else source).relative_to(self.root).parts
+            if kind == "_inlink":
+                parts = file_parts + parts
+            else:
+                base = (file_parts + path if image._single_file else path)[:-1]
+                while parts and parts[0] == "..":
+                    if not base:
+                        raise ClientError("out_of_scope", detail)
+                    base, parts = base[:-1], parts[1:]
+                parts = base + parts
+        elif parts[0] == self.root.name:
+            parts = parts[1:]
+        if ".." in parts:
+            raise ClientError("out_of_scope", detail)
+        split = next((i + 1 for i, part in enumerate(parts) if part.endswith(".img")), 0)
+        if not split or split == len(parts):
+            raise ClientError("invalid_link", detail)
+        if not image._single_file:
+            if image._lookup(parts[:split]) is None:
+                raise ClientError("missing_file", detail)
+            return image, parts
+        file = self.root.joinpath(*parts[:split])
+        if file not in self.files:
+            if not self.allow_external:
+                raise ClientError("out_of_scope", detail)
+            try:
+                file = file.resolve()
+            except OSError as error:
+                raise ClientError("io_error", f"{detail}: {error}") from error
+            if not file.is_relative_to(self.root):
+                raise ClientError("out_of_scope", detail)
+            if file not in self.files:
+                self.files[file] = ImgDirectory(file, single_file=True)
+        return self.files[file], parts[split:]
+
+    def _follow(
+        self, image: ImgDirectory, index: int, node: _NodeInfo, path: tuple[str, ...], suffix: tuple[str, ...]
+    ) -> tuple[ImgDirectory, _NodeInfo, tuple[str, ...]]:
+        # UOL aliases the whole node. Canvas links borrow dimensions, never the target's origin or delay.
+        visited: set[tuple[ImgDirectory, int]] = set()
+        frame = None
+        while node.type == 7 or (node.type == 8 and self.canvases != "none"):
+            if (image, index) in visited:
+                raise ClientError("link_cycle", "/".join(path))
+            visited.add((image, index))
+            if node.type == 7:
+                kind, target = "uol", image._string(node.value_string_id)
+            else:
+                if frame is None:
+                    frame = image, node, path
+                for kind in ("source", "_outlink", "_inlink"):
+                    child = image._find_child(node, kind)
+                    if child is not None:
+                        link = image._node(child)
+                        if link.type != 3:
+                            raise ClientError("invalid_link", f"{kind}: expected a string")
+                        target = image._string(link.value_string_id)
+                        break
+                else:
+                    raise ClientError("invalid_link", "/".join(path))
+
+            image, parts = self._target(image, node, path, kind, target)
+            path = parts + suffix
+            found = image._lookup(path)
+            if found is None:
+                raise ClientError("missing_node", f"{kind}: {target}")
+            index, consumed = found
+            path, suffix = path[:consumed], path[consumed:]
+            node = image._node(index)
+        if frame is not None:
+            if node.type != 5:
+                raise ClientError("invalid_dimensions" if node.type == 9 else "not_canvas", f"{kind}: {target}")
+            self.sources[image._sources[node.source_file_id]] = None
+            image, local, path = frame
+            local.type = 5
+            local.bitmap_width, local.bitmap_height = node.bitmap_width, node.bitmap_height
+            node = local
+        return image, node, path
+
+    def element(
+        self, image: ImgDirectory, index: int, parent: tuple[str, ...], suffix: tuple[str, ...] = ()
+    ) -> ET.Element:
+        node = image._node(index)
+        name = image._string(node.name_string_id)
+        path = (*parent, name) if index else ()
+        attributes = {"name": suffix[-1] if suffix else name, "sourceOrder": str(node.source_order)}
+        if node.source_file_id != 0xFFFFFFFF:
+            self.sources[image._sources[node.source_file_id]] = None
+        if (node.type == 7 and (self.allow_external or self.canvases != "none")) or (
+            node.type == 8 and self.canvases != "none"
+        ):
+            try:
+                image, node, path = self._follow(image, index, node, path, suffix)
+            except ClientError as error:
+                attributes["error"] = str(error.details.get("kind", error.code))
+                attributes["reason"] = str(error.details.get("reason", error.message))
+            else:
+                self.sources[image._sources[node.source_file_id]] = None
+        if node.type in (5, 8, 9) and self.canvases == "none":
+            return ET.Element("canvas_meta", attributes)
+        if node.type == 9:
+            return ET.Element("invalid_canvas", {**attributes, "error": "invalid_dimensions", "reason": "/".join(path)})
         if node.type == 1:
             element = ET.Element("long", {**attributes, "value": str(node.integer)})
         elif node.type == 2:
             element = ET.Element("double", {**attributes, "value": repr(node.real)})
         elif node.type == 3:
-            element = ET.Element("string", {**attributes, "value": self._string(node.value_string_id)})
+            element = ET.Element("string", {**attributes, "value": image._string(node.value_string_id)})
         elif node.type == 4:
             element = ET.Element("vector", {**attributes, "x": str(node.vector_x), "y": str(node.vector_y)})
         elif node.type == 5:
@@ -179,21 +343,20 @@ class ImgDirectory:
         elif node.type == 6:
             element = ET.Element("sound", {**attributes, "length": str(node.audio_length)})
         elif node.type == 7:
-            element = ET.Element("uol", {**attributes, "path": self._string(node.value_string_id)})
+            element = ET.Element("uol", {**attributes, "path": image._string(node.value_string_id)})
+        elif node.type == 8:
+            element = ET.Element("canvas_link", attributes)
         else:
             element = ET.Element("imgdir", attributes)
-        for child in range(node.children, node.children + node.child_count):
-            element.append(self._element(child, sources))
+        if node.child_count:
+            group = image, node.children
+            if group in self.active:
+                return ET.Element("uol", {**attributes, "error": "link_cycle", "reason": "/".join(path)})
+            self.active.add(group)
+            for child in range(node.children, node.children + node.child_count):
+                item = self.element(image, child, path)
+                element.append(item)
+                if item.tag == "canvas" and self.canvases == "first":
+                    break
+            self.active.remove(group)
         return element
-
-    def read_tree(self, parts: tuple[str, ...]) -> tuple[ET.Element | None, tuple[Path, ...]]:
-        index = 0
-        for part in parts:
-            parent = self._node(index)
-            child = self._find_child(parent, part)
-            if child is None:
-                return None, ()
-            index = child
-        sources: list[int] = []
-        tree = self._element(index, sources)
-        return tree, tuple(self._sources[source_id] for source_id in sources)

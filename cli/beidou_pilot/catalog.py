@@ -126,7 +126,7 @@ class Catalog:
         for directory in directories:
             if not directory.joinpath(*parts[1:]).is_file():
                 continue
-            tree, sources = self._image_directory(directory).read_tree(parts[1:])
+            tree, sources = self._image_directory(directory).read_tree(parts[1:], canvases="none")
             if tree is not None:
                 self._loaded_sources[relative_path] = sources
                 return tree
@@ -187,7 +187,7 @@ class Catalog:
         for directory in (self.root / "Map002", self.root / "Map"):
             if not directory.joinpath(*parts).is_file():
                 continue
-            tree, _ = self._image_directory(directory).read_tree(parts)
+            tree, _ = self._image_directory(directory).read_tree(parts, canvases="none")
             if tree is not None:
                 return tree
         return None
@@ -231,31 +231,67 @@ class Catalog:
         value = self._names(filename).get(item_id, {}).get("name")
         return value if isinstance(value, str) else None
 
+    def _template_info(
+        self, relative_path: str, unavailable: list[JsonValue]
+    ) -> tuple[ImgDirectory | None, JsonObject]:
+        path = self.root / relative_path
+        try:
+            image = ImgDirectory(path, single_file=True)
+        except ClientError as error:
+            if error.details.get("kind") != "missing_file":
+                raise
+            unavailable.append(f"missing_file: {relative_path}")
+            return None, {}
+        node, used = image.read_tree(("info",), canvases="none", reference_root=path.parent)
+        self._loaded_sources[relative_path] = used or (path,)
+        if node is not None and node.get("error"):
+            unavailable.append(f"{relative_path}/info: {node.get('error')}: {node.get('reason')}")
+        return image, _properties(node) if node is not None and node.tag == "imgdir" else {}
+
     def npc(self, npc_id: int) -> JsonObject:
         name = self.npc_name(npc_id)
         sprite_id = npc_id
         visited: set[int] = set()
         click_rect: JsonObject | None = None
         sources = ["String/Npc.img"]
+        unavailable: list[JsonValue] = []
         while sprite_id not in visited:
             visited.add(sprite_id)
             relative_path = f"Npc/{sprite_id:07d}.img"
-            sources.append(relative_path)
-            root = self._tree(relative_path)
-            if root is None:
+            image, info = self._template_info(relative_path, unavailable)
+            if image is None:
                 break
-            info = _properties(root.find("./imgdir[@name='info']"))
+            sources.append(relative_path)
             keys = ("dcLeft", "dcTop", "dcRight", "dcBottom")
             if all(type(info.get(k)) is int for k in keys):
                 click_rect = dict(zip(("left", "top", "right", "bottom"), (info[k] for k in keys)))
                 break
             link = info.get("link")
-            if link is not None and str(link).isdecimal():
+            if link is not None:
+                if not str(link).isdecimal() or len(str(link)) > 7:
+                    unavailable.append(f"invalid_link: {relative_path}/info/link")
+                    break
                 sprite_id = int(str(link))
                 continue
-            frame = root.find("./imgdir[@name='stand']/canvas")
-            if frame is None:
-                frame = root.find("./imgdir[@name='stand1']/canvas")
+            # Only the idle frame fallback needs bitmap dimensions, within the NPC resource domain.
+            frame = None
+            failure = None
+            for action in ("stand", "stand1"):
+                frames, used = image.read_tree((action,), canvases="first", reference_root=image.path.parent)
+                if frames is None:
+                    continue
+                frame = frames.find("canvas")
+                if frame is not None:
+                    self._loaded_sources[relative_path] += used
+                    break
+                failed = frames.find("./*[@error]")
+                if failed is None and frames.get("error"):
+                    failed = frames
+                if failed is not None and failure is None:
+                    location = action if failed is frames else f"{action}/{failed.get('name')}"
+                    failure = f"{relative_path}/{location}: {failed.get('error')}: {failed.get('reason')}"
+            if frame is None and failure:
+                unavailable.append(failure)
             origin = frame.find("./vector[@name='origin']") if frame is not None else None
             if frame is not None and origin is not None:
                 ox, oy = int(origin.attrib["x"]), int(origin.attrib["y"])
@@ -266,7 +302,8 @@ class Catalog:
                     "bottom": int(frame.attrib["height"]) - oy,
                 }
             break
-        unavailable: list[JsonValue] = []
+        else:
+            unavailable.append(f"link_cycle: Npc/{sprite_id:07d}.img/info/link")
         if name is None:
             unavailable.append("本地静态资料没有该 NPC 名称，保留模板 ID。")
         if click_rect is None:
@@ -282,17 +319,20 @@ class Catalog:
     def monster(self, monster_id: int) -> JsonObject:
         name = self.monster_name(monster_id)
         relative_path = f"Mob/{monster_id:07d}.img"
-        root = self._tree(relative_path)
         unavailable: list[JsonValue] = []
         if name is None:
             unavailable.append("本地静态资料没有该怪物名称，保留模板 ID。")
-        if root is None:
+        sources = ["String/Mob.img"]
+        image, info = self._template_info(relative_path, unavailable)
+        if image is not None:
+            sources.append(relative_path)
+        if not info:
             unavailable.append("本地静态资料没有该怪物属性。")
         return {
             "id": monster_id,
             "name": name,
-            "info": _properties(root.find("./imgdir[@name='info']") if root is not None else None),
-            **self._sources("String/Mob.img", relative_path),
+            "info": info,
+            **self._sources(*sources),
             "unavailable": unavailable,
         }
 
