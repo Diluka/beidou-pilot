@@ -91,8 +91,8 @@ function Transcript({ session, rounds, expanded, toggle, detail }: {
   const latest = session.messages.at(-1)?.seq;
   useLayoutEffect(() => {
     const el = list.current;
-    if (el && follow.current) el.scrollTop = el.scrollHeight;
-  }, [latest]);
+    if (el && !expanded && follow.current) el.scrollTop = el.scrollHeight;
+  }, [latest, expanded]);
   const turns = new Map(rounds.map((row, index) => [row.id, { row, number: index + 1 }]));
   return (
     <ol className={styles.transcript} ref={list} aria-label="会话消息" onScroll={({ currentTarget: el }) => {
