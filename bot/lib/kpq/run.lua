@@ -32,7 +32,7 @@ local function scene(ctx, s, b)
     elseif map == start and (not old or old == city) then s.bot_leader = b.signup
     elseif not old or map ~= old + 1 or map > last or not s.q.clear then return nil, "unexpected_map" end
     local q = {scene = w.scene_generation, map = map, leader = b.leader, is_leader = c.id == b.leader,
-        crew = {}, members = {}, ready = {}, gathered = {}, received = {}, coupon_stopped = {}, phase = "entering",
+        crew = {}, members = {}, ready = {}, gathered = {}, received = {}, phase = "entering",
         stage = {}, transfer = {}, gate = {}, prize = {}, outbox = {}, names = {}, start = ctx.tick.time}
     for _, id in ipairs(p.member_ids) do
         q.members[#q.members + 1] = math.tointeger(id)
@@ -95,6 +95,7 @@ end
 -- 只取本局主控转交、本人现场核实过的在队角色发言。消息只作进度提示，不能确认提交或开门。
 local function messages(ctx, s, q)
     local batch = ctx.events.poll()
+    local known_leader = s.bot_leader
     q.messages = q.messages or {}
     for _, e in ipairs(batch and batch.events or {}) do
         if e.source == s.controller and e.topic == "kpq.party" and e.value.scene == q.scene then
@@ -104,9 +105,6 @@ local function messages(ctx, s, q)
                 q.messages[#q.messages + 1] = {id = id, signal = signal}
                 if q.map == start and signal.kind == "leading" and id == q.leader then s.bot_leader = true end
                 if id ~= q.leader and signal.kind == "ready" then q.ready[id] = true end
-                if q.map == start and id ~= q.leader and signal.kind == "coupon_stopped" then
-                    q.coupon_stopped[id] = true
-                end
                 if signal.kind == "gather" and not q.gathered[id] then
                     q.gathered[id] = signal.count
                     if id == q.leader then s.bot_leader = true end
@@ -122,7 +120,7 @@ local function messages(ctx, s, q)
                         q.say(protocol.invite:format(signal.sender))
                     end
                     if q.ready[me] then q.say(protocol.ready) end
-                    if q.gathered[me] then
+                    if s.bot_leader and q.gathered[me] then
                         if q.received[me] and q.gathered[me] > 0 then
                             q.say(protocol.handed:format(q.gathered[me]))
                         elseif q.passes == q.gathered[me] then
@@ -137,6 +135,10 @@ local function messages(ctx, s, q)
         end
     end
     q.bot_leader = s.bot_leader == true
+    -- 自动队长的带队通知可能晚于本人归位。尚未提交时再补报持有量，不能再丢一次。
+    local me = ctx.game.character.id
+    if not known_leader and q.bot_leader and not q.is_leader and not q.transfer.turn and not q.pass_done
+        and q.gathered[me] and q.passes == q.gathered[me] then q.say(protocol.gather:format(q.passes)) end
     if q.map == start then
         q.returning = true
         for _, id in ipairs(q.crew) do if not q.ready[id] then q.returning = false end end
@@ -186,14 +188,18 @@ local function combat(ctx, q)
         if status ~= "gathered" then return status, why end
         if not q.passes then return end
         q.gathered[id] = q.passes
-        q.say(protocol.gather:format(q.passes))
+        if q.bot_leader then q.say(protocol.gather:format(q.passes)) end
     end
-    if q.received[id] then q.phase = "wait_clear"; return end
+    if q.pass_done or q.received[id] then q.phase = "wait_clear"; return end
     local result, why = handoff.step(ctx, q.transfer, q)
     if result == "failed" then return result, why end
     if result == "submitted_ready" then
         q.submitting = true
         ctx.game.player.stop("owned")
+    elseif result == "dropped" or result == "empty" then
+        ctx.game.player.stop("owned")
+        q.pass_done, q.transfer.turn, q.phase = true, nil, "wait_clear"
+        if result == "dropped" then q.say(("我在克鲁特旁丢下了%d张通行许可证。"):format(q.gathered[id])) end
     elseif result == "delivered" then
         ctx.game.player.stop("owned")
         q.received[id] = true

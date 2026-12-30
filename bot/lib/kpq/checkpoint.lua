@@ -28,7 +28,7 @@ function M.capture(s, q, b)
         actor = b.actor, party = b.party, generation = b.generation, roster = b.roster, scene = q.scene,
         controller = s.controller, started = b.started, joined = q.joined, announced = q.announced,
         number = s.number, outbox = q.outbox, ready = q.ready, gathered = q.gathered, received = q.received,
-        coupon_stopped = q.coupon_stopped, collected = q.collected, next_report = stage.next_report,
+        pass_done = q.pass_done, collected = q.collected, next_report = stage.next_report,
         next_share = stage.next_share, total = transfer.total, index = transfer.index, invited = transfer.invited,
         closed = q.closed, submitted = q.submitted, cooldown = q.cooldown, rewarded = s.rewarded,
         group = stage.group, anchor = stage.anchor, drawn = stage.drawn, tried = stage.tried, targets = stage.targets,
@@ -59,7 +59,7 @@ function M.restore(s, q, progress)
     s.number, s.bot_leader, s.rewarded = r.number, progress.bot_leader, r.rewarded
     q.joined, q.announced, q.collected = r.joined, r.announced, r.collected
     q.ready, q.gathered, q.received = numbered(r.ready), numbered(r.gathered), numbered(r.received)
-    q.coupon_stopped, q.outbox = numbered(r.coupon_stopped), numbered(r.outbox)
+    q.pass_done, q.outbox = r.pass_done, numbered(r.outbox)
     q.transfer = {total = r.total, index = r.index, invited = r.invited}
     q.closed, q.submitted, q.cooldown = r.closed, r.submitted, r.cooldown
     if q.map == first then
