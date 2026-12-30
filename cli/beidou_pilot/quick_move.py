@@ -186,27 +186,34 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
     )
 
 
-def _stop_pending_reward(root: Path, state: BridgeSnapshot, character_id: int) -> None:
+def _check_pending_handoff(root: Path, state: BridgeSnapshot, character_id: int) -> None:
     # 调用方持有输入锁，且已验证没有其他控制租约。主控刚退出、宿主尚未领取时，
     # 将停止绑定到最后一次交接，避免稍后续启把刚刚确认停止的目标带回来。
     manager = next((s for s in reversed(state.get("scripts", [])) if is_agent_manager(s)), None)
-    if not manager or manager.get("status") != "completed" or manager.get("return_reason") != "reward_handoff":
+    if not manager or manager.get("status") != "completed":
         return
     session = manager["id"]
     action = manager.get("return_value")
+    reason = manager.get("return_reason")
+    if reason not in ("reward_handoff", "agent_handoff"):
+        return
+    path = root / ("reward.request" if reason == "reward_handoff" else "agent-operation.request")
     try:
         try:
-            with (root / "reward.request").open("rb") as wake:
+            with path.open("rb") as wake:
                 signal = wake.read(34)
         except FileNotFoundError:
             return
         if signal != (session + "\n").encode():
             return
+        if reason == "agent_handoff":
+            # 兑换等交接仍会续启并交回原目标。不能把已放键误报成整个任务已停止。
+            raise ClientError("idle_not_confirmed", "主控交接尚未结束，无法确认待命，请在续启后重新停止。")
         if not isinstance(action, dict) or action.get("character_id") != character_id or action.get("session") != session:
             raise ClientError("idle_not_confirmed", "奖励交接身份不符，未能确认停止。")
         atomic_write_text(root / "reward.stop", session + "\n")
     except OSError as error:
-        raise ClientError("idle_not_confirmed", "未确认停止本轮奖励交接，请核对主控状态。") from error
+        raise ClientError("idle_not_confirmed", "未确认停止本轮交接，请核对主控状态。") from error
 
 
 def quick_idle(backend: Backend) -> JsonObject:
@@ -229,7 +236,7 @@ def quick_idle(backend: Backend) -> JsonObject:
             ):
                 raise ClientError("idle_not_confirmed", "无法确认当前角色待命或所有会话已释放输入。",
                                   {"reason": "no_active_session"})
-            _stop_pending_reward(queue.parent, state, character["id"])
+            _check_pending_handoff(queue.parent, state, character["id"])
             return {"status": "idle", "manager_running": False,
                     "message": "当前任务已停止，机器人主控未运行。", "request_id": request_id}
         if len(active) != 1 or not is_agent_manager(active[0]):

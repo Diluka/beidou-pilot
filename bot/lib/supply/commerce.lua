@@ -30,6 +30,10 @@ local function ordinary(item)
     return true
 end
 
+local function equipment_reserve(p, policy)
+    return math.max(policy.equipment_mesos_reserve, p.return_fare or 0)
+end
+
 local function eligible(policy, row, evaluation)
     local id, kind, n = row.item_id, row.inventory_type, row.quantity
     if not id or id // 1000000 ~= kind or not n or n < 1 or n > 1000 or n % 1 ~= 0 then return end
@@ -112,13 +116,14 @@ function M.plan(self, game, p, job)
     p.sales, p.evaluation = sales, evaluation
     if #pressure > 0 then p.pressure = table.concat(pressure, ",") end
     if buy_equipment and evaluation and free[1] and free[1] > 0 and p.safe_to_resume and job and not job.purchase_attempted
-        and policy.equipment_max_cost > 0 and p.mesos > policy.equipment_mesos_reserve then
+        and policy.equipment_max_cost > 0 and p.mesos > equipment_reserve(p, policy) then
         p.can_buy_equipment = true
     end
 end
 
 local function upgrade(p, shop, policy, live)
     if not p.can_buy_equipment or not shop.equipment or #shop.equipment == 0 then return end
+    local reserve = equipment_reserve(p, policy)
     local offers, prices = {}, {}
     if live then
         for _, row in ipairs(live.buy_items) do
@@ -133,7 +138,7 @@ local function upgrade(p, shop, policy, live)
         local price = prices[id]
         local item = policy.items[id]
         if ordinary(item) and item.equipment and (not live or (price and price > 0
-            and price <= policy.equipment_max_cost and p.mesos - price >= policy.equipment_mesos_reserve)) then
+            and price <= policy.equipment_max_cost and p.mesos - price >= reserve)) then
             offers[#offers + 1] = item
         end
     end
@@ -141,7 +146,7 @@ local function upgrade(p, shop, policy, live)
     if chosen then
         return {kind = "shop_buy_equipment", item_id = chosen.item_id, npc_id = shop.npc_id,
             unit_price = prices[chosen.item_id], destination_slot = chosen.destination_slot,
-            current_fingerprint = chosen.current_fingerprint, mesos_reserve = policy.equipment_mesos_reserve}
+            current_fingerprint = chosen.current_fingerprint, mesos_reserve = reserve}
     end
 end
 

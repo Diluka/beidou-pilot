@@ -40,17 +40,25 @@ function M.new(context, map_id, goals, options)
     end
     if #targets == 0 or #targets > 64 then return nil, "invalid_target_count" end
     local batch = #targets > 1 or (options and options.batch)
+    local mode = batch and "batch" or "full"
+    local quote_from = options and options.quote_from
+    -- 询价只改变有向路线的起点；邮箱归属始终按主控所在的真实地图核验。
+    if quote_from ~= nil then
+        if not positive(quote_from) or quote_from >= 999999999 then return nil, "invalid_target" end
+        if batch or #goals ~= 1 then return nil, "invalid_target_count" end
+        mode = ("quote\t%d"):format(quote_from)
+    end
     local memory = context.state
     memory.route_query_seq = (memory.route_query_seq or 0) + 1
     local state = {
         path = (memory.bot_root or "/work/bot") .. "/agent-routes",
         instance = world.instance_id, session = context.tick.script_id, character = actor.id,
-        generation = world.scene_generation, map_id = map_id, goals = targets,
+        generation = world.scene_generation, map_id = map_id, goals = targets, quote_from = quote_from,
         expires = os.time() + 90, deadline = context.tick.time + 90,
     }
     state.header = ("R1\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s"):format(
         state.instance, state.session, state.character, state.generation, map_id, state.expires,
-        memory.route_query_seq, batch and "batch" or "full", table.concat(targets, "\t"))
+        memory.route_query_seq, mode, table.concat(targets, "\t"))
     local path = state.path .. ".request"
     local file = io.open(path .. ".tmp", "wb")
     if not file then return nil, "route_request_failed" end
@@ -118,7 +126,7 @@ local function parse(text, state)
             if not goal or state.goals[index] ~= goal then return end
             entry = {routes = {}, teleports = {}}
             by_goal[goal] = entry
-            candidate, legs, from = nil, {}, state.map_id
+            candidate, legs, from = nil, {}, state.quote_from or state.map_id
         else
             local id, price, category = line:match("^T\t(%d+)\t(%d+)\t(%a+)$")
             if not entry or not id or (category ~= "town" and category ~= "leveling"

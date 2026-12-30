@@ -182,7 +182,7 @@ do
     assert(p.items[large].count == 400 and p.hp_item == gift.item_id)
 end
 
--- 两种奖励药各抵本栏，双恢复药只能抵扣一次；任一属性超过 600 时只对该栏停止折算。
+-- 双恢复药只能抵扣一次；宠物可以用小药不等于能拿小药替代大药。
 do
     local game, data, add, shop, slots = fixture()
     local both = 2000004
@@ -199,7 +199,10 @@ do
     assert(p.items[both].count == 650 and p.roles.hp.missing == 300 and p.roles.mp.missing == 350)
     game.character.max_hp = 601
     p = supply.plan(game, data, false)
-    assert(p.low and not p.hp_item and p.mp_item == 2000018 and p.items[both].count == 750)
+    assert(not p.low and p.hp_item == 2000016 and p.mp_item == 2000018 and p.items[both].count == 750)
+    game.character.max_hp = 751
+    p = supply.plan(game, data, false)
+    assert(p.low and p.hp_item == 2000016 and p.items[both].count == 750 and not p.manual_roles.hp)
     game.character.max_hp = 600
     for _ = 1, 6 do add(both, 100) end
     p = supply.plan(game, data, false)
@@ -207,6 +210,46 @@ do
     add(both, 50)
     p = supply.plan(game, data, false)
     assert(p.complete and #p.orders == 0 and not trade.choose(trade.new(), p, data.shops))
+end
+
+-- 有书的弓手带着够用的普通药去补箭，店内不能重排成几百个西瓜。
+do
+    local game, data, add, shop, slots = fixture(1452000)
+    for i = 2, 9 do slots[i] = nil end
+    game.character.max_hp, game.character.max_mp = 616, 372
+    local gift = {item_id=2000016, stack_max=100, recovery={hp=300}}
+    data.items = {gift, {item_id=2000018, stack_max=100, recovery={mp=300}},
+        {item_id=2000002, stack_max=100, recovery={hp=300}}, {item_id=2000006, stack_max=100, recovery={mp=300}},
+        {item_id=2001000, stack_max=100, recovery={hp=1000,mp=1000}},
+        {item_id=2060000,stack_max=1000},{item_id=scroll,stack_max=100},{item_id=food,stack_max=100}}
+    shop.items = {2001000, 2000006, 2060000}
+    add(2430033,99); add(2430033,73); add(food,100); add(food,100)
+    for _ = 1, 2 do add(2000002,100); add(2000006,100) end
+    add(2000002,75); add(2000006,96)
+    local function plan()
+        return supply.plan(game,data,true,shop,nil,true)
+    end
+    local p = plan()
+    assert(p.roles.hp.have == 275 and p.roles.mp.have == 296 and p.roles.hp.safe and p.roles.mp.safe)
+    assert(#p.orders == 1 and p.orders[1].item_id == 2060000 and not p.medicines.hp and not p.medicines.mp)
+    local red, blue = add(2000016,1), add(2000018,1)
+    p = plan()
+    assert(p.hp_item == 2000016 and p.mp_item == 2000018 and #p.orders == 1)
+    red.quantity = 0
+    p = plan()
+    assert(p.hp_item == 2000002 and p.mp_item == 2000018)
+    red.quantity, blue.quantity, gift.req_level = 1, 0, 41
+    assert(plan().hp_item ~= 2000016 and plan().mp_item == 2000006)
+    gift.req_level, game.character.max_hp = 40, 1100
+    p = plan()
+    assert(p.hp_item == 2000016 and not p.roles.hp.safe and p.items[2001000].count == 400)
+    red.quantity = 0
+    assert(plan().hp_item == 2000002 and not plan().roles.hp.safe)
+    red.quantity = 1
+    add(2001000,50)
+    assert(plan().hp_item == 2000016)
+    red.quantity = 0
+    assert(plan().hp_item == 2001000)
 end
 
 do

@@ -532,6 +532,23 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.resumes[0]["result"]["scene_generation"], 6)
         self.assertFalse(poll(self.supervisor))
 
+    def test_supply_redeems_before_shopping_and_keeps_follow(self):
+        self.handoff["operation"] = {"kind": "redeem", "count": 3}
+        self.handoff["resume"] = {
+            "kind": "supply", "auto": True, "manual_attempted": True, "origin": 100,
+            "previous": {"kind": "follow", "character_id": 7, "target": "Leader"},
+        }
+        self.response["data"] = {"request_id": SESSION, "character_id": 7, "status": "claimed", "count": 3}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["quick", "redeem", "--count", "3", "--request-id", SESSION]])
+        self.assertEqual(self.resumes[0]["resume"], self.handoff["resume"])
+        self.assertFalse(poll(self.supervisor))
+
+    def test_supply_alone_does_not_authorize_redeem(self):
+        self.handoff["operation"] = {"kind": "redeem", "count": 1}
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions or self.resumes)
+
     def test_mismatched_count_can_only_resume_with_an_unconfirmed_receipt(self):
         self.handoff["operation"] = {"kind": "redeem", "count": 1}
         self.handoff["resume"] = {"kind": "redeem", "auto": True}

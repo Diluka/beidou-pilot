@@ -334,6 +334,22 @@ class QuickMoveTests(unittest.TestCase):
                     quick_idle(self.backend)
             publish.assert_not_called()
 
+    def test_idle_cannot_confirm_stop_during_supply_redeem_handoff(self):
+        session = "a" * 32
+        manager = dict(self.agent_state["scripts"][0], id=session, status="completed", control_released=True,
+                       return_reason="agent_handoff", return_value={"operation": {"kind": "redeem"}})
+        state = {"scripts": [manager], "command": {"status": "completed"}, "held_keys": []}
+        wake = self.queue.parent / "agent-operation.request"
+        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(state)):
+            wake.write_text(session + "\n")
+            with self.assertRaises(ClientError) as error:
+                quick_idle(self.backend)
+            self.assertEqual("idle_not_confirmed", error.exception.code)
+            self.assertEqual(wake.read_text(), session + "\n")
+            wake.write_text("b" * 32 + "\n")
+            self.assertFalse(quick_idle(self.backend)["manager_running"])
+
     def test_idle_fences_only_pending_reward_for_the_last_released_manager(self):
         session = "d" * 32
         manager = dict(self.agent_state["scripts"][0], id=session, status="completed", control_released=True,
