@@ -9,6 +9,7 @@
 | BeiDou-ijl15 | 本仓库直接维护的DLL工程及共享 tick Lua Runtime |
 | 协作通信 | [Web 锁文件](../web/pnpm-lock.yaml) 固定 Socket.IO 服务端、浏览器客户端及 Redis 客户端；[GUI 镜像](../docker/gui/Dockerfile) 单独安装 python-socketio、python-engineio 与 aiohttp，不要求宿主 CLI 安装通信依赖 |
 | 可选聊天应答 | [Web 锁文件](../web/pnpm-lock.yaml) 固定 `ai` 和 `@ai-sdk/openai-compatible`，由协调器在模型调用时加载，角色容器不安装模型依赖 |
+| 工作台档案 | [Web 锁文件](../web/pnpm-lock.yaml) 固定 `@modelcontextprotocol/sdk`、`zod` 及宿主技能使用的开发依赖 `mcporter`（均为 MIT）；不要求 DSH 全局安装或配置 MCP |
 | Web 私有缓存 | [Compose](../web/compose.yaml) 按摘要固定 Redis，许可、内存和网络隔离见[缓存说明](../web/lib/coop/STORE.md) |
 
 ## 初始化和更新

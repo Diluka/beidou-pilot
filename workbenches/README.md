@@ -28,10 +28,12 @@ private/workbenches/                 # 整体忽略，不进镜像
     cache/                           # 可重建
   dev/movement-probe/                # 可重建的测试角色；同样使用 account.json 等文件
     README.md                        # 角色用途、配对工作台、常用操作
-    STATE.md                         # 职业、等级、关键技能、所在地图、最后核对时间及来源
+    STATE.md                         # 夹具来源、未决操作及交接备注
     scripts/
   dev/observer/                      # 双端验收时的第二个独立角色，例如 GUI 观察端
 ```
+
+按职业、等级、技能或装备选角时，先[只读查询 Web 档案](../docs/CLI.md#只读查询工作台档案)，再用 `notes` 核对用途和交接。保留已有备注，无需手抄客户端可采集的字段。停机不代表空闲，接手前按[操作者指引](../docs/PLAY_GUIDE.md#先确认目标角色和操作者)核对认领和在线情况。
 
 ## 重建、删除与恢复
 

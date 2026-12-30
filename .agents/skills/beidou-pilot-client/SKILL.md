@@ -12,10 +12,13 @@ description: "批量查看北斗工作台运行状态、选择和核对角色，
 开发、复现和验收按[开发约定](../../../AGENTS.md)复用空闲的 `dev/NAME`，没有合适角色时可自行建号建角。常驻养成只用另行授权的 `live/NAME`。已指定工作台时直接核对该目标；需要选角时，从仓库根目录一次查看对应分区的实例。以下以开发服为例：
 
 ```bash
-workbenches/workbench list dev --status-json
+.agents/skills/beidou-pilot-client/scripts/pilot workbench search --env dev --min-level 70 --skill 4101003
+.agents/skills/beidou-pilot-client/scripts/pilot workbench get dev/NAME
 ```
 
-按 `data.workbenches[]` 的 `id` 和 `status`（`running`、`stopped`、`error`）筛选。`running` 不代表已入图，`stopped` 不代表账号空闲。只对候选工作台用 `workbenches/workbench dev/NAME notes` 查看用途和上次记录，按[操作者核对指引](../../../docs/PLAY_GUIDE.md#先确认目标角色和操作者)确认认领和在线情况。同一角色只由一名操作者控制。
+按需去掉或组合筛选项。`search` 只读 Web 档案，`items` 仅列命中的技能、装备和武器；用返回的工作台 `id` 做 `get` 才能看全部已采集条目。`freshness=historical` 仅供参考，`unknown` 或 `null` 表示未知。查询失败不等于没有角色；先核对 [Web MCP 和依赖](../../../docs/CLI.md#只读查询工作台档案)。
+
+`running` 不代表已入图，`stopped` 不代表账号空闲。只对候选工作台用 `workbenches/workbench dev/NAME notes` 查看用途、夹具来源和交接备注，按[操作者核对指引](../../../docs/PLAY_GUIDE.md#先确认目标角色和操作者)确认认领和在线情况。同一角色只由一名操作者控制。
 
 选定并确认入图后，用一条只读命令核对职业、等级、已学技能和穿戴装备：
 

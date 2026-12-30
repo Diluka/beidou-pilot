@@ -226,6 +226,17 @@ function startCoordinator(environment) {
   });
 }
 
+function startCatalog() {
+  if (shuttingDown) return;
+  const worker = new Worker(new URL("./lib/catalog/worker.ts", import.meta.url));
+  coordinators.add(worker);
+  worker.on("error", error => console.error("[catalog] 角色档案线程异常", error));
+  worker.once("exit", () => {
+    coordinators.delete(worker);
+    if (!shuttingDown) setTimeout(startCatalog, 10_000).unref();
+  });
+}
+
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -245,4 +256,5 @@ server.listen(listenPort, listenHost, () => {
   console.log(`Web 控制台监听 ${listenHost}:${listenPort}`);
   startCoordinator("dev");
   startCoordinator("live");
+  startCatalog();
 });

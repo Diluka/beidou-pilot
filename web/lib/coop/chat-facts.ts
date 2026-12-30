@@ -1,4 +1,5 @@
-import { runText, workbenchProgram } from "../processes.ts";
+import type { ReadFacts } from "../catalog/observe.ts";
+export type { ReadFacts } from "../catalog/observe.ts";
 import type { ChatActor } from "./chat-mailbox.ts";
 import type { ChatDetail, ChatQuery } from "./chat-log-view.ts";
 
@@ -12,21 +13,12 @@ export const lookups = {
 } as const;
 
 type Section = (typeof lookups)[keyof typeof lookups]["section"];
-export type ReadFacts = (bot: string, sections: Exclude<Section, "location">[]) => Promise<unknown>;
 export type ModelCall = { toolName: string; toolCallId: string; input: unknown; invalid?: boolean; providerExecuted?: boolean };
 type Lookup = { entry: ChatQuery; section: Section; query?: string };
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
-
-// Only a bound workbench id and fixed domain names ever reach the process boundary.
-export const readFacts: ReadFacts = async (bot, sections) => {
-  const result = await runText(workbenchProgram(), [bot, "inspect", "chat", "--sections", ...sections], 4000);
-  if (result.code !== 0) return;
-  const envelope: unknown = JSON.parse(result.stdout);
-  if (record(envelope) && envelope.ok === true) return envelope.data;
-};
 
 // The CLI already projects game values. Search locally, never send a user's query to a shell.
 function select(section: Exclude<Section, "location">, data: unknown, query?: string) {

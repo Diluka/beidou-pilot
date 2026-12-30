@@ -1,14 +1,5 @@
-import { jobs } from "../management.ts";
+import { jobNames as names } from "../management.ts";
 import type { ChatActor } from "./chat-mailbox.ts";
-
-// 冒险家一至三转按转职攻略，四转复用管理页职业名。仅为已知编号解析转数和职业系。
-const names: Partial<Record<number, string>> = {
-  0: "新手", 100: "战士", 200: "魔法师", 300: "弓箭手", 400: "飞侠", 500: "海盗",
-  110: "剑客", 111: "勇士", 120: "准骑士", 121: "骑士", 130: "枪战士", 131: "龙骑士",
-  210: "火毒法师", 211: "火毒巫师", 220: "冰雷法师", 221: "冰雷巫师", 230: "牧师", 231: "祭司",
-  310: "猎人", 311: "射手", 320: "弩弓手", 321: "游侠", 410: "刺客", 411: "无影人", 420: "侠客", 421: "独行客",
-  510: "拳手", 511: "斗士", 520: "火枪手", 521: "大副", ...jobs,
-};
 
 type ChatProfile = {
   jobName?: string; jobFamily?: string; jobStage?: number; partyRole?: string;

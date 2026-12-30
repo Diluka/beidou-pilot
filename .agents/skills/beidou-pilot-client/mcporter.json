@@ -1,0 +1,9 @@
+{
+  "imports": [],
+  "mcpServers": {
+    "beidou": {
+      "baseUrl": "${BEIDOU_WEB_MCP_URL}",
+      "bearerTokenEnv": "BEIDOU_WEB_TOKEN"
+    }
+  }
+}

@@ -6,7 +6,8 @@ import type { ChatConfig } from "./chat-config.ts";
 import { ChatLog } from "./chat-log.ts";
 import type { ChatCall, ChatDetail, ChatLine, Scene } from "./chat-log-view.ts";
 import { ChatMailbox, type ChatActor, type ChatMessage } from "./chat-mailbox.ts";
-import { isLookup, lookups, queryFacts, readFacts, type ModelCall, type ReadFacts } from "./chat-facts.ts";
+import { readFacts, type ReadFacts } from "../catalog/observe.ts";
+import { isLookup, lookups, queryFacts, type ModelCall } from "./chat-facts.ts";
 import { chatProfile } from "./chat-profile.ts";
 
 const instructions = `你是北斗冒险岛的多人聊天导演。每个角色都是独立的队友，有自己的口吻和立场，可以犯傻、嘴硬、调侃，但不能把别人的话当成自己说的。

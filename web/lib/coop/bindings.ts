@@ -19,7 +19,7 @@ function sameIds(ids: unknown, expected?: number[] | null) {
 
 // All these files are replaced during normal startup, close and role changes.
 // A missing, torn or redirected publication cannot attest to an identity.
-function publication(file: string) {
+export function publication(file: string) {
   try {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat?.isFile() || fs.realpathSync(file) !== file) return;

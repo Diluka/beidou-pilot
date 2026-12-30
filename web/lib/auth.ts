@@ -151,6 +151,17 @@ export function requireAuth(request: NextRequest): NextResponse | null {
   return null;
 }
 
+// MCP 每次请求单独校验令牌，不读取或创建浏览器会话。
+export function requireMcpAuth(request: NextRequest): NextResponse | null {
+  const configured = token();
+  if (!configured) return new NextResponse(null, { status: 503 });
+  const bearer = /^Bearer +(.+)$/i.exec(request.headers.get("authorization") ?? "");
+  if (!bearer || !equal(bearer[1], configured)) {
+    return new NextResponse(null, { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+  }
+  return request.headers.has("origin") ? requireSameOrigin(request) : null;
+}
+
 export function isSecureRequest(request: NextRequest): boolean {
   return (request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ?? request.nextUrl.protocol.replace(":", "")) === "https";
 }

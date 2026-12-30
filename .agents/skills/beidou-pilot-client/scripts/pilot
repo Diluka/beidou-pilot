@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Query the read-only workbench catalog through the Web console."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parents[1]
+ROOT = SKILL.parents[2]
+
+
+def query_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("resource", choices=["workbench"])
+    commands = parser.add_subparsers(required=True)
+    search = commands.add_parser("search", allow_abbrev=False, argument_default=argparse.SUPPRESS)
+    search.add_argument("--env", dest="environment", choices=["dev", "live"], required=True)
+    search.add_argument("--job", type=int)
+    search.add_argument("--min-level", dest="minLevel", type=int)
+    search.add_argument("--max-level", dest="maxLevel", type=int)
+    search.add_argument("--skill", dest="skillId", type=int)
+    search.add_argument("--equipment", dest="equipmentId", type=int)
+    search.add_argument("--limit", type=int)
+    search.add_argument("--offset", type=int)
+    commands.add_parser("get").add_argument("target", metavar="ENV/NAME")
+    args = vars(parser.parse_args())
+    del args["resource"]
+    if "target" in args:
+        environment, _, name = args["target"].partition("/")
+        if environment not in ("dev", "live") or not name.strip() or "/" in name:
+            parser.error("请指定 dev/NAME 或 live/NAME")
+        return {"environment": environment, "name": name}
+    return args
+
+
+def fail(code, message):
+    print(json.dumps({"ok": False, "error": code, "message": message}, ensure_ascii=False), file=sys.stderr)
+    sys.exit(1)
+
+
+def main():
+    args = query_args()
+    env = os.environ.copy()
+    git = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=ROOT, capture_output=True, text=True
+    )
+    main_root = Path(git.stdout.strip()).parent if not git.returncode else ROOT
+    binary = Path("web/node_modules/.bin/mcporter")
+    path = env.get("BEIDOU_WEB_TOKEN_FILE")
+    token = env.get("BEIDOU_WEB_TOKEN", "").strip()
+    if path or not token:
+        try:
+            token = (
+                (Path(path) if path else main_root / "private/workbenches/web/token")
+                .read_text(encoding="utf-8")
+                .strip()
+            )
+        except (OSError, UnicodeError):
+            fail("token_unavailable", "无法读取 Web 控制台令牌，请核对 BEIDOU_WEB_TOKEN_FILE")
+    if not token or "\0" in token:
+        fail("token_invalid", "Web 控制台令牌为空或无效")
+    env["BEIDOU_WEB_TOKEN"] = token
+    env.setdefault("BEIDOU_WEB_MCP_URL", f"http://127.0.0.1:{env.get('BEIDOU_WEB_PORT', '3000')}/api/mcp")
+    command = [
+        ROOT / binary if (ROOT / binary).exists() else main_root / binary,
+        "--config",
+        SKILL / "mcporter.json",
+        "call",
+        "beidou.search_workbenches",
+        "--args",
+        json.dumps(args),
+        "--output",
+        "json",
+        "--no-oauth",
+        "--timeout",
+        "30000",
+    ]
+    try:
+        result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
+    except OSError:
+        fail("mcporter_unavailable", "无法执行 MCPorter，请在 web 下运行 corepack pnpm install --frozen-lockfile")
+    except subprocess.TimeoutExpired:
+        fail("mcp_timeout", "工作台查询超时")
+    # MCPorter diagnostics can contain private server responses. Never forward them.
+    if result.returncode:
+        fail("mcp_unavailable", "查询失败，请核对 Web MCP 是否上线、地址、令牌和筛选条件")
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        fail("invalid_response", "Web MCP 未返回有效 JSON")
+    if not isinstance(data, dict) or data.get("ok") is not True or not isinstance(data.get("items"), list):
+        fail("query_failed", "未取得工作台档案，请核对 Web MCP 版本、认证和筛选条件")
+    print(json.dumps(data, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
