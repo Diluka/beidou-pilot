@@ -312,6 +312,16 @@ e.c.x = 307
 assert(not e.step() and e.drops[1].count == 8)
 assert(confirm(e, 8) == 8)
 
+-- 实机已有 1 张，队长整叠补 36 张。答案 30，一次从大叠退 7，不能连丢 1 和 6。
+e = setup()
+assert(not e.page(questions[6][1]))
+e.c.x, e.c.y = 307, 98
+e.stock(1, 36)
+assert(not e.step() and #e.drops == 1 and e.drops[1].ref == "next" and e.drops[1].count == 7)
+e.dispatched(15); e.stock(1, 29)
+assert(not e.step() and e.stopped and not e.q.collected)
+assert(not e.step() and e.q.collected and #e.drops == 1)
+
 -- 跨栈时先确认整栈出包，再按最新槽位丢另一栈的一部分。
 e = setup()
 assert(not e.page(questions[1][1]))
@@ -322,7 +332,8 @@ e.c.action_idle = true
 assert(not e.step() and e.drops[1].count == 100)
 e.dispatched(15); e.stock(0, 24)
 assert(not e.step() and e.stopped and not e.q.collected)
-assert(not e.step() and e.drops[2].ref == "next" and e.drops[2].count == 14)
+assert(not e.step(0.356) and #e.drops == 1 and not e.q.collected)
+assert(not e.step(0.7) and e.drops[2].ref == "next" and e.drops[2].count == 14)
 e.stock(0, 10); e.dispatched(15)
 assert(not e.step() and e.stopped)
 assert(not e.step() and e.q.collected and not e.pick and #e.drops == 2)

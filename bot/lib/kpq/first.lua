@@ -129,26 +129,28 @@ local function share(ctx, s, q, vx)
         end
         p.stop("owned")
         ctx.game.log(("废都已放回 %d 张优惠券，剩 %d/%d"):format(pending.count, q.coupons, keep))
-        s.sharing = nil
+        -- 实机前一叠刚扣减就操作下一叠，间隔 356ms 时第二笔未出包；给落地动画留一秒。
+        s.sharing, s.next_share = nil, now + 1
         return
     end
 
     if not c.on_ground or not vx then return end
     -- 克鲁特旁要留空给队长捡通行证，最后一份余券也不能挡住交接。
     if c.y >= 0 and c.x > 320 then return walk(p, c.y < 70 and "right" or "left") end
-    if math.abs(vx) > 4 or not c.action_idle or ctx.tick.control_release_pending then return end
+    if math.abs(vx) > 4 or not c.action_idle or ctx.tick.control_release_pending or now < (s.next_share or 0) then return end
+    -- 先用最大的一叠，避免背包前面的零头把一次退券拆成两笔事务。
+    local source
     for _, item in ipairs(ctx.game.inventory.items) do
-        if item.inventory_type == 4 and item.item_id == 4001007 and item.drop_ref then
-            local count = math.tointeger(math.min(q.coupons - keep, item.quantity))
-            local ok, reason = p.drop_item(item.drop_ref, count)
-            if ok then
-                s.sharing = {start = now, slot = item.slot, remaining = item.quantity - count,
-                    before = q.coupons, count = count}
-            elseif reason ~= "input_busy" then return fail(p, reason) end
-            return
-        end
+        if item.inventory_type == 4 and item.item_id == 4001007 and item.drop_ref
+            and (not source or item.quantity > source.quantity) then source = item end
     end
-    return fail(p, "coupon_source_unavailable")
+    if not source then return fail(p, "coupon_source_unavailable") end
+    local count = math.tointeger(math.min(q.coupons - keep, source.quantity))
+    local ok, reason = p.drop_item(source.drop_ref, count)
+    if ok then
+        s.sharing = {start = now, slot = source.slot, remaining = source.quantity - count,
+            before = q.coupons, count = count}
+    elseif reason ~= "input_busy" then return fail(p, reason) end
 end
 
 local function pickup(p, s, drop, now)
