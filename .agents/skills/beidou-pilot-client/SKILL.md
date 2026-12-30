@@ -1,15 +1,33 @@
 ---
 name: beidou-pilot-client
-description: "通过 beidou-pilot CLI 登录已有北斗角色、观察游戏状态、执行和取消 Lua，并判断首次登录的支持范围。实际操作客户端或排查登录时使用。"
+description: "批量查看北斗工作台运行状态、选择和核对角色，通过 beidou-pilot CLI 登录、观察游戏、执行和取消 Lua，并判断首次登录的支持范围。选角、操作客户端或排查登录时使用。"
 ---
 
 # 北斗客户端 CLI
 
 > 项目当前方向是“客户端自动化工具 + 伴游机器人应用层”。旧 Issue/PR 是历史记录，不是路线图；机器人设计、当前缺口和阶段见 [伴游机器人设计与路线](../../../docs/COMPANION_BOT.md) 与 [客户端能力边界](../../../docs/CLIENT_LIMITATIONS.md)。本技能只讲已交付的 CLI/Lua 操作，不把计划写成可用能力。
 
-`beidou-pilot` 是 GUI 容器内的入口。宿主用 `workbenches/workbench list [live|dev]` 查找角色：常驻养成用已授权的 `live/NAME`；开发、复现和验收按[开发约定](../../../AGENTS.md)复用空闲的 `dev/NAME`，没有合适角色时可自行建号建角。在所属实例内直接运行以下命令。同一目标同一角色只有一名控制者，GUI 保持一名明确操作者。
+## 从宿主选择工作台
+
+开发、复现和验收按[开发约定](../../../AGENTS.md)复用空闲的 `dev/NAME`，没有合适角色时可自行建号建角。常驻养成只用另行授权的 `live/NAME`。已指定工作台时直接核对该目标；需要选角时，从仓库根目录一次查看对应分区的实例。以下以开发服为例：
+
+```bash
+workbenches/workbench list dev --status-json
+```
+
+按 `data.workbenches[]` 的 `id` 和 `status`（`running`、`stopped`、`error`）筛选。`running` 不代表已入图，`stopped` 不代表账号空闲。只对候选工作台用 `workbenches/workbench dev/NAME notes` 查看用途和上次记录，按[操作者核对指引](../../../docs/PLAY_GUIDE.md#先确认目标角色和操作者)确认认领和在线情况。同一角色只由一名操作者控制。
+
+选定并确认入图后，用一条只读命令核对职业、等级、已学技能和穿戴装备：
+
+```bash
+workbenches/workbench dev/NAME inspect chat --sections stats skills equipment
+```
+
+核对 `data.character_id`，按需读取 `stats`、`skills` 和 `equipment`。`null` 表示未知。技能或装备未列出时，只有对应列表 `complete=true` 才能判定未学或未穿戴。地图和位置看 `snapshot`。详见 [CLI](../../../docs/CLI.md)。
 
 ## 观察当前实例
+
+`beidou-pilot` 在所属 GUI 容器内运行。从宿主查询时，用 `workbenches/workbench dev/NAME status` 等命令将请求转给指定实例。
 
 ```bash
 beidou-pilot --help
