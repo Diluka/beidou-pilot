@@ -166,10 +166,9 @@ inline bool IdentityMatches(const ProtocolRequest& request, const std::string& i
     return request.instance == instance && request.run == run && request.pid == pid;
 }
 
-inline bool CharacterSelectionMatches(std::uint32_t selected, std::uint32_t expected,
-                                      const std::vector<std::uint32_t>& characters, std::uint32_t character) {
-    if (character == 0 || selected != expected || expected >= characters.size() || characters[expected] != character)
-        return false;
+inline bool CharacterSlotMatches(std::uint32_t expected, const std::vector<std::uint32_t>& characters,
+                                 std::uint32_t character) {
+    if (character == 0 || expected >= characters.size() || characters[expected] != character) return false;
     std::size_t matches = 0;
     for (const auto candidate : characters)
         if (candidate == character) ++matches;

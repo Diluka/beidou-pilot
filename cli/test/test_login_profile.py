@@ -10,7 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 from beidou_pilot.backend import Backend
 from beidou_pilot.bridge import BridgeClient
@@ -486,6 +486,66 @@ class LoginProfileContract(unittest.TestCase):
                 self.assertEqual(cause, error["details"]["cause"])
             launch.assert_called_once()
 
+    def test_first_open_focuses_unselected_character_before_start(self) -> None:
+        backend = Backend(self.root)
+        profile = load_profile(self.account)
+        run = self.files.runtime["run_id"]
+        identity = {"instance_id": "client-1", "run_id": run, "pid": 42, "ready": False, "character": None}
+        login = {"characters_available": True, "characters": [{"id": 7, "index": 0}], "selected_index": -1,
+                 "request_pending": False, "transition_pending": False}
+        page = {"stage": "CHARACTER_SELECT", "login": login, "windows": character_windows()[1:]}
+        attempt = Path(self.files.runtime["run_dir"]) / "open-character-attempt.json"
+        actions = []
+
+        def read(domain, *args):
+            if domain == "observe":
+                return {"native_values_valid": True, "position": {"x": 1, "y": 2}, "character": {"id": 7}}
+            self.assertEqual("stage", domain)
+            return {"stage": "IN_GAME"} if identity["ready"] else page
+
+        def dispatch(action, window, index, cid, **kwargs):
+            self.assertEqual(("0x12340000", "0", "7"), (window, index, cid))
+            self.assertEqual((run, 42), (kwargs["expected_run_id"], kwargs["expected_pid"]))
+            actions.append(action)
+            if action == "focus_character":
+                self.assertFalse(attempt.exists())
+                page.update(login={**login, "selected_index": 0}, windows=character_windows())
+            else:
+                self.assertEqual("select_character", action)
+                self.assertEqual(0, page["login"]["selected_index"])
+                self.assertTrue(attempt.is_file())
+                identity["ready"] = True
+            return {"status": "dispatched"}
+
+        with (
+            patch.object(backend, "read", side_effect=read),
+            patch.object(BridgeClient, "snapshot", return_value=identity),
+            patch.object(BridgeClient, "login_action", side_effect=dispatch),
+        ):
+            result = open_game(backend, profile=profile, timeout=5)
+        self.assertEqual(["focus_character", "select_character"], actions)
+        self.assertTrue(result["ready"])
+        self.assertEqual(7, result["character"]["id"])
+
+    def test_unconfirmed_focus_never_starts_or_repeats_on_reopen(self) -> None:
+        backend = Backend(self.root)
+        profile = load_profile(self.account)
+        login = {"characters_available": True, "characters": [{"id": 7, "index": 0}], "selected_index": -1}
+        page = {"stage": "CHARACTER_SELECT", "login": login, "windows": character_windows()[1:]}
+        identity = {"instance_id": "client-1", "run_id": self.files.runtime["run_id"], "pid": 42, "ready": False}
+        with (
+            patch.object(backend, "read", return_value=page),
+            patch.object(BridgeClient, "snapshot", return_value=identity),
+            patch.object(BridgeClient, "login_action", return_value={"status": "dispatched"}) as action,
+        ):
+            for code in ("character_selection_unconfirmed", "gui_login_action_unknown"):
+                with self.assertRaises(ClientError) as raised:
+                    open_game(backend, profile=profile, timeout=5)
+                self.assertEqual(code, raised.exception.code)
+        action.assert_called_once()
+        self.assertEqual("focus_character", action.call_args.args[0])
+        self.assertFalse((Path(self.files.runtime["run_dir"]) / "open-character-attempt.json").exists())
+
     def test_gui_selects_the_account_cid(self) -> None:
         first = {"id": 6, "name": "First", "index": 0}
         desired = {"id": 7, "name": "Desired", "index": 1}
@@ -515,7 +575,8 @@ class LoginProfileContract(unittest.TestCase):
                                 ]
                             },
                         },
-                        {**running, "stage": "CHARACTER_SELECT", "login": {**roster, "selected_index": 0}},
+                        {**running, "stage": "CHARACTER_SELECT", "login": {**roster, "selected_index": 0},
+                         "windows": character_windows()},
                         {**running, "stage": "STARTING", "observation_error": {"code": "native_observation_busy"}},
                         selected,
                         {**selected, "windows": character_windows()[1:]},  # 有列表，但详情窗未就绪。
@@ -545,7 +606,6 @@ class LoginProfileContract(unittest.TestCase):
                 with (
                     patch.object(Backend, "_run", side_effect=engine) as invoke,
                     patch.object(Backend, "desktop") as desktop,
-                    patch("beidou_pilot.bridge.BridgeClient.win32_input", return_value={}) as win32_input,
                     patch(
                         "beidou_pilot.gui_login.advance_existing_login",
                         side_effect=lambda *args, **kwargs: next(pages, None),
@@ -585,9 +645,8 @@ class LoginProfileContract(unittest.TestCase):
                 self.assertEqual(str(self.root / "server.json"), result["data"]["server_file"])
                 desktop.assert_not_called()
                 self.assertEqual(
-                    [call("key", key=0x27, down=1, timeout=2.0), call("key", key=0x27, down=0, timeout=2.0)],
-                    [invoked for invoked in win32_input.call_args_list],
-                    "登录页原生化后，角色页左右导航走客户端键盘消息",
+                    [("focus_character", "0x12340000", "1", "7"), ("select_character", "0x12340000", "1", "7")],
+                    [invoked.args for invoked in login_action.call_args_list],
                 )
                 self.assertEqual(1, file_sync.call_count, "attempt 文件须在发布前 fsync")
                 directory_sync.assert_called_once_with(Path(self.files.runtime["run_dir"]))

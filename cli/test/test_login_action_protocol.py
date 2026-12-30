@@ -22,7 +22,7 @@ class LoginActionProtocolContract(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         # 复用桥的选角分支，离线替换原版窗口观察、时钟和按钮，不按源码里的变量名推断派发。
         source = (root / "beidou-ijl15/ezorsia/LoginAction.cpp").read_text()
-        start = source.index('if (request.action == "select_character") {')
+        start = source.index('if (request.action == "select_character"')
         end = source.index('if (request.action == "check_name") {', start)
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / "login-action-contract"
@@ -160,7 +160,7 @@ class LoginActionProtocolContract(unittest.TestCase):
         observer = source.split("bool ObserveCharacterSelection(", 1)[1].split("bool Dispatch(", 1)[0]
         for required in ("LoadLogin", "RequireStep", "UniqueActiveWindow", "PageWindow", "ButtonSlot",
                          "state.login + 0x194", "state.login + 0x190", "table + 0x20",
-                         "CharacterSelectionMatches"):
+                         "CharacterSlotMatches"):
             self.assertIn(required, observer)
         self.assertRegex(
             source,

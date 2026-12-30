@@ -36,6 +36,8 @@ const std::uint32_t kLoginFormVtable = 0x00AF7940;
 const std::uint32_t kWorldVtable = 0x00AF7A90;
 const std::uint32_t kChannelVtable = 0x00AF7B4C;
 const std::uint32_t kCharacterListVtable = 0x00AF6D90;
+const std::uint32_t kAvatarWindow = 0x00BEDA4C;
+const std::uint32_t kAvatarVtable = 0x00AF6F04;
 const std::uint32_t kCategoryVtable = 0x00AF7360;
 const std::uint32_t kNameVtable = 0x00AF7564;
 const std::uint32_t kAppearanceVtable = 0x00AF777C;
@@ -57,6 +59,7 @@ const std::uint32_t kStepCreate = 4;
 using SubmitLogin = int(__thiscall*)(void*, const char*, const char*);
 using SendGender = void(__thiscall*)(void*, int);
 using SelectChannel = void(__thiscall*)(void*, int, int);
+using FocusCharacter = void(__thiscall*)(void*, int);
 // CLogin::CheckName receives the client's reference-counted narrow string, not
 // a raw char pointer; the name page builds one from the edit control first.
 using CheckName = void(__thiscall*)(void*, std::uint32_t*);
@@ -67,6 +70,7 @@ using ButtonHandler = void(__thiscall*)(void*, int);
 const auto submitLogin = reinterpret_cast<SubmitLogin>(0x005F6952);
 const auto sendGender = reinterpret_cast<SendGender>(0x005FC68C);
 const auto selectChannel = reinterpret_cast<SelectChannel>(0x005F6D6A);
+const auto focusCharacter = reinterpret_cast<FocusCharacter>(0x0060599B);
 const auto checkName = reinterpret_cast<CheckName>(0x005F7FE7);
 const auto assignString = reinterpret_cast<AssignString>(0x00414617);
 const auto releaseString = reinterpret_cast<ReleaseString>(0x004062DF);
@@ -287,7 +291,7 @@ bool ObserveCharacterSelection(const std::uint32_t address, const std::uint32_t 
         }
         characterIds.push_back(candidate);
     }
-    if (!CharacterSelectionMatches(selected, expectedIndex, characterIds, characterId)) {
+    if (!CharacterSlotMatches(expectedIndex, characterIds, characterId)) {
         reason = "character_identity_changed";
         return false;
     }
@@ -410,7 +414,7 @@ bool Dispatch(const ProtocolRequest& request, std::string& reason, bool& invocat
         selectChannel(reinterpret_cast<void*>(state.login), static_cast<int>(worldValue), channelIndex);
         return true;
     }
-    if (request.action == "select_character") {
+    if (request.action == "select_character" || request.action == "focus_character") {
         std::uint32_t address = 0;
         int index = 0;
         int characterId = 0;
@@ -427,6 +431,25 @@ bool Dispatch(const ProtocolRequest& request, std::string& reason, bool& invocat
                                           static_cast<std::uint32_t>(characterId), final, reason)
             || !SameCharacterSelectionSnapshot(observed, final)) {
             if (reason.empty()) reason = "character_identity_changed";
+            return false;
+        }
+        const auto slot = static_cast<std::uint32_t>(index);
+        if (request.action == "focus_character") {
+            // V17 CUIAvatar::SelectCharacter (also used by Left/Right) takes an absolute slot.
+            // It dereferences one of 15 avatar entries and updates the page and selection, not Start.
+            std::uint32_t avatar = 0, capacity = 0, entry = 0;
+            if (slot >= 15 || !Read32(kAvatarWindow, avatar) || !UniqueActiveWindow(avatar, kAvatarVtable)
+                || !PageWindow(state, avatar, kAvatarVtable, 0x6C) || state.login != final.login
+                || !Read32(avatar + 0x12C, capacity) || slot >= capacity || !Read32(avatar + 0x70 + slot * 4, entry)
+                || entry != final.characterArray + slot * 0x2AC) {
+                reason = "character_avatar_unavailable";
+                return false;
+            }
+            return InvokeBeforeDeadline(request, UnixMilliseconds, invocationStarted, reason,
+                                        [&] { focusCharacter(reinterpret_cast<void*>(avatar), index); });
+        }
+        if (final.selected != slot) {
+            reason = "character_identity_changed";
             return false;
         }
         return InvokeBeforeDeadline(request, UnixMilliseconds, invocationStarted, reason, [&] {
