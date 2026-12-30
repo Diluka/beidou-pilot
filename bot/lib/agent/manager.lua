@@ -26,6 +26,7 @@ local dialog_recovery = require("lib.agent.dialog_recovery")
 local hunt_order = require("lib.agent.hunt_order")
 local coordination = require("lib.agent.coordination")
 local kpq = require("lib.agent.kpq")
+local directives, hunt_effects, sampling
 
 local M = {}
 
@@ -444,8 +445,9 @@ local function write_targets(context, state, world, graph)
     file:write('],"players":[')
     for index, entry in ipairs(targets.players) do
         if index > 1 then file:write(",") end
-        file:write('{"kind":"player","name":', json_string(entry.name),
-            ',"x":', tostring(entry.x), ',"y":', tostring(entry.y),
+        file:write('{"kind":"player","name":', json_string(entry.name))
+        if entry.character_id then file:write(',"character_id":', ("%d"):format(entry.character_id)) end
+        file:write(',"x":', tostring(entry.x), ',"y":', tostring(entry.y),
             ',"label":', json_string(entry.label), '}')
     end
     file:write(']')
@@ -581,12 +583,11 @@ end
 local function resolve_move(context, state, command)
     local move_kind = command.move_kind
     if move_kind == "map" then return nil, "cross_map_move_unavailable" end
-    if move_kind == "point" then
-        local world = world_module.observe(context)
-        if type(world) ~= "table" or world.ready ~= true or type(world.map_id) ~= "number" then
-            return nil, "world_unavailable"
-        end
-        return read_targets_point(context, world.map_id, command.target)
+    local world = context.game.world
+    if not world.ready or not world.map_id then return nil, "world_unavailable" end
+    if move_kind == "point" then return read_targets_point(context, world.map_id, command.target) end
+    if state.targets_map ~= world.map_id or state.targets_generation ~= world.scene_generation then
+        return nil, "targets_unavailable"
     end
     return find_target(state, move_kind, command.target)
 end
@@ -617,7 +618,9 @@ local cancel_active
 
 local function handle_move(context, state, command, now)
     -- 移动需要先解析本图参照物，其余指令可以在处理完之后再写快照。
+    context.tick.profile_mark("terrain")
     update_targets(context, state, world_module.observe(context))
+    context.tick.profile_mark("poll")
     local target, reason = resolve_move(context, state, command)
     if not target then reject_command(context, command, reason) return end
     cancel_active(context, state, "superseded")
@@ -693,7 +696,6 @@ local function handle_combat(context, state, command, now)
     request.hp_floor = tonumber(command.hp_floor)
     if request.skill_id and request.proximity_range then request.range_policy = "proximity" end
     request.map_id = world.map_id
-    local directives = require("lib.combat.directive")
     local directive, reason = directives.resolve({}, request, world)
     if not directive then return reject_command(context, command, reason) end
     if #directives.candidates(world, directive) == 0 then
@@ -791,8 +793,7 @@ local function handle_hunt(context, state, command)
     -- 只校验本次请求，不把自动选中的技能固化到 Goal；补给和交接后仍用原始偏好重新选择。
     local loadout, why = skills.loadout(c, world.inventory_info, request)
     if not loadout then
-        loadout, why = require("lib.combat.hunt_effects").fallback(state, world, request,
-            context.game.character, context.condition_catalog, why)
+        loadout, why = hunt_effects.fallback(state, world, request, context.game.character, context.condition_catalog, why)
     end
     if not loadout then
         local stop = skills.stop_reason(bot_root(context), why)
@@ -1172,18 +1173,28 @@ function M.new()
     }
 end
 
--- 未开猎时无需装载整套统计、热力与样本编码。已有采样轮次仍交回原模块处理停用和收尾。
+-- 已有采样轮次仍交回原模块处理停用和收尾。
 local function sample(context, state, world, paused, ending)
-    if not state.sampling and not (state.active_request and state.active_request.kind == "hunt"
-        and config.enabled(context.state.bot_root, "metrics")) then return end
+    if not sampling or (not state.sampling and not (state.active_request and state.active_request.kind == "hunt")) then
+        return
+    end
     context.tick.profile_mark("metrics")
-    require("lib.hunt.sampling").step(context, state, world, paused, ending)
+    sampling.step(context, state, world, paused, ending)
 end
 
 function M.step(context, state)
     if type(context) ~= "table" or type(context.state) ~= "table" then return false, "invalid_context" end
     context.state.bot_root = context.state.bot_root or "/work/bot"
     local mark = context.tick.profile_mark
+    -- 在认领邮箱和恢复交接之前按配置预载，避免在 .processing 与业务回执之间首次读模块。
+    if not directives and config.enabled(context.state.bot_root, "hunt") then
+        mark("hunt")
+        directives, hunt_effects = require("lib.combat.directive"), require("lib.combat.hunt_effects")
+    end
+    if not sampling and config.enabled(context.state.bot_root, "metrics") then
+        mark("metrics")
+        sampling = require("lib.hunt.sampling")
+    end
     mark("world")
     local now = now_of(context)
     local world = world_module.observe(context)

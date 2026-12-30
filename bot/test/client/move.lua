@@ -53,6 +53,7 @@ point.character.x = 10
 point:wait(function() return point:read("queue/move-results/" .. legacy) == "ok\n" end)
 point.scene.players = { { character_id = 123, name = "朋友", x = 95, y = 100 } }
 point:advance(1100)
+assert(point:read("targets.json"):find('"character_id":123,', 1, true), "CLI 预检需要整数编号")
 local player = point:command("move", { move_kind = "player", target = "123" })
 point:wait(function() return point.held[1] == "right" end)
 assert(point:read("queue/done/" .. player) == "ok\n")
@@ -68,3 +69,8 @@ scene:enter(scene.world.map_id, 10, 100)
 scene:advance(400)
 local targets = scene:read("targets.json")
 assert(targets:find('"name":"new"', 1, true) and not targets:find('"name":"old"', 1, true))
+scene.terrain.navigation = nil
+scene:enter(scene.world.map_id, 10, 100)
+local stale_gate = scene:command("move", { move_kind = "portal", target = "new" })
+scene:advance(500)
+assert(scene:read("queue/rejected/" .. stale_gate) == "rejected=targets_unavailable\n")

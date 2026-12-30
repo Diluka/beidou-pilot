@@ -300,6 +300,7 @@ class QuickMoveTests(unittest.TestCase):
         (self.queue.parent / "targets.json").write_text(json.dumps({
             "map_id": 100,
             "platforms": [{"index": 5, "left": 20, "right": 30, "center": 25, "y": 30}],
+            "players": [{"name": "朋友", "character_id": 123, "x": 95, "y": 100}],
         }))
         published = {}
 
@@ -320,6 +321,9 @@ class QuickMoveTests(unittest.TestCase):
                     self.assertEqual("arrived", result["status"])
                     self.assertEqual(("platform", "5"), (published["move_kind"], published["target"]))
                     self.assertEqual({"avoid_damage": 1, **options}, published["extra"])
+            for target in ("朋友", "123"):
+                self.assertEqual(quick_move(self.backend, "player", target)["status"], "arrived")
+                self.assertEqual(("player", target), (published["move_kind"], published["target"]))
 
     def test_invalid_defense_preferences_do_not_start_movement(self):
         for options in ({"skill_id": 2001004}, {"avoid_damage": True, "skill_id": 0},

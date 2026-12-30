@@ -29,10 +29,13 @@ c.combat_rewards = {
     kills = {},
 }
 c:observe()
+local initial = c:read("config.conf")
+c:write("config.conf", initial .. "manage_metrics=0\nmanage_hunt=0\n")
 c:start()
 c:advance(500)
 assert(not c:read("hunt.jsonl"))
-assert(not c:session("lib.hunt.sampling"), "未开猎不应提前装载采样模块")
+assert(not c:session("lib.hunt.sampling"), "未启用统计不应提前装载采样模块")
+c:write("config.conf", initial)
 c:write("hunt.jsonl", '{"torn"')
 local id = c:command("hunt")
 c:expect("skill")

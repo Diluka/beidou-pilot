@@ -332,7 +332,7 @@ local exp_per_minute = observed and observed.exp_per_minute  -- 未知或不足�
 
 主控的预算与超限策略由 [Agent 入口](agent_main.lua) 的 `@tick` 声明决定。`script status` 的 `tick.session_profile` 记录各会话耗时与峰值；调度和动作频率见[频率对照](../docs/TICK_FREQUENCY.md#机器人决策与动作分频)。没有超限不能证明帧耗时正常。
 
-启动或续启失败先看 `status/reason/error` 和 `tick.session_profile.initialization_us`。顶层装载超过 250 ms 时会拒绝启动，即使 `budget_yields=0` 也可能从未进入首拍。运行中主控将配置及入口、现场读取、指令收件、目标刷新、角色维护、跟随、补给、发布和狩猎采样分别记到 `entry/world/poll/terrain/resident/follow/supply/publish/metrics`。某一拍跳过时先看 `last_overrun_phase`，再核对当前目标、放键和未决收据，不要仅因超限重发动作。详见[性能观测](../docs/LUA_TICK_API.md#性能观测)。
+启动或续启失败先看 `status/reason/error` 和 `tick.session_profile.initialization_us`。顶层装载超过 250 ms 时会拒绝启动，即使 `budget_yields=0` 也可能从未进入首拍。运行中主控将配置及入口、现场读取、指令收件、目标刷新、角色维护、跟随、补给、发布和狩猎采样分别记到 `entry/world/poll/terrain/resident/follow/supply/publish/metrics`。狩猎和统计开启后，在收件前首次加载相应模块，计入 `hunt` 和 `metrics`。某一拍跳过时先看 `last_overrun_phase`，再核对当前目标、放键和未决收据，不要仅因超限重发动作。详见[性能观测](../docs/LUA_TICK_API.md#性能观测)。
 
 ## 离线测试
 

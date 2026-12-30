@@ -117,6 +117,7 @@ nodes:
         description: 通过固定宿主入口查询列表并启动对应作业。
       - {kind: symbol, file: cli/beidou_pilot/quick_mailbox.py, value: quick_observe, description: 从所属实例取得当前角色，交接时复核原身份。}
       - {kind: symbol, file: bot/lib/agent/manager.lua, value: read_targets_point, description: 以当前地图的十进制整数编号和地点全名读取工作台配置，不跨图搜索同名点。}
+      - {kind: symbol, file: bot/lib/agent/manager.lua, value: resolve_move, description: 同图玩家可按名称或已知角色编号定位；换场后不能使用上一代的参照物快照。}
       - {kind: symbol, file: cli/beidou_pilot/quick_supply.py, value: quick_supply, description: 核对当前角色与主控，只发起或接续一轮补给。}
       - {kind: symbol, file: web/lib/quick-actions.ts, value: quickJobReceipt, description: 核对补给终态，区分完成和部分完成。}
       - {kind: symbol, file: cli/beidou_pilot/quick_move.py, value: quick_idle, description: 核验当前角色、会话终态和控制释放，不依赖旧状态文件。}
