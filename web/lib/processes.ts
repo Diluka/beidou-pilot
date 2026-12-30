@@ -26,10 +26,6 @@ export function workbenchProgram(): string {
   return path.join(repositoryRoot(), "workbenches", "workbench");
 }
 
-export function botctlProgram(): string {
-  return path.join(repositoryRoot(), "tools", "botctl");
-}
-
 export function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   if (!child.pid) return;
   try {

@@ -21,7 +21,7 @@
 
 无路径 `script start` 和显式运行镜像 `agent_main.lua` 使用同一个镜像包根。指定时限时，交接只续用剩余时间。调度、移动和战斗会话绑定本次限时主控，主控到期后它们自行退出，避免遗留会话占用输入。
 
-快捷移动从当前地图的 `targets.json` 选择平台、NPC 或玩家；可用 `tools/botctl targets dev/NAME` 查看列表。提交时校验当前观察和目标有效性，manager 将命令转换为 Goal，经共享事实交给调度器，并将终态写回移动结果。空列表表示当前没有可选对象，并不等于等待发布。`targets.json` 同时发布当前地图怪物（`mobs`）与传送门（`portals`），供 Web 战斗选择与移动到传送门。
+快捷移动从当前地图的 `targets.json` 选择平台、NPC 或玩家；可用 `pilot client status dev/NAME` 查看列表。提交时校验当前观察和目标有效性，manager 将命令转换为 Goal，经共享事实交给调度器，并将终态写回移动结果。空列表表示当前没有可选对象，并不等于等待发布。`targets.json` 同时发布当前地图怪物（`mobs`）与传送门（`portals`），供 Web 战斗选择与移动到传送门。
 
 `quick move` 可选同图 NPC、玩家、平台或传送门。目标地图与同图配置地点也可直接指定，但不支持沿途减伤。默认只有 movement。勾选「尽量不受伤害」或使用 `--avoid-damage` 时，导航 Goal 另派 combat，沿途只处理当前行走段前方的威胁。`quick combat` 则由战斗指定站位，让移动接近、拉开和转身。两者都默认自动选技，也可单独指定 `--skill-id`；配套的 `--proximity-range` 只用于开发服测试。用法见 [CLI](CLI.md)。
 
@@ -528,7 +528,7 @@ waiting_observation → planning → executing → monitoring
 
 ## 12. 在开发服核验移动
 
-在已入图的开发工作台用 `tools/botctl ready dev/NAME` 确认 Agent 主控就绪，再用 `tools/botctl targets dev/NAME` 选择当前地图的平台。
+在已入图的开发工作台用 `pilot client status dev/NAME` 确认 Agent 主控就绪，再用 `pilot client status dev/NAME` 选择当前地图的平台。
 
 ```bash
 workbenches/workbench dev/NAME quick move platform PLATFORM_ID
@@ -537,7 +537,7 @@ workbenches/workbench dev/NAME quick idle
 workbenches/workbench dev/NAME script status
 ```
 
-把 `PLATFORM_ID` 换为本次观察的平台编号。核对实际落点、停止回执与持键；需要验证主控退出时，用 `tools/botctl stop dev/NAME` 并复查所有受管会话的终态与放键。跨图另验实际地图变化，沿途防御另验攻击结果。
+把 `PLATFORM_ID` 换为本次观察的平台编号。核对实际落点、停止回执与持键；需要验证主控退出时，用 `pilot client idle dev/NAME` 并复查所有受管会话的终态与放键。跨图另验实际地图变化，沿途防御另验攻击结果。
 
 ## 13. combat 执行体：设计与指令契约
 

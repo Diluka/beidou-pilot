@@ -1,8 +1,10 @@
-import { nativeSampleStale, parseBotctlReadiness, type BotReadiness } from "./bot-readiness.ts";
+import { nativeSampleStale, type BotReadiness } from "./bot-readiness.ts";
+import { botReadiness as readBotReadiness, readBotLogs, readTargets } from "./bot-state.ts";
 import { parseWorkbenchListResponse } from "./contracts.ts";
 import type { ActionRequest, WorkbenchRole, WorkbenchSummary } from "./contracts.ts";
-import { botctlProgram, runBinary, runText, workbenchProgram } from "./processes.ts";
-import { parseMoveTargets, parseParty, parseQuestChoices, quickContext, quickJobReceipt } from "./quick-actions.ts";
+import { runBinary, runText, workbenchProgram } from "./processes.ts";
+import { sendBotCommand, type BotMailboxKind } from "./bot-mailbox.ts";
+import { parseParty, parseQuestChoices, quickContext, quickJobReceipt } from "./quick-actions.ts";
 
 export interface ProcessStep {
   program: string;
@@ -10,6 +12,7 @@ export interface ProcessStep {
   display: string;
   timeoutMs: number;
   quickReceipt?: boolean;
+  run?: () => Promise<{ code: number; stdout: string; stderr: string }>;
 }
 
 export async function listWorkbenches(): Promise<WorkbenchSummary[]> {
@@ -24,51 +27,45 @@ export async function listWorkbenches(): Promise<WorkbenchSummary[]> {
   return parseWorkbenchListResponse(payload);
 }
 
-async function botReadiness(role: WorkbenchRole): Promise<BotReadiness> {
-  try {
-    const result = await runText(botctlProgram(), ["ready", role.id], 5_000);
-    if (result.code !== 0) {
-      const reason = (result.stderr || result.stdout).trim();
-      return { ready: null, reason: reason ? `就绪查询失败：${reason}` : `就绪查询失败（退出码 ${result.code}）。` };
-    }
-    let payload: unknown;
-    try {
-      payload = JSON.parse(result.stdout);
-    } catch {
-      return { ready: null, reason: "机器人就绪查询没有返回有效 JSON。" };
-    }
-    try {
-      return parseBotctlReadiness(payload);
-    } catch (error) {
-      return { ready: null, reason: error instanceof Error ? error.message : "机器人就绪状态格式无效。" };
-    }
-  } catch (error) {
-    return { ready: null, reason: `无法查询机器人就绪状态：${error instanceof Error ? error.message : "未知错误。"}` };
-  }
+async function botReadinessFromPayload(role: WorkbenchRole, payload: unknown): Promise<BotReadiness> {
+  try { return await readBotReadiness(role, payload); }
+  catch (error) { return { ready: false, reason: error instanceof Error ? error.message : "机器人状态读取失败" }; }
 }
 
 async function moveTargets(role: WorkbenchRole) {
-  try {
-    const result = await runText(botctlProgram(), ["targets", role.id], 5_000);
-    if (result.code !== 0) return null;
-    return parseMoveTargets(JSON.parse(result.stdout));
-  } catch {
-    return null;
-  }
+  try { return await readTargets(role); } catch { return null; }
 }
 
 export async function workbenchStatus(role: WorkbenchRole) {
-  const [result, bot, targets] = await Promise.all([
-    runText(workbenchProgram(), [role.id, "status"], 20_000),
-    botReadiness(role),
-    moveTargets(role),
-  ]);
+  const result = await runText(workbenchProgram(), [role.id, "status"], 20_000);
   let payload: unknown = null;
   try {
     payload = JSON.parse(result.stdout);
   } catch {
     if (result.stdout.trim()) payload = { ok: false, error: { code: "invalid_json", message: result.stdout.trim() } };
   }
+  let readinessPayload = payload;
+  const statusData = payload && typeof payload === "object" && payload !== null && "data" in payload &&
+    typeof payload.data === "object" && payload.data !== null ? payload.data as Record<string, unknown> : null;
+  if (result.code === 0 && statusData && !Array.isArray(statusData.scripts) && !statusData.script) {
+    const scriptsResult = await runText(workbenchProgram(), [role.id, "script", "status"], 20_000);
+    let scriptPayload: unknown = null;
+    try { scriptPayload = JSON.parse(scriptsResult.stdout); } catch { /* readiness below reports invalid script status */ }
+    const scriptData = scriptPayload && typeof scriptPayload === "object" && scriptPayload !== null && "data" in scriptPayload &&
+      typeof scriptPayload.data === "object" && scriptPayload.data !== null ? scriptPayload.data as Record<string, unknown> :
+      scriptPayload && typeof scriptPayload === "object" && scriptPayload !== null ? scriptPayload as Record<string, unknown> : null;
+    if (scriptsResult.code === 0 && scriptData &&
+        (Array.isArray(scriptData.scripts) || (scriptData.script && typeof scriptData.script === "object"))) {
+      const sameInstance = scriptData.instance_id === statusData.instance_id && scriptData.run_id === statusData.run_id;
+      readinessPayload = sameInstance
+        ? { ...(payload as Record<string, unknown>), data: { ...statusData, scripts: scriptData.scripts, ...(scriptData.script ? { script: scriptData.script } : {}) } }
+        : { ok: false, error: { code: "session_mismatch" } };
+    }
+  }
+  const [bot, targets] = await Promise.all([
+    result.code === 0 ? botReadinessFromPayload(role, readinessPayload) : Promise.resolve({ ready: false, reason: "workbench_status_failed" } as BotReadiness),
+    moveTargets(role),
+  ]);
   const quick = quickContext(payload);
   const readiness = nativeSampleStale(payload, bot) ? { ready: false, reason: "stale_bridge_state" } : bot;
   // targets 只来自工作台缓存；不能在缺少本次入图身份或机器人心跳时把旧进度当成当前任务。
@@ -81,7 +78,7 @@ export async function workbenchLogs(role: WorkbenchRole, source: "container" | "
   const result =
     source === "container"
       ? await runText(workbenchProgram(), [role.id, "logs", "--tail", String(lines)], 15_000)
-      : await runText(botctlProgram(), ["logs", role.id, "--lines", String(lines)], 15_000);
+      : { code: 0, stdout: await readBotLogs(role, lines), stderr: "" };
   if (result.code !== 0) throw new Error(result.stderr || result.stdout || "日志读取失败。");
   return result.stdout;
 }
@@ -141,11 +138,17 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetR
     return { label: `${role.id} CLI`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 15 * 60_000 }] };
   }
   if (request.action === "bot") {
-    const args = ["send", role.id, "--kind", request.kind, "--ttl", String(request.ttl)];
-    if (request.target) args.push("--target", request.target);
     return {
       label: `${role.id} 机器人 ${request.kind}`,
-      steps: [{ program: botctlProgram(), arguments: args, display: `botctl ${args.join(" ")}`, timeoutMs: 10_000 }],
+      steps: [{ program: "internal bot mailbox", arguments: [], display: `bot mailbox ${request.kind}`, timeoutMs: 10_000,
+        run: async () => {
+          try {
+            const receipt = await sendBotCommand(role, request.kind as BotMailboxKind, request.target, request.ttl);
+            return { code: receipt.receipt === "done" ? 0 : 1, stdout: JSON.stringify(receipt), stderr: "" };
+          } catch (error) {
+            return { code: 1, stdout: "", stderr: error instanceof Error ? error.message : "机器人命令未完成。" };
+          }
+        } }],
     };
   }
   if (request.action === "move") {

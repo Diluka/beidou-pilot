@@ -17,7 +17,7 @@ tools/hunt-stats dev/NAME
 - 在 [Web 工作台](../web/README.md#狩猎分析) 选中角色，展开「狩猎分析」。默认跟随最新一轮，也可锁定一轮历史。角色停止后仍可查看。
 - `tools/hunt-stats dev/NAME` 或 `tools/hunt-stats live/NAME` 只读输出 JSON，不要求 Web 运行。使用宿主 Node.js 24 和 Git，从主检出解析工作台，与 Web 使用[同一套统计](../web/lib/hunt-statistics.ts)。开发只访问授权环境。
 - `runs[0]` 是最近一轮。先看 `status`、`samples`、`coveredMs`、`gapMs` 和各项的 `coveredMs`，再比较 `exp.perMinute`。数值 `0` 是已观察到没有变化，`null` 表示无法计算，不能当零。每项单独累计有效时间，满 60 秒才按 `value × 60000 / coveredMs` 显示每分钟值。
-- 只有最新一轮可显示「近期有样本」（末点距读取不超过 5 秒）。它不证明主控仍在线。正常结束会显示终止原因；崩溃、限时会话到期或关机可能没有结束记录，过期后显示结束状态未知。不能据此重发命令；另用 `tools/botctl ready` 和 `targets` 核对现状。
+- 只有最新一轮可显示「近期有样本」（末点距读取不超过 5 秒）。它不证明主控仍在线。正常结束会显示终止原因；崩溃、限时会话到期或关机可能没有结束记录，过期后显示结束状态未知。不能据此重发命令；另用 `pilot client status dev/NAME` 核对主控和当前目标。
 
 ## 离线对照协作与实收
 

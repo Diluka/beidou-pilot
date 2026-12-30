@@ -2,7 +2,7 @@
 
 ## 发起与核对补给
 
-在[托管设置](../bot/README.md#按角色设置托管)开启 `restock`，入图并确认唯一的 Agent 主控就绪后，使用 `workbenches/workbench dev/NAME quick supply`、Web「开始补给」或游戏内 `#补给`（还需开启 `chat`）。不传自己的角色、实例或会话号，不需要为补给手写库存快照或绑定固定地图。没有唯一主控时，先核实 `script status` 和 `tools/botctl ready dev/NAME`，不要根据上一次运行的状态发起交易。
+在[托管设置](../bot/README.md#按角色设置托管)开启 `restock`，入图并确认唯一的 Agent 主控就绪后，使用 `workbenches/workbench dev/NAME quick supply`、Web「开始补给」或游戏内 `#补给`（还需开启 `chat`）。不传自己的角色、实例或会话号，不需要为补给手写库存快照或绑定固定地图。没有唯一主控时，先核实 `script status` 和 `pilot client status dev/NAME`，不要根据上一次运行的状态发起交易。
 
 **吃药、补货、出售杂物、出售装备、购装、换装分别控制。** 想让角色补药但不卖东西，关闭 `sell_items` 和 `sell_equipment`。这样即使背包紧张或手动发起补给，也不会出售。只关 `restock` 仍可能因允许出售的物品占满背包而出发清包。要保留原图战斗且不外出，直接保存「仅狩猎」。
 

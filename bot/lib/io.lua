@@ -258,7 +258,7 @@ local function parse_command(path)
     if ttl == nil or ttl ~= ttl or ttl < 0 or ttl == math.huge or ttl == -math.huge then
         return fields, "invalid_ttl"
     end
-    -- 来源白名单：host 为宿主适配器（当前 Web 控制台与 tools/botctl 共用），cli 为
+    -- 来源白名单：host 为 Web 宿主适配器，cli 为
     -- 命令库 CLI，web/chat 为后续独立适配器预留；来源只用于审计与回执定位。
     if fields.source ~= "host" and fields.source ~= "cli"
         and fields.source ~= "web" and fields.source ~= "chat" then

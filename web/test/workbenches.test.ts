@@ -75,34 +75,28 @@ test("工作台查询分别读取当前角色状态、任务和队伍", async ()
   const originalRoot = process.env.BEIDOU_REPOSITORY_ROOT;
   try {
     mkdirSync(path.join(temporaryRoot, "workbenches"));
-    mkdirSync(path.join(temporaryRoot, "tools"));
     const workbench = path.join(temporaryRoot, "workbenches", "workbench");
-    const botctl = path.join(temporaryRoot, "tools", "botctl");
-    writeFileSync(workbench, "#!/bin/sh\nprintf '%s' '{\"ok\":true,\"data\":{\"status\":\"running\"}}'\n");
-    writeFileSync(
-      botctl,
-      "#!/bin/sh\n[ \"$1\" = ready ] && [ \"$2\" = dev/probe ] || exit 2\nprintf '%s' '{\"ready\":false,\"reason\":\"尚无可确认消费者\"}'\n",
-    );
+    const bot = path.join(temporaryRoot, "private/workbenches/dev/probe/bot");
+    mkdirSync(path.join(bot, "queue/done"), { recursive: true });
+    mkdirSync(path.join(bot, "queue/rejected"), { recursive: true });
+    writeFileSync(path.join(bot, "state.json"), JSON.stringify({ mode: "agent", session_id: "session",
+      ts_ms: Date.now(), management: "test", coordination: { character_id: 7 } }));
+    writeFileSync(path.join(bot, "targets.json"), JSON.stringify({ hunt_supported: true, character_id: 7,
+      map_id: 42, platforms: [], hunt: { phase: "paused", reason: "progress_stale", request_id: "hunt1",
+        skill_id: 0, target_id: 0, hits: 0, attacks: 8, version: 4, count: 0 } }));
+    writeFileSync(workbench, "#!/bin/sh\nprintf '%s' '{\"ok\":true,\"data\":{\"status\":\"running\",\"instance_id\":\"i\",\"run_id\":\"r\",\"scripts\":[{\"id\":\"session\",\"status\":\"running\",\"control_released\":false,\"module_root\":\"/opt/beidou-pilot/bot\",\"modules\":[{\"name\":\"lib.agent.manager\"}]}]}}'\n");
     chmodSync(workbench, 0o755);
-    chmodSync(botctl, 0o755);
     process.env.BEIDOU_REPOSITORY_ROOT = temporaryRoot;
 
     const result = await workbenchStatus(role);
 
     assert.equal(result.code, 0);
-    assert.deepEqual(result.bot, { ready: false, reason: "尚无可确认消费者" });
+    assert.equal(result.bot.ready, true);
 
-    const targets = { hunt_supported: true, character_id: 7, map_id: 42, platforms: [],
-      hunt: { phase: "paused", reason: "progress_stale", request_id: "hunt1", skill_id: 0,
-        target_id: 0, hits: 0, attacks: 8, version: 4, count: 0 } };
     const sample = async (data: object, ready: boolean) => {
-      const bot = { ready, reason: ready ? null : "stale_bridge_state" };
-      writeFileSync(workbench, `#!/bin/sh\nprintf '%s' '${JSON.stringify({ ok: true, data })}'\n`);
-      writeFileSync(botctl, `#!/bin/sh\ncase "$1" in
-        ready) printf '%s' '${JSON.stringify(bot)}';;
-        targets) printf '%s' '${JSON.stringify(targets)}';;
-        *) exit 2;;
-      esac\n`);
+      writeFileSync(path.join(bot, "state.json"), JSON.stringify({ mode: "agent", session_id: "session",
+        ts_ms: ready ? Date.now() : Date.now() - 6000, management: "test", coordination: { character_id: 7 } }));
+      writeFileSync(workbench, `#!/bin/sh\nprintf '%s' '${JSON.stringify({ ok: true, data: { ...data, instance_id: "i", run_id: "r", scripts: [{id: "session", status: "running", control_released: false, module_root: "/opt/beidou-pilot/bot", modules: [{name: "lib.agent.manager"}]}] } })}'\n`);
       return workbenchStatus(role);
     };
     const gap = await sample({ running: true, stage: "STARTING", unavailable: ["原生观察状态尚未恢复有效采样。"] }, true);
@@ -195,17 +189,8 @@ test("CLI 参数以数组传入，不经过 shell", () => {
   assert.deepEqual(plan.steps[0]?.arguments, ["dev/probe", "snapshot;", "close"]);
 });
 
-test("机器人快捷指令只调用 botctl 邮箱入口", () => {
+test("机器人快捷指令使用内部邮箱模块，不启动独立宿主脚本", () => {
   const plan = actionSteps(role, { action: "bot", kind: "follow", target: "owner", ttl: 10 });
-  assert.equal(plan.steps[0]?.program, "/srv/beidou-pilot/tools/botctl");
-  assert.deepEqual(plan.steps[0]?.arguments, [
-    "send",
-    "dev/probe",
-    "--kind",
-    "follow",
-    "--ttl",
-    "10",
-    "--target",
-    "owner",
-  ]);
+  assert.equal(plan.steps[0]?.program, "internal bot mailbox");
+  assert.equal(typeof plan.steps[0]?.run, "function");
 });

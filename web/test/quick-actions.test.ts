@@ -184,8 +184,10 @@ test("全图狩猎不指定技能和下限时沿用默认值；可关闭转场�
   }
   assert.throws(() => plan({ avoidDamage: 0 }), /布尔/);
   assert.throws(() => plan({ skillId: 123, proximityRange: 200 }), /未知字段/);
-  assert.deepEqual(actionSteps(role, parseActionRequest({ action: "bot", kind: "hunt" })).steps[0].arguments,
-    ["send", role.id, "--kind", "hunt", "--ttl", "10"]);
+  const botStep = actionSteps(role, parseActionRequest({ action: "bot", kind: "hunt" })).steps[0];
+  assert.equal(botStep.program, "internal bot mailbox");
+  assert.deepEqual(botStep.arguments, []);
+  assert.equal(typeof botStep.run, "function");
 });
 
 test("新版状态只接纳已识别的技能栏，旧数据保留单选，群攻自动预览拒绝非正整数", () => {

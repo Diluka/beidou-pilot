@@ -54,7 +54,7 @@ GUI DLL 由 Windows/MSVC、SDK 和匹配 Detours 库构建。镜像默认通过 
 
 [后台采集](../web/lib/catalog/collector.ts)独立于页面、机器人和协调锁。主检出的分区目录确定工作台，实例列表、运行登记和新鲜桥快照共同确认角色。定向读取技能、装备、频道前后核实归属。每区独立保存最新一批档案，查询只对候选绑定复核文件元数据，不扫描角色目录、不解析交接文档、不唤醒客户端。档案不能用于授权接管或代替现场验收。
 
-[`web/`](../web/README.md) 是单宿主、单进程的 Next.js 管理控制面。浏览器经随机、可撤销的 HttpOnly 会话访问；随机会话 ID、作业安全摘要和控制令牌指纹由单进程原子写入宿主私有状态目录，重启后恢复，未完成作业转为 `unknown`，不恢复执行或重发。Node.js 路由限制请求体并验证角色、动作和现场后，只以 `spawn(executable, argv, {shell:false})` 调用 `workbenches/workbench` 与 `tools/botctl`。Docker socket、`private/workbenches/`、账号内容和外部资源路径不进入 Agent 响应。作业输出仅由登录控制台按需读取；Agent 只取得安全摘要。每工作台一次只允许一个主作业，移动、战斗和狩猎的定向取消必须匹配客户端原请求号。
+[`web/`](../web/README.md) 是单宿主、单进程的 Next.js 管理控制面。浏览器经随机、可撤销的 HttpOnly 会话访问；随机会话 ID、作业安全摘要和控制令牌指纹由单进程原子写入宿主私有状态目录，重启后恢复，未完成作业转为 `unknown`，不恢复执行或重发。Node.js 路由限制请求体并验证角色、动作和现场后，只以 `spawn(executable, argv, {shell:false})` 调用 `workbenches/workbench` 与内部 Bot 状态和邮箱模块。Docker socket、`private/workbenches/`、账号内容和外部资源路径不进入 Agent 响应。作业输出仅由登录控制台按需读取；Agent 只取得安全摘要。每工作台一次只允许一个主作业，移动、战斗和狩猎的定向取消必须匹配客户端原请求号。
 
 Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把绝对路径交给宿主 Docker daemon，主检出、`gui_client` 和 `game_data` 必须以宿主相同绝对路径挂入控制容器；Docker socket 和 render 设备属于明确的高权限部署边界。默认端口不绑定宿主 IP，控制令牌来自 Compose secret 文件，会话存储使用仅宿主运行用户可读写的独立绑定目录；对外暴露时须置于 TLS、可信反向代理或 VPN 之后。该控制面不适合无状态 serverless 平台。
 

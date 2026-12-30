@@ -1,7 +1,8 @@
 import { mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseRole } from "./contracts.ts";
-import { botctlProgram, mainCheckout, runText } from "./processes.ts";
+import { mainCheckout } from "./processes.ts";
+import { installBot } from "./bot-state.ts";
 import { positiveInt32 } from "./quick-actions.ts";
 
 export class WorkbenchExistsError extends Error {}
@@ -26,7 +27,7 @@ export function parseCreation(value: unknown) {
 }
 
 export async function createWorkbench({ role, account }: ReturnType<typeof parseCreation>) {
-  // 与 botctl 一样，即使 Web 从 worktree 运行，也只往主检出的私有目录写入。
+  // 即使 Web 从 worktree 运行，也只往主检出的私有目录写入。
   let parent = await mainCheckout();
   for (const segment of ["private", "workbenches", role.environment]) {
     parent = path.join(/* turbopackIgnore: true */ parent, segment);
@@ -42,8 +43,7 @@ export async function createWorkbench({ role, account }: ReturnType<typeof parse
   }
   try {
     await mkdir(path.join(directory, "scripts"));
-    const install = await runText(botctlProgram(), ["install", role.id]);
-    if (install.code !== 0) throw new Error("机器人邮箱初始化失败。");
+    await installBot(role);
     // 工作台列表以 account.json 为准，最后发布，避免展示或启动未初始化完成的角色。
     const temporary = path.join(directory, ".account.tmp");
     await writeFile(temporary, `${JSON.stringify(account)}\n`, { mode: 0o600, flag: "wx" });

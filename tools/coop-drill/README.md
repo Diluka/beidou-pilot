@@ -10,7 +10,7 @@
 
 ## 实机：只用本次独立 dev
 
-1. 使用本次独立检出及专用测试角色，先在启动两个 GUI 的终端设置以下变量；网段、前缀必须换成本次未占用的值。请先核对本地已有 `node:24-alpine`、Web 依赖、Docker、jq。按[工作台手册](../../workbenches/README.md)启动匹配提交的两个原版 V17 GUI，确认已入射手村（100000000）。`tools/botctl ready dev/A` 和 B 均须确认主控正常，无须开猎。按[游戏队伍](../../docs/CLI.md#游戏队伍)组队，分别 `quick party list` 核对只有这两位成员。不要使用默认网络、其他工作台或在用 Web。
+1. 使用本次独立检出及专用测试角色，先在启动两个 GUI 的终端设置以下变量；网段、前缀必须换成本次未占用的值。请先核对本地已有 `node:24-alpine`、Web 依赖、Docker、jq。按[工作台手册](../../workbenches/README.md)启动匹配提交的两个原版 V17 GUI，确认已入射手村（100000000）。`pilot client status dev/A` 和 B 均须确认主控正常，无须开猎。按[游戏队伍](../../docs/CLI.md#游戏队伍)组队，分别 `quick party list` 核对只有这两位成员。不要使用默认网络、其他工作台或在用 Web。
 
    ```bash
    export BEIDOU_REPOSITORY_ROOT="$PWD"  # 本次独立检出的真实根目录，包含本次 private/
@@ -27,7 +27,7 @@
 
    如已约定两个站位，命令末尾加四个整数 `AX AY BX BY`。两端各自 x、y 均允许偏差 24 px；两个框不可重叠。未指定时，两人 x 或 y 需相距超过 48 px，且各自连续两次新鲜观察的位置不变才冻结，查看 `stations_frozen.stations`。实测换图后首拍可能仍在下落，若位置变化或样本过期就重新取点。冻结后仍须分别获得新的站位报告才就绪。
 
-3. 另开终端，从持有这两个测试实例的检出操作。以下每一步都同时核对本端 `tools/botctl status dev/A`、B 的 `map_id`、`scene_generation`、位置和队伍，以及演练 JSONL 中角色 A、B 的 `sequence`、`observedAt`、地图、分组、场景与任务版本。`session.hello` 只证明网关握手，移动受理或管理指令成功都不能代替现场观察。
+3. 另开终端，从持有这两个测试实例的检出操作。以下每一步都同时核对本端 `pilot client status dev/A`、B 的 `map_id`、`scene_generation`、位置和队伍，以及演练 JSONL 中角色 A、B 的 `sequence`、`observedAt`、地图、分组、场景与任务版本。`session.hello` 只证明网关握手，移动受理或管理指令成功都不能代替现场观察。
 
    | 操作 | 应看到的回执 |
    | --- | --- |

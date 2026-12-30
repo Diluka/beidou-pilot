@@ -196,16 +196,17 @@ test("Web 与 MCP 共用工作台占用、作业历史和定向取消，Agent �
   const { cookie, root } = isolatedSession(t);
   const client = await connect(t);
   mkdirSync(join(root, "workbenches"));
-  mkdirSync(join(root, "tools"));
-  writeFileSync(join(root, "tools/botctl"), `#!/bin/sh
-[ "$1" = ready ] || exit 1
-echo '{"ready":true,"reason":null}'
-`, { mode: 0o700 });
+  const bot = join(root, "private/workbenches/dev/probe/bot");
+  mkdirSync(join(bot, "queue/done"), { recursive: true });
+  mkdirSync(join(bot, "queue/rejected"), { recursive: true });
+  writeFileSync(join(bot, "state.json"), JSON.stringify({ mode: "agent", session_id: "session", ts_ms: Date.now(), coordination: { character_id: 7 } }));
+  writeFileSync(join(bot, "targets.json"), JSON.stringify({ map_id: 42, character_id: 7, platforms: [] }));
   const requestId = "1234567890abcdef1234567890abcdef";
   writeFileSync(join(root, "workbenches/workbench"), `#!/bin/sh
-echo 'private-diagnostic' >&2
-case "$*" in
+  echo 'private-diagnostic' >&2
+  case "$*" in
   'dev/probe status') echo '{"ok":true,"data":{"stage":"IN_GAME","running":true,"run_id":"r","instance_id":"i","character":{"id":7,"hp":100},"map_id":42,"native_values_valid":true}}'; exit 0;;
+  'dev/probe script status') echo '{"ok":true,"data":{"run_id":"r","instance_id":"i","scripts":[{"id":"session","status":"running","control_released":false,"module_root":"/opt/beidou-pilot/bot","modules":[{"name":"lib.agent.manager"}]}]}}'; exit 0;;
 esac
 echo "$*" >> actions
 case "$*" in

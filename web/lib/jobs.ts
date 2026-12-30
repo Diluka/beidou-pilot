@@ -61,6 +61,10 @@ function publicCommand(step: ProcessStep): string {
 }
 
 function runStep(job: JobSnapshot, step: ProcessStep): Promise<{ code: number; stdout: string; timedOut: boolean }> {
+  if (step.run) return step.run().then(result => {
+    append(job, result.stderr);
+    return { code: result.code, stdout: result.stdout, timedOut: false };
+  });
   return new Promise((resolve, reject) => {
     append(job, `\n$ ${publicCommand(step)}\n`);
     const child = spawn(step.program, step.arguments, {

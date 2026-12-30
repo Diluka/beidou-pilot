@@ -16,30 +16,13 @@ export function controllerStatus(readiness: BotReadiness | null) {
   return readiness.reason === "state_stale" ? "机器人状态过期" : "机器人未就绪";
 }
 
-// status 与 script status 并行采样。STARTING 也可能是此前已有快照，但原生更新暂时中断。
+// status 与 script status 合并核对。STARTING 也可能是此前已有快照，但原生更新暂时中断。
 export function nativeSampleStale(payload: unknown, bot: BotReadiness) {
   if (!payload || typeof payload !== "object" || !("ok" in payload) || payload.ok !== true || !("data" in payload)) return false;
   const data = payload.data;
   if (!data || typeof data !== "object" || !("running" in data) || data.running !== true) return false;
   return bot.reason === "stale_bridge_state" || ("stage" in data && data.stage === "STARTING" &&
     "unavailable" in data && Array.isArray(data.unavailable) && data.unavailable.includes("原生观察状态尚未恢复有效采样。"));
-}
-
-export function parseBotctlReadiness(value: unknown): BotReadiness {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error("机器人就绪状态格式无效。");
-  }
-  const payload = value as Record<string, unknown>;
-  if (
-    Object.keys(payload).some((key) => key !== "ready" && key !== "reason" && key !== "management") ||
-    (payload.management !== undefined && typeof payload.management !== "string") ||
-    typeof payload.ready !== "boolean" ||
-    (payload.reason !== null && typeof payload.reason !== "string")
-  ) {
-    throw new Error("机器人就绪状态格式无效。");
-  }
-  return { ready: payload.ready, reason: payload.reason,
-    ...(payload.ready && typeof payload.management === "string" && { management: payload.management }) };
 }
 
 export function botCommandAvailability(readiness: BotReadiness | null): {

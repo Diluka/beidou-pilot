@@ -20,7 +20,7 @@ const actionInput = z.strictObject({
     ref: z.string().optional().describe("open/build/rebuild 的本地代码版本"),
     skipCi: z.boolean().optional().describe("open/build/rebuild 跳过 CI"),
     reuseImage: z.boolean().optional().describe("open/rebuild 复用镜像"),
-    kind: z.string().optional().describe("bot 必填 follow/hunt/stay/status/stop；move 必填 map/npc/point/platform/player/portal"),
+     kind: z.string().optional().describe("bot 必填 follow/hunt/stay/status/stop/kpq；move 必填 map/npc/point/platform/player/portal"),
     target: z.string().optional().describe("move 的目的地或 bot follow 的目标，必填"),
     ttl: z.number().optional().describe("bot 指令有效秒数"),
     mode: z.string().optional().describe("combat 必填 area_continuous/area_single/objects"),
