@@ -71,16 +71,17 @@ export function estimate(hits: number, total: number, min: number) {
     verdict: total < 6 ? "样本不足" : low >= min ? "支持" : high < min ? "偏离" : "不确定" };
 }
 
-// null = rejected output, not a decision to stay silent. Transport errors abort the run.
-export function summarize(example: Scenario, observations: (string[] | null)[]) {
+// [] = silence, null = rejected output, undefined = no observation (e.g. timeout).
+export function summarize(example: Scenario, observations: (string[] | null | undefined)[]) {
   if (!observations.length) throw new Error("没有样本");
-  const speakers = observations.filter(s => s !== null);
+  const speakers = observations.filter(s => s != null);
+  const failed = observations.filter(s => s === undefined).length;
   const counts = [0, 1, 2, 3].map(n => speakers.filter(s => s.length === n).length);
   const participation = names.filter(name => name !== example.absent).map(name => ({
     name, spoke: speakers.filter(s => s.includes(name)).length, first: speakers.filter(s => s[0] === name).length,
   }));
-  const metrics = example.expect.map(({ label, min, matches }) => ({
+  const metrics = failed ? [] : example.expect.map(({ label, min, matches }) => ({
     label, ...estimate(speakers.filter(matches).length, observations.length, min),
   }));
-  return { total: observations.length, invalid: observations.length - speakers.length, counts, participation, metrics };
+  return { total: observations.length, invalid: observations.length - speakers.length - failed, failed, counts, participation, metrics };
 }
