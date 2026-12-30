@@ -30,6 +30,7 @@ local shop = {map_id=100,npc_id=11,items={2030000,2000001,2000003,2120000}}
 local catalog = supply.compile({shops={shop},food_id=2120000,items={
     {item_id=2030000,stack_max=100},{item_id=2120000,stack_max=200},
     {item_id=2000001,stack_max=100,recovery={hp=100}}, {item_id=2000003,stack_max=100,recovery={mp=50}},
+    {item_id=2000016,stack_max=100,recovery={hp=300}}, {item_id=2000018,stack_max=100,recovery={mp=300}},
 }})
 local function init()
     local worker = maintenance.new(context)
@@ -53,7 +54,7 @@ local function reply(handoff, result)
 end
 context.agent_maintenance=true
 do
-    -- 常驻、无怪、无窗口、没有其他命令时，才为单瓶仍能补回半量的缺药角色兑换。
+    -- 闲时、无怪、无窗口，或补给已接管目标时，才为缺药角色兑换。
     local original, clock = game.inventory, os.time
     local now = 20000 * 86400 - 8 * 3600 + 30
     os.time = function() return now end
@@ -79,13 +80,17 @@ do
     game.ui.windows={{inventory={}}}
     assert(not maintenance.step(init(),context))
     game.ui.windows={}
-    game.character.max_hp,game.character.max_mp=601,601
+    game.character.max_hp,game.character.max_mp=751,601
     assert(not maintenance.step(init(),context))
-    game.character.max_hp=600
+    game.character.max_hp=616
     bag[2]={inventory_type=2,slot=2,item_id=2000018,quantity=99}
-    assert(not maintenance.step(init(),context)) -- 蓝已积压，不能只为红药继续兑。
+    assert(action(init(),"redeem").operation.count==10) -- 蓝药满一组不阻止补红，需留出新槽。
     bag[2].quantity=61
-    assert(action(init(),"redeem").operation.count==3)
+    assert(action(init(),"redeem").operation.count==10)
+    fill(6)
+    bag[2]={inventory_type=2,slot=2,item_id=2000018,quantity=61}
+    assert(action(init(),"redeem").operation.count==3) -- 余量只能放三份，不能占用第四个保留槽。
+    fill(23)
     bag[2]=nil
     assert(action(init(),"redeem").operation.count==10)
     bag[2]={inventory_type=4,slot=1,item_id=4006001,quantity=95}
@@ -143,6 +148,60 @@ do
     local recovered=reply(exchange,{ok=true,status="redeemed",count=10})
     assert(not recovered.job and recovered.report.redeem=="redeemed" and not maintenance.step(recovered,context))
     now=now+300
+    do
+        local previous = {kind="follow",character_id=42,target="Leader"}
+        settings({manage_pet="0"})
+        game.character.mesos=0
+        fill(3)
+        assert(not maintenance.step(init(),context,nil,false,true),"零金币不可因只能扩格而打断跟随")
+        fill(23)
+        bag[2]={inventory_type=2,slot=2,item_id=2030000,quantity=20}
+        game.character.mesos=800
+        local landed=init()
+        assert(maintenance.start(landed,"supply",nil,100,120))
+        landed.job.npc,game.character.on_ground=11,false
+        assert(not maintenance.step(landed,context) and landed.query)
+        local quote=assert(io.open(landed.query.path..".result","wb"))
+        assert(quote:write(landed.query.header,"\nG\t120\nT\t120\t800\ttown\nend\n")); assert(quote:close())
+        game.character.on_ground=true
+        assert(action(landed,"redeem").resume.return_fare==800)
+        maintenance.cancel(landed,context)
+        game.character.mesos=0
+        local fresh=init()
+        assert(maintenance.step(fresh,context,nil,false,true).kind=="start_supply")
+        assert(maintenance.start(fresh,"supply",nil,nil,100))
+        fresh.job.previous=previous
+        local book=action(fresh,"redeem")
+        assert(not fresh.query and book.resume.previous==previous and book.resume.manual_attempted)
+        settings({manage_pet="0",manage_manuals="0"})
+        assert(maintenance.release(fresh,context,{}).status=="management_disabled")
+        settings({manage_pet="0"})
+        local function exchange_supply(id)
+            local w=init()
+            assert(maintenance.start(w,"supply",id,nil,100))
+            w.job.previous=previous
+            local op=action(w,"redeem")
+            assert(maintenance.release(w,context,{})==op and os.remove(root))
+            return op
+        end
+        book=exchange_supply()
+        bag[1].quantity=20
+        bag[3]={inventory_type=2,slot=3,item_id=2000016,quantity=100}
+        bag[4]={inventory_type=2,slot=4,item_id=2000018,quantity=100}
+        game.character.mesos=10000
+        local resumed=reply(book,{ok=true,status="redeemed",count=10})
+        local outcome=maintenance.step(resumed,context)
+        assert(outcome.ok and outcome.previous.kind=="follow" and outcome.previous.target==previous.target)
+        assert(not resumed.query and #resumed.stock.orders==0)
+        bag[3],bag[4]=nil,nil
+        now=now+300
+        local unknown_supply=reply(exchange_supply("manual"),{ok=false,status="unconfirmed"})
+        local blocked=maintenance.step(unknown_supply,context)
+        assert(not blocked.ok and blocked.status=="redeem_unconfirmed" and not unknown_supply.query)
+        assert(os.remove(dir.."/agent-redeem.receipt.lua"))
+        settings(opts)
+        bag[1].quantity,bag[2],game.character.mesos=30,nil,50000
+    end
     local unknown=issue("redeem")
     assert(reply(unknown,{ok=false,status="unconfirmed"}).report.redeem=="unconfirmed")
     now=now+86400
@@ -380,6 +439,23 @@ do
     facts.mp_item=2000003
     local corrected=reply(blue,{ok=true,status="bound",instance=4,column="mp"})
     assert(maintenance.step(corrected,context).status=="bound")
+    game.inventory.items[6]={inventory_type=2,slot=5,item_id=2000016,quantity=1}
+    game.inventory.items[7]={inventory_type=2,slot=6,item_id=2000018,quantity=1}
+    local function change(w, column, id, slot)
+        local request=assert(maintenance.step(w,context)).request
+        assert(request.kind=="pet_"..column and request.item_id==id and request.slot==slot)
+        w.job={kind="potion",auto=true,request=request}
+        local handoff=action(w,request.kind)
+        facts[column.."_item"]=id
+        local next_worker=reply(handoff,{ok=true,status="bound",instance=4,column=column})
+        assert(maintenance.step(next_worker,context).status=="bound")
+        return next_worker
+    end
+    corrected=change(corrected,"hp",2000016,5)
+    corrected=change(corrected,"mp",2000018,6)
+    game.inventory.items[6],game.inventory.items[7]=nil,nil
+    corrected=change(corrected,"hp",2000001,2)
+    change(corrected,"mp",2000003,3)
     game.scene.monsters_complete=true
     game.inventory.items[5].quantity,context.tick.time=200,3
     game.character.pet_care=nil
@@ -444,6 +520,78 @@ settings()
 worker=reply(close,{ok=true})
 local done=assert(maintenance.step(worker,context))
 assert(done.status=="complete" and done.ok and not worker.job)
+do
+    -- 本人仍在 120 时先反查 100→120。去程只要 500，不能把这同一笔钱也算进回程。
+    local wallet=game.character.mesos
+    local function fare(w, goal, price)
+        local query=assert(w.query)
+        local result=assert(io.open(query.path..".result","wb"))
+        assert(result:write(query.header,("\nG\t%d\nT\t%d\t%d\ttown\nend\n"):format(goal,goal,price)))
+        assert(result:close())
+    end
+    local function visit(mesos, quantity)
+        game.world.map_id,game.character.mesos,game.inventory.items[2].quantity=120,mesos,quantity
+        local w=init()
+        assert(maintenance.start(w,"supply",nil,nil,120))
+        w.job.previous={kind="follow",target="Leader",character_id=42}
+        assert(not maintenance.step(w,context))
+        fare(w,100,500) -- 比较各店
+        assert(not maintenance.step(w,context))
+        fare(w,100,500) -- 规划去程
+        assert(not maintenance.step(w,context) and w.query.quote_from==100)
+        fare(w,120,800)
+        return w
+    end
+    local short=visit(1299,398)
+    assert(not maintenance.step(short,context) and not short.handoff and not short.job.target)
+    assert(short.cycle.skipped["100:11"]=="no_return_route")
+    maintenance.cancel(short,context)
+    -- 当前图可直返，但不足以再跑第二家店。不能在跳店时丢掉原城镇的返程选项。
+    game.world.map_id,game.character.mesos,game.inventory.items[2].quantity=110,900,1
+    local second=init()
+    assert(maintenance.start(second,"supply",nil,nil,120))
+    second.job.direct_town,second.job.return_fare=true,800
+    assert(not maintenance.step(second,context))
+    fare(second,100,500)
+    assert(not maintenance.step(second,context))
+    fare(second,100,500)
+    assert(not maintenance.step(second,context) and second.query.quote_from==100)
+    fare(second,120,800)
+    assert(not maintenance.step(second,context) and not second.job.target)
+    assert(not maintenance.step(second,context))
+    fare(second,100,500)
+    assert(not maintenance.step(second,context) and second.job.returning)
+    assert(not maintenance.step(second,context))
+    fare(second,120,800)
+    assert(action(second,"teleport").operation.destination==120)
+    maintenance.cancel(second,context)
+    for _, quantity in ipairs({398, 1}) do
+        local visit_shop=visit(1350,quantity)
+        local outbound=action(visit_shop,"teleport")
+        assert(outbound.operation.destination==100 and outbound.resume.return_fare==800)
+        game.world.map_id,game.character.mesos=100,850
+        local at_shop=reply(outbound,{ok=true,status="arrived"})
+        assert(not maintenance.step(at_shop,context) and not at_shop.query.quote_from)
+        fare(at_shop,120,800)
+        local opened_shop=action(at_shop,"shop_open")
+        assert(opened_shop.resume.return_fare==800)
+        local shopping=reply(opened_shop,{ok=true,shop=live})
+        buy(shopping,2,1,50)
+        local closed=action(shopping,"shop_close")
+        assert(closed.resume.out_of_budget and game.character.mesos==800)
+        local returning=reply(closed,{ok=true})
+        assert(not maintenance.step(returning,context) and returning.job.returning)
+        assert(not maintenance.step(returning,context))
+        fare(returning,120,800)
+        local home=action(returning,"teleport")
+        assert(home.operation.destination==120)
+        game.world.map_id,game.character.mesos=120,0
+        local arrived=maintenance.step(reply(home,{ok=true,status="arrived"}),context)
+        assert(arrived.previous.target=="Leader" and arrived.ok==(quantity==398))
+        assert(arrived.status==(quantity==398 and "partial_safe" or "partial_unsafe"))
+    end
+    game.world.map_id,game.character.mesos,game.inventory.items[2].quantity=100,wallet,400
+end
 game.inventory.items[5].quantity=9
 context.tick.time=20
 game.dialog={dialog_open=true}
@@ -688,7 +836,11 @@ context.agent_maintenance=true
 assert(not maintenance.step(pending,context) and not pending.handoff, "同一页未确认时不能换主控重发")
 local completed=reply(notice,{ok=true,status="dismissed"})
 game.dialog.dialog_open=false
+assert(not maintenance.step(completed,context) and completed.query)
+local back=assert(io.open(completed.query.path..".result","wb"))
+assert(back:write(completed.query.header,"\nG\t120\nT\t120\t800\ttown\nend\n")); assert(back:close())
 local next_step=action(completed,"shop_open")
+assert(next_step.resume.return_fare==800 and next_step.resume.direct_town)
 assert(next_step.operation.npc_id==11 and next_step.resume.id=="restock" and next_step.resume.no_teleport)
 
 game.dialog.dialog_open=true

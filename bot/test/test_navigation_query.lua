@@ -77,6 +77,35 @@ world.scene_generation = 5
 expect(full, "route_owner_changed")
 assert(not files[request])
 
+-- 角色仍在废都即可查从阿里安特返程；方向、票价和授权均由使用方判断。
+local home, shop = 103000000, 260000000
+world.map_id = home
+for _, invalid in ipairs({0, -1, 1.5, 999999999, "260000000"}) do
+    assert(not query.new(context, home, {home}, {quote_from = invalid}))
+end
+assert(not query.new(context, home, {home, 5}, {quote_from = shop}))
+assert(not query.new(context, home, {home}, {quote_from = shop, batch = true}))
+assert(not query.new(context, shop, {home}, {quote_from = shop}))
+assert(not files[request])
+local quote = assert(query.new(context, home, {home}, {quote_from = shop}))
+assert(files[request]:match("\t7\t5\t103000000\t%d+\t%d+\tquote\t260000000\t103000000\n$"))
+files[result] = files[request] .. "G\t103000000\nT\t103000000\t800\ttown\nend\n"
+local back = assert(query.poll(context, quote))[home]
+assert(#back.routes == 0 and back.teleports[1].price == 800 and not route.plan(shop, home, back))
+back.teleport_ready, back.mesos = true, 800
+assert(route.plan(shop, home, back).mesos == 800)
+world.map_id = shop
+expect(quote, "route_owner_changed")
+world.map_id = 100
+local walk = assert(query.new(context, 100, {5}, {quote_from = 6}))
+files[result] = files[request] .. "G\t5\nL\t6\t5\twest\t-1,2\t\n"
+    .. "T\t101000000\t800\ttown\nL\t101000000\t5\teast\t1,2\t\nend\n"
+local options = assert(query.poll(context, walk))[5]
+assert(options.routes[1][1].from == 6 and options.teleports[1].remaining[1].from == 101000000)
+local wrong = assert(query.new(context, 100, {5}, {quote_from = 6}))
+files[result] = files[request] .. "G\t5\nL\t100\t5\teast\t1,2\t\nend\n"
+expect(wrong, "invalid_route_response")
+
 for _, text in ipairs({
     "return {}\n", "G\t5\n", "G\t9\nend\n", "G\t5\nL\t100\t4\teast\t1,2\t\nend\n",
     "G\t5\nT\t101000000\t800\ttown\nend\n", "G\t5\nL\t100\t5\teast\t1,a\t\nend\n",

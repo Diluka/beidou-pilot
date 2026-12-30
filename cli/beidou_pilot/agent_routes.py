@@ -26,6 +26,7 @@ class _Request:
     start: int
     expires: int
     batch: bool
+    quote_from: int | None
     goals: tuple[int, ...]
 
 
@@ -49,13 +50,15 @@ def _request(root: Path) -> _Request | None:
         version != "R1"
         or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", instance)
         or not re.fullmatch(r"[a-f0-9]{32}", session)
-        or mode not in ("batch", "full")
+        or mode not in ("batch", "full", "quote")
         or (mode == "full" and len(goals) != 1)
+        or (mode == "quote" and len(goals) != 2)
         or not all(s.isdecimal() and 0 < int(s) <= 2147483647 for s in (character, generation, expires, serial))
         or not all(s.isdecimal() and 0 < int(s) < 999999999 for s in (start, *goals))
         or not 0 < int(expires) - time.time() <= 90
     ):
         return None
+    quote_from = int(goals.pop(0)) if mode == "quote" else None
     return _Request(
         header,
         instance,
@@ -65,6 +68,7 @@ def _request(root: Path) -> _Request | None:
         int(start),
         int(expires),
         mode == "batch",
+        quote_from,
         tuple(dict.fromkeys(map(int, goals))),
     )
 
@@ -135,16 +139,18 @@ def serve_routes(backend: Backend | None, bot_root: Path) -> bool:
             raise ClientError("route_cancelled", "路线请求已过期、撤销或主控场景已变化。")
         return observer.route(start, goal, timeout=min(20, remaining))
 
+    # 仅路线起点可取候选店图；owned() 仍要求主控留在发单时的地图和场景。
+    origin = request.quote_from or request.start
     rows: list[str] = []
     try:
         for goal in request.goals:
             rows.append(f"G\t{goal}")
-            if goal == request.start:
+            if goal == origin:
                 continue
-            ordinary = route(request.start, goal)
+            ordinary = route(origin, goal)
             if (
                 ordinary.get("source") != "native_world_map"
-                or ordinary.get("start") != request.start
+                or ordinary.get("start") != origin
                 or ordinary.get("goal") != goal
             ):
                 raise ClientError("invalid_native_route", "原生路线不属于当前查询。")
@@ -152,12 +158,11 @@ def serve_routes(backend: Backend | None, bot_root: Path) -> bool:
             if ordinary.get("status") == "ok":
                 legs = ordinary.get("legs")
                 _append_legs(rows, legs)
-                # 只有一条可用的直达门户时，中转至少两段，不必再阻塞主控查询所有余程。
-                # 仍投影直达传送，卷轴和各候选的最终取舍由 Lua 负责。
-                if isinstance(legs, list) and len(legs) == 1:
+                # 普通导航有直达门户时省略中转余程。返程询价保留全部可用候选，由 Lua 比较。
+                if request.quote_from is None and isinstance(legs, list) and len(legs) == 1:
                     leg = cast(JsonObject, legs[0])
                     direct_portal = (
-                        leg["from"] == request.start
+                        leg["from"] == origin
                         and leg["to"] == goal
                         and bool(leg["portal"])
                         and bool(leg["portal_at"])

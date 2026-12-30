@@ -104,6 +104,47 @@ class AgentRoutesTest(unittest.TestCase):
         self.assertIn("T\t101000000\t800\ttown\n", self.result.read_text())
         self.assertEqual(self.observer.route.call_count, 1)
 
+    def test_quote_from_shop_back_to_current_map_uses_return_price(self):
+        self.state["map_id"] = 103000000
+        header = self.publish("260000000\t103000000", "quote").replace("\t100\t", "\t103000000\t")
+        self.request.write_text(header)
+        self.assertTrue(self.serve())
+        self.assertEqual([(260000000, 103000000)], [call.args for call in self.observer.route.call_args_list])
+        self.assertEqual(header + "G\t103000000\nT\t103000000\t800\ttown\nend\n", self.result.read_text())
+        self.assertEqual([], self.backend.mock_calls)
+
+    def test_quote_keeps_direct_portal_and_transfer_candidates(self):
+        header = self.publish("6\t5", "quote")
+
+        def from_shop(start, goal, *, timeout):
+            if start != 6:
+                return _route(start, goal, timeout=timeout)
+            report = _route(100, goal, timeout=timeout)
+            report["start"] = report["legs"][0]["from"] = start
+            return report
+
+        self.observer.route.side_effect = from_shop
+        self.assertTrue(self.serve())
+        self.assertEqual(
+            header + "G\t5\nL\t6\t5\teast00\t-1,2;3,4\t9,10\nT\t101000000\t800\ttown\n"
+            + "L\t101000000\t5\teast00\t-1,2;3,4\t9,10\nend\n",
+            self.result.read_text(),
+        )
+
+    def test_quote_rejects_wrong_native_origin(self):
+        header = self.publish("6\t101000000", "quote")
+        self.observer.route.side_effect = [_route(100, 101000000, timeout=1)]
+        self.assertTrue(self.serve())
+        self.assertEqual(header + "error\tinvalid_native_route\n", self.result.read_text())
+
+    def test_quote_requires_original_owner_until_publication(self):
+        self.publish("6\t101000000", "quote")
+        for changes in ({"map_id": 6}, {"scene_generation": 5}, {"scripts": []}):
+            with self.subTest(changes=changes):
+                self.bridge.snapshot.side_effect = [self.state, self.state | changes]
+                self.assertFalse(self.serve())
+                self.assertFalse(self.result.exists())
+
     def test_full_plan_projects_walk_and_all_valid_remaining_legs(self):
         header = self.publish()
 
@@ -194,6 +235,9 @@ class AgentRoutesTest(unittest.TestCase):
         self.assertTrue(self.request.read_text().endswith("\t6\n"))
 
     def test_rejects_invalid_or_expired_requests_before_observation(self):
+        for goals in ("5", "6\t5\t4", "0\t5", "999999999\t5", "6\t0"):
+            self.publish(goals, "quote")
+            self.assertFalse(self.serve())
         for goals in ("0", "999999999", "return {}", "1\t2", "-5"):
             self.publish(goals)
             self.assertFalse(self.serve())

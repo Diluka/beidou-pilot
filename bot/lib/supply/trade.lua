@@ -139,7 +139,8 @@ local function quote(live, order)
 end
 
 local function batch(p, order, price, safety)
-    if price > p.mesos then return nil, "insufficient_mesos" end
+    local budget = p.mesos - (p.return_fare or 0)
+    if price > budget then return nil, "insufficient_mesos" end
     if order.kind == "recharge" then return order.count, price end
     if order.kind == "buy_group" then
         if p.free_slots < 1 then return nil, "inventory_full" end
@@ -152,7 +153,7 @@ local function batch(p, order, price, safety)
         if row.item_id == order.item_id then space = space + math.max(0, stack - row.quantity) end
     end
     if space == 0 then return nil, "inventory_full" end
-    local count = math.min(safety and order.needed or order.count, space, p.mesos // price, 1000)
+    local count = math.min(safety and order.needed or order.count, space, budget // price, 1000)
     return count, count * price
 end
 

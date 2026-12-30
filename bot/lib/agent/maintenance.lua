@@ -102,13 +102,18 @@ function M.new(context)
         self.pet.done, self.pet.reason = self.job.kind ~= "pet" and self.job.pet_reason ~= nil, self.job.pet_reason
         local op = receipt.operation
         if op.kind == "redeem" or op.kind == "expand" then
-            local status = manuals.settle(self, context, receipt)
+            local status, settled = manuals.settle(self, context, receipt)
             self.report[op.kind] = status
             io_module.event(context, "agent/" .. op.kind, {status = status, count = op.count,
                 request_id = receipt.previous_session, reason = receipt.result.reason, capacity_before = op.capacity,
                 capacity_after = receipt.result.capacity_after, price = receipt.result.price, automatic = true})
-            self.job, self.receipt = nil, nil
-            return self
+            self.receipt = nil
+            if op.kind ~= "redeem" or self.job.kind ~= "supply" then
+                self.job = nil
+                return self
+            end
+            -- 续启后由主控先收新命令，再按真实库存继续原补给；未决不得再下单或恢复旧目标。
+            if not settled then self.job.redeem_error = status end
         end
         if self.job.kind == "supply" then self.cycle = new_cycle(self.job) end
         if self.job.kind == "pet" and self.job.pending_pet and receipt.operation.kind == "dismiss_notice" then
@@ -151,6 +156,7 @@ function M.allowed(self)
     end
     if job.kind == "supply" then
         if job.returning then return config.enabled(root, "return_trip") end
+        if op and op.kind == "redeem" then return config.enabled(root, "restock") and manuals.allowed(root, "redeem") end
         if job.shop_permission and not config.enabled(root, job.shop_permission) then return false end
         if op then return commerce.allowed(root, op.kind) end
     end
@@ -365,7 +371,8 @@ local function observe(self, context, now, view)
     local receipt = self.receipt
     local live = view or receipt and receipt.result.shop or self.live
     local shop = not (receipt and receipt.operation.kind == "shop_close") and selected_shop(self) or nil
-    local p = supplies.plan(game, self.catalog, has_pet, shop, live)
+    local p = supplies.plan(game, self.catalog, has_pet, shop, live, manuals.allowed(self.root, "redeem"))
+    p.return_fare = self.job and self.job.return_fare
     self.stock = p
     self.report.inventory_error = p.error
     local ammo = p.roles.ammo
@@ -430,9 +437,9 @@ local function observe(self, context, now, view)
     if not self.shortage then self.last_shortage = nil end
 end
 
-local function request_routes(self, context, goals, batch)
+local function request_routes(self, context, goals, batch, quote_from)
     if not self.query then
-        local state, error = query.new(context, context.game.world.map_id, goals, {batch = batch})
+        local state, error = query.new(context, context.game.world.map_id, goals, {batch = batch, quote_from = quote_from})
         if not state then return nil, error end
         self.query = state
     end
@@ -441,7 +448,7 @@ local function request_routes(self, context, goals, batch)
     return routes, reason
 end
 
-local function plan_route(self, game, target, options, no_teleport)
+local function plan_route(self, game, target, options, no_teleport, outbound)
     -- 限时主控没有消费交接，复活返程也只走普通门。
     local normal = self and (not self.job or self.job.kind ~= "revive_return")
     options.teleport_ready = normal and config.enabled(self.root, "paid_travel") and not no_teleport
@@ -449,6 +456,11 @@ local function plan_route(self, game, target, options, no_teleport)
     options.mesos = actor.mesos_checksum_valid and actor.mesos or nil
     options.scroll_count = self and self.report.scrolls
     options.scrolls = normal and config.enabled(self.root, "scroll") and not self.scroll_used and scroll.edges or nil
+    if outbound then
+        if options.mesos then options.mesos = options.mesos - outbound.mesos end
+        if outbound.scroll_count > 0 then options.scrolls = nil end
+        return route.plan(outbound.to, target, options)
+    end
     return route.plan(game.world.map_id, target, options)
 end
 
@@ -464,6 +476,27 @@ local function move(self, request)
     return {kind = "move", request = request}
 end
 
+-- 去、回的门户和票价都可能不同。出发前只反查选中的店，落地后按当前场景复核。
+local function reserve_return(self, context, outbound)
+    local job = self.job
+    local routes, reason = request_routes(self, context, {job.origin}, false, outbound and outbound.to)
+    if not routes then return nil, reason end
+    local options = routes[job.origin]
+    local back, why = plan_route(self, context.game, job.origin, options, false, outbound)
+    if not back then return nil, why end
+    job.return_fare = back.mesos
+    if not outbound then
+        job.quoted_here = true
+        job.direct_town = nil
+        for _, destination in ipairs(options.teleports) do
+            if destination.category == "town" and destination.map_id == job.origin and back.teleport and back.cost == 1 then
+                job.direct_town = true
+            end
+        end
+    end
+    return true
+end
+
 local function travel(self, context)
     local job, game = self.job, context.game
     if not M.allowed(self) then return finish(self, context, "management_disabled") end
@@ -472,6 +505,20 @@ local function travel(self, context)
         if reason == "pending" then return end
         if not plan then return finish(self, context, reason) end
         self.plan = plan
+    end
+    if job.kind == "supply" and job.origin and job.target ~= job.origin and not job.return_fare
+        and config.enabled(self.root, "return_trip") then
+        local ok, reason = reserve_return(self, context, self.plan)
+        if reason == "pending" then return end
+        if not ok then
+            if reason ~= "no_route" then return finish(self, context, reason) end
+            trade.skip(self.cycle, selected_shop(self), "no_return_route")
+            self.plan, job.target, job.npc, job.shop_permission = nil, nil, nil, nil
+            return
+        end
+    end
+    if job.outcome == "partial_unsafe" and not (job.direct_town and self.plan.teleport and self.plan.cost == 1) then
+        return finish(self, context, job.outcome)
     end
     local result = route.step(self.plan, {map_id = game.world.map_id, scroll_count = self.report.scrolls,
         transaction = self.scroll_confirmed and "confirmed" or nil,
@@ -602,8 +649,15 @@ local function return_from_operation(self, context)
     if shop and shop.accepts and shop.accepts[1] then job.gear_checked = true end
 end
 
+local function supply_manuals(self, context)
+    if self.job and self.job.manual_attempted or (self.stock.counts[2430033] or 0) <= 0 then return end
+    local op = manuals.plan(self, context, self.stock, true)
+    if op and not M.remote_active(self.root) then return op end
+end
+
 local function supply_step(self, context)
     local job, p, game = self.job, self.stock, context.game
+    if job.redeem_error then return finish(self, context, "redeem_unconfirmed") end
     if not M.can_supply(self) then return finish(self, context, "supply_catalog_unavailable") end
     if not p or p.error then return finish(self, context, p and p.error or "supply_catalog_unavailable") end
     if job.equip_error then return finish(self, context, job.equip_error) end
@@ -617,6 +671,11 @@ local function supply_step(self, context)
         if p.error then return finish(self, context, p.error) end
     end
     local restock = config.enabled(self.root, "restock")
+    local exchange = restock and not job.target and not self.query and supply_manuals(self, context)
+    if exchange then
+        job.manual_attempted = true
+        return handoff(self, context, exchange)
+    end
     local ammo = p.roles.ammo
     if ammo and ammo.family and not job.family then
         job.needs_groups, job.family, job.new_groups = true, ammo.family, ammo.missing_groups
@@ -649,7 +708,8 @@ local function supply_step(self, context)
         if not shop then
             if reason and reason ~= "partial" and reason ~= "complete" then return finish(self, context, reason) end
             job.outcome = p.complete and "complete" or (p.safe_to_resume and "partial_safe" or "partial_unsafe")
-            if not p.safe_to_resume or not job.origin or game.world.map_id == job.origin then
+            -- 不足安全量时只允许直达原城镇，抵达也不能恢复战斗或跟随。
+            if not job.origin or game.world.map_id == job.origin or not p.safe_to_resume and not job.direct_town then
                 return finish(self, context, job.outcome)
             end
             if not config.enabled(self.root, "return_trip") then return finish(self, context, "management_disabled") end
@@ -657,12 +717,19 @@ local function supply_step(self, context)
             return
         end
         job.target, job.npc = shop.map_id, shop.npc_id
+        -- 下一家店可能只有去程预算。尚未离开时仍保留本图已确认的直返选项。
+        job.return_fare, job.quoted_here = nil, nil
         self.report.supply = "travel"
     end
     if game.world.map_id ~= job.target then return travel(self, context) end
     self.plan = nil
     if job.returning then return finish(self, context, job.outcome) end
     if not self.live then
+        if job.origin and job.target ~= job.origin and not job.quoted_here and config.enabled(self.root, "return_trip") then
+            local ok, reason = reserve_return(self, context)
+            if reason == "pending" then return end
+            if not ok then return finish(self, context, reason) end
+        end
         local npc = shop_target(game, job.npc)
         if not npc or not npc.object_id or not npc.x or not npc.y then return finish(self, context, "npc_unavailable") end
         local c = game.character
@@ -684,6 +751,16 @@ local function supply_step(self, context)
             if not path or not points[target] then return finish(self, context, reason or "npc_stand_unavailable") end
             job.approached = true
             return move(self, {target_kind = "point", x = points[target].x, y = points[target].y, tolerance = 10})
+        end
+        -- 野外不能开书时，等到店落地、问完回程价后再查，避免在商店已打开后才发现可兑换。
+        if restock and not job.manual_attempted and (p.counts[2430033] or 0) > 0 and manuals.allowed(self.root, "redeem") then
+            if not c.on_ground and not c.on_rope then return end
+            local op = supply_manuals(self, context)
+            if op then
+                job.manual_attempted = true
+                job.target, job.npc, job.shop_permission, job.approached, job.no_teleport = nil, nil, nil, nil, nil
+                return handoff(self, context, op)
+            end
         end
         return handoff(self, context, {kind = "shop_open", npc_id = job.npc, object_id = npc.object_id})
     end
@@ -1071,7 +1148,8 @@ function M.step(self, context, status, busy, has_request, scheduler)
         if self.suppress then
             self.suppress, self.last_shortage = nil, self.shortage
         elseif M.can_supply(self) and not busy and not game.world.dead and game.character.hp ~= 0 and self.shortage
-            and self.shortage ~= self.last_shortage and ((self.stock.mesos or 0) > 0 or self.stock.pressure)
+            and self.shortage ~= self.last_shortage and ((self.stock.mesos or 0) > 0 or self.stock.pressure
+                or config.enabled(self.root, "restock") and supply_manuals(self, context))
             and not (game.dialog and game.dialog.dialog_open) and not (game.shop and game.shop.open) then
             return {kind = "start_supply"}
         end

@@ -1,4 +1,5 @@
 -- 只盘点，不操作客户端。主动监测和显式补给共用同一张差额清单。
+local defaults = require("defaults")
 local M = {}
 M.reward_potions = { hp = 2000016, mp = 2000018 }
 
@@ -144,19 +145,22 @@ local function local_goods(shop, live)
     return priced
 end
 
-local function medicine(p, catalog, c, name, goods)
+local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
     local maximum = c["max_" .. name]
     if not positive(maximum) then return gap(p, name, "maximum_unavailable") end
     local function strength(item)
         if (item.req_level or 0) > c.level then return 0 end
         local r = item.recovery
-        local value = (r[name] or 0) + maximum * (r[name .. "R"] or 0) / 100
-        return value * 2 >= maximum and value or 0
+        return (r[name] or 0) + maximum * (r[name .. "R"] or 0) / 100
     end
 
     local reward_id = M.reward_potions[name]
     local reward, quantity = catalog.by_id[reward_id], p.counts[reward_id] or 0
-    local reward_value = quantity > 0 and reward and not reward.mixed and strength(reward) or 0
+    local effect = reward and reward.recovery and not reward.mixed and strength(reward) or 0
+    -- 现有奖励药及同效药能补满日常触发时的缺口即可沿用。新买的药仍至少恢复半量。
+    local threshold = math.min(50, 100 - defaults["pot_" .. name])
+    p.manual_roles[name] = effect > 0 and effect * 100 >= maximum * threshold
+    local reward_value = quantity > 0 and p.manual_roles[name] and effect or 0
     local function substitute(item, value)
         if item.item_id ~= reward_id and not item.mixed and reward_value >= value then return quantity end
         return 0
@@ -164,9 +168,14 @@ local function medicine(p, catalog, c, name, goods)
 
     local options = {}
     local current, available, current_value, available_value, current_rank, can_reach
+    local fallback, fallback_value = nil, 0
     for _, item in ipairs(catalog.medicines) do
         local id, value = item.item_id, strength(item)
-        if value > 0 then
+        if has_pet and value > fallback_value and not item.mixed and (p.counts[id] or 0) > 0 then
+            fallback, fallback_value = id, value
+        end
+        local standard = value * 2 >= maximum
+        if standard or (p.manual_roles[name] and not item.mixed and value == effect and p.counts[id] ~= nil) then
             if p.counts[id] == false then return gap(p, name, "quantity_unavailable") end
             local count = p.counts[id] or 0
             local usable = count + substitute(item, value)
@@ -176,7 +185,7 @@ local function medicine(p, catalog, c, name, goods)
             if count > 0 and prefer(item, value, rank, current, current_value, current_rank) then
                 current, current_value, current_rank = item, value, rank
             end
-            if catalog.sold[id] then
+            if standard and catalog.sold[id] then
                 options[id] = true
                 if not goods or goods[id] then
                     local reachable = (goods or offered(catalog, id)) and 1 or 0
@@ -187,28 +196,29 @@ local function medicine(p, catalog, c, name, goods)
             end
         end
     end
-    p[name .. "_item"] = current and current.item_id
-    -- 宠物只绑定一个编号。等效时优先足量奖励药；普通药仅剩零头时不靠合计数把它绑上去。
-    if current and reward_value >= current_value then
-        local count = p.counts[current.item_id]
-        if (current_value == reward_value and quantity * 5 >= reward.stack_max)
-            or (count * 5 < current.stack_max and quantity >= count) then
-            p[name .. "_item"] = reward_id
-        end
+    -- 药栏只用当前有货的编号。小药也可让宠物先用，不因此冲抵角色必需的大药。
+    p[name .. "_item"] = quantity > 0 and effect > 0 and reward_id or current and current.item_id or fallback
+    local safe = current_rank and current_rank > 0
+    local prefer_manuals = manuals_enabled and p.manual_roles[name] and ((p.counts[2430033] or 0) > 0 or quantity > 0)
+    if safe and (prefer_manuals or current_value * 2 < maximum and not available) then
+        local low = (current.stack_max + 4) // 5
+        p.roles[name] = {item_id = current.item_id, have = p.counts[current.item_id] + substitute(current, current_value),
+            target = low, low = low, safe = true, missing = 0}
+        return
     end
     p.medicines[name] = options
     local selected, value = current, current_value
-    local sold = current and (goods and goods[current.item_id] or not goods and offered(catalog, current.item_id))
+    local sold = current and current_value * 2 >= maximum
+        and (goods and goods[current.item_id] or not goods and offered(catalog, current.item_id))
     if available and (not current or (not sold and current_rank < 2)) then
         selected, value = available, available_value
     end
-    if not selected then
-        if goods and next(options) then p.low = true end
+    if not selected or value * 2 < maximum then
+        if prefer_manuals or goods and next(options) then p.low = true end
         return gap(p, name, "medicine_unavailable")
     end
     local id, target = selected.item_id, selected.stack_max * 4
     -- 购药候选与仍在用的药可能不同。任何一组实有可替代库存达到安全量即可返程。
-    local safe = current_rank and current_rank > 0
     ordinary(p, name, id, selected.stack_max, target, p.counts[id], (target + 19) // 20, safe,
         substitute(selected, value))
 end
@@ -299,8 +309,8 @@ local function rechargeable(p, catalog, c, family)
         count = ammo.missing_groups, target = capacity(c, basic) })
 end
 
-function M.plan(game, catalog, has_pet, shop, live)
-    local p = { low = false, complete = false, safe_to_resume = false, roles = {}, items = {}, medicines = {},
+function M.plan(game, catalog, has_pet, shop, live, manuals_enabled)
+    local p = { low = false, complete = false, safe_to_resume = false, roles = {}, items = {}, medicines = {}, manual_roles = {},
         orders = {}, unknown = {}, counts = {}, slots = {} }
     p.error = snapshot(game, p)
     if p.error then return p end
@@ -313,8 +323,8 @@ function M.plan(game, catalog, has_pet, shop, live)
         gap(p, "character", "level_unavailable")
     else
         local goods = local_goods(shop, live)
-        medicine(p, catalog, c, "hp", goods)
-        medicine(p, catalog, c, "mp", goods)
+        medicine(p, catalog, c, "hp", goods, manuals_enabled, has_pet)
+        medicine(p, catalog, c, "mp", goods, manuals_enabled, has_pet)
         if not p.weapon_id then
             gap(p, "ammo", "weapon_unavailable")
         else

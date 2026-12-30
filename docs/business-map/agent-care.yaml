@@ -33,7 +33,7 @@ nodes:
   - id: agent-care.medicine
     kind: scenario
     name: 核对宠物药品栏并按需喂食
-    summary: 分别核对红蓝药，只用背包中实际持有的药品；喂食不依赖药栏。
+    summary: 分别核对红蓝药，优先使用背包里的指导书奖励药，各栏耗尽后切回其他适用药品；喂食不依赖药栏。
     aliases: [药品与状态, 饥饿度, 宠物食品]
     anchors:
       - {kind: symbol, file: bot/lib/care/medicine.lua, value: M.step, description: 定时和事件复核、逐栏回读、单次喂食与消耗确认。}
@@ -46,11 +46,12 @@ nodes:
       - {kind: file, value: bot/test/test_care.lua, description: 以离线观测验证激活、首购、补货后换药和喂食。}
   - id: agent-care.manuals
     kind: scenario
-    name: 闲时用指导书补药或扩充消耗栏
+    name: 指导书优先补药与闲时扩充消耗栏
     summary: 对应药量不足且奖励药适用时才分批兑换；空间紧张时另按授权购买消耗栏格子。
     aliases: [北斗卫星指导书, 奖励药, 背包扩容, 扩格]
     anchors:
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.step, description: 没有活动目标时安排单笔维护。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: supply_step, description: 补给选店和到店开窗前检查兑换，保留原请求。}
       - {kind: symbol, file: bot/lib/agent/manuals.lua, value: M.plan, description: 按药量及三栏余量选择兑换份数或扩格。}
       - {kind: symbol, file: bot/lib/agent/manuals.lua, value: M.stage, description: 放键后复算需求，先保存未决记录再交接。}
       - {kind: symbol, file: bot/lib/agent/manuals.lua, value: M.settle, description: 核对原交易并记录下次允许时间。}
@@ -86,6 +87,8 @@ nodes:
       - {kind: symbol, file: bot/lib/supply/trade.lua, value: M.choose, description: 选择可达且能覆盖剩余需求的商店。}
       - {kind: symbol, file: bot/lib/supply/trade.lua, value: M.confirm, description: 核对金币、数量或原槽及新组的变化。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: supply_step, description: 到店接近商人、处理清包与采购、判断返程。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: reserve_return, description: 出发前扣除去程资源反查返程，到店后按本图路线再核费用。}
+      - {kind: symbol, file: bot/lib/supply/trade.lua, value: batch, description: 按钱包扣除返程费后的可花金额分批，实际验收不减票价。}
       - {kind: file, value: bot/lib/supply/shop_session.lua, description: 同一窗口内逐笔派发，确认库存与余额后重新盘点。}
       - {kind: symbol, file: bot/lib/agent/manager.lua, value: handle_maintenance, description: 自动补给保存原任务，返程后重验恢复条件。}
   - id: agent-care.travel
@@ -134,14 +137,14 @@ flows:
       - {from: login, to: manuals}
       - {from: login, to: supply}
   - id: agent-care.manuals.flow
-    name: 闲时补药与消耗栏扩格
+    name: 按需补药与闲时消耗栏扩格
     summary: 常驻主控每次只交接一笔。药量充足时留书，消耗栏紧张时另查扩格授权。
     scenario: agent-care.manuals
     startsAt: idle
     steps:
-      - {id: idle, kind: decision, name: 角色空闲且能安全开窗吗？, summary: 已落地、全图无活怪和刷点，窗口和输入空闲。, notes: 不打断狩猎、跟随或补给，不为兑换专程回城。两项分别检查授权、未决记录和下次允许时间。}
+      - {id: idle, kind: decision, name: 闲时或补给途中能安全开窗吗？, summary: 已落地、全图无活怪和刷点，窗口和输入空闲。, notes: 不为兑换专程回城。闲时和补给中可检查兑换，扩格仅限闲时。两项分别检查授权、未决记录和下次允许时间。}
       - {id: room, kind: decision, name: 消耗栏还剩几格？, summary: 至多三格时先看能否扩格，不开书。}
-      - {id: needed, kind: decision, name: 已授权兑换且缺适用的药吗？, summary: 有书，且生命或法力上限不超过 600、对应储备不足。, notes: 每本各给十瓶白色药水和活力神水。每批一至十本，两种奖励药各自补后都不超过一百瓶。}
+      - {id: needed, kind: decision, name: 已授权兑换且缺适用的药吗？, summary: 有书，且奖励药能覆盖日常缺口或半量、对应储备不足。, notes: 每本各给十瓶白色药水和活力神水。每批一至十本，按缺药栏补到一组以内，另一种药按实际空间随包领取。}
       - {id: fit, kind: decision, name: 能容纳至少一份奖励吗？, summary: 合计三种药的占格，另查召回石和百宝券，消耗栏至少留四格。, notes: 先按其他栏和现金栏缩量，再看消耗栏。不能预借扣书后可能腾出的格子。}
       - {id: expand, kind: decision, name: 今天还能获准扩格吗？, summary: 同时开启扩格和点券消费，当前容量至多 88 格，本日未自动购入。}
       - {id: redeem, kind: action, name: 双击指导书，核对兑换份数和清单, summary: 放键并保存未决记录，输入本批数量。确认页不符不兑换。}
@@ -156,7 +159,7 @@ flows:
       - {from: idle, when: 是, to: room}
       - {from: room, when: 至多三格, to: expand}
       - {from: room, when: 至少四格, to: needed}
-      - {from: needed, when: 否或本批会积压奖励药, to: wait}
+      - {from: needed, when: 否, to: wait}
       - {from: needed, when: 是且还能补入奖励药, to: fit}
       - {from: fit, when: 能, to: redeem}
       - {from: fit, when: 仅消耗栏不足, to: expand}
@@ -288,15 +291,16 @@ flows:
       - id: list
         kind: action
         name: 重算全部药品、卷轴和食品缺口
-        summary: 红蓝药各 4 组，通用卷保留 10、建议补至 20，有宠食品补至 200。
-        notes: 药品须满足等级且单次恢复至少达到对应上限的一半。奖励药达标且恢复量不低于拟购普通药时，先按红蓝用途分别抵扣。双恢复药合并目标后只扣一次原库存。只备通用回城卷 2030000。食品 2120000 即便未触发预警也随其他物资一起补。
+        summary: 先用现药，按授权换书再重算。普通外购目标红蓝各 4 组，通用卷保留 10、补至 20，有宠食品补至 200。
+        notes: 新购药须满足等级且单次恢复至少达到对应上限的一半。现有奖励药和同效药也可按日常触发缺口判断；授权且有书或奖励药、库存安全时不凑四组。双恢复药合并目标后只扣一次原库存。只备通用回城卷 2030000。食品 2120000 即便未触发预警也随其他物资一起补。
+      - {id: manual, kind: decision, name: 这次补给能先换药吗？, summary: 每轮至多一批。不能在野外换时到安全店图再查，明确结算后重算实际库存。, concept: agent-care.manuals}
       - id: ammo
         kind: action
         name: 按当前武器补适用弹药
         summary: 弓、弩按适用箭矢补至 4 组，普通箭目标 8000 支，已有可用掉落计入。飞镖和枪弹各以 8 组为目标。
         notes: 飞镖和枪弹逐槽盘点。空组仍持有，等级不足也不算缺组。只按实际持有的组、商店在售的基础商品查报价；充值前只核价目标槽，仍核对全包身份和数量。无有效充值单价或不在消费页的初学者标仍计组数及余量，明确记录未充满，不为它换店。其他可充组按实际容量在原槽充值。仅在确实缺组且有基础商品时补新满组。
       - {id: shop, kind: decision, name: 还有能补货的可达商店吗？, summary: 先比需求覆盖，同等覆盖优先本图，再比较换图次数和路费。}
-      - {id: travel, kind: decision, name: 能到店并确认商人吗？, summary: 委托统一跨图，到图后接近唯一匹配的商人。, concept: agent-care.travel}
+      - {id: travel, kind: decision, name: 能到店并确认商人吗？, summary: 需要返程时先反查店到原图的可用路线，到店后复核费用，采购与购装均预留回程费。, concept: agent-care.travel}
       - {id: dialog, kind: decision, name: 是否为意外出现的任务说明页？, summary: 保留原目标，核对唯一窗口、任务代理、说明类型和结束按钮。交易与选择窗口不代答。}
       - {id: dismiss, kind: action, name: 只点一次结束并核实关闭, summary: 重验角色、场景和说明页，结果不明不重复点击。}
       - {id: paused, kind: decision, name: 对话是否已结束且仍是原目标？, summary: 不抢占其他模块的对话，等待期间放键。恢复时复核原角色、位置和库存，不重复传送、用卷或下单。}
@@ -317,11 +321,16 @@ flows:
       - {from: watch, when: 否, to: wait}
       - {from: request, when: 已开启, to: list}
       - {from: request, when: 已关闭，拒绝本次请求, to: stop}
-      - {from: list, to: ammo}
+      - {from: list, to: manual}
+      - {from: manual, when: 已确认到账或明确拒绝, to: list}
+      - {from: manual, when: 无需或无法兑换，或本轮已核对, to: ammo}
+      - {from: manual, when: 结果不明, to: stop}
       - {from: ammo, to: shop}
       - {from: shop, when: 有, to: travel}
       - {from: shop, when: 无店可补或已补齐, to: safe}
       - {from: travel, when: 已确认, to: quote}
+      - {from: travel, when: 在安全店图首次满足兑换条件, to: manual}
+      - {from: travel, when: 出发前已知不能返程，跳过该店, to: shop}
       - {from: travel, when: 对话临时占用, to: dialog}
       - {from: dialog, when: 可安全结束, to: dismiss}
       - {from: dialog, when: 其他或不确定, to: paused}
@@ -339,8 +348,10 @@ flows:
       - {from: trade, when: 结果不明, to: stop}
       - {from: close, to: shop}
       - {from: safe, when: 补齐或已安全, to: back}
-      - {from: safe, when: 不足或无法确认, to: stop}
-      - {from: back, when: 已回原图或无需返程, to: resume}
+      - {from: safe, when: 不足但能获准直达原城镇, to: back}
+      - {from: safe, when: 不足且不能直达原城镇, to: stop}
+      - {from: back, when: 已安全且已回原图或无需返程, to: resume}
+      - {from: back, when: 已回原城镇但仍不足安全量, to: stop}
       - {from: back, when: 需要返程但已关闭或失败, to: stop}
   - id: agent-care.travel.flow
     name: 统一跨图｜比较全程，逐段确认

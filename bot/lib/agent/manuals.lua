@@ -1,4 +1,4 @@
--- 闲时补给：指导书换药和付费扩格分别授权，绝不为腾空书槽而开书。
+-- 闲时或补给途中按需换药。付费扩格只在闲时独立授权。
 local config = require("lib.config")
 local idle = require("lib.agent.idle_refuge")
 local rewards = require("lib.agent.rewards")
@@ -26,47 +26,49 @@ local function ready(worker, kind)
     return not last or os.time() >= last.next_at
 end
 
--- 上限沿用补给计划的单瓶半量门槛。一次至多一组；另一种药积压时一起缩量。
+-- 缺的那一栏最多补到一组；另一栏已有一组时按实际余量和空格判断。
 local function batch(game, p)
     local ids, counts = supplies.reward_potions, p.counts
     if not counts[2430033] or counts[2430033] <= 0 or counts[ids.hp] == false or counts[ids.mp] == false then return end
-    local needed = false
-    for name in pairs(ids) do
-        local maximum, role = game.character["max_" .. name], p.roles[name]
-        if maximum and maximum > 0 and maximum <= 600
-            and (role and not role.safe or p.unknown[name] == "medicine_unavailable") then
-            needed = true
+    local needed = 0
+    for name, id in pairs(ids) do
+        local role = p.roles[name]
+        if p.manual_roles[name] and (role and not role.safe or p.unknown[name] == "medicine_unavailable") then
+            needed = math.max(needed, (100 - (counts[id] or 0)) // 10)
         end
     end
-    if not needed then return end
-    local hp, mp = counts[ids.hp] or 0, counts[ids.mp] or 0
-    local n = math.min(counts[2430033], (100 - math.max(hp, mp)) // 10)
+    local n = math.min(counts[2430033], needed)
     if n < 1 then return end
 
     -- 1.12 默认每堆 100；小批内召回石和百宝券最多各需一格。未知数量不算余量。
     local inv = game.inventory
     local etc, cash = inv.capacities["4"], inv.capacities["5"]
     if not etc or not cash then return end
-    local stones, tickets, cures = 0, 0, 0
+    local stones, tickets, cures, hp, mp = 0, 0, 0, 0, 0
     for _, row in ipairs(inv.items) do
         if row.inventory_type == 4 then etc = etc - 1 end
         if row.inventory_type == 5 then cash = cash - 1 end
         local room = math.max(0, 100 - (row.quantity or 100))
         if row.item_id == 4006001 then stones = stones + room
         elseif row.item_id == 5451000 then tickets = tickets + room
-        elseif row.item_id == 2050004 then cures = cures + room end
+        elseif row.item_id == 2050004 then cures = cures + room
+        elseif row.item_id == ids.hp then hp = hp + room
+        elseif row.item_id == ids.mp then mp = mp + room end
     end
     if etc <= 0 then n = math.min(n, stones // 2) end
     if cash <= 0 then n = math.min(n, tickets) end
     if n < 1 then return end
-    -- 不能预借扣书释放的格子；红蓝各有库存时本批必能塞进它们原有的堆。
-    local spare = p.free_slots - 4 - (hp > 0 and 0 or 1) - (mp > 0 and 0 or 1)
-    if spare < 0 or spare == 0 and cures < 1 then return nil, true end
-    return spare == 0 and math.min(n, cures) or n
+    -- 每种药本批至多新用一格，不预借扣书释放的格子，也不能与商店同名药合堆。
+    for count = n, 1, -1 do
+        local slots = (hp < count * 10 and 1 or 0) + (mp < count * 10 and 1 or 0) + (cures < count and 1 or 0)
+        if p.free_slots - slots >= 4 then return count end
+    end
+    return nil, true
 end
 
-function M.plan(worker, ctx, p)
-    local redeem, expand = M.allowed(worker.root, "redeem"), M.allowed(worker.root, "expand")
+function M.plan(worker, ctx, p, supply)
+    local redeem = M.allowed(worker.root, "redeem")
+    local expand = not supply and M.allowed(worker.root, "expand")
     if not (redeem or expand) or not p or p.error or not idle.confirm_ground(ctx)
         or rewards.window_open(ctx.game) then return end
     local ui = ctx.game.ui
@@ -91,7 +93,7 @@ end
 
 -- 先记未决再唤醒。主控重启、回执丢失或跨日都不能被当作一笔新交易。
 function M.stage(worker, ctx, op)
-    local current = M.plan(worker, ctx, supplies.plan(ctx.game, worker.catalog, false))
+    local current = M.plan(worker, ctx, supplies.plan(ctx.game, worker.catalog, false), worker.job.kind == "supply")
     if not current or current.kind ~= op.kind or current.count ~= op.count or current.capacity ~= op.capacity then
         return "stock_changed"
     end
@@ -124,7 +126,7 @@ function M.settle(worker, ctx, response)
     local _, reason = receipt.record(path .. ".last.lua", {next_at = next_at, session = pending.session})
     if reason then return reason end
     local _, failure = receipt.clear(path .. ".receipt.lua")
-    return failure or result.reason or result.status
+    return failure or result.reason or result.status, not failure
 end
 
 return M

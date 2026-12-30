@@ -660,8 +660,10 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
             args.extend(["--pet-instance", target["instance"]])
     if kind in ("redeem", "expand"):
         resume = cast(JsonObject, handoff["resume"])
-        if resume.get("kind") != kind or resume.get("auto") is not True or resume.get("previous"):
-            raise SupplySupervisorError("不是闲时补给的原交接。")
+        idle = resume.get("kind") == kind and resume.get("auto") is True and not resume.get("previous")
+        supply = kind == "redeem" and resume.get("kind") == "supply" and resume.get("manual_attempted") is True
+        if not (idle or supply):
+            raise SupplySupervisorError("不是原补给或闲时维护的交接。")
     if kind in ("pet_set", "pet_set_login"):
         resume = cast(JsonObject, handoff["resume"])
         startup = resume.get("startup")
