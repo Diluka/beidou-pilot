@@ -35,8 +35,8 @@ assert(select(2, skills.loadout(c, nil, fixed, menu)) == "mp_insufficient")
 for _, item in ipairs(menu) do
     if item.id == 2201005 then assert(item.kind == "area" and item.unavailable_reason == "mp_insufficient") end
 end
-assert(range.query(2201005, c).mp_cost == 42)
-assert(range.resolve({attack_mode = "skill", attack_skill_id = 2201005, skill_mp_cost = 10}, c).action ~= "skill")
+local preview = range.query(2201005, c)
+assert(preview.mp_cost == 42 and preview.skill_id == 2201005, "缺蓝不改变查询的技能")
 c.buffs_status, c.buffs = "ok", {{stat = "INFINITY"}}
 assert(skills.loadout(c, nil, fixed).area.mp_cost == 0)
 c.buffs_status, c.buffs = nil, nil

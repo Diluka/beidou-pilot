@@ -557,7 +557,6 @@ Task = {
     slots = {"skill"},
     params = {
         target = {kind = "object" | "nearest" | "area", object_id, radius, ...},
-        attack_mode = "auto" | "melee" | "ranged" | "skill",
         skill_id,                   -- 可选，指定技能
         hp_floor,                   -- 低于该 HP 时报告 unsafe 并停止出手
         max_attacks,                -- 可选，本任务攻击次数上限
@@ -627,8 +626,8 @@ observe target → verify identity/presence
   不产生新的 `combat.accept`、不释放 skill 槽。三模式共用同一执行路径：
   `area_continuous` 每 tick 选区域内最近目标，`area_single` 锁定目标直到死亡/离开
   区域/`selection_epoch` 变化，`objects` 只打显式 `object_ids`。
-- 攻击选择：沿用 `hunt_range` 已核验几何；`attack_mode=skill` 且 MP 不足报
-  `need_escape`，有已学技能时不拿普攻打高等级怪；无几何的 dev 真机验收可用
+- 攻击选择：`combat.skills` 核对职业、已学技能、装备和实际消耗，`hunt_range` 查询攻击几何。
+  独立战斗 MP 不足报 `need_escape`，不回退普攻；无几何的 dev 真机验收可用
   `range_policy=proximity` + `skill_id` 代理，生产默认必须走 `env.resolve`。
 - 死区：同一地图 + 技能连续 3 次可观察的无掉血攻击记录/扩大
   `{caster_region, target_region}` 样本；换图清空；HP 不可观察只记 `hit_unknown`；
