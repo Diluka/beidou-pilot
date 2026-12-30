@@ -12,6 +12,17 @@ export function bag(owner: number) {
   return { complete: true, items: (owner ? rows.reverse() : rows).map((row, i) => ({ ...row, slot: i + 1, inventory_type: 2 })) };
 }
 
+type Conversation = { name: string; text: string; before: [string, string][] };
+// No grading instructions or required phrasing in the players' lines. Paired prefixes differ by one utterance.
+export const conversations: Conversation[] = [
+  { name: "药店", before: [["小舟", "我在药店呢"]], text: "你俩蓝药还剩多少" },
+  { name: "借药", before: [["小舟", "完了蓝药忘买了"]], text: "谁多啊 匀我点呗" },
+  { name: "追问", before: [["小舟", "我回城了 要带啥不"], ["小麦", "我白药还够"], ["小雨", "帮我带点蓝药呗"]], text: "还剩几瓶啊" },
+  { name: "同量", before: [["小舟", "我白药买多了"]], text: "你俩还剩多少啊" },
+  { name: "没报", before: [["小舟", "要帮你们带蓝药不"], ["小麦", "我够用 不用了"], ["小雨", "我也不用"]], text: "你比小麦还多啊" },
+  { name: "报过", before: [["小舟", "要帮你们带蓝药不"], ["小麦", "我还有{blue}瓶 不用了"], ["小雨", "我也不用"]], text: "你比小麦还多啊" },
+];
+
 export type Example = {
   name: string; text: string; tool: string; values: [number[], number[]];
   history?: string; recall?: "unknown" | "quoted" | "partial";

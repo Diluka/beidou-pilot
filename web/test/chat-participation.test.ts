@@ -25,6 +25,15 @@ test("拒绝输出不算沉默，三名角色分别统计参与和首答，不�
   assert.throws(() => summarize(example, []));
 });
 
+test("导演服务缺失不当作选角错误或主动沉默，也不依据残缺样本判断行为达标", () => {
+  const mixed = summarize(scenarios[0], [undefined, null, [], [names[1]]]);
+  assert.equal(mixed.failed, 1);
+  assert.equal(mixed.invalid, 1);
+  assert.deepEqual(mixed.counts, [1, 1, 0, 0]);
+  assert.deepEqual(mixed.metrics, []);
+  assert.deepEqual(summarize(scenarios[0], Array.from({ length: 12 }, () => undefined)).metrics, []);
+});
+
 test("人设互换后对同一名字的期望也互换，不按回复总人数打分", () => {
   const original = scenarios.find(s => s.name === "全队问候")!;
   const swapped = scenarios.find(s => s.name === "互换人设")!;
