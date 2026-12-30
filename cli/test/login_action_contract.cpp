@@ -175,26 +175,55 @@ void CharacterSelectionRejectsEveryFinalObservationChange() {
     changed([](auto& value) { value.characters[1] = 9; });
 }
 
-void FinalDeadlineAfterObservationsBlocksInvocation() {
+void CharacterDispatchRequiresStableSelectionBeforeDeadline() {
     ProtocolRequest request;
     request.instance = "instance";
     request.run = "run";
     request.pid = 123;
     request.requestId = "00000000000000000000000000000004";
     request.deadlineMs = 1000;
-    RequestGuard guard;
-    int observations = 0;
-    int calls = 0;
-    bool invocationStarted = false;
-    const auto result = DispatchCurrentOnce(
-        guard, request, "instance", "run", 123, 999, [&](const ProtocolRequest& claimed, std::string& reason) {
-            observations += 2;
-            return InvokeBeforeDeadline(
-                claimed, [] { return std::uint64_t{1000}; }, invocationStarted, reason, [&] { ++calls; });
-        });
-    assert(observations == 2);
-    assert(!result.dispatched && result.reason == "login_action_expired");
-    assert(!invocationStarted && calls == 0);
+    request.action = "select_character";
+    request.arguments = {Encode("0x12340000"), Encode("1"), Encode("7")};
+
+    enum class Page { Stable, Replaced, Unreadable, Expired };
+    for (const auto page : {Page::Stable, Page::Replaced, Page::Unreadable, Page::Expired}) {
+        RequestGuard guard;
+        bool invocationStarted = false;
+        int observations = 0;
+        static int calls;
+        calls = 0;
+        using ButtonHandler = void (*)(void*, int);
+        const ButtonHandler kCharacterListButton = [](void* window, int button) {
+            assert(reinterpret_cast<std::uintptr_t>(window) == 0x12340000 && button == 1000);
+            ++calls;
+        };
+        const auto ObserveCharacterSelection = [&](std::uint32_t address, std::uint32_t index, std::uint32_t character,
+                                                   CharacterSelectionSnapshot& sample, std::string& reason) {
+            assert(address == 0x12340000 && index == 1 && character == 7);
+            ++observations;
+            if (observations == 2 && page == Page::Unreadable) {
+                reason = "character_selection_unavailable";
+                return false;
+            }
+            sample.window = address;
+            sample.selected = index;
+            sample.characters = {6, 7, 8};
+            sample.characterArray = observations == 2 && page == Page::Replaced ? 0x40000 : 0x30000;
+            return true;
+        };
+        const auto UnixMilliseconds = [&] { return observations == 2 && page == Page::Expired ? 1000u : 999u; };
+        const auto dispatch = [&](const ProtocolRequest& request, std::string& reason) {
+#include "select_character.inc"
+            return false;
+        };
+        const auto result = DispatchCurrentOnce(guard, request, "instance", "run", 123, 999, dispatch);
+        assert(observations == 2);
+        assert(result.dispatched == (page == Page::Stable));
+        assert(invocationStarted == result.dispatched && calls == (result.dispatched ? 1 : 0));
+        if (page == Page::Expired) assert(result.reason == "login_action_expired");
+        if (page == Page::Replaced) assert(result.reason == "character_identity_changed");
+        if (page == Page::Unreadable) assert(result.reason == "character_selection_unavailable");
+    }
 }
 
 void WrongRunPidAndExpiredRequestsNeverDispatch() {
@@ -256,7 +285,7 @@ int main() {
     RequestLineRequiresRunPidDeadlineAndThreeArguments();
     CharacterSelectionRequiresExactIndexAndUniqueCid();
     CharacterSelectionRejectsEveryFinalObservationChange();
-    FinalDeadlineAfterObservationsBlocksInvocation();
+    CharacterDispatchRequiresStableSelectionBeforeDeadline();
     WrongRunPidAndExpiredRequestsNeverDispatch();
     RequestGuardConsumesEachRequestAtMostOnce();
     return 0;

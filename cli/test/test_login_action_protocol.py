@@ -18,10 +18,15 @@ from .test_bridge import BridgeFiles
 
 
 class LoginActionProtocolContract(unittest.TestCase):
-    def test_request_line_base64_and_bounds(self) -> None:
+    def test_native_request_protocol_and_character_dispatch(self) -> None:
         root = Path(__file__).resolve().parents[2]
+        # 复用桥的选角分支，离线替换原版窗口观察、时钟和按钮，不按源码里的变量名推断派发。
+        source = (root / "beidou-ijl15/ezorsia/LoginAction.cpp").read_text()
+        start = source.index('if (request.action == "select_character") {')
+        end = source.index('if (request.action == "check_name") {', start)
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / "login-action-contract"
+            (Path(directory) / "select_character.inc").write_text(source[start:end])
             subprocess.run(
                 [
                     "g++",
@@ -29,6 +34,7 @@ class LoginActionProtocolContract(unittest.TestCase):
                     "-Wall",
                     "-Wextra",
                     "-Werror",
+                    "-I" + directory,
                     "-I" + str(root / "beidou-ijl15/ezorsia"),
                     str(root / "cli/test/login_action_contract.cpp"),
                     "-o",
@@ -149,25 +155,13 @@ class LoginActionProtocolContract(unittest.TestCase):
                 )
             self.assertEqual("gui_native_action_unknown", raised.exception.code)
 
-    def test_select_character_source_marks_boundary_after_final_revalidation(self) -> None:
+    def test_native_selection_observer_and_unknown_result_wiring(self) -> None:
         source = (Path(__file__).resolve().parents[2] / "beidou-ijl15/ezorsia/LoginAction.cpp").read_text()
         observer = source.split("bool ObserveCharacterSelection(", 1)[1].split("bool Dispatch(", 1)[0]
         for required in ("LoadLogin", "RequireStep", "UniqueActiveWindow", "PageWindow", "ButtonSlot",
                          "state.login + 0x194", "state.login + 0x190", "table + 0x20",
                          "CharacterSelectionMatches"):
             self.assertIn(required, observer)
-        branch = source.split('if (request.action == "select_character") {', 1)[1].split(
-            'if (request.action == "check_name") {', 1
-        )[0]
-        self.assertRegex(
-            branch,
-            re.compile(
-                r"ObserveCharacterSelection\(.*observed.*ObserveCharacterSelection\(.*final"
-                r".*SameCharacterSelectionSnapshot\(observed, final\).*InvokeBeforeDeadline"
-                r"\(request, UnixMilliseconds, invocationStarted, reason.*kCharacterListButton.*1000",
-                re.DOTALL,
-            ),
-        )
         self.assertRegex(
             source,
             re.compile(r"invocationStarted \? \"native_action_result_unknown\".*result\.unknown = true", re.DOTALL),

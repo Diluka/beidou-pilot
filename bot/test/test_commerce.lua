@@ -1,4 +1,4 @@
--- 新版主控：空间预警 → 原生逐笔交接 → 复核 → 只换购入实例 → 下次到店卖一件旧装。
+-- 主控清包与购装：兼容旧桥逐笔交接，换下的装备通过同店事务核销单件证明。
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local maintenance = require("lib.agent.maintenance")
 local protocol = require("lib.agent.protocol")
@@ -199,7 +199,7 @@ do
     worker, items[6], game.character.mesos = previous, nil, 999
     configure("")
 end
--- 每次续启只提交一格。跨会话累计到上限后不拆堆，也不因相同剩余候选立即重新出发。
+-- 旧桥每次续启只提交一格。跨会话累计到上限后不拆堆，也不因相同剩余候选立即重新出发。
 do
     local previous=worker
     policy.equipment_max_cost=0
@@ -274,16 +274,38 @@ do
     commerce.plan(worker,game,p,{})
     assert(#p.sales == 1 and p.sales[1].proof, "未保留时仍只允许按本次换装证明卖一件")
 end
-visit()
-op=request("shop_sell_equipment")
-assert(op.item_id==1002008 and op.slot==2 and op.count==1 and op.dominator_slot==-1 and worker.job.sale_proof)
-assert(op.subject_fingerprint==items[5].equipment.instance_fingerprint and op.dominator_fingerprint==bought.instance_fingerprint)
-items[5],items[6]=items[6],nil
-game.character.mesos=758
-reply({ok=true,status="sold",proceeds=250})
-request("shop_close") -- 同指纹副本不能再次派发
-reply({ok=true})
-assert(step().status=="partial_safe" and worker.report.proofs==1 and not worker.trade_fence)
+-- 当前桥在同一会话内出售和复核；一份证明不能授权第二件同指纹装备。
+do
+    local original = game.player
+    local sold, feedback
+    live.window_ref, live.buy_tab_index = "0x500:0xaa:0x0", 0
+    game.player = {
+        status = function() return {slots={transaction=feedback or {}}} end,
+        stop = function(scope) assert(scope=="owned"); feedback = nil end,
+    }
+    game.player.shop_trade = function(order)
+        assert(not sold and order.kind == "shop_sell_equipment" and order.window_ref == live.window_ref)
+        sold = order
+        feedback = {input_action="shop_trade", input_item_id=order.item_id, feedback_session_id=ctx.tick.script_id,
+            dispatched=false}
+        return true
+    end
+    visit()
+    game.shop = {status="ok", open=true, npc_id=11, busy=false, buy_tab_index=0, window={instance_ref=live.window_ref},
+        unavailable={}, buy_items=live.buy_items}
+    assert(not step() and sold and not worker.handoff)
+    assert(sold.item_id==1002008 and sold.slot==2 and sold.count==1 and sold.dominator_slot==-1 and worker.job.sale_proof)
+    assert(sold.subject_fingerprint==items[5].equipment.instance_fingerprint)
+    assert(sold.dominator_fingerprint==bought.instance_fingerprint)
+    items[5],items[6]=items[6],nil
+    game.character.mesos=758
+    feedback.dispatched, feedback.shop_quote = true, 250
+    assert(not step() and not feedback and not worker.trade_fence and worker.job.proofs==1)
+    request("shop_close")
+    game.shop, game.player = nil, original
+    reply({ok=true})
+    assert(step().status=="partial_safe" and worker.report.proofs==1 and not worker.trade_fence)
+end
 -- 非装备物品：只售普通整槽；未知、任务、药、增益和超量堆栈均保留。
 local p={mesos=1000,safe_to_resume=true}
 for i, spec in ipairs({{hp=1},{moveTo=1},{buff=1},{special=true},{stat=true}}) do

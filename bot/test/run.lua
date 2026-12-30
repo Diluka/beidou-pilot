@@ -1,85 +1,27 @@
 -- Agent 与共享原语的烟雾测试入口。
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
-local expected = {
-    terrain = {
-        build = 1,
-        platform_at = 4,
-        approach_points = 5,
-        portal_stands = 3,
-        plan = 4,
-        arrivals = 2,
-    },
-    move = {
-        await_vertical = 1,
-        native_platform = 4,
-        new = 1,
-        set_path = 2,
-        step = 3,
-        stop = 1,
-        stop_preserving_action = 1,
-    },
-    target = {
-        selector = 1,
-        step = 6,
-    },
-    skill_range = {
-        resolve = 1,
-        slot = 2,
-    },
-    io = {
-        encode = 1,
-        array = 1,
-        poll = 2,
-        publish = 4,
-        event = 3,
-        move_result = 3,
-    },
-    config = {
-        read = 1,
-        read_values = 1,
-        enabled = 2,
-        revision = 1,
-        refresh = 2,
-        flag = 3,
-        root = 1,
-    },
-    receipts = {
-        offer = 2,
-        pending = 1,
-        drain = 1,
-        restore = 2,
-    },
-    world = {
-        observe = 1,
-    },
-}
-
-local modules = {}
+-- 只检查调用方需要的入口；参数和返回值由后面的场景实际调用验证。
 local module_count = 0
-for name, functions in pairs(expected) do
+for name, functions in pairs({
+    terrain = {"build", "platform_at", "approach_points", "portal_stands", "plan", "arrivals"},
+    move = {"await_vertical", "native_platform", "new", "set_path", "step", "stop", "stop_preserving_action"},
+    target = {"selector", "step"},
+    skill_range = {"resolve", "slot"},
+    io = {"encode", "array", "poll", "publish", "event", "move_result"},
+    config = {"read", "read_values", "enabled", "revision", "refresh", "flag", "root"},
+    receipts = {"offer", "pending", "drain", "restore"},
+    world = {"observe"},
+}) do
     module_count = module_count + 1
     local module = require("lib." .. name)
     assert(type(module) == "table", name .. " must return a table")
-    modules[name] = module
-
-    local actual_count = 0
-    for function_name, fn in pairs(module) do
-        actual_count = actual_count + 1
-        assert(functions[function_name] ~= nil, name .. " has unexpected export " .. function_name)
-        assert(type(fn) == "function", name .. "." .. function_name .. " must be a function")
-        assert(debug.getinfo(fn, "u").nparams == functions[function_name],
-            name .. "." .. function_name .. " has the wrong parameter count")
+    for _, key in ipairs(functions) do
+        assert(type(module[key]) == "function", name .. "." .. key .. " must be a function")
     end
-    local expected_count = 0
-    for _ in pairs(functions) do
-        expected_count = expected_count + 1
-    end
-    assert(actual_count == expected_count, name .. " is missing an export")
 end
 
--- 新执行框架模块只要求可加载并返回表；契约由各自离线测试锁定。
-local cfg = modules.config
+local cfg = require("lib.config")
 local original_read = cfg.read
 local snapshot = {resident_condition_enabled = "0", coordination = "off", resident_ap_enabled = "0"}
 cfg.read = function() return snapshot end
@@ -110,6 +52,7 @@ assert(cfg.refresh("test-role"):match("buff_items,manuals,expand:0$"))
 assert(cfg.enabled("test-role", "expand"))
 cfg.read = original_read
 
+-- 新执行框架模块只要求可加载并返回表；契约由各自离线测试锁定。
 for _, name in ipairs({
     "lib.agent.protocol", "lib.agent.slots", "lib.agent.scheduler", "lib.agent.manager",
     "lib.agent.navigate_handler", "lib.agent.attack_handler", "lib.agent.dev_goal",
@@ -347,11 +290,6 @@ end
 local expected_default_count = 0
 for _ in pairs(expected_defaults) do expected_default_count = expected_default_count + 1 end
 assert(default_count == expected_default_count, "defaults must contain exactly the documented keys")
-
-local function check_stub(fn, expected_status, ...)
-    local status, detail = fn(...)
-    assert(status == expected_status and detail == "not_implemented", "stub return contract changed")
-end
 
 dofile("bot/test/test_move.lua")
 dofile("bot/test/test_terrain.lua")
