@@ -18,13 +18,13 @@ import HuntForm from "./hunt-form";
 import DestinationForm from "./destination-form";
 import MoveForm from "./move-form";
 import PartyPanel from "./party-panel";
-import QuestPicker from "./quest-picker";
+import QuestList from "./quest-list";
 import RemoteConsole from "./remote-console";
 import RuntimeLogs from "./runtime-logs";
 
 type Environment = WorkbenchEnvironment;
 
-type QuickTab = "move" | "combat" | "hunt" | "supply" | "revive" | "quest" | "party" | "bot";
+type QuickTab = "move" | "combat" | "hunt" | "supply" | "revive" | "quests" | "party" | "bot";
 
 const QUICK_TABS: { id: QuickTab; label: string }[] = [
   { id: "move", label: "移动" },
@@ -32,7 +32,7 @@ const QUICK_TABS: { id: QuickTab; label: string }[] = [
   { id: "hunt", label: "狩猎" },
   { id: "supply", label: "补给" },
   { id: "revive", label: "复活" },
-  { id: "quest", label: "任务" },
+  { id: "quests", label: "任务" },
   { id: "party", label: "队伍" },
   { id: "bot", label: "机器人" },
 ];
@@ -137,7 +137,7 @@ function roleStatusText(status: RoleDisplayStatus): string {
 }
 
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
-  const operation = /^(构建|重启|启动|退出|补给|复活|任务|前往|待命|战斗|狩猎|邀请|退队|解散队伍)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
+  const operation = /^(构建|重启|启动|退出|补给|复活|前往|待命|战斗|狩猎|邀请|退队|解散队伍)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
   if (job.action === "hunt" && job.status === "running") return { title: "等待狩猎受理回执", icon: "↻" };
   if (job.status === "accepted") return { title: "狩猎请求已受理", icon: "→" };
@@ -397,7 +397,7 @@ export default function Dashboard() {
     setIdleFeedback((current) => ({ ...current, [roleId]: scope ? { ...scope, kind: "submitting" } : undefined }));
     try {
       const partyAction = body.action === "party-invite" || body.action === "party-leave" || body.action === "party-disband";
-      if (partyAction || body.action === "quest" || body.action === "supply" || body.action === "revive") {
+      if (partyAction || body.action === "supply" || body.action === "revive") {
         // 轮询间隔内可能已重启或切换角色。保留页面选择时的上下文，不把它拼入操作请求。
         const fresh = await refreshStatus();
         if (!fresh || selectedIdRef.current !== roleId) return;
@@ -709,11 +709,7 @@ export default function Dashboard() {
                         <p className="hint">仅在当前角色已确认死亡时可点。</p>
                       </div>
                     )}
-                    {quickTab === "quest" && (
-                      <QuestPicker endpoint={endpoint} disabled={!availability.quest}
-                        run={(questId) => void submitAction({ action: "quest", questId })}
-                        runExact={(questSelector) => void submitAction({ action: "quest", questSelector })} />
-                    )}
+                    {quickTab === "quests" && <QuestList endpoint={endpoint} disabled={!availability.quests} />}
                     {quickTab === "party" && (
                       <PartyPanel key={`${quick.mapId}/${busy}`} endpoint={endpoint} quick={quick}
                         disabled={busy} run={(action) => void submitAction(action)} />
@@ -757,7 +753,7 @@ export default function Dashboard() {
                     <div className="job-result-copy">
                       <strong>{jobPresentation.title}</strong>
                       <span>{job.label}</span>
-                      {job.resultMessage ? <span>{job.resultMessage}</span> : job.status === "running" && /^(补给|复活|任务|前往|待命|战斗)\s/.test(job.label)
+                      {job.resultMessage ? <span>{job.resultMessage}</span> : job.status === "running" && /^(补给|复活|前往|待命|战斗)\s/.test(job.label)
                         ? <span>已受理 Web 作业，正在等待游戏结果。</span> : null}
                     </div>
                     {job.status !== "cancelled" && job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}

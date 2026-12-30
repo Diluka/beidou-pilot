@@ -10,7 +10,7 @@ local ctx = {game = {character = c}, tick = {script_id = "me"}, state = {bot_roo
 local world = {ready = true, character = c, map_id = 101, scene_generation = 4}
 local function own() return support.local_state(ctx, world, sample) end
 assert(own().activity == "idle" and #own().states == 0)
-assert(io_module.publish(ctx, world, 1, "agent"))
+assert(io_module.publish(ctx, world, 1))
 local file <close> = assert(io.open(root .. "/state.json"))
 local raw = file:read("a")
 assert(raw:find('"states":[]', 1, true) and raw:find('"reason":"no_projection"', 1, true))

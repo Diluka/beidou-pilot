@@ -1,6 +1,4 @@
--- Write-ahead receipt for the profession manager and legacy workers. A submitted
--- Lua intent is not a game acknowledgement. Keep this file until live facts
--- confirm it, or the binding explicitly rejects it before staging.
+-- 转职与加点先写凭证。提交动作不代表游戏已确认，仅在实读核实或绑定明确拒绝派发后清除。
 local serialize = require("lib.serialize")
 local M = {}
 

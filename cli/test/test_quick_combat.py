@@ -144,11 +144,11 @@ class QuickCombatTests(unittest.TestCase):
         with self.assertRaisesRegex(ClientError, "技能资源和桥版本"):
             self.run_combat("rejected=skill_resource_unavailable")
 
-    def test_legacy_bot_is_rejected(self):
-        legacy = {"scripts": [{"status": "running", "id": "session", "modules": [{"name": "lib.idle"}]}]}
+    def test_unidentified_script_is_rejected(self):
+        probe = {"scripts": [{"status": "running", "id": "session", "modules": [{"name": "lib.world"}]}]}
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
              patch("beidou_pilot.quick_combat._current_context",
-                   return_value=(legacy, self.observed, {"id": 7})), \
+                   return_value=(probe, self.observed, {"id": 7})), \
              patch("beidou_pilot.quick_combat.publish_quick_command") as publish:
             with self.assertRaises(ClientError) as error:
                 quick_combat(self.backend)

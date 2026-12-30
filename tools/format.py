@@ -12,9 +12,6 @@ SOURCES = {
     "ruff": (
         "tools/format.py",
         "cli/test/test_botctl.py",
-        "tools/quest_data.py",
-        "tools/bot_quest.py",
-        "cli/test/test_bot_quest.py",
         "cli/test/test_shop.py",
         "cli/test/test_native_shop.py",
         "cli/beidou_pilot/cli.py",
@@ -44,8 +41,6 @@ SOURCES = {
         "cli/test/test_bridge_physics.py",
         "tools/motion_compare.py",
         "tools/observer/observe_clients.py",
-        "tools/bot_route.py",
-        "cli/test/test_bot_route.py",
         "tools/safe_platforms.py",
         "cli/test/test_safe_platforms.py",
         "cli/test/test_tick_cli.py",

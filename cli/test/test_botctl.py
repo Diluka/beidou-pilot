@@ -53,7 +53,7 @@ def install_mailbox(root):
     return queue
 
 
-def write_bot_state(root, *, session=SESSION, ts_ms=NOW_MS, mode="idle"):
+def write_bot_state(root, *, session=SESSION, ts_ms=NOW_MS, mode="agent"):
     queue = install_mailbox(root)
     (queue.parent / "state.json").write_text(json.dumps({"session_id": session, "ts_ms": ts_ms, "mode": mode}))
 
@@ -283,13 +283,13 @@ class BotctlTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "script_error"})
 
-    def test_old_or_unknown_sessions_never_receive_agent_commands(self):
-        for module_root, markers, reason in (
-            ("/opt/beidou-pilot/bot", ["legacy.lib.plugin_host", "legacy.lib.idle"], "legacy_bot_running"),
-            (r"Z:\work\scripts\bot", ["lib.idle"], "legacy_bot_running"),
-            ("/opt/beidou-pilot/bot", ["lib.agent.scheduler"], "unknown_script_running"),
-            ("/opt/beidou-pilot/bot", [], "unknown_script_running"),
-            ("/work/scripts/probe", ["lib.agent.manager"], "unknown_script_running"),
+    def test_unknown_sessions_never_receive_agent_commands(self):
+        reason = "unknown_script_running"
+        for module_root, markers in (
+            ("/opt/beidou-pilot/bot", ["lib.agent.scheduler"]),
+            ("/opt/beidou-pilot/bot", ["lib.world"]),
+            ("/opt/beidou-pilot/bot", []),
+            ("/work/scripts/probe", ["lib.agent.manager"]),
         ):
             with self.subTest(markers=markers), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -344,10 +344,10 @@ class BotctlTests(unittest.TestCase):
                     current["scripts"].append(script)
                     self.assertEqual(botctl.bot_readiness(current, state_path, NOW_MS), (False, reason, False))
 
-    def test_ready_rejects_recover_before_bot_is_ready(self):
+    def test_ready_requires_an_agent_heartbeat(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            write_bot_state(root, mode="recover")
+            write_bot_state(root, mode="other")
             output = io.StringIO()
             with (
                 patch.object(botctl.time, "time_ns", return_value=NOW_MS * 1_000_000),
@@ -355,7 +355,7 @@ class BotctlTests(unittest.TestCase):
             ):
                 code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(native_status()))], root)
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "bot_recovering"})
+            self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "state_invalid"})
 
     def test_ready_reports_unpublished_state(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -385,7 +385,7 @@ class BotctlTests(unittest.TestCase):
             root = Path(temp)
             bot = root / "private/workbenches/dev/hero/bot"
             bot.mkdir(parents=True)
-            (bot / "state.json").write_text(json.dumps({"session_id": SESSION, "ts_ms": NOW_MS, "mode": "idle"}))
+            (bot / "state.json").write_text(json.dumps({"session_id": SESSION, "ts_ms": NOW_MS, "mode": "agent"}))
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(native_status()))], root)
@@ -639,18 +639,7 @@ class BotctlTests(unittest.TestCase):
                 Path("/repo"),
             )
 
-    def test_stop_cancels_both_default_bot_sessions(self):
-        package = r"Z:\opt\beidou-pilot\bot"
-        guard = {"id": "survival", "status": "running", "module_root": package, "modules": [{"name": "lib.survival"}]}
-        dynamic = {"id": "dynamic", "status": "running", "module_root": package, "modules": [{"name": "lib.idle"}]}
-        code, calls = self.stop_group([guard, dynamic])
-        self.assertEqual(0, code)
-        self.assertEqual(
-            [["cancel", "--session", "dynamic"], ["cancel", "--session", "survival"]],
-            [call[-3:] for call in calls[1:3]],
-        )
-
-    def test_stop_after_profession_resume_includes_current_combat_executor(self):
+    def test_stop_cancels_manager_before_all_executors(self):
         sessions = [
             {"id": name, "status": "running", "module_root": "/opt/beidou-pilot/bot", "modules": [{"name": name}]}
             for name in (
@@ -662,38 +651,21 @@ class BotctlTests(unittest.TestCase):
             )
         ]
         sessions[0]["modules"].append({"name": "lib.agent.scheduler"})
-        code, calls = self.stop_group(sessions)
+        sessions[0]["module_root"] = r"Z:\opt\beidou-pilot\bot"
+        code, calls = self.stop_group([*sessions[1:], sessions[0]])
         self.assertEqual(code, 0)
         self.assertEqual([call[-1] for call in calls[1:-1]], [s["id"] for s in sessions])
-
-    def test_stop_recognizes_old_layouts_and_cancels_controller_before_workers(self):
-        for root, prefix in ((r"Z:\opt\beidou-pilot\bot", "legacy."), ("/work/scripts/bot", "")):
-            with self.subTest(root=root):
-                sessions = []
-                for session, modules in (
-                    ("guard", ["lib.survival"]),
-                    ("idle", ["lib.idle_resident", "lib.idle"]),
-                    ("main", ["lib.plugin_host", "lib.growth_admission", "lib.idle"]),
-                    ("ap", ["lib.growth_resident"]),
-                    ("plugin", ["lib.growth_admission"]),
-                ):
-                    script = native_status(module_root=root, session=session)["script"]
-                    script["modules"] = [{"name": prefix + name} for name in modules]
-                    sessions.append(script)
-                code, calls = self.stop_group(sessions)
-                self.assertEqual(code, 0)
-                self.assertEqual([call[-1] for call in calls[1:-1]], ["main", "idle", "ap", "plugin", "guard"])
 
     def test_stop_never_cancels_an_unrelated_or_ambiguous_session(self):
         manager = native_status()["script"]
         probe = native_status(session=OTHER_SESSION, module_root="/work/scripts/probe")["script"]
-        old_idle = {**manager, "modules": [{"name": "legacy.lib.idle_resident"}]}
+        worker = {**manager, "modules": [{"name": "lib.movement.executor"}]}
         for scripts in (
             [probe],
             [manager, probe],
-            [old_idle, {**old_idle, "id": OTHER_SESSION}],
+            [worker, worker],
             [manager, {**manager, "id": OTHER_SESSION}],
-            [manager, {**manager, "id": OTHER_SESSION, "modules": [{"name": "lib.survival"}]}],
+            [manager, {**manager, "id": OTHER_SESSION, "modules": [{"name": "lib.world"}]}],
             [{**manager, "modules": []}],
             [{**manager, "id": None}],
         ):

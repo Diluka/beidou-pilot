@@ -34,7 +34,7 @@ export function quickActionAvailability({ quick, botReady, submitting, jobActive
     idle: inGame && !submitting,
     supply: inGame && botCommands,
     revive: inGame && !busy && quick.hp === 0,
-    quest: inGame && !busy,
+    quests: inGame && !busy,
   };
 }
 

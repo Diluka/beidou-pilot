@@ -1,4 +1,4 @@
--- 快捷战斗与 Web 选项共用同一个可用性判定。配置中的旧普攻模式不能覆盖本次选择。
+-- 快捷战斗与 Web 选项共用同一个可用性判定。
 local range = require("lib.hunt_range")
 local slot = require("lib.skill_range").slot
 local paths = require("lib.profession.skill_templates")
@@ -78,7 +78,7 @@ local function automatic(character, inventory, options, hp_floor)
     if not character.skills_complete then return nil, "skills_unavailable" end
     if reason then return nil, reason end
     if character.job ~= 0 and character.job ~= 1000 then return nil, "no_attack_skill" end
-    local shot = range.resolve({attack_mode = "melee"}, character, inventory)
+    local shot = range.query(nil, character, inventory)
     if not shot.weapon_id then return nil, "skill_range_unverified" end
     shot.mob_count, shot.hp_cost, shot.mp_cost, shot.power = 1, 0, 0, 1
     return {single = shot}

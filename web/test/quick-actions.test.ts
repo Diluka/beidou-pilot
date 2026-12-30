@@ -52,15 +52,10 @@ test("战斗状态新字段与旧数据兼容", () => {
   });
 });
 
-test("快捷动作由工作台指定当前角色，复活无需目标，列表任务使用正整数 ID", () => {
+test("快捷动作由工作台指定当前角色，复活无需目标", () => {
   const role = parseRole("dev", "test-role");
-  const request = parseActionRequest({ action: "quest", questId: 123 });
-  assert.deepEqual(actionSteps(role, request).steps[0].arguments, [role.id, "quick", "quest", "123"]);
   assert.deepEqual(actionSteps(role, parseActionRequest({ action: "revive" })).steps[0].arguments,
     [role.id, "quick", "revive"]);
-  for (const questId of [undefined, "123", 1.5, 0, -1, 2 ** 31]) {
-    assert.throws(() => parseActionRequest({ action: "quest", questId }), /有效任务/);
-  }
   assert.throws(() => parseActionRequest({ action: "revive", target: "other" }), /未知字段/);
 });
 
@@ -76,7 +71,7 @@ test("两个分区都只提交一次绑定角色的补给，等待期限覆盖�
   }
 });
 
-test("移动与直接任务只能传结构化目标，CLI 保留单个原样参数", () => {
+test("移动只能传结构化目标，CLI 保留单个原样参数", () => {
   const role = parseRole("dev", "test-role");
   for (const [kind, target] of [["map", "100000000"], ["npc", "港口 向导"], ["point", "安全地段"],
     ["platform", "12"], ["player", "队友"], ["portal", "3"]]) {
@@ -84,11 +79,6 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
     const [step] = actionSteps(role, request).steps;
     assert.deepEqual(step.arguments, ["dev/test-role", "quick", "move", kind, target]);
     assert.equal(step.quickReceipt, true);
-  }
-  for (const questSelector of ["2132", "新手法师的 第一次修炼"]) {
-    const request = parseActionRequest({ action: "quest", questSelector: ` ${questSelector} ` });
-    assert.deepEqual(actionSteps(role, request).steps[0].arguments,
-      ["dev/test-role", "quick", "quest", questSelector]);
   }
   assert.deepEqual(actionSteps(role, parseActionRequest({ action: "idle" })).steps[0].arguments,
     ["dev/test-role", "quick", "idle"]);
@@ -99,19 +89,16 @@ test("移动与直接任务只能传结构化目标，CLI 保留单个原样参�
   }
   assert.throws(() => parseActionRequest({ action: "move", kind: "unknown", target: "夏" }), /目的地类型/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "npc", target: "人\nkind=stop" }), /有效/);
-  assert.throws(() => parseActionRequest({ action: "quest", questSelector: "0" }), /任务 ID/);
-  assert.throws(() => parseActionRequest({ action: "quest", questSelector: "   " }), /任务名称或 ID/);
-  assert.throws(() => parseActionRequest({ action: "quest", questSelector: "导游", questId: 123 }), /未知字段/);
 });
 
-test("已入图的空闲角色可独立执行任务，补给和移动需要主控就绪", () => {
+test("已入图的空闲角色可查询任务，补给和移动需要主控就绪", () => {
   const state = { quick: { ...identity, runId: "current-run", hp: 100 }, botReady: false,
     submitting: false, jobActive: false };
   const available = quickActionAvailability(state);
-  assert.deepEqual(available, { busy: false, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quest: true });
+  assert.deepEqual(available, { busy: false, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quests: true });
   const beforeEntry = quickActionAvailability({ ...state, quick: null, botReady: true });
   assert.equal(beforeEntry.supply, false);
-  assert.equal(beforeEntry.quest, false);
+  assert.equal(beforeEntry.quests, false);
   assert.equal(beforeEntry.move, false);
   const ready = quickActionAvailability({ ...state, botReady: true });
   assert.equal(ready.botCommands, true);
@@ -125,7 +112,7 @@ test("停止随时可用，其它快捷动作在作业期间保持互斥", () =>
   const state = { quick: { ...identity, runId: "current-run", hp: 0 }, botReady: true,
     submitting: false, jobActive: false };
   assert.equal(quickActionAvailability(state).idle, true);
-  const allBusy = { busy: true, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quest: false };
+  const allBusy = { busy: true, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quests: false };
   assert.deepEqual(quickActionAvailability({ ...state, jobActive: true }), allBusy);
   const submitting = { ...allBusy, idle: false };
   assert.deepEqual(quickActionAvailability({ ...state, submitting: true }), submitting);

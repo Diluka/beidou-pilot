@@ -101,7 +101,8 @@ nodes:
   - id: game-observation.quest-state
     kind: data
     name: 客户端任务记录
-    summary: 任务原生记录只权威表达 started、completed 与记录缺失，并保留不透明进度原文；任务监督器按 Quest IMG 目标结构解释单怪十进制、多怪定长编码及背包物品计数，不能把空串、错配记录或不完整观察转换成零、未接或实时可接。
+    summary: 客户端提供已接、已完成记录与进度原文。缺少记录不能证明当前可接。
+    notes: 聊天列表按原版任务目标解释进度。单怪取十进制计数，多怪按每个目标三位拆分；空串或编码不符不推算为零。物品数量以背包为准。
     aliases: [quests, 任务状态, 任务进度]
     anchors:
       - kind: file
@@ -109,11 +110,23 @@ nodes:
         description: 从客户端原生任务容器发布 started/completed 记录及原始进度字符串，并声明未覆盖语义。
       - kind: symbol
         file: cli/beidou_pilot/quest_supervisor.py
-        value: QuestSupervisor._inspect_quest
-        description: 精确任务观察必须返回请求的同一任务 ID、已知状态和字符串进度原文；错配或无效结果保守停止。
+        value: QuestSupervisor._quest_records
+        description: 核对全量任务记录，保留观察不完整的标记。
       - kind: file
         value: cli/test/test_quest_supervisor.py
-        description: 覆盖错配任务 ID、重复或越界记录、不完整观察、空进度与多目标编码均不误触发控制动作。
+        description: 核对任务列表与不完整观察的处理。
+  - id: game-observation.quest-list
+    kind: scenario
+    name: 查询当前角色的普通任务
+    summary: 查看原始记录，或按角色、背包与任务资料筛出已接和符合静态条件的任务。
+    aliases: ["#任务", inspect quests, quick quests, 任务列表]
+    anchors:
+      - {kind: symbol, file: cli/beidou_pilot/quick_actions.py, value: quick_quests, description: 提供工作台任务列表。}
+      - {kind: symbol, file: cli/beidou_pilot/quest_supervisor.py, value: QuestSupervisor.structured_list, description: 区分已接和符合静态条件的普通任务。}
+      - {kind: symbol, file: bot/lib/agent/chat.lua, value: M.request, description: 为聊天查询分配空闲请求槽。}
+      - {kind: symbol, file: cli/beidou_pilot/quest_supervisor.py, value: QuestSupervisor.poll_once, description: 领取请求并在原槽回复。}
+      - {kind: symbol, file: cli/beidou_pilot/quest_supervisor.py, value: QuestSupervisor._list_message, description: 整理聊天任务列表。}
+      - {kind: symbol, file: beidou-ijl15/ezorsia/NativeChatReply.cpp, value: PollQuestReply, description: 复核运行身份和时效后分段私聊发令者。}
   - id: game-observation.references
     kind: data
     name: 当前快照短引用
@@ -178,6 +191,9 @@ relations:
   - {from: game-observation.collect-native, type: part_of, to: game-observation, summary: 各端采集实现同一观察责任。}
   - {from: game-observation.facts, type: part_of, to: game-observation, summary: 原生事实的来源与可用性语义归观察域。}
   - {from: game-observation.quest-state, type: part_of, to: game-observation, summary: 任务记录及其未知边界归观察域。}
+  - {from: game-observation.quest-list, type: part_of, to: game-observation, summary: 查询只读取角色事实，不接管角色。}
+  - {from: game-observation.quest-list, type: reads, to: game-observation.quest-state, summary: 任务列表以当前客户端记录为准。}
+  - {from: companion-bot.chat, type: invokes, to: game-observation.quest-list, summary: 聊天查询通过固定槽异步返回结果。}
   - {from: game-observation.references, type: part_of, to: game-observation, summary: 当前引用由快照生成。}
   - {from: game-observation.native-api, type: part_of, to: game-observation, summary: 只读原生接口由事实观察拥有。}
   - {from: game-observation.truth, type: part_of, to: game-observation, summary: 真实性规则约束观察与投影。}
@@ -204,6 +220,31 @@ relations:
   - {from: game-observation.capabilities, type: constrained_by, to: game-observation.truth, summary: 离线不能将未知原生动作能力写成已支持或不支持。}
   - {from: game-observation.capabilities, type: publishes, to: client-session.cli, summary: 统一入口提供后端领域和动作能力查询。}
 flows:
+  - id: game-observation.quest-list.flow
+    name: 查看任务记录与普通任务列表
+    scenario: game-observation.quest-list
+    summary: 查询不改变角色目标。符合静态条件不保证现场能接取。
+    startsAt: entry
+    steps:
+      - {id: entry, kind: decision, name: 从哪里查询任务？, summary: 原始记录直接查看，普通任务列表还需匹配静态资料。}
+      - {id: raw, kind: outcome, name: 返回原生记录或不可用原因, concept: game-observation.quest-state, summary: 保留客户端的进度原文和观察范围。}
+      - {id: chat, kind: decision, name: 聊天查询有效吗？, summary: 只收无参数的「#任务」，核对运行身份、请求时间与空闲槽。, notes: 每角色八个槽，按 request、processing、reply 传递。跨运行或超过五分钟的请求无效。已有回复不覆盖；有效请求处理中断时提示重新发送。}
+      - {id: reject, kind: outcome, name: 不查询角色, summary: 参数错误提示用法，槽满提示不可用，失效请求不跨运行回复。}
+      - {id: check, kind: decision, name: 任务记录是否完整？, concept: game-observation.quest-state, summary: 排除内部计数，核对任务记录、角色、背包与原版资料。}
+      - {id: match, kind: action, name: 列出已接与符合静态条件的任务, summary: 只列出有接取人且能核实接取条件的未接任务。}
+      - {id: partial, kind: action, name: 标明观察不完整, summary: 保留可确认的已接任务，不推断哪些任务可接。}
+      - {id: result, kind: outcome, name: 向查询者返回列表或失败原因, summary: 工作台返回分组列表，聊天按原请求私聊回复。}
+    transitions:
+      - {from: entry, to: raw, when: inspect quests}
+      - {from: entry, to: chat, when: 游戏聊天}
+      - {from: entry, to: check, when: quick quests 或 Web 列表}
+      - {from: chat, to: check, when: 有效且已领取}
+      - {from: chat, to: reject, when: 请求无效或无法提交}
+      - {from: check, to: match, when: 完整}
+      - {from: check, to: partial, when: 部分可读}
+      - {from: check, to: result, when: 查询失败}
+      - {from: match, to: result}
+      - {from: partial, to: result}
   - id: game-observation.record-map.flow
     name: 录制玩家的打怪过程
     summary: 旁观同一地图中玩家的真实打法，为改进脚本保存带覆盖说明的地图时间线。

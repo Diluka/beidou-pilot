@@ -104,8 +104,8 @@ beidou-pilot --json script cancel --session SCRIPT_ID
 beidou-pilot --json bridge status
 ```
 
-- 有界执行使用 `--seconds N`；显式路径长期运行使用 `script start LUA_PATH --continuous`。无路径的 `script start` 只启动或复用镜像中的 Agent 主控。用 `tools/botctl install dev/NAME` 准备邮箱，并在角色 `bot/config.conf` 指定唯一的 `target_job`。启用后，`open` 确认入图便自动启动一次。用 `tools/botctl ready dev/NAME` 确认就绪后再投递。缺少组件时核对镜像，不从工作台找替代入口。
-- 升级前先用 `script status` 核对已有会话。已识别的旧镜像 Bot 用 `tools/botctl stop dev/NAME` 停止；未知占用不自动取消。核对放键、未决操作和交易收据后再切换镜像，保留角色配置和历史凭证。`quick idle` 结束当前目标，不等于停止主控。
+- 有界执行使用 `--seconds N`；显式路径长期运行使用 `script start LUA_PATH --continuous`。无路径的 `script start` 只启动或复用镜像中的 Agent 主控。用 `tools/botctl install dev/NAME` 准备邮箱。仅启用 `sp` 或 `advance` 时才需要在角色 `bot/config.conf` 指定唯一的四转 `target_job`。镜像 Bot 包只允许直接启动 `agent_main.lua`；自备脚本请避开保留目录 `scripts/bot/`。启用后，`open` 确认入图便自动启动一次。用 `tools/botctl ready dev/NAME` 确认就绪后再投递。缺少组件时核对镜像，不从工作台找替代入口。
+- 升级前先用 `script status` 核对已有会话。已识别的 Agent 主控用 `tools/botctl stop dev/NAME` 停止；遇到 `unknown_script_running` 先核实归属，仅按授权精确取消。核对放键、未决操作和交易收据后再切换镜像，保留角色配置和历史凭证。`quick idle` 结束当前目标，不等于停止主控。
 - 取消只针对匹配的当前 `script.id`。核对同一 `instance_id/run_id` 的终态与会话级 `control_released`；全局 `held_keys` 可能仍包含其他会话的合法持键。旧会话 ID 只对应历史脚本。活动 Lua 期间普通 GUI 输入遇到 `input_busy` 时先确认控制者。
 - `script run` 同步等待结果。`run/start` 等待期间收到 Ctrl+C/SIGINT/SIGTERM 只结束 CLI 等待；已发布任务继续由原生执行。等待超时或陈旧观察错误时，任务是否受理与停止以当前状态为准。先用 `script status` 核对当前任务与身份，不重放 `start`；主动取消使用 `script cancel --session`，再核对终态和放键。
 - 脚本入口须声明 `main(context)`；需要调整调度或预算时在前导注释用 `@tick.*`。例如将下例保存为该角色的 `scripts/observe-tick.lua`：

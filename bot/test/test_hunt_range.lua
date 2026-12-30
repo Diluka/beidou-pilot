@@ -2,7 +2,7 @@ local range = require("lib.hunt_range")
 local ch = {x = 100, y = 200, magic_origin_is_caster = true, mp = 60, job = 200,
     skills = {["2001005"] = {level = 20}, ["2001004"] = {level = 20}}, skills_complete = true}
 local weapon = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1372005}}}
-local claw = range.resolve({attack_mode = "skill", attack_skill_id = 2001005, skill_mp_cost = 20}, ch, weapon)
+local claw = range.query(2001005, ch, weapon)
 local function check(shot, left, top, right, bottom, side, clearance)
     return range.evaluate(shot, ch, {object_id = 7, attack_rect = {left = left, top = top, right = right, bottom = bottom}},
         side or "right", clearance ~= nil and function(skill, object, direction)
@@ -32,7 +32,7 @@ ch.magic_origin_is_caster = false
 assert(select(2, check(claw, 153, 164, 161, 196)) == "magic_origin_unknown")
 ch.magic_origin_is_caster = true
 
-local bolt = range.resolve({attack_mode = "skill", attack_skill_id = 2001004}, ch, weapon)
+local bolt = range.query(2001004, ch, weapon)
 assert(check(bolt, 153, 164, 161, 196, "right", true) == "inside")
 assert(check(bolt, 153, 164, 161, 196, "right", false) == "blocked")
 assert(select(2, check(bolt, 153, 164, 161, 196)) == "terrain_clearance_unknown")
@@ -43,52 +43,45 @@ local genesis = require("lib.skill_range").resolve({action = "skill", skill_id =
 assert(check(genesis, 85, -140, 105, -130, "left") == "inside")
 assert(select(2, check(genesis, 85, 450, 105, 470, "right")) == "out_of_range_y")
 
-local config = {attack_mode = "skill", attack_skill_id = 2001005, skill_mp_cost = 20,
-    attack_range = 4000, min_range = 8, ranged_skill_level = 8}
-ch.mp = 19
-local normal = range.resolve(config, ch, weapon)
+local normal = range.query(nil, ch, weapon)
 assert(normal.action == "attack" and normal.effects[1].geometry.kind == "action_rectangle")
 assert(select(2, check(normal, 102, 177, 118, 202)) == "action_rect_unknown")
-ch.mp = nil
-assert(range.resolve(config, ch, weapon).reason == "mp_unknown", "unknown MP is not low MP")
-ch.mp = 20
-assert(range.resolve(config, ch, weapon).skill_id == 2001005)
 ch.skills = {}
-assert(range.resolve(config, ch, weapon).reason == "skill_level_unverified")
-local bomb = range.resolve({attack_mode = "skill", attack_skill_id = 4211006}, ch, weapon)
+assert(range.query(2001005, ch, weapon).reason == "skill_level_unverified")
+local bomb = range.query(4211006, ch, weapon)
 assert(select(2, check(bomb, 102, 177, 118, 202)) == "insufficient_evidence")
 
 -- A known far endpoint (including the passive modifier) does not prove the
 -- outside boundary when the native near endpoint could reverse the scan.
 ch.job = 300
 weapon.equipped[1].item_id = 1452051
-local base = range.resolve({attack_mode = "ranged"}, ch, weapon)
+local base = range.query(nil, ch, weapon)
 assert(base.effects[1].geometry.far_x == 300)
 assert(select(2, check(base, 449, 120, 471, 202)) == "projectile_bounds_unknown")
 ch.skills["3000002"] = {level = 8}
-local trained = range.resolve({attack_mode = "ranged"}, ch, weapon)
+local trained = range.query(nil, ch, weapon)
 assert(trained.effects[1].geometry.far_x == 420)
 assert(select(2, check(trained, 449, 120, 471, 202, "right", true)) == "projectile_bounds_unknown")
 assert(select(2, check(trained, 520, 120, 529, 202)) == "projectile_bounds_unknown")
 weapon.checksums_valid = false
-assert(range.resolve({attack_mode = "ranged"}, ch, weapon).reason == "weapon_unknown")
+assert(range.query(nil, ch, weapon).reason == "weapon_unknown")
 
 -- For the named mace, test the action alternatives, not their enclosing box.
 weapon.checksums_valid, weapon.equipped[1].item_id = true, 1322005
 ch.job = 100
 ch.attack_profile = {weapon_id = 1322005, family = "mace", action_set = 1, move_action = 4}
 ch.skills = {["1001004"] = {level = 5}}
-local mace = range.resolve({attack_mode = "melee"}, ch, weapon)
+local mace = range.query(nil, ch, weapon)
 assert(check(mace, 144, 174, 146, 182) == "inside")
 assert(check(mace, 54, 174, 56, 182, "left") == "inside")
 assert(check(mace, 108, 174, 112, 182) == "variable")
 assert(check(mace, 90, 140, 95, 144) == "outside", "empty part of the enclosing box is not selectable")
-local slash = range.resolve({attack_mode = "skill", attack_skill_id = 1001004}, ch, weapon)
+local slash = range.query(1001004, ch, weapon)
 assert(check(slash, 144, 174, 146, 182) == "inside")
 assert(check(slash, 122, 174, 125, 182) == "variable")
 assert(range.may_overlap(slash, ch, {attack_rect={left=122,right=125,top=174,bottom=182}}, "right"))
 ch.attack_profile.family = "swordOL"
-assert(select(2, check(range.resolve({attack_mode = "melee"}, ch, weapon), 144, 174, 146, 182)) == "action_rect_unknown")
+assert(select(2, check(range.query(nil, ch, weapon), 144, 174, 146, 182)) == "action_rect_unknown")
 
 local function mob(id, l, t, r, b)
     return {x = l, object_id = id, active = true, attack_rect = {left = l, top = t, right = r, bottom = b}}
@@ -97,15 +90,14 @@ ch.job = 300
 ch.attack_profile = {weapon_id = 1452051, family = "bow", action_set = 3, move_action = 4}
 ch.skills = {["3001005"] = {level = 10}}
 weapon.equipped[1].item_id = 1452051
-local bow_config = {attack_mode = "skill", attack_skill_id = 3001005}
-assert(range.resolve(bow_config, ch, weapon).reason == "projectile_ammo_unverified")
+assert(range.query(3001005, ch, weapon).reason == "projectile_ammo_unverified")
 weapon.items = {{item_id = 2060000, quantity = 10}}
-local bow = range.resolve(bow_config, ch, weapon)
+local bow = range.query(3001005, ch, weapon)
 local far_target = mob(7, 440, 153, 444, 204)
 local complete = {monsters_complete = true, mobs = {far_target}}
 assert(range.evaluate(bow, ch, far_target, "right", nil, complete) == "outside")
 ch.skills["3000002"] = {level = 8}
-bow = range.resolve(bow_config, ch, weapon)
+bow = range.query(3001005, ch, weapon)
 local rays = 0
 local function clear_bow(skill, object, direction, far)
     assert(skill == 3001005 and object == 7 and direction == "right" and far == 420)
@@ -135,9 +127,9 @@ assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow, complet
 ch.job = 320
 ch.attack_profile = {weapon_id = 1462003, family = "crossBow", action_set = 4, move_action = 4}
 weapon.equipped[1].item_id = 1462003
-assert(range.resolve(bow_config, ch, weapon).reason == "projectile_ammo_unverified")
+assert(range.query(3001005, ch, weapon).reason == "projectile_ammo_unverified")
 weapon.items = {{item_id = 2061000, quantity = 10}}
-local crossbow = range.resolve(bow_config, ch, weapon)
+local crossbow = range.query(3001005, ch, weapon)
 assert(range.evaluate(crossbow, ch, far_target, "right", clear_bow, complete) == "inside")
 complete.mobs[2] = mob(9, 120, 180, 129, 195)
 assert(select(2, range.evaluate(crossbow, ch, far_target, "right", clear_bow, complete))

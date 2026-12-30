@@ -35,25 +35,21 @@ local config = require("lib.config")
 assert(config.root({state = {bot_root = root}, bot_root = "other"}) == root)
 assert(config.root({state = {}, bot_root = root}) == root)
 assert(config.root(nil) == "/work/bot")
-assert(config.read_values(root) == nil and config.flag(root, "enabled", true))
+assert(config.read_values(root) == nil)
 files[root .. "/config.conf"] = ""
 assert(next(config.read_values(root)) == nil)
-files[root .. "/config.conf"] = "a=1\na=3\nb=x=y\nmisspelled\n=x\n spaced=bad\nenabled=0\n"
+files[root .. "/config.conf"] = "a=1\na=3\nb=x=y\nmisspelled\n=x\n spaced=bad\n"
 local values = assert(config.read_values(root))
 assert(values.a == "3" and values.b == "x=y" and not values[""] and not values[" spaced"])
-assert(config.flag(root, "a", 0) == 3 and config.flag(root, "b", 7) == 7)
-assert(not config.flag(root, "enabled", true) and not config.flag(root, "missing", false))
-files[root .. "/config.conf"] = "enabled=yes\n"
-assert(config.flag(root, "enabled", false))
 
 local receipts = require("lib.receipts")
 local mailbox = require("lib.io")
-local ctx = {tick = {script_id = "test-session"}, state = {bot_root = root, bot = {}, started_at = 0}}
+local ctx = {tick = {script_id = "test-session"}, state = {bot_root = root}}
 local world = {map_id = 7, scene_generation = 2, character = {hp = 0}}
 local queue = root .. "/queue/"
 local events = root .. "/events.jsonl"
 local function publish(now)
-    assert(mailbox.publish(ctx, world, now, "agent"))
+    assert(mailbox.publish(ctx, world, now))
 end
 
 -- 同一轮接收新鲜命令、到期命令和上次异常退出遗留的认领文件。

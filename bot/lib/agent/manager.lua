@@ -1,4 +1,4 @@
--- 新执行模型的默认主控（P4 默认接线首版）。
+-- Agent 主控。
 --
 -- 职责：
 --  1. 通过 context.plugins 启动并监督 scheduler / movement / combat 执行体会话；
@@ -6,7 +6,7 @@
 --  3. 把 Goal 终态回写成邮箱回执/移动结果；
 --  4. 发布 state.json，供 botctl/Web 判断机器人在线。
 --
--- 只做接线和协议翻译，不自己写游戏输入；旧 main.lua 保留为手动启动入口。
+-- 只做接线和协议翻译，不自己写游戏输入。
 local protocol = require("lib.agent.protocol")
 local config = require("lib.config")
 local defaults = require("defaults")
@@ -1284,7 +1284,7 @@ function M.step(context, state)
         end
         publish_active_request(context, state)
         coordination.step(context, state, world, now, true)
-        io_module.publish(context, world, now, "agent")
+        io_module.publish(context, world, now)
         sampling.step(context, state, world, true)
         if idle or state.recovery then return true end -- 宿主须等三个新会话就绪，不能以领奖进度代替。
         return {rewards = context.state.rewards_report}
@@ -1309,7 +1309,7 @@ function M.step(context, state)
         end
         publish_active_request(context, state)
         coordination.step(context, state, world, now)
-        io_module.publish(context, world, now, "agent")
+        io_module.publish(context, world, now)
         sampling.step(context, state, world, true, "character_dead")
         return true
     end
@@ -1317,7 +1317,7 @@ function M.step(context, state)
         coordination.step(context, state, world, now)
         sampling.step(context, state, world, true, "maintenance")
         if #receipts.pending(context) > 0 or context.state.force_publish then
-            io_module.publish(context, world, now, "agent")
+            io_module.publish(context, world, now)
             if #receipts.pending(context) > 0 then return true end
         end
         local result = maintenance.release(worker, context, state.sessions)
@@ -1352,7 +1352,7 @@ function M.step(context, state)
         supervise(context, state, world, now)
         publish_active_request(context, state)
         coordination.step(context, state, world, now, true)
-        io_module.publish(context, world, now, "agent")
+        io_module.publish(context, world, now)
         sampling.step(context, state, world, true)
         return true
     end
@@ -1429,7 +1429,7 @@ function M.step(context, state)
     if (not paused or caring) and not (worker and worker.handoff) then supervise(context, state, world, now) end
     publish_active_request(context, state)
     coordination.step(context, state, world, now, paused, handoff)
-    io_module.publish(context, world, now, "agent")
+    io_module.publish(context, world, now)
     sampling.step(context, state, world, paused or state.profession.refuge ~= nil, handoff and service .. "_handoff")
     if handoff then return handoff, service .. "_handoff" end
     if caring then return true end

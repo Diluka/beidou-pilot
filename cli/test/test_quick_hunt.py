@@ -180,9 +180,9 @@ class QuickHuntTests(unittest.TestCase):
             self.submit()
         self.assertFalse((self.queue / "slot1.cmd").exists())
 
-    def test_legacy_manager_is_ineligible(self):
-        self.manager["modules"] = [{"name": "lib.idle"}]
-        with self.assertRaisesRegex(ClientError, "新执行框架"):
+    def test_unidentified_script_is_ineligible(self):
+        self.manager["modules"] = [{"name": "lib.world"}]
+        with self.assertRaisesRegex(ClientError, "Agent 主控"):
             self.submit()
         self.assertFalse((self.queue / "slot1.cmd").exists())
 

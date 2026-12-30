@@ -40,8 +40,6 @@ export type ActionRequest =
   | { action: "bot"; kind: BotCommandKind; target?: string; ttl: number }
   | { action: "supply" }
   | { action: "revive" }
-  | { action: "quest"; questId: number }
-  | { action: "quest"; questSelector: string }
   | {
       action: "move"; kind: MoveKind; target: string;
       avoidDamage?: boolean; skillId?: number; proximityRange?: number;
@@ -197,10 +195,10 @@ function exactKeys(value: Record<string, unknown>, allowed: readonly string[]): 
   }
 }
 
-function parseQuickTarget(value: unknown, label: string): string {
+function parseDestination(value: unknown): string {
   if (typeof value !== "string" || !value.trim() || value.trim().length > 64 ||
       value.trim().startsWith("-") || /[\u0000-\u001f\u007f]/.test(value)) {
-    throw new Error(`请输入有效的${label}（1 至 64 个字符）。`);
+    throw new Error("请输入有效的目的地（1 至 64 个字符）。");
   }
   return value.trim();
 }
@@ -309,7 +307,7 @@ export function parseActionRequest(value: unknown): ActionRequest {
         kind !== "portal") {
       throw new Error("请选择有效的目的地类型。");
     }
-    const target = parseQuickTarget(input.target, "目的地");
+    const target = parseDestination(input.target);
     if ((kind === "map" || kind === "platform") && (!/^[0-9]{1,9}$/.test(target) || Number(target) === 0)) {
       throw new Error(kind === "map" ? "请输入有效的地图 ID。" : "请选择有效平台。");
     }
@@ -397,19 +395,6 @@ export function parseActionRequest(value: unknown): ActionRequest {
       return { action, sceneGeneration, partyGeneration, targetId };
     }
     return { action, sceneGeneration, partyGeneration };
-  }
-  if (input.action === "quest") {
-    if ("questSelector" in input) {
-      exactKeys(input, ["action", "questSelector"]);
-      const questSelector = parseQuickTarget(input.questSelector, "任务名称或 ID");
-      if (/^[0-9]+$/.test(questSelector) && !positiveInt32(Number(questSelector))) {
-        throw new Error("任务 ID 必须是正整数。");
-      }
-      return { action: "quest", questSelector };
-    }
-    exactKeys(input, ["action", "questId"]);
-    if (!positiveInt32(input.questId)) throw new Error("请选择有效任务。");
-    return { action: "quest", questId: input.questId };
   }
   if (input.action === "click") {
     exactKeys(input, ["action", "x", "y", "double"]);

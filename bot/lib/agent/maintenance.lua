@@ -17,6 +17,7 @@ local route = require("lib.navigation.route")
 local scroll = require("lib.navigation.scroll")
 local io_module = require("lib.io")
 local terrain = require("lib.terrain")
+local movement_graph = require("lib.movement.graph")
 local config = require("lib.config")
 local M = {}
 
@@ -745,7 +746,7 @@ local function supply_step(self, context)
             if job.approached then return finish(self, context, "npc_out_of_range") end
             -- NPC 可能站在柜台上。选可在交互距离内落脚的平台，不要求角色跳上柜台。
             local scene = context.scene and context.scene.terrain
-            local graph = scene and scene.navigation and terrain.build(scene.navigation)
+            local graph = movement_graph.build(scene, game.world.map_id)
             if not graph then return finish(self, context, "terrain_unavailable") end
             if not c.on_ground then return end
             if not c.movement then return finish(self, context, "movement_unavailable") end

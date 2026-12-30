@@ -9,7 +9,7 @@ nodes:
     name: 伴游机器人应用策略
     summary: 负责角色长期运行时的模式、避险、跟随、狩猎和恢复决策；它是 Lua 应用层，不改变客户端动作与效果确认契约。
     aliases: [伴游机器人, bot 应用层, 长期策略]
-    notes: 镜像只启动 Agent 主控，主控监督调度、移动、战斗会话。只有角色、场景、目标代次和执行会话均匹配时才可提交动作。换装、加点和维护在确认让出输入后接管，不恢复已被替换的目标。普通狩猎只负责移动和战斗，任务定向收集使用独立任务脚本。只读热力观察不参与动作交接，贡献奖励不可用时不计为零。
+    notes: 镜像只启动 Agent 主控，主控监督调度、移动、战斗会话。只有角色、场景、目标代次和执行会话均匹配时才可提交动作。换装、加点和维护在确认让出输入后接管，不恢复已被替换的目标。普通狩猎只负责移动和战斗。只读热力观察不参与动作交接，贡献奖励不可用时不计为零。
     anchors:
       - {kind: file, value: bot/agent_main.lua, description: 唯一公共主控入口。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 管理当前目标、子会话和维护交接。}
@@ -135,46 +135,23 @@ nodes:
       - kind: document
         value: docs/CLIENT_LIMITATIONS.md
         description: 怪物观察和 idle 避险模型限制。
-  - id: companion-bot.travel-jump-recovery
-    kind: scenario
-    name: 任务跨图行走与跳跃后恢复路线
-    summary: 结合跳跃是否提交及提交后的掉血观察决定是否暂时排除动作；未提交的方向准备失败仅在唯一确认实际接地平台后有限重算，普通地面路线的方向跳跃（上跳或横跳）尚未提交、在助跑阶段腾空且恢复额度耗尽时，先放键，在同场景最多观察1秒；唯一平台的接地位置连续稳定0.3秒后记录实际落点并结束。平台序号仅用于当前图；按当前地形规划，不指定某张地图的起跑点。暂停期间的观测不用于证明连续落地，不重发旧边。
-    aliases: [跨图跳跃, 落点偏差, 跳跃受扰]
-    notes: 方向跳跃在 directional_prepare 或 directional_runup 阶段失败且确认未发射时，只有角色实际 grounded、独立投影单一候选确认接地平台并与旧 source 不同时，才按未提交动作恢复；候选不唯一、绳门或已发门、过期数据及无证据的 runup_unavailable 均不触发。该恢复与受扰恢复共用最多四次额度且不禁用边。HP 下降是可能受扰的线索，不证明伤害来源或落点偏差的因果。助跑期间掉血不算本次跳跃证据；没有观察到下降也不表示一定没有受伤。药品与其他移动策略不在此规则内。
-    anchors:
-      - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 跟踪本次跳跃提交、HP 变化和实际落点。}
-      - {kind: file, value: bot/lib/quest/travel.lua, description: 依据落地诊断判断排除动作或从实际落点重算。}
-  - id: companion-bot.travel
-    kind: scenario
-    name: 按任务路线走普通门到目标地图
-    aliases: [跨图寻路, 普通门户, 出口换路]
-    summary: 世界路线提供途经地图；若新请求开始时角色已挂在唯一近地绳索，Bot 先沿绳下到真实地面，再从实际平台核对出口；普通地面门选择起始平台时，优先使用同场景同次更新可唯一映射的原生接地支撑，缺失时沿用位置投影；图内断路时仍可改走能接回行程的普通出口。
-    notes: 开局交接只适用于尚无路径、门户等待或恢复状态的普通地面门。角色必须明确挂在当前场景唯一匹配的绳索，绳尾下方有唯一且不高于绳尾的近地平台；只提交一次 Down，并在同地图、同代次确认实际接地后才规划。挂绳未知或为假、绳索或落点歧义、对话、换代、绳上门户、异常位置和超时都先放键并停止或保持原有安全边界，不按 Up、Jump 或坐标猜测脱绳。反向助跑接近外沿起跑点时，源平台走廊至多90像素，规划速度不超过125像素/秒，原起跑点距外沿8像素，提前放键后按原合同仍须保留至少30像素助跑。连续同高制动区保持既有规则：高差至少40像素的上跳，或外沿开口、目标不高于起点且落差不超过浅落上限的推导横跳，须有不超过规划值的外向实速，并同时落入起跑点内侧大于4、至多14像素的窗口。普通推导横跳（含正高差）或原定向上跳若制动区有坡度，只在当前地图和代次的同拍原生观察可映射到真实源支撑、物理横坐标与显示横坐标都在同一 `(4,14]` 窗口、到开放外唇连续且原动作合同仍合法时，才提前提交同一个 neutral；坡面不假定更短制动距离，也不新增速度上限。停稳后仍须以同代同支撑、双坐标在原走廊、有限且低于1像素/秒的原生横速及至少30像素实际助跑确认，才进入原助跑。原生观察丢失、离地、错台、出走廊、实际助跑不足或半秒内未停稳即有界失败，不重试、不补 Jump。14像素仍只依据原版额外一帧3.75像素及松键制动9.825像素；不纳入推导深落或提升的下跳，后续 start、launch、min_speed、起跳窗口、速度和落点门禁不变。普通路径的下跳抓绳已经成功预按 Down 后，若同一场景的原生观察明确挂绳，且当前位置只能属于计划中的目标绳，便从真实挂接位置沿该绳走到已计划节点后再交接后续边；不把提前挂接位置冒充计划节点，不补 Jump，也不接受挂绳未知、不同绳、绳索歧义或绳上门户。
-    anchors:
-      - {kind: file, value: bot/lib/quest/travel.lua, description: 任务出口可达检查、换路与实际换图确认。}
-      - {kind: symbol, file: bot/lib/move.lua, value: M.step, description: 方向跳准备和接地助跑核对源平台；窄台按证据放键；同图快捷门冻结接近预算。}
-      - {kind: file, value: bot/test/test_move.lua, description: 覆盖近叠平台的同拍支撑段复核、窄台和原起跳门禁，以及同图快捷门远距、停滞、错台、换代和单次提交。}
 relations:
   - {from: companion-bot.dialog-recovery, type: part_of, to: companion-bot, summary: 主控不依赖原开窗者仍在线。}
   - {from: companion-bot.kpq, type: part_of, to: companion-bot, summary: 废都专用协作由主控接管。}
-  - {from: companion-bot.kpq, type: constrained_by, to: companion-bot.permissions, summary: 仅在已授权范围内行动。}
+  - {from: companion-bot.kpq, type: constrained_by, to: companion-bot.permissions, summary: 废都组队任务需要 quest 等托管权限；查询普通任务列表无需 quest 权限。}
   - {from: companion-bot.permissions, type: part_of, to: companion-bot, summary: 由机器人按角色落实已保存的托管范围。}
   - {from: companion-bot.chat, type: constrained_by, to: companion-bot.permissions, summary: 聊天入口和被请求的动作分别受限。}
   - {from: companion-bot.follow, type: part_of, to: companion-bot, summary: 跟随是一个可随时停止或替换的持续目标。}
-  - {from: companion-bot.chat, type: part_of, to: companion-bot, summary: 新版主控在处理角色目标时持续接收指令。}
+  - {from: companion-bot.chat, type: part_of, to: companion-bot, summary: Agent 主控在处理角色目标时持续接收指令。}
   - {from: companion-bot.travel-defense, type: part_of, to: companion-bot, summary: 由同一导航目标协调移动和战斗。}
   - {from: companion-bot.travel-defense, type: reads, to: game-observation.facts, summary: 按当前行走段、实际怪物位置和技能资料判断能否清障。}
   - {from: companion-bot.travel-defense, type: constrained_by, to: field-play.effect, summary: 减伤是偏好，提交攻击不等于命中或无伤。}
   - {from: companion-bot.quick-combat, type: part_of, to: companion-bot, summary: 快捷战斗由机器人执行。}
   - {from: companion-bot.quick-combat, type: reads, to: game-resources.catalog, summary: 原生桥按已学等级提供本地技能名称和数值，实际射程由 Lua 结合角色和装备核对。}
   - {from: companion-bot.quick-combat, type: constrained_by, to: field-play.effect, summary: 请求受理不代表已出手，出手不代表已命中。}
-  - {from: companion-bot.travel-jump-recovery, type: part_of, to: companion-bot.travel, summary: 跳跃落点偏差由图内移动恢复处理。}
-  - {from: companion-bot.travel-jump-recovery, type: reads, to: game-observation.facts, summary: 只使用客户端当前动作与角色的观测。}
   - {from: companion-bot.idle-refuge, type: part_of, to: companion-bot, summary: 默认机器人持续空闲时自动避险。}
   - {from: companion-bot.idle-refuge, type: constrained_by, to: companion-bot.refuge-model, summary: 待机位置只能降低接触风险。}
   - {from: companion-bot.refuge-model, type: part_of, to: companion-bot, summary: 模型限制约束所有避险结论。}
-  - {from: companion-bot.travel, type: part_of, to: script-execution.quest-handoff, summary: 指定任务的跨图路段由任务脚本独立执行。}
-  - {from: companion-bot.travel, type: reads, to: game-observation.facts, summary: 使用当前角色位置、地形和普通门户事实；不从地图号推断图内可达。}
   - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
@@ -251,7 +228,7 @@ flows:
   - id: companion-bot.chat.flow
     scenario: companion-bot.chat
     name: 在私聊与队聊中和机器人交流
-    summary: 新版主控接收私聊和队聊。每条消息只处理一次，排队不算执行成功。
+    summary: Agent 主控接收私聊和队聊。每条消息只处理一次，排队不算执行成功。
     startsAt: listening
     steps:
       - {id: listening, kind: decision, name: 已开启聊天并有主控接收吗？, summary: 只把新消息交给当前接收脚本。}
@@ -262,7 +239,7 @@ flows:
       - {id: ignore, kind: outcome, name: 保持沉默, summary: 未启用、机器人回声、无须回应、超时或失效时结束，不补发。}
       - {id: speak, kind: outcome, name: 在原对话发言后结束, summary: 插话撤销待投递台词，回复不触发下一轮。, notes: 仅 sendMessage 可发言，每名实际收件人至多一次、共至多三人。整轮校验后才投递，最终文本不转发。推理前复核聊天授权。队聊从原生收件到排队发出均须是同一队伍代次，换人后丢弃旧台词。}
       - {id: query, kind: action, name: 查询角色或解释用法, summary: 根据当前观察回答，未知命令不改变目标。}
-      - {id: service, kind: action, name: 查询任务列表或请求换频道, summary: 聊天只可查任务列表，指定任务不进入执行。}
+      - {id: service, kind: action, name: 查询任务列表或请求换频道, summary: 发送「#任务」查询列表，带参数时提示用法。}
       - {id: choose, kind: decision, name: 主控是否受理？, summary: 跟随、打猎、停止、补给与其他入口同权，取最新行为。复活单独核实。}
       - {id: follow, kind: action, name: 跟随发令者或指定角色, summary: 回复发令者，持续追踪选定的角色。, concept: companion-bot.follow}
       - {id: accepted, kind: action, name: 由主控推进动作, summary: 区分受理和完成，复活等待实际结果，补给由服务回传结果。}
@@ -270,7 +247,7 @@ flows:
       - {id: reply, kind: outcome, name: 私聊答复发件人, summary: 队聊指令也只私聊回复。指令留在队聊，回执只进对应的私聊历史。}
     transitions:
       - {from: listening, when: 聊天关闭或无接收者, to: silent}
-      - {from: listening, when: 已开启且新版主控接收, to: receive}
+      - {from: listening, when: 已开启且 Agent 主控接收, to: receive}
       - {from: receive, when: 普通聊天, to: direct}
       - {from: direct, when: 要查询游戏状态, to: facts}
       - {from: facts, when: 生成有效发言, to: speak}
@@ -366,69 +343,6 @@ flows:
       - {from: aim, to: observe, when: 现场信息暂缺}
       - {from: move, to: observe}
       - {from: attack, to: observe}
-  - id: companion-bot.travel-jump-recovery.flow
-    name: 从实际落点恢复跨图路线
-    summary: 跳错平台就放键，按本次跳跃的证据保留或暂时排除动作，再从确认接地的平台有限重算。
-    scenario: companion-bot.travel-jump-recovery
-    startsAt: observe
-    steps:
-      - {id: observe, kind: decision, name: 本次跨平台移动落在哪里, summary: 持续核对是否提交动作、接地平台及 HP 变化。, notes: 定向上跳已提交且未采到腾空时，同场景内比提交时更新的原生物理快照，只有明确接地且脚点唯一匹配目标平台，才立即放键并确认完成。普通走落在远端起始高度差达到旧放键阈值时，只有原生接地脚点仍唯一最近匹配来源平台才继续沿边；投影歧义、已经换台或无法确认时保守放键等待，真实腾空仍立即放键并记录。普通走落只在本次已观察到腾空后，原生接地脚点唯一匹配不同于来源的目标平台且仍在既有20像素水平落点范围内时完成；远端起始高度不再二次证明局部落差。旧帧、接地未知、投影歧义、同台动作或错台不据此完成；保留原观测路径和期限，不补发跳跃。}
-      - {id: advance, kind: outcome, name: 在目标平台接续原路线, summary: 落地已确认，继续前往本段门户。}
-      - {id: stop, kind: action, name: 释放方向与跳跃并记录落点, summary: 记录预期与实际平台，丢弃旧路径。}
-      - {id: budget, kind: decision, name: 本段路线还有重算额度吗, summary: 受扰与普通失败共用本段最多四次动作恢复。}
-      - {id: evidence, kind: decision, name: 本次跳跃提交后观察到掉血吗, summary: 只看本次提交到落地之间的连续观测。}
-      - {id: retain, kind: action, name: 保留可能受扰的动作, summary: 重算时仍可选择该动作。}
-      - {id: exclude, kind: action, name: 本段路线暂时排除失败动作, summary: 重算时仍可使用其他有效动作。}
-      - {id: replan, kind: outcome, name: 从实际接地平台重算, summary: 没有可确认接地点就有限等待；没有可走路线则结束。}
-      - {id: failed, kind: outcome, name: 停止本段移动并报告失败, summary: 保留预期平台、实际落点和已观察到的受扰线索。}
-    transitions:
-      - {from: observe, to: observe, when: 尚未落地}
-      - {from: observe, to: advance, when: 接地且到达预期平台}
-      - {from: observe, to: stop, when: 接地但落点偏离}
-      - {from: stop, to: budget}
-      - {from: budget, to: evidence, when: 有}
-      - {from: budget, to: failed, when: 无}
-      - {from: evidence, to: retain, when: 有掉血线索}
-      - {from: evidence, to: exclude, when: 未观察到掉血}
-      - {from: retain, to: replan}
-      - {from: exclude, to: replan}
-  - id: companion-bot.travel.flow
-    name: 选择可达出口并确认跨图
-    summary: 普通门以当前路线下一地图核对目标，按当前地形选可到达站位；触发前确认图内无可执行路径时才考虑替代出口。
-    scenario: companion-bot.travel
-    startsAt: handoff
-    steps:
-      - {id: handoff, kind: decision, name: 新请求是否从唯一近地绳索开始, summary: 只检查普通地面门、当前明确挂绳和绳尾唯一安全接地点。}
-      - {id: descend, kind: action, name: 沿已确认绳索提交一次下行, summary: 保持同绳核对；观察变未知或脱绳时先放键，不补按其他方向。}
-      - {id: landing, kind: decision, name: 是否确认落到绳尾下方平台, summary: 只接受同地图同代次、唯一平台的实际接地；异常位置或期限耗尽即停止。}
-      - {id: check, kind: decision, name: 从实际位置检查出口可达性, summary: 先核对换图和对话，再从实际位置规划。, notes: 对话开启且无待确认门时放键并失败，已发门继续只读确认。有已验证的同图快传可考虑时，从角色实际站位累计接近各动作与最终出口需要的步行，不因门可用便强制使用。重叠斜平台的中点不在跳高范围时，按实际地面分段找无墙的站位窗口，再以当下移动能力和完整落点复核。}
-      - {id: traverse, kind: action, name: 沿可执行路径前往出口, summary: 规划优先绕开按普通参考估算难以抵达高台唇边的横跳。动作中断时放键，再按实际落点有限重算。, notes: 仅对地形推导的正高差跨隙横跳，按有利的起跳高度、助跑坡面速度和目标台高度估算能否抵达近唇。普通参考不能证明当前场景实际不可达；没有可替代路线时，沿用同一张图的原候选。仍优先到达原定等级的目标；前往低处时，先穷尽无需向下攀绳的路线，再考虑用绳下降。实际接地确认不变。普通行程的抓绳中断后，只有原版明确挂在唯一的原定绳梯，才在等待期内按下去尝试接地；不重提抓绳或激活绳门。下跳抓绳若在已预按 Down 后提前挂上唯一目标绳，沿同绳到达计划节点后再接续，不把提前位置当成节点。在窄平台向外接近反向助跑起点时，平地继续核对原高差、同高制动区、外向横速与剩余助跑距离；坡面只在同拍原生支撑、双坐标原窗口、连续开放外唇和原助跑合同都成立时提前放键，停稳后再以有限原生横速和实际至少30像素助跑确认，不满足即有界失败且不补 Jump。方向跳准备与接地助跑优先用角色同次接地更新的原生支撑段 ID，在当前地图和代次的地形中确认源平台；确认为其他平台就停止；ID 缺失、无法映射，或虽确认原平台但物理横坐标不可读时沿用显示坐标判定。用支撑段确认源平台时，显示位置和物理脚点都必须在原助跑走廊和起跳窗口内；任一点越过窗口后沿就按原超窗处理。对于地形推导的上坡跨隙横跳，若当前同拍原生脚点、支撑段与速度齐全，普通飞行参考显示早段够不到近唇、原起跳窗口内同支撑后段更合适，便保持原方向，较晚提交一次跳跃。观测过慢或证据不足时按原时机提交；不扩大窗口、不离地补跳、不改变停稳、速度和落点确认。抓绳候选先核对绳轴到来源平台夹点的水平间隔；超过70像素时不生成方向助跑，6像素直接抓取、70像素方向抓取、禁边与后续净空合同保持不变。平台穿透下跳沿用执行允许的正负8像素站位窗口，只有来源到首个下方脚面的保守高度包络严格小于600像素才纳入路线；达到600像素即拒绝，浅层下跳和其它下降类型不变。已登记同图快捷门在同一动作与场景开始时冻结接近预算：基础10秒，仅有正且有限的原生最大速度时再按初始水平距离增加双倍步行时间，最多120秒；缺速度仍为10秒。该预算不因同边重新对齐刷新，2秒无进展、错台、换代、停稳、确认等待和单次提交门禁不变。, concept: companion-bot.travel-jump-recovery}
-      - {id: progress, kind: decision, name: 是否成功走到出口, summary: 区分已经到达、没有可执行路径和恢复额度耗尽。}
-      - {id: alternate, kind: decision, name: 是否还有能接回行程的普通出口, summary: 只考虑当前场景中身份明确、无脚本且通往剩余途经地图或目标的出口。}
-      - {id: activate, kind: action, name: 到达出口后触发一次, summary: 放开移动和跳跃，再提交一次传送门输入；仅对已确认的原生普通无脚本门及其新场景中元数据双向匹配的相反门，在首次触发前中性等待0.90秒；证据不足则沿用原单次触发路径。}
-      - {id: confirm, kind: decision, name: 是否到达该出口的目标地图, summary: 以客户端实际地图为准，结果未确认时不重复触发或改走另一扇门；对话期间立即放键并继续只读核对至结果或超时。}
-      - {id: arrived, kind: outcome, name: 确认到达指定地图, summary: 完成普通跨图行程并把实际当前地图交回调用方。}
-      - {id: failed, kind: outcome, name: 停手并报告具体失败原因, summary: 由调用方决定回到待命或避险；避险不代表出行成功。}
-    transitions:
-      - {from: handoff, to: descend, when: 无旧动作且唯一近地绳索与绳尾平台均已确认}
-      - {from: handoff, to: check, when: 已在真实地面，或不满足开局交接条件}
-      - {from: descend, to: landing}
-      - {from: landing, to: check, when: 确认实际落到同一绳索的唯一绳尾平台}
-      - {from: landing, to: failed, when: 对话、换代、绳索不符、落点不明或有界等待耗尽}
-      - {from: check, to: traverse, when: 有可执行路径但尚未到达出口}
-      - {from: check, to: activate, when: 已在出口触发范围}
-      - {from: traverse, to: progress}
-      - {from: progress, to: activate, when: 确认到达出口}
-      - {from: progress, to: alternate, when: 触发前确认实际位置无可执行路径}
-      - {from: progress, to: failed, when: 跳跃可能受扰且恢复额度已耗尽}
-      - {from: check, to: alternate, when: 触发前从实际落点确认没有可执行路径}
-      - {from: check, to: failed, when: 位置不明或动作执行无法安全判定}
-      - {from: alternate, to: check, when: 有尚未检查的合格出口}
-      - {from: alternate, to: failed, when: 候选已用尽}
-      - {from: activate, to: confirm}
-      - {from: confirm, to: check, when: 已确认到下一张地图且还有剩余路段}
-      - {from: confirm, to: arrived, when: 已确认到指定地图}
-      - {from: confirm, to: failed, when: 结果未知或到达意外地图}
   - id: companion-bot.claw-combat.flow
     name: 拳套近身时核对跳镖条件
     summary: 移动执行体负责起跳，战斗执行体只在同一次起跳的初升窗口出手。

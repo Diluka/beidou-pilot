@@ -346,18 +346,13 @@ local function coordination_snapshot(sample)
     return out
 end
 
-function M.publish(ctx, world, now, mode)
-    local bot = ctx.state and ctx.state.bot or {}
-    local wall = mode == "agent" and ctx.state and support.wall(ctx.state, now, os.time())
-    local force = ctx.state and (ctx.state.force_publish or ctx.state.opportunity_live
-        and ctx.state.opportunity_live.management ~= ctx.state.management)
+function M.publish(ctx, world, now)
+    local state = ctx.state
+    local wall = support.wall(state, now, os.time())
+    local force = state.force_publish or state.opportunity_live and state.opportunity_live.management ~= state.management
     if not force and last_publish ~= nil and now - last_publish < 1 then
-        if mode == "agent" and ctx.state and ctx.state.opportunity_live then
-            require("lib.hunt.opportunity").recheck(ctx)
-        end
-        if mode == "agent" and ctx.state and ctx.state.field_live then
-            require("lib.hunt.field_view").recheck(ctx)
-        end
+        if state.opportunity_live then require("lib.hunt.opportunity").recheck(ctx) end
+        if state.field_live then require("lib.hunt.field_view").recheck(ctx) end
         return true
     end
 
@@ -365,70 +360,65 @@ function M.publish(ctx, world, now, mode)
     local status = {
         schema = 1, ts_ms = os.time() * 1000,
         session_id = ctx.tick and ctx.tick.script_id or JSON_NULL,
-        version = "bot-0.1.0", mode = mode or "unknown",
+        mode = "agent",
         map_id = world.map_id or JSON_NULL, scene_generation = world.scene_generation or JSON_NULL,
         x = character.x or JSON_NULL, y = character.y or JSON_NULL,
         hp = character.hp or JSON_NULL, max_hp = character.max_hp or JSON_NULL,
         mp = character.mp or JSON_NULL, max_mp = character.max_mp or JSON_NULL,
-        target = bot.target or JSON_NULL, last_command = bot.last_command or JSON_NULL,
-        last_error = bot.last_error or JSON_NULL,
-        maintenance = ctx.state and ctx.state.maintenance,
-        management = ctx.state and ctx.state.management,
-        condition = ctx.state and ctx.state.condition_report,
-        profession = ctx.state and ctx.state.profession_report,
-        rewards = ctx.state and ctx.state.rewards_report,
-        dialog_recovery = ctx.state and ctx.state.dialog_recovery,
-        kpq = ctx.state and ctx.state.kpq,
-        coordination = ctx.state and coordination_snapshot(ctx.state.coordination),
-        uptime_s = now - (ctx.state and ctx.state.started_at or now),
+        maintenance = state.maintenance,
+        management = state.management,
+        condition = state.condition_report,
+        profession = state.profession_report,
+        rewards = state.rewards_report,
+        dialog_recovery = state.dialog_recovery,
+        kpq = state.kpq,
+        coordination = coordination_snapshot(state.coordination),
+        chat_actor = {
+            name = character.name, level = character.level, job = character.job,
+            enabled = state.chat_enabled == true,
+        },
     }
     local root = root_for(ctx)
-    if mode == "agent" and ctx.state then
-        status.chat_actor = {
-            name = character.name, level = character.level, job = character.job,
-            enabled = ctx.state.chat_enabled == true,
-        }
-        if status.chat_actor.enabled then
-            local info = ctx.chat and ctx.chat.info and ctx.chat.info()
-            if info then
-                status.chat_actor.map_name, status.chat_actor.channel = info.map_name, info.channel
-            end
-            local party = ctx.game and ctx.game.character and ctx.game.character.party
-            local sample = status.coordination
-            if party and sample and sample.party_status == "joined" and party.id == sample.party_id
-                and party.generation == sample.party_generation then
-                for _, id in ipairs(sample.party_member_ids) do
-                    if id == party.leader_id then
-                        status.chat_actor.party_role = id == sample.character_id and "leader" or "member"
-                        break
-                    end
+    if status.chat_actor.enabled then
+        local info = ctx.chat and ctx.chat.info and ctx.chat.info()
+        if info then
+            status.chat_actor.map_name, status.chat_actor.channel = info.map_name, info.channel
+        end
+        local party = ctx.game and ctx.game.character and ctx.game.character.party
+        local sample = status.coordination
+        if party and sample and sample.party_status == "joined" and party.id == sample.party_id
+            and party.generation == sample.party_generation then
+            for _, id in ipairs(sample.party_member_ids) do
+                if id == party.leader_id then
+                    status.chat_actor.party_role = id == sample.character_id and "leader" or "member"
+                    break
                 end
             end
         end
     end
-    if mode == "agent" and status.coordination and ctx.state.support_activity then
-        local sample = ctx.state.coordination
+    if status.coordination and state.support_activity then
+        local sample = state.coordination
         status.support = support.local_state(ctx, world, sample)
         if status.support then status.support.states = M.array(status.support.states) end
         status.teammates = support.receive(ctx, world, sample, root, now, wall, status.support)
         -- 只在真正发布的这一拍采样。共享的空间格也使用本模块的编码器，故在装载完成后取模块。
-        if status.support and ctx.state.field_graph then
+        if status.support and state.field_graph then
             local field = require("lib.hunt.battlefield")
             status.battlefield, status.battle, status.intent = field.observe(ctx, world, sample, root, status.teammates,
-                ctx.state.field_graph, wall)
+                state.field_graph, wall)
             if status.battlefield then
                 status.battlefield.rows = M.array(status.battlefield.rows)
                 for _, source in pairs(status.battle.sources) do source.rows = M.array(source.rows) end
             end
         else
-            ctx.state.field_previous = nil
+            state.field_previous = nil
         end
-        if ctx.state.agent_manager then
+        if state.agent_manager then
             require("lib.hunt.opportunity").publish(ctx, world, sample, status.teammates, status.battle, wall)
         end
     end
-    if mode == "agent" and ctx.state and ctx.state.agent_manager then
-        require("lib.hunt.field_view").publish(ctx, world, ctx.state.coordination, status.battle)
+    if state.agent_manager then
+        require("lib.hunt.field_view").publish(ctx, world, state.coordination, status.battle)
     end
     local temporary = root .. "/state.json.tmp"
     local file = io.open(temporary, "w")
@@ -440,44 +430,34 @@ function M.publish(ctx, world, now, mode)
         if not exists(destination) or not os.remove(destination) or not os.rename(temporary, destination) then
             return false, "state_rename_failed"
         end
-        local state = ctx.state
-        if state then
-            state.rename_retry_count = (state.rename_retry_count or 0) + 1
-            if not state.rename_retry_reported_at or now - state.rename_retry_reported_at >= 60 then
-                local ok = append_event(root, {ts_ms = os.time() * 1000, type = "io/rename_retry",
-                    data = {path = "state.json", count = state.rename_retry_count}})
-                if ok then state.rename_retry_count, state.rename_retry_reported_at = 0, now end
-            end
+        state.rename_retry_count = (state.rename_retry_count or 0) + 1
+        if not state.rename_retry_reported_at or now - state.rename_retry_reported_at >= 60 then
+            local ok = append_event(root, {ts_ms = os.time() * 1000, type = "io/rename_retry",
+                data = {path = "state.json", count = state.rename_retry_count}})
+            if ok then state.rename_retry_count, state.rename_retry_reported_at = 0, now end
         end
     end
-    if ctx.state then
-        -- os.time is second-resolution: a three-second difference is only a
-        -- coarse publication-gap candidate, never proof of a slow resume.
-        local wall = os.time()
-        local previous = ctx.state.last_publish_wall
-        if previous and wall - previous >= 3
-            and (not ctx.state.slow_reported_at or wall - ctx.state.slow_reported_at >= 60) then
-            local tick = ctx.tick or {}
-            local action = ctx.state.travel and "travel" or ctx.state.hunt_action
-                or mode or "unknown"
-            local ok = append_event(root, {ts_ms = wall * 1000, type = "tick/slow", data = {
-                reason = "unknown", kind = "state_publish_gap", wall_gap_seconds = wall - previous,
-                session_id = tick.script_id or JSON_NULL, index = tick.index or JSON_NULL,
-                delta = tick.delta or JSON_NULL, budget_ms = JSON_NULL, action = action,
-            }})
-            if ok then ctx.state.slow_reported_at = wall end
-        end
-        ctx.state.last_publish_wall = wall
+    -- 秒级墙钟的发布间隔只能作为慢帧线索，不能证明某次恢复耗时过长。
+    local published, previous = os.time(), state.last_publish_wall
+    if previous and published - previous >= 3
+        and (not state.slow_reported_at or published - state.slow_reported_at >= 60) then
+        local tick = ctx.tick or {}
+        local ok = append_event(root, {ts_ms = published * 1000, type = "tick/slow", data = {
+            reason = "unknown", kind = "state_publish_gap", wall_gap_seconds = published - previous,
+            session_id = tick.script_id or JSON_NULL, index = tick.index or JSON_NULL,
+            delta = tick.delta or JSON_NULL, budget_ms = JSON_NULL, action = status.mode,
+        }})
+        if ok then state.slow_reported_at = published end
     end
+    state.last_publish_wall = published
     last_publish = now
-    if ctx.state then ctx.state.force_publish = nil end
+    state.force_publish = nil
 
     local remaining = {}
     for _, command in ipairs(receipts_out.drain(ctx)) do
         local receipt_ok, receipt_error = receipt(ctx, command)
         if not receipt_ok then
             remaining[#remaining + 1] = command
-            bot.last_error = receipt_error
             append_event(root, {ts_ms = os.time() * 1000, type = "error", data = {reason = receipt_error, id = command.id}})
         end
     end

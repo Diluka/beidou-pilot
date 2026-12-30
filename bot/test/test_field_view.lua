@@ -74,7 +74,7 @@ local function publish(intent, options)
     end
     files["mock/support.conf"], files["mock/battlefield.conf"] = b1, options.missing and "" or b2
     local before = opens
-    assert(mailbox.publish(ctx, world, tick.time, "agent"))
+    assert(mailbox.publish(ctx, world, tick.time))
     local result = read()
     assert(opens == before + 3, "只允许原来两读一写")
     return result
@@ -149,7 +149,7 @@ assert(not read() and publish(arrived))
 local function recheck()
     tick.time = tick.time + 0.125
     local before, seq = opens, sample.sample_seq
-    assert(mailbox.publish(ctx, world, tick.time, "agent"))
+    assert(mailbox.publish(ctx, world, tick.time))
     assert(opens == before and seq == sample.sample_seq)
     return read()
 end

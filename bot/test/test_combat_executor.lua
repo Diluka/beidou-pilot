@@ -35,7 +35,6 @@ local function fake_env()
         calls = {},
         facing_value = "right",
         aim_result = {"inside", nil, "right"},
-        config_value = {attack_mode = "melee"},
         world = {
             ready = true,
             map_id = 100,
@@ -72,21 +71,7 @@ local function fake_env()
     env.facing = function() return env.facing_value end
     env.inventory = function() return {} end
     env.attack_terrain = function() return nil end
-    env.resolve = function()
-        local config = env.config_value
-        local mode = config.attack_mode or "melee"
-        if mode == "skill" then
-            local cost = tonumber(config.skill_mp_cost) or 10
-            if type(env.world.character.mp) ~= "number" then
-                return {status = "unknown", reason = "mp_unknown"}
-            end
-            if env.world.character.mp >= cost then
-                return {action = "skill", skill_id = config.attack_skill_id, effects = {}}
-            end
-            return nil, "mp_insufficient"
-        end
-        return {action = "attack"}
-    end
+    env.resolve = function() return {action = "attack"} end
     env.aim = function()
         return env.aim_result[1], env.aim_result[2], env.aim_result[3]
     end
@@ -244,7 +229,13 @@ assert(attacks(env) == 1, "matching shared directive must attack through the sam
 env, state = fake_env(), {}
 env.world.mobs = {mob(7, 140, 0, 100)}
 local hit_skill = 2001005
-env.config_value = {attack_mode = "skill", attack_skill_id = hit_skill, skill_mp_cost = 10}
+local function mage(e)
+    local c = e.world.character
+    c.job, c.skills_complete = 200, true
+    c.skills[hit_skill] = {level = 20, resource = {mpCon = 20, mad = 40, attackCount = 2}}
+    e.resolve = require("lib.combat.skills").choose
+end
+mage(env)
 set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
     region_bottom = 50})
 for _ = 1, 3 do
@@ -275,7 +266,7 @@ assert(#dead_zone.samples(state.dead_zone, hit_skill) == 0, "unknown hp must not
 
 -- 7) 掉血判定：目标 HP 下降记命中，不累计死区。
 env, state = fake_env(), {}
-env.config_value = {attack_mode = "skill", attack_skill_id = hit_skill, skill_mp_cost = 10}
+mage(env)
 env.world.mobs = {mob(7, 140, 0, 100)}
 set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
     region_bottom = 50})
@@ -288,7 +279,7 @@ assert(#dead_zone.samples(state.dead_zone, hit_skill) == 0, "hit must reset dead
 
 -- 8) MP 不足：need_escape，且不转普攻。
 env, state = fake_env(), {}
-env.config_value = {attack_mode = "skill", attack_skill_id = hit_skill, skill_mp_cost = 50}
+mage(env)
 env.world.character.mp = 10
 set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
     region_bottom = 50})
@@ -298,16 +289,16 @@ assert(result and result.status == "need_escape" and result.reason == "mp_insuff
     "insufficient mp must report need_escape")
 assert(attacks(env) == 0, "insufficient mp must not fall back to basic attack")
 
--- 9) 有技能但配置不了单体技能：不拿普攻顶替。
+-- 9) 已转职角色没有可用的攻击技能时，不拿普攻顶替。
 env, state = fake_env(), {}
-env.config_value = {attack_mode = "skill", attack_skill_id = hit_skill, skill_mp_cost = 10}
+env.resolve = require("lib.combat.skills").choose
+env.world.character.job, env.world.character.skills_complete = 410, true
 env.world.character.skills = {["4101004"] = {level = 20}}
-env.world.character.mp = 5
 set_task(env, {mode = "area_continuous", region_left = 80, region_top = -50, region_right = 220,
     region_bottom = 50})
 step(env, state)
 result = results(env)[1]
-assert(result and result.status == "need_escape", "no single skill must report need_escape")
+assert(result and result.status == "failed" and result.reason == "no_attack_skill" and attacks(env) == 0)
 
 -- 10) 朝向不符：报告 need_facing，不提交攻击。
 env, state = fake_env(), {}

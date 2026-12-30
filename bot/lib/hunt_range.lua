@@ -29,23 +29,6 @@ local weapon_actions = {
         ordinary = {{20, -30, 84, -15}, {12, -30, 83, -16}}},
 }
 
-function M.resolve(config, character, inventory)
-    local mode = config.attack_mode or "melee"
-    if mode ~= "melee" and mode ~= "ranged" and mode ~= "skill" then
-        return {status = "unknown", reason = "attack_mode_unknown"}
-    end
-    local skill_id = tonumber(config.attack_skill_id)
-    if mode == "skill" then
-        if not skill_id or skill_id <= 0 then return {status = "unknown", reason = "skill_id_unknown"} end
-        if character.mp == nil then return {status = "unknown", reason = "mp_unknown"} end
-        local shot = M.query(skill_id, character, inventory, config.bullet_count)
-        if shot.mp_unknown then return {status = "unknown", reason = "mp_unknown"} end
-        local threshold = tonumber(config.skill_mp_cost) or shot.mp_cost or 10
-        if character.mp >= math.max(threshold, shot.mp_cost or 0) then return shot end
-    end
-    return M.query(nil, character, inventory)
-end
-
 -- 查询不给动作授权，不因缺蓝偷偷换成普通攻击。资源提示不流入求交或施放兜底。
 function M.query(skill_id, character, inventory, bullet_count)
     local weapon
@@ -72,7 +55,6 @@ function M.query(skill_id, character, inventory, bullet_count)
             summon_attacks = learned.summon_attacks}
         if learned.resource and learned.resource.mpCon then
             attack.mp_cost = costs.attack_mp(character, learned.resource.mpCon)
-            attack.mp_unknown = attack.mp_cost == nil
         end
     end
     local effect, profile = attack.effects[1], character.attack_profile

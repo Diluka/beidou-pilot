@@ -18,7 +18,7 @@ async function dashboard(t, bot = { ready: true, reason: null }, targets = null)
       "/api/workbenches": { workbenches: [{ id: "dev/probe", environment: "dev", name: "probe", running: true, containerId: "1" }] },
       [`${endpoint}/status`]: { quick: current, bot, targets },
       [`${endpoint}/actions`]: { job: { role: "dev/probe", action: request?.action, status: "succeeded" } },
-      [`${endpoint}/quests`]: { quests: { available: [{ id: 123, name: "入门" }], accepted: [], incomplete: false } },
+      [`${endpoint}/quests`]: { quests: { available: [{ id: 123, name: "入门" }], accepted: [{ id: 456, name: "修炼" }], incomplete: false } },
     }[url];
     return { ok: !!body, json: async () => body };
   });
@@ -74,32 +74,30 @@ test("创建入口只在工作台列表内，管理入口针对点击的角色",
   assert.equal(nodes(page.render(), "./workbench-maintenance")[0].props.role.id, "dev/probe");
 });
 
-test("任务选择只查询工作台，复核后提交选中的任务 ID", async (t) => {
+test("任务列表只读查询一次，按名称和 ID 在本地筛选已接和可接任务", async (t) => {
   const page = await dashboard(t, { ready: false, reason: null });
   page.click("任务");
-  const picker = formFixture("quest-picker");
-  const render = () => picker.render(nodes(page.render(), "./quest-picker")[0].props);
-  const click = (label) => nodes(render(), "button").find(({ props }) => props.children === label).props.onClick();
-  click("读取任务列表");
+  const list = formFixture("quest-list");
+  const render = () => list.render(nodes(page.render(), "./quest-list")[0].props);
+  nodes(render(), "button")[0].props.onClick();
   await setImmediate();
-  nodes(render(), "select")[0].props.onChange({ target: { value: "123" } });
-  click("执行所选任务");
-  await setImmediate();
-  assert.deepEqual(page.requests, [`${endpoint}/quests`, `${endpoint}/status`, [`${endpoint}/actions`, { action: "quest", questId: 123 }]]);
+  assert.deepEqual(nodes(render(), "strong").map(node => node.props.children), ["已接", "符合接取条件（静态核验）"]);
+  for (const [value, items] of [["修炼", ["修炼（456）"]], ["123", ["入门（123）"]], ["无匹配", []]]) {
+    nodes(render(), "input")[0].props.onChange({ target: { value } });
+    assert.deepEqual(nodes(render(), "li").map(node => node.props.children.join("")), items);
+  }
+  assert.deepEqual(page.requests, [`${endpoint}/quests`]);
 });
 
-test("旧版主控或未知脚本占用时，快捷区仅保留停止并提示核对", async (t) => {
-  const bot = { ready: false, reason: "legacy_bot_running" };
+test("无法确认脚本占用时，快捷区仅保留停止并提示核对", async (t) => {
+  const bot = { ready: false, reason: null };
   const page = await dashboard(t, bot);
-  for (const [reason, message] of [
-    ["legacy_bot_running", /旧版机器人仍在运行/], ["unknown_script_running", /无法确认脚本占用/],
-    ["native_script_ambiguous", /无法确认脚本占用/], ["native_scripts_invalid", /无法确认脚本占用/],
-  ]) {
+  for (const reason of ["unknown_script_running", "native_script_ambiguous", "native_scripts_invalid"]) {
     bot.reason = reason;
     page.click("刷新状态");
     await setImmediate();
     const panel = nodes(page.render(), "section").find(({ props }) => props.className === "panel command-panel");
-    assert.match(JSON.stringify(panel), message);
+    assert.match(JSON.stringify(panel), /无法确认脚本占用/);
     assert.deepEqual(nodes(panel, "button").map(({ props }) => [props.children, props.disabled]), [["停止", false]]);
   }
 });
@@ -114,7 +112,7 @@ test("主控在补给前失去就绪状态时不投递，仍允许查询任务",
   assert.deepEqual(page.requests, [`${endpoint}/status`]);
   assert.equal(nodes(page.render(), "button").find(({ props }) => props.children === "开始补给").props.disabled, true);
   page.click("任务");
-  assert.equal(nodes(page.render(), "./quest-picker")[0].props.disabled, false);
+  assert.equal(nodes(page.render(), "./quest-list")[0].props.disabled, false);
 });
 
 test("复核发现运行、实例或角色变化以及失去读数时中止，刷新后才能发起新操作", async (t) => {

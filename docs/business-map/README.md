@@ -47,7 +47,7 @@ GUI 与常驻原生事务共同构成角色维护支持面。Lua 执行管理通
 | 闲时兑换指导书与扩充消耗栏 | [主控维护](agent-care.yaml)；[闲时决策](../../bot/lib/agent/manuals.lua)、[窗口与到账核验](../../cli/beidou_pilot/quick_manuals.py) | 领书、兑换和扩格授权独立；按三栏空间限量，扩格另核点券与实增格数 |
 | 常驻分配 AP 与 SP | [职业模块](../../bot/lib/profession/init.lua)、[AP 核对](../../bot/lib/profession/ap_guard.lua)、[技能分配](../../bot/lib/profession/skill_allocator.lua) | AP 使用原版自动规则，不要求目标；SP 与转职共用四转目标，逐点确认，未知不重放 |
 | 野外待机与击飞后重选 | [主控待机](../../bot/lib/agent/idle_refuge.lua) | 持续空闲后找平台或绳内点，随时让出控制；无路线时停止移动 |
-| 工作台指定任务 | [任务流程](script-execution.yaml)、[任务编排](../../cli/beidou_pilot/quest_supervisor.py)、[定向收集](../../bot/quest/hunt.lua) | 按目标缺口拾取，核对任务、背包和释放结果 |
+| 普通任务查询 | [观察流程](game-observation.yaml)、[列表查询](../../cli/beidou_pilot/quest_supervisor.py) | `inspect quests` 查看原始记录；`quick quests`、Web 与 `#任务` 查询列表，静态条件符合不保证现场可接 |
 | tick 动作槽中的技能、恢复品与回城卷轴 | 动作领域；[LUA_TICK_API.md](../LUA_TICK_API.md)、[TickRuntime.cpp](../../shared/lua-runtime/TickRuntime.cpp) | 技能和恢复品提交持续意图；已验证回城卷轴走独立一次性事务，消耗、恢复与换图均由现场观察确认 |
 | 有限命令批次 | 既有领域入口；[cli.py](../../cli/beidou_pilot/cli.py) | 批次是同实例的有限编排，遇错即停；按键与技能命令已退役，动作写 tick Lua |
 | 截图及有界录制 | 观察支持；[desktop.py](../../cli/beidou_pilot/engines/desktop.py)、[record.py](../../cli/beidou_pilot/engines/record.py) | GUI 画面证据 |

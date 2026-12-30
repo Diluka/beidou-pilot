@@ -123,18 +123,17 @@ class LuaStrategyContract(unittest.TestCase):
 
     def test_default_start_uses_image_and_explicit_start_uses_workbench(self) -> None:
         scripts = self.files.root / "scripts"
-        local_bot = scripts / "bot"
+        local_package = scripts / "probe"
         image_bot = self.files.root / "image" / "bot"
-        local_bot.mkdir(parents=True)
-        (local_bot / "main.lua").write_text(
-            '-- beidou-bot-input-contract: slots-v1\nlocal function main(context)\n    return "local bot"\nend\n',
-            encoding="utf-8",
+        local_package.mkdir(parents=True)
+        (local_package / "main.lua").write_text(
+            'local function main(context)\n    return "probe"\nend\n', encoding="utf-8"
         )
         write_agent_package(image_bot, 'local function main(context)\n    return "image bot"\nend\n')
         for arguments, duration, bot, label in (
             ([], None, image_bot, "image bot"),
             (["--seconds", "30"], 30, image_bot, "image bot"),
-            (["bot"], 30, local_bot, "local bot"),
+            (["probe"], 30, local_package, "probe"),
         ):
             module_root = "Z:" + str(bot).replace("/", "\\")
             hosted, hosted_list = bot_session_scripts(module_root) if bot == image_bot else ({}, [])
@@ -168,7 +167,7 @@ class LuaStrategyContract(unittest.TestCase):
                 self.assertEqual(duration, bridge_launch.call_args.kwargs["seconds"])
                 self.assertTrue(bridge_launch.call_args.kwargs["wait_for_start"])
 
-    def test_explicit_old_workbench_bot_still_requires_current_action_slots(self) -> None:
+    def test_workbench_cannot_supply_bot_entry_or_module_root(self) -> None:
         scripts = self.files.root / "scripts"
         bot = scripts / "bot"
         (bot / "lib").mkdir(parents=True)
@@ -178,26 +177,27 @@ class LuaStrategyContract(unittest.TestCase):
             patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
             patch.object(BridgeClient, "run_script") as launch,
         ):
-            for arguments in (("start", "bot"), ("run", "bot/helper.lua", "--package-root", str(scripts))):
+            (scripts / "probe.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
+            for arguments in (
+                ("start", "bot"),
+                ("run", "bot/helper.lua", "--package-root", str(scripts)),
+                ("run", "probe.lua", "--package-root", str(bot)),
+            ):
                 code, output = self.cli("script", *arguments)
-                self.assertEqual((2, "bot_input_contract_mismatch"), (code, json.loads(output)["error"]["code"]))
+                self.assertEqual((2, "script_package_root_invalid"), (code, json.loads(output)["error"]["code"]))
             launch.assert_not_called()
 
-    def test_image_quest_entry_uses_shared_root(self) -> None:
+    def test_image_workers_cannot_start_outside_manager(self) -> None:
         image_bot = self.files.root / "image" / "bot"
-        (image_bot / "lib/quest").mkdir(parents=True)
-        (image_bot / "lib/quest/npc_approach.lua").write_text("return {}\n")
-        entry = image_bot / "quest/approach.lua"
-        entry.parent.mkdir()
-        entry.write_text('local approach = require("lib.quest.npc_approach")\nlocal function main(context)\nend\n')
+        write_agent_package(image_bot)
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
-            patch.object(BridgeClient, "run_script", return_value={}) as launch,
+            patch.object(BridgeClient, "run_script") as launch,
         ):
-            code, output = self.cli("script", "run", str(entry), "--seconds", "35", "--budget-ms", "500")
-            self.assertEqual(0, code, output)
-            self.assertEqual(str(image_bot), launch.call_args.kwargs["package_root"])
-            self.assertIn('package.cpath = ""', launch.call_args.kwargs["code"])
+            for action, name in (("run", "agent_movement.lua"), ("start", "agent_scheduler.lua")):
+                code, output = self.cli("script", action, str(image_bot / name))
+                self.assertEqual((2, "script_package_root_invalid"), (code, json.loads(output)["error"]["code"]))
+            launch.assert_not_called()
 
     def test_explicit_script_cannot_mix_image_entry_and_workbench_module_root(self) -> None:
         scripts = self.files.root / "scripts"

@@ -1,14 +1,14 @@
 schemaVersion: 1
 map:
   id: agent-care
-  title: 新版伴游｜装备、宠物、药品与全量补给
+  title: 伴游机器人｜装备、宠物、药品与全量补给
   summary: 登录核验宠物，常驻维护药品和库存。补给往返和指定地图移动共用跨图规划。
 nodes:
   - id: agent-care.login
     kind: scenario
     name: 登录后分别启动角色维护
     summary: 首购和召唤只在启动时准备，之后定时核对已有宠物装备、药品和补给。
-    aliases: [新版主控, 日常维护]
+    aliases: [Agent 主控, 日常维护]
     anchors:
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.new, description: 初始化三份状态；宿主交还控制时不重启宠物准备。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: observe, description: 比对现金栏、当前出战宠物、饱满度、当前药栏和背包中可用物资。}
@@ -114,14 +114,14 @@ relations:
   - {from: agent-care.manuals, type: constrained_by, to: companion-bot.permissions, summary: 领书、兑换和扩格分别授权，扩格另需点券消费授权。}
   - {from: agent-care.pet, type: invokes, to: world-interaction.quick-service, summary: 首购预算不足时的福利请求交由同一快捷服务处理。}
   - {from: agent-care.supply, type: part_of, to: agent-care.login, summary: 无宠或宠物状态未知时仍监测角色物资。}
-  - {from: agent-care.travel, type: part_of, to: companion-bot, summary: 新版主控统一规划跨图，不限补给用途。}
+  - {from: agent-care.travel, type: part_of, to: companion-bot, summary: Agent 主控统一规划跨图，不限补给用途。}
   - {from: agent-care.supply, type: invokes, to: agent-care.travel, summary: 比较到店代价，前往商店或返回原图。}
   - {from: agent-care.supply, type: invokes, to: world-interaction.trade, summary: 普通购买按现场单价确认。}
   - {from: agent-care.travel, type: invokes, to: world-interaction.quick-service, summary: 选定超级传送后交给快捷服务核对实价与落点。}
 flows:
   - id: agent-care.login.flow
-    name: 新版伴游｜登录准备与常驻维护
-    summary: 常驻服和开发服的新版无限期主控共用一套维护规则。单一当前目标，独占操作依次执行，结果不明不重放。
+    name: 伴游机器人｜登录准备与常驻维护
+    summary: 常驻服和开发服的常驻主控共用一套维护规则。单一当前目标，独占操作依次执行，结果不明不重放。
     scenario: agent-care.login
     startsAt: login
     steps:

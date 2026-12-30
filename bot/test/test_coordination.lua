@@ -30,7 +30,7 @@ local function tick(delta, pause)
     ctx.tick.time = clock
     if pause then
         coord.step(ctx, state, world, clock, true)
-        mailbox.publish(ctx, world, clock, "agent")
+        mailbox.publish(ctx, world, clock)
     else
         assert(manager.step(ctx, state))
     end

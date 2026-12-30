@@ -1,4 +1,4 @@
-"""向当前角色的新框架管理器请求全图狩猎，只等受理回执。"""
+"""向当前角色的 Agent 主控请求全图狩猎，只等受理回执。"""
 
 import time
 import uuid
@@ -47,7 +47,7 @@ def quick_hunt(
         state, observed, character = _current_context(backend)
         active = _active_scripts(state)
         if len(active) != 1 or not is_agent_manager(active[0]):
-            raise ClientError("input_busy", "没有唯一活动的新执行框架机器人，未请求狩猎。")
+            raise ClientError("input_busy", "没有唯一活动的 Agent 主控，未请求狩猎。")
         map_id = observed.get("map_id")
         if observed.get("map_checksum_valid") is not True or type(map_id) is not int or map_id < 0:
             raise ClientError("map_unavailable", "无法确认当前地图，未请求狩猎。")

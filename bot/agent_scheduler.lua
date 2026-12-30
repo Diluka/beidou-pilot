@@ -1,18 +1,8 @@
 -- @tick.gear 1
 -- @tick.budget_ms 250
 -- @tick.overrun skip
--- 手动 script start 绝对路径时，确保能按包根 require lib.*。
-local function ensure_package_path()
-    local source = debug.getinfo(1, "S").source
-    local root = type(source) == "string" and source:match("^@(.-)/[^/]+$") or nil
-    if root and root ~= "" and not package.path:find(root .. "/?.lua;", 1, true) then
-        package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
-    end
-end
-ensure_package_path()
 
---
--- 默认主控发布外部请求。只有没有请求时才读取开发服静态目标。
+-- 调度目标由主控发布，执行体各自复核该目标与本轮授权。
 local protocol = require("lib.agent.protocol")
 local config = require("lib.config")
 local scheduler = require("lib.agent.scheduler")
@@ -22,11 +12,8 @@ local attack_handler = require("lib.agent.attack_handler")
 local hunt_handler = require("lib.agent.hunt_handler")
 local idle_refuge = require("lib.agent.idle_refuge")
 local world = require("lib.world")
-local dev_goal = require("lib.agent.dev_goal")
 local io_module = require("lib.io")
 
-local GOAL_PATH = "/work/bot/agent-goal.conf"
-local GOAL_CHECK_INTERVAL = 0.5
 local REQUEST_TOPIC = "agent.goal.request"
 local CANCEL_TOPIC = "agent.goal.cancel"
 local STATUS_TOPIC = "agent.goal.status"
@@ -142,40 +129,7 @@ local function ensure_state(context)
             },
         })
     end
-    state.agent_dev = state.agent_dev or {
-        file_id = nil,
-        goal_id = nil,
-        next_check_at = 0,
-        last_error = nil,
-    }
-    return state.agent, state.agent_dev
-end
-
-local function submit_dev_goal(agent, dev, context, now)
-    local parsed = dev_goal.read(GOAL_PATH)
-    if not parsed then
-        dev.last_error = nil
-        return
-    end
-    if parsed.id == dev.file_id then return end
-    if dev.goal_id then scheduler.cancel_goal(agent, dev.goal_id, now) end
-    local goal_id, reason = scheduler.submit_goal(agent, parsed.spec, now)
-    if not goal_id then
-        dev.last_error = tostring(reason or "submit_failed")
-        return
-    end
-    dev.file_id, dev.goal_id, dev.last_error = parsed.id, goal_id, nil
-    context.events.publish("agent.dev_goal", {file_id = parsed.id, goal_id = goal_id}, {
-        level = "normal",
-        ttl_ms = 2000,
-    })
-    io_module.event(context, "agent/dev_goal", {file_id = parsed.id, goal_id = goal_id})
-end
-
-local function cancel_dev_goal(agent, dev, now)
-    if not dev.goal_id then return end
-    scheduler.cancel_goal(agent, dev.goal_id, now)
-    dev.goal_id, dev.file_id = nil, nil
+    return state.agent
 end
 
 function main(context)
@@ -194,12 +148,11 @@ function main(context)
         context.state.paused_cancel = read_shared(context, CANCEL_TOPIC) or context.state.paused_cancel
         return true, context.state.terminal
     end
-    local agent, dev = ensure_state(context)
+    local agent = ensure_state(context)
     local state = context.state
-    -- 独立启动的调度器才读取开发目标；托管会话只接受所属主控的事实。
     local request = read_shared(context, REQUEST_TOPIC)
     local workers = state.controller and read_shared(context, protocol.WORKERS_TOPIC)
-    -- 主控仍在但本拍没有成功提交续订时，不再派发，不把缺样等同于停止或转交开发目标。
+    -- 主控仍在但本拍没有成功提交续订时，不再派发，不把缺样等同于停止。
     -- 执行器独立核对主控意图并撤下输入。主控退出由绑定包装器负责终止所有子会话。
     if state.controller and (not request or not workers or workers.scheduler ~= context.tick.script_id) then
         return true, state.terminal
@@ -222,7 +175,6 @@ function main(context)
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
         state.agent_goal_id, state.agent_request_id = nil, nil
         state.terminal = nil
-        cancel_dev_goal(agent, dev, now)
         local scene = context.scene
         if scene and scene.map_id == request.map_id and scene.scene_generation == request.scene_generation
             and scene.character_id == request.character_id then
@@ -231,7 +183,6 @@ function main(context)
     elseif request and type(request.request_id) == "string" and request.request_id ~= state.agent_request_id then
         state.terminal = nil
         if state.agent_goal_id then scheduler.cancel_goal(agent, state.agent_goal_id, now) end
-        cancel_dev_goal(agent, dev, now)
         local spec = request_spec(request)
         state.agent_crossing = spec and spec.kind == "navigate" and spec.target.kind == "crossing"
         state.crossing_generation = state.agent_crossing and context.tick.scene_generation or nil
@@ -255,16 +206,6 @@ function main(context)
                 kind = spec.kind,
                 reason = state.agent_request_error or "",
             })
-        end
-    elseif request and request.kind == "maintenance" then
-        cancel_dev_goal(agent, dev, now)
-    elseif not state.controller and not request and now >= dev.next_check_at then
-        dev.next_check_at = now + GOAL_CHECK_INTERVAL
-        local parsed = dev_goal.read(GOAL_PATH)
-        if parsed then
-            if parsed.id ~= dev.file_id then submit_dev_goal(agent, dev, context, now) end
-        else
-            cancel_dev_goal(agent, dev, now)
         end
     end
     if cancel and type(cancel.request_id) == "string" and cancel.request_id == state.agent_request_id then
@@ -290,7 +231,7 @@ function main(context)
         local task = goal and agent.tasks[goal.tasks[1]]
         if task and task.state == "active" then task.last_seen = now end
     end
-    idle_refuge.step(context, env, not dev.goal_id and idle_epoch or nil, advance, ground_only)
+    idle_refuge.step(context, env, idle_epoch, advance, ground_only)
     local ok, reason = scheduler.step(agent, env)
     if not ok then
         context.state.agent_error = tostring(reason)

@@ -16,7 +16,6 @@ mkdir -p "$BUILD_DIR"
 cd "$ROOT"
 "$BUILD_DIR/lua" bot/test/run.lua
 "$BUILD_DIR/lua" bot/test/shared/run.lua
-"$BUILD_DIR/lua" bot/test/quest/run.lua
 "$BUILD_DIR/lua" bot/test/observation/run.lua
 "$BUILD_DIR/lua" bot/test/agent_manager.lua
 "$BUILD_DIR/lua" bot/test/test_dialog_recovery.lua "$(mktemp -d "$BUILD_DIR/dialog-recovery.XXXXXX")"

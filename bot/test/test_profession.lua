@@ -19,7 +19,7 @@ local character = {id = 37, job = 0, level = 1, hp = 50, ap = 5, sp = 1, strengt
     dexterity = 4, intelligence = 4, luck = 4, skills_complete = true, skills = {}}
 local world = {ready = true, now = 0, scene_generation = 1, character = character}
 local calls, stops = {}, 0
-local controller = {bot = {config = {skill_template = "night-lord"}}}
+local controller = {}
 local ctx = {state = controller, game = {player = {
     stop = function(scope)
         assert(scope == "owned")
@@ -43,7 +43,7 @@ local function invalid(expected)
     assert(not memory and reason == expected, tostring(reason))
 end
 invalid("target_job_required")
-configure("skill_template=hero\n#target_job=112\n")
+configure("#target_job=112\n")
 invalid("target_job_required")
 for _, value in ipairs({"auto", "hero", "100", "110", "111", "113", "1112", "0112", "112.0", "112,122", "0x70"}) do
     configure("target_job=" .. value .. "\n")
@@ -85,8 +85,8 @@ for _, jobs in ipairs({
     assert(profession.step(ctx, memory, world, true).reason == "disabled")
 end
 
--- 即使旧配置和主控状态都写了标飞，新版也按刀飞目标选技能。
-configure("skill_template=night-lord\ntarget_job=422\n")
+-- 一转时按四转目标选择刀飞技能，先分配 AP，再逐点分配 SP。
+configure("target_job=422\n")
 character.job, character.level = 0, 9
 local memory = assert(profession.new(root, character))
 assert(not profession.wants(ctx, memory, world))
@@ -147,7 +147,7 @@ assert(not profession.wants(ctx, memory, world) and profession.step(ctx, memory,
 character.sp, character.skills_complete = 1, false
 assert(not profession.wants(ctx, memory, world) and #calls == 3)
 assert(ctx.state == controller and not controller.ap_guard and not controller.skill_allocator)
-assert(not controller.growth_receipt_path and controller.bot.config.skill_template == "night-lord")
+assert(not controller.growth_receipt_path)
 
 -- 有剩余 SP 但本阶段预算用尽，也不应要求主控停手。
 character.job, character.level, character.skills_complete = 400, 10, true
@@ -170,6 +170,33 @@ assert(profession.step(ctx, memory, world, true).reason == "skill_confirmed" and
 character.sp = 2
 assert(not profession.wants(ctx, memory, world) and profession.step(ctx, memory, world, true).status == "disabled")
 assert(#calls == 4)
+
+-- 原生槽明确拒绝时撤回凭证；不确定是否派发时保留凭证，直到实读核实，不重放。
+configure("manage_advance=0\nmanage_ap=1\nmanage_sp=0\n")
+profession.refresh(memory)
+local rejection = "input_busy"
+ctx.game.player.auto_ap = function()
+    assert(receipt.load(ap_path).ap == 5)
+    calls[#calls + 1] = "ap"
+    return false, rejection
+end
+local refused = profession.step(ctx, memory, world, true)
+assert(refused.status == "fault" and refused.reason == rejection and not receipt.load(ap_path))
+rejection = nil
+assert(profession.step(ctx, memory, world, true).status == "unknown" and receipt.load(ap_path))
+assert(not profession.wants(ctx, memory, world))
+assert(profession.step(ctx, memory, world, true).status == "unknown" and #calls == 6)
+character.ap, character.strength = 0, character.strength + 5
+assert(profession.step(ctx, memory, world, true).reason == "ap_confirmed" and not receipt.load(ap_path))
+
+configure("target_job=422\nmanage_advance=0\nmanage_ap=0\nmanage_sp=1\n")
+profession.refresh(memory)
+ctx.game.player.skill_up = function(id)
+    assert(receipt.load(sp_path).skill_id == id)
+    return false, "input_slot_protected"
+end
+refused = profession.step(ctx, memory, world, true)
+assert(refused.status == "fault" and refused.reason == "input_slot_protected" and not receipt.load(sp_path))
 
 local broken = assert(io.open(sp_path, "w"))
 assert(broken:write("return {{"))

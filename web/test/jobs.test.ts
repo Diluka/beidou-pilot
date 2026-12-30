@@ -142,7 +142,7 @@ test("作业运行期间只有停止可以提交，停止在没有活动作业�
     const role = "dev/stop-normal";
     const gate = path.join(root, "stopped");
     const { job } = await startJob(role, "combat", "战斗", [step(waitScript, gate)]);
-    for (const action of ["revive", "supply", "quest"] as const) {
+    for (const action of ["revive", "supply"] as const) {
       await assert.rejects(startJob(role, action, action, [step(idleScript, gate)]), /已有运行中的/);
     }
     const idle = await startJob(role, "idle", "停止", [step(idleScript, gate)]);

@@ -29,13 +29,12 @@
 
 ## 哪些命令参数该保留？
 
-前四条操作当前角色，后两条需要区分同一工作台里的不同请求或会话。
+前三条操作或查询当前角色，后两条需要区分同一工作台里的不同请求或会话。
 
 ```bash
 workbenches/workbench dev/NAME quick supply
 workbenches/workbench dev/NAME quick revive
 workbenches/workbench dev/NAME quick quests
-workbenches/workbench dev/NAME quick quest 123
 workbenches/workbench dev/NAME character result REQUEST_ID
 workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 ```

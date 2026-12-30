@@ -59,7 +59,7 @@ nodes:
   - id: hunt.coordination
     kind: scenario
     name: 多角色同图分区狩猎
-    summary: 同图互见的队友默认接收换场建议。手选分区才限制行动，旧版混队按原规则执行。
+    summary: 同图互见的队友默认接收换场建议。手选分区或队伍不支持建议时按分区行动。
     aliases: [botfleet, 编队, 边界补位, 协同狩猎]
     anchors:
       - {kind: document, value: docs/BOT_COORDINATION_SERVICE.md, description: 操作者入口、时间预算和协同边界。}
@@ -103,10 +103,10 @@ nodes:
       - {kind: file, value: bot/test/test_hunt_integration.lua, description: 从清理到改道、保持任务、暂停与取消。}
 relations:
   - {from: hunt.loop, type: part_of, to: companion-bot, summary: 当前地图的持续狩猎由机器人按本端观察指挥。}
-  - {from: character-care.condition, type: invokes, to: hunt.loop, summary: 狩猎死亡时终止旧场景动作。新版主控确认复活、生命与返程后才重建任务。}
+  - {from: character-care.condition, type: invokes, to: hunt.loop, summary: 狩猎死亡时终止旧场景动作。Agent 主控确认复活、生命与返程后才重建任务。}
   - {from: hunt.loop, type: reads, to: game-observation.facts, summary: 只按新鲜的活怪、角色和场景做决定。}
   - {from: hunt.coordination, type: part_of, to: hunt.loop, summary: 只有正在狩猎的角色才参与分区。失联不重发原任务。}
-  - {from: hunt.analysis, type: part_of, to: hunt.loop, summary: 新版狩猎开始后被动采样。未组队、未协调或无人查看时仍可记录。}
+  - {from: hunt.analysis, type: part_of, to: hunt.loop, summary: 狩猎开始后被动采样。未组队、未协调或无人查看时仍可记录。}
   - {from: hunt.analysis, type: reads, to: game-observation.facts, summary: 只取本端事实，不把列表消失、经验变化或攻击意图当作本人击杀。}
   - {from: hunt.destination, type: part_of, to: hunt.loop, summary: 本轮清理结束或原战场失效后初选下一群。}
   - {from: hunt.redirect, type: part_of, to: hunt.loop, summary: 尚未接战时持续比较当前战场和其他候选。}
@@ -209,7 +209,7 @@ flows:
       - {from: peers, to: solo, when: 不参与}
       - {from: stop, to: suggest, when: 全员确认且采用自动建议}
       - {from: suggest, to: keep}
-      - {from: stop, to: enter, when: 全员确认且采用手选分区或旧版兼容}
+      - {from: stop, to: enter, when: 全员确认，且手选分区或不支持建议}
       - {from: stop, to: leave, when: 超时或成员变化}
       - {from: enter, to: target, when: 本端已到位}
       - {from: enter, to: leave, when: 不可达或解除}

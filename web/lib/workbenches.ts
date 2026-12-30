@@ -194,10 +194,9 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
     return { label: `待命 · ${role.id}`, steps: [{ program: workbench, arguments: args,
       display: args.join(" "), timeoutMs: 35_000, quickReceipt: true }] };
   }
-  if (request.action === "supply" || request.action === "revive" || request.action === "quest") {
-    const operand = request.action === "quest" ? ["questId" in request ? String(request.questId) : request.questSelector] : [];
-    const args = [role.id, "quick", request.action, ...operand];
-    const label = request.action === "supply" ? "补给" : request.action === "revive" ? "复活" : `任务 ${operand[0]}`;
+  if (request.action === "supply" || request.action === "revive") {
+    const args = [role.id, "quick", request.action];
+    const label = request.action === "supply" ? "补给" : "复活";
     // 补给最多等待主控 60 分钟，另留 5 分钟收尾。
     const timeoutMs = request.action === "revive" ? 35_000 : 65 * 60_000;
     return { label: `${label} · ${role.id}`, steps: [{ program: workbench, arguments: args,
