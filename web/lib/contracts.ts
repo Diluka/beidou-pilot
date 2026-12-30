@@ -289,7 +289,7 @@ export function parseActionRequest(value: unknown): ActionRequest {
     if (input.kind === "follow" && typeof input.target !== "string") {
       throw new Error("follow 指令必须指定目标。");
     }
-    const ttl = input.ttl ?? 10;
+    const ttl = input.ttl ?? 300;
     if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 0 || ttl > 3600) {
       throw new Error("ttl 必须是 0 至 3600 的整数。");
     }

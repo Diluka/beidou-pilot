@@ -9,10 +9,9 @@ import time
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_package import is_agent_manager
 from .bridge import BridgeClient
-from .quick_mailbox import bot_mailbox, publish_quick_command
-from .quick_move import _active_scripts, _current_context
+from .quick_mailbox import bot_mailbox, check_receiver, publish_quick_command, queued, require_receiver
+from .quick_move import _current_context
 
 COMBAT_MODES = ("area_continuous", "area_single", "objects")
 COMBAT_ERRORS = {
@@ -79,8 +78,6 @@ def quick_combat(
     proximity_range: int | None = None,
     hp_floor: float | None = None,
 ) -> JsonObject:
-    from .cli import control
-
     if mode not in COMBAT_MODES:
         raise ClientError("invalid_combat_mode", "战斗模式无效。")
     validate_mob_selection(mob_ids, target_map_id)
@@ -104,60 +101,54 @@ def quick_combat(
 
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
-    with control(backend, "quick combat"):
-        state, observed, character = _current_context(backend)
-        active = _active_scripts(state)
-        if len(active) != 1 or not is_agent_manager(active[0]):
-            raise ClientError("input_busy", "没有唯一活动的 Agent 主控，未请求战斗。")
-        map_id = observed.get("map_id")
-        if observed.get("map_checksum_valid") is not True or type(map_id) is not int or map_id < 0:
-            raise ClientError("map_unavailable", "无法确认当前地图，未请求战斗。")
-        if target_map_id is not None and target_map_id != map_id:
-            raise ClientError("map_changed", "角色已换图，请重新选择战斗目标。")
-        character_state = state.get("character")
-        if not isinstance(character_state, dict) or not all(
-            isinstance(character_state.get(field), (int, float)) for field in ("x", "y")
-        ):
-            raise ClientError("character_unavailable", "无法确认当前角色位置，未请求战斗。")
-        extra: dict[str, str | int | float] = {"mode": mode}
-        if mob_ids is not None or target_map_id is not None:
-            extra["map_id"] = map_id
-        if mob_ids is not None:
-            extra["mob_ids"] = mob_ids
-        if mode != "objects":
-            x, y = character_state["x"], character_state["y"]
-            extra.update(
-                region_left=int(x - half_width),
-                region_top=int(y - half_height),
-                region_right=int(x + half_width),
-                region_bottom=int(y + half_height),
-            )
-        else:
-            extra["object_ids"] = ",".join(part.strip() for part in object_ids.split(","))
-        if skill_id is not None:
-            extra["skill_id"] = skill_id
-        if proximity_range is not None:
-            extra["proximity_range"] = proximity_range
-        if hp_floor is not None:
-            extra["hp_floor"] = hp_floor
-        (queue / "move-results").mkdir(parents=True, exist_ok=True)
-        final_state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
-        if "map_id" in extra and (
-            state["map_id"] != map_id or not final_state["ready"] or final_state["map_id"] != map_id
-        ):
-            raise ClientError("map_changed", "当前地图已变化或尚未就绪，未请求战斗。")
-        final_active = _active_scripts(final_state)
-        if len(final_active) != 1 or final_active[0]["id"] != active[0]["id"]:
-            raise ClientError("input_busy", "机器人会话已变化，未请求战斗。")
-        publish_quick_command(
-            queue,
-            "combat",
-            request_id,
-            time.time_ns() // 1_000_000,
-            active[0]["id"],
-            character["id"],
-            extra=extra,
+    state, observed, character = _current_context(backend)
+    receiver = require_receiver(state, character["id"])
+    map_id = observed.get("map_id")
+    if observed.get("map_checksum_valid") is not True or type(map_id) is not int or map_id < 0:
+        raise ClientError("map_unavailable", "无法确认当前地图，未请求战斗。")
+    if target_map_id is not None and target_map_id != map_id:
+        raise ClientError("map_changed", "角色已换图，请重新选择战斗目标。")
+    character_state = state.get("character")
+    if not isinstance(character_state, dict) or not all(
+        isinstance(character_state.get(field), (int, float)) for field in ("x", "y")
+    ):
+        raise ClientError("character_unavailable", "无法确认当前角色位置，未请求战斗。")
+    extra: dict[str, str | int | float] = {
+        "mode": mode, "map_id": map_id, "scene_generation": state["scene_generation"],
+    }
+    if mob_ids is not None:
+        extra["mob_ids"] = mob_ids
+    if mode != "objects":
+        x, y = character_state["x"], character_state["y"]
+        extra.update(
+            region_left=int(x - half_width),
+            region_top=int(y - half_height),
+            region_right=int(x + half_width),
+            region_bottom=int(y + half_height),
         )
+    else:
+        extra["object_ids"] = ",".join(part.strip() for part in object_ids.split(","))
+    if skill_id is not None:
+        extra["skill_id"] = skill_id
+    if proximity_range is not None:
+        extra["proximity_range"] = proximity_range
+    if hp_floor is not None:
+        extra["hp_floor"] = hp_floor
+    (queue / "move-results").mkdir(parents=True, exist_ok=True)
+    final = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+    receiver = check_receiver(state, final, receiver, character["id"], map_id)
+    publish_quick_command(
+        queue,
+        "combat",
+        request_id,
+        time.time_ns() // 1_000_000,
+        receiver["id"],
+        character["id"],
+        extra=extra,
+    )
+    if receiver["status"] == "completed":
+        return queued(request_id)
+
     deadline = time.monotonic() + 600
     announced = False
     while time.monotonic() < deadline:

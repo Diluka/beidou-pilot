@@ -289,7 +289,7 @@ end
 function M.release(self, context, sessions)
     local action = self.handoff
     local game = context.game
-    if not M.allowed(self) then
+    if self.job.interrupt or not M.allowed(self) then
         if not self.live or self.job.kind ~= "supply" then return finish(self, context, "management_disabled") end
         -- 交易仍在等放键，尚无已派发收据。撤掉订单，只交接关闭本店。
         self.job.tx, self.cycle.pending = nil, nil
@@ -605,13 +605,13 @@ local function return_from_operation(self, context)
         return
     end
     if job.kind ~= "supply" or job.npc ~= op.npc_id then return "invalid_supply_resume" end
-    if not self.stock or self.stock.error then return self.stock and self.stock.error or "supply_catalog_unavailable" end
     if op.kind == "shop_close" then
         if not result.ok then return result.reason or "shop_close_failed" end
         trade.skip(self.cycle, {map_id = job.target, npc_id = job.npc}, "visited")
         job.target, job.npc, job.approached, job.no_teleport = nil, nil, nil, nil
         return
     end
+    if not self.stock or self.stock.error then return self.stock and self.stock.error or "supply_catalog_unavailable" end
     if op.kind == "shop_buy_equipment" then
         local reason = commerce.confirm_purchase(self, context, receipt)
         io_module.event(context, "agent/trade", {kind = op.kind, status = reason or result.status, item_id = op.item_id,
@@ -1125,6 +1125,19 @@ function M.step(self, context, status, busy, request_kind, scheduler)
         if reason then return finish(self, context, reason) end
     end
     local job = self.job
+    if job and job.interrupt then
+        if self.shop_identity then
+            local view = session.window(self, context)
+            if not view then return finish(self, context, "shop_unconfirmed") end
+            if view.busy then return end
+            return handoff(self, context, {kind = "shop_close", npc_id = job.npc})
+        end
+        if job.purchased_ref then
+            local reason = commerce.finish_purchase(self)
+            if reason then return finish(self, context, reason) end
+        end
+        return finish(self, context, job.interrupt)
+    end
     if not job then
         local dialog = game.dialog
         if not (dialog and dialog.dialog_open) then self.notice_generation = nil end

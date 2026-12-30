@@ -17,22 +17,34 @@ export type PartySnapshot = PartyContext & {
   playersComplete: boolean;
 };
 
-export function quickActionAvailability({ quick, botReady, submitting, jobActive }: {
+export function isBotControl(action: unknown) {
+  return action === "bot" || action === "idle" || action === "move" || action === "combat" || action === "hunt" || action === "supply";
+}
+
+export function isMapControl(action: unknown) {
+  return action === "move" || action === "combat" || action === "hunt";
+}
+
+export function quickActionAvailability({ quick, botReady, canReceive, submitting, activeAction }: {
   quick: QuickContext | null;
   botReady: boolean;
+  canReceive?: boolean;
   submitting: boolean;
-  jobActive: boolean;
+  activeAction?: ActionRequest["action"];
 }) {
-  const busy = submitting || jobActive;
-  const botCommands = botReady && !busy;
+  const busy = submitting || !!activeAction;
   const inGame = quick !== null;
+  const canSubmit = inGame && !submitting && (!activeAction || isBotControl(activeAction));
+  const botCommands = (botReady || canReceive === true) && canSubmit;
+  const mapCommands = botReady && canSubmit;
   return {
     busy,
     botCommands,
-    move: inGame && botCommands,
-    combat: inGame && botCommands,
-    idle: inGame && !submitting,
-    supply: inGame && botCommands,
+    mapCommands,
+    move: mapCommands,
+    combat: mapCommands,
+    idle: canSubmit || (inGame && !submitting && activeAction === "revive"),
+    supply: botCommands,
     revive: inGame && !busy && quick.hp === 0,
     quests: inGame && !busy,
   };
@@ -128,10 +140,17 @@ export type SupplyStatus = "completed" | "partial";
 export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"]): {
   message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string; supplyStatus?: SupplyStatus;
   noActiveManager?: true;
+  queuedRequestId?: string;
 } | null {
   const response = record(payload);
-  const data = record(response?.data);
+  const data = action === "bot" ? response : record(response?.data);
   const error = record(response?.error);
+  if ((action === "bot" || response?.ok === true) && data?.status === "queued") {
+    if (!isBotControl(action) || typeof data.request_id !== "string" || !data.request_id.trim() ||
+        typeof data.message !== "string" || !data.message.trim()) return null;
+    return { confirmed: false, queuedRequestId: data.request_id, message: data.message };
+  }
+  if (action === "bot" && data?.receipt === "done") return { confirmed: true, message: "机器人已确认收到指令。" };
   if (response?.ok === true && typeof data?.status === "string" && typeof data.message === "string" && data.message) {
     if (action === "idle") {
       if (data.status !== "idle") return null;

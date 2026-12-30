@@ -426,7 +426,7 @@ class SupplySupervisor:
                     )
                     + "\n",
                 )
-            environment = {TOKEN_ENV: token}
+            environment = {TOKEN_ENV: token, "BEIDOU_HANDOFF_FROM": request.request_id}
             if request.character_id is not None:
                 environment[CHARACTER_ENV] = str(request.character_id)
             previous = {key: os.environ.get(key) for key in environment}

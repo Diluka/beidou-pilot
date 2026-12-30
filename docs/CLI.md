@@ -576,7 +576,9 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 
 `tools/botctl ready dev/NAME` 核对当前主控。返回 `unknown_script_running` 时，不向未知脚本投递指令或自动取消；先用 `script status` 核对归属，再按授权精确取消。主控异常退出后，`quick idle` 仅在本角色 `action_idle=true`、命令空闲或已结束、所有动作会话都已终止并释放控制且 `held_keys=[]` 时返回 `status=idle`、`manager_running=false`。旧状态文件不能证明当前待命，条件不全时按错误原因核对现场。
 
-新执行框架要求当前唯一活动机器人。镜像包内加载 `lib.agent.manager` 的会话是主控，即使它同时引用调度模块也只算一次。独立调度、移动和战斗会话不计为主控。快捷移动在提交前和写入邮箱前都要确认唯一主控及其会话 ID；没有主控、主控不唯一或有其他冲突脚本时不提交。快捷移动和战斗都等待管理器终态回执，Web 控制台使用同一组命令。
+**可收件与可执行分开。** `script status` 给出 `map_id`、核对后的 `character_id` 和 `command_session_id`。`tools/botctl ready` 的 `ready` 表示主控就绪，`can_receive` 表示本角色可以投递命令。镜像包内加载 `lib.agent.manager` 的会话是主控，独立执行体不计为主控。正在正常交接时，用原主控编号投递，接替者接收；普通重启不承接。投递目标不抢占键鼠和交易租约。仅本图有效的命令还要核对原地图和场景代次。
+
+控制命令在等待交接时可返回 `status=queued`、`request_id` 和说明，仅表示已投递。不要把它当成已停止、已到达或补给完成。默认控制命令有效期 300 秒，副本报名和复活仍使用短期限。读取实际回执、主控状态和角色位置核对结果；交接期间仍可投递更新的目标。
 
 `workbenches/workbench dev/NAME quick hunt [--mob-ids LIST] [--target-map-id ID] [--skill-id ID] [--area-skill-id ID] [--hp-floor 0.3] [--no-avoid-damage]` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。普通狩猎不主动拾取。Web「战斗 → 全图狩猎」与「狩猎」使用同一条命令。提交时自动核对实例、角色、地图和机器人会话。
 
@@ -593,7 +595,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - 移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
 - 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
 - `quick idle` 在投递前遇到过期的原生桥快照时，最多多等半秒读取新快照。仍须核实本次运行、角色与当前主控，不使用旧值，也不重发停令。持续过期时会报错，不能据此认为狩猎已停止。
-- `quick idle` 不退出客户端，也不启动新主控。没有活动主控且已确认当前角色待命和放键时，返回 `status=idle, manager_running=false`。若没有执行会话但观察器未确认待命，返回 `idle_not_confirmed`，`details.reason=no_active_session`。已有交接占用输入时会明确拒绝，不能据此认为旧目标已取消。
+- `quick idle` 不退出客户端，也不启动新主控。交接中可投递待命，排队不等于已停止。没有活动主控或待接替的交接且已确认当前角色待命和放键时，返回 `status=idle, manager_running=false`。若没有执行会话但观察器未确认待命，返回 `idle_not_confirmed`，`details.reason=no_active_session`。
 
 如果只需移动到指定地点，可单独使用快捷移动：
 

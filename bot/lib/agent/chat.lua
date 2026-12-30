@@ -171,7 +171,7 @@ end
 
 function M.poll(context, state, commands)
     if not context.chat then return bridge.clear(state) end
-    local messages, reason = context.chat.poll()
+    local messages, reason = context.chat.poll(context.handoff_from)
     -- 先取得收件权；停用期间也排空两个队列，避免重开后补执行或补记。
     local sent = messages and context.chat.sent and context.chat.sent()
     context.state.chat_enabled = enabled(context.state.bot_root, "chat")

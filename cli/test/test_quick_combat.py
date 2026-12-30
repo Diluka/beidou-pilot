@@ -21,6 +21,7 @@ class QuickCombatTests(unittest.TestCase):
         (self.queue / "rejected").mkdir()
         self.backend = SimpleNamespace(root=Path(self.tmp.name), name="beidou", instance="default")
         self.agent_state = {
+            "instance_id": "instance", "run_id": "run", "scene_generation": 3,
             "scripts": [{"status": "running", "id": "session",
                          "module_root": "Z:\\opt\\beidou-pilot\\bot",
                          "modules": [{"name": "lib.agent.manager"}]}],
@@ -60,7 +61,7 @@ class QuickCombatTests(unittest.TestCase):
         kind, kwargs = calls[0]
         self.assertEqual("combat", kind)
         self.assertEqual({
-            "mode": "area_continuous",
+            "mode": "area_continuous", "map_id": 100, "scene_generation": 3,
             "region_left": -190, "region_top": -100, "region_right": 210, "region_bottom": 140,
         }, kwargs["extra"])
 
@@ -107,6 +108,7 @@ class QuickCombatTests(unittest.TestCase):
             {"target_map_id": 101},
             {"final": {**self.agent_state, "map_id": 101}},
             {"final": {**self.agent_state, "ready": False}},
+            {"final": {**self.agent_state, "scene_generation": 4}},
         ):
             with self.subTest(options=options), self.assertRaises(ClientError) as error:
                 self.run_combat("ok", mob_ids="100101", **options)
@@ -125,7 +127,8 @@ class QuickCombatTests(unittest.TestCase):
 
     def test_explicit_skill_is_independent_of_dev_range(self):
         calls, result = self.run_combat("ok", mode="objects", object_ids="7", skill_id=4001344, hp_floor=0.3)
-        self.assertEqual({"mode": "objects", "object_ids": "7", "skill_id": 4001344, "hp_floor": 0.3},
+        self.assertEqual({"mode": "objects", "map_id": 100, "scene_generation": 3,
+                          "object_ids": "7", "skill_id": 4001344, "hp_floor": 0.3},
                          calls[0][1]["extra"])
         self.assertIn("所选目标", result["message"])
         with self.assertRaisesRegex(ClientError, "走出选怪区域"):

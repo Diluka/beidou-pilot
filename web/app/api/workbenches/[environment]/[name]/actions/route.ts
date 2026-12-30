@@ -18,7 +18,8 @@ export async function POST(
     const role = parseRole(environment, name);
     const requestBody = parseActionRequest(await readJsonBody(request, 8192));
     const plan = actionSteps(role, requestBody);
-    const result = await startJob(role.id, requestBody.action, plan.label, plan.steps);
+    const respondAsync = request.headers.get("Prefer") === "respond-async";
+    const result = await startJob(role.id, requestBody.action, plan.label, plan.steps, respondAsync);
     return NextResponse.json({ ok: true, ...result }, { status: result.interrupt ? 200 : 202 });
   } catch (error) {
     const status = error instanceof PayloadTooLargeError ? 413 : error instanceof Error && error.message.includes("已有运行中的") ? 409 : 400;

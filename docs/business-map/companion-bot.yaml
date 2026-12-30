@@ -231,8 +231,9 @@ flows:
     summary: Agent 主控接收私聊和队聊。每条消息只处理一次，排队不算执行成功。
     startsAt: listening
     steps:
-      - {id: listening, kind: decision, name: 已开启聊天并有主控接收吗？, summary: 只把新消息交给当前接收脚本。}
-      - {id: silent, kind: outcome, name: 不应答也不执行, summary: 游戏正常显示消息，后续启动的脚本不会补收。}
+      - {id: listening, kind: decision, name: 已开启聊天且机器人仍在运行吗？, summary: 主控放键交接时继续收件，交给接替的主控一次。}
+      - {id: relay, kind: decision, name: 是否由本轮主控接替收件？, summary: 交接期间保留来信，原角色的同一轮主控续启后接收，普通重开不读取旧消息。}
+      - {id: silent, kind: outcome, name: 不应答也不执行, summary: 未开启、已停止或换角色时，不从历史聊天补发指令。}
       - {id: receive, kind: decision, name: 玩家发来了什么？, summary: 指令与副本处理方标记已识别消息，导演按来源与托管角色身份区分回声。, notes: 开启导演后按原对话保留最近 32 条收件与原生队列实际发言，空闲 5 分钟清除。指令、问路、协作和本端实发只作背景。来源与关联编号仅在本端传递，不改游戏正文；副本自行识别原版队聊信号。}
       - {id: direct, kind: decision, name: 这句话在对谁说？, summary: 私聊只有收件人可答。队聊先辨认交谈对象，再由各角色按人设决定是否接话。, notes: 同队多份收件合成一轮。交谈对象可以是全队、部分人或某个人，不等于本轮可发言名单。问候、报到和个人意见不能由一人代表全队，公共信息无需复读。导演不预设人数，保留角色沉默的自由；追问优先由当事人接话，旁人可评论但不代答。等级和职业等基础资料随轮提供，是否分享由人设决定。}
       - {id: facts, kind: decision, name: 谁知道这件事？, summary: 只预置公共资料，按需区分可观察信息与本人读数。, notes: 姓名、等级、职业和队内身份随轮提供。位置和可见穿戴可经观察获知，不假定人人已经留意；外观不含被遮挡的装备和属性。角色属性、技能、实际装备详情和背包起初仅本人知道，旁人只能根据本人在原对话中说出的部分接话。单导演合并本轮所有人的查询结果，只追加一次推理。原始读数、草稿与私聊不进入队聊历史。读不到不补零，插话或身份失效时取消。}
@@ -240,13 +241,17 @@ flows:
       - {id: speak, kind: outcome, name: 在原对话发言后结束, summary: 插话撤销待投递台词，回复不触发下一轮。, notes: 仅 sendMessage 可发言，每名实际收件人至多一次、共至多三人。整轮校验后才投递，最终文本不转发。推理前复核聊天授权。队聊从原生收件到排队发出均须是同一队伍代次，换人后丢弃旧台词。}
       - {id: query, kind: action, name: 查询角色或解释用法, summary: 根据当前观察回答，未知命令不改变目标。}
       - {id: service, kind: action, name: 查询任务列表或请求换频道, summary: 发送「#任务」查询列表，带参数时提示用法。}
-      - {id: choose, kind: decision, name: 主控是否受理？, summary: 跟随、打猎、停止、补给与其他入口同权，取最新行为。复活单独核实。}
+      - {id: choose, kind: decision, name: 最新指令现在能执行吗？, summary: 三个入口同权，只留最新有效意图。停止撤销旧目标，复活单独核实。}
+      - {id: pending, kind: action, name: 保留最新意图，继续收件, summary: 窗口或交易只延后执行。先结算已派发操作，解除后重新核对目标，不续做已被替换的任务。}
       - {id: follow, kind: action, name: 跟随发令者或指定角色, summary: 回复发令者，持续追踪选定的角色。, concept: companion-bot.follow}
       - {id: accepted, kind: action, name: 由主控推进动作, summary: 区分受理和完成，复活等待实际结果，补给由服务回传结果。}
       - {id: rejected, kind: action, name: 说明未执行的原因, summary: 被替换或条件不符不报成功。}
       - {id: reply, kind: outcome, name: 私聊答复发件人, summary: 队聊指令也只私聊回复。指令留在队聊，回执只进对应的私聊历史。}
     transitions:
-      - {from: listening, when: 聊天关闭或无接收者, to: silent}
+      - {from: listening, when: 聊天关闭或机器人已停止, to: silent}
+      - {from: listening, when: 交接中, to: relay}
+      - {from: relay, when: 本轮主控接替, to: receive}
+      - {from: relay, when: 停止或换角色, to: silent}
       - {from: listening, when: 已开启且 Agent 主控接收, to: receive}
       - {from: receive, when: 普通聊天, to: direct}
       - {from: direct, when: 要查询游戏状态, to: facts}
@@ -257,6 +262,8 @@ flows:
       - {from: receive, when: 查询、问路或不支持的指令, to: query}
       - {from: receive, when: 任务或切换频道, to: service}
       - {from: receive, when: 控制角色, to: choose}
+      - {from: choose, when: 暂时不能执行, to: pending}
+      - {from: pending, to: choose}
       - {from: choose, when: 受理跟随, to: follow}
       - {from: follow, to: reply}
       - {from: choose, when: 受理其他动作, to: accepted}

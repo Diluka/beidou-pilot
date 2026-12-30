@@ -1,5 +1,6 @@
 export interface BotReadiness {
   ready: boolean | null;
+  canReceive?: boolean;
   reason: string | null;
   management?: string;
 }
@@ -13,6 +14,7 @@ export function controllerStatus(readiness: BotReadiness | null) {
   if (readiness?.ready !== false) return "机器人状态未知";
   if (unconfirmedSessions(readiness.reason)) return "脚本占用待核对";
   if (readiness.reason === "stale_bridge_state") return "机器人状态待确认";
+  if (readiness.canReceive) return "主控交接中 · 可发令";
   return readiness.reason === "state_stale" ? "机器人状态过期" : "机器人未就绪";
 }
 
@@ -31,7 +33,8 @@ export function parseBotctlReadiness(value: unknown): BotReadiness {
   }
   const payload = value as Record<string, unknown>;
   if (
-    Object.keys(payload).some((key) => key !== "ready" && key !== "reason" && key !== "management") ||
+    Object.keys(payload).some((key) => !["ready", "reason", "management", "can_receive"].includes(key)) ||
+    (payload.can_receive !== undefined && typeof payload.can_receive !== "boolean") ||
     (payload.management !== undefined && typeof payload.management !== "string") ||
     typeof payload.ready !== "boolean" ||
     (payload.reason !== null && typeof payload.reason !== "string")
@@ -39,6 +42,7 @@ export function parseBotctlReadiness(value: unknown): BotReadiness {
     throw new Error("机器人就绪状态格式无效。");
   }
   return { ready: payload.ready, reason: payload.reason,
+    ...(payload.can_receive !== undefined && { canReceive: payload.can_receive }),
     ...(payload.ready && typeof payload.management === "string" && { management: payload.management }) };
 }
 
@@ -71,6 +75,9 @@ export function botCommandAvailability(readiness: BotReadiness | null): {
         message: "原生采样已过期（stale_bridge_state），暂时无法确认机器人状态。页面会自动刷新，请勿重复提交指令。",
         warning: true,
       };
+    }
+    if (readiness.canReceive === true) {
+      return { enabled: true, warning: true, message: "主控交接中，可以发送指令。只保留最新指令，排队不代表已执行。" };
     }
     if (readiness.reason === "state_stale") {
       return {

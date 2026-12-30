@@ -160,7 +160,8 @@ struct State {
     std::uint64_t sequence = 0;
     std::uint64_t observedAtMs = 0; // Unix milliseconds, supplied by the host.
     std::uint64_t sceneGeneration = 0;
-    bool inGame = false; // false means the host has positively observed leaving the game.
+    bool inGame = false;
+    bool transientScene = false; // A host may distinguish loading from leaving the game.
     bool ready = false;
     bool mapKnown = false;
     std::uint32_t mapId = 0;
@@ -202,6 +203,8 @@ struct State {
     Fact dropGateOpen = Fact::Unknown;
     Fact dead = Fact::Unknown;
     Fact reviveRequestable = Fact::Unknown;
+
+    bool LeftGame() const { return !inGame && !transientScene; }
 };
 
 enum class ActionSlot { Attack, Jump, Item, Pickup, Transaction, Count };

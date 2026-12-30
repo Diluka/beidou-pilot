@@ -4,7 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { botCommandAvailability, controllerStatus, type BotReadiness } from "@/lib/bot-readiness";
 import { idleNotice, type IdleFeedback } from "@/lib/idle-feedback";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
-import { currentGoal, parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import { currentGoal, isBotControl, isMapControl, parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
 import CombatForm from "./combat-form";
 import CatalogPanel from "./catalog-panel";
@@ -139,6 +139,7 @@ function roleStatusText(status: RoleDisplayStatus): string {
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
   const operation = /^(构建|重启|启动|退出|补给|复活|前往|待命|战斗|狩猎|邀请|退队|解散队伍)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
+  if (job.status === "deferred") return { title: "指令已排队，尚未确认执行", icon: "…" };
   if (job.action === "hunt" && job.status === "running") return { title: "等待狩猎受理回执", icon: "↻" };
   if (job.status === "accepted") return { title: "狩猎请求已受理", icon: "→" };
   if (job.status === "running" && job.action === "combat") return { title: "等待战斗结果", icon: "↻" };
@@ -213,9 +214,10 @@ export default function Dashboard() {
     : { enabled: false, message: "选择工作台后查询机器人就绪状态。", warning: false };
   const availability = quickActionAvailability({
     quick,
-    botReady: botAvailability.enabled,
+    botReady: selectedStatus?.bot.ready === true,
+    canReceive: selectedStatus?.bot.canReceive === true,
     submitting: Boolean(pendingAction),
-    jobActive: job?.status === "queued" || job?.status === "running",
+    activeAction: job?.status === "queued" || job?.status === "running" ? job.action : undefined,
   });
   const { busy } = availability;
 
@@ -385,9 +387,13 @@ export default function Dashboard() {
   }
 
   async function submitAction(body: Record<string, unknown>) {
-    // 停止不受运行中作业限制：交给后台判断能否打断当前快捷作业。
     const stopping = body.action === "idle";
-    if (!selected || (busy && !stopping) || (stopping && !quick)) return;
+    const mapMoveHandoff = body.action === "move" && body.kind === "map" && typeof body.target === "string" &&
+      /^[0-9]{1,9}$/.test(body.target);
+    const allowed = stopping ? availability.idle : mapMoveHandoff && selectedStatus?.bot.canReceive === true ? true :
+      isMapControl(body.action) ? availability.mapCommands :
+      isBotControl(body.action) ? availability.botCommands : !busy;
+    if (!selected || !allowed) return;
     const roleId = selected.id;
     if (submittingRoles.current.has(roleId)) return;
     submittingRoles.current.add(roleId);
@@ -411,7 +417,7 @@ export default function Dashboard() {
       }
       const response = await jsonRequest<{ ok: true; job: Job; interrupt: boolean }>(`${endpoint}/actions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Prefer: "respond-async" },
         body: JSON.stringify(body),
       });
       if (scope) {
@@ -664,7 +670,8 @@ export default function Dashboard() {
                           <button aria-pressed={moveMode === "reference"} onClick={() => setMoveMode("reference")}>当前地图参照物</button>
                         </div>
                         {moveMode === "destination" ? (
-                          <DestinationForm disabled={!availability.move}
+                          <DestinationForm disabled={!availability.mapCommands && selectedStatus?.bot.canReceive !== true}
+                            mapOnly={!availability.mapCommands && selectedStatus?.bot.canReceive === true}
                             run={(kind, target) => void submitAction({ action: "move", kind, target })} />
                         ) : (
                           <MoveForm disabled={!availability.move} targets={selectedStatus?.targets ?? null}
@@ -684,8 +691,8 @@ export default function Dashboard() {
                         huntTab={quickTab === "hunt"} targets={selectedStatus?.targets ?? null}
                         run={(preference) => void submitAction({ action: "combat", ...preference })}
                         renderHunt={(selection, showHunt) => (
-                          <HuntForm disabled={busy || goal?.kind === "pending"} botReady={botAvailability.enabled} quick={quick} selection={selection}
-                            targets={selectedStatus?.targets ?? null} huntBusy={goal?.kind === "hunt"}
+                          <HuntForm disabled={!availability.mapCommands} botReady={selectedStatus?.bot.ready === true} quick={quick} selection={selection}
+                            targets={selectedStatus?.targets ?? null} handoff={selectedStatus?.bot.ready === false && botAvailability.enabled}
                             run={(preference) => {
                               showHunt();
                               void submitAction({ action: "hunt", ...preference });
@@ -699,7 +706,7 @@ export default function Dashboard() {
                           {job?.action === "supply" && (job.status === "queued" || job.status === "running")
                             ? "等待补给结果…" : "开始补给"}
                         </button>
-                        <p className="hint">主控就绪后可补充药品、弹药、回城卷和宠物食品。自动补给进行中时，会加入本轮。</p>
+                        <p className="hint">可补充药品、弹药、回城卷和宠物食品。自动补给进行中时，会加入本轮。</p>
                       </div>
                     )}
                     {quickTab === "revive" && (
@@ -718,13 +725,13 @@ export default function Dashboard() {
                       <div className="tab-actions">
                         <div className="shortcut-actions">
                           <button disabled={!availability.botCommands}
-                            onClick={() => void submitAction({ action: "bot", kind: "status", ttl: 10 })}>状态</button>
+                            onClick={() => void submitAction({ action: "bot", kind: "status" })}>状态</button>
                         </div>
                         <div className="ref-row">
                           <input aria-label="跟随目标" value={followTarget} onChange={(event) => setFollowTarget(event.target.value)}
                             placeholder="输入跟随角色名" />
                           <button disabled={!followTarget.trim() || !availability.botCommands}
-                            onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
+                            onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget })}>跟随</button>
                         </div>
                         <p className="hint">按角色名指定跟随目标。全图狩猎可在「狩猎」页设置。</p>
                       </div>

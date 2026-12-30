@@ -29,7 +29,8 @@ public:
     virtual Fact AttackTerrain(std::uint32_t, std::uint32_t, bool, std::int32_t) const { return Fact::Unknown; }
 
     // Poll drains messages in arrival order. An empty array still claims reception;
-    // null means unsupported. Drop unread messages when the owning session ends.
+    // null means unsupported. An explicit handoff keeps listening until the next
+    // reader claims or discards the batch. ReleaseChat clears both queues.
     virtual Value PollChat() { return {}; }
 
     virtual Value SentChat() { return {}; }

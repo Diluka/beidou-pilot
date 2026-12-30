@@ -38,6 +38,11 @@ def native_status(*, session=SESSION, status="running", reason=None, error=None,
     }
     return {
         "instance_id": "instance-1",
+        "ready": True,
+        "character_id": 7,
+        "map_id": 100,
+        "scene_generation": 3,
+        "command_session_id": session if status == "running" else None,
         "run_id": "run-1",
         "script": script,
         "scripts": [script],
@@ -140,9 +145,9 @@ class BotctlTests(unittest.TestCase):
             path.write_text(json.dumps(state))
             report = {}
             botctl.bot_readiness(native_status(session=OTHER_SESSION), path, NOW_MS, report)
-            self.assertFalse(report)
+            self.assertNotIn("management", report)
             botctl.bot_readiness(native_status(), path, NOW_MS, report)
-            self.assertEqual(report, {"management": "hunt:0"})
+            self.assertEqual(report["management"], "hunt:0")
 
     def run_botctl(self, argv, responses, root):
         calls = []
@@ -243,7 +248,7 @@ class BotctlTests(unittest.TestCase):
                         root,
                     )
                 self.assertEqual(code, 0)
-                self.assertEqual(json.loads(output.getvalue()), {"ready": True, "reason": None})
+                self.assertEqual(json.loads(output.getvalue()), {"ready": True, "can_receive": True, "reason": None})
                 self.assertEqual(calls[0][-2:], ["script", "status"])
 
     def test_ready_finds_bot_session_when_an_executor_is_latest(self):
@@ -262,7 +267,7 @@ class BotctlTests(unittest.TestCase):
             ):
                 code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(status))], root)
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(output.getvalue()), {"ready": True, "reason": None})
+            self.assertEqual(json.loads(output.getvalue()), {"ready": True, "can_receive": True, "reason": None})
 
     def test_ready_reports_terminal_native_reason(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -281,7 +286,10 @@ class BotctlTests(unittest.TestCase):
             ):
                 code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(status))], root)
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "script_error"})
+            self.assertEqual(
+                json.loads(output.getvalue()),
+                {"ready": False, "can_receive": False, "reason": "script_error"},
+            )
 
     def test_unknown_sessions_never_receive_agent_commands(self):
         reason = "unknown_script_running"
@@ -305,7 +313,10 @@ class BotctlTests(unittest.TestCase):
                 ):
                     code, _ = self.run_botctl(["ready", "dev/hero"], [result], root)
                     self.assertEqual(code, 0)
-                    self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": reason})
+                    self.assertEqual(
+                        json.loads(output.getvalue()),
+                        {"ready": False, "can_receive": False, "reason": reason},
+                    )
                     code, _ = self.run_botctl(["send", "dev/hero", "--kind", "hunt"], [result], root)
                     self.assertEqual(code, 1)
                     self.assertIn(reason, error.getvalue())
@@ -317,6 +328,7 @@ class BotctlTests(unittest.TestCase):
             write_bot_state(root)
             status = native_status(status="cancelled", reason="stop_requested")
             replacement = native_status(session=OTHER_SESSION)["script"]
+            status["command_session_id"] = OTHER_SESSION
             status["script"] = replacement
             status["scripts"].append(replacement)
             output = io.StringIO()
@@ -326,7 +338,10 @@ class BotctlTests(unittest.TestCase):
             ):
                 code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(status))], root)
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "session_mismatch"})
+            self.assertEqual(
+                json.loads(output.getvalue()),
+                {"ready": False, "can_receive": True, "reason": "session_mismatch"},
+            )
 
     def test_active_manager_does_not_hide_a_conflicting_or_unreleased_session(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -355,7 +370,10 @@ class BotctlTests(unittest.TestCase):
             ):
                 code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(native_status()))], root)
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "state_invalid"})
+            self.assertEqual(
+                json.loads(output.getvalue()),
+                {"ready": False, "can_receive": True, "reason": "state_invalid"},
+            )
 
     def test_ready_reports_unpublished_state(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -365,7 +383,10 @@ class BotctlTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(native_status()))], root)
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "state_not_published"})
+            self.assertEqual(
+                json.loads(output.getvalue()),
+                {"ready": False, "can_receive": True, "reason": "state_not_published"},
+            )
 
     def test_ready_reports_unavailable_state_file(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -378,7 +399,10 @@ class BotctlTests(unittest.TestCase):
             ):
                 code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(native_status()))], root)
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "state_unavailable"})
+            self.assertEqual(
+                json.loads(output.getvalue()),
+                {"ready": False, "can_receive": True, "reason": "state_unavailable"},
+            )
 
     def test_ready_reports_missing_mailbox(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -390,14 +414,20 @@ class BotctlTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 code, _ = self.run_botctl(["ready", "dev/hero"], [Result(stdout=response(native_status()))], root)
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "mailbox_missing"})
+            self.assertEqual(
+                json.loads(output.getvalue()),
+                {"ready": False, "can_receive": False, "reason": "mailbox_missing"},
+            )
 
     def test_ready_reports_workbench_status_failure_as_not_ready(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             code, _ = self.run_botctl(["ready", "dev/hero"], [Result(returncode=1, stderr="offline")], Path("/repo"))
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": "workbench_status_failed"})
+        self.assertEqual(
+            json.loads(output.getvalue()),
+            {"ready": False, "can_receive": False, "reason": "workbench_status_failed"},
+        )
 
     def test_ready_reports_only_explicit_stale_bridge_without_replaying_commands(self):
         for failure, reason in (
@@ -415,7 +445,10 @@ class BotctlTests(unittest.TestCase):
                 with contextlib.redirect_stdout(output), contextlib.redirect_stderr(error):
                     code, _ = self.run_botctl(["ready", "dev/hero"], [result], root)
                     self.assertEqual(code, 0)
-                    self.assertEqual(json.loads(output.getvalue()), {"ready": False, "reason": reason})
+                    self.assertEqual(
+                        json.loads(output.getvalue()),
+                        {"ready": False, "can_receive": False, "reason": reason},
+                    )
                     code, calls = self.run_botctl(["send", "dev/hero", "--kind", "stop"], [result], root)
                 self.assertEqual(code, 1)
                 self.assertEqual(len(calls), 1)
@@ -462,6 +495,7 @@ class BotctlTests(unittest.TestCase):
                 fields = dict(line.split("=", 1) for line in (queue / "slot1.cmd").read_text().splitlines())
                 self.assertEqual(fields["kind"], "status")
                 self.assertEqual(fields["source"], "host")
+                self.assertEqual((fields["session_id"], fields["character_id"]), (SESSION, "7"))
                 self.assertEqual(fields["ttl"], "10")
                 self.assertTrue(int(fields["created_ms"]) > 0)
                 (queue / "done" / fields["id"]).write_text("ok\n")
@@ -478,60 +512,128 @@ class BotctlTests(unittest.TestCase):
             result = json.loads(output.getvalue())
             self.assertEqual((result["slot"], result["receipt"], result["content"]), (1, "done", "ok"))
 
-    def test_send_waits_for_started_bot_heartbeat_before_publishing(self):
+    def test_map_transition_allows_follow_and_stop_but_not_hunt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write_bot_state(root)
+            state = dict(native_status(), ready=False, map_id=None)
+            result = Result(stdout=response(state))
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.run_botctl(["ready", "dev/hero"], [result], root)
+            self.assertEqual(
+                json.loads(output.getvalue()), {"ready": False, "can_receive": True, "reason": "map_unavailable"}
+            )
+            for kind in ("follow", "stop", "hunt", "kpq"):
+                with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
+                    args = ["send", "dev/hero", "--kind", kind]
+                    if kind == "follow":
+                        args.extend(["--target", "Alice"])
+                    code, _ = self.run_botctl(args, [result], root)
+                if kind in ("follow", "stop"):
+                    self.assertEqual(code, 0)
+                    self.assertEqual(json.loads(output.getvalue())["status"], "queued")
+                else:
+                    self.assertEqual(code, 1)
+            self.assertEqual(len(list(install_mailbox(root).glob("*.cmd"))), 2)
+
+    def test_potion_script_is_not_the_command_receiver(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             queue = install_mailbox(root)
-            write_bot_state(root)
-            starting = native_status(status="cancelled", reason="stop_requested")
-            replacement = native_status(session=OTHER_SESSION)["script"]
-            replacement["modules"] = [{"name": "lib.agent.manager"}, {"name": "lib.agent.scheduler"}]
-            starting["script"] = replacement
-            starting["scripts"].append(replacement)
-            ready = native_status(session=OTHER_SESSION)
-            sleeps = 0
-
-            def advance(_):
-                nonlocal sleeps
-                sleeps += 1
-                if sleeps == 1:
-                    write_bot_state(root, session=OTHER_SESSION)
-                    return
-                fields = dict(line.split("=", 1) for line in (queue / "slot1.cmd").read_text().splitlines())
-                (queue / "done" / fields["id"]).write_text("ok\n")
-
-            output = io.StringIO()
-            with (
-                patch.object(botctl.time, "time_ns", return_value=NOW_MS * 1_000_000),
-                patch.object(botctl.time, "sleep", side_effect=advance),
-                contextlib.redirect_stdout(output),
-            ):
-                code, calls = self.run_botctl(
-                    ["send", "dev/hero", "--kind", "hunt"],
-                    [Result(stdout=response(starting)), Result(stdout=response(ready))],
-                    root,
+            state = native_status(status="completed", reason="script_returned")
+            state["command_session_id"] = SESSION
+            state["script"].update(
+                return_reason="agent_handoff",
+                return_value={
+                    "done": True,
+                    "command_handoff": True,
+                    "character_id": 7,
+                    "operation": {"kind": "pet_mp"},
+                    "resume": {"kind": "potion"},
+                },
+            )
+            state["script"] = {"status": "running", "id": OTHER_SESSION}
+            state["scripts"].append(state["script"])
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                code, _ = self.run_botctl(
+                    ["send", "dev/hero", "--kind", "stop"], [Result(stdout=response(state))], root
                 )
             self.assertEqual(code, 0)
-            self.assertEqual(len(calls), 2)
-            self.assertEqual(json.loads(output.getvalue())["receipt"], "done")
+            self.assertEqual(json.loads(output.getvalue())["status"], "queued")
+            self.assertIn(f"session_id={SESSION}\n", (queue / "slot1.cmd").read_text())
 
-    def test_send_readiness_timeout_does_not_publish(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            queue = install_mailbox(root)
-            status = Result(stdout=response(native_status()))
-            stderr = io.StringIO()
-            with (
-                patch.object(botctl.time, "time_ns", return_value=NOW_MS * 1_000_000),
-                patch.object(botctl.time, "monotonic", side_effect=[0, 0, 1.5]),
-                patch.object(botctl.time, "sleep"),
-                contextlib.redirect_stderr(stderr),
-            ):
-                code, calls = self.run_botctl(["send", "dev/hero", "--kind", "hunt"], [status, status], root)
-            self.assertEqual(code, 1)
-            self.assertEqual(len(calls), 2)
-            self.assertIn("state_not_published", stderr.getvalue())
-            self.assertEqual(list(queue.glob("slot*.cmd")), [])
+    def test_potion_handoff_accepts_stop_and_follow_for_previous_manager(self):
+        for kind in ("stop", "follow"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                queue = install_mailbox(root)
+                state = native_status(status="completed", reason="script_returned")
+                state["command_session_id"] = SESSION
+                state["script"].update(
+                    return_reason="agent_handoff",
+                    return_value={
+                        "done": True,
+                        "command_handoff": True,
+                        "character_id": 7,
+                        "operation": {"kind": "pet_hp"},
+                        "resume": {"kind": "potion"},
+                    },
+                )
+                state["script"] = {"status": "running", "id": OTHER_SESSION}
+                state["scripts"].append(state["script"])
+                args = ["send", "dev/hero", "--kind", kind]
+                if kind == "follow":
+                    args.extend(["--target", "Alice"])
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    code, _ = self.run_botctl(args, [Result(stdout=response(state))], root)
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(output.getvalue())["status"], "queued")
+                fields = dict(line.split("=", 1) for line in (queue / "slot1.cmd").read_text().splitlines())
+                self.assertEqual(
+                    (fields["kind"], fields["session_id"], fields.get("target")),
+                    (kind, SESSION, "Alice" if kind == "follow" else None),
+                )
+
+    def test_can_queue_during_handoff_or_before_first_heartbeat(self):
+        for reason in ("agent_handoff", "advance_handoff", "reward_handoff", None):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                queue = install_mailbox(root)
+                state = native_status()
+                if reason:
+                    state["script"].update(
+                        status="completed",
+                        reason="script_returned",
+                        control_released=True,
+                        return_reason=reason,
+                        return_value={"done": True, "command_handoff": True, "character_id": 7, "session": SESSION},
+                    )
+                result = Result(stdout=response(state))
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    code, _ = self.run_botctl(["ready", "dev/hero"], [result], root)
+                self.assertEqual(code, 0)
+                ready = json.loads(output.getvalue())
+                self.assertTrue(ready["can_receive"])
+                self.assertFalse(ready["ready"])
+                for index, kind in enumerate(("hunt", "follow", "stay", "stop"), 1):
+                    args = ["send", "dev/hero", "--kind", kind]
+                    if kind == "follow":
+                        args.extend(["--target", "Alice", "--ttl", "80"])
+                    with contextlib.redirect_stdout(io.StringIO()) as output:
+                        code, calls = self.run_botctl(args, [result], root)
+                    self.assertEqual((code, len(calls)), (0, 1))
+                    queued = json.loads(output.getvalue())
+                    self.assertEqual(queued["status"], "queued")
+                    command = (queue / f"slot{index}.cmd").read_text().splitlines()
+                    fields = dict(line.split("=", 1) for line in command)
+                    self.assertEqual(fields["id"], queued["request_id"])
+                    self.assertEqual(fields["session_id"], SESSION)
+                    self.assertEqual(fields["character_id"], "7")
+                    self.assertEqual(fields["ttl"], "80" if kind == "follow" else "300")
+                    if kind == "hunt":
+                        self.assertEqual((fields["map_id"], fields["scene_generation"]), ("100", "3"))
+                    else:
+                        self.assertNotIn("scene_generation", fields)
 
     def test_send_full_queue_does_not_overwrite(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -546,6 +648,7 @@ class BotctlTests(unittest.TestCase):
                 patch.object(botctl, "ROOT", root),
                 patch.object(botctl.subprocess, "run", return_value=Result(stdout=response(native_status()))),
                 patch.object(botctl.time, "time_ns", return_value=NOW_MS * 1_000_000),
+                patch.object(botctl.time, "sleep"),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
                 self.assertEqual(botctl.main(["send", "dev/hero", "--kind", "stop"]), 1)
@@ -558,23 +661,24 @@ class BotctlTests(unittest.TestCase):
             (queue / "done").mkdir(parents=True)
             (queue / "rejected").mkdir()
             write_bot_state(root)
-            stderr = io.StringIO()
+            output = io.StringIO()
             with (
                 patch.object(botctl, "ROOT", root),
                 patch.object(botctl.subprocess, "run", return_value=Result(stdout=response(native_status()))),
                 patch.object(botctl.time, "time_ns", return_value=NOW_MS * 1_000_000),
                 patch.object(botctl.time, "monotonic", side_effect=[0, 4]),
-                contextlib.redirect_stderr(stderr),
+                contextlib.redirect_stdout(output),
             ):
-                self.assertEqual(botctl.main(["send", "dev/hero", "--kind", "stop"]), 1)
-            self.assertIn("可能仍在处理", stderr.getvalue())
+                self.assertEqual(botctl.main(["send", "dev/hero", "--kind", "stop"]), 0)
+            self.assertEqual(json.loads(output.getvalue())["status"], "queued")
             self.assertEqual(len(list(queue.glob("slot*.cmd"))), 1)
 
-    def test_send_refuses_failed_stale_or_wrong_session_without_publishing(self):
+    def test_send_refuses_failed_or_unverified_receiver_without_publishing(self):
         cases = (
             (native_status(status="failed", reason="script_error", error="trace"), SESSION, NOW_MS, "script_error"),
-            (native_status(), SESSION, NOW_MS - 6_000, "state_stale"),
-            (native_status(), "fedcba9876543210fedcba9876543210", NOW_MS, "session_mismatch"),
+            (dict(native_status(), character_id=None), SESSION, NOW_MS, "command_receiver_unavailable"),
+            (dict(native_status(), command_session_id=None), SESSION, NOW_MS, "command_receiver_unavailable"),
+            (dict(native_status(), command_session_id=OTHER_SESSION), SESSION, NOW_MS, "session_mismatch"),
         )
         for status, session, ts_ms, reason in cases:
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temp:

@@ -4,9 +4,9 @@ import path from "node:path";
 import type { ActionRequest } from "./contracts.ts";
 import { repositoryRoot, signalProcessGroup } from "./processes.ts";
 import type { ProcessStep } from "./workbenches.ts";
-import { quickJobReceipt, type SupplyStatus } from "./quick-actions.ts";
+import { isBotControl, quickJobReceipt, type SupplyStatus } from "./quick-actions.ts";
 
-export type JobStatus = "queued" | "running" | "accepted" | "succeeded" | "partial" | "failed" | "cancelled";
+export type JobStatus = "queued" | "running" | "deferred" | "accepted" | "succeeded" | "partial" | "failed" | "cancelled";
 
 export interface JobSnapshot {
   id: string;
@@ -19,6 +19,7 @@ export interface JobSnapshot {
   resultMessage?: string;
   noActiveManager?: true;
   huntRequestId?: string;
+  queuedRequestId?: string;
   supplyStatus?: SupplyStatus;
   errorCode?: string;
   moveAccepted?: boolean;
@@ -29,18 +30,14 @@ export interface JobSnapshot {
 
 interface JobStore {
   jobs: Map<string, JobSnapshot>;
-  activeByRole: Map<string, string>;
-  idleInterrupts: Set<string>;
+  maintenance: Set<string>;
 }
 
 const globalJobs = globalThis as typeof globalThis & { __beidouWorkbenchJobs?: JobStore };
 const store = (globalJobs.__beidouWorkbenchJobs ??= {
-  jobs: new Map(), activeByRole: new Map(), idleInterrupts: new Set(),
+  jobs: new Map(), maintenance: new Set(),
 });
 const maximumJobOutput = 256 * 1024;
-const INTERRUPTIBLE_ACTIONS = new Set<ActionRequest["action"]>([
-  "move", "combat", "hunt", "supply", "revive", "idle",
-]);
 
 function append(job: JobSnapshot, text: string): void {
   job.output += text;
@@ -112,10 +109,11 @@ function runStep(job: JobSnapshot, step: ProcessStep): Promise<number> {
         job.errorCode = receipt?.errorCode;
         if (receipt?.noActiveManager && (!receipt.confirmed || code === 0)) job.noActiveManager = true;
         if (code === 0 && receipt?.huntRequestId) job.huntRequestId = receipt.huntRequestId;
+        if (code === 0 && receipt?.queuedRequestId) job.queuedRequestId = receipt.queuedRequestId;
         if (code === 0 && receipt?.supplyStatus) job.supplyStatus = receipt.supplyStatus;
         job.resultMessage = receipt && (code === 0 || !receipt.confirmed)
           ? receipt.message : "未收到可确认的操作结果，请检查完整输出和角色状态。";
-        if (code === 0 && !receipt?.confirmed) {
+        if (code === 0 && !receipt?.confirmed && !job.queuedRequestId) {
           resolve(1);
           return;
         }
@@ -138,7 +136,8 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[]): Promise<void> {
         return;
       }
     }
-    job.status = job.huntRequestId ? "accepted" : job.supplyStatus === "partial" ? "partial" : "succeeded";
+    job.status = job.queuedRequestId ? "deferred" : job.huntRequestId ? "accepted" :
+      job.supplyStatus === "partial" ? "partial" : "succeeded";
   } catch (error) {
     append(job, `\n${error instanceof Error ? error.message : "后台作业失败。"}\n`);
     job.exitCode = 1;
@@ -148,16 +147,19 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[]): Promise<void> {
   }
 }
 
-export async function startJob(role: string, action: ActionRequest["action"], label: string, steps: ProcessStep[]):
+export async function startJob(role: string, action: ActionRequest["action"], label: string, steps: ProcessStep[], respondAsync = false):
     Promise<{ job: JobSnapshot; interrupt: boolean }> {
-  const active = store.activeByRole.get(role);
-  const activeJob = active !== undefined ? store.jobs.get(active) : undefined;
-  // 停止随时可用：只要当前是快捷游戏作业就允许打断，不再要求移动已被受理。
-  const interrupt = action === "idle" && activeJob !== undefined && INTERRUPTIBLE_ACTIONS.has(activeJob.action);
-  if (store.idleInterrupts.has(role) || (active && !interrupt)) {
+  // 只并行等待控制回执；每份作业各自结束，旧回执不能解开新作业的互斥。
+  const running = [...store.jobs.values()].filter((job) => !job.finishedAt);
+  const active = running.filter((job) => job.role === role);
+  const compatible = active.every((job) =>
+    (isBotControl(action) && isBotControl(job.action)) || (action === "idle" && job.action === "revive"));
+  if (store.maintenance.has(role) || !compatible) {
     throw new Error("该工作台已有运行中的 Web 作业。");
   }
-  if (!interrupt && store.activeByRole.size + store.idleInterrupts.size >= 32) {
+  const interrupt = action === "idle" && active.length > 0;
+  const firstStop = interrupt && !active.some((job) => job.action === "idle");
+  if (!firstStop && running.length + store.maintenance.size >= 32) {
     throw new Error("Web 控制台已有过多运行中的作业，请等待现有作业结束。");
   }
   const job: JobSnapshot = {
@@ -172,18 +174,7 @@ export async function startJob(role: string, action: ActionRequest["action"], la
     startedAt: null,
     finishedAt: null,
   };
-  if (interrupt) {
-    // Keep the move job visible. Only the Bot's confirmed idle receipt ends this request.
-    store.idleInterrupts.add(role);
-    try {
-      await runJob(job, steps);
-      return { job, interrupt: true };
-    } finally {
-      store.idleInterrupts.delete(role);
-    }
-  }
   store.jobs.set(job.id, job);
-  store.activeByRole.set(role, job.id);
   while (store.jobs.size > 100) {
     const completed = [...store.jobs].find(
       ([id, candidate]) => id !== job.id && candidate.status !== "queued" && candidate.status !== "running",
@@ -191,7 +182,11 @@ export async function startJob(role: string, action: ActionRequest["action"], la
     if (!completed) break;
     store.jobs.delete(completed);
   }
-  queueMicrotask(() => void runJob(job, steps).finally(() => store.activeByRole.delete(role)));
+  if (interrupt && !respondAsync) {
+    await runJob(job, steps);
+    return { job, interrupt: true };
+  }
+  queueMicrotask(() => void runJob(job, steps));
   return { job: { ...job }, interrupt: false };
 }
 
@@ -200,15 +195,15 @@ export function getJob(id: string): JobSnapshot | null {
   return job ? { ...job } : null;
 }
 
-// 维护直接返回结果，不进作业历史；使用同一角色占用表，避免与启动、构建等并行。
+// 维护直接返回结果，不进作业历史，不能与任何作业并行。
 export async function withMaintenance<T>(role: string, operation: () => Promise<T>): Promise<T> {
-  if (store.activeByRole.has(role) || store.idleInterrupts.has(role)) {
+  if (store.maintenance.has(role) || [...store.jobs.values()].some((job) => job.role === role && !job.finishedAt)) {
     throw new Error("该工作台已有运行中的作业，请等待结束。");
   }
-  store.activeByRole.set(role, "maintenance");
+  store.maintenance.add(role);
   try {
     return await operation();
   } finally {
-    store.activeByRole.delete(role);
+    store.maintenance.delete(role);
   }
 }

@@ -26,7 +26,14 @@ test("机器人未就绪和未知时快捷邮箱保持禁用并显示原因", ()
   assert.equal(botCommandAvailability(null).enabled, false);
 });
 
-test("只有已确认就绪的机器人开放快捷邮箱", () => {
+test("交接中可收件不表示就绪，旧版就绪结果仍可发令", () => {
+  const bot = parseBotctlReadiness({ ready: false, can_receive: true, reason: "handoff" });
+  assert.deepEqual(bot, { ready: false, canReceive: true, reason: "handoff" });
+  assert.match(controllerStatus(bot), /交接中/);
+  assert.equal(botCommandAvailability(bot).enabled, true);
+  assert.match(botCommandAvailability(bot).message, /排队/);
+  assert.equal(botCommandAvailability({ ...bot, canReceive: false }).enabled, false);
+  assert.throws(() => parseBotctlReadiness({ ready: false, can_receive: "true", reason: null }), /格式无效/);
   assert.deepEqual(botCommandAvailability({ ready: true, reason: null }), {
     enabled: true,
     message: "机器人已就绪，可以发送快捷指令。",

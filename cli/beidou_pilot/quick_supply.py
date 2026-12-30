@@ -6,14 +6,11 @@ import uuid
 
 from .backend import Backend
 from .errors import ClientError, JsonObject
-from .bot_package import is_agent_executor, is_agent_manager
-from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe
+from .quick_mailbox import bot_mailbox, publish_quick_command, queued, require_receiver, quick_observe
 from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
 
 
 def quick_supply(backend: Backend) -> JsonObject:
-    from .cli import control
-
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
 
@@ -23,22 +20,18 @@ def quick_supply(backend: Backend) -> JsonObject:
         except ClientError as error:
             raise SupplySupervisorError(error.message, uncertain=True) from error
 
-    with control(backend, "quick supply"):
-        state, character = quick_observe(backend)
-        active = [
-            script for script in state.get("scripts", [])
-            if script["status"] == "running" and not is_agent_executor(script)
-        ]
-        if len(active) != 1 or not is_agent_manager(active[0]):
-            raise ClientError("input_busy", "没有唯一活动的机器人主控，未请求补给。")
-        created_ms = time.time_ns() // 1_000_000
-        request = SupplyRequest(request_id, "cli", created_ms, state["run_id"], state["instance_id"], character["id"])
-        supervisor = SupplySupervisor(backend.root, consume_slots=False, character_check=check_character)
-        try:
-            supervisor._validate_request(request)
-        except SupplySupervisorError as error:
-            raise ClientError("supply_identity", error.message) from error
-        publish_quick_command(queue, "supply", request_id, created_ms, active[0]["id"], character["id"])
+    state, character = quick_observe(backend, inbox_only=True)
+    receiver = require_receiver(state, character["id"])
+    created_ms = time.time_ns() // 1_000_000
+    request = SupplyRequest(request_id, "cli", created_ms, state["run_id"], state["instance_id"], character["id"])
+    supervisor = SupplySupervisor(backend.root, consume_slots=False, character_check=check_character)
+    try:
+        supervisor._validate_request(request)
+    except SupplySupervisorError as error:
+        raise ClientError("supply_identity", error.message) from error
+    publish_quick_command(queue, "supply", request_id, created_ms, receiver["id"], character["id"])
+    if not state["ready"] or receiver["status"] == "completed":
+        return queued(request_id)
 
     print("补给请求已提交，等待本轮补给结果。", file=sys.stderr, flush=True)
     try:

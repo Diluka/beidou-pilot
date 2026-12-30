@@ -180,15 +180,17 @@ local function send(id, kind, fields)
 end
 send("while-blocked", "hunt")
 assert(manager.step(ctx, state) and active.kind == "maintenance" and not next(state.sessions))
-local denied = assert(io.open(root .. "/queue/rejected/while-blocked"))
-assert(denied:read("l") == "rejected=window_blocked")
-denied:close()
-assert(os.remove(root .. "/queue/rejected/while-blocked"))
+assert(state.pending_command.id == "while-blocked" and not state.active_request)
+assert(not io.open(root .. "/queue/done/while-blocked") and not io.open(root .. "/queue/rejected/while-blocked"))
 send("stop-blocked", "stop")
 assert(manager.step(ctx, state) and active.kind == "maintenance" and not state.active_request)
+local denied = assert(io.open(root .. "/queue/rejected/while-blocked"))
+assert(denied:read("l") == "rejected=superseded")
+denied:close()
+assert(os.remove(root .. "/queue/rejected/while-blocked"))
 assert(os.remove(root .. "/queue/done/stop-blocked"))
 ctx.game.shop = nil
-assert(manager.step(ctx, state) and active.kind == "idle" and state.hunt.reason == "cancelled")
+assert(manager.step(ctx, state) and active.kind == "idle" and not state.pending_command)
 now = now + 301
 restore_blocked()
 ctx.game.world.scene_generation, ctx.game.shop = 6, nil
@@ -298,8 +300,11 @@ for _, service in ipairs({"reward", "teleport"}) do
     assert(os.remove(root .. "/queue/rejected/" .. old))
     ctx.tick.time = ctx.tick.time + 1
     local id = "after-" .. service
-    send(id, "move", "session_id=" .. ctx.tick.script_id .. "\ncharacter_id=12\nmove_kind=point\ntarget=next\n")
+    ctx.handoff_from = service == "reward" and "predecessor" or nil
+    send(id, "move", "session_id=" .. (ctx.handoff_from or ctx.tick.script_id) .. "\ncharacter_id=12\n"
+        .. "map_id=104000000\nscene_generation=6\nmove_kind=point\ntarget=next\n")
     assert(manager.step(ctx, state) == true and active.request_id == id)
+    ctx.handoff_from = nil
     child.tick.time = ctx.tick.time
     assert(scheduler.main(child) == true and facts["agent.goal.status"].value.state == "active")
     assert(facts["agent.goal.status"].value.request_id == id and not next(stops))

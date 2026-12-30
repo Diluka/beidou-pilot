@@ -31,7 +31,7 @@ class QuickHuntTests(unittest.TestCase):
             "run_id": "run",
             "ready": True,
             "character": {"id": 7},
-            "map_id": 100,
+            "map_id": 100, "scene_generation": 4,
         }
         self.observed = dict(self.state, native_values_valid=True, map_checksum_valid=True)
         self.backend = SimpleNamespace(
@@ -68,7 +68,8 @@ class QuickHuntTests(unittest.TestCase):
                 "id": result["request_id"],
                 "source": "cli",
                 "created_ms": "123",
-                "ttl": "15",
+                "ttl": "300",
+                "scene_generation": "4",
                 "session_id": "session",
                 "character_id": "7",
                 "map_id": "100",
@@ -170,6 +171,7 @@ class QuickHuntTests(unittest.TestCase):
             {"run_id": "other"},
             {"character": {"id": 8}},
             {"map_id": 101},
+            {"scene_generation": 5},
             {"scripts": [dict(self.manager, id="other")]},
             {"scripts": [self.manager, self.manager]},
         ]:
@@ -196,7 +198,18 @@ class QuickHuntTests(unittest.TestCase):
             self.submit("--area-skill-id", "2001005", refusal="skill_kind_mismatch")
         self.assertEqual("skill_kind_mismatch", error.exception.code)
 
+    def test_handoff_between_samples_keeps_original_receiver_and_scene(self):
+        previous = dict(self.manager, status="completed", control_released=True, reason="script_returned",
+                        return_reason="agent_handoff", return_value={"done": True, "command_handoff": True,
+                                                                     "character_id": 7})
+        new = dict(self.manager, id="replacement")
+        result = self.submit(final=dict(self.state, scripts=[previous, new]))
+        self.assertEqual(result["status"], "queued")
+        fields = dict(line.split("=", 1) for line in (self.queue / "slot1.cmd").read_text().splitlines())
+        self.assertEqual((fields["id"], fields["session_id"], fields["scene_generation"]),
+                         (result["request_id"], "session", "4"))
+
     def test_timeout_is_not_acceptance(self):
-        with self.assertRaisesRegex(ClientError, "不要重复提交") as error:
-            self.submit(timeout=True)
-        self.assertEqual("hunt_not_confirmed", error.exception.code)
+        result = self.submit(timeout=True)
+        self.assertEqual(result["status"], "queued")
+        self.assertIn(result["request_id"], (self.queue / "slot1.cmd").read_text())

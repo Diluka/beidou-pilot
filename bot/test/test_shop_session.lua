@@ -37,7 +37,7 @@ local function fixture()
             equipped={{slot=-11,item_id=1452002}},items=stock},
         shop={status="ok",open=true,npc_id=11,busy=false,buy_tab_index=tab,window={instance_ref=ref},
             unavailable={},buy_items=rows},
-        player={status=function() return {slots={transaction=feedback}} end,
+        player={status=function() return {slots={transaction=feedback,item={}}} end,
             stop=function(scope) assert(scope=="owned"); feedback={} end}}
     ctx.game=g
     g.player.shop_trade=function(op)
@@ -196,6 +196,76 @@ for _,change in ipairs({"window","actor","scene","quantity","wallet","cancel","p
         "未决交易不能触发自动补给而打断正在进行的目标")
     assert(restart.trade_error=="trade_unconfirmed" and maintenance.start(restart,"supply","again"))
     assert(maintenance.step(restart,ctx).status=="trade_unconfirmed" and #orders==1)
+end
+
+-- 新指令与成交反馈交错：只等在途一笔，关店时带走最后意图，空档里的新件仍可替换它。
+local manager = require("lib.agent.manager")
+for _, scenario in ipairs({"follow", "stop", "replace", "late-stop", "unknown"}) do
+    configure("target_job=112\nmanage_rewards=0\nmanage_pet=0\nmanage_equip=0\n")
+    local w,ctx,orders,step,dispatch=fixture()
+    local g=ctx.game
+    g.character.name,g.character.job,g.character.level,g.character.x,g.character.y="Bot",112,120,10,15
+    g.scene={players_complete=true,players={{name="Alice",character_id=21,x=210,y=15},
+        {name="Bob",character_id=22,x=230,y=15}}}
+    w.job.previous={kind="follow",target="Old",character_id=42,request_id="old-command"}
+    assert(not step() and #orders==1)
+    dispatch(3)
+    local state=manager.new()
+    state.maintenance=w
+    local inbox,replies,facts={},{},{}
+    ctx.chat={poll=function() local batch=inbox; inbox={}; return batch end,
+        whisper=function(_,line) replies[#replies+1]=line; return true end}
+    ctx.shared={publish=function(k,v) facts[k]=v; return true end,read=function() end}
+    ctx.plugin_root,ctx.plugin_package_root="bot","bot"
+    ctx.plugins={start=function(id) return id end}
+    ctx.events={publish=function() end}
+    ctx.tick.session_status=function() return {status="running",control_released=true} end
+    local function tick(text,dt)
+        ctx.tick.time=ctx.tick.time+(dt or 0.1)
+        if text then
+            inbox[1]={id=scenario..ctx.tick.time,text=text,bytes=#text,channel="whisper",sender="Alice",
+                created_ms=math.floor(ctx.tick.time*1000)}
+        end
+        return assert(manager.step(ctx,state))
+    end
+    tick("#跟随")
+    assert(not state.active_request and not w.job.previous and maintenance.trading(w) and #replies==0)
+    table.remove(g.inventory.items,5)
+    tick(scenario=="stop" and "#停止" or nil)
+    assert(maintenance.trading(w) and #orders==1)
+    if scenario=="unknown" then
+        tick(nil,2.1)
+        assert(w.trade_error=="trade_unconfirmed" and not w.job and #orders==1)
+        tick()
+        assert(not state.active_request and #replies==0)
+        g.shop.open=false
+        tick()
+        assert(state.active_request.target=="Alice" and #orders==1 and #replies==1)
+    else
+        g.character.mesos=9600
+        tick(scenario=="replace" and "#停止" or nil)
+        assert(not w.trade_fence and w.job.sold==200 and #orders==1)
+        tick(scenario=="replace" and "#跟随 Bob" or nil)
+        local request=tick()
+        assert(request.operation.kind=="shop_close" and not request.resume.previous and #orders==1)
+        assert((request.resume.pending_chat~=nil)==(scenario~="stop"))
+        ctx.agent_resume={previous_session="shop",character_id=42,operation=request.operation,resume=request.resume,
+            result={ok=true,map_id=100,scene_generation=7}}
+        ctx.handoff_from,ctx.tick.script_id="shop","next"
+        state,ctx.state=manager.new(),{bot_root=root}
+        g.shop.open=false
+        tick(scenario=="late-stop" and "#停止" or nil)
+        assert(not state.active_request and not state.maintenance.job)
+        assert(state.maintenance.report.supply=="superseded")
+        tick()
+        if scenario=="stop" or scenario=="late-stop" then
+            assert(not state.active_request and #replies==2 and replies[2]:find("停止请求已受理"))
+        else
+            assert(state.active_request.target==(scenario=="replace" and "Bob" or "Alice"))
+            assert(#replies==(scenario=="replace" and 3 or 1) and replies[#replies]:find("跟随请求已受理"))
+        end
+        assert(#orders==1 and not state.pending_command)
+    end
 end
 os.remove(path)
 os.remove(root .. "/config.conf")

@@ -145,7 +145,7 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
     if (request.target) args.push("--target", request.target);
     return {
       label: `${role.id} 机器人 ${request.kind}`,
-      steps: [{ program: botctlProgram(), arguments: args, display: `botctl ${args.join(" ")}`, timeoutMs: 10_000 }],
+      steps: [{ program: botctlProgram(), arguments: args, display: `botctl ${args.join(" ")}`, timeoutMs: 10_000, quickReceipt: true }],
     };
   }
   if (request.action === "move") {

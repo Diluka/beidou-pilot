@@ -652,25 +652,7 @@ local function handle_move(context, state, command, now)
     accept_command(context, command)
 end
 
--- 邮箱里的地图和角色来自提交时的现场。受理前再核对，旧选择不能抢占新地图的任务。
-local function battle_world(context, command)
-    local world = world_module.observe(context)
-    if not world or not world.ready or not world.character or not world.character.id or not world.map_id then
-        return nil, "world_unavailable"
-    end
-    if command.session_id and command.session_id ~= context.tick.script_id then
-        return nil, "session_changed"
-    end
-    if command.character_id and tonumber(command.character_id) ~= world.character.id then
-        return nil, "character_changed"
-    end
-    if command.map_id and tonumber(command.map_id) ~= world.map_id then return nil, "map_changed" end
-    return world
-end
-
-local function handle_combat(context, state, command, now)
-    local world, why = battle_world(context, command)
-    if not world then return reject_command(context, command, why) end
+local function handle_combat(context, state, command, now, world)
     local mode = command.mode or "area_continuous"
     local request_id = command.id
     local epoch = now * 1000
@@ -726,6 +708,14 @@ local function cancel_goal(context, state, request)
     }, REQUEST_TTL_MS, "role")
 end
 
+local function discard_previous(state, job, reason)
+    local previous = job.previous
+    if previous and previous.kind ~= "hunt" and previous.kind ~= "follow" then
+        state.pending_moves[previous.request_id] = {command_id = previous.command_id, result_reason = reason}
+    end
+    job.previous = nil
+end
+
 cancel_active = function(context, state, reason)
     if state.kpq or state.kpq_candidate and reason ~= "kpq_entered" then kpq.stop(context, state, reason) end
     state.return_hunt = nil
@@ -733,7 +723,7 @@ cancel_active = function(context, state, reason)
         state.maintenance.pet.reason, state.maintenance.report.pet = "cancelled", "cancelled"
     end
     if state.maintenance and state.maintenance.feeding then maintenance.cancel_feed(state.maintenance, context) end
-    if state.maintenance and state.maintenance.job then
+    if state.maintenance and state.maintenance.job and not state.maintenance.job.interrupt then
         local job = state.maintenance.job
         if job.kind == "supply" then
             io_module.event(context, "agent/supply", {status = reason or "cancelled", request_id = job.id})
@@ -742,11 +732,7 @@ cancel_active = function(context, state, reason)
         elseif job.id then
             state.pending_moves[job.id] = {result_reason = reason or "cancelled"}
         end
-        if job.previous and job.previous.kind ~= "hunt" and job.previous.kind ~= "follow" then
-            state.pending_moves[job.previous.request_id] = {
-                command_id = job.previous.command_id, result_reason = reason or "cancelled",
-            }
-        end
+        discard_previous(state, job, reason or "cancelled")
         maintenance.cancel(state.maintenance, context)
     end
     local request = state.active_request
@@ -772,9 +758,7 @@ local function publish_hunt(context, state, request)
     publish_request(context, state, request)
 end
 
-local function handle_hunt(context, state, command)
-    local world, reason = battle_world(context, command)
-    if not world then return reject_command(context, command, reason) end
+local function handle_hunt(context, state, command, world)
     if not world.scene_generation then return reject_command(context, command, "world_unavailable") end
     local c = world.character
     local floor = tonumber(command.hp_floor) or 0.3
@@ -853,15 +837,9 @@ local function disabled_reason(root, command, state)
     end
 end
 
-local function handle_command(context, state, command, now)
+local function handle_command(context, state, command, now, world)
     if command.kind == "revive" then
         local actor, plan = context.game.character, state.condition
-        if command.session_id and command.session_id ~= context.tick.script_id then
-            return reject_command(context, command, "session_changed")
-        end
-        if command.character_id and tonumber(command.character_id) ~= actor.id then
-            return reject_command(context, command, "character_changed")
-        end
         if actor.id ~= plan.actor or not context.game.world.ready or actor.hp == nil then
             return reject_command(context, command, "character_unavailable")
         end
@@ -905,14 +883,8 @@ local function handle_command(context, state, command, now)
     if command.kind == "supply" or (command.kind == "move" and command.move_kind == "map") then
         local worker = state.maintenance
         if not worker then return reject_command(context, command, "agent_maintenance_unavailable") end
-        local actor, world = context.game.character, context.game.world
-        if not world.ready or (command.session_id and command.session_id ~= context.tick.script_id)
-            or (command.character_id and tonumber(command.character_id) ~= actor.id) then
-            return reject_command(context, command, "identity_changed")
-        end
         if command.kind == "supply" then
             local active = worker.job and worker.job.kind == "supply"
-            if active and worker.job.id then return reject_command(context, command, "supply_busy") end
             if not active and not maintenance.can_supply(worker) then
                 return reject_command(context, command, "supply_catalog_unavailable")
             end
@@ -920,6 +892,10 @@ local function handle_command(context, state, command, now)
                 return reject_command(context, command, "supply_slot_unavailable")
             end
             if active then
+                if worker.job.id then
+                    io_module.event(context, "agent/supply", {status = "superseded", request_id = worker.job.id})
+                end
+                discard_previous(state, worker.job, "superseded")
                 worker.job.id, worker.job.manual_only = command.id, nil
                 return accept_command(context, command)
             end
@@ -929,43 +905,65 @@ local function handle_command(context, state, command, now)
         maintenance.start(worker, command.kind, command.id, tonumber(command.target))
         return accept_command(context, command)
     end
-    if command.kind == "hunt" then return handle_hunt(context, state, command) end
+    if command.kind == "hunt" then return handle_hunt(context, state, command, world) end
     if command.kind == "move" then return handle_move(context, state, command, now) end
-    if command.kind == "combat" then return handle_combat(context, state, command, now) end
+    if command.kind == "combat" then return handle_combat(context, state, command, now, world) end
     reject_command(context, command, "unsupported_in_agent_framework")
 end
 
-local function poll_commands(context, state, now)
-    local commands = io_module.poll(context, now)
+local function poll_commands(context, state, now, world)
+    local commands = io_module.poll(context, now, state.resume_id)
+    state.resume_id = nil
+    local pending = state.pending_command
+    if pending then table.insert(commands, 1, pending) end
     chat.poll(context, state, commands)
-    -- 同一拍先选出最新的控制意图，避免先启动旧目标（尤其是补给）再立即撤销。
-    -- 毫秒相同按收件顺序；查询和复活独立处理，格式错误不替换目标。
+    -- 暂存件排在本拍新件之前。毫秒相同按收件顺序；查询和复活独立处理。
+    local actor = world.character and world.character.id
+    local ready = world.ready and actor and world.map_id
+    local worker = state.maintenance
+    local job = worker and worker.job
+    local shopping = job and job.kind == "supply" and (worker.shop_identity or job.interrupt
+        or worker.receipt and worker.receipt.operation.kind:match("^shop_"))
+    local blocked = not ready or state.rewards.window_blocked or state.recovery
     local latest
     for _, command in ipairs(commands) do
-        -- 未授权的命令不能挤掉同一拍合法的停止指令。
+        -- 先核对来源，再参与替换。只允许同角色本次明确交还的直接前驱。
         local invalid = command._ok and disabled_reason(bot_root(context), command, state)
-        -- 交接前写入的旧移动不能在新主控中抢掉本拍指令或重新起步。
-        if command._ok and not invalid and command.kind == "move" and command.move_kind ~= "map" then
-            local _, reason = battle_world(context, command)
-            invalid = reason
-        end
-        if command._ok and not invalid and command.kind == "follow" then
-            invalid = follow.validate(context, command.target)
-        end
-        if command._ok and not invalid and command.kind == "kpq" then
-            invalid = kpq.signup(context, state)
+        if command._ok and not invalid then
+            if command.session_id and command.session_id ~= context.tick.script_id
+                and (command.session_id ~= context.handoff_from or not command.character_id) then
+                invalid = "session_changed"
+            elseif command.character_id and tonumber(command.character_id) ~= state.condition.actor
+                or ready and actor ~= state.condition.actor then
+                invalid = "character_changed"
+            elseif ready and command.map_id and tonumber(command.map_id) ~= world.map_id then
+                invalid = "map_changed"
+            elseif ready and command.scene_generation and tonumber(command.scene_generation) ~= world.scene_generation then
+                invalid = "scene_changed"
+            elseif command.sender and not config.enabled(bot_root(context), "chat") then
+                invalid = "chat_disabled"
+            elseif command.kind == "follow" then
+                invalid = follow.validate(context, command.target)
+                if invalid == "character_unavailable" and not ready then invalid = nil end
+            elseif command.kind == "kpq" and ready and not shopping then
+                invalid = kpq.signup(context, state)
+            end
         end
         if command._ok and not invalid and state.kpq_inside then invalid = kpq.exit_reason(context, command) end
+        local stop_command = command.kind == "stop" or command.kind == "stay"
         if not command._ok then
             if not command._skip_receipt then receipts.offer(context, command) end
         elseif invalid then
             reject_command(context, command, invalid)
         elseif command.kind == "status" or command.kind == "revive" then
-            handle_command(context, state, command, now)
-        elseif (state.rewards.window_blocked or state.recovery) and command.kind ~= "stop" and command.kind ~= "stay"
-            and not (state.recovery and state.recovery.can_close and (command.kind == "follow" or command.kind == "hunt")) then
-            -- 窗口前不能受理的指令不能把同拍的停止挤掉。
-            reject_command(context, command, "window_blocked")
+            handle_command(context, state, command, now, world)
+        elseif state.stopped_at and command.created_ms and command.created_ms < state.stopped_at then
+            reject_command(context, command, "superseded")
+        elseif stop_command then
+            if latest then reject_command(context, latest, "superseded") end
+            latest = command
+        elseif latest and (latest.kind == "stop" or latest.kind == "stay") then
+            reject_command(context, command, "superseded")
         elseif not latest or (command.created_ms or 0) >= (latest.created_ms or 0) then
             if latest then reject_command(context, latest, "superseded") end
             latest = command
@@ -973,7 +971,26 @@ local function poll_commands(context, state, now)
             reject_command(context, command, "superseded")
         end
     end
-    if latest then handle_command(context, state, latest, now) end
+    state.pending_command, context.state.pending_command_id = nil, nil
+    if not blocked and not shopping then state.stopped_at = nil end
+    if not latest then return end
+    local stop = latest.kind == "stop" or latest.kind == "stay"
+    -- 停止当拍生效；窗口或交易期间迟到的旧件不能让已撤目标重新起步。
+    if stop and (blocked or shopping) then state.stopped_at = latest.created_ms end
+    if shopping and latest.kind ~= "supply" and not job.interrupt then
+        -- 只撤旧目标，不扔掉已派发的交易和核对本店所需的身份。
+        job.interrupt = stop and "cancelled" or "superseded"
+        discard_previous(state, job, job.interrupt)
+    end
+    if not stop and (blocked or job and job.interrupt) then
+        if latest ~= pending then
+            cancel_active(context, state, "superseded")
+            context.state.force_publish = true
+        end
+        state.pending_command, context.state.pending_command_id = latest, latest.id
+    else
+        handle_command(context, state, latest, now, world)
+    end
 end
 
 local function read_status(context, state)
@@ -1030,7 +1047,7 @@ local function publish_active_request(context, state)
     if not request and refuge and worker and worker.pet_window and maintenance.allowed(worker) then
         request = worker.pet_window.request
     end
-    if state.rewards.window_blocked or state.recovery or state.kpq then
+    if state.rewards.window_blocked or state.recovery or state.kpq or state.pending_command then
         request = {kind = "maintenance"}
     elseif not request then
         request = refuge and not state.kpq_inside and not (worker and worker.job)
@@ -1159,6 +1176,13 @@ function M.step(context, state)
     end
     if context.agent_maintenance and not state.maintenance then
         state.maintenance = maintenance.new(context)
+        local receipt = state.maintenance.receipt
+        if receipt and receipt.operation.kind == "shop_close" and receipt.previous_session == context.handoff_from
+            and context.handoff_from and receipt.character_id == world.character.id then
+            state.resume_id, state.pending_command = receipt.resume.pending_id, receipt.resume.pending_chat
+            state.stopped_at = receipt.resume.stopped_at
+            receipt.resume.pending_id, receipt.resume.pending_chat = nil, nil
+        end
         state.maintenance.report.handoff_idle = idle
         local reason = state.rewards.pet_reason or state.profession.pet_reason
         if reason then state.maintenance.pet.done, state.maintenance.pet.reason = true, reason end
@@ -1225,7 +1249,10 @@ function M.step(context, state)
     end
     local reward, window = state.rewards, state.rewards.check_window
     -- 传送失败没有恢复收据；两种故障待命都要防止残窗或迟到的脚本中心被当成空闲现场。
-    if window or reward.window_blocked or (idle and not state.active_request and not job) then
+    local shop = context.game.shop
+    local foreign_shop = shop and shop.open and not (worker and (worker.shop_identity or worker.receipt))
+    if window or reward.window_blocked or foreign_shop or not worker and not state.kpq and rewards.window_open(context.game)
+        or (idle and not state.active_request and not job) then
         if window and reward.resume and state.active_request == reward.resume and world.ready and actor
             and (world.map_id ~= window.map or world.scene_generation ~= window.generation
             or actor.id ~= reward.character_id) then
@@ -1272,10 +1299,10 @@ function M.step(context, state)
         finish_pending(context, state, status)
         status = nil
     end
-    poll_commands(context, state, now)
+    poll_commands(context, state, now, world)
     update_targets(context, state, world)
     if state.recovery or idle and (reward.window_blocked or plan.dead) then supervise(context, state, world, now) end
-    if reward.window_blocked or state.recovery then
+    if reward.window_blocked or state.recovery or state.pending_command and not (worker and worker.job) then
         -- 遗留窗口不占用外部目标。执行体放键、暂停计时，收件后只保留最新意图。
         if state.follow then follow.withdraw(state.follow) end -- 不能沿用远控期间过期的找人结果。
         condition.withdraw(plan, context) -- 迟到的窗口也要撤下本会话上一拍的用药或技能输入。
@@ -1314,6 +1341,16 @@ function M.step(context, state)
         return true
     end
     if worker and worker.handoff then
+        -- 交接只带走新意图。旧移动的终态须在交出主控前按原命令号写完。
+        for id, move in pairs(state.pending_moves) do
+            if move.result_reason ~= nil then finish_pending(context, state, {request_id = id}) end
+        end
+        if worker.job and worker.job.interrupt then
+            local pending = state.pending_command
+            worker.job.pending_chat = pending and pending.sender and pending or nil
+            worker.job.pending_id = pending and not pending.sender and pending.id or nil
+            worker.job.stopped_at = state.stopped_at
+        end
         coordination.step(context, state, world, now)
         sampling.step(context, state, world, true, "maintenance")
         if #receipts.pending(context) > 0 or context.state.force_publish then
@@ -1323,6 +1360,13 @@ function M.step(context, state)
         local result = maintenance.release(worker, context, state.sessions)
         if result and result.done then return result end
         handle_maintenance(context, state, result)
+        return true
+    end
+    if worker and worker.job and worker.job.interrupt then
+        -- 只推进原单的核对与关店；不让新意图触发换装、自动补给或下一笔交易。
+        handle_maintenance(context, state, maintenance.step(worker, context, status))
+        publish_active_request(context, state)
+        io_module.publish(context, world, now)
         return true
     end
     finish_pending(context, state, status)

@@ -6,7 +6,7 @@ import { formFixture, nodes } from "./form-fixture.mjs";
 const endpoint = "/api/workbenches/dev/probe";
 const quick = { runId: "run1", instanceId: "client1", characterId: 22, mapId: 100, hp: 0 };
 
-async function dashboard(t, bot = { ready: true, reason: null }, targets = null) {
+async function dashboard(t, bot = { ready: true, reason: null }, targets = null, job = { status: "succeeded" }) {
   const page = formFixture("dashboard");
   const requests = [];
   let current = quick;
@@ -16,8 +16,8 @@ async function dashboard(t, bot = { ready: true, reason: null }, targets = null)
     const body = {
       "/api/session": { authenticated: true, configured: true },
       "/api/workbenches": { workbenches: [{ id: "dev/probe", environment: "dev", name: "probe", running: true, containerId: "1" }] },
-      [`${endpoint}/status`]: { quick: current, bot, targets },
-      [`${endpoint}/actions`]: { job: { role: "dev/probe", action: request?.action, status: "succeeded" } },
+      [`${endpoint}/status`]: { quick: current, bot: { ...bot }, targets },
+      [`${endpoint}/actions`]: { job: { role: "dev/probe", action: request?.action, ...job } },
       [`${endpoint}/quests`]: { quests: { available: [{ id: 123, name: "入门" }], accepted: [{ id: 456, name: "修炼" }], incomplete: false } },
     }[url];
     return { ok: !!body, json: async () => body };
@@ -100,6 +100,29 @@ test("无法确认脚本占用时，快捷区仅保留停止并提示核对", as
     assert.match(JSON.stringify(panel), /无法确认脚本占用/);
     assert.deepEqual(nodes(panel, "button").map(({ props }) => [props.children, props.disabled]), [["停止", false]]);
   }
+});
+
+test("交接时可补给，等待补给回执期间可跟随和停止，排队不显示停止成功", async t => {
+  const job = { id: "s", status: "running" };
+  const page = await dashboard(t, { ready: false, canReceive: true, reason: "handoff" }, null, job);
+  page.click("补给");
+  page.click("开始补给");
+  await setImmediate();
+  assert.deepEqual(page.requests.splice(0), [`${endpoint}/status`, [`${endpoint}/actions`, { action: "supply" }]]);
+  page.click("机器人");
+  nodes(page.render(), "input").find(node => node.props["aria-label"] === "跟随目标").props.onChange({ target: { value: "owner" } });
+  const disabled = label => nodes(page.render(), "button").find(node => node.props.children === label).props.disabled;
+  assert.equal(disabled("退出客户端"), true);
+  assert.equal(disabled("跟随"), false);
+  page.click("跟随");
+  await setImmediate();
+  assert.deepEqual(page.requests.splice(0), [[`${endpoint}/actions`, { action: "bot", kind: "follow", target: "owner" }]]);
+  Object.assign(job, { id: "i", status: "deferred", resultMessage: "等待主控接收。" });
+  page.click("停止");
+  await setImmediate();
+  const view = JSON.stringify(page.render());
+  assert.match(view, /停止请求已排队/);
+  assert.doesNotMatch(view, /待命成功|已停止/);
 });
 
 test("主控在补给前失去就绪状态时不投递，仍允许查询任务", async (t) => {

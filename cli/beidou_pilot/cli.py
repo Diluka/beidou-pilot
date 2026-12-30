@@ -691,6 +691,10 @@ def start_default_bot(
         extra["advance_resume"] = json.loads(resume)
     if resume := os.environ.get("BEIDOU_REWARD_RESUME"):
         extra["reward_resume"] = json.loads(resume)
+    # 同一轮主控的消息由交接前驱传递，不从桥上最后一个脚本或历史聊天猜测归属。
+    if predecessor := os.environ.get("BEIDOU_HANDOFF_FROM"):
+        if any(key in extra for key in ("agent_resume", "advance_resume", "reward_resume", "handoff_idle")):
+            extra["handoff_from"] = predecessor
     try:
         report = launch_script(
             bridge,
@@ -1021,6 +1025,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 raise ClientError("usage", "script status不接收脚本文件。")
             from .bridge import BridgeClient
             from .bridge import script_by_id
+            from .quick_mailbox import command_receiver
 
             bridge = BridgeClient(backend.root, backend.name, backend.instance)
             state = bridge.snapshot()
@@ -1033,9 +1038,18 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                     raise ClientError(
                         "script_session_mismatch", "当前原生状态没有指定脚本会话。", {"script_id": args.session}
                     )
+            actor = state.get("character")
+            character_id = None
+            if actor and actor["id"] == backend.runtime.character_id and state["run_id"] == backend.runtime.run_id:
+                character_id = actor["id"]
+            receiver = command_receiver(state, character_id) if character_id else None
             report: JsonObject = {
                 "source": "client-native-bridge",
                 "supported": "scripts" in state,
+                "ready": state["ready"],
+                "map_id": state.get("map_id"),
+                "character_id": character_id,
+                "command_session_id": receiver["id"] if receiver else None,
                 "instance_id": state["instance_id"],
                 "run_id": state["run_id"],
                 "scene_generation": state.get("scene_generation"),

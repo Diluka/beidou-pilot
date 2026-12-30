@@ -13,8 +13,9 @@ const destinations: { kind: Extract<MoveKind, "map" | "npc" | "point">; label: s
 type Catalog = { state: "idle" | "loading" | "error" } | { state: "ready"; maps: MapOption[] };
 const resultLimit = 50;
 
-export default function DestinationForm({ disabled, run }: {
+export default function DestinationForm({ disabled, mapOnly = false, run }: {
   disabled: boolean;
+  mapOnly?: boolean;
   run: (kind: MoveKind, target: string) => void;
 }) {
   const [destination, setDestination] = useState(destinations[0]);
@@ -80,7 +81,7 @@ export default function DestinationForm({ disabled, run }: {
           setComposing(false);
         }
       }}>
-        {destinations.map(({ kind, label }) => <option key={kind} value={kind}>{label}</option>)}
+        {destinations.map(({ kind, label }) => <option key={kind} value={kind} disabled={mapOnly && kind !== "map"}>{label}</option>)}
       </select>
       <input aria-label="移动目的地" placeholder={destination.placeholder} value={target} disabled={disabled}
         maxLength={64} autoComplete="off" spellCheck={false}

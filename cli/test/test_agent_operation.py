@@ -106,6 +106,7 @@ class AgentOperationCase(unittest.TestCase):
         if args in (["shop", "read", "--no-names"], ["shop", "read", "--no-names", "--include-recharges"]):
             return {"ok": True, "data": self.shop}
         if args == ["script", "start"]:
+            self.assertEqual(os.environ["BEIDOU_HANDOFF_FROM"], SESSION)
             if idle := os.environ.get("BEIDOU_HANDOFF_IDLE"):
                 self.assertNotIn("BEIDOU_AGENT_RESUME", os.environ)
                 self.idle.append(idle)

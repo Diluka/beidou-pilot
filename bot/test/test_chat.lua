@@ -99,8 +99,8 @@ assert(tick():find("停止请求已受理") and not state.active_request)
 assert(read("queue/rejected/old") == "rejected=superseded\n")
 write("queue/slot2.cmd", "id=new\nsource=web\nkind=hunt\ncreated_ms=2001\nttl=0\n")
 message("#stop", "Bob", "party", 2000)
-assert(tick():find("Bob:停止未完成：已被更新的指令替换"))
-assert(state.active_request.request_id == "new" and read("queue/done/new") == "ok\n")
+assert(tick():find("Bob:停止请求已受理"))
+assert(not state.active_request and read("queue/rejected/new") == "rejected=superseded\n")
 message("#hunt")
 message("#停下")
 assert(tick():find("已被更新") and not state.active_request and facts["agent.goal.request"].kind == "idle")
@@ -111,6 +111,20 @@ local scene, world = context.game.scene, context.game.world
 local alice = {name="Alice", character_id=7, x=110, y=2}
 local bob = {name="Bob", character_id=8, x=210, y=2}
 scene.players, scene.players_complete = {alice, bob}, true
+-- 无法确认能安全点击的残窗只暂停执行，先收下跟随；停止当拍撤销，迟到的旧件不能复活它。
+context.game.dialog = {registered_talk_dialog_open=true}
+message("#跟随", "Alice", "party", 3000)
+assert(tick() == "" and not state.follow)
+message("#停止", "Bob", "party", 3002)
+local cancelled = tick()
+assert(cancelled:find("Alice:跟随未完成：已被更新") and cancelled:find("Bob:停止请求已受理"))
+message("#跟随", "Alice", "whisper", 3001)
+assert(tick():find("已被更新") and not state.pending_command)
+message("#跟随", "Bob", "whisper", 3003)
+assert(tick() == "" and not state.follow)
+context.game.dialog = nil
+assert(tick() == "Bob:跟随请求已受理：Bob" and state.follow.leg.target_id == 8)
+assert(tick() == "")
 message("#跟随")
 assert(tick() == "Alice:跟随请求已受理：Alice")
 local first = facts["agent.goal.request"]
@@ -283,15 +297,17 @@ assert(tick() == "Alice:复活成功" and tick() == "" and revives == 1)
 local maintenance = require("lib.agent.maintenance")
 state.maintenance = maintenance.new(context)
 local worker = state.maintenance
-worker.job = {kind="supply", child=true}
+worker.job = {kind="supply", child=true, previous={kind="follow",target="Old"}}
 worker.child = {request_id="supply-leg"}
 message("#补给", "Bob", "party", 1800000000123)
-assert(tick() == "Bob:补给请求已受理")
+assert(tick() == "Bob:补给请求已受理" and not worker.job.previous)
 local supply = read("supply/slot1.request")
 assert(supply:find("id=" .. worker.job.id .. "\nsender=Bob\n",1,true))
 assert(supply:find("instance_id=test-instance\ncreated_ms=1800000000123\nrun_id=chat-test\n",1,true))
+local first_supply = worker.job.id
 message("#补给")
-assert(tick():find("其他补给请求") and not io.open(root.."/supply/slot2.request"))
+assert(tick():find("补给请求已受理") and worker.job.id ~= first_supply)
+assert(read("supply/slot2.request"):find("id=" .. worker.job.id .. "\nsender=Alice\n", 1, true))
 
 -- 启动时不需要目标职业；运行中的权限变化同时约束三种指令来源，不能重启主控。
 local limited = "manage_ap=0\nmanage_sp=0\nmanage_advance=0\nmanage_rewards=0\nmanage_refuge=0\n"

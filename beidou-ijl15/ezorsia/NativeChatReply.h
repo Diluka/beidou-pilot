@@ -10,7 +10,7 @@
 namespace BeiDouBridge {
 namespace NativeChatReply {
 
-// Only messages received during the current tick reader's lifetime are visible.
+// TickRuntime keeps reception open across an explicit handoff and drops unmatched batches.
 class Inbox {
 public:
     enum class Delivery { Ignored, Queued, DroppedOldest };

@@ -3,14 +3,10 @@ import test from "node:test";
 import { currentGoal, parseMoveTargets, parsedMoveTargets, quickContext } from "../lib/quick-actions.ts";
 import { formFixture, nodes } from "./form-fixture.mjs";
 
-const { render: form, reset } = formFixture("hunt-form");
+const { render, reset } = formFixture("hunt-form");
 const panel = formFixture("goal-panel");
 function resolve({ quick, targets, botReady, acceptedId, submittedRun, previousId }) {
   return currentGoal(quick, botReady ? targets : null, submittedRun === quick.runId ? acceptedId : undefined, previousId);
-}
-function render(props) {
-  const goal = resolve(props);
-  return form({ ...props, disabled: props.disabled || goal?.kind === "pending", huntBusy: goal?.kind === "hunt" });
 }
 function renderGoal(props) {
   return panel.render({ goal: resolve(props), ready: props.botReady });
@@ -181,6 +177,13 @@ test("未就绪、旧版、角色或地图不匹配时，不显示残留进度�
   }
 });
 
+test("交接期间无地图候选时不允许本图狩猎，等待地图状态恢复", () => {
+  reset();
+  const options = { ...props, handoff: true, targets: null, run: () => assert.fail("不应发起狩猎") };
+  assert.match(JSON.stringify(render(options)), /等待地图状态恢复/);
+  assert.doesNotMatch(JSON.stringify(render(options)), /开始全图狩猎/);
+});
+
 test("受理不代表出手；显示最新一轮的真实改道、战斗、等待、暂停与停止原因", () => {
   reset();
   const options = { ...props, acceptedId: "hunt1", submittedRun: "run", previousId: "older" };
@@ -196,7 +199,7 @@ test("受理不代表出手；显示最新一轮的真实改道、战斗、等�
     const text = JSON.stringify(renderGoal(old));
     assert.match(text, /已受理.*尚未读到进展/);
     assert.doesNotMatch(text, /暂停|已请求攻击|已停止/);
-    assert.equal(nodes(render(old), "button")[0].props.disabled, true);
+    assert.equal(nodes(render(old), "button")[0].props.disabled, false);
   }
   for (const [phase, reason, message] of [
     ["starting", "", /准备狩猎/],
@@ -226,8 +229,7 @@ test("受理不代表出手；显示最新一轮的真实改道、战斗、等�
     }
     const controls = JSON.stringify(render({ ...options, targets }));
     assert.doesNotMatch(controls, /已请求攻击|指令版本|平台 5/);
-    if (phase !== "stopped") assert.match(controls, /上方「停止」/);
-    else assert.match(controls, /开始全图狩猎/);
+    assert.match(controls, /开始全图狩猎/);
   }
   const other = renderGoal({ ...options, targets: parseMoveTargets({ ...scene, hunt: { ...progress, request_id: "hunt2" } }) });
   assert.match(JSON.stringify(other), /另一轮狩猎/);

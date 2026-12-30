@@ -353,6 +353,24 @@ commands = {{id = "again", kind = "stay", _ok = true}}
 manager.step(context, state)
 assert(published["agent.goal.request"].epoch == "again", "stop while idle restarts the delay")
 
+-- 同拍的停止拥有最高优先级；后件即使在执行阶段才判定无效，也不能吞掉停止。
+state.active_request = {kind = "hunt", request_id = "before-invalid-hunt", command_id = "before-invalid-hunt",
+    map_id = 1, scene_generation = 1, character_id = 42, hp_floor = 0.3, avoid_damage = true}
+actor.hp = 10
+commands = {
+    {id = "same-stop", kind = "stop", created_ms = 100, _ok = true},
+    {id = "same-invalid-hunt", kind = "hunt", created_ms = 100, hp_floor = "0.9", _ok = true},
+}
+manager.step(context, state)
+assert(not state.active_request and state.hunt.reason == "cancelled", "同拍停止必须撤销旧狩猎")
+local hunt_receipt
+for _, receipt in ipairs(receipts) do if receipt.id == "same-invalid-hunt" then hunt_receipt = receipt end end
+assert(not state.active_request and (not hunt_receipt or not hunt_receipt._ok), "无效狩猎不能恢复旧目标")
+local stop_receipt
+for _, receipt in ipairs(receipts) do if receipt.id == "same-stop" then stop_receipt = receipt end end
+assert(stop_receipt and stop_receipt._ok, "同拍停止不能被后件无效狩猎 superseded")
+actor.hp = 90
+
 -- 自动补给结束后，即便没有更换主控，也不能重用已取消的内部请求。
 local worker = require("lib.agent.maintenance")
 local original = worker.step

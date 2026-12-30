@@ -67,8 +67,8 @@ test("切换工作台时显示各自的作业与构建日志", () => {
 test("快捷指令按标签页组织：目的地输入、参照物移动、战斗及其它指令", () => {
   assert.match(dashboard, /botCommandAvailability\(selectedStatus\?\.bot \?\? null\)/);
   assert.match(dashboard, /window\.setTimeout\(\(\) => void poll\(\), 7_000\)/);
-  assert.match(dashboard, /botReady: botAvailability\.enabled/);
-  assert.match(dashboard, /<DestinationForm disabled=\{!availability\.move\}/);
+  assert.match(dashboard, /botReady: selectedStatus\?\.bot\.ready === true/);
+  assert.match(dashboard, /<DestinationForm disabled=\{!availability\.mapCommands/);
   assert.match(dashboard, /<MoveForm disabled=\{!availability\.move\}/);
   assert.match(dashboard, /<CombatForm disabled=\{!availability\.combat\}/);
   assert.match(dashboard, /id: "hunt", label: "狩猎"/);

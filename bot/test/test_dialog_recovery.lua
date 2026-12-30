@@ -67,7 +67,7 @@ assert(step(2).kind == "maintenance" and ctx.state.dialog_recovery.reason == "re
 assert(not protocol.active_time(ctx))
 command("second", "follow", "Bob")
 step(15)
-assert(state.active_request.target == "Bob" and #attempts == 0)
+assert(not state.active_request and state.pending_command.target == "Bob" and #attempts == 0)
 step(16)
 released = false
 step(17)
@@ -132,17 +132,21 @@ step(60); step(61); step(61.2); step(64); step(64.2); step(67); step(67.2)
 assert(#attempts == 5 and ctx.state.dialog_recovery.attempts == 3)
 command("late", "follow", "Alice")
 assert(step(90).kind == "maintenance" and #attempts == 5)
-assert(state.active_request.target == "Alice")
+assert(not state.active_request and state.pending_command.target == "Alice")
 game.dialog = closed
 assert(step(91).target == "Alice" and not state.rewards.window_blocked)
 assert(ctx.state.dialog_recovery.phase == "closed")
 
--- 交接待命不启动探索说明流程；窗口不可受理的移动不能覆盖前一个停止。
+-- 交接待命不启动探索说明流程；停止优先，后续被窗口阻挡的移动不能覆盖它。
 game.dialog = dialog("0xFF", 9000066)
 game.dialog.script_dialog_open, game.dialog.choices = false, {}
 command("stop-first", "stop")
 write("queue/slot2.cmd", "id=blocked-move\nkind=move\nmove_kind=map\ntarget=200\nsession_id=manager\ncharacter_id=10\nttl=0\nsource=host\ncreated_ms=1\n")
-step(92); step(93)
+step(92)
+assert(not state.pending_command and os.remove(root .. "/queue/rejected/blocked-move"))
+write("queue/slot2.cmd", "id=last-stop\nkind=stop\nsession_id=manager\ncharacter_id=10\nttl=0\nsource=host\ncreated_ms=2\n")
+step(93)
+assert(not state.pending_command and os.remove(root .. "/queue/done/last-stop"))
 assert(not state.active_request and #attempts == 6 and attempts[6].id == 9000066)
 game.dialog = closed
 assert(step(94).kind == "idle" and not state.follow)
@@ -224,7 +228,7 @@ do
     state.rewards.check_window = {map = game.world.map_id, generation = game.world.scene_generation}
     command("after-reward", "follow", "Alice")
     assert(step(171).kind == "maintenance" and state.rewards.window_blocked)
-    assert(state.active_request and state.active_request.request_id == "after-reward")
+    assert(not state.active_request and state.pending_command.id == "after-reward")
     step(172)
     assert(#attempts == before + 1 and attempts[#attempts].address == "0x105")
     assert(state.maintenance.gear.state.pending == pending)
@@ -237,4 +241,45 @@ do
     recovery.step(ctx, state, game.world)
     assert(not state.recovery and #attempts == before + 1)
 end
+
+-- 关店时只有随本次交接带回的认领件可继续。原槽同毫秒新到的停止必须在恢复首拍胜出。
+game.dialog = closed
+ctx.handoff_from = "previous"
+local function resume(id)
+    state, ctx.state = manager.new(), {bot_root = root}
+    ctx.agent_resume = {character_id = 10, previous_session = "previous", operation = {kind = "shop_close", npc_id = 11},
+        resume = {kind = "supply", target = game.world.map_id, npc = 11, interrupt = "superseded", pending_id = id},
+        result = {ok = true, map_id = game.world.map_id, scene_generation = game.world.scene_generation}}
+end
+local function host(file, id, kind, session, fields)
+    write("queue/" .. file, "id=" .. id .. "\nkind=" .. kind .. "\nsource=host\nttl=0\ncreated_ms=500\nsession_id="
+        .. session .. "\ncharacter_id=10\n" .. (fields or ""))
+end
+resume("carried")
+host("slot1.processing", "carried", "follow", "previous", "target=Alice\n")
+host("slot1.cmd", "late-stop", "stop", "previous")
+host("slot2.processing", "unrelated", "follow", "previous", "target=Bob\n")
+step(180)
+assert(os.remove(root .. "/queue/done/late-stop") and os.remove(root .. "/queue/rejected/carried"))
+assert(os.remove(root .. "/queue/rejected/unrelated"))
+assert(step(181).kind == "idle" and not state.follow)
+resume("wait-next")
+host("pending.processing", "wait-next", "follow", "previous", "target=Alice\n")
+host("slot1.cmd", "wrong-session", "stop", "unrelated")
+write("queue/slot2.cmd", "id=wrong-actor\nkind=stay\nsource=cli\nttl=0\nsession_id=previous\ncharacter_id=12\n")
+step(182)
+assert(os.remove(root .. "/queue/rejected/wrong-session") and os.remove(root .. "/queue/rejected/wrong-actor"))
+assert(step(183).target == "Alice" and os.remove(root .. "/queue/done/wait-next"))
+local point = "move_kind=platform\ntarget=1\nmap_id=100000000\nscene_generation=2\n"
+game.shop.open = true
+host("slot1.cmd", "this-scene", "move", "previous", point)
+assert(step(184).kind == "maintenance" and state.pending_command.id == "this-scene")
+game.shop.open, game.world.scene_generation = false, 3
+step(185)
+local rejected = assert(io.open(root .. "/queue/rejected/this-scene"))
+assert(rejected:read("l") == "rejected=scene_changed" and not state.active_request)
+rejected:close()
+ctx.handoff_from, ctx.agent_resume = nil, nil
+host("slot1.cmd", "ordinary-restart", "follow", "previous", "target=Alice\n")
+assert(step(186).kind == "idle" and os.remove(root .. "/queue/rejected/ordinary-restart"))
 print("dialog recovery tests passed")

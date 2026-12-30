@@ -93,9 +93,9 @@ test("移动只能传结构化目标，CLI 保留单个原样参数", () => {
 
 test("已入图的空闲角色可查询任务，补给和移动需要主控就绪", () => {
   const state = { quick: { ...identity, runId: "current-run", hp: 100 }, botReady: false,
-    submitting: false, jobActive: false };
+    submitting: false };
   const available = quickActionAvailability(state);
-  assert.deepEqual(available, { busy: false, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quests: true });
+  assert.deepEqual(available, { busy: false, botCommands: false, mapCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quests: true });
   const beforeEntry = quickActionAvailability({ ...state, quick: null, botReady: true });
   assert.equal(beforeEntry.supply, false);
   assert.equal(beforeEntry.quests, false);
@@ -108,15 +108,32 @@ test("已入图的空闲角色可查询任务，补给和移动需要主控就�
   assert.equal(quickActionAvailability({ ...state, quick: { ...state.quick, hp: 0 } }).revive, true);
 });
 
-test("停止随时可用，其它快捷动作在作业期间保持互斥", () => {
+test("控制回执等待中仍可发令，生命周期、复活和组队操作保持互斥", () => {
   const state = { quick: { ...identity, runId: "current-run", hp: 0 }, botReady: true,
-    submitting: false, jobActive: false };
+    submitting: false };
   assert.equal(quickActionAvailability(state).idle, true);
-  const allBusy = { busy: true, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quests: false };
-  assert.deepEqual(quickActionAvailability({ ...state, jobActive: true }), allBusy);
-  const submitting = { ...allBusy, idle: false };
-  assert.deepEqual(quickActionAvailability({ ...state, submitting: true }), submitting);
-  assert.deepEqual(quickActionAvailability({ ...state, jobActive: true, submitting: true }), submitting);
+  const blocked = { busy: true, botCommands: false, mapCommands: false, move: false, combat: false, idle: false, supply: false, revive: false, quests: false };
+  for (const activeAction of ["move", "combat", "hunt", "supply", "bot", "idle"] as const) {
+    assert.deepEqual(quickActionAvailability({ ...state, activeAction }),
+      { ...blocked, botCommands: true, mapCommands: true, move: true, combat: true, idle: true, supply: true });
+    assert.deepEqual(quickActionAvailability({ ...state, activeAction, submitting: true }), blocked);
+  }
+  assert.deepEqual(quickActionAvailability({ ...state, activeAction: "revive" }), { ...blocked, idle: true });
+  assert.deepEqual(quickActionAvailability({ ...state, activeAction: "open" }), blocked);
+  assert.deepEqual(quickActionAvailability({ ...state, activeAction: "party-invite" }), blocked);
+  assert.deepEqual(quickActionAvailability({ ...state, submitting: true }), blocked);
+});
+
+test("交接可收件只开放地图无关控制，不开放本图目标或战斗", () => {
+  const state = { quick: { ...identity, runId: "handoff", hp: 100 }, botReady: false, canReceive: true, submitting: false };
+  const available = quickActionAvailability(state);
+  assert.equal(available.botCommands, true);
+  assert.equal(available.mapCommands, false);
+  assert.equal(available.move, false);
+  assert.equal(available.combat, false);
+  assert.equal(available.supply, true);
+  assert.equal(available.idle, true);
+  assert.equal(available.revive, false);
 });
 
 test("死亡须由当前入图角色及有效读数确认", () => {
@@ -138,6 +155,12 @@ test("任务可按名字和 ID 筛选且保持原分组", () => {
 
 test("只有结构化游戏结果可以标为确认，HTTP 受理不计成功", () => {
   assert.equal(quickJobReceipt({ ok: true, job: { status: "queued" } }), null);
+  assert.equal(quickJobReceipt({ receipt: "done", content: "ok" }, "bot")?.confirmed, true);
+  assert.equal(quickJobReceipt({ status: "queued", message: "等待接收。" }, "bot"), null);
+  const queued = { status: "queued", message: "等待接收。", request_id: "r1" };
+  assert.equal(quickJobReceipt({ ok: true, data: queued }, "revive"), null);
+  assert.equal(quickJobReceipt({ ok: true, data: queued }, "move")?.confirmed, false);
+  assert.equal(quickJobReceipt({ ok: true, data: { ...queued, request_id: "" } }, "combat"), null);
   assert.deepEqual(quickJobReceipt({ ok: true, data: { status: "completed", message: "补给完成。" } }, "supply"),
     { confirmed: true, message: "补给完成。", supplyStatus: "completed" });
   assert.deepEqual(quickJobReceipt({ ok: false, error: { code: "unknown", message: "尚未确认购买。" } }),
@@ -185,7 +208,9 @@ test("全图狩猎不指定技能和下限时沿用默认值；可关闭转场�
   assert.throws(() => plan({ avoidDamage: 0 }), /布尔/);
   assert.throws(() => plan({ skillId: 123, proximityRange: 200 }), /未知字段/);
   assert.deepEqual(actionSteps(role, parseActionRequest({ action: "bot", kind: "hunt" })).steps[0].arguments,
-    ["send", role.id, "--kind", "hunt", "--ttl", "10"]);
+    ["send", role.id, "--kind", "hunt", "--ttl", "300"]);
+  assert.deepEqual(parseActionRequest({ action: "bot", kind: "follow", target: "owner", ttl: 10 }),
+    { action: "bot", kind: "follow", target: "owner", ttl: 10 });
 });
 
 test("新版状态只接纳已识别的技能栏，旧数据保留单选，群攻自动预览拒绝非正整数", () => {
