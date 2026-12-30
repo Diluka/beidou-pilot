@@ -13,6 +13,7 @@
 | 脚本目录包、模块装载、怪物与物理观察 | 已交付 | [CLI](docs/CLI.md) |
 | Web 工作台控制台：绑定已有角色、按角色设置托管、组队、生命周期、日志、批量状态、noVNC 远程控制 | 已交付 | [web/README.md](web/README.md) |
 | 按职业、等级、技能和穿戴装备选角，离线查历史 | 已交付 | [Web 角色档案](web/README.md#角色档案)、[Agent 查询](docs/CLI.md#只读查询工作台档案) |
+| Web 与 Agent 统一委派客户端操作、作业查询和定向取消 | 已交付 | [pilot 操作与作业](docs/CLI.md#pilot-操作与作业)、[Web MCP](web/README.md) |
 | tick Lua 私聊与队聊、当前队伍观察、原生组队指令、世界门户路线查询 | 已交付 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
 | Lua 内组队动作、玩家交易、运行时路线注入、手动 AP | 缺口 | [能力边界](docs/CLIENT_LIMITATIONS.md) |
 

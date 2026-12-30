@@ -1017,6 +1017,15 @@ details pre {
   color: #a7b7c1;
 }
 
+.shared-jobs { max-height: 340px; overflow: auto; }
+.shared-jobs article { padding: 12px 0; overflow-wrap: anywhere; }
+.shared-jobs article + article { border-top: 1px solid var(--line); }
+.shared-jobs header, .shared-jobs footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.shared-jobs small { display: block; color: var(--muted); margin: 6px 0; }
+.shared-jobs footer { margin-top: 8px; }
+.shared-jobs button { padding: 6px 10px; font-size: 12px; }
+.shared-jobs .terminal-output { white-space: pre-wrap; max-height: 180px; }
+
 .diagnostic-panel { display: block; padding: 0 16px; }
 .diagnostic-panel[open] { padding-bottom: 16px; }
 .diagnostic-panel > summary {

@@ -126,7 +126,7 @@ local function parse_command(path)
 
     local COMMAND_FIELDS = {
         id = true, kind = true, target = true, ttl = true, source = true, created_ms = true,
-        session_id = true, character_id = true, move_kind = true,
+        session_id = true, character_id = true, move_kind = true, if_request_id = true,
         avoid_damage = true, mode = true, object_ids = true, mob_ids = true,
         skill_id = true, area_skill_id = true, map_id = true,
         proximity_range = true, hp_floor = true,
@@ -144,6 +144,15 @@ local function parse_command(path)
         return fields, "unknown_kind"
     end
     if fields.area_skill_id and fields.kind ~= "hunt" then return fields, "unknown_field" end
+    if fields.if_request_id then
+        if fields.kind ~= "stop" then return fields, "unknown_field" end
+        if #fields.if_request_id ~= 32 or not fields.if_request_id:match("^[0-9a-f]+$") then
+            return fields, "invalid_request_id"
+        end
+        if not fields.session_id or fields.session_id == "" or not fields.character_id then
+            return fields, "stop_identity_missing"
+        end
+    end
     if fields.kind == "kpq" and fields.target then return fields, "unknown_field" end
     if (fields.map_id or fields.mob_ids) and fields.kind ~= "hunt" and fields.kind ~= "combat" then
         return fields, "unknown_field"

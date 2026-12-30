@@ -1,6 +1,6 @@
 # 命令使用
 
-宿主使用 [workbench](../workbenches/workbench)；从仓库根调用 `workbenches/workbench live/NAME COMMAND` 或 `workbenches/workbench dev/NAME COMMAND`。`NAME` 是分区内已准备的角色目录名，不传任意宿主路径。容器内命令都叫 `beidou-pilot`。
+开发角色的日常操作默认用 [pilot](../.agents/skills/beidou-pilot-client/scripts/pilot) 经 Web MCP 委派。首次登录、诊断、自备 Lua 等底层操作仍用 [workbench](../workbenches/workbench)：从仓库根调用 `workbenches/workbench dev/NAME COMMAND` 或另行授权的 `workbenches/workbench live/NAME COMMAND`。`NAME` 是分区内已准备的角色目录名，不传任意宿主路径。容器内命令都叫 `beidou-pilot`。
 
 工作台负责定位所属容器、运行目录和实例，并为客户端命令指定 JSON 输出。子命令的 `--help` 只列业务选项和 `--debug` 等诊断选项；容器入口的通用选项见 `beidou-pilot --help`。参数与配置的取舍见[工作台输入设计](WORKBENCH_INPUTS.md)。
 
@@ -19,6 +19,35 @@
 - 按 `id` 选工作台，按 `characterId` 和 `characterName` 核对角色。`status` 描述实例，停机不代表账号空闲。`source=client` 表示客户端观察；`freshness`、`skillsFreshness`、`equipmentFreshness` 分别区分近期 `current`、历史 `historical`、未知 `unknown`。`observedAt`、`channelAt`、`skillsAt`、`equipmentAt` 分别给出基础信息、频道、技能和装备的核对时间（Unix 毫秒或 `null`）；历史命中只作线索，未知不按零或空列表推断。
 - 默认连接 `http://127.0.0.1:3000/api/mcp`（Streamable HTTP）。`BEIDOU_WEB_PORT` 改本机端口，`BEIDOU_WEB_MCP_URL` 优先指定完整可信地址。沿用 Web 控制台令牌：优先 `BEIDOU_WEB_TOKEN_FILE`，其次 `BEIDOU_WEB_TOKEN`，默认读取主检出的 `private/workbenches/web/token`。不要将令牌写入参数、配置或日志。
 - 参数错误退出 2；查询失败退出 1，标准错误给出 `error` 和 `message`。旧版 Web 未上线 MCP、服务不可达或认证失败时无法查询，不视为空结果，也不扫描本地角色目录补数据。
+
+## pilot 操作与作业
+
+沿用上面的依赖、地址和令牌，从仓库根设置当前 shell 的 `PATH`。开发验收用 `dev/NAME`；`live/NAME` 须另行授权。下列是命令索引，按需选用，**不要整段执行**。先查作业与状态，确认认领和目标，再提交一次。
+
+```bash
+export PATH="$PWD/.agents/skills/beidou-pilot-client/scripts:$PATH"
+pilot job list dev/NAME
+pilot client status dev/NAME
+pilot client snapshot dev/NAME
+pilot client party dev/NAME
+pilot client quests dev/NAME
+pilot client open dev/NAME
+pilot client build dev/NAME --ref COMMIT
+pilot client rebuild dev/NAME --ref BRANCH
+pilot client close dev/NAME
+pilot move dev/NAME --map 101000000
+pilot action submit dev/NAME --json '{"action":"move","kind":"map","target":"101000000"}'
+pilot job get JOB_ID
+pilot job cancel JOB_ID
+pilot client idle dev/NAME
+```
+
+- `status` 核对阶段、角色、频道、运行身份及 `bot/quick/targets`；`snapshot` 核对地图、位置和现场。`party` 查队伍；`quests` 只查已接任务、候选和完整性，不执行普通任务。四种视图取同名 JSON 字段。
+- `open/build/rebuild` 可传 `--ref REF`、`--skip-ci`；`open/rebuild` 另可传 `--reuse-image`。省略 ref 时 `open` 沿用角色配置，`build/rebuild` 默认 `main`。`close` 仅关闭指定客户端。底层行为见[启动、观察与关闭](#启动观察与关闭)。
+- 两种移动写法等价，选一种即可。`--json` 传单个 [Web 动作对象](../web/lib/contracts.ts)，支持上述生命周期、`bot`、`move`、`combat`、`hunt`、`idle`、`supply`、`revive` 和 `party-invite/party-leave/party-disband`。队伍动作带新鲜 `party.sceneGeneration`、`party.partyGeneration` 作为同名字段；邀请另传 `targetId`（同图 `players[].id`）。不传来源、凭据、原始 CLI 或点击指令。
+- 提交后保存 `job.id`，检查 `interrupt`，按编号 `get`；`list` 的 `jobs` 可按角色核对 `source=web/agent/director`、动作及进度。`queued/running/accepted` 不证明完成。`succeeded` 仍要核对游戏事实；`partial/failed/cancelled/unknown/superseded` 分别表示部分完成、失败、取消、未知、被替换。退出 0 表示调用成功，不保证作业成功。
+- 仅当 `canCancel=true` 时，才能按编号停止已有请求号且仍在执行的移动、战斗或狩猎。`cancel` 返回**独立的 idle 作业**，分别查新旧编号。新版客户端底层执行 `quick idle --if-request-id REQUEST_ID`（32 位小写十六进制请求号，区别于作业 ID），成功回执的 `data.target_request_id` 对应被停请求。旧版不支持或目标变化时，不能降级为无条件停止。`client idle` 用于明确要求结束工作台当前目标，保留主控与客户端。
+- 参数错误退出 2，调用失败退出 1。写请求不自动重试；超时、中断、无有效回执或状态未知时先查 `pilot job list dev/NAME`、已知编号和现场，不重放、不改走宿主。Web 不可用时保留未知，恢复后再核对。
 
 ## 工作目录配置
 
@@ -72,6 +101,8 @@
 普通结果为 JSON 信封，含 `ok/command/data`；客户端结果还含 `backend/instance`。失败含 `error.code/message/details`，已识别失败退出码2、中断130。`list` 和 `notes` 输出文本，`watch/events watch` 输出 JSONL，`resources-check` 输出原生资源检查 JSON；`server dev` 的输出来自 Compose 或服务端 CLI。
 
 ## 启动、观察与关闭
+
+以下列出宿主生命周期和诊断原语，便于核对运行机制。日常委派用上面的 [pilot 操作与作业](#pilot-操作与作业)。
 
 ```bash
 workbenches/workbench list dev

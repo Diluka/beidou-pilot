@@ -119,7 +119,7 @@ export async function listQuests(role: WorkbenchRole) {
   return parseQuestChoices(output.data);
 }
 
-export function actionSteps(role: WorkbenchRole, request: ActionRequest): { label: string; steps: ProcessStep[] } {
+export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetRequestId?: string): { label: string; steps: ProcessStep[] } {
   const workbench = workbenchProgram();
   if (request.action === "open" || request.action === "build" || request.action === "rebuild") {
     const args = [role.id, request.action];
@@ -191,6 +191,7 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest): { labe
   }
   if (request.action === "idle") {
     const args = [role.id, "quick", "idle"];
+    if (targetRequestId) args.push("--if-request-id", targetRequestId);
     return { label: `待命 · ${role.id}`, steps: [{ program: workbench, arguments: args,
       display: args.join(" "), timeoutMs: 35_000, quickReceipt: true }] };
   }

@@ -1,36 +1,51 @@
+import io
 import json
 import os
+import runpy
 import secrets
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SKILL = Path(".agents/skills/beidou-pilot-client")
 ROOT = Path(__file__).resolve().parents[2]
-FAKE = """#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
+FAKE = r"""
+import assert from 'node:assert/strict';
+import { appendFileSync, readFileSync } from 'node:fs';
 
-args = sys.argv[1:]
-token = os.environ["BEIDOU_WEB_TOKEN"]
-assert token == Path("expected").read_text()
-assert token not in str(args)
-assert args[0] == "--config"
-config = json.loads(Path(args[1]).read_text())
-assert config["imports"] == []
-entry = config["mcpServers"]["beidou"]
-assert entry["bearerTokenEnv"] == "BEIDOU_WEB_TOKEN"
-assert os.path.expandvars(entry["baseUrl"]) == os.environ["EXPECTED_URL"]
-assert args[2:4] == ["call", "beidou.search_workbenches"]
-assert "--no-oauth" in args and args[args.index("--output") + 1] == "json"
-payload = json.loads(args[args.index("--args") + 1])
-if "FAIL" in os.environ:
-    print(token, file=sys.stderr)
-    print(json.dumps({"issue": token}))
-    sys.exit(int(os.environ["FAIL"]))
-print(json.dumps({"ok": True, "items": [payload], "total": 1, "unknownCount": 0, "collectedAt": 123}))
+export async function createRuntime({ configPath }) {
+  const token = process.env.BEIDOU_WEB_TOKEN;
+  assert.equal(token, readFileSync('../expected', 'utf8'));
+  assert(![...process.argv, ...process.execArgv].join(' ').includes(token));
+  const config = JSON.parse(readFileSync(configPath));
+  assert.deepEqual(config.imports, []);
+  const entry = config.mcpServers.beidou;
+  assert.equal(entry.bearerTokenEnv, 'BEIDOU_WEB_TOKEN');
+  assert.equal(entry.baseUrl.replace('${BEIDOU_WEB_MCP_URL}', process.env.BEIDOU_WEB_MCP_URL), process.env.EXPECTED_URL);
+  return {
+    async callTool(server, tool, { args, timeoutMs, disableOAuth }) {
+      assert.equal(server, 'beidou');
+      assert.equal(timeoutMs, 30000);
+      assert.equal(disableOAuth, true);
+      appendFileSync('../calls', JSON.stringify([tool, args]) + '\n');
+      if (process.env.FAIL) {
+        console.error(token);
+        if (process.env.FAIL === '1') throw new Error('Unknown tool: ' + tool + token);
+        if (process.env.FAIL === 'error') return { isError: true, content: [{ type: 'text', text: token }] };
+        if (process.env.FAIL === 'business') return {
+          isError: true, structuredContent: { ok: false, error: { code: 'target_changed', message: token } },
+        };
+        return { structuredContent: { issue: token } };
+      }
+      if (tool === 'search_workbenches') return { structuredContent: { ok: true, items: [args] } };
+      return { structuredContent: JSON.parse(process.env.RESPONSE) };
+    },
+    async close() {},
+  };
+}
 """
 
 
@@ -42,22 +57,115 @@ class CatalogSkillTest(unittest.TestCase):
         self.env = {"PATH": os.environ["PATH"], "EXPECTED_URL": "http://127.0.0.1:3000/api/mcp"}
         self.token = secrets.token_hex()
         (self.root / "expected").write_text(self.token)
-        self.binary = self.root / "web/node_modules/.bin/mcporter"
-        self.binary.parent.mkdir(parents=True)
-        self.binary.write_text(FAKE)
-        self.binary.chmod(0o755)
+        package = self.root / "web/node_modules/mcporter"
+        package.mkdir(parents=True)
+        (package / "package.json").write_text('{"type":"module","exports":"./index.js"}')
+        (package / "index.js").write_text(FAKE)
         self.pilot = self.root / SKILL / "scripts/pilot"
         self.pilot.parent.mkdir(parents=True)
         shutil.copy(ROOT / SKILL / "scripts/pilot", self.pilot)
         shutil.copy(ROOT / SKILL / "mcporter.json", self.root / SKILL)
 
     def invoke(self, command, expected=0):
-        result = subprocess.run(
-            [self.pilot, "workbench", *command.split()], cwd=self.root, env=self.env, capture_output=True, text=True
-        )
+        if isinstance(command, str):
+            command = ["workbench", *command.split()]
+        result = subprocess.run([self.pilot, *command], cwd=self.root, env=self.env, capture_output=True, text=True)
         self.assertFalse(self.token in result.stdout + result.stderr)
         self.assertEqual(result.returncode, expected, result.stderr)
         return result
+
+    def test_operations(self):
+        role = {"role": "dev/007"}
+        job = {"id": "job-2", **role, "action": "idle", "status": "accepted", "source": "agent", "canCancel": False}
+        calls = []
+
+        def check(command, tool, payload, **result):
+            response = {"ok": True, **result}
+            self.env.update(BEIDOU_WEB_TOKEN=self.token, RESPONSE=json.dumps(response))
+            self.assertEqual(json.loads(self.invoke(command).stdout), response)
+            calls.append([tool, payload])
+
+        for view in ("status", "snapshot", "party", "quests"):
+            check(["client", view, "dev/007"], "get_workbench_status", {**role, "view": view}, **{view: {}})
+        check(["job", "list", "dev/007"], "list_workbench_jobs", role, jobs=[job])
+        check(["job", "list", "live/007"], "list_workbench_jobs", {"role": "live/007"}, jobs=[])
+        check(["job", "get", "job-2"], "get_workbench_job", {"id": "job-2"}, job=job)
+        check(["job", "cancel", "job-1"], "cancel_workbench_job", {"id": "job-1"}, job=job)
+        for action in ("open", "build", "rebuild", "idle", "close"):
+            request = {"action": action}
+            command = ["client", action, "dev/007"]
+            if action in ("open", "build", "rebuild"):
+                command.extend(["--ref", "feature/test", "--skip-ci"])
+                request.update(ref="feature/test", skipCi=True)
+                if action != "build":
+                    command.append("--reuse-image")
+                    request.update(reuseImage=True)
+            check(command, "submit_workbench_action", {**role, "request": request}, job=job, interrupt=None)
+        move = {"action": "move", "kind": "map", "target": "101000000"}
+        check(["move", "dev/007", "--map", "101000000"], "submit_workbench_action", {**role, "request": move}, job=job)
+        for request in (
+            move,
+            {"action": "party-invite", "sceneGeneration": 2, "partyGeneration": 3, "targetId": 42},
+            {"action": "hunt", "hpFloor": 0.5},
+        ):
+            command = ["action", "submit", "dev/007", "--json", json.dumps(request)]
+            check(command, "submit_workbench_action", {**role, "request": request}, job=job)
+        self.assertEqual([json.loads(line) for line in (self.root / "calls").read_text().splitlines()], calls)
+
+    def test_reject_before_dispatch(self):
+        self.env.update(BEIDOU_WEB_TOKEN=self.token)
+        for request in (
+            "[]",
+            self.token,
+            '{"action":3}',
+            '{"action":"hunt","hpFloor":NaN}',
+            '{"action":"hunt","hpFloor":1e999}',
+        ):
+            self.invoke(["action", "submit", "dev/name", "--json", request], 2)
+        for command in (
+            "client open test/name",
+            "client close dev/../x",
+            "move dev/name --map",
+            "client build dev/name --reuse-image",
+        ):
+            self.invoke(command.split(), 2)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_write_failure_never_replayed(self):
+        for code, command in (
+            ("1", "client open dev/name"),
+            ("0", "job cancel job-1"),
+        ):
+            self.env.update(BEIDOU_WEB_TOKEN=self.token, FAIL=code)
+            result = self.invoke(command.split(), 1)
+            self.assertFalse(result.stdout)
+            self.assertIn("pilot job list", json.loads(result.stderr)["message"])
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 2)
+
+    def test_rejection_preserves_code_only(self):
+        for mode, error in (("error", "invalid_request"), ("business", "target_changed")):
+            self.env.update(BEIDOU_WEB_TOKEN=self.token, FAIL=mode)
+            result = self.invoke(["job", "cancel", "job-1"], 1)
+            self.assertEqual(json.loads(result.stderr)["error"], error)
+            self.assertNotIn("未知", result.stderr)
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 2)
+
+    def test_submit_timeout(self):
+        with (
+            patch.dict(os.environ, {"BEIDOU_WEB_TOKEN": self.token, "BEIDOU_WEB_TOKEN_FILE": ""}),
+            patch("sys.argv", [str(self.pilot), "client", "idle", "dev/name"]),
+            patch("sys.stderr", new_callable=io.StringIO) as stderr,
+            patch(
+                "subprocess.run",
+                side_effect=[subprocess.CompletedProcess([], 1), subprocess.TimeoutExpired(self.token, 35)],
+            ) as run,
+            self.assertRaises(SystemExit) as failure,
+        ):
+            runpy.run_path(str(self.pilot), run_name="__main__")
+        self.assertEqual(failure.exception.code, 1)
+        self.assertEqual([call.args[0][0] for call in run.call_args_list], ["git", "node"])
+        self.assertNotIn(self.token, stderr.getvalue())
+        self.assertIn("pilot job list", json.loads(stderr.getvalue())["message"])
 
     def test_search_from_linked_checkout(self):
         subprocess.run(["git", "init", "-q"], cwd=self.root, env=self.env, check=True)

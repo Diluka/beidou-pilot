@@ -353,9 +353,85 @@ commands = {{id = "again", kind = "stay", _ok = true}}
 manager.step(context, state)
 assert(published["agent.goal.request"].epoch == "again", "stop while idle restarts the delay")
 
--- 自动补给结束后，即便没有更换主控，也不能重用已取消的内部请求。
 local worker = require("lib.agent.maintenance")
 local original = worker.step
+-- 定向停止必须匹配当前角色、会话和活动目标，不能抢占新指令。
+do
+    local a, b = ("a"):rep(32), ("b"):rep(32)
+    local function stop(id, session, character)
+        return {kind = "stop", id = "guard", if_request_id = id, session_id = session or "main",
+            character_id = character or "42", created_ms = 10, _ok = true}
+    end
+    local function move(id)
+        return {id = id, kind = "move", move_kind = "platform", target = "1", _ok = true, created_ms = 2}
+    end
+    local guarded = manager.new()
+    commands = {move(a)}
+    manager.step(context, guarded)
+    for _, command in ipairs({stop(b), stop(a, "other"), stop(a, "main", "8")}) do
+        commands = {command}
+        manager.step(context, guarded)
+        assert(command._reason == "target_changed" and guarded.active_request.request_id == a)
+    end
+    -- 两种收件顺序都必须让新目标生效，即使停止的时间戳更新且旧目标仍活动。
+    local first, last = stop(a), stop(b)
+    commands = {first, move(b)}
+    manager.step(context, guarded)
+    assert(first._reason == "target_changed" and guarded.active_request.request_id == b)
+    commands = {move(a), last}
+    manager.step(context, guarded)
+    assert(last._reason == "target_changed" and guarded.active_request.request_id == a)
+    commands = {stop(a)}
+    manager.step(context, guarded)
+    assert(not guarded.active_request and results[a] == "cancelled" and receipts[#receipts]._ok)
+    commands = {move(b)}
+    manager.step(context, guarded)
+    facts["agent.goal.status"] = {value = {request_id = b, state = "done"}}
+    commands = {stop(b)}
+    manager.step(context, guarded)
+    assert(receipts[#receipts]._reason == "target_changed" and results[b] == "ok")
+    facts["agent.goal.status"] = nil
+    commands = {{id = b, kind = "combat", mode = "area_continuous", _ok = true,
+        region_left = "10", region_top = "20", region_right = "30", region_bottom = "40",
+        skill_id = "4001002", proximity_range = "90"}}
+    manager.step(context, guarded)
+    assert(guarded.active_request.kind == "combat")
+    commands = {stop(b)}
+    manager.step(context, guarded)
+    assert(not guarded.active_request and results[b] == "cancelled" and receipts[#receipts]._ok)
+    -- 补给后调度请求号与外部作业号不同，旧内部号不能取消新段；外部作业仍能取消。
+    guarded.active_request = {kind = "combat", mode = "area_continuous", request_id = "new-leg", command_id = b}
+    guarded.pending_moves["new-leg"] = {command_id = b}
+    results[b] = nil
+    commands = {stop(b)}
+    manager.step(context, guarded)
+    assert(not guarded.active_request and results[b] == "cancelled" and receipts[#receipts]._ok)
+    assert(published["agent.goal.cancel"].request_id == "new-leg")
+    commands = {{id = a, kind = "hunt", _ok = true}}
+    manager.step(context, guarded)
+    commands = {stop(a)}
+    manager.step(context, guarded)
+    assert(guarded.hunt.reason == "cancelled" and not guarded.active_request and receipts[#receipts]._ok)
+
+    worker.step = function() end
+    guarded.maintenance = worker.new(context)
+    guarded.maintenance.job = {kind = "supply", id = b, previous = {kind = "combat", request_id = a}}
+    for _, id in ipairs({a, b}) do
+        commands = {stop(id)}
+        manager.step(context, guarded)
+        assert(receipts[#receipts]._reason == "target_changed" and guarded.maintenance.job.previous.request_id == a)
+    end
+    guarded.maintenance.job = {kind = "move", id = b}
+    guarded.active_request = {kind = "navigate", maintenance = true, request_id = "leg", command_id = b}
+    results[b] = nil
+    commands = {stop(b)}
+    manager.step(context, guarded)
+    assert(not guarded.maintenance.job and not guarded.active_request and results[b] == "cancelled")
+    assert(published["agent.goal.cancel"].request_id == "leg" and receipts[#receipts]._ok)
+    worker.step = original
+end
+
+-- 自动补给结束后，即便没有更换主控，也不能重用已取消的内部请求。
 local current = manager.new()
 current.active_request = {kind="combat",request_id="old-fight",command_id="external-id",mode="area_continuous",
     mob_ids=maximum,map_id=101000000}

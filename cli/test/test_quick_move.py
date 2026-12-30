@@ -1,5 +1,6 @@
 """Quick movement submission and request-bound terminal contract."""
 import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -8,6 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from beidou_pilot.backend import ClientError
+from beidou_pilot.cli import dispatch, parser
+from beidou_pilot.quick_mailbox import publish_quick_command
 from beidou_pilot.quick_move import quick_idle, quick_move, quick_targets
 
 
@@ -34,7 +37,8 @@ class QuickMoveTests(unittest.TestCase):
         stale = ClientError("stale_bridge_state", "长帧", {"age_seconds": 1.1255})
         state = dict(self.agent_state, instance_id="instance", run_id="run", ready=True, character={"id": 7})
 
-        def publish(queue, kind, request_id, _created, session_id, cid):
+        def publish(queue, kind, request_id, _created, session_id, cid, *, extra):
+            self.assertIsNone(extra)
             self.assertEqual((kind, session_id, cid), ("stop", "session", 7))
             (queue / "done" / request_id).write_text("ok\n")
 
@@ -238,13 +242,58 @@ class QuickMoveTests(unittest.TestCase):
             publish.assert_not_called()
 
     def test_idle_waits_for_receipt(self):
-        def publish(queue, kind, request_id, *args):
+        def publish(queue, kind, request_id, *args, **kwargs):
             self.assertEqual("stop", kind)
             (queue / "done" / request_id).write_text("ok\n")
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
              patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)), \
              patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish):
-            self.assertEqual("idle", quick_idle(self.backend)["status"])
+            result = quick_idle(self.backend)
+            self.assertEqual("idle", result["status"])
+            self.assertNotIn("target_request_id", result)
+
+    def test_only_published_goals_announce_request_on_stderr(self):
+        kinds = ("move", "hunt", "combat", "stop", "revive", "supply", "stop", "stop")
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, contextlib.redirect_stdout(io.StringIO()) as stdout:
+            for index, kind in enumerate(kinds):
+                publish_quick_command(self.queue, kind, str(index) * 32, 123, "session", 7)
+            with self.assertRaises(ClientError) as error:
+                publish_quick_command(self.queue, "move", "a" * 32, 123, "session", 7)
+        self.assertEqual(error.exception.code, "mailbox_full")
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "".join(f"BEIDOU_REQUEST_ID={n * 32}\n" for n in "012"))
+
+    def test_targeted_idle_binds_stop_and_never_retries_unconditionally(self):
+        target = "0123456789abcdef" * 2
+        cli = parser()
+        for invalid in ("", target.upper(), target[:-1], target + "1", target + "\nkind=stop"):
+            with self.subTest(invalid=invalid), self.assertRaises(ClientError) as error:
+                dispatch(self.backend, cli.parse_args(["quick", "idle", "--if-request-id", invalid]))
+            self.assertEqual(error.exception.code, "invalid_request_id")
+
+        def reply(_):
+            fields = dict(line.split("=", 1) for line in (self.queue / "slot1.cmd").read_text().splitlines())
+            self.assertEqual((fields["kind"], fields["session_id"], fields["character_id"]), ("stop", "session", "7"))
+            self.assertEqual(fields["if_request_id"], target)
+            self.assertNotEqual(fields["id"], target)
+            (self.queue / directory / fields["id"]).write_text(content)
+
+        args = cli.parse_args(["quick", "idle", "--if-request-id", target])
+        with (
+            patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()),
+            patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)),
+            patch("beidou_pilot.quick_move.time.sleep", side_effect=reply),
+        ):
+            directory, content = "done", "ok\n"
+            result = dispatch(self.backend, args)
+            self.assertEqual((result["status"], result["target_request_id"]), ("idle", target))
+            self.assertTrue((self.queue / "done" / result["request_id"]).is_file())
+            (self.queue / "slot1.cmd").unlink()
+            directory, content = "rejected", "rejected=unknown_field\n"
+            with self.assertRaises(ClientError) as error:
+                dispatch(self.backend, args)
+            self.assertEqual(error.exception.code, "unknown_field")
+            self.assertFalse((self.queue / "slot2.cmd").exists())
 
     def test_agent_move_keeps_destination_and_optional_defense_preferences(self):
         agent_state = self.agent_state
@@ -366,6 +415,10 @@ class QuickMoveTests(unittest.TestCase):
                 self.assertFalse(quick_idle(self.backend)["manager_running"])
                 self.assertFalse(stop.exists())
             wake.write_text(session + "\n")
+            with self.assertRaises(ClientError) as error:
+                quick_idle(self.backend, if_request_id="a" * 32)
+            self.assertEqual(error.exception.code, "target_changed")
+            self.assertFalse(stop.exists())
             for keys, released, cid in (([37], True, 7), ([], False, 7), ([], True, 8)):
                 state["held_keys"], manager["control_released"], manager["return_value"]["character_id"] = keys, released, cid
                 with self.assertRaises(ClientError) as error:

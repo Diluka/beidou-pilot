@@ -805,8 +805,44 @@ local function handle_hunt(context, state, command)
     accept_command(context, command)
 end
 
+local function matches_stop(context, state, command, status)
+    if not battle_world(context, command) or state.recovery or state.rewards.window_blocked
+        or state.profession.refuge or state.kpq then return false end
+    local worker, request = state.maintenance, state.active_request
+    if worker and worker.handoff then return false end
+    if worker and worker.job then
+        -- 只认地图移动本身，不认补给等任务暂存的 previous 或内部路线子段。
+        local job = worker.job
+        return job.kind == "move" and job.id == command.if_request_id and not job.previous
+            and (not request or request.maintenance and request.command_id == job.id)
+    end
+    if not request or request.maintenance then return false end
+    -- 狩猎重建后属于新一轮。移动和战斗在补给后换调度号，但 CLI 仍在等待原命令的回执。
+    if request.kind == "hunt" then return request.request_id == command.if_request_id end
+    if request.command_id ~= command.if_request_id then return false end
+    local pending = state.pending_moves[request.request_id]
+    return (request.kind == "navigate" or request.kind == "combat") and pending and pending.result_reason == nil
+        and not (status and (status.state == "done" or status.state == "failed" or status.state == "cancelled"))
+end
+
 local function handle_cancel(context, state, command)
-    cancel_active(context, state, "cancelled")
+    local target = command.if_request_id
+    if target then
+        -- 定向停止只收尾匹配的请求，不撤销并行喂食，也不改写其他尚未落盘的终态。
+        local request = state.active_request
+        cancel_goal(context, state, request)
+        if state.maintenance and state.maintenance.job then
+            maintenance.cancel(state.maintenance, context)
+            state.pending_moves[target] = {result_reason = "cancelled"}
+        elseif request.kind == "hunt" then
+            finish_hunt(state, "cancelled")
+        else
+            state.pending_moves[request.request_id].result_reason = "cancelled"
+        end
+        state.active_request = nil
+    else
+        cancel_active(context, state, "cancelled")
+    end
     if state.maintenance then state.maintenance.suppress = true end
     if state.profession.refuge then
         state.profession.refuge, state.profession.landing = nil, nil
@@ -935,7 +971,7 @@ local function handle_command(context, state, command, now)
     reject_command(context, command, "unsupported_in_agent_framework")
 end
 
-local function poll_commands(context, state, now)
+local function poll_commands(context, state, now, status)
     local commands = io_module.poll(context, now)
     chat.poll(context, state, commands)
     -- 同一拍先选出最新的控制意图，避免先启动旧目标（尤其是补给）再立即撤销。
@@ -944,6 +980,9 @@ local function poll_commands(context, state, now)
     for _, command in ipairs(commands) do
         -- 未授权的命令不能挤掉同一拍合法的停止指令。
         local invalid = command._ok and disabled_reason(bot_root(context), command, state)
+        if command._ok and command.if_request_id and not matches_stop(context, state, command, status) then
+            invalid = "target_changed"
+        end
         -- 交接前写入的旧移动不能在新主控中抢掉本拍指令或重新起步。
         if command._ok and not invalid and command.kind == "move" and command.move_kind ~= "map" then
             local _, reason = battle_world(context, command)
@@ -966,6 +1005,12 @@ local function poll_commands(context, state, now)
             and not (state.recovery and state.recovery.can_close and (command.kind == "follow" or command.kind == "hunt")) then
             -- 窗口前不能受理的指令不能把同拍的停止挤掉。
             reject_command(context, command, "window_blocked")
+        elseif latest and command.if_request_id and not latest.if_request_id then
+            -- 即使旧目标尚在执行，定向停止也不能挤掉同拍的新控制意图。
+            reject_command(context, command, "target_changed")
+        elseif latest and latest.if_request_id and not command.if_request_id then
+            reject_command(context, latest, "target_changed")
+            latest = command
         elseif not latest or (command.created_ms or 0) >= (latest.created_ms or 0) then
             if latest then reject_command(context, latest, "superseded") end
             latest = command
@@ -1272,7 +1317,7 @@ function M.step(context, state)
         finish_pending(context, state, status)
         status = nil
     end
-    poll_commands(context, state, now)
+    poll_commands(context, state, now, status)
     update_targets(context, state, world)
     if state.recovery or idle and (reward.window_blocked or plan.dead) then supervise(context, state, world, now) end
     if reward.window_blocked or state.recovery then

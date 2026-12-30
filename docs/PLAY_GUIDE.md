@@ -1,6 +1,6 @@
 # AI 操作者的客户端使用指引
 
-本页只讲操作流程：怎么确认角色、观察、执行有界脚本、停止和交接。当前能力与缺口见[客户端能力边界](CLIENT_LIMITATIONS.md)；伴游机器人是应用层，设计和阶段见[伴游机器人设计与路线](COMPANION_BOT.md)，不是已交付能力。
+本页讲如何确认角色、委派操作、观察、执行有界脚本、停止和交接。当前能力与缺口见[客户端能力边界](CLIENT_LIMITATIONS.md)，设计和阶段见[伴游机器人设计与路线](COMPANION_BOT.md)。
 
 先按任务选择分区：常驻角色自然游玩用 `live/NAME`，开发调试、复现和匹配样本验收用 `dev/NAME`。从仓库根[只读查询工作台档案](CLI.md#只读查询工作台档案)；下文 `NAME`、`GUI_NAME` 是分区内角色目录名。宿主将客户端命令转发到该角色的容器。完整参数见 [CLI](CLI.md)，环境准备见[工作台指南](../workbenches/README.md)。
 
@@ -13,8 +13,10 @@
 开发样本需要准备时先确认 `workbenches/workbench server dev status`；需要启服才执行 `server dev up`。在此独立环境可用 `server dev cli` 提供的命令建号、建角或准备条件，再由真实客户端确认。开发和样本准备在 `dev` 进行；`live` 按已有计划和授权使用。操作所选角色前先做只读检查：
 
 ```bash
+export PATH="$PWD/.agents/skills/beidou-pilot-client/scripts:$PATH"
 workbenches/workbench dev/NAME plan
-workbenches/workbench dev/NAME status
+pilot job list dev/NAME
+pilot client status dev/NAME
 ```
 
 `plan` 只核对目标，不构建或启动客户端和服务器。确认项目、服务、容器和镜像属于所选分区；配置缺失、身份不符或服务未就绪时在本区处理，不换到另一服。
@@ -26,28 +28,28 @@ workbenches/workbench dev/NAME status
 准备方式见 [README](../README.md#十分钟跑通)和[外部资源配置](ARCHITECTURE.md#外部资源与配置)。新实例默认使用 `main` 当时的已提交版本构建或复用镜像；开发验证在 `workbench.json.ref` 明确指定提交。已有容器后续命令继续使用启动时的 CLI 与内置 Lua，与当前主检出无关。
 
 ```bash
-workbenches/workbench dev/NAME open
-workbenches/workbench dev/NAME doctor
-workbenches/workbench dev/NAME status
-workbenches/workbench dev/NAME bridge status
-workbenches/workbench dev/NAME capabilities
-workbenches/workbench dev/NAME snapshot
+pilot client open dev/NAME                 # 已入图时跳过
+pilot job get JOB_ID                       # 用返回的 job.id 查询
+pilot client status dev/NAME
+pilot client snapshot dev/NAME
 ```
 
 客户端从所选角色目录读取 `account.json`（权限 `0600`）：`username/password/character_id`，以及默认各为 0 的 `world/channel`。`character_id` 指已有角色；频道索引从 0 开始，返回实际频道从 1 开始。每个角色有自己的 `default` 客户端容器，角色目录读写挂到 `/work`。启动器将本次账号和分区服务器配置保存到 `runtime/default/RUN_ID`，`CLIENT_ROOT` 指向本次运行根。入图等待由 `workbench.json.timeout` 配置。
 
-入图需同时确认新鲜状态中的 `ready`、角色名称、频道、地图和位置，原生 `instance_id/run_id` 须属于本次运行。`status` 还提供 `source_revision/image/run_id`，用它说明正在验证哪个版本。容器运行、认证成功和角色选择成功是前置条件，入图以新鲜状态的完整核对为准。启动失败先读 `status` 和工作台 `runtime/default/` 中的运行日志，保留未确认事实，再决定是否重开。
+入图需同时确认新鲜状态中的阶段、角色名称、频道、地图和位置，原生 `instance_id/run_id` 须属于本次运行。用 `source_revision` 核对版本。容器运行、认证成功和角色选择成功是前置条件。需要底层诊断时用 `workbenches/workbench dev/NAME` 加 `doctor`、`bridge status`、`capabilities` 等子命令。
+
+日常移动可用 `pilot move dev/NAME --map 101000000`，按作业编号核对进度，再看 `snapshot` 实际地图和位置。`accepted` 不等于到达。要停止该作业，核对 `canCancel=true` 后用 `pilot job cancel JOB_ID`，分别查询返回的停止作业和原作业。目标已变或旧客户端不支持定向停止时，不改用无条件停手。只有明确要求停止当前目标时才用 `pilot client idle dev/NAME`。超时、中断或结果不明，先查 `pilot job list dev/NAME`、已知编号和现场，不重放或回退到宿主。详见 [pilot 操作与作业](CLI.md#pilot-操作与作业)。
 
 ## 观察、选择能力并核对结果
 
-先读 `snapshot`，再按需使用 `inspect scene/inventory/quests/skills`。`capabilities.native_actions` 来自有效在线桥；按领域响应的支持状态、来源与时效读取字段；只使用已提供的字段。任务观察支持正常增量，原始进度串及关联语义按原样保留。
+先读 `pilot client snapshot dev/NAME`，查组队和普通任务列表分别用 `pilot client party dev/NAME`、`pilot client quests dev/NAME`。需要底层细节时再用 `inspect scene/inventory/quests/skills`。`capabilities.native_actions` 来自有效在线桥；按领域响应的支持状态、来源与时效读取字段；只使用已提供的字段。任务观察支持正常增量，原始进度串及关联语义按原样保留。
 
 在已确认安全区域选择一项有界 tick 动作并比较前后事实。仓库示例 [tick-jump-attack.lua](../shared/scripts/examples/tick-jump-attack.lua) 是可复用的有界移动跳砍脚本；仅需短移时写一个设置 `player.move`、在 `context.tick.time` 到达期限后清方向并返回 `done` 的 tick 文件。下面按示例运行，须先核实该方向有足够空间且没有其他脚本控制角色：
 
 ```bash
 workbenches/workbench dev/NAME script describe /opt/beidou-pilot/shared/scripts/examples/tick-jump-attack.lua
 workbenches/workbench dev/NAME script run /opt/beidou-pilot/shared/scripts/examples/tick-jump-attack.lua --direction right --seconds 5
-workbenches/workbench dev/NAME snapshot
+pilot client snapshot dev/NAME
 workbenches/workbench dev/NAME script status
 ```
 
@@ -62,8 +64,9 @@ workbenches/workbench dev/NAME script status
 需要 GUI 特有操作时，先完成账号和控制权交接，再按 [GUI 准备](CLI.md#原版-gui)从对应工作台启动：
 
 ```bash
-workbenches/workbench dev/GUI_NAME open
-workbenches/workbench dev/GUI_NAME snapshot
+pilot client open dev/GUI_NAME
+pilot job get JOB_ID
+pilot client snapshot dev/GUI_NAME
 ```
 
 工作目录默认使用原版 GUI 的 `default` 实例。账号只支持 `world=0`，按账号配置的角色和频道正常登录。`--character/--character-index/--channel` 和固定账号/名称文件已退役。
@@ -88,8 +91,9 @@ docker exec --user 1000:1000 CONTAINER python3 -m beidou_pilot.engines.desktop s
 workbenches/workbench dev/NAME script status
 workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 workbenches/workbench dev/NAME bridge status
-workbenches/workbench dev/NAME close
-workbenches/workbench dev/NAME status
+pilot client close dev/NAME
+pilot job get JOB_ID
+pilot workbench get dev/NAME
 ```
 
 取消后核对同一原生身份下的终态与 `control_released`；全局 `held_keys` 仍可能包含其他会话的合法持键，有惯性或动画时继续观察。需要停止全部会话并释放按键时用 `stop` 或 `bridge stop`；正常交接只取消自己的 `script.id`。短脚本结束保留客户端；宿主 `close` 才经 Docker 正常关闭、核实退出并回收。容器内 `close` 会提示使用宿主生命周期入口。危险区域结束有界执行后，先进入已验证安全位置或关闭所属实例，再长时间分析。
