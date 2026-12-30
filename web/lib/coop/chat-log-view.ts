@@ -1,6 +1,10 @@
 export type Scene = {
   channel: "whisper" | "party";
-  actors: { name: string; level: number; job: number; voice: string }[];
+  actors: {
+    name: string; level: number; job: number; voice: string;
+    jobName?: string; jobFamily?: string; jobStage?: number;
+    mapName?: string; mapId?: number; channel?: number; partyRole?: string;
+  }[];
   history: { sender: string; role: "player" | "actor"; canSpeak: boolean; text: string; source: string; focus?: boolean }[];
 };
 
@@ -15,6 +19,7 @@ export type ChatSummary = {
   historyCount: number;
   status: "generating" | "silent" | "invalid" | "error" | "timeout" | "cancelled" | "dispatching" | "submitted" | "sent" | "failed" | "unconfirmed";
   callCount: number;
+  queryCount: number;
   sentCount: number;
   inputTokens?: number;
   outputTokens?: number;
@@ -26,9 +31,18 @@ export type ChatCall = {
   replyTo?: string; submittedAt?: number; sentAt?: number;
 };
 
+export type ChatQuery = {
+  id: string; name: string; actor: string; arguments: string;
+  state: "pending" | "ok" | "unavailable" | "rejected" | "cancelled";
+  elapsedMs?: number; result?: string;
+};
+
 export type ChatDetail = ChatSummary & {
   instructions: string;
   scene: Scene;
+  firstStep?: { elapsedMs: number; inputTokens?: number; outputTokens?: number; text: string };
+  answerMs?: number;
+  queries: ChatQuery[];
   finalText?: string;
   calls: ChatCall[];
   reason?: string;
@@ -65,6 +79,7 @@ export function chatSessions(rows: ChatSummary[]) {
     return {
       id, latest, rounds, title: [...names].join(latest.channel === "party" ? "、" : " ↔ "),
       calls: rounds.reduce((n, r) => n + r.callCount, 0), sent: rounds.reduce((n, r) => n + r.sentCount, 0),
+      queries: rounds.reduce((n, r) => n + r.queryCount, 0),
     };
   });
 }

@@ -366,7 +366,7 @@ test("日志最多保留一百轮且三十分钟清理，不改变五分钟的�
   assert.equal(log.view(undefined, "session-100").session, undefined);
 });
 
-test("AI SDK 只声明 sendMessage，同轮多次调用不追加模型请求；未填思考强度则省略", async t => {
+test("AI SDK 只声明发言和四项只读查询，直接发言不追加请求；未填思考强度则省略", async t => {
   const calls: { url?: string; auth?: string; body: Record<string, unknown> }[] = [];
   const server = http.createServer(async (req, res) => {
     let body = "";
@@ -411,9 +411,11 @@ test("AI SDK 只声明 sendMessage，同轮多次调用不追加模型请求；�
   assert.equal(calls[0].body.reasoning_effort, "none");
   assert.equal("reasoning_effort" in calls[1].body, false);
   const tools = calls[0].body.tools;
-  assert.ok(Array.isArray(tools) && tools.length === 1);
-  assert.equal(tools[0].function.name, "sendMessage");
-  assert.deepEqual(tools[0].function.parameters.properties.actor.enum, [alice.name, bob.name]);
-  assert.equal(tools[0].function.parameters.additionalProperties, false);
+  assert.ok(Array.isArray(tools));
+  assert.deepEqual(tools.map(t => t.function.name).sort(), ["getCharacterStats", "getEquipment", "getInventory", "getSkills", "sendMessage"]);
+  for (const tool of tools) {
+    assert.deepEqual(tool.function.parameters.properties.actor.enum, [alice.name, bob.name]);
+    assert.equal(tool.function.parameters.additionalProperties, false);
+  }
   assert.equal(calls[0].body.tool_choice, "auto");
 });

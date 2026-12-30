@@ -388,6 +388,23 @@ function M.publish(ctx, world, now, mode)
             name = character.name, level = character.level, job = character.job,
             enabled = ctx.state.chat_enabled == true,
         }
+        if status.chat_actor.enabled then
+            local info = ctx.chat and ctx.chat.info and ctx.chat.info()
+            if info then
+                status.chat_actor.map_name, status.chat_actor.channel = info.map_name, info.channel
+            end
+            local party = ctx.game and ctx.game.character and ctx.game.character.party
+            local sample = status.coordination
+            if party and sample and sample.party_status == "joined" and party.id == sample.party_id
+                and party.generation == sample.party_generation then
+                for _, id in ipairs(sample.party_member_ids) do
+                    if id == party.leader_id then
+                        status.chat_actor.party_role = id == sample.character_id and "leader" or "member"
+                        break
+                    end
+                end
+            end
+        end
     end
     if mode == "agent" and status.coordination and ctx.state.support_activity then
         local sample = ctx.state.coordination

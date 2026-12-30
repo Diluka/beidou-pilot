@@ -247,9 +247,10 @@ flows:
       - {id: listening, kind: decision, name: 已开启聊天并有主控接收吗？, summary: 只把新消息交给当前接收脚本。}
       - {id: silent, kind: outcome, name: 不应答也不执行, summary: 游戏正常显示消息，后续启动的脚本不会补收。}
       - {id: receive, kind: decision, name: 玩家发来了什么？, summary: 指令与副本处理方标记已识别消息，导演按来源与托管角色身份区分回声。, notes: 开启导演后按原对话保留最近 32 条收件与原生队列实际发言，空闲 5 分钟清除。指令、问路、协作和本端实发只作背景。来源与关联编号仅在本端传递，不改游戏正文；副本自行识别原版队聊信号。}
-      - {id: direct, kind: decision, name: 这句话在对谁说？, summary: 私聊只有收件人可答。队聊先辨认交谈对象，再由各角色按人设决定是否接话。, notes: 同队多份收件合成一轮。交谈对象可以是全队、部分人或某个人，不等于本轮可发言名单。问候、报到和个人意见不能由一人代表全队，公共信息无需复读。导演不预设人数，保留角色沉默的自由；追问优先由当事人接话，旁人可评论但不代答。只提供 sendMessage，每个实际收件角色至多一次，共至多三人。整轮通过校验后才投递；不调用即沉默，最终文本不会转发。}
+      - {id: direct, kind: decision, name: 这句话在对谁说？, summary: 私聊只有收件人可答。队聊先辨认交谈对象，再由各角色按人设决定是否接话。, notes: 同队多份收件合成一轮。交谈对象可以是全队、部分人或某个人，不等于本轮可发言名单。问候、报到和个人意见不能由一人代表全队，公共信息无需复读。导演不预设人数，保留角色沉默的自由；追问优先由当事人接话，旁人可评论但不代答。等级和职业等基础资料随轮提供，是否分享由人设决定。}
+      - {id: facts, kind: decision, name: 谁知道这件事？, summary: 导演统一看本轮结果，按各角色的见闻和人设编排回答。, notes: 基础资料是公共事实。属性、技能、穿戴详情、背包等查询结果注明归属，起初仅本人知道，可以主动分享。旁人只能根据本人在原对话中说出的部分接话。多人并行查询后合并成一次后续推理，原始结果、草稿与私聊不进入队聊历史。读不到不补零，插话或身份失效时取消。}
       - {id: ignore, kind: outcome, name: 保持沉默, summary: 未启用、机器人回声、无须回应、超时或失效时结束，不补发。}
-      - {id: speak, kind: outcome, name: 在原对话发言后结束, summary: 插话撤销待投递台词，回复不触发下一轮。, notes: 推理前复核聊天授权。队聊从原生收件到排队发出均须是同一队伍代次，换人后丢弃旧台词。}
+      - {id: speak, kind: outcome, name: 在原对话发言后结束, summary: 插话撤销待投递台词，回复不触发下一轮。, notes: 仅 sendMessage 可发言，每名实际收件人至多一次、共至多三人。整轮校验后才投递，最终文本不转发。推理前复核聊天授权。队聊从原生收件到排队发出均须是同一队伍代次，换人后丢弃旧台词。}
       - {id: query, kind: action, name: 查询角色或解释用法, summary: 根据当前观察回答，未知命令不改变目标。}
       - {id: service, kind: action, name: 查询任务列表或请求换频道, summary: 聊天只可查任务列表，指定任务不进入执行。}
       - {id: choose, kind: decision, name: 主控是否受理？, summary: 跟随、打猎、停止、补给与其他入口同权，取最新行为。复活单独核实。}
@@ -261,6 +262,9 @@ flows:
       - {from: listening, when: 聊天关闭或无接收者, to: silent}
       - {from: listening, when: 已开启且新版主控接收, to: receive}
       - {from: receive, when: 普通聊天, to: direct}
+      - {from: direct, when: 要查询游戏状态, to: facts}
+      - {from: facts, when: 生成有效发言, to: speak}
+      - {from: facts, when: 沉默、取消或失效, to: ignore}
       - {from: direct, when: 无可用台词, to: ignore}
       - {from: direct, when: 有效且仍在原对话, to: speak}
       - {from: receive, when: 查询、问路或不支持的指令, to: query}
