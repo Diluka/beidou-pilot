@@ -255,7 +255,7 @@ local points = assert(io.open(root .. "/targets.conf", "w"))
 points:write("104000000:point:next=123,50\n")
 points:close()
 ctx.agent_maintenance, actor.job = true, 111 -- 已达转职门槛，不能再自动交出控制权。
-for _, service in ipairs({"reward", "teleport"}) do
+for _, service in ipairs({"reward", "teleport", "shop_close"}) do
     ctx.handoff_idle, ctx.game.dialog = service, {focused_talk_dialog_open = true}
     ctx.tick.time, facts = ctx.tick.time + 1, {}
     report = start(service == "reward" and {status = "unknown", reason = "reward_close_unconfirmed"} or nil)

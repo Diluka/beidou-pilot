@@ -108,7 +108,10 @@ def open_shop(backend: Backend, npc_object_id: int, npc_template_id: int) -> Jso
 def _lifecycle_identity_unchanged(backend: Backend, identity: JsonObject) -> bool:
     try:
         state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
-    except ClientError:
+    except ClientError as error:
+        if error.code == "stale_bridge_state":
+            raise ClientError("shop_lifecycle_not_confirmed", "商店调用后的采样仍过期，未重发。",
+                              {"lifecycle_result": "unknown", "cause": error.code, **identity}) from error
         return False
     character = state.get("character")
     return (

@@ -11,7 +11,7 @@ import time
 from typing import Iterator, Literal, NotRequired, TypedDict, cast
 import uuid
 
-from .control_lease import require_control_lease_owner, require_workflow_character
+from .control_lease import TOKEN_ENV, require_control_lease_owner, require_workflow_character
 from .errors import ClientError, JsonObject, JsonValue
 from .runtime import load_runtime
 from .strategies import TickGear, parse_script_execution
@@ -389,6 +389,19 @@ class BridgeClient:
         runtime = load_runtime(self.root, self.backend, self.instance)
         if not runtime.running:
             raise ClientError("bridge_session_unavailable", "本容器的客户端进程已退出。")
+        # 原主控已放键，窗口操作中途的旧帧不应打断交接。只等新采样，不重发上一步输入。
+        until = time.monotonic() + 1 if os.environ.get(TOKEN_ENV) else None
+        while True:
+            state = self._read_state(runtime.run_id)
+            age = time.time() - state["observed_at_ms"] / 1000
+            if 0 <= age <= max_age:
+                return state
+            if until is None or time.monotonic() >= until:
+                raise ClientError("stale_bridge_state", "原生桥快照已过期或采样时间无效。",
+                                  {"age_seconds": round(age, 4), "max_age_seconds": max_age})
+            time.sleep(0.05)
+
+    def _read_state(self, run_id: str) -> BridgeSnapshot:
         try:
             raw = json.loads((self.directory / "state.json").read_text())
         except OSError as error:
@@ -398,12 +411,8 @@ class BridgeClient:
             raise ClientError("invalid_bridge_state", "原生桥不是有效JSON。",
                               {"reason": error.msg}) from error
         state = cast(BridgeSnapshot, raw)
-        if state["run_id"] != runtime.run_id:
+        if state["run_id"] != run_id:
             raise ClientError("bridge_session_mismatch", "原生桥快照不属于当前登记的客户端会话。")
-        age = time.time() - state["observed_at_ms"] / 1000
-        if not 0 <= age <= max_age:
-            raise ClientError("stale_bridge_state", "原生桥快照已过期或采样时间无效。",
-                              {"age_seconds": round(age, 4), "max_age_seconds": max_age})
         return state
 
     def login_action(

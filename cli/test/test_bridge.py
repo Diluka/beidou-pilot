@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from beidou_pilot.bridge import BridgeClient, BridgeSnapshot
 from beidou_pilot.cli import main
+from beidou_pilot.control_lease import TOKEN_ENV
 from beidou_pilot.errors import ClientError
 from beidou_pilot.instances import InstancePaths
 
@@ -384,6 +385,24 @@ class BridgeContract(unittest.TestCase):
             command = native.result(3)
         self.assertEqual(("completed", []), (report["status"], report["held_keys"]))
         self.assertEqual(command[4:], ["stop", "0"])
+
+    def test_handoff_waits_for_next_sample_instead_of_accepting_old_state(self) -> None:
+        self.files.publish(age=2)
+        self.files.state["map_id"] = 103000000
+        with patch.dict(os.environ, {TOKEN_ENV: "fixture"}), patch(
+            "beidou_pilot.bridge.time.sleep", side_effect=lambda _: self.files.publish()
+        ) as wait:
+            self.assertEqual(self.client.snapshot()["map_id"], 103000000)
+        wait.assert_called_once()
+
+    def test_handoff_abandons_expired_observation_on_run_change(self) -> None:
+        self.files.publish(age=2)
+        self.files.state["run_id"] = "someone-else"
+        with patch.dict(os.environ, {TOKEN_ENV: "fixture"}), patch(
+            "beidou_pilot.bridge.time.sleep", side_effect=lambda _: self.files.publish()
+        ), self.assertRaises(ClientError) as failure:
+            self.client.snapshot()
+        self.assertEqual(failure.exception.code, "bridge_session_mismatch")
 
     def test_foreign_or_expired_state_refuses_script_before_publication(self) -> None:
         self.files.state["run_id"] = "another-run"

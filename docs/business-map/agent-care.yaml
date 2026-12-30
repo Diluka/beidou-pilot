@@ -319,7 +319,8 @@ flows:
         summary: 主控在同一会话内连续清包和普通补货，逐笔核对数量和金币再重算。开关店、定向购装、充值和买组才交接宿主。
         notes: 清包以腾空原槽为准，不比价；商店收购价为零时也卖，须确认总量减少且金币未变。停止或结果不明不再提交。飞镖、子弹原槽充值前从当前售卖页切到消费页，操作明确受阻不为同一原因换店。只重读短时失效的状态，不重复交易。
         concept: world-interaction.trade
-      - {id: close, kind: action, name: 关店后重选, summary: 已访商店本轮不再去；钱用尽就结束采购。}
+      - {id: close, kind: decision, name: 本店已关且能继续接令吗？, summary: 关店命令内读到旧帧时等新帧，不重复关店或买卖。, notes: 正常关店后本轮不再访问该店。持续缺帧时结束旧任务，保留结果并让出输入；原场景、主控和放键核实后恢复待命。}
+      - {id: idle, kind: outcome, name: 主控恢复待命, summary: 不恢复旧任务。商店窗口仍在时等待解除，不重复交易。}
       - {id: safe, kind: decision, name: 核心物资够安全恢复吗？, summary: 区分已补齐、未齐但安全与不足；食品短缺本身不阻止恢复。}
       - {id: back, kind: decision, name: 需要返程时能回到原图吗？, summary: 自动补给中断原任务后，只有开启返程才安排回原图。, concept: agent-care.travel}
       - {id: resume, kind: outcome, name: 交回补给结果并复核药栏, summary: 有原任务时重新核对恢复条件。, notes: 恢复狩猎需同角色、回到原图且生命高于原下限。}
@@ -354,7 +355,9 @@ flows:
       - {from: trade, when: 其他出售或购装拒绝，复核剩余补给, to: quote}
       - {from: trade, when: 普通补给明确拒绝, to: close}
       - {from: trade, when: 结果不明, to: stop}
-      - {from: close, to: shop}
+      - {from: close, when: 已确认关店, to: shop}
+      - {from: close, when: 持续缺帧，随后核实原场景和放键, to: idle}
+      - {from: close, when: 角色、场景或控制权已改变, to: stop}
       - {from: safe, when: 补齐或已安全, to: back}
       - {from: safe, when: 不足但能获准直达原城镇, to: back}
       - {from: safe, when: 不足且不能直达原城镇, to: stop}
@@ -374,7 +377,7 @@ flows:
         notes: 已核实只需一个普通门户时，不查询不可能更短的传送中转余程。直达传送和通用卷仍交给同一规划器比较。传送计一段，须付得起且直达或能从城镇、练级图接上门户。通用卷 2030000 只纳入已验证落点且全程用后仍留 10 张的方案。同样长的路线优先用卷。
       - {id: scroll, kind: action, name: 用一张通用卷回城, summary: 仅限 100030000 到 100000000。同一主控会话最多一次，确认换场和扣卷才继续。}
       - {id: portal, kind: action, name: 接近并通过本段门户, summary: 按当前地图和指定出口通行。}
-      - {id: teleport, kind: action, name: 通过快捷服务传送一次, summary: 放开输入后交接，核对实际费用和落点。, notes: 已实到且扣款匹配后，主控只等待新鲜的同角色落地状态，绝不重发传送。身份变化或未确认时记录失败项。, concept: world-interaction.quick-service}
+      - {id: teleport, kind: action, name: 通过快捷服务传送一次, summary: 放开输入后交接，核对实际费用和落点。, notes: 读到旧帧时等待新帧，继续当前步骤，不重新开窗、翻页或付费。持续缺帧或结果不明时不重发，复核后只恢复待命。, concept: world-interaction.quick-service}
       - {id: check, kind: decision, name: 本段结果符合预期吗？, summary: 确认实际到图才继续；落地对话结束后只走剩余路程。, notes: 已核实的意外探索说明页只点一次结束，其他窗口释放前不再发出移动、传送或用卷。继续观察已派发步骤的结果。}
       - {id: arrived, kind: outcome, name: 已到目标地图, summary: 把后续定位、购物或任务恢复交还调用方。}
       - {id: stop, kind: outcome, name: 不再推进本段行程, summary: 无可用路线、落点不符或交易不明时不重复付费。}

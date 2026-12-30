@@ -12,7 +12,7 @@ from .bot_package import is_agent_manager
 from .bridge import BridgeScript
 from .control_lease import maintenance_supported
 from .errors import ClientError, JsonObject, JsonValue
-from .supply_supervisor import HANDOFF_DELAYS, IdleRecovery, SupplyRequest, SupplySupervisor, SupplySupervisorError
+from .supply_supervisor import HANDOFF_DELAYS, IdleRecovery, SupplyRequest, SupplySupervisor, SupplySupervisorError, _QuickFailure
 
 
 _FIELDS = {
@@ -54,8 +54,11 @@ _TTL_MS = 30_000
 _RESUME = "BEIDOU_AGENT_RESUME"
 
 
-class _TeleportUnconfirmed(SupplySupervisorError):
-    """同一笔传送已返回，但不能交还原行程。仅允许另行复核待命。"""
+class _RecoverIdle(SupplySupervisorError):
+    """交接不能交还原行程。让出输入，待原主控终态核实后只恢复接令。"""
+
+    def __init__(self, message: str, *, rejected: bool = False) -> None:
+        super().__init__(message, uncertain=not rejected)
 
 
 def _complete(value: JsonValue) -> bool:
@@ -169,7 +172,7 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
     return args
 
 
-def _shop_observation(
+def _handoff_observation(
     supervisor: SupplySupervisor,
     request: SupplyRequest,
     operation: JsonObject,
@@ -206,6 +209,8 @@ def _shop_observation(
         code = error["code"] if isinstance(error, dict) and isinstance(error.get("code"), str) else "invalid_response"
         if report.get("ok") is not False or code != "stale_bridge_state":
             break
+    if code == "stale_bridge_state" and operation["kind"] in ("teleport", "shop_close"):
+        raise _RecoverIdle(f"{label} 读取失败：{code}。")
     raise SupplySupervisorError(f"{label} 读取失败：{code}。")
 
 
@@ -226,8 +231,8 @@ def _check_scene(
     for delay in HANDOFF_DELAYS if arrived else (0,):
         if delay:
             supervisor.sleep(delay)
-        if str(operation["kind"]).startswith("shop_"):
-            state = _shop_observation(supervisor, request, operation)
+        if str(operation["kind"]).startswith("shop_") or operation["kind"] == "teleport" and not arrived:
+            state = _handoff_observation(supervisor, request, operation)
         else:
             report = supervisor.runner(["bridge", "status"], 3 if arrived else 10)
             state, error = report.get("data"), report.get("error")
@@ -269,13 +274,13 @@ def _check_scene(
         ):
             raise SupplySupervisorError(f"主控交接的场景代次不符：{original_scene} → {scene}。")
         return {"map_id": target, "scene_generation": scene}
-    raise _TeleportUnconfirmed("传送回执已收到，但未读到新鲜、就绪的落地场景，未重发。")
+    raise _RecoverIdle("传送回执已收到，但未读到新鲜、就绪的落地场景，未重发。")
 
 
 def _shop(
     supervisor: SupplySupervisor, request: SupplyRequest, operation: JsonObject, *, groups: bool = False
 ) -> JsonObject | None:
-    shop = _shop_observation(supervisor, request, operation, quote=True, groups=groups)
+    shop = _handoff_observation(supervisor, request, operation, quote=True, groups=groups)
     npc = operation["npc_id"]
     rows = shop.get("buy_items")
     if (
@@ -364,6 +369,11 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             return {"ok": False, "status": "unconfirmed", "reason": code}
         details = error.get("details")
         cause = details.get("cause") if isinstance(details, dict) else None
+        if operation["kind"] == "shop_close" and (
+            code == "stale_bridge_state" or code == "shop_lifecycle_not_confirmed" and cause == "stale_bridge_state"
+        ):
+            # 关闭窗口不买卖物品。保留关店结果未知，不补点，也不让这次读失败长期锁住输入。
+            raise _RecoverIdle("shop_close 未确认：stale_bridge_state。")
         if str(operation["kind"]).startswith("pet_"):
             print(f"宠物操作停止：{operation['kind']} {code} {cause or ''}", file=sys.stderr, flush=True)
         if (operation["kind"], code) in (
@@ -471,13 +481,19 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         return {"ok": False, "status": "unconfirmed", "reason": "receipt_mismatch"}
     elif kind in ("claim_newbie", "teleport"):
         status = data.get("status")
+        # 首帧过期时脚本中心还没读到角色，菜单中断时则已有角色。两种拒绝都没有点付款。
+        if (
+            kind == "teleport" and status == "rejected" and data.get("reason") == "stale_bridge_state"
+            and data.get("request_id") == request.request_id and data.get("character_id") in (None, request.character_id)
+        ):
+            raise _RecoverIdle("传送前未取得新帧，未支付，待恢复接令。", rejected=True)
         if data.get("request_id") != request.request_id or data.get("character_id") != request.character_id:
             raise SupplySupervisorError("快捷服务回执身份不匹配。")
         if status == "rejected":
             return {"ok": False, "status": status, "reason": data.get("reason")}
         if kind == "teleport":
             if status == "unknown" and data.get("destination") == operation["destination"]:
-                raise _TeleportUnconfirmed(f"传送结果未确认：{data.get('reason')}。未重发。")
+                raise _RecoverIdle(f"传送结果未确认：{data.get('reason')}。未重发。")
             if status != "arrived" or data.get("map_id") != operation["destination"]:
                 raise SupplySupervisorError("传送结果未确认。")
         elif status not in ("claimed", "already_claimed"):
@@ -720,10 +736,14 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
                 potion_script=potion_script,
             )
         )
+    except _RecoverIdle as error:
+        if not error.uncertain:
+            supervisor._write_fence(request, "completed", "agent:rejected", error.message, session)
+        else:
+            supervisor._write_fence(request, "unknown", "agent:stopped", error.message, session)
+        raise
     except SupplySupervisorError as error:
         supervisor._write_fence(request, "unknown", "agent:stopped", error.message, session)
-        if isinstance(error, _TeleportUnconfirmed):
-            raise
         raise SupplySupervisorError(error.message, uncertain=True, retain_lease=True) from error
 
     # 落盘先于续启。即使续启回执丢失，也不可重做已完成的交易。
@@ -872,11 +892,11 @@ def poll(supervisor: SupplySupervisor) -> bool:
                 command = command.copy()
                 try:
                     payload = _execute(supervisor, request, handoff)
-                except _TeleportUnconfirmed:
+                except _RecoverIdle:
                     supervisor.pending_idle = IdleRecovery(request, handoff, command)
                     raise
                 try:
-                    if handoff["operation"]["kind"] == "teleport":
+                    if handoff["operation"]["kind"] in ("teleport", "shop_close"):
                         supervisor.resume_handoff(request, handoff, command, payload)
                     else:
                         _resume(supervisor, payload)
@@ -890,8 +910,9 @@ def poll(supervisor: SupplySupervisor) -> bool:
             cause = error.__cause__
             if isinstance(cause, ClientError) and cause.code == "input_busy":
                 cause = cause.__cause__
-            if not consumed and not error.uncertain and isinstance(cause, BlockingIOError):
-                # 只等锁，不重写文件和授权时间。每轮都重新核验同一原生终态与防重记录。
+            if not consumed and (isinstance(error, _QuickFailure) and error.retryable
+                                 or not error.uncertain and isinstance(cause, BlockingIOError)):
+                # 锁或新帧仍在等待，原唤醒尚未消费。下轮仍核验原终态与原期限。
                 return False
             raise
     except (OSError, SupplySupervisorError) as error:
