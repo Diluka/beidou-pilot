@@ -127,7 +127,7 @@ do
     local p = supply.plan(game,test.catalog,false)
     assert(p.roles.hp.safe and p.roles.mp.safe)
     assert(sales(p)=="3:2,2:4,2:7,2:12,2:14,2:18,2:19,2:22,4:6",sales(p))
-    assert(p.pressure=="3:2:3010019" and test.report.setup_free==3 and not p.consume_pressure)
+    assert(p.pressure=="3:2:3010019" and test.report.setup_free==3 and p.consume_cleanup)
     stock.item_ids={[2020012]=true,[2049100]=true,[4006001]=true}
     assert(sales(p)=="2:4" and not p.pressure)
     p.pet_hp=2020012
@@ -139,6 +139,15 @@ do
     stock.item_ids={[2040804]=true}
     bag[13].quantity=nil
     assert(sales(supply.plan(game,test.catalog,false))=="")
+    -- 混合药有恢复数值，但自动自救不会吃。不能因此把唯一一组可用纯恢复药清掉。
+    game.inventory.items={{inventory_type=2,slot=1,item_id=2022179,quantity=20},
+        {inventory_type=2,slot=2,item_id=2020012,quantity=10}, {inventory_type=2,slot=3,item_id=2030000,quantity=20}}
+    stock.item_ids={}
+    test.catalog=supply.compile({shops={{map_id=100,npc_id=11,items={2022179},accepts={[2]=true}}},commerce=stock,
+        items={{item_id=2022179,stack_max=100,recovery={hpR=90,mpR=90},mixed=true},
+            {item_id=2020012,stack_max=100,recovery={hp=4000}}}})
+    p=supply.plan(game,test.catalog,false)
+    assert(not p.safe_to_resume and p.hp_item==2020012 and not p.mp_item and not p.items[2022179] and sales(p)=="")
     game.inventory=original
 end
 -- 只有紧张的栏位自己有候选才预警；其他栏即使有可卖物品也不能借此触发。

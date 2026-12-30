@@ -25,7 +25,8 @@ function M.compile(data)
         local id = item.item_id
         if positive(id) and id // 1000000 == 2 then
             catalog.by_id[id] = item
-            if item.recovery and positive(item.stack_max) then
+            -- 与 condition 的自救药选择一致。带增益的混合药不能支撑安全线或替代纯恢复药。
+            if item.recovery and not item.mixed and positive(item.stack_max) then
                 catalog.medicines[#catalog.medicines + 1] = item
             end
         end
@@ -162,7 +163,7 @@ local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
     p.manual_roles[name] = effect > 0 and effect * 100 >= maximum * threshold
     local reward_value = quantity > 0 and p.manual_roles[name] and effect or 0
     local function substitute(item, value)
-        if item.item_id ~= reward_id and not item.mixed and reward_value >= value then return quantity end
+        if item.item_id ~= reward_id and reward_value >= value then return quantity end
         return 0
     end
 
@@ -171,11 +172,11 @@ local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
     local fallback, fallback_value = nil, 0
     for _, item in ipairs(catalog.medicines) do
         local id, value = item.item_id, strength(item)
-        if has_pet and value > fallback_value and not item.mixed and (p.counts[id] or 0) > 0 then
+        if has_pet and value > fallback_value and (p.counts[id] or 0) > 0 then
             fallback, fallback_value = id, value
         end
         local standard = value * 2 >= maximum
-        if standard or (p.manual_roles[name] and not item.mixed and value == effect and p.counts[id] ~= nil) then
+        if standard or (p.manual_roles[name] and value == effect and p.counts[id] ~= nil) then
             if p.counts[id] == false then return gap(p, name, "quantity_unavailable") end
             local count = p.counts[id] or 0
             local usable = count + substitute(item, value)

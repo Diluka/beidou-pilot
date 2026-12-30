@@ -165,7 +165,8 @@ flows:
       - {from: needed, when: 否, to: wait}
       - {from: needed, when: 是且还能补入奖励药, to: fit}
       - {from: fit, when: 能, to: redeem}
-      - {from: fit, when: 仅消耗栏不足, to: expand}
+      - {from: fit, when: 仅消耗栏不足且有新清包机会, to: clean}
+      - {from: fit, when: 仅消耗栏不足且无新清包机会, to: expand}
       - {from: fit, when: 其他栏或现金栏不足, to: wait}
       - {from: expand, when: 是, to: buy}
       - {from: expand, when: 否, to: wait}

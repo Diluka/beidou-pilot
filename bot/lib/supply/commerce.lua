@@ -55,7 +55,7 @@ end
 -- 每次只使用本拍槽位。已消费的数量、收入及一次购装机会随本轮 job 跨会话传递。
 function M.plan(self, game, p, job)
     p.sales, p.pressure, p.can_buy_equipment, p.evaluation, p.refresh_gear = nil, nil, nil, nil, nil
-    p.consume_pressure = nil
+    p.consume_cleanup = nil
     local policy = self.catalog.commerce
     if not policy then return end
     local report, inventory = self.report, game.inventory
@@ -83,7 +83,7 @@ function M.plan(self, game, p, job)
     local buy_equipment = config.enabled(self.root, "buy_equipment")
     local evaluation = (sell_equipment or buy_equipment) and equipment.inspect(self.gear.state, game) or nil
     local keep = sell_items and cleanup.reserve(game, policy)
-    local sales, pressure, later = {}, {}, {}
+    local sales, pressure, later, consume = {}, {}, {}, {}
     for _, row in ipairs(inventory.items) do
         local kind = row.inventory_type
         if free[kind] and self.catalog.accepts[kind] and (kind == 1 and sell_equipment or kind ~= 1 and sell_items) then
@@ -95,10 +95,14 @@ function M.plan(self, game, p, job)
                 and not policy.reserved[guard.subject_fingerprint]
                 and (guard.proof or not next(policy.item_ids) or policy.item_ids[row.item_id])
             -- 预警按整轮额度和当前槽位生成，不随本轮剩余额度变化，避免关店后立即再出发。
-            if free[kind] <= 3 and (refresh or sale and (proof or sale.count <= policy.max_count)) then
-                pressure[#pressure + 1] = ("%d:%d:%d"):format(kind, row.slot, row.item_id)
-                if kind == 2 then p.consume_pressure = true end
-                if refresh and not (job and job.gear_checked) then p.refresh_gear = true end
+            if refresh or sale and (proof or sale.count <= policy.max_count) then
+                local key = ("%d:%d:%d"):format(kind, row.slot, row.item_id)
+                -- 开书还要给三种药留空间；即使未达到日常预警线，也可能先要清理消耗栏。
+                if kind == 2 then consume[#consume + 1] = key end
+                if free[kind] <= 3 then
+                    pressure[#pressure + 1] = key
+                    if refresh and not (job and job.gear_checked) then p.refresh_gear = true end
+                end
             end
             local rejected = job and job.rejected_sales and job.rejected_sales:find(("|%d:%d|"):format(kind, row.slot), 1, true)
             if sale and not rejected and not (job and job.sales_done) and (proof or (sale.count + (job and job.sold or 0) <= policy.max_count
@@ -113,6 +117,7 @@ function M.plan(self, game, p, job)
     report.cleanup_candidates = #sales
     p.sales, p.evaluation = sales, evaluation
     if #pressure > 0 then p.pressure = table.concat(pressure, ",") end
+    if #consume > 0 then p.consume_cleanup = table.concat(consume, ",") end
     if buy_equipment and evaluation and free[1] and free[1] > 0 and p.safe_to_resume and job and not job.purchase_attempted
         and policy.equipment_max_cost > 0 and p.mesos > equipment_reserve(p, policy) then
         p.can_buy_equipment = true

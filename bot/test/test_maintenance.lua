@@ -113,19 +113,21 @@ do
     assert(not maintenance.step(init(),context))
     opts.manage_cash=nil
     settings(opts)
-    do
-        fill(3)
+    for free=3,6 do
+        fill(free)
         bag[2]={inventory_type=2,slot=2,item_id=2044901,quantity=1}
         local w=init()
-        w.catalog=supply.compile({shops={{map_id=100,npc_id=11,items={},accepts={[2]=true}}},items={},
+        w.catalog=supply.compile({shops={{map_id=100,npc_id=11,items={},accepts={[2]=true}}},
+            items={catalog.by_id[2000016],catalog.by_id[2000018]},
             commerce={items={[2044901]={info={known=true,plain=true}}},item_ids={},reserved={},
                 max_count=2000,max_proceeds=100000,equipment_max_cost=0}})
         assert(maintenance.step(w,context).kind=="start_supply" and not w.handoff,"同栏可清，先不付费扩格")
-        w.last_shortage=w.shortage
+        assert(maintenance.start(w,"supply"))
+        maintenance.cancel(w,context)
         context.tick.time=context.tick.time+2
         assert(action(w,"expand").operation.capacity==24,"已尝试同一库存后，不反复出发或阻止扩格")
-        fill(6)
     end
+    fill(6)
     bag[2]={inventory_type=2,slot=2,item_id=2050004,quantity=97}
     assert(action(init(),"redeem").operation.count==3) -- 限量合堆，不为较大批次付费。
     fill(6)
