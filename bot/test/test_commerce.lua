@@ -255,10 +255,15 @@ reply({ok=true,status="bought",object_ref=bought.object_ref,fingerprint=bought.i
 request("shop_close")
 reply({ok=true})
 assert(not step() and worker.job.purchased_ref and worker.trade_fence)
-assert(dress() and dress() and submitted[2]==bought.object_ref)
-game.inventory.equipped[1],items[5]=hat(1002033,-1,"bb",8),hat(1002008,2,"aa",5)
-items[6]=hat(1002008,3,"cc",5) -- 另一件内容相同的掉落
-assert(dress() and worker.job.equipped and not dress())
+local function confirm_upgrade()
+    local count = #submitted
+    assert(dress() and dress() and submitted[count+1]==items[5].equipment.object_ref)
+    game.inventory.equipped[1],items[5]=hat(1002033,-1,"bb",8),hat(1002008,2,"aa",5)
+    items[6]=hat(1002008,3,"cc",5) -- 另一件内容相同的掉落
+    assert(dress() and worker.report.equipment=="confirmed")
+end
+confirm_upgrade()
+assert(worker.job.equipped and not dress())
 -- 无法确认是否有宠物时，核心补给安全但不宣称全部补齐。
 assert(step().status=="partial_safe" and not worker.trade_fence and worker.report.purchased==1002033)
 assert(worker.report.sold==3 and worker.report.proceeds==9 and #submitted==2)
@@ -274,8 +279,25 @@ do
     commerce.plan(worker,game,p,{})
     assert(#p.sales == 1 and p.sales[1].proof, "未保留时仍只允许按本次换装证明卖一件")
 end
--- 当前桥在同一会话内出售和复核；一份证明不能授权第二件同指纹装备。
+-- 旧桥通过交接回执核销证明，续启后也不能再卖同指纹副本。
+visit()
+op=request("shop_sell_equipment")
+assert(op.item_id==1002008 and op.slot==2 and op.count==1 and op.dominator_slot==-1 and worker.job.sale_proof)
+assert(op.subject_fingerprint==items[5].equipment.instance_fingerprint and op.dominator_fingerprint==bought.instance_fingerprint)
+items[5],items[6]=items[6],nil
+game.character.mesos=758
+reply({ok=true,status="sold",proceeds=250})
+request("shop_close")
+reply({ok=true})
+assert(step().status=="partial_safe" and worker.report.proofs==1 and not worker.trade_fence)
+
+-- 当前桥从独立的一次换装开始，在同一商店会话内出售和复核。
 do
+    reset()
+    worker = create()
+    game.character.mesos = 508
+    game.inventory.equipped[1], items[5] = hat(1002008,-1,"aa",5), hat(1002033,2,"bb",8)
+    confirm_upgrade()
     local original = game.player
     local sold, feedback
     live.window_ref, live.buy_tab_index = "0x500:0xaa:0x0", 0
