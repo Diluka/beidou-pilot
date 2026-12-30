@@ -8,6 +8,11 @@ for _, name in ipairs({ "lib.agent.manager", "lib.agent.scheduler", "lib.movemen
     assert(not ids[s.id], "执行体必须各自拥有独立会话")
     ids[s.id] = true
     assert(s.module_root == BOT_ROOT and s.resumes >= 2, name .. " must run multiple ticks from the real package")
+    assert(s.tick.session_profile.initialization_us >= 0 and s.budget_yields == 0)
+end
+local phases = c:session(c.id).tick.session_profile.phases
+for _, phase in ipairs({ "entry", "world", "poll", "terrain", "resident", "publish" }) do
+    assert(phases[phase].samples > 0, phase .. " was not measured")
 end
 assert(c:read("state.json"))
 

@@ -29,12 +29,17 @@ c.combat_rewards = {
     kills = {},
 }
 c:observe()
+local initial = c:read("config.conf")
+c:write("config.conf", initial .. "manage_metrics=0\nmanage_hunt=0\n")
 c:start()
 c:advance(500)
 assert(not c:read("hunt.jsonl"))
+assert(not c:session("lib.hunt.sampling"), "未启用统计不应提前装载采样模块")
+c:write("config.conf", initial)
 c:write("hunt.jsonl", '{"torn"')
 local id = c:command("hunt")
 c:expect("skill")
+assert(c:session("lib.hunt.sampling").id == c.id)
 local function last() return assert(c:read("hunt.jsonl"):match("([^\n]+)\n$")) end
 local first = last()
 assert(c:read("hunt.jsonl"):find('{"torn"\n{', 1, true))

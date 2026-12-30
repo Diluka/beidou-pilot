@@ -3601,6 +3601,11 @@ end
     Check(std::chrono::steady_clock::now() - started < std::chrono::seconds(1),
           "top-level infinite loop cannot hang the host");
     StatusIs(runtime, "init-loop", "rejected", "tick_overrun");
+    auto initFailure = runtime.CurrentStatus("init-loop");
+    auto initProfile = Field(Field(initFailure, "tick"), "session_profile");
+    Check(Field(initProfile, "initialization_us").Number() >= 1000 && Field(initFailure, "resumes").Number() == 0
+              && Field(initFailure, "control_released").Boolean(),
+          "rejected initialization must keep its measured cost separate from callbacks");
     Start(
         runtime, "deadline",
         Source(
@@ -3849,6 +3854,16 @@ void Profiling() {
     Check(native.queries.empty() && Field(Field(profile, "refresh_core"), "samples").Number() == 0,
           "idle profiling must not add native observations");
     Start(runtime, "profile", Source("function main(c) end"));
+    const auto init =
+        Field(Field(Field(runtime.CurrentStatus("profile"), "tick"), "session_profile"), "initialization_us");
+    Check(init.Type() == Value::Kind::Number && init.Number() >= 0, "successful entry must measure initialization");
+    std::string loadError;
+    Check(!runtime.Start("broken-entry", "function (", 0, loadError)
+              && Field(Field(Field(runtime.CurrentStatus("broken-entry"), "tick"), "session_profile"),
+                       "initialization_us")
+                         .Type()
+                     == Value::Kind::Null,
+          "a compile error must not invent an initialization sample");
     Check(Field(Field(runtime.Profile(), "refresh_core"), "samples").Number() == 0,
           "session initialization must not be counted as host-tick sampling");
     Step(native, runtime);
@@ -3872,6 +3887,9 @@ void Profiling() {
     Check(Field(Field(runtime.CurrentStatus("profile"), "tick"), "profile").Dump() == profile.Dump(),
           "session status must identify the same runtime aggregate, not claim exclusive cost");
     auto entryProfile = Field(Field(Field(runtime.CurrentStatus("profile"), "tick"), "session_profile"), "phases");
+    Check(Field(Field(Field(runtime.CurrentStatus("profile"), "tick"), "session_profile"), "initialization_us").Dump()
+              == init.Dump(),
+          "ticks must not replace the initialization sample");
     Check(Field(Field(entryProfile, "entry"), "samples").Number() == 1,
           "unmarked main calls must still close the session entry phase");
 
