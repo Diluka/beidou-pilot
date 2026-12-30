@@ -1,7 +1,7 @@
 import { mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseRole } from "./contracts.ts";
-import { botctlProgram, runText } from "./processes.ts";
+import { botctlProgram, mainCheckout, runText } from "./processes.ts";
 import { positiveInt32 } from "./quick-actions.ts";
 
 export class WorkbenchExistsError extends Error {}
@@ -27,10 +27,7 @@ export function parseCreation(value: unknown) {
 
 export async function createWorkbench({ role, account }: ReturnType<typeof parseCreation>) {
   // 与 botctl 一样，即使 Web 从 worktree 运行，也只往主检出的私有目录写入。
-  const git = await runText("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  const common = git.stdout.trimEnd();
-  if (git.code !== 0 || !path.isAbsolute(common)) throw new Error("无法定位主检出。");
-  let parent = await realpath(path.dirname(common));
+  let parent = await mainCheckout();
   for (const segment of ["private", "workbenches", role.environment]) {
     parent = path.join(/* turbopackIgnore: true */ parent, segment);
     await mkdir(parent, { recursive: true, mode: 0o700 });

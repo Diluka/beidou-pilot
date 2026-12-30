@@ -7,6 +7,7 @@ import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-s
 import { currentGoal, parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
 import CombatForm from "./combat-form";
+import CatalogPanel from "./catalog-panel";
 import GoalPanel from "./goal-panel";
 import CreateWorkbench from "./create-workbench";
 import WorkbenchMaintenance from "./workbench-maintenance";
@@ -154,6 +155,7 @@ export default function Dashboard() {
   const [token, setToken] = useState("");
   const [roles, setRoles] = useState<Role[]>([]);
   const [maintaining, setMaintaining] = useState<Role | null>(null);
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const [repairCount, setRepairCount] = useState(0);
   const rolesRequest = useRef<Promise<void> | null>(null);
   const [environment, setEnvironment] = useState<Environment>("live");
@@ -369,6 +371,7 @@ export default function Dashboard() {
     await jsonRequest("/api/session", { method: "DELETE" });
     selectedIdRef.current = "";
     setSession({ configured: true, authenticated: false });
+    setCatalogOpen(false);
     setRoles([]);
     setSelectedId("");
     setStatus(null);
@@ -443,6 +446,7 @@ export default function Dashboard() {
   }
 
   function selectRole(id: string) {
+    setCatalogOpen(false);
     selectedIdRef.current = id;
     setSkipCi(false);
     setStatus(null);
@@ -562,12 +566,19 @@ export default function Dashboard() {
             </span>}
           </div>
           <div className="workspace-title">
+            <button aria-expanded={catalogOpen} onClick={() => setCatalogOpen(!catalogOpen)}>角色档案</button>
             <a className="log-link" href={`/llm-logs/${environment}`} target="_blank" rel="noreferrer">LLM 日志 ↗</a>
             <button className="ghost" onClick={() => void refreshStatus()} disabled={!selected}>刷新状态</button>
           </div>
         </header>
 
         {error && <div className="error-banner dismissible">{error}<button onClick={() => setError("")}>×</button></div>}
+
+        {catalogOpen && <CatalogPanel key={`catalog:${environment}`} environment={environment} roles={visibleRoles}
+          onSelect={(id) => {
+            if (id === selectedId) setCatalogOpen(false);
+            else selectRole(id);
+          }} />}
 
         {selected && selected.environment === environment && (
           <ManagementPanel key={`management:${selected.id}:${repairCount}`} endpoint={endpoint} running={selected.running}

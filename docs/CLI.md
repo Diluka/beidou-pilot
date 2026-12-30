@@ -4,9 +4,25 @@
 
 工作台负责定位所属容器、运行目录和实例，并为客户端命令指定 JSON 输出。子命令的 `--help` 只列业务选项和 `--debug` 等诊断选项；容器入口的通用选项见 `beidou-pilot --help`。参数与配置的取舍见[工作台输入设计](WORKBENCH_INPUTS.md)。
 
+## 只读查询工作台档案
+
+从宿主的主检出或其他 Git worktree 执行。首次在 `web/` 下用 Node 24 和 `corepack pnpm install --frozen-lockfile` 安装锁定的开发依赖；脚本优先使用本检出的 MCPorter，找不到时复用主检出的安装。回到仓库根：
+
+```bash
+.agents/skills/beidou-pilot-client/scripts/pilot workbench search --env dev --min-level 70 --skill 4101003
+.agents/skills/beidou-pilot-client/scripts/pilot workbench get dev/NAME
+```
+
+`search` 必选 `--env dev` 或另行授权的 `--env live`。可组合整数参数 `--job`、`--min-level`、`--max-level`、`--skill`（技能 ID）、`--equipment`（装备 ID），用 `--limit`、`--offset` 分页。`get` 按分区和工作台名精确查询，不按游戏角色名匹配。两者都只调用 Web 的 `search_workbenches`，不启动客户端、不认领角色。
+
+- 成功 JSON：`ok=true`、`items`、匹配总数 `total`、条件无法判定的数量 `unknownCount` 和批次时间 `collectedAt`。默认取前 100 条，`limit` 为 1–100。`projection=summary` 只展示命中的技能与装备及武器；核对缺项先用 `get` 看 `detail` 的所有已采集条目，再看 `skillsComplete`、`equipmentComplete`。只有相应列表完整，才能判定那次观察中未学或未穿戴。
+- 按 `id` 选工作台，按 `characterId` 和 `characterName` 核对角色。`status` 描述实例，停机不代表账号空闲。`source=client` 表示客户端观察；`freshness`、`skillsFreshness`、`equipmentFreshness` 分别区分近期 `current`、历史 `historical`、未知 `unknown`。`observedAt`、`channelAt`、`skillsAt`、`equipmentAt` 分别给出基础信息、频道、技能和装备的核对时间（Unix 毫秒或 `null`）；历史命中只作线索，未知不按零或空列表推断。
+- 默认连接 `http://127.0.0.1:3000/api/mcp`（Streamable HTTP）。`BEIDOU_WEB_PORT` 改本机端口，`BEIDOU_WEB_MCP_URL` 优先指定完整可信地址。沿用 Web 控制台令牌：优先 `BEIDOU_WEB_TOKEN_FILE`，其次 `BEIDOU_WEB_TOKEN`，默认读取主检出的 `private/workbenches/web/token`。不要将令牌写入参数、配置或日志。
+- 参数错误退出 2；查询失败退出 1，标准错误给出 `error` 和 `message`。旧版 Web 未上线 MCP、服务不可达或认证失败时无法查询，不视为空结果，也不扫描本地角色目录补数据。
+
 ## 工作目录配置
 
-角色目录在主检出的 `private/workbenches/{live,dev}/NAME/`。`account.json`、可选 `workbench.json`、`scripts/` 和运行数据归该角色。常驻角色在 `PLAN.md` 接续养成；开发角色在 `STATE.md` 记录可复现条件及最近核验。
+角色目录在主检出的 `private/workbenches/{live,dev}/NAME/`。`account.json`、可选 `workbench.json`、`scripts/` 和运行数据归该角色。常驻角色在 `PLAN.md` 接续养成；开发角色在 `STATE.md` 保留用途、夹具来源及交接备注，不必抄录档案可采集的字段。
 
 共享资源在主检出的 `private/workbenches/config/resources.json`，常驻与开发目标分别在同目录的 `live.server.json` 和 `dev.server.json`。分区决定目标，角色配置不能覆盖；目标缺失或不匹配时不改连另一服。部署步骤、开发服环境文件及公开示例见[工作台指南](../workbenches/README.md)。
 

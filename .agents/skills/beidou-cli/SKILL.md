@@ -29,7 +29,7 @@ workbenches/workbench server dev cli call GET /server/v1/world/list
 
 ## 准备开发角色
 
-1. **已有角色优先确认身份。** 用 `workbenches/workbench list dev` 选择角色，再用 `workbenches/workbench dev/NAME snapshot` 确认已入图、角色 ID 与目标相符。`give` 使用角色的世界编号（从 0 开始）和实际正 CID；账号 ID、频道号都不能代替它们。
+1. **已有角色优先确认身份。** 用 `.agents/skills/beidou-pilot-client/scripts/pilot workbench search --env dev` [只读筛选角色](../../../docs/CLI.md#只读查询工作台档案)。停机不代表空闲，先核对认领和在线情况，再用 `workbenches/workbench dev/NAME snapshot` 确认已入图、角色 ID 与目标相符。`give` 使用角色的世界编号（从 0 开始）和实际正 CID；账号 ID、频道号都不能代替它们。
 2. **需要新账号时才注册。** 从主检出该开发工作台权限为 `0600` 的 `account.json` 读取输入。下面的 `DEV_ACCOUNT_FILE` 指向这份文件；关闭 shell 跟踪，不打印文件或将密码写入命令参数。
 
    ```bash
@@ -48,7 +48,7 @@ workbenches/workbench server dev cli call GET /server/v1/world/list
    | 金币 | `give WORLD CID mesos AMOUNT` | 金币前后差值 |
    | 地图 | `give WORLD CID map MAP_ID` | 实际地图 ID 和位置 |
 
-写操作返回 `code=20000` 只确认服务端成功。响应丢失、角色断线或客户端结果不明时，先重新观察，必要时重登入图核对，**不要重复发放**。将已核对的条件、来源和时间记入该开发角色的 `STATE.md`。发经验不是精确设级；服务端管理入口不支持直接指定职业或技能。开发服不校验技能前置不足，客户端会在发包前拦截；其他服务端的行为不由此推断。需要分配技能点时交由[客户端技能](../beidou-pilot-client/SKILL.md#技能加点)按授权操作并核对；当前目标是冒险家职业群（含 `1000`/`1001`/`1002` 初学者技能），其他职业群不在本阶段范围，不作绕过。若要验证位移技能，传送只用于准备起点，实际位移仍由客户端施放并观察。完整范围和已知限制见 [CLI 技能加点](../../../docs/CLI.md#技能加点)。
+写操作返回 `code=20000` 只确认服务端成功。响应丢失、角色断线或客户端结果不明时，先重新观察，必要时重登入图核对，**不要重复发放**。用 `STATE.md` 保留准备来源、未决操作和其他备注，无需手抄档案可采集的字段。发经验不是精确设级；服务端管理入口不支持直接指定职业或技能。开发服不校验技能前置不足，客户端会在发包前拦截；其他服务端的行为不由此推断。需要分配技能点时交由[客户端技能](../beidou-pilot-client/SKILL.md#技能加点)按授权操作并核对；当前目标是冒险家职业群（含 `1000`/`1001`/`1002` 初学者技能），其他职业群不在本阶段范围，不作绕过。若要验证位移技能，传送只用于准备起点，实际位移仍由客户端施放并观察。完整范围和已知限制见 [CLI 技能加点](../../../docs/CLI.md#技能加点)。
 
 验证 AP 自动分配时使用客户端操作，不用数据库改值代替；参见[客户端技能](../beidou-pilot-client/SKILL.md#ap-自动分配)。
 

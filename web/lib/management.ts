@@ -14,6 +14,15 @@ export const jobs = {
   312: "神射手", 322: "箭神", 412: "隐士", 422: "侠盗", 512: "冲锋队长", 522: "船长",
 };
 
+// 当前职业（档案与导演共用），不扩大托管页可选的四转目标。
+export const jobNames: Partial<Record<number, string>> = {
+  0: "新手", 100: "战士", 200: "魔法师", 300: "弓箭手", 400: "飞侠", 500: "海盗",
+  110: "剑客", 111: "勇士", 120: "准骑士", 121: "骑士", 130: "枪战士", 131: "龙骑士",
+  210: "火毒法师", 211: "火毒巫师", 220: "冰雷法师", 221: "冰雷巫师", 230: "牧师", 231: "祭司",
+  310: "猎人", 311: "射手", 320: "弩弓手", 321: "游侠", 410: "刺客", 411: "无影人", 420: "侠客", 421: "独行客",
+  510: "拳手", 511: "斗士", 520: "火枪手", 521: "大副", ...jobs,
+};
+
 export type Management = { enabled: string[]; targetJob: number | null; revision: string };
 const hunt = ["hunt", "potions", "buffs"];
 export const moduleKeys = groups.flatMap(([, options]) => Object.keys(options));

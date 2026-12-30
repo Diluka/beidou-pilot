@@ -38,6 +38,18 @@ nodes:
       - kind: file
         value: web/compose.yaml
         description: 把宿主私有状态目录挂载为单写者会话存储。
+  - id: web-console.catalog
+    kind: scenario
+    name: 按已核实的角色条件选择工作台
+    summary: 在本区查找适合的角色，区分当前、历史和未核实的条件。查询不启动或接管客户端。
+    aliases: [角色档案, 选角, search_workbenches, MCP]
+    anchors:
+      - {kind: file, value: web/lib/catalog/collector.ts, description: 不依赖页面或聊天托管，核对实例和角色后保存观察。}
+      - {kind: file, value: web/lib/catalog/observe.ts, description: 后台与聊天导演共用客户端只读观察，导演不回退历史档案。}
+      - {kind: file, value: web/lib/catalog/query.ts, description: 统一匹配条件，分开未核实和不满足。}
+      - {kind: file, value: web/app/catalog-panel.tsx, description: 在当前分区检索档案并选中工作台。}
+      - {kind: file, value: web/app/api/mcp/route.ts, description: Agent 用控制台令牌访问只读工具。}
+      - {kind: file, value: .agents/skills/beidou-pilot-client/scripts/pilot, description: 从客户端技能查询工作台。}
   - id: web-console.management
     kind: scenario
     name: 管理角色工作台与托管范围
@@ -149,7 +161,7 @@ nodes:
   - id: web-console.access-boundary
     kind: invariant
     name: 未认证浏览器不能操作工作台
-    summary: 所有工作台操作 API 和远程控制连接都先验证随机会话；变更请求和 WebSocket 握手另核对同源，令牌只在服务端配置与登录请求边界出现。
+    summary: 浏览器操作与远控先验证随机会话，变更请求和 WebSocket 握手另核对同源。MCP 独立验证令牌，不向浏览器发放令牌。
     aliases: [Web 认证边界, 控制台访问控制]
     anchors:
       - kind: symbol
@@ -160,6 +172,8 @@ nodes:
         value: web/README.md
         description: 控制台高权限边界与部署要求。
 relations:
+  - {from: web-console.catalog, type: part_of, to: web-console, summary: Web 与 Agent 从同一批角色档案选取工作台。}
+  - {from: web-console.catalog, type: reads, to: game-observation.facts, summary: 只有客户端实际读到的条件才记为已核实。}
   - {from: web-console.llm-logs, type: part_of, to: web-console, summary: 独立于各角色的容器日志，按分区查阅。}
   - {from: web-console.llm-logs, type: constrained_by, to: web-console.access-boundary, summary: 列表与详情都需要有效控制台会话。}
   - {from: web-console.management, type: part_of, to: web-console, summary: 操作者可以在启动前选定角色和托管范围。}
@@ -182,6 +196,25 @@ relations:
   - {from: web-console.hunt-analysis, type: part_of, to: web-console, summary: 按所选角色查看历史。}
   - {from: web-console.hunt-analysis, type: constrained_by, to: web-console.access-boundary, summary: 登录后按工作台身份查阅报告。}
 flows:
+  - id: web-console.catalog.flow
+    scenario: web-console.catalog
+    name: 角色档案｜找出符合条件的工作台
+    summary: 后台维护各区最近的客户端观察，操作者查档后再核实现场。
+    startsAt: bind
+    steps:
+      - {id: bind, kind: decision, name: 能确认当前绑定和入图身份吗？, summary: 换绑后不继承旧角色的条件。}
+      - {id: update, kind: action, name: 记录本次角色条件与采样时间, summary: 分开记录基础信息、技能与穿戴装备。}
+      - {id: history, kind: action, name: 标明历史或未知, summary: 停机和样本过期不使旧记录变成当前状态。}
+      - {id: search, kind: decision, name: 在指定分区筛选后有匹配吗？, summary: 网页和 Agent 共用筛选结果，缺项单列。}
+      - {id: none, kind: outcome, name: 区分不匹配与证据不足, summary: 名单不完整不能判定技能未学或装备未穿。}
+      - {id: check, kind: outcome, name: 选中候选并核实现场, summary: 停止不代表账号空闲，查询不改变角色。}
+    transitions:
+      - {from: bind, when: 已确认, to: update}
+      - {from: bind, when: 未确认, to: history}
+      - {from: update, to: search}
+      - {from: history, to: search}
+      - {from: search, when: 无匹配, to: none}
+      - {from: search, when: 有候选, to: check}
   - id: web-console.llm-logs.flow
     scenario: web-console.llm-logs
     name: LLM 日志｜为什么回复或沉默

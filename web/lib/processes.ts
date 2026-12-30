@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 
 export interface ProcessResult<T extends string | Buffer> {
@@ -12,6 +13,13 @@ const maximumOutputBytes = 16 * 1024 * 1024;
 
 export function repositoryRoot(): string {
   return process.env.BEIDOU_REPOSITORY_ROOT || path.resolve(process.cwd(), "..");
+}
+
+export async function mainCheckout() {
+  const git = await runText("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  const common = git.stdout.trimEnd();
+  if (git.code !== 0 || !path.isAbsolute(common)) throw new Error("无法定位主检出。");
+  return realpath(path.dirname(common));
 }
 
 export function workbenchProgram(): string {

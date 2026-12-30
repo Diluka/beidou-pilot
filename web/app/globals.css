@@ -543,6 +543,45 @@ button.ghost {
   letter-spacing: -0.025em;
 }
 
+.catalog {
+  margin-bottom: 16px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.catalog form:not([hidden]), .catalog-results, .catalog-details {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+}
+
+.catalog form:not([hidden]) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  align-items: end;
+}
+
+.catalog label, .catalog small {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.catalog input { margin-top: 6px; }
+.catalog-link { color: var(--cyan); }
+.catalog-results, .catalog-details { max-height: 55dvh; overflow-y: auto; }
+
+.catalog-results button, .catalog-summary, .catalog-details section {
+  display: grid;
+  align-content: start;
+  text-align: left;
+  gap: 7px;
+  min-width: 0;
+}
+
+.catalog-details section { padding: 14px; background: var(--sidebar); }
+.catalog-details h3 { font-size: 15px; }
+.catalog-details p { border-top: 1px solid var(--line); padding-top: 7px; }
+
 .field-label {
   color: var(--muted);
   font-size: 11px;
