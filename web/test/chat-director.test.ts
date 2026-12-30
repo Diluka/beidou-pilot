@@ -75,6 +75,32 @@ test("同队不同接收时间只导演一次，按人分槽；演员回声不�
   assert.doesNotMatch(JSON.stringify(session), /listeners|characterId|instructions|arguments|chat_100/);
 });
 
+test("问候后的全队确认只推理一次，三人可分别回复，也可按人设不参与", async () => {
+  const third: ChatActor = { ...bob, name: "阿绿", characterId: 3, bot: "dev/C", sessionId: "ccc" };
+  const people = [alice, bob, third].map(actor => ({ ...actor, party: { ...actor.party!, members: [1, 2, 3, 4] } }));
+  const scenes: Scene[] = [];
+  for (const [order, speakers] of [[people, people], [people.toReversed(), [people[2], people[0]]]]) {
+    const inbox = [message(people[0], 0, "大家好"), ...order.map(actor => message(actor, 35_000, "都在么？"))];
+    const delivered: ChatActor[] = [];
+    const director = new ChatDirector({
+      poll: () => ({ actors: people, messages: inbox.splice(0) }), pending: () => true,
+      reply: msg => { delivered.push(msg.actor); return true; },
+    }, async scene => {
+      scenes.push(scene);
+      return lines(...speakers.map(({ name }) => ({ actor: name, text: "在" })));
+    });
+    director.poll(35_000);
+    director.poll(35_500);
+    await Promise.resolve();
+    for (const now of [36_000, 37_500, 39_000]) director.poll(now);
+    assert.deepEqual(delivered, speakers);
+  }
+  assert.equal(scenes.length, 2);
+  assert.deepEqual(scenes[0].history.map(h => [h.text, !!h.focus]), [["大家好", false], ["都在么？", true]]);
+  assert.deepEqual(scenes[0].actors, scenes[1].actors.toReversed());
+  assert.equal(new Set(scenes[0].actors.map(a => a.voice)).size, 3);
+});
+
 test("以已发生的对话为前提，只对最后的反问推理，原话归属与本轮候选相互独立", () => {
   const greeting = "你好呀！初次见面，你也在组队里吗？";
   const question = "这不废话么？不然你怎么在组队消息里面看见我说话";
