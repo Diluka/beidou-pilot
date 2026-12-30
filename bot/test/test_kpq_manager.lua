@@ -402,4 +402,88 @@ local used
 ctx.game.player.use_item = function(item) used = item; return true end
 stay_inside()
 assert(used == 2000001)
+
+-- 退场后重启主控，队长已经回城。允许跟随，但不能启用场外补给或把退场当作通关。
+do
+    restart()
+    c.hp, c.mesos, c.action_idle, c.x, c.y = 390, 0, true, -671, 153
+    local old_party, old_players = c.party, scene.players
+    c.party, scene.players = {status = "none"}, {}
+    w.map_id, w.scene_generation = 103000890, w.scene_generation + 1
+    stay_inside()
+    message("队长", "#跟随")
+    assert(whisper == "跟随请求已受理：队长", whisper)
+    tick()
+    local returning = assert(state.kpq.session.session_id)
+    assert(not state.maintenance.job and not state.follow)
+    local entry = assert(load(sessions[returning].source))()
+    local exit = {game = ctx.game, shared = ctx.shared, state = {}, events = ctx.events,
+        tick = {time = 1, script_id = returning, session_status = ctx.tick.session_status}}
+    assert(entry.main(exit) and direction == "left")
+    -- 场景错位绝不借此入口领取奖励或开新一局。
+    w.map_id = 103000805
+    local wrong, reason = entry.main(exit)
+    assert(wrong == "failed" and reason == "unexpected_map")
+    w.map_id = 103000890
+    message("队友", "#跟随")
+    assert(state.kpq.session.session_id == returning)
+    w.map_id, w.scene_generation = 103000000, w.scene_generation + 1
+    local result, why = entry.main(exit)
+    assert(result == "done" and why ~= "home")
+    local done = sessions[returning]
+    done.status, done.return_reason, done.control_released = "completed", why, false
+    tick()
+    assert(not state.follow and state.kpq)
+    done.control_released = true
+    c.party, scene.players = old_party, old_players
+    tick(); tick()
+    assert(not state.kpq and state.follow and state.active_request.target == "队友")
+    assert(state.follow.leg.target_id == 33 and ctx.state.kpq.phase ~= "completed")
+    message("队友", "#停止")
+end
+
+-- 关卡和奖励图仍不能离场。已到退场图但没有跨图授权也不能借用内拉。
+do
+    restart()
+    for _, map in ipairs({103000800, 103000801, 103000802, 103000803, 103000804, 103000805}) do
+        w.map_id = map
+        message("场外", "#跟随")
+        assert(whisper:find("不能离开副本") and not state.follow and not state.kpq)
+    end
+    w.map_id, blocked = 103000890, "travel"
+    message("场外", "#跟随")
+    assert(whisper:find("已关闭跨图") and not state.follow and not state.kpq)
+    blocked = nil
+    message("队友", "#跟随")
+    assert(state.follow and state.follow.leg.target_id == 33 and not state.kpq)
+    local target = table.remove(scene.players, 1)
+    scene.players_complete = false
+    tick()
+    assert(state.follow and not state.kpq)
+    scene.players_complete = true
+    tick(); tick()
+    local returning = assert(state.kpq.session.session_id)
+    message("队友", "#停止")
+    assert(not state.kpq and sessions[returning].status == "cancelled")
+    table.insert(scene.players, 1, target)
+    w.map_id = 103000000
+    tick()
+    assert(not state.follow and not state.active_request)
+end
+
+-- 原副本执行者正在回城，收到命令只替换后续跟随，不能重开第二个内拉对话。
+do
+    restart()
+    local original = assert(enter())
+    w.map_id, w.scene_generation = 103000890, w.scene_generation + 1
+    local target = table.remove(scene.players, 1)
+    message("队友", "#跟随")
+    assert(whisper == "跟随请求已受理：队友" and state.kpq.session.session_id == original)
+    w.map_id, w.scene_generation = 103000000, w.scene_generation + 1
+    sessions[original].status, sessions[original].return_reason = "failed", "left_early"
+    table.insert(scene.players, 1, target)
+    tick(); tick()
+    assert(state.follow and state.follow.leg.target_id == 33 and ctx.state.kpq.reason == "left_early")
+    message("队友", "#停止")
+end
 print("KPQ manager: admission, interruption, party change, resume, explicit signup and map guard passed")

@@ -222,6 +222,18 @@ local function advance(ctx, s, q)
 end
 
 function M.step(ctx, s, b, hold)
+    if b.exit_scene then
+        local c, w = ctx.game.character, ctx.game.world
+        if c.id ~= b.actor or not c.hp or c.hp <= 0 then return "failed", "kpq_identity_changed" end
+        if w.map_id == city and w.scene_generation ~= b.exit_scene then return "done", "returned" end
+        if w.map_id ~= exit or w.scene_generation ~= b.exit_scene then return "failed", "unexpected_map" end
+        if hold then ctx.game.player.stop("owned"); return true end
+        s.q = s.q or {map = exit, prize = {}}
+        dialog.attach(ctx, s.q)
+        local status, reason = prize.step(ctx, s.q.prize, s.q)
+        if status == "failed" then return status, reason end
+        return true, {map_id = exit, phase = s.q.phase}
+    end
     local q, why = scene(ctx, s, b)
     if not q then return why == "home" and "done" or "failed", why end
     local available = observe(ctx, q)
