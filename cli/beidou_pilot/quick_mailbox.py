@@ -7,6 +7,8 @@ import tempfile
 from typing import Literal, Mapping
 
 from .backend import Backend, ClientError
+from .bot_package import is_agent_manager, is_agent_executor
+from .bridge import BridgeScript
 from .bot_management import bot_root
 from .bridge import BridgeCharacter, BridgeClient, BridgeSnapshot
 
@@ -35,6 +37,25 @@ def quick_observe(backend: Backend, *, original: BridgeSnapshot | None = None) -
         raise ClientError("character_changed", "当前角色与工作台启动时绑定的角色不符，请核对运行状态。")
     return state, character
 
+
+def command_receiver(state: BridgeSnapshot, character_id: int) -> BridgeScript | None:
+    manager = None
+    previous = None
+    workers = False
+    for script in state.get("scripts") or []:
+        if script.get("status") == "running":
+            if is_agent_executor(script): workers = True
+            elif manager or not is_agent_manager(script): return None
+            else: manager = script
+        elif script.get("control_released") is not True: return None
+        elif is_agent_manager(script): previous = script
+    if manager or workers: return manager
+    if not previous: return None
+    handoff = previous.get("return_value")
+    return previous if (previous.get("status") == "completed" and previous.get("reason") == "script_returned"
+        and previous.get("return_reason") in ("agent_handoff", "reward_handoff", "advance_handoff")
+        and isinstance(handoff, dict) and handoff.get("command_handoff") is True
+        and handoff.get("character_id") == character_id) else None
 
 def publish_quick_command(
     queue: Path, kind: Literal["supply", "revive", "stop", "move", "combat", "hunt"], request_id: str,
