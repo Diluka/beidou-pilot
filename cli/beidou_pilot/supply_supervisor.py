@@ -426,7 +426,7 @@ class SupplySupervisor:
                     )
                     + "\n",
                 )
-            environment = {TOKEN_ENV: token}
+            environment = {TOKEN_ENV: token, "BEIDOU_HANDOFF_FROM": request.request_id}
             if request.character_id is not None:
                 environment[CHARACTER_ENV] = str(request.character_id)
             previous = {key: os.environ.get(key) for key in environment}
@@ -554,7 +554,8 @@ class SupplySupervisor:
             operation = cast(JsonObject, action["operation"])
             scene = current.get("scene_generation")
             if type(scene) is not int or not (
-                current["map_id"] == operation["destination"] and scene > cast(int, action["scene_generation"])
+                operation["kind"] == "teleport" and current["map_id"] == operation["destination"]
+                and scene > cast(int, action["scene_generation"])
                 or current["map_id"] == action["map_id"] and scene == action["scene_generation"]
             ):
                 raise _QuickFailure(stage, "unexpected_scene")
@@ -564,7 +565,7 @@ class SupplySupervisor:
     ) -> None:
         # 重采和续启都不能重新进入快捷服务；限时任务不延长。
         travel = request.sender == "agent-operation"
-        kind = "teleport" if travel else "reward"
+        kind = cast(JsonObject, action["operation"])["kind"] if travel else "reward"
         variable = "BEIDOU_AGENT_RESUME" if travel else "BEIDOU_REWARD_RESUME"
         recheck = f"{kind}.recheck"
         deadline = action.get("deadline_ms")
@@ -763,7 +764,7 @@ class SupplySupervisor:
         # 只保留本进程亲自交接、明确未启动的恢复意图。等新鲜帧时不占用控制租约，
         # 不从历史记录猜测是否应重启，也不再进入 quick 或恢复旧任务。
         request, action = pending.request, pending.action
-        kind = "reward" if pending.reward is not None else "teleport"
+        kind = "reward" if pending.reward is not None else cast(str, cast(JsonObject, action["operation"])["kind"])
         self.pending_idle = None
         try:
             with self._workflow_control(request):

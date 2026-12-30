@@ -1,7 +1,8 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local c = Client.new()
-local config = "manage_advance=0\nmanage_ap=0\nmanage_sp=0\nmanage_refuge=0\nmanage_rewards=1\n"
+local config = "manage_advance=0\nmanage_ap=0\nmanage_sp=0\nmanage_refuge=0\nmanage_rewards=1\nmanage_chat=1\n"
 c:write("config.conf", config)
+c:allow("whisper")
 local function record(name) return assert(load(assert(c:read(name)), name, "t", {}))() end
 local function take(tier)
     local session = c.id
@@ -13,8 +14,9 @@ local function take(tier)
     return r
 end
 local function resume(result, idle)
-    if result then result.session = c.id end
-    c:start({ reward_resume = result, handoff_idle = idle })
+    local previous = c.id
+    if result then result.session = previous end
+    c:start({ reward_resume = result, handoff_idle = idle, handoff_from = previous })
     c:advance(200)
     assert(not c:read("reward.receipt.lua"))
     return record("reward-state.lua")
@@ -30,7 +32,32 @@ c.shop.open = false
 local follow = c:command("follow", { target = "Alice" })
 assert(take().active_request.request_id == follow)
 c.dialog.focused_talk_dialog_open = true
+-- 真实原生 Inbox 合同：旧主控放键后、接替主控启动前收到的停止必须只被接替者处理一次。
+c.inbox = {
+    {
+        id = "handoff-stop",
+        text = "#停止",
+        bytes = 7,
+        sender = "Alice",
+        channel = "whisper",
+        created_ms = os.time() * 1000,
+    },
+}
 assert(resume({ status = "claimed" }).daily == "claimed")
+local handoff_reply = c:expect("whisper", 1)
+assert(c:count("whisper") == 1 and handoff_reply.text:find("停止请求已受理", 1, true))
+c.inbox = {
+    {
+        id = "handoff-stop-duplicate",
+        text = "#停止",
+        bytes = 7,
+        sender = "Alice",
+        channel = "whisper",
+        created_ms = os.time() * 1000,
+    },
+}
+c:advance(200)
+assert(c:count("whisper") == 2, "下一次普通收件可处理新消息，不应重复取空档消息")
 local move = c:command("move", { move_kind = "map", target = 200 })
 c:advance(200)
 assert(c:read("queue/rejected/" .. move):find("window_blocked"))

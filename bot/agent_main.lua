@@ -43,7 +43,6 @@ function main(context)
     state.management = config.refresh(state.bot_root, state.legacy_purchase_off)
     state.agent_manager = state.agent_manager or manager.new()
     local ok, reason = manager.step(context, state.agent_manager)
-    if type(ok) == "table" and ok.kind == "agent_operation" then return ok, "agent_handoff" end
     if not ok then
         context.state.agent_main_error = tostring(reason)
         context.events.publish("agent.error", {scope = "manager", reason = tostring(reason)}, {
@@ -52,6 +51,14 @@ function main(context)
         })
         return "failed", tostring(reason)
     end
-    if type(ok) == "table" then return ok, reason end
+    if type(ok) == "table" then
+        if ok.kind == "agent_operation" then reason = "agent_handoff" end
+        if ok.done and (reason == "agent_handoff" or reason == "reward_handoff" or reason == "advance_handoff") then
+            -- 交出动作执行权，不交出本轮收件箱。普通退出不留历史命令。
+            ok.command_handoff = true
+            ok.chat_handoff = config.enabled(state.bot_root, "chat")
+        end
+        return ok, reason
+    end
     return true
 end

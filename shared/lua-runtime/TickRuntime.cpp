@@ -576,6 +576,8 @@ struct TickRuntime::Impl {
     bool scenePending = true;
     Session* current = nullptr;
     Session* chatOwner = nullptr;
+    // Completed action sessions stay in sessions. Keep only the predecessor identity, not a live Lua reader.
+    const Session* chatHandoff = nullptr;
     std::array<Session*, 2> movementOwner{};
 
     struct MovementProtection {
@@ -1195,9 +1197,24 @@ struct TickRuntime::Impl {
         return 1;
     }
 
-    void ReleaseChat(Session& session) {
+    void ReleaseChat(Session& session, bool completed = false) {
         if (chatOwner != &session) return;
         chatOwner = nullptr;
+        const auto& fields = session.returnValue.Members();
+        if (completed && session.PackageMode() && !session.instanceId.empty() && SameSharedRole(session)
+            && std::any_of(fields.begin(), fields.end(), [](const auto& field) {
+                   return field.first == "chat_handoff" && field.second.Type() == Value::Kind::Boolean
+                          && field.second.Boolean();
+               })) {
+            chatHandoff = &session;
+            return;
+        }
+        adapter.ReleaseChat();
+    }
+
+    void DropChatHandoff() {
+        if (!chatHandoff) return;
+        chatHandoff = nullptr;
         adapter.ReleaseChat();
     }
 
@@ -1207,14 +1224,26 @@ struct TickRuntime::Impl {
         auto& session = Self(lua);
         auto& runtime = session.runtime;
         const bool poll = read == ChatRead::Poll;
+        const int args = lua_gettop(lua);
+        std::string previous;
         const char* reason = nullptr;
         if (runtime.current != &session)
             reason = "outside_main";
-        else if (lua_gettop(lua) != 0)
+        else if (args > (poll ? 1 : 0) || (args == 1 && !lua_isnil(lua, 1) && !ReadChatText(lua, 1, previous, 128)))
             reason = "invalid_options";
         else if ((read == ChatRead::Sent || (poll && runtime.chatOwner)) && runtime.chatOwner != &session)
             reason = "chat_busy";
         else {
+            if (poll && runtime.chatHandoff) {
+                const auto& from = *runtime.chatHandoff;
+                if (from.id == previous && from.status == "completed" && from.packageRoot == session.packageRoot
+                    && runtime.SameSharedRole(from) && runtime.SameSharedRole(session)) {
+                    runtime.chatHandoff = nullptr;
+                    runtime.adapter.SentChat(); // Only incoming messages cross the handoff.
+                } else {
+                    runtime.DropChatHandoff(); // Ordinary readers start at the current tail.
+                }
+            }
             const auto value = poll                     ? runtime.adapter.PollChat()
                                : read == ChatRead::Sent ? runtime.adapter.SentChat()
                                                         : runtime.adapter.ChatInfo();
@@ -2648,7 +2677,7 @@ struct TickRuntime::Impl {
         }
         if (heatHint.owner == &session) heatHint.owner = nullptr;
         session.finalStatus = status;
-        ReleaseChat(session);
+        ReleaseChat(session, status == "completed" && reason == "script_returned");
         for (std::size_t i = 0; i < movement.size(); ++i)
             if (movementOwner[i] == &session) SetMovement(i, {}, nullptr);
         for (std::size_t i = 0; i < input.size(); ++i)
@@ -2861,15 +2890,24 @@ void TickRuntime::Tick(bool sceneChanged) {
         ++runtime.reentrantTickCalls;
         return;
     }
-    if (!Running()) return;
-    ++runtime.activeFrames;
+    const bool running = Running();
+    if (!running && !runtime.chatHandoff) return;
     Impl::UpdateScope scope(runtime);
-    runtime.pluginStartsThisTick = 0;
-    runtime.PruneEvents(runtime.now());
     {
         ScopedTiming observeTiming(runtime.observeTiming);
-        runtime.observed = runtime.adapter.Observe();
+        const auto& state = runtime.adapter.Observe();
+        // While zoning even inGame can be false. Only a confirmed logout or identity change ends reception.
+        const auto* from = runtime.chatHandoff;
+        if (from
+            && (state.LeftGame() || (!state.instanceId.empty() && state.instanceId != from->instanceId)
+                || (state.characterKnown && state.character.id != 0 && state.character.id != from->actorId)))
+            runtime.DropChatHandoff();
+        if (!running) return;
+        runtime.observed = state;
     }
+    ++runtime.activeFrames;
+    runtime.pluginStartsThisTick = 0;
+    runtime.PruneEvents(runtime.now());
     const bool transition = sceneChanged || !runtime.observed.ready
                             || (runtime.sampled && runtime.lastGeneration != runtime.observed.sceneGeneration);
     runtime.sampled = true;
@@ -2892,9 +2930,8 @@ void TickRuntime::Tick(bool sceneChanged) {
         else if (session->actorKnown && runtime.observed.characterKnown
                  && runtime.observed.character.id != session->actorId)
             runtime.Finish(*session, "cancelled", "character_changed");
-        // An observer pauses during transitions, including transient !inGame.
-        // The managed host cancels it on a confirmed logout.
-        else if (!runtime.observed.inGame && !session->observer)
+        // Loading pauses action scripts without closing their inbox. The host manages observer logout.
+        else if (runtime.observed.LeftGame() && !session->observer)
             runtime.Finish(*session, "cancelled", "left_game");
         else if (session->limited && now >= session->deadline)
             runtime.Finish(*session, "cancelled", "time_limit");
@@ -3144,6 +3181,7 @@ void TickRuntime::Tick(bool sceneChanged) {
 }
 
 void TickRuntime::Cancel(const std::string& scriptId, const std::string& reason) {
+    if (impl->chatHandoff && impl->chatHandoff->id == scriptId) impl->DropChatHandoff();
     impl->cancellations.emplace_back(scriptId, reason);
     if (!impl->updating) {
         Impl::UpdateScope scope(*impl);
@@ -3159,6 +3197,7 @@ void TickRuntime::CancelAll(const std::string& reason) {
 }
 
 void TickRuntime::CancelSessions(const std::string& reason, bool includeObservers) {
+    impl->DropChatHandoff();
     for (const auto& session : impl->sessions)
         if (session->status == "running" && (includeObservers || !session->observer))
             impl->cancellations.emplace_back(session->id, reason);
