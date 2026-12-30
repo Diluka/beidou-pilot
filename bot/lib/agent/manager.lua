@@ -883,6 +883,11 @@ local function handle_command(context, state, command, now)
     if command.kind == "follow" then
         local request = {kind = "follow", request_id = command.id, character_id = context.game.character.id,
             target = command.target, sender = command.sender}
+        if state.kpq and kpq.at_exit(context) then
+            -- 内拉可能已打开，换目标不重开对话。
+            state.kpq.after_exit = request
+            return accept_command(context, command)
+        end
         local worker = state.maintenance
         local job = worker and worker.job
         if job and job.kind == "pet" and job.login_pet then
@@ -1319,13 +1324,26 @@ function M.step(context, state)
         return true
     end
     finish_pending(context, state, status)
+    if state.follow and kpq.needs_return(context, state.active_request) then
+        local request = state.active_request
+        cancel_goal(context, state, state.follow.leg)
+        follow.withdraw(state.follow)
+        state.follow, state.active_request = nil, nil
+        kpq.begin(context, state, request, false)
+    end
     if state.kpq then
-        local previous = state.kpq.previous
+        local previous, after_exit = state.kpq.previous, state.kpq.after_exit
         condition.step(plan, context, state, world)
         local reason = kpq.step(context, state, read_source, session_id_for)
         if reason then
             kpq.stop(context, state, reason)
-            if reason == "home" and previous and not disabled_reason(root, previous, state) then
+            if after_exit then
+                local returned = world.map_id == 103000000
+                    and (reason == "home" or reason == "left_early" or reason == "returned")
+                local why = disabled_reason(root, after_exit, state)
+                handle_maintenance(context, state, {kind = "finish", ok = returned and not why,
+                    status = why or reason, previous = after_exit})
+            elseif reason == "home" and previous and not disabled_reason(root, previous, state) then
                 handle_maintenance(context, state, {kind = "finish", ok = true, previous = previous})
             end
         end
