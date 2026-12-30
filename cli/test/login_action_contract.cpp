@@ -12,8 +12,8 @@
 namespace {
 
 using BeiDouBridge::LoginAction::AddressArgument;
-using BeiDouBridge::LoginAction::CharacterSelectionMatches;
 using BeiDouBridge::LoginAction::CharacterSelectionSnapshot;
+using BeiDouBridge::LoginAction::CharacterSlotMatches;
 using BeiDouBridge::LoginAction::DecodeBase64;
 using BeiDouBridge::LoginAction::DispatchCurrentOnce;
 using BeiDouBridge::LoginAction::DispatchOnce;
@@ -145,13 +145,13 @@ void RequestLineRequiresRunPidDeadlineAndThreeArguments() {
     assert(!ParseRequestLine("", request));
 }
 
-void CharacterSelectionRequiresExactIndexAndUniqueCid() {
+void CharacterSlotRequiresExactIndexAndUniqueCid() {
     const std::vector<std::uint32_t> characters{6, 7, 8};
-    assert(CharacterSelectionMatches(1, 1, characters, 7));
-    assert(!CharacterSelectionMatches(0, 1, characters, 7));
-    assert(!CharacterSelectionMatches(1, 1, characters, 8));
-    assert(!CharacterSelectionMatches(1, 3, characters, 7));
-    assert(!CharacterSelectionMatches(1, 1, std::vector<std::uint32_t>{7, 7}, 7));
+    assert(CharacterSlotMatches(1, characters, 7));
+    assert(!CharacterSlotMatches(0, characters, 7));
+    assert(!CharacterSlotMatches(1, characters, 8));
+    assert(!CharacterSlotMatches(3, characters, 7));
+    assert(!CharacterSlotMatches(1, std::vector<std::uint32_t>{7, 7}, 7));
 }
 
 void CharacterSelectionRejectsEveryFinalObservationChange() {
@@ -182,14 +182,40 @@ void CharacterDispatchRequiresStableSelectionBeforeDeadline() {
     request.pid = 123;
     request.requestId = "00000000000000000000000000000004";
     request.deadlineMs = 1000;
-    request.action = "select_character";
     request.arguments = {Encode("0x12340000"), Encode("1"), Encode("7")};
 
-    enum class Page { Stable, Replaced, Unreadable, Expired };
-    for (const auto page : {Page::Stable, Page::Replaced, Page::Unreadable, Page::Expired}) {
+    enum class Page { Selected, Unselected, Replaced, Unreadable, Expired, WrongAvatar, LockedSlot, WrongEntry };
+    const auto check = [&](const char* action, Page page, bool expectFocus, bool expectStart) {
+        request.action = action;
         RequestGuard guard;
         bool invocationStarted = false;
         int observations = 0;
+        CharacterSelectionSnapshot state;
+        state.login = 0x10000;
+        constexpr std::uint32_t kAvatarWindow = 0x00BEDA4C, kAvatarVtable = 0x00AF6F04, avatar = 0x20000;
+        const auto Read32 = [&](std::uint32_t at, std::uint32_t& value) {
+            if (at == kAvatarWindow)
+                value = avatar;
+            else if (at == avatar + 0x12C)
+                value = page == Page::LockedSlot ? 1 : 3;
+            else if (at == avatar + 0x74)
+                value = page == Page::WrongEntry ? 0x30000 : 0x302AC;
+            else
+                return false;
+            return true;
+        };
+        const auto UniqueActiveWindow = [&](std::uint32_t at, std::uint32_t table) {
+            return at == avatar && table == kAvatarVtable;
+        };
+        const auto PageWindow = [&](const auto& login, std::uint32_t at, std::uint32_t table, std::uint32_t offset) {
+            return login.login == 0x10000 && at == avatar && table == kAvatarVtable && offset == 0x6C
+                   && page != Page::WrongAvatar;
+        };
+        int focuses = 0;
+        const auto focusCharacter = [&](void* window, int index) {
+            assert(reinterpret_cast<std::uintptr_t>(window) == avatar && index == 1);
+            ++focuses;
+        };
         static int calls;
         calls = 0;
         using ButtonHandler = void (*)(void*, int);
@@ -206,7 +232,8 @@ void CharacterDispatchRequiresStableSelectionBeforeDeadline() {
                 return false;
             }
             sample.window = address;
-            sample.selected = index;
+            sample.login = state.login;
+            sample.selected = page == Page::Unselected ? UINT32_MAX : index;
             sample.characters = {6, 7, 8};
             sample.characterArray = observations == 2 && page == Page::Replaced ? 0x40000 : 0x30000;
             return true;
@@ -218,12 +245,21 @@ void CharacterDispatchRequiresStableSelectionBeforeDeadline() {
         };
         const auto result = DispatchCurrentOnce(guard, request, "instance", "run", 123, 999, dispatch);
         assert(observations == 2);
-        assert(result.dispatched == (page == Page::Stable));
-        assert(invocationStarted == result.dispatched && calls == (result.dispatched ? 1 : 0));
+        assert(result.dispatched == (expectFocus || expectStart));
+        assert(invocationStarted == result.dispatched && calls == expectStart && focuses == expectFocus);
         if (page == Page::Expired) assert(result.reason == "login_action_expired");
         if (page == Page::Replaced) assert(result.reason == "character_identity_changed");
         if (page == Page::Unreadable) assert(result.reason == "character_selection_unavailable");
+    };
+    check("select_character", Page::Selected, false, true);
+    check("select_character", Page::Unselected, false, false);
+    check("focus_character", Page::Unselected, true, false);
+    for (const auto page : {Page::Replaced, Page::Unreadable, Page::Expired}) {
+        check("select_character", page, false, false);
+        check("focus_character", page, false, false);
     }
+    for (const auto page : {Page::WrongAvatar, Page::LockedSlot, Page::WrongEntry})
+        check("focus_character", page, false, false);
 }
 
 void WrongRunPidAndExpiredRequestsNeverDispatch() {
@@ -283,7 +319,7 @@ int main() {
     IntegerParsingIsBounded();
     TextArgumentDecodesCredentialsAndNames();
     RequestLineRequiresRunPidDeadlineAndThreeArguments();
-    CharacterSelectionRequiresExactIndexAndUniqueCid();
+    CharacterSlotRequiresExactIndexAndUniqueCid();
     CharacterSelectionRejectsEveryFinalObservationChange();
     CharacterDispatchRequiresStableSelectionBeforeDeadline();
     WrongRunPidAndExpiredRequestsNeverDispatch();

@@ -13,7 +13,7 @@ from .backend import Backend, JsonObject
 from .bridge import BridgeClient, require_input_idle
 from .errors import ClientError
 from .profile import AccountProfile
-from .runtime import load_runtime
+from .runtime import ContainerRuntime, load_runtime
 
 CWND_MAN = ("0xb3f13c", "0xb3f0f0", "0xb3f0ec")
 SIDE_PANEL = ("0xaf7168", "0xaf711c", "0xaf7118")
@@ -88,7 +88,7 @@ def _encode_private(value: str) -> bytes:
         raise ClientError("unsupported_credentials", "GUI 账号字段超出客户端字符集，未输入。") from error
 
 
-def _mark(runtime: JsonObject, name: str) -> None:
+def mark_login_action(runtime: ContainerRuntime, name: str) -> None:
     try:
         descriptor = os.open(runtime.run_dir / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError as error:
@@ -100,16 +100,17 @@ def _mark(runtime: JsonObject, name: str) -> None:
 
 
 def _run_action(
-    bridge: BridgeClient, runtime: JsonObject, marker: str, action: str, *arguments: str | bytes, timeout: float = 2.0
+    bridge: BridgeClient, runtime: ContainerRuntime, marker: str, action: str, *arguments: str | bytes,
+    timeout: float = 2.0,
 ) -> JsonObject:
-    _mark(runtime, marker)
+    mark_login_action(runtime, marker)
     return bridge.login_action(action, *arguments, timeout=timeout)
 
 
 def _act(
     stage: JsonObject,
     page: str,
-    runtime: JsonObject,
+    runtime: ContainerRuntime,
     bridge: BridgeClient,
     profile: AccountProfile,
     *,

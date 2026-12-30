@@ -7,7 +7,6 @@ import time
 from typing import cast
 import uuid
 
-from . import win32_input
 from .backend import Backend, JsonObject
 from .errors import ClientError
 from .profile import LoginProfile
@@ -218,27 +217,19 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                 if len(matches) != 1:
                     raise ClientError("character_not_unique", "角色列表未唯一匹配目标角色；不自动创建角色。",
                                       {"requested": profile.character_id, "characters": characters})
-                selected = matches[0]
                 active_index = cast(int, cast(JsonObject, login)["selected_index"])
-                desired_index = cast(int, selected["index"])
-                # CUIAvatar 的 Left/Right 会同步 CLogin 索引，并自动切换每页三个角色。
-                while active_index != desired_index:
-                    expected_index = 0 if active_index == -1 else active_index + (1 if active_index < desired_index else -1)
-                    key = "Right" if active_index < desired_index else "Left"
-                    win32_input.key(backend, 0x27 if key == "Right" else 0x25)
-                    selected_page = observe_stage()
-                    selected_login = selected_page.get("login")
-                    if (time.monotonic() >= deadline or selected_page["stage"] != "CHARACTER_SELECT"
-                            or not isinstance(selected_login, dict) or selected_login.get("selected_index") != expected_index):
-                        raise ClientError("character_selection_unconfirmed", "角色键盘选择未由客户端索引确认，未继续输入或开始游戏。", selected_page)
-                    active_index = expected_index
-                submission = observe_stage()
+                desired_index = cast(int, matches[0]["index"])
+                # 首次入图可能没有默认选中项。先选中头像，原版随后才会显示角色详情。
+                needs_focus = active_index != desired_index
+                submission = stage if needs_focus else observe_stage()
                 submission_login = submission.get("login")
                 windows = submission.get("windows")
                 if (time.monotonic() >= deadline or submission.get("stage") != "CHARACTER_SELECT"
                         or not isinstance(submission_login, dict)
-                        or submission_login.get("selected_index") != desired_index
+                        or submission_login.get("selected_index") != active_index
                         or submission_login.get("characters_available") is not True
+                        or [c["index"] for c in submission_login["characters"]
+                            if c["id"] == profile.character_id] != [desired_index]
                         or not isinstance(windows, list)):
                     raise ClientError("character_selection_changed",
                                       "角色页或选中角色在最终提交前发生变化，未发布原生请求。", submission)
@@ -249,7 +240,7 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                     raise ClientError("character_window_not_unique", "角色页最终确认窗口未唯一识别，未发布原生请求。",
                                       {"windows": windows})
                 if (submission_login.get("request_pending") or submission_login.get("transition_pending")
-                        or not _start_ready(windows, target_windows[0])):
+                        or (not needs_focus and not _start_ready(windows, target_windows[0]))):
                     stage = observe_stage(.1)
                     continue
                 from .bridge import BridgeClient
@@ -264,9 +255,22 @@ def open_game(backend: Backend, *, profile: LoginProfile,
                     continue
                 if identity["run_id"] != runtime.run_id:
                     raise ClientError("bridge_identity_changed", "角色页原生桥运行身份与当前客户端 run 不一致，未发布选角请求。")
-                request_id = uuid.uuid4().hex
                 started = time.monotonic()
                 deadline_ms = int(time.time() * 1000) + min(2000, int((deadline - started) * 1000))
+                if needs_focus:
+                    from .gui_login import mark_login_action
+
+                    mark_login_action(runtime, "gui-character-focus-submitted")
+                    bridge.login_action("focus_character", cast(str, target_windows[0]["address"]),
+                                        str(desired_index), str(profile.character_id), deadline_ms=deadline_ms,
+                                        expected_run_id=identity["run_id"], expected_pid=identity["pid"])
+                    stage = observe_stage()
+                    focused = stage.get("login")
+                    if (stage["stage"] != "CHARACTER_SELECT" or not isinstance(focused, dict)
+                            or focused.get("selected_index") != desired_index):
+                        raise ClientError("character_selection_unconfirmed", "原版未确认选中目标角色，未开始游戏。", stage)
+                    continue
+                request_id = uuid.uuid4().hex
                 character_attempt = {
                     "protocol": 1, "operation": "select_character", "request_id": request_id,
                     "instance_id": identity["instance_id"], "run_id": identity["run_id"],
