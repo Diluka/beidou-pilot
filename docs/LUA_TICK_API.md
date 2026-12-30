@@ -198,6 +198,8 @@ end
 
 比较测量窗口时用累计计数和 `total_us` 的差分计算均值；`max_us` 是生命周期峰值，不能用差分求区间峰值。这些是墙钟时间，不是独占 CPU 时间，也不等同于总帧耗时或动作延迟。
 
+`script status` 的每个会话在 `tick.session_profile.initialization_us` 单列入口顶层执行的墙钟微秒（包括顶层 `require`）。使用初始化预算的同一计时区间，不含入口编译、上下文安装或后续 `main` 回调。顶层执行后即使报错或超预算也保留耗时；编译失败等根本没有进入顶层执行时是 `null`。初始化超限直接 `rejected/tick_overrun`，`skip` 只对已开始的回调生效。检查初始化失败不能只看 `budget_yields` 或 `max_resume_us`，二者都只统计回调。
+
 `bridge status` 的可选 `host_profile` 记录 GUI 最近一次完整更新，`seq` 通常落后外层快照一帧，首帧为 0。`steps/total_steps/max_steps` 为该帧、累计和单帧最多的本地角色更新次数。`interval` 为相邻更新入口间隔；`original` 为原版更新耗时，其中 `local` 是本地角色原版更新，`physics` 是桥在每个角色步末采样的耗时；`bridge` 为原版更新返回后的桥处理（含运行时、状态发布和输入投递）。各项的 `last_us/total_us/max_us` 均为单调墙钟微秒。用本次运行内累计值的差分对照步数和帧数；追赶多步不代表 Lua 补跑。不要用历史峰值判断当前是否就绪。
 
 需要定位单个 Lua 包内部阶段时，入口可在阶段边界调用 `context.tick.profile_mark(name)`。名称固定为 `entry/metrics/world/poll/resident/supply/terrain/idle/hunt/follow/travel/publish`；未知名称或参数数量错误按普通 Lua 错误结束会话，避免用户输入形成无界指标。每次 `main` 从 `entry` 开始，marker 结束前一阶段并启动新阶段；正常返回、提前返回、Lua 错误及预算 overrun 都由 Runtime 使用与预算相同的 `steady_clock` 收尾，阻塞 C 调用结束后也会计入当时阶段。marker 只更新内存计数，不写文件，也不改变预算或动作提交语义。

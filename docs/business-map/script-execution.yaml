@@ -45,6 +45,7 @@ nodes:
     aliases: ["@tick.gear", "@tick.budget_ms", "context.state", 动作槽]
     anchors:
       - {kind: symbol, file: beidou-ijl15/ezorsia/AgentBridge.cpp, value: UpdateHook, description: 分开记录宿主更新间隔、原版追赶步数和桥开销，不拿脚本耗时当整帧耗时。}
+      - {kind: symbol, file: shared/lua-runtime/TickRuntime.cpp, value: TickRuntime::StartSession, description: 会话区分顶层初始化与后续回调耗时；初始化超限拒绝启动，未执行初始化时耗时未知。}
       - kind: symbol
         file: shared/lua-runtime/TickRuntime.cpp
         value: TickRuntime::Tick

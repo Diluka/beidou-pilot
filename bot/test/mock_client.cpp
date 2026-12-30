@@ -137,7 +137,9 @@ struct MockClient final : TickAdapter {
                 const auto id = session["id"].Text();
                 invoked |= session["resumes"].Number() > 0;
                 if (session["budget_yields"].Number() > 0)
-                    Fail(id + ": tick execution budget exceeded; max_resume_us=" + session["max_resume_us"].Dump());
+                    Fail(id + ": tick execution budget exceeded; last_overrun_phase="
+                         + session["tick"]["session_profile"]["last_overrun_phase"].Dump()
+                         + "; max_resume_us=" + session["max_resume_us"].Dump());
                 if (session["status"].Text() == "rejected" || session["reason"].Text() == "script_error"
                     || session["reason"].Text() == "tick_overrun"
                     || (session["status"].Text() == "failed" && !expectedFailures.contains(id)))

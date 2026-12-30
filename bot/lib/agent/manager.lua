@@ -17,8 +17,6 @@ local follow = require("lib.agent.follow")
 local world_module = require("lib.world")
 local terrain = require("lib.terrain")
 local skills = require("lib.combat.skills")
-local hunt_effects = require("lib.combat.hunt_effects")
-local directives = require("lib.combat.directive")
 local maintenance = require("lib.agent.maintenance")
 local outfit = require("lib.agent.outfit")
 local condition = require("lib.agent.condition")
@@ -28,7 +26,6 @@ local dialog_recovery = require("lib.agent.dialog_recovery")
 local hunt_order = require("lib.agent.hunt_order")
 local coordination = require("lib.agent.coordination")
 local kpq = require("lib.agent.kpq")
-local sampling = require("lib.hunt.sampling")
 
 local M = {}
 
@@ -173,11 +170,13 @@ end
 local function read_targets_point(context, map_id, name)
     local file = io.open(bot_root(context) .. "/targets.conf", "r")
     if not file then return nil, "targets_unavailable" end
-    local key = tostring(map_id) .. ":point:" .. tostring(name)
+    -- Runtime 的数字是浮点值；地图标识按十进制整数匹配，也认旧主控实际使用的 .0 键。
+    local key = ("%d:point:%s"):format(map_id, name)
+    local legacy_key = ("%d.0:point:%s"):format(map_id, name)
     local position
     for line in file:lines() do
         local id, value = line:match("^([^=]+)=(.*)$")
-        if id == key then
+        if id == key or id == legacy_key then
             local x, y = value:match("^(%-?%d+),(%-?%d+)$")
             if not x then
                 file:close()
@@ -290,15 +289,17 @@ local function hunt_progress(context, state)
 end
 
 local function write_targets(context, state, world, graph)
+    -- 仅复用同一静态场景的站位；角色、怪物、NPC、队友和技能仍从本拍取。
+    local previous = graph == state.observed_graph and state.targets
     local targets = {
         map_id = world.map_id,
         scene_generation = world.scene_generation,
-        platforms = platform_entries(graph),
+        platforms = previous and previous.platforms or platform_entries(graph),
         npcs = {},
         players = {},
         mobs = {},
         mob_types = {},
-        portals = {},
+        portals = previous and previous.portals or {},
         skills = {},
     }
     local scene = context.game and context.game.scene
@@ -337,7 +338,7 @@ local function write_targets(context, state, world, graph)
     if not shot then shot, reason = skills.choose(world.character, world.inventory_info) end
     table.sort(targets.skills, function(left, right) return left.id < right.id end)
     local runtime_scene = context.scene
-    if type(runtime_scene) == "table" and type(runtime_scene.terrain) == "table"
+    if not previous and type(runtime_scene) == "table" and type(runtime_scene.terrain) == "table"
         and type(runtime_scene.terrain.portals) == "table" then
         for _, portal in ipairs(runtime_scene.terrain.portals) do
             if type(portal.x) == "number" and type(portal.y) == "number" then
@@ -531,7 +532,7 @@ local function write_targets(context, state, world, graph)
         renamed = os.rename(path .. ".tmp", path)
     end
     if not renamed then return false end
-    state.targets = targets
+    state.targets, state.observed_graph = targets, graph
     state.targets_at = now_of(context)
     state.targets_map, state.targets_generation = world.map_id, world.scene_generation
     return true
@@ -539,15 +540,13 @@ end
 
 local function update_targets(context, state, world)
     if type(world) ~= "table" or world.ready ~= true then return end
-    if state.targets and state.targets_at and state.targets_map == world.map_id
-        and state.targets_generation == world.scene_generation
-        and now_of(context) - state.targets_at < 1 then return end
+    local same_scene = state.targets_map == world.map_id and state.targets_generation == world.scene_generation
+    if same_scene and state.targets_at and now_of(context) - state.targets_at < 1 then return end
     local scene = context.scene
     local navigation = scene and scene.terrain and scene.terrain.navigation
     if type(navigation) ~= "table" then return end
-    local graph = terrain.build(navigation)
+    local graph = same_scene and state.observed_graph or terrain.build(navigation)
     if not graph then return end
-    state.observed_graph = graph
     write_targets(context, state, world, graph)
 end
 
@@ -574,7 +573,7 @@ local function find_target(state, move_kind, target)
     local list = move_kind == "npc" and targets.npcs or move_kind == "player" and targets.players or nil
     if type(list) ~= "table" then return nil, "invalid_move_kind" end
     for _, entry in ipairs(list) do
-        if entry.name == target or tostring(entry.character_id) == target then return entry end
+        if entry.name == target or (entry.character_id and ("%d"):format(entry.character_id) == target) then return entry end
     end
     return nil, "target_not_found"
 end
@@ -694,6 +693,7 @@ local function handle_combat(context, state, command, now)
     request.hp_floor = tonumber(command.hp_floor)
     if request.skill_id and request.proximity_range then request.range_policy = "proximity" end
     request.map_id = world.map_id
+    local directives = require("lib.combat.directive")
     local directive, reason = directives.resolve({}, request, world)
     if not directive then return reject_command(context, command, reason) end
     if #directives.candidates(world, directive) == 0 then
@@ -791,7 +791,8 @@ local function handle_hunt(context, state, command)
     -- 只校验本次请求，不把自动选中的技能固化到 Goal；补给和交接后仍用原始偏好重新选择。
     local loadout, why = skills.loadout(c, world.inventory_info, request)
     if not loadout then
-        loadout, why = hunt_effects.fallback(state, world, request, context.game.character, context.condition_catalog, why)
+        loadout, why = require("lib.combat.hunt_effects").fallback(state, world, request,
+            context.game.character, context.condition_catalog, why)
     end
     if not loadout then
         local stop = skills.stop_reason(bot_root(context), why)
@@ -1171,11 +1172,22 @@ function M.new()
     }
 end
 
+-- 未开猎时无需装载整套统计、热力与样本编码。已有采样轮次仍交回原模块处理停用和收尾。
+local function sample(context, state, world, paused, ending)
+    if not state.sampling and not (state.active_request and state.active_request.kind == "hunt"
+        and config.enabled(context.state.bot_root, "metrics")) then return end
+    context.tick.profile_mark("metrics")
+    require("lib.hunt.sampling").step(context, state, world, paused, ending)
+end
+
 function M.step(context, state)
     if type(context) ~= "table" or type(context.state) ~= "table" then return false, "invalid_context" end
     context.state.bot_root = context.state.bot_root or "/work/bot"
+    local mark = context.tick.profile_mark
+    mark("world")
     local now = now_of(context)
     local world = world_module.observe(context)
+    mark("resident")
     local idle = context.handoff_idle
     if not state.profession then
         local plan, reason = growth.start(context, world)
@@ -1317,8 +1329,11 @@ function M.step(context, state)
         finish_pending(context, state, status)
         status = nil
     end
+    mark("poll")
     poll_commands(context, state, now, status)
+    mark("terrain")
     update_targets(context, state, world)
+    mark("resident")
     if state.recovery or idle and (reward.window_blocked or plan.dead) then supervise(context, state, world, now) end
     if reward.window_blocked or state.recovery then
         -- 遗留窗口不占用外部目标。执行体放键、暂停计时，收件后只保留最新意图。
@@ -1327,10 +1342,11 @@ function M.step(context, state)
         for id, move in pairs(state.pending_moves) do
             if move.result_reason ~= nil then finish_pending(context, state, {request_id = id}) end
         end
+        mark("publish")
         publish_active_request(context, state)
         coordination.step(context, state, world, now, true)
         io_module.publish(context, world, now)
-        sampling.step(context, state, world, true)
+        sample(context, state, world, true)
         if idle or state.recovery then return true end -- 宿主须等三个新会话就绪，不能以领奖进度代替。
         return {rewards = context.state.rewards_report}
     end
@@ -1352,15 +1368,18 @@ function M.step(context, state)
         for id, move in pairs(state.pending_moves) do
             if move.result_reason then finish_pending(context, state, {request_id = id}) end
         end
+        mark("publish")
         publish_active_request(context, state)
         coordination.step(context, state, world, now)
         io_module.publish(context, world, now)
-        sampling.step(context, state, world, true, "character_dead")
+        sample(context, state, world, true, "character_dead")
         return true
     end
     if worker and worker.handoff then
+        mark("publish")
         coordination.step(context, state, world, now)
-        sampling.step(context, state, world, true, "maintenance")
+        sample(context, state, world, true, "maintenance")
+        mark("supply")
         if #receipts.pending(context) > 0 or context.state.force_publish then
             io_module.publish(context, world, now)
             if #receipts.pending(context) > 0 then return true end
@@ -1395,10 +1414,11 @@ function M.step(context, state)
             end
         end
         supervise(context, state, world, now)
+        mark("publish")
         publish_active_request(context, state)
         coordination.step(context, state, world, now, true)
         io_module.publish(context, world, now)
-        sampling.step(context, state, world, true)
+        sample(context, state, world, true)
         return true
     end
     local autonomous = not idle and not state.kpq_inside
@@ -1407,6 +1427,7 @@ function M.step(context, state)
         handle_maintenance(context, state, maintenance.follow_pet(worker, context, state.active_request, world))
     end
     if state.follow and not state.profession.refuge then
+        mark("follow")
         local previous = state.follow.leg
         local reason, trip = follow.step(context, state, world, status)
         if reason then
@@ -1420,6 +1441,7 @@ function M.step(context, state)
         elseif previous and not state.follow.leg then
             cancel_goal(context, state, previous)
         end
+        mark("resident")
     end
     local caring = not (worker and maintenance.trading(worker)) and condition.step(plan, context, state, world)
     if not state.kpq_inside and not caring and state.return_hunt and world.ready then
@@ -1444,6 +1466,7 @@ function M.step(context, state)
         paused, handoff = growth.step(context, state, world)
     end
     if worker and (autonomous or worker.job) and not paused and not state.profession.refuge then
+        mark("supply")
         local child = worker.child
         local busy = crossing or (state.active_request and state.active_request.kind ~= "hunt"
             and state.active_request.kind ~= "follow" and state.active_request.mode ~= "area_continuous")
@@ -1455,6 +1478,7 @@ function M.step(context, state)
         end
         if child and worker.child ~= child then state.active_request = nil end
         handle_maintenance(context, state, result)
+        mark("resident")
     end
     for request_id, pending in pairs(state.pending_moves) do
         if pending.result_reason ~= nil then
@@ -1472,10 +1496,11 @@ function M.step(context, state)
         state.active_request = nil
     end
     if (not paused or caring) and not (worker and worker.handoff) then supervise(context, state, world, now) end
+    mark("publish")
     publish_active_request(context, state)
     coordination.step(context, state, world, now, paused, handoff)
     io_module.publish(context, world, now)
-    sampling.step(context, state, world, paused or state.profession.refuge ~= nil, handoff and service .. "_handoff")
+    sample(context, state, world, paused or state.profession.refuge ~= nil, handoff and service .. "_handoff")
     if handoff then return handoff, service .. "_handoff" end
     if caring then return true end
     if paused then return {profession = context.state.profession_report, rewards = context.state.rewards_report} end

@@ -168,9 +168,10 @@ local function release_owned(env)
     end
 end
 
--- 地面对齐仍然是行走；从准备起跳/按门到落脚，以及抓、爬、离绳之间都不能换边。
+-- 狩猎落在同图门入口时，对齐停稳期间仍可重选；按门后必须等落点确认。
 local function committed(state)
     local ml = state.edge_state and state.edge_state.ml
+    if ml and state.params.hunt and ml.edge.kind == "portal" then return ml.pressed_at ~= nil end
     if ml then return ml.phase ~= "align" or not state.grounded end
     local edge = state.plan and state.plan[state.edge_index]
     return state.on_rope and edge and edge.kind:match("^rope") ~= nil

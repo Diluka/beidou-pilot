@@ -484,6 +484,7 @@ struct TickRuntime::Impl {
         std::uint64_t eventPollCalls = 0, eventOverBudget = 0;
         WaitSlot waitingSlot = WaitSlot::None;
         std::uint64_t index = 0, overruns = 0;
+        Value initializationUs; // Null until the top-level chunk has actually run, including rejected starts.
         double time = 0, delta = 0, lastUs = 0, maxUs = 0;
         std::uint64_t generation = 0;
         std::array<PhaseTiming, kSessionPhaseNames.size()> phaseTimings;
@@ -667,6 +668,7 @@ struct TickRuntime::Impl {
             phases[kSessionPhaseNames[i]] = session.phaseTimings[i].Status();
         return Value::Object(
             {{"scope", "session"},
+             {"initialization_us", session.initializationUs},
              {"last_overrun_phase", session.lastOverrunPhase.empty() ? Value{} : Value(session.lastOverrunPhase)},
              {"phases", std::move(phases)}});
     }
@@ -2830,9 +2832,10 @@ bool TickRuntime::StartSession(const std::string& scriptId, const std::string& s
     session.started = Clock::now();
     const int loaded = lua_pcall(session.lua, 0, 1, msgh);
     if (msgh != 0) lua_remove(session.lua, msgh);
+    const auto initialization = Clock::now() - session.started;
+    session.initializationUs = std::chrono::duration<double, std::micro>(initialization).count();
     if (session.overran
-        || std::chrono::duration<double, std::milli>(Clock::now() - session.started).count()
-               >= session.config.budgetMs) {
+        || std::chrono::duration<double, std::milli>(initialization).count() >= session.config.budgetMs) {
         error = "tick execution budget exceeded during initialization";
         return reject("tick_overrun");
     }

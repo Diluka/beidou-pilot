@@ -40,8 +40,7 @@ local function mob(id, x, y)
     }
 end
 
--- 上层密集，先通过同图门去接战；被打落在门右侧后，结算损失并转向下层怪群。
-do
+local function enter_portal()
     local c = hunter()
     c.character.y = 350
     c:allow("move")
@@ -65,6 +64,25 @@ do
     c:advance(500)
     c:command("hunt")
     assert(c:expect("move", 1, 3000).keys[1] == "up")
+    return c
+end
+
+-- 已按门就先放键、等待出口；即使目的地暂时清空也不能在入口改道。
+do
+    local c = enter_portal()
+    local monsters = c.scene.monsters
+    c.scene.monsters = { monsters[10] }
+    assert(#c:expect("move", 2).keys == 0)
+    c:advance(1300)
+    assert(c:count("move") == 2 and c:count("skill") == 0)
+    assert(not c:read("events.jsonl"):find('"reason":"field_empty"', 1, true))
+    c.scene.monsters, c.character.y = monsters, 100
+    c:expect("skill")
+end
+
+-- 被打落在同图门内外都要先结算损失，转向下层怪群，不沿旧指令再次按门。
+for _, x in ipairs({ 250, 137, 138, 150, 162, 163 }) do
+    local c = enter_portal()
     c.character.y = 100
     c:dispatch(c:expect("skill"))
     c:advance(200)
@@ -75,13 +93,25 @@ do
     c:advance(200)
     c.character.hp, c.character.on_ground = 585, false
     c:advance(200)
-    c.character.x, c.character.y, c.character.on_ground = 250, 350, true
-    c:wait(function() return c.held[1] == "right" end)
+    local before = c:count("move")
+    c.character.x, c.character.y, c.character.on_ground = x, 350, true
+    c:wait(function() return c.held[1] == "right" or c.held[1] == "up" end)
     c:advance(300)
+    for i = before + 1, c:count("move") do
+        assert(c.calls.move[i].keys[1] ~= "up", "掉层后沿旧路线按门，x=" .. x)
+    end
     local events = c:read("events.jsonl")
     assert(events:find('"loss":30,"lost":true,"platform":1,"progress":0.05', 1, true))
     assert(events:find('"phase":"travel","platform":2,"reason":"landed"', 1, true))
     assert(c.held[1] == "right" and c:session("lib.combat.executor").control_released)
+    if x == 150 then
+        -- 下层清空、上层暂避期结束后，仍能重新走这扇门。
+        c.scene.monsters[10] = nil
+        c:wait(function() return c.held[1] == "up" end, 4000)
+        local attacks = c:count("skill")
+        c.character.y = 100
+        c:expect("skill", attacks + 1)
+    end
 end
 
 -- 长帧后先撤销过期输入，恢复后只准攻击新观察到的目标。
