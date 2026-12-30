@@ -16,7 +16,7 @@ local scene = {monsters = {}, npcs = {}, players_complete = true, drops = {},
     party_events = {clear = false, wrong = 0, pickups = {}}}
 local function idle() return true end
 local ctx = {
-    state = {bot_root = "tmp/bot-test-build/kpq-manager"}, plugin_root = "bot", plugin_package_root = "bot",
+    state = {bot_root = arg[1] or "tmp/bot-test-build"}, plugin_root = "bot", plugin_package_root = "bot",
     game = {world = w, character = c, scene = scene, inventory = {status = "ok", checksums_valid = true, unavailable = {}, items = {}},
         player = {status = function() return {slots = {item = {}}} end, stop = idle, pickup = idle, jump = idle, skill = idle, move = idle}, dialog = {}, log = idle},
     chat = {poll = function() local batch = chat; chat = {}; return batch end, whisper = idle, party = idle},
@@ -495,5 +495,129 @@ do
     tick(); tick()
     assert(state.follow and state.follow.leg.target_id == 33 and ctx.state.kpq.reason == "left_early")
     message("队友", "#停止")
+end
+-- 同局原生会话保存最后一次有效进度；新管理脚本同样须先等旧执行者结束放键。
+do
+    local checkpoint = require("lib.kpq.checkpoint")
+    local protocol = require("lib.kpq.protocol")
+    local sessions_read = ctx.tick.session_status
+    local function copy(value)
+        if type(value) ~= "table" then return value end
+        local mapped = {}
+        for key, v in pairs(value) do
+            mapped[type(key) == "number" and ("%.6f"):format(key) or key] = copy(v)
+        end
+        return mapped
+    end
+    ctx.tick.session_status = function(key) return copy(sessions_read(key)) end
+    ctx.shared.publish = function(topic, value)
+        facts[topic] = {value = value, session_id = ctx.tick.script_id}
+        return true
+    end
+    local function controller(name)
+        sessions[ctx.tick.script_id].status = "cancelled"
+        restart()
+        ctx.tick.script_id = name
+        sessions[name] = {status = "running", control_released = true}
+    end
+    local function callback(key)
+        local entry = assert(load(sessions[key].source))()
+        local frame = {game = ctx.game, shared = ctx.shared, events = ctx.events, state = {},
+            tick = {script_id = key, session_status = ctx.tick.session_status}}
+        return function()
+            frame.tick.time = ctx.tick.time
+            local success, value = entry.main(frame)
+            assert(success == true, tostring(value))
+            sessions[key].accepted_return_reason = copy(value)
+            return value, frame.state.q
+        end
+    end
+    ctx.agent_maintenance, scene.party_events.clear = nil, false
+    c.hp, c.mp, c.mesos, c.x, c.y = 400, 160, 0, -437, 121
+    ctx.game.player.move, ctx.game.player.stop = idle, idle
+    ctx.game.inventory.items = {{inventory_type=4, item_id=4001007, slot=7, quantity=8, drop_ref="original"}}
+    ctx.game.player.npc_talk = function() error("不能重领题") end
+    controller("before")
+    local old = assert(enter())
+    assert(checkpoint.previous(ctx) == old)
+    local work = callback(old)
+    local _, q = work()
+    q.stage.goal, q.stage.next_report, q.ready[33] = 25, ctx.tick.time + 180, true
+    local collect = work()
+    assert(collect.phase == "collect" and collect.coupons == 8 and not collect.say)
+    local due = q.stage.next_report
+    tick()
+    assert(not ctx.state.kpq.checkpoint and ctx.state.kpq.goal == 25)
+    local old_start = state.kpq.start
+    ctx.tick.time = ctx.tick.time + 25
+    sessions[old].reason, sessions[old].control_released = "script_error", false
+    tick(); tick()
+    assert(ctx.state.kpq.phase == "waiting_release" and state.kpq.session.session_id == old)
+    sessions[old].status = "cancelled"
+    tick(); assert(state.kpq.session.session_id == old)
+    sessions[old].control_released = true
+    tick(); assert(ctx.state.kpq.phase == "resuming")
+    tick(); tick()
+    local next_id = assert(state.kpq.session.session_id)
+    assert(next_id ~= old and state.kpq.start == old_start)
+    local recovered = callback(next_id)
+    ctx.game.dialog.dialog_open = true
+    assert(recovered().phase == "waiting_window")
+    ctx.game.dialog.dialog_open = false
+    ctx.game.inventory.items[1].quantity = 9
+    local result, restored = recovered()
+    assert(result.phase == "collect" and result.goal == 25 and result.coupons == 9)
+    assert(restored.ready[33] and restored.stage.next_report == due and result.say == protocol.resume)
+    tick(); recovered(); tick()
+    -- 退出整个管理进程又重开，原执行者随之结束。来源必须仍可由同一实例确认。
+    sessions[next_id].status, sessions[next_id].return_reason = "completed", "manager_ended"
+    controller("after")
+    ctx.tick.time = ctx.tick.time + 20
+    sessions.before.control_released = false
+    tick(); tick(); assert(not state.kpq)
+    sessions.before.control_released = true
+    tick(); tick(); tick()
+    local current = assert(state.kpq.session.session_id)
+    assert(current ~= next_id and state.kpq.start == old_start)
+    local again = callback(current)
+    result, restored = again()
+    assert(result.goal == 25 and restored.ready[33] and restored.stage.next_report == due)
+    assert(result.coupons == 9 and result.phase == "collect" and checkpoint.previous(ctx) == current)
+    -- 在放键和正式接手之间发停止，连同上次记录一起失效。
+    sessions[current].status, sessions[current].reason = "cancelled", "cancelled"
+    ctx.tick.time = ctx.tick.time + 20
+    tick(); assert(ctx.state.kpq.phase == "resuming")
+    message("队长", "#停止")
+    assert(not state.kpq and not checkpoint.previous(ctx))
+    controller("stopped")
+    tick(); tick(); assert(not state.kpq)
+    -- 重启主控第一拍前任还在释放，玩家此时主动停止也必须有效。
+    assert(checkpoint.remember(ctx, current))
+    controller("while_releasing")
+    sessions.after.control_released = false
+    message("队长", "#停止")
+    sessions.after.control_released = true
+    tick(); assert(not state.kpq and not checkpoint.previous(ctx))
+    -- 旧主控放键前已撤回授权，不能使用首拍缓存的执行者编号。
+    assert(checkpoint.remember(ctx, current))
+    controller("withdrawn")
+    sessions.after.control_released = false
+    tick()
+    assert(checkpoint.remember(ctx, ""))
+    sessions.after.control_released = true
+    tick(); tick(); assert(not state.kpq)
+    -- 复用地图编号但换了场景、队伍或名册，或者旧角色凭据不可读，都不能接手。
+    assert(checkpoint.remember(ctx, current))
+    w.scene_generation = w.scene_generation + 1
+    controller("other_scene"); tick(); assert(not state.kpq)
+    w.scene_generation = w.scene_generation - 1
+    c.party.generation = c.party.generation + 1
+    controller("other_team"); tick(); assert(not state.kpq)
+    c.party.generation = c.party.generation - 1
+    c.party.member_ids[1] = 34
+    controller("other_member"); tick(); assert(not state.kpq)
+    c.party.member_ids[1], sessions[current] = 33, nil
+    controller("new_instance"); tick(); assert(not state.kpq)
+    assert(checkpoint.remember(ctx, ""))
 end
 print("KPQ manager: admission, interruption, party change, resume, explicit signup and map guard passed")

@@ -727,7 +727,7 @@ local function cancel_goal(context, state, request)
 end
 
 cancel_active = function(context, state, reason)
-    if state.kpq then kpq.stop(context, state, reason) end
+    if state.kpq or state.kpq_candidate and reason ~= "kpq_entered" then kpq.stop(context, state, reason) end
     state.return_hunt = nil
     if state.maintenance and state.maintenance.pet.reason == "deferred" and reason ~= "restock" and reason ~= "pet_care" then
         state.maintenance.pet.reason, state.maintenance.report.pet = "cancelled", "cancelled"
@@ -1244,12 +1244,13 @@ function M.step(context, state)
         cancel_active(context, state, "scene_changed")
     end
     -- 在旧地图的狩猎终态或跟随找人逻辑之前暂存目标；随后照常收件，新命令可当拍撤销。
-    if kpq.entered(context, state, world) and not plan.dead and not reward.window_blocked
+    local entered, previous_worker = kpq.entered(context, state, world)
+    if entered and not plan.dead and not reward.window_blocked
         and not (worker and (worker.handoff or worker.job or worker.feeding))
         and (not active or active.kind == "hunt" or active.kind == "follow") then
         local previous = state.active_request
         cancel_active(context, state, "kpq_entered")
-        kpq.begin(context, state, previous, false)
+        kpq.begin(context, state, previous, false, previous_worker)
         status = nil
     end
     -- 未接管也要撤下场外路线。先处理旧任务，再照常收件，允许停止或换成本图目标。

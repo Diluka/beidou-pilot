@@ -620,6 +620,8 @@ local ok, reason = context.game.player.drop_item(item.drop_ref, 1)
 
 `drop_gate_open` 只表示原版丢物前对角色状态的检查，独立于 `action_idle`。为 `false`（忙）或 `nil`（未知）时先等，期间不占事务槽。原生派发前会再读一次，若已关闭或读不到则分别以 `drop_native_gate_closed`、`drop_gate_unavailable` 拒绝，不调用会弹出确认框的检查。通过预检仍须通过原版判断及物品限制。
 
+原版检查进入弹窗等嵌套处理时，`native_input_held` 不是拒绝。保留原事务等待回执；若检查返回时已经跨帧、意图未变且还没调用移动物品，原生会对该笔返回 `drop_gate_interrupted`（`effect="rejected"`，`dispatched=false`）。只有确认本会话的这类拒绝后才可撤槽、重新读取当拍背包再决定。已撤销、已替换或已派发的请求不会补写拒绝。
+
 原样传入**同一拍**读取的引用，不跨拍缓存。`count` 必须是 Lua 整数。事务槽已占用时返回 `false, "input_busy"`。派发前重新核对客户端实例、本次运行、角色、场景、背包栏和槽位、物品号、数量及栈对象。即使同槽换成同号同量的另一栈，旧引用也失效。
 
 仅支持普通药食、材料和组队凭证。装备、商城物品、弹药、静态资料无法核实或已知受限（如标有 `cash`、`quest`、`tradeBlock`、`accountSharable`）的物品均拒绝。`pquest` 本身不等于 `quest`。静态检查无法排除物品实例或服务端的额外限制。

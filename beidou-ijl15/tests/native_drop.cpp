@@ -103,13 +103,47 @@ int main(int argc, char** argv) {
     ++stale.inventory[1].itemId;
     reject(stale);
 
+    // Reentry during the gate or the subsequent identity refresh retires only this attempt.
+    for (const bool gateReturnedInFrame : {false, true}) {
+        BeiDouBridge::NativeTickAction interrupted;
+        assert(interrupted.SetIntent(action, 1));
+        const auto revision = interrupted.IntentRevision();
+        assert(!interrupted.CheckDropGate(revision, false));
+        assert(interrupted.DispatchPending() && interrupted.Result().reason == "native_input_held");
+        interrupted.TakeDispatch(2);
+        if (gateReturnedInFrame) assert(interrupted.CheckDropGate(revision, true));
+        assert(!interrupted.CheckDropGate(revision, false));
+        const auto receipt = interrupted.Result();
+        assert(receipt.sessionId == action.sessionId && !receipt.dispatched && receipt.effect == "rejected"
+               && receipt.reason == "drop_gate_interrupted");
+        assert(!interrupted.DispatchPending() && !interrupted.CheckDropGate(revision, true));
+        assert(!interrupted.SetIntent(action, 1) && !interrupted.DispatchPending());
+    }
+
+    BeiDouBridge::NativeTickAction other;
+    MapleControl::Action talk;
+    talk.kind = MapleControl::ActionKind::NpcTalk;
+    assert(other.SetIntent(talk, 1));
+    other.TakeDispatch(1);
+    assert(!other.CheckDropGate(other.IntentRevision(), false) && other.Result().reason == "native_input_held");
+
     BeiDouBridge::NativeTickAction input;
     assert(input.SetIntent(action, 1));
+    const auto retired = input.IntentRevision();
+    input.TakeDispatch(1);
+    input.ReleaseAction();
+    assert(!input.CheckDropGate(retired, false) && input.Result().reason == "native_input_cleared");
+    assert(input.SetIntent(action, 1)); // Even the same session and slot now have a different revision.
     input.TakeDispatch(2);
+    assert(!input.CheckDropGate(retired, false) && input.Result().reason == "native_input_held");
+    assert(input.CheckDropGate(input.IntentRevision(), true));
     assert(!input.Result().dispatched); // A consumed intent can still fail the native gate.
     assert(!pending.Prepare(state, request, 2));
     input.result.dispatched = true;
-    assert(input.Result().dispatched);
+    input.result.reason = "drop_item_dispatched";
+    assert(!input.CheckDropGate(input.IntentRevision(), false));
+    assert(input.Result().dispatched && input.Result().effect == "unknown"
+           && input.Result().reason == "drop_item_dispatched");
     input.ReleaseAction();
     pending.Observe(state);
     assert(pending.Prepare(state, request, 3)); // Cancellation did not undo the dispatched move.

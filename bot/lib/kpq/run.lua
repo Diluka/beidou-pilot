@@ -1,4 +1,4 @@
--- 一次入场、一份执行会话。按真实地图推进，过门后不复用对话、落地物或上一关的队聊。
+-- 按真实地图推进。只在中断当关恢复进度，过门后不复用对话、落地物或上一关的队聊。
 local dialog = require("lib.kpq.dialog")
 local first = require("lib.kpq.first")
 local final = require("lib.kpq.final")
@@ -6,6 +6,7 @@ local handoff = require("lib.kpq.handoff")
 local puzzle = require("lib.kpq.puzzle")
 local prize = require("lib.kpq.prize")
 local protocol = require("lib.kpq.protocol")
+local checkpoint = require("lib.kpq.checkpoint")
 local M = {}
 local city, start, last, bonus, exit = 103000000, 103000800, 103000804, 103000805, 103000890
 
@@ -17,8 +18,14 @@ local function scene(ctx, s, b)
         or c.id ~= b.actor or not c.hp or c.hp <= 0 then return nil, "kpq_identity_changed" end
     if s.q and s.q.scene == w.scene_generation and s.q.map == map then return s.q end
     local old = s.q and s.q.map
+    local resume
     if map == city and old == exit then return nil, s.completed and "home" or "left_early" end
-    if old == bonus and map == exit then s.completed = s.rewarded
+    if not old and b.resume_from then
+        local prior = ctx.tick.session_status(b.resume_from)
+        resume = prior and prior.accepted_return_reason
+        if not prior or not prior.control_released or prior.status == "running" or prior.status == "starting"
+            or not checkpoint.match(ctx, resume, b.roster) then return nil, "kpq_recovery_unconfirmed" end
+    elseif old == bonus and map == exit then s.completed = s.rewarded
     elseif old == last and map == bonus and s.q.clear then s.rewarded = true
     elseif old and map == exit then s.completed = false
     elseif not old and map == city and b.signup then s.bot_leader = true
@@ -38,7 +45,13 @@ local function scene(ctx, s, b)
     end
     if not s.catalog and b.catalog then s.catalog = require("lib.agent.condition_catalog").read(b.catalog) end
     q.catalog = s.catalog
-    ctx.game.log(("废都进入 %d，队长 %d，队伍 %s"):format(map, b.leader, b.roster))
+    if resume then
+        checkpoint.restore(s, q, resume)
+        ctx.game.log(("废都续接 %d，原阶段 %s，原目标 %s"):format(map, resume.phase, tostring(resume.goal)))
+        if (map == start or map == last) and not resume.clear then q.say(protocol.resume) end
+    else
+        ctx.game.log(("废都进入 %d，队长 %d，队伍 %s"):format(map, b.leader, b.roster))
+    end
     s.q = q
     return q
 end
@@ -99,6 +112,27 @@ local function messages(ctx, s, q)
                     if id == q.leader then s.bot_leader = true end
                 end
                 if signal.kind == "delivered" and id ~= q.leader and q.gathered[id] then q.received[id] = true end
+                if signal.kind == "resume" and (q.map == start or q.map == last) and not q.clear then
+                    -- 新会话收不到断线期间的队聊。只重报本人已经核实的进度，不重做交接。
+                    local me = ctx.game.character.id
+                    if q.is_leader and q.map == start then q.say(protocol.leading) end
+                    local turn = q.transfer.turn
+                    if q.is_leader and turn and turn.id == id and not turn.object and not turn.reported
+                        and not turn.touched and not turn.picked then
+                        q.say(protocol.invite:format(signal.sender))
+                    end
+                    if q.ready[me] then q.say(protocol.ready) end
+                    if q.gathered[me] then
+                        if q.received[me] and q.gathered[me] > 0 then
+                            q.say(protocol.handed:format(q.gathered[me]))
+                        elseif q.passes == q.gathered[me] then
+                            q.say(protocol.gather:format(q.passes))
+                        end
+                    end
+                end
+                if signal.kind == "handed" and id ~= q.leader and (not q.gathered[id] or q.gathered[id] == signal.count) then
+                    q.gathered[id], q.received[id] = signal.count, true
+                end
             end
         end
     end
@@ -244,9 +278,16 @@ function M.step(ctx, s, b, hold)
     if q.outbox[1] and q.outbox[1].number == b.ack then table.remove(q.outbox, 1) end
     dialog.attach(ctx, q)
     q.hold = hold
-    if hold or not available and q.map >= start and q.map <= last then
-        ctx.game.player.stop("owned")
-        if not available and ctx.tick.time - q.start > 5 then return "failed", "party_events_unknown" end
+    local d = ctx.game.dialog
+    local external = not q.dialog and d and (d.dialog_open or d.focused_talk_dialog_open
+        or d.registered_talk_dialog_open or d.script_dialog_open)
+    if hold or external or not available and q.map >= start and q.map <= last then
+        -- 不替外部窗口点确认。保留已发起的原生事务，尤其不能在模态重入期间撤掉未返回的门禁。
+        if not q.stage.sharing and (q.is_leader or not q.transfer.turn) and not q.dialog then
+            ctx.game.player.stop("owned")
+        end
+        if external then q.phase = "waiting_window"
+        elseif not available then q.phase = "waiting_party_events" end
     else
         local status, reason = advance(ctx, s, q)
         q.messages = nil
@@ -255,7 +296,7 @@ function M.step(ctx, s, b, hold)
     local msg = q.outbox[1]
     return true, {phase = q.phase, map_id = q.map, leader = q.leader, all = q.all, bot_leader = q.bot_leader,
         coupons = q.coupons, goal = q.stage.goal, passes = q.passes, wrong = q.wrong, clear = q.clear,
-        say = msg and msg.text, number = msg and msg.number}
+        say = msg and msg.text, number = msg and msg.number, checkpoint = checkpoint.capture(s, q, b)}
 end
 
 return M

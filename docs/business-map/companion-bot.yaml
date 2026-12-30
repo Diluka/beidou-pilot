@@ -61,6 +61,7 @@ nodes:
     anchors:
       - {kind: file, value: bot/lib/agent/manager.lua, description: 主控处理自动切换与用户打断。}
       - {kind: file, value: bot/lib/kpq/run.lua, description: 按真实入场、关卡、名册和现场反馈推进。}
+      - {kind: file, value: bot/lib/kpq/checkpoint.lua, description: 只恢复同一角色本局的有效进度，不接过未决操作。}
       - {kind: file, value: bot/lib/kpq/fields.lua, description: 首关区分捡券、通行和接战，观察本端与队友所在平台的进展。}
       - {kind: file, value: bot/lib/combat/field_yield.lua, description: 按实际投入、收益、失台与损血估计再去一次是否值得。}
   - id: companion-bot.follow
@@ -206,6 +207,7 @@ flows:
     steps:
       - {id: enter, kind: decision, name: 队伍已实际入场且允许托管吗？, summary: 核实首关、三或四人名册、队长和队友互见。, notes: 玩家报名无需额外命令。纯机器人队长须明确请求报名，城内队聊逐人确认本人等级和权限后才找拉克里斯；准备回信不能启动副本。}
       - {id: outside, kind: outcome, name: 不启动副本策略, summary: 报名请求、同图或同队均不能单独证明已入场。}
+      - {id: resume, kind: decision, name: 异常中断后可接回当前关卡吗？, summary: 确认同一客户端、角色、队伍代次、名册、队长、关卡及场景，等待原会话放键。, notes: 工作台只记执行者编号。只读原生最后一次有效回调，沿用入场期限、题量、报数时刻、队友进度和机关组合。原执行者还在时，外部窗口先等关窗；退券迟到只等原事务，确认未派发才重新按库存决定。主动停止、目标替换、权限或队伍变化、没有安全记录均不接手。不重放对话、交证、过门和领奖。}
       - id: first
         kind: action
         name: 暂停原目标，队员各自领题收券
@@ -227,7 +229,14 @@ flows:
       - {id: stop, kind: outcome, name: 放键并停止本局动作, summary: 任意阶段停止、换目标或队伍身份改变时生效。, notes: 执行失败但尚未放键时显示失败原因并等待释放，不继续发布旧进度。停手不是离场，仍在副本地图时保留自保，不自动恢复副本外业务；跨图、换频道和外出补给会被拒绝。关卡及奖励图不跟随场外目标；退场图只允许经内拉回城后跟随。确认已离开副本后才解除限制。}
     transitions:
       - {from: enter, when: 未确认或未授权, to: outside}
-      - {from: enter, when: 已确认, to: first}
+      - {from: enter, when: 正常入场已确认, to: first}
+      - {from: enter, when: 同局执行者中断或主控重启, to: resume}
+      - {from: resume, when: 本关可继续收券或集合, to: first}
+      - {from: resume, when: 已换证等待交接, to: pass}
+      - {from: resume, when: 机关组合可续接, to: puzzle}
+      - {from: resume, when: 末关仍在扫场, to: last}
+      - {from: resume, when: 领奖或离开前的安全移动, to: reward}
+      - {from: resume, when: 身份不符、主动停止或交易未决, to: stop}
       - {from: first, to: pass}
       - {from: pass, to: submit}
       - {from: submit, when: 首关已过, to: puzzle}

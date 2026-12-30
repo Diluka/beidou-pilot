@@ -185,6 +185,19 @@ struct NativeTickAction {
         return intent;
     }
 
+    // A modal gate can advance the frame without retiring the consumed drop. Only before
+    // MoveInventoryItem may we tell that same owner the request definitely did not run.
+    bool CheckDropGate(std::uint64_t revision, bool sameFrame) {
+        if (revision != intentRevision || intent.kind != MapleControl::ActionKind::DropItem || !dispatched
+            || result.dispatched || result.effect != "unknown")
+            return false;
+        if (!sameFrame) {
+            result.reason = "drop_gate_interrupted";
+            result.effect = "rejected";
+        }
+        return sameFrame;
+    }
+
     void NativeStarted(const MapleControl::Action& request, std::uint64_t revision, const NativeActionState& before,
                        const NativeActionState& after, bool admitted, bool nativeResultKnown = true) {
         if (revision != intentRevision) return;

@@ -3536,10 +3536,10 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
             const auto open = BeiDouBridge::NativeDropAction::ReadGate(user, ReadAt<std::uint32_t>);
             const auto gate = reinterpret_cast<int(__stdcall*)(int)>(0x004F5697);
             const bool allowed = open == MapleControl::Fact::True && gate(1) != 0;
-            if (!current()) return false;
+            if (!input.CheckDropGate(revision, sequence == frame)) return false;
             MapleControl::State live;
             const bool sameIdentity = allowed && TickTransactionIdentityMatches(&live);
-            if (!current()) return false;
+            if (!input.CheckDropGate(revision, sequence == frame)) return false;
             std::uint32_t context = 0, character = 0;
             std::uint64_t serial = 0;
             if (open == MapleControl::Fact::Unknown)
