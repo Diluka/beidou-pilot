@@ -1631,22 +1631,25 @@ struct TickRuntime::Impl {
         };
         const auto* kind = text("kind");
         const bool buying = std::strcmp(kind, "shop_buy") == 0;
-        const bool equipment = std::strcmp(kind, "shop_sell_equipment") == 0;
+        const bool dominated = std::strcmp(kind, "shop_sell_equipment") == 0;
+        const bool incompatible = std::strcmp(kind, "shop_sell_incompatible") == 0;
+        const bool equipment = dominated || incompatible;
         if (!buying && !equipment && std::strcmp(kind, "shop_sell")) return luaL_error(lua, "invalid shop_trade kind");
         const auto* window = text("window_ref");
         const auto npc = integer("npc_id", 1, UINT32_MAX);
         const auto item = integer("item_id", 1000000, 4999999);
         const auto bag = item / 1000000;
-        const bool allowed = equipment ? bag == 1 : bag == 2 || (!buying && bag == 4);
+        const bool chair = item / 10000 == 301;
+        const bool allowed = equipment ? bag == 1 : bag == 2 || (!buying && (bag == 4 || chair));
         if (!allowed || item / 10000 == 207 || item / 10000 == 233)
             return luaL_error(lua, "unsupported shop_trade item");
-        const auto count = integer("count", 1, equipment ? 1 : 1000);
+        const auto count = integer("count", 1, equipment || chair ? 1 : 1000);
         const auto target = buying ? integer("index", 0, 4095) : integer("slot", 1, 0x7fff);
         const auto price = buying ? integer("unit_price", 1, INT32_MAX) : integer("max_proceeds", 1, UINT32_MAX);
         const auto tab = buying ? integer("buy_tab_index", 0, 1) : 0;
         const auto* subject = equipment ? text("subject_fingerprint", true) : "";
-        const auto dominatorSlot = equipment ? integer("dominator_slot", -51, -1) : 0;
-        const auto* dominator = equipment ? text("dominator_fingerprint", true) : "";
+        const auto dominatorSlot = dominated ? integer("dominator_slot", -51, -1) : 0;
+        const auto* dominator = dominated ? text("dominator_fingerprint", true) : "";
         lua_pushnil(lua);
         while (lua_next(lua, 1)) {
             if (--fields < 0) return luaL_error(lua, "unexpected shop_trade field");
@@ -1668,6 +1671,7 @@ struct TickRuntime::Impl {
         request.shop.buyTab = static_cast<std::uint32_t>(tab);
         request.shop.count = static_cast<std::uint32_t>(count);
         request.shop.selling = !buying;
+        request.shop.incompatible = incompatible;
         request.shop.subjectFingerprint = subject;
         request.shop.dominatorSlot = static_cast<std::int32_t>(dominatorSlot);
         request.shop.dominatorFingerprint = dominator;

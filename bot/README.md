@@ -114,7 +114,7 @@ local status, reason = drop.step(ctx, ctx.state.drop)
 
 常驻服和隔离开发服的新版无限期主控按已开启的项目独立检查需求，串行推进当前目标。**同时开启宠物管理、购宠和点券消费时，无宠角色可能在登录后按整套预算消费游戏点券。** 已有宠物只核对激活和续穿已有套装，不追加购买。配置宠物药栏还需开启用药。同版服务共用 Bot 选店资料。开店后由同一主控逐笔清包和购买普通物资，成交核实后才继续。开关店、定向购装、逐组充值与买组、宠物窗口和脚本中心仍在放键后交接。遇到意外探索说明页，自动结束并继续原目标。具体运行界限见[新执行模型](../docs/BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
 
-**补货、出售杂物、出售装备、购装和换装分别控制。** 装备、消费、其他栏中某栏至多剩三格且有允许出售的物品时，即使不缺药也能触发清包。清包不按回收价挑选，允许零价成交。查看 `maintenance` 的 `equipment`、`protected_equipment`、`equip_free`、`consume_free`、`etc_free`、`cleanup_candidates`、`commerce_error`，以及 `agent/equipment`、`agent/trade` 事件。购装预算与清包上限见[新版清包与购装](../tools/BOT_SUPPLY.md#新版清包与购装)。
+**补货、出售杂物、出售装备、购装和换装分别控制。** 装备、消耗、设置、其他栏中某栏至多剩三格且有允许出售的物品时，即使不缺药也能触发清包。开启出售后，已有的普通卷轴、杂药、重复椅子、职业不符的普通装备等也可能卖出，包括零价成交。要保留这些物品，请关闭对应出售开关或收窄范围。查看 `maintenance` 的 `equipment`、`protected_equipment`、`equip_free`、`consume_free`、`setup_free`、`etc_free`、`cleanup_candidates`、`commerce_error`，以及 `agent/equipment`、`agent/trade` 事件。保留规则、购装预算与清包上限见[新版清包与购装](../tools/BOT_SUPPLY.md#新版清包与购装)。
 
 ## 新版角色状态管理
 

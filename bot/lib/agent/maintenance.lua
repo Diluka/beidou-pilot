@@ -175,6 +175,7 @@ end
 
 function M.cancel(self, context)
     release_scroll(self, context)
+    if self.job and self.job.kind == "supply" then self.last_cleanup = self.stock and self.stock.consume_cleanup end
     if M.trading(self) then
         -- 取消只撤销本会话意图；若已发出而尚未确认，保留收据，不能重新下单。
         context.game.player.stop("owned")
@@ -236,6 +237,7 @@ local function finish(self, context, reason)
         self.restocked = true
         -- 本轮未买齐时保留结果。相同的缺货事实不导致无限往返；新指令仍可主动补给。
         self.last_shortage = self.shortage
+        self.last_cleanup = self.stock and self.stock.consume_cleanup
     end
     self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
     self.cycle, self.live, self.handoff = nil, nil, nil
@@ -387,7 +389,10 @@ local function observe(self, context, now, view)
     self.report.short, self.report.scrolls = p.low, p.roles.scroll and p.roles.scroll.have
     self.report.food = p.roles.food and p.roles.food.have
     self.report.unpriced_groups = p.roles.ammo and p.roles.ammo.unpriced
+    p.pet_hp, p.pet_mp = self.report.current_hp_item, self.report.current_mp_item
+    p.pet_medicine_unknown = has_pet and (not p.pet_hp or not p.pet_mp or p.pet_hp < 0 or p.pet_mp < 0)
     commerce.plan(self, game, p, self.job)
+    if not p.consume_cleanup then self.last_cleanup = nil end
     local target, original = feeding.pets(game, self.feeding)
     self.report.fullness = target and target.fullness
     local result
@@ -1136,19 +1141,24 @@ function M.step(self, context, status, busy, has_request, scheduler)
             local wear = check_wear(self, context, now)
             if wear then return wear end
         end
+        local clean_first
         if observed and context.agent_maintenance and not busy and not has_request
             and not self.suppress and not self.trade_error then
             local op = manuals.plan(self, context, self.stock)
-            if op and not M.remote_active(self.root) then
+            -- 仅当消耗栏这次确实能先清时延后付费；本轮清理无效时仍允许原有扩格策略。
+            clean_first = op and op.kind == "expand" and self.stock.consume_cleanup
+                and self.stock.consume_cleanup ~= self.last_cleanup
+            if op and not clean_first and not M.remote_active(self.root) then
                 self.job = {kind = op.kind, auto = true}
                 return handoff(self, context, op)
             end
         end
         if self.suppress then
             self.suppress, self.last_shortage = nil, self.shortage
-        elseif M.can_supply(self) and not busy and not game.world.dead and game.character.hp ~= 0 and self.shortage
-            and self.shortage ~= self.last_shortage and ((self.stock.mesos or 0) > 0 or self.stock.pressure
-                or config.enabled(self.root, "restock") and supply_manuals(self, context))
+        elseif not self.trade_error and M.can_supply(self) and not busy and not game.world.dead
+            and game.character.hp ~= 0 and (clean_first or self.shortage and self.shortage ~= self.last_shortage
+                and ((self.stock.mesos or 0) > 0 or self.stock.pressure
+                    or config.enabled(self.root, "restock") and supply_manuals(self, context)))
             and not (game.dialog and game.dialog.dialog_open) and not (game.shop and game.shop.open) then
             return {kind = "start_supply"}
         end

@@ -1,13 +1,14 @@
 -- 清包和购装共用普通商店行程。装备优劣只由 lib.equipment 判断；这里处理库存、报价和交接。
 local equipment = require("lib.equipment")
 local config = require("lib.config")
-local condition_items = require("lib.agent.condition_items")
+local cleanup = require("lib.supply.cleanup")
 local receipt = require("lib.profession.growth_receipt")
 local M = {}
 
 local permissions = {
     shop_buy = "restock", shop_buy_group = "restock", shop_recharge = "restock",
-    shop_sell = "sell_items", shop_sell_equipment = "sell_equipment", shop_buy_equipment = "buy_equipment",
+    shop_sell = "sell_items", shop_sell_equipment = "sell_equipment", shop_sell_incompatible = "sell_equipment",
+    shop_buy_equipment = "buy_equipment",
 }
 
 -- 选货与真正提交可能隔着多拍放键。只拦截新交易，不拦截关店和已派发交易的核验。
@@ -16,47 +17,37 @@ function M.allowed(root, kind)
     return not key or config.enabled(root, key)
 end
 
-local protected = {
-    [4000003] = true, [4000004] = true, [4000008] = true, [4000010] = true, [4000016] = true, [4161001] = true,
-}
-local flags = {"quest", "questItem", "cash", "tradeBlock", "notSale", "only", "onlyEquip", "expireOnLogout",
-    "timeLimited", "accountSharable", "setItemID", "superiorEqp", "mcType"}
-
-local function ordinary(item)
-    if not item or not item.info or not item.info.known then return false end
-    for _, key in ipairs(flags) do
-        if item.info[key] and item.info[key] ~= 0 then return false end
-    end
-    return true
-end
-
 local function equipment_reserve(p, policy)
     return math.max(policy.equipment_mesos_reserve, p.return_fare or 0)
 end
 
-local function eligible(policy, row, evaluation)
+local function eligible(policy, row, evaluation, p, keep)
     local id, kind, n = row.item_id, row.inventory_type, row.quantity
     if not id or id // 1000000 ~= kind or not n or n < 1 or n > 1000 or n % 1 ~= 0 then return end
-    if protected[id] or (id >= 4030000 and id < 4100000) then return end
     local facts = policy.items[id]
-    if not ordinary(facts) then return end
+    if cleanup.protected(id) or not cleanup.ordinary(facts, id) then return end
     local sale = {kind = "shop_sell", item_id = id, slot = row.slot, count = n}
     if kind == 1 then
         local guard = evaluation and evaluation.sales[row.slot]
         local template = facts.equipment
-        if not guard or n ~= 1 or not template or not template.facts_complete
-            or template.destination_slot ~= guard.dominator_slot or policy.reserved[guard.subject_fingerprint] then return end
+        if not guard or n ~= 1 or not template or not template.facts_complete or guard.item_id ~= id
+            or policy.reserved[guard.subject_fingerprint] then return end
         for key, value in pairs(guard.requirements) do
             if template.requirements[key] ~= value then return end
         end
-        sale.kind, sale.subject_fingerprint = "shop_sell_equipment", guard.subject_fingerprint
-        sale.dominator_slot, sale.dominator_fingerprint = guard.dominator_slot, guard.dominator_fingerprint
-        if guard.proof then return sale, guard.proof end
-    elseif kind == 2 then
-        local spec = facts.spec
-        if id // 10000 < 200 or id // 10000 > 202 or condition_items.reserved(id) or not spec or not spec.stat
-            or spec.hp or spec.mp or spec.hpR or spec.mpR or spec.moveTo or spec.buff or spec.special or spec.other then return end
-    elseif kind ~= 4 then return end
+        sale.subject_fingerprint = guard.subject_fingerprint
+        if guard.incompatible then
+            local item = evaluation.bag[row.slot]
+            if template.destination_slot ~= item.destination_slot
+                or template.remaining_upgrade_slots ~= item.remaining_upgrade_slots then return end
+            sale.kind = "shop_sell_incompatible"
+        else
+            if template.destination_slot ~= guard.dominator_slot then return end
+            sale.kind = "shop_sell_equipment"
+            sale.dominator_slot, sale.dominator_fingerprint = guard.dominator_slot, guard.dominator_fingerprint
+            if guard.proof then return sale, guard.proof end
+        end
+    elseif not cleanup.surplus(row, facts, p, keep) then return end
     if next(policy.item_ids) and not policy.item_ids[id] then return end
     return sale
 end
@@ -64,11 +55,12 @@ end
 -- 每次只使用本拍槽位。已消费的数量、收入及一次购装机会随本轮 job 跨会话传递。
 function M.plan(self, game, p, job)
     p.sales, p.pressure, p.can_buy_equipment, p.evaluation, p.refresh_gear = nil, nil, nil, nil, nil
+    p.consume_cleanup = nil
     local policy = self.catalog.commerce
     if not policy then return end
     local report, inventory = self.report, game.inventory
     local free, slots = {}, {}
-    for _, kind in ipairs({1, 2, 4}) do
+    for kind = 1, 4 do
         local capacity = inventory.capacities[tostring(kind)]
         if capacity and capacity > 0 then free[kind], slots[kind] = capacity, {} end
     end
@@ -82,7 +74,7 @@ function M.plan(self, game, p, job)
             end
         end
     end
-    report.equip_free, report.etc_free, report.consume_free = free[1], free[4], free[2]
+    report.equip_free, report.consume_free, report.setup_free, report.etc_free = free[1], free[2], free[3], free[4]
     report.commerce_error = policy.blocked or self.trade_error
     report.cleanup_candidates = 0
     if report.commerce_error or not p.mesos then return end
@@ -90,31 +82,42 @@ function M.plan(self, game, p, job)
     local sell_equipment = config.enabled(self.root, "sell_equipment")
     local buy_equipment = config.enabled(self.root, "buy_equipment")
     local evaluation = (sell_equipment or buy_equipment) and equipment.inspect(self.gear.state, game) or nil
-    local sales, pressure = {}, {}
+    local keep = sell_items and cleanup.reserve(game, policy)
+    local sales, pressure, later, consume = {}, {}, {}, {}
     for _, row in ipairs(inventory.items) do
         local kind = row.inventory_type
         if free[kind] and self.catalog.accepts[kind] and (kind == 1 and sell_equipment or kind ~= 1 and sell_items) then
-            local sale, proof = eligible(policy, row, evaluation)
+            local sale, proof = eligible(policy, row, evaluation, p, keep)
             -- 本次启动后新拾取的装备还没有 IMG 用途标记。仅在该栏紧张、实例已确认为淘汰件时
             -- 允许去店刷新目录；没有静态复核绝不形成出售请求。
             local guard = kind == 1 and evaluation and evaluation.sales[row.slot]
-            local refresh = guard and not policy.items[row.item_id] and not policy.reserved[guard.subject_fingerprint]
+            local refresh = guard and not policy.items[row.item_id] and not cleanup.protected(row.item_id)
+                and not policy.reserved[guard.subject_fingerprint]
                 and (guard.proof or not next(policy.item_ids) or policy.item_ids[row.item_id])
             -- 预警按整轮额度和当前槽位生成，不随本轮剩余额度变化，避免关店后立即再出发。
-            if free[kind] <= 3 and (refresh or sale and (proof or sale.count <= policy.max_count)) then
-                pressure[#pressure + 1] = ("%d:%d:%d"):format(kind, row.slot, row.item_id)
-                if refresh and not (job and job.gear_checked) then p.refresh_gear = true end
+            if refresh or sale and (proof or sale.count <= policy.max_count) then
+                local key = ("%d:%d:%d"):format(kind, row.slot, row.item_id)
+                -- 开书还要给三种药留空间；即使未达到日常预警线，也可能先要清理消耗栏。
+                if kind == 2 then consume[#consume + 1] = key end
+                if free[kind] <= 3 then
+                    pressure[#pressure + 1] = key
+                    if refresh and not (job and job.gear_checked) then p.refresh_gear = true end
+                end
             end
             local rejected = job and job.rejected_sales and job.rejected_sales:find(("|%d:%d|"):format(kind, row.slot), 1, true)
             if sale and not rejected and not (job and job.sales_done) and (proof or (sale.count + (job and job.sold or 0) <= policy.max_count
                 and (job and job.proceeds or 0) < policy.max_proceeds)) then
-                sales[#sales + 1] = {op = sale, proof = proof, category = kind}
+                -- 优先把本轮额度用在紧张的栏位，不让宽裕栏的杂物挤掉清包机会。
+                local list = free[kind] <= 3 and sales or later
+                list[#list + 1] = {op = sale, proof = proof, category = kind}
             end
         end
     end
+    for _, entry in ipairs(later) do sales[#sales + 1] = entry end
     report.cleanup_candidates = #sales
     p.sales, p.evaluation = sales, evaluation
     if #pressure > 0 then p.pressure = table.concat(pressure, ",") end
+    if #consume > 0 then p.consume_cleanup = table.concat(consume, ",") end
     if buy_equipment and evaluation and free[1] and free[1] > 0 and p.safe_to_resume and job and not job.purchase_attempted
         and policy.equipment_max_cost > 0 and p.mesos > equipment_reserve(p, policy) then
         p.can_buy_equipment = true
@@ -137,7 +140,7 @@ local function upgrade(p, shop, policy, live)
     for _, id in ipairs(shop.equipment) do
         local price = prices[id]
         local item = policy.items[id]
-        if ordinary(item) and item.equipment and (not live or (price and price > 0
+        if cleanup.ordinary(item) and item.equipment and (not live or (price and price > 0
             and price <= policy.equipment_max_cost and p.mesos - price >= reserve)) then
             offers[#offers + 1] = item
         end
@@ -266,8 +269,8 @@ function M.settle_sale(self, result)
     local fence, job = self.trade_fence, self.job
     local op = fence.operation
     if not result.ok then
-        if result.reason == "shop_sell_proceeds_limit" then
-            -- 已重验但超过本轮收入上限，仅跳过这一槽。其他现场变化停止本轮出售。
+        if result.reason == "shop_sell_proceeds_limit" or result.reason == "shop_sell_item_changed" then
+            -- 原生明确未派发：超额或没有匹配收购行仅跳过该槽。其他现场变化停止本轮出售。
             job.rejected_sales = (job.rejected_sales or "") .. ("|%d:%d|"):format(op.item_id // 1000000, op.slot)
         else
             job.sales_done = true

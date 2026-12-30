@@ -25,7 +25,8 @@ function M.compile(data)
         local id = item.item_id
         if positive(id) and id // 1000000 == 2 then
             catalog.by_id[id] = item
-            if item.recovery and positive(item.stack_max) then
+            -- 与 condition 的自救药选择一致。带增益的混合药不能支撑安全线或替代纯恢复药。
+            if item.recovery and not item.mixed and positive(item.stack_max) then
                 catalog.medicines[#catalog.medicines + 1] = item
             end
         end
@@ -162,7 +163,7 @@ local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
     p.manual_roles[name] = effect > 0 and effect * 100 >= maximum * threshold
     local reward_value = quantity > 0 and p.manual_roles[name] and effect or 0
     local function substitute(item, value)
-        if item.item_id ~= reward_id and not item.mixed and reward_value >= value then return quantity end
+        if item.item_id ~= reward_id and reward_value >= value then return quantity end
         return 0
     end
 
@@ -171,11 +172,11 @@ local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
     local fallback, fallback_value = nil, 0
     for _, item in ipairs(catalog.medicines) do
         local id, value = item.item_id, strength(item)
-        if has_pet and value > fallback_value and not item.mixed and (p.counts[id] or 0) > 0 then
+        if has_pet and value > fallback_value and (p.counts[id] or 0) > 0 then
             fallback, fallback_value = id, value
         end
         local standard = value * 2 >= maximum
-        if standard or (p.manual_roles[name] and not item.mixed and value == effect and p.counts[id] ~= nil) then
+        if standard or (p.manual_roles[name] and value == effect and p.counts[id] ~= nil) then
             if p.counts[id] == false then return gap(p, name, "quantity_unavailable") end
             local count = p.counts[id] or 0
             local usable = count + substitute(item, value)
@@ -198,6 +199,8 @@ local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
     end
     -- 药栏只用当前有货的编号。小药也可让宠物先用，不因此冲抵角色必需的大药。
     p[name .. "_item"] = quantity > 0 and effect > 0 and reward_id or current and current.item_id or fallback
+    -- 药栏可能先用奖励药，本店拟购药也可能和实际支撑安全量的库存不同。
+    if current then p.current_medicine[current.item_id] = true end
     local safe = current_rank and current_rank > 0
     local prefer_manuals = manuals_enabled and p.manual_roles[name] and ((p.counts[2430033] or 0) > 0 or quantity > 0)
     if safe and (prefer_manuals or current_value * 2 < maximum and not available) then
@@ -311,7 +314,7 @@ end
 
 function M.plan(game, catalog, has_pet, shop, live, manuals_enabled)
     local p = { low = false, complete = false, safe_to_resume = false, roles = {}, items = {}, medicines = {}, manual_roles = {},
-        orders = {}, unknown = {}, counts = {}, slots = {} }
+        orders = {}, unknown = {}, counts = {}, slots = {}, current_medicine = {} }
     p.error = snapshot(game, p)
     if p.error then return p end
     if not catalog.by_id then catalog = M.compile(catalog) end

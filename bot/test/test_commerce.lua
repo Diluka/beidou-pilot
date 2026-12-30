@@ -70,15 +70,95 @@ local function create(resume)
     return worker
 end
 local worker=create()
+-- 实际盘点决定主力药与安全量。同号按最大一堆保留，顺序不影响保留的槽号。
+do
+    local original = game.inventory
+    local bag = {items[1],items[2],items[3]}
+    game.inventory = {status="ok",checksums_valid=true,unavailable={},items=bag,equipped={},
+        capacities={["1"]=24,["2"]=36,["3"]=5,["4"]=24}}
+    local stock = {items={},item_ids={},reserved={},max_count=2000,max_proceeds=100000,equipment_max_cost=0}
+    local test = create()
+    test.catalog = supply.compile({shops={{map_id=100,npc_id=11,items={2000000,2000003},accepts={[2]=true,[3]=true,[4]=true}}},
+        commerce=stock,items={catalog.by_id[2000000],catalog.by_id[2000003],catalog.by_id[2030000],
+            {item_id=2020012,stack_max=100,recovery={hp=4000}}, {item_id=2000005,stack_max=100,recovery={hpR=100,mpR=100}}}})
+    local function add(id,slot,n,spec,info)
+        bag[#bag+1]={inventory_type=id//1000000,slot=slot,item_id=id,quantity=n}
+        stock.items[id]={info=info or {known=true,plain=true},spec=spec}
+    end
+    local known = {known=true}
+    stock.items[2000000]={info=known,spec={hp=50}}
+    stock.items[2000003]={info=known,spec={mp=50}}
+    add(2020012,4,2,{hp=4000},known)
+    add(2000016,5,5,{hp=300},known)
+    add(2000005,6,1,{hpR=100,mpR=100},known)
+    add(2022182,7,1,{stat=true},known)
+    add(2022182,8,20,{stat=true},known)
+    add(2022273,9,1,{stat=true},known)
+    add(2022179,10,1,{hpR=90,buff=true},known)
+    add(2022282,11,1,{stat=true},{known=true,notSale=1})
+    add(2040804,12,1)
+    add(2040804,13,100)
+    add(2044901,14,1)
+    add(2049003,15,1)
+    add(2049100,16,1)
+    add(2340000,17,1)
+    add(2101001,18,1)
+    add(2030007,19,1)
+    add(2070006,20,1)
+    add(2044902,21,1,nil,known)
+    add(2044907,22,1,nil,{known=true,plain=true,tradeBlock=1})
+    add(2044906,23,1,nil,{known=true,plain=true,tradeBlock=1})
+    add(3010019,2,1,nil,{known=true,plain=true,tradeBlock=1})
+    add(3010019,1,1,nil,{known=true,plain=true,tradeBlock=1})
+    add(4001007,1,1,nil,known)
+    add(4001008,2,1,nil,known)
+    add(4006000,3,1,nil,known)
+    add(4006001,4,1,nil,known)
+    add(4000123,5,1,nil,{known=true,pquest=1})
+    add(4004004,6,1,nil,known)
+    local function sales(p)
+        commerce.plan(test,game,p)
+        local slots={}
+        for _,entry in ipairs(p.sales) do
+            slots[#slots+1]=("%d:%d"):format(entry.category,entry.op.slot)
+        end
+        return table.concat(slots,",")
+    end
+    local p = supply.plan(game,test.catalog,false)
+    assert(p.roles.hp.safe and p.roles.mp.safe)
+    assert(sales(p)=="3:2,2:4,2:7,2:12,2:14,2:18,2:19,2:22,4:6",sales(p))
+    assert(p.pressure=="3:2:3010019" and test.report.setup_free==3 and p.consume_cleanup)
+    stock.item_ids={[2020012]=true,[2049100]=true,[4006001]=true}
+    assert(sales(p)=="2:4" and not p.pressure)
+    p.pet_hp=2020012
+    assert(sales(p)=="")
+    p.pet_hp,p.pet_medicine_unknown=nil,true
+    assert(sales(p)=="")
+    p.pet_medicine_unknown,p.roles.hp.safe=nil,false
+    assert(sales(p)=="")
+    stock.item_ids={[2040804]=true}
+    bag[13].quantity=nil
+    assert(sales(supply.plan(game,test.catalog,false))=="")
+    -- 混合药有恢复数值，但自动自救不会吃。不能因此把唯一一组可用纯恢复药清掉。
+    game.inventory.items={{inventory_type=2,slot=1,item_id=2022179,quantity=20},
+        {inventory_type=2,slot=2,item_id=2020012,quantity=10}, {inventory_type=2,slot=3,item_id=2030000,quantity=20}}
+    stock.item_ids={}
+    test.catalog=supply.compile({shops={{map_id=100,npc_id=11,items={2022179},accepts={[2]=true}}},commerce=stock,
+        items={{item_id=2022179,stack_max=100,recovery={hpR=90,mpR=90},mixed=true},
+            {item_id=2020012,stack_max=100,recovery={hp=4000}}}})
+    p=supply.plan(game,test.catalog,false)
+    assert(not p.safe_to_resume and p.hp_item==2020012 and not p.mp_item and not p.items[2022179] and sales(p)=="")
+    game.inventory=original
+end
 -- 只有紧张的栏位自己有候选才预警；其他栏即使有可卖物品也不能借此触发。
 do
     local p={mesos=999,safe_to_resume=true}
     game.inventory.equipped[1]=hat(1002033,-1,"bb",8)
-    policy.items[2020012]={info={known=true},spec={stat=true}}
-    items[7]={inventory_type=2,slot=4,item_id=2020012,quantity=1}
+    policy.items[2044901]={info={known=true,plain=true}}
+    items[7]={inventory_type=2,slot=4,item_id=2044901,quantity=1}
     local caps=game.inventory.capacities
     caps["4"]=24
-    for _,case in ipairs({{"1",1,"1:1:1002008"},{"2",4,"2:4:2020012"},{"4",2,"4:2:4000000"}}) do
+    for _,case in ipairs({{"1",1,"1:1:1002008"},{"2",4,"2:4:2044901"},{"4",2,"4:2:4000000"}}) do
         local bag,used,key=table.unpack(case)
         caps[bag]=used+4
         commerce.plan(worker,game,p)
@@ -96,7 +176,7 @@ do
     configure("manage_sell_equipment=0\n")
     assert(not commerce.needs_shop(worker,p) and commerce.stage(worker,ctx,old)=="management_disabled")
     commerce.plan(worker,game,p)
-    assert(p.pressure=="4:2:4000000,2:4:2020012" and #p.sales==2)
+    assert(p.pressure=="4:2:4000000,2:4:2044901" and #p.sales==2)
     configure("manage_sell_items=0\nmanage_sell_equipment=0\n")
     commerce.plan(worker,game,p)
     assert(not p.pressure and #p.sales==0 and not commerce.needs_shop(worker,p))
@@ -106,7 +186,36 @@ do
     commerce.plan(worker,game,p)
     assert(not p.pressure and #p.sales==2, "超出显式额度的整槽不能触发；保护物品也不能触发")
     caps["4"],items[5].quantity=3,3
-    game.inventory.equipped[1],items[7],policy.items[2020012]=nil,nil,nil
+    game.inventory.equipped[1],items[7],policy.items[2044901]=nil,nil,nil
+end
+
+do
+    local p = {mesos=999}
+    local h = hat(1002121,2,"bb",14)
+    h.equipment.requirements.job = 4
+    items[7], policy.items[1002121] = h, hat(1002121,2,"bb",15)
+    local template = policy.items[1002121]
+    template.equipment.requirements.job = 4
+    local function candidate()
+        commerce.plan(worker,game,p)
+        for _,entry in ipairs(p.sales) do
+            if entry.op.item_id==1002121 then return entry.op end
+        end
+    end
+    local op=assert(candidate())
+    assert(op.kind=="shop_sell_incompatible" and op.subject_fingerprint==h.equipment.instance_fingerprint)
+    configure("manage_sell_equipment=0\n")
+    assert(not candidate() and commerce.stage(worker,ctx,op)=="management_disabled")
+    configure("")
+    template.info.cash=1
+    assert(not candidate())
+    template.info.cash=nil
+    h.equipment.remaining_upgrade_slots=6
+    assert(not candidate(),"失败的强化也可能没有成功次数")
+    h.equipment.remaining_upgrade_slots=7
+    template.equipment.requirements.job=8
+    assert(not candidate(),"静态资料与实物职业不一致")
+    items[7],policy.items[1002121]=nil,nil
 end
 local function dress()
     ctx.tick.time=ctx.tick.time+1
@@ -306,11 +415,13 @@ assert(step().status=="partial_safe" and worker.report.proofs==1 and not worker.
 
 -- 非装备物品：只售普通整槽；未知、任务、药、增益和超量堆栈均保留。
 local p={mesos=1000,safe_to_resume=true}
-for i, spec in ipairs({{hp=1},{moveTo=1},{buff=1},{special=true},{stat=true}}) do
+for i, spec in ipairs({{hp=1},{moveTo=1},{buff=1},{special=true}}) do
     local id=2010000+i
     items[i+5]={item_id=id,slot=i+3,inventory_type=2,quantity=1}
     policy.items[id]={info={known=true},spec=spec}
 end
+items[10]={item_id=2101001,slot=8,inventory_type=2,quantity=1}
+policy.items[2101001]={info={known=true,plain=true}}
 items[11]={item_id=4000998,slot=2,inventory_type=4,quantity=1}
 policy.items[4000998]={info={known=true,quest=1}}
 items[12]={item_id=2002000,slot=9,inventory_type=2,quantity=1}
@@ -318,7 +429,7 @@ policy.items[2002000]={info={known=true},spec={stat=true}} -- 角色状态管理
 items[13]={item_id=2020003,slot=10,inventory_type=2,quantity=1}
 policy.items[2020003]={info={known=true},spec={other=true}} -- 未识别效果
 commerce.plan(worker,game,p,{})
-assert(#p.sales==1 and p.sales[1].op.item_id==2010005)
+assert(#p.sales==1 and p.sales[1].op.item_id==2101001)
 items[10].quantity=4
 commerce.plan(worker,game,p,{})
 assert(#p.sales==0)

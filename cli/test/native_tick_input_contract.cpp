@@ -76,8 +76,10 @@ bool TickTransactionIdentityMatches() {
     return true;
 }
 
-bool NativeShopEquipmentGuardMatches(const Request&, std::uint32_t, const char*&) {
-    return true;
+bool NativeShopEquipmentGuardMatches(const Request& request, std::uint32_t, const MapleControl::Character& actor,
+                                     const char*&) {
+    if (!request.incompatible) return true;
+    return BeiDouBridge::NativeShopAction::IncompatibleEquipment(actor, {}, 4);
 }
 
 bool NativeShopWindowMatches(const Request& request, const char*& reason, std::uint32_t& quote, std::uint32_t&,
@@ -192,4 +194,23 @@ int main() {
     tickRuntime.controls = false;
     assert(DispatchNativeShop(request, false, reason, price));
     assert(!transactionInput.Result().dispatched && calls == 3);
+    tickRuntime.controls = true;
+    order.itemId = 3010019;
+    order.shop.count = 1;
+    live.inventory = {{3, 4, 3010019, 1, true}};
+    attempt(true);
+    live.inventory[0].slot = 5;
+    attempt(false);
+    order.itemId = 1002121;
+    order.shop.subjectFingerprint = std::string(32, 'a');
+    order.shop.incompatible = true;
+    live.inventory = {{1, 4, 1002121, 1, true}};
+    live.character.known[1] = true;
+    live.character.values[1] = 411;
+    attempt(true);
+    live.character.values[1] = 312;
+    attempt(false);
+    live.character.values[1] = 411;
+    live.inventory[0].itemId = 1002122;
+    attempt(false);
 }

@@ -95,10 +95,35 @@ do
     assert(not equipment.inspect(state, game))
 end
 
--- 已知更强或更弱都不能越过职业、需求、比较完整性和同用途条件。
+-- 职业不符是独立的清包依据，不需要伪造一件更强的身上装备。
+do
+    local item = gear(1, "2", 9, nil, 1382000)
+    item.equipment.requirements.job = 2
+    local state, ctx = fixture({ item }, {})
+    local function inspect() return assert(equipment.inspect(state, readonly(ctx.game))) end
+    local plan = inspect()
+    assert(not plan.candidate and plan.sales[1].incompatible and not plan.sales[1].dominator_slot)
+    for _, job in ipairs({0, 200, 999, 1300}) do
+        ctx.game.character.job = job
+        assert(not inspect().sales[1])
+    end
+    ctx.game.character.job = 310
+    for _, mask in ipairs({0, 6, 32, -1}) do
+        item.equipment.requirements.job = mask
+        assert(not inspect().sales[1])
+    end
+    item.equipment.requirements.job = 2
+    item.equipment.upgrade_count = 1
+    assert(not inspect().sales[1])
+    item.equipment.upgrade_count = 0
+    state.proofs[item.equipment.instance_fingerprint] = { sold = true }
+    assert(not inspect().sales[1])
+end
+
+-- 已知更强或更弱都不能越过需求、比较完整性和同用途条件。
 for _, mutate in ipairs({
     function(e) e.requirements.level = 31 end,
-    function(e) e.requirements.job = 2 end,
+    function(e) e.requirements.job = 6; e.requirements.level = 31 end,
     function(e) e.requirements.pop = 1 end,
     function(e) e.requirements.dexterity, e.dexterity = 55, 8 end, -- 新件不能用自身加成满足派发要求。
     function(e) e.body_slots = { -11, -10 } end,

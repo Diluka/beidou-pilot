@@ -2128,6 +2128,10 @@ local sale={kind='shop_sell',window_ref=buy.window_ref,npc_id=1011100,item_id=40
 local gear={kind='shop_sell_equipment',window_ref=buy.window_ref,npc_id=1011100,item_id=1002008,
             slot=2,count=1,max_proceeds=4000,subject_fingerprint=('a'):rep(32),
             dominator_slot=-1,dominator_fingerprint=('b'):rep(32)}
+local incompatible={kind='shop_sell_incompatible',window_ref=buy.window_ref,npc_id=1011100,item_id=1002121,
+                    slot=5,count=1,max_proceeds=6000,subject_fingerprint=('c'):rep(32)}
+local chair={kind='shop_sell',window_ref=buy.window_ref,npc_id=1011100,item_id=3010019,
+             slot=7,count=1,max_proceeds=1}
 function main(c)
   local p,n=c.game.player,c.tick.index
   local function submit(order)
@@ -2148,7 +2152,7 @@ function main(c)
       local bad={}; for k,v in pairs(op) do bad[k]=v end; bad[field]=value
       assert(not pcall(p.shop_trade,bad),tostring(field))
     end
-    for _,op in ipairs{buy,sale,gear} do
+    for _,op in ipairs{buy,sale,gear,incompatible,chair} do
       for field in pairs(op) do invalid(op,field,nil) end
       invalid(op,'extra',true); invalid(op,1,true); invalid(op,'count',0)
       invalid(op,'window_ref',''); invalid(op,'window_ref','x\0y'); invalid(op,'window_ref',42)
@@ -2164,6 +2168,11 @@ function main(c)
     invalid(gear,'item_id',4000000); invalid(gear,'count',2); invalid(gear,'dominator_slot',-52)
     invalid(gear,'dominator_slot',0); invalid(gear,'subject_fingerprint',('A'):rep(32))
     invalid(gear,'dominator_fingerprint',('c'):rep(31))
+    invalid(gear,'kind','shop_sell_incompatible'); invalid(incompatible,'kind','shop_sell_equipment')
+    invalid(incompatible,'dominator_slot',-1); invalid(incompatible,'dominator_fingerprint',('b'):rep(32))
+    invalid(incompatible,'count',2); invalid(incompatible,'subject_fingerprint',('C'):rep(32))
+    invalid(incompatible,'item_id',3010019); invalid(incompatible,'slot',-1)
+    invalid(chair,'count',2); invalid(chair,'item_id',3990019); invalid(buy,'item_id',3010019)
     assert(p.move('left') and not p.shop_trade(buy)); assert(p.stop('owned'))
     submit(buy); assert(p.stop('owned'))
   elseif n==2 or n==5 then
@@ -2177,10 +2186,12 @@ function main(c)
     assert(t.dispatched and t.shop_quote==0 and t.feedback_session_id=='shop')
     assert(p.stop('owned'))
   elseif n==9 then submit(gear)
-  elseif n==10 then
+  elseif n==10 or n==12 or n==14 then
     assert(t.dispatched and t.feedback_session_id=='shop'); assert(p.stop('owned'))
-  elseif n==11 then submit(sale)
-  elseif n==12 then
+  elseif n==11 then submit(incompatible)
+  elseif n==13 then submit(chair)
+  elseif n==15 then submit(sale)
+  elseif n==16 then
     assert(t.feedback_session_id=='shop' and not t.dispatched and t.shop_quote==nil)
     assert(t.reason=='shop_changed' and t.effect=='rejected')
     local ok,why=p.shop_trade(buy); assert(not ok and why=='unsupported')
@@ -2189,10 +2200,10 @@ function main(c)
 end)lua"));
     Step(native, runtime);
     Check(native.requests.empty(), "withdrawn shop draft reached the adapter");
-    for (int i = 2; i <= 10; ++i) Step(native, runtime);
+    for (int i = 2; i <= 14; ++i) Step(native, runtime);
     StatusIs(runtime, "shop", "running");
-    Check(native.requests.size() == 4 && native.delivered.size() == 4 && !native.actionActive,
-          "two buys, one ordinary sale and one equipment sale should each dispatch exactly once");
+    Check(native.requests.size() == 6 && native.delivered.size() == 6 && !native.actionActive,
+          "two buys and four distinct sales should each dispatch exactly once");
     const auto& buy = native.delivered[0];
     Check(buy.kind == ActionKind::ShopTrade && buy.itemId == 2060000 && buy.shop.npc == 1011100 && !buy.shop.selling
               && buy.shop.windowRef == "0x123:0x0:0x12" && buy.shop.target == 0 && buy.shop.buyTab == 1
@@ -2203,9 +2214,19 @@ end)lua"));
               && sale.subjectFingerprint.empty() && !sale.dominatorSlot && sale.dominatorFingerprint.empty(),
           "ordinary sale lost its exact slot, count or unsigned proceeds limit");
     const auto& gear = native.delivered[3].shop;
-    Check(gear.selling && gear.target == 2 && gear.count == 1 && gear.subjectFingerprint == std::string(32, 'a')
-              && gear.dominatorSlot == -1 && gear.dominatorFingerprint == std::string(32, 'b'),
+    Check(gear.selling && !gear.incompatible && gear.target == 2 && gear.count == 1
+              && gear.subjectFingerprint == std::string(32, 'a') && gear.dominatorSlot == -1
+              && gear.dominatorFingerprint == std::string(32, 'b'),
           "equipment sale did not preserve both guards");
+    const auto& incompatible = native.delivered[4].shop;
+    Check(incompatible.selling && incompatible.incompatible && incompatible.target == 5 && incompatible.count == 1
+              && incompatible.subjectFingerprint == std::string(32, 'c') && !incompatible.dominatorSlot
+              && incompatible.dominatorFingerprint.empty(),
+          "wrong job sale must carry its own guard, not a dominator");
+    const auto& chair = native.delivered[5];
+    Check(chair.itemId == 3010019 && chair.shop.selling && !chair.shop.incompatible && chair.shop.count == 1
+              && chair.shop.target == 7,
+          "chair sale must bind one positive slot");
     auto& stale = native.slotResults[static_cast<std::size_t>(ActionSlot::Transaction)];
     stale.sessionId = "shop";
     stale.dispatched = true;
@@ -2214,7 +2235,7 @@ end)lua"));
     Step(native, runtime);
     native.supported = false;
     Drain(native, runtime, "shop", "completed", "script_returned");
-    Check(native.delivered.size() == 4, "rejected request should not reach native dispatch");
+    Check(native.delivered.size() == 6, "rejected request should not reach native dispatch");
 
     SlotBoundary other;
     TickRuntime pending(other);

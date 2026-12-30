@@ -6,6 +6,32 @@
 #include <string>
 #include <vector>
 
+static void IncompatibleEquipmentContract() {
+    using BeiDouBridge::NativeShopAction::IncompatibleEquipment;
+    MapleControl::Character actor;
+    BeiDouBridge::NativeEquipment::Instance gear;
+    actor.values[1] = 411;
+    assert(!IncompatibleEquipment(actor, gear, 4));
+    actor.known[1] = true;
+    assert(IncompatibleEquipment(actor, gear, 4));
+    for (auto mask : {-1, 0, 8, 9, 31, 32, 255}) assert(!IncompatibleEquipment(actor, gear, mask));
+    for (auto job : {0, 101, 199, 523, 1000, 1100, 2100}) {
+        actor.values[1] = job;
+        assert(!IncompatibleEquipment(actor, gear, 4));
+    }
+    for (auto job : {100, 232, 312, 422, 522}) {
+        actor.values[1] = job;
+        const auto mask = 1 << (job / 100 - 1);
+        assert(!IncompatibleEquipment(actor, gear, mask));
+        assert(IncompatibleEquipment(actor, gear, 31 ^ mask));
+    }
+    gear.serial = 1;
+    assert(!IncompatibleEquipment(actor, gear, 4));
+    gear.serial = 0;
+    gear.upgradeCount = 1;
+    assert(!IncompatibleEquipment(actor, gear, 4));
+}
+
 static void TickShopContract() {
     using namespace BeiDouBridge;
     using namespace BeiDouBridge::NativeShopAction;
@@ -35,7 +61,7 @@ static void TickShopContract() {
         malformed.shop.windowRef = invalid;
         assert(!TickRequest(malformed, request));
     }
-    for (auto item : {1000000u, 2070000u, 2330000u, 3000000u, 4000000u, 5000000u}) {
+    for (auto item : {1000000u, 2070000u, 2330000u, 3000000u, 3010019u, 4000000u, 5000000u}) {
         auto unsupported = buy;
         unsupported.itemId = item;
         assert(!TickRequest(unsupported, request));
@@ -76,16 +102,46 @@ static void TickShopContract() {
     state.inventory.back().itemId = 4000000;
     state.inventory.push_back({4, 3, 4000000, 200, true});
     assert(!TickInventoryMatches(request, state, 0));
-    sale.itemId = 1060013;
+    sale.itemId = 3010019;
+    assert(!TickRequest(sale, request));
     sale.shop.count = 1;
+    assert(TickRequest(sale, request));
+    state.inventory = {{3, 3, 3010019, 1, true}};
+    assert(TickInventoryMatches(request, state, 0));
+    state.inventory[0].quantity = 2;
+    assert(!TickInventoryMatches(request, state, 0));
+    sale.itemId = 3990019;
+    assert(!TickRequest(sale, request));
+    sale.itemId = 1060013;
     assert(!TickRequest(sale, request));
     sale.shop.subjectFingerprint = std::string(32, 'a');
+    assert(!TickRequest(sale, request));
+    auto incompatible = sale;
+    incompatible.shop.incompatible = true;
+    assert(!(sale.shop == incompatible.shop));
+    assert(TickRequest(incompatible, request) && request.EquipmentGuarded() && request.incompatible);
+    std::vector<unsigned char> payload;
+    assert(Payload(request, payload));
+    const auto capture = [&](std::int32_t slot, std::uint32_t& item, std::string& fingerprint) {
+        assert(slot == 3);
+        item = sale.itemId;
+        fingerprint = sale.shop.subjectFingerprint;
+        return true;
+    };
+    assert(MatchEquipmentGuard(request, capture) == EquipmentGuardResult::Match);
+    request.subjectFingerprint[0] = 'b';
+    assert(MatchEquipmentGuard(request, capture) == EquipmentGuardResult::SubjectChanged);
+    incompatible.shop.subjectFingerprint.clear();
+    assert(!TickRequest(incompatible, request));
     sale.shop.dominatorSlot = -6;
     assert(!TickRequest(sale, request));
     sale.shop.dominatorFingerprint = std::string(32, 'b');
     assert(TickRequest(sale, request) && request.EquipmentGuarded());
     assert(request.dominatorSlot == -6 && request.subjectFingerprint == sale.shop.subjectFingerprint
            && request.dominatorFingerprint == sale.shop.dominatorFingerprint);
+    incompatible = sale;
+    incompatible.shop.incompatible = true;
+    assert(!TickRequest(incompatible, request));
     sale.shop.count = 2;
     assert(!TickRequest(sale, request));
 
@@ -121,6 +177,7 @@ static void TickShopContract() {
 int main() {
     using namespace BeiDouBridge;
     TickShopContract();
+    IncompatibleEquipmentContract();
     const std::string requestId = "2a06d6274c314252b87a80dc50cd058a";
     const std::string fields = " instance run " + requestId + " 17 7 100 11 12 1032001 0 2000000 3 2 100 0";
 
@@ -143,6 +200,7 @@ int main() {
     assert(!NativeShopAction::Parse("2" + fields + " 2000 extra", invalid));
 
     const std::string sell = " instance run " + requestId + " 17 7 100 11 12 1032001 1 1000000 3 1";
+    assert(!NativeShopAction::Parse("3" + sell + " 100 0 " + std::string(32, 'a') + " 0 - 2000", invalid));
     assert(!NativeShopAction::Parse("2" + sell + " 100 0 2000", invalid));
     assert(NativeShopAction::Parse("2" + sell + " 0 0 2000", invalid));
 
