@@ -317,12 +317,15 @@ class PetSet(unittest.TestCase):
         def lose_response(*args):
             self.click(*args)
             if self.phase == "paid":
-                raise ClientError("timeout", "timeout")
+                raise ClientError(code, "确认输入已发出，回执丢失")
 
         shop._click.side_effect = lose_response
-        self.fails()
-        self.assertEqual(self.clicks, [BUY, CONFIRM])
-        self.backend.desktop.assert_not_called()
+        for code in ("timeout", "stale_bridge_state"):
+            with self.subTest(code=code):
+                self.phase, self.clicks = "before", []
+                self.fails()
+                self.assertEqual(self.clicks, [BUY, CONFIRM])
+                self.backend.desktop.assert_not_called()
 
     def test_replaced_serial_stops_withdrawal(self):
         self.change = lambda phase, p: phase == "dismissed" and p["locker"]["items"][0].update(instance="999")
