@@ -175,6 +175,8 @@ def parser() -> Parser:
     actions = q.add_subparsers(dest="quick_action", required=True, parser_class=Parser)
     for name in ("quests", "supply", "revive", "idle", "move", "targets", "combat", "hunt"):
         action = actions.add_parser(name, parents=[common], allow_abbrev=False)
+        if name == "idle":
+            action.add_argument("--if-request-id", help="仅停止仍在执行的指定移动、战斗或狩猎请求")
         if name == "move":
             action.add_argument("move_kind", choices=["map", "npc", "point", "platform", "player", "portal"])
             action.add_argument("target")
@@ -798,7 +800,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     if cmd == "quick" and args.quick_action == "idle":
         from .quick_move import quick_idle
 
-        return quick_idle(backend)
+        return quick_idle(backend, if_request_id=args.if_request_id)
     if cmd == "quick" and args.quick_action == "move":
         from .quick_move import quick_move
 

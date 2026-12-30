@@ -1,6 +1,6 @@
 ---
 name: beidou-pilot-client
-description: "批量查看北斗工作台运行状态、选择和核对角色，通过 beidou-pilot CLI 登录、观察游戏、执行和取消 Lua，并判断首次登录的支持范围。选角、操作客户端或排查登录时使用。"
+description: "通过 pilot 选角、启停开发客户端、观察现场、委派移动和战斗、查询和取消作业。也用于首次登录、诊断和执行或取消底层 Lua。"
 ---
 
 # 北斗客户端 CLI
@@ -20,7 +20,23 @@ description: "批量查看北斗工作台运行状态、选择和核对角色，
 
 `running` 不代表已入图，`stopped` 不代表账号空闲。只对候选工作台用 `workbenches/workbench dev/NAME notes` 查看用途、夹具来源和交接备注，按[操作者核对指引](../../../docs/PLAY_GUIDE.md#先确认目标角色和操作者)确认认领和在线情况。同一角色只由一名操作者控制。
 
-选定并确认入图后，用一条只读命令核对职业、等级、已学技能和穿戴装备：
+## 用 pilot 委派日常操作
+
+从仓库根运行，以下按需选用。先查作业和现场；仅在确认可接手且需要启动时提交 `open`。写命令返回后保存 `job.id`，用它替换 `JOB_ID`。每一步都要核对结果再决定下一步。
+
+```bash
+export PATH="$PWD/.agents/skills/beidou-pilot-client/scripts:$PATH"
+pilot job list dev/NAME
+pilot client status dev/NAME
+pilot client open dev/NAME
+pilot job get JOB_ID
+pilot client snapshot dev/NAME
+pilot move dev/NAME --map 101000000
+```
+
+`ok=true` 只说明调用成功。核对作业状态、当前角色和实际地图位置；`accepted` 不是到达。超时、中断、结果不明先查 `pilot job list dev/NAME`、已知编号和现场，不重发、不改走宿主。按编号只取消 `canCancel=true` 的活动移动、战斗或狩猎：`pilot job cancel JOB_ID` 返回独立停止作业，两份作业分开查。旧客户端不能定向停止时不要改用 `pilot client idle dev/NAME`；后者明确停止**当前**目标，不退出客户端。关闭另用 `pilot client close dev/NAME`。
+
+构建、重建、队伍和普通任务只读视图、`pilot action submit` 的结构化动作见 [pilot 操作与作业](../../../docs/CLI.md#pilot-操作与作业)。首次登录、诊断、自备 Lua 等未迁移能力按下文使用底层入口。选定并确认入图后，用一条只读命令核对职业、等级、已学技能和穿戴装备：
 
 ```bash
 workbenches/workbench dev/NAME inspect chat --sections stats skills equipment
@@ -28,7 +44,7 @@ workbenches/workbench dev/NAME inspect chat --sections stats skills equipment
 
 核对 `data.character_id`，按需读取 `stats`、`skills` 和 `equipment`。`null` 表示未知。技能或装备未列出时，只有对应列表 `complete=true` 才能判定未学或未穿戴。地图和位置看 `snapshot`。详见 [CLI](../../../docs/CLI.md)。
 
-## 观察当前实例
+## 底层诊断与实例核对
 
 `beidou-pilot` 在所属 GUI 容器内运行。从宿主查询时，用 `workbenches/workbench dev/NAME status` 等命令将请求转给指定实例。
 
@@ -44,7 +60,7 @@ beidou-pilot --json snapshot
 
 每次重新接入先读取 `status`、`script status` 和 `snapshot`，确认现有角色、任务与原生身份。已有正确角色且已入图时，直接接续观察；已有活动任务时沿用它的 `script.id`，不重复 `open/start`、不抢占输入。其他操作者持有控制权时，先完成交接。
 
-## 登录已有角色
+## 容器内登录与账号格式
 
 `open` 完成或确认当前实例的登录。`ACCOUNT_PATH` 是已提供的账号 JSON 路径：
 

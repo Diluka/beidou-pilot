@@ -125,13 +125,40 @@ export function filterQuests(choices: QuestChoices, search: string): QuestChoice
 
 export type SupplyStatus = "completed" | "partial";
 
-export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"]): {
+export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"], expectedRequestId?: string): {
   message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string; supplyStatus?: SupplyStatus;
   noActiveManager?: true;
 } | null {
   const response = record(payload);
   const data = record(response?.data);
   const error = record(response?.error);
+  if (action === "bot") {
+    if (typeof response?.id !== "string" || !response.id || typeof response.content !== "string") return null;
+    if (response.receipt === "done" && response.content === "ok") {
+      return { confirmed: true, message: "机器人已受理指令，请查看实时状态。" };
+    }
+    if (response.receipt !== "rejected" || !response.content.startsWith("rejected=")) return null;
+    return { confirmed: false, message: "机器人未受理指令。", errorCode: response.content.slice(9) };
+  }
+  if (response?.ok === true && data && action) {
+    switch (action) {
+      case "open": case "rebuild":
+        return response.command === action && data.ready === true && data.stage === "IN_GAME"
+          ? { confirmed: true, message: "已确认角色入图。" } : null;
+      case "close":
+        return response.command === action && data.status === "closed" && data.cleanup_pending === false
+          ? { confirmed: true, message: "已确认客户端退出。" } : null;
+      case "build":
+        return response.command === action && typeof data.image === "string" && data.image &&
+          typeof data.source_revision === "string" && data.source_revision
+          ? { confirmed: true, message: "已完成镜像构建。" } : null;
+    }
+    if (response.command !== undefined && response.command !== "quick") return null;
+    if (expectedRequestId && (action === "idle" ? data.target_request_id : data.request_id) !== expectedRequestId) return null;
+    if (action === "move" && data.status !== "arrived") return null;
+    if (action === "combat" && data.status !== "cleared") return null;
+    if (action === "revive" && data.status !== "revived") return null;
+  }
   if (response?.ok === true && typeof data?.status === "string" && typeof data.message === "string" && data.message) {
     if (action === "idle") {
       if (data.status !== "idle") return null;

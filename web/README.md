@@ -10,9 +10,11 @@
 
 缺少目标版本的 Windows 桥时，作业默认限时等待目标提交的 GitHub Actions 构建。等待、下载和重试会显示在作业输出中，取得并校验工件后自动继续；CI 未成功、等待超时或工件获取失败时会说明原因。只有明确勾选「本次不等待 CI」才不查询 GitHub Actions，只用已有镜像或兼容的本地工件。这个勾选提交后自动清除，不影响已经发出的作业。
 
-动作 API 的最小示例：向 `POST /api/workbenches/dev/NAME/actions` 发送 `{"action":"rebuild","ref":"BRANCH","reuseImage":true}`。`open` 和 `rebuild` 支持 `reuseImage`；缺省或为 `false` 时按所选版本准备。单独准备镜像仍可通过 `build` 动作或宿主 CLI 完成。
+动作 API 的最小示例：向 `POST /api/workbenches/dev/NAME/actions` 发送 `{"action":"rebuild","ref":"BRANCH","reuseImage":true}`。`open` 和 `rebuild` 支持 `reuseImage`；缺省或为 `false` 时按所选版本准备。Agent 也可经同一 Web MCP 的 `submit_workbench_action` 提交结构化动作；两边共用作业编号、互斥、回执与取消，提供工具即授权。单独准备镜像仍可通过 `build` 动作或宿主 CLI 完成。
 
-已入图时，直接向同一动作入口提交 `{"action":"move","kind":"map","target":"101000000"}`、`{"action":"supply"}` 或 `{"action":"revive"}`。接收 `202` 后按 `job.id` 查询 `GET /api/jobs/ID`；操作结果以作业终态为准。`{"action":"idle"}` 打断正在执行的快捷作业时，请求返回 `200` 和待命作业终态，原作业仍可查询。
+已入图时，Agent 可向 MCP 提交 `{"role":"dev/NAME","request":{"action":"move","kind":"map","target":"101000000"}}`、`{"request":{"action":"supply"}}` 或 `{"request":{"action":"revive"}}`。接收 `202` 后按 `job.id` 查询 `get_workbench_job` 或 `GET /api/jobs/ID`；操作结果以作业终态为准。只允许对 `canCancel=true` 的移动、战斗和狩猎按作业号定向停止；成功回执带 `target_request_id`，不回退无条件停止。
+
+统一的只读 MCP 工具包括 `search_workbenches`、`get_workbench_status`、`list_workbench_jobs`、`get_workbench_job`；结构化写工具包括 `submit_workbench_action` 和 `cancel_workbench_job`。不接受 CLI 字符串、画面点击或任意 shell 透传。工具超时、结果未知或连接中断时，先查原作业和现场，不重发。
 
 工作台路径指定操作对象，查询和动作请求都不传实例或角色身份。页面提交补给、复活或队伍操作前会刷新状态，若已切换工作台、客户端重启、角色变化或无法确认当前身份，则不提交。客户端从现场确认本次操作的身份。已在运行的旧镜像若仍要求身份参数，请重建到与控制台匹配的版本。
 
@@ -87,7 +89,7 @@ Web 发令示例：`{"action":"hunt","mobIds":"100100,100101","mapId":100000000}
 ## 安全边界
 
 - 浏览器不接触 Docker socket、账号文件或角色目录。创建时通过表单提交凭据，服务端在主检出的私有工作台目录保存账号文件（`0600`）。宿主命令使用固定入口和参数数组，不使用 shell 拼接。
-- 所有 API 和远程控制 WebSocket 都要求 `BEIDOU_WEB_TOKEN` 或 `BEIDOU_WEB_TOKEN_FILE`。登录后使用可撤销的随机服务端会话和 HttpOnly、SameSite=Strict cookie；变更请求和 WebSocket 握手另校验 `Origin`。Docker 部署把会话记录持久化到仅宿主运行用户可读写的状态目录，因此控制台重启或重新部署后仍保持登录；主动退出或控制台令牌轮换会立即使对应会话失效。Web 作业和活动远程连接仍只保存在单个服务进程内。
+- 所有 API、HTTP MCP 和远程控制 WebSocket 都要求 `BEIDOU_WEB_TOKEN` 或 `BEIDOU_WEB_TOKEN_FILE`。登录后使用可撤销的随机服务端会话和 HttpOnly、SameSite=Strict cookie；变更请求和 WebSocket 握手另校验 `Origin`，MCP 逐次验证 Bearer 令牌。Docker 部署把会话和作业安全摘要持久化到仅宿主运行用户可读写的状态目录，因此控制台重启或重新部署后仍保持登录；未完成作业转为 `unknown`，不自动恢复执行或重发。主动退出或令牌轮换会立即使对应会话失效。
 - Docker 部署默认不绑定宿主 IP，端口发布到所有宿主地址。对外暴露时必须在其前面使用 TLS、可信反向代理或 VPN，不要直接暴露公网端口；代理须保留外部 `Host`、覆盖客户端传入的 `X-Forwarded-Proto`，并允许同一 3000 端口的 WebSocket `Upgrade`。
 - 该服务能控制宿主 Docker，属于高权限管理服务。只部署在 beidou-pilot 工作台宿主上。
 - 无法确认脚本占用情况时，快捷区只保留「停止」并显示占用提示。先用 `script status` 核对会话、放键和未决操作，不要重复启动机器人。

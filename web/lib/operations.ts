@@ -1,0 +1,171 @@
+import { z } from "zod";
+import { parseActionRequest, parseRole, type ActionRequest, type WorkbenchRole } from "./contracts.ts";
+import { activeJob, getJob, JobBusy, listJobs, publicJob, startJob, type JobSnapshot, type JobSource } from "./jobs.ts";
+import { runText, workbenchProgram } from "./processes.ts";
+import { actionSteps, listParty, listQuests, workbenchStatus } from "./workbenches.ts";
+
+// The console's free-form terminal and desktop click are not structured MCP capabilities.
+export const executableActions = ["open", "build", "rebuild", "close", "bot", "move", "combat", "hunt",
+  "idle", "supply", "revive", "party-invite", "party-leave", "party-disband"] as const satisfies readonly ActionRequest["action"][];
+
+export class OperationError extends Error {
+  readonly code: string;
+  readonly status: number;
+  constructor(code: string, message: string, status = 400) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export function parseOperationRole(id: string): WorkbenchRole {
+  const slash = id.indexOf("/");
+  try { return parseRole(id.substring(0, slash), id.slice(slash + 1)); }
+  catch { throw new OperationError("invalid_role", "工作台必须是 dev/NAME 或 live/NAME。"); }
+}
+
+const clientStatus = z.object({
+  stage: z.string(), running: z.boolean(), channel: z.int().nullish(), source_revision: z.string().nullish(),
+  run_id: z.string().nullish(), instance_id: z.string().nullish(), map_id: z.int32().nullish(),
+  character: z.object({ id: z.int32(), name: z.string().nullish(), level: z.int().nullish(), job: z.int().nullish(),
+    hp: z.int().nullish(), max_hp: z.int().nullish(), mp: z.int().nullish(), max_mp: z.int().nullish() }).nullish(),
+});
+
+// Only the normal (non-debug) snapshot's game fields cross the tool boundary.
+const domain = z.unknown().optional();
+const snapshot = z.object({
+  stage: z.string(), running: z.boolean(), channel: z.int().nullish(), dead: z.boolean().nullish(),
+  revive_requestable: z.boolean().nullish(), observed_at: z.string().optional(),
+  character: domain, map: domain, position: domain, facing: domain, viewport: domain,
+  monsters: domain, monsters_complete: domain, drops: domain, drops_complete: domain,
+  players: domain, players_complete: domain, npcs: domain, inventory: domain, equipped: domain,
+  quests: domain, quest_observation: domain, interaction: domain, dialog: domain,
+});
+
+export async function readOperation(role: WorkbenchRole, view: "status" | "snapshot" | "party" | "quests" = "status") {
+  try {
+    if (view === "party") return { party: await listParty(role) };
+    if (view === "quests") return { quests: await listQuests(role) };
+    if (view === "snapshot") {
+      const result = await runText(workbenchProgram(), [role.id, "snapshot"], 25_000);
+      const response = z.object({ ok: z.literal(true), data: snapshot }).safeParse(JSON.parse(result.stdout));
+      if (result.code === 0 && response.success) return { snapshot: response.data.data };
+    } else {
+      const { code, payload, bot, quick, targets } = await workbenchStatus(role);
+      const response = z.object({ ok: z.literal(true), data: clientStatus }).safeParse(payload);
+      if (code === 0 && response.success) {
+        const reason = bot.reason && /^[a-z0-9_]+$/.test(bot.reason) ? bot.reason : null;
+        return { status: { ...response.data.data, bot: { ready: bot.ready, reason }, quick, targets } };
+      }
+    }
+  } catch {
+    // Host diagnostics can contain paths, credentials or partial process output.
+    throw new OperationError("observation_unavailable", "现场查询失败，请核对客户端及工作台状态。", 409);
+  }
+  throw new OperationError("observation_unavailable", "未取得有效的现场读数，请核对客户端状态。", 409);
+}
+
+export type OperationJob = Omit<JobSnapshot, "output"> & { canCancel: boolean };
+
+// An unrelated status query, party command or failed stop says nothing about the
+// active hunt. The client still decides whether the request is the current goal.
+function huntCandidate(jobs: JobSnapshot[]) {
+  for (const job of jobs) {
+    if (job.action === "hunt" && job.status === "accepted") return job.id;
+    if (job.action === "hunt" && job.status === "cancelled") break;
+    if (job.status === "succeeded" && (job.action === "idle" || job.action === "close" || job.action === "rebuild")) break;
+  }
+  return null;
+}
+
+function cancellationId(job: JobSnapshot, huntId?: string | null) {
+  const id = job.requestId ?? job.huntRequestId;
+  if (!job.runId || !id || !/^[0-9a-f]{32}$/.test(id)) return;
+  if (job.action === "hunt" && job.status === "accepted" && !activeJob(job.role)) {
+    if ((huntId === undefined ? huntCandidate(listJobs(job.role)) : huntId) === job.id) return id;
+  }
+  if ((job.action === "move" || job.action === "combat") && job.status === "running" && activeJob(job.role)?.id === job.id) return id;
+}
+
+function describe(job: JobSnapshot, huntId?: string | null): OperationJob {
+  return { ...publicJob(job), canCancel: cancellationId(job, huntId) !== undefined };
+}
+
+export function listOperations(role: WorkbenchRole) {
+  const jobs = listJobs(role.id);
+  const huntId = huntCandidate(jobs);
+  return { jobs: jobs.map(job => describe(job, huntId)) };
+}
+
+function lookup(id: string) {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) {
+    throw new OperationError("invalid_job", "作业 ID 无效。");
+  }
+  const job = getJob(id);
+  if (!job) throw new OperationError("job_not_found", "作业不存在或已过期。", 404);
+  return job;
+}
+
+export function getOperation(id: string, includeOutput = false) {
+  const job = lookup(id);
+  return { job: includeOutput ? { ...job, canCancel: cancellationId(job) !== undefined } : describe(job) };
+}
+
+async function dispatch(role: WorkbenchRole, request: ActionRequest, source: JobSource, runId?: string,
+  target?: { jobId: string; requestId: string }) {
+  const plan = actionSteps(role, request, target?.requestId);
+  try {
+    const { job, interrupt } = await startJob(role.id, request.action, plan.label, plan.steps,
+      { source, runId, targetJobId: target?.jobId });
+    return { job: source === "web" ? { ...job, canCancel: cancellationId(job) !== undefined } : describe(job), interrupt };
+  } catch (error) {
+    if (error instanceof JobBusy) throw new OperationError("job_conflict", error.message, 409);
+    throw error;
+  }
+}
+
+export async function submitOperation(role: WorkbenchRole, body: unknown, source: JobSource) {
+  let request: ActionRequest;
+  try { request = parseActionRequest(body); }
+  catch (error) { throw new OperationError("invalid_action", error instanceof Error ? error.message : "操作参数无效。"); }
+  switch (request.action) {
+    case "build": case "open": case "rebuild": case "close": case "cli": case "click": case "idle":
+      return dispatch(role, request, source);
+  }
+  // A stop or rebuild can arrive while the host is observing the client. Do not
+  // start the older action after that newer operation has already finished.
+  const previous = listJobs(role.id)[0]?.id;
+  if (activeJob(role.id)) throw new OperationError("job_conflict", "该工作台已有运行中的作业。", 409);
+  const { status } = await readOperation(role);
+  if (previous !== listJobs(role.id)[0]?.id) {
+    throw new OperationError("job_conflict", "核对现场时工作台已收到其他操作，请刷新后再试。", 409);
+  }
+  if (!status?.quick || status.bot.reason === "stale_bridge_state") {
+    throw new OperationError("not_in_game", "无法确认当前角色已入图，请刷新现场。", 409);
+  }
+  if (status.bot.reason === "unknown_script_running" || status.bot.reason === "native_script_ambiguous" ||
+      status.bot.reason === "native_scripts_invalid") {
+    throw new OperationError("script_ambiguous", "无法确认当前脚本占用情况，请先核对 script status。", 409);
+  }
+  const party = request.action === "party-invite" || request.action === "party-leave" || request.action === "party-disband";
+  if (request.action === "revive") {
+    if (status.quick.hp !== 0) throw new OperationError("not_dead", "未确认角色死亡，未提交复活。", 409);
+  } else if (!party && !status.bot.ready) {
+    throw new OperationError("bot_not_ready", "当前机器人未就绪，请先核对主控。", 409);
+  }
+  return dispatch(role, request, source, status.quick.runId);
+}
+
+export async function cancelOperation(id: string, source: JobSource) {
+  const job = lookup(id);
+  const requestId = cancellationId(job);
+  if (!requestId) throw new OperationError("not_cancellable", "该作业已结束、尚未发布或不支持按编号取消。", 409);
+  const role = parseOperationRole(job.role);
+  const { status } = await readOperation(role);
+  if (!status?.quick || status.quick.runId !== job.runId || cancellationId(lookup(id)) !== requestId) {
+    throw new OperationError("target_changed", "原作业或运行实例已变化，未提交停止。", 409);
+  }
+  // Only the client can check the active request atomically with stopping it. Never
+  // fall back to unconditional idle, even on old clients or changed chat targets.
+  return dispatch(role, { action: "idle" }, source, job.runId, { jobId: id, requestId });
+}

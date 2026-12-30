@@ -1,9 +1,8 @@
-import { NextRequest, NextResponse } from "next/server";
-import { requireAuth, requireSameOrigin } from "@/lib/auth";
-import { parseActionRequest, parseRole } from "@/lib/contracts";
-import { errorResponse, PayloadTooLargeError, readJsonBody } from "@/lib/http";
-import { startJob } from "@/lib/jobs";
-import { actionSteps } from "@/lib/workbenches";
+import { NextRequest, NextResponse } from "next/server.js";
+import { requireAuth, requireSameOrigin } from "../../../../../../lib/auth.ts";
+import { noStoreHeaders, readJsonBody } from "../../../../../../lib/http.ts";
+import { operationFailure } from "../../../../../../lib/operation-http.ts";
+import { parseOperationRole, submitOperation } from "../../../../../../lib/operations.ts";
 
 export async function POST(
   request: NextRequest,
@@ -15,13 +14,10 @@ export async function POST(
   if (originError) return originError;
   try {
     const { environment, name } = await params;
-    const role = parseRole(environment, name);
-    const requestBody = parseActionRequest(await readJsonBody(request, 8192));
-    const plan = actionSteps(role, requestBody);
-    const result = await startJob(role.id, requestBody.action, plan.label, plan.steps);
-    return NextResponse.json({ ok: true, ...result }, { status: result.interrupt ? 200 : 202 });
+    const role = parseOperationRole(`${environment}/${name}`);
+    const result = await submitOperation(role, await readJsonBody(request, 8192), "web");
+    return NextResponse.json({ ok: true, ...result }, { status: result.interrupt ? 200 : 202, headers: noStoreHeaders });
   } catch (error) {
-    const status = error instanceof PayloadTooLargeError ? 413 : error instanceof Error && error.message.includes("已有运行中的") ? 409 : 400;
-    return errorResponse(error, status);
+    return operationFailure(error);
   }
 }

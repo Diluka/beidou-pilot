@@ -50,11 +50,11 @@ GUI DLL 由 Windows/MSVC、SDK 和匹配 Detours 库构建。镜像默认通过 
 
 ### Web 宿主控制面
 
-**同一项能力共用实现，提供工具即授权。** 浏览器和 Agent 分别通过会话 API 与 HTTP MCP 访问[角色档案查询](../web/lib/catalog/query.ts)，不另设调用者权限表或逐次审批。连接认证、工作台绑定、运行身份和数据时效用于确认调用方与事实归属。导演在分区线程内复用[客户端现场查询](../web/lib/catalog/observe.ts)，只读本轮收件角色，不使用历史档案回复实时问题。前端展示、MCP 工具和导演模型看到的字段可以不同。
+**同一项能力共用实现，提供工具即授权。** 浏览器和 Agent 分别通过会话 API 与 HTTP MCP 访问角色档案和[统一操作服务](../web/lib/operations.ts)，不另设调用者权限表或逐次审批。浏览器与 MCP 共享动作解析、工作台互斥、作业编号、回执和定向取消；MCP 不提供任意 CLI 或画面点击透传。连接认证、工作台绑定、运行身份和数据时效用于确认调用方与事实归属。导演当前只复用现场查询，内部工具可接入同一操作服务但本阶段不开放新动作。
 
 [后台采集](../web/lib/catalog/collector.ts)独立于页面、机器人和协调锁。主检出的分区目录确定工作台，实例列表、运行登记和新鲜桥快照共同确认角色。定向读取技能、装备、频道前后核实归属。每区独立保存最新一批档案，查询只对候选绑定复核文件元数据，不扫描角色目录、不解析交接文档、不唤醒客户端。档案不能用于授权接管或代替现场验收。
 
-[`web/`](../web/README.md) 是单宿主、单进程的 Next.js 管理控制面。浏览器经随机、可撤销的 HttpOnly 会话访问；随机会话 ID 与控制令牌指纹由单进程原子写入宿主私有状态目录，重启后恢复，主动退出或令牌轮换时撤销。Node.js 路由限制请求体并验证角色、ref、动作和坐标后，只以 `spawn(executable, argv, {shell:false})` 调用 `workbenches/workbench` 与 `tools/botctl`。Docker socket、`private/workbenches/`、账号内容和外部资源路径不进入浏览器响应。耗时的 build/open/rebuild/CLI 由内存作业记录输出，同一角色只允许一个 Web 作业；列表状态由一次 `docker ps` 和至多一次批量 `docker inspect` 投影，不进入每个客户端逐项查询。服务重启后登录会话恢复，作业历史不恢复，原生工作台和容器状态仍是事实来源。
+[`web/`](../web/README.md) 是单宿主、单进程的 Next.js 管理控制面。浏览器经随机、可撤销的 HttpOnly 会话访问；随机会话 ID、作业安全摘要和控制令牌指纹由单进程原子写入宿主私有状态目录，重启后恢复，未完成作业转为 `unknown`，不恢复执行或重发。Node.js 路由限制请求体并验证角色、动作和现场后，只以 `spawn(executable, argv, {shell:false})` 调用 `workbenches/workbench` 与 `tools/botctl`。Docker socket、`private/workbenches/`、账号内容和外部资源路径不进入 Agent 响应。作业输出仅由登录控制台按需读取；Agent 只取得安全摘要。每工作台一次只允许一个主作业，移动、战斗和狩猎的定向取消必须匹配客户端原请求号。
 
 Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把绝对路径交给宿主 Docker daemon，主检出、`gui_client` 和 `game_data` 必须以宿主相同绝对路径挂入控制容器；Docker socket 和 render 设备属于明确的高权限部署边界。默认端口不绑定宿主 IP，控制令牌来自 Compose secret 文件，会话存储使用仅宿主运行用户可读写的独立绑定目录；对外暴露时须置于 TLS、可信反向代理或 VPN 之后。该控制面不适合无状态 serverless 平台。
 

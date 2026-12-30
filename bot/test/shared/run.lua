@@ -100,6 +100,19 @@ assert(files[queue .. "done/fight"] == "ok\n" and not files[queue .. "move-resul
 assert(mailbox.move_result(ctx, "fight", "cancelled"))
 assert(files[queue .. "move-results/fight"] == "rejected=cancelled\n")
 
+local guard = "source=cli\nttl=0\nif_request_id=" .. ("ab01"):rep(8) .. "\n"
+local identity = "session_id=test-session\ncharacter_id=7\n"
+files[queue .. "slot1.cmd"] = "id=valid\nkind=stop\n" .. identity .. guard
+files[queue .. "slot2.cmd"] = "id=no-session\nkind=stop\ncharacter_id=7\n" .. guard
+files[queue .. "slot3.cmd"] = "id=bad-id\nkind=stop\n" .. identity .. guard:gsub("ab01", "AB01")
+files[queue .. "slot4.cmd"] = "id=wrong-kind\nkind=stay\n" .. identity .. guard
+commands = mailbox.poll(ctx, 3)
+assert(#commands == 4 and commands[1]._ok and commands[1].if_request_id == ("ab01"):rep(8))
+assert(commands[2]._reason == "stop_identity_missing" and commands[3]._reason == "invalid_request_id")
+assert(commands[4]._reason == "unknown_field")
+for _, command in ipairs(commands) do assert(receipts.offer(ctx, command)) end
+publish(3)
+
 -- 慢帧候选和覆盖重试按时间聚合，避免连续写日志。
 local function event_count(kind)
     local _, count = files[events]:gsub('"type":"' .. kind .. '"', "")
