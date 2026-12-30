@@ -60,9 +60,7 @@ function Round({ detail }: { detail: ChatDetail }) {
           {detail.scene.actors.map(actor => (
             <div className={styles.message} key={actor.name}>
               <b>{actor.name} · Lv.{actor.level} · {actor.jobName && `${actor.jobName} · `}职业 ID {actor.job}</b>
-              <p>{[actor.jobFamily, actor.jobStage !== undefined && `${actor.jobStage} 转`,
-                actor.mapName ?? (actor.mapId !== undefined && `地图 ID ${actor.mapId}`),
-                actor.channel !== undefined && `${actor.channel} 频道`, actor.partyRole].filter(Boolean).join(" · ")}</p>
+              <p>{[actor.jobFamily, actor.jobStage !== undefined && `${actor.jobStage} 转`, actor.partyRole].filter(Boolean).join(" · ")}</p>
               <div>{actor.voice}</div>
             </div>
           ))}
@@ -89,7 +87,7 @@ function Round({ detail }: { detail: ChatDetail }) {
             <pre>{query.arguments || "（无参数）"}</pre>
             <p>结果</p>
             <details>
-              <summary>{query.actor} 的个人状态 · 查看导演读数</summary>
+              <summary>{query.actor} · {query.scope === "observable" ? "可观察信息" : query.scope === "private" ? "本人读数" : "状态查询"} · 查看导演读数</summary>
               <pre>{query.result ?? (query.state === "pending" ? "等待结果…" : "（无结果）")}</pre>
             </details>
           </div>

@@ -286,7 +286,10 @@ def parser() -> Parser:
     )
     q.add_argument("id", nargs="?", type=int)
     q.add_argument(
-        "--sections", nargs="+", choices=["stats", "skills", "equipment", "inventory"], help="仅供 chat 按需读取"
+        "--sections",
+        nargs="+",
+        choices=["stats", "skills", "appearance", "equipment", "inventory"],
+        help="仅供 chat 按需读取",
     )
     q = command("talk", "按当前NPC名称、模板ID或引用打开对话")
     q.add_argument("target")

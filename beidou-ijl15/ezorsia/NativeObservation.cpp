@@ -39,6 +39,16 @@ void BindInventoryContext(const MapleControl::State& state, const std::string& r
     equipmentDataRoot = dataRoot;
 }
 
+Value InventoryCashBody(std::uint32_t context, std::uint32_t character) {
+    if (!equipmentCharacter) return {};
+    try {
+        return CashEquipment<CashView::Body>(equipmentCharacter, context, character);
+    } catch (const ReadError&) {
+        // Unknown appearance must not invalidate the ordinary inventory.
+        return {};
+    }
+}
+
 std::string DropReference(const MapleControl::Item& item) {
     return BeiDouBridge::NativeDropAction::Reference(equipmentInstance, equipmentRun, equipmentCharacter,
                                                      equipmentScene, inventorySequence, item);

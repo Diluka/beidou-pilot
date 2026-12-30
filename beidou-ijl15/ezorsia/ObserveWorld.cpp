@@ -5,6 +5,7 @@
 #include "NativeEquipment.h"
 #include "NativeMotion.h"
 #include "LoginPageObservation.h"
+#include "PetLoadout.h"
 #include "../../shared/img/ImgResources.h"
 
 #include <algorithm>
@@ -732,7 +733,8 @@ Value Inventory() {
         {"source", "client-native-api"}, {"readonly", true}, {"items", Value::Array()},
         {"equipped", Value::Array()}, {"capacities", Value::Object()}, {"checksums_valid", true},
         {"unavailable", Value::Array()},
-        {"not_covered", Value::Array({"item_names", "quest_status", "cash_equipped_items"})}
+        {"not_covered", Value::Array({"item_names", "quest_status", "cash_equipped_slots_12_to_51",
+                                     "cash_equipped_instance_stats"})}
     });
     const auto context = Read<Address>(0x00BE7918);
     const auto character = context != 0 ? Read<Address>(context + 0x20B8) : 0;
@@ -813,6 +815,8 @@ Value Inventory() {
         output["items"] = Value::Array();
         output["equipped"] = Value::Array();
         output["unavailable"].Add("The current character changed during inventory observation.");
+    } else {
+        output["cash_body"] = InventoryCashBody(context, character);
     }
     return output;
 }

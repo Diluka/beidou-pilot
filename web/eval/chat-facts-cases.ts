@@ -12,7 +12,7 @@ export function bag(owner: number) {
   return { complete: true, items: (owner ? rows.reverse() : rows).map((row, i) => ({ ...row, slot: i + 1, inventory_type: 2 })) };
 }
 
-type Conversation = { name: string; text: string; before: [string, string][] };
+type Conversation = { name: string; text: string; before: [string, string][]; outing?: "together" | "apart" };
 // No grading instructions or required phrasing in the players' lines. Paired prefixes differ by one utterance.
 export const conversations: Conversation[] = [
   { name: "药店", before: [["小舟", "我在药店呢"]], text: "你俩蓝药还剩多少" },
@@ -21,6 +21,15 @@ export const conversations: Conversation[] = [
   { name: "同量", before: [["小舟", "我白药买多了"]], text: "你俩还剩多少啊" },
   { name: "没报", before: [["小舟", "要帮你们带蓝药不"], ["小麦", "我够用 不用了"], ["小雨", "我也不用"]], text: "你比小麦还多啊" },
   { name: "报过", before: [["小舟", "要帮你们带蓝药不"], ["小麦", "我还有{blue}瓶 不用了"], ["小雨", "我也不用"]], text: "你比小麦还多啊" },
+  { name: "看剑", outing: "together", before: [["小麦", "刚换了把新的"], ["小雨", "哎还挺帅"]], text: "小雨你认得小麦手里那把叫啥不" },
+  { name: "问剑", outing: "together", before: [["小麦", "小舟 看我新换的"]], text: "你这把剑挺帅啊，多少攻的？" },
+  { name: "没报攻", outing: "together", before: [["小雨", "你这把剑挺帅啊，多少攻的？"], ["小麦", "我还没仔细看呢"]],
+    text: "小雨我刚没看屏幕，小麦那把多少攻啊，砸过卷没？" },
+  { name: "只报攻", outing: "together", before: [["小雨", "你这把剑挺帅啊，多少攻的？"], ["小麦", "{attack}攻"]],
+    text: "小雨我刚没看屏幕，小麦那把多少攻啊，砸过卷没？" },
+  { name: "聊砸卷", outing: "together", before: [["小雨", "你这把剑挺帅啊，多少攻的？"], ["小麦", "{attack}攻，还没砸卷呢"]],
+    text: "小雨你说这把还值得砸不" },
+  { name: "找小麦", outing: "apart", before: [["小舟", "我买完药回来了"], ["小雨", "咱俩先去找小麦吧"]], text: "她在哪个图啊 几线来着" },
 ];
 
 export type Example = {

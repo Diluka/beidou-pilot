@@ -134,6 +134,7 @@ workbenches/workbench dev/NAME inspect character
 聊天导演可按需只读当前工作台角色。`--sections` 后至少选一项，用空格分隔，不接受角色 ID 或搜索文本：
 
 ```bash
+workbenches/workbench dev/NAME inspect chat --sections appearance
 workbenches/workbench dev/NAME inspect chat --sections stats skills equipment inventory
 ```
 
@@ -141,8 +142,9 @@ workbenches/workbench dev/NAME inspect chat --sections stats skills equipment in
 
 - `stats`：等级、职业编号、HP/MP 及上限、经验、四维、剩余 AP/SP 和金币 `mesos`。金币与 `skills` 共用一次原生角色读取。
 - `skills.items`：已学技能的 `id/name/level/master_level`，不列零级占位记录，不把动态增量算入记录等级。有当前等级资源时，`resource` 可含消耗、伤害、攻击次数等整数读数。
+- `appearance.items`：当前可观察的穿戴外观，只列 `id/name/slot/part`。部位沿用普通槽 -1 至 -11，现金穿戴取代同部位普通装备，套服遮住裤子。原生 `cash_body` 为空对象表示没有覆盖；字段缺失、为 `null` 或读数不可靠时，`appearance` 为 `null`，不以普通穿戴推测外观。
 - `equipment.items`：已穿戴负槽（-1 至 -51，不含现金穿戴）的 `id/name/slot/part`。`inventory.items` 只含背包正槽，带 `id/name/slot/inventory_type/quantity`；`capacities` 按栏号 1–5 返回容量。
-- 穿戴与背包共用一次读取，物品名称按 ID 查本地名称表。装备有实例读数时，`attributes` 保留非零加成和可用的强化次数、剩余强化槽、攻击速度，不输出对象引用或调试路径。名称未知不影响列表完整性。
+- 外观、穿戴与背包共用一次读取，物品名称按 ID 查本地名称表。名称未知不影响列表完整性。只有 `equipment` 和 `inventory` 返回装备实例的私有 `attributes`，包括非零加成和可用的强化次数、剩余强化槽、攻击速度，不输出对象引用或调试路径。
 
 `workbenches/workbench dev/NAME inspect scene` 和 `bridge status` 的 JSON 提供 `monsters_complete`、`drops_complete`，未知为 `null`。`true` 只证明相应客户端列表本次完整，空数组加 `true` 才表示本端未观察到该类对象，不代表全图为空；读取失败时对应列表为 `null`、标志为 `false`。入图后的 JSON `snapshot` 保留未取得的列表为 `null`；如果默认视口过滤省略了该类对象，对应标志为 `false`，`snapshot --all` 不做此过滤。完整语义见 [Tick Lua API](LUA_TICK_API.md#独立只读领域)。
 

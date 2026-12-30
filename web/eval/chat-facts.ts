@@ -20,8 +20,9 @@ if (!config) throw new Error("需要配置开发服聊天模型");
 const generate = chatModel(config);
 const referee = judging ? judgeConfig(config, process.env) : undefined;
 const judge = referee && chatJudge(referee);
-const actors: ChatActor[] = ["小麦", "小雨"].map((name, i) => ({ name, bot: `dev/test${i}`, characterId: i + 1,
+const roster: ChatActor[] = ["小麦", "小雨"].map((name, i) => ({ name, bot: `dev/test${i}`, characterId: i + 1,
   sessionId: name, level: 41 + i, job: 230, enabled: true, party: { id: 7, generation: 1, members: [1, 2, 3] } }));
+const towns = [{ mapId: 100000000, mapName: "射手村", channel: 2 }, { mapId: 102000000, mapName: "勇士部落", channel: 5 }];
 const rounds = examples.length * repeats;
 console.error(`${config.model} / ${config.reasoning ?? "default"}：${rounds} 轮，最多 ${rounds * 2} 次导演请求`);
 if (referee) console.error(`裁判 ${referee.model} / ${referee.reasoning ?? "default"}，另加最多 ${rounds} 次请求`);
@@ -33,13 +34,19 @@ for (const sample of examples) {
     const probe = "values" in sample ? sample : undefined;
     const swap = (!probe || probe.tool || probe.recall === "unknown") && i % 2 === 1;
     const expected = swap ? probe?.values.toReversed() : probe?.values;
+    const outing = "outing" in sample && sample.outing;
+    const places = swap ? towns.toReversed() : towns;
+    const actors = outing ? roster.map((actor, j) => ({ ...actor, job: j ? 230 : 110,
+      ...places[outing === "apart" ? j : 0] })) : roster;
+    const attack = swap ? 49 : 47;
     const order = i % 4 >= 2 ? actors.toReversed() : actors;
     const blue = potions[0].stacks[swap ? 1 : 0].reduce((a, b) => a + b);
     const before = "before" in sample ? sample.before : sample.history ? [[actors[0].name, sample.history]] : [];
     const messages: ChatMessage[] = before.map(([sender, text], j) => {
       const actor = actors.find(a => a.name === sender);
       return { actor: actor ?? actors[0], slot: j + 1, id: `prior_${j}`, created_ms: j * 3000, channel: "party", sender,
-        text: text.replace("{blue}", String(blue)), kind: actor ? "sent" : "heard", source: actor ? "director" : "chat",
+        text: text.replace("{blue}", String(blue)).replace("{attack}", String(attack)),
+        kind: actor ? "sent" : "heard", source: actor ? "director" : "chat",
         reply_to: actor && `old_${j}` };
     });
     const question = sample.text + (probe && !probe.recall ? "每人只用阿拉伯数字报自己的。" : "");
@@ -48,9 +55,14 @@ for (const sample of examples) {
     const { detail, replies, requests } = await replyToLast({ actors, messages }, generate, async bot => {
       const index = actors.findIndex(a => a.bot === bot), actor = actors[index];
       const value = (tool: string) => tool === probe?.tool ? expected?.[index][0] : 5;
+      const sword = outing && index === 0;
+      const weapon = { slot: -11, part: "武器", ...(sword ? { id: 1302008, name: "战剑" } : { id: 1372000, name: "魔法短杖" }) };
+      const attributes = sword ? { weapon_attack: attack, remaining_upgrade_slots: 7, upgrade_count: 0 } :
+        { magic_attack: outing ? 54 : value("getEquipment") };
       return { name: actor.name, character_id: actor.characterId, stats: { hp: value("getCharacterStats"), max_hp: 920 },
-        skills: { complete: true, items: [{ id: 2301002, name: "治疗术", level: value("getSkills") }] },
-        equipment: { complete: true, items: [{ id: 1372000, part: "武器", name: "魔法短杖", attributes: { magic_attack: value("getEquipment") } }] },
+        skills: { complete: true, items: sword ? [] : [{ id: 2301002, name: "治疗术", level: value("getSkills") }] },
+        appearance: { complete: true, items: [weapon] },
+        equipment: { complete: true, items: [{ ...weapon, attributes }] },
         inventory: bag(swap ? 1 - index : index) };
     });
     const { queries, scene, status, elapsedMs, inputTokens, outputTokens } = detail;

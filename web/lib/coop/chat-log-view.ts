@@ -3,7 +3,7 @@ export type Scene = {
   actors: {
     name: string; level: number; job: number; voice: string;
     jobName?: string; jobFamily?: string; jobStage?: number;
-    mapName?: string; mapId?: number; channel?: number; partyRole?: string;
+    partyRole?: string;
   }[];
   history: { sender: string; role: "player" | "actor"; canSpeak: boolean; text: string; source: string; focus?: boolean }[];
 };
@@ -33,6 +33,7 @@ export type ChatCall = {
 
 export type ChatQuery = {
   id: string; name: string; actor: string; arguments: string;
+  scope?: "observable" | "private";
   state: "pending" | "ok" | "unavailable" | "rejected" | "cancelled";
   elapsedMs?: number; result?: string;
 };
