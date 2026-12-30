@@ -48,8 +48,7 @@ local function settle(self, ctx, result)
         end
         reason = commerce.clear(self)
     else
-        reason = commerce.confirm(self, ctx, {operation = op, result = result,
-            character_id = ctx.game.character.id, previous_session = ctx.tick.script_id})
+        reason = commerce.settle_sale(self, result)
     end
     local start = fence.started
     log.event(ctx, "agent/trade", {kind = op.kind, item_id = op.item_id, slot = op.slot, count = op.count,

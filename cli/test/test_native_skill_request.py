@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from beidou_pilot.cli import dispatch
 from beidou_pilot.errors import ClientError
 from beidou_pilot.skill_up import _native_skill_request, preflight_skill_up, reconcile_skill_up, skill_up_once
 
@@ -138,19 +139,6 @@ class NativeSkillRequestTest(unittest.TestCase):
                 preflight_skill_up(backend, skill, 1)
             self.assertEqual(raised.exception.code, 'skill_up_unsupported')
 
-    def test_normal_insufficient_sp_never_publishes(self):
-        backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
-        backend.read = unittest.mock.Mock(return_value={'skills_complete': True, 'character_id': 7, 'skills': {}})
-        state = {'instance_id': 'i', 'run_id': 'r', 'scene_generation': 8, 'ready': True,
-                 'character': {'id': 7, 'job': 100, 'skill_points': 0}}
-        with (patch('beidou_pilot.skill_up.BridgeClient') as bridge,
-              patch('beidou_pilot.skill_up._native_skill_request') as publish):
-            bridge.return_value.snapshot.return_value = state
-            with self.assertRaises(ClientError) as raised:
-                skill_up_once(backend, 1001003)
-        self.assertEqual(raised.exception.code, 'insufficient_skill_points')
-        publish.assert_not_called()
-
     def test_full_call_published_invalid_or_missing_response_is_unknown(self):
         for invalid in (False, True):
             with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as directory:
@@ -168,7 +156,7 @@ class NativeSkillRequestTest(unittest.TestCase):
                       patch('beidou_pilot.skill_up.time.monotonic', side_effect=[0, 3])):
                     bridge.return_value.snapshot.return_value = state
                     with self.assertRaises(ClientError) as raised:
-                        skill_up_once(backend, 1001003)
+                        dispatch(backend, SimpleNamespace(command='skill-up', skill_id=1001003, points=1))
                 self.assertEqual(raised.exception.code, 'skill_up_unknown')
                 self.assertEqual(raised.exception.details['request_id'], request_id)
                 self.assertEqual((path / 'skill-up.txt').read_text().split()[3], request_id)
@@ -178,8 +166,8 @@ class NativeSkillRequestTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             backend = SimpleNamespace(root=path, name='beidou', instance='default', paths=SimpleNamespace(bridge=path))
-            backend.read = unittest.mock.Mock(side_effect=[{'skills_complete': True, 'character_id': 7, 'skills': {}},
-                {'skills_complete': True, 'character_id': 7, 'skills': {'1001003': {'level': 1}}}])
+            empty = {'skills_complete': True, 'character_id': 7, 'skills': {}}
+            backend.read = unittest.mock.Mock(side_effect=[empty, empty, {**empty, 'skills': {'1001003': {'level': 1}}}])
             before = {'instance_id': 'i', 'run_id': 'r', 'scene_generation': 8, 'ready': True,
                       'character': {'id': 7, 'job': 100, 'skill_points': 3}}
             after = {**before, 'character': {**before['character'], 'skill_points': 2}}
@@ -189,27 +177,30 @@ class NativeSkillRequestTest(unittest.TestCase):
             with (patch('beidou_pilot.skill_up.BridgeClient') as bridge,
                   patch('beidou_pilot.skill_up.reconcile_skill_up', return_value={'status': 'confirmed'}),
                   patch('beidou_pilot.skill_up.uuid.uuid4', return_value=SimpleNamespace(hex=request_id))):
-                bridge.return_value.snapshot.side_effect = [before, after]
-                result = skill_up_once(backend, 1001003)
+                bridge.return_value.snapshot.side_effect = [before, before, after]
+                result = dispatch(backend, SimpleNamespace(command='skill-up', skill_id=1001003, points=1))
             self.assertEqual((result['level_before'], result['level_after'], result['sp_before'], result['sp_after']), (0, 1, 3, 2))
             self.assertEqual(result['request_id'], request_id)
 
     def test_unknown_normal_sp_is_not_insufficient(self):
+        args = SimpleNamespace(command='skill-up', skill_id=1001003, points=1)
         backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
         backend.read = unittest.mock.Mock(return_value={'skills_complete': True, 'character_id': 7, 'skills': {}})
         state = {'instance_id': 'i', 'run_id': 'r', 'scene_generation': 8, 'ready': True,
                  'character': {'id': 7, 'job': 100, 'skill_points': None}}
-        with patch('beidou_pilot.skill_up.BridgeClient') as bridge:
+        with (patch('beidou_pilot.skill_up.BridgeClient') as bridge,
+              patch('beidou_pilot.skill_up._native_skill_request') as publish):
             bridge.return_value.snapshot.return_value = state
             for value in (None, True, '3', -1):
                 state['character']['skill_points'] = value
                 with self.subTest(value=value), self.assertRaises(ClientError) as raised:
-                    preflight_skill_up(backend, 1001003, 1)
+                    dispatch(backend, args)
                 self.assertEqual(raised.exception.code, 'skill_points_unavailable')
             state['character']['skill_points'] = 0
             with self.assertRaises(ClientError) as raised:
-                preflight_skill_up(backend, 1001003, 1)
+                dispatch(backend, args)
             self.assertEqual(raised.exception.code, 'insufficient_skill_points')
+            publish.assert_not_called()
 
     def test_beginner_candidates_cover_ordinary_adventurer_jobs(self):
         backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
@@ -234,6 +225,7 @@ class NativeSkillRequestTest(unittest.TestCase):
                 self.assertEqual(raised.exception.code, 'skill_up_unsupported')
 
     def test_beginner_missing_level_incomplete_and_insufficient_refuse_publication(self):
+        args = SimpleNamespace(command='skill-up', skill_id=1000, points=1)
         backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
         learned = {'skills_complete': True, 'character_id': 7, 'skills': {}}
         backend.read = unittest.mock.Mock(return_value=learned)
@@ -244,17 +236,17 @@ class NativeSkillRequestTest(unittest.TestCase):
             bridge.return_value.snapshot.return_value = state
             state['character']['level'] = None
             with self.assertRaises(ClientError) as raised:
-                skill_up_once(backend, 1000)
+                dispatch(backend, args)
             self.assertEqual(raised.exception.code, 'skill_points_unavailable')
             state['character']['level'] = 3
             learned['skills_complete'] = False
             with self.assertRaises(ClientError) as raised:
-                skill_up_once(backend, 1000)
+                dispatch(backend, args)
             self.assertEqual(raised.exception.code, 'skills_unavailable')
             learned['skills_complete'] = True
             state['character']['level'] = 1
             with self.assertRaises(ClientError) as raised:
-                skill_up_once(backend, 1000)
+                dispatch(backend, args)
             self.assertEqual(raised.exception.code, 'insufficient_skill_points')
             publish.assert_not_called()
 
@@ -285,13 +277,13 @@ class NativeSkillRequestTest(unittest.TestCase):
         backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
         before_skills = {'skills_complete': True, 'character_id': 7, 'skills': {}}
         after_skills = {'skills_complete': True, 'character_id': 7, 'skills': {'1000': {'level': 1}}}
-        backend.read = unittest.mock.Mock(side_effect=[before_skills, after_skills])
+        backend.read = unittest.mock.Mock(side_effect=[before_skills, before_skills, after_skills])
         state = {'instance_id': 'i', 'run_id': 'r', 'scene_generation': 8, 'ready': True,
                  'character': {'id': 7, 'job': 100, 'level': 3, 'skill_points': 0}}
         with (patch('beidou_pilot.skill_up.BridgeClient') as bridge,
               patch('beidou_pilot.skill_up._native_skill_request', return_value=('request', 1000)) as publish):
             bridge.return_value.snapshot.return_value = state
-            result = skill_up_once(backend, 1000)
+            result = dispatch(backend, SimpleNamespace(command='skill-up', skill_id=1000, points=1))
         self.assertEqual((result['sp_before'], result['sp_after']), (2, 1))
         publish.assert_called_once_with(backend, 'i', 'r', 8, 7, 1000, 1)
 
@@ -430,7 +422,6 @@ class NativeSkillRequestTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, 'skill_up_reconcile_identity_changed')
 
     def test_single_confirmed_point_returns_even_if_fence_unresolved(self):
-        from beidou_pilot.cli import dispatch
         backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
         args = SimpleNamespace(command='skill-up', skill_id=2101002, points=1)
         point = {'request_id': 'a' * 32, 'level_after': 4, 'sp_after': 2, 'fence_status': 'unresolved'}
@@ -443,7 +434,6 @@ class NativeSkillRequestTest(unittest.TestCase):
         once.assert_called_once()
 
     def test_batch_stops_after_confirmed_point_with_unresolved_fence(self):
-        from beidou_pilot.cli import dispatch
         backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
         args = SimpleNamespace(command='skill-up', skill_id=2101002, points=2)
         point = {'skill_id': 2101002, 'request_id': 'a' * 32, 'level_after': 4,

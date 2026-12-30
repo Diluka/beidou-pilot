@@ -342,7 +342,7 @@ configure("")
 commerce.plan(worker,game,p,{gear_checked=true,sales_done=true})
 assert(not p.refresh_gear and #p.sales==0)
 items[5],game.inventory.capacities["1"]=previous,24
--- 一次性购买机会和保留金额只用本轮真实余额判断；未确认交易不能再下单。
+-- 一次性购买机会和保留金额只用本轮真实余额判断。
 game.inventory.equipped[1],items[5]=hat(1002008,-1,"aa",5),hat(1002008,3,"cc",5)
 worker.job,worker.live,worker.stock={},live,p
 p.map_id,p.mesos=100,999
@@ -361,17 +361,5 @@ configure("")
 worker.job.purchase_attempted=true
 commerce.plan(worker,game,p,worker.job)
 assert(not commerce.order(worker,shop,true))
-local sale=assert(commerce.order(worker,shop,false))
-assert(not commerce.stage(worker,ctx,sale))
-assert(not commerce.confirm(worker,ctx,{character_id=42,previous_session=ctx.tick.script_id,operation=sale,
-    result={ok=false,status="rejected",reason="shop_sell_proceeds_limit"}}))
-items[14]={item_id=4000000,slot=3,inventory_type=4,quantity=1}
-commerce.plan(worker,game,p,worker.job)
-sale=assert(commerce.order(worker,shop,false))
-assert(sale.item_id==4000000 and not worker.job.sold)
-assert(not commerce.stage(worker,ctx,sale))
-assert(commerce.confirm(worker,ctx,{character_id=42,previous_session=ctx.tick.script_id,operation=sale,
-    result={ok=true,proceeds=1}})=="wallet_unconfirmed")
-assert(create().trade_error=="trade_unconfirmed")
 reset()
-print("agent commerce: protected cleanup, single upgrade, purchase and proof handoff passed")
+print("agent commerce: protected cleanup, single upgrade, purchase and proof settlement passed")

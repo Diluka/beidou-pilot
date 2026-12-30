@@ -558,7 +558,7 @@ local function return_from_operation(self, context)
         return
     end
     if op.kind == "shop_buy_equipment" then
-        local reason = commerce.confirm(self, context, receipt)
+        local reason = commerce.confirm_purchase(self, context, receipt)
         io_module.event(context, "agent/trade", {kind = op.kind, status = reason or result.status, item_id = op.item_id,
             slot = result.slot, count = 1, cost = op.unit_price})
         if reason then return reason end
