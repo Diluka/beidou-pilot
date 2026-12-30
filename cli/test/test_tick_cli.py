@@ -16,6 +16,7 @@ from unittest.mock import patch
 from beidou_pilot.bridge import BridgeClient, BridgeScript
 from beidou_pilot.cli import main
 from beidou_pilot.errors import ClientError, JsonObject
+from .img_fixture import write_img
 from .test_bridge import (
     BridgeFiles,
     bot_controller_script,
@@ -179,6 +180,10 @@ class TickCliContract(unittest.TestCase):
     def test_only_known_unbounded_default_manager_can_handoff(self):
         bot = self.files.root / "image/bot"
         write_agent_package(bot)
+        self.files.state["character"].update(
+            job=400, attack_profile={"weapon_id": 1472061, "family": "swordOL", "action_set": 7, "move_action": 6}
+        )
+        self.files.publish()
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.supply_catalog.prepare", return_value=None) as prepare,
@@ -202,6 +207,10 @@ class TickCliContract(unittest.TestCase):
                     self.assertEqual(code, 0, result)
                     context = launch.call_args.kwargs["extra_context"]
                     self.assertEqual(context.get("agent_maintenance", False), enabled)
+                    if env in ("dev", "live"):
+                        self.assertEqual(
+                            prepare.call_args.kwargs, {"job": 400, "weapon_id": 1472061, "maintenance": enabled}
+                        )
                     if env in (None, "unknown"):
                         prepare.assert_not_called()
                         self.assertNotIn("supply_catalog", context)
@@ -401,11 +410,26 @@ class TickCliContract(unittest.TestCase):
 
     def test_shop_group_quote_requires_a_known_partition(self) -> None:
         item = {"item_id": 2070000, "bundle_quantity": 1, "unit_price": 500, "raw_price": 500}
-        with (
-            patch("beidou_pilot.shop.read_shop", return_value={"open": True, "buy_items": [item]}) as read,
-            patch("beidou_pilot.recharge_quote.capacities", return_value={2070000: 600}),
-            patch("beidou_pilot.recharge_quote.quotes", return_value=[]),
-        ):
+        os.environ.pop("MAPLE_RESOURCES_CONFIG", None)
+        data = self.files.root / "Data"
+        write_img(data / "Item/Consume/0207.img", {"02070000": {"info": {"slotMax": 500, "unitPrice": 1}}})
+        (data / "Item/Consume/0233.img").write_bytes(b"unused")
+        write_img(data / "String/Consume.img", {"2070000": {"name": "海星镖"}})
+        stamp = dict(native_values_valid=True, scene_generation=1, instance_id="test", unavailable=[])
+        domains = {
+            "shop": dict(stamp, open=True, buy_items=[item], sell_items=[]),
+            "inventory": dict(
+                stamp,
+                checksums_valid=True,
+                capacities={"2": 24},
+                items=[{"inventory_type": 2, "slot": 1, "item_id": 2070000, "quantity": 550}],
+            ),
+            "observe": dict(stamp, character={"id": 4, "job": 410}),
+            "character": dict(stamp, character_id=4, skills_complete=True, skills={"4100000": {"level": 10}}),
+        }
+        with patch(
+            "beidou_pilot.backend.Backend.read", side_effect=lambda name, *args: deepcopy(domains[name])
+        ) as read:
             os.environ.pop("BEIDOU_WORKBENCH_ENV", None)
             code, result = self.cli("shop", "read", "--include-recharges")
             self.assertEqual(code, 2)
@@ -415,6 +439,17 @@ class TickCliContract(unittest.TestCase):
             code, result = self.cli("shop", "read", "--include-recharges")
             self.assertEqual(code, 0, result)
             self.assertEqual(result["data"]["groups"], [{"item_id": 2070000, "capacity": 600, "cost": 500}])
+            self.assertEqual(
+                result["data"]["recharges"],
+                [{"item_id": 2070000, "slot": 1, "quantity": 550, "capacity": 600, "cost": 50}],
+            )
+            self.assertEqual(result["data"]["buy_items"][0]["name"], "海星镖")
+            (data / "String/Consume.img").write_bytes(b"not needed for bot quotes")
+            code, projected = self.cli("shop", "read", "--no-names", "--include-recharges")
+            self.assertEqual(code, 0, projected)
+            self.assertNotIn("name", projected["data"]["buy_items"][0])
+            for key in ("groups", "recharges"):
+                self.assertEqual(projected["data"][key], result["data"][key])
 
     def test_quick_actions_delegate_locking_to_their_workflows(self) -> None:
         for command, function in (("supply", "quick_supply.quick_supply"), ("revive", "quick_revive.quick_revive")):

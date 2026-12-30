@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from beidou_pilot import shop
 from beidou_pilot.cli import parser
+from test.img_fixture import write_img
 
 
 def snapshot(**overrides):
@@ -86,6 +87,8 @@ class FakeBackend:
     def read(self, domain, *args):
         if domain == "shop":
             return self.state
+        if domain == "observe":
+            return self.observation
         if domain == "character":
             return self.character
         if domain == "dialog":
@@ -770,13 +773,11 @@ class ShopNativeContract(unittest.TestCase):
 class ShopGroupContract(unittest.TestCase):
     def setUp(self) -> None:
         self.enterContext(patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="dev"))
+        os.environ.pop("MAPLE_RESOURCES_CONFIG", None)
         self.enterContext(patch.object(shop, "BridgeClient", FakeBridgeClient))
         self.enterContext(patch.object(shop, "read_inventory", side_effect=lambda backend, _: backend.inventory))
         self.enterContext(patch.object(shop.time, "monotonic", side_effect=itertools.count(0, 1)))
         self.enterContext(patch.object(shop.time, "sleep"))
-        self.capacities = self.enterContext(
-            patch.object(shop.recharge_quote, "capacities", return_value={2070000: 500, 2330000: 800})
-        )
         self.native = self.enterContext(patch.object(shop, "_native_trade_request", side_effect=self.dispatch))
         scene = {"instance_id": "instance-1", "scene_generation": 7}
         self.rows = [
@@ -791,7 +792,14 @@ class ShopGroupContract(unittest.TestCase):
             for item, index, capacity, price in ((2070000, 24, 500, 500), (2330000, 25, 800, 600))
         ]
         self.backend = FakeBackend(snapshot(**scene, npc_id=1011100, buy_items=self.rows))
-        self.backend.character.update(scene, character_id=123)
+        self.backend.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.consume = self.backend.root / "Data/Item/Consume"
+        write_img(self.consume / "0207.img", {"02070000": {"info": {"slotMax": 500}}})
+        write_img(self.consume / "0233.img", {"02330000": {"info": {"slotMax": 800}}})
+        self.backend.observation = dict(scene, native_values_valid=True, character={"id": 123, "job": 400})
+        self.backend.character.update(
+            scene, character_id=123, skills_complete=True, native_values_valid=True, skills={}
+        )
         self.backend.inventory = {
             **scene,
             "capacities": {"2": 24},
@@ -813,6 +821,8 @@ class ShopGroupContract(unittest.TestCase):
 
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_buy_one_group_confirms_new_full_slot_and_price_not_individual_units(self) -> None:
+        # 商店还卖子弹，但买飞镖时只核对指定组。
+        (self.consume / "0233.img").write_bytes(b"invalid")
         result = shop.buy_group(self.backend, **self.order)
         self.native.assert_called_once()
         self.assertEqual(self.native.call_args.args[4:7], (24, 1, 500))
@@ -825,12 +835,24 @@ class ShopGroupContract(unittest.TestCase):
             self.assertEqual(IDENTITY[field], result[field])
 
     def test_first_bullet_group_uses_mastery_capacity_instead_of_list_maximum(self) -> None:
-        self.capacities.return_value[2330000] = 900
+        self.backend.observation["character"]["job"] = 520
+        self.backend.character["skills"] = {"5200000": {"level": 10}}
         self.order.update(item_id=2330000, capacity=900, cost=600)
         result = shop.buy_group(self.backend, **self.order)
         self.native.assert_called_once()
         self.assertEqual(self.native.call_args.args[4:7], (25, 1, 600))
         self.assertEqual((result["count"], result["quantity_after"], result["shop_quote"]), (1, 900, 600))
+
+    def test_missing_capacity_or_unreadable_item_never_dispatches(self):
+        path = write_img(self.consume / "0207.img", {"02070000": {"info": {"price": 500}}})
+        with self.assertRaises(shop.ClientError) as rejected:
+            shop.buy_group(self.backend, **self.order)
+        self.assertEqual(rejected.exception.code, "shop_quote_changed")
+        path.write_bytes(b"invalid")
+        with self.assertRaises(shop.ClientError) as unreadable:
+            shop.buy_group(self.backend, **self.order)
+        self.assertEqual(unreadable.exception.code, "metadata_unreadable")
+        self.native.assert_not_called()
 
     def test_new_group_must_use_a_slot_available_before_purchase(self) -> None:
         def changed_inventory(*args):

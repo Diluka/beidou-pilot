@@ -16,34 +16,39 @@ local function discount(active)
     return concentrate and concentrate.value
 end
 
--- 与 receiver.collect 一致，只认有实学、成本和已核验队伍选框的能力。未确认的同属性也不能覆盖。
-function M.outgoing(ctx, plan, request)
+-- 只核对本次要评估的本人技能：战场投入看群疗，短移站位看祝福。
+local function ready(ctx, plan, request, id)
     local c, now = ctx.game.character, ctx.tick.time
-    if not config.enabled(ctx.state.bot_root, "buffs") or not c.skills_complete or not plan.catalog
+    local learned = c.skills_complete and c.skills and (c.skills[tostring(id)] or c.skills[id])
+    if not learned or not learned.level or learned.level <= 0 or not plan.catalog
+        or not config.enabled(ctx.state.bot_root, "buffs") or plan.unknown[id] or now < (plan.cooldown[id] or 0)
         or plan.pending or plan.receiving or plan.exclusive or not states(c) then return end
     local floor = math.max(request.hp_floor, defaults.pot_hp / 100)
-    local function ready(id)
-        if plan.unknown[id] or now < (plan.cooldown[id] or 0) then return end
-        local cap = capabilities.inspect(ctx.game, id, plan.catalog, nil, floor)
-        local first = cap.dispatchable and cap.action.effects[1]
-        if first and first.target == "self_and_party" and first.geometry then return cap end
-    end
-    local heal, bless = ready(HEAL), ready(BLESS)
-    if bless then
-        local active = {}
-        for _, buff in ipairs(c.buffs) do active[buff.stat] = buff end
-        for _, option in ipairs(skills.candidates(c, plan.catalog, active, ctx.game.inventory, floor)) do
-            if option.id == BLESS then
-                for stat in pairs(option.effects) do
-                    for _, unknown in pairs(plan.unknown) do
-                        if unknown.effects and unknown.effects[stat] then return heal end
-                    end
+    local cap = capabilities.inspect(ctx.game, id, plan.catalog, nil, floor)
+    local first = cap.dispatchable and cap.action.effects[1]
+    if first and first.target == "self_and_party" and first.geometry then return cap, floor end
+end
+
+function M.outgoing(ctx, plan, request)
+    local heal = ready(ctx, plan, request, HEAL)
+    return heal
+end
+
+local function blessing(ctx, plan, request)
+    local bless, floor = ready(ctx, plan, request, BLESS)
+    if not bless then return end
+    local c, active = ctx.game.character, {}
+    for _, buff in ipairs(c.buffs) do active[buff.stat] = buff end
+    for _, option in ipairs(skills.candidates(c, plan.catalog, active, ctx.game.inventory, floor)) do
+        if option.id == BLESS then
+            for stat in pairs(option.effects) do
+                for _, unknown in pairs(plan.unknown) do
+                    if unknown.effects and unknown.effects[stat] then return end
                 end
-                return heal, bless
             end
+            return bless
         end
     end
-    return heal
 end
 
 -- 祝福是一次群体动作。任意可见成员强度不明或会被降档，整份快照不据此引导靠近。
@@ -56,20 +61,6 @@ local function improvement(cap, current)
         if not old or old.value < value then gain = true end
     end
     return gain
-end
-
--- 只沿用 potion_support 已配对的近期实收和扣蓝，不把队友职业、活动或缺血当作施法证据。
-local function incoming(ctx, world, sample, trace, peer)
-    local c = world.character
-    if not trace or not trace.last or not trace.period or trace.period <= 0 or trace.period > 2.5
-        or trace.index ~= ctx.tick.index or trace.request ~= sample.request_id or trace.map ~= world.map_id
-        or trace.scene ~= world.scene_generation or trace.party ~= sample.party_id or trace.generation ~= sample.party_generation
-        or trace.max_hp ~= c.max_hp or c.hp >= c.max_hp or peer.activity ~= "hunt" or peer.character_id ~= trace.peer
-        or peer.session_id ~= trace.session or peer.scene_generation ~= trace.peer_scene or peer.party_generation ~= trace.peer_party
-        or peer.sequence < trace.sequence or peer.observed_ms < trace.stamp or not peer.mp or peer.mp < trace.last.cost
-        or peer.mp < peer.max_mp * defaults.pot_mp / 100 or not config.enabled(ctx.state.bot_root, "potions") then return end
-    for _, row in pairs(peer.states) do if row.disease then return end end
-    return math.floor((trace.last.at + 2.5 - ctx.tick.time) * 1000)
 end
 
 local function snapshot(ctx, world, sample, report, battle, wall)
@@ -85,9 +76,9 @@ local function snapshot(ctx, world, sample, report, battle, wall)
         map_id = world.map_id, scene_generation = world.scene_generation, party_id = sample.party_id,
         party_generation = sample.party_generation, at = now, wall = wall}
     -- 缺血与求助都不是落点。施法者只在相遇时按双端实际范围评估恢复，不能借此引导走位或转场。
-    local _, bless = M.outgoing(ctx, plan, request)
+    local bless = blessing(ctx, plan, request)
     if bless and improvement(bless, states(ctx.game.character)) == nil then bless = nil end
-    local count, lifetime, trace = 0, 0
+    local count, lifetime = 0, 0
     -- shared 只支持 1 KiB 的浅表；一份事实原子替换全部队友，技能成本和等级只传一次。
     for key, peer in pairs(report.peers) do
         local source = battle and battle.sources[key]
@@ -115,8 +106,6 @@ local function snapshot(ctx, world, sample, report, battle, wall)
                 if gain == nil then bless = nil
                 elseif gain and capabilities.matches(bless.action.effects[1], target) then fact["bless" .. i] = true end
             end
-            if peer.states then fact["incoming" .. i] = incoming(ctx, world, sample, plan.assistance, peer) end
-            if fact["incoming" .. i] then trace = plan.assistance end
         end
     end
     if lifetime <= 0 then return end
@@ -125,7 +114,7 @@ local function snapshot(ctx, world, sample, report, battle, wall)
         for _, effect in ipairs(bless.action.effects) do fact[effect.stat] = effect.strength.value end
     end
     if fact.bless_ms then fact.discount = discount(states(ctx.game.character)) end
-    return fact, lifetime, trace
+    return fact, lifetime
 end
 
 local function withdraw(ctx)
@@ -137,30 +126,27 @@ end
 -- 秒间只撤销，不重读投影、不替新报告补作 B2，也不为原快照续期。
 function M.recheck(ctx)
     local state, live = ctx.state, ctx.state.opportunity_live
-    if live.sources ~= state.support_sources or state.support_activity ~= "hunt"
-        or live.trace and live.trace ~= state.agent_manager.condition.assistance then withdraw(ctx) end
+    if live.sources ~= state.support_sources or state.support_activity ~= "hunt" then withdraw(ctx) end
 end
 
 function M.publish(ctx, world, sample, report, battle, wall)
-    local fact, ttl, trace = snapshot(ctx, world, sample, report, battle, wall)
+    local fact, ttl = snapshot(ctx, world, sample, report, battle, wall)
     local state = ctx.state
     if fact and ctx.shared.publish(M.TOPIC, fact, ttl, "scene") then
-        state.opportunity_live = {sources = state.support_sources, management = state.management, trace = trace}
+        state.opportunity_live = {sources = state.support_sources, management = state.management}
     else
         withdraw(ctx)
     end
 end
 
--- 两端点分别推回施法者的绝对位置，再取开区间交集。实收方向相反，远端等级未知，只用共同内框。
-local function add(row, x, y, kind, id, level, remaining, mp)
+-- 用现场和报告位置分别推回祝福施法者的可用范围，再取开区间交集。
+local function add_blessing(row, x, y, level, remaining, mp)
     if remaining <= 0 then return end
-    local box = effects.describe({action = "skill", skill_id = id, level = level}).effects[1].geometry
-    local min_x, max_x, min_y, max_y = -box.max_x, -box.min_x, -box.max_y, -box.min_y
-    if kind == "incoming" then min_x, max_x, min_y, max_y = box.min_x, box.max_x, box.min_y, box.max_y end
-    min_x, max_x = math.max(x, row.x) + min_x, math.min(x, row.x) + max_x
-    min_y, max_y = math.max(y, row.y) + min_y, math.min(y, row.y) + max_y
+    local box = effects.describe({action = "skill", skill_id = BLESS, level = level}).effects[1].geometry
+    local min_x, max_x = math.max(x, row.x) - box.max_x, math.min(x, row.x) - box.min_x
+    local min_y, max_y = math.max(y, row.y) - box.max_y, math.min(y, row.y) - box.min_y
     if min_x < max_x and min_y < max_y then
-        row.offers[#row.offers + 1] = {kind = kind, skill_id = id, min_x = min_x, max_x = max_x,
+        row.offers[#row.offers + 1] = {kind = "attribute", skill_id = BLESS, min_x = min_x, max_x = max_x,
             min_y = min_y, max_y = max_y, remaining_ms = remaining, mp = mp}
     end
 end
@@ -192,20 +178,15 @@ function M.read(goal, env, world)
         visible[p.character_id] = p
     end
     -- 主控的技能成本和强度来自实学目录；读取时另查本拍的限制、实学、减免及本人覆盖。
-    local active = states(c)
-    local allowed = active and c.skills_complete and c.skills and c.mp and c.on_ground and c.on_rope == false and c.action_idle
-    local receiving = active and c.hp and c.max_hp and c.hp < c.max_hp
-    for _, buff in ipairs(c.buffs or {}) do
-        if buff.stat == "SEAL" or buff.stat == "STUN" or buff.stat == "MONSTER_RIDING" then allowed = false end
-        if buff.disease then receiving = false end
-    end
-    if allowed and f.discount and discount(active) ~= f.discount then allowed = false end
-    local function learned(id, level, mp)
-        local entry = allowed and level and (c.skills[tostring(id)] or c.skills[id])
-        return entry and entry.level == level and c.mp >= mp
-    end
-    local bless = learned(BLESS, f.bless, f.bless_mp)
+    local active = f.bless and states(c)
+    local learned = active and c.skills_complete and c.skills and (c.skills[tostring(BLESS)] or c.skills[BLESS])
+    local bless = learned and learned.level == f.bless and c.mp and c.mp >= f.bless_mp
+        and c.on_ground and c.on_rope == false and c.action_idle
     if bless then
+        for _, buff in ipairs(c.buffs) do
+            if buff.stat == "SEAL" or buff.stat == "STUN" or buff.stat == "MONSTER_RIDING" then bless = false end
+        end
+        if f.discount and discount(active) ~= f.discount then bless = false end
         for stat in pairs(skills.rule(BLESS).effects) do
             local old = active["buff:" .. stat]
             if old and (not old.value or old.value > f[stat]) then bless = false end
@@ -225,10 +206,7 @@ function M.read(goal, env, world)
             local row = {id = id, x = p.x, y = p.y, platform = platform, active = platform ~= nil and f["active" .. i] == true,
                 offers = {}}
             if bless and f["bless" .. i] then
-                add(row, x, y, "attribute", BLESS, f.bless, math.min(ttl, f.bless_ms or ttl) - elapsed, f.bless_mp)
-            end
-            if receiving and f["incoming" .. i] then
-                add(row, x, y, "incoming", HEAL, 1, math.min(ttl, f["incoming" .. i]) - elapsed)
+                add_blessing(row, x, y, f.bless, math.min(ttl, f.bless_ms or ttl) - elapsed, f.bless_mp)
             end
             if row.active or #row.offers > 0 then rows[#rows + 1] = row end
         end

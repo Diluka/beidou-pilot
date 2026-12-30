@@ -220,6 +220,7 @@ class QuestCatalogContract(unittest.TestCase):
                 self.assertIsNone(parse(desc, prompt, items))
 
     def test_parses_real_2137_shape_and_description_references(self) -> None:
+        (self.data / "Quest/Act.img").write_bytes(b"unrelated rewards")
         quest = QuestCatalog(self.root).get(2137)
 
         self.assertIsNotNone(quest)

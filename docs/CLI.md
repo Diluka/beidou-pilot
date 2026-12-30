@@ -137,7 +137,7 @@ workbenches/workbench dev/NAME inspect character
 
 `bridge status` 的怪物行可带 `template_error={code,template_id}`，表示现场模板或它引用的模板读取失败；属性缺省不报告文件错误。代码与重试时机见 [Tick Lua API](LUA_TICK_API.md#独立只读领域)。
 
-`inspect monster ID` 只取该模板的属性，不解析动画贴图。`inspect npc ID` 优先使用明确的点击范围，仅在需要站立帧时解析图片引用。查不到目标时 `click_rect` 保持 `null`，`unavailable` 说明缺失的文件、节点或失效链接；不能使用占位图尺寸推导点击范围。主文件损坏或格式不支持时 `metadata_unreadable` 的 `details.kind` 区分 `invalid_img` 与 `unsupported_img`，另有 `path` 和 `reason`。
+`inspect item ID`、`inspect map ID` 按编号打开目标 IMG、相关名称表和必要引用，不扫描整个装备、物品或地图目录。跨图反查刷点时才按图读取 `life`。`inspect monster ID` 只取该模板的属性，不解析动画贴图。`inspect npc ID` 优先使用明确的点击范围，仅在需要站立帧时解析图片引用。查不到目标时 `click_rect` 保持 `null`，`unavailable` 说明缺失的文件、节点或失效链接；不能使用占位图尺寸推导点击范围。主文件损坏或格式不支持时 `metadata_unreadable` 的 `details.kind` 区分 `invalid_img` 与 `unsupported_img`，另有 `path` 和 `reason`。
 
 动作、脚本等参数由容器内客户端解释。核对容器归属后可用 `docker exec CONTAINER beidou-pilot --json status` 只读排查。中断脚本 CLI 只结束等待，脚本取消另行显式 `script cancel --session`。
 
@@ -407,7 +407,8 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 仅在对应功能挂件已穿、原药栏与目标药品均可核实时修正一栏。调用原版配置功能，不开窗口，原图确认目标栏更新、另一栏和药品数量不变。 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
 | `shop read/open/buy/sell/close` | 普通商店读取、精确 NPC 开店、指定买卖与关店；开关和交易均由游戏线程调用原版语义函数并以后验观察确认 |
-| `shop read --include-recharges` | 在普通商店中读取未满组的 `recharges` 和有价基础商品 `groups`，包含精通加成。卖出行 `raw_price` 不是充值费用。 |
+| `shop read --include-recharges` | 仅按背包实际持有的飞镖、子弹和当前商店有价的基础商品核价，返回未满组 `recharges` 和可购组 `groups`，包含精通加成。卖出行 `raw_price` 不是充值费用。 |
+| `shop read --no-names` | 省略商品名称查询，主控交接使用此模式。可与 `--include-recharges` 组合，报价和原槽校验不变。 |
 | `shop recharge ITEM --expect-npc NPC --slot SLOT --quantity-before N --capacity CAP --cost PRICE` | 按消费栏原槽充满一组，核对原版消费页中的可见行、唯一充值确认窗、原组充满和精确扣款。其他同类槽位不能变化。 |
 | `shop buy-group ITEM --expect-npc NPC --capacity CAP --cost PRICE` | 只买一组基础海星镖或子弹，按一个新满槽和整组价格核对，不替换已有组。 |
 | `cashshop read` | 只读商城商品页、三种点券余额、页码、商品与确认窗/提示窗候选 |

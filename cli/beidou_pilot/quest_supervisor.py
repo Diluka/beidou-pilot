@@ -25,6 +25,7 @@ from .catalog import Catalog
 from .control_lease import CHARACTER_ENV, TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject, JsonValue
 from .quest_catalog import AmbiguousQuestName, QuestCatalog, QuestRecord
+from .rules import skill_jobs
 
 
 SLOTS = range(1, 9)
@@ -544,16 +545,6 @@ class QuestSupervisor:
                 return False, f"接取条件要求不持有物品 {required.item_id}"
         return True, None
 
-    @staticmethod
-    def _skill_jobs(job: int) -> set[int]:
-        root = job // 1000 * 1000 if job >= 1000 else 0
-        first = job // 100 * 100
-        allowed = {root, first}
-        if job % 100:
-            branch = job // 10 * 10
-            allowed.update(range(branch, job + 1))
-        return allowed
-
     def _require_management(self, *modules: str) -> None:
         try:
             require_management(self.bot_root, "quest", *modules)
@@ -586,7 +577,7 @@ class QuestSupervisor:
         character_id, job = character.get("id"), character.get("job")
         if not isinstance(character_id, int) or not isinstance(job, int):
             raise SupervisorError("角色职业不可用，已停下。")
-        if skill_id // 10000 not in self._skill_jobs(job):
+        if skill_id // 10000 not in skill_jobs(job):
             return f"技能 {skill_id} 不属于当前职业路径"
         learned = self._data(["inspect", "skills"])
         skills = learned.get("skills")

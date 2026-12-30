@@ -113,30 +113,13 @@ def export_placements(
             raise PlacementExportError(f"IMG 解析库不存在：{library}")
         os.environ["BEIDOU_IMG_LIBRARY"] = str(library)
 
-    parsers: dict[Path, ImgDirectory | None] = {}
     placements: list[dict[str, object]] = []
     maps_without_static_mobs: list[int] = []
     found: set[int] = set()
     for map_id, source in sorted(sources.items()):
-        parser_root = source.parents[2]
-        if parser_root not in parsers:
-            try:
-                parsers[parser_root] = ImgDirectory(parser_root)
-            except ClientError as error:
-                parsers[parser_root] = None
-                unreadable.append(
-                    {
-                        "root": parser_root.relative_to(data).as_posix(),
-                        "reason": "img_directory_unreadable",
-                        "error": error.message,
-                    }
-                )
-        parser = parsers[parser_root]
-        if parser is None:
-            continue
-        parts = ("Map", source.parent.name, source.name, "life")
         try:
-            life, _ = parser.read_tree(parts, canvases="none")
+            image = ImgDirectory(source, single_file=True)
+            life, _ = image.read_tree(("life",), canvases="none", reference_root=source.parents[2])
         except ClientError as error:
             unreadable.append(
                 {
@@ -148,6 +131,9 @@ def export_placements(
             )
             continue
         if life is None:
+            continue
+        if life.tag != "imgdir":
+            unreadable.append({"map_id": map_id, "reason": "map_life_unreadable", "error": life.get("error", "invalid_life")})
             continue
         placement_count_before_map = len(placements)
         life_complete = True

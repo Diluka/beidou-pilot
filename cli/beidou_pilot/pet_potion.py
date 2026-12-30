@@ -89,10 +89,8 @@ def bind(
         ):
             raise ClientError("invalid_target", "需要原出战宠物、有效药栏及普通消费背包原槽中的新药品。")
         pendant_slot, pendant = _COLUMNS[column]
-        spec = Catalog(backend.root).item(item_id).get("spec")
-        if not isinstance(spec, dict) or not any(
-            type(spec.get(k)) is int and spec[k] > 0 for k in (column, column + "R")
-        ):
+        spec = Catalog(backend.root).consume_properties(item_id, "spec")
+        if not any(type(spec.get(k)) is int and spec[k] > 0 for k in (column, column + "R")):
             raise ClientError("wrong_recovery", "药品没有对应栏的恢复属性。")
         bridge = BridgeClient(backend.root, backend.name, backend.instance)
         start = bridge.snapshot()

@@ -2,7 +2,6 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local manager = require("lib.agent.manager")
 local coordination = require("lib.agent.coordination")
-local condition = require("lib.agent.condition")
 local config = require("lib.config")
 local mailbox = require("lib.io")
 local protocol = require("lib.agent.protocol")
@@ -94,7 +93,6 @@ local function publish(options)
         return read()
     end
     local w = world.observe(ctx)
-    if options.condition then condition.step(state.condition, ctx, state, w) end
     coordination.step(ctx, state, w, tick.time)
     assert(mailbox.publish(ctx, w, tick.time, "agent"))
     return read()
@@ -241,23 +239,6 @@ end
 rows = publish()
 assert(#rows == 5 and rows[5].id == 2000000005 and #rows[5].offers == 1 and rows[5].active)
 
--- 不靠角色职业；两次由本端实际回升与相邻队友报告的扣蓝配对。
-c.party.member_ids, scene.players = {29, 30}, {p}
-c.skills, c.hp, c.x, c.y, p.activity, p.hp = {}, 650, 730, 100, "hunt", 1000
-for i = 0, 6 do
-    if i == 1 or i == 6 then c.hp, p.mp = c.hp + 100, p.mp - 24 end
-    ctx.state.force_publish = true
-    rows = publish({delta = 0.25, condition = true})
-    if i < 6 then assert(not rows, "一次实收不足以预期下一次") end
-end
-assert(state.condition.assistance.period and rows and rows[1].offers[1].kind == "incoming")
-assert(rows[1].offers[1].min_x == 520 and rows[1].offers[1].mp == nil)
-c.buffs = {{stat = "POISON", disease = true}}
-assert(not read())
-c.buffs = {}
-c.hp = c.max_hp
-assert(not read())
-c.hp = 850
 settings("manage_coordination=0\n")
 assert(not publish() and facts[opportunity.TOPIC].value.withdrawn)
 print("opportunity: ok")

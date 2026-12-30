@@ -196,13 +196,12 @@ function M.compare(graph, world, shot, here, options, peers, now, field)
                     and (not attack or (cost.mp or 0) + (o.mp or 0) <= c.mp)
                 then
                     action.peer, action.kind, action.skill = peer.id, o.kind, o.skill_id
-                    local incoming = o.kind == "incoming"
                     effects[2] = {
                         kind = o.kind,
                         targets = {
                             {
-                                kind = incoming and "self" or "party",
-                                id = incoming and c.id or peer.id,
+                                kind = "party",
+                                id = peer.id,
                                 status = "inside",
                                 max_gain = 1,
                             },

@@ -1,10 +1,14 @@
-"""现金商城购买事务的离线合同测试；全部输入经 mock，不连接客户端。"""
+"""现金商城购买事务的离线合同测试；用本地夹具和模拟窗口，不连接客户端。"""
 
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
 from beidou_pilot import cashshop
 from beidou_pilot.errors import ClientError
+from test.img_fixture import write_img
 
 
 def layout():
@@ -435,12 +439,15 @@ class PurchaseTransactionTest(unittest.TestCase):
 
 class BuyTargetTest(unittest.TestCase):
     def test_item_dry_run_uses_first_catalog_candidate(self):
-        candidates = [{"sn": 50200093, "item_id": 9111000, "price": 6400, "on_sale": True}]
-        with (
-            patch.object(cashshop, "_catalog_candidates", return_value=candidates),
-            patch.object(cashshop, "_dry_run", return_value={"dry_run": True}) as dry,
-        ):
-            result = cashshop.buy(Mock(), sn=None, item=9111000, dry_run=True, keep_open=False)
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("MAPLE_RESOURCES_CONFIG", None)
+        write_img(
+            root / "Data/Etc/Commodity.img", {"1": {"ItemId": 9111000, "SN": 50200093, "Price": 6400, "OnSale": 1}}
+        )
+        (root / "Data/Etc/other.img").write_bytes(b"not a commodity")
+        with patch.object(cashshop, "_dry_run", return_value={"dry_run": True}) as dry:
+            result = cashshop.buy(Mock(root=root), sn=None, item=9111000, dry_run=True, keep_open=False)
         self.assertTrue(result["dry_run"])
         self.assertEqual(dry.call_args.kwargs["sn"], 50200093)
 

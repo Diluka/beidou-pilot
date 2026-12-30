@@ -2,11 +2,15 @@
 
 import ctypes.util
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
 from beidou_pilot import cli, pet_potion
 from beidou_pilot.errors import ClientError
+from beidou_pilot.img_resources import ImgDirectory
+from test.img_fixture import write_img
 
 
 class PetPotionTest(unittest.TestCase):
@@ -14,9 +18,12 @@ class PetPotionTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="dev", BEIDOU_CONTROL_LEASE_CHARACTER_ID="9"))
         self.sleep = self.enterContext(patch.object(pet_potion.time, "sleep"))
         self.enterContext(patch.object(pet_potion.time, "monotonic", side_effect=range(5000)))
-        self.spec = {"hp": 30}
-        self.catalog = self.enterContext(patch.object(pet_potion, "Catalog")).return_value
-        self.catalog.item.return_value = {"spec": self.spec}
+        os.environ.pop("MAPLE_RESOURCES_CONFIG", None)
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.medicine = write_img(
+            root / "Data/Item/Consume/0201.img",
+            {"02010000": {"spec": {"hp": 30}}, "02010003": {"spec": {"mpR": 50}}},
+        )
         self.state = dict(
             instance_id="i",
             run_id="r",
@@ -32,7 +39,7 @@ class PetPotionTest(unittest.TestCase):
         self.bridge = self.enterContext(patch.object(pet_potion, "BridgeClient")).return_value
         self.bridge.snapshot.side_effect = self.state.copy
         self.bridge.run_script.side_effect = self.submit
-        self.backend = Mock()
+        self.backend = Mock(root=root)
         self.backend.runtime.character_id = 9
         self.backend.runtime.run_id = "r"
         self.backend.read.side_effect = self.read
@@ -91,18 +98,30 @@ class PetPotionTest(unittest.TestCase):
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_public_command_uses_current_values_and_preserves_receipt(self):
         self.enterContext(patch("beidou_pilot.bridge.BridgeClient", return_value=self.bridge))
+        for unrelated in ("String/Npc.img", "String/Consume.img", "Item/Etc/0400.img", "Item/Consume/0233.img"):
+            path = self.backend.root / "Data" / unrelated
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"invalid")
         args = cli.parser().parse_args(
             "pet hp 2010000 --slot 26 --pet-id 5000020 --pet-instance 4 --previous 0".split()
         )
-        self.assertEqual(
-            cli.dispatch(self.backend, args), dict(status="bound", character_id=9, script_id="s", **self.args)
-        )
-        self.catalog.item.assert_called_once_with(2010000)
+        with patch("beidou_pilot.catalog.ImgDirectory", wraps=ImgDirectory) as opened:
+            self.assertEqual(
+                cli.dispatch(self.backend, args), dict(status="bound", character_id=9, script_id="s", **self.args)
+            )
+        opened.assert_called_once_with(self.medicine, single_file=True)
         self.bridge.run_script.assert_called_once()
+
+    def test_wrong_or_unreadable_recovery_never_submits(self):
+        for spec in ({"hp": 0, "mp": 30}, {"hp": "30"}, {}):
+            with self.subTest(spec=spec):
+                write_img(self.medicine, {"02010000": {"spec": spec}})
+                self.assertEqual(self.failed(), "wrong_recovery")
+        self.medicine.write_bytes(b"invalid")
+        self.assertEqual(self.failed(), "metadata_unreadable")
 
     def test_mp_delayed_readback_accepts_ratio_recovery(self):
         self.args.update(item_id=2010003, slot=2, column="mp", previous=2000001)
-        self.spec.update(mpR=50)
         self.effect = lambda: None
         self.sleep.side_effect = lambda _: self.care.update(mp_item=2010003)
         self.assertEqual(
@@ -139,7 +158,6 @@ class PetPotionTest(unittest.TestCase):
             (self.hp, dict(quantity=None)),
             (self.second, dict(quantity=0)),
             (self.second, dict(slot=26)),
-            (self.spec, dict(hp=0, mp=30)),
         ):
             with self.subTest(change=change), patch.dict(data, change):
                 self.failed()

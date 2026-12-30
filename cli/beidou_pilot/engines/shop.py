@@ -34,6 +34,8 @@ class ShopTab(TypedDict):
 
 
 class ShopSnapshot(TypedDict):
+    instance_id: str
+    scene_generation: int
     observed_at: str
     source: str
     readonly: bool

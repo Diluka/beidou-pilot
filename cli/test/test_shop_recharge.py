@@ -3,11 +3,13 @@
 from copy import deepcopy
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from beidou_pilot import shop_recharge as action
 from beidou_pilot.errors import ClientError
+from test.img_fixture import Real, write_img
 
 
 def button(control_id, x, y, width):
@@ -15,11 +17,12 @@ def button(control_id, x, y, width):
 
 
 class Store:
-    root = Path(".")
     name = "beidou"
     instance = "default"
 
-    def __init__(self):
+    def __init__(self, root):
+        self.root = root
+        self.skills = {}
         self.state = {
             "instance_id": "instance",
             "run_id": "run",
@@ -54,10 +57,19 @@ class Store:
         return deepcopy(data)
 
     def observe(self, domain):
+        if domain == "observe":
+            return {"native_values_valid": True, "character": {"id": 8, "job": 410}}
         if domain == "character":
-            return {"character_id": 8, "mesos": self.cash, "mesos_checksum_valid": True}
+            return {
+                "character_id": 8,
+                "mesos": self.cash,
+                "mesos_checksum_valid": True,
+                "native_values_valid": True,
+                "skills_complete": True,
+                "skills": self.skills,
+            }
         if domain == "inventory":
-            return {"items": self.items, "native_values_valid": True, "checksums_valid": True}
+            return {"items": self.items, "native_values_valid": True, "checksums_valid": True, "capacities": {"2": 24}}
         buttons = [button(2, 142, 15, 70), button(1000, 142, 35, 70), button(1001, 372, 35, 70)]
         rows = []
         if self.tab == 1:
@@ -145,10 +157,14 @@ class Store:
 
 class RechargeTests(unittest.TestCase):
     def setUp(self):
-        self.store = Store()
         self.enterContext(patch.dict(os.environ, {"BEIDOU_WORKBENCH_ENV": "dev"}))
+        os.environ.pop("MAPLE_RESOURCES_CONFIG", None)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.store = Store(self.root)
+        consume = self.root / "Data/Item/Consume"
+        self.stars = write_img(consume / "0207.img", {"02070000": {"info": {"slotMax": 500, "unitPrice": Real(0.3)}}})
+        self.bullets = write_img(consume / "0233.img", {"02330000": {"info": {"slotMax": 800, "unitPrice": Real(0.3)}}})
         self.enterContext(patch.object(action, "BridgeClient", side_effect=lambda *_: self.store))
-        self.quotes = self.enterContext(patch.object(action, "quotes", side_effect=lambda _: [self.store.quote]))
         self.enterContext(patch.object(action.ui, "click_window", self.store.click_window))
         self.control = self.enterContext(patch.object(action.ui, "click_control", side_effect=self.store.click_control))
 
@@ -162,6 +178,8 @@ class RechargeTests(unittest.TestCase):
 
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_single_charge_and_receipt(self):
+        # 消费栏还有子弹，核价和确认只需要当前飞镖槽的静态属性。
+        self.bullets.write_bytes(b"invalid")
         self.assertEqual(
             self.charge(),
             {
@@ -232,13 +250,24 @@ class RechargeTests(unittest.TestCase):
 
     def test_prompt_appearing_during_quote_error_is_not_safe_to_reject(self):
         self.store.tab = 1
+        observe = self.store.observe
 
-        def unavailable(_):
-            self.store.modal = {"address": "other", "vtables": ["unrelated"], "root_rect": None}
-            raise ClientError("inventory_unavailable", "原槽未知")
+        def unavailable(domain):
+            if domain == "inventory":
+                self.store.modal = {"address": "other", "vtables": ["unrelated"], "root_rect": None}
+                raise ClientError("inventory_unavailable", "原槽未知")
+            return observe(domain)
 
-        self.quotes.side_effect = unavailable
-        self.fail_with("shop_recharge_not_confirmed")
+        with patch.object(self.store, "observe", side_effect=unavailable):
+            self.fail_with("shop_recharge_not_confirmed")
+        self.assertEqual(self.store.inputs, [])
+
+    def test_target_metadata_and_other_stack_integrity_are_both_required(self):
+        self.store.tab = 1
+        with patch.dict(self.store.items[1], quantity=None):
+            self.fail_with("shop_recharge_rejected")
+        self.stars.write_bytes(b"invalid")
+        self.fail_with("shop_recharge_rejected")
         self.assertEqual(self.store.inputs, [])
 
     def test_attempted_row_click_with_lost_response_is_never_replayed(self):
@@ -293,7 +322,7 @@ class RechargeTests(unittest.TestCase):
     def test_changed_modal_or_selection_prevents_confirmation(self):
         for change in ("controls", "selection", "identity", "quote", "scene", "wallet", "focus", "character", "run"):
             with self.subTest(change=change):
-                self.store = Store()
+                self.store = Store(self.root)
                 self.store.tab = 1
 
                 def changed(*args):
@@ -306,7 +335,7 @@ class RechargeTests(unittest.TestCase):
                         case "identity":
                             self.store.shop_ref = "replaced"
                         case "quote":
-                            self.store.quote["cost"] += 1
+                            self.store.skills["4100000"] = {"level": 1}
                         case "scene":
                             self.store.state["scene_generation"] += 1
                         case "wallet":
@@ -325,7 +354,7 @@ class RechargeTests(unittest.TestCase):
     def test_after_confirmation_wrong_debit_or_other_stack_is_unknown(self):
         for mismatch in ("cash", "other", "partial", "lost"):
             with self.subTest(mismatch=mismatch):
-                self.store = Store()
+                self.store = Store(self.root)
                 self.store.tab = 1
 
                 def changed(backend, window, control):

@@ -18,12 +18,15 @@ local c = {
     on_ground = true,
     on_rope = false,
     magic_origin_is_caster = true,
-    job = 200,
+    job = 230,
     hp = 100,
     max_hp = 100,
     mp = 70,
     skills_complete = true,
-    skills = { [2001005] = { level = 20, resource = { mpCon = 20, mad = 40 } } },
+    skills = {
+        [2001005] = { level = 20, resource = { mpCon = 20, mad = 40 } },
+        [2301004] = { level = 20, resource = { mpCon = 24 } },
+    },
 }
 local world = { map_id = 1, scene_generation = 2, ready = true, character = c, monsters_complete = true, mobs = {} }
 local shot = {
@@ -40,7 +43,7 @@ local shot = {
     },
 }
 local offer =
-    { kind = "restore_hp", skill_id = 2301002, min_x = 60, max_x = 650, min_y = -50, max_y = 250, remaining_ms = 1500, mp = 24 }
+    { kind = "attribute", skill_id = 2301004, min_x = 60, max_x = 660, min_y = -100, max_y = 300, remaining_ms = 1500, mp = 24 }
 local peer = { id = 8, x = 360, y = 100, platform = 1, active = true, offers = { offer } }
 local peers = { peer }
 local options = { speed = 125 }
@@ -93,10 +96,8 @@ offer.min_x = 200
 assert(not compare())
 offer.min_x = 60
 peer.id = 11
-assert(compare().peer == 11)
-offer.kind = "incoming"
-assert(compare().kind == "incoming")
-offer.kind = "restore_hp"
+local support = assert(compare())
+assert(support.peer == 11 and support.kind == "attribute" and support.skill == 2301004)
 options.band = { x_min = -700, x_max = 70 }
 assert(not compare())
 options.band = nil
