@@ -137,6 +137,19 @@ class LoginProfileContract(unittest.TestCase):
                 self.assertEqual("usage", json.loads(output.getvalue())["error"]["code"])
                 dispatch.assert_not_called()
 
+    def test_open_rejects_unsupported_world_before_login_input(self) -> None:
+        self.account.write_text('{"username":"fixture","password":"secret","character_id":7,"world":1}')
+        profile = load_profile(self.account)
+        with (
+            patch.object(BridgeClient, "login_action") as login_action,
+            patch.object(Backend, "desktop") as desktop,
+            self.assertRaises(ClientError) as error,
+        ):
+            open_game(Backend(self.root), profile=profile, server=self.server, timeout=5)
+        self.assertEqual(error.exception.code, "unsupported_world")
+        login_action.assert_not_called()
+        desktop.assert_not_called()
+
     def test_open_autostarts_only_after_entry_and_reuses_the_same_bot(self) -> None:
         scripts = self.root / "scripts"
         old_bot = scripts / "bot"

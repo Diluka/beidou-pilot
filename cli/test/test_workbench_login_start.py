@@ -116,7 +116,7 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         gui = self.directory / 'gui'
         gui.mkdir()
         (self.config / 'resources.json').write_text(json.dumps({'game_data': str(data), 'gui_client': str(gui)}))
-        account = {'username': 'fixture-secret-user', 'password': 'fixture-secret-password', 'world': 1, 'channel': 2}
+        account = {'username': 'fixture-secret-user', 'password': 'fixture-secret-password', 'world': 0, 'channel': 2}
         if cid:
             account['character_id'] = 42
         path = self.workbench / 'account.json'
@@ -161,6 +161,7 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         self.assertEqual(['--mode', 'account'], profile[-2:])
         client = state['client']
         self.assertEqual('account', state['compose_env']['MAPLE_LOGIN_MODE'])
+        self.assertEqual('0', state['compose_env']['WORLD_ID'])
         self.assertEqual(str(self.workbench / 'runtime/default/prefix'),
                          state['compose_env']['BEIDOU_WINEPREFIX_HOST'])
         self.assertEqual('', state['compose_env']['CHARACTER_ID'])
@@ -183,6 +184,7 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         profile = next(c for c in state['calls'] if c[0] == 'run' and '--entrypoint' in c)
         self.assertNotIn('--mode', profile)
         self.assertEqual('character', state['compose_env']['MAPLE_LOGIN_MODE'])
+        self.assertEqual('0', state['compose_env']['WORLD_ID'])
         self.assertEqual('42', state['compose_env']['CHARACTER_ID'])
         self.assertEqual('42', state['client']['Config']['Labels']['beidou.character.id'])
         execution = next(c for c in state['calls'] if c[0] == 'exec')

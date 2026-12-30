@@ -419,32 +419,47 @@ do
     c.hp, c.mesos, c.action_idle, c.x, c.y = 390, 0, true, -671, 153
     local old_party, old_players = c.party, scene.players
     c.party, scene.players = {status = "none"}, {}
-    w.map_id, w.scene_generation = 103000890, w.scene_generation + 1
-    stay_inside()
-    message("队长", "#跟随")
-    assert(whisper == "跟随请求已受理：队长", whisper)
-    tick()
-    local returning = assert(state.kpq.session.session_id)
-    assert(not state.maintenance.job and not state.follow)
-    local entry = assert(load(sessions[returning].source))()
-    local exit = {game = ctx.game, shared = ctx.shared, state = {}, events = ctx.events,
-        tick = {time = 1, script_id = returning, session_status = ctx.tick.session_status}}
-    assert(entry.main(exit) and direction == "left")
-    -- 场景错位绝不借此入口领取奖励或开新一局。
-    w.map_id = 103000805
-    local wrong, reason = entry.main(exit)
+    local function start_return()
+        w.map_id, w.scene_generation = 103000890, w.scene_generation + 1
+        stay_inside()
+        message("队长", "#跟随")
+        assert(whisper == "跟随请求已受理：队长", whisper)
+        tick()
+        local returning = assert(state.kpq.session.session_id)
+        assert(not state.maintenance.job and not state.follow)
+        local entry = assert(load(sessions[returning].source))()
+        local exit = {game = ctx.game, shared = ctx.shared, state = {}, events = ctx.events,
+            tick = {time = 1, script_id = returning, session_status = ctx.tick.session_status}}
+        direction = nil
+        assert(entry.main(exit) == true and direction == "left")
+        return entry, exit, sessions[returning]
+    end
+
+    -- 错图后执行者已经失败，主控等放键后终止，不得接着跟随或领取奖励。
+    local failed_entry, failed_exit, failed = start_return()
+    w.map_id, w.scene_generation = 103000805, w.scene_generation + 1
+    local wrong, reason = failed_entry.main(failed_exit)
     assert(wrong == "failed" and reason == "unexpected_map")
-    w.map_id = 103000890
+    failed.reason, failed.return_reason, failed.control_released = "script_failed", reason, false
+    tick()
+    assert(ctx.state.kpq.phase == "waiting_release" and not state.follow)
+    failed.status, failed.control_released = wrong, true
+    tick()
+    assert(not state.kpq and not state.follow and not state.active_request)
+    assert(ctx.state.kpq.phase == "stopped" and ctx.state.kpq.reason == "unexpected_map")
+
+    -- 新的退场请求独立执行。途中改跟随对象只换目标，不重开回城对话。
+    local entry, exit, done = start_return()
+    assert(exit.tick.script_id ~= failed_exit.tick.script_id)
     message("队友", "#跟随")
-    assert(state.kpq.session.session_id == returning)
+    assert(state.kpq.session.session_id == exit.tick.script_id)
     w.map_id, w.scene_generation = 103000000, w.scene_generation + 1
     local result, why = entry.main(exit)
-    assert(result == "done" and why ~= "home")
-    local done = sessions[returning]
-    done.status, done.return_reason, done.control_released = "completed", why, false
+    assert(result == "done" and why == "returned")
+    done.reason, done.return_reason, done.control_released = "script_returned", why, false
     tick()
     assert(not state.follow and state.kpq)
-    done.control_released = true
+    done.status, done.control_released = "completed", true
     c.party, scene.players = old_party, old_players
     tick(); tick()
     assert(not state.kpq and state.follow and state.active_request.target == "队友")
