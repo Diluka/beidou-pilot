@@ -1,0 +1,107 @@
+local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+local c = Client.new()
+local config = "manage_advance=0\nmanage_ap=0\nmanage_sp=0\nmanage_refuge=0\nmanage_rewards=1\n"
+c:write("config.conf", config)
+local function record(name) return assert(load(assert(c:read(name)), name, "t", {}))() end
+local function take(tier)
+    local session = c.id
+    c:wait(function() return c:read("reward.request") == session .. "\n" end, 3000)
+    local r = record("reward.receipt.lua")
+    assert(r.session == session and r.character_id == c.character.id)
+    assert(r.reward == (tier and "online" or "daily") and r.tier == tier)
+    assert(c:session(session).control_released and not c:session("lib.movement.executor"))
+    return r
+end
+local function resume(result, idle)
+    if result then result.session = c.id end
+    c:start({ reward_resume = result, handoff_idle = idle })
+    c:advance(200)
+    assert(not c:read("reward.receipt.lua"))
+    return record("reward-state.lua")
+end
+
+-- 领奖必须等到窗口清空并且执行体放键。残窗期间拒绝移动，收件仍能取消原目标。
+c:start()
+c:advance(300)
+c.shop = { open = true }
+c:advance(2500)
+assert(not c:read("reward.request") and c:read("state.json"):find("window_blocked"))
+c.shop.open = false
+local follow = c:command("follow", { target = "Alice" })
+assert(take().active_request.request_id == follow)
+c.dialog.focused_talk_dialog_open = true
+assert(resume({ status = "claimed" }).daily == "claimed")
+local move = c:command("move", { move_kind = "map", target = 200 })
+c:advance(200)
+assert(c:read("queue/rejected/" .. move):find("window_blocked"))
+local stop = c:command("stop")
+c:advance(200)
+assert(c:read("queue/done/" .. stop))
+c.dialog.focused_talk_dialog_open = false
+assert(not take(10).active_request)
+
+-- 在线时长以服务端回报为准，跨会话沿用已领档位；未决与未提交的重试规则不同。
+local h = resume({ status = "rejected", reason = "insufficient_time", online_minutes = 7, claimed_tiers = {} })
+assert(h.minutes == 7 and not h.online["10"])
+c:tick(178000)
+assert(not c:read("reward.receipt.lua"))
+take(10)
+h = resume({ status = "claimed", online_minutes = 79, claimed_tiers = { 10, 30 } })
+assert(h.online["10"] == "claimed" and h.online["30"] == "already_claimed")
+take(60)
+h = resume({ status = "unknown", reason = "reward_close_unconfirmed", close_attempts = 3 })
+assert(h.online["60"] == "unknown" and h.last.close_attempts == 3)
+c:tick(41 * 60000)
+take(120)
+h = resume()
+assert(h.online["120"] == "unknown" and h.last.reason == "interrupted")
+c:tick(120 * 60000)
+take(240)
+for _, result in ipairs({
+    { status = "rejected", reason = "inventory_full", online_minutes = 260, claimed_tiers = { 10, 30 } },
+    { status = "unknown", reason = "script_center_not_confirmed", reward_submitted = false },
+}) do
+    h = resume(result)
+    assert(not h.online["240"] and h.online_retry == os.time() + 300)
+    c:tick(298000)
+    assert(not c:read("reward.receipt.lua"))
+    take(240)
+end
+for _, tier in ipairs({ 360, 480 }) do
+    resume({ status = "claimed", online_minutes = 500, claimed_tiers = { 10, 30, 240 } })
+    take(tier)
+end
+resume({ status = "already_claimed", online_minutes = 500, claimed_tiers = { 10, 30, 240, 360, 480 } })
+c:advance(2500)
+assert(c:read("state.json"):find('"status":"finished"'))
+-- 跨日的未决签到不重放，也不把前一天的在线进度带入新的一天。
+c:tick((2 * 86400 - 2 - (os.time() + 8 * 3600) % 86400) * 1000)
+take()
+c:tick(3000)
+c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "拉克里斯", x = 95, y = 100 } }
+h = resume({ status = "unknown", reason = "receipt_changed" })
+assert(h.daily == "unknown" and not h.minutes and not next(h.online))
+c:allow("move")
+local old_session = c.id
+local old = c:command("move", { move_kind = "npc", target = "拉克里斯" })
+c:advance(300)
+assert(c:read("queue/done/" .. old), c:read("queue/rejected/" .. old))
+assert(c:expect("move").keys[1] == "right")
+assert(take(10).active_request.request_id == old and #c.held == 0)
+-- 关窗故障待命仍需启动三个执行体，原命令收到取消回执，窗口清空后只接收新会话指令。
+c.shop.open = true
+resume({ status = "unknown", reason = "reward_close_unconfirmed" }, "reward")
+assert(c:read("state.json"):find("window_blocked"))
+assert(c:read("queue/move-results/" .. old) == "rejected=cancelled\n")
+for _, module in ipairs({ "lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor" }) do
+    assert(c:session(module))
+end
+c.shop.open = false
+c:advance(3500)
+assert(not c:read("reward.receipt.lua") and c:read("state.json"):find('"handoff_idle":"reward"'))
+local stale = c:command("move", { move_kind = "npc", target = "拉克里斯", session_id = old_session })
+c:advance(300)
+assert(c:read("queue/rejected/" .. stale):find("session_changed") and #c.held == 0)
+local next_move = c:count("move") + 1
+c:command("move", { move_kind = "npc", target = "拉克里斯" })
+assert(c:expect("move", next_move).keys[1] == "right")

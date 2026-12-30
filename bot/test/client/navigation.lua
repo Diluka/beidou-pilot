@@ -1,0 +1,75 @@
+local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+
+-- 追赶中折返不等同于重新起步。停在 40 内后，距离超过 80 才再次追赶。
+do
+    local c = Client.new()
+    local other = { character_id = 7, name = "Alice", x = 95, y = 100 }
+    c.scene.players = { other }
+    c:allow("move")
+    c:start()
+    c:advance(500)
+    c:command("follow", { target = other.name })
+    assert(c:expect("move").keys[1] == "right")
+    c.character.x, other.x = 63, 1
+    c:advance(120)
+    assert(c.held[1] == "left")
+    c.character.x = 41
+    c:advance(120)
+    assert(#c.held == 0)
+    c.character.x = 81
+    c:advance(6000)
+    assert(#c.held == 0)
+    c.character.x = 82
+    c:advance(120)
+    assert(c.held[1] == "left")
+    local _, accepts = c:read("events.jsonl"):gsub("agent/movement/accept", "")
+    assert(accepts == 1, "续订不应重新申请移动槽")
+    for _, missing in ipairs({
+        {},
+        { { name = "Bob", character_id = 7, x = 1, y = 100 } },
+        { { name = "Alice", character_id = 7, y = 100 } },
+        { { name = "Alice", character_id = 7, x = 1, y = 35 } },
+    }) do
+        c.scene.players = missing
+        c:advance(200)
+        assert(#c.held == 0, "目标不明不能继续追旧坐标")
+        c.scene.players = { other }
+        c:advance(200)
+        assert(c.held[1] == "left")
+    end
+    c:tick(4000)
+    assert(#c.held == 0)
+    c:advance(200)
+    assert(c.held[1] == "left")
+    other.character_id = 8
+    c:advance(500)
+    assert(#c.held == 0 and c:read("events.jsonl"):find('"reason":"target_changed"'))
+end
+
+do
+    local c = Client.new()
+    c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "目标", x = 5000, y = 5000 } }
+    c:start()
+    c:advance(500)
+    local id = c:command("move", { move_kind = "npc", target = "目标" })
+    local result = c:wait(function() return c:read("queue/move-results/" .. id) end)
+    assert(result == "rejected=target_platform_unknown\n")
+end
+
+for _, ending in ipairs({ "arrived", "no_progress", "map_changed" }) do
+    local c = Client.new()
+    c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "拉克里斯", x = 95, y = 100 } }
+    c:allow("move")
+    c:start()
+    c:advance(500)
+    local id = c:command("move", { move_kind = "npc", target = "拉克里斯", avoid_damage = 1 })
+    assert(c:expect("move").keys[1] == "right")
+    if ending == "arrived" then
+        c.character.x = 95
+    elseif ending == "map_changed" then
+        c:enter(101000000, 10, 100)
+    end
+    local result = c:wait(function() return c:read("queue/move-results/" .. id) end, 15000)
+    assert(result == (ending == "arrived" and "ok\n" or "rejected=" .. ending .. "\n"))
+    assert(#c.held == 0 and c:session("lib.movement.executor").control_released)
+end

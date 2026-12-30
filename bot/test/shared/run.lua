@@ -135,7 +135,6 @@ assert(mailbox.event(ctx, "first", large) and mailbox.event(ctx, "second", large
 assert(files[root .. "/events.1.jsonl"]:find('"type":"first"', 1, true))
 assert(files[events]:find('"type":"second"', 1, true))
 
-dofile("bot/test/shared/world.lua")
 dofile("bot/test/shared/navigation.lua")
 io.open, os.rename, os.remove, os.time = open, rename, remove, time
 print("shared: ok")

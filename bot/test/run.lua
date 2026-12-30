@@ -1,23 +1,5 @@
--- Agent 与共享原语的烟雾测试入口。
+-- 配置快照和地形夹具的独立检查；正式入口和执行体由 MockClient 实际运行。
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
-
--- 只检查调用方需要的入口；参数和返回值由后面的场景实际调用验证。
-local module_count = 0
-for name, functions in pairs({
-    terrain = {"build", "platform_at", "approach_points", "portal_stands", "plan", "arrivals"},
-    skill_range = {"resolve", "slot"},
-    io = {"encode", "array", "poll", "publish", "event", "move_result"},
-    config = {"read", "read_values", "enabled", "revision", "refresh", "root"},
-    receipts = {"offer", "pending", "drain", "restore"},
-    world = {"observe"},
-}) do
-    module_count = module_count + 1
-    local module = require("lib." .. name)
-    assert(type(module) == "table", name .. " must return a table")
-    for _, key in ipairs(functions) do
-        assert(type(module[key]) == "function", name .. "." .. key .. " must be a function")
-    end
-end
 
 local cfg = require("lib.config")
 local original_read = cfg.read
@@ -50,26 +32,7 @@ assert(cfg.refresh("test-role"):match("buff_items,manuals,expand:0$"))
 assert(cfg.enabled("test-role", "expand"))
 cfg.read = original_read
 
--- 新执行框架模块只要求可加载并返回表；契约由各自离线测试锁定。
-for _, name in ipairs({
-    "lib.agent.protocol", "lib.agent.slots", "lib.agent.scheduler", "lib.agent.manager",
-    "lib.agent.navigate_handler", "lib.agent.attack_handler",
-    "lib.agent.hunt_handler", "lib.agent.hunt_order", "lib.hunt.fields", "lib.agent.idle_refuge", "lib.refuge",
-    "lib.hunt.sampling", "lib.hunt.observations",
-    "lib.movement.executor", "lib.movement.edges",
-    "lib.combat.executor", "lib.combat.directive", "lib.combat.dead_zone", "lib.combat.skills", "lib.combat.positioning",
-}) do
-    local module = require(name)
-    assert(type(module) == "table", name .. " must return a table")
-end
-
-for _, path in ipairs({
-    "bot/agent_main.lua", "bot/agent_scheduler.lua", "bot/agent_movement.lua", "bot/agent_combat.lua",
-    "bot/test/capture_terrain.lua", "bot/test/owner_drive.lua",
-    "bot/test/test_terrain.lua", "bot/test/test_hunt_range.lua", "bot/test/test_skill_range.lua",
-    "bot/test/test_agent_scheduler.lua", "bot/test/test_movement_executor.lua", "bot/test/test_movement_edges.lua",
-    "bot/test/test_movement_ropes.lua", "bot/test/test_movement_portal.lua", "bot/test/test_combat_executor.lua",
-}) do
+for _, path in ipairs({"bot/test/capture_terrain.lua", "bot/test/owner_drive.lua"}) do
     local chunk, load_error = loadfile(path)
     assert(chunk, load_error)
 end
@@ -273,39 +236,4 @@ for key, value in pairs(expected_defaults) do
     assert(defaults[key] == value, "missing or incorrect default " .. key)
 end
 
-dofile("bot/test/test_terrain.lua")
-dofile("bot/test/test_hunt_range.lua")
-dofile("bot/test/test_skill_range.lua")
-dofile("bot/test/test_advanced_skills.lua")
-dofile("bot/test/test_skill_effects.lua")
-dofile("bot/test/test_capabilities.lua")
-dofile("bot/test/test_prediction.lua")
-dofile("bot/test/test_arbitration.lua")
-dofile("bot/test/test_agent_scheduler.lua")
-dofile("bot/test/test_profession.lua")
-dofile("bot/test/test_profession_handoff.lua")
-dofile("bot/test/test_rewards.lua")
-dofile("bot/test/test_idle_refuge.lua")
-dofile("bot/test/test_movement_executor.lua")
-dofile("bot/test/test_movement_edges.lua")
-dofile("bot/test/test_movement_ropes.lua")
-dofile("bot/test/test_movement_graph.lua")
-dofile("bot/test/test_movement_portal.lua")
-dofile("bot/test/test_combat_executor.lua")
-dofile("bot/test/test_quick_combat.lua")
-dofile("bot/test/test_travel_defense.lua")
-dofile("bot/test/test_navigation.lua")
-dofile("bot/test/test_navigation_query.lua")
-dofile("bot/test/test_crossing.lua")
-dofile("bot/test/test_supply_catalog.lua")
-dofile("bot/test/test_care_catalog.lua")
-dofile("bot/test/test_care.lua")
-dofile("bot/test/test_pet_startup.lua")
-dofile("bot/test/test_agent_supply.lua")
-dofile("bot/test/test_hunt_fields.lua")
-dofile("bot/test/test_hunt_movement.lua")
-dofile("bot/test/test_hunt_combat.lua")
-dofile("bot/test/test_hunt_effects.lua")
-dofile("bot/test/test_jump_throw.lua")
-dofile("bot/test/test_hunt_integration.lua")
-print(("bot smoke ok: %d modules"):format(module_count))
+print("bot configuration and terrain fixtures passed")

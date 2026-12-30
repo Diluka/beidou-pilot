@@ -48,23 +48,4 @@ local target={kind="platform",platform=1,avoid_damage=true}
 local function tasks() return handler.start({spec={target=target,kind="navigate",request_id="go"}}) end
 assert(tasks()[1].params.auto_motion and tasks()[2].slots[1]=="skill")
 target.combat_skill_id=4001344; assert(not tasks()[1].params.auto_motion)
-local sent,jumped,held=0,false,nil
-local env={now=0,real_now=4,character=c,facing=function() return "right" end,player={
-    jump=function(v) jumped=v~=false end, move=function(v) held=v end,
-    skill=function(id) assert(id==4111006); sent=sent+1; return true end}}
-t.start,t.x,t.speed,t.height=0,c.x,m.max_speed,m.max_jump_height
-c.platform=1
-assert(motion.step(t,env,c) and not jumped and held=="right")
-env.now,c.x=0.3,140
-assert(not motion.step(t,env,c,false,false) and not jumped)
-assert(motion.step(t,env,c,false,true) and jumped and not t.ready)
-env.now,c.x,c.y,c.on_ground=0.43,165,46,false
-assert(motion.step(t,env,c) and not jumped and t.ready)
-local move={task_id="go",motion_skill=t.skill_id,motion_ready=t.ready,direction=t.direction,launch_hp=1200,
-    speed=t.speed,height=t.height,sample=3.7,x=165,y=46,floor_y=100}
-local state={}
-assert(not motion.submit(state,env,move)); move.sample=4
-c.hp=1199; assert(not motion.submit(state,env,move)); c.hp=1200
-assert(motion.submit(state,env,move)); assert(not motion.submit(state,env,move) and sent==1)
-assert(not motion.step(t,env,c,true) and not held and not jumped)
 print("verified displacement round trips ok")

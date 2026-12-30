@@ -1,0 +1,64 @@
+local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+local c = Client.new()
+local ap, sp = "growth-ap.receipt.lua", "growth-sp.receipt.lua"
+local function advance_request()
+    c:wait(function() return c:read("advance.request") == c.id .. "\n" end)
+    return assert(load(assert(c:read("growth-advance.receipt.lua")), "advance", "t", {}))()
+end
+
+local actor = c.character
+actor.job, actor.level, actor.str, actor.dex, actor.int, actor.luk = 400, 20, 10, 4, 4, 4
+actor.skills = {
+    ["4001002"] = { level = 3 },
+    ["4001003"] = { level = 1 },
+    ["4000000"] = { level = 3 },
+    ["4000001"] = { level = 8 },
+}
+c:write("config.conf", "target_job=422\nmanage_rewards=0\n")
+c:start()
+c:advance(500)
+local workers = {}
+for _, name in ipairs({ "lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor" }) do
+    workers[name] = assert(c:session(name)).id
+end
+-- 刀飞路线先加 AP。仅剩余点数减少、属性增量不足时，不能清凭证或继续投 SP。
+c:allow("auto_ap", "skill_up")
+actor.ap, actor.sp = 5, 1
+c:dispatch(c:expect("auto_ap"))
+actor.ap, actor.str = 0, 14
+c:advance(500)
+assert(c:read(ap) and not c:read(sp) and c:count("skill_up") == 0)
+actor.str = 15
+local skill = c:expect("skill_up")
+assert(skill.skill_id == 4001334 and not c:read(ap) and c:read(sp))
+c:dispatch(skill)
+actor.level, actor.ap = 30, 5
+c:advance(3000)
+assert(c:read(sp) and not c:read("advance.request") and c:count("auto_ap") == 1 and c:count("skill_up") == 1)
+for name, id in pairs(workers) do
+    assert(c:session(name).id == id)
+end
+-- 超时后撤销加点权限，仍须核对技能实增恰好一级，才可交出转职控制权。
+c:write("config.conf", "target_job=422\nmanage_sp=0\nmanage_ap=0\nmanage_rewards=0\n")
+actor.sp, actor.skills["4001334"] = 0, { level = 2 }
+c:advance(500)
+assert(c:read(sp) and not c:read("advance.request"))
+actor.skills["4001334"].level = 1
+local request = advance_request()
+assert(not c:read(sp) and request.before == 400 and request.job == 420 and request.session == c.id)
+for _, id in pairs(workers) do
+    assert(c:session(id).control_released)
+end
+
+-- 续启时没有转职事实，旧收据阻止重复提交。明确拒绝后仅在新等级重试。
+c:start({ advance_resume = { session = c.id, status = "unknown" } })
+c:advance(1000)
+assert(c:read("state.json"):find("advance_unconfirmed") and c:read("advance.request") ~= c.id .. "\n")
+actor.job, actor.level = 420, 70
+assert(advance_request().job == 421)
+c:write("advance.rejected", "session=" .. c.id .. "\n")
+c:start()
+c:advance(1000)
+assert(c:read("state.json"):find('"status":"rejected"') and c:read("advance.request") ~= c.id .. "\n")
+actor.level = 71
+assert(advance_request().job == 421)
