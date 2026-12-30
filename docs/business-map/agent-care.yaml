@@ -24,7 +24,7 @@ nodes:
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: check_wear, description: 安全地面上定时复核已有整套装备，只接续待穿清单。}
       - {kind: symbol, file: cli/beidou_pilot/pet.py, value: inspect_pet, description: 按原宠物实例核对出战，双击之前重新确认唯一现金槽位。}
       - {kind: symbol, file: bot/lib/care/startup.lua, value: M.step, description: 每次交接都由真实回执核对同一套清单和原实例。}
-      - {kind: symbol, file: cli/beidou_pilot/pet_offers.py, value: scan, description: 已持有、保管箱非空、背包放不下或缺少真实报价时不进入首购。}
+      - {kind: symbol, file: cli/beidou_pilot/pet_offers.py, value: _quote, description: 首购在本次商城内核对保管箱和实际报价，独立报价命令只查询、不下单。}
       - {kind: symbol, file: cli/beidou_pilot/pet_purchase.py, value: checkout_set, description: 一次进店完成整套核价、逐件购买与取出，退出后核实整套新增物品。}
       - {kind: symbol, file: cli/beidou_pilot/pet_wear.py, value: wear_set, description: 一次开包，逐件确认原槽清空、目标穿上且旧件保留。}
       - {kind: symbol, file: bot/lib/care/pet.lua, value: prepare, description: 首购和续穿共用出战与整套实物核验，按已确认进度交接余下清单。}

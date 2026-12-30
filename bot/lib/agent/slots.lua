@@ -57,10 +57,4 @@ function M.owner(state, slot)
     return state.owners[slot]
 end
 
-function M.holders(state)
-    local holders = {}
-    for slot, owner in pairs(state.owners or {}) do holders[slot] = owner end
-    return holders
-end
-
 return M

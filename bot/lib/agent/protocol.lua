@@ -134,15 +134,6 @@ function M.encode_slots(slots)
     return table.concat(slots, ",")
 end
 
-function M.decode_slots(text)
-    local slots = {}
-    if type(text) ~= "string" or text == "" then return slots end
-    for slot in text:gmatch("[^,]+") do
-        if slot ~= "" then slots[#slots + 1] = slot end
-    end
-    return slots
-end
-
 -- 共享事实和事件值只支持浅层标量；本函数用于在发布前发现嵌套表。
 function M.flat(value)
     if type(value) ~= "table" then return false end

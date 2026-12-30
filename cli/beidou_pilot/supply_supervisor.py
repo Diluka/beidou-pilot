@@ -142,7 +142,6 @@ class SupplySupervisor:
         self.sleep = sleep
         self.now_ms = now_ms
         self.character_check = character_check
-        self.active: set[Path] = set()
         self.consume_slots = consume_slots
         self.pending_idle: IdleRecovery | None = None
         self.control_lease_path = client_root / "state/maple-input.lease"
@@ -813,7 +812,7 @@ class SupplySupervisor:
             request_path = self.root / f"slot{slot}.request"
             if reply.exists():
                 continue
-            if processing.exists() and processing not in self.active:
+            if processing.exists():
                 try:
                     request = parse_request(processing)
                     self._validate_identity(request)
@@ -828,21 +827,18 @@ class SupplySupervisor:
                     return True
                 self._reply(slot, request, str(fence.get("message") or "已有补给事务记录，未重放。"))
                 return True
-            if processing.exists() or not request_path.exists():
+            if not request_path.exists():
                 continue
             try:
                 request_path.rename(processing)
             except FileNotFoundError:
                 continue
-            self.active.add(processing)
             try:
                 request = parse_request(processing)
                 fence = self.await_result(request)
                 self._reply(slot, request, str(fence.get("message") or "已有补给事务记录，未重放。"))
             except (OSError, SupplySupervisorError):
                 processing.unlink(missing_ok=True)
-            finally:
-                self.active.discard(processing)
             return True
         return False
 

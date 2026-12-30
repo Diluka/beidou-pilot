@@ -345,8 +345,6 @@ def parser() -> Parser:
             "summon",
             "login-check",
             "offers",
-            "login-offers",
-            "buy",
             "buy-set",
             "login-buy-set",
             "wear",
@@ -359,7 +357,7 @@ def parser() -> Parser:
     q.add_argument("item", type=int, nargs="?")
     q.add_argument("--manifest", help="主控选定的宠物整套清单，仅供受控交接")
     q.add_argument("--origin", type=int, nargs=3, metavar=("X", "Y", "HP"), help="穿戴交接时的角色落点和生命值")
-    for name in ("slot", "sn", "price", "credit", "pet-id", "pet-instance", "fullness", "before", "previous"):
+    for name in ("slot", "pet-id", "pet-instance", "fullness", "before", "previous"):
         q.add_argument("--" + name, type=int)
     command("hotkeys", "读取客户端当前键位及快捷栏映射")
     q = command("bind", "正常拖动技能或物品到指定快捷键，并核对映射")
@@ -1421,13 +1419,10 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         from .control_lease import TOKEN_ENV
 
         provided = {
-            name: getattr(args, name)
+            name
             for name in (
                 "item",
                 "slot",
-                "sn",
-                "price",
-                "credit",
                 "pet_id",
                 "pet_instance",
                 "fullness",
@@ -1440,10 +1435,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         }
         required = {
             "offers": set(),
-            "login-offers": set(),
             "buy-set": {"manifest"},
             "login-buy-set": {"manifest"},
-            "buy": {"item", "sn", "price", "credit", "pet_id"},
             "wear": {"item", "slot", "pet_id", "pet_instance"},
             "wear-set": {"manifest", "pet_id", "pet_instance", "origin"},
             "feed": {"item", "slot", "pet_id", "pet_instance", "fullness", "before"},
@@ -1452,28 +1445,20 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         }
         if args.action == "summon" and args.pet_instance is not None:
             required["summon"] = {"item", "slot", "pet_instance"}
-        if set(provided) != required.get(args.action, {"item", "slot"}):
+        if provided != required.get(args.action, {"item", "slot"}):
             raise ClientError("usage", "宠物操作参数与指定动作不匹配。")
-        if args.action in ("buy", "buy-set", "login-buy-set", "login-offers") and not os.environ.get(TOKEN_ENV):
-            raise ClientError("pet_preflight_failed", "首次购买必须由原主控的整套预算交接。")
         if args.action in ("buy-set", "login-buy-set"):
+            if not os.environ.get(TOKEN_ENV):
+                raise ClientError("pet_preflight_failed", "首次购买必须由原主控的整套预算交接。")
             from .pet_purchase import checkout_set
 
             if args.action == "login-buy-set":
                 check_login_guide(backend)
             return checkout_set(backend, manifest=args.manifest)
-        if args.action in ("offers", "login-offers"):
+        if args.action == "offers":
             from .pet_offers import scan
 
-            if args.action == "login-offers":
-                check_login_guide(backend)
             return scan(backend)
-        if args.action == "buy":
-            from .pet_purchase import checkout
-
-            return checkout(
-                backend, item_id=args.item, sn=args.sn, price=args.price, credit=args.credit, pet_id=args.pet_id
-            )
         if args.action == "wear":
             from .pet_wear import wear
 

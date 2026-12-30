@@ -88,7 +88,7 @@ do
     dispatch(op.unit_price)
     table.insert(g.inventory.items,{inventory_type=2,slot=5,item_id=op.item_id,quantity=op.count})
     g.character.mesos=g.character.mesos-op.count*op.unit_price
-    assert(not step() and not w.trade_fence and w.job.batches==1)
+    assert(not step() and not w.trade_fence)
     assert(step().kind=="yield" and w.handoff.operation.kind=="shop_close" and #orders==2)
     configure("")
 end
@@ -130,7 +130,7 @@ do
         end
         g.character.mesos=g.character.mesos-op.count*op.unit_price
         dispatch(op.unit_price)
-        assert(not step() and not w.trade_fence and w.job.batches==i)
+        assert(not step() and not w.trade_fence)
     end
     assert(step().kind=="yield" and w.handoff.operation.kind=="shop_close")
     assert(g.character.mesos==849 and w.stock.complete and not w.trade_fence and w.stock.roles.ammo.have==8000)

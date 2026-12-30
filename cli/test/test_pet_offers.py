@@ -216,12 +216,12 @@ class PetOffers(unittest.TestCase):
         self.key.assert_called_once()
         self.close.assert_called_once()
 
-    def test_locate_existing_locker_and_recheck_price(self):
+    def test_locate_rechecks_price_in_the_current_shop(self):
+        browser = pet_offers._Browser(self.backend)
         self.open_shop(self.backend)
-        self.locker["items"].append({"item_id": 1812000})
         self.category, self.sub = 6, 1
         with patch.object(pet_offers.time, "sleep"):
-            result = pet_offers.locate(self.backend, item_id=5000003, sn=60000003, price=5100)
+            result = pet_offers._locate(browser, item_id=5000003, sn=60000003, price=5100)
         self.assertEqual(result["grid"]["items"][0], self.pages[0, 1])
         self.click.assert_called_once_with(self.backend, 530, 141)
         self.close.assert_not_called()
@@ -229,4 +229,4 @@ class PetOffers(unittest.TestCase):
             pet_offers.time, "sleep", side_effect=lambda _: self.pages[0, 1].update(price_candidate=5101)
         ):
             with self.assertRaises(ClientError):
-                pet_offers.locate(self.backend, item_id=5000003, sn=60000003, price=5100)
+                pet_offers._locate(browser, item_id=5000003, sn=60000003, price=5100)

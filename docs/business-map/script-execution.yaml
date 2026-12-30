@@ -195,15 +195,19 @@ nodes:
     aliases: ["#任务", quest supervisor, 任务编排]
     anchors:
       - {kind: file, value: bot/lib/agent/chat.lua, description: 新主控只提交无参数任务查询。}
-      - {kind: file, value: cli/beidou_pilot/quick_actions.py, description: 工作台快捷任务单独发起指定任务。}
+      - {kind: file, value: cli/beidou_pilot/quick_actions.py, description: 工作台分别提供任务列表查询和指定任务执行。}
       - kind: symbol
         file: beidou-ijl15/ezorsia/NativeChatReply.cpp
         value: PollQuestReply
         description: 核实运行身份和时效，向发令者分段转发私聊回复。
       - kind: symbol
         file: cli/beidou_pilot/quest_supervisor.py
+        value: QuestSupervisor.poll_once
+        description: 聊天无参数时列出全部已接普通任务及可完整核验的未接任务，带参数只提示用法。
+      - kind: symbol
+        file: cli/beidou_pilot/quest_supervisor.py
         value: QuestSupervisor.process
-        description: 无参数列出全部已接普通任务及可完整核验的未接任务；精确选择解析任意真实 Quest IMG 任务，再按可信状态规划并维护防重放 fence。
+        description: 按工作台指定的 ID 或精确名称解析真实 Quest IMG 任务，再按可信状态规划并维护防重放 fence。
       - kind: symbol
         file: cli/beidou_pilot/quest_supervisor.py
         value: QuestSupervisor._ensure_lua_released

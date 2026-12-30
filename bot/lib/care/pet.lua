@@ -141,15 +141,10 @@ function M.step(state, obs)
             if type(obs.pet_id) ~= "number" or obs.pet_id <= 0 or obs.pet_id % 1 ~= 0 then
                 return finish(state, "pet_unconfirmed")
             end
-            state.pet_id = obs.pet_id
+            -- 已有宠物的召唤回执由主控在下一会话核验，不进入整套购买进度。
             return {kind = "summon", pet_id = obs.pet_id}
         end
         return finish(state, obs.active == true and "active" or "summon_unconfirmed")
-    end
-    if not state.manifest and not state.resume_only then
-        if not result then return end
-        if not obs.owned or obs.pet_id ~= state.pet_id then return finish(state, "pet_unconfirmed") end
-        return finish(state, result.ok == true and obs.active == true and "active" or "summon_unconfirmed")
     end
     local preset = preset_for(state.pet_id)
     if not preset then return finish(state, "no_preset") end

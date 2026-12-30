@@ -24,12 +24,8 @@ _FIELDS = {
     "pet_check": ("item_id", "slot"),
     "pet_login": ("item_id", "slot"),
     "pet_summon": ("item_id", "slot"),
-    "pet_offers": (),
-    "pet_offers_login": (),
     "pet_set": ("manifest",),
     "pet_set_login": ("manifest",),
-    "pet_buy": ("item_id", "sn", "price", "credit", "pet_id"),
-    "pet_wear": ("item_id", "slot", "pet_id", "instance"),
     "pet_wear_set": ("item_id", "slot", "pet_id", "instance", "manifest"),
     "pet_hp": ("item_id", "slot", "pet_id", "instance", "previous"),
     "pet_mp": ("item_id", "slot", "pet_id", "instance", "previous"),
@@ -105,8 +101,6 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
         if operation["capacity"] > 88:
             raise SupplySupervisorError("消耗栏增加 8 格将超过 96 格。")
         return ["quick", "expand", "--capacity", str(operation["capacity"]), "--request-id", session]
-    if kind in ("pet_offers", "pet_offers_login"):
-        return ["pet", "login-offers" if kind == "pet_offers_login" else "offers"]
     if kind == "pet_wear_set":
         return [
             "pet",
@@ -118,7 +112,7 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
             "--pet-instance",
             str(operation["instance"]),
         ]
-    if kind in ("pet_buy", "pet_wear", "pet_hp", "pet_mp"):
+    if kind in ("pet_hp", "pet_mp"):
         args = ["pet", kind.removeprefix("pet_"), str(operation["item_id"])]
         for field in _FIELDS[kind][1:]:
             args.extend(
@@ -374,7 +368,6 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             print(f"宠物操作停止：{operation['kind']} {code} {cause or ''}", file=sys.stderr, flush=True)
         if (operation["kind"], code) in (
             ("shop_recharge", "shop_recharge_rejected"),
-            ("pet_wear", "pet_wear_rejected"),
             ("pet_wear_set", "pet_wear_rejected"),
         ):
             return {
@@ -387,7 +380,6 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             "pet_check",
             "pet_summon",
             "pet_login",
-            "pet_offers_login",
             "pet_set_login",
         ) and code in (
             "pet_target_invalid",
@@ -532,30 +524,10 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
                 ):
                     raise SupplySupervisorError("单件取出或扣款与整套清单不符。")
         return {**data, "ok": True}
-    elif kind in ("pet_offers", "pet_offers_login"):
-        if data.get("status") == "unavailable":
-            return {"ok": False, "status": "unavailable", "reason": data.get("reason")}
-        if data.get("character_id") != request.character_id or data.get("status") not in ("quoted", "stored_in_locker"):
-            raise SupplySupervisorError("商城报价角色或清单状态不符。")
-        return {
-            "ok": True,
-            **{key: data[key] for key in ("status", "credit", "offers", "ambiguous_offers") if key in data},
-        }
-    elif kind in ("pet_buy", "pet_wear", "pet_wear_set", "pet_hp", "pet_mp"):
+    elif kind in ("pet_wear_set", "pet_hp", "pet_mp"):
         if data.get("character_id") != request.character_id:
             raise SupplySupervisorError("宠物操作的角色不符。")
-        if kind == "pet_buy":
-            if (
-                data.get("status") != "delivered"
-                or any(data.get(k) != operation[k] for k in ("item_id", "sn", "price"))
-                or data.get("credit_after") != operation["credit"] - operation["price"]
-                or not isinstance(data.get("instance"), str)
-                or not data["instance"].isdecimal()
-                or type(data.get("slot")) is not int
-                or data["slot"] <= 0
-            ):
-                raise SupplySupervisorError("商城成交回执与原清单不符。")
-        elif kind == "pet_wear_set":
+        if kind == "pet_wear_set":
             completed = data.get("completed")
             total = cast(str, operation["manifest"]).count(";")
             if (
@@ -566,9 +538,6 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
                 or data.get("status") != ("equipped" if completed == total else "interrupted")
             ):
                 raise SupplySupervisorError("穿戴进度与原宠物、待穿清单或完成状态不符。")
-        elif kind == "pet_wear":
-            if data.get("status") != "equipped" or any(data.get(k) != operation[k] for k in _FIELDS[kind]):
-                raise SupplySupervisorError("宠物穿戴物品或原实例不符。")
         elif (
             data.get("status") != "bound"
             or data.get("column") != kind.removeprefix("pet_")
@@ -726,7 +695,7 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
                 )
             except SupplySupervisorError as error:
                 result["shop_error"] = error.message
-        shopping = kind in ("pet_offers", "pet_offers_login", "pet_buy", "pet_set", "pet_set_login", "expand")
+        shopping = kind in ("pet_set", "pet_set_login", "expand")
         potion_script = None
         if kind in ("pet_hp", "pet_mp"):
             potion_script = result.get("script_id")

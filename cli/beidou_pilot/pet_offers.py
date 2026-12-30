@@ -267,15 +267,8 @@ def scan(backend: Backend) -> JsonObject:
         return {"status": "unavailable", "reason": error.code}
 
 
-def locate(backend: Backend, *, item_id: int, sn: int, price: int) -> JsonObject:
-    """定位已报价项并返回复核后的原生页面，不触碰购买按钮。"""
-    return _locate(_Browser(backend), item_id=item_id, sn=sn, price=price)
-
-
 def _locate(browser: _Browser, *, item_id: int, sn: int, price: int) -> JsonObject:
     sub = 0 if item_id // 10000 == 500 else 1
-    if item_id // 10000 not in (180, 181, 500) or sn // 100000 != 600 + sub or price <= 0:
-        raise ClientError("cashshop_invalid_target", "商品不属于已校准的宠物报价。")
     for page in browser.pages(sub):
         if (item_id, sn, price) in _entries(page):
             # 沿用原版商城命中区域刷新时间，重新读取身份、售价与按钮状态。

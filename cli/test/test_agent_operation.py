@@ -594,30 +594,10 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.resumes[0]["result"]["status"], "rejected")
         self.assertEqual(self.resumes[0]["result"]["reason"], "management_disabled")
 
-    def test_pet_return_from_shop_requires_new_scene_and_original_map(self):
-        self.handoff["operation"] = {"kind": "pet_offers_login"}
-        self.handoff["resume"] = {"kind": "pet", "purchase": True}
-        self.response["data"] = {"character_id": 7, "status": "quoted", "credit": 0, "offers": {}}
-        self.after = {"scene_generation": 9}
-        self.assertTrue(poll(self.supervisor))
-        self.assertEqual(self.actions, [["pet", "login-offers"]])
-        self.assertEqual(self.resumes[0]["result"]["credit"], 0)
-        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
-
     def test_confirmed_checkout_rejection_after_shop_exit_still_resumes(self):
-        self.handoff["operation"] = {
-            "kind": "pet_buy",
-            "item_id": 1812002,
-            "sn": 60100036,
-            "price": 1800,
-            "credit": 1770300,
-            "pet_id": 5000002,
-        }
-        self.handoff["resume"] = {"kind": "pet", "purchase": True}
+        self.configure_set()
         self.response = {"ok": False, "error": {"code": "pet_purchase_rejected", "details": {"cause": "quote_changed"}}}
-        self.after = {"scene_generation": 9}
         self.assertTrue(poll(self.supervisor))
-        self.assertEqual(self.actions[0][:3], ["pet", "buy", "1812002"])
         self.assertFalse(self.resumes[0]["result"]["ok"])
         self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
         self.assertEqual(self.fence()["status"], "completed")
@@ -793,12 +773,20 @@ class AgentOperationTest(AgentOperationCase):
         }
         self.after = {"scene_generation": 9}
 
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_one_set_runs_once_and_preserves_each_receipt(self):
         self.configure_set()
-        self.assertTrue(poll(self.supervisor))
+        self.assertTrue(self.supervisor.poll_once())
+        self.wake.write_text(SESSION + "\n")
+        self.assertTrue(self.supervisor.poll_once())
         self.assertEqual(self.actions, [["pet", "login-buy-set", "--manifest", self.handoff["operation"]["manifest"]]])
-        self.assertEqual(self.resumes[0]["result"]["items"], self.response["data"]["items"])
-        self.assertEqual(self.resumes[0]["result"]["credit_after"], 0)
+        (resume,) = self.resumes
+        self.assertEqual(resume["character_id"], 7)
+        self.assertEqual(resume["operation"], self.handoff["operation"])
+        self.assertEqual(resume["result"]["items"], self.response["data"]["items"])
+        self.assertEqual(resume["result"]["credit_after"], 0)
+        self.assertEqual(resume["result"]["scene_generation"], 9)
+        self.assertFalse(self.supervisor.control_lease_path.exists())
 
     def test_no_checkout_if_preset_mismatches(self):
         self.configure_set()
@@ -1083,40 +1071,6 @@ class AgentOperationTest(AgentOperationCase):
                 self.assertFalse(self.actions)
                 self.assertFalse(self.resumes)
                 self.assertFalse(self.supervisor.control_lease_path.exists())
-
-    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
-    def test_live_purchase_reports_confirmed_pet_once_under_the_same_lease(self):
-        self.handoff["operation"] = {
-            "kind": "pet_buy",
-            "item_id": 5000003,
-            "sn": 60000003,
-            "price": 5100,
-            "credit": 40000,
-            "pet_id": 5000003,
-        }
-        self.handoff["resume"] = {"kind": "pet", "purchase": True}
-        self.response["data"] = {
-            "character_id": 7,
-            "status": "delivered",
-            "item_id": 5000003,
-            "sn": 60000003,
-            "price": 5100,
-            "credit_after": 34900,
-            "slot": 1,
-            "instance": "123",
-        }
-        self.after = {"scene_generation": 9}
-        self.assertTrue(self.supervisor.poll_once())
-        self.wake.write_text(SESSION + "\n")
-        self.assertTrue(self.supervisor.poll_once())
-        (action,) = self.actions
-        self.assertEqual(action[:3], ["pet", "buy", "5000003"])
-        (resume,) = self.resumes
-        self.assertEqual(resume["character_id"], 7)
-        self.assertEqual(resume["operation"], self.handoff["operation"])
-        self.assertEqual(resume["result"]["credit_after"], 34900)
-        self.assertEqual(resume["result"]["instance"], "123")
-        self.assertFalse(self.supervisor.control_lease_path.exists())
 
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_live_chat_wait_processes_agent_operation_and_reads_supply_result(self):

@@ -199,7 +199,6 @@ class QuestSupervisor:
         self.sleep = sleep
         self.quest_catalog = quest_catalog
         self.catalog = catalog
-        self.active: set[Path] = set()
         self.input_lock_path = client_root / "state/maple-input.lock"
         self.bridge_lock_path = client_root / "runtime/bridge/control.lock"
         self.control_lease_path = client_root / "state/maple-input.lease"
@@ -1438,7 +1437,7 @@ class QuestSupervisor:
         finally:
             os.close(directory_fd)
 
-    def _run_quest(self, request: QuestRequest, quest: QuestRecord, state: QuestState) -> str:
+    def _run_quest(self, request: QuestRequest, quest: QuestRecord, state: QuestState) -> QuestResult:
         label = f"{quest.quest_id} {quest.name}"
         retry_rejected = False
         if quest.consumable_item_id is not None:
@@ -1682,7 +1681,7 @@ class QuestSupervisor:
             return "任务请求已过期，未执行；请重新发送 #任务。"
         return None
 
-    def process(self, request: QuestRequest) -> str:
+    def process(self, request: QuestRequest) -> QuestResult:
         invalid = self._request_error(request)
         if invalid is not None:
             return QuestResult(invalid, "blocked")
@@ -1695,8 +1694,6 @@ class QuestSupervisor:
             return QuestResult(
                 "上次任务操作结果未知，为避免重复操作未重放；请先查看任务状态后用新请求继续。", "unknown"
             )
-        if not request.selector:
-            return self._list_message()
         try:
             self._require_management()
             quest = self._resolve(request.selector)
@@ -1783,20 +1780,19 @@ class QuestSupervisor:
             processing = self.root / f"slot{slot}.processing"
             reply = self.root / f"slot{slot}.reply"
             if reply.exists():
-                if processing.exists() and processing not in self.active:
+                if processing.exists():
                     processing.unlink(missing_ok=True)
                 continue
-            if processing.exists() and processing not in self.active:
+            if processing.exists():
                 self._recover_interrupted(slot, processing)
                 handled += 1
                 continue
-            if processing.exists() or not request_path.exists():
+            if not request_path.exists():
                 continue
             try:
                 request_path.rename(processing)
             except FileNotFoundError:
                 continue
-            self.active.add(processing)
             try:
                 request = parse_request(processing)
                 # 聊天槽不取得控制权，旧请求也不能启动任务脚本。
@@ -1815,8 +1811,6 @@ class QuestSupervisor:
                     self._write_reply(slot, request, error.message)
                     processing.unlink(missing_ok=True)
                     handled += 1
-            finally:
-                self.active.discard(processing)
         return handled
 
     def close(self) -> None:
