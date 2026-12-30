@@ -47,7 +47,7 @@ nodes:
   - id: agent-care.manuals
     kind: scenario
     name: 指导书优先补药与闲时扩充消耗栏
-    summary: 对应药量不足且奖励药适用时才分批兑换；空间紧张时另按授权购买消耗栏格子。
+    summary: 人物缺适用药或出战宠物对应自动药栏缺兑换药时按需开书，普通药充足不挡宠物换药。
     aliases: [北斗卫星指导书, 奖励药, 背包扩容, 扩格]
     anchors:
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.step, description: 没有活动目标时安排单笔维护。}
@@ -139,15 +139,15 @@ flows:
       - {from: login, to: supply}
   - id: agent-care.manuals.flow
     name: 按需补药与闲时消耗栏扩格
-    summary: 常驻主控每次只交接一笔。药量充足时留书，消耗栏紧张时另查扩格授权。
+    summary: 人物和宠物分别判断需要。实际能装就先换一批，扩格独立授权。
     scenario: agent-care.manuals
     startsAt: idle
     steps:
-      - {id: idle, kind: decision, name: 闲时或补给途中能安全开窗吗？, summary: 已落地、全图无活怪和刷点，窗口和输入空闲。, notes: 不为兑换专程回城。闲时和补给中可检查兑换，扩格仅限闲时。两项分别检查授权、未决记录和下次允许时间。}
-      - {id: room, kind: decision, name: 消耗栏还剩几格？, summary: 至多三格时不开书；本轮能清理消耗栏时先清包。}
+      - {id: idle, kind: decision, name: 当前能安全开窗吗？, summary: 已落地、全图无活怪和刷点，窗口和输入空闲。, notes: 闲时和补给中可检查兑换；跟随中开启补货后可为宠物临时换药，不为此专程去店。扩格仅限闲时。两项分别检查授权、未决记录和下次允许时间。}
+      - {id: room, kind: decision, name: 消耗栏还剩几格？, summary: 无法兑换且至多三格时，优先尝试已授权的清包。}
       - {id: clean, kind: outcome, name: 先交给补给清包, summary: 重新盘点后若仍紧张且相同库存已经尝试过，再核对扩格授权。}
-      - {id: needed, kind: decision, name: 已授权兑换且缺适用的药吗？, summary: 有书，且奖励药能覆盖日常缺口或半量、对应储备不足。, notes: 每本各给十瓶白色药水和活力神水。每批一至十本，按缺药栏补到一组以内，另一种药按实际空间随包领取。}
-      - {id: fit, kind: decision, name: 能容纳至少一份奖励吗？, summary: 合计三种药的占格，另查召回石和百宝券，消耗栏至少留四格。, notes: 先按其他栏和现金栏缩量，再看消耗栏。不能预借扣书后可能腾出的格子。}
+      - {id: needed, kind: decision, name: 人物或宠物需要开书吗？, summary: 人物缺适用药，或已启用的宠物自动药栏没有对应的兑换药。, notes: 有书且已授权才换。宠物已出战并穿对应挂件时，不要求角色缺药或单次能恢复半量。每批一至十本，每本红蓝各十瓶。}
+      - {id: fit, kind: decision, name: 能容纳至少一份奖励吗？, summary: 按实际堆叠合计三种药、召回石和百宝券的占格。, notes: 能装就换，不另留四格，不预借扣书释放的槽。确认到账后按原版物品号配置宠物药栏。}
       - {id: expand, kind: decision, name: 今天还能获准扩格吗？, summary: 同时开启扩格和点券消费，当前容量至多 88 格，本日未自动购入。}
       - {id: redeem, kind: action, name: 双击指导书，核对兑换份数和清单, summary: 放键并保存未决记录，输入本批数量。确认页不符不兑换。}
       - {id: buy, kind: action, name: 按 6800 点券购买消耗栏 8 格, summary: 放键并保存未决记录，付款前复核授权、原容量、价格和余额。}
@@ -158,16 +158,14 @@ flows:
       - {id: pending, kind: outcome, name: 保留未决记录并暂停该项, summary: 重启或跨日都不重放，先核实实际库存和点券。}
     transitions:
       - {from: idle, when: 否, to: wait}
-      - {from: idle, when: 是, to: room}
+      - {from: idle, when: 是, to: needed}
       - {from: room, when: 至多三格且消耗栏有新清包机会, to: clean}
       - {from: room, when: 至多三格且本轮无新清包机会, to: expand}
-      - {from: room, when: 至少四格, to: needed}
-      - {from: needed, when: 否, to: wait}
+      - {from: room, when: 至少四格, to: wait}
+      - {from: needed, when: 否, to: room}
       - {from: needed, when: 是且还能补入奖励药, to: fit}
       - {from: fit, when: 能, to: redeem}
-      - {from: fit, when: 仅消耗栏不足且有新清包机会, to: clean}
-      - {from: fit, when: 仅消耗栏不足且无新清包机会, to: expand}
-      - {from: fit, when: 其他栏或现金栏不足, to: wait}
+      - {from: fit, when: 不能, to: room}
       - {from: expand, when: 是, to: buy}
       - {from: expand, when: 否, to: wait}
       - {from: redeem, to: verify}

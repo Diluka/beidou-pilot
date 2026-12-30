@@ -109,6 +109,7 @@ class TestManuals(QuickServiceCase):
         return RECEIPT
 
     def test_redeem_real_pages_and_reread_stocks(self):
+        self.inv["capacities"]["2"] = 4  # 指导书占一格，三种药刚好装满。
         args = parser().parse_args(["quick", "redeem", "--count", "10", "--request-id", REQUEST])
         result = dispatch(self.backend, args)
         self.assertEqual(result["status"], "claimed", result)
@@ -118,13 +119,14 @@ class TestManuals(QuickServiceCase):
         self.open.assert_called_once()
 
     def test_each_inventory_must_fit_before_opening(self):
-        for kind, capacity in (("2", 7), ("4", 0), ("5", 0)):
+        for kind, capacity in (("2", 3), ("4", 0), ("5", 0)):
             with self.subTest(kind=kind), patch.dict(self.inv["capacities"], {kind: capacity}):
                 self.assertEqual(manuals.redeem(self.backend, 10, None)["reason"], "inventory_full")
         self.assertFalse(self.commands)
         self.bag.assert_not_called()
 
     def test_existing_partial_stacks_allow_one_but_not_two(self):
+        self.inv["capacities"]["2"] = 4
         self.add(2000016, 90)
         self.add(2000018, 90)
         self.add(2050004, 99)

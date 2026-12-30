@@ -175,7 +175,9 @@ end
 
 function M.cancel(self, context)
     release_scroll(self, context)
-    if self.job and self.job.kind == "supply" then self.last_cleanup = self.stock and self.stock.consume_cleanup end
+    if self.job and self.job.kind == "supply" and not self.job.manual_only then
+        self.last_cleanup = self.stock and self.stock.consume_cleanup
+    end
     if M.trading(self) then
         -- 取消只撤销本会话意图；若已发出而尚未确认，保留收据，不能重新下单。
         context.game.player.stop("owned")
@@ -235,9 +237,11 @@ local function finish(self, context, reason)
         self.report.purchased = job.purchased
         self.report.supply = reason
         self.restocked = true
-        -- 本轮未买齐时保留结果。相同的缺货事实不导致无限往返；新指令仍可主动补给。
-        self.last_shortage = self.shortage
-        self.last_cleanup = self.stock and self.stock.consume_cleanup
+        -- 仅开书没有尝试采购或清包，不应挡住下一轮实际缺货或清包。
+        if not job.manual_only then
+            self.last_shortage = self.shortage
+            self.last_cleanup = self.stock and self.stock.consume_cleanup
+        end
     end
     self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
     self.cycle, self.live, self.handoff = nil, nil, nil
@@ -407,12 +411,10 @@ local function observe(self, context, now, view)
         and game.character.hp and game.character.hp > 0 and not (game.dialog and game.dialog.dialog_open)
         and not (game.shop and game.shop.open)
     local columns = {hp = self.report.current_hp_item, mp = self.report.current_mp_item}
-    local worn = available and config.enabled(self.root, "potions") and target and facts.active_count == 1
-        and columns.hp and columns.hp >= 0 and columns.mp and columns.mp >= 0 and facts.equipment
     local action = medicine.step(self.medicine, {now = now, owned = has_pet, supply = p, restocked = self.restocked,
         result = result, active = available and target ~= nil and not blocked,
         fullness = self.report.fullness, slots = columns,
-        configurable = worn and {hp = worn["24"] == 1812002, mp = worn["25"] == 1812003}})
+        configurable = available and medicine.configurable(self.root, game, target)})
     if action and action.kind == "feed" then
         if not feeding.begin(self, context, action, target) then
             self.medicine.pending, self.medicine.checks.feed = nil, "deferred"
@@ -680,6 +682,8 @@ local function supply_step(self, context)
         job.manual_attempted = true
         return handoff(self, context, exchange)
     end
+    -- 跟随只为宠物换药暂停，不拿未达采购目标但够用的库存当作出门理由。
+    if job.manual_only then return finish(self, context, "complete") end
     local ammo = p.roles.ammo
     if ammo and ammo.family and not job.family then
         job.needs_groups, job.family, job.new_groups = true, ammo.family, ammo.missing_groups
@@ -897,7 +901,7 @@ local function check_pet(self, context, busy)
     end
 end
 
--- 在推进跟随前处理。跟随可以一直不结束，不能等 has_request 消失或已追到目标才检查。
+-- 在推进跟随前处理。跟随可以一直不结束，不能等请求消失或已追到目标才检查。
 function M.follow_pet(self, context, request, world)
     local target, game = request.login_pet, context.game
     if self.job or self.suppress or self.feeding or self.pet.done and not target or not game.world.ready then return end
@@ -1018,7 +1022,7 @@ local function wait_dialog(self, context)
     return {kind = "wait"}
 end
 
-function M.step(self, context, status, busy, has_request, scheduler)
+function M.step(self, context, status, busy, request_kind, scheduler)
     local now, game = context.tick.time, context.game
     if M.trading(self) then
         -- 等待成交时只盘点，不推进喂食、配置药栏或选购下一件。
@@ -1068,7 +1072,7 @@ function M.step(self, context, status, busy, has_request, scheduler)
     local pet_enabled = config.enabled(self.root, "pet")
     if not self.pet_window and not self.pet.done and (not self.job or self.job.kind == "pet")
         and (pet_enabled or self.receipt) then
-        local result = check_pet(self, context, busy or has_request or self.suppress)
+        local result = check_pet(self, context, busy or request_kind or self.suppress)
         if result and result.kind == "finish" then return result end
         if result then self.pet_window = {operation = result, character_id = game.character.id} end
     end
@@ -1129,6 +1133,21 @@ function M.step(self, context, status, busy, has_request, scheduler)
             and self.notice_generation ~= game.world.scene_generation then
             return {kind = "start_notice"}
         end
+        local needs_supply = self.shortage and self.shortage ~= self.last_shortage
+        local op, pet_needed
+        local following = request_kind == "follow" and config.enabled(self.root, "restock") and M.can_supply(self)
+        if observed and context.agent_maintenance and not busy and (not request_kind or following)
+            and not self.suppress and not self.trade_error then
+            op, pet_needed = manuals.plan(self, context, self.stock, following)
+            if op and (following and not pet_needed or M.remote_active(self.root)) then op = nil end
+        end
+        if op and op.kind == "redeem" then
+            -- 先换书，再用到账后的库存重选药栏，不为普通药多交接一次。
+            self.care_request, self.medicine.pending = nil, nil
+            if following then return {kind = "start_supply", manual_only = not needs_supply} end
+            self.job = {kind = op.kind, auto = true}
+            return handoff(self, context, op)
+        end
         if self.care_request then
             local request = self.care_request
             self.care_request, self.medicine.pending = nil, nil
@@ -1141,22 +1160,16 @@ function M.step(self, context, status, busy, has_request, scheduler)
             local wear = check_wear(self, context, now)
             if wear then return wear end
         end
-        local clean_first
-        if observed and context.agent_maintenance and not busy and not has_request
-            and not self.suppress and not self.trade_error then
-            local op = manuals.plan(self, context, self.stock)
-            -- 仅当消耗栏这次确实能先清时延后付费；本轮清理无效时仍允许原有扩格策略。
-            clean_first = op and op.kind == "expand" and self.stock.consume_cleanup
-                and self.stock.consume_cleanup ~= self.last_cleanup
-            if op and not clean_first and not M.remote_active(self.root) then
-                self.job = {kind = op.kind, auto = true}
-                return handoff(self, context, op)
-            end
+        -- 仅当消耗栏这次确实能先清时延后付费；本轮清理无效时仍允许原有扩格策略。
+        local clean_first = op and self.stock.consume_cleanup and self.stock.consume_cleanup ~= self.last_cleanup
+        if op and not clean_first then
+            self.job = {kind = op.kind, auto = true}
+            return handoff(self, context, op)
         end
         if self.suppress then
             self.suppress, self.last_shortage = nil, self.shortage
         elseif not self.trade_error and M.can_supply(self) and not busy and not game.world.dead
-            and game.character.hp ~= 0 and (clean_first or self.shortage and self.shortage ~= self.last_shortage
+            and game.character.hp ~= 0 and (clean_first or needs_supply
                 and ((self.stock.mesos or 0) > 0 or self.stock.pressure
                     or config.enabled(self.root, "restock") and supply_manuals(self, context)))
             and not (game.dialog and game.dialog.dialog_open) and not (game.shop and game.shop.open) then
