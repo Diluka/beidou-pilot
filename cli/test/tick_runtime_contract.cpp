@@ -2487,13 +2487,14 @@ void IdleFacts() {
     Start(runtime, "idle", Source(R"lua(
 function main(c)
   local p=c.game.player; local idle=c.game.character.action_idle
+  local gate=c.game.character.drop_gate_open
   if c.tick.index==1 then
-    assert(idle==nil and p.status().busy==nil)
+    assert(gate==nil and idle==nil and p.status().busy==nil)
     assert(p.attack())
     local s=p.status(); assert(s.input_action=='attack' and s.action==nil and s.busy==nil)
-  elseif c.tick.index==2 then assert(idle==true and p.status().busy==false)
+  elseif c.tick.index==2 then assert(idle==true and gate==false and p.status().busy==false)
   elseif c.tick.index==3 then
-    assert(idle==false and p.status().busy==true and p.status().action==nil)
+    assert(idle==false and gate==true and p.status().busy==true and p.status().action==nil)
     assert(p.skill(1001004))
     local s=p.status(); assert(s.input_action=='skill' and s.input_skill_id==1001004)
     assert(p.skill(nil)); s=p.status(); assert(s.input_action==nil and s.input_skill_id==nil and s.busy==true)
@@ -2505,8 +2506,10 @@ end
 )lua"));
     Step(native, runtime);
     native.state.actionIdle = Fact::True;
+    native.state.dropGateOpen = Fact::False;
     Step(native, runtime);
     native.state.actionIdle = Fact::False;
+    native.state.dropGateOpen = Fact::True;
     Step(native, runtime);
     native.state.actionIdle = Fact::Unknown;
     Step(native, runtime);

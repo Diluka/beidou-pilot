@@ -1382,8 +1382,9 @@ MapleControl::State CaptureState(NativeContext& native, bool retainTrajectoryTar
             if (magicOriginFieldVerified && ReadAt(native.user + 0x1F30, magicOrigin))
                 state.character.magicOriginIsCaster =
                     magicOrigin == 0 ? MapleControl::Fact::True : MapleControl::Fact::False;
-            static const bool v17AttackProfile = NativeAutoApExecutableMatches() == NativeAutoApHash::Match;
-            if (v17AttackProfile) {
+            static const bool v17 = NativeAutoApExecutableMatches() == NativeAutoApHash::Match;
+            if (v17) {
+                state.dropGateOpen = BeiDouBridge::NativeDropAction::ReadGate(native.user, ReadAt<std::uint32_t>);
                 const auto profile = BeiDouBridge::NativeWeaponAttackProfile::Capture(
                     native.user, [](std::uintptr_t address, auto& output) { return ReadAt(address, output); });
                 if (profile.known)
@@ -3523,20 +3524,27 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
         const auto request = nativeDropAdmission;
         const auto& source = request.source;
         const char* reason = nullptr;
+        std::uint32_t user = 0;
         if (NativeAutoApExecutableMatches() != NativeAutoApHash::Match || NativeEquipFingerprintMismatch())
             reason = "drop_client_unsupported";
         else if (!NativeObservation::DropAllowed(sceneDataRoot, source))
             reason = "drop_item_restricted_or_unknown";
+        else if (!ReadAt(0x00BEBF98, user) || !user || user != transactionIdentity.native.user)
+            reason = "transaction_identity_changed";
         else {
+            // The Lua observation may predate key release. Don't call the modal gate while busy.
+            const auto open = BeiDouBridge::NativeDropAction::ReadGate(user, ReadAt<std::uint32_t>);
             const auto gate = reinterpret_cast<int(__stdcall*)(int)>(0x004F5697);
-            const bool allowed = gate(1) != 0;
+            const bool allowed = open == MapleControl::Fact::True && gate(1) != 0;
             if (!current()) return false;
             MapleControl::State live;
             const bool sameIdentity = allowed && TickTransactionIdentityMatches(&live);
             if (!current()) return false;
             std::uint32_t context = 0, character = 0;
             std::uint64_t serial = 0;
-            if (!allowed)
+            if (open == MapleControl::Fact::Unknown)
+                reason = "drop_gate_unavailable";
+            else if (!allowed)
                 reason = "drop_native_gate_closed";
             else if (!sameIdentity || !ReadAt(0x00BE7918, context) || !context || !ReadAt(context + 0x20B8, character)
                      || character != currentNative.stats)

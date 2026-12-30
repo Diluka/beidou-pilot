@@ -5,6 +5,7 @@ local M = {
     level_ready = "废都等级符合要求，我准备好了。",
     leading = "这局废都我来自动带队，大家按题收券。",
     ready = "优惠券收齐了，我继续帮忙。",
+    coupon_stopped = "我退券时停了，还没换证。请检查弹窗和背包，别重复丢券。",
     delivered = "通行证已经由队长捡起。",
 }
 local fixed = {}

@@ -11,6 +11,29 @@ int main(int argc, char** argv) {
     using MapleControl::Fact;
     assert(argc == 2);
     const std::string root = argv[1];
+    std::uint32_t busy = 1, pose = 4;
+    const auto read = [&](std::uintptr_t address, std::uint32_t& value) {
+        if (address == 0x156C)
+            value = busy;
+        else if (address == 0x1570)
+            value = pose;
+        else
+            return false;
+        return true;
+    };
+    assert(ReadGate(0, read) == Fact::Unknown && ReadGate(0x2000, read) == Fact::Unknown);
+    assert(ReadGate(0x1000, read) == Fact::False);
+    busy = 0;
+    assert(ReadGate(0x1000, read) == Fact::True);
+    for (auto direction : {0u, 1u}) {
+        pose = 0x12 | direction;
+        assert(ReadGate(0x1000, read) == Fact::False);
+        pose = 4 | direction;
+        assert(ReadGate(0x1000, read) == Fact::True);
+    }
+    busy = UINT32_MAX; // Signed comparison in the original gate.
+    assert(ReadGate(0x1000, read) == Fact::True);
+
     const Item pass{4, 2, 4001008, 1, true, 304};
     const Item potion{2, 2, 2000002, 8, true, 305};
     assert(NativeObservation::DropAllowed(root, pass));

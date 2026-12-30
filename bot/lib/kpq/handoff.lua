@@ -74,6 +74,7 @@ local function give(ctx, s, q, id)
         return
     end
     if now - s.still < 0.25 then return end
+    if not c.drop_gate_open then return end
     local source, others = inventory(g.inventory.items)
     if not source or not source.drop_ref or source.quantity ~= q.passes or not source.slot or source.slot <= 0 then
         return "failed", "handoff_source"
@@ -194,12 +195,17 @@ local function step(ctx, s, q)
         end
     end
     if q.bot_leader and q.gathered[q.leader] == nil then return end
+    -- 玩家带首关，每人独立换一张。排在后面的人还没换证，不影响前面的人交给队长。
+    local individual = map == 103000800 and not q.bot_leader and not q.is_leader
     local total = q.bot_leader and q.gathered[q.leader] or 0
     for _, id in ipairs(q.crew) do
         local n = q.gathered[id]
-        if not n then return end
-        if not math.tointeger(n) or n < 0 or (map == 103000800 and n ~= 1) then return "failed", "handoff_count" end
-        total = total + n
+        if n == nil then
+            if not individual then return end
+        else
+            if not math.tointeger(n) or n < 0 or (map == 103000800 and n ~= 1) then return "failed", "handoff_count" end
+            total = total + n
+        end
     end
     local target = map == 103000800 and #q.crew or 10
     if total > target or (q.bot_leader and total ~= target) then return "failed", "handoff_count" end
@@ -223,7 +229,12 @@ local function step(ctx, s, q)
         if q.bot_leader and not s.invited then return end
         for _, other in ipairs(q.crew) do
             if other == id then break end
-            if q.gathered[other] > 0 and not q.received[other] then return end
+            -- 只有明确因退券停手且未报持证的前人可以让过。沉默或等得久都不是收据。
+            if not q.gathered[other] then
+                if not q.coupon_stopped[other] then return end
+            elseif q.gathered[other] > 0 and not q.received[other] then
+                return
+            end
         end
         local leader = q.players[q.leader]
         if not leader or math.abs(leader.y - c.y) >= 12 or math.abs(leader.x - c.x) > 90 then

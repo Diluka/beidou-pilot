@@ -40,6 +40,7 @@ local function fixture(id, map, counts, bot)
         received = {},
         pickups = {},
         gathered = counts,
+        coupon_stopped = {},
         passes = counts[id],
     }
     if counts[52] then q.crew[3] = 52 end
@@ -47,6 +48,7 @@ local function fixture(id, map, counts, bot)
         q.players[cid] =
             { name = "角色" .. cid, id = cid, hp = 600, x = 500, y = 120, on_ground = true, action_idle = true }
     end
+    q.players[id].drop_gate_open = true
     function q.say(text) f.lines[#f.lines + 1] = text end
     local items = { { inventory_type = 2, slot = 3, item_id = 2000002, quantity = 17 } }
     if q.passes > 0 then
@@ -94,6 +96,45 @@ do
     assert(f.lines[1]:find("通行证") and not parse(f.lines[1]))
     f.q.all, f.q.gathered[27] = true, 1
     f.send()
+end
+
+-- 实机四人都在图里，最后一人退券出错，没有换证。前两人仍逐一交，不能当作已交了三张。
+do
+    local counts = { [3] = 1, [27] = 1 }
+    local a, b = fixture(3, first, counts), fixture(27, first, counts)
+    for _, f in ipairs({ a, b }) do
+        f.q.crew[3] = 52
+        f.q.players[52].x = -594
+        f.q.players[captain].x = 327
+    end
+    assert(not a.tick() and not a.tick() and #a.lines == 1 and a.lines[1]:find("克鲁特"))
+    assert(not b.tick() and not b.tick() and #b.lines == 0 and b.drops == 0)
+    a.q.players[captain].x, b.q.players[captain].x = 500, 500
+    a.send()
+    a.g.scene.drops = { object(22, true) }
+    a.debit()
+    assert(not a.tick() and not b.tick() and not b.tick() and b.drops == 0)
+    a.pick(22)
+    assert(a.tick() == "delivered")
+    b.q.received[3] = true
+    b.send()
+    assert(not b.q.gathered[52] and not b.q.received[52])
+end
+
+-- 前一人只是晚到不能抢交。只有明确退券停手且未报持证才可让过；已有持证报告仍等实收。
+do
+    local f = fixture(27, first, { [27] = 1 })
+    assert(not f.tick() and not f.tick(60) and f.drops == 0)
+    f.q.coupon_stopped[3] = true
+    f.send()
+    local waiting = fixture(27, first, { [3] = 1, [27] = 1 })
+    waiting.q.coupon_stopped[3] = true
+    assert(not waiting.tick() and not waiting.tick(60) and waiting.drops == 0)
+    for _, other in ipairs({ fixture(3, last, { [3] = 1 }), fixture(3, first, { [3] = 1, [16] = 0 }, true) }) do
+        other.q.coupon_stopped[27] = true
+        other.q.messages = { { id = captain, signal = parse("角色3，请把通行证交给我。") } }
+        assert(not other.tick() and not other.tick(60) and other.drops == 0)
+    end
 end
 
 -- 玩家带队：不读队长背包；靠近并稳住才交，按发言者逐个放行。
@@ -198,6 +239,8 @@ for _, change in ipairs({
     function(f) f.q.all = false end,
     function(f) f.q.passes = nil end,
     function(f) f.g.character.on_ground = false end,
+    function(f) f.g.character.drop_gate_open = false end,
+    function(f) f.g.character.drop_gate_open = nil end,
     function(f) f.g.scene.drops_complete = false end,
     function(f) f.g.scene.drops = { object(12, true) } end,
     function(f) f.g.inventory.items[2].drop_ref = nil end,
