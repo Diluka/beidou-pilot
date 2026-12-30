@@ -135,7 +135,7 @@ for _, sample in ipairs(questions) do
     assert(not e.step() and e.dir == "right" and e.talks == 1)
     e.c.x = 545
     assert(not e.page(success, true))
-    assert(e.step() == "gathered" and e.talks == 2 and e.replies == 2)
+    assert(e.step() == "gathered" and e.talks == 2 and e.replies == 2 and not e.state.dialog)
 end
 
 -- 领题后就报数。即使别处一直有券，捡到券也不推迟下一次报告。
@@ -306,6 +306,27 @@ e.dispatched(15); e.stock(1, 29)
 assert(not e.step() and e.stopped and not e.q.collected)
 assert(not e.step() and e.q.collected and #e.drops == 1)
 
+-- 同局恢复实测：从 3/35 收到 33 张时正挂中绳，脚下没有地面和速度样本。
+-- 不应松开全部方向挂在原地，也不能在离绳前宣告已收齐或发起丢物。
+e = setup()
+assert(not e.page(questions[2][1]))
+e.stock(3, 33)
+e.c.x, e.c.y, e.c.on_ground, e.c.on_rope, e.c.physics = -437, -353, false, true, nil
+e.state.grab = true
+assert(not e.step() and e.dir == "right" and e.jump and not e.state.grab)
+assert(e.q.phase == "share_coupons" and not e.q.collected and #e.drops == 0)
+e.c.on_rope = false
+assert(not e.step(.2) and e.dir == "right" and not e.jump and not e.q.collected)
+assert(not e.step(.4) and not e.dir and #e.drops == 0)
+e.c.on_ground, e.c.physics, e.c.drop_gate_open = true, {velocity = {x = 0}}, false
+e.c.x, e.c.y = -286, 101
+assert(not e.step(2) and #e.drops == 0)
+e.c.drop_gate_open = true
+assert(not e.step() and #e.drops == 1 and e.drops[1].count == 1 and e.drops[1].ref == "next")
+e.dispatched(15); e.stock(3, 32)
+assert(not e.step() and e.stopped and not e.q.collected)
+assert(not e.step() and e.q.collected and #e.drops == 1)
+
 -- 跨栈时先确认整栈出包，再按最新槽位丢另一栈的一部分。
 e = setup()
 assert(not e.page(questions[1][1]))
@@ -322,10 +343,43 @@ e.stock(0, 10); e.dispatched(15)
 assert(not e.step() and e.stopped)
 assert(not e.step() and e.q.collected and not e.pick and #e.drops == 2)
 
--- 拒绝、未确认、他人回执、总数或源槽不符都不补丢，也不宣告收齐。
-for _, result in ipairs({"reject", "missing", "foreign", "count", "slot"}) do
+-- 原版提示阻塞超过 6 秒，不能结束会话或撤销仍在执行的事务。关窗且确认没有调用丢物后，
+-- 等待重新允许操作，再按新背包选槽，不复用旧意图。
+for _, reason in ipairs({"drop_gate_interrupted", "drop_native_gate_closed"}) do
+    e = take(4, 24, 2)
+    local tx = e.ctx.game.player.status().slots.transaction
+    tx.input_action, tx.session_id, tx.feedback_session_id = "drop_item", 15, 15
+    tx.reason, tx.dispatched, tx.effect = "native_input_held", false, "unknown"
+    e.ctx.tick.control_release_pending = true
+    local lines = #e.messages
+    assert(not e.step(7) and not e.stopped and e.q.phase == "wait_coupon_result")
+    assert(not e.step(150) and not e.stopped and #e.messages == lines + 1 and #e.drops == 1)
+    e.ctx.tick.control_release_pending, e.c.drop_gate_open = false, false
+    e.reject(reason)
+    assert(not e.step() and e.stopped and not e.state.sharing)
+    assert(not e.step(2) and #e.drops == 1 and not e.q.collected)
+    e.stock(1, 26)
+    e.c.drop_gate_open = true
+    assert(not e.step() and #e.drops == 2 and e.drops[2].ref == "next" and e.drops[2].count == 2)
+    e.dispatched(15); e.stock(1, 24)
+    assert(not e.step() and e.stopped and not e.state.sharing)
+    assert(not e.step() and e.q.collected and e.q.phase == "assist" and e.talks == 1)
+end
+
+-- 已派发的一笔即使迟到，也只能核对这一笔的真实扣减。等待期间不再占用自保输入。
+e = take(1, 9, 10)
+e.dispatched(15)
+assert(not e.step(7) and e.stopped and e.q.phase == "wait_coupon_result")
+assert(not e.step(30) and #e.drops == 1 and not e.q.collected)
+e.stock(10)
+assert(not e.step() and e.stopped and not e.state.sharing)
+assert(not e.step() and e.q.collected and #e.drops == 1)
+
+-- 拒绝、失去回执、他人回执、总数或源槽不符都不补丢，也不宣告收齐。
+for _, result in ipairs({"reject", "lost", "foreign", "count", "slot"}) do
     e = take(1, 9, 10)
     if result == "reject" then e.reject("drop_source_changed")
+    elseif result == "lost" then e.reject("drop_gate_interrupted"); e.ctx.game.player.status().slots.transaction.feedback_session_id = 27
     elseif result == "foreign" then e.dispatched(22); e.stock(10)
     else
         e.dispatched(15)

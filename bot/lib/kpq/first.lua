@@ -29,7 +29,10 @@ local function dialog(ctx, s, q)
     local p, now = ctx.game.player, ctx.tick.time
     q.phase = s.dialog
     if s.dialog == "confirm_pass" then
-        if q.coupons == 0 and q.passes == 1 then return "gathered" end
+        if q.coupons == 0 and q.passes == 1 then
+            s.dialog = nil
+            return "gathered"
+        end
         if now - s.closed > 5 then return fail(p, "pass_not_confirmed") end
         return
     end
@@ -99,17 +102,30 @@ local function share(ctx, s, q, vx)
     local pending = s.sharing
     if pending then
         local tx = p.status().slots.transaction
-        if tx.feedback_session_id == ctx.tick.script_id then
-            if tx.effect == "rejected" and not tx.dispatched then return fail(p, tx.reason) end
-            if tx.dispatched and tx.input_action == "drop_item" and tx.session_id == ctx.tick.script_id then
-                pending.sent = true
+        local mine = tx.feedback_session_id == ctx.tick.script_id
+        local current = mine and tx.input_action == "drop_item" and tx.session_id == ctx.tick.script_id
+        if not pending.sent and mine and tx.effect == "rejected" and tx.dispatched == false then
+            -- 原版明确在移动物品之前退出。关窗、放键或背包没变本身都不能作为拒绝回执。
+            if tx.reason == "drop_gate_interrupted" or tx.reason == "drop_native_gate_closed" then
+                p.stop("owned")
+                s.sharing, s.next_share = nil, now + 1
+                return
             end
+            return fail(p, tx.reason)
         end
+        if current and tx.dispatched then pending.sent = true end
         if not pending.sent or not q.coupons or q.coupons == pending.before then
             if now - pending.start > 6 then
-                ctx.game.log(("废都退券未确认 已派发%s 原数%d 退%d 现数%s 反馈%s"):format(
-                    pending.sent == true, pending.before, pending.count, q.coupons, tx.reason))
-                return fail(p, "coupon_drop_unconfirmed")
+                if not pending.sent and not current then return fail(p, "coupon_drop_unconfirmed") end
+                q.phase = "wait_coupon_result"
+                if not pending.warned then
+                    pending.warned = true
+                    q.say("我在等退券结果，请检查弹窗，别重复丢券。")
+                    ctx.game.log(("废都等待退券 已派发%s 原数%d 退%d 现数%s 反馈%s"):format(
+                        pending.sent == true, pending.before, pending.count, q.coupons, tx.reason))
+                end
+                -- 已派发可让出输入等扣减；门禁尚未返回时必须保留原意图才能收到确切结果。
+                if pending.sent and current then p.stop("owned") end
             end
             return
         end
@@ -190,13 +206,11 @@ function M.step(ctx, s, q)
     local asking = not q.is_leader and not s.goal
     -- 第一次整叠补券仍立即分余量。助攻途中宠物又捡到券时，不在战场上打断助攻反复丢物。
     local assisting = q.collected or q.is_leader
-    if not asking and q.coupons > (s.goal or 0) and (not assisting or c.on_ground and y >= 70) then
-        return share(ctx, s, q, vx)
-    end
+    local sharing = not asking and q.coupons > (s.goal or 0) and (not assisting or c.on_ground and y >= 70)
     local need = s.goal and q.coupons < s.goal
-    if s.goal and not need then q.collected = true end
+    if s.goal and q.coupons == s.goal then q.collected = true end
     if (q.returning or q.collected) and (asking or need) then return fail(p, "missing_coupons") end
-    q.phase = asking and "question" or q.returning and "return" or need and "collect" or "assist"
+    q.phase = sharing and "share_coupons" or asking and "question" or q.returning and "return" or need and "collect" or "assist"
 
     local bottom, assigned
     if need then
@@ -231,6 +245,12 @@ function M.step(ctx, s, q)
         p.move(s.side)
         p.jump(now < s.leap - 0.3)
         return
+    end
+    -- 挂绳时没有地面或速度读数，原地等待不会落地。沿用回程的离绳动作，落稳后再选槽。
+    if sharing then
+        s.grab = nil
+        if c.on_rope then return leap("right") end
+        return share(ctx, s, q, vx)
     end
     if asking or q.returning or bottom then
         s.grab = nil

@@ -280,6 +280,23 @@ for _, change in ipairs({
 end
 
 do
+    local blocked = member()
+    blocked.send()
+    blocked.tx.dispatched, blocked.tx.effect = false, "unknown"
+    assert(not blocked.tick(50) and not blocked.stopped and blocked.drops == 1)
+    blocked.tx.effect, blocked.tx.reason = "rejected", "drop_gate_interrupted"
+    assert(not blocked.tick() and blocked.stopped and not blocked.state.turn)
+    blocked.g.character.drop_gate_open = false
+    assert(not blocked.tick() and not blocked.tick() and blocked.drops == 1)
+    blocked.g.character.drop_gate_open = true
+    assert(not blocked.tick() and blocked.drops == 2)
+    blocked.tx = { input_action = "drop_item", feedback_session_id = "mine", session_id = "mine", dispatched = true }
+    blocked.debit()
+    blocked.g.scene.drops = { object(33, true) }
+    assert(not blocked.tick())
+    blocked.pick(33)
+    assert(blocked.tick() == "delivered" and blocked.drops == 2)
+
     local rejected = member()
     rejected.send()
     rejected.tx = { effect = "rejected", feedback_session_id = "mine", dispatched = false, reason = "busy" }

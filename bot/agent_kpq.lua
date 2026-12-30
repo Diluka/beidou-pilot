@@ -9,11 +9,13 @@ local function main(ctx)
     local lease = ctx.shared.read("agent.kpq")
     if not lease or not ctx.game.world.ready then
         ctx.game.player.stop("owned")
-        return true
+        return true, s.last_progress
     end
     if lease.session_id ~= s.controller or not lease.value or lease.value.worker ~= ctx.tick.script_id then
         return "done", "kpq_cancelled"
     end
     local hold = ctx.shared.read(protocol.CONDITION_TOPIC)
-    return run.step(ctx, s, lease.value, hold and hold.value == true)
+    local status, value = run.step(ctx, s, lease.value, hold and hold.value == true)
+    if status == true then s.last_progress = value end
+    return status, value
 end

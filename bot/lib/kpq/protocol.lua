@@ -5,6 +5,7 @@ local M = {
     level_ready = "废都等级符合要求，我准备好了。",
     leading = "这局废都我来自动带队，大家按题收券。",
     ready = "优惠券收齐了，我继续帮忙。",
+    resume = "我已恢复组队任务，请同步一下本关进度。",
     coupon_stopped = "我退券时停了，还没换证。请检查弹窗和背包，别重复丢券。",
     delivered = "通行证已经由队长捡起。",
 }
@@ -17,15 +18,19 @@ local function pattern(template)
 end
 
 M.gather = "我已到克鲁特身边，带了%d张通行证。"
+M.handed = "我交的%d张通行证，队长已捡。"
 M.invite = "%s，请把通行证交给我。"
 M.landed = "通行证已落地，队长请捡第%d号物品。"
 M.wrong = "废都第%d次检查，%s不对，换一组。"
 local gather, invite, landed, wrong = pattern(M.gather), pattern(M.invite), pattern(M.landed), pattern(M.wrong)
+local handed = pattern(M.handed)
 
 function M.parse(text)
     if fixed[text] then return { kind = fixed[text] } end
     local count = tonumber(text:match(gather))
     if count and count <= 10 then return { kind = "gather", count = count } end
+    count = tonumber(text:match(handed))
+    if count and count > 0 and count <= 10 then return { kind = "handed", count = count } end
     local name = text:match(invite)
     if name then return { kind = "invite", name = name } end
     local object = tonumber(text:match(landed))

@@ -165,6 +165,19 @@ local function observe(ctx, s, q)
             turn.picked = true
         end
     end
+    if not q.is_leader and not turn.sent and not turn.object then
+        local tx = g.player.status().slots.transaction
+        if tx.feedback_session_id == ctx.tick.script_id and tx.dispatched == false then
+            if tx.effect == "rejected" and (tx.reason == "drop_gate_interrupted" or tx.reason == "drop_native_gate_closed") then
+                g.player.stop("owned")
+                s.turn, s.still = nil, nil
+                return
+            end
+            if tx.session_id == ctx.tick.script_id and tx.input_action == "drop_item" and tx.effect == "unknown" then
+                return
+            end
+        end
+    end
     if ctx.tick.time - turn.started > 45 then return "failed", "handoff_unconfirmed" end
     if q.is_leader then return incoming(ctx, s, q, turn, drop) end
     return outgoing(ctx, turn, q)
