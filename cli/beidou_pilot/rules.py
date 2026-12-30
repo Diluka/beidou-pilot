@@ -6,6 +6,15 @@ from .backend import JsonObject
 FIRST_JOB_LEVELS = {"magician": 8, "warrior": 10, "bowman": 10, "thief": 10, "pirate": 10}
 
 
+def skill_jobs(job: int) -> set[int]:
+    """当前职业、已走过的转职分支及该阵营的初心者。"""
+    root = job // 1000 * 1000 if job >= 1000 else 0
+    allowed = {root, job // 100 * 100}
+    if job % 100:
+        allowed.update(range(job // 10 * 10, job + 1))
+    return allowed
+
+
 def advancement(character: JsonObject) -> JsonObject | None:
     job, level = int(character["job"]), int(character["level"])
     if job == 0:

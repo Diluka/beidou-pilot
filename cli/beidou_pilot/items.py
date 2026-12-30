@@ -78,6 +78,6 @@ def equip(backend: Backend, item_id: int) -> JsonObject:
     if wearing is None:
         raise ClientError("equip_not_confirmed", "双击后未在已装备负槽位确认该物品。",
                           {"item_id": item_id, "bag_slot": slot,
-                           "requirements": Catalog(backend.root).item(item_id)["requirements"]})
+                           "requirements": Catalog(backend.root).equipment_requirements(item_id)})
     return {"item_id": item_id, "equipped": True, "changed": True,
             "bag_slot": slot, "slot": wearing["slot"]}

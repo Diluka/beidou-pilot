@@ -63,6 +63,11 @@ local supply, equipment, etc = table.unpack(extended.shops)
 assert(supply.accepts[1] and supply.accepts[2] and supply.accepts[4] and not supply.accepts[3])
 assert(#equipment.items == 0 and not next(equipment.accepts) and equipment.equipment[1] == 1322007)
 assert(etc.accepts[4] and not etc.accepts[1] and #etc.equipment == 0)
+-- 本角色不需要另一类弹药的物品表。充值资格本身不增加可买商品或收购授权。
+local recharge_only = assert(read(projection:gsub("22\t0\t4\n", "22\t0\t8\n") .. extra)).shops[3]
+assert(recharge_only.recharge and not next(recharge_only.accepts) and #recharge_only.items == 0)
+local both = assert(read(projection:gsub("22\t0\t4\n", "22\t0\t12\n") .. extra)).shops[3]
+assert(both.recharge and both.accepts[4] and not both.accepts[2])
 local c = extended.commerce
 assert(not c.blocked and c.reserved[fingerprint] and c.item_ids[1322007] and c.item_ids[4000009])
 assert(c.max_count == 42 and c.max_proceeds == 4294967295 and c.equipment_max_cost == 1000
@@ -83,7 +88,7 @@ local blocked = assert(read(projection .. "legacy_cleanup_pending\t100\t100000\t
 assert(blocked.commerce.blocked == "legacy_cleanup_pending" and blocked.items[1].item_id == 2120000)
 
 for _, invalid in ipairs({
-    projection, projection .. extra .. "junk\n", projection:gsub("2120000\t7\n", "2120000\t8\n") .. extra,
+    projection, projection .. extra .. "junk\n", projection:gsub("2120000\t7\n", "2120000\t16\n") .. extra,
     projection:gsub("1322007", "2000001") .. extra, projection .. extra:gsub("hp=150", "hp=1e3"),
     projection .. extra:gsub("other=1", "bad=1"), projection .. extra:gsub("4294967295", "4294967296"),
     projection .. extra:gsub(fingerprint, "123"), projection .. extra:gsub("4000011", "4000009"),

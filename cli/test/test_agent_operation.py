@@ -103,7 +103,7 @@ class AgentOperationCase(unittest.TestCase):
         lease = json.loads(self.supervisor.control_lease_path.read_text())
         self.assertEqual(lease["token"], os.environ[TOKEN_ENV])
         self.assertEqual("7", os.environ[CHARACTER_ENV])
-        if args in (["shop", "read"], ["shop", "read", "--include-recharges"]):
+        if args in (["shop", "read", "--no-names"], ["shop", "read", "--no-names", "--include-recharges"]):
             return {"ok": True, "data": self.shop}
         if args == ["script", "start"]:
             if idle := os.environ.get("BEIDOU_HANDOFF_IDLE"):
@@ -363,11 +363,11 @@ class AgentOperationTest(AgentOperationCase):
         self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
         self.response["data"] = {"closed": True}
         self.after["scene_generation"] = 7
-        stale = [["shop", "read"], ["bridge", "status"]]
+        stale = [["shop", "read", "--no-names"], ["bridge", "status"]]
         self.supervisor.sleep = lambda _: None
 
         def observe(args, timeout):
-            if stale and args == stale[0] and (args == ["shop", "read"] or self.actions):
+            if stale and args == stale[0] and (args[0] == "shop" or self.actions):
                 stale.pop(0)
                 return {"ok": False, "error": {"code": "stale_bridge_state"}}
             return self.run_cli(args, timeout)
@@ -410,7 +410,7 @@ class AgentOperationTest(AgentOperationCase):
         tokens = set()
 
         def observe(args, timeout):
-            if args in (["bridge", "status"], ["shop", "read", "--include-recharges"]):
+            if args in (["bridge", "status"], ["shop", "read", "--no-names", "--include-recharges"]):
                 tokens.add(os.environ[TOKEN_ENV])
                 key = (args[0], len(self.actions))
                 seen.append(key)

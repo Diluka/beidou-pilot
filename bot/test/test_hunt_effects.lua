@@ -161,7 +161,7 @@ e = setup()
 e.task.skill_id = claw
 e.step(claw)
 e = setup()
-e.character.job, e.character.skills["2301002"] = 221, nil
+e.character.skills["2301002"] = nil
 e.step(claw)
 
 -- 六人同场，近处队友姿态未知，不应连框外四人也扣掉。满血、缺报都不是腾出名额的依据。

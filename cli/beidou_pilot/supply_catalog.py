@@ -18,54 +18,81 @@ from .resources import load_resources
 FOOD_ID = 2120000
 RETURN_SCROLL = 2030000
 MEDICINE_GROUPS = (200, 201, 202)
+FIXED_ITEMS = {203: RETURN_SCROLL, 212: FOOD_ID}
+RECHARGE_BASES = frozenset((2070000, 2330000))
 
 
-def _items(game_data: Path, consumables: list[str] | None) -> dict[int, tuple[int, ...]]:
-    # 只打开补给涉及的分组；保留商店不卖、角色可能已经持有的药和待充值的组。
+def _ammo_groups(job: int | None, weapon_id: int | None) -> tuple[int, ...]:
+    # 自动换装只换同类武器，且不在魔法手套和普通拳套之间切换。缺少武器事实时才按职业放宽。
+    if weapon_id:
+        category = weapon_id // 10000
+        if weapon_id == 1472063 or category in (145, 146):
+            return (206,)
+        if category == 147:
+            return (207,)
+        if category == 149:
+            return (233,)
+        return ()
+    family = job // 100 if job is not None else None
+    if family in (3, 13):
+        return (206,)
+    if family in (4, 14):
+        return (206, 207)
+    if family in (5, 15):
+        return (233,)
+    if family in (1, 2, 11, 12, 21):
+        return ()
+    return (206, 207, 233)
+
+
+def _items(
+    image: ImgDirectory, group: int, consumables: list[str] | None, allowed: frozenset[int]
+) -> dict[int, tuple[int, ...]]:
+    # 药和弹药保留后续拾取的候选；卷和宠物食品只请求固定编号的 info。
+    fixed = FIXED_ITEMS.get(group)
+    names = (f"{fixed:08d}",) if fixed else image.child_names(())
     items = {}
-    for group in (*MEDICINE_GROUPS, 203, 206, 207, 212, 233):
-        path = game_data / f"Item/Consume/{group:04d}.img"
-        if not path.is_file():
+    for name in names:
+        if len(name) != 8 or not name.isdecimal():
             continue
-        tree, _ = ImgDirectory(path, single_file=True).read_tree((), canvases="none")
-        if tree is None:
+        item_id = int(name)
+        if item_id // 10000 != group:
             continue
-        for node in tree:
-            name = node.get("name", "")
-            if len(name) != 8 or not name.isdecimal():
-                continue
-            item_id = int(name)
-            if item_id // 10000 != group or (group in (203, 212) and item_id not in (RETURN_SCROLL, FOOD_ID)):
-                continue
-            info_node = node.find("./imgdir[@name='info']")
-            if info_node is None:
+        recovery = [0, 0, 0, 0]
+        mixed = False
+        if group in MEDICINE_GROUPS:
+            node, _ = image.read_tree((name,), canvases="none", children=("info", "spec"))
+            if node is None or (info_node := node.find("./imgdir[@name='info']")) is None:
                 continue
             info = _properties(info_node)
-            if group in MEDICINE_GROUPS:
-                spec = _properties(node.find("./imgdir[@name='spec']"))
-                if consumables is not None and info:
-                    consumables.append(commerce_catalog.consumable(item_id, info, spec))
-            # tools/BOT_SUPPLY.md：普通消费品缺省 100；弹药不猜上限，飞镖和子弹只给基础值。
-            stack = info.get("slotMax", 0 if group in (206, 207, 233) else 100)
-            level = info.get("reqLevel", 0)
-            if type(stack) is not int or stack <= 0 or type(level) is not int or level < 0:
+            spec = _properties(node.find("./imgdir[@name='spec']"))
+            if consumables is not None and info and (not allowed or item_id in allowed):
+                consumables.append(commerce_catalog.consumable(item_id, info, spec))
+            if info.get("quest") or info.get("mcType") or spec.get("consumeOnPickup") or spec.get("party"):
                 continue
-            recovery = [0, 0, 0, 0]
-            if group in MEDICINE_GROUPS:
-                if info.get("quest") or info.get("mcType") or spec.get("consumeOnPickup") or spec.get("party"):
-                    continue
-                recovery = [spec.get(key, 0) for key in ("hp", "mp", "hpR", "mpR")]
-                if not any(recovery) or any(type(value) is not int or value < 0 for value in recovery):
-                    continue
-            items[item_id] = (item_id, stack, level, *recovery)
-            if group in MEDICINE_GROUPS and spec.keys() - {"hp", "mp", "hpR", "mpR"}:
-                # 附带状态的恢复品不能在紧急用药时绕过强度比较。保留原补给清单。
-                items[item_id] += (1,)
-            if group in (207, 233):
-                # 价格属性来自物品本身，换一家店也无法补齐。仅投影事实，具体费用仍逐槽核验。
-                unit = info.get("unitPrice")
-                priced = type(unit) in (int, float) and 0 < unit <= 0x7FFFFFFF
-                items[item_id] += (int(priced),)
+            recovery = [spec.get(key, 0) for key in ("hp", "mp", "hpR", "mpR")]
+            if not any(recovery) or any(type(value) is not int or value < 0 for value in recovery):
+                continue
+            mixed = bool(spec.keys() - {"hp", "mp", "hpR", "mpR"})
+        else:
+            fields = ("slotMax", "reqLevel", "unitPrice") if group in (207, 233) else ("slotMax", "reqLevel")
+            info_node, _ = image.read_tree((name, "info"), canvases="none", children=fields)
+            if info_node is None or info_node.tag != "imgdir":
+                continue
+            info = _properties(info_node)
+        # 普通消费品缺省 100；弹药不猜上限，飞镖和子弹只给基础值。
+        stack = info.get("slotMax", 0 if group in (206, 207, 233) else 100)
+        level = info.get("reqLevel", 0)
+        if type(stack) is not int or stack <= 0 or type(level) is not int or level < 0:
+            continue
+        items[item_id] = (item_id, stack, level, *recovery)
+        if mixed:
+            # 附带状态的恢复品不能在紧急用药时绕过强度比较。保留原补给清单。
+            items[item_id] += (1,)
+        if group in (207, 233):
+            unit = info.get("unitPrice")
+            priced = type(unit) in (int, float) and 0 < unit <= 0x7FFFFFFF
+            items[item_id] += (int(priced),)
     return items
 
 
@@ -101,22 +128,49 @@ def _shops() -> list[Shop]:
     return shops
 
 
-def prepare(backend: Backend, path: Path) -> str | None:
+def prepare(backend: Backend, path: Path, *, job: int | None, weapon_id: int | None, maintenance: bool) -> str | None:
     """仅使用匹配服务版本的 Bot 共享货单。货单不可用时仍发布客户端物品供护理。"""
     try:
         game_data = load_resources(backend.root).game_data
-        directory = _shops()
-        commerce = commerce_catalog.settings(backend, directory)
+        directory = _shops() if maintenance else []
+        commerce = commerce_catalog.settings(backend, directory) if maintenance else commerce_catalog.Commerce()
         accepted = [sum(kind for kind in (1, 2, 4) if shop.accepts({kind})) for shop in directory]
         categories = 0
         for mask in accepted:
             categories |= mask
+        inventory_ids, equipped = (
+            commerce_catalog.inventory(backend, commerce, categories) if maintenance else (set(), None)
+        )
+        ammo = _ammo_groups(job, weapon_id or equipped) if maintenance else ()
+        groups = (*MEDICINE_GROUPS, *FIXED_ITEMS, *ammo) if maintenance else MEDICINE_GROUPS
         consumables: list[str] = []
-        items = _items(game_data, consumables if categories & 2 and not commerce.blocked else None)
+        sales = consumables if categories & 2 and not commerce.blocked else None
+        items = {}
+        incomplete = False
+        for group in groups:
+            source = game_data / f"Item/Consume/{group:04d}.img"
+            if not source.is_file():
+                if group not in MEDICINE_GROUPS:
+                    incomplete = True
+                continue
+            try:
+                image = ImgDirectory(source, single_file=True)
+            except ClientError as error:
+                if error.code != "metadata_unreadable":
+                    raise
+                # 本组不可用于计划和交易；报告降级，但保留其余分组的可用药品。
+                incomplete = True
+                continue
+            items.update(_items(image, group, sales, commerce.item_ids))
         if not items:
             raise ValueError("未找到客户端补给物品资料")
-        # 1/2 为原补给目录。3 追加商店收购掩码、授权商品，末尾是角色交易资料。
-        extended = bool(categories or commerce.equipment or commerce.blocked or commerce.reserved)
+        # 即使未加载另一类弹药，也不能漏掉只售该基础商品的充值店。bit 8 不授权购买或收购。
+        if 207 in ammo or 233 in ammo:
+            for index, shop in enumerate(directory):
+                basic = RECHARGE_BASES.intersection(shop.items or ())
+                if basic.isdisjoint(items) and any(item // 10000 not in ammo for item in basic):
+                    accepted[index] |= 8
+        extended = bool(any(accepted) or commerce.equipment or commerce.blocked or commerce.reserved)
         shops = []
         for shop, mask in zip(directory, accepted, strict=True):
             ids = sorted((shop.items or frozenset()).intersection(items))
@@ -130,8 +184,8 @@ def prepare(backend: Backend, path: Path) -> str | None:
             raise ValueError("补给目录数值越界")
         text = "".join("\t".join(map(str, row)) + "\n" for row in rows)
         if extended:
-            text += commerce_catalog.project(backend, game_data, commerce, categories, consumables)
+            text += commerce_catalog.project(game_data, commerce, categories, consumables, inventory_ids)
         atomic_write_text(path, text)
-        return None if shops else "supply_catalog_unavailable"
+        return "supply_catalog_unavailable" if incomplete or (maintenance and not shops) else None
     except (ClientError, OSError, ValueError) as error:
         raise ClientError("supply_catalog_unavailable", "补给静态目录不可用。", {"reason": str(error)}) from error

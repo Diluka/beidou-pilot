@@ -34,13 +34,12 @@ def range_hints(node: Element | None, *, summon: bool = False) -> dict:
 
 def inventory(skill_root: Path) -> dict:
     entries = sorted(path for path in skill_root.iterdir() if path.suffix == ".img" and path.is_file())
-    directory = ImgDirectory(skill_root)
     skills, unparsed_groups, unparsed_entries, other_images = [], [], [], []
     for path in entries:
         if not path.stem.isdecimal():
             other_images.append(path.name)
             continue
-        group, _ = directory.read_tree((path.name, "skill"), canvases="none")
+        group, _ = ImgDirectory(path, single_file=True).read_tree(("skill",), canvases="none", reference_root=skill_root)
         if group is None or group.tag != "imgdir":
             unparsed_groups.append(path.name)
             continue

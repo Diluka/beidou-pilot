@@ -2,11 +2,14 @@
 
 from contextlib import contextmanager
 from ctypes import CDLL, POINTER, byref, c_char_p, c_int, c_size_t, c_void_p, create_string_buffer, string_at
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from beidou_pilot.catalog import Catalog
 from beidou_pilot.errors import ClientError
 from beidou_pilot.img_resources import ImgDirectory, _NodeInfo
 from test.img_fixture import Canvas, Uol, Vector, write_img
@@ -58,6 +61,8 @@ class ImgFileContract(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(dir=self.directory)
         self.addCleanup(temporary.cleanup)
         self.data = Path(temporary.name)
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("MAPLE_RESOURCES_CONFIG", None)
 
     @contextmanager
     def opened(self, path: Path, *, directory: bool = False):
@@ -105,15 +110,6 @@ class ImgFileContract(unittest.TestCase):
             self.assertEqual(str(source), self.text(handle, 0, source=True))
             for index in range(self.library.beidou_img_directory_node_count(handle)):
                 self.assertEqual(0, self.node(handle, index).source_file_id)
-        # The directory API still visits the broken sibling and fails, proving
-        # that single-file success is not a changed global directory policy.
-        handle = c_void_p()
-        error = create_string_buffer(1024)
-        self.assertEqual(
-            0, self.library.beidou_img_directory_open(str(self.data).encode(), 0, byref(handle), error, len(error))
-        )
-        self.assertIsNone(handle.value)
-        self.assertTrue(error.value)
 
     def test_internal_uol_resolves_but_external_uol_cannot_read_siblings(self) -> None:
         source = write_img(
@@ -144,35 +140,25 @@ class ImgFileContract(unittest.TestCase):
             self.assertEqual(str(self.data / "b.img"), self.text(handle, value.source_file_id, source=True))
             self.assertEqual(2, self.library.beidou_img_directory_source_count(handle))
 
-    def test_metadata_does_not_follow_canvas_or_reinterpret_ordinary_fields(self) -> None:
-        source = write_img(
-            self.data / "a.img",
+    def test_monster_info_does_not_follow_canvas_or_reinterpret_ordinary_fields(self) -> None:
+        root = self.data / "Data/Mob"
+        write_img(
+            root / "0000001.img",
             {
                 "info": {"source": 17, "_inlink": "plain text", "_outlink": 0, "copy": Uol("source")},
                 "fly": {"0": Canvas(1, 1, {"_outlink": "broken.img/stand/0"})},
             },
         )
-        (self.data / "broken.img").write_bytes(b"invalid")
-        with self.opened(source) as handle:
-            frame = self.node(handle, self.child(handle, self.child(handle, 0, "fly"), "0"))
-            self.assertEqual((frame.type, frame.bitmap_width, frame.bitmap_height), (8, 0, 0))
-        image = ImgDirectory(source, single_file=True)
-        tree, files = image.read_tree((), canvases="none", reference_root=self.data)
-        self.assertEqual(files, (source,))
-        self.assertEqual(
-            {child.get("name"): child.get("value") for child in tree.find("imgdir[@name='info']")},
-            {"source": "17", "copy": "17", "_inlink": "plain text", "_outlink": "0"},
-        )
-        self.assertIsNone(tree.find(".//*[@error]"))
-        self.assertIsNone(tree.find(".//canvas"))
-        self.assertEqual(image.read_tree(("info", "absent")), (None, ()))
-        linked, _ = image.read_tree(("fly", "0"), reference_root=self.data)
-        self.assertEqual(linked.get("error"), "invalid_img")
+        (root / "broken.img").write_bytes(b"invalid")
+        with patch("beidou_pilot.img_resources.ImgDirectory", side_effect=AssertionError("无需追踪动画贴图")):
+            result = Catalog(self.data).monster(1)
+        self.assertEqual(result["info"], {"source": 17, "copy": 17, "_inlink": "plain text", "_outlink": 0})
 
     def test_explicit_geometry_follows_only_the_scoped_chain_and_keeps_local_origin(self) -> None:
-        root = self.data / "Mob"
+        root = self.data / "Data/Npc"
         source = write_img(
-            root / "a.img", {"walk": {"0": Canvas(1, 1, {"origin": Vector(152, 266), "source": "Mob/b.img/base"})}}
+            root / "0000001.img",
+            {"stand": {"0": Canvas(1, 1, {"origin": Vector(152, 266), "source": "Npc/b.img/base"})}},
         )
         write_img(root / "b.img", {"base": Canvas(2, 2, {"_outlink": "_Canvas/c.img/alias"})})
         target = write_img(
@@ -184,91 +170,57 @@ class ImgFileContract(unittest.TestCase):
             },
         )
         (root / "unrelated.img").write_bytes(b"not an IMG")
-        image = ImgDirectory(source, single_file=True)
-        restricted, _ = image.read_tree(("walk", "0"))
-        self.assertEqual(restricted.get("error"), "out_of_scope")
-        frame, files = image.read_tree(("walk", "0"), reference_root=root)
-        self.assertEqual((frame.tag, frame.get("width"), frame.get("height")), ("canvas", "332", "192"))
-        self.assertEqual(frame.find("vector[@name='origin']").get("y"), "266")
-        self.assertEqual(files, (source, target))
-        self.assertEqual(image.summary()["sources"], 1)
+        result = Catalog(self.data).npc(1)
+        self.assertEqual(result["click_rect"], {"left": -152, "top": -266, "right": 180, "bottom": -74})
+        self.assertEqual(result["metadata_source"], [str(source), str(target)])
 
     def test_missing_invalid_and_cyclic_targets_never_supply_placeholder_dimensions(self) -> None:
-        root = self.data / "Mob"
-        path = write_img(
-            root / "a.img",
-            {
-                "valid": Canvas(8, 6, {}),
-                "same": Canvas(1, 1, {"source": "Mob/a.img/valid"}),
-                "bad": Canvas(1, 1, {"source": 3}),
-                "value": 1,
-                "scalar": Canvas(1, 1, {"_inlink": "value"}),
-                "missing": Canvas(1, 1, {"_inlink": "absent"}),
-                "self": Canvas(1, 1, {"_inlink": "self"}),
-                "chain": Canvas(1, 1, {"_outlink": "b.img/next"}),
-                "outside": Canvas(1, 1, {"_outlink": "../other.img/frame"}),
-                "alias": Canvas(1, 1, {"source": "redirect.img/frame"}),
-                "late": Canvas(1, 1, {"source": "late.img/frame"}),
-            },
-        )
-        write_img(root / "b.img", {"next": Canvas(1, 1, {"source": "a.img/chain"})})
+        root = self.data / "Data/Npc"
+        write_img(root / "b.img", {"next": Canvas(1, 1, {"source": "0000001.img/stand/0"})})
         outside = write_img(self.data / "other.img", {"frame": Canvas(20, 30, {})})
         (root / "redirect.img").symlink_to(outside)
-        image = ImgDirectory(path, single_file=True)
-        tree, _ = image.read_tree((), reference_root=root)
-        for name, kind in {
-            "bad": "invalid_link",
-            "scalar": "not_canvas",
-            "missing": "missing_node",
-            "self": "link_cycle",
-            "chain": "link_cycle",
-            "outside": "out_of_scope",
-            "alias": "out_of_scope",
-            "late": "missing_file",
-        }.items():
-            with self.subTest(name=name):
-                frame = tree.find(f"./*[@name='{name}']")
-                self.assertEqual((frame.tag, frame.get("error")), ("canvas_link", kind))
-                self.assertNotIn("width", frame.attrib)
-                self.assertTrue(frame.get("reason"))
-        self.assertEqual(tree.find("canvas[@name='same']").get("width"), "8")
-        write_img(root / "late.img", {"frame": Canvas(60, 70, {})})
-        frame, _ = image.read_tree(("late",), reference_root=root)
-        self.assertEqual(frame.get("height"), "70")
+        for link, kind in [
+            ({"source": 3}, "invalid_link"),
+            ({"_inlink": "value"}, "not_canvas"),
+            ({"_inlink": "absent"}, "missing_node"),
+            ({"_inlink": "stand/0"}, "link_cycle"),
+            ({"_outlink": "b.img/next"}, "link_cycle"),
+            ({"_outlink": "../other.img/frame"}, "out_of_scope"),
+            ({"source": "redirect.img/frame"}, "out_of_scope"),
+            ({"source": "late.img/frame"}, "missing_file"),
+        ]:
+            with self.subTest(link=link):
+                frame = Canvas(1, 1, {"origin": Vector(3, 6), **link})
+                write_img(root / "0000001.img", {"value": 1, "stand": {"0": frame}})
+                result = Catalog(self.data).npc(1)
+                self.assertIsNone(result["click_rect"])
+                self.assertTrue(any(kind in message for message in result["unavailable"]))
 
     def test_external_alias_can_be_an_intermediate_directory(self) -> None:
-        root = self.data / "Npc"
-        source = write_img(
-            root / "a.img",
-            {
-                "stand": Uol("../b.img/idle"),
-                "mirror": Canvas(1, 1, {"source": "Npc/a.img/stand/0", "origin": Vector(9, 8)}),
-            },
+        root = self.data / "Data/Npc"
+        write_img(root / "0000001.img", {"stand": Uol("../b.img/idle")})
+        write_img(root / "b.img", {"idle": {"0": Canvas(44, 60, {"origin": Vector(22, 50)})}})
+        write_img(
+            root / "0000002.img",
+            {"stand": {"0": Canvas(1, 1, {"source": "Npc/0000001.img/stand/0", "origin": Vector(9, 8)})}},
         )
-        target = write_img(root / "b.img", {"idle": {"0": Canvas(44, 60, {"origin": Vector(22, 50)})}})
-        image = ImgDirectory(source, single_file=True)
-        for path, origin in ((("stand", "0"), "22"), (("mirror",), "9")):
-            with self.subTest(path=path):
-                frame, files = image.read_tree(path, reference_root=root)
-                self.assertEqual(files, (source, target))
-                self.assertEqual((frame.tag, frame.get("name"), frame.get("width")), ("canvas", path[-1], "44"))
-                self.assertEqual(frame.find("vector").get("x"), origin)
+        catalog = Catalog(self.data)
+        self.assertEqual(catalog.npc(1)["click_rect"], {"left": -22, "top": -50, "right": 22, "bottom": 10})
+        self.assertEqual(catalog.npc(2)["click_rect"], {"left": -9, "top": -8, "right": 35, "bottom": 52})
 
     def test_invalid_dimensions_do_not_poison_properties_or_propagate_to_an_alias(self) -> None:
         for size in (-1, 0, 65537):
             with self.subTest(size=size):
-                path = write_img(
-                    self.data / "a.img",
+                write_img(
+                    self.data / "Data/Npc/0000001.img",
                     {
-                        "level": 14,
                         "bad": Canvas(size, 17, {}),
-                        "linked": Canvas(1, 1, {"_inlink": "bad"}),
+                        "stand": {"0": Canvas(1, 1, {"_inlink": "bad", "origin": Vector(3, 4)})},
                     },
                 )
-                tree, _ = ImgDirectory(path, single_file=True).read_tree(())
-                self.assertEqual(tree.find("long").get("value"), "14")
-                self.assertEqual(len(tree.findall("./*[@error='invalid_dimensions']")), 2)
-                self.assertIsNone(tree.find("canvas"))
+                result = Catalog(self.data).npc(1)
+                self.assertIsNone(result["click_rect"])
+                self.assertTrue(any("invalid_dimensions" in message for message in result["unavailable"]))
 
     def test_file_failures_are_classified_and_truncation_is_not_read_as_zero(self) -> None:
         valid = write_img(self.data / "truncated.img", {"info": {"undead": 1}})

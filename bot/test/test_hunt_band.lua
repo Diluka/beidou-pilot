@@ -15,7 +15,8 @@ for i, y in ipairs({100, 350, -600}) do
 end
 local graph = assert(terrain.build(nav))
 local c = {id = 7, x = 800, y = 100, hp = 100, max_hp = 100, on_ground = true, magic_origin_is_caster = true,
-    job = 200, mp = 60, skills_complete = true, skills = {[2001005] = {level = 20, resource = {mpCon = 20, mad = 40}}}}
+    job = 230, mp = 60, skills_complete = true, skills = {[2001005] = {level = 20, resource = {mpCon = 20, mad = 40}},
+        [2301004] = {level = 20, resource = {mpCon = 24}}}}
 local shot = assert(skills.choose(c))
 local world = {character = c, mobs = {}, monsters_complete = true, map_id = 1, scene_generation = 8, ready = true}
 c.party = {status = "joined", id = 42, generation = 6, member_ids = {7, 8}}
@@ -186,8 +187,8 @@ assert(step().phase == "fight" and not order.coord_entry and order.platform == 2
 local opportunity = require("lib.hunt.opportunity")
 local previous_read, previous_mobs = opportunity.read, world.mobs
 opportunity.read = function()
-    return {{id=8,x=660,y=350,offers={{kind="restore_hp",skill_id=2301002,min_x=360,max_x=960,
-        min_y=200,max_y=500,remaining_ms=1500,mp=24}}}}
+    return {{id=8,x=660,y=350,offers={{kind="attribute",skill_id=2301004,min_x=360,max_x=960,
+        min_y=150,max_y=550,remaining_ms=1500,mp=24}}}}
 end
 world.mobs = {}
 assert(step().reason == "support_position")

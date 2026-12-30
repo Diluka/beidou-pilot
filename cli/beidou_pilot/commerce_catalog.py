@@ -234,12 +234,13 @@ def _gear(game_data: Path, item_id: int) -> str | None:
     return "\t".join(fields)
 
 
-def _etc(game_data: Path, ids: set[int]) -> list[str]:
-    # 常见掉落在出发前即可识别；任务等其余大组只查当前背包，避免整组展开。
-    groups: dict[int, list[int]] = {400: [], 401: [], 402: []}
-    for item_id in sorted(ids):
-        if item_id // 1_000_000 == 4:
-            groups.setdefault(item_id // 10000, []).append(item_id)
+def _etc(game_data: Path, ids: set[int], allowed: frozenset[int]) -> list[str]:
+    # 只要允许收购，常见掉落在出发前即可识别。定向清单按编号读；任务组和新手指南不会请求出售。
+    groups: dict[int, list[int]] = {} if allowed else {400: [], 401: [], 402: []}
+    for item_id in sorted(allowed or ids):
+        group = item_id // 10000
+        if (allowed and 400 <= group <= 402) or (410 <= group < 500 and item_id != 4161001):
+            groups.setdefault(group, []).append(item_id)
     by_flags: dict[int, list[int]] = {}
     for group, selected in groups.items():
         path = game_data / f"Item/Etc/{group:04d}.img"
@@ -247,45 +248,56 @@ def _etc(game_data: Path, ids: set[int]) -> list[str]:
             continue
         try:
             image = ImgDirectory(path, single_file=True)
-            if group in (400, 401, 402):
-                tree, _ = image.read_tree((), canvases="none")
-                if tree is None:
+            names = tuple(f"{item_id:08d}" for item_id in selected) if selected else image.child_names(())
+            for name in names:
+                if len(name) != 8 or not name.isdecimal() or int(name) // 10000 != group:
                     continue
-                for node in tree:
-                    name = node.get("name", "")
-                    if len(name) != 8 or not name.isdecimal() or int(name) // 10000 != group:
-                        continue
-                    info = _properties(node.find("./imgdir[@name='info']"))
-                    if info:
-                        by_flags.setdefault(_flags(info), []).append(int(name))
-            else:
-                for item_id in selected:
-                    node, _ = image.read_tree((f"{item_id:08d}", "info"), canvases="none")
-                    info = _properties(node)
-                    if info:
-                        by_flags.setdefault(_flags(info), []).append(item_id)
+                node, _ = image.read_tree((name, "info"), canvases="none")
+                info = _properties(node)
+                if node is not None and node.tag == "imgdir" and info:
+                    by_flags.setdefault(_flags(info), []).append(int(name))
         except (ClientError, OSError, ValueError):
             continue  # 无法确认的物品不补零，该组不影响其他可读资料。
     return [f"etc\t{flags}\t" + "\t".join(map(str, members)) for flags, members in sorted(by_flags.items())]
 
 
-def project(backend: Backend, game_data: Path, commerce: Commerce, accepts: int, rows: list[str]) -> str:
+def inventory(backend: Backend, commerce: Commerce, accepts: int) -> tuple[set[int], int | None]:
+    """一次读取出售用资料，同时复用实际武器槽。仅授权购装时由商店清单直接提供编号。"""
+    ids = {item for items in commerce.equipment.values() for item in items}
+    if commerce.blocked:
+        return set(), None
+    args = []
+    if accepts & 1:
+        args.extend(("--type", "1"))
+    if accepts & 4 and not commerce.item_ids:
+        args.extend(("--type", "4"))
+    if not args:
+        return ids, None
+    try:
+        bag = backend.read("inventory", *args, "--equipped")
+    except ClientError:
+        return ids, None  # 未取得的背包资料不参与投影，仍可用已知的静态物品。
+    weapon = None
+    for key in ("items", "equipped"):
+        items = bag.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict) or type(item.get("item_id")) is not int:
+                continue
+            identifier = item["item_id"]
+            if key == "equipped" and item.get("slot") == -11:
+                weapon = identifier
+            if identifier // 1_000_000 != 1 or accepts & 1:
+                ids.add(identifier)
+    return ids, weapon
+
+
+def project(game_data: Path, commerce: Commerce, accepts: int, rows: list[str], ids: set[int]) -> str:
     """只解析需要的装备。常见 ETC 按相同标志分组，登录后新拾取也能判断。"""
     if commerce.blocked:
         rows = []
     else:
-        ids = {item for items in commerce.equipment.values() for item in items}
-        if accepts & (1 | 4) or ids:
-            try:
-                bag = backend.read("inventory", "--type", "1", "--type", "4", "--equipped")
-            except ClientError:
-                bag = {}  # 未取得的背包资料不参与投影，仍可用已知的静态物品。
-            for key in ("items", "equipped"):
-                items = bag.get(key)
-                if isinstance(items, list):
-                    ids.update(
-                        item["item_id"] for item in items if isinstance(item, dict) and type(item.get("item_id")) is int
-                    )
         for item_id in sorted(i for i in ids if i // 1_000_000 == 1):
             try:
                 row = _gear(game_data, item_id)
@@ -294,7 +306,7 @@ def project(backend: Backend, game_data: Path, commerce: Commerce, accepts: int,
             if row:
                 rows.append(row)
         if accepts & 4:
-            rows.extend(_etc(game_data, ids))
+            rows.extend(_etc(game_data, ids, commerce.item_ids))
     header = (
         commerce.blocked or ("legacy_purchase_off" if commerce.legacy_purchase_off else "ok"),
         commerce.max_count,

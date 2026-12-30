@@ -22,12 +22,15 @@ from .items import read_inventory
 _OPEN_REQUEST_MAXIMUM_DISTANCE = 100
 
 
-def read_shop(backend: Backend) -> JsonObject:
+def read_shop(backend: Backend, *, include_recharges: bool = False, names: bool = True) -> JsonObject:
     snapshot = backend.read("shop")
-    catalog = Catalog(backend.root)
-    for side in ("buy_items", "sell_items"):
-        for item in cast(list[JsonObject], snapshot[side]):
-            item["name"] = catalog.item_name(cast(int, item["item_id"]))
+    if names and (snapshot["buy_items"] or snapshot["sell_items"]):
+        catalog = Catalog(backend.root)
+        for side in ("buy_items", "sell_items"):
+            for item in cast(list[JsonObject], snapshot[side]):
+                item["name"] = catalog.item_name(cast(int, item["item_id"]))
+    if include_recharges and snapshot.get("open") is True:
+        snapshot["recharges"], snapshot["groups"] = recharge_quote.quotes(backend, shop=cast(ShopSnapshot, snapshot))
     return snapshot
 
 
@@ -343,7 +346,7 @@ def buy_group(backend: Backend, *, npc_id: int, item_id: int, capacity: int, cos
         or not 0 < cost <= 0x7FFFFFFF
         or type(capacity) is not int
         or not 0 < capacity <= 0x7FFF
-        or recharge_quote.capacities(backend).get(item_id) != capacity
+        or recharge_quote.capacity(backend, item_id) != capacity
     ):
         raise ClientError("shop_quote_changed", "整组商店、价格或当前角色的容量未确认，未提交购买。")
     return _trade(backend, "buy", item_id, 1, expect_npc=npc_id, expect_unit_price=cost, group_capacity=capacity)

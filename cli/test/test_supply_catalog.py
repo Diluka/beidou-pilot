@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from beidou_pilot.backend import Backend
 from beidou_pilot.errors import ClientError
+from beidou_pilot.img_resources import ImgDirectory
 from beidou_pilot.supply_catalog import prepare
 from test.img_fixture import Real, write_img
 from tools.shop_index import build_index
@@ -34,6 +35,7 @@ class SupplyCatalogTest(unittest.TestCase):
         )
         os.environ.pop("MAPLE_RESOURCES_CONFIG", None)
         consume = root / "Data/Item/Consume"
+        self.consume = consume
         write_img(
             consume / "0200.img",
             {
@@ -53,13 +55,13 @@ class SupplyCatalogTest(unittest.TestCase):
                 "02070015": {"info": {"slotMax": 1000, "reqLevel": 10, "price": 1, "notSale": 1}},
             },
         )
-        write_img(consume / "0212.img", {"02120000": {"info": {"slotMax": 200}}})
+        write_img(consume / "0212.img", {"02120000": {"info": {"slotMax": 200}}, "02120001": {"info": {}}})
         write_img(consume / "0233.img", {"02330000": {"info": {"slotMax": 800, "reqLevel": 10}}})
         shop = {
             "entry": "ordinary",
             "npc_id": 10,
             "shop_id": 20,
-            "item_ids": [2120000, 2030000, 2000001, 2000001, 2061000, 2000003],
+            "item_ids": [2120000, 2030000, 2000001, 2000001, 2061000, 2000003, 2070000],
             "buys": {"status": "unknown", "inventory_types": None, "limits": []},
         }
         self.index = build_index(
@@ -84,29 +86,124 @@ class SupplyCatalogTest(unittest.TestCase):
         )
         self.source.write_text(json.dumps(self.index))
 
-    def test_numeric_projection_and_unique_safe_ordinary_shops(self) -> None:
-        # 无关分组损坏不能影响补给资料；缺少的药品分组仍然跳过。
-        (self.backend.root / "Data/Item/Consume/0243.img").write_bytes(b"invalid")
-        self.assertIsNone(prepare(self.backend, self.path))
+    def merchandise(self) -> tuple[list[str], list[str], list[str]]:
+        header, *lines = self.path.read_text().splitlines()
+        _, _, item_count, shop_count = map(int, header.split("\t"))
+        return lines[:item_count], lines[item_count : item_count + shop_count], lines[item_count + shop_count :]
+
+    def test_first_job_claw_only_needs_stars_and_fixed_supplies(self) -> None:
+        for name in ("0206.img", "0233.img", "0243.img"):
+            (self.consume / name).write_bytes(b"invalid")
+        with (
+            patch("beidou_pilot.supply_catalog.ImgDirectory", wraps=ImgDirectory) as opened,
+            patch.object(ImgDirectory, "read_tree", autospec=True, side_effect=ImgDirectory.read_tree) as read,
+        ):
+            self.assertIsNone(prepare(self.backend, self.path, job=400, weapon_id=1472061, maintenance=True))
+        self.assertCountEqual(
+            [c.args[0].name for c in opened.call_args_list], ["0200.img", "0203.img", "0207.img", "0212.img"]
+        )
+        self.assertCountEqual(
+            [c.args[1] for c in read.call_args_list if c.args[0].path.name in ("0203.img", "0212.img")],
+            [("02030000", "info"), ("02120000", "info")],
+        )
         self.assertEqual(
             self.path.read_text(),
             (
-                "1\t2120000\t8\t1\n"
+                "1\t2120000\t6\t1\n"
                 "2000001\t100\t0\t150\t0\t0\t0\n"
                 "2000002\t150\t10\t0\t0\t50\t25\n"
                 "2030000\t100\t0\t0\t0\t0\t0\n"
-                "2060000\t2000\t0\t0\t0\t0\t0\n"
                 "2070000\t500\t10\t0\t0\t0\t0\t1\n"
                 "2070015\t1000\t10\t0\t0\t0\t0\t0\n"
                 "2120000\t200\t0\t0\t0\t0\t0\n"
-                "2330000\t800\t10\t0\t0\t0\t0\t0\n"
-                "1\t10\t20\t3\t2000001\t2030000\t2120000\n"
+                "1\t10\t20\t4\t2000001\t2030000\t2070000\t2120000\n"
             ),
         )
         self.backend.read.assert_not_called()
 
+    def test_only_applicable_ammunition_is_loaded_on_start_or_resume(self) -> None:
+        write_img(
+            self.consume / "0206.img",
+            {"02060000": {"info": {"slotMax": 2000}}, "02061000": {"info": {"slotMax": 2000}}},
+        )
+        for job, weapon_id, groups in (
+            (300, 1452000, {206}),
+            (320, 1462000, {206}),
+            (400, 1472063, {206}),
+            (520, 1492000, {233}),
+            (100, 1322005, set()),
+            (420, 1332000, set()),
+            (231, None, set()),
+            (400, None, {206, 207}),
+            (None, None, {206, 207, 233}),
+        ):
+            with (
+                self.subTest(job=job, weapon=weapon_id),
+                patch("beidou_pilot.supply_catalog.ImgDirectory", wraps=ImgDirectory) as opened,
+            ):
+                self.assertIsNone(prepare(self.backend, self.path, job=job, weapon_id=weapon_id, maintenance=True))
+                self.assertCountEqual([int(c.args[0].stem) for c in opened.call_args_list], [200, 203, 212, *groups])
+                items, shops, _ = self.merchandise()
+                ids = {int(line.split("\t", 1)[0]) for line in items}
+                self.assertEqual({i // 10000 for i in ids} & {206, 207, 233}, groups)
+                self.assertEqual(2061000 in ids, 206 in groups)
+                self.assertEqual("2061000" in shops[0].split("\t"), 206 in groups)
+                self.assertEqual("2070000" in shops[0].split("\t"), 207 in groups)
+        self.backend.read.assert_not_called()
+
+    def test_limited_controller_prepares_only_recovery_without_shop_or_inventory(self) -> None:
+        with (
+            patch("beidou_pilot.supply_catalog.ImgDirectory", wraps=ImgDirectory) as opened,
+            patch("beidou_pilot.supply_catalog.load_index", side_effect=AssertionError("不需要商店索引")),
+            patch("beidou_pilot.commerce_catalog.settings", side_effect=AssertionError("不需要交易策略")),
+        ):
+            self.assertIsNone(prepare(self.backend, self.path, job=400, weapon_id=1472061, maintenance=False))
+        self.backend.read.assert_not_called()
+        self.assertEqual([c.args[0].name for c in opened.call_args_list], ["0200.img"])
+        self.assertEqual(
+            self.path.read_text(), "2\t2120000\t2\t0\n2000001\t100\t0\t150\t0\t0\t0\n2000002\t150\t10\t0\t0\t50\t25\n"
+        )
+
+    def test_ammo_corruption_disables_its_offer_but_keeps_medicine(self) -> None:
+        (self.consume / "0207.img").write_bytes(b"invalid")
+        self.assertEqual(
+            prepare(self.backend, self.path, job=400, weapon_id=1472061, maintenance=True), "supply_catalog_unavailable"
+        )
+        items, shops, _ = self.merchandise()
+        self.assertIn("2000001\t100\t0\t150\t0\t0\t0", items)
+        self.assertIn("1\t10\t20\t3\t2000001\t2030000\t2120000", shops)
+        self.assertNotIn("2070000", self.path.read_text())
+
+    def test_other_base_ammo_only_proves_recharge_not_purchase_or_sale(self) -> None:
+        self.commerce_index(only_offer=2330000)
+        (self.consume / "0233.img").write_bytes(b"invalid")
+        self.assertIsNone(prepare(self.backend, self.path, job=400, weapon_id=1472061, maintenance=True))
+        items, shops, _ = self.merchandise()
+        self.assertIn("2070000\t500\t10\t0\t0\t0\t0\t1", items)
+        self.assertEqual(shops, ["1\t10\t20\t0\t8"])
+        self.assertNotIn("2330000", self.path.read_text())
+        self.backend.read.assert_not_called()
+
+    def test_weapon_slot_is_reused_without_reading_unrelated_categories(self) -> None:
+        self.commerce_index()
+        self.backend.read.return_value = {
+            "items": [{"item_id": 1492000}, {"item_id": 4030000}, {"item_id": 4161001}],
+            "equipped": [{"item_id": 1472063, "slot": -11}],
+        }
+        data = self.backend.root / "Data/Item/Etc"
+        write_img(data / "0403.img", {"04030000": {"info": {"price": 1}}})
+        write_img(data / "0416.img", {"04161001": {"info": {"price": 1}}})
+        with (
+            patch("beidou_pilot.supply_catalog.ImgDirectory", wraps=ImgDirectory) as opened,
+            patch("beidou_pilot.commerce_catalog.ImgDirectory", wraps=ImgDirectory) as trades,
+        ):
+            self.assertIsNone(prepare(self.backend, self.path, job=400, weapon_id=None, maintenance=True))
+        self.backend.read.assert_called_once_with("inventory", "--type", "1", "--type", "4", "--equipped")
+        self.assertCountEqual([int(c.args[0].stem) for c in opened.call_args_list], [200, 203, 206, 212])
+        trades.assert_not_called()
+
     def test_no_fallback_to_another_version_or_unverified_location(self) -> None:
-        self.assertIsNone(prepare(self.backend, self.path))
+        self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
         items = self.path.read_text().splitlines()[1:-1]
         for setting in (
             "missing",
@@ -132,12 +229,16 @@ class SupplyCatalogTest(unittest.TestCase):
                     coverage = self.index["source_metadata"]["placements"]["coverage"]
                     coverage["maps_without_static_mobs"] = [] if setting == "no_safe_maps" else [True]
                     self.source.write_text(json.dumps(self.index))
-                self.assertEqual(prepare(self.backend, self.path), "supply_catalog_unavailable")
-                self.assertEqual(self.path.read_text().splitlines(), ["2\t2120000\t8\t0", *items])
+                self.assertEqual(
+                    prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True),
+                    "supply_catalog_unavailable",
+                )
+                self.assertEqual(self.path.read_text().splitlines(), [f"2\t2120000\t{len(items)}\t0", *items])
 
     def test_missing_item_data_never_publishes_a_catalog(self) -> None:
-        with patch("beidou_pilot.supply_catalog._items", return_value={}), self.assertRaises(ClientError) as caught:
-            prepare(self.backend, self.path)
+        self.backend.root = self.backend.root / "empty"
+        with self.assertRaises(ClientError) as caught:
+            prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True)
         self.assertEqual(caught.exception.code, "supply_catalog_unavailable")
         self.assertFalse(self.path.exists())
 
@@ -146,10 +247,10 @@ class SupplyCatalogTest(unittest.TestCase):
             self.backend.root / "Data/Item/Consume/0202.img",
             {"02020001": {"info": {}, "spec": {"hp": 100, "pdd": 5, "time": 30000}}},
         )
-        prepare(self.backend, self.path)
+        prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True)
         self.assertIn("2020001\t100\t0\t100\t0\t0\t0\t1\n", self.path.read_text())
 
-    def commerce_index(self) -> None:
+    def commerce_index(self, *, only_offer: int | None = None) -> None:
         store = {
             "entry": "ordinary",
             "npc_id": 10,
@@ -157,6 +258,8 @@ class SupplyCatalogTest(unittest.TestCase):
             "item_ids": [2000001],
             "buys": {"status": "yes", "inventory_types": [1, 2, 3, 4, 5], "limits": []},
         }
+        if only_offer is not None:
+            store.update(item_ids=[only_offer], buys={"status": "unknown", "inventory_types": None, "limits": []})
         index = build_index(
             {
                 "version": "dev",
@@ -182,7 +285,9 @@ class SupplyCatalogTest(unittest.TestCase):
             {
                 "version": "client",
                 "coverage": {"maps_without_static_mobs": [1]},
-                "placements": [{"map_id": 1, "npc_id": npc, "x": 0, "y": 0} for npc in range(10, 14)],
+                "placements": [
+                    {"map_id": 1, "npc_id": npc, "x": 0, "y": 0} for npc in range(10, 11 if only_offer else 14)
+                ],
             },
         )
         self.source.write_text(json.dumps(index))
@@ -213,11 +318,11 @@ class SupplyCatalogTest(unittest.TestCase):
                 "02020007": {"info": {"price": 40}, "spec": {"expinc": 5, "consumeOnPickup": 1}},
             },
         )
-        self.assertIsNone(prepare(self.backend, self.path))
+        self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
         lines = self.path.read_text().splitlines()
-        self.assertEqual(lines[0], "3\t2120000\t8\t2")
-        self.assertEqual(lines[9:11], ["1\t10\t20\t1\t2000001\t7", "1\t12\t22\t0\t4"])
-        self.assertEqual(lines[11], f"ok\t2000\t100000\t0\t0\t0\t{len(lines) - 12}")
+        _, shops, commerce = self.merchandise()
+        self.assertEqual(shops, ["1\t10\t20\t1\t2000001\t7", "1\t12\t22\t0\t4"])
+        self.assertEqual(commerce[0], f"ok\t2000\t100000\t0\t0\t0\t{len(commerce) - 1}")
         self.assertIn("etc\t0\t4000009\t4000011", lines)
         self.assertIn("etc\t16\t4000012", lines)
         self.assertNotIn("4000013", self.path.read_text())
@@ -240,8 +345,9 @@ class SupplyCatalogTest(unittest.TestCase):
         ):
             with self.subTest(cleanup=cleanup):
                 (self.bot / "supply_host.json").write_text(json.dumps({"max_count": 1, "cleanup": cleanup}))
-                self.assertIsNone(prepare(self.backend, self.path))
-                header = self.path.read_text().splitlines()[11].split("\t")
+                self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
+                _, _, commerce = self.merchandise()
+                header = commerce[0].split("\t")
                 self.assertEqual(header[:3], ["ok", str(count), str(proceeds)])
 
     def test_exact_authorization_inventory_and_single_file_projection(self) -> None:
@@ -273,15 +379,19 @@ class SupplyCatalogTest(unittest.TestCase):
         write_img(data / "Character/Cap/01000001.img", {"info": {"tuc": 3}})
         write_img(data / "Character/Cap/01000002.img", {"info": {"tuc": 4, "tradeBlock": 1}})
         (data / "Character/Cap/broken.img").write_bytes(b"invalid")
+        write_img(data / "Item/Etc/0400.img", {"04000009": {"info": {"price": 1}}, "04000011": {"info": {"price": 1}}})
         write_img(data / "Item/Etc/0410.img", {"04101002": {"info": {"quest": 1}}})
-        self.assertIsNone(prepare(self.backend, self.path))
-        self.backend.read.assert_called_once_with("inventory", "--type", "1", "--type", "4", "--equipped")
+        self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
+        self.backend.read.assert_called_once_with("inventory", "--type", "1", "--equipped")
         lines = self.path.read_text().splitlines()
-        self.assertEqual(lines[0], "3\t2120000\t8\t3")
+        _, shops, commerce = self.merchandise()
+        self.assertEqual(len(shops), 3)
         self.assertIn("1\t11\t21\t0\t0\t1322007", lines)
         self.assertNotIn("1322008", self.path.read_text())
-        self.assertEqual(lines[12], f"ok\t42\t4294967295\t1000\t300\t0\t{len(lines) - 13}\t1322007\t4000009")
-        self.assertIn("etc\t1\t4101002", lines)
+        self.assertEqual(commerce[0], f"ok\t42\t4294967295\t1000\t300\t0\t{len(commerce) - 1}\t1322007\t4000009")
+        self.assertIn("etc\t0\t4000009", commerce)
+        self.assertNotIn("4000011", self.path.read_text())
+        self.assertNotIn("etc\t1\t4101002", lines)
         self.assertIn("1322009\t0", lines)
         self.assertTrue(any(line.startswith("1000001\t0\t-1\t3\t0\t") for line in lines))
         self.assertEqual(sum(line.startswith("1000002\t8\t-1\t4\t0\t") for line in lines), 1)
@@ -295,7 +405,7 @@ class SupplyCatalogTest(unittest.TestCase):
         policy = {"equipment_shops": [{"map_id": 1, "npc_id": 11, "items": [1322007]}], "equipment_max_cost": 1000}
         for legacy, status in (({}, "ok"), ({"equipment_enabled": False}, "legacy_purchase_off")):
             (self.bot / "supply_host.json").write_text(json.dumps(policy | legacy))
-            self.assertIsNone(prepare(self.backend, self.path))
+            self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
             lines = self.path.read_text().splitlines()
             self.assertIn("1\t11\t21\t0\t0\t1322007", lines)
             self.assertTrue(any(line.startswith(f"{status}\t2000\t100000\t1000\t") for line in lines))
@@ -316,7 +426,7 @@ class SupplyCatalogTest(unittest.TestCase):
         ):
             with self.subTest(config=config):
                 (self.bot / "supply_host.json").write_text(config)
-                self.assertIsNone(prepare(self.backend, self.path))
+                self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
                 text = self.path.read_text()
                 self.assertIn("commerce_config_invalid\t", text)
                 self.assertIn("1\t10\t20\t1\t2000001\t7\n", text)
@@ -333,8 +443,9 @@ class SupplyCatalogTest(unittest.TestCase):
         done = self.bot / "equipment-purchases/done/previous.json"
         done.parent.mkdir(parents=True)
         done.write_text('{"status":"resident_equipped"}')
-        self.assertIsNone(prepare(self.backend, self.path))
-        self.assertEqual(self.path.read_text().splitlines()[12:14], ["a" * 32, "b" * 32])
+        self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
+        _, _, commerce = self.merchandise()
+        self.assertEqual(commerce[1:3], ["a" * 32, "b" * 32])
         for name, reason in (
             ("cleanup-pending.json", "legacy_cleanup_pending"),
             ("equipment-sales/pending/a.json", "legacy_equipment_sale_pending"),
@@ -352,7 +463,7 @@ class SupplyCatalogTest(unittest.TestCase):
                 record = Path(directory) / name
                 record.parent.mkdir(parents=True, exist_ok=True)
                 record.write_text("{}")
-                self.assertIsNone(prepare(self.backend, self.path))
+                self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
                 self.assertIn(reason + "\t", self.path.read_text())
                 self.assertEqual(record.read_text(), "{}")
         self.assertEqual(done.read_text(), '{"status":"resident_equipped"}')
