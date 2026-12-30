@@ -88,8 +88,8 @@ def _stock(service: _Service, count: int = 0) -> tuple[dict[int, int], int]:
         # 脚本逐个 canHold，三种药却会共用消耗栏。不能预借扣书后才可能空出的格子。
         for item, (_, n) in _ITEMS.items():
             free[item // 1000000] -= (max(0, n * count - room[item]) + 99) // 100
-        if free[2] < 4 or min(free.values()) < 0:
-            raise ClientError("inventory_full", "容纳整批奖励后须留四个消耗栏空位。")
+        if min(free.values()) < 0:
+            raise ClientError("inventory_full", "消耗、其他或现金栏无法容纳整批奖励。")
     return totals, slot
 
 

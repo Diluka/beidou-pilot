@@ -3,6 +3,8 @@ local config = require("lib.config")
 local idle = require("lib.agent.idle_refuge")
 local rewards = require("lib.agent.rewards")
 local supplies = require("lib.supply.plan")
+local feeding = require("lib.care.feeding")
+local medicine = require("lib.care.medicine")
 local receipt = require("lib.profession.growth_receipt")
 local M = {}
 
@@ -27,13 +29,16 @@ local function ready(worker, kind)
 end
 
 -- 缺的那一栏最多补到一组；另一栏已有一组时按实际余量和空格判断。
-local function batch(game, p)
+local function batch(root, game, p)
     local ids, counts = supplies.reward_potions, p.counts
     if not counts[2430033] or counts[2430033] <= 0 or counts[ids.hp] == false or counts[ids.mp] == false then return end
-    local needed = 0
+    local configurable = medicine.configurable(root, game, feeding.pets(game))
+    local needed, pet_needed = 0, false
     for name, id in pairs(ids) do
         local role = p.roles[name]
-        if p.manual_roles[name] and (role and not role.safe or p.unknown[name] == "medicine_unavailable") then
+        if configurable and configurable[name] and (counts[id] or 0) == 0 then
+            needed, pet_needed = 10, true
+        elseif p.manual_roles[name] and (role and not role.safe or p.unknown[name] == "medicine_unavailable") then
             needed = math.max(needed, (100 - (counts[id] or 0)) // 10)
         end
     end
@@ -61,9 +66,8 @@ local function batch(game, p)
     -- 每种药本批至多新用一格，不预借扣书释放的格子，也不能与商店同名药合堆。
     for count = n, 1, -1 do
         local slots = (hp < count * 10 and 1 or 0) + (mp < count * 10 and 1 or 0) + (cures < count and 1 or 0)
-        if p.free_slots - slots >= 4 then return count end
+        if slots <= p.free_slots then return count, pet_needed end
     end
-    return nil, true
 end
 
 function M.plan(worker, ctx, p, supply)
@@ -77,16 +81,14 @@ function M.plan(worker, ctx, p, supply)
         local kind = win.vtables and win.vtables[1]
         if win.inventory or win.skills or kind == "0xb389e8" or kind == "0xb38a70" then return end
     end
-    local shortage = p.free_slots <= 3
-    if redeem and not shortage then
-        local count, limited = batch(ctx.game, p)
-        if (count or limited) and ready(worker, "redeem") then
-            if count then return {kind = "redeem", count = math.tointeger(count)} end
-            shortage = limited
+    if redeem then
+        local count, pet_needed = batch(worker.root, ctx.game, p)
+        if count and ready(worker, "redeem") then
+            return {kind = "redeem", count = math.tointeger(count)}, pet_needed
         end
     end
     local capacity = math.tointeger(ctx.game.inventory.capacities["2"])
-    if shortage and expand and capacity <= 88 and ready(worker, "expand") then
+    if p.free_slots <= 3 and expand and capacity <= 88 and ready(worker, "expand") then
         return {kind = "expand", capacity = capacity}
     end
 end

@@ -1,8 +1,18 @@
 -- 按秒调度日常照料。新宠、补给完成只触发两栏复核，不提前喂食。
 -- 库存与采购共用 supply 计划；只取实际在包的 hp_item/mp_item，不用计划购买的物品代替。
 local catalog = require("lib.care.catalog")
+local pet = require("lib.care.pet")
 local M = {}
 local SLOTS = {"hp", "mp"}
+
+-- 开书和装药看同一只出战宠物、当前挂件和药栏，登录快照不能替代。
+function M.configurable(root, game, target)
+    local facts = game.character.pet_care
+    if not target or facts.active_count ~= 1 or not pet.allowed(root, "pet_hp")
+        or not facts.hp_item or facts.hp_item < 0 or not facts.mp_item or facts.mp_item < 0 then return end
+    local worn = facts.equipment
+    return worn and {hp = worn["24"] == 1812002, mp = worn["25"] == 1812003}
+end
 
 function M.new(interval)
     return {interval = interval or 10, next_at = 0, seq = 0, checks = {}}

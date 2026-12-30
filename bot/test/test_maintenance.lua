@@ -30,6 +30,7 @@ local shop = {map_id=100,npc_id=11,items={2030000,2000001,2000003,2120000}}
 local catalog = supply.compile({shops={shop},food_id=2120000,items={
     {item_id=2030000,stack_max=100},{item_id=2120000,stack_max=200},
     {item_id=2000001,stack_max=100,recovery={hp=100}}, {item_id=2000003,stack_max=100,recovery={mp=50}},
+    {item_id=2000002,stack_max=100,recovery={hp=300}}, {item_id=2000006,stack_max=100,recovery={mp=300}},
     {item_id=2000016,stack_max=100,recovery={hp=300}}, {item_id=2000018,stack_max=100,recovery={mp=300}},
 }})
 local function init()
@@ -70,7 +71,7 @@ do
     settings({manage_pet="0", manage_restock="0", manage_manuals="0"})
     assert(not maintenance.step(init(),context))
     settings(opts)
-    assert(not maintenance.step(init(),context,nil,false,true))
+    assert(not maintenance.step(init(),context,nil,false,"hunt"))
     game.character.on_ground=false
     assert(not maintenance.step(init(),context))
     game.character.on_ground=true
@@ -87,9 +88,9 @@ do
     assert(action(init(),"redeem").operation.count==10) -- 蓝药满一组不阻止补红，需留出新槽。
     bag[2].quantity=61
     assert(action(init(),"redeem").operation.count==10)
-    fill(6)
+    fill(2)
     bag[2]={inventory_type=2,slot=2,item_id=2000018,quantity=61}
-    assert(action(init(),"redeem").operation.count==3) -- 余量只能放三份，不能占用第四个保留槽。
+    assert(action(init(),"redeem").operation.count==3) -- 两格放红药和万能药，蓝药只能合堆三份。
     fill(23)
     bag[2]=nil
     assert(action(init(),"redeem").operation.count==10)
@@ -104,33 +105,39 @@ do
     bag[2],bag[3]=original.items[2],original.items[3]
     assert(not maintenance.step(init(),context)) -- 同等或更强的可用存量足够。
     bag[2],bag[3]=nil,nil
-    fill(6)
+    for free=3,6 do
+        fill(free)
+        assert(action(init(),"redeem").operation.count==10)
+    end
+    fill(2)
     opts.manage_expand="0"
     settings(opts)
-    assert(not maintenance.step(init(),context)) -- 6 格空位，装完三种药后不足 4 格。
+    assert(not maintenance.step(init(),context)) -- 不能预借扣书释放的槽。
     opts.manage_expand,opts.manage_cash=nil,"0"
     settings(opts)
     assert(not maintenance.step(init(),context))
     opts.manage_cash=nil
     settings(opts)
-    for free=3,6 do
+    local cleanup_catalog=supply.compile({shops={{map_id=100,npc_id=11,items={},accepts={[2]=true}}},
+        food_id=2120000,items={catalog.by_id[2120000],catalog.by_id[2030000],
+            catalog.by_id[2000016],catalog.by_id[2000018]},
+        commerce={items={[2044901]={info={known=true,plain=true}}},item_ids={},reserved={},
+            max_count=2000,max_proceeds=100000,equipment_max_cost=0}})
+    for free=0,2 do
         fill(free)
         bag[2]={inventory_type=2,slot=2,item_id=2044901,quantity=1}
         local w=init()
-        w.catalog=supply.compile({shops={{map_id=100,npc_id=11,items={},accepts={[2]=true}}},
-            items={catalog.by_id[2000016],catalog.by_id[2000018]},
-            commerce={items={[2044901]={info={known=true,plain=true}}},item_ids={},reserved={},
-                max_count=2000,max_proceeds=100000,equipment_max_cost=0}})
+        w.catalog=cleanup_catalog
         assert(maintenance.step(w,context).kind=="start_supply" and not w.handoff,"同栏可清，先不付费扩格")
         assert(maintenance.start(w,"supply"))
         maintenance.cancel(w,context)
         context.tick.time=context.tick.time+2
         assert(action(w,"expand").operation.capacity==24,"已尝试同一库存后，不反复出发或阻止扩格")
     end
-    fill(6)
+    fill(2)
     bag[2]={inventory_type=2,slot=2,item_id=2050004,quantity=97}
     assert(action(init(),"redeem").operation.count==3) -- 限量合堆，不为较大批次付费。
-    fill(6)
+    fill(2)
     local changed=init()
     action(changed,"expand")
     fill(23)
@@ -164,11 +171,95 @@ do
     assert(not recovered.job and recovered.report.redeem=="redeemed" and not maintenance.step(recovered,context))
     now=now+300
     do
+        -- 弓手已有 275/296 瓶商店药、237 本书、5 个空位，宠物两栏仍应换成奖励药。
+        local c = game.character
+        c.max_hp,c.max_mp=616,372
+        fill(5)
+        for i,id in ipairs({2430033,2430033,2430033,2000002,2000002,2000002,2000006,2000006,2000006,2120000}) do
+            bag[i].item_id,bag[i].quantity=id,100
+        end
+        bag[3].quantity,bag[6].quantity,bag[9].quantity=37,75,96
+        caps["5"],bag[20]=2,original.items[4]
+        local row={item_id=5000001,slot=1,instance="4",active=true,fullness=90}
+        local facts={character_id=42,inventory_complete=true,generation=3,active_count=1,pets={row},
+            hp_item=2000002,mp_item=2000006,equipment={["24"]=1812002,["25"]=1812003}}
+        c.pet_care=facts
+        local function active()
+            local worker=init()
+            worker.pet.done,worker.pet.reason=true,"active"
+            return worker
+        end
+        for _,key in ipairs({"manage_pet","manage_potions","manage_manuals"}) do
+            settings({manage_restock="0",[key]="0"})
+            assert(not maintenance.step(active(),context),key)
+        end
+        settings({manage_restock="0"})
+        assert(not maintenance.step(active(),context,nil,false,"follow"))
+        row.active,facts.active_count=false,0
+        assert(not maintenance.step(active(),context))
+        row.active,facts.active_count=true,1
+        facts.equipment["25"]=nil
+        bag[11].item_id,facts.hp_item=2000016,2000016
+        assert(not maintenance.step(active(),context),"只穿红药挂件，不为蓝药开书")
+        facts.equipment["25"]=1812003
+        c.max_mp=1000
+        assert(action(active(),"redeem").operation.count==10,"宠物蓝药不要求恢复半量")
+        bag[11].item_id,facts.hp_item,c.max_mp=2030000,2000002,372
+        local denied=active()
+        action(denied,"redeem")
+        settings({manage_restock="0",manage_potions="0"})
+        assert(maintenance.release(denied,context,{}).status=="stock_changed")
+        settings({manage_restock="0"})
+        facts.hp_item=0
+        local idle=active()
+        local exchange=action(idle,"redeem")
+        assert(not idle.care_request and not idle.stock.low and idle.stock.free_slots==5 and exchange.operation.count==10)
+        assert(maintenance.release(idle,context,{})==exchange and os.remove(root))
+        bag[1].quantity=90
+        bag[21]={inventory_type=2,slot=20,item_id=2000016,quantity=100}
+        bag[22]={inventory_type=2,slot=21,item_id=2000018,quantity=100}
+        local stocked=reply(exchange,{ok=true,status="redeemed",count=10})
+        local hp=maintenance.step(stocked,context).request
+        assert(hp.kind=="pet_hp" and hp.item_id==2000016 and hp.slot==20)
+        stocked.job={kind="potion",auto=true,request=hp}
+        local binding=action(stocked,"pet_hp")
+        facts.hp_item=2000016
+        local bound=reply(binding,{ok=true,status="bound",instance=4,column="hp"})
+        assert(maintenance.step(bound,context).status=="bound")
+        local mp=maintenance.step(bound,context).request
+        assert(mp.kind=="pet_mp" and mp.item_id==2000018 and mp.slot==21)
+        now=now+300
+        settings()
+        bag[22]=nil
+        local follower=active()
+        local start=maintenance.step(follower,context,nil,false,"follow")
+        assert(start.kind=="start_supply" and start.manual_only and not follower.shortage)
+        assert(maintenance.start(follower,"supply",nil,nil,100))
+        follower.job.previous={kind="follow",character_id=42,target="Leader"}
+        follower.job.manual_only=start.manual_only
+        local book=action(follower,"redeem")
+        assert(maintenance.release(follower,context,{})==book and os.remove(root))
+        bag[1].quantity=80
+        bag[22]={inventory_type=2,slot=21,item_id=2000018,quantity=100}
+        local resumed=reply(book,{ok=true,status="redeemed",count=10})
+        -- 收到奖励后只剩两格，此时还有可清理物，不应记成本轮已清过。
+        bag[23]={inventory_type=2,slot=22,item_id=2050004,quantity=10}
+        bag[12].item_id=2044901
+        resumed.catalog=cleanup_catalog
+        local outcome=maintenance.step(resumed,context)
+        assert(outcome.ok and outcome.previous.target=="Leader" and not resumed.query and #resumed.stock.orders>0)
+        assert(resumed.stock.consume_cleanup and not resumed.last_cleanup and not resumed.last_shortage)
+        now=now+300
+        c.max_hp,c.max_mp,c.pet_care=100,60,nil
+        caps["5"],bag[1].quantity=1,30
+        fill(23)
+    end
+    do
         local previous = {kind="follow",character_id=42,target="Leader"}
         settings({manage_pet="0"})
         game.character.mesos=0
-        fill(3)
-        assert(not maintenance.step(init(),context,nil,false,true),"零金币不可因只能扩格而打断跟随")
+        fill(2)
+        assert(not maintenance.step(init(),context,nil,false,"follow"),"零金币不可因只能扩格而打断跟随")
         fill(23)
         bag[2]={inventory_type=2,slot=2,item_id=2030000,quantity=20}
         game.character.mesos=800
@@ -183,7 +274,7 @@ do
         maintenance.cancel(landed,context)
         game.character.mesos=0
         local fresh=init()
-        assert(maintenance.step(fresh,context,nil,false,true).kind=="start_supply")
+        assert(maintenance.step(fresh,context,nil,false,"follow").kind=="start_supply")
         assert(maintenance.start(fresh,"supply",nil,nil,100))
         fresh.job.previous=previous
         local book=action(fresh,"redeem")
@@ -222,7 +313,7 @@ do
     now=now+86400
     assert(not maintenance.step(init(),context)) -- 跨日普通重启不重复使用未决的书。
     assert(os.remove(dir.."/agent-redeem.receipt.lua"))
-    fill(6)
+    fill(2)
     local expansion=issue("expand")
     assert(expansion.operation.capacity==24)
     caps["2"]=32

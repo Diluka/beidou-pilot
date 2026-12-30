@@ -920,7 +920,7 @@ local function handle_command(context, state, command, now)
                 return reject_command(context, command, "supply_slot_unavailable")
             end
             if active then
-                worker.job.id = command.id
+                worker.job.id, worker.job.manual_only = command.id, nil
                 return accept_command(context, command)
             end
         end
@@ -1073,6 +1073,7 @@ local function handle_maintenance(context, state, result)
             worker.job = {kind = "potion", auto = true, request = result.request}
         else
             maintenance.start(worker, "supply", nil, nil, previous and context.game.world.map_id)
+            worker.job.manual_only = result.manual_only
         end
         worker.job.previous = previous
     elseif result.kind == "finish" then
@@ -1404,7 +1405,7 @@ function M.step(context, state)
         if not idle then paused = outfit.step(worker, context, world, state.sessions, busy) end
         local result
         if not paused then
-            result = maintenance.step(worker, context, status, busy, state.active_request ~= nil,
+            result = maintenance.step(worker, context, status, busy, state.active_request and state.active_request.kind,
                 state.sessions["agent:scheduler"])
         end
         if child and worker.child ~= child then state.active_request = nil end
