@@ -39,9 +39,9 @@ nodes:
       - {kind: symbol, file: bot/lib/care/medicine.lua, value: M.step, description: 定时和事件复核、逐栏回读、单次喂食与消耗确认。}
       - {kind: symbol, file: bot/lib/care/feeding.lua, value: M.begin, description: 提交一次物品使用，保持原目标和其他动作槽。}
       - {kind: symbol, file: bot/lib/care/feeding.lua, value: M.poll, description: 核实原槽、总量和同一宠物饱满度，不重放未决操作。}
-      - {kind: symbol, file: cli/beidou_pilot/pet_feed.py, value: feed, description: 独占手动指令的输入检查、一次使用和实际结果核对。}
+      - {kind: symbol, file: cli/beidou_pilot/pet_feed.py, value: feed, description: 独立 CLI 喂食工具，常驻主控直接用物品槽喂食。}
       - {kind: symbol, file: beidou-ijl15/ezorsia/AgentBridge.cpp, value: DeliverTickItem, description: 复用物品槽，按物品类别调用原版入口，不借用快捷键或双击窗口。}
-      - {kind: symbol, file: cli/beidou_pilot/pet_potion.py, value: bind, description: 手动配置一栏，在原地图核对实际药栏、原宠和药品数量。}
+      - {kind: symbol, file: cli/beidou_pilot/pet_potion.py, value: bind, description: 主控交接后由宿主配置一栏，在原地图核对实际药栏、原宠和药品数量。}
       - {kind: symbol, file: beidou-ijl15/ezorsia/NativeObservation.cpp, value: Collect, description: 分别提供原版客户端的当前药栏和登录时收到的药品号。}
       - {kind: file, value: bot/test/test_care.lua, description: 以离线观测验证激活、首购、补货后换药和喂食。}
   - id: agent-care.manuals
