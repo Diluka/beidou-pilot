@@ -1402,6 +1402,7 @@ MapleControl::State CaptureState(NativeContext& native, bool retainTrajectoryTar
     }
     state.character.known.fill(state.characterKnown);
     state.inGame = !native.loginStage && !(native.field == 0 && native.stats == 0 && native.user == 0);
+    state.transientScene = !state.inGame && !native.loginStage;
     state.ready = state.inGame && state.mapKnown && state.characterKnown && state.positionKnown;
     state.dead = BeiDouBridge::DeathFromState(state);
     if (state.positionKnown) state.character.SetPosition(state.x, state.y);
