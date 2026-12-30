@@ -21,7 +21,7 @@ workbenches/workbench dev/NAME quick idle
 - `tools/botctl stop dev/NAME` 停止已识别的 Bot 并核对放键，`workbenches/workbench dev/NAME close` 关闭所属客户端。`ready` 返回 `unknown_script_running` 时先用 `script status` 确认归属，再按授权用 `script cancel --session SCRIPT_ID` 精确停止。
 - 升级或回退都先确认原实例停止、没有未决操作，再用 `open --ref COMMIT` 启动对应镜像。保留原工作台、私有配置和历史凭证；切换版本不会把未确认交易变成可重试请求。
 
-`tools/botctl send dev/NAME --kind KIND` 支持 `follow`、`hunt`、`stay`、`status`、`stop` 和[纯机器人队长报名 `kpq`](#废弃都市组队任务)；跟随时加 `--target 角色名`。宿主通过 `queue/slot1.cmd` 至 `queue/slot8.cmd` 投递，按请求号查看 `queue/done/` 或 `queue/rejected/` 中的回执。命令被接受不表示动作已完成；实际到达、击杀和收益另查客户端。自动化脚本优先用[工作台快捷操作](../docs/CLI.md#当前角色的快捷操作)，无需自行组装邮箱文件。
+日常 Bot 委派统一使用[工作台 pilot 操作](../docs/CLI.md#pilot-操作与作业)，例如 `pilot action submit dev/NAME --json '{"action":"bot","kind":"follow","target":"小明","ttl":10}'`；它与 Web 共用作业编号、回执和取消。`tools/botctl send` 仅保留为 Web 内部的邮箱执行适配器和底层兼容诊断入口，不再作为外部日常入口。纯机器人队长报名 `kpq` 仍是未迁移的低层特殊流程，见[废弃都市组队任务](#废弃都市组队任务)。命令被接受不表示动作已完成；实际到达、击杀和收益另查客户端。
 
 ## 按角色设置托管
 
@@ -108,7 +108,7 @@ local status, reason = drop.step(ctx, ctx.state.drop)
 
 常驻主控跨图跟随与指定地图移动共用选路。开启 `paid_travel` 后，私聊、队聊的跟随都可能花费游戏金币：只有能缩短路线才选超级传送，等长优先不付费。`scroll` 允许在已验证路线使用通用回城卷，保留 10 张。消费前再次找人；每段落图后重查目标，重新见到目标前最多付费传送一次。限时主控只走普通门。
 
-`#状态` 显示跟随对象；`tools/botctl targets dev/NAME` 的 `follow` 记录目标、阶段和停止原因。宿主可用 `tools/botctl send dev/NAME --kind follow --target 小明`，必须显式给出角色名。详见[持续跟随](../docs/BOT_EXECUTION_MODEL.md#持续跟随)。
+`#状态` 显示跟随对象；`tools/botctl targets dev/NAME` 的 `follow` 记录目标、阶段和停止原因。宿主日常委派用 `pilot action submit dev/NAME --json '{"action":"bot","kind":"follow","target":"小明","ttl":10}'`，必须显式给出角色名；`tools/botctl send` 仅作 Web 内部适配和底层兼容诊断。详见[持续跟随](../docs/BOT_EXECUTION_MODEL.md#持续跟随)。
 
 ## 角色维护与补给
 
