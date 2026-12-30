@@ -31,14 +31,12 @@ constexpr std::uint32_t kClientSocketAddress = 0x00BE7914;
 constexpr std::uint32_t kSendPacketAddress = 0x0049637B;
 
 constexpr unsigned short kPartySendOpcode = 0x007C;
-constexpr unsigned char kPartyCreateOperation = 0x01;
 constexpr unsigned char kPartyLeaveOperation = 0x02;
 constexpr unsigned char kPartyAcceptOperation = 0x03;
 constexpr unsigned char kPartyInviteOperation = 0x04;
 SendPacketFn sendPacket = reinterpret_cast<SendPacketFn>(kSendPacketAddress);
 NativePartyFacts::State party;
 MapleControl::Value receipt;
-std::vector<std::string> commands;
 
 bool SendPayload(const std::vector<unsigned char>& payload) {
     const auto socket = *reinterpret_cast<const std::uint32_t*>(kClientSocketAddress);
@@ -144,31 +142,7 @@ const char* CheckManagement() {
         const auto error = GetLastError();
         if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return nullptr;
     }
-    const auto reason = ManagementError(config);
-    // An invitation or quick action can preempt a partially dispatched legacy batch.
-    if (reason) commands.clear();
-    return reason;
-}
-
-// The legacy party-cmd.txt channel still accepts local CP936 names.
-void LegacyCommand(const std::string& directory, std::uint32_t actor) {
-    if (commands.empty()) {
-        std::istringstream lines(Claim(directory + "\\party-cmd.txt"));
-        for (std::string line; std::getline(lines, line);) {
-            auto first = line.find_first_not_of(" \t");
-            if (first == std::string::npos || line[first] == '#') continue;
-            commands.push_back(line.substr(first, line.find_last_not_of(" \t\r") - first + 1));
-        }
-    }
-    if (commands.empty() || CheckManagement()) return;
-    const auto command = commands.front();
-    commands.erase(commands.begin());
-    if (command == "create" && party.CanInvite(actor) && !party.Joined(actor))
-        SendPartyPacket(kPartyCreateOperation);
-    else if (command == "leave" && party.Joined(actor))
-        SendPartyPacket(kPartyLeaveOperation);
-    else if (command.rfind("invite ", 0) == 0 && party.CanInvite(actor))
-        SendPartyPacket(kPartyInviteOperation, 0, command.substr(7));
+    return ManagementError(config);
 }
 } // namespace
 
@@ -198,7 +172,7 @@ void Tick(const MapleControl::State& state, const std::string& directory, const 
         return;
     }
     const auto line = Claim(directory + "\\party-action.txt");
-    if (line.empty()) return LegacyCommand(directory, actor);
+    if (line.empty()) return;
     Request request;
     if (!request.Parse(line)) return;
     std::string name;

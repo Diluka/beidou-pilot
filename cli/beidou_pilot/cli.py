@@ -39,7 +39,6 @@ if TYPE_CHECKING:
 
 WORKBENCH_SCRIPTS = Path("/work/scripts")
 WORKBENCH_BOT_STATE = Path("/work/bot")
-BOT_INPUT_CONTRACT = b"-- beidou-bot-input-contract: slots-v1"
 
 
 class Parser(argparse.ArgumentParser):
@@ -174,10 +173,8 @@ def parser() -> Parser:
     command("stop", "显式释放当前客户端遗留控制")
     q = command("quick", "当前工作台角色的快捷操作", allow_abbrev=False)
     actions = q.add_subparsers(dest="quick_action", required=True, parser_class=Parser)
-    for name in ("quests", "quest", "supply", "revive", "idle", "move", "targets", "combat", "hunt"):
+    for name in ("quests", "supply", "revive", "idle", "move", "targets", "combat", "hunt"):
         action = actions.add_parser(name, parents=[common], allow_abbrev=False)
-        if name == "quest":
-            action.add_argument("quest_id", help="任务编号或精确名称，见 quick quests")
         if name == "move":
             action.add_argument("move_kind", choices=["map", "npc", "point", "platform", "player", "portal"])
             action.add_argument("target")
@@ -296,22 +293,6 @@ def parser() -> Parser:
     q = command("taxi", "执行或读取已验证的固定出租车一次性事务")
     q.add_argument("action", choices=["fixed", "status"])
     q.add_argument("policy", nargs="?")
-    q = command("ship", "购买船票、检票并等待已验证定时船安全到站", allow_abbrev=False)
-    ship_actions = q.add_subparsers(dest="action", required=True)
-    for action, description in (
-        ("ticket", "购买精确白名单船票"),
-        ("board", "检票登船并启动安全 guard"),
-    ):
-        ship_action = ship_actions.add_parser(action, help=description, parents=[common], allow_abbrev=False)
-        ship_action.add_argument("policy")
-        ship_action.set_defaults(seconds=None)
-    ship_action = ship_actions.add_parser(
-        "await", help="观察或恢复航行直到安全到站", parents=[common], allow_abbrev=False
-    )
-    ship_action.add_argument("policy")
-    ship_action.add_argument("--seconds", type=float, default=1200, help="等待秒数，默认1200，最多1800")
-    ship_action = ship_actions.add_parser("status", help="读取持久定时船事务状态", parents=[common], allow_abbrev=False)
-    ship_action.set_defaults(policy=None, seconds=None)
     q = command("click", "激活当前控件引用；GUI另可点击根桌面坐标")
     q.add_argument("target", help="当前控件引用；GUI也接受既有引用或x坐标")
     q.add_argument("y", nargs="?", type=int, help="仅GUI坐标点击")
@@ -806,10 +787,6 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         from .quick_actions import quick_quests
 
         return quick_quests(backend)
-    if cmd == "quick" and args.quick_action == "quest":
-        from .quick_actions import quick_quest
-
-        return quick_quest(backend, args.quest_id)
     if cmd == "quick" and args.quick_action == "supply":
         from .quick_supply import quick_supply
 
@@ -926,7 +903,6 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         "click",
         "talk",
         "taxi",
-        "ship",
         "dialog",
         "ui",
         "equip",
@@ -945,8 +921,6 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         and args.action == "input-status"
         or cmd == "taxi"
         and args.action == "status"
-        or cmd == "ship"
-        and args.action in {"status", "await"}
     ):
         from .bridge import BridgeClient
 
@@ -1108,26 +1082,19 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             )
         entry_file = package_entry(package) if package is not None else consumer_file
         resolved_entry = entry_file.resolve()
-        workbench_bot = (WORKBENCH_SCRIPTS / "bot").resolve()
-        if package_root == workbench_bot or resolved_entry.is_relative_to(workbench_bot):
-            # An explicitly chosen older copy still needs the current action-slot contract.
-            local_entry = workbench_bot / "main.lua"
-            try:
-                with local_entry.open("rb") as file:
-                    header = file.readline(256).rstrip(b"\r\n")
-            except OSError:
-                header = b""
-            if header != BOT_INPUT_CONTRACT:
-                raise ClientError(
-                    "bot_input_contract_mismatch",
-                    "显式选择的工作台 Bot 不支持当前输入接口；请改用公共 Bot 或先迁移该副本。",
-                    {"expected": "slots-v1"},
-                )
-        if (package_root == IMAGE_BOT_ROOT) != resolved_entry.is_relative_to(IMAGE_BOT_ROOT):
+        reserved = WORKBENCH_SCRIPTS / "bot"
+        if resolved_entry.is_relative_to(reserved) or (package_root and package_root.is_relative_to(reserved)):
             raise ClientError(
-                "script_package_root_invalid", "镜像公共 Bot 入口与依赖必须使用同一镜像包，不能与工作台脚本混用。"
+                "script_package_root_invalid", "工作台 scripts/bot 目录保留；启动机器人请用无路径 script start。"
             )
         agent_entry = resolved_entry == package_entry(IMAGE_BOT_ROOT)
+        if resolved_entry.is_relative_to(IMAGE_BOT_ROOT) or (
+            package_root and package_root.is_relative_to(IMAGE_BOT_ROOT)
+        ):
+            if not agent_entry or package_root != IMAGE_BOT_ROOT:
+                raise ClientError(
+                    "script_package_root_invalid", "镜像 Bot 只允许从本包启动 Agent 主控；子会话由主控管理。"
+                )
 
         @contextmanager
         def admit_script() -> Iterator[None]:
@@ -1306,25 +1273,6 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if args.policy is None:
             raise ClientError("usage", "taxi fixed 需要策略ID。")
         return taxi.fixed(backend, args.policy)
-    if cmd == "ship":
-        from . import ship
-
-        if args.action == "status":
-            if args.policy is not None:
-                raise ClientError("usage", "ship status 不接收策略参数。")
-            return ship.status(backend)
-        if args.policy is None:
-            raise ClientError("usage", f"ship {args.action} 需要策略ID。")
-        if args.action == "ticket":
-            return ship.ticket(backend, args.policy)
-        if args.action == "board":
-            return ship.board(backend, args.policy)
-        return ship.await_arrival(
-            backend,
-            args.policy,
-            seconds=args.seconds,
-            control_factory=lambda: control(backend, "ship await"),
-        )
     if cmd == "dialog":
         if args.action == "dismiss-notice":
             if args.selector is not None or args.accept or args.seconds is not None:
@@ -1776,7 +1724,6 @@ def main(argv: list[str] | None = None) -> int:
             or (args.command == "notifications" and args.action == "read")
             or (args.command == "dialog" and args.action == "read")
             or (args.command == "taxi" and args.action == "status")
-            or (args.command == "ship" and args.action in {"status", "await"})
             or (args.command == "ui" and args.action in {"read", "input-status"})
             or (args.command == "shop" and args.action == "read")
             or (args.command == "cashshop" and (args.action == "read" or args.dry_run))

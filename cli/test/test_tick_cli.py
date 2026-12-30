@@ -465,7 +465,7 @@ class TickCliContract(unittest.TestCase):
 
     def test_quick_commands_stop_before_dispatching_to_a_different_character(self) -> None:
         self.files.state["character"]["id"] = 9
-        for action in (("quests",), ("quest", "123"), ("supply",), ("revive",), ("party", "list"), ("hunt",)):
+        for action in (("quests",), ("supply",), ("revive",), ("party", "list"), ("hunt",)):
             with self.subTest(action=action):
                 self.files.publish()
                 code, response = self.cli("quick", *action)

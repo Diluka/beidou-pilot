@@ -94,7 +94,7 @@ local function publish(options)
     end
     local w = world.observe(ctx)
     coordination.step(ctx, state, w, tick.time)
-    assert(mailbox.publish(ctx, w, tick.time, "agent"))
+    assert(mailbox.publish(ctx, w, tick.time))
     return read()
 end
 

@@ -297,27 +297,15 @@ AGENT_EXECUTORS = {
     "lib.agent.scheduler",
     "lib.movement.executor",
     "lib.combat.executor",
-    "lib.combat_executor",
     "lib.kpq.run",
 }
-# 只用于识别、停止尚未更新的实例。旧镜像曾把同一组模块放在包根或 legacy 子目录。
-OLD_BEHAVIORS = {
-    "lib.idle_resident",
-    "lib.navigate_resident",
-    "lib.follow_resident",
-    "lib.hunt_resident",
-}
-OLD_WORKERS = OLD_BEHAVIORS | {"lib.growth_resident", "lib.growth_admission"}
 TERMINAL = ("completed", "cancelled", "failed", "rejected")
 
 
 def active_bot_sessions(scripts):
-    """识别一组同源会话；取消顺序为主控、子会话、旧版生存保障。"""
+    """只识别镜像 Agent。先停主控，避免执行体被重新拉起。"""
     manager = None
     workers = []
-    behaviors = set()
-    guard = None
-    group = None
     for script in scripts:
         if script.get("status") in TERMINAL and script.get("control_released") is True:
             continue
@@ -329,38 +317,21 @@ def active_bot_sessions(scripts):
         session = script.get("id")
         if not isinstance(session, str) or not session:
             raise ValueError("native_scripts_invalid")
-        # 主控本身也可能引用调度模块；旧待命子会话同样会加载 lib.idle。
-        if root == IMAGE_BOT and ("lib.agent.manager" in names or names & AGENT_EXECUTORS):
-            family = "agent"
-            main = "lib.agent.manager" in names
-        elif root in (IMAGE_BOT, "/work/scripts/bot"):
-            family = "legacy"
-            names = {name.removeprefix("legacy.") for name in names}
-            main = "lib.plugin_host" in names or ("lib.idle" in names and not names & OLD_WORKERS)
-            if not main and not names & OLD_WORKERS and "lib.survival" not in names:
-                raise ValueError("unknown_script_running")
-            if names & behaviors:
-                raise ValueError("native_script_ambiguous")
-            behaviors.update(names & OLD_BEHAVIORS)
-        else:
+        if root != IMAGE_BOT:
             raise ValueError("unknown_script_running")
-        if group is not None and group != (root, family):
-            raise ValueError("native_script_ambiguous")
-        group = root, family
-        if main:
+        # 主控也可能加载调度模块，先查主控标记。
+        if "lib.agent.manager" in names:
             if manager is not None:
                 raise ValueError("native_script_ambiguous")
             manager = session
-        elif family == "legacy" and "lib.survival" in names:
-            if guard is not None:
-                raise ValueError("native_script_ambiguous")
-            guard = session
-        else:
+        elif names & AGENT_EXECUTORS:
             workers.append(session)
-    sessions = ([manager] if manager else []) + workers + ([guard] if guard else [])
+        else:
+            raise ValueError("unknown_script_running")
+    sessions = ([manager] if manager else []) + workers
     if len(set(sessions)) != len(sessions):
         raise ValueError("native_script_ambiguous")
-    return group[1] if group else None, manager, sessions
+    return manager, sessions
 
 
 def hunt_scope(snapshot):
@@ -386,11 +357,9 @@ def bot_readiness(data, state_path, now_ms, report=None):
     except ValueError:
         return False, "native_scripts_invalid", False
     try:
-        family, manager, sessions = active_bot_sessions(scripts)
+        manager, sessions = active_bot_sessions(scripts)
     except ValueError as error:
         return False, str(error), False
-    if family == "legacy":
-        return False, "legacy_bot_running", False
     if sessions and not manager:
         return False, "unknown_script_running", False
     queue = state_path.parent / "queue"
@@ -413,8 +382,7 @@ def bot_readiness(data, state_path, now_ms, report=None):
     ts_ms = state.get("ts_ms")
     if type(ts_ms) is not int or not 0 <= now_ms - ts_ms <= STATE_MAX_AGE_MS:
         return False, "state_stale", native_bot_running
-    mode = state.get("mode")
-    if not isinstance(mode, str):
+    if state.get("mode") != "agent":
         return False, "state_invalid", False
     matching = [candidate for candidate in scripts if candidate.get("id") == session_id]
     if not matching:
@@ -433,8 +401,6 @@ def bot_readiness(data, state_path, now_ms, report=None):
     error = script.get("error")
     if error is not None:
         return False, error if isinstance(error, str) and error else "script_error", False
-    if mode == "recover":
-        return False, "bot_recovering", True
     if report is not None and isinstance(state.get("management"), str):
         report["management"] = state["management"]
     return True, None, False
@@ -654,7 +620,7 @@ def main(argv=None):
             print(state.read_text())
         return 0
     try:
-        _, _, sessions = active_bot_sessions(scripts)
+        _, sessions = active_bot_sessions(scripts)
     except ValueError as error:
         print(f"无法识别唯一的 Bot 会话组（{error}）；未执行取消，请核对 script status。", file=sys.stderr)
         return 1

@@ -1,25 +1,10 @@
--- 新版选场和移动在每次入图时用相同的原始记录建图。静态边只说明可以尝试，
+-- 选场和移动在每次入图时用相同的原始记录建图。静态边只说明可以尝试，
 -- 不能当作已经传送；触发和目标落地确认由执行器负责。
 local terrain = require("lib.terrain")
 local M = {}
 
 local up_types = {[1] = true, [2] = true, [10] = true}
 local landing_radius = 40
-
--- 选场和执行都只搜索本执行器能走的边。绳子按抓、爬、离分段，不能用整段 rope
--- 绕过失败的分段，也不能把旧移动才支持的绳间跳跃当成捷径。
-local supported_edges = {
-    walk = true,
-    step = true,
-    jumpup = true,
-    horizontal_jump = true,
-    drop = true,
-    downjump = true,
-    rope_grab = true,
-    rope_climb = true,
-    rope_leave = true,
-    portal = true,
-}
 
 local function in_range(c, portal)
     local dy = c.y - portal.y
@@ -46,7 +31,6 @@ end
 function M.build(data, map_id, for_refuge)
     local graph, reason = terrain.build(data and data.navigation)
     if not graph then return nil, reason end
-    graph.supported_edges = supported_edges
     graph.shortcuts = {}
     graph.portals = data.portals or {}
     if not map_id or map_id == 999999999 or data.map_id and data.map_id ~= map_id then return graph end

@@ -17,11 +17,6 @@ class PartyFactsTests(unittest.TestCase):
         self.assertLess(tick.index("request.Parse(line)"), tick.index("reason = CheckManagement();"))
         self.assertIn("if (!reason) reason = request.Check(", tick)
         self.assertIn("if (!reason && !SendPartyPacket(", tick)
-        legacy = source.split("void LegacyCommand(", 1)[1].split("} // namespace", 1)[0]
-        self.assertLess(
-            legacy.index("if (commands.empty() || CheckManagement()) return;"), legacy.index("SendPartyPacket(")
-        )
-        self.assertIn("if (reason) commands.clear();", source)
 
     def test_roster_lifetime(self):
         root = Path(__file__).resolve().parents[2]

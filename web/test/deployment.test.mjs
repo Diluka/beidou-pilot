@@ -73,7 +73,7 @@ test("快捷指令按标签页组织：目的地输入、参照物移动、战�
   assert.match(dashboard, /<CombatForm disabled=\{!availability\.combat\}/);
   assert.match(dashboard, /id: "hunt", label: "狩猎"/);
   assert.match(dashboard, /<HuntForm[\s\S]*submitAction\(\{ action: "hunt", \.\.\.preference \}\)/);
-  assert.match(dashboard, /<QuestPicker/);
+  assert.match(dashboard, /<QuestList/);
   assert.match(dashboard, /action: "bot"/);
   assert.match(dashboard, /role="tablist"/);
   assert.match(dashboard, /aria-selected=\{quickTab === id\}/);

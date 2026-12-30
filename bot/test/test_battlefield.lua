@@ -30,7 +30,7 @@ local function snapshot(seq, data, partial, version, generation, observed, layer
     write("support", base .. "peer " .. p .. "70 30 hunt 100 100 20 30 0\n")
     write("battlefield", base .. "field " .. p .. (version or sample.terrain_version) .. (partial and " 0 " or " 1 ") .. (layer or 2) .. " " .. data .. "\n")
     ctx.state.force_publish = true
-    assert(mailbox.publish(ctx, world, ctx.tick.time, "agent"))
+    assert(mailbox.publish(ctx, world, ctx.tick.time))
     local file = assert(io.open(root .. "/state.json"))
     local body = file:read("a"); file:close()
     assert(body:find('"battlefield":') and not body:find('"object_id"'))

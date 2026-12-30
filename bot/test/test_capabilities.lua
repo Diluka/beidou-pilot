@@ -12,9 +12,8 @@ end
 
 local game, catalog, inspect = actor(231, 1372016, 2301002, 30, { mpCon = 24, mobCount = 6 })
 local c = game.character
-local list, complete = capabilities.list(game, catalog)
-local heal = list[2301002]
-assert(complete and heal.learned and heal.usable and heal.dispatchable and heal.mp == 24)
+local heal = inspect()
+assert(heal.learned and heal.usable and heal.dispatchable and heal.mp == 24)
 local restore, damage = table.unpack(heal.action.effects)
 assert(capabilities.matches(restore, { kind = "self" }))
 assert(capabilities.matches(restore, { kind = "party", present = true, revive_pose = false }))

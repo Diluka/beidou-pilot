@@ -478,10 +478,10 @@ local function native_directional_fall(graph,from,to,x,destination,fall,max_jump
     local sign = destination > x and 1 or -1
     local lip = sign > 0 and target.left or target.right
     if carry then
-        -- 超出旧短跳范围时，只允许新版执行体按实速助跑、全程同向飞到宽平地。
+        -- 超出短跳范围时，要求按实速助跑、全程同向飞到宽平地。
         -- 原生 destination 是近唇内的引导点，不能用它代替最远落脚点。
         local speed, height = options.speed, options.max_jump_height
-        if not graph.supported_edges or not options.current_attributes or not finite_number(speed) or speed <= 0
+        if not options.current_attributes or not finite_number(speed) or speed <= 0
             or not finite_number(height) or height <= 0 then return nil end
         local edge = sign > 0 and source.right or source.left
         if (edge - x) * sign ~= RUNUP_EDGE_INSET or not (sign > 0 and source.open_right or sign < 0 and source.open_left) then
@@ -527,7 +527,7 @@ local function native_directional_fall(graph,from,to,x,destination,fall,max_jump
     return source_y-target_y, carry
 end
 
-local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise, apex_time, speed, check_gap)
+local function horizontal_launch(source, target, from, to, platforms, walls, model, max_rise, apex_time, speed)
     local source_width = source.right - source.left
     local target_width = target.right - target.left
     local margin = math.min(8, source_width / 4, target_width / 4)
@@ -556,7 +556,7 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
 
     local gap = math.max(0, -overlap)
     local beyond_reference
-    if (check_gap or rise > 0) and gap > speed * (apex_time + NORMAL_STEP_SECONDS) then
+    if gap > speed * (apex_time + NORMAL_STEP_SECONDS) then
         -- Best case: start at the source lip with the highest possible launch
         -- in the existing command window.
         local behind = rightward and -1 or 1
@@ -567,25 +567,23 @@ local function horizontal_launch(source, target, from, to, platforms, walls, mod
         -- Native detachment floors y - 1. Give it the full 2px gain and
         -- compare against the target's lowest foothold.
         local best_rise = best_y - 2 - lowest_target
-        if check_gap or best_rise > 0 then
-            -- Keep speed carried from any slope along the final runup, not
-            -- just the foothold at the lip.
-            local runup_start = source_edge + behind * (RUNUP_EDGE_INSET + RUNUP_MAX_DISTANCE)
-            local runup_left, runup_right = math.min(runup_start, source_edge), math.max(runup_start, source_edge)
-            local max_slope_boost = 0
-            for i = 1, #source.segments, 4 do
-                local a, b, y1, y2 = source.segments[i], source.segments[i+1],
-                    source.segments[i+2], source.segments[i+3]
-                if a < b and a <= runup_right and b >= runup_left then
-                    local dx, dy = b-a, y2-y1
-                    max_slope_boost = math.max(max_slope_boost, dy*dy/(dx*dx+dy*dy))
-                end
+        -- Keep speed carried from any slope along the final runup, not
+        -- just the foothold at the lip.
+        local runup_start = source_edge + behind * (RUNUP_EDGE_INSET + RUNUP_MAX_DISTANCE)
+        local runup_left, runup_right = math.min(runup_start, source_edge), math.max(runup_start, source_edge)
+        local max_slope_boost = 0
+        for i = 1, #source.segments, 4 do
+            local a, b, y1, y2 = source.segments[i], source.segments[i+1],
+                source.segments[i+2], source.segments[i+3]
+            if a < b and a <= runup_right and b >= runup_left then
+                local dx, dy = b-a, y2-y1
+                max_slope_boost = math.max(max_slope_boost, dy*dy/(dx*dx+dy*dy))
             end
-            local descent_time = apex_time + math.sqrt(math.max(0, apex_time * apex_time
-                - 2 * best_rise / NORMAL_GRAVITY))
-            -- 助跑在边缘内侧起跳。把起跳余量也算入需跨越的距离，仍保留一拍宽限和兜底路线。
-            beyond_reference = gap + RUNUP_EDGE_INSET > speed * (1 + max_slope_boost) * (descent_time + NORMAL_STEP_SECONDS)
         end
+        local descent_time = apex_time + math.sqrt(math.max(0, apex_time * apex_time
+            - 2 * best_rise / NORMAL_GRAVITY))
+        -- 助跑在边缘内侧起跳。把起跳余量也算入需跨越的距离，仍保留一拍宽限和兜底路线。
+        beyond_reference = gap + RUNUP_EDGE_INSET > speed * (1 + max_slope_boost) * (descent_time + NORMAL_STEP_SECONDS)
     end
 
     local apex_y = source_y - max_rise
@@ -673,15 +671,14 @@ local function plan(graph, from_index, to_index, options, all_landings)
         return nil, "invalid_platform"
     end
     if target_platforms and target_platforms[from_index] == best_rank then return {}, "same_platform", from_index end
-    -- 新版有门的场景需比较同台直走与经其他平台返回的路径。端点搜索会按每个
+    -- 有门的场景需比较同台直走与经其他平台返回的路径。端点搜索会按每个
     -- 实际落点计算走到下一动作的时间，绳边不能再提前计入起点的步行距离。
-    local scene_endpoints = graph.portals and #graph.shortcuts > 0 and type(options.goal_x) == "table"
+    local scene_endpoints = graph.shortcuts and #graph.shortcuts > 0 and type(options.goal_x) == "table"
     if not all_landings and from_index == to_index and not scene_endpoints then return {}, "same_platform" end
     local speed = finite_number(options.speed) and options.speed > 0 and options.speed or 100
     local max_jump_height = finite_number(options.max_jump_height) and options.max_jump_height
         or graph.model.jump_rise
-    -- 旧的共享调用方沿用保守遮挡判定；movement 请求落到另一平台时，头顶平台
-    -- 不在下落走廊内，不能据此封死向下跳。
+    -- 移动到另一平台时，头顶平台不在下落走廊内，不能据此封死向下跳。
     local allow_overhead_drop = options.allow_overhead_drop == true
     local blocked = type(options.blocked) == "table" and options.blocked or {}
     local has_kind_blocks = false
@@ -710,20 +707,18 @@ local function plan(graph, from_index, to_index, options, all_landings)
 
     local adjacency, edges, shortcut_costs = {}, {}, {}
     local beyond_reference_edges = {}
-    local edge_kinds = {"walk", "step", "jumpup", "drop", "rope"}
-    local tuple_sizes = {walk = 5, step = 5, jumpup = 5, drop = 5, rope = 6}
+    local edge_kinds = {"walk", "step", "jumpup", "drop"}
     for _, kind in ipairs(edge_kinds) do
-        local values, tuple_size = candidates[kind], tuple_sizes[kind]
+        local values = candidates[kind]
         if type(values) == "table" then
-            for offset = 1, #values, tuple_size do
+            for offset = 1, #values, 5 do
                 local from, to = values[offset], values[offset + 1]
                 local x, destination, rise = values[offset + 2], values[offset + 3], values[offset + 4]
-                local rope_index = kind == "rope" and values[offset + 5] or nil
                 local planned_kind, carry = kind
                 local valid = valid_platform(from) and valid_platform(to)
                     and finite_number(x) and finite_number(destination) and finite_number(rise)
                     and not edge_blocked(from, to)
-                -- The step executor only walks and verifies landing with the same 20px tolerance used by move.lua.
+                -- The step executor walks and verifies landing with a 20px tolerance.
                 -- Higher native "step" candidates require the jump executor or they walk off the source platform.
                 if valid and kind == "step" and rise > 20 then planned_kind = "jumpup" end
                 if valid and planned_kind == "step" then
@@ -771,18 +766,6 @@ local function plan(graph, from_index, to_index, options, all_landings)
                                 end
                             end
                         end
-                        if valid and planned_kind=="drop" and options.drop_policy == "conservative"
-                            and (platforms[from].right < platforms[to].left or platforms[to].right < platforms[from].left) then
-                            valid = false
-                            local rejected = options.drop_rejections
-                            if rejected then
-                                rejected.count = (rejected.count or 0) + 1
-                                rejected.first = rejected.first or {kind = "drop", from = from, to = to,
-                                    x = x, destination = destination, rise = rise}
-                            end
-                        end
-                    elseif planned_kind == "rope" then
-                        valid = rise ~= 0
                     end
                 end
                 local launch
@@ -813,16 +796,6 @@ local function plan(graph, from_index, to_index, options, all_landings)
                             +math.abs(destination-x)/effective_speed+math.abs(rise)/100
                     elseif planned_kind == "drop" then
                         cost = 0.4 + dx / effective_speed
-                    else
-                        cost = 0.8 + math.abs(rise) / 100
-                        -- 调用方提供实际起点/终点时，绳边要计入走到绳所在 x 的距离；
-                        -- 否则只按平台中心计费会让同一平台上的多条绳全部同价。
-                        if not scene_endpoints and from == from_index and finite_number(options.start_x) then
-                            cost = cost + math.abs(x - options.start_x) / effective_speed
-                        end
-                        if to == to_index and finite_number(options.goal_x) then
-                            cost = cost + math.abs(destination - options.goal_x) / effective_speed
-                        end
                     end
                     local provenance = "native_" .. kind
                     if kind == "step" and planned_kind == "jumpup" then
@@ -841,7 +814,6 @@ local function plan(graph, from_index, to_index, options, all_landings)
                         provenance = provenance,
                         directional_launch = launch,
                     }
-                    if planned_kind == "rope" then edge.rope_index = rope_index end
                     if options.allow_walkoff_drop and planned_kind == "drop" and rise > 0 then
                         -- 靠走落跨不过宽缺口时，优先选择可行的跳跃或绳路，不删除仅存的候选。
                         local gap = math.max(platforms[to].left - platforms[from].right, platforms[from].left - platforms[to].right)
@@ -859,14 +831,13 @@ local function plan(graph, from_index, to_index, options, all_landings)
 
     for _, shortcut in ipairs(graph.shortcuts or {}) do
         local from, to = shortcut.from, shortcut.to
-        if shortcut.kind == "portal" and valid_platform(from) and valid_platform(to)
-            and (from ~= to or shortcut.source_index)
+        if shortcut.kind == "portal" and shortcut.source_index and valid_platform(from) and valid_platform(to)
             and finite_number(shortcut.x) and finite_number(shortcut.destination)
             and finite_number(shortcut.y) and finite_number(shortcut.target_y)
             and finite_number(shortcut.trigger_cost) and shortcut.trigger_cost >= 0
             and type(shortcut.shortcut_id) == "string" and type(shortcut.name) == "string"
             and type(shortcut.target_name) == "string" and shortcut.activation == "up"
-            and not (shortcut.source_index and blocked[shortcut.shortcut_id])
+            and not blocked[shortcut.shortcut_id]
             and not edge_blocked(from, to) then
             local cost = shortcut.trigger_cost
                 + (math.abs(shortcut.x - platform_x[from]) + math.abs(shortcut.destination - platform_x[to]))
@@ -875,7 +846,6 @@ local function plan(graph, from_index, to_index, options, all_landings)
                 kind = "portal",
                 shortcut_id = shortcut.shortcut_id,
                 source_index = shortcut.source_index,
-                catalog_version = shortcut.catalog_version,
                 from = from,
                 to = to,
                 x = shortcut.x,
@@ -891,7 +861,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                 timeout = shortcut.timeout,
                 landing_radius = shortcut.landing_radius,
                 cost = cost,
-                provenance = shortcut.source_index and "scene_portal" or "verified_shortcut",
+                provenance = "scene_portal",
             }
             shortcut_costs[edge] = shortcut.trigger_cost
             adjacency[from] = adjacency[from] or {}
@@ -910,7 +880,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
             if from ~= to and target.left - source.right <= reach and source.left - target.right <= reach
                 and not edge_blocked(from, to) then
                 local x, destination, rise, beyond_reference = horizontal_launch(source, target, from, to, platforms, walls,
-                    model, max_rise, apex_time, speed, round_trip or graph.supported_edges ~= nil)
+                    model, max_rise, apex_time, speed)
                 if x then
                     local launch = directional_launch(source, target, from, to, x, destination, rise,
                         walls, speed, max_rise, "horizontal_jump")
@@ -985,9 +955,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
         end
     end
 
-    -- Rope nodes are appended after the platform nodes. Each rope is a vertical
-    -- channel that can be entered from a platform, climbed, jumped across to
-    -- another rope, and left onto a platform.
+    -- 绳节点排在平台节点之后。每根绳只能从平台抓取、沿绳攀爬、再离绳落台。
     local rope_nodes = {}
     for _, entry in ipairs(graph.rope_nodes or {}) do
         local replaced = false
@@ -1019,11 +987,10 @@ local function plan(graph, from_index, to_index, options, all_landings)
     end
     local function add_edge(edge)
         edge.provenance = edge.provenance or "derived_" .. edge.kind
-        -- A portal node must be reached by a confirmed rope climb, not a grab
+        -- A target height must be reached by a confirmed rope climb, not a grab
         -- that can attach at an arbitrary height along the rope.
         local target = rope_target_by_node and rope_target_by_node[edge.to]
         if target and edge.kind ~= "rope_climb" then return end
-        if target then edge.rope_portal = true end
         if edge_blocked(edge.from, edge.to) then return end
         adjacency[edge.from] = adjacency[edge.from] or {}
         adjacency[edge.from][#adjacency[edge.from] + 1] = edge
@@ -1051,10 +1018,9 @@ local function plan(graph, from_index, to_index, options, all_landings)
         for _, rope in ipairs(ropes) do
             local launch_x = math.max(source.left, math.min(source.right, rope.x))
             local gap = math.abs(rope.x-launch_x)
-            local direct = graph.supported_edges and 10 or 6
-            local directional = gap > direct and gap <= 70 and directional_launch(source, nil, from, nil,
+            local directional = gap > 10 and gap <= 70 and directional_launch(source, nil, from, nil,
                 launch_x, rope.x, 0, walls, speed, math.min(model.jump_rise,max_jump_height), "rope_grab") or nil
-            if graph.supported_edges and directional and not directional.unavailable then
+            if directional and not directional.unavailable then
                 -- 侧抓只在下降段生效。高速靠近时让绳轴落在顶点之后，保留原助跑走廊。
                 local early = math.min(speed * apex_time, math.abs(rope.x - directional.start_x) - 12)
                 if early > math.abs(rope.x - directional.launch_x) then
@@ -1066,7 +1032,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
             local launch_y = height_range(source, corridor_launch_x, corridor_launch_x, true)
             local horizontal = math.abs(rope.x - corridor_launch_x)
             local horizontal_limit = 70 + math.abs(corridor_launch_x-launch_x)
-            if launch_y and horizontal <= horizontal_limit and not (graph.supported_edges and directional and directional.unavailable) then
+            if launch_y and horizontal <= horizontal_limit and not (directional and directional.unavailable) then
                 local span_left, span_right = math.min(corridor_launch_x, rope.x), math.max(corridor_launch_x, rope.x)
                 local grab_rise = round_trip and max_rise or model.jump_rise
                 local apex_y = launch_y - grab_rise
@@ -1128,38 +1094,6 @@ local function plan(graph, from_index, to_index, options, all_landings)
 
     -- Jumping off a rope: the actor moves at 162.5px/s while rising 19px at most.
     local hop_speed, hop_gravity, hop_up = 162.5, NORMAL_GRAVITY, 277.5
-    for _, from_rope in ipairs(ropes) do
-        for _, to_rope in ipairs(ropes) do
-            local entries = rope_entries[from_rope.index]
-            if from_rope.index ~= to_rope.index and entries then
-                local distance = math.abs(to_rope.x - from_rope.x)
-                local airtime = distance / hop_speed
-                if airtime > 2 * hop_up / hop_gravity then
-                    local drop = -hop_up * airtime + hop_gravity / 2 * airtime * airtime
-                    local rope_low, rope_high = math.min(to_rope.y1, to_rope.y2),
-                        math.max(to_rope.y1, to_rope.y2)
-                    local targets = rope_entries[to_rope.index]
-                    for _, entry in ipairs(entries) do
-                        local arrival_y = entry.y + drop
-                        if arrival_y >= rope_low - 20 and arrival_y <= rope_high + 20 then
-                            local grab_y = arrival_y
-                            local target = nil
-                            for _, candidate in ipairs(targets) do
-                                if target == nil or math.abs(candidate.y - grab_y) < math.abs(target.y - grab_y) then
-                                    target = candidate
-                                end
-                            end
-                            add_edge({kind="rope_hop", from=entry.node, to=target.node, x=from_rope.x,
-                                destination=to_rope.x, rise=grab_y - entry.y, from_rope_index=from_rope.index,
-                                rope_index=to_rope.index, leave_y=entry.y, grab_y=grab_y,
-                                cost=0.6 + distance / hop_speed + math.abs(grab_y - entry.y) / 200})
-                        end
-                    end
-                end
-            end
-        end
-    end
-
     for _, rope in ipairs(ropes) do
         -- 同一根绳各高度对应的平台落脚点完全相同，只需逐高度复核能否落到那里。
         local exits = {}
@@ -1180,10 +1114,10 @@ local function plan(graph, from_index, to_index, options, all_landings)
                     local horizontal = math.abs(destination - rope.x)
                     local required = horizontal + 10
                     -- V17 普通场地下落达到终速后匀速，不再按无限加速缩短滞空时间。
-                    -- 新执行体按实际落台判定，目的点已经内缩；10px 余量从近唇算，不能再扣一次。
+                    -- 按实际落台判定，目的点已经内缩；10px 余量从近唇算，不能再扣一次。
                     local terminal = 670
                     local to_limit = (terminal + hop_up) / hop_gravity
-                    if graph.supported_edges and airtime > to_limit then
+                    if airtime > to_limit then
                         local fall = (terminal * terminal - hop_up * hop_up) / (2 * hop_gravity)
                         airtime = to_limit + (rise - fall) / terminal
                         local target = platforms[to]
@@ -1210,7 +1144,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                                 if wall_x > span_left and wall_x < span_right then
                                     local clear_above = math.max(0, rope_y - top) <= 19
                                     local pass_below = math.min(rope_y, target_y) - model.stand_height >= bottom
-                                    if not pass_below and graph.supported_edges and bottom < apex_y and rise > 0 then
+                                    if not pass_below and bottom < apex_y and rise > 0 then
                                         -- 悬墙靠近落台时角色已下落。按最早进入墙边余量区的时刻核对头顶净空。
                                         local t = (math.abs(wall_x - rope.x) - model.wall_margin) / math.max(hop_speed, speed * 1.3)
                                             - NORMAL_STEP_SECONDS
@@ -1329,9 +1263,8 @@ local function plan(graph, from_index, to_index, options, all_landings)
     -- Only expand arrival positions when both ends are known and a
     -- shortcut is in the graph; other callers/maps keep the platform search.
     local start_x, goal_x = options.start_x, options.goal_x
-    local positioned = all_landings or (scene_endpoints or next(shortcut_costs) ~= nil) and not rope_targets
+    local positioned = all_landings or scene_endpoints and not rope_targets
         and finite_number(start_x) and height_range(platforms[from_index], start_x, start_x) ~= nil
-        and type(goal_x) == "table"
     if positioned and not all_landings then
         for index in pairs(target_platforms or {[to_index] = true}) do
             local x = goal_x[index]
@@ -1386,7 +1319,6 @@ local function plan(graph, from_index, to_index, options, all_landings)
             or height_range(platforms[to_index], platform_x[to_index], platform_x[to_index])
     end
     local prefer_fall = not target_platforms and source_y and target_y and target_y > source_y
-    local supported = graph.supported_edges
     local function search(avoid_descending_rope, avoid_beyond_reference, origin, x0, portal_ready)
         local landings = all_landings and {} or nil
         origin, x0 = origin or from_index, x0 or start_x
@@ -1437,13 +1369,13 @@ local function plan(graph, from_index, to_index, options, all_landings)
                 end
                 closed[current.key] = true
                 for _, edge in ipairs(adjacency[current.index] or {}) do
-                    local descending_rope = (edge.kind == "rope" or edge.kind == "rope_climb"
-                        or edge.kind == "rope_grab" or edge.kind == "rope_leave" or edge.kind == "rope_hop")
+                    local descending_rope = (edge.kind == "rope_climb"
+                        or edge.kind == "rope_grab" or edge.kind == "rope_leave")
                         and edge.rise and edge.rise > 0
                     local forbidden = has_kind_blocks and (blocked[string.format("%d:%d:%s", edge.from, edge.to, edge.kind)]
                         or blocked[tostring(edge.from) .. ":" .. tostring(edge.to) .. ":" .. edge.kind])
                     local key = node_key(edge.to, edge.destination)
-                    if not closed[key] and not forbidden and (not supported or supported[edge.kind])
+                    if not closed[key] and not forbidden
                         and not (graph.blocked_ropes and graph.blocked_ropes[edge.rope_index])
                         and not (avoid_descending_rope and descending_rope)
                         and not (avoid_beyond_reference and beyond_reference_edges[edge]) then
@@ -1505,8 +1437,8 @@ local function plan(graph, from_index, to_index, options, all_landings)
     end
     -- Apply the reference preference within each existing rope phase.
     local path, selected, selected_rope
-    if prefer_fall and supported and has_reference_edges then
-        -- 新执行体先找参考范围内的路径，即使需要向下离绳，也优于明知超程的直接横跳。
+    if prefer_fall and has_reference_edges then
+        -- 先找参考范围内的路径，即使需要向下离绳，也优于明知超程的直接横跳。
         path, selected, selected_rope = search(true, true)
         if not path then path, selected, selected_rope = search(false, true) end
         if not path then path, selected, selected_rope = search(true, false) end

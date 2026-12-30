@@ -1,18 +1,8 @@
 -- @tick.gear 3
 -- @tick.budget_ms 250
 -- @tick.overrun skip
--- 手动 script start 绝对路径时，确保能按包根 require lib.*。
-local function ensure_package_path()
-    local source = debug.getinfo(1, "S").source
-    local root = type(source) == "string" and source:match("^@(.-)/[^/]+$") or nil
-    if root and root ~= "" and not package.path:find(root .. "/?.lua;", 1, true) then
-        package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
-    end
-end
-ensure_package_path()
 
---
--- combat 执行体会话（#816 契约入口）：只写 skill 槽；目标区域/模式/目标来自
+-- 战斗执行体只写 skill 槽；目标区域/模式/目标来自
 -- directive，Goal 只表示一场战斗会话；不移动、不用物品。状态/终态通过共享事实和事件汇报。
 local protocol = require("lib.agent.protocol")
 local config = require("lib.config")

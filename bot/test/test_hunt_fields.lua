@@ -136,7 +136,7 @@ visited[2] = true
 assert(not fields.scout(graph, world, spawns, visited, options))
 assert(not fields.scout(graph, world, spawns, {[1] = true}, {blocked = {["1:2"] = true}}))
 -- 挂接已核验的同图传送门后，原来不可达的平台可经捷径到达；限制这条边时重新计算。
-graph.shortcuts = {{kind = "portal", shortcut_id = "test", from = 1, to = 3, x = 225, y = 100,
+graph.shortcuts = {{kind = "portal", source_index = 1, shortcut_id = "test", from = 1, to = 3, x = 225, y = 100,
     destination = 475, target_y = -600, activation = "up", name = "a", target_name = "b", trigger_cost = 0.5}}
 local portal = assert(fields.scout(graph, world, spawns, visited, options))
 assert(portal.platform == 3 and portal.eta == 2.5)
@@ -178,12 +178,12 @@ do
     assert(#fields.scan(training, world, shot, detour) == 0)
     assert(fields.scan(training, world, shot, options)[1].eta == direct.eta)
 
-    -- 旧移动支持绳间跳跃；新版没有此动作，左侧绕路被封时不应计入绳间跳跃才可达的落点。
+    -- 左侧通路被封时，不能凭相邻的绳子把上层落点算作可达。
     local chain = dofile("bot/test/fixtures/map_103030100.lua")
     local blocked = {blocked = {["1:15"] = true, ["15:2"] = true, ["2:3"] = true}}
     local graph = assert(movement.build(chain, chain.map_id))
+    assert(terrain.arrivals(graph, options)(1, 1267)[3])
     assert(not terrain.arrivals(graph, blocked)(1, 1267)[3])
-    assert(terrain.arrivals(assert(terrain.build(chain.navigation)), blocked)(1, 1267)[3])
 end
 
 -- 真实地形：P69 到 P33 跨多平台，P67 怪也能从 P69 的边缘接战。

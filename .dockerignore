@@ -15,7 +15,6 @@
 !cli/beidou_pilot/
 !cli/beidou_pilot/**/
 !cli/beidou_pilot/**/*.py
-!cli/beidou_pilot/lua/*.lua
 !bot/
 !bot/*.lua
 !bot/lib/
@@ -23,8 +22,6 @@
 !bot/lib/**/*.lua
 !bot/observation/
 !bot/observation/*.lua
-!bot/quest/
-!bot/quest/*.lua
 !tools/
 !tools/shop_index.py
 !tools/shop_selection.py

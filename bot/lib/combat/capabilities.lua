@@ -198,13 +198,4 @@ function M.inspect(game, id, catalog, remaining, hp_floor)
     return out
 end
 
-function M.list(game, catalog, remaining, hp_floor)
-    local c, result = game.character, {}
-    for key in pairs(c and c.skills or {}) do
-        local id = tonumber(key)
-        if id then result[id] = M.inspect(game, id, catalog, remaining, hp_floor) end
-    end
-    return result, c ~= nil and c.skills ~= nil and c.skills_complete == true
-end
-
 return M

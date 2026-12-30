@@ -103,8 +103,8 @@ function M.step(ctx, memory, world, can_submit)
         if not observable(world) then
             world = {ready = false, now = world.now, scene_generation = world.scene_generation}
         end
-        if observing_ap then return ap.step({state = memory.ap, game = ctx.game}, world, true) end
-        return sp.step({state = memory.sp, game = ctx.game}, world, true)
+        if observing_ap then return ap.observe({state = memory.ap, game = ctx.game}, world) end
+        return sp.observe({state = memory.sp, game = ctx.game}, world)
     end
     if not observable(world) then
         return {status = "waiting", reason = "observation_unavailable"}
@@ -119,10 +119,10 @@ function M.step(ctx, memory, world, can_submit)
     if character.job == 0 then return {status = "idle", reason = "awaiting_first_job"} end
     local result
     if config.enabled(memory.root, "ap") then
-        result = ap.step({state = memory.ap, game = ctx.game}, world, false)
+        result = ap.step({state = memory.ap, game = ctx.game}, world)
         if result.status ~= "idle" then return result end
     end
-    if config.enabled(memory.root, "sp") then return sp.step({state = memory.sp, game = ctx.game}, world, false) end
+    if config.enabled(memory.root, "sp") then return sp.step({state = memory.sp, game = ctx.game}, world) end
     return result or {status = "idle", reason = "disabled"}
 end
 

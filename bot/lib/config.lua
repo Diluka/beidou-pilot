@@ -82,21 +82,6 @@ function M.revision(root)
     return fingerprint(M.read_values(root) or {})
 end
 
--- 读取单个开关或数值：文件或键缺失返回 default。布尔默认沿用现行 raw reader 的
--- `value ~= "0"` 判定（非 "0" 一律为真）；数值默认按 tonumber 解析，非法值回退
--- default（与 sustain 现行的 `tonumber(value) or 0` 等价）。
-function M.flag(root, key, default)
-    local values = M.read_values(root)
-    local raw = values and values[key]
-    if raw == nil then return default end
-    if type(default) == "number" then
-        local parsed = tonumber(raw)
-        if parsed ~= nil then return parsed end
-        return default
-    end
-    return raw ~= "0"
-end
-
 -- 现行 bot_root 优先级：context.state.bot_root、context.bot_root、/work/bot。
 function M.root(context)
     local state = type(context) == "table" and context.state

@@ -19,7 +19,7 @@ nodes:
   - id: character-care.rewards
     kind: scenario
     name: 自动签到和分档领取在线奖励
-    summary: 新版机器人按游戏日安排签到，依据菜单实测时长领取各档，结束后继续原目标。
+    summary: 机器人按游戏日安排签到，依据菜单实测时长领取各档，结束后继续原目标。
     aliases: [自动领奖, 在线时长, 每日签到]
     anchors:
       - {kind: file, value: bot/lib/agent/rewards.lua, description: 决定何时签到、领取哪一档，记录本日处理结果。}
@@ -63,7 +63,7 @@ nodes:
         description: 复活的前提、一次确认和结果核对。
   - id: character-care.condition
     kind: scenario
-    name: 新版机器人维持角色状态
+    name: 机器人维持角色状态
     summary: 死亡先复活，存活时优先补血、补蓝，再维持防御、战斗和收益增益。
     aliases: [状态管理, 自动复活, 增益, Buff, condition, 队友治疗, 按需净化]
     anchors:
@@ -149,10 +149,10 @@ nodes:
         value: docs/CLIENT_LIMITATIONS.md
         description: GUI CLI 与常驻原生事务的当前能力边界。
 relations:
-  - {from: character-care.profession, type: part_of, to: character-care, summary: 新版机器人统一调度转职和加点。}
+  - {from: character-care.profession, type: part_of, to: character-care, summary: 机器人统一调度转职和加点。}
   - {from: character-care.profession, type: constrained_by, to: character-care.skill-route, summary: 只沿同一条职业链分配技能点。}
   - {from: character-care.profession, type: invokes, to: companion-bot.idle-refuge, summary: 在野图转职前立即寻找安全位置，不等空闲计时。}
-  - {from: character-care.rewards, type: part_of, to: character-care, summary: 新版机器人负责按日领取角色签到与账号在线奖励。}
+  - {from: character-care.rewards, type: part_of, to: character-care, summary: 机器人负责按日领取角色签到与账号在线奖励。}
   - {from: character-care.rewards, type: invokes, to: world-interaction.quick-service, summary: 一次只执行本次签到或指定时长档位。}
   - {from: character-care.rewards, type: invokes, to: companion-bot.dialog-recovery, summary: 续启后仍有对话时由主控独立判断是否可以结束。}
   - {from: character-care.equip, type: part_of, to: character-care, summary: 人工装备更换归角色维护。}
@@ -160,7 +160,7 @@ relations:
   - {from: agent-care.supply, type: constrained_by, to: character-care.confirmation, summary: 清包和购装与补给共用行程及逐笔核对。}
   - {from: character-care.bind, type: part_of, to: character-care, summary: 快捷键绑定归角色维护。}
   - {from: character-care.revive, type: part_of, to: character-care, summary: 死亡复活归角色维护。}
-  - {from: character-care.condition, type: part_of, to: character-care, summary: 新版主控独立于战斗目标维护当前角色。}
+  - {from: character-care.condition, type: part_of, to: character-care, summary: Agent 主控独立于战斗目标维护当前角色。}
   - {from: character-care.condition, type: invokes, to: character-care.revive, summary: 死亡时自动请求一次普通复活，手动指令共用确认。}
   - {from: character-care.condition, type: reads, to: game-observation.facts, summary: 以同角色的生命、法力、背包和临时状态为准。}
   - {from: character-care.auto-ap, type: part_of, to: character-care.profession, summary: 按当前职业和点数安排 AP。}

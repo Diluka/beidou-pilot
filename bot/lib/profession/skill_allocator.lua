@@ -2,9 +2,8 @@ local template_data = require("lib.profession.skill_templates")
 local receipt = require("lib.profession.growth_receipt")
 local M = {}
 
-local function disposition(status, reason, block, action_owned)
-    return {status = status, reason = reason, block_dynamic = block == true,
-        action_owned = action_owned == true}
+local function disposition(status, reason, block)
+    return {status = status, reason = reason, block_dynamic = block == true}
 end
 
 local function skill_facts(skills, skill_id)
@@ -14,18 +13,6 @@ local function skill_facts(skills, skill_id)
     local level = entry.level
     if type(level) ~= "number" then return 0, entry.master_level, false end
     return level, entry.master_level, true
-end
-
-local function select_template(state, job)
-    if state.profession_template then return state.profession_template end
-    local template_id = state.bot and state.bot.config.skill_template
-    if template_id == nil or template_id == "" or template_id == "auto" then
-        template_id = template_data.by_job[job] or template_data.first_job_defaults[job]
-        if not template_id then return nil, "skill_route_required" end
-    end
-    local template = template_data.templates[template_id]
-    if not template then return nil, "skill_template_unknown" end
-    return template
 end
 
 local function native_stage(skill_id)
@@ -130,8 +117,8 @@ local function select_candidate(ctx, world, memory, update_template)
     end
     if type(character.sp) ~= "number" then return nil, disposition("idle", "sp_unavailable") end
 
-    local template, select_error = select_template(ctx.state, character.job)
-    if not template then return nil, disposition("idle", select_error) end
+    local template = ctx.state.profession_template
+    if not template then return nil, disposition("idle", "target_job_required") end
     local current_stage = template_data.job_stage(template, character.job)
     if not current_stage then return nil, disposition("idle", "job_route_mismatch") end
     if update_template and memory.template_id ~= template.id then
@@ -184,26 +171,19 @@ local function select_candidate(ctx, world, memory, update_template)
 end
 
 function M.wants(ctx, world)
-    local memory = ctx.state.skill_allocator or {}
-    if memory.pending or memory.unknown then return false end
-    if ctx.state.bot and ctx.state.bot.config.resident_sp_enabled == 0 then return false end
-    local selected, failure = select_candidate(ctx, world, memory)
+    local selected, failure = select_candidate(ctx, world, ctx.state.skill_allocator)
     if not selected then return false, failure.reason end
-    if ctx.state.growth_receipt_path then
-        local pending, reason = receipt.load(ctx.state.growth_receipt_path)
-        if pending or reason then return false, reason or "growth_receipt_pending" end
-    end
+    local pending, reason = receipt.load(ctx.state.growth_receipt_path)
+    if pending or reason then return false, reason or "growth_receipt_pending" end
     return true
 end
 
-function M.step(ctx, world, observe_only, submit)
-    ctx.state.skill_allocator = ctx.state.skill_allocator or {}
+function M.observe(ctx, world)
     local memory = ctx.state.skill_allocator
     local character = world.character
     local now = world.now or 0
     local path = ctx.state.growth_receipt_path
     local function confirm(candidate)
-        if not path then return true end
         local spent = type(candidate.sp) == "number" and type(character.sp) == "number" and character.sp < candidate.sp
         local levelled = type(candidate.character_level) == "number" and type(character.level) == "number"
             and character.level > candidate.character_level
@@ -250,20 +230,20 @@ function M.step(ctx, world, observe_only, submit)
         return disposition("waiting", "skill_confirmation_pending", true)
     end
 
-    if memory.unknown then
-        local unknown = memory.unknown
-        if character and character.id == unknown.character_id and (not path or character.job == unknown.job)
-            and character.skills_complete == true and type(character.skills) == "table"
-            and type(unknown.level) == "number" and type(unknown.skill_id) == "number"
-            and skill_facts(character.skills, unknown.skill_id) == unknown.level + 1 and confirm(unknown) then
-            memory.unknown = nil
-            if observe_only then return disposition("idle", "skill_confirmed") end
-        else
-            return disposition("unknown", "skill_up_unknown")
-        end
+    local unknown = memory.unknown
+    if character and character.id == unknown.character_id and character.job == unknown.job
+        and character.skills_complete == true and type(character.skills) == "table"
+        and type(unknown.level) == "number" and type(unknown.skill_id) == "number"
+        and skill_facts(character.skills, unknown.skill_id) == unknown.level + 1 and confirm(unknown) then
+        memory.unknown = nil
+        return disposition("idle", "skill_confirmed")
     end
+    return disposition("unknown", "skill_up_unknown")
+end
 
-    if observe_only then return disposition("idle", "admission_unavailable") end
+function M.step(ctx, world)
+    local character = world.character
+    local memory, path = ctx.state.skill_allocator, ctx.state.growth_receipt_path
     local selected, failure = select_candidate(ctx, world, memory, true)
     if not selected then return failure end
     memory.deferred = memory.deferred or {}
@@ -278,34 +258,20 @@ function M.step(ctx, world, observe_only, submit)
         scene_generation = world.scene_generation,
         requested_at = world.now or 0,
     }
-    if path then
-        local saved, reason = receipt.record(path, pending)
-        if not saved then return disposition("fault", reason) end
-    end
+    local saved, reason = receipt.record(path, pending)
+    if not saved then return disposition("fault", reason) end
     ctx.game.player.stop("owned")
-    local ok, reason
-    if submit then ok, reason = submit(ctx, skill_up, skill_id)
-    else ok, reason = skill_up(skill_id) end
+    local ok, reason = skill_up(skill_id)
     if ok then
         memory.pending = pending
-        return disposition("claiming", reason or "skill_up_requested", true, true)
+        return disposition("claiming", reason or "skill_up_requested", true)
     end
-    if reason == "lease_unavailable" then
-        -- 仲裁已启用但没有可用租约：不提交事务，撤掉本 tick 的 receipt 后保持等待。
-        if path and not receipt.clear(path) then
-            memory.unknown = pending
-            return disposition("unknown", "receipt_clear_failed")
-        end
-        return disposition("waiting", reason, true)
-    end
-    if path and (not receipt.rejected(reason) or not receipt.clear(path))
-        or tostring(reason):find("unknown", 1, true)
-        or tostring(reason):find("confirmation_pending", 1, true) then
+    if not receipt.rejected(reason) or not receipt.clear(path) then
         memory.unknown = pending
         return disposition("unknown", reason or "skill_up_unknown")
     end
     memory.deferred[skill_id] = key
-    return disposition("fault", reason or "skill_up_rejected")
+    return disposition("fault", reason)
 end
 
 return M

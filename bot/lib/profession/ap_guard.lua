@@ -47,34 +47,23 @@ local function select_candidate(ctx, world)
 end
 
 function M.wants(ctx, world)
-    local memory = ctx.state.ap_guard
-    if memory and (memory.pending or memory.unknown) then return false end
-    if ctx.state.bot and ctx.state.bot.config.resident_ap_enabled == 0 then return false end
     local selected, failure = select_candidate(ctx, world)
     if not selected then return false, failure.reason end
-    if ctx.state.growth_receipt_path then
-        local pending, reason = receipt.load(ctx.state.growth_receipt_path)
-        if pending or reason then return false, reason or "growth_receipt_pending" end
-    end
+    local pending, reason = receipt.load(ctx.state.growth_receipt_path)
+    if pending or reason then return false, reason or "growth_receipt_pending" end
     return true
 end
 
-function M.step(ctx, world, observe_only, submit)
-    local state = ctx.state
-    state.ap_guard = state.ap_guard or {}
-    local memory = state.ap_guard
+function M.observe(ctx, world)
+    local memory = ctx.state.ap_guard
     local character = world.character
     local now = world.now or 0
     local function confirm(candidate)
-        if state.growth_receipt_path then
-            local spent = type(character.ap) == "number" and character.ap < candidate.ap
-            local levelled = type(candidate.character_level) == "number" and type(character.level) == "number"
-                and character.level > candidate.character_level
-            if not spent and not levelled then return false end
-            local cleared = receipt.clear(state.growth_receipt_path)
-            if not cleared then return false end
-        end
-        return true
+        local spent = type(character.ap) == "number" and character.ap < candidate.ap
+        local levelled = type(candidate.character_level) == "number" and type(character.level) == "number"
+            and character.level > candidate.character_level
+        if not spent and not levelled then return false end
+        return receipt.clear(ctx.state.growth_receipt_path)
     end
     local pending = memory.pending
     if pending then
@@ -104,19 +93,19 @@ function M.step(ctx, world, observe_only, submit)
         return {status = "waiting", block_dynamic = true, reason = "ap_confirmation_pending"}
     end
 
-    if memory.unknown then
-        local unknown = memory.unknown
-        if world.ready == true and character and character.id == unknown.character_id
-            and character.job == unknown.job and allocation_observed(unknown, character) == true
-            and confirm(unknown) then
-            memory.unknown = nil
-            if observe_only then return idle("ap_confirmed") end
-        else
-            return {status = "unknown", block_dynamic = false, reason = "auto_ap_unknown"}
-        end
+    local unknown = memory.unknown
+    if world.ready == true and character and character.id == unknown.character_id
+        and character.job == unknown.job and allocation_observed(unknown, character) == true
+        and confirm(unknown) then
+        memory.unknown = nil
+        return idle("ap_confirmed")
     end
+    return {status = "unknown", block_dynamic = false, reason = "auto_ap_unknown"}
+end
 
-    if observe_only then return idle("admission_unavailable") end
+function M.step(ctx, world)
+    local character = world.character
+    local memory, path = ctx.state.ap_guard, ctx.state.growth_receipt_path
     local selected, failure = select_candidate(ctx, world)
     if not selected then return failure end
     local ap, stats, auto_ap = selected.ap, selected.stats, selected.auto_ap
@@ -128,34 +117,21 @@ function M.step(ctx, world, observe_only, submit)
         character_id = character.id,
         job = character.job,
         scene_generation = world.scene_generation,
-        requested_at = now,
+        requested_at = world.now or 0,
     }
-    if state.growth_receipt_path then
-        local saved, reason = receipt.record(state.growth_receipt_path, candidate)
-        if not saved then return {status = "fault", reason = reason} end
-    end
+    local saved, reason = receipt.record(path, candidate)
+    if not saved then return {status = "fault", reason = reason} end
     ctx.game.player.stop("owned")
-    local ok, reason
-    if submit then ok, reason = submit(ctx, auto_ap)
-    else ok, reason = auto_ap() end
+    local ok, reason = auto_ap()
     if not ok then
-        if reason == "lease_unavailable" then
-            -- 仲裁已启用但没有可用租约：不提交事务，撤掉本 tick 的 receipt 后保持等待。
-            if state.growth_receipt_path and not receipt.clear(state.growth_receipt_path) then
-                memory.unknown = candidate
-                return {status = "unknown", block_dynamic = false, reason = "receipt_clear_failed"}
-            end
-            return {status = "waiting", block_dynamic = true, reason = reason}
-        end
-        if state.growth_receipt_path and (not receipt.rejected(reason) or not receipt.clear(state.growth_receipt_path)) then
+        if not receipt.rejected(reason) or not receipt.clear(path) then
             memory.unknown = candidate
             return {status = "unknown", block_dynamic = false, reason = reason or "auto_ap_unknown"}
         end
-        return {status = "fault", block_dynamic = false, reason = reason or "auto_ap_rejected"}
+        return {status = "fault", block_dynamic = false, reason = reason}
     end
     memory.pending = candidate
-    return {status = "claiming", block_dynamic = true, reason = reason or "auto_ap_requested",
-        action_owned = true}
+    return {status = "claiming", block_dynamic = true, reason = reason or "auto_ap_requested"}
 end
 
 return M

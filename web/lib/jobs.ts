@@ -39,7 +39,7 @@ const store = (globalJobs.__beidouWorkbenchJobs ??= {
 });
 const maximumJobOutput = 256 * 1024;
 const INTERRUPTIBLE_ACTIONS = new Set<ActionRequest["action"]>([
-  "move", "combat", "hunt", "supply", "revive", "quest", "idle",
+  "move", "combat", "hunt", "supply", "revive", "idle",
 ]);
 
 function append(job: JobSnapshot, text: string): void {

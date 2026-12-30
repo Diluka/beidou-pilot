@@ -6,11 +6,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-import xml.etree.ElementTree as ET
 
 from beidou_pilot.img_resources import _library
 from beidou_pilot.quest_catalog import (
-    AmbiguousQuestName,
     ItemCondition,
     Objective,
     Prerequisite,
@@ -70,11 +68,6 @@ class QuestCatalogContract(unittest.TestCase):
             {
                 "2137": {
                     "name": "新手弓箭手的第二次修炼",
-                    "0": "再去找 #p1012100# 寻求帮助。",
-                    "1": "捕捉 #o0210100#，去过 #m100000000# 后报告。",
-                    "2": "捕捉到 #o0210100# 40只。",
-                    "autoStart": 1,
-                    "autoComplete": 1,
                 },
                 "3000": {"name": "同名任务", "0": "第一项。"},
                 "3001": {"name": "同名任务", "0": "第二项。"},
@@ -136,90 +129,8 @@ class QuestCatalogContract(unittest.TestCase):
                 },
             },
         )
-        write_img(
-            self.data / "Quest/Say.img",
-            {
-                "2137": {
-                    "0": {
-                        "0": "要继续修炼吗？",
-                        "no": {"0": "下次再来。"},
-                        "yes": {"0": "请捕捉怪物。"},
-                    }
-                },
-                "4000": {
-                    "0": {
-                        "0": "#L0# #b接受挑战。  #L1#暂时不要。#l",
-                        "stop": {"0": {"answer": 1, "1": "下次再说。"}},
-                        "yes": {"0": "出发吧。"},
-                    }
-                },
-            },
-        )
 
-    def test_consumable_inference_requires_unambiguous_completion_prompt(self) -> None:
-        def parse(description, prompt, items, endscript=None):
-            info = ET.Element("imgdir")
-            ET.SubElement(info, "string", name="1", value=description)
-            check = ET.Element("imgdir")
-            completion = ET.SubElement(check, "imgdir", name="1")
-            if endscript is not None:
-                ET.SubElement(completion, "string", name="endscript", value=endscript)
-            item = ET.SubElement(completion, "imgdir", name="item")
-            for index, (item_id, count) in enumerate(items):
-                entry = ET.SubElement(item, "imgdir", name=str(index))
-                ET.SubElement(entry, "long", name="id", value=str(item_id))
-                if count is not None:
-                    ET.SubElement(entry, "long", name="count", value=str(count))
-            say = ET.Element("imgdir")
-            stage = ET.SubElement(say, "imgdir", name="1")
-            stop = ET.SubElement(stage, "imgdir", name="stop")
-            stop_item = ET.SubElement(stop, "imgdir", name="item")
-            for index, text in enumerate(prompt if isinstance(prompt, list) else [prompt]):
-                ET.SubElement(stop_item, "string", name=str(index), value=text)
-            return QuestCatalog._parse_record(1, "任务", info, check, say).consumable_item_id
-
-        apple = [(2010007, None)]
-        apple_desc = "按快捷键I，使用消耗窗里的#b#t02010007##k，再与 #b#p2000##k对话。"
-        self.assertEqual(2010007, parse(apple_desc, "把我给你的#r#t2010007##k全部吃掉。", apple, "q1021e"))
-        self.assertEqual(2000022, parse("先把药水喝下去，双击药水", "请赶紧服用这瓶药水吧！", [(2000022, None)], "q21010e"))
-        self.assertIsNone(parse("任务说明", "", [], "q1021e"))
-        self.assertIsNone(parse(apple_desc, "", apple, "q1021e"))
-        self.assertIsNone(parse(apple_desc, "请使用#t2010007#", [], "q1021e"))
-        self.assertEqual(2023456, parse("准备好补给后使用它。", "请使用#t2023456#。", [(2023456, None)]))
-        self.assertEqual(2034567, parse("试试#t2034567#。", "把#t2034567#吃掉。", [(2034567, None)]))
-        for desc, prompt, items in [
-            ("扔掉尾巴", "把#t4000007#扔掉", [(4000007, 10)]),
-            ("扔进炼成阵", "把#t4031709#带回来", [(4031709, 1)]),
-            ("鞋子", "请使用#t1072366#", [(1072366, None)]),
-            ("使用", "请使用#t2010007#和#t2010008#", apple),
-            ("使用", "请使用#t2010007#", apple + [(2010008, None)]),
-            ("使用", "我曾经使用#t2010007#", apple),
-            ("使用", "请不要使用#t2010007#", apple),
-            ("使用", "请先不要使用#t2010007#", apple),
-            ("使用", "请使用#t2010007#或扔掉另一物品", apple),
-            ("使用", "请使用#t2010007#或者继续", apple),
-            ("使用", "请使用#t2010007#。还有#i2010008#", apple),
-            ("使用", "", apple),
-            ("使用", "请使用它#t2010007#", apple),
-            ("药水喝下", "请服用这个道具", [(2000022, None)]),
-            ("不要把药水喝下", "请服用这瓶药水", [(2000022, None)]),
-            ("前往指定地图喝下药水", "请服用这瓶药水", [(2000022, None)]),
-            ("喝下药水#t2000023#", "请服用这瓶药水", [(2000022, None)]),
-            ("喝下药水#i2000023#", "请服用这瓶药水", [(2000022, None)]),
-            (apple_desc, ["请使用", "#t2010007#"], apple),
-            (apple_desc + "不要使用。", "请使用#t2010007#", apple),
-            (apple_desc + "在指定地点使用。", "请使用#t2010007#", apple),
-            (apple_desc + "对着NPC使用。", "请使用#t2010007#", apple),
-            (apple_desc + "需完成特殊进度。", "请使用#t2010007#", apple),
-            ("在#m100000000#使用", "请使用#t2010007#", apple),
-            ("请使用#t2010008#", "请使用#t2010007#", apple),
-            ("没有相关指示", "请服用这瓶药水", [(2000022, None)]),
-            ("使用", "请使用#t2010007#", [(2010007, 0)]),
-        ]:
-            with self.subTest(prompt=prompt, items=items):
-                self.assertIsNone(parse(desc, prompt, items))
-
-    def test_parses_real_2137_shape_and_description_references(self) -> None:
+    def test_parses_real_2137_requirements_and_objectives(self) -> None:
         (self.data / "Quest/Act.img").write_bytes(b"unrelated rewards")
         quest = QuestCatalog(self.root).get(2137)
 
@@ -227,7 +138,6 @@ class QuestCatalogContract(unittest.TestCase):
         assert quest is not None
         self.assertEqual("新手弓箭手的第二次修炼", quest.name)
         self.assertEqual(1012100, quest.start_npc)
-        self.assertEqual(1012100, quest.end_npc)
         self.assertEqual(
             frozenset({300, 310, 311, 312, 320, 321, 322, 1300, 1310, 1311, 1312}),
             quest.jobs,
@@ -236,15 +146,22 @@ class QuestCatalogContract(unittest.TestCase):
         self.assertEqual(40, quest.max_level)
         self.assertEqual((Prerequisite(2136, 2),), quest.prerequisites)
         self.assertEqual((Objective("mob", 210100, 40),), quest.objectives)
-        self.assertEqual((210100,), quest.referenced_mobs)
-        self.assertEqual((100000000,), quest.referenced_maps)
-        self.assertTrue(quest.auto_start)
-        self.assertTrue(quest.auto_complete)
-        self.assertIsNone(quest.accept_choice)
         self.assertEqual((), quest.accept_unsupported)
         self.assertEqual((), quest.completion_unsupported)
 
-    def test_parses_items_unknown_conditions_and_unique_accept_choice(self) -> None:
+    def test_ambiguous_dialog_excludes_unverifiable_availability(self) -> None:
+        write_img(
+            self.data / "Quest/Say.img",
+            {
+                "3000": {"0": {"0": "#L0#开始#L1#稍后#l", "stop": {"0": {"answer": 1}}}},
+                "3001": {"0": {"0": "#L0#问候#L1#打听#l"}},
+            },
+        )
+        catalog = QuestCatalog(self.root)
+        self.assertEqual((), catalog.get(3000).accept_unsupported)
+        self.assertEqual(("sayChoice",), catalog.get(3001).accept_unsupported)
+
+    def test_parses_items_and_unknown_conditions(self) -> None:
         quest = QuestCatalog(self.root).get(4000)
 
         self.assertIsNotNone(quest)
@@ -254,9 +171,6 @@ class QuestCatalogContract(unittest.TestCase):
             (Objective("mob", 9300018, 2), Objective("item", 4000142, 3)),
             quest.objectives,
         )
-        self.assertEqual(0, quest.accept_answer)
-        self.assertEqual("接受挑战。", quest.accept_choice)
-        self.assertEqual(frozenset({1}), quest.reject_answers)
         self.assertEqual(("mystery",), quest.accept_unsupported)
         self.assertEqual(("secret",), quest.completion_unsupported)
         self.assertEqual(frozenset(), quest.accept_info_numbers)
@@ -272,15 +186,6 @@ class QuestCatalogContract(unittest.TestCase):
         self.assertEqual((ItemCondition(4000000, 0), ItemCondition(4000001, -1)), defaults.accept_items)
         self.assertFalse(catalog.is_internal_counter(2166))
         self.assertEqual(frozenset({2166}), self_info.completion_info_numbers)
-
-    def test_exact_name_resolution_reports_ambiguity(self) -> None:
-        catalog = QuestCatalog(self.root)
-
-        self.assertIsNone(catalog.resolve_name("不存在"))
-        self.assertEqual(2137, catalog.resolve_name("新手弓箭手的第二次修炼").quest_id)
-        with self.assertRaises(AmbiguousQuestName) as raised:
-            catalog.resolve_name("同名任务")
-        self.assertEqual((3000, 3001), tuple(record.quest_id for record in raised.exception.matches))
 
     def test_entries_exclude_info_number_internal_counters(self) -> None:
         catalog = QuestCatalog(self.root)

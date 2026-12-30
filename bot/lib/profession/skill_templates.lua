@@ -235,6 +235,5 @@ return {
     job_stage = job_stage,
     belongs = belongs,
     advance_level = advance_level,
-    first_job_defaults = {[100]="hero", [200]="fire-poison", [300]="bowmaster"},
     adventurer_jobs = adventurer_jobs,
 }

@@ -5,11 +5,9 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local module_count = 0
 for name, functions in pairs({
     terrain = {"build", "platform_at", "approach_points", "portal_stands", "plan", "arrivals"},
-    move = {"await_vertical", "native_platform", "new", "set_path", "step", "stop", "stop_preserving_action"},
-    target = {"selector", "step"},
     skill_range = {"resolve", "slot"},
     io = {"encode", "array", "poll", "publish", "event", "move_result"},
-    config = {"read", "read_values", "enabled", "revision", "refresh", "flag", "root"},
+    config = {"read", "read_values", "enabled", "revision", "refresh", "root"},
     receipts = {"offer", "pending", "drain", "restore"},
     world = {"observe"},
 }) do
@@ -55,7 +53,7 @@ cfg.read = original_read
 -- 新执行框架模块只要求可加载并返回表；契约由各自离线测试锁定。
 for _, name in ipairs({
     "lib.agent.protocol", "lib.agent.slots", "lib.agent.scheduler", "lib.agent.manager",
-    "lib.agent.navigate_handler", "lib.agent.attack_handler", "lib.agent.dev_goal",
+    "lib.agent.navigate_handler", "lib.agent.attack_handler",
     "lib.agent.hunt_handler", "lib.agent.hunt_order", "lib.hunt.fields", "lib.agent.idle_refuge", "lib.refuge",
     "lib.hunt.sampling", "lib.hunt.observations",
     "lib.movement.executor", "lib.movement.edges",
@@ -68,8 +66,7 @@ end
 for _, path in ipairs({
     "bot/agent_main.lua", "bot/agent_scheduler.lua", "bot/agent_movement.lua", "bot/agent_combat.lua",
     "bot/test/capture_terrain.lua", "bot/test/owner_drive.lua",
-    "bot/test/test_move.lua", "bot/test/test_terrain.lua", "bot/test/test_shortcut.lua",
-    "bot/test/test_hunt_range.lua", "bot/test/test_skill_range.lua", "bot/test/test_scheduled_ship_guard.lua",
+    "bot/test/test_terrain.lua", "bot/test/test_hunt_range.lua", "bot/test/test_skill_range.lua",
     "bot/test/test_agent_scheduler.lua", "bot/test/test_movement_executor.lua", "bot/test/test_movement_edges.lua",
     "bot/test/test_movement_ropes.lua", "bot/test/test_movement_portal.lua", "bot/test/test_combat_executor.lua",
 }) do
@@ -271,29 +268,12 @@ local expected_defaults = {
     pot_mp = 30,
     idle_refuge_delay = 5,
     idle_rope_clearance = 50,
-    metrics_enabled = 1,
-    map_heat_enabled = 1,
-    coordination = "auto",
-    resident_equipment_enabled = 1,
-    resident_equipment_safe_maps = "",
-    resident_ap_enabled = 1,
-    resident_sp_enabled = 1,
-    resident_rewards_enabled = 1,
-    resident_condition_enabled = 1,
-    target_job = 0,
 }
-local default_count = 0
-for key, value in pairs(defaults) do
-    default_count = default_count + 1
-    assert(expected_defaults[key] == value, "unexpected or incorrect default " .. tostring(key))
+for key, value in pairs(expected_defaults) do
+    assert(defaults[key] == value, "missing or incorrect default " .. key)
 end
-local expected_default_count = 0
-for _ in pairs(expected_defaults) do expected_default_count = expected_default_count + 1 end
-assert(default_count == expected_default_count, "defaults must contain exactly the documented keys")
 
-dofile("bot/test/test_move.lua")
 dofile("bot/test/test_terrain.lua")
-dofile("bot/test/test_shortcut.lua")
 dofile("bot/test/test_hunt_range.lua")
 dofile("bot/test/test_skill_range.lua")
 dofile("bot/test/test_advanced_skills.lua")
@@ -301,7 +281,6 @@ dofile("bot/test/test_skill_effects.lua")
 dofile("bot/test/test_capabilities.lua")
 dofile("bot/test/test_prediction.lua")
 dofile("bot/test/test_arbitration.lua")
-dofile("bot/test/test_scheduled_ship_guard.lua")
 dofile("bot/test/test_agent_scheduler.lua")
 dofile("bot/test/test_profession.lua")
 dofile("bot/test/test_profession_handoff.lua")

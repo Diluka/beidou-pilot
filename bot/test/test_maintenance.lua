@@ -476,6 +476,33 @@ do
     game.character.pet_care=nil
 end
 context.agent_maintenance=nil
+do
+    -- 柜台在无法直接跳上的高台，只有场景中的同图门可达。选店后的站位也必须能由移动执行体到达。
+    local c, npc, scene = game.character, game.scene.npcs[1], context.scene.terrain
+    local x, y, movement, npc_x, npc_y = c.x, c.y, c.movement, npc.x, npc.y
+    c.x, c.y, c.movement = 50, 100, {max_speed=125, max_jump_height=75}
+    npc.x, npc.y = 150, -300
+    local nav = dofile("bot/test/fixtures/synthetic.lua").navigation
+    nav.walls, nav.ropes, nav.platforms = {}, {}, {}
+    for kind in pairs(nav.candidates) do nav.candidates[kind] = {} end
+    for i, height in ipairs({100, -300}) do
+        nav.platforms[i] = {index=i, left=0, right=300, open_left=false, open_right=false,
+            segments={0,300,height,height}}
+    end
+    scene.navigation = nav
+    scene.portals = {
+        {index=1,name="below",type=1,x=50,y=100,target_map_id=100,target_name="above"},
+        {index=2,name="above",type=0,x=150,y=-300},
+    }
+    local approaching = init()
+    assert(maintenance.start(approaching,"supply","shop",100))
+    approaching.job.npc = 11
+    local next_step = assert(maintenance.step(approaching,context))
+    assert(next_step.kind == "move" and next_step.request.target_kind == "point"
+        and next_step.request.y == npc.y and math.abs(next_step.request.x - npc.x) <= 100 and not approaching.handoff)
+    scene.navigation, scene.portals = nil, nil
+    c.x, c.y, c.movement, npc.x, npc.y = x, y, movement, npc_x, npc_y
+end
 local worker=init()
 assert(not maintenance.step(worker,context))
 assert(worker.pet.reason=="summon_unconfirmed" and not worker.job)

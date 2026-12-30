@@ -16,7 +16,7 @@
 
 补药、自动装备购买和策略清包共用主检出的 `private/bot-data/shops/<服务版本>.json`，例如 `private/bot-data/shops/beidou-server-1.12.json`。同版本的 `live` 和 `dev` 共用一份 Bot 资料，无需按角色导出。新建客户端只读挂载整个目录到 `/bot-data/shops`。货单与游戏资源的发布许可未确认，原始导出和生成索引不提交 Git、不打进镜像。
 
-用 `workbenches/workbench dev/NAME plan` 查看 `data.shop_server_version`。工作台从官方服务镜像标签识别版本；无法识别时，可在确认版本后显式设置 `BEIDOU_SHOP_SERVER_VERSION=beidou-server-1.12`。客户端从 `BEIDOU_SHOP_INDEX` 指向的挂载文件加载资料，文件内 `source_versions.shops` 必须与当前版本一致。版本未知、索引缺失或版本不符时不跨版本选店；新版主控仍可使用背包物品。
+用 `workbenches/workbench dev/NAME plan` 查看 `data.shop_server_version`。工作台从官方服务镜像标签识别版本；无法识别时，可在确认版本后显式设置 `BEIDOU_SHOP_SERVER_VERSION=beidou-server-1.12`。客户端从 `BEIDOU_SHOP_INDEX` 指向的挂载文件加载资料，文件内 `source_versions.shops` 必须与当前版本一致。版本未知、索引缺失或版本不符时不跨版本选店；Agent 主控仍可使用背包物品。
 
 维护者在主检出按服务版本更新资料。已有匹配索引可直接按版本名放置。下例使用隔离开发服导出器和原版客户端地图，不查询常驻服：
 

@@ -93,7 +93,7 @@ workbenches/workbench dev/NAME close
 
 `open` 新建和 `rebuild` 最多自动换一次实例：首次选角已派发，直到超时持续停在原角色页，未观察到请求或切场，工作台再次确认角色、运行、窗口和开始按钮仍一致，才正常关闭并确认退出，再以同一版本启动。每次启动独立计时；恢复时标准错误输出 `character_login_recovery` 和原运行编号，原诊断保留。复用已有客户端、人工远控操作、回执丢失、无法确认或第二次失败都保留现场，不循环重启。
 
-用 `tools/botctl install dev/NAME` 准备 Bot 邮箱，或通过 `tools/botctl settings dev/NAME --save JSON` 一并保存[托管设置](../bot/README.md#按角色设置托管)。新工作台默认开启全部托管项，包括 `manuals` 兑换指导书和 `expand` 点券扩格；只在开启 SP 分配或转职时要求指定唯一的[四转目标](../bot/README.md#新版职业模块)，例如 `target_job=112`。`tools/botctl settings dev/NAME` 读取配置，不启动客户端。
+用 `tools/botctl install dev/NAME` 准备 Bot 邮箱，或通过 `tools/botctl settings dev/NAME --save JSON` 一并保存[托管设置](../bot/README.md#按角色设置托管)。新工作台默认开启全部托管项，包括 `manuals` 兑换指导书和 `expand` 点券扩格；只在开启 SP 分配或转职时要求指定唯一的[四转目标](../bot/README.md#职业模块)，例如 `target_job=112`。`tools/botctl settings dev/NAME` 读取配置，不启动客户端。
 
 启用邮箱后，`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回主控 `script_id`。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若启动即需转职，`handoff=advance` 表示已交接给快捷服务，续启后按新会话查询。维护或领奖交接后也应按当前会话核验。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；修正职业配置后可执行 `script start`。公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
 
@@ -213,26 +213,6 @@ workbenches/workbench dev/NAME taxi status
 
 命令在打开 NPC 对话前写入角色稳定实例目录 `/work/runtime/default/fixed-taxi-pending.json` 的持久 pending fence；该文件跨客户端 run 保留，并逐页核对 NPC、对话类型、完整目的地菜单、确认正文、实例、角色、场景和金币。最终 `yes` 只点击一次；只有 `scene_generation` 改变、精确到达 `101000000` 且金币减少 800 才返回 `status=completed` 并清除 fence。首次 NPC 点击后的页面不符、读数失败、错误目标、费用不符或超时都返回 `taxi_result_unknown`，保留 fence 并禁止重放或自动改走门户。`taxi status` 只读返回 `idle` 或保留的 `unknown` 记录，可在活动 Lua 期间检查；它不清除未知结果。当前没有公共 tick Lua 出租车动作，后续导航须在事务完成后重新规划并重新启动脚本。
 
-## 已验证定时船事务
-
-```bash
-workbenches/workbench dev/NAME ship ticket ellinia-orbis
-# 使用普通同图移动靠近另一端检票员后：
-workbenches/workbench dev/NAME ship board ellinia-orbis
-workbenches/workbench dev/NAME ship await ellinia-orbis --seconds 1200
-workbenches/workbench dev/NAME ship status
-```
-
-`ship` 把定时船拆成独立购票、检票和航行等待三阶段，不是通用交通自动接受，也不会把码头、候船室、甲板、船舱或到站事件加入 `world-map route`、`route.json` 或普通门户图。当前只开放真实客户端验证的 `ellinia-orbis`：魔法密林码头 `101000300`，售票员 `1032007`，检票员 `1032008`，普通船票 `4031045`，票价 5000；候船室 `101000301`，航行甲板 `200090010`，安全船舱 `200090011`，目标天空之城售票处 `200000100`。售票员与检票员不在同一交互距离内，调用方须在两个阶段间自行做同图移动。
-
-`ship ticket POLICY` 要求角色在精确源图、没有活动 Lua、输入已释放、无对话或商店、没有同类船票、金币至少 5000、其他栏校验有效且有空位，并且唯一售票员在画面内且距角色不超过 100 像素。命令在首次售票员点击前写入角色稳定实例目录 `/work/runtime/default/scheduled-ship-pending.json`，逐次核对实例、run、角色、场景代次、完整原生分行、票据和金币；最终 `yes` 只点击一次。只有同一场景中船票从 0 变 1、金币精确减少 5000 且窗口关闭，才返回 `status=ticket_purchased` 并清除购票 fence。最终确认后的结果未知会保留 fence，重试只允许核对同一 run 的精确既成结果，不会重放扣费确认。
-
-`ship board POLICY` 要求同一源图中恰有一张船票、没有活动 Lua、输入已释放、无窗口阻塞且唯一检票员在 100 像素内。已采样的“船只已经启程”普通消息会在发送 `yes` 前被精确识别并关闭；开放页最终 `yes` 只点击一次，若服务端随后返回已实测的“船已经准备好起飞”拒绝页，则还须确认仍在同一源场景、船票保持 1 且关闭窗口，才返回 `status=boarding_unavailable` 并清除本次 fence。其他未采样页面不会被推断为安全。只有船票从 1 变 0、场景代次增加并精确进入候船室，才返回 `status=boarded`。登船 fence 随即转为长时航行 fence，并启动内置受信 tick guard；调用方不可再用 `ticket` 或 `board` 重放 GUI 确认。
-
-guard 在候船室和船舱中保持停手；进入真实甲板后立即用当前地形规划到固定船舱入口并发送一次 `up`，避免甲板后续可能出现的蝙蝠魔。若精确采样的甲板斜平台在下跳阶段返回 `downjump_unavailable`，guard 会在平台几何、角色落点和目标平台全部匹配时改为有界走出右缘并落到船舱入口平台；其他下跳失败仍默认拒绝。到达入口平台后还须精确匹配静态 `in00(-2,164) → 200090011/st01` 记录，在入口附近放键并确认水平速度归零后才发送一次 `up`，避免带惯性越过门户。它只接受同一实例、run、角色下的候船室、怪物观察完整且无蝙蝠魔的甲板、安全船舱和目标站。`ship await POLICY` 是观察与恢复入口：预期 guard 正在运行时不抢占它；guard 已停止时只在上述允许地图内短暂取得控制锁并重新挂载，不会点击 NPC。精确到达目标站、船票仍为 0、窗口关闭且 guard 已结束后返回 `status=completed` 并清除 fence；有界等待到期返回 `status=in_progress` 并保留 fence。身份变化、意外地图、甲板已有蝙蝠魔、移动失败或结果不完整均停止输入并保留 `ship_result_unknown`，不自动改走普通门户。
-
-`ship status` 只读返回 `idle`、`in_progress` 或保留的 `unknown` 记录，可在活动 guard 期间检查；它不清除 fence。服务端当前每 15 分钟一班，开放登船约 4 分钟、约第 5 分钟起航、航行约 10 分钟；这些时间只解释当前已验证服务配置，客户端策略仍以实际页面和地图状态为准，不按本地计时器推断班次。
-
 ## 离线检查资源
 
 ```bash
@@ -296,12 +276,12 @@ workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 | `script describe FILE\|DIR` | 只读本地 tick 策略文件或目录脚本包，输出 `main(context)`、有效 `@tick` 配置、声明参数和动态用法；输出不含 `mode` 字段，不执行入口。 |
 | `script run/start FILE [策略参数]` | `run` 等待会话终态；`start` 等原生受理后返回。中断等待不会取消已受理会话。 |
 | `script run/start DIR [策略参数]` | tick 目录脚本包：`DIR/main.lua` 为入口，其余 `.lua` 由入口按包内相对路径 `require`；会话状态可查实际装载模块，模块缺失/编译/运行错误带来源模块与行号。 |
-| `script start` | 不指定路径时启动或复用镜像默认 Bot。新版主控先校验 `target_job`，再按需启动调度、移动、战斗会话。返回 `script_id`、已启动的 `agent_sessions`，加点或转职交接期间执行体可暂缺。`--seconds N` 限制主控，转职续启只使用剩余时间。自动启动、手动启动和交接续启使用同一个 `agent_main.lua` 入口。 |
+| `script start` | 不指定路径时启动或复用镜像中的 Agent 主控。仅在开启 `sp` 或 `advance` 时要求四转目标 `target_job`。主控按需启动调度、移动、战斗会话。返回 `script_id`、已启动的 `agent_sessions`，加点或转职交接期间执行体可暂缺。`--seconds N` 限制主控，转职续启只使用剩余时间。自动启动、手动启动和交接续启使用同一个 `agent_main.lua` 入口。 |
 | `script status [--session SCRIPT_ID]` | 只读全部会话 `scripts` 与最新 `script`，可按 ID 选择；tick 会话含调度、动作与所属输入释放事实。 |
 | `script cancel --session SCRIPT_ID` | 精确取消指定会话并等待所属输入释放，其他会话保持。 |
 | `stop`、`bridge stop` | 停止全部会话并释放输入；`stop` 保留为释放遗留按键的轻量入口。 |
 
-镜像公共 Bot 中的单文件入口共用 `/opt/beidou-pilot/bot` 作为模块根目录。任务脚本无需传 `--package-root`；不能与工作台脚本混用模块根目录。
+镜像 `/opt/beidou-pilot/bot` 只允许直接启动 `agent_main.lua`。调度、移动和战斗执行体由主控监督。工作台的 `/work/scripts/bot/` 为保留目录，不能运行其中的脚本；自备脚本请另取目录名，不与镜像混用模块根目录。
 
 例如：`beidou-pilot --json script start`，再执行 `beidou-pilot --json script status --session SCRIPT_ID`，其中 ID 取自启动结果的 `data.script_id`。完整状态的 `scripts` 列出主控与全部托管会话。动态会话失败或被精确取消时，原生运行时只清理它所属的输入。显式全停用 `beidou-pilot --json bridge stop`，或用 `tools/botctl stop dev/NAME` 取消并核对默认 Bot 的全部会话；危险地图结束验证时也可直接关闭所属客户端。
 
@@ -380,7 +360,7 @@ workbenches/workbench dev/NAME skill-up-reconcile 1000 --request-id 0123456789ab
 
 ## 正常复活
 
-`quick revive` 要求开启 `revive`。新版机器人运行时，请求交给当前主控，按实例、角色和会话核对，同一轮自动复活不另点一次。回执等到同一角色恢复且位置可见才成功。未启动机器人且没有活动输入时才走独立复活路径。死亡时启动新版主控，复活换图会暂停原生采样；发现子会话时只在原期限内重读过期快照，不重发启动请求。
+`quick revive` 要求开启 `revive`。机器人运行时，请求交给当前主控，按实例、角色和会话核对，同一轮自动复活不另点一次。回执等到同一角色恢复且位置可见才成功。未启动机器人且没有活动输入时才走独立复活路径。死亡时启动 Agent 主控，复活换图会暂停原生采样；发现子会话时只在原期限内重读过期快照，不重发启动请求。
 
 `revive` 提交一次普通复活请求。HP 已知为正时返回 `already_alive` 且不发送请求；角色或 HP 读数不可用时拒绝操作。命令调用共享 tick Lua 的 `player.revive()`，只在唯一已识别复活窗口及其启用的确认按钮可验证时调用原版窗口确认动作。请求派发不表示恢复成功：命令只在同一角色 ID 的 HP 为正、地图与位置有效且复活窗口消失时返回 `revived`。超时或身份变化时停止，不重发。
 
@@ -416,7 +396,6 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | --- | --- |
 | `talk TARGET`、`dialog` | 游戏线程调用原版 NPC 交互。原版等待关窗期间，只接续同一角色、场景及 NPC 聚焦对话中已核对的选项或按钮点击；结果不明时观察现场，不重发。 |
 | `taxi fixed POLICY`、`taxi status` | 停手后执行精确白名单固定出租车事务，或只读查看 pending fence |
-| `ship ticket/board/await POLICY`、`ship status` | 分阶段完成精确白名单定时船事务、挂载安全 guard、等待到站或只读查看航行 fence |
 | `quick center`、`quick click SELECTOR` | 原生打开脚本中心，并通过客户端窗口消息点击当前对话页选项；不移动桌面光标 |
 | `quick claim newbie` | 领取新人福利，核对金币与点券的实际变化 |
 | `quick claim daily` | 为当前角色签到一次，核对北斗卫星指导书增加一本 |
@@ -431,7 +410,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `equip ITEM` | 普通唯一槽位走原版背包点击换装 |
 | `pet check ITEM --slot SLOT`、`pet summon ITEM --slot SLOT [--pet-instance INSTANCE]` | 单宠出战核验和受控召唤。需先停止脚本。传入实例号时须从原生快照确认同一只。普通现金页可滚回原槽，仅在明确收起且前台槽位复核一致时双击一次，已出战不切换。不购买宠物。 |
 | `pet offers` | 核对无宠、空保管箱、前 24 格空位、余额和原版在售单品，浏览后退出商城，不购买。 |
-| `dialog dismiss-notice --npc-id 9000066` | 仅限新版主控在原角色放键后交接，核实单一、非脚本、无选项的任务说明页，点一次结束并复读；不会选择任务或确认交易。 |
+| `dialog dismiss-notice --npc-id 9000066` | 仅限 Agent 主控在原角色放键后交接，核实单一、非脚本、无选项的任务说明页，点一次结束并复读；不会选择任务或确认交易。 |
 | `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 核实原装备正槽及出战宠物，原版双击穿戴一件，在原图核对原槽清空、当前穿戴新增目标且旧件未丢失。 |
 | `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出余下装备的 `物品号:原槽;`，一次开包，逐件确认。组队血条可保留，背包仍须在前台。首件双击前的窗口拒绝可由主控日后重新核对；受击、离地或移位时停止后续穿戴，`interrupted` 和 `completed` 表示已核实的中断及本批实际穿戴件数，结果不明不重试。 |
 | `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过 tick `use_item(2120000)` 喂一次。槽位与宠物参数用于核对，不指定游戏目标。确认原槽减一和同一实例饱满度上升。 |
@@ -496,14 +475,14 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 - `claim daily` 点选即签到。开发服先登记再给物品，消耗栏没有空位时拒绝操作；只有看到成功提示且背包内 `2430033` 总数增加一本才返回 `claimed`。已签提示返回 `already_claimed`。
 - `claim online` 必须传 `--tier`，可选 `10/30/60/120/240/360/480` 分钟，其他两类领取不能传。只点击本档“领取”，确认清单后核对金币、点券、指导书和高档位的绝对音感，再重读同档已领标记。菜单已领时返回 `already_claimed`，时长不够返回 `rejected/insufficient_time`，背包不足返回 `rejected/inventory_full` 并保留原提示。已识别的菜单返回 `online_minutes`、`claimed_tiers`。领取前的失败若能确认尚未提交发奖，会标记 `reward_submitted=false`。
 
-  签到和在线领取在最终点击前检查游戏日。若已跨日或两秒的点击有效期可能跨过北京时间零点，结束旧页并返回 `rejected/reward_day_changed`。[新版 Bot](../bot/README.md#自动签到与在线奖励) 默认自动签到、领取在线奖励；这些命令供无活动脚本时单独使用，无须在 Bot 运行时另行调用。
+  签到和在线领取在最终点击前检查游戏日。若已跨日或两秒的点击有效期可能跨过北京时间零点，结束旧页并返回 `rejected/reward_day_changed`。[Agent 主控](../bot/README.md#自动签到与在线奖励) 默认自动签到、领取在线奖励；这些命令供无活动脚本时单独使用，无须在 Bot 运行时另行调用。
 
   若本次窗口、角色、场景、焦点、正文与选项都不变，仅布局变化，点击前可在 1.5 秒内重读同一页。仍无法定位时只尝试结束已核实的本页，不再点击领取。进入在线列表或选择档位被明确拒绝时，保留 `script_center_rejected`，只按原页观察序号尝试结束，关窗失败另报 `close_error`。原生桥在移动和按下前复核同一菜单及结束按钮；换页、按钮变化或最近 15 秒有 Web 远控输入时不按下。
 
   脚本中心点击已按下后，即便超时也向原窗口松开。过期、窗口丢失或无法确认松开时，点击结果为未知。回执不明时只观察后继页，不能重发选择；仅在核实对应的列表和本档确认页后继续。宿主续启失败记录 `stage`、`code`、`script_submitted` 及已取得的奖励结果；`script_submitted=false` 仅说明启动请求未发出，不说明奖励是否到账。
 
   发奖只确认一次。点击回执丢失时仍在本次事务内只读等待结果，`reward_receipt_unconfirmed` 表示未等到结果页。已核对的无选项奖励结果页如果仍在，重新定位“确定”再试一次，最后尝试“结束对话”。窗口、焦点、正文或角色场景变化就停止，不处理后来的页面。`close_attempts` 记录结果页关窗尝试次数；失败另报 `close_error`。`reward_close_unconfirmed` 表示重试后仍未确认关闭，不代表发奖失败。在线奖励和新人福利只有结果页关闭并重新核实到账才返回 `claimed`。在线奖励复查列表按最新观察序号结束对话，持续确认同一页才允许再关一次，不再选档。复查列表未确认关闭时保留已核实的到账结果并另报 `close_error`。
-- `advance` 的 `--job` 是冒险家**下一转**职业，不是最终培养目标。打开首页前先等镜头停稳；视口持续变化或不可读时返回 `rejected/camera_unsettled`，不打开菜单。命令逐页核对转职官引导、选项编号和文字，不替游戏判断等级。成功示例：`{"status":"changed","before":100,"after":110}`。条件不足返回游戏原文；不以技能初始化推断四转成功。若转职后直接出现新手任务传话列表，仅在职业已匹配时结束该列表，不选择任务。自动培养由新版 Bot 调用同一事务。
+- `advance` 的 `--job` 是冒险家**下一转**职业，不是最终培养目标。打开首页前先等镜头停稳；视口持续变化或不可读时返回 `rejected/camera_unsettled`，不打开菜单。命令逐页核对转职官引导、选项编号和文字，不替游戏判断等级。成功示例：`{"status":"changed","before":100,"after":110}`。条件不足返回游戏原文；不以技能初始化推断四转成功。若转职后直接出现新手任务传话列表，仅在职业已匹配时结束该列表，不选择任务。自动培养由 Agent 主控调用同一事务。
 - `teleport apply` 只执行一个指定落点，不代替调用方跑完余程。以当前页面核对的名称和标价为准，余额不足、无可核验价格或选项不在可点击范围时不确认。只有到达目标地图且扣款与页面价格一致才返回 `arrived`。
 
 `ui input-status` 依次读取 UI、普通商店和桥快照，分别报告可用性；它们不是原子同帧快照。`input_recovered=null` 表示未证明游戏输入已恢复：即便 `held_keys=[]` 或会话 `control_released=true`，仍需观察实际位移。可对照同一 `instance_id/run_id` 的后续快照、窗口链、键盘处理者、`character_updates` 和 tick profile 的变化；profile 是运行时累计值，不能只看一次采样。`shop close` 仅当商店观察与 UI 窗口链均可用且未见已识别商店窗口时返回关闭成功；观察冲突或不可用返回 `shop_close_not_confirmed`，不额外盲点或发送 ESC。该检查也不证明输入恢复；失败时停止依赖移动的脚本，必要时通过工作台关闭并重开客户端。
@@ -544,16 +523,16 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 ## 当前角色的快捷操作
 
-`quick` 不接收调用者自己的实例和角色 ID。补给、复活、任务和队伍管理从新鲜桥快照确认当前角色，并核对本次启动绑定。旧脚本请去掉这两个选项；更新 Web 控制台时也要更新客户端镜像，运行中的旧实例仍用原版 CLI。
+`quick` 不接收调用者自己的实例和角色 ID。补给、复活和队伍管理从新鲜桥快照确认当前角色，并核对本次启动绑定。普通任务列表按工作台查询。
 
 ```bash
+workbenches/workbench dev/NAME inspect quests    # 查看原生任务记录
 workbenches/workbench dev/NAME quick quests      # 列出已接和静态条件符合的任务
-workbenches/workbench dev/NAME quick quest 123   # 替换为实际任务编号或精确名称
 workbenches/workbench dev/NAME quick supply
 workbenches/workbench dev/NAME quick revive
 ```
 
-`quick quests` 的 `data.accepted` 和 `data.available` 分别列出已接任务和可接候选，`incomplete` 表示记录不完整。`quick quest` 只执行指定任务。关闭 `quest` 时仍可查列表，但执行请求不会接管角色。需要控制角色时，先核验并停止本角色的公共主控与执行体，其他脚本占用时拒绝接管。任务收集按背包缺口定向拾取，低补给且允许避险时转入有界避险；详见[任务流程](../bot/README.md#工作台指定任务)。操作结果看 `data.status` 或错误原因；结果不明时核对现场，不自动重发。
+`quick quests` 的 `data.accepted` 和 `data.available` 分别列出已接普通任务和静态条件符合的候选。`incomplete=true` 表示记录不完整，此时不推断可接任务。Web 可按名称或编号筛选；聊天发送 `#任务` 查询。查询不改变角色目标；`quest` 托管开关只用于[废弃都市组队任务](../bot/README.md#废弃都市组队任务)。
 
 ## 游戏队伍
 
@@ -569,17 +548,17 @@ workbenches/workbench dev/NAME quick party disband --scene-generation SCENE --pa
 
 - `role=none`（无队）或 `leader`（队长）可邀请。队伍满 6 人或 `players_complete=false` 时不能邀请。`players` 只列客户端已同步、同图且能确认 ID 和姓名的其他玩家，排除本队成员。`dispatched` 只表示邀请已发出，是否入队请重新查看 `members`；成员的姓名或等级暂时不可见时为 `null`。
 - `member`（普通成员）只能用 `leave` 退出。队长用 `disband` 解散整个队伍。两者都在收到对应的退队或解散通知且确认本角色已无队后才返回 `completed`；仅看到本人已离队不能证明整队已解散。`unknown` 表示无法确认队伍，只能查看。
-- 队伍操作直接使用原生桥，不依赖主控，狩猎期间也能使用。关闭 `party` 后仍可查列表、在游戏内手动操作；桥不再自动接受邀请，也不执行快捷指令或旧 `party-cmd.txt` 命令。受邀方按自己的设置响应，重新开启不会补答旧邀请。请更新原生桥并重启客户端以使用此开关。操作结果不明时先重新查询，命令不会自动重发。
+- 队伍操作直接使用原生桥，不依赖主控，狩猎期间也能使用。关闭 `party` 后仍可查列表、在游戏内手动操作；桥不再自动接受邀请，也不执行组队快捷指令。受邀方按自己的设置响应，重新开启不会补答旧邀请。请更新原生桥并重启客户端以使用此开关。操作结果不明时先重新查询，命令不会自动重发。
 
 ## 机器人补给
 
-**开启 `pet`、`pet_buy` 和 `cash` 后，`live` 和 `dev` 的新版无限期主控在没有宠物时都会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，主控放键并交接 `pet login-buy-set` 或 `pet buy-set`，同一次进店核价、逐件购买并取出。余额不足先退出，允许领奖时最多尝试一次新人福利并重新核对原单。独立 `pet offers` 不会下单。未知交付不自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度、当前药栏及装备；`cashshop read --debug` 的 `locker` 只有 `complete=true` 才可判断是否为空，`last_withdrawal` 记录本场最近一次已核实的物品、SN、实例和目的槽。
+**开启 `pet`、`pet_buy` 和 `cash` 后，`live` 和 `dev` 的常驻主控在没有宠物时都会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，主控放键并交接 `pet login-buy-set` 或 `pet buy-set`，同一次进店核价、逐件购买并取出。余额不足先退出，允许领奖时最多尝试一次新人福利并重新核对原单。独立 `pet offers` 不会下单。未知交付不自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度、当前药栏及装备；`cashshop read --debug` 的 `locker` 只有 `complete=true` 才可判断是否为空，`last_withdrawal` 记录本场最近一次已核实的物品、SN、实例和目的槽。
 
-**新版补给**：Web「开始补给」调用 `quick supply`，与游戏内 `#补给` 和低库存触发共用同一 Lua 补给模块。同版客户端和服务使用 [Bot 共享商店资料](../tools/BOT_SUPPLY.md#共用店铺索引) 选择目的地，每轮按真实库存、金币和现场报价补足全部适用物资，由唯一活动主控处理，不依赖固定练级图或安全图。`completed` 表示已全部补足或无需购买，`partial` 表示仍有缺口；`supply_not_confirmed` 时先核对库存及收据，不重放。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
+**主控补给**：Web「开始补给」调用 `quick supply`，与游戏内 `#补给` 和低库存触发共用同一 Lua 补给模块。同版客户端和服务使用 [Bot 共享商店资料](../tools/BOT_SUPPLY.md#共用店铺索引) 选择目的地，每轮按真实库存、金币和现场报价补足全部适用物资，由唯一活动主控处理，不依赖固定练级图或安全图。`completed` 表示已全部补足或无需购买，`partial` 表示仍有缺口；`supply_not_confirmed` 时先核对库存及收据，不重放。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
 
-`workbenches/workbench dev/NAME quick move map 101000000` 把目标地图交给新版统一导航。该模式不支持 `--avoid-damage`，有资格时可能用超级传送扣除游戏金币。目录可列出城镇首屏之外的落点和活动项目；主控不把城镇链接 25 起的屏外目标或无明确金币标价的活动当作可用传送。补给选店和返程共用导航。`handoff=agent` 表示主控已交出输入供单次操作使用，不表示任务完成。原生实际支持范围与交接方式见[常驻维护与跨图导航](BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
+`workbenches/workbench dev/NAME quick move map 101000000` 把目标地图交给 Agent 导航。该模式不支持 `--avoid-damage`，有资格时可能用超级传送扣除游戏金币。目录可列出城镇首屏之外的落点和活动项目；主控不把城镇链接 25 起的屏外目标或无明确金币标价的活动当作可用传送。补给选店和返程共用导航。`handoff=agent` 表示主控已交出输入供单次操作使用，不表示任务完成。原生实际支持范围与交接方式见[常驻维护与跨图导航](BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
 
-**新版清包和定向购装**：`quick supply` 同时处理[可出售物品与获准购买的普通装备](../tools/BOT_SUPPLY.md#新版清包与购装)。新版主控在同一店内通过 `player.shop_trade` 连续清包和补货，不为每格重启；普通商店的 CLI 单笔命令仍可独立使用。直接调用会发生交易，不是预览。须已打开对应商店且没有脚本占用，示例中的槽位、指纹和现价须换成现场值。
+**清包和定向购装**：`quick supply` 同时处理[可出售物品与获准购买的普通装备](../tools/BOT_SUPPLY.md#新版清包与购装)。Agent 主控在同一店内通过 `player.shop_trade` 连续清包和补货，不为每格重启；普通商店的 CLI 单笔命令仍可独立使用。直接调用会发生交易，不是预览。须已打开对应商店且没有脚本占用，示例中的槽位、指纹和现价须换成现场值。
 
 ```bash
 workbenches/workbench dev/NAME shop sell 4000000 --slot 3 --count 5 --expect-npc 1011000 --max-proceeds 100000
@@ -595,7 +574,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 
 主控启动回执中的 `agent_sessions` 按 `scheduler`、`movement`、`combat` 标识执行会话。遇到 `bot_orphan_sessions`，先核对仍在运行的执行体；`input_busy` 表示有其他占用。`bot_sessions_unconfirmed` 表示提交后未能确认全部执行体，先查 `script status`，不要重发启动。若已进入 `handoff=agent|advance|reward`，以交接后的当前会话为准。
 
-`tools/botctl ready dev/NAME` 核对当前主控。旧镜像的主控仍可查看、停止和关闭；未知占用时先用 `script status` 核对归属，再按授权精确取消。主控异常退出后，`quick idle` 仅在本角色 `action_idle=true`、命令空闲或已结束、所有动作会话都已终止并释放控制且 `held_keys=[]` 时返回 `status=idle`、`manager_running=false`。旧状态文件不能证明当前待命，条件不全时按错误原因核对现场。
+`tools/botctl ready dev/NAME` 核对当前主控。返回 `unknown_script_running` 时，不向未知脚本投递指令或自动取消；先用 `script status` 核对归属，再按授权精确取消。主控异常退出后，`quick idle` 仅在本角色 `action_idle=true`、命令空闲或已结束、所有动作会话都已终止并释放控制且 `held_keys=[]` 时返回 `status=idle`、`manager_running=false`。旧状态文件不能证明当前待命，条件不全时按错误原因核对现场。
 
 新执行框架要求当前唯一活动机器人。镜像包内加载 `lib.agent.manager` 的会话是主控，即使它同时引用调度模块也只算一次。独立调度、移动和战斗会话不计为主控。快捷移动在提交前和写入邮箱前都要确认唯一主控及其会话 ID；没有主控、主控不唯一或有其他冲突脚本时不提交。快捷移动和战斗都等待管理器终态回执，Web 控制台使用同一组命令。
 
@@ -610,8 +589,8 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - 指定的技能无效或尚未学习时，管理器会拒绝请求。狩猎中魔力或弹药不足且没有可替代攻击时，机器人暂停出手和追怪，等条件恢复后再继续。
 - 管理器受理后命令立即返回 `status=accepted` 和 `request_id`。这只说明受理，不代表已经出手或完成。用 `tools/botctl targets dev/NAME` 查看 `hunt` 中对应请求的实时阶段和原因；等待回执超时时先核对状态，不要重复提交。
 - `tools/botctl ready dev/NAME` 返回 `stale_bridge_state` 时客户端原生采样过期，不能用缓存判断任务是否还在运行。采样恢复后，`observing/slow_updates` 表示调度仍在处理本轮但当前动作不明；`paused/progress_stale` 表示正在等新进度，`paused/executor_recheck` 表示移动和战斗正在重新确认，`stopped/executor_missing` 表示执行确认超时、该次狩猎已结束。用 `workbenches/workbench dev/NAME bridge status` 的 [host_profile](LUA_TICK_API.md#性能观测) 对照原版步进与脚本负载。
-- `tools/hunt-stats dev/NAME` 只读显示该工作台新版 Hunt 的[收益、时间分布、平台驻留与移动历史](HUNT_ANALYSIS.md)。无需启动协调器或 Web；按指标单独计算有效时间，不把角色总经验归因于击杀。
-- 新版移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
+- `tools/hunt-stats dev/NAME` 只读显示该工作台 Hunt 的[收益、时间分布、平台驻留与移动历史](HUNT_ANALYSIS.md)。无需启动协调器或 Web；按指标单独计算有效时间，不把角色总经验归因于击杀。
+- 移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
 - 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
 - `quick idle` 在投递前遇到过期的原生桥快照时，最多多等半秒读取新快照。仍须核实本次运行、角色与当前主控，不使用旧值，也不重发停令。持续过期时会报错，不能据此认为狩猎已停止。
 - `quick idle` 不退出客户端，也不启动新主控。没有活动主控且已确认当前角色待命和放键时，返回 `status=idle, manager_running=false`。若没有执行会话但观察器未确认待命，返回 `idle_not_confirmed`，`details.reason=no_active_session`。已有交接占用输入时会明确拒绝，不能据此认为旧目标已取消。

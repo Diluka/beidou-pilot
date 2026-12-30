@@ -94,8 +94,6 @@ COPY tools/shop_index.py tools/shop_selection.py /opt/beidou-pilot/tools/
 COPY bot/*.lua /opt/beidou-pilot/bot/
 COPY bot/lib/ /opt/beidou-pilot/bot/lib/
 COPY bot/observation/ /opt/beidou-pilot/bot/observation/
-COPY bot/quest/ /opt/beidou-pilot/bot/quest/
-COPY bot/lib/terrain.lua bot/lib/move.lua /opt/beidou-pilot/ship-guard/lib/
 COPY --from=img-parser-build /libbeidou-img.so /opt/beidou-pilot/lib/libbeidou-img.so
 COPY shared/scripts/ /opt/beidou-pilot/shared/scripts/
 COPY docker/runtime/entrypoint.py /opt/beidou-pilot/entrypoint.py

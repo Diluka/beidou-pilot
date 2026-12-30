@@ -6,6 +6,6 @@
 - `AGENTS.md` 是维护约定入口：分区/授权/工作台/验证/合并/记忆维护。`docs/business-map/README.md` 按领域导航；伴游机器人的目标交接和废都组队任务等应用策略见 `docs/business-map/companion-bot.yaml`。
 - 运行实例由 Docker 容器拥有；Lua 动作返回/取消保持实例，`close` 独立结束容器。实例关闭与动作锁分别管理，活动 Lua 期间仍可正常关闭。
 - `shared/lua-runtime/TickRuntime.*` 是唯一 Lua 引擎（逐次决策）。脚本统一按 tick 执行、无需声明引擎；多会话共享客户端唯一 `player` 状态机，后写覆盖。入口与契约以 `docs/LUA_API.md`、`docs/LUA_TICK_API.md`、`docs/CONTROL.md` 为准，不在记忆复制 API。
-- GUI 聊天只向当前 Lua 接收者交付新私聊与队聊，无人接管时不执行、不补投。新版主控的 `#任务` 固定槽只查列表，工作台快捷任务另有执行入口，不能据此推断聊天能启动旧行为。详见 `bot/README.md`、`docs/CLIENT_LIMITATIONS.md`。
+- GUI 聊天只向当前 Lua 接收者交付新私聊与队聊，无人接管时不执行、不补投。`#任务` 和工作台 `quick quests` 只查询普通任务；`quest` 托管开关用于 Agent 的废都组队任务。详见 `bot/README.md`、`docs/CLIENT_LIMITATIONS.md`。
 - `web/` 是 Docker 部署的单宿主管理控制面：浏览器经随机可撤销的 HttpOnly 会话访问，会话记录持久化到宿主私有状态目录，重启后恢复，主动退出或令牌轮换时撤销。服务端只以参数数组调用 `workbenches/workbench` 与 `tools/botctl`，按工作台保存作业和日志，并在完整输出前醒目显示等待、运行、成功或失败及退出码；构建容器自带 Buildx，可从 `.env` 可选继承构建代理。控制台支持角色生命周期、指定本地 ref 的 build/rebuild、CLI、机器人邮箱、日志和 noVNC 远程控制。Docker socket 只在服务端容器，默认仅监听回环地址；完整边界见 `web/README.md` 与 `docs/ARCHITECTURE.md`。
 - Serena 保存稳定开发知识；游戏资产、账号与运行数据保留在所属环境。环境与依赖入口见 `mem:tech_stack`；常用命令见 `mem:suggested_commands`；易误改约束见 `mem:conventions`；验证范围见 `mem:task_completion`；记忆维护见 `mem:memory_maintenance`。
