@@ -89,12 +89,12 @@ function Round({ detail }: { detail: ChatDetail }) {
             <pre>{query.arguments || "（无参数）"}</pre>
             <p>结果</p>
             <details>
-              <summary>仅 {query.actor} 的回复可使用该读数</summary>
+              <summary>{query.actor} 的个人状态 · 查看导演读数</summary>
               <pre>{query.result ?? (query.state === "pending" ? "等待结果…" : "（无结果）")}</pre>
             </details>
           </div>
         ))}
-        {detail.ownerSteps?.map(step => <p key={step.actor}>{step.actor} · 本人推理 {duration(step)} · 输入 {step.inputTokens ?? "—"} / 输出 {step.outputTokens ?? "—"} tokens</p>)}
+        {detail.answerMs !== undefined && <p>导演综合回复 · {detail.answerMs} ms</p>}
       </section>}
       <section>
         <h3>发言调用 · {detail.callCount} 次 · 实发 {detail.sentCount} 条</h3>

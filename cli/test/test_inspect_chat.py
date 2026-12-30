@@ -32,6 +32,7 @@ class ChatInspection(unittest.TestCase):
                 "skills_complete": True,
                 "unavailable": ["movement"],
                 "skills": {
+                    "12": {"level": 0, "name": None},
                     "3001004": {
                         "level": 6,
                         "name": "断魂箭",

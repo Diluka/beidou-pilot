@@ -47,6 +47,9 @@ def _skills(report: JsonObject) -> JsonObject | None:
         if not key.isdecimal() or not isinstance(skill, dict) or type(skill.get("level")) is not int:
             complete = False
             continue
+        # The client can also publish zero-level placeholder records. Only report learned skills.
+        if skill["level"] <= 0:
+            continue
         item: JsonObject = {
             "id": int(key),
             "name": skill.get("name") or None,

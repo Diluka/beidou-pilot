@@ -140,7 +140,7 @@ workbenches/workbench dev/NAME inspect chat --sections stats skills equipment in
 `data` 包含 `character_id`、`name` 和所选领域。查询前后核对入图角色、原生实例与场景代次；变化时整次失败。各领域按需采样，不是原子快照，不提交动作。未取得的领域或读数为 `null`，不能当作零。列表只有 `complete=true` 且 `items=[]` 才能判断覆盖范围内为空。
 
 - `stats`：等级、职业编号、HP/MP 及上限、经验、四维、剩余 AP/SP 和金币 `mesos`。金币与 `skills` 共用一次原生角色读取。
-- `skills.items`：原生技能记录的 `id/name/level/master_level`，不把动态增量算入记录等级。有当前等级资源时，`resource` 可含消耗、伤害、攻击次数等整数读数。
+- `skills.items`：已学技能的 `id/name/level/master_level`，不列零级占位记录，不把动态增量算入记录等级。有当前等级资源时，`resource` 可含消耗、伤害、攻击次数等整数读数。
 - `equipment.items`：已穿戴负槽（-1 至 -51，不含现金穿戴）的 `id/name/slot/part`。`inventory.items` 只含背包正槽，带 `id/name/slot/inventory_type/quantity`；`capacities` 按栏号 1–5 返回容量。
 - 穿戴与背包共用一次读取，物品名称按 ID 查本地名称表。装备有实例读数时，`attributes` 保留非零加成和可用的强化次数、剩余强化槽、攻击速度，不输出对象引用或调试路径。名称未知不影响列表完整性。
 

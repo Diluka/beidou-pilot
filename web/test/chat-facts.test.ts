@@ -7,6 +7,7 @@ import { ChatDirector, chatModel } from "../lib/coop/chat-director.ts";
 import type { ModelCall, ReadFacts } from "../lib/coop/chat-facts.ts";
 import { ChatLog } from "../lib/coop/chat-log.ts";
 import type { ChatActor, ChatMessage } from "../lib/coop/chat-mailbox.ts";
+import { bag, cases, scoreFacts } from "../eval/chat-facts-cases.ts";
 
 const alice: ChatActor = { bot: "dev/mage", name: "小麦", characterId: 1, sessionId: "a", job: 230, level: 42,
   enabled: true, mapName: "射手村", channel: 3, party: { id: 9, generation: 2, members: [1, 2, 3] } };
@@ -39,7 +40,7 @@ function fixture(generate: Generate, read: ReadFacts, current = () => true) {
   return { director, sent, inbox, log, detail };
 }
 
-test("两人查四个领域：真实 SDK 请求按本人分开，工具与发言都只能指向本人", { timeout: 10000 }, async t => {
+test("两人查四个领域：一次追加请求拿齐带归属的读数，按原调用编号关联而非完成顺序", { timeout: 10000 }, async t => {
   const calls = [query(bob, "getInventory", { query: "蓝色" }), query(alice, "getSkills"),
     query(alice, "getEquipment", { query: "武器" }), query(alice, "getInventory", { query: "2000003" }), query(alice, "getCharacterStats")];
   const requests: { messages: { role: string; content: string; tool_call_id?: string }[];
@@ -48,9 +49,8 @@ test("两人查四个领域：真实 SDK 请求按本人分开，工具与发言
     let body = "";
     for await (const part of req.setEncoding("utf8")) body += part;
     requests.push(JSON.parse(body));
-    const owner = JSON.parse(requests.at(-1)!.messages[1].content).actors[0].name;
-    const actions = requests.length === 1 ? calls : [owner === alice.name ?
-      query(alice, "sendMessage", { text: "我有12瓶。" }) : query(bob, "sendMessage", { text: "我有67瓶。" })];
+    const actions = requests.length === 1 ? calls : [query(alice, "sendMessage", { text: "我有12瓶。" }),
+      query(bob, "sendMessage", { text: "我有67瓶。" })];
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ usage: { prompt_tokens: 120, completion_tokens: 20, total_tokens: 140 }, choices: [{ index: 0,
       finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: actions.map(c => ({
@@ -65,10 +65,9 @@ test("两人查四个领域：真实 SDK 请求按本人分开，工具与发言
   const generate = chatModel({ baseURL: `http://127.0.0.1:${address.port}/v1`, apiKey: "local", model: "demo", reasoning: undefined });
   const reads: string[][] = [];
   const done = Promise.withResolvers<void>();
-  let completed = 0;
   const f = fixture(async (scene, signal, previous) => {
     const generation = await generate(scene, signal, previous);
-    if (previous && ++completed === 2) done.resolve();
+    if (previous) done.resolve();
     return generation;
   }, async (bot, sections) => {
     reads.push([bot, ...sections]);
@@ -78,26 +77,19 @@ test("两人查四个领域：真实 SDK 请求按本人分开，工具与发言
   await done.promise;
   await setImmediate();
   assert.deepEqual(f.sent, []);
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 2);
   assert.deepEqual(reads, [[bob.bot, "inventory"], [alice.bot, "skills", "equipment", "inventory", "stats"]]);
   const initial = JSON.parse(requests[0].messages[1].content);
   assert.equal(initial.actors[0].jobName, "牧师");
-  assert.doesNotMatch(JSON.stringify(initial), /射手村|mesos|inventory|dev\/mage|sessionId/);
-  const results = [bob, alice].flatMap(actor => {
-    const request = requests.slice(1).find(r => r.tools[0].function.parameters.properties.actor.enum[0] === actor.name)!;
-    assert.deepEqual(request.tools.map(t => t.function.name), ["sendMessage"]);
-    assert.deepEqual(request.tools[0].function.parameters.properties.actor.enum, [actor.name]);
-    const scene = JSON.parse(request.messages[1].content);
-    assert.equal(scene.actors.length, 1);
-    assert.equal(scene.actors[0].name, actor.name);
-    assert.equal(scene.actors[0].mapName, "射手村");
-    const payload = JSON.stringify(request.messages);
-    if (actor === bob) assert.doesNotMatch(payload, /治疗术|战剑|9000|小麦/);
-    else assert.doesNotMatch(payload, /小弓|quantity\\":67/);
-    return request.messages.filter(m => m.role === "tool");
-  });
+  assert.equal(initial.actors[0].mapName, "射手村");
+  assert.doesNotMatch(JSON.stringify(initial), /mesos|inventory|dev\/mage|sessionId/);
+  assert.deepEqual(requests[1].tools.map(t => t.function.name), ["sendMessage"]);
+  assert.deepEqual(requests[1].tools[0].function.parameters.properties.actor.enum, [alice.name, bob.name]);
+  assert.deepEqual(JSON.parse(requests[1].messages[1].content), initial);
+  const results = requests[1].messages.filter(m => m.role === "tool");
   assert.deepEqual(results.map(m => m.tool_call_id), calls.map(c => c.toolCallId));
   const values = results.map(m => JSON.parse(m.content));
+  assert.ok(values.every(r => r.scope === "private"));
   assert.deepEqual(values.map(r => r.actor), [bob.name, alice.name, alice.name, alice.name, alice.name]);
   assert.deepEqual(values[0].inventory.items.map((i: { quantity: number }) => i.quantity), [67]);
   assert.equal(values[1].skills.complete, false);
@@ -107,20 +99,20 @@ test("两人查四个领域：真实 SDK 请求按本人分开，工具与发言
   assert.equal(values[4].stats.mesos, 9000);
   assert.equal(f.detail.queryCount, 5);
   assert.equal(f.detail.callCount, 2);
-  assert.deepEqual(f.detail.ownerSteps?.map(s => s.actor), [bob.name, alice.name]);
-  assert.equal(f.detail.inputTokens, 360);
-  assert.equal(f.detail.outputTokens, 60);
+  assert.equal(typeof f.detail.answerMs, "number");
+  assert.equal(f.detail.inputTokens, 240);
+  assert.equal(f.detail.outputTokens, 40);
   assert.doesNotMatch(JSON.stringify(f.log.view(undefined, f.detail.sessionId)), /战剑|治疗术|红色药水/);
   f.director.poll(1000); f.director.poll(2500);
-  assert.deepEqual(f.sent, ["小弓:我有67瓶。", "小麦:我有12瓶。"]);
+  assert.deepEqual(f.sent, ["小麦:我有12瓶。", "小弓:我有67瓶。"]);
 });
 
-test("甲的查询分支即使要求换成同轮候选乙发言，也不能把甲的数字说出去", async () => {
+test("同一轮可以先由本人报数，再由队友接话，不按查询人限制台词归属", async () => {
   const f = fixture(async (_scene, _signal, previous) => ({ text: "", toolCalls: previous ?
-    [query(bob, "sendMessage", { text: "小麦有12瓶。" })] : [query(alice)] }), async () => facts(alice));
-  await setImmediate(); f.director.poll(1000);
-  assert.equal(f.detail.status, "invalid");
-  assert.deepEqual(f.sent, []);
+    [query(alice, "sendMessage", { text: "我有12瓶。" }), query(bob, "sendMessage", { text: "那12瓶可得省着点。" })] : [query(alice)] }), async () => facts(alice));
+  await setImmediate(); f.director.poll(1000); f.director.poll(2500);
+  assert.equal(f.detail.queryCount, 1);
+  assert.deepEqual(f.sent, ["小麦:我有12瓶。", "小弓:那12瓶可得省着点。"]);
 });
 
 test("静默、草稿和私聊均不产生队友知识；队聊实际发出多少就共享多少", async () => {
@@ -168,11 +160,42 @@ test("角色不符和读取异常不泄漏结果；第二步不得继续查询",
     return facts(alice);
   });
   await setImmediate();
-  assert.equal(steps, 3);
+  assert.equal(steps, 2);
   assert.equal(f.detail.status, "invalid");
   assert.deepEqual(f.detail.queries.map(q => q.state), ["unavailable", "unavailable"]);
   assert.doesNotMatch(JSON.stringify(f.detail), /secret-path|红色药水/);
   assert.deepEqual(f.sent, []);
+});
+
+test("多种药水按本人和物品号合计：红蓝交叉、白药同量、同人多物同量都不合并错", async () => {
+  for (const swap of [false, true]) {
+    const f = fixture(async (_scene, _signal, previous) => ({ text: "", toolCalls: previous ? [] :
+      [query(bob), query(alice)] }), async bot => {
+      const actor = bot === alice.bot ? alice : bob;
+      return { ...facts(actor), inventory: bag((actor === alice) === swap ? 1 : 0) };
+    });
+    await setImmediate();
+    const results = f.detail.queries.map(q => JSON.parse(q.result!));
+    assert.deepEqual(results.map(r => r.actor), [bob.name, alice.name]);
+    const ordered = swap ? results : results.toReversed();
+    const quantities = ordered.map(({ inventory }) => Object.fromEntries(inventory.totals.map(
+      (t: { name: string; quantity: number }) => [t.name, t.quantity])));
+    assert.deepEqual(quantities, [
+      { 蓝色药水: 38, 红色药水: 91, 白色药水: 55, 橙色药水: 38 },
+      { 蓝色药水: 91, 红色药水: 38, 白色药水: 55, 橙色药水: 55 },
+    ]);
+    assert.deepEqual(ordered.map(r => r.inventory.items.length), [5, 7]);
+  }
+});
+
+test("等量不误判串号，交叉数量按题目指定的物品顺序和归属评分", () => {
+  const white = cases.find(s => s.name === "白药等量")!;
+  const mixed = cases.find(s => s.name === "四种混合")!;
+  const grade = (sample: typeof white, texts: string[]) => scoreFacts(sample, sample.values, texts, [true, true]);
+  assert.deepEqual(grade(white, ["55", "55"]), { matched: true, crossed: false });
+  assert.deepEqual(grade(mixed, ["38/55/91/38", "55/55/38/91"]), { matched: true, crossed: false });
+  assert.deepEqual(grade(mixed, ["55/55/38/91", "38/55/91/38"]), { matched: false, crossed: true });
+  assert.deepEqual(grade(mixed, ["38/55/38/91", "55/55/38/91"]), { matched: false, crossed: false });
 });
 
 test("简称未匹配时保留可核对的药名，缺名与超长列表不能冒充完整读数", async () => {
@@ -187,6 +210,7 @@ test("简称未匹配时保留可核对的药名，缺名与超长列表不能�
   await setImmediate();
   const [bag, skills] = f.detail.queries.map(q => JSON.parse(q.result!));
   assert.equal(bag.inventory.complete, false);
+  assert.equal(bag.inventory.totals, undefined);
   assert.match(bag.inventory.fallback, /未直接匹配/);
   assert.equal(bag.inventory.items[1].name, "蓝色药水");
   assert.equal(skills.skills.complete, false);

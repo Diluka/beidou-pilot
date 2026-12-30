@@ -41,7 +41,7 @@ export type ChatDetail = ChatSummary & {
   instructions: string;
   scene: Scene;
   firstStep?: { elapsedMs: number; inputTokens?: number; outputTokens?: number; text: string };
-  ownerSteps?: { actor: string; elapsedMs: number; inputTokens?: number; outputTokens?: number }[];
+  answerMs?: number;
   queries: ChatQuery[];
   finalText?: string;
   calls: ChatCall[];
