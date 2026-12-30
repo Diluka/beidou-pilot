@@ -27,7 +27,7 @@ export function parseCreation(value: unknown) {
 }
 
 export async function createWorkbench({ role, account }: ReturnType<typeof parseCreation>) {
-  // 与 botctl 一样，即使 Web 从 worktree 运行，也只往主检出的私有目录写入。
+  // 即使 Web 从 worktree 运行，也只往主检出的私有目录写入。
   let parent = await mainCheckout();
   for (const segment of ["private", "workbenches", role.environment]) {
     parent = path.join(/* turbopackIgnore: true */ parent, segment);

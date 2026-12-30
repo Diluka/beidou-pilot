@@ -59,12 +59,12 @@ nodes:
       - {kind: file, value: web/app/create-workbench.tsx, description: 在当前分区提交已有账号与角色绑定。}
       - {kind: file, value: web/app/workbench-maintenance.tsx, description: 从列表行核对身份、确认删除、查看备份及结果。}
       - {kind: file, value: 'web/app/api/workbenches/[environment]/[name]/maintenance/route.ts', description: 验证请求及删除确认，排除同角色作业。}
-      - {kind: symbol, file: tools/botctl, value: repair_role, description: 停机后备份并修复当前工作台的配置。}
+      - {kind: symbol, file: web/lib/bot-state.ts, value: maintainWorkbench, description: 停机后备份并修复当前工作台的配置。}
       - {kind: symbol, file: web/lib/create-workbench.ts, value: createWorkbench, description: 独占创建角色目录，初始化邮箱后才发布账号文件。}
       - {kind: file, value: web/app/management-panel.tsx, description: 区分草稿、保存结果、当前主控回报和角色实际攻击能力。}
       - {kind: file, value: web/lib/management.ts, description: 展示实际开关组合、预设和职业选择。}
       - {kind: file, value: 'web/app/api/workbenches/[environment]/[name]/management/route.ts', description: 认证后按所选分区和名称读写宿主托管设置。}
-      - {kind: symbol, file: tools/botctl, value: management_settings, description: 按工作台读写开关及四转目标，给出可与心跳比对的版本。}
+      - {kind: symbol, file: web/lib/bot-state.ts, value: managementSettings, description: 按工作台读写开关及四转目标，给出可与心跳比对的版本。}
   - id: web-console.llm-logs
     kind: scenario
     name: 核对聊天导演的模型请求和发言结果

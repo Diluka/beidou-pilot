@@ -44,8 +44,26 @@ export async function workbenchStatus(role: WorkbenchRole) {
   } catch {
     if (result.stdout.trim()) payload = { ok: false, error: { code: "invalid_json", message: result.stdout.trim() } };
   }
+  let readinessPayload = payload;
+  const statusData = payload && typeof payload === "object" && payload !== null && "data" in payload &&
+    typeof payload.data === "object" && payload.data !== null ? payload.data as Record<string, unknown> : null;
+  if (result.code === 0 && statusData && !Array.isArray(statusData.scripts) && !statusData.script) {
+    const scriptsResult = await runText(workbenchProgram(), [role.id, "script", "status"], 20_000);
+    let scriptPayload: unknown = null;
+    try { scriptPayload = JSON.parse(scriptsResult.stdout); } catch { /* readiness below reports invalid script status */ }
+    const scriptData = scriptPayload && typeof scriptPayload === "object" && scriptPayload !== null && "data" in scriptPayload &&
+      typeof scriptPayload.data === "object" && scriptPayload.data !== null ? scriptPayload.data as Record<string, unknown> :
+      scriptPayload && typeof scriptPayload === "object" && scriptPayload !== null ? scriptPayload as Record<string, unknown> : null;
+    if (scriptsResult.code === 0 && scriptData &&
+        (Array.isArray(scriptData.scripts) || (scriptData.script && typeof scriptData.script === "object"))) {
+      const sameInstance = scriptData.instance_id === statusData.instance_id && scriptData.run_id === statusData.run_id;
+      readinessPayload = sameInstance
+        ? { ...(payload as Record<string, unknown>), data: { ...statusData, scripts: scriptData.scripts, ...(scriptData.script ? { script: scriptData.script } : {}) } }
+        : { ok: false, error: { code: "session_mismatch" } };
+    }
+  }
   const [bot, targets] = await Promise.all([
-    result.code === 0 ? botReadinessFromPayload(role, payload) : Promise.resolve({ ready: false, reason: "workbench_status_failed" } as BotReadiness),
+    result.code === 0 ? botReadinessFromPayload(role, readinessPayload) : Promise.resolve({ ready: false, reason: "workbench_status_failed" } as BotReadiness),
     moveTargets(role),
   ]);
   const quick = quickContext(payload);

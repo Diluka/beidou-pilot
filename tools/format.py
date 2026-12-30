@@ -12,7 +12,6 @@ SOURCES = {
     "ruff": (
         "tools/format.py",
         "bot/test/run_client.py",
-        "cli/test/test_botctl.py",
         "cli/test/test_shop.py",
         "cli/test/test_native_shop.py",
         "cli/beidou_pilot/cli.py",

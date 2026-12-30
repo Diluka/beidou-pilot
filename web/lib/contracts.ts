@@ -18,7 +18,7 @@ export interface WorkbenchSummary extends WorkbenchRole {
   error: string | null;
 }
 
-export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop";
+export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop" | "kpq";
 export type MoveKind = "map" | "npc" | "point" | "platform" | "player" | "portal";
 export type CombatMode = "area_continuous" | "area_single" | "objects";
 export type MobPreference = { mobIds: string; mapId: number } | { mobIds?: never; mapId?: never };
@@ -54,7 +54,7 @@ export type ActionRequest =
 
 const roleNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const refPattern = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
-const botCommandKinds: readonly string[] = ["follow", "hunt", "stay", "status", "stop"];
+const botCommandKinds: readonly string[] = ["follow", "hunt", "stay", "status", "stop", "kpq"];
 
 function workbenchSummaryObject(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -293,11 +293,12 @@ export function parseActionRequest(value: unknown): ActionRequest {
     if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 0 || ttl > 3600) {
       throw new Error("ttl 必须是 0 至 3600 的整数。");
     }
+    if (input.kind === "kpq" && input.target !== undefined) throw new Error("kpq 指令不能指定目标。");
     return {
       action: "bot",
       kind: input.kind as BotCommandKind,
       ...(typeof input.target === "string" ? { target: input.target.trim() } : {}),
-      ttl,
+      ttl: input.kind === "kpq" && ttl === 0 ? 10 : ttl,
     };
   }
   if (input.action === "move") {

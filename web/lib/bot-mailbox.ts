@@ -2,12 +2,16 @@ import { randomUUID } from "node:crypto";
 import { link, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { WorkbenchRole } from "./contracts.ts";
-import { repositoryRoot } from "./processes.ts";
+import { mainCheckout, repositoryRoot } from "./processes.ts";
 
 export type BotMailboxKind = "follow" | "hunt" | "stay" | "status" | "stop" | "kpq";
 
+async function storageRoot() {
+  return process.env.BEIDOU_REPOSITORY_ROOT ? repositoryRoot() : mainCheckout();
+}
+
 export async function sendBotCommand(role: WorkbenchRole, kind: BotMailboxKind, target?: string, ttl = 10) {
-  const queue = path.join(repositoryRoot(), "private", "workbenches", role.environment, role.name, "bot", "queue");
+  const queue = path.join(await storageRoot(), "private", "workbenches", role.environment, role.name, "bot", "queue");
   const queueStat = await stat(queue);
   if (!queueStat.isDirectory()) throw new Error("机器人邮箱目录无效。");
   await Promise.all(["done", "rejected"].map(async name => {
@@ -32,7 +36,7 @@ export async function sendBotCommand(role: WorkbenchRole, kind: BotMailboxKind, 
   while (Date.now() < deadline) {
     for (const receipt of ["done", "rejected"] as const) {
       const file = path.join(queue, receipt, id);
-      try { await stat(file); return { id, slot: path.basename(slot), receipt, content: await readFile(file, "utf8") }; }
+      try { await stat(file); return { id, slot: path.basename(slot), receipt, content: (await readFile(file, "utf8")).trimEnd() }; }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     }
     await new Promise(resolve => setTimeout(resolve, 50));

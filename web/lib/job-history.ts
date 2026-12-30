@@ -26,7 +26,7 @@ const requestPattern = /^[a-f0-9]{32}$/;
 export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
   const { id, role, source, action, status, exitCode, createdAt, startedAt, finishedAt, targetJobId,
     requestId, huntRequestId, runId, supplyStatus, noActiveManager, moveAccepted } = job;
-  const category = action === "bot" && job.label.match(/机器人 (follow|hunt|stay|status|stop)$/)?.[1];
+  const category = action === "bot" && job.label.match(/机器人 (follow|hunt|stay|status|stop|kpq)$/)?.[1];
   const label = category ? `机器人 ${category}` : labels[action];
   const errorCode = job.errorCode && (Object.hasOwn(errors, job.errorCode) ||
     /^(?:(move|idle|combat|hunt|revive|supply)_not_confirmed|party_unknown|open_timeout|superseded|cancelled)$/.test(job.errorCode))

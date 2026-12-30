@@ -124,7 +124,7 @@ workbenches/workbench dev/NAME close
 
 `open` 新建和 `rebuild` 最多自动换一次实例：首次选角已派发，直到超时持续停在原角色页，未观察到请求或切场，工作台再次确认角色、运行、窗口和开始按钮仍一致，才正常关闭并确认退出，再以同一版本启动。每次启动独立计时；恢复时标准错误输出 `character_login_recovery` 和原运行编号，原诊断保留。复用已有客户端、人工远控操作、回执丢失、无法确认或第二次失败都保留现场，不循环重启。
 
-用 `tools/botctl install dev/NAME` 准备 Bot 邮箱，或通过 `tools/botctl settings dev/NAME --save JSON` 一并保存[托管设置](../bot/README.md#按角色设置托管)。新工作台默认开启全部托管项，包括 `manuals` 兑换指导书和 `expand` 点券扩格；只在开启 SP 分配或转职时要求指定唯一的[四转目标](../bot/README.md#职业模块)，例如 `target_job=112`。`tools/botctl settings dev/NAME` 读取配置，不启动客户端。
+用 `Web 控制台的托管设置` 准备 Bot 邮箱，或通过 `Web 控制台的托管设置` 一并保存[托管设置](../bot/README.md#按角色设置托管)。新工作台默认开启全部托管项，包括 `manuals` 兑换指导书和 `expand` 点券扩格；只在开启 SP 分配或转职时要求指定唯一的[四转目标](../bot/README.md#职业模块)，例如 `target_job=112`。`Web 控制台的托管设置` 读取配置，不启动客户端。
 
 启用邮箱后，`open`（或重建后的入图）确认角色就绪会自动启动镜像中的公共 Bot，并在 `data.bot` 返回主控 `script_id`。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若启动即需转职，`handoff=advance` 表示已交接给快捷服务，续启后按新会话查询。维护或领奖交接后也应按当前会话核验。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；修正职业配置后可执行 `script start`。公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
 
@@ -314,7 +314,7 @@ workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 
 镜像 `/opt/beidou-pilot/bot` 只允许直接启动 `agent_main.lua`。调度、移动和战斗执行体由主控监督。工作台的 `/work/scripts/bot/` 为保留目录，不能运行其中的脚本；自备脚本请另取目录名，不与镜像混用模块根目录。
 
-例如：`beidou-pilot --json script start`，再执行 `beidou-pilot --json script status --session SCRIPT_ID`，其中 ID 取自启动结果的 `data.script_id`。完整状态的 `scripts` 列出主控与全部托管会话。动态会话失败或被精确取消时，原生运行时只清理它所属的输入。显式全停用 `beidou-pilot --json bridge stop`，或用 `tools/botctl stop dev/NAME` 取消并核对默认 Bot 的全部会话；危险地图结束验证时也可直接关闭所属客户端。
+例如：`beidou-pilot --json script start`，再执行 `beidou-pilot --json script status --session SCRIPT_ID`，其中 ID 取自启动结果的 `data.script_id`。完整状态的 `scripts` 列出主控与全部托管会话。动态会话失败或被精确取消时，原生运行时只清理它所属的输入。需要释放全部会话时使用 `beidou-pilot --json bridge stop` 或逐个执行 `script cancel`；`pilot client idle dev/NAME` 只停止当前 Bot 目标，不退出主控。危险地图结束验证时也可直接关闭所属客户端。
 
 `script describe/run/start` 的相对路径从所选角色的 `/work/scripts` 解析，例如 `tick_observe.lua`；绝对路径指向容器内指定位置，例如 `/opt/beidou-pilot/shared/scripts/examples/tick-jump-attack.lua`。单文件和目录包规则相同。运行期限用 `--seconds`（默认 30，范围 `0.001..4294967.295` 秒）或显式 `--continuous`；期限与单次回调的 `@tick.budget_ms` 独立。脚本日志由原生端写入所属实例桥目录的 `script-events.jsonl`，游戏效果另行核对。
 
@@ -605,21 +605,21 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 
 主控启动回执中的 `agent_sessions` 按 `scheduler`、`movement`、`combat` 标识执行会话。遇到 `bot_orphan_sessions`，先核对仍在运行的执行体；`input_busy` 表示有其他占用。`bot_sessions_unconfirmed` 表示提交后未能确认全部执行体，先查 `script status`，不要重发启动。若已进入 `handoff=agent|advance|reward`，以交接后的当前会话为准。
 
-`tools/botctl ready dev/NAME` 核对当前主控。返回 `unknown_script_running` 时，不向未知脚本投递指令或自动取消；先用 `script status` 核对归属，再按授权精确取消。主控异常退出后，`quick idle` 仅在本角色 `action_idle=true`、命令空闲或已结束、所有动作会话都已终止并释放控制且 `held_keys=[]` 时返回 `status=idle`、`manager_running=false`。旧状态文件不能证明当前待命，条件不全时按错误原因核对现场。
+`pilot client status dev/NAME` 核对当前主控。返回 `unknown_script_running` 时，不向未知脚本投递指令或自动取消；先用 `script status` 核对归属，再按授权精确取消。主控异常退出后，`quick idle` 仅在本角色 `action_idle=true`、命令空闲或已结束、所有动作会话都已终止并释放控制且 `held_keys=[]` 时返回 `status=idle`、`manager_running=false`。旧状态文件不能证明当前待命，条件不全时按错误原因核对现场。
 
 新执行框架要求当前唯一活动机器人。镜像包内加载 `lib.agent.manager` 的会话是主控，即使它同时引用调度模块也只算一次。独立调度、移动和战斗会话不计为主控。快捷移动在提交前和写入邮箱前都要确认唯一主控及其会话 ID；没有主控、主控不唯一或有其他冲突脚本时不提交。快捷移动和战斗都等待管理器终态回执，Web 控制台使用同一组命令。
 
 `workbenches/workbench dev/NAME quick hunt [--mob-ids LIST] [--target-map-id ID] [--skill-id ID] [--area-skill-id ID] [--hp-floor 0.3] [--no-avoid-damage]` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。普通狩猎不主动拾取。Web「战斗 → 全图狩猎」与「狩猎」使用同一条命令。提交时自动核对实例、角色、地图和机器人会话。
 
-- `tools/botctl targets dev/NAME` 的 `mob_filter_supported` 表示支持主攻偏好，`mob_types` 按模板号列出本图刷点和现场活怪的类型。`count` 只计本端当前观察到的存活实例，刷点不会增加数量。`template_id` 是种类，`object_id` 是某一只。`hunt.mob_ids` 和区域 `combat.mob_ids` 回显所选编号。
+- `pilot client status dev/NAME` 的 `mob_filter_supported` 表示支持主攻偏好，`mob_types` 按模板号列出本图刷点和现场活怪的类型。`count` 只计本端当前观察到的存活实例，刷点不会增加数量。`template_id` 是种类，`object_id` 是某一只。`hunt.mob_ids` 和区域 `combat.mob_ids` 回显所选编号。
 - 例如在明珠港郊外执行 `workbenches/workbench dev/NAME quick hunt --mob-ids 100101 --target-map-id 104000100`，主攻蓝蜗牛；也可用 `--mob-ids 100100,100101` 同时选蜗牛和蓝蜗牛。不填不限，填写时用 1～32 个不重复的正整数模板号（最大 2147483647，无前导零，英文逗号分隔）。可选 `--target-map-id` 用于确认选择时的地图，不传送角色。换图后旧选择不再适用。
 - 类型是主攻偏好，不是禁打名单。按它选择和追击怪群，眼前挡路的怪、群攻能带到的其它怪也可打。`no_matching_monsters` 表示暂未看到主攻目标；全图狩猎保留选择并等待刷新或探查相应刷点，新出现的同类自动参与。
 - 两项都省略时，按已学技能自动选单体、群体各至多一项。`--skill-id ID` 指定单攻，`--area-skill-id ID` 指定群攻。只填一项就只用该项；例如 `workbenches/workbench dev/NAME quick hunt --skill-id 2001005 --area-skill-id 2111002` 可在魔法双击和末日烈焰之间切换。需要支持双栏的新版客户端，查看 `targets` 的 `hunt_loadout_supported`、`skills[].kind`、`auto_skill_id` 和 `auto_area_skill_id`。`hunt.skill_id` 和 `hunt.tactic` 表示当前选择，不表示实际命中。
 - 优先接着清眼前的怪，再按怪数、路程与换层折返代价选场。转场默认只用单体沿途防御，交战走位时也可清障，`--no-avoid-damage` 关闭沿途防御。`--hp-floor` 取 0 至 1，默认生命值不高于 30% 时停止，耗血技能施放后也须高于此值。
 - 自动识别本端资源确认的飞行怪，按可达攻击站位选区，不要求它们贴地。角色仍须接地，且在出手前核对受击框、朝向和弹道。地面怪跳起不当作飞行怪。该能力需要包含 `can_fly` 观察的新客户端桥。
 - 指定的技能无效或尚未学习时，管理器会拒绝请求。狩猎中魔力或弹药不足且没有可替代攻击时，机器人暂停出手和追怪，等条件恢复后再继续。
-- 管理器受理后命令立即返回 `status=accepted` 和 `request_id`。这只说明受理，不代表已经出手或完成。用 `tools/botctl targets dev/NAME` 查看 `hunt` 中对应请求的实时阶段和原因；等待回执超时时先核对状态，不要重复提交。
-- `tools/botctl ready dev/NAME` 返回 `stale_bridge_state` 时客户端原生采样过期，不能用缓存判断任务是否还在运行。采样恢复后，`observing/slow_updates` 表示调度仍在处理本轮但当前动作不明；`paused/progress_stale` 表示正在等新进度，`paused/executor_recheck` 表示移动和战斗正在重新确认，`stopped/executor_missing` 表示执行确认超时、该次狩猎已结束。用 `workbenches/workbench dev/NAME bridge status` 的 [host_profile](LUA_TICK_API.md#性能观测) 对照原版步进与脚本负载。
+- 管理器受理后命令立即返回 `status=accepted` 和 `request_id`。这只说明受理，不代表已经出手或完成。用 `pilot client status dev/NAME` 查看 `hunt` 中对应请求的实时阶段和原因；等待回执超时时先核对状态，不要重复提交。
+- `pilot client status dev/NAME` 返回 `stale_bridge_state` 时客户端原生采样过期，不能用缓存判断任务是否还在运行。采样恢复后，`observing/slow_updates` 表示调度仍在处理本轮但当前动作不明；`paused/progress_stale` 表示正在等新进度，`paused/executor_recheck` 表示移动和战斗正在重新确认，`stopped/executor_missing` 表示执行确认超时、该次狩猎已结束。用 `workbenches/workbench dev/NAME bridge status` 的 [host_profile](LUA_TICK_API.md#性能观测) 对照原版步进与脚本负载。
 - `tools/hunt-stats dev/NAME` 只读显示该工作台 Hunt 的[收益、时间分布、平台驻留与移动历史](HUNT_ANALYSIS.md)。无需启动协调器或 Web；按指标单独计算有效时间，不把角色总经验归因于击杀。
 - 移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
 - 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
@@ -631,7 +631,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - `quick move KIND TARGET [--avoid-damage [--skill-id ID]]`：按当前地图的 `npc|platform|player|portal` 前往目标，平台取中心，传送门按名称或序号取站位。`point` 使用 `bot/targets.conf` 中的同图命名地点，格式 `地图号:point:名称=x,y`。`map` 和 `point` 都不支持 `--avoid-damage`。途中可借同图门到达目标，不主动触发作为终点的门。默认只赶路。
 - `workbenches/workbench dev/NAME quick move platform 7 --avoid-damage`：在有平台 7 的地图上，尝试沿途少受伤。只在当前行走段顺势攻击前方的同台地面怪、压住下一跳落点的怪或处于射程内的飞行怪，不折返追怪、不等清场。自动选技同快捷战斗；加 `--skill-id 2001004` 则只尝试魔法弹。射程不符、没有可用攻击或需要跳跃、攀绳、过门时继续移动，之后再检查。这个偏好不保证无伤，也不自动喝药。开发服测试可在指定技能时另加 `--proximity-range N`，正常使用不需要。
   - 自动选技时，足够长、没有近处威胁的同台平路也可用一次已验证的位移，可能消耗 13 MP。默认赶路和指定攻击技能时不用。往返耗时只供比较，到达后不会自行折返。
-- `tools/botctl targets dev/NAME` 的 `escort` 仅表示当前移动请求的沿途战斗状态。`quick idle` 会停止二者；没有怪不算到达，移动完成也不表示沿途怪物都已清除。
+- `pilot client status dev/NAME` 的 `escort` 仅表示当前移动请求的沿途战斗状态。`quick idle` 会停止二者；没有怪不算到达，移动完成也不表示沿途怪物都已清除。
 
 `quick combat [--mode area_continuous|area_single|objects] [--half-width N] [--half-height N] [--mob-ids LIST] [--target-map-id ID] [--object-ids LIST] [--skill-id ID] [--proximity-range N] [--hp-floor R]` 在当前角色附近区域发起独立战斗。
 
@@ -639,7 +639,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - 直接运行 `workbenches/workbench dev/NAME quick combat`：以提交时的位置固定选怪范围（左右各 200、上下各 120 像素），持续选怪。`area_single` 锁定一个对象，`objects` 只选 `--object-ids` 指定的对象。选区不是攻击距离；机器人会自行接近、拉开、换层和转身，实际出手前再核对技能几何和所需的弹道。
 - 省略 `--skill-id` 时，从当前职业已学、装备和射程已核验、MP 与弹药足够的单体技能中，按当前等级的攻击系数择优，同分优先低消耗。仅无攻击技能且普攻范围已核验的新手使用普攻。`--skill-id 4001344` 单独指定即只用双飞斩，不会在缺蓝时改用普攻。`--skill-id` 与 `--proximity-range` 同时传入才走开发服测试代理。
 - 技能名和当前等级的耗蓝、攻击系数及弹药数来自当前客户端的只读 IMG。等级数据缺失时返回 `skill_resource_unavailable`，请核对资源目录和原生桥版本；仅名称缺失时用技能 ID 显示。无需生成技能表。
-- `--hp-floor 0.3` 表示生命值不高于 30% 时停止。长时间没有走位或出手进展会停止并说明原因，可随时用 `quick idle` 中断。`tools/botctl targets dev/NAME` 可看自动选择、不可用原因和正在执行的战斗阶段；请求攻击不等于命中，目标离开可见列表不等于击杀。
+- `--hp-floor 0.3` 表示生命值不高于 30% 时停止。长时间没有走位或出手进展会停止并说明原因，可随时用 `quick idle` 中断。`pilot client status dev/NAME` 可看自动选择、不可用原因和正在执行的战斗阶段；请求攻击不等于命中，目标离开可见列表不等于击杀。
 
 ## 有限批次
 

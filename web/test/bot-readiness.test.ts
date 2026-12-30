@@ -1,16 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { botCommandAvailability, controllerStatus, nativeSampleStale, parseBotctlReadiness } from "../lib/bot-readiness.ts";
-
-test("botctl ready 响应在边界转换为 Web 合同", () => {
-  assert.deepEqual(parseBotctlReadiness({ ready: true, reason: null }), { ready: true, reason: null });
-  assert.deepEqual(parseBotctlReadiness({ ready: false, reason: "尚无可确认消费者" }), {
-    ready: false,
-    reason: "尚无可确认消费者",
-  });
-  assert.throws(() => parseBotctlReadiness({ ready: null, reason: "未知" }), /格式无效/);
-  assert.throws(() => parseBotctlReadiness({ ready: true, reason: null, extra: true }), /格式无效/);
-});
+import { botCommandAvailability, controllerStatus, nativeSampleStale } from "../lib/bot-readiness.ts";
 
 test("机器人未就绪和未知时快捷邮箱保持禁用并显示原因", () => {
   assert.deepEqual(botCommandAvailability({ ready: false, reason: "启动失败" }), {

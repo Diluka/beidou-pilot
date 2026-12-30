@@ -17,13 +17,11 @@ function fixture(t: TestContext, name: string) {
     rmSync(root, { recursive: true, force: true });
   });
   mkdirSync(join(root, "workbenches"));
-  mkdirSync(join(root, "tools"));
-  writeFileSync(join(root, "tools/botctl"), `#!/bin/sh
-case "$1" in
-  ready) if [ -f status-reason ]; then echo '{"ready":false,"reason":"unknown_script_running"}'; else echo '{"ready":true,"reason":null}'; fi ;;
-  targets) echo '{"map_id":1,"character_id":2,"platforms":[]}' ;;
-esac
-`, { mode: 0o700 });
+  const bot = join(root, "private/workbenches/dev", name, "bot");
+  mkdirSync(join(bot, "queue/done"), { recursive: true });
+  mkdirSync(join(bot, "queue/rejected"), { recursive: true });
+  writeFileSync(join(bot, "state.json"), JSON.stringify({ mode: "agent", session_id: "session", ts_ms: Date.now(), coordination: { character_id: 2 } }));
+  writeFileSync(join(bot, "targets.json"), JSON.stringify({ map_id: 1, character_id: 2, platforms: [] }));
   writeFileSync(join(root, "workbenches/workbench"), `#!/usr/bin/env node
 const fs = require('node:fs');
 const [, , role, kind, action, option, target] = process.argv;
@@ -36,6 +34,9 @@ if (kind === 'status') {
   else { fs.writeFileSync('checking',''); const loop=setInterval(()=>{
     if (fs.existsSync('resume')) {clearInterval(loop);send();}
   },10); setTimeout(()=>process.exit(1),4000).unref(); }
+} else if (kind === 'script' && action === 'status') {
+  emit({instance_id:'native', run_id:fs.existsSync('new-run')?'other':'first',
+    scripts:[{id:'session',status:'running',control_released:false,module_root:'/opt/beidou-pilot/bot',modules:[{name:fs.existsSync('status-reason')?'unknown.module':'lib.agent.manager'}]}]});
 } else if (kind === 'snapshot') emit({stage:'IN_GAME',running:true,character:{id:2},raw:'private-value',login:'private-value'});
 else {
   fs.appendFileSync('commands',JSON.stringify(process.argv.slice(2))+'\\n');

@@ -13,7 +13,7 @@ const styles = await readFile(new URL("../app/globals.css", import.meta.url), "u
 const sessionRoute = await readFile(new URL("../app/api/session/route.ts", import.meta.url), "utf8");
 const workbench = await readFile(new URL("../../workbenches/workbench", import.meta.url), "utf8");
 
-test("Web 运行镜像保留 botctl 所需 Python 与 custom server", () => {
+test("Web 运行镜像保留宿主工具与 custom server", () => {
   assert.match(dockerfile, /apk add [^\n]*\bpython3\b/);
   assert.match(dockerfile, /COPY package\.json next\.config\.ts server\.mjs/);
   assert.match(dockerfile, /^COPY .*lib\/ \.\/lib\/$/m);
