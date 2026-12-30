@@ -117,6 +117,13 @@ class BridgeScenePlayer(TypedDict):
     level: int | None
 
 
+class BridgeAttackProfile(TypedDict):
+    weapon_id: int
+    family: str
+    action_set: int
+    move_action: int
+
+
 class BridgeCharacter(TypedDict):
     id: int
     action_idle: bool | None
@@ -136,6 +143,7 @@ class BridgeCharacter(TypedDict):
     skill_points: int
     experience: int
     physics: NotRequired[BridgePhysicsPose | None]
+    attack_profile: NotRequired[BridgeAttackProfile]
     on_ground: bool | None
 
 

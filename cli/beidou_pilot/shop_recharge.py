@@ -138,7 +138,7 @@ class _Session:
 
 def _verify_quote(backend: Backend, expected: JsonObject) -> None:
     # 卖出行 raw_price 是回收价，不是充值费。以角色当前技能和原槽存量重新计算。
-    matching = [q for q in quotes(backend) if q["slot"] == expected["slot"]]
+    matching, _ = quotes(backend, target=(cast(int, expected["slot"]), cast(int, expected["item_id"])))
     if len(matching) != 1 or any(matching[0].get(k) != v for k, v in expected.items()):
         raise ClientError("quote_changed", "原槽数量、充满上限或充值费用不符。")
 

@@ -12,18 +12,18 @@ local function write(name, text)
     assert(file:close())
 end
 
-write("skills.tsv", "1\t4\n2301002\t30\tmpCon=24\n"
+write("skills.tsv", "1\t3\n2301002\t30\tmpCon=24\n"
     .. "2301004\t20\tmpCon=24\ttime=200\tpdd=20\tmdd=20\tacc=20\teva=20\n"
-    .. "1101006\t1\tmpCon=12\ttime=46\tpad=3\tpdd=-3\n"
     .. "2311001\t3\tmpCon=15\tprop=42\n")
+write("fighter.tsv", "1\t1\n1101006\t1\tmpCon=12\ttime=46\tpad=3\tpdd=-3\n")
 local clock, ctx, state, plan, actor, peer, released, shots, releases
 os.time = function() return 1800000000 + math.floor(clock) end
 
-local function setup(id)
+local function setup(id, supply)
     clock, released, shots, releases = 10, true, {}, 0
     write("config.conf", "manage_coordination=1\nmanage_buffs=1\nmanage_potions=1\n")
     config.refresh(root)
-    actor = {id = 29, level = 80, job = 231, hp = 900, max_hp = 900, mp = 500, max_mp = 500,
+    actor = {id = 29, level = 80, job = id == rage and 111 or 231, hp = 900, max_hp = 900, mp = 500, max_mp = 500,
         x = 750, y = -200, on_ground = true, on_rope = false, action_idle = true, magic_origin_is_caster = true,
         skills_complete = true, skills = {}, buffs_status = "ok", buffs = {},
         party = {status = "joined", id = 80, generation = 1, member_ids = {29, 30}}}
@@ -31,12 +31,14 @@ local function setup(id)
     local shared = {}
     ctx = {
         state = {bot_root = root, coordination = {sample_seq = 8}, support_activity = "hunt"},
-        condition_catalog = root .. "/skills.tsv",
+        condition_catalog = root .. (id == rage and "/fighter.tsv" or "/skills.tsv"),
+        supply_catalog = supply,
         tick = {time = clock, index = 0, script_id = "me", control_release_pending = false,
             session_status = function() return {status = "running", control_released = released} end},
         game = {character = actor, world = {ready = true, instance_id = "local", map_id = 101, scene_generation = 4},
             scene = {players_complete = true, players = {peer}, monsters_complete = true, monsters = {}},
-            inventory = {status = "ok", checksums_valid = true, items = {}, equipped = {{slot = -11, item_id = 1372016}}},
+            inventory = {status = "ok", checksums_valid = true, items = {},
+                equipped = {{slot = -11, item_id = id == rage and 1302000 or 1372016}}},
             player = {
                 status = function() return {slots = {attack = {}, item = {}, transaction = {}}} end,
                 skill = function(skill)
@@ -545,10 +547,38 @@ for _, case in ipairs({
     end
 end
 setup(rage)
-actor.job = 111
-ctx.game.inventory.equipped[1].item_id = 1302000
 report(1000)
 skip("不能只看攻击收益而忽略愤怒之火的防御代价")
+
+-- 单独开启用药时，即使有同队成员在旁，也不应为自身红药读取队友报告。
+do
+    write("supply.tsv", "2\t2120000\t1\t0\n2000001\t100\t0\t150\t0\t0\t0\n")
+    setup(rage, root .. "/supply.tsv")
+    write("config.conf", "manage_coordination=1\nmanage_buffs=0\nmanage_buff_items=0\nmanage_potions=1\n")
+    config.refresh(root)
+    local red = {slot = 1, inventory_type = 2, item_id = 2000001, quantity = 3}
+    ctx.game.inventory.items = {red}
+    local uses, held = 0, nil
+    ctx.game.player.use_item = function(id)
+        held = id
+        if id then uses = uses + 1 end
+        return true
+    end
+    local open = io.open
+    io.open = function(path, ...)
+        assert(path ~= root .. "/support.conf", "主动补血不需要队友资料")
+        return open(path, ...)
+    end
+    actor.hp = 540
+    assert(not step() and uses == 0)
+    actor.hp = 539
+    assert(step() and held == red.item_id and uses == 1 and protocol.active_time(ctx))
+    red.quantity = 2
+    assert(step() and not held and plan.report.last.status == "submitted")
+    actor.hp = actor.hp + 150
+    assert(not step() and uses == 1 and plan.report.last.status == "confirmed")
+    io.open = open
+end
 
 -- Lv3 选人框为 x±130、y -97..98；边缘本身没有命中保证，取紧邻的内外点。
 local poison = "POISON,1,-,-,-"

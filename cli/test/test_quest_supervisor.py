@@ -931,6 +931,8 @@ class QuestSupervisorContract(unittest.TestCase):
     def test_started_quest_uses_actual_combat_capability_without_task_profession_whitelist(self) -> None:
         cases = (
             (FakeCli(job=100), None),
+            (FakeCli(job=231, skill_id=2201005), None),  # 同系不同分支
+            (FakeCli(job=231, skill_id=2321008), None),  # 后续转职
             (FakeCli(skill_level=0), None),
             (FakeCli(), "attack_mode=basic\nattack_skill_id=2001004\n"),
             (FakeCli(), "attack_mode=skill\nattack_skill_id=1000\n"),
@@ -945,6 +947,14 @@ class QuestSupervisorContract(unittest.TestCase):
                 message = supervisor.process(quest_supervisor.QuestRequest(f"hunting-ready-{index}", "玩家", "2132"))
             self.assertIn("狩猎步骤不支持", message)
             self.assertFalse(any(call[:2] == ["script", "start"] for call in fake.calls))
+
+    def test_quest_hunt_keeps_learned_ancestor_attack_after_advancement(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fake = FakeCli(job=231, level=80, skill_id=2301005)
+            supervisor = self.make_supervisor(Path(temporary), fake)
+            supervisor.process(quest_supervisor.QuestRequest("priest-hunt", "玩家", "2132"))
+        self.assertIn(["inspect", "skills"], fake.calls)
+        self.assertTrue(any(call[:3] == ["script", "start", QUEST_HUNT_SCRIPT] for call in fake.calls))
 
     def test_equipped_item_satisfies_static_acceptance_condition(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

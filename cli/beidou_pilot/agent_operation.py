@@ -205,7 +205,7 @@ def _shop_observation(
     groups: bool = False,
 ) -> JsonObject:
     # 只在原租约和原交接期限内等待新鲜快照。这里不能接收交易命令，也不能重启主控。
-    args = ["shop", "read"] if quote else ["bridge", "status"]
+    args = ["shop", "read", "--no-names"] if quote else ["bridge", "status"]
     if groups:
         args.append("--include-recharges")
     label = f"{operation['kind']} / {' '.join(args)}"

@@ -575,8 +575,9 @@ def _catalog_candidates(backend: Backend, item_id: int) -> list[JsonObject]:
     """从本客户端 Etc.wz/Commodity.img 只读解析该 ItemId 的候选 SN。"""
     try:
         resources = load_resources(backend.root)
-        directory = ImgDirectory(resources.game_data / "Etc")
-        tree, _ = directory.read_tree(("Commodity.img",), canvases="none")
+        root = resources.game_data / "Etc"
+        image = ImgDirectory(root / "Commodity.img", single_file=True)
+        tree, _ = image.read_tree((), canvases="none", reference_root=root)
     except (ClientError, OSError) as error:
         raise ClientError(
             "cashshop_catalog_unavailable",

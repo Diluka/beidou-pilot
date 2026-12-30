@@ -187,16 +187,32 @@ class ImgDirectory:
             index = child
         return index, len(parts)
 
+    def child_names(self, parts: tuple[str, ...]) -> tuple[str, ...]:
+        """Enumerate just the direct keys in this file, without expanding their values."""
+        found = self._lookup(parts)
+        if found is None or found[1] != len(parts):
+            return ()
+        parent = self._node(found[0])
+        return tuple(
+            self._string(self._node(index).name_string_id)
+            for index in range(parent.children, parent.children + parent.child_count)
+        )
+
     def read_tree(
-        self, parts: tuple[str, ...], *, canvases: CanvasPolicy = "all", reference_root: Path | None = None
+        self,
+        parts: tuple[str, ...],
+        *,
+        canvases: CanvasPolicy = "all",
+        reference_root: Path | None = None,
+        children: tuple[str, ...] | None = None,
     ) -> tuple[ET.Element | None, tuple[Path, ...]]:
-        """Read attributes, the first usable frame or the full subtree. External files require an explicit root."""
+        """Project a subtree or selected immediate branches. External files require an explicit root."""
         found = self._lookup(parts)
         if found is None:
             return None, ()
         index, consumed = found
         query = _TreeRead(self, canvases, reference_root)
-        tree = query.element(self, index, parts[: max(0, consumed - 1)], parts[consumed:])
+        tree = query.element(self, index, parts[: max(0, consumed - 1)], parts[consumed:], children)
         return tree, tuple(query.sources)
 
 
@@ -306,7 +322,12 @@ class _TreeRead:
         return image, node, path
 
     def element(
-        self, image: ImgDirectory, index: int, parent: tuple[str, ...], suffix: tuple[str, ...] = ()
+        self,
+        image: ImgDirectory,
+        index: int,
+        parent: tuple[str, ...],
+        suffix: tuple[str, ...] = (),
+        children: tuple[str, ...] | None = None,
     ) -> ET.Element:
         node = image._node(index)
         name = image._string(node.name_string_id)
@@ -353,7 +374,12 @@ class _TreeRead:
             if group in self.active:
                 return ET.Element("uol", {**attributes, "error": "link_cycle", "reason": "/".join(path)})
             self.active.add(group)
-            for child in range(node.children, node.children + node.child_count):
+            indices = (
+                range(node.children, node.children + node.child_count)
+                if children is None
+                else sorted(i for key in children if (i := image._find_child(node, key)) is not None)
+            )
+            for child in indices:
                 item = self.element(image, child, path)
                 element.append(item)
                 if item.tag == "canvas" and self.canvases == "first":

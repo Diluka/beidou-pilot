@@ -1,8 +1,9 @@
 """本地原版 IMG 的静态资料；不读取服务端状态。"""
 
-from functools import cache
+from functools import cached_property
 import hashlib
 from pathlib import Path
+from typing import Literal
 import xml.etree.ElementTree as ET
 
 from .backend import ClientError, JsonObject
@@ -67,6 +68,8 @@ _EQUIPMENT_REQUIREMENTS = {
     "pop": "reqPOP",
 }
 _PERMANENT_EQUIPMENT_EXPIRATION = "150842304000000000"
+_ITEM_NAMES = {1: "Eqp", 2: "Consume", 3: "Ins", 4: "Etc", 5: "Cash"}
+_ITEM_FOLDERS = {2: "Consume", 3: "Install", 4: "Etc", 5: "Cash"}
 
 
 def _equipment_projection(item_id: int, info: JsonObject, available: bool) -> JsonObject | None:
@@ -107,32 +110,18 @@ class Catalog:
     def __init__(self, client_root: Path) -> None:
         resources = load_resources(client_root)
         self.root = resources.game_data.resolve()
-        self._image_directories: dict[Path, ImgDirectory] = {}
-        self._loaded_sources: dict[str, tuple[Path, ...]] = {}
+        # 同次查询只复用名称表和消费品分组；各次返回的来源单独收集。
+        self._files: dict[Path, ImgDirectory] = {}
 
-    def _image_directory(self, directory: Path) -> ImgDirectory:
-        parser = self._image_directories.get(directory)
-        if parser is None:
-            parser = ImgDirectory(directory)
-            self._image_directories[directory] = parser
-        return parser
+    def _shared_file(self, path: Path) -> ImgDirectory | None:
+        image = self._files.get(path)
+        if image is None:
+            if not path.is_file():
+                return None
+            image = ImgDirectory(path, single_file=True)
+            self._files[path] = image
+        return image
 
-    @cache
-    def _tree(self, relative_path: str) -> ET.Element | None:
-        parts = tuple(relative_path.split("/"))
-        directories = [self.root / parts[0]]
-        if parts[0] == "Map" and (self.root / "Map002").is_dir():
-            directories.insert(0, self.root / "Map002")
-        for directory in directories:
-            if not directory.joinpath(*parts[1:]).is_file():
-                continue
-            tree, sources = self._image_directory(directory).read_tree(parts[1:], canvases="none")
-            if tree is not None:
-                self._loaded_sources[relative_path] = sources
-                return tree
-        return None
-
-    @cache
     def _fingerprint(self, path: Path) -> str:
         try:
             with path.open("rb") as stream:
@@ -142,12 +131,8 @@ class Catalog:
                 "metadata_unreadable", "本地静态资料的文件指纹无法读取。", {"path": str(path), "reason": str(error)}
             ) from error
 
-    def _sources(self, *relative_paths: str) -> JsonObject:
-        paths = list(
-            dict.fromkeys(
-                path for name in relative_paths if name in self._loaded_sources for path in self._loaded_sources[name]
-            )
-        )
+    def _sources(self, sources: list[Path]) -> JsonObject:
+        paths = list(dict.fromkeys(sources))
         return {
             "metadata_source": [str(path) for path in paths],
             "metadata_sources": [{"path": str(path), "sha256": self._fingerprint(path)} for path in paths],
@@ -157,56 +142,60 @@ class Catalog:
             "resource_manifest": None,
         }
 
-    @cache
-    def _names(self, filename: str) -> dict[int, JsonObject]:
-        root = self._tree("String/" + filename + ".img")
-        names: dict[int, JsonObject] = {}
-        if root is not None:
-            for node in root.iter("imgdir"):
-                name = node.get("name", "")
-                if name.isdecimal():
-                    properties = _properties(node)
-                    if properties:
-                        names[int(name)] = properties
-        return names
+    def _name_record(self, filename: str, identifier: int, sources: list[Path] | None = None) -> JsonObject:
+        relative = f"String/{filename}.img"
+        image = self._shared_file(self.root / relative)
+        if image is None:
+            return {}
+        if sources is not None:
+            sources.append(image.path)
+        # 地图名按地区分组，装备在 Eqp/<部位> 下，其他栏在 Etc 下。只取目标 ID 的显示字段。
+        key = str(identifier)
+        fields = ("mapName", "streetName") if filename == "Map" else ("name",)
+        paths = [(key,)]
+        if filename == "Map":
+            paths.extend((area, key) for area in image.child_names(()) if not area.isdecimal())
+        elif filename == "Eqp":
+            paths.extend(("Eqp", slot, key) for slot in image.child_names(("Eqp",)))
+        elif filename == "Etc":
+            paths.append(("Etc", key))
+        for parts in paths:
+            node, used = image.read_tree(parts, canvases="none", reference_root=image.path.parent, children=fields)
+            if node is not None and node.tag == "imgdir":
+                if sources is not None:
+                    sources.extend(used)
+                return _properties(node)
+        return {}
 
     def map_name(self, map_id: int) -> str | None:
-        value = self._names("Map").get(map_id, {}).get("mapName")
+        value = self._name_record("Map", map_id).get("mapName")
         return value if isinstance(value, str) else None
 
-    def npc_name(self, npc_id: int) -> str | None:
-        value = self._names("Npc").get(npc_id, {}).get("name")
+    def npc_name(self, npc_id: int, sources: list[Path] | None = None) -> str | None:
+        value = self._name_record("Npc", npc_id, sources).get("name")
         return value if isinstance(value, str) else None
 
-    def monster_name(self, monster_id: int) -> str | None:
-        value = self._names("Mob").get(monster_id, {}).get("name")
+    def monster_name(self, monster_id: int, sources: list[Path] | None = None) -> str | None:
+        value = self._name_record("Mob", monster_id, sources).get("name")
         return value if isinstance(value, str) else None
 
-    def _map_tree_uncached(self, map_id: int) -> ET.Element | None:
-        parts = ("Map", f"Map{map_id // 100000000}", f"{map_id:09d}.img")
-        for directory in (self.root / "Map002", self.root / "Map"):
-            if not directory.joinpath(*parts).is_file():
-                continue
-            tree, _ = self._image_directory(directory).read_tree(parts, canvases="none")
-            if tree is not None:
-                return tree
-        return None
-
-    @cache
+    @cached_property
     def _life_map_index(self) -> tuple[dict[int, tuple[int, ...]], dict[int, tuple[int, ...]]]:
         npc_maps: dict[int, set[int]] = {}
         monster_maps: dict[int, set[int]] = {}
-        map_ids = {
-            int(path.stem)
+        # 按图选择覆盖版本。全图反查只保留刷点索引，不收集地形或长期持有 IMG。
+        maps = {
+            int(path.stem): path
             for directory in (self.root / "Map", self.root / "Map002")
             for path in (directory / "Map").glob("Map*/*.img")
             if len(path.stem) == 9 and path.stem.isdecimal()
         }
-        for map_id in sorted(map_ids):
-            root = self._map_tree_uncached(map_id)
-            if root is None:
+        for map_id, path in sorted(maps.items()):
+            image = ImgDirectory(path, single_file=True)
+            life, _ = image.read_tree(("life",), canvases="none", reference_root=path.parents[2])
+            if life is None:
                 continue
-            for node in root.findall("./imgdir[@name='life']/imgdir"):
+            for node in life.findall("imgdir"):
                 fields = _properties(node)
                 if fields.get("type") == "n":
                     npc_maps.setdefault(int(str(fields["id"])), set()).add(map_id)
@@ -217,22 +206,30 @@ class Catalog:
             {monster_id: tuple(sorted(map_ids)) for monster_id, map_ids in monster_maps.items()},
         )
 
-    @cache
     def maps_with_npc(self, npc_id: int) -> tuple[int, ...]:
-        return self._life_map_index()[0].get(npc_id, ())
+        return self._life_map_index[0].get(npc_id, ())
 
-    @cache
     def maps_with_monster(self, monster_id: int) -> tuple[int, ...]:
-        return self._life_map_index()[1].get(monster_id, ())
+        return self._life_map_index[1].get(monster_id, ())
 
-    def item_name(self, item_id: int) -> str | None:
-        filenames = {1: "Eqp", 2: "Consume", 3: "Ins", 4: "Etc", 5: "Cash"}
-        filename = filenames.get(item_id // 1000000, "Cash")
-        value = self._names(filename).get(item_id, {}).get("name")
+    def item_name(self, item_id: int, sources: list[Path] | None = None) -> str | None:
+        filename = _ITEM_NAMES.get(item_id // 1000000, "Cash")
+        value = self._name_record(filename, item_id, sources).get("name")
         return value if isinstance(value, str) else None
 
+    def consume_properties(self, item_id: int, section: Literal["info", "spec"]) -> JsonObject:
+        """药栏只需恢复值，弹药核价只需容量和单价。两者均不依赖名称和文件指纹。"""
+        image = self._shared_file(self.root / f"Item/Consume/{item_id // 10000:04d}.img")
+        if image is None:
+            return {}
+        fields = ("hp", "mp", "hpR", "mpR") if section == "spec" else ("slotMax", "unitPrice")
+        node, _ = image.read_tree(
+            (f"{item_id:08d}", section), canvases="none", reference_root=self.root / "Item", children=fields
+        )
+        return _properties(node) if node is not None and node.tag == "imgdir" else {}
+
     def _template_info(
-        self, relative_path: str, unavailable: list[JsonValue]
+        self, relative_path: str, unavailable: list[JsonValue], sources: list[Path]
     ) -> tuple[ImgDirectory | None, ET.Element | None]:
         path = self.root / relative_path
         try:
@@ -243,7 +240,7 @@ class Catalog:
             unavailable.append(f"missing_file: {relative_path}")
             return None, None
         node, used = image.read_tree(("info",), canvases="none", reference_root=path.parent)
-        self._loaded_sources[relative_path] = used or (path,)
+        sources.extend(used or (path,))
         if node is not None:
             if node.tag != "imgdir":
                 unavailable.append(
@@ -256,19 +253,18 @@ class Catalog:
         return image, node
 
     def npc(self, npc_id: int) -> JsonObject:
-        name = self.npc_name(npc_id)
+        sources: list[Path] = []
+        name = self.npc_name(npc_id, sources)
         sprite_id = npc_id
         visited: set[int] = set()
         click_rect: JsonObject | None = None
-        sources = ["String/Npc.img"]
         unavailable: list[JsonValue] = []
         while sprite_id not in visited:
             visited.add(sprite_id)
             relative_path = f"Npc/{sprite_id:07d}.img"
-            image, node = self._template_info(relative_path, unavailable)
+            image, node = self._template_info(relative_path, unavailable, sources)
             if image is None:
                 break
-            sources.append(relative_path)
             if node is not None and node.tag != "imgdir":
                 break
             info = _properties(node)
@@ -296,7 +292,7 @@ class Catalog:
                     continue
                 frame = frames.find("canvas")
                 if frame is not None:
-                    self._loaded_sources[relative_path] += used
+                    sources.extend(used)
                     break
                 failed = frames.find("./*[@error]")
                 if failed is None and frames.get("error"):
@@ -326,20 +322,18 @@ class Catalog:
             "id": npc_id,
             "name": name,
             "click_rect": click_rect,
-            **self._sources(*sources),
+            **self._sources(sources),
             "unavailable": unavailable,
         }
 
     def monster(self, monster_id: int) -> JsonObject:
-        name = self.monster_name(monster_id)
+        sources: list[Path] = []
+        name = self.monster_name(monster_id, sources)
         relative_path = f"Mob/{monster_id:07d}.img"
         unavailable: list[JsonValue] = []
         if name is None:
             unavailable.append("本地静态资料没有该怪物名称，保留模板 ID。")
-        sources = ["String/Mob.img"]
-        image, node = self._template_info(relative_path, unavailable)
-        if image is not None:
-            sources.append(relative_path)
+        _, node = self._template_info(relative_path, unavailable, sources)
         info = _properties(node) if node is not None and node.tag == "imgdir" else {}
         if not info:
             unavailable.append("本地静态资料没有该怪物属性。")
@@ -347,15 +341,26 @@ class Catalog:
             "id": monster_id,
             "name": name,
             "info": info,
-            **self._sources(*sources),
+            **self._sources(sources),
             "unavailable": unavailable,
         }
 
-    @cache
     def map(self, map_id: int) -> JsonObject:
-        relative_path = f"Map/Map/Map{map_id // 100000000}/{map_id:09d}.img"
-        root = self._tree(relative_path)
-        names = self._names("Map").get(map_id, {})
+        suffix = f"Map/Map{map_id // 100000000}/{map_id:09d}.img"
+        root = None
+        geometry: tuple[Path, ...] = ()
+        for directory in (self.root / "Map002", self.root / "Map"):
+            path = directory / suffix
+            if path.is_file():
+                root, geometry = ImgDirectory(path, single_file=True).read_tree(
+                    (),
+                    canvases="none",
+                    reference_root=directory,
+                    children=("info", "portal", "ladderRope", "foothold", "life"),
+                )
+                break
+        sources = list(geometry)
+        names = self._name_record("Map", map_id, sources)
         result: JsonObject = {
             "id": map_id,
             "name": names.get("mapName"),
@@ -402,53 +407,61 @@ class Catalog:
             ]
             npcs: list[JsonValue] = []
             monsters: list[JsonValue] = []
+            labels: dict[tuple[str, int], str | None] = {}
             for node in root.findall("./imgdir[@name='life']/imgdir"):
                 fields = _properties(node)
                 template_id = int(str(fields["id"]))
-                if fields.get("type") == "n":
-                    npcs.append({**fields, "id": template_id, "name": self.npc_name(template_id)})
-                elif fields.get("type") == "m":
-                    monsters.append({**fields, "id": template_id, "name": self.monster_name(template_id)})
+                kind = fields.get("type")
+                if kind not in ("n", "m"):
+                    continue
+                key = (kind, template_id)
+                if key not in labels:
+                    lookup = self.npc_name if kind == "n" else self.monster_name
+                    labels[key] = lookup(template_id, sources)
+                entities = npcs if kind == "n" else monsters
+                entities.append({**fields, "id": template_id, "name": labels[key]})
             result["npcs"] = npcs
             result["monsters"] = monsters
         if not names:
             unavailable.append("本地静态资料没有该地图名称，保留地图 ID。")
         result["unavailable"] = unavailable
-        sources = [relative_path, "String/Map.img"]
-        if result["npcs"]:
-            sources.append("String/Npc.img")
-        if result["monsters"]:
-            sources.append("String/Mob.img")
         return {
             **result,
-            "geometry_source": str(self._loaded_sources[relative_path][0])
-            if relative_path in self._loaded_sources and self._loaded_sources[relative_path]
-            else None,
-            **self._sources(*sources),
+            "geometry_source": str(geometry[0]) if geometry else None,
+            **self._sources(sources),
         }
 
-    @cache
+    def _equipment_data(self, item_id: int, sections: tuple[str, ...]) -> tuple[ET.Element | None, tuple[Path, ...]]:
+        root = self.root / "Character"
+        source = next(root.glob(f"*/{item_id:08d}.img"), None)
+        if source is None:
+            return None, ()
+        return ImgDirectory(source, single_file=True).read_tree(
+            (), canvases="none", reference_root=root, children=sections
+        )
+
+    def equipment_requirements(self, item_id: int) -> JsonObject:
+        node, _ = self._equipment_data(item_id, ("info",))
+        info = _properties(node.find("./imgdir[@name='info']") if node is not None else None)
+        return {key: value for key, value in info.items() if key.startswith("req")}
+
     def item(self, item_id: int) -> JsonObject:
-        name = self.item_name(item_id)
-        relative_path: str | None = None
+        sources: list[Path] = []
+        name = self.item_name(item_id, sources)
         node: ET.Element | None = None
         category = item_id // 1000000
         if category == 1:
-            character_root = self.root / "Character"
-            source = next(character_root.glob(f"*/{item_id:08d}.img"), None)
-            relative_path = (
-                "Character/" + str(source.relative_to(character_root))
-                if source is not None
-                else f"Character/*/{item_id:08d}.img"
-            )
-            node = self._tree(relative_path)
-        else:
-            folder = {2: "Consume", 3: "Install", 4: "Etc", 5: "Cash"}.get(category)
-            if folder is not None:
-                relative_path = f"Item/{folder}/{item_id // 10000:04d}.img"
-                root = self._tree(relative_path)
-                if root is not None:
-                    node = root.find(f"./imgdir[@name='{item_id:08d}']")
+            node, used = self._equipment_data(item_id, ("info", "spec"))
+            sources.extend(used)
+        elif folder := _ITEM_FOLDERS.get(category):
+            path = self.root / f"Item/{folder}/{item_id // 10000:04d}.img"
+            if path.is_file():
+                node, used = ImgDirectory(path, single_file=True).read_tree(
+                    (f"{item_id:08d}",), canvases="none", reference_root=self.root / "Item", children=("info", "spec")
+                )
+                sources.extend(used or (path,))
+                if node is not None and node.tag != "imgdir":
+                    node = None
         info = _properties(node.find("./imgdir[@name='info']") if node is not None else None)
         requirements = {key: value for key, value in info.items() if key.startswith("req")}
         unavailable: list[JsonValue] = []
@@ -456,9 +469,6 @@ class Catalog:
             unavailable.append("本地静态资料没有该物品名称，保留物品 ID。")
         if node is None:
             unavailable.append("本地静态资料没有该物品属性，装备要求和价格未知。")
-        sources = ["String/" + {1: "Eqp", 2: "Consume", 3: "Ins", 4: "Etc", 5: "Cash"}.get(category, "Cash") + ".img"]
-        if relative_path is not None:
-            sources.append(relative_path)
         return {
             "id": item_id,
             "name": name,
@@ -468,6 +478,6 @@ class Catalog:
             "info": info,
             "equipment": _equipment_projection(item_id, info, node is not None),
             "spec": _properties(node.find("./imgdir[@name='spec']") if node is not None else None),
-            **self._sources(*sources),
+            **self._sources(sources),
             "unavailable": unavailable,
         }

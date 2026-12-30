@@ -175,10 +175,17 @@ class QuestCatalog:
 
     def __init__(self, client_root: Path) -> None:
         quest_directory = load_resources(client_root).game_data.resolve() / "Quest"
-        images = ImgDirectory(quest_directory)
-        info_root, _ = images.read_tree(("QuestInfo.img",), canvases="none")
-        check_root, _ = images.read_tree(("Check.img",), canvases="none")
-        say_root, _ = images.read_tree(("Say.img",), canvases="none")
+
+        def load(filename: str) -> ET.Element | None:
+            path = quest_directory / filename
+            if not path.is_file():
+                return None
+            tree, _ = ImgDirectory(path, single_file=True).read_tree((), canvases="none", reference_root=quest_directory)
+            return tree
+
+        info_root = load("QuestInfo.img")
+        check_root = load("Check.img")
+        say_root = load("Say.img")
 
         checks = {
             int(node.attrib["name"]): node

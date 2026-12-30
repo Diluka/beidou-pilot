@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from beidou_pilot.catalog import Catalog
 from beidou_pilot.errors import ClientError
@@ -171,11 +172,7 @@ class CatalogResourceContract(unittest.TestCase):
         self.assertIsNone(incomplete["remaining_upgrade_slots"])
         self.assertFalse(catalog.item(1322007)["equipment"]["facts_complete"])
 
-        item_tree, _ = ImgDirectory(self.data / "Item").read_tree(("Consume", "0200.img"))
-        info = item_tree.find("./imgdir[@name='02000000']/imgdir[@name='info']")
-        price = info.find("./long[@name='price']")
-        self.assertEqual("1", price.attrib["sourceOrder"])
-        self.assertEqual(["price", "zMarker"], [child.attrib["name"] for child in info])
+        self.assertEqual({"price": 50, "zMarker": 1}, potion["info"])
 
         expected = {
             "map": {
@@ -210,14 +207,63 @@ class CatalogResourceContract(unittest.TestCase):
                 self.assertIsNone(result["resource_manifest"])
         self.assertEqual(str(self.data / "Map002/Map/Map0/000050000.img"), map_data["geometry_source"])
 
-    def test_life_map_indexes_are_cached_unique_and_sorted(self) -> None:
+    def test_point_queries_ignore_unrelated_files_and_branches(self) -> None:
+        for other in (
+            "String/Skill.img",
+            "Character/Cap/01000000.img",
+            "Item/Etc/0400.img",
+            "Map002/Map/Map0/000060000.img",
+            "Map/Map/Map9/999999999.img",
+        ):
+            path = self.data / other
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"not requested")
+        write_img(self.data / "String/Eqp.img", {"Eqp": {"Weapon": {"1322005": {"name": "木棍"}}}})
+        write_img(self.data / "String/Map.img", {"victoria": {"50000": {"mapName": "蜗牛树林"}}})
+        write_img(self.data / "String/Etc.img", {"Etc": {"4000000": {"name": "蜗牛壳"}}})
+        write_img(
+            self.data / "Item/Consume/0200.img",
+            {
+                "02000000": {"info": {"price": 50}, "spec": {"hp": 50}, "effect": Uol("../../Etc/0400.img/unused")},
+                "02000001": Uol("../missing.img/02000001"),
+            },
+        )
+        with (
+            patch("beidou_pilot.img_resources.ImgDirectory", side_effect=AssertionError("不应打开无关引用")),
+            patch("beidou_pilot.catalog.ImgDirectory", wraps=ImgDirectory) as opened,
+        ):
+            catalog = Catalog(self.root)
+            self.assertEqual(catalog.item(1322005)["name"], "木棍")
+            self.assertEqual(catalog.item(2000000)["spec"], {"hp": 50})
+            self.assertEqual(catalog.item_name(4000000), "蜗牛壳")
+            self.assertEqual(catalog.map(50000)["name"], "蜗牛树林")
+            self.assertEqual(catalog.monster(100100)["name"], "绿蜗牛")
+        actual = [call.args[0].relative_to(self.data).as_posix() for call in opened.call_args_list]
+        self.assertCountEqual(
+            actual,
+            [
+                "Character/Weapon/01322005.img",
+                "Item/Consume/0200.img",
+                "Map002/Map/Map0/000050000.img",
+                "Mob/0100100.img",
+                "String/Eqp.img",
+                "String/Consume.img",
+                "String/Etc.img",
+                "String/Map.img",
+                "String/Npc.img",
+                "String/Mob.img",
+            ],
+        )
+
+    def test_life_map_indexes_share_a_single_scan_of_the_selected_maps(self) -> None:
         catalog = Catalog(self.root)
 
-        cached_before = catalog._tree.cache_info().currsize
-        npc_maps = catalog.maps_with_npc(2003)
-        monster_maps = catalog.maps_with_monster(100100)
+        with patch("beidou_pilot.catalog.ImgDirectory", wraps=ImgDirectory) as opened:
+            npc_maps = catalog.maps_with_npc(2003)
+            monster_maps = catalog.maps_with_monster(100100)
+        self.assertEqual(opened.call_count, 4)
+        self.assertTrue(all(call.kwargs["single_file"] for call in opened.call_args_list))
 
-        self.assertEqual(cached_before, catalog._tree.cache_info().currsize)
         self.assertEqual((40000, 50000), npc_maps)
         self.assertEqual((40000, 50000, 60000), monster_maps)
         self.assertEqual((70000,), catalog.maps_with_npc(2010))
@@ -243,11 +289,8 @@ class CatalogResourceContract(unittest.TestCase):
         self.assertIsNone(npc["click_rect"])
         self.assertTrue(npc["unavailable"])
         self.assertNotIn(str(self.data / "Npc/missing.img"), npc["metadata_source"])
-        unresolved, _ = ImgDirectory(self.data / "Npc").read_tree(("0002005.img",))
-        self.assertEqual(
-            "../../missing.img/0002004.img/stand/0", unresolved.find("./imgdir[@name='stand']/uol").attrib["path"]
-        )
-        self.assertEqual("../../../0002004.img/stand/0", unresolved.find("./imgdir[@name='walk']/uol").attrib["path"])
+        self.assertTrue(any("/stand/0" in reason for reason in npc["unavailable"]))
+        self.assertFalse(any("/walk/" in reason for reason in npc["unavailable"]))
         self.assertIsNone(monster["name"])
         self.assertEqual({}, monster["info"])
         self.assertTrue(monster["unavailable"])
@@ -323,7 +366,7 @@ class CatalogResourceContract(unittest.TestCase):
         )
         write_img(
             self.data / "Npc/0002015.img",
-            {"stand": {"0": Canvas(1, 1, {"source": "0002016.img/stand/0"})}},
+            {"stand": {"0": Canvas(1, 1, {"source": "0002016.img/stand/0", "origin": Vector(7, 8)})}},
         )
         write_img(
             self.data / "Npc/0002016.img",
@@ -342,15 +385,17 @@ class CatalogResourceContract(unittest.TestCase):
             {"stand": {"0": Canvas(5, 6, {"_inlink": "missing/0"})}},
         )
 
-        directory = ImgDirectory(self.data / "Npc")
+        catalog = Catalog(self.root)
         for npc_id in (2013, 2017, 2018):
             with self.subTest(npc_id=npc_id):
-                tree, _ = directory.read_tree((f"{npc_id:07d}.img",))
-                self.assertIsNone(tree.find("./imgdir[@name='stand']/canvas[@name='0']"))
-        tree, sources = directory.read_tree(("0002015.img",))
-        canvas = tree.find("./imgdir[@name='stand']/canvas[@name='0']")
-        self.assertEqual(("40", "60"), (canvas.attrib["width"], canvas.attrib["height"]))
-        self.assertEqual({"0002015.img", "0002004.img"}, {path.name for path in sources})
+                result = catalog.npc(npc_id)
+                self.assertIsNone(result["click_rect"])
+                self.assertTrue(any("missing_" in reason for reason in result["unavailable"]))
+        result = catalog.npc(2015)
+        self.assertEqual(result["click_rect"], {"left": -7, "top": -8, "right": 33, "bottom": 52})
+        self.assertEqual(
+            {"Npc.img", "0002015.img", "0002004.img"}, {Path(path).name for path in result["metadata_source"]}
+        )
 
     def test_template_queries_follow_only_requested_properties_and_frames(self) -> None:
         npc = self.data / "Npc"
@@ -490,6 +535,21 @@ print(json.dumps([catalog.map(50000), catalog.npc(2003),
         self.assertEqual({}, monster["info"])
         self.assertEqual([], monster["metadata_source"])
         self.assertEqual("unavailable", monster["source_kind"])
+
+    def test_map_retains_all_used_name_sources_but_does_not_leak_them_to_the_next_query(self) -> None:
+        external = write_img(self.data / "String/extra.img", {"first": {"name": "别名商人"}})
+        write_img(self.data / "String/Npc.img", {"2003": Uol("../extra.img/first"), "2010": {"name": "本地商人"}})
+        write_img(
+            self.data / "Map002/Map/Map0/000050000.img",
+            {
+                "life": {"0": {"type": "n", "id": "2003"}, "1": {"type": "n", "id": "2010"}},
+            },
+        )
+        catalog = Catalog(self.root)
+        result = catalog.map(50000)
+        self.assertEqual([row["name"] for row in result["npcs"]], ["别名商人", "本地商人"])
+        self.assertIn(str(external), result["metadata_source"])
+        self.assertNotIn(str(external), catalog.map(70000)["metadata_source"])
 
     def test_map_sources_exclude_unrelated_static_names(self) -> None:
         write_img(

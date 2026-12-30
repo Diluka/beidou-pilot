@@ -363,6 +363,7 @@ def parser() -> Parser:
     q.add_argument("--current-fingerprint", help="定向购装时该槽现穿装备的指纹")
     q.add_argument("--mesos-reserve", type=int, help="定向购装后至少保留的金币数（可为 0）")
     q.add_argument("--include-recharges", action="store_true", help="read 计算当前角色的整组充值费用")
+    q.add_argument("--no-names", action="store_true", help="read 只取交易事实，不查询商品名称")
     q.add_argument("--quantity-before", type=int, help="原槽剩余数量，允许空组")
     q.add_argument("--capacity", type=int, help="本组充满后的预期数量")
     q.add_argument("--cost", type=int, help="单组充值或新购的预期总价")
@@ -637,9 +638,18 @@ def start_default_bot(
         # 只有无限期运行的主控才可交还控制权后续启，不能把有限脚本延长为常驻。
         extra["agent_maintenance"] = seconds is None
         extra["agent_login"] = automatic
+        character = state.get("character")
+        job = character.get("job") if character else None
+        profile = character.get("attack_profile") if character else None
         catalog_path = backend.runtime.run_dir / "agent-supply.tsv"
         try:
-            catalog_error = supply_catalog.prepare(backend, catalog_path)
+            catalog_error = supply_catalog.prepare(
+                backend,
+                catalog_path,
+                job=job,
+                weapon_id=profile["weapon_id"] if profile else None,
+                maintenance=seconds is None,
+            )
         except ClientError as error:
             if error.code != "supply_catalog_unavailable":
                 raise
@@ -650,7 +660,7 @@ def start_default_bot(
                 extra["supply_error"] = catalog_error
         condition_path = backend.runtime.run_dir / "agent-condition.tsv"
         try:
-            condition_catalog.prepare(backend, condition_path, (state.get("character") or {}).get("job"))
+            condition_catalog.prepare(backend, condition_path, job)
         except ClientError as error:
             if error.code != "condition_catalog_unavailable":
                 raise
@@ -1517,6 +1527,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             equipment = shop.EquipmentPurchase(*purchase_guard)
         if args.include_recharges and args.action != "read":
             raise ClientError("usage", "--include-recharges 仅用于 shop read。")
+        if args.no_names and args.action != "read":
+            raise ClientError("usage", "--no-names 仅用于 shop read。")
         if args.action in ("recharge", "buy-group") or args.include_recharges:
             require_maintenance()
         if args.action in ("recharge", "buy-group"):
@@ -1573,22 +1585,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if args.action != "open" and any(value is not None for value in npc_target):
             raise ClientError("usage", "NPC 原生身份只适用于 shop open。")
         if args.action == "read":
-            view = shop.read_shop(backend)
-            if args.include_recharges and view.get("open") is True:
-                from .recharge_quote import capacities, quotes
-
-                view["recharges"] = quotes(backend)
-                limits = capacities(backend)
-                view["groups"] = [
-                    {"item_id": item["item_id"], "capacity": limits[item["item_id"]], "cost": item["unit_price"]}
-                    for item in cast(list[JsonObject], view["buy_items"])
-                    if item["item_id"] in limits
-                    and item.get("bundle_quantity") == 1
-                    and item.get("raw_price") == item.get("unit_price")
-                    and type(item["unit_price"]) is int
-                    and item["unit_price"] > 0
-                ]
-            return view
+            return shop.read_shop(backend, include_recharges=args.include_recharges, names=not args.no_names)
         if args.action == "open":
             if (
                 any(value is None for value in npc_target)
