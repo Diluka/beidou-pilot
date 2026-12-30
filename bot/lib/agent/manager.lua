@@ -171,13 +171,12 @@ end
 local function read_targets_point(context, map_id, name)
     local file = io.open(bot_root(context) .. "/targets.conf", "r")
     if not file then return nil, "targets_unavailable" end
-    -- Runtime 的数字是浮点值；地图标识按十进制整数匹配，也认旧主控实际使用的 .0 键。
+    -- Runtime 的数字是浮点值，配置中的地图号只按十进制整数匹配。
     local key = ("%d:point:%s"):format(map_id, name)
-    local legacy_key = ("%d.0:point:%s"):format(map_id, name)
     local position
     for line in file:lines() do
         local id, value = line:match("^([^=]+)=(.*)$")
-        if id == key or id == legacy_key then
+        if id == key then
             local x, y = value:match("^(%-?%d+),(%-?%d+)$")
             if not x then
                 file:close()
