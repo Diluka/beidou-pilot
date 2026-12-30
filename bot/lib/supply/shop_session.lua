@@ -41,7 +41,6 @@ local function settle(self, ctx, result)
         if result.ok then
             local ok, why = trade.confirm(self.cycle, self.stock)
             if not ok then return why end
-            job.batches = (job.batches or 0) + 1
         else
             trade.reject(self.cycle, result.reason)
             job.close = true

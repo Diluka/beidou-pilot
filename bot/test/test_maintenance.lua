@@ -511,7 +511,6 @@ worker=reply(opened,{ok=true,shop=live})
 buy(worker,2,2,50)
 settings({manage_restock="0"}) -- 已成交仍需对账和关店，不能补下另一单。
 local close=action(worker,"shop_close")
-assert(close.resume.batches==1)
 settings({manage_return_trip="0"})
 local staying=reply(close,{ok=true})
 staying.job.origin=120

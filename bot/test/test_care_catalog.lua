@@ -2,7 +2,6 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
 local catalog = require("lib.care.catalog")
 assert(catalog.food_id == 2120000)
-assert(catalog.potion_skills.hp == "consumeHP" and catalog.potion_skills.mp == "consumeMP")
 
 -- 以 Character/PetEquip 的标记和 Commodity 的单品 SN 核对覆盖、前置顺序及同槽外装数量。
 local abilities = {

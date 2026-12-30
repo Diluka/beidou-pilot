@@ -8,31 +8,19 @@ function M.new(interval)
     return {interval = interval or 10, next_at = 0, seq = 0, checks = {}}
 end
 
-local function issue(state, action)
-    state.seq = state.seq + 1
-    action.seq = state.seq
-    state.pending = action
-    return action
-end
-
--- 只有带相同 seq 的终局回执才结束等待；超时也应由执行方回报，不能按发送成功处理。
 function M.step(state, obs)
-    if obs.pet_ready or obs.restocked then state.recheck = true end
+    if obs.restocked then state.recheck = true end
     local food = obs.supply and obs.supply.roles and obs.supply.roles.food
     local count = food and food.item_id == catalog.food_id and food.have
     local pending = state.pending
     if pending then
+        -- 药栏请求由主控取走，跨会话核验；只有喂食在本会话等待原序号的回执。
         local result = obs.result
-        if not result or result.seq ~= pending.seq then return end
+        if pending.kind ~= "feed" or not result or result.seq ~= pending.seq then return end
         state.pending = nil
-        if pending.kind == "feed" then
-            local consumed = result.ok == true and count == pending.before - 1
-            state.checks.feed = consumed and "confirmed" or "unconfirmed"
-            if obs.now >= state.next_at then state.next_at = obs.now + state.interval end
-        else
-            local correct = result.ok == true and obs.slots and obs.slots[pending.slot] == pending.item_id
-            state.checks[pending.slot] = correct and "confirmed" or "unconfirmed"
-        end
+        local consumed = result.ok == true and count == pending.before - 1
+        state.checks.feed = consumed and "confirmed" or "unconfirmed"
+        if obs.now >= state.next_at then state.next_at = obs.now + state.interval end
     end
 
     if obs.now >= state.next_at and not state.slot_index then
@@ -48,8 +36,7 @@ function M.step(state, obs)
             state.slot_index = state.slot_index + 1
             local target = obs.supply and obs.supply[slot .. "_item"]
             local actual = obs.slots and obs.slots[slot]
-            local allowed = obs.configurable == true or (type(obs.configurable) == "table" and obs.configurable[slot])
-            if obs.owned ~= true or allowed ~= true then
+            if obs.owned ~= true or not obs.configurable or obs.configurable[slot] ~= true then
                 state.checks[slot] = "skipped"
             elseif not target then
                 state.checks[slot] = "no_target"
@@ -58,12 +45,10 @@ function M.step(state, obs)
                 state.checks[slot] = "unknown"
             elseif actual == target then
                 state.checks[slot] = "correct"
-            elseif pending and pending.slot == slot and pending.item_id == target then
-                -- 补给通知与回执可能同轮到达；旧目标未确认时不能借复核立即重发。
-                state.checks[slot] = "unconfirmed"
             else
                 state.checks[slot] = "pending"
-                return issue(state, {kind = "set_potion", slot = slot, item_id = target})
+                state.pending = {kind = "set_potion", slot = slot, item_id = target}
+                return state.pending
             end
         end
         state.slot_index = nil
@@ -76,7 +61,9 @@ function M.step(state, obs)
         if obs.owned == true and obs.active == true and type(fullness) == "number" and fullness >= 0
             and fullness < 70 and type(count) == "number" and count > 0 then
             state.checks.feed = "pending"
-            return issue(state, {kind = "feed", item_id = catalog.food_id, quantity = 1, before = count})
+            state.seq = state.seq + 1
+            state.pending = {kind = "feed", item_id = catalog.food_id, quantity = 1, before = count, seq = state.seq}
+            return state.pending
         end
         state.checks.feed = "skipped"
     end

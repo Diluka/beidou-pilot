@@ -632,7 +632,6 @@ local function return_from_operation(self, context)
             local ok, reason = trade.confirm(self.cycle, self.stock)
             if not ok then return reason end
             if op.kind == "shop_buy_group" then job.new_groups = self.cycle.new_groups end
-            job.batches = (job.batches or 0) + 1
         end
     elseif op.kind == "shop_open" and result.reason == "dialog_blocks_shop_open" and context.game.dialog.dialog_open then
         -- 在交接放键之后才弹出的窗口；宿主已确认没有发出开店动作。

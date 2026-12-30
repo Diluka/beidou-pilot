@@ -25,7 +25,7 @@ nodes:
     name: 每个角色只执行已开启的托管行为
     summary: 同一工作台的自动维护、Web、CLI 和游戏指令共用权限。启用即授权，关闭后不再发起新动作。
     aliases: [托管权限, 模块开关, 托管预设]
-    notes: 自动启动、手动启动、重启和交接恢复都要先读取本角色的设置。运行中关闭模块时，已提交的交易和加点仍须核对，未确认不重放。身份核验、生命安全、停止放键和装备保护始终有效。玩家仍可在原版客户端自行操作。
+    notes: 玩家只操作自己的角色，Bot 在工作台授权范围内独立执行，不等玩家接管。自动启动、手动启动、重启和交接恢复都要先读取本角色的设置。运行中关闭模块时，已提交的交易和加点仍须核对，未确认不重放。身份核验、生命安全、停止放键和装备保护始终有效。
     anchors:
       - {kind: symbol, file: bot/lib/config.lua, value: M.refresh, description: 读取该工作台本轮的实际开关与目标职业。}
       - {kind: symbol, file: bot/lib/agent/manager.lua, value: disabled_reason, description: 对新指令、当前任务和交接后恢复的目标核对权限。}

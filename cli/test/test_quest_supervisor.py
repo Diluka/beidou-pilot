@@ -466,6 +466,13 @@ class QuestSupervisorContract(unittest.TestCase):
             catalog=FakeStaticCatalog(),
         )
 
+    def chat_list(self, supervisor: quest_supervisor.QuestSupervisor) -> str:
+        slot = supervisor.root / "slot1"
+        slot.with_suffix(".request").write_text(request_text("list", "玩家", ""), encoding="utf-8")
+        self.assertEqual(1, supervisor.poll_once())
+        reply = slot.with_suffix(".reply").read_text(encoding="utf-8")
+        return reply.split("\nmessage=", 1)[1].rstrip("\n")
+
     def test_consumable_fence_blocks_new_request_and_restart(self) -> None:
         quest = replace(QUEST_2132, objectives=(Objective("item", 2000000, 0),), consumable_item_id=2000000)
         with tempfile.TemporaryDirectory() as temporary:
@@ -594,16 +601,6 @@ class QuestSupervisorContract(unittest.TestCase):
             quest_supervisor.QuestSupervisor._reply_text(request, "第一行\n第二行", created_ms=12345),
         )
 
-    def test_empty_selector_lists_covered_quest_without_stopping_script(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            fake = FakeCli(running_script=True, progress="003")
-            fake.hp = 0
-            supervisor = self.make_supervisor(root, fake)
-            message = supervisor.process(quest_supervisor.QuestRequest("list-1", "玩家", ""))
-        self.assertEqual("已接任务：2132 新手法师的第一次修炼（进行中；绿水灵 3/8）", message)
-        self.assertEqual([["inspect", "quests"], ["inspect", "inventory"], ["inspect", "character"]], fake.calls)
-
     def test_disabled_quest_or_required_step_keeps_manager_and_read_only_queries(self) -> None:
         for module in ("quest", "hunt", "travel", "revive"):
             with self.subTest(module=module), tempfile.TemporaryDirectory() as temporary:
@@ -613,7 +610,7 @@ class QuestSupervisorContract(unittest.TestCase):
                 supervisor = self.make_supervisor(Path(temporary), fake)
                 (supervisor.bot_root / "config.conf").write_text(f"manage_{module}=0\n", encoding="utf-8")
                 self.assertEqual(supervisor.structured_list()["accepted"][0]["id"], 2132)
-                self.assertIn("2132", supervisor.process(quest_supervisor.QuestRequest("list", "玩家", "")))
+                self.assertIn("2132", self.chat_list(supervisor))
                 result = supervisor.process(quest_supervisor.QuestRequest("run", "玩家", "2132"))
                 self.assertEqual(result.status, "blocked")
                 self.assertIn(f"manage_{module}", result)
@@ -671,30 +668,24 @@ class QuestSupervisorContract(unittest.TestCase):
             self.assertNotIn(["revive"], fake.calls)
             self.assertFalse(any(args[:1] == ["script"] for args in fake.calls))
 
-    def test_empty_selector_lists_only_static_eligible_or_started_tasks(self) -> None:
+    def test_chat_lists_only_static_eligible_or_started_tasks(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             eligible = FakeCli(quest_state="not_in_client_records", progress=None)
-            eligible_message = self.make_supervisor(root, eligible).process(
-                quest_supervisor.QuestRequest("list-eligible", "玩家", "")
-            )
+            eligible_message = self.chat_list(self.make_supervisor(root, eligible))
         self.assertEqual("静态条件可接：2132 新手法师的第一次修炼", eligible_message)
         self.assertEqual([["inspect", "quests"], ["inspect", "inventory"], ["inspect", "character"]], eligible.calls)
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             ineligible = FakeCli(quest_state="not_in_client_records", progress=None, job=100)
-            ineligible_message = self.make_supervisor(root, ineligible).process(
-                quest_supervisor.QuestRequest("list-ineligible", "玩家", "")
-            )
+            ineligible_message = self.chat_list(self.make_supervisor(root, ineligible))
         self.assertEqual("当前没有已接任务，也没有可完整核验为可接的任务。", ineligible_message)
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             unknown = FakeCli(quest_state="unknown", progress=None)
-            unknown_message = self.make_supervisor(root, unknown).process(
-                quest_supervisor.QuestRequest("list-unknown", "玩家", "")
-            )
+            unknown_message = self.chat_list(self.make_supervisor(root, unknown))
         self.assertEqual("状态未知、未列出：2132 新手法师的第一次修炼", unknown_message)
 
     def test_targeted_quest_rejects_a_different_returned_id_before_control(self) -> None:
@@ -733,7 +724,7 @@ class QuestSupervisorContract(unittest.TestCase):
                 return fake(arguments, timeout)
 
             supervisor.runner = incomplete_records
-            listed = supervisor.process(quest_supervisor.QuestRequest("incomplete-list", "玩家", ""))
+            listed = self.chat_list(supervisor)
             selected = supervisor.process(quest_supervisor.QuestRequest("incomplete-select", "玩家", "2132"))
         self.assertEqual(
             "状态未知、未列出：客户端任务记录不完整，静态可接任务未列出",
@@ -981,7 +972,7 @@ class QuestSupervisorContract(unittest.TestCase):
                 quest_catalog=FakeQuestCatalog(quest),
                 catalog=FakeStaticCatalog(),
             )
-            message = supervisor.process(quest_supervisor.QuestRequest("equipped", "玩家", ""))
+            message = self.chat_list(supervisor)
         self.assertEqual("静态条件可接：2132 新手法师的第一次修炼", message)
 
     def test_nonpositive_item_condition_requires_absence(self) -> None:
@@ -1010,7 +1001,7 @@ class QuestSupervisorContract(unittest.TestCase):
                 skill_id=3001004,
             )
             supervisor = self.make_supervisor(root, fake, QUEST_2137)
-            listed = supervisor.process(quest_supervisor.QuestRequest("archer-list", "玩家", ""))
+            listed = self.chat_list(supervisor)
             message = supervisor.process(quest_supervisor.QuestRequest("archer-hunt", "玩家", "2137"))
             quest_conf = (root / "bot/quest.conf").read_text(encoding="utf-8")
         self.assertEqual("已接任务：2137 新手弓箭手的第二次修炼（进行中；绿水灵 1/40）", listed)
@@ -1335,7 +1326,8 @@ class QuestSupervisorContract(unittest.TestCase):
             quest_root = root / "bot/quest"
             quest_root.mkdir(parents=True)
             (quest_root / "slot1.request").write_text(request_text("list-slot", "玩家丙", ""), encoding="utf-8")
-            fake = FakeCli(progress="002")
+            fake = FakeCli(running_script=True, progress="002")
+            fake.hp = 0
             supervisor = self.make_supervisor(root, fake)
             self.assertEqual(1, supervisor.poll_once())
             reply = (quest_root / "slot1.reply").read_text(encoding="utf-8")
@@ -1343,7 +1335,7 @@ class QuestSupervisorContract(unittest.TestCase):
             self.assertFalse((quest_root / "slot1.request").exists())
             self.assertFalse((quest_root / "slot1.processing").exists())
             self.assertIn("sender=玩家丙", reply)
-            self.assertIn("进行中；绿水灵 2/8", reply)
+            self.assertIn("message=已接任务：2132 新手法师的第一次修炼（进行中；绿水灵 2/8）", reply)
             self.assertEqual([["inspect", "quests"], ["inspect", "inventory"], ["inspect", "character"]], fake.calls)
 
     def test_verified_interaction_extension_is_bounded_and_state_confirmed(self) -> None:

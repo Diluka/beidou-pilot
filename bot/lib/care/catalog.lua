@@ -2,7 +2,6 @@
 -- CashShop.CashItemFactory.getItem 可以覆盖物品、售价和上下架状态，不能用静态价格下单。
 local M = {
     food_id = 2120000, -- String/Consume.img；PetFoodHandler 从消耗栏扣一个，喂饱满度最低的出战宠物。
-    potion_skills = { hp = "consumeHP", mp = "consumeMP" },
     presets = {},
     sn = {},
 }
