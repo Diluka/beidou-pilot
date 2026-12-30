@@ -6,10 +6,11 @@ local handoff = require("lib.agent.handoff")
 local protocol = require("lib.kpq.protocol")
 local M = {}
 
-local city, first = 103000000, 103000800
+local city, first, exit = 103000000, 103000800, 103000890
 
-local function disabled(ctx)
-    for _, key in ipairs({"party", "coordination", "quest", "chat", "hunt", "travel", "rewards"}) do
+local function disabled(ctx, exit_only)
+    local required = exit_only and {"party", "travel"} or {"party", "coordination", "quest", "chat", "hunt", "travel", "rewards"}
+    for _, key in ipairs(required) do
         if not config.enabled(ctx.state.bot_root, key) then return key .. "_disabled" end
     end
 end
@@ -51,7 +52,7 @@ end
 function M.entered(ctx, state, world)
     if not world.ready or not world.map_id then return end
     -- 会话停止、未获授权都不代表离场；切图缺读时保持上一张可信地图的限制。
-    state.kpq_inside = world.map_id >= first and world.map_id <= 103000805 or world.map_id == 103000890
+    state.kpq_inside = world.map_id >= first and world.map_id <= 103000805 or world.map_id == exit
     local was_city = state.kpq_city
     state.kpq_city = world.map_id == city
     if state.kpq or ctx.handoff_idle or not was_city or world.map_id ~= first then return end
@@ -61,18 +62,30 @@ function M.entered(ctx, state, world)
     return roster and party.leader_id ~= actor.id and not disabled(ctx)
 end
 
--- 副本内只跟随眼前的队友，不能因失去目标就跨图找人。
+function M.at_exit(ctx)
+    return ctx.game.world.ready and ctx.game.world.map_id == exit
+end
+
+local function present(ctx, target)
+    local scene = ctx.game.scene
+    for _, player in ipairs(scene and scene.players or {}) do
+        if player.name == target then return true end
+    end
+end
+
+-- 关卡和奖励图不能跨图追人；退场图只允许通过内拉回城后再找人。
 function M.exit_reason(ctx, command)
     if command.kind == "supply" or command.kind == "move" and command.move_kind == "map" then
         return "kpq_exit_forbidden"
     end
-    if command.kind == "follow" then
-        local scene = ctx.game.scene
-        for _, player in ipairs(scene and scene.players or {}) do
-            if player.name == command.target then return end
-        end
-        return "kpq_exit_forbidden"
+    if command.kind == "follow" and not present(ctx, command.target) then
+        if not M.at_exit(ctx) then return "kpq_exit_forbidden" end
+        if not config.enabled(ctx.state.bot_root, "travel") then return "travel_disabled" end
     end
+end
+
+function M.needs_return(ctx, request)
+    return M.at_exit(ctx) and ctx.game.scene.players_complete and not present(ctx, request.target)
 end
 
 local function report(ctx, value)
@@ -86,13 +99,21 @@ local function report(ctx, value)
 end
 
 function M.begin(ctx, state, previous, signup)
-    local roster, party = identity(ctx)
-    local binding = {actor = ctx.game.character.id, party = party.id, leader = party.leader_id,
-        generation = party.generation, roster = roster, signup = signup, catalog = ctx.condition_catalog}
-    state.kpq = {binding = binding, previous = previous, start = ctx.tick.time, session = {}}
+    local binding = {actor = ctx.game.character.id}
+    local run = {binding = binding, start = ctx.tick.time, session = {}}
+    if M.at_exit(ctx) then
+        -- 可以单独滞留在退场图。只授权这个角色、这次场景的回城，不重建原副本。
+        binding.exit_scene, run.after_exit = ctx.game.world.scene_generation, previous
+    else
+        local roster, party = identity(ctx)
+        binding.party, binding.leader, binding.generation = party.id, party.leader_id, party.generation
+        binding.roster, binding.signup, binding.catalog = roster, signup, ctx.condition_catalog
+        run.previous = previous
+    end
+    state.kpq = run
     state.sessions["agent:kpq"] = state.kpq.session
     state.profession.refuge, state.profession.landing = nil, nil
-    report(ctx, {map_id = ctx.game.world.map_id, phase = "starting", leader = party.leader_id})
+    report(ctx, {map_id = ctx.game.world.map_id, phase = "starting", leader = binding.leader})
 end
 
 function M.stop(ctx, state, reason)
@@ -143,14 +164,15 @@ end
 function M.step(ctx, state, read_source, session_id_for)
     local run, now = state.kpq, ctx.tick.time
     local binding, session = run.binding, run.session
-    local reason = disabled(ctx)
+    local reason = disabled(ctx, binding.exit_scene)
     if reason then return reason end
     local deadline = run.start + 2100
     if now > deadline then return "kpq_timeout" end
     if not ctx.game.world.ready then return end
     local roster, party = identity(ctx)
-    if not roster or binding.actor ~= ctx.game.character.id or binding.roster ~= roster or binding.party ~= party.id
-        or binding.generation ~= party.generation or binding.leader ~= party.leader_id then return "kpq_party_changed" end
+    if binding.actor ~= ctx.game.character.id then return "character_changed" end
+    if not binding.exit_scene and (not roster or binding.roster ~= roster or binding.party ~= party.id
+        or binding.generation ~= party.generation or binding.leader ~= party.leader_id) then return "kpq_party_changed" end
     if not session.session_id then
         if now - run.start > 10 then return run.waiting and "kpq_member_not_ready" or "kpq_release_timeout" end
         if not run.yielded then run.yielded = true; return end
@@ -198,7 +220,7 @@ function M.step(ctx, state, read_source, session_id_for)
             -- 队长可能仍在领奖，城里没有通往奖励图的普通门户。只为本局原队友保留重逢窗口；
             -- 随原请求交接，避免城内在线领奖续启后立即跨图找人。
             local previous = run.previous
-            if status.return_reason == "home" and previous and previous.kind == "follow" then
+            if not run.after_exit and status.return_reason == "home" and previous and previous.kind == "follow" then
                 for _, id in ipairs(party.member_ids) do
                     if id == previous.target_id then
                         previous.regroup = {party = party.id, generation = party.generation,
