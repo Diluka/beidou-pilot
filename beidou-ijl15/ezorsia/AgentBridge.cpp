@@ -3531,20 +3531,20 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
             reason = "drop_item_restricted_or_unknown";
         else if (!ReadAt(0x00BEBF98, user) || !user || user != transactionIdentity.native.user)
             reason = "transaction_identity_changed";
-        // The Lua observation may predate the release of held keys. Never enter a modal rejection.
-        else if (const auto open = BeiDouBridge::NativeDropAction::ReadGate(user, ReadAt<std::uint32_t>);
-                 open != MapleControl::Fact::True)
-            reason = open == MapleControl::Fact::False ? "drop_native_gate_closed" : "drop_gate_unavailable";
         else {
+            // The Lua observation may predate key release. Don't call the modal gate while busy.
+            const auto open = BeiDouBridge::NativeDropAction::ReadGate(user, ReadAt<std::uint32_t>);
             const auto gate = reinterpret_cast<int(__stdcall*)(int)>(0x004F5697);
-            const bool allowed = gate(1) != 0;
+            const bool allowed = open == MapleControl::Fact::True && gate(1) != 0;
             if (!current()) return false;
             MapleControl::State live;
             const bool sameIdentity = allowed && TickTransactionIdentityMatches(&live);
             if (!current()) return false;
             std::uint32_t context = 0, character = 0;
             std::uint64_t serial = 0;
-            if (!allowed)
+            if (open == MapleControl::Fact::Unknown)
+                reason = "drop_gate_unavailable";
+            else if (!allowed)
                 reason = "drop_native_gate_closed";
             else if (!sameIdentity || !ReadAt(0x00BE7918, context) || !context || !ReadAt(context + 0x20B8, character)
                      || character != currentNative.stats)
