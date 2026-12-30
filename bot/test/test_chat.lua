@@ -414,7 +414,7 @@ for i, line in ipairs({"#帮助", "where", "废都准备报名", "Bob，请把�
 end
 absent("director7.request")
 sent("whisper", "秘密回执", "Alice")
-sent("party", "优惠券收齐了", nil, 3, {source = "coordination"})
+sent("party", "证书收齐了", nil, 3, {source = "coordination"})
 sent("party", "旧队", nil, 2)
 assert(tick() == "")
 local receipt, outgoing = request(1)
@@ -422,13 +422,13 @@ local signal, broadcast = request(2)
 assert(outgoing:find('"kind":"sent"') and outgoing:find('"sender":"Bot"') and outgoing:find('"target":"Alice"'))
 assert(outgoing:find('"channel":"whisper"') and outgoing:find("秘密回执") and not outgoing:find('"party_'))
 assert(broadcast:find('"kind":"sent"') and broadcast:find('"sender":"Bot"') and not broadcast:find('"target"'))
-assert(broadcast:find('"party_generation":3') and broadcast:find("优惠券收齐了"))
+assert(broadcast:find('"party_generation":3') and broadcast:find("证书收齐了"))
 assert(outgoing:find('"source":"script"') and broadcast:find('"source":"coordination"'))
 absent("director3.request")
 answer(1, receipt, "越权私聊")
 answer(2, signal, "越权队聊")
 message('秘密"内容')
-message("优惠券收齐了，你还缺几张？", "Bob", "party")
+message("证书收齐了，你还缺几张？", "Bob", "party")
 assert(tick() == "")
 local whisper, private = request(1)
 local team, public = request(2)
@@ -443,8 +443,8 @@ assert(snapshot:find('"chat_actor":{"channel":1,"enabled":true,"job":231,"level"
     .. '"name":"Bot","party_role":"member"}', 1, true))
 assert(not snapshot:find("秘密") and not read("events.jsonl"):find("秘密"))
 answer(1, team, "错槽")
-answer(2, team, "优惠券收齐了，谢谢！")
-assert(tick() == "party:优惠券收齐了，谢谢！")
+answer(2, team, "证书收齐了，谢谢！")
+assert(tick() == "party:证书收齐了，谢谢！")
 assert(last_meta.source == "director" and last_meta.reply_to == team)
 answer(1, whisper, "你好")
 answer(2, team, "重放")
@@ -458,9 +458,14 @@ assert(confirmed:find('"source":"director"') and confirmed:find('"reply_to":"' .
 for _, line in ipairs({"#跟随", "  #别名", "　/指令", "!执行", "@指令", "a\n#停止", "a\rb", "a\0b", " ",
     "废都等级符合要求，我准备好了。", "这局废都我来自动带队，大家按题收券。", "优惠券收齐了，我继续帮忙。",
     "我退券时停了，还没换证。请检查弹窗和背包，别重复丢券。",
+    "这局废都我来自动带队，大家按题收集证书。", "证书收齐了，我继续帮忙。",
+    "我退还证书时停了，还没换到通行许可证。请检查弹窗和背包，别重复丢证书。",
+    "我已到克鲁特身边，带了2张通行许可证。", "通行许可证已经由队长捡起。",
+    "我交的1张通行许可证，队长已捡。", "队友，请把通行许可证交给我。", "通行许可证已落地，队长请捡第44号物品。",
     "我已恢复组队任务，请同步一下本关进度。", "我交的1张通行证，队长已捡。",
     "我已到克鲁特身边，带了2张通行证。", "通行证已经由队长捡起。", "废都第2次检查，左上绳、右上绳、右下绳不对，换一组。",
     "队友，请把通行证交给我。", string.rep("甲", 61), "\255"}) do
+    lease() -- 每条独立验证。新旧协作句一起测时，模拟时间会超过最初的 60 秒。
     message("聊聊", "Bob", "party")
     assert(tick() == "")
     local id = request(1)

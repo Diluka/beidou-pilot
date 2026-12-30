@@ -40,7 +40,6 @@ local function fixture(id, map, counts, bot)
         received = {},
         pickups = {},
         gathered = counts,
-        coupon_stopped = {},
         passes = counts[id],
     }
     if counts[52] then q.crew[3] = 52 end
@@ -58,7 +57,7 @@ local function fixture(id, map, counts, bot)
         character = q.players[id],
         player = p,
         world = { map_id = map },
-        inventory = { items = items },
+        inventory = { status = "ok", checksums_valid = true, unavailable = {}, items = items },
         scene = { drops_complete = true, drops = {} },
     }
     local ctx = { tick = { time = 0, script_id = "mine" }, game = g }
@@ -86,103 +85,52 @@ local function fixture(id, map, counts, bot)
     return f
 end
 
--- 玩家带队，自己已经换好证但队友离图。区分未到齐与缺读，只提示一次，不先扔到地上。
-do
-    local f = fixture(3, first, { [3] = 1 })
-    f.q.all, f.q.players[27], f.g.scene.players_complete = false, nil, false
-    assert(not f.tick() and #f.lines == 0)
-    f.g.scene.players_complete = true
-    assert(not f.tick() and not f.tick() and f.drops == 0 and #f.lines == 1)
-    assert(f.lines[1]:find("通行证") and not parse(f.lines[1]))
-    f.q.all, f.q.gathered[27] = true, 1
-    f.send()
-end
-
--- 实机四人都在图里，最后一人退券出错，没有换证。前两人仍逐一交，不能当作已交了三张。
-do
-    local counts = { [3] = 1, [27] = 1 }
-    local a, b = fixture(3, first, counts), fixture(27, first, counts)
-    for _, f in ipairs({ a, b }) do
-        f.q.crew[3] = 52
-        f.q.players[52].x = -594
-        f.q.players[captain].x = 327
-    end
-    assert(not a.tick() and not a.tick() and #a.lines == 1 and a.lines[1]:find("克鲁特"))
-    assert(not b.tick() and not b.tick() and #b.lines == 0 and b.drops == 0)
-    a.q.players[captain].x, b.q.players[captain].x = 500, 500
-    a.send()
-    a.g.scene.drops = { object(22, true) }
-    a.debit()
-    assert(not a.tick() and not b.tick() and not b.tick() and b.drops == 0)
-    a.pick(22)
-    assert(a.tick() == "delivered")
-    b.q.received[3] = true
-    b.send()
-    assert(not b.q.gathered[52] and not b.q.received[52])
-end
-
--- 前一人只是晚到不能抢交。只有明确退券停手且未报持证才可让过；已有持证报告仍等实收。
-do
-    local f = fixture(27, first, { [27] = 1 })
-    assert(not f.tick() and not f.tick(60) and f.drops == 0)
-    f.q.coupon_stopped[3] = true
-    f.send()
-    local waiting = fixture(27, first, { [3] = 1, [27] = 1 })
-    waiting.q.coupon_stopped[3] = true
-    assert(not waiting.tick() and not waiting.tick(60) and waiting.drops == 0)
-    for _, other in ipairs({ fixture(3, last, { [3] = 1 }), fixture(3, first, { [3] = 1, [16] = 0 }, true) }) do
-        other.q.coupon_stopped[27] = true
-        other.q.messages = { { id = captain, signal = parse("角色3，请把通行证交给我。") } }
-        assert(not other.tick() and not other.tick(60) and other.drops == 0)
-    end
-end
-
--- 玩家带队：不读队长背包；靠近并稳住才交，按发言者逐个放行。
-do
-    local f = fixture(27, first, { [3] = 1, [27] = 1, [52] = 1 })
-    local q = f.q
-    q.players[captain].x = 680
-    assert(not f.tick() and not f.tick() and #f.lines == 0)
-    q.received[3] = true
-    assert(not f.tick() and not f.tick() and #f.lines == 1 and f.drops == 0 and not f.direction)
-    q.players[captain].x = 547
-    assert(not f.tick() and f.direction == "right")
-    f.g.character.x = 538
-    f.g.inventory.items[2].drop_ref = "old"
-    assert(not f.tick() and not f.direction)
-    q.players[captain].x = 590
-    assert(not f.tick() and f.direction == "right")
-    q.players[captain].x = 547
-    assert(not f.tick() and not f.direction and f.drops == 0)
-    f.g.inventory.items[2].drop_ref = "fresh"
-    assert(not f.tick() and f.drops == 1)
-    f.g.scene.drops = { object(101, false, 540) }
-    assert(not f.tick())
-    f.pick(101) -- 只来得及看到腾空帧；本人已捡，但尚无本端事务及库存变化。
-    assert(not f.tick())
+-- 玩家带队：队长在移动，前人没有确认甚至没有发言，地上还有别人的许可证。
+-- 各人的集合由关卡完成，之后不追队长，也不以看见落地或拾取作为出包条件。
+for _, id in ipairs({ 3, 27, 52 }) do
+    local f = fixture(id, first, { [id] = 1 })
+    f.q.crew = { 3, 27, 52 }
+    f.q.players[captain].x, f.q.players[captain].y = 476, 110
+    f.g.character.x, f.g.character.y = 546, 106
+    if id ~= 3 then f.g.scene.drops = { object(101, true), object(102, false) } end
+    if id == 52 then f.q.all, f.q.players[27], f.g.scene.drops_complete = false, nil, false end
+    assert(not f.tick() and f.drops == 1 and not f.direction)
+    f.q.players[captain].x, f.q.players[captain].y = 569, 42
     f.tx = { input_action = "drop_item", session_id = "mine", feedback_session_id = "other", dispatched = true }
     f.debit()
-    assert(not f.tick())
+    assert(not f.tick() and f.drops == 1)
     f.tx.feedback_session_id = "mine"
-    assert(f.tick() == "delivered" and f.tick() == "delivered" and f.drops == 1)
+    assert(f.tick() == "dropped" and f.tick(60) == "dropped" and f.drops == 1 and not f.held)
+    assert(not next(f.q.received))
 end
 
--- 末关玩家已自持部分通行证；未看见物品、只看见消失、旧事件和别的物品均不能放行。
+-- 末关各交自己的份额，等本人出包，不因其他队员、宠物或地面情况而重发。
 do
-    local f = fixture(3, last, { [3] = 6.0, [27] = 0 })
+    local f = fixture(27, last, { [27] = 6.0 })
+    f.send()
+    f.pick(101, 3, true)
+    assert(not f.tick() and f.drops == 1)
+    f.debit()
+    assert(f.tick() == "dropped" and f.drops == 1)
+    local empty = fixture(27, last, { [27] = 0 })
+    assert(empty.tick() == "empty" and empty.drops == 0)
+end
+
+-- 机器人队长仍要求本人实收；未看见物品、只看见消失、旧事件均不能放行。
+do
+    local f = fixture(3, last, { [3] = 6.0, [27] = 0, [16] = 4 }, true)
+    f.q.messages = { { id = captain, signal = parse("角色3，请把通行许可证交给我。") } }
     f.pick(80)
     f.send()
     f.debit()
     f.pick(79)
     assert(not f.tick())
     f.g.scene.drops = { object(80, true) }
-    assert(not f.tick() and #f.lines == 1 and not f.lines[1]:find("%d"))
+    assert(not f.tick() and #f.lines == 1 and parse(f.lines[1]).object == 80)
     f.g.scene.drops = {}
     assert(not f.tick() and not f.tick() and #f.lines == 1)
     f.pick(82)
     assert(not f.tick() and f.tick(50) == "failed" and f.stopped and f.drops == 1)
-    local empty = fixture(27, last, { [3] = 6, [27] = 0 })
-    assert(empty.tick() == "delivered" and empty.drops == 0)
 end
 
 -- 轮流运行队长与各队员的真实状态机，分别观察物品、消息和库存。
@@ -233,7 +181,27 @@ party(last, { [3] = 6, [27] = 4, [16] = 0 })
 party(last, { [3] = 0, [27] = 4, [52] = 3, [16] = 3 })
 party(last, { [3] = 0, [27] = 0, [16] = 10 })
 
-local function member() return fixture(3, first, { [3] = 1, [27] = 1 }) end
+local function member()
+    local f = fixture(3, first, { [3] = 1, [27] = 1, [16] = 0 }, true)
+    f.q.messages = { { id = captain, signal = parse("角色3，请把通行证交给我。") } }
+    return f
+end
+do
+    local f = member()
+    f.send()
+    assert(not f.tick() and f.drops == 1)
+    f.q.passes, f.g.inventory.status = nil, "unknown"
+    assert(f.tick(46) == "failed" and f.drops == 1)
+    f = member()
+    f.send()
+    f.debit()
+    f.g.scene.drops = { object(72, true) }
+    assert(not f.tick())
+    f.g.inventory.items[1].quantity = 16 -- 确认本人已丢出之后才喝药，不影响队长拾取。
+    f.pick(72)
+    assert(f.tick() == "delivered" and f.drops == 1)
+end
+
 for _, change in ipairs({
     function(f) f.q.hold = true end,
     function(f) f.q.all = false end,

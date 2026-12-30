@@ -81,15 +81,15 @@ do
         return kpq.forward(ctx, state, {sender = sender, text = text})
     end
     for _, text in ipairs({
-        "废都的优惠券怎么换通行证？", "优惠券收齐了，下一步呢？", "通行证已落地，队长请捡。",
-        "队长，请到克鲁特身边站好，我把通行证交给你。", "大家站稳了，请队长双击克鲁特检查。",
-        "废都第2次检查，站位不对，换一组。", "我已到克鲁特身边，带了11张通行证。",
+        "废都的证书怎么换通行许可证？", "证书收齐了，下一步呢？", "通行许可证已落地，队长请捡。",
+        "我在克鲁特旁丢下了1张通行许可证。", "大家站稳了，请队长双击克鲁特检查。",
+        "废都第2次检查，站位不对，换一组。", "我已到克鲁特身边，带了11张通行许可证。",
     }) do assert(forward("队友", text) == false) end
     assert(#events == 0)
-    assert(forward("队长", "这局废都我来自动带队，大家按题收券。"))
-    assert(forward("队友", "优惠券收齐了，我继续帮忙。"))
-    assert(forward("队友", "我已到克鲁特身边，带了1张通行证。"))
-    assert(forward("队友", "通行证已经由队长捡起。"))
+    assert(forward("队长", "这局废都我来自动带队，大家按题收集证书。"))
+    assert(forward("队友", "证书收齐了，我继续帮忙。"))
+    assert(forward("队友", "我已到克鲁特身边，带了1张通行许可证。"))
+    assert(forward("队友", "通行许可证已经由队长捡起。"))
     assert(forward("外人", "我已到克鲁特身边，带了10张通行证。"))
     assert(#events == 5)
     ok, status = plugin.main(worker)
@@ -99,12 +99,10 @@ do
     assert(next(q.gathered) == 33 and not next(q.gathered, 33))
     events = {}
     local run = require("lib.kpq.run")
-    local stopped = "我退券时停了，还没换证。请检查弹窗和背包，别重复丢券。"
-    assert(forward("外人", stopped) and forward("队长", stopped))
-    assert(run.step(worker, worker.state, state.kpq.binding, true) and not next(q.coupon_stopped))
+    local stopped = "我退还证书时停了，还没换到通行许可证。请检查弹窗和背包，别重复丢证书。"
     q.gathered[33], q.received[33] = nil, nil
     assert(forward("队友", stopped) and run.step(worker, worker.state, state.kpq.binding, true))
-    assert(q.coupon_stopped[33] and not q.gathered[33] and not q.received[33])
+    assert(not q.gathered[33] and not q.received[33])
     ctx.events, worker.events = original, original
 end
 -- 交证后玩家已开门，不能等到下一次交接才把事务槽让给走门。
@@ -252,7 +250,7 @@ message("队友", ready)
 assert(not state.kpq.session.session_id)
 message("队长", ready)
 assert(state.kpq.session.session_id)
-local notice = "通行证已落地，队长请捡。"
+local notice = "我在克鲁特旁丢下了1张通行许可证。"
 local session = sessions[state.kpq.session.session_id]
 session.accepted_return_reason = {map_id = w.map_id, say = notice, number = 1}
 tick()
@@ -380,22 +378,22 @@ c.mesos = 0
 id = assert(enter())
 c.mesos = 50000
 session = sessions[id]
-session.accepted_return_reason = {map_id = w.map_id, phase = "collect", coupons = 12}
+session.accepted_return_reason = {map_id = w.map_id, phase = "wait_coupon_result", coupons = 12}
 tick()
-assert(ctx.state.kpq.phase == "collect")
-session.reason, session.return_reason, session.control_released = "script_failed", "coupon_drop_unconfirmed", false
+assert(ctx.state.kpq.phase == "wait_coupon_result")
+session.reason, session.return_reason, session.control_released = "script_failed", "drop_receipt_lost", false
 session.accepted_return_reason.say, session.accepted_return_reason.number = notice, 2
 local before = #sent
 tick(); tick()
-assert(ctx.state.kpq.phase == "waiting_release" and ctx.state.kpq.reason == "coupon_drop_unconfirmed")
+assert(ctx.state.kpq.phase == "waiting_release" and ctx.state.kpq.reason == "drop_receipt_lost")
 assert(state.kpq.session.session_id == id and session.status == "running" and #sent == before + 1)
-assert(sent[#sent] == "我退券时停了，还没换证。请检查弹窗和背包，别重复丢券。")
+assert(sent[#sent] == "我退还证书时停了，还没换到通行许可证。请检查弹窗和背包，别重复丢证书。")
 session.status = "failed"
 tick()
 assert(state.kpq and ctx.state.kpq.phase == "waiting_release")
 session.control_released = true
 tick()
-assert(not state.kpq and ctx.state.kpq.phase == "stopped" and ctx.state.kpq.reason == "coupon_drop_unconfirmed")
+assert(not state.kpq and ctx.state.kpq.phase == "stopped" and ctx.state.kpq.reason == "drop_receipt_lost")
 assert(#sent == before + 1)
 stay_inside()
 w.map_id = 103000000

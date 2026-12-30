@@ -1,5 +1,6 @@
--- 队聊只排交接顺序。丢证、拾取和入包分别在动作所属客户端核实。
+-- 玩家带队：到克鲁特旁各自丢出。只有机器人队长自动拾取时才需要排队、认物和对账。
 local protocol = require("lib.kpq.protocol")
+local drop_item = require("lib.drop_item")
 local M = {}
 local PASS = 4001008
 
@@ -40,14 +41,11 @@ local function begin(ctx, q, id)
     }
 end
 
--- 出包前后对照同栏、同槽及其他物品，不能只看总数。引用仅供提交当拍使用。
-local function inventory(items)
-    local source, others = nil, {}
+-- 仅限机器人之间的自动交接，丢物之外还要核对其他库存未变。
+local function other_items(items)
+    local others = {}
     for _, item in ipairs(items) do
-        if item.item_id == PASS then
-            if source or item.inventory_type ~= 4 then return end
-            source = item
-        else
+        if item.item_id ~= PASS then
             others[#others + 1] = ("%d:%d:%d:%s"):format(
                 item.inventory_type,
                 item.slot,
@@ -57,7 +55,17 @@ local function inventory(items)
         end
     end
     table.sort(others)
-    return source, table.concat(others, "|")
+    return table.concat(others, "|")
+end
+
+local function drop(ctx, s, q, id)
+    local op = { item_id = PASS, count = q.passes, expected_total = q.passes }
+    local status, reason = drop_item.step(ctx, op)
+    if status == "failed" then return status, reason end
+    if not op.started then return end
+    s.turn = q.bot_leader and begin(ctx, q, id) or { manual = true }
+    s.turn.op = op
+    if q.bot_leader then s.turn.others = other_items(ctx.game.inventory.items) end
 end
 
 local function give(ctx, s, q, id)
@@ -74,41 +82,33 @@ local function give(ctx, s, q, id)
         return
     end
     if now - s.still < 0.25 then return end
-    if not c.drop_gate_open then return end
-    local source, others = inventory(g.inventory.items)
-    if not source or not source.drop_ref or source.quantity ~= q.passes or not source.slot or source.slot <= 0 then
-        return "failed", "handoff_source"
-    end
-    local turn = begin(ctx, q, id)
-    turn.slot, turn.others = source.slot, others
-    s.turn = turn
-    local ok, reason = p.drop_item(source.drop_ref, turn.count)
-    if not ok then return "failed", reason end
+    return drop(ctx, s, q, id)
 end
 
-local function outgoing(ctx, turn, q)
-    local tx, session = ctx.game.player.status().slots.transaction, ctx.tick.script_id
-    if not turn.sent and tx.feedback_session_id == session then
-        if tx.effect == "rejected" and tx.dispatched == false then return "failed", tx.reason end
-        turn.sent = tx.input_action == "drop_item" and tx.session_id == session and tx.dispatched
+local function outgoing(ctx, s, q)
+    local turn = s.turn
+    local status, reason = drop_item.step(ctx, turn.op)
+    if status == "failed" then return status, reason end
+    if status == "pending" and not turn.op.started then
+        if turn.object then return "failed", "handoff_ambiguous" end
+        s.turn, s.still = nil, nil
+        return
     end
+    if turn.manual then
+        if status == "success" then return "dropped" end
+        return
+    end
+    if turn.op.sent and ctx.tick.time - turn.started > 45 then return "failed", "handoff_unconfirmed" end
     if q.passes == nil then return end
     if not turn.debited then
-        local source, others = inventory(ctx.game.inventory.items)
-        if others ~= turn.others then return "failed", "handoff_inventory_changed" end
-        if q.passes == 0 and not source then
-            turn.debited = true
-        elseif not source or source.slot ~= turn.slot or source.quantity ~= turn.count or q.passes ~= turn.before then
-            return "failed", "handoff_source_changed"
-        end
-    elseif q.passes ~= 0 then
-        return "failed", "handoff_inventory_changed"
+        if other_items(ctx.game.inventory.items) ~= turn.others then return "failed", "handoff_inventory_changed" end
+        if status == "pending" then return end
+        turn.debited = true
     end
-    if not turn.sent or not turn.debited then return end
-    -- 玩家可能在本端看到 landed 之前就捡起，须有同一新物件的本人实收事件。
+    if q.passes ~= 0 then return "failed", "handoff_inventory_changed" end
     if turn.picked then return "delivered" end
     if turn.landed and not turn.notified then
-        q.say(q.bot_leader and protocol.landed:format(turn.object) or "通行证已落地，队长请捡。")
+        q.say(protocol.landed:format(turn.object))
         turn.notified = true
     end
 end
@@ -150,6 +150,7 @@ end
 
 local function observe(ctx, s, q)
     local turn, g = s.turn, ctx.game
+    if turn.manual then return outgoing(ctx, s, q) end
     local drop, reason
     if g.scene.drops_complete then
         drop, reason = ground(g.scene, g.character, turn)
@@ -165,22 +166,9 @@ local function observe(ctx, s, q)
             turn.picked = true
         end
     end
-    if not q.is_leader and not turn.sent and not turn.object then
-        local tx = g.player.status().slots.transaction
-        if tx.feedback_session_id == ctx.tick.script_id and tx.dispatched == false then
-            if tx.effect == "rejected" and (tx.reason == "drop_gate_interrupted" or tx.reason == "drop_native_gate_closed") then
-                g.player.stop("owned")
-                s.turn, s.still = nil, nil
-                return
-            end
-            if tx.session_id == ctx.tick.script_id and tx.input_action == "drop_item" and tx.effect == "unknown" then
-                return
-            end
-        end
-    end
+    if not q.is_leader then return outgoing(ctx, s, q) end
     if ctx.tick.time - turn.started > 45 then return "failed", "handoff_unconfirmed" end
-    if q.is_leader then return incoming(ctx, s, q, turn, drop) end
-    return outgoing(ctx, turn, q)
+    return incoming(ctx, s, q, turn, drop)
 end
 
 local function step(ctx, s, q)
@@ -193,14 +181,15 @@ local function step(ctx, s, q)
         return observe(ctx, s, q)
     end
     q.phase = "wait_pass"
-    if not q.bot_leader and not q.all and g.scene.players_complete and q.passes and q.passes > 0 and not s.missing then
-        for _, id in ipairs(q.crew) do
-            if not q.players[id] then
-                q.say("还有队员不在图里，通行证先留在我包里。")
-                s.missing = true
-                break
-            end
+    if not q.bot_leader and not q.is_leader then
+        -- 各关已负责到达集合点。玩家可以走动、跳捡或等全部丢完再捡。
+        if q.passes == nil then return end
+        if q.passes ~= q.gathered[c.id] or (map == 103000800 and q.passes ~= 1) or q.passes > 10 then
+            return "failed", "handoff_count"
         end
+        if q.passes == 0 then return "empty" end
+        if q.hold then return end
+        return drop(ctx, s, q, c.id)
     end
     if not q.is_leader and q.bot_leader and c.name then
         for _, msg in ipairs(q.messages) do
@@ -208,17 +197,12 @@ local function step(ctx, s, q)
         end
     end
     if q.bot_leader and q.gathered[q.leader] == nil then return end
-    -- 玩家带首关，每人独立换一张。排在后面的人还没换证，不影响前面的人交给队长。
-    local individual = map == 103000800 and not q.bot_leader and not q.is_leader
     local total = q.bot_leader and q.gathered[q.leader] or 0
     for _, id in ipairs(q.crew) do
         local n = q.gathered[id]
-        if n == nil then
-            if not individual then return end
-        else
-            if not math.tointeger(n) or n < 0 or (map == 103000800 and n ~= 1) then return "failed", "handoff_count" end
-            total = total + n
-        end
+        if n == nil then return end
+        if not math.tointeger(n) or n < 0 or (map == 103000800 and n ~= 1) then return "failed", "handoff_count" end
+        total = total + n
     end
     local target = map == 103000800 and #q.crew or 10
     if total > target or (q.bot_leader and total ~= target) then return "failed", "handoff_count" end
@@ -242,20 +226,11 @@ local function step(ctx, s, q)
         if q.bot_leader and not s.invited then return end
         for _, other in ipairs(q.crew) do
             if other == id then break end
-            -- 只有明确因退券停手且未报持证的前人可以让过。沉默或等得久都不是收据。
-            if not q.gathered[other] then
-                if not q.coupon_stopped[other] then return end
-            elseif q.gathered[other] > 0 and not q.received[other] then
-                return
-            end
+            if q.gathered[other] > 0 and not q.received[other] then return end
         end
         local leader = q.players[q.leader]
         if not leader or math.abs(leader.y - c.y) >= 12 or math.abs(leader.x - c.x) > 90 then
             s.still = nil
-            if not q.bot_leader and not s.called then
-                q.say("队长，请到克鲁特身边站好，我把通行证交给你。")
-                s.called = true
-            end
             return
         end
     end

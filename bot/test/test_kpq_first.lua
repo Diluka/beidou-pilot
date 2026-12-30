@@ -68,7 +68,8 @@ local function setup(leader)
         tx = {feedback_session_id = 15, dispatched = true}
         return true
     end
-    local game = {player = p, character = c, scene = scene, dialog = d, inventory = {}, log = function() end,
+    local game = {player = p, character = c, scene = scene, dialog = d,
+        inventory = {status = "ok", checksums_valid = true, unavailable = {}, items = {}}, log = function() end,
         world = {map_id = 103000800, facing = "right"}}
     local ctx = {game = game, tick = {time = 0, script_id = 15}}
     local state, gate = {}, {}
@@ -144,7 +145,7 @@ assert(not e.page(questions[1][1]))
 e.floor()
 e.scene.drops = {{item_id = 4001007, x = 303, y = -681, landed = true}}
 e.step()
-assert(#e.messages == 1 and e.messages[1] == "我还差 10 张优惠券（0/10）。")
+assert(#e.messages == 1 and e.messages[1] == "我还差 10 张证书（0/10）。")
 e.step(30)
 e.q.coupons = 4
 e.step(149)
@@ -152,7 +153,7 @@ assert(#e.messages == 1)
 e.q.coupons = 8
 local attacks = e.attacks
 assert(not e.step(1) and e.attacks > attacks and e.q.phase == "collect")
-assert(#e.messages == 2 and e.messages[2] == "我还差 2 张优惠券（8/10）。")
+assert(#e.messages == 2 and e.messages[2] == "我还差 2 张证书（8/10）。")
 -- 数量不变也要按时报告，地面读数不参与报数判断。
 e.scene.drops_complete = false
 e.step(180)
@@ -162,7 +163,7 @@ e.step(180)
 assert(#e.messages == 3)
 e.q.coupons = 9
 e.step(400); e.step()
-assert(#e.messages == 4 and e.messages[4] == "我还差 1 张优惠券（9/10）。")
+assert(#e.messages == 4 and e.messages[4] == "我还差 1 张证书（9/10）。")
 e.q.coupons = 10
 e.step(180); e.step(180)
 assert(e.q.collected and e.q.phase == "assist" and #e.messages == 4)
@@ -175,7 +176,7 @@ e.step()
 assert(#e.messages == 0)
 e.stock(1, 2)
 e.step()
-assert(#e.messages == 1 and e.messages[1] == "我还差 32 张优惠券（3/35）。")
+assert(#e.messages == 1 and e.messages[1] == "我还差 32 张证书（3/35）。")
 e = setup()
 e.stock(8)
 assert(not e.page(questions[7][1]))
@@ -253,9 +254,9 @@ local function take(question, held, stack)
 end
 local function confirm(bot, keep)
     bot.dispatched(15)
-    assert(not bot.step() and not bot.q.collected and #bot.drops == 1)
+    assert(not bot.step() and bot.stopped and not bot.q.collected and #bot.drops == 1)
     bot.stock(keep)
-    assert(not bot.step() and bot.stopped)
+    assert(not bot.step() and not bot.state.sharing)
     bot.scene.drops = {{item_id = 4001007, x = 310, y = 98, landed = true}}
     assert(not bot.step() and bot.q.collected and not bot.pick and #bot.drops == 1)
     return bot.drops[1].count
@@ -354,6 +355,7 @@ for _, reason in ipairs({"drop_gate_interrupted", "drop_native_gate_closed"}) do
     local lines = #e.messages
     assert(not e.step(7) and not e.stopped and e.q.phase == "wait_coupon_result")
     assert(not e.step(150) and not e.stopped and #e.messages == lines + 1 and #e.drops == 1)
+    assert(e.messages[#e.messages]:find("证书") and not e.messages[#e.messages]:find("券"))
     e.ctx.tick.control_release_pending, e.c.drop_gate_open = false, false
     e.reject(reason)
     assert(not e.step() and e.stopped and not e.state.sharing)
@@ -372,7 +374,7 @@ e.dispatched(15)
 assert(not e.step(7) and e.stopped and e.q.phase == "wait_coupon_result")
 assert(not e.step(30) and #e.drops == 1 and not e.q.collected)
 e.stock(10)
-assert(not e.step() and e.stopped and not e.state.sharing)
+assert(not e.step() and not e.state.sharing)
 assert(not e.step() and e.q.collected and #e.drops == 1)
 
 -- 拒绝、失去回执、他人回执、总数或源槽不符都不补丢，也不宣告收齐。

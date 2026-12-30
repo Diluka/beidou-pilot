@@ -20,7 +20,7 @@ local function setup(me)
     function p.jump() end
     function p.skill(id) assert(not id) end
     function p.drop_item(ref, n) assert(n == 1 and ref == "live"); f.drops = f.drops + 1; return true end
-    function p.status() return {slots = {transaction = {}}} end
+    function p.status() return {slots = {transaction = f.tx or {}}} end
     local old
     local ctx = {tick = {time = 5, script_id = "worker", session_status = function(id) assert(id == "old"); return old end},
         game = {player = p, character = c, scene = scene, dialog = {}, log = function() end,
@@ -52,20 +52,41 @@ local function setup(me)
     return f
 end
 
--- 轮到自己之前中断：不重领题或换证。恢复后从队聊补齐缺少的前人确认。
+-- 个人背包暂时忙时中断：不重领题或换证。恢复后不需要前人的发言或队长拾取。
 local f = setup(27)
 local q = f.q
 q.stage.goal, q.collected, q.ready[27], q.gathered[27] = 25, true, true, 1
 f.ctx.game.inventory.items = {{slot = 2, inventory_type = 4, item_id = 4001008, quantity = 1, drop_ref = "live"}}
+f.ctx.game.character.drop_gate_open = false
 local waiting = f.step()
 assert(waiting.phase == "wait_pass" and waiting.checkpoint)
 assert(f.restart(waiting).say == protocol.resume and f.drops == 0)
 assert(f.step().phase == "wait_pass" and f.drops == 0)
-f.message(3, protocol.handed:format(1))
-f.step()
+f.ctx.game.character.drop_gate_open = true
 local committing = f.step()
 assert(f.drops == 1 and not committing.checkpoint)
 assert(not f.step().checkpoint and f.drops == 1)
+f.tx = {input_action="drop_item", session_id="worker", feedback_session_id="worker", dispatched=true}
+f.ctx.game.inventory.items = {}
+local dropped = f.step()
+assert(dropped.phase == "wait_clear" and dropped.say == "我在克鲁特旁丢下了1张通行许可证。")
+assert(dropped.checkpoint and not f.q.received[27])
+f.ctx.tick.time = f.ctx.tick.time + 60
+assert(f.restart(dropped).phase == "wait_clear" and f.drops == 1)
+assert(f.step().phase == "wait_clear" and not f.q.received[27] and not f.q.clear)
+f.scene.party_events.clear = true
+assert(f.step().clear and f.stopped and f.drops == 1)
+assert(f.step().phase == "gate")
+
+-- 若在背包仍忙时才收到自动队长通知，补报一次并切入机器人交接。
+f = setup(27)
+f.q.gathered[27], f.ctx.game.character.drop_gate_open = 1, false
+f.ctx.game.inventory.items = {{slot = 2, inventory_type = 4, item_id = 4001008, quantity = 1, drop_ref = "live"}}
+assert(not f.step().say)
+f.message(16, protocol.leading)
+assert(f.step().say == "我已到克鲁特身边，带了1张通行许可证。")
+f.ctx.game.character.drop_gate_open = true
+assert(not f.step().say and f.drops == 0)
 
 -- 队长已经邀请时队员掉线：保留原交接，只补点名。暂停时释放拾取键。
 f = setup(16)

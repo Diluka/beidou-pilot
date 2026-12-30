@@ -1,5 +1,6 @@
 -- 废都首关：队员各自领题，队长和已收齐的队员只打怪，不主动捡券。
 local attack = require("lib.kpq.attack")
+local drop_item = require("lib.drop_item")
 local fields = require("lib.kpq.fields")
 local floors, platform = fields.floors, fields.platform
 local M = {}
@@ -99,72 +100,37 @@ local function share(ctx, s, q, vx)
     local keep = s.goal or 0
     q.phase = "share_coupons"
     walk(p)
-    local pending = s.sharing
-    if pending then
-        local tx = p.status().slots.transaction
-        local mine = tx.feedback_session_id == ctx.tick.script_id
-        local current = mine and tx.input_action == "drop_item" and tx.session_id == ctx.tick.script_id
-        if not pending.sent and mine and tx.effect == "rejected" and tx.dispatched == false then
-            -- 原版明确在移动物品之前退出。关窗、放键或背包没变本身都不能作为拒绝回执。
-            if tx.reason == "drop_gate_interrupted" or tx.reason == "drop_native_gate_closed" then
-                p.stop("owned")
-                s.sharing, s.next_share = nil, now + 1
-                return
-            end
-            return fail(p, tx.reason)
-        end
-        if current and tx.dispatched then pending.sent = true end
-        if not pending.sent or not q.coupons or q.coupons == pending.before then
-            if now - pending.start > 6 then
-                if not pending.sent and not current then return fail(p, "coupon_drop_unconfirmed") end
-                q.phase = "wait_coupon_result"
-                if not pending.warned then
-                    pending.warned = true
-                    q.say("我在等退券结果，请检查弹窗，别重复丢券。")
-                    ctx.game.log(("废都等待退券 已派发%s 原数%d 退%d 现数%s 反馈%s"):format(
-                        pending.sent == true, pending.before, pending.count, q.coupons, tx.reason))
-                end
-                -- 已派发可让出输入等扣减；门禁尚未返回时必须保留原意图才能收到确切结果。
-                if pending.sent and current then p.stop("owned") end
-            end
-            return
-        end
-        local remaining = 0
+    local op = s.sharing
+    if not op then
+        if not c.on_ground or not vx then return end
+        -- 克鲁特旁留给通行许可证。按当前最大一叠分批退回，不能动答题所需的份额。
+        if c.y >= 0 and c.x > 320 then return walk(p, c.y < 70 and "right" or "left") end
+        if math.abs(vx) > 4 or now < (s.next_share or 0) then return end
+        local largest = 0
         for _, item in ipairs(ctx.game.inventory.items) do
-            if item.inventory_type == 4 and item.slot == pending.slot then
-                if item.item_id ~= 4001007 then return fail(p, "coupon_slot_changed") end
-                remaining = item.quantity
-            end
+            if item.item_id == 4001007 and item.drop_ref then largest = math.max(largest, item.quantity) end
         end
-        if remaining ~= pending.remaining or q.coupons ~= pending.before - pending.count then
-            return fail(p, "coupon_count_changed")
-        end
-        p.stop("owned")
-        ctx.game.log(("废都已放回 %d 张优惠券，剩 %d/%d"):format(pending.count, q.coupons, keep))
+        op = {item_id = 4001007, count = math.min(q.coupons - keep, largest)}
+    end
+    local status, reason = drop_item.step(ctx, op)
+    if status == "failed" then return fail(p, reason) end
+    if status == "success" then
+        ctx.game.log(("废都已放回 %d 张证书，剩 %d/%d"):format(op.count, q.coupons, keep))
         -- 实机前一叠刚扣减就操作下一叠，间隔 356ms 时第二笔未出包；给落地动画留一秒。
         s.sharing, s.next_share = nil, now + 1
-        return
+    elseif op.started then
+        s.sharing = op
+        if now - op.started > 6 then
+            q.phase = "wait_coupon_result"
+            if not op.warned then
+                op.warned = true
+                q.say("我在等证书退回的结果，请检查弹窗，别重复丢证书。")
+                ctx.game.log(("废都等待退回证书 原数%d 退%d 反馈%s"):format(op.before, op.count, reason))
+            end
+        end
+    elseif s.sharing then
+        s.sharing, s.next_share = nil, now + 1
     end
-
-    if not c.on_ground or not vx then return end
-    -- 克鲁特旁要留空给队长捡通行证，最后一份余券也不能挡住交接。
-    if c.y >= 0 and c.x > 320 then return walk(p, c.y < 70 and "right" or "left") end
-    if math.abs(vx) > 4 or not c.action_idle or ctx.tick.control_release_pending or now < (s.next_share or 0) then return end
-    -- 动作结束时背包仍可能忙。等原版允许后再选当拍的源槽，不提前占事务槽。
-    if not c.drop_gate_open then return end
-    -- 先用最大的一叠，避免背包前面的零头把一次退券拆成两笔事务。
-    local source
-    for _, item in ipairs(ctx.game.inventory.items) do
-        if item.inventory_type == 4 and item.item_id == 4001007 and item.drop_ref
-            and (not source or item.quantity > source.quantity) then source = item end
-    end
-    if not source then return fail(p, "coupon_source_unavailable") end
-    local count = math.tointeger(math.min(q.coupons - keep, source.quantity))
-    local ok, reason = p.drop_item(source.drop_ref, count)
-    if ok then
-        s.sharing = {start = now, slot = source.slot, remaining = source.quantity - count,
-            before = q.coupons, count = count}
-    elseif reason ~= "input_busy" then return fail(p, reason) end
 end
 
 local function pickup(p, s, drop, now)
@@ -215,7 +181,7 @@ function M.step(ctx, s, q)
     local bottom, assigned
     if need then
         if not s.next_report or now >= s.next_report then
-            q.say(("我还差 %d 张优惠券（%d/%d）。"):format(s.goal - q.coupons, q.coupons, s.goal))
+            q.say(("我还差 %d 张证书（%d/%d）。"):format(s.goal - q.coupons, q.coupons, s.goal))
             s.next_report = now + 180
         end
         bottom, assigned = coupons(scene, c, q)
