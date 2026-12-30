@@ -99,9 +99,9 @@
 }
 
 .page [data-status] { color: var(--cyan); font-size: 13px; }
-.page [data-status="sent"] { color: var(--accent); }
+.page :is([data-status="sent"], [data-status="ok"]) { color: var(--accent); }
 .page :is([data-status="silent"], [data-status="cancelled"]) { color: #b2bfcc; }
-.page :is([data-status="timeout"], [data-status="unconfirmed"]) { color: #ffc574; }
+.page :is([data-status="timeout"], [data-status="unconfirmed"], [data-status="unavailable"]) { color: #ffc574; }
 .page :is([data-status="error"], [data-status="failed"], [data-status="rejected"], [data-status="invalid"]) { color: #ff938a; }
 
 .transcript { flex: 1; list-style: none; padding: 20px clamp(16px, 3vw, 44px) 28px; background: var(--sidebar); }
@@ -143,6 +143,7 @@
 .message[data-focus="true"] { border-color: var(--accent); background: rgb(216 255 62 / 6%); }
 .message[data-focus="true"] b { color: var(--accent); }
 .call { background: var(--panel-raised); border-radius: 6px; padding: 12px; margin-top: 12px; }
+.call pre { max-height: 20rem; overflow: auto; }
 .round pre {
   margin: 8px 0;
   padding: 12px;

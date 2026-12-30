@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { ChatMailbox } from "../lib/coop/chat-mailbox.ts";
+import { chatProfile } from "../lib/coop/chat-profile.ts";
 import { FleetStore } from "../lib/fleet/store.ts";
 
 const now = 1_800_000_000_000;
@@ -123,6 +124,36 @@ test("来源和关联编号只作本端记录，非法元信息或带回复编�
   assert.ok(messages.every(m => !box.pending(m)));
 });
 
+test("只投影可信基础资料；旧心跳、未知职业或可选字段损坏时不猜测", t => {
+  const { box, folder } = workspace(t);
+  const [old] = box.poll(now).actors;
+  assert.deepEqual(chatProfile(old), { jobName: "新手", jobStage: 0 });
+  assert.deepEqual(chatProfile({ ...old, job: 232 }), { jobName: "主教", jobFamily: "魔法师", jobStage: 4 });
+  publish(folder, { ...state, map_id: 0, chat_actor: { ...actor, job: 231, channel: 20, map_name: "村庄", party_role: "member" } });
+  assert.deepEqual(chatProfile(box.poll(now).actors[0]), { jobName: "祭司", jobFamily: "魔法师", jobStage: 3,
+    mapId: 0, mapName: "村庄", channel: 20, partyRole: "队员" });
+  publish(folder, { ...state, map_id: -1, coordination: { character_id: 7 },
+    chat_actor: { ...actor, job: 299, channel: 21, map_name: "村\n庄", party_role: "leader", gender: "男" } });
+  assert.deepEqual(chatProfile(box.poll(now).actors[0]), {});
+});
+
+test("查询复核不消费消息、不续租、不取走其他槽，拒绝过期心跳和租约", t => {
+  const { box, folder } = workspace(t);
+  send(folder, 1, team);
+  const [message] = box.poll(now).messages;
+  send(folder, 2, request);
+  assert.equal(box.current({ ...message }, now), false);
+  assert.equal(box.current(message, now), true);
+  publish(folder, state, now - 10000);
+  assert.equal(box.current(message, now), false);
+  publish(folder, state, now + 4000);
+  assert.equal(box.current(message, now + 4000), true);
+  assert.equal(box.current(message, now + 5000), false);
+  assert.equal(fs.existsSync(join(folder, "director2.request")), true);
+  assert.equal(box.reply(message, "来了", now + 4100), true);
+  assert.equal(box.current(message, now + 4200), false);
+});
+
 test("回写重读心跳；主控、角色、队伍或开关变化后丢弃", t => {
   const { box, folder } = workspace(t);
   const changes = [
@@ -135,7 +166,10 @@ test("回写重读心跳；主控、角色、队伍或开关变化后丢弃", t 
     send(folder, 1, { ...team, id: `event_${index}` });
     const [message] = box.poll(now + 500).messages;
     publish(folder, change);
+    assert.equal(box.current(message, now + 600), false);
+    assert.equal(box.pending(message), true);
     assert.equal(box.reply(message, "来了", now + 600), false);
+    assert.equal(box.pending(message), false);
   }
   assert.equal(fs.existsSync(join(folder, "director1.reply")), false);
 });

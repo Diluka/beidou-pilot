@@ -192,7 +192,7 @@ flows:
       - {id: unavailable, kind: outcome, name: 提示登录或服务状态, summary: 区分会话失效、未启用、协调器不可用和暂无记录。}
       - {id: list, kind: action, name: 在左侧选择会话, summary: 同一会话只列一次，按最近推理排序。可按频道及包含的处理结果筛选。, notes: 列表不含正文，沿用聊天导演的私聊和队聊边界；空闲五分钟后另起会话。每区仅在内存保留最近三十分钟内的一百轮。}
       - {id: history, kind: action, name: 在右侧查看会话记录, summary: 依次显示各轮输入与实际发言。同一消息在多轮上下文中只出现一次。, notes: 保留真实重复发言。筛选会话不截断上下文；未发出的草稿和最终文本都不作游戏消息展示。}
-      - {id: detail, kind: outcome, name: 在提问下展开单轮诊断, summary: 查看当时的输入、模型返回、工具参数和逐句状态。, notes: 不收集服务密钥、请求头或异常原文。只认同一角色和会话内带原收件编号的导演实发记录，发出不代表送达。}
+      - {id: detail, kind: outcome, name: 在提问下展开单轮诊断, summary: 查看输入、按角色查询的状态与结果、模型返回和逐句发言状态。, notes: 查询与发言分别计数，查询结果仅供本轮参考，不作游戏消息或后续历史。不收集服务密钥、请求头或异常原文。只认同一角色和会话内带原收件编号的导演实发记录，发出不代表送达。}
     transitions:
       - {from: open, when: 无有效会话或没有可用记录, to: unavailable}
       - {from: open, when: 有可读记录, to: list}

@@ -439,7 +439,8 @@ assert(private:find('"text":"秘密\\"内容"', 1, true) and not private:find('"
 assert(private:find('"character_id":42') and private:find('"session_id":"main"') and private:find('"channel":"whisper"'))
 assert(public:find('"party_id":27') and public:find('"party_generation":3') and public:find('"sender":"Bob"'))
 local snapshot = read("state.json")
-assert(snapshot:find('"chat_actor":{"enabled":true,"job":231,"level":72,"name":"Bot"}', 1, true))
+assert(snapshot:find('"chat_actor":{"channel":1,"enabled":true,"job":231,"level":72,"map_name":"村庄",'
+    .. '"name":"Bot","party_role":"member"}', 1, true))
 assert(not snapshot:find("秘密") and not read("events.jsonl"):find("秘密"))
 answer(1, team, "错槽")
 answer(2, team, "优惠券收齐了，谢谢！")

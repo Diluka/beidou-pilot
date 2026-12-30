@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { chatSessions, type ChatCall, type ChatDetail, type ChatLogView, type ChatSession, type ChatSummary } from "@/lib/coop/chat-log-view";
+import { chatSessions, type ChatCall, type ChatDetail, type ChatLogView, type ChatQuery, type ChatSession, type ChatSummary } from "@/lib/coop/chat-log-view";
 import type { WorkbenchEnvironment } from "@/lib/workbench-selection";
 import styles from "./chat-logs.module.css";
 
@@ -20,20 +20,28 @@ const results = {
 const callResults = {
   ...results, pending: "待处理", rejected: "已拒绝", failed: "提交失败",
 } satisfies Record<ChatCall["state"], string>;
+const queryResults = {
+  pending: "查询中", ok: "成功", unavailable: "不可用", rejected: "已拒绝", cancelled: "已取消",
+} satisfies Record<ChatQuery["state"], string>;
 
 function time(ms: number) {
   return new Date(ms).toLocaleTimeString("zh-CN", { hour12: false });
 }
 
-function duration(row: ChatSummary) {
+function duration(row: { elapsedMs?: number }) {
   return row.elapsedMs === undefined ? "—" : `${row.elapsedMs} ms`;
 }
 
+function counts(calls: number, queries: number) {
+  return `发言调用 ${calls} 次${queries ? ` · 查询 ${queries} 次` : ""}`;
+}
+
 function Round({ detail }: { detail: ChatDetail }) {
+  const { firstStep } = detail;
   return (
     <section className={styles.round} aria-label="本轮模型处理详情">
       <header>
-        <p>请求 {time(detail.startedAt)} · 输入 {detail.inputTokens ?? "—"} / 输出 {detail.outputTokens ?? "—"} tokens</p>
+        <p>请求 {time(detail.startedAt)} · 总耗时 {duration(detail)} · 输入 {detail.inputTokens ?? "—"} / 输出 {detail.outputTokens ?? "—"} tokens</p>
         {detail.reason && <p className={styles.reason}>原因：{detail.reason}</p>}
       </header>
       <section>
@@ -51,7 +59,10 @@ function Round({ detail }: { detail: ChatDetail }) {
           <summary>候选角色 · {detail.scene.actors.length}</summary>
           {detail.scene.actors.map(actor => (
             <div className={styles.message} key={actor.name}>
-              <b>{actor.name} · Lv.{actor.level} · 职业 ID {actor.job}</b>
+              <b>{actor.name} · Lv.{actor.level} · {actor.jobName && `${actor.jobName} · `}职业 ID {actor.job}</b>
+              <p>{[actor.jobFamily, actor.jobStage !== undefined && `${actor.jobStage} 转`,
+                actor.mapName ?? (actor.mapId !== undefined && `地图 ID ${actor.mapId}`),
+                actor.channel !== undefined && `${actor.channel} 频道`, actor.partyRole].filter(Boolean).join(" · ")}</p>
               <div>{actor.voice}</div>
             </div>
           ))}
@@ -61,8 +72,32 @@ function Round({ detail }: { detail: ChatDetail }) {
           <pre>{detail.instructions}</pre>
         </details>
       </section>
+      {(firstStep || detail.queryCount > 0) && <section>
+        <h3>状态查询 · {detail.queryCount} 次</h3>
+        {firstStep && <>
+          <p>首次推理 · {duration(firstStep)} · 输入 {firstStep.inputTokens ?? "—"} / 输出 {firstStep.outputTokens ?? "—"} tokens</p>
+          {firstStep.text && <pre>{firstStep.text}</pre>}
+        </>}
+        {detail.queries.map((query, index) => (
+          <div className={styles.call} key={`${index}:${query.id}`}>
+            <div className={styles.line}>
+              <code>#{index + 1} {query.name} · {query.actor || "未指定角色"}</code>
+              <strong data-status={query.state}>{queryResults[query.state]} · {duration(query)}</strong>
+            </div>
+            <p>调用 ID：{query.id || "—"}</p>
+            <p>参数</p>
+            <pre>{query.arguments || "（无参数）"}</pre>
+            <p>结果</p>
+            <details>
+              <summary>仅 {query.actor} 的回复可使用该读数</summary>
+              <pre>{query.result ?? (query.state === "pending" ? "等待结果…" : "（无结果）")}</pre>
+            </details>
+          </div>
+        ))}
+        {detail.ownerSteps?.map(step => <p key={step.actor}>{step.actor} · 本人推理 {duration(step)} · 输入 {step.inputTokens ?? "—"} / 输出 {step.outputTokens ?? "—"} tokens</p>)}
+      </section>}
       <section>
-        <h3>工具调用 · {detail.callCount} 次 · 实发 {detail.sentCount} 条</h3>
+        <h3>发言调用 · {detail.callCount} 次 · 实发 {detail.sentCount} 条</h3>
         <p>提交后，客户端按原消息编号确认发出。已发出不代表对方已收到。</p>
         {detail.calls.map((call, index) => (
           <div className={styles.call} key={`${index}:${call.id}`}>
@@ -114,7 +149,7 @@ function Transcript({ session, rounds, expanded, toggle, detail }: {
               <span>{open ? "▾" : "▸"} 第 {turn.number} 轮</span>
               <strong data-status={turn.row.status}>{results[turn.row.status]}</strong>
               <span>{duration(turn.row)}</span>
-              <span>调用 {turn.row.callCount} 次</span>
+              <span>{counts(turn.row.callCount, turn.row.queryCount)}</span>
             </button>}
             {open && (detail?.id === expanded ? <Round detail={detail} /> : <p role="status">正在读取本轮详情…</p>)}
           </li>
@@ -241,7 +276,7 @@ export default function ChatLogs({ environment }: { environment: WorkbenchEnviro
               {!view ? (error ? "暂无可显示的数据" : "正在读取日志…") : view.mode === "disabled" ? "该分区尚未启用聊天导演。" :
                 view.mode === "waiting" ? "协调器暂不可用，请稍后刷新。" : sessions.length ? "没有符合筛选条件的会话。" : "最近 30 分钟暂无记录。"}
             </p>}
-            {visible.map(({ id, latest, title, rounds, calls }) => (
+            {visible.map(({ id, latest, title, rounds, calls, queries }) => (
               <button key={id} aria-pressed={selected === id} onClick={() => choose(id)}>
                 <span className={styles.line}>
                   <span className={styles.channel} data-channel={latest.channel}>{channels[latest.channel]}</span>
@@ -249,7 +284,7 @@ export default function ChatLogs({ environment }: { environment: WorkbenchEnviro
                 </span>
                 <b>{title}</b>
                 <span className={styles.line}>
-                  <span>{rounds.length} 轮 · 调用 {calls} 次</span>
+                  <span>{rounds.length} 轮 · {counts(calls, queries)}</span>
                   <span>最近 <strong data-status={latest.status}>{results[latest.status]}</strong></span>
                 </span>
               </button>
@@ -260,7 +295,7 @@ export default function ChatLogs({ environment }: { environment: WorkbenchEnviro
           <div className={`${styles.heading} ${styles.line}`}>
             <div>
               <h2>{current ? <><span className={styles.channel} data-channel={current.latest.channel}>{channels[current.latest.channel]}</span> {current.title}</> : "会话详情"}</h2>
-              {current && <p>{current.rounds.length} 轮推理 · 调用 {current.calls} 次 · 实发 {current.sent} 条</p>}
+              {current && <p>{current.rounds.length} 轮推理 · {counts(current.calls, current.queries)} · 实发 {current.sent} 条</p>}
             </div>
             {selected && <button className="ghost" onClick={() => choose("")}>返回列表</button>}
           </div>

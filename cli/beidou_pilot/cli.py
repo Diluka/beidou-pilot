@@ -269,9 +269,25 @@ def parser() -> Parser:
     q = command("inspect", "按需读取一个领域或静态资源")
     q.add_argument(
         "kind",
-        choices=["character", "scene", "inventory", "quests", "skills", "stage", "ui", "item", "npc", "monster", "map"],
+        choices=[
+            "character",
+            "scene",
+            "inventory",
+            "quests",
+            "skills",
+            "stage",
+            "ui",
+            "item",
+            "npc",
+            "monster",
+            "map",
+            "chat",
+        ],
     )
     q.add_argument("id", nargs="?", type=int)
+    q.add_argument(
+        "--sections", nargs="+", choices=["stats", "skills", "equipment", "inventory"], help="仅供 chat 按需读取"
+    )
     q = command("talk", "按当前NPC名称、模板ID或引用打开对话")
     q.add_argument("target")
     q = command("taxi", "执行或读取已验证的固定出租车一次性事务")
@@ -1257,6 +1273,14 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         return None
     if cmd == "inspect":
         kind = args.kind
+        if kind == "chat":
+            from .chat_facts import inspect_chat
+
+            if args.id is not None or not args.sections:
+                raise ClientError("usage", "inspect chat 只接受 --sections 加一个或多个领域。")
+            return inspect_chat(backend, set(args.sections))
+        if args.sections is not None:
+            raise ClientError("usage", "--sections 仅用于 inspect chat。")
         if kind == "character":
             if args.id is not None:
                 raise ClientError("usage", "角色观察不接受 ID。")

@@ -22,6 +22,7 @@ export class ChatLog {
       id: randomUUID(), sessionId: conversation.id, startedAt: now, status: "generating", channel: scene.channel,
       sender: focus.sender, actors: scene.actors.map(actor => actor.name),
       historyCount: scene.history.length, instructions, scene, calls: [], callCount: 0, sentCount: 0,
+      queries: [], queryCount: 0,
     };
     this.rounds.unshift({ detail: round, messages: conversation.history.slice(), focus });
     if (this.rounds.length > 100) this.rounds.pop();
@@ -76,8 +77,8 @@ export class ChatLog {
 
   view(id?: string, sessionId?: string) {
     const rows = this.rounds.map<ChatSummary>(({ detail: { id, sessionId, startedAt, elapsedMs, channel, sender, actors,
-      historyCount, status, callCount, sentCount, inputTokens, outputTokens } }) => ({
-      id, sessionId, startedAt, elapsedMs, channel, sender, actors, historyCount, status, callCount, sentCount, inputTokens, outputTokens,
+      historyCount, status, callCount, sentCount, queryCount, inputTokens, outputTokens } }) => ({
+      id, sessionId, startedAt, elapsedMs, channel, sender, actors, historyCount, status, callCount, sentCount, queryCount, inputTokens, outputTokens,
     }));
     const detail = id ? this.rounds.find(row => row.detail.id === id && (!sessionId || row.detail.sessionId === sessionId))?.detail : undefined;
     return { rows, detail, session: sessionId ? this.session(sessionId) : undefined };

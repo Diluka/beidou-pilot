@@ -4,6 +4,7 @@ import type { FleetStore } from "../fleet/store.ts";
 export type ChatActor = {
   bot: string; name: string; level: number; job: number; characterId: number; sessionId: string; enabled: boolean;
   party?: { id: number; generation: number; members: number[] };
+  mapId?: number; mapName?: string; channel?: number; partyRole?: "队长" | "队员";
 };
 export type ChatMessage = {
   actor: ChatActor; slot: number; id: string; created_ms: number; channel: "whisper" | "party"; sender: string; text: string;
@@ -37,11 +38,16 @@ function actorFrom(bot: string, state: { stamp: number; content: string } | unde
       !(a.job === 0 || positive(a.job)) || typeof a.enabled !== "boolean") return;
   const actor: ChatActor = { bot, name: a.name, level: a.level, job: a.job, characterId: c.character_id,
     sessionId: data.session_id, enabled: a.enabled };
+  if (data.map_id === 0 || (positive(data.map_id) && data.map_id <= 2147483647)) actor.mapId = data.map_id;
+  if (line(a.map_name) && a.map_name.length <= 128) actor.mapName = a.map_name;
+  if (positive(a.channel) && a.channel <= 20) actor.channel = a.channel;
   const members = c.party_member_ids;
   if (c.party_status === "joined" && positive(c.party_id) && positive(c.party_generation) && Array.isArray(members) &&
       members.length <= 6 && members.every(positive) && new Set(members).size === members.length && members.includes(c.character_id)) {
     Object.freeze(members);
     actor.party = Object.freeze({ id: c.party_id, generation: c.party_generation, members });
+    if (a.party_role === "leader") actor.partyRole = "队长";
+    if (a.party_role === "member" && members.length > 1) actor.partyRole = "队员";
   }
   return Object.freeze(actor);
 }
@@ -148,6 +154,19 @@ export class ChatMailbox {
 
   pending(message: ChatMessage) {
     return this.leases.get(message.actor.bot)?.pending.get(message.slot) === message;
+  }
+
+  current(message: ChatMessage, now: number): boolean {
+    const lease = this.leases.get(message.actor.bot);
+    if (!lease || lease.pending.get(message.slot) !== message || lease.expires <= now) return false;
+    try {
+      const bot = message.actor.bot;
+      const actor = actorFrom(bot, this.store.chat(bot)?.state, now);
+      return !!actor && !!current(message, actor, now);
+    } catch (error) {
+      publicationError(error);
+      return false;
+    }
   }
 
   reply(message: ChatMessage, text: string, now: number): boolean {
