@@ -79,9 +79,14 @@ nodes:
   - id: web-console.jobs
     kind: scenario
     name: 发起并跟踪工作台作业
-    summary: 控制台按工作台跟踪作业，默认只展示结果摘要，展开后查看完整输出或读取运行日志。
-    aliases: [工作台构建, Web 作业, 构建日志]
+    summary: 网页、Agent 和未来导演通过同一服务委派操作，按工作台和作业号核对来源、进度与执行回执；重启不恢复未完成执行。
+    aliases: [工作台构建, Web 作业, 构建日志, 统一操作委派, 定向取消, MCP]
     anchors:
+      - {kind: file, value: web/lib/operations.ts, description: 两个入口复用操作契约、现场核对、派发和结果查询。}
+      - {kind: file, value: web/app/api/mcp/route.ts, description: Agent 使用结构化工具，不传任意宿主命令或来源。}
+      - {kind: file, value: .agents/skills/beidou-pilot-client/scripts/pilot, description: 命令行复用中枢，结果不明时先查原作业。}
+      - {kind: file, value: 'web/app/api/jobs/[id]/cancel/route.ts', description: 按作业编号停止原请求，不取消其他目标。}
+      - {kind: file, value: bot/lib/agent/manager.lua, description: 同一拍先核对被取消的原请求，再参与行为仲裁。}
       - kind: file
         value: web/app/dashboard.tsx
         description: 按工作台保存作业、轮询进行中作业并显示当前选择的输出。
@@ -89,6 +94,7 @@ nodes:
         value: web/lib/jobs.ts
         description: 服务端作业队列、输出和每工作台并发边界。
       - {kind: file, value: web/app/runtime-logs.tsx, description: 只在展开时读取所选工作台的容器日志或机器人事件。}
+      - {kind: file, value: web/lib/mcp.ts, description: Agent 通过结构化工具调用同一委派服务；导演预留同一内部能力。}
   - id: web-console.quick-actions
     kind: scenario
     name: 指挥当前角色或查看任务列表
@@ -381,6 +387,31 @@ flows:
       - {from: supply-result, to: result}
       - {from: request, to: result}
       - {from: result, to: select-role}
+  - id: web-console.delegate.flow
+    name: 跨入口下达操作与核对回执
+    summary: 操作者从网页或技能提交操作，另一端可用同一编号查询或发起定向取消。
+    scenario: web-console.jobs
+    startsAt: submit
+    steps:
+      - {id: submit, kind: action, name: 指定工作台和操作, summary: 入口记录来源，结构化请求共用操作契约。}
+      - {id: valid, kind: decision, name: 当前工作台能受理吗？, summary: 核对参数、操作所需的现场和当前作业冲突。}
+      - {id: refused, kind: outcome, name: 返回无法委派的原因, summary: 未派发时可核对原作业和当前角色。}
+      - {id: dispatch, kind: action, name: 建立作业并委派一次, summary: 沿用宿主启动器和客户端执行能力。}
+      - {id: inspect, kind: decision, name: 查看原作业还是取消？, summary: 两个入口可查同一工作台的作业和进度。}
+      - {id: match, kind: decision, name: 原请求仍是目标吗？, summary: 移动、战斗或狩猎须匹配原请求号，拒绝旧请求误停新任务。}
+      - {id: retained, kind: outcome, name: 不替换当前目标, summary: 无法核实原请求时不改用无条件停止。}
+      - {id: stop, kind: action, name: 单独记录停止请求, summary: 核对停止回执和被取消的原作业。}
+      - {id: receipt, kind: outcome, name: 按实际回执展示结果, summary: 受理不等于完成，结果未知时核实现场，不自动重发。, notes: 重启后保留有界摘要，不恢复执行；原始进程输出不入历史。}
+    transitions:
+      - {from: submit, to: valid}
+      - {from: valid, when: 不满足, to: refused}
+      - {from: valid, when: 可委派, to: dispatch}
+      - {from: dispatch, to: inspect}
+      - {from: inspect, when: 查结果, to: receipt}
+      - {from: inspect, when: 按编号取消, to: match}
+      - {from: match, when: 已改变或不支持, to: retained}
+      - {from: match, when: 仍匹配, to: stop}
+      - {from: stop, to: receipt}
   - id: web-console.jobs.flow
     name: 启动或重启客户端并跟踪作业
     summary: 主按钮随当前工作台运行状态显示启动或重启；可为本次操作选择不等待 CI，控制台分别跟踪各工作台的作业。

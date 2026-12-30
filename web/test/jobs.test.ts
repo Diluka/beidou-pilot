@@ -4,11 +4,24 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
-import { getJob, startJob } from "../lib/jobs.ts";
+import { activeJob, getJob, JobBusy, listJobs, publicJob, startJob, type JobSnapshot } from "../lib/jobs.ts";
 import { idleNotice, type IdleFeedback } from "../lib/idle-feedback.ts";
 
 function step(script: string, ...args: string[]) {
   return { program: process.execPath, arguments: ["-e", script, ...args], display: "fixture", timeoutMs: 5_000, quickReceipt: true };
+}
+
+function reply(payload: unknown, code = 0) {
+  return step(`console.log(process.argv[1]); process.exitCode = ${code}`, JSON.stringify(payload));
+}
+
+async function finished(job: JobSnapshot) {
+  for (let i = 0; i < 500; i++) {
+    const result = getJob(job.id);
+    if (result?.finishedAt) return result;
+    await setTimeout(10);
+  }
+  assert.fail(`未收到作业 ${job.id} 的终态`);
 }
 
 const waitScript = `
@@ -32,16 +45,22 @@ async function interruptCase(action: "move" | "combat" | "hunt") {
     const gate = path.join(root, "stopped");
     const { job } = await startJob(role, action, action, [step(waitScript, gate)]);
     const idleStep = step(idleScript, gate);
-    const idle = await startJob(role, "idle", "停止", [idleStep]);
+    const stopping = startJob(role, "idle", "停止", [idleStep], { source: "agent" });
+    assert.equal(activeJob(role)?.id, job.id);
+    await assert.rejects(startJob(role, "idle", "停止", [idleStep]), JobBusy);
+    const idle = await stopping;
+    assert.notEqual(idle.job.id, job.id);
+    assert.equal(getJob(idle.job.id)?.targetJobId, job.id);
+    assert.deepEqual(listJobs(role).map(j => [j.id, j.source]), [[idle.job.id, "agent"], [job.id, "web"]]);
     assert.equal(idle.interrupt, true, `${action} 作业应允许停止打断`);
     assert.equal(idle.job.resultMessage, "已待命。");
     const quick = { runId: "r1", instanceId: "i1", characterId: 1, hp: 100 };
     const attempt: IdleFeedback = { kind: "interrupt", role, quick, result: idle.job };
     assert.match(idleNotice(attempt, role, quick, job, true)?.message ?? "", /停止回执.*已待命/);
     assert.equal(idleNotice(attempt, role, { ...quick, runId: "r2" }, job, true), null);
-    for (let i = 0; i < 100 && getJob(job.id)?.status !== "cancelled"; i++) await setTimeout(10);
-    assert.equal(getJob(job.id)?.status, "cancelled");
-    assert.equal(getJob(job.id)?.resultMessage, "已取消。");
+    const result = await finished(job);
+    assert.equal(result.status, "cancelled");
+    assert.equal(result.resultMessage, "已取消。");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -61,9 +80,8 @@ test("普通停止跟踪自己的作业，跨实例、切角色或主控恢复�
   assert.equal(interrupt, false);
   const attempt: IdleFeedback = { kind: "poll", role, quick, jobId: job.id };
   assert.equal(idleNotice(attempt, role, quick, job, false)?.tone, "pending");
-  for (let i = 0; i < 100 && !getJob(job.id)?.finishedAt; i++) await setTimeout(10);
-  const result = getJob(job.id);
-  assert.equal(result?.status, "failed");
+  const result = await finished(job);
+  assert.equal(result.status, "failed");
   const notice = idleNotice(attempt, role, quick, result, false);
   assert.equal(notice?.tone, "failed");
   assert.ok(notice.recovery);
@@ -100,14 +118,13 @@ test("狩猎必须收到带请求编号的受理回执，空回执和其他操�
   ]) {
     const output = JSON.stringify({ ok: true, data });
     const { job } = await startJob("dev/hunt", "hunt", "狩猎", [step("console.log(process.argv[1])", output)]);
-    for (let i = 0; i < 100 && !getJob(job.id)?.finishedAt; i++) await setTimeout(10);
-    const result = getJob(job.id);
+    const result = await finished(job);
     if (data.request_id === "hunter-1") {
-      assert.equal(result?.status, "accepted");
+      assert.equal(result.status, "accepted");
       assert.equal(result.huntRequestId, "hunter-1");
       assert.equal(result.resultMessage, data.message);
     } else {
-      assert.equal(result?.status, "failed");
+      assert.equal(result.status, "unknown");
       assert.match(result.resultMessage ?? "", /未收到可确认/);
     }
   }
@@ -118,15 +135,14 @@ test("补给区分完成和部分完成，不把受理或未知回执当作成�
     ["completed", "已核对全部适用物资，补给完成。", "succeeded"],
     ["partial", "补给部分完成，尚未达到安全库存。", "partial"],
     ["partial", "补给部分完成，仍有未补齐项目。", "partial"],
-    ["accepted", "已受理。", "failed"],
-    ["unknown", "结果未知。", "failed"],
+    ["accepted", "已受理。", "unknown"],
+    ["unknown", "结果未知。", "unknown"],
   ]) {
     const output = JSON.stringify({ ok: true, data: { status, message } });
     const { job } = await startJob("dev/supply", "supply", "补给", [step("console.log(process.argv[1])", output)]);
-    for (let i = 0; i < 100 && !getJob(job.id)?.finishedAt; i++) await setTimeout(10);
-    const result = getJob(job.id);
-    assert.equal(result?.status, expected);
-    if (expected === "failed") {
+    const result = await finished(job);
+    assert.equal(result.status, expected);
+    if (expected === "unknown") {
       assert.match(result.resultMessage ?? "", /未收到可确认/);
     } else {
       assert.equal(result.supplyStatus, status);
@@ -147,15 +163,99 @@ test("作业运行期间只有停止可以提交，停止在没有活动作业�
     }
     const idle = await startJob(role, "idle", "停止", [step(idleScript, gate)]);
     assert.equal(idle.interrupt, true);
-    for (let i = 0; i < 100 && getJob(job.id)?.status !== "cancelled"; i++) await setTimeout(10);
+    assert.equal((await finished(job)).status, "cancelled");
 
     const plain = await startJob(role, "idle", "停止", [step(`
       console.log(JSON.stringify({ok:true,data:{status:'idle',message:'已待命。'}}));
     `)]);
     assert.equal(plain.interrupt, false);
-    for (let i = 0; i < 100 && getJob(plain.job.id)?.status !== "succeeded"; i++) await setTimeout(10);
-    assert.equal(getJob(plain.job.id)?.status, "succeeded");
+    assert.equal((await finished(plain.job)).status, "succeeded");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("生命周期按命令和结果核对，移动、战斗和复活均不能只认受理或退出码", async () => {
+  for (const [action, data] of [
+    ["open", { ready: true, stage: "IN_GAME" }], ["rebuild", { ready: true, stage: "IN_GAME" }],
+    ["build", { image: "sha256:123", source_revision: "abc123" }], ["close", { status: "closed", cleanup_pending: false }],
+    ["move", { status: "arrived" }], ["combat", { status: "cleared" }], ["revive", { status: "revived" }],
+  ] as const) {
+    const command = ["move", "combat", "revive"].includes(action) ? "quick" : action;
+    for (const [payload, expected] of [
+      [{ ok: true, command, data: { ...data, message: "完成" } }, "succeeded"],
+      [{ ok: true, command, data: { status: "accepted", message: "已受理" } }, "unknown"],
+      [{ ok: true, command: "status", data: { ...data, message: "完成" } }, "unknown"],
+    ] as const) {
+      const { job } = await startJob("dev/receipts", action, action, [reply(payload)]);
+      assert.equal((await finished(job)).status, expected, action);
+    }
+  }
+});
+
+test("bot 邮箱受理不是游戏完成，错误、超时和替换分开回报", async () => {
+  for (const [action, task, expected] of [
+    ["bot", reply({ id: "cmd", slot: 1, receipt: "done", content: "ok" }), "accepted"],
+    ["bot", reply({ id: "cmd", slot: 1, receipt: "rejected", content: "rejected=superseded" }, 1), "superseded"],
+    ["bot", step("console.error('命令 1 回执等待超时；命令可能仍在处理，请勿重发'); process.exitCode = 1"), "unknown"],
+    ["move", reply({ ok: false, error: { code: "move_not_confirmed", message: "未确认" } }, 2), "unknown"],
+    ["combat", reply({ ok: false, error: { code: "superseded", message: "被替换" } }, 2), "superseded"],
+    ["open", reply({ ok: false, error: { code: "input_busy", message: "私密诊断" } }), "failed"],
+    ["hunt", { ...step("setInterval(() => {}, 5000)"), timeoutMs: 50 }, "unknown"],
+  ] as const) {
+    const { job } = await startJob("dev/bot", action, "dev/bot 机器人 follow", [task]);
+    const result = publicJob(await finished(job));
+    assert.equal(result.status, expected);
+    if (expected === "failed") {
+      assert.equal(result.errorCode, "input_busy");
+      assert.match(result.resultMessage ?? "", /主控/);
+    }
+    if (expected === "accepted") assert.match(result.label, /follow/);
+  }
+});
+
+test("分块 stderr 标识用于定向停止；错误目标和失效目标不能取消已受理狩猎", async () => {
+  const role = "dev/target";
+  const id = "0123456789abcdef".repeat(2);
+  const { job } = await startJob(role, "hunt", "狩猎", [step(`
+    process.stderr.write('BEIDOU_REQUEST_ID=01234567');
+    setTimeout(() => {
+      console.error('${id.slice(8)}');
+      console.log(JSON.stringify({ok:true,data:{status:'accepted',message:'已受理',request_id:'${id}'}}));
+    }, 25);
+  `)], { source: "director", runId: "r1" });
+  const hunt = await finished(job);
+  assert.equal(hunt.requestId, id);
+  assert.equal(activeJob(role), null);
+  const stop = (role: string, target: string) => startJob(role, "idle", "停止", [
+    reply({ ok: true, data: { status: "idle", message: "已停止", target_request_id: target } }),
+  ], { targetJobId: job.id });
+  await assert.rejects(stop("dev/other", id), JobBusy);
+  assert.equal((await finished((await stop(role, "other")).job)).status, "unknown");
+  assert.equal(getJob(job.id)?.status, "accepted");
+  assert.equal((await finished((await stop(role, id)).job)).status, "succeeded");
+  assert.equal(getJob(job.id)?.status, "cancelled");
+  await assert.rejects(stop(role, id), JobBusy);
+});
+
+test("运行中的移动只认标准错误独立编号行，定向停止保留原作业回执", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "beidou-web-move-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const role = "dev/request";
+  const id = "d".repeat(32);
+  const gate = path.join(root, "stopped");
+  const { job } = await startJob(role, "move", "移动", [step(`
+    console.error('BEIDOU_REQUEST_ID=${id}');
+    console.error('prefix BEIDOU_REQUEST_ID=${"e".repeat(32)}');
+    ${waitScript}
+  `, gate)]);
+  for (let i = 0; i < 300 && !activeJob(role)?.requestId; i++) await setTimeout(10);
+  assert.equal(activeJob(role)?.requestId, id);
+  const { job: stop, interrupt } = await startJob(role, "idle", "停止", [step(`
+    require('node:fs').writeFileSync(process.argv[1], '');
+    console.log(JSON.stringify({ok:true,data:{status:'idle',message:'已停止',target_request_id:'${id}'}}));
+  `, gate)], { targetJobId: job.id });
+  assert.equal(interrupt, true);
+  assert.equal(stop.status, "succeeded");
+  assert.equal((await finished(job)).status, "cancelled");
 });

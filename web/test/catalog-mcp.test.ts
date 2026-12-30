@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,11 @@ import test, { type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { NextRequest } from "next/server.js";
+import { GET as getJob } from "../app/api/jobs/[id]/route.ts";
+import { POST as cancelJob } from "../app/api/jobs/[id]/cancel/route.ts";
 import { GET as getMcp, POST } from "../app/api/mcp/route.ts";
+import { POST as submit } from "../app/api/workbenches/[environment]/[name]/actions/route.ts";
+import { GET as listJobs } from "../app/api/workbenches/[environment]/[name]/jobs/route.ts";
 import { GET as getCatalog } from "../app/api/workbenches/catalog/route.ts";
 import { login, sessionCookie } from "../lib/auth.ts";
 import { saveSnapshot } from "../lib/catalog/store.ts";
@@ -22,13 +26,13 @@ const origin = "https://console.example";
 function isolatedSession(t: TestContext) {
   const previous = process.env;
   const dir = mkdtempSync(join(tmpdir(), "beidou-catalog-mcp-"));
-  process.env = { ...previous, BEIDOU_WEB_TOKEN: token, BEIDOU_WEB_SESSION_FILE: join(dir, "sessions.json") };
+  process.env = { ...previous, BEIDOU_REPOSITORY_ROOT: dir, BEIDOU_WEB_TOKEN: token, BEIDOU_WEB_SESSION_FILE: join(dir, "sessions.json") };
   delete process.env.BEIDOU_WEB_TOKEN_FILE;
   t.after(() => {
     process.env = previous;
     rmSync(dir, { recursive: true, force: true });
   });
-  return `${sessionCookie}=${login(token)}`;
+  return { root: dir, cookie: `${sessionCookie}=${login(token)}` };
 }
 
 function catalog(query: string, headers: HeadersInit) {
@@ -38,7 +42,7 @@ function catalog(query: string, headers: HeadersInit) {
 }
 
 test("浏览器仅接受会话，MCP 仅接受当前令牌并检查 Origin、报文格式和实际字节数", async (t) => {
-  const cookie = isolatedSession(t);
+  const { cookie } = isolatedSession(t);
   assert.equal(catalog("environment=dev", { authorization }).status, 401);
   const ping = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" });
   async function post(headers: Record<string, string>, body = ping) {
@@ -65,8 +69,7 @@ test("浏览器仅接受会话，MCP 仅接受当前令牌并检查 Origin、报
   assert.equal(await post({ authorization }), 503);
 });
 
-test("SDK 通过无状态 Streamable HTTP 发现并调用唯一只读工具，和浏览器共享档案与严格校验", async (t) => {
-  const headers = { cookie: isolatedSession(t) };
+async function connect(t: TestContext) {
   const server = createServer(async (req, res) => {
     const incoming = new Headers();
     for (const [key, values] of Object.entries(req.headersDistinct)) {
@@ -93,10 +96,29 @@ test("SDK 通过无状态 Streamable HTTP 发现并调用唯一只读工具，�
   t.after(() => client.close());
   await client.connect(transport);
   assert.equal(transport.sessionId, undefined);
+  return client;
+}
+
+test("SDK 通过无状态 Streamable HTTP 发现读写工具，和浏览器共享档案与严格校验", async (t) => {
+  const { cookie } = isolatedSession(t);
+  const headers = { cookie };
+  const client = await connect(t);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name), ["search_workbenches"]);
-  assert.equal(tools[0].annotations?.readOnlyHint, true);
-  assert.deepEqual(tools[0].inputSchema.required, ["environment"]);
+  assert.deepEqual(Object.fromEntries(tools.map(tool => [tool.name, tool.annotations?.readOnlyHint])), {
+    search_workbenches: true, get_workbench_status: true, list_workbench_jobs: true, get_workbench_job: true,
+    submit_workbench_action: false, cancel_workbench_job: false,
+  });
+  for (const tool of tools) {
+    assert.equal(tool.inputSchema.additionalProperties, false);
+    if (!tool.annotations?.readOnlyHint) assert.equal(tool.annotations?.idempotentHint, false);
+  }
+  assert.deepEqual(tools.find(t => t.name === "search_workbenches")?.inputSchema.required, ["environment"]);
+  assert.partialDeepStrictEqual(tools.find(t => t.name === "submit_workbench_action")?.inputSchema, {
+    required: ["role", "request"], properties: { request: { additionalProperties: false, required: ["action"], properties: {
+      action: { enum: ["open", "build", "rebuild", "close", "bot", "move", "combat", "hunt", "idle", "supply", "revive",
+        "party-invite", "party-leave", "party-disband"] },
+    } } },
+  });
   const search = (args: Record<string, unknown>) => client.callTool({ name: "search_workbenches", arguments: args });
   assert.equal(catalog("environment=dev", headers).status, 503);
   const cold = await search({ environment: "dev" });
@@ -130,4 +152,118 @@ test("SDK 通过无状态 Streamable HTTP 发现并调用唯一只读工具，�
   for (const suffix of ["&job=", "&job=0xff", "&extra=true", "&limit=101", "&environment=live", "&minLevel=8&maxLevel=3"]) {
     assert.equal(catalog(`environment=dev${suffix}`, headers).status, 400);
   }
+});
+
+test("MCP 只接收结构化动作，现场读数与业务错误不暴露宿主诊断", async (t) => {
+  const { root } = isolatedSession(t);
+  const client = await connect(t);
+  const role = "dev/probe";
+  const action = (args: Record<string, unknown>) => client.callTool({ name: "submit_workbench_action", arguments: { role, ...args } });
+  for (const args of [
+    { request: { action: "cli", commandLine: "status" } }, { request: { action: "click", x: 10, y: 20 } },
+    { request: { action: "open", source: "web" } }, { request: { action: "open" }, source: "web" },
+    { request: { action: "open", skipCi: "false" } },
+  ]) assert.equal((await action(args)).isError, true);
+  const invalid = await action({ request: { action: "hunt", skillId: 123, areaSkillId: 123 } });
+  assert.equal(invalid.isError, true);
+  assert.deepEqual(invalid.structuredContent, { ok: false, error: { code: "invalid_action", message: "单体与群攻不能指定同一个技能 ID。" } });
+  assert.deepEqual(invalid.content, [{ type: "text", text: JSON.stringify(invalid.structuredContent) }]);
+  const view = (args: Record<string, unknown>) => client.callTool({ name: "get_workbench_status", arguments: { role, ...args } });
+  assert.equal((await view({ view: "logs" })).isError, true);
+  assert.partialDeepStrictEqual((await view({ role: "dev/../probe" })).structuredContent, { ok: false, error: { code: "invalid_role" } });
+  mkdirSync(join(root, "workbenches"));
+  writeFileSync(join(root, "workbenches/workbench"), `#!/bin/sh
+echo 'private-diagnostic' >&2
+case "$*" in
+  'dev/probe status') echo '{"ok":true,"data":{"stage":"STARTING","running":true,"debug":"private-diagnostic"}}';;
+  'dev/probe quick quests') echo '{"ok":true,"data":{"accepted":[],"available":[],"incomplete":false}}';;
+  'dev/probe quick party list') echo '{"ok":true,"data":{"instance_id":"i","character_id":7,"role":"none","party_id":null,"leader_id":null,"map_id":42,"scene_generation":1,"party_generation":2,"members":[],"players":[],"players_complete":true}}';;
+  *) echo 'private-diagnostic'; exit 1;;
+esac
+`, { mode: 0o700 });
+  const status = await view({});
+  assert.partialDeepStrictEqual(status.structuredContent, { ok: true, status: { stage: "STARTING" } });
+  assert.doesNotMatch(JSON.stringify(status), /private-diagnostic|stderr|spawn/);
+  assert.partialDeepStrictEqual((await view({ view: "party" })).structuredContent, { ok: true, party: { sceneGeneration: 1, partyGeneration: 2 } });
+  assert.deepEqual((await view({ view: "quests" })).structuredContent, { ok: true, quests: { accepted: [], available: [], incomplete: false } });
+  const failed = await view({ view: "snapshot" });
+  assert.equal(failed.isError, true);
+  assert.partialDeepStrictEqual(failed.structuredContent, { ok: false, error: { code: "observation_unavailable" } });
+  assert.doesNotMatch(JSON.stringify(failed), /private-diagnostic/);
+});
+
+test("Web 与 MCP 共用工作台占用、作业历史和定向取消，Agent 不取得原始输出", async (t) => {
+  const { cookie, root } = isolatedSession(t);
+  const client = await connect(t);
+  mkdirSync(join(root, "workbenches"));
+  mkdirSync(join(root, "tools"));
+  writeFileSync(join(root, "tools/botctl"), `#!/bin/sh
+[ "$1" = ready ] || exit 1
+echo '{"ready":true,"reason":null}'
+`, { mode: 0o700 });
+  const requestId = "1234567890abcdef1234567890abcdef";
+  writeFileSync(join(root, "workbenches/workbench"), `#!/bin/sh
+echo 'private-diagnostic' >&2
+case "$*" in
+  'dev/probe status') echo '{"ok":true,"data":{"stage":"IN_GAME","running":true,"run_id":"r","instance_id":"i","character":{"id":7,"hp":100},"map_id":42,"native_values_valid":true}}'; exit 0;;
+esac
+echo "$*" >> actions
+case "$*" in
+  'dev/probe open')
+    i=0
+    while [ ! -f release ] && [ "$i" -lt 500 ]; do sleep 0.01; i=$((i+1)); done
+    echo '{"ok":true,"command":"open","data":{"ready":true,"stage":"IN_GAME"}}';;
+  'dev/probe quick hunt') echo '{"ok":true,"data":{"status":"accepted","message":"private-result","request_id":"${requestId}"}}';;
+  'dev/probe quick idle --if-request-id ${requestId}') echo '{"ok":true,"data":{"status":"idle","message":"已停止","target_request_id":"${requestId}"}}';;
+  *) exit 1;;
+esac
+`, { mode: 0o700 });
+
+  const role = "dev/probe";
+  const context = { params: Promise.resolve({ environment: "dev", name: "probe" }) };
+  const web = (path: string, body?: object) => new NextRequest(`${origin}/api/${path}`, {
+    headers: { cookie, origin, "content-type": "application/json" }, method: body ? "POST" : "GET", body: JSON.stringify(body),
+  });
+  const post = (action: string) => submit(web(`workbenches/${role}/actions`, { action }), context);
+  const detail = async (id: string) => (await getJob(web(`jobs/${id}`), { params: Promise.resolve({ id }) })).json();
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.doesNotMatch(JSON.stringify(result), /private-diagnostic|private-result|"output"/);
+    assert.ok(result.structuredContent);
+    assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify(result.structuredContent) }]);
+    return result.structuredContent;
+  };
+  const agentSubmit = (action: string) => call("submit_workbench_action", { role, request: { action } });
+  const opened = await post("open");
+  assert.equal(opened.status, 202);
+  const { job: opening } = await opened.json();
+  try {
+    assert.partialDeepStrictEqual(await agentSubmit("close"), { ok: false, error: { code: "job_conflict" } });
+    assert.partialDeepStrictEqual(await call("cancel_workbench_job", { id: opening.id }), { ok: false, error: { code: "not_cancellable" } });
+  } finally {
+    writeFileSync(join(root, "release"), "");
+  }
+  await t.waitFor(async () => assert.equal((await detail(opening.id)).job.status, "succeeded"), { timeout: 5000 });
+
+  for (const source of ["agent", "web"]) {
+    const submitted = source === "agent" ? await agentSubmit("hunt") : await (await post("hunt")).json();
+    assert.partialDeepStrictEqual(submitted, { ok: true, job: { source, role, action: "hunt" } });
+    const id = submitted.job.id;
+    await t.waitFor(async () => assert.equal((await detail(id)).job.canCancel, true), { timeout: 5000 });
+    assert.match((await detail(id)).job.output, /private-diagnostic/);
+    assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { ok: true, job: { id, source, status: "accepted", canCancel: true } });
+    assert.equal((await client.callTool({ name: "cancel_workbench_job", arguments: { id, source: "web" } })).isError, true);
+    const cancelled = source === "agent"
+      ? await (await cancelJob(web(`jobs/${id}/cancel`, {}), { params: Promise.resolve({ id }) })).json()
+      : await call("cancel_workbench_job", { id });
+    assert.partialDeepStrictEqual(cancelled, { ok: true, job: { source: source === "agent" ? "web" : "agent", targetJobId: id } });
+    await t.waitFor(async () => assert.equal((await detail(id)).job.status, "cancelled"), { timeout: 5000 });
+    assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { job: { status: "cancelled", canCancel: false } });
+  }
+  const history = await call("list_workbench_jobs", { role });
+  assert.deepEqual(history, await (await listJobs(web(`workbenches/${role}/jobs`), context)).json());
+  assert.deepEqual(readFileSync(join(root, "actions"), "utf8").trim().split("\n"), [
+    "dev/probe open", "dev/probe quick hunt", `dev/probe quick idle --if-request-id ${requestId}`,
+    "dev/probe quick hunt", `dev/probe quick idle --if-request-id ${requestId}`,
+  ]);
 });

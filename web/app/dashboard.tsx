@@ -6,6 +6,7 @@ import { idleNotice, type IdleFeedback } from "@/lib/idle-feedback";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
 import { currentGoal, parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
+import JobPanel from "./job-panel";
 import CombatForm from "./combat-form";
 import CatalogPanel from "./catalog-panel";
 import GoalPanel from "./goal-panel";
@@ -140,7 +141,9 @@ function jobStatusPresentation(job: Job): { title: string; icon: string } {
   const operation = /^(构建|重启|启动|退出|补给|复活|前往|待命|战斗|狩猎|邀请|退队|解散队伍)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
   if (job.action === "hunt" && job.status === "running") return { title: "等待狩猎受理回执", icon: "↻" };
-  if (job.status === "accepted") return { title: "狩猎请求已受理", icon: "→" };
+  if (job.status === "accepted") return { title: job.action === "hunt" ? "狩猎请求已受理" : "机器人指令已受理", icon: "→" };
+  if (job.status === "unknown") return { title: "结果未知", icon: "?" };
+  if (job.status === "superseded") return { title: "已被新指令替代", icon: "→" };
   if (job.status === "running" && job.action === "combat") return { title: "等待战斗结果", icon: "↻" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
   if (job.status === "cancelled") return { title: `${job.action === "move" ? "移动" : operation}已停止`, icon: "■" };
@@ -168,6 +171,7 @@ export default function Dashboard() {
   const [skipCi, setSkipCi] = useState(false);
   const [commandLine, setCommandLine] = useState("snapshot");
   const [jobs, setJobs] = useState<Record<string, Job>>({});
+  const [sharedBusyRole, setSharedBusyRole] = useState("");
   const [huntRuns, setHuntRuns] = useState<Record<string, QuickContext & { previousId?: string }>>({});
   const submittingRoles = useRef(new Set<string>());
   const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "stopping" | null>>({});
@@ -206,7 +210,7 @@ export default function Dashboard() {
   const trackingProgress = !!selected?.running && (quickTab === "hunt" || quickTab === "combat" ||
     (!!goal && goal.kind !== "last") || (job?.status === "running" && (job.action === "combat" || job.action === "move")));
   const jobPresentation = job && (job.action !== "idle" || idle) &&
-    (job.status !== "accepted" || (quick && currentHuntRun === quick.runId)) ? jobStatusPresentation(job) : null;
+    (job.action !== "hunt" || job.status !== "accepted" || (quick && currentHuntRun === quick.runId)) ? jobStatusPresentation(job) : null;
   const endpoint = selected ? `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}` : "";
   const botAvailability = selected
     ? botCommandAvailability(selectedStatus?.bot ?? null)
@@ -215,7 +219,7 @@ export default function Dashboard() {
     quick,
     botReady: botAvailability.enabled,
     submitting: Boolean(pendingAction),
-    jobActive: job?.status === "queued" || job?.status === "running",
+    jobActive: job?.status === "queued" || job?.status === "running" || (!!selectedId && sharedBusyRole === selectedId),
   });
   const { busy } = availability;
 
@@ -329,7 +333,7 @@ export default function Dashboard() {
             if (response.job.role === selectedIdRef.current) void refreshStatus();
           }
           setJobs((current) => current[response.job.role]?.id === response.job.id
-            ? { ...current, [response.job.role]: response.job }
+            ? { ...current, [response.job.role]: { ...current[response.job.role], ...response.job } }
             : current);
         })
         .catch((requestError) => {
@@ -376,6 +380,7 @@ export default function Dashboard() {
     setSelectedId("");
     setStatus(null);
     setJobs({});
+    setSharedBusyRole("");
     setHuntRuns({});
     setIdleFeedback({});
     setCheckVersion(true);
@@ -516,7 +521,7 @@ export default function Dashboard() {
           }} />
           {visibleRoles.map((role) => {
             const roleJob = jobs[role.id];
-            const activeJob = roleJob?.status === "queued" || roleJob?.status === "running";
+            const activeJob = roleJob?.status === "queued" || roleJob?.status === "running" || (role.id === selectedId && role.id === sharedBusyRole);
             const displayStatus: RoleDisplayStatus = activeJob ? "loading" : role.status;
             const detail = role.error ?? role.dockerState ?? roleStatusText(displayStatus);
             return (
@@ -535,7 +540,7 @@ export default function Dashboard() {
           {!visibleRoles.length && <p className="empty">该分区没有可见工作台。</p>}
         </nav>
         {maintaining && <WorkbenchMaintenance role={maintaining}
-          busy={Boolean(pendingActions[maintaining.id]) || ["running", "queued"].includes(jobs[maintaining.id]?.status)}
+          busy={Boolean(pendingActions[maintaining.id]) || ["running", "queued"].includes(jobs[maintaining.id]?.status) || maintaining.id === sharedBusyRole}
           onClose={() => setMaintaining(null)} onComplete={async (action) => {
             const id = maintaining.id;
             // 维护前发出的列表请求无论成败都已过期，等它结束再取最新列表。
@@ -736,6 +741,9 @@ export default function Dashboard() {
               ) : <p className="hint">入图并确认当前角色后，可移动、战斗、组队或执行其它快捷指令。</p>}
             </section>
 
+            {selected && <JobPanel key={`jobs:${selectedId}`} role={selectedId} endpoint={endpoint}
+              request={jsonRequest} onBusy={setSharedBusyRole} localId={job?.id} localStatus={job?.status} pending={!!pendingAction} />}
+
             <details key={selectedId} className="panel diagnostic-panel terminal-panel">
               <summary><strong>命令与作业输出</strong>
                 {job && jobPresentation && <span className={`job-summary ${job.status}`} role="status">
@@ -760,7 +768,7 @@ export default function Dashboard() {
                   </div>
                   {job.output && <pre className="terminal-output">{job.output}</pre>}
                 </>
-              ) : <p className="hint">尚无 Web 作业。</p>}
+              ) : <p className="hint">本页暂无命令输出。</p>}
             </details>
           </div>
 

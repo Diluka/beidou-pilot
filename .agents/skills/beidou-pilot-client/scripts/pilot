@@ -1,21 +1,49 @@
 #!/usr/bin/env python3
-"""Query the read-only workbench catalog through the Web console."""
+"""通过 Web MCP 查询工作台、委派客户端动作并核对作业。"""
 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
 ROOT = SKILL.parents[2]
+VIEWS = ("status", "snapshot", "party", "quests")
+
+# MCPorter CLI may retry a missing tool under a corrected name, even the same name.
+# Use the runtime directly and resolve the package from the selected web checkout.
+CALL = """
+import { createRuntime } from 'mcporter';
+import { readFileSync } from 'node:fs';
+const { configPath, toolName, args } = JSON.parse(readFileSync(0, 'utf8'));
+const runtime = await createRuntime({ configPath });
+try {
+  const result = await runtime.callTool('beidou', toolName, { args, timeoutMs: 30000, disableOAuth: true });
+  if (result.isError) {
+    const code = result.structuredContent?.error?.code ?? 'invalid_request';
+    console.log(JSON.stringify({ ok: false, error: { code } }));
+  } else {
+    console.log(JSON.stringify(result.structuredContent));
+  }
+} finally {
+  await runtime.close();
+}
+"""
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse includes rejected values (possibly private JSON) in its diagnostics.
+        self.exit(2, "参数无效，请查看相应命令的 --help 和 docs/CLI.md。\n")
 
 
 def query_args():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("resource", choices=["workbench"])
-    commands = parser.add_subparsers(required=True)
+    parser = Parser(description=__doc__)
+    resources = parser.add_subparsers(dest="resource", required=True)
+    commands = resources.add_parser("workbench").add_subparsers(required=True)
     search = commands.add_parser("search", allow_abbrev=False, argument_default=argparse.SUPPRESS)
     search.add_argument("--env", dest="environment", choices=["dev", "live"], required=True)
     search.add_argument("--job", type=int)
@@ -26,14 +54,55 @@ def query_args():
     search.add_argument("--limit", type=int)
     search.add_argument("--offset", type=int)
     commands.add_parser("get").add_argument("target", metavar="ENV/NAME")
+    client = resources.add_parser("client").add_subparsers(dest="action", required=True)
+    for name in (*VIEWS, "open", "build", "rebuild", "close", "idle"):
+        cmd = client.add_parser(name, allow_abbrev=False, argument_default=argparse.SUPPRESS)
+        cmd.add_argument("role", metavar="ENV/NAME")
+        if name in ("open", "build", "rebuild"):
+            cmd.add_argument("--ref")
+            cmd.add_argument("--skip-ci", dest="skipCi", action="store_true")
+            if name != "build":
+                cmd.add_argument("--reuse-image", dest="reuseImage", action="store_true")
+    submit = resources.add_parser("action").add_subparsers(required=True).add_parser("submit", allow_abbrev=False)
+    submit.add_argument("role", metavar="ENV/NAME")
+    submit.add_argument("--json", required=True, type=json.loads, metavar="REQUEST")
+    move = resources.add_parser("move", allow_abbrev=False)
+    move.add_argument("role", metavar="ENV/NAME")
+    move.add_argument("--map", required=True, metavar="MAP_ID")
+    jobs = resources.add_parser("job").add_subparsers(dest="operation", required=True)
+    jobs.add_parser("list").add_argument("role", metavar="ENV/NAME")
+    for name in ("get", "cancel"):
+        jobs.add_parser(name).add_argument("id", metavar="JOB_ID")
+
     args = vars(parser.parse_args())
-    del args["resource"]
-    if "target" in args:
-        environment, _, name = args["target"].partition("/")
-        if environment not in ("dev", "live") or not name.strip() or "/" in name:
-            parser.error("请指定 dev/NAME 或 live/NAME")
-        return {"environment": environment, "name": name}
-    return args
+    resource = args.pop("resource")
+    if resource == "workbench":
+        if "target" in args:
+            environment, _, name = args["target"].partition("/")
+            if environment not in ("dev", "live") or not name.strip() or "/" in name:
+                parser.error("invalid target")
+            args = {"environment": environment, "name": name}
+        return "search_workbenches", args, "items"
+    if "id" in args:
+        operation = args.pop("operation")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args["id"]):
+            parser.error("invalid job id")
+        return f"{operation}_workbench_job", args, "job"
+    role = args.pop("role")
+    if not re.fullmatch(r"(?:dev|live)/[A-Za-z0-9][A-Za-z0-9_.-]*", role):
+        parser.error("invalid role")
+    if resource == "job":
+        return "list_workbench_jobs", {"role": role}, "jobs"
+    if resource == "client" and args["action"] in VIEWS:
+        view = args["action"]
+        return "get_workbench_status", {"role": role, "view": view}, view
+    if resource == "move":
+        args = {"action": "move", "kind": "map", "target": args["map"]}
+    elif resource == "action":
+        args = args["json"]
+        if not isinstance(args, dict) or not isinstance(args.get("action"), str):
+            parser.error("invalid action")
+    return "submit_workbench_action", {"role": role, "request": args}, "job"
 
 
 def fail(code, message):
@@ -42,13 +111,21 @@ def fail(code, message):
 
 
 def main():
-    args = query_args()
+    tool, args, field = query_args()
+    recovery = ""
+    if tool in ("submit_workbench_action", "cancel_workbench_job"):
+        recovery = "；操作结果未知，请先查 pilot job list ENV/NAME 和已知的 job get，勿重放或改走宿主"
+    payload = {"configPath": str(SKILL / "mcporter.json"), "toolName": tool, "args": args}
+    try:
+        encoded = json.dumps(payload, allow_nan=False).encode()
+    except ValueError:
+        Parser().error("invalid JSON number")
     env = os.environ.copy()
     git = subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=ROOT, capture_output=True, text=True
     )
     main_root = Path(git.stdout.strip()).parent if not git.returncode else ROOT
-    binary = Path("web/node_modules/.bin/mcporter")
+    web = (ROOT if (ROOT / "web/node_modules/mcporter").is_dir() else main_root) / "web"
     path = env.get("BEIDOU_WEB_TOKEN_FILE")
     token = env.get("BEIDOU_WEB_TOKEN", "").strip()
     if path or not token:
@@ -64,35 +141,39 @@ def main():
         fail("token_invalid", "Web 控制台令牌为空或无效")
     env["BEIDOU_WEB_TOKEN"] = token
     env.setdefault("BEIDOU_WEB_MCP_URL", f"http://127.0.0.1:{env.get('BEIDOU_WEB_PORT', '3000')}/api/mcp")
-    command = [
-        ROOT / binary if (ROOT / binary).exists() else main_root / binary,
-        "--config",
-        SKILL / "mcporter.json",
-        "call",
-        "beidou.search_workbenches",
-        "--args",
-        json.dumps(args),
-        "--output",
-        "json",
-        "--no-oauth",
-        "--timeout",
-        "30000",
-    ]
     try:
-        result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
+        result = subprocess.run(
+            ["node", "--input-type=module", "--eval", CALL],
+            cwd=web,
+            env=env,
+            input=encoded,
+            capture_output=True,
+            timeout=35,
+        )
     except OSError:
         fail("mcporter_unavailable", "无法执行 MCPorter，请在 web 下运行 corepack pnpm install --frozen-lockfile")
+    except KeyboardInterrupt:
+        fail("mcp_interrupted", "Web MCP 等待中断" + recovery)
     except subprocess.TimeoutExpired:
-        fail("mcp_timeout", "工作台查询超时")
+        fail("mcp_timeout", "Web MCP 调用超时" + recovery)
     # MCPorter diagnostics can contain private server responses. Never forward them.
     if result.returncode:
-        fail("mcp_unavailable", "查询失败，请核对 Web MCP 是否上线、地址、令牌和筛选条件")
+        fail("mcp_unavailable", "调用失败，请核对 MCPorter 安装、Web MCP 地址、令牌和参数" + recovery)
     try:
         data = json.loads(result.stdout)
     except ValueError:
-        fail("invalid_response", "Web MCP 未返回有效 JSON")
-    if not isinstance(data, dict) or data.get("ok") is not True or not isinstance(data.get("items"), list):
-        fail("query_failed", "未取得工作台档案，请核对 Web MCP 版本、认证和筛选条件")
+        fail("invalid_response", "Web MCP 未返回有效 JSON" + recovery)
+    if isinstance(data, dict) and data.get("ok") is False and isinstance(data.get("error"), dict):
+        code = data["error"].get("code")
+        if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) and token not in code:
+            if code == "internal_error":
+                fail(code, "Web MCP 内部错误" + recovery)
+            fail(code, "Web MCP 拒绝请求，请按错误码核对参数和当前状态")
+    expected = list if field in ("items", "jobs") else dict
+    if not isinstance(data, dict) or data.get("ok") is not True or not isinstance(data.get(field), expected):
+        fail("query_failed", "未取得预期结果，请核对 Web MCP 版本、认证和参数" + recovery)
+    if field == "job" and not data[field].get("id"):
+        fail("invalid_response", "缺少作业编号" + recovery)
     print(json.dumps(data, ensure_ascii=False))
 
 

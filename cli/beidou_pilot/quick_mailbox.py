@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import sys
 import tempfile
 from typing import Literal, Mapping
 
@@ -60,6 +61,8 @@ def publish_quick_command(
                 os.link(temporary, queue / f"slot{slot}.cmd")
             except FileExistsError:
                 continue
+            if kind in ("move", "combat", "hunt"):
+                print(f"BEIDOU_REQUEST_ID={request_id}", file=sys.stderr, flush=True)
             return
         raise ClientError("mailbox_full", "机器人邮箱已满，未执行操作。")
     finally:

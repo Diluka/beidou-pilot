@@ -46,13 +46,14 @@ local function run(mode)
         window_ref = "0x500:0xaa:0x0",
         buy_items = c.shop.buy_items,
     }
+    local job = ("b"):rep(32)
     c:start({
         agent_maintenance = true,
         agent_resume = {
             character_id = 42,
             previous_session = string.rep("a", 32),
             operation = { kind = "shop_open", npc_id = 11 },
-            resume = { kind = "supply", id = "shop", target = 100, npc = 11, pet_reason = "absent" },
+            resume = { kind = "supply", id = job, target = 100, npc = 11, pet_reason = "absent" },
             result = { ok = true, scene_generation = 7, map_id = 100, shop = live },
         },
     })
@@ -66,6 +67,10 @@ local function run(mode)
         assert(not c:read("agent-trade.receipt.lua"), "拒绝回执后必须撤下收据")
     elseif mode == "unknown" then
         c:feedback(trade, { dispatched = true, shop_quote = 1, session_id = c.id })
+        -- 定向停手不拥有补给作业，不能撤销在途交易。
+        local stop = c:command("stop", { if_request_id = job, session_id = c.id, character_id = c.character.id })
+        c:advance(300)
+        assert(c:read("queue/rejected/" .. stop) == "rejected=target_changed\n")
         c:advance(2200)
         assert(c:count("shop_trade") == 1, "未确认超时不能重放同一笔")
         assert(c:read("agent-trade.receipt.lua") == pending, "未确认必须保留收据防止重放")

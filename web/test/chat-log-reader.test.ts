@@ -11,7 +11,7 @@ import { GET } from "../app/api/fleet/[environment]/llm-logs/route.ts";
 import { login, sessionCookie } from "../lib/auth.ts";
 import { readChatLog, registerChatLog } from "../lib/coop/chat-log-reader.ts";
 
-test("日志查询先认证，限定分区和单个轮次，详情仅从选定分区返回且禁止缓存", async t => {
+test("日志查询先认证，限定分区和单个轮次，详情仅从选定分区返回且禁止缓存", { concurrency: false }, async t => {
   const env = process.env;
   process.env = { ...env, BEIDOU_WEB_TOKEN: randomUUID() };
   delete process.env.BEIDOU_WEB_TOKEN_FILE;
@@ -59,7 +59,7 @@ test("日志查询先认证，限定分区和单个轮次，详情仅从选定�
   assert.deepEqual(await (await get("live", `?session=${id}`)).json(), { ok: true, mode: "disabled", rows: [] });
 });
 
-test("协调器未回复时查询超时降级，不阻塞后续请求", { timeout: 5000 }, async t => {
+test("协调器未回复时查询超时降级，不阻塞后续请求", { timeout: 5000, concurrency: false }, async t => {
   const worker = new Worker(`
     const { parentPort } = require("node:worker_threads");
     parentPort.on("message", ({ reply }) => {
@@ -72,7 +72,7 @@ test("协调器未回复时查询超时降级，不阻塞后续请求", { timeou
   assert.deepEqual(await done, [0]);
 });
 
-test("持锁协调器通过独立端口提供日志，未持锁和退出时返回等待状态", async () => {
+test("持锁协调器通过独立端口提供日志，未持锁和退出时返回等待状态", { concurrency: false }, async () => {
   const root = mkdtempSync(join(tmpdir(), "chat-log-"));
   const chat = { model: "local-test", baseURL: "http://localhost.invalid", apiKey: "not-for-display" };
   const workers = new Map<Worker, Promise<unknown[]>>();

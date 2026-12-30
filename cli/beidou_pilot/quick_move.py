@@ -6,6 +6,7 @@
 
 import json
 from pathlib import Path
+import re
 import sys
 import time
 import uuid
@@ -216,15 +217,19 @@ def _check_pending_handoff(root: Path, state: BridgeSnapshot, character_id: int)
         raise ClientError("idle_not_confirmed", "未确认停止本轮交接，请核对主控状态。") from error
 
 
-def quick_idle(backend: Backend) -> JsonObject:
+def quick_idle(backend: Backend, *, if_request_id: str | None = None) -> JsonObject:
     from .cli import control
 
+    if if_request_id is not None and not re.fullmatch(r"[0-9a-f]{32}", if_request_id):
+        raise ClientError("invalid_request_id", "请求编号须为 32 位小写十六进制。")
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
     with control(backend, "quick idle"):
         state, _observed, character = _current_context(backend, stopping=True)
         active = _active_scripts(state)
         if not active:
+            if if_request_id is not None:
+                raise ClientError("target_changed", "没有活动主控，未停止指定请求。")
             # 主控退出后不能由缓存的目标判断待命；只认本次运行的原生角色、命令和全部会话。
             scripts = state["scripts"]
             terminal = {"completed", "cancelled", "failed", "rejected"}
@@ -241,11 +246,17 @@ def quick_idle(backend: Backend) -> JsonObject:
                     "message": "当前任务已停止，机器人主控未运行。", "request_id": request_id}
         if len(active) != 1 or not is_agent_manager(active[0]):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求待命。")
-        publish_quick_command(queue, "stop", request_id, time.time_ns() // 1_000_000, active[0]["id"], character["id"])
+        publish_quick_command(
+            queue, "stop", request_id, time.time_ns() // 1_000_000, active[0]["id"], character["id"],
+            extra={"if_request_id": if_request_id} if if_request_id is not None else None,
+        )
     deadline = time.monotonic() + 17
     while time.monotonic() < deadline:
         if (queue / "done" / request_id).is_file():
-            return {"status": "idle", "message": "机器人已确认停止当前动作。", "request_id": request_id}
+            result = {"status": "idle", "message": "机器人已确认停止当前动作。", "request_id": request_id}
+            if if_request_id is not None:
+                result["target_request_id"] = if_request_id
+            return result
         rejected = queue / "rejected" / request_id
         if rejected.is_file():
             reason = rejected.read_text(encoding="utf-8").strip().removeprefix("rejected=")
