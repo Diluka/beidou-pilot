@@ -611,11 +611,13 @@ end
 
 ### 丢出物品
 
-角色落地停稳、动作空闲且原版允许操作背包时，从本端 `context.game.inventory.items` 选定带 `drop_ref` 的 `item`，只提交一次：
+角色落地停稳、动作空闲且 `game.character.drop_gate_open == true` 时，从本端 `context.game.inventory.items` 选定带 `drop_ref` 的 `item`，只提交一次：
 
 ```lua
 local ok, reason = context.game.player.drop_item(item.drop_ref, 1)
 ```
+
+`drop_gate_open` 只表示原版丢物前对角色状态的检查，独立于 `action_idle`。为 `false`（忙）或 `nil`（未知）时先等，期间不占事务槽。原生派发前会再读一次，若已关闭或读不到则分别以 `drop_native_gate_closed`、`drop_gate_unavailable` 拒绝，不调用会弹出确认框的检查。通过预检仍须通过原版判断及物品限制。
 
 原样传入**同一拍**读取的引用，不跨拍缓存。`count` 必须是 Lua 整数。事务槽已占用时返回 `false, "input_busy"`。派发前重新核对客户端实例、本次运行、角色、场景、背包栏和槽位、物品号、数量及栈对象。即使同槽换成同号同量的另一栈，旧引用也失效。
 

@@ -198,6 +198,8 @@ struct State {
     Fact attacking = Fact::Unknown;
     // Native character action lock; independent of physical rest or held input.
     Fact actionIdle = Fact::Unknown;
+    // Character-side drop gate only, not item eligibility or a transaction receipt.
+    Fact dropGateOpen = Fact::Unknown;
     Fact dead = Fact::Unknown;
     Fact reviveRequestable = Fact::Unknown;
 };

@@ -75,23 +75,19 @@ local function collector(q, drop)
     return best
 end
 
--- 提醒看全部落券，行动只看分给本人的券。地面、站台、绳上及中转采用同一份结果。
+-- 地面、站台、绳上及中转只看分给本人的券。
 local function coupons(scene, c, q)
-    local empty, bottom, assigned = scene.drops_complete, nil, {}
+    local bottom, assigned = nil, {}
     for _, drop in ipairs(scene.drops or {}) do
-        if not drop.item_id and not drop.money then empty = false end
-        if drop.item_id == 4001007 then
-            if drop.landed ~= false then empty = false end
-            if scene.players_complete ~= false and collector(q, drop) == c.id then
-                assigned[#assigned+1] = drop
-                if scene.drops_complete and drop.landed and drop.y >= 0
-                    and (not bottom or math.abs(drop.x - c.x) < math.abs(bottom.x - c.x)) then
-                    bottom = drop
-                end
+        if drop.item_id == 4001007 and scene.players_complete ~= false and collector(q, drop) == c.id then
+            assigned[#assigned+1] = drop
+            if scene.drops_complete and drop.landed and drop.y >= 0
+                and (not bottom or math.abs(drop.x - c.x) < math.abs(bottom.x - c.x)) then
+                bottom = drop
             end
         end
     end
-    return empty, bottom, assigned
+    return bottom, assigned
 end
 
 -- 原版一次拾取可能入包一整叠。只归还本人超出的部分，不指定下一位，也不替别人确认收齐。
@@ -138,6 +134,8 @@ local function share(ctx, s, q, vx)
     -- 克鲁特旁要留空给队长捡通行证，最后一份余券也不能挡住交接。
     if c.y >= 0 and c.x > 320 then return walk(p, c.y < 70 and "right" or "left") end
     if math.abs(vx) > 4 or not c.action_idle or ctx.tick.control_release_pending or now < (s.next_share or 0) then return end
+    -- 动作结束时背包仍可能忙。等原版允许后再选当拍的源槽，不提前占事务槽。
+    if not c.drop_gate_open then return end
     -- 先用最大的一叠，避免背包前面的零头把一次退券拆成两笔事务。
     local source
     for _, item in ipairs(ctx.game.inventory.items) do
@@ -185,7 +183,6 @@ function M.step(ctx, s, q)
     if s.dialog then return dialog(ctx, s, q) end
     if s.sharing then return share(ctx, s, q, vx) end
     if q.coupons == nil or q.passes == nil then
-        s.no_coupon_since = nil
         p.move(nil)
         return
     end
@@ -201,25 +198,17 @@ function M.step(ctx, s, q)
     if (q.returning or q.collected) and (asking or need) then return fail(p, "missing_coupons") end
     q.phase = asking and "question" or q.returning and "return" or need and "collect" or "assist"
 
-    local empty, bottom, assigned
-    if need then empty, bottom, assigned = coupons(scene, c, q) end
+    local bottom, assigned
+    if need then
+        if not s.next_report or now >= s.next_report then
+            q.say(("我还差 %d 张优惠券（%d/%d）。"):format(s.goal - q.coupons, q.coupons, s.goal))
+            s.next_report = now + 180
+        end
+        bottom, assigned = coupons(scene, c, q)
+    end
     local id = bottom and bottom.object_id
     if id and id ~= s.bottom then ctx.game.log(("废都取底层券 对象%d"):format(id)) end
     s.bottom = id
-    if need and s.reported_count ~= q.coupons then
-        if s.last_count ~= q.coupons then
-            s.last_count, s.no_coupon_since = q.coupons, nil
-        end
-        if empty then
-            s.no_coupon_since = s.no_coupon_since or now
-            if now - s.no_coupon_since >= 30 then
-                q.say(("我还差 %d 张优惠券（%d/%d）。"):format(s.goal - q.coupons, q.coupons, s.goal))
-                s.reported_count = q.coupons
-            end
-        else
-            s.no_coupon_since = nil
-        end
-    end
 
     local function leap(dir)
         s.leap, s.side = now + 0.45, dir

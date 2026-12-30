@@ -209,8 +209,16 @@ function M.step(ctx, state, read_source, session_id_for)
     else
         local status = ctx.tick.session_status(session.session_id)
         if not status then return "kpq_session_missing" end
+        local failed = status.reason == "script_failed" or status.status == "failed"
+        if failed and ctx.game.world.map_id == first and not run.warned then
+            -- 阻塞弹窗可能很久才释放。由主控报错，不让已失败的副本脚本再发进度或重做交易。
+            local sharing = status.return_reason == "coupon_drop_unconfirmed" or ctx.state.kpq.phase == "share_coupons"
+            local text = sharing and protocol.coupon_stopped or "我的首关任务出错停了，请检查我的任务状态。"
+            local ok, why = ctx.chat.party(text, {source = "coordination"})
+            run.warned = ok or why ~= "chat_queue_full"
+        end
         -- 原版事务尚未释放时，运行时仍可能对外显示 running，不能再使用上次成功的进度或发言。
-        if not status.control_released and (status.reason == "script_failed" or status.status == "failed") then
+        if not status.control_released and failed then
             report(ctx, {map_id = ctx.game.world.map_id, phase = "waiting_release",
                 reason = status.return_reason or status.reason or "kpq_session_failed"})
             return

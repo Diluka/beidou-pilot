@@ -25,7 +25,7 @@ local function scene(ctx, s, b)
     elseif map == start and (not old or old == city) then s.bot_leader = b.signup
     elseif not old or map ~= old + 1 or map > last or not s.q.clear then return nil, "unexpected_map" end
     local q = {scene = w.scene_generation, map = map, leader = b.leader, is_leader = c.id == b.leader,
-        crew = {}, members = {}, ready = {}, gathered = {}, received = {}, phase = "entering",
+        crew = {}, members = {}, ready = {}, gathered = {}, received = {}, coupon_stopped = {}, phase = "entering",
         stage = {}, transfer = {}, gate = {}, prize = {}, outbox = {}, names = {}, start = ctx.tick.time}
     for _, id in ipairs(p.member_ids) do
         q.members[#q.members + 1] = math.tointeger(id)
@@ -91,6 +91,9 @@ local function messages(ctx, s, q)
                 q.messages[#q.messages + 1] = {id = id, signal = signal}
                 if q.map == start and signal.kind == "leading" and id == q.leader then s.bot_leader = true end
                 if id ~= q.leader and signal.kind == "ready" then q.ready[id] = true end
+                if q.map == start and id ~= q.leader and signal.kind == "coupon_stopped" then
+                    q.coupon_stopped[id] = true
+                end
                 if signal.kind == "gather" and not q.gathered[id] then
                     q.gathered[id] = signal.count
                     if id == q.leader then s.bot_leader = true end

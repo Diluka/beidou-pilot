@@ -8,6 +8,16 @@ namespace NativeDropAction {
 using MapleControl::Item;
 using MapleControl::State;
 
+// V17 0x4F5697(1) opens a blocking notice before returning false at either
+// check (0x4F56AA, 0x4F56C3). Neither is the one-time action at user+0x574.
+// Only predict when it is safe to ask; the original gate still decides.
+template <class Read> MapleControl::Fact ReadGate(std::uintptr_t user, const Read& read) {
+    using MapleControl::Fact;
+    std::uint32_t busy = 0, pose = 0;
+    if (!user || !read(user + 0x56C, busy) || !read(user + 0x570, pose)) return Fact::Unknown;
+    return static_cast<std::int32_t>(busy) > 0 || (pose & ~1u) == 0x12 ? Fact::False : Fact::True;
+}
+
 // Only ordinary potion/food and material stacks. In particular, rechargeable
 // ammunition can drop the whole stack even when the requested count is smaller.
 inline bool Supported(const Item& item) {

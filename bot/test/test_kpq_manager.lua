@@ -97,6 +97,14 @@ do
     local q = worker.state.q
     assert(q.bot_leader and q.ready[33] and q.gathered[33] == 1 and q.received[33])
     assert(next(q.gathered) == 33 and not next(q.gathered, 33))
+    events = {}
+    local run = require("lib.kpq.run")
+    local stopped = "我退券时停了，还没换证。请检查弹窗和背包，别重复丢券。"
+    assert(forward("外人", stopped) and forward("队长", stopped))
+    assert(run.step(worker, worker.state, state.kpq.binding, true) and not next(q.coupon_stopped))
+    q.gathered[33], q.received[33] = nil, nil
+    assert(forward("队友", stopped) and run.step(worker, worker.state, state.kpq.binding, true))
+    assert(q.coupon_stopped[33] and not q.gathered[33] and not q.received[33])
     ctx.events, worker.events = original, original
 end
 -- 交证后玩家已开门，不能等到下一次交接才把事务槽让给走门。
@@ -380,13 +388,15 @@ session.accepted_return_reason.say, session.accepted_return_reason.number = noti
 local before = #sent
 tick(); tick()
 assert(ctx.state.kpq.phase == "waiting_release" and ctx.state.kpq.reason == "coupon_drop_unconfirmed")
-assert(state.kpq.session.session_id == id and session.status == "running" and #sent == before)
+assert(state.kpq.session.session_id == id and session.status == "running" and #sent == before + 1)
+assert(sent[#sent] == "我退券时停了，还没换证。请检查弹窗和背包，别重复丢券。")
 session.status = "failed"
 tick()
 assert(state.kpq and ctx.state.kpq.phase == "waiting_release")
 session.control_released = true
 tick()
 assert(not state.kpq and ctx.state.kpq.phase == "stopped" and ctx.state.kpq.reason == "coupon_drop_unconfirmed")
+assert(#sent == before + 1)
 stay_inside()
 w.map_id = 103000000
 tick()

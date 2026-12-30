@@ -2099,6 +2099,7 @@ struct TickRuntime::Impl {
             SetFact(value, "on_ground", observed.onGround);
             SetFact(value, "attacking", observed.attacking);
             SetFact(value, "action_idle", observed.actionIdle);
+            SetFact(value, "drop_gate_open", observed.dropGateOpen);
         } else if (name == "world") {
             value["status"] = "ok";
             value["instance_id"] = observed.instanceId;

@@ -17,7 +17,7 @@ local wrong = "对不起，但那不是正确的答案！" .. questions[1][1]
 
 local function setup(leader)
     local e = {talks = 0, replies = 0, picks = 0, attacks = 0, messages = {}}
-    local c = {id = leader and 104 or 96, x = 545, y = 111, on_ground = true, action_idle = true,
+    local c = {id = leader and 104 or 96, x = 545, y = 111, on_ground = true, action_idle = true, drop_gate_open = true,
         physics = {velocity = {x = 0}}, hp = 100, max_hp = 100, mp = 100, job = 200, skills_complete = true,
         magic_origin_is_caster = true, skills = {[2001005] = {level = 20, resource = {mpCon = 20, mad = 40}}}}
     local scene = {monsters = {}, drops = {}, monsters_complete = true, drops_complete = true}
@@ -138,68 +138,52 @@ for _, sample in ipairs(questions) do
     assert(e.step() == "gathered" and e.talks == 2 and e.replies == 2)
 end
 
--- 暂时捡空不喊；别的平台有券、背包或掉落不完整都要重新观察。
+-- 领题后就报数。即使别处一直有券，捡到券也不推迟下一次报告。
 local e = setup()
 assert(not e.page(questions[1][1]))
 e.floor()
-e.q.coupons = 8
-e.scene.drops = {{item_id = 4001126, x = -690, y = -218, landed = true}}
-e.step(); e.step(29)
-e.scene.drops[2] = {item_id = 4001007, x = -583, y = -937, landed = true, visible = false}
-e.step(2); e.step(40)
-e.scene.drops[2] = nil
-e.step(); e.step(29)
-e.scene.drops_complete = false
-e.step(2)
-e.scene.drops_complete = true
-e.step(); e.step(29)
-e.q.coupons = nil
-e.step(2)
-e.q.coupons = 8
-e.step(); e.step(29)
-assert(#e.messages == 0)
-local attacks = e.attacks
-assert(not e.step(1.1) and e.attacks > attacks and e.q.phase == "collect")
-assert(#e.messages == 1 and e.messages[1] == "我还差 2 张优惠券（8/10）。")
-e.step(120)
-e.floor()
-assert(not e.step() and e.pick)
-e.scene.drops = {}
-e.step(); e.step(30)
-assert(#e.messages == 1) -- 券消失却没入包，不再报相同缺口
-e.q.coupons = 9
-e.step(); e.step(29)
+e.scene.drops = {{item_id = 4001007, x = 303, y = -681, landed = true}}
+e.step()
+assert(#e.messages == 1 and e.messages[1] == "我还差 10 张优惠券（0/10）。")
+e.step(30)
+e.q.coupons = 4
+e.step(149)
 assert(#e.messages == 1)
-e.step(2)
-assert(#e.messages == 2 and e.messages[2] == "我还差 1 张优惠券（9/10）。")
+e.q.coupons = 8
+local attacks = e.attacks
+assert(not e.step(1) and e.attacks > attacks and e.q.phase == "collect")
+assert(#e.messages == 2 and e.messages[2] == "我还差 2 张优惠券（8/10）。")
+-- 数量不变也要按时报告，地面读数不参与报数判断。
+e.scene.drops_complete = false
+e.step(180)
+assert(#e.messages == 3 and e.messages[3] == e.messages[2])
+e.q.coupons = nil
+e.step(180)
+assert(#e.messages == 3)
+e.q.coupons = 9
+e.step(400); e.step()
+assert(#e.messages == 4 and e.messages[4] == "我还差 1 张优惠券（9/10）。")
 e.q.coupons = 10
-e.step(); e.step(60)
-assert(e.q.collected and e.q.phase == "assist" and #e.messages == 2)
+e.step(180); e.step(180)
+assert(e.q.collected and e.q.phase == "assist" and #e.messages == 4)
 
--- 个人数量变化后按新缺口重新计时；无题目的队长从不报缺券。
+-- 新一局从已持有的数量起报。缺读不猜零，持有量已足就只走原有报满流程。
 e = setup()
 assert(not e.page(questions[2][1]))
-e.step(); e.step(29)
-e.q.coupons = 3
-e.step(2); e.step(29)
+e.q.coupons = nil
+e.step()
 assert(#e.messages == 0)
-e.step(2)
-assert(#e.messages == 1 and e.messages[1]:find("还差 32 张优惠券") and e.messages[1]:find("3/35"))
-
--- 未知物品或未知落地状态不算空地；有金币而没有可捡的券时也能从零报数。
+e.stock(1, 2)
+e.step()
+assert(#e.messages == 1 and e.messages[1] == "我还差 32 张优惠券（3/35）。")
 e = setup()
+e.stock(8)
 assert(not e.page(questions[7][1]))
-e.scene.drops = {{x = -700, y = -218}}
-e.step(); e.step(31)
-e.scene.drops[1].item_id = 4001007
-e.step(); e.step(31)
-assert(#e.messages == 0)
-e.scene.drops = {{money = 20, x = -700, y = -218, landed = true}}
-e.step(); e.step(31)
-assert(#e.messages == 1 and e.messages[1]:find("还差 8 张优惠券") and e.messages[1]:find("0/8"))
+e.step(); e.step(180)
+assert(e.q.collected and #e.messages == 0)
 
 e = setup(true)
-e.step(); e.step(60)
+e.step(); e.step(180)
 assert(#e.messages == 0)
 e.floor()
 assert(not e.step() and e.attacks == 1 and not e.pick and not e.q.collected)
@@ -359,6 +343,27 @@ e = setup()
 assert(not e.page(questions[1][1]))
 e.q.coupons, e.q.returning = 9, true
 assert(e.step() == "failed" and e.stopped and e.talks == 1)
+-- 实机法师 25/25 后多一张，落地时动作已空闲，但操作背包仍会弹窗。
+e = setup()
+assert(not e.page(questions[4][1]))
+e.floor(); e.stock(25)
+assert(not e.step() and e.q.collected and e.skill)
+e.stock(26)
+assert(not e.step() and e.q.phase == "assist" and e.skill)
+e.c.x, e.c.y, e.c.drop_gate_open = -594, 126, false
+assert(not e.step() and not e.skill and not e.dir and not e.pick)
+assert(not e.step(7) and not e.state.sharing and #e.drops == 0)
+e.c.drop_gate_open = nil
+assert(not e.step() and #e.drops == 0)
+e.c.drop_gate_open = true
+e.stock(0, 26)
+assert(not e.step() and #e.drops == 1 and e.drops[1].count == 1 and e.drops[1].ref == "next")
+e.c.drop_gate_open = false
+e.dispatched(15); e.stock(0, 25)
+assert(not e.step() and e.stopped and not e.state.sharing)
+e.floor()
+assert(not e.step() and e.q.phase == "assist" and e.skill and #e.drops == 1)
+
 -- 已报满仍可能被宠物捡进新券，不能每来一张就中断战斗发起丢物事务。
 for _, leader in ipairs({false, true}) do
     local a = setup(leader)

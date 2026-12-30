@@ -1382,8 +1382,9 @@ MapleControl::State CaptureState(NativeContext& native, bool retainTrajectoryTar
             if (magicOriginFieldVerified && ReadAt(native.user + 0x1F30, magicOrigin))
                 state.character.magicOriginIsCaster =
                     magicOrigin == 0 ? MapleControl::Fact::True : MapleControl::Fact::False;
-            static const bool v17AttackProfile = NativeAutoApExecutableMatches() == NativeAutoApHash::Match;
-            if (v17AttackProfile) {
+            static const bool v17 = NativeAutoApExecutableMatches() == NativeAutoApHash::Match;
+            if (v17) {
+                state.dropGateOpen = BeiDouBridge::NativeDropAction::ReadGate(native.user, ReadAt<std::uint32_t>);
                 const auto profile = BeiDouBridge::NativeWeaponAttackProfile::Capture(
                     native.user, [](std::uintptr_t address, auto& output) { return ReadAt(address, output); });
                 if (profile.known)
@@ -3523,10 +3524,17 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
         const auto request = nativeDropAdmission;
         const auto& source = request.source;
         const char* reason = nullptr;
+        std::uint32_t user = 0;
         if (NativeAutoApExecutableMatches() != NativeAutoApHash::Match || NativeEquipFingerprintMismatch())
             reason = "drop_client_unsupported";
         else if (!NativeObservation::DropAllowed(sceneDataRoot, source))
             reason = "drop_item_restricted_or_unknown";
+        else if (!ReadAt(0x00BEBF98, user) || !user || user != transactionIdentity.native.user)
+            reason = "transaction_identity_changed";
+        // The Lua observation may predate the release of held keys. Never enter a modal rejection.
+        else if (const auto open = BeiDouBridge::NativeDropAction::ReadGate(user, ReadAt<std::uint32_t>);
+                 open != MapleControl::Fact::True)
+            reason = open == MapleControl::Fact::False ? "drop_native_gate_closed" : "drop_gate_unavailable";
         else {
             const auto gate = reinterpret_cast<int(__stdcall*)(int)>(0x004F5697);
             const bool allowed = gate(1) != 0;
