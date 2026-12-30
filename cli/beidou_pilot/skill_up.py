@@ -125,7 +125,7 @@ def _native_skill_request(backend: Backend, instance: str, run: str, scene: int,
         time.sleep(0.02)
 
 
-def preflight_skill_up(backend: Backend, skill_id: int, points: int, *, batch: bool = False) -> tuple:
+def preflight_skill_up(backend: Backend, skill_id: int, points: int) -> tuple:
     if backend.name != "beidou":
         raise ClientError("unsupported_capability", "该客户端不提供原生技能加点。")
     if not 0 < skill_id <= 0xffffffff or not 0 < points <= 0xffffffff:

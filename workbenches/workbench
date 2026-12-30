@@ -208,15 +208,7 @@ server)
     [ -f "$env_file" ] && [ "$(stat -Lc %a "$env_file")" = 600 ] || fail private_file_permissions 'dev-server.env 须存在且权限为 0600。'
     compose=(docker compose --env-file "$env_file" -p "$project" -f "$repository/docker/dev-server/compose.yaml")
     case "$operation" in
-        up)
-            volume="${project}_workbench-db"
-            existing=$(docker volume ls --format '{{.Name}}' --filter "name=^${volume}$") || fail docker_unavailable '无法核验开发数据库卷。'
-            if [ -n "$existing" ]; then
-                docker volume inspect "$volume" | jq -e --arg p "$project" '.[0].Labels |
-                    .["com.docker.compose.project"] == $p and .["com.docker.compose.volume"] == "workbench-db" and .["beidou.workbench.environment"] == "dev"' >/dev/null ||
-                    fail target_invalid '同名卷不属于此开发工作台，未启动或修改。'
-            fi
-            exec "${compose[@]}" up -d --wait;;
+        up) exec "${compose[@]}" up -d --wait;;
         status) exec "${compose[@]}" ps -a;;
         stop) exec "${compose[@]}" stop;;
     esac;;

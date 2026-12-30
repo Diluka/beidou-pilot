@@ -9,20 +9,10 @@ from beidou_pilot.cli import dispatch, parser
 from beidou_pilot.errors import ClientError
 from beidou_pilot.supply_supervisor import SupplyRequest, SupplySupervisorError
 
-from .test_agent_operation import AgentOperationCase, BUY, SESSION
+from .test_agent_operation import AgentOperationCase, SESSION
 from .test_shop import DOMINATOR_FINGERPRINT, FakeBackend, IDENTITY, SUBJECT_FINGERPRINT, snapshot
 
 
-SALE = {"kind": "shop_sell", "npc_id": 123, "item_id": 4000000, "slot": 3, "count": 5, "max_proceeds": 50}
-GEAR_SALE = {
-    **SALE,
-    "kind": "shop_sell_equipment",
-    "item_id": 1060013,
-    "count": 1,
-    "subject_fingerprint": SUBJECT_FINGERPRINT,
-    "dominator_slot": -6,
-    "dominator_fingerprint": DOMINATOR_FINGERPRINT,
-}
 GEAR_BUY = {
     "kind": "shop_buy_equipment",
     "npc_id": 123,
@@ -70,28 +60,24 @@ class AgentCommerceTest(AgentOperationCase):
         self.native = self.enterContext(patch.object(shop, "_native_trade_request", side_effect=self.trade))
 
     def read_inventory(self, backend, bag, *, equipped=False):
-        self.assertEqual(bag, self.handoff["operation"]["item_id"] // 1000000)
         return {**self.bag, "equipped": self.bag["equipped"] if equipped else []}
 
     def trade(self, backend, view, direction, item, target, count, price, *guard):
-        if direction == "sell":
-            self.bag["items"] = [row for row in self.bag["items"] if row["slot"] != target]
-            self.backend.character["mesos"] += 10 * count
-        else:
-            self.bag["items"].append(gear(5, "new-copy"))
-            self.backend.character["mesos"] -= 150
+        self.assertEqual(direction, "buy")
+        self.bag["items"].append(gear(5, "new-copy"))
+        self.backend.character["mesos"] -= 150
         return {
             **IDENTITY,
             "character_id": 7,
             "instance_id": "instance",
             "run_id": "run",
             "scene_generation": 6,
-            "quote": 10 if direction == "sell" else 150,
+            "quote": 150,
         }
 
     def run_cli(self, args, timeout):
         response = super().run_cli(args, timeout)
-        if args[:2] not in (["shop", "buy"], ["shop", "sell"]):
+        if args[:2] != ["shop", "buy"]:
             return response
         try:
             self.response = {"ok": True, "data": dispatch(self.backend, self.cli.parse_args(args))}
@@ -109,60 +95,8 @@ class AgentCommerceTest(AgentOperationCase):
         self.assertEqual((result["mesos_after"], result["shop"]["npc_id"]), (850, 123))
         self.assertEqual(self.fence()["status"], "completed")
 
-    def test_whole_stack_sale_confirms_one_slot_and_total_price(self):
-        self.handoff["operation"] = SALE
-        self.bag["items"] = [{"slot": slot, "inventory_type": 4, "item_id": 4000000, "quantity": 5} for slot in (3, 4)]
-        self.assertTrue(poll(self.supervisor))
-        self.native.assert_called_once()
-        self.assertEqual(self.native.call_args.args[2:], ("sell", 4000000, 3, 5, 50, None, None, None))
-        result = self.resumes[0]["result"]
-        self.assertEqual(
-            (result["status"], result["slot"], result["proceeds"], result["quantity_after"]), ("sold", 3, 50, 5)
-        )
-        self.assertEqual((result["mesos_after"], result["shop"]["npc_id"]), (1050, 123))
-
-    def test_full_material_slot_is_sold_once_with_remaining_proceeds_limit(self):
-        self.handoff["operation"] = {**SALE, "count": 200, "max_proceeds": 2000}
-        self.bag["items"] = [{"slot": 3, "inventory_type": 4, "item_id": 4000000, "quantity": 200}]
-        self.assertTrue(poll(self.supervisor))
-        self.native.assert_called_once()
-        self.assertEqual(self.native.call_args.args[2:7], ("sell", 4000000, 3, 200, 2000))
-        result = self.resumes[0]["result"]
-        self.assertEqual((result["status"], result["proceeds"], result["quantity_after"]), ("sold", 2000, 0))
-
-    def test_equipment_sale_transmits_both_guards_and_preserves_proof(self):
-        self.handoff["operation"] = {**GEAR_SALE, "max_proceeds": 0xFFFFFFFF}
-        self.handoff["resume"]["sale_proof"] = "1-" + SUBJECT_FINGERPRINT
-        self.assertTrue(poll(self.supervisor))
-        self.native.assert_called_once()
-        self.assertEqual(
-            self.native.call_args.args[2:],
-            ("sell", 1060013, 3, 1, 0xFFFFFFFF, SUBJECT_FINGERPRINT, -6, DOMINATOR_FINGERPRINT),
-        )
-        self.assertEqual(self.resumes[0]["resume"], self.handoff["resume"])
-        self.assertEqual(self.resumes[0]["result"]["proceeds"], 10)
-
-    def test_changed_dominator_rejection_returns_control_without_replay(self):
-        self.handoff["operation"] = GEAR_SALE
-        self.native.side_effect = ClientError("shop_sale_dominator_changed", "已换装")
-        self.assertTrue(poll(self.supervisor))
-        self.assertEqual(self.resumes[0]["result"]["status"], "rejected")
-        self.assertIn("shop", self.resumes[0]["result"])
-        self.assertFalse(poll(self.supervisor))
-        self.native.assert_called_once()
-
-    def test_proceeds_limit_is_an_explicit_skip_not_a_sale(self):
-        self.handoff["operation"] = GEAR_SALE
-        self.native.side_effect = ClientError(
-            "shop_action_rejected", "金额超限", {"reason": "shop_sell_proceeds_limit"}
-        )
-        self.assertTrue(poll(self.supervisor))
-        self.assertEqual(self.resumes[0]["result"]["status"], "rejected")
-        self.assertEqual(self.resumes[0]["result"]["reason"], "shop_sell_proceeds_limit")
-        self.native.assert_called_once()
-
     def test_changed_stack_or_shop_never_dispatches(self):
-        self.handoff["operation"] = {**SALE, "item_id": 2010000}
+        args = ["shop", "sell", "2010000", "--slot", "3", "--count", "5", "--max-proceeds", "50", "--expect-npc", "123"]
         row = {"inventory_type": 2, "item_id": 2010000, "quantity": 5, "slot": 3}
         self.bag["items"] = [row]
         for target, changes in (
@@ -175,7 +109,7 @@ class AgentCommerceTest(AgentOperationCase):
             (self.bag, {"scene_generation": 7}),
         ):
             with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ClientError):
-                dispatch(self.backend, self.cli.parse_args(_arguments(self.handoff["operation"], SESSION)))
+                dispatch(self.backend, self.cli.parse_args(args))
         self.native.assert_not_called()
 
     def test_purchase_requires_slot_current_gear_current_quote_space_and_reserve(self):
@@ -215,22 +149,6 @@ class AgentCommerceTest(AgentOperationCase):
         self.native.assert_called_once()
         self.assertFalse(self.resumes)
 
-    def test_missing_sale_money_after_slot_clears_never_resumes(self):
-        self.handoff["operation"] = {**SALE, "item_id": 2010000}
-        self.bag["items"] = [{"slot": 3, "inventory_type": 2, "item_id": 2010000, "quantity": 5}]
-
-        def missing_money(*args):
-            sent = self.trade(*args)
-            self.backend.character["mesos"] = 1000
-            return sent
-
-        self.native.side_effect = missing_money
-        self.assertTrue(poll(self.supervisor))
-        self.assertEqual(self.fence()["status"], "unknown")
-        self.assertTrue(self.supervisor.control_lease_path.exists())
-        self.native.assert_called_once()
-        self.assertFalse(self.resumes)
-
     def test_purchase_must_preserve_old_instances_and_identify_new_item(self):
         existing, added = gear(3, "existing"), gear(5, "new-copy")
         for items in (
@@ -255,18 +173,10 @@ class AgentCommerceTest(AgentOperationCase):
 
     def test_agent_does_not_bypass_guarded_paths(self):
         for operation in (
-            {**BUY, "item_id": 1060013},
             {**GEAR_BUY, "item_id": 2000000},
             {**GEAR_BUY, "current_fingerprint": "X" * 32},
             {**GEAR_BUY, "mesos_reserve": False},
             {**GEAR_BUY, "destination_slot": -52},
-            {**SALE, "item_id": 1060013},
-            {**SALE, "item_id": 3010001},
-            {**SALE, "max_proceeds": 0},
-            {**GEAR_SALE, "count": 2},
-            {**GEAR_SALE, "dominator_slot": 1},
-            {**GEAR_SALE, "subject_fingerprint": 123},
-            {**GEAR_SALE, "dominator_fingerprint": "a" * 31},
         ):
             with self.subTest(operation=operation), self.assertRaises(SupplySupervisorError):
                 _arguments(operation, SESSION)
@@ -282,26 +192,6 @@ class AgentCommerceTest(AgentOperationCase):
                 dispatch(self.backend, self.cli.parse_args(["shop", *args]))
             self.assertEqual(error.exception.code, "usage")
         self.native.assert_not_called()
-
-    def test_host_rejects_mismatched_success_receipt(self):
-        request = SupplyRequest(SESSION, "agent-operation", self.handoff["created_ms"], "run", "instance", 7)
-        self.handoff["operation"] = GEAR_SALE
-        self.assertTrue(poll(self.supervisor))
-        for changes in (
-            {"npc_id": 999},
-            {"slot": 2, "inventory_slot": 2},
-            {"quantity_after": 1},
-            {"slot_quantity_before": 2},
-            {"slot_quantity_after": 1},
-            {"mesos_after": 1011},
-            {"shop_quote": 51, "actual_total_price": 51, "mesos_after": 1051},
-        ):
-            with (
-                self.subTest(changes=changes),
-                patch.dict(self.response["data"], changes),
-                self.assertRaises(SupplySupervisorError),
-            ):
-                _receipt(self.response, self.handoff, request)
 
     def test_purchase_receipt_must_identify_the_new_equipment(self):
         request = SupplyRequest(SESSION, "agent-operation", self.handoff["created_ms"], "run", "instance", 7)

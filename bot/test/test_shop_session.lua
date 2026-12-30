@@ -70,31 +70,6 @@ local function fixture()
     return worker,ctx,requests,step,dispatch
 end
 
--- 同店累计清包额度。最后一格超过剩余额度时不拆堆，仍可继续补货。
-for _,case in ipairs({{limit=250, stacks=2, sell=1}, {limit=2000, stacks=11, sell=10}}) do
-    local w,ctx,orders,step,dispatch = fixture()
-    w.catalog.commerce.max_count = case.limit
-    local g,items = ctx.game,ctx.game.inventory.items
-    items[6].quantity = 200 -- 将原有两格可售材料都补满。
-    for slot=4,case.stacks+1 do
-        items[#items+1] = {inventory_type=4,slot=slot,item_id=4000000,quantity=200}
-    end
-    for i=1,case.sell do
-        assert(not step() and #orders==i and not w.handoff)
-        local op = orders[i]
-        assert(op.kind=="shop_sell" and op.item_id==4000000 and op.count==200 and op.max_proceeds==100000-(i-1)*600)
-        dispatch(3)
-        -- 按实际请求扣原槽，不要求同种材料按特定顺序出售。
-        for index,row in ipairs(items) do
-            if row.item_id==op.item_id and row.slot==op.slot then table.remove(items,index); break end
-        end
-        g.character.mesos = g.character.mesos+600
-        assert(not step() and not w.trade_fence)
-    end
-    assert(w.job.sold==case.sell*200 and w.job.proceeds==case.sell*600)
-    assert(not step() and #orders==case.sell+1 and orders[#orders].kind=="shop_buy")
-end
-
 -- 本拍已经提交的一笔仍须核对；关闭清包后允许补货，关闭补货后只关店。
 do
     local w,ctx,orders,step,dispatch=fixture()

@@ -97,13 +97,6 @@ class NativeSkillRequestTest(unittest.TestCase):
             self.assertEqual(result['status'], 'unresolved')
             self.assertFalse((path / 'skill-up.txt').exists())
 
-    def test_previously_supported_beginner_is_explicitly_unavailable(self):
-        backend = SimpleNamespace(name='beidou')
-        for skill in (10001000, 1009, 22001000):
-            with self.subTest(skill=skill), self.assertRaises(ClientError) as raised:
-                preflight_skill_up(backend, skill, 1)
-            self.assertEqual(raised.exception.code, 'skill_up_unsupported')
-
     def test_job210_ordinary_skills_are_allowed_for_matching_job(self):
         backend = SimpleNamespace(root=Path('/unused'), name='beidou', instance='default')
         backend.read = unittest.mock.Mock(return_value={'skills_complete': True, 'character_id': 7, 'skills': {}})
@@ -138,7 +131,7 @@ class NativeSkillRequestTest(unittest.TestCase):
 
     def test_special_fixed_levels_and_outside_group_candidates_refused(self):
         backend = SimpleNamespace(name='beidou')
-        for skill in (1009, 1010, 1011, 1020, 10001009, 10001010, 10001011, 10001020,
+        for skill in (1009, 1010, 1011, 1020, 10001000, 10001009, 10001010, 10001011, 10001020,
                       20001009, 20001010, 20001011, 20001020, 20011009, 20011010, 20011011,
                       20011020, 22001000, 5230000):
             with self.subTest(skill=skill), self.assertRaises(ClientError) as raised:
@@ -302,26 +295,13 @@ class NativeSkillRequestTest(unittest.TestCase):
         self.assertEqual((result['sp_before'], result['sp_after']), (2, 1))
         publish.assert_called_once_with(backend, 'i', 'r', 8, 7, 1000, 1)
 
-    def test_single_preflight_mismatch_never_publishes(self):
-        backend = SimpleNamespace(name='beidou')
-        expected = ('i', 'r', 7, 2, 0, 8, 1, (3, 100, ()))
-        for changed in [('i', 'other', 7, 2, 0, 8, 1, (3, 100, ())),
-                        ('i', 'r', 7, 2, 0, 8, 1, (4, 100, ()) )]:
-            with (self.subTest(changed=changed),
-                  patch('beidou_pilot.skill_up.preflight_skill_up', return_value=changed),
-                  patch('beidou_pilot.skill_up._native_skill_request') as publish):
-                with self.assertRaises(ClientError) as raised:
-                    skill_up_once(backend, 1000, expected)
-                self.assertEqual(raised.exception.code, 'skill_state_changed')
-                publish.assert_not_called()
-
     def test_beginner_changes_before_publication_are_refused(self):
         backend = SimpleNamespace(name='beidou')
         baseline = ('i', 'r', 7, 2, 0, 8, 1, (3, 100, tuple([None] * 12)))
-        changed = list(baseline)
         for index, value in ((0, 'other'), (1, 'other'), (2, 8), (3, 1),
+                             (7, (4, 100, baseline[7][2])),
                              (7, (3, 100, ({'level': 1},) + tuple([None] * 11)))):
-            altered = changed.copy()
+            altered = list(baseline)
             altered[index] = value
             with (self.subTest(index=index),
                   patch('beidou_pilot.skill_up.preflight_skill_up', return_value=tuple(altered)),

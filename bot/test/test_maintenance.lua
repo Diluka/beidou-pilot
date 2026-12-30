@@ -43,8 +43,8 @@ local function action(worker, kind)
 end
 local function reply(handoff, result)
     result.map_id, result.scene_generation = game.world.map_id, game.world.scene_generation
-    local resume = {}
-    for k, v in pairs(handoff.resume) do resume[k]=v end
+    local resume = assert(load(require("lib.serialize")(handoff.resume), "@resume", "t", {}))()
+    game.shop = result.shop
     context.agent_resume = {character_id=42, previous_session=context.tick.script_id,
         operation=handoff.operation, result=result, resume=resume}
     local worker = init()
@@ -256,11 +256,11 @@ do
     assert(resume.window.operation.manifest==initial.operation.manifest and not w.handoff)
     w.job,w.pet_window=resume.job,resume.window
     local retry=action(w,"pet_wear_set")
-    local previous={kind="hunt",character_id=42,map_id=100,hp_floor=0.3}
+    local previous={kind="hunt",request_id="before-wear",character_id=42,map_id=100,hp_floor=0.3}
     retry.resume.previous=previous
     local rejected=reply(retry,{ok=false,status="rejected",reason="pet_wear_rejected",cause="inventory_focus_changed"})
     local deferred=maintenance.step(rejected,context)
-    assert(deferred.ok and deferred.previous==previous and not maintenance.step(rejected,context))
+    assert(deferred.ok and deferred.previous.request_id==previous.request_id and not maintenance.step(rejected,context))
     w=rejected
     local followup=assert(tick(63))
     assert(followup.kind=="start_wear")
@@ -280,7 +280,7 @@ do
     local equipped=reply(retry,{ok=true,status="equipped",character_id=42,pet_id=5000001,instance=4,
         completed=9,manifest=retry.operation.manifest})
     local done=maintenance.step(equipped,context)
-    assert(done.ok and done.status=="ready" and done.previous==previous,done.status)
+    assert(done.ok and done.status=="ready" and done.previous.request_id==previous.request_id,done.status)
     local hp=assert(maintenance.step(equipped,context))
     assert(hp.kind=="start_care" and hp.request.kind=="pet_hp" and hp.request.item_id==2000001)
     equipped.job={kind="potion",auto=true,request=hp.request}
@@ -407,18 +407,32 @@ status.control_released=true
 assert(maintenance.release(worker,context,sessions)==opened)
 local wake=assert(io.open(root,"rb")); assert(wake:read("*l")==context.tick.script_id); wake:close()
 assert(os.remove(root))
-local live = {open=true,npc_id=11,busy=false,buy_items={{item_id=2000001,unit_price=50,bundle_quantity=1}}}
-worker=reply(opened,{ok=true,shop=live})
-local bought=action(worker,"shop_buy")
-assert(bought.operation.item_id==2000001 and bought.operation.count==2 and bought.operation.unit_price==50)
-local unknown=reply(bought,{ok=true,shop=live})
-assert(maintenance.step(unknown,context).status=="wallet_unconfirmed")
-local missing=reply(bought,{ok=true,shop=live})
+local live = {status="ok",open=true,npc_id=11,busy=false,unavailable={},buy_tab_index=0,
+    window_ref="0x500:0xaa:0x0",window={instance_ref="0x500:0xaa:0x0"},
+    buy_items={{index=0,item_id=2000001,unit_price=50,raw_price=50,bundle_quantity=1}}}
+local function buy(w,slot,count,price)
+    local original,tx = game.player,nil
+    local row = game.inventory.items[slot]
+    game.player = {
+        shop_trade=function(op)
+            assert(not tx and op.kind=="shop_buy" and op.item_id==row.item_id and op.count==count and op.unit_price==price)
+            tx={input_action="shop_trade",input_item_id=op.item_id,feedback_session_id=context.tick.script_id,
+                dispatched=true,shop_quote=price}
+            return true
+        end,
+        status=function() return {slots={transaction=tx}} end,
+        stop=function(scope) assert(scope=="owned"); tx=nil end,
+    }
+    assert(not maintenance.step(w,context) and tx and not w.handoff)
+    row.quantity,game.character.mesos = row.quantity+count,game.character.mesos-price*count
+    assert(not maintenance.step(w,context) and not tx and not w.trade_fence)
+    game.player = original
+end
+local missing=reply(opened,{ok=true,shop=live})
 missing.catalog=nil
 assert(maintenance.step(missing,context).status=="supply_catalog_unavailable" and not missing.job)
-game.character.mesos=49900
-game.inventory.items[2].quantity=400
-worker=reply(bought,{ok=true,shop=live})
+worker=reply(opened,{ok=true,shop=live})
+buy(worker,2,2,50)
 settings({manage_restock="0"}) -- 已成交仍需对账和关店，不能补下另一单。
 local close=action(worker,"shop_close")
 assert(close.resume.batches==1)
@@ -617,7 +631,7 @@ opened=action(worker,"shop_open")
 assert(opened.resume.new_groups==7 and opened.resume.needs_groups)
 live.recharges={{item_id=2070000,slot=5,quantity=0,capacity=500,cost=157}}
 live.groups={{item_id=2070000,capacity=500,cost=500}}
-live.buy_items[#live.buy_items+1]={item_id=2030000,unit_price=400,bundle_quantity=1}
+live.buy_items[#live.buy_items+1]={index=1,item_id=2030000,unit_price=400,raw_price=400,bundle_quantity=1}
 worker=reply(opened,{ok=true,shop=live})
 local charge=action(worker,"shop_recharge")
 assert(charge.operation.slot==5 and charge.operation.quantity==0 and charge.operation.cost==157)
@@ -626,27 +640,23 @@ do
     -- 消费页被明确拒绝时不把窗口问题当成缺货；同店仍可买缺少的卷轴。
     for i=7,13 do game.inventory.items[i]={inventory_type=2,slot=i-1,item_id=2070000,quantity=500} end
     local refused=reply(charge,{ok=false,status="rejected",reason="shop_recharge_rejected",cause="tab_unknown",shop=live})
-    local next_order=action(refused,"shop_buy")
-    assert(next_order.operation.item_id==2030000 and next_order.resume.recharge_blocked=="tab_unknown")
-    local resumed=reply(next_order,{ok=true,shop=live})
-    assert(resumed.cycle.recharge_blocked=="tab_unknown")
+    buy(refused,1,1,400)
+    assert(refused.cycle.recharge_blocked=="tab_unknown")
     local other={map_id=200,npc_id=22,cost=1,reachable=true,recharge=true,items={}}
     local p=supply.plan(game,catalog,false)
-    assert(not require("lib.supply.trade").choose(resumed.cycle,p,{other}), "不得为了同一笔被拒的充值跨图换店")
+    assert(not require("lib.supply.trade").choose(refused.cycle,p,{other}), "不得为了同一笔被拒的充值跨图换店")
     for i=7,13 do game.inventory.items[i]=nil end
 end
-game.character.mesos,game.inventory.items[6].quantity=49843,500
+game.character.mesos,game.inventory.items[6].quantity,game.inventory.items[1].quantity=49843,500,19
 worker=reply(charge,{ok=true,shop=live})
-local refill=action(worker,"shop_buy")
-assert(refill.operation.item_id==2030000 and refill.operation.count==1)
-game.inventory.items[1].quantity,game.character.mesos=20,49443
-worker=reply(refill,{ok=true,shop=live})
+buy(worker,1,1,400)
 local group=action(worker,"shop_buy_group")
 assert(group.resume.new_groups==7 and group.operation.capacity==500 and group.operation.slot==nil)
 game.inventory.items[7]={inventory_type=2,slot=6,item_id=2070000,quantity=500}
 game.character.mesos=48943
 worker=reply(group,{ok=true,shop=live})
 assert(action(worker,"shop_buy_group").resume.new_groups==6)
+game.shop=nil
 local blocked=init()
 assert(maintenance.start(blocked,"move","dialog",200))
 game.dialog.dialog_open=true

@@ -279,7 +279,7 @@ function M.release(self, context, sessions)
     if not M.allowed(self) then
         if not self.live or self.job.kind ~= "supply" then return finish(self, context, "management_disabled") end
         -- 交易仍在等放键，尚无已派发收据。撤掉订单，只交接关闭本店。
-        self.job.tx, self.job.sale_proof, self.cycle.pending = nil, nil, nil
+        self.job.tx, self.cycle.pending = nil, nil
         action.operation = {kind = "shop_close", npc_id = self.job.npc}
     end
     if game.character.id ~= action.character_id then return finish(self, context, "handoff_scene_changed") end
@@ -311,7 +311,7 @@ function M.release(self, context, sessions)
     end
     if waiting then return end
     local kind = action.operation.kind
-    if kind == "shop_sell" or kind == "shop_sell_equipment" or kind == "shop_buy_equipment" then
+    if kind == "shop_buy_equipment" then
         local reason = commerce.stage(self, context, action.operation)
         if reason then return finish(self, context, reason) end
     elseif kind == "expand" or kind == "redeem" then
@@ -557,22 +557,18 @@ local function return_from_operation(self, context)
         job.target, job.npc, job.approached, job.no_teleport = nil, nil, nil, nil
         return
     end
-    if op.kind == "shop_sell" or op.kind == "shop_sell_equipment" or op.kind == "shop_buy_equipment" then
+    if op.kind == "shop_buy_equipment" then
         local reason = commerce.confirm(self, context, receipt)
         io_module.event(context, "agent/trade", {kind = op.kind, status = reason or result.status, item_id = op.item_id,
-            slot = op.slot or result.slot, count = op.count or 1, proceeds = result.proceeds, cost = op.unit_price})
+            slot = result.slot, count = 1, cost = op.unit_price})
         if reason then return reason end
-        -- 确认后证明已消费，数量和预算也已变化；不可沿用续启首拍的候选。
-        commerce.plan(self, context.game, self.stock, job)
-    elseif op.kind == "shop_buy" or op.kind == "shop_recharge" or op.kind == "shop_buy_group" then
-        if job.tx.groups_before then
-            job.tx.slots_before = {}
-            for slot, id, quantity in job.tx.groups_before:gmatch("(%d+):(%d+):(%d+);") do
-                job.tx.slots_before[tonumber(slot)] = {item_id = tonumber(id), quantity = tonumber(quantity)}
-            end
-            job.tx.groups_before = nil
-            self.cycle.character_id = job.tx.character_id
+    elseif op.kind == "shop_recharge" or op.kind == "shop_buy_group" then
+        job.tx.slots_before = {}
+        for slot, id, quantity in job.tx.groups_before:gmatch("(%d+):(%d+):(%d+);") do
+            job.tx.slots_before[tonumber(slot)] = {item_id = tonumber(id), quantity = tonumber(quantity)}
         end
+        job.tx.groups_before = nil
+        self.cycle.character_id = job.tx.character_id
         self.cycle.pending, job.tx = job.tx, nil
         if not result.ok then
             trade.reject(self.cycle, result.reason)
@@ -601,9 +597,7 @@ local function return_from_operation(self, context)
     self.live = result.shop
     if not self.live then return result.shop_error or "shop_unconfirmed" end
     job.shop_permission = nil -- 已经进店；每笔交易单独授权，不妨碍关店。
-    if context.game.player and context.game.player.shop_trade then
-        self.shop_identity = {character = receipt.character_id, map = result.map_id, scene = result.scene_generation}
-    end
+    self.shop_identity = {character = receipt.character_id, map = result.map_id, scene = result.scene_generation}
     local shop = op.kind == "shop_open" and selected_shop(self)
     if shop and shop.accepts and shop.accepts[1] then job.gear_checked = true end
 end
@@ -696,14 +690,11 @@ local function supply_step(self, context)
     self.report.supply = "shopping"
     local shop = selected_shop(self)
     if not shop then return finish(self, context, "shop_unconfirmed") end
-    local view = self.live
-    if self.shop_identity then
-        view = session.window(self, context)
-        if not view or view.busy then return finish(self, context, "shop_unconfirmed") end
-        observe(self, context, context.tick.time, view)
-        p = self.stock
-        if p.error then return finish(self, context, p.error) end
-    end
+    local view = session.window(self, context)
+    if not view or view.busy then return finish(self, context, "shop_unconfirmed") end
+    observe(self, context, context.tick.time, view)
+    p = self.stock
+    if p.error then return finish(self, context, p.error) end
     local op = commerce.order(self, shop, false)
     local tx = restock and not op and not job.close and trade.step(self.cycle, p, shop, view)
     if tx and tx.kind == "buy" then
@@ -711,14 +702,9 @@ local function supply_step(self, context)
             count = tx.count, unit_price = tx.cost // tx.count}
     end
     if op then
-        if self.shop_identity then
-            local reason = session.submit(self, context, op, view)
-            if reason then return finish(self, context, reason) end
-            return
-        end
-        -- 旧桥没有原生事务接口时，仍按原有单笔交接；任何已受理的交易都不回退。
-        if tx then job.tx = tx end
-        return handoff(self, context, op)
+        local reason = session.submit(self, context, op, view)
+        if reason then return finish(self, context, reason) end
+        return
     end
     if tx and (tx.kind == "recharge" or tx.kind == "buy_group") then
         -- 原生终态有节点上限且会把数字键转成字符串。只携带同类组的紧凑快照。

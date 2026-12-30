@@ -44,14 +44,13 @@ class NativeShopTests(unittest.TestCase):
         self.assertNotIn("backend.desktop", trade)
         self.assertIn("_native_trade_request", trade)
 
-    def test_native_adapter_requires_focus_and_restores_rejected_sell_list(self):
+    def test_native_adapter_checks_focus_and_proceeds_limit(self):
         source = (ROOT / "beidou-ijl15/ezorsia/AgentBridge.cpp").read_text()
         shop = source[source.index("bool NativeShopWindowMatches") : source.index("// Native AutoAp entry points")]
         self.assertIn("focused != request.window", shop)
         self.assertIn('reason = "shop_window_not_focused"', shop)
         self.assertIn("ExceedsProceedsLimit(request, quote)", shop)
         self.assertIn('reason = "shop_sell_proceeds_limit"', shop)
-        self.assertGreaterEqual(shop.count("restoreSellList();"), 9)
 
 
 if __name__ == "__main__":

@@ -548,7 +548,7 @@ class SupplySupervisorContract(unittest.TestCase):
         with patch.dict(os.environ, {"RUN_ID": "run-1"}):
             first = self.supervisor()
             parsed = SupplyRequest("session-1", "agent-operation", first.now_ms(), "run-1", "native-1", 7)
-            first._write_fence(parsed, "completed", "agent:bought", "shop_buy", "session-1")
+            first._write_fence(parsed, "completed", "agent:bought_group", "shop_buy_group", "session-1")
             (self.root / "state/maple-input.lease").write_text(
                 json.dumps(
                     {

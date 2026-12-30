@@ -17,7 +17,7 @@ from beidou_pilot.supply_supervisor import SupplyRequest, SupplySupervisor, Supp
 
 
 SESSION = "ab" * 16
-BUY = {"kind": "shop_buy", "npc_id": 123, "item_id": 2000001, "count": 4, "unit_price": 50}
+BUY_GROUP = {"kind": "shop_buy_group", "npc_id": 123, "item_id": 2330000, "cost": 600, "capacity": 800}
 
 
 class AgentOperationCase(unittest.TestCase):
@@ -37,8 +37,8 @@ class AgentOperationCase(unittest.TestCase):
             "character_id": 7,
             "map_id": 100,
             "scene_generation": 6,
-            "operation": BUY,
-            "resume": {"phase": "sales"},
+            "operation": BUY_GROUP,
+            "resume": {"kind": "supply", "npc": 123, "target": 100, "needs_groups": True},
         }
         self.controller = {
             "id": SESSION,
@@ -77,19 +77,19 @@ class AgentOperationCase(unittest.TestCase):
         self.response = {
             "ok": True,
             "data": {
-                "trade_result": True,
                 "completed": True,
-                "direction": "buy",
-                "shop_quote": 50,
-                "count": 4,
-                "item_id": 2000001,
+                "npc_id": 123,
+                "shop_quote": 600,
+                "count": 1,
+                "item_id": 2330000,
+                "capacity": 800,
                 "character_id": 7,
                 "run_id": "run",
                 "instance_id": "instance",
                 "scene_generation": 6,
-                "mesos_before": 500,
+                "mesos_before": 900,
                 "mesos_after": 300,
-                "quantity_after": 10,
+                "quantity_after": 800,
             },
         }
         self.actions = []
@@ -305,28 +305,24 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.wake.read_text(), "d" * 32 + "\n")
         self.assertFalse(result.exists())
 
-    def test_buy_and_resume_once_inside_lease(self):
+    def test_buy_group_and_resume_once_inside_lease(self):
         os.environ["BEIDOU_AGENT_RESUME"] = "outer"
         self.assertTrue(self.supervisor.poll_once())
         self.assertEqual(
             self.actions,
-            [["shop", "buy", "2000001", "--count", "4", "--expect-npc", "123", "--expect-unit-price", "50"]],
+            [["shop", "buy-group", "2330000", "--expect-npc", "123", "--capacity", "800", "--cost", "600"]],
         )
         (payload,) = self.resumes
         self.assertEqual(payload["previous_session"], SESSION)
         self.assertEqual(payload["character_id"], 7)
-        self.assertEqual(payload["operation"], BUY)
+        self.assertEqual(payload["operation"], BUY_GROUP)
         self.assertEqual(payload["resume"], self.handoff["resume"])
+        self.assertEqual(payload["result"]["status"], "bought_group")
         self.assertEqual(payload["result"]["mesos_after"], 300)
-        self.assertEqual(payload["result"]["quantity_after"], 10)
+        self.assertEqual(payload["result"]["quantity_after"], 800)
         self.assertEqual(
-            payload["result"]["shop"],
-            {
-                "open": True,
-                "npc_id": 123,
-                "busy": False,
-                "buy_items": [{"item_id": 2000001, "unit_price": 50, "bundle_quantity": 1}],
-            },
+            payload["result"]["shop"]["buy_items"],
+            [{"item_id": 2000001, "unit_price": 50, "bundle_quantity": 1}],
         )
         self.assertEqual(os.environ["BEIDOU_AGENT_RESUME"], "outer")
         self.assertFalse(self.supervisor.control_lease_path.exists())
@@ -338,6 +334,7 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(len(self.resumes), 1)
 
     def test_wait_for_native_terminal_and_return_open_quote(self):
+        self.handoff["resume"]["needs_groups"] = False
         self.controller["status"] = "running"
         self.assertFalse(poll(self.supervisor))
         self.assertEqual(self.actions, [])
@@ -381,7 +378,6 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.fence()["status"], "unknown")
 
     def configure_recharge(self):
-        self.handoff["resume"]["needs_groups"] = True
         self.handoff["operation"] = {
             "kind": "shop_recharge",
             "npc_id": 123,
@@ -393,7 +389,7 @@ class AgentOperationTest(AgentOperationCase):
         }
         self.shop["recharges"] = [{"item_id": 2070000, "slot": 8, "quantity": 300, "cost": 63, "capacity": 500}]
         self.response["data"].update(
-            npc_id=123, item_id=2070000, slot=7, quantity_before=0, quantity_after=500, mesos_after=343
+            item_id=2070000, slot=7, quantity_before=0, quantity_after=500, mesos_before=500, mesos_after=343
         )
 
     def test_zero_quantity_recharges_the_same_slot_and_reads_remaining_quotes(self):
@@ -463,7 +459,7 @@ class AgentOperationTest(AgentOperationCase):
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(reads, [0.1])
         self.assertFalse(self.actions or self.resumes or self.supervisor.control_lease_path.exists())
-        self.assertIn("shop_buy", str(self.log.write.call_args_list))
+        self.assertIn("shop_buy_group", str(self.log.write.call_args_list))
         self.assertIn("stale_bridge_state", str(self.log.write.call_args_list))
 
     def test_expired_after_wait_does_not_read_or_dispatch_again(self):
@@ -518,21 +514,6 @@ class AgentOperationTest(AgentOperationCase):
         self.assertTrue(poll(self.supervisor))
         self.assertIn("bridge_session_mismatch", str(self.log.write.call_args_list))
         self.assertFalse(self.actions or self.resumes)
-
-    def test_group_purchase_is_one_group_and_requires_full_capacity(self):
-        self.handoff["operation"] = {
-            "kind": "shop_buy_group",
-            "npc_id": 123,
-            "item_id": 2330000,
-            "cost": 600,
-            "capacity": 800,
-        }
-        self.response["data"].update(
-            npc_id=123, item_id=2330000, slot=5, count=1, capacity=800, shop_quote=600, mesos_before=900
-        )
-        self.assertTrue(poll(self.supervisor))
-        self.assertEqual(self.actions[0][:3], ["shop", "buy-group", "2330000"])
-        self.assertEqual(self.resumes[0]["result"]["status"], "bought_group")
 
     def test_close_wrong_npc_is_not_sent(self):
         self.handoff["operation"] = {"kind": "shop_close", "npc_id": 99}
@@ -917,7 +898,7 @@ class AgentOperationTest(AgentOperationCase):
         self.assertTrue(result["ok"])
         self.assertIn("shop_error", result)
         self.assertNotIn("shop", result)
-        self.assertEqual(result["quantity_after"], 10)
+        self.assertEqual(result["quantity_after"], 800)
 
     def test_failed_restart_does_not_reopen_the_transaction(self):
         def failed_start(args, timeout):
@@ -1092,9 +1073,8 @@ class AgentOperationTest(AgentOperationCase):
             (self.handoff, {"resume": {"goal": {"__truncated": True}}}),
             (self.handoff, {"resume": {"goal": "[depth limit]"}}),
             (self.handoff, {"done": False}),
-            (self.handoff, {"operation": {**BUY, "count": True}}),
-            (self.handoff, {"operation": {**BUY, "count": 1001}}),
-            (self.handoff, {"operation": {**BUY, "extra": "--unknown"}}),
+            (self.handoff, {"operation": {**BUY_GROUP, "cost": True}}),
+            (self.handoff, {"operation": {**BUY_GROUP, "extra": "--unknown"}}),
             (self.handoff, {"operation": {"kind": "sell"}}),
         ):
             with self.subTest(changes=changes), patch.dict(target, changes):
@@ -1147,7 +1127,7 @@ class AgentOperationTest(AgentOperationCase):
         (self.supervisor.bot_root / "events.jsonl").write_text(json.dumps(event))
         result, _ = self.supervisor._await_supply(request, timeout=0)
         self.assertEqual(result, "complete")
-        self.assertEqual(self.resumes[0]["result"]["status"], "bought")
+        self.assertEqual(self.resumes[0]["result"]["status"], "bought_group")
 
     def test_file_is_not_an_action_and_unknown_partition_never_dispatches(self):
         with patch.dict(os.environ):
