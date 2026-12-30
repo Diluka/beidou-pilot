@@ -366,7 +366,7 @@ test("日志最多保留一百轮且三十分钟清理，不改变五分钟的�
   assert.equal(log.view(undefined, "session-100").session, undefined);
 });
 
-test("AI SDK 只声明发言和四项只读查询，直接发言不追加请求；未填思考强度则省略", async t => {
+test("AI SDK 只声明发言和六项只读查询，直接发言不追加请求；未填思考强度则省略", async t => {
   const calls: { url?: string; auth?: string; body: Record<string, unknown> }[] = [];
   const server = http.createServer(async (req, res) => {
     let body = "";
