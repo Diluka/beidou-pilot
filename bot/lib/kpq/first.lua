@@ -206,13 +206,11 @@ function M.step(ctx, s, q)
     local asking = not q.is_leader and not s.goal
     -- 第一次整叠补券仍立即分余量。助攻途中宠物又捡到券时，不在战场上打断助攻反复丢物。
     local assisting = q.collected or q.is_leader
-    if not asking and q.coupons > (s.goal or 0) and (not assisting or c.on_ground and y >= 70) then
-        return share(ctx, s, q, vx)
-    end
+    local sharing = not asking and q.coupons > (s.goal or 0) and (not assisting or c.on_ground and y >= 70)
     local need = s.goal and q.coupons < s.goal
-    if s.goal and not need then q.collected = true end
+    if s.goal and q.coupons == s.goal then q.collected = true end
     if (q.returning or q.collected) and (asking or need) then return fail(p, "missing_coupons") end
-    q.phase = asking and "question" or q.returning and "return" or need and "collect" or "assist"
+    q.phase = sharing and "share_coupons" or asking and "question" or q.returning and "return" or need and "collect" or "assist"
 
     local bottom, assigned
     if need then
@@ -247,6 +245,12 @@ function M.step(ctx, s, q)
         p.move(s.side)
         p.jump(now < s.leap - 0.3)
         return
+    end
+    -- 挂绳时没有地面或速度读数，原地等待不会落地。沿用回程的离绳动作，落稳后再选槽。
+    if sharing then
+        s.grab = nil
+        if c.on_rope then return leap("right") end
+        return share(ctx, s, q, vx)
     end
     if asking or q.returning or bottom then
         s.grab = nil

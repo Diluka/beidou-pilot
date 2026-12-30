@@ -306,6 +306,27 @@ e.dispatched(15); e.stock(1, 29)
 assert(not e.step() and e.stopped and not e.q.collected)
 assert(not e.step() and e.q.collected and #e.drops == 1)
 
+-- 同局恢复实测：从 3/35 收到 33 张时正挂中绳，脚下没有地面和速度样本。
+-- 不应松开全部方向挂在原地，也不能在离绳前宣告已收齐或发起丢物。
+e = setup()
+assert(not e.page(questions[2][1]))
+e.stock(3, 33)
+e.c.x, e.c.y, e.c.on_ground, e.c.on_rope, e.c.physics = -437, -353, false, true, nil
+e.state.grab = true
+assert(not e.step() and e.dir == "right" and e.jump and not e.state.grab)
+assert(e.q.phase == "share_coupons" and not e.q.collected and #e.drops == 0)
+e.c.on_rope = false
+assert(not e.step(.2) and e.dir == "right" and not e.jump and not e.q.collected)
+assert(not e.step(.4) and not e.dir and #e.drops == 0)
+e.c.on_ground, e.c.physics, e.c.drop_gate_open = true, {velocity = {x = 0}}, false
+e.c.x, e.c.y = -286, 101
+assert(not e.step(2) and #e.drops == 0)
+e.c.drop_gate_open = true
+assert(not e.step() and #e.drops == 1 and e.drops[1].count == 1 and e.drops[1].ref == "next")
+e.dispatched(15); e.stock(3, 32)
+assert(not e.step() and e.stopped and not e.q.collected)
+assert(not e.step() and e.q.collected and #e.drops == 1)
+
 -- 跨栈时先确认整栈出包，再按最新槽位丢另一栈的一部分。
 e = setup()
 assert(not e.page(questions[1][1]))
