@@ -50,6 +50,8 @@ end
 -- 只认亲历的进场边沿。切换目标、主控重启或切换权限后仍在副本内，不重新取得控制权。
 function M.entered(ctx, state, world)
     if not world.ready or not world.map_id then return end
+    -- 会话停止、未获授权都不代表离场；切图缺读时保持上一张可信地图的限制。
+    state.kpq_inside = world.map_id >= first and world.map_id <= 103000805 or world.map_id == 103000890
     local was_city = state.kpq_city
     state.kpq_city = world.map_id == city
     if state.kpq or ctx.handoff_idle or not was_city or world.map_id ~= first then return end
@@ -57,6 +59,20 @@ function M.entered(ctx, state, world)
     if not actor or actor.id ~= state.condition.actor or not actor.hp or actor.hp <= 0 then return end
     local roster, party = identity(ctx)
     return roster and party.leader_id ~= actor.id and not disabled(ctx)
+end
+
+-- 副本内只跟随眼前的队友，不能因失去目标就跨图找人。
+function M.exit_reason(ctx, command)
+    if command.kind == "supply" or command.kind == "move" and command.move_kind == "map" then
+        return "kpq_exit_forbidden"
+    end
+    if command.kind == "follow" then
+        local scene = ctx.game.scene
+        for _, player in ipairs(scene and scene.players or {}) do
+            if player.name == command.target then return end
+        end
+        return "kpq_exit_forbidden"
+    end
 end
 
 local function report(ctx, value)
@@ -171,6 +187,12 @@ function M.step(ctx, state, read_source, session_id_for)
     else
         local status = ctx.tick.session_status(session.session_id)
         if not status then return "kpq_session_missing" end
+        -- 原版事务尚未释放时，运行时仍可能对外显示 running，不能再使用上次成功的进度或发言。
+        if not status.control_released and (status.reason == "script_failed" or status.status == "failed") then
+            report(ctx, {map_id = ctx.game.world.map_id, phase = "waiting_release",
+                reason = status.return_reason or status.reason or "kpq_session_failed"})
+            return
+        end
         if status.status ~= "running" and status.status ~= "starting" then
             if not status.control_released then return end
             -- 队长可能仍在领奖，城里没有通往奖励图的普通门户。只为本局原队友保留重逢窗口；

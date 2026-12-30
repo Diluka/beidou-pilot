@@ -84,6 +84,18 @@ local function fixture(id, map, counts, bot)
     return f
 end
 
+-- 玩家带队，自己已经换好证但队友离图。区分未到齐与缺读，只提示一次，不先扔到地上。
+do
+    local f = fixture(3, first, { [3] = 1 })
+    f.q.all, f.q.players[27], f.g.scene.players_complete = false, nil, false
+    assert(not f.tick() and #f.lines == 0)
+    f.g.scene.players_complete = true
+    assert(not f.tick() and not f.tick() and f.drops == 0 and #f.lines == 1)
+    assert(f.lines[1]:find("通行证") and not parse(f.lines[1]))
+    f.q.all, f.q.gathered[27] = true, 1
+    f.send()
+end
+
 -- 玩家带队：不读队长背包；靠近并稳住才交，按发言者逐个放行。
 do
     local f = fixture(27, first, { [3] = 1, [27] = 1, [52] = 1 })

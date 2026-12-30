@@ -224,7 +224,7 @@ flows:
       - {id: due, kind: decision, name: 本日是否有待处理的奖励？, summary: 优先签到，再按上次菜单的累计时长估算下一档。}
       - {id: ready, kind: decision, name: 现在可以交接吗？, summary: 角色存活，职业操作已让出控制，对话和商店空闲。}
       - {id: wait, kind: outcome, name: 正常运行，稍后再判断, summary: 跨日重新判断，未到时间不反复打开菜单。}
-      - {id: claim, kind: decision, name: 保存目标、放键后领取一次, summary: 在线奖励入口或选档被拒时收起原页，不重放领取。, notes: 只清理本次仍聚焦的同一页。发奖清单仍在时只重试关窗，分开记录关窗与领取结果。结果页无法确认关闭时，不把未完成的到账核验记作成功。, concept: world-interaction.quick-service}
+      - {id: claim, kind: decision, name: 保存目标、放键后领取一次, summary: 在线奖励入口或选档被拒时收起原页，不重放领取。, notes: 只清理本次仍聚焦的同一页。发奖清单和核对到账后打开的已领菜单若仍在，只重试关窗，分开记录关窗与领取结果。结果页无法确认关闭时，不把未完成的到账核验记作成功。, concept: world-interaction.quick-service}
       - {id: finish, kind: action, name: 本日不再请求该项, summary: 分开标明已领和未确认，未知不能记作成功或自动重发。, notes: 交接跨日时，如果实际发放可能发生在新的一天，只保留本项的未知状态，不继承旧日时长或其他奖励。}
       - {id: later, kind: action, name: 按条件推迟领取, summary: 时长不足按菜单安排下一次，空间不足留待后续检查。}
       - {id: resume, kind: decision, name: 可以安全续启主控吗, summary: 跨长帧只复查状态，核对原运行、角色、场景、交接终态与放键。, notes: 启动已提交或不明时不重复启动，更不重领。限时主控只用剩余时间。}

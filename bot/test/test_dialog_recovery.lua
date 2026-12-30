@@ -205,4 +205,36 @@ step(167); step(168)
 assert(attempts[#attempts].id == 9000040 and attempts[#attempts].address == "0x104")
 game.dialog = closed
 assert(step(169).target == "Alice")
+
+-- 领奖后续启恰好读到旧换装收据：核对已领的列表残留，关窗和跟随不能互相等。
+do
+    local before = #attempts
+    local fp = ("a"):rep(32)
+    write("equipment.receipt.lua", require("lib.serialize")({character_id = 10, scene_generation = 1,
+        slot = 1, destination_slot = -11, fingerprint = fp, item_id = 1452000,
+        object_ref = "eq1|old|run|10|1|1|1|" .. fp .. "|abc"}))
+    state = manager.new()
+    ctx.state = {bot_root = root}
+    step(170)
+    state.maintenance.gear.state = require("lib.equipment").new(root)
+    local pending = assert(state.maintenance.gear.state.pending)
+    assert(not pending.started)
+    game.dialog = dialog("0x105")
+    game.dialog.lines = {"已领【30分钟】在线奖励"}
+    state.rewards.check_window = {map = game.world.map_id, generation = game.world.scene_generation}
+    command("after-reward", "follow", "Alice")
+    assert(step(171).kind == "maintenance" and state.rewards.window_blocked)
+    assert(state.active_request and state.active_request.request_id == "after-reward")
+    step(172)
+    assert(#attempts == before + 1 and attempts[#attempts].address == "0x105")
+    assert(state.maintenance.gear.state.pending == pending)
+    game.dialog = closed
+    assert(step(173).target == "Alice" and not state.rewards.window_blocked)
+    -- 当前会话真正发起的换装仍持有事务，不能抢关。
+    game.dialog = dialog("0x106")
+    pending.started = 174
+    state.maintenance.gear.state.pending = pending
+    recovery.step(ctx, state, game.world)
+    assert(not state.recovery and #attempts == before + 1)
+end
 print("dialog recovery tests passed")

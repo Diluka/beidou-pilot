@@ -161,6 +161,12 @@ commands = {{kind = "follow", id = "follow2", _ok = true, target = "队友"}}
 tick(); tick()
 assert(not state.kpq and state.active_request.target == "队友" and sessions[id].status == "cancelled")
 id = assert(enter())
+-- 留守限制不撤销本局过门、领奖或内拉退场的授权。
+for _, map in ipairs({103000801, 103000804, 103000805, 103000890}) do
+    w.map_id, w.scene_generation = map, w.scene_generation + 1
+    tick()
+    assert(state.kpq.session.session_id == id and facts["agent.kpq"].value.worker == id)
+end
 w.map_id = 103000000
 local teammate = table.remove(scene.players, 1)
 sessions[id].status, sessions[id].return_reason = "completed", "home"
@@ -287,4 +293,113 @@ tick()
 ctx.tick.time = ctx.tick.time + 11
 tick()
 assert(not state.kpq and ctx.state.kpq.reason == "kpq_member_not_ready")
-print("KPQ manager: admission, interruption, party change, resume and explicit signup passed")
+
+-- 有钱、缺药、具备商店资料：真实维护逻辑在城里应启动补给，仍在副本则不能接管。
+ctx.agent_maintenance = true
+c.party.leader_id, c.status, c.mesos_checksum_valid = 71, "ok", true
+ctx.game.inventory.capacities, ctx.game.inventory.equipped = {["2"] = 24}, {}
+require("lib.agent.supply_catalog").read = function()
+    return {shops = {{map_id = 260000000, npc_id = 11, items = {2000001, 2000003, 2030000}}}, items = {
+        {item_id = 2000001, req_level = 0, stack_max = 100, recovery = {hp = 100, mp = 0, hpR = 0, mpR = 0}},
+        {item_id = 2000003, req_level = 0, stack_max = 100, recovery = {hp = 0, mp = 50, hpR = 0, mpR = 0}},
+        {item_id = 2030000, stack_max = 100},
+    }}
+end
+local function restart()
+    state, ctx.state = manager.new(), {bot_root = ctx.state.bot_root}
+end
+local function stay_inside()
+    ctx.tick.time = ctx.tick.time + 2
+    tick()
+    assert(not state.kpq and not state.maintenance.job and not state.maintenance.handoff, "仍在副本，不得启动补给")
+    assert(facts["agent.goal.request"].value.kind == "maintenance", "不得启动待机避险或旧路线")
+end
+local whisper, changed
+ctx.chat.info = function() return {channel = 2} end
+ctx.chat.whisper = function(_, text) whisper = text; return true end
+ctx.chat.change_channel = function(channel) changed = channel; return true end
+restart()
+c.mesos = 0
+id = assert(enter())
+message("队长", "#频道 2")
+assert(whisper == "已在频道 2")
+message("队长", "#频道 3")
+assert(not changed and whisper:find("副本"))
+message("队长", "#补给")
+assert(state.kpq and whisper:find("补给未完成") and whisper:find("副本"))
+commands = {{kind = "follow", id = "absent", _ok = true, target = "外人"}}
+tick()
+assert(state.kpq and replies.absent._reason == "kpq_exit_forbidden")
+chat = {{channel = "party", sender = "队长", text = "#停止", created_ms = 3000, id = "stop3"}}
+commands = {
+    {kind = "supply", id = "stock", _ok = true, created_ms = 3001},
+    {kind = "move", move_kind = "map", target = "260000000", id = "away", _ok = true, created_ms = 3002},
+}
+stay_inside()
+assert(sessions[id].status == "cancelled" and ctx.state.kpq.reason == "cancelled")
+assert(replies.stock._reason == "kpq_exit_forbidden" and replies.away._reason == "kpq_exit_forbidden")
+c.mesos = 50000
+stay_inside()
+commands = {{kind = "follow", id = "here", _ok = true, target = "队友"}}
+tick()
+assert(replies.here._ok and facts["agent.goal.request"].value.kind == "follow")
+local absent = table.remove(scene.players, 1)
+stay_inside(); stay_inside()
+assert(not state.follow and state.follow_report.reason == "kpq_exit_forbidden")
+table.insert(scene.players, 1, absent)
+
+restart()
+c.mesos, w.map_id = 50000, 103000800
+stay_inside()
+for _, map in ipairs({103000801, 103000802, 103000803, 103000804, 103000805, 103000890}) do
+    w.map_id, w.scene_generation = map, w.scene_generation + 1
+    stay_inside()
+end
+w.ready, w.map_id = false, 103000000
+stay_inside()
+w.ready, w.map_id = true, nil
+stay_inside()
+w.ready, w.map_id = true, 103000000
+message("队长", "#频道 3")
+assert(changed == 3)
+assert(state.maintenance.job.kind == "supply" and state.maintenance.job.auto)
+-- 补给已在城内启动，此时直接进场不能继承旧的跨图任务。
+w.map_id, w.scene_generation = 103000800, w.scene_generation + 1
+stay_inside()
+
+restart()
+c.mesos = 0
+id = assert(enter())
+c.mesos = 50000
+session = sessions[id]
+session.accepted_return_reason = {map_id = w.map_id, phase = "collect", coupons = 12}
+tick()
+assert(ctx.state.kpq.phase == "collect")
+session.reason, session.return_reason, session.control_released = "script_failed", "coupon_drop_unconfirmed", false
+session.accepted_return_reason.say, session.accepted_return_reason.number = notice, 2
+local before = #sent
+tick(); tick()
+assert(ctx.state.kpq.phase == "waiting_release" and ctx.state.kpq.reason == "coupon_drop_unconfirmed")
+assert(state.kpq.session.session_id == id and session.status == "running" and #sent == before)
+session.status = "failed"
+tick()
+assert(state.kpq and ctx.state.kpq.phase == "waiting_release")
+session.control_released = true
+tick()
+assert(not state.kpq and ctx.state.kpq.phase == "stopped" and ctx.state.kpq.reason == "coupon_drop_unconfirmed")
+stay_inside()
+w.map_id = 103000000
+tick()
+assert(state.maintenance.job.kind == "supply" and state.maintenance.job.auto)
+
+-- 未获副本托管权限也可以使用背包中的药，不得为买药离场。
+restart()
+blocked, c.mesos = "quest", 0
+assert(not enter())
+blocked, c.mesos, c.hp = nil, 50000, 10
+ctx.game.inventory.items = {{inventory_type = 2, item_id = 2000001, slot = 1, quantity = 2}}
+local used
+ctx.game.player.use_item = function(item) used = item; return true end
+stay_inside()
+assert(used == 2000001)
+print("KPQ manager: admission, interruption, party change, resume, explicit signup and map guard passed")

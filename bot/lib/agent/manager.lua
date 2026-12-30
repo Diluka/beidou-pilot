@@ -950,6 +950,7 @@ local function poll_commands(context, state, now)
         if command._ok and not invalid and command.kind == "kpq" then
             invalid = kpq.signup(context, state)
         end
+        if command._ok and not invalid and state.kpq_inside then invalid = kpq.exit_reason(context, command) end
         if not command._ok then
             if not command._skip_receipt then receipts.offer(context, command) end
         elseif invalid then
@@ -1027,7 +1028,7 @@ local function publish_active_request(context, state)
     if state.rewards.window_blocked or state.recovery or state.kpq then
         request = {kind = "maintenance"}
     elseif not request then
-        request = refuge and not (worker and worker.job)
+        request = refuge and not state.kpq_inside and not (worker and worker.job)
             and {kind = "idle", epoch = state.idle_epoch or context.tick.script_id} or {kind = "maintenance"}
     end
     if request.kind == "follow" then request = state.follow.leg or {kind = "maintenance"} end
@@ -1246,6 +1247,18 @@ function M.step(context, state)
         kpq.begin(context, state, previous, false)
         status = nil
     end
+    -- 未接管也要撤下场外路线。先处理旧任务，再照常收件，允许停止或换成本图目标。
+    if state.kpq_inside then
+        state.profession.refuge, state.profession.landing = nil, nil
+        if worker and worker.feeding then maintenance.cancel_feed(worker, context) end
+        if worker and worker.job then
+            cancel_active(context, state, "kpq_exit_forbidden")
+        elseif state.follow and (state.follow.leg and state.follow.leg.target_kind == "crossing"
+            or kpq.exit_reason(context, state.active_request)) then
+            chat.follow_failed(context, state.active_request, "kpq_exit_forbidden")
+            cancel_active(context, state, "kpq_exit_forbidden")
+        end
+    end
     dialog_recovery.step(context, state, world)
     -- 先结算已有狩猎，再落盘目标。下一次主控回调可能在数十秒以后。
     if state.active_request and state.active_request.kind == "hunt" then
@@ -1323,7 +1336,8 @@ function M.step(context, state)
         sampling.step(context, state, world, true)
         return true
     end
-    if state.follow and worker and not idle and not state.profession.refuge
+    local autonomous = not idle and not state.kpq_inside
+    if state.follow and worker and autonomous and not state.profession.refuge
         and not (state.follow.leg and state.follow.leg.target_kind == "crossing") then
         handle_maintenance(context, state, maintenance.follow_pet(worker, context, state.active_request, world))
     end
@@ -1343,7 +1357,7 @@ function M.step(context, state)
         end
     end
     local caring = not (worker and maintenance.trading(worker)) and condition.step(plan, context, state, world)
-    if not caring and state.return_hunt and world.ready then
+    if not state.kpq_inside and not caring and state.return_hunt and world.ready then
         local previous = state.return_hunt
         state.return_hunt = nil
         if actor and actor.id == previous.character_id and actor.hp and actor.max_hp
@@ -1360,11 +1374,11 @@ function M.step(context, state)
     local paused, handoff = caring
     local crossing = state.follow and (state.follow.trip ~= nil or state.follow.leg and state.follow.leg.target_kind == "crossing")
     -- 故障会话保留安全保护与新指令，不让自主任务再次交出控制权。
-    if not idle and not paused and not crossing
+    if autonomous and not paused and not crossing
         and not (worker and (worker.job or worker.feeding or worker.gear.state.pending or worker.gear.anchor)) then
         paused, handoff = growth.step(context, state, world)
     end
-    if worker and (not idle or worker.job) and not paused and not state.profession.refuge then
+    if worker and (autonomous or worker.job) and not paused and not state.profession.refuge then
         local child = worker.child
         local busy = crossing or (state.active_request and state.active_request.kind ~= "hunt"
             and state.active_request.kind ~= "follow" and state.active_request.mode ~= "area_continuous")
@@ -1383,7 +1397,8 @@ function M.step(context, state)
         end
     end
     local service = "advance"
-    if not paused and not crossing and not state.profession.refuge and not (worker and (worker.job or worker.feeding)) then
+    if not state.kpq_inside and not paused and not crossing and not state.profession.refuge
+        and not (worker and (worker.job or worker.feeding)) then
         paused, handoff = rewards.step(context, state, world)
         service = "reward"
     end
