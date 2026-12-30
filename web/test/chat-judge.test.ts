@@ -18,8 +18,9 @@ test("裁判可用独立模型与思考档位，替换地址时不得把导演�
 });
 
 test("一轮多人共用一次盲评，输入按发言顺序且不含场景标签、答案、导演提示或草稿", { timeout: 10000 }, async t => {
-  const requests: { model: string; messages: { role: string; content: string }[]; tools: { function: { name: string } }[] }[] = [];
-  const marks = { facts: 2, roles: 2, context: 2, intent: 2, style: 2 };
+  const requests: { model: string; messages: { role: string; content: string }[];
+    tools: { function: { name: string; parameters: { properties: Record<string, { enum?: number[] }> } } }[] }[] = [];
+  const marks = { facts: 10, roles: 10, context: 10, intent: 10, style: 10 };
   const rating = { ...marks, reason: "按顺序回应，符合各自身份。" };
   let grades: unknown[] = [rating];
   const server = http.createServer(async (req, res) => {
@@ -65,6 +66,9 @@ test("一轮多人共用一次盲评，输入按发言顺序且不含场景标�
   const first = requests[0];
   assert.equal(first.model, "reviewer");
   assert.deepEqual(first.tools.map(t => t.function.name), ["grade"]);
+  for (const key of Object.keys(marks)) {
+    assert.deepEqual(first.tools[0].function.parameters.properties[key].enum, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  }
   assert.deepEqual(first.messages.map(m => m.role), ["system", "user"]);
   assert.doesNotMatch(JSON.stringify(first), /未发出的草稿|隐藏|director-only/);
   assert.doesNotMatch(first.messages[0].content, /甲|乙|蓝药|还有多少/);
@@ -83,13 +87,21 @@ test("一轮多人共用一次盲评，输入按发言顺序且不含场景标�
   assert.deepEqual(JSON.parse(requests[1].messages[1].content).replies, []);
   assert.deepEqual(await judge({ ...turn, status: "timeout" }, []), { status: "director_failed" });
   assert.equal(requests.length, 2);
-  grades = [{ ...rating, intent: 1, style: 1 }];
+  grades = [{ ...rating, roles: 4 }];
+  const severe = await judge(turn, replies);
+  assert.ok(severe.status === "graded" && severe.score === 8.8 && !severe.pass);
+  grades = [{ ...rating, roles: 9, context: 8, intent: 5, style: 8 }];
   const eight = await judge(turn, replies);
   assert.ok(eight.status === "graded" && eight.score === 8 && eight.pass);
-  grades = [{ ...rating, intent: 1, style: 1, context: 1 }];
-  const seven = await judge(turn, replies);
-  assert.ok(seven.status === "graded" && seven.score === 7 && !seven.pass);
-  for (grades of [[{ ...rating, roles: 3 }], [{ ...rating, style: "2" }], [{ ...rating, intent: 1.5 }],
+  grades = [{ ...rating, roles: 9, context: 8, intent: 5, style: 7 }];
+  const below = await judge(turn, replies);
+  assert.ok(below.status === "graded" && below.score === 7.8 && !below.pass);
+  const summary = summarizeJudgments([eight, below]);
+  assert.ok(summary && "pass" in summary);
+  assert.equal(summary.mean, 7.9);
+  assert.equal(summary.byAxis.style, 7.5);
+  assert.equal(summary.pass.hits, 1);
+  for (grades of [[{ ...rating, roles: -1 }], [{ ...rating, facts: 11 }], [{ ...rating, style: "9" }], [{ ...rating, intent: 1.5 }],
     [{ ...rating, reason: " " }], [marks], [{ ...rating, pass: true }], [rating, rating]]) {
     assert.equal((await judge(turn, replies)).status, "invalid_grade");
   }
@@ -100,7 +112,7 @@ test("一轮多人共用一次盲评，输入按发言顺序且不含场景标�
 });
 
 test("按有效评分计算区间，缺失不能变成低分或肯定达标", () => {
-  const good: Judgment = { status: "graded", marks: { facts: 2, roles: 2, context: 2, intent: 2, style: 2 },
+  const good: Judgment = { status: "graded", marks: { facts: 10, roles: 10, context: 10, intent: 10, style: 10 },
     reason: "有依据", score: 10, pass: true };
   const samples = Array.from({ length: 24 }, () => good);
   assert.equal(summarizeJudgments([]), undefined);
