@@ -869,12 +869,11 @@ def _trade(
                 and isinstance(slot_entries[0]["quantity"], int)
             ):
                 slot_quantity_after = slot_entries[0]["quantity"]
-            slot_confirmed = slot_quantity_after == cast(int, slot_quantity_before) - count
-            slot_cleared = not slot_entries if whole_sale else inventory_type != 1 or slot_quantity_after == 0
+            slot_cleared = not slot_entries
+            remaining = cast(int, slot_quantity_before) - count
+            slot_confirmed = slot_quantity_after == remaining and (remaining > 0 or slot_cleared)
         money_confirmed = money_after == expected_money
-        postcondition_confirmed = (
-            quantity_after == expected_quantity and money_confirmed and slot_confirmed and slot_cleared
-        )
+        postcondition_confirmed = quantity_after == expected_quantity and money_confirmed and slot_confirmed
         if postcondition_confirmed or time.monotonic() >= deadline:
             break
         time.sleep(0.1)

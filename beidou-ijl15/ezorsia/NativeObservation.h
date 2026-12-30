@@ -49,6 +49,7 @@ void Players(std::vector<MapleControl::OtherPlayer>& output);
 void Npcs(std::vector<MapleControl::Npc>& output);
 Value Inventory();
 Value EquipmentBodySlots(std::uint32_t character, std::uint32_t identifier);
+std::int64_t EquipmentJobMask(std::uint32_t identifier);
 void BindInventoryContext(const MapleControl::State& state, const std::string& run, const std::string& dataRoot);
 std::string DropReference(const MapleControl::Item& item);
 bool DropAllowed(const std::string& dataRoot, const MapleControl::Item& item);

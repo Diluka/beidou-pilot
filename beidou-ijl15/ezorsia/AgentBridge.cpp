@@ -486,9 +486,9 @@ const char* NativeShopFingerprintMismatch() {
 }
 
 bool NativeShopEquipmentGuardMatches(const BeiDouBridge::NativeShopAction::Request& request, std::uint32_t character,
-                                     const char*& reason) {
+                                     const MapleControl::Character& actor, const char*& reason) {
     using namespace BeiDouBridge::NativeShopAction;
-    const auto capture = [character](std::int32_t slot, std::uint32_t& itemId, std::string& fingerprint) {
+    const auto capture = [&](std::int32_t slot, std::uint32_t& itemId, std::string& fingerprint) {
         std::uint32_t pointerAddress = 0;
         if (slot > 0) {
             std::uint32_t array = 0;
@@ -519,6 +519,9 @@ bool NativeShopEquipmentGuardMatches(const BeiDouBridge::NativeShopAction::Reque
                    && copied == size;
         };
         if (!BeiDouBridge::NativeEquipment::Capture(object, itemId, read, instance)) return false;
+        if (request.incompatible
+            && !IncompatibleEquipment(actor, instance, NativeObservation::EquipmentJobMask(itemId)))
+            return false;
         std::uint32_t verifyObject = 0;
         std::uint32_t verifyTable = 0;
         std::uint32_t verifyItem = 0;
@@ -3393,7 +3396,7 @@ bool DispatchNativeShop(const BeiDouBridge::NativeShopAction::Request& request, 
         return false;
     }
     if (resident && !TickShopMatches(request, state, native, reason)) return false;
-    if (!NativeShopEquipmentGuardMatches(request, native.stats, reason)) return false;
+    if (!NativeShopEquipmentGuardMatches(request, native.stats, state.character, reason)) return false;
     std::uint32_t restoreSellTab = UINT32_MAX;
     NativeDispatchScope lane(nativeShopLaneBusy);
     if (!NativeShopWindowMatches(request, reason, quote, restoreSellTab, resident)) return false;

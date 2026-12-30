@@ -136,12 +136,12 @@ do
     assert(g.character.mesos==849 and w.stock.complete and not w.trade_fence and w.stock.roles.ammo.have==8000)
 end
 
-do
+for _, rejection in ipairs({"shop_sell_proceeds_limit", "shop_sell_item_changed"}) do
     local w,ctx,orders,step,dispatch=fixture()
     ctx.game.character.mesos=0
     assert(not step() and orders[1].slot==2)
     local slot=dispatch(0)
-    slot.effect,slot.dispatched,slot.reason="rejected",false,"shop_sell_proceeds_limit"
+    slot.effect,slot.dispatched,slot.reason="rejected",false,rejection
     assert(not step() and not w.trade_fence and not w.job.sold)
     assert(not step() and orders[2].slot==3)
     dispatch(0)
@@ -189,6 +189,11 @@ for _,change in ipairs({"window","actor","scene","quantity","wallet","cancel","p
     local restart=maintenance.new(ctx)
     restart.catalog=w.catalog
     restart.pet.done=true
+    ctx.game.shop=nil
+    ctx.game.character.hp=100
+    ctx.game.inventory.items[1].quantity=1
+    assert(not maintenance.step(restart,ctx,nil,false,true) and restart.stock.low,
+        "未决交易不能触发自动补给而打断正在进行的目标")
     assert(restart.trade_error=="trade_unconfirmed" and maintenance.start(restart,"supply","again"))
     assert(maintenance.step(restart,ctx).status=="trade_unconfirmed" and #orders==1)
 end

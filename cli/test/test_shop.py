@@ -650,6 +650,31 @@ class ShopNativeContract(unittest.TestCase):
         self.assertEqual(3, result["slot_quantity_before"])
         self.assertEqual(1, result["slot_quantity_after"])
         self.assertTrue(result["slot_quantity_changed"])
+        self.assertTrue(result["completed"])
+        self.assertFalse(result["slot_cleared"])
+
+    def test_sell_last_item_requires_empty_slot_even_at_zero_price(self) -> None:
+        for remaining in ([], [{"item_id": 2101001, "slot": 4, "quantity": 0}]):
+            backend = FakeBackend(snapshot(), item_id=2101001, quantity=1, mesos=1000, slot=4)
+
+            def dispatch(*_args):
+                backend.inventory = {"items": remaining}
+                return {**IDENTITY, "quote": 0}
+
+            with (
+                self.subTest(remaining=remaining),
+                patch.object(shop.time, "monotonic", side_effect=itertools.count(0, 0.5)),
+                patch.object(shop.time, "sleep"),
+                patch.object(shop, "_native_trade_request", side_effect=dispatch) as native,
+            ):
+                if remaining:
+                    with self.assertRaises(shop.ClientError) as raised:
+                        shop.sell(backend, 2101001, 1, 4)
+                    self.assertEqual("shop_trade_not_confirmed", raised.exception.code)
+                else:
+                    result = shop.sell(backend, 2101001, 1, 4)
+                    self.assertTrue(result["completed"] and result["slot_cleared"])
+                native.assert_called_once()
 
     def test_sell_does_not_accept_a_different_stack_decreasing(self) -> None:
         backend = FakeBackend(snapshot(), item_id=4000000, quantity=3, mesos=1000, slot=1)

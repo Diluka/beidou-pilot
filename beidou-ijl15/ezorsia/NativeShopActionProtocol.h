@@ -3,6 +3,8 @@
 
 #include "Contract.h"
 #include "LoginActionProtocol.h"
+#include "NativeEquipment.h"
+#include "NativeSkillUpProtocol.h"
 
 #include <cstdint>
 #include <limits>
@@ -36,6 +38,7 @@ struct Request {
     std::int32_t dominatorSlot = 0;
     std::string dominatorFingerprint;
     std::uint64_t deadlineMs = 0;
+    bool incompatible = false; // Tick-only; never inferred from a missing dominator in a CLI request.
 
     bool EquipmentGuarded() const { return !subjectFingerprint.empty(); }
 };
@@ -64,11 +67,19 @@ inline bool ValidFingerprint(const std::string& fingerprint) {
 inline bool ValidEquipmentGuard(const Request& request) {
     const bool subject = !request.subjectFingerprint.empty();
     const bool dominator = request.dominatorSlot != 0 || !request.dominatorFingerprint.empty();
-    if (!subject && !dominator) return true;
-    return subject && dominator && request.direction == Direction::Sell && request.item / 1000000 == 1
-           && request.count == 1 && request.target > 0 && request.target <= 0x7fff
-           && ValidFingerprint(request.subjectFingerprint) && request.dominatorSlot >= -51 && request.dominatorSlot < 0
-           && ValidFingerprint(request.dominatorFingerprint);
+    if (!subject && !dominator) return !request.incompatible;
+    if (request.direction != Direction::Sell || request.item / 1000000 != 1 || request.count != 1 || !request.target
+        || request.target > 0x7fff || !ValidFingerprint(request.subjectFingerprint))
+        return false;
+    if (request.incompatible) return !dominator;
+    return request.dominatorSlot >= -51 && request.dominatorSlot < 0 && ValidFingerprint(request.dominatorFingerprint);
+}
+
+inline bool IncompatibleEquipment(const MapleControl::Character& actor, const NativeEquipment::Instance& item,
+                                  std::int64_t jobMask) {
+    const auto job = actor.values[1];
+    return actor.known[1] && NativeSkillUp::OrdinaryJob(job) && item.Ordinary() && item.upgradeCount == 0 && jobMask > 0
+           && jobMask <= 31 && (jobMask & (1u << (job / 100 - 1))) == 0;
 }
 
 // Decode only the exact opaque identity emitted by ObserveUi::CaptureWindow.
@@ -81,8 +92,9 @@ inline bool TickRequest(const MapleControl::Action& action, Request& request) {
     if (trade.npc == 0 || trade.count == 0 || trade.count > 1000 || trade.price == 0 || group == 207 || group == 233)
         return false;
     if (trade.selling) {
-        if ((bag != 1 && bag != 2 && bag != 4) || trade.target == 0 || trade.target > 0x7fff || trade.buyTab != 0
-            || (bag == 1 && trade.subjectFingerprint.empty()))
+        const bool chair = group == 301 && trade.count == 1;
+        if ((bag != 1 && bag != 2 && bag != 4 && !chair) || trade.target == 0 || trade.target > 0x7fff
+            || trade.buyTab != 0 || (bag == 1 && trade.subjectFingerprint.empty()))
             return false;
     } else if (bag != 2 || trade.price > INT32_MAX || trade.buyTab > 1 || trade.target >= 4096) {
         return false;
@@ -106,6 +118,7 @@ inline bool TickRequest(const MapleControl::Action& action, Request& request) {
     request.subjectFingerprint = trade.subjectFingerprint;
     request.dominatorSlot = trade.dominatorSlot;
     request.dominatorFingerprint = trade.dominatorFingerprint;
+    request.incompatible = trade.incompatible;
     return ValidEquipmentGuard(request);
 }
 
@@ -138,6 +151,8 @@ template <class Capture> EquipmentGuardResult MatchEquipmentGuard(const Request&
     if (!capture(static_cast<std::int32_t>(request.target), item, fingerprint) || item != request.item
         || fingerprint != request.subjectFingerprint)
         return EquipmentGuardResult::SubjectChanged;
+    // For a job mismatch the subject capture itself must verify the live job and instance, not a body slot.
+    if (request.incompatible) return EquipmentGuardResult::Match;
     if (!capture(request.dominatorSlot, item, fingerprint) || fingerprint != request.dominatorFingerprint)
         return EquipmentGuardResult::DominatorChanged;
     return EquipmentGuardResult::Match;

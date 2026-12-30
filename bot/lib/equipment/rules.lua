@@ -1,4 +1,5 @@
 -- 装备、清包与购置共用同一套穿戴和比较规则。计划不保留原生只读代理。
+local adventurer_jobs = require("lib.profession.skill_templates").adventurer_jobs
 local M = {}
 local stats = {
     "strength", "dexterity", "intelligence", "luck", "max_hp", "max_mp", "weapon_attack", "magic_attack",
@@ -162,7 +163,14 @@ function M.plan(state, game, expected_ref)
     -- 按正槽升序处理，内容等价的副本只选最小槽。V17 背包数组至多 256 格。
     for slot = 1, plan.last_slot do
         local item = plan.bag[slot]
-        if item and wearable(plan, item) then
+        -- 已转职的冒险家不会跨职业系。不能把等级、四维、人气或空槽不符当作职业不符。
+        if item and plan.mask and adventurer_jobs[game.character.job] and item.requirements.job > 0
+            and item.requirements.job <= 31 and item.requirements.job & plan.mask == 0
+            and item.upgrade_count == 0 and not state.proofs[item.fingerprint] then
+            plan.sales[slot] = { item_id = item.item_id, slot = slot, quantity = 1, incompatible = true,
+                subject_fingerprint = item.fingerprint, requirements = item.requirements }
+            plan.protected = plan.protected - 1
+        elseif item and wearable(plan, item) then
             item.wearable = true
             local current = plan.equipped[item.destination_slot]
             local usable = current and wearable(plan, current)

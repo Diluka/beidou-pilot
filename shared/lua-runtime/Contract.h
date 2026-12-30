@@ -217,12 +217,13 @@ struct ShopTradeRequest {
     std::uint32_t buyTab = 0;
     std::int32_t dominatorSlot = 0;
     bool selling = false;
+    bool incompatible = false;
 
     bool operator==(const ShopTradeRequest& other) const {
         return windowRef == other.windowRef && npc == other.npc && selling == other.selling && target == other.target
                && count == other.count && price == other.price && buyTab == other.buyTab
                && subjectFingerprint == other.subjectFingerprint && dominatorSlot == other.dominatorSlot
-               && dominatorFingerprint == other.dominatorFingerprint;
+               && dominatorFingerprint == other.dominatorFingerprint && incompatible == other.incompatible;
     }
 };
 

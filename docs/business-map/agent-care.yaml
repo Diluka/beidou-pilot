@@ -75,6 +75,7 @@ nodes:
     aliases: [自动补给, 飞镖, 枪弹, 箭矢, 弹药充值, 通用回城卷, 清包, 购装]
     anchors:
       - {kind: file, value: bot/lib/supply/commerce.lua, description: 整槽保护、出售证明、购装及单笔回执。}
+      - {kind: file, value: bot/lib/supply/cleanup.lua, description: 按实际补给、物品用途与同号库存判断哪些槽位应当保留。}
       - {kind: file, value: cli/beidou_pilot/commerce_catalog.py, description: 核对历史未决交易、受保护装备及购装预算和范围。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: medicine, description: 分别抵扣足以替代拟购红药、蓝药的奖励药库存。}
@@ -143,7 +144,8 @@ flows:
     startsAt: idle
     steps:
       - {id: idle, kind: decision, name: 闲时或补给途中能安全开窗吗？, summary: 已落地、全图无活怪和刷点，窗口和输入空闲。, notes: 不为兑换专程回城。闲时和补给中可检查兑换，扩格仅限闲时。两项分别检查授权、未决记录和下次允许时间。}
-      - {id: room, kind: decision, name: 消耗栏还剩几格？, summary: 至多三格时先看能否扩格，不开书。}
+      - {id: room, kind: decision, name: 消耗栏还剩几格？, summary: 至多三格时不开书；本轮能清理消耗栏时先清包。}
+      - {id: clean, kind: outcome, name: 先交给补给清包, summary: 重新盘点后若仍紧张且相同库存已经尝试过，再核对扩格授权。}
       - {id: needed, kind: decision, name: 已授权兑换且缺适用的药吗？, summary: 有书，且奖励药能覆盖日常缺口或半量、对应储备不足。, notes: 每本各给十瓶白色药水和活力神水。每批一至十本，按缺药栏补到一组以内，另一种药按实际空间随包领取。}
       - {id: fit, kind: decision, name: 能容纳至少一份奖励吗？, summary: 合计三种药的占格，另查召回石和百宝券，消耗栏至少留四格。, notes: 先按其他栏和现金栏缩量，再看消耗栏。不能预借扣书后可能腾出的格子。}
       - {id: expand, kind: decision, name: 今天还能获准扩格吗？, summary: 同时开启扩格和点券消费，当前容量至多 88 格，本日未自动购入。}
@@ -157,7 +159,8 @@ flows:
     transitions:
       - {from: idle, when: 否, to: wait}
       - {from: idle, when: 是, to: room}
-      - {from: room, when: 至多三格, to: expand}
+      - {from: room, when: 至多三格且消耗栏有新清包机会, to: clean}
+      - {from: room, when: 至多三格且本轮无新清包机会, to: expand}
       - {from: room, when: 至少四格, to: needed}
       - {from: needed, when: 否, to: wait}
       - {from: needed, when: 是且还能补入奖励药, to: fit}
@@ -285,7 +288,7 @@ flows:
         kind: decision
         name: 有新的库存预警且能出发吗？
         summary: 开启补货时检查短缺；只在允许出售的栏位检查满包压力。
-        notes: 药和箭矢按目标的 5% 向上取整；飞镖和枪弹按可用组总容量的 5% 向上取整，至少一发。未知不当零。角色存活且不忙、无对话时自动发起。剩余至多三格且该栏有可售候选时，零金币也能清包。相同缺口不反复往返。
+        notes: 药和箭矢按目标的 5% 向上取整；飞镖和枪弹按可用组总容量的 5% 向上取整，至少一发。未知不当零。角色存活且不忙、无对话时自动发起。装备、消耗、设置、其他任一栏剩余至多三格且该栏有可售候选时，零金币也能清包。消耗栏能清时先尝试清理再决定是否付费扩格。相同缺口不反复往返。
       - {id: wait, kind: outcome, name: 继续监测, summary: 缺口变化或收到指令后再判断。}
       - {id: request, kind: decision, name: 本角色已开启补货吗？, summary: 手动补给可加入自动补给，不重复开单，也不临时开启出售。}
       - id: list
@@ -304,7 +307,13 @@ flows:
       - {id: dialog, kind: decision, name: 是否为意外出现的任务说明页？, summary: 保留原目标，核对唯一窗口、任务代理、说明类型和结束按钮。交易与选择窗口不代答。}
       - {id: dismiss, kind: action, name: 只点一次结束并核实关闭, summary: 重验角色、场景和说明页，结果不明不重复点击。}
       - {id: paused, kind: decision, name: 对话是否已结束且仍是原目标？, summary: 不抢占其他模块的对话，等待期间放键。恢复时复核原角色、位置和库存，不重复传送、用卷或下单。}
-      - {id: quote, kind: decision, name: 店里还有可执行的买卖吗？, summary: 分别核对出售杂物、出售装备、补货与购装权限。已发交易先核实，不重放。, notes: 更换镜像不清空历史凭证。默认每轮策略清包最多 2000 件、收入最多 100000 金币，显式额度优先，超量不拆堆。新拾取的淘汰件到店复核资料。逐件核对待售装备及身上同槽实例。只在现有行程内按预算和金币保留额买至多一件明确升级，另已开启换装才安排穿戴。}
+      - id: quote
+        kind: decision
+        name: 店里还有可执行的买卖吗？
+        summary: 先按角色保留需求选出能腾格的整槽，再核对出售、补货与购装权限。已发交易先核实，不重放。
+        notes: |
+          主力及宠物用药、指导书奖励药、增益储备、珍稀卷轴、点装、任务品、未知资料优先保护。普通强化卷、多余恢复药、指定召唤包和重复椅子按整槽处理。保护数量按同号全包重算，不拆堆凑额度。
+          更换镜像不清空历史凭证。默认每轮策略清包最多 2000 件、收入最多 100000 金币，显式额度优先。新拾取的淘汰件到店复核资料。已转职冒险家明确不适用的普通装核对实际职业与目标指纹；同类淘汰还须核对身上同槽实例。只在现有行程内按预算和金币保留额买至多一件明确升级，另已开启换装才安排穿戴。
       - id: trade
         kind: decision
         name: 买卖或原槽充值确认成交了吗？

@@ -521,7 +521,21 @@ local ok, reason = game.player.shop_trade({kind="shop_buy", window_ref=game.shop
     unit_price=math.tointeger(row.unit_price)})
 ```
 
-`shop_buy` 仅限消费栏普通单件正价商品，行号从 0 开始。`shop_sell` 限消费或其他栏整格，除共用字段只传 `slot` 正槽号和 `max_proceeds` 正的本笔收入上限；`shop_sell_equipment` 还必须传 `subject_fingerprint`、`dominator_slot` 负槽及 `dominator_fingerprint`，且只售一件。排除 207、233 组。`true` 只表示接受草稿，交易槽不排队。后续核对 `slots.transaction` 的本会话归属、`dispatched` 和 `shop_quote`（本笔单价，可为 0），以及原店、原场景下的库存与钱包变化，卖出还要确认原槽腾空。明确拒绝且未派发才按拒绝处理；结果不明不得重放。调用 `player.stop("owned")` 撤下已处理的事务，下一拍重新核验后才能提交下一笔。
+`shop_buy` 仅限消费栏普通单件正价商品，行号从 0 开始。买卖都排除 207、233 组。卖出须传 `slot` 正槽号和 `max_proceeds` 正的本笔收入上限，只能卖整格：
+
+- `shop_sell`：消费栏、其他栏或设置栏的 301 组椅子。椅子限单件，不传装备指纹。
+- `shop_sell_equipment`：只卖一件，须传 `subject_fingerprint`、`dominator_slot` 负槽及 `dominator_fingerprint`，派发前同时复核待售件和身上对应装备。
+- `shop_sell_incompatible`：只卖一件，须传 `subject_fingerprint`，不得传支配装备字段。派发前核实当前角色为已转职的冒险家，待售槽中的普通装备指纹一致、强化次数为 0，且原版 `reqJob` 掩码（1～31）明确排除本职业系。要求未知、通用、新手或只是暂时达不到等级和属性要求时不能据此出售。
+
+例如，已确认 `row` 是本职业不能穿的可售普通装备后：
+
+```lua
+local ok, reason = game.player.shop_trade({kind="shop_sell_incompatible", window_ref=game.shop.window.instance_ref,
+    npc_id=math.tointeger(game.shop.npc_id), item_id=math.tointeger(row.item_id), count=1,
+    slot=math.tointeger(row.slot), max_proceeds=100000, subject_fingerprint=row.equipment.instance_fingerprint})
+```
+
+`true` 只表示接受草稿，交易槽不排队。后续核对 `slots.transaction` 的本会话归属、`dispatched` 和 `shop_quote`（本笔单价，可为 0），以及原店、原场景下的库存与钱包变化，卖出还要确认原槽腾空。明确拒绝且未派发才按拒绝处理；结果不明不得重放。调用 `player.stop("owned")` 撤下已处理的事务，下一拍重新核验后才能提交下一笔。
 
 普通动作会话可在 `main(context)` 中调用 `game.attack_terrain(skill_id, object_id, direction [, far_x])`。它询问当前角色位置与当前场景活动对象之间的有向原版弹道：`true` 表示通畅，`false` 表示地形截断，`nil` 表示该分支、对象或几何不可核验，或多个候选弹道的结果不一致。两个 ID 均为正 uint32，方向只接受 `"left"` / `"right"`。同一会话每拍最多核对 12 条射线；弓和弩的两个起点占两条，预算用完则返回 `nil`。
 

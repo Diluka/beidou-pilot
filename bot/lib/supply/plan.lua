@@ -198,6 +198,8 @@ local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
     end
     -- 药栏只用当前有货的编号。小药也可让宠物先用，不因此冲抵角色必需的大药。
     p[name .. "_item"] = quantity > 0 and effect > 0 and reward_id or current and current.item_id or fallback
+    -- 药栏可能先用奖励药，本店拟购药也可能和实际支撑安全量的库存不同。
+    if current then p.current_medicine[current.item_id] = true end
     local safe = current_rank and current_rank > 0
     local prefer_manuals = manuals_enabled and p.manual_roles[name] and ((p.counts[2430033] or 0) > 0 or quantity > 0)
     if safe and (prefer_manuals or current_value * 2 < maximum and not available) then
@@ -311,7 +313,7 @@ end
 
 function M.plan(game, catalog, has_pet, shop, live, manuals_enabled)
     local p = { low = false, complete = false, safe_to_resume = false, roles = {}, items = {}, medicines = {}, manual_roles = {},
-        orders = {}, unknown = {}, counts = {}, slots = {} }
+        orders = {}, unknown = {}, counts = {}, slots = {}, current_medicine = {} }
     p.error = snapshot(game, p)
     if p.error then return p end
     if not catalog.by_id then catalog = M.compile(catalog) end

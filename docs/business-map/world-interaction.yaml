@@ -860,7 +860,7 @@ flows:
     kind: decision
     name: 本次交易条件是否明确
     summary: 核对商店、物品、价格和预算。定向出售须整槽，装备只卖一件；定向购装还核对当前穿戴、空位与保留金币。
-    notes: 自动出售装备绑定正槽内容指纹和目标负槽支配者指纹。定向购买前用原版商品与角色判定复核唯一兼容槽，不能仅凭静态类别付款。
+    notes: 自动出售装备绑定正槽内容指纹。同类淘汰另绑目标负槽支配者指纹；职业不符的普通装备须确认实际职业不在所需范围。定向购买前用原版商品与角色判定复核唯一兼容槽，不能仅凭静态类别付款。
   - id: refused
     kind: outcome
     name: 交易前拒绝
@@ -868,7 +868,7 @@ flows:
   - id: submit
     kind: action
     name: 发布一次原生交易请求
-    summary: 请求绑定实例、运行、场景、角色、窗口、NPC 和期限；游戏更新线程重验 V17 指纹、忙碌状态、商品、槽位、数量与报价。装备出售还在同一线程重读目标装备和当前支配者 fingerprint，全部一致才调用原客户端发送函数一次。
+    summary: 请求绑定实例、运行、场景、角色、窗口、NPC 和期限；游戏更新线程重验 V17 指纹、忙碌状态、商品、槽位、数量与报价。装备出售还在同一线程重读目标装备及对应的同槽实例或职业要求，全部一致才调用原客户端发送函数一次。
     concept: world-interaction.trade
   - id: dispatched
     kind: decision
@@ -881,7 +881,7 @@ flows:
   - id: confirm
     kind: decision
     name: 库存和金币是否同时符合报价
-    summary: 核对库存和钱包。整槽卖出须原槽腾空，零价物品确认余额不变；定向购装须确认唯一新增实例、原有装备仍在。
+    summary: 核对库存和钱包。整槽卖出须原槽腾空，手动部分出售只确认原槽减量，不报腾格。零价物品确认余额不变；定向购装须确认唯一新增实例、原有装备仍在。
     concept: world-interaction.trade-confirmation
   - id: completed
     kind: outcome

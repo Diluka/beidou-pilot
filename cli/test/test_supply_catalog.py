@@ -304,6 +304,7 @@ class SupplyCatalogTest(unittest.TestCase):
                 "04000012": {"info": {"notSale": 1}},
                 "04000013": {"info": {}},
                 "04000014": {},
+                "04000015": {"info": {"price": 1, "pquest": 1}},
             },
         )
         write_img(
@@ -321,10 +322,11 @@ class SupplyCatalogTest(unittest.TestCase):
         self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
         lines = self.path.read_text().splitlines()
         _, shops, commerce = self.merchandise()
-        self.assertEqual(shops, ["1\t10\t20\t1\t2000001\t7", "1\t12\t22\t0\t4"])
+        self.assertEqual(shops, ["1\t10\t20\t1\t2000001\t23", "1\t12\t22\t0\t4"])
         self.assertEqual(commerce[0], f"ok\t2000\t100000\t0\t0\t0\t{len(commerce) - 1}")
         self.assertIn("etc\t0\t4000009\t4000011", lines)
         self.assertIn("etc\t16\t4000012", lines)
+        self.assertIn("etc\t8192\t4000015", lines)
         self.assertNotIn("4000013", self.path.read_text())
         self.assertNotIn("4000014", self.path.read_text())
         self.assertIn("2000001\t0\thp=150", lines)
@@ -335,6 +337,68 @@ class SupplyCatalogTest(unittest.TestCase):
         self.assertIn("2020005\t0", lines)
         self.assertIn("2020006\t0\tspecial=1", lines)
         self.assertIn("2020007\t0\tbuff=1\tspecial=1", lines)
+
+    def test_new_scroll_summon_and_chair_facts_require_plain_metadata_not_just_an_id(self) -> None:
+        self.commerce_index()
+        write_img(
+            self.consume / "0203.img",
+            {
+                "02030000": {"info": {}},
+                "02030004": {"info": {"price": 1}, "spec": {"moveTo": 211041500}},
+                "02030007": {"info": {"price": 1}, "spec": {"moveTo": 211041500}},
+            },
+        )
+        scroll = {"success": 60, "incPAD": 2, "price": 1}
+        write_img(
+            self.consume / "0204.img",
+            {
+                "02044901": {"info": scroll},
+                "02044902": {"info": {**scroll, "success": 10, "cursed": 50}},
+                "02044903": {"info": {**scroll, "tradeBlock": 1}},
+                "02044904": {"info": {**scroll, "quest": 1}},
+                "02044905": {"info": {**scroll, "success": 0}},
+                "02044906": {"info": {**scroll, "success": 101}},
+                "02044907": {"info": {**scroll, "success": "60"}},
+                "02044908": {"info": {"incPAD": 1}},
+                "02044909": {"info": {**scroll, "script": "unknown"}},
+                "02044910": {"info": scroll, "spec": {"script": "unknown"}},
+                "02044911": {"info": scroll, "req": {"0": 1492000}},
+                "02044912": {"info": {**scroll, "special": {"0": 1}}},
+                "02049003": {"info": {"success": 20, "recover": 1}},
+                "02049100": {"info": {"success": 60, "randstat": 1}},
+            },
+        )
+        write_img(
+            self.consume / "0210.img",
+            {"02101001": {"info": {"type": 1}, "mob": {"0": {"id": 1}}}, "02101002": {"info": {"type": 1}}},
+        )
+        write_img(
+            self.consume.parent / "Install/0301.img",
+            {
+                "03010019": {"info": {"slotMax": 1, "recoveryMP": 60, "tradeBlock": 1}},
+                "03010063": {"info": {"slotMax": 1, "recoveryHP": 60}},
+                "03010064": {"info": {"price": 1, "slotMax": 1}},
+            },
+        )
+        self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
+        items, shops, commerce = self.merchandise()
+        self.assertIn("1\t10\t20\t1\t2000001\t23", shops)
+        self.assertFalse(any(row.startswith(("204", "210", "301", "2030007")) for row in items))
+        self.assertCountEqual(
+            [line for line in commerce if line.startswith("plain\t")],
+            [
+                "plain\t0\t2030007",
+                "plain\t0\t2044901\t2044902",
+                "plain\t8\t2044903",
+                "plain\t1\t2044904",
+                "plain\t0\t2101001",
+                "plain\t8\t3010019",
+                "plain\t0\t3010063",
+            ],
+        )
+        (self.bot / "supply_host.json").write_text('{"cleanup":{"item_ids":[3010019]}}')
+        self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
+        self.assertEqual(self.merchandise()[2], ["ok\t2000\t100000\t0\t0\t0\t1\t3010019", "plain\t8\t3010019"])
 
     def test_cleanup_limits_do_not_override_explicit_caps_or_reuse_purchase_budget(self) -> None:
         self.commerce_index()
@@ -429,7 +493,7 @@ class SupplyCatalogTest(unittest.TestCase):
                 self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
                 text = self.path.read_text()
                 self.assertIn("commerce_config_invalid\t", text)
-                self.assertIn("1\t10\t20\t1\t2000001\t7\n", text)
+                self.assertIn("1\t10\t20\t1\t2000001\t23\n", text)
                 self.assertIn("2120000\t200\t0\t0\t0\t0\t0\n", text)
                 self.assertNotIn("1322007", text)
         self.backend.read.assert_not_called()

@@ -134,7 +134,10 @@ def prepare(backend: Backend, path: Path, *, job: int | None, weapon_id: int | N
         game_data = load_resources(backend.root).game_data
         directory = _shops() if maintenance else []
         commerce = commerce_catalog.settings(backend, directory) if maintenance else commerce_catalog.Commerce()
-        accepted = [sum(kind for kind in (1, 2, 4) if shop.accepts({kind})) for shop in directory]
+        # 8 已表示充值；设置栏单独使用 16，不能把栏号 3 当成装备和消耗的组合。
+        accepted = [
+            sum(bit for kind, bit in ((1, 1), (2, 2), (3, 16), (4, 4)) if shop.accepts({kind})) for shop in directory
+        ]
         categories = 0
         for mask in accepted:
             categories |= mask
@@ -145,12 +148,18 @@ def prepare(backend: Backend, path: Path, *, job: int | None, weapon_id: int | N
         groups = (*MEDICINE_GROUPS, *FIXED_ITEMS, *ammo) if maintenance else MEDICINE_GROUPS
         consumables: list[str] = []
         sales = consumables if categories & 2 and not commerce.blocked else None
+        plain = {203, 204, 210} if sales is not None else set()
+        if categories & 16 and not commerce.blocked:
+            plain.add(301)
+        if commerce.item_ids:
+            plain.intersection_update(item_id // 10000 for item_id in commerce.item_ids)
         items = {}
         incomplete = False
-        for group in groups:
-            source = game_data / f"Item/Consume/{group:04d}.img"
+        for group in sorted(set(groups) | plain):
+            folder = "Install" if group == 301 else "Consume"
+            source = game_data / f"Item/{folder}/{group:04d}.img"
             if not source.is_file():
-                if group not in MEDICINE_GROUPS:
+                if group in groups and group not in MEDICINE_GROUPS:
                     incomplete = True
                 continue
             try:
@@ -161,7 +170,10 @@ def prepare(backend: Backend, path: Path, *, job: int | None, weapon_id: int | N
                 # 本组不可用于计划和交易；报告降级，但保留其余分组的可用药品。
                 incomplete = True
                 continue
-            items.update(_items(image, group, sales, commerce.item_ids))
+            if group in groups:
+                items.update(_items(image, group, sales, commerce.item_ids))
+            if group in plain:
+                consumables.extend(commerce_catalog.plain_items(image, group, commerce.item_ids))
         if not items:
             raise ValueError("未找到客户端补给物品资料")
         # 即使未加载另一类弹药，也不能漏掉只售该基础商品的充值店。bit 8 不授权购买或收购。

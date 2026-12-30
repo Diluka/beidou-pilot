@@ -87,8 +87,25 @@ assert(not facts[1322009].equipment and facts[1322009].info.tradeBlock == 1)
 local blocked = assert(read(projection .. "legacy_cleanup_pending\t100\t100000\t0\t0\t0\t0\n"))
 assert(blocked.commerce.blocked == "legacy_cleanup_pending" and blocked.items[1].item_id == 2120000)
 
+local pickups = "ok\t42\t100000\t0\t0\t0\t4\t3010019\n"
+    .. "plain\t0\t2030007\t2044901\t2101001\n"
+    .. "plain\t8\t3010019\n"
+    .. "plain\t1\t2044904\n"
+    .. "etc\t8192\t4000015\n"
+local all = plan.compile(assert(read(projection:gsub("22\t0\t4\n", "22\t0\t16\n") .. pickups)))
+local setup = all.shops[3]
+assert(setup.accepts[3] and not setup.accepts[1] and not setup.accepts[2] and not setup.accepts[4] and not setup.recharge)
+assert(all.accepts[3] and all.commerce.item_ids[3010019])
+for _, id in ipairs({2030007, 2044901, 2101001, 3010019}) do
+    assert(all.commerce.items[id].info.known and all.commerce.items[id].info.plain and not all.by_id[id])
+end
+assert(all.commerce.items[3010019].info.tradeBlock == 1 and all.commerce.items[2044904].info.quest == 1)
+assert(all.commerce.items[4000015].info.pquest == 1 and not all.commerce.items[4000015].info.plain)
+
 for _, invalid in ipairs({
-    projection, projection .. extra .. "junk\n", projection:gsub("2120000\t7\n", "2120000\t16\n") .. extra,
+    projection, projection .. extra .. "junk\n", projection:gsub("2120000\t7\n", "2120000\t32\n") .. extra,
+    projection .. pickups:gsub("2044901", "2030000"), projection .. pickups:gsub("2101001", "2070000"),
+    projection .. pickups:gsub("4000015", "3010063"), projection .. pickups:gsub("2044901", "4000000"),
     projection:gsub("1322007", "2000001") .. extra, projection .. extra:gsub("hp=150", "hp=1e3"),
     projection .. extra:gsub("other=1", "bad=1"), projection .. extra:gsub("4294967295", "4294967296"),
     projection .. extra:gsub(fingerprint, "123"), projection .. extra:gsub("4000011", "4000009"),

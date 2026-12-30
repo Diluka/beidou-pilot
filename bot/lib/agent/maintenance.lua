@@ -387,6 +387,8 @@ local function observe(self, context, now, view)
     self.report.short, self.report.scrolls = p.low, p.roles.scroll and p.roles.scroll.have
     self.report.food = p.roles.food and p.roles.food.have
     self.report.unpriced_groups = p.roles.ammo and p.roles.ammo.unpriced
+    p.pet_hp, p.pet_mp = self.report.current_hp_item, self.report.current_mp_item
+    p.pet_medicine_unknown = has_pet and (not p.pet_hp or not p.pet_mp or p.pet_hp < 0 or p.pet_mp < 0)
     commerce.plan(self, game, p, self.job)
     local target, original = feeding.pets(game, self.feeding)
     self.report.fullness = target and target.fullness
@@ -1139,14 +1141,18 @@ function M.step(self, context, status, busy, has_request, scheduler)
         if observed and context.agent_maintenance and not busy and not has_request
             and not self.suppress and not self.trade_error then
             local op = manuals.plan(self, context, self.stock)
-            if op and not M.remote_active(self.root) then
+            -- 仅当消耗栏这次确实能先清时延后付费；本轮清理无效时仍允许原有扩格策略。
+            local clean_first = op and op.kind == "expand" and self.stock.consume_pressure
+                and self.shortage ~= self.last_shortage
+            if op and not clean_first and not M.remote_active(self.root) then
                 self.job = {kind = op.kind, auto = true}
                 return handoff(self, context, op)
             end
         end
         if self.suppress then
             self.suppress, self.last_shortage = nil, self.shortage
-        elseif M.can_supply(self) and not busy and not game.world.dead and game.character.hp ~= 0 and self.shortage
+        elseif not self.trade_error and M.can_supply(self) and not busy and not game.world.dead
+            and game.character.hp ~= 0 and self.shortage
             and self.shortage ~= self.last_shortage and ((self.stock.mesos or 0) > 0 or self.stock.pressure
                 or config.enabled(self.root, "restock") and supply_manuals(self, context))
             and not (game.dialog and game.dialog.dialog_open) and not (game.shop and game.shop.open) then

@@ -667,6 +667,12 @@ EquipmentRequirements StaticEquipmentRequirements(std::uint32_t identifier) {
     return cache.emplace(identifier, result).first->second;
 }
 
+std::int64_t EquipmentJobMask(std::uint32_t identifier) {
+    const auto requirements = StaticEquipmentRequirements(identifier);
+    // Neither an incomplete IMG nor an unrestricted item proves a job mismatch.
+    return requirements.known ? requirements.job : 0;
+}
+
 Value EquipmentBodySlots(std::uint32_t character, std::uint32_t identifier) {
     const auto gender = Read<unsigned char>(character + 0x11);
     if (gender > 1) throw ReadError("Equipment character gender is unavailable");

@@ -72,9 +72,10 @@ local function parse(text)
         local accepts, equipment = {}, {}
         if extended then
             local mask = fields[last + 1]
-            -- 低三位是收购类别。店里只卖未投影的另一类基础弹药时，仍能提供原槽充值。
-            if mask > 15 then return end
+            -- 低三位是装备、消耗、其他。充值和设置栏分别占用 8 和 16。
+            if mask > 31 then return end
             if mask & 8 ~= 0 then recharge = true end
+            if mask & 16 ~= 0 then accepts[3] = true end
             for _, kind in ipairs({1, 2, 4}) do
                 if mask & kind ~= 0 then accepts[kind] = true end
             end

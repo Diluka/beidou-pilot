@@ -1,7 +1,7 @@
 -- 版本 3 补给目录的角色部分。只还原资料，不将配置作为脚本装载。
 local M = {}
 local flags = {"quest", "questItem", "cash", "tradeBlock", "notSale", "only", "onlyEquip", "expireOnLogout",
-    "timeLimited", "accountSharable", "setItemID", "superiorEqp", "mcType"}
+    "timeLimited", "accountSharable", "setItemID", "superiorEqp", "mcType", "pquest"}
 local requirements = {"level", "job", "strength", "dexterity", "intelligence", "luck", "pop"}
 local stats = {"strength", "dexterity", "intelligence", "luck", "max_hp", "max_mp", "weapon_attack", "magic_attack",
     "weapon_defense", "magic_defense", "accuracy", "avoidability", "hands", "speed", "jump"}
@@ -54,11 +54,16 @@ local function add(items, f)
     for i, key in ipairs(flags) do
         if mask & (1 << (i - 1)) ~= 0 then info[key] = 1 end
     end
-    if f[1] == "etc" then
-        -- 同组 ETC 共用只读 info。只登记实际读到的 ID，间隙不补齐。
+    if f[1] == "etc" or f[1] == "plain" then
+        -- 同标志的道具共用只读 info。只登记实际读到的 ID，间隙不补齐。
+        if f[1] == "plain" then info.plain = true end
         for i = 3, #f do
-            local id = integer(f[i], 4000000, 4999999)
+            local id = integer(f[i], 2030000, 4999999)
             if not id or items[id] then return end
+            if info.plain then
+                local group = id // 10000
+                if id ~= 2030007 and group ~= 204 and group ~= 210 and group ~= 301 then return end
+            elseif id < 4000000 then return end
             items[id] = {item_id = id, info = info}
         end
         return #f > 2
@@ -104,7 +109,7 @@ function M.read(lines)
         or not reserved or not count then return end
     for i = 8, #header do
         local id = integer(header[i], 1000000, 4999999)
-        if not id or id // 1000000 == 3 or c.item_ids[id] then return end
+        if not id or c.item_ids[id] then return end
         c.item_ids[id] = true
     end
     for _ = 1, reserved do

@@ -30,6 +30,7 @@ FLAGS = (
     "setItemID",
     "superiorEqp",
     "mcType",
+    "pquest",
 )
 RECOVERY = ("hp", "mp", "hpR", "mpR", "moveTo")
 BUFFS = set(
@@ -116,7 +117,7 @@ def _settings(bot: Path, shops: list[Shop]) -> Commerce:
     grants = raw.get("equipment_shops", [])
     if (
         not isinstance(ids, list)
-        or any(type(i) is not int or i // 1_000_000 not in (1, 2, 4) for i in ids)
+        or any(type(i) is not int or i // 1_000_000 not in (1, 2, 3, 4) for i in ids)
         or type(enabled) is not bool
         or not isinstance(grants, list)
         or (raw.get("equipment_enabled") is True and not grants)
@@ -203,6 +204,54 @@ def consumable(item_id: int, info: JsonObject, spec: JsonObject) -> str:
     if spec.keys() - BUFFS - SPECIAL - set(RECOVERY):
         fields.append("other=1")
     return "\t".join(fields)
+
+
+def plain_items(image: ImgDirectory, group: int, allowed: frozenset[int]) -> list[str]:
+    """只投影能核实用途的常规道具。按标志合并行，不把它们加入补货货单。"""
+    branches = {203: {"info", "spec"}, 204: {"info"}, 210: {"info", "mob"}, 301: {"info", "effect", "effect2"}}
+    stats = set(_EQUIPMENT_STATS.values())
+    fields = {
+        203: set(),
+        204: stats | {"success", "cursed"},
+        210: {"type"},
+        301: {"recoveryHP", "recoveryMP", "reqLevel"},
+    }
+    known = fields[group].union(FLAGS, {"slotMax", "price"})
+    by_flags: dict[int, list[int]] = {}
+    names = ("02030007",) if group == 203 else image.child_names(())
+    for name in names:
+        if len(name) != 8 or not name.isdecimal():
+            continue
+        item_id = int(name)
+        if item_id // 10000 != group or (allowed and item_id not in allowed):
+            continue
+        # req、脚本、额外效果等都不能仅凭编号或成功率归入普通道具。
+        if set(image.child_names((name,))) - branches[group]:
+            continue
+        node, _ = image.read_tree((name, "info"), canvases="none")
+        if node is None or node.tag != "imgdir":
+            continue
+        info = _properties(node)
+        if any(
+            child.attrib["name"] not in ("icon", "iconRaw") and (child.attrib["name"] not in known or child.tag != "long")
+            for child in node
+        ):
+            continue
+        if group == 204:
+            success = info.get("success")
+            if type(success) is not int or not 1 <= success <= 100 or not stats.intersection(info):
+                continue
+        elif group == 203:
+            spec, _ = image.read_tree((name, "spec"), canvases="none")
+            if not info or spec is None or len(spec) != 1 or _properties(spec) != {"moveTo": 211041500}:
+                continue
+        elif group == 210:
+            if info.get("type") != 1 or not image.child_names((name, "mob")):
+                continue
+        elif info.get("slotMax") != 1 or not (info.get("recoveryHP") or info.get("recoveryMP")):
+            continue
+        by_flags.setdefault(_flags(info), []).append(item_id)
+    return [f"plain\t{flags}\t" + "\t".join(map(str, members)) for flags, members in sorted(by_flags.items())]
 
 
 def _gear(game_data: Path, item_id: int) -> str | None:
