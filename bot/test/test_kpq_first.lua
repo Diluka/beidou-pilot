@@ -22,7 +22,7 @@ local function setup(leader)
         magic_origin_is_caster = true, skills = {[2001005] = {level = 20, resource = {mpCon = 20, mad = 40}}}}
     local scene = {monsters = {}, drops = {}, monsters_complete = true, drops_complete = true}
     local q = {leader = 104, is_leader = leader or false, members = {96, 104, 108}, crew = {96, 108},
-        players = {[c.id] = c}, coupons = 0, passes = 0, ready = {}, pickups = {}}
+        players = {[c.id] = c}, coupons = 0, passes = 0, ready = {}, gathered = {}, pickups = {}}
     function q.say(text) e.messages[#e.messages + 1] = text end
     local d = {dialog_open = false, focused_talk_dialog_open = false, registered_talk_dialog_open = false}
     d.buttons = {{control_id = 8193, game_x = 827, game_y = 406, width = 46, height = 18}}
@@ -160,7 +160,7 @@ e.step(); e.step(29)
 assert(#e.messages == 0)
 local attacks = e.attacks
 assert(not e.step(1.1) and e.attacks > attacks and e.q.phase == "collect")
-assert(#e.messages == 1 and e.messages[1]:find("还差 2 张优惠券") and e.messages[1]:find("8/10"))
+assert(#e.messages == 1 and e.messages[1] == "我还差 2 张优惠券（8/10）。")
 e.step(120)
 e.floor()
 assert(not e.step() and e.pick)
@@ -171,7 +171,7 @@ e.q.coupons = 9
 e.step(); e.step(29)
 assert(#e.messages == 1)
 e.step(2)
-assert(#e.messages == 2 and e.messages[2]:find("还差 1 张优惠券") and e.messages[2]:find("9/10"))
+assert(#e.messages == 2 and e.messages[2] == "我还差 1 张优惠券（9/10）。")
 e.q.coupons = 10
 e.step(); e.step(60)
 assert(e.q.collected and e.q.phase == "assist" and #e.messages == 2)
@@ -208,6 +208,42 @@ assert(not e.step() and e.skill == 123 and e.attacks == 1)
 e.q.hold, e.q.returning = false, true
 e.c.x, e.c.y = 545, 111
 assert(e.step() == "gathered" and e.talks == 0 and not e.pick)
+
+-- 同一叠券只能分给一个人。队长站在券上也不参加分配，其他缺券队员仍能出手。
+for _, y in ipairs({55, 110, -218}) do
+    local bots = {}
+    local players = {[104] = {x = -590, y = y}}
+    for id, x in ipairs({-760, -618, -700}) do
+        local a = setup()
+        a.c.id, a.q.crew, a.q.players = id, {1, 2, 3}, players
+        players[id], bots[id] = a.c, a
+        assert(not a.page(questions[1][1]))
+        a.floor()
+        a.c.x = x
+        a.scene.drops = {{item_id = 4001007, object_id = 90, x = -590, y = y, landed = true}}
+        local mob = a.scene.monsters[1]
+        mob.hp_percent, mob.x, mob.attack_rect.left, mob.attack_rect.right = 5, -550, -567, -533
+    end
+    for id, a in ipairs(bots) do
+        a.q.members, a.q.all = {1, 2, 3, 104}, true
+        a.scene.players_complete = false
+        a.step()
+        assert(a.skill == 2001005)
+        a.scene.players_complete = true
+        a.step()
+        if id == 2 then assert(not a.skill and a.dir == (y > 0 and "down" or "right"))
+        else assert(a.skill == 2001005 and not a.jump) end
+    end
+    -- 负责取券的队友先从别处收齐了，余下两人仍只有一个接手。
+    for _, a in ipairs(bots) do a.q.ready[2] = true end
+    bots[1].step(); bots[3].step()
+    assert(bots[1].skill == 2001005 and not bots[3].skill)
+    -- 另一人的宠物把券捡走，不能算作自己的进展，也不再追空券。
+    local a = bots[3]
+    a.scene.drops, a.q.pickups = {}, {{object_id = 90, pet = true, character_id = 1, seq = 1}}
+    a.step()
+    assert(a.skill == 2001005 and not a.pick and not a.q.collected)
+end
 
 -- 队长在底层扔一整叠，按每个人的实际入包量接力。谁先捡都只保留自己的份额。
 local function take(question, held, stack)
@@ -276,6 +312,16 @@ e.c.x = 307
 assert(not e.step() and e.drops[1].count == 8)
 assert(confirm(e, 8) == 8)
 
+-- 实机已有 1 张，队长整叠补 36 张。答案 30，一次从大叠退 7，不能连丢 1 和 6。
+e = setup()
+assert(not e.page(questions[6][1]))
+e.c.x, e.c.y = 307, 98
+e.stock(1, 36)
+assert(not e.step() and #e.drops == 1 and e.drops[1].ref == "next" and e.drops[1].count == 7)
+e.dispatched(15); e.stock(1, 29)
+assert(not e.step() and e.stopped and not e.q.collected)
+assert(not e.step() and e.q.collected and #e.drops == 1)
+
 -- 跨栈时先确认整栈出包，再按最新槽位丢另一栈的一部分。
 e = setup()
 assert(not e.page(questions[1][1]))
@@ -286,7 +332,8 @@ e.c.action_idle = true
 assert(not e.step() and e.drops[1].count == 100)
 e.dispatched(15); e.stock(0, 24)
 assert(not e.step() and e.stopped and not e.q.collected)
-assert(not e.step() and e.drops[2].ref == "next" and e.drops[2].count == 14)
+assert(not e.step(0.356) and #e.drops == 1 and not e.q.collected)
+assert(not e.step(0.7) and e.drops[2].ref == "next" and e.drops[2].count == 14)
 e.stock(0, 10); e.dispatched(15)
 assert(not e.step() and e.stopped)
 assert(not e.step() and e.q.collected and not e.pick and #e.drops == 2)
@@ -312,9 +359,26 @@ e = setup()
 assert(not e.page(questions[1][1]))
 e.q.coupons, e.q.returning = 9, true
 assert(e.step() == "failed" and e.stopped and e.talks == 1)
-e = setup(true)
-e.stock(11)
-assert(e.step() == "failed" and #e.drops == 0)
+-- 已报满仍可能被宠物捡进新券，不能每来一张就中断战斗发起丢物事务。
+for _, leader in ipairs({false, true}) do
+    local a = setup(leader)
+    if not leader then assert(not a.page(questions[1][1])) end
+    local keep = leader and 0 or 10
+    a.floor(); a.stock(keep)
+    assert(not a.step() and a.skill and not a.pick)
+    a.q.pickups = {{seq = 1, object_id = 61, character_id = a.c.id, pet = true}}
+    a.scene.drops = {}
+    a.stock(keep + 1)
+    assert(not a.step() and a.q.phase == "assist" and a.skill and #a.drops == 0)
+    a.stock(keep + 2)
+    a.q.returning = true
+    assert(not a.step() and a.dir == "down" and #a.drops == 0)
+    a.c.x, a.c.y = 200, 110
+    assert(not a.step() and #a.drops == 1 and a.drops[1].count == 2)
+    a.dispatched(15); a.stock(keep)
+    assert(not a.step() and a.stopped)
+    assert(not a.step() and a.dir == "right" and #a.drops == 1)
+end
 e = setup()
 assert(not e.page(questions[1][1]))
 e.q.coupons, e.q.returning = 10, true
@@ -699,8 +763,8 @@ for _, offset in ipairs({-0.1, 0.1}) do
     assert(a.state.fields.book[1].progress == (offset < 0 and 1 or 0))
 end
 
--- 同台队友站着不等于在清怪，有持续血条下降才让出这个目标。掉台暂缓也不能抢走领券和交证。
-for _, working in ipairs({true, false}) do
+-- 同台有人、单次掉血或队友打得慢不排除合击；赶到之前就会打完才让出。
+for _, remaining in ipairs({80, 79, 78, 20}) do
     local a = setup(true)
     a.q.members, a.q.all = {104, 96}, true
     a.q.players[96] = {x = -660, y = -218}
@@ -709,10 +773,13 @@ for _, working in ipairs({true, false}) do
         {object_id = 22, template_id = 9300001, x = -240, y = -346}}
     a.c.x, a.c.y, a.c.on_ground, a.c.on_rope = -437, -190, false, true
     a.step()
-    if working then a.scene.monsters[1].hp_sequence, a.scene.monsters[1].hp_percent = 2, 50 end
+    local mob = a.scene.monsters[1]
+    if remaining < 80 then mob.hp_sequence, mob.hp_percent = 2, 79 end
+    a.step(0.3)
+    if remaining < 79 then mob.hp_sequence, mob.hp_percent = 3, remaining end
     a.c.y = -300
     a.step(0.3)
-    if working then assert(not a.jump and a.dir == "up") else assert(a.jump and a.dir == "left") end
+    if remaining == 20 then assert(not a.jump and a.dir == "up") else assert(a.jump and a.dir == "left") end
 end
 do
     local a, log = climb()
@@ -821,7 +888,10 @@ do
     m.hp_sequence, m.hp_percent = 2, 40
     a.step(0.3)
     local f = a.state.fields
-    assert(not f.trip.progress and f.seen[17].covered and a.attacks == 0 and not a.dir)
+    assert(not f.trip.progress and a.attacks == 0 and a.dir == "right")
+    a.ctx.game.world.facing = "right"
+    a.step(0.3)
+    assert(a.skill == 2001005 and not f.trip.progress)
 end
 
 -- 反向可转身，当前朝向不符时不直接施法。只有隔台可打时不为远处的同台怪放弃机会。
@@ -992,19 +1062,22 @@ do
     assert(fields.can_collect(ctx, f, 2))
 end
 
--- 同样的队友进展也适用于隔台接战；不抢正在处理的唯一目标。
+-- 队友持续在打，法师抵达空台后仍应原地合击，不能因为目标已有进展就离开。
 do
     local a = setup(true)
-    a.c.x, a.c.y = -160, -346
+    a.c.x, a.c.y, a.c.on_ground = -160, -346, false
     a.q.members, a.q.all, a.q.players[96] = {104, 96}, true, {x = 15, y = -357}
-    local m = {object_id = 2, template_id = 9300001, x = 20, y = -357, hp_source = "server_mob_hp"}
+    local m = {object_id = 2, template_id = 9300001, x = 20, y = -357, hp_source = "server_mob_hp",
+        attack_rect = {left = 3, right = 37, top = -385, bottom = -357}}
     a.scene.monsters = {m}
     for i = 1, 10 do
         m.hp_sequence, m.hp_percent = i, 100 - 5*i
         a.step(0.25)
         assert(not a.jump)
     end
-    assert(a.dir == "left")
+    a.c.on_ground = true
+    a.step()
+    assert(a.skill == 2001005 and not a.dir and not a.jump and not a.state.fields.trip.progress)
 end
 
 -- 只在 clear 后过门，移到门前松键站稳，按上一次，换图等主控确认。

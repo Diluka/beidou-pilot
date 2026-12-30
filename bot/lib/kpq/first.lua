@@ -1,4 +1,4 @@
--- 废都首关：队员各自领题，队长和已收齐的队员只打怪，不捡券。
+-- 废都首关：队员各自领题，队长和已收齐的队员只打怪，不主动捡券。
 local attack = require("lib.kpq.attack")
 local fields = require("lib.kpq.fields")
 local floors, platform = fields.floors, fields.platform
@@ -57,30 +57,51 @@ local function dialog(ctx, s, q)
     end
 end
 
--- 看本端全部掉落，不限当前平台或视口。玩家也会在底层走廊整叠补券。
-local function coupons(scene, x)
-    if not scene.drops_complete then return end
-    local empty, bottom = true, nil
-    for _, drop in ipairs(scene.drops) do
-        if not drop.item_id and not drop.money then empty = false end
-        if drop.item_id == 4001007 and drop.landed ~= false then
-            empty = false
-            if drop.landed and drop.y >= 0 and (not bottom or math.abs(drop.x - x) < math.abs(bottom.x - x)) then
-                bottom = drop
+-- 看不到地面一叠有多少张。按各端都能看到的站位选一个人，等距沿用名册顺序。
+-- 不用出手、宠物或落券消失推断谁已收齐，只认本关的报满信号。
+local function collector(q, drop)
+    local k = platform(drop)
+    local best, same, distance
+    for _, id in ipairs(q.crew) do
+        local peer = q.players[id]
+        if peer and not q.ready[id] and not q.gathered[id] then
+            local here = k and platform(peer) == k or drop.y >= 0 and peer.y >= 0
+            local cost = math.abs(peer.x - drop.x) + math.abs(peer.y - drop.y)
+            if not best or here and not same or here == same and cost < distance then
+                best, same, distance = id, here, cost
             end
         end
     end
-    return empty, bottom
+    return best
+end
+
+-- 提醒看全部落券，行动只看分给本人的券。地面、站台、绳上及中转采用同一份结果。
+local function coupons(scene, c, q)
+    local empty, bottom, assigned = scene.drops_complete, nil, {}
+    for _, drop in ipairs(scene.drops or {}) do
+        if not drop.item_id and not drop.money then empty = false end
+        if drop.item_id == 4001007 then
+            if drop.landed ~= false then empty = false end
+            if scene.players_complete ~= false and collector(q, drop) == c.id then
+                assigned[#assigned+1] = drop
+                if scene.drops_complete and drop.landed and drop.y >= 0
+                    and (not bottom or math.abs(drop.x - c.x) < math.abs(bottom.x - c.x)) then
+                    bottom = drop
+                end
+            end
+        end
+    end
+    return empty, bottom, assigned
 end
 
 -- 原版一次拾取可能入包一整叠。只归还本人超出的部分，不指定下一位，也不替别人确认收齐。
 local function share(ctx, s, q, vx)
     local c, p, now = ctx.game.character, ctx.game.player, ctx.tick.time
+    local keep = s.goal or 0
     q.phase = "share_coupons"
     walk(p)
     local pending = s.sharing
     if pending then
-        if now - pending.start > 6 then return fail(p, "coupon_drop_unconfirmed") end
         local tx = p.status().slots.transaction
         if tx.feedback_session_id == ctx.tick.script_id then
             if tx.effect == "rejected" and not tx.dispatched then return fail(p, tx.reason) end
@@ -88,7 +109,14 @@ local function share(ctx, s, q, vx)
                 pending.sent = true
             end
         end
-        if not pending.sent or not q.coupons or q.coupons == pending.before then return end
+        if not pending.sent or not q.coupons or q.coupons == pending.before then
+            if now - pending.start > 6 then
+                ctx.game.log(("废都退券未确认 已派发%s 原数%d 退%d 现数%s 反馈%s"):format(
+                    pending.sent == true, pending.before, pending.count, q.coupons, tx.reason))
+                return fail(p, "coupon_drop_unconfirmed")
+            end
+            return
+        end
         local remaining = 0
         for _, item in ipairs(ctx.game.inventory.items) do
             if item.inventory_type == 4 and item.slot == pending.slot then
@@ -100,27 +128,29 @@ local function share(ctx, s, q, vx)
             return fail(p, "coupon_count_changed")
         end
         p.stop("owned")
-        ctx.game.log(("废都已放回 %d 张优惠券，剩 %d/%d"):format(pending.count, q.coupons, s.goal))
-        s.sharing = nil
+        ctx.game.log(("废都已放回 %d 张优惠券，剩 %d/%d"):format(pending.count, q.coupons, keep))
+        -- 实机前一叠刚扣减就操作下一叠，间隔 356ms 时第二笔未出包；给落地动画留一秒。
+        s.sharing, s.next_share = nil, now + 1
         return
     end
 
     if not c.on_ground or not vx then return end
     -- 克鲁特旁要留空给队长捡通行证，最后一份余券也不能挡住交接。
     if c.y >= 0 and c.x > 320 then return walk(p, c.y < 70 and "right" or "left") end
-    if math.abs(vx) > 4 or not c.action_idle or ctx.tick.control_release_pending then return end
+    if math.abs(vx) > 4 or not c.action_idle or ctx.tick.control_release_pending or now < (s.next_share or 0) then return end
+    -- 先用最大的一叠，避免背包前面的零头把一次退券拆成两笔事务。
+    local source
     for _, item in ipairs(ctx.game.inventory.items) do
-        if item.inventory_type == 4 and item.item_id == 4001007 and item.drop_ref then
-            local count = math.tointeger(math.min(q.coupons - s.goal, item.quantity))
-            local ok, reason = p.drop_item(item.drop_ref, count)
-            if ok then
-                s.sharing = {start = now, slot = item.slot, remaining = item.quantity - count,
-                    before = q.coupons, count = count}
-            elseif reason ~= "input_busy" then return fail(p, reason) end
-            return
-        end
+        if item.inventory_type == 4 and item.item_id == 4001007 and item.drop_ref
+            and (not source or item.quantity > source.quantity) then source = item end
     end
-    return fail(p, "coupon_source_unavailable")
+    if not source then return fail(p, "coupon_source_unavailable") end
+    local count = math.tointeger(math.min(q.coupons - keep, source.quantity))
+    local ok, reason = p.drop_item(source.drop_ref, count)
+    if ok then
+        s.sharing = {start = now, slot = source.slot, remaining = source.quantity - count,
+            before = q.coupons, count = count}
+    elseif reason ~= "input_busy" then return fail(p, reason) end
 end
 
 local function pickup(p, s, drop, now)
@@ -160,16 +190,22 @@ function M.step(ctx, s, q)
         return
     end
     if q.passes ~= 0 then return fail(p, "unexpected_pass_count") end
-    if s.goal and q.coupons > s.goal then return share(ctx, s, q, vx) end
-    if q.is_leader and q.coupons > 0 then return fail(p, "excess_coupons") end
     local asking = not q.is_leader and not s.goal
+    -- 第一次整叠补券仍立即分余量。助攻途中宠物又捡到券时，不在战场上打断助攻反复丢物。
+    local assisting = q.collected or q.is_leader
+    if not asking and q.coupons > (s.goal or 0) and (not assisting or c.on_ground and y >= 70) then
+        return share(ctx, s, q, vx)
+    end
     local need = s.goal and q.coupons < s.goal
     if s.goal and not need then q.collected = true end
     if (q.returning or q.collected) and (asking or need) then return fail(p, "missing_coupons") end
     q.phase = asking and "question" or q.returning and "return" or need and "collect" or "assist"
 
-    local empty, bottom
-    if need then empty, bottom = coupons(scene, x) end
+    local empty, bottom, assigned
+    if need then empty, bottom, assigned = coupons(scene, c, q) end
+    local id = bottom and bottom.object_id
+    if id and id ~= s.bottom then ctx.game.log(("废都取底层券 对象%d"):format(id)) end
+    s.bottom = id
     if need and s.reported_count ~= q.coupons then
         if s.last_count ~= q.coupons then
             s.last_count, s.no_coupon_since = q.coupons, nil
@@ -177,7 +213,7 @@ function M.step(ctx, s, q)
         if empty then
             s.no_coupon_since = s.no_coupon_since or now
             if now - s.no_coupon_since >= 30 then
-                q.say(("我还差 %d 张优惠券（%d/%d），暂时没看到能捡的。"):format(s.goal - q.coupons, q.coupons, s.goal))
+                q.say(("我还差 %d 张优惠券（%d/%d）。"):format(s.goal - q.coupons, q.coupons, s.goal))
                 s.reported_count = q.coupons
             end
         else
@@ -233,7 +269,7 @@ function M.step(ctx, s, q)
     end
 
     s.leap = nil
-    local field, k = fields.observe(ctx, s, q)
+    local field, k = fields.observe(ctx, s, q, assigned)
     if c.on_rope then
         s.grab, s.empty = nil, nil
         if x == 138 then return walk(p, "up") end
@@ -282,9 +318,9 @@ function M.step(ctx, s, q)
         for _, v in ipairs(list or {}) do
             if v[key] == id then
                 local i = platform(v)
-                -- 从绳上、隔壁或本台选怪共用同一份覆盖证据。
+                -- 人已经在这里，队友也在打不是放弃合击的理由。
                 if key == "template_id" then
-                    if v.active == false or v.hp_percent == 0 or fields.covered(field, v, i, now) then
+                    if v.active == false or v.hp_percent == 0 then
                         i = nil
                     else
                         candidates[#candidates+1] = {mob = v, here = i == k}
@@ -302,7 +338,7 @@ function M.step(ctx, s, q)
         return target, distance
     end
     local drop, distance
-    if need then drop, distance = nearest(scene.drops, "item_id", 4001007) end
+    if need then drop, distance = nearest(assigned, "item_id", 4001007) end
     local mob = nearest(scene.monsters, "template_id", 9300001)
     local ready, uncertain
     if drop then

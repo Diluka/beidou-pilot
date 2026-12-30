@@ -12,6 +12,7 @@ local reasons = {
     party_disabled = "已关闭组队与跟随",
     revive_disabled = "已关闭复活",
     travel_disabled = "已关闭跨图与换频道",
+    kpq_exit_forbidden = "组队任务期间不能离开副本",
     restock_disabled = "已关闭补货",
     superseded = "已被更新的指令替换",
     character_alive = "角色仍然存活",
@@ -155,6 +156,8 @@ local function receive(context, state, message, commands, config)
             reply(context, sender, reasons.travel_disabled)
         elseif context.chat.info().channel == channel then
             reply(context, sender, "已在频道 " .. channel)
+        elseif state.kpq_inside then
+            reply(context, sender, reasons.kpq_exit_forbidden)
         else
             local ok, reason = context.chat.change_channel(channel)
             reply(context, sender, ok and ("已请求切换到频道 " .. channel) or ("切换频道失败：" .. reason))

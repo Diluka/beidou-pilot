@@ -172,7 +172,7 @@ def _online(service: _Service, tier: int) -> str:
     home, after, current_cash = service.reopen_after_reward(receipt)
     service.result.update(mesos_after=after, cash_after=current_cash)
     verified, _, current = _online_menu(service, home)
-    service.close(verified, verified=True)
+    service.close(verified, verified=True, rechecked_menu=True)
     new_books, new_notes = _inventory(service)
     service.result.update(
         quantity_before=old_books, quantity_after=new_books, notes_before=old_notes, notes_after=new_notes

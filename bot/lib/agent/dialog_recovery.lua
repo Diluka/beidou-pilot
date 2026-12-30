@@ -33,8 +33,10 @@ function M.step(ctx, state, world)
         and d.focused_talk_dialog_open == false and d.registered_talk_dialog_open == false
     -- 先让已占用动作槽的业务结算并撤槽；否则关闭请求会一直被同一主控自己的事务拒绝。
     local pet_scroll = worker.pet_window and worker.pet_window.scroll
+    -- 续启从磁盘读回的换装收据没有 started，只核对结果，不占本次输入槽。
+    local equip = worker.gear.state.pending
     local busy = state.kpq or state.condition.dead or worker.handoff or worker.receipt or worker.shop_identity
-        or worker.feeding or worker.scroll and worker.scroll.sent or worker.gear.state.pending
+        or worker.feeding or worker.scroll and worker.scroll.sent or equip and equip.started
         or pet_scroll and pet_scroll.sent or state.profession.ap.ap_guard.pending or state.profession.sp.skill_allocator.pending
     local remote = not closed and not busy and maintenance.remote_active(ctx.state.bot_root)
     if not busy and not remote and not job and not state.rewards.window_blocked and not ctx.handoff_idle

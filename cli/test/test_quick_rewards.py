@@ -394,6 +394,86 @@ class TestQuickRewards(QuickServiceCase):
             self.assertEqual(claim_online(self.backend, tier=10)["status"], "claimed")
         self.assertEqual(self.commands.count(("click", 190, 190)), 1)
 
+    def half_hour_claim(self, *after_close):
+        rows = ["× 50000", "点券 × 1000", "北斗卫星指导书 × 10"]
+
+        def grant():
+            self.mesos += 50000
+            self.books["quantity"] += 10
+            return page(0, rows, buttons=(1, 2))
+
+        self.dialog = CLOSED
+        self.commands.clear()
+        self.pages = [
+            home(self.mesos, 300),
+            menu(30, "30分钟", (10,)),
+            offer(30, rows),
+            grant,
+            CLOSED,
+            home(self.mesos + 50000, 1300),
+            {**menu(30, "30分钟", (10, 30)), "seq": 71},
+            *after_close,
+        ]
+        return claim_online(self.backend, tier=30)
+
+    def test_online_recheck_retries_only_end_on_same_claimed_menu(self):
+        stuck = {**menu(30, "30分钟", (10, 30)), "seq": 78}
+        stuck["buttons"][0]["game_x"] += 5
+        with (
+            patch("beidou_pilot.quick_service.time.monotonic", side_effect=range(100)),
+            patch("beidou_pilot.quick_service._REWARD_CLOSE_WAIT", 2),
+        ):
+            result = self.half_hour_claim(stuck, CLOSED)
+        self.assertEqual(
+            (result["status"], result["claimed_tiers"], result["close_attempts"]), ("claimed", [10, 30], 1)
+        )
+        self.assertNotIn("close_error", result)
+        self.assertEqual(self.commands[7:], [("close", 71, None), ("close", 78, None)])
+        self.assertEqual(self.commands.count(("click", 190, 190)), 1)
+        self.assertEqual(self.dialog, CLOSED)
+
+    def test_online_recheck_stops_after_one_retry_without_losing_claim(self):
+        stuck = {**menu(30, "30分钟", (10, 30)), "seq": 78}
+        result = self.half_hour_claim(stuck, stuck)
+        self.assertEqual((result["status"], result["close_error"]), ("claimed", "page_not_confirmed"))
+        self.assertEqual(self.commands[7:], [("close", 71, None), ("close", 78, None)])
+
+    def test_online_recheck_lost_end_ack_waits_for_closure_without_replay(self):
+        def lost():
+            raise ClientError("script_center_not_confirmed", "未收到关窗回执。")
+
+        def read(domain):
+            current = self.read(domain)
+            if domain == "dialog" and len(self.commands) == 8:
+                self.dialog = CLOSED
+            return current
+
+        self.backend.read.side_effect = read
+        result = self.half_hour_claim(lost)
+        self.assertEqual(result["status"], "claimed")
+        self.assertNotIn("close_error", result)
+        self.assertEqual(self.commands[7:], [("close", 71, None)])
+
+    def test_online_recheck_never_rebinds_or_overrides_remote_input(self):
+        def remote():
+            raise ClientError("script_center_rejected", "远控中。", {"reason": "remote_input"})
+
+        original = menu(30, "30分钟", (10, 30))
+        other = {**original, "dialog_address": "0x11", "focused_window": {"address": "0x11", "type_name": "CUITalk"}}
+        for changed, reason in (
+            (other, "dialog_changed"),
+            ({**original, "focused_talk_dialog_open": False}, "dialog_changed"),
+            ({**original, "lines": ["其他页面"]}, "dialog_changed"),
+            ({**original, "choices": original["choices"][1:]}, "dialog_changed"),
+            ({**original, "buttons": [{"control_id": 8193}]}, "dialog_changed"),
+            ({"dialog_open": None, "dialog_address": None}, "page_not_confirmed"),
+            (remote, "remote_input"),
+        ):
+            with self.subTest(reason=reason, changed=changed):
+                result = self.half_hour_claim(changed)
+                self.assertEqual((result["status"], result["close_error"]), ("claimed", reason))
+                self.assertEqual(self.commands[7:], [("close", 71, None)])
+
     def hour_claim(self, *after_confirm):
         def grant():
             self.books["quantity"] += 15

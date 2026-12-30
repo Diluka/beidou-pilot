@@ -179,6 +179,15 @@ local function step(ctx, s, q)
         return observe(ctx, s, q)
     end
     q.phase = "wait_pass"
+    if not q.bot_leader and not q.all and g.scene.players_complete and q.passes and q.passes > 0 and not s.missing then
+        for _, id in ipairs(q.crew) do
+            if not q.players[id] then
+                q.say("还有队员不在图里，通行证先留在我包里。")
+                s.missing = true
+                break
+            end
+        end
+    end
     if not q.is_leader and q.bot_leader and c.name then
         for _, msg in ipairs(q.messages) do
             if msg.id == q.leader and msg.signal.kind == "invite" and msg.signal.name == c.name then s.invited = true end
