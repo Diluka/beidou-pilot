@@ -156,16 +156,15 @@ export class ChatMailbox {
     return this.leases.get(message.actor.bot)?.pending.get(message.slot) === message;
   }
 
-  current(message: ChatMessage, now: number): boolean {
+  currentActor(message: ChatMessage, now: number): ChatActor | undefined {
     const lease = this.leases.get(message.actor.bot);
-    if (!lease || lease.pending.get(message.slot) !== message || lease.expires <= now) return false;
+    if (!lease || lease.pending.get(message.slot) !== message || lease.expires <= now) return;
     try {
       const bot = message.actor.bot;
       const actor = actorFrom(bot, this.store.chat(bot)?.state, now);
-      return !!actor && !!current(message, actor, now);
+      if (actor && current(message, actor, now)) return actor;
     } catch (error) {
       publicationError(error);
-      return false;
     }
   }
 

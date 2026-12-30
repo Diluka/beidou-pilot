@@ -216,6 +216,7 @@ end
 | `game.scene.party_events` | 本端在当前场景收到的组队任务通关特效 `clear`（布尔）、错误特效累计次数 `wrong` 和最近 32 条拾取广播 `pickups`。每条含 `seq`、`object_id`、`character_id`、`pet`；序号从 1 开始，换场景时与特效一起重置。没有收到不代表未发生；未安装接收回调时字段缺失。不能由物品消失推断拾取者、数量或入包成功。 |
 | `game.remote_attacks` | 本端被动收到的其他角色出手广播，按需读取当前场景最近 128 条。只说明本端观察到出手展示，不能据此确定施放位置、命中、伤害或击杀。 |
 | `game.inventory.items[]` | 消费栏 200～202 类、其他栏 400～402 类的堆叠行可带 `drop_ref`。它标识当前物品栈，不保证可丢。见[丢出物品](#丢出物品) |
+| `game.inventory.cash_body` | 本角色当前现金穿戴槽 -101 至 -111，仅提供部位号字符串 `"1"` 至 `"11"` 对应的物品编号，不含属性或操作引用。空表表示这些槽没有现金穿戴；缺失或 `nil` 表示读数未知。 |
 | `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域。普通装备的 `equipment` 含 opaque `object_ref`、`body_slots`、实际实例 RUC/CUC、四维、HP/MP、攻魔、防御、命中/回避/hands/速度/跳跃、静态武器 `attack_speed`、十进制字符串 `expiration`、`instance_fingerprint`，以及 `requirements_known` 和静态 IMG `requirements={level,job,strength,dexterity,intelligence,luck,pop}`；未知要求或武器攻速不补零为已知。任务动态性仍遵循本端来源声明 |
 | `game.chat` | GUI 不提供历史快照，`status="unsupported"`；实时收发用 [context.chat](#游戏聊天) |
 | `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致。没有通用窗口操作或 `player.interact` 入口；废都指定 NPC 的交谈、答复和不限地图的 `close` 见[指定 NPC 对话](#指定-npc-对话) |

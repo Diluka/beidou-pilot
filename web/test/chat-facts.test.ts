@@ -10,7 +10,7 @@ import type { ChatActor, ChatMessage } from "../lib/coop/chat-mailbox.ts";
 import { bag, cases, scoreFacts } from "../eval/chat-facts-cases.ts";
 
 const alice: ChatActor = { bot: "dev/mage", name: "小麦", characterId: 1, sessionId: "a", job: 230, level: 42,
-  enabled: true, mapName: "射手村", channel: 3, party: { id: 9, generation: 2, members: [1, 2, 3] } };
+  enabled: true, mapId: 100000000, mapName: "射手村", channel: 3, party: { id: 9, generation: 2, members: [1, 2, 3] } };
 const bob = { ...alice, bot: "dev/hunter", name: "小弓", characterId: 2, sessionId: "b", job: 310 };
 const actors = [alice, bob];
 const question = "你们各有多少蓝色药水？";
@@ -22,17 +22,18 @@ function query(actor: ChatActor, toolName = "getInventory", extra = {}): ModelCa
   return { toolCallId: `${toolName}_${actor.name}`, toolName, input: { actor: actor.name, ...extra } };
 }
 function facts(actor: ChatActor) {
-  return { name: actor.name, character_id: actor.characterId, stats: { hp: 89, mesos: 9000 },
+  return { name: actor.name, character_id: actor.characterId, stats: { level: 42, job: 230, hp: 89, mesos: 9000 },
+    appearance: { complete: true, items: [{ id: 1702000, name: "外观武器", slot: -11, part: "武器", attributes: { weapon_attack: 999 } }] },
     equipment: { complete: true, items: [{ id: 1302008, part: "武器", name: "战剑", attributes: { weapon_attack: 47 } }] },
     skills: { complete: false, items: [{ id: 2301002, name: "治疗术", level: 7 }] },
     inventory: { complete: true, items: [{ id: 2000000, name: "红色药水", quantity: 101 },
       { id: 2000003, name: "蓝色药水", quantity: actor === alice ? 12 : 67 }] } };
 }
 type Generate = ReturnType<typeof chatModel>;
-function fixture(generate: Generate, read: ReadFacts, current = () => true) {
+function fixture(generate: Generate, read: ReadFacts, currentActor: (message: ChatMessage) => ChatActor | undefined = m => m.actor) {
   const sent: string[] = [], inbox = actors.map(a => message(a));
   const log = new ChatLog();
-  const director = new ChatDirector({ poll: () => ({ actors, messages: inbox.splice(0) }), pending: () => true, current,
+  const director = new ChatDirector({ poll: () => ({ actors, messages: inbox.splice(0) }), pending: () => true, currentActor,
     reply: (m, text) => { sent.push(`${m.actor.name}:${text}`); return true; } }, generate, log, read);
   director.poll(0);
   director.poll(500);
@@ -40,9 +41,10 @@ function fixture(generate: Generate, read: ReadFacts, current = () => true) {
   return { director, sent, inbox, log, detail };
 }
 
-test("两人查四个领域：一次追加请求拿齐带归属的读数，按原调用编号关联而非完成顺序", { timeout: 10000 }, async t => {
+test("只预置公共资料；位置、外观与本人实装属性按原调用编号合并，仍只追加一次", { timeout: 10000 }, async t => {
   const calls = [query(bob, "getInventory", { query: "蓝色" }), query(alice, "getSkills"),
-    query(alice, "getEquipment", { query: "武器" }), query(alice, "getInventory", { query: "2000003" }), query(alice, "getCharacterStats")];
+    query(alice, "getEquipment", { query: "武器" }), query(alice, "getInventory", { query: "2000003" }), query(alice, "getCharacterStats"),
+    query(alice, "getAppearance", { query: "武器" }), query(alice, "getLocation")];
   const requests: { messages: { role: string; content: string; tool_call_id?: string }[];
     tools: { function: { name: string; parameters: { properties: { actor: { enum: string[] } } } } }[] }[] = [];
   const server = http.createServer(async (req, res) => {
@@ -78,33 +80,57 @@ test("两人查四个领域：一次追加请求拿齐带归属的读数，按�
   await setImmediate();
   assert.deepEqual(f.sent, []);
   assert.equal(requests.length, 2);
-  assert.deepEqual(reads, [[bob.bot, "inventory"], [alice.bot, "skills", "equipment", "inventory", "stats"]]);
+  assert.deepEqual(reads, [[bob.bot, "inventory"], [alice.bot, "skills", "equipment", "inventory", "stats", "appearance"]]);
   const initial = JSON.parse(requests[0].messages[1].content);
   assert.equal(initial.actors[0].jobName, "牧师");
-  assert.equal(initial.actors[0].mapName, "射手村");
-  assert.doesNotMatch(JSON.stringify(initial), /mesos|inventory|dev\/mage|sessionId/);
+  assert.doesNotMatch(JSON.stringify(initial.actors), /scope|mapName|mapId|channel|射手村|appearance|mesos|inventory|dev\/mage|sessionId/);
   assert.deepEqual(requests[1].tools.map(t => t.function.name), ["sendMessage"]);
   assert.deepEqual(requests[1].tools[0].function.parameters.properties.actor.enum, [alice.name, bob.name]);
   assert.deepEqual(JSON.parse(requests[1].messages[1].content), initial);
   const results = requests[1].messages.filter(m => m.role === "tool");
   assert.deepEqual(results.map(m => m.tool_call_id), calls.map(c => c.toolCallId));
   const values = results.map(m => JSON.parse(m.content));
-  assert.ok(values.every(r => r.scope === "private"));
-  assert.deepEqual(values.map(r => r.actor), [bob.name, alice.name, alice.name, alice.name, alice.name]);
+  assert.deepEqual(values.map(r => r.scope), ["private", "private", "private", "private", "private", "observable", "observable"]);
+  assert.deepEqual(f.detail.queries.map(q => q.scope), values.map(r => r.scope));
+  assert.deepEqual(values.map(r => r.actor), [bob.name, alice.name, alice.name, alice.name, alice.name, alice.name, alice.name]);
   assert.deepEqual(values[0].inventory.items.map((i: { quantity: number }) => i.quantity), [67]);
   assert.equal(values[1].skills.complete, false);
   assert.equal(values[1].skills.items[0].level, 7);
   assert.equal(values[2].equipment.items[0].attributes.weapon_attack, 47);
   assert.equal(values[3].inventory.items[0].quantity, 12);
-  assert.equal(values[4].stats.mesos, 9000);
-  assert.equal(f.detail.queryCount, 5);
+  assert.deepEqual(values[4].stats, { hp: 89, mesos: 9000 });
+  assert.deepEqual(values[5].appearance.items, [{ id: 1702000, name: "外观武器", slot: -11, part: "武器" }]);
+  assert.deepEqual(values[6].location, { mapId: 100000000, mapName: "射手村", channel: 3 });
+  assert.equal(f.detail.queryCount, 7);
   assert.equal(f.detail.callCount, 2);
   assert.equal(typeof f.detail.answerMs, "number");
   assert.equal(f.detail.inputTokens, 240);
   assert.equal(f.detail.outputTokens, 40);
-  assert.doesNotMatch(JSON.stringify(f.log.view(undefined, f.detail.sessionId)), /战剑|治疗术|红色药水/);
+  assert.doesNotMatch(JSON.stringify(f.log.view(undefined, f.detail.sessionId)), /战剑|外观武器|射手村|治疗术|红色药水/);
   f.director.poll(1000); f.director.poll(2500);
   assert.deepEqual(f.sent, ["小麦:我有12瓶。", "小弓:我有67瓶。"]);
+});
+
+test("位置只用重新核验的角色心跳，缺位置不复用旧值，也不调用 CLI", async () => {
+  let reads = 0;
+  const f = fixture(async (_scene, _signal, previous) => ({ text: "", toolCalls: previous ? [] :
+    [query(bob, "getLocation"), query(alice, "getLocation")] }), async () => { reads++; }, ({ actor }) => actor === alice ?
+    { ...actor, mapId: 0, mapName: "村庄", channel: 9 } : { ...actor, mapId: undefined, mapName: undefined, channel: undefined });
+  await setImmediate();
+  assert.equal(reads, 0);
+  assert.deepEqual(f.detail.queries.map(q => JSON.parse(q.result!)), [
+    { actor: bob.name, scope: "observable", status: "unavailable" },
+    { actor: alice.name, scope: "observable", status: "ok", location: { mapId: 0, mapName: "村庄", channel: 9 } },
+  ]);
+});
+
+test("缺外观时不拿私有实装补位，角色不符时不返回外观", async () => {
+  const f = fixture(async (_scene, _signal, previous) => ({ text: "", toolCalls: previous ? [] :
+    [query(alice, "getAppearance"), query(bob, "getAppearance")] }), async bot =>
+    bot === alice.bot ? { ...facts(alice), appearance: null } : facts(alice));
+  await setImmediate();
+  assert.deepEqual(f.detail.queries.map(q => q.state), ["unavailable", "unavailable"]);
+  assert.doesNotMatch(JSON.stringify(f.detail.queries), /战剑|外观武器|weapon_attack/);
 });
 
 test("同一轮可以先由本人报数，再由队友接话，不按查询人限制台词归属", async () => {
@@ -142,6 +168,7 @@ test("本轮未收件、越权、混合、重复调用编号或参数错误：�
   const good = query(alice);
   for (const bad of [query({ ...bob, name: "陌生人" }), query(bob, "sendMessage", { text: "别发" }),
     query(bob, "getSkills", { bot: "live/else" }), query(bob, "getCharacterStats", { query: "foo" }),
+    query(alice, "getLocation", { query: "foo" }), query(bob, "getAppearance", { scope: "private" }),
     query(bob, "getSkills", { query: "x".repeat(65) }), { ...good, invalid: true }, { ...good, providerExecuted: true },
     { ...query(bob), toolCallId: good.toolCallId }, query(bob, "follow")]) {
     let reads = 0;
@@ -224,7 +251,7 @@ test("工具读取中插话或绑定失效，不继续请求模型也不投递�
   for (const reason of ["interrupted", "expired"]) {
     let steps = 0, valid = true;
     const read = Promise.withResolvers<unknown>();
-    const f = fixture(async () => { steps++; return { text: "", toolCalls: [query(alice)] }; }, () => read.promise, () => valid);
+    const f = fixture(async () => { steps++; return { text: "", toolCalls: [query(alice)] }; }, () => read.promise, m => valid ? m.actor : undefined);
     await setImmediate();
     assert.equal(f.detail.queries[0].state, "pending");
     if (reason === "interrupted") {

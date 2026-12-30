@@ -35,6 +35,7 @@ _PARTS = {
     -10: "盾牌",
     -11: "武器",
 }
+_CASH_SLOTS = {str(-slot): slot for slot in _PARTS}
 
 
 def _skills(report: JsonObject) -> JsonObject | None:
@@ -65,6 +66,28 @@ def _skills(report: JsonObject) -> JsonObject | None:
     return {"complete": complete, "items": items}
 
 
+def _visible_slots(report: JsonObject) -> dict[int, int] | None:
+    equipped, cash = report.get("equipped"), report.get("cash_body")
+    if report.get("native_values_valid") is not True or not isinstance(equipped, list) or not isinstance(cash, dict):
+        return None
+    visible: dict[int, int] = {}
+    for row in equipped:
+        if not isinstance(row, dict):
+            return None
+        slot, identifier = row.get("slot"), row.get("item_id")
+        if type(slot) is not int or type(identifier) is not int or identifier <= 0:
+            return None
+        if slot in _PARTS:
+            visible[slot] = identifier
+    for part, identifier in cash.items():
+        if part not in _CASH_SLOTS or type(identifier) is not int or identifier <= 0:
+            return None  # 无法确认覆盖关系，不能露出下层普通装备。
+        visible[_CASH_SLOTS[part]] = identifier
+    if visible.get(-5, 0) // 10000 == 105:  # 套服遮住裤子。
+        visible.pop(-6, None)
+    return visible
+
+
 def _possessions(backend: Backend, report: JsonObject, sections: set[str]) -> JsonObject:
     # 原生检测到换角会清空两张表，但可能仍有之前的容量；不能单独交付这些容量。
     if not report.get("native_values_valid") and not report.get("items") and not report.get("equipped"):
@@ -74,7 +97,24 @@ def _possessions(backend: Backend, report: JsonObject, sections: set[str]) -> Js
     except ClientError:
         catalog = None  # 缺少静态资料不影响原生物品号和数量。
     names: dict[int, str | None] = {}
+
+    def item_name(identifier: int) -> str | None:
+        if identifier not in names:
+            try:
+                names[identifier] = catalog.item_name(identifier) if catalog else None
+            except ClientError:
+                names[identifier] = None
+        return names[identifier]
+
     result: JsonObject = {}
+    if "appearance" in sections and (visible := _visible_slots(report)) is not None:
+        result["appearance"] = {
+            "complete": True,
+            "items": [
+                {"id": identifier, "name": item_name(identifier), "slot": slot, "part": _PARTS[slot]}
+                for slot, identifier in sorted(visible.items(), reverse=True)
+            ],
+        }
     for section, key in (("equipment", "equipped"), ("inventory", "items")):
         rows = report.get(key)
         if section not in sections or not isinstance(rows, list):
@@ -89,12 +129,7 @@ def _possessions(backend: Backend, report: JsonObject, sections: set[str]) -> Js
             if type(identifier) is not int or type(slot) is not int or slot == 0 or (slot < 0) != (key == "equipped"):
                 complete = False
                 continue
-            if identifier not in names:
-                try:
-                    names[identifier] = catalog.item_name(identifier) if catalog else None
-                except ClientError:
-                    names[identifier] = None
-            item: JsonObject = {"id": identifier, "name": names[identifier], "slot": slot}
+            item: JsonObject = {"id": identifier, "name": item_name(identifier), "slot": slot}
             if key == "equipped":
                 item["part"] = _PARTS.get(slot)
             else:
@@ -127,7 +162,7 @@ def inspect_chat(backend: Backend, sections: set[str]) -> JsonObject:
     result.update(character_id=player["id"], name=player["name"])
     reports: dict[str, JsonObject] = {}
     # inventory 没有角色号，必须由同一原生实例和场景的前后角色快照夹住。
-    for domain, needed in (("character", {"stats", "skills"}), ("inventory", {"inventory", "equipment"})):
+    for domain, needed in (("character", {"stats", "skills"}), ("inventory", {"appearance", "inventory", "equipment"})):
         if sections.isdisjoint(needed):
             continue
         try:
