@@ -20,7 +20,7 @@
 git submodule update --init --recursive
 ```
 
-准备 Python 3.14、`gcc/g++` 后，先构建当前检出目录的共享 IMG 解析库，再运行与 CI 相同的离线测试入口：
+准备 Python 3.14、`gcc/g++` 和 Make 后，先构建当前检出目录的共享 IMG 解析库，再运行与 CI 相同的离线测试入口：
 
 ```bash
 make -C shared/img build/libbeidou-img.so
@@ -29,6 +29,8 @@ python3 docker/dev-server/test_cli.py
 PYTHONDONTWRITEBYTECODE=1 python3 docker/dev-server/test_character_fixture.py
 bash bot/test/run.sh
 ```
+
+Bot 入口先通过 [MockClient](MOCK_CLIENT.md) 在真实共享 Runtime 中运行正式 Lua 包，再跑独立算法和协议测试。定位首拍失败可单独运行 `bash bot/test/run.sh bot/test/client/start.lua`。这项检查能发现过去仅编译入口、直接调用内部模块漏掉的主控运行错误。若失败，按出错会话与 Lua 栈检查装载、条件和输入，修复或撤回引入问题的改动，再复跑单场景和全量。模拟观察、派发回执和游戏内实际结果须分别说明。
 
 解析库是本地构建产物，新的 worktree 不会继承其他检出的产物；缺少它时，依赖地图、物品等静态资料的测试会返回 `img_parser_unavailable`；按该错误区分环境问题与逻辑回归。
 

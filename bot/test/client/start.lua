@@ -1,0 +1,34 @@
+local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+local c = Client.new()
+c:start()
+c:advance(500)
+local ids = {}
+for _, name in ipairs({ "lib.agent.manager", "lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor" }) do
+    local s = assert(c:session(name), name .. " did not start")
+    assert(not ids[s.id], "执行体必须各自拥有独立会话")
+    ids[s.id] = true
+    assert(s.module_root == BOT_ROOT and s.resumes >= 2, name .. " must run multiple ticks from the real package")
+end
+assert(c:read("state.json"))
+
+-- 取消一个子会话，主控应发现它退出，并用新的 ID 恢复执行。
+local old = c:session("lib.combat.executor").id
+c:cancel(old)
+c:advance(2000)
+assert(c:session(old).status == "cancelled" and c:session(old).control_released)
+assert(c:session("lib.combat.executor").id ~= old)
+c:cancel()
+c:advance(500)
+assert(c:session(c.id).control_released and c:session(c.id).status == "cancelled")
+for _, name in ipairs({ "lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor" }) do
+    assert(not c:session(name), name .. " 主控退出后不应继续运行")
+end
+
+-- 没有聊天接收者的空档不补投旧指令；新会话能收新消息。
+c.inbox = { { sender = "Alice", channel = "whisper", text = "#停止", id = "stale" } }
+c:tick()
+c:start()
+c:advance(300)
+c:allow("whisper")
+c.inbox = { { sender = "Alice", channel = "whisper", text = "#停止", id = "new", created_ms = os.time() * 1000 } }
+assert(c:expect("whisper").text:find("停止请求已受理", 1, true))

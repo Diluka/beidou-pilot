@@ -100,7 +100,8 @@ nodes:
     aliases: [动态转场, 改道门槛, 切换战场]
     anchors:
       - {kind: document, value: docs/BOT_EXECUTION_MODEL.md, description: 改道门槛、冷却与落地复核。}
-      - {kind: file, value: bot/test/test_hunt_integration.lua, description: 从清理到改道、保持任务、暂停与取消。}
+      - {kind: file, value: bot/test/client/hunt_recovery.lua, description: 落地重选、慢帧与调度重启。}
+      - {kind: file, value: bot/test/client/hunt_battlefield.lua, description: 队友连续报告后按边际收益重新分配目标。}
 relations:
   - {from: hunt.loop, type: part_of, to: companion-bot, summary: 当前地图的持续狩猎由机器人按本端观察指挥。}
   - {from: character-care.condition, type: invokes, to: hunt.loop, summary: 狩猎死亡时终止旧场景动作。Agent 主控确认复活、生命与返程后才重建任务。}

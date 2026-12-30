@@ -1,8 +1,5 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local position = require("lib.hunt.position")
-local protocol = require("lib.agent.protocol")
-local opportunities = require("lib.hunt.opportunity")
-local handler = require("lib.agent.hunt_handler")
 local nav = dofile("bot/test/fixtures/synthetic.lua").navigation
 nav.terrain_left, nav.terrain_right, nav.walls, nav.ropes = -700, 700, {}, {}
 nav.platforms =
@@ -112,84 +109,3 @@ assert(not compare())
 c.on_ground = true
 peers = nil
 assert(not compare())
-peers = { peer }
--- 保留真实寻路和指挥器，只替换已有机会和执行反馈。关键段不抢，落地后重读，途中撤回不追旧点。
-local read = opportunities.read
-opportunities.read = function() return peers end
-local goal = {
-    id = "goal",
-    tasks = { "move", "fight" },
-    spec = { request_id = "r", character_id = 7, map_id = 1, scene_generation = 2, hp_floor = 0.4 },
-}
-handler.start(goal)
-world.mobs = {}
-local order, redirect, arrived, scans = nil, false, false, 0
-local env = {
-    now = 0,
-    character = c,
-    observe = function() return world end,
-    scene = function() return { terrain = { status = "available", navigation = nav } } end,
-    movement = function() return { max_speed = 125 } end,
-    publish = function(_, value)
-        order = value
-        return true
-    end,
-    event = function(topic, value)
-        assert(protocol.flat(value))
-        if topic == "hunt.position" then scans = scans + 1 end
-    end,
-}
-function env.read(topic)
-    if not order or topic ~= "agent.state.movement" and topic ~= "agent.state.combat" then return end
-    local moving = topic == "agent.state.movement"
-    return {
-        value = {
-            request_id = "r",
-            goal_id = "goal",
-            task_id = moving and "move" or "fight",
-            hunt_version = order.version,
-            phase = moving and (arrived and "arrived" or "executing") or "area_empty",
-            can_redirect = redirect,
-        },
-    }
-end
-local function step(dt)
-    env.now = env.now + dt
-    assert(not handler.update(goal, env))
-    return order.reason
-end
-assert(step(0) == "nearby" and step(0.6) == "nearby" and scans == 0)
-redirect = true
-world.mobs = { mob(1, 140) }
-assert(step(0.1) == "support_position" and order.x == 80)
-c.x, world.mobs = 10, { mob(1, 107) }
-assert(step(0.1) == "position_recheck", "预期进攻机会消失时不照旧追人")
-c.x, world.mobs = 0, {}
-assert(step(2.1) == "support_position")
-peer.x = 400
-offer.min_x = 100
-assert(step(0.1) == "position_recheck")
-peer.x = 360
-offer.min_x = 60
-assert(step(2.1) == "support_position")
-peers = nil
-assert(step(0.1) == "position_recheck")
-peers = { peer }
-assert(step(2.1) == "support_position")
-c.hp = 99
-assert(step(0.1) == "position_recheck")
-assert(step(2.1) == "support_position")
-c.x = 75
-arrived = true
-assert(step(0.1) == "position_reached" and order.phase == "fight")
-opportunities.read = read
-c.x = 0
-for i = 1, 40 do
-    world.mobs[i] = mob(i, i % 2 == 0 and 150 + i or -245 - i)
-end
-local start = os.clock()
-for _ = 1, 200 do
-    local _, a = compare()
-    assert(a.points <= 8)
-end
-print(string.format("local position: 40 mobs, 200 scans, %.1f us/scan", (os.clock() - start) * 5000))

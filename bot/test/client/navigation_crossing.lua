@@ -1,0 +1,99 @@
+local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+local route = "G\t101000000\nL\t103000000\t101000000\teast\t60,110\t\nend\n"
+
+local function travel(change)
+    local c = Client.new()
+    c.world.instance_id = "mock-client"
+    c.terrain.portals = { { index = 3, name = "east", x = 60, y = 110, target_map_id = 101000000, type = 2 } }
+    if change then
+        c.character.x = 60
+        change(c.terrain.portals[1], c.terrain.portals)
+    end
+    c:start(true)
+    c:advance(500)
+    c:command("move", { id = "travel", move_kind = "map", target = 101000000 })
+    local header = c:wait(function() return c:read("agent-routes.request") end)
+    assert(header:match("^R1\tmock%-client\t" .. c.id .. "\t42\t1\t103000000\t%d+\t1\tfull\t101000000\n$"))
+    return c, header
+end
+
+local function result(c, status)
+    c:wait(
+        function()
+            return (c:read("events.jsonl") or ""):find('"request_id":"travel","status":"' .. status .. '"', 1, true)
+        end,
+        4000
+    )
+    assert(#c.held == 0 and c:session("lib.movement.executor").control_released)
+end
+
+for _, status in ipairs({ "arrived", "unexpected_destination", "portal_timeout", "portal_result_unconfirmed" }) do
+    local c, header = travel()
+    c:write("agent-routes.result", "other\n" .. route)
+    c:advance(200)
+    c:allow("move")
+    c:write("agent-routes.result", header .. route)
+    assert(c:expect("move").keys[1] == "right")
+    c.character.x, c.character.physics.velocity.x = 60, 20
+    assert(#c:expect("move", 2).keys == 0)
+    c:advance(250)
+    assert(c:count("move") == 2, "滑行未停稳时不能按门")
+    c.character.physics.velocity.x = 0
+    assert(c:expect("move", 3).keys[1] == "up")
+    assert(#c:expect("move", 4).keys == 0)
+    if status == "arrived" then
+        c:enter(101000000, 10, 100)
+    elseif status == "unexpected_destination" then
+        c:enter(102000000, 10, 100)
+    elseif status == "portal_result_unconfirmed" then
+        c.world.map_id = 101000000
+    end
+    result(c, status)
+    assert(c:count("move") == 4, "一次授权只触发一次门户")
+end
+
+for _, case in ipairs({
+    { "portal_missing", function(p) p.name = "west" end },
+    { "portal_mismatch", function(p) p.script = "pay" end },
+    { "portal_mismatch", function(p) p.x = 61 end },
+    { "portal_mismatch", function(p) p.target_map_id = 102000000 end },
+    { "portal_mismatch", function(p) p.type = 0 end },
+    { "portal_mismatch", function(p) p.malformed = true end },
+    { "portal_ambiguous", function(p, portals) portals[2] = p end },
+    {
+        "portal_activation_ambiguous",
+        function(_, portals) portals[2] = { name = "other", x = 65, y = 100, type = 2 } end,
+    },
+}) do
+    local c, header = travel(case[2])
+    c:write("agent-routes.result", header .. route)
+    result(c, case[1])
+end
+
+for _, body in ipairs({
+    "return {}\n",
+    "G\t101000000\n",
+    "G\t102000000\nend\n",
+    "G\t101000000\nL\t103000000\t102000000\teast\t60,110\t\nend\n",
+    "G\t101000000\nL\t103000000\t101000000\teast\t60,a\t\nend\n",
+}) do
+    local c, header = travel()
+    c:write("agent-routes.result", header .. body)
+    result(c, "invalid_route_response")
+end
+
+do
+    local c, header = travel()
+    c:write("agent-routes.result", header .. "error\tnative_observation_timeout\n")
+    result(c, "native_observation_timeout")
+end
+
+do
+    local c, header = travel()
+    local stop = c:command("stop")
+    c:wait(function() return c:read("queue/done/" .. stop) end)
+    assert(not c:read("agent-routes.request"))
+    c:write("agent-routes.result", header .. route)
+    c:advance(500)
+    assert(not (c:read("events.jsonl") or ""):find("agent/movement/accept"))
+end

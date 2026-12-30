@@ -1,0 +1,28 @@
+local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+local c = Client.new()
+c:allow("move")
+c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "拉克里斯", x = 95, y = 100 } }
+c:start()
+c:advance(500)
+local move = c:command("move", { move_kind = "npc", target = "拉克里斯" })
+assert(c:expect("move").keys[1] == "right")
+assert(c:read("queue/done/" .. move) == "ok\n")
+assert(not c:read("queue/move-results/" .. move), "受理不是到达")
+local stale = c:command("move", { move_kind = "npc", target = "拉克里斯", session_id = "old" })
+c:advance(200)
+assert(c:read("queue/rejected/" .. stale) == "rejected=session_changed\n")
+assert(c.held[1] == "right", "拒绝过期指令不能打断原移动")
+local stop = c:command("stop")
+assert(#c:expect("move", 2).keys == 0)
+c:advance(500)
+assert(c:read("queue/done/" .. stop) == "ok\n")
+assert(c:count("move") == 2 and #c.held == 0)
+assert(c:session("lib.movement.executor").control_released)
+assert(c:read("queue/move-results/" .. move) == "rejected=cancelled\n")
+
+-- 对照正常到达：只在观察到实际位置变化后返回成功。
+local next_move = c:command("move", { move_kind = "npc", target = "拉克里斯" })
+assert(c:expect("move", 3).keys[1] == "right")
+c.character.x = 94
+c:wait(function() return c:read("queue/move-results/" .. next_move) end)
+assert(c:read("queue/move-results/" .. next_move) == "ok\n" and #c.held == 0)

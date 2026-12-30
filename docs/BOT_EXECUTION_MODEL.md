@@ -634,9 +634,9 @@ observe target → verify identity/presence
   命中样本覆盖的关系不再重复出手并报告 `need_position`。
 - 终态：`cleared`/`lost`/`unsafe`/`need_escape`/`cancelled`/`failed`；缺
   directive 或射程/朝向不满足时释放 skill 并等待 Handler 组合 movement，不猜旧区域。
-- 离线：`bot/test/test_combat_executor.lua` 覆盖三模式共用路径、directive 更新不
-  accept、锁定/重选、死区记录/扩大/换图清空/HP 不可观察、MP 不足、朝向/射程等待、
-  HP 下限与取消、Handler 与调度器接线。
+- 离线：[正式包战斗场景](../bot/test/client/combat.lua)从主控邮箱验证对象锁定、区域重选、
+  未知血量、MP 不足、转向、生命下限及取消；[独立单测](../bot/test/test_combat_executor.lua)
+  单独检查对象号解析和死区算法。
 
 ### 13.9 导航优先的沿途防御
 

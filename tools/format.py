@@ -11,6 +11,7 @@ import subprocess
 SOURCES = {
     "ruff": (
         "tools/format.py",
+        "bot/test/run_client.py",
         "cli/test/test_botctl.py",
         "cli/test/test_shop.py",
         "cli/test/test_native_shop.py",
@@ -100,8 +101,15 @@ SOURCES = {
         "beidou-ijl15/ezorsia/NativeChatReply.cpp",
         "beidou-ijl15/ezorsia/NativeChatReply.h",
         "cli/test/*_contract.cpp",
+        "bot/test/mock_client.cpp",
     ),
-    "stylua": ("shared/scripts/examples/*.lua", "shared/scripts/calibration/*.lua"),
+    "stylua": (
+        "shared/scripts/examples/*.lua",
+        "shared/scripts/calibration/*.lua",
+        "bot/test/mock_client.lua",
+        "bot/test/kpq_fixture.lua",
+        "bot/test/client/*.lua",
+    ),
 }
 
 

@@ -338,7 +338,7 @@ local exp_per_minute = observed and observed.exp_per_minute  -- 未知或不足�
 bash bot/test/run.sh
 ```
 
-离线检查覆盖主控与调度、移动、战斗、角色维护、废都组队任务和观察。验收还要按[CI 与合并验收](../docs/CI.md)核对真实客户端中的动作结果、会话终态和放键。
+离线检查覆盖主控与调度、移动、战斗、角色维护、废都组队任务和观察。只跑指定场景可用 `bash bot/test/run.sh bot/test/client/move.lua`。写业务用例见 [MockClient 使用指南](../docs/MOCK_CLIENT.md)，模拟范围和后续方向见[设计与演进](../docs/MOCK_CLIENT_DESIGN.md)。验收还要按[CI 与合并验收](../docs/CI.md)核对真实客户端中的动作结果、会话终态和放键。
 
 ## 测试辅助脚本
 

@@ -33,6 +33,8 @@ python3 tools/format.py --check
 
 Web 控制台在 `web/` 下执行 `corepack pnpm test|lint|typecheck|build`。客户端的构建、启动与结果观察走 `workbenches/workbench`。各项检查的含义、复现与结果查看见 [CI 与合并验收](docs/CI.md)。
 
+Bot Lua 业务回归用 [MockClient](docs/MOCK_CLIENT.md) 驱动正式包，在原生边界提供观察和回执，不手写 `context.game.player`、假插件或调度顺序。算法和文件协议保留独立单测。模拟范围、实机校准与回放方向见[设计说明](docs/MOCK_CLIENT_DESIGN.md)。
+
 ## 硬边界
 
 - **无人值守优先。** 运行链路不依赖人工审核或外部回复；失败、超时和未知状态由脚本降级到安全状态并继续。外部只决定大方向、准备非实时资源并验收。
