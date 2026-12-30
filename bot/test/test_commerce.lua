@@ -1,4 +1,4 @@
--- 主控清包与购装：兼容旧桥逐笔交接，换下的装备通过同店事务核销单件证明。
+-- 主控在同店清包，交接定向购装，换下的装备只按单件证明出售。
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local maintenance = require("lib.agent.maintenance")
 local protocol = require("lib.agent.protocol")
@@ -136,11 +136,31 @@ local function request(kind)
     os.remove(root .. "/agent-operation.request")
     return handoff.operation
 end
-local live={npc_id=11,open=true,busy=false,buy_items={{item_id=1002033,unit_price=500,bundle_quantity=1,body_slots={-1}}}}
+local live={npc_id=11,open=true,busy=false,window_ref="0x500:0xaa:0x0",buy_tab_index=0,
+    buy_items={{item_id=1002033,unit_price=500,bundle_quantity=1,body_slots={-1}}}}
+local sale, feedback
+game.player.shop_trade = function(order)
+    assert(not sale and order.window_ref == live.window_ref and order.npc_id == live.npc_id)
+    sale = order
+    feedback = {input_action="shop_trade",input_item_id=order.item_id,feedback_session_id=ctx.tick.script_id,dispatched=false}
+    return true
+end
+game.player.status = function() return {slots={transaction=feedback or {}}} end
+game.player.stop = function(scope) assert(scope=="owned"); sale,feedback=nil,nil end
+local function sold(price)
+    feedback.dispatched, feedback.shop_quote = true, price
+    assert(not step() and not feedback and not worker.trade_fence)
+end
 local function reply(result)
     local h=worker.handoff
     result.scene_generation,result.map_id=7,100
-    if h.operation.kind~="shop_close" then result.shop=live end
+    if h.operation.kind=="shop_close" then
+        game.shop=nil
+    else
+        result.shop=live
+        game.shop={status="ok",open=true,npc_id=11,busy=false,buy_tab_index=0,window={instance_ref=live.window_ref},
+            unavailable={},buy_items=live.buy_items}
+    end
     local response={character_id=42,previous_session=ctx.tick.script_id,resume=h.resume,operation=h.operation,result=result}
     ctx.tick.script_id=("%032x"):format(ctx.tick.time)
     ctx.tick.time=ctx.tick.time+1
@@ -166,14 +186,10 @@ do
     assert(step().kind=="start_supply" and worker.stock.pressure)
     visit()
     assert(worker.job.shop_permission=="sell_items")
-    assert(step().kind=="yield" and worker.handoff.operation.kind=="shop_sell")
-    ctx.tick.control_release_pending = true
-    assert(not maintenance.release(worker,ctx,{}))
     configure("manage_restock=0\nmanage_sell_items=0\n")
-    ctx.tick.control_release_pending = false
-    local close = assert(maintenance.release(worker,ctx,{}))
-    assert(close.operation.kind=="shop_close" and not worker.trade_fence)
-    os.remove(root .. "/agent-operation.request")
+    request("shop_close")
+    assert(not sale and not worker.trade_fence)
+    reply({ok=true})
     worker, items[1].quantity = previous, 400
     configure("")
 end
@@ -199,25 +215,27 @@ do
     worker, items[6], game.character.mesos = previous, nil, 999
     configure("")
 end
--- 旧桥每次续启只提交一格。跨会话累计到上限后不拆堆，也不因相同剩余候选立即重新出发。
+-- 同店累计到上限后不拆堆，也不因相同剩余候选立即重新出发。
 do
     local previous=worker
     policy.equipment_max_cost=0
     policy.max_proceeds=100000
-    for _,limit in ipairs({2000,250}) do
-        policy.max_count=limit
-        local stacks=limit//200+1
+    for _,case in ipairs({{limit=2000,stacks=11},{limit=250,stacks=2}}) do
+        policy.max_count=case.limit
+        local stacks=case.stacks
         game.inventory.capacities["4"]=stacks+3
         for i=1,stacks do items[4+i]={inventory_type=4,slot=i+1,item_id=4000000,quantity=200} end
         worker=create()
         assert(step().kind=="start_supply")
         visit()
         for i=1,stacks-1 do
-            local order=request("shop_sell")
-            assert(order.slot==i+1 and order.count==200 and order.max_proceeds==100000-(i-1)*600)
-            table.remove(items,5)
+            assert(not step() and sale.kind=="shop_sell" and not worker.handoff)
+            assert(sale.item_id==4000000 and sale.count==200 and sale.max_proceeds==100000-(i-1)*600)
+            for index,row in ipairs(items) do
+                if row.item_id==sale.item_id and row.slot==sale.slot then table.remove(items,index); break end
+            end
             game.character.mesos=game.character.mesos+600
-            reply({ok=true,status="sold",proceeds=600})
+            sold(3)
         end
         request("shop_close")
         reply({ok=true})
@@ -225,9 +243,9 @@ do
         assert(worker.report.proceeds==(stacks-1)*600 and items[5].quantity==200)
         ctx.tick.time=ctx.tick.time+2
         assert(not step() and not worker.job)
-        if limit==250 then
+        if case.limit==250 then
             assert(worker.report.etc_free==3 and worker.stock.pressure and worker.report.cleanup_candidates==1)
-            items[6]={inventory_type=4,slot=2,item_id=4000000,quantity=1}
+            items[6]={inventory_type=4,slot=4,item_id=4000000,quantity=1}
             ctx.tick.time=ctx.tick.time+2
             assert(step().kind=="start_supply", "新占用槽位后重新判断")
             items[6]=nil
@@ -239,13 +257,13 @@ do
 end
 assert(step().kind=="start_supply" and not worker.stock.low and worker.report.etc_free==1)
 visit()
-local op=request("shop_sell")
-assert(op.item_id==4000000 and op.count==3 and op.max_proceeds==10 and op.slot==2)
+assert(not step() and sale.kind=="shop_sell")
+assert(sale.item_id==4000000 and sale.count==3 and sale.max_proceeds==10 and sale.slot==2)
 assert(create().trade_error=="trade_unconfirmed", "中断后的普通重启没有本笔回执")
 items[5]=nil
 game.character.mesos=1008
-reply({ok=true,status="sold",proceeds=9})
-op=request("shop_buy_equipment")
+sold(3)
+local op=request("shop_buy_equipment")
 assert(op.current_fingerprint==game.inventory.equipped[1].equipment.instance_fingerprint and op.destination_slot==-1)
 assert(op.unit_price==500 and op.mesos_reserve==500)
 items[5]=hat(1002033,2,"bb",8)
@@ -255,15 +273,10 @@ reply({ok=true,status="bought",object_ref=bought.object_ref,fingerprint=bought.i
 request("shop_close")
 reply({ok=true})
 assert(not step() and worker.job.purchased_ref and worker.trade_fence)
-local function confirm_upgrade()
-    local count = #submitted
-    assert(dress() and dress() and submitted[count+1]==items[5].equipment.object_ref)
-    game.inventory.equipped[1],items[5]=hat(1002033,-1,"bb",8),hat(1002008,2,"aa",5)
-    items[6]=hat(1002008,3,"cc",5) -- 另一件内容相同的掉落
-    assert(dress() and worker.report.equipment=="confirmed")
-end
-confirm_upgrade()
-assert(worker.job.equipped and not dress())
+assert(dress() and dress() and submitted[2]==bought.object_ref)
+game.inventory.equipped[1],items[5]=hat(1002033,-1,"bb",8),hat(1002008,2,"aa",5)
+items[6]=hat(1002008,3,"cc",5) -- 另一件内容相同的掉落
+assert(dress() and worker.job.equipped and not dress())
 -- 无法确认是否有宠物时，核心补给安全但不宣称全部补齐。
 assert(step().status=="partial_safe" and not worker.trade_fence and worker.report.purchased==1002033)
 assert(worker.report.sold==3 and worker.report.proceeds==9 and #submitted==2)
@@ -279,55 +292,18 @@ do
     commerce.plan(worker,game,p,{})
     assert(#p.sales == 1 and p.sales[1].proof, "未保留时仍只允许按本次换装证明卖一件")
 end
--- 旧桥通过交接回执核销证明，续启后也不能再卖同指纹副本。
 visit()
-op=request("shop_sell_equipment")
-assert(op.item_id==1002008 and op.slot==2 and op.count==1 and op.dominator_slot==-1 and worker.job.sale_proof)
-assert(op.subject_fingerprint==items[5].equipment.instance_fingerprint and op.dominator_fingerprint==bought.instance_fingerprint)
+assert(not step() and sale.kind=="shop_sell_equipment" and worker.job.sale_proof)
+assert(sale.item_id==1002008 and sale.slot==2 and sale.count==1 and sale.dominator_slot==-1)
+assert(sale.subject_fingerprint==items[5].equipment.instance_fingerprint)
+assert(sale.dominator_fingerprint==bought.instance_fingerprint)
 items[5],items[6]=items[6],nil
 game.character.mesos=758
-reply({ok=true,status="sold",proceeds=250})
-request("shop_close")
+sold(250)
+request("shop_close") -- 不得再次派发同指纹副本。
 reply({ok=true})
 assert(step().status=="partial_safe" and worker.report.proofs==1 and not worker.trade_fence)
 
--- 当前桥从独立的一次换装开始，在同一商店会话内出售和复核。
-do
-    reset()
-    worker = create()
-    game.character.mesos = 508
-    game.inventory.equipped[1], items[5] = hat(1002008,-1,"aa",5), hat(1002033,2,"bb",8)
-    confirm_upgrade()
-    local original = game.player
-    local sold, feedback
-    live.window_ref, live.buy_tab_index = "0x500:0xaa:0x0", 0
-    game.player = {
-        status = function() return {slots={transaction=feedback or {}}} end,
-        stop = function(scope) assert(scope=="owned"); feedback = nil end,
-    }
-    game.player.shop_trade = function(order)
-        assert(not sold and order.kind == "shop_sell_equipment" and order.window_ref == live.window_ref)
-        sold = order
-        feedback = {input_action="shop_trade", input_item_id=order.item_id, feedback_session_id=ctx.tick.script_id,
-            dispatched=false}
-        return true
-    end
-    visit()
-    game.shop = {status="ok", open=true, npc_id=11, busy=false, buy_tab_index=0, window={instance_ref=live.window_ref},
-        unavailable={}, buy_items=live.buy_items}
-    assert(not step() and sold and not worker.handoff)
-    assert(sold.item_id==1002008 and sold.slot==2 and sold.count==1 and sold.dominator_slot==-1 and worker.job.sale_proof)
-    assert(sold.subject_fingerprint==items[5].equipment.instance_fingerprint)
-    assert(sold.dominator_fingerprint==bought.instance_fingerprint)
-    items[5],items[6]=items[6],nil
-    game.character.mesos=758
-    feedback.dispatched, feedback.shop_quote = true, 250
-    assert(not step() and not feedback and not worker.trade_fence and worker.job.proofs==1)
-    request("shop_close")
-    game.shop, game.player = nil, original
-    reply({ok=true})
-    assert(step().status=="partial_safe" and worker.report.proofs==1 and not worker.trade_fence)
-end
 -- 非装备物品：只售普通整槽；未知、任务、药、增益和超量堆栈均保留。
 local p={mesos=1000,safe_to_resume=true}
 for i, spec in ipairs({{hp=1},{moveTo=1},{buff=1},{special=true},{stat=true}}) do
@@ -366,7 +342,7 @@ configure("")
 commerce.plan(worker,game,p,{gear_checked=true,sales_done=true})
 assert(not p.refresh_gear and #p.sales==0)
 items[5],game.inventory.capacities["1"]=previous,24
--- 一次性购买机会和保留金额只用本轮真实余额判断；未确认交易不能再下单。
+-- 一次性购买机会和保留金额只用本轮真实余额判断。
 game.inventory.equipped[1],items[5]=hat(1002008,-1,"aa",5),hat(1002008,3,"cc",5)
 worker.job,worker.live,worker.stock={},live,p
 p.map_id,p.mesos=100,999
@@ -385,17 +361,5 @@ configure("")
 worker.job.purchase_attempted=true
 commerce.plan(worker,game,p,worker.job)
 assert(not commerce.order(worker,shop,true))
-local sale=assert(commerce.order(worker,shop,false))
-assert(not commerce.stage(worker,ctx,sale))
-assert(not commerce.confirm(worker,ctx,{character_id=42,previous_session=ctx.tick.script_id,operation=sale,
-    result={ok=false,status="rejected",reason="shop_sell_proceeds_limit"}}))
-items[14]={item_id=4000000,slot=3,inventory_type=4,quantity=1}
-commerce.plan(worker,game,p,worker.job)
-sale=assert(commerce.order(worker,shop,false))
-assert(sale.item_id==4000000 and not worker.job.sold)
-assert(not commerce.stage(worker,ctx,sale))
-assert(commerce.confirm(worker,ctx,{character_id=42,previous_session=ctx.tick.script_id,operation=sale,
-    result={ok=true,proceeds=1}})=="wallet_unconfirmed")
-assert(create().trade_error=="trade_unconfirmed")
 reset()
-print("agent commerce: protected cleanup, single upgrade, purchase and proof handoff passed")
+print("agent commerce: protected cleanup, single upgrade, purchase and proof settlement passed")

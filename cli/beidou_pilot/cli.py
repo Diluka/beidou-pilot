@@ -1220,20 +1220,12 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         identity = None
         try:
             for remaining in range(args.points, 0, -1):
-                if args.points == 1:
-                    expected = preflight_skill_up(backend, args.skill_id, remaining)
-                    if expected is None:
-                        raise ClientError("skill_state_changed", "预检身份不可用。")
-                    confirmed.append(skill_up_once(backend, args.skill_id, expected))
-                else:
-                    expected = preflight_skill_up(backend, args.skill_id, remaining, batch=True)
-                    if expected is None:
-                        raise ClientError("skill_state_changed", "批量预检身份不可用。")
-                    if identity is None:
-                        identity = expected[:3]
-                    elif identity != expected[:3]:
-                        raise ClientError("skill_state_changed", "批量加点期间角色或实例发生变化。")
-                    confirmed.append(skill_up_once(backend, args.skill_id, expected))
+                expected = preflight_skill_up(backend, args.skill_id, remaining)
+                if identity is None:
+                    identity = expected[:3]
+                elif identity != expected[:3]:
+                    raise ClientError("skill_state_changed", "批量加点期间角色或实例发生变化。")
+                confirmed.append(skill_up_once(backend, args.skill_id, expected))
                 if remaining > 1 and confirmed[-1].get("fence_status") != "confirmed":
                     raise ClientError(
                         "skill_up_confirmation_pending",

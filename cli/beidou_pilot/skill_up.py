@@ -125,7 +125,7 @@ def _native_skill_request(backend: Backend, instance: str, run: str, scene: int,
         time.sleep(0.02)
 
 
-def preflight_skill_up(backend: Backend, skill_id: int, points: int, *, batch: bool = False) -> tuple:
+def preflight_skill_up(backend: Backend, skill_id: int, points: int) -> tuple:
     if backend.name != "beidou":
         raise ClientError("unsupported_capability", "该客户端不提供原生技能加点。")
     if not 0 < skill_id <= 0xffffffff or not 0 < points <= 0xffffffff:
@@ -162,9 +162,9 @@ def preflight_skill_up(backend: Backend, skill_id: int, points: int, *, batch: b
             state["scene_generation"], points, beginner_state)
 
 
-def skill_up_once(backend: Backend, skill_id: int, expected: tuple | None = None) -> JsonObject:
-    before = preflight_skill_up(backend, skill_id, expected[6] if expected else 1)
-    if expected is not None and before != expected:
+def skill_up_once(backend: Backend, skill_id: int, expected: tuple) -> JsonObject:
+    before = preflight_skill_up(backend, skill_id, expected[6])
+    if before != expected:
         raise ClientError("skill_state_changed", "加点前角色状态发生变化。")
     instance, run, character, sp, level, scene, remaining, beginner_state = before
     request_id, deadline_ms = _native_skill_request(backend, instance, run, scene, character, skill_id, remaining)

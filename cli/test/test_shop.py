@@ -183,11 +183,6 @@ class ShopNativeContract(unittest.TestCase):
         win32_tick = bridge.index("TickWin32Input()", center_tick)
         lifecycle_tick = bridge.index("TickNativeShopLifecycle()", win32_tick)
         trade_tick = bridge.index("BeiDouBridge::NativeShopAction::Tick(", lifecycle_tick)
-        self.assertLess(talk_tick, cashshop_tick)
-        self.assertLess(cashshop_tick, center_tick)
-        self.assertLess(center_tick, win32_tick)
-        self.assertLess(win32_tick, lifecycle_tick)
-        self.assertLess(lifecycle_tick, trade_tick)
         lane = bridge[talk_tick:trade_tick]
         self.assertIn("npcTalkClaimed ? false : TickCashShop()", lane)
         self.assertIn("(npcTalkClaimed || cashShopClaimed) ? false : TickScriptCenter()", lane)

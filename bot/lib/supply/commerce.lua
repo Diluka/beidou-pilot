@@ -227,7 +227,8 @@ function M.stage(self, context, op, quantity)
     self.trade_fence = fence
 end
 
-function M.confirm(self, context, response)
+-- 只有定向购装跨会话，须把宿主回执与交接前的原单匹配。
+function M.confirm_purchase(self, context, response)
     local fence, job = self.trade_fence, self.job
     local op, result = response.operation, response.result
     if not fence or fence.session ~= response.previous_session or fence.character ~= response.character_id then
@@ -236,39 +237,40 @@ function M.confirm(self, context, response)
     for key, value in pairs(fence.operation) do
         if op[key] ~= value then return "trade_receipt_mismatch" end
     end
-    local buying = op.kind == "shop_buy_equipment"
-    if buying then job.purchase_attempted = true end
+    job.purchase_attempted = true
     if not result.ok then
         if result.status ~= "rejected" then return "trade_unconfirmed" end
-        if not buying and result.reason == "shop_sell_proceeds_limit" then
+        job.sales_done = true
+        self.report.trade_rejected = result.reason
+        return M.clear(self)
+    end
+    if self.stock.mesos ~= fence.mesos - op.unit_price then return "wallet_unconfirmed" end
+    for _, row in ipairs(context.game.inventory.items) do
+        if row.slot == result.slot and row.item_id == op.item_id and row.equipment
+            and row.equipment.instance_fingerprint == result.fingerprint and row.equipment.object_ref == result.object_ref then
+            job.purchased_ref, job.close = result.object_ref, true
+            job.purchased = op.item_id
+            return
+        end
+    end
+    return "purchase_unconfirmed"
+end
+
+-- 同店出售由 shop_session 按实际原槽、总量与钱包确认，这里只核销证明或记账。
+function M.settle_sale(self, result)
+    local fence, job = self.trade_fence, self.job
+    local op = fence.operation
+    if not result.ok then
+        if result.reason == "shop_sell_proceeds_limit" then
             -- 已重验但超过本轮收入上限，仅跳过这一槽。其他现场变化停止本轮出售。
             job.rejected_sales = (job.rejected_sales or "") .. ("|%d:%d|"):format(op.item_id // 1000000, op.slot)
         else
             job.sales_done = true
         end
-        job.sale_proof = nil
         self.report.trade_rejected = result.reason
-        return M.clear(self)
-    end
-    local inventory, wallet = context.game.inventory, self.stock.mesos
-    if buying then
-        if wallet ~= fence.mesos - op.unit_price then return "wallet_unconfirmed" end
-        for _, row in ipairs(inventory.items) do
-            if row.slot == result.slot and row.item_id == op.item_id and row.equipment
-                and row.equipment.instance_fingerprint == result.fingerprint and row.equipment.object_ref == result.object_ref then
-                job.purchased_ref, job.close = result.object_ref, true
-                job.purchased = op.item_id
-                return
-            end
-        end
-        return "purchase_unconfirmed"
-    end
-    if not result.proceeds or result.proceeds < 0 or result.proceeds > op.max_proceeds
-        or wallet ~= fence.mesos + result.proceeds then return "wallet_unconfirmed" end
-    for _, row in ipairs(inventory.items) do
-        if row.inventory_type == op.item_id // 1000000 and row.slot == op.slot then return "sale_unconfirmed" end
-    end
-    if fence.proof then
+    elseif result.proceeds < 0 or result.proceeds > op.max_proceeds then
+        return "wallet_unconfirmed"
+    elseif fence.proof then
         local ok, reason = equipment.sold(self.gear.state, fence.proof)
         if not ok then return reason or "sale_proof_unconfirmed" end
         job.proofs = (job.proofs or 0) + 1

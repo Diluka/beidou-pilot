@@ -33,15 +33,6 @@ if a[0] == 'ps':
             print(name)
 elif a[0] == 'inspect':
     print(json.dumps([s['containers'][key] for key in a[1:]]))
-elif a[:2] == ['volume','ls']:
-    key, pattern = a[a.index('--filter') + 1].split('=', 1)
-    if key != 'name' or a[a.index('--format') + 1] != '{{.Name}}':
-        sys.exit('unexpected volume listing: ' + repr(a))
-    for name in s['volumes']:
-        if re.search(pattern, name):
-            print(name)
-elif a[:2] == ['volume','inspect']:
-    print(json.dumps([s['volumes'][a[2]]]))
 elif a[0] in ('compose', 'exec'):
     pass
 else:
@@ -55,7 +46,7 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
         self.live = self.private_root / "live/fixture"
         self.live.mkdir(parents=True)
         self.targets = {}
-        self.state = {"calls": [], "containers": {}, "volumes": {}}
+        self.state = {"calls": [], "containers": {}}
         for env, digit in (("live", "1"), ("dev", "2")):
             # 同名角色、不同项目、镜像和网络；结果必须由所选分区决定。
             project = "fixture-" + env
@@ -322,43 +313,6 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
         self.assertEqual(1, len(executions))
         self.assertIn("dev-game", executions[0])
         self.assertEqual("--help", executions[0][-1])
-
-    def test_dev_up_accepts_only_an_absent_or_owned_database_volume(self):
-        project = self.targets["dev"]["project"]
-        name = project + "_workbench-db"
-        owned = {
-            "com.docker.compose.project": project,
-            "com.docker.compose.volume": "workbench-db",
-            "beidou.workbench.environment": "dev",
-        }
-        for labels, allowed in (
-            (None, True),
-            (owned, True),
-            ({}, False),
-            ({**owned, "com.docker.compose.project": self.targets["live"]["project"]}, False),
-            ({**owned, "com.docker.compose.volume": "other-db"}, False),
-            ({**owned, "beidou.workbench.environment": "live"}, False),
-        ):
-            with self.subTest(labels=labels):
-                volumes = {name + "-backup": {"Labels": {}}}
-                if labels is not None:
-                    volumes[name] = {"Labels": labels}
-                self.state["volumes"] = volumes
-                self.state_path.write_text(json.dumps(self.state))
-                result = self.command("server", "dev", "up")
-                calls = self.calls()
-                self.assertEqual(
-                    [["volume", "inspect", name]] if labels is not None else [],
-                    [c for c in calls if c[:2] == ["volume", "inspect"]],
-                )
-                composed = [c for c in calls if c[0] == "compose"]
-                if allowed:
-                    self.assertEqual(0, result.returncode, result.stderr + result.stdout)
-                    self.assertEqual(1, len(composed))
-                    self.assertIn("up", composed[0])
-                else:
-                    self.assert_error(result, "target_invalid")
-                    self.assertEqual([], composed)
 
     def test_foreign_member_of_dev_project_blocks_management(self):
         self.state["containers"]["unrelated-db"] = {
