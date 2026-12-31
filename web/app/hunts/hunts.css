@@ -68,6 +68,7 @@
 .hunt-analysis [data-member="3"] { --member: #8ddc92; }
 .hunt-analysis [data-member="4"] { --member: #fe95ac; }
 .hunt-analysis [data-member="5"] { --member: #83b4ff; }
+.hunt-analysis [data-member="all"] { --member: var(--accent); }
 .hunt-comparison { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); }
 .hunt-columns, .hunt-analysis .hunt-member {
   display: grid;

@@ -129,6 +129,9 @@ export async function readHuntTeamView(root: string, environment: WorkbenchEnvir
   now = Date.now()): Promise<HuntTeamView | null> {
   root = await realpath(root);
   const roles = await inventory(root, environment, now);
+  // Party rosters include human players. Only characters observed by a
+  // workbench belong to the managed group that coverage and shares describe.
+  const managed = new Set(roles.flatMap(role => role.segments.map(segment => segment.character)));
   const groups = new Map<string, Segment[]>();
   const defaults = new Map<string, string>();
   const empty = new Map<string, RoleIndex>();
@@ -153,15 +156,19 @@ export async function readHuntTeamView(root: string, environment: WorkbenchEnvir
     const members = sample.roster ?? [sample.character];
     const label = sample.roster ? `队伍 #${sample.partyId}` : sample.solo ? "单人" : "队伍未知";
     const expected = sample.roster?.length ?? (sample.solo ? 1 : null);
-    return { id, label, partyId: sample.roster ? sample.partyId : null, members, names, expected, rounds };
+    return { id, label, partyId: sample.roster ? sample.partyId : null, members, names, expected, rounds, others: [] as number[] };
   }).sort((a, b) => b.rounds[0].option.lastMs - a.rounds[0].option.lastMs);
 
   // A non-hunting workbench may still be on a recently observed roster. Its
   // current identity can locate the team but cannot contribute historical damage.
   const incomplete = teams.filter(t => t.partyId !== null && t.rounds[0].option.status === "recent" &&
     t.names.size < t.members.length);
+  const unresolved = teams.some(t => t.partyId !== null && t.members.some(id => !t.names.has(id)));
   for (const role of roles) {
-    const current = incomplete.length ? readFleetParty(root, role.role, now) : undefined;
+    // Current identity identifies a managed character even for an old or stale
+    // round; mapping it onto a round remains limited to recent incomplete teams.
+    const current = unresolved ? readFleetParty(root, role.role, now) : undefined;
+    if (current) managed.add(current.characterId);
     const matches = current && incomplete.filter(t => t.partyId === current.partyId && t.members.includes(current.characterId) &&
       !t.names.has(current.characterId) && ![...t.names.values()].includes(role.role));
     if (current && matches?.length === 1) {
@@ -173,16 +180,23 @@ export async function readHuntTeamView(root: string, environment: WorkbenchEnvir
       empty.set(id, role);
     }
   }
-  const options = teams.map(({ id, label, partyId, names, members }) => {
+  for (const team of teams) {
+    if (team.partyId === null) continue;
+    team.others = team.members.filter(id => !team.names.has(id) && !managed.has(id));
+    team.members = team.members.filter(id => team.names.has(id) || managed.has(id));
+    team.expected = team.members.length;
+  }
+  const options = teams.map(({ id, label, partyId, names, members, others }) => {
     const roles = members.map(id => names.get(id) ?? `character:${id}`);
-    return { id, label: `${label} · ${roles.map(roleName).join("、")}`, partyId, roles };
+    const roster = [...roles, ...others.map(id => `character:${id}`)];
+    return { id, label: `${label} · ${roster.map(roleName).join("、")}`, partyId, roles };
   });
   for (const [id, { role }] of empty) {
     options.push({ id, label: `无记录 · ${roleName(role)}`, partyId: null, roles: [role] });
   }
   const team = selection.team ?? (selection.role ? defaults.get(selection.role) : options[0]?.id) ?? null;
   const view: HuntTeamView = { teams: options, team, rounds: [], round: null, expected: null, summary: null,
-    members: [], generatedAt: now };
+    members: [], nonBots: [], generatedAt: now };
   if (!team) return selection.role || selection.round ? null : view;
   const missing = empty.get(team);
   if (missing && !selection.round) {
@@ -196,6 +210,7 @@ export async function readHuntTeamView(root: string, environment: WorkbenchEnvir
   const round = selection.round == null ? preferred || group.rounds[0] : group.rounds.find(r => r.option.id === selection.round);
   if (!round) return null;
   view.expected = group.expected;
+  view.nonBots = group.others.map(id => roleName(`character:${id}`));
   view.rounds = group.rounds.map(r => r.option);
   view.round = round.option.id;
   const input: PartyInput[] = [];

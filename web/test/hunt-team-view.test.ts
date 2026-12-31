@@ -155,6 +155,55 @@ test("近期客户端身份只用于定位缺样队友，不把该工作台之�
   assert.equal(current?.members[1].role, (await read({ team: current?.team, round: current?.round }))?.members[1].role);
 });
 
+test("旧轮缺样也按当前工作台身份识别机器人字符", async t => {
+  const { root, log, read } = fixture(t);
+  log("dev/A", rows(1, 0, 3));
+  log("dev/B", rows(2, 0, 3, { mode: "solo", party_id: undefined, party_members: undefined }));
+  const runtime = join(root, "private/workbenches/dev/B/runtime/default");
+  const bridge = join(runtime, "test/runtime/bridge");
+  mkdirSync(bridge, { recursive: true });
+  writeFileSync(join(runtime, "host.json"), JSON.stringify({ run_id: "test", character_id: 2 }));
+  writeFileSync(join(bridge, "state.json"), JSON.stringify({ run_id: "test", ready: true, observed_at_ms: base + 9900,
+    character: { id: 2, party: { status: "joined", id: 77, generation: 1, leader_id: 1, member_ids: [1, 2] } } }));
+  const view = await read({ role: "dev/A" });
+  assert.equal(view?.rounds[0].status, "stale");
+  assert.deepEqual(view?.members.map(m => m.role), ["dev/A", "character:2"]);
+  assert.equal(view?.members[1].full, null);
+  assert.deepEqual(view?.nonBots, []);
+  assert.equal(view?.expected, 2);
+  assert.equal(view?.summary?.complete, false);
+});
+
+test("成员缺少某项观察时该叠加指标保持未知，不显示部分和", async t => {
+  const { log, read } = fixture(t);
+  log("dev/A", rows(1, 0, 4, { mesos: 100 }));
+  log("dev/B", rows(2, 0, 4));
+  const view = await read({ role: "dev/A" });
+  assert.equal(view?.summary?.aggregate?.mesos.value, null);
+  assert.equal(view?.summary?.aggregate?.mesos.coveredMs, 0);
+  assert.equal(view?.summary?.aggregate?.exp.value, 80);
+});
+
+test("成员趋势任一时刻未知时叠加在对应时刻断开", async t => {
+  const { log, read } = fixture(t);
+  function frames(character: number, values: [number, number][]) {
+    return values.map(([time, exp], i) => {
+      const at = base + time * 1000;
+      const seq = i + 1;
+      return JSON.stringify({ schema: 1, run, seq, ts_ms: at, elapsed_ms: time * 1000,
+        character_id: character, scene_generation: character, map_id: 10, phase: "fight", level: 40, exp,
+        mode: "party", party_id: 77, party_members: [1, 2],
+        combat: { at_ms: at, last_seq: seq - 1, after_seq: Math.max(0, seq - 2),
+          events: seq > 1 ? [[seq - 1, at - 10, 0, 100 * character, 1, 0, 1, 0]] : [] } }) + "\n";
+    }).join("");
+  }
+  log("dev/A", frames(1, [[0, 0], [2, 20], [4, 40]]));
+  log("dev/B", frames(2, [[0, 10], [1, 0], [2, 10], [3, 20], [4, 30]]));
+  const view = await read({ role: "dev/A" });
+  assert.deepEqual(view?.summary?.aggregate?.trend.map(({ elapsedMs, exp }) => [elapsedMs / 1000, exp]),
+    [[0, 0], [1, null], [2, 30], [3, 50], [4, 70]]);
+});
+
 test("同一工作台换人不复用缺样成员身份；切段不能让攻击序号重放", async t => {
   const { log, read } = fixture(t);
   log("dev/A", rows(1, 0, 3) + rows(2, 4, 3, { run: run + "2" }));
@@ -169,6 +218,49 @@ test("同一工作台换人不复用缺样成员身份；切段不能让攻击�
   const replay = await read({ role: "dev/A" });
   assert.equal(replay?.summary?.damage, null);
   assert.equal(replay?.members[0].full?.combat?.damage, 100);
+});
+
+test("名册中的非机器人队员不参与覆盖、占比与叠加", async t => {
+  const { log, read } = fixture(t);
+  log("dev/A", rows(1, 0, 10, { party_members: [1, 2, 3] }));
+  log("dev/B", rows(2, 0, 10, { party_members: [1, 2, 3] }));
+  const view = await read({ role: "dev/A" });
+  assert.deepEqual(view?.nonBots, ["角色 #3"]);
+  assert.deepEqual(view?.members.map(m => m.role), ["dev/A", "dev/B"]);
+  assert.deepEqual(view?.teams[0].roles, ["dev/A", "dev/B"]);
+  assert.match(view?.teams[0].label ?? "", /队伍 #77 · .*、角色 #3/);
+  assert.equal(view?.expected, 2);
+  assert.equal(view?.summary?.complete, true);
+  assert.equal(view?.summary?.damage, 3000);
+  assert.deepEqual(view?.summary?.members.map(m => m.share), [1 / 3, 2 / 3]);
+  const aggregate = view?.summary?.aggregate;
+  assert.equal(aggregate?.combat.damage, 3000);
+  assert.equal(aggregate?.combat.attempts, 20);
+  assert.equal(aggregate?.combat.dps, 300);
+  assert.equal(aggregate?.combat.skills[0].skillId, 0);
+  assert.equal(aggregate?.combat.skills[0].attempts, 20);
+  assert.equal(aggregate?.exp.value, 200);
+  assert.equal(aggregate?.exp.perMinute, null);
+  assert.equal(aggregate?.phases.fight, 20_000);
+  assert.equal(aggregate?.modes.party.durationMs, 20_000);
+  assert.equal(aggregate?.modes.party.exp.value, 200);
+  assert.equal(aggregate?.samples, 22);
+  assert.deepEqual(aggregate?.trend, [[0, 0], [1000, 20], [2000, 40], [3000, 60], [4000, 80],
+    [5000, 100], [6000, 120], [7000, 140], [8000, 160], [9000, 180], [10000, 200]]
+    .map(([elapsedMs, exp]) => ({ elapsedMs, exp })));
+});
+
+test("其他工作台历史中的机器人字符缺样仍计入覆盖，不当作非机器人", async t => {
+  const { log, read } = fixture(t);
+  log("dev/A", rows(1, 0, 4, { party_members: [1, 2, 3] }));
+  log("dev/B", rows(2, 0, 4, { party_members: [1, 2, 3] }));
+  log("dev/C", rows(3, 0, 2, { mode: "solo", party_id: undefined, party_members: undefined }));
+  const view = await read({ role: "dev/A" });
+  assert.deepEqual(view?.nonBots, []);
+  assert.deepEqual(view?.members.map(m => m.role), ["dev/A", "dev/B", "character:3"]);
+  assert.equal(view?.expected, 3);
+  assert.equal(view?.summary?.complete, false);
+  assert.deepEqual(view?.summary?.members.map(m => m.share), [null, null, null]);
 });
 
 test("GET 先校验登录，拒绝错区、重复参数和过期锁定；不读其他分区、目录链接或原始身份", async t => {
@@ -189,6 +281,7 @@ test("GET 先校验登录，拒绝错区、重复参数和过期锁定；不读�
   assert.equal((await get("other")).status, 400);
   assert.deepEqual((await (await get("dev")).json()).teams, []);
   log("dev/A", rows(1, 0, 3));
+  log("dev/B", rows(2, 0, 3, { map_id: 11 }));
   log("live/B", rows(2, 0, 3));
   symlinkSync(join(root, "private/workbenches/live/B"), join(root, "private/workbenches/dev/link"));
   for (const query of ["?role=live/B", "?role=dev/A&role=dev/A", "?team=a&team=b", "?round=bad"]) {
@@ -203,6 +296,8 @@ test("GET 先校验登录，拒绝错区、重复参数和过期锁定；不读�
   const data = JSON.parse(body);
   assert.equal(data.summary.damage, 300);
   assert.equal(data.members[1].full, null);
+  assert.equal(data.summary.aggregate.combat.damage, 300);
+  assert.deepEqual(data.nonBots, []);
   assert.equal((await get("dev", `?team=${data.team}&round=expired`)).status, 404);
   assert.equal((await get("live", `?team=${data.team}`)).status, 404);
 });

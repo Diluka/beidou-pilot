@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { jobNames } from "@/lib/management";
 import type { HuntReport } from "@/lib/hunt-analysis";
-import type { CombatReport, HuntTeamView } from "@/lib/hunt-team";
+import type { CombatReport, HuntTeamView, PartySummary } from "@/lib/hunt-team";
 import type { WorkbenchEnvironment } from "@/lib/workbench-selection";
 
 const phases = { fight: "战斗", travel: "移动", wait: "等待", paused: "暂停", unknown: "未知" };
@@ -89,6 +89,16 @@ function mapChart({ platforms, track }: HuntReport) {
   </>;
 }
 
+function modeTable(table: HuntReport["modes"]) {
+  return <table>
+    <thead><tr><th>模式</th><th>时长</th><th>有效时长</th><th>EXP</th><th>EXP / 分</th></tr></thead>
+    <tbody>{Object.entries(table).map(([key, row]) => <tr key={key}>
+      <th>{modes[key as keyof typeof modes]}</th><td>{duration(row.durationMs)}</td>
+      <td>{duration(row.exp.coveredMs)}</td><td>{amount(row.exp.value)}</td><td>{amount(row.exp.perMinute)}</td>
+    </tr>)}</tbody>
+  </table>;
+}
+
 function combatDetails(c: CombatReport, names?: HuntReport["skillNames"]) {
   const unknown = c.unknown > 0 || c.unknownSegments > 0;
   return <section className="hunt-combat">
@@ -148,6 +158,10 @@ function report(run: HuntReport, whole: boolean) {
       <p>攻击意图不是实际出手，贡献奖励非独占击杀。角色经验来自经验条，不含跨级区间，不归因于击杀，不与贡献奖励相加。</p>
       <p>— 表示未知或样本不足，每分钟数值需有效覆盖至少 60 秒。</p>
     </div>
+    <div>
+      <strong>生命与魔法观察下降</strong>　HP {amount(run.hp.value)} · MP {amount(run.mp.value)}（不代表实际消耗）
+      <p>只计相邻可比且上限不变的样本下降量，有效 {duration(run.hp.coveredMs)} / {duration(run.mp.coveredMs)}；恢复与用药会抵消。</p>
+    </div>
     <div className="hunt-grid">
       <section>
         <h3>时间分布 · {run.samples} 个样本 · 在绳 {duration(run.ropeMs)}</h3>
@@ -162,14 +176,7 @@ function report(run: HuntReport, whole: boolean) {
         </div>
         <p>按狩猎指令阶段估算，占比不含缺口。战斗阶段也可能在走位。</p>
         <h3>分模式经验</h3>
-        <table>
-          <thead><tr><th>模式</th><th>时长</th><th>有效时长</th><th>EXP</th><th>EXP / 分</th></tr></thead>
-          <tbody>{Object.entries(modes).map(([key, label]) => {
-            const { durationMs, exp } = run.modes[key as keyof typeof modes];
-            return <tr key={key}><th>{label}</th><td>{duration(durationMs)}</td><td>{duration(exp.coveredMs)}</td>
-              <td>{amount(exp.value)}</td><td>{amount(exp.perMinute)}</td></tr>;
-          })}</tbody>
-        </table>
+        {modeTable(run.modes)}
         <h3>累计经验增量 · 按本轮经过时间</h3>
         {trendChart(run.trend)}
       </section>
@@ -201,6 +208,66 @@ function report(run: HuntReport, whole: boolean) {
   </>;
 }
 
+function aggregateReport(summary: PartySummary, nonBots: string[], expected: number | null) {
+  const aggregate = summary.aggregate;
+  if (!aggregate) return <p>此时段没有可叠加的成员样本。</p>;
+  const memberTime = Object.values(aggregate.phases).reduce((sum, ms) => sum + ms, 0);
+  return <>
+    {aggregate.combat.coveredMs
+      ? combatDetails(aggregate.combat, aggregate.skillNames)
+      : <p className="hint warning">缺少连续战斗样本，无法判断出手和伤害。</p>}
+    <div>
+      <strong>已观察 {summary.observed}{expected !== null && ` / ${expected}`} 名机器人成员 · 共同时段</strong>
+      {nonBots.length > 0 && <p>队伍另有 {nonBots.length} 名非机器人队员（{nonBots.join("、")}），不参与叠加。</p>}
+      <p>以下为所有已观察成员的可加数据之和；时长按成员人时合计，不表示墙钟时间。</p>
+    </div>
+    <div className="hunt-metrics">
+      <div>角色经验增量<strong>{amount(aggregate.exp.value)}</strong>{amount(aggregate.exp.perMinute)} EXP / 分 · 有效 {duration(aggregate.exp.coveredMs)}</div>
+      <div>金币净变化<strong>{amount(aggregate.mesos.value)}</strong>有效 {duration(aggregate.mesos.coveredMs)}</div>
+      <div>贡献奖励<strong>{amount(aggregate.rewards.value)} 次</strong>{amount(aggregate.rewardExp.value)} EXP · 有效 {duration(aggregate.rewards.coveredMs)}
+        {aggregate.rewardExp.coveredMs !== aggregate.rewards.coveredMs && `（奖励经验有效 ${duration(aggregate.rewardExp.coveredMs)}）`}</div>
+      <div>攻击意图<strong>{amount(aggregate.attacks.value)} 次</strong>有效 {duration(aggregate.attacks.coveredMs)}</div>
+    </div>
+    <div>
+      <strong>库存观察下降</strong>　弹药 {amount(aggregate.ammo.value)} · 药食 {amount(aggregate.potions.value)}（不代表确认消耗）
+      <p>有效时长为成员中最短的有效覆盖；经验、金币、贡献奖励、攻击意图、库存和生命/魔法下降按成员相加，任一成员缺少该项时显示 —；每分钟经验为成员个人效率之和。</p>
+    </div>
+    <div>
+      <strong>生命与魔法观察下降</strong>　HP {amount(aggregate.hp.value)} · MP {amount(aggregate.mp.value)}（不代表实际消耗）
+      <p>只计相邻可比且上限不变的样本下降量；有效 {duration(aggregate.hp.coveredMs)} / {duration(aggregate.mp.coveredMs)}，为成员最短有效覆盖。</p>
+    </div>
+    <div className="hunt-grid">
+      <section>
+        <h3>时间分布 · {aggregate.samples} 个成员样本 · 在绳 {duration(aggregate.ropeMs)}</h3>
+        <p>成员时长合计 {duration(aggregate.durationMs)} · 共同覆盖 {duration(summary.coveredMs)} · 成员缺口合计 {aggregate.gaps} 处 / {duration(aggregate.gapMs)}</p>
+        <div className="hunt-phases" aria-hidden="true">
+          {Object.entries(aggregate.phases).map(([key, ms]) => <span key={key} data-phase={key} style={{ flexGrow: ms }} />)}
+        </div>
+        <div className="hunt-labels">
+          {Object.entries(aggregate.phases).map(([key, ms]) => <span key={key} data-phase={key}>
+            {phases[key as keyof typeof phases]} {duration(ms)}{share(ms, memberTime)}
+          </span>)}
+        </div>
+        <p>按成员人时相加，占比不含缺口；同一时刻多名成员分别计时。</p>
+        <h3>分模式经验 · 成员合计</h3>
+        {modeTable(aggregate.modes)}
+        <p>时长与有效时长为成员人时合计，EXP / 分为成员个人效率之和，缺样时不折算。</p>
+        <h3>累计经验增量 · 成员叠加</h3>
+        {trendChart(aggregate.trend)}
+        <p>按同一时间轴对成员保留的趋势点插值后相加；任一成员该处未知时断开。</p>
+      </section>
+      <section>
+        <h3>常见平台转移 · 成员合计</h3>
+        {aggregate.transfers.slice(0, 4).map((t) => <div className="hunt-row" key={`${t.from}:${t.to}`}>
+          <strong>#{t.from} → #{t.to}</strong><span>{t.count} 次</span><span>平均 {duration(t.elapsedMs / t.count)}</span>
+        </div>)}
+        {!aggregate.transfers.length && <p>暂无可叠加的连续平台转移样本。</p>}
+        <p>平台驻留、可见怪物与角色轨迹属于各端观察，不叠加。</p>
+      </section>
+    </div>
+  </>;
+}
+
 function comparison(view: HuntTeamView, selected: string, whole: boolean, select: (role: string, whole: boolean) => void) {
   const { expected, summary, members } = view;
   const round = view.rounds.find(r => r.id === view.round);
@@ -213,7 +280,11 @@ function comparison(view: HuntTeamView, selected: string, whole: boolean, select
   const active = rows.find(m => m.role === selected) ?? rows[0];
   const showFull = !!active?.full && (whole || !active.window?.report);
   const run = showFull ? active.full : active?.window?.report;
-  const scope = summary.complete ? (expected === 1 ? "个人" : "全队") : "已观测";
+  const hasOthers = view.nonBots.length > 0;
+  const scope = summary.complete ? (expected === 1 ? "个人" : hasOthers ? "机器人" : "全队") : "已观测";
+  const shareLabel = hasOthers ? "成员占比" : "队内占比";
+  const aggregateSelected = selected === "all";
+  const aggregateShare = summary.complete && summary.damage ? 1 : null;
   return <>
     <section className="panel hunt-overview" aria-label="狩猎总览">
       <div className="hunt-row">
@@ -224,13 +295,27 @@ function comparison(view: HuntTeamView, selected: string, whole: boolean, select
         <div>{scope}显示伤害<strong>{amount(summary.damage)}</strong></div>
         <div>{scope} DPS<strong>{amount(summary.dps)}</strong></div>
         <div>{scope}实收经验 / 分<strong>{amount(summary.expPerMinute)}</strong></div>
-        <div>共同有效时长 · 覆盖 {summary.observed} / {expected ?? "?"} 人<strong>{duration(summary.coveredMs)}</strong></div>
+        <div>共同有效时长 · 覆盖 {summary.observed} / {expected ?? "?"} {hasOthers ? "个机器人" : "人"}<strong>{duration(summary.coveredMs)}</strong></div>
       </div>
       {summary.reason && <p className={summary.complete ? "hint" : "hint warning"}>{summary.reason}</p>}
+      {hasOthers && <p className="hint">队伍含 {view.nonBots.length} 名非机器人队员（{view.nonBots.join("、")}），不参与覆盖、占比与叠加。</p>}
       <div className="hunt-comparison">
         <div className="hunt-columns" aria-hidden="true">
-          <span>成员 · 点击看详情</span><span>显示伤害</span><span>队内占比</span><span>DPS</span><span>DPH</span><span>有效攻击占比</span><span>命中率</span>
+          <span>成员 · 点击看详情</span><span>显示伤害</span><span>{shareLabel}</span><span>DPS</span><span>DPH</span><span>有效攻击占比</span><span>命中率</span>
         </div>
+        <button className="hunt-member" data-member="all" aria-pressed={aggregateSelected}
+          aria-controls="hunt-detail" onClick={() => select("all", false)}>
+          <span className="hunt-person"><b>成员叠加</b><small>
+            已观察 {summary.observed}{expected !== null && ` / ${expected}`} 名机器人成员 · 共同时段
+          </small></span>
+          <span><small>显示伤害</small>{amount(summary.damage)}</span>
+          <span className="hunt-ratio"><small>{shareLabel}</small><i aria-hidden="true">
+            {aggregateShare !== null && <i style={{ width: `${aggregateShare * 100}%` }} />}</i>{percent(aggregateShare)}</span>
+          <span><small>DPS</small>{amount(summary.dps)}</span>
+          <span><small>DPH</small>{amount(summary.aggregate?.combat.dph ?? null)}</span>
+          <span><small>有效攻击占比</small>{percent(summary.aggregate?.combat.effectiveRate ?? null)}</span>
+          <span><small>命中率</small>{percent(summary.aggregate?.combat.hitRate ?? null)}</span>
+        </button>
         {rows.map((m, index) => {
           const c = m.window?.report?.combat;
           const ratio = m.window?.share ?? null;
@@ -243,7 +328,7 @@ function comparison(view: HuntTeamView, selected: string, whole: boolean, select
               {c && (c.unknown > 0 || c.unknownSegments > 0) && " · 有未知结果"}
             </small></span>
             <span><small>显示伤害</small>{amount(damage)}</span>
-            <span className="hunt-ratio"><small>队内占比</small><i aria-hidden="true">{ratio !== null && <i style={{ width: `${ratio * 100}%` }} />}</i>{percent(ratio)}</span>
+            <span className="hunt-ratio"><small>{shareLabel}</small><i aria-hidden="true">{ratio !== null && <i style={{ width: `${ratio * 100}%` }} />}</i>{percent(ratio)}</span>
             <span><small>DPS</small>{amount(c?.dps ?? null)}</span>
             <span><small>DPH</small>{amount(c?.dph ?? null)}</span>
             <span><small>有效攻击占比</small>{percent(c?.effectiveRate ?? null)}</span>
@@ -253,13 +338,23 @@ function comparison(view: HuntTeamView, selected: string, whole: boolean, select
       </div>
       <details className="hunt-legend">
         <summary>指标说明 · 显示伤害不等于实际扣血，— 表示未知或分母为零</summary>
-        <p>仅统计各自客户端确认的显示伤害，不衡量治疗等支援价值。队内占比 = 个人显示伤害 ÷ 同一时段全队显示伤害；缺样或总伤害为零时不计算。</p>
+        <p>仅统计各自客户端确认的显示伤害，不衡量治疗等支援价值。{hasOthers
+          ? "成员占比 = 个人显示伤害 ÷ 同一时段已观察机器人成员显示伤害，非机器人队员不参与统计。"
+          : "队内占比 = 个人显示伤害 ÷ 同一时段全队显示伤害。"}缺样或总伤害为零时不计算。</p>
         <p>DPS = 显示伤害 ÷ 有效秒数（含走位，队伍按共同时间，不累加人秒）；DPH = 显示伤害 ÷ 正伤害命中段数。</p>
         <p>有效攻击占比 = 至少一段正伤害的出手 ÷ 已知结果的出手。多目标、多段只算一次，打空与全 MISS 均无效。命中率 = 命中段 ÷（命中段 + MISS 段）。</p>
         <p>实收经验效率为同一时段内各成员个人效率之和，每人按经验有效覆盖折算，至少需要 60 秒。可在详情核对每人的覆盖和增量。</p>
       </details>
     </section>
-    {active && <section id="hunt-detail" className="panel" data-member={rows.indexOf(active)}>
+    {aggregateSelected ? <section id="hunt-detail" className="panel" data-member="all">
+      <div className="hunt-row">
+        <h2><b>成员叠加</b> · 对比时段</h2>
+      </div>
+      <div className="hunt-body">
+        <p>{clock.format(summary.startMs ?? round.startMs)} — {clock.format(summary.lastMs ?? round.lastMs)} · {status[round.status]}</p>
+        {aggregateReport(summary, view.nonBots, expected)}
+      </div>
+    </section> : active && <section id="hunt-detail" className="panel" data-member={rows.indexOf(active)}>
       <div className="hunt-row">
         <h2><b>{active.name}</b> · {showFull ? "个人整轮" : "对比时段详情"}</h2>
         <div className="hunt-switch">
