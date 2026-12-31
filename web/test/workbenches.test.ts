@@ -103,11 +103,11 @@ test("工作台查询分别读取当前角色状态、任务和队伍", async ()
     assert.deepEqual(gap.bot, { ready: false, reason: "stale_bridge_state" });
     assert.equal(gap.quick, null);
     assert.equal(gap.targets, null);
-    assert.equal(quickActionAvailability({ quick: gap.quick, botReady: false, submitting: false, jobActive: false }).idle, false);
+    assert.equal(quickActionAvailability({ quick: gap.quick, botReady: false, submitting: false }).idle, false);
     const active = { running: true, stage: "IN_GAME", instance_id: "i", run_id: "r", character: { id: 7 }, map_id: 42 };
     const bridgeOnly = await sample(active, false);
     assert.equal(bridgeOnly.targets, null);
-    const allowed = quickActionAvailability({ quick: bridgeOnly.quick, botReady: false, submitting: false, jobActive: false });
+    const allowed = quickActionAvailability({ quick: bridgeOnly.quick, botReady: false, submitting: false });
     assert.ok(allowed.idle && !allowed.combat && !allowed.move);
     assert.equal((await sample({ ...active, character: { id: 8 } }, true)).targets, null);
     assert.equal((await sample({ ...active, map_id: 44 }, true)).targets, null);

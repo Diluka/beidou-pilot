@@ -91,7 +91,7 @@ test("移动只能传结构化目标，CLI 保留单个原样参数", () => {
 
 test("已入图的空闲角色可查询任务，补给和移动需要主控就绪", () => {
   const state = { quick: { ...identity, runId: "current-run", hp: 100 }, botReady: false,
-    submitting: false, jobActive: false };
+    submitting: false };
   const available = quickActionAvailability(state);
   assert.deepEqual(available, { busy: false, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quests: true });
   const beforeEntry = quickActionAvailability({ ...state, quick: null, botReady: true });
@@ -106,15 +106,22 @@ test("已入图的空闲角色可查询任务，补给和移动需要主控就�
   assert.equal(quickActionAvailability({ ...state, quick: { ...state.quick, hp: 0 } }).revive, true);
 });
 
-test("停止随时可用，其它快捷动作在作业期间保持互斥", () => {
+test("控制作业可互相切换，复活只允许停止，启停和提交中保持互斥", () => {
   const state = { quick: { ...identity, runId: "current-run", hp: 0 }, botReady: true,
-    submitting: false, jobActive: false };
+    submitting: false };
   assert.equal(quickActionAvailability(state).idle, true);
   const allBusy = { busy: true, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quests: false };
-  assert.deepEqual(quickActionAvailability({ ...state, jobActive: true }), allBusy);
+  assert.deepEqual(quickActionAvailability({ ...state, activeAction: "revive" }), allBusy);
+  for (const activeAction of ["move", "bot", "idle", "combat", "hunt", "supply"] as const) {
+    assert.deepEqual(quickActionAvailability({ ...state, activeAction }),
+      { ...allBusy, botCommands: true, move: true, combat: true, supply: true });
+  }
   const submitting = { ...allBusy, idle: false };
   assert.deepEqual(quickActionAvailability({ ...state, submitting: true }), submitting);
-  assert.deepEqual(quickActionAvailability({ ...state, jobActive: true, submitting: true }), submitting);
+  assert.deepEqual(quickActionAvailability({ ...state, activeAction: "open" }), submitting);
+  assert.deepEqual(quickActionAvailability({ ...state, activeAction: "move", submitting: true }), submitting);
+  assert.deepEqual(quickActionAvailability({ ...state, quick: { ...state.quick, mapUnavailable: true } }),
+    { ...allBusy, busy: false, botCommands: true, supply: true });
 });
 
 test("死亡须由当前入图角色及有效读数确认", () => {
@@ -270,7 +277,8 @@ test("主攻偏好与地图绑定，全图与区域共用格式，禁止混用�
     assert.deepEqual(plan(selection).slice(-4), ["--mob-ids", "100100,100101", "--target-map-id", "0"]);
     assert.ok(!plan({}).includes("--mob-ids"));
     assert.throws(() => plan({ mobIds: "1" }), /当前地图/);
-    assert.throws(() => plan({ mapId: 1 }), /主攻/);
+    if (base.action === "hunt") assert.deepEqual(plan({ mapId: 1 }).slice(-2), ["--target-map-id", "1"]);
+    else assert.throws(() => plan({ mapId: 1 }), /主攻/);
     for (const mapId of [null, "1", -1, 1.2, 2147483648]) assert.throws(() => plan({ ...selection, mapId }), /当前地图/);
     const ids = Array.from({ length: 32 }, (_, i) => i + 1).join(",");
     assert.ok(plan({ mobIds: ids, mapId: 1 }).includes(ids));

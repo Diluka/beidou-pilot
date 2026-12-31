@@ -681,17 +681,28 @@ def start_default_bot(
             extra["condition_catalog"] = str(condition_path)
         resume = os.environ.get("BEIDOU_AGENT_RESUME")
         if idle := os.environ.get("BEIDOU_HANDOFF_IDLE"):
-            if idle not in ("reward", "teleport") or resume or not os.environ.get(TOKEN_ENV) or seconds is not None:
+            if (
+                idle not in ("reward", "teleport", "shop_close")
+                or resume
+                or not os.environ.get(TOKEN_ENV)
+                or seconds is not None
+            ):
                 raise ClientError("agent_resume_invalid", "交接待命只能由原编排器单独启动。")
             require_workflow_character((state.get("character") or {}).get("id"))
             extra["handoff_idle"] = idle
-            # 监督进程已复核原交接。待命只传失败通知的收件人，不传可恢复的任务或路线。
-            script = state.get("script")
-            if idle == "teleport" and script and is_agent_manager(script, package_root):
+            # 监督进程已复核原交接。待命只接收新指令或失败通知，不传已中断的任务和路线。
+            from .bridge import script_by_id
+
+            script = script_by_id(state, os.environ.get("BEIDOU_HANDOFF_FROM", ""))
+            if script and is_agent_manager(script, package_root):
                 match script.get("return_value"):
+                    case {"operation": {"kind": "shop_close"}, "resume": dict(job)} if idle == "shop_close":
+                        extra["handoff_intake"] = {
+                            key: job[key] for key in ("pending_id", "pending_chat", "last_command_ms") if key in job
+                        }
                     case {
                         "resume": {"kind": "follow_travel", "previous": {"sender": str(sender), "target": str(target)}}
-                    }:
+                    } if idle == "teleport":
                         extra["stopped_follow"] = {"sender": sender, "target": target}
         if resume:
             payload = json.loads(resume)
@@ -1053,7 +1064,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 raise ClientError("usage", "script status不接收脚本文件。")
             from .bridge import BridgeClient
             from .bridge import script_by_id
-            from .quick_mailbox import command_receiver
+            from .quick_mailbox import bound_character, command_receiver
 
             bridge = BridgeClient(backend.root, backend.name, backend.instance)
             state = bridge.snapshot()
@@ -1066,10 +1077,13 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                     raise ClientError(
                         "script_session_mismatch", "当前原生状态没有指定脚本会话。", {"script_id": args.session}
                     )
-            actor = state.get("character")
-            character_id = None
-            if actor and actor["id"] == backend.runtime.character_id and state["run_id"] == backend.runtime.run_id:
-                character_id = actor["id"]
+            try:
+                character_id = bound_character(backend, state)["id"]
+            except ClientError as error:
+                if error.code not in ("bridge_identity_changed", "character_unavailable", "character_changed"):
+                    raise
+                # 仍可诊断脚本和放键，但不能把无身份的现场交给投递端。
+                character_id = None
             receiver = command_receiver(state, character_id) if character_id else None
             report: JsonObject = {
                 "source": "client-native-bridge",

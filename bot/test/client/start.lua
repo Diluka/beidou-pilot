@@ -33,11 +33,28 @@ for _, name in ipairs({ "lib.agent.scheduler", "lib.movement.executor", "lib.com
 end
 
 -- 没有聊天接收者的空档不补投旧指令；新会话能收新消息。
-c.inbox = { { sender = "Alice", channel = "whisper", text = "#停止", id = "stale" } }
-c:tick()
-c:manage("chat")
+local function stop(id)
+    c.inbox = {
+        { sender = "Alice", channel = "whisper", text = "#停止", bytes = 5, id = id, created_ms = os.time() * 1000 },
+    }
+    c:tick()
+    assert(#c.inbox == 0)
+end
+stop("stale")
+c:allow("whisper")
+c:manage("chat", "rewards")
 c:start()
 c:advance(300)
-c:allow("whisper")
-c.inbox = { { sender = "Alice", channel = "whisper", text = "#停止", id = "new", created_ms = os.time() * 1000 } }
+assert(c:count("whisper") == 0)
+stop("new")
 assert(c:expect("whisper").text:find("停止请求已受理", 1, true))
+
+-- 即使前任已为领奖保留收件箱，未指定交接来源的普通启动也不能接收空档指令。
+c:wait(function() return c:read("reward.request") == c.id .. "\n" end, 3000)
+assert(c:session(c.id).control_released)
+stop("unclaimed")
+c:start()
+c:advance(300)
+assert(c:count("whisper") == 1)
+stop("fresh")
+assert(c:expect("whisper", 2).text:find("停止请求已受理", 1, true))

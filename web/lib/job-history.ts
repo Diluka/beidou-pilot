@@ -32,7 +32,8 @@ export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
     /^(?:(move|idle|combat|hunt|revive|supply)_not_confirmed|party_unknown|open_timeout|superseded|cancelled)$/.test(job.errorCode))
     ? job.errorCode : status === "unknown" ? "unconfirmed" : status === "failed" ? "command_failed" : undefined;
   const resultMessage = (errorCode && errors[errorCode]) || {
-    queued: undefined, running: undefined, accepted: "已受理，请查看实时状态。", partial: "补给部分完成，请核对库存。",
+    queued: undefined, running: undefined, deferred: "指令已排队，尚未确认执行，请勿重复提交。",
+    accepted: "已受理，请查看实时状态。", partial: "补给部分完成，请核对库存。",
     cancelled: "已取消。", superseded: "已被更新的指令替换。", failed: "操作失败，请核对角色状态。",
     unknown: "结果未确认，请核对角色状态，不要直接重发。",
     succeeded: action === "party-invite" ? "邀请已发出，是否加入以队伍成员为准。" :

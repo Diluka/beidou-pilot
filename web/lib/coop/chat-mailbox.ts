@@ -1,5 +1,6 @@
 import { FRESH } from "../fleet/protocol.ts";
 import type { FleetStore } from "../fleet/store.ts";
+import type { ReceiptIssue, Submission } from "./chat-trace.ts";
 
 export type ChatActor = {
   bot: string; name: string; level: number; job: number; characterId: number; sessionId: string; enabled: boolean;
@@ -52,28 +53,29 @@ function actorFrom(bot: string, state: { stamp: number; content: string } | unde
   return Object.freeze(actor);
 }
 
-function parseMessage(raw: string, actor: ChatActor, slot: number, start: number, now: number): ChatMessage | undefined {
-  const data: unknown = JSON.parse(raw);
-  if (!record(data) || data.session_id !== actor.sessionId || data.character_id !== actor.characterId ||
-      typeof data.id !== "string" || !/^[\w.-]{1,128}$/.test(data.id) || !positive(data.created_ms) ||
-      data.created_ms < start || data.created_ms > now || now - data.created_ms >= lifetime ||
+function parseMessage(data: Record<string, unknown>, actor: ChatActor, slot: number, start: number, now: number): ChatMessage | ReceiptIssue {
+  if (data.session_id !== actor.sessionId || data.character_id !== actor.characterId ||
+      (data.kind === "sent" && data.sender !== actor.name)) return "web_identity";
+  if (typeof data.id !== "string" || !/^[\w.-]{1,128}$/.test(data.id) || !positive(data.created_ms) ||
       !line(data.sender) || !line(data.text) ||
-      (data.kind !== "heard" && data.kind !== "context" && data.kind !== "sent")) return;
-  if (data.kind === "sent" && data.sender !== actor.name) return;
+      (data.kind !== "heard" && data.kind !== "context" && data.kind !== "sent")) return "web_invalid";
+  if (data.created_ms < start) return "web_before_lease";
+  if (data.created_ms > now) return "web_future";
+  if (now - data.created_ms >= lifetime) return "web_expired";
   // Older clients have no local attribution. Their sent history cannot confirm a tool call.
   const source = data.source === undefined ? { heard: "chat", context: "context", sent: "script" }[data.kind] : data.source;
   const { reply_to } = data;
-  if (typeof source !== "string" || !/^[\w.-]{1,32}$/.test(source) || (data.kind === "heard" && source !== "chat")) return;
-  if (reply_to !== undefined && (data.kind !== "sent" || typeof reply_to !== "string" || !/^[\w.-]{1,128}$/.test(reply_to))) return;
-  if (source === "director" && !reply_to) return;
+  if (typeof source !== "string" || !/^[\w.-]{1,32}$/.test(source) || (data.kind === "heard" && source !== "chat")) return "web_invalid";
+  if (reply_to !== undefined && (data.kind !== "sent" || typeof reply_to !== "string" || !/^[\w.-]{1,128}$/.test(reply_to))) return "web_invalid";
+  if (source === "director" && !reply_to) return "web_invalid";
   let target: string | undefined;
   if (data.kind === "sent" && data.channel === "whisper") {
-    if (!line(data.target)) return;
+    if (!line(data.target)) return "web_invalid";
     target = data.target;
-  } else if ("target" in data) return;
+  } else if ("target" in data) return "web_invalid";
   if (data.channel === "party") {
-    if (!actor.party || data.party_id !== actor.party.id || data.party_generation !== actor.party.generation) return;
-  } else if (data.channel !== "whisper" || "party_id" in data || "party_generation" in data) return;
+    if (!actor.party || data.party_id !== actor.party.id || data.party_generation !== actor.party.generation) return "web_party";
+  } else if (data.channel !== "whisper" || "party_id" in data || "party_generation" in data) return "web_invalid";
   return Object.freeze({ actor, slot, id: data.id, created_ms: data.created_ms, channel: data.channel,
     kind: data.kind, source, reply_to, sender: data.sender, target, text: data.text });
 }
@@ -101,7 +103,7 @@ export class ChatMailbox {
     this.store = store;
   }
 
-  poll(now: number): { actors: ChatActor[]; messages: ChatMessage[] } {
+  poll(now: number, discard?: (bot: string, id: string, issue: ReceiptIssue, slot: number) => void): { actors: ChatActor[]; messages: ChatMessage[] } {
     const actors: ChatActor[] = [], messages: ChatMessage[] = [];
     const active = new Map<string, Lease>();
     for (const [key, expiry] of this.seen) if (expiry <= now) this.seen.delete(key);
@@ -131,14 +133,22 @@ export class ChatMailbox {
         for (let slot = 1; slot <= 8; slot++) {
           try {
             const raw = files.take(slot);
-            if (raw === undefined || !lease) continue;
-            lease.pending.delete(slot);
-            const message = parseMessage(raw, actor, slot, lease.start, now);
-            if (!message) continue;
+            if (raw === undefined) continue;
+            lease?.pending.delete(slot);
+            const data: unknown = JSON.parse(raw);
+            if (!record(data)) continue;
+            const message = lease ? parseMessage(data, actor, slot, lease.start, now) : "web_disabled";
+            if (typeof message === "string") {
+              if (data.kind === "sent" && typeof data.reply_to === "string") discard?.(bot, data.reply_to, message, slot);
+              continue;
+            }
             const key = `${bot}/${message.id}`;
-            if (this.seen.has(key)) continue;
+            if (this.seen.has(key)) {
+              if (message.reply_to) discard?.(bot, message.reply_to, "web_duplicate", slot);
+              continue;
+            }
             this.seen.set(key, message.created_ms + lifetime);
-            if (message.kind === "heard") lease.pending.set(slot, message);
+            if (message.kind === "heard") lease!.pending.set(slot, message);
             messages.push(message);
           } catch (error) {
             publicationError(error);
@@ -168,20 +178,23 @@ export class ChatMailbox {
     }
   }
 
-  reply(message: ChatMessage, text: string, now: number): boolean {
+  reply(message: ChatMessage, text: string, now: number): Submission {
     const { actor: { bot }, slot } = message;
     const lease = this.leases.get(bot);
-    if (!lease || lease.pending.get(slot) !== message) return false;
+    if (!lease || lease.pending.get(slot) !== message) return "web_revoked";
     lease.pending.delete(slot);
-    if (lease.expires <= now || !line(text) || /^\s*[#/@!]/u.test(text) ||
-        Array.from(text).reduce((size, ch) => size + (ch.charCodeAt(0) < 128 ? 1 : 2), 0) > 120) return false;
+    if (lease.expires <= now) return "web_lease";
+    if (!line(text) || /^\s*[#/@!]/u.test(text) ||
+        Array.from(text).reduce((size, ch) => size + (ch.charCodeAt(0) < 128 ? 1 : 2), 0) > 120) return "web_text";
     try {
       const files = this.store.chat(bot);
       const actor = actorFrom(bot, files?.state, now);
-      if (files && actor && current(message, actor, now)) return files.deliver(slot, `id=${message.id}\ntext=${text}\n`);
+      if (!files || !actor) return "web_heartbeat";
+      if (!current(message, actor, now)) return "web_changed";
+      return files.deliver(slot, `id=${message.id}\ntext=${text}\n`) ? "web_submitted" : "web_occupied";
     } catch (error) {
       publicationError(error);
+      return "web_write_failed";
     }
-    return false;
   }
 }

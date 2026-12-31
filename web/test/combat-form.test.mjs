@@ -82,7 +82,7 @@ test("战斗全图复用狩猎发令，保留多选和零只类型，进度只�
   const view = (changes = {}, huntTab = false) => {
     const targets = parseMoveTargets({ ...scene, ...changes });
     return render({ disabled: false, targets, huntTab, run: () => assert.fail("不应发起独立区域战斗"),
-      renderHunt: (selection) => hunt.render({ disabled: false, botReady: true, quick, targets, selection, huntBusy: currentGoal(quick, targets)?.kind === "hunt",
+      renderHunt: (selection) => hunt.render({ disabled: false, botReady: true, quick, targets, selection,
         run: (preference) => calls.push(preference) }) });
   };
   chooseMode(view(), "hunt");
@@ -102,9 +102,9 @@ test("战斗全图复用狩猎发令，保留多选和零只类型，进度只�
   const panel = formFixture("goal-panel");
   const status = hunt => panel.render({ goal: currentGoal(quick, parseMoveTargets({ ...scene, hunt })), ready: true });
   assert.match(JSON.stringify(status(progress)), /等待刷新.*主攻：.*蓝蜗牛/);
-  assert.doesNotMatch(JSON.stringify(waiting), /开始全图狩猎/);
+  assert.match(JSON.stringify(waiting), /开始全图狩猎/);
   submit(waiting);
-  assert.equal(calls.length, 2);
+  assert.deepEqual(calls, Array(3).fill({ avoidDamage: true, mobIds: "100100,100101", mapId: 1 }));
   const fighting = status({ ...progress, phase: "fight", reason: "nearby", tactic: "clear_path" });
   assert.match(JSON.stringify(fighting), /区内主攻 0 只.*清理挡路怪/);
 });

@@ -1,13 +1,16 @@
 """回放脚本中心逐页观察，只有原生桥和 Backend.read 使用替身。"""
 
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from beidou_pilot.backend import Backend
 from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import dispatch, parser
+from beidou_pilot.control_lease import TOKEN_ENV
 from beidou_pilot.errors import ClientError, JsonObject
 from beidou_pilot.instances import InstancePaths
 from beidou_pilot.quick_service import advance_job, claim_newbie, teleport_apply
@@ -89,6 +92,7 @@ class QuickServiceCase(TestCase):
             "held_keys": [],
             "scripts": [],
         }
+        self.real_snapshot = BridgeClient.snapshot
         self.enterContext(patch.object(BridgeClient, "snapshot", side_effect=lambda: self.state.copy()))
         self.enterContext(patch.object(BridgeClient, "script_center", side_effect=self.dispatch))
         self.enterContext(patch("beidou_pilot.quick_service._WAIT", 0))
@@ -415,6 +419,28 @@ class TestQuickService(QuickServiceCase):
             self.commands, [("open", None, None), ("click", 385, 60), ("click", 40, 60), ("click", 40, 60)]
         )
         self.assertEqual(self.apply()["status"], "duplicate")
+
+    def test_expired_frame_between_menu_and_payment_does_not_restart_teleport(self):
+        self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
+        expired = []
+
+        def sample(run_id):
+            self.assertEqual(run_id, "run")
+            stale = self.dialog is TOWNS and not expired
+            if stale:
+                expired.append(len(self.commands))
+            return {**self.state, "observed_at_ms": int(time.time() * 1000) - (2000 if stale else 0)}
+
+        with (
+            patch.dict(os.environ, {TOKEN_ENV: "fixture"}),
+            patch("beidou_pilot.bridge.load_runtime", return_value=Mock(running=True, run_id="run")),
+            patch.object(BridgeClient, "snapshot", self.real_snapshot),
+            patch.object(BridgeClient, "_read_state", side_effect=sample),
+        ):
+            result = self.apply()
+        self.assertEqual(expired, [3])
+        self.assertEqual((result["status"], result["mesos_after"]), ("arrived", 400))
+        self.assertEqual(len(self.commands), 4)
 
     def test_insufficient_for_live_price_does_not_click_destination(self):
         self.pages = [home(1200, 300), MENU, page(4, ["魔法密林"], ((2, "魔法密林（消耗2千金币）"),))]

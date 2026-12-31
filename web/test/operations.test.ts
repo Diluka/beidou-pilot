@@ -26,21 +26,31 @@ function fixture(t: TestContext, name: string) {
 const fs = require('node:fs');
 const [, , role, kind, action, option, target] = process.argv;
 const request_id = 'e'.repeat(32);
+const handoff = fs.existsSync('handoff');
+const gap = fs.existsSync('gap');
+const session = 'f'.repeat(32);
 const emit = data => console.log(JSON.stringify({ok:true, command:kind, data}));
 if (kind === 'status') {
-  const send = () => emit({running:true, stage:'IN_GAME', run_id:fs.existsSync('new-run')?'other':'first',
-    instance_id:'native', character:{id:2,hp:10,credential:'private-value'}, native_values_valid:true, map_id:1});
+  if (fs.existsSync('scene-loading')) process.exit(2);
+  const send = () => emit({running:true, stage:gap?'STARTING':'IN_GAME', run_id:fs.existsSync('new-run')?'other':'first',
+    instance_id:gap && !fs.existsSync('mismatch')?undefined:'native', character:{id:2,hp:10,credential:'private-value'}, native_values_valid:!gap, map_id:gap?null:1});
   if (!fs.existsSync('wait')) send();
   else { fs.writeFileSync('checking',''); const loop=setInterval(()=>{
     if (fs.existsSync('resume')) {clearInterval(loop);send();}
   },10); setTimeout(()=>process.exit(1),4000).unref(); }
 } else if (kind === 'script' && action === 'status') {
-  emit({instance_id:'native', run_id:fs.existsSync('new-run')?'other':'first',
+  if (handoff) emit({instance_id:fs.existsSync('mismatch')?'other':'native',run_id:'first',ready:!gap,
+    command_session_id:fs.existsSync('unbound')?null:session, character_id:fs.existsSync('changed')?3:2,
+    scene_generation:5,map_id:gap?null:1,scripts:[{id:session,status:'completed',control_released:true,
+      module_root:'/opt/beidou-pilot/bot',modules:[{name:'lib.agent.manager'}]}, {id:'potion',status:'running'}]});
+  else emit({instance_id:'native', run_id:fs.existsSync('new-run')?'other':'first',
     scripts:[{id:'session',status:'running',control_released:false,module_root:'/opt/beidou-pilot/bot',modules:[{name:fs.existsSync('status-reason')?'unknown.module':'lib.agent.manager'}]}]});
 } else if (kind === 'snapshot') emit({stage:'IN_GAME',running:true,character:{id:2},raw:'private-value',login:'private-value'});
 else {
   fs.appendFileSync('commands',JSON.stringify(process.argv.slice(2))+'\\n');
-  if (action === 'hunt') emit({status:'accepted',message:'已受理', request_id});
+  if (handoff) emit({status:'queued',message:'已排队',request_id:action==='idle'?'b'.repeat(32):request_id,
+    target_request_id:action==='idle'?target:undefined});
+  else if (action === 'hunt') emit({status:'accepted',message:'已受理', request_id});
   else if (action === 'idle') emit({status:'idle',message:'待命',target_request_id:target});
   else process.exit(2);
 }
@@ -70,6 +80,67 @@ test("不同入口读同一作业，定向停止只传被取消的原始请求�
   await assert.rejects(cancelOperation(job.id, "agent"), { code: "not_cancellable" });
   assert.deepEqual(readFileSync(join(root, "commands"), "utf8").trim().split("\n").map(line => JSON.parse(line)),
     [[role.id, "quick", "hunt"], [role.id, "quick", "idle", "--if-request-id", "e".repeat(32)]]);
+});
+
+test("交接时主控不就绪仍可排队，定向取消排队不把原作业改成已停止", async t => {
+  const { role, root } = fixture(t, "deferred");
+  writeFileSync(join(root, "handoff"), "");
+  const { status } = await readOperation(role);
+  assert.equal(status?.bot.ready, false);
+  assert.equal(status?.bot.canReceive, true);
+  assert.equal(status?.targets, null);
+  const { job } = await submitOperation(role, { action: "hunt" }, "agent");
+  assert.partialDeepStrictEqual(await finish(job.id), { status: "deferred", canCancel: true, requestId: "e".repeat(32) });
+  writeFileSync(join(root, "scene-loading"), "");
+  const { job: stop } = await cancelOperation(job.id, "web");
+  assert.partialDeepStrictEqual(await finish(stop.id), { status: "deferred", targetJobId: job.id, requestId: "b".repeat(32) });
+  assert.equal(getOperation(job.id).job.status, "deferred");
+  const queue = join(root, "private/workbenches", role.id, "bot/queue");
+  writeFileSync(join(queue, "rejected", "e".repeat(32)), "rejected=cancelled\n");
+  writeFileSync(join(queue, "done", "b".repeat(32)), "ok\n");
+  assert.equal(getOperation(job.id).job.status, "cancelled");
+  assert.equal(getOperation(stop.id).job.status, "succeeded");
+  assert.deepEqual(readFileSync(join(root, "commands"), "utf8").trim().split("\n").map(line => JSON.parse(line)),
+    [[role.id, "quick", "hunt"], [role.id, "quick", "idle", "--if-request-id", "e".repeat(32)]]);
+});
+
+test("交接后核对移动终态，受理不是到达，已到达的请求不能再取消", async t => {
+  const { role, root } = fixture(t, "arrival");
+  writeFileSync(join(root, "handoff"), "");
+  const { job } = await submitOperation(role, { action: "move", kind: "map", target: "42" }, "agent");
+  const queued = await finish(job.id);
+  const queue = join(root, "private/workbenches", role.id, "bot/queue");
+  writeFileSync(join(queue, "done", queued.requestId!), "ok\n");
+  assert.equal(getOperation(job.id).job.status, "deferred");
+  mkdirSync(join(queue, "move-results"));
+  writeFileSync(join(queue, "move-results", queued.requestId!), "ok\n");
+  assert.partialDeepStrictEqual(listOperations(role).jobs[0], { status: "succeeded", canCancel: false });
+  await assert.rejects(cancelOperation(job.id, "web"), { code: "not_cancellable" });
+});
+
+test("无图时只允许有绑定身份且不依赖地图的指令，直投邮箱携带交接会话", async t => {
+  const { role, root } = fixture(t, "gap");
+  for (const key of ["gap", "handoff"]) writeFileSync(join(root, key), "");
+  const { status } = await readOperation(role);
+  assert.equal(status?.quick?.mapUnavailable, true);
+  assert.equal(status?.quick?.hp, null);
+  await assert.rejects(submitOperation(role, { action: "bot", kind: "follow", target: "owner", ttl: 0 }, "agent"),
+    { code: "invalid_action" });
+  for (const action of [{ action: "hunt" }, { action: "move", kind: "npc", target: "门卫" }, { action: "bot", kind: "hunt" },
+    { action: "revive" }, { action: "party-leave", sceneGeneration: 2, partyGeneration: 1 }]) {
+    await assert.rejects(submitOperation(role, action, "web"), { code: "not_in_game" });
+  }
+  for (const action of [{ action: "move", kind: "map", target: "42" }, { action: "supply" }, { action: "bot", kind: "follow", target: "owner" }]) {
+    const { job } = await submitOperation(role, action, "agent");
+    assert.equal((await finish(job.id)).status, "deferred");
+  }
+  const content = readFileSync(join(root, "private/workbenches", role.id, "bot/queue/slot1.cmd"), "utf8");
+  assert.match(content, /kind=follow\nttl=300\nsource=host\ncreated_ms=\d+\nsession_id=f{32}\ncharacter_id=2\ntarget=owner\n/);
+  for (const key of ["changed", "mismatch", "unbound", "new-run"]) {
+    writeFileSync(join(root, key), "");
+    await assert.rejects(submitOperation(role, { action: "supply" }, "agent"), { code: "not_in_game" });
+    rmSync(join(root, key));
+  }
 });
 
 test("重启后按原作业取消不会改成无条件停止，其他角色看不到作业", async t => {

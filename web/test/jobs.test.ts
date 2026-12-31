@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
-import { activeJob, getJob, JobBusy, listJobs, publicJob, startJob, type JobSnapshot } from "../lib/jobs.ts";
+import { activeJob, getJob, JobBusy, listJobs, publicJob, startJob, withMaintenance, type JobSnapshot } from "../lib/jobs.ts";
 import { idleNotice, type IdleFeedback } from "../lib/idle-feedback.ts";
 
 function step(script: string, ...args: string[]) {
@@ -152,13 +152,17 @@ test("补给区分完成和部分完成，不把受理或未知回执当作成�
   }
 });
 
-test("作业运行期间只有停止可以提交，停止在没有活动作业时是普通作业", async () => {
+test("可在战斗回执前投递补给，仍排斥复活、维护和启停；空闲时停止是普通作业", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "beidou-web-job-"));
   try {
     const role = "dev/stop-normal";
     const gate = path.join(root, "stopped");
     const { job } = await startJob(role, "combat", "战斗", [step(waitScript, gate)]);
-    for (const action of ["revive", "supply"] as const) {
+    const next = await startJob(role, "supply", "补给", [reply({ ok: true, data: { status: "completed", message: "已补给" } })]);
+    assert.equal((await finished(next.job)).status, "succeeded");
+    assert.equal(activeJob(role)?.id, job.id);
+    await assert.rejects(withMaintenance(role, async () => {}), JobBusy);
+    for (const action of ["revive", "party-invite", "close", "build", "cli", "click"] as const) {
       await assert.rejects(startJob(role, action, action, [step(idleScript, gate)]), /已有运行中的/);
     }
     const idle = await startJob(role, "idle", "停止", [step(idleScript, gate)]);
@@ -172,6 +176,29 @@ test("作业运行期间只有停止可以提交，停止在没有活动作业�
     assert.equal((await finished(plain.job)).status, "succeeded");
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("排队回执保留请求号，不能当作停止或受理，错误命令与缺号不能确认", async () => {
+  const data = { status: "queued", request_id: "a".repeat(32), message: "已排队" };
+  for (const action of ["move", "combat", "hunt", "supply", "idle", "bot"] as const) {
+    const { job } = await startJob("dev/queued", action, action, [reply(action === "bot" ? data : { ok: true, command: "quick", data })]);
+    const result = await finished(job);
+    assert.equal(result.status, "deferred");
+    assert.equal(result.huntRequestId, undefined);
+    assert.equal(publicJob(result).requestId, data.request_id);
+    assert.match(publicJob(result).resultMessage ?? "", /尚未确认/);
+    if (action === "idle") {
+      const quick = { instanceId: "i", runId: "r", characterId: 1, hp: null };
+      const notice = idleNotice({ role: job.role, quick, kind: "poll", jobId: job.id }, job.role, quick, result, false);
+      assert.equal(notice?.tone, "pending");
+      assert.match(notice?.message ?? "", /尚未确认停止/);
+    }
+  }
+  for (const [action, payload] of [["revive", { ok: true, data }], ["idle", { ok: true, command: "status", data }],
+    ["hunt", { ok: true, data: { ...data, request_id: "" } }]] as const) {
+    const { job } = await startJob("dev/queued", action, action, [reply(payload)]);
+    assert.equal((await finished(job)).status, "unknown");
   }
 });
 

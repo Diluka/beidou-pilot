@@ -13,8 +13,16 @@ local catalog = table.concat({
 
 local function run(mode)
     local c = Client.new()
-    c:manage("restock")
     c:write("agent-supply.tsv", catalog)
+    local chat = mode == "chat" or mode == "chat_idle"
+    if chat or mode == "long_wait" then
+        c:manage("restock", "chat", "party")
+        c:allow("whisper")
+    elseif mode == "returning" then
+        c:manage("restock", "return_trip", "paid_travel")
+    else
+        c:manage("restock")
+    end
     c.world.map_id, c.world.scene_generation = 100, 7
     c.character.job, c.character.mesos, c.character.mesos_checksum_valid = 300, 9000, true
     c.character.str, c.character.dex, c.character.int, c.character.luk = 30, 30, 4, 4
@@ -38,6 +46,25 @@ local function run(mode)
             { index = 1, item_id = 2000001, unit_price = 160, raw_price = 160, bundle_quantity = 1 },
         },
     }
+    if mode == "long_wait" then
+        c:start(true)
+        c:advance(300)
+        local sent = os.time() * 1000
+        c.inbox = {
+            { id = "supply1", sender = "Alice", channel = "whisper", text = "#补给", bytes = 5, created_ms = sent },
+        }
+        c:advance(300)
+        c:tick(301000)
+        assert(not c:read("supply/slot1.request") and c:count("whisper") == 0)
+        local late = c:command("stop", { created_ms = sent - 1 })
+        c.shop.open = false
+        local request = c:wait(function() return c:read("supply/slot1.request") end)
+        assert(c:read("queue/rejected/" .. late) == "rejected=superseded\n")
+        assert(request:find("id=supply1\n", 1, true) and request:find("sender=Alice\n", 1, true))
+        assert(tonumber(request:match("created_ms=(%d+)")) == os.time() * 1000 and os.time() * 1000 - sent > 300000)
+        assert(c:expect("whisper").text:find("补给请求已受理", 1, true))
+        return
+    end
     c:allow("shop_trade")
     local live = {
         npc_id = 11,
@@ -48,24 +75,90 @@ local function run(mode)
         buy_items = c.shop.buy_items,
     }
     local job = ("b"):rep(32)
+    local resume = { kind = "supply", id = job, target = 100, npc = 11, pet_reason = "absent" }
+    if mode == "takeover" or mode == "returning" then
+        resume.id, resume.auto, resume.origin, resume.return_fare = nil, true, 200, 100
+        resume.quoted_here, resume.direct_town = true, true
+        resume.previous = { kind = "navigate", request_id = "old-route", command_id = "old-move" }
+    end
+    if mode == "returning" then
+        -- 已在回程中转站落地，新补给按现图找店，不能沿用旧终态或继续向原图 200 走。
+        c.shop.open = false
+        resume.returning, resume.target, resume.npc, resume.outcome = true, 200, nil, "partial_safe"
+        c:start({
+            agent_maintenance = true,
+            agent_resume = {
+                character_id = 42,
+                previous_session = string.rep("a", 32),
+                operation = { kind = "teleport", destination = 100 },
+                resume = resume,
+                result = { ok = true, scene_generation = 7, map_id = 100 },
+            },
+        })
+        local supply = c:command("supply")
+        local route = c:wait(function() return c:read("agent-routes.request") end)
+        assert(route:match("\tbatch\t100\n$"), route)
+        assert(c:read("queue/done/" .. supply) == "ok\n" and not c:read("queue/move-results/" .. supply))
+        assert(c:read("queue/move-results/old-move") == "rejected=superseded\n")
+        return
+    end
     c:start({
         agent_maintenance = true,
         agent_resume = {
             character_id = 42,
             previous_session = string.rep("a", 32),
             operation = { kind = "shop_open", npc_id = 11 },
-            resume = { kind = "supply", id = job, target = 100, npc = 11, pet_reason = "absent" },
+            resume = resume,
             result = { ok = true, scene_generation = 7, map_id = 100, shop = live },
         },
     })
     local trade = c:expect("shop_trade")
     assert(trade.item_id == 2060000 and trade.count > 0 and trade.price == 1)
     local pending = assert(c:read("agent-trade.receipt.lua"), "派发前必须先落交易收据")
-    if mode == "reject" then
+    if mode == "takeover" then
+        local supply = c:command("supply")
+        c:advance(200)
+        assert(c:read("queue/done/" .. supply) == "ok\n")
+        assert(c:read("queue/move-results/old-move") == "rejected=superseded\n")
+        assert(c:read("agent-trade.receipt.lua") == pending and c:count("shop_trade") == 1)
+        c:feedback(trade, { effect = "rejected", reason = "shop_item_changed", session_id = c.id })
+        c:wait(function() return c:read("agent-operation.request") == c.id .. "\n" end)
+        local close = c:session(c.id).return_value
+        assert(close.operation.kind == "shop_close" and c:count("shop_trade") == 1)
+        local next_job = close.resume
+        assert(next_job.id == supply and not next_job.auto and not next_job.previous)
+        assert(
+            not next_job.origin and not next_job.return_fare and not next_job.quoted_here and not next_job.direct_town
+        )
+    elseif mode == "reject" then
         c:feedback(trade, { effect = "rejected", reason = "shop_item_changed", session_id = c.id })
         c:advance(100)
         assert(c:count("shop_trade") == 1, "拒绝后不能重放同一笔")
         assert(not c:read("agent-trade.receipt.lua"), "拒绝回执后必须撤下收据")
+    elseif mode == "stop" or mode == "stop_unknown" then
+        c:feedback(trade, { dispatched = true, shop_quote = 1, session_id = c.id })
+        c.inventory.items[#c.inventory.items + 1] =
+            { inventory_type = 2, slot = 3, item_id = trade.item_id, quantity = trade.count }
+        local stop = c:command("stop", { session_id = c.id, character_id = 42 })
+        c:advance(500)
+        assert(c:read("state.json"):find('"pending_command_id":"' .. stop .. '"'))
+        assert(not c:read("queue/done/" .. stop) and not c:read("queue/rejected/" .. stop))
+        assert(not c:session(c.id).control_released and c:read("agent-trade.receipt.lua") == pending)
+        if mode == "stop" then
+            c.character.mesos = c.character.mesos - trade.count * trade.price
+            assert(c:expect("release").token == trade.token)
+            assert(not c:read("queue/done/" .. stop), "撤槽提交不能代替放键确认")
+            c:wait(function() return c:read("queue/done/" .. stop) == "ok\n" end)
+            assert(c:session(c.id).control_released and not c:read("agent-trade.receipt.lua"))
+            c:wait(function() return c:read("agent-operation.request") == c.id .. "\n" end)
+            assert(c:session(c.id).return_value.operation.kind == "shop_close")
+        else
+            c:advance(2200)
+            assert(c:read("queue/rejected/" .. stop) == "rejected=trade_unconfirmed\n")
+            assert(not c:read("queue/done/" .. stop) and not c:read("agent-operation.request"))
+            assert(c:read("agent-trade.receipt.lua") == pending)
+        end
+        assert(c:count("shop_trade") == 1)
     elseif mode == "unknown" then
         c:feedback(trade, { dispatched = true, shop_quote = 1, session_id = c.id })
         -- 定向停手不拥有补给作业，不能撤销在途交易。
@@ -80,15 +173,102 @@ local function run(mode)
         c:feedback(trade, { dispatched = true, shop_quote = 1, session_id = c.id })
         c.inventory.items[#c.inventory.items + 1] =
             { inventory_type = 2, slot = 3, item_id = trade.item_id, quantity = trade.count }
+        local move
+        if chat then
+            move = "follow1"
+            c.inbox = {
+                {
+                    id = move,
+                    sender = "Alice",
+                    channel = "whisper",
+                    text = "#跟随",
+                    bytes = 5,
+                    created_ms = os.time() * 1000,
+                },
+            }
+        elseif mode == "interrupt" or mode == "idle" then
+            c.scene.npcs[2] = { template_id = 12, object_id = 57, name = "东", x = 95, y = 100 }
+            local stop
+            if mode == "idle" then
+                stop = c:command("stop", { created_ms = 1 })
+                c:advance(100)
+                assert(not c:read("queue/done/" .. stop))
+            end
+            move = c:command("move", {
+                id = ("c"):rep(32),
+                created_ms = 2,
+                move_kind = "npc",
+                target = "东",
+                map_id = 100,
+                scene_generation = 7,
+            })
+            if stop then
+                c:advance(100)
+                assert(c:read("queue/rejected/" .. stop) == "rejected=superseded\n")
+            end
+        end
         c:advance(500)
         assert(
             c:read("agent-trade.receipt.lua") == pending and c:count("shop_trade") == 1,
             "钱包未变，不能结算"
         )
+        if move then
+            assert(not c:read("agent-operation.request") and not c:read("queue/done/" .. move))
+            assert(c:read("state.json"):find('"pending_command_id":"' .. move .. '"'))
+            local stale = c:command("stop", { if_request_id = job, session_id = c.id, character_id = 42 })
+            c:advance(200)
+            assert(c:read("queue/rejected/" .. stale) == "rejected=target_changed\n")
+        end
         c.character.mesos = c.character.mesos - trade.count * trade.price
         c:advance(100)
         assert(c:count("shop_trade") == 1, "成功回执后不能重放同一笔")
         assert(not c:read("agent-trade.receipt.lua"), "成功回执后必须撤下收据")
+        if move then
+            c:wait(function() return c:read("agent-operation.request") == c.id .. "\n" end)
+            local session = c:session(c.id)
+            local close = session.return_value
+            assert(session.control_released and close.done and close.command_handoff)
+            assert(close.operation.kind == "shop_close" and close.operation.npc_id == 11)
+            assert(c:count("shop_trade") == 1 and c:read("events.jsonl"):find('"status":"bought"'))
+            if chat then
+                assert(c:count("whisper") == 0 and close.resume.pending_chat.id == move and not close.resume.pending_id)
+                c.scene.players = { { character_id = 15, name = "Alice", x = 95, y = 100 } }
+            end
+            if mode == "idle" or mode == "chat_idle" then
+                -- 关店结果不明时，宿主仅交还接令身份。不能恢复补给或在窗口仍开着时移动。
+                c:start({
+                    agent_maintenance = true,
+                    handoff_idle = "shop_close",
+                    handoff_from = c.id,
+                    handoff_intake = {
+                        pending_id = close.resume.pending_id,
+                        pending_chat = close.resume.pending_chat,
+                        last_command_ms = close.resume.last_command_ms,
+                    },
+                })
+                c:advance(500)
+                assert(not c:read("queue/rejected/" .. move) and not c:read("queue/done/" .. move))
+                assert(c:count("whisper") == 0)
+                c.shop.open = false
+            else
+                c.shop.open = false
+                close.previous_session = c.id
+                close.result = { ok = true, map_id = 100, scene_generation = 7 }
+                c:start({ agent_maintenance = true, agent_resume = close, handoff_from = c.id })
+            end
+            c:allow("move")
+            assert(c:expect("move").keys[1] == "right")
+            assert(c:count("shop_trade") == 1)
+            if chat then
+                assert(
+                    c:count("whisper") == 1 and c:expect("whisper").text:find("跟随请求已受理：Alice", 1, true)
+                )
+            else
+                assert(c:read("queue/done/" .. move) == "ok\n")
+            end
+            assert(not c:read("state.json"):find("pending_command_id"))
+            if mode == "interrupt" then assert(c:read("events.jsonl"):find('"status":"superseded"')) end
+        end
     end
     assert(#pending > 0)
 end
@@ -96,3 +276,12 @@ end
 run("success")
 run("reject")
 run("unknown")
+run("interrupt")
+run("idle")
+run("takeover")
+run("returning")
+run("stop")
+run("stop_unknown")
+run("chat")
+run("chat_idle")
+run("long_wait")

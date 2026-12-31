@@ -1,6 +1,5 @@
 """全图狩猎的命令、身份和受理回执。"""
 
-import contextlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,11 +31,12 @@ class QuickHuntTests(unittest.TestCase):
             "ready": True,
             "character": {"id": 7},
             "map_id": 100,
+            "scene_generation": 4,
         }
         self.observed = dict(self.state, native_values_valid=True, map_checksum_valid=True)
         self.backend = SimpleNamespace(
             root=Path(tmp.name), name="beidou", instance="default", read=lambda _: self.observed,
-            runtime=SimpleNamespace(character_id=7),
+            runtime=SimpleNamespace(character_id=7, run_id="run"),
         )
         self.parser = parser()
 
@@ -47,7 +47,7 @@ class QuickHuntTests(unittest.TestCase):
             path.write_text(f"rejected={refusal}\n" if refusal else "ok\n")
 
         with (
-            patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()),
+            patch("beidou_pilot.cli.control", side_effect=AssertionError("不能争抢动作锁")),
             patch.object(BridgeClient, "snapshot", side_effect=[self.state, final or self.state]),
             patch("beidou_pilot.quick_hunt.bot_mailbox", return_value=self.queue),
             patch("beidou_pilot.quick_hunt.time") as clock,
@@ -68,7 +68,8 @@ class QuickHuntTests(unittest.TestCase):
                 "id": result["request_id"],
                 "source": "cli",
                 "created_ms": "123",
-                "ttl": "15",
+                "ttl": "300",
+                "scene_generation": "4",
                 "session_id": "session",
                 "character_id": "7",
                 "map_id": "100",
@@ -107,6 +108,9 @@ class QuickHuntTests(unittest.TestCase):
         self.assertEqual("1001005", self.fields["area_skill_id"])
 
     def test_selection_map_must_match_before_and_during_submission(self):
+        with self.assertRaises(ClientError) as error:
+            self.submit("--target-map-id", "99")
+        self.assertEqual("map_changed", error.exception.code)
         with self.assertRaises(ClientError) as error:
             self.submit("--mob-ids", "100100,100101", "--target-map-id", "99")
         self.assertEqual("map_changed", error.exception.code)
@@ -170,6 +174,8 @@ class QuickHuntTests(unittest.TestCase):
             {"run_id": "other"},
             {"character": {"id": 8}},
             {"map_id": 101},
+            {"scene_generation": 5},
+            {"ready": False},
             {"scripts": [dict(self.manager, id="other")]},
             {"scripts": [self.manager, self.manager]},
         ]:
@@ -195,6 +201,22 @@ class QuickHuntTests(unittest.TestCase):
         with self.assertRaisesRegex(ClientError, "技能类型") as error:
             self.submit("--area-skill-id", "2001005", refusal="skill_kind_mismatch")
         self.assertEqual("skill_kind_mismatch", error.exception.code)
+
+    def test_handoff_between_samples_keeps_original_receiver_and_scene(self):
+        previous = dict(self.manager, status="completed", control_released=True, reason="script_returned",
+                        return_reason="agent_handoff", return_value={"done": True, "command_handoff": True,
+                                                                     "character_id": 7})
+        new = dict(self.manager, id="replacement")
+        intervening = dict(previous, id="intervening")
+        with self.assertRaises(ClientError) as error:
+            self.submit(final=dict(self.state, scripts=[previous, intervening, new]))
+        self.assertEqual(error.exception.code, "input_busy")
+        self.assertFalse((self.queue / "slot1.cmd").exists())
+        result = self.submit(final=dict(self.state, scripts=[previous, new]))
+        self.assertEqual(result["status"], "queued")
+        fields = dict(line.split("=", 1) for line in (self.queue / "slot1.cmd").read_text().splitlines())
+        self.assertEqual((fields["id"], fields["session_id"], fields["scene_generation"]),
+                         (result["request_id"], "session", "4"))
 
     def test_timeout_is_not_acceptance(self):
         with self.assertRaisesRegex(ClientError, "不要重复提交") as error:

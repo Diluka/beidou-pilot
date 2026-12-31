@@ -5,12 +5,12 @@ import type { HuntPreference } from "@/lib/contracts";
 import { attackSkillChoices, combatReason, temporarySkillIssue, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { MobSelection } from "./combat-form";
 
-export default function HuntForm({ disabled, botReady, quick, targets, huntBusy, run, selection }: {
+export default function HuntForm({ disabled, botReady, quick, targets, handoff, run, selection }: {
   disabled: boolean;
   botReady: boolean;
   quick: QuickContext;
   targets: MoveTargets | null;
-  huntBusy: boolean;
+  handoff: boolean;
   selection: MobSelection;
   run: (preference: HuntPreference) => void;
 }) {
@@ -19,6 +19,11 @@ export default function HuntForm({ disabled, botReady, quick, targets, huntBusy,
   const [hpText, setHpText] = useState("");
   const [avoidDamage, setAvoidDamage] = useState(true);
 
+  const mapId = quick.mapId;
+  if (!botReady && handoff && mapId !== undefined) return <div className="tab-actions">
+    <button disabled={disabled || quick.hp === 0} onClick={() => run({ mapId })}>排队狩猎当前地图（自动选技）</button>
+    <p className="hint">等待主控确认，地图变化后不执行。</p>
+  </div>;
   if (!botReady || !targets) return <p className="hint">等待机器人就绪并发布当前地图。</p>;
   if (!targets.huntSupported) return <p className="hint warning">当前版本未提供全图狩猎，请重新构建客户端并启动新版机器人。</p>;
   if (targets.characterId !== quick.characterId || targets.mapId !== quick.mapId) {
@@ -39,7 +44,7 @@ export default function HuntForm({ disabled, botReady, quick, targets, huntBusy,
   const hpValid = hpFloor === undefined || (hpFloor >= 0 && hpFloor <= 1);
   const canWait = (!manual || dual) && temporarySkillIssue(unavailable);
   const hpPreview = area?.unavailable === "hp_floor" && !hardError;
-  const canStart = !disabled && !huntBusy && selection.valid &&
+  const canStart = !disabled && selection.valid &&
     (!unavailable || canWait || hpPreview) && hpValid && quick.hp !== 0;
 
   return (
@@ -53,7 +58,7 @@ export default function HuntForm({ disabled, botReady, quick, targets, huntBusy,
         ...(hpFloor !== undefined && { hpFloor }),
       });
     }}>
-      {huntBusy ? <p className="hint">如需重新发起狩猎，请先点击上方「停止」。</p> : <>
+      <>
         <p className="hint">先清附近，再前往当前地图上怪物集中的区域。没有合适目标时等待刷新或探路。</p>
         {selection.control}
         {dual && <p className="hint">两栏都留空时自动选技。手选后只用选中的技能，另一栏留空就不使用。</p>}
@@ -93,7 +98,7 @@ export default function HuntForm({ disabled, botReady, quick, targets, huntBusy,
         </p>}
         {!hpValid && <p className="hint warning">HP 下限请填写 0 至 1 之间的数，或留空。</p>}
         <button disabled={!canStart}>开始全图狩猎</button>
-      </>}
+      </>
     </form>
   );
 }

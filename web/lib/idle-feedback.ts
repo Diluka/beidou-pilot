@@ -20,6 +20,7 @@ export function idleNotice(attempt: IdleFeedback | undefined, role: string, quic
     if (attempt.kind === "poll" && attempt.error) return { tone: "failed", message: `停止结果查询失败：${attempt.error}` };
     return { tone: "pending", message: "正在等待机器人确认停止…" };
   }
+  if (job.status === "deferred") return { tone: "pending", message: "停止请求已排队，尚未确认停止。" };
   const confirmed = job.status === "succeeded";
   // 可能在领奖交接间隙停止。状态刷新后保留当次停止结果，不能仍提示主控未运行。
   if (job.noActiveManager && ready === true) {

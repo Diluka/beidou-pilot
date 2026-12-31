@@ -21,7 +21,7 @@ local function resume(result, idle)
     return record("reward-state.lua")
 end
 
--- 领奖必须等到窗口清空并且执行体放键。残窗期间拒绝移动，收件仍能取消原目标。
+-- 领奖必须等到窗口清空并且执行体放键。残窗期间暂存移动，更新的停止可覆盖它。
 c:start()
 c:advance(300)
 c.shop = { open = true }
@@ -36,20 +36,23 @@ c.inbox = {
     {
         id = "handoff-stop",
         text = "#停止",
-        bytes = 7,
+        bytes = 5, -- 原版密语按 CP936 计数。
         sender = "Alice",
         channel = "whisper",
         created_ms = os.time() * 1000,
     },
 }
+c:tick()
+assert(#c.inbox == 0 and c:count("whisper") == 0 and not c:session("lib.agent.manager"))
 assert(resume({ status = "claimed" }).daily == "claimed")
 local handoff_reply = c:expect("whisper", 1)
+c:advance(200)
 assert(c:count("whisper") == 1 and handoff_reply.text:find("停止请求已受理", 1, true))
 c.inbox = {
     {
         id = "handoff-stop-duplicate",
         text = "#停止",
-        bytes = 7,
+        bytes = 5,
         sender = "Alice",
         channel = "whisper",
         created_ms = os.time() * 1000,
@@ -57,12 +60,15 @@ c.inbox = {
 }
 c:advance(200)
 assert(c:count("whisper") == 2, "下一次普通收件可处理新消息，不应重复取空档消息")
-local move = c:command("move", { move_kind = "map", target = 200 })
+c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "拉克里斯", x = 95, y = 100 } }
+local move = c:command("move", { move_kind = "npc", target = "拉克里斯" })
 c:advance(200)
-assert(c:read("queue/rejected/" .. move):find("window_blocked"))
+assert(not c:read("queue/rejected/" .. move), c:read("queue/rejected/" .. move))
+assert(not c:read("queue/done/" .. move) and #c.held == 0, c:read("state.json"))
 local stop = c:command("stop")
 c:advance(200)
 assert(c:read("queue/done/" .. stop))
+assert(c:read("queue/rejected/" .. move) == "rejected=superseded\n")
 c.dialog.focused_talk_dialog_open = false
 assert(not take(10).active_request)
 
@@ -104,7 +110,6 @@ assert(c:read("state.json"):find('"status":"finished"'))
 c:tick((2 * 86400 - 2 - (os.time() + 8 * 3600) % 86400) * 1000)
 take()
 c:tick(3000)
-c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "拉克里斯", x = 95, y = 100 } }
 h = resume({ status = "unknown", reason = "receipt_changed" })
 assert(h.daily == "unknown" and not h.minutes and not next(h.online))
 c:allow("move")

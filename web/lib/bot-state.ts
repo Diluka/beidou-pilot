@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { chmod, lstat, mkdir, readFile, realpath, rename } from "node:fs/promises";
 import path from "node:path";
 import type { WorkbenchRole } from "./contracts.ts";
-import { parseMoveTargets } from "./quick-actions.ts";
+import { parseMoveTargets, positiveInt32, validGeneration } from "./quick-actions.ts";
+import type { BotReadiness } from "./bot-readiness.ts";
 import { mainCheckout, repositoryRoot, runText, workbenchProgram } from "./processes.ts";
 import { workbenchConfig } from "./workbench-config.ts";
 
@@ -123,7 +124,7 @@ export async function managementSettings(role: WorkbenchRole, save?: unknown) {
   }
 }
 
-export async function botReadiness(role: WorkbenchRole, data: unknown, now = Date.now()) {
+export async function botReadiness(role: WorkbenchRole, data: unknown, now = Date.now()): Promise<BotReadiness> {
   const payload = object(data);
   if (!payload) return { ready: false, reason: "workbench_status_invalid" } as const;
   if (payload.ok === false) {
@@ -135,7 +136,14 @@ export async function botReadiness(role: WorkbenchRole, data: unknown, now = Dat
     return { ready: false, reason: "native_identity_missing" } as const;
   }
   let scripts: JsonObject[], active: { manager: string | null; sessions: string[] };
-  try { scripts = scriptsFromStatus(status); active = activeSessions(scripts); }
+  try {
+    scripts = scriptsFromStatus(status);
+    // CLI 只在药栏交接时准许一个无包的短脚本；它不属于主控或执行器。
+    const handoff = typeof status.command_session_id === "string" && scripts.some(script =>
+      script.id === status.command_session_id && script.status === "completed");
+    active = activeSessions(handoff ? scripts.filter(script =>
+      script.status !== "running" || "module_root" in script || "modules" in script) : scripts);
+  }
   catch (error) { return { ready: false, reason: error instanceof Error ? error.message : "native_scripts_invalid" } as const; }
   if (active.sessions.length && !active.manager) return { ready: false, reason: "unknown_script_running" } as const;
   const state = path.join(await checkedRoleDirectory(role), "bot", "state.json");
@@ -143,15 +151,42 @@ export async function botReadiness(role: WorkbenchRole, data: unknown, now = Dat
   try {
     for (const name of ["done", "rejected"]) { const info = await lstat(path.join(queue, name)); if (!info.isDirectory()) throw new Error(); }
   } catch { return { ready: false, reason: "mailbox_missing" } as const; }
+  // script status 按绑定角色与原生会话确认收件人；本地心跳只证明主控可执行。
+  const intake: Pick<BotReadiness, "canReceive" | "receiver"> = {};
+  if ("command_session_id" in status) {
+    const sessionId = status.command_session_id;
+    const characterId = status.character_id;
+    const actor = object(status.character);
+    if (typeof sessionId !== "string" || !/^[a-f0-9]{32}$/.test(sessionId) || !positiveInt32(characterId) ||
+        status.running !== true || (actor && actor.id !== characterId)) {
+      return { ready: false, reason: "command_receiver_unavailable" };
+    }
+    const matching = scripts.filter(script => script.id === sessionId);
+    if (matching.length !== 1 || matching[0].error != null || (active.manager ? active.manager !== sessionId :
+        matching[0].status !== "completed" || matching[0].control_released !== true)) {
+      return { ready: false, reason: "session_mismatch" };
+    }
+    intake.canReceive = true;
+    intake.receiver = { sessionId, characterId };
+    const mapId = "command_map_id" in status ? status.command_map_id : status.map_id;
+    if (status.command_ready !== true || status.stage !== "IN_GAME" || typeof mapId !== "number" ||
+        !Number.isInteger(mapId) || mapId < 0 || status.map_id !== mapId || !validGeneration(status.scene_generation)) {
+      return { ...intake, ready: false, reason: "map_unavailable" };
+    }
+    intake.receiver.scene = { mapId, generation: status.scene_generation };
+    if (!active.manager) return { ...intake, ready: false, reason: "command_handoff" };
+  }
   let snapshot: JsonObject;
   try { snapshot = object(JSON.parse(await readFile(state, "utf8"))) ?? {}; }
   catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return { ready: false, reason: code === "ENOENT" ? "state_not_published" : "state_invalid" } as const;
+    return { ...intake, ready: false, reason: code === "ENOENT" ? "state_not_published" : "state_invalid" };
   }
-  if (typeof snapshot.session_id !== "string") return { ready: false, reason: "session_mismatch" } as const;
+  if (typeof snapshot.session_id !== "string" || (intake.receiver && snapshot.session_id !== intake.receiver.sessionId)) {
+    return { ...intake, ready: false, reason: "session_mismatch" };
+  }
   if (typeof snapshot.ts_ms !== "number" || !Number.isInteger(snapshot.ts_ms) || now - snapshot.ts_ms < 0 || now - snapshot.ts_ms > 5_000) {
-    return { ready: false, reason: "state_stale" } as const;
+    return { ...intake, ready: false, reason: "state_stale" };
   }
   if (snapshot.mode !== "agent") return { ready: false, reason: "state_invalid" } as const;
   const matches = scripts.filter(script => script.id === snapshot.session_id);
@@ -160,7 +195,7 @@ export async function botReadiness(role: WorkbenchRole, data: unknown, now = Dat
   if (script.status !== "running") return { ready: false, reason: active.manager ? "session_mismatch" : (typeof script.reason === "string" ? script.reason : "script_not_running") } as const;
   if (snapshot.session_id !== active.manager) return { ready: false, reason: "session_mismatch" } as const;
   if (script.error !== undefined && script.error !== null) return { ready: false, reason: typeof script.error === "string" && script.error ? script.error : "script_error" } as const;
-  return { ready: true, reason: null, ...(typeof snapshot.management === "string" ? { management: snapshot.management } : {}) } as const;
+  return { ...intake, ready: true, reason: null, ...(typeof snapshot.management === "string" ? { management: snapshot.management } : {}) };
 }
 
 export async function readTargets(role: WorkbenchRole) {

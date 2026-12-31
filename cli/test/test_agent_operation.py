@@ -106,6 +106,7 @@ class AgentOperationCase(unittest.TestCase):
         if args in (["shop", "read", "--no-names"], ["shop", "read", "--no-names", "--include-recharges"]):
             return {"ok": True, "data": self.shop}
         if args == ["script", "start"]:
+            self.assertEqual(os.environ["BEIDOU_HANDOFF_FROM"], SESSION)
             if idle := os.environ.get("BEIDOU_HANDOFF_IDLE"):
                 self.assertNotIn("BEIDOU_AGENT_RESUME", os.environ)
                 self.idle.append(idle)
@@ -185,6 +186,19 @@ class AgentOperationTest(AgentOperationCase):
         self.assertFalse(self.supervisor.fences.exists())
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(len(self.actions), 1)
+
+    def test_stale_under_workflow_lock_before_lease_keeps_original_request(self):
+        self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
+        self.response["data"] = {"closed": True}
+        stamp = self.wake.stat().st_mtime_ns
+        first = {"ok": True, "data": self.state}
+        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
+        with patch.object(self.supervisor, "runner", side_effect=[first, stale]):
+            self.assertFalse(poll(self.supervisor))
+        self.assertEqual(self.wake.stat().st_mtime_ns, stamp)
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["shop", "close"]])
+        self.assertEqual(len(self.resumes), 1)
 
     def test_stale_status_expires_and_cannot_publish_an_unverified_move_result(self):
         result = self.move()
@@ -354,6 +368,58 @@ class AgentOperationTest(AgentOperationCase):
         self.response["data"] = {"closed": True}
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(self.actions, [["shop", "close"]])
+        self.assertEqual(self.resumes[0]["result"]["status"], "closed")
+
+    def test_stale_inside_close_releases_input_and_later_starts_only_idle(self):
+        self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
+        self.response = {"ok": False, "error": {"code": "stale_bridge_state"}}
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.supervisor.sleep = lambda _: None
+        with patch.object(self.supervisor, "runner", return_value=self.response):
+            self.assertFalse(self.supervisor.poll_once())
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["shop_close"])
+        self.assertFalse(self.resumes or self.supervisor.poll_once())
+        self.assertEqual(self.actions, [["shop", "close"]])
+
+    def test_stale_after_native_close_does_not_replay_or_keep_the_lease(self):
+        self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
+        self.response = {"ok": False, "error": {"code": "shop_lifecycle_not_confirmed",
+                         "details": {"lifecycle_result": "unknown", "cause": "stale_bridge_state"}}}
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["shop_close"])
+        self.assertEqual(self.actions, [["shop", "close"]])
+
+    def test_close_idle_does_not_take_over_after_reentering_same_map(self):
+        self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
+        self.response = {"ok": False, "error": {"code": "stale_bridge_state"}}
+        self.assertTrue(self.supervisor.poll_once())
+        self.state["scene_generation"] += 1
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertFalse(self.idle or self.resumes or self.supervisor.pending_idle)
+
+    def test_confirmed_close_retries_only_start_when_first_start_was_not_submitted(self):
+        self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
+        self.response["data"] = {"closed": True}
+        starts = []
+
+        def start_once(args, timeout):
+            if args == ["script", "start"]:
+                starts.append(args)
+                if len(starts) == 1:
+                    return {"ok": False, "error": {"code": "stale_bridge_state", "details": {"script_submitted": False}}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = start_once
+        self.supervisor.sleep = lambda _: None
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.actions, [["shop", "close"]])
+        self.assertEqual(len(starts), 2)
         self.assertEqual(self.resumes[0]["result"]["status"], "closed")
 
     def test_close_rechecks_after_stale_read_but_new_scene_does_not_resume(self):
@@ -845,6 +911,19 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.actions, [["pet", "summon", "5000003", "--slot", "2", "--pet-instance", "6"]])
         self.assertEqual(self.resumes[0]["result"]["status"], "rejected")
         self.assertEqual(self.resumes[0]["result"]["cause"], "cash_tab")
+
+    @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
+    def test_stale_teleport_before_character_sample_returns_only_to_idle(self):
+        self.move()
+        self.after = {}
+        self.response["data"] = {"request_id": SESSION, "status": "rejected", "reason": "stale_bridge_state"}
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.fence()["step"], "agent:rejected")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["teleport"])
+        self.assertFalse(self.resumes)
+        self.assertEqual(len(self.actions), 1)
 
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_teleport_requires_new_scene(self):
