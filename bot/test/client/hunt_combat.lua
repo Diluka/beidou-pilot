@@ -28,7 +28,9 @@ local ring = {
 }
 c.local_attacks = ring
 c:allow("skill")
-c:manage("hunt", "metrics")
+c:manage("hunt", "metrics", "potions")
+c:write("agent-supply.tsv", "2\t2120000\t1\t0\n2000002\t100\t0\t300\t0\t0\t0\n")
+c.inventory.items = { { inventory_type = 2, slot = 1, item_id = 2000002, quantity = 3 } }
 c:start()
 c:advance(500)
 c:command("hunt")
@@ -104,6 +106,14 @@ assert(mixed:find('"effective":1') and mixed:find('"unknown":2') and mixed:find(
 assert(mixed:find('"focus_misses":1') and mixed:find('"focus_empty":2'), mixed)
 assert(sample():find('"events":[]', 1, true))
 assert(recent():find('"samples":7')) -- 旧环快照不重放。
+-- 紧接出手后短暂自动补血。没有换目标或断流，不应把攻击游标重置到这次出手之后。
+emit({ { object_id = 8, hits = { 75, 0 } } }, 2001005)
+c:allow("use_item")
+c.character.hp = 320
+local potion = c:expect("use_item")
+c:dispatch(potion)
+c.inventory.items[1].quantity, c.character.hp = 2, 600
+assert(sample():find(",2001005,75,1,1,1,0]", 1, true), last())
 for _ = 1, 10 do
     sample()
 end
@@ -112,16 +122,16 @@ for _ = 1, 33 do
     emit({}, 0)
 end
 local overflow = sample()
-assert(overflow:find('"after_seq":40') and overflow:find('"events":[]', 1, true))
+assert(overflow:find('"after_seq":41') and overflow:find('"events":[]', 1, true))
 assert(recent():find('"gap":true'))
 ring.character_id = 43
 assert(not sample():find('"combat":'))
 ring.character_id = 42
 emit(miss, 0)
-assert(sample():find('"after_seq":41'))
+assert(sample():find('"after_seq":42'))
 c.character.party.member_ids = { 42, 44 }
 emit(miss, 0)
-assert(sample():find('"after_seq":42') and last():find('"party_members":[42,44]', 1, true))
+assert(sample():find('"after_seq":43') and last():find('"party_members":[42,44]', 1, true))
 c:manage("hunt")
 c:advance(2200)
 assert(not c:read("targets.json"):find('"recent_combat":'))

@@ -5,7 +5,7 @@ import type { WorkbenchEnvironment } from "./contracts.ts";
 import { hasWorkbench, readFleetParty } from "./coop/bindings.ts";
 import { readHuntHistory } from "./hunt-log.ts";
 import { summarizeParty } from "./hunt-party-statistics.ts";
-import { combatContinuous, continuous } from "./hunt-statistics.ts";
+import { continuous } from "./hunt-statistics.ts";
 import type { HuntRoundOption, HuntTeamView, PartyInput } from "./hunt-team.ts";
 
 type History = Awaited<ReturnType<typeof readHuntHistory>>;
@@ -33,9 +33,10 @@ function indexHistory({ analysis, rounds }: History): RoleIndex {
       // Keep the high-water mark across slices: a reset baseline cannot replay a
       // previously counted attack just because the comparison starts later.
       if (a.combat) lastAttack = Math.max(lastAttack, a.combat.last_seq);
-      if (i < count && (a.combat && b.combat && a.phase !== "paused" && b.phase !== "paused"
-        ? b.combat.after_seq >= lastAttack && combatContinuous(a, b)
-        : continuous(a, b, b.elapsed_ms - a.elapsed_ms))) continue;
+      // Lost attack observations affect coverage, not the identity of a hunt.
+      // combatTrack removes those intervals when intersecting the members' timelines.
+      if (i < count && (!b.combat || b.combat.after_seq >= lastAttack) &&
+          continuous(a, b, b.elapsed_ms - a.elapsed_ms)) continue;
       const first = points[start];
       segments.push({
         role: analysis.role, report: report.id, first: first.seq, last: a.seq,

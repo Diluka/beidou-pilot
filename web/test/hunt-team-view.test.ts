@@ -66,6 +66,21 @@ test("长轮与队友两轮分别求交，整轮含独自狩猎时间；新增�
   assert.equal((await read())?.round, latest.round);
 });
 
+test("出手窗口重建只扣除丢失区间，保持同一队伍时段及前后已知伤害", async t => {
+  const { log, read } = fixture(t);
+  log("dev/A", rows(1, 0, 1) + rows(1, 2, 0, { seq: 3, elapsed_ms: 2000,
+    combat: { at_ms: base + 2000, after_seq: 2, last_seq: 2, events: [] } }) + rows(1, 3, 0, {
+    seq: 4, elapsed_ms: 3000, combat: { at_ms: base + 3000, after_seq: 2, last_seq: 3,
+      events: [[3, base + 2900, 0, 100, 1, 0, 1, 0]] },
+  }));
+  log("dev/B", rows(2, 0, 3));
+  const view = await read();
+  assert.equal(view?.rounds.length, 1);
+  assert.equal(view?.summary?.coveredMs, 2000);
+  assert.equal(view?.summary?.damage, 600);
+  assert.deepEqual(view?.summary?.members.map(m => m.report?.combat?.attempts), [2, 2]);
+});
+
 test("同队同地图但频道不同，分别展示，不能分配全队伤害占比", async t => {
   const { log, read } = fixture(t);
   log("dev/A", rows(1, 0, 5, { channel: 1, map_name: "练级场" }));

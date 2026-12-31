@@ -185,7 +185,8 @@ function M.step(ctx, manager, world, paused, ending)
     local now = ctx.tick.time
     if run then
         if ctx.tick.overrun or not world.ready or not world.character or not world.character.hp then run.gap = true end
-        if run.gap or paused then combat.clear(ctx, run) end
+        -- 两次采样间短暂喝药不会清空原生攻击环，不能丢掉喝药前已发生的出手。
+        if run.gap then combat.clear(ctx, run) end
         outcome.track(run, manager.condition, now)
         if run.gap or now - run.sample_at > 2.5 or now < run.sample_at then outcome.drop(run) end
         -- A potion or positioning can interrupt a standing interval between two
