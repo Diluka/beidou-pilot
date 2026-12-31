@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from beidou_pilot.backend import Backend
-from beidou_pilot.cli import dispatch, parser
+from beidou_pilot.client_views import script_status
 from beidou_pilot.errors import ClientError
 from beidou_pilot.quick_supply import quick_supply
 from .test_bridge import BridgeFiles
@@ -57,7 +57,7 @@ class QuickSupplyTest(unittest.TestCase):
                 quick_supply(self.backend)
         self.files.state["character"] = {"id": 4}
         self.files.publish()
-        status = dispatch(self.backend, parser().parse_args(["script", "status"]))
+        status = script_status(self.backend)
         self.assertEqual((status["ready"], status["command_session_id"]), (False, "manager"))
         with patch("beidou_pilot.supply_supervisor.SupplySupervisor.await_result", side_effect=AssertionError):
             reply = quick_supply(self.backend)
@@ -66,7 +66,6 @@ class QuickSupplyTest(unittest.TestCase):
     def test_handoff_keeps_mailbox_during_an_existing_lease_and_pet_script(self):
         lease = self.backend.paths.control_lease
         lease.write_text("already held")
-        args = parser().parse_args(["script", "status"])
         for reason in ("agent_handoff", "reward_handoff", "advance_handoff"):
             for kind in (None, "pet_hp", "pet_mp"):
                 with self.subTest(reason=reason, kind=kind):
@@ -76,7 +75,7 @@ class QuickSupplyTest(unittest.TestCase):
                                    {"id": "short", "status": "running"}]
                     self.files.state["scripts"] = scripts
                     self.files.publish()
-                    status = dispatch(self.backend, args)
+                    status = script_status(self.backend)
                     self.assertEqual((status["command_session_id"], status["character_id"]), ("manager", 4))
                     with patch("beidou_pilot.supply_supervisor.SupplySupervisor.await_result", side_effect=AssertionError):
                         reply = quick_supply(self.backend)

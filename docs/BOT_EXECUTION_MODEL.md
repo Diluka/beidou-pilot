@@ -7,7 +7,7 @@
 
 ## 当前默认运行路径
 
-`open` 自动启动、无路径 `script start` 及维护交接续启均使用 [agent_main.lua](../bot/agent_main.lua)。镜像 Bot 包只允许直接启动这个入口。调度、移动和战斗会话由主控监督。组件缺失时启动失败。遇到 `unknown_script_running` 先核实会话归属，不自动接管；切换镜像前核对终态、放键和未决操作，保留交易凭证。
+客户端只在 `open` 确认入图后按设置自动启动主控。手动启动或复用走 [bot-start](CLI.md#主控移动与狩猎)，维护交接由内部服务持租约续启。三者共用镜像中的 [agent_main.lua](../bot/agent_main.lua)，不接受用户脚本命令直接装载镜像 Bot 包。调度、移动和战斗会话由主控监督。组件缺失时启动失败。遇到 `unknown_script_running` 先核实会话归属，不自动接管；切换镜像前核对终态、放键和未决操作，保留交易凭证。
 
 只有开启 `sp` 或 `advance` 时才要求在角色 `bot/config.conf` 中指定 [四转职业目标](../bot/README.md#职业模块)。只开启 `ap` 无需目标。转职、AP 和 SP 串行处理。加点时主控短时发布 `agent.profession.allocating`，调度器暂停，移动和战斗分别释放自己的输入。
 
@@ -19,13 +19,13 @@
 
 [遗留对话恢复](../bot/lib/agent/dialog_recovery.lua) 独立于领奖，限常驻主控。它不创建第二个目标。已有加点、用卷等事务先结算。等待期间保留当前意图，撤掉可能过期的找人、路线查询和未派发的用卷计划，不重发已派发的门户。换图后不沿用原图点位或战斗目标。待远控输入停止 15 秒、确认对话和按钮位置稳定 1 秒、执行体放键后，只请求 `npc_reply` 的 `close`。同页仍在时每次至少等 2 秒，每轮最多 3 次，随后退让 30 秒重新观察。换页、失焦或人工重新输入时撤下尚待派发的动作。仅在原生窗口观察确认关闭后继续最新有效目标；业务操作的原始结果不受关窗影响。
 
-无路径 `script start` 和显式运行镜像 `agent_main.lua` 使用同一个镜像包根。指定时限时，交接只续用剩余时间。调度、移动和战斗会话绑定本次限时主控，主控到期后它们自行退出，避免遗留会话占用输入。
+`bot-start` 默认持续运行。传 `seconds` 指定时限时，交接只续用剩余时间。调度、移动和战斗会话绑定本次限时主控，主控到期后它们自行退出，避免遗留会话占用输入。
 
 快捷移动从当前地图的 `targets.json` 选择平台、NPC 或玩家；可用 `pilot client status dev/NAME` 查看列表。提交时校验当前观察和目标有效性，manager 将命令转换为 Goal，经共享事实交给调度器，并将终态写回移动结果。空列表表示当前没有可选对象，并不等于等待发布。`targets.json` 同时发布当前地图怪物（`mobs`）与传送门（`portals`），供 Web 战斗选择与移动到传送门。
 
-`quick move` 可选同图 NPC、玩家、平台或传送门。也可直接指定目标地图，但此时不支持沿途减伤。默认只有 movement。勾选「尽量不受伤害」或使用 `--avoid-damage` 时，导航 Goal 另派 combat，沿途只处理当前行走段前方的威胁。`quick combat` 则由战斗指定站位，让移动接近、拉开和转身。两者都默认自动选技，也可单独指定 `--skill-id`；配套的 `--proximity-range` 只用于开发服测试。用法见 [CLI](CLI.md)。
+`move` 动作可选同图 NPC、玩家、平台或传送门。也可直接指定目标地图，但此时不支持沿途减伤。默认只有 movement。勾选「尽量不受伤害」或使用 `avoidDamage=true` 时，导航 Goal 另派 combat，沿途只处理当前行走段前方的威胁。`combat` 动作则由战斗指定站位，让移动接近、拉开和转身。两者都默认自动选技，也可单独指定 `skillId`；配套的 `proximityRange` 只用于开发服测试。用法见 [CLI](CLI.md)。
 
-`quick hunt` 在当前地图持续狩猎，不跨图，不自动拾取。主控独立调度角色状态管理和补给。
+`hunt` 动作在当前地图持续狩猎，不跨图，不自动拾取。主控独立调度角色状态管理和补给。
 
 ### 游戏内指令
 
@@ -50,7 +50,7 @@
 
 ### 角色状态管理
 
-限时和常驻主控共用 `lib.agent.condition`。按[托管设置](../bot/README.md#按角色设置托管)分别控制恢复药、增益技能、增益药、复活与返程。死亡总会停手；复活关闭时也拒绝 `quick revive`。配置宠物药栏需要同时开启宠物管理和恢复药。下列动作只在对应开关开启时执行。
+限时和常驻主控共用 `lib.agent.condition`。按[托管设置](../bot/README.md#按角色设置托管)分别控制恢复药、增益技能、增益药、复活与返程。死亡总会停手；复活关闭时也拒绝 `revive` 动作。配置宠物药栏需要同时开启宠物管理和恢复药。下列动作只在对应开关开启时执行。
 
 主控启动和交接续启时，只取当前职业、前置职业和本阵营初心者的技能等级资料，保留本次运行中加点可能用到的等级。限时主控的物品表只含护理用药，不准备选店、交易和弹药资料。常驻主控按实际武器选弹药，武器未知时按职业可能范围准备；手动换到其他弹药类别后需重新启动主控以更新补给资料。
 
@@ -122,7 +122,7 @@
 
 可选的[同图分区](BOT_COORDINATION_SERVICE.md#31-操作者入口)按实际游戏队伍限制已有 Hunt 的范围。主控把分配发布到 `agent.coord.assignment`；Hunt 改变指令而不重开任务，双执行体核对角色、队号、队伍代次、参与者、范围代次和实际租期。离队或换队即撤旧约束。入区途中不攻击。主区优先，只有找不到可打目标时才补打切线附近的怪；补位期间也复核主区，恢复后无需等待普通改道门槛。`agent/hunt/decision` 的 `target_scope` 区分 `primary` 和 `edge`，`agent/combat/audit` 按本次分区累计选怪、出手与站位检查，不能把各次累计值相加当成击杀数。
 
-`quick hunt`、Web「战斗 → 全图狩猎」「狩猎」和默认主控收到的 `hunt` 邮箱指令共用一个 Hunt Goal。调度器只负责槽和生命周期，在两项任务均已激活时调用处理器；选点由 Lua 的 `hunt_handler` 决定，不直接触碰 `player`。移动和战斗各接单一次，按 `agent.combat.directive` 的最新有效版本执行。指令绑定请求、目标、两个任务、地图及场景代次，内容不变时只续期。执行体按 `hunt_version` 回传阶段反馈，旧区的到达或空区反馈不能结束新区。真实退出、取消或安全中止时收回两项任务。
+`hunt` 动作与 Web「战斗 → 全图狩猎」「狩猎」共用一个 Hunt Goal。调度器只负责槽和生命周期，在两项任务均已激活时调用处理器；选点由 Lua 的 `hunt_handler` 决定，不直接触碰 `player`。移动和战斗各接单一次，按 `agent.combat.directive` 的最新有效版本执行。指令绑定请求、目标、两个任务、地图及场景代次，内容不变时只续期。执行体按 `hunt_version` 回传阶段反馈，旧区的到达或空区反馈不能结束新区。真实退出、取消或安全中止时收回两项任务。
 
 沿途反馈和普通状态分别只保留 150、500 毫秒。跨过普通反馈窗口时，双方均确认上一轮处理且场景有效，才从当拍怪物和角色位置重新选场，不等待过期的空区或到达反馈。缺样不算空区。重新定位仍受主攻偏好、分区、生命和资源限制。
 
@@ -533,16 +533,18 @@ waiting_observation → planning → executing → monitoring
 
 ## 12. 在开发服核验移动
 
-在已入图的开发工作台用 `pilot client status dev/NAME` 确认 Agent 主控就绪，再用 `pilot client status dev/NAME` 选择当前地图的平台。
+在已入图的开发工作台用 `pilot client status dev/NAME` 确认 `status.bot.ready=true`，从 `status.targets.options` 选择当前地图的平台。
 
 ```bash
-workbenches/workbench dev/NAME quick move platform PLATFORM_ID
+pilot action submit dev/NAME --json '{"action":"move","kind":"platform","target":"7"}'
+pilot job get JOB_ID
 workbenches/workbench dev/NAME inspect scene
-workbenches/workbench dev/NAME quick idle
+pilot client idle dev/NAME
+pilot job get JOB_ID
 workbenches/workbench dev/NAME script status
 ```
 
-把 `PLATFORM_ID` 换为本次观察的平台编号。核对实际落点、停止回执与持键；需要验证主控退出时，用 `pilot client idle dev/NAME` 并复查所有受管会话的终态与放键。跨图另验实际地图变化，沿途防御另验攻击结果。
+把 `"7"` 换为本次观察的平台编号字符串，两次 `JOB_ID` 分别取移动、停止时返回的 `job.id`。核对实际落点、停止回执与持键。停止目标不会退出主控。跨图另验实际地图变化，沿途防御另验攻击结果。
 
 ## 13. combat 执行体：设计与指令契约
 

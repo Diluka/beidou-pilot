@@ -82,7 +82,7 @@ nodes:
     aliases: [目录脚本包, main.lua, require, module_root, modules]
     notes: 镜像公共 Bot 的补给等子目录入口共享同一个镜像包根。工作台脚本不能借此混用镜像模块。
     anchors:
-      - {kind: symbol, file: cli/beidou_pilot/cli.py, value: find_script_package_root, description: 从单文件入口推导所属模块根目录。}
+      - {kind: symbol, file: cli/beidou_pilot/bot_start.py, value: find_script_package_root, description: 从单文件入口推导所属模块根目录。}
       - kind: symbol
         file: cli/beidou_pilot/cli.py
         value: main
@@ -248,7 +248,7 @@ flows:
     scenario: script-execution.run
     startsAt: submit
     steps:
-      - {id: submit, kind: action, name: 向当前实例提交受信 Lua, summary: 显式路径仍按角色脚本目录或容器绝对路径解析；无路径的 script start 只启动镜像 Agent 主控并默认持续执行。, concept: script-execution.run}
+      - {id: submit, kind: action, name: 向当前实例提交受信 Lua, summary: 自备脚本须指定路径；镜像主控由入图、统一服务或持租约的交接流程启动。, concept: script-execution.run}
       - {id: admitted, kind: decision, name: Runtime 能否接受会话, summary: 当前身份、tick 脚本能力与源码决定是否受理；多 tick 会话可并存。}
       - {id: refused, kind: outcome, name: 拒绝并保留原因, summary: 身份不符、能力缺失或源码错误不构成脚本成功。}
       - {id: execute, kind: action, name: Runtime 按档位调度入口, summary: Runtime 拥有会话；入口按 @tick.gear 到期读领域并写动作草稿，返回后统一提交差异。, concept: script-execution.tick-scheduling}

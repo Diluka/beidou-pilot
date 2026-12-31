@@ -4,7 +4,7 @@ import json
 from typing import NotRequired, TypedDict, cast
 
 from .dialog import DialogRect, DialogSnapshot
-from ..observations import observe_domain, project_geometry
+from ..observations import NativeObserver, observe_domain, project_geometry
 
 
 class ContentGeometry(TypedDict):
@@ -61,9 +61,10 @@ class UISnapshot(TypedDict):
     unavailable: list[str]
 
 
-def read_ui() -> UISnapshot:
+def read_ui(*, observer: NativeObserver | None = None) -> UISnapshot:
     """窗口与对话来自同一次原生采样；根坐标沿用桌面窗口投影。"""
-    snapshot = cast(UISnapshot, project_geometry(observe_domain("ui")))
+    report = observer.observe("ui") if observer is not None else observe_domain("ui")
+    snapshot = cast(UISnapshot, project_geometry(report))
     # The native UI report contains its dialog from the same game-thread sample.
     dialog = snapshot["dialog"]
     dialog["observed_at"] = snapshot["observed_at"]

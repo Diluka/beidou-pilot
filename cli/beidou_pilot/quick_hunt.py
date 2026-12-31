@@ -1,5 +1,6 @@
 """向当前角色的 Agent 主控请求全图狩猎，只等受理回执。"""
 
+from collections.abc import Callable
 import time
 import uuid
 
@@ -24,6 +25,7 @@ HUNT_ERRORS = {
 def quick_hunt(
     backend: Backend,
     *,
+    progress: Callable[[JsonObject], None] | None = None,
     mob_ids: str | None = None,
     target_map_id: int | None = None,
     skill_id: int | None = None,
@@ -35,6 +37,8 @@ def quick_hunt(
     for selected in (skill_id, area_skill_id):
         if selected is not None and not 1 <= selected <= 2_147_483_647:
             raise ClientError("invalid_hunt_option", "技能 ID 必须是正整数且不超过 2147483647。")
+    if area_skill_id is not None and area_skill_id == skill_id:
+        raise ClientError("invalid_hunt_option", "单体与群攻不能指定同一个技能 ID。")
     if not 0 <= hp_floor <= 1:
         raise ClientError("invalid_hunt_option", "HP 下限须为 0 至 1 的比例。")
 
@@ -48,7 +52,7 @@ def quick_hunt(
     if target_map_id is not None and target_map_id != map_id:
         raise ClientError("map_changed", "角色已换图，请重新选择狩猎目标。")
     final = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
-    receiver = check_receiver(state, final, receiver, character["id"], map_id)
+    receiver = check_receiver(state, final, receiver["id"], character["id"], map_id)
     extra: dict[str, str | int | float] = {
         "map_id": map_id,
         "scene_generation": state["scene_generation"],
@@ -62,7 +66,8 @@ def quick_hunt(
     if area_skill_id is not None:
         extra["area_skill_id"] = area_skill_id
     publish_quick_command(
-        queue, "hunt", request_id, time.time_ns() // 1_000_000, receiver["id"], character["id"], extra=extra
+        queue, "hunt", request_id, time.time_ns() // 1_000_000, receiver["id"], character["id"],
+        progress=progress, extra=extra,
     )
     if receiver["status"] == "completed":
         return queued(request_id)

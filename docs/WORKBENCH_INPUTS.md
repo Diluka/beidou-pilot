@@ -32,16 +32,16 @@
 前三条操作或查询当前角色，后两条需要区分同一工作台里的不同请求或会话。
 
 ```bash
-workbenches/workbench dev/NAME quick supply
-workbenches/workbench dev/NAME quick revive
-workbenches/workbench dev/NAME quick quests
+pilot action submit dev/NAME --json '{"action":"supply"}'
+pilot action submit dev/NAME --json '{"action":"revive"}'
+pilot client quests dev/NAME
 workbenches/workbench dev/NAME character result REQUEST_ID
 workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 ```
 
-**操作当前角色。** 不要求先执行 `status` 再把结果拼回命令。宿主定位所属容器，客户端从现场确认角色和本次运行，在提交、交接及结果核对时沿用这次确认的身份。客户端重启后，即使工作台和角色没变，也不能把旧操作转交给新进程。身份可以出现在结果和内部协议里，不作为 `quick` 的调用参数。
+**操作当前角色。** 不要求先执行 `status` 再把结果拼回命令。宿主定位所属容器，客户端从现场确认角色和本次运行，在提交、交接及结果核对时沿用这次确认的身份。客户端重启后，即使工作台和角色没变，也不能把旧操作转交给新进程。身份可以出现在结果和内部协议里，不作为这些 `pilot` 操作的调用参数。
 
-**使用此前的选择。** Web 切换工作台或发现实例、角色变化时，清除旧选择和任务列表；已失效的操作不能自动改投新实例。页面和作业内部可以保留核对信息，不要求用户填写身份。`--target-map-id` 限定选怪时的地图，`--expect-unit-price` 限定接受的报价；用执行时新读到的值替换这些条件，会让检查失去意义。
+**使用此前的选择。** Web 切换工作台或发现实例、角色变化时，清除旧选择和任务列表；已失效的操作不能自动改投新实例。页面和作业内部可以保留核对信息，不要求用户填写身份。`mapId` 限定选怪时的地图，`--expect-unit-price` 限定接受的报价；用执行时新读到的值替换这些条件，会让检查失去意义。
 
 **指定请求或会话。** `character result` 按请求号匹配原建角记录，再用记录中的 `instance_id` 和 `run_id` 核验结果。记录不匹配、原容器不可用或结果无法确认时，明确说明原因，不猜测最新请求、不重发建角、不据此绑定角色。工作台不能替用户选择要取消的脚本，`script cancel` 仍需会话号。
 

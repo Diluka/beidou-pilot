@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from beidou_pilot.bridge import BridgeClient
-from beidou_pilot.cli import control
+from beidou_pilot.control import control
 from beidou_pilot.control_lease import TOKEN_ENV, atomic_write_text, hold_workflow_lock
 from beidou_pilot.errors import ClientError
 

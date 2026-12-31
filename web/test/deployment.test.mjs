@@ -93,8 +93,8 @@ test("客户端与机器人状态分开；停止回执和手动恢复建议显�
   assert.match(dashboard, /controllerStatus\(selectedStatus\?\.bot/);
   const area = dashboard.slice(dashboard.indexOf('className="panel-heading command-heading"'), dashboard.indexOf('className="command-tabs"'));
   assert.match(area, /disabled=\{!availability\.idle\}.*submitAction\(\{ action: "idle" \}\)/);
-  assert.match(area, /role="status"[\s\S]*idle\.message[\s\S]*idle\.recovery[\s\S]*script status[\s\S]*script start/);
-  assert.doesNotMatch(dashboard, /commandLine:\s*["']script start/);
+  assert.match(area, /role="status"[\s\S]*idle\.message[\s\S]*idle\.recovery[\s\S]*script status[\s\S]*启动主控/);
+  assert.match(dashboard, /submitAction\(\{ action: "bot-start" \}\)/);
 });
 
 test("长帧导致原生采样中断时，页头和目标面板使用同一过期状态", () => {

@@ -23,6 +23,6 @@ docker exec CONTAINER beidou-pilot --json snapshot
 
 ## 信号与取消
 
-`script start` 成功后由原生客户端独立执行。使用 `script cancel --session SCRIPT_ID` 显式取消，并核对原生身份、终态和该会话的 `control_released`。
+自备脚本用 `script start LUA_PATH` 提交，成功后由原生客户端独立执行。镜像 Bot 包由客户端服务装载；手动启动或复用主控走 [bot-start](../../../../docs/CLI.md#主控移动与狩猎)。使用 `script cancel --session SCRIPT_ID` 显式取消，并核对原生身份、终态和该会话的 `control_released`。
 
-`script run` 同步等待结果，`run/start` 等待期间收到 Ctrl+C/SIGINT/SIGTERM 只结束 CLI 等待，已发布的原生任务继续执行。宿主入口转发信号也沿用这一语义，不隐式取消任务。等待超时、陈旧观察或 `docker exec` 调用结束时，任务受理与停止状态以 `script status` 为准；先查询 `script status`，核对已有任务，不重放 `start`。长期任务使用原生 `script start`，主动取消始终明确执行 `script cancel --session SCRIPT_ID` 并确认终态和放键。客户端下线另走明确的关闭操作，并确认所属容器退出。
+`script run` 同步等待结果，`run/start` 等待期间收到 Ctrl+C/SIGINT/SIGTERM 只结束 CLI 等待，已发布的原生任务继续执行。宿主入口转发信号也沿用这一语义，不隐式取消任务。等待超时、陈旧观察或 `docker exec` 调用结束时，任务受理与停止状态以 `script status` 为准；先查询 `script status`，核对已有任务，不重放 `start`。长期自备任务用 `script start LUA_PATH --continuous`，主动取消始终明确执行 `script cancel --session SCRIPT_ID` 并确认终态和放键。客户端下线另走明确的关闭操作，并确认所属容器退出。

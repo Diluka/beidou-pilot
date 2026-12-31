@@ -8,9 +8,9 @@ from unittest.mock import patch
 
 from beidou_pilot.backend import ClientError
 from beidou_pilot.bridge import BridgeClient
-from beidou_pilot.cli import dispatch, parser
+from beidou_pilot.client_actions import execute
 
-GENERATIONS = ["--scene-generation", "9", "--party-generation", "4"]
+GENERATIONS = {"sceneGeneration": 9, "partyGeneration": 4}
 NONE = {"status": "none", "generation": 4}
 LEADER = {"status": "joined", "generation": 4, "id": 81, "leader_id": 7, "member_ids": [7, 8, 10]}
 MEMBER = dict(LEADER, leader_id=8)
@@ -30,7 +30,6 @@ class QuickPartyTests(unittest.TestCase):
             paths=SimpleNamespace(bridge=self.request.parent),
         )
         self.request.parent.mkdir(parents=True)
-        self.parser = parser()
         self.state = {
             "instance_id": "instance",
             "run_id": "run",
@@ -48,12 +47,10 @@ class QuickPartyTests(unittest.TestCase):
         self.snapshot = self.enterContext(patch.object(BridgeClient, "snapshot", return_value=self.state))
 
     def command(self, action, target=9):
-        args = ["quick", "party", action]
-        if action != "list":
-            args.extend(GENERATIONS)
+        request = {"action": "party"} if action == "list" else {"action": f"party-{action}", **GENERATIONS}
         if action == "invite":
-            args.extend(["--target-id", str(target)])
-        return dispatch(self.backend, self.parser.parse_args(args))
+            request["targetId"] = target
+        return execute(self.backend, request, self.fail)
 
     def reply(self, status="dispatched", **changes):
         def snapshot():
@@ -87,12 +84,14 @@ class QuickPartyTests(unittest.TestCase):
 
     def test_required_parameters(self):
         for action in ("invite", "leave", "disband"):
-            params = [*GENERATIONS]
+            params = dict(GENERATIONS)
             if action == "invite":
-                params.extend(["--target-id", "9"])
-            for i in range(0, len(params), 2):
-                with self.subTest(action=action, missing=params[i]), self.assertRaises(ClientError):
-                    self.parser.parse_args(["quick", "party", action, *params[:i], *params[i + 2 :]])
+                params["targetId"] = 9
+            for missing in params:
+                with self.subTest(action=action, missing=missing), self.assertRaises(ClientError):
+                    request = {"action": f"party-{action}", **params}
+                    del request[missing]
+                    execute(self.backend, request, self.fail)
         for target in (0, -1, "1.5", "9 8"):
             with self.assertRaises(ClientError) as error:
                 self.command("invite", target)

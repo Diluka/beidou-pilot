@@ -1,14 +1,11 @@
-import io
 import json
 import os
-import runpy
 import secrets
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 SKILL = Path(".agents/skills/beidou-pilot-client")
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +15,8 @@ import { appendFileSync, readFileSync } from 'node:fs';
 
 export async function createRuntime({ configPath }) {
   const token = process.env.BEIDOU_WEB_TOKEN;
+  console.error(token);
+  if (process.env.FAIL === 'init') throw new Error(token);
   assert.equal(token, readFileSync('../expected', 'utf8'));
   assert(![...process.argv, ...process.execArgv].join(' ').includes(token));
   const config = JSON.parse(readFileSync(configPath));
@@ -33,6 +32,12 @@ export async function createRuntime({ configPath }) {
       appendFileSync('../calls', JSON.stringify([tool, args]) + '\n');
       if (process.env.FAIL) {
         console.error(token);
+        process.stdout.write(token);
+        if (process.env.FAIL === 'timeout') return new Promise(() => {});
+        if (process.env.FAIL === 'interrupt') {
+          process.kill(process.pid, 'SIGINT');
+          return new Promise(() => {});
+        }
         if (process.env.FAIL === '1') throw new Error('Unknown tool: ' + tool + token);
         if (process.env.FAIL === 'error') return { isError: true, content: [{ type: 'text', text: token }] };
         if (process.env.FAIL === 'business') return {
@@ -55,6 +60,8 @@ class CatalogSkillTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.env = {"PATH": os.environ["PATH"], "EXPECTED_URL": "http://127.0.0.1:3000/api/mcp"}
+        # TMPDIR may be inside a real checkout. Keep token and package discovery in this fixture.
+        subprocess.run(["git", "init", "-q"], cwd=self.root, env=self.env, check=True)
         self.token = secrets.token_hex()
         (self.root / "expected").write_text(self.token)
         package = self.root / "web/node_modules/mcporter"
@@ -69,7 +76,9 @@ class CatalogSkillTest(unittest.TestCase):
     def invoke(self, command, expected=0):
         if isinstance(command, str):
             command = ["workbench", *command.split()]
-        result = subprocess.run([self.pilot, *command], cwd=self.root, env=self.env, capture_output=True, text=True)
+        result = subprocess.run(
+            [self.pilot, *command], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10
+        )
         self.assertFalse(self.token in result.stdout + result.stderr)
         self.assertEqual(result.returncode, expected, result.stderr)
         return result
@@ -150,25 +159,28 @@ class CatalogSkillTest(unittest.TestCase):
             self.assertNotIn("未知", result.stderr)
         self.assertEqual(len((self.root / "calls").read_text().splitlines()), 2)
 
-    def test_submit_timeout(self):
-        with (
-            patch.dict(os.environ, {"BEIDOU_WEB_TOKEN": self.token, "BEIDOU_WEB_TOKEN_FILE": ""}),
-            patch("sys.argv", [str(self.pilot), "client", "idle", "dev/name"]),
-            patch("sys.stderr", new_callable=io.StringIO) as stderr,
-            patch(
-                "subprocess.run",
-                side_effect=[subprocess.CompletedProcess([], 1), subprocess.TimeoutExpired(self.token, 35)],
-            ) as run,
-            self.assertRaises(SystemExit) as failure,
-        ):
-            runpy.run_path(str(self.pilot), run_name="__main__")
-        self.assertEqual(failure.exception.code, 1)
-        self.assertEqual([call.args[0][0] for call in run.call_args_list], ["git", "node"])
-        self.assertNotIn(self.token, stderr.getvalue())
-        self.assertIn("pilot job list", json.loads(stderr.getvalue())["message"])
+    def test_submit_timeout_and_interrupt(self):
+        clock = self.root / "clock.cjs"
+        clock.write_text(
+            "const timer = global.setTimeout;\n"
+            "global.setTimeout = (fn, ms, ...args) => timer(fn, ms === 35000 ? 500 : ms, ...args);\n"
+        )
+        self.env.update(BEIDOU_WEB_TOKEN=self.token, NODE_OPTIONS="--require=./clock.cjs")
+        for mode, error in (("timeout", "mcp_timeout"), ("interrupt", "mcp_interrupted"), ("init", "mcp_unavailable")):
+            self.env.update(FAIL=mode)
+            result = self.invoke(["client", "idle", "dev/name"], 1)
+            self.assertFalse(result.stdout)
+            self.assertEqual(json.loads(result.stderr)["error"], error)
+            self.assertIn("pilot job list", json.loads(result.stderr)["message"])
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 2)
+
+    def test_help_without_token_or_runtime(self):
+        for command, expected in (("", "workbench"), ("client", "open"), ("client open", "--reuse-image")):
+            result = self.invoke([*command.split(), "--help"])
+            self.assertIn(expected, result.stdout)
+            self.assertFalse(result.stderr)
 
     def test_search_from_linked_checkout(self):
-        subprocess.run(["git", "init", "-q"], cwd=self.root, env=self.env, check=True)
         checkout = self.root / "other"
         subprocess.run(["git", "worktree", "add", "-q", "--orphan", checkout], cwd=self.root, env=self.env, check=True)
         shutil.copytree(self.root / SKILL, checkout / SKILL)

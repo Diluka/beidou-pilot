@@ -20,4 +20,4 @@
 
 ## 验证
 
-在 Web 目录运行 `node --test test/coop-store.test.ts`，不访问真实服务。现场仅在专用隔离 Compose 项目使用独立卷、网络、管理令牌和测试角色：先只启动 Web 检查登录与实例列表，再启动 `redis` 验证恢复；中断该项目的 `redis` 后刷新角色、执行 `quick idle` 并核对放键，最后恢复缓存，确认会话仍在、旧分配未恢复。容量测试只在可销毁实例临时调低 `maxmemory`，验证拒写且已存计划未被淘汰。不要对已有部署执行故障注入。
+在 Web 目录运行 `node --test test/coop-store.test.ts`，不访问真实服务。现场仅在专用隔离 Compose 项目使用独立卷、网络、管理令牌和测试角色：先只启动 Web 检查登录与实例列表，再启动 `redis` 验证恢复；中断该项目的 `redis` 后刷新角色、通过该项目专用 MCP 执行 `pilot client idle dev/NAME`，用 `pilot job get JOB_ID` 查停止作业并核对放键，最后恢复缓存，确认会话仍在、旧分配未恢复。容量测试只在可销毁实例临时调低 `maxmemory`，验证拒写且已存计划未被淘汰。不要对已有部署执行故障注入。
