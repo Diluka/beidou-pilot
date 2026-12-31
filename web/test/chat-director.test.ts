@@ -433,7 +433,13 @@ test("AI SDK 只声明发言和六项只读查询，直接发言不追加请求�
   for (const tool of tools) {
     assert.deepEqual(tool.function.parameters.properties.actor.enum, [alice.name, bob.name]);
     assert.equal(tool.function.parameters.additionalProperties, false);
-    if (tool.function.name === "getLocation") assert.deepEqual(Object.keys(tool.function.parameters.properties), ["actor"]);
+    const field = tool.function.name === "sendMessage" ? "text" :
+      ["getLocation", "getCharacterStats"].includes(tool.function.name) ? undefined : "query";
+    assert.deepEqual(Object.keys(tool.function.parameters.properties).sort(), field ? ["actor", field] : ["actor"]);
+    if (field === "query") {
+      assert.deepEqual(tool.function.parameters.required, ["actor"]);
+      assert.equal(tool.function.parameters.properties.query.maxLength, 64);
+    }
   }
   assert.equal(calls[0].body.tool_choice, "auto");
 });

@@ -10,13 +10,21 @@
 
 缺少目标版本的 Windows 桥时，作业默认限时等待目标提交的 GitHub Actions 构建。等待、下载和重试会显示在作业输出中，取得并校验工件后自动继续；CI 未成功、等待超时或工件获取失败时会说明原因。只有明确勾选「本次不等待 CI」才不查询 GitHub Actions，只用已有镜像或兼容的本地工件。这个勾选提交后自动清除，不影响已经发出的作业。
 
-动作 API 的最小示例：向 `POST /api/workbenches/dev/NAME/actions` 发送 `{"action":"rebuild","ref":"BRANCH","reuseImage":true}`。`open` 和 `rebuild` 支持 `reuseImage`；缺省或为 `false` 时按所选版本准备。Agent 也可经同一 Web MCP 的 `submit_workbench_action` 提交结构化动作；两边共用作业编号、互斥、回执与取消，提供工具即授权调用，但 Bot 动作仍须符合角色的托管范围。单独准备镜像仍可通过 `build` 动作或宿主 CLI 完成。
+动作 API 的最小示例：向 `POST /api/workbenches/dev/NAME/actions` 发送 `{"action":"rebuild","ref":"BRANCH","reuseImage":true}`。`open` 和 `rebuild` 支持 `reuseImage`；缺省或为 `false` 时按所选版本准备。Agent 也可经同一 Web MCP 的 `submitWorkbenchAction` 提交结构化动作；两边共用作业编号、互斥、回执与取消，提供工具即授权调用，但 Bot 动作仍须符合角色的托管范围。单独准备镜像仍可通过 `build` 动作或宿主 CLI 完成。
 
 已入图时，Agent 用 [pilot](../docs/CLI.md#pilot-操作与作业) 经 MCP 提交，例如 `pilot action submit dev/NAME --json '{"action":"move","kind":"map","target":"101000000"}'`。用 `pilot job get JOB_ID` 查询返回的 `job.id`，再核对实际地图和位置。浏览器动作接口返回 HTTP 202 也只说明已接单。仅对 `canCancel=true` 的移动、战斗和狩猎执行 `pilot job cancel JOB_ID`，分别查停止作业和原作业；客户端按本次运行和目标请求号核验，不回退到无条件停止。
 
-统一的只读 MCP 工具包括 `search_workbenches`、`get_workbench_status`、`list_workbench_jobs`、`get_workbench_job`；结构化写工具包括 `submit_workbench_action` 和 `cancel_workbench_job`。不接受 CLI 字符串、画面点击或任意 shell 透传。工具超时、结果未知或连接中断时，先查原作业和现场，不重发。
+工作台 MCP 只读工具包括 `searchWorkbenches`、`getWorkbenchStatus`、`listWorkbenchJobs`、`getWorkbenchJob` 和下方六项现场查询；结构化写工具包括 `submitWorkbenchAction` 和 `cancelWorkbenchJob`。不接受 CLI 字符串、画面点击或任意 shell 透传。工具超时、结果未知或连接中断时，先查原作业和现场，不重发。
+
+**升级到工作台 MCP 2.0.0**：全部工具统一为 `lowerCamelCase`，不保留旧别名。同步更新 Web 和 `pilot`，直连 MCP 的调用方按[工具迁移表](lib/tools/README.md#共享范围与升级)更新名称并重新发现工具。
 
 工作台路径指定操作对象，查询和动作请求都不传实例或角色身份。页面提交补给、复活或队伍操作前会刷新状态，若已切换工作台、客户端重启、角色变化或无法确认当前身份，则不提交。客户端从现场确认本次操作的身份。已在运行的旧镜像若仍要求身份参数，请重建到与控制台匹配的版本。
+
+## 现场查询
+
+Agent 经 MCP 调用 `getLocation`、`getAppearance`、`getCharacterStats`、`getSkills`、`getEquipment`、`getInventory`，名称与[导演工具](#可选私聊与队聊应答)一致。用带分区的 `role` 代替导演的 `actor`。例如 `getInventory` 接受 `{"role":"dev/NAME","query":"蓝色药水"}`，等价命令是 `pilot client inventory dev/NAME --query 蓝色药水`。位置和属性不接受 `query`；其他四项可省略，最长 64 个字符。
+
+成功时用 `role`、`characterId`、`fact.actor` 核对归属，再看 `fact.status`、`fact.scope` 和对应的 `fact.inventory` 等字段。`getLocation` 在 MCP 需要支持 `facts.location` 的 GUI 镜像，读取地图编号、可确认的频道和地图名；导演直接使用本轮复核的心跳。客户端未就绪或无法核实读数时，MCP 返回 `observation_unavailable`，不会启动角色或回退到档案。详见 [pilot 现场查询](../docs/CLI.md#pilot-现场查询)。
 
 ## 角色档案
 
@@ -26,7 +34,7 @@
 - 退出后显示最近的客户端记录。首次发现停机角色时，若留有匹配绑定和运行的有效桥快照，可恢复基础信息；没有读到的项目保留未知。换绑不沿用前一个角色的档案。旧镜像不支持详细观察时，按实际可用字段显示。不要为补档批量登录。
 - SQLite 档案按分区保存在 Web 会话文件所在目录，独立于运行历史与协作缓存。仪表盘实例状态与档案采集的时点可不同。采集中断后过期的实例状态标为未知，旧观察仅供参考。首次采集失败时检查 Web 日志中的 `[catalog]` 和宿主工作台列表。
 
-浏览器登录后用 `GET /api/workbenches/catalog?environment=dev&minLevel=1`。Agent 通过 [客户端技能](../docs/CLI.md#只读查询工作台档案) 调用 `POST /api/mcp` 的只读 `search_workbenches` 工具，输入如 `{"environment":"dev","minLevel":1}`。MCP 使用无状态 Streamable HTTP，逐次校验 `Authorization: Bearer <控制台令牌>`，不使用浏览器 cookie；若携带 `Origin` 则须同源。**该令牌也可登录管理控制台**，仅在可信宿主或加密连接上使用，不传给导演、浏览器脚本或第三方服务。
+浏览器登录后用 `GET /api/workbenches/catalog?environment=dev&minLevel=1`。Agent 通过 [客户端技能](../docs/CLI.md#只读查询工作台档案) 调用 `POST /api/mcp` 的只读 `searchWorkbenches` 工具，输入如 `{"environment":"dev","minLevel":1}`。MCP 使用无状态 Streamable HTTP，逐次校验 `Authorization: Bearer <控制台令牌>`，不使用浏览器 cookie；若携带 `Origin` 则须同源。**该令牌也可登录管理控制台**，仅在可信宿主或加密连接上使用，不传给导演、浏览器脚本或第三方服务。
 
 ## 创建工作台与托管设置
 
@@ -191,7 +199,7 @@ BEIDOU_CHAT_REASONING=none
 | `getEquipment` | `{"actor":"小白","query":"武器"}` | 已穿戴普通装备、实际属性、强化信息 |
 | `getInventory` | `{"actor":"小白","query":"蓝色药水"}` | 背包物品、各格数量、栏位和容量，完整时按同一角色与物品编号返回 `totals`，不含已穿戴装备 |
 
-首步不要混合查询和发言。每轮最多 12 个查询，同一人只运行一次只读观察，不同角色并行。全部结果回给同一导演，再统一生成回复，**多人查询也最多两次模型请求**。全轮共用 14 秒推理期限。使用外观查询前，应同步更新到支持 `inspect chat --sections appearance` 的 CLI 和提供 `cash_body` 的原生桥。旧 CLI 会拒绝含 `appearance` 的同角色整批命令；新版 CLI 配旧桥时只将外观标为不可用。
+首步不要混合查询和发言。每轮最多 12 个查询，同一人只运行一次只读观察，不同角色并行。全部结果回给同一导演，再统一生成回复，**多人查询也最多两次模型请求**。全轮共用 14 秒推理期限。外观查询需要支持 `appearance` 的客户端服务和提供 `cash_body` 的原生桥。缺少外观数据时不以实装替代。
 
 结果里的 `actor` 说明是谁的状态。位置和可见穿戴标为 `scope=observable`，队友可视情境观察到，不假定人人已经知道。其他四类工具标为 `scope=private`，本人可直接说，旁人只能引用本人在当前对话中说出的部分。外观看不出实装加成、强化次数或被时装盖住的装备。只有实际发出的内容进入对话，查询本身不写入聊天历史。
 

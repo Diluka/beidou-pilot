@@ -7,7 +7,9 @@ import { ChatLog } from "./chat-log.ts";
 import type { ChatCall, ChatDetail, ChatLine, Scene } from "./chat-log-view.ts";
 import { ChatMailbox, type ChatActor, type ChatMessage } from "./chat-mailbox.ts";
 import { readFacts, type ReadFacts } from "../catalog/observe.ts";
-import { isLookup, lookups, queryFacts, type ModelCall } from "./chat-facts.ts";
+import { directorTools, speech } from "../tools/director.ts";
+import { isLookup } from "../tools/facts.ts";
+import { queryFacts, type ModelCall } from "./chat-facts.ts";
 import { chatProfile } from "./chat-profile.ts";
 
 const instructions = `你是北斗冒险岛的多人聊天导演。每个角色都是独立的队友，有自己的口吻和立场，可以犯傻、嘴硬、调侃，但不能把别人的话当成自己说的。
@@ -48,36 +50,13 @@ type Generate = (scene: Scene, signal: AbortSignal, continuation?: ModelMessage[
 
 export function chatModel(config: ChatConfig, systemPrompt = instructions): Generate {
   return async (scene, signal, continuation) => {
-    const [{ generateText, tool, jsonSchema }, { createOpenAICompatible }] = await Promise.all([import("ai"), import("@ai-sdk/openai-compatible")]);
+    const [{ generateText }, { createOpenAICompatible }] = await Promise.all([import("ai"), import("@ai-sdk/openai-compatible")]);
     const { baseURL, apiKey, model, reasoning } = config;
     const provider = createOpenAICompatible({ name: "director", baseURL, apiKey });
-    const actor = { type: "string" as const, enum: scene.actors.map(a => a.name) };
-    const subject = { ...actor, description: "要查谁就填谁的名字。观察队友时填被观察的队友，不填观察者。" };
-    const reads = continuation ? {} : Object.fromEntries(Object.entries(lookups).map(([name, spec]) => [name, tool({
-      description: spec.description,
-      inputSchema: jsonSchema({
-        type: "object", additionalProperties: false, required: ["actor"],
-        properties: spec.section === "stats" || spec.section === "location" ? { actor: subject } :
-          { actor: subject, query: { type: "string", maxLength: 64 } },
-      }),
-    })]));
-    // Neither tool kind executes on arrival. Validate the whole batch before any I/O.
     const { text, toolCalls, usage, finishReason, response } = await generateText({
       model: provider(model), instructions: systemPrompt, reasoning,
       messages: [{ role: "user", content: JSON.stringify(scene) }, ...(continuation ?? [])],
-      tools: {
-        sendMessage: tool({
-          description: "由一名实际收件角色在原对话中发一句纯文本，不执行游戏指令。",
-          inputSchema: jsonSchema({
-            type: "object", additionalProperties: false, required: ["actor", "text"],
-            properties: {
-              actor,
-              text: { type: "string", minLength: 1, maxLength: 60 },
-            },
-          }),
-        }),
-        ...reads,
-      },
+      tools: directorTools(scene.actors.map(a => a.name), !!continuation),
       toolChoice: "auto",
       maxRetries: 0, maxOutputTokens: 768, abortSignal: signal,
     });
@@ -98,12 +77,11 @@ function script(result: Generation, cast: Map<string, ChatMessage>, round: ChatD
   const lines: Speech[] = [];
   for (const [index, call] of result.toolCalls.entries()) {
     if (call.toolName !== "sendMessage" || call.invalid || call.providerExecuted) return "工具未知或调用无效";
-    const row = call.input;
-    if (!row || typeof row !== "object" || Object.keys(row).length !== 2 || !("actor" in row) || !("text" in row) ||
-        typeof row.actor !== "string" || typeof row.text !== "string") return "发言参数不符合约定";
+    const row = speech.safeParse(call.input).data;
+    if (!row) return "发言参数不符合约定";
     if (!cast.has(row.actor)) return "发言角色不在本轮收件人中";
     if (lines.some(line => line.actor === row.actor)) return "同一角色不能重复发言";
-    if (!row.text.trim() || row.text.length > 60 || /^\s*[#/@!]/u.test(row.text) || /[\p{Cc}\u2028\u2029]/u.test(row.text)) {
+    if (!row.text.trim() || /^\s*[#/@!]/u.test(row.text) || /[\p{Cc}\u2028\u2029]/u.test(row.text)) {
       return "台词为空、过长或含指令前缀或控制字符";
     }
     lines.push({ actor: row.actor, text: row.text.trim(), call: round.calls[index] });

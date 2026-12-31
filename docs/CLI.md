@@ -13,12 +13,30 @@
 .agents/skills/beidou-pilot-client/scripts/pilot workbench get dev/NAME
 ```
 
-`search` 必选 `--env dev` 或另行授权的 `--env live`。可组合整数参数 `--job`、`--min-level`、`--max-level`、`--skill`（技能 ID）、`--equipment`（装备 ID），用 `--limit`、`--offset` 分页。`get` 按分区和工作台名精确查询，不按游戏角色名匹配。两者都只调用 Web 的 `search_workbenches`，不启动客户端、不认领角色。
+`search` 必选 `--env dev` 或另行授权的 `--env live`。可组合整数参数 `--job`、`--min-level`、`--max-level`、`--skill`（技能 ID）、`--equipment`（装备 ID），用 `--limit`、`--offset` 分页。`get` 按分区和工作台名精确查询，不按游戏角色名匹配。两者都只调用 Web 的 `searchWorkbenches`，不启动客户端、不认领角色。
 
 - 成功 JSON：`ok=true`、`items`、匹配总数 `total`、条件无法判定的数量 `unknownCount` 和批次时间 `collectedAt`。默认取前 100 条，`limit` 为 1–100。`projection=summary` 只展示命中的技能与装备及武器；核对缺项先用 `get` 看 `detail` 的所有已采集条目，再看 `skillsComplete`、`equipmentComplete`。只有相应列表完整，才能判定那次观察中未学或未穿戴。
 - 按 `id` 选工作台，按 `characterId` 和 `characterName` 核对角色。`status` 描述实例，停机不代表账号空闲。`source=client` 表示客户端观察；`freshness`、`skillsFreshness`、`equipmentFreshness` 分别区分近期 `current`、历史 `historical`、未知 `unknown`。`observedAt`、`channelAt`、`skillsAt`、`equipmentAt` 分别给出基础信息、频道、技能和装备的核对时间（Unix 毫秒或 `null`）；历史命中只作线索，未知不按零或空列表推断。
 - 默认连接 `http://127.0.0.1:3000/api/mcp`（Streamable HTTP）。`BEIDOU_WEB_PORT` 改本机端口，`BEIDOU_WEB_MCP_URL` 优先指定完整可信地址。沿用 Web 控制台令牌：优先 `BEIDOU_WEB_TOKEN_FILE`，其次 `BEIDOU_WEB_TOKEN`，默认读取主检出的 `private/workbenches/web/token`。不要将令牌写入参数、配置或日志。
 - 参数错误退出 2；查询失败退出 1，标准错误给出 `error` 和 `message`。旧版 Web 未上线 MCP、服务不可达或认证失败时无法查询，不视为空结果，也不扫描本地角色目录补数据。
+
+## pilot 现场查询
+
+先用 `pilot client status dev/NAME` 确认本人已入图。以下命令按需选用，和聊天导演共享[同名 MCP 工具](../web/lib/tools/README.md#共享范围与升级)。`pilot` 原命令不变，使用小驼峰工具名的新版 `pilot` 与 Web 须一起更新。MCP 位置查询需要支持 `facts.location` 的客户端镜像。
+
+```bash
+export PATH="$PWD/.agents/skills/beidou-pilot-client/scripts:$PATH"
+pilot client location dev/NAME
+pilot client stats dev/NAME
+pilot client appearance dev/NAME --query 武器
+pilot client skills dev/NAME
+pilot client equipment dev/NAME --query 武器
+pilot client inventory dev/NAME --query 蓝色药水
+```
+
+结果用 `role`、`characterId`、`fact.actor` 核对角色。`fact` 下取与命令同名的字段，如 `fact.location.mapId`、`fact.stats.hp`、`fact.inventory.items`。`location` 查地图与频道，精确坐标看 `snapshot`。`appearance` 是可见外观，`equipment` 是实际穿戴。等级和职业看 `status`。
+
+后四项可选 `--query`（最长 64），按名称片段、编号或装备部位匹配；文字未命中时，`fallback` 表示返回同类备选，并非精确命中。`complete=false`、`omitted>0`、`null` 或 `observation_unavailable` 不代表没有。背包只在完整时提供 `totals`，按物品编号汇总，未知数量仍为 `null`。这些查询不产生作业，不启动客户端，不用历史记录或另一条链路补读。
 
 ## pilot 操作与作业
 
