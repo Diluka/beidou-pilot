@@ -13,8 +13,8 @@ for _, map in ipairs({ 103000801, 103000802, 103000803 }) do
 end
 c.scene.party_events.clear = false
 local before = c:count("jump")
-local function sample(id, x, y, vx, vy, support, display_y)
-    actor.x, actor.y = x, display_y or y
+local function sample(id, x, y, vx, vy, support, display_y, display_x)
+    actor.x, actor.y = display_x or x, display_y or y
     actor.on_ground = support ~= nil
     pose.update_id, pose.x, pose.y, pose.on_ground = id, x, y, actor.on_ground
     pose.velocity, pose.support_foothold_id = { x = vx, y = vy }, support
@@ -68,20 +68,20 @@ actor.action_idle = false
 sample(23, 923, -130, 0, 0, 52)
 actor.action_idle = true
 assert(c:count("jump") == before)
-sample(24, 923, -130, 0, 0, 52)
-sample(25, 923, -130, 0, 0, 52)
+-- 原版三端试验：底层中桶至中层右桶，按物理更新 15180～15198 的相对步数回放。
+sample(24, 927, -130, 0, 0, 114)
+sample(25, 927, -130, 0, 0, 114)
 c:dispatch(c:expect("jump", before + 1))
 assert(c.held[1] == "right")
--- 按 V17 实测积分规则取整：每步 30ms，松向 vx 每步减 0.03，反向每步减 6。
-sample(26, 926, -146, 100, -495)
+sample(26, 930, -146.75, 100, -495, nil, -143, 929)
 assert(#c.held == 0)
-sample(30, 938, -191, 99.88, -255)
-assert(#c.held == 0, "仍差 25px，不应只因起跳已过 95ms 就反向制动")
-sample(31, 941, -198, 99.85, -195)
+sample(28, 936, -173, 100, -375, nil, -166, 934)
+assert(#c.held == 0, "仍差 27px，不应只因起跳已过 95ms 就反向制动")
+sample(30, 941.90865, -191.9, 93.97, -255, nil, -190, 941)
 assert(c.held[1] == "left")
 -- 第 15 步已落在右桶，不能因画面滞后重新往底层右桶走。
-sample(40, 961, -182, 45.85, 0, 53, -186)
-sample(42, 962, -182, 0, 0, 53, -183)
+sample(40, 960, -182, 0, 0, 113, -183)
+sample(42, 960, -182, 0, 0, 113)
 c:advance(700)
 assert(#c.held == 0 and c:count("jump") == before + 1)
 before = c:count("jump")
@@ -108,13 +108,13 @@ assert(#c.held == 0 and c:count("jump") == before + 2)
 
 -- 已开门，门台同样有显示延迟。仍须等待前一队员离场，不能用再次跳跃替代按上。
 c.scene.party_events.clear = true
-sample(100, 1333, -75, 0, 0, 70)
-sample(101, 1333, -75, 0, 0, 70)
+sample(100, 1330.4, -75, 0, 0, 10, -75, 1330)
+sample(101, 1330.4, -75, 0, 0, 10, -75, 1330)
 c:dispatch(c:expect("jump", before + 3))
-sample(102, 1333, -91, 0, -495)
+sample(102, 1330.4, -91.75, 0, -495, nil, -91, 1330)
 c:advance(400)
-sample(117, 1333, -121, 0, 0, 71, -123)
-sample(118, 1333, -121, 0, 0, 71, -122)
+sample(117, 1330, -121, 0, 0, 121, -122)
+sample(118, 1330, -121, 0, 0, 121)
 c:advance(600)
 assert(#c.held == 0 and c:count("jump") == before + 3)
 table.remove(c.scene.players, 1)
