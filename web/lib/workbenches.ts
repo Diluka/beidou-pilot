@@ -153,7 +153,7 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetR
             if (!bot?.receiver) throw new Error("无法确认机器人收件会话，命令未发布。");
             const receipt = await sendBotCommand(role, request.kind as BotMailboxKind, request.target, request.ttl,
               bot.receiver, bot.ready === true);
-            return { code: receipt.receipt === "rejected" ? 1 : 0, stdout: JSON.stringify(receipt), stderr: "" };
+            return { code: "receipt" in receipt && receipt.receipt === "rejected" ? 1 : 0, stdout: JSON.stringify(receipt), stderr: "" };
           } catch (error) {
             return { code: 1, stdout: "", stderr: error instanceof Error ? error.message : "机器人命令未完成。" };
           }

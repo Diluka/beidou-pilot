@@ -31,6 +31,7 @@ const gap = fs.existsSync('gap');
 const session = 'f'.repeat(32);
 const emit = data => console.log(JSON.stringify({ok:true, command:kind, data}));
 if (kind === 'status') {
+  if (fs.existsSync('scene-loading')) process.exit(2);
   const send = () => emit({running:true, stage:gap?'STARTING':'IN_GAME', run_id:fs.existsSync('new-run')?'other':'first',
     instance_id:gap && !fs.existsSync('mismatch')?undefined:'native', character:{id:2,hp:10,credential:'private-value'}, native_values_valid:!gap, map_id:gap?null:1});
   if (!fs.existsSync('wait')) send();
@@ -90,11 +91,31 @@ test("交接时主控不就绪仍可排队，定向取消排队不把原作业�
   assert.equal(status?.targets, null);
   const { job } = await submitOperation(role, { action: "hunt" }, "agent");
   assert.partialDeepStrictEqual(await finish(job.id), { status: "deferred", canCancel: true, requestId: "e".repeat(32) });
+  writeFileSync(join(root, "scene-loading"), "");
   const { job: stop } = await cancelOperation(job.id, "web");
   assert.partialDeepStrictEqual(await finish(stop.id), { status: "deferred", targetJobId: job.id, requestId: "b".repeat(32) });
   assert.equal(getOperation(job.id).job.status, "deferred");
+  const queue = join(root, "private/workbenches", role.id, "bot/queue");
+  writeFileSync(join(queue, "rejected", "e".repeat(32)), "rejected=cancelled\n");
+  writeFileSync(join(queue, "done", "b".repeat(32)), "ok\n");
+  assert.equal(getOperation(job.id).job.status, "cancelled");
+  assert.equal(getOperation(stop.id).job.status, "succeeded");
   assert.deepEqual(readFileSync(join(root, "commands"), "utf8").trim().split("\n").map(line => JSON.parse(line)),
     [[role.id, "quick", "hunt"], [role.id, "quick", "idle", "--if-request-id", "e".repeat(32)]]);
+});
+
+test("交接后核对移动终态，受理不是到达，已到达的请求不能再取消", async t => {
+  const { role, root } = fixture(t, "arrival");
+  writeFileSync(join(root, "handoff"), "");
+  const { job } = await submitOperation(role, { action: "move", kind: "map", target: "42" }, "agent");
+  const queued = await finish(job.id);
+  const queue = join(root, "private/workbenches", role.id, "bot/queue");
+  writeFileSync(join(queue, "done", queued.requestId!), "ok\n");
+  assert.equal(getOperation(job.id).job.status, "deferred");
+  mkdirSync(join(queue, "move-results"));
+  writeFileSync(join(queue, "move-results", queued.requestId!), "ok\n");
+  assert.partialDeepStrictEqual(listOperations(role).jobs[0], { status: "succeeded", canCancel: false });
+  await assert.rejects(cancelOperation(job.id, "web"), { code: "not_cancellable" });
 });
 
 test("无图时只允许有绑定身份且不依赖地图的指令，直投邮箱携带交接会话", async t => {

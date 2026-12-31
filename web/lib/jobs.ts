@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { ActionRequest } from "./contracts.ts";
 import { repositoryRoot, signalProcessGroup } from "./processes.ts";
@@ -254,13 +255,41 @@ export async function startJob(role: string, action: ActionRequest["action"], la
   return { job: { ...job }, interrupt: false };
 }
 
+// 交接时 CLI 在投递后就返回，后续查询只读同一请求的原子回执，不再提交命令。
+function snapshot(job: JobSnapshot): JobSnapshot {
+  if (job.status !== "deferred" || !job.requestId || !/^[a-f0-9]{32}$/.test(job.requestId) ||
+      !/^(dev|live)\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(job.role)) return { ...job };
+  const queue = path.join(repositoryRoot(), "private", "workbenches", job.role, "bot", "queue");
+  const waitsForResult = job.action === "move" || job.action === "combat";
+  for (const folder of ["rejected", waitsForResult ? "move-results" : "done"]) {
+    let receipt: string;
+    try { receipt = readFileSync(path.join(queue, folder, job.requestId), "utf8").trimEnd(); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    if (receipt === "ok" && folder !== "rejected") {
+      job.status = waitsForResult || job.action === "idle" ? "succeeded" : "accepted";
+      if (job.action === "hunt") job.huntRequestId = job.requestId;
+    } else if (/^rejected=[a-z0-9_]+$/.test(receipt)) {
+      const reason = receipt.slice(9);
+      job.errorCode = reason;
+      job.status = reason === "cancelled" || reason === "superseded" ? reason :
+        /(?:unknown|unconfirmed|interrupted)$/.test(reason) ? "unknown" : "failed";
+    } else return { ...job };
+    job.resultMessage = publicJob(job).resultMessage;
+    break;
+  }
+  return { ...job };
+}
+
 export function getJob(id: string): JobSnapshot | null {
   const job = jobStore().jobs.get(id);
-  return job ? { ...job } : null;
+  return job ? snapshot(job) : null;
 }
 
 export function listJobs(role: string): JobSnapshot[] {
-  return [...jobStore().jobs.values()].reverse().filter(job => job.role === role).map(job => ({ ...job }));
+  return [...jobStore().jobs.values()].reverse().filter(job => job.role === role).map(snapshot);
 }
 
 export function activeJob(role: string): JobSnapshot | null {

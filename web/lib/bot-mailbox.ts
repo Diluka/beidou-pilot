@@ -37,7 +37,8 @@ export async function sendBotCommand(role: WorkbenchRole, kind: BotMailboxKind, 
     }
   } finally { await unlink(temporary).catch(() => undefined); }
   if (!slot) throw new Error("机器人邮箱已满，命令未发布。");
-  if (!ready) return { status: "queued", request_id: id, message: "指令已排队，尚未确认执行，请勿重复提交。" } as const;
+  const queued = { status: "queued", request_id: id, message: "指令已排队，尚未确认执行，请勿重复提交。" } as const;
+  if (!ready) return queued;
   const deadline = Date.now() + 3_000;
   while (Date.now() < deadline) {
     for (const receipt of ["done", "rejected"] as const) {
@@ -46,6 +47,13 @@ export async function sendBotCommand(role: WorkbenchRole, kind: BotMailboxKind, 
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     }
     await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  // 窗口尚未解除时主控已认领、但不能签发执行回执。只认本次请求，不从超时推断已排队。
+  try {
+    const state = JSON.parse(await readFile(path.join(queue, "..", "state.json"), "utf8"));
+    if (state?.pending_command_id === id) return queued;
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   throw new Error("机器人命令回执等待超时；命令可能仍在处理，请先核对作业和角色状态。");
 }

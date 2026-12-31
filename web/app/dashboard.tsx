@@ -191,7 +191,7 @@ export default function Dashboard() {
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
   const activeJobKey = Object.values(jobs)
-    .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
+    .filter((candidate) => candidate.status === "queued" || candidate.status === "running" || candidate.status === "deferred")
     // 轮询只依赖活跃作业的身份，不能因更新输出而提前重新触发。
     .map((candidate) => `${candidate.role}:${candidate.id}:${candidate.action}`)
     .sort()
@@ -329,7 +329,7 @@ export default function Dashboard() {
                 ? { ...current, [role]: { ...attempt, error: undefined } } : current;
             });
           }
-          if (response.job.status !== "queued" && response.job.status !== "running") {
+          if (response.job.status !== "queued" && response.job.status !== "running" && response.job.status !== "deferred") {
             // 同步实例状态后再解除作业对启停按钮的禁用。
             await refreshRoles().catch((requestError) => { if (active) setError(message(requestError)); });
             if (!active) return;

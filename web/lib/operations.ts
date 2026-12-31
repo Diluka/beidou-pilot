@@ -158,8 +158,16 @@ export async function cancelOperation(id: string, source: JobSource) {
   const requestId = cancellationId(job);
   if (!requestId) throw new OperationError("not_cancellable", "该作业已结束、尚未发布或不支持按编号取消。", 409);
   const role = parseOperationRole(job.role);
-  const { status } = await readOperation(role);
-  if (!status?.quick || status.quick.runId !== job.runId || cancellationId(lookup(id)) !== requestId) {
+  // 传送期间场景观察可能暂不可用。取消只需复核本轮运行，角色和目标由 quick idle 在投递、收件时核对。
+  const result = await runText(workbenchProgram(), [role.id, "script", "status"], 20_000);
+  let current: unknown;
+  try { current = JSON.parse(result.stdout); }
+  catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+  const report = z.object({ ok: z.literal(true), data: z.object({ run_id: z.string().min(1) }) }).safeParse(current);
+  if (result.code !== 0 || !report.success) {
+    throw new OperationError("observation_unavailable", "无法确认当前运行，未提交停止。", 409);
+  }
+  if (report.data.data.run_id !== job.runId || cancellationId(lookup(id)) !== requestId) {
     throw new OperationError("target_changed", "原作业或运行实例已变化，未提交停止。", 409);
   }
   // Only the client can check the active request atomically with stopping it. Never
