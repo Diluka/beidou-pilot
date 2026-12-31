@@ -1,10 +1,10 @@
-"""Web/CLI 快捷战斗：在当前角色附近区域或指定目标上发起 combat Goal。
+"""Web 快捷战斗：在当前角色附近区域或指定目标上发起 combat Goal。
 
 快捷战斗只作用于当前唯一活动的 Agent 主控，目标区域由提交时的现场位置推导；
 等待主控的终态回执后返回。
 """
 
-import sys
+from collections.abc import Callable
 import time
 import uuid
 
@@ -68,6 +68,7 @@ def validate_mob_selection(mob_ids: str | None, target_map_id: int | None) -> No
 def quick_combat(
     backend: Backend,
     *,
+    progress: Callable[[JsonObject], None] | None = None,
     mode: str = "area_continuous",
     half_width: int = 200,
     half_height: int = 120,
@@ -85,11 +86,11 @@ def quick_combat(
         raise ClientError("invalid_mob_ids", "主攻类型不能与指定对象或代理射程同时使用。")
     if not 16 <= half_width <= 2000 or not 16 <= half_height <= 1000:
         raise ClientError("invalid_combat_region", "战斗区域半宽须为 16 至 2000、半高须为 16 至 1000。")
-    if mode == "objects":
-        if not object_ids or not all(
-            part.strip().isdigit() and 0 < int(part) <= 4294967295 for part in object_ids.split(",")
-        ):
-            raise ClientError("invalid_object_ids", "指定对象模式需要逗号分隔的正整数 object_id。")
+    if (mode == "objects" or object_ids is not None) and (not object_ids or not all(
+        1 <= len(part) <= 10 and part.isascii() and part.isdecimal() and 0 < int(part) <= 4294967295
+        for part in object_ids.split(",")
+    )):
+        raise ClientError("invalid_object_ids", "指定对象模式需要逗号分隔的正整数 object_id。")
     if skill_id is not None and not 1 <= skill_id <= 2_147_483_647:
         raise ClientError("invalid_combat_option", "技能 ID 必须是正整数。")
     if proximity_range is not None and skill_id is None:
@@ -127,7 +128,7 @@ def quick_combat(
             region_bottom=int(y + half_height),
         )
     else:
-        extra["object_ids"] = ",".join(part.strip() for part in object_ids.split(","))
+        extra["object_ids"] = object_ids
     if skill_id is not None:
         extra["skill_id"] = skill_id
     if proximity_range is not None:
@@ -136,7 +137,7 @@ def quick_combat(
         extra["hp_floor"] = hp_floor
     (queue / "move-results").mkdir(parents=True, exist_ok=True)
     final_state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
-    receiver = check_receiver(state, final_state, receiver, character["id"], map_id)
+    receiver = check_receiver(state, final_state, receiver["id"], character["id"], map_id)
     publish_quick_command(
         queue,
         "combat",
@@ -144,6 +145,7 @@ def quick_combat(
         time.time_ns() // 1_000_000,
         receiver["id"],
         character["id"],
+        progress=progress,
         extra=extra,
     )
     if receiver["status"] == "completed":
@@ -152,7 +154,8 @@ def quick_combat(
     announced = False
     while time.monotonic() < deadline:
         if not announced and (queue / "done" / request_id).is_file():
-            print("战斗请求已受理，正在等待战斗终态。", file=sys.stderr, flush=True)
+            if progress:
+                progress({"message": "战斗请求已受理，正在等待战斗终态。"})
             announced = True
         result = queue / "move-results" / request_id
         rejected = queue / "rejected" / request_id

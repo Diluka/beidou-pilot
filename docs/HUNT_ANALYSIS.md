@@ -7,10 +7,12 @@
 使用包含采样模块的 GUI 镜像，在[托管设置](../bot/README.md#按角色设置托管)同时开启 `hunt` 和 `metrics`，确认主控已采用设置后开始狩猎。无需新服务或数据库。更新 Web 镜像不会更新已运行的客户端。
 
 ```bash
-# 已入图且主控就绪的开发角色
-workbenches/workbench dev/NAME quick hunt
+# 先按 CLI 手册配置 Web MCP；已入图且主控就绪后分步执行
+pilot action submit dev/NAME --json '{"action":"hunt"}'
+pilot job get JOB_ID  # 用上一步的 job.id，确认受理并核对现场后再统计
 tools/hunt-stats dev/NAME
-workbenches/workbench dev/NAME quick idle
+pilot client idle dev/NAME
+pilot job get JOB_ID  # 换用停止作业的 job.id，核对停止结果
 tools/hunt-stats dev/NAME
 ```
 

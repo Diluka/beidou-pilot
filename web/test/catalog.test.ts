@@ -9,6 +9,7 @@ import { managementSettings } from "../lib/bot-state.ts";
 import { queryCatalog, DETAIL_MS, POLL_MS } from "../lib/catalog/query.ts";
 import type { WorkbenchEnvironment, WorkbenchSummary } from "../lib/contracts.ts";
 import { mainCheckout } from "../lib/processes.ts";
+import { clientCharacterId } from "../lib/workbench-config.ts";
 
 function fixture(t: TestContext) {
   const parent = fileURLToPath(new URL("../../tmp/", import.meta.url));
@@ -84,6 +85,7 @@ test("按分区、职业、等级和已学技能筛选；列表不展开无关�
 
 test("更改托管不影响在线和离线档案，同名同 CID 的重建工作台不继承旧读数", async t => {
   const { root, client } = fixture(t);
+  execFileSync("git", ["init", "-q"], { cwd: root });
   const a = client("alpha");
   const detail = async () => (await queryCatalog({ ...dev, name: "alpha" })).items[0];
   await collectCatalog(root, "dev", [a.role], read);
@@ -113,12 +115,20 @@ test("更改托管不影响在线和离线档案，同名同 CID 的重建工作
 
 test("已核对的绑定和无效配置均按文件版本缓存，重复采集和查询不调用 Python", async t => {
   const { root, client } = fixture(t);
-  const a = client("a"), b = client("b");
+  const a = client("a"), b = client("b"), c = client("c");
   writeFileSync(b.account, "account: {}\n");
-  await collectCatalog(root, "dev", [a.role, b.role], read);
+  writeFileSync(c.account, "account: {username: unbound}\n");
+  const roles = [a.role, b.role, c.role];
+  await collectCatalog(root, "dev", roles, read);
+  // 档案对损坏和待绑定配置都没有编号，客户端服务须先核实两者的区别。
+  assert.equal(await clientCharacterId(b.directory), undefined);
+  assert.equal(await clientCharacterId(c.directory), null);
   process.env.PATH = root;
-  await collectCatalog(root, "dev", [a.role, b.role], read);
-  assert.deepEqual((await queryCatalog(dev)).items.map(row => row.characterId), [7, null]);
+  assert.equal(await clientCharacterId(a.directory), 7);
+  assert.equal(await clientCharacterId(b.directory), undefined);
+  assert.equal(await clientCharacterId(c.directory), null);
+  await collectCatalog(root, "dev", roles, read);
+  assert.deepEqual((await queryCatalog(dev)).items.map(row => row.characterId), [7, null, null]);
 });
 
 test("关闭后从磁盘查询历史，补采停机期间更新的运行", async t => {

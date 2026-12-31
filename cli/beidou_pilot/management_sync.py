@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import sys
-import time
 
 from .control_lease import atomic_write_text
 from .workbench_config import load
@@ -28,24 +27,24 @@ def project(directory: Path, account: dict[str, str | int]) -> None:
     atomic_write_text(state, "".join(lines))
 
 
-def main() -> None:
-    directory = Path(os.environ["BEIDOU_BOT_ROOT"]).parent
-    account = json.loads((Path(os.environ["CLIENT_ROOT"]) / "account.json").read_text(encoding="utf-8"))
-    path = directory / "config.yml"
-    previous = None
-    while True:
+class ManagementSync:
+    """在客户端服务的收件循环检查元数据，只有配置变化时才重读并投影。"""
+
+    def __init__(self, root: Path):
+        self.directory = Path(os.environ["BEIDOU_BOT_ROOT"]).parent
+        self.account = json.loads((root / "account.json").read_text(encoding="utf-8"))
+        self.previous = None
+
+    def refresh(self) -> None:
         try:
-            info = path.lstat()
+            info = (self.directory / "config.yml").lstat()
             version = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
         except OSError:
             version = ()
-        if version != previous:
-            project(directory, account)
-            previous = version
-        if "--once" in sys.argv:
-            return
-        time.sleep(0.2)
+        if version != self.previous:
+            project(self.directory, self.account)
+            self.previous = version
 
 
 if __name__ == "__main__":
-    main()
+    ManagementSync(Path(os.environ["CLIENT_ROOT"])).refresh()

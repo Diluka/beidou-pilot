@@ -9,21 +9,19 @@ from .backend import Backend
 from .bot_management import bot_root
 from .bot_package import is_agent_manager
 from .bridge import BridgeClient, BridgeSnapshot
+from .control import control
 from .control_lease import atomic_write_text, hold_workflow_lock
 from .errors import ClientError
+from .quick_mailbox import bound_character
 
 
 RECORD = "bot-resident.json"
 
 
 def check_identity(backend: Backend, state: BridgeSnapshot) -> None:
-    actor = state.get("character")
-    if not state.get("ready") or not actor or state.get("map_id") is None:
+    if not state.get("ready") or not state.get("character") or state.get("map_id") is None:
         raise ClientError("bridge_not_ready", "无法确认入图角色，未启动主控。")
-    if not state.get("instance_id") or state.get("run_id") != backend.runtime.run_id:
-        raise ClientError("bridge_identity_changed", "运行身份已变化，未启动主控。")
-    if not backend.runtime.character_id or actor.get("id") != backend.runtime.character_id:
-        raise ClientError("character_changed", "当前角色与工作台绑定角色不符，未启动主控。")
+    bound_character(backend, state)
 
 
 def _identity(backend: Backend, state: BridgeSnapshot, script_id: str) -> dict[str, str | int | None]:
@@ -64,7 +62,7 @@ def recoverable(backend: Backend, state: BridgeSnapshot, package: Path) -> str |
 
 
 def poll(root: Path) -> bool:
-    from . import cli
+    from . import bot_start
 
     run = os.environ.get("RUN_ID")
     if not run or not (root / "runtime/runs" / run / RECORD).is_file():
@@ -73,13 +71,12 @@ def poll(root: Path) -> bool:
         backend = Backend(root)
         bridge = BridgeClient(root)
         state = bridge.snapshot()
-        previous = recoverable(backend, state, cli.IMAGE_BOT_ROOT)
-        if not previous or cli._running_agent(state) is not None:
+        previous = recoverable(backend, state, bot_start.IMAGE_BOT_ROOT)
+        if not previous or bot_start._running_agent(state, check_handoff_in=bot_root(root)) is not None:
             return False
         check_identity(backend, state)
-        with hold_workflow_lock(root / "state/maple-workflow.lock"), cli.control(backend, "resident"):
-            source, metadata = cli.read_script_package(cli.IMAGE_BOT_ROOT)
-            report = cli.start_default_bot(backend, bridge, source, cli.parse_options(metadata, []), recover=previous)
+        with hold_workflow_lock(root / "state/maple-workflow.lock"), control(backend, "resident"):
+            report = bot_start._start_default_bot(backend, None, recover=previous)
     except ClientError as error:
         if error.code not in (
             "bridge_not_ready",

@@ -2,12 +2,11 @@ import { z } from "zod";
 import { parseActionRequest, parseRole, type ActionRequest, type WorkbenchRole } from "./contracts.ts";
 import { activeJob, cancellationCandidate, getJob, JobBusy, listJobs, publicJob, startJob, type JobSnapshot, type JobSource } from "./jobs.ts";
 import { isBotControl } from "./quick-actions.ts";
-import type { BotReadiness } from "./bot-readiness.ts";
-import { runText, workbenchProgram } from "./processes.ts";
+import { callClient } from "./client-service.ts";
 import { actionSteps, listParty, listQuests, workbenchStatus } from "./workbenches.ts";
 
 // The console's free-form terminal and desktop click are not structured MCP capabilities.
-export const executableActions = ["open", "build", "rebuild", "close", "bot", "move", "combat", "hunt",
+export const executableActions = ["open", "build", "rebuild", "close", "bot-start", "bot", "move", "combat", "hunt",
   "idle", "supply", "revive", "party-invite", "party-leave", "party-disband"] as const satisfies readonly ActionRequest["action"][];
 
 export class OperationError extends Error {
@@ -49,9 +48,8 @@ export async function readOperation(role: WorkbenchRole, view: "status" | "snaps
     if (view === "party") return { party: await listParty(role) };
     if (view === "quests") return { quests: await listQuests(role) };
     if (view === "snapshot") {
-      const result = await runText(workbenchProgram(), [role.id, "snapshot"], 25_000);
-      const response = z.object({ ok: z.literal(true), data: snapshot }).safeParse(JSON.parse(result.stdout));
-      if (result.code === 0 && response.success) return { snapshot: response.data.data };
+      const result = await callClient(role.id, { action: "snapshot" }, 25_000);
+      if (result.ok) return { snapshot: snapshot.parse(result.data) };
     } else {
       const { code, payload, bot, quick, targets } = await workbenchStatus(role);
       const response = z.object({ ok: z.literal(true), data: clientStatus }).safeParse(payload);
@@ -101,8 +99,8 @@ export function getOperation(id: string, includeOutput = false) {
 }
 
 async function dispatch(role: WorkbenchRole, request: ActionRequest, source: JobSource, runId?: string,
-  target?: { jobId: string; requestId: string }, bot?: BotReadiness) {
-  const plan = actionSteps(role, request, target?.requestId, bot);
+  target?: { jobId: string; requestId: string }, sessionId?: string) {
+  const plan = actionSteps(role, request, target?.requestId, sessionId);
   try {
     const { job, interrupt } = await startJob(role.id, request.action, plan.label, plan.steps,
       { source, runId, targetJobId: target?.jobId, respondAsync: true });
@@ -133,9 +131,12 @@ export async function submitOperation(role: WorkbenchRole, body: unknown, source
     throw new OperationError("job_conflict", "核对现场时工作台已收到其他操作，请刷新后再试。", 409);
   }
   const needsMap = request.action === "move" ? request.kind !== "map" : request.action === "bot"
-    ? request.kind === "hunt" || request.kind === "kpq" : request.action !== "supply";
+    ? request.kind === "kpq" : request.action !== "supply";
   if (!status?.quick || status.bot.reason === "stale_bridge_state" || (needsMap && status.quick.mapUnavailable)) {
     throw new OperationError("not_in_game", "无法确认当前角色已入图，请刷新现场。", 409);
+  }
+  if (status.bot.reason === "client_service_unavailable") {
+    throw new OperationError("client_service_unavailable", "请确认当前镜像已提供客户端服务。", 409);
   }
   if (status.bot.reason === "unknown_script_running" || status.bot.reason === "native_script_ambiguous" ||
       status.bot.reason === "native_scripts_invalid") {
@@ -144,13 +145,13 @@ export async function submitOperation(role: WorkbenchRole, body: unknown, source
   const party = request.action === "party-invite" || request.action === "party-leave" || request.action === "party-disband";
   if (request.action === "revive") {
     if (status.quick.hp !== 0) throw new OperationError("not_dead", "未确认角色死亡，未提交复活。", 409);
-  } else if (!party && (!status.bot.canReceive || (request.action === "bot" && !status.bot.receiver))) {
+  } else if (request.action !== "bot-start" && !party && (!status.bot.canReceive || (request.action === "bot" && !status.bot.receiver))) {
     throw new OperationError("bot_not_ready", "当前机器人未就绪，请先核对主控。", 409);
   }
   if (request.action === "bot" && request.ttl === 0 && !status.bot.ready) {
     throw new OperationError("invalid_action", "交接或过场期间请设置大于 0 秒的指令有效期。");
   }
-  return dispatch(role, request, source, status.quick.runId, undefined, status.bot);
+  return dispatch(role, request, source, status.quick.runId, undefined, status.bot.receiver?.sessionId);
 }
 
 export async function cancelOperation(id: string, source: JobSource) {
@@ -158,16 +159,12 @@ export async function cancelOperation(id: string, source: JobSource) {
   const requestId = cancellationId(job);
   if (!requestId) throw new OperationError("not_cancellable", "该作业已结束、尚未发布或不支持按编号取消。", 409);
   const role = parseOperationRole(job.role);
-  // 传送期间场景观察可能暂不可用。取消只需复核本轮运行，角色和目标由 quick idle 在投递、收件时核对。
-  const result = await runText(workbenchProgram(), [role.id, "script", "status"], 20_000);
-  let current: unknown;
-  try { current = JSON.parse(result.stdout); }
-  catch (error) { if (!(error instanceof SyntaxError)) throw error; }
-  const report = z.object({ ok: z.literal(true), data: z.object({ run_id: z.string().min(1) }) }).safeParse(current);
-  if (result.code !== 0 || !report.success) {
+  // 传送期间地图可能不可用，只复核运行。客户端在收件时按原请求号决定能否停止。
+  const result = await callClient(role.id, { action: "run" }, 20_000);
+  if (!result.ok || typeof result.data.run_id !== "string" || !result.data.run_id) {
     throw new OperationError("observation_unavailable", "无法确认当前运行，未提交停止。", 409);
   }
-  if (report.data.data.run_id !== job.runId || cancellationId(lookup(id)) !== requestId) {
+  if (result.data.run_id !== job.runId || cancellationId(lookup(id)) !== requestId) {
     throw new OperationError("target_changed", "原作业或运行实例已变化，未提交停止。", 409);
   }
   // Only the client can check the active request atomically with stopping it. Never

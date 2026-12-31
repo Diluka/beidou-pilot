@@ -3,16 +3,18 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from beidou_pilot import workbench_config as wc
 from beidou_pilot.bot_management import require_management
 from beidou_pilot.errors import ClientError
-from beidou_pilot.management_sync import project
+from beidou_pilot.management_sync import ManagementSync, project
 
 
 class RoleConfigTests(unittest.TestCase):
@@ -107,6 +109,30 @@ class RoleConfigTests(unittest.TestCase):
         self.file.symlink_to(source)
         with self.assertRaises(ValueError):
             wc.load(self.role)
+
+    def test_client_service_refreshes_only_after_a_change(self):
+        initial = self.invoke("create", data=self.account)
+        run = self.role / "runtime"
+        run.mkdir()
+        (run / "account.json").write_text(json.dumps(self.account))
+        with patch.dict(os.environ, BEIDOU_BOT_ROOT=str(self.bot)):
+            sync = ManagementSync(run)
+        with patch("beidou_pilot.management_sync.project", wraps=project) as publish:
+            sync.refresh()
+            sync.refresh()
+            self.assertEqual(publish.call_count, 1)
+            self.invoke("save", data={"enabled": ["party"], "targetJob": None, "revision": initial["revision"]})
+            sync.refresh()
+            require_management(self.bot, "party")
+            self.file.chmod(0o644)
+            with contextlib.redirect_stderr(io.StringIO()):
+                sync.refresh()
+            with self.assertRaises(ClientError):
+                require_management(self.bot, "party")
+            self.file.chmod(0o600)
+            sync.refresh()
+            require_management(self.bot, "party")
+            self.assertEqual(publish.call_count, 4)
 
     def test_authorization_projection_follows_saved_settings_and_revokes_on_error(self):
         created = self.invoke("create", data=self.account)

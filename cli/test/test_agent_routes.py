@@ -279,6 +279,6 @@ class AgentRoutesTest(unittest.TestCase):
             patch("sys.stderr"),
             self.assertRaises(KeyboardInterrupt),
         ):
-            agent_routes.main()
+            agent_routes.serve_forever()
         self.assertEqual(2, constructor.call_count)
         self.assertTrue(self.result.exists())

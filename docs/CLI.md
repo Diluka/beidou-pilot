@@ -1,12 +1,12 @@
 # 命令使用
 
-开发角色的日常操作默认用 [pilot](../.agents/skills/beidou-pilot-client/scripts/pilot) 经 Web MCP 委派。首次登录、诊断、自备 Lua 等底层操作仍用 [workbench](../workbenches/workbench)：从仓库根调用 `workbenches/workbench dev/NAME COMMAND` 或另行授权的 `workbenches/workbench live/NAME COMMAND`。`NAME` 是分区内已准备的角色目录名，不传任意宿主路径。容器内命令都叫 `beidou-pilot`。
+从命令行控制游戏内 Bot 统一用 [pilot](../.agents/skills/beidou-pilot-client/scripts/pilot) 经 Web MCP 委派。首次登录、诊断、自备 Lua 等底层操作仍用 [workbench](../workbenches/workbench)：从仓库根调用 `workbenches/workbench dev/NAME COMMAND` 或另行授权的 `workbenches/workbench live/NAME COMMAND`。`NAME` 是分区内已准备的角色目录名，不传任意宿主路径。容器内命令都叫 `beidou-pilot`。
 
 工作台负责定位所属容器、运行目录和实例，并为客户端命令指定 JSON 输出。子命令的 `--help` 只列业务选项和 `--debug` 等诊断选项；容器入口的通用选项见 `beidou-pilot --help`。参数与配置的取舍见[工作台输入设计](WORKBENCH_INPUTS.md)。
 
 ## 只读查询工作台档案
 
-从宿主的主检出或其他 Git worktree 执行。首次在 `web/` 下用 Node 24 和 `corepack pnpm install --frozen-lockfile` 安装锁定的开发依赖；脚本优先使用本检出的 MCPorter，找不到时复用主检出的安装。回到仓库根：
+从宿主的主检出或其他 Git worktree 执行。首次在 `web/` 下用 Node 24 和 `corepack pnpm install --frozen-lockfile` 安装锁定的开发依赖；`pilot` 是直接调用 MCPorter 的单个 Node 脚本。它优先使用本检出的 MCPorter，找不到时复用主检出的安装。回到仓库根：
 
 ```bash
 .agents/skills/beidou-pilot-client/scripts/pilot workbench search --env dev --min-level 70 --skill 4101003
@@ -22,7 +22,7 @@
 
 ## pilot 操作与作业
 
-沿用上面的依赖、地址和令牌，从仓库根设置当前 shell 的 `PATH`。开发验收用 `dev/NAME`；`live/NAME` 须另行授权。下列是命令索引，按需选用，**不要整段执行**。先查作业与状态，确认认领和目标，再提交一次。
+沿用上面的依赖、地址和令牌，从仓库根设置当前 shell 的 `PATH`。Bot 操作要求 Web MCP 可达，且本次运行的客户端镜像包含结构化服务。旧镜像须先重建并重新启动；服务不可用时不回退到容器命令。开发验收用 `dev/NAME`；`live/NAME` 须另行授权。下列是命令索引，按需选用，**不要整段执行**。先查作业与状态，确认认领和目标，再提交一次。
 
 ```bash
 export PATH="$PWD/.agents/skills/beidou-pilot-client/scripts:$PATH"
@@ -42,12 +42,12 @@ pilot job cancel JOB_ID
 pilot client idle dev/NAME
 ```
 
-- `status` 核对阶段、角色、频道、运行身份及 `bot/quick/targets`；`snapshot` 核对地图、位置和现场。`party` 查队伍；`quests` 只查已接任务、候选和完整性，不执行普通任务。四种视图取同名 JSON 字段。
+- `status` 核对阶段、角色、频道、运行身份及 `status.bot.ready`、`status.bot.canReceive`、`status.bot.reason`、`status.quick` 和 `status.targets`；`snapshot` 核对地图、位置和现场。`party` 查队伍；`quests` 只查已接任务、候选和完整性，不执行普通任务。四种视图取同名 JSON 字段。
 - `open/build/rebuild` 可传 `--ref REF`、`--skip-ci`；`open/rebuild` 另可传 `--reuse-image`。省略 ref 时默认 `main`。`close` 仅关闭指定客户端。底层行为见[启动、观察与关闭](#启动观察与关闭)。
-- 两种移动写法等价，选一种即可。`--json` 传单个 [Web 动作对象](../web/lib/contracts.ts)，支持上述生命周期、`bot`、`move`、`combat`、`hunt`、`idle`、`supply`、`revive` 和 `party-invite/party-leave/party-disband`。队伍动作带新鲜 `party.sceneGeneration`、`party.partyGeneration` 作为同名字段；邀请另传 `targetId`（同图 `players[].id`）。不传来源、凭据、原始 CLI 或点击指令。
-- 提交后保存 `job.id`，检查 `interrupt`，按编号 `get`；`list` 的 `jobs` 可按角色核对 `source=web/agent/director`、动作及进度。`queued/running` 是 Web 作业排队或运行，`deferred` 表示已投递给机器人但未确认执行，`accepted` 表示主控已受理，三者都不证明完成。按 `requestId` 对照角色现场，不要重发。`succeeded` 仍要核对游戏事实；`partial/failed/cancelled/unknown/superseded` 分别表示部分完成、失败、取消、未知、被替换。
-- `bot.canReceive` 表示已核实收件身份，`bot.ready` 表示主控已就绪。交接或短暂无图时可投递不依赖本图的指令。`bot` 动作默认有效期 300 秒（副本报名 10 秒）；`ttl=0` 不跨主控，交接或过场时请指定正数。
-- 仅当 `canCancel=true` 时，才能按编号停止已有请求号且仍排队或执行的移动、战斗或狩猎。`cancel` 返回**独立的 idle 作业**，分别查新旧编号。新版客户端底层执行 `quick idle --if-request-id REQUEST_ID`（32 位小写十六进制请求号，区别于作业 ID），成功回执的 `data.target_request_id` 对应被停请求。旧版不支持或目标变化时，不能降级为无条件停止。`client idle` 用于明确要求结束工作台当前目标，保留主控与客户端。
+- 两种移动写法等价，选一种即可。`--json` 传单个 [Web 动作对象](../web/lib/contracts.ts)，支持上述生命周期、`bot-start`、`bot`（`kind` 仅限 `follow`、`status`、`kpq`）、`move`、`combat`、`hunt`、`idle`、`supply`、`revive` 和 `party-invite/party-leave/party-disband`。队伍动作带新鲜 `party.sceneGeneration`、`party.partyGeneration` 作为同名字段；邀请另传 `targetId`（同图 `players[].id`）。不传来源、凭据、原始 CLI 或点击指令。
+- 提交后保存 `job.id`，检查 `interrupt`，按编号 `get`；`list` 的 `jobs` 可按角色核对 `source=web/agent/director`、动作及进度。`queued/running` 是 Web 作业排队或运行，`deferred` 表示已投递给机器人但未确认执行，`accepted` 表示主控已受理，这些状态都不证明完成。按 `job.requestId` 对照角色现场，不要重发。`succeeded` 仍要核对游戏事实；`partial/failed/cancelled/unknown/superseded` 分别表示部分完成、失败、取消、未知、被替换。退出 0 表示调用成功，不保证作业成功。
+- `status.bot.canReceive` 表示已核实收件身份，`status.bot.ready` 表示主控已就绪。交接或短暂无图时可投递前往地图、跟随和停止等不依赖本图的指令。`bot` 动作默认有效期 300 秒（副本报名 10 秒）；`ttl=0` 不跨主控，交接或过场时请指定正数。
+- 仅当 `canCancel=true` 时，才能按编号停止已有请求号且仍在排队或执行的移动、战斗或狩猎。`cancel` 返回**独立的 idle 作业**，分别查新旧编号。服务核对本次运行和排队或执行中的目标请求号（32 位小写十六进制，区别于作业 ID），并比对停止回执的 `target_request_id`。旧版不支持或目标变化时，不能降级为无条件停止。`client idle` 用于明确要求结束工作台当前目标，保留主控与客户端。
 - 参数错误退出 2，调用失败退出 1。写请求不自动重试；超时、中断、无有效回执或状态未知时先查 `pilot job list dev/NAME`、已知编号和现场，不重放、不改走宿主。Web 不可用时保留未知，恢复后再核对。
 
 ## 工作目录配置
@@ -116,9 +116,9 @@ workbenches/workbench dev/NAME close
 
 入图后 Agent 主控常驻，邮箱和状态目录自动准备。新角色默认不授权任何模块。通过 Web 保存[托管设置](../bot/README.md#按角色设置托管)，只有 `bot.management` 列出的模块才开启；启用 `sp` 或 `advance` 必须指定唯一的[四转目标](../bot/README.md#职业模块) `bot.target_job`。保存不启动客户端。
 
-`open`（含重建后的入图）确认角色就绪后启动或复用镜像中的主控，在 `data.bot` 返回 `script_id`。暂态观察错误只在期限内继续观察，不重发登录输入。若 `handoff=advance`，已交接给快捷服务；和维护、领奖交接一样，续启后按新会话核验。启动未确认时保留已入图客户端，先查 `script status` 和镜像版本；公共入口缺失时不回退到角色副本。
+`open`（含重建后的入图）确认角色就绪后启动或复用镜像中的主控，在 `data.bot` 返回 `script_id`。暂态观察错误只在期限内继续观察，不重发登录输入。若 `handoff=advance`，已交接给快捷服务；和维护、领奖交接一样，续启后按新会话核验。启动未确认时保留已入图客户端，先查 `script status` 和镜像版本；公共入口缺失时不回退到角色副本。确认没有未决启动后可[手动启动主控](#主控移动与狩猎)。查询和轮询不启动脚本。
 
-无限期主控异常结束或被人工取消后，监督进程先确认运行、实例和角色未变且仍就绪，所有动作脚本都已终止并放键，也没有交接或控制租约，才恢复待命主控。恢复不重放原命令。不会抢占自备脚本，也不重启限时或自备脚本。只停当前目标用 `quick idle`；退出客户端用宿主 `close`。
+无限期主控异常结束或被人工取消后，监督进程先确认运行、实例和角色未变且仍就绪，所有动作脚本都已终止并放键，也没有交接或控制租约，才恢复待命主控。恢复不重放原命令。不会抢占自备脚本，也不重启限时或自备脚本。只停当前目标用 `pilot client idle dev/NAME`；退出客户端用宿主 `close`。
 
 角色 `config.yml` 中 `account.username` 必填，省略 `account.password` 时由宿主在运行快照补入默认值。已有角色的 `open` 还要求真实 `account.character_id`（正 int32）。工作台按世界 0、第 1 频道登录，快照省略 `world/channel`，两项索引默认为 0。
 
@@ -299,14 +299,13 @@ workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 | `script describe FILE\|DIR` | 只读本地 tick 策略文件或目录脚本包，输出 `main(context)`、有效 `@tick` 配置、声明参数和动态用法；输出不含 `mode` 字段，不执行入口。 |
 | `script run/start FILE [策略参数]` | `run` 等待会话终态；`start` 等原生受理后返回。中断等待不会取消已受理会话。 |
 | `script run/start DIR [策略参数]` | tick 目录脚本包：`DIR/main.lua` 为入口，其余 `.lua` 由入口按包内相对路径 `require`；会话状态可查实际装载模块，模块缺失/编译/运行错误带来源模块与行号。 |
-| `script start` | 不指定路径时启动或复用镜像中的 Agent 主控。仅在开启 `sp` 或 `advance` 时要求四转目标 `target_job`。主控按需启动调度、移动、战斗会话。返回 `script_id`、已启动的 `agent_sessions`，加点或转职交接期间执行体可暂缺。`--seconds N` 限制主控，转职续启只使用剩余时间。自动启动、手动启动和交接续启使用同一个 `agent_main.lua` 入口。 |
 | `script status [--session SCRIPT_ID]` | 只读全部会话 `scripts` 与最新 `script`，可按 ID 选择；tick 会话含调度、动作与所属输入释放事实。 |
 | `script cancel --session SCRIPT_ID` | 精确取消指定会话并等待所属输入释放，其他会话保持。 |
 | `stop`、`bridge stop` | 停止全部会话并释放输入；`stop` 保留为释放遗留按键的轻量入口。 |
 
-镜像 `/opt/beidou-pilot/bot` 只允许直接启动 `agent_main.lua`。调度、移动和战斗执行体由主控监督。工作台的 `/work/scripts/bot/` 为保留目录，不能运行其中的脚本；自备脚本请另取目录名，不与镜像混用模块根目录。
+`script run/start` 必须指定脚本路径，不能直接执行镜像 `/opt/beidou-pilot/bot` 中的入口或模块。启动主控走 [bot-start](#主控移动与狩猎)。调度、移动和战斗执行体由主控监督。工作台的 `/work/scripts/bot/` 为保留目录，不能运行其中的脚本；自备脚本请另取目录名，不与镜像混用模块根目录。
 
-例如：`beidou-pilot --json script start`，再执行 `beidou-pilot --json script status --session SCRIPT_ID`，其中 ID 取自启动结果的 `data.script_id`。完整状态的 `scripts` 列出主控与全部托管会话。动态会话失败或被精确取消时，原生运行时只清理它所属的输入。需要释放全部会话时使用 `beidou-pilot --json bridge stop` 或逐个执行 `script cancel`；`pilot client idle dev/NAME` 只停止当前 Bot 目标，不退出主控。危险地图结束验证时也可直接关闭所属客户端。
+容器内用 `beidou-pilot --json script status` 查看 `scripts` 列出的主控与托管会话，再用 `beidou-pilot --json script status --session SCRIPT_ID` 核对指定会话。会话编号与 Web 作业编号不同。动态会话失败或被精确取消时，原生运行时只清理它所属的输入。需要释放全部会话时使用 `beidou-pilot --json bridge stop` 或逐个执行 `script cancel`；`pilot client idle dev/NAME` 只停止当前 Bot 目标，不退出主控。危险地图结束验证时也可直接关闭所属客户端。
 
 `script describe/run/start` 的相对路径从所选角色的 `/work/scripts` 解析，例如 `tick_observe.lua`；绝对路径指向容器内指定位置，例如 `/opt/beidou-pilot/shared/scripts/examples/tick-jump-attack.lua`。单文件和目录包规则相同。运行期限用 `--seconds`（默认 30，范围 `0.001..4294967.295` 秒）或显式 `--continuous`；期限与单次回调的 `@tick.budget_ms` 独立。脚本日志由原生端写入所属实例桥目录的 `script-events.jsonl`，游戏效果另行核对。
 
@@ -383,7 +382,7 @@ workbenches/workbench dev/NAME skill-up-reconcile 1000 --request-id 0123456789ab
 
 ## 正常复活
 
-`quick revive` 要求开启 `revive`。机器人运行时，请求交给当前主控，按实例、角色和会话核对，同一轮自动复活不另点一次。回执等到同一角色恢复且位置可见才成功。未启动机器人且没有活动输入时才走独立复活路径。死亡时启动 Agent 主控，复活换图会暂停原生采样；发现子会话时只在原期限内重读过期快照，不重发启动请求。
+`pilot action submit dev/NAME --json '{"action":"revive"}'` 要求开启 `revive`。机器人运行时，请求交给当前主控，按实例、角色和会话核对，同一轮自动复活不另点一次。回执等到同一角色恢复且位置可见才成功。未启动机器人且没有活动输入时才走独立复活路径。死亡时启动 Agent 主控，复活换图会暂停原生采样；发现子会话时只在原期限内重读过期快照，不重发启动请求。
 
 `revive` 提交一次普通复活请求。HP 已知为正时返回 `already_alive` 且不发送请求；角色或 HP 读数不可用时拒绝操作。命令调用共享 tick Lua 的 `player.revive()`，只在唯一已识别复活窗口及其启用的确认按钮可验证时调用原版窗口确认动作。请求派发不表示恢复成功：命令只在同一角色 ID 的 HP 为正、地图与位置有效且复活窗口消失时返回 `revived`。超时或身份变化时停止，不重发。
 
@@ -546,42 +545,41 @@ JSONL 文件以 `schema=beidou-map-recording/v2` 标识。相较 `v1`，录制�
 
 ## 当前角色的快捷操作
 
-`quick` 不接收调用者自己的实例和角色 ID。补给、复活和队伍管理从新鲜桥快照确认当前角色，并核对本次启动绑定。普通任务列表按工作台查询。
+按 [pilot 操作与作业](#pilot-操作与作业)配置连接和路径。以下写操作均返回作业，保存 `job.id` 后用 `pilot job get JOB_ID` 查结果。无需填写自己的实例和角色 ID。补给、复活和队伍管理从新鲜桥快照确认当前角色，并核对本次启动绑定。普通任务列表按工作台查询。
 
 ```bash
 workbenches/workbench dev/NAME inspect quests    # 查看原生任务记录
-workbenches/workbench dev/NAME quick quests      # 列出已接和静态条件符合的任务
-workbenches/workbench dev/NAME quick supply
-workbenches/workbench dev/NAME quick revive
+pilot client quests dev/NAME                    # 列出已接和静态条件符合的任务
+pilot action submit dev/NAME --json '{"action":"supply"}'
+pilot action submit dev/NAME --json '{"action":"revive"}'
 ```
 
-`quick quests` 的 `data.accepted` 和 `data.available` 分别列出已接普通任务和静态条件符合的候选。`incomplete=true` 表示记录不完整，此时不推断可接任务。Web 可按名称或编号筛选；聊天发送 `#任务` 查询。查询不改变角色目标；`quest` 托管开关只用于[废弃都市组队任务](../bot/README.md#废弃都市组队任务)。
+`pilot client quests dev/NAME` 的 `quests.accepted` 和 `quests.available` 分别列出已接普通任务和静态条件符合的候选。`quests.incomplete=true` 表示记录不完整，此时不推断可接任务。Web 可按名称或编号筛选；聊天发送 `#任务` 查询。查询不改变角色目标；`quest` 托管开关只用于[废弃都市组队任务](../bot/README.md#废弃都市组队任务)。
 
 ## 游戏队伍
 
-先运行 `quick party list`，再从结果取 `scene_generation`、`party_generation` 和邀请对象的 `players[].id`。下面后三条命令按当前身份和意图选一条；换图、队伍变化或重启后须重新查询。
+先查队伍，再按身份和意图选择一条写命令。将示例中的 12、3、456 分别换成当前 `party.sceneGeneration`、`party.partyGeneration` 和邀请对象的 `party.players[].id`。换图、队伍变化或重启后须重新查询。
 
 ```bash
-workbenches/workbench dev/NAME quick party list
-workbenches/workbench dev/NAME quick party invite \
-  --scene-generation SCENE --party-generation PARTY --target-id TARGET_ID
-workbenches/workbench dev/NAME quick party leave --scene-generation SCENE --party-generation PARTY
-workbenches/workbench dev/NAME quick party disband --scene-generation SCENE --party-generation PARTY
+pilot client party dev/NAME
+pilot action submit dev/NAME --json '{"action":"party-invite","sceneGeneration":12,"partyGeneration":3,"targetId":456}'
+pilot action submit dev/NAME --json '{"action":"party-leave","sceneGeneration":12,"partyGeneration":3}'
+pilot action submit dev/NAME --json '{"action":"party-disband","sceneGeneration":12,"partyGeneration":3}'
 ```
 
-- `role=none`（无队）或 `leader`（队长）可邀请。队伍满 6 人或 `players_complete=false` 时不能邀请。`players` 只列客户端已同步、同图且能确认 ID 和姓名的其他玩家，排除本队成员。`dispatched` 只表示邀请已发出，是否入队请重新查看 `members`；成员的姓名或等级暂时不可见时为 `null`。
-- `member`（普通成员）只能用 `leave` 退出。队长用 `disband` 解散整个队伍。两者都在收到对应的退队或解散通知且确认本角色已无队后才返回 `completed`；仅看到本人已离队不能证明整队已解散。`unknown` 表示无法确认队伍，只能查看。
+- `party.role=none`（无队）或 `leader`（队长）可邀请。队伍满 6 人或 `party.playersComplete=false` 时不能邀请。`players` 只列客户端已同步、同图且能确认 ID 和姓名的其他玩家，排除本队成员。邀请作业成功只表示邀请已发出，是否入队请重新查询 `party.members`；成员的姓名或等级暂时不可见时为 `null`。
+- `member`（普通成员）只能用 `party-leave` 退出。队长用 `party-disband` 解散整个队伍。两者都在收到对应的退队或解散通知且确认本角色已无队后才确认作业成功；仅看到本人已离队不能证明整队已解散。`unknown` 表示无法确认队伍，只能查看。
 - 队伍操作直接使用原生桥，不依赖主控，狩猎期间也能使用。关闭 `party` 后仍可查列表、在游戏内手动操作；桥不再自动接受邀请，也不执行组队快捷指令。受邀方按自己的设置响应，重新开启不会补答旧邀请。请更新原生桥并重启客户端以使用此开关。操作结果不明时先重新查询，命令不会自动重发。
 
 ## 机器人补给
 
 **开启 `pet`、`pet_buy` 和 `cash` 后，`live` 和 `dev` 的常驻主控在没有宠物时都会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，主控放键并交接 `pet login-buy-set` 或 `pet buy-set`，同一次进店核价、逐件购买并取出。余额不足先退出，允许领奖时最多尝试一次新人福利并重新核对原单。独立 `pet offers` 不会下单。未知交付不自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度、当前药栏及装备；`cashshop read --debug` 的 `locker` 只有 `complete=true` 才可判断是否为空，`last_withdrawal` 记录本场最近一次已核实的物品、SN、实例和目的槽。
 
-**主控补给**：Web「开始补给」调用 `quick supply`，与游戏内 `#补给` 和低库存触发共用同一 Lua 补给模块。同版客户端和服务使用 [Bot 共享商店资料](../tools/BOT_SUPPLY.md#共用店铺索引) 选择目的地，每轮按真实库存、金币和现场报价补足全部适用物资，由唯一活动主控处理，不依赖固定练级图或安全图。`completed` 表示已全部补足或无需购买，`partial` 表示仍有缺口；`supply_not_confirmed` 时先核对库存及收据，不重放。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
+**主控补给**：Web「开始补给」和 `pilot` 的 `supply` 动作与游戏内 `#补给` 和低库存触发共用同一 Lua 补给模块。同版客户端和服务使用 [Bot 共享商店资料](../tools/BOT_SUPPLY.md#共用店铺索引) 选择目的地，每轮按真实库存、金币和现场报价补足全部适用物资，由唯一活动主控处理，不依赖固定练级图或安全图。`job.supplyStatus=completed` 表示已全部补足或无需购买，`partial` 表示仍有缺口；`supply_not_confirmed` 时先核对库存及收据，不重放。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
 
-`workbenches/workbench dev/NAME quick move map 101000000` 把目标地图交给 Agent 导航。该模式不支持 `--avoid-damage`，有资格时可能用超级传送扣除游戏金币。目录可列出城镇首屏之外的落点和活动项目；主控不把城镇链接 25 起的屏外目标或无明确金币标价的活动当作可用传送。补给选店和返程共用导航。`handoff=agent` 表示主控已交出输入供单次操作使用，不表示任务完成。原生实际支持范围与交接方式见[常驻维护与跨图导航](BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
+`pilot move dev/NAME --map 101000000` 把目标地图交给 Agent 导航。该模式不支持 `avoidDamage=true`，有资格时可能用超级传送扣除游戏金币。目录可列出城镇首屏之外的落点和活动项目；主控不把城镇链接 25 起的屏外目标或无明确金币标价的活动当作可用传送。补给选店和返程共用导航。`handoff=agent` 表示主控已交出输入供单次操作使用，不表示任务完成。原生实际支持范围与交接方式见[常驻维护与跨图导航](BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
 
-**清包和定向购装**：`quick supply` 同时处理[可出售物品与获准购买的普通装备](../tools/BOT_SUPPLY.md#新版清包与购装)。Agent 主控在同一店内通过 `player.shop_trade` 连续清包和补货，不为每格重启；普通商店的 CLI 单笔命令仍可独立使用。直接调用会发生交易，不是预览。须已打开对应商店且没有脚本占用，示例中的槽位、指纹和现价须换成现场值。
+**清包和定向购装**：`supply` 动作同时处理[可出售物品与获准购买的普通装备](../tools/BOT_SUPPLY.md#新版清包与购装)。Agent 主控在同一店内通过 `player.shop_trade` 连续清包和补货，不为每格重启；普通商店的 CLI 单笔命令仍可独立使用。直接调用会发生交易，不是预览。须已打开对应商店且没有脚本占用，示例中的槽位、指纹和现价须换成现场值。
 
 ```bash
 workbenches/workbench dev/NAME shop sell 4000000 --slot 3 --count 5 --expect-npc 1011000 --max-proceeds 100000
@@ -595,47 +593,55 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 
 ## 主控、移动与狩猎
 
-主控启动回执中的 `agent_sessions` 按 `scheduler`、`movement`、`combat` 标识执行会话。遇到 `bot_orphan_sessions`，先核对仍在运行的执行体；`input_busy` 表示有其他占用。`bot_sessions_unconfirmed` 表示提交后未能确认全部执行体，先查 `script status`，不要重发启动。若已进入 `handoff=agent|advance|reward`，以交接后的当前会话为准。
+入图时主控自动常驻。需要显式恢复或复用时，用 `pilot action submit dev/NAME --json '{"action":"bot-start"}'`，或在 Web「机器人」页点「启动主控」。默认持续运行；限时启动可传数字 `seconds`（0.001～4294967.295 秒），例如 `pilot action submit dev/NAME --json '{"action":"bot-start","seconds":20}'`。按 `job.id` 查作业，再用 `pilot client status dev/NAME` 核对 `status.bot.ready`。需要支持 `bot-start` 的新版客户端镜像；仅更新 Web 不会替换运行中的客户端。
 
-`pilot client status dev/NAME` 核对当前主控。返回 `unknown_script_running` 时，不向未知脚本投递指令或自动取消；先用 `script status` 核对归属，再按授权精确取消。主控异常退出后，`quick idle` 仅在本角色 `action_idle=true`、命令空闲或已结束、所有动作会话都已终止并释放控制且 `held_keys=[]` 时返回 `status=idle`、`manager_running=false`。旧状态文件不能证明当前待命，条件不全时按错误原因核对现场。
+只有启用 `sp` 或 `advance` 时才要求四转目标 `bot.target_job`。维护交接由内部服务持租约续启，限时主控只续用剩余时间，不另发启动请求。加点或转职交接期间执行体可暂缺。底层主控启动回执中的 `agent_sessions` 按 `scheduler`、`movement`、`combat` 标识执行会话。遇到 `bot_orphan_sessions`，先核对仍在运行的执行体；`input_busy` 表示有其他占用。`bot_sessions_unconfirmed` 表示提交后未能确认全部执行体，先查 `script status`，不要重发启动。若已进入 `handoff=agent|advance|reward`，以交接后的当前会话为准。
 
-**能收件不代表能执行。** 快捷指令须核实本角色唯一的主控或它的正常交接。镜像包内加载 `lib.agent.manager` 的会话是主控，独立调度、移动和战斗会话不计为主控。投递不抢占输入或交易；交接中的指令由本轮接替者处理，普通重启不继承。仅本图有效的目标还要核对地图和场景代次。
+`pilot client status dev/NAME` 核对当前主控。`status.bot.reason=unknown_script_running` 时，不向未知脚本投递指令或自动取消；先用 `script status` 核对归属，再按授权精确取消。主控异常退出且没有待接替的交接时，`pilot client idle dev/NAME` 的作业仅在本角色 `action_idle=true`、命令空闲或已结束、所有动作会话都已终止并释放控制且 `held_keys=[]` 时确认成功并标记 `job.noActiveManager=true`。旧状态文件不能证明当前待命，条件不全时按错误原因核对现场。
 
-等待期间仍可提交新目标。CLI、Web 和游戏指令同权，只保留最新有效目标。底层快捷命令返回 `status=queued` 和 `request_id` 时只表示已投递，不表示已停止、到达或完成补给。通过 `pilot` 提交时按 `job.id` 查询作业，再核对角色状态和实际结果，未确认时不要重复提交。
+**能收件不代表能执行。** 向主控发令须核实本角色唯一的主控或它的正常交接。镜像包内加载 `lib.agent.manager` 的会话是主控，独立调度、移动和战斗会话不计为主控。投递不抢占输入或交易，过场暂停执行时仍可收件；交接中的指令由本轮接替者处理，普通重启不继承。仅本图有效的目标还要核对地图和场景代次。
 
-`workbenches/workbench dev/NAME quick hunt [--mob-ids LIST] [--target-map-id ID] [--skill-id ID] [--area-skill-id ID] [--hp-floor 0.3] [--no-avoid-damage]` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。普通狩猎不主动拾取。Web「战斗 → 全图狩猎」与「狩猎」使用同一条命令。提交时自动核对实例、角色、地图和机器人会话。
+等待期间仍可提交新目标。经 MCP 投递的命令行指令、Web 和游戏指令同权，只保留最新有效目标。客户端服务返回 `status=queued` 和 `request_id` 时只表示已投递，对应 `job.status=deferred`，不表示已停止、到达或完成补给。通过 `pilot` 提交时按 `job.id` 查询作业，按 `job.requestId` 核对后续回执、角色状态和实际结果，未确认时不要重复提交。
 
-- `pilot client status dev/NAME` 的 `mob_filter_supported` 表示支持主攻偏好，`mob_types` 按模板号列出本图刷点和现场活怪的类型。`count` 只计本端当前观察到的存活实例，刷点不会增加数量。`template_id` 是种类，`object_id` 是某一只。`hunt.mob_ids` 和区域 `combat.mob_ids` 回显所选编号。
-- 例如在明珠港郊外执行 `workbenches/workbench dev/NAME quick hunt --mob-ids 100101 --target-map-id 104000100`，主攻蓝蜗牛；也可用 `--mob-ids 100100,100101` 同时选蜗牛和蓝蜗牛。不填不限，填写时用 1～32 个不重复的正整数模板号（最大 2147483647，无前导零，英文逗号分隔）。可选 `--target-map-id` 用于确认选择时的地图，不传送角色。换图后旧选择不再适用。
+读现场用 `pilot client status dev/NAME`。另需向主控发指令时，例如跟随角色 Alice，用 `pilot action submit dev/NAME --json '{"action":"bot","kind":"follow","target":"Alice","ttl":10}'`。查询主控反馈或启动废都组队任务分别用 `kind=status` 或 `kind=kpq`，省略 `target`。这三种指令的 `accepted` 只表示主控受理。狩猎和停止分别用独立的 `hunt`、`idle` 动作。
+
+`pilot action submit dev/NAME --json '{"action":"hunt"}'` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。普通狩猎不主动拾取。Web「战斗 → 全图狩猎」与「狩猎」使用同一条命令。提交时自动核对实例、角色、地图和机器人会话。
+
+- `pilot client status dev/NAME` 的 `status.targets.mobTypes` 按模板号列出本图刷点和现场活怪的类型。字段缺失时不能按空列表处理。`count` 只计本端当前观察到的存活实例，刷点不会增加数量。`templateId` 是种类，`status.targets.mobs[].objectId` 是某一只。`status.targets` 下的 `hunt.mobIds` 和 `combat.mobIds` 回显主攻偏好。
+- 例如在明珠港郊外执行 `pilot action submit dev/NAME --json '{"action":"hunt","mobIds":"100101","mapId":104000100}'`，主攻蓝蜗牛。`mobIds` 是英文逗号分隔的字符串，如 `"100100,100101"`，填 1～32 个不重复的正整数模板号（最大 2147483647，无前导零）。必须同时传入选怪时的数字 `mapId`，只核对地图，不传送角色。换图后重新选择。不限类型时省略 `mobIds`。狩猎可单独传 `mapId`，交接时用它限定选中的地图，换图后不执行旧选择。
 - 类型是主攻偏好，不是禁打名单。按它选择和追击怪群，眼前挡路的怪、群攻能带到的其它怪也可打。`no_matching_monsters` 表示暂未看到主攻目标；全图狩猎保留选择并等待刷新或探查相应刷点，新出现的同类自动参与。
-- 两项都省略时，按已学技能自动选单体、群体各至多一项。`--skill-id ID` 指定单攻，`--area-skill-id ID` 指定群攻。只填一项就只用该项；例如 `workbenches/workbench dev/NAME quick hunt --skill-id 2001005 --area-skill-id 2111002` 可在魔法双击和末日烈焰之间切换。需要支持双栏的新版客户端，查看 `targets` 的 `hunt_loadout_supported`、`skills[].kind`、`auto_skill_id` 和 `auto_area_skill_id`。`hunt.skill_id` 和 `hunt.tactic` 表示当前选择，不表示实际命中。
-- 优先接着清眼前的怪，再按怪数、路程与换层折返代价选场。转场默认只用单体沿途防御，交战走位时也可清障，`--no-avoid-damage` 关闭沿途防御。`--hp-floor` 取 0 至 1，默认生命值不高于 30% 时停止，耗血技能施放后也须高于此值。
+- 不指定技能时，按已学技能自动选单体、群体各至多一项。`skillId` 指定单攻，`areaSkillId` 指定群攻。只填一项就只用该项；例如 `pilot action submit dev/NAME --json '{"action":"hunt","skillId":2001005,"areaSkillId":2111002}'` 可在魔法双击和末日烈焰之间切换。需要支持双栏的新版客户端，查看 `status.targets` 的 `huntLoadoutSupported`、`skills[].kind`、`autoSkillId` 和 `autoAreaSkillId`。`hunt.skillId` 和 `hunt.tactic` 表示当前选择，不表示实际命中。
+- 优先接着清眼前的怪，再按怪数、路程与换层折返代价选场。转场默认只用单体沿途防御，交战走位时也可清障，`"avoidDamage":false` 关闭沿途防御。`hpFloor` 取 0 至 1，默认生命值不高于 30% 时停止，耗血技能施放后也须高于此值。
 - 自动识别本端资源确认的飞行怪，按可达攻击站位选区，不要求它们贴地。角色仍须接地，且在出手前核对受击框、朝向和弹道。地面怪跳起不当作飞行怪。该能力需要包含 `can_fly` 观察的新客户端桥。
 - 指定的技能无效或尚未学习时，管理器会拒绝请求。狩猎中魔力或弹药不足且没有可替代攻击时，机器人暂停出手和追怪，等条件恢复后再继续。
-- 管理器受理后命令立即返回 `status=accepted` 和 `request_id`。这只说明受理，不代表已经出手或完成。用 `pilot client status dev/NAME` 查看 `hunt` 中对应请求的实时阶段和原因；等待回执超时时先核对状态，不要重复提交。
-- `pilot client status dev/NAME` 返回 `stale_bridge_state` 时客户端原生采样过期，不能用缓存判断任务是否还在运行。采样恢复后，`observing/slow_updates` 表示调度仍在处理本轮但当前动作不明；`paused/progress_stale` 表示正在等新进度，`paused/executor_recheck` 表示移动和战斗正在重新确认，`stopped/executor_missing` 表示执行确认超时、该次狩猎已结束。用 `workbenches/workbench dev/NAME bridge status` 的 [host_profile](LUA_TICK_API.md#性能观测) 对照原版步进与脚本负载。
+- 用 `pilot job get JOB_ID` 查到 `job.status=accepted` 后，将 `job.huntRequestId` 与 `pilot client status dev/NAME` 的 `status.targets.hunt.requestId` 对照，再看 `phase`、`reason` 和 `attacks`。受理不代表已经出手或完成。等待回执超时时先核对状态，不要重复提交。
+- 现场查询失败或 `status.targets` 缺失时先核对原生采样是否过期，不能用缓存判断任务是否还在运行。采样恢复后，`observing/slow_updates` 表示调度仍在处理本轮但当前动作不明；`paused/progress_stale` 表示正在等新进度，`paused/executor_recheck` 表示移动和战斗正在重新确认，`stopped/executor_missing` 表示执行确认超时、该次狩猎已结束。用 `workbenches/workbench dev/NAME bridge status` 的 [host_profile](LUA_TICK_API.md#性能观测) 对照原版步进与脚本负载。
 - `tools/hunt-stats dev/NAME` 只读显示该工作台 Hunt 的[收益、时间分布、平台驻留与移动历史](HUNT_ANALYSIS.md)。无需启动协调器或 Web；按指标单独计算有效时间，不把角色总经验归因于击杀。
 - 移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
-- 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
-- `quick idle` 在投递前遇到过期的原生桥快照时，最多多等半秒读取新快照。仍须核实本次运行、角色与当前主控，不使用旧值，也不重发停令。持续过期时会报错，不能据此认为狩猎已停止。
-- `quick idle` 不退出客户端，也不启动新主控。交接中可投递停止请求，等回执确认放键。没有活动主控或待接替的交接，且已确认当前角色待命和放键时，返回 `status=idle, manager_running=false`。若没有执行会话但观察器未确认待命，返回 `idle_not_confirmed`，`details.reason=no_active_session`。
+- 用 `pilot client idle dev/NAME` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
+- `pilot client idle dev/NAME` 在投递前遇到过期的原生桥快照时，最多多等半秒读取新快照。仍须核实本次运行、角色与收件身份，不使用旧值，也不重发停令。持续过期时会报错，不能据此认为狩猎已停止。
+- `pilot client idle dev/NAME` 不退出客户端，也不启动新主控。交接中可投递停止请求，等回执确认放键。若主控未运行、没有待接替的交接，并已确认当前角色待命和放键，作业成功并标记 `job.noActiveManager=true`（底层回执 `status=idle, manager_running=false`）。若没有执行会话但观察器未确认待命，客户端返回 `idle_not_confirmed`，`details.reason=no_active_session`。
 
 如果只需前往指定地图或同图参照物，可单独使用快捷移动：
 
-- `quick move map MAP_ID`：按地图编号前往目标地图，不支持 `--avoid-damage`。
-- `quick move KIND TARGET [--avoid-damage [--skill-id ID]]`：按当前地图的 `npc|platform|player|portal` 前往目标，平台取中心，传送门按名称或序号取站位。途中可借同图门到达目标，不主动触发作为终点的门。默认只赶路。
-  - `player` 支持同图玩家姓名或已观察到的十进制角色编号，例如 `quick move player 123`；移动到解析时的位置，不持续跟随。换场后没有当前场景的参照物快照时拒绝请求。
-- `workbenches/workbench dev/NAME quick move platform 7 --avoid-damage`：在有平台 7 的地图上，尝试沿途少受伤。只在当前行走段顺势攻击前方的同台地面怪、压住下一跳落点的怪或处于射程内的飞行怪，不折返追怪、不等清场。自动选技同快捷战斗；加 `--skill-id 2001004` 则只尝试魔法弹。射程不符、没有可用攻击或需要跳跃、攀绳、过门时继续移动，之后再检查。这个偏好不保证无伤，也不自动喝药。开发服测试可在指定技能时另加 `--proximity-range N`，正常使用不需要。
+- `pilot move dev/NAME --map MAP_ID`：按地图编号前往目标地图，不支持 `avoidDamage=true`。
+- 从 `status.targets.options[]` 取 `kind` 和字符串 `target`，连同 `"action":"move"` 提交：按当前地图的 `npc|platform|player|portal` 前往目标，平台取中心，传送门按名称或序号取站位。途中可借同图门到达目标，不主动触发作为终点的门。默认只赶路。
+  - `player` 支持同图玩家姓名或已观察到的十进制角色编号，例如 `pilot action submit dev/NAME --json '{"action":"move","kind":"player","target":"123"}'`；移动到解析时的位置，不持续跟随。换场后没有当前场景的参照物快照时拒绝请求。
+- `pilot action submit dev/NAME --json '{"action":"move","kind":"platform","target":"7","avoidDamage":true}'`：在有平台 7 的地图上，尝试沿途少受伤。只在当前行走段顺势攻击前方的同台地面怪、压住下一跳落点的怪或处于射程内的飞行怪，不折返追怪、不等清场。自动选技同快捷战斗；加 `"skillId":2001004` 则只尝试魔法弹。射程不符、没有可用攻击或需要跳跃、攀绳、过门时继续移动，之后再检查。这个偏好不保证无伤，也不自动喝药。开发服测试可在指定技能时另加 `proximityRange`，正常使用不需要。
   - 自动选技时，足够长、没有近处威胁的同台平路也可用一次已验证的位移，可能消耗 13 MP。默认赶路和指定攻击技能时不用。往返耗时只供比较，到达后不会自行折返。
-- `pilot client status dev/NAME` 的 `escort` 仅表示当前移动请求的沿途战斗状态。`quick idle` 会停止二者；没有怪不算到达，移动完成也不表示沿途怪物都已清除。
+- `pilot client status dev/NAME` 的 `status.targets.escort` 仅表示当前移动请求的沿途战斗状态。`pilot client idle dev/NAME` 会停止二者；没有怪不算到达，移动完成也不表示沿途怪物都已清除。
 
-`quick combat [--mode area_continuous|area_single|objects] [--half-width N] [--half-height N] [--mob-ids LIST] [--target-map-id ID] [--object-ids LIST] [--skill-id ID] [--proximity-range N] [--hp-floor R]` 在当前角色附近区域发起独立战斗。
+独立战斗必须传 `mode`、`halfWidth`（16～2000）和 `halfHeight`（16～1000），例如：
 
-- 两种区域模式均支持上述主攻偏好，不得与指定实例 `--object-ids`、`objects` 模式或开发代理 `--proximity-range` 混用。`area_continuous` 在本轮选区中重新选同类，清空结束；`area_single` 只锁定一个匹配实例。需要清空后仍等下一批时使用 `quick hunt`。
-- 直接运行 `workbenches/workbench dev/NAME quick combat`：以提交时的位置固定选怪范围（左右各 200、上下各 120 像素），持续选怪。`area_single` 锁定一个对象，`objects` 只选 `--object-ids` 指定的对象。选区不是攻击距离；机器人会自行接近、拉开、换层和转身，实际出手前再核对技能几何和所需的弹道。
-- 省略 `--skill-id` 时，从当前职业已学、装备和射程已核验、MP 与弹药足够的单体技能中，按当前等级的攻击系数择优，同分优先低消耗。仅无攻击技能且普攻范围已核验的新手使用普攻。`--skill-id 4001344` 单独指定即只用双飞斩，不会在缺蓝时改用普攻。`--skill-id` 与 `--proximity-range` 同时传入才走开发服测试代理。
+```bash
+pilot action submit dev/NAME --json '{"action":"combat","mode":"area_continuous","halfWidth":200,"halfHeight":120}'
+```
+
+- 两种区域模式均支持上述主攻偏好，不得与指定实例 `objectIds`、`objects` 模式或开发代理 `proximityRange` 混用。`area_continuous` 在本轮选区中重新选同类，清空结束；`area_single` 只锁定一个匹配实例。需要清空后仍等下一批时使用 `hunt`。
+- 上例以提交时的位置固定选怪范围（左右各 200、上下各 120 像素），持续选怪。`area_single` 锁定一个对象，`objects` 只选 `objectIds`（英文逗号分隔的字符串）指定的对象。选区不是攻击距离；机器人会自行接近、拉开、换层和转身，实际出手前再核对技能几何和所需的弹道。
+- 省略 `skillId` 时，从当前职业已学、装备和射程已核验、MP 与弹药足够的单体技能中，按当前等级的攻击系数择优，同分优先低消耗。仅无攻击技能且普攻范围已核验的新手使用普攻。`"skillId":4001344` 单独指定即只用双飞斩，不会在缺蓝时改用普攻。`skillId` 与 `proximityRange` 同时传入才走开发服测试代理。
 - 技能名和当前等级的耗蓝、攻击系数及弹药数来自当前客户端的只读 IMG。等级数据缺失时返回 `skill_resource_unavailable`，请核对资源目录和原生桥版本；仅名称缺失时用技能 ID 显示。无需生成技能表。
-- `--hp-floor 0.3` 表示生命值不高于 30% 时停止。长时间没有走位或出手进展会停止并说明原因，可随时用 `quick idle` 中断。`pilot client status dev/NAME` 可看自动选择、不可用原因和正在执行的战斗阶段；请求攻击不等于命中，目标离开可见列表不等于击杀。
+- `"hpFloor":0.3` 表示生命值不高于 30% 时停止。长时间没有走位或出手进展会停止并说明原因，可随时用 `pilot client idle dev/NAME` 中断。`pilot client status dev/NAME` 可看自动选择、不可用原因和正在执行的战斗阶段；请求攻击不等于命中，目标离开可见列表不等于击杀。
 
 ## 有限批次
 

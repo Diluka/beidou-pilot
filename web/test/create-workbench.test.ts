@@ -59,7 +59,7 @@ test("创建仅绑定已有角色，初始化邮箱和脚本目录，不启动�
   assert.deepEqual(config(directory), {
     account: { username: binding.username, password: binding.password, character_id: 42 }, bot: { management: [] },
   });
-  for (const child of ["scripts", "bot/queue/done", "bot/queue/rejected", "bot/maps"]) {
+  for (const child of ["scripts", "bot/queue/done", "bot/queue/rejected", "bot/queue/move-results", "bot/maps"]) {
     assert.ok(statSync(path.join(directory, child)).isDirectory());
   }
   assert.equal(existsSync(path.join(directory, "runtime")), false);
@@ -178,7 +178,9 @@ test("工作台维护需要登录、同源和精确删除确认；与该角色�
   assert.equal((await request(repair)).status, 200);
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(readFileSync(file), before);
-  for (const child of ["bot/maps", "bot/queue/done", "bot/queue/rejected"]) assert.ok(statSync(path.join(directory, child)).isDirectory());
+  for (const child of ["bot/maps", "bot/queue/done", "bot/queue/rejected", "bot/queue/move-results"]) {
+    assert.ok(statSync(path.join(directory, child)).isDirectory());
+  }
   const archived = await (await request(archive)).json();
   assert.equal(archived.ok, true);
   assert.equal(archived.action, "archive");

@@ -38,7 +38,7 @@ pilot client snapshot dev/NAME
 
 入图需同时确认新鲜状态中的阶段、角色名称、频道、地图和位置，原生 `instance_id/run_id` 须属于本次运行。用 `source_revision` 核对版本。容器运行、认证成功和角色选择成功是前置条件。需要底层诊断时用 `workbenches/workbench dev/NAME` 加 `doctor`、`bridge status`、`capabilities` 等子命令。
 
-日常移动可用 `pilot move dev/NAME --map 101000000`，按作业编号核对进度，再看 `snapshot` 实际地图和位置。`accepted` 不等于到达。要停止该作业，核对 `canCancel=true` 后用 `pilot job cancel JOB_ID`，分别查询返回的停止作业和原作业。目标已变或旧客户端不支持定向停止时，不改用无条件停手。只有明确要求停止当前目标时才用 `pilot client idle dev/NAME`。超时、中断或结果不明，先查 `pilot job list dev/NAME`、已知编号和现场，不重放或回退到宿主。详见 [pilot 操作与作业](CLI.md#pilot-操作与作业)。
+命令行控制 Bot 只走 Web MCP，需本次运行的客户端镜像支持结构化服务。日常移动可用 `pilot move dev/NAME --map 101000000`，按作业编号核对进度，再看 `snapshot` 实际地图和位置。`accepted` 不等于到达。要停止该作业，核对 `canCancel=true` 后用 `pilot job cancel JOB_ID`，分别查询返回的停止作业和原作业。目标已变或旧客户端不支持定向停止时，不改用无条件停手。只有明确要求停止当前目标时才用 `pilot client idle dev/NAME`。超时、中断或结果不明，先查 `pilot job list dev/NAME`、已知编号和现场，不重放或回退到宿主。详见 [pilot 操作与作业](CLI.md#pilot-操作与作业)。
 
 ## 观察、选择能力并核对结果
 
@@ -55,7 +55,7 @@ workbenches/workbench dev/NAME script status
 
 按真实位置判断移动，按经验/等级判断成长，按库存和 HP/MP 判断恢复，按槽位变化判断换装。受理、输入派发、脚本完成与放键分别核对；命中、拾取或任务完成另行验证。结果不明时不重放消费、交易、奖励或加点。常驻角色按养成计划行动；开发样本按目标条件准备和核对。
 
-角色持续动作写在 tick Lua 文件或目录脚本包里，入口声明 `main(context)`。`script describe/run/start` 从本角色的 `/work/scripts` 解析相对路径，例如 `script run control-tick.lua --seconds 20`；内置示例使用明确的容器绝对路径。显式指定路径时，长时运行须显式 `--continuous`；无路径的 `script start` 用于启动或复用镜像中的常驻主控。维护示例前读 [shared/scripts/AGENTS.md](../shared/scripts/AGENTS.md)，写脚本查 [Tick Lua API](LUA_TICK_API.md)。
+角色持续动作写在 tick Lua 文件或目录脚本包里，入口声明 `main(context)`。`script describe/run/start` 从本角色的 `/work/scripts` 解析相对路径，例如 `script run control-tick.lua --seconds 20`；内置示例使用明确的容器绝对路径。自备脚本必须指定路径，长时运行加 `--continuous`。手动启动或复用主控用 `pilot action submit dev/NAME --json '{"action":"bot-start"}'`，再按 `job.id` 查询作业并核对 `status.bot.ready`。维护示例前读 [shared/scripts/AGENTS.md](../shared/scripts/AGENTS.md)，写脚本查 [Tick Lua API](LUA_TICK_API.md)。
 
 同层移动、单根绳梯和门户都有场景前提。缺能力或静态资料时按实际错误与[缺口索引](CLIENT_LIMITATIONS.md)处理，未知事实保留原样。
 

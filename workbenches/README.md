@@ -62,8 +62,10 @@ bot:
 
 - `account.username`、可选的 `account.password` 用文本，纯数字等请加引号。密码省略时只在运行快照补默认值。按世界 0、第 1 频道登录；建角成功后核对本次账号并写入 `account.character_id`。切换账号或角色前先停机。不要提交或分享账号、运行快照、备份和原始日志。
 - **主控入图常驻，不设总开关。** 新建默认空授权。省略 `bot`、省略 `management` 或写 `management: []` 均保持待命。只授权列表中的[托管模块](../bot/README.md#按角色设置托管)，开启 `sp` 或 `advance` 必须提供对应的四转目标。Web 保存仅替换 `bot`，会重排 YAML，不保留注释。
-- 保存后由容器更新 `bot/management.state`，它是无凭据的运行数据，不能手工维护。以主控心跳确认生效，已提交的交易仍先核对。文件无效或与本次账号不符时撤销本轮授权，修复后重新核对。若权限同步进程退出，客户端停止，避免按旧权限继续操作；检查运行目录 `management.log`，修复后重新启动。清包和购装规则由程序管理；保留[交易保护记录](../tools/BOT_SUPPLY.md)，不把预算、物品或商店写入配置。
+- 保存后由客户端服务更新 `bot/management.state`，它是无凭据的运行数据，不需要手工维护。以主控心跳确认生效，已提交的交易仍先核对。文件无效或与本次账号不符时撤销本轮授权，修复后重新核对。若客户端服务退出，客户端停止，避免按旧权限继续操作；检查运行目录 `client-service.log`，修复后重新启动。清包和购装规则由程序管理；保留[交易保护记录](../tools/BOT_SUPPLY.md)，不把预算、物品或商店写入配置。
 - 启动使用本地 `main`、90 秒超时和本角色 `cache/`；单次选版使用 `--ref`，桥工件按提交获取或显式 `--skip-ci` 复用兼容缓存。详见 [CLI](../docs/CLI.md)。
+
+工作台命令用于生命周期、首次登录、诊断和自备脚本。控制 Bot 请按 [pilot 操作与作业](../docs/CLI.md#pilot-操作与作业)连接 Web MCP，用 `pilot client status dev/NAME` 核对本次运行。结构化动作要求新版客户端服务，更新 Web 后仍需重建旧客户端。
 
 ```bash
 workbenches/workbench list                  # 或 list live / list dev
@@ -86,7 +88,7 @@ workbenches/cleanup-runtime --apply dev           # 删除开发角色历史，�
 
 角色目录挂载到 `/work`。`script describe/run/start` 的相对名都从该角色的 `/work/scripts/` 解析，目录包从自身 `main.lua` 加载；不存在就报错，不回退到其他角色或镜像同名示例。`scripts/bot/` 是保留目录，不能运行其中的脚本。镜像里的示例须显式指定容器绝对路径。
 
-`open` 确认入图后自动准备邮箱并启动或复用镜像中的唯一主控。`quick idle` 停止目标并放键，不停主控。常驻主控失败或被取消后，监督进程核对原角色、会话、放键和交接状态，安全时恢复待命，不重放旧动作。启动结果不明时保留客户端，用 `script status` 核对，不重复提交。`close` 退出客户端。
+`open` 确认入图后自动准备邮箱并启动或复用镜像中的唯一主控。`pilot client idle dev/NAME` 停止目标并放键，不停主控。常驻主控失败或被取消后，监督进程核对原角色、会话、放键和交接状态，安全时恢复待命，不重放旧动作。启动结果不明时保留客户端，用 `script status` 核对，不重复提交。需要显式恢复或复用时通过 `pilot action submit dev/NAME --json '{"action":"bot-start"}'` 委派，不能直接运行镜像 Bot 包。`close` 退出客户端。
 
 `rebuild --ref REF` 准备成功后才正常关闭旧实例并新建；本地 ref 不会自动 fetch。`logs` 读取当前容器或最近一次归档日志，`preview` 从 `DISPLAY=:97` 输出一张缩放后的 PNG，不保存截图文件也不发送输入。Web 控制台专用的 `remote` 以固定参数进入所属容器并输出单次 RFB 标准流；它不接受额外参数，不启动网络监听，由认证网关持有每角色租约。
 

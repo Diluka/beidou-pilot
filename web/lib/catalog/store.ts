@@ -1,17 +1,10 @@
-import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { WorkbenchEnvironment } from "../contracts.ts";
 import { repositoryRoot } from "../processes.ts";
-import { workbenchBindings } from "../workbench-config.ts";
+import type { Binding } from "../workbench-config.ts";
 import type { CatalogRow } from "./types.ts";
-
-interface Binding {
-  directory: string;
-  identity: string;
-  version: string;
-  characterId: number | null;
-}
 
 export interface StoredEntry {
   binding: Binding | null;
@@ -24,37 +17,6 @@ export interface StoredEntry {
 // (archive and recreate) or another character changes the profile identity.
 export function sameBinding(a: Binding | null | undefined, b: Binding | null | undefined) {
   return !!a && !!b && a.directory === b.directory && a.identity === b.identity && a.characterId === b.characterId;
-}
-
-function metadata(directory: string) {
-  const dir = lstatSync(/* turbopackIgnore: true */ directory, { throwIfNoEntry: false });
-  if (!dir?.isDirectory() || realpathSync(/* turbopackIgnore: true */ directory) !== directory) return;
-  const file = lstatSync(path.join(directory, "config.yml"), { throwIfNoEntry: false, bigint: true });
-  if (!file?.isFile() || file.nlink !== BigInt(1)) return;
-  return { directory, identity: `${dir.dev}:${dir.ino}:${dir.birthtimeMs}`, version: `${file.ino}:${file.ctimeNs}:${file.mtimeNs}` };
-}
-
-// Keep the version alongside the public CID (including null for invalid/unbound
-// files) so unchanged roles never start Python, even across collector restarts.
-export async function readBindings(requests: { directory: string; previous?: Binding | null }[]) {
-  const result = new Map<string, Binding>();
-  const changed = requests.flatMap(({ directory, previous }) => {
-    const current = metadata(directory);
-    if (!current) return [];
-    if (previous?.directory === directory && previous.identity === current.identity && previous.version === current.version) {
-      result.set(directory, previous);
-      return [];
-    }
-    return [current];
-  });
-  const ids = await workbenchBindings(changed.map(item => item.directory));
-  changed.forEach((item, index) => {
-    const after = metadata(item.directory);
-    if (after?.identity === item.identity && after.version === item.version) {
-      result.set(item.directory, { ...item, characterId: ids[index] });
-    }
-  });
-  return result;
 }
 
 function catalogPath(environment: WorkbenchEnvironment) {

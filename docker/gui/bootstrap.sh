@@ -20,8 +20,8 @@ desktop_pids=()
 cleanup() {
   status=$?
   trap - EXIT TERM INT
-  if [ -n "${quest_supervisor_pid:-}" ] && kill -0 "$quest_supervisor_pid" 2>/dev/null; then
-    kill "$quest_supervisor_pid"
+  if [ -n "${client_service_pid:-}" ] && kill -0 "$client_service_pid" 2>/dev/null; then
+    kill "$client_service_pid"
   fi
   if [ -n "${supply_supervisor_pid:-}" ] && kill -0 "$supply_supervisor_pid" 2>/dev/null; then
     kill "$supply_supervisor_pid"
@@ -55,21 +55,13 @@ desktop_pids+=("$wm_pid")
 wineboot -u >>"$run_dir/wine.log" 2>&1
 wine regedit /S /opt/beidou/chinese-fontlink.reg >>"$run_dir/wine.log" 2>&1
 # 第一份授权必须在任何消费者启动前就绪。交接期间也要继续同步权限。
-python3 -m beidou_pilot.management_sync --once
-python3 -m beidou_pilot.management_sync >>"$run_dir/management.log" 2>&1 &
-management_pid=$!
-desktop_pids+=("$management_pid")
-python3 -m beidou_pilot.quest_supervisor >>"$run_dir/quest-supervisor.log" 2>&1 &
-quest_supervisor_pid=$!
-desktop_pids+=("$quest_supervisor_pid")
+python3 -m beidou_pilot.management_sync
+python3 -m beidou_pilot.client_service >>"$run_dir/client-service.log" 2>&1 &
+client_service_pid=$!
+desktop_pids+=("$client_service_pid")
 python3 -m beidou_pilot.supply_supervisor >>"$run_dir/supply-supervisor.log" 2>&1 &
 supply_supervisor_pid=$!
 desktop_pids+=("$supply_supervisor_pid")
-if [ "${BEIDOU_WORKBENCH_ENV:-}" = dev ] || [ "${BEIDOU_WORKBENCH_ENV:-}" = live ]; then
-  python3 -m beidou_pilot.agent_routes >>"$run_dir/agent-routes.log" 2>&1 &
-  routes_pid=$!
-  desktop_pids+=("$routes_pid")
-fi
 
 cd "$CLIENT_ROOT/client"
 /opt/VirtualGL/bin/vglrun -d egl wine explorer /desktop=beidou,1920x1080 BeiDou.exe >>"$run_dir/wine.log" 2>&1 &
@@ -85,11 +77,9 @@ while true; do
     exit 0
   fi
   # 对多个 PID 一起执行 kill -0，任一存活就可能返回成功。授权同步停止时不能继续使用旧授权。
-  kill -0 "$management_pid"
-  kill -0 "$quest_supervisor_pid"
+  kill -0 "$client_service_pid"
   kill -0 "$supply_supervisor_pid"
   kill -0 "$xvfb_pid"
   kill -0 "$wm_pid"
-  if [ -n "${routes_pid:-}" ]; then kill -0 "$routes_pid"; fi
   sleep 0.2
 done

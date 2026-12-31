@@ -31,10 +31,7 @@ test("队伍作业保留所选场景和队伍代次，只有邀请携带目标�
     const body = { action, ...context, ...(verb === "invite" ? { targetId: 24 } : {}) };
     const plan = actionSteps(parseRole("dev", "probe"), parseActionRequest(body));
     assert.equal(plan.steps.length, 1);
-    assert.equal(plan.steps[0].quickReceipt, true);
-    assert.deepEqual(plan.steps[0].arguments, ["dev/probe", "quick", "party", verb,
-      "--scene-generation", "3", "--party-generation", "4",
-      ...(verb === "invite" ? ["--target-id", "24"] : [])]);
+    assert.partialDeepStrictEqual(plan.steps[0], { role: { id: "dev/probe" }, request: body });
     for (const change of [{ name: "夏" }, { partyGeneration: undefined },
       { sceneGeneration: 0 }, { sceneGeneration: 1.5 }, { partyGeneration: Number.MAX_SAFE_INTEGER + 1 }]) {
       assert.throws(() => parseActionRequest({ ...body, ...change }));

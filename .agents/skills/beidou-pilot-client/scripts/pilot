@@ -1,181 +1,179 @@
-#!/usr/bin/env python3
-"""通过 Web MCP 查询工作台、委派客户端动作并核对作业。"""
+#!/usr/bin/env node
+'use strict';
 
-import argparse
-import json
-import os
-import re
-import subprocess
-import sys
-from pathlib import Path
+const { spawnSync } = require('node:child_process');
+const { existsSync, readFileSync } = require('node:fs');
+const { dirname, join, resolve } = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { parseArgs } = require('node:util');
 
-SKILL = Path(__file__).resolve().parents[1]
-ROOT = SKILL.parents[2]
-VIEWS = ("status", "snapshot", "party", "quests")
+const skill = dirname(__dirname);
+const root = resolve(skill, '../../..');
+const views = ['status', 'snapshot', 'party', 'quests'];
+const filters = {
+  job: 'job', 'min-level': 'minLevel', 'max-level': 'maxLevel', skill: 'skillId',
+  equipment: 'equipmentId', limit: 'limit', offset: 'offset',
+};
+const usage = [
+  `workbench search --env dev|live ${Object.keys(filters).map(key => `[--${key} N]`).join(' ')}`,
+  'workbench get ENV/NAME',
+  ...views.map(view => `client ${view} ENV/NAME`),
+  'client open ENV/NAME [--ref REF] [--skip-ci] [--reuse-image]',
+  'client build ENV/NAME [--ref REF] [--skip-ci]',
+  'client rebuild ENV/NAME [--ref REF] [--skip-ci] [--reuse-image]',
+  'client close ENV/NAME', 'client idle ENV/NAME',
+  'action submit ENV/NAME --json REQUEST', 'move ENV/NAME --map MAP_ID',
+  'job list ENV/NAME', 'job get JOB_ID', 'job cancel JOB_ID',
+];
 
-# MCPorter CLI may retry a missing tool under a corrected name, even the same name.
-# Use the runtime directly and resolve the package from the selected web checkout.
-CALL = """
-import { createRuntime } from 'mcporter';
-import { readFileSync } from 'node:fs';
-const { configPath, toolName, args } = JSON.parse(readFileSync(0, 'utf8'));
-const runtime = await createRuntime({ configPath });
-try {
-  const result = await runtime.callTool('beidou', toolName, { args, timeoutMs: 30000, disableOAuth: true });
-  if (result.isError) {
-    const code = result.structuredContent?.error?.code ?? 'invalid_request';
-    console.log(JSON.stringify({ ok: false, error: { code } }));
-  } else {
-    console.log(JSON.stringify(result.structuredContent));
-  }
-} finally {
-  await runtime.close();
+function invalid() {
+  console.error('参数无效，请查看相应命令的 --help 和 docs/CLI.md。');
+  process.exit(2);
 }
-"""
 
+function query(argv) {
+  const [resource, action] = argv;
+  const depth = resource === 'move' ? 1 : 2;
+  const help = argv.findIndex(arg => arg === '--help' || arg === '-h');
+  if (help >= 0) {
+    const prefix = argv.slice(0, Math.min(help, depth)).join(' ');
+    const lines = usage.filter(line => !prefix || line.startsWith(prefix + ' '));
+    if (!lines.length) invalid();
+    console.log('通过 Web MCP 查询工作台、委派客户端动作并核对作业。');
+    for (const line of lines) console.log(`  pilot ${line}`);
+    process.exit(0);
+  }
+  const command = argv.slice(0, depth).join(' ');
+  const text = { type: 'string' };
+  const flag = { type: 'boolean' };
+  const options = {};
+  if (command === 'workbench search') {
+    options.env = text;
+    for (const key of Object.keys(filters)) options[key] = text;
+  } else if (command === 'move') options.map = text;
+  else if (command === 'action submit') options.json = text;
+  else if (resource === 'client' && ['open', 'build', 'rebuild'].includes(action)) {
+    options.ref = text;
+    options['skip-ci'] = flag;
+    if (action !== 'build') options['reuse-image'] = flag;
+  }
+  const args = argv.slice(depth);
+  const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
+  if (command === 'workbench search') {
+    if (positionals.length || !['dev', 'live'].includes(values.env)) invalid();
+    const search = { environment: values.env };
+    for (const [key, field] of Object.entries(filters)) {
+      if (values[key] === undefined) continue;
+      if (!/^[+-]?\d+$/.test(values[key]) || !Number.isSafeInteger(Number(values[key]))) invalid();
+      search[field] = Number(values[key]);
+    }
+    return ['search_workbenches', search, 'items'];
+  }
+  if (positionals.length !== 1) invalid();
+  const [role] = positionals;
+  if (command === 'workbench get') {
+    const [environment, name, extra] = role.split('/');
+    if (!['dev', 'live'].includes(environment) || !name?.trim() || extra !== undefined) invalid();
+    return ['search_workbenches', { environment, name }, 'items'];
+  }
+  if (command === 'job get' || command === 'job cancel') {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(role)) invalid();
+    return [`${action}_workbench_job`, { id: role }, 'job'];
+  }
+  if (!/^(dev|live)\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(role)) invalid();
+  if (command === 'job list') return ['list_workbench_jobs', { role }, 'jobs'];
+  if (resource === 'client' && views.includes(action)) return ['get_workbench_status', { role, view: action }, action];
+  let request;
+  if (command === 'move' && values.map !== undefined) {
+    request = { action: 'move', kind: 'map', target: values.map };
+  } else if (command === 'action submit') {
+    request = JSON.parse(values.json, (_, value) => {
+      if (typeof value === 'number' && !Number.isFinite(value)) invalid();
+      return value;
+    });
+    if (typeof request?.action !== 'string') invalid();
+  } else if (resource === 'client' && ['open', 'build', 'rebuild', 'idle', 'close'].includes(action)) {
+    request = { action, ref: values.ref, skipCi: values['skip-ci'], reuseImage: values['reuse-image'] };
+  } else invalid();
+  return ['submit_workbench_action', { role, request }, 'job'];
+}
 
-class Parser(argparse.ArgumentParser):
-    def error(self, message):
-        # argparse includes rejected values (possibly private JSON) in its diagnostics.
-        self.exit(2, "参数无效，请查看相应命令的 --help 和 docs/CLI.md。\n")
+const stderr = process.stderr.write.bind(process.stderr);
+const stdout = process.stdout.write.bind(process.stdout);
+function fail(error, message) {
+  stderr(JSON.stringify({ ok: false, error, message }) + '\n');
+  process.exit(1);
+}
 
+async function main() {
+  let queryArgs;
+  try {
+    queryArgs = query(process.argv.slice(2));
+  } catch (error) {
+    // Parser diagnostics can include private request JSON.
+    if (error instanceof SyntaxError || error.code?.startsWith('ERR_PARSE_ARGS_')) invalid();
+    throw error;
+  }
+  const [tool, args, field] = queryArgs;
+  const recovery = ['submit_workbench_action', 'cancel_workbench_job'].includes(tool)
+    ? '；操作结果未知，请先查 pilot job list ENV/NAME 和已知的 job get，勿重放或改走宿主' : '';
+  const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: root, encoding: 'utf8' });
+  const mainRoot = git.status === 0 ? dirname(git.stdout.trim()) : root;
+  const web = join(existsSync(join(root, 'web/node_modules/mcporter')) ? root : mainRoot, 'web');
+  const env = process.env;
+  let token = env.BEIDOU_WEB_TOKEN?.trim();
+  if (env.BEIDOU_WEB_TOKEN_FILE || !token) {
+    try {
+      const file = env.BEIDOU_WEB_TOKEN_FILE || join(mainRoot, 'private/workbenches/web/token');
+      token = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file)).trim();
+    } catch {
+      fail('token_unavailable', '无法读取 Web 控制台令牌，请核对 BEIDOU_WEB_TOKEN_FILE');
+    }
+  }
+  if (!token || token.includes('\0')) fail('token_invalid', 'Web 控制台令牌为空或无效');
+  env.BEIDOU_WEB_TOKEN = token;
+  env.BEIDOU_WEB_MCP_URL ??= `http://127.0.0.1:${env.BEIDOU_WEB_PORT ?? '3000'}/api/mcp`;
+  if (!existsSync(join(web, 'node_modules/mcporter'))) {
+    fail('mcporter_unavailable', '无法执行 MCPorter，请在 web 下运行 corepack pnpm install --frozen-lockfile');
+  }
 
-def query_args():
-    parser = Parser(description=__doc__)
-    resources = parser.add_subparsers(dest="resource", required=True)
-    commands = resources.add_parser("workbench").add_subparsers(required=True)
-    search = commands.add_parser("search", allow_abbrev=False, argument_default=argparse.SUPPRESS)
-    search.add_argument("--env", dest="environment", choices=["dev", "live"], required=True)
-    search.add_argument("--job", type=int)
-    search.add_argument("--min-level", dest="minLevel", type=int)
-    search.add_argument("--max-level", dest="maxLevel", type=int)
-    search.add_argument("--skill", dest="skillId", type=int)
-    search.add_argument("--equipment", dest="equipmentId", type=int)
-    search.add_argument("--limit", type=int)
-    search.add_argument("--offset", type=int)
-    commands.add_parser("get").add_argument("target", metavar="ENV/NAME")
-    client = resources.add_parser("client").add_subparsers(dest="action", required=True)
-    for name in (*VIEWS, "open", "build", "rebuild", "close", "idle"):
-        cmd = client.add_parser(name, allow_abbrev=False, argument_default=argparse.SUPPRESS)
-        cmd.add_argument("role", metavar="ENV/NAME")
-        if name in ("open", "build", "rebuild"):
-            cmd.add_argument("--ref")
-            cmd.add_argument("--skip-ci", dest="skipCi", action="store_true")
-            if name != "build":
-                cmd.add_argument("--reuse-image", dest="reuseImage", action="store_true")
-    submit = resources.add_parser("action").add_subparsers(required=True).add_parser("submit", allow_abbrev=False)
-    submit.add_argument("role", metavar="ENV/NAME")
-    submit.add_argument("--json", required=True, type=json.loads, metavar="REQUEST")
-    move = resources.add_parser("move", allow_abbrev=False)
-    move.add_argument("role", metavar="ENV/NAME")
-    move.add_argument("--map", required=True, metavar="MAP_ID")
-    jobs = resources.add_parser("job").add_subparsers(dest="operation", required=True)
-    jobs.add_parser("list").add_argument("role", metavar="ENV/NAME")
-    for name in ("get", "cancel"):
-        jobs.add_parser(name).add_argument("id", metavar="JOB_ID")
+  // Only pilot may emit output: even runtime initialization and close can log private responses.
+  process.stderr.write = process.stdout.write = () => true;
+  const unavailable = () => fail('mcp_unavailable', '调用失败，请核对 MCPorter 安装、Web MCP 地址、令牌和参数' + recovery);
+  process.on('uncaughtException', unavailable);
+  process.on('SIGINT', () => fail('mcp_interrupted', 'Web MCP 等待中断' + recovery));
+  setTimeout(() => fail('mcp_timeout', 'Web MCP 调用超时' + recovery), 35000);
+  try {
+    process.chdir(web);
+    const pkg = join(web, 'node_modules/mcporter');
+    const { createRuntime } = await import(pathToFileURL(require.resolve(pkg)));
+    const runtime = await createRuntime({ configPath: join(skill, 'mcporter.json') });
+    let result;
+    try {
+      // Use the runtime once: the MCPorter CLI can retry a missing tool under a corrected name.
+      result = await runtime.callTool('beidou', tool, { args, timeoutMs: 30000, disableOAuth: true });
+    } finally {
+      await runtime.close();
+    }
+    const data = result.structuredContent;
+    if (result.isError || data?.ok === false) {
+      const code = data?.error?.code ?? (result.isError ? 'invalid_request' : null);
+      if (typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) && !code.includes(token)) {
+        if (code === 'internal_error') fail(code, 'Web MCP 内部错误' + recovery);
+        fail(code, 'Web MCP 拒绝请求，请按错误码核对参数和当前状态');
+      }
+    }
+    if (!result.isError && data === undefined) fail('invalid_response', 'Web MCP 未返回有效 JSON' + recovery);
+    const value = data?.[field];
+    const list = field === 'items' || field === 'jobs';
+    if (result.isError || data?.ok !== true || !value || typeof value !== 'object' || Array.isArray(value) !== list) {
+      fail('query_failed', '未取得预期结果，请核对 Web MCP 版本、认证和参数' + recovery);
+    }
+    if (field === 'job' && !value.id) fail('invalid_response', '缺少作业编号' + recovery);
+    stdout(JSON.stringify(data) + '\n', () => process.exit(0));
+  } catch {
+    unavailable();
+  }
+}
 
-    args = vars(parser.parse_args())
-    resource = args.pop("resource")
-    if resource == "workbench":
-        if "target" in args:
-            environment, _, name = args["target"].partition("/")
-            if environment not in ("dev", "live") or not name.strip() or "/" in name:
-                parser.error("invalid target")
-            args = {"environment": environment, "name": name}
-        return "search_workbenches", args, "items"
-    if "id" in args:
-        operation = args.pop("operation")
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args["id"]):
-            parser.error("invalid job id")
-        return f"{operation}_workbench_job", args, "job"
-    role = args.pop("role")
-    if not re.fullmatch(r"(?:dev|live)/[A-Za-z0-9][A-Za-z0-9_.-]*", role):
-        parser.error("invalid role")
-    if resource == "job":
-        return "list_workbench_jobs", {"role": role}, "jobs"
-    if resource == "client" and args["action"] in VIEWS:
-        view = args["action"]
-        return "get_workbench_status", {"role": role, "view": view}, view
-    if resource == "move":
-        args = {"action": "move", "kind": "map", "target": args["map"]}
-    elif resource == "action":
-        args = args["json"]
-        if not isinstance(args, dict) or not isinstance(args.get("action"), str):
-            parser.error("invalid action")
-    return "submit_workbench_action", {"role": role, "request": args}, "job"
-
-
-def fail(code, message):
-    print(json.dumps({"ok": False, "error": code, "message": message}, ensure_ascii=False), file=sys.stderr)
-    sys.exit(1)
-
-
-def main():
-    tool, args, field = query_args()
-    recovery = ""
-    if tool in ("submit_workbench_action", "cancel_workbench_job"):
-        recovery = "；操作结果未知，请先查 pilot job list ENV/NAME 和已知的 job get，勿重放或改走宿主"
-    payload = {"configPath": str(SKILL / "mcporter.json"), "toolName": tool, "args": args}
-    try:
-        encoded = json.dumps(payload, allow_nan=False).encode()
-    except ValueError:
-        Parser().error("invalid JSON number")
-    env = os.environ.copy()
-    git = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=ROOT, capture_output=True, text=True
-    )
-    main_root = Path(git.stdout.strip()).parent if not git.returncode else ROOT
-    web = (ROOT if (ROOT / "web/node_modules/mcporter").is_dir() else main_root) / "web"
-    path = env.get("BEIDOU_WEB_TOKEN_FILE")
-    token = env.get("BEIDOU_WEB_TOKEN", "").strip()
-    if path or not token:
-        try:
-            token = (
-                (Path(path) if path else main_root / "private/workbenches/web/token")
-                .read_text(encoding="utf-8")
-                .strip()
-            )
-        except (OSError, UnicodeError):
-            fail("token_unavailable", "无法读取 Web 控制台令牌，请核对 BEIDOU_WEB_TOKEN_FILE")
-    if not token or "\0" in token:
-        fail("token_invalid", "Web 控制台令牌为空或无效")
-    env["BEIDOU_WEB_TOKEN"] = token
-    env.setdefault("BEIDOU_WEB_MCP_URL", f"http://127.0.0.1:{env.get('BEIDOU_WEB_PORT', '3000')}/api/mcp")
-    try:
-        result = subprocess.run(
-            ["node", "--input-type=module", "--eval", CALL],
-            cwd=web,
-            env=env,
-            input=encoded,
-            capture_output=True,
-            timeout=35,
-        )
-    except OSError:
-        fail("mcporter_unavailable", "无法执行 MCPorter，请在 web 下运行 corepack pnpm install --frozen-lockfile")
-    except KeyboardInterrupt:
-        fail("mcp_interrupted", "Web MCP 等待中断" + recovery)
-    except subprocess.TimeoutExpired:
-        fail("mcp_timeout", "Web MCP 调用超时" + recovery)
-    # MCPorter diagnostics can contain private server responses. Never forward them.
-    if result.returncode:
-        fail("mcp_unavailable", "调用失败，请核对 MCPorter 安装、Web MCP 地址、令牌和参数" + recovery)
-    try:
-        data = json.loads(result.stdout)
-    except ValueError:
-        fail("invalid_response", "Web MCP 未返回有效 JSON" + recovery)
-    if isinstance(data, dict) and data.get("ok") is False and isinstance(data.get("error"), dict):
-        code = data["error"].get("code")
-        if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) and token not in code:
-            if code == "internal_error":
-                fail(code, "Web MCP 内部错误" + recovery)
-            fail(code, "Web MCP 拒绝请求，请按错误码核对参数和当前状态")
-    expected = list if field in ("items", "jobs") else dict
-    if not isinstance(data, dict) or data.get("ok") is not True or not isinstance(data.get(field), expected):
-        fail("query_failed", "未取得预期结果，请核对 Web MCP 版本、认证和参数" + recovery)
-    if field == "job" and not data[field].get("id"):
-        fail("invalid_response", "缺少作业编号" + recovery)
-    print(json.dumps(data, ensure_ascii=False))
-
-
-if __name__ == "__main__":
-    main()
+main();

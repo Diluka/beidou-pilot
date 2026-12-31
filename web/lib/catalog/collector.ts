@@ -4,7 +4,8 @@ import type { WorkbenchEnvironment, WorkbenchSummary } from "../contracts.ts";
 import { publication } from "../coop/bindings.ts";
 import { readDetails } from "./observe.ts";
 import { DETAIL_MS } from "./query.ts";
-import { loadSnapshot, readBindings, sameBinding, saveSnapshot, type StoredEntry } from "./store.ts";
+import { readBindings } from "../workbench-config.ts";
+import { loadSnapshot, sameBinding, saveSnapshot, type StoredEntry } from "./store.ts";
 
 const identity = z.object({ character_id: z.int32().positive(), world: z.int().nonnegative().default(0) });
 const registration = identity.extend({ container_id: z.string(), run_id: z.string().regex(/^[A-Za-z0-9][\w.-]*$/) });

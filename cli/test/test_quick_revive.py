@@ -13,7 +13,7 @@ class QuickReviveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             backend = MagicMock(root=Path(directory))
             with (
-                patch("beidou_pilot.cli.control", return_value=nullcontext()),
+                patch("beidou_pilot.control.control", return_value=nullcontext()),
                 patch("beidou_pilot.quick_revive.quick_observe", return_value=({"scripts": []}, {"hp": 0})),
                 patch("beidou_pilot.quick_revive.publish_quick_command") as publish,
                 patch("beidou_pilot.quick_revive.revive") as fallback,
@@ -39,7 +39,7 @@ class QuickReviveTests(unittest.TestCase):
 
             with (
                 patch.dict("os.environ", {"BEIDOU_BOT_ROOT": str(role / "bot")}),
-                patch("beidou_pilot.cli.control", return_value=nullcontext()),
+                patch("beidou_pilot.control.control", return_value=nullcontext()),
                 patch("beidou_pilot.quick_revive.quick_observe", return_value=(state, {"id": 22, "hp": 0})),
                 patch("beidou_pilot.quick_revive.publish_quick_command", side_effect=publish),
                 patch("beidou_pilot.quick_revive.revive") as fallback,
@@ -75,7 +75,7 @@ class QuickReviveTests(unittest.TestCase):
         (backend.root / "bot/management.state").write_text("manage_revive=1\n")
         state = {"instance_id": "instance-1", "run_id": "dev-run", "scripts": []}
         with (
-            patch("beidou_pilot.cli.control", return_value=nullcontext()),
+            patch("beidou_pilot.control.control", return_value=nullcontext()),
             patch("beidou_pilot.quick_revive.quick_observe", return_value=(state, {"id": 22, "hp": 0})),
             patch("beidou_pilot.quick_revive.publish_quick_command") as publish,
             patch("beidou_pilot.quick_revive.revive", return_value={"status": "revived"}) as fallback,
@@ -87,7 +87,7 @@ class QuickReviveTests(unittest.TestCase):
     def test_unknown_health_never_dispatches(self) -> None:
         backend = MagicMock(root=Path("not-used"))
         with (
-            patch("beidou_pilot.cli.control", return_value=nullcontext()),
+            patch("beidou_pilot.control.control", return_value=nullcontext()),
             patch("beidou_pilot.quick_revive.quick_observe", return_value=({}, {"id": 22})),
             patch("beidou_pilot.quick_revive.publish_quick_command") as publish,
             patch("beidou_pilot.quick_revive.revive") as fallback,

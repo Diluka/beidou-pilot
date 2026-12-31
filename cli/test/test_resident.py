@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from beidou_pilot import cli, resident
+from beidou_pilot import bot_start, resident
 from beidou_pilot.backend import Backend
 from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.errors import ClientError
@@ -22,11 +22,10 @@ class ResidentContract(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, **self.files.environment, BEIDOU_WORKBENCH_ENV="dev"))
         self.bot = self.root / "image/bot"
         write_agent_package(self.bot)
-        self.enterContext(patch.object(cli, "IMAGE_BOT_ROOT", self.bot))
+        self.enterContext(patch.object(bot_start, "IMAGE_BOT_ROOT", self.bot))
         self.enterContext(patch("beidou_pilot.supply_catalog.prepare", return_value=None))
         self.enterContext(patch("beidou_pilot.condition_catalog.prepare"))
         self.backend = Backend(self.root)
-        self.bridge = BridgeClient(self.root)
         self.state = self.files.state
         self.manager = bot_controller_script("a" * 32, str(self.bot))
         self.manager.update(status="failed", control_released=True)
@@ -60,7 +59,7 @@ class ResidentContract(unittest.TestCase):
 
         with (
             patch.object(BridgeClient, "_wait", side_effect=receive),
-            patch.object(cli, "launch_script", wraps=cli.launch_script) as launch,
+            patch.object(bot_start, "launch_script", wraps=bot_start.launch_script) as launch,
         ):
             supervisor.next_resident_check_ms = 0
             self.assertTrue(supervisor.poll_once())
@@ -78,10 +77,9 @@ class ResidentContract(unittest.TestCase):
         self.record.unlink()
         self.state.update(scripts=[], script=None)
         self.files.publish()
-        source, _ = cli.read_script_package(self.bot)
         with patch.object(BridgeClient, "_wait", side_effect=ClientError("bridge_timeout", "未知")) as wait:
             with self.assertRaises(ClientError) as error:
-                cli.start_default_bot(self.backend, self.bridge, source, {}, automatic=True)
+                bot_start.autostart_manager(self.backend)
             original = self.files.command()[6]
             self.assertEqual(error.exception.details["script_id"], original)
             (self.files.directory / "command.txt").unlink()
@@ -192,10 +190,42 @@ class ResidentContract(unittest.TestCase):
 
     def test_finite_manager_is_not_registered(self):
         self.record.unlink()
-        source, _ = cli.read_script_package(self.bot)
-        with patch.object(self.bridge, "_wait", side_effect=ClientError("bridge_timeout", "未知")):
+        with patch.object(BridgeClient, "_wait", side_effect=ClientError("bridge_timeout", "未知")):
             with self.assertRaises(ClientError) as error:
-                cli.start_default_bot(self.backend, self.bridge, source, {}, seconds=2)
+                bot_start.start_manager(self.backend, seconds=2)
         self.assertTrue(error.exception.details["script_submitted"])
         self.assertFalse(self.record.exists())
         self.assertFalse(resident.poll(self.root))
+
+    def test_service_finite_start_after_resident_failure_is_not_taken_over(self):
+        from beidou_pilot.client_service import respond
+
+        runtime = self.backend.runtime
+        envelope = {
+            "version": 1,
+            "environment": "dev",
+            "runId": runtime.run_id,
+            "image": runtime.image,
+            "containerId": runtime.container_id,
+            "characterId": runtime.character_id,
+            "request": {"action": "bot-start", "seconds": 2},
+        }
+
+        def receive(*args, **kwargs):
+            command = self.files.command()
+            self.assertEqual(command[4:6], ["script", "2000"])
+            (self.files.directory / "command.txt").unlink()
+            manager = bot_controller_script(command[6], str(self.bot))
+            _, workers = bot_session_scripts(str(self.bot))
+            self.state.update(script=manager, scripts=[self.manager, manager, *workers])
+            self.files.publish()
+            return self.state
+
+        with patch.object(BridgeClient, "_wait", side_effect=receive) as wait:
+            self.assertEqual(respond(self.backend, envelope, self.fail)["data"]["status"], "running")
+            self.assertFalse(resident.poll(self.root))
+            for script in self.state["scripts"][1:]:
+                script.update(status="cancelled", control_released=True)
+            self.files.publish()
+            self.assertFalse(resident.poll(self.root))
+            wait.assert_called_once()

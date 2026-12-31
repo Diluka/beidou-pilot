@@ -1,4 +1,5 @@
-import { loadSnapshot, readBindings, sameBinding } from "./store.ts";
+import { readBindings } from "../workbench-config.ts";
+import { loadSnapshot, sameBinding } from "./store.ts";
 import type { CatalogQuery, CatalogResult, CatalogRow } from "./types.ts";
 
 export class CatalogUnavailable extends Error {

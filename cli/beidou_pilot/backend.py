@@ -1,18 +1,36 @@
 """为命令层提供固定客户端根目录和受控引擎执行边界。"""
 
+import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
-from typing import cast
+from typing import Iterator, cast
 import uuid
 
 from .engines.desktop import DesktopActions
+from .engines.inventory import query_inventory, read_inventory
+from .engines.observe import read_observation
+from .engines.quests import parse_quest_ids, read_quests
+from .engines.stage import parse_open_deadline, read_stage
+from .engines.ui import read_ui
 from .errors import ClientError, JsonObject
 from .instances import InstancePaths
+from .observations import NativeObserver, project_geometry
 from .runtime import load_runtime
+
+
+_READS_WITH_OPTIONS = {"stage", "inventory", "quests"}
+_GEOMETRY_READS = {"dialog", "hotkeys", "notifications", "shop"}
+_NATIVE_READS = _READS_WITH_OPTIONS | _GEOMETRY_READS | {"observe", "scene", "character", "interaction", "ui"}
+
+
+def _backend_failed(name: str, exit_code: int, stderr: str, stdout: str = "") -> ClientError:
+    return ClientError("backend_failed", "客户端引擎执行失败。",
+                       {"engine": name, "exit_code": exit_code, "stderr": stderr.strip(), "stdout": stdout})
 
 
 class Backend:
@@ -25,11 +43,9 @@ class Backend:
 
     def _run(self, name: str, arguments: list[str], *, payload: str | None = None,
              stream: bool = False, stream_stdout: bool = False) -> str:
-        engines = {"observe", "scene", "dialog", "interaction", "inventory", "quests", "desktop",
-                   "ui", "stage", "character", "hotkeys", "shop", "record", "notifications"}
         if name == "runtime-ui":
             command = [sys.executable, str(Path(__file__).resolve().parents[1] / "runtime-ui.py"), *arguments]
-        elif name in engines:
+        elif name in _NATIVE_READS or name in {"desktop", "record"}:
             command = [sys.executable, "-P", "-m", "beidou_pilot.engines." + name.replace("-", "_"), *arguments]
         else:
             raise ClientError("unknown_engine", "未知客户端引擎。", {"engine": name})
@@ -91,9 +107,7 @@ class Backend:
             raise ClientError("backend_unavailable", "客户端引擎无法启动。",
                               {"engine": name, "reason": str(error)}) from error
         except subprocess.CalledProcessError as error:
-            raise ClientError("backend_failed", "客户端引擎执行失败。",
-                              {"engine": name, "exit_code": error.returncode,
-                               "stderr": error.stderr.strip(), "stdout": error.stdout or ""}) from error
+            raise _backend_failed(name, error.returncode, error.stderr, error.stdout or "") from error
         return result.stdout or ""
 
     def _json(self, name: str, arguments: list[str], *, payload: str | None = None) -> JsonObject:
@@ -107,8 +121,41 @@ class Backend:
             raise ClientError("invalid_backend_output", "客户端引擎未返回 JSON 对象。", {"engine": name})
         return cast(JsonObject, value)
 
+    @contextmanager
+    def _observer(self, name: str) -> Iterator[NativeObserver]:
+        """每次重新核对容器登记，并保留引擎失败与可重试阶段报告的区别。"""
+        try:
+            yield NativeObserver(self.root, self.name, self.instance)
+        except argparse.ArgumentError as error:
+            raise _backend_failed(name, 2, str(error)) from error
+        except (ClientError, OSError, LookupError, ValueError, TypeError, AttributeError, OverflowError) as error:
+            raise _backend_failed(name, 1, str(error)) from error
+
+    def inventory(self, types: list[int], *, equipped: bool = False) -> JsonObject:
+        with self._observer("inventory") as observer:
+            return cast(JsonObject, read_inventory(types, equipped, observer=observer))
+
     def read(self, name: str, *arguments: str) -> JsonObject:
-        return self._json(name, list(arguments))
+        # 仅直读单次原生观察；流、文本、录制和桌面动作仍由独立进程承接。
+        if name not in _NATIVE_READS or (
+            arguments and (name not in _READS_WITH_OPTIONS or "--help" in arguments or "-h" in arguments)
+        ):
+            return self._json(name, list(arguments))
+        with self._observer(name) as observer:
+            if name == "stage":
+                deadline = parse_open_deadline(arguments) if arguments else None
+                return read_stage(observer=observer, open_deadline=deadline)
+            if name == "observe":
+                return read_observation(observer)
+            if name == "inventory":
+                return query_inventory(arguments, observer=observer)
+            if name == "quests":
+                ids = parse_quest_ids(arguments) if arguments else None
+                return cast(JsonObject, read_quests(ids, observer=observer))
+            if name == "ui":
+                return cast(JsonObject, read_ui(observer=observer))
+            report = observer.observe(name)
+            return project_geometry(report) if name in _GEOMETRY_READS else report
 
     def text(self, name: str, *arguments: str, payload: str | None = None) -> str:
         return self._run(name, list(arguments), payload=payload)

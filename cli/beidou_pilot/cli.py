@@ -1,9 +1,7 @@
 """单一客户端入口，原生桥承接已验证的游戏动作。"""
 
 import argparse
-from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -11,34 +9,26 @@ import re
 import signal
 import sys
 import time
-from typing import TYPE_CHECKING, Callable, Iterator, cast
+from typing import cast
 
 from .backend import Backend, ClientError, JsonObject
-from .bot_management import bot_root
-from .bot_package import AGENT_SESSIONS, IMAGE_BOT_ROOT, agent_executor_kind, is_agent_executor, is_agent_manager
+from . import bot_start
 from .catalog import Catalog
-from .control_lease import maintenance_supported, require_control_lease_owner, require_maintenance
+from .client_views import inspect, script_status, status
+from .control import control
+from .control_lease import TOKEN_ENV, require_maintenance
 from . import dialogs
 from .quick_rewards import TIERS
-from .rules import advancement
+from .projection import concise
 from .snapshot import collect, format_snapshot
 from .strategies import (
-    compile_strategy,
     describe_strategy,
     parse_options,
     override_tick_budget,
     parse_script_execution,
-    read_strategy_entry,
-    StrategyMetadata,
     read_strategy_file,
 )
 from . import __version__
-
-if TYPE_CHECKING:
-    from .bridge import BridgeClient, BridgeScript, BridgeSnapshot
-
-
-WORKBENCH_SCRIPTS = Path("/work/scripts")
 
 
 class Parser(argparse.ArgumentParser):
@@ -65,26 +55,7 @@ def positive_integer(text: str) -> int:
 def script_path(text: str) -> Path:
     if not text:
         raise argparse.ArgumentTypeError("须指定 tick Lua 文件或目录脚本包。")
-    return WORKBENCH_SCRIPTS / text
-
-
-def find_script_package_root(path: Path) -> Path | None:
-    """镜像 Bot 共用包根，其他单文件入口从所在目录向上查找 lib/。"""
-    resolved = path.resolve()
-    if resolved.is_dir():
-        return resolved
-    if resolved.is_relative_to(IMAGE_BOT_ROOT):
-        return IMAGE_BOT_ROOT
-    for parent in (resolved.parent, *resolved.parent.parents):
-        if parent == Path(parent.anchor):
-            break
-        library = parent / "lib"
-        inside_scripts = parent == WORKBENCH_SCRIPTS or WORKBENCH_SCRIPTS in parent.parents
-        if library.is_dir() and (inside_scripts or any(library.rglob("*.lua"))):
-            return parent
-        if parent == WORKBENCH_SCRIPTS:
-            break
-    return None
+    return bot_start.WORKBENCH_SCRIPTS / text
 
 
 def parser() -> Parser:
@@ -156,12 +127,12 @@ def parser() -> Parser:
         "file",
         type=script_path,
         nargs="?",
-        help="tick Lua 文件或目录包；相对路径从 /work/scripts 解析；start 省略路径时启动 bot 包并默认持续执行",
+        help="run/start/describe 必填 tick Lua 文件或目录包；相对路径从 /work/scripts 解析",
     )
     q.add_argument("--package-root", type=script_path, help="显式指定 require 模块搜索根目录")
     q.add_argument("--budget-ms", help="覆盖脚本的单次 tick 执行预算（正有限十进制毫秒数）")
     duration = q.add_mutually_exclusive_group()
-    duration.add_argument("--seconds", type=float, help="客户端内脚本时限；显式指定脚本时默认30秒")
+    duration.add_argument("--seconds", type=float, help="客户端内脚本时限；默认30秒")
     duration.add_argument(
         "--continuous", action="store_true", help="明确持续执行；结束等待保留任务，取消须script cancel"
     )
@@ -171,56 +142,8 @@ def parser() -> Parser:
     q.add_argument("--timeout", type=float, default=90)
     command("close", "提示通过宿主工作台生命周期入口关闭本容器")
     command("stop", "显式释放当前客户端遗留控制")
-    q = command("quick", "当前工作台角色的快捷操作", allow_abbrev=False)
+    q = command("quick", "脚本中心与单次窗口操作", allow_abbrev=False)
     actions = q.add_subparsers(dest="quick_action", required=True, parser_class=Parser)
-    for name in ("quests", "supply", "revive", "idle", "move", "targets", "combat", "hunt"):
-        action = actions.add_parser(name, parents=[common], allow_abbrev=False)
-        if name == "idle":
-            action.add_argument("--if-request-id", help="仅停止仍在执行的指定移动、战斗或狩猎请求")
-        if name == "move":
-            action.add_argument("move_kind", choices=["map", "npc", "platform", "player", "portal"])
-            action.add_argument("target")
-            action.add_argument(
-                "--avoid-damage", action="store_true", help="尽量少受伤：仅在行进前方顺势攻击，无法出手时继续赶路"
-            )
-            action.add_argument("--skill-id", type=int, help="顺路清怪使用的单体技能 ID，默认自动选择")
-            action.add_argument("--proximity-range", type=int, help="顺路清怪的代理射程（开发服无武器几何时使用）")
-        if name in ("combat", "hunt"):
-            action.add_argument("--mob-ids", help="主攻怪物模板 ID，最多 32 个，英文逗号分隔；省略则不限类型")
-            action.add_argument("--target-map-id", type=int, help="核对选择主攻类型时的地图 ID，换图后不提交")
-        if name == "hunt":
-            action.add_argument("--skill-id", type=int, help="单体技能 ID；只指定这一项时仅用单体技能")
-            action.add_argument(
-                "--area-skill-id", type=int, help="群体技能 ID；只指定这一项时仅用群体技能，两项都省略则自动选择"
-            )
-            action.add_argument(
-                "--hp-floor", type=float, default=0.3, help="停止狩猎的 HP 比例下限（0 至 1，默认 0.3）"
-            )
-            action.add_argument("--no-avoid-damage", action="store_true", help="关闭转场途中的沿途防御")
-        if name == "combat":
-            action.add_argument(
-                "--mode", choices=["area_continuous", "area_single", "objects"], default="area_continuous"
-            )
-            action.add_argument("--half-width", type=int, default=200)
-            action.add_argument("--half-height", type=int, default=120)
-            action.add_argument("--object-ids", help="objects 模式的逗号分隔 object_id")
-            action.add_argument("--skill-id", type=int, help="只用指定的已学单体技能，默认自动选择")
-            action.add_argument("--proximity-range", type=int, help="代理射程（开发服无武器几何时使用）")
-            action.add_argument("--hp-floor", type=float, help="HP 比例下限（0 至 1），达到或低于时停止战斗")
-    party = actions.add_parser("party", parents=[common], allow_abbrev=False, help="查看队伍、邀请同图玩家、退出或解散")
-    party.set_defaults(scene_generation=None, party_generation=None, target_id=0)
-    operations = party.add_subparsers(dest="party_action", required=True, parser_class=Parser)
-    for name in ("list", "invite", "leave", "disband"):
-        operation = operations.add_parser(name, parents=[common], allow_abbrev=False)
-        if name != "list":
-            operation.add_argument(
-                "--scene-generation", type=positive_integer, required=True, help="选择时的场景代次，见 quick party list"
-            )
-            operation.add_argument(
-                "--party-generation", type=positive_integer, required=True, help="选择时的队伍代次，见 quick party list"
-            )
-        if name == "invite":
-            operation.add_argument("--target-id", type=positive_integer, required=True)
     actions.add_parser("center", parents=[common], allow_abbrev=False)
     advance = actions.add_parser("advance", parents=[common], allow_abbrev=False, help="通过脚本中心快速转职一次")
     advance.add_argument("--job", required=True, type=int, help="当前转职页的目标职业 ID")
@@ -383,427 +306,6 @@ def parser() -> Parser:
     return p
 
 
-@contextmanager
-def control(backend: Backend, name: str) -> Iterator[None]:
-    backend.paths.state_directory.mkdir(parents=True, exist_ok=True)
-    path = backend.paths.input_lock
-    with path.open("a+") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ClientError("input_busy", "另一个beidou-pilot命令正在控制客户端；只读命令仍可使用。") from error
-        require_control_lease_owner(
-            getattr(backend.paths, "control_lease", backend.paths.state_directory / "maple-input.lease")
-        )
-        handle.seek(0)
-        handle.truncate()
-        json.dump({"pid": os.getpid(), "command": name}, handle)
-        handle.flush()
-        previous_handler = signal.signal(signal.SIGTERM, signal.default_int_handler)
-        try:
-            yield
-        finally:
-            signal.signal(signal.SIGTERM, previous_handler)
-            fcntl.flock(handle, fcntl.LOCK_UN)
-
-
-def package_entry(package: Path) -> Path:
-    return package / ("agent_main.lua" if package == IMAGE_BOT_ROOT else "main.lua")
-
-
-def read_script_package(package: Path) -> tuple[str, StrategyMetadata]:
-    entry = package_entry(package)
-    if not entry.is_file():
-        if package == IMAGE_BOT_ROOT:
-            raise ClientError(
-                "image_bot_package_missing", "客户端镜像缺少公共 Bot 入口，请重建镜像。", {"path": str(entry)}
-            )
-        raise ClientError(
-            "script_package_entry_missing",
-            "目录脚本包缺少入口 main.lua，未发布执行请求。",
-            {"path": str(package)},
-        )
-    return read_strategy_entry(entry)
-
-
-def launch_script(
-    bridge: "BridgeClient",
-    entry: Path,
-    source: str,
-    options: JsonObject,
-    *,
-    package_root: Path | None,
-    seconds: float | None,
-    wait_for_start: bool,
-    admission_control: AbstractContextManager[None] | None = None,
-    extra_context: JsonObject | None = None,
-    before_publish: Callable[["BridgeSnapshot", str], None] | None = None,
-) -> JsonObject:
-    from .strategy_scene import scene_context
-
-    try:
-        scene = scene_context(bridge.snapshot())
-    except ClientError as error:
-        error.details["script_submitted"] = False
-        raise
-    report = bridge.run_script(
-        None,
-        seconds=seconds,
-        code=compile_strategy(source, options, scene, extra_context, isolated_package=package_root == IMAGE_BOT_ROOT),
-        package_root=str(package_root) if package_root is not None else None,
-        wait_for_start=wait_for_start,
-        admission_control=admission_control,
-        before_publish=before_publish,
-    )
-    return {**report, "script_file": str(entry), "policy_entry": "main(context)"}
-
-
-AGENT_SESSION_WAIT_SECONDS = 10.0
-AGENT_SESSION_POLL_SECONDS = 0.1
-
-
-def _agent_session_ids(scripts: list["BridgeScript"], package_root: Path) -> JsonObject:
-    found: JsonObject = {}
-    for script in scripts:
-        if script.get("status") != "running" or script.get("error") is not None:
-            continue
-        kind = agent_executor_kind(script, package_root)
-        if kind is not None:
-            found.setdefault(kind, script.get("id"))
-    return found
-
-
-def _await_agent_sessions(
-    bridge: "BridgeClient", scripts: list["BridgeScript"], *, controller_id: str, package_root: Path = IMAGE_BOT_ROOT
-) -> JsonObject:
-    expected = set(AGENT_SESSIONS)
-    deadline = time.monotonic() + AGENT_SESSION_WAIT_SECONDS
-    while True:
-        found = _agent_session_ids(scripts, package_root)
-        controller = next((item for item in scripts if item.get("id") == controller_id), None)
-        if controller:
-            if controller.get("status") == "failed":
-                raise _agent_start_error(controller)
-            if controller["status"] != "running" and controller.get("control_released") is True:
-                if controller["status"] == "completed" and controller.get("return_reason") in (
-                    "agent_handoff",
-                    "advance_handoff",
-                    "reward_handoff",
-                ):
-                    return {
-                        "agent_sessions": found,
-                        "handoff": str(controller["return_reason"]).removesuffix("_handoff"),
-                    }
-                raise ClientError("bot_start_failed", "主控已退出，未确认执行体启动。", {"script_id": controller_id})
-        if controller and controller["status"] == "running":
-            if expected.issubset(found):
-                return {"agent_sessions": found}
-            value = controller.get("return_value")
-            if isinstance(value, dict) and "profession" in value:
-                return {"agent_sessions": found, "profession": value["profession"]}
-            if isinstance(value, dict) and isinstance(value.get("rewards"), dict):
-                return {"agent_sessions": found, "rewards": value["rewards"]}
-        if time.monotonic() >= deadline:
-            raise ClientError(
-                "bot_sessions_unconfirmed",
-                "主控已受理，但未确认主控和全部执行体仍在运行；请检查 script status，不要重复提交。",
-                {"script_id": controller_id, "agent_sessions": found, "missing": sorted(expected.difference(found))},
-            )
-        time.sleep(AGENT_SESSION_POLL_SECONDS)
-        # 已受理的主控可能立即复活换图。只重读状态，不能重发 start。
-        try:
-            scripts = bridge.snapshot().get("scripts", [])
-        except ClientError as error:
-            if error.code != "stale_bridge_state" or time.monotonic() >= deadline:
-                raise
-            continue
-
-
-def _agent_start_error(script: JsonObject) -> ClientError:
-    reason = script.get("return_reason") or script.get("error")
-    return ClientError(
-        "bot_start_failed",
-        f"Agent 启动失败：{reason}。请核对工作台 config.yml 的托管授权、目标职业和当前职业。",
-        {"reason": reason, "script_id": script.get("id")},
-    )
-
-
-def _bot_context(seconds: float | None) -> JsonObject:
-    # 执行体由主控按路径加载；缺文件时在发布主控前停止，避免等待不可能出现的会话。
-    for filename, _ in AGENT_SESSIONS.values():
-        entry = IMAGE_BOT_ROOT / filename
-        if not entry.is_file():
-            raise ClientError(
-                "image_bot_package_missing", f"客户端镜像缺少 {filename}，请重建镜像。", {"path": str(entry)}
-            )
-    extra: JsonObject = {
-        "plugin_root": str(IMAGE_BOT_ROOT),
-        "plugin_package_root": "Z:" + str(IMAGE_BOT_ROOT).replace("/", "\\"),
-    }
-    if seconds is not None:
-        if not 0.001 <= seconds <= 0xFFFFFFFF / 1000:
-            raise ClientError("invalid_bridge_options", "脚本时限须为正数且不超过4294967.295秒；持续执行使用None。")
-        extra["bot_deadline_ms"] = int((time.time() + seconds) * 1000)
-    return extra
-
-
-def _running_agent(state: "BridgeSnapshot") -> "BridgeScript | None":
-    """只复用能确认的唯一主控；不接管旧镜像、用户脚本或尚未放键的会话。"""
-    scripts = state.get("scripts")
-    if scripts is None:
-        raise ClientError("input_busy", "无法核实当前脚本会话，未启动主控。")
-    latest = state.get("script")
-    if latest and not any(script.get("id") == latest.get("id") for script in scripts):
-        scripts = [*scripts, latest]
-    manager = None
-    executors = []
-    for script in scripts:
-        if (
-            script.get("status") in ("completed", "cancelled", "failed", "rejected")
-            and script.get("control_released") is True
-        ):
-            continue
-        if script.get("status") == "running" and script.get("id") and not script.get("error"):
-            if manager is None and is_agent_manager(script, IMAGE_BOT_ROOT):
-                manager = script
-                continue
-            if is_agent_executor(script, IMAGE_BOT_ROOT):
-                executors.append(script["id"])
-                continue
-        raise ClientError(
-            "input_busy",
-            "存在其他主控或无法确认已释放的脚本，请先检查 script status。",
-            {"script_id": script.get("id")},
-        )
-    if manager is None:
-        if executors:
-            raise ClientError(
-                "bot_orphan_sessions", "主控已退出但执行体仍在运行，请先核对并停止。", {"sessions": executors}
-            )
-        if state["held_keys"] or state["command"]["status"] not in (
-            "idle",
-            "completed",
-            "cancelled",
-            "failed",
-            "rejected",
-        ):
-            raise ClientError("input_busy", "客户端输入尚未释放，未启动主控。")
-    return manager
-
-
-def start_default_bot(
-    backend: Backend,
-    bridge: "BridgeClient",
-    source: str,
-    options: JsonObject,
-    *,
-    seconds: float | None = None,
-    automatic: bool = False,
-    recover: str | None = None,
-) -> JsonObject:
-    """只提交镜像 Agent 主控；调度、移动和战斗会话由主控启动并监督。"""
-    from . import resident
-
-    package_root = IMAGE_BOT_ROOT
-    entry = package_entry(package_root)
-    queue = bot_root(backend.root) / "queue"
-    try:
-        for folder in ("done", "rejected", "move-results"):
-            (queue / folder).mkdir(parents=True, exist_ok=True)
-    except OSError as error:
-        raise ClientError("mailbox_unavailable", "无法准备机器人邮箱。", {"script_submitted": False}) from error
-    try:
-        extra = _bot_context(seconds)
-        state = bridge.snapshot()
-        resident.check_identity(backend, state)
-        manager = _running_agent(state)
-    except ClientError as error:
-        error.details["script_submitted"] = False
-        raise
-    if manager is not None:
-        return {
-            "status": "running",
-            "reused": True,
-            "instance_id": state["instance_id"],
-            "run_id": state["run_id"],
-            "script_id": manager["id"],
-            "script_file": str(entry),
-            "script": cast(JsonObject, manager),
-            **_await_agent_sessions(bridge, state["scripts"], controller_id=manager["id"], package_root=package_root),
-        }
-    if automatic:
-        # Fence the submission before publishing: an interrupted admission is not safe to replay.
-        attempt = backend.runtime.run_dir / "bot-autostart.attempt"
-        try:
-            attempt.touch(mode=0o600, exist_ok=False)
-        except FileExistsError as error:
-            raise ClientError(
-                "bot_autostart_already_attempted",
-                "本次客户端运行已尝试自动启动且当前没有可确认的活动机器人；请先检查 script status，不自动重发。",
-            ) from error
-        except OSError as error:
-            raise ClientError("bot_autostart_record_failed", "无法记录机器人自动启动尝试，未发布请求。") from error
-    if maintenance_supported():
-        from . import condition_catalog, supply_catalog
-        from .control_lease import TOKEN_ENV, require_workflow_character
-
-        # 只有无限期运行的主控才可交还控制权后续启，不能把有限脚本延长为常驻。
-        extra["agent_maintenance"] = seconds is None
-        extra["agent_login"] = automatic
-        character = state.get("character")
-        job = character.get("job") if character else None
-        profile = character.get("attack_profile") if character else None
-        catalog_path = backend.runtime.run_dir / "agent-supply.tsv"
-        try:
-            catalog_error = supply_catalog.prepare(
-                backend,
-                catalog_path,
-                job=job,
-                weapon_id=profile["weapon_id"] if profile else None,
-                maintenance=seconds is None,
-            )
-        except ClientError as error:
-            if error.code != "supply_catalog_unavailable":
-                raise
-            extra["supply_error"] = error.code
-        else:
-            extra["supply_catalog"] = str(catalog_path)
-            if catalog_error:
-                extra["supply_error"] = catalog_error
-        condition_path = backend.runtime.run_dir / "agent-condition.tsv"
-        try:
-            condition_catalog.prepare(backend, condition_path, job)
-        except ClientError as error:
-            if error.code != "condition_catalog_unavailable":
-                raise
-            extra["condition_error"] = error.code
-        else:
-            extra["condition_catalog"] = str(condition_path)
-        resume = os.environ.get("BEIDOU_AGENT_RESUME")
-        if idle := os.environ.get("BEIDOU_HANDOFF_IDLE"):
-            if (
-                idle not in ("reward", "teleport", "shop_close", "resident")
-                or resume
-                or not os.environ.get(TOKEN_ENV)
-                or seconds is not None
-            ):
-                raise ClientError("agent_resume_invalid", "交接待命只能由原编排器单独启动。")
-            require_workflow_character((state.get("character") or {}).get("id"))
-            extra["handoff_idle"] = idle
-            # 监督进程已复核原交接。待命只接收新指令或失败通知，不传已中断的任务和路线。
-            from .bridge import script_by_id
-
-            script = script_by_id(state, os.environ.get("BEIDOU_HANDOFF_FROM", ""))
-            if script and is_agent_manager(script, package_root):
-                match script.get("return_value"):
-                    case {"operation": {"kind": "shop_close"}, "resume": dict(job)} if idle == "shop_close":
-                        extra["handoff_intake"] = {
-                            key: job[key] for key in ("pending_id", "pending_chat", "last_command_ms") if key in job
-                        }
-                    case {
-                        "resume": {"kind": "follow_travel", "previous": {"sender": str(sender), "target": str(target)}}
-                    } if idle == "teleport":
-                        extra["stopped_follow"] = {"sender": sender, "target": target}
-        if resume:
-            payload = json.loads(resume)
-            if not isinstance(payload, dict) or not os.environ.get(TOKEN_ENV) or seconds is not None:
-                raise ClientError("agent_resume_invalid", "仅接受同一角色的补给交接。")
-            require_workflow_character(payload.get("character_id"))
-            if not state["character"] or state["character"]["id"] != payload.get("character_id"):
-                raise ClientError("agent_resume_invalid", "续启角色与原主控不符。")
-            extra["agent_resume"] = payload
-    if resume := os.environ.get("BEIDOU_ADVANCE_RESUME"):
-        extra["advance_resume"] = json.loads(resume)
-    if resume := os.environ.get("BEIDOU_REWARD_RESUME"):
-        extra["reward_resume"] = json.loads(resume)
-    # 同一轮主控的消息由交接前驱传递，不从桥上最后一个脚本或历史聊天猜测归属。
-    if predecessor := os.environ.get("BEIDOU_HANDOFF_FROM"):
-        if any(key in extra for key in ("agent_resume", "advance_resume", "reward_resume", "handoff_idle")):
-            extra["handoff_from"] = predecessor
-    if recover:
-        # 只保留接令与自保，不把失败前的命令、登录维护或交接意图带到新会话。
-        extra["handoff_idle"] = "resident"
-
-    def before_publish(current: "BridgeSnapshot", script_id: str) -> None:
-        resident.check_identity(backend, current)
-        if current["instance_id"] != state["instance_id"] or _running_agent(current) is not None:
-            raise ClientError("input_busy", "主控或客户端实例已变化，未启动主控。")
-        if recover and resident.recoverable(backend, current, package_root) != recover:
-            raise ClientError("input_busy", "原主控已变化，未恢复待命。")
-        if seconds is None:
-            resident.record(backend, current, script_id)
-
-    try:
-        report = launch_script(
-            bridge,
-            entry,
-            source,
-            options,
-            package_root=package_root,
-            seconds=seconds,
-            wait_for_start=True,
-            extra_context=extra,
-            before_publish=before_publish,
-        )
-    except ClientError as error:
-        if recover and error.details.get("script_admitted") is False:
-            # 仍持有输入锁，只有明确未受理才可交回原待命意图。回执丢失时保留新 ID。
-            resident.record(backend, state, recover)
-        script = error.details.get("script")
-        if error.code == "bridge_script_error" and isinstance(script, dict) and script.get("return_reason"):
-            failure = _agent_start_error(script)
-            failure.details["script_submitted"] = True
-            raise failure from error
-        raise
-    if report.get("status") == "running":
-        try:
-            sessions = _await_agent_sessions(
-                bridge,
-                [report["script"]] if report.get("script") else [],
-                controller_id=report["script_id"],
-                package_root=package_root,
-            )
-        except ClientError as error:
-            error.details.update(script_submitted=True, script_id=report["script_id"])
-            raise
-        report.update(sessions)
-    if report["status"] == "completed":
-        completed = report.get("script")
-        if isinstance(completed, dict) and completed.get("control_released") is True:
-            if completed.get("return_reason") in ("advance_handoff", "reward_handoff"):
-                report["handoff"] = str(completed["return_reason"]).removesuffix("_handoff")
-            elif completed.get("return_reason") == "agent_handoff" and extra.get("agent_maintenance"):
-                report["handoff"] = "agent"
-    if automatic and report["status"] != "running" and not report.get("handoff"):
-        raise ClientError("bot_autostart_not_running", "机器人未进入运行状态。", report)
-    return report
-
-
-def status(backend: Backend) -> JsonObject:
-    stage = backend.read("stage")
-    result: JsonObject = {
-        "stage": stage["stage"],
-        "running": stage["running"],
-        "channel": stage.get("channel"),
-        "character": stage.get("character"),
-        "unavailable": stage.get("unavailable", []),
-        "image": backend.runtime.image,
-        "source_revision": backend.runtime.source_revision,
-        "run_id": backend.runtime.run_id,
-    }
-    if stage["stage"] == "IN_GAME":
-        state = backend.read("observe")
-        result.update(
-            character=state["character"],
-            instance_id=state["instance_id"],
-            native_values_valid=state["native_values_valid"],
-            position=state["position"],
-            map_id=state["map_id"],
-            advancement=advancement(cast(JsonObject, state["character"])),
-        )
-    return result
-
-
 def resolve_item(backend: Backend, selector: str) -> int:
     if selector.isdecimal():
         return int(selector)
@@ -819,74 +321,6 @@ def resolve_item(backend: Backend, selector: str) -> int:
 
 def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     cmd = args.command
-    if cmd == "quick" and args.quick_action == "party":
-        from .quick_party import quick_party
-
-        return quick_party(
-            backend,
-            args.party_action,
-            scene_generation=args.scene_generation,
-            party_generation=args.party_generation,
-            target_id=args.target_id,
-        )
-    if cmd == "quick" and args.quick_action == "quests":
-        from .quick_actions import quick_quests
-
-        return quick_quests(backend)
-    if cmd == "quick" and args.quick_action == "supply":
-        from .quick_supply import quick_supply
-
-        return quick_supply(backend)
-    if cmd == "quick" and args.quick_action == "revive":
-        from .quick_revive import quick_revive
-
-        return quick_revive(backend)
-    if cmd == "quick" and args.quick_action == "idle":
-        from .quick_move import quick_idle
-
-        return quick_idle(backend, if_request_id=args.if_request_id)
-    if cmd == "quick" and args.quick_action == "move":
-        from .quick_move import quick_move
-
-        return quick_move(
-            backend,
-            args.move_kind,
-            args.target,
-            avoid_damage=args.avoid_damage,
-            skill_id=args.skill_id,
-            proximity_range=args.proximity_range,
-        )
-    if cmd == "quick" and args.quick_action == "hunt":
-        from .quick_hunt import quick_hunt
-
-        return quick_hunt(
-            backend,
-            mob_ids=args.mob_ids,
-            target_map_id=args.target_map_id,
-            skill_id=args.skill_id,
-            area_skill_id=args.area_skill_id,
-            hp_floor=args.hp_floor,
-            avoid_damage=not args.no_avoid_damage,
-        )
-    if cmd == "quick" and args.quick_action == "combat":
-        from .quick_combat import quick_combat
-
-        return quick_combat(
-            backend,
-            mode=args.mode,
-            half_width=args.half_width,
-            half_height=args.half_height,
-            object_ids=args.object_ids,
-            mob_ids=args.mob_ids,
-            target_map_id=args.target_map_id,
-            skill_id=args.skill_id,
-            proximity_range=args.proximity_range,
-            hp_floor=args.hp_floor,
-        )
-    if cmd == "quick" and args.quick_action == "targets":
-        from .quick_move import quick_targets
-
-        return quick_targets(backend)
     if cmd == "quick" and args.quick_action == "teleport" and args.transfer == "plan":
         from .observations import NativeObserver
         from .teleport_catalog import destination_for, teleport_plan
@@ -1065,50 +499,9 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if args.action == "status":
             if args.file is not None:
                 raise ClientError("usage", "script status不接收脚本文件。")
-            from .bridge import BridgeClient
-            from .bridge import script_by_id
-            from .quick_mailbox import bound_character, command_receiver
-
-            bridge = BridgeClient(backend.root, backend.name, backend.instance)
-            state = bridge.snapshot()
-            script = state.get("script")
-            if args.session is not None:
-                if not re.fullmatch(r"[0-9a-fA-F]{32}", args.session):
-                    raise ClientError("invalid_bridge_options", "--session须为script status中的32位脚本ID。")
-                script = script_by_id(state, args.session)
-                if script is None:
-                    raise ClientError(
-                        "script_session_mismatch", "当前原生状态没有指定脚本会话。", {"script_id": args.session}
-                    )
-            try:
-                character_id = bound_character(backend, state)["id"]
-            except ClientError as error:
-                if error.code not in ("bridge_identity_changed", "character_unavailable", "character_changed"):
-                    raise
-                # 仍可诊断脚本和放键，但不能把无身份的现场交给投递端。
-                character_id = None
-            receiver = command_receiver(state, character_id) if character_id else None
-            report: JsonObject = {
-                "source": "client-native-bridge",
-                "supported": "scripts" in state,
-                "ready": state["ready"],
-                "map_id": state.get("map_id"),
-                "character_id": character_id,
-                "command_session_id": receiver["id"] if receiver else None,
-                "instance_id": state["instance_id"],
-                "run_id": state["run_id"],
-                "scene_generation": state.get("scene_generation"),
-                "script": cast(JsonObject | None, script),
-                "command": cast(JsonObject, state["command"]),
-                "held_keys": state["held_keys"],
-            }
-            if "scripts" in state:
-                report["scripts"] = cast(list[JsonObject], state["scripts"])
-            if "observers" in state:
-                report["observers"] = state["observers"]
-            return report
+            return script_status(backend, args.session)
         if args.file is None:
-            raise ClientError("usage", "script run/start需要UTF-8 Lua文件或含main.lua的目录脚本包。")
+            return bot_start.resume_manager(backend, args.seconds)
         from .bridge import BridgeClient
 
         bridge = BridgeClient(backend.root, backend.name, backend.instance)
@@ -1117,9 +510,6 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if args.budget_ms is not None:
             source = override_tick_budget(source, args.budget_ms)
         seconds = None if args.continuous else args.seconds
-        if args.default_bot:
-            with control(backend, "script start"):
-                return start_default_bot(backend, bridge, source, args.strategy_options, seconds=seconds)
         package = args.script_package
         if args.package_root is not None:
             if not args.package_root.is_dir():
@@ -1130,7 +520,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 )
             package_root = args.package_root.resolve()
         else:
-            package_root = find_script_package_root(cast(Path, consumer_file))
+            package_root = bot_start.find_script_package_root(cast(Path, consumer_file))
         if package is not None and args.package_root is None:
             package_root = package.resolve()
         if package_root is None and re.search(r"\brequire\s*(?:\(\s*)?['\"]lib[./]", source):
@@ -1139,30 +529,12 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
                 "无法从脚本目录或父级识别包含 lib/ 的包根；请放入带 Lua 模块的 lib/，或显式传入 --package-root。",
                 {"script_file": str(consumer_file)},
             )
-        entry_file = package_entry(package) if package is not None else consumer_file
+        entry_file = bot_start.package_entry(package) if package is not None else consumer_file
         resolved_entry = entry_file.resolve()
-        reserved = WORKBENCH_SCRIPTS / "bot"
-        if resolved_entry.is_relative_to(reserved) or (package_root and package_root.is_relative_to(reserved)):
-            raise ClientError(
-                "script_package_root_invalid", "工作台 scripts/bot 目录保留；启动机器人请用无路径 script start。"
-            )
-        agent_entry = resolved_entry == package_entry(IMAGE_BOT_ROOT)
-        if resolved_entry.is_relative_to(IMAGE_BOT_ROOT) or (
-            package_root and package_root.is_relative_to(IMAGE_BOT_ROOT)
-        ):
-            if not agent_entry or package_root != IMAGE_BOT_ROOT:
-                raise ClientError(
-                    "script_package_root_invalid", "镜像 Bot 只允许从本包启动 Agent 主控；子会话由主控管理。"
-                )
-
-        @contextmanager
-        def admit_script() -> Iterator[None]:
-            with control(backend, "script " + args.action):
-                if agent_entry and _running_agent(bridge.snapshot()) is not None:
-                    raise ClientError("input_busy", "主控已在运行；请使用无路径 script start 复用当前会话。")
-                yield
-
-        return launch_script(
+        for reserved in (bot_start.WORKBENCH_SCRIPTS / "bot", bot_start.IMAGE_BOT_ROOT):
+            if resolved_entry.is_relative_to(reserved) or (package_root and package_root.is_relative_to(reserved)):
+                raise ClientError("script_package_root_invalid", "Bot 目录保留；script run/start 仅接受自备脚本。")
+        return bot_start.launch_script(
             bridge,
             entry_file,
             source,
@@ -1170,8 +542,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             package_root=package_root,
             seconds=seconds,
             wait_for_start=args.action == "start",
-            admission_control=admit_script(),
-            extra_context=_bot_context(seconds) if agent_entry else None,
+            admission_control=control(backend, "script " + args.action),
         )
     if cmd == "notifications":
         from .notifications import read_notifications, respond
@@ -1200,17 +571,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         opened["playable"] = cast(int, character["hp"]) > 0
         if not opened["playable"]:
             opened["next_action"] = "revive"
-        from .bridge import BridgeClient
-
         try:
-            source, metadata = read_script_package(IMAGE_BOT_ROOT)
-            bot = start_default_bot(
-                backend,
-                BridgeClient(backend.root, backend.name, backend.instance),
-                source,
-                parse_options(metadata, []),
-                automatic=True,
-            )
+            bot = bot_start.autostart_manager(backend)
         except ClientError as error:
             raise ClientError(
                 "bot_autostart_failed",
@@ -1298,10 +660,8 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             return inspect_chat(backend, set(args.sections))
         if args.sections is not None:
             raise ClientError("usage", "--sections 仅用于 inspect chat。")
-        if kind == "character":
-            if args.id is not None:
-                raise ClientError("usage", "角色观察不接受 ID。")
-            return backend.read("observe")
+        if kind == "character" and args.id is not None:
+            raise ClientError("usage", "角色观察不接受 ID。")
         if kind in ("item", "npc", "monster", "map"):
             identifier = args.id
             if identifier is None and kind == "map":
@@ -1309,15 +669,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             if identifier is None:
                 raise ClientError("usage", "资源检查需要ID。")
             return getattr(Catalog(backend.root), kind)(identifier)
-        engine = "character" if kind == "skills" else kind
-        values = (
-            ["--type", "1", "--type", "2", "--type", "3", "--type", "4", "--type", "5", "--equipped"]
-            if kind == "inventory"
-            else []
-        )
-        if args.id is not None and kind == "quests":
-            values += ["--quest-id", str(args.id)]
-        return backend.read(engine, *values)
+        return inspect(backend, kind, args.id)
     if cmd == "talk":
         return dialogs.talk(backend, args.target)
     if cmd == "taxi":
@@ -1421,7 +773,6 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         return backend.read("ui")
     if cmd == "pet":
         from .pet import inspect_pet, check_login_guide
-        from .control_lease import TOKEN_ENV
 
         provided = {
             name
@@ -1648,37 +999,6 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
     raise ClientError("unknown_command", "未知命令。")
 
 
-def concise(result: JsonObject) -> JsonObject:
-    result = dict(result)
-    stage = result.get("stage")
-    if isinstance(stage, dict):
-        result["stage"] = stage["stage"]
-    dialog = result.get("dialog")
-    if isinstance(dialog, dict) and "dialog_type" in dialog:
-        result["dialog"] = {
-            "open": dialog["dialog_open"],
-            "npc_id": dialog["npc_id"],
-            "type": dialog["dialog_type"],
-            "lines": dialog["lines"],
-            "choices": [{"id": x["link_id"], "text": x["text"]} for x in cast(list[JsonObject], dialog["choices"])],
-            "buttons": [
-                dialogs.BUTTONS.get(cast(int, x["control_id"]), str(x["control_id"]))
-                for x in cast(list[JsonObject], dialog["buttons"])
-            ],
-        }
-    state = result.get("state")
-    if isinstance(state, dict) and "character" in state:
-        result["state"] = {
-            k: state[k] for k in ("map_id", "position", "character", "observed_at", "observed_at_ms") if k in state
-        }
-    target = result.get("target")
-    if isinstance(target, dict) and "link_id" in target:
-        result["target"] = {"id": target["link_id"], "text": target["text"]}
-    if "refs" in result:
-        del result["refs"]
-    return result
-
-
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     json_output = "--json" in arguments
@@ -1689,14 +1009,17 @@ def main(argv: list[str] | None = None) -> int:
         args.strategy_options = {}
         args.script_package = None
         if args.command == "script":
-            args.default_bot = args.action == "start" and args.file is None
-            if args.default_bot:
-                if args.package_root is not None:
-                    raise ClientError("usage", "覆盖模块根目录时，请显式选择脚本路径。")
-                args.file = IMAGE_BOT_ROOT
-                if args.seconds is None:
-                    args.continuous = True
-            if args.seconds is None:
+            if args.file is None and args.action in {"run", "start", "describe"}:
+                if (
+                    args.action != "start"
+                    or not os.environ.get(TOKEN_ENV)
+                    or not os.environ.get("BEIDOU_HANDOFF_FROM")
+                    or args.package_root is not None
+                    or args.budget_ms is not None
+                    or args.continuous
+                ):
+                    raise ClientError("usage", "script " + args.action + " 需要UTF-8 Lua文件或目录脚本包。")
+            elif args.seconds is None:
                 args.seconds = 30
             if args.budget_ms is not None:
                 try:
@@ -1706,16 +1029,14 @@ def main(argv: list[str] | None = None) -> int:
             if args.action not in {"run", "start"} and (args.budget_ms is not None or args.package_root is not None):
                 raise ClientError("usage", "--budget-ms 与 --package-root 仅用于script run/start。")
         if args.command == "script" and args.action in {"run", "start", "describe"} and args.file is not None:
-            if args.default_bot or args.file.is_dir():
+            if args.file.is_dir():
                 args.script_package = args.file
-                args.strategy_source, args.strategy_metadata = read_script_package(args.file)
+                args.strategy_source, args.strategy_metadata = bot_start.read_script_package(args.file)
             else:
                 args.strategy_source, args.strategy_metadata = read_strategy_file(args.file)
             if args.action in {"run", "start"}:
                 args.strategy_options = parse_options(args.strategy_metadata, unrecognized)
                 unrecognized = []
-        if args.command == "script" and args.action in {"run", "start", "describe"} and args.file is None:
-            raise ClientError("usage", "script " + args.action + " 需要UTF-8 Lua文件或目录脚本包。")
         if unrecognized:
             raise ClientError("usage", "unrecognized arguments: " + " ".join(unrecognized))
         if (
@@ -1737,7 +1058,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "script" and args.action == "describe":
             if args.session is not None or args.continuous or args.seconds != 30:
                 raise ClientError("usage", "script describe只接收Lua文件和通用选择选项。")
-            entry = package_entry(args.script_package) if args.script_package is not None else args.file
+            entry = bot_start.package_entry(args.script_package) if args.script_package is not None else args.file
             data = describe_strategy(entry, args.strategy_metadata, package_root=args.script_package)
             print(
                 json.dumps(

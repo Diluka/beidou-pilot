@@ -4,10 +4,10 @@
 快捷操作只投递给本轮唯一主控或明确保留收件权的交接。
 """
 
+from collections.abc import Callable
 import json
 from pathlib import Path
 import re
-import sys
 import time
 import uuid
 
@@ -52,42 +52,29 @@ def _current_context(
     return state, observed, character
 
 
-def quick_targets(backend: Backend) -> JsonObject:
-    _current_context(backend)
-    queue = bot_mailbox(backend)
-    path = queue.parent / "targets.json"
-    try:
-        targets = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError as error:
-        raise ClientError("targets_unavailable", "当前地图可移动对象尚未发布，请等机器人就绪后再试。") from error
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as error:
-        raise ClientError("targets_invalid", "当前地图可移动对象读取失败。") from error
-    if not isinstance(targets, dict):
-        raise ClientError("targets_invalid", "当前地图可移动对象格式无效。")
-    return targets
-
-
 def quick_move(backend: Backend, move_kind: str, target: str, *,
                avoid_damage: bool = False, skill_id: int | None = None,
-               proximity_range: int | None = None) -> JsonObject:
+               proximity_range: int | None = None,
+               progress: Callable[[JsonObject], None] | None = None) -> JsonObject:
     if (skill_id is not None or proximity_range is not None) and not avoid_damage:
-        raise ClientError("invalid_combat_option", "指定沿途攻击参数时请开启 --avoid-damage。")
+        raise ClientError("invalid_combat_option", "指定沿途攻击参数时请开启沿途防御。")
     if skill_id is not None and not 1 <= skill_id <= 2_147_483_647:
         raise ClientError("invalid_combat_option", "技能 ID 必须是正整数且不超过 2147483647。")
-    if proximity_range is not None and (skill_id is None or proximity_range <= 0):
-        raise ClientError("invalid_combat_option", "开发服代理射程必须为正数，并同时指定技能 ID。")
+    if proximity_range is not None and (skill_id is None or not 1 <= proximity_range <= 2000):
+        raise ClientError("invalid_combat_option", "开发服代理射程须为 1 至 2000，并同时指定技能 ID。")
 
-    if any(ord(char) < 32 or ord(char) == 127 for char in target):
+    if re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", target):
         raise ClientError("invalid_target", "移动目标不能含控制字符。")
     target = target.strip()
-    if move_kind not in ("map", "npc", "platform", "player", "portal") or not 1 <= len(target) <= 64:
+    if (move_kind not in ("map", "npc", "platform", "player", "portal")
+            or target.startswith("-") or not 1 <= len(target) <= 64):
         raise ClientError("invalid_target", "移动目标无效。")
-    if move_kind == "map" and (not target.isascii() or not target.isdecimal() or len(target) > 9 or int(target) <= 0):
-        raise ClientError("invalid_target", "地图目标必须是 1 至 9 位的正整数地图 ID。")
-    queue = bot_mailbox(backend)
-    request_id = uuid.uuid4().hex
+    if move_kind in ("map", "platform") and (not re.fullmatch(r"[0-9]{1,9}", target) or int(target) <= 0):
+        raise ClientError("invalid_target", "地图或平台编号必须是 1 至 9 位正整数。")
     if move_kind == "map" and avoid_damage:
         raise ClientError("avoid_damage_unavailable", "前往地图不支持沿途攻击。")
+    queue = bot_mailbox(backend)
+    request_id = uuid.uuid4().hex
     state, observed, character = _current_context(backend, inbox_only=move_kind == "map")
     receiver = require_receiver(state, character["id"])
     extra: dict[str, int] = {}
@@ -136,7 +123,7 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
         if latest.get("map_id") != start or latest.get("map_checksum_valid") is not True:
             raise ClientError("map_changed", "当前地图已变化或无法确认，未请求移动。")
     final = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
-    receiver = check_receiver(state, final, receiver, character["id"], start)
+    receiver = check_receiver(state, final, receiver["id"], character["id"], start)
     publish_quick_command(
         queue,
         "move",
@@ -144,6 +131,7 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
         time.time_ns() // 1_000_000,
         receiver["id"],
         character["id"],
+        progress=progress,
         move_kind=move_kind,
         target=target,
         extra=extra or None,
@@ -154,7 +142,8 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
     announced = False
     while time.monotonic() < deadline:
         if not announced and (queue / "done" / request_id).is_file():
-            print("移动请求已受理，正在等待到达确认。", file=sys.stderr, flush=True)
+            if progress:
+                progress({"moveAccepted": True})
             announced = True
         result = queue / "move-results" / request_id
         rejected = queue / "rejected" / request_id
@@ -207,7 +196,7 @@ def _check_pending_handoff(root: Path, state: BridgeSnapshot, character_id: int)
 
 
 def quick_idle(backend: Backend, *, if_request_id: str | None = None) -> JsonObject:
-    from .cli import control
+    from .control import control
 
     if if_request_id is not None and not re.fullmatch(r"[0-9a-f]{32}", if_request_id):
         raise ClientError("invalid_request_id", "请求编号须为 32 位小写十六进制。")
@@ -223,7 +212,7 @@ def quick_idle(backend: Backend, *, if_request_id: str | None = None) -> JsonObj
         if state.get("held_keys") != []:
             raise ClientError("idle_not_confirmed", "无法确认当前角色已释放输入。", {"reason": "no_active_session"})
         # 只有无收件方时才占用输入锁复核待命，避免将其他工作流的暂时放键误判为停止。
-        with control(backend, "quick idle"):
+        with control(backend, "idle"):
             state, _, character = _current_context(backend, stopping=True, original=state)
             # 主控退出后不能由缓存的目标判断待命；只认本次运行的原生角色、命令和全部会话。
             scripts = state.get("scripts")

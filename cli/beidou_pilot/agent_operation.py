@@ -8,6 +8,7 @@ import sys
 import tempfile
 from typing import cast
 
+from . import client_views
 from .bot_package import is_agent_manager
 from .bridge import BridgeScript
 from .control_lease import maintenance_supported
@@ -183,10 +184,8 @@ def _handoff_observation(
     groups: bool = False,
 ) -> JsonObject:
     # 只在原租约和原交接期限内等待新鲜快照。这里不能接收交易命令，也不能重启主控。
-    args = ["shop", "read", "--no-names"] if quote else ["bridge", "status"]
-    if groups:
-        args.append("--include-recharges")
-    label = f"{operation['kind']} / {' '.join(args)}"
+    view = (lambda backend: client_views.shop_status(backend, groups=groups)) if quote else client_views.bridge_status
+    label = f"{operation['kind']} / {'shop read' if quote else 'bridge status'}"
     code = "handoff_expired"
     deadline = request.created_ms + _TTL_MS
     for index in range(5):
@@ -198,7 +197,7 @@ def _handoff_observation(
         if not 0 < remaining <= _TTL_MS:
             break
         try:
-            return supervisor._data(args, min(10, remaining / 1000), stage=label)
+            return supervisor._read(view, min(10, remaining / 1000), stage=label)
         except _QuickFailure as failure:
             code = failure.code
             if code != "stale_bridge_state":
@@ -229,8 +228,8 @@ def _check_scene(
             state = _handoff_observation(supervisor, request, operation)
         else:
             try:
-                state = supervisor._data(
-                    ["bridge", "status"], 3 if arrived else 10, stage=f"{operation['kind']} / bridge status"
+                state = supervisor._read(
+                    client_views.bridge_status, 3 if arrived else 10, stage=f"{operation['kind']} / bridge status"
                 )
             except _QuickFailure as error:
                 if error.code == "stale_bridge_state" and arrived:
@@ -807,7 +806,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
         session = signal[:32].decode("ascii")
         # 读不到新帧时保留唤醒，待原生终态可验证后按原期限判断，过期只转待命。
         try:
-            report = supervisor._data(["script", "status"], stage="agent.initial")
+            report = supervisor._read(client_views.script_status, stage="agent.initial")
         except _QuickFailure as error:
             if error.retryable:
                 return False

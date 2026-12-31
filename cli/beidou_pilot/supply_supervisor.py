@@ -18,19 +18,22 @@ import time
 from typing import cast
 import uuid
 
+from . import client_views, resident
+from .backend import Backend
 from .bot_package import is_agent_manager
 from .bridge import BridgeScript
 from .control_lease import CHARACTER_ENV, TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject
 from .quick_rewards import TIERS
-from . import resident
 
 
 SLOTS = range(1, 9)
 MAX_REQUEST_BYTES = 16 * 1024
 MAX_REQUEST_AGE_MS = 5 * 60 * 1000
 CLI = "/usr/local/bin/beidou-pilot"
-_TRANSIENT_BRIDGE = {"stale_bridge_state", "bridge_not_ready", "bridge_unavailable"}
+_TRANSIENT_BRIDGE = {
+    "stale_bridge_state", "bridge_not_ready", "bridge_unavailable", "query_timeout", "query_unavailable"
+}
 # 先用原有的五次短采样，再覆盖实测 13 秒长帧及换图等待。每次均重新核实身份。
 HANDOFF_DELAYS = (0, 0.15, 0.15, 0.15, 0.15) + (1,) * 30
 
@@ -82,15 +85,14 @@ class _QuickFailure(SupplySupervisorError):
 
     @property
     def retryable(self) -> bool:
-        return self.submitted is False and self.code in _TRANSIENT_BRIDGE | {
-            "strategy_scene_unavailable", "command_unconfirmed"
-        }
+        return self.submitted is False and self.code in _TRANSIENT_BRIDGE | {"strategy_scene_unavailable"}
 
 
 Runner = Callable[[list[str], float], JsonObject]
 
 
 def run_cli(arguments: list[str], timeout: float) -> JsonObject:
+    """仅隔离会控制客户端的交易和脚本启动；超时不能证明尚未提交。"""
     try:
         result = subprocess.run(
             [CLI, "--json", *arguments], text=True, capture_output=True, timeout=timeout, check=False
@@ -229,7 +231,10 @@ class SupplySupervisor:
                 if fence is None or fence.get("status") != "completed":
                     return
                 session_id = cast(str, lease["session_id"])
-                if not self._released(self._data(["script", "status", "--session", session_id]), session_id):
+                report = client_views.read(
+                    self.client_root, lambda backend: client_views.script_status(backend, session_id)
+                )
+                if not self._released(report, session_id):
                     return
                 durable_unlink(self.control_lease_path)
         except (ClientError, OSError, ValueError, SupplySupervisorError):
@@ -306,6 +311,12 @@ class SupplySupervisor:
                 if isinstance(value, dict):
                     events.append(cast(JsonObject, value))
         return events
+
+    def _read(self, view: Callable[[Backend], JsonObject], timeout: float = 10, *, stage: str) -> JsonObject:
+        try:
+            return client_views.read(self.client_root, view, timeout)
+        except ClientError as error:
+            raise _QuickFailure(stage, error.code) from error
 
     def _data(self, arguments: list[str], timeout: float = 10, *, stage: str = "") -> JsonObject:
         try:
@@ -423,7 +434,7 @@ class SupplySupervisor:
                 if self.control_lease_path.exists():
                     raise SupplySupervisorError("客户端已有控制租约，未执行操作。", uncertain=True)
                 stage = "reward.release" if request.sender == "reward" else "agent.release"
-                report = self._data(["script", "status"], stage=stage)
+                report = self._read(client_views.script_status, stage=stage)
                 if not self._released(report):
                     raise SupplySupervisorError("Lua 输入尚未全部释放，未执行操作。")
                 atomic_write_text(
@@ -595,7 +606,7 @@ class SupplySupervisor:
             if delay:
                 self.sleep(delay)
             try:
-                current = self._data(["bridge", "status"], 3, stage=recheck)
+                current = self._read(client_views.bridge_status, 3, stage=recheck)
                 self._check_quick(request, action, command, current, recheck)
                 if travel:
                     result = cast(JsonObject, resume["result"])
@@ -660,7 +671,7 @@ class SupplySupervisor:
             path.unlink()
             raise SupplySupervisorError("快捷服务交接会话号无效。")
         session = signal[:32].decode("ascii")
-        state = self._data(["bridge", "status"], stage=f"{kind}.initial")
+        state = self._read(client_views.bridge_status, stage=f"{kind}.initial")
         controller = self._quick_manager(state, session)
         if controller and controller.get("status") == "running":
             return False  # 本次 tick 尚未返回。
@@ -715,7 +726,7 @@ class SupplySupervisor:
         # script start 可能尚在持有短锁等本次交接。取得工作流控制权之前保留唤醒，
         # 由下一轮重新核验；一旦可能发布 quick，就绝不再消费这次唤醒。
         with self._workflow_control(request):
-            current = self._data(["bridge", "status"], stage=f"{kind}.handoff")
+            current = self._read(client_views.bridge_status, stage=f"{kind}.handoff")
             try:
                 self._check_quick(request, action, command, current, f"{kind}.handoff")
             except _QuickFailure as error:
@@ -801,7 +812,7 @@ class SupplySupervisor:
         self.pending_idle = None
         try:
             with self._workflow_control(request):
-                state = self._data(["bridge", "status"], 3, stage="idle.recheck")
+                state = self._read(client_views.bridge_status, 3, stage="idle.recheck")
                 self._check_quick(request, action, pending.command, state, "idle.recheck")
                 os.environ["BEIDOU_HANDOFF_IDLE"] = kind
                 if pending.reward is not None:

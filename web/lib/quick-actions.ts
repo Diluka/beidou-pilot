@@ -135,26 +135,23 @@ export type SupplyStatus = "completed" | "partial";
 
 export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"], expectedRequestId?: string): {
   message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string; supplyStatus?: SupplyStatus;
-  noActiveManager?: true;
+  noActiveManager?: true; botRequestId?: string;
   queuedRequestId?: string;
 } | null {
   const response = record(payload);
-  const data = action === "bot" ? response : record(response?.data);
+  const data = record(response?.data);
   const error = record(response?.error);
-  if (data?.status === "queued" && (action === "bot" || response?.ok === true)) {
-    if (!isBotControl(action) || (response?.command !== undefined && response.command !== "quick") ||
+  const scoped = action === "move" || action === "combat" || action === "hunt";
+  if (scoped && response?.ok === true &&
+      (typeof data?.request_id !== "string" || !/^[a-f0-9]{32}$/.test(data.request_id))) return null;
+  const failedId = record(error?.details)?.request_id;
+  if (scoped && expectedRequestId && failedId !== undefined && failedId !== expectedRequestId) return null;
+  if (data?.status === "queued" && response?.ok === true) {
+    if (!isBotControl(action) || response.command !== undefined ||
         typeof data.request_id !== "string" || !/^[a-f0-9]{32}$/.test(data.request_id) ||
         (expectedRequestId && (action === "idle" ? data.target_request_id : data.request_id) !== expectedRequestId) ||
         typeof data.message !== "string" || !data.message.trim()) return null;
     return { confirmed: false, message: data.message, queuedRequestId: data.request_id };
-  }
-  if (action === "bot") {
-    if (typeof response?.id !== "string" || !response.id || typeof response.content !== "string") return null;
-    if (response.receipt === "done" && response.content === "ok") {
-      return { confirmed: true, message: "机器人已受理指令，请查看实时状态。" };
-    }
-    if (response.receipt !== "rejected" || !response.content.startsWith("rejected=")) return null;
-    return { confirmed: false, message: "机器人未受理指令。", errorCode: response.content.slice(9) };
   }
   if (response?.ok === true && data && action) {
     switch (action) {
@@ -169,13 +166,18 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
           typeof data.source_revision === "string" && data.source_revision
           ? { confirmed: true, message: "已完成镜像构建。" } : null;
     }
-    if (response.command !== undefined && response.command !== "quick") return null;
+    if (response.command !== undefined) return null;
     if (expectedRequestId && (action === "idle" ? data.target_request_id : data.request_id) !== expectedRequestId) return null;
     if (action === "move" && data.status !== "arrived") return null;
     if (action === "combat" && data.status !== "cleared") return null;
     if (action === "revive" && data.status !== "revived") return null;
+    if (action === "bot-start" && data.status !== "running" && data.status !== "handoff") return null;
   }
   if (response?.ok === true && typeof data?.status === "string" && typeof data.message === "string" && data.message) {
+    if (action === "bot") {
+      if (data.status !== "accepted" || typeof data.request_id !== "string" || !/^[a-f0-9]{32}$/.test(data.request_id)) return null;
+      return { confirmed: true, message: data.message, botRequestId: data.request_id };
+    }
     if (action === "idle") {
       if (data.status !== "idle") return null;
       if (data.manager_running === false || (data.manager_running === undefined && data.message === "机器人已在安全待命。")) {
@@ -189,7 +191,7 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
       return { message: data.message, confirmed: true, supplyStatus: data.status };
     }
     if (action === "hunt") {
-      if (data.status !== "accepted" || typeof data.request_id !== "string" || !data.request_id) return null;
+      if (data.status !== "accepted" || typeof data.request_id !== "string") return null;
       return { message: data.message, confirmed: true, huntRequestId: data.request_id };
     }
     return { message: data.message, confirmed: true };

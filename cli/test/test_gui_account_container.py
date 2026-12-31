@@ -111,9 +111,9 @@ class GuiAccountContainerTest(unittest.TestCase):
         script = (Path(__file__).resolve().parents[2] / 'docker/gui/bootstrap.sh').read_text()
         checks = script.split('while true; do', 1)[1].split('  sleep 0.2', 1)[0]
         fixture = '''set -e
-game_pid=$$ xvfb_pid=$$ wm_pid=$$ quest_supervisor_pid=$$ supply_supervisor_pid=$$
-true & management_pid=$!
-wait "$management_pid"
+game_pid=$$ xvfb_pid=$$ wm_pid=$$ supply_supervisor_pid=$$
+true & client_service_pid=$!
+wait "$client_service_pid"
 '''
         result = subprocess.run(['bash', '-c', fixture + checks], text=True, capture_output=True)
         self.assertEqual(result.returncode, 1, result.stderr)
