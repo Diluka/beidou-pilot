@@ -347,7 +347,8 @@ flows:
       - {from: dismiss, to: paused}
       - {from: paused, when: 原目标且窗口已释放, to: travel}
       - {from: paused, when: 取消、被取代或身份不符, to: stop}
-      - {from: travel, when: 失败或未确认, to: stop}
+      - {from: travel, when: 自动补给仍在狩猎原场景，余额变化明确未付款，关窗后原目标仍有效, to: safe}
+      - {from: travel, when: 其他失败或结果未确认, to: stop}
       - {from: quote, when: 有, to: trade}
       - {from: quote, when: 没有, to: close}
       - {from: trade, when: 成交且原目标仍有效, to: quote}

@@ -595,6 +595,12 @@ local function return_from_operation(self, context)
     if op.kind == "teleport" then
         -- 交接结束后只走余程；明确拒绝时同样不能重复点击。
         job.no_teleport = true
+        if result.status == "rejected" and result.reason == "wallet_changed" and job.kind == "supply" and job.auto
+            and job.previous and job.previous.kind == "hunt" and job.previous.scene_generation == result.scene_generation then
+            -- 尚未付款。先让原有的对话恢复流程关窗，期间仍允许停止或换目标。
+            job.travel_rejection = result.reason
+            return
+        end
         if not result.ok then return result.reason or "teleport_rejected" end
         if result.map_id ~= op.destination then return "teleport_unconfirmed" end
         if job.kind == "follow_travel" and job.previous then job.previous.no_teleport = true end
@@ -663,6 +669,12 @@ local function supply_step(self, context)
     if job.redeem_error then return finish(self, context, "redeem_unconfirmed") end
     if not M.can_supply(self) then return finish(self, context, "supply_catalog_unavailable") end
     if not p or p.error then return finish(self, context, p and p.error or "supply_catalog_unavailable") end
+    if job.travel_rejection then
+        local result = finish(self, context, job.travel_rejection)
+        result.resume_hunt = p.safe_to_resume
+        self.deferred_restock = p.safe_to_resume and p.low and (p.pressure or "")
+        return result
+    end
     if job.equip_error then return finish(self, context, job.equip_error) end
     if job.purchased_ref and not job.target then
         if not job.equipped and not job.equip_skipped then return end -- 关店后由主控核实新购实例。
@@ -1143,7 +1155,12 @@ function M.step(self, context, status, busy, request_kind, scheduler)
             and self.notice_generation ~= game.world.scene_generation then
             return {kind = "start_notice"}
         end
-        local needs_supply = self.shortage and self.shortage ~= self.last_shortage
+        -- 战斗中金币、药量一直变化。暂缓同一缺口，不挡住新的清包需求或核心物资短缺。
+        if self.deferred_restock and (request_kind ~= "hunt" or not self.shortage or not self.stock.low
+            or not self.stock.safe_to_resume or self.deferred_restock ~= (self.stock.pressure or "")) then
+            self.deferred_restock = nil
+        end
+        local needs_supply = not self.deferred_restock and self.shortage and self.shortage ~= self.last_shortage
         local op, pet_needed
         local following = request_kind == "follow" and config.enabled(self.root, "restock") and M.can_supply(self)
         if observed and context.agent_maintenance and not busy and (not request_kind or following)
