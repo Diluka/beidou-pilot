@@ -244,7 +244,9 @@ local function advance(ctx, s, q)
         return
     end
     if q.map == bonus or q.map == exit then return prize.step(ctx, q.prize, q) end
-    if not q.joined then
+    -- 机关按本局名册分配站位，先到者直接出发；全员互见与站稳由机关验题时核对。
+    local battle = q.map == start or q.map == last
+    if battle and not q.joined then
         if not q.all then
             if ctx.tick.time - q.start > 60 then return "failed", "missing_party" end
             return
@@ -260,7 +262,7 @@ local function advance(ctx, s, q)
         q.say(protocol.leading)
         q.announced = true
     end
-    if q.map == start or q.map == last then return combat(ctx, q) end
+    if battle then return combat(ctx, q) end
     return puzzle.step(ctx, q.stage, q)
 end
 
