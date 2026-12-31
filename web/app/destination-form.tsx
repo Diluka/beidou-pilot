@@ -4,10 +4,9 @@ import { useEffect, useId, useMemo, useState } from "react";
 import type { MoveKind } from "@/lib/contracts";
 import { filterMaps, type MapOption } from "@/lib/map-search";
 
-const destinations: { kind: Extract<MoveKind, "map" | "npc" | "point">; label: string; placeholder: string }[] = [
+const destinations: { kind: Extract<MoveKind, "map" | "npc">; label: string; placeholder: string }[] = [
   { kind: "map", label: "地图", placeholder: "地图名、地区或 ID" },
   { kind: "npc", label: "NPC", placeholder: "输入同图 NPC 名称" },
-  { kind: "point", label: "地点", placeholder: "输入同图已配置地点名" },
 ];
 
 type Catalog = { state: "idle" | "loading" | "error" } | { state: "ready"; maps: MapOption[] };

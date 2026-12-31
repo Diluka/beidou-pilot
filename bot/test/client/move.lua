@@ -27,36 +27,13 @@ c.character.x = 94
 c:wait(function() return c:read("queue/move-results/" .. next_move) end)
 assert(c:read("queue/move-results/" .. next_move) == "ok\n" and #c.held == 0)
 
--- 地图号经真实 Runtime 是浮点数，配置按十进制整数写入。同名异图和相似名称都不能命中。
-local point = Client.new()
-point:allow("move")
-point:write("targets.conf", "101000000:point:东=10,100\n103000000:point:东边=10,100\n103000000:point:东=95,100\n")
-point:start()
-point:advance(500)
-local go = point:command("move", { move_kind = "point", target = "东" })
-point:advance(400)
-assert(point:read("queue/done/" .. go) == "ok\n", point:read("queue/rejected/" .. go))
-assert(point.held[1] == "right" and not point:read("queue/move-results/" .. go))
-point.character.x = 95
-point:wait(function() return point:read("queue/move-results/" .. go) == "ok\n" end)
-point:enter(102000000, 95, 100)
-local missing = point:command("move", { move_kind = "point", target = "东" })
-point:advance(400)
-assert(point:read("queue/rejected/" .. missing) == "rejected=target_not_found\n" and #point.held == 0)
-
--- 不能把浮点后缀当作合法地图号，错误配置不产生移动。
-point:write("targets.conf", "102000000.0:point:西=10,100\n")
-local invalid = point:command("move", { move_kind = "point", target = "西" })
-local before = point:count("move")
-point:advance(500)
-assert(point:read("queue/rejected/" .. invalid) == "rejected=target_not_found\n", "不能匹配 .0 地图号")
-assert(point:count("move") == before and #point.held == 0)
-point.scene.players = { { character_id = 123, name = "朋友", x = 10, y = 100 } }
-point:advance(1100)
-assert(point:read("targets.json"):find('"character_id":123,', 1, true), "CLI 预检需要整数编号")
-local player = point:command("move", { move_kind = "player", target = "123" })
-point:wait(function() return point.held[1] == "left" end)
-assert(point:read("queue/done/" .. player) == "ok\n")
+-- 玩家编号在参照物快照和移动指令中都按十进制整数匹配。
+c.scene.players = { { character_id = 123, name = "朋友", x = 10, y = 100 } }
+c:advance(1100)
+assert(c:read("targets.json"):find('"character_id":123,', 1, true), "CLI 预检需要整数编号")
+local player = c:command("move", { move_kind = "player", target = "123" })
+c:wait(function() return c.held[1] == "left" end)
+assert(c:read("queue/done/" .. player) == "ok\n")
 
 -- 重新进入同一张图也必须重建静态站位，不得沿用上次场景的门。
 local scene = Client.new()

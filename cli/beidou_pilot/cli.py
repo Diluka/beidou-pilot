@@ -178,7 +178,7 @@ def parser() -> Parser:
         if name == "idle":
             action.add_argument("--if-request-id", help="仅停止仍在执行的指定移动、战斗或狩猎请求")
         if name == "move":
-            action.add_argument("move_kind", choices=["map", "npc", "point", "platform", "player", "portal"])
+            action.add_argument("move_kind", choices=["map", "npc", "platform", "player", "portal"])
             action.add_argument("target")
             action.add_argument(
                 "--avoid-damage", action="store_true", help="尽量少受伤：仅在行进前方顺势攻击，无法出手时继续赶路"

@@ -168,29 +168,6 @@ local function bot_root(context)
     return type(root) == "string" and root ~= "" and root or "/work/bot"
 end
 
-local function read_targets_point(context, map_id, name)
-    local file = io.open(bot_root(context) .. "/targets.conf", "r")
-    if not file then return nil, "targets_unavailable" end
-    -- Runtime 的数字是浮点值，配置中的地图号只按十进制整数匹配。
-    local key = ("%d:point:%s"):format(map_id, name)
-    local position
-    for line in file:lines() do
-        local id, value = line:match("^([^=]+)=(.*)$")
-        if id == key then
-            local x, y = value:match("^(%-?%d+),(%-?%d+)$")
-            if not x then
-                file:close()
-                return nil, "invalid_target_position"
-            end
-            position = {x = tonumber(x), y = tonumber(y)}
-            break
-        end
-    end
-    file:close()
-    if not position then return nil, "target_not_found" end
-    return position
-end
-
 local function resolve_npc(context, name)
     local scene = context.game and context.game.scene
     local npcs = scene and scene.npcs
@@ -584,7 +561,6 @@ local function resolve_move(context, state, command)
     if move_kind == "map" then return nil, "cross_map_move_unavailable" end
     local world = context.game.world
     if not world.ready or not world.map_id then return nil, "world_unavailable" end
-    if move_kind == "point" then return read_targets_point(context, world.map_id, command.target) end
     if state.targets_map ~= world.map_id or state.targets_generation ~= world.scene_generation then
         return nil, "targets_unavailable"
     end

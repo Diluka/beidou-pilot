@@ -88,7 +88,7 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
     if any(ord(char) < 32 or ord(char) == 127 for char in target):
         raise ClientError("invalid_target", "移动目标不能含控制字符。")
     target = target.strip()
-    if move_kind not in ("map", "npc", "point", "platform", "player", "portal") or not 1 <= len(target) <= 64:
+    if move_kind not in ("map", "npc", "platform", "player", "portal") or not 1 <= len(target) <= 64:
         raise ClientError("invalid_target", "移动目标无效。")
     if move_kind == "map" and (not target.isascii() or not target.isdecimal() or len(target) > 9 or int(target) <= 0):
         raise ClientError("invalid_target", "地图目标必须是 1 至 9 位的正整数地图 ID。")
@@ -100,12 +100,12 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
         if len(active) != 1 or not is_agent_manager(active[0]):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求移动。")
         combat_extra: dict[str, int] = {}
-        if move_kind in ("map", "point"):
+        if move_kind == "map":
             start = observed.get("map_id")
             if type(start) is not int or start <= 0 or observed.get("map_checksum_valid") is not True:
                 raise ClientError("map_unavailable", "无法确认当前地图，未请求移动。")
             if avoid_damage:
-                raise ClientError("avoid_damage_unavailable", "地图和配置地点暂不支持沿途攻击。")
+                raise ClientError("avoid_damage_unavailable", "前往地图不支持沿途攻击。")
         else:
             targets_path = queue.parent / "targets.json"
             try:
