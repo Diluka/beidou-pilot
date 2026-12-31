@@ -94,6 +94,7 @@ local function state_value(state, phase, reason)
             value.mixed_at, value.mixed_targets = recovery.at, recovery.targets
         end
         if phase == "engaged" then
+            value.aim_since = state.aim_since
             value.direction = state.attack_direction
             value.hold_position = state.hold_position
             value.route_target_id = state.route_target_id
@@ -116,6 +117,12 @@ local function publish_state(state, env, phase, reason)
     end
     local changed = state.phase ~= phase or state.reason ~= reason or state.last_can_engage ~= state.can_engage
         or state.last_target_id ~= state.target_id or state.last_hits ~= state.hits or state.last_tactic ~= state.tactic
+    -- 低频采样的两个端点之间可能换怪再切回；只有连续瞄准才给打空附意图参考。
+    if state.params.hunt and (phase ~= "engaged" or state.phase ~= phase or state.last_target_id ~= state.target_id
+        or state.last_aim_skill ~= state.skill_id) then
+        state.aim_since = phase == "engaged" and env.real_now or nil
+        state.last_aim_skill = state.skill_id
+    end
     state.last_tactic = state.tactic
     state.last_can_engage, state.last_target_id, state.last_hits = state.can_engage, state.target_id, state.hits
     state.phase, state.reason = phase, reason

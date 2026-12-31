@@ -38,6 +38,7 @@ local function execution(ctx, manager, sample)
     -- 0 also represents no skill while waiting. It is a basic attack only on an engaged target.
     if combat.skill_id and (combat.skill_id > 0 or combat.skill_id == 0 and combat.phase == "engaged"
         and combat.target_id and combat.target_id > 0) then sample.skill = combat.skill_id end
+    if combat.phase == "engaged" and combat.target_id and combat.target_id > 0 then return combat end
 end
 
 local function inventory(inv, sample)
@@ -168,6 +169,7 @@ function M.capture(ctx, manager, world, graph, paused, geometry)
         sample.mode = "party"
         local roster = party.party_member_ids
         table.sort(roster)
+        sample.party_members = roster
         sample.roster = geometry_info.digest({table.concat(roster, ",")})
         if not live then sample.policy = "free" end
         -- 主控已在本拍核实租期。续订不改变分区；未收到执行体确认的首次分配不算采纳。
@@ -191,7 +193,7 @@ function M.capture(ctx, manager, world, graph, paused, geometry)
         skills[#skills + 1] = ("%d:%d"):format(request.skill_id or 0, request.area_skill_id or 0)
         sample.skill_profile = geometry_info.digest(skills)
     end
-    if not paused then execution(ctx, manager, sample) end
+    local aim = not paused and execution(ctx, manager, sample)
     inventory(world.inventory_info, sample)
     local fact = ctx.shared.read("agent.hunt.rewards")
     local reward = fact and fact.value
@@ -219,13 +221,13 @@ function M.capture(ctx, manager, world, graph, paused, geometry)
     local grid = sample.terrain_version and cells.grid(graph)
     local counts
     sample.mobs, counts = visible(world, graph, cost, grid)
-    if not grid then return sample end
+    if not grid then return sample, nil, aim end
     local context = cells.context(character, ctx.game.scene)
     local actor = cells.at(grid, sample.platform, character.x)
     local frame = {context = context, grid = grid, counts = counts, actor = actor and actor.id}
     if sample.mode == "coordinated" then frame.scope_seq = coord.scope_seq end
     if context.other_players == "seen" then frame.remote = remote(ctx, world, graph, cost, grid, party) end
-    return sample, frame
+    return sample, frame, aim
 end
 
 return M

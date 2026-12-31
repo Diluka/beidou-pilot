@@ -486,7 +486,17 @@ local function write_targets(context, state, world, graph)
     end
     if not loadout and hunt_reason then file:write(',"hunt_unavailable":', json_string(hunt_reason)) end
     local request = state.active_request
-    if state.hunt then file:write(',"hunt":', io_module.encode(hunt_progress(context, state))) end
+    if state.hunt then
+        local hunt = hunt_progress(context, state)
+        local fact = state.sampling and context.shared.read("agent.hunt.combat")
+        local recent = fact and fact.session_id == context.tick.script_id and fact.value
+        if hunt.phase ~= "stopped" and recent and recent.run_id == state.sampling.id
+            and recent.request_id == hunt.request_id then
+            hunt.recent_combat = recent
+        end
+        file:write(',"hunt":', io_module.encode(hunt))
+        hunt.recent_combat = nil -- 不经交接恢复上轮的观测。
+    end
     if state.follow_report then file:write(',"follow":', io_module.encode(state.follow_report)) end
     if request and (request.kind == "combat" or (request.kind == "navigate" and request.avoid_damage == 1)) then
         local fact = context.shared.read(protocol.state_topic("combat"))

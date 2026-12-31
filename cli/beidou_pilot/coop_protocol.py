@@ -77,6 +77,8 @@ _SAMPLE = (
         "phase",
         "scope",
         "combat_task",
+        "combat",
+        "party_members",
         "rope",
         "gap",
         "x",
@@ -159,6 +161,39 @@ def _valid_heat(value: object, elapsed: int) -> bool:
     return True
 
 
+def _valid_combat(value: object) -> bool:
+    if not isinstance(value, dict) or value.keys() != {"at_ms", "after_seq", "last_seq", "events"}:
+        return False
+    at, after, last, events = value["at_ms"], value["after_seq"], value["last_seq"], value["events"]
+    if (
+        not _integer(at, 1)
+        or at > 8640000000000000
+        or not _integer(after, 0)
+        or not _integer(last, after)
+        or not isinstance(events, list)
+        or len(events) != last - after
+        or len(events) > 32
+    ):
+        return False
+    earliest = 1
+    for offset, row in enumerate(events, 1):
+        if not isinstance(row, list) or len(row) != 8 or not all(map(_integer, row)):
+            return False
+        seq, time, skill, damage, hits, misses, targets, unknown = row
+        if (
+            seq != after + offset
+            or not earliest <= time <= at
+            or skill < -1
+            or not -1 <= targets <= 15
+            or min(hits, misses, unknown) < 0
+            or not hits <= damage <= hits * 2147483647
+            or not max(0, targets) <= hits + misses + unknown <= max(0, targets) * 15
+        ):
+            return False
+        earliest = time
+    return True
+
+
 def is_hunt_sample(value: object) -> bool:
     """与 Web 的 isHuntSample 同口径，网络额外拒绝白名单外的字段。"""
     s = value
@@ -183,6 +218,8 @@ def is_hunt_sample(value: object) -> bool:
         )
     if (
         not s.keys() <= _SAMPLE
+        or "combat" in s
+        and not _valid_combat(s["combat"])
         or "hp_margin" in s
         and (not _integer(s["hp_margin"], 0) or not _integer(s.get("hp"), s["hp_margin"]))
         or "heat" in s
@@ -206,6 +243,17 @@ def is_hunt_sample(value: object) -> bool:
         and not _matches(s["zone"], r"[0-9:.,-]{1,1024}")
     ):
         return False
+    if "party_members" in s:
+        members = s["party_members"]
+        if (
+            s["mode"] not in ("party", "coordinated")
+            or not isinstance(members, list)
+            or not 1 <= len(members) <= 6
+            or not all(_integer(member, 1) for member in members)
+            or s["character_id"] not in members
+            or members != sorted(set(members))
+        ):
+            return False
     for key, width, limit in (("edges", 2, 512), ("mobs", 3, 256), ("platforms", 5, 256)):
         rows = s.get(key, [])
         if not isinstance(rows, list) or len(rows) > limit:
