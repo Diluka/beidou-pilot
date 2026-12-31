@@ -1,4 +1,4 @@
--- 续启时从原生交接取得自动补给暂停的狩猎。回城卷恰好 10 张，触发补货但仍安全。
+-- 自动补给传送不通，改查普通路线。回城卷恰好 10 张，触发补货但仍安全。
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local catalog = table.concat({
     "3\t2120000\t3\t1",
@@ -71,10 +71,10 @@ for _, case in ipairs({
             resume = { kind = "supply", auto = true, origin = hunt.map_id, target = 100, npc = 11, previous = hunt },
             result = {
                 ok = false,
-                status = case == "unknown" and "unknown" or "rejected",
-                reason = case == "other" and "insufficient_mesos" or "wallet_changed",
+                status = case == "unknown" and "unknown" or case == "other" and "rejected" or "blocked",
+                reason = case == "other" and "management_disabled" or "teleport_blocked",
                 map_id = hunt.map_id,
-                scene_generation = c.world.scene_generation,
+                scene_generation = 1,
             },
         },
     })
@@ -84,6 +84,13 @@ for _, case in ipairs({
     if case == "replace" then c:command("hunt", { id = "newhunt", hp_floor = 0.5 }) end
     c:advance(200)
     c.dialog.dialog_open = false
+    local header
+    if case ~= "stop" and case ~= "replace" and case ~= "unknown" and case ~= "other" and case ~= "scene" then
+        header = c:wait(function() return c:read("agent-routes.request") end)
+        assert(header:match("\tbatch\t100\n$"), header)
+        -- 唯一商店只有这一条传送路线。应判为不可达，不得再次发起传送。
+        c:write("agent-routes.result", header .. "G\t100\nT\t100\t800\ttown\nend\n")
+    end
     if case == "replace" then
         c:allow("skill")
         c:expect("skill")
@@ -91,15 +98,16 @@ for _, case in ipairs({
     elseif case == "resume" or case == "depleted" then
         c:allow("skill")
         local first = c:expect("skill")
-        assert(first.skill_id == 2001005 and c:read("events.jsonl"):find("wallet_changed", 1, true))
+        assert(first.skill_id == 2001005 and c:read("events.jsonl"):find('"agent/teleport"', 1, true))
+        assert(c:read("events.jsonl"):find("partial_safe", 1, true))
         c:dispatch(first)
-        c.character.mesos = 9100
+        c.inventory.items[1].quantity = 49
         c:advance(2200)
-        assert(c:read("targets.json"):find('"hp_floor":0.4') and not c:read("agent-routes.request"))
+        assert(c:read("targets.json"):find('"hp_floor":0.4') and c:read("agent-routes.request") == header)
         assert(not c:read("agent-operation.request") and c:count("release") == 0)
         if case == "depleted" then
             c.inventory.items[1].quantity = 1
-            c:wait(function() return c:read("agent-routes.request") end)
+            c:wait(function() return c:read("agent-routes.request") ~= header end)
         else
             c:command("stop")
         end

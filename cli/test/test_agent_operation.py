@@ -1063,9 +1063,20 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(len(self.actions), 1)
         self.assertEqual(self.resumes[0]["result"]["map_id"], 200)
 
-    def test_unconfirmed_charge_rejects_old_move_but_allows_fresh_idle(self):
+    def test_blocked_teleport_resumes_for_replanning_at_origin(self):
+        self.move()
+        self.after = {}
+        self.response["data"] = {"status": "blocked", "destination": 200, "character_id": 7, "request_id": SESSION}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.fence()["step"], "agent:blocked")
+        self.assertEqual(self.resumes[0]["result"], {
+            "ok": False, "status": "blocked", "reason": "teleport_blocked", "map_id": 100, "scene_generation": 6,
+        })
+        self.assertEqual(len(self.actions), 1)
+
+    def test_unconfirmed_arrival_rejects_old_move_but_allows_fresh_idle(self):
         result = self.move()
-        self.response["data"].update(status="unknown", destination=200, reason="charge_not_confirmed")
+        self.response["data"].update(status="unknown", destination=200, reason="arrival_not_confirmed")
         self.assertTrue(self.supervisor.poll_once())
         self.assertEqual(result.read_text(), "rejected=agent_handoff_failed\n")
         self.assertEqual(self.fence()["status"], "unknown")

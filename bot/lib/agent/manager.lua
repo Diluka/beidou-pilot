@@ -1182,7 +1182,7 @@ local function handle_maintenance(context, state, result)
             end
         elseif previous and previous.kind == "hunt" then
             local world, actor = context.game.world, context.game.character
-            if (result.ok or result.resume_hunt) and previous.map_id == world.map_id and previous.character_id == actor.id
+            if result.ok and previous.map_id == world.map_id and previous.character_id == actor.id
                 and actor.hp and actor.max_hp and actor.hp > previous.hp_floor * actor.max_hp then
                 state.leg = (state.leg or 0) + 1
                 previous.request_id = context.tick.script_id .. "-hunt-" .. state.leg

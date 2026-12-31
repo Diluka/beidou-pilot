@@ -25,7 +25,6 @@ _TRAVEL_TRANSIENT = {
     "native_observation_not_ready",
     "observation_unavailable",
     "backend_failed",
-    "wallet_unavailable",
 }
 _CAMERA_WAIT = 3.0
 _REWARD_CLOSE_WAIT = 1.5
@@ -116,11 +115,9 @@ class _Service:
             raise ClientError("scene_changed", "脚本中心事务的场景已变化。")
         return state
 
-    def mesos(self, *, arrival: bool = False) -> int:
+    def mesos(self) -> int:
         wallet = self.backend.read("character")
         amount = wallet.get("mesos")
-        if arrival and wallet.get("character_id") not in (None, self.cid):
-            raise ClientError("identity_changed", "传送后的余额不属于原角色。")
         if (
             wallet.get("character_id") != self.cid
             or wallet.get("mesos_checksum_valid") is not True
@@ -140,7 +137,7 @@ class _Service:
                 self.close(page, verified=True)
             raise
 
-    def center(self, *, settle_camera: bool = False) -> tuple[JsonObject, int, int]:
+    def open_home(self, *, settle_camera: bool = False) -> JsonObject:
         # 角色已挂稳时镜头仍可能滑动，导致首页按钮向量随之变化。开窗前只读等待，
         # 不放宽 click 对当前页面、选项和完整按钮布局的复核，也不重发开窗请求。
         previous = None
@@ -159,9 +156,14 @@ class _Service:
             time.sleep(0.2)
         require_management(self.bot_root, *self.modules)
         page = cast(JsonObject, script_center.open_center(self.backend)["dialog"])
-        text = _text(page)
-        balance = re.findall(r"当前点券：([0-9]+)当前抵用券：[0-9]+当前信用券：[0-9]+当前金币：([0-9]+)", text)
-        if page["dialog_type"] != 4 or "BeiDou脚本中心" not in text or len(balance) != 1:
+        if page["dialog_type"] != 4 or "BeiDou脚本中心" not in _text(page):
+            raise ClientError("center_changed", "脚本中心首页不匹配。", {"lines": page["lines"]})
+        return page
+
+    def center(self, *, settle_camera: bool = False) -> tuple[JsonObject, int, int]:
+        page = self.open_home(settle_camera=settle_camera)
+        balance = re.findall(r"当前点券：([0-9]+)当前抵用券：[0-9]+当前信用券：[0-9]+当前金币：([0-9]+)", _text(page))
+        if len(balance) != 1:
             raise ClientError("center_changed", "脚本中心首页或余额不匹配。", {"lines": page["lines"]})
         cash, mesos = map(int, balance[0])
         self.check_balance(page, mesos)
@@ -614,16 +616,18 @@ class _Service:
                 raise ClientError("job_not_confirmed", "未确认目标职业和转职对话结束。")
             time.sleep(0.05)
 
-    def _wait_landing(self, destination: int, deadline: float) -> int:
+    def _wait_landing(self, destination: int, deadline: float, *, click_confirmed: bool) -> str:
         # 长帧中桥快照可能已过期，换图也可能尚未就绪。只给这两种状态额外一轮，原图停滞不续期。
         until = min(deadline, time.monotonic() + _WAIT)
         loading_until = min(deadline, until + _WAIT)
+        stayed_at_origin = True
         while True:
             try:
                 state = self.check(arrival=True)
             except ClientError as error:
                 if error.code not in _TRAVEL_TRANSIENT or time.monotonic() >= loading_until:
                     raise
+                stayed_at_origin = False
             else:
                 if (
                     state["ready"]
@@ -631,8 +635,17 @@ class _Service:
                     and state["scene_generation"] != self.source["scene_generation"]
                 ):
                     self.result.update(map_id=destination)
-                    return state["scene_generation"]
+                    return "arrived"
+                if (
+                    not state["ready"]
+                    or state["map_id"] != self.source["map_id"]
+                    or state["scene_generation"] != self.source["scene_generation"]
+                ):
+                    stayed_at_origin = False
                 if time.monotonic() >= (until if state["ready"] else loading_until):
+                    if click_confirmed and stayed_at_origin:
+                        self.result.update(reason="teleport_blocked")
+                        return "blocked"
                     raise ClientError("arrival_not_confirmed", "未确认换场到达目标地图。", {"map_id": state["map_id"]})
             time.sleep(0.05)
 
@@ -647,7 +660,7 @@ class _Service:
             raise ClientError("target_offscreen", "目标不在城镇首屏，当前无法核对滚动后的选项，未打开菜单。")
         # 开窗或翻页回执也可能超时。请求目的地不代表实到，落点只由 _wait_landing 记录。
         self.result.update(destination=target.map_id)
-        home, mesos, _ = self.center()
+        home = self.open_home()
         menu = self.advance(home, 71, "超级传送")
         page = self.advance(menu, target.category_index, _CATEGORIES[target.category_index])
         text = "".join(cast(str, _option(page, target.index)["text"]).split())
@@ -656,11 +669,7 @@ class _Service:
         if not price:
             raise ClientError("destination_changed", "目标名称或页面标价无法核实。", {"option": text})
         fare = int(price[1]) * {"": 1, "百": 100, "千": 1000, "万": 10000}[price[2]]
-        self.result.update(price=fare, mesos_before=mesos)
-        if self.mesos() != mesos:
-            raise ClientError("wallet_changed", "传送前金币已变化。")
-        if mesos < fare:
-            raise ClientError("insufficient_mesos", "金币不足以支付页面标价，未选择目的地。")
+        self.result.update(price=fare)
         if time.monotonic() >= deadline:
             raise ClientError("page_not_confirmed", "核对传送页面超时，未选择目的地。")
         try:
@@ -668,31 +677,9 @@ class _Service:
         except ClientError as error:
             if error.code not in _UNCONFIRMED:
                 raise
-            # 发布或回执不明时点击仍可能生效。此后只观察实到与扣款，绝不再点一次。
-        landed = self._wait_landing(destination, deadline)
-        # 先保留落点。即使换图耗尽第一轮，核款仍有独立的一轮，不因余额反复变化而续期。
-        until = min(deadline, time.monotonic() + _WAIT)
-
-        def check_landing() -> None:
-            state = self.check(arrival=True)
-            if not state["ready"] or state["map_id"] != destination or state["scene_generation"] != landed:
-                raise ClientError("scene_changed", "读取传送扣款时场景已变化。")
-
-        while True:
-            try:
-                check_landing()
-                after = self.mesos(arrival=True)
-                check_landing()
-            except ClientError as error:
-                if error.code not in _TRAVEL_TRANSIENT or time.monotonic() >= until:
-                    raise
-            else:
-                self.result.update(mesos_after=after)
-                if mesos - after == fare:
-                    return "arrived"
-                if time.monotonic() >= until:
-                    raise ClientError("charge_not_confirmed", "已到目标地图，但余额差与传送标价不符。")
-            time.sleep(0.05)
+            # 回执不明仍可能到图，但不能据此认定传送不通。
+            return self._wait_landing(destination, deadline, click_confirmed=False)
+        return self._wait_landing(destination, deadline, click_confirmed=True)
 
 
 def _run(

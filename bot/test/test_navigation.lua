@@ -91,9 +91,9 @@ assert(route.plan(1, 4, chain).legs[1].kind == "portal")
 chain.scrolls = {scroll(1, 4)}
 assert(route.plan(1, 4, chain).legs[1].kind == "scroll")
 
--- #792：传送本身计一段。只有缩短全程、能交接且余额足够时才使用；同程选低价。
+-- #792：传送本身计一段。只有缩短全程、能交接时才使用；同程选低价，不检查钱包。
 local quick = {
-    routes = ordinary.routes, mesos = 500,
+    routes = ordinary.routes,
     teleports = {
         {map_id = 2, price = 10, category = "town", remaining = {portal(2, 3), portal(3, 4)}},
         {map_id = 7, price = 500, category = "town", remaining = {portal(7, 4)}},
@@ -106,15 +106,11 @@ assert(route.plan(1, 4, quick).cost == 3)
 quick.teleport_ready = true
 local paid = assert(route.plan(1, 4, quick))
 assert(paid.cost == 2 and paid.mesos == 300 and paid.legs[1].to == 8)
-step(paid, {map_id = 1, mesos = 500}, "action", "teleport")
+step(paid, {map_id = 1}, "action", "teleport")
 step(paid, {map_id = 8}, "waiting")
 step(paid, {transaction = "confirmed"}, "unknown")
 step(paid, {map_id = 8}, "action", "portal")
 step(paid, {map_id = 4}, "arrived")
-local poor = assert(route.plan(1, 4, quick))
-assert(step(poor, {map_id = 1, mesos = 299}, "replan").reason == "insufficient_mesos")
-quick.mesos = 299
-assert(route.plan(1, 4, quick).legs[1].kind == "portal")
 quick.scrolls, quick.scroll_count = {scroll(2, 4)}, 11
 assert(route.plan(1, 4, quick).legs[1].kind == "portal", "no paid tie with a portal + scroll")
 quick.routes = nil
@@ -124,13 +120,13 @@ assert(combined.cost == 2 and combined.mesos == 10 and combined.legs[2].kind == 
 -- 交易未明先停；明确错图或失败才交回规划器。已取消的旧计划不会因迟到回执复活。
 quick.teleports = {{map_id = 4, price = 10, category = "activity", remaining = {}}}
 local wrong = assert(route.plan(1, 4, quick))
-step(wrong, {map_id = 1, mesos = 10}, "action", "teleport")
+step(wrong, {map_id = 1}, "action", "teleport")
 step(wrong, {map_id = 7, transaction = "unknown"}, "unknown")
 local invalid = step(wrong, {map_id = 7, transaction = "confirmed"}, "replan", "teleport")
 assert(invalid.reason == "unexpected_destination" and invalid.leg.to == 4)
-step(wrong, {map_id = 1, mesos = 10}, "replan")
+step(wrong, {map_id = 1}, "replan")
 local rejected = assert(route.plan(1, 4, quick))
-step(rejected, {map_id = 1, mesos = 10}, "action", "teleport")
+step(rejected, {map_id = 1}, "action", "teleport")
 step(rejected, {transaction = "failed", reason = "not_available"}, "unknown")
 assert(step(rejected, {map_id = 1}, "replan").reason == "not_available")
 local cancelled = assert(route.plan(1, 4, chain))

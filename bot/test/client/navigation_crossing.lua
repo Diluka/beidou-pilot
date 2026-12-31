@@ -28,6 +28,37 @@ local function result(c, status)
     assert(#c.held == 0 and c:session("lib.movement.executor").control_released)
 end
 
+-- 传送操作回报本段不通；即使下一次查路仍推荐直达，也应改走两段普通门。
+do
+    local c = Client.new()
+    c:manage("travel", "paid_travel")
+    c.terrain.portals = { { index = 3, name = "east", x = 60, y = 110, target_map_id = 101000000, type = 2 } }
+    c:start({
+        agent_maintenance = true,
+        agent_resume = {
+            character_id = 42,
+            previous_session = ("a"):rep(32),
+            operation = { kind = "teleport", destination = 102000000 },
+            resume = { kind = "move", id = "travel", target = 102000000 },
+            result = {
+                ok = false,
+                status = "blocked",
+                reason = "teleport_blocked",
+                map_id = 103000000,
+                scene_generation = 1,
+            },
+        },
+    })
+    local header = c:wait(function() return c:read("agent-routes.request") end)
+    c:write(
+        "agent-routes.result",
+        header
+            .. "G\t102000000\nL\t103000000\t101000000\teast\t60,110\t\nL\t101000000\t102000000\tnext\t60,110\t\nT\t102000000\t800\ttown\nend\n"
+    )
+    c:allow("move")
+    assert(c:expect("move").keys[1] == "right" and not c:read("agent-operation.request"))
+end
+
 for _, status in ipairs({ "arrived", "unexpected_destination", "portal_timeout", "portal_result_unconfirmed" }) do
     local c, header = travel()
     c:write("agent-routes.result", "other\n" .. route)

@@ -238,6 +238,10 @@ local function finish(self, context, reason)
         if not job.manual_only then
             self.last_shortage = self.shortage
             self.last_cleanup = self.stock and self.stock.consume_cleanup
+            if job.teleport_blocked and reason == "partial_safe" and job.auto and job.previous
+                and job.previous.kind == "hunt" and self.stock.low then
+                self.deferred_restock = self.stock.pressure or ""
+            end
         end
     end
     self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
@@ -456,12 +460,10 @@ local function plan_route(self, game, target, options, no_teleport, outbound)
     -- 限时主控没有消费交接，复活返程也只走普通门。
     local normal = self and (not self.job or self.job.kind ~= "revive_return")
     options.teleport_ready = normal and config.enabled(self.root, "paid_travel") and not no_teleport
-    local actor = game.character
-    options.mesos = actor.mesos_checksum_valid and actor.mesos or nil
+        and not (self.job and self.job.teleport_blocked)
     options.scroll_count = self and self.report.scrolls
     options.scrolls = normal and config.enabled(self.root, "scroll") and not self.scroll_used and scroll.edges or nil
     if outbound then
-        if options.mesos then options.mesos = options.mesos - outbound.mesos end
         if outbound.scroll_count > 0 then options.scrolls = nil end
         return route.plan(outbound.to, target, options)
     end
@@ -525,8 +527,7 @@ local function travel(self, context)
         return finish(self, context, job.outcome)
     end
     local result = route.step(self.plan, {map_id = game.world.map_id, scroll_count = self.report.scrolls,
-        transaction = self.scroll_confirmed and "confirmed" or nil,
-        mesos = game.character.mesos_checksum_valid and game.character.mesos or nil})
+        transaction = self.scroll_confirmed and "confirmed" or nil})
     self.scroll_confirmed = nil
     if result.status == "arrived" then self.plan = nil; return end
     if result.status ~= "action" then return finish(self, context, result.reason or result.status) end
@@ -595,14 +596,18 @@ local function return_from_operation(self, context)
     if op.kind == "teleport" then
         -- 交接结束后只走余程；明确拒绝时同样不能重复点击。
         job.no_teleport = true
-        if result.status == "rejected" and result.reason == "wallet_changed" and job.kind == "supply" and job.auto
-            and job.previous and job.previous.kind == "hunt" and job.previous.scene_generation == result.scene_generation then
-            -- 尚未付款。先让原有的对话恢复流程关窗，期间仍允许停止或换目标。
-            job.travel_rejection = result.reason
-            return
+        if result.status == "blocked" then
+            -- 本趟排除传送。去店前可以改选其他商店，返程和指定移动保留原目的地。
+            job.teleport_blocked = true
+            io_module.event(context, "agent/teleport", {status = "blocked", from = result.map_id, to = op.destination})
+            if job.kind == "supply" and not job.returning then
+                job.target, job.npc, job.shop_permission, job.return_fare, job.approached = nil, nil, nil, nil, nil
+            end
+        elseif not result.ok then
+            return result.reason or "teleport_rejected"
+        elseif result.map_id ~= op.destination then
+            return "teleport_unconfirmed"
         end
-        if not result.ok then return result.reason or "teleport_rejected" end
-        if result.map_id ~= op.destination then return "teleport_unconfirmed" end
         if job.kind == "follow_travel" and job.previous then job.previous.no_teleport = true end
         return
     end
@@ -669,12 +674,6 @@ local function supply_step(self, context)
     if job.redeem_error then return finish(self, context, "redeem_unconfirmed") end
     if not M.can_supply(self) then return finish(self, context, "supply_catalog_unavailable") end
     if not p or p.error then return finish(self, context, p and p.error or "supply_catalog_unavailable") end
-    if job.travel_rejection then
-        local result = finish(self, context, job.travel_rejection)
-        result.resume_hunt = p.safe_to_resume
-        self.deferred_restock = p.safe_to_resume and p.low and (p.pressure or "")
-        return result
-    end
     if job.equip_error then return finish(self, context, job.equip_error) end
     if job.purchased_ref and not job.target then
         if not job.equipped and not job.equip_skipped then return end -- 关店后由主控核实新购实例。

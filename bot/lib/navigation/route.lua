@@ -75,10 +75,9 @@ function M.plan(from, goal, options)
         local to = candidate.map_id
         if map_id(to) and (to == goal or candidate.category == "town" or candidate.category == "leveling")
             and valid_route(candidate.remaining, to, goal) then
-            -- 即使无法付费，已知的普通余程仍可由其他路段接入。
+            -- 传送受阻时仍可接入普通余程。参考价只用于比较方案和预留返程费用。
             add_route(candidate.remaining)
-            if options.teleport_ready == true and to ~= from and quantity(options.mesos)
-                and quantity(candidate.price) and candidate.price <= options.mesos then
+            if options.teleport_ready == true and to ~= from and quantity(candidate.price) then
                 connect(from, to, {{kind = "teleport", from = from, to = to, fee = candidate.price}})
             end
         end
@@ -163,9 +162,6 @@ function M.step(plan, observed)
         local remaining = plan.remaining_scrolls or plan.scroll_count
         if observed.scroll_count < RESERVE + remaining then return finish("replan", "scroll_reserve", leg) end
         plan.remaining_scrolls = remaining - 1
-    elseif leg.kind == "teleport" then
-        if not quantity(observed.mesos) then return {status = "unknown", reason = "mesos_unknown"} end
-        if observed.mesos < leg.fee then return finish("replan", "insufficient_mesos", leg) end
     end
     plan.pending = true
     return {status = "action", leg = leg}
