@@ -110,6 +110,10 @@ assert(#c.held == 0 and c:count("jump") == before + 2)
 
 -- 已开门，门台同样有显示延迟。仍须等待前一队员离场，不能用再次跳跃替代按上。
 c.scene.party_events.clear = true
+sample(98, 965, -182, 0, 0, 53)
+c:advance(500)
+assert(#c.held == 0 and c:count("jump") == before + 2, "前人未过门时留在已站稳的机关，不拥到出口")
+-- 若当前已经离开原站位，则继续处理实际落点，不能在途中丢下控制。
 sample(100, 1330.4, -75, 0, 0, 10, -75, 1330)
 sample(101, 1330.4, -75, 0, 0, 10, -75, 1330)
 c:dispatch(c:expect("jump", before + 3))

@@ -131,6 +131,16 @@ function M.step(ctx, s, q)
     end
     if q.clear then
         q.phase = "gate"
+        -- 已有安全站位就在那里排队，轮到自己再接近门；不要所有人先挤在门上等候。
+        -- 脱离原站位、尚在跳跃或已经按门时，仍由移动状态处理，不能打断后重发。
+        if q.wait_gate and s.move.goal ~= 9 and not s.move.flight and c.on_ground and positions.at(map, c) ~= 0 then
+            ctx.game.player.stop("owned")
+            if not s.queued then
+                ctx.game.log(("废都等出发 图%d 位置%g,%g"):format(map, c.x, c.y))
+                s.queued = true
+            end
+            return
+        end
         local _, reason = positions.step(ctx, s.move, 9, q.wait_gate)
         if reason then return "failed", reason end
         return
