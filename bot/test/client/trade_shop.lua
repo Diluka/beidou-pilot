@@ -13,6 +13,7 @@ local catalog = table.concat({
 
 local function run(mode)
     local c = Client.new()
+    c:manage("restock")
     c:write("agent-supply.tsv", catalog)
     c.world.map_id, c.world.scene_generation = 100, 7
     c.character.job, c.character.mesos, c.character.mesos_checksum_valid = 300, 9000, true

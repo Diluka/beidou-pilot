@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""核对 Agent 单次交接及补给结果，处理聊天回执、转职与领奖续启。"""
+"""核对 Agent 单次交接及补给结果，处理聊天回执、转职与领奖续启，监督常驻主控。"""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from .bridge import BridgeScript
 from .control_lease import CHARACTER_ENV, TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject
 from .quick_rewards import TIERS
+from . import resident
 
 
 SLOTS = range(1, 9)
@@ -144,6 +145,7 @@ class SupplySupervisor:
         self.character_check = character_check
         self.consume_slots = consume_slots
         self.pending_idle: IdleRecovery | None = None
+        self.next_resident_check_ms = 0
         self.control_lease_path = client_root / "state/maple-input.lease"
         self.workflow_lock_path = client_root / "state/maple-workflow.lock"
         self.input_lock_path = client_root / "state/maple-input.lock"
@@ -347,7 +349,8 @@ class SupplySupervisor:
             if self.consume_slots:
                 from . import agent_operation
 
-                agent_operation.poll(self)
+                if not agent_operation.poll(self):
+                    self._poll_resident()
             rejected = self.bot_root / "queue/rejected" / request.request_id
             if rejected.is_file():
                 raise SupplySupervisorError("主控拒绝了补给请求：" + rejected.read_text(encoding="utf-8").strip())
@@ -790,6 +793,13 @@ class SupplySupervisor:
         print(f"交接失败后已恢复待命：{kind}", file=sys.stderr, flush=True)
         return True
 
+    def _poll_resident(self) -> bool:
+        now = self.now_ms()
+        if not self.consume_slots or self.pending_idle or now < self.next_resident_check_ms:
+            return False
+        self.next_resident_check_ms = now + 1000
+        return resident.poll(self.client_root)
+
     def poll_once(self) -> bool:
         from . import agent_operation
 
@@ -841,7 +851,7 @@ class SupplySupervisor:
             except (OSError, SupplySupervisorError):
                 processing.unlink(missing_ok=True)
             return True
-        return False
+        return self._poll_resident()
 
     def run(self) -> None:
         while True:

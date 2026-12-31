@@ -9,7 +9,7 @@ usage() {
       workbenches/workbench list [live|dev] [--status-json]
       workbenches/workbench server dev up|status|stop|cli [参数]
 
-  build [--ref REF] [--skip-ci] 从本次 REF 或工作台配置构建/复用镜像
+  build [--ref REF] [--skip-ci] 从本次 REF 或 main 构建/复用镜像
   rebuild [--ref REF] [--skip-ci] [--reuse-image] 准备镜像成功后重建实例
   plan             只读核对服务器，不构建或启动
   open [--ref REF] [--skip-ci] [--reuse-image] 创建实例并确认入图；已有实例沿用原版本
@@ -26,14 +26,13 @@ usage() {
 
   --help           显示本说明
 
-目录内维护 account.json、可选 workbench.json、计划、脚本与运行数据。
-workbench.json 可配置 ref、timeout、bridge_artifact、cache_dir。
-默认 main、90秒；build/open 的 --ref 只覆盖本次新建或准备，不写回配置。
+角色根目录只用 config.yml（权限 0600）配置账号和托管。旧工作台停机后用 workbenches/migrate-config 迁移。
+默认 main、90 秒；--ref 只覆盖本次新建或准备，不写回配置。
 缺少 Windows 桥时默认限时等待目标提交的 CI，成功后自动下载并继续。
 --skip-ci 仅为本次复用目标镜像或兼容的本地桥工件，不查询 GitHub Actions。
 --reuse-image 优先使用此工作台当前或上次提交的镜像标签；找不到时才解析本次 REF。
 客户端使用本启动器的 Compose 清单装配所选版本的 GUI 镜像。
-cache_dir 为角色目录内的宿主绝对路径，默认 <workbench>/cache；容器内固定为 /cache。
+缓存固定为角色目录内的 cache；容器内为 /cache。
 两区只读取主检出 private/workbenches/config 下对应的服务器配置与共享资源路径。
 Bot 商店索引由同版本服务器共用，目录为主检出的 private/bot-data/shops。
 开发服 stop 不清库；角色工作台 close 不停止服务器。脚本相对当前角色的 scripts/。
@@ -139,7 +138,7 @@ list)
     roles_json=()
     for zone in "${zones[@]}"; do
         for directory in "$private_root/$zone"/*; do
-            if [ -d "$directory" ] && [ ! -L "$directory" ] && [ -f "$directory/account.json" ]; then
+            if [ -d "$directory" ] && [ ! -L "$directory" ] && [ -f "$directory/config.yml" ] && [ ! -L "$directory/config.yml" ]; then
                 role_id="$zone/${directory##*/}"
                 role_ids+=("$role_id")
                 roles_json+=("$(jq -nc --arg environment "$zone" --arg name "${directory##*/}" --arg id "$role_id" --arg root "$directory" \
@@ -220,8 +219,8 @@ environment=${BASH_REMATCH[1]}
 workbench="$private_root/$1"
 shift
 [ -d "$workbench" ] && [ "$(realpath "$workbench")" = "$workbench" ] || fail invalid_workbench '工作台须为所属分区内的实际目录。'
-for role_path in account.json runtime/default runtime/default/prefix scripts; do
-    [ "$(realpath -m "$workbench/$role_path")" = "$workbench/$role_path" ] || fail invalid_workbench '账号、运行目录、Wine 前缀和脚本目录不能通过链接切换工作台。'
+for role_path in runtime/default runtime/default/prefix scripts; do
+    [ "$(realpath -m "$workbench/$role_path")" = "$workbench/$role_path" ] || fail invalid_workbench '运行目录、Wine 前缀和脚本目录不能通过链接切换工作台。'
 done
 command=${1:-status}
 if [ "$#" -gt 0 ]; then shift; fi
@@ -293,7 +292,7 @@ if [ "$command" = login ]; then
 fi
 case "$command" in
     --help|-h) usage; exit 0 ;;
-    -*) fail usage '配置从 workbench.json 读取，不接收宿主配置参数。' ;;
+    -*) fail usage '配置从 config.yml 读取，不接收宿主配置参数。' ;;
     build|rebuild|plan|open|resources-check|close|notes|logs|preview|remote)
         [ "$#" -eq 0 ] || fail usage '宿主命令的配置从工作目录读取，不接收额外参数。' ;;
 esac
@@ -312,6 +311,16 @@ fi
 instance=default
 workbench_id=$(printf '%s' "$workbench" | sha256sum | cut -c1-10)
 timeout=90
+config_tool=(python3 -B "$repository/cli/beidou_pilot/workbench_config.py")
+case "$command" in
+    open|login|rebuild|character)
+        [ ! -L "$workbench/config.yml" ] || fail invalid_workbench 'config.yml 不能是符号链接。'
+        if [ ! -e "$workbench/config.yml" ] && { [ -f "$workbench/account.json" ] || [ -f "$workbench/workbench.json" ]; }; then
+            role="$environment/${workbench##*/}"
+            fail workbench_migration_required "旧工作台须先 close，再用 workbenches/migrate-config $role 预览，确认后加 --apply 迁移为 config.yml。"
+        fi
+        ;;
+esac
 name="beidou-pilot-$workbench_id-$instance"
 state="$workbench/runtime/$instance"
 record="$state/host.json"
@@ -409,6 +418,19 @@ exec_cli() {
     return "$result"
 }
 
+require_config_image() {
+    jq -e '.Config.Labels["beidou.workbench.config"] == "1"' <<<"$1" >/dev/null ||
+        fail image_config_incompatible '客户端镜像不支持 config.yml。请去掉 --reuse-image，指定支持新配置的版本重建。'
+}
+
+check_running_account() {
+    local root
+    require_config_image "$inspect"
+    root=$(jq -r '.Config.Labels["beidou.client.root"]' <<<"$inspect")
+    "${config_tool[@]}" matches "$workbench" "$root/account.json" ||
+        fail account_identity_changed 'config.yml 与运行账号不符或不可用。请核对后重新启动。'
+}
+
 exec_open() {
     local root
     root=$(jq -r '.Config.Env[] | select(startswith("CLIENT_ROOT=")) | ltrimstr("CLIENT_ROOT=")' <<<"$inspect")
@@ -442,7 +464,7 @@ confirm_stalled_selection() {
     locate
     "$running" && [ "$id" = "$original" ] && [ -f "$record" ] &&
         jq -e --arg run "$run_id" --arg server "$server_id" '.run_id==$run and .target_container_id==$server' "$record" >/dev/null || return 1
-    jq -es '.[0].password //= "123456" | .[0] == .[1]' "$account" "$run_root/account.json" >/dev/null || return 1
+    "${config_tool[@]}" matches "$workbench" "$run_root/account.json" || return 1
     capture_login exec_cli inspect stage --debug || return 1
     jq -e --argjson a "$attempt" '
         .ok == true and (.data | .running == true and .stage == "CHARACTER_SELECT" and .unavailable == []
@@ -470,16 +492,15 @@ stop_client() {
 }
 
 wait_runtime() {
-    local root started seconds
+    local root started
     root=$(jq -r '.Config.Labels["beidou.client.root"]' <<<"$inspect")
     started=$SECONDS
-    seconds=$(jq -nr --arg timeout "$timeout" '$timeout | tonumber | ceil')
     until [ -f "$root/state/container.json" ]; do
         if [ "$(docker inspect "$id" --format '{{.State.Running}}')" != true ]; then
             docker logs "$id" >"$root/startup.log" 2>&1
             fail client_start_failed "客户端初始化已退出，日志保存在 $root/startup.log。"
         fi
-        [ "$((SECONDS-started))" -lt "$seconds" ] || fail client_start_timeout '客户端尚未发布启动登记，保留现场。'
+        [ "$((SECONDS-started))" -lt "$timeout" ] || fail client_start_timeout '客户端尚未发布启动登记，保留现场。'
         sleep 0.05
     done
 }
@@ -546,28 +567,24 @@ case "$command" in
             fi
             fail client_not_running '该工作台实例没有运行中的客户端。'
         fi
+        exec 8>"$state/lifecycle.lock"
+        flock -n 8 || fail lifecycle_busy '该实例正在启停或修改配置。'
+        case "${1-}" in
+            create) check_running_account ;;
+            result) require_config_image "$inspect" ;;
+            *) fail usage '请使用 character create 或 character result，附加选项放在子命令后。' ;;
+        esac
         result_code=0
         result=$(exec_cli character "$@") || result_code=$?
-        if [ "$result_code" -eq 0 ] && { [ "${1-}" = create ] || [ "${1-}" = result ]; }; then
+        if [ "$result_code" -eq 0 ]; then
             if jq -e '.ok == true and .data.status == "completed"' <<<"$result" >/dev/null; then
                 root=$(jq -r '.Config.Labels["beidou.client.root"]' <<<"$inspect")
                 cid=$(jq -er '.data.character_id | select(type == "number" and floor == . and . > 0 and . < 2147483648)' <<<"$result") || fail character_result_invalid '建角完成结果缺少有效角色 ID。'
-                if [ ! -f "$record" ] || [ "$(jq -r .run_id "$record")" != "$(jq -r .data.run_id <<<"$result")" ] ||
-                   [ ! -f "$workbench/account.json" ] || [ "$(stat -Lc %a "$workbench/account.json")" != 600 ] ||
-                   [ ! -f "$root/account.json" ] || [ "$(stat -Lc %a "$root/account.json")" != 600 ] ||
-                   ! jq -e -s --argjson cid "$cid" '(.[1] | has("character_id") | not) and
-                       (.[0] | (has("character_id") | not) or .character_id == $cid) and
-                       (.[0] | del(.character_id)) == .[1]' "$workbench/account.json" "$root/account.json" >/dev/null; then
-                    jq -c '. + {binding:{ok:false,code:"account_binding_conflict",message:"建角已完成，但账号文件或运行身份已变化；未修改账号文件，请根据结果身份和角色 ID 人工核对恢复，勿重发建角。"}}' <<<"$result"
+                if [ ! -f "$record" ] || ! jq -e --arg id "$id" --arg run "$(jq -r '.data.run_id // empty' <<<"$result")" \
+                   '.container_id == $id and $run != "" and .run_id == $run' "$record" >/dev/null ||
+                   ! "${config_tool[@]}" bind "$workbench" "$root/account.json" "$cid" >/dev/null; then
+                    jq -c '. + {binding:{ok:false,code:"account_binding_conflict",message:"建角已完成，但运行身份不符或无法绑定 config.yml；请根据结果身份和角色 ID 人工核对恢复，勿重发建角。"}}' <<<"$result"
                     exit 2
-                fi
-                if ! jq -e 'has("character_id")' "$workbench/account.json" >/dev/null; then
-                    temporary=$(mktemp "$workbench/.account.json.XXXXXXXX") || temporary=
-                    if [ -z "$temporary" ] || ! jq --argjson cid "$cid" '. + {character_id:$cid}' "$workbench/account.json" >"$temporary" ||
-                       ! mv -f -- "$temporary" "$workbench/account.json"; then
-                        jq -c '. + {binding:{ok:false,code:"account_binding_failed",message:"建角已完成，但账号绑定失败；请依据结果人工恢复，勿重发建角。"}}' <<<"$result"
-                        exit 2
-                    fi
                 fi
                 result=$(jq -c '. + {binding:{ok:true}}' <<<"$result")
             fi
@@ -577,23 +594,20 @@ case "$command" in
         ;;
     *)
         "$running" || fail client_not_running '该工作台实例没有运行中的客户端。'
+        # 旧端只保留观察和安全退出，不向不识别新授权的镜像提交任务。
+        case "$command:${1-}" in
+            inspect:*|snapshot:*|watch:*|events:*|screenshot:*|capabilities:*|doctor:*|world-map:*|hotkeys:*|stop:*|bridge:*|\
+            script:cancel|script:status|script:describe|quick:idle|notifications:read|dialog:read|taxi:status|\
+            ui:read|ui:input-status|shop:read|cashshop:read) ;;
+            *) require_config_image "$inspect" ;;
+        esac
         exec_cli "$command" "$@"
         exit $?
         ;;
 esac
 
-settings='{}'
-if [ -f "$workbench/workbench.json" ]; then
-    settings=$(jq -e 'select(type == "object") | select(
-        ((keys - ["ref", "timeout", "bridge_artifact", "cache_dir"]) | length) == 0
-        and (if has("ref") then (.ref | type == "string" and length > 0) else true end)
-        and (if has("timeout") then (.timeout | type == "number" and . >= 5 and . <= 180) else true end)
-        and (if has("bridge_artifact") then (.bridge_artifact | type == "string" and length > 0) else true end)
-        and (if has("cache_dir") then (.cache_dir | type == "string" and length > 0 and startswith("/")) else true end)
-        )' "$workbench/workbench.json") ||
-        fail workbench_config_invalid 'workbench.json 仅支持 ref、timeout、bridge_artifact、cache_dir；请移除未知字段并检查取值，cache_dir 须为宿主绝对路径。选服由分区决定。'
-fi
 if [ "$command" = open ] && "$running" && [ -f "$record" ]; then
+    check_running_account
     wait_runtime
     exec_open
     exit $?
@@ -602,21 +616,14 @@ if [ -f "$workbench/server.json" ] || [ -f "$workbench/resources.json" ]; then
     fail workbench_migration_required '目录含旧 server.json/resources.json；服务器和资源只从 private/workbenches/config 读取。'
 fi
 backend=beidou
-source_ref=$(jq -r '.ref // "main"' <<<"$settings")
-if [ "$command" = rebuild ] && [ -z "$source_ref_override" ]; then source_ref=main; fi
-if [ -n "$source_ref_override" ]; then source_ref=$source_ref_override; fi
-timeout=$(jq -r '.timeout // 90' <<<"$settings")
+source_ref=${source_ref_override:-main}
 if [ "$command" = login ] && "$running"; then
     [ "$accept_terms" = 0 ] && [ -z "$female" ] || fail login_options_require_start '登录选项仅用于新启动；运行中实例不会重新应用。'
+    check_running_account
     wait_runtime
     exec_cli login --timeout "$timeout"
     exit $?
 fi
-bridge=$(jq -r '.bridge_artifact // empty' <<<"$settings")
-if [ -n "$bridge" ]; then
-    case "$bridge" in /*) ;; *) bridge="$workbench/$bridge" ;; esac
-fi
-account="$workbench/account.json"
 resources="$config_root/resources.json"
 
 resource_path() {
@@ -662,10 +669,13 @@ select_client_image() {
     local info
     # 标签用于构建和启动，镜像 ID 只用于核对本次运行身份。
     image_tag="local/beidou-pilot-beidou:$revision"
-    info=$(docker image inspect "$image_tag" 2>/dev/null) || return 1
+    info=$(docker image inspect "$image_tag" 2>/dev/null | jq -ce '.[0]') || return 1
     image=$(jq -er --arg rev "$revision" --arg backend "$backend" '
-        .[0] | select(.Config.Labels["org.opencontainers.image.revision"] == $rev and .Config.Labels["beidou.backend"] == $backend) |
+        select(.Config.Labels["org.opencontainers.image.revision"] == $rev and .Config.Labels["beidou.backend"] == $backend) |
         .Id' <<<"$info") || fail image_identity_changed '版本标签的实际镜像身份不符。'
+    if [ "$command" != build ] && [ "$command" != resources-check ]; then
+        require_config_image "$info"
+    fi
 }
 
 build_image() {
@@ -718,24 +728,20 @@ build_image() {
     begin_preparation_stage bridge
     dockerfile=docker/gui/Dockerfile
     bridge_outcome=reused
-    bridge_source=artifact
+    bridge_source=local-cache
     bridge_run=null
     bridge_cache="$main_root/tmp/client-images/bridges"
-    if [ -n "$bridge" ]; then
-        bridge_matches_revision "$bridge" ||
-            fail bridge_artifact_mismatch '配置的 bridge_artifact 缺失、校验失败或与目标提交的原生输入不匹配。'
-    elif "$skip_ci"; then
+    local bridge=
+    if "$skip_ci"; then
         for candidate in "$bridge_cache/$revision" "$bridge_cache"/*; do
             if bridge_matches_revision "$candidate"; then
                 bridge=$candidate
                 break
             fi
         done
-        [ -n "$bridge" ] || fail bridge_local_unavailable '已跳过 CI，但没有兼容的本地 Windows 桥工件。请提供匹配的 bridge_artifact，或取消跳过并等待目标提交的 Windows 桥 CI 成功。'
-        bridge_source=local-cache
+        [ -n "$bridge" ] || fail bridge_local_unavailable '已跳过 CI，但没有兼容的本地 Windows 桥工件。请取消 --skip-ci 并等待目标提交的 Windows 桥 CI 成功。'
     else
         bridge="$bridge_cache/$revision"
-        bridge_source=local-cache
         if ! bridge_matches_revision "$bridge" "$revision"; then
             if [ -n "${GH_TOKEN_FILE-}" ]; then
                 [ -r "$GH_TOKEN_FILE" ] || fail bridge_ci_query_failed '无法查询 Windows 桥 CI：GH_TOKEN_FILE 不可读。'
@@ -824,7 +830,7 @@ build_image() {
         --tag "$image_tag" "$context" >&2
     flock -u 10
     flock -u 9
-    image=$(docker image inspect "$image_tag" --format '{{.Id}}')
+    select_client_image || fail image_unavailable '构建后无法读取目标镜像。'
     complete_preparation_stage created "$(jq -nc --arg tag "$image_tag" --arg image "$image" '{tag:$tag,image:$image}')"
 }
 image=
@@ -883,9 +889,7 @@ print(json.dumps({"ok": True, **directory.summary()}, ensure_ascii=False, separa
 PYCODE
 fi
 
-[ -f "$account" ] && [ "$(stat -Lc %a "$account")" = 600 ] || fail private_file_permissions 'account.json 须存在且权限为 0600。'
 [ -f "$resources" ] || fail resources_required '须提供共享 private/workbenches/config/resources.json 资源配置。'
-account=$(realpath "$account")
 resources=$(realpath "$resources")
 data=$(resource_path game_data)
 [ -d "$data" ] || fail resources_missing '原版 Data/IMG 资源目录不可用。'
@@ -903,6 +907,7 @@ if [ "$command" = rebuild ] && [ -n "$id" ]; then
         matches_prepared_image:(.Image==$image)}' <<<"$inspect")
 fi
 if "$running" && [ "$command" != rebuild ]; then
+    check_running_account
     flock -u 8
     wait_runtime
     if [ "$command" = login ]; then
@@ -911,6 +916,30 @@ if "$running" && [ "$command" != rebuild ]; then
     else exec_open; fi
     exit $?
 fi
+cache_dir="$workbench/cache"
+[ ! -L "$cache_dir" ] || fail cache_dir_unavailable '缓存不能是符号链接。'
+mkdir -p "$cache_dir" || fail cache_dir_unavailable "缓存目录不可用：$cache_dir"
+
+prepare_run() {
+    run_id=$(date -u +%Y%m%dT%H%M%S.%NZ)
+    run_root="$state/$run_id"
+    container_root="/work/runtime/$instance/$run_id"
+    mkdir -p "$run_root"
+    "${config_tool[@]}" snapshot "$workbench" >"$run_root/account.json" ||
+        fail workbench_config_invalid '请检查 config.yml 的内容和权限（0600）。'
+    profile_args=()
+    if [ "$command" = login ]; then profile_args=(--mode account); fi
+    identity=$(docker run --rm --pull never --network none --user "$(id -u):$(id -g)" \
+        --mount "type=bind,src=$workbench,dst=/work" --entrypoint python3 "$image_tag" \
+        -m beidou_pilot.profile "$container_root/account.json" "${profile_args[@]}") ||
+        fail account_config_invalid '账号快照无法用于本次登录。open 和 rebuild 需要先绑定角色 ID。'
+    character_id=
+    if [ "$command" = open ] || [ "$command" = rebuild ]; then character_id=$(jq -er .character_id <<<"$identity"); fi
+    world=$(jq -er .world <<<"$identity")
+}
+
+# 在关闭原实例前确认所选镜像能读取本次账号快照。
+prepare_run
 previous_root=
 coop_revoke
 if "$running"; then
@@ -924,12 +953,6 @@ elif [ -f "$record" ]; then
     previous_run=$(jq -r '.run_id // empty | strings | select(test("^[A-Za-z0-9][A-Za-z0-9_.-]*$"))' "$record")
     if [ -n "$previous_run" ] && [ -d "$state/$previous_run" ]; then previous_root="$state/$previous_run"; fi
 fi
-cache_dir=$(jq -r '.cache_dir // empty' <<<"$settings")
-[ -n "$cache_dir" ] || cache_dir="$workbench/cache"
-cache_dir=$(realpath -m "$cache_dir")
-[[ "$cache_dir" == "$workbench/"* ]] || fail cache_dir_unavailable '缓存须位于所属角色目录内。'
-mkdir -p "$cache_dir" || fail cache_dir_unavailable "缓存目录不可用：$cache_dir"
-cache_dir=$(realpath "$cache_dir") || fail cache_dir_unavailable "缓存目录不可用：$cache_dir"
 prefix_root="$state/prefix"
 search_legacy=0
 if [ ! -e "$prefix_root" ]; then
@@ -966,22 +989,6 @@ if [ "$search_legacy" -eq 1 ]; then
 fi
 ensure_prefix "$previous_root"
 start_client() {
-    run_id=$(date -u +%Y%m%dT%H%M%S.%NZ)
-    run_root="$state/$run_id"
-    container_root="/work/runtime/$instance/$run_id"
-    mkdir -p "$run_root"
-    jq -ce 'if type == "object" then .password //= "123456" else error("account.json must be an object") end' \
-        "$account" >"$run_root/account.json" ||
-        fail account_config_invalid 'account.json 必须是有效的 JSON 对象。'
-    profile_args=()
-    if [ "$command" = login ]; then profile_args=(--mode account); fi
-    identity=$(docker run --rm --pull never --network none --user "$(id -u):$(id -g)" \
-        --mount "type=bind,src=$workbench,dst=/work" --entrypoint python3 "$image_tag" \
-        -m beidou_pilot.profile "$container_root/account.json" "${profile_args[@]}")
-    character_id=
-    if [ "$command" = open ] || [ "$command" = rebuild ]; then character_id=$(jq -er .character_id <<<"$identity"); fi
-    world=$(jq -er .world <<<"$identity")
-    channel=$(jq -er .channel <<<"$identity")
     chat_config_dir="$config_root/chat"
     shop_dir="$main_root/private/bot-data/shops"
     mkdir -p "$chat_config_dir" "$shop_dir"
@@ -1045,6 +1052,7 @@ capture_login exec_open || open_code=$?
 open_result=$login_output
 if [ "$open_code" -eq 2 ] && confirm_stalled_selection "$open_result"; then
     jq -nc --arg run "$run_id" '{event:"character_login_recovery",previous_run_id:$run}' >&2
+    prepare_run
     coop_revoke
     stop_client
     start_client

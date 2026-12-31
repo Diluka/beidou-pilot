@@ -59,8 +59,8 @@ nodes:
       - {kind: file, value: web/app/create-workbench.tsx, description: 在当前分区提交已有账号与角色绑定。}
       - {kind: file, value: web/app/workbench-maintenance.tsx, description: 从列表行核对身份、确认删除、查看备份及结果。}
       - {kind: file, value: 'web/app/api/workbenches/[environment]/[name]/maintenance/route.ts', description: 验证请求及删除确认，排除同角色作业。}
-      - {kind: symbol, file: web/lib/bot-state.ts, value: maintainWorkbench, description: 停机后备份并修复当前工作台的配置。}
-      - {kind: symbol, file: web/lib/create-workbench.ts, value: createWorkbench, description: 独占创建角色目录，初始化邮箱后才发布账号文件。}
+      - {kind: symbol, file: web/lib/bot-state.ts, value: maintainWorkbench, description: 停机后修正文件权限并补齐目录，或归档整个工作台。}
+      - {kind: symbol, file: web/lib/create-workbench.ts, value: createWorkbench, description: 独占创建角色目录，初始化邮箱后才发布工作台配置。}
       - {kind: file, value: web/app/management-panel.tsx, description: 区分草稿、保存结果、当前主控回报和角色实际攻击能力。}
       - {kind: file, value: web/lib/management.ts, description: 展示实际开关组合、预设和职业选择。}
       - {kind: file, value: 'web/app/api/workbenches/[environment]/[name]/management/route.ts', description: 认证后按所选分区和名称读写宿主托管设置。}
@@ -209,7 +209,7 @@ flows:
     summary: 后台维护各区最近的客户端观察，操作者查档后再核实现场。
     startsAt: bind
     steps:
-      - {id: bind, kind: decision, name: 能确认当前绑定和入图身份吗？, summary: 换绑后不继承旧角色的条件。}
+      - {id: bind, kind: decision, name: 能确认当前绑定和入图身份吗？, summary: 只改托管保留原档案；换绑或同名重建不继承旧角色条件。}
       - {id: update, kind: action, name: 记录本次角色条件与采样时间, summary: 分开记录基础信息、技能与穿戴装备。}
       - {id: history, kind: action, name: 标明历史或未知, summary: 停机和样本过期不使旧记录变成当前状态。}
       - {id: search, kind: decision, name: 在指定分区筛选后有匹配吗？, summary: 网页和 Agent 共用筛选结果，缺项单列。}
@@ -248,13 +248,13 @@ flows:
       - {id: choose, kind: decision, name: 选择工作台还是维护目录？, summary: 点名称查看托管设置，点该行更多操作重建或删除。}
       - {id: stopped, kind: decision, name: 能确认客户端已停止且工作台空闲吗？, summary: 校验作业占用，持有生命周期锁时复核容器状态。}
       - {id: retained, kind: outcome, name: 保留工作台并说明原因, summary: 退出客户端、核对分区和名称后再操作。}
-      - {id: repair, kind: outcome, name: 就地修复配置并列出改动, summary: 先备份配置，保留账号、脚本和历史；不启动客户端，不扩大托管范围。}
+      - {id: repair, kind: outcome, name: 就地修复并列出改动, summary: 修正权限并补全目录，不改配置内容，不启动客户端。}
       - {id: archive, kind: outcome, name: 移出列表并显示归档位置, summary: 完整保留角色目录，不删除游戏角色；可由宿主管理员恢复。}
       - {id: create, kind: decision, name: 能为已有账号和角色创建工作台吗？, summary: 填写工作台名称、账号、可选密码和角色编号，初始化邮箱并保存绑定。}
       - {id: refused, kind: outcome, name: 保留已有目录，说明创建失败原因, summary: 创建结果不明时先刷新列表，避免重复提交。}
       - {id: bound, kind: action, name: 新工作台出现在所选分区, summary: 不注册账号、不建角、不登录。实际角色在入图时核对。}
-      - {id: edit, kind: action, name: 选择工作台，核对或调整托管设置, summary: 默认和全权托管均开启指导书兑换和消耗栏扩容。, notes: 旧配置缺项按开启处理，显式关闭仍有效。仅狩猎只开狩猎、恢复药和增益技能。自动练级另开补货、成长、复活、返程、避险和统计。全权托管包括装备买卖、购宠和点券消费，不逐笔询问。扩格还需开启消费游戏点券。}
-      - {id: save, kind: decision, name: 本工作台的设置保存成功了吗？, summary: 仅自动分配技能点或转职需要目标。保存时准备邮箱，下次入图自动启动主控。, concept: companion-bot.permissions}
+      - {id: edit, kind: action, name: 选择工作台，核对或调整托管设置, summary: 新建角色不默认授权任何托管模块。, notes: 仅狩猎只开狩猎、恢复药和增益技能。自动练级另开补货、成长、复活、返程、避险和统计。全权托管包括装备买卖、购宠和点券消费，不逐笔询问。扩格还需开启消费游戏点券。}
+      - {id: save, kind: decision, name: 本工作台的设置保存成功了吗？, summary: 仅自动分配技能点或转职需要目标。保存只改该角色的托管设置，不改账号绑定。, concept: companion-bot.permissions}
       - {id: failed, kind: outcome, name: 显示失败原因，重新核对设置, summary: 邮箱准备失败时保留原配置，不发布新权限。}
       - {id: confirm, kind: decision, name: 当前主控确认了本次保存吗？, summary: 心跳须匹配工作台、保存批次与实际设置，切回相同组合也不能沿用旧回报。}
       - {id: pending, kind: outcome, name: 已保存，等待主控确认, summary: 离线可稍后启动，运行中等待新回报。不能凭保存成功判断已切换。}

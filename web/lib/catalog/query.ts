@@ -1,4 +1,4 @@
-import { bindingVersion, loadSnapshot } from "./store.ts";
+import { loadSnapshot, readBindings, sameBinding } from "./store.ts";
 import type { CatalogQuery, CatalogResult, CatalogRow } from "./types.ts";
 
 export class CatalogUnavailable extends Error {
@@ -13,10 +13,12 @@ function detailMatch(items: { id: number }[], id: number, complete: boolean, cur
   return complete && current ? false : null;
 }
 
-export function queryCatalog(query: CatalogQuery): CatalogResult {
+export async function queryCatalog(query: CatalogQuery): Promise<CatalogResult> {
   const snapshot = loadSnapshot(query.environment, query.name);
   if (!snapshot) throw new CatalogUnavailable();
   const { collectedAt, entries } = snapshot;
+  const current = await readBindings(entries.flatMap(({ binding }) =>
+    binding?.directory ? [{ directory: binding.directory, previous: binding }] : []));
   const { name, job, minLevel, maxLevel, skillId, equipmentId, offset = 0, limit = 100 } = query;
   const now = Date.now();
   const stale = collectedAt > now || now - collectedAt > 3 * POLL_MS;
@@ -44,7 +46,7 @@ export function queryCatalog(query: CatalogQuery): CatalogResult {
     if (equipmentId !== undefined) checks.push(detailMatch(row.equipment, equipmentId, row.equipmentComplete,
       row.status === "stopped" || equipmentFreshness === "current"));
     if (checks.includes(false)) continue;
-    if (binding && bindingVersion(binding.file) !== binding.version) continue;
+    if (binding && !sameBinding(binding, current.get(binding.directory))) continue;
     if (checks.includes(null)) { unknownCount++; continue; }
     total++;
     if (total <= offset || items.length === limit) continue;

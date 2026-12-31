@@ -1,7 +1,6 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local c = Client.new()
-local config = "manage_advance=0\nmanage_ap=0\nmanage_sp=0\nmanage_refuge=0\nmanage_rewards=1\nmanage_chat=1\n"
-c:write("config.conf", config)
+c:manage("rewards", "chat", "party", "travel")
 c:allow("whisper")
 local function record(name) return assert(load(assert(c:read(name)), name, "t", {}))() end
 local function take(tier)

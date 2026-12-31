@@ -29,13 +29,11 @@ c.combat_rewards = {
     kills = {},
 }
 c:observe()
-local initial = c:read("config.conf")
-c:write("config.conf", initial .. "manage_metrics=0\nmanage_hunt=0\n")
 c:start()
 c:advance(500)
 assert(not c:read("hunt.jsonl"))
 assert(not c:session("lib.hunt.sampling"), "未启用统计不应提前装载采样模块")
-c:write("config.conf", initial)
+c:manage("hunt", "metrics", "map_heat")
 c:write("hunt.jsonl", '{"torn"')
 local id = c:command("hunt")
 c:expect("skill")
@@ -83,11 +81,11 @@ assert(not c:read("maps/102000000.json"))
 
 -- 同图换单分开记账。采样关闭不影响狩猎，恢复要开新轮次，文件轮转不能截断旧记录。
 c = Client.new()
+c:manage("hunt", "metrics")
 c.character.job, c.character.magic_origin_is_caster = 200, true
 c.character.skills = { ["2001005"] = { level = 20, resource = { mpCon = 20, mad = 40, attackCount = 2 } } }
 c.character.party = { status = "joined", id = 80, generation = 1, member_ids = { 42, 43 } }
 c.inventory.equipped = { { slot = -11, item_id = 1372000 } }
-local config = c:read("config.conf")
 c:start()
 c:advance(500)
 local old = (" "):rep(2 * 1024 * 1024 - 8)
@@ -110,11 +108,11 @@ local second = c:command("hunt")
 c:advance(500)
 assert(c:read("hunt.jsonl"):find('"end_reason":"superseded"'))
 assert(last():find('"run":"' .. c.id .. ':2"') and last():find('"seq":1'))
-c:write("config.conf", config .. "manage_metrics=0\n")
+c:manage("hunt")
 c:advance(1500)
 local disabled = last()
 c:advance(1200)
 assert(disabled == last() and c:read("targets.json"):find('"request_id":"' .. second .. '"'))
-c:write("config.conf", config)
+c:manage("hunt", "metrics")
 c:wait(function() return last():find('"run":"' .. c.id .. ':3"') end)
 assert(last():find('"seq":1') and last():find('"mobs":[]', 1, true))

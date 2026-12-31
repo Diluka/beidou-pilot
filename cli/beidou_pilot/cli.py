@@ -11,9 +11,10 @@ import re
 import signal
 import sys
 import time
-from typing import TYPE_CHECKING, Iterator, cast
+from typing import TYPE_CHECKING, Callable, Iterator, cast
 
 from .backend import Backend, ClientError, JsonObject
+from .bot_management import bot_root
 from .bot_package import AGENT_SESSIONS, IMAGE_BOT_ROOT, agent_executor_kind, is_agent_executor, is_agent_manager
 from .catalog import Catalog
 from .control_lease import maintenance_supported, require_control_lease_owner, require_maintenance
@@ -38,7 +39,6 @@ if TYPE_CHECKING:
 
 
 WORKBENCH_SCRIPTS = Path("/work/scripts")
-WORKBENCH_BOT_STATE = Path("/work/bot")
 
 
 class Parser(argparse.ArgumentParser):
@@ -437,6 +437,7 @@ def launch_script(
     wait_for_start: bool,
     admission_control: AbstractContextManager[None] | None = None,
     extra_context: JsonObject | None = None,
+    before_publish: Callable[["BridgeSnapshot", str], None] | None = None,
 ) -> JsonObject:
     from .strategy_scene import scene_context
 
@@ -452,6 +453,7 @@ def launch_script(
         package_root=str(package_root) if package_root is not None else None,
         wait_for_start=wait_for_start,
         admission_control=admission_control,
+        before_publish=before_publish,
     )
     return {**report, "script_file": str(entry), "policy_entry": "main(context)"}
 
@@ -521,7 +523,7 @@ def _agent_start_error(script: JsonObject) -> ClientError:
     reason = script.get("return_reason") or script.get("error")
     return ClientError(
         "bot_start_failed",
-        f"Agent 启动失败：{reason}。请核对 /work/bot/config.conf 的唯一冒险家四转目标 target_job 和当前职业。",
+        f"Agent 启动失败：{reason}。请核对工作台 config.yml 的托管授权、目标职业和当前职业。",
         {"reason": reason, "script_id": script.get("id")},
     )
 
@@ -597,13 +599,23 @@ def start_default_bot(
     *,
     seconds: float | None = None,
     automatic: bool = False,
+    recover: str | None = None,
 ) -> JsonObject:
     """只提交镜像 Agent 主控；调度、移动和战斗会话由主控启动并监督。"""
+    from . import resident
+
     package_root = IMAGE_BOT_ROOT
     entry = package_entry(package_root)
+    queue = bot_root(backend.root) / "queue"
+    try:
+        for folder in ("done", "rejected", "move-results"):
+            (queue / folder).mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise ClientError("mailbox_unavailable", "无法准备机器人邮箱。", {"script_submitted": False}) from error
     try:
         extra = _bot_context(seconds)
         state = bridge.snapshot()
+        resident.check_identity(backend, state)
         manager = _running_agent(state)
     except ClientError as error:
         error.details["script_submitted"] = False
@@ -697,6 +709,19 @@ def start_default_bot(
     if predecessor := os.environ.get("BEIDOU_HANDOFF_FROM"):
         if any(key in extra for key in ("agent_resume", "advance_resume", "reward_resume", "handoff_idle")):
             extra["handoff_from"] = predecessor
+    if recover:
+        # 只保留接令与自保，不把失败前的命令、登录维护或交接意图带到新会话。
+        extra["handoff_idle"] = "resident"
+
+    def before_publish(current: "BridgeSnapshot", script_id: str) -> None:
+        resident.check_identity(backend, current)
+        if current["instance_id"] != state["instance_id"] or _running_agent(current) is not None:
+            raise ClientError("input_busy", "主控或客户端实例已变化，未启动主控。")
+        if recover and resident.recoverable(backend, current, package_root) != recover:
+            raise ClientError("input_busy", "原主控已变化，未恢复待命。")
+        if seconds is None:
+            resident.record(backend, current, script_id)
+
     try:
         report = launch_script(
             bridge,
@@ -707,6 +732,7 @@ def start_default_bot(
             seconds=seconds,
             wait_for_start=True,
             extra_context=extra,
+            before_publish=before_publish,
         )
     except ClientError as error:
         script = error.details.get("script")
@@ -1157,30 +1183,28 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         opened["playable"] = cast(int, character["hp"]) > 0
         if not opened["playable"]:
             opened["next_action"] = "revive"
-        queue = WORKBENCH_BOT_STATE / "queue"
-        if (queue / "done").is_dir() and (queue / "rejected").is_dir():
-            from .bridge import BridgeClient
+        from .bridge import BridgeClient
 
-            try:
-                source, metadata = read_script_package(IMAGE_BOT_ROOT)
-                bot = start_default_bot(
-                    backend,
-                    BridgeClient(backend.root, backend.name, backend.instance),
-                    source,
-                    parse_options(metadata, []),
-                    automatic=True,
-                )
-            except ClientError as error:
-                raise ClientError(
-                    "bot_autostart_failed",
-                    "角色已入图但机器人自动启动未确认：" + error.message,
-                    {"client_ready": True, "cause": error.code, "details": error.details},
-                ) from error
-            opened["bot"] = {
-                **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
-                "reused": bot.get("reused", False),
-                **{key: bot[key] for key in ("agent_sessions", "handoff") if key in bot},
-            }
+        try:
+            source, metadata = read_script_package(IMAGE_BOT_ROOT)
+            bot = start_default_bot(
+                backend,
+                BridgeClient(backend.root, backend.name, backend.instance),
+                source,
+                parse_options(metadata, []),
+                automatic=True,
+            )
+        except ClientError as error:
+            raise ClientError(
+                "bot_autostart_failed",
+                "角色已入图但机器人自动启动未确认：" + error.message,
+                {"client_ready": True, "cause": error.code, "details": error.details},
+            ) from error
+        opened["bot"] = {
+            **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
+            "reused": bot.get("reused", False),
+            **{key: bot[key] for key in ("agent_sessions", "handoff") if key in bot},
+        }
         return opened
     if cmd == "close":
         raise ClientError("host_lifecycle_required", "请通过宿主工作台入口 close 关闭并确认所属容器退出。")

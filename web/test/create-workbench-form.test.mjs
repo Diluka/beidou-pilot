@@ -25,6 +25,6 @@ test("在当前分区提交已有角色，成功后清空凭据、选择工作�
   assert.deepEqual(selected, ["live/archer"]);
   assert.equal(currentTarget.reset.mock.callCount(), 1);
   const message = nodes(render(), "p").find(p => p.props.role === "status").props.children.join("");
-  assert.match(message, /live\/archer.*未启动.*保存托管设置/);
+  assert.match(message, /live\/archer.*未启动.*托管默认全关.*保存托管设置/);
   assert.doesNotMatch(message, /test-user|private-text/);
 });

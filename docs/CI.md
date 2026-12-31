@@ -8,7 +8,7 @@
 | `Web console` | Ubuntu 24.04、Node 24 与 pnpm 11.29.0，运行 Web 单测、ESLint、TypeScript、Next.js production build，并构建控制台镜像 |
 | `GUI image build` | Ubuntu 24.04，使用 `docker/gui/Dockerfile` 和占位桥工件构建包含 CLI、Lua 与 GUI 运行环境的镜像 |
 
-[代码格式检查](../.github/workflows/format.yml) 同样在 PR 更新与 `main` 推送时运行，并支持 `workflow_dispatch` 手动触发。客户端测试与镜像构建从当前提交检出源码并递归初始化固定版本子模块。Python 测试只使用标准库；其中 tick Lua 合同使用 runner 自带的 `gcc/g++` 编译真实共享 tick Runtime 和固定 Lua 源码，适配器只模拟原生输入与释放边界。Web 检查使用锁文件冻结依赖并构建 Next.js standalone 产物和多阶段 Docker 镜像。GUI 镜像的 IMG 解析器在 builder 编译，运行层安装 Wine、VirtualGL 和客户端运行依赖。镜像安装同一份 CLI 与内置 Lua；离线测试与 CI 内部镜像构建使用当前检出的提交，构建输入固定为当前检出。CI 用占位桥工件验证镜像打包，真实桥工件由 Windows 工作流构建。
+[代码格式检查](../.github/workflows/format.yml) 同样在 PR 更新与 `main` 推送时运行，并支持 `workflow_dispatch` 手动触发。客户端测试与镜像构建从当前提交检出源码并递归初始化固定版本子模块。CLI 测试环境安装 `PyYAML==6.0.3`；其中 tick Lua 合同使用 runner 自带的 `gcc/g++` 编译真实共享 tick Runtime 和固定 Lua 源码，适配器只模拟原生输入与释放边界。Web 检查使用锁文件冻结依赖并构建 Next.js standalone 产物和多阶段 Docker 镜像。GUI 镜像的 IMG 解析器在 builder 编译，运行层安装 Wine、VirtualGL 和客户端运行依赖。镜像安装同一份 CLI 与内置 Lua；离线测试与 CI 内部镜像构建使用当前检出的提交，构建输入固定为当前检出。CI 用占位桥工件验证镜像打包，真实桥工件由 Windows 工作流构建。
 
 [Windows 桥工作流](../.github/workflows/agent-bridge.yml) 另在 PR、`main` 推送和手动触发时执行 `Windows bridge build`。它在 Windows 2022 / VS2022 中从固定 Detours 源码构建 x86 库及桥 DLL，并上传含来源清单、日志和许可证的 `maple-agent-bridge-win32` 工件。构建与下载说明见[桥构建文档](../beidou-ijl15/docs/agent-bridge-build.md)。
 
@@ -20,7 +20,7 @@
 git submodule update --init --recursive
 ```
 
-准备 Python 3.14、`gcc/g++` 和 Make 后，先构建当前检出目录的共享 IMG 解析库，再运行与 CI 相同的离线测试入口：
+准备 Python 3.14（安装 `PyYAML==6.0.3`）、`gcc/g++` 和 Make 后，先构建当前检出目录的共享 IMG 解析库，再运行与 CI 相同的离线测试入口：
 
 ```bash
 make -C shared/img build/libbeidou-img.so
@@ -34,11 +34,11 @@ Bot 入口先通过 [MockClient](MOCK_CLIENT.md) 在真实共享 Runtime 中运�
 
 解析库是本地构建产物，新的 worktree 不会继承其他检出的产物；缺少它时，依赖地图、物品等静态资料的测试会返回 `img_parser_unavailable`；按该错误区分环境问题与逻辑回归。
 
-在已准备的 `dev/NAME` 角色目录里将 `workbench.json.ref` 设为待测提交。从仓库根运行以下命令，检查该提交的镜像和容器内 CLI（用实际角色名替换 `NAME`）：
+从仓库根运行以下命令，检查待测提交的镜像和容器内 CLI（将 `NAME` 和 `REF` 换成开发角色名和提交）：
 
 ```bash
 mkdir -p tmp/ci-reproduction
-workbenches/workbench dev/NAME build > tmp/ci-reproduction/build.json
+workbenches/workbench dev/NAME build --ref REF > tmp/ci-reproduction/build.json
 image_tag=$(jq -er .data.preparation.client_image.tag tmp/ci-reproduction/build.json)
 docker run --rm --pull never --entrypoint beidou-pilot "$image_tag" --help
 ```
@@ -53,7 +53,7 @@ docker run --rm --pull never --entrypoint beidou-pilot "$image_tag" --help
 
 GUI 镜像拆成基础层与应用层。`docker build --target base --tag local/beidou-pilot-gui-base:latest .` 只构建 Wine 运行库、VirtualGL 与账号环境；工作台 `build` 每次先重建这个本地标签（未变化时命中缓存，只需一两秒），再用 `GUI_BASE_IMAGE` 构建只含 CLI、Lua 与桥工件的应用镜像。不传 `GUI_BASE_IMAGE` 时基础层内联构建，`docker compose build` 与 `up` 仍可从零自行完成，不需要先预构建基础镜像。基础层失效后重跑同一条 `--target base` 命令即可；构建缓存被清理时基础层仍从该标签复用，只有解析器的编译工具链需要重新安装。
 
-工作台在 `workbench.json` 选择客户端 `ref`，然后执行 `workbenches/workbench dev/NAME build`。默认由 `gh` 获取所选提交成功的 Windows 桥 CI 工件；`bridge_artifact` 可指定原生输入匹配的本地工件。运行时使用当前启动器配套的 GUI Compose，挂载原客户端、只读 `Data/` 和所选角色目录。打包检查须确认容器内 CLI 可执行。
+用 `workbenches/workbench dev/NAME build --ref REF` 选择客户端版本。默认由 `gh` 获取所选提交成功的 Windows 桥 CI 工件；`--skip-ci` 可复用原生输入匹配的本地缓存。运行时使用当前启动器配套的 GUI Compose，挂载原客户端、只读 `Data/` 和所选角色目录。打包检查须确认容器内 CLI 可执行。
 
 ## 查看结果与合并
 

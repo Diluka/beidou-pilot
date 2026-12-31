@@ -64,8 +64,8 @@ export default function CreateWorkbench({ environment, onCreated }: {
         }}>
         <form method="post" autoComplete="off" onSubmit={submit}>
           <header><h2 id="create-title">创建工作台</h2><span className="pill">{zone}</span></header>
-          {created ? <p role="status">已创建 {created}，客户端未启动。请在启动前核对并保存托管设置。</p> : <>
-            <p>仅绑定{zone}已获授权的账号和角色，不注册账号、不建角，也不启动客户端。默认开启全部托管，包括装备买卖、兑换指导书和用点券扩充消耗栏。</p>
+          {created ? <p role="status">已创建 {created}，客户端未启动。托管默认全关。如需授权，请勾选项目并保存托管设置。</p> : <>
+            <p>仅绑定{zone}已获授权的账号和角色，不注册账号、不建角，也不启动客户端。入图后主控常驻，默认关闭全部托管。</p>
             <div className="binding-fields">
               <label className="field-label">工作台名称
                 <input name="name" required maxLength={255} pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*"

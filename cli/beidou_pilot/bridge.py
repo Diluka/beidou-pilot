@@ -8,7 +8,7 @@ import math
 import os
 from pathlib import Path
 import time
-from typing import Iterator, Literal, NotRequired, TypedDict, cast
+from typing import Callable, Iterator, Literal, NotRequired, TypedDict, cast
 import uuid
 
 from .control_lease import TOKEN_ENV, require_control_lease_owner, require_workflow_character
@@ -961,7 +961,8 @@ class BridgeClient:
                    cancel_file: Path | None = None, *, code: str | None = None,
                    package_root: str | None = None,
                    wait_for_start: bool = False,
-                   admission_control: AbstractContextManager[None] | None = None) -> JsonObject:
+                   admission_control: AbstractContextManager[None] | None = None,
+                   before_publish: Callable[[BridgeSnapshot, str], None] | None = None) -> JsonObject:
         """执行受信Lua；锁只保护发布/受理，终态等待不拥有原生会话。"""
         if (path is None) == (code is None):
             raise ClientError("invalid_bridge_options", "Lua文件与直接源码须且只能提供一项。")
@@ -1008,6 +1009,12 @@ class BridgeClient:
                 raise ClientError("invalid_script_file" if path is not None else "invalid_script_source",
                                   "无法准备UTF-8 Lua脚本，未发布执行请求。",
                                   {"path": str(path) if path is not None else None, "reason": str(error)}) from error
+            if before_publish is not None:
+                try:
+                    before_publish(before, script_id)
+                except ClientError as error:
+                    error.details["script_submitted"] = False
+                    raise
             state, request_id, locally_cancelled = self._execute(
                 before, "script", round(seconds * 1000) if seconds is not None else 0,
                 [script_id], min(wait_seconds, 3) if wait_seconds is not None else 3,

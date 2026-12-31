@@ -1,6 +1,7 @@
 -- 真实文件槽、当前会话与实战目标。读回模板聚合和筛选结果，不伪造调度事实。
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local c = Client.new()
+c:manage("hunt")
 c:allow("move", "skill")
 c.character.job, c.character.level, c.character.magic_origin_is_caster = 212, 150, true
 c.character.skills = {

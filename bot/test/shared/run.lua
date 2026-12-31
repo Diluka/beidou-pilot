@@ -36,9 +36,9 @@ assert(config.root({state = {bot_root = root}, bot_root = "other"}) == root)
 assert(config.root({state = {}, bot_root = root}) == root)
 assert(config.root(nil) == "/work/bot")
 assert(config.read_values(root) == nil)
-files[root .. "/config.conf"] = ""
+files[root .. "/management.state"] = ""
 assert(next(config.read_values(root)) == nil)
-files[root .. "/config.conf"] = "a=1\na=3\nb=x=y\nmisspelled\n=x\n spaced=bad\n"
+files[root .. "/management.state"] = "a=1\na=3\nb=x=y\nmisspelled\n=x\n spaced=bad\n"
 local values = assert(config.read_values(root))
 assert(values.a == "3" and values.b == "x=y" and not values[""] and not values[" spaced"])
 

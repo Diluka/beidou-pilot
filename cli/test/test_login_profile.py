@@ -160,24 +160,18 @@ class LoginProfileContract(unittest.TestCase):
         bot_state = self.root / "workbench" / "bot"
         queue = bot_state / "queue"
         state = self.files.state
+        state["character"]["id"] = 7
         command = ["--root", str(self.root), "--json", "open", "--account", str(self.account)]
         opened = {"character": {"id": 7, "hp": 20}, "ready": True, "stage": "IN_GAME"}
         with (
             patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
-            patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
+            patch.dict(os.environ, BEIDOU_BOT_ROOT=str(bot_state)),
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.session.open_game", side_effect=lambda *a, **kw: dict(opened)) as open_game_mock,
             patch.object(BridgeClient, "snapshot", return_value=state),
             patch.object(BridgeClient, "run_script") as launch,
         ):
-            output = io.StringIO()
-            with redirect_stdout(output):
-                self.assertEqual(0, main(command), output.getvalue())
-            self.assertNotIn("bot", json.loads(output.getvalue())["data"])
-            launch.assert_not_called()
-
-            (queue / "done").mkdir(parents=True)
-            (queue / "rejected").mkdir()
+            self.assertFalse(queue.exists())
             output = io.StringIO()
             with redirect_stdout(output):
                 self.assertEqual(2, main(command), output.getvalue())
@@ -207,6 +201,8 @@ class LoginProfileContract(unittest.TestCase):
                 self.assertEqual(0, main(command), output.getvalue())
             open_game_mock.assert_called()
             reported = json.loads(output.getvalue())["data"]["bot"]
+            for folder in ("done", "rejected", "move-results"):
+                self.assertTrue((queue / folder).is_dir())
             self.assertEqual(controller_id, reported["script_id"])
             self.assertEqual(hosted, reported["agent_sessions"])
             self.assertEqual(str(bot / "agent_main.lua"), reported["script_file"])
@@ -253,7 +249,7 @@ class LoginProfileContract(unittest.TestCase):
                 os.environ, BEIDOU_WORKBENCH_ENV="live", BEIDOU_SHOP_INDEX=str(self.root / "shop-index-live.json")
             ),
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
-            patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", mailbox),
+            patch.dict(os.environ, BEIDOU_BOT_ROOT=str(mailbox)),
             patch("beidou_pilot.session.open_game", return_value={"character": {"id": 7, "hp": 20}}),
             patch.object(BridgeClient, "snapshot", return_value=self.files.state),
             patch("beidou_pilot.cli.launch_script", return_value=report) as launch,
@@ -370,7 +366,7 @@ class LoginProfileContract(unittest.TestCase):
         output = io.StringIO()
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
-            patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
+            patch.dict(os.environ, BEIDOU_BOT_ROOT=str(bot_state)),
             patch("beidou_pilot.cli._await_agent_sessions", return_value={"agent_sessions": {}}),
             patch.object(Backend, "desktop") as desktop,
             patch.object(BridgeClient, "login_action") as select,
@@ -463,6 +459,7 @@ class LoginProfileContract(unittest.TestCase):
             select.assert_not_called()
 
     def test_open_does_not_replay_bot_admission_when_result_is_unknown(self) -> None:
+        self.files.state["character"]["id"] = 7
         bot = self.root / "image" / "bot"
         write_agent_package(bot)
         bot_state = self.root / "workbench" / "bot"
@@ -471,7 +468,7 @@ class LoginProfileContract(unittest.TestCase):
         command = ["--root", str(self.root), "--json", "open", "--account", str(self.account)]
         with (
             patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
-            patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
+            patch.dict(os.environ, BEIDOU_BOT_ROOT=str(bot_state)),
             patch("beidou_pilot.session.open_game", return_value={"character": {"hp": 20}}),
             patch.object(BridgeClient, "snapshot", return_value=self.files.state),
             patch.object(BridgeClient, "run_script", side_effect=ClientError("bridge_timeout", "未知")) as launch,
@@ -547,6 +544,8 @@ class LoginProfileContract(unittest.TestCase):
         self.assertFalse((Path(self.files.runtime["run_dir"]) / "open-character-attempt.json").exists())
 
     def test_gui_selects_the_account_cid(self) -> None:
+        bot = self.root / "image/bot"
+        write_agent_package(bot)
         first = {"id": 6, "name": "First", "index": 0}
         desired = {"id": 7, "name": "Desired", "index": 1}
         running = {
@@ -624,6 +623,11 @@ class LoginProfileContract(unittest.TestCase):
                     patch("beidou_pilot.session.os.fsync", wraps=os.fsync) as file_sync,
                     patch("beidou_pilot.session._fsync_directory") as directory_sync,
                     patch("beidou_pilot.session.time.sleep"),
+                    patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+                    patch("beidou_pilot.cli.start_default_bot", return_value={
+                        "status": "running", "script_id": "bot", "instance_id": "client-1",
+                        "run_id": self.files.environment["RUN_ID"], "script_file": "agent_main.lua",
+                    }),
                     redirect_stdout(output),
                 ):
                     code = main(

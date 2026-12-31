@@ -79,10 +79,6 @@ end
 
 function M.new(context)
     local data, reason = inventory_catalog.read(context.supply_catalog)
-    if data and data.commerce and data.commerce.legacy_purchase_off then
-        context.state.legacy_purchase_off = true
-        context.state.management = config.refresh(context.state.bot_root, true)
-    end
     local self = {
         root = context.state.bot_root,
         gear = outfit.new(context.state.bot_root), trade_path = context.state.bot_root .. "/agent-trade.receipt.lua",

@@ -5,6 +5,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { collectCatalog } from "../lib/catalog/collector.ts";
+import { managementSettings } from "../lib/bot-state.ts";
 import { queryCatalog, DETAIL_MS, POLL_MS } from "../lib/catalog/query.ts";
 import type { WorkbenchEnvironment, WorkbenchSummary } from "../lib/contracts.ts";
 import { mainCheckout } from "../lib/processes.ts";
@@ -24,10 +25,10 @@ function fixture(t: TestContext) {
     const role: WorkbenchSummary = { name, id, environment, status: "running", running: true,
       containerId: "container", dockerState: "running", error: null };
     const directory = path.join(root, "private/workbenches", id);
-    const account = path.join(directory, "account.json");
+    const account = path.join(directory, "config.yml");
     const runtime = path.join(directory, "runtime/default");
     mkdirSync(runtime, { recursive: true });
-    writeFileSync(account, JSON.stringify({ username: "private-user", password: "private-password", character_id: 7, channel: 3 }));
+    writeFileSync(account, "account:\n  username: private-user\n  password: private-password\n  character_id: 7\n", { mode: 0o600 });
     function publish({ run = "run1", actor = "弓手", level = 41, cid = 7, time = Date.now(), ready = true } = {}) {
       const bridge = path.join(runtime, run, "runtime/bridge");
       mkdirSync(bridge, { recursive: true });
@@ -65,38 +66,76 @@ test("按分区、职业、等级和已学技能筛选；列表不展开无关�
   await collectCatalog(root, "dev", roles, async id => { calls.push(id); return details(); });
   await collectCatalog(root, "live", roles, read);
   assert.deepEqual(calls, ["dev/alpha"]);
-  const results = queryCatalog({ ...dev, job: 310, minLevel: 41, maxLevel: 41, skillId: 1001, equipmentId: 1002001 });
+  const results = await queryCatalog({ ...dev, job: 310, minLevel: 41, maxLevel: 41, skillId: 1001, equipmentId: 1002001 });
   assert.equal(results.total, 1);
   assert.equal(results.unknownCount, 1);
   assert.equal(results.items[0].channel, 2);
   assert.equal(results.items[0].skills[0].level, 2);
   assert.equal(results.items[0].equipment[0].slot, -1);
-  assert.doesNotMatch(JSON.stringify(results), /private-|container|account.json|run1/);
-  assert.equal(queryCatalog({ environment: "live", name: "alpha" }).items[0].level, 50);
-  assert.equal(queryCatalog({ ...dev, skillId: 2000 }).unknownCount, 1);
-  assert.equal(queryCatalog({ ...dev, equipmentId: 42 }).unknownCount, 2);
-  assert.equal(queryCatalog({ ...dev, equipmentId: 42, minLevel: 42 }).unknownCount, 1);
-  assert.equal(queryCatalog({ ...dev, offset: 1, limit: 1 }).items[0].name, "beta");
-  assert.deepEqual(queryCatalog(dev).items[0].skills, []);
-  assert.equal(queryCatalog({ ...dev, name: "alpha" }).items[0].skills.length, 1);
+  assert.doesNotMatch(JSON.stringify(results), /private-|container|config.yml|run1/);
+  assert.equal((await queryCatalog({ environment: "live", name: "alpha" })).items[0].level, 50);
+  assert.equal((await queryCatalog({ ...dev, skillId: 2000 })).unknownCount, 1);
+  assert.equal((await queryCatalog({ ...dev, equipmentId: 42 })).unknownCount, 2);
+  assert.equal((await queryCatalog({ ...dev, equipmentId: 42, minLevel: 42 })).unknownCount, 1);
+  assert.equal((await queryCatalog({ ...dev, offset: 1, limit: 1 })).items[0].name, "beta");
+  assert.deepEqual((await queryCatalog(dev)).items[0].skills, []);
+  assert.equal((await queryCatalog({ ...dev, name: "alpha" })).items[0].skills.length, 1);
 });
 
-test("关闭后从磁盘查询历史；不会把配置频道当现场，补采停机期间更新的运行", async t => {
+test("更改托管不影响在线和离线档案，同名同 CID 的重建工作台不继承旧读数", async t => {
+  const { root, client } = fixture(t);
+  const a = client("alpha");
+  const detail = async () => (await queryCatalog({ ...dev, name: "alpha" })).items[0];
+  await collectCatalog(root, "dev", [a.role], read);
+  const before = await detail();
+  await managementSettings(a.role, { enabled: ["hunt"], targetJob: null });
+  assert.deepEqual(await detail(), before);
+  a.publish({ level: 43 });
+  await collectCatalog(root, "dev", [a.role], async () => assert.fail("同一角色不应丢失已采集的详情"));
+  const online = await detail();
+  assert.equal(online.level, 43);
+  assert.equal(online.freshness, "current");
+  assert.deepEqual(online.skills, before.skills);
+  await collectCatalog(root, "dev", [a.stopped], missing);
+  const history = await detail();
+  rmSync(path.join(a.directory, "runtime/default/host.json"));
+  await managementSettings(a.role, { enabled: [], targetJob: null });
+  assert.deepEqual(await detail(), history);
+  await collectCatalog(root, "dev", [a.stopped], missing);
+  assert.deepEqual(await detail(), history);
+  renameSync(a.directory, `${a.directory}-archived`);
+  const rebuilt = client("alpha");
+  assert.equal(await detail(), undefined);
+  await collectCatalog(root, "dev", [rebuilt.stopped], missing);
+  assert.deepEqual((await detail()).skills, []);
+});
+
+test("已核对的绑定和无效配置均按文件版本缓存，重复采集和查询不调用 Python", async t => {
+  const { root, client } = fixture(t);
+  const a = client("a"), b = client("b");
+  writeFileSync(b.account, "account: {}\n");
+  await collectCatalog(root, "dev", [a.role, b.role], read);
+  process.env.PATH = root;
+  await collectCatalog(root, "dev", [a.role, b.role], read);
+  assert.deepEqual((await queryCatalog(dev)).items.map(row => row.characterId), [7, null]);
+});
+
+test("关闭后从磁盘查询历史，补采停机期间更新的运行", async t => {
   const { root, client } = fixture(t);
   const a = client("alpha");
   await collectCatalog(root, "dev", [a.role], read);
-  const before = queryCatalog({ ...dev, name: "alpha" }).items[0];
+  const before = (await queryCatalog({ ...dev, name: "alpha" })).items[0];
   const inactive = async () => collectCatalog(root, "dev", [a.stopped], async () => assert.fail("不能进入离线实例"));
   await inactive();
-  assert.deepEqual(queryCatalog({ ...dev, name: "alpha" }).items[0], { ...before, status: "stopped", freshness: "historical",
+  assert.deepEqual((await queryCatalog({ ...dev, name: "alpha" })).items[0], { ...before, status: "stopped", freshness: "historical",
     skillsFreshness: "historical", equipmentFreshness: "historical" });
   a.publish({ run: "run2", level: 42 });
   await inactive();
-  const history = queryCatalog(dev).items[0];
+  const history = (await queryCatalog(dev)).items[0];
   assert.equal(history.level, 42);
   assert.equal(history.channel, null);
   assert.equal(history.freshness, "historical");
-  assert.equal(queryCatalog({ ...dev, skillId: 1001 }).unknownCount, 1);
+  assert.equal((await queryCatalog({ ...dev, skillId: 1001 })).unknownCount, 1);
 });
 
 test("旧读数不属于复用编号的新人物、换绑或归档后重建的同名工作台", async t => {
@@ -105,20 +144,20 @@ test("旧读数不属于复用编号的新人物、换绑或归档后重建的�
   await collectCatalog(root, "dev", [a.role], read);
   a.publish({ actor: "新手", run: "other" });
   await collectCatalog(root, "dev", [a.role], missing);
-  assert.equal(queryCatalog(dev).items[0].characterName, "新手");
-  assert.equal(queryCatalog({ ...dev, skillId: 1001 }).total, 0);
-  assert.equal(queryCatalog({ ...dev, equipmentId: 1002001 }).unknownCount, 1);
+  assert.equal((await queryCatalog(dev)).items[0].characterName, "新手");
+  assert.equal((await queryCatalog({ ...dev, skillId: 1001 })).total, 0);
+  assert.equal((await queryCatalog({ ...dev, equipmentId: 1002001 })).unknownCount, 1);
   renameSync(a.account, `${a.account}.old`);
-  writeFileSync(a.account, JSON.stringify({ character_id: 999 }));
-  assert.equal(queryCatalog(dev).total, 0);
+  writeFileSync(a.account, "account: {username: changed, character_id: 999}\n", { mode: 0o600 });
+  assert.equal((await queryCatalog(dev)).total, 0);
   await collectCatalog(root, "dev", [a.role], read);
-  assert.equal(queryCatalog(dev).items[0].characterId, null);
+  assert.equal((await queryCatalog(dev)).items[0].characterId, null);
   renameSync(a.directory, `${a.directory}-archived`);
-  assert.equal(queryCatalog(dev).total, 0);
+  assert.equal((await queryCatalog(dev)).total, 0);
   client("alpha");
-  assert.equal(queryCatalog(dev).total, 0);
+  assert.equal((await queryCatalog(dev)).total, 0);
   await collectCatalog(root, "dev", [], read);
-  assert.equal(queryCatalog(dev).total, 0);
+  assert.equal((await queryCatalog(dev)).total, 0);
 });
 
 test("慢查询期间身份改变或两端掉线仍轮转，过期和失败不刷新事实", async t => {
@@ -136,17 +175,17 @@ test("慢查询期间身份改变或两端掉线仍轮转，过期和失败不�
   for (const c of clients) c.publish();
   await collectCatalog(root, "dev", roles, async id => { calls.push(id); return details(); });
   assert.deepEqual(calls, ["dev/a", "dev/b", "dev/c"]);
-  assert.equal(queryCatalog({ ...dev, skillId: 1001 }).total, 1);
+  assert.equal((await queryCatalog({ ...dev, skillId: 1001 })).total, 1);
   now += DETAIL_MS + 1;
   clients[2].publish();
   await collectCatalog(root, "dev", roles, missing);
-  const c = queryCatalog({ ...dev, name: "c" }).items[0];
+  const c = (await queryCatalog({ ...dev, name: "c" })).items[0];
   assert.equal(c.freshness, "current");
   assert.equal(c.skillsFreshness, "historical");
-  assert.equal(queryCatalog({ ...dev, name: "c", skillId: 1002 }).unknownCount, 1);
+  assert.equal((await queryCatalog({ ...dev, name: "c", skillId: 1002 })).unknownCount, 1);
   now += 4 * POLL_MS;
-  assert.equal(queryCatalog({ ...dev, name: "c" }).items[0].status, "unknown");
-  assert.equal(queryCatalog({ ...dev, name: "c" }).items[0].freshness, "historical");
+  assert.equal((await queryCatalog({ ...dev, name: "c" })).items[0].status, "unknown");
+  assert.equal((await queryCatalog({ ...dev, name: "c" })).items[0].freshness, "historical");
 });
 
 test("链接工作树使用主检出；不接受链接账号、其他容器和采集中途换绑", async t => {
@@ -163,8 +202,8 @@ test("链接工作树使用主检出；不接受链接账号、其他容器和�
   await collectCatalog(root, "dev", [a.role, b.role, c.role], async id => {
     assert.equal(id, "dev/c");
     renameSync(c.account, `${c.account}.saved`);
-    writeFileSync(c.account, JSON.stringify({ character_id: 9 }));
+    writeFileSync(c.account, "account: {username: changed, character_id: 9}\n", { mode: 0o600 });
     return details();
   });
-  assert.equal(queryCatalog({ ...dev, skillId: 1001 }).unknownCount, 3);
+  assert.equal((await queryCatalog({ ...dev, skillId: 1001 })).unknownCount, 3);
 });

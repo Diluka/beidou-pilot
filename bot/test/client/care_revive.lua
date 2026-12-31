@@ -4,8 +4,11 @@ for _, outcome in ipairs({ "resume", "stop", "floor", "timeout", "disabled", "re
     local actor = c.character
     actor.job, actor.magic_origin_is_caster = 200, true
     actor.skills = { ["2001005"] = { level = 20, resource = { mpCon = 20, mad = 40, attackCount = 2 } } }
-    local disabled = c:read("config.conf") .. "manage_revive=0\nmanage_return_trip=0\n"
-    if outcome == "disabled" then c:write("config.conf", disabled) end
+    if outcome == "disabled" then
+        c:manage("hunt")
+    else
+        c:manage("hunt", "revive", "return_trip")
+    end
     c.scene.monsters_complete = false
     c:start()
     c:advance(300)
@@ -19,7 +22,7 @@ for _, outcome in ipairs({ "resume", "stop", "floor", "timeout", "disabled", "re
         if outcome == "revoked" then c.deny.revive = "revive_dialog_unavailable" end
         local revive = c:expect("revive")
         assert(not c:read("queue/done/" .. manual))
-        if outcome == "revoked" or outcome == "dispatched" then c:write("config.conf", disabled) end
+        if outcome == "revoked" or outcome == "dispatched" then c:manage("hunt") end
         if outcome == "revoked" then
             assert(revive.denied == "revive_dialog_unavailable" and not revive.token)
         else

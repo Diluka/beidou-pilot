@@ -32,7 +32,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates curl iptables iproute2 xdotool x11-utils x11-apps x11vnc xvfb xfwm4 \
-    imagemagick fonts-wqy-microhei locales python3 util-linux \
+    imagemagick fonts-wqy-microhei locales python3 python3-yaml util-linux \
     libgl1 libgl1:i386 libegl1 libegl1:i386 libgl1-mesa-dri libgl1-mesa-dri:i386 mesa-utils \
     libxtst6 libxtst6:i386 libxv1 libxv1:i386 libglu1-mesa libglu1-mesa:i386 libstdc++6
 
@@ -107,7 +107,8 @@ LABEL org.opencontainers.image.title="beidou-pilot-gui" \
       org.opencontainers.image.description="Persistent GUI game client and its control CLI" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.revision=$SOURCE_REVISION \
-      beidou.backend=beidou
+      beidou.backend=beidou \
+      beidou.workbench.config=1
 ENV LANG=zh_CN.UTF-8 DISPLAY=:97 WINEPREFIX=/work/runtime/prefix WINEARCH=win32 \
     CLIENT_ROOT=/work MAPLE_BACKEND=beidou MAPLE_RESOURCES_CONFIG=/work/config/resources.json \
     BEIDOU_QUEST_ROOT=/work/bot/quest BEIDOU_SUPPLY_ROOT=/work/bot/supply LD_LIBRARY_PATH=/opt/beidou-pilot/lib \

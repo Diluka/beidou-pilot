@@ -32,6 +32,7 @@ lease_until_ms=%d
 end
 local function hold(check_invalid)
     c = Client.new()
+    c:manage("hunt", "coordination")
     c.character.party = { status = "joined", id = 37, generation = 6, member_ids = { 42, 102, 9 }, leader_id = 9 }
     c.scene.players = { { character_id = 102, x = 80, y = 100, name = "Alice" } }
     c.character.job, c.character.magic_origin_is_caster = 200, true

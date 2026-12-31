@@ -1,5 +1,6 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local c = Client.new()
+c:manage("chat", "party", "travel")
 c:allow("whisper", "move")
 c.character.party = { status = "joined", id = 27, generation = 3, member_ids = { 42, 7 }, leader_id = 7 }
 local alice = { name = "Alice", character_id = 7, x = 25, y = 100 }

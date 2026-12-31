@@ -136,12 +136,7 @@ std::string Claim(const std::string& path) {
 
 // The role mount is independent of the current run's bridge directory.
 const char* CheckManagement() {
-    constexpr auto path = "Z:\\work\\bot\\config.conf";
-    std::ifstream config(path, std::ios::binary);
-    if (!config && GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
-        const auto error = GetLastError();
-        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return nullptr;
-    }
+    std::ifstream config("Z:\\work\\bot\\management.state", std::ios::binary);
     return ManagementError(config);
 }
 } // namespace

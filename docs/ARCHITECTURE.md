@@ -32,13 +32,13 @@ Python 负责参数、静态资料规划、脚本装载/取消和最终结果。
 
 客户端交付为 GUI 镜像：Wine/VirtualGL、原版客户端运行副本和桥 DLL；镜像安装 Python CLI、辅助引擎、共享 Runtime、内置 Lua 与按连接使用的 `x11vnc`。运行中直接使用镜像内代码，进程与资源管理由宿主入口负责；x11vnc 不作为常驻服务启动，也不暴露容器网络端口。
 
-宿主入口按 `live/NAME` 或 `dev/NAME` 选择角色，绑定该分区的服务器。每个角色有自己的 `default` 实例；构建提交、超时和桥工件等新建设置从角色目录的 `workbench.json` 读取。新实例解析 `ref`（默认 `main`）并用对应 Git 树和固定子模块构建或复用镜像；GUI Compose 使用当前宿主启动器的版本。运行登记记录实际源码、镜像、目标、角色和 `run_id`；已有实例继续使用启动时的镜像。
+宿主入口按 `live/NAME` 或 `dev/NAME` 选择角色，绑定该分区的服务器。每个角色有自己的 `default` 实例，角色根目录的 `config.yml` 只保存账号、可选职业目标与托管列表。新实例解析 `ref`（默认 `main`）并用对应 Git 树和固定子模块构建或复用镜像；GUI Compose 使用当前宿主启动器的版本。运行登记记录实际源码、镜像、目标、角色和 `run_id`；已有实例继续使用启动时的镜像。
 
 常驻服与半常驻开发服的网络和数据独立，客户端只连接本分区已核验的目标。`server dev up|stop|status|cli` 管理开发服；角色 `close` 不会停服，开发服日常停服保留数据。
 
 每个工作目录拥有自己的 `default` 容器、角色级持久 Wine 前缀、运行目录、桥和控制锁。原生 `instance_id/run_id` 保证请求、取消与结果属于本次运行；真实断线或错误会退出并保留事实。
 
-容器入口从本次 `CLIENT_ROOT=/work/runtime/default/RUN_ID` 读取 `account.json`、`server.json`，生成内部资源映射与 `state/container.json`，随后交给 GUI bootstrap。容器内 CLI 通过登记、进程和原生桥直接观察、执行桌面原语与登录。`open` 完成或确认本容器入图，进程已由宿主启动器创建。
+容器入口从本次 `CLIENT_ROOT=/work/runtime/default/RUN_ID` 读取 `account.json`、`server.json`，生成内部资源映射与 `state/container.json`，随后交给 GUI bootstrap。启动前和运行中，配置工具把授权模块与职业目标投影到 `/work/bot/management.state`，不含账号。Lua、快捷操作与原生桥按同一份投影执行，缺项不授权。容器内 CLI 通过登记、进程和原生桥直接观察、执行桌面原语与登录。`open` 完成或确认本容器入图，进程已由宿主启动器创建。
 
 宿主启动器负责 Docker 构建、创建和正常关闭。`close` 经 Docker SIGTERM 让镜像内 GUI bootstrap 取消、放键并退出，核对 `Running=false/Pid=0` 后保留日志并回收所属容器；容器内 `close` 明确返回 `host_lifecycle_required`。生命周期锁独立于 Lua 输入锁，活动脚本期间仍可正常关闭。
 
@@ -46,7 +46,7 @@ Python 负责参数、静态资料规划、脚本装载/取消和最终结果。
 
 [GUI Dockerfile](../docker/gui/Dockerfile) 以根上下文构建客户端镜像，[GUI Compose](../docker/compose.yaml) 装配设备、只读资源与角色工作目录。开发服部署与客户端镜像分离，见[工作台指南](../workbenches/README.md)。
 
-GUI DLL 由 Windows/MSVC、SDK 和匹配 Detours 库构建。镜像默认通过 `gh` 获取所选提交成功 CI 的 DLL 与清单，开发时可在 `workbench.json.bridge_artifact` 指定匹配工件。启动器核对原生构建输入，匹配后接受；显式工件路径直接使用，无需 `gh`。
+GUI DLL 由 Windows/MSVC、SDK 和匹配 Detours 库构建。镜像默认通过 `gh` 获取所选提交成功 CI 的 DLL 与清单，也可用 `--skip-ci` 复用相容的本地桥缓存。启动器核对原生构建输入，匹配后接受。
 
 ### Web 宿主控制面
 
@@ -58,7 +58,7 @@ GUI DLL 由 Windows/MSVC、SDK 和匹配 Detours 库构建。镜像默认通过 
 
 Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把绝对路径交给宿主 Docker daemon，主检出、`gui_client` 和 `game_data` 必须以宿主相同绝对路径挂入控制容器；Docker socket 和 render 设备属于明确的高权限部署边界。默认端口不绑定宿主 IP，控制令牌来自 Compose secret 文件，会话存储使用仅宿主运行用户可读写的独立绑定目录；对外暴露时须置于 TLS、可信反向代理或 VPN 之后。该控制面不适合无状态 serverless 平台。
 
-Web 主按钮在工作台未运行时调用 `open`，运行时调用 `rebuild`。`rebuild --ref REF` 默认先解析本地 ref、准备并核验镜像，再取得角色生命周期锁，正常关闭旧实例并启动目标版本。取消「重新构建」时传入 `--reuse-image`，优先用本工作台现用或上次使用的镜像，不比较所选版本；缺少镜像时仍按 ref 准备。重启省略 ref 时使用 `main`；不修改角色 `workbench.json`，也不自动 fetch。`preview` 保留为活动容器 Xvfb 根窗口的单帧 PNG 接口；主界面的实时画面改由认证 noVNC 提供，因此不再周期替换 `<img>`，避免轮询闪烁。
+Web 主按钮在工作台未运行时调用 `open`，运行时调用 `rebuild`。`rebuild --ref REF` 默认先解析本地 ref、准备并核验镜像，再取得角色生命周期锁，正常关闭旧实例并启动目标版本。取消「重新构建」时传入 `--reuse-image`，优先用本工作台现用或上次使用的镜像，不比较所选版本；缺少镜像时仍按 ref 准备。重启省略 ref 时使用 `main`；不保存版本选择，也不自动 fetch。`preview` 保留为活动容器 Xvfb 根窗口的单帧 PNG 接口；主界面的实时画面改由认证 noVNC 提供，因此不再周期替换 `<img>`，避免轮询闪烁。
 
 生产自定义服务器在同一 HTTP 端口接受 `/api/workbenches/{live|dev}/NAME/remote` WebSocket。握手必须同时通过 HttpOnly 会话与精确 Origin 校验；同一工作台可以建立多条独立连接。服务器为每条连接以固定参数执行宿主 `remote` 命令；GUI 容器按连接启动 `x11vnc -inetd`，通过 `docker exec -i` 标准流和容器内 Unix `socketpair` 传输 RFB，不监听或发布 VNC/TCP 端口。网关分别跟踪每条 WebSocket 的 RFB 输入字节流，正常断线时按顺序补发该连接仍按下的键鼠释放帧，再用内部长度帧的零长度控制消息让对应 x11vnc 收到 socket EOF；残缺输入流同样结束当前会话，不阻塞其他连接。远程会话不取得 `maple-input.lock`，不检查活动 Lua 或残留按键，也不在退出时全局释放 X11 键鼠；多个远程窗口及 CLI/Lua 输入按实际到达顺序共同作用于显示。剪贴板保持禁用，会话失效或令牌轮换仍会关闭对应控制连接。
 
@@ -79,7 +79,7 @@ workbenches/workbench dev/NAME resources-check
 | `game_data` | 原版 `Data/` 目录，只读挂到 `/data`，供运行时节点视图与静态查询共用 |
 | `gui_client` | 匹配 V17 的外部原客户端目录，只读挂到 GUI 容器 `/client` |
 
-角色目录整体读写挂载到 `/work`。账号来自该目录的 `account.json`，目标来自主检出 `private/workbenches/config/` 中所属分区的 `live.server.json` 或 `dev.server.json`，不从角色配置选服。本次快照保存在 `/work/runtime/default/RUN_ID/`，`CLIENT_ROOT` 指向该目录；Wine 前缀的宿主数据固定在 `/work/runtime/default/prefix/`，启动器将其覆盖挂载到本次 `$CLIENT_ROOT/runtime/prefix`，只由此角色的 `default` 实例串行复用。容器入口在本次运行根的 `config/resources.json` 生成资源映射，`MAPLE_RESOURCES_CONFIG` 指向该文件；`gui_dll` 固定为 `/opt/beidou-pilot/native/ijl15.dll`，清单登记在该运行根的 `state/agent-bridge-build.json`。配置、角色记录和运行数据均不进入镜像。字段与入口见 [CLI](CLI.md)。
+角色目录整体读写挂载到 `/work`。账号来自该目录 `config.yml` 的 `account`，目标来自主检出 `private/workbenches/config/` 中所属分区的 `live.server.json` 或 `dev.server.json`，不从角色配置选服。本次快照保存在 `/work/runtime/default/RUN_ID/`，`CLIENT_ROOT` 指向该目录；Wine 前缀的宿主数据固定在 `/work/runtime/default/prefix/`，启动器将其覆盖挂载到本次 `$CLIENT_ROOT/runtime/prefix`，只由此角色的 `default` 实例串行复用。容器入口在本次运行根的 `config/resources.json` 生成资源映射，`MAPLE_RESOURCES_CONFIG` 指向该文件；`gui_dll` 固定为 `/opt/beidou-pilot/native/ijl15.dll`，清单登记在该运行根的 `state/agent-bridge-build.json`。配置、角色记录和运行数据均不进入镜像。字段与入口见 [CLI](CLI.md)。
 
 GUI 保留 `/client` 只读挂载用于启动原版客户端；原版 `Data/` 另以 `/data` 只读挂载，Python Catalog 与 GUI 从同一配置读取。客户端运行副本的 `Data/` 仍映射到原件，不写入资源目录。
 

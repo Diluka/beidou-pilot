@@ -36,6 +36,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, workbench }, { status: 201, headers: noStoreHeaders });
   } catch (error) {
     if (error instanceof WorkbenchExistsError) return errorResponse(error, 409);
-    return errorResponse(new Error("创建失败，请检查宿主工作台目录权限和机器人安装工具。"), 500);
+    return errorResponse(new Error("创建失败，请检查宿主工作台目录权限和配置工具。"), 500);
   }
 }

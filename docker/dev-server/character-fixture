@@ -6,11 +6,13 @@ import fcntl
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 from contextlib import nullcontext
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cli"))
+from beidou_pilot.workbench_config import load  # noqa: E402
 
 LABELS = {
     "com.docker.compose.project": "beidou-pilot-dev",
@@ -114,18 +116,12 @@ def main():
         main_checkout = Path(worktrees.splitlines()[0].removeprefix("worktree "))
         private = main_checkout / "private/workbenches"
         folder = private / args.role
-        account_file = folder / "account.json"
-        if folder.resolve() != folder or account_file.is_symlink():
-            raise ValueError("expected the selected dev workbench and a regular 0600 account.json")
-        mode = account_file.stat().st_mode
-        if not stat.S_ISREG(mode) or stat.S_IMODE(mode) != 0o600:
-            raise ValueError("expected a regular 0600 account.json")
-        profile = json.loads(account_file.read_text(encoding="utf-8"))
-        cid, world, username = profile["character_id"], profile.get("world", 0), profile["username"]
-        if type(cid) is not int or not 0 < cid < 2**31 or type(world) is not int or not 0 <= world <= 255:
-            raise ValueError("account.json must bind a valid character ID and world")
-        if not isinstance(username, str) or not username:
-            raise ValueError("account.json must identify a username")
+        if folder.resolve() != folder:
+            raise ValueError("expected the selected dev workbench")
+        profile = load(folder).account
+        cid, world, username = profile.character_id, 0, profile.username
+        if cid is None:
+            raise ValueError("config.yml must bind a character ID")
 
         lock = (private / ".start.lock").open("a") if args.apply else nullcontext()
         with lock as handle:

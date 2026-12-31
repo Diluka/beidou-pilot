@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""停机后一次性迁移工作台；只有这个入口理解旧配置。"""
+
+import argparse
+from contextlib import ExitStack
+from dataclasses import dataclass
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "cli/beidou_pilot"))
+import workbench_config as wc  # noqa: E402
+
+ACCOUNT = "account.json"
+STARTUP = "workbench.json"
+BOT = "bot/config.conf"
+SUPPLY = "bot/supply_host.json"
+GUARD = "bot/trade-guard.state"
+ROLE = r"[^\W_][\w.-]*"
+LEGACY = {
+    "ap": "resident_ap_enabled",
+    "sp": "resident_sp_enabled",
+    "rewards": "resident_rewards_enabled",
+    "equip": "resident_equipment_enabled",
+    "sell_equipment": "resident_equipment_enabled",
+    "potions": "resident_condition_enabled",
+    "buffs": "resident_condition_enabled",
+    "revive": "resident_condition_enabled",
+    "buff_items": "resident_condition_enabled",
+    "metrics": "metrics_enabled",
+    "map_heat": "map_heat_enabled",
+    "refuge": "idle_refuge_delay",
+}
+
+
+class Conflict(Exception):
+    """只包含可公开的处理指引，不拼入旧文件内容或第三方报错。"""
+
+
+@dataclass
+class Plan:
+    config: wc.Config
+    originals: dict[str, bytes]
+    guard: str | None
+    missing_mailboxes: tuple[str, ...]
+
+
+def plain(path: Path, *, directory=False) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
+        raise Conflict("路径类型异常；请检查工作台中的链接、目录及普通文件。")
+    return True
+
+
+def read_object(data: bytes, name: str) -> dict[str, object]:
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise Conflict(f"{name} 有重复字段；请先核对。")
+        return result
+
+    try:
+        result = json.loads(data.decode(), object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        raise Conflict(f"{name} 不是有效的 UTF-8 JSON，请先修复。") from None
+    if not isinstance(result, dict):
+        raise Conflict(f"{name} 必须是 JSON 对象。")
+    return result
+
+
+def trade_guard(raw: dict[str, object], purchase: bool) -> str | None:
+    # 旧策略无法解析时，旧主控会暂停买卖。不能当作缺省策略放行。
+    def limit(value, minimum=0, maximum=2**63 - 1):
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise Conflict(f"{SUPPLY} 数量、金额或 ID 越界；请核对原交易限制。")
+        return value
+
+    cleanup = raw.get("cleanup", {})
+    if (
+        raw.keys()
+        - {
+            "max_count",
+            "max_cost",
+            "safe_towns",
+            "cleanup",
+            "equipment_enabled",
+            "equipment_max_cost",
+            "equipment_mesos_reserve",
+            "equipment_shops",
+        }
+        or not isinstance(cleanup, dict)
+        or cleanup.keys() - {"item_ids", "max_count", "max_proceeds"}
+    ):
+        raise Conflict(f"{SUPPLY} 存在未知或无效策略；请核实限制，不能直接丢弃。")
+    limit(raw.get("max_count", 1), 1)
+    limit(raw.get("max_cost", 0))
+    count = min(2000, limit(cleanup.get("max_count", 2000), 1))
+    proceeds = min(100000, limit(cleanup.get("max_proceeds", 100000), 1, 2**32 - 1))
+    ids = cleanup.get("item_ids", [])
+    if not isinstance(ids, list):
+        raise Conflict(f"{SUPPLY} 的 cleanup.item_ids 必须是列表。")
+    sale_ids = sorted({limit(i, 1_000_000, 4_999_999) for i in ids})
+    budget = limit(raw.get("equipment_max_cost", 0))
+    reserve = limit(raw.get("equipment_mesos_reserve", 0))
+    shops = raw.get("equipment_shops", [])
+    if (
+        not isinstance(shops, list)
+        or type(raw.get("equipment_enabled", True)) is not bool
+        or (raw.get("equipment_enabled") is True and not shops)
+    ):
+        raise Conflict(f"{SUPPLY} 的 equipment_enabled 或 equipment_shops 无效；请核对购装授权。")
+    offers = set()
+    for shop in shops:
+        if not isinstance(shop, dict) or not isinstance(shop.get("items"), list) or not shop["items"]:
+            raise Conflict(f"{SUPPLY} 商店或货单无效。")
+        map_id = limit(shop.get("map_id"), 0, 2**31 - 1)
+        npc_id = limit(shop.get("npc_id"), 1, 2**31 - 1)
+        items = {limit(i, 1_000_000, 1_999_999) for i in shop["items"]}
+        if len(items) != len(shop["items"]):
+            raise Conflict(f"{SUPPLY} 商店内有重复的装备 ID，请核实货单。")
+        offers.update((map_id, npc_id, item) for item in items)
+    if not (purchase and budget and offers):
+        if budget or reserve or offers:
+            print("  原购装未授权、无预算或无货单；不保留未生效的购装范围，之后打开模块也不能据此购买。")
+        offers.clear()
+        budget = reserve = 0
+    if not sale_ids and count == 2000 and proceeds == 100000 and not offers:
+        return None
+    print(
+        f"  保留交易保护：清包上限 {count} 件、{proceeds} 金币，限定物品 {len(sale_ids)} 种，购装货项 {len(offers)} 条（运行时复核）。"
+    )
+    return (
+        json.dumps(
+            dict(
+                version=1,
+                sale_count=count,
+                sale_mesos=proceeds,
+                sale_ids=sale_ids,
+                buy_mesos=budget,
+                keep_mesos=reserve,
+                offers=sorted(offers),
+            )
+        )
+        + "\n"
+    )
+
+
+def management(data: bytes, installed: bool, supply: dict[str, object]) -> tuple[list[str], int | None]:
+    try:
+        lines = data.decode().split("\n")
+    except UnicodeError:
+        raise Conflict(f"请将 {BOT} 修复为 UTF-8。") from None
+    values = {}
+    duplicate_target = False
+    for line in lines:
+        key, sep, value = line.removesuffix("\r").partition("=")
+        if not sep or not re.fullmatch(r"[a-zA-Z0-9_]+", key):
+            if line.strip() and not line.startswith("#"):
+                print("  旧主控忽略了格式异常的行，请核对托管预览。")
+            continue
+        if key == "target_job" and key in values:
+            duplicate_target = True
+        values[key] = value
+    if "idle_refuge_delay" in values or values.keys() - set(LEGACY.values()) - {
+        "coordination",
+        "management_generation",
+        "target_job",
+        *("manage_" + key for key in wc.MODULES),
+    }:
+        print("  已退役的行为参数或未知选项只备份，不转入新配置。")
+    enabled = []
+    if not installed:
+        print("  旧邮箱不完整：按空授权迁移。")
+    else:
+        for key in wc.MODULES:
+            raw = values.get("manage_" + key)
+            if raw is not None:
+                active = raw == "1"
+                if raw not in ("0", "1"):
+                    print(f"  manage_{key} 非标准值，按旧主控关闭。")
+            elif key == "coordination":
+                active = values.get("coordination", "auto") == "auto"
+            elif key == "buy_equipment":
+                active = supply.get("equipment_enabled") is not False
+            elif key in LEGACY and LEGACY[key] in values:
+                text = values[LEGACY[key]].strip()
+                try:
+                    active = (float.fromhex(text) if "x" in text.lower() else float(text)) != 0
+                except (ValueError, OverflowError):
+                    raise Conflict(f"请核对 {LEGACY[key]}，或明确写入 manage_{key}=0/1。") from None
+            else:
+                active = True
+            if active:
+                enabled.append(key)
+    target = next((job for job in wc.TARGETS if str(job) == values.get("target_job")), None)
+    if duplicate_target or "target_job_duplicate" in values:
+        target = None
+    print(f"  management={','.join(enabled) or '[]'} target_job={target or '无'}")
+    if target is None:
+        if "sp" in enabled or "advance" in enabled:
+            raise Conflict(
+                f"{BOT} 缺少唯一有效的 target_job，无法表示原授权；请核实四转目标或明确设置 manage_sp=0 和 manage_advance=0。"
+            )
+        if "target_job" in values:
+            print("  未启用职业模块，无效或重复的 target_job 仅备份。")
+    return enabled, target
+
+
+def plan(role: Path) -> Plan:
+    plain(role / "bot", directory=True)
+    names = [name for name in (ACCOUNT, STARTUP, BOT, SUPPLY) if plain(role / name)]
+    if plain(role / "config.yml"):
+        raise Conflict("已有 config.yml，请先核查是否已迁移；不会覆盖或合并。")
+    if plain(role / GUARD) or plain(role / "bot/management.state"):
+        raise Conflict("已有新版本状态，疑似迁移中断；请先核对备份。")
+    if ACCOUNT not in names:
+        raise Conflict("未找到 account.json，请检查原账号及备份。")
+    if stat.S_IMODE((role / ACCOUNT).stat().st_mode) != 0o600:
+        raise Conflict("请核实 account.json 的属主并设置权限为 0600。")
+    originals = {name: (role / name).read_bytes() for name in names}
+    print(f"  备份并移出：{', '.join(names)}")
+    account = read_object(originals[ACCOUNT], ACCOUNT)
+    world = account.pop("world", 0)
+    if type(world) is not int or world != 0:
+        raise Conflict("新版本固定 world 为 0；请核实原世界和角色绑定，不能自动转换。")
+    channel = account.pop("channel", 0)
+    if type(channel) is not int or not 0 <= channel <= 19:
+        raise Conflict("请核对 account.json 的 channel，应为 0～19 的整数。")
+    if channel:
+        print(f"  原第 {channel + 1} 频道将切换到默认第 1 频道；--apply 即确认此变更。")
+    if account.keys() - {"username", "password", "character_id"}:
+        print("  账号附加字段仅备份；新配置只保留 username、password、character_id。")
+        account = {k: v for k, v in account.items() if k in ("username", "password", "character_id")}
+    if STARTUP in originals:
+        print("  workbench.json 已退役，仅备份；启动恢复默认，版本请显式指定 --ref。")
+    queue = role / "bot/queue"
+    plain(queue, directory=True)
+    missing = tuple(name for name in ("done", "rejected") if not plain(queue / name, directory=True))
+    supply = read_object(originals[SUPPLY], SUPPLY) if SUPPLY in originals else {}
+    enabled, target = management(originals.get(BOT, b""), not missing, supply)
+    guard = trade_guard(supply, "buy_equipment" in enabled)
+    bot = {"management": enabled, "target_job": target}
+    try:
+        config = wc.validate({"account": account, "bot": bot})
+    except ValueError:
+        raise Conflict("请检查 account.json 的账号、密码和角色绑定格式。") from None
+    return Plan(config, originals, guard, missing)
+
+
+def lock(stack: ExitStack, path: Path) -> None:
+    plain(path)
+    file = stack.enter_context(path.open("ab"))
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise Conflict("工作台正在启停或维护，请稍后重试。") from None
+
+
+def migrate(scope: str, apply: bool) -> None:
+    listing = subprocess.check_output(
+        ["git", "-C", ROOT, "worktree", "list", "--porcelain", "-z"], stderr=subprocess.DEVNULL
+    )
+    root = Path(listing.split(b"\0", 1)[0].decode().removeprefix("worktree ")) / "private/workbenches"
+    selected = root / scope
+    if not root.is_absolute() or selected.resolve() != selected or not selected.is_dir():
+        raise Conflict("请选择主检出内实际存在的工作台目录。")
+    print("mode=apply" if apply else "mode=dry-run：只读预览；执行时需先关闭客户端并暂停托管任务。")
+    roles = [selected]
+    if scope == "dev":
+        roles = []
+        for role in sorted(selected.iterdir()):
+            if not re.fullmatch(ROLE, role.name) or role.is_symlink() or not role.is_dir():
+                continue
+            # 与工作台列表相同，以账号文件识别角色，不能给普通目录创建运行锁。
+            if plain(role / ACCOUNT):
+                roles.append(role)
+            elif plain(role / "config.yml"):
+                print(f"{role.relative_to(root)} 已有 config.yml，跳过。")
+    if not roles:
+        print("所选分区没有待迁移的旧角色。")
+        return
+    with ExitStack() as stack:
+        if apply:
+            for role in roles:
+                plain(role, directory=True)
+                state = role / "runtime/default"
+                plain(role / "runtime", directory=True)
+                plain(state, directory=True)
+                state.mkdir(parents=True, exist_ok=True)
+                lock(stack, state / "lifecycle.lock")
+            lock(stack, root / ".start.lock")
+        plans = {}
+        blocked = False
+        for role in roles:
+            print(role.relative_to(root))
+            try:
+                plain(role, directory=True)
+                current = plan(role)
+                if apply:
+                    try:
+                        clients = subprocess.check_output(
+                            ["docker", "ps", "-aq", "--filter", f"label=beidou.workbench={role}"],
+                            stderr=subprocess.DEVNULL,
+                            timeout=15,
+                        )
+                    except (OSError, subprocess.SubprocessError):
+                        raise Conflict("无法通过 Docker 确认离线，未迁移。") from None
+                    if clients.strip():
+                        raise Conflict("仍有关联容器，请先用旧入口 close。")
+                plans[role] = current
+            except Conflict as error:
+                print(f"  {role.relative_to(root)}：{error}", file=sys.stderr)
+                blocked = True
+        if blocked:
+            raise Conflict("预检失败，未改动配置；修复后重新预览，或单独指定其他角色。")
+        if not apply:
+            return
+        backups = root / ".backups"
+        plain(backups, directory=True)
+        backups.mkdir(exist_ok=True)
+        backup = Path(tempfile.mkdtemp(dir=backups, prefix="migrate-"))
+        print(f"私密备份：{backup.relative_to(root)}，请勿分享。", flush=True)
+        for role, current in plans.items():
+            for name, data in current.originals.items():
+                copy = backup / role.relative_to(root) / name
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(data)
+        recovery = (
+            f"恢复：保持停机，另存并移出新 config.yml、bot/management.state 和本次生成的 {GUARD}，"
+            "按备份内的分区/角色/原路径还原旧文件，配合旧版本使用。\n"
+            "以下邮箱目录在迁移前不存在。若新版已补齐，先另存并移出，防止旧版自动启动并默认全权：\n"
+        )
+        for role, current in plans.items():
+            for name in current.missing_mailboxes:
+                recovery += f"{role.relative_to(root)}/bot/queue/{name}\n"
+        (backup / "RESTORE.txt").write_text(recovery, encoding="utf-8")
+        print("恢复时请遵照备份根目录的 RESTORE.txt。", recovery, flush=True)
+        for role, current in plans.items():
+            if current.guard:
+                with (role / GUARD).open("x") as file:
+                    file.write(current.guard)
+            wc.write(role, current.config, create=True)
+            for name in current.originals:
+                (role / name).unlink()
+            print(f"已迁移 {role.relative_to(root)}", flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--apply", action="store_true", help="先确认无关联容器，再备份并执行；默认只预览")
+    parser.add_argument("scope", metavar="dev|dev/角色|live/角色")
+    args = parser.parse_args()
+    if args.scope != "dev" and not re.fullmatch(rf"(dev|live)/{ROLE}", args.scope):
+        parser.error("必须指定 dev、dev/角色 或 live/角色；禁止批量迁移常驻服。")
+    os.umask(0o077)
+    try:
+        migrate(args.scope, args.apply)
+    except Conflict as error:
+        parser.error(str(error))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        parser.error("工作台读写失败；请核对仓库、目录权限及已输出的备份，完成恢复前不要启动客户端。")
+
+
+if __name__ == "__main__":
+    main()

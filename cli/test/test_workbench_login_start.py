@@ -41,7 +41,7 @@ elif a[0] == 'run' and '-d' in a:
     s['client'] = {'Id':'client', 'Image':a[-1], 'State':{'Running':True}, 'Config':{'User':'1000:1000', 'Env':env, 'Labels':labels}, 'HostConfig':{'Privileged':False, 'NetworkMode':'fixture_game', 'PortBindings':{}}}
     p.write_text(json.dumps(s))
 elif a[0] == 'compose':
-    keys = ['CLIENT_ROOT', 'CLIENT_RUNTIME_ROOT', 'BEIDOU_WINEPREFIX_HOST', 'WORKBENCH_ROOT', 'CLIENT_IMAGE', 'CLIENT_IMAGE_ID', 'TARGET_CONTAINER_ID', 'TARGET_NETWORK', 'TARGET_IP', 'MAPLE_LOGIN_MODE', 'CHARACTER_ID', 'WORLD_ID', 'MAPLE_INSTANCE']
+    keys = ['CLIENT_ROOT', 'BEIDOU_CACHE_DIR_HOST', 'CLIENT_RUNTIME_ROOT', 'BEIDOU_WINEPREFIX_HOST', 'WORKBENCH_ROOT', 'CLIENT_IMAGE', 'CLIENT_IMAGE_ID', 'TARGET_CONTAINER_ID', 'TARGET_NETWORK', 'TARGET_IP', 'MAPLE_LOGIN_MODE', 'CHARACTER_ID', 'WORLD_ID', 'MAPLE_INSTANCE']
     values = {key: os.environ[key] for key in keys}
     s['compose_env'] = values
     root = Path(values['CLIENT_ROOT'])
@@ -116,14 +116,12 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         gui = self.directory / 'gui'
         gui.mkdir()
         (self.config / 'resources.json').write_text(json.dumps({'game_data': str(data), 'gui_client': str(gui)}))
-        account = {'username': 'fixture-secret-user', 'password': 'fixture-secret-password', 'world': 0, 'channel': 2}
+        account = {'username': 'fixture-secret-user', 'password': 'fixture-secret-password'}
         if cid:
             account['character_id'] = 42
-        path = self.workbench / 'account.json'
-        path.write_text(json.dumps(account))
+        path = self.workbench / 'config.yml'
+        path.write_text(json.dumps({'account': account}))
         path.chmod(0o600)
-        (self.workbench / 'workbench.json').write_text(json.dumps({
-            'ref': self.revision, 'timeout': 37, 'bridge_artifact': str(self.default_bridge)}))
         image_id = 'sha256:' + '1' * 64
         project = 'fixture-' + env
         (self.config / (env + '.server.json')).write_text(json.dumps({'project': project, 'service': 'beidou-server-all'}))
@@ -134,7 +132,7 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
             'Config': {'Labels': labels},
             'HostConfig': {'NetworkMode': network, 'PortBindings': {}},
             'NetworkSettings': {'Networks': {network: {'IPAddress': '172.20.0.2'}}}})
-        state['images'][f'local/beidou-pilot-beidou:{self.revision}'] = {'Id': 'gui-image', 'Config': {'Labels': {'org.opencontainers.image.revision': self.revision, 'beidou.backend': 'beidou'}}}
+        state['images'][f'local/beidou-pilot-beidou:{self.revision}'] = {'Id': 'gui-image', 'Config': {'Labels': {'org.opencontainers.image.revision': self.revision, 'beidou.backend': 'beidou', 'beidou.workbench.config': '1'}}}
         self.state_path.write_text(json.dumps(state))
         docker = self.directory / 'bin/docker'
         docker.write_text(f'#!{sys.executable}\n' + DOCKER)
@@ -162,6 +160,7 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         client = state['client']
         self.assertEqual('account', state['compose_env']['MAPLE_LOGIN_MODE'])
         self.assertEqual('0', state['compose_env']['WORLD_ID'])
+        self.assertEqual(str(self.workbench / 'cache'), state['compose_env']['BEIDOU_CACHE_DIR_HOST'])
         self.assertEqual(str(self.workbench / 'runtime/default/prefix'),
                          state['compose_env']['BEIDOU_WINEPREFIX_HOST'])
         self.assertEqual('', state['compose_env']['CHARACTER_ID'])
@@ -169,7 +168,7 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         self.assertEqual('default', client['Config']['Labels']['beidou.client.instance'])
         self.assertEqual('', client['Config']['Labels']['beidou.character.id'])
         execution = next(c for c in calls if c[0] == 'exec')
-        self.assertEqual(['beidou-pilot', '--json', 'login', '--timeout', '37', '--accept-terms', '--gender', 'female'],
+        self.assertEqual(['beidou-pilot', '--json', 'login', '--timeout', '90', '--accept-terms', '--gender', 'female'],
                          execution[execution.index('beidou-pilot'):])
         record = json.loads((self.workbench / 'runtime/default/host.json').read_text())
         self.assertEqual(('client', 'gui-image', 'server'), (record['container_id'], record['image'], record['target_container_id']))
@@ -251,18 +250,19 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
 
     def test_missing_password_uses_default_in_runtime_snapshot(self):
         self.prepare()
-        account_path = self.workbench / 'account.json'
+        account_path = self.workbench / 'config.yml'
         account = json.loads(account_path.read_text())
-        del account['password']
+        del account['account']['password']
         account_path.write_text(json.dumps(account))
 
         result = self.invoke('login', '--accept-terms')
         self.assertEqual(0, result.returncode, result.stderr + result.stdout)
         record = json.loads((self.workbench / 'runtime/default/host.json').read_text())
         snapshot = self.workbench / 'runtime/default' / record['run_id'] / 'account.json'
-        self.assertEqual('123456', json.loads(snapshot.read_text())['password'])
         self.assertEqual(0o600, snapshot.stat().st_mode & 0o777)
-        self.assertNotIn('password', json.loads(account_path.read_text()))
+        self.assertEqual({'username': 'fixture-secret-user', 'password': '123456'}, json.loads(snapshot.read_text()))
+        self.assertNotIn('password', json.loads(account_path.read_text())['account'])
+        self.assertEqual((0, 0), (record['world'], record['channel']))
 
     def test_rebuild_keeps_running_instance_when_target_bridge_ci_fails(self):
         self.prepare(cid=True)
@@ -271,7 +271,6 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         record = self.workbench / 'runtime/default/host.json'
         original = record.read_bytes()
         calls_before = len(json.loads(self.state_path.read_text())['calls'])
-        (self.workbench / 'workbench.json').write_text('{}')
         self.git('commit', '--allow-empty', '-m', 'target with no local image')
         self.github([[{'databaseId': 456, 'status': 'completed', 'conclusion': 'failure',
                        'url': 'https://github.com/example/repo/actions/runs/456'}]])
@@ -352,7 +351,7 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         self.assertEqual('client', json.loads((self.workbench / 'runtime/default/host.json').read_text())['container_id'])
         execution = [c for c in state['calls'] if c[0] == 'exec']
         self.assertEqual(1, len(execution))
-        self.assertEqual(['beidou-pilot', '--json', 'login', '--timeout', '37', '--accept-terms', '--gender', 'female'], execution[0][execution[0].index('beidou-pilot'):])
+        self.assertEqual(['beidou-pilot', '--json', 'login', '--timeout', '90', '--accept-terms', '--gender', 'female'], execution[0][execution[0].index('beidou-pilot'):])
         self.assertNotIn('fixture-secret-password', json.dumps(state['calls']) + first.stdout + first.stderr)
         count = len(state['calls'])
         repeat = self.invoke('login')
@@ -363,7 +362,7 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         self.assertFalse(any(c[0] in ('run', 'compose', 'rm', 'stop') for c in calls))
         execution = [c for c in calls if c[0] == 'exec']
         self.assertEqual(1, len(execution))
-        self.assertEqual(['beidou-pilot', '--json', 'login', '--timeout', '37'], execution[0][execution[0].index('beidou-pilot'):])
+        self.assertEqual(['beidou-pilot', '--json', 'login', '--timeout', '90'], execution[0][execution[0].index('beidou-pilot'):])
 
     def test_start_recovers_a_single_legacy_prefix_without_host_record(self):
         self.prepare_gui(cid=True)
@@ -476,7 +475,7 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         calls = json.loads(self.state_path.read_text())['calls']
         execution = [c for c in calls if c[0] == 'exec']
         self.assertEqual(1, len(execution))
-        self.assertEqual(['beidou-pilot', '--json', 'login', '--timeout', '37'], execution[0][execution[0].index('beidou-pilot'):])
+        self.assertEqual(['beidou-pilot', '--json', 'login', '--timeout', '90'], execution[0][execution[0].index('beidou-pilot'):])
 
     def test_gui_start_gender_only_does_not_infer_consent(self):
         self.prepare_gui()
@@ -485,7 +484,7 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         calls = json.loads(self.state_path.read_text())['calls']
         execution = [c for c in calls if c[0] == 'exec']
         self.assertEqual(1, len(execution))
-        self.assertEqual(['beidou-pilot', '--json', 'login', '--timeout', '37', '--gender', 'male'], execution[0][execution[0].index('beidou-pilot'):])
+        self.assertEqual(['beidou-pilot', '--json', 'login', '--timeout', '90', '--gender', 'male'], execution[0][execution[0].index('beidou-pilot'):])
 
     def test_gui_open_passes_character_identity_to_compose(self):
         self.prepare_gui(cid=True)
@@ -503,33 +502,61 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         self.prepare(cid=True)
         live = self.private_root / 'live/other'
         live.mkdir(parents=True)
-        alias = self.workbench / 'cache-link'
-        alias.symlink_to(live, target_is_directory=True)
-        config = self.workbench / 'workbench.json'
-        settings = json.loads(config.read_text())
-        for destination in (live / 'cache', alias / 'cache'):
-            with self.subTest(destination=destination):
-                config.write_text(json.dumps({**settings, 'cache_dir': str(destination)}))
-                result = self.invoke('open')
-                self.assertNotEqual(0, result.returncode)
-                self.assertEqual('cache_dir_unavailable', json.loads(result.stdout)['error']['code'])
-                self.assertFalse((live / 'cache').exists())
-                calls = json.loads(self.state_path.read_text())['calls']
-                self.assertFalse(any(c[0] in ('run', 'compose') for c in calls))
+        (self.workbench / 'cache').symlink_to(live / 'cache', target_is_directory=True)
+        result = self.invoke('open')
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual('cache_dir_unavailable', json.loads(result.stdout)['error']['code'])
+        self.assertFalse((live / 'cache').exists())
+        calls = json.loads(self.state_path.read_text())['calls']
+        self.assertFalse(any(c[0] in ('run', 'compose') for c in calls))
 
     def test_missing_account_and_server_without_network_do_not_start_client(self):
         self.prepare()
-        (self.workbench / 'account.json').unlink()
+        config = self.workbench / 'config.yml'
+        original = config.read_bytes()
+        config.unlink()
         result = self.invoke('login')
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual('private_file_permissions', json.loads(result.stdout)['error']['code'])
+        self.assertEqual('workbench_config_invalid', json.loads(result.stdout)['error']['code'])
         state = json.loads(self.state_path.read_text())
         self.assertFalse(state.get('client'))
-        (self.workbench / 'account.json').write_text('{}')
-        (self.workbench / 'account.json').chmod(0o600)
+        config.write_bytes(original)
+        config.chmod(0o600)
         state['server']['NetworkSettings']['Networks'] = {}
         self.state_path.write_text(json.dumps(state))
         result = self.invoke('login')
         self.assertNotEqual(0, result.returncode)
         self.assertEqual('target_invalid', json.loads(result.stdout)['error']['code'])
         self.assertFalse(json.loads(self.state_path.read_text()).get('client'))
+
+    def test_old_image_cannot_start_or_replace_an_instance(self):
+        self.prepare(cid=True)
+        self.assertEqual(0, self.invoke('open').returncode)
+        state = json.loads(self.state_path.read_text())
+        del state['images'][state['compose_env']['CLIENT_IMAGE']]['Config']['Labels']['beidou.workbench.config']
+        before = len(state['calls'])
+        self.state_path.write_text(json.dumps(state))
+        for options in (['rebuild'], ['rebuild', '--reuse-image']):
+            failed = self.invoke(*options)
+            self.assertEqual('image_config_incompatible', json.loads(failed.stdout)['error']['code'])
+        state = json.loads(self.state_path.read_text())
+        self.assertFalse(any(c[0] in ('stop', 'rm', 'compose', 'run') for c in state['calls'][before:]))
+        del state['client']['Config']['Labels']['beidou.workbench.config']
+        self.state_path.write_text(json.dumps(state))
+        for action in (('open',), ('login',), ('quick', 'hunt'), ('script', 'start', 'test.lua')):
+            failed = self.invoke(*action)
+            self.assertEqual('image_config_incompatible', json.loads(failed.stdout)['error']['code'])
+        for action in (('status',), ('script', 'cancel', '--session', 'fixture'), ('quick', 'idle'), ('stop',), ('close',)):
+            self.assertEqual(0, self.invoke(*action).returncode)
+        for command in ('open', 'login'):
+            failed = self.invoke(command)
+            self.assertEqual('image_config_incompatible', json.loads(failed.stdout)['error']['code'])
+        self.assertIsNone(json.loads(self.state_path.read_text())['client'])
+
+    def test_bad_config_does_not_stop_the_current_instance(self):
+        self.prepare(cid=True)
+        self.assertEqual(0, self.invoke('open').returncode)
+        (self.workbench / 'config.yml').write_text('account: {username: fixture, world: 1}')
+        failed = self.invoke('rebuild')
+        self.assertEqual('workbench_config_invalid', json.loads(failed.stdout)['error']['code'])
+        self.assertTrue(json.loads(self.state_path.read_text())['client']['State']['Running'])

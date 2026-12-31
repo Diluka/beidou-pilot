@@ -14,6 +14,7 @@ end
 
 local function setup()
     local c = Client.new()
+    c:manage("hunt")
     c.world.facing = "right"
     c.character.job, c.character.magic_origin_is_caster = 200, true
     c.character.skills = {

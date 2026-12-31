@@ -14,7 +14,10 @@ local phases = c:session(c.id).tick.session_profile.phases
 for _, phase in ipairs({ "entry", "world", "poll", "terrain", "resident", "publish" }) do
     assert(phases[phase].samples > 0, phase .. " was not measured")
 end
-assert(c:read("state.json"))
+assert(c:read("state.json"):find('"management":":0"', 1, true))
+local rejected = c:command("hunt")
+c:advance(300)
+assert(c:read("queue/rejected/" .. rejected) == "rejected=hunt_disabled\n")
 
 -- 取消一个子会话，主控应发现它退出，并用新的 ID 恢复执行。
 local old = c:session("lib.combat.executor").id
@@ -32,6 +35,7 @@ end
 -- 没有聊天接收者的空档不补投旧指令；新会话能收新消息。
 c.inbox = { { sender = "Alice", channel = "whisper", text = "#停止", id = "stale" } }
 c:tick()
+c:manage("chat")
 c:start()
 c:advance(300)
 c:allow("whisper")

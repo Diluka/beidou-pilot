@@ -642,11 +642,11 @@ export default function Dashboard() {
                 </div>
                 {idle && <div className={`idle-feedback ${idle.tone}`} role="status" aria-live="polite" aria-atomic="true">
                   <p>{idle.message}</p>
-                  {idle.recovery && !botAvailability.stopOnly && <p>请先刷新状态。若仍未就绪，在下方「命令与作业输出」运行 <code>script status</code>，确认没有运行中的主控或交接后，再手动运行 <code>script start</code> 启动机器人。</p>}
+                  {idle.recovery && !botAvailability.stopOnly && <p>入图后主控会在确认安全时自动恢复。若持续未就绪，请在下方「命令与作业输出」运行 <code>script status</code>，核对脚本占用和交接状态。</p>}
                 </div>}
               </div>
               {quick && !botAvailability.stopOnly && quickTab === "party" ? (
-                <p className="hint">查看队伍无需启动机器人。开启「组队与跟随」后可操作队伍，未组队时会自动接受邀请。</p>
+                <p className="hint">查看队伍无需托管。开启「组队与跟随」后可操作队伍，未组队时会自动接受邀请。</p>
               ) : (
                 <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
                   {botAvailability.message}

@@ -41,6 +41,7 @@ end
 
 local function archer()
     local c = Client.new()
+    c:manage("equip")
     c.world.scene_generation = 7
     local ch = c.character
     ch.id, ch.job, ch.level, ch.str, ch.dex, ch.int, ch.luk = 123, 310, 30, 30, 50, 4, 4
@@ -52,6 +53,12 @@ end
 
 local receipt, proofs = "equipment.receipt.lua", "equipment-proofs.log"
 local c = archer()
+c.terrain.monster_spawns = { { x = 20, y = 100 } }
+c:start(true)
+c:advance(1500)
+assert(c:read("state.json"):find("waiting_safe"))
+
+c = archer()
 c.character.attacking = true
 c:start(true)
 c:advance(1200)
@@ -59,6 +66,12 @@ c.character.attacking = false
 c.shop = { open = true }
 c:advance(1200)
 c.shop.open = false
+c.scene.monsters = { { object_id = 7, x = 20, y = 100, active = true } }
+c:advance(1200)
+c.scene.monsters = {}
+c.character.on_ground, c.character.on_rope = false, true
+c:advance(1200)
+c.character.on_ground, c.character.on_rope = true, false
 c:allow("equip")
 local equip = c:expect("equip")
 assert(equip.ref == c.inventory.items[1].equipment.object_ref and equip.destination == -11)

@@ -8,7 +8,7 @@
 
 | 层 | 事实 |
 | --- | --- |
-| Python CLI | 3.14（CI 基线）；测试只用标准库 |
+| Python CLI | 3.14（CI 基线）；工作台配置使用 PyYAML 6，测试框架用标准库 |
 | Lua | 5.4；tick 运行时承载全部实时判断 |
 | C++ 桥 | MSVC x86 / VS2022，构建 `beidou-ijl15/` 的 `ijl15.dll` |
 | Web 控制台 | Node 24、pnpm 11.29.0、Next 16、React 19、TypeScript |

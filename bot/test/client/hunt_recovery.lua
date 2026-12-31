@@ -2,6 +2,7 @@ local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 
 local function hunter()
     local c = Client.new()
+    c:manage("hunt")
     c.character.x, c.world.facing = 150, "Right"
     c.character.job, c.character.magic_origin_is_caster = 200, true
     c.character.skills = { ["2001005"] = { level = 20, resource = { mpCon = 20, mad = 40, attackCount = 2 } } }
@@ -145,7 +146,7 @@ do
     assert(next_attack.session_id ~= first.session_id and c:session("lib.agent.scheduler").id ~= scheduler)
     c:advance(1200)
     assert(c:read("targets.json"):find('"request_id":"' .. id .. '"'))
-    c:write("config.conf", c:read("config.conf") .. "manage_hunt=0\n")
+    c:manage()
     c:advance(1500)
     assert(c:session("lib.combat.executor").control_released and c:read("targets.json"):find("hunt_disabled"))
 end

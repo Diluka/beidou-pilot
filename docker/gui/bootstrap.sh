@@ -9,7 +9,7 @@ export WINEDLLOVERRIDES='ijl15=n,b;mscoree,mshtml='
 run_dir="$CLIENT_ROOT/runtime/runs/$RUN_ID"
 mkdir -p -- "$run_dir" "$WINEPREFIX" "$CLIENT_ROOT/runtime/bridge"
 # Heat belongs to the role volume, not the current run's CLIENT_ROOT.
-# Prepare the observer's output directory as the GUI user, even without a Bot install.
+# Prepare the observer's output directory as the GUI user.
 if ! mkdir -p -- /work/bot/maps; then
   echo '{"event":"observer_directory_unavailable","id":"resident-map-heat"}' >&2
 fi
@@ -54,6 +54,11 @@ desktop_pids+=("$wm_pid")
 /opt/VirtualGL/bin/vglrun -d egl glxinfo -B >"$run_dir/renderer.log" 2>&1
 wineboot -u >>"$run_dir/wine.log" 2>&1
 wine regedit /S /opt/beidou/chinese-fontlink.reg >>"$run_dir/wine.log" 2>&1
+# 第一份授权必须在任何消费者启动前就绪。交接期间也要继续同步权限。
+python3 -m beidou_pilot.management_sync --once
+python3 -m beidou_pilot.management_sync >>"$run_dir/management.log" 2>&1 &
+management_pid=$!
+desktop_pids+=("$management_pid")
 python3 -m beidou_pilot.quest_supervisor >>"$run_dir/quest-supervisor.log" 2>&1 &
 quest_supervisor_pid=$!
 desktop_pids+=("$quest_supervisor_pid")
@@ -79,7 +84,7 @@ while true; do
     wait "$game_pid"
     exit 0
   fi
-  kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid" "$supply_supervisor_pid"
+  kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid" "$supply_supervisor_pid" "$management_pid"
   if [ -n "${routes_pid:-}" ]; then kill -0 "$routes_pid"; fi
   sleep 0.2
 done

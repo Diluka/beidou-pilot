@@ -859,7 +859,7 @@ class AgentOperationTest(AgentOperationCase):
 
     def test_disabled_follow_teleport_returns_rejection_and_releases_lease(self):
         self.handoff.update(operation={"kind": "teleport", "destination": 101000000}, resume={"kind": "follow_travel"})
-        (self.supervisor.bot_root / "config.conf").write_text("manage_paid_travel=0\n")
+        (self.supervisor.bot_root / "management.state").write_text("manage_party=1\nmanage_travel=1\n")
         with patch("beidou_pilot.backend.load_runtime"):
             backend = Backend(self.supervisor.client_root)
 

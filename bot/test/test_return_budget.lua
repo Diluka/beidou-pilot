@@ -95,6 +95,10 @@ local worker = {
     root = "tmp/bot-test-build/return-budget", stock = p, live = live, job = {}, report = {}, gear = { state = {} },
     catalog = { commerce = policy, accepts = shop.accepts },
 }
+assert(os.execute("mkdir -p tmp/bot-test-build/return-budget"))
+local projection = assert(io.open(worker.root .. "/management.state", "w"))
+assert(projection:write("manage_sell_items=1\nmanage_buy_equipment=1\n"))
+assert(projection:close())
 p.safe_to_resume = true
 for _, case in ipairs({ { 800, 800 }, { 300, 500 }, { 0, 500 }, { nil, 500 } }) do
     local fare, reserve = case[1], case[2]
@@ -109,4 +113,5 @@ for _, case in ipairs({ { 800, 800 }, { 300, 500 }, { 0, 500 }, { nil, 500 } }) 
     local op = assert(commerce.order(worker, shop, true))
     assert(op.mesos_reserve == reserve and op.unit_price == 500 and p.mesos == reserve + 500)
 end
+assert(os.remove(worker.root .. "/management.state"))
 print("return budget ok")

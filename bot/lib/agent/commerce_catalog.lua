@@ -1,4 +1,4 @@
--- 版本 3 补给目录的角色部分。只还原资料，不将配置作为脚本装载。
+-- 版本 3 补给目录的角色部分。只还原物品事实和交易保护，不授予托管权限。
 local M = {}
 local flags = {"quest", "questItem", "cash", "tradeBlock", "notSale", "only", "onlyEquip", "expireOnLogout",
     "timeLimited", "accountSharable", "setItemID", "superiorEqp", "mcType", "pquest"}
@@ -98,10 +98,9 @@ function M.read(lines)
     local header = split(lines())
     if not header or #header < 7 or not header[1]:match("^[a-z_]+$") then return end
     local c = {reserved = {}, items = {}, item_ids = {}}
-    if header[1] == "legacy_purchase_off" then c.legacy_purchase_off = true
-    elseif header[1] ~= "ok" then c.blocked = header[1] end
-    c.max_count = integer(header[2], 1, math.maxinteger)
-    c.max_proceeds = integer(header[3], 1, 0xffffffff)
+    if header[1] ~= "ok" then c.blocked = header[1] end
+    c.max_count = integer(header[2], 1, 2000)
+    c.max_proceeds = integer(header[3], 1, 100000)
     c.equipment_max_cost = integer(header[4], 0, math.maxinteger)
     c.equipment_mesos_reserve = integer(header[5], 0, math.maxinteger)
     local reserved, count = integer(header[6], 0, 2147483647), integer(header[7], 0, 2147483647)

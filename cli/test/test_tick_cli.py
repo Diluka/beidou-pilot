@@ -81,10 +81,10 @@ class TickCliContract(unittest.TestCase):
         return code, json.loads(output.getvalue())
 
     def test_autostart_distinguishes_released_handoffs_from_script_exit(self) -> None:
-        from types import SimpleNamespace
+        from beidou_pilot.backend import Backend
         from beidou_pilot.cli import start_default_bot
 
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
+        backend = Backend(self.files.root)
         bot = self.files.root / "image/bot"
         write_agent_package(bot)
         self.enterContext(patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot))
@@ -105,7 +105,7 @@ class TickCliContract(unittest.TestCase):
                     },
                 ),
             ):
-                (self.files.root / "bot-autostart.attempt").unlink(missing_ok=True)
+                (backend.runtime.run_dir / "bot-autostart.attempt").unlink(missing_ok=True)
                 if reason and released:
                     result = start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)
                     self.assertEqual(result["handoff"], reason.removesuffix("_handoff"))
@@ -362,13 +362,13 @@ class TickCliContract(unittest.TestCase):
             start.assert_not_called()
 
     def test_automatic_start_is_not_replayed_after_attempt(self) -> None:
-        from types import SimpleNamespace
+        from beidou_pilot.backend import Backend
         from beidou_pilot.cli import start_default_bot
 
-        (self.files.root / "bot-autostart.attempt").touch()
+        backend = Backend(self.files.root)
+        (backend.runtime.run_dir / "bot-autostart.attempt").touch()
         bot = self.files.root / "image" / "bot"
         write_agent_package(bot)
-        backend = SimpleNamespace(runtime=SimpleNamespace(run_dir=self.files.root))
         with patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot), patch("beidou_pilot.cli.launch_script") as start:
             with self.assertRaises(ClientError) as raised:
                 start_default_bot(backend, self.client, TICK_SOURCE, {}, automatic=True)

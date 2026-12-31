@@ -29,16 +29,16 @@
 
 ## 十分钟跑通
 
-宿主需要 Bash、Git、Docker（含 Compose）和 jq；默认获取 CI 桥工件还需要已配置的 `gh`。日常运行不要求宿主 Python。
+宿主需要 Bash、Git、Docker（含 Compose）和 jq；默认获取 CI 桥工件还需要已配置的 `gh`。宿主、本地工具和 Web 开发环境均需 Python 3.10+ 与 PyYAML 6。
 
 ```bash
 git submodule update --init --recursive
 workbenches/workbench --help
 ```
 
-再按[工作台指南](workbenches/README.md)准备主检出 `private/workbenches/config/`：`resources.json` 指向只读原版资源，`live.server.json` 和 `dev.server.json` 各指定本区服务器。角色按 `dev/NAME`（隔离开发服）或 `live/NAME`（常驻服）选择，整个角色目录挂载到容器 `/work`，`account.json` 权限为 `0600`。
+再按[工作台指南](workbenches/README.md)准备主检出 `private/workbenches/config/`：`resources.json` 指向只读原版资源，`live.server.json` 和 `dev.server.json` 各指定本区服务器。角色按 `dev/NAME`（隔离开发服）或 `live/NAME`（常驻服）选择，整个角色目录挂载到容器 `/work`，账号绑定、职业目标和托管列表只写在角色根目录的 `config.yml`，权限为 `0600`。
 
-已有账号和角色可在 [Web 创建工作台](web/README.md#创建工作台与托管设置)。**已启用机器人邮箱的工作台入图后会自动启动主控。** 新工作台默认开启全部托管，包括买卖、加点、兑换指导书和用游戏点券扩充消耗栏。只想在当前地图打怪，先保存[仅狩猎](bot/README.md#按角色设置托管)，再启动。
+已有账号和角色可在 [Web 创建工作台](web/README.md#创建工作台与托管设置)。**入图后主控常驻，新工作台默认关闭全部托管模块。** 旧角色先按[工作台指南](workbenches/README.md)停机迁移并核对授权，再用支持新配置的镜像启动。只想在当前地图打怪，先保存[仅狩猎](bot/README.md#按角色设置托管)，再启动。
 
 核对工作台、启动客户端并查看现场：
 

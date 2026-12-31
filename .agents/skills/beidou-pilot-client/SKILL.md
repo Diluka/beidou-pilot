@@ -22,7 +22,7 @@ description: "通过 pilot 选角、启停开发客户端、观察现场、委�
 
 ## 用 pilot 委派日常操作
 
-从仓库根运行，以下按需选用。先查作业和现场；仅在确认可接手且需要启动时提交 `open`。写命令返回后保存 `job.id`，用它替换 `JOB_ID`。每一步都要核对结果再决定下一步。
+从仓库根运行，以下按需选用。新工作台默认没有托管权限；示例中的跨图移动需要先在[托管设置](../../../bot/README.md#按角色设置托管)授权 `travel` 并确认生效。先查作业和现场；仅在确认可接手且需要启动时提交 `open`。写命令返回后保存 `job.id`，用它替换 `JOB_ID`。每一步都要核对结果再决定下一步。
 
 ```bash
 export PATH="$PWD/.agents/skills/beidou-pilot-client/scripts:$PATH"
@@ -62,19 +62,19 @@ beidou-pilot --json snapshot
 
 ## 容器内登录与账号格式
 
-`open` 完成或确认当前实例的登录。`ACCOUNT_PATH` 是已提供的账号 JSON 路径：
+`open` 完成或确认当前实例的登录。从任一工作树调用宿主入口时，角色配置都在主检出的 `private/workbenches/{dev,live}/NAME/config.yml`（`0600`）。下列容器内命令的 `ACCOUNT_PATH` 指本次 `$CLIENT_ROOT/account.json` 运行快照，不传 YAML 路径：
 
 ```bash
 beidou-pilot --json open --account ACCOUNT_PATH
 ```
 
-客户端读取同一份账号 schema，文件权限必须为 `0600`：
+以下字段属于运行快照，文件权限必须为 `0600`：
 
 | 字段 | 要求 |
 | --- | --- |
 | `username/password` | 非空字符串，不含控制字符；密码不放在命令参数或输出中 |
 | `character_id` | 已有角色的真实正 int32 ID |
-| `world/channel` | 可选的 0 基整数索引，默认各为 0；第 1 频道写 `channel=0` |
+| `world/channel` | 工作台省略这两项，默认世界 0、第 1 频道 |
 
 GUI 自动登录仅支持世界 0 和第 1 至 20 频道。`open` 要求已有真实 CID；首次登录和建角使用独立命令，经客户端内部路径完成：GUI 由原生桥在游戏线程调用原版客户端内部动作，不使用桌面键鼠坐标。GUI 建角仅支持空角色列表、`job=1` 和可打印 ASCII 角色名，外观候选须在当前界面实际核验。不存在的短 ASCII 用户名登录后会按注册流程创建账号；建议用户名不超过 10 个 ASCII 字符。没有真实 CID、停在首次声明、性别选择或空角色列表时，读[账号输入与首次登录](references/first-login.md)。
 
@@ -120,8 +120,8 @@ beidou-pilot --json script cancel --session SCRIPT_ID
 beidou-pilot --json bridge status
 ```
 
-- 有界执行使用 `--seconds N`；显式路径长期运行使用 `script start LUA_PATH --continuous`。无路径的 `script start` 只启动或复用镜像中的 Agent 主控。新工作台由 Web 控制台准备邮箱和状态目录；已有角色由 Web 托管设置保存。仅启用 `sp` 或 `advance` 时才需要在角色 `bot/config.conf` 指定唯一的四转 `target_job`。镜像 Bot 包只允许直接启动 `agent_main.lua`；自备脚本请避开保留目录 `scripts/bot/`。启用后，`open` 确认入图便自动启动一次。用 `pilot client status dev/NAME` 确认就绪后再投递。缺少组件时核对镜像，不从工作台找替代入口。
-- 升级前先用 `script status` 核对已有会话。已识别的 Agent 主控用 `pilot client idle dev/NAME` 停止当前目标；遇到 `unknown_script_running` 先核实归属，仅按授权精确取消。核对放键、未决操作和交易收据后再切换镜像，保留角色配置和历史凭证。`quick idle` 结束当前目标，不等于停止主控。
+- 有界执行使用 `--seconds N`；显式路径长期运行使用 `script start LUA_PATH --continuous`。无路径的 `script start` 只启动或复用镜像中的 Agent 主控。入图自动准备邮箱并常驻主控。角色 `config.yml` 的 `bot.management` 只列显式授权项，默认全关；启用 `sp` 或 `advance` 时须指定四转 `bot.target_job`。镜像 Bot 包只允许直接启动 `agent_main.lua`；自备脚本请避开保留目录 `scripts/bot/`。用 `pilot client status dev/NAME` 确认就绪后再投递。缺少组件时核对镜像，不从工作台找替代入口。
+- 升级前先用 `script status` 核对已有会话。已识别的 Agent 主控用 `pilot client idle dev/NAME` 停止当前目标；遇到 `unknown_script_running` 先核实归属，仅按授权精确取消。核对放键、未决操作和交易收据后再切换镜像，保留角色配置和历史凭证。`quick idle` 只结束当前目标。即使人工取消无限期主控，监督进程也会在确认安全后恢复待命主控，不重放原目标。切换脚本前核对会话和放键；限时和自备脚本本身不自动重启。
 - 取消只针对匹配的当前 `script.id`。核对同一 `instance_id/run_id` 的终态与会话级 `control_released`；全局 `held_keys` 可能仍包含其他会话的合法持键。旧会话 ID 只对应历史脚本。活动 Lua 期间普通 GUI 输入遇到 `input_busy` 时先确认控制者。
 - `script run` 同步等待结果。`run/start` 等待期间收到 Ctrl+C/SIGINT/SIGTERM 只结束 CLI 等待；已发布任务继续由原生执行。等待超时或陈旧观察错误时，任务是否受理与停止以当前状态为准。先用 `script status` 核对当前任务与身份，不重放 `start`；主动取消使用 `script cancel --session`，再核对终态和放键。
 - 脚本入口须声明 `main(context)`；需要调整调度或预算时在前导注释用 `@tick.*`。例如将下例保存为该角色的 `scripts/observe-tick.lua`：
