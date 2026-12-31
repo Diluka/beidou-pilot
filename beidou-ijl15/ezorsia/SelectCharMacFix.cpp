@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "SelectCharMacFix.h"
+#include "NativeLocalAttacks.h"
 
 #include <algorithm>
 #include <array>
@@ -28,6 +29,7 @@ struct COutPacket {
 
 using SendPacket_t = void(__fastcall*)(void* pThis, void* edx, COutPacket* packet);
 static SendPacket_t g_SendPacket = reinterpret_cast<SendPacket_t>(0x0049637B);
+bool sendHookInstalled = false;
 
 static unsigned short ReadU16(const unsigned char* ptr) {
     return static_cast<unsigned short>(ptr[0] | (ptr[1] << 8));
@@ -201,6 +203,8 @@ static bool RewriteSelectCharMacList(COutPacket* packet) {
 }
 
 static void __fastcall SendPacket_Hook(void* pThis, void* edx, COutPacket* packet) {
+    if (packet && !packet->Loopback && packet->Data && BeiDouBridge::NativeLocalAttacks::IsAttack(packet->Data, packet->Size))
+        BeiDouBridge::NativeLocalAttacks::Observe(packet->Data, packet->Size);
     RewriteSelectCharMacList(packet);
     TraceOutgoingPacket(packet);
     g_SendPacket(pThis, edx, packet);
@@ -208,5 +212,9 @@ static void __fastcall SendPacket_Hook(void* pThis, void* edx, COutPacket* packe
 }
 
 void HookSelectCharMacFix(bool enable) {
-    Memory::SetHook(enable, reinterpret_cast<void**>(&g_SendPacket), SendPacket_Hook);
+    if (Memory::SetHook(enable, reinterpret_cast<void**>(&g_SendPacket), SendPacket_Hook)) sendHookInstalled = enable;
+}
+
+bool BeiDouBridge::NativeLocalAttacks::Installed() {
+    return sendHookInstalled;
 }

@@ -2,6 +2,7 @@
 local config = require("lib.config")
 local mailbox = require("lib.io")
 local observations = require("lib.hunt.observations")
+local combat = require("lib.hunt.combat")
 local outcome = require("lib.hunt.outcome")
 local verdict = require("lib.hunt.verdict")
 local cells = require("lib.hunt.cells")
@@ -27,6 +28,10 @@ local function append(root, point, run)
     end
     if #line > 32768 and point.heat then
         point.heat = nil -- Preserve the existing terrain/measurement record before optional transport.
+        line = mailbox.encode(point) .. "\n"
+    end
+    if #line > 32768 and point.combat then
+        point.combat = nil -- 避免新增明细挤掉原有整条记录。缺失点不参与战斗区间。
         line = mailbox.encode(point) .. "\n"
     end
     if #line > 32768 then return false, "record_too_large" end
@@ -105,7 +110,12 @@ local function record(ctx, run, point, frame)
     point.elapsed_ms = math.max(0, math.floor((now - run.start) * 1000 + 0.5))
     point.character_id, point.map_id, point.scene_generation = run.actor, run.map, run.scene
     point.gap = run.gap
-    if point.end_reason then release(ctx, run) else sample_map(ctx, run, point, frame) end
+    if point.end_reason then
+        combat.clear(ctx, run)
+        release(ctx, run)
+    else
+        sample_map(ctx, run, point, frame)
+    end
     point.mobs, point.platforms = mailbox.array(point.mobs), mailbox.array(point.platforms)
     point.edges = mailbox.array(point.edges)
     return append(ctx.state.bot_root, point, run)
@@ -150,7 +160,8 @@ local function update(ctx, manager, world, paused, ending)
     end
     run.sample_at = now
     local graph = manager.targets_map == run.map and manager.targets_generation == run.scene and manager.observed_graph
-    local point, frame = observations.capture(ctx, manager, world, graph or nil, not not paused, now >= run.geometry_at)
+    local point, frame, aim = observations.capture(ctx, manager, world, graph or nil, not not paused, now >= run.geometry_at)
+    combat.capture(ctx, run, point, aim)
     verdict.capture(ctx, run, point)
     outcome.capture(ctx.game.character, run, point)
     local ok, why = record(ctx, run, point, frame)
@@ -167,13 +178,15 @@ function M.step(ctx, manager, world, paused, ending)
     local request, run = manager.active_request, manager.sampling
     if not run and (not request or request.kind ~= "hunt") then return end
     if not config.enabled(ctx.state.bot_root, "metrics") then
-        if run then release(ctx, run) end
+        if run then combat.clear(ctx, run); release(ctx, run) end
         manager.sampling = nil -- 恢复采样时从新轮次开始，不把关闭期间的变化算进来。
         return
     end
     local now = ctx.tick.time
     if run then
         if ctx.tick.overrun or not world.ready or not world.character or not world.character.hp then run.gap = true end
+        -- 两次采样间短暂喝药不会清空原生攻击环，不能丢掉喝药前已发生的出手。
+        if run.gap then combat.clear(ctx, run) end
         outcome.track(run, manager.condition, now)
         if run.gap or now - run.sample_at > 2.5 or now < run.sample_at then outcome.drop(run) end
         -- A potion or positioning can interrupt a standing interval between two
