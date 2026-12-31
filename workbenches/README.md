@@ -51,6 +51,8 @@ Web 工作台列表每行的「⋯」和维护操作使用同一个角色目录�
 
 已有角色也可直接在 [Web 创建工作台](../web/README.md#创建工作台与托管设置)，省去手建角色目录和账号文件。创建会初始化机器人邮箱，不启动客户端。**默认允许购宠、兑换指导书和用点券扩充消耗栏。** 首次 `open` 前，先按用途保存[托管设置](../bot/README.md#按角色设置托管)。只想在原图刷怪可选「仅狩猎」，无需填写四转目标。
 
+工作台命令用于生命周期、首次登录、诊断和自备脚本。控制 Bot 请按 [pilot 操作与作业](../docs/CLI.md#pilot-操作与作业)连接 Web MCP，用 `pilot client status dev/NAME` 核对本次运行。结构化动作要求新版客户端服务，更新 Web 后仍需重建旧客户端。
+
 ```bash
 workbenches/workbench list                  # 或 list live / list dev
 workbenches/workbench dev/movement-probe notes
@@ -70,7 +72,7 @@ workbenches/cleanup-runtime --apply dev           # 删除开发角色历史，�
 
 `cleanup-runtime` 默认只预览，也可限定 `live`、`dev` 或单个 `live/NAME`、`dev/NAME`；只有 `--apply` 才删除。脚本与启动器使用相同生命周期锁，活动客户端目录始终保留。旧布局最后一次运行中的 Wine 前缀会在正常关闭、下一次启动或清理时迁移到角色的 `runtime/default/prefix/`；清理入口随后删除已退出的 `RUN_ID` 目录。角色级稳定前缀或 `host.json` 登记的最后一次运行是保留副本；更早的前缀随历史目录删除。多份旧前缀无法由运行登记确定最新副本时，脚本中止而不删除。
 
-角色目录挂载到 `/work`。`script describe/run/start` 的相对名都从该角色的 `/work/scripts/` 解析，目录包从自身 `main.lua` 加载；不存在就报错，不回退到其他角色或镜像同名示例。`scripts/bot/` 是保留目录，不能运行其中的脚本。镜像里的示例须显式指定容器绝对路径。`Web 控制台的托管设置` 只准备角色的持久 Bot 邮箱和状态目录；已有完整邮箱的角色无需重装。启用后，`open` 确认入图便自动启动镜像中的 Agent 主控 `/opt/beidou-pilot/bot/agent_main.lua`（与无路径 `script start` 相同），每次运行最多自动提交一次；只放临时脚本不会启用自动启动。更新公共 Bot 要重建到新提交，已运行或被固定到旧 `ref` 的客户端不会自动换版本。角色的脚本、配置、计划、邮箱和存档原地保留。启动未确认时，`open` 报告原因并保留已入图的客户端，不重发、不回退到角色副本。`build/open --ref REF` 只覆盖本次准备或新建，不写回 `workbench.json`；运行中实例拒绝用 `open --ref` 偷换版本。`rebuild --ref REF` 默认使用 `main`，先按不可变提交准备镜像，准备成功后才正常关闭旧实例并新建；本地 ref 不会自动 fetch。`logs` 读取当前容器或最近一次归档日志，`preview` 从 `DISPLAY=:97` 输出一张缩放后的 PNG，不保存截图文件也不发送输入。Web 控制台专用的 `remote` 以固定参数进入所属容器并输出单次 RFB 标准流；它不接受额外参数，不启动网络监听，由认证网关持有每角色租约。
+角色目录挂载到 `/work`。`script describe/run/start` 的相对名都从该角色的 `/work/scripts/` 解析，目录包从自身 `main.lua` 加载；不存在就报错，不回退到其他角色或镜像同名示例。`scripts/bot/` 是保留目录，不能运行其中的脚本。镜像里的示例须显式指定容器绝对路径。`Web 控制台的托管设置` 只准备角色的持久 Bot 邮箱和状态目录；已有完整邮箱的角色无需重装。启用后，`open` 确认入图便自动启动镜像中的 Agent 主控 `/opt/beidou-pilot/bot/agent_main.lua`，每次运行最多自动提交一次；只放临时脚本不会启用自动启动。手动启动或复用用 `pilot action submit dev/NAME --json '{"action":"bot-start"}'`。自备脚本须指定路径，不能直接运行镜像 Bot 包。更新公共 Bot 要重建到新提交，已运行或被固定到旧 `ref` 的客户端不会自动换版本。角色的脚本、配置、计划、邮箱和存档原地保留。启动未确认时，`open` 报告原因并保留已入图的客户端，不重发、不回退到角色副本。`build/open --ref REF` 只覆盖本次准备或新建，不写回 `workbench.json`；运行中实例拒绝用 `open --ref` 偷换版本。`rebuild --ref REF` 默认使用 `main`，先按不可变提交准备镜像，准备成功后才正常关闭旧实例并新建；本地 ref 不会自动 fetch。`logs` 读取当前容器或最近一次归档日志，`preview` 从 `DISPLAY=:97` 输出一张缩放后的 PNG，不保存截图文件也不发送输入。Web 控制台专用的 `remote` 以固定参数进入所属容器并输出单次 RFB 标准流；它不接受额外参数，不启动网络监听，由认证网关持有每角色租约。
 
 Docker 部署的浏览器入口见 [Web 工作台控制台](../web/README.md)。它调用本脚本和 Web 内部 Bot 服务，不会把 Docker socket、账号文件或角色路径直接交给浏览器。
 

@@ -54,8 +54,8 @@ test("战斗状态新字段与旧数据兼容", () => {
 
 test("快捷动作由工作台指定当前角色，复活无需目标", () => {
   const role = parseRole("dev", "test-role");
-  assert.deepEqual(actionSteps(role, parseActionRequest({ action: "revive" })).steps[0].arguments,
-    [role.id, "quick", "revive"]);
+  assert.partialDeepStrictEqual(actionSteps(role, parseActionRequest({ action: "revive" })).steps[0],
+    { role, request: { action: "revive" } });
   assert.throws(() => parseActionRequest({ action: "revive", target: "other" }), /未知字段/);
 });
 
@@ -65,23 +65,22 @@ test("两个分区都只提交一次绑定角色的补给，等待期限覆盖�
     const role = parseRole(environment, "test-role");
     const { steps } = actionSteps(role, request);
     assert.equal(steps.length, 1);
-    assert.deepEqual(steps[0].arguments, [role.id, "quick", "supply"]);
-    assert.equal(steps[0].quickReceipt, true);
+    assert.partialDeepStrictEqual(steps[0], { role, request: { action: "supply" } });
     assert.equal(steps[0].timeoutMs, 65 * 60_000);
   }
 });
 
-test("移动只能传结构化目标，CLI 保留单个原样参数", () => {
+test("移动保留原样目标，停止只允许由服务指定原请求号", () => {
   const role = parseRole("dev", "test-role");
   for (const [kind, target] of [["map", "100000000"], ["npc", "港口 向导"],
     ["platform", "12"], ["player", "队友"], ["portal", "3"]]) {
     const request = parseActionRequest({ action: "move", kind, target });
     const [step] = actionSteps(role, request).steps;
-    assert.deepEqual(step.arguments, ["dev/test-role", "quick", "move", kind, target]);
-    assert.equal(step.quickReceipt, true);
+    assert.partialDeepStrictEqual(step, { role, request: { action: "move", kind, target } });
   }
-  assert.deepEqual(actionSteps(role, parseActionRequest({ action: "idle" })).steps[0].arguments,
-    ["dev/test-role", "quick", "idle"]);
+  const id = "e".repeat(32);
+  assert.partialDeepStrictEqual(actionSteps(role, { action: "idle" }, id).steps[0], { role, request: { action: "idle", ifRequestId: id } });
+  assert.throws(() => parseActionRequest({ action: "idle", ifRequestId: id }), /未知字段/);
   assert.throws(() => parseActionRequest({ action: "idle", target: "other" }), /未知字段/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "map", target: "-1" }), /有效/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "map", target: "100000000", avoidDamage: true }), /当前地图参照物/);
@@ -143,6 +142,9 @@ test("任务可按名字和 ID 筛选且保持原分组", () => {
 
 test("只有结构化游戏结果可以标为确认，HTTP 受理不计成功", () => {
   assert.equal(quickJobReceipt({ ok: true, job: { status: "queued" } }), null);
+  for (const [action, status] of [["move", "arrived"], ["combat", "cleared"], ["hunt", "accepted"]] as const) {
+    assert.equal(quickJobReceipt({ ok: true, data: { status, message: "无请求号" } }, action), null);
+  }
   assert.deepEqual(quickJobReceipt({ ok: true, data: { status: "completed", message: "补给完成。" } }, "supply"),
     { confirmed: true, message: "补给完成。", supplyStatus: "completed" });
   assert.deepEqual(quickJobReceipt({ ok: false, error: { code: "unknown", message: "尚未确认购买。" } }),
@@ -171,15 +173,12 @@ test("只有待命终态才确认停止，只有明确无主控的回执才提�
 test("全图狩猎不指定技能和下限时沿用默认值；可关闭转场防御并单独指定技能", () => {
   const role = parseRole("dev", "hunter");
   const plan = (options = {}) => actionSteps(role, parseActionRequest({ action: "hunt", ...options })).steps[0];
-  const base = [role.id, "quick", "hunt"];
-  assert.deepEqual(plan().arguments, base);
-  assert.equal(plan().quickReceipt, true);
-  assert.deepEqual(plan({ avoidDamage: true, hpFloor: 1 }).arguments, [...base, "--hp-floor", "1"]);
-  assert.deepEqual(plan({ avoidDamage: false, skillId: 4001344, hpFloor: 0 }).arguments,
-    [...base, "--skill-id", "4001344", "--hp-floor", "0", "--no-avoid-damage"]);
-  assert.deepEqual(plan({ areaSkillId: 1001005 }).arguments, [...base, "--area-skill-id", "1001005"]);
-  assert.deepEqual(plan({ skillId: 1001004, areaSkillId: 1001005, avoidDamage: false, hpFloor: 0.2 }).arguments,
-    [...base, "--skill-id", "1001004", "--area-skill-id", "1001005", "--hp-floor", "0.2", "--no-avoid-damage"]);
+  for (const options of [{}, { avoidDamage: true, hpFloor: 1 }, { avoidDamage: false, skillId: 4001344, hpFloor: 0 },
+    { areaSkillId: 1001005 }, { skillId: 1001004, areaSkillId: 1001005, avoidDamage: false, hpFloor: 0.2 }]) {
+    const step = plan(options);
+    assert.ok("request" in step);
+    assert.deepEqual(step.request, { action: "hunt", ...options });
+  }
   for (const hpFloor of [-1, 1.1, NaN, "0.3", null]) assert.throws(() => plan({ hpFloor }), /HP 下限/);
   for (const skillId of [0, -1, 1.2, "1", 2_147_483_648]) assert.throws(() => plan({ skillId }), /技能 ID/);
   for (const areaSkillId of [0, -1, 1.2, "1", 2_147_483_648, null]) assert.throws(() => plan({ areaSkillId }), /技能 ID/);
@@ -189,10 +188,6 @@ test("全图狩猎不指定技能和下限时沿用默认值；可关闭转场�
   }
   assert.throws(() => plan({ avoidDamage: 0 }), /布尔/);
   assert.throws(() => plan({ skillId: 123, proximityRange: 200 }), /未知字段/);
-  const botStep = actionSteps(role, parseActionRequest({ action: "bot", kind: "hunt" })).steps[0];
-  assert.equal(botStep.program, "internal bot mailbox");
-  assert.deepEqual(botStep.arguments, []);
-  assert.equal(typeof botStep.run, "function");
 });
 
 test("新版状态只接纳已识别的技能栏，旧数据保留单选，群攻自动预览拒绝非正整数", () => {
@@ -212,24 +207,23 @@ test("新版状态只接纳已识别的技能栏，旧数据保留单选，群�
   assert.match(combatReason("skill_kind_mismatch"), /类型.*不符/);
 });
 
-test("战斗与移动减伤映射到 quick 命令，自动选择不固定技能，开发接口仍可指定射程", () => {
+test("战斗与移动减伤提交结构化参数，自动选择不固定技能，开发接口仍可指定射程", () => {
   const role = parseRole("dev", "test-role");
   const automatic = parseActionRequest({ action: "move", kind: "platform", target: "5", avoidDamage: true });
   assert.throws(() => parseActionRequest({ action: "move", kind: "platform", target: "5", skillId: 2001005 }), /勾选/);
-  assert.deepEqual(actionSteps(role, automatic).steps[0].arguments, ["dev/test-role", "quick", "move", "platform", "5", "--avoid-damage"]);
+  assert.partialDeepStrictEqual(actionSteps(role, automatic).steps[0], { request: { avoidDamage: true } });
+  assert.ok(!("skillId" in automatic));
   const moving = parseActionRequest({ action: "move", kind: "npc", target: "向导",
     avoidDamage: true, skillId: 4001002, proximityRange: 90 });
-  assert.deepEqual(actionSteps(role, moving).steps[0].arguments, ["dev/test-role", "quick", "move", "npc", "向导",
-    "--avoid-damage", "--skill-id", "4001002", "--proximity-range", "90"]);
   const combat = parseActionRequest({ action: "combat", mode: "area_continuous", halfWidth: 200, halfHeight: 120,
     skillId: 4001002, proximityRange: 90, hpFloor: 0.3 });
-  assert.deepEqual(actionSteps(role, combat).steps[0].arguments, ["dev/test-role", "quick", "combat",
-    "--mode", "area_continuous", "--half-width", "200", "--half-height", "120",
-    "--skill-id", "4001002", "--proximity-range", "90", "--hp-floor", "0.3"]);
   const objects = parseActionRequest({ action: "combat", mode: "objects", halfWidth: 200, halfHeight: 120,
     objectIds: "7,9" });
-  assert.deepEqual(actionSteps(role, objects).steps[0].arguments, ["dev/test-role", "quick", "combat",
-    "--mode", "objects", "--half-width", "200", "--half-height", "120", "--object-ids", "7,9"]);
+  for (const request of [moving, combat, objects]) {
+    const [step] = actionSteps(role, request).steps;
+    assert.ok("request" in step);
+    assert.deepEqual(step.request, request);
+  }
   assert.throws(() => parseActionRequest({ action: "combat", mode: "objects", halfWidth: 200, halfHeight: 120 }), /object_id/);
   assert.throws(() => parseActionRequest({ action: "combat", mode: "bad", halfWidth: 200, halfHeight: 120 }), /战斗模式/);
   assert.throws(() => parseActionRequest({ action: "combat", mode: "area_continuous", halfWidth: 1, halfHeight: 120 }), /区域半宽/);
@@ -273,15 +267,16 @@ test("主攻偏好与地图绑定，全图与区域共用格式，禁止混用�
   const combat = { action: "combat", mode: "area_single", halfWidth: 200, halfHeight: 120 };
   const selection = { mobIds: "100100,100101", mapId: 0 };
   for (const base of [{ action: "hunt" }, combat, { ...combat, mode: "area_continuous" }]) {
-    const plan = (extra: Record<string, unknown>) => actionSteps(role, parseActionRequest({ ...base, ...extra })).steps[0].arguments;
-    assert.deepEqual(plan(selection).slice(-4), ["--mob-ids", "100100,100101", "--target-map-id", "0"]);
-    assert.ok(!plan({}).includes("--mob-ids"));
+    const plan = (extra: Record<string, unknown>) => actionSteps(role, parseActionRequest({ ...base, ...extra })).steps[0];
+    assert.partialDeepStrictEqual(plan(selection), { request: { ...base, ...selection } });
+    const plain = plan({});
+    assert.ok("request" in plain && !("mobIds" in plain.request));
     assert.throws(() => plan({ mobIds: "1" }), /当前地图/);
-    if (base.action === "hunt") assert.deepEqual(plan({ mapId: 1 }).slice(-2), ["--target-map-id", "1"]);
+    if (base.action === "hunt") assert.partialDeepStrictEqual(plan({ mapId: 1 }), { request: { action: "hunt", mapId: 1 } });
     else assert.throws(() => plan({ mapId: 1 }), /主攻/);
     for (const mapId of [null, "1", -1, 1.2, 2147483648]) assert.throws(() => plan({ ...selection, mapId }), /当前地图/);
     const ids = Array.from({ length: 32 }, (_, i) => i + 1).join(",");
-    assert.ok(plan({ mobIds: ids, mapId: 1 }).includes(ids));
+    assert.partialDeepStrictEqual(plan({ mobIds: ids, mapId: 1 }), { request: { mobIds: ids } });
     for (const mobIds of [1, [], "", "1,", " 1", "1\n", "-1", "01", "0", "1,1", "2147483648", "1，2", ids + ",33"]) {
       assert.throws(() => plan({ mobIds, mapId: 1 }), /主攻/);
     }

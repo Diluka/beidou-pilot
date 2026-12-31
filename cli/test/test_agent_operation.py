@@ -8,8 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from beidou_pilot import client_views
 from beidou_pilot.agent_operation import poll
-from beidou_pilot.backend import Backend
+from beidou_pilot.backend import Backend, ClientError
 from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import dispatch, parser
 from beidou_pilot.control_lease import CHARACTER_ENV, TOKEN_ENV
@@ -97,14 +98,21 @@ class AgentOperationCase(unittest.TestCase):
         self.idle = []
         self.after = {}
 
+        self.view_backend = self.enterContext(patch.object(client_views, "Backend")).return_value
+        self.script_view = self.enterContext(patch.object(client_views, "script_status", return_value=self.state))
+        self.bridge_view = self.enterContext(patch.object(client_views, "bridge_status", return_value=self.state))
+        self.shop_view = self.enterContext(patch.object(client_views, "shop_status", side_effect=self.read_shop))
+
+    def read_shop(self, backend, *, groups):
+        self.assertIs(backend, self.view_backend)
+        self.assertEqual(json.loads(self.supervisor.control_lease_path.read_text())["token"], os.environ[TOKEN_ENV])
+        self.assertEqual("7", os.environ[CHARACTER_ENV])
+        return self.shop
+
     def run_cli(self, args, timeout):
-        if args in (["script", "status"], ["bridge", "status"]):
-            return {"ok": True, "data": self.state}
         lease = json.loads(self.supervisor.control_lease_path.read_text())
         self.assertEqual(lease["token"], os.environ[TOKEN_ENV])
         self.assertEqual("7", os.environ[CHARACTER_ENV])
-        if args in (["shop", "read", "--no-names"], ["shop", "read", "--no-names", "--include-recharges"]):
-            return {"ok": True, "data": self.shop}
         if args == ["script", "start"]:
             self.assertEqual(os.environ["BEIDOU_HANDOFF_FROM"], SESSION)
             if idle := os.environ.get("BEIDOU_HANDOFF_IDLE"):
@@ -178,10 +186,10 @@ class AgentOperationTest(AgentOperationCase):
 
     def test_stale_first_status_waits_for_fresh_sample_without_consuming(self):
         stamp = self.wake.stat().st_mtime_ns
-        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
-        with patch.object(self.supervisor, "runner", return_value=stale) as runner:
-            self.assertFalse(poll(self.supervisor))
-            runner.assert_called_once_with(["script", "status"], 10)
+        self.script_view.side_effect = ClientError("stale_bridge_state", "过期")
+        self.assertFalse(poll(self.supervisor))
+        self.script_view.assert_called_once_with(self.view_backend)
+        self.script_view.side_effect = None
         self.assertEqual(self.wake.stat().st_mtime_ns, stamp)
         self.assertFalse(self.supervisor.fences.exists())
         self.assertTrue(poll(self.supervisor))
@@ -191,10 +199,10 @@ class AgentOperationTest(AgentOperationCase):
         self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
         self.response["data"] = {"closed": True}
         stamp = self.wake.stat().st_mtime_ns
-        first = {"ok": True, "data": self.state}
-        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
-        with patch.object(self.supervisor, "runner", side_effect=[first, stale]):
-            self.assertFalse(poll(self.supervisor))
+        self.script_view.side_effect = [self.state, ClientError("stale_bridge_state", "过期")]
+        self.assertFalse(poll(self.supervisor))
+        self.script_view.side_effect = None
+        self.assertFalse(self.actions or self.supervisor.control_lease_path.exists())
         self.assertEqual(self.wake.stat().st_mtime_ns, stamp)
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(self.actions, [["shop", "close"]])
@@ -203,9 +211,8 @@ class AgentOperationTest(AgentOperationCase):
     def test_stale_status_expires_and_cannot_publish_an_unverified_move_result(self):
         result = self.move()
         self.supervisor.now_ms = lambda: self.wake.stat().st_mtime_ns // 1_000_000 + 30_001
-        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
-        with patch.object(self.supervisor, "runner", return_value=stale):
-            self.assertTrue(poll(self.supervisor))
+        self.script_view.side_effect = ClientError("stale_bridge_state", "过期")
+        self.assertTrue(poll(self.supervisor))
         self.assertFalse(self.wake.exists())
         self.assertFalse(result.exists())
 
@@ -377,8 +384,10 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.fence()["status"], "unknown")
         self.assertFalse(self.supervisor.control_lease_path.exists())
         self.supervisor.sleep = lambda _: None
-        with patch.object(self.supervisor, "runner", return_value=self.response):
-            self.assertFalse(self.supervisor.poll_once())
+        self.script_view.side_effect = ClientError("stale_bridge_state", "过期")
+        self.assertFalse(self.supervisor.poll_once())
+        self.script_view.side_effect = None
+        self.assertFalse(self.idle or self.resumes)
         self.assertFalse(self.supervisor.control_lease_path.exists())
         self.assertTrue(self.supervisor.poll_once())
         self.assertEqual(self.idle, ["shop_close"])
@@ -426,18 +435,12 @@ class AgentOperationTest(AgentOperationCase):
         self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
         self.response["data"] = {"closed": True}
         self.after["scene_generation"] = 7
-        stale = [["shop", "read", "--no-names"], ["bridge", "status"]]
         self.supervisor.sleep = lambda _: None
-
-        def observe(args, timeout):
-            if stale and args == stale[0] and (args[0] == "shop" or self.actions):
-                stale.pop(0)
-                return {"ok": False, "error": {"code": "stale_bridge_state"}}
-            return self.run_cli(args, timeout)
-
-        self.supervisor.runner = observe
+        self.shop_view.side_effect = [ClientError("stale_bridge_state", "过期"), self.shop]
+        self.bridge_view.side_effect = [self.state, ClientError("stale_bridge_state", "过期"), self.state]
         self.assertTrue(poll(self.supervisor))
-        self.assertFalse(stale)
+        self.assertEqual(self.shop_view.call_count, 2)
+        self.assertEqual(self.bridge_view.call_count, 3)
         self.assertEqual(self.actions, [["shop", "close"]])
         self.assertFalse(self.resumes)
         self.assertIn("场景代次不符", self.fence()["message"])
@@ -471,20 +474,21 @@ class AgentOperationTest(AgentOperationCase):
         seen = []
         tokens = set()
 
-        def observe(args, timeout):
-            if args in (["bridge", "status"], ["shop", "read", "--no-names", "--include-recharges"]):
-                tokens.add(os.environ[TOKEN_ENV])
-                key = (args[0], len(self.actions))
-                seen.append(key)
-                if seen.count(key) == 1:
-                    return {"ok": False, "error": {"code": "stale_bridge_state"}}
-            return self.run_cli(args, timeout)
+        def observe(kind, data):
+            tokens.add(os.environ[TOKEN_ENV])
+            key = (kind, len(self.actions))
+            seen.append(key)
+            if seen.count(key) == 1:
+                raise ClientError("stale_bridge_state", "过期")
+            return data
 
-        self.supervisor.runner = observe
+        self.bridge_view.side_effect = lambda _: observe("bridge", self.state)
+        self.shop_view.side_effect = lambda backend, groups: observe("shop", self.read_shop(backend, groups=groups))
         self.supervisor.sleep = lambda _: None
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(seen, [("bridge", 0)] * 2 + [("shop", 1)] * 2 + [("bridge", 1)] * 2)
         self.assertEqual(len(tokens), 1)
+        self.shop_view.assert_called_with(self.view_backend, groups=True)
         (payload,) = self.resumes
         self.assertEqual(payload["result"]["status"], "recharged")
         self.assertEqual(payload["result"]["shop"]["recharges"], self.shop["recharges"])
@@ -510,20 +514,13 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(len(self.actions), 1)
 
     def test_stale_preflight_expires_without_extending_the_handoff_or_sending(self):
-        reads = []
-        now = self.handoff["created_ms"] + 29_900
-        self.supervisor.now_ms = lambda: now
-
-        def observe(args, timeout):
-            if args == ["bridge", "status"]:
-                reads.append(timeout)
-                return {"ok": False, "error": {"code": "stale_bridge_state"}}
-            return self.run_cli(args, timeout)
-
-        self.supervisor.runner = observe
+        self.supervisor.now_ms = lambda: self.handoff["created_ms"] + 29_900
+        self.bridge_view.side_effect = ClientError("stale_bridge_state", "过期")
         self.supervisor.sleep = lambda _: self.fail("剩余授权时间不够等待下一次观察")
-        self.assertTrue(poll(self.supervisor))
-        self.assertEqual(reads, [0.1])
+        with patch.object(client_views, "read", wraps=client_views.read) as reads:
+            self.assertTrue(poll(self.supervisor))
+            reads.assert_called_with(self.supervisor.client_root, self.bridge_view, 0.1)
+        self.bridge_view.assert_called_once()
         self.assertFalse(self.actions or self.resumes or self.supervisor.control_lease_path.exists())
         self.assertIn("shop_buy_group", str(self.log.write.call_args_list))
         self.assertIn("stale_bridge_state", str(self.log.write.call_args_list))
@@ -536,31 +533,23 @@ class AgentOperationTest(AgentOperationCase):
             nonlocal now
             now += 201
 
-        def observe(args, timeout):
-            if args == ["bridge", "status"]:
-                self.assertLess(now, self.handoff["created_ms"] + 30_000)
-                return {"ok": False, "error": {"code": "stale_bridge_state"}}
-            return self.run_cli(args, timeout)
-
         self.supervisor.sleep = advance
-        self.supervisor.runner = observe
+        self.bridge_view.side_effect = ClientError("stale_bridge_state", "过期")
         self.assertTrue(poll(self.supervisor))
+        self.bridge_view.assert_called_once()
         self.assertEqual(now, self.handoff["created_ms"] + 30_001)
         self.assertFalse(self.actions or self.resumes or self.supervisor.control_lease_path.exists())
 
     def test_stale_postflight_stops_with_unknown_fence_and_never_replays(self):
-        reads = []
+        def observe(_):
+            if self.actions:
+                raise ClientError("stale_bridge_state", "过期")
+            return self.state
 
-        def observe(args, timeout):
-            if self.actions and args == ["bridge", "status"]:
-                reads.append(args)
-                return {"ok": False, "error": {"code": "stale_bridge_state"}}
-            return self.run_cli(args, timeout)
-
-        self.supervisor.runner = observe
+        self.bridge_view.side_effect = observe
         self.supervisor.sleep = lambda _: None
         self.assertTrue(poll(self.supervisor))
-        self.assertEqual(len(reads), 5)
+        self.assertEqual(self.bridge_view.call_count, 6)  # 一次预检，五次后验
         self.assertEqual(self.fence()["status"], "unknown")
         self.assertIn("stale_bridge_state", self.fence()["message"])
         self.assertTrue(self.supervisor.control_lease_path.exists())
@@ -570,12 +559,7 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(len(self.actions), 1)
 
     def test_mismatched_bridge_read_fails_without_wait_or_submission(self):
-        def observe(args, timeout):
-            if args == ["bridge", "status"]:
-                return {"ok": False, "error": {"code": "bridge_session_mismatch"}}
-            return self.run_cli(args, timeout)
-
-        self.supervisor.runner = observe
+        self.bridge_view.side_effect = ClientError("bridge_session_mismatch", "身份变化")
         self.supervisor.sleep = lambda _: self.fail("不能重试身份不匹配")
         self.assertTrue(poll(self.supervisor))
         self.assertIn("bridge_session_mismatch", str(self.log.write.call_args_list))
@@ -976,7 +960,7 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(result["reason"], "shop_quote_changed")
 
     def test_lost_next_quote_does_not_erase_completed_purchase(self):
-        self.shop = None
+        self.shop_view.side_effect = ClientError("invalid_response", "报价缺失")
         self.assertTrue(poll(self.supervisor))
         result = self.resumes[0]["result"]
         self.assertTrue(result["ok"])
@@ -1003,16 +987,19 @@ class AgentOperationTest(AgentOperationCase):
         self.move()
         self.supervisor.sleep = lambda _: None
         pending = [
-            {"ok": False, "error": {"code": "stale_bridge_state"}},
-            {"ok": True, "data": dict(self.state, ready=False, map_id=None, character=None)},
+            ClientError("stale_bridge_state", "过期"),
+            dict(self.state, ready=False, map_id=None, character=None),
         ]
 
-        def observe(args, timeout):
-            if self.actions and args == ["bridge", "status"] and pending:
-                return pending.pop(0)
-            return self.run_cli(args, timeout)
+        def observe(_):
+            if self.actions and pending:
+                result = pending.pop(0)
+                if isinstance(result, Exception):
+                    raise result
+                return result
+            return self.state
 
-        self.supervisor.runner = observe
+        self.bridge_view.side_effect = observe
         self.assertTrue(poll(self.supervisor))
         self.assertFalse(pending)
         self.assertEqual(len(self.actions), 1)

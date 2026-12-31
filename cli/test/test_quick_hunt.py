@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from beidou_pilot.backend import ClientError
-from beidou_pilot.cli import dispatch, parser
+from beidou_pilot.client_actions import execute
 from beidou_pilot.bridge import BridgeClient
 
 
@@ -38,16 +38,16 @@ class QuickHuntTests(unittest.TestCase):
             root=Path(tmp.name), name="beidou", instance="default", read=lambda _: self.observed,
             runtime=SimpleNamespace(character_id=7, run_id="run"),
         )
-        self.parser = parser()
+        self.events = []
 
-    def submit(self, *args, final=None, refusal=None, timeout=False):
+    def submit(self, *, final=None, refusal=None, timeout=False, **options):
         def reply(_):
             self.fields = dict(line.split("=", 1) for line in (self.queue / "slot1.cmd").read_text().splitlines())
             path = self.queue / ("rejected" if refusal else "done") / self.fields["id"]
             path.write_text(f"rejected={refusal}\n" if refusal else "ok\n")
 
         with (
-            patch("beidou_pilot.cli.control", side_effect=AssertionError("不能争抢动作锁")),
+            patch("beidou_pilot.control.control", side_effect=AssertionError("不能争抢动作锁")),
             patch.object(BridgeClient, "snapshot", side_effect=[self.state, final or self.state]),
             patch("beidou_pilot.quick_hunt.bot_mailbox", return_value=self.queue),
             patch("beidou_pilot.quick_hunt.time") as clock,
@@ -55,18 +55,19 @@ class QuickHuntTests(unittest.TestCase):
             clock.time_ns.return_value = 123000000
             clock.monotonic.side_effect = [0, 18] if timeout else [0, 0, 0.1, 18]
             clock.sleep.side_effect = reply
-            return dispatch(self.backend, self.parser.parse_args(["quick", "hunt", *args]))
+            return execute(self.backend, {"action": "hunt", **options}, self.events.append)
 
     def test_default_command_returns_on_acceptance(self):
         self.manager["modules"].append({"name": "lib.agent.scheduler"})
         result = self.submit()
         self.assertEqual("accepted", result["status"])
+        self.assertEqual(self.events, [{"requestId": result["request_id"]}])
         self.assertEqual("已受理全图狩猎，请查看实时状态。", result["message"])
         self.assertEqual(
             {
                 "kind": "hunt",
                 "id": result["request_id"],
-                "source": "cli",
+                "source": "web",
                 "created_ms": "123",
                 "ttl": "300",
                 "scene_generation": "4",
@@ -80,19 +81,19 @@ class QuickHuntTests(unittest.TestCase):
         )
 
     def test_explicit_skill_without_defense(self):
-        self.submit("--skill-id", "4001344", "--no-avoid-damage", "--hp-floor", "0")
+        self.submit(skillId=4001344, avoidDamage=False, hpFloor=0.0)
         self.assertEqual("4001344", self.fields["skill_id"])
         self.assertNotIn("area_skill_id", self.fields)
         self.assertEqual("0", self.fields["avoid_damage"])
         self.assertEqual("0.0", self.fields["hp_floor"])
 
     def test_area_only_does_not_request_a_single_skill(self):
-        self.submit("--area-skill-id", "1001005")
+        self.submit(areaSkillId=1001005)
         self.assertEqual("1001005", self.fields["area_skill_id"])
         self.assertNotIn("skill_id", self.fields)
 
     def test_dual_skills_use_one_request(self):
-        result = self.submit("--skill-id", "1001004", "--area-skill-id", "1001005", "--hp-floor", "0.5")
+        result = self.submit(skillId=1001004, areaSkillId=1001005, hpFloor=0.5)
         self.assertEqual(result["request_id"], self.fields["id"])
         self.assertEqual("1001004", self.fields["skill_id"])
         self.assertEqual("1001005", self.fields["area_skill_id"])
@@ -102,23 +103,28 @@ class QuickHuntTests(unittest.TestCase):
 
     def test_selected_types_and_dual_skills_use_the_observed_map(self):
         ids = ",".join(str(2_147_483_647 - number) for number in range(32))
-        self.submit("--mob-ids", ids, "--skill-id", "1001004", "--area-skill-id", "1001005")
+        self.submit(mobIds=ids, mapId=100, skillId=1001004, areaSkillId=1001005)
         self.assertEqual(ids, self.fields["mob_ids"])
         self.assertEqual("100", self.fields["map_id"])
         self.assertEqual("1001005", self.fields["area_skill_id"])
 
+    def test_map_alone_binds_the_scene_without_filtering_monsters(self):
+        self.submit(mapId=100)
+        self.assertEqual((self.fields["map_id"], self.fields["scene_generation"]), ("100", "4"))
+        self.assertNotIn("mob_ids", self.fields)
+
     def test_selection_map_must_match_before_and_during_submission(self):
         with self.assertRaises(ClientError) as error:
-            self.submit("--target-map-id", "99")
+            self.submit(mapId=99)
         self.assertEqual("map_changed", error.exception.code)
         with self.assertRaises(ClientError) as error:
-            self.submit("--mob-ids", "100100,100101", "--target-map-id", "99")
+            self.submit(mobIds="100100,100101", mapId=99)
         self.assertEqual("map_changed", error.exception.code)
         with self.assertRaises(ClientError):
-            self.submit("--mob-ids", "100100", "--target-map-id", "100", final={**self.state, "map_id": 101})
+            self.submit(mobIds="100100", mapId=100, final={**self.state, "map_id": 101})
         self.assertFalse((self.queue / "slot1.cmd").exists())
         self.observed["map_id"] = self.state["map_id"] = 0
-        self.submit("--mob-ids", "100100,100101", "--target-map-id", "0")
+        self.submit(mobIds="100100,100101", mapId=0)
         self.assertEqual("0", self.fields["map_id"])
         self.assertEqual("100100,100101", self.fields["mob_ids"])
 
@@ -146,27 +152,31 @@ class QuickHuntTests(unittest.TestCase):
             ",".join(map(str, range(1, 34))),
         ):
             with self.subTest(ids=ids), self.assertRaises(ClientError) as error:
-                self.submit("--mob-ids", ids)
+                self.submit(mobIds=ids, mapId=100)
             self.assertEqual("invalid_mob_ids", error.exception.code)
         self.assertFalse((self.queue / "slot1.cmd").exists())
 
     def test_area_option_is_exclusive_to_hunt(self):
-        for command in (["combat"], ["move", "platform", "1", "--avoid-damage"]):
+        for command in (
+            {"action": "combat", "mode": "area_single", "halfWidth": 200, "halfHeight": 120},
+            {"action": "move", "kind": "platform", "target": "1", "avoidDamage": True},
+        ):
             with self.subTest(command=command), self.assertRaises(ClientError):
-                self.parser.parse_args(["quick", *command, "--area-skill-id", "1001005"])
+                execute(self.backend, {**command, "areaSkillId": 1001005}, self.events.append)
 
     def test_invalid_options_do_not_publish(self):
         for option, values in [
-            ("--skill-id", ["0", "2147483648", "1.5"]),
-            ("--area-skill-id", ["0", "-1", "2147483648", "1.5"]),
-            ("--target-map-id", ["-1", "2147483648", "abc"]),
-            ("--hp-floor", ["nan", "inf", "-0.1", "1.1"]),
-            ("--proximity-range", ["100"]),
+            ("skillId", [0, 2147483648, 1.5, True, "1001004"]),
+            ("areaSkillId", [0, -1, 2147483648, 1.5]),
+            ("mapId", [-1, 2147483648, "abc"]),
+            ("hpFloor", [float("nan"), float("inf"), -0.1, 1.1, None, False]),
+            ("proximityRange", [100]),
         ]:
             for value in values:
                 with self.subTest(option=option, value=value), self.assertRaises(ClientError):
-                    self.submit(option, value)
+                    self.submit(**{option: value}, **({"mobIds": "1"} if option == "mapId" else {}))
         self.assertFalse((self.queue / "slot1.cmd").exists())
+        self.assertEqual(self.events, [])
 
     def test_identity_changes_do_not_publish(self):
         for change in [
@@ -194,12 +204,12 @@ class QuickHuntTests(unittest.TestCase):
 
     def test_rejection_preserves_reason(self):
         with self.assertRaisesRegex(ClientError, "尚未学习") as error:
-            self.submit("--skill-id", "4001344", refusal="skill_not_learned")
+            self.submit(skillId=4001344, refusal="skill_not_learned")
         self.assertEqual("skill_not_learned", error.exception.code)
 
     def test_wrong_skill_slot_rejected_by_manager(self):
         with self.assertRaisesRegex(ClientError, "技能类型") as error:
-            self.submit("--area-skill-id", "2001005", refusal="skill_kind_mismatch")
+            self.submit(areaSkillId=2001005, refusal="skill_kind_mismatch")
         self.assertEqual("skill_kind_mismatch", error.exception.code)
 
     def test_handoff_between_samples_keeps_original_receiver_and_scene(self):

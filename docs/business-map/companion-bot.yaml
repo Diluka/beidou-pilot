@@ -12,6 +12,7 @@ nodes:
     notes: 镜像只启动 Agent 主控，主控监督调度、移动、战斗会话。只有角色、场景、目标代次和执行会话均匹配时才可提交动作。换装、加点和维护在确认让出输入后接管，不恢复已被替换的目标。普通狩猎只负责移动和战斗。只读热力观察不参与动作交接，贡献奖励不可用时不计为零。
     anchors:
       - {kind: file, value: bot/agent_main.lua, description: 唯一公共主控入口。}
+      - {kind: symbol, file: cli/beidou_pilot/bot_start.py, value: start_manager, description: 操作者通过统一服务手动启动或复用主控，不能取代已有交接。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 管理当前目标、子会话和维护交接。}
       - {kind: file, value: cli/beidou_pilot/quick_move.py, description: 核对活动主控，失败后只凭可验证的放键与待命事实报告状态。}
       - kind: document
@@ -23,7 +24,7 @@ nodes:
   - id: companion-bot.permissions
     kind: invariant
     name: 每个角色只执行已开启的托管行为
-    summary: 同一工作台的自动维护、Web、CLI 和游戏指令共用权限。启用即授权，关闭后不再发起新动作。
+    summary: 同一工作台的自动维护、Web、MCP 和游戏指令共用权限。启用即授权，关闭后不再发起新动作。
     aliases: [托管权限, 模块开关, 托管预设]
     notes: 玩家只操作自己的角色，Bot 在工作台授权范围内独立执行，不等玩家接管。自动启动、手动启动、重启和交接恢复都要先读取本角色的设置。运行中关闭模块时，已提交的交易和加点仍须核对，未确认不重放。身份核验、生命安全、停止放键和装备保护始终有效。
     anchors:

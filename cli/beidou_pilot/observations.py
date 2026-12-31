@@ -190,8 +190,8 @@ def observe_domain(domain: str, root: Path | None = None, backend: str | None = 
 def content_geometry() -> JsonObject | None:
     try:
         tree = subprocess.run(["xwininfo", "-root", "-tree"], env={**os.environ, "DISPLAY": ":97"},
-                              text=True, capture_output=True, check=True).stdout
-    except (OSError, subprocess.CalledProcessError) as error:
+                              text=True, capture_output=True, check=True, timeout=3).stdout
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
         raise ClientError("observation_runtime_unavailable", "无法读取本容器的窗口布局。", {"reason": detail}) from error
     windows = [match for line in tree.splitlines() if (match := re.match(

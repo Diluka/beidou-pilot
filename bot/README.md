@@ -4,7 +4,7 @@
 
 ## 启动和停止
 
-先按[工作台指南](../workbenches/README.md)准备资源、绑定已有角色。**入图后主控就可能开始维护，无需等你下达狩猎指令。** 新工作台默认允许买卖装备、购买宠物和消费游戏点券。只想在当前地图刷怪，请先在 [Web](../web/README.md#创建工作台与托管设置) 保存「仅狩猎」，再按需要使用以下已保存托管组合的启动、委派和停止示例：
+先按[工作台指南](../workbenches/README.md)准备资源、绑定已有角色。**入图后主控就可能开始维护，无需等你下达狩猎指令。** 新工作台默认允许买卖装备、购买宠物和消费游戏点券。只想在当前地图刷怪，请先在 [Web](../web/README.md#创建工作台与托管设置) 保存「仅狩猎」，再按 [pilot 操作与作业](../docs/CLI.md#pilot-操作与作业) 配置 Web MCP。以下示例逐步执行，每次写操作都用 `pilot job get JOB_ID` 查询返回的 `job.id`，核实结果后再继续：
 
 ```bash
 pilot client open dev/NAME
@@ -14,9 +14,9 @@ pilot client status dev/NAME
 pilot client idle dev/NAME
 ```
 
-- 已启用邮箱的角色每次运行在确认入图后自动启动一次。手动启动用 `workbenches/workbench dev/NAME script start`。缺少主控或执行体时检查镜像；请求结果不明时先查会话，不能重复启动。指令、状态与事件在 `/work/bot`，临时脚本在 `/work/scripts`，公共包只从镜像的 `/opt/beidou-pilot/bot` 装载。
-- `pilot client status dev/NAME` 查看安全投影，运行日志在 Web 控制台按需读取。`quick idle` 结束目标，主控仍可继续维护。主控异常退出时，只有当前角色 `action_idle=true`、命令空闲或已结束、所有动作会话终止且 `control_released=true`、`held_keys=[]` 时，才会返回 `status=idle`、`manager_running=false`。未确认不等于可以继续提交。
-- `pilot client idle dev/NAME` 停止当前目标并核对回执，`workbenches/workbench dev/NAME close` 关闭所属客户端。脚本占用未知时先用 `pilot client status` 和底层 `script status` 确认归属，再按授权精确取消。
+- 启用邮箱后，只有 `open` 确认入图时才自动启动，每次运行最多一次。手动启动或复用主控用 `pilot action submit dev/NAME --json '{"action":"bot-start"}'` 或 Web「机器人 → 启动主控」。默认持续运行，限时可传数字 `seconds`（0.001～4294967.295 秒）。维护交接由内部服务持租约续启，不另发启动请求。旧镜像需重建并重启，不能用脚本命令直接运行镜像 Bot 包。缺少主控或执行体时检查镜像；请求结果不明时先查会话，不能重复启动。指令、状态与事件在 `/work/bot`，临时脚本在 `/work/scripts`，公共包只从镜像的 `/opt/beidou-pilot/bot` 装载。
+- `pilot client status dev/NAME` 查看安全投影，运行日志在 Web 控制台按需读取。`pilot client idle dev/NAME` 结束目标，主控仍可继续维护。主控异常退出时，只有当前角色 `action_idle=true`、命令空闲或已结束、所有动作会话终止且 `control_released=true`、`held_keys=[]` 时，停止作业才会确认成功并标记 `job.noActiveManager=true`。未确认不等于可以继续提交。
+- `pilot client idle dev/NAME` 停止当前目标并核对回执，`workbenches/workbench dev/NAME close` 关闭所属客户端。脚本占用未知时先用 `pilot client status dev/NAME` 和底层 `script status` 确认归属，再按授权精确取消。
 - 升级或回退都先确认原实例停止、没有未决操作，再用 `open --ref COMMIT` 启动对应镜像。保留原工作台、私有配置和历史凭证；切换版本不会把未确认交易变成可重试请求。
 
 日常 Bot 委派统一使用[工作台 pilot 操作](../docs/CLI.md#pilot-操作与作业)，例如 `pilot action submit dev/NAME --json '{"action":"bot","kind":"follow","target":"小明","ttl":10}'`；它与 Web 共用作业编号、回执和取消。纯机器人队长报名使用 `pilot action submit dev/NAME --json '{"action":"bot","kind":"kpq","ttl":10}'`，见[废弃都市组队任务](#废弃都市组队任务)。命令被接受不表示动作已完成；实际到达、击杀和收益另查客户端。
@@ -38,7 +38,7 @@ Web 控制台的「托管设置」查看已保存的组合，客户端未启动�
 
 设置按分区和工作台写入角色 `bot/config.conf`。每项 `manage_<键>=1` 开、`=0` 关。缺项时沿用对应旧开关，均未设置时默认开。保存完整组合会覆盖全部托管开关，保留其他配置。例如旧 `resident_condition_enabled=0` 对应关闭恢复药、增益技能、增益药和复活，`resident_equipment_enabled=0` 对应关闭换装和出售装备。旧购装配置见[清包与购装](../tools/BOT_SUPPLY.md#新版清包与购装)。升级时先核对实际组合，尤其是过去没有独立开关的项目。
 
-自动启动、手动启动、重启和交接恢复均先读取设置。运行中保存后，核对 `pilot client status dev/NAME`：只有 `ready=true` 且 `management` 与 `settings` 的 `revision` 一致，才确认当前主控已采用这组设置。没有新鲜回报时先查会话和镜像版本，不能把保存成功当成已切换。
+自动启动、手动启动、重启和交接恢复均先读取设置。运行中保存后，在 Web 托管设置核对主控回报：只有 `ready=true` 且 `management` 与 `settings` 的 `revision` 一致，才确认当前主控已采用这组设置。没有新鲜回报时先查会话和镜像版本，不能把保存成功当成已切换。
 
 ## 废弃都市组队任务
 
@@ -66,7 +66,7 @@ Web 控制台的「托管设置」查看已保存的组合，客户端未启动�
 
 纯 Bot 队伍把实际队长移到拉克里斯身旁（200 像素内），只对队长执行一次 `pilot action submit dev/NAME --json '{"action":"bot","kind":"kpq","ttl":10}'`。队长通过队聊核对成员准备情况后报名。回执表示接单，入场以全队实际换图为准；不因没有弹窗就再次报名。
 
-`pilot client status dev/NAME` 的 `kpq` 记录当前阶段、券证数量和停止原因。正常回城后仅恢复仍适用的原目标。原本跟随队友的 Bot 如果先回城，会在城里等对方出现再跟上，不会尝试寻路回奖励图。`#停止`、工作台待命或其他有效新目标可打断本局；更换队长、名册变化或关闭所需权限也会停止，不会在同一局自动重启。未确认的丢证、交付和领奖不会补点。异常时请先核对角色、队聊、背包及窗口，必要时正常退出后重新组队。
+主控 `state.json` 的 `kpq` 记录当前阶段、券证数量和停止原因。正常回城后仅恢复仍适用的原目标。原本跟随队友的 Bot 如果先回城，会在城里等对方出现再跟上，不会尝试寻路回奖励图。`#停止`、工作台待命或其他有效新目标可打断本局；更换队长、名册变化或关闭所需权限也会停止，不会在同一局自动重启。未确认的丢证、交付和领奖不会补点。异常时请先核对角色、队聊、背包及窗口，必要时正常退出后重新组队。
 
 ### 复用丢物操作
 
@@ -106,7 +106,7 @@ local status, reason = drop.step(ctx, ctx.state.drop)
 
 常驻主控跨图跟随与指定地图移动共用选路。开启 `paid_travel` 后，私聊、队聊的跟随都可能花费游戏金币：只有能缩短路线才选超级传送，等长优先不付费。`scroll` 允许在已验证路线使用通用回城卷，保留 10 张。消费前再次找人；每段落图后重查目标，重新见到目标前最多付费传送一次。限时主控只走普通门。
 
-`#状态` 显示跟随对象；`pilot client status dev/NAME` 的 `follow` 记录目标、阶段和停止原因。宿主日常委派用 `pilot action submit dev/NAME --json '{"action":"bot","kind":"follow","target":"小明","ttl":10}'`，必须显式给出角色名。详见[持续跟随](../docs/BOT_EXECUTION_MODEL.md#持续跟随)。
+`#状态` 显示跟随对象；`pilot client status dev/NAME` 的 `status.targets.follow` 记录目标和阶段。宿主日常委派用 `pilot action submit dev/NAME --json '{"action":"bot","kind":"follow","target":"小明","ttl":10}'`，必须显式给出角色名。详见[持续跟随](../docs/BOT_EXECUTION_MODEL.md#持续跟随)。
 
 ## 角色维护与补给
 
@@ -116,7 +116,7 @@ local status, reason = drop.step(ctx, ctx.state.drop)
 
 ## 角色状态管理
 
-死亡先停手放键。只有开启 `revive` 才允许自动复活或 `quick revive`；主控已在复活时共用同一笔结果。只在同角色 HP 回正、地图和位置有效时确认复活。原本待机就继续待机。另开 `return_trip` 且仍允许狩猎时，死亡时仍在执行的狩猎可在恢复后重建，常驻主控能经普通门户返程，不为此付费传送或使用回城卷；生命未超过原下限、无路、被停止或已被替换时不恢复。一次性移动、攻击不重放。
+死亡先停手放键。只有开启 `revive` 才允许自动复活或 `pilot action submit dev/NAME --json '{"action":"revive"}'`；主控已在复活时共用同一笔结果。只在同角色 HP 回正、地图和位置有效时确认复活。原本待机就继续待机。另开 `return_trip` 且仍允许狩猎时，死亡时仍在执行的狩猎可在恢复后重建，常驻主控能经普通门户返程，不为此付费传送或使用回城卷；生命未超过原下限、无路、被停止或已被替换时不恢复。一次性移动、攻击不重放。
 
 生命低于 60%、法力低于 30% 时，按当前缺口选背包已有的纯恢复品。增益按已学等级读取，区分防御、战斗与收益；已有属性逐项不降且至少一项变好才施放。施放技能会短暂停下移动和攻击。用药核对库存与实际恢复，技能核对实际增益。`state.json` 的 `condition` 和 `agent/condition` 事件分别显示最近状态和动作结果。适用范围见[执行模型](../docs/BOT_EXECUTION_MODEL.md#角色状态管理)。
 
@@ -126,7 +126,7 @@ local status, reason = drop.step(ctx, ctx.state.drop)
 
 ## 野图待机
 
-开启 `refuge` 后，Bot 默认在同一场景连续空闲 **5 秒** 后自动寻找待机位置。启动时没有任务、任务结束或 `quick idle` 停止后都会开始计时。需要更长的停留时间，可在角色 `bot/config.conf` 设置 `idle_refuge_delay=15`（秒）。再次停止会撤销避险移动并重新计时，新任务可随时抢占。
+开启 `refuge` 后，Bot 默认在同一场景连续空闲 **5 秒** 后自动寻找待机位置。启动时没有任务、任务结束或 `pilot client idle dev/NAME` 停止后都会开始计时。需要更长的停留时间，可在角色 `bot/config.conf` 设置 `idle_refuge_delay=15`（秒）。再次停止会撤销避险移动并重新计时，新任务可随时抢占。
 
 脚下平台已安全就原地待机，否则先找可达的安全平台，再考虑有顶部出口、距端点、平台交点和怪物足够远的绳内点（`idle_rope_clearance`，默认 50 像素）。无怪且无刷点、观察不足或没有可用位置时放键等待，不主动攻击或跨图。查看 `agent/idle/refuge` 事件了解选点和复核结果。这里的安全只指降低普通地面怪的接触风险，详见[执行模型](../docs/BOT_EXECUTION_MODEL.md#野图待机)。
 
@@ -134,15 +134,15 @@ local status, reason = drop.step(ctx, ctx.state.drop)
 
 ## 全图狩猎
 
-Web「战斗 → 全图狩猎」与「狩猎」共用当前地图的持续任务。可多选主攻类型，或用 `quick hunt --mob-ids 100101` 主攻蓝蜗牛。新刷出的同类自动纳入，没有时等待或探路。只为主攻类型转场，不禁止清理挡路怪或群攻顺带打到其它怪。区域连续和区域锁定也支持类型偏好，但不改变原有范围和结束条件。
+Web「战斗 → 全图狩猎」与「狩猎」共用当前地图的持续任务。可多选主攻类型，或用 `pilot action submit dev/NAME --json '{"action":"hunt","mobIds":"100101","mapId":104000100}'` 在明珠港郊外主攻蓝蜗牛（按现场替换地图号）。新刷出的同类自动纳入，没有时等待或探路。只为主攻类型转场，不禁止清理挡路怪或群攻顺带打到其它怪。区域连续和区域锁定也支持类型偏好，但不改变原有范围和结束条件。
 
-单攻、群攻各可指定一项，缺少其中一项仍可狩猎；两栏都留空才自动选择。例：`workbenches/workbench dev/NAME quick hunt --skill-id 2001005 --area-skill-id 2111002`。群攻只按本拍能覆盖的实际对象数切换，不为增加覆盖数主动走入怪堆。双飞斩和魔法双击仍是单攻。
+单攻、群攻各可指定一项，缺少其中一项仍可狩猎；两栏都留空才自动选择。例：`pilot action submit dev/NAME --json '{"action":"hunt","skillId":2001005,"areaSkillId":2111002}'`。群攻只按本拍能覆盖的实际对象数切换，不为增加覆盖数主动走入怪堆。双飞斩和魔法双击仍是单攻。
 
 全图狩猎优先接着打同台前方的怪，换场同时比较怪数、路程、换层和折返。转场和寻找站位时都能顺路清障。弓手和弩手按需加载同一套技巧：单怪贴身就持续给原攻击意图，拉开后优先接射同一只，多怪再评估站位。弓用弓矢，弩用弩矢。只有已核验拳套的双飞斩尝试同台初升跳镖，不能把导航跳跃转为战斗跳跃。
 
 飞行怪按可达的攻击站位参与选场，不需要脚下有平台。只使用本端怪物动作确认的 `can_fly`，不按地图、模板编号或短时离地猜测。战斗和沿途防御都要在出手前核验本拍受击框与技能条件，不会为了抓住一个飞行目标而打断跳跃、爬绳或过门。
 
-在已入图并启动 Agent 主控的开发角色上运行 `workbenches/workbench dev/NAME quick hunt`，用 `pilot client status dev/NAME` 对照 `hunt.request_id`、`phase`、`version`、`reason` 和 `attacks`，用 `workbenches/workbench dev/NAME quick idle` 停止。`accepted` 只表示受理。默认转场沿途防御、自动选技，HP 不高于 30% 停止；自动恢复不降低狩猎安全线。详见[指挥与反馈](../docs/BOT_EXECUTION_MODEL.md#持续狩猎)。
+在已入图并启动 Agent 主控的开发角色上运行 `pilot action submit dev/NAME --json '{"action":"hunt"}'`，用 `pilot client status dev/NAME` 将作业的 `job.huntRequestId` 与 `status.targets.hunt.requestId` 对照，再查 `phase`、`version`、`reason` 和 `attacks`，用 `pilot client idle dev/NAME` 停止。`accepted` 只表示受理。默认转场沿途防御、自动选技，HP 不高于 30% 停止；自动恢复不降低狩猎安全线。详见[指挥与反馈](../docs/BOT_EXECUTION_MODEL.md#持续狩猎)。
 
 ### 单角色狩猎分析
 
@@ -150,7 +150,7 @@ Web「战斗 → 全图狩猎」与「狩猎」共用当前地图的持续任务
 
 ### 同图分区狩猎
 
-[Web 工作台](../web/README.md#协调器) 启动后自动分别协调常驻服和开发服，不需要预设工作台或队伍。不使用 Web 时也可单独运行 `tools/botfleet run dev`。像平时一样在游戏中组队，让角色各自运行 `quick hunt`；也可以先开猎再组队。服务自动找到同队、同图、相互可见的 2～6 个本地狩猎角色。不同队伍互不合并，真人和未开猎队友不占分区。`tools/botfleet plan dev` 只读预览，`tools/botfleet status dev` 查看各队各图是否已进入 `steady`。详见[启动和升级](../docs/BOT_COORDINATION_SERVICE.md#31-操作者入口)。
+[Web 工作台](../web/README.md#协调器) 启动后自动分别协调常驻服和开发服，不需要预设工作台或队伍。不使用 Web 时也可单独运行 `tools/botfleet run dev`。像平时一样在游戏中组队，让角色分别开始狩猎（独立运行且没有 Web MCP 时使用已授权的游戏内指令）；也可以先开猎再组队。服务自动找到同队、同图、相互可见的 2～6 个本地狩猎角色。不同队伍互不合并，真人和未开猎队友不占分区。`tools/botfleet plan dev` 只读预览，`tools/botfleet status dev` 查看各队各图是否已进入 `steady`。详见[启动和升级](../docs/BOT_COORDINATION_SERVICE.md#31-操作者入口)。
 
 Web 新队伍默认「自动分工」。各角色开启狩猎、协同、统计和组队托管后，正常组队、开猎即可，不用填名单、划区域或预选战术。只开启「仅狩猎」不会自动打开统计和协同。全程可单独停止成员；计划不能代替角色开猎。
 
@@ -162,19 +162,19 @@ Web 新队伍默认「自动分工」。各角色开启狩猎、协同、统计�
 
 **手选分区约束行动。** 「等宽分区」固定无缝主区，本区没有合适目标才从本区补打切线另一侧最多 20 像素的怪。「经验优先」沿用整平台预演，实际落到责任区内才确认到位，不可达或入区超时会拒绝本轮分工。站位、清障和探路不扩大范围。路径允许借道，群攻可能波及邻区。固定平台不补打邻区；只在责任平台接地时对区内地面目标出手，跳镖和飞行怪不参与。「自由行动」撤销分区，保留原本的 Hunt。
 
-平台分工要求本端上报 `platform_version=1` 和地形版本。认领、撤销仍用 `schema=2`；平台激活用 `schema=3`，以 `terrain_version` 和 `platforms` 取代旧的 X 分区字段。`platforms` 是逗号分隔的 `平台号:左界:右界` 整数闭区间，同一平台只列一次，最多 480 字节。建议和固定分区都要核对地形版本。离队、换队、解散、停止服务或租约失效时，仍有效的狩猎恢复独立选场。参与者变化后自动重新分区。`quick idle` 单独叫停一人；要始终独立，关闭该角色的 `coordination` 托管开关。
+平台分工要求本端上报 `platform_version=1` 和地形版本。认领、撤销仍用 `schema=2`；平台激活用 `schema=3`，以 `terrain_version` 和 `platforms` 取代旧的 X 分区字段。`platforms` 是逗号分隔的 `平台号:左界:右界` 整数闭区间，同一平台只列一次，最多 480 字节。建议和固定分区都要核对地形版本。离队、换队、解散、停止服务或租约失效时，仍有效的狩猎恢复独立选场。参与者变化后自动重新分区。`pilot client idle dev/NAME` 单独叫停一人；要始终独立，关闭该角色的 `coordination` 托管开关。
 
 ## 普通任务查询
 
-用 `workbenches/workbench dev/NAME inspect quests` 查看客户端任务记录。`workbenches/workbench dev/NAME quick quests` 和 Web 的任务列表按已接、静态条件符合分组。Web 可按名称或编号筛选；若观察不完整，只显示能确认的已接任务。静态条件符合不保证现场可接。
+用 `workbenches/workbench dev/NAME inspect quests` 查看客户端任务记录。`pilot client quests dev/NAME` 和 Web 的任务列表按已接、静态条件符合分组。Web 可按名称或编号筛选；若观察不完整，只显示能确认的已接任务。静态条件符合不保证现场可接。
 
 开启聊天并启动主控后，可发送 `#任务` 私聊查询列表与进度。普通任务查询不接管角色，也不需要 `quest` 权限；该权限用于[废弃都市组队任务](#废弃都市组队任务)。
 
 ## 目的地和恢复
 
-`quick move map MAP_ID` 前往指定地图。同图移动可选择 NPC、玩家、平台或传送门。地形和门户站位只在同一场景代次内复用，重新入图后按新场景建图。
+`pilot move dev/NAME --map MAP_ID` 前往指定地图。同图移动可选择 NPC、玩家、平台或传送门。地形和门户站位只在同一场景代次内复用，重新入图后按新场景建图。
 
-移动目的地不会变成练级图绑定。自动补给和死亡恢复只按被打断且仍有效的目标判断返程；更换或停止目标后不再恢复。用 `workbenches/workbench dev/NAME quick supply` 请求当前主控补给，核对 `completed` 或 `partial`。不可确认时核对实际库存、金币与收据。
+移动目的地不会变成练级图绑定。自动补给和死亡恢复只按被打断且仍有效的目标判断返程；更换或停止目标后不再恢复。用 `pilot action submit dev/NAME --json '{"action":"supply"}'` 请求当前主控补给，按 `job.id` 核对 `job.supplyStatus` 是 `completed` 还是 `partial`。不可确认时核对实际库存、金币与收据。
 
 ## 只读 V17 攻击范围查询
 
@@ -252,7 +252,7 @@ target_job=112
 
 开启转职后，角色达到或超过等级门槛时，主控自动停手，等执行体释放输入后交接给 [quick advance](../docs/CLI.md#共用快捷服务)。法师一转 8 级，其余 10 级，后续 30、70、120 级。每次只选下一阶。转职后自动续启主控，按实际职业和当前权限重新判断。无需转职时，按各自开关先用原版自动分配剩余 AP，再按同一职业模板逐点分配 SP。初心者不提前分配本职业的点数。
 
-**野图转职前先避险。** 角色受击后镜头会跟随击退，可能导致脚本中心按钮位置变化。转职时暂停狩猎，立即复用[野图待机](#野图待机)寻找安全平台或绳内点，连续两次复核位置不变且未掉血后才交接。`idle_refuge_delay` 仅控制普通待机。`profession.reason=advance_refuge` 表示正在准备；没有可用位置或观察不全时不打开菜单，继续复核，可用 `quick move` 指定位置。无怪且无刷点的地图直接交接。普通升级只需短暂放键分配 AP、SP，不为加点绕路。
+**野图转职前先避险。** 角色受击后镜头会跟随击退，可能导致脚本中心按钮位置变化。转职时暂停狩猎，立即复用[野图待机](#野图待机)寻找安全平台或绳内点，连续两次复核位置不变且未掉血后才交接。`idle_refuge_delay` 仅控制普通待机。`profession.reason=advance_refuge` 表示正在准备；没有可用位置或观察不全时不打开菜单，继续复核，可用 [移动动作](../docs/CLI.md#主控移动与狩猎)指定位置。无怪且无刷点的地图直接交接。普通升级只需短暂放键分配 AP、SP，不为加点绕路。
 
 `state.json` 中的 `profession` 给出目标、职业、等级和当前处理状态。转职和加点提交前分别保存 `growth-advance.receipt.lua`、`growth-ap.receipt.lua`、`growth-sp.receipt.lua`；结果不明只观察，不用再次提交来试探结果。已有其他对话或商店时等待，不代选其他页面。加点短暂停止移动和战斗，不重建会话；转职后主控会话 ID 会变化，查看当前状态请用 `pilot client status dev/NAME`。
 

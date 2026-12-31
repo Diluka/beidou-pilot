@@ -1,19 +1,21 @@
 import { nativeSampleStale, type BotReadiness } from "./bot-readiness.ts";
-import { botReadiness as readBotReadiness, readBotLogs, readTargets } from "./bot-state.ts";
+import { readBotLogs } from "./bot-state.ts";
 import { parseWorkbenchListResponse } from "./contracts.ts";
 import type { ActionRequest, WorkbenchRole, WorkbenchSummary } from "./contracts.ts";
 import { runBinary, runText, workbenchProgram } from "./processes.ts";
-import { sendBotCommand, type BotMailboxKind } from "./bot-mailbox.ts";
-import { parseParty, parseQuestChoices, quickContext, quickJobReceipt } from "./quick-actions.ts";
+import { callClient, type ClientAction } from "./client-service.ts";
+import { parseMoveTargets, parseParty, parseQuestChoices, quickContext } from "./quick-actions.ts";
 
-export interface ProcessStep {
+export type ProcessStep = {
   program: string;
   arguments: string[];
   display: string;
   timeoutMs: number;
-  quickReceipt?: boolean;
-  run?: () => Promise<{ code: number; stdout: string; stderr: string }>;
-}
+} | {
+  role: WorkbenchRole;
+  request: ClientAction;
+  timeoutMs: number;
+};
 
 export async function listWorkbenches(): Promise<WorkbenchSummary[]> {
   const result = await runText(workbenchProgram(), ["list", "--status-json"], 15_000);
@@ -27,58 +29,33 @@ export async function listWorkbenches(): Promise<WorkbenchSummary[]> {
   return parseWorkbenchListResponse(payload);
 }
 
-async function botReadinessFromPayload(role: WorkbenchRole, payload: unknown): Promise<BotReadiness> {
-  try { return await readBotReadiness(role, payload); }
-  catch (error) { return { ready: false, reason: error instanceof Error ? error.message : "机器人状态读取失败" }; }
-}
-
-async function moveTargets(role: WorkbenchRole) {
-  try { return await readTargets(role); } catch { return null; }
-}
-
 export async function workbenchStatus(role: WorkbenchRole) {
-  const result = await runText(workbenchProgram(), [role.id, "status"], 20_000);
-  let payload: unknown = null;
-  try {
-    payload = JSON.parse(result.stdout);
-  } catch {
-    if (result.stdout.trim()) payload = { ok: false, error: { code: "invalid_json", message: result.stdout.trim() } };
+  const result = await callClient(role.id, { action: "status" }, 20_000);
+  let payload: unknown;
+  let code = 0;
+  let stderr = "";
+  let bot: BotReadiness;
+  if (!result.ok && result.error.code === "client_service_unavailable") {
+    // 停机、刚启动或使用旧镜像时没有服务。仅查宿主状态，不能从历史文件推断主控就绪。
+    const host = await runText(workbenchProgram(), [role.id, "status"], 20_000);
+    code = host.code;
+    stderr = host.stderr;
+    try { payload = JSON.parse(host.stdout); }
+    catch { payload = { ok: false, error: { code: "invalid_json" } }; code = 1; }
+    bot = { ready: false, reason: result.error.code };
+  } else if (!result.ok) {
+    payload = result;
+    code = 1;
+    bot = { ready: false, reason: result.error.code };
+  } else {
+    payload = { ok: true, command: "status", data: result.data };
+    bot = result.bot ?? { ready: false, reason: "native_scripts_invalid" };
   }
-  let readinessPayload = payload;
-  const statusData = payload && typeof payload === "object" && payload !== null && "data" in payload &&
-    typeof payload.data === "object" && payload.data !== null ? payload.data as Record<string, unknown> : null;
-  if (result.code === 0 && statusData && !Array.isArray(statusData.scripts) && !statusData.script) {
-    const scriptsResult = await runText(workbenchProgram(), [role.id, "script", "status"], 20_000);
-    let scriptPayload: unknown = null;
-    try { scriptPayload = JSON.parse(scriptsResult.stdout); } catch { /* readiness below reports invalid script status */ }
-    const scriptData = scriptPayload && typeof scriptPayload === "object" && scriptPayload !== null && "data" in scriptPayload &&
-      typeof scriptPayload.data === "object" && scriptPayload.data !== null ? scriptPayload.data as Record<string, unknown> :
-      scriptPayload && typeof scriptPayload === "object" && scriptPayload !== null ? scriptPayload as Record<string, unknown> : null;
-    if (scriptsResult.code === 0 && scriptData &&
-        (Array.isArray(scriptData.scripts) || (scriptData.script && typeof scriptData.script === "object"))) {
-      // 过场时 status 不提供 instance_id；仅绑定角色已核对的同一轮 script status 可以补足它。
-      const instanceId = statusData.stage !== "IN_GAME" && statusData.instance_id == null && scriptData.command_session_id
-        ? scriptData.instance_id : statusData.instance_id;
-      const sameInstance = scriptData.instance_id === instanceId && scriptData.run_id === statusData.run_id;
-      readinessPayload = sameInstance
-        ? { ...(payload as Record<string, unknown>), data: { ...statusData, instance_id: instanceId,
-          scripts: scriptData.scripts, script: scriptData.script,
-          ...("command_session_id" in scriptData && { command_session_id: scriptData.command_session_id,
-            character_id: scriptData.character_id, command_ready: scriptData.ready, command_map_id: scriptData.map_id,
-            scene_generation: scriptData.scene_generation }) } }
-        : { ok: false, error: { code: "session_mismatch" } };
-    }
-  }
-  const [bot, targets] = await Promise.all([
-    result.code === 0 ? botReadinessFromPayload(role, readinessPayload) : Promise.resolve({ ready: false, reason: "workbench_status_failed" } as BotReadiness),
-    moveTargets(role),
-  ]);
-  const readiness: BotReadiness = nativeSampleStale(payload, bot) ? { ready: false, reason: "stale_bridge_state" } : bot;
-  const quick = quickContext(readiness.receiver ? readinessPayload : payload, readiness.receiver);
-  // targets 只来自工作台缓存；不能在缺少本次入图身份或机器人心跳时把旧进度当成当前任务。
-  const current = readiness.ready && quick && targets && targets.mapId === quick.mapId &&
-    (targets.characterId === quick.characterId || (targets.characterId === undefined && !targets.huntSupported));
-  return { code: result.code, stderr: result.stderr, payload, bot: readiness, quick, targets: current ? targets : null };
+  if (nativeSampleStale(payload, bot)) bot = { ready: false, reason: "stale_bridge_state" };
+  const quick = quickContext(payload, bot.receiver);
+  const targets = result.ok && bot.ready && quick ? parseMoveTargets(result.targets) : null;
+  const current = targets && quick && targets.mapId === quick.mapId && targets.characterId === quick.characterId;
+  return { code, stderr, payload, bot, quick, targets: current ? targets : null };
 }
 
 export async function workbenchLogs(role: WorkbenchRole, source: "container" | "bot", lines: number) {
@@ -100,30 +77,18 @@ export async function workbenchPreview(role: WorkbenchRole) {
 }
 
 export async function listParty(role: WorkbenchRole) {
-  const result = await runText(workbenchProgram(), [role.id, "quick", "party", "list"], 15_000);
-  let output: unknown;
-  try {
-    output = JSON.parse(result.stdout);
-  } catch {
-    throw new Error("无法读取队伍，请确认已入图且客户端版本支持组队。");
-  }
-  if (result.code !== 0 || !output || typeof output !== "object" || !("ok" in output) || output.ok !== true || !("data" in output)) {
-    throw new Error(quickJobReceipt(output)?.message ?? "队伍读取失败，请确认客户端版本支持组队。");
-  }
-  return parseParty(output.data);
+  const result = await callClient(role.id, { action: "party" }, 15_000);
+  if (!result.ok) throw new Error(result.error.message);
+  return parseParty(result.data);
 }
 
 export async function listQuests(role: WorkbenchRole) {
-  const result = await runText(workbenchProgram(), [role.id, "quick", "quests"], 35_000);
-  const output: unknown = JSON.parse(result.stdout);
-  if (result.code !== 0) throw new Error(quickJobReceipt(output)?.message ?? "当前角色的任务列表读取失败。");
-  if (typeof output !== "object" || output === null || !("data" in output) || !("ok" in output) || output.ok !== true) {
-    throw new Error("任务列表返回格式无效。");
-  }
-  return parseQuestChoices(output.data);
+  const result = await callClient(role.id, { action: "quests" }, 35_000);
+  if (!result.ok) throw new Error(result.error.message);
+  return parseQuestChoices(result.data);
 }
 
-export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetRequestId?: string, bot?: BotReadiness): { label: string; steps: ProcessStep[] } {
+export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetRequestId?: string, sessionId?: string): { label: string; steps: ProcessStep[] } {
   const workbench = workbenchProgram();
   if (request.action === "open" || request.action === "build" || request.action === "rebuild") {
     const args = [role.id, request.action];
@@ -144,78 +109,24 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetR
     const args = [role.id, ...request.arguments];
     return { label: `${role.id} CLI`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 15 * 60_000 }] };
   }
+  if (request.action === "click") {
+    const args = [role.id, "click", String(request.x), String(request.y), ...(request.double ? ["--double"] : [])];
+    return { label: `${role.id} 画面点击`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 15_000 }] };
+  }
   if (request.action === "bot") {
-    return {
-      label: `${role.id} 机器人 ${request.kind}`,
-      steps: [{ program: "internal bot mailbox", arguments: [], display: `bot mailbox ${request.kind}`, timeoutMs: 10_000,
-        run: async () => {
-          try {
-            if (!bot?.receiver) throw new Error("无法确认机器人收件会话，命令未发布。");
-            const receipt = await sendBotCommand(role, request.kind as BotMailboxKind, request.target, request.ttl,
-              bot.receiver, bot.ready === true);
-            return { code: "receipt" in receipt && receipt.receipt === "rejected" ? 1 : 0, stdout: JSON.stringify(receipt), stderr: "" };
-          } catch (error) {
-            return { code: 1, stdout: "", stderr: error instanceof Error ? error.message : "机器人命令未完成。" };
-          }
-        } }],
-    };
+    if (!sessionId) throw new Error("未确认指令收件会话。");
+    return { label: `${role.id} 机器人 ${request.kind}`, steps: [{ role, request: { ...request, sessionId }, timeoutMs: 10_000 }] };
   }
-  if (request.action === "move") {
-    const args = [role.id, "quick", "move", request.kind, request.target];
-    if (request.avoidDamage) args.push("--avoid-damage");
-    if (request.skillId !== undefined) args.push("--skill-id", String(request.skillId));
-    if (request.proximityRange !== undefined) args.push("--proximity-range", String(request.proximityRange));
-    const label = `前往 ${request.target}${request.avoidDamage ? "（尽量不受伤害）" : ""} · ${role.id}`;
-    return { label, steps: [{ program: workbench, arguments: args,
-      display: args.join(" "), timeoutMs: 11 * 60_000, quickReceipt: true }] };
-  }
-  if (request.action === "combat") {
-    const args = [role.id, "quick", "combat", "--mode", request.mode,
-      "--half-width", String(request.halfWidth), "--half-height", String(request.halfHeight)];
-    if (request.objectIds !== undefined) args.push("--object-ids", request.objectIds);
-    if (request.mobIds) args.push("--mob-ids", request.mobIds, "--target-map-id", String(request.mapId));
-    if (request.skillId !== undefined) args.push("--skill-id", String(request.skillId));
-    if (request.proximityRange !== undefined) args.push("--proximity-range", String(request.proximityRange));
-    if (request.hpFloor !== undefined) args.push("--hp-floor", String(request.hpFloor));
-    const modeLabel = request.mode === "objects" ? "指定目标" : request.mode === "area_single" ? "区域锁定" : "区域连续";
-    return { label: `战斗 ${modeLabel} · ${role.id}`, steps: [{ program: workbench, arguments: args,
-      display: args.join(" "), timeoutMs: 11 * 60_000, quickReceipt: true }] };
-  }
-  if (request.action === "hunt") {
-    const args = [role.id, "quick", "hunt"];
-    if (request.mobIds) args.push("--mob-ids", request.mobIds);
-    if (request.mapId !== undefined) args.push("--target-map-id", String(request.mapId));
-    if (request.skillId !== undefined) args.push("--skill-id", String(request.skillId));
-    if (request.areaSkillId !== undefined) args.push("--area-skill-id", String(request.areaSkillId));
-    if (request.hpFloor !== undefined) args.push("--hp-floor", String(request.hpFloor));
-    if (request.avoidDamage === false) args.push("--no-avoid-damage");
-    return { label: `狩猎 当前地图 · ${role.id}`, steps: [{ program: workbench, arguments: args,
-      display: args.join(" "), timeoutMs: 35_000, quickReceipt: true }] };
-  }
-  if (request.action === "party-invite" || request.action === "party-leave" || request.action === "party-disband") {
-    const [verb, label] = {
-      "party-invite": ["invite", "邀请"], "party-leave": ["leave", "退队"], "party-disband": ["disband", "解散队伍"],
-    }[request.action];
-    const args = [role.id, "quick", "party", verb,
-      "--scene-generation", String(request.sceneGeneration), "--party-generation", String(request.partyGeneration)];
-    if (request.action === "party-invite") args.push("--target-id", String(request.targetId));
-    return { label: `${label} · ${role.id}`, steps: [{ program: workbench, arguments: args,
-      display: args.join(" "), timeoutMs: 35_000, quickReceipt: true }] };
-  }
-  if (request.action === "idle") {
-    const args = [role.id, "quick", "idle"];
-    if (targetRequestId) args.push("--if-request-id", targetRequestId);
-    return { label: `待命 · ${role.id}`, steps: [{ program: workbench, arguments: args,
-      display: args.join(" "), timeoutMs: 35_000, quickReceipt: true }] };
-  }
-  if (request.action === "supply" || request.action === "revive") {
-    const args = [role.id, "quick", request.action];
-    const label = request.action === "supply" ? "补给" : "复活";
-    // 补给最多等待主控 60 分钟，另留 5 分钟收尾。
-    const timeoutMs = request.action === "revive" ? 35_000 : 65 * 60_000;
-    return { label: `${label} · ${role.id}`, steps: [{ program: workbench, arguments: args,
-      display: args.join(" "), timeoutMs, quickReceipt: true }] };
-  }
-  const args = [role.id, "click", String(request.x), String(request.y), ...(request.double ? ["--double"] : [])];
-  return { label: `${role.id} 画面点击`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 15_000 }] };
+  const labels = {
+    hunt: "狩猎 当前地图", idle: "待命", supply: "补给", revive: "复活", "bot-start": "启动主控",
+    "party-invite": "邀请", "party-leave": "退队", "party-disband": "解散队伍",
+  };
+  const mode = { objects: "指定目标", area_single: "区域锁定", area_continuous: "区域连续" };
+  const label = request.action === "move"
+    ? `前往 ${request.target}${request.avoidDamage ? "（尽量不受伤害）" : ""} · ${role.id}`
+    : request.action === "combat" ? `战斗 ${mode[request.mode]} · ${role.id}` : `${labels[request.action]} · ${role.id}`;
+  const timeoutMs = request.action === "supply" ? 65 * 60_000 : request.action === "move" || request.action === "combat"
+    ? 11 * 60_000 : 35_000;
+  const operation = request.action === "idle" && targetRequestId ? { ...request, ifRequestId: targetRequestId } : request;
+  return { label, steps: [{ role, request: operation, timeoutMs }] };
 }

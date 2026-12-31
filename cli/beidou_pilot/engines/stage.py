@@ -8,13 +8,14 @@ from pathlib import Path
 import re
 import time
 
+from . import engine_parser
 from ..errors import ClientError, JsonObject
 from ..observations import NativeObserver, project_geometry
 
 
 def read_stage(root: Path | None = None, backend: str | None = None, *,
-               open_deadline: float | None = None) -> JsonObject:
-    observer = NativeObserver(root, backend)
+               open_deadline: float | None = None, observer: NativeObserver | None = None) -> JsonObject:
+    observer = observer or NativeObserver(root, backend)
     if observer.session is None:
         return {"stage": "STOPPED", "running": False, "readonly": True,
                 "backend": observer.backend, "source": "client-native-api", "unavailable": []}
@@ -54,13 +55,17 @@ def read_stage(root: Path | None = None, backend: str | None = None, *,
     return report
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def parse_open_deadline(arguments: tuple[str, ...] | None = None) -> float | None:
+    parser = engine_parser(__doc__, arguments)
     parser.add_argument("--open-deadline", type=float, help=argparse.SUPPRESS)
-    args = parser.parse_args()
+    args = parser.parse_args(arguments)
     if args.open_deadline is not None and not math.isfinite(args.open_deadline):
         parser.error("登录等待期限必须是有限数。")
-    print(json.dumps(read_stage(open_deadline=args.open_deadline), ensure_ascii=False))
+    return args.open_deadline
+
+
+def main() -> None:
+    print(json.dumps(read_stage(open_deadline=parse_open_deadline()), ensure_ascii=False))
 
 
 if __name__ == "__main__":

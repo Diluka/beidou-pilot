@@ -1,8 +1,8 @@
 """Current-character and atomic mailbox boundaries for Web quick actions."""
 
+from collections.abc import Callable
 import os
 from pathlib import Path
-import sys
 import tempfile
 import time
 from typing import Literal, Mapping
@@ -104,7 +104,7 @@ def require_receiver(state: BridgeSnapshot, character_id: int) -> BridgeScript:
 
 
 def check_receiver(
-    state: BridgeSnapshot, final: BridgeSnapshot, receiver: BridgeScript, character_id: int, map_id: int | None,
+    state: BridgeSnapshot, final: BridgeSnapshot, session_id: str, character_id: int, map_id: int | None,
 ) -> BridgeScript:
     current = require_receiver(final, character_id)
     if final["instance_id"] != state["instance_id"] or final["run_id"] != state["run_id"]:
@@ -117,11 +117,11 @@ def check_receiver(
         or final["scene_generation"] != state["scene_generation"]
     ):
         raise ClientError("map_changed", "当前地图已变化或尚未就绪，未提交指令。")
-    if current["id"] != receiver["id"]:
+    if current["id"] != session_id:
         # 两次采样间发生交接仍绑定原会话，只有明确继承该前驱的新主控能接收。
         previous = next((s for s in reversed(final["scripts"]) if s is not current and is_agent_manager(s)), None)
         if (
-            current["status"] != "running" or not previous or previous["id"] != receiver["id"]
+            current["status"] != "running" or not previous or previous["id"] != session_id
             or not _retains_inbox(previous, character_id)
         ):
             raise ClientError("input_busy", "机器人会话已变化，未提交指令。")
@@ -134,22 +134,33 @@ def queued(request_id: str) -> JsonObject:
 
 
 def publish_quick_command(
-    queue: Path, kind: Literal["supply", "revive", "stop", "move", "combat", "hunt"], request_id: str,
-    created_ms: int, session_id: str,
-    character_id: int, *, move_kind: str | None = None, target: str | None = None,
+    queue: Path,
+    kind: Literal["supply", "revive", "stop", "move", "combat", "hunt", "follow", "status", "kpq"],
+    request_id: str,
+    created_ms: int,
+    session_id: str,
+    character_id: int,
+    *,
+    move_kind: str | None = None,
+    target: str | None = None,
+    ttl: int = 300,
+    progress: Callable[[JsonObject], None] | None = None,
     extra: Mapping[str, str | int | float] | None = None,
 ) -> None:
     if not (queue / "done").is_dir() or not (queue / "rejected").is_dir():
         raise ClientError("mailbox_missing", "机器人邮箱不可用，未执行操作。")
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=queue, prefix=".quick-", delete=False) as file:
         temporary = Path(file.name)
-        ttl = 15 if kind == "revive" else 300
+        if kind == "revive":
+            ttl = 15
         file.write(
-            f"id={request_id}\nkind={kind}\nttl={ttl}\nsource=cli\ncreated_ms={created_ms}\n"
+            f"id={request_id}\nkind={kind}\nttl={ttl}\nsource=web\ncreated_ms={created_ms}\n"
             f"session_id={session_id}\ncharacter_id={character_id}\n"
         )
         if move_kind is not None:
-            file.write(f"move_kind={move_kind}\ntarget={target}\n")
+            file.write(f"move_kind={move_kind}\n")
+        if target is not None:
+            file.write(f"target={target}\n")
         for key, value in (extra or {}).items():
             if value is not None:
                 file.write(f"{key}={value}\n")
@@ -163,8 +174,8 @@ def publish_quick_command(
                     os.link(temporary, queue / f"slot{slot}.cmd")
                 except FileExistsError:
                     continue
-                if kind in ("move", "combat", "hunt"):
-                    print(f"BEIDOU_REQUEST_ID={request_id}", file=sys.stderr, flush=True)
+                if progress and kind in ("move", "combat", "hunt"):
+                    progress({"requestId": request_id})
                 return
         raise ClientError("mailbox_full", "机器人邮箱已满，未执行操作。")
     finally:
