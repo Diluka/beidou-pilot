@@ -140,7 +140,7 @@ local function setup_jump(state, miss)
         state.sign = finite(contract.sign) and contract.sign
             or (edge.destination > edge.x and 1 or -1)
         state.runup_start = runup_start(state)
-        state.before = contract.window_before
+        state.trigger = -contract.window_before
         if contract.closed_step then
             state.mode = "stair"
         elseif not contract.carry and not contract.wall_x and edge.rise > 0 and state.motion and state.motion.jump
@@ -149,13 +149,22 @@ local function setup_jump(state, miss)
             local time = math.sqrt(state.motion.jump / 1000) + math.sqrt((state.motion.jump - edge.rise) / 1000)
             local travel = contract.min_speed * (time - 0.03)
             local distance = (edge.destination - contract.launch_x) * state.sign
-            if distance + 4 <= travel and travel <= distance + contract.target.right - contract.target.left - 16 then
+            local back = contract.launch_x - state.sign * contract.window_before
+            local front = contract.launch_x + state.sign * contract.window_after
+            local target = state.graph.platforms[edge.to]
+            if distance + 4 <= travel and travel <= distance + target.right - target.left - 16
+                and terrain.flat_strip(state.graph.platforms[edge.from], back, front)
+                and terrain.flat_strip(target, target.left, target.right) then
                 state.mode = "short"
             end
         end
-        if miss and miss.travel and state.mode == "runup" and not contract.carry then
-            local ideal = edge.destination - miss.travel
-            state.before = math.max(0, math.min(contract.window_before, (contract.launch_x - ideal) * state.sign))
+        if miss and state.mode == "runup" and not contract.carry then
+            -- 只在许可窗内修正。跳短时晚起，过远时早起；未证实离地不拿横移估计弹道。
+            local prior = (miss.x - contract.launch_x) * state.sign
+            local ideal = miss.travel and (edge.destination - miss.travel - contract.launch_x) * state.sign
+            local step = contract.model_speed * 0.03
+            if not ideal or math.abs(ideal - prior) < 1 then ideal = prior < 0 and 0 or -contract.window_before end
+            state.trigger = math.max(-contract.window_before, math.min(contract.window_after, ideal, prior + step))
         end
         return
     end
@@ -265,13 +274,13 @@ local function step_jump(state, now, character, player)
         local relative = (u.x - contract.launch_x) * state.sign
         if relative > contract.window_after then return fail(state, player, "launch_overshoot") end
         -- 斜坡上的世界水平速度只是切速的投影。仅深落合同要求核实整个平地速度区间。
-        if relative >= -state.before and u.ready and u.vx * state.sign > 0 then
+        if relative >= state.trigger and u.ready and u.vx * state.sign > 0 then
             if contract.carry and (u.vx * state.sign < contract.min_speed or u.vx * state.sign > contract.model_speed) then
                 return fail(state, player, "runup_unavailable")
             end
             _, reason = jump.launch(state, u, player, now, state.sign, edge.destination,
                 contract.carry and "carry" or "runup", contract.target.y)
-        elseif relative >= 0 then
+        elseif relative >= math.max(0, state.trigger) then
             return fail(state, player, "runup_aborted")
         elseif not player.move(contract.direction) then
             return fail(state, player, "move_rejected")

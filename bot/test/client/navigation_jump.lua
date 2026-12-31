@@ -1,9 +1,10 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local map = dofile(BOT_ROOT .. "/test/fixtures/map_10000.lua")
 
-local function move(x, y, target_x, target_y)
+local function move(x, y, target_x, target_y, scene)
     local c = Client.new()
-    c.world.map_id, c.terrain.navigation = map.map_id, map.navigation
+    scene = scene or map
+    c.world.map_id, c.terrain.navigation = scene.map_id, scene.navigation
     c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "目标", x = target_x, y = target_y } }
     local a, p = c.character, c.character.physics
     a.movement = { max_speed = 125, max_jump_height = 77.00625 }
@@ -76,7 +77,7 @@ for _, retry in ipairs({ false, true }) do
 end
 
 -- 4→10 是普通横跳。跨过 1344..1356 的缺口时可反推制动，但不能因没有脚下投影就撤掉方向。
-do
+for _, retry in ipairs({ false, true }) do
     local c, path = move(1236, 365, 1375, 485)
     assert(c:expect("move").keys[1] == "right")
     -- 助跑中必须持续观测到行走，不能用瞬移到起跳窗的单拍替代。
@@ -86,9 +87,66 @@ do
     sample(c, 1336, 365, 125, 0, true)
     c:dispatch(c:expect("jump"))
     sample(c, 1340, 348, 125, -495, false)
+    if retry then
+        -- 故障注入：被挡落回原台。下次经过原起点不能照样起跳，也不能走出许可窗。
+        c:advance(420)
+        sample(c, 1340, 365, 0, 0, true)
+        assert(c.held[1] == "left")
+        sample(c, 1248, 365, 0, 0, true)
+        c:advance(200)
+        sample(c, 1316, 365, 125, 0, true)
+        sample(c, 1326, 365, 125, 0, true)
+        sample(c, 1336, 365, 125, 0, true)
+        assert(c:count("jump") == 1 and c.held[1] == "right")
+        sample(c, 1339.75, 365, 125, 0, true)
+        c:dispatch(c:expect("jump", 2))
+    end
     sample(c, 1348, 319, 125, -360, false)
     assert((c.held[1] == "left" or c.held[1] == "right") and not c:read(path))
     sample(c, 1375, 485, 0, 0, true)
     assert(c:wait(function() return c:read(path) end) == "ok\n")
+    assert(c:count("jump") == (retry and 2 or 1) and #c.held == 0)
+end
+
+-- 射手村 P19→18 实测首跳 x4696.095→4644.25。另注入一次撞墙，核实改用贴墙持向。
+local village = dofile(BOT_ROOT .. "/test/fixtures/map_100000000.lua")
+do
+    -- 同一条路线 P15→20 的实测起落点。无须退回百像素外助跑。
+    local c, path = move(4301.435, 124, 4333, 64, village)
+    c:advance(320)
+    sample(c, 4301.435, 124, 0, 0, true)
+    sample(c, 4301.435, 124, 0, 0, true)
+    c:dispatch(c:expect("jump"))
+    assert(c.held[1] == "right")
+    sample(c, 4304.435, 107.25, 100, -495, false)
+    assert(#c.held == 0)
+    sample(c, 4316, 62, 94, -255, false)
+    assert(c.held[1] == "left")
+    sample(c, 4333, 64, 0, 0, true, 63)
+    assert(c:wait(function() return c:read(path) end) == "ok\n")
     assert(c:count("jump") == 1 and #c.held == 0)
+end
+
+for _, retry in ipairs({ false, true }) do
+    local c, path = move(4713, 424, 4644, 364, village)
+    c.character.physics.support_foothold_id = 81
+    assert(c:expect("move").keys[1] == "left")
+    sample(c, 4703.595, 424, -125, 0, true)
+    sample(c, 4696.095, 424, -125, 0, true)
+    c:dispatch(c:expect("jump"))
+    sample(c, 4692.345, 407.25, -125, -495, false)
+    assert(#c.held == 0)
+    c:advance(350)
+    if retry then
+        sample(c, 4673, 424, 0, 0, true)
+        assert(c:count("jump") == 1, "首次碰地不能直接重跳")
+        sample(c, 4673, 424, 0, 0, true)
+        c:dispatch(c:expect("jump", 2))
+        sample(c, 4673, 407.25, 0, -495, false)
+        assert(c.held[1] == "left")
+        c:advance(350)
+    end
+    sample(c, 4644.25, 364, 0, 0, true, 363)
+    assert(c:wait(function() return c:read(path) end) == "ok\n")
+    assert(c:count("jump") == (retry and 2 or 1) and #c.held == 0)
 end

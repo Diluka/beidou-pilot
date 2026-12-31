@@ -25,4 +25,21 @@ assert(state.runup_start == contract.start_x + 12, "offset should move the runup
 state = edges.new(edge, graph, {x = 4205, y = 124, on_ground = true}, 0, {offset = 1000})
 assert(state.runup_start <= contract.corridor_right - 8, "offset must stay inside the corridor")
 
+-- 射手村的水平起跳区允许静止方向跳。上坡时地面速度投影不同，不能照用平地横移估计。
+local motion = {speed = 125, jump = 77.00625}
+local hop = assert(terrain.plan(graph, 15, 20, {speed = motion.speed, max_jump_height = motion.jump}))[1]
+assert(edges.new(hop, graph, {}, 0, {motion = motion}).mode == "short")
+local nav = dofile("bot/test/fixtures/synthetic.lua").navigation
+nav.terrain_left, nav.terrain_right, nav.ropes, nav.walls = -10, 400, {}, {}
+for k in pairs(nav.candidates) do nav.candidates[k] = {} end
+nav.platforms = {
+    {index = 1, left = 0, right = 200, open_left = true, open_right = true, segments = {0, 200, 150, 0}},
+    {index = 2, left = 238, right = 360, open_left = true, open_right = true, segments = {238, 360, -6, -6}},
+}
+local slope = assert(terrain.build(nav))
+motion.speed = 175
+local uphill = assert(terrain.plan(slope, 1, 2, {speed = motion.speed, max_jump_height = motion.jump}))[1]
+assert(uphill.x == 192 and uphill.destination == 246)
+assert(edges.new(uphill, slope, {}, 0, {motion = motion}).mode == "runup")
+
 print("movement M2 edge tests passed")

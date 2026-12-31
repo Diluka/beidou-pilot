@@ -1,4 +1,6 @@
 -- 0 到克鲁特，1..6 按机关判定顺序站位，9 到已开启的门。只控制本人。
+local jump = require("lib.movement.jump")
+local terrain = require("lib.terrain")
 local M = {}
 
 -- 9020001 逐人计数，矩形右边和下边不含端点。木桶只认桶面上下 2 像素。
@@ -93,8 +95,6 @@ local function rope(c, p, s, t, goal)
     end
 end
 
-local jump = require("lib.movement.jump")
-
 local function stand(ctx, s, t, goal, third)
     local c, p = ctx.game.character, ctx.game.player
     local function trace(event, aim)
@@ -117,6 +117,8 @@ local function stand(ctx, s, t, goal, third)
             )
         )
     end
+    -- 精确站位不能靠显示坐标判断是否踩中机关。
+    s.precise = true
     local u, _, landed = jump.observe(s, c, p, t, trace)
     if not u then return end
     local x, y = u.x, math.floor(u.y + 0.5)
@@ -130,7 +132,9 @@ local function stand(ctx, s, t, goal, third)
     end
     local function stair(edge, side)
         local miss = s.miss and s.miss.aim == edge and s.miss
-        jump.stair(s, u, p, t, edge, side, 28, miss)
+        local motion = c.movement or {}
+        local lead = terrain.stair_lead(motion.max_speed or 125, motion.max_jump_height or 77.00625, 60)
+        jump.stair(s, u, p, t, edge, side, lead, miss)
     end
     local exit = goal == 0 or goal == 9
     if exit and x >= (third and 1170 or 1115) and y <= -75 then

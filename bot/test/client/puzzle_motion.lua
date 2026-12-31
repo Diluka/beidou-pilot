@@ -22,6 +22,8 @@ local function sample(id, x, y, vx, vy, support, display_y, display_x)
 end
 
 -- 贴墙跳请求未见离地：重复同一更新不重发，收到新观察后退出起跳区重新助跑。
+c:advance(500)
+assert(c:count("jump") == before and #c.held == 0, "仅有速度、缺物理脚点，不能凭显示高度起跳")
 sample(1, 957, 465, 0, 0, 30)
 c:advance(600)
 sample(2, 957, 465, 0, 0, 30)

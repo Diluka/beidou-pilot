@@ -733,7 +733,7 @@ local function m2_edge_step(state, env, world, character, graph, edge)
     local jump = edge.kind == "jumpup" or edge.kind == "horizontal_jump"
     if attempts <= (jump and 2 or #EDGE_RETRY_OFFSETS) then
         state.edge_attempts = attempts
-        state.edge_offset = not jump and EDGE_RETRY_OFFSETS[attempts] or 0
+        state.edge_offset = EDGE_RETRY_OFFSETS[attempts]
         -- 反馈仅属于本次计划的当前边，换图、改道或落到其他平台均随边状态丢弃。
         local miss = holder.ml.miss
         state.edge_state = miss and {miss = miss} or nil

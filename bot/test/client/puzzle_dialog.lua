@@ -11,6 +11,12 @@ local function draw()
         c.scene.party_events.clear = false
         c:enter(map, 1186, -75)
     end
+    local pose = c.character.physics
+    pose.x, pose.y, pose.on_ground = 1186, -75, true
+    for i = 1, 3 do
+        pose.update_id = i
+        c:advance(60)
+    end
     local talk = c:expect("npc_talk", 2)
     assert(talk.npc_id == 9020001)
     c:dispatch(talk)
