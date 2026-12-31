@@ -17,8 +17,8 @@ end
 local character = {id = 37, job = 0, level = 1}
 
 local function invalid(expected)
-    local memory, reason = profession.new(root, character)
-    assert(not memory and reason == expected, tostring(reason))
+    local job, reason = profession.due(profession.new(root, character), character)
+    assert(not job and reason == expected, tostring(reason))
 end
 assert(not assert(profession.new(root, character)).template)
 configure("")

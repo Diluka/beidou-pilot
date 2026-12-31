@@ -256,7 +256,7 @@ flows:
       - {id: bound, kind: action, name: 新工作台出现在所选分区, summary: 不注册账号、不建角、不登录。实际角色在入图时核对。}
       - {id: edit, kind: action, name: 选择工作台，核对或调整托管设置, summary: 新建角色不默认授权任何托管模块。, notes: 仅狩猎只开狩猎、恢复药和增益技能。自动练级另开补货、成长、复活、返程、避险和统计。全权托管包括装备买卖、购宠和点券消费，不逐笔询问。扩格还需开启消费游戏点券。}
       - {id: save, kind: decision, name: 本工作台的设置保存成功了吗？, summary: 仅自动分配技能点或转职需要目标。保存只改该角色的托管设置，不改账号绑定。, concept: companion-bot.permissions}
-      - {id: failed, kind: outcome, name: 显示失败原因，重新核对设置, summary: 邮箱准备失败时保留原配置，不发布新权限。}
+      - {id: failed, kind: outcome, name: 显示失败原因，重新核对设置, summary: 存档版本已变化时拒绝旧草稿，刷新后重新核对角色和权限。}
       - {id: confirm, kind: decision, name: 当前主控确认了本次保存吗？, summary: 心跳须匹配工作台、保存批次与实际设置，切回相同组合也不能沿用旧回报。}
       - {id: pending, kind: outcome, name: 已保存，等待主控确认, summary: 离线可稍后启动，运行中等待新回报。不能凭保存成功判断已切换。}
       - {id: active, kind: outcome, name: 确认当前生效的托管范围, summary: 根据攻击读数区分设置关闭、角色条件不足和客户端暂不支持。}

@@ -10,11 +10,12 @@ local M = {}
 
 function M.start(ctx, world)
     local root = ctx.state.bot_root
-    local plan, reason = profession.new(root, world.character)
-    if not plan then return nil, reason end
+    local plan = profession.new(root, world.character)
     plan.path = root .. "/growth-advance.receipt.lua"
     local previous, err = receipt.load(plan.path)
-    if err then return nil, err end
+    -- 成长模块故障时保留收据并阻止新动作，不要把常驻主控拖进反复重启。
+    plan.receipt_error = plan.receipt_error or err
+    if plan.receipt_error then return plan end
     plan.previous = previous
     if previous then
         local rejected = config.read(root .. "/advance.rejected")
@@ -82,6 +83,10 @@ function M.step(ctx, state, world)
     profession.refresh(plan)
     local report = {target_job = plan.target_job, job = actor and actor.job, level = actor and actor.level}
     ctx.state.profession_report = report
+    if plan.receipt_error then
+        report.status, report.reason = "fault", plan.receipt_error
+        return false
+    end
     if plan.previous then
         local previous = plan.previous
         local observed = world.ready and actor and actor.id == previous.character_id

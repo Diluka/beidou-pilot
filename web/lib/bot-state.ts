@@ -117,7 +117,6 @@ export async function managementSettings(role: WorkbenchRole, save?: unknown) {
   if (save === undefined) return workbenchConfig("show", directory);
   const release = await acquireLifecycleLock(directory);
   try {
-    await prepareDirectories(directory);
     return await workbenchConfig("save", directory, save);
   } finally {
     await release();

@@ -61,7 +61,11 @@ class _Loader(yaml.SafeLoader):
             key = self.construct_object(key_node, deep=deep)
             if not isinstance(key, str) or key in mapping:
                 raise ValueError("config.yml 的键必须为不重复的文本。")
-            mapping[key] = self.construct_object(value_node, deep=deep)
+            value = self.construct_object(value_node, deep=deep)
+            # YAML 1.1 会把 0123 当作八进制 83，不能因此选到同一账号下的另一个角色。
+            if type(value) is int and str(value) != value_node.value:
+                raise ValueError("编号必须使用不带前导零的十进制整数。")
+            mapping[key] = value
         return mapping
 
 
@@ -110,7 +114,7 @@ def load(directory: Path) -> Config:
             data = yaml.load(stream, Loader=_Loader)
     except (yaml.YAMLError, UnicodeError, RecursionError, ValueError, OverflowError):
         # 解析器的原始错误可能包含账号或密码所在的整行。
-        raise ValueError("config.yml 无法解析，请检查 YAML 格式、字段类型和重复键。") from None
+        raise ValueError("config.yml 无法解析，请检查 YAML 格式、重复键和十进制编号（不带前导零）。") from None
     return replace(validate(data), generation=generation)
 
 
@@ -155,8 +159,10 @@ def _command(command: str, directory: Path, *args: str):
         return config.account.fields(snapshot=True)
     if command == "save":
         request = json.load(sys.stdin)
-        if not isinstance(request, dict) or request.keys() != {"enabled", "targetJob"}:
-            raise ValueError("请完整提交托管模块和目标职业。")
+        if not isinstance(request, dict) or request.keys() != {"enabled", "targetJob", "revision"}:
+            raise ValueError("请完整提交托管模块、目标职业和原设置版本。")
+        if request["revision"] != config.public()["revision"]:
+            raise ValueError("工作台配置已变化，请刷新后重新核对角色和托管授权。")
         config = validate({"account": config.account.fields(), "bot": {
             "management": request["enabled"], "target_job": request["targetJob"],
         }})

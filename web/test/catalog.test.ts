@@ -88,7 +88,8 @@ test("更改托管不影响在线和离线档案，同名同 CID 的重建工作
   const detail = async () => (await queryCatalog({ ...dev, name: "alpha" })).items[0];
   await collectCatalog(root, "dev", [a.role], read);
   const before = await detail();
-  await managementSettings(a.role, { enabled: ["hunt"], targetJob: null });
+  const initial = await managementSettings(a.role);
+  const saved = await managementSettings(a.role, { ...initial, enabled: ["hunt"] });
   assert.deepEqual(await detail(), before);
   a.publish({ level: 43 });
   await collectCatalog(root, "dev", [a.role], async () => assert.fail("同一角色不应丢失已采集的详情"));
@@ -99,7 +100,7 @@ test("更改托管不影响在线和离线档案，同名同 CID 的重建工作
   await collectCatalog(root, "dev", [a.stopped], missing);
   const history = await detail();
   rmSync(path.join(a.directory, "runtime/default/host.json"));
-  await managementSettings(a.role, { enabled: [], targetJob: null });
+  await managementSettings(a.role, { ...saved, enabled: [] });
   assert.deepEqual(await detail(), history);
   await collectCatalog(root, "dev", [a.stopped], missing);
   assert.deepEqual(await detail(), history);

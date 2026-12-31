@@ -107,6 +107,17 @@ class GuiAccountContainerTest(unittest.TestCase):
                 else:
                     self.assertEqual(0o700, root.joinpath('bot/maps').stat().st_mode & 0o777)
 
+    def test_missing_permission_publisher_stops_the_gui_even_if_other_workers_are_alive(self):
+        script = (Path(__file__).resolve().parents[2] / 'docker/gui/bootstrap.sh').read_text()
+        checks = script.split('while true; do', 1)[1].split('  sleep 0.2', 1)[0]
+        fixture = '''set -e
+game_pid=$$ xvfb_pid=$$ wm_pid=$$ quest_supervisor_pid=$$ supply_supervisor_pid=$$
+true & management_pid=$!
+wait "$management_pid"
+'''
+        result = subprocess.run(['bash', '-c', fixture + checks], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+
     def test_compose_passes_explicit_mode_and_allows_missing_label(self):
         compose = (Path(__file__).resolve().parents[2] / 'docker/compose.yaml').read_text()
         self.assertIn('MAPLE_LOGIN_MODE: ${MAPLE_LOGIN_MODE:-character}', compose)

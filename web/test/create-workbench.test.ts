@@ -77,7 +77,8 @@ test("托管只改授权和目标，按心跳顺序回显，非法输入不改�
   const { post, directory } = fixture(t);
   assert.equal((await post(binding)).status, 201);
   const file = path.join(directory, "config.yml");
-  const result = await managementSettings(role, { enabled: ["sp", "hunt"], targetJob: 112 });
+  const { revision } = await managementSettings(role);
+  const result = await managementSettings(role, { enabled: ["sp", "hunt"], targetJob: 112, revision });
   assert.deepEqual(result, await managementSettings(role));
   assert.deepEqual(Object.keys(result).sort(), ["enabled", "revision", "targetJob"]);
   assert.match(result.revision, /^hunt,sp:112:[0-9a-f]{16}$/);
@@ -89,11 +90,36 @@ test("托管只改授权和目标，按心跳顺序回显，非法输入不改�
   const before = readFileSync(file);
   for (const input of [{ enabled: ["sp"] }, { enabled: ["advance"] }, { enabled: ["hunt", "hunt"] },
     { enabled: ["unknown"] }, { enabled: [], account: {} }, { enabled: [], targetJob: 9 }]) {
-    await assert.rejects(managementSettings(role, { targetJob: null, ...input }), /托管|模块|职业|target_job/);
+    await assert.rejects(managementSettings(role, { targetJob: null, revision: result.revision, ...input }), /托管|模块|职业|target_job/);
     assert.deepEqual(readFileSync(file), before);
   }
   writeFileSync(file, "account: [private-text");
   await assert.rejects(managementSettings(role), error => !String(error).includes("private-text"));
+});
+
+test("未迁移工作台拒绝保存，不补建可触发旧授权的机器人邮箱", async t => {
+  const { directory } = fixture(t);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(path.join(directory, "account.json"), JSON.stringify({ username: "legacy", character_id: 42 }), { mode: 0o600 });
+  await assert.rejects(managementSettings(role, { enabled: ["cash"], targetJob: null, revision: ":0:1234567890abcdef" }));
+  for (const child of ["bot", "scripts", "config.yml"]) assert.equal(existsSync(path.join(directory, child)), false);
+});
+
+test("同名工作台换绑后拒绝旧草稿和无版本的授权，重新读取后才允许保存", async t => {
+  const { post, directory } = fixture(t);
+  assert.equal((await post(binding)).status, 201);
+  const draft = await managementSettings(role);
+  const file = path.join(directory, "config.yml");
+  writeFileSync(file, "account: {username: other, character_id: 43}\n");
+  const before = readFileSync(file);
+  await assert.rejects(managementSettings(role, { ...draft, enabled: ["cash"] }), /刷新/);
+  await assert.rejects(managementSettings(role, { enabled: ["cash"], targetJob: null }));
+  assert.deepEqual(readFileSync(file), before);
+  const current = await managementSettings(role);
+  assert.deepEqual(current.enabled, []);
+  const saved = await managementSettings(role, { ...current, enabled: ["hunt"] });
+  assert.deepEqual(saved.enabled, ["hunt"]);
+  assert.deepEqual(config(directory), { account: { username: "other", character_id: 43 }, bot: { management: ["hunt"] } });
 });
 
 test("未登录、跨源、超长和不合法的绑定不写盘，错误不回显凭据", async t => {

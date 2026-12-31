@@ -362,7 +362,7 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertIn('BEIDOU_QUEST_ROOT="$BEIDOU_QUEST_ROOT"', entrypoint)
         self.assertIn("python3 -m beidou_pilot.quest_supervisor", bootstrap)
         self.assertIn("python3 -m beidou_pilot.supply_supervisor", bootstrap)
-        self.assertIn('kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid" "$supply_supervisor_pid"', bootstrap)
+        self.assertIn('kill -0 "$quest_supervisor_pid"\n', bootstrap)
 
 
 if __name__ == "__main__":

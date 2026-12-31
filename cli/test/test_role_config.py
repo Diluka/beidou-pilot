@@ -42,15 +42,17 @@ class RoleConfigTests(unittest.TestCase):
         self.assertEqual(created["enabled"], [])
         self.assertNotIn("username", created)
         self.invoke("create", data={"username": "replacement"}, expected=2)
-        settings = {"enabled": ["party", "advance"], "targetJob": 112}
+        settings = {"enabled": ["party", "advance"], "targetJob": 112, "revision": created["revision"]}
         saved = self.invoke("save", data=settings)
         self.assertEqual(saved["enabled"], ["advance", "party"])
         self.assertEqual(saved, self.invoke("show"))
         self.assertEqual(self.invoke("snapshot"), self.account)
         self.assertEqual(self.invoke("bindings", self.role / "missing"), [123, None])
         previous = self.file.read_bytes()
-        self.invoke("save", data={"enabled": ["sp"], "targetJob": None}, expected=2)
+        self.invoke("save", data={"enabled": ["sp"], "targetJob": None, "revision": saved["revision"]}, expected=2)
+        self.invoke("save", data=settings, expected=2)
         self.assertEqual(self.file.read_bytes(), previous)
+        settings["revision"] = saved["revision"]
         self.assertNotEqual(self.invoke("save", data=settings)["revision"], saved["revision"])
         self.assertEqual(list(self.role.iterdir()), [self.file])
 
@@ -74,12 +76,14 @@ class RoleConfigTests(unittest.TestCase):
         for fields in (
             "extra: true", "account: {}", "bot: {extra: true}", "bot: {management: [hunt, hunt]}",
             "bot: {management: [unknown]}", "bot: {management: [advance]}", "bot: {target_job: true}",
-            "bot: {management: [], management: [cash]}", "bot: {management: hunt}",
+            "bot: {management: [], management: [cash]}", "bot: {management: hunt}", "bot: {target_job: 0160}",
         ):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 self.file.write_text("account: {username: test}\n" + fields)
                 self.file.chmod(0o600)
                 wc.load(self.role)
+        self.file.write_text('account: {username: test, character_id: 0123}')
+        self.invoke("snapshot", expected=2)
         self.file.write_text('account: {username: test, password: "secret: #Example"')
         self.invoke("show", expected=2)
 
@@ -95,11 +99,11 @@ class RoleConfigTests(unittest.TestCase):
             wc.load(self.role)
 
     def test_authorization_projection_follows_saved_settings_and_revokes_on_error(self):
-        self.invoke("create", data=self.account)
+        created = self.invoke("create", data=self.account)
         project(self.role, self.account)
         with self.assertRaises(ClientError):
             require_management(self.bot, "party")
-        saved = self.invoke("save", data={"enabled": ["party", "sp"], "targetJob": 112})
+        saved = self.invoke("save", data={"enabled": ["party", "sp"], "targetJob": 112, "revision": created["revision"]})
         project(self.role, self.account)
         require_management(self.bot, "party", "sp")
         lines = self.state.read_text().splitlines()

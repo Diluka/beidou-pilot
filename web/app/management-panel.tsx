@@ -8,7 +8,7 @@ import { combatReason, type MoveTargets } from "@/lib/quick-actions";
 async function requestSettings(endpoint: string, draft?: Management): Promise<Management> {
   const response = await fetch(`${endpoint}/management`, draft ? {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ enabled: draft.enabled, targetJob: draft.targetJob }),
+    body: JSON.stringify({ enabled: draft.enabled, targetJob: draft.targetJob, revision: draft.revision }),
   } : { cache: "no-store" });
   const body = await response.json();
   if (!response.ok || !body.ok) throw new Error(body.error?.message || "无法读取托管设置。");
@@ -67,7 +67,12 @@ export default function ManagementPanel({ endpoint, running, bot, targets }: {
       {current && !applied && <span>上次主控回报：{presetName(current.split(":")[0].split(","))}</span>}
       {dirty && <span>有未保存的修改</span>}
     </summary>
-    {error && <p role="alert" className="error-banner">{error} {!saved && <button onClick={() => { setError(""); setReload(reload + 1); }}>重试</button>}</p>}
+    {error && <p role="alert" className="error-banner">{error} <button onClick={() => {
+      setSaved(null);
+      setDraft(null);
+      setError("");
+      setReload(reload + 1);
+    }}>{saved ? "放弃草稿并刷新" : "重试"}</button></p>}
     {draft && saved && <fieldset disabled={saving}>
       <div className="management-row">
         {Object.entries(presets).map(([label, enabled]) => <button key={label} aria-pressed={preset === label}

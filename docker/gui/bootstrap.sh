@@ -84,7 +84,12 @@ while true; do
     wait "$game_pid"
     exit 0
   fi
-  kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid" "$supply_supervisor_pid" "$management_pid"
+  # 对多个 PID 一起执行 kill -0，任一存活就可能返回成功。授权同步停止时不能继续使用旧授权。
+  kill -0 "$management_pid"
+  kill -0 "$quest_supervisor_pid"
+  kill -0 "$supply_supervisor_pid"
+  kill -0 "$xvfb_pid"
+  kill -0 "$wm_pid"
   if [ -n "${routes_pid:-}" ]; then kill -0 "$routes_pid"; fi
   sleep 0.2
 done
