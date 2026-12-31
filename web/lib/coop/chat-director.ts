@@ -185,7 +185,7 @@ export class ChatDirector {
         if (message.kind === "sent") {
           duplicate.source = source;
           duplicate.outgoing = true;
-          this.log.observe(message, duplicate);
+          this.log.observe(message, duplicate, now);
         }
         const turn = conversation.turn;
         if (trigger && turn?.focus === duplicate && !turn.request) turn.cast.set(actor.name, message);
@@ -195,7 +195,7 @@ export class ChatDirector {
     conversation.last = now;
     const utterance = { seq: ++this.sequence, sender, text, source, time,
       outgoing: message.kind === "sent" || this.bots.has(sender), listeners: new Set([actor.characterId]) };
-    if (message.kind === "sent") this.log.observe(message, utterance);
+    if (message.kind === "sent") this.log.observe(message, utterance, now);
     conversation.history.push(utterance);
     if (conversation.history.length > historyLimit) conversation.history.shift();
     if (!trigger) return;
@@ -290,7 +290,7 @@ export class ChatDirector {
   }
 
   poll(now: number) {
-    const { actors, messages } = this.mailbox.poll(now);
+    const { actors, messages } = this.mailbox.poll(now, (bot, id, issue, slot) => this.log.discard(bot, id, issue, slot, now));
     // Remember speakers through a missed heartbeat or disconnect so a delayed echo cannot start a conversation.
     for (const actor of actors) this.bots.set(actor.name, now + 30_000);
     for (const [name, expiry] of this.bots) if (expiry <= now) this.bots.delete(name);
@@ -313,14 +313,14 @@ export class ChatDirector {
         const line = turn.lines.shift()!;
         if (!turn.lines.length) delete conversation.turn;
         const message = turn.cast.get(line.actor)!;
-        if (!this.mailbox.reply(message, line.text, now)) {
-          line.call.state = "failed";
+        const result = this.mailbox.reply(message, line.text, now);
+        this.log.dispatch(turn.round!, line.call, message, now, result);
+        if (result !== "web_submitted") {
           cancel(turn, "无法投递到原会话，停止剩余发言");
           turn.round!.status = "failed";
           delete conversation.turn;
           continue;
         }
-        this.log.submitted(turn.round!, line.call, message, now);
         turn.next = now + 1500;
       }
     }

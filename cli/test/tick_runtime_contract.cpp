@@ -3066,6 +3066,7 @@ void ChatSessions() {
     Check(native.metadata[0].source == "script" && native.metadata[0].replyTo.empty()
               && native.metadata[1].source == "script" && native.metadata[1].replyTo.empty()
               && native.metadata[2].source == "director" && native.metadata[2].replyTo == "chat_123"
+              && native.metadata[2].scriptId == "sender" && native.metadata[3].scriptId.empty()
               && native.metadata[3].source == std::string(32, 'Z') && native.metadata[3].replyTo.size() == 128
               && native.metadata[4].source == "script" && native.metadata[4].replyTo.empty(),
           "metadata belongs to individual calls even with identical text");
@@ -3086,7 +3087,7 @@ void ChatSessions() {
         end
         assert(chat.whisper(string.rep("x", 65), "hi") == false)
         assert(chat.whisper("user") == false and chat.party("hi", "extra") == false)
-        for _, meta in ipairs({false, {unknown=1}, {source=""}, {source=42}, {source="a b"},
+        for _, meta in ipairs({false, {unknown=1}, {script_id="aabb"}, {source=""}, {source=42}, {source="a b"},
                               {source=string.rep("x",33)}, {reply_to=""}, {reply_to=42}, {reply_to="a\0b"},
                               {reply_to="中文"}, {reply_to="a:b"}, {reply_to=string.rep("x",129)}}) do
             local ok, reason = chat.party("hi", meta)

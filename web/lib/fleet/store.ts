@@ -26,7 +26,7 @@ function identity(value: Record<string, unknown>): value is Record<string, unkno
 }
 
 // Use the actual file's mtime: a game tick can replace its directory entry while we are reading it.
-function read(file: string) {
+function read(file: string, maxBytes = Infinity) {
   let fd: number;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -37,6 +37,7 @@ function read(file: string) {
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) throw new Error(`不是普通文件：${file}`);
+    if (stat.size > maxBytes) throw new Error("文件超过读取上限");
     return { stamp: Math.floor(stat.mtimeMs), content: fs.readFileSync(fd, "utf8") };
   } finally {
     fs.closeSync(fd);
@@ -120,6 +121,26 @@ export class FleetStore {
       throw new Error("工作台分区或名称无效");
     }
     return path.join(this.workbenches, name, "bot");
+  }
+
+  // Detail only. Independent of the heartbeat: the actor may already have stopped.
+  chatTraces(bot: string) {
+    const files: { source: "lua" | "native"; content: string }[] = [];
+    let incomplete = false;
+    const folder = this.folder(bot);
+    for (const source of ["lua", "native"] as const) {
+      for (const suffix of [".1", ""]) {
+        try {
+          if (!regularDirectory(folder)) return { files, incomplete: true };
+          const file = read(path.join(folder, `director-${source}.log${suffix}`), 129 * 1024);
+          if (file) files.push({ source, content: file.content });
+        } catch {
+          // Losing one diagnostic segment must not interrupt the worker or hide the other source.
+          incomplete = true;
+        }
+      }
+    }
+    return { files, incomplete };
   }
 
   // Keep chat separate from coordination and action files. Never use a name supplied by a request.

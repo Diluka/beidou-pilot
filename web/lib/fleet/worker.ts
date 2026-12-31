@@ -40,7 +40,7 @@ function start() {
     });
     console.log(`[botfleet:${environment}] 协调器已启动`);
     if (chat) {
-      log = new ChatLog();
+      log = new ChatLog(store);
       stopChat = startChat(store, chat, log);
     }
     lastError = "";
