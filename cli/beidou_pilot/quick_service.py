@@ -28,6 +28,8 @@ _TRAVEL_TRANSIENT = {
 }
 _CAMERA_WAIT = 3.0
 _REWARD_CLOSE_WAIT = 1.5
+# 脚本中心刚打开或翻页后，焦点与布局可能晚几拍才稳定；只在派发点击前有限等待。
+_DIALOG_SETTLE = 5.0
 _UNCONFIRMED = {"script_center_not_confirmed", "script_center_publish_failed"}
 # 脚本中心的选项文字与客户端职业名不完全一致，例如 110 在此页显示为“勇士”。
 _JOB_MENU = {
@@ -247,6 +249,18 @@ class _Service:
                 if current["buttons"] != page["buttons"]:
                     raise ClientError("reward_layout_changed", "关窗按钮布局尚未稳定，未点击。")
             fields = ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines", "choices", "buttons")
+            if verify_result is None:
+                # 对话刚出现或翻页时，焦点和布局可能短暂未就绪。此时尚未派发点击，可等待到稳定再点。
+                until = time.monotonic() + _DIALOG_SETTLE
+                while (
+                    any(current.get(key) != page.get(key) for key in fields)
+                    or current.get("focused_talk_dialog_open") is not True
+                    or current.get("registered_talk_count") not in (0, 1)
+                ):
+                    if time.monotonic() >= until:
+                        break
+                    time.sleep(0.05)
+                    current = self.backend.read("dialog")
             if any(current.get(key) != page.get(key) for key in fields):
                 raise ClientError("dialog_changed", "点击前对话或布局发生变化。")
         # 原生观察优先取焦点 CUITalk；脚本中心可能不在普通对话登记表中。
