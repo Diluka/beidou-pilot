@@ -3,6 +3,7 @@ local yield = require("lib.combat.field_yield")
 local explore = require("lib.combat.explore")
 local focus = require("lib.combat.focus")
 local M = {}
+local ROPE_X, AXIS_MARGIN, CLIMB_SPEED = -437, 10, 100
 
 -- 中绳 x=-437。每行是观测范围、行走边界和起跳高度。3 从 8 下落，5 从 6 下落。
 local floors = {
@@ -21,7 +22,7 @@ M.floors = floors
 
 -- 原生挂绳先于横坐标归中。沿用通用移动的附着容差；本图最近的其他绳轴相距 100 像素。
 function M.on_middle(c)
-    return c.on_rope and math.abs(c.x + 437) <= 10
+    return c.on_rope and math.abs(c.x - ROPE_X) <= AXIS_MARGIN
 end
 
 function M.platform(v)
@@ -36,8 +37,7 @@ function M.collect_cost(peer, k, drop)
     local via = floors[k].via
     if via and M.platform(peer) == via then return math.abs(peer.x - drop.x) end
     local entry = floors[via or k]
-    local rope = -437
-    return math.abs(peer.x - rope) + math.abs(peer.y - entry.jump) + math.abs(drop.x - rope)
+    return math.abs(peer.x - ROPE_X) + math.abs(peer.y - entry.jump) + math.abs(drop.x - ROPE_X)
 end
 
 function M.start(ctx, f, k, drop)
@@ -239,7 +239,7 @@ end
 local TRANSFER = 2
 local function travel_time(y, floor)
     local jump = floor.via and floors[floor.via].jump or floor.jump
-    return 1 + math.abs(y - jump) / 100 + (floor.via and TRANSFER or 0)
+    return 1 + math.abs(y - jump) / CLIMB_SPEED + (floor.via and TRANSFER or 0)
 end
 
 -- 撤离时也用绳上的选择顺序。已让出的近台不能用来压低试探另一处的时间预算。
@@ -337,12 +337,35 @@ local function choose(ctx, f, q, result)
     if assist then return assist, "支援" end
     if #near < 2 then return best, "接战" end
     local c = ctx.game.character
-    local members = (q.is_leader or q.bot_leader) and q.members or q.crew
+    -- 刚领完题的两人可能与先行者相差整段绳路。只和同一出发窗口的队友错位；
+    -- 已在候选台附近的队友只计占用，不根据坐标断言对方打了哪只怪。
+    local members, occupied = {c.id}, {}
+    for _, id in ipairs(q.members) do
+        local peer = id ~= c.id and q.players[id]
+        if peer then
+            local k = M.platform(peer)
+            if k then
+                occupied[k] = (occupied[k] or 0) + 1
+            elseif math.abs(peer.x - ROPE_X) <= AXIS_MARGIN and math.abs(peer.y - c.y) <= TRANSFER * CLIMB_SPEED then
+                members[#members + 1] = id
+            end
+        end
+    end
+    local least, choices = math.huge, {}
+    for _, k in ipairs(near) do
+        local crowd = occupied[k] or 0
+        if crowd < least then least, choices, best = crowd, {}, k end
+        if crowd == least then
+            choices[#choices + 1] = k
+            if result.choices[k] < result.choices[best] then best = k end
+        end
+    end
+    if #choices == 1 or #members == 1 then return best, best == result.best and "接战" or "错开落点" end
     -- 各端领题和到绳时间不同，用游戏内共同身份而不是本地时钟作种。
     local seed = c.party.id + q.map
     f.turn = (f.turn or 0) + 1
-    local pick = explore.index(#near, c.id, members, seed, f.turn)
-    return near[pick], ("同档[%s] 种%d 轮%d"):format(table.concat(near, ","), seed, f.turn)
+    local pick = explore.index(#choices, c.id, members, seed, f.turn)
+    return choices[pick], ("同档[%s] 同批%d 种%d 轮%d"):format(table.concat(choices, ","), #members, seed, f.turn)
 end
 
 function M.route(ctx, f, q, need)

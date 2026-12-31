@@ -8,12 +8,13 @@ function M.city(opts)
     c:allow("move", "jump", "pickup", "party", "npc_talk", "npc_reply", "drop_item")
     c.character.id = opts.actor_id or c.character.id
     local peer = opts.peer_id or 33
-    local ids = { peer, c.character.id, 71 }
+    local leader = opts.leader_id or 71
+    local ids = { peer, c.character.id, leader }
     table.sort(ids)
-    c.character.party = { status = "joined", id = 19, generation = 2, leader_id = 71, member_ids = ids }
+    c.character.party = { status = "joined", id = 19, generation = 2, leader_id = leader, member_ids = ids }
     c.scene.players = {
         { character_id = peer, name = "队友", x = 20, y = 20 },
-        { character_id = 71, name = "队长", x = 545, y = 110 },
+        { character_id = leader, name = "队长", x = 545, y = 110 },
     }
     if opts.condition then c:write("agent-condition.tsv", opts.condition) end
     if opts.signed_in then

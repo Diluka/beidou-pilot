@@ -1,11 +1,24 @@
 local kpq = dofile(BOT_ROOT .. "/test/kpq_fixture.lua")
 
 -- 同一队两个队员从城内入场、各自领题。用原版中绳和左右起跳段核对实际方向，不读内部评分。
-local function climb(id, far, shortage, damage)
-    local c = kpq.enter({ actor_id = id, peer_id = 104 - id })
+local function climb(id, far, shortage, damage, earlier)
+    local c = kpq.enter({ actor_id = id, peer_id = 104 - id, leader_id = 52 })
     local a = c.character
     c.scene.players[1].x, c.scene.players[1].y = 320, 110
     kpq.page(c, "收集与战士首次转职所需最低等级相同数量的通行证。")
+    if earlier then
+        c.inbox = {
+            {
+                sender = "队长",
+                channel = "party",
+                text = "这局废都我来自动带队，大家按题收集证书。",
+                id = "leading",
+                created_ms = c.now,
+            },
+        }
+        c:advance(500)
+        assert(c:read("state.json"):find('"bot_leader":true'), c:read("state.json"))
+    end
     a.on_rope, a.on_ground, a.x, a.y, a.physics = true, false, -437, -240, nil
     local left = { object_id = 1, template_id = 9300001, active = true, x = -545, y = -211 }
     local right = { object_id = 2, template_id = 9300001, active = true, x = -183, y = -345 }
@@ -13,6 +26,17 @@ local function climb(id, far, shortage, damage)
         right.x, right.y = 100, -571
     end
     c.scene.monsters = id == 51 and { left, right } or { right, left }
+    if not far then
+        local peer, leader = c.scene.players[1], c.scene.players[2]
+        peer.x, peer.y = -437, -124
+        if earlier then
+            -- 首轮三端实测：队长提前约 17 秒起步，后两人相隔约一秒在绳上选台。
+            leader.x, leader.y = -437, -489
+            if earlier == "landed" then
+                peer.x, peer.y = -495, -251
+            end
+        end
+    end
     if damage then
         -- 先在绳底看见同一队友连续出手。到达前就会清掉的怪不值得专程支援。
         a.y = -100
@@ -57,6 +81,8 @@ end
 local one = climb(51)
 local two = climb(53)
 assert(one == "left" and two == "right" or one == "right" and two == "left", "同档路线未分散")
+assert(climb(51, false, nil, nil, "ahead") ~= climb(53, false, nil, nil, "ahead"), "先行者不能挤掉同批成员")
+assert(climb(51, false, nil, nil, "landed") == "right", "左台已有队友落脚，优先去空闲的同档台")
 for _, id in ipairs({ 51, 53 }) do
     assert(climb(id, true) == "left", "不得为探索而多爬数层")
     assert(climb(id, true, nil, 5) == "right", "赶得上且能分担较长战斗才值得转往队友处")
