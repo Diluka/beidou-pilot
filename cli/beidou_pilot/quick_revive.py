@@ -1,6 +1,5 @@
 """Run a manual revive without taking input away from the companion Bot."""
 
-import sys
 import time
 import uuid
 
@@ -12,7 +11,7 @@ from .recovery import revive
 
 
 def quick_revive(backend: Backend) -> JsonObject:
-    from .cli import control
+    from .control import control
 
     queue = bot_mailbox(backend)
     with control(backend, "quick revive"):
@@ -39,7 +38,6 @@ def quick_revive(backend: Backend) -> JsonObject:
         request_id = uuid.uuid4().hex
         publish_quick_command(queue, "revive", request_id, time.time_ns() // 1_000_000, active[0]["id"], character["id"])
 
-    print("复活请求已交给当前机器人，等待实际恢复确认。", file=sys.stderr, flush=True)
     deadline = time.monotonic() + 17
     while time.monotonic() < deadline:
         if (queue / "done" / request_id).is_file():

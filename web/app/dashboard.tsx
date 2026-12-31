@@ -402,7 +402,7 @@ export default function Dashboard() {
     setIdleFeedback((current) => ({ ...current, [roleId]: scope ? { ...scope, kind: "submitting" } : undefined }));
     try {
       const partyAction = body.action === "party-invite" || body.action === "party-leave" || body.action === "party-disband";
-      if (partyAction || body.action === "supply" || body.action === "revive") {
+      if (partyAction || body.action === "supply" || body.action === "revive" || body.action === "bot-start") {
         // 轮询间隔内可能已重启或切换角色。保留页面选择时的上下文，不把它拼入操作请求。
         const fresh = await refreshStatus();
         if (!fresh || selectedIdRef.current !== roleId) return;
@@ -642,7 +642,7 @@ export default function Dashboard() {
                 </div>
                 {idle && <div className={`idle-feedback ${idle.tone}`} role="status" aria-live="polite" aria-atomic="true">
                   <p>{idle.message}</p>
-                  {idle.recovery && !botAvailability.stopOnly && <p>请先刷新状态。若仍未就绪，在下方「命令与作业输出」运行 <code>script status</code>，确认没有运行中的主控或交接后，再手动运行 <code>script start</code> 启动机器人。</p>}
+                  {idle.recovery && !botAvailability.stopOnly && <p>请先刷新状态。若仍未就绪，运行 <code>script status</code> 确认没有活动主控或交接后，再到「机器人」页点「启动主控」。</p>}
                 </div>}
               </div>
               {quick && !botAvailability.stopOnly && quickTab === "party" ? (
@@ -722,6 +722,8 @@ export default function Dashboard() {
                     {quickTab === "bot" && (
                       <div className="tab-actions">
                         <div className="shortcut-actions">
+                          <button disabled={busy || selectedStatus?.bot.reason !== "script_not_running"}
+                            onClick={() => void submitAction({ action: "bot-start" })}>启动主控</button>
                           <button disabled={!availability.botCommands}
                             onClick={() => void submitAction({ action: "bot", kind: "status", ttl: 10 })}>状态</button>
                         </div>

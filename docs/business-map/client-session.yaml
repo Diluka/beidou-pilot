@@ -46,7 +46,7 @@ nodes:
     aliases: [status, instances, 就绪状态]
     anchors:
       - kind: symbol
-        file: cli/beidou_pilot/cli.py
+        file: cli/beidou_pilot/client_views.py
         value: status
         description: 按后端返回当前实例的运行阶段与原生角色状态。
       - kind: file
@@ -125,8 +125,8 @@ nodes:
         description: 规定Docker拥有进程生命周期，动作与关闭使用独立控制路径。
   - id: client-session.cli
     kind: interface
-    name: 统一客户端CLI
-    summary: beidou-pilot 以固定后端和实例承接操作者和脚本对客户端能力的调用。
+    name: 客户端底层命令
+    summary: beidou-pilot 承接登录、诊断、自备脚本和窗口操作；工作台通过客户端服务委派机器人动作。
     aliases: [beidou-pilot, 命令入口]
     anchors:
       - kind: symbol

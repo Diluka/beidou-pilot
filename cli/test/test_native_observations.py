@@ -51,9 +51,10 @@ class NativeObservationContract(unittest.TestCase):
     @contextmanager
     def responder(self, data, *, status="ok"):
         stop = threading.Event()
+        request = self.directory / "observation-request.txt"
+        request.unlink(missing_ok=True)
 
         def respond():
-            request = self.directory / "observation-request.txt"
             while not stop.wait(0.001):
                 if request.is_file():
                     fields = request.read_text().split()
@@ -323,12 +324,132 @@ class NativeObservationContract(unittest.TestCase):
         help_text = Backend(self.root, "beidou").text("observe", "--help")
         self.assertIn("--interval", help_text)
 
-    def test_backend_forwards_selected_backend_to_observation_engine(self) -> None:
-        self.files.register("beidou")
-        with patch("beidou_pilot.backend.subprocess.run") as run:
-            run.return_value.stdout = '{"quests": []}'
-            self.assertEqual({"quests": []}, Backend(self.root, "beidou").read("quests"))
-        self.assertEqual("beidou", run.call_args.kwargs["env"]["MAPLE_BACKEND"])
+    def test_backend_reads_bound_root_and_rechecks_identity_without_engine_process(self) -> None:
+        other = BridgeFiles(self.root / "other")
+        other.state["map_id"] = 900
+        other.publish()
+        backend = Backend(self.root)
+        environment = {"CLIENT_ROOT": str(other.root), "MAPLE_BACKEND": "wrong", "MAPLE_INSTANCE": "other"}
+        with (
+            patch.dict(os.environ, environment),
+            patch("subprocess.Popen", side_effect=AssertionError("unexpected process")),
+            patch("beidou_pilot.observations.content_geometry", return_value={"x": 5, "y": 8}),
+        ):
+            self.assertEqual(100, backend.read("observe")["map_id"])
+            self.assertEqual(900, Backend(other.root).read("observe")["map_id"])
+            with self.responder({"stage": "IN_GAME"}):
+                report = backend.read("stage", "--open-deadline", str(time.monotonic() + 1))
+            self.assertTrue(report["running"])
+            self.assertEqual("IN_GAME", report["stage"])
+            self.assertEqual({"x": 5, "y": 8}, report["game_geometry"])
+            self.assertEqual("stage", self.requests[0][3])
+            self.assertEqual(environment, {key: os.environ[key] for key in environment})
+            with patch.dict(os.environ, RUN_ID="different-run"), self.assertRaises(ClientError) as failed:
+                backend.read("observe")
+            self.assertEqual("backend_failed", failed.exception.code)
+            self.assertEqual("container_identity_changed", failed.exception.__cause__.code)
+
+    def test_backend_distinguishes_stopped_stage_from_missing_character(self) -> None:
+        backend = Backend(self.root)
+        with (
+            patch("subprocess.Popen", side_effect=AssertionError("unexpected process")),
+            patch("beidou_pilot.observations.active_session", return_value=None),
+        ):
+            stage = backend.read("stage")
+            self.assertEqual("STOPPED", stage["stage"])
+            self.assertFalse(stage["running"])
+            with self.assertRaises(ClientError) as failed:
+                backend.read("observe")
+            self.assertEqual("backend_failed", failed.exception.code)
+            self.assertEqual("client_not_running", failed.exception.__cause__.code)
+
+    def test_backend_preserves_inventory_and_quest_projections_in_process(self) -> None:
+        backend = Backend(self.root)
+        item = {"item_id": 42, "inventory_type": 1, "quantity": 1}
+        bag = {
+            "items": [item, {**item, "inventory_type": 2}],
+            "equipped": [item],
+            "capacities": {"1": 10, "2": 20},
+            "checksums_valid": True,
+            "unavailable": [],
+            "not_covered": [],
+        }
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected process")):
+            with self.responder(bag):
+                default = backend.read("inventory")
+            self.assertEqual({"2": 20}, default["capacities"])
+            self.assertEqual([], default["equipped"])
+            self.assertIn("equipped_items", default["not_covered"])
+            with self.responder(bag), patch("argparse.ArgumentParser.parse_args", side_effect=AssertionError):
+                inventory = backend.inventory([1], equipped=True)
+            self.assertEqual([item], inventory["items"])
+            self.assertEqual([item], inventory["equipped"])
+            with self.responder(bag):
+                result = backend.read("inventory", "--type", "1", "--equipped", "--item-id", "42")
+            self.assertEqual(2, result["total_quantity"])
+            self.assertTrue(result["native_values_valid"])
+            with self.responder({"quests": [{"quest_id": 7, "state": "started"}], "unavailable": []}):
+                quests = backend.read("quests", "--quest-id", "8", "--quest-id", "7")["quests"]
+            self.assertEqual(["not_in_client_records", "started"], [quest["state"] for quest in quests])
+
+    def test_backend_preserves_native_domains_and_geometry_without_engine_process(self) -> None:
+        backend = Backend(self.root)
+        data = {
+            "mesos_checksum_valid": True,
+            "skills_complete": True,
+            "unavailable": [],
+            "dialog": {},
+            "game_rect": {"left": 1, "right": 2, "top": 3, "bottom": 4},
+        }
+        with (
+            patch("subprocess.Popen", side_effect=AssertionError("unexpected process")),
+            patch("beidou_pilot.observations.content_geometry", return_value={"x": 5, "y": 8}),
+        ):
+            for domain in ("scene", "character", "interaction", "shop", "dialog", "hotkeys", "notifications", "ui"):
+                with self.subTest(domain=domain), self.responder(data):
+                    result = backend.read(domain)
+                    self.assertEqual(domain, self.requests[-1][3])
+                    if domain in {"shop", "dialog", "hotkeys", "notifications", "ui"}:
+                        self.assertEqual(6, result["root_rect"]["left"])
+                    if domain == "ui":
+                        self.assertEqual(result["observed_at"], result["dialog"]["observed_at"])
+                    if domain == "character":
+                        self.assertTrue(result["native_values_valid"])
+
+    def test_backend_rejects_bad_options_and_native_errors_without_exiting_or_retrying(self) -> None:
+        backend = Backend(self.root)
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected process")):
+            for name, option, value in (
+                ("stage", "--open-deadline", "inf"),
+                ("inventory", "--type", "6"),
+                ("quests", "--quest-id", "0"),
+            ):
+                with self.subTest(name=name), self.assertRaises(ClientError) as failed:
+                    backend.read(name, option, value)
+                self.assertEqual("backend_failed", failed.exception.code)
+                self.assertEqual(2, failed.exception.details["exit_code"])
+            self.assertFalse((self.directory / "observation-request.txt").exists())
+            with self.responder({}, status="unsupported"), self.assertRaises(ClientError) as failed:
+                backend.read("scene")
+            self.assertEqual("backend_failed", failed.exception.code)
+            self.assertEqual("scene", failed.exception.details["engine"])
+            self.assertEqual(1, failed.exception.details["exit_code"])
+            self.assertEqual("", failed.exception.details["stdout"])
+            self.assertIn("客户端未能提供该观察领域", failed.exception.details["stderr"])
+            with self.responder({}), self.assertRaises(ClientError) as malformed:
+                backend.inventory([1])
+            self.assertEqual("backend_failed", malformed.exception.code)
+            self.assertEqual("inventory", malformed.exception.details["engine"])
+
+    def test_backend_keeps_streams_and_actions_on_process_path(self) -> None:
+        backend = Backend(self.root)
+        with patch.object(backend, "_run", return_value="{}") as run:
+            backend.stream("observe", ["--watch"])
+            run.assert_called_once_with("observe", ["--watch"], stream=True, stream_stdout=False)
+            backend.read("desktop", "screenshot", "view")
+            run.assert_called_with("desktop", ["screenshot", "view"], payload=None)
+            backend.read("record", "view")
+            run.assert_called_with("record", ["view"], payload=None)
 
 
 if __name__ == "__main__":

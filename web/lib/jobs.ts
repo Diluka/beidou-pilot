@@ -4,6 +4,7 @@ import path from "node:path";
 import type { ActionRequest } from "./contracts.ts";
 import { repositoryRoot, signalProcessGroup } from "./processes.ts";
 import type { ProcessStep } from "./workbenches.ts";
+import { callClient } from "./client-service.ts";
 import { quickJobReceipt, type SupplyStatus } from "./quick-actions.ts";
 import { openHistory, publicJob } from "./job-history.ts";
 
@@ -56,17 +57,18 @@ function append(job: JobSnapshot, text: string): void {
   }
 }
 
-function publicCommand(step: ProcessStep): string {
-  return `${path.basename(step.program)} ${step.display}`;
-}
-
-function runStep(job: JobSnapshot, step: ProcessStep): Promise<{ code: number; stdout: string; timedOut: boolean }> {
-  if (step.run) return step.run().then(result => {
-    append(job, result.stderr);
-    return { code: result.code, stdout: result.stdout, timedOut: false };
-  });
+async function runStep(job: JobSnapshot, step: ProcessStep): Promise<{ code: number; payload: unknown; timedOut: boolean }> {
+  if ("request" in step) {
+    const payload = await callClient(step.role.id, step.request, step.timeoutMs, job.runId, event => {
+      if ("requestId" in event) job.requestId = event.requestId;
+      else if ("moveAccepted" in event) job.moveAccepted = true;
+      else append(job, `${event.message}\n`);
+    });
+    append(job, `${JSON.stringify(payload)}\n`);
+    return { code: payload.ok ? 0 : 2, payload, timedOut: false };
+  }
   return new Promise((resolve, reject) => {
-    append(job, `\n$ ${publicCommand(step)}\n`);
+    append(job, `\n$ ${path.basename(step.program)} ${step.display}\n`);
     const child = spawn(step.program, step.arguments, {
       cwd: repositoryRoot(),
       env: process.env,
@@ -85,22 +87,11 @@ function runStep(job: JobSnapshot, step: ProcessStep): Promise<{ code: number; s
     }, step.timeoutMs);
 
     let stdout = "";
-    let pending = "";
     child.stdout.setEncoding("utf8").on("data", (text: string) => {
       append(job, text);
       if (stdout.length <= maximumJobOutput) stdout += text;
     });
-    child.stderr.setEncoding("utf8").on("data", (text: string) => {
-      append(job, text);
-      if (job.action !== "move" && job.action !== "combat" && job.action !== "hunt") return;
-      const lines = (pending + text).split(/\r?\n/);
-      pending = lines.pop()!.slice(0, 128);
-      for (const line of lines) {
-        const match = /^BEIDOU_REQUEST_ID=([a-f0-9]{32})$/.exec(line);
-        if (match) job.requestId = match[1];
-        if (job.action === "move" && line === "移动请求已受理，正在等待到达确认。") job.moveAccepted = true;
-      }
-    });
+    child.stderr.setEncoding("utf8").on("data", (text: string) => append(job, text));
     child.once("error", (error) => {
       if (settled) return;
       settled = true;
@@ -114,8 +105,12 @@ function runStep(job: JobSnapshot, step: ProcessStep): Promise<{ code: number; s
       clearTimeout(timeout);
       if (killTimeout) clearTimeout(killTimeout);
       if (timedOut) append(job, `\n命令等待超过 ${step.timeoutMs}ms，已请求停止。\n`);
-      resolve({ code: timedOut ? 124 : code ?? (signal ? 128 : 1), timedOut,
-        stdout: stdout.length <= maximumJobOutput ? stdout : "" });
+      let payload: unknown = null;
+      if (stdout.length <= maximumJobOutput && job.action !== "cli" && job.action !== "click") {
+        try { payload = JSON.parse(stdout); }
+        catch (error) { if (!(error instanceof SyntaxError)) return reject(error); }
+      }
+      resolve({ code: timedOut ? 124 : code ?? (signal ? 128 : 1), timedOut, payload });
     });
   });
 }
@@ -125,9 +120,9 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
   job.startedAt = new Date().toISOString();
   try {
     for (const step of steps) {
-      const { code, stdout, timedOut } = await runStep(job, step);
+      const { code, payload, timedOut } = await runStep(job, step);
       job.exitCode = code;
-      if (timedOut || code === 124 || (job.action === "bot" && code !== 0 && job.output.includes("回执等待超时"))) {
+      if (timedOut || code === 124) {
         job.status = "unknown";
         job.errorCode = "timeout";
         job.resultMessage = "未确认游戏结果，请先核对角色状态，不要直接重发。";
@@ -138,13 +133,8 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
         job.status = "failed";
         return;
       }
-      let receipt = null;
-      try {
-        const expectedId = target ? target.requestId ?? target.huntRequestId : job.requestId;
-        receipt = quickJobReceipt(JSON.parse(stdout), job.action, expectedId);
-      } catch (error) {
-        if (!(error instanceof SyntaxError)) throw error;
-      }
+      const expectedId = target ? target.requestId ?? target.huntRequestId : job.requestId;
+      const receipt = quickJobReceipt(payload, job.action, expectedId);
       if (!receipt || (receipt.confirmed && code !== 0)) {
         job.resultMessage = "未收到可确认的操作结果，请检查完整输出和角色状态。";
         job.status = code === 0 || target ? "unknown" : "failed";
@@ -162,6 +152,7 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
         } else job.status = "failed";
         return;
       }
+      job.requestId ??= receipt.botRequestId;
       job.huntRequestId = receipt.huntRequestId;
       job.supplyStatus = receipt.supplyStatus;
     }

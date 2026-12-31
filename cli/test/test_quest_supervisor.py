@@ -5,13 +5,10 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from beidou_pilot import quest_supervisor
 from beidou_pilot.quest_catalog import ItemCondition, Objective, Prerequisite, QuestRecord
-
-
-def response(command: str, data: dict[str, object]) -> dict[str, object]:
-    return {"ok": True, "command": command, "backend": "beidou", "instance": "default", "data": data}
 
 
 def request_text(
@@ -78,7 +75,7 @@ class FakeStaticCatalog:
         return {4000003: "树枝"}.get(item_id)
 
 
-class FakeCli:
+class FakeBackend:
     def __init__(
         self,
         *,
@@ -89,34 +86,41 @@ class FakeCli:
         quest_id: int = 2132,
         prerequisite_completed: bool = True,
     ) -> None:
-        self.quest_state = quest_state
-        self.progress = progress
         self.job = job
         self.level = level
-        self.quest_id = quest_id
         self.prerequisite_completed = prerequisite_completed
-        self.calls: list[list[str]] = []
+        self.calls: list[str] = []
+        self.records = (
+            []
+            if quest_state == "not_in_client_records"
+            else [{"quest_id": quest_id, "state": quest_state, "progress": progress}]
+        )
+        self.unavailable = []
+        self.equipped = []
 
-    def __call__(self, arguments: list[str], _timeout: float) -> dict[str, object]:
-        self.calls.append(arguments)
-        quest_record = {"quest_id": self.quest_id, "state": self.quest_state, "progress": self.progress}
-        if arguments == ["inspect", "quests"]:
-            records = [] if self.quest_state == "not_in_client_records" else [quest_record]
+    def inventory(self, types: list[int], *, equipped: bool = False) -> dict[str, object]:
+        self.calls.append("inventory")
+        if types != [1, 2, 3, 4, 5] or not equipped:
+            raise AssertionError((types, equipped))
+        return {"items": [], "equipped": self.equipped, "native_values_valid": True}
+
+    def read(self, engine: str) -> dict[str, object]:
+        self.calls.append(engine)
+        if engine == "quests":
+            records = self.records.copy()
             if self.prerequisite_completed:
                 records.append({"quest_id": 2136, "state": "completed", "progress": None})
-            return response("inspect", {"quests": records, "unavailable": []})
-        if arguments == ["inspect", "inventory"]:
-            return response("inspect", {"items": [], "equipped": [], "native_values_valid": True})
-        if arguments == ["inspect", "character"]:
-            return response("inspect", {"character": {"id": 7, "job": self.job, "level": self.level}})
-        raise AssertionError(arguments)
+            return {"quests": records, "unavailable": self.unavailable}
+        if engine == "observe":
+            return {"character": {"id": 7, "job": self.job, "level": self.level}}
+        raise AssertionError(engine)
 
 
 class QuestSupervisorContract(unittest.TestCase):
-    def make_supervisor(self, root: Path, fake: FakeCli, *quests: QuestRecord) -> quest_supervisor.QuestSupervisor:
+    def make_supervisor(self, root: Path, fake: FakeBackend, *quests: QuestRecord) -> quest_supervisor.QuestSupervisor:
+        self.enterContext(patch("beidou_pilot.client_views.Backend", return_value=fake))
         return quest_supervisor.QuestSupervisor(
             root,
-            fake,
             root / "bot/quest",
             quest_catalog=FakeQuestCatalog(*(quests or (QUEST_2132,))),
             catalog=FakeStaticCatalog(),
@@ -145,36 +149,30 @@ class QuestSupervisorContract(unittest.TestCase):
     def test_chat_lists_only_static_eligible_or_started_tasks(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            eligible = FakeCli(quest_state="not_in_client_records", progress=None)
+            eligible = FakeBackend(quest_state="not_in_client_records", progress=None)
             eligible_message = self.chat_list(self.make_supervisor(root, eligible))
         self.assertEqual("静态条件可接：2132 新手法师的第一次修炼", eligible_message)
-        self.assertEqual([["inspect", "quests"], ["inspect", "inventory"], ["inspect", "character"]], eligible.calls)
+        self.assertEqual(["quests", "inventory", "observe"], eligible.calls)
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            ineligible = FakeCli(quest_state="not_in_client_records", progress=None, job=100)
+            ineligible = FakeBackend(quest_state="not_in_client_records", progress=None, job=100)
             ineligible_message = self.chat_list(self.make_supervisor(root, ineligible))
         self.assertEqual("当前没有已接任务，也没有可完整核验为可接的任务。", ineligible_message)
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            unknown = FakeCli(quest_state="unknown", progress=None)
+            unknown = FakeBackend(quest_state="unknown", progress=None)
             unknown_message = self.chat_list(self.make_supervisor(root, unknown))
         self.assertEqual("状态未知、未列出：2132 新手法师的第一次修炼", unknown_message)
 
     def test_incomplete_quest_observation_does_not_claim_static_availability(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            fake = FakeCli(quest_state="not_in_client_records", progress=None)
+            fake = FakeBackend(quest_state="not_in_client_records", progress=None)
             supervisor = self.make_supervisor(root, fake)
 
-            def incomplete_records(arguments: list[str], timeout: float) -> dict[str, object]:
-                if arguments == ["inspect", "quests"]:
-                    fake.calls.append(arguments)
-                    return response("inspect", {"quests": [], "unavailable": ["quests"]})
-                return fake(arguments, timeout)
-
-            supervisor.runner = incomplete_records
+            fake.unavailable = ["quests"]
             listed = self.chat_list(supervisor)
             self.assertEqual({"accepted": [], "available": [], "incomplete": True}, supervisor.structured_list())
         self.assertEqual(
@@ -195,16 +193,10 @@ class QuestSupervisorContract(unittest.TestCase):
         for index, records in enumerate(cases):
             with self.subTest(index=index), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                fake = FakeCli()
+                fake = FakeBackend()
                 supervisor = self.make_supervisor(root, fake)
 
-                def invalid_records(arguments: list[str], timeout: float) -> dict[str, object]:
-                    if arguments == ["inspect", "quests"]:
-                        fake.calls.append(arguments)
-                        return response("inspect", {"quests": records, "unavailable": []})
-                    return fake(arguments, timeout)
-
-                supervisor.runner = invalid_records
+                fake.records = records
                 with self.assertRaisesRegex(quest_supervisor.SupervisorError, "无法识别"):
                     supervisor._quest_records()
 
@@ -215,7 +207,7 @@ class QuestSupervisorContract(unittest.TestCase):
             quest_root.mkdir(parents=True)
             processing = quest_root / "slot2.processing"
             processing.write_text(request_text("stale-1", "玩家乙", ""), encoding="utf-8")
-            fake = FakeCli()
+            fake = FakeBackend()
             supervisor = self.make_supervisor(root, fake)
             self.assertEqual(1, supervisor.poll_once())
             reply = (quest_root / "slot2.reply").read_text(encoding="utf-8")
@@ -227,7 +219,7 @@ class QuestSupervisorContract(unittest.TestCase):
 
     def test_stale_or_cross_run_slot_never_queries_client(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            fake = FakeCli()
+            fake = FakeBackend()
             supervisor = self.make_supervisor(Path(temporary), fake)
             for index, text in enumerate(
                 (request_text("expired", "甲", "", created_ms=1), request_text("old", "乙", "", run_id="previous")), 1
@@ -241,33 +233,19 @@ class QuestSupervisorContract(unittest.TestCase):
     def test_equipped_item_satisfies_static_acceptance_condition(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            fake = FakeCli(quest_state="not_in_client_records", progress=None)
+            fake = FakeBackend(quest_state="not_in_client_records", progress=None)
             quest = replace(QUEST_2132, accept_items=(ItemCondition(1042003, 1),))
             requires_absence = replace(quest, quest_id=9000, accept_items=(ItemCondition(1042003, 0),))
 
-            def equipped_inventory(arguments: list[str], timeout: float) -> dict[str, object]:
-                if arguments == ["inspect", "inventory"]:
-                    fake.calls.append(arguments)
-                    return response(
-                        "inspect",
-                        {"native_values_valid": True, "items": [], "equipped": [{"item_id": 1042003, "quantity": 1}]},
-                    )
-                return fake(arguments, timeout)
-
-            supervisor = quest_supervisor.QuestSupervisor(
-                root,
-                equipped_inventory,
-                root / "bot/quest",
-                quest_catalog=FakeQuestCatalog(quest, requires_absence),
-                catalog=FakeStaticCatalog(),
-            )
+            fake.equipped = [{"item_id": 1042003, "quantity": 1}]
+            supervisor = self.make_supervisor(root, fake, quest, requires_absence)
             message = self.chat_list(supervisor)
         self.assertEqual("静态条件可接：2132 新手法师的第一次修炼", message)
 
     def test_started_task_lists_by_real_id(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            fake = FakeCli(
+            fake = FakeBackend(
                 quest_id=2137,
                 progress="001",
                 job=300,
@@ -279,10 +257,11 @@ class QuestSupervisorContract(unittest.TestCase):
     def test_structured_list_respects_prerequisites_while_chat_holds_slots(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            chat = self.make_supervisor(root, FakeCli())
-            fake = FakeCli(job=300, prerequisite_completed=False)
+            chat = self.make_supervisor(root, FakeBackend())
+            fake = FakeBackend(job=300, prerequisite_completed=False)
+            self.enterContext(patch("beidou_pilot.client_views.Backend", return_value=fake))
             supervisor = quest_supervisor.QuestSupervisor(
-                root, fake, chat.root, quest_catalog=FakeQuestCatalog(QUEST_2132, QUEST_2137), read_only=True
+                root, chat.root, quest_catalog=FakeQuestCatalog(QUEST_2132, QUEST_2137), read_only=True
             )
             self.assertEqual(
                 {"accepted": [{"id": 2132, "name": "新手法师的第一次修炼"}], "available": [], "incomplete": False},
@@ -303,13 +282,13 @@ class QuestSupervisorContract(unittest.TestCase):
         ):
             with self.subTest(progress=progress, targets=targets), tempfile.TemporaryDirectory() as temporary:
                 quest = replace(QUEST_2132, objectives=targets)
-                supervisor = self.make_supervisor(Path(temporary), FakeCli(progress=progress), quest)
+                supervisor = self.make_supervisor(Path(temporary), FakeBackend(progress=progress), quest)
                 self.assertIn(status, self.chat_list(supervisor))
 
     def test_chat_slot_replies_without_taking_control_for_named_quests(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            fake = FakeCli(progress="002")
+            fake = FakeBackend(progress="002")
             supervisor = self.make_supervisor(root, fake)
             for index, selector in enumerate(("2132", "新手法师的第一次修炼"), 1):
                 slot = supervisor.root / f"slot{index}"
@@ -328,7 +307,7 @@ class QuestSupervisorContract(unittest.TestCase):
             quest_root = root / "bot/quest"
             quest_root.mkdir(parents=True)
             (quest_root / "slot1.request").write_text(request_text("list-slot", "玩家丙", ""), encoding="utf-8")
-            fake = FakeCli(progress="002")
+            fake = FakeBackend(progress="002")
             supervisor = self.make_supervisor(root, fake)
             self.assertEqual(1, supervisor.poll_once())
             reply = (quest_root / "slot1.reply").read_text(encoding="utf-8")
@@ -339,15 +318,15 @@ class QuestSupervisorContract(unittest.TestCase):
             self.assertFalse((quest_root / "slot1.processing").exists())
             self.assertIn("sender=玩家丙", reply)
             self.assertIn("message=已接任务：2132 新手法师的第一次修炼（进行中；绿水灵 2/8）", reply)
-            self.assertEqual([["inspect", "quests"], ["inspect", "inventory"], ["inspect", "character"]], fake.calls)
+            self.assertEqual(["quests", "inventory", "observe"], fake.calls)
 
     def test_second_supervisor_cannot_recover_active_processing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            first = self.make_supervisor(root, FakeCli())
+            first = self.make_supervisor(root, FakeBackend())
             try:
                 with self.assertRaises(quest_supervisor.SupervisorError):
-                    self.make_supervisor(root, FakeCli())
+                    self.make_supervisor(root, FakeBackend())
             finally:
                 first.close()
 
@@ -360,9 +339,9 @@ class QuestSupervisorContract(unittest.TestCase):
         self.assertIn("BEIDOU_QUEST_ROOT=/work/bot/quest", dockerfile)
         self.assertIn("BEIDOU_QUEST_ROOT: /work/bot/quest", compose)
         self.assertIn('BEIDOU_QUEST_ROOT="$BEIDOU_QUEST_ROOT"', entrypoint)
-        self.assertIn("python3 -m beidou_pilot.quest_supervisor", bootstrap)
+        self.assertIn("python3 -m beidou_pilot.client_service", bootstrap)
         self.assertIn("python3 -m beidou_pilot.supply_supervisor", bootstrap)
-        self.assertIn('kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid" "$supply_supervisor_pid"', bootstrap)
+        self.assertIn('kill -0 "$xvfb_pid" "$wm_pid" "$client_service_pid" "$supply_supervisor_pid"', bootstrap)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import sys
 import tempfile
 from typing import cast
 
+from . import client_views
 from .bot_package import is_agent_manager
 from .bridge import BridgeScript
 from .control_lease import maintenance_supported
@@ -181,10 +182,8 @@ def _handoff_observation(
     groups: bool = False,
 ) -> JsonObject:
     # 只在原租约和原交接期限内等待新鲜快照。这里不能接收交易命令，也不能重启主控。
-    args = ["shop", "read", "--no-names"] if quote else ["bridge", "status"]
-    if groups:
-        args.append("--include-recharges")
-    label = f"{operation['kind']} / {' '.join(args)}"
+    view = (lambda backend: client_views.shop_status(backend, groups=groups)) if quote else client_views.bridge_status
+    label = f"{operation['kind']} / {'shop read' if quote else 'bridge status'}"
     code = "handoff_expired"
     deadline = request.created_ms + _TTL_MS
     for index in range(5):
@@ -196,19 +195,11 @@ def _handoff_observation(
         if not 0 < remaining <= _TTL_MS:
             break
         try:
-            report = supervisor.runner(args, min(10, remaining / 1000))
-        except SupplySupervisorError as failure:
-            raise SupplySupervisorError(
-                f"{label} 读取失败：{failure.message}",
-                uncertain=failure.uncertain,
-                retain_lease=failure.retain_lease,
-            ) from failure
-        data, error = report.get("data"), report.get("error")
-        if report.get("ok") is True and isinstance(data, dict):
-            return data
-        code = error["code"] if isinstance(error, dict) and isinstance(error.get("code"), str) else "invalid_response"
-        if report.get("ok") is not False or code != "stale_bridge_state":
-            break
+            return client_views.read(supervisor.client_root, view, min(10, remaining / 1000))
+        except ClientError as failure:
+            code = failure.code
+            if code != "stale_bridge_state":
+                break
     if code == "stale_bridge_state" and operation["kind"] in ("teleport", "shop_close"):
         raise _RecoverIdle(f"{label} 读取失败：{code}。")
     raise SupplySupervisorError(f"{label} 读取失败：{code}。")
@@ -234,13 +225,12 @@ def _check_scene(
         if str(operation["kind"]).startswith("shop_") or operation["kind"] == "teleport" and not arrived:
             state = _handoff_observation(supervisor, request, operation)
         else:
-            report = supervisor.runner(["bridge", "status"], 3 if arrived else 10)
-            state, error = report.get("data"), report.get("error")
-            if report.get("ok") is not True or not isinstance(state, dict):
-                code = error.get("code") if isinstance(error, dict) else None
-                if code == "stale_bridge_state" and arrived:
+            try:
+                state = client_views.read(supervisor.client_root, client_views.bridge_status, 3 if arrived else 10)
+            except ClientError as error:
+                if error.code == "stale_bridge_state" and arrived:
                     continue
-                raise SupplySupervisorError(f"{operation['kind']} / bridge status 读取失败：{code or 'invalid_response'}。")
+                raise SupplySupervisorError(f"{operation['kind']} / bridge status 读取失败：{error.code}。") from error
         if state.get("run_id") != request.run_id or state.get("instance_id") != request.instance_id:
             raise SupplySupervisorError("主控交接的客户端实例或运行已变化。")
         actor, command = state.get("character"), state.get("command")
@@ -802,20 +792,14 @@ def poll(supervisor: SupplySupervisor) -> bool:
             path.unlink()
             return True
         session = signal[:32].decode("ascii")
-        # _data 会丢失具体错误码。仅初读快照过旧允许等下次采样，不能把写入后的同名错误当未派发。
-        response = supervisor.runner(["script", "status"], 10)
-        age = supervisor.now_ms() - wake_ms
-        report = response.get("data")
-        if response.get("ok") is not True or not isinstance(report, dict):
-            failure = response.get("error")
-            if (
-                response.get("ok") is False
-                and isinstance(failure, dict)
-                and failure.get("code") == "stale_bridge_state"
-                and 0 <= age <= _TTL_MS
-            ):
+        # 仅初读快照过旧允许等下次采样，不能把写入后的同名错误当未派发。
+        try:
+            report = client_views.read(supervisor.client_root, client_views.script_status)
+        except ClientError as error:
+            if error.code == "stale_bridge_state" and 0 <= supervisor.now_ms() - wake_ms <= _TTL_MS:
                 return False
-            raise SupplySupervisorError("未能取得当前主控终态。")
+            raise SupplySupervisorError("未能取得当前主控终态。") from error
+        age = supervisor.now_ms() - wake_ms
         script = report.get("script")
         if (
             age <= _TTL_MS

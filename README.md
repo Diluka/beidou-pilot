@@ -1,6 +1,6 @@
 # beidou-pilot
 
-面向脚本和 AI 操作者的北斗游戏客户端工具：用 CLI 观察角色与场景，用 tick Lua 提交持续动作，在原版 GUI 客户端里核对真实游戏结果。
+面向脚本和 AI 操作者的北斗游戏客户端工具：通过 Web 或 MCP 指挥机器人，用 tick Lua 编写持续动作，在原版 GUI 客户端里核对结果。
 
 ## 它能做什么
 
@@ -29,7 +29,7 @@
 
 ## 十分钟跑通
 
-宿主需要 Bash、Git、Docker（含 Compose）和 jq；默认获取 CI 桥工件还需要已配置的 `gh`。日常运行不要求宿主 Python。
+宿主需要 Bash、Git、Docker（含 Compose）和 jq；默认获取 CI 桥工件还需要已配置的 `gh`。使用 [pilot](docs/CLI.md#pilot-操作与作业) 还需 Node.js 24、Web 依赖和可用的 Web MCP。日常运行不要求宿主 Python。
 
 ```bash
 git submodule update --init --recursive
@@ -70,9 +70,9 @@ workbenches/workbench dev/NAME close      # 只关闭所属客户端
 
 ```text
 workbenches/    宿主统一入口、部署说明与公开配置示例
-cli/            容器内 beidou-pilot、观察与测试
+cli/            容器内客户端服务、诊断命令、观察与测试
 bot/            伴游机器人应用层 Lua 与宿主辅助
-tools/          宿主工具：机器人操作、狩猎分析、商店索引、格式检查
+tools/          宿主工具：分区协调、狩猎分析、商店索引、格式检查
 web/            Docker 部署的 Next.js 工作台控制台
 docker/         GUI 客户端镜像、运行入口与独立开发服
 shared/         lua-runtime/、img/、scripts/ 三份共用组件
@@ -81,7 +81,7 @@ third_party/    固定上游依赖
 docs/           产品文档、接口契约、路线与研究记录
 ```
 
-宿主统一入口是 `workbenches/workbench`；容器内的命令仍叫 `beidou-pilot`。
+Agent 用 `pilot` 经 MCP 查询现场、发起 Bot 作业并核对结果。`workbenches/workbench` 负责生命周期和底层诊断；自备脚本仍可通过它调用容器内的 `beidou-pilot`。
 
 - [文档索引](docs/README.md)：产品文档、契约、路线与研究记录的分层入口
 - [架构与支持范围](docs/ARCHITECTURE.md)：组件职责、容器与版本、外部资源

@@ -794,7 +794,7 @@ local function matches_stop(context, state, command, status)
             and (not request or request.maintenance and request.command_id == job.id)
     end
     if not request or request.maintenance then return false end
-    -- 狩猎重建后属于新一轮。移动和战斗在补给后换调度号，但 CLI 仍在等待原命令的回执。
+    -- 狩猎重建后属于新一轮。移动和战斗在补给后换调度号，但操作服务仍在等待原命令的回执。
     if request.kind == "hunt" then return request.request_id == command.if_request_id end
     if request.command_id ~= command.if_request_id then return false end
     local pending = state.pending_moves[request.request_id]
@@ -960,8 +960,10 @@ local function poll_commands(context, state, now, status)
         if command._ok and command.if_request_id and not matches_stop(context, state, command, status) then
             invalid = "target_changed"
         end
-        -- 交接前写入的旧移动不能在新主控中抢掉本拍指令或重新起步。
-        if command._ok and not invalid and command.kind == "move" and command.move_kind ~= "map" then
+        -- 交接前写入的旧指令不能在新主控中抢掉本拍指令，也不能回报已受理。
+        local bound = command.session_id
+            and (command.kind == "follow" or command.kind == "status" or command.kind == "kpq")
+        if command._ok and not invalid and (bound or command.kind == "move" and command.move_kind ~= "map") then
             local _, reason = battle_world(context, command)
             invalid = reason
         end

@@ -15,7 +15,7 @@ from unittest.mock import patch
 from beidou_pilot.backend import Backend
 from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import main
-from beidou_pilot.errors import ClientError
+from beidou_pilot.errors import ClientError, JsonObject
 from beidou_pilot.profile import (
     CharacterCreation,
     LoginRequest,
@@ -51,6 +51,15 @@ class LoginProfileContract(unittest.TestCase):
             '{"username":"fixture-user","password":"fixture-password","character_id":7,"channel":1}'
         )
         self.account.chmod(0o600)
+
+    def stage_reads(self, *reports: JsonObject):
+        stages = iter(reports)
+
+        def read(name: str, *arguments: str) -> JsonObject:
+            self.assertEqual("stage", name)
+            return next(stages)
+
+        return patch.object(Backend, "read", side_effect=read)
 
     def test_account_identity_does_not_change_existing_cid_contract(self) -> None:
         self.account.write_text('{"username":"fixture","password":"secret"}')
@@ -163,9 +172,9 @@ class LoginProfileContract(unittest.TestCase):
         command = ["--root", str(self.root), "--json", "open", "--account", str(self.account)]
         opened = {"character": {"id": 7, "hp": 20}, "ready": True, "stage": "IN_GAME"}
         with (
-            patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+            patch("beidou_pilot.bot_start.WORKBENCH_SCRIPTS", scripts),
             patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
-            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.bot_start.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.session.open_game", side_effect=lambda *a, **kw: dict(opened)) as open_game_mock,
             patch.object(BridgeClient, "snapshot", return_value=state),
             patch.object(BridgeClient, "run_script") as launch,
@@ -252,11 +261,11 @@ class LoginProfileContract(unittest.TestCase):
             patch.dict(
                 os.environ, BEIDOU_WORKBENCH_ENV="live", BEIDOU_SHOP_INDEX=str(self.root / "shop-index-live.json")
             ),
-            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.bot_start.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", mailbox),
             patch("beidou_pilot.session.open_game", return_value={"character": {"id": 7, "hp": 20}}),
             patch.object(BridgeClient, "snapshot", return_value=self.files.state),
-            patch("beidou_pilot.cli.launch_script", return_value=report) as launch,
+            patch("beidou_pilot.bot_start.launch_script", return_value=report) as launch,
         ):
             os.environ.pop("MAPLE_RESOURCES_CONFIG", None)
             with redirect_stdout(output):
@@ -277,7 +286,18 @@ class LoginProfileContract(unittest.TestCase):
             os.environ.pop("BEIDOU_CONTROL_LEASE_TOKEN", None)
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(main([*command, "script", "start"]), 2)
-                os.environ["BEIDOU_CONTROL_LEASE_TOKEN"] = "fixture"
+                os.environ.update(BEIDOU_CONTROL_LEASE_TOKEN="fixture", BEIDOU_HANDOFF_FROM="original")
+                lease = {
+                    "owner": "supply",
+                    "sender": "agent-operation",
+                    "token": "fixture",
+                    "request_id": "original",
+                    "session_id": "original",
+                    "run_id": report["run_id"],
+                    "instance_id": report["instance_id"],
+                }
+                self.assertEqual(main([*command, "script", "start"]), 2)
+                Backend(self.root).paths.control_lease.write_text(json.dumps(lease))
                 self.assertEqual(main([*command, "script", "start", "--seconds", "5"]), 2)
                 with patch.dict(os.environ, BEIDOU_CONTROL_LEASE_CHARACTER_ID="8"):
                     self.assertEqual(main([*command, "script", "start"]), 2)
@@ -369,9 +389,9 @@ class LoginProfileContract(unittest.TestCase):
 
         output = io.StringIO()
         with (
-            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.bot_start.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
-            patch("beidou_pilot.cli._await_agent_sessions", return_value={"agent_sessions": {}}),
+            patch("beidou_pilot.bot_start._await_agent_sessions", return_value={"agent_sessions": {}}),
             patch.object(Backend, "desktop") as desktop,
             patch.object(BridgeClient, "login_action") as select,
             patch.object(
@@ -470,7 +490,7 @@ class LoginProfileContract(unittest.TestCase):
         (bot_state / "queue/rejected").mkdir()
         command = ["--root", str(self.root), "--json", "open", "--account", str(self.account)]
         with (
-            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", bot),
+            patch("beidou_pilot.bot_start.IMAGE_BOT_ROOT", bot),
             patch("beidou_pilot.cli.WORKBENCH_BOT_STATE", bot_state),
             patch("beidou_pilot.session.open_game", return_value={"character": {"hp": 20}}),
             patch.object(BridgeClient, "snapshot", return_value=self.files.state),
@@ -588,23 +608,22 @@ class LoginProfileContract(unittest.TestCase):
                     )
                 )
 
-                def engine(name: str, arguments: list[str], *, payload: str | None = None) -> str:
+                def read(name: str, *arguments: str) -> JsonObject:
                     if name == "stage":
-                        return json.dumps(next(stages))
+                        return next(stages)
                     if name == "observe":
-                        return json.dumps(
-                            {
-                                "native_values_valid": True,
-                                "world_id": 0,
-                                "position": {"x": 0, "y": 0},
-                                "character": {**observed, "hp": 20},
-                            }
-                        )
+                        return {
+                            "native_values_valid": True,
+                            "world_id": 0,
+                            "position": {"x": 0, "y": 0},
+                            "character": {**observed, "hp": 20},
+                        }
                     self.fail(f"未预期的引擎调用：{name}")
 
                 output = io.StringIO()
                 with (
-                    patch.object(Backend, "_run", side_effect=engine) as invoke,
+                    patch.object(Backend, "read", side_effect=read),
+                    patch.object(Backend, "_run") as invoke,
                     patch.object(Backend, "desktop") as desktop,
                     patch(
                         "beidou_pilot.gui_login.advance_existing_login",
@@ -680,16 +699,8 @@ class LoginProfileContract(unittest.TestCase):
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
             "windows": character_windows(),
         }
-        stages = iter((character, character))
-
-        def engine(name: str, arguments: list[str], *, payload: str | None = None) -> str:
-            del arguments, payload
-            if name == "stage":
-                return json.dumps(next(stages))
-            self.fail(f"未预期的引擎调用：{name}")
-
         with (
-            patch.object(Backend, "_run", side_effect=engine),
+            self.stage_reads(character, character),
             patch.object(Backend, "desktop") as desktop,
             patch(
                 "beidou_pilot.bridge.BridgeClient.snapshot",
@@ -792,18 +803,10 @@ class LoginProfileContract(unittest.TestCase):
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
             "windows": character_windows(),
         }
-        stages = iter((character, character, {**running, "stage": "STOPPED"}))
-
-        def engine(name: str, arguments: list[str], *, payload: str | None = None) -> str:
-            del arguments, payload
-            if name == "stage":
-                return json.dumps(next(stages))
-            self.fail(f"未预期的引擎调用：{name}")
-
         backend = Backend(self.root)
         profile = load_profile(self.account)
         with (
-            patch.object(Backend, "_run", side_effect=engine),
+            self.stage_reads(character, character, {**running, "stage": "STOPPED"}),
             patch.object(Backend, "desktop") as desktop,
             patch(
                 "beidou_pilot.bridge.BridgeClient.snapshot",
@@ -827,9 +830,8 @@ class LoginProfileContract(unittest.TestCase):
         attempt = Path(self.files.runtime["run_dir"]) / "open-character-attempt.json"
         self.assertTrue(attempt.is_file())
 
-        stages = iter((character, {**running, "stage": "STOPPED"}))
         with (
-            patch.object(Backend, "_run", side_effect=engine),
+            self.stage_reads(character, {**running, "stage": "STOPPED"}),
             patch.object(Backend, "desktop") as second_desktop,
             patch("beidou_pilot.bridge.BridgeClient.login_action") as second_login_action,
             patch("beidou_pilot.session.time.sleep"),
@@ -854,16 +856,8 @@ class LoginProfileContract(unittest.TestCase):
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
             "windows": character_windows(),
         }
-        stages = iter((character, character))
-
-        def engine(name: str, arguments: list[str], *, payload: str | None = None) -> str:
-            del arguments, payload
-            if name == "stage":
-                return json.dumps(next(stages))
-            self.fail(f"未预期的引擎调用：{name}")
-
         with (
-            patch.object(Backend, "_run", side_effect=engine),
+            self.stage_reads(character, character),
             patch.object(Backend, "desktop") as desktop,
             patch(
                 "beidou_pilot.bridge.BridgeClient.snapshot",
@@ -897,16 +891,8 @@ class LoginProfileContract(unittest.TestCase):
             "login": {"characters_available": True, "characters": [desired], "selected_index": 1},
             "windows": character_windows(),
         }
-        stages = iter((character, character))
-
-        def engine(name: str, arguments: list[str], *, payload: str | None = None) -> str:
-            del arguments, payload
-            if name == "stage":
-                return json.dumps(next(stages))
-            self.fail(f"未预期的引擎调用：{name}")
-
         with (
-            patch.object(Backend, "_run", side_effect=engine),
+            self.stage_reads(character, character),
             patch(
                 "beidou_pilot.bridge.BridgeClient.snapshot",
                 return_value={
@@ -944,14 +930,6 @@ class LoginProfileContract(unittest.TestCase):
 
         for failure in ("unlink", "directory_fsync"):
             with self.subTest(failure=failure):
-                stages = iter((character, character))
-
-                def engine(name: str, arguments: list[str], *, payload: str | None = None) -> str:
-                    del arguments, payload
-                    if name == "stage":
-                        return json.dumps(next(stages))
-                    self.fail(f"未预期的引擎调用：{name}")
-
                 if failure == "unlink":
                     clear_failure = patch("pathlib.Path.unlink", side_effect=OSError("unlink failed"))
                 else:
@@ -959,7 +937,7 @@ class LoginProfileContract(unittest.TestCase):
                         "beidou_pilot.session._fsync_directory", side_effect=(None, OSError("fsync failed"), None)
                     )
                 with (
-                    patch.object(Backend, "_run", side_effect=engine),
+                    self.stage_reads(character, character),
                     patch(
                         "beidou_pilot.bridge.BridgeClient.snapshot",
                         return_value={
@@ -979,9 +957,8 @@ class LoginProfileContract(unittest.TestCase):
                 self.assertEqual("open_character_attempt_clear_failed", raised.exception.code)
                 self.assertIs(raised.exception.details["retry_allowed"], False)
                 self.assertTrue(attempt.is_file(), "清除未可靠持久化时须恢复或保留 fence")
-                stages = iter((character, {**running, "stage": "STOPPED"}))
                 with (
-                    patch.object(Backend, "_run", side_effect=engine),
+                    self.stage_reads(character, {**running, "stage": "STOPPED"}),
                     patch("beidou_pilot.bridge.BridgeClient.login_action") as retry,
                     patch("beidou_pilot.session.time.sleep"),
                     self.assertRaises(ClientError) as blocked,

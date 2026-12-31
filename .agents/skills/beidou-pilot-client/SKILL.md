@@ -36,7 +36,9 @@ pilot move dev/NAME --map 101000000
 
 `ok=true` 只说明调用成功。核对作业状态、当前角色和实际地图位置；`accepted` 不是到达。超时、中断、结果不明先查 `pilot job list dev/NAME`、已知编号和现场，不重发、不改走宿主。按编号只取消 `canCancel=true` 的活动移动、战斗或狩猎：`pilot job cancel JOB_ID` 返回独立停止作业，两份作业分开查。旧客户端不能定向停止时不要改用 `pilot client idle dev/NAME`；后者明确停止**当前**目标，不退出客户端。关闭另用 `pilot client close dev/NAME`。
 
-构建、重建、队伍和普通任务只读视图、`pilot action submit` 的结构化动作见 [pilot 操作与作业](../../../docs/CLI.md#pilot-操作与作业)。首次登录、诊断、自备 Lua 等未迁移能力按下文使用底层入口。选定并确认入图后，用一条只读命令核对职业、等级、已学技能和穿戴装备：
+命令行控制 Bot 只用 `pilot` 经 Web MCP 委派。确认本次运行使用支持客户端服务的新镜像；服务不可用时先核对部署，不改用底层命令。检查 `status.bot.ready` 和 `status.targets`，查队伍用 `pilot client party dev/NAME`，查普通任务用 `pilot client quests dev/NAME`。
+
+按需要提交一个动作，例如 `pilot action submit dev/NAME --json '{"action":"hunt"}'`。用 `pilot job get JOB_ID` 的 `job.huntRequestId` 对照 `status.targets.hunt.requestId`，再看阶段和攻击次数。`action=bot` 只用于 `follow`、`status`、`kpq`。构建、重建和其他结构化动作见 [pilot 操作与作业](../../../docs/CLI.md#pilot-操作与作业)。首次登录、诊断、自备 Lua 等未迁移能力按下文使用底层入口。选定并确认入图后，用一条只读命令核对职业、等级、已学技能和穿戴装备：
 
 ```bash
 workbenches/workbench dev/NAME inspect chat --sections stats skills equipment
@@ -111,7 +113,7 @@ beidou-pilot --json bridge status
 
 ## 执行和取消 Lua
 
-角色动作与持续脚本写在所属角色的 `scripts/`。`LUA_PATH` 可以是 UTF-8 单文件或含 `main.lua` 的目录包；`script describe/run/start` 的相对路径从 `/work/scripts` 解析，容器绝对路径也可显式使用。长期任务用 `script start`，保留返回的 `script.id` 以便查询或取消。
+角色动作与持续脚本写在所属角色的 `scripts/`。`LUA_PATH` 可以是 UTF-8 单文件或含 `main.lua` 的目录包；`script describe/run/start` 的相对路径从 `/work/scripts` 解析，容器绝对路径也可显式使用。长期自备任务用 `script start LUA_PATH --continuous`，保留返回的 `script.id` 以便查询或取消。
 
 ```bash
 beidou-pilot --json script start LUA_PATH --seconds 20
@@ -120,8 +122,10 @@ beidou-pilot --json script cancel --session SCRIPT_ID
 beidou-pilot --json bridge status
 ```
 
-- 有界执行使用 `--seconds N`；显式路径长期运行使用 `script start LUA_PATH --continuous`。无路径的 `script start` 只启动或复用镜像中的 Agent 主控。新工作台由 Web 控制台准备邮箱和状态目录；已有角色由 Web 托管设置保存。仅启用 `sp` 或 `advance` 时才需要在角色 `bot/config.conf` 指定唯一的四转 `target_job`。镜像 Bot 包只允许直接启动 `agent_main.lua`；自备脚本请避开保留目录 `scripts/bot/`。启用后，`open` 确认入图便自动启动一次。用 `pilot client status dev/NAME` 确认就绪后再投递。缺少组件时核对镜像，不从工作台找替代入口。
-- 升级前先用 `script status` 核对已有会话。已识别的 Agent 主控用 `pilot client idle dev/NAME` 停止当前目标；遇到 `unknown_script_running` 先核实归属，仅按授权精确取消。核对放键、未决操作和交易收据后再切换镜像，保留角色配置和历史凭证。`quick idle` 结束当前目标，不等于停止主控。
+- 有界执行使用 `--seconds N`；显式路径长期运行使用 `script start LUA_PATH --continuous`。`run/start` 必须指定路径，不能直接执行镜像 Bot 包。自备脚本请避开保留目录 `scripts/bot/`。
+- 手动启动或复用主控用 `pilot action submit dev/NAME --json '{"action":"bot-start"}'`，默认持续运行；限时可传数字 `seconds`（0.001～4294967.295 秒）。按 `job.id` 查结果。维护交接由内部服务持租约续启，不要另发启动请求。
+- 新工作台由 Web 控制台准备邮箱和状态目录；已有角色由 Web 托管设置保存。仅启用 `sp` 或 `advance` 时才需要在角色 `bot/config.conf` 指定唯一的四转 `target_job`。启用后，仅在 `open` 确认入图时自动启动一次。用 `pilot client status dev/NAME` 确认就绪后再投递。缺少组件时核对镜像，不从工作台找替代入口。
+- 升级前先用 `script status` 核对已有会话。已识别的 Agent 主控用 `pilot client idle dev/NAME` 停止当前目标；遇到 `unknown_script_running` 先核实归属，仅按授权精确取消。核对放键、未决操作和交易收据后再切换镜像，保留角色配置和历史凭证。停止目标后主控仍可继续维护。
 - 取消只针对匹配的当前 `script.id`。核对同一 `instance_id/run_id` 的终态与会话级 `control_released`；全局 `held_keys` 可能仍包含其他会话的合法持键。旧会话 ID 只对应历史脚本。活动 Lua 期间普通 GUI 输入遇到 `input_busy` 时先确认控制者。
 - `script run` 同步等待结果。`run/start` 等待期间收到 Ctrl+C/SIGINT/SIGTERM 只结束 CLI 等待；已发布任务继续由原生执行。等待超时或陈旧观察错误时，任务是否受理与停止以当前状态为准。先用 `script status` 核对当前任务与身份，不重放 `start`；主动取消使用 `script cancel --session`，再核对终态和放键。
 - 脚本入口须声明 `main(context)`；需要调整调度或预算时在前导注释用 `@tick.*`。例如将下例保存为该角色的 `scripts/observe-tick.lua`：

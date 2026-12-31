@@ -5,10 +5,13 @@ import path from "node:path";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { activeJob, getJob, JobBusy, listJobs, publicJob, startJob, type JobSnapshot } from "../lib/jobs.ts";
+import { testRepository } from "./client-fixture.ts";
+import { actionSteps } from "../lib/workbenches.ts";
+import { parseRole } from "../lib/contracts.ts";
 import { idleNotice, type IdleFeedback } from "../lib/idle-feedback.ts";
 
 function step(script: string, ...args: string[]) {
-  return { program: process.execPath, arguments: ["-e", script, ...args], display: "fixture", timeoutMs: 5_000, quickReceipt: true };
+  return { program: process.execPath, arguments: ["-e", script, ...args], display: "fixture", timeoutMs: 5_000 };
 }
 
 function reply(payload: unknown, code = 0) {
@@ -181,7 +184,7 @@ test("生命周期按命令和结果核对，移动、战斗和复活均不能�
     ["build", { image: "sha256:123", source_revision: "abc123" }], ["close", { status: "closed", cleanup_pending: false }],
     ["move", { status: "arrived" }], ["combat", { status: "cleared" }], ["revive", { status: "revived" }],
   ] as const) {
-    const command = ["move", "combat", "revive"].includes(action) ? "quick" : action;
+    const command = ["move", "combat", "revive"].includes(action) ? undefined : action;
     for (const [payload, expected] of [
       [{ ok: true, command, data: { ...data, message: "完成" } }, "succeeded"],
       [{ ok: true, command, data: { status: "accepted", message: "已受理" } }, "unknown"],
@@ -195,9 +198,10 @@ test("生命周期按命令和结果核对，移动、战斗和复活均不能�
 
 test("bot 邮箱受理不是游戏完成，错误、超时和替换分开回报", async () => {
   for (const [action, task, expected] of [
-    ["bot", reply({ id: "cmd", slot: 1, receipt: "done", content: "ok" }), "accepted"],
-    ["bot", reply({ id: "cmd", slot: 1, receipt: "rejected", content: "rejected=superseded" }, 1), "superseded"],
-    ["bot", step("console.error('命令 1 回执等待超时；命令可能仍在处理，请勿重发'); process.exitCode = 1"), "unknown"],
+    ["bot", reply({ ok: true, data: { status: "accepted", message: "已受理", request_id: "e".repeat(32) } }), "accepted"],
+    ["bot", reply({ ok: false, error: { code: "superseded", message: "被替换" } }, 2), "superseded"],
+    ["bot", reply({ ok: false, error: { code: "bot_not_confirmed", message: "未确认" } }, 2), "unknown"],
+    ["bot", reply({ ok: true, data: { status: "accepted", message: "无编号" } }), "unknown"],
     ["move", reply({ ok: false, error: { code: "move_not_confirmed", message: "未确认" } }, 2), "unknown"],
     ["combat", reply({ ok: false, error: { code: "superseded", message: "被替换" } }, 2), "superseded"],
     ["open", reply({ ok: false, error: { code: "input_busy", message: "私密诊断" } }), "failed"],
@@ -214,16 +218,16 @@ test("bot 邮箱受理不是游戏完成，错误、超时和替换分开回报"
   }
 });
 
-test("分块 stderr 标识用于定向停止；错误目标和失效目标不能取消已受理狩猎", async () => {
+test("错误目标和失效目标不能取消已受理狩猎", async t => {
   const role = "dev/target";
   const id = "0123456789abcdef".repeat(2);
-  const { job } = await startJob(role, "hunt", "狩猎", [step(`
-    process.stderr.write('BEIDOU_REQUEST_ID=01234567');
-    setTimeout(() => {
-      console.error('${id.slice(8)}');
-      console.log(JSON.stringify({ok:true,data:{status:'accepted',message:'已受理',request_id:'${id}'}}));
-    }, 25);
-  `)], { source: "director", runId: "r1" });
+  const { serve } = testRepository(t);
+  await serve("target", (_, progress) => {
+    progress({ requestId: id });
+    return { ok: true, data: { status: "accepted", message: "已受理", request_id: id } };
+  }, "r1");
+  const plan = actionSteps(parseRole("dev", "target"), { action: "hunt" });
+  const { job } = await startJob(role, "hunt", plan.label, plan.steps, { source: "director", runId: "r1" });
   const hunt = await finished(job);
   assert.equal(hunt.requestId, id);
   assert.equal(activeJob(role), null);
@@ -238,24 +242,15 @@ test("分块 stderr 标识用于定向停止；错误目标和失效目标不能
   await assert.rejects(stop(role, id), JobBusy);
 });
 
-test("运行中的移动只认标准错误独立编号行，定向停止保留原作业回执", async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "beidou-web-move-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const role = "dev/request";
-  const id = "d".repeat(32);
-  const gate = path.join(root, "stopped");
-  const { job } = await startJob(role, "move", "移动", [step(`
-    console.error('BEIDOU_REQUEST_ID=${id}');
-    console.error('prefix BEIDOU_REQUEST_ID=${"e".repeat(32)}');
-    ${waitScript}
-  `, gate)]);
-  for (let i = 0; i < 300 && !activeJob(role)?.requestId; i++) await setTimeout(10);
-  assert.equal(activeJob(role)?.requestId, id);
-  const { job: stop, interrupt } = await startJob(role, "idle", "停止", [step(`
-    require('node:fs').writeFileSync(process.argv[1], '');
-    console.log(JSON.stringify({ok:true,data:{status:'idle',message:'已停止',target_request_id:'${id}'}}));
-  `, gate)], { targetJobId: job.id });
-  assert.equal(interrupt, true);
-  assert.equal(stop.status, "succeeded");
-  assert.equal((await finished(job)).status, "cancelled");
+test("回执与发布的请求号不一致时不得确认狩猎或重发", async t => {
+  const { serve } = testRepository(t);
+  const requests = await serve("mismatch", (_, progress) => {
+    progress({ requestId: "e".repeat(32) });
+    return { ok: true, data: { status: "accepted", request_id: "a".repeat(32), message: "其他请求" } };
+  });
+  const role = parseRole("dev", "mismatch");
+  const plan = actionSteps(role, { action: "hunt" });
+  const { job } = await startJob(role.id, "hunt", plan.label, plan.steps);
+  assert.equal((await finished(job)).status, "unknown");
+  assert.deepEqual(requests, [{ action: "hunt" }]);
 });

@@ -84,7 +84,10 @@ nodes:
     anchors:
       - {kind: file, value: web/lib/operations.ts, description: 两个入口复用操作契约、现场核对、派发和结果查询。}
       - {kind: file, value: web/app/api/mcp/route.ts, description: Agent 使用结构化工具，不传任意宿主命令或来源。}
-      - {kind: file, value: .agents/skills/beidou-pilot-client/scripts/pilot, description: 命令行复用中枢，结果不明时先查原作业。}
+      - {kind: file, value: .agents/skills/beidou-pilot-client/scripts/pilot, description: 直接调用 MCP，结果不明时先查原作业。}
+      - {kind: file, value: web/lib/client-service.ts, description: 连接已登记的本轮角色服务，接收请求号和终态，断线不重放。}
+      - {kind: file, value: cli/beidou_pilot/client_service.py, description: 在容器内核对运行身份，只接收结构化的现场查询和游戏指令。}
+      - {kind: symbol, file: cli/beidou_pilot/client_actions.py, value: execute, description: 工作台与 MCP 共用的角色操作，狩猎和停止各有唯一语义。}
       - {kind: file, value: 'web/app/api/jobs/[id]/cancel/route.ts', description: 按作业编号停止原请求，不取消其他目标。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 同一拍先核对被取消的原请求，再参与行为仲裁。}
       - kind: file
@@ -114,7 +117,7 @@ nodes:
         description: 分组显示当前角色的任务，按名称或编号筛选。
       - kind: file
         value: web/lib/workbenches.ts
-        description: 通过固定宿主入口查询列表并启动对应作业。
+        description: 宿主管理实例生命周期，运行中的角色由客户端服务查询和操作。
       - {kind: symbol, file: cli/beidou_pilot/quick_mailbox.py, value: quick_observe, description: 从所属实例取得当前角色，交接时复核原身份。}
       - {kind: symbol, file: bot/lib/agent/manager.lua, value: resolve_move, description: 同图玩家可按名称或已知角色编号定位；换场后不能使用上一代的参照物快照。}
       - {kind: symbol, file: cli/beidou_pilot/quick_supply.py, value: quick_supply, description: 核对当前角色与主控，只发起或接续一轮补给。}
@@ -397,7 +400,7 @@ flows:
       - {id: submit, kind: action, name: 指定工作台和操作, summary: 入口记录来源，结构化请求共用操作契约。}
       - {id: valid, kind: decision, name: 当前工作台能受理吗？, summary: 核对参数、操作所需的现场和当前作业冲突。}
       - {id: refused, kind: outcome, name: 返回无法委派的原因, summary: 未派发时可核对原作业和当前角色。}
-      - {id: dispatch, kind: action, name: 建立作业并委派一次, summary: 沿用宿主启动器和客户端执行能力。}
+      - {id: dispatch, kind: action, name: 建立作业并委派一次, summary: 启停交给宿主，游戏操作只交给该角色本轮服务。, notes: 不执行任意命令行。未连接时提示检查镜像；派发后断线记为未知，按原作业和现场核实，不自动改走其他入口。}
       - {id: inspect, kind: decision, name: 查看原作业还是取消？, summary: 两个入口可查同一工作台的作业和进度。}
       - {id: match, kind: decision, name: 原请求仍是目标吗？, summary: 移动、战斗或狩猎须匹配原请求号，拒绝旧请求误停新任务。}
       - {id: retained, kind: outcome, name: 不替换当前目标, summary: 无法核实原请求时不改用无条件停止。}

@@ -1,4 +1,4 @@
-"""Web/CLI 快捷战斗提交与终态契约。"""
+"""Web 快捷战斗提交与终态契约。"""
 
 import contextlib
 import tempfile
@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from beidou_pilot.backend import ClientError
-from beidou_pilot.cli import dispatch, parser
+from beidou_pilot.client_actions import execute
 from beidou_pilot.quick_combat import quick_combat
 
 
@@ -32,7 +32,7 @@ class QuickCombatTests(unittest.TestCase):
     def context(self):
         return self.agent_state, self.observed, {"id": 7}
 
-    def run_combat(self, result: str, *, argv=None, final=None, **kwargs):
+    def run_combat(self, result: str, *, request=None, final=None, **kwargs):
         calls = []
 
         def publish(queue, kind, request_id, *args, **publish_kwargs):
@@ -40,15 +40,17 @@ class QuickCombatTests(unittest.TestCase):
             (queue / "done" / request_id).write_text("ok\n")
             (queue / "move-results" / request_id).write_text(result + "\n")
 
-        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
+        with patch("beidou_pilot.control.control", return_value=contextlib.nullcontext()), \
              patch("beidou_pilot.quick_combat._current_context", return_value=self.context()), \
              patch("beidou_pilot.quick_combat.BridgeClient") as bridge, \
              patch("beidou_pilot.quick_combat.publish_quick_command", side_effect=publish):
             bridge.return_value.snapshot.return_value = final or self.agent_state
             merged = {"mode": "area_continuous", "half_width": 200, "half_height": 120}
             merged.update(kwargs)
-            if argv is not None:
-                result_value = dispatch(self.backend, parser().parse_args(["quick", "combat", *argv]))
+            if request is not None:
+                events = []
+                result_value = execute(self.backend, request, events.append)
+                self.assertIn("已受理", events[0]["message"])
             else:
                 result_value = quick_combat(self.backend, **merged)
         return calls, result_value
@@ -76,10 +78,9 @@ class QuickCombatTests(unittest.TestCase):
     def test_template_ids_bind_both_area_modes_to_current_map(self):
         for mode in ("area_continuous", "area_single"):
             with self.subTest(mode=mode):
-                args = ["--mode", mode, "--mob-ids", "100100,2147483647"]
-                if mode == "area_single":
-                    args.extend(["--target-map-id", "100"])
-                calls, result = self.run_combat("ok", argv=args)
+                request = {"action": "combat", "mode": mode, "halfWidth": 200, "halfHeight": 120,
+                           "mobIds": "100100,2147483647", "mapId": 100}
+                calls, result = self.run_combat("ok", request=request)
                 if mode == "area_continuous":
                     self.assertIn("所选类型", result["message"])
                 extra = calls[0][1]["extra"]
@@ -146,7 +147,7 @@ class QuickCombatTests(unittest.TestCase):
 
     def test_unidentified_script_is_rejected(self):
         probe = {"scripts": [{"status": "running", "id": "session", "modules": [{"name": "lib.world"}]}]}
-        with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
+        with patch("beidou_pilot.control.control", return_value=contextlib.nullcontext()), \
              patch("beidou_pilot.quick_combat._current_context",
                    return_value=(probe, self.observed, {"id": 7})), \
              patch("beidou_pilot.quick_combat.publish_quick_command") as publish:

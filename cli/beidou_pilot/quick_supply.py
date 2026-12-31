@@ -1,6 +1,5 @@
 """向当前唯一主控请求一轮补给，等到主控核对实际结果。"""
 
-import sys
 import time
 import uuid
 
@@ -12,7 +11,7 @@ from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisor
 
 
 def quick_supply(backend: Backend) -> JsonObject:
-    from .cli import control
+    from .control import control
 
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
@@ -32,7 +31,7 @@ def quick_supply(backend: Backend) -> JsonObject:
         if len(active) != 1 or not is_agent_manager(active[0]):
             raise ClientError("input_busy", "没有唯一活动的机器人主控，未请求补给。")
         created_ms = time.time_ns() // 1_000_000
-        request = SupplyRequest(request_id, "cli", created_ms, state["run_id"], state["instance_id"], character["id"])
+        request = SupplyRequest(request_id, "web", created_ms, state["run_id"], state["instance_id"], character["id"])
         supervisor = SupplySupervisor(backend.root, consume_slots=False, character_check=check_character)
         try:
             supervisor._validate_request(request)
@@ -40,7 +39,6 @@ def quick_supply(backend: Backend) -> JsonObject:
             raise ClientError("supply_identity", error.message) from error
         publish_quick_command(queue, "supply", request_id, created_ms, active[0]["id"], character["id"])
 
-    print("补给请求已提交，等待本轮补给结果。", file=sys.stderr, flush=True)
     try:
         fence = supervisor.await_result(request)
     except SupplySupervisorError as error:

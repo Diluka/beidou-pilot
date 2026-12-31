@@ -199,7 +199,7 @@ def serve_routes(backend: Backend | None, bot_root: Path) -> bool:
     return True
 
 
-def main() -> int:
+def serve_forever() -> None:
     bot_root = Path(os.environ.get("BEIDOU_BOT_ROOT", "/work/bot"))
     last_error = None
     while True:
@@ -212,7 +212,3 @@ def main() -> int:
                 last_error = str(error)
                 print(f"agent-routes: {last_error}", file=sys.stderr, flush=True)
         time.sleep(0.2)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

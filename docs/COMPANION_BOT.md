@@ -142,7 +142,7 @@
 
 公共包随镜像安装在 `/opt/beidou-pilot/bot`。`agent_main.lua` 启动和监督 `agent_scheduler.lua`、`agent_movement.lua` 和 `agent_combat.lua`。模块用包内相对名加载。角色配置、状态、邮箱和操作收据保存在 `/work/bot`，不会随镜像替换。
 
-- 镜像 Bot 包只允许直接启动 `agent_main.lua`。工作台 `scripts/bot/` 是保留目录，不能运行其中的脚本。
+- 镜像 Bot 包由客户端内部装载。手动启动或复用主控走 [bot-start](CLI.md#主控移动与狩猎)。工作台 `scripts/bot/` 是保留目录，不能运行其中的脚本。
 - [热力观察](../bot/observation/map_heat_observer.lua)独立于主控，只采集站位与贡献奖励。原生采样缺失时奖励保持未知。
 - 升级和回退均须先核实旧实例停止、控制已释放、无未决操作；不并跑两个主控，不改写历史交易凭证。
 
@@ -415,7 +415,7 @@ Web 协调器按区持锁运行[聊天导演](../web/lib/coop/chat-director.ts)�
 
 ### 8.6 普通任务查询
 
-`inspect quests` 查看客户端原生记录，`quick quests` 和 Web 展示分组列表。聊天发送 `#任务` 查询列表和进度，带参数时只提示用法。查询不改变角色目标，`quest` 托管权限只用于[废都副本](../bot/README.md#废弃都市组队任务)。
+`inspect quests` 查看客户端原生记录，`pilot client quests dev/NAME` 和 Web 展示分组列表。聊天发送 `#任务` 查询列表和进度，带参数时只提示用法。查询不改变角色目标，`quest` 托管权限只用于[废都副本](../bot/README.md#废弃都市组队任务)。
 
 - 无参数列出原生记录中的全部已接普通任务，并只排除被 `infoNumber` 引用但没有自身 QuestInfo 普通任务定义的独立计数；还可列出职业、等级、前置任务和接取物品均能由当前观察与 Quest IMG 完整核验的未接任务。客户端不能枚举服务端此刻全部可接任务，静态事实不完整时不把任务显示为确定可接。
 - 聊天任务固定槽是每角色本地的 `/work/bot/quest`；请求绑定 `created_ms` 和当前 `run_id`，拒绝带参数、超过 5 分钟或跨运行的请求。组队频道的 `#任务` 由各个正在接收的机器人分别私聊答复。

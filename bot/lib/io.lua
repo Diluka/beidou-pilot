@@ -248,17 +248,18 @@ local function parse_command(path)
         end
         if fields.hp_floor and not tonumber(fields.hp_floor) then return fields, "invalid_hp_floor" end
     elseif fields.move_kind or fields.avoid_damage or fields.mode or fields.object_ids
-        or fields.skill_id or fields.proximity_range or fields.hp_floor or fields.region_left
-        or ((fields.session_id or fields.character_id)
-        and fields.kind ~= "revive" and fields.kind ~= "supply" and fields.kind ~= "stop" and fields.kind ~= "stay") then
+        or fields.skill_id or fields.proximity_range or fields.hp_floor or fields.region_left then
         return fields, "unknown_field"
+    elseif (fields.kind == "follow" or fields.kind == "status" or fields.kind == "kpq")
+        and (fields.source == "web" or fields.session_id or fields.character_id)
+        and (not fields.session_id or fields.session_id == "" or not fields.character_id) then
+        return fields, "command_identity_missing"
     end
     local ttl = fields.ttl and tonumber(fields.ttl)
     if ttl == nil or ttl ~= ttl or ttl < 0 or ttl == math.huge or ttl == -math.huge then
         return fields, "invalid_ttl"
     end
-    -- 来源白名单：host 为 Web 宿主适配器，cli 为
-    -- 命令库 CLI，web/chat 为后续独立适配器预留；来源只用于审计与回执定位。
+    -- Web 与 MCP 使用同一服务来源；兼容已在队列中的旧来源。
     if fields.source ~= "host" and fields.source ~= "cli"
         and fields.source ~= "web" and fields.source ~= "chat" then
         return fields, "invalid_source"

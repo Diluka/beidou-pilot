@@ -11,7 +11,7 @@ const maps = [
   { id: 30001, name: "蘑菇村村民家", region: "蜗牛花园" },
 ];
 
-test("目的地输入：地图 ID 和同图 NPC 名称映射到 quick move", () => {
+test("目的地输入：地图 ID 和同图 NPC 名称映射到移动请求", () => {
   reset();
   const calls = [];
   const props = { disabled: false, run: (...args) => calls.push(args) };
@@ -43,7 +43,7 @@ test("同名地图按地区和 ID 区分，鼠标和键盘选择只填写目标�
   const calls = [];
   const props = { disabled: false, run: (kind, target) => {
     const action = parseActionRequest({ action: "move", kind, target });
-    calls.push(actionSteps(parseRole("dev", "demo"), action).steps[0].arguments);
+    calls.push(actionSteps(parseRole("dev", "demo"), action).steps[0].request);
   } };
   const input = () => nodes(render(props), "input")[0].props;
   const change = value => input().onChange({ target: { value } });
@@ -60,7 +60,7 @@ test("同名地图按地区和 ID 区分，鼠标和键盘选择只填写目标�
   assert.equal(input()["aria-expanded"], false);
   assert.equal(calls.length, 0);
   submit();
-  assert.deepEqual(calls, [["dev/demo", "quick", "move", "map", "30001"]]);
+  assert.deepEqual(calls, [{ action: "move", kind: "map", target: "30001" }]);
   change("通天塔20");
   submit();
   assert.equal(calls.length, 1);
@@ -75,7 +75,7 @@ test("同名地图按地区和 ID 区分，鼠标和键盘选择只填写目标�
   assert.equal(calls.length, 1);
   assert.equal(input().value, "通天塔<20层>");
   submit();
-  assert.deepEqual(calls[1], ["dev/demo", "quick", "move", "map", "200080200"]);
+  assert.deepEqual(calls[1], { action: "move", kind: "map", target: "200080200" });
   nodes(render(props), "select")[0].props.onChange({ target: { value: "npc" } });
   assert.equal(input().value, "");
   submit();

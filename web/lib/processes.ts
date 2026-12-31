@@ -15,11 +15,18 @@ export function repositoryRoot(): string {
   return process.env.BEIDOU_REPOSITORY_ROOT || path.resolve(process.cwd(), "..");
 }
 
+const checkouts = new Map<string, string>();
+
 export async function mainCheckout() {
+  const root = repositoryRoot();
+  const cached = checkouts.get(root);
+  if (cached) return cached;
   const git = await runText("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   const common = git.stdout.trimEnd();
   if (git.code !== 0 || !path.isAbsolute(common)) throw new Error("无法定位主检出。");
-  return realpath(path.dirname(common));
+  const checkout = await realpath(path.dirname(common));
+  checkouts.set(root, checkout);
+  return checkout;
 }
 
 export function workbenchProgram(): string {

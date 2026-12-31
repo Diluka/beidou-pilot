@@ -1,30 +1,24 @@
-#!/usr/bin/env python3
 """提供只读任务列表，并通过固定槽回复聊天查询。"""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 import fcntl
-import json
 import os
 from pathlib import Path
-import signal
-import subprocess
-import sys
 import time
 from typing import cast
 
+from . import client_views
 from .bot_management import bot_root
 from .catalog import Catalog
-from .errors import JsonObject
+from .errors import ClientError, JsonObject
 from .quest_catalog import QuestCatalog, QuestRecord
 
 
 SLOTS = range(1, 9)
 MAX_REQUEST_BYTES = 16 * 1024
 MAX_REQUEST_AGE_MS = 5 * 60 * 1000
-CLI = "/usr/local/bin/beidou-pilot"
 
 
 @dataclass(frozen=True)
@@ -44,31 +38,6 @@ class QuestState:
 
 class SupervisorError(Exception):
     pass
-
-
-Runner = Callable[[list[str], float], JsonObject]
-
-
-def run_cli(arguments: list[str], timeout: float) -> JsonObject:
-    try:
-        result = subprocess.run(
-            [CLI, "--json", *arguments],
-            text=True,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as error:
-        raise SupervisorError("客户端查询超时。") from error
-    except OSError as error:
-        raise SupervisorError("客户端命令不可用。") from error
-    try:
-        response = json.loads(result.stdout)
-    except json.JSONDecodeError as error:
-        raise SupervisorError("客户端命令没有返回可核对结果。") from error
-    if not isinstance(response, dict):
-        raise SupervisorError("客户端命令结果格式无效。")
-    return cast(JsonObject, response)
 
 
 def parse_request(path: Path) -> QuestRequest:
@@ -106,22 +75,10 @@ def parse_request(path: Path) -> QuestRequest:
     )
 
 
-def _error_text(response: JsonObject) -> str:
-    error = response.get("error")
-    if not isinstance(error, dict):
-        return "客户端命令失败"
-    code = error.get("code")
-    message = error.get("message")
-    if isinstance(message, str) and message:
-        return f"{code}: {message}" if isinstance(code, str) and code else message
-    return str(code or "客户端命令失败")
-
-
 class QuestSupervisor:
     def __init__(
         self,
         client_root: Path,
-        runner: Runner = run_cli,
         quest_root: Path | None = None,
         quest_catalog: QuestCatalog | None = None,
         catalog: Catalog | None = None,
@@ -130,7 +87,6 @@ class QuestSupervisor:
         self.client_root = client_root
         configured = os.environ.get("BEIDOU_QUEST_ROOT")
         self.root = quest_root or (Path(configured) if configured else bot_root(client_root) / "quest")
-        self.runner = runner
         self.quest_catalog = quest_catalog
         self.catalog = catalog
         if read_only:
@@ -144,13 +100,10 @@ class QuestSupervisor:
             raise SupervisorError("已有任务查询服务持有该角色固定槽，已停止第二实例。") from error
 
     def _inspect(self, subject: str) -> JsonObject:
-        response = self.runner(["inspect", subject], 10)
-        if response.get("ok") is not True:
-            raise SupervisorError(_error_text(response))
-        data = response.get("data")
-        if not isinstance(data, dict):
-            raise SupervisorError("客户端结果缺少数据。")
-        return cast(JsonObject, data)
+        try:
+            return client_views.read(self.client_root, lambda backend: client_views.inspect(backend, subject))
+        except ClientError as error:
+            raise SupervisorError(f"{error.code}: {error.message}") from error
 
     def _quest_data(self) -> QuestCatalog:
         if self.quest_catalog is None:
@@ -431,30 +384,3 @@ class QuestSupervisor:
         lock_file = getattr(self, "lock_file", None)
         if lock_file is not None and not lock_file.closed:
             lock_file.close()
-
-    def stop(self, _signum: int, _frame: object) -> None:
-        raise SystemExit(0)
-
-    def serve_forever(self, interval: float = 0.2) -> None:
-        signal.signal(signal.SIGTERM, self.stop)
-        signal.signal(signal.SIGINT, self.stop)
-        while True:
-            self.poll_once()
-            time.sleep(interval)
-
-
-def main() -> None:
-    os.umask(0o077)
-    supervisor = QuestSupervisor(Path(os.environ.get("CLIENT_ROOT", "/work")))
-    try:
-        supervisor.serve_forever()
-    finally:
-        supervisor.close()
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, SupervisorError) as error:
-        print(f"quest supervisor stopped: {error}", file=sys.stderr, flush=True)
-        raise SystemExit(2)

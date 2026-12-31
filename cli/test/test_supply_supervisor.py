@@ -9,12 +9,17 @@ import time
 import unittest
 from unittest.mock import patch
 
+from beidou_pilot.errors import ClientError
 from beidou_pilot.control_lease import TOKEN_ENV, hold_workflow_lock
 from beidou_pilot.supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError, parse_request
 
 
 def response(data: dict[str, object]) -> dict[str, object]:
     return {"ok": True, "command": "script", "backend": "beidou", "instance": "default", "data": data}
+
+
+def stale_snapshot(_):
+    raise ClientError("stale_bridge_state", "过期")
 
 
 def request_text(request_id: str, *, run_id: str = "run-1", instance_id: str = "native-1") -> str:
@@ -39,7 +44,7 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertIn("BEIDOU_SUPPLY_ROOT=/work/bot/supply", dockerfile)
         self.assertIn('BEIDOU_SUPPLY_ROOT="$BEIDOU_SUPPLY_ROOT"', entrypoint)
         self.assertIn("python3 -m beidou_pilot.supply_supervisor", bootstrap)
-        self.assertIn('kill -0 "$xvfb_pid" "$wm_pid" "$quest_supervisor_pid" "$supply_supervisor_pid"', bootstrap)
+        self.assertIn('kill -0 "$xvfb_pid" "$wm_pid" "$client_service_pid" "$supply_supervisor_pid"', bootstrap)
 
     def test_native_chat_binds_final_reply_to_the_processing_request(self) -> None:
         repo = Path(__file__).resolve().parents[2]
@@ -67,19 +72,16 @@ class SupplySupervisorContract(unittest.TestCase):
             json.dumps({"run_id": "run-1", "instance_id": "native-1"}), encoding="utf-8"
         )
         self.cli_calls: list[list[str]] = []
+        runtime = self.enterContext(patch("beidou_pilot.backend.load_runtime")).return_value
+        runtime.run_id, runtime.character_id = "run-1", 7
+        self.snapshot = self.enterContext(patch("beidou_pilot.bridge.BridgeClient.snapshot"))
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
     def runner(self, arguments: list[str], _timeout: float) -> dict[str, object]:
         self.cli_calls.append(arguments)
-        return response(
-            {
-                "script": {"id": "session-1", "status": "completed", "control_released": True},
-                "scripts": [{"id": "session-1", "status": "completed", "control_released": True}],
-                "held_keys": [],
-            }
-        )
+        raise AssertionError(arguments)
 
     def supervisor(self) -> SupplySupervisor:
         supervisor = SupplySupervisor(
@@ -127,6 +129,8 @@ class SupplySupervisorContract(unittest.TestCase):
             "scripts": [controller],
             "held_keys": [],
         }
+        self.snapshot.return_value = state
+        self.snapshot.side_effect = None
         return path, session, state, controller, action
 
     def test_advance_requires_a_released_bundled_manager_and_resumes_once(self) -> None:
@@ -134,8 +138,6 @@ class SupplySupervisorContract(unittest.TestCase):
         writes = []
 
         def run(args, timeout):
-            if args in (["bridge", "status"], ["script", "status"]):
-                return response(state)
             self.assertTrue(os.environ[TOKEN_ENV])
             writes.append(args)
             if args[0] == "quick":
@@ -196,8 +198,6 @@ class SupplySupervisorContract(unittest.TestCase):
         receipt = {"request_id": session, "character_id": 7, "reward": "daily", "status": "claimed"}
 
         def run(args, timeout):
-            if args in (["bridge", "status"], ["script", "status"]):
-                return response(state)
             self.assertTrue(os.environ[TOKEN_ENV])
             if args[0] == "quick":
                 writes.append(args)
@@ -264,14 +264,17 @@ class SupplySupervisorContract(unittest.TestCase):
         supervisor.sleep = lambda seconds: setattr(case, "now", case.now + round(seconds * 1000))
         outcomes, rechecks = iter(starts), iter(samples)
 
+        def observe():
+            if case.claims or case.starts:
+                case.checks += 1
+                sample = next(rechecks, None)
+                if sample is not None:
+                    return sample(state)
+            return state
+
+        self.snapshot.side_effect = observe
+
         def run(args, timeout):
-            if args in (["script", "status"], ["bridge", "status"]):
-                if case.claims or case.starts:
-                    case.checks += 1
-                    sample = next(rechecks, None)
-                    if sample is not None:
-                        return sample(state)
-                return response(state)
             self.assertFalse(path.exists())
             self.assertEqual(json.loads(supervisor.control_lease_path.read_text())["token"], os.environ[TOKEN_ENV])
             if args[0] == "quick":
@@ -305,8 +308,8 @@ class SupplySupervisorContract(unittest.TestCase):
 
         def long_frame(state):
             if case.now < 113000:
-                return {"ok": False, "error": {"code": "stale_bridge_state"}}
-            return response(state)
+                raise ClientError("stale_bridge_state", "过期")
+            return state
 
         case = self.reward_case(supervisor, continuous=True, samples=[long_frame] * 50)
         self.assertTrue(supervisor.poll_once())
@@ -317,8 +320,7 @@ class SupplySupervisorContract(unittest.TestCase):
     @patch.dict(os.environ, {"RUN_ID": "run-1"})
     def test_continuous_reward_exhaustion_recovers_only_idle_on_fresh_frame(self):
         supervisor = self.supervisor()
-        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
-        case = self.reward_case(supervisor, continuous=True, samples=[lambda _: stale] * 36)
+        case = self.reward_case(supervisor, continuous=True, samples=[stale_snapshot] * 36)
         self.assertTrue(supervisor.poll_once())
         self.assertFalse(case.starts)
         self.assertFalse(supervisor.poll_once())
@@ -332,12 +334,11 @@ class SupplySupervisorContract(unittest.TestCase):
     @patch.dict(os.environ, {"RUN_ID": "run-1"})
     def test_reward_rechecks_before_each_unsubmitted_retry_without_reclaiming(self):
         supervisor = self.supervisor()
-        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
         failed = {"ok": False, "error": {"code": "stale_bridge_state", "details": {"script_submitted": False}}}
         case = self.reward_case(
             supervisor,
             starts=[failed],
-            samples=[lambda _: stale, lambda s: response(s | {"ready": False, "map_id": None, "character": None})],
+            samples=[stale_snapshot, lambda s: s | {"ready": False, "map_id": None, "character": None}],
         )
         self.assertTrue(supervisor._poll_quick("reward"))
         self.assertEqual((case.claims, case.checks, len(case.starts)), (1, 4, 2))
@@ -422,14 +423,14 @@ class SupplySupervisorContract(unittest.TestCase):
             {"scripts": []},
         ):
             with self.subTest(changes=changes):
-                case = self.reward_case(supervisor, starts=[failed], samples=[None, lambda s: response(s | changes)])
+                case = self.reward_case(supervisor, starts=[failed], samples=[None, lambda s: s | changes])
                 with self.assertRaisesRegex(SupplySupervisorError, "stage=reward.recheck code=handoff_changed"):
                     supervisor._poll_quick("reward")
                 self.assertEqual((case.claims, len(case.starts)), (1, 1))
 
         def taken_over(state):
             new = {**state["scripts"][0], "id": "e" * 32}
-            return response(state | {"scripts": [*state["scripts"], new]})
+            return state | {"scripts": [*state["scripts"], new]}
 
         case = self.reward_case(supervisor, samples=[taken_over])
         with self.assertRaisesRegex(SupplySupervisorError, "handoff_changed"):
@@ -447,8 +448,7 @@ class SupplySupervisorContract(unittest.TestCase):
     @patch.dict(os.environ, {"RUN_ID": "run-1"})
     def test_reward_stale_budget_and_lost_lease_prevent_submission(self):
         supervisor = self.supervisor()
-        stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
-        case = self.reward_case(supervisor, samples=[lambda _: stale] * 5)
+        case = self.reward_case(supervisor, samples=[stale_snapshot] * 5)
         with self.assertRaisesRegex(
             SupplySupervisorError, "stage=reward.recheck code=stale_bridge_state script_submitted=false"
         ):
@@ -457,7 +457,7 @@ class SupplySupervisorContract(unittest.TestCase):
 
         def replace_lease(state):
             supervisor.control_lease_path.write_text(json.dumps({"token": "other"}))
-            return response(state)
+            return state
 
         case = self.reward_case(supervisor, samples=[replace_lease])
         with self.assertRaisesRegex(SupplySupervisorError, "stage=reward.recheck code=lease_changed"):
@@ -547,8 +547,11 @@ class SupplySupervisorContract(unittest.TestCase):
     def test_completed_supply_lease_is_recovered_but_unknown_is_preserved(self) -> None:
         with patch.dict(os.environ, {"RUN_ID": "run-1"}):
             first = self.supervisor()
-            parsed = SupplyRequest("session-1", "agent-operation", first.now_ms(), "run-1", "native-1", 7)
-            first._write_fence(parsed, "completed", "agent:bought_group", "shop_buy_group", "session-1")
+            _, session, state, controller, _ = self.quick_handoff("reward", reward="daily")
+            state["script"] = {"id": "d" * 32, "status": "completed", "control_released": True}
+            state["scripts"] = [controller, state["script"]]
+            parsed = SupplyRequest(session, "agent-operation", first.now_ms(), "run-1", "native-1", 7)
+            first._write_fence(parsed, "completed", "agent:bought_group", "shop_buy_group", session)
             (self.root / "state/maple-input.lease").write_text(
                 json.dumps(
                     {
@@ -559,7 +562,7 @@ class SupplySupervisorContract(unittest.TestCase):
                         "request_id": parsed.request_id,
                         "sender": parsed.sender,
                         "request_created_ms": parsed.created_ms,
-                        "session_id": "session-1",
+                        "session_id": session,
                         "pid": 1,
                         "created_ms": parsed.created_ms,
                     }
@@ -570,7 +573,7 @@ class SupplySupervisorContract(unittest.TestCase):
             recovered = self.supervisor()
             self.assertFalse((self.root / "state/maple-input.lease").exists())
             recovered.lock_file.close()
-            first._write_fence(parsed, "unknown", "stopped", "unknown", "session-1")
+            first._write_fence(parsed, "unknown", "stopped", "unknown", session)
             (self.root / "state/maple-input.lease").write_text(
                 json.dumps(
                     {
@@ -581,7 +584,7 @@ class SupplySupervisorContract(unittest.TestCase):
                         "request_id": parsed.request_id,
                         "sender": parsed.sender,
                         "request_created_ms": parsed.created_ms,
-                        "session_id": "session-1",
+                        "session_id": session,
                         "pid": 1,
                         "created_ms": parsed.created_ms,
                     }

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from beidou_pilot.backend import Backend
+from beidou_pilot.bot_start import start_manager
 from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import main, parser
 from beidou_pilot.errors import ClientError
@@ -69,7 +70,7 @@ class LuaStrategyContract(unittest.TestCase):
         source = "-- @option[type=int] steps 步数\nfunction main(context)\nend\n"
         (scripts / self.path.name).write_text(source, encoding="utf-8")
         (package / "main.lua").write_text(source, encoding="utf-8")
-        with chdir(self.files.root), patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts):
+        with chdir(self.files.root), patch("beidou_pilot.bot_start.WORKBENCH_SCRIPTS", scripts):
             for backend, action, target, entry, package_root in (
                 ("beidou", "run", self.path.name, scripts / self.path.name, None),
                 ("beidou", "start", "nested/policy", package / "main.lua", str(package)),
@@ -100,8 +101,8 @@ class LuaStrategyContract(unittest.TestCase):
         (scripts / "main.lua").write_text(POLICY, encoding="utf-8")
         with (
             chdir(self.files.root),
-            patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
-            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", self.files.root / "image" / "bot"),
+            patch("beidou_pilot.bot_start.WORKBENCH_SCRIPTS", scripts),
+            patch("beidou_pilot.bot_start.IMAGE_BOT_ROOT", self.files.root / "image" / "bot"),
             patch("beidou_pilot.cli.Backend") as backend,
         ):
             for action in ("describe", "run", "start"):
@@ -114,11 +115,7 @@ class LuaStrategyContract(unittest.TestCase):
                     self.assertEqual((2, "usage"), (code, json.loads(output)["error"]["code"]))
                     code, output = self.cli("script", action)
                     error = json.loads(output)["error"]
-                    if action == "start":
-                        self.assertEqual((2, "image_bot_package_missing"), (code, error["code"]))
-                        self.assertEqual(str(self.files.root / "image/bot/agent_main.lua"), error["details"]["path"])
-                    else:
-                        self.assertEqual((2, "usage"), (code, error["code"]))
+                    self.assertEqual((2, "usage"), (code, error["code"]))
             backend.assert_not_called()
 
     def test_default_start_uses_image_and_explicit_start_uses_workbench(self) -> None:
@@ -130,10 +127,10 @@ class LuaStrategyContract(unittest.TestCase):
             'local function main(context)\n    return "probe"\nend\n', encoding="utf-8"
         )
         write_agent_package(image_bot, 'local function main(context)\n    return "image bot"\nend\n')
-        for arguments, duration, bot, label in (
-            ([], None, image_bot, "image bot"),
-            (["--seconds", "30"], 30, image_bot, "image bot"),
-            (["probe"], 30, local_package, "probe"),
+        for duration, bot, label in (
+            (None, image_bot, "image bot"),
+            (30, image_bot, "image bot"),
+            (30, local_package, "probe"),
         ):
             module_root = "Z:" + str(bot).replace("/", "\\")
             hosted, hosted_list = bot_session_scripts(module_root) if bot == image_bot else ({}, [])
@@ -145,15 +142,18 @@ class LuaStrategyContract(unittest.TestCase):
 
             self.files.state["scripts"] = []
             with (
-                self.subTest(arguments=arguments),
-                patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
-                patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
+                self.subTest(bot=bot, duration=duration),
+                patch("beidou_pilot.bot_start.WORKBENCH_SCRIPTS", scripts),
+                patch("beidou_pilot.bot_start.IMAGE_BOT_ROOT", image_bot),
                 patch.object(BridgeClient, "snapshot", return_value=self.files.state),
                 patch.object(BridgeClient, "run_script", side_effect=launch) as bridge_launch,
             ):
-                code, output = self.cli("script", "start", *arguments)
-                self.assertEqual(0, code, output)
-                report = json.loads(output)["data"]
+                if bot == image_bot:
+                    report = start_manager(Backend(self.files.root), duration)
+                else:
+                    code, output = self.cli("script", "start", "probe")
+                    self.assertEqual(0, code, output)
+                    report = json.loads(output)["data"]
                 self.assertEqual(
                     str(bot / ("agent_main.lua" if bot == image_bot else "main.lua")), report["script_file"]
                 )
@@ -174,7 +174,7 @@ class LuaStrategyContract(unittest.TestCase):
         for name in ("main.lua", "helper.lua"):
             (bot / name).write_text("local function main(context)\nend\n", encoding="utf-8")
         with (
-            patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
+            patch("beidou_pilot.bot_start.WORKBENCH_SCRIPTS", scripts),
             patch.object(BridgeClient, "run_script") as launch,
         ):
             (scripts / "probe.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
@@ -191,7 +191,7 @@ class LuaStrategyContract(unittest.TestCase):
         image_bot = self.files.root / "image" / "bot"
         write_agent_package(image_bot)
         with (
-            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
+            patch("beidou_pilot.bot_start.IMAGE_BOT_ROOT", image_bot),
             patch.object(BridgeClient, "run_script") as launch,
         ):
             for action, name in (("run", "agent_movement.lua"), ("start", "agent_scheduler.lua")):
@@ -206,8 +206,8 @@ class LuaStrategyContract(unittest.TestCase):
             package.mkdir(parents=True)
             (package / "probe.lua").write_text("local function main(context)\nend\n", encoding="utf-8")
         with (
-            patch("beidou_pilot.cli.WORKBENCH_SCRIPTS", scripts),
-            patch("beidou_pilot.cli.IMAGE_BOT_ROOT", image_bot),
+            patch("beidou_pilot.bot_start.WORKBENCH_SCRIPTS", scripts),
+            patch("beidou_pilot.bot_start.IMAGE_BOT_ROOT", image_bot),
             patch.object(BridgeClient, "run_script") as launch,
         ):
             for entry, modules in ((scripts, image_bot), (image_bot, scripts)):

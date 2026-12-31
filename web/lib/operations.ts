@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { parseActionRequest, parseRole, type ActionRequest, type WorkbenchRole } from "./contracts.ts";
 import { activeJob, getJob, JobBusy, listJobs, publicJob, startJob, type JobSnapshot, type JobSource } from "./jobs.ts";
-import { runText, workbenchProgram } from "./processes.ts";
+import { callClient } from "./client-service.ts";
 import { actionSteps, listParty, listQuests, workbenchStatus } from "./workbenches.ts";
 
 // The console's free-form terminal and desktop click are not structured MCP capabilities.
-export const executableActions = ["open", "build", "rebuild", "close", "bot", "move", "combat", "hunt",
+export const executableActions = ["open", "build", "rebuild", "close", "bot-start", "bot", "move", "combat", "hunt",
   "idle", "supply", "revive", "party-invite", "party-leave", "party-disband"] as const satisfies readonly ActionRequest["action"][];
 
 export class OperationError extends Error {
@@ -47,9 +47,8 @@ export async function readOperation(role: WorkbenchRole, view: "status" | "snaps
     if (view === "party") return { party: await listParty(role) };
     if (view === "quests") return { quests: await listQuests(role) };
     if (view === "snapshot") {
-      const result = await runText(workbenchProgram(), [role.id, "snapshot"], 25_000);
-      const response = z.object({ ok: z.literal(true), data: snapshot }).safeParse(JSON.parse(result.stdout));
-      if (result.code === 0 && response.success) return { snapshot: response.data.data };
+      const result = await callClient(role.id, { action: "snapshot" }, 25_000);
+      if (result.ok) return { snapshot: snapshot.parse(result.data) };
     } else {
       const { code, payload, bot, quick, targets } = await workbenchStatus(role);
       const response = z.object({ ok: z.literal(true), data: clientStatus }).safeParse(payload);
@@ -143,6 +142,9 @@ export async function submitOperation(role: WorkbenchRole, body: unknown, source
   if (!status?.quick || status.bot.reason === "stale_bridge_state") {
     throw new OperationError("not_in_game", "无法确认当前角色已入图，请刷新现场。", 409);
   }
+  if (status.bot.reason === "client_service_unavailable") {
+    throw new OperationError("client_service_unavailable", "请确认当前镜像已提供客户端服务。", 409);
+  }
   if (status.bot.reason === "unknown_script_running" || status.bot.reason === "native_script_ambiguous" ||
       status.bot.reason === "native_scripts_invalid") {
     throw new OperationError("script_ambiguous", "无法确认当前脚本占用情况，请先核对 script status。", 409);
@@ -150,7 +152,7 @@ export async function submitOperation(role: WorkbenchRole, body: unknown, source
   const party = request.action === "party-invite" || request.action === "party-leave" || request.action === "party-disband";
   if (request.action === "revive") {
     if (status.quick.hp !== 0) throw new OperationError("not_dead", "未确认角色死亡，未提交复活。", 409);
-  } else if (!party && !status.bot.ready) {
+  } else if (request.action !== "bot-start" && !party && !status.bot.ready) {
     throw new OperationError("bot_not_ready", "当前机器人未就绪，请先核对主控。", 409);
   }
   return dispatch(role, request, source, status.quick.runId);

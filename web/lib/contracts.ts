@@ -18,7 +18,7 @@ export interface WorkbenchSummary extends WorkbenchRole {
   error: string | null;
 }
 
-export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop" | "kpq";
+export type BotCommandKind = "follow" | "status" | "kpq";
 export type MoveKind = "map" | "npc" | "platform" | "player" | "portal";
 export type CombatMode = "area_continuous" | "area_single" | "objects";
 export type MobPreference = { mobIds: string; mapId: number } | { mobIds?: never; mapId?: never };
@@ -37,6 +37,7 @@ export type ActionRequest =
   | { action: "build"; ref: string; skipCi?: boolean }
   | { action: "rebuild"; ref: string; skipCi?: boolean; reuseImage?: boolean }
   | { action: "cli"; arguments: string[]; commandLine: string }
+  | { action: "bot-start"; seconds?: number }
   | { action: "bot"; kind: BotCommandKind; target?: string; ttl: number }
   | { action: "supply" }
   | { action: "revive" }
@@ -54,7 +55,6 @@ export type ActionRequest =
 
 const roleNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const refPattern = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
-const botCommandKinds: readonly string[] = ["follow", "hunt", "stay", "status", "stop", "kpq"];
 
 function workbenchSummaryObject(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -272,10 +272,19 @@ export function parseActionRequest(value: unknown): ActionRequest {
     if (typeof input.commandLine !== "string") throw new Error("CLI 指令必须是字符串。");
     return { action: "cli", commandLine: input.commandLine, arguments: parseCommandLine(input.commandLine) };
   }
+  if (input.action === "bot-start") {
+    exactKeys(input, ["action", "seconds"]);
+    const seconds = input.seconds;
+    if (seconds === undefined) return { action: "bot-start" };
+    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0.001 || seconds > 4294967.295) {
+      throw new Error("主控运行时限须为 0.001 至 4294967.295 秒。");
+    }
+    return { action: "bot-start", seconds };
+  }
   if (input.action === "bot") {
     exactKeys(input, ["action", "kind", "target", "ttl"]);
-    if (typeof input.kind !== "string" || !botCommandKinds.includes(input.kind)) {
-      throw new Error("机器人指令不受支持。");
+    if (input.kind !== "follow" && input.kind !== "status" && input.kind !== "kpq") {
+      throw new Error("机器人指令不受支持。狩猎用 action=hunt，停止当前目标用 action=idle。");
     }
     if (
       input.target !== undefined &&
@@ -289,14 +298,14 @@ export function parseActionRequest(value: unknown): ActionRequest {
     if (input.kind === "follow" && typeof input.target !== "string") {
       throw new Error("follow 指令必须指定目标。");
     }
-    const ttl = input.ttl ?? 10;
+    const ttl = input.ttl === undefined ? 10 : input.ttl;
     if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 0 || ttl > 3600) {
       throw new Error("ttl 必须是 0 至 3600 的整数。");
     }
-    if (input.kind === "kpq" && input.target !== undefined) throw new Error("kpq 指令不能指定目标。");
+    if (input.kind !== "follow" && input.target !== undefined) throw new Error("只有跟随指令需要指定目标。");
     return {
       action: "bot",
-      kind: input.kind as BotCommandKind,
+      kind: input.kind,
       ...(typeof input.target === "string" ? { target: input.target.trim() } : {}),
       ttl: input.kind === "kpq" && ttl === 0 ? 10 : ttl,
     };

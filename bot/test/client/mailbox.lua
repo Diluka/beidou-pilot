@@ -91,3 +91,23 @@ c:dispatch(cast)
 c.scene.monsters = {}
 c:advance(500)
 assert(c:read("queue/move-results/" .. request) == "ok\n")
+
+-- 同拍收到旧主控或另一角色的指令时，不能覆盖新主控的合法指令。
+local next_move = c:command("move", { move_kind = "portal", target = "east", created_ms = 1 })
+local stale = {}
+for _, kind in ipairs({ "follow", "status", "kpq" }) do
+    stale[c:command(kind, { source = "web", session_id = "old", character_id = c.character.id, created_ms = 2 })] =
+        "session_changed"
+    stale[c:command(kind, { source = "web", session_id = c.id, character_id = 43, created_ms = 2 })] =
+        "character_changed"
+end
+local status = c:command("status", { source = "web", session_id = c.id, character_id = c.character.id })
+c:wait(function() return c:read("queue/done/" .. status) == "ok\n" end)
+for id, reason in pairs(stale) do
+    assert(c:read("queue/rejected/" .. id) == "rejected=" .. reason .. "\n")
+end
+assert(c:read("queue/done/" .. next_move) == "ok\n")
+current = next_move
+assert(c:expect("move").keys[1] == "right")
+refused("follow", { source = "web", session_id = c.id }, "command_identity_missing")
+refused("status", { source = "web" }, "command_identity_missing")
