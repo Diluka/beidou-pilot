@@ -3,6 +3,7 @@
 -- 只负责把一条边执行完并报告 done/failed；目标规划、失败重试/临时不可达、
 -- 中断恢复由 lib.agent 层的 movement 执行体负责。输入只使用 move 槽。
 local terrain = require("lib.terrain")
+local jump = require("lib.movement.jump")
 local movement_graph = require("lib.movement.graph")
 
 local M = {}
@@ -128,7 +129,8 @@ local function runup_start(state)
     return start
 end
 
-local function setup_jump(state, character, now)
+local function setup_jump(state, miss)
+    state.miss = miss
     local edge = state.edge
     local contract = edge.directional_launch
     if type(contract) == "table" and contract.unavailable == nil
@@ -138,6 +140,23 @@ local function setup_jump(state, character, now)
         state.sign = finite(contract.sign) and contract.sign
             or (edge.destination > edge.x and 1 or -1)
         state.runup_start = runup_start(state)
+        state.before = contract.window_before
+        if contract.closed_step then
+            state.mode = "stair"
+        elseif not contract.carry and not contract.wall_x and edge.rise > 0 and state.motion and state.motion.jump
+            and state.motion.speed and state.motion.jump >= edge.rise then
+            -- 静止方向跳以 0.8 倍地面速度离地。只在这一跳能落进目标台内侧时省去助跑。
+            local time = math.sqrt(state.motion.jump / 1000) + math.sqrt((state.motion.jump - edge.rise) / 1000)
+            local travel = contract.min_speed * (time - 0.03)
+            local distance = (edge.destination - contract.launch_x) * state.sign
+            if distance + 4 <= travel and travel <= distance + contract.target.right - contract.target.left - 16 then
+                state.mode = "short"
+            end
+        end
+        if miss and miss.travel and state.mode == "runup" and not contract.carry then
+            local ideal = edge.destination - miss.travel
+            state.before = math.max(0, math.min(contract.window_before, (contract.launch_x - ideal) * state.sign))
+        end
         return
     end
     if edge.kind == "jumpup" and edge.x == edge.destination then
@@ -175,7 +194,7 @@ function M.new(edge, graph, character, now, options)
             state.approach_timeout = 10 + walk
         end
     elseif JUMP_KINDS[edge.kind] then
-        setup_jump(state, character, now)
+        setup_jump(state, options.miss)
     elseif ROPE_KINDS[edge.kind] then
         if edge.kind ~= "rope_grab" and not state.rope.active then
             state.phase = "failed"
@@ -188,119 +207,83 @@ function M.new(edge, graph, character, now, options)
     return state
 end
 
-local function step_jump(state, now, character, player, velocity)
-    local edge = state.edge
-    local mode = state.mode
-    if state.phase == "align" then
-        if character.on_ground ~= true then
-            release(player)
-            if now - state.phase_at > 3 then return fail(state, player, "runup_unavailable") end
-            return "running"
-        end
-        local platform = platform_at(state.graph, character)
-        if platform ~= edge.from then return fail(state, player, "source_mismatch") end
-        local target = mode == "vertical" and edge.x or state.runup_start
-        if not finite(target) then return fail(state, player, "invalid_edge") end
-        local alignment = align_towards(state, character, player, target,
-            mode == "vertical" and ALIGN_TOLERANCE or 8)
-        if alignment == "rejected" then return fail(state, player, "move_rejected") end
-        if alignment ~= "moving" then
-            state.align_direction = nil
-            release(player)
-            state.phase, state.phase_at = "settle", now
-            state.settle_x = character.x
-            return "running"
-        end
-        if now - state.started_at > 8 then return fail(state, player, "timeout") end
-        return "running"
-    end
-    if state.phase == "settle" then
-        release(player)
-        if character.on_ground ~= true then
-            state.phase, state.phase_at = "align", now
-            return "running"
-        end
-        if platform_at(state.graph, character) ~= edge.from then return fail(state, player, "source_mismatch") end
-        local stable = velocity == nil or (finite(velocity) and math.abs(velocity) < 1)
-        if stable and now - state.phase_at >= SETTLE_MIN then
-            if mode == "vertical" then
-                if not player.jump() then return fail(state, player, "jump_rejected") end
-                state.phase, state.phase_at = "flight", now
-                state.jump_held, state.airborne = true, false
-                return "running"
-            end
-            state.phase, state.phase_at = "runup", now
-            state.runup_x, state.runup_time = character.x, now
-            return "running"
-        end
-        if now - state.phase_at >= SETTLE_TIMEOUT then return fail(state, player, "settle_timeout") end
-        return "running"
-    end
-    if state.phase == "runup" then
-        local contract = state.contract
-        if character.on_ground ~= true then return fail(state, player, "runup_aborted") end
-        local platform = platform_at(state.graph, character)
-        if platform ~= edge.from then return fail(state, player, "source_mismatch") end
-        local relative = (character.x - contract.launch_x) * state.sign
-        local before = contract.carry and contract.window_before or LAUNCH_WINDOW
-        local after = contract.carry and contract.window_after or LAUNCH_WINDOW
-        if relative >= -before and relative <= after then
-            if contract.carry and (not finite(velocity) or velocity * state.sign < contract.min_speed
-                or velocity * state.sign > contract.model_speed) then
-                return fail(state, player, "runup_unavailable")
-            end
-            if not player.jump() then return fail(state, player, "jump_rejected") end
-            state.phase, state.phase_at = "flight", now
-            state.jump_held, state.airborne = true, false
-            return "running"
-        elseif relative > after then
-            return fail(state, player, "launch_overshoot")
-        end
-        local direction = contract.direction or (state.sign > 0 and "right" or "left")
-        if not player.move(direction) then return fail(state, player, "move_rejected") end
-        local speed = contract.model_speed or 100
-        if now - state.phase_at > 2 + 2 * math.abs(contract.launch_x - character.x) / speed then
-            return fail(state, player, "runup_timeout")
-        end
-        return "running"
-    end
+local function step_jump(state, now, character, player)
+    local edge, mode, contract = state.edge, state.mode, state.contract
+    local u, event, landed = jump.observe(state, character, player, now)
+    if event == "move_rejected" then return fail(state, player, event) end
     if state.phase == "flight" then
-        if character.on_ground == false then state.airborne = true end
-        if state.airborne and character.on_ground == true then
+        if landed then
             local platform = platform_at(state.graph, character)
-            if platform ~= edge.to then return fail(state, player, "landing_mismatch") end
-            return done(state, player)
-        end
-        if character.on_ground == true and not state.airborne and now - state.phase_at >= 0.5 then
-            return fail(state, player, "launch_rejected")
-        end
-        if state.jump_held and now - state.phase_at >= 0.3 then
-            player.jump(false)
-            state.jump_held = nil
-        end
-        if state.airborne then
-            local direction = state.sign or (edge.destination >= edge.x and 1 or -1)
-            local remaining = (edge.destination - character.x) * direction
-            local vx = velocity or 0
-            -- 轻功的横向速度更大：接近小平台时先反推制动，避免冲过落点。
-            local stop_distance = math.max(6, math.abs(vx) * 0.15)
-            if state.contract and state.contract.carry then
-                -- 深落已按整段同向飞行核对支撑；不能在原生近唇引导点提前反推。
-                if not player.move(state.contract.direction) then return fail(state, player, "move_rejected") end
-            elseif remaining <= 2 then
-                release(player)
-            elseif remaining <= stop_distance then
-                if not player.move(direction > 0 and "left" or "right") then
-                    return fail(state, player, "move_rejected")
-                end
-            elseif not player.move(direction > 0 and "right" or "left") then
-                return fail(state, player, "move_rejected")
-            end
+            if platform == edge.to then return done(state, player) end
+            if platform == edge.from then state.miss = landed end
+            return fail(state, player, event == "no_air" and "launch_rejected" or "landing_mismatch")
         end
         if now - state.phase_at > FLIGHT_TIMEOUT then return fail(state, player, "timeout") end
         return "running"
     end
-    return fail(state, player, "invalid_phase")
+    if now - state.started_at > 8 then return fail(state, player, "timeout") end
+    if not u then
+        if now - state.phase_at > 3 then return fail(state, player, "runup_unavailable") end
+        return "running"
+    end
+    if platform_at(state.graph, character) ~= edge.from then return fail(state, player, "source_mismatch") end
+    local _, reason
+    if mode == "stair" then
+        _, reason = jump.stair(state, u, player, now, contract.wall_x, state.sign, contract.lead, state.miss)
+    elseif mode == "vertical" or mode == "short" then
+        local start, radius = edge.x, 8
+        if mode == "short" then
+            -- 整个停步区都在合同的 [-before, +after] 范围内。
+            radius = (contract.window_before + contract.window_after) / 2
+            start = contract.launch_x + state.sign * (radius - contract.window_before)
+        end
+        local target, margin = jump.origin(start, edge.destination, radius, state.miss)
+        local aligned, why = jump.align(player, u, target, margin)
+        if why then return fail(state, player, why) end
+        if not aligned then
+            state.walk_to = target
+            return "running"
+        end
+        state.phase = "settle"
+        _, reason = jump.launch(state, u, player, now, state.sign or 0, edge.destination, mode)
+    elseif state.phase == "align" then
+        local aligned, why = jump.align(player, u, state.runup_start, 8)
+        if why then return fail(state, player, why) end
+        if not aligned then
+            state.walk_to = state.runup_start
+        else
+            state.phase, state.phase_at = "settle", now
+        end
+    elseif state.phase == "settle" then
+        release(player)
+        if character.action_idle and math.abs(u.vx) < 1 and now - state.phase_at >= SETTLE_MIN then
+            state.phase, state.phase_at = "runup", now
+        elseif now - state.phase_at >= SETTLE_TIMEOUT then
+            return fail(state, player, "settle_timeout")
+        end
+    elseif state.phase == "runup" then
+        local relative = (u.x - contract.launch_x) * state.sign
+        if relative > contract.window_after then return fail(state, player, "launch_overshoot") end
+        -- 斜坡上的世界水平速度只是切速的投影。仅深落合同要求核实整个平地速度区间。
+        if relative >= -state.before and u.ready and u.vx * state.sign > 0 then
+            if contract.carry and (u.vx * state.sign < contract.min_speed or u.vx * state.sign > contract.model_speed) then
+                return fail(state, player, "runup_unavailable")
+            end
+            _, reason = jump.launch(state, u, player, now, state.sign, edge.destination,
+                contract.carry and "carry" or "runup", contract.target.y)
+        elseif relative >= 0 then
+            return fail(state, player, "runup_aborted")
+        elseif not player.move(contract.direction) then
+            return fail(state, player, "move_rejected")
+        elseif now - state.phase_at > 2 + 2 * math.abs(relative) / contract.model_speed then
+            return fail(state, player, "runup_timeout")
+        end
+    else
+        return fail(state, player, "invalid_phase")
+    end
+    if reason then return fail(state, player, reason) end
+    if state.flight then state.phase, state.phase_at = "flight", now end
+    return "running"
 end
 
 local function step_drop(state, now, character, player, _velocity)
@@ -875,7 +858,7 @@ function M.step(state, now, character, player, velocity, await_vertical, world)
     local kind = state.edge.kind
     -- 对齐时短暂被撞离地，只计算连续离地时间，不把走到起跳点的路程算作滞空。
     if state.phase == "align" and character.on_ground then state.phase_at = now end
-    if JUMP_KINDS[kind] then return step_jump(state, now, character, player, velocity) end
+    if JUMP_KINDS[kind] then return step_jump(state, now, character, player) end
     if kind == "drop" then return step_drop(state, now, character, player, velocity) end
     if kind == "downjump" then return step_downjump(state, now, character, player, velocity) end
     if kind == "rope_grab" then return step_rope_grab(state, now, character, player, velocity) end

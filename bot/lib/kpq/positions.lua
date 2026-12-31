@@ -93,141 +93,44 @@ local function rope(c, p, s, t, goal)
     end
 end
 
+local jump = require("lib.movement.jump")
+
 local function stand(ctx, s, t, goal, third)
     local c, p = ctx.game.character, ctx.game.player
-    local x, y = c.x, c.y
-    local pose = c.physics
-    local v = pose and pose.velocity
-    if
-        not v
-        or c.on_ground == nil
-        or not third and (not pose.x or not pose.y or not pose.update_id or pose.on_ground ~= c.on_ground)
-    then
-        s.floor = nil
-        p.jump(false)
-        p.move(nil)
-        return
-    end
-    -- 第四关首次接地时显示 y 仍可能在桶面/门台上方数像素。只用同一步的物理脚点判层。
-    if not third then
-        x, y = pose.x, math.floor(pose.y + 0.5)
-    end
-    local vx, abs = v.x, math.abs
-    local function move(side)
-        if side == 0 then
-            p.move(nil)
-        else
-            p.move(side > 0 and "right" or "left")
-        end
-    end
     local function trace(event, aim)
+        local pose = c.physics
+        if not pose.update_id then return end
         local fmt = "废都跳跃 %s goal=%d aim=%g update=%d x=%.1f y=%.1f vx=%.1f vy=%.1f fh=%s display=%g,%g"
         ctx.game.log(
-            fmt:format(event, goal, aim, pose.update_id, x, pose.y, vx, v.y, pose.support_foothold_id, c.x, c.y)
+            fmt:format(
+                event,
+                goal,
+                aim,
+                pose.update_id,
+                pose.x,
+                pose.y,
+                pose.velocity.x,
+                pose.velocity.y,
+                pose.support_foothold_id,
+                c.x,
+                c.y
+            )
         )
     end
-    -- 起跳边沿留给原版消费，落地后再按坐标重规划。
-    if s.jump and t - s.jump < 0.10 and c.on_ground then return end
-    p.jump(false)
-    if not c.on_ground then
-        s.floor = nil
-        if s.flight and not s.flight.air then
-            trace("air", s.flight.aim)
-            s.flight.air = true
-        end
-        if s.stair then
-            move(s.stair)
-        elseif s.flight and s.flight.short and vx * s.flight.side > 0 then
-            -- 原版空中反向约 200 px/s²。按当前速度的制动距离收向，不按发键后的墙钟时间猜。
-            local remaining = (s.flight.aim - x) * s.flight.side
-            move(remaining <= vx * vx / 400 and -s.flight.side or 0)
-        else
-            move(0)
-        end
-        return
-    end
-    s.stair = nil
-    local fh = pose.support_foothold_id
-    if not third then
-        local f = s.flight
-        if f then
-            if not f.air and (t - s.jump < 0.33 or pose.update_id <= f.update) then
-                move(0)
-                return
-            end
-            trace(f.air and "land" or "no_air", f.aim)
-            -- 只有确实离地再落回原层才用实测横移校正，未采到腾空只重新找起点。
-            s.flight, s.miss = nil, nil
-            if y == f.y then
-                f.travel = f.air and x - f.x or nil
-                s.miss = f
-            end
-        end
-        -- 接地事实必需，支撑编号可缺。已知换支撑时重计；缺编号时多看一次同层物理更新。
-        local floor, still = s.floor, abs(vx) < 3
-        if not c.action_idle or abs(v.y) >= 3 then
-            s.floor = nil
-        elseif not floor or floor.y ~= y or floor.still ~= still or (fh and floor.fh and fh ~= floor.fh) then
-            s.floor = { fh = fh, y = y, still = still, update = pose.update_id, samples = 1 }
-        elseif pose.update_id > floor.update then
-            floor.update, floor.samples = pose.update_id, floor.samples + 1
-            floor.fh = fh or floor.fh
-        end
-    end
-    local function leap(side, aim, short)
-        if not third and (not s.floor or s.floor.samples < (fh and 2 or 3)) then
-            move(0)
-            return
-        end
-        if s.jump and t - s.jump < 0.33 then
-            move(0)
-            return
-        end
-        if not third then
-            s.flight = { x = x, y = y, aim = aim, side = side, short = short, update = pose.update_id }
-            trace("launch", aim)
-        end
-        s.jump = t
-        move(side)
-        p.jump()
-    end
-    -- 预留松向制动距离；小平台上必须等速度归零才跳。
-    local function align(dest, margin)
-        local dx = dest - x
-        if abs(dx) <= margin or (dx * vx > 0 and abs(dx) <= math.max(11, vx * vx / 1600 + 3)) then
-            move(0)
-            return abs(dx) <= margin and abs(vx) < 3
-        end
-        move(dx)
-        return false
-    end
+    local u, _, landed = jump.observe(s, c, p, t, trace)
+    if not u then return end
+    local x, y = u.x, math.floor(u.y + 0.5)
+    if landed then s.miss = math.floor(landed.y + 0.5) == y and landed or nil end
+    local function move(side) jump.move(p, side) end
+    local function align(dest, margin) return jump.align(p, u, dest, margin) end
+    local function leap(side) jump.launch(s, u, p, t, side, x, "coast") end
     local function vertical(dest)
-        local miss = s.miss
-        if miss and miss.aim == dest and miss.y == y then
-            local offset = miss.x >= dest and -6 or 6
-            if align(dest + offset, 3) then leap(0, dest) end
-        elseif align(dest, 6) then
-            leap(0, dest)
-        end
+        local miss = s.miss and s.miss.aim == dest and s.miss
+        if align(jump.origin(dest, dest, 8, miss)) then jump.launch(s, u, p, t, 0, dest, "vertical") end
     end
     local function stair(edge, side)
-        local wall, distance = abs(edge - x) <= 4, (edge - x) * side
-        local miss = s.miss and s.miss.aim == edge and s.miss.y == y
-        -- 助跑未过则贴墙持向；贴墙也未过就退出起跳区，重新取得朝墙速度。
-        if miss and abs(edge - s.miss.x) <= 4 then
-            if distance <= 28 then
-                move(-side)
-                return
-            end
-            s.miss, miss = nil, false
-        end
-        if not wall and (distance > 28 or vx * side <= 0 or miss) then
-            move(side)
-        else
-            leap(side, edge)
-            -- 贴墙起跳会被挡到水平速度为零，只有越过墙沿之后才能开始横移。
-            if wall then s.stair = side end
-        end
+        local miss = s.miss and s.miss.aim == edge and s.miss
+        jump.stair(s, u, p, t, edge, side, 28, miss)
     end
     local exit = goal == 0 or goal == 9
     if exit and x >= (third and 1170 or 1115) and y <= -75 then
@@ -339,15 +242,10 @@ local function stand(ctx, s, t, goal, third)
         elseif (k >= 4 and goal <= 3) or ((k == 2 or k == 3) and goal == 1) then
             local target = k <= 3 and 1 or (k == 6 or k == 5 and goal == 3) and 3 or 2
             local aim, center = barrels[target], barrels[k]
-            local side = aim > center and 1 or -1
-            local start = center - side * 4
-            local miss = s.miss
-            if miss and miss.aim == aim and miss.y == y then
-                -- 反推起点，保留桶沿余量。未采到腾空或修正触及边界时换侧站稳再试。
-                if miss.travel then start = math.max(center - 10, math.min(center + 10, aim - miss.travel)) end
-                if abs(start - miss.x) <= 4 then start = center + (miss.x >= center and -6 or 6) end
+            local miss = s.miss and s.miss.aim == aim and s.miss
+            if align(jump.origin(center, aim, 14, miss)) then
+                jump.launch(s, u, p, t, aim > center and 1 or -1, aim, "short")
             end
-            if align(start, 4) then leap(side, aim, true) end
         else
             move(barrels[goal] >= barrels[k] and 1 or -1)
         end
@@ -357,8 +255,8 @@ end
 function M.step(ctx, s, goal, wait_gate)
     local c, p, map, t = ctx.game.character, ctx.game.player, ctx.game.world.map_id, ctx.tick.time
     if s.goal ~= goal then
-        s.goal, s.start, s.still, s.grab, s.jump, s.stair = goal, t, nil, nil, nil, nil
-        s.floor, s.flight, s.miss = nil, nil, nil
+        s.goal, s.start, s.still, s.grab = goal, t, nil, nil
+        s.floor, s.miss = nil, nil
     end
     if s.enter then
         if t - s.enter < 0.30 then

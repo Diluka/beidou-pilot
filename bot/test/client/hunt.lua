@@ -174,6 +174,9 @@ do
     c.inventory.equipped = { { slot = -11, item_id = 1472061 } }
     c.inventory.items = { { item_id = 2070015, quantity = 4 } }
     c.character.x = 20
+    -- 跳镖授权核对的是原角色坐标，不能拿导航的未取整脚点与另一端的显示坐标比较。
+    local pose = c.character.physics
+    pose.update_id, pose.x, pose.y, pose.on_ground = 1, 20.4, 100, true
     local target = mob(7, 89)
     target.attack_rect = { left = 73, right = 105, top = 48, bottom = 100 }
     c.scene.monsters = { target }
@@ -183,12 +186,15 @@ do
     c:command("hunt")
     c:dispatch(c:expect("jump"))
     c.character.on_ground, c.character.physics.velocity.y = false, -350
+    pose.on_ground = false
     for _, y in ipairs({ 87, 77 }) do
         c.character.y = y
+        pose.update_id, pose.y = pose.update_id + 1, y
         c:advance(40)
         assert(c:count("skill") == 0)
     end
     c.character.y = 62
+    pose.update_id, pose.y = pose.update_id + 1, 62
     assert(c:expect("skill", 1, 120).skill_id == 4001344)
     c:advance(120)
     assert(c:count("skill") == 1 and c:count("jump") == 1)

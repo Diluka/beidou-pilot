@@ -435,6 +435,10 @@ local function directional_launch(source, target, from, to, x, destination, rise
                 if (wall_x-x)*sign >= 0 and (wall_x-boundary)*sign <= 0
                     and source_y and top <= source_y and bottom >= source_y-rise then
                     boundary = wall_x
+                    -- 只有实墙封住源台并且墙顶就是目标台时，才允许贴墙起跳。
+                    contract.closed_step = bottom == source_y and top == target_y
+                        and (sign > 0 and wall_x == source.right and wall_x == target.left
+                            or sign < 0 and wall_x == source.left and wall_x == target.right)
                 end
             end
             local ascent = 0.2775 * (1 - math.sqrt(1 - rise / max_jump_height))
