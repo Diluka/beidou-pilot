@@ -3,6 +3,7 @@ local attack = require("lib.kpq.attack")
 local drop_item = require("lib.drop_item")
 local fields = require("lib.kpq.fields")
 local focus = require("lib.combat.focus")
+local gate = require("lib.kpq.gate")
 local floors, platform = fields.floors, fields.platform
 local M = {}
 
@@ -446,10 +447,9 @@ function M.gate(ctx, s, q)
         -- 首位队员没有排队缓冲。实测刚停下就按上可能留在原图，和机关门一样先站稳。
         s.still = s.still or now
         if q.wait_gate or now - s.still < 0.32 then return end
-        s.enter = now
     end
-    if now - s.enter > 5 then return fail(p, "gate_not_confirmed") end
-    p.move(now - s.enter < 0.3 and "up" or nil)
+    local reason = gate.press(ctx, s, 5)
+    if reason then return fail(p, reason) end
 end
 
 return M

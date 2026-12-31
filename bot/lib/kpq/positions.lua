@@ -1,5 +1,6 @@
 -- 0 到克鲁特，1..6 按机关判定顺序站位，9 到已开启的门。只控制本人。
 local jump = require("lib.movement.jump")
+local gate = require("lib.kpq.gate")
 local terrain = require("lib.terrain")
 local M = {}
 
@@ -263,13 +264,8 @@ function M.step(ctx, s, goal, wait_gate)
         s.floor, s.miss = nil, nil
     end
     if s.enter then
-        if t - s.enter < 0.30 then
-            p.move("up")
-        else
-            p.move(nil)
-        end
-        if t - s.enter > 6 then return nil, "puzzle_gate_not_confirmed" end
-        return
+        local reason = gate.press(ctx, s, 6)
+        return nil, reason and "puzzle_" .. reason
     end
     local reached
     if map == 103000801 then
@@ -286,8 +282,7 @@ function M.step(ctx, s, goal, wait_gate)
     if t - s.still < 0.32 then return end
     if goal ~= 9 then return true end
     if wait_gate then return end
-    s.enter = t
-    p.move("up")
+    return nil, gate.press(ctx, s, 6)
 end
 
 return M

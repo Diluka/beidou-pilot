@@ -120,6 +120,13 @@ sample(118, 1330, -121, 0, 0, 121)
 c:advance(600)
 assert(#c.held == 0 and c:count("jump") == before + 3)
 table.remove(c.scene.players, 1)
+actor.action_idle = false
+c:advance(2150)
+assert(#c.held == 0 and c:count("jump") == before + 3, "已落门台但动作仍锁定，不能开始计过门时间")
+actor.action_idle = true
 c:wait(function() return c.held[1] == "up" end, 3000)
+local pressed = c:count("move")
 c:advance(500)
 assert(#c.held == 0 and c:count("jump") == before + 3)
+c:advance(4500)
+assert(c:count("move") == pressed + 1 and #c.held == 0, "没有换图回执时只松键，不补按")
