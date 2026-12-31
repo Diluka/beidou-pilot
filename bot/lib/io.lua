@@ -195,8 +195,7 @@ local function parse_command(path)
             if not fields.target:match("^%d+$") or #fields.target > 9 then return fields, "invalid_map_id" end
         elseif fields.move_kind == "platform" then
             if not fields.target:match("^%d+$") or #fields.target > 9 then return fields, "invalid_platform" end
-        elseif fields.move_kind ~= "npc" and fields.move_kind ~= "point" and fields.move_kind ~= "player"
-            and fields.move_kind ~= "portal" then
+        elseif fields.move_kind ~= "npc" and fields.move_kind ~= "player" and fields.move_kind ~= "portal" then
             return fields, "invalid_move_kind"
         end
         if fields.avoid_damage ~= nil and fields.avoid_damage ~= "0" and fields.avoid_damage ~= "1" then

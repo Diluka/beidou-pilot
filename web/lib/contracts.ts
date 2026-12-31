@@ -19,7 +19,7 @@ export interface WorkbenchSummary extends WorkbenchRole {
 }
 
 export type BotCommandKind = "follow" | "hunt" | "stay" | "status" | "stop" | "kpq";
-export type MoveKind = "map" | "npc" | "point" | "platform" | "player" | "portal";
+export type MoveKind = "map" | "npc" | "platform" | "player" | "portal";
 export type CombatMode = "area_continuous" | "area_single" | "objects";
 export type MobPreference = { mobIds: string; mapId: number } | { mobIds?: never; mapId?: never };
 export type HuntPreference = (MobPreference | { mapId: number; mobIds?: never }) & {
@@ -310,8 +310,7 @@ export function parseActionRequest(value: unknown): ActionRequest {
   if (input.action === "move") {
     exactKeys(input, ["action", "kind", "target", "avoidDamage", "skillId", "proximityRange"]);
     const kind = input.kind;
-    if (kind !== "map" && kind !== "npc" && kind !== "point" && kind !== "platform" && kind !== "player" &&
-        kind !== "portal") {
+    if (kind !== "map" && kind !== "npc" && kind !== "platform" && kind !== "player" && kind !== "portal") {
       throw new Error("请选择有效的目的地类型。");
     }
     const target = parseDestination(input.target);
@@ -321,8 +320,8 @@ export function parseActionRequest(value: unknown): ActionRequest {
     if (input.avoidDamage !== undefined && typeof input.avoidDamage !== "boolean") {
       throw new Error("「尽量不受伤害」偏好必须是布尔值。");
     }
-    if (input.avoidDamage && (kind === "map" || kind === "point")) {
-      throw new Error("前往地图或配置地点不支持沿途防御，请改选当前地图参照物。");
+    if (input.avoidDamage && kind === "map") {
+      throw new Error("前往地图不支持沿途防御，请改选当前地图参照物。");
     }
     const skillId = parseOptionalSkillId(input.skillId);
     const proximityRange = parseOptionalProximityRange(input.proximityRange, skillId);

@@ -23,7 +23,7 @@
 
 快捷移动从当前地图的 `targets.json` 选择平台、NPC 或玩家；可用 `pilot client status dev/NAME` 查看列表。提交时校验当前观察和目标有效性，manager 将命令转换为 Goal，经共享事实交给调度器，并将终态写回移动结果。空列表表示当前没有可选对象，并不等于等待发布。`targets.json` 同时发布当前地图怪物（`mobs`）与传送门（`portals`），供 Web 战斗选择与移动到传送门。
 
-`quick move` 可选同图 NPC、玩家、平台或传送门。目标地图与同图配置地点也可直接指定，但不支持沿途减伤。默认只有 movement。勾选「尽量不受伤害」或使用 `--avoid-damage` 时，导航 Goal 另派 combat，沿途只处理当前行走段前方的威胁。`quick combat` 则由战斗指定站位，让移动接近、拉开和转身。两者都默认自动选技，也可单独指定 `--skill-id`；配套的 `--proximity-range` 只用于开发服测试。用法见 [CLI](CLI.md)。
+`quick move` 可选同图 NPC、玩家、平台或传送门。也可直接指定目标地图，但此时不支持沿途减伤。默认只有 movement。勾选「尽量不受伤害」或使用 `--avoid-damage` 时，导航 Goal 另派 combat，沿途只处理当前行走段前方的威胁。`quick combat` 则由战斗指定站位，让移动接近、拉开和转身。两者都默认自动选技，也可单独指定 `--skill-id`；配套的 `--proximity-range` 只用于开发服测试。用法见 [CLI](CLI.md)。
 
 `quick hunt` 在当前地图持续狩猎，不跨图，不自动拾取。主控独立调度角色状态管理和补给。
 

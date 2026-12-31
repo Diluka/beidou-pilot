@@ -1,7 +1,7 @@
 """Quick commands for the running companion Bot.
 
 目标身份由提交时的客户端现场推导，不要求调用方传 instance/character；
-快捷操作只作用于当前唯一活动机器人。
+快捷操作只投递给本轮唯一主控或明确保留收件权的交接。
 """
 
 import json
@@ -80,14 +80,14 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
     if any(ord(char) < 32 or ord(char) == 127 for char in target):
         raise ClientError("invalid_target", "移动目标不能含控制字符。")
     target = target.strip()
-    if move_kind not in ("map", "npc", "point", "platform", "player", "portal") or not 1 <= len(target) <= 64:
+    if move_kind not in ("map", "npc", "platform", "player", "portal") or not 1 <= len(target) <= 64:
         raise ClientError("invalid_target", "移动目标无效。")
     if move_kind == "map" and (not target.isascii() or not target.isdecimal() or len(target) > 9 or int(target) <= 0):
         raise ClientError("invalid_target", "地图目标必须是 1 至 9 位的正整数地图 ID。")
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
-    if move_kind in ("map", "point") and avoid_damage:
-        raise ClientError("avoid_damage_unavailable", "地图和配置地点暂不支持沿途攻击。")
+    if move_kind == "map" and avoid_damage:
+        raise ClientError("avoid_damage_unavailable", "前往地图不支持沿途攻击。")
     state, observed, character = _current_context(backend, inbox_only=move_kind == "map")
     receiver = require_receiver(state, character["id"])
     extra: dict[str, int] = {}
@@ -97,7 +97,6 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
         if type(start) is not int or start <= 0 or observed.get("map_checksum_valid") is not True:
             raise ClientError("map_unavailable", "无法确认当前地图，未请求移动。")
         extra.update(map_id=start, scene_generation=state["scene_generation"])
-    if move_kind not in ("map", "point"):
         targets_path = queue.parent / "targets.json"
         try:
             targets = json.loads(targets_path.read_text(encoding="utf-8"))

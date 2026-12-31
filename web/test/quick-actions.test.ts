@@ -73,7 +73,7 @@ test("两个分区都只提交一次绑定角色的补给，等待期限覆盖�
 
 test("移动只能传结构化目标，CLI 保留单个原样参数", () => {
   const role = parseRole("dev", "test-role");
-  for (const [kind, target] of [["map", "100000000"], ["npc", "港口 向导"], ["point", "安全地段"],
+  for (const [kind, target] of [["map", "100000000"], ["npc", "港口 向导"],
     ["platform", "12"], ["player", "队友"], ["portal", "3"]]) {
     const request = parseActionRequest({ action: "move", kind, target });
     const [step] = actionSteps(role, request).steps;
@@ -84,9 +84,7 @@ test("移动只能传结构化目标，CLI 保留单个原样参数", () => {
     ["dev/test-role", "quick", "idle"]);
   assert.throws(() => parseActionRequest({ action: "idle", target: "other" }), /未知字段/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "map", target: "-1" }), /有效/);
-  for (const [kind, target] of [["map", "100000000"], ["point", "桥头"]]) {
-    assert.throws(() => parseActionRequest({ action: "move", kind, target, avoidDamage: true }), /当前地图参照物/);
-  }
+  assert.throws(() => parseActionRequest({ action: "move", kind: "map", target: "100000000", avoidDamage: true }), /当前地图参照物/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "unknown", target: "夏" }), /目的地类型/);
   assert.throws(() => parseActionRequest({ action: "move", kind: "npc", target: "人\nkind=stop" }), /有效/);
 });

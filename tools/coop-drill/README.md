@@ -33,10 +33,10 @@
    | --- | --- |
    | 两人同队、名册互含、射手村完整互见 | 两份 `session.hello` 后出现 `formed`，任务 `m1/search/1` |
    | A 留在射手村；B 用已授权的 `workbenches/workbench dev/B quick move map 101000000` 或其他已核实可达地图 | `split` 后等 `split_confirmed`，同一任务下 A、B 两组，各自新观察到的地图分别记入本端视图。异图无需互见；记录 `playersComplete` 和 `seesPeer` 的实际值 |
-   | `workbenches/workbench dev/B quick move map 100000000`，两端重新互见，按需用已有 `quick move point 名称` 就位 | `assembly`，两人同组、新场景、`open=false`；随后 `ready`、`open=true`。`validUntil` 是此条证据的绝对截止时间，不能据历史输出判当前仍就绪 |
-   | B 保持原位；A 用 `workbenches/workbench dev/A quick move point 名称` 移出框，再对两端分别执行 `quick idle` | `A_left`、`open=false`，同任务、同场景。分别核对停止后的 `held_keys=[]` 和控制释放 |
+   | `workbenches/workbench dev/B quick move map 100000000`，两端重新互见，按需用 `quick move platform 平台编号` 分别就位 | `assembly`，两人同组、新场景、`open=false`；随后 `ready`、`open=true`。`validUntil` 是此条证据的绝对截止时间，不能据历史输出判当前仍就绪 |
+   | B 保持原位；A 用 `workbenches/workbench dev/A quick move platform 另一平台编号` 移出框，再对两端分别执行 `quick idle` | `A_left`、`open=false`，同任务、同场景。分别核对停止后的 `held_keys=[]` 和控制释放 |
 
-   `quick move point` 需先有该角色的[同图命名地点](../../docs/CLI.md#机器人补给)。跨图移动可能花费游戏金币，仅使用获准的开发角色。离位时在本次检出并行抽查：
+   从各自的 `workbenches/workbench dev/NAME quick targets` 选取可达平台，按平台中心安排站位，实际进出站位框以双端观察为准。跨图移动可能花费游戏金币，仅使用获准的开发角色。离位时在本次检出并行抽查：
 
    ```bash
    python3 tools/observer/observe_clients.py dev/A dev/B --seconds 20 --interval 0.03 \

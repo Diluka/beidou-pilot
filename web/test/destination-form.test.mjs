@@ -11,11 +11,12 @@ const maps = [
   { id: 30001, name: "蘑菇村村民家", region: "蜗牛花园" },
 ];
 
-test("目的地输入：地图 ID、NPC 名称与地点名都映射到 quick move", () => {
+test("目的地输入：地图 ID 和同图 NPC 名称映射到 quick move", () => {
   reset();
   const calls = [];
   const props = { disabled: false, run: (...args) => calls.push(args) };
   let form = render(props);
+  assert.deepEqual(nodes(form, "option").map(option => option.props.value), ["map", "npc"]);
   assert.equal(form.props.children[0].props.value, "map");
   assert.equal(form.props.children[2].props.disabled, true);
   form.props.children[1].props.onChange({ target: { value: "100000000" } });
@@ -31,15 +32,6 @@ test("目的地输入：地图 ID、NPC 名称与地点名都映射到 quick mov
   form = render(props);
   form.props.onSubmit({ preventDefault() {} });
   assert.deepEqual(calls[1], ["npc", "导师"]);
-
-  reset();
-  form = render(props);
-  form.props.children[0].props.onChange({ target: { value: "point" } });
-  form = render(props);
-  form.props.children[1].props.onChange({ target: { value: "安全地段" } });
-  form = render(props);
-  form.props.onSubmit({ preventDefault() {} });
-  assert.deepEqual(calls[2], ["point", "安全地段"]);
 });
 
 test("同名地图按地区和 ID 区分，鼠标和键盘选择只填写目标，改写、切换类型不沿用旧值", async (t) => {
