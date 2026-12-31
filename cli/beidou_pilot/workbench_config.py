@@ -14,9 +14,36 @@ except ModuleNotFoundError:
     raise SystemExit("工作台需要 PyYAML 6，请按工作台指南安装。") from None
 
 MODULES = (
-    "hunt", "potions", "buffs", "refuge", "restock", "sell_items", "sell_equipment", "buy_equipment", "equip",
-    "ap", "sp", "advance", "revive", "return_trip", "pet", "pet_buy", "cash", "rewards", "travel", "paid_travel",
-    "scroll", "party", "coordination", "chat", "quest", "metrics", "map_heat", "buff_items", "manuals", "expand",
+    "hunt",
+    "potions",
+    "buffs",
+    "refuge",
+    "restock",
+    "sell_items",
+    "sell_equipment",
+    "buy_equipment",
+    "equip",
+    "ap",
+    "sp",
+    "advance",
+    "revive",
+    "return_trip",
+    "pet",
+    "pet_buy",
+    "cash",
+    "rewards",
+    "travel",
+    "paid_travel",
+    "scroll",
+    "party",
+    "coordination",
+    "chat",
+    "quest",
+    "metrics",
+    "map_heat",
+    "buff_items",
+    "manuals",
+    "expand",
 )
 TARGETS = frozenset((112, 122, 132, 212, 222, 232, 312, 322, 412, 422, 512, 522))
 
@@ -163,9 +190,15 @@ def _command(command: str, directory: Path, *args: str):
             raise ValueError("请完整提交托管模块、目标职业和原设置版本。")
         if request["revision"] != config.public()["revision"]:
             raise ValueError("工作台配置已变化，请刷新后重新核对角色和托管授权。")
-        config = validate({"account": config.account.fields(), "bot": {
-            "management": request["enabled"], "target_job": request["targetJob"],
-        }})
+        config = validate(
+            {
+                "account": config.account.fields(),
+                "bot": {
+                    "management": request["enabled"],
+                    "target_job": request["targetJob"],
+                },
+            }
+        )
         write(directory, config)
         return load(directory).public()
     if command not in {"matches", "bind"} or len(args) != (2 if command == "bind" else 1):

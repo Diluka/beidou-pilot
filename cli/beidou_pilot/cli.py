@@ -682,7 +682,7 @@ def start_default_bot(
         resume = os.environ.get("BEIDOU_AGENT_RESUME")
         if idle := os.environ.get("BEIDOU_HANDOFF_IDLE"):
             if (
-                idle not in ("reward", "teleport", "shop_close")
+                idle not in ("reward", "teleport", "shop_close", "resident")
                 or resume
                 or not os.environ.get(TOKEN_ENV)
                 or seconds is not None
@@ -746,6 +746,9 @@ def start_default_bot(
             before_publish=before_publish,
         )
     except ClientError as error:
+        if recover and error.details.get("script_admitted") is False:
+            # 仍持有输入锁，只有明确未受理才可交回原待命意图。回执丢失时保留新 ID。
+            resident.record(backend, state, recover)
         script = error.details.get("script")
         if error.code == "bridge_script_error" and isinstance(script, dict) and script.get("return_reason"):
             failure = _agent_start_error(script)

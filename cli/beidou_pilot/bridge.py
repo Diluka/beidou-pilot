@@ -898,6 +898,9 @@ class BridgeClient:
                     rejected_script = script_by_id(state, script_id)
                     if rejected_script is not None:
                         details["script"] = rejected_script
+                    elif wait_for_start and (state.get("script") or {}).get("id") != script_id:
+                        # 同一请求明确拒收且没有新会话；发布过命令不等于脚本已受理。
+                        details["script_admitted"] = False
                 raise ClientError("bridge_command_rejected", "原生桥拒绝了本次请求。", details)
             script = script_by_id(state, script_id) if script_id is not None else None
             if state["seq"] > before["seq"]:
@@ -945,7 +948,12 @@ class BridgeClient:
                  wait_for_start: bool = False, script_id: str = "") -> tuple[BridgeSnapshot, str | None, bool]:
         if cancel_file is not None and cancel_file.exists():
             return before, None, True
-        request_id = self._publish(before, action, argument, values)
+        try:
+            request_id = self._publish(before, action, argument, values)
+        except ClientError as error:
+            if error.code == "bridge_command_write_failed":
+                error.details.update(script_submitted=False, script_admitted=False)
+            raise
         # 等待进程不拥有原生任务；中断或观察失败不改变已发布任务。
         try:
             result = self._wait(before, request_id, timeout, cancel_file, poll_interval, wait_for_start, script_id)

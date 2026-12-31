@@ -28,7 +28,10 @@ class RoleConfigTests(unittest.TestCase):
     def invoke(self, command, *args, data=None, expected=0):
         result = subprocess.run(
             [sys.executable, "-B", wc.__file__, command, self.role, *args],
-            input=json.dumps(data), capture_output=True, text=True, check=False,
+            input=json.dumps(data),
+            capture_output=True,
+            text=True,
+            check=False,
         )
         self.assertEqual(result.returncode, expected, result.stderr)
         self.assertNotIn(self.account["password"], result.stderr)
@@ -74,15 +77,22 @@ class RoleConfigTests(unittest.TestCase):
 
     def test_invalid_unknown_and_duplicate_fields_are_not_ignored(self):
         for fields in (
-            "extra: true", "account: {}", "bot: {extra: true}", "bot: {management: [hunt, hunt]}",
-            "bot: {management: [unknown]}", "bot: {management: [advance]}", "bot: {target_job: true}",
-            "bot: {management: [], management: [cash]}", "bot: {management: hunt}", "bot: {target_job: 0160}",
+            "extra: true",
+            "account: {}",
+            "bot: {extra: true}",
+            "bot: {management: [hunt, hunt]}",
+            "bot: {management: [unknown]}",
+            "bot: {management: [advance]}",
+            "bot: {target_job: true}",
+            "bot: {management: [], management: [cash]}",
+            "bot: {management: hunt}",
+            "bot: {target_job: 0160}",
         ):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 self.file.write_text("account: {username: test}\n" + fields)
                 self.file.chmod(0o600)
                 wc.load(self.role)
-        self.file.write_text('account: {username: test, character_id: 0123}')
+        self.file.write_text("account: {username: test, character_id: 0123}")
         self.invoke("snapshot", expected=2)
         self.file.write_text('account: {username: test, password: "secret: #Example"')
         self.invoke("show", expected=2)
@@ -103,12 +113,21 @@ class RoleConfigTests(unittest.TestCase):
         project(self.role, self.account)
         with self.assertRaises(ClientError):
             require_management(self.bot, "party")
-        saved = self.invoke("save", data={"enabled": ["party", "sp"], "targetJob": 112, "revision": created["revision"]})
+        saved = self.invoke(
+            "save", data={"enabled": ["party", "sp"], "targetJob": 112, "revision": created["revision"]}
+        )
         project(self.role, self.account)
         require_management(self.bot, "party", "sp")
         lines = self.state.read_text().splitlines()
-        self.assertEqual(lines, ["manage_sp=1", "manage_party=1", "target_job=112",
-                                 "management_generation=" + saved["revision"].split(":")[-1]])
+        self.assertEqual(
+            lines,
+            [
+                "manage_sp=1",
+                "manage_party=1",
+                "target_job=112",
+                "management_generation=" + saved["revision"].split(":")[-1],
+            ],
+        )
         with contextlib.redirect_stderr(io.StringIO()):
             project(self.role, {**self.account, "character_id": 456})
             self.assertEqual(self.state.read_text(), "")

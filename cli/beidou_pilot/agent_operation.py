@@ -11,8 +11,10 @@ from typing import cast
 from .bot_package import is_agent_manager
 from .bridge import BridgeScript
 from .control_lease import maintenance_supported
-from .errors import ClientError, JsonObject, JsonValue
-from .supply_supervisor import HANDOFF_DELAYS, IdleRecovery, SupplyRequest, SupplySupervisor, SupplySupervisorError, _QuickFailure
+from .errors import JsonObject, JsonValue
+from .supply_supervisor import (
+    HANDOFF_DELAYS, IdleRecovery, SupplyRequest, SupplySupervisor, SupplySupervisorError, _QuickFailure,
+)
 
 
 _FIELDS = {
@@ -196,22 +198,14 @@ def _handoff_observation(
         if not 0 < remaining <= _TTL_MS:
             break
         try:
-            report = supervisor.runner(args, min(10, remaining / 1000))
-        except SupplySupervisorError as failure:
-            raise SupplySupervisorError(
-                f"{label} 读取失败：{failure.message}",
-                uncertain=failure.uncertain,
-                retain_lease=failure.retain_lease,
-            ) from failure
-        data, error = report.get("data"), report.get("error")
-        if report.get("ok") is True and isinstance(data, dict):
-            return data
-        code = error["code"] if isinstance(error, dict) and isinstance(error.get("code"), str) else "invalid_response"
-        if report.get("ok") is not False or code != "stale_bridge_state":
-            break
+            return supervisor._data(args, min(10, remaining / 1000), stage=label)
+        except _QuickFailure as failure:
+            code = failure.code
+            if code != "stale_bridge_state":
+                raise
     if code == "stale_bridge_state" and operation["kind"] in ("teleport", "shop_close"):
         raise _RecoverIdle(f"{label} 读取失败：{code}。")
-    raise SupplySupervisorError(f"{label} 读取失败：{code}。")
+    raise _QuickFailure(label, code)
 
 
 def _check_scene(
@@ -234,13 +228,14 @@ def _check_scene(
         if str(operation["kind"]).startswith("shop_") or operation["kind"] == "teleport" and not arrived:
             state = _handoff_observation(supervisor, request, operation)
         else:
-            report = supervisor.runner(["bridge", "status"], 3 if arrived else 10)
-            state, error = report.get("data"), report.get("error")
-            if report.get("ok") is not True or not isinstance(state, dict):
-                code = error.get("code") if isinstance(error, dict) else None
-                if code == "stale_bridge_state" and arrived:
+            try:
+                state = supervisor._data(
+                    ["bridge", "status"], 3 if arrived else 10, stage=f"{operation['kind']} / bridge status"
+                )
+            except _QuickFailure as error:
+                if error.code == "stale_bridge_state" and arrived:
                     continue
-                raise SupplySupervisorError(f"{operation['kind']} / bridge status 读取失败：{code or 'invalid_response'}。")
+                raise
         if state.get("run_id") != request.run_id or state.get("instance_id") != request.instance_id:
             raise SupplySupervisorError("主控交接的客户端实例或运行已变化。")
         actor, command = state.get("character"), state.get("command")
@@ -265,7 +260,9 @@ def _check_scene(
             raise SupplySupervisorError("主控交接场景代次无效或回退。")
         if arrived and state.get("ready") is not True and state.get("map_id") in (None, target, handoff["map_id"]):
             continue
-        if state.get("ready") is not True or not actor or state.get("map_id") != target:
+        if state.get("ready") is not True or not actor:
+            raise _QuickFailure(f"{operation['kind']} / bridge status", "bridge_not_ready")
+        if state.get("map_id") != target:
             raise SupplySupervisorError(
                 f"主控交接未确认角色就绪或目标地图：期望 {target}，实际 {state.get('map_id')}。"
             )
@@ -691,10 +688,16 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         ):
             raise SupplySupervisorError("待穿清单与主控核实的装备槽不符。")
         args.extend(["--origin", str(origin["x"]), str(origin["y"]), str(origin["hp"])])
-    shop = _shop(supervisor, request, operation) if kind == "shop_close" else None
-    _check_scene(supervisor, request, handoff)
+    # 只在派发前把观察失败转为待命。派发后的交易核对失败仍保留未知栅栏和租约。
+    try:
+        shop = _shop(supervisor, request, operation) if kind == "shop_close" else None
+        _check_scene(supervisor, request, handoff)
+    except _QuickFailure as error:
+        if not error.retryable and error.code != "handoff_expired":
+            raise
+        raise _RecoverIdle(error.message, rejected=True) from error
     if not 0 <= supervisor.now_ms() - request.created_ms <= _TTL_MS:
-        raise SupplySupervisorError("主控交接已过期。")
+        raise _RecoverIdle("主控交接已过期。", rejected=True)
     supervisor._write_fence(request, "processing", "agent:dispatch", str(kind), session)
     try:
         if kind == "shop_close" and (not shop or shop["busy"] is not False):
@@ -761,7 +764,7 @@ def _resume(supervisor: SupplySupervisor, payload: JsonObject) -> None:
     previous = os.environ.get(_RESUME)
     os.environ[_RESUME] = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     try:
-        started = supervisor._data(["script", "start"])
+        started = supervisor._data(["script", "start"], stage="agent.start")
         if started.get("status") not in ("running", "completed"):
             raise SupplySupervisorError("续启主控未运行。")
     finally:
@@ -802,27 +805,16 @@ def poll(supervisor: SupplySupervisor) -> bool:
             path.unlink()
             return True
         session = signal[:32].decode("ascii")
-        # _data 会丢失具体错误码。仅初读快照过旧允许等下次采样，不能把写入后的同名错误当未派发。
-        response = supervisor.runner(["script", "status"], 10)
-        age = supervisor.now_ms() - wake_ms
-        report = response.get("data")
-        if response.get("ok") is not True or not isinstance(report, dict):
-            failure = response.get("error")
-            if (
-                response.get("ok") is False
-                and isinstance(failure, dict)
-                and failure.get("code") == "stale_bridge_state"
-                and 0 <= age <= _TTL_MS
-            ):
+        # 读不到新帧时保留唤醒，待原生终态可验证后按原期限判断，过期只转待命。
+        try:
+            report = supervisor._data(["script", "status"], stage="agent.initial")
+        except _QuickFailure as error:
+            if error.retryable:
                 return False
-            raise SupplySupervisorError("未能取得当前主控终态。")
+            raise
+        age = supervisor.now_ms() - wake_ms
         script = report.get("script")
-        if (
-            age <= _TTL_MS
-            and isinstance(script, dict)
-            and script.get("id") == session
-            and script.get("status") == "running"
-        ):
+        if isinstance(script, dict) and script.get("id") == session and script.get("status") == "running":
             # 唤醒先于 Lua return，等原生完成发布，不能在此窗口派发。
             return False
         if not supervisor._released(report, session):
@@ -873,7 +865,18 @@ def poll(supervisor: SupplySupervisor) -> bool:
             if queue_result.exists():
                 path.unlink()
                 return True
+        command = report.get("command")
+        if (
+            not isinstance(command, dict)
+            or command.get("status") != "completed"
+            or command.get("reason") != "script_returned"
+        ):
+            raise SupplySupervisorError("原交接命令终态不符。")
+        command = command.copy()
         if age > _TTL_MS or not 0 <= supervisor.now_ms() - created <= _TTL_MS:
+            if handoff.get("deadline_ms") is None and 0 < created <= supervisor.now_ms():
+                _arguments(handoff["operation"], session)  # 过期分支不会进入 _execute，仍需验证交接字段。
+                supervisor.pending_idle = IdleRecovery(request, handoff, command)
             raise SupplySupervisorError("主控交接已过期。")
         try:
             with supervisor._workflow_control(request):
@@ -882,18 +885,13 @@ def poll(supervisor: SupplySupervisor) -> bool:
                 consumed = True
                 if supervisor._read_fence(request) is not None:
                     return True
-                command = report.get("command")
-                if (
-                    not isinstance(command, dict)
-                    or command.get("status") != "completed"
-                    or command.get("reason") != "script_returned"
-                ):
-                    raise SupplySupervisorError("原交接命令终态不符。")
-                command = command.copy()
                 try:
                     payload = _execute(supervisor, request, handoff)
-                except _RecoverIdle:
-                    supervisor.pending_idle = IdleRecovery(request, handoff, command)
+                except _RecoverIdle as error:
+                    if supervisor._read_fence(request) is None:
+                        supervisor._write_fence(request, "completed", "agent:rejected", error.message, session)
+                    if handoff.get("deadline_ms") is None:
+                        supervisor.pending_idle = IdleRecovery(request, handoff, command)
                     raise
                 try:
                     if handoff["operation"]["kind"] in ("teleport", "shop_close"):
@@ -902,16 +900,18 @@ def poll(supervisor: SupplySupervisor) -> bool:
                         _resume(supervisor, payload)
                     queue_result = None
                 except SupplySupervisorError as error:
+                    if (
+                        isinstance(error, _QuickFailure)
+                        and (error.retryable or error.not_admitted)
+                        and handoff.get("deadline_ms") is None
+                    ):
+                        supervisor.pending_idle = IdleRecovery(request, handoff, command)
                     if error.uncertain:
                         # 续启回执丢失不能证明新主控没有接手，避免与其真实结果冲突。
                         queue_result = None
                     raise
         except SupplySupervisorError as error:
-            cause = error.__cause__
-            if isinstance(cause, ClientError) and cause.code == "input_busy":
-                cause = cause.__cause__
-            if not consumed and (isinstance(error, _QuickFailure) and error.retryable
-                                 or not error.uncertain and isinstance(cause, BlockingIOError)):
+            if not consumed and (isinstance(error, _QuickFailure) and error.retryable or error.lock_busy):
                 # 锁或新帧仍在等待，原唤醒尚未消费。下轮仍核验原终态与原期限。
                 return False
             raise

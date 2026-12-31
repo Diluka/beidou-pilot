@@ -200,14 +200,21 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.actions, [["shop", "close"]])
         self.assertEqual(len(self.resumes), 1)
 
-    def test_stale_status_expires_and_cannot_publish_an_unverified_move_result(self):
+    def test_stale_status_expires_then_verifies_original_before_rejecting_and_recovering_idle(self):
         result = self.move()
-        self.supervisor.now_ms = lambda: self.wake.stat().st_mtime_ns // 1_000_000 + 30_001
+        now = self.wake.stat().st_mtime_ns // 1_000_000 + 30_001
+        self.supervisor.now_ms = lambda: now
         stale = {"ok": False, "error": {"code": "stale_bridge_state"}}
         with patch.object(self.supervisor, "runner", return_value=stale):
-            self.assertTrue(poll(self.supervisor))
-        self.assertFalse(self.wake.exists())
+            self.assertFalse(poll(self.supervisor))
+        self.assertTrue(self.wake.exists())
         self.assertFalse(result.exists())
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.wake.exists())
+        self.assertEqual(result.read_text(), "rejected=agent_handoff_failed\n")
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["teleport"])
+        self.assertFalse(self.actions or self.resumes)
 
     def test_stale_error_after_admission_does_not_replay(self):
         self.response = {"ok": False, "error": {"code": "stale_bridge_state"}}
@@ -527,6 +534,14 @@ class AgentOperationTest(AgentOperationCase):
         self.assertFalse(self.actions or self.resumes or self.supervisor.control_lease_path.exists())
         self.assertIn("shop_buy_group", str(self.log.write.call_args_list))
         self.assertIn("stale_bridge_state", str(self.log.write.call_args_list))
+        self.assertEqual(self.fence()["step"], "agent:rejected")
+        self.supervisor.runner = self.run_cli
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["resident"])
+        self.wake.write_text(SESSION + "\n")
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertFalse(self.actions or self.resumes)
 
     def test_expired_after_wait_does_not_read_or_dispatch_again(self):
         now = self.handoff["created_ms"] + 29_800
@@ -547,6 +562,51 @@ class AgentOperationTest(AgentOperationCase):
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(now, self.handoff["created_ms"] + 30_001)
         self.assertFalse(self.actions or self.resumes or self.supervisor.control_lease_path.exists())
+        self.supervisor.runner = self.run_cli
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["resident"])
+        self.assertFalse(self.actions or self.resumes)
+
+    def test_expired_handoff_waits_for_lock_and_rejects_changed_character(self):
+        self.handoff["created_ms"] -= 60_000
+        self.supervisor.sleep = lambda _: None
+        self.assertTrue(self.supervisor.poll_once())
+        with self.supervisor.input_lock_path.open("a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertFalse(self.supervisor.poll_once())
+            self.assertIsNotNone(self.supervisor.pending_idle)
+        self.state["character"] = {"id": 8}
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertIsNone(self.supervisor.pending_idle)
+        self.assertFalse(self.actions or self.resumes or self.idle)
+
+    def test_read_timeout_before_dispatch_retains_only_idle_and_rechecks_rejected_start(self):
+        self.supervisor.sleep = lambda _: None
+
+        def timeout_read(args, timeout):
+            if args == ["bridge", "status"]:
+                raise SupplySupervisorError("timeout", uncertain=True)
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = timeout_read
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.assertEqual(self.fence()["step"], "agent:rejected")
+
+        def reject(args, timeout):
+            if args == ["script", "start"]:
+                self.assertNotIn("BEIDOU_AGENT_RESUME", os.environ)
+                return {"ok": False, "error": {"code": "bridge_command_rejected", "details": {
+                    "script_submitted": True, "script_admitted": False,
+                }}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = reject
+        self.assertFalse(self.supervisor.poll_once())
+        self.supervisor.runner = self.run_cli
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["resident"])
+        self.assertFalse(self.actions or self.resumes)
 
     def test_stale_postflight_stops_with_unknown_fence_and_never_replays(self):
         reads = []
@@ -564,6 +624,7 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.fence()["status"], "unknown")
         self.assertIn("stale_bridge_state", self.fence()["message"])
         self.assertTrue(self.supervisor.control_lease_path.exists())
+        self.assertIsNone(self.supervisor.pending_idle)
         self.wake.write_text(SESSION + "\n")
         self.assertTrue(poll(self.supervisor))
         self.assertFalse(self.resumes)

@@ -94,6 +94,32 @@ class ResidentContract(unittest.TestCase):
             self.assertEqual(wait.call_count, 2)
             self.assertNotEqual(self.files.command()[6], original)
 
+    def test_recovery_retries_only_after_write_failure_or_explicit_rejection_without_session(self):
+        original = self.record.read_text()
+        with patch.object(BridgeClient, "_publish", side_effect=ClientError("bridge_command_write_failed", "未发布")):
+            self.assertFalse(resident.poll(self.root))
+        self.assertEqual(self.record.read_text(), original)
+        publish = BridgeClient._publish
+
+        def reject(bridge, *args):
+            request = publish(bridge, *args)
+            new_id = self.files.command()[6]
+            (self.files.directory / "command.txt").unlink()
+            self.state["rejected_command"] = {"id": request, "reason": "invalid_or_stale_command"}
+            self.state["scene_generation"] += 1
+            if self.state["scene_generation"] == 3:
+                self.state["scripts"].append(tick_script(new_id, status="rejected", control_released=True))
+            self.files.publish()
+            return request
+
+        with patch.object(BridgeClient, "_publish", reject):
+            self.assertFalse(resident.poll(self.root))
+            self.assertEqual(self.record.read_text(), original)
+            self.assertFalse(resident.poll(self.root))
+            self.assertEqual(json.loads(self.record.read_text())["script_id"], self.state["scripts"][-1]["id"])
+            self.assertFalse(resident.poll(self.root))
+            self.assertEqual(self.state["scene_generation"], 3)
+
     def test_uncertain_admission_never_retries_previous_failure(self):
         def lose_reply(*args, **kwargs):
             (self.files.directory / "command.txt").unlink()
