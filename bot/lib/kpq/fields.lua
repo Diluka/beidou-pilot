@@ -360,12 +360,25 @@ local function choose(ctx, f, q, result)
             if result.choices[k] < result.choices[best] then best = k end
         end
     end
+    -- 把同批将要落下的人也算进去。空位不够分时，第二人再去同一处，和去多一人的
+    -- 相近平台一样拥挤；优先分开试探。按平台序恢复共同顺序，避免一端晚看到先行者就换边。
+    local free = #choices
+    if free < #members then
+        for _, k in ipairs(near) do
+            if occupied[k] == least + 1 then
+                choices[#choices + 1] = k
+                if #choices == #members then break end
+            end
+        end
+        table.sort(choices)
+    end
     if #choices == 1 or #members == 1 then return best, best == result.best and "接战" or "错开落点" end
     -- 各端领题和到绳时间不同，使用入场时的窗口，不在选台时重新读时钟。
     local seed = explore.seed(c.party.id + q.map, q.entered)
     f.turn = (f.turn or 0) + 1
     local pick = explore.index(#choices, c.id, members, seed, f.turn)
-    return choices[pick], ("同档[%s] 同批%d 种%d 轮%d"):format(table.concat(choices, ","), #members, seed, f.turn)
+    local basis = ("同档[%s] 同批%d 种%d 轮%d"):format(table.concat(choices, ","), #members, seed, f.turn)
+    return choices[pick], #choices > free and basis .. " 分摊占位" or basis
 end
 
 function M.route(ctx, f, q, need)
