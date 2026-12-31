@@ -148,12 +148,13 @@
 .trace p { margin-top: 6px; }
 .step {
   display: grid;
-  grid-template-columns: 12ch 2.5em minmax(0, 1fr);
+  grid-template-columns: minmax(13ch, max-content) 2.5em minmax(0, 1fr);
   gap: 10px;
   padding-block: 3px;
   font: 13px/1.6 var(--mono);
   color: var(--muted);
 }
+.step time { white-space: nowrap; }
 .step [data-status] { font-family: var(--sans, sans-serif); }
 .round pre {
   margin: 8px 0;
@@ -175,7 +176,7 @@
   .transcript .inspect { gap: 4px 8px; padding-inline: 3px; }
   .round > *, .heading, .list button { padding: 12px; }
   .heading { min-height: 0; }
-  .step { grid-template-columns: 12ch auto; gap: 0 8px; }
+  .step { grid-template-columns: minmax(13ch, max-content) auto; gap: 0 8px; }
   .step [data-status] { grid-column: 1 / -1; }
   .empty { padding: 24px 12px; }
 }
