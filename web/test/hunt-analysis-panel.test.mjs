@@ -19,7 +19,8 @@ const run = {
     coordinated: { durationMs: 15000, exp: metric(10, 10000) }, unknown: { durationMs: 0, exp: metric(null) },
   },
   exp: metric(150, 90000, 100), mesos: metric(-42, 95000), rewards: metric(3, 95000), rewardExp: metric(36, 95000),
-  attacks: metric(32, 78000), ammo: metric(0, 95000), potions: metric(null), ropeMs: 6000, mobSamples: 4,
+  attacks: metric(32, 78000), hp: metric(100, 95000), mp: metric(200, 95000),
+  ammo: metric(0, 95000), potions: metric(null), ropeMs: 6000, mobSamples: 4,
   platforms: [
     { id: 21, left: -60, right: 10, y: 50, dwellMs: 50000, avgVisible: 3, spawns: 2 },
     { id: 34, left: 0, right: 50, y: 100, dwellMs: 25000, avgVisible: null, spawns: 1 },
@@ -31,6 +32,28 @@ const run = {
 };
 const role = "dev/小 雪#1", other = "dev/乙";
 const second = { ...run, characterId: 47, combat: { ...run.combat, damage: 1500, dps: 150, dph: 300 } };
+const aggregate = {
+  coveredMs: 10000,
+  combat: {
+    ...totals, attempts: 20, effective: 10, empty: 4, allMiss: 6, hits: 10, misses: 6, damage: 2500,
+    dph: 250, hitRate: 0.625, effectiveRate: 0.5, coveredMs: 10000, dps: 250,
+    skills: [{ ...totals, skillId: 0, attempts: 20, effective: 10, empty: 4, allMiss: 6, hits: 10, misses: 6,
+      damage: 2500, dph: 250, hitRate: 0.625, effectiveRate: 0.5 }],
+  },
+  exp: metric(300, 90000, null), mesos: metric(-84, 95000), rewards: metric(6, 95000), rewardExp: metric(72, 95000),
+  attacks: metric(64, 78000), hp: metric(120, 95000), mp: metric(240, 95000),
+  ammo: metric(0, 95000), potions: metric(null),
+  phases: { fight: 100000, travel: 70000, wait: 20000, paused: 0, unknown: 0 },
+  modes: {
+    solo: { durationMs: 120000, exp: metric(240, 120000, 120) },
+    party: { durationMs: 40000, exp: metric(40, 40000) },
+    coordinated: { durationMs: 30000, exp: metric(20, 20000) },
+    unknown: { durationMs: 0, exp: metric(null) },
+  },
+  samples: 160, durationMs: 190000, gaps: 2, gapMs: 10000, ropeMs: 12000,
+  transfers: [{ from: 21, to: 34, count: 6, elapsedMs: 9000 }],
+  trend: [0, 5, null, 140, 150].map((exp, i) => ({ elapsedMs: i * 25000, exp })),
+};
 const data = {
   generatedAt: 112000, expected: 2, team: "party", round: "a",
   teams: [{ id: "party", label: "队伍 1" }, { id: "solo", label: "单人" }],
@@ -39,8 +62,10 @@ const data = {
     { role: other, name: "乙", full: { ...second, exp: metric(360) } },
     { role, name: "小 雪#1", full: run },
   ],
+  nonBots: [],
   summary: {
     complete: true, observed: 2, damage: 2500, dps: 250, coveredMs: 10000, expPerMinute: null,
+    aggregate,
     members: [{ role, share: 0.4, report: run }, { role: other, share: 0.6, report: second }],
   },
 };
@@ -74,7 +99,9 @@ async function panel(t, initial = data) {
   await setImmediate();
   return {
     render, requests, timers, document,
-    members: () => nodes(render(), "button").filter(n => n.props["aria-controls"] === "hunt-detail"),
+    members: () => nodes(render(), "button").filter(n => n.props["aria-controls"] === "hunt-detail" &&
+      n.props["data-member"] !== "all"),
+    aggregate: () => nodes(render(), "button").find(n => n.props["data-member"] === "all"),
     async change(index, value, next = data) {
       nodes(render(), "select")[index].props.onChange({ target: { value } });
       cleanup();
@@ -135,10 +162,46 @@ test("按角色定位，按身份对齐同窗成员，点人和切整轮都不�
   assert.equal(page.requests.length, 1);
 });
 
+test("成员叠加展示同一共同时段的可加数据，点人后仍在当前响应内切换", async t => {
+  const page = await panel(t);
+  assert.equal(page.aggregate().props["aria-pressed"], false);
+  page.aggregate().props.onClick();
+  assert.equal(page.requests.length, 1);
+  const view = page.render();
+  assert.match(text(view), /成员叠加 · 对比时段/);
+  assert.match(text(view), /已观察 2 \/ 2 名机器人成员 · 共同时段/);
+  assert.match(text(view), /实际出手 · 20 次.*显示伤害 2,500 · 250 DPS · 250 DPH.*有效 10 \/ 20 次 · 50%.*打空 4 次.*全 MISS 6 次.*命中 10 \/ 16 段 · 62.5%/);
+  assert.match(text(view), /角色经验增量300— EXP \/ 分 · 有效 1 分 30 秒.*金币净变化-84.*贡献奖励6 次72 EXP · 有效 1 分 35 秒.*攻击意图64 次有效 1 分 18 秒/);
+  assert.match(text(view), /HP 120 · MP 240（不代表实际消耗）/);
+  assert.match(text(view), /弹药 0 · 药食 —.*成员时长合计 3 分 10 秒 · 共同覆盖 10 秒 · 成员缺口合计 2 处 \/ 10 秒/);
+  assert.match(text(view), /战斗 1 分 40 秒（53%）/);
+  const rows = nodes(nodes(view, "table")[1], "tr").map(row => nodes(row, "td").map(text));
+  assert.deepEqual(rows.slice(1, 4).map(r => r.slice(2)), [["240", "120"], ["40", "—"], ["20", "—"]]);
+  assert.match(text(view), /#21 → #34.*6 次.*平均 1.5 秒.*平台驻留、可见怪物与角色轨迹属于各端观察，不叠加/);
+  assert.equal(nodes(view, "svg").length, 1);
+  assert.equal(page.aggregate().props["aria-pressed"], true);
+  page.members()[1].props.onClick();
+  assert.match(text(page.render()), /小 雪#1 · 对比时段详情/);
+  assert.equal(page.requests.length, 1);
+});
+
+test("非机器人队员不计入覆盖与占比，叠加只说明已观察的机器人成员", async t => {
+  const page = await panel(t, { ...data, nonBots: ["角色 #9"] });
+  const view = page.render();
+  assert.match(text(view), /机器人显示伤害2,500机器人 DPS250机器人实收经验 \/ 分—/);
+  assert.match(text(view), /队伍含 1 名非机器人队员（角色 #9），不参与覆盖、占比与叠加。/);
+  assert.match(text(view), /成员 · 点击看详情显示伤害成员占比DPS/);
+  assert.match(text(view), /成员占比 = 个人显示伤害 ÷ 同一时段已观察机器人成员显示伤害，非机器人队员不参与统计。/);
+  page.aggregate().props.onClick();
+  assert.match(text(page.render()), /已观察 2 \/ 2 名机器人成员 · 共同时段/);
+  assert.match(text(page.render()), /队伍另有 1 名非机器人队员（角色 #9），不参与叠加。/);
+});
+
 test("保留收益、覆盖与未知，图表不跨过缺口", async t => {
   const view = (await panel(t)).render();
   assert.match(text(view), /近期有样本.*角色 #23.*职业 300.*Lv 17.*技能 #3001005.*分区 \/ 移动/);
   assert.match(text(view), /角色经验增量150100 EXP \/ 分.*金币净变化-42.*贡献奖励3 次36 EXP · 有效 1 分 35 秒.*攻击意图32 次有效 1 分 18 秒/);
+  assert.match(text(view), /HP 100 · MP 200（不代表实际消耗）/);
   assert.match(text(view), /弹药 0 · 药食 —.*不代表确认消耗.*非独占击杀.*在绳 6 秒.*覆盖 1 分 35 秒（95%）.*缺口 1 处 \/ 5 秒.*战斗 50 秒（53%）/);
   const rows = nodes(nodes(view, "table")[1], "tr").map(row => nodes(row, "td").map(text));
   assert.deepEqual(rows.slice(1, 4).map(r => r.slice(2)), [["120", "120"], ["20", "—"], ["10", "—"]]);

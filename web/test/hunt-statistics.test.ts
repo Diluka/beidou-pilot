@@ -82,6 +82,31 @@ test("升级、未知等级、计数回退和任务切换只影响相应指标",
   assert.deepEqual(r.trend.map(p => p.exp), [0, null, null, 7, null, null]);
 });
 
+test("HP/MP 只计上限不变的相邻下降，恢复、回药与上限变化不冒充消耗", () => {
+  const r = summarizeHunt([
+    sample(1, { hp: 100, mp: 50, max_hp: 200, max_mp: 100 }),
+    sample(2, { hp: 80, mp: 60, max_hp: 200, max_mp: 100 }),
+    sample(3, { hp: 120, mp: 40, max_hp: 200, max_mp: 100 }),
+    sample(4, { hp: 50, mp: 40, max_hp: 250, max_mp: 100 }),
+    sample(5, { hp: 30, mp: 30, max_hp: 250, max_mp: 100 }),
+  ], start + 4000);
+  assert.deepEqual(r.hp, { value: 40, coveredMs: 3000, perMinute: null });
+  assert.deepEqual(r.mp, { value: 30, coveredMs: 4000, perMinute: null });
+  const unknown = summarizeHunt([
+    sample(1, { hp: 100, mp: 40 }),
+    sample(2, { hp: 80, mp: 30 }),
+  ], start + 1000);
+  assert.deepEqual(unknown.hp, missing);
+  assert.deepEqual(unknown.mp, missing);
+  const partial = summarizeHunt([
+    sample(1, { hp: 100, mp: 40, max_hp: 200, max_mp: 100 }),
+    sample(2, { hp: 80, max_hp: 200, max_mp: 100 }),
+    sample(3, { hp: 60, mp: 30, max_hp: 200, max_mp: 100 }),
+  ], start + 2000);
+  assert.deepEqual(partial.hp, { value: 40, coveredMs: 2000, perMinute: null });
+  assert.deepEqual(partial.mp, missing);
+});
+
 test("原始毫秒分配上一阶段；换队模式切断，按模式汇总", () => {
   const rows: Partial<HuntSample>[] = [
     { phase: "fight", elapsed_ms: 0, ts_ms: start },

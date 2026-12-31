@@ -1,4 +1,4 @@
-import type { HuntReport, HuntSample } from "./hunt-analysis.ts";
+import type { HuntMode, HuntPhase, HuntReport, HuntSample, ObservedMetric } from "./hunt-analysis.ts";
 
 export type CombatTotals = {
   attempts: number; effective: number; empty: number; allMiss: number; unknown: number;
@@ -10,12 +10,26 @@ export type CombatReport = CombatTotals & {
   skills: (CombatTotals & { skillId: number })[];
 };
 
+// Additive view of the same common window. Durations are member time, never
+// wall clock, and ratios are recomputed from the summed numerators and denominators.
+export type PartyAggregate = {
+  coveredMs: number;
+  combat: CombatReport; skillNames?: Record<number, string>;
+  exp: ObservedMetric; mesos: ObservedMetric; rewards: ObservedMetric; rewardExp: ObservedMetric;
+  attacks: ObservedMetric; hp: ObservedMetric; mp: ObservedMetric; ammo: ObservedMetric; potions: ObservedMetric;
+  phases: Record<HuntPhase, number>;
+  modes: Record<HuntMode, { durationMs: number; exp: ObservedMetric }>;
+  samples: number; durationMs: number; gaps: number; gapMs: number; ropeMs: number;
+  transfers: { from: number; to: number; count: number; elapsedMs: number }[];
+  trend: { elapsedMs: number; exp: number | null }[];
+};
+
 // Server-only input. A role can lack observations for this round.
 export type PartyInput = { role: string; id: string; samples: readonly HuntSample[] };
 export type PartySummary = {
   startMs: number | null; lastMs: number | null; coveredMs: number; observed: number;
   complete: boolean; damage: number | null; dps: number | null; expPerMinute: number | null;
-  reason: string | null;
+  reason: string | null; aggregate: PartyAggregate | null;
   members: { role: string; share: number | null; report: HuntReport | null }[];
 };
 
@@ -29,5 +43,6 @@ export type HuntTeamView = {
   teams: HuntTeamOption[]; team: string | null; rounds: HuntRoundOption[]; round: string | null;
   expected: number | null; summary: PartySummary | null;
   members: { role: string; name: string; full: HuntReport | null; issue: string | null }[];
+  nonBots: string[];
   generatedAt: number;
 };

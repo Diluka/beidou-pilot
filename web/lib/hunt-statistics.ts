@@ -153,7 +153,7 @@ export function summarizeHunt(samples: readonly HuntSample[], nowMs: number, com
       coordinated: { durationMs: 0, exp: metric() }, unknown: { durationMs: 0, exp: metric() },
     },
     exp: metric(), mesos: metric(), rewards: metric(), rewardExp: metric(),
-    attacks: metric(), ammo: metric(), potions: metric(),
+    attacks: metric(), hp: metric(), mp: metric(), ammo: metric(), potions: metric(),
     platforms: [], monsters: [], transfers: [], track: [], trend: [],
   };
   const skills = new Set<number>();
@@ -229,6 +229,12 @@ export function summarizeHunt(samples: readonly HuntSample[], nowMs: number, com
       }
       observe(report.ammo, dt, consumption(prev.ammo, point.ammo));
       observe(report.potions, dt, consumption(prev.potions, point.potions));
+      if (prev.max_hp !== undefined && prev.max_hp === point.max_hp) {
+        observe(report.hp, dt, consumption(prev.hp, point.hp));
+      }
+      if (prev.max_mp !== undefined && prev.max_mp === point.max_mp) {
+        observe(report.mp, dt, consumption(prev.mp, point.mp));
+      }
       if (ground && !prev.rope && ground === prev.platform) {
         const row = platform(ground);
         row.dwellMs += dt;
