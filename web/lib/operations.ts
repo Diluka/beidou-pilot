@@ -99,8 +99,8 @@ export function getOperation(id: string, includeOutput = false) {
 }
 
 async function dispatch(role: WorkbenchRole, request: ActionRequest, source: JobSource, runId?: string,
-  target?: { jobId: string; requestId: string }) {
-  const plan = actionSteps(role, request, target?.requestId);
+  target?: { jobId: string; requestId: string }, sessionId?: string) {
+  const plan = actionSteps(role, request, target?.requestId, sessionId);
   try {
     const { job, interrupt } = await startJob(role.id, request.action, plan.label, plan.steps,
       { source, runId, targetJobId: target?.jobId, respondAsync: true });
@@ -145,13 +145,13 @@ export async function submitOperation(role: WorkbenchRole, body: unknown, source
   const party = request.action === "party-invite" || request.action === "party-leave" || request.action === "party-disband";
   if (request.action === "revive") {
     if (status.quick.hp !== 0) throw new OperationError("not_dead", "未确认角色死亡，未提交复活。", 409);
-  } else if (request.action !== "bot-start" && !party && !status.bot.canReceive) {
+  } else if (request.action !== "bot-start" && !party && (!status.bot.canReceive || (request.action === "bot" && !status.bot.receiver))) {
     throw new OperationError("bot_not_ready", "当前机器人未就绪，请先核对主控。", 409);
   }
   if (request.action === "bot" && request.ttl === 0 && !status.bot.ready) {
     throw new OperationError("invalid_action", "交接或过场期间请设置大于 0 秒的指令有效期。");
   }
-  return dispatch(role, request, source, status.quick.runId);
+  return dispatch(role, request, source, status.quick.runId, undefined, status.bot.receiver?.sessionId);
 }
 
 export async function cancelOperation(id: string, source: JobSource) {

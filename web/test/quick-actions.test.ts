@@ -142,6 +142,9 @@ test("任务可按名字和 ID 筛选且保持原分组", () => {
 
 test("只有结构化游戏结果可以标为确认，HTTP 受理不计成功", () => {
   assert.equal(quickJobReceipt({ ok: true, job: { status: "queued" } }), null);
+  for (const [action, status] of [["move", "arrived"], ["combat", "cleared"], ["hunt", "accepted"]] as const) {
+    assert.equal(quickJobReceipt({ ok: true, data: { status, message: "无请求号" } }, action), null);
+  }
   assert.deepEqual(quickJobReceipt({ ok: true, data: { status: "completed", message: "补给完成。" } }, "supply"),
     { confirmed: true, message: "补给完成。", supplyStatus: "completed" });
   assert.deepEqual(quickJobReceipt({ ok: false, error: { code: "unknown", message: "尚未确认购买。" } }),

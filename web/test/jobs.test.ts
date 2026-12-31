@@ -115,16 +115,16 @@ test("狩猎尚在等受理回执时也可以停止", async () => {
 
 test("狩猎必须收到带请求编号的受理回执，空回执和其他操作的终态都不能代替", async () => {
   for (const data of [
-    { status: "accepted", message: "已受理全图狩猎，请查看实时状态。", request_id: "hunter-1" },
+    { status: "accepted", message: "已受理全图狩猎，请查看实时状态。", request_id: "a".repeat(32) },
     { status: "accepted", message: "已受理。" },
     { status: "completed", message: "任务已完成。", request_id: "other" },
   ]) {
     const output = JSON.stringify({ ok: true, data });
     const { job } = await startJob("dev/hunt", "hunt", "狩猎", [step("console.log(process.argv[1])", output)]);
     const result = await finished(job);
-    if (data.request_id === "hunter-1") {
+    if (data.request_id === "a".repeat(32)) {
       assert.equal(result.status, "accepted");
-      assert.equal(result.huntRequestId, "hunter-1");
+      assert.equal(result.huntRequestId, data.request_id);
       assert.equal(result.resultMessage, data.message);
     } else {
       assert.equal(result.status, "unknown");
@@ -209,7 +209,7 @@ test("生命周期按命令和结果核对，移动、战斗和复活均不能�
   for (const [action, data] of [
     ["open", { ready: true, stage: "IN_GAME" }], ["rebuild", { ready: true, stage: "IN_GAME" }],
     ["build", { image: "sha256:123", source_revision: "abc123" }], ["close", { status: "closed", cleanup_pending: false }],
-    ["move", { status: "arrived" }], ["combat", { status: "cleared" }], ["revive", { status: "revived" }],
+    ["move", { status: "arrived", request_id: "a".repeat(32) }], ["combat", { status: "cleared", request_id: "c".repeat(32) }], ["revive", { status: "revived" }],
   ] as const) {
     const command = ["move", "combat", "revive"].includes(action) ? undefined : action;
     for (const [payload, expected] of [
@@ -295,4 +295,20 @@ test("已发出的请求遇到断线只报告未知，旧运行不向新服务�
   assert.equal(requests.length, 0);
   assert.partialDeepStrictEqual(await start("current"), { status: "unknown", errorCode: "action_unknown", requestId: "d".repeat(32) });
   assert.deepEqual(requests, [{ action: "hunt" }]);
+});
+
+test("请求号不能被后来的进度帧或其他请求的错误回执替换", async t => {
+  const { serve } = testRepository(t);
+  for (const kind of ["progress", "failure"]) {
+    const requests = await serve(kind, (_, progress) => {
+      progress({ requestId: "a".repeat(32) });
+      if (kind === "progress") progress({ requestId: "b".repeat(32) });
+      return { ok: false, error: { code: "cancelled", message: "其他请求", details: { request_id: "b".repeat(32) } } };
+    });
+    const role = parseRole("dev", kind);
+    const plan = actionSteps(role, { action: "hunt" });
+    const { job } = await startJob(role.id, "hunt", plan.label, plan.steps);
+    assert.partialDeepStrictEqual(await finished(job), { status: "unknown", requestId: "a".repeat(32) });
+    assert.equal(requests.length, 1);
+  }
 });

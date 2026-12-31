@@ -1050,7 +1050,7 @@ local function poll_commands(context, state, now, status, world)
         and (latest.kind == "follow" or latest.kind == "hunt")
     if withdrawn then state.last_command_ms = withdrawn.created_ms
     elseif not cancel then state.last_command_ms = latest.created_ms end
-    -- quick idle 把 done 当成已放键。先停掉后续动作，原生交易核单撤槽后才能确认待命。
+    -- 停止作业按 done 确认放键。先停掉后续动作，原生交易核单撤槽后才能确认待命。
     local wait_trade = stop and not cancel and not latest.sender and worker and maintenance.trading(worker)
     if wait_trade or not stop and (blocked and not paused_goal or job and job.interrupt) then
         cancel_active(context, state, stop and "cancelled" or "superseded")

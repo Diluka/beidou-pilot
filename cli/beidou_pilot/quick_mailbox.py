@@ -104,7 +104,7 @@ def require_receiver(state: BridgeSnapshot, character_id: int) -> BridgeScript:
 
 
 def check_receiver(
-    state: BridgeSnapshot, final: BridgeSnapshot, receiver: BridgeScript, character_id: int, map_id: int | None,
+    state: BridgeSnapshot, final: BridgeSnapshot, session_id: str, character_id: int, map_id: int | None,
 ) -> BridgeScript:
     current = require_receiver(final, character_id)
     if final["instance_id"] != state["instance_id"] or final["run_id"] != state["run_id"]:
@@ -117,11 +117,11 @@ def check_receiver(
         or final["scene_generation"] != state["scene_generation"]
     ):
         raise ClientError("map_changed", "当前地图已变化或尚未就绪，未提交指令。")
-    if current["id"] != receiver["id"]:
+    if current["id"] != session_id:
         # 两次采样间发生交接仍绑定原会话，只有明确继承该前驱的新主控能接收。
         previous = next((s for s in reversed(final["scripts"]) if s is not current and is_agent_manager(s)), None)
         if (
-            current["status"] != "running" or not previous or previous["id"] != receiver["id"]
+            current["status"] != "running" or not previous or previous["id"] != session_id
             or not _retains_inbox(previous, character_id)
         ):
             raise ClientError("input_busy", "机器人会话已变化，未提交指令。")

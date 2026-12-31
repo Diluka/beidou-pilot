@@ -88,7 +88,7 @@ export async function listQuests(role: WorkbenchRole) {
   return parseQuestChoices(result.data);
 }
 
-export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetRequestId?: string): { label: string; steps: ProcessStep[] } {
+export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetRequestId?: string, sessionId?: string): { label: string; steps: ProcessStep[] } {
   const workbench = workbenchProgram();
   if (request.action === "open" || request.action === "build" || request.action === "rebuild") {
     const args = [role.id, request.action];
@@ -113,16 +113,20 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetR
     const args = [role.id, "click", String(request.x), String(request.y), ...(request.double ? ["--double"] : [])];
     return { label: `${role.id} 画面点击`, steps: [{ program: workbench, arguments: args, display: args.join(" "), timeoutMs: 15_000 }] };
   }
+  if (request.action === "bot") {
+    if (!sessionId) throw new Error("未确认指令收件会话。");
+    return { label: `${role.id} 机器人 ${request.kind}`, steps: [{ role, request: { ...request, sessionId }, timeoutMs: 10_000 }] };
+  }
   const labels = {
     hunt: "狩猎 当前地图", idle: "待命", supply: "补给", revive: "复活", "bot-start": "启动主控",
     "party-invite": "邀请", "party-leave": "退队", "party-disband": "解散队伍",
   };
   const mode = { objects: "指定目标", area_single: "区域锁定", area_continuous: "区域连续" };
-  const label = request.action === "bot" ? `${role.id} 机器人 ${request.kind}` : request.action === "move"
+  const label = request.action === "move"
     ? `前往 ${request.target}${request.avoidDamage ? "（尽量不受伤害）" : ""} · ${role.id}`
     : request.action === "combat" ? `战斗 ${mode[request.mode]} · ${role.id}` : `${labels[request.action]} · ${role.id}`;
   const timeoutMs = request.action === "supply" ? 65 * 60_000 : request.action === "move" || request.action === "combat"
-    ? 11 * 60_000 : request.action === "bot" ? 10_000 : 35_000;
+    ? 11 * 60_000 : 35_000;
   const operation = request.action === "idle" && targetRequestId ? { ...request, ifRequestId: targetRequestId } : request;
   return { label, steps: [{ role, request: operation, timeoutMs }] };
 }

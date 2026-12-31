@@ -51,6 +51,11 @@ function running(job: JobSnapshot) {
   return job.status === "queued" || job.status === "running";
 }
 
+function failureStatus(reason?: string): JobStatus {
+  if (reason === "cancelled" || reason === "superseded") return reason;
+  return /(?:^|_)(timeout|unknown|not_confirmed|unconfirmed|interrupted)$/.test(reason ?? "") ? "unknown" : "failed";
+}
+
 function append(job: JobSnapshot, text: string): void {
   job.output += text;
   if (job.output.length > maximumJobOutput) {
@@ -138,7 +143,7 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
       const receipt = quickJobReceipt(payload, job.action, expectedId);
       if (!receipt || ((receipt.confirmed || receipt.queuedRequestId) && code !== 0)) {
         job.resultMessage = "未收到可确认的操作结果，请检查完整输出和角色状态。";
-        job.status = code === 0 || target ? "unknown" : "failed";
+        job.status = code === 0 || target || job.requestId ? "unknown" : "failed";
         job.errorCode = job.status === "unknown" ? "unconfirmed" : "command_failed";
         return;
       }
@@ -152,10 +157,7 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
       if (!receipt.confirmed) {
         const reason = receipt.errorCode;
         job.errorCode = reason;
-        if (reason === "cancelled" || reason === "superseded") job.status = reason;
-        else if (!receipt.noActiveManager && /(?:^|_)(timeout|unknown|not_confirmed|unconfirmed|interrupted)$/.test(reason ?? "")) {
-          job.status = "unknown";
-        } else job.status = "failed";
+        job.status = receipt.noActiveManager ? "failed" : failureStatus(reason);
         return;
       }
       job.requestId ??= receipt.botRequestId;
@@ -265,8 +267,7 @@ function snapshot(job: JobSnapshot): JobSnapshot {
     } else if (/^rejected=[a-z0-9_]+$/.test(receipt)) {
       const reason = receipt.slice(9);
       job.errorCode = reason;
-      job.status = reason === "cancelled" || reason === "superseded" ? reason :
-        /(?:unknown|unconfirmed|interrupted)$/.test(reason) ? "unknown" : "failed";
+      job.status = failureStatus(reason);
     } else return { ...job };
     job.resultMessage = publicJob(job).resultMessage;
     break;

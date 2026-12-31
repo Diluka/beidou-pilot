@@ -6,7 +6,8 @@ import type { ActionRequest } from "./contracts.ts";
 import { publication } from "./coop/bindings.ts";
 import { mainCheckout } from "./processes.ts";
 
-export type ClientAction = Exclude<ActionRequest, { action: "open" | "close" | "build" | "rebuild" | "cli" | "click" | "idle" }>
+export type ClientAction = Exclude<ActionRequest, { action: "open" | "close" | "build" | "rebuild" | "cli" | "click" | "idle" | "bot" }>
+  | (Extract<ActionRequest, { action: "bot" }> & { sessionId: string })
   | { action: "idle"; ifRequestId?: string };
 type Query = { action: "status" | "snapshot" | "party" | "quests" | "stage" | "run" } | { action: "facts"; sections: string[] };
 const registration = z.object({
@@ -61,6 +62,7 @@ export async function callClient(id: string, request: ClientAction | Query, time
             image: host.image, characterId: host.character_id ?? null, request }) + "\n");
         });
         let pending = "";
+        let published: string | undefined;
         let bytes = 0;
         for await (const chunk of socket) {
           bytes += Buffer.byteLength(chunk);
@@ -70,7 +72,12 @@ export async function callClient(id: string, request: ClientAction | Query, time
           for (const line of lines) {
             const frame: unknown = JSON.parse(line);
             if (frame && typeof frame === "object" && "progress" in frame) {
-              onProgress?.(progress.parse(frame.progress));
+              const event = progress.parse(frame.progress);
+              if ("requestId" in event) {
+                if (published && published !== event.requestId) throw new Error("本次操作的请求号已变化。");
+                published = event.requestId;
+              }
+              onProgress?.(event);
             } else {
               const result = reply.parse(frame);
               if (result.ok && (request.action === "status" || request.action === "run") &&

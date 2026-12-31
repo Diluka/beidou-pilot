@@ -123,7 +123,7 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
         if latest.get("map_id") != start or latest.get("map_checksum_valid") is not True:
             raise ClientError("map_changed", "当前地图已变化或无法确认，未请求移动。")
     final = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
-    receiver = check_receiver(state, final, receiver, character["id"], start)
+    receiver = check_receiver(state, final, receiver["id"], character["id"], start)
     publish_quick_command(
         queue,
         "move",
@@ -212,7 +212,7 @@ def quick_idle(backend: Backend, *, if_request_id: str | None = None) -> JsonObj
         if state.get("held_keys") != []:
             raise ClientError("idle_not_confirmed", "无法确认当前角色已释放输入。", {"reason": "no_active_session"})
         # 只有无收件方时才占用输入锁复核待命，避免将其他工作流的暂时放键误判为停止。
-        with control(backend, "quick idle"):
+        with control(backend, "idle"):
             state, _, character = _current_context(backend, stopping=True, original=state)
             # 主控退出后不能由缓存的目标判断待命；只认本次运行的原生角色、命令和全部会话。
             scripts = state.get("scripts")

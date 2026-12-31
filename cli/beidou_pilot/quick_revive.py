@@ -14,7 +14,7 @@ def quick_revive(backend: Backend) -> JsonObject:
     from .control import control
 
     queue = bot_mailbox(backend)
-    with control(backend, "quick revive"):
+    with control(backend, "revive"):
         state, character = quick_observe(backend)
         hp = character.get("hp")
         if type(hp) is not int or hp < 0:

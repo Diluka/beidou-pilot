@@ -311,6 +311,6 @@ esac
     assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), {
       ok: true, job: { action: "bot", source: "agent", status: "accepted", requestId },
     });
-    assert.deepEqual(requests, [{ action: "status" }, request]);
+    assert.deepEqual(requests, [{ action: "status" }, { ...request, sessionId: inGame().bot.receiver.sessionId }]);
   });
 });

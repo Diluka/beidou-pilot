@@ -21,7 +21,7 @@ def quick_quests(backend: Backend) -> JsonObject:
     return result
 
 
-def quick_bot(backend: Backend, kind: Literal["follow", "status", "kpq"], target: str | None, ttl: int) -> JsonObject:
+def quick_bot(backend: Backend, kind: Literal["follow", "status", "kpq"], target: str | None, ttl: int, session_id: str) -> JsonObject:
     if not 0 <= ttl <= 3600:
         raise ClientError("usage", "ttl 必须是 0 至 3600 的整数。")
     if target is not None:
@@ -35,12 +35,13 @@ def quick_bot(backend: Backend, kind: Literal["follow", "status", "kpq"], target
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
     state, actor = quick_observe(backend, inbox_only=kind != "kpq")
-    receiver = require_receiver(state, actor["id"])
+    # 预查后的普通重启不能接走旧意图。正常交接仍把原始会话留给 Lua 核对。
+    require_receiver(state, actor["id"])
     map_id = state.get("map_id") if kind == "kpq" else None
     if kind == "kpq" and (type(map_id) is not int or map_id < 0 or not state.get("scene_generation")):
         raise ClientError("map_unavailable", "无法确认当前地图，未提交报名。")
     final, _ = quick_observe(backend, original=state, inbox_only=True)
-    receiver = check_receiver(state, final, receiver, actor["id"], map_id)
+    receiver = check_receiver(state, final, session_id, actor["id"], map_id)
     deferred = not final["ready"] or receiver["status"] == "completed"
     if deferred and ttl == 0:
         raise ClientError("usage", "交接或过场期间请设置大于 0 秒的指令有效期。")

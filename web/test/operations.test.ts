@@ -124,7 +124,7 @@ test("无图时只允许有绑定身份且不依赖地图的指令，交接跟�
     await assert.rejects(submitOperation(role, { action: "supply" }, "agent"), { code: "observation_unavailable" });
   }
   assert.deepEqual(requests.filter(r => r.action !== "status"), [
-    { action: "move", kind: "map", target: "42" }, { action: "supply" }, { action: "bot", kind: "follow", target: "owner", ttl: 300 },
+    { action: "move", kind: "map", target: "42" }, { action: "supply" }, { action: "bot", kind: "follow", target: "owner", ttl: 300, sessionId: receiver.sessionId },
   ]);
 });
 

@@ -141,6 +141,11 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
   const response = record(payload);
   const data = record(response?.data);
   const error = record(response?.error);
+  const scoped = action === "move" || action === "combat" || action === "hunt";
+  if (scoped && response?.ok === true &&
+      (typeof data?.request_id !== "string" || !/^[a-f0-9]{32}$/.test(data.request_id))) return null;
+  const failedId = record(error?.details)?.request_id;
+  if (scoped && expectedRequestId && failedId !== undefined && failedId !== expectedRequestId) return null;
   if (data?.status === "queued" && response?.ok === true) {
     if (!isBotControl(action) || response.command !== undefined ||
         typeof data.request_id !== "string" || !/^[a-f0-9]{32}$/.test(data.request_id) ||
@@ -186,7 +191,7 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
       return { message: data.message, confirmed: true, supplyStatus: data.status };
     }
     if (action === "hunt") {
-      if (data.status !== "accepted" || typeof data.request_id !== "string" || !data.request_id) return null;
+      if (data.status !== "accepted" || typeof data.request_id !== "string") return null;
       return { message: data.message, confirmed: true, huntRequestId: data.request_id };
     }
     return { message: data.message, confirmed: true };

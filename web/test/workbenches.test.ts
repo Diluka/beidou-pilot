@@ -171,17 +171,19 @@ test("CLI 参数以数组传入，不经过 shell", () => {
 
 test("机器人快捷指令直接传结构化请求，拒绝旧邮箱指令", () => {
   const request = parseActionRequest({ action: "bot", kind: "follow", target: "owner", ttl: 10 });
-  const { steps } = actionSteps(role, request);
+  const sessionId = "b".repeat(32);
+  assert.throws(() => parseActionRequest({ ...request, sessionId }));
+  const { steps } = actionSteps(role, request, undefined, sessionId);
   assert.equal(steps.length, 1);
   const [step] = steps;
   assert.ok("request" in step);
   assert.deepEqual(step.role, role);
-  assert.deepEqual(step.request, request);
+  assert.deepEqual(step.request, { ...request, sessionId });
   for (const kind of ["follow", "status", "kpq"]) {
     const body = { action: "bot", kind, ...(kind === "follow" && { target: "owner" }) };
-    const [command] = actionSteps(role, parseActionRequest(body)).steps;
+    const [command] = actionSteps(role, parseActionRequest(body), undefined, sessionId).steps;
     assert.ok("request" in command);
-    assert.deepEqual(command.request, { ...body, ttl: kind === "kpq" ? 10 : 300 });
+    assert.deepEqual(command.request, { ...body, sessionId, ttl: kind === "kpq" ? 10 : 300 });
   }
   for (const kind of ["hunt", "stay", "stop"]) assert.throws(() => parseActionRequest({ action: "bot", kind }));
 });

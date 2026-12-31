@@ -50,7 +50,9 @@ class ClientActionsTests(unittest.TestCase):
         for kind, ttl, expected in (("follow", 0, "0"), ("status", 0, "0"), ("kpq", 0, "10"), ("kpq", 3600, "3600")):
             target = {"target": "同图玩家"} if kind == "follow" else {}
             with self.subTest(kind=kind, ttl=ttl):
-                result = self.submit({"action": "bot", "kind": kind, "ttl": ttl, **target})
+                result = self.submit(
+                    {"action": "bot", "sessionId": self.manager["id"], "kind": kind, "ttl": ttl, **target}
+                )
                 self.assertEqual(result["status"], "accepted")
                 self.assertTrue(result["message"])
                 self.assertEqual(
@@ -76,7 +78,7 @@ class ClientActionsTests(unittest.TestCase):
             return_reason="agent_handoff",
             return_value={"command_handoff": True, "character_id": 4},
         )
-        request = {"action": "bot", "kind": "status", "ttl": 10}
+        request = {"action": "bot", "sessionId": self.manager["id"], "kind": "status", "ttl": 10}
         for changes in (
             {"scripts": []},
             {"scripts": [handoff]},
@@ -102,7 +104,12 @@ class ClientActionsTests(unittest.TestCase):
         self.files.publish()
         self.backend.paths.control_lease.write_text("another")
         for index, kind in enumerate(("follow", "status", "kpq"), 1):
-            request = {"action": "bot", "kind": kind, "ttl": 10 if kind == "kpq" else 300}
+            request = {
+                "action": "bot",
+                "sessionId": self.manager["id"],
+                "kind": kind,
+                "ttl": 10 if kind == "kpq" else 300,
+            }
             if kind == "follow":
                 request["target"] = "队长"
             result = execute(self.backend, request, self.fail)
@@ -113,12 +120,14 @@ class ClientActionsTests(unittest.TestCase):
             self.assertEqual(fields["ttl"], str(request["ttl"]))
         self.assertEqual(self.backend.paths.control_lease.read_text(), "another")
         with self.assertRaises(ClientError):
-            execute(self.backend, {"action": "bot", "kind": "status", "ttl": 0}, self.fail)
+            execute(
+                self.backend, {"action": "bot", "sessionId": self.manager["id"], "kind": "status", "ttl": 0}, self.fail
+            )
         self.assertFalse((self.queue / "slot4.cmd").exists())
         self.clock.sleep.assert_not_called()
 
     def test_transition_and_receiver_recheck(self):
-        request = {"action": "bot", "kind": "follow", "target": "队长", "ttl": 300}
+        request = {"action": "bot", "sessionId": self.manager["id"], "kind": "follow", "target": "队长", "ttl": 300}
         current = self.files.state
         for change in ({"scripts": [dict(self.manager, id="d" * 32)]}, {"character": {"id": 8}}, {"run_id": "other"}):
             with patch(
@@ -128,14 +137,28 @@ class ClientActionsTests(unittest.TestCase):
                     execute(self.backend, request, self.fail)
         current.update(ready=False, map_id=None, position=None)
         self.files.publish()
-        for blocked in ({**request, "ttl": 0}, {"action": "bot", "kind": "kpq", "ttl": 10}):
+        for blocked in (
+            {**request, "ttl": 0},
+            {"action": "bot", "sessionId": self.manager["id"], "kind": "kpq", "ttl": 10},
+        ):
             with self.assertRaises(ClientError):
                 execute(self.backend, blocked, self.fail)
         self.assertFalse(list(self.queue.glob("*.cmd")))
         self.assertEqual(execute(self.backend, request, self.fail)["status"], "queued")
 
+    def test_preflight_receiver_cannot_be_replaced_by_a_regular_restart(self):
+        for ttl in (0, 300):
+            with self.subTest(ttl=ttl), self.assertRaises(ClientError) as error:
+                execute(
+                    self.backend,
+                    {"action": "bot", "kind": "follow", "sessionId": "d" * 32, "target": "队长", "ttl": ttl},
+                    self.fail,
+                )
+            self.assertEqual(error.exception.code, "input_busy")
+        self.assertFalse(list(self.queue.glob("*.cmd")))
+
     def test_handoff_between_samples_binds_only_the_direct_predecessor(self):
-        request = {"action": "bot", "kind": "follow", "target": "队长", "ttl": 300}
+        request = {"action": "bot", "sessionId": self.manager["id"], "kind": "follow", "target": "队长", "ttl": 300}
         previous = dict(
             self.manager,
             status="completed",
@@ -152,7 +175,7 @@ class ClientActionsTests(unittest.TestCase):
         self.clock.sleep.assert_not_called()
 
     def test_only_matching_pending_command_can_confirm_queueing_after_timeout(self):
-        request = {"action": "bot", "kind": "follow", "target": "队长", "ttl": 300}
+        request = {"action": "bot", "sessionId": self.manager["id"], "kind": "follow", "target": "队长", "ttl": 300}
 
         def defer(_):
             lines = (self.queue / "slot1.cmd").read_text().splitlines()
@@ -180,13 +203,15 @@ class ClientActionsTests(unittest.TestCase):
             start=1,
         ):
             with self.subTest(content=content), self.assertRaises(ClientError) as error:
-                self.submit({"action": "bot", "kind": "status", "ttl": 10}, directory, content)
+                self.submit(
+                    {"action": "bot", "sessionId": self.manager["id"], "kind": "status", "ttl": 10}, directory, content
+                )
             self.assertEqual(error.exception.code, reason)
             self.assertEqual(error.exception.details["request_id"], self.fields["id"])
             self.assertEqual(len(list(self.queue.glob("*.cmd"))), index)
 
     def test_malformed_requests_never_reach_the_bridge(self):
-        bot = {"action": "bot", "kind": "status", "ttl": 10}
+        bot = {"action": "bot", "sessionId": self.manager["id"], "kind": "status", "ttl": 10}
         combat = {"action": "combat", "mode": "objects", "halfWidth": 100, "halfHeight": 50}
         move = {"action": "move", "kind": "player", "target": "同图玩家"}
         requests = [
