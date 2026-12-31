@@ -3,6 +3,16 @@
 local M = {}
 local first, last = 103000800, 103000804
 
+-- 只供亲历城→首关的主控和已报名执行者使用。已知身份变化不是缺读，交回原校验立即停止。
+function M.waiting_identity(c, binding)
+    if not c then return true end
+    if c.id and c.id ~= binding.actor or c.hp and c.hp <= 0 then return false end
+    local p = c.party
+    if not p or p.status == "unknown" then return true end
+    return p.status == "joined" and p.id == binding.party and p.generation == binding.generation
+        and p.leader_id == binding.leader and (not c.id or not c.hp)
+end
+
 function M.remember(ctx, id)
     local file = io.open(ctx.state.bot_root .. "/kpq.session", "wb")
     if not file then return false end

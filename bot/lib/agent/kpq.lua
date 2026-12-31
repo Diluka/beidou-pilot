@@ -16,8 +16,7 @@ local function disabled(ctx, exit_only)
     end
 end
 
-local function identity(ctx)
-    local c = ctx.game.character
+local function identity(c)
     local p = c and c.party
     if not p or p.status ~= "joined" or #p.member_ids < 3 or #p.member_ids > 4 then return end
     local ids, seen = {}, {}
@@ -31,7 +30,7 @@ end
 
 function M.signup(ctx, state)
     local c, w = ctx.game.character, ctx.game.world
-    local roster, party = identity(ctx)
+    local roster, party = identity(c)
     if not w.ready or w.map_id ~= city or not roster or party.leader_id ~= c.id then return "kpq_leader_required" end
     if state.kpq or ctx.handoff_idle or state.maintenance and state.maintenance.handoff then return "busy" end
     if not c.level or c.level < 21 or c.level > 30 then return "kpq_level" end
@@ -54,8 +53,18 @@ function M.entered(ctx, state, world)
     if not world.ready or not world.map_id then return end
     -- 会话停止、未获授权都不代表离场；切图缺读时保持上一张可信地图的限制。
     state.kpq_inside = world.map_id >= first and world.map_id <= 103000805 or world.map_id == exit
-    local was_city = state.kpq_city
+    local was_city, prior = state.kpq_city, state.kpq_city_actor
     state.kpq_city = world.map_id == city
+    local actor, c = world.character, ctx.game.character
+    local p = c and c.party
+    state.kpq_city_actor = state.kpq_city and c and c.id == state.condition.actor and {id = c.id, party = p} or nil
+    local entering = was_city and world.map_id == first
+    if entering then
+        ctx.game.log(("废都入场 场景%s 角色%s HP%s 队伍%s 代次%s 队长%s 人数%s"):format(
+            world.scene_generation, actor and actor.id, actor and actor.hp, p and (p.id or p.status),
+            p and p.generation, p and p.leader_id, p and p.member_ids and #p.member_ids))
+        if state.kpq and state.kpq.binding.signup then state.kpq.entry_scene = world.scene_generation end
+    end
     if was_city == nil and state.kpq_inside and world.map_id ~= exit and not ctx.handoff_idle then
         state.kpq_candidate = checkpoint.previous(ctx)
     end
@@ -63,12 +72,16 @@ function M.entered(ctx, state, world)
         M.stop(ctx, state, "kpq_recovery_forbidden")
     end
     if state.kpq or ctx.handoff_idle or not state.kpq_inside or world.map_id == exit then return end
-    if not state.kpq_candidate and not (was_city and world.map_id == first) then return end
-    local actor = world.character
+    if not state.kpq_candidate and not entering then return end
+    if disabled(ctx) then return end
+    if entering and identity(prior) then
+        -- 仅用城内本人和名册暂存跟随。首关核实原队身份之前，不启动执行者。
+        return prior.party.leader_id ~= prior.id, nil, prior
+    end
     if not actor or actor.id ~= state.condition.actor or not actor.hp or actor.hp <= 0 then return end
-    local roster, party = identity(ctx)
-    if not roster or disabled(ctx) then return end
-    if was_city then return party.leader_id ~= actor.id end
+    local roster, party = identity(c)
+    if not roster then return end
+    if entering then return party.leader_id ~= actor.id end
     local id = state.kpq_candidate
     local old = ctx.tick.session_status(id)
     local record = old and checkpoint.match(ctx, old.accepted_return_reason, roster)
@@ -121,14 +134,16 @@ local function report(ctx, value)
     end
 end
 
-function M.begin(ctx, state, previous, signup, old)
-    local binding = {actor = ctx.game.character.id, started = ctx.tick.time}
+function M.begin(ctx, state, previous, signup, old, city_actor)
+    local actor = city_actor or ctx.game.character
+    local binding = {actor = actor.id, started = ctx.tick.time}
     local run = {binding = binding, start = ctx.tick.time, session = {}}
     if M.at_exit(ctx) then
         -- 可以单独滞留在退场图。只授权这个角色、这次场景的回城，不重建原副本。
         binding.exit_scene, run.after_exit = ctx.game.world.scene_generation, previous
     else
-        local roster, party = identity(ctx)
+        local roster, party = identity(actor)
+        if city_actor then run.entry_scene = ctx.game.world.scene_generation end
         binding.party, binding.leader, binding.generation = party.id, party.leader_id, party.generation
         binding.roster, binding.signup, binding.catalog = roster, signup, ctx.condition_catalog
         run.previous = previous
@@ -162,7 +177,7 @@ end
 local function confirm_level(ctx, sender)
     local c, w = ctx.game.character, ctx.game.world
     if not w.ready or w.map_id ~= city or ctx.handoff_idle or disabled(ctx) then return end
-    local _, party = identity(ctx)
+    local _, party = identity(c)
     if not party or party.leader_id == c.id or not c.level or c.level < 21 or c.level > 30
         or not c.hp or c.hp <= 0 or not ctx.game.scene.players_complete then return end
     for _, peer in ipairs(ctx.game.scene.players) do
@@ -198,12 +213,22 @@ function M.step(ctx, state, read_source, session_id_for)
     local deadline = run.start + 2100
     if now > deadline then return "kpq_timeout" end
     if not ctx.game.world.ready then return end
-    local roster, party = identity(ctx)
-    if binding.actor ~= ctx.game.character.id then return "character_changed" end
+    local c, world = ctx.game.character, ctx.game.world
+    if run.entry_scene then
+        if world.map_id ~= first or world.scene_generation ~= run.entry_scene then return "unexpected_map" end
+        if checkpoint.waiting_identity(c, binding) then
+            report(ctx, {map_id = first, phase = "waiting_identity", leader = binding.leader})
+            return
+        end
+        if c.hp and c.hp <= 0 then return "kpq_identity_changed" end
+        run.entry_scene, run.release_at = nil, now
+    end
+    local roster, party = identity(c)
+    if binding.actor ~= c.id then return "character_changed" end
     if not binding.exit_scene and (not roster or binding.roster ~= roster or binding.party ~= party.id
         or binding.generation ~= party.generation or binding.leader ~= party.leader_id) then return "kpq_party_changed" end
     if not session.session_id then
-        if now - (run.restart_at or run.start) > 10 then return run.waiting and "kpq_member_not_ready" or "kpq_release_timeout" end
+        if now - (run.restart_at or run.release_at or run.start) > 10 then return run.waiting and "kpq_member_not_ready" or "kpq_release_timeout" end
         if not run.yielded then run.yielded = true; return end
         if not handoff.release(ctx, state.sessions) then return end
         if binding.signup and not binding.resume_from then

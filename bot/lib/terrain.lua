@@ -265,6 +265,12 @@ local function height_range(platform, left, right, require_floor)
     return low, high
 end
 
+-- 静止斜跳只按水平面估速。平台外框不能证明整段有同高支撑。
+function M.flat_strip(platform, a, b)
+    local top, bottom = height_range(platform, math.min(a, b), math.max(a, b), true)
+    return top ~= nil and top == bottom
+end
+
 -- Intersect the interaction circle with each platform's actual floor, then
 -- retain points whose entire final-walk tolerance stays on that floor in range.
 function M.approach_points(graph, x, y, radius, walk_tolerance)
@@ -400,6 +406,12 @@ local function support_corridor(platform, x)
     return left, right
 end
 
+-- 预留两步输入余量，按本次速度和越过台阶所需的上升时间选择起跳距离。
+function M.stair_lead(speed, height, rise)
+    local ascent = math.sqrt(height / 1000) - math.sqrt(math.max(0, height - rise) / 1000)
+    return speed * (ascent + 2 * NORMAL_STEP_SECONDS)
+end
+
 local function directional_launch(source, target, from, to, x, destination, rise, walls, speed, max_jump_height, mode)
     if not finite_number(x) or not finite_number(destination) or x == destination then return nil end
     local sign = destination > x and 1 or -1
@@ -435,11 +447,14 @@ local function directional_launch(source, target, from, to, x, destination, rise
                 if (wall_x-x)*sign >= 0 and (wall_x-boundary)*sign <= 0
                     and source_y and top <= source_y and bottom >= source_y-rise then
                     boundary = wall_x
+                    -- 只有实墙封住源台并且墙顶就是目标台时，才允许贴墙起跳。
+                    contract.closed_step = bottom == source_y and top == target_y
+                        and (sign > 0 and wall_x == source.right and wall_x == target.left
+                            or sign < 0 and wall_x == source.left and wall_x == target.right)
                 end
             end
-            local ascent = 0.2775 * (1 - math.sqrt(1 - rise / max_jump_height))
             contract.wall_x = boundary
-            contract.lead = speed * (ascent + 0.06)
+            contract.lead = M.stair_lead(speed, max_jump_height, rise)
             launch_x = boundary - sign * contract.lead
             left, right = support_corridor(source, launch_x)
             if not left then contract.unavailable="insufficient_launch_space"; return contract end

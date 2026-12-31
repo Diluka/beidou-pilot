@@ -1,4 +1,7 @@
 -- 0 到克鲁特，1..6 按机关判定顺序站位，9 到已开启的门。只控制本人。
+local jump = require("lib.movement.jump")
+local gate = require("lib.kpq.gate")
+local terrain = require("lib.terrain")
 local M = {}
 
 -- 9020001 逐人计数，矩形右边和下边不含端点。木桶只认桶面上下 2 像素。
@@ -93,66 +96,46 @@ local function rope(c, p, s, t, goal)
     end
 end
 
-local function stand(c, p, s, t, goal, third)
-    local x, y = c.x, c.y
-    local v = c.physics and c.physics.velocity
-    if not v or c.on_ground == nil then
-        p.jump(false)
-        p.move(nil)
-        return
+local function stand(ctx, s, t, goal, third)
+    local c, p = ctx.game.character, ctx.game.player
+    local function trace(event, aim)
+        local pose = c.physics
+        if not pose.update_id then return end
+        local fmt = "废都跳跃 %s goal=%d aim=%g update=%d x=%.1f y=%.1f vx=%.1f vy=%.1f fh=%s display=%g,%g"
+        ctx.game.log(
+            fmt:format(
+                event,
+                goal,
+                aim,
+                pose.update_id,
+                pose.x,
+                pose.y,
+                pose.velocity.x,
+                pose.velocity.y,
+                pose.support_foothold_id,
+                c.x,
+                c.y
+            )
+        )
     end
-    local vx, abs = v.x, math.abs
-    local function move(side)
-        if side == 0 then
-            p.move(nil)
-        else
-            p.move(side > 0 and "right" or "left")
-        end
-    end
-    -- 起跳边沿留给原版消费，落地后再按坐标重规划。
-    if s.jump and t - s.jump < 0.10 and c.on_ground then return end
-    p.jump(false)
-    if not c.on_ground then
-        if s.stair then
-            move(s.stair)
-        elseif s.brake and vx * s.brake > 0 and t - s.jump > 0.095 then
-            move(-s.brake)
-        else
-            move(0)
-        end
-        return
-    end
-    s.brake, s.stair = nil, nil
-    local function leap(side, short)
-        if s.jump and t - s.jump < 0.33 then
-            move(0)
-            return
-        end
-        s.jump, s.brake = t, short and side or nil
-        move(side)
-        p.jump()
-    end
-    -- 预留松向制动距离；小平台上必须等速度归零才跳。
-    local function align(dest, margin)
-        local dx = dest - x
-        if abs(dx) <= margin or (dx * vx > 0 and abs(dx) <= math.max(11, vx * vx / 1600 + 3)) then
-            move(0)
-            return abs(dx) <= margin and abs(vx) < 3
-        end
-        move(dx)
-        return false
-    end
+    -- 精确站位不能靠显示坐标判断是否踩中机关。
+    s.precise = true
+    local u, _, landed = jump.observe(s, c, p, t, trace)
+    if not u then return end
+    local x, y = u.x, math.floor(u.y + 0.5)
+    if landed then s.miss = math.floor(landed.y + 0.5) == y and landed or nil end
+    local function move(side) jump.move(p, side) end
+    local function align(dest, margin) return jump.align(p, u, dest, margin) end
+    local function leap(side) jump.launch(s, u, p, t, side, x, "coast") end
     local function vertical(dest)
-        if align(dest, 6) then leap(0) end
+        local miss = s.miss and s.miss.aim == dest and s.miss
+        if align(jump.origin(dest, dest, 8, miss)) then jump.launch(s, u, p, t, 0, dest, "vertical") end
     end
     local function stair(edge, side)
-        if (edge - x) * side > 28 then
-            move(side)
-        else
-            leap(side)
-            -- 贴墙起跳会被挡到水平速度为零，只有越过墙沿之后才能开始横移。
-            if abs(edge - x) <= 4 then s.stair = side end
-        end
+        local miss = s.miss and s.miss.aim == edge and s.miss
+        local motion = c.movement or {}
+        local lead = terrain.stair_lead(motion.max_speed or 125, motion.max_jump_height or 77.00625, 60)
+        jump.stair(s, u, p, t, edge, side, lead, miss)
     end
     local exit = goal == 0 or goal == 9
     if exit and x >= (third and 1170 or 1115) and y <= -75 then
@@ -161,8 +144,10 @@ local function stand(c, p, s, t, goal, third)
             move(-1)
         elseif y == -121 then
             return align(1331, 8)
-        else
+        elseif third or y == -75 then
             vertical(1331)
+        else
+            move(0)
         end
         return
     end
@@ -255,12 +240,17 @@ local function stand(c, p, s, t, goal, third)
             k = x < 895 and 4 or x < 963 and 5 or 6
         end
         if k == goal then return align(barrels[k], 7) end
-        if not k then
+        if y == -75 then
             vertical(barrels[goal == 2 and 4 or goal == 3 and 6 or goal == 1 and 5 or goal])
+        elseif not k then
+            move(0)
         elseif (k >= 4 and goal <= 3) or ((k == 2 or k == 3) and goal == 1) then
-            -- 相邻上一层只差约 34px，静止方向跳后反向制动，避免滑过窄桶。
-            local side = k == 4 and 1 or k == 6 and -1 or k == 5 and (goal == 3 and 1 or -1) or k == 2 and 1 or -1
-            if align(barrels[k] - side * 4, 4) then leap(side, true) end
+            local target = k <= 3 and 1 or (k == 6 or k == 5 and goal == 3) and 3 or 2
+            local aim, center = barrels[target], barrels[k]
+            local miss = s.miss and s.miss.aim == aim and s.miss
+            if align(jump.origin(center, aim, 14, miss)) then
+                jump.launch(s, u, p, t, aim > center and 1 or -1, aim, "short")
+            end
         else
             move(barrels[goal] >= barrels[k] and 1 or -1)
         end
@@ -270,22 +260,18 @@ end
 function M.step(ctx, s, goal, wait_gate)
     local c, p, map, t = ctx.game.character, ctx.game.player, ctx.game.world.map_id, ctx.tick.time
     if s.goal ~= goal then
-        s.goal, s.start, s.still, s.grab, s.jump, s.brake, s.stair = goal, t, nil, nil, nil, nil, nil
+        s.goal, s.start, s.still, s.grab = goal, t, nil, nil
+        s.floor, s.miss = nil, nil
     end
     if s.enter then
-        if t - s.enter < 0.30 then
-            p.move("up")
-        else
-            p.move(nil)
-        end
-        if t - s.enter > 6 then return nil, "puzzle_gate_not_confirmed" end
-        return
+        local reason = gate.press(ctx, s, 6)
+        return nil, reason and "puzzle_" .. reason
     end
     local reached
     if map == 103000801 then
         reached = rope(c, p, s, t, goal)
     else
-        reached = stand(c, p, s, t, goal, map == 103000802)
+        reached = stand(ctx, s, t, goal, map == 103000802)
     end
     if not reached then
         s.still = nil
@@ -296,8 +282,7 @@ function M.step(ctx, s, goal, wait_gate)
     if t - s.still < 0.32 then return end
     if goal ~= 9 then return true end
     if wait_gate then return end
-    s.enter = t
-    p.move("up")
+    return nil, gate.press(ctx, s, 6)
 end
 
 return M

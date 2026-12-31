@@ -68,6 +68,10 @@ for _, downjump in ipairs({ true, false }) do
     c.world.map_id, c.terrain.navigation = village.map_id, village.navigation
     local a = c.character
     a.x, a.y = downjump and 3553 or 4305, 124
+    local pose = a.physics
+    if not downjump then
+        pose.update_id, pose.x, pose.y, pose.on_ground = 1, a.x, a.y, true
+    end
     local x, y = downjump and 3553 or 4347, downjump and 394 or 184
     local path = move(c, x, y)
     local keys = c:expect("move").keys
@@ -75,7 +79,14 @@ for _, downjump in ipairs({ true, false }) do
     if downjump then
         c:dispatch(c:expect("jump"))
     else
-        a.x = 4314
+        c:advance(2100)
+        assert(c.held[1] == "right")
+        pose.update_id = 71
+        c:advance(60)
+        assert(#c.held == 0, "普通地图走落前持续有物理更新却未移动，需要真正松键")
+        c:advance(250)
+        assert(c.held[1] == "right" and c:count("jump") == 0)
+        a.x, pose.x, pose.on_ground = 4314, 4314, false
     end
     a.on_ground = false
     c:advance(180)

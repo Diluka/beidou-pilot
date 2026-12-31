@@ -2,6 +2,8 @@
 local attack = require("lib.kpq.attack")
 local drop_item = require("lib.drop_item")
 local fields = require("lib.kpq.fields")
+local focus = require("lib.combat.focus")
+local gate = require("lib.kpq.gate")
 local floors, platform = fields.floors, fields.platform
 local M = {}
 
@@ -70,7 +72,8 @@ local function collector(q, drop)
         local peer = q.players[id]
         if peer and not q.ready[id] and not q.gathered[id] then
             local here = k and platform(peer) == k or drop.y >= 0 and peer.y >= 0
-            local cost = math.abs(peer.x - drop.x) + math.abs(peer.y - drop.y)
+            local cost = k and not here and fields.collect_cost(peer, k, drop)
+                or math.abs(peer.x - drop.x) + math.abs(peer.y - drop.y)
             if not best or here and not same or here == same and cost < distance then
                 best, same, distance = id, here, cost
             end
@@ -142,6 +145,89 @@ local function pickup(p, s, drop, now)
     end
 end
 
+local margin = 19
+
+-- 一叠至少一张，只用这个下界判断是否值得收尾；报满仍只看背包。
+local function plan(ctx, s, q, k, bottom)
+    local field, view = s.fields, s.focus
+    local c, scene = ctx.game.character, ctx.game.scene
+    local drop, other, below
+    local distance, landed = math.huge, 0
+    for _, item in ipairs(field.coupons or {}) do
+        if item.landed then
+            local i = platform(item)
+            if i == k then
+                landed = landed + 1
+                local dx = math.abs(item.x - c.x)
+                if dx < distance then drop, distance = item, dx end
+            elseif i and fields.can_collect(ctx, field, i, item) then
+                other, landed = true, landed + 1
+                if floors[i].via == k then below = item end
+            elseif bottom and item.y >= 0 then
+                landed = landed + 1
+            end
+        end
+    end
+
+    local trip = field.trip
+    local transit = trip and trip.pickup and trip.k ~= k and not trip.fallen
+    local loot = drop or other or bottom
+    local uncertain
+    -- 先收脚下、正在赶往和足以收尾的券，其余按本拍出手机会和绕路成本选。
+    local collect = loot and (distance < 15 or landed >= field.shortage or drop and trip and trip.pickup)
+    if field.leave ~= k and not transit and not collect then
+        -- 完整观察确认上一只已退出时，先扫同台落券，避免不断补进的新怪把券拖到消失。
+        local ended = drop and scene.monsters_complete and trip and trip.target
+        local candidates, here, nearest = {}, {}, nil
+        for _, mob in ipairs(scene.monsters or {}) do
+            if mob.template_id == 9300001 and mob.active ~= false and mob.hp_percent ~= 0 then
+                if ended == mob.object_id then ended = nil end
+                local row = {mob = mob, here = platform(mob) == k, distance = math.abs(mob.x - c.x)}
+                candidates[#candidates+1] = row
+                if row.here then
+                    here[#here+1] = row
+                    if not nearest or row.distance < nearest.distance then nearest = row end
+                end
+            end
+        end
+        local ready
+        if not ended then
+            ready, uncertain = attack.ready(ctx, candidates, floors[k], margin, view)
+            if not ready and nearest then
+                local swing, pending = attack.swing(ctx, s, q, nearest.mob, here)
+                ready, uncertain = swing, uncertain or pending
+            end
+        end
+        -- 若回绳后仍会选接战，直接靠近本台目标，避免回绳后又跳回本台。
+        local choice = ready
+        if not choice and nearest and not drop and not bottom and not below
+            and (not other or fields.prefers_battle(ctx, field)) then
+            choice = focus.pick(view, here, nearest)
+        end
+        if choice then
+            if fields.engage(ctx, field, k, choice.mob, ready) then return {mob = choice.mob, ready = ready} end
+            if not field.trip or field.trip.k == k then field.leave = k end
+        elseif loot and uncertain and trip and trip.target and c.action_idle == false then
+            -- 出手后摇不代表接战已结束；动作恢复后重新核对射程。
+            return {busy = true}
+        end
+    end
+    if drop and (not transit or distance < 15) then
+        if not transit and not (trip and trip.pickup and trip.coupon == drop.object_id) then
+            fields.finish(ctx, field, "pickup")
+            fields.start(ctx, field, k, drop)
+        end
+        field.leave = nil
+        return {drop = drop}
+    end
+    if bottom and not transit then return {bottom = bottom} end
+    if other and not transit then
+        fields.finish(ctx, field, "pickup")
+        if below then fields.start(ctx, field, platform(below), below) end
+    end
+    return {other = other, uncertain = uncertain}
+end
+
 function M.step(ctx, s, q)
     local c, p, scene, now = ctx.game.character, ctx.game.player, ctx.game.scene, ctx.tick.time
     local x, y = c.x, c.y
@@ -186,9 +272,6 @@ function M.step(ctx, s, q)
         end
         bottom, assigned = coupons(scene, c, q)
     end
-    local id = bottom and bottom.object_id
-    if id and id ~= s.bottom then ctx.game.log(("废都取底层券 对象%d"):format(id)) end
-    s.bottom = id
 
     local function leap(dir)
         s.leap, s.side = now + 0.45, dir
@@ -218,6 +301,22 @@ function M.step(ctx, s, q)
         if c.on_rope then return leap("right") end
         return share(ctx, s, q, vx)
     end
+    local field, k, action
+    if not asking and not q.returning then
+        focus.observe(ctx, s)
+        field, k = fields.observe(ctx, s, q, assigned)
+        field.shortage = need and s.goal - q.coupons or 0
+        if k then
+            action = plan(ctx, s, q, k, bottom)
+            bottom = action.bottom
+        elseif field.trip and (field.trip.route or not c.on_ground and not field.trip.landed) then
+            -- 已选台爬绳或正飞向落脚点，不为刚出现的底层券折返。
+            bottom = nil
+        end
+    end
+    local id = bottom and bottom.object_id
+    if id and id ~= s.bottom then ctx.game.log(("废都取底层券 对象%d"):format(id)) end
+    s.bottom = id
     if asking or q.returning or bottom then
         s.grab = nil
         if s.fields then fields.finish(ctx, s.fields, "task") end
@@ -244,7 +343,6 @@ function M.step(ctx, s, q)
     end
 
     s.leap = nil
-    local field, k = fields.observe(ctx, s, q, assigned)
     if c.on_rope then
         s.grab, s.empty = nil, nil
         if x == 138 then return walk(p, "up") end
@@ -286,57 +384,13 @@ function M.step(ctx, s, q)
         return
     end
 
-    local other_coupon, below
-    local candidates, margin = {}, 19
-    local function nearest(list, key, id)
-        local target, distance = nil, math.huge
-        for _, v in ipairs(list or {}) do
-            if v[key] == id then
-                local i = platform(v)
-                -- 人已经在这里，队友也在打不是放弃合击的理由。
-                if key == "template_id" then
-                    if v.active == false or v.hp_percent == 0 then
-                        i = nil
-                    else
-                        candidates[#candidates+1] = {mob = v, here = i == k}
-                    end
-                end
-                if i == k then
-                    local dx = math.abs(v.x - x)
-                    if dx < distance then target, distance = v, dx end
-                elseif i and key == "item_id" and v.landed and fields.can_collect(ctx, field, i, v) then
-                    other_coupon = true
-                    if floors[i].via == k then below = v end
-                end
-            end
-        end
-        return target, distance
-    end
-    local drop, distance
-    if need then drop, distance = nearest(assigned, "item_id", 4001007) end
-    local mob = nearest(scene.monsters, "template_id", 9300001)
-    local ready, uncertain
-    if drop then
-        fields.finish(ctx, field, "pickup")
-        field.leave = nil
-    elseif other_coupon and not (field.trip and field.trip.pickup and field.trip.k ~= k) then
-        fields.finish(ctx, field, "pickup")
-        if below then fields.start(ctx, field, platform(below), below) end
-        mob = nil
-    elseif field.leave == k or field.trip and field.trip.pickup and field.trip.k ~= k then
-        mob = nil
-    else
-        ready, uncertain = attack.ready(ctx, candidates, floors[k], margin)
-        if ready then mob = ready.mob end
-        if mob and not fields.engage(ctx, field, k, mob, ready) then
-            if not field.trip or field.trip.k == k then field.leave = k end
-            mob = nil
-        end
-    end
+    if action.busy then return walk(p) end
+    local drop, mob, ready = action.drop, action.mob, action.ready
+    local other_coupon, uncertain = action.other, action.uncertain
     local target = drop or mob
     if target then
         s.empty, s.down = nil, nil
-        if drop and distance < 15 then return pickup(p, s, drop, now) end
+        if drop and math.abs(drop.x - x) < 15 then return pickup(p, s, drop, now) end
         if not drop then
             local acted, reason, aimed = attack.step(ctx, s, q, mob, ready)
             if acted == nil then return fail(p, reason) end
@@ -393,10 +447,9 @@ function M.gate(ctx, s, q)
         -- 首位队员没有排队缓冲。实测刚停下就按上可能留在原图，和机关门一样先站稳。
         s.still = s.still or now
         if q.wait_gate or now - s.still < 0.32 then return end
-        s.enter = now
     end
-    if now - s.enter > 5 then return fail(p, "gate_not_confirmed") end
-    p.move(now - s.enter < 0.3 and "up" or nil)
+    local reason = gate.press(ctx, s, 5)
+    if reason then return fail(p, reason) end
 end
 
 return M

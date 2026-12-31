@@ -31,7 +31,7 @@ local function scene(ctx, s, b)
     elseif not old and map == city and b.signup then s.bot_leader = true
     elseif map == start and (not old or old == city) then s.bot_leader = b.signup
     elseif not old or map ~= old + 1 or map > last or not s.q.clear then return nil, "unexpected_map" end
-    local q = {scene = w.scene_generation, map = map, leader = b.leader, is_leader = c.id == b.leader,
+    local q = {scene = w.scene_generation, map = map, entered = os.time(), leader = b.leader, is_leader = c.id == b.leader,
         crew = {}, members = {}, ready = {}, gathered = {}, received = {}, phase = "entering",
         stage = {}, transfer = {}, gate = {}, prize = {}, outbox = {}, names = {}, start = ctx.tick.time}
     for _, id in ipairs(p.member_ids) do
@@ -276,6 +276,12 @@ function M.step(ctx, s, b, hold)
         local status, reason = prize.step(ctx, s.q.prize, s.q)
         if status == "failed" then return status, reason end
         return true, {map_id = exit, phase = s.q.phase}
+    end
+    -- 报名执行者可能比主控先看到切图。只在从城内切到首关时等待，不能重发报名或放宽关内失联。
+    if b.signup and s.q and s.q.map == city and ctx.game.world.map_id == start
+        and checkpoint.waiting_identity(ctx.game.character, b) then
+        ctx.game.player.stop("owned")
+        return true, {map_id = start, phase = "waiting_identity", leader = b.leader}
     end
     local q, why = scene(ctx, s, b)
     if not q then return why == "home" and "done" or "failed", why end

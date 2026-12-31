@@ -82,6 +82,23 @@ c:tick()
 assert(#c.held == 0, "实际物理步推进但未移动，应短暂松开方向")
 c:advance(300)
 assert(c.held[1] == "right")
+-- 原版末关：同图门后应直接向左走下平台。物理持续更新却保持零速度，不能一直只写左。
+local pose = c.character.physics
+c.character.x, c.character.y = 457, -735
+pose.x, pose.y, pose.on_ground, pose.support_foothold_id = 457, -735, true, 4
+pose.update_id = 24735
+c:advance(2150)
+assert(c.held[1] == "left", "同一物理帧还不能证明持续停滞")
+pose.update_id = 24807
+c:advance(60)
+assert(#c.held == 0, "直接走落也要在持续停滞时松开方向")
+c:advance(250)
+assert(c.held[1] == "left")
+pose.update_id, pose.x, pose.velocity.x = 24818, 449, -125
+c.character.x = 449
+c:advance(80)
+assert(c.held[1] == "left")
+pose.x, pose.y, pose.on_ground, pose.support_foothold_id, pose.velocity.x = nil, nil, nil, nil, 0
 c.character.x, c.character.y = 120, -435
 c:advance(2600)
 c.character.x, c.character.y = 288, -2715

@@ -524,10 +524,19 @@ local function replan(state, env, reason)
 end
 
 local function m2_edge_step(state, env, world, character, graph, edge)
+    -- 只有平台跳跃使用同一步物理脚点；不改变战斗授权、绳梯或门户使用的角色坐标。
+    local pose = character.physics
+    if (edge.kind == "jumpup" or edge.kind == "horizontal_jump") and pose and pose.update_id
+        and pose.x and pose.y and pose.on_ground == character.on_ground and not character.on_rope then
+        character.x, character.y = pose.x, pose.y
+        character.platform = terrain.platform_at(graph, pose.x, pose.y, 20)
+        state.x, state.y, state.platform = pose.x, pose.y, character.platform
+    end
     local holder = state.edge_state
     if not holder or not holder.ml then
         holder = {ml = edges.new(edge, graph, character, env.now, {
             offset = state.edge_offset or 0,
+            miss = holder and holder.miss,
             rope_active = state.on_rope == true,
             rope_index = state.rope_index,
             rope_node = state.rope_node,
@@ -548,8 +557,15 @@ local function m2_edge_step(state, env, world, character, graph, edge)
     end
     local velocity = type(env.velocity) == "function" and env.velocity() or nil
     local await_vertical = type(env.await_vertical) == "function" and env.await_vertical or nil
+    local prior = holder.ml.flight
     local status, reason = edges.step(holder.ml, env.now, character, env.player, velocity,
         await_vertical, world)
+    local launch = holder.ml.flight
+    if launch and not prior then
+        event(env, "movement.launch", {task_id = state.task_id, kind = edge.kind, mode = launch.mode,
+            from = edge.from, to = edge.to, x = launch.x, y = launch.y, vx = velocity,
+            aim = launch.aim, update = launch.update, attempt = (state.edge_attempts or 0) + 1})
+    end
     if edge.kind == "portal" and holder.ml.phase == "press" then
         -- 出口可能就是下一扇门；切换指令、重新规划都不能提前再按上。
         state.portal_ready_at = holder.ml.pressed_at + (edge.reuse_delay or 0)
@@ -714,14 +730,19 @@ local function m2_edge_step(state, env, world, character, graph, edge)
         reason = tostring(reason or "failed"),
         attempt = attempts,
     })
-    if attempts <= #EDGE_RETRY_OFFSETS then
+    local jump = edge.kind == "jumpup" or edge.kind == "horizontal_jump"
+    if attempts <= (jump and 2 or #EDGE_RETRY_OFFSETS) then
         state.edge_attempts = attempts
         state.edge_offset = EDGE_RETRY_OFFSETS[attempts]
-        state.edge_state = nil
+        -- 反馈仅属于本次计划的当前边，换图、改道或落到其他平台均随边状态丢弃。
+        local miss = holder.ml.miss
+        state.edge_state = miss and {miss = miss} or nil
         event(env, "movement.edge_retry", {
             task_id = state.task_id,
             kind = edge.kind,
             offset = state.edge_offset,
+            launch_x = miss and miss.x,
+            travel = miss and miss.travel,
             attempt = attempts,
         })
         return true
@@ -1246,9 +1267,9 @@ local function tick(state, env, task)
         return true
     end
     local order
-    -- 长跳越过平台间隙时脚下没有投影，仍由已起跳的边保持方向、松跳并核实落台。
-    local carrying = ml and ml.phase == "flight" and ml.contract and ml.contract.carry
-    if params.hunt or follow or portal_pending or carrying or (ml and ml.phase == "grab_flight" and not character.on_rope) then
+    -- 普通跳跃越过缺口时也没有平台投影。起跳后由同一条边制动、松跳、确认落点。
+    local jumping = ml and ml.flight ~= nil
+    if params.hunt or follow or portal_pending or jumping or (ml and ml.phase == "grab_flight" and not character.on_rope) then
         cleanup_avoid(state, env.now) -- 等待刷新期间也要让临时禁边按时过期。
         state.x, state.y, state.platform = character.x, character.y, character.platform
         state.grounded = character.on_ground == true and character.platform ~= nil

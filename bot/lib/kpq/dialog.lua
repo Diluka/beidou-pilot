@@ -49,7 +49,12 @@ local function dispatch(ctx, s, action)
             ctx.game.log(("废都 NPC %d 已派发 %s，%.2f"):format(s.id, action or "talk", now))
             return true
         end
-        if slot.reason ~= "npc_talk_busy" and slot.reason ~= "input_busy" then
+        if action and slot.reason == "npc_target_changed" and slot.dispatched == false then
+            -- 原生在按下前复核时发现目标变化。废弃旧按钮，下一拍仍须是同一 NPC、同窗、同正文，
+            -- 重新观察稳定的分行与按钮。沿用原对话期限，不重新交谈，不补点已派发的答复。
+            s.still = nil
+            ctx.game.log(("废都 NPC %d 答复未派发，重新核对当前页"):format(s.id))
+        elseif slot.reason ~= "npc_talk_busy" and slot.reason ~= "input_busy" then
             return nil, slot.reason or "npc_rejected"
         end
         s.reason = slot.reason
