@@ -677,7 +677,7 @@ export default function Dashboard() {
                         )}
                         <p className="hint">
                           {moveMode === "destination"
-                            ? "可前往指定地图、同图 NPC 或配置地点。搜索结果不代表可达，传送可能消耗金币。"
+                            ? "可前往指定地图或同图 NPC。搜索结果不代表可达，传送可能消耗金币。"
                             : "选择当前地图的 NPC、玩家、平台或传送门。默认只赶路。"}
                         </p>
                       </>

@@ -626,10 +626,11 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - `quick idle` 在投递前遇到过期的原生桥快照时，最多多等半秒读取新快照。仍须核实本次运行、角色与当前主控，不使用旧值，也不重发停令。持续过期时会报错，不能据此认为狩猎已停止。
 - `quick idle` 不退出客户端，也不启动新主控。没有活动主控且已确认当前角色待命和放键时，返回 `status=idle, manager_running=false`。若没有执行会话但观察器未确认待命，返回 `idle_not_confirmed`，`details.reason=no_active_session`。已有交接占用输入时会明确拒绝，不能据此认为旧目标已取消。
 
-如果只需移动到指定地点，可单独使用快捷移动：
+如果只需前往指定地图或同图参照物，可单独使用快捷移动：
 
-- `quick move KIND TARGET [--avoid-damage [--skill-id ID]]`：按当前地图的 `npc|platform|player|portal` 前往目标，平台取中心，传送门按名称或序号取站位。`point` 使用 `bot/targets.conf` 中的同图命名地点，格式 `地图号:point:名称=x,y`。`map` 和 `point` 都不支持 `--avoid-damage`。途中可借同图门到达目标，不主动触发作为终点的门。默认只赶路。
-  - 地图号使用十进制整数，如 `100000000:point:东侧=3030,334`。`player` 支持同图玩家姓名或已观察到的十进制角色编号，例如 `quick move player 123`；移动到解析时的位置，不持续跟随。换场后没有当前场景的参照物快照时拒绝请求。
+- `quick move map MAP_ID`：按地图编号前往目标地图，不支持 `--avoid-damage`。
+- `quick move KIND TARGET [--avoid-damage [--skill-id ID]]`：按当前地图的 `npc|platform|player|portal` 前往目标，平台取中心，传送门按名称或序号取站位。途中可借同图门到达目标，不主动触发作为终点的门。默认只赶路。
+  - `player` 支持同图玩家姓名或已观察到的十进制角色编号，例如 `quick move player 123`；移动到解析时的位置，不持续跟随。换场后没有当前场景的参照物快照时拒绝请求。
 - `workbenches/workbench dev/NAME quick move platform 7 --avoid-damage`：在有平台 7 的地图上，尝试沿途少受伤。只在当前行走段顺势攻击前方的同台地面怪、压住下一跳落点的怪或处于射程内的飞行怪，不折返追怪、不等清场。自动选技同快捷战斗；加 `--skill-id 2001004` 则只尝试魔法弹。射程不符、没有可用攻击或需要跳跃、攀绳、过门时继续移动，之后再检查。这个偏好不保证无伤，也不自动喝药。开发服测试可在指定技能时另加 `--proximity-range N`，正常使用不需要。
   - 自动选技时，足够长、没有近处威胁的同台平路也可用一次已验证的位移，可能消耗 13 MP。默认赶路和指定攻击技能时不用。往返耗时只供比较，到达后不会自行折返。
 - `pilot client status dev/NAME` 的 `escort` 仅表示当前移动请求的沿途战斗状态。`quick idle` 会停止二者；没有怪不算到达，移动完成也不表示沿途怪物都已清除。

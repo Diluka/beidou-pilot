@@ -184,22 +184,6 @@ class QuickMoveTests(unittest.TestCase):
             self.assertIn("已停止移动", str(error.exception))
             self.assertTrue(error.exception.details["request_id"])
 
-    def test_named_point_is_resolved_by_the_active_manager(self):
-        self.backend.read = lambda _: self.observed
-
-        def publish(queue, kind, request_id, *args, **kwargs):
-            self.assertEqual((kind, kwargs["move_kind"], kwargs["target"]), ("move", "point", "入口"))
-            (queue / "move-results" / request_id).write_text("ok\n")
-
-        with (
-            patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()),
-            patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)),
-            patch("beidou_pilot.quick_move.BridgeClient") as bridge,
-            patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish),
-        ):
-            bridge.return_value.snapshot.return_value = self.agent_state
-            self.assertEqual(quick_move(self.backend, "point", "入口")["status"], "arrived")
-
     def test_agent_move_rejects_changed_map_before_publish(self):
         (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100, "npcs": [{"name": "guide"}]}))
         for changed in ({"map_id": 101}, {"map_checksum_valid": False}):
