@@ -148,7 +148,8 @@ def prepare(backend: Backend, path: Path, *, job: int | None, weapon_id: int | N
         groups = (*MEDICINE_GROUPS, *FIXED_ITEMS, *ammo) if maintenance else MEDICINE_GROUPS
         consumables: list[str] = []
         sales = consumables if categories & 2 and not commerce.blocked else None
-        plain = {203, 204, 210} if sales is not None else set()
+        # 清包需要识别当前武器不用的弹药；补货和充值仍只看原有 groups 与基础商品。
+        plain = {203, 204, 206, 207, 210, 233} if sales is not None else set()
         if categories & 16 and not commerce.blocked:
             plain.add(301)
         if commerce.item_ids:
@@ -167,8 +168,9 @@ def prepare(backend: Backend, path: Path, *, job: int | None, weapon_id: int | N
             except ClientError as error:
                 if error.code != "metadata_unreadable":
                     raise
-                # 本组不可用于计划和交易；报告降级，但保留其余分组的可用药品。
-                incomplete = True
+                # 清包专用的异类弹药资料缺失只影响识别，不改变本职业补给能力。
+                if group in groups or group not in (206, 207, 233):
+                    incomplete = True
                 continue
             if group in groups:
                 items.update(_items(image, group, sales, commerce.item_ids))

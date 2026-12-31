@@ -8,6 +8,7 @@ local M = {}
 local permissions = {
     shop_buy = "restock", shop_buy_group = "restock", shop_recharge = "restock",
     shop_sell = "sell_items", shop_sell_equipment = "sell_equipment", shop_sell_incompatible = "sell_equipment",
+    shop_sell_ammo_group = "sell_items", drop_item = "sell_items",
     shop_buy_equipment = "buy_equipment",
 }
 
@@ -23,9 +24,10 @@ end
 
 local function eligible(policy, row, evaluation, p, keep)
     local id, kind, n = row.item_id, row.inventory_type, row.quantity
-    if not id or id // 1000000 ~= kind or not n or n < 1 or n > 1000 or n % 1 ~= 0 then return end
+    if not id or id // 1000000 ~= kind or not n or n < 1 or n % 1 ~= 0 then return end
     local facts = policy.items[id]
     if cleanup.protected(id) or not cleanup.ordinary(facts, id) then return end
+    if n > ((facts.info.ammo or facts.info.arrow) and 32767 or 1000) then return end
     local sale = {kind = "shop_sell", item_id = id, slot = row.slot, count = n}
     if kind == 1 then
         local guard = evaluation and evaluation.sales[row.slot]
@@ -47,7 +49,8 @@ local function eligible(policy, row, evaluation, p, keep)
             sale.dominator_slot, sale.dominator_fingerprint = guard.dominator_slot, guard.dominator_fingerprint
             if guard.proof then return sale, guard.proof end
         end
-    elseif not cleanup.surplus(row, facts, p, keep) then return end
+    elseif not cleanup.surplus(row, facts, p, keep) then return
+    elseif facts.info.ammo then sale.kind = "shop_sell_ammo_group" end
     if next(policy.item_ids) and not policy.item_ids[id] then return end
     return sale
 end
@@ -82,14 +85,15 @@ function M.plan(self, game, p, job)
     local sell_equipment = config.enabled(self.root, "sell_equipment")
     local buy_equipment = config.enabled(self.root, "buy_equipment")
     local evaluation = (sell_equipment or buy_equipment) and equipment.inspect(self.gear.state, game) or nil
+    p.job = game.character.job
     local keep = sell_items and cleanup.reserve(game, policy)
     local sales, pressure, later, consume = {}, {}, {}, {}
     for _, row in ipairs(inventory.items) do
         local kind = row.inventory_type
         if free[kind] and self.catalog.accepts[kind] and (kind == 1 and sell_equipment or kind ~= 1 and sell_items) then
             local sale, proof = eligible(policy, row, evaluation, p, keep)
-            -- 本次启动后新拾取的装备还没有 IMG 用途标记。仅在该栏紧张、实例已确认为淘汰件时
-            -- 允许去店刷新目录；没有静态复核绝不形成出售请求。
+            -- 新拾取的淘汰件需要在开店交接时刷新静态资料。补给已经开始时不必等到满包，
+            -- 平时仍只在该栏紧张时出发。没有静态复核绝不形成出售请求。
             local guard = kind == 1 and evaluation and evaluation.sales[row.slot]
             local refresh = guard and not policy.items[row.item_id] and not cleanup.protected(row.item_id)
                 and not policy.reserved[guard.subject_fingerprint]
@@ -99,13 +103,14 @@ function M.plan(self, game, p, job)
                 local key = ("%d:%d:%d"):format(kind, row.slot, row.item_id)
                 -- 开书还要给三种药留空间；即使未达到日常预警线，也可能先要清理消耗栏。
                 if kind == 2 then consume[#consume + 1] = key end
+                if refresh and (not job or not job.gear_checked) and (job or free[kind] <= 3) then p.refresh_gear = true end
                 if free[kind] <= 3 then
                     pressure[#pressure + 1] = key
-                    if refresh and not (job and job.gear_checked) then p.refresh_gear = true end
                 end
             end
             local rejected = job and job.rejected_sales and job.rejected_sales:find(("|%d:%d|"):format(kind, row.slot), 1, true)
-            if sale and not rejected and not (job and job.sales_done) and (proof or (sale.count + (job and job.sold or 0) <= policy.max_count
+            if sale and not rejected and not (job and job.sales_done) and (proof or (sale.count + (job and job.sold or 0)
+                + (job and job.discarded or 0) <= policy.max_count
                 and (job and job.proceeds or 0) < policy.max_proceeds)) then
                 -- 优先把本轮额度用在紧张的栏位，不让宽裕栏的杂物挤掉清包机会。
                 local list = free[kind] <= 3 and sales or later
@@ -286,6 +291,7 @@ function M.settle_sale(self, result)
         job.sold = (job.sold or 0) + op.count
         job.proceeds = (job.proceeds or 0) + result.proceeds
     end
+    if result.ok then job.sold_slots = (job.sold_slots or 0) + 1 end
     job.sale_proof = nil
     return M.clear(self)
 end

@@ -2,6 +2,7 @@
 local supplies = require("lib.supply.plan")
 local trade = require("lib.supply.trade")
 local commerce = require("lib.supply.commerce")
+local discard = require("lib.supply.discard")
 local session = require("lib.supply.shop_session")
 local outfit = require("lib.agent.outfit")
 local receipt_store = require("lib.profession.growth_receipt")
@@ -130,7 +131,8 @@ end
 
 function M.trading(self)
     -- 只用当前会话已落盘的本笔收据判定在途；不另设可能被跳帧打断的等待标记。
-    return self.shop_identity and self.trade_fence and self.trade_fence.started and not self.trade_error
+    local fence = self.trade_fence
+    return fence and fence.started and not self.trade_error and (self.shop_identity or fence.operation.kind == "drop_item")
 end
 
 -- 派发移动子段和唤醒宿主前都复核。已经提交的交易、用卷和交接回执另行结算。
@@ -231,6 +233,7 @@ local function finish(self, context, reason)
         if self.trade_fence then self.trade_error = "trade_unconfirmed" end
         self.report.commerce_error = self.trade_error or self.report.commerce_error
         self.report.sold, self.report.proofs, self.report.proceeds = job.sold, job.proofs, job.proceeds
+        self.report.discarded = job.discarded
         self.report.purchased = job.purchased
         self.report.supply = reason
         self.restocked = true
@@ -251,7 +254,8 @@ local function finish(self, context, reason)
     self.dialog_wait, self.report.waiting_dialog = nil, nil
     if self.report.supply == "watching" and self.report.catalog_error then self.report.supply = self.report.catalog_error end
     io_module.event(context, "agent/" .. job.kind, {status = reason, request_id = job.id, automatic = job.auto,
-        sold = job.sold, proofs = job.proofs, proceeds = job.proceeds, purchased = job.purchased})
+        sold = job.sold, sold_slots = job.sold_slots, discarded = job.discarded, proofs = job.proofs,
+        proceeds = job.proceeds, purchased = job.purchased})
     return {kind = "finish", id = job.kind == "move" and job.id or nil, status = reason, ok = ok, previous = job.previous}
 end
 
@@ -397,6 +401,7 @@ local function observe(self, context, now, view)
     p.pet_hp, p.pet_mp = self.report.current_hp_item, self.report.current_mp_item
     p.pet_medicine_unknown = has_pet and (not p.pet_hp or not p.pet_mp or p.pet_hp < 0 or p.pet_mp < 0)
     commerce.plan(self, game, p, self.job)
+    discard.plan(self, game, p, self.job)
     if not p.consume_cleanup then self.last_cleanup = nil end
     local target, original = feeding.pets(game, self.feeding)
     self.report.fullness = target and target.fullness
@@ -685,6 +690,11 @@ local function supply_step(self, context)
         if p.error then return finish(self, context, p.error) end
     end
     local restock = config.enabled(self.root, "restock")
+    if not job.manual_only and not job.returning and not self.live and not self.query then
+        local handled, reason = discard.step(self, context)
+        if reason then return finish(self, context, reason) end
+        if handled then return end
+    end
     local exchange = restock and not job.target and not self.query and supply_manuals(self, context)
     if exchange then
         job.manual_attempted = true
@@ -1036,7 +1046,8 @@ function M.step(self, context, status, busy, request_kind, scheduler)
         -- 等待成交时只盘点，不推进喂食、配置药栏或选购下一件。
         local has_pet = ownership(game.inventory)
         self.stock = supplies.plan(game, self.catalog, has_pet)
-        local done, reason = session.poll(self, context)
+        local poll = self.trade_fence.operation.kind == "drop_item" and discard.poll or session.poll
+        local done, reason = poll(self, context)
         if done and reason then
             game.player.stop("owned")
             return finish(self, context, reason)

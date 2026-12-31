@@ -32,6 +32,62 @@ static void IncompatibleEquipmentContract() {
     assert(!IncompatibleEquipment(actor, gear, 4));
 }
 
+static void AmmoSaleContract() {
+    using namespace BeiDouBridge::NativeShopAction;
+    MapleControl::Action sale;
+    sale.kind = MapleControl::ActionKind::ShopTrade;
+    sale.shop.windowRef = "0x123abc:0x0:0xffffffff";
+    sale.shop.npc = 1001100;
+    sale.shop.selling = true;
+    sale.shop.target = 3;
+    sale.shop.price = 20001;
+    MapleControl::State state;
+    state.inventoryKnown = true;
+    Request request;
+    std::vector<unsigned char> payload;
+    for (auto item : {2070006u, 2330000u}) {
+        sale.itemId = item;
+        sale.shop.count = 1;
+        sale.shop.ammoGroup = false;
+        assert(!TickRequest(sale, request));
+        auto ordinary = sale.shop;
+        sale.shop.ammoGroup = true;
+        assert(!(ordinary == sale.shop));
+        assert(TickRequest(sale, request));
+        sale.shop.count = 1200;
+        assert(TickRequest(sale, request) && request.ammoGroup && request.direction == Direction::Sell);
+        assert(!ExceedsProceedsLimit(request, 20001) && ExceedsProceedsLimit(request, 20002));
+        assert(Payload(request, payload));
+        assert(payload.size() == 11 && payload[2] == 1 && payload[3] == 3 && payload[9] == 0xb0 && payload[10] == 4);
+        state.inventory = {{2, 3, item, 1200, true}, {2, 4, item, 400, true}};
+        assert(TickInventoryMatches(request, state, 0));
+        state.inventory[0].quantity = 1201;
+        assert(!TickInventoryMatches(request, state, 0));
+        state.inventory[0].quantity = 1200;
+        state.inventory[1].quantityKnown = false;
+        assert(!TickInventoryMatches(request, state, 0));
+        sale.shop.count = 32767;
+        assert(TickRequest(sale, request) && Payload(request, payload));
+        sale.shop.count = 32768;
+        assert(!TickRequest(sale, request));
+        sale.shop.count = 0;
+        assert(!TickRequest(sale, request));
+        sale.shop.count = 1;
+        sale.shop.selling = false;
+        assert(!TickRequest(sale, request));
+        sale.shop.selling = true;
+    }
+    sale.itemId = 2060000;
+    assert(!TickRequest(sale, request));
+    sale.shop.ammoGroup = false;
+    sale.shop.count = 2000;
+    sale.shop.price = 4000;
+    assert(TickRequest(sale, request) && Payload(request, payload) && !request.ammoGroup);
+    assert(!ExceedsProceedsLimit(request, 2) && ExceedsProceedsLimit(request, 3));
+    sale.itemId = 2000000;
+    assert(!TickRequest(sale, request));
+}
+
 static void TickShopContract() {
     using namespace BeiDouBridge;
     using namespace BeiDouBridge::NativeShopAction;
@@ -177,6 +233,7 @@ static void TickShopContract() {
 int main() {
     using namespace BeiDouBridge;
     TickShopContract();
+    AmmoSaleContract();
     IncompatibleEquipmentContract();
     const std::string requestId = "2a06d6274c314252b87a80dc50cd058a";
     const std::string fields = " instance run " + requestId + " 17 7 100 11 12 1032001 0 2000000 3 2 100 0";
@@ -196,6 +253,12 @@ int main() {
     assert(v2Payload == v3Payload);
 
     NativeShopAction::Request invalid;
+    for (auto item : {2060000u, 2070006u, 2330000u}) {
+        const auto group =
+            " instance run " + requestId + " 17 7 100 11 12 1032001 1 " + std::to_string(item) + " 3 1200";
+        assert(!NativeShopAction::Parse("3" + group + " 100 0 - 0 - 2000", invalid));
+        assert(!NativeShopAction::Parse("2" + group + " 0 0 2000", invalid));
+    }
     assert(!NativeShopAction::Parse("3" + fields + " - 0 - 2000 extra", invalid));
     assert(!NativeShopAction::Parse("2" + fields + " 2000 extra", invalid));
 

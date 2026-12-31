@@ -119,6 +119,20 @@ do
     stock.item_ids={[2040804]=true}
     bag[13].quantity=nil
     assert(sales(supply.plan(game,test.catalog,false))=="")
+    stock.item_ids={[2070006]=true,[2060000]=true,[2330000]=true}
+    stock.items[2070006].info={known=true,ammo=true}
+    add(2060000,24,2000,nil,{known=true,arrow=true})
+    add(2330000,25,800,nil,{known=true,ammo=true})
+    p=supply.plan(game,test.catalog,false)
+    for job,expected in pairs({[0]="",[300]="2:20,2:25",[411]="2:24,2:25",[520]="2:20,2:24",[999]=""}) do
+        game.character.job=job
+        assert(sales(p)==expected,job)
+    end
+    game.character.job=100
+    p.weapon_id=1472063
+    assert(sales(p)=="2:25")
+    p.weapon_id=nil
+    assert(sales(p)=="")
     -- 混合药有恢复数值，但自动自救不会吃。不能因此把唯一一组可用纯恢复药清掉。
     game.inventory.items={{inventory_type=2,slot=1,item_id=2022179,quantity=20},
         {inventory_type=2,slot=2,item_id=2020012,quantity=10}, {inventory_type=2,slot=3,item_id=2030000,quantity=20}}
@@ -230,6 +244,10 @@ policy.blocked=nil
 -- 新拾取的未投影普通装备可触发一次到店刷新，但本身不足以授权出售。
 local previous=items[5]
 items[5]=hat(1002009,1,"dd",3)
+commerce.plan(worker,game,p)
+assert(not p.refresh_gear and not p.pressure, "不紧张时不为新掉落单独出门")
+commerce.plan(worker,game,p,{kind="supply",id="explicit"})
+assert(p.refresh_gear and not p.pressure and commerce.needs_shop(worker,p), "主动补给时也刷新新拾取的淘汰装备")
 game.inventory.capacities["1"]=2
 commerce.plan(worker,game,p,{sales_done=true})
 assert(p.refresh_gear and p.pressure and #p.sales==0 and commerce.needs_shop(worker,p))

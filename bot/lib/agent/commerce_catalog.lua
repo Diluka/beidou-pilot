@@ -54,14 +54,19 @@ local function add(items, f)
     for i, key in ipairs(flags) do
         if mask & (1 << (i - 1)) ~= 0 then info[key] = 1 end
     end
-    if f[1] == "etc" or f[1] == "plain" then
+    local kind = f[1]
+    if kind == "etc" or kind == "plain" or kind == "arrow" or kind == "ammo" then
         -- 同标志的道具共用只读 info。只登记实际读到的 ID，间隙不补齐。
-        if f[1] == "plain" then info.plain = true end
+        if kind ~= "etc" then info[kind] = true end
         for i = 3, #f do
             local id = integer(f[i], 2030000, 4999999)
             if not id or items[id] then return end
-            if info.plain then
-                local group = id // 10000
+            local group = id // 10000
+            if info.ammo then
+                if group ~= 207 and group ~= 233 then return end
+            elseif info.arrow then
+                if id // 1000 ~= 2060 and id // 1000 ~= 2061 then return end
+            elseif info.plain then
                 if id ~= 2030007 and group ~= 204 and group ~= 210 and group ~= 301 then return end
             elseif id < 4000000 then return end
             items[id] = {item_id = id, info = info}
@@ -99,8 +104,13 @@ function M.read(lines)
     if not header or #header < 7 or not header[1]:match("^[a-z_]+$") then return end
     local c = {reserved = {}, items = {}, item_ids = {}}
     if header[1] ~= "ok" then c.blocked = header[1] end
-    c.max_count = integer(header[2], 1, 2000)
-    c.max_proceeds = integer(header[3], 1, 100000)
+    -- 目录来源只有无保护记录的默认额度，或被 v1 迁移记录收窄的旧额度。
+    if header[2] == "10000" and header[3] == "1000000" then
+        c.max_count, c.max_proceeds = 10000, 1000000
+    else
+        c.max_count = integer(header[2], 1, 2000)
+        c.max_proceeds = integer(header[3], 1, 100000)
+    end
     c.equipment_max_cost = integer(header[4], 0, math.maxinteger)
     c.equipment_mesos_reserve = integer(header[5], 0, math.maxinteger)
     local reserved, count = integer(header[6], 0, 2147483647), integer(header[7], 0, 2147483647)

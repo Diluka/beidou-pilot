@@ -76,6 +76,7 @@ nodes:
     anchors:
       - {kind: file, value: bot/lib/supply/commerce.lua, description: 整槽保护、出售证明、购装及单笔回执。}
       - {kind: file, value: bot/lib/supply/cleanup.lua, description: 按实际补给、物品用途与同号库存判断哪些槽位应当保留。}
+      - {kind: file, value: bot/lib/supply/discard.lua, description: 在安全地点逐槽丢弃明确无用的禁售药，核对槽位和总量。}
       - {kind: file, value: cli/beidou_pilot/commerce_catalog.py, description: 核对历史未决交易、受保护装备及购装预算和范围。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: medicine, description: 分别抵扣足以替代拟购红药、蓝药的奖励药库存。}
@@ -295,6 +296,11 @@ flows:
         name: 重算全部药品、卷轴和食品缺口
         summary: 先用现药，按授权换书再重算。普通外购目标红蓝各 4 组，通用卷保留 10、补至 20，有宠食品补至 200。
         notes: 新购药须满足等级且单次恢复至少达到对应上限的一半。现有奖励药和同效药也可按日常触发缺口判断；授权且有书或奖励药、库存安全时不凑四组。双恢复药合并目标后只扣一次原库存。只备通用回城卷 2030000。食品 2120000 即便未触发预警也随其他物资一起补。
+      - id: discard
+        kind: decision
+        name: 能确认无用禁售药已处理吗？
+        summary: 仅在开启出售杂物、无其他玩家的安全落点处理职业不适用的指定禁售药。无候选或不安全时跳过，到店开窗前可再查。
+        notes: 仅处理法师的物攻药和其他已转职冒险家的魔攻药。使用本拍引用逐槽丢出，核对原槽为空及总数减少；不以丢弃替代出售，不重放未决操作。
       - {id: manual, kind: decision, name: 这次补给能先换药吗？, summary: 每轮至多一批。不能在野外换时到安全店图再查，明确结算后重算实际库存。, concept: agent-care.manuals}
       - id: ammo
         kind: action
@@ -312,12 +318,12 @@ flows:
         summary: 先按角色保留需求选出能腾格的整槽，再核对出售、补货与购装权限。已发交易先核实，不重放。
         notes: |
           主力及宠物用药、指导书奖励药、增益储备、珍稀卷轴、点装、任务品、未知资料优先保护。普通强化卷、多余恢复药、指定召唤包和重复椅子按整槽处理。保护数量按同号全包重算，不拆堆凑额度。
-          更换镜像不清空历史凭证。清包与购装策略由程序管理，保留已有交易限制。新拾取的淘汰件到店复核资料。已转职冒险家明确不适用的普通装核对实际职业与目标指纹；同类淘汰还须核对身上同槽实例。只在现有行程内按预算和金币保留额买至多一件明确升级，另已开启换装才安排穿戴。
+          更换镜像不清空历史凭证。清包与购装策略由程序管理，保留已有交易限制。补给时新拾取的淘汰件不等预警就能到店复核。已转职冒险家明确不适用的普通装核对实际职业与目标指纹；同类淘汰还须核对身上同槽实例。只在现有行程内按预算和金币保留额买至多一件明确升级，另已开启换装才安排穿戴。
       - id: trade
         kind: decision
         name: 买卖或原槽充值确认成交了吗？
         summary: 主控在同一会话内连续清包和普通补货，逐笔核对数量和金币再重算。开关店、定向购装、充值和买组才交接宿主。
-        notes: 清包以腾空原槽为准，不比价；商店收购价为零时也卖，须确认总量减少且金币未变。停止或结果不明不再提交。飞镖、子弹原槽充值前从当前售卖页切到消费页，操作明确受阻不为同一原因换店。只重读短时失效的状态，不重复交易。
+        notes: 清包以腾空原槽为准，不比价；商店收购价为零时也卖，须确认总量减少且金币未变。职业和当前武器都用不到的普通飞镖、子弹按整组售价核对，箭按单价乘数量。停止或结果不明不再提交。飞镖、子弹原槽充值前从当前售卖页切到消费页，操作明确受阻不为同一原因换店。只重读短时失效的状态，不重复交易。
         concept: world-interaction.trade
       - {id: close, kind: decision, name: 关店后能继续原任务吗？, summary: 读到旧帧只等新帧，不重复关店或买卖。, notes: 正常关店后本轮不再访问该店，钱用尽就结束采购。持续缺帧时结束旧任务，保留结果并让出输入；原角色、场景、主控和放键核实后恢复待命。}
       - {id: switch, kind: outcome, name: 交回主控处理最新指令, summary: 复核权限和现场，不恢复旧任务。}
@@ -331,7 +337,9 @@ flows:
       - {from: watch, when: 否, to: wait}
       - {from: request, when: 已开启, to: list}
       - {from: request, when: 已关闭，拒绝本次请求, to: stop}
-      - {from: list, to: manual}
+      - {from: list, to: discard}
+      - {from: discard, when: 已核实或无需丢弃, to: manual}
+      - {from: discard, when: 结果不明, to: stop}
       - {from: manual, when: 已确认到账或明确拒绝, to: list}
       - {from: manual, when: 无需或无法兑换，或本轮已核对, to: ammo}
       - {from: manual, when: 结果不明, to: stop}

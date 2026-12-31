@@ -50,8 +50,8 @@ SPECIAL = set(
 
 @dataclass
 class Commerce:
-    max_count: int = 2_000
-    max_proceeds: int = 100_000
+    max_count: int = 10_000
+    max_proceeds: int = 1_000_000
     item_ids: frozenset[int] = frozenset()
     equipment_max_cost: int = 0
     equipment_mesos_reserve: int = 0
@@ -108,8 +108,9 @@ def _trade_guard(bot: Path, shops: list[Shop]) -> Commerce:
         raise ValueError("交易保护状态不完整")
     for key, minimum, maximum in (
         ("version", 1, 1),
-        ("sale_count", 1, Commerce.max_count),
-        ("sale_mesos", 1, Commerce.max_proceeds),
+        # v1 是已迁移的旧授权，不能随新角色默认额度扩展其有效范围。
+        ("sale_count", 1, 2_000),
+        ("sale_mesos", 1, 100_000),
         ("buy_mesos", 0, 0x7FFFFFFFFFFFFFFF),
         ("keep_mesos", 0, 0x7FFFFFFFFFFFFFFF),
     ):
@@ -189,14 +190,26 @@ def consumable(item_id: int, info: JsonObject, spec: JsonObject) -> str:
 
 def plain_items(image: ImgDirectory, group: int, allowed: frozenset[int]) -> list[str]:
     """只投影能核实用途的常规道具。按标志合并行，不把它们加入补货货单。"""
-    branches = {203: {"info", "spec"}, 204: {"info"}, 210: {"info", "mob"}, 301: {"info", "effect", "effect2"}}
+    branches = {
+        203: {"info", "spec"},
+        204: {"info"},
+        206: {"info", "bullet", "hit"},
+        207: {"info", "bullet"},
+        210: {"info", "mob"},
+        233: {"info", "bullet"},
+        301: {"info", "effect", "effect2"},
+    }
     stats = set(_EQUIPMENT_STATS.values())
     fields = {
         203: set(),
         204: stats | {"success", "cursed"},
+        206: {"incPAD", "reqLevel"},
+        207: {"incPAD", "reqLevel", "unitPrice"},
         210: {"type"},
+        233: {"incPAD", "reqLevel", "unitPrice"},
         301: {"recoveryHP", "recoveryMP", "reqLevel"},
     }
+    kind = {206: "arrow", 207: "ammo", 233: "ammo"}.get(group, "plain")
     known = fields[group].union(FLAGS, {"slotMax", "price"})
     by_flags: dict[int, list[int]] = {}
     names = ("02030007",) if group == 203 else image.child_names(())
@@ -207,19 +220,28 @@ def plain_items(image: ImgDirectory, group: int, allowed: frozenset[int]) -> lis
         if item_id // 10000 != group or (allowed and item_id not in allowed):
             continue
         # req、脚本、额外效果等都不能仅凭编号或成功率归入普通道具。
-        if set(image.child_names((name,))) - branches[group]:
+        parts = set(image.child_names((name,)))
+        if parts - branches[group]:
             continue
         node, _ = image.read_tree((name, "info"), canvases="none")
         if node is None or node.tag != "imgdir":
             continue
         info = _properties(node)
         if any(
-            child.attrib["name"] not in ("icon", "iconRaw")
-            and (child.attrib["name"] not in known or child.tag != "long")
+            key not in known or child.tag != ("double" if key == "unitPrice" else "long")
             for child in node
+            if (key := child.attrib["name"]) not in ("icon", "iconRaw")
         ):
             continue
-        if group == 204:
+        if kind in ("arrow", "ammo"):
+            # 充值单价不是整组收购价。没有基础价的非限制品不能只凭 unitPrice 认作普通弹药。
+            if "bullet" not in parts or info.get("slotMax", 0) <= 0 or info.get("reqLevel", 0) < 0:
+                continue
+            if info.get("price", -1) < 0 and not _flags(info):
+                continue
+            if kind == "arrow" and item_id // 1000 not in (2060, 2061):
+                continue
+        elif group == 204:
             success = info.get("success")
             if type(success) is not int or not 1 <= success <= 100 or not stats.intersection(info):
                 continue
@@ -233,7 +255,7 @@ def plain_items(image: ImgDirectory, group: int, allowed: frozenset[int]) -> lis
         elif info.get("slotMax") != 1 or not (info.get("recoveryHP") or info.get("recoveryMP")):
             continue
         by_flags.setdefault(_flags(info), []).append(item_id)
-    return [f"plain\t{flags}\t" + "\t".join(map(str, members)) for flags, members in sorted(by_flags.items())]
+    return [f"{kind}\t{flags}\t" + "\t".join(map(str, members)) for flags, members in sorted(by_flags.items())]
 
 
 def _gear(game_data: Path, item_id: int) -> str | None:

@@ -990,7 +990,7 @@ local function poll_commands(context, state, now, status, world)
     local ready = world.ready and world.character and world.character.id and world.map_id
     local worker = state.maintenance
     local job = worker and worker.job
-    local shopping = job and job.kind == "supply" and (worker.shop_identity or job.interrupt
+    local shopping = job and job.kind == "supply" and (worker.shop_identity or maintenance.trading(worker) or job.interrupt
         or worker.receipt and worker.receipt.operation.kind:match("^shop_"))
     local blocked = not ready or state.rewards.window_blocked or state.recovery
     local pending = state.pending_command
@@ -1576,7 +1576,7 @@ function M.step(context, state)
         local child = worker.child
         local busy = crossing or (state.active_request and state.active_request.kind ~= "hunt"
             and state.active_request.kind ~= "follow" and state.active_request.mode ~= "area_continuous")
-        if not idle then paused = outfit.step(worker, context, world, state.sessions, busy) end
+        if not idle and not maintenance.trading(worker) then paused = outfit.step(worker, context, world, state.sessions, busy) end
         local result
         if not paused then
             result = maintenance.step(worker, context, status, busy, state.active_request and state.active_request.kind,

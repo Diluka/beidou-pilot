@@ -105,7 +105,8 @@ function M.poll(self, ctx)
     if ours and slot.dispatched and slot.input_action == "shop_trade" and slot.input_item_id == op.item_id
         and not window.busy and not p.error and p.mesos and slot.shop_quote then
         local total, occupied = stock(game.inventory, op)
-        local amount = slot.shop_quote * op.count
+        -- 飞镖和子弹的收购行已经包含本组剩余弹数的价格。
+        local amount = op.kind == "shop_sell_ammo_group" and slot.shop_quote or slot.shop_quote * op.count
         if op.kind == "shop_buy" then
             if op.unit_price ~= slot.shop_quote then return true, "shop_quote_changed" end
             if total == fence.quantity + op.count and p.mesos == fence.mesos - amount then

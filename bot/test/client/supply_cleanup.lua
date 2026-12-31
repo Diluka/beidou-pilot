@@ -1,0 +1,91 @@
+-- 玩家主动补给：空间宽裕也要处理闲置物资，充值类的报价是整组金额，不是单枚售价。
+local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+local c = Client.new()
+c:manage("restock", "sell_items")
+c:allow("shop_trade")
+c.world.map_id = 100
+c.character.job, c.character.mesos, c.character.mesos_checksum_valid = 200, 9000, true
+c.inventory.status, c.inventory.capacities = "ok", { ["2"] = 32, ["3"] = 24, ["4"] = 24 }
+c.inventory.equipped = {}
+c.inventory.items = {
+    { inventory_type = 2, slot = 1, item_id = 2000002, quantity = 400 },
+    { inventory_type = 2, slot = 2, item_id = 2000003, quantity = 400 },
+    { inventory_type = 2, slot = 3, item_id = 2030000, quantity = 20 },
+    { inventory_type = 2, slot = 4, item_id = 2070006, quantity = 50 },
+    { inventory_type = 2, slot = 5, item_id = 2330003, quantity = 1600 },
+    { inventory_type = 2, slot = 6, item_id = 2044901, quantity = 2 },
+    { inventory_type = 2, slot = 7, item_id = 2049100, quantity = 3 },
+    { inventory_type = 2, slot = 8, item_id = 2022182, quantity = 5 },
+    { inventory_type = 3, slot = 1, item_id = 3010063, quantity = 1 },
+    { inventory_type = 3, slot = 2, item_id = 3010063, quantity = 1 },
+}
+c.scene.npcs = { { template_id = 11, object_id = 55, x = 10, y = 100 } }
+c:write("agent-supply.tsv", table.concat({
+    "3\t2120000\t3\t1",
+    "2000002\t100\t0\t300\t0\t0\t0",
+    "2000003\t100\t0\t0\t150\t0\t0",
+    "2030000\t100\t0\t0\t0\t0\t0",
+    "100\t11\t1\t3\t2000002\t2000003\t2030000\t18",
+    "ok\t10000\t1000000\t0\t0\t0\t4",
+    "ammo\t0\t2070006\t2330003",
+    "plain\t0\t2044901\t2049100\t3010063",
+    "2022182\t0\tstat=1",
+    "2000002\t0\thp=300",
+}, "\n") .. "\n")
+c:start(true)
+c:advance(500)
+assert(not c:read("agent-routes.request"))
+local id = c:command("supply", { id = ("e"):rep(32) })
+local header = c:wait(function() return c:read("agent-routes.request") end)
+assert(c:read("queue/done/" .. id) == "ok\n")
+c:write("agent-routes.result", header .. "G\t100\nend\n")
+local function handoff(kind, live)
+    c:wait(function() return c:read("agent-operation.request") == c.id .. "\n" end)
+    local session = c:session(c.id)
+    local result = session.return_value
+    assert(session.control_released and result.operation.kind == kind and result.resume.id == id)
+    result.previous_session = c.id
+    result.result = { ok = true, scene_generation = 1, map_id = 100, shop = live }
+    c:write("agent-operation.request", "")
+    c:start({ agent_maintenance = true, agent_resume = result, handoff_from = c.id })
+end
+local ref = "0x500:0xaa:0x0"
+c:wait(function() return c:read("agent-operation.request") == c.id .. "\n" end)
+c.shop = {
+    status = "ok",
+    open = true,
+    npc_id = 11,
+    busy = false,
+    buy_tab_index = 0,
+    window = { instance_ref = ref },
+    unavailable = {},
+    buy_items = {},
+}
+handoff("shop_open", { npc_id = 11, open = true, busy = false, buy_tab_index = 0, window_ref = ref, buy_items = {} })
+for index, sale in ipairs({
+    { 2070006, 4, 50, 20040, 20040 },
+    { 2330003, 5, 1600, 1112, 1112 },
+    { 2044901, 6, 2, 1, 2 },
+    { 3010063, 2, 1, 1, 1 },
+}) do
+    local op = c:expect("shop_trade", index)
+    assert(op.selling and op.item_id == sale[1] and op.target == sale[2] and op.count == sale[3])
+    c:feedback(op, { dispatched = true, shop_quote = sale[4], session_id = c.id })
+    for i, row in ipairs(c.inventory.items) do
+        if row.item_id == op.item_id and row.slot == op.target then
+            table.remove(c.inventory.items, i)
+            break
+        end
+    end
+    c:advance(100)
+    assert(c:read("agent-trade.receipt.lua") and c:count("shop_trade") == index)
+    c.character.mesos = c.character.mesos + sale[5]
+    c:wait(function() return not c:read("agent-trade.receipt.lua") end)
+end
+c:wait(function() return c:read("agent-operation.request") == c.id .. "\n" end)
+c.shop.open = false
+handoff("shop_close")
+c:advance(600)
+local events = c:read("events.jsonl")
+assert(events:find('"request_id":"' .. id .. '"') and events:find('"proceeds":21155'), events)
+assert(c:count("shop_trade") == 4 and #c.inventory.items == 6)

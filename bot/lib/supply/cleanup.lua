@@ -1,5 +1,5 @@
 -- 使用药品和为其预留背包格是两件事。按本拍全包决定留哪一格，不依赖物品来源。
-local condition_items = require("lib.agent.condition_items")
+local adventurer_jobs = require("lib.profession.skill_templates").adventurer_jobs
 local M = {}
 
 local protected = {
@@ -41,7 +41,7 @@ function M.reserve(game, policy)
     for _, row in ipairs(game.inventory.items) do
         local id, n = row.item_id, row.quantity
         local facts = policy.items[id]
-        if one_stack[id] or chairs[id] or facts and facts.spec and facts.spec.stat then
+        if one_stack[id] or chairs[id] or facts and facts.spec and (facts.spec.stat or facts.spec.buff) then
             local prior = keep[id]
             if not n or n < 1 then
                 keep[id] = false -- 同号数量不全，无法比较哪一栈应留。
@@ -59,12 +59,21 @@ function M.surplus(row, facts, p, keep)
     if keep[id] == false or keep[id] and keep[id].slot == row.slot then return false end
     if kind == 3 then return facts.info.plain and chairs[id] and row.quantity == 1 end
     if kind ~= 2 then return false end
+    if facts.info.ammo or facts.info.arrow then
+        -- 只认已知职业，当前武器优先兜底（含能用两种箭的魔法手套）。
+        if not adventurer_jobs[p.job] or not p.weapon_id or p.counts[id] == false then return false end
+        local family, weapon, group = p.job // 100, p.weapon_id // 10000, id // 10000
+        if group == 207 then return family ~= 4 and weapon ~= 147 end
+        if group == 233 then return family ~= 5 and weapon ~= 149 end
+        if group == 206 then return family ~= 3 and weapon ~= 145 and weapon ~= 146 and p.weapon_id ~= 1472063 end
+        return false
+    end
     if facts.info.plain then return id // 10000 == 204 or id == 2030007 or id >= 2101001 and id <= 2101005 end
     local spec = facts.spec
     if id < 2000000 or id >= 2030000 or not spec or spec.moveTo or spec.special or spec.other or spec.buff then
         return false
     end
-    if spec.stat then return not condition_items.reserved(id) end
+    if spec.stat then return true end -- 已留最大一堆，角色仍可用，不额外囤积。
     -- 只清能确认是纯恢复的非主力药。购买目标、当前有效库存、宠物实际绑定各自独立。
     if not p.current_medicine or p.current_medicine[id] or p.items[id] or p.hp_item == id or p.mp_item == id
         or p.counts[id] == false or p.pet_medicine_unknown or p.pet_hp == id or p.pet_mp == id then return false end
