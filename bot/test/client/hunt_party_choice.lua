@@ -14,6 +14,7 @@ end
 
 local function start(id, visible, mobs)
     local c = Client.new()
+    c:manage("hunt", "coordination")
     c.world.facing = "Right"
     c.character.id, c.character.x = id, 0
     c.character.job, c.character.magic_origin_is_caster = 200, true

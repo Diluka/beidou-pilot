@@ -100,7 +100,7 @@ end
 -- 只有缺读可等。实际离队、转队长、换代次、停止和换场都应永久撤销本次入场。
 for _, change in ipairs({ "leave", "leader", "generation", "stop", "follow", "scene", "dead", "disabled" }) do
     local c = kpq.city({ signed_in = true })
-    local party, config = c.character.party, c:read("config.conf")
+    local party, config = c.character.party, c:read("management.state")
     c.character.party = { status = "unknown" }
     c:enter(103000800, 545, 111)
     c:advance(500)
@@ -118,14 +118,13 @@ for _, change in ipairs({ "leave", "leader", "generation", "stop", "follow", "sc
     elseif change == "scene" then
         c:enter(103000800, 545, 111)
     elseif change == "dead" then
-        c:write("config.conf", config .. "manage_revive=0\n")
         c.character.hp = 0
     else
-        c:write("config.conf", config .. "manage_quest=0\n")
+        c:write("management.state", config:gsub("manage_quest=1\n", ""))
     end
     c:advance(500)
     c.character.party, c.character.hp = party, 600
-    c:write("config.conf", config)
+    c:write("management.state", config)
     c:advance(1000)
     assert(not c:session("lib.kpq.run") and c:count("npc_talk") == 0, change)
     assert(c:read("state.json"):find('"phase":"stopped"'), change)

@@ -52,6 +52,7 @@ end
 
 local function start(mode, self, peer, list, x)
     local c = Client.new()
+    c:manage("hunt")
     prepare(c)
     c.character.id = self
     c.character.x = x or c.character.x
