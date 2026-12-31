@@ -97,6 +97,8 @@ nodes:
       - {kind: symbol, file: cli/beidou_pilot/quick_move.py, value: quick_move, description: 提交同图目的地和可选偏好。}
       - {kind: file, value: bot/lib/agent/navigate_handler.lua, description: 移动决定终态，战斗只协助通过。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 提供当前可协同的行走段，掌握移动输入。}
+      - {kind: file, value: bot/lib/movement/edges.lua, description: 根据地形和角色能力选择直上、实墙台阶、短斜跳或助跑。}
+      - {kind: file, value: bot/lib/movement/jump.lua, description: 依据真实物理步判断站稳、腾空、制动与落点，供导航和机关共用。}
       - {kind: file, value: bot/lib/movement/round_trip.lua, description: 从目标重新搜索返程，按当前速度、跳高和增益有效期给出时间估计。}
       - {kind: file, value: bot/lib/movement/displacement.lua, description: 在有自动技能权限的同台长直路比较实测位移与步行，落地后按实况重选。}
       - {kind: file, value: bot/lib/combat/executor.lua, description: 仅使用技能槽，按实时射程和行走方向清障，位移窗口只提交一次对应技能。}
@@ -207,7 +209,7 @@ flows:
           首关左右两座低台之间的缺口能隔空攻击，普通横跳却够不到。去右侧低台时借道上层，在两台重叠的范围下跳。落在右斜坡时下跳到底层，回中绳重新选台。地面起跳抓绳或够券时先等动作空闲；若没跳起来，先松跳键，仍需起跳才重新按下，不让一次施法卡住整队。原版已确认挂绳且横向距中绳不超过 10 像素时，按中绳继续攀爬或选台；坐标尚未完全对齐不算抓错绳。首末关依可用单体技能与射程出手，未能读取原版动作框的近战仅在装备、资源和动作核实后同台近身尝试，不推定命中。机关和交证阶段保留恢复药，不发起额外增益施法。
       - {id: pass, kind: action, name: 在克鲁特旁丢下通行许可证，队长自己捡, summary: 首关每位队员一张；末关合计十张。, notes: 玩家带队时每人到集合点就独立丢出，不追队长、不排队、不等前人发言、空地或拾取确认。只报告本人已丢出，等实际开门。机器人队长仍须核齐全员报告、逐人点名、核对同一落地物、本人拾取和入包。两种方式和退回证书共用三态丢物，结果不明不重丢。}
       - {id: submit, kind: decision, name: 队长提交后确认过关了吗？, summary: 只按当前关卡的真实反馈继续。, notes: 首关和机关关确认开门后，机器人在门前松开方向并站稳，再按队员顺序错开过门，机器人队长最后走。首位不用等；后续从首次完整观察到前面的人都离开原图开始留出两秒换图时间，前人重现或名单缺读就重新计时。旧图离场不是到达证明，换图后仍逐端核实全员。过门未确认不重按。}
-      - {id: puzzle, kind: action, name: 依次挂绳、站平台、站木桶, summary: 三人优先配合队长所在位置，四人由队员站位。, notes: 木桶关按真实接地和脚下支撑判断落层，落地时不因显示坐标仍在变化反复起跳。站稳后再提示玩家检查；机器人队长自己对话。三人时先尝试包含队长的组合，必要时再请玩家换位。}
+      - {id: puzzle, kind: action, name: 依次挂绳、站平台、站木桶, summary: 三人优先配合队长所在位置，四人由队员站位。, notes: 平台和木桶用通用跳跃控制，按实际接地和脚下支撑判断落层，显示坐标滞后时不重复起跳。站稳后再提示玩家检查；机器人队长自己对话。三人时先尝试包含队长的组合，必要时再请玩家换位。}
       - {id: check, kind: decision, name: 队长检查后，现场出现什么结果？, summary: 错误才换位，开门才过门，未收到结果不猜。}
       - {id: last, kind: action, name: 合力清场，拾取通行证后返回克鲁特, summary: 检查三层怪物和遗留的通行证。, notes: 末关在地面向目标走时，若原版动作空闲、连续两秒同方向且物理更新后仍停在原地，就松开方向约 0.2 秒，逐拍按现场目标重新判断。此恢复只处理水平行走，不补按传送、丢证或提交。}
       - {id: reward, kind: action, name: 各自对话领奖，确认进奖励图再离开, summary: 机器人队长交证关窗后留出对话冷却，再单独领奖。通过内拉正常退场回城，未确认不重领。}
@@ -317,7 +319,7 @@ flows:
     startsAt: depart
     steps:
       - {id: depart, kind: decision, name: 前往时是否勾选尽量少受伤, summary: 默认仅移动，开启后仍使用原目的地。}
-      - {id: plain, kind: outcome, name: 按普通导航执行, summary: 不派发战斗任务。}
+      - {id: plain, kind: outcome, name: 按普通导航执行, summary: 不派发战斗任务。, notes: 普通导航、跟随和狩猎共用跳台动作。平地短距能站稳跳到才省去助跑。飞过缺口由原动作控制，接地后按物理脚点核实落台。跳回原台时按实际横移调整起跳位置，遇实墙可改为贴墙持向；落到别处则从现场重算。}
       - {id: progress, kind: decision, name: 移动是否还在进行, summary: 到达、失败或取消都结束本次协同。}
       - {id: road, kind: decision, name: 当前行走段前方有挡路怪吗, summary: 包括占住下一跳落点的怪，不回头或追到别处。, notes: 地面怪通常只看同台。走向起跳点时，下一平台的怪若压住预计落点且当前能打到，可提前攻击。已确认的飞行怪不要求脚下有平台，仍须在前方的行走段和攻击范围内。不为清场推迟起跳。}
       - {id: skill, kind: decision, name: 能否顺势出手, summary: 按当前朝向、射程、地形和资源选择可用攻击。, notes: 可手选技能。不能用时继续移动，不擅自换招。助跑、跳跃、攀绳和过门等关键动作优先。}
