@@ -72,7 +72,7 @@ function validEvidence(s: Record<string, unknown>, elapsed: number) {
     typeof v.reason === "string" && ["keep_work", "support_here", "keep_cost", "confirm_backlog", "redistribute"].includes(v.reason) &&
     [v.covered, v.remaining, v.support, v.out_ms, v.back_ms].every(n => natural(n)) &&
     (v.to === undefined ? v.reason !== "redistribute" && candidateKeys.every(k => v[k] === undefined) :
-      natural(v.to, 1) && coordinate(v.to_left) && Number.isSafeInteger(v.gain_ms) &&
+      natural(v.to, 1) && coordinate(v.to_left) && Number.isFinite(v.gain_ms) &&
       [v.new_covered, v.new_remaining, v.new_support, v.new_out_ms, v.new_back_ms].every(n => natural(n)));
 }
 

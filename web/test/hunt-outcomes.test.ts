@@ -66,7 +66,7 @@ test("角色换场、断样、升级与目标重连不串联", () => {
 test("候选时耗、实际回到原平台和经验独立；版本变化不认领", () => {
   const p = point(1, { order_version: 3, verdict: { elapsed_ms: 970, version: 2, mode: "select", reason: "redistribute", platform: 2,
     left: -20, covered: 1, remaining: 1, support: 0, out_ms: 5100, back_ms: 4800, to: 3, to_left: 12.5,
-    new_covered: 0, new_remaining: 2, new_support: 0, new_out_ms: 300, new_back_ms: 800, gain_ms: 10800 } });
+    new_covered: 0, new_remaining: 2, new_support: 0, new_out_ms: 300, new_back_ms: 800, gain_ms: 7377.4972059563 } });
   assert.ok(isHuntSample(p));
   const [r] = auditHunts([[p, point(2, { platform: 3, order_version: 3 }), point(3)]]);
   const keep = point(1, { ...p, verdict: { ...p.verdict!, reason: "keep_cost" } });

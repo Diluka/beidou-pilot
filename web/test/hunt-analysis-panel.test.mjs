@@ -127,11 +127,11 @@ test("按角色定位，按身份对齐同窗成员，点人和切整轮都不�
   assert.equal(nodes(b, "i").at(-1).props.style.width, "60%");
   assert.match(text(page.render()), /实际出手 · 10 次.*有效 5 \/ 10 次.*打空 2 次.*全 MISS 3 次.*命中 5 \/ 8 段.*普通攻击/);
   b.props.onClick();
-  assert.match(text(page.render()), /乙 · 同窗详情.*角色 #47.*角色经验增量150/);
+  assert.match(text(page.render()), /乙 · 对比时段详情.*角色 #47.*角色经验增量150/);
   nodes(page.render(), "button").find(n => text(n) === "个人整轮").props.onClick();
   assert.match(text(page.render()), /全队显示伤害2,500.*乙 · 个人整轮.*角色经验增量360/);
   page.members()[1].props.onClick();
-  assert.match(text(page.render()), /小 雪#1 · 同窗详情.*角色 #23/);
+  assert.match(text(page.render()), /小 雪#1 · 对比时段详情.*角色 #23/);
   assert.equal(page.requests.length, 1);
 });
 

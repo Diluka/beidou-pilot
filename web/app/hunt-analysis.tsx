@@ -226,7 +226,7 @@ function comparison(view: HuntTeamView, selected: string, whole: boolean, select
         <div>{scope}实收经验 / 分<strong>{amount(summary.expPerMinute)}</strong></div>
         <div>共同有效时长 · 覆盖 {summary.observed} / {expected ?? "?"} 人<strong>{duration(summary.coveredMs)}</strong></div>
       </div>
-      {summary.reason && <p className="hint warning">{summary.reason}</p>}
+      {summary.reason && <p className={summary.complete ? "hint" : "hint warning"}>{summary.reason}</p>}
       <div className="hunt-comparison">
         <div className="hunt-columns" aria-hidden="true">
           <span>成员 · 点击看详情</span><span>显示伤害</span><span>队内占比</span><span>DPS</span><span>DPH</span><span>有效攻击占比</span><span>命中率</span>
@@ -253,15 +253,15 @@ function comparison(view: HuntTeamView, selected: string, whole: boolean, select
       </div>
       <details className="hunt-legend">
         <summary>指标说明 · 显示伤害不等于实际扣血，— 表示未知或分母为零</summary>
-        <p>仅统计各自客户端确认的显示伤害，不衡量治疗等支援价值。队内占比 = 个人显示伤害 ÷ 同窗全队显示伤害；缺样或总伤害为零时不计算。</p>
+        <p>仅统计各自客户端确认的显示伤害，不衡量治疗等支援价值。队内占比 = 个人显示伤害 ÷ 同一时段全队显示伤害；缺样或总伤害为零时不计算。</p>
         <p>DPS = 显示伤害 ÷ 有效秒数（含走位，队伍按共同时间，不累加人秒）；DPH = 显示伤害 ÷ 正伤害命中段数。</p>
         <p>有效攻击占比 = 至少一段正伤害的出手 ÷ 已知结果的出手。多目标、多段只算一次，打空与全 MISS 均无效。命中率 = 命中段 ÷（命中段 + MISS 段）。</p>
-        <p>实收经验效率为同窗成员个人效率之和，每人按经验有效覆盖折算，至少需要 60 秒。可在详情核对每人的覆盖和增量。</p>
+        <p>实收经验效率为同一时段内各成员个人效率之和，每人按经验有效覆盖折算，至少需要 60 秒。可在详情核对每人的覆盖和增量。</p>
       </details>
     </section>
     {active && <section id="hunt-detail" className="panel" data-member={rows.indexOf(active)}>
       <div className="hunt-row">
-        <h2><b>{active.name}</b> · {showFull ? "个人整轮" : "同窗详情"}</h2>
+        <h2><b>{active.name}</b> · {showFull ? "个人整轮" : "对比时段详情"}</h2>
         <div className="hunt-switch">
           <button disabled={!active.window?.report} aria-pressed={!showFull} onClick={() => select(active.role, false)}>对齐上表</button>
           <button disabled={!active.full} aria-pressed={showFull} onClick={() => select(active.role, true)}>个人整轮</button>
