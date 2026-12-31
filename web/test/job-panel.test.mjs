@@ -117,7 +117,7 @@ test("本页新作业优先于迟到的共享列表；目标变更时保留服�
   await setImmediate();
   delayed.resolve({ jobs: [{ ...agent, status: "running" }] });
   await setImmediate();
-  assert.deepEqual(busy, [""]);
+  assert.deepEqual(busy, [null]);
   assert.doesNotMatch(text(page.render()), /agent-id/);
   button(page.render(), "取消作业").onClick();
   await setImmediate();

@@ -202,11 +202,18 @@ test("Web 与 MCP 共用工作台占用、作业历史和定向取消，Agent �
   writeFileSync(join(bot, "state.json"), JSON.stringify({ mode: "agent", session_id: "session", ts_ms: Date.now(), coordination: { character_id: 7 } }));
   writeFileSync(join(bot, "targets.json"), JSON.stringify({ map_id: 42, character_id: 7, platforms: [] }));
   const requestId = "1234567890abcdef1234567890abcdef";
+  const receiver = "a".repeat(32);
+  const nextId = "b".repeat(32);
   writeFileSync(join(root, "workbenches/workbench"), `#!/bin/sh
   echo 'private-diagnostic' >&2
   case "$*" in
   'dev/probe status') echo '{"ok":true,"data":{"stage":"IN_GAME","running":true,"run_id":"r","instance_id":"i","character":{"id":7,"hp":100},"map_id":42,"native_values_valid":true}}'; exit 0;;
-  'dev/probe script status') echo '{"ok":true,"data":{"run_id":"r","instance_id":"i","scripts":[{"id":"session","status":"running","control_released":false,"module_root":"/opt/beidou-pilot/bot","modules":[{"name":"lib.agent.manager"}]}]}}'; exit 0;;
+  'dev/probe script status')
+    if [ -f handoff ]; then
+      echo '{"ok":true,"data":{"run_id":"r","instance_id":"i","ready":true,"character_id":7,"command_session_id":"${receiver}","map_id":42,"scene_generation":9,"scripts":[{"id":"${receiver}","status":"completed","control_released":true,"module_root":"/opt/beidou-pilot/bot","modules":[{"name":"lib.agent.manager"}]}]}}'
+    else
+      echo '{"ok":true,"data":{"run_id":"r","instance_id":"i","scripts":[{"id":"session","status":"running","control_released":false,"module_root":"/opt/beidou-pilot/bot","modules":[{"name":"lib.agent.manager"}]}]}}'
+    fi; exit 0;;
 esac
 echo "$*" >> actions
 case "$*" in
@@ -216,6 +223,13 @@ case "$*" in
     echo '{"ok":true,"command":"open","data":{"ready":true,"stage":"IN_GAME"}}';;
   'dev/probe quick hunt') echo '{"ok":true,"data":{"status":"accepted","message":"private-result","request_id":"${requestId}"}}';;
   'dev/probe quick idle --if-request-id ${requestId}') echo '{"ok":true,"data":{"status":"idle","message":"已停止","target_request_id":"${requestId}"}}';;
+  'dev/probe quick move map 42')
+    echo 'BEIDOU_REQUEST_ID=${requestId}' >&2
+    i=0
+    while [ ! -f release-move ] && [ "$i" -lt 500 ]; do sleep 0.01; i=$((i+1)); done
+    echo '{"ok":false,"error":{"code":"superseded","message":"private-result"}}'; exit 1;;
+  'dev/probe quick move map 43') echo '{"ok":true,"data":{"status":"queued","message":"private-result","request_id":"${nextId}"}}';;
+  'dev/probe quick idle --if-request-id ${nextId}') echo '{"ok":true,"data":{"status":"queued","message":"private-result","target_request_id":"${nextId}","request_id":"${"c".repeat(32)}"}}';;
   *) exit 1;;
 esac
 `, { mode: 0o700 });
@@ -261,10 +275,34 @@ esac
     await t.waitFor(async () => assert.equal((await detail(id)).job.status, "cancelled"), { timeout: 5000 });
     assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { job: { status: "cancelled", canCancel: false } });
   }
+  const first = await (await submit(web(`workbenches/${role}/actions`, { action: "move", kind: "map", target: "42" }), context)).json();
+  try {
+    await t.waitFor(async () => assert.equal((await detail(first.job.id)).job.canCancel, true), { timeout: 5000 });
+    writeFileSync(join(root, "handoff"), "");
+    assert.partialDeepStrictEqual(await call("get_workbench_status", { role }), {
+      status: { bot: { canReceive: true, ready: false, reason: "command_handoff" }, targets: null },
+    });
+    const next = await call("submit_workbench_action", { role, request: { action: "move", kind: "map", target: "43" } });
+    assert.partialDeepStrictEqual(next, { ok: true, job: { action: "move", source: "agent" } });
+    assert.ok(typeof next === "object" && "job" in next && next.job && typeof next.job === "object" &&
+      "id" in next.job && typeof next.job.id === "string");
+    const id = next.job.id;
+    await t.waitFor(async () => assert.equal((await detail(id)).job.status, "deferred"), { timeout: 5000 });
+    assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { job: { status: "deferred", canCancel: true, requestId: nextId } });
+    assert.partialDeepStrictEqual(await call("cancel_workbench_job", { id: first.job.id }), { ok: false, error: { code: "not_cancellable" } });
+    assert.partialDeepStrictEqual(await agentSubmit("close"), { ok: false, error: { code: "job_conflict" } });
+    const stop = await (await cancelJob(web(`jobs/${id}/cancel`, {}), { params: Promise.resolve({ id }) })).json();
+    await t.waitFor(async () => assert.equal((await detail(stop.job.id)).job.status, "deferred"), { timeout: 5000 });
+    assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { job: { status: "deferred", canCancel: false } });
+  } finally {
+    writeFileSync(join(root, "release-move"), "");
+  }
+  await t.waitFor(async () => assert.equal((await detail(first.job.id)).job.status, "superseded"), { timeout: 5000 });
   const history = await call("list_workbench_jobs", { role });
   assert.deepEqual(history, await (await listJobs(web(`workbenches/${role}/jobs`), context)).json());
   assert.deepEqual(readFileSync(join(root, "actions"), "utf8").trim().split("\n"), [
     "dev/probe open", "dev/probe quick hunt", `dev/probe quick idle --if-request-id ${requestId}`,
     "dev/probe quick hunt", `dev/probe quick idle --if-request-id ${requestId}`,
+    "dev/probe quick move map 42", "dev/probe quick move map 43", `dev/probe quick idle --if-request-id ${nextId}`,
   ]);
 });

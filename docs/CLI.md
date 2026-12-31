@@ -45,8 +45,9 @@ pilot client idle dev/NAME
 - `status` 核对阶段、角色、频道、运行身份及 `bot/quick/targets`；`snapshot` 核对地图、位置和现场。`party` 查队伍；`quests` 只查已接任务、候选和完整性，不执行普通任务。四种视图取同名 JSON 字段。
 - `open/build/rebuild` 可传 `--ref REF`、`--skip-ci`；`open/rebuild` 另可传 `--reuse-image`。省略 ref 时 `open` 沿用角色配置，`build/rebuild` 默认 `main`。`close` 仅关闭指定客户端。底层行为见[启动、观察与关闭](#启动观察与关闭)。
 - 两种移动写法等价，选一种即可。`--json` 传单个 [Web 动作对象](../web/lib/contracts.ts)，支持上述生命周期、`bot`、`move`、`combat`、`hunt`、`idle`、`supply`、`revive` 和 `party-invite/party-leave/party-disband`。队伍动作带新鲜 `party.sceneGeneration`、`party.partyGeneration` 作为同名字段；邀请另传 `targetId`（同图 `players[].id`）。不传来源、凭据、原始 CLI 或点击指令。
-- 提交后保存 `job.id`，检查 `interrupt`，按编号 `get`；`list` 的 `jobs` 可按角色核对 `source=web/agent/director`、动作及进度。`queued/running/accepted` 不证明完成。`succeeded` 仍要核对游戏事实；`partial/failed/cancelled/unknown/superseded` 分别表示部分完成、失败、取消、未知、被替换。退出 0 表示调用成功，不保证作业成功。
-- 仅当 `canCancel=true` 时，才能按编号停止已有请求号且仍在执行的移动、战斗或狩猎。`cancel` 返回**独立的 idle 作业**，分别查新旧编号。新版客户端底层执行 `quick idle --if-request-id REQUEST_ID`（32 位小写十六进制请求号，区别于作业 ID），成功回执的 `data.target_request_id` 对应被停请求。旧版不支持或目标变化时，不能降级为无条件停止。`client idle` 用于明确要求结束工作台当前目标，保留主控与客户端。
+- 提交后保存 `job.id`，检查 `interrupt`，按编号 `get`；`list` 的 `jobs` 可按角色核对 `source=web/agent/director`、动作及进度。`queued/running` 是 Web 作业排队或运行，`deferred` 表示已投递给机器人但未确认执行，`accepted` 表示主控已受理，三者都不证明完成。按 `requestId` 对照角色现场，不要重发。`succeeded` 仍要核对游戏事实；`partial/failed/cancelled/unknown/superseded` 分别表示部分完成、失败、取消、未知、被替换。
+- `bot.canReceive` 表示已核实收件身份，`bot.ready` 表示主控已就绪。交接或短暂无图时可投递不依赖本图的指令。`bot` 动作默认有效期 300 秒（副本报名 10 秒）；`ttl=0` 不跨主控，交接或过场时请指定正数。
+- 仅当 `canCancel=true` 时，才能按编号停止已有请求号且仍排队或执行的移动、战斗或狩猎。`cancel` 返回**独立的 idle 作业**，分别查新旧编号。新版客户端底层执行 `quick idle --if-request-id REQUEST_ID`（32 位小写十六进制请求号，区别于作业 ID），成功回执的 `data.target_request_id` 对应被停请求。旧版不支持或目标变化时，不能降级为无条件停止。`client idle` 用于明确要求结束工作台当前目标，保留主控与客户端。
 - 参数错误退出 2，调用失败退出 1。写请求不自动重试；超时、中断、无有效回执或状态未知时先查 `pilot job list dev/NAME`、已知编号和现场，不重放、不改走宿主。Web 不可用时保留未知，恢复后再核对。
 
 ## 工作目录配置
@@ -607,7 +608,9 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 
 `pilot client status dev/NAME` 核对当前主控。返回 `unknown_script_running` 时，不向未知脚本投递指令或自动取消；先用 `script status` 核对归属，再按授权精确取消。主控异常退出后，`quick idle` 仅在本角色 `action_idle=true`、命令空闲或已结束、所有动作会话都已终止并释放控制且 `held_keys=[]` 时返回 `status=idle`、`manager_running=false`。旧状态文件不能证明当前待命，条件不全时按错误原因核对现场。
 
-新执行框架要求当前唯一活动机器人。镜像包内加载 `lib.agent.manager` 的会话是主控，即使它同时引用调度模块也只算一次。独立调度、移动和战斗会话不计为主控。快捷移动在提交前和写入邮箱前都要确认唯一主控及其会话 ID；没有主控、主控不唯一或有其他冲突脚本时不提交。快捷移动和战斗都等待管理器终态回执，Web 控制台使用同一组命令。
+**能收件不代表能执行。** 快捷指令须核实本角色唯一的主控或它的正常交接。镜像包内加载 `lib.agent.manager` 的会话是主控，独立调度、移动和战斗会话不计为主控。投递不抢占输入或交易；交接中的指令由本轮接替者处理，普通重启不继承。仅本图有效的目标还要核对地图和场景代次。
+
+等待期间仍可提交新目标。CLI、Web 和游戏指令同权，只保留最新有效目标。底层快捷命令返回 `status=queued` 和 `request_id` 时只表示已投递，不表示已停止、到达或完成补给。通过 `pilot` 提交时按 `job.id` 查询作业，再核对角色状态和实际结果，未确认时不要重复提交。
 
 `workbenches/workbench dev/NAME quick hunt [--mob-ids LIST] [--target-map-id ID] [--skill-id ID] [--area-skill-id ID] [--hp-floor 0.3] [--no-avoid-damage]` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。普通狩猎不主动拾取。Web「战斗 → 全图狩猎」与「狩猎」使用同一条命令。提交时自动核对实例、角色、地图和机器人会话。
 
@@ -624,7 +627,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - 移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
 - 用 `workbenches/workbench dev/NAME quick idle` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
 - `quick idle` 在投递前遇到过期的原生桥快照时，最多多等半秒读取新快照。仍须核实本次运行、角色与当前主控，不使用旧值，也不重发停令。持续过期时会报错，不能据此认为狩猎已停止。
-- `quick idle` 不退出客户端，也不启动新主控。没有活动主控且已确认当前角色待命和放键时，返回 `status=idle, manager_running=false`。若没有执行会话但观察器未确认待命，返回 `idle_not_confirmed`，`details.reason=no_active_session`。已有交接占用输入时会明确拒绝，不能据此认为旧目标已取消。
+- `quick idle` 不退出客户端，也不启动新主控。交接中可投递停止请求，等回执确认放键。没有活动主控或待接替的交接，且已确认当前角色待命和放键时，返回 `status=idle, manager_running=false`。若没有执行会话但观察器未确认待命，返回 `idle_not_confirmed`，`details.reason=no_active_session`。
 
 如果只需前往指定地图或同图参照物，可单独使用快捷移动：
 

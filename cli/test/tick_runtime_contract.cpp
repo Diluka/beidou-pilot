@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#include "../../beidou-ijl15/ezorsia/NativeChatReply.h"
 #include "../../beidou-ijl15/ezorsia/NativeCombatRewards.h"
 #include "../../beidou-ijl15/ezorsia/NativeMobHp.h"
 #include "../../beidou-ijl15/ezorsia/NativeRemoteAttackView.h"
@@ -2933,7 +2934,152 @@ void EventBus() {
     }
 }
 
+void ChatHandoff() {
+    using BeiDouBridge::NativeChatQueue::Channel;
+    using BeiDouBridge::NativeChatReply::Inbox;
+
+    class ChatBoundary final : public NativeBoundary {
+    public:
+        Inbox inbox;
+
+        Value PollChat() override { return inbox.Poll(); }
+
+        Value SentChat() override { return inbox.Sent(); }
+
+        void ReleaseChat() override { inbox.Release(); }
+    } native;
+
+    auto now = std::chrono::steady_clock::time_point{};
+    TickRuntime runtime(native, [&] { return now; });
+    Start(runtime, "reader", Source(R"lua(function main(c)
+        local batch = assert(c.chat.poll())
+        if c.tick.index == 1 then
+            assert(#batch == 0)
+            assert(c.game.player.move('right'))
+            assert(c.game.player.attack())
+        else
+            assert(c.tick.index == 2 and #batch == 1 and batch[1].id == 'zoning')
+            assert(#c.chat.poll() == 0)
+        end
+    end)lua"));
+    Start(runtime, "limited", Source("function main(c) return true end"), 20);
+    Step(native, runtime);
+    Check(!native.directions.empty() && native.desired.kind == ActionKind::Attack, "reader holds input before zoning");
+    native.state.inGame = native.state.ready = native.state.characterKnown = false;
+    native.state.transientScene = true;
+    now += std::chrono::milliseconds(20);
+    Step(native, runtime, true);
+    Check(native.directions.empty() && native.desired.kind == ActionKind::Stop, "zoning withdraws all held input");
+    StatusIs(runtime, "limited", "cancelled", "time_limit");
+    Check(native.inbox.Receive("whisper", "甲", "#跟随", 5, "zoning", 99) == Inbox::Delivery::Queued,
+          "the running reader must still receive during an empty frame");
+    native.Complete();
+    Step(native, runtime);
+    Step(native, runtime);
+    StatusIs(runtime, "reader", "running");
+    Check(TickField(runtime, "reader", "index").Number() == 1
+              && Field(runtime.CurrentStatus("reader"), "control_released").Boolean(),
+          "loading suspends Lua but not release acknowledgements");
+    native.state.transientScene = false;
+    native.state.inGame = native.state.ready = native.state.characterKnown = true;
+    ++native.state.sceneGeneration;
+    Step(native, runtime, true);
+    Step(native, runtime);
+    StatusIs(runtime, "reader", "running");
+    Check(TickField(runtime, "reader", "index").Number() == 2 && native.directions.empty()
+              && native.requests.size() == 1,
+          "the first stable frame receives once without replaying old actions");
+    native.state.inGame = native.state.ready = native.state.characterKnown = false;
+    Step(native, runtime);
+    StatusIs(runtime, "reader", "cancelled", "left_game");
+    Check(native.inbox.Receive("whisper", "甲", "#跟随", 5, "logout", 100) == Inbox::Delivery::Ignored,
+          "confirmed logout immediately closes reception");
+    native.state.inGame = native.state.ready = native.state.characterKnown = true;
+    const auto run = [&](const std::string& id, const std::string& body, const std::string& root = ".") {
+        std::string error;
+        const bool started = runtime.StartPackage(id, Source("function main(c) " + body + " end"), 0, root, error);
+        Check(started, "chat package " + id + ": " + error);
+        Drain(native, runtime, id, "completed", "script_returned");
+    };
+    const auto handoff = [&](const std::string& id) {
+        run(id, "assert(#c.chat.poll() == 0); return {done=true, chat_handoff=true}");
+        Check(!runtime.Running(), "keeping the inbox open must not keep the controller running");
+        Check(native.inbox.Receive("whisper", "队友", "#跟随", 5, "gap", 101) == Inbox::Delivery::Queued,
+              "native inbox must accept a whisper between controllers");
+    };
+    handoff("first");
+    run("probe", "assert(select(2,c.chat.sent()) == 'chat_busy'); return 'done'");
+    Start(runtime, "short", Source("function main(c) return true end"));
+    runtime.Cancel("short", "cancelled");
+    StatusIs(runtime, "short", "cancelled");
+    ++native.state.sceneGeneration;
+    native.state.transientScene = true;
+    native.state.inGame = native.state.ready = native.state.characterKnown = false;
+    Step(native, runtime, true);
+    Check(native.inbox.Receive("party", "队友", "在吗", 4, "plain", 102, 8) == Inbox::Delivery::Queued,
+          "a probe and map change must not interrupt reception");
+    native.state.transientScene = false;
+    native.state.inGame = native.state.ready = native.state.characterKnown = true;
+    native.inbox.RecordSent(Channel::Whisper, "队友", "旧回信", "old", 103, 0);
+    run("next", R"lua(
+        assert(select(2,c.chat.sent()) == 'chat_busy')
+        assert(select(2,c.chat.poll('first', 1)) == 'invalid_options')
+        local batch = assert(c.chat.poll('first'))
+        assert(#batch == 2 and batch[1].id == 'gap' and batch[1].text == '#跟随' and batch[1].created_ms == 101)
+        assert(batch[2].id == 'plain' and batch[2].party_generation == 8)
+        assert(#c.chat.sent() == 0 and #c.chat.poll('first') == 0)
+        return {done=true, chat_handoff=true}
+    )lua");
+    Check(native.inbox.Receive("party", "甲", "#停止", 5, "second", 104) == Inbox::Delivery::Queued,
+          "the successor may hand off again");
+    run("stale", "assert(#c.chat.poll('first') == 0); return 'done'");
+    run("late", "assert(#c.chat.poll('next') == 0); return 'done'");
+    handoff("ordinary");
+    run("fresh", "assert(#c.chat.poll(nil) == 0); return 'done'");
+    handoff("ordinary-no-arg");
+    run("no-arg", "assert(#c.chat.poll() == 0); return 'done'");
+    handoff("other-root");
+    run("unrelated", "assert(#c.chat.poll('other-root') == 0); return 'done'", "another");
+    handoff("other-actor");
+    ++native.state.character.id;
+    Step(native, runtime);
+    --native.state.character.id;
+    run("switched", "assert(#c.chat.poll('other-actor') == 0); return 'done'");
+    handoff("other-instance");
+    native.state.instanceId = "another";
+    run("replaced", "assert(#c.chat.poll('other-instance') == 0); return 'done'");
+    handoff("stop");
+    runtime.CancelControls("stopped");
+    Check(native.inbox.Receive("whisper", "甲", "#停止", 5, "after", 105) == Inbox::Delivery::Ignored,
+          "stopping in the gap ends native reception");
+    run("stopped", "assert(#c.chat.poll('stop') == 0); return 'done'");
+    handoff("cancel");
+    runtime.Cancel("cancel", "cancelled");
+    run("cancelled", "assert(#c.chat.poll('cancel') == 0); return 'done'");
+    handoff("logout");
+    native.state.inGame = native.state.ready = native.state.characterKnown = false;
+    Step(native, runtime);
+    native.state.inGame = native.state.ready = native.state.characterKnown = true;
+    run("reconnected", "assert(#c.chat.poll('logout') == 0); return 'done'");
+    run("not-boolean", "assert(c.chat.poll()); return {done=true,chat_handoff='true'}");
+    Check(native.inbox.Receive("whisper", "甲", "#停止", 5, "after", 106) == Inbox::Delivery::Ignored,
+          "only a boolean true may keep the inbox open");
+    std::string error;
+    const auto failed = Source(R"lua(function main(c)
+        if c.tick.index == 1 then assert(c.chat.poll()); return {chat_handoff=true} end
+        error('failed before handoff')
+    end)lua");
+    Check(runtime.StartPackage("broken", failed, 0, ".", error), "start failing controller");
+    Step(native, runtime);
+    Check(native.inbox.Receive("whisper", "甲", "#停止", 5, "unread", 107) == Inbox::Delivery::Queued,
+          "running reader must receive messages");
+    Drain(native, runtime, "broken", "cancelled", "script_error");
+    run("after-error", "assert(#c.chat.poll('broken') == 0); return 'done'");
+}
+
 void ChatSessions() {
+    ChatHandoff();
+
     class ChatBoundary final : public NativeBoundary {
     public:
         Value inbox = Value::Array();

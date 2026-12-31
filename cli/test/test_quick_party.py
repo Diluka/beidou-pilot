@@ -26,7 +26,7 @@ class QuickPartyTests(unittest.TestCase):
             root=Path(tmp.name),
             name="beidou",
             instance="default",
-            runtime=SimpleNamespace(character_id=7),
+            runtime=SimpleNamespace(character_id=7, run_id="run"),
             paths=SimpleNamespace(bridge=self.request.parent),
         )
         self.request.parent.mkdir(parents=True)
