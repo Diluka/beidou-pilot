@@ -311,7 +311,7 @@ struct MockClient final : TickAdapter {
         lua_pop(lua, 1);
         for (const char* name :
              {"world", "character", "scene", "inventory", "terrain", "dialog", "shop", "ui", "hotkeys", "interaction",
-              "notifications", "quests", "remote_attacks", "chat", "combat_rewards"}) {
+              "notifications", "quests", "remote_attacks", "local_attacks", "chat", "combat_rewards"}) {
             lua_getfield(lua, 1, name);
             auto data = Read(lua, -1);
             lua_pop(lua, 1);

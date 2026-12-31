@@ -218,6 +218,7 @@ end
 | `game.scene` | `players/monsters/npcs/projectiles/drops` 的实体列表按本端支持范围提供，各行共享可移动物体的位置与向量契约；怪物项可带 `controlled`（本端是否持有该怪物控制权）：GUI 端保持未知；集合或字段不可读保留未知，不把不支持的集合写成空列表；完整性按本端实际能力声明 |
 | `game.scene.party_events` | 本端在当前场景收到的组队任务通关特效 `clear`（布尔）、错误特效累计次数 `wrong` 和最近 32 条拾取广播 `pickups`。每条含 `seq`、`object_id`、`character_id`、`pet`；序号从 1 开始，换场景时与特效一起重置。没有收到不代表未发生；未安装接收回调时字段缺失。不能由物品消失推断拾取者、数量或入包成功。 |
 | `game.remote_attacks` | 本端被动收到的其他角色出手广播，按需读取当前场景最近 128 条。只说明本端观察到出手展示，不能据此确定施放位置、命中、伤害或击杀。 |
+| `game.local_attacks` | 本人近战、远程和魔法出手，按需读取当前场景最近 32 条，含实际选中对象和各段显示伤害。不会把按键意图或其他玩家的攻击计入。 |
 | `game.inventory.items[]` | 消费栏 200～202 类、其他栏 400～402 类的堆叠行可带 `drop_ref`。它标识当前物品栈，不保证可丢。见[丢出物品](#丢出物品) |
 | `game.inventory.cash_body` | 本角色当前现金穿戴槽 -101 至 -111，仅提供部位号字符串 `"1"` 至 `"11"` 对应的物品编号，不含属性或操作引用。空表表示这些槽没有现金穿戴；缺失或 `nil` 表示读数未知。 |
 | `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域。普通装备的 `equipment` 含 opaque `object_ref`、`body_slots`、实际实例 RUC/CUC、四维、HP/MP、攻魔、防御、命中/回避/hands/速度/跳跃、静态武器 `attack_speed`、十进制字符串 `expiration`、`instance_fingerprint`，以及 `requirements_known` 和静态 IMG `requirements={level,job,strength,dexterity,intelligence,luck,pop}`；未知要求或武器攻速不补零为已知。任务动态性仍遵循本端来源声明 |
@@ -225,6 +226,8 @@ end
 | `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致。没有通用窗口操作或 `player.interact` 入口；废都指定 NPC 的交谈、答复和不限地图的 `close` 见[指定 NPC 对话](#指定-npc-对话) |
 
 `game.remote_attacks.status="ok"` 时提供 `map_id/scene_generation/first_seq/last_seq/events`。`events` 按 `seq` 递增，每项只含序号 `seq`、本端收到至采样的毫秒数 `age_ms`、角色 ID `character_id`（未知为 `nil`）和整条广播是否解析成功 `parsed`。解析失败也占序号。领域缺失或状态非 `ok` 表示未知，不能当作空窗口。
+
+`game.local_attacks.status="ok"` 时提供 `map_id/scene_generation/character_id/observed_at_ms/first_seq/last_seq/events`。`observed_at_ms` 和事件 `at_ms` 为 Unix 毫秒。每项还含 `seq`、`parsed`、可读时的 `skill_id`（0 为普攻）以及最近一帧的 `x/y` 站位参考。`parsed=true` 时 `targets` 是本次选中的怪物列表，每项含 `object_id` 和 `hits` 数组：正整数为各段本机显示伤害，0 表示该段显示 MISS，-1 为未知。空目标数组表示已观察到无目标出手；`parsed=false` 的特殊技能或不完整数据没有 `targets`，不能当作打空。只含本人客户端实际提交的普通攻击路径，不包括召唤物、持续掉血或服务端修正，不证明实际扣血或击杀。两个窗口各自独立去重。
 
 空窗口满足 `first_seq=last_seq+1`，初始为 `1/0`。换场景清空事件但序号延续。脚本应按实例、地图和场景代次重建游标；同场景只消费上次 `last_seq` 之后的事件。如果 `first_seq` 大于上次 `last_seq+1`，说明漏读了事件，不能把该时段当作完整样本。首次读取没有此前的覆盖保证。
 

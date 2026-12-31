@@ -31,6 +31,7 @@
 #include "NativeHuntTrajectory.h"
 #include "NativeWeaponAttackProfile.h"
 #include "NativeCombatRewards.h"
+#include "NativeLocalAttacks.h"
 #include "NativeRemoteAttacks.h"
 #include "NativeRemoteAttackView.h"
 #include "NativeDeath.h"
@@ -110,6 +111,8 @@ struct CombatRewardWindow {
 };
 
 thread_local CombatRewardWindow combatRewards;
+thread_local BeiDouBridge::NativeLocalAttacks::Window localAttacks;
+std::uint64_t UnixMilliseconds();
 thread_local BeiDouBridge::NativeRemoteAttacks::Window remoteAttacks;
 thread_local BeiDouBridge::NativePartyEvents::State partyEvents;
 std::string directory;
@@ -271,6 +274,38 @@ public:
 
     MapleControl::Observation ObserveDomain(const std::string& domain) const override {
         if (domain == "terrain") return BeiDouBridge::ObserveSceneTerrain(previousState, sceneDataRoot);
+        if (domain == "local_attacks") {
+            using MapleControl::Value;
+            if (!BeiDouBridge::NativeLocalAttacks::Installed()) return {"unsupported", {}, "local_attacks_unavailable"};
+            if (!localAttacks.Ready()) return {"unavailable", {}, "local_attack_scene_unavailable"};
+            auto events = Value::Array();
+            for (const auto& row : localAttacks.Entries()) {
+                auto event = Value::Object({{"seq", row.sequence},
+                                            {"at_ms", row.atMs},
+                                            {"parsed", row.attack.parsed},
+                                            {"x", row.x},
+                                            {"y", row.y}});
+                if (row.attack.skill >= 0) event["skill_id"] = row.attack.skill;
+                if (row.attack.parsed) {
+                    auto targets = Value::Array();
+                    for (const auto& target : row.attack.targets) {
+                        auto hits = Value::Array();
+                        for (auto hit : target.hits) hits.Add(hit);
+                        targets.Add(Value::Object({{"object_id", target.object}, {"hits", std::move(hits)}}));
+                    }
+                    event["targets"] = std::move(targets);
+                }
+                events.Add(std::move(event));
+            }
+            auto data = Value::Object({{"map_id", previousState.mapId},
+                                       {"scene_generation", previousState.sceneGeneration},
+                                       {"character_id", previousState.character.id},
+                                       {"observed_at_ms", UnixMilliseconds()},
+                                       {"first_seq", localAttacks.First()},
+                                       {"last_seq", localAttacks.Last()}});
+            data["events"] = std::move(events);
+            return {"ok", std::move(data)};
+        }
         if (domain == "remote_attacks")
             return BeiDouBridge::NativeRemoteAttacks::TickView(
                 remoteAttacks, previousState, BeiDouBridge::NativeRemoteAttacks::ReceiveHookInstalled());
@@ -4185,6 +4220,7 @@ void Tick() {
     if (changed || !ready || !previousState.characterKnown) combatRewards = {};
     combatRewards.ready = ready && previousState.characterKnown;
     const auto activeScene = ready && previousState.characterKnown && previousState.mapKnown ? sceneGeneration : 0;
+    localAttacks.Bind(activeScene);
     remoteAttacks.Bind(activeScene);
     partyEvents.Bind(activeScene);
     if (ready && previousState.characterKnown && previousState.character.known[6]
@@ -4419,6 +4455,11 @@ bool PacketSceneMatches() {
 
 void BeiDouBridge::NativePartyEvents::OnPacket(const unsigned char* data, std::size_t size) {
     partyEvents.Observe(data, size, PacketSceneMatches);
+}
+
+void BeiDouBridge::NativeLocalAttacks::Observe(const unsigned char* data, std::size_t size) {
+    if (localAttacks.Ready() && PacketSceneMatches())
+        localAttacks.Record(Parse(data, size), UnixMilliseconds(), previousState.x, previousState.y);
 }
 
 void BeiDouBridge::NativeRemoteAttacks::OnPacket(const unsigned char* data, std::size_t size) {

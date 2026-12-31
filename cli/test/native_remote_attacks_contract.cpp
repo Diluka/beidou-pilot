@@ -1,11 +1,68 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "NativeRemoteAttacks.h"
+#include "NativeLocalAttacks.h"
 
 #include <cassert>
 
 using namespace BeiDouBridge::NativeRemoteAttacks;
 
+static void LocalAttacks() {
+    namespace local = BeiDouBridge::NativeLocalAttacks;
+    // An actual attack without a target is distinct from one target displaying MISS.
+    unsigned char empty[] = {0x2c, 0, 0,    1,    0x91, 0xa1, 0x12, 0,    0xa5, 0x57, 0x62, 0xfc, 0xe2, 0x75, 0x99,
+                             0x10, 0, 0x47, 0x80, 1,    4,    1,    0xc6, 0xcc, 2,    0xdd, 0xff, 0x5f, 0};
+    auto blank = local::Parse(empty, sizeof(empty));
+    assert(blank.parsed && blank.targets.empty());
+    assert(!local::Parse(empty, 8).parsed);
+    assert(!local::IsAttack(empty, 1));
+    empty[0] = 0xba;
+    assert(!local::IsAttack(empty, sizeof(empty)));
+
+    // Two targets and two lines per target. Header and target metadata are not damage.
+    std::vector<unsigned char> magic(25 + 2 * 30, 0);
+    magic[0] = 0x2e;
+    magic[3] = 0x22;
+    magic[4] = 0x6d;
+    magic[5] = 0x88;
+    magic[6] = 0x1e;
+    magic[25] = 9;
+    magic[43] = 250;
+    magic[55] = 10;
+    magic[73] = 22;
+    magic[74] = 1;
+    magic[80] = 0x80;
+    auto multi = local::Parse(magic.data(), magic.size());
+    assert(multi.parsed && multi.skill == 2001005 && multi.targets.size() == 2);
+    assert(multi.targets[0].object == 9 && multi.targets[0].hits[0] == 250 && multi.targets[0].hits[1] == 0);
+    assert(multi.targets[1].object == 10 && multi.targets[1].hits[0] == 278 && multi.targets[1].hits[1] == -1);
+    for (std::size_t i = 0; i < magic.size(); ++i) assert(!local::Parse(magic.data(), i).parsed);
+
+    std::vector<unsigned char> ranged(30 + 26, 0);
+    ranged[0] = 0x2d;
+    ranged[3] = 0x11;
+    ranged[30] = 8;
+    auto miss = local::Parse(ranged.data(), ranged.size());
+    assert(miss.parsed && miss.skill == 0 && miss.targets[0].hits[0] == 0);
+    ranged[4] = 0x3e;
+    ranged[5] = 0x41;
+    ranged[6] = 0x40;
+    auto special = local::Parse(ranged.data(), ranged.size());
+    assert(!special.parsed && special.skill == 4211006 && special.targets.empty());
+
+    local::Window w;
+    w.Bind(1);
+    for (int i = 0; i < 32; ++i) w.Record(multi, 100 + i, 1, 2);
+    w.Record(special, 141, 1, 2);
+    assert(w.First() == 2 && w.Last() == 33 && !w.Entries().back().attack.parsed);
+    w.Bind(2);
+    assert(w.First() == 34 && w.Entries().empty());
+    w.Bind(0);
+    w.Record(blank, 200, 1, 2);
+    assert(!w.Ready() && w.Entries().empty());
+}
+
 int main() {
+    LocalAttacks();
     // Ordinary melee, two display hits on one monster, no skill ID on the wire.
     const unsigned char melee[] = {0xBA, 0x00, 0x34, 0x12, 0x00, 0x00, 0x12, 0x5B, 0, 7, 1,    0x31, 6, 0x0A, 0, 0,
                                    0,    0,    0x78, 0x56, 0x34, 0x12, 0,    0x64, 0, 0, 0x80, 0,    0, 0,    0};
