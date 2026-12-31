@@ -323,12 +323,15 @@ local function choose(ctx, f, q, result)
     local best = result.best
     if result.pickup then return result.pickup, "取券" end
     if not best then return nil, "等待" end
-    local near, assist, gain = {}, nil, 0
+    local near, assist, gain, first_jump = {}, nil, 0, -math.huge
     for k = 1, #floors do
         local cost = result.choices[k]
         if cost then
             local extra = cost - result.choices[best]
-            if extra < TRANSFER then near[#near + 1] = k end
+            if extra < TRANSFER then
+                near[#near + 1] = k
+                first_jump = math.max(first_jump, floors[floors[k].via or k].jump)
+            end
             -- 剩余时间是可节省时间的上限，不能拿它折抵危险或无效路线。
             local left = result.help[k]
             if left and left - extra > gain then assist, gain = k, left - extra end
@@ -337,8 +340,8 @@ local function choose(ctx, f, q, result)
     if assist then return assist, "支援" end
     if #near < 2 then return best, "接战" end
     local c = ctx.game.character
-    -- 刚领完题的两人可能与先行者相差整段绳路。只和同一出发窗口的队友错位；
-    -- 已在候选台附近的队友只计占用，不根据坐标断言对方打了哪只怪。
+    -- 同绳不等于同批。向上爬过最早的候选入口后，已无法顺路选齐本批路线。
+    -- 落到候选台的人只计占用，不根据坐标断言对方打了哪只怪。
     local members, occupied = {c.id}, {}
     for _, id in ipairs(q.members) do
         local peer = id ~= c.id and q.players[id]
@@ -346,10 +349,19 @@ local function choose(ctx, f, q, result)
             local k = M.platform(peer)
             if k then
                 occupied[k] = (occupied[k] or 0) + 1
-            elseif math.abs(peer.x - ROPE_X) <= AXIS_MARGIN and math.abs(peer.y - c.y) <= TRANSFER * CLIMB_SPEED then
+            elseif math.abs(peer.x - ROPE_X) <= AXIS_MARGIN and math.abs(peer.y - c.y) <= TRANSFER * CLIMB_SPEED
+                and (peer.y < first_jump) == (c.y < first_jump) then
                 members[#members + 1] = id
             end
         end
+    end
+    -- 看见的人多于同档落点时，先给仍需收集的同伴分路。助攻者可能早已选路、又回到绳上。
+    if #members > #near and q.phase == "collect" then
+        local collecting = {}
+        for _, id in ipairs(members) do
+            if id ~= q.leader and not q.ready[id] and not q.gathered[id] then collecting[#collecting + 1] = id end
+        end
+        if #collecting >= 2 then members = collecting end
     end
     local least, choices = math.huge, {}
     for _, k in ipairs(near) do

@@ -38,6 +38,14 @@ local function climb(id, far, shortage, damage, earlier)
                 -- 实机队长已在右台，另两人刚从同一段中绳上来，不能都把左台当作唯一空位。
                 leader.x, leader.y = -288, -342
                 peer.y = id == 51 and -189 or -183
+            elseif earlier == "climbing" then
+                -- 原版三人都在中绳，但先出发的人已爬过两条路线中较低的离绳点，仍在两秒范围内。
+                leader.y = -349
+                peer.y = id == 51 and -187 or -148
+            elseif earlier == "regroup" then
+                -- 队长刚回绳，三人临近同一入口但只有两条同档去路，收集者优先互相错开。
+                leader.y = -217
+                peer.y = -183
             elseif earlier == "crowded" then
                 leader.x, leader.y = -288, -342
                 peer.x, peer.y = -349, -350
@@ -89,6 +97,11 @@ local one = climb(51)
 local two = climb(53)
 assert(one == "left" and two == "right" or one == "right" and two == "left", "同档路线未分散")
 assert(climb(51, false, nil, nil, "ahead") ~= climb(53, false, nil, nil, "ahead"), "先行者不能挤掉同批成员")
+assert(
+    climb(51, false, nil, nil, "climbing") ~= climb(53, false, nil, nil, "climbing"),
+    "已经爬过共同入口的先行者不能占掉同批成员的分路位次"
+)
+assert(climb(51, false, nil, nil, "regroup") ~= climb(53, false, nil, nil, "regroup"), "同批收集者优先错开")
 assert(climb(51, false, nil, nil, "landed") == "right", "左台已有队友落脚，优先去空闲的同档台")
 assert(
     climb(51, false, nil, nil, "occupied") ~= climb(53, false, nil, nil, "occupied"),
