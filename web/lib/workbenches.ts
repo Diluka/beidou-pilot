@@ -56,9 +56,16 @@ export async function workbenchStatus(role: WorkbenchRole) {
       scriptPayload && typeof scriptPayload === "object" && scriptPayload !== null ? scriptPayload as Record<string, unknown> : null;
     if (scriptsResult.code === 0 && scriptData &&
         (Array.isArray(scriptData.scripts) || (scriptData.script && typeof scriptData.script === "object"))) {
-      const sameInstance = scriptData.instance_id === statusData.instance_id && scriptData.run_id === statusData.run_id;
+      // 过场时 status 不提供 instance_id；仅绑定角色已核对的同一轮 script status 可以补足它。
+      const instanceId = statusData.stage !== "IN_GAME" && statusData.instance_id == null && scriptData.command_session_id
+        ? scriptData.instance_id : statusData.instance_id;
+      const sameInstance = scriptData.instance_id === instanceId && scriptData.run_id === statusData.run_id;
       readinessPayload = sameInstance
-        ? { ...(payload as Record<string, unknown>), data: { ...statusData, scripts: scriptData.scripts, ...(scriptData.script ? { script: scriptData.script } : {}) } }
+        ? { ...(payload as Record<string, unknown>), data: { ...statusData, instance_id: instanceId,
+          scripts: scriptData.scripts, script: scriptData.script,
+          ...("command_session_id" in scriptData && { command_session_id: scriptData.command_session_id,
+            character_id: scriptData.character_id, command_ready: scriptData.ready, command_map_id: scriptData.map_id,
+            scene_generation: scriptData.scene_generation }) } }
         : { ok: false, error: { code: "session_mismatch" } };
     }
   }
@@ -66,8 +73,8 @@ export async function workbenchStatus(role: WorkbenchRole) {
     result.code === 0 ? botReadinessFromPayload(role, readinessPayload) : Promise.resolve({ ready: false, reason: "workbench_status_failed" } as BotReadiness),
     moveTargets(role),
   ]);
-  const quick = quickContext(payload);
-  const readiness = nativeSampleStale(payload, bot) ? { ready: false, reason: "stale_bridge_state" } : bot;
+  const readiness: BotReadiness = nativeSampleStale(payload, bot) ? { ready: false, reason: "stale_bridge_state" } : bot;
+  const quick = quickContext(readiness.receiver ? readinessPayload : payload, readiness.receiver);
   // targets 只来自工作台缓存；不能在缺少本次入图身份或机器人心跳时把旧进度当成当前任务。
   const current = readiness.ready && quick && targets && targets.mapId === quick.mapId &&
     (targets.characterId === quick.characterId || (targets.characterId === undefined && !targets.huntSupported));
@@ -116,7 +123,7 @@ export async function listQuests(role: WorkbenchRole) {
   return parseQuestChoices(output.data);
 }
 
-export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetRequestId?: string): { label: string; steps: ProcessStep[] } {
+export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetRequestId?: string, bot?: BotReadiness): { label: string; steps: ProcessStep[] } {
   const workbench = workbenchProgram();
   if (request.action === "open" || request.action === "build" || request.action === "rebuild") {
     const args = [role.id, request.action];
@@ -143,8 +150,10 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetR
       steps: [{ program: "internal bot mailbox", arguments: [], display: `bot mailbox ${request.kind}`, timeoutMs: 10_000,
         run: async () => {
           try {
-            const receipt = await sendBotCommand(role, request.kind as BotMailboxKind, request.target, request.ttl);
-            return { code: receipt.receipt === "done" ? 0 : 1, stdout: JSON.stringify(receipt), stderr: "" };
+            if (!bot?.receiver) throw new Error("无法确认机器人收件会话，命令未发布。");
+            const receipt = await sendBotCommand(role, request.kind as BotMailboxKind, request.target, request.ttl,
+              bot.receiver, bot.ready === true);
+            return { code: receipt.receipt === "rejected" ? 1 : 0, stdout: JSON.stringify(receipt), stderr: "" };
           } catch (error) {
             return { code: 1, stdout: "", stderr: error instanceof Error ? error.message : "机器人命令未完成。" };
           }
@@ -174,7 +183,8 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetR
   }
   if (request.action === "hunt") {
     const args = [role.id, "quick", "hunt"];
-    if (request.mobIds) args.push("--mob-ids", request.mobIds, "--target-map-id", String(request.mapId));
+    if (request.mobIds) args.push("--mob-ids", request.mobIds);
+    if (request.mapId !== undefined) args.push("--target-map-id", String(request.mapId));
     if (request.skillId !== undefined) args.push("--skill-id", String(request.skillId));
     if (request.areaSkillId !== undefined) args.push("--area-skill-id", String(request.areaSkillId));
     if (request.hpFloor !== undefined) args.push("--hp-floor", String(request.hpFloor));

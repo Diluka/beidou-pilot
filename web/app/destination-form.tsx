@@ -13,8 +13,9 @@ const destinations: { kind: Extract<MoveKind, "map" | "npc" | "point">; label: s
 type Catalog = { state: "idle" | "loading" | "error" } | { state: "ready"; maps: MapOption[] };
 const resultLimit = 50;
 
-export default function DestinationForm({ disabled, run }: {
+export default function DestinationForm({ disabled, mapOnly, run }: {
   disabled: boolean;
+  mapOnly?: boolean;
   run: (kind: MoveKind, target: string) => void;
 }) {
   const [destination, setDestination] = useState(destinations[0]);
@@ -28,7 +29,7 @@ export default function DestinationForm({ disabled, run }: {
   const mapMode = destination.kind === "map";
   const query = target.trim();
   const destinationId = selection ? String(selection.id) : query;
-  const valid = !composing && (mapMode ? /^[0-9]{1,9}$/.test(destinationId) && Number(destinationId) > 0 : !!query);
+  const valid = !composing && (mapMode ? /^[0-9]{1,9}$/.test(destinationId) && Number(destinationId) > 0 : !mapOnly && !!query);
   const show = mapMode && expanded && !!query && !disabled && !composing;
   const matches = useMemo(() => mapMode && !composing && catalog.state === "ready" ? filterMaps(catalog.maps, query) : [],
     [mapMode, composing, catalog, query]);
@@ -80,7 +81,7 @@ export default function DestinationForm({ disabled, run }: {
           setComposing(false);
         }
       }}>
-        {destinations.map(({ kind, label }) => <option key={kind} value={kind}>{label}</option>)}
+        {destinations.map(({ kind, label }) => <option key={kind} value={kind} disabled={mapOnly && kind !== "map"}>{label}</option>)}
       </select>
       <input aria-label="移动目的地" placeholder={destination.placeholder} value={target} disabled={disabled}
         maxLength={64} autoComplete="off" spellCheck={false}

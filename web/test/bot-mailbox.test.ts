@@ -37,11 +37,19 @@ test("内部邮箱读取带换行的完成和拒绝回执", async t => {
   mkdirSync(path.join(queue, "done"), { recursive: true });
   mkdirSync(path.join(queue, "rejected"), { recursive: true });
 
-  const completed = sendBotCommand(role, "follow", "owner", 10);
+  const receiver = { sessionId: "f".repeat(32), characterId: 7 };
+  const completed = sendBotCommand(role, "follow", "owner", 10, receiver, true);
   await publishReceipt(queue, "done", "ok\n");
   assert.equal((await completed).content, "ok");
 
-  const rejected = sendBotCommand(role, "follow", "owner", 10);
+  const rejected = sendBotCommand(role, "follow", "owner", 10, receiver, true);
   await publishReceipt(queue, "rejected", "rejected=superseded\n");
   assert.equal((await rejected).content, "rejected=superseded");
+  await assert.rejects(sendBotCommand(role, "hunt", undefined, 300, receiver, false), /当前地图/);
+  const queued = await sendBotCommand(role, "hunt", undefined, 300,
+    { ...receiver, scene: { mapId: 42, generation: 3 } }, false);
+  assert.equal(queued.status, "queued");
+  const content = readFileSync(path.join(queue, "slot1.cmd"), "utf8");
+  assert.ok(content.includes(`id=${queued.request_id}\nkind=hunt\nttl=300\n`));
+  assert.ok(content.includes(`session_id=${receiver.sessionId}\ncharacter_id=7\nmap_id=42\nscene_generation=3\n`));
 });

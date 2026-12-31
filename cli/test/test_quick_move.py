@@ -22,8 +22,13 @@ class QuickMoveTests(unittest.TestCase):
         (self.queue / "done").mkdir(parents=True)
         (self.queue / "rejected").mkdir()
         self.backend = SimpleNamespace(root=Path(self.tmp.name), name="beidou", instance="default")
-        self.agent_state = {"scripts": [{"status": "running", "id": "session", "module_root": "Z:\\opt\\beidou-pilot\\bot",
-                                          "modules": [{"name": "lib.agent.manager"}]}]}
+        self.backend.runtime = SimpleNamespace(run_id="run", character_id=7)
+        self.agent_state = {
+            "instance_id": "instance", "run_id": "run", "scene_generation": 3,
+            "character": {"id": 7}, "map_id": 100, "ready": True,
+            "scripts": [{"status": "running", "id": "session", "module_root": "Z:\\opt\\beidou-pilot\\bot",
+                         "modules": [{"name": "lib.agent.manager"}]}],
+        }
         self.observed = {"instance_id": "instance", "native_values_valid": True, "character": {"id": 7},
                          "map_id": 100, "map_checksum_valid": True}
 
@@ -31,8 +36,76 @@ class QuickMoveTests(unittest.TestCase):
         observed = observed or self.observed
         return state, observed, {"id": char_id, "action_idle": True}
 
+    def test_handoff_queues_npc_and_targeted_stop_without_input_control(self):
+        self.backend.read = lambda _: self.observed
+        (self.queue.parent / "targets.json").write_text(
+            '{"map_id":100,"scene_generation":3,"npcs":[{"name":"拉克里斯"}]}'
+        )
+        manager = self.agent_state["scripts"][0]
+        manager.update(status="completed", reason="script_returned", control_released=True,
+                       return_reason="agent_handoff", return_value={"done": True, "character_id": 7,
+                                                                     "command_handoff": True})
+        with (
+            patch("beidou_pilot.cli.control", side_effect=AssertionError("收件不能争抢输入")),
+            patch("beidou_pilot.quick_mailbox.BridgeClient.snapshot", return_value=self.agent_state),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            move = quick_move(self.backend, "npc", "拉克里斯")
+            stop = quick_idle(self.backend, if_request_id=move["request_id"])
+        self.assertEqual(stderr.getvalue(), f"BEIDOU_REQUEST_ID={move['request_id']}\n")
+        self.assertEqual(stop["target_request_id"], move["request_id"])
+        for index, reply in enumerate((move, stop), 1):
+            self.assertEqual(reply["status"], "queued")
+            fields = dict(line.split("=", 1) for line in (self.queue / f"slot{index}.cmd").read_text().splitlines())
+            self.assertEqual(fields["id"], reply["request_id"])
+            self.assertEqual((fields["session_id"], fields["character_id"]), ("session", "7"))
+            if index == 1:
+                self.assertEqual((fields["map_id"], fields["scene_generation"]), ("100", "3"))
+            else:
+                self.assertEqual((fields["kind"], fields["if_request_id"]), ("stop", move["request_id"]))
+                self.assertNotIn("scene_generation", fields)
+
+    def test_map_transition_allows_only_stop_and_map_destination(self):
+        state = dict(self.agent_state, ready=False, map_id=None, position=None)
+        with (
+            patch("beidou_pilot.cli.control", side_effect=AssertionError("不能争抢动作锁")),
+            patch("beidou_pilot.quick_mailbox.BridgeClient.snapshot", return_value=state),
+        ):
+            self.assertEqual(quick_idle(self.backend)["status"], "queued")
+            self.assertEqual(quick_move(self.backend, "map", "100000000")["status"], "queued")
+            for kind in ("platform", "npc", "player", "portal"):
+                with self.subTest(kind=kind), self.assertRaises(ClientError):
+                    quick_move(self.backend, kind, "1")
+        command = (self.queue / "slot2.cmd").read_text()
+        self.assertIn("target=100000000\n", command)
+        self.assertNotIn("scene_generation", command)
+        self.assertNotIn("map_id", command)
+        self.assertEqual(len(list(self.queue.glob("*.cmd"))), 2)
+
+    def test_transition_between_samples_keeps_identity_checks(self):
+        observed = dict(self.observed, map_id=None, native_values_valid=False, map_checksum_valid=False)
+        self.backend.read = lambda _: observed
+        with patch("beidou_pilot.quick_mailbox.BridgeClient.snapshot", return_value=self.agent_state):
+            self.assertEqual(quick_idle(self.backend)["status"], "queued")
+            observed["character"] = {"id": 8}
+            with self.assertRaises(ClientError) as error:
+                quick_idle(self.backend)
+            self.assertEqual(error.exception.code, "character_changed")
+        self.assertEqual(len(list(self.queue.glob("*.cmd"))), 1)
+
+    def test_no_manager_cannot_confirm_idle_without_ready(self):
+        state = dict(self.agent_state, ready=False, map_id=None, held_keys=[], scripts=[],
+                     command={"status": "idle"}, character={"id": 7, "action_idle": True})
+        with (
+            patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()) as lock,
+            patch("beidou_pilot.quick_mailbox.BridgeClient.snapshot", return_value=state),
+            self.assertRaises(ClientError),
+        ):
+            quick_idle(self.backend)
+        lock.assert_called_once()
+        self.assertFalse(list(self.queue.glob("*.cmd")))
+
     def test_idle_waits_for_fresh_identity_before_single_stop(self):
-        self.backend.runtime = SimpleNamespace(run_id="run", character_id=7)
         self.backend.read = lambda _: self.observed
         stale = ClientError("stale_bridge_state", "长帧", {"age_seconds": 1.1255})
         state = dict(self.agent_state, instance_id="instance", run_id="run", ready=True, character={"id": 7})
@@ -59,7 +132,6 @@ class QuickMoveTests(unittest.TestCase):
             self.assertEqual(sent.call_count, 2)
 
     def test_idle_cannot_follow_replacement_or_wait_forever(self):
-        self.backend.runtime = SimpleNamespace(run_id="run", character_id=7)
         self.backend.read = lambda _: self.observed
         stale = ClientError("stale_bridge_state", "长帧", {"age_seconds": 1.15})
         state = dict(self.agent_state, instance_id="instance", run_id="run", ready=True, character={"id": 7})
@@ -69,7 +141,7 @@ class QuickMoveTests(unittest.TestCase):
             ([stale, dict(state, run_id="next")], "bridge_identity_changed", [0, 0]),
             ([stale, dict(state, instance_id="other")], "bridge_identity_changed", [0, 0]),
             ([stale, dict(state, character={"id": 8})], "character_changed", [0, 0]),
-            ([stale, dict(state, ready=False)], "character_unavailable", [0, 0]),
+            ([stale, dict(state, ready=False, character=None)], "character_unavailable", [0, 0]),
             ([stale, dict(state, scripts=[], held_keys=[39], character={"id": 7, "action_idle": True})],
              "idle_not_confirmed", [0, 0]),
         ):
@@ -105,7 +177,7 @@ class QuickMoveTests(unittest.TestCase):
             dict(manager, id=name, modules=[{"name": name}])
             for name in ("lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor", "lib.kpq.run")
         ]
-        state = {"scripts": [*workers, manager]}
+        state = dict(self.agent_state, scripts=[*workers, manager], map_id=100000000)
         self.observed["map_id"] = 100000000
         self.backend.read = lambda _: self.observed
 
@@ -124,7 +196,7 @@ class QuickMoveTests(unittest.TestCase):
             patch("beidou_pilot.quick_move.BridgeClient") as bridge,
             patch("beidou_pilot.quick_move.publish_quick_command", side_effect=publish) as sent,
         ):
-            bridge.return_value.snapshot.return_value = {"scripts": [manager, *workers]}
+            bridge.return_value.snapshot.return_value = dict(state, scripts=[manager, *workers])
             self.assertEqual(quick_move(self.backend, "map", "104040000")["status"], "arrived")
             self.assertEqual(quick_idle(self.backend)["status"], "idle")
             self.assertEqual(sent.call_count, 2)
@@ -153,7 +225,8 @@ class QuickMoveTests(unittest.TestCase):
 
     def test_move_waits_for_terminal_not_acceptance(self):
         self.backend.read = lambda _: self.observed
-        (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100, "npcs": [{"name": "guide"}]}))
+        targets = {"map_id": 100, "scene_generation": 3, "npcs": [{"name": "guide"}]}
+        (self.queue.parent / "targets.json").write_text(json.dumps(targets))
         def publish(queue, kind, request_id, *args, **kwargs):
             self.assertEqual("move", kind)
             (queue / "done" / request_id).write_text("ok\n")
@@ -201,7 +274,8 @@ class QuickMoveTests(unittest.TestCase):
             self.assertEqual(quick_move(self.backend, "point", "入口")["status"], "arrived")
 
     def test_agent_move_rejects_changed_map_before_publish(self):
-        (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100, "npcs": [{"name": "guide"}]}))
+        targets = {"map_id": 100, "scene_generation": 3, "npcs": [{"name": "guide"}]}
+        (self.queue.parent / "targets.json").write_text(json.dumps(targets))
         for changed in ({"map_id": 101}, {"map_checksum_valid": False}):
             with self.subTest(changed=changed), \
                  patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
@@ -214,7 +288,7 @@ class QuickMoveTests(unittest.TestCase):
                 publish.assert_not_called()
 
     def test_agent_move_missing_target_group(self):
-        (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100}))
+        (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100, "scene_generation": 3}))
         self.backend.read = lambda _: self.observed
         with patch("beidou_pilot.cli.control", return_value=contextlib.nullcontext()), \
              patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)), \
@@ -223,6 +297,18 @@ class QuickMoveTests(unittest.TestCase):
                 quick_move(self.backend, "npc", "guide")
             self.assertEqual("targets_invalid", error.exception.code)
             publish.assert_not_called()
+
+    def test_same_map_object_from_previous_scene_cannot_be_reused(self):
+        self.backend.read = lambda _: self.observed
+        targets = {"map_id": 100, "scene_generation": 2, "npcs": [{"name": "guide"}]}
+        (self.queue.parent / "targets.json").write_text(json.dumps(targets))
+        with (
+            patch("beidou_pilot.quick_mailbox.BridgeClient.snapshot", return_value=self.agent_state),
+            self.assertRaises(ClientError) as error,
+        ):
+            quick_move(self.backend, "npc", "guide")
+        self.assertEqual(error.exception.code, "targets_stale")
+        self.assertFalse(list(self.queue.glob("*.cmd")))
 
     def test_quick_targets_uses_current_character_only(self):
         (self.queue.parent / "targets.json").write_text(json.dumps({"map_id": 100, "npcs": []}))
@@ -298,7 +384,7 @@ class QuickMoveTests(unittest.TestCase):
     def test_agent_move_keeps_destination_and_optional_defense_preferences(self):
         agent_state = self.agent_state
         (self.queue.parent / "targets.json").write_text(json.dumps({
-            "map_id": 100,
+            "map_id": 100, "scene_generation": 3,
             "platforms": [{"index": 5, "left": 20, "right": 30, "center": 25, "y": 30}],
             "players": [{"name": "朋友", "character_id": 123, "x": 95, "y": 100}],
         }))
@@ -320,7 +406,8 @@ class QuickMoveTests(unittest.TestCase):
                     result = quick_move(self.backend, "platform", "5", avoid_damage=True, **options)
                     self.assertEqual("arrived", result["status"])
                     self.assertEqual(("platform", "5"), (published["move_kind"], published["target"]))
-                    self.assertEqual({"avoid_damage": 1, **options}, published["extra"])
+                    self.assertEqual({"map_id": 100, "scene_generation": 3, "avoid_damage": 1, **options},
+                                     published["extra"])
             for target in ("朋友", "123"):
                 self.assertEqual(quick_move(self.backend, "player", target)["status"], "arrived")
                 self.assertEqual(("player", target), (published["move_kind"], published["target"]))
@@ -334,14 +421,9 @@ class QuickMoveTests(unittest.TestCase):
             self.assertEqual("invalid_combat_option", error.exception.code)
 
     def test_agent_move_to_portal_resolves_targets_portal(self):
-        agent_state = {
-            "scripts": [{"status": "running", "id": "session",
-                         "module_root": "Z:\\opt\\beidou-pilot\\bot",
-                         "modules": [{"name": "lib.agent.manager"}]}],
-            "character": {"x": 10, "y": 20},
-        }
+        agent_state = self.agent_state
         (self.queue.parent / "targets.json").write_text(json.dumps({
-            "map_id": 100,
+            "map_id": 100, "scene_generation": 3,
             "portals": [{"index": 3, "name": "east", "x": 5, "y": 6, "label": "传送门 east"}],
         }))
         published = {}

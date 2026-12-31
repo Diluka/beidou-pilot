@@ -341,6 +341,7 @@ class SupplySupervisor:
 
     def _await_supply(self, request: SupplyRequest, timeout: float = 3600) -> tuple[str, str]:
         deadline = time.monotonic() + timeout
+        interrupted = {"cancelled": "补给已停止。", "superseded": "补给已被新指令替换。"}
         while True:
             self._validate_identity(request)
             # 聊天请求由固定槽监听器等待，不能在等待期间堵住同一个监听器的单次操作入口。
@@ -350,7 +351,11 @@ class SupplySupervisor:
                 agent_operation.poll(self)
             rejected = self.bot_root / "queue/rejected" / request.request_id
             if rejected.is_file():
-                raise SupplySupervisorError("主控拒绝了补给请求：" + rejected.read_text(encoding="utf-8").strip())
+                rejection = rejected.read_text(encoding="utf-8").strip()
+                if rejection in ("rejected=cancelled", "rejected=superseded"):
+                    outcome = rejection.removeprefix("rejected=")
+                    return outcome, interrupted[outcome]
+                raise SupplySupervisorError("主控拒绝了补给请求：" + rejection)
             result_path = self.bot_root / "queue/move-results" / request.request_id
             if (
                 result_path.is_file()
@@ -367,6 +372,7 @@ class SupplySupervisor:
                     continue
                 outcome = data.get("status")
                 messages = {
+                    **interrupted,
                     "complete": "已核对全部适用物资，补给完成。",
                     "partial_safe": "补给部分完成，仍有未补齐项目。",
                     "partial_unsafe": "补给部分完成，尚未达到安全库存。",

@@ -48,7 +48,9 @@ nodes:
     summary: 固定指令由主控处理并私聊回复。开启导演后，普通聊天可在原对话中得到回应，不改变角色目标。
     aliases: [聊天指令, 私聊, 队聊, 游戏内指令]
     anchors:
-      - {kind: file, value: beidou-ijl15/ezorsia/NativeChatReply.cpp, description: 将私聊和队聊交给当前接收者；未接管的消息不排队。}
+      - {kind: file, value: beidou-ijl15/ezorsia/NativeChatReply.cpp, description: 接收私聊和队聊，正常交接时保留未读消息。}
+      - {kind: file, value: shared/lua-runtime/TickRuntime.cpp, description: 过场时暂停动作，核对接替者身份并交出未读消息。}
+      - {kind: file, value: bot/agent_main.lua, description: 主控正常交接时按聊天授权保留收件权。}
       - {kind: file, value: bot/lib/agent/chat.lua, description: 识别指令和别名，组织私聊答复。}
       - {kind: file, value: web/lib/coop/chat-director.ts, description: 按会话决定沉默或由哪些在场角色发言。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 与其他入口共同决定本次受理的目标和拒绝原因。}
@@ -231,7 +233,8 @@ flows:
     summary: Agent 主控接收私聊和队聊。每条消息只处理一次，排队不算执行成功。
     startsAt: listening
     steps:
-      - {id: listening, kind: decision, name: 已开启聊天并有主控接收吗？, summary: 只把新消息交给当前接收脚本。}
+      - {id: listening, kind: decision, name: 已开启聊天且机器人仍在运行吗？, summary: 过场、窗口占用和交易期间继续接令。}
+      - {id: relay, kind: decision, name: 同一角色的主控正常接替了吗？, summary: 交接期间保留未读来信，只交给本轮接替者一次。}
       - {id: silent, kind: outcome, name: 不应答也不执行, summary: 游戏正常显示消息，后续启动的脚本不会补收。}
       - {id: receive, kind: decision, name: 玩家发来了什么？, summary: 指令与副本处理方标记已识别消息，导演按来源与托管角色身份区分回声。, notes: 开启导演后按原对话保留最近 32 条收件与原生队列实际发言，空闲 5 分钟清除。指令、问路、协作和本端实发只作背景。来源与关联编号仅在本端传递，不改游戏正文；副本自行识别原版队聊信号。}
       - {id: direct, kind: decision, name: 这句话在对谁说？, summary: 私聊只有收件人可答。队聊先辨认交谈对象，再由各角色按人设决定是否接话。, notes: 同队多份收件合成一轮。交谈对象可以是全队、部分人或某个人，不等于本轮可发言名单。问候、报到和个人意见不能由一人代表全队，公共信息无需复读。导演不预设人数，保留角色沉默的自由；追问优先由当事人接话，旁人可评论但不代答。等级和职业等基础资料随轮提供，是否分享由人设决定。}
@@ -240,13 +243,17 @@ flows:
       - {id: speak, kind: outcome, name: 在原对话发言后结束, summary: 插话撤销待投递台词，回复不触发下一轮。, notes: 仅 sendMessage 可发言，每名实际收件人至多一次、共至多三人。整轮校验后才投递，最终文本不转发。推理前复核聊天授权。队聊从原生收件到排队发出均须是同一队伍代次，换人后丢弃旧台词。}
       - {id: query, kind: action, name: 查询角色或解释用法, summary: 根据当前观察回答，未知命令不改变目标。}
       - {id: service, kind: action, name: 查询任务列表或请求换频道, summary: 发送「#任务」查询列表，带参数时提示用法。}
-      - {id: choose, kind: decision, name: 主控是否受理？, summary: 跟随、打猎、停止、补给与其他入口同权，取最新行为。复活单独核实。}
+      - {id: choose, kind: decision, name: 最新有效指令能执行吗？, summary: 游戏指令、Web 和 CLI 同权。执行前复核权限、角色、现场和放键。, notes: 按接收时间只留最新有效目标。无效或未授权的请求不覆盖它。停止撤销旧目标，指定任务的取消只撤销匹配任务。复活单独核实。}
+      - {id: pending, kind: action, name: 暂缓执行，继续接令, summary: 先核对已发交易，不重放。窗口解除后只复核最新目标。}
       - {id: follow, kind: action, name: 跟随发令者或指定角色, summary: 回复发令者，持续追踪选定的角色。, concept: companion-bot.follow}
       - {id: accepted, kind: action, name: 由主控推进动作, summary: 区分受理和完成，复活等待实际结果，补给由服务回传结果。}
       - {id: rejected, kind: action, name: 说明未执行的原因, summary: 被替换或条件不符不报成功。}
       - {id: reply, kind: outcome, name: 私聊答复发件人, summary: 队聊指令也只私聊回复。指令留在队聊，回执只进对应的私聊历史。}
     transitions:
-      - {from: listening, when: 聊天关闭或无接收者, to: silent}
+      - {from: listening, when: 聊天关闭或机器人已停止, to: silent}
+      - {from: listening, when: 正在交接, to: relay}
+      - {from: relay, when: 本轮接替, to: receive}
+      - {from: relay, when: 停止、换角色或普通重启, to: silent}
       - {from: listening, when: 已开启且 Agent 主控接收, to: receive}
       - {from: receive, when: 普通聊天, to: direct}
       - {from: direct, when: 要查询游戏状态, to: facts}
@@ -257,6 +264,8 @@ flows:
       - {from: receive, when: 查询、问路或不支持的指令, to: query}
       - {from: receive, when: 任务或切换频道, to: service}
       - {from: receive, when: 控制角色, to: choose}
+      - {from: choose, when: 过场、窗口或交易暂时占用, to: pending}
+      - {from: pending, to: choose}
       - {from: choose, when: 受理跟随, to: follow}
       - {from: follow, to: reply}
       - {from: choose, when: 受理其他动作, to: accepted}

@@ -16,7 +16,7 @@ async function dashboard(t, bot = { ready: true, reason: null }, targets = null)
     const body = {
       "/api/session": { authenticated: true, configured: true },
       "/api/workbenches": { workbenches: [{ id: "dev/probe", environment: "dev", name: "probe", running: true, containerId: "1" }] },
-      [`${endpoint}/status`]: { quick: current, bot, targets },
+      [`${endpoint}/status`]: { quick: current, bot: { ...bot }, targets },
       [`${endpoint}/actions`]: { job: { role: "dev/probe", action: request?.action, status: "succeeded" } },
       [`${endpoint}/quests`]: { quests: { available: [{ id: 123, name: "入门" }], accepted: [{ id: 456, name: "修炼" }], incomplete: false } },
     }[url];
@@ -113,6 +113,33 @@ test("主控在补给前失去就绪状态时不投递，仍允许查询任务",
   assert.equal(nodes(page.render(), "button").find(({ props }) => props.children === "开始补给").props.disabled, true);
   page.click("任务");
   assert.equal(nodes(page.render(), "./quest-list")[0].props.disabled, false);
+});
+
+test("交接中可覆盖共享控制作业；无图只发地图目的地、跟随、补给和停止，启停仍互斥", async t => {
+  const page = await dashboard(t, { ready: false, canReceive: true, reason: "map_unavailable" });
+  page.update({ ...quick, hp: null, mapId: undefined, mapUnavailable: true });
+  page.click("刷新状态");
+  await setImmediate();
+  page.requests.length = 0;
+  const busy = action => nodes(page.render(), "./job-panel")[0].props.onBusy({ role: "dev/probe", action });
+  busy("combat");
+  const destination = nodes(page.render(), "./destination-form")[0].props;
+  assert.equal(destination.disabled, false);
+  assert.equal(destination.mapOnly, true);
+  assert.match(JSON.stringify(page.render()), /排队不代表已执行/);
+  destination.run("map", "42");
+  await setImmediate();
+  assert.deepEqual(page.requests, [[`${endpoint}/actions`, { action: "move", kind: "map", target: "42" }]]);
+  page.click("战斗");
+  assert.equal(nodes(page.render(), "./combat-form")[0].props.disabled, true);
+  page.click("补给");
+  const disabled = text => nodes(page.render(), "button").find(node => node.props.children === text).props.disabled;
+  assert.equal(disabled("开始补给"), false);
+  assert.equal(disabled("停止"), false);
+  assert.equal(disabled("退出客户端"), true);
+  busy("open");
+  assert.equal(disabled("开始补给"), true);
+  assert.equal(disabled("停止"), true);
 });
 
 test("复核发现运行、实例或角色变化以及失去读数时中止，刷新后才能发起新操作", async (t) => {
