@@ -361,8 +361,8 @@ local function choose(ctx, f, q, result)
         end
     end
     if #choices == 1 or #members == 1 then return best, best == result.best and "接战" or "错开落点" end
-    -- 各端领题和到绳时间不同，用游戏内共同身份而不是本地时钟作种。
-    local seed = c.party.id + q.map
+    -- 各端领题和到绳时间不同，使用入场时的窗口，不在选台时重新读时钟。
+    local seed = explore.seed(c.party.id + q.map, q.entered)
     f.turn = (f.turn or 0) + 1
     local pick = explore.index(#choices, c.id, members, seed, f.turn)
     return choices[pick], ("同档[%s] 同批%d 种%d 轮%d"):format(table.concat(choices, ","), #members, seed, f.turn)

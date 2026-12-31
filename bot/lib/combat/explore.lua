@@ -2,6 +2,12 @@
 -- 每次自然重选只抽一次。共同起点随机轮换，队员的名册位次错开，避免独立抽签又挤到一起。
 local M = {}
 
+-- 同一队反复开局，不能每次都从相同的排列开始。只在进入场景或开始目标时取一次粗时间窗，
+-- 不以每端各自的帧号、入场代次或逐拍随机数决定左右。跨窗开局仍可能重合，按现场占用再选。
+function M.seed(base, started)
+    return (base + (started // 120) * 104729) % 2147483647
+end
+
 function M.index(count, actor_id, member_ids, seed, round)
     if count == 0 then return end
     if count == 1 or not member_ids or #member_ids < 2 then return 1 end

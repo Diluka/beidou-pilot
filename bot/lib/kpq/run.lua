@@ -31,7 +31,7 @@ local function scene(ctx, s, b)
     elseif not old and map == city and b.signup then s.bot_leader = true
     elseif map == start and (not old or old == city) then s.bot_leader = b.signup
     elseif not old or map ~= old + 1 or map > last or not s.q.clear then return nil, "unexpected_map" end
-    local q = {scene = w.scene_generation, map = map, leader = b.leader, is_leader = c.id == b.leader,
+    local q = {scene = w.scene_generation, map = map, entered = os.time(), leader = b.leader, is_leader = c.id == b.leader,
         crew = {}, members = {}, ready = {}, gathered = {}, received = {}, phase = "entering",
         stage = {}, transfer = {}, gate = {}, prize = {}, outbox = {}, names = {}, start = ctx.tick.time}
     for _, id in ipairs(p.member_ids) do

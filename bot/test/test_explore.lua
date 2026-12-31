@@ -8,6 +8,17 @@ assert(not explore.index(0, 101, roster, 0))
 assert(explore.index(1, 101, roster, 90) == 1)
 assert(explore.index(3, 101, { 98 }, 45) == 1)
 assert(explore.index(3, 101, { 98, 210 }, 56) == 1)
+-- 同队、同地图、同批首次出发。保持可复盘，也要让多次重开有机会换侧。
+local spread = {}
+for i = 0, 10 do
+    local entered = 1798684895 + 600 * i
+    local seed = explore.seed(1103000819, entered)
+    local a = explore.index(2, 51, { 51, 53 }, seed, 1)
+    local b = explore.index(2, 53, { 53, 51 }, explore.seed(1103000819, entered + 1), 1)
+    assert(a ~= b)
+    spread[a] = true
+end
+assert(spread[1] and spread[2])
 for count = 2, 5 do
     local sampled = {}
     for turn = 1, 100 do

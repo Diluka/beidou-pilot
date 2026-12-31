@@ -222,7 +222,7 @@ local function spread(s, world, best, candidates, facts)
         if a.left ~= b.left then return a.left < b.left end
         return a.top < b.top
     end)
-    local index = explore.index(#choices, view.actor, members, view.map + view.party_id, s.round)
+    local index = explore.index(#choices, view.actor, members, view.seed, s.round)
     s.round = (s.round or 0) + 1
     if choices[index] ~= best then s.verdict = nil end
     return choices[index]

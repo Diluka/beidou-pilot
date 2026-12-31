@@ -57,6 +57,7 @@ function M.observe(ctx, state)
     local view = {
         now = now, map = world.map_id, generation = world.scene_generation, actor = party.character_id,
         party_id = party.party_id, revision = party.party_generation, members = members,
+        seed = old and old.seed or explore.seed(party.party_id + world.map_id, os.time()),
         peers = peers, seq = seq, rows = {}, pressure = {},
     }
     state.focus = view
@@ -147,7 +148,7 @@ function M.pick(view, candidates, best)
     end
     if #members == 1 then return best end
     table.sort(near, function(a, b) return a.mob.object_id < b.mob.object_id end)
-    return near[explore.index(#near, view.actor, members, near[1].mob.object_id)]
+    return near[explore.index(#near, view.actor, members, view.seed + near[1].mob.object_id)]
 end
 
 function M.commit(ctx, view, mob)
