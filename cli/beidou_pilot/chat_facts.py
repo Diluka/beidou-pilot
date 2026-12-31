@@ -1,4 +1,4 @@
-"""聊天导演只读投影：同一角色、按需采样，不返回原生操作引用和诊断信息。"""
+"""导演与工作台共用的角色读数：按需采样，不返回原生操作引用和诊断信息。"""
 
 from .backend import Backend
 from .catalog import Catalog
@@ -162,7 +162,11 @@ def inspect_chat(backend: Backend, sections: set[str]) -> JsonObject:
     result.update(character_id=player["id"], name=player["name"])
     reports: dict[str, JsonObject] = {}
     # inventory 没有角色号，必须由同一原生实例和场景的前后角色快照夹住。
-    for domain, needed in (("character", {"stats", "skills"}), ("inventory", {"appearance", "inventory", "equipment"})):
+    for domain, needed in (
+        ("stage", {"location"}),
+        ("character", {"stats", "skills"}),
+        ("inventory", {"appearance", "inventory", "equipment"}),
+    ):
         if sections.isdisjoint(needed):
             continue
         try:
@@ -174,6 +178,7 @@ def inspect_chat(backend: Backend, sections: set[str]) -> JsonObject:
     if (
         current.get("name") != player["name"]
         or after["scene_generation"] != before["scene_generation"]
+        or after["map_id"] != before["map_id"]
         or any(
             sample["instance_id"] != before["instance_id"] or sample["scene_generation"] != before["scene_generation"]
             for sample in reports.values()
@@ -181,6 +186,25 @@ def inspect_chat(backend: Backend, sections: set[str]) -> JsonObject:
         or ("character" in reports and reports["character"].get("character_id") != player["id"])
     ):
         raise ClientError("chat_character_changed", "查询期间角色或场景已变化。")
+    if "stage" in reports:
+        stage = reports["stage"]
+        actor = stage.get("character")
+        map_id = after["map_id"]
+        if (
+            stage.get("stage") != "IN_GAME"
+            or not isinstance(actor, dict)
+            or actor.get("id") != player["id"]
+            or actor.get("name") != player["name"]
+            or type(map_id) is not int
+            or map_id < 0
+            or after["scene_generation"] <= 0
+        ):
+            raise ClientError("chat_character_changed", "无法确认当前角色和地图。")
+        try:
+            name = Catalog(backend.root).map_name(map_id)
+        except ClientError:
+            name = None  # 无静态名称时仍可报告原生地图编号。
+        result["location"] = {"map_id": map_id, "map_name": name, "channel": stage.get("channel")}
     character = reports.get("character", {})
     if "stats" in sections:
         stats = {key: current.get(key) for key in _STATS}

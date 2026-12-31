@@ -72,6 +72,42 @@ class ClientServiceTest(unittest.TestCase):
             self.assertEqual(json.loads(self.request(action).readline())["error"]["code"], "usage")
         self.assertFalse(list(self.queue.glob("*.cmd")))
 
+    def test_location_requires_the_same_character_and_scene_without_a_manager(self):
+        self.files.state.update(scripts=[], map_id=0)
+        self.files.publish()
+        stage = {"stage": "IN_GAME", "channel": 3, "character": {"id": 4, "name": "Fixture"}}
+        request = {"action": "facts", "sections": ["location"]}
+
+        def observe(domain, timeout):
+            self.assertEqual(domain, "stage")
+            return {**self.files.state, "data": stage.copy()}, time.monotonic()
+
+        self.enterContext(patch("beidou_pilot.observations.NativeObserver._read", side_effect=observe))
+        catalog = self.enterContext(patch("beidou_pilot.chat_facts.Catalog"))
+        catalog.return_value.map_name.return_value = "村庄"
+        result = json.loads(self.request(request).readline())
+        self.assertEqual(
+            result["data"],
+            {
+                "character_id": 4,
+                "name": "Fixture",
+                "location": {"map_id": 0, "map_name": "村庄", "channel": 3},
+            },
+        )
+        catalog.return_value.map_name.assert_called_once_with(0)
+        for change in (
+            {"stage": "TRANSITION"},
+            {"character": {"id": 5, "name": "Fixture"}},
+            {"character": {"id": 4, "name": "Other"}},
+        ):
+            with self.subTest(change=change), patch.dict(stage, change):
+                self.assertEqual(
+                    json.loads(self.request(request).readline())["error"]["code"], "chat_character_changed"
+                )
+        self.files.state["scene_generation"] += 1  # 新场景的阶段应答，桥快照仍为先前场景。
+        self.assertEqual(json.loads(self.request(request).readline())["error"]["code"], "chat_character_changed")
+        self.assertFalse(list(self.queue.glob("*.cmd")))
+
     def test_request_id_arrives_before_hunt_receipt_and_idle_is_not_blocked(self):
         hunt = self.request({"action": "hunt"})
         request_id = json.loads(hunt.readline())["progress"]["requestId"]

@@ -155,7 +155,7 @@ def respond(backend: Backend, envelope: JsonObject, progress: Callable[[JsonObje
             request.keys() != {"action", "sections"}
             or not isinstance(sections, list)
             or not sections
-            or any(s not in ("appearance", "stats", "skills", "equipment", "inventory") for s in sections)
+            or any(s not in ("location", "appearance", "stats", "skills", "equipment", "inventory") for s in sections)
         ):
             raise ClientError("usage", "角色资料查询范围无效。")
         data = inspect_chat(backend, set(sections))

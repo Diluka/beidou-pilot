@@ -38,13 +38,20 @@ pilot move dev/NAME --map 101000000
 
 命令行控制 Bot 只用 `pilot` 经 Web MCP 委派。确认本次运行使用支持客户端服务的新镜像；服务不可用时先核对部署，不改用底层命令。检查 `status.bot.ready` 和 `status.targets`，查队伍用 `pilot client party dev/NAME`，查普通任务用 `pilot client quests dev/NAME`。
 
-按需要提交一个动作，例如 `pilot action submit dev/NAME --json '{"action":"hunt"}'`。用 `pilot job get JOB_ID` 的 `job.huntRequestId` 对照 `status.targets.hunt.requestId`，再看阶段和攻击次数。`action=bot` 只用于 `follow`、`status`、`kpq`。构建、重建和其他结构化动作见 [pilot 操作与作业](../../../docs/CLI.md#pilot-操作与作业)。首次登录、诊断、自备 Lua 等未迁移能力按下文使用底层入口。选定并确认入图后，用一条只读命令核对职业、等级、已学技能和穿戴装备：
+按需要提交一个动作，例如 `pilot action submit dev/NAME --json '{"action":"hunt"}'`。用 `pilot job get JOB_ID` 的 `job.huntRequestId` 对照 `status.targets.hunt.requestId`，再看阶段和攻击次数。`action=bot` 只用于 `follow`、`status`、`kpq`。构建、重建和其他结构化动作见 [pilot 操作与作业](../../../docs/CLI.md#pilot-操作与作业)。首次登录、诊断、自备 Lua 等未迁移能力按下文使用底层入口。
+
+已入图时按需查[现场读数](../../../docs/CLI.md#pilot-现场查询)。`status` 看等级和职业，`snapshot` 看坐标。下面后四项可按需加 `--query`，省略则列出该类记录：
 
 ```bash
-workbenches/workbench dev/NAME inspect chat --sections stats skills equipment
+pilot client location dev/NAME
+pilot client stats dev/NAME
+pilot client appearance dev/NAME --query 武器
+pilot client equipment dev/NAME --query 武器
+pilot client skills dev/NAME
+pilot client inventory dev/NAME --query 蓝色药水
 ```
 
-核对 `data.character_id`，按需读取 `stats`、`skills` 和 `equipment`。`null` 表示未知。技能或装备未列出时，只有对应列表 `complete=true` 才能判定未学或未穿戴。地图和位置看 `snapshot`。详见 [CLI](../../../docs/CLI.md)。
+核对 `role`、`characterId` 和 `fact.actor`，从 `fact` 下取同名字段。`appearance` 不代表实装属性，`inventory.totals` 按同一物品编号汇总。`fallback` 是名称未命中时的备选；`complete=false`、`null` 或 `observation_unavailable` 不能据此判断没有。不要用旧档案补现场。
 
 ## 底层诊断与实例核对
 

@@ -42,7 +42,7 @@ pilot client snapshot dev/NAME
 
 ## 观察、选择能力并核对结果
 
-先读 `pilot client snapshot dev/NAME`，查组队和普通任务列表分别用 `pilot client party dev/NAME`、`pilot client quests dev/NAME`。需要底层细节时再用 `inspect scene/inventory/quests/skills`。`capabilities.native_actions` 来自有效在线桥；按领域响应的支持状态、来源与时效读取字段；只使用已提供的字段。任务观察支持正常增量，原始进度串及关联语义按原样保留。
+先读 `pilot client snapshot dev/NAME`，查组队和普通任务列表分别用 `pilot client party dev/NAME`、`pilot client quests dev/NAME`。按需用 [pilot 现场查询](CLI.md#pilot-现场查询)核对位置、属性、外观、技能、实装或背包。需要底层细节时再用 `inspect scene/inventory/quests/skills`。`capabilities.native_actions` 来自有效在线桥；按领域响应的支持状态、来源与时效读取字段；只使用已提供的字段。任务观察支持正常增量，原始进度串及关联语义按原样保留。
 
 在已确认安全区域选择一项有界 tick 动作并比较前后事实。仓库示例 [tick-jump-attack.lua](../shared/scripts/examples/tick-jump-attack.lua) 是可复用的有界移动跳砍脚本；仅需短移时写一个设置 `player.move`、在 `context.tick.time` 到达期限后清方向并返回 `done` 的 tick 文件。下面按示例运行，须先核实该方向有足够空间且没有其他脚本控制角色：
 

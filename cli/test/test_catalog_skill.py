@@ -45,7 +45,7 @@ export async function createRuntime({ configPath }) {
         };
         return { structuredContent: { issue: token } };
       }
-      if (tool === 'search_workbenches') return { structuredContent: { ok: true, items: [args] } };
+      if (tool === 'searchWorkbenches') return { structuredContent: { ok: true, items: [args] } };
       return { structuredContent: JSON.parse(process.env.RESPONSE) };
     },
     async close() {},
@@ -95,11 +95,33 @@ class CatalogSkillTest(unittest.TestCase):
             calls.append([tool, payload])
 
         for view in ("status", "snapshot", "party", "quests"):
-            check(["client", view, "dev/007"], "get_workbench_status", {**role, "view": view}, **{view: {}})
-        check(["job", "list", "dev/007"], "list_workbench_jobs", role, jobs=[job])
-        check(["job", "list", "live/007"], "list_workbench_jobs", {"role": "live/007"}, jobs=[])
-        check(["job", "get", "job-2"], "get_workbench_job", {"id": "job-2"}, job=job)
-        check(["job", "cancel", "job-1"], "cancel_workbench_job", {"id": "job-1"}, job=job)
+            check(["client", view, "dev/007"], "getWorkbenchStatus", {**role, "view": view}, **{view: {}})
+        for section, tool in (
+            ("location", "getLocation"),
+            ("appearance", "getAppearance"),
+            ("stats", "getCharacterStats"),
+            ("skills", "getSkills"),
+            ("equipment", "getEquipment"),
+            ("inventory", "getInventory"),
+        ):
+            command = ["client", section, "dev/007"]
+            scope = "observable" if section in ("location", "appearance") else "private"
+            fact = {"actor": "Hero", "scope": scope, "status": "ok", section: {"name": None}}
+            check(command, tool, role, **role, characterId=7, fact=fact)
+            if section not in ("location", "stats"):
+                query = "红色 007"
+                check(
+                    [*command, "--query", query],
+                    tool,
+                    {**role, "query": query},
+                    **role,
+                    characterId=7,
+                    fact={**fact, "query": query},
+                )
+        check(["job", "list", "dev/007"], "listWorkbenchJobs", role, jobs=[job])
+        check(["job", "list", "live/007"], "listWorkbenchJobs", {"role": "live/007"}, jobs=[])
+        check(["job", "get", "job-2"], "getWorkbenchJob", {"id": "job-2"}, job=job)
+        check(["job", "cancel", "job-1"], "cancelWorkbenchJob", {"id": "job-1"}, job=job)
         for action in ("open", "build", "rebuild", "idle", "close"):
             request = {"action": action}
             command = ["client", action, "dev/007"]
@@ -109,16 +131,16 @@ class CatalogSkillTest(unittest.TestCase):
                 if action != "build":
                     command.append("--reuse-image")
                     request.update(reuseImage=True)
-            check(command, "submit_workbench_action", {**role, "request": request}, job=job, interrupt=None)
+            check(command, "submitWorkbenchAction", {**role, "request": request}, job=job, interrupt=None)
         move = {"action": "move", "kind": "map", "target": "101000000"}
-        check(["move", "dev/007", "--map", "101000000"], "submit_workbench_action", {**role, "request": move}, job=job)
+        check(["move", "dev/007", "--map", "101000000"], "submitWorkbenchAction", {**role, "request": move}, job=job)
         for request in (
             move,
             {"action": "party-invite", "sceneGeneration": 2, "partyGeneration": 3, "targetId": 42},
             {"action": "hunt", "hpFloor": 0.5},
         ):
             command = ["action", "submit", "dev/007", "--json", json.dumps(request)]
-            check(command, "submit_workbench_action", {**role, "request": request}, job=job)
+            check(command, "submitWorkbenchAction", {**role, "request": request}, job=job)
         self.assertEqual([json.loads(line) for line in (self.root / "calls").read_text().splitlines()], calls)
 
     def test_reject_before_dispatch(self):
@@ -136,9 +158,21 @@ class CatalogSkillTest(unittest.TestCase):
             "client close dev/../x",
             "move dev/name --map",
             "client build dev/name --reuse-image",
+            "client stats dev/name --query hp",
+            "client location dev/name --query map",
+            "client skills dev/name --query",
+            "client submitWorkbenchAction dev/name",
+            "client constructor dev/name",
         ):
             self.invoke(command.split(), 2)
         self.assertFalse((self.root / "calls").exists())
+
+    def test_observation_unavailable(self):
+        response = {"ok": False, "error": {"code": "observation_unavailable", "message": self.token}}
+        self.env.update(BEIDOU_WEB_TOKEN=self.token, RESPONSE=json.dumps(response))
+        result = self.invoke(["client", "inventory", "dev/007"], 1)
+        self.assertFalse(result.stdout)
+        self.assertEqual(json.loads(result.stderr)["error"], "observation_unavailable")
 
     def test_write_failure_never_replayed(self):
         for code, command in (
@@ -175,7 +209,12 @@ class CatalogSkillTest(unittest.TestCase):
         self.assertEqual(len((self.root / "calls").read_text().splitlines()), 2)
 
     def test_help_without_token_or_runtime(self):
-        for command, expected in (("", "workbench"), ("client", "open"), ("client open", "--reuse-image")):
+        for command, expected in (
+            ("", "workbench"),
+            ("client", "open"),
+            ("client open", "--reuse-image"),
+            ("client appearance", "ENV/NAME [--query TEXT]"),
+        ):
             result = self.invoke([*command.split(), "--help"])
             self.assertIn(expected, result.stdout)
             self.assertFalse(result.stderr)

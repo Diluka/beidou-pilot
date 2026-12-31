@@ -56,6 +56,7 @@ nodes:
       - {kind: file, value: bot/agent_main.lua, description: 主控正常交接时按聊天授权保留收件权。}
       - {kind: file, value: bot/lib/agent/chat.lua, description: 识别指令和别名，组织私聊答复。}
       - {kind: file, value: web/lib/coop/chat-director.ts, description: 按会话决定沉默或由哪些在场角色发言。}
+      - {kind: file, value: web/lib/tools/facts.ts, description: 与 MCP 共用六项现场查询，不向导演开放工作台控制。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 与其他入口共同决定本次受理的目标和拒绝原因。}
   - id: companion-bot.kpq
     kind: scenario

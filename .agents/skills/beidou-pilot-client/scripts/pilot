@@ -10,6 +10,14 @@ const { parseArgs } = require('node:util');
 const skill = dirname(__dirname);
 const root = resolve(skill, '../../..');
 const views = ['status', 'snapshot', 'party', 'quests'];
+const facts = [
+  { name: 'location', tool: 'getLocation' },
+  { name: 'appearance', tool: 'getAppearance', searchable: true },
+  { name: 'stats', tool: 'getCharacterStats' },
+  { name: 'skills', tool: 'getSkills', searchable: true },
+  { name: 'equipment', tool: 'getEquipment', searchable: true },
+  { name: 'inventory', tool: 'getInventory', searchable: true },
+];
 const filters = {
   job: 'job', 'min-level': 'minLevel', 'max-level': 'maxLevel', skill: 'skillId',
   equipment: 'equipmentId', limit: 'limit', offset: 'offset',
@@ -18,6 +26,7 @@ const usage = [
   `workbench search --env dev|live ${Object.keys(filters).map(key => `[--${key} N]`).join(' ')}`,
   'workbench get ENV/NAME',
   ...views.map(view => `client ${view} ENV/NAME`),
+  ...facts.map(({ name, searchable }) => `client ${name} ENV/NAME${searchable ? ' [--query TEXT]' : ''}`),
   'client open ENV/NAME [--ref REF] [--skip-ci] [--reuse-image]',
   'client build ENV/NAME [--ref REF] [--skip-ci]',
   'client rebuild ENV/NAME [--ref REF] [--skip-ci] [--reuse-image]',
@@ -47,6 +56,8 @@ function query(argv) {
   const text = { type: 'string' };
   const flag = { type: 'boolean' };
   const options = {};
+  const fact = resource === 'client' ? facts.find(entry => entry.name === action) : undefined;
+  if (fact?.searchable) options.query = text;
   if (command === 'workbench search') {
     options.env = text;
     for (const key of Object.keys(filters)) options[key] = text;
@@ -67,22 +78,23 @@ function query(argv) {
       if (!/^[+-]?\d+$/.test(values[key]) || !Number.isSafeInteger(Number(values[key]))) invalid();
       search[field] = Number(values[key]);
     }
-    return ['search_workbenches', search, 'items'];
+    return ['searchWorkbenches', search, 'items'];
   }
   if (positionals.length !== 1) invalid();
   const [role] = positionals;
   if (command === 'workbench get') {
     const [environment, name, extra] = role.split('/');
     if (!['dev', 'live'].includes(environment) || !name?.trim() || extra !== undefined) invalid();
-    return ['search_workbenches', { environment, name }, 'items'];
+    return ['searchWorkbenches', { environment, name }, 'items'];
   }
   if (command === 'job get' || command === 'job cancel') {
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(role)) invalid();
-    return [`${action}_workbench_job`, { id: role }, 'job'];
+    return [`${action}WorkbenchJob`, { id: role }, 'job'];
   }
   if (!/^(dev|live)\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(role)) invalid();
-  if (command === 'job list') return ['list_workbench_jobs', { role }, 'jobs'];
-  if (resource === 'client' && views.includes(action)) return ['get_workbench_status', { role, view: action }, action];
+  if (command === 'job list') return ['listWorkbenchJobs', { role }, 'jobs'];
+  if (fact) return [fact.tool, { role, ...values }, 'fact'];
+  if (resource === 'client' && views.includes(action)) return ['getWorkbenchStatus', { role, view: action }, action];
   let request;
   if (command === 'move' && values.map !== undefined) {
     request = { action: 'move', kind: 'map', target: values.map };
@@ -95,7 +107,7 @@ function query(argv) {
   } else if (resource === 'client' && ['open', 'build', 'rebuild', 'idle', 'close'].includes(action)) {
     request = { action, ref: values.ref, skipCi: values['skip-ci'], reuseImage: values['reuse-image'] };
   } else invalid();
-  return ['submit_workbench_action', { role, request }, 'job'];
+  return ['submitWorkbenchAction', { role, request }, 'job'];
 }
 
 const stderr = process.stderr.write.bind(process.stderr);
@@ -115,7 +127,7 @@ async function main() {
     throw error;
   }
   const [tool, args, field] = queryArgs;
-  const recovery = ['submit_workbench_action', 'cancel_workbench_job'].includes(tool)
+  const recovery = ['submitWorkbenchAction', 'cancelWorkbenchJob'].includes(tool)
     ? '；操作结果未知，请先查 pilot job list ENV/NAME 和已知的 job get，勿重放或改走宿主' : '';
   const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: root, encoding: 'utf8' });
   const mainRoot = git.status === 0 ? dirname(git.stdout.trim()) : root;

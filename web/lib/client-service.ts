@@ -80,6 +80,9 @@ export async function callClient(id: string, request: ClientAction | Query, time
               onProgress?.(event);
             } else {
               const result = reply.parse(frame);
+              if (result.ok && request.action === "facts" && result.data.character_id !== characterId) {
+                return { ok: false, error: { code: "target_changed", message: "客户端读数不属于当前角色。" } };
+              }
               if (result.ok && (request.action === "status" || request.action === "run") &&
                   (result.data.run_id !== host.run_id || (result.bot?.receiver && result.bot.receiver.characterId !== host.character_id))) {
                 return { ok: false, error: { code: "target_changed", message: "客户端响应不属于当前运行。" } };

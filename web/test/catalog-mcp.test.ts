@@ -22,6 +22,9 @@ import { handoff, inGame, queued, testRepository } from "./client-fixture.ts";
 const token = "test-web-token";
 const authorization = `Bearer ${token}`;
 const origin = "https://console.example";
+const factTools = {
+  getLocation: true, getAppearance: true, getCharacterStats: true, getSkills: true, getEquipment: true, getInventory: true,
+};
 
 function isolatedSession(t: TestContext) {
   const { root, serve } = testRepository(t);
@@ -101,21 +104,22 @@ test("SDK 通过无状态 Streamable HTTP 发现读写工具，和浏览器共�
   const client = await connect(t);
   const { tools } = await client.listTools();
   assert.deepEqual(Object.fromEntries(tools.map(tool => [tool.name, tool.annotations?.readOnlyHint])), {
-    search_workbenches: true, get_workbench_status: true, list_workbench_jobs: true, get_workbench_job: true,
-    submit_workbench_action: false, cancel_workbench_job: false,
+    searchWorkbenches: true, getWorkbenchStatus: true, listWorkbenchJobs: true, getWorkbenchJob: true,
+    ...factTools,
+    submitWorkbenchAction: false, cancelWorkbenchJob: false,
   });
   for (const tool of tools) {
     assert.equal(tool.inputSchema.additionalProperties, false);
     if (!tool.annotations?.readOnlyHint) assert.equal(tool.annotations?.idempotentHint, false);
   }
-  assert.deepEqual(tools.find(t => t.name === "search_workbenches")?.inputSchema.required, ["environment"]);
-  assert.partialDeepStrictEqual(tools.find(t => t.name === "submit_workbench_action")?.inputSchema, {
+  assert.deepEqual(tools.find(t => t.name === "searchWorkbenches")?.inputSchema.required, ["environment"]);
+  assert.partialDeepStrictEqual(tools.find(t => t.name === "submitWorkbenchAction")?.inputSchema, {
     required: ["role", "request"], properties: { request: { additionalProperties: false, required: ["action"], properties: {
       action: { enum: ["open", "build", "rebuild", "close", "bot-start", "bot", "move", "combat", "hunt", "idle", "supply", "revive",
         "party-invite", "party-leave", "party-disband"] },
     } } },
   });
-  const search = (args: Record<string, unknown>) => client.callTool({ name: "search_workbenches", arguments: args });
+  const search = (args: Record<string, unknown>) => client.callTool({ name: "searchWorkbenches", arguments: args });
   assert.equal((await catalog("environment=dev", headers)).status, 503);
   const cold = await search({ environment: "dev" });
   assert.equal(cold.isError, true);
@@ -150,11 +154,80 @@ test("SDK 通过无状态 Streamable HTTP 发现读写工具，和浏览器共�
   }
 });
 
+test("MCP 按角色只读指定现场分区，按导演规则过滤并区分外观和私有属性", async (t) => {
+  const { serve } = isolatedSession(t);
+  const client = await connect(t);
+  const role = "dev/probe", actor = "小北";
+  const visible = { id: 1302000, name: "短剑", slot: -11, part: "武器" };
+  const weapon = { ...visible, attributes: { weapon_attack: 17 } };
+  const skill = { id: 1000, name: "蜗牛投掷术", level: 3 };
+  const potion = { id: 2000000, name: "红色药水" };
+  const stacks = [{ ...potion, slot: 1, quantity: 2 }, { ...potion, slot: 2, quantity: 3 }];
+  const capacities = { 1: 24, 2: 24, 3: 24, 4: 24, 5: 24 };
+  const sections = new Map<string, object>([
+    ["location", { map_id: 0, map_name: "村庄", channel: 2 }],
+    ["stats", { hp: 100, job: 0, level: 8, debug: "private-diagnostic" }],
+    ["appearance", { complete: true, items: [weapon] }],
+    ["equipment", { complete: true, items: [weapon] }],
+    ["skills", { complete: true, items: [skill, { id: 1001, name: "团队治疗", level: 1 }] }],
+    ["inventory", { complete: true, items: stacks, capacities }],
+  ]);
+  const requests = await serve("probe", request => {
+    assert.equal(request.action, "facts");
+    const [section] = request.sections;
+    return { ok: true, data: { character_id: 7, name: actor, [section]: sections.get(section), debug: "private-diagnostic" } };
+  });
+  const list = { complete: true, omitted: 0 };
+  for (const [name, section, scope, data, args] of [
+    ["getLocation", "location", "observable", { mapId: 0, mapName: "村庄", channel: 2 }, {}],
+    ["getCharacterStats", "stats", "private", { hp: 100 }, {}],
+    ["getAppearance", "appearance", "observable", { ...list, items: [visible] }, { query: "武器" }],
+    ["getEquipment", "equipment", "private", { ...list, items: [weapon] }, {}],
+    ["getSkills", "skills", "private", { ...list, items: [skill] }, { query: "蜗牛" }],
+    ["getInventory", "inventory", "private", { ...list, items: stacks, capacities, totals: [{ ...potion, quantity: 5 }] }, { query: "2000000" }],
+  ] as const) {
+    const result = await client.callTool({ name, arguments: { role, ...args } });
+    assert.deepEqual(result.structuredContent, { ok: true, role, characterId: 7, fact: { actor, scope, status: "ok", ...args, [section]: data } }, name);
+    assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify(result.structuredContent) }]);
+    assert.deepEqual(requests.splice(0), [{ action: "facts", sections: [section] }]);
+  }
+});
+
+test("MCP 拒绝越界查询，身份不符、缺失读数或客户端失败均不泄漏诊断", async (t) => {
+  const { serve } = isolatedSession(t);
+  const client = await connect(t);
+  const role = "dev/probe";
+  const requests = await serve("probe", () => ({ ok: true, data: {
+    character_id: 8, name: "private-other", location: { map_id: 42, channel: 2 }, stats: { hp: 100 },
+  } }));
+  const { tools } = await client.listTools();
+  for (const name of Object.keys(factTools)) {
+    const inputSchema = tools.find(tool => tool.name === name)?.inputSchema;
+    assert.ok(inputSchema, name);
+    const searchable = name !== "getLocation" && name !== "getCharacterStats";
+    assert.deepEqual(inputSchema.required, ["role"]);
+    assert.deepEqual(Object.keys(inputSchema.properties ?? {}).sort(), searchable ? ["query", "role"] : ["role"]);
+    if (searchable) assert.partialDeepStrictEqual(inputSchema.properties?.query, { type: "string", maxLength: 64 });
+    for (const args of [{ actor: "小北" }, { query: searchable ? "x".repeat(65) : "x" }]) {
+      assert.equal((await client.callTool({ name, arguments: { role, ...args } })).isError, true, name);
+    }
+  }
+  assert.deepEqual(requests, []);
+  await serve("missing", () => ({ ok: true, data: { character_id: 7, name: "小北", skills: null } }));
+  await serve("failed", () => ({ ok: false, error: { code: "failed", message: "private-diagnostic" } }));
+  for (const [name, target] of [["getLocation", role], ["getCharacterStats", role], ["getSkills", "dev/missing"], ["getInventory", "dev/failed"]]) {
+    const result = await client.callTool({ name, arguments: { role: target } });
+    assert.equal(result.isError, true);
+    assert.partialDeepStrictEqual(result.structuredContent, { ok: false, error: { code: "observation_unavailable" } });
+    assert.doesNotMatch(JSON.stringify(result), /private-/);
+  }
+});
+
 test("MCP 只接收结构化动作，现场读数与业务错误不暴露宿主诊断", async (t) => {
   const { serve } = isolatedSession(t);
   const client = await connect(t);
   const role = "dev/probe";
-  const action = (args: Record<string, unknown>) => client.callTool({ name: "submit_workbench_action", arguments: { role, ...args } });
+  const action = (args: Record<string, unknown>) => client.callTool({ name: "submitWorkbenchAction", arguments: { role, ...args } });
   for (const args of [
     { request: { action: "cli", commandLine: "status" } }, { request: { action: "click", x: 10, y: 20 } },
     { request: { action: "open", source: "web" } }, { request: { action: "open" }, source: "web" },
@@ -164,7 +237,7 @@ test("MCP 只接收结构化动作，现场读数与业务错误不暴露宿主�
   assert.equal(invalid.isError, true);
   assert.deepEqual(invalid.structuredContent, { ok: false, error: { code: "invalid_action", message: "单体与群攻不能指定同一个技能 ID。" } });
   assert.deepEqual(invalid.content, [{ type: "text", text: JSON.stringify(invalid.structuredContent) }]);
-  const view = (args: Record<string, unknown>) => client.callTool({ name: "get_workbench_status", arguments: { role, ...args } });
+  const view = (args: Record<string, unknown>) => client.callTool({ name: "getWorkbenchStatus", arguments: { role, ...args } });
   assert.equal((await view({ view: "logs" })).isError, true);
   assert.partialDeepStrictEqual((await view({ role: "dev/../probe" })).structuredContent, { ok: false, error: { code: "invalid_role" } });
   await serve("probe", ({ action }) => {
@@ -234,19 +307,19 @@ esac
     assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify(result.structuredContent) }]);
     return result.structuredContent;
   };
-  const agentSubmit = (action: string) => call("submit_workbench_action", { role, request: { action } });
+  const agentSubmit = (action: string) => call("submitWorkbenchAction", { role, request: { action } });
   const opened = await post("open");
   assert.equal(opened.status, 202);
   const { job: opening } = await opened.json();
   try {
     assert.partialDeepStrictEqual(await agentSubmit("close"), { ok: false, error: { code: "job_conflict" } });
-    assert.partialDeepStrictEqual(await call("cancel_workbench_job", { id: opening.id }), { ok: false, error: { code: "not_cancellable" } });
+    assert.partialDeepStrictEqual(await call("cancelWorkbenchJob", { id: opening.id }), { ok: false, error: { code: "not_cancellable" } });
   } finally {
     writeFileSync(join(root, "release"), "");
   }
   await t.waitFor(async () => assert.equal((await detail(opening.id)).job.status, "succeeded"), { timeout: 5000 });
   assert.match((await detail(opening.id)).job.output, /private-diagnostic/);
-  assert.partialDeepStrictEqual(await call("get_workbench_job", { id: opening.id }), { job: { status: "succeeded" } });
+  assert.partialDeepStrictEqual(await call("getWorkbenchJob", { id: opening.id }), { job: { status: "succeeded" } });
 
   for (const source of ["agent", "web"]) {
     const submitted = source === "agent" ? await agentSubmit("hunt") : await (await post("hunt")).json();
@@ -254,39 +327,39 @@ esac
     const id = submitted.job.id;
     await t.waitFor(async () => assert.equal((await detail(id)).job.canCancel, true), { timeout: 5000 });
     assert.match((await detail(id)).job.output, /private-result/);
-    assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { ok: true, job: { id, source, status: "accepted", canCancel: true } });
-    assert.equal((await client.callTool({ name: "cancel_workbench_job", arguments: { id, source: "web" } })).isError, true);
+    assert.partialDeepStrictEqual(await call("getWorkbenchJob", { id }), { ok: true, job: { id, source, status: "accepted", canCancel: true } });
+    assert.equal((await client.callTool({ name: "cancelWorkbenchJob", arguments: { id, source: "web" } })).isError, true);
     const cancelled = source === "agent"
       ? await (await cancelJob(web(`jobs/${id}/cancel`, {}), { params: Promise.resolve({ id }) })).json()
-      : await call("cancel_workbench_job", { id });
+      : await call("cancelWorkbenchJob", { id });
     assert.partialDeepStrictEqual(cancelled, { ok: true, job: { source: source === "agent" ? "web" : "agent", targetJobId: id } });
     await t.waitFor(async () => assert.equal((await detail(id)).job.status, "cancelled"), { timeout: 5000 });
-    assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { job: { status: "cancelled", canCancel: false } });
+    assert.partialDeepStrictEqual(await call("getWorkbenchJob", { id }), { job: { status: "cancelled", canCancel: false } });
   }
   const first = await (await submit(web(`workbenches/${role}/actions`, { action: "move", kind: "map", target: "42" }), context)).json();
   try {
     await t.waitFor(async () => assert.equal((await detail(first.job.id)).job.canCancel, true), { timeout: 5000 });
     transferring = true;
-    assert.partialDeepStrictEqual(await call("get_workbench_status", { role }), {
+    assert.partialDeepStrictEqual(await call("getWorkbenchStatus", { role }), {
       status: { bot: { canReceive: true, ready: false, reason: "command_handoff" }, targets: null },
     });
-    const next = await call("submit_workbench_action", { role, request: { action: "move", kind: "map", target: "43" } });
+    const next = await call("submitWorkbenchAction", { role, request: { action: "move", kind: "map", target: "43" } });
     assert.partialDeepStrictEqual(next, { ok: true, job: { action: "move", source: "agent" } });
     assert.ok(typeof next === "object" && "job" in next && next.job && typeof next.job === "object" &&
       "id" in next.job && typeof next.job.id === "string");
     const id = next.job.id;
     await t.waitFor(async () => assert.equal((await detail(id)).job.status, "deferred"), { timeout: 5000 });
-    assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { job: { status: "deferred", canCancel: true, requestId: nextId } });
-    assert.partialDeepStrictEqual(await call("cancel_workbench_job", { id: first.job.id }), { ok: false, error: { code: "not_cancellable" } });
+    assert.partialDeepStrictEqual(await call("getWorkbenchJob", { id }), { job: { status: "deferred", canCancel: true, requestId: nextId } });
+    assert.partialDeepStrictEqual(await call("cancelWorkbenchJob", { id: first.job.id }), { ok: false, error: { code: "not_cancellable" } });
     assert.partialDeepStrictEqual(await agentSubmit("close"), { ok: false, error: { code: "job_conflict" } });
     const stop = await (await cancelJob(web(`jobs/${id}/cancel`, {}), { params: Promise.resolve({ id }) })).json();
     await t.waitFor(async () => assert.equal((await detail(stop.job.id)).job.status, "deferred"), { timeout: 5000 });
-    assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { job: { status: "deferred", canCancel: false } });
+    assert.partialDeepStrictEqual(await call("getWorkbenchJob", { id }), { job: { status: "deferred", canCancel: false } });
   } finally {
     releaseMove.resolve();
   }
   await t.waitFor(async () => assert.equal((await detail(first.job.id)).job.status, "superseded"), { timeout: 5000 });
-  const history = await call("list_workbench_jobs", { role });
+  const history = await call("listWorkbenchJobs", { role });
   assert.deepEqual(history, await (await listJobs(web(`workbenches/${role}/jobs`), context)).json());
   assert.equal(readFileSync(join(root, "actions"), "utf8").trim(), "dev/probe open");
   const pair = [{ action: "hunt" }, { action: "run" }, { action: "idle", ifRequestId: requestId }];
@@ -302,13 +375,13 @@ esac
       return { ok: true, data: { status: "accepted", message: "已受理", request_id: requestId } };
     });
     const request = { action: "bot", kind: "follow", target: "队长", ttl: 60 };
-    const content = await call("submit_workbench_action", { role: "dev/follow", request });
+    const content = await call("submitWorkbenchAction", { role: "dev/follow", request });
     assert.ok(typeof content === "object" && "job" in content);
     const job = content.job;
     assert.ok(job && typeof job === "object" && "id" in job && typeof job.id === "string");
     const { id } = job;
     await t.waitFor(async () => assert.equal((await detail(id)).job.status, "accepted"), { timeout: 5000 });
-    assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), {
+    assert.partialDeepStrictEqual(await call("getWorkbenchJob", { id }), {
       ok: true, job: { action: "bot", source: "agent", status: "accepted", requestId },
     });
     assert.deepEqual(requests, [{ action: "status" }, { ...request, sessionId: inGame().bot.receiver.sessionId }]);

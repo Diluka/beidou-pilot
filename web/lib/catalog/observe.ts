@@ -1,8 +1,8 @@
 import { callClient } from "../client-service.ts";
 import { z } from "zod";
 
-type Section = "appearance" | "stats" | "skills" | "equipment" | "inventory";
-export type ReadFacts = (bot: string, sections: Section[]) => Promise<unknown>;
+export type FactSection = "location" | "appearance" | "stats" | "skills" | "equipment" | "inventory";
+export type ReadFacts = (bot: string, sections: FactSection[]) => Promise<unknown>;
 
 // Both the director and the catalog request fresh client facts. Only the catalog can
 // persist a projection; never answer a live conversation from a previous observation.
