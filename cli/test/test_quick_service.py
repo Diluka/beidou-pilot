@@ -382,12 +382,12 @@ class TestQuickService(QuickServiceCase):
         self.assertEqual(claim_newbie(self.backend)["reason"], "offer_unavailable")
         self.assertEqual(len(self.commands), 2)
 
-    def test_invalid_mesos_checksum_blocks_menu(self):
+    def test_invalid_mesos_checksum_still_blocks_newbie_reward(self):
         self.pages = [home(1200, 300)]
         self.backend.read.side_effect = lambda domain: (
             {**self.read(domain), "mesos_checksum_valid": False} if domain == "character" else self.read(domain)
         )
-        self.assertEqual(self.apply()["reason"], "wallet_unavailable")
+        self.assertEqual(claim_newbie(self.backend)["reason"], "wallet_unavailable")
         self.assertEqual(len(self.commands), 1)
 
     def test_newbie_missing_balance_or_changed_receipt_is_unknown(self):
@@ -439,16 +439,16 @@ class TestQuickService(QuickServiceCase):
         ):
             result = self.apply()
         self.assertEqual(expired, [3])
-        self.assertEqual((result["status"], result["mesos_after"]), ("arrived", 400))
+        self.assertEqual((result["status"], result["map_id"]), ("arrived", 101000000))
         self.assertEqual(len(self.commands), 4)
 
-    def test_insufficient_for_live_price_does_not_click_destination(self):
-        self.pages = [home(1200, 300), MENU, page(4, ["魔法密林"], ((2, "魔法密林（消耗2千金币）"),))]
+    def test_confirmed_click_staying_at_origin_blocks_route(self):
+        self.pages = [home(1200, 300), MENU, TOWNS, CLOSED]
         result = self.apply()
-        self.assertEqual(
-            (result["status"], result["reason"], result["price"]), ("rejected", "insufficient_mesos", 2000)
-        )
-        self.assertEqual(len(self.commands), 3)
+        self.assertEqual((result["status"], result["reason"]), ("blocked", "teleport_blocked"))
+        self.assertNotIn("map_id", result)
+        self.assertEqual(self.apply()["status"], "duplicate")
+        self.assertEqual(len(self.commands), 4)
 
     def test_live_price_replaces_catalog_even_on_success(self):
         def arrival():
@@ -459,7 +459,7 @@ class TestQuickService(QuickServiceCase):
         maps = page(4, ["射手训练场"], ((0, "射手训练场（710金币）　　 　　适合 1 ~ 15 级玩家"),))
         self.pages = [home(1200, 300), MENU, maps, arrival]
         result = teleport_apply(self.backend, destination=104040000)
-        self.assertEqual((result["status"], result["price"], result["mesos_after"]), ("arrived", 710, 490))
+        self.assertEqual((result["status"], result["price"], result["map_id"]), ("arrived", 710, 104040000))
 
     def test_same_map_or_unknown_destination_does_not_open_center(self):
         for target in (100000000, 999999999):
@@ -495,9 +495,10 @@ class TestQuickService(QuickServiceCase):
         self.pages = [home(1200, 300), MENU, TOWNS]
 
         def read(domain):
-            if self.dialog is TOWNS and domain == "character":
+            observed = self.read(domain)
+            if observed is TOWNS:
                 self.dialog = MENU
-            return self.read(domain)
+            return observed
 
         self.backend.read.side_effect = read
         self.assertEqual(self.apply()["reason"], "dialog_changed")
@@ -532,7 +533,7 @@ class TestQuickService(QuickServiceCase):
 
         self.pages = [home(1200, 300), MENU, TOWNS, lost_after_arrival]
         result = self.apply()
-        self.assertEqual((result["status"], result["mesos_after"]), ("arrived", 400))
+        self.assertEqual((result["status"], result["map_id"]), ("arrived", 101000000))
         self.assertEqual(len(self.commands), 4)
 
     def test_menu_timeout_preserves_requested_destination_without_claiming_arrival(self):
@@ -546,7 +547,7 @@ class TestQuickService(QuickServiceCase):
         self.assertNotIn("price", result)
         self.assertEqual(len(self.commands), 2)
 
-    def test_long_load_then_delayed_wallet_only_observes_original_payment(self):
+    def test_long_load_waits_for_destination(self):
         elapsed = 0
 
         def loading():
@@ -558,38 +559,13 @@ class TestQuickService(QuickServiceCase):
             elapsed += 5
             if elapsed == 30:
                 self.state.update(ready=True, character={"id": 42}, map_id=101000000, scene_generation=6)
-            if elapsed == 45:
-                self.mesos -= 800
 
-        def read(domain):
-            if domain == "character" and elapsed == 30:
-                raise ClientError("native_observation_busy", "观察暂忙")
-            if domain == "character" and elapsed == 35:
-                return {**self.read(domain), "mesos_checksum_valid": False}
-            return self.read(domain)
-
-        self.backend.read.side_effect = read
         self.pages = [home(1200, 300), MENU, TOWNS, loading]
         with patch("beidou_pilot.quick_service.time") as clock, patch("beidou_pilot.quick_service._WAIT", 20):
             clock.monotonic.side_effect = lambda: elapsed
             clock.sleep.side_effect = tick
             result = self.apply()
-        self.assertEqual((result["status"], result["map_id"], result["mesos_after"]), ("arrived", 101000000, 400))
-        self.assertEqual(self.apply()["status"], "duplicate")
-        self.assertEqual(len(self.commands), 4)
-
-    def test_arrived_but_wallet_unreadable_retains_landing_evidence(self):
-        def read(domain):
-            if domain == "character" and self.state["map_id"] == 101000000:
-                raise ClientError("backend_failed", "余额读取超时")
-            return self.read(domain)
-
-        self.backend.read.side_effect = read
-        self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
-        result = self.apply()
-        self.assertEqual((result["status"], result["reason"]), ("unknown", "backend_failed"))
-        self.assertEqual((result["map_id"], result["price"], result["mesos_before"]), (101000000, 800, 1200))
-        self.assertNotIn("mesos_after", result)
+        self.assertEqual((result["status"], result["map_id"], elapsed), ("arrived", 101000000, 30))
         self.assertEqual(self.apply()["status"], "duplicate")
         self.assertEqual(len(self.commands), 4)
 
@@ -626,24 +602,14 @@ class TestQuickService(QuickServiceCase):
         self.assertEqual(self.apply()["status"], "duplicate")
         self.assertEqual(len(self.commands), 4)
 
-    def test_wallet_must_belong_to_same_character_and_landing_scene(self):
-        def read(domain):
-            if domain == "character" and self.state["map_id"] == 101000000:
-                if reason == "identity_changed":
-                    return {**self.read(domain), "character_id": 43}
-                self.state.update(scene_generation=7)
-            return self.read(domain)
+    def test_landing_must_belong_to_same_character(self):
+        def changed():
+            self.state.update(character={"id": 43}, map_id=101000000, scene_generation=6)
+            return CLOSED
 
-        self.backend.read.side_effect = read
-        for reason in ("identity_changed", "scene_changed"):
-            self.state.update(map_id=100000000, scene_generation=5)
-            self.mesos = 1200
-            self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
-            with patch("beidou_pilot.quick_service._WAIT", 20), patch("beidou_pilot.quick_service.time.sleep") as wait:
-                result = teleport_apply(self.backend, destination=101000000)
-            self.assertEqual((result["status"], result["reason"]), ("unknown", reason))
-            self.assertNotIn("mesos_after", result)
-            wait.assert_not_called()
+        self.pages = [home(1200, 300), MENU, TOWNS, changed]
+        result = self.apply()
+        self.assertEqual((result["status"], result["reason"]), ("unknown", "identity_changed"))
 
     def test_closed_page_cannot_be_replaced_by_a_new_dialog(self):
         self.pages = [home(1200, 300), MENU, CLOSED]
@@ -670,31 +636,12 @@ class TestQuickService(QuickServiceCase):
             self.assertEqual(claim_newbie(self.backend)["reason"], "reward_overflow")
         self.assertEqual(len(self.commands), 4)
 
-    def test_read_only_wallet_retry_after_arrival(self):
-        failures = [ClientError("backend_failed", "首次读取角色超时")]
-
-        def read(domain):
-            if domain == "character" and self.state["map_id"] == 101000000 and failures:
-                raise failures.pop()
-            return self.read(domain)
-
-        self.backend.read.side_effect = read
-        self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
-        with patch("beidou_pilot.quick_service._WAIT", 1):
-            self.assertEqual(self.apply()["status"], "arrived")
-        self.assertFalse(failures)
-        self.assertEqual(len(self.commands), 4)
-
-    def test_missing_arrival_or_wrong_charge_is_unknown(self):
-        def wrong_charge():
-            self.state.update(map_id=101000000, scene_generation=6)
+    def test_wrong_landing_is_not_a_blocked_route(self):
+        def elsewhere():
+            self.state.update(map_id=102000000, scene_generation=6)
             return CLOSED
 
-        self.pages = [home(1200, 300), MENU, TOWNS, CLOSED]
+        self.pages = [home(1200, 300), MENU, TOWNS, elsewhere]
         result = self.apply()
         self.assertEqual((result["status"], result["reason"]), ("unknown", "arrival_not_confirmed"))
         self.assertNotIn("map_id", result)
-        self.pages = [home(1200, 300), MENU, TOWNS, wrong_charge]
-        result = teleport_apply(self.backend, destination=101000000)
-        self.assertEqual((result["status"], result["reason"]), ("unknown", "charge_not_confirmed"))
-        self.assertEqual((result["map_id"], result["mesos_before"], result["mesos_after"]), (101000000, 1200, 1200))

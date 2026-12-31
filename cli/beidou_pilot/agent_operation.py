@@ -219,7 +219,7 @@ def _check_scene(
     operation = cast(JsonObject, handoff["operation"])
     target = operation["destination"] if arrived else handoff["map_id"]
     original_scene = cast(int, handoff["scene_generation"])
-    # 快捷服务已核实本次传送的落点和精确扣款。独立的后验读取可能撞到过渡帧，
+    # 快捷服务已核实本次传送的落点。独立的后验读取可能撞到过渡帧，
     # 只重读状态，不重新执行传送；原角色、运行和放键条件始终不变。
     for delay in HANDOFF_DELAYS if arrived else (0,):
         if delay:
@@ -488,6 +488,8 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         if status == "rejected":
             return {"ok": False, "status": status, "reason": data.get("reason")}
         if kind == "teleport":
+            if status == "blocked" and data.get("destination") == operation["destination"]:
+                return {"ok": False, "status": status, "reason": "teleport_blocked"}
             if status == "unknown" and data.get("destination") == operation["destination"]:
                 raise _RecoverIdle(f"传送结果未确认：{data.get('reason')}。未重发。")
             if status != "arrived" or data.get("map_id") != operation["destination"]:

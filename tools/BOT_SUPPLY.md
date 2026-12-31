@@ -12,6 +12,8 @@
 - 自动补给打断任务时保留出发地图。开启 `return_trip` 后，出发前按去程剩余资源反查商店到原图的路线，不够返回就跳过该店。到店后复核返程预算，普通采购、整组购买、充值和购装都不能动用这笔钱。目录价用于规划，传送仍按原版菜单核实。`paid_travel`、`scroll` 分别控制付费传送和用卷。核心库存不足时只允许直达原城镇，不恢复旧任务。恢复 Hunt 还须核对狩猎权限、原角色、原图及生命值。手动新开补给不会重启历史任务。用 `pilot job get JOB_ID` 查询提交时返回的 `job.id`，`job.supplyStatus` 为 `completed` 表示本轮目标已满足，`partial` 表示仍有缺口，均不代替对实际地图和任务恢复情况的确认。
 - Web 与 MCP 通过客户端服务按请求号核对 `agent/supply` 终态，游戏内聊天由容器监听器传回对应结果。正常交接时仍可发送 `pilot client idle dev/NAME`。客户端回执 `queued` 对应作业 `deferred`，只表示已投递，按 `job.requestId` 核对后续回执与放键。交易在途时先核实库存和余额，停止或切换目标后只关闭原店，不再发下一单。明确取消和替换分别返回 `cancelled`、`superseded`。操作结果不明时先查 `pilot client status dev/NAME`、`script status`、`inspect inventory` 以及角色 `bot/events.jsonl` 中的 `agent/supply`、`agent/trade`，不要直接重发。
 
+超级传送只核对选项、标价和实际到图，不检查钱包。传送确认不通时，本趟排除传送，去程重新选可达商店，返程改查普通路线。没有可达商店时，仍在原图且库存安全的角色可恢复狩猎；同一缺口不会因继续拾取金币反复打断战斗。核心物资不足或新增清包压力仍会重新评估。商店交易照常核对库存和余额。
+
 ## 共用店铺索引
 
 补药、自动装备购买和策略清包共用主检出的 `private/bot-data/shops/<服务版本>.json`，例如 `private/bot-data/shops/beidou-server-1.12.json`。同版本的 `live` 和 `dev` 共用一份 Bot 资料，无需按角色导出。新建客户端只读挂载整个目录到 `/bot-data/shops`。货单与游戏资源的发布许可未确认，原始导出和生成索引不提交 Git、不打进镜像。
