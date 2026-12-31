@@ -1,6 +1,7 @@
 -- 主控内的聊天入口。原生只接收与发送；控制指令和邮箱请求由 manager 一起裁决。
 local text = require("lib.agent.chat_text")
 local bridge = require("lib.agent.chat_bridge")
+local trace = require("lib.agent.chat_trace")
 local partySignal = require("lib.kpq.protocol").parse
 local mailbox = require("lib.io")
 local enabled = require("lib.config").enabled
@@ -172,14 +173,15 @@ local function receive(context, state, message, commands, config)
 end
 
 function M.poll(context, state, commands)
-    if not context.chat then return bridge.clear(state) end
+    if not context.chat then return bridge.clear(context, state, "lua_unavailable") end
     local messages, reason = context.chat.poll(context.handoff_from)
     -- 先取得收件权；停用期间也排空两个队列，避免重开后补执行或补记。
     local sent = messages and context.chat.sent and context.chat.sent()
+    trace.receipts(context, sent, "lua_receipt")
     context.state.chat_enabled = enabled(context.state.bot_root, "chat")
-    if not context.state.chat_enabled then return bridge.clear(state) end
+    if not context.state.chat_enabled then return bridge.clear(context, state, "lua_unavailable", sent) end
     if not messages then
-        bridge.clear(state)
+        bridge.clear(context, state, "lua_unavailable")
         if state.chat_error ~= reason then mailbox.event(context, "agent/chat/unavailable", {reason = reason}) end
         state.chat_error = reason
         return

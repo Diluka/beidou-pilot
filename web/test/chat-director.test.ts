@@ -32,7 +32,7 @@ function stage(generate: (signal: AbortSignal) => Promise<Generation>, pending =
   const director = new ChatDirector({
     poll: () => ({ actors: [alice, bob], messages: inbox.splice(0) }),
     pending,
-    reply: (message, text) => { sent.push([message, text]); return deliver; },
+    reply: (message, text) => { sent.push([message, text]); return deliver ? "web_submitted" : "web_occupied"; },
   }, (scene, signal) => { scenes.push(scene); return generate(signal); }, log);
   return { scenes, sent, log, poll(now: number, ...messages: ChatMessage[]) { inbox.push(...messages); director.poll(now); }, director };
 }
@@ -84,7 +84,7 @@ test("问候后的全队确认只推理一次，三人可分别回复，也可�
     const delivered: ChatActor[] = [];
     const director = new ChatDirector({
       poll: () => ({ actors: people, messages: inbox.splice(0) }), pending: () => true,
-      reply: msg => { delivered.push(msg.actor); return true; },
+      reply: msg => { delivered.push(msg.actor); return "web_submitted"; },
     }, async scene => {
       scenes.push(scene);
       return lines(...speakers.map(({ name }) => ({ actor: name, text: "在" })));
@@ -322,7 +322,12 @@ test("列表不含正文；详情按来源、角色、会话、对端和原收�
   assert.equal(detail.inputTokens, 150);
   assert.equal(detail.outputTokens, 22);
   assert.deepEqual(detail.calls, [{ id: "call_0", name: "sendMessage", arguments: JSON.stringify(first),
-    state: "sent", replyTo: "chat_0", submittedAt: 1000, sentAt: 1700 }]);
+    state: "sent", replyTo: "chat_0", submittedAt: 1000, sentAt: 1700, trace: [
+      { at: 1000, code: "web_submitted", slot: 1 },
+      { at: 1500, code: "web_conversation", slot: 1 },
+      { at: 1500, code: "web_source", slot: 1 },
+      { at: 2000, code: "web_confirmed", slot: 1 },
+    ] }]);
 });
 
 test("队友听到回声不能确认实发；本端凭原收件编号确认，不靠两端时钟排序或台词比对", async () => {
@@ -347,6 +352,17 @@ test("投递失败终止后续发言，缺少原生记录只标为未确认", as
     const [row] = log.view().rows;
     assert.equal(row.status, deliver ? "unconfirmed" : "failed");
     assert.deepEqual(log.view(row.id).detail?.calls.map(c => c.state), deliver ? ["unconfirmed", "unconfirmed"] : ["failed", "cancelled"]);
+    const calls = log.view(row.id).detail!.calls;
+    assert.deepEqual(calls[0].trace?.map(s => s.code), deliver ? ["web_submitted", "web_timeout"] : ["web_occupied"]);
+    if (!deliver) {
+      assert.equal(calls[0].submittedAt, undefined);
+      assert.equal(calls[1].trace, undefined);
+      continue;
+    }
+    poll(24000, outgoing(alice, 23900, "在呀", undefined, "chat_0"));
+    assert.equal(calls[0].trace?.at(-1)?.code, "web_late");
+    assert.equal(calls[1].trace?.at(-1)?.code, "web_timeout");
+    assert.equal(log.view(row.id).detail!.sentCount, 0);
   }
 });
 

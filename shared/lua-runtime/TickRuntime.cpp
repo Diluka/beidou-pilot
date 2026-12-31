@@ -1293,6 +1293,7 @@ struct TickRuntime::Impl {
         std::string target, text, error;
         if (whisper && !ReadChatText(lua, 1, target, kChatTargetBytes)) return Reply(lua, false, "invalid_target");
         if (!ReadChatText(lua, textIndex, text, kChatTextBytes)) return Reply(lua, false, "invalid_text");
+        if (meta.source == "director" && !meta.replyTo.empty()) meta.scriptId = session.id;
         if (!session.runtime.adapter.SendChat(target, text, meta, error)) return Reply(lua, false, error.c_str());
         lua_pushboolean(lua, 1);
         return 1;

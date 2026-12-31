@@ -1,3 +1,5 @@
+import type { TraceStep } from "./chat-trace.ts";
+
 export type Scene = {
   channel: "whisper" | "party";
   actors: {
@@ -29,6 +31,7 @@ export type ChatCall = {
   id: string; name: string; arguments: string;
   state: "pending" | "rejected" | "cancelled" | "failed" | "submitted" | "sent" | "unconfirmed";
   replyTo?: string; submittedAt?: number; sentAt?: number;
+  trace?: TraceStep[]; traceIncomplete?: boolean;
 };
 
 export type ChatQuery = {

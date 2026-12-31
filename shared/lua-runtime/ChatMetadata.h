@@ -9,6 +9,7 @@ namespace MapleControl {
 struct ChatMetadata {
     std::string source = "script";
     std::string replyTo;
+    std::string scriptId{}; // Set by TickRuntime for director diagnostics only.
 };
 
 } // namespace MapleControl

@@ -3,6 +3,8 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { ChatDirector } from "../lib/coop/chat-director.ts";
+import { ChatLog } from "../lib/coop/chat-log.ts";
 import { ChatMailbox } from "../lib/coop/chat-mailbox.ts";
 import { chatProfile } from "../lib/coop/chat-profile.ts";
 import { FleetStore } from "../lib/fleet/store.ts";
@@ -54,9 +56,9 @@ test("私聊只回原角色的原槽，不串分区、动作邮箱或同队角�
   assert.equal(message.actor.bot, "dev/甲");
   assert.equal(message.slot, 8);
   assert.equal(message.text, request.text);
-  assert.equal(box.reply({ ...message, actor: actors.find(a => !a.enabled)! }, "别处", now + 600), false);
-  assert.equal(box.reply(message, "在这儿", now + 600), true);
-  assert.equal(box.reply(message, "第二次", now + 700), false);
+  assert.equal(box.reply({ ...message, actor: actors.find(a => !a.enabled)! }, "别处", now + 600), "web_revoked");
+  assert.equal(box.reply(message, "在这儿", now + 600), "web_submitted");
+  assert.equal(box.reply(message, "第二次", now + 700), "web_revoked");
   assert.equal(fs.readFileSync(join(folder, "director8.reply"), "utf8"), "id=chat_1\ntext=在这儿\n");
   assert.equal(fs.readFileSync(join(folder, "command.request"), "utf8"), "untouched");
   assert.deepEqual(fs.readdirSync(other), ["state.json"]);
@@ -82,7 +84,7 @@ test("非狩猎队聊核实名册与代次；无效槽、重复消息和单个�
   assert.deepEqual(fs.readdirSync(folder).sort(), ["director.conf", "state.json"]);
   send(folder, 2, team);
   assert.deepEqual(box.poll(now + 600).messages, []);
-  assert.equal(box.reply(messages[0], "一起走吧", now + 700), true);
+  assert.equal(box.reply(messages[0], "一起走吧", now + 700), "web_submitted");
   assert.equal(fs.readFileSync(join(folder, "director7.reply"), "utf8"), "id=chat_2\ntext=一起走吧\n");
 });
 
@@ -103,7 +105,7 @@ test("收发历史不能绑定答复；拒绝伪造发件人、收件目标或�
   ]);
   for (const m of messages) {
     assert.equal(box.pending(m), false);
-    assert.equal(box.reply(m, "不要发", now + 600), false);
+    assert.equal(box.reply(m, "不要发", now + 600), "web_revoked");
   }
   assert.deepEqual(fs.readdirSync(folder).sort(), ["director.conf", "state.json"]);
 });
@@ -154,7 +156,7 @@ test("查询复核不消费消息、不续租、不取走其他槽，拒绝过�
   assert.deepEqual([fresh?.mapId, fresh?.channel], [0, 7]);
   assert.equal(box.currentActor(message, now + 5000), undefined);
   assert.equal(fs.existsSync(join(folder, "director2.request")), true);
-  assert.equal(box.reply(message, "来了", now + 4100), true);
+  assert.equal(box.reply(message, "来了", now + 4100), "web_submitted");
   assert.equal(box.currentActor(message, now + 4200), undefined);
 });
 
@@ -172,7 +174,7 @@ test("回写重读心跳；主控、角色、队伍或开关变化后丢弃", t 
     publish(folder, change);
     assert.equal(box.currentActor(message, now + 600), undefined);
     assert.equal(box.pending(message), true);
-    assert.equal(box.reply(message, "来了", now + 600), false);
+    assert.equal(box.reply(message, "来了", now + 600), change.mode === "idle" ? "web_heartbeat" : "web_changed");
     assert.equal(box.pending(message), false);
   }
   assert.equal(fs.existsSync(join(folder, "director1.reply")), false);
@@ -193,7 +195,7 @@ test("仅在本轮租约接收，续租不延长消息寿命；重启、未来�
   assert.equal(fs.readFileSync(config, "utf8"), `session_id=main\nexpires_ms=${now + 23_000}\n`);
   send(folder, 3, { ...request, id: "expired" });
   assert.deepEqual(box.poll(now + 20_000).messages, []);
-  assert.equal(box.reply(messages[0], "晚了", now + 20_000), false);
+  assert.equal(box.reply(messages[0], "晚了", now + 20_000), "web_revoked");
   send(folder, 4, { ...request, created_ms: now + 19_000 });
   assert.deepEqual(new ChatMailbox(store).poll(now + 20_000).messages, []);
   assert.deepEqual(box.poll(now + 21_000).actors, []);
@@ -204,19 +206,19 @@ test("槽位复用撤销旧消息；不覆盖待收回复，不写多行、危�
   send(folder, 3, { ...request, id: "previous" });
   const [delayed] = box.poll(now).messages;
   send(folder, 3, { ...request, id: "new" });
-  assert.equal(box.reply(delayed, "迟到的回复", now), false);
+  assert.equal(box.reply(delayed, "迟到的回复", now), "web_occupied");
   assert.equal(box.poll(now).messages[0].id, "new");
   send(folder, 1, request);
   const [original] = box.poll(now).messages;
   send(folder, 1, team);
   const [next] = box.poll(now).messages;
-  assert.equal(box.reply(original, "旧私聊", now), false);
+  assert.equal(box.reply(original, "旧私聊", now), "web_revoked");
   fs.writeFileSync(join(folder, "director1.reply"), "previous");
-  assert.equal(box.reply(next, "新队聊", now), false);
+  assert.equal(box.reply(next, "新队聊", now), "web_occupied");
   assert.equal(fs.readFileSync(join(folder, "director1.reply"), "utf8"), "previous");
   for (const [i, text] of ["", "一\n二", "a\0b", " #stop", "@角色", "/命令", "!指令", "哈".repeat(61)].entries()) {
     send(folder, 2, { ...request, id: `unsafe_${i}` });
-    assert.equal(box.reply(box.poll(now).messages[0], text, now), false);
+    assert.equal(box.reply(box.poll(now).messages[0], text, now), "web_text");
   }
   assert.equal(fs.existsSync(join(folder, "director2.reply")), false);
 });
@@ -231,7 +233,7 @@ test("关闭聊天撤销租约，重新启用不发送旧台词或积压请求",
   send(folder, 2, team);
   publish(folder);
   assert.deepEqual(box.poll(now + 1000).messages, []);
-  assert.equal(box.reply(message, "迟到的台词", now + 1000), false);
+  assert.equal(box.reply(message, "迟到的台词", now + 1000), "web_revoked");
   assert.deepEqual(fs.readdirSync(folder).sort(), ["director.conf", "state.json"]);
 });
 
@@ -246,9 +248,93 @@ test("不沿符号链接读写，不允许跨区路径或非协议槽位", t => 
   send(folder, 2, team);
   const { messages } = box.poll(now);
   assert.deepEqual(messages.map(m => m.slot), [2]);
-  assert.equal(box.reply(messages[0], "不要写入", now), false);
+  assert.equal(box.reply(messages[0], "不要写入", now), "web_occupied");
   assert.equal(fs.readFileSync(target, "utf8"), JSON.stringify(request));
   assert.throws(() => store.chat("live/甲"));
   assert.throws(() => store.chat("dev/../live/甲"));
   assert.throws(() => store.chat("dev/甲")!.deliver(9, "越界"));
+  assert.throws(() => store.chatTraces("live/甲"));
+});
+
+async function dispatch(t: TestContext) {
+  const { store, box, folder } = workspace(t);
+  const log = new ChatLog(store);
+  const director = new ChatDirector(box, async () => ({ text: "", toolCalls: [
+    { toolName: "sendMessage", toolCallId: "call_1", input: { actor: actor.name, text: "在这儿" } },
+  ] }), log);
+  send(folder, 4, team);
+  director.poll(now);
+  director.poll(now + 500);
+  await Promise.resolve();
+  director.poll(now + 1000);
+  const [row] = log.view().rows;
+  const call = () => log.view(row.id, row.sessionId).detail!.calls[0];
+  assert.deepEqual(call().trace, [{ at: now + 1000, code: "web_submitted", slot: 4 }]);
+  return { director, folder, call, row, log };
+}
+
+const receipt = { ...team, id: "sent_1", created_ms: now + 1234, kind: "sent", sender: actor.name,
+  source: "director", reply_to: team.id, text: "在这儿" };
+
+test("详情跨轮换按原角色、会话、频道和编号读取独立轨迹；只有原生回执可以确认", async t => {
+  const { director, folder, call, row, log } = await dispatch(t);
+  const prefix = `${now + 1000} main chat_2 party `;
+  fs.writeFileSync(join(folder, "director-lua.log.1"), prefix + "lua_read 4\n" + prefix + "lua_matched 4\n");
+  fs.writeFileSync(join(folder, "director-lua.log"), [
+    `${now} other chat_2 party lua_party_changed 4`, `${now} main chat_2 whisper lua_expired 4`,
+    `${now} main chat_21 party lua_invalid_text 4`, prefix + "lua_write_failed 9", prefix + "native_sent 1",
+    prefix + "lua_untrusted 0", prefix + "lua_queued 4 私密正文", prefix + "lua_validated 4", prefix + "lua_queued 4",
+    prefix + "lua_receipt 0", prefix + "lua_published 3", prefix + "lua_unavailable 0",
+  ].join("\n"));
+  fs.writeFileSync(join(folder, "director-native.log"), prefix + "native_queued 1\r\n" +
+    `${now + 1234} main chat_2 party native_sent 0\n` + prefix + "native_failed 65\n");
+  const other = join(folder, "../../乙/bot");
+  fs.mkdirSync(other, { recursive: true });
+  fs.writeFileSync(join(other, "director-native.log"), prefix + "native_full 64\n");
+  const steps = call().trace!;
+  assert.deepEqual(steps.map(e => e.code), ["web_submitted", "lua_read", "lua_matched", "lua_validated", "lua_queued",
+    "native_queued", "native_sent", "lua_receipt", "lua_published"]);
+  assert.equal(steps[6].depth, 0);
+  assert.equal(steps[8].slot, 3);
+  assert.equal(call().state, "submitted");
+  assert.equal(log.view(row.id, "wrong").detail, undefined);
+  assert.doesNotMatch(JSON.stringify(log.view(row.id)), /私密正文|lua_untrusted|director-lua|dev\/甲/);
+  assert.doesNotMatch(JSON.stringify(log.view(undefined, row.sessionId)), /trace|native_sent|lua_queued|web_submitted/);
+  send(folder, 3, receipt);
+  director.poll(now + 1500);
+  assert.equal(call().state, "sent");
+  assert.deepEqual(call().trace, [...steps, { at: now + 1500, code: "web_confirmed", slot: 3 }]);
+  assert.equal(log.view(row.id).detail!.sentCount, 1);
+});
+
+test("回执被过滤与确认超时分别留证；下线后仍可查本地记录，不重发、不把轨迹当回执", async t => {
+  const { director, folder, call, row, log } = await dispatch(t);
+  fs.writeFileSync(join(folder, "director-native.log"), `${now + 1234} main chat_2 party native_sent 2\n`);
+  send(folder, 2, { ...receipt, created_ms: now + 1501 });
+  send(folder, 3, { ...receipt, party_generation: 8 });
+  send(folder, 5, { ...receipt, session_id: "other" });
+  send(folder, 6, { ...receipt, reply_to: "other", sender: "无关" });
+  director.poll(now + 1500);
+  fs.unlinkSync(join(folder, "state.json"));
+  fs.unlinkSync(join(folder, "director4.reply"));
+  director.poll(now + 21000);
+  assert.equal(call().state, "unconfirmed");
+  assert.deepEqual(call().trace?.map(s => s.code), ["web_submitted", "native_sent", "web_future", "web_party", "web_identity", "web_timeout"]);
+  assert.equal(log.view(row.id).detail!.sentCount, 0);
+  assert.equal(log.view(undefined, row.sessionId).session!.messages.length, 1);
+  assert.equal(fs.readdirSync(folder).some(name => name.endsWith(".reply")), false);
+});
+
+test("诊断文件过大、链接或缺失时保留其他证据，不能影响真实回执", async t => {
+  const { director, folder, call } = await dispatch(t);
+  const prefix = `${now + 1000} main chat_2 party `;
+  fs.writeFileSync(join(folder, "director-lua.log"), prefix + "lua_receipt 0\n");
+  fs.writeFileSync(join(folder, "secret"), prefix + "native_failed 0\n");
+  fs.symlinkSync(join(folder, "secret"), join(folder, "director-native.log"));
+  fs.writeFileSync(join(folder, "director-native.log.1"), prefix + "native_sent 2\n" + "x".repeat(140000));
+  assert.equal(call().traceIncomplete, true);
+  send(folder, 1, receipt);
+  director.poll(now + 1500);
+  assert.equal(call().state, "sent");
+  assert.deepEqual(call().trace?.map(s => s.code), ["web_submitted", "lua_receipt", "web_confirmed"]);
 });

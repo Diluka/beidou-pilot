@@ -10,6 +10,7 @@
 #include "NativeChatReply.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -84,17 +85,20 @@ std::string Timestamp() {
     return std::string(text.data());
 }
 
+void AppendRecord(const char* path, const char* bytes, DWORD length) {
+    HANDLE file = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(file, bytes, length, &written, nullptr);
+    CloseHandle(file);
+}
+
 void AppendLog(const std::string& line) {
     const std::string directory = BridgeDirectory();
     if (directory.empty()) return;
-    const std::string path = directory + "\\chat.log";
-    HANDLE file = CreateFileA(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
     const std::string record = line + "\r\n";
-    DWORD written = 0;
-    WriteFile(file, record.data(), static_cast<DWORD>(record.size()), &written, nullptr);
-    CloseHandle(file);
+    AppendRecord((directory + "\\chat.log").c_str(), record.data(), static_cast<DWORD>(record.size()));
 }
 
 const char* ChannelName(Channel channel) {
@@ -109,6 +113,37 @@ const char* ChannelName(Channel channel) {
         return "change-channel";
     }
     return "unknown";
+}
+
+// Best effort only: a failed rotation or append must not affect the queue or its receipts.
+void TraceDirector(Channel channel, const MapleControl::ChatMetadata& meta, const char* event) {
+    if (meta.source != "director" || (channel != Channel::Party && channel != Channel::Whisper)) return;
+    const auto validId = [](const std::string& id) {
+        return !id.empty() && id.size() <= 128
+               && id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+                      == std::string::npos;
+    };
+    if (!validId(meta.scriptId) || !validId(meta.replyTo)) return;
+
+    const auto elapsed = std::chrono::system_clock::now().time_since_epoch();
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+    std::array<char, 384> line{};
+    const int length =
+        sprintf_s(line.data(), line.size(), "%lld %s %s %s %s %zu\n", static_cast<long long>(now),
+                  meta.scriptId.c_str(), meta.replyTo.c_str(), ChannelName(channel), event, queue.size());
+    if (length <= 0) return;
+
+    constexpr char path[] = "Z:\\work\\bot\\director-native.log";
+    constexpr DWORD limit = 128 * 1024;
+    WIN32_FILE_ATTRIBUTE_DATA attributes{};
+    if (GetFileAttributesExA(path, GetFileExInfoStandard, &attributes)) {
+        if ((attributes.nFileSizeHigh || attributes.nFileSizeLow > limit - static_cast<DWORD>(length))
+            && !MoveFileExA(path, "Z:\\work\\bot\\director-native.log.1", MOVEFILE_REPLACE_EXISTING))
+            return;
+    } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+        return;
+    }
+    AppendRecord(path, line.data(), static_cast<DWORD>(length));
 }
 
 void AppendU16(std::vector<unsigned char>& payload, std::size_t value) {
@@ -190,7 +225,10 @@ bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& c
              std::function<bool()> stillValid, std::function<void()> onSent, const MapleControl::ChatMetadata& meta) {
     if (cp936Text.empty() || cp936Text.size() > MaxTextBytes) return false;
     if (channel == Channel::Whisper && cp936WhisperTarget.empty()) return false;
-    if (queue.size() >= kMaxQueueLength) return false;
+    if (queue.size() >= kMaxQueueLength) {
+        TraceDirector(channel, meta, "native_full");
+        return false;
+    }
     Entry entry;
     entry.channel = channel;
     entry.text = cp936Text;
@@ -199,6 +237,7 @@ bool Enqueue(Channel channel, const std::string& cp936Text, const std::string& c
     entry.stillValid = std::move(stillValid);
     entry.onSent = std::move(onSent);
     queue.push_back(std::move(entry));
+    TraceDirector(channel, meta, "native_queued");
     return true;
 }
 
@@ -208,13 +247,19 @@ void Tick() {
     if (lastSendAt != 0 && now - lastSendAt < kSendIntervalMs) return;
     Entry entry = std::move(queue.front());
     queue.pop_front();
-    if (entry.stillValid && !entry.stillValid()) return;
+    if (entry.stillValid && !entry.stillValid()) {
+        if (entry.channel == Channel::Party) TraceDirector(entry.channel, entry.meta, "native_party_changed");
+        return;
+    }
     if (SendEntry(entry)) {
         if (entry.channel == Channel::Whisper || entry.channel == Channel::Party)
             NativeChatReply::OnChatSent(entry.channel, entry.target, entry.text, entry.meta);
         if (entry.onSent) entry.onSent();
         lastSendAt = now;
+        TraceDirector(entry.channel, entry.meta, "native_sent");
         AppendLog(Timestamp() + " chat sent: " + ChannelName(entry.channel));
+    } else {
+        TraceDirector(entry.channel, entry.meta, "native_failed");
     }
 }
 
