@@ -18,6 +18,7 @@ local displacement = require("lib.movement.displacement")
 local mob_filter = require("lib.combat.mob_filter")
 local dead_zone = require("lib.combat.dead_zone")
 local positioning = require("lib.combat.positioning")
+local focus = require("lib.combat.focus")
 local hunt_effects = require("lib.combat.hunt_effects")
 local skills = require("lib.combat.skills")
 local space = require("lib.combat.space")
@@ -176,6 +177,7 @@ end
 
 local function accept_task(state, fact, env)
     state.ray_wait = nil
+    state.focus = nil
     if state.finished_task_id and state.finished_task_id ~= fact.task_id then
         state.finished_task_id = nil
     end
@@ -538,6 +540,37 @@ local function preferred_target(state, env, world, shot, list, target, facing)
     return target
 end
 
+-- 先保留已经能打的基准。只为最后选出的替代对象多查一次弹道，不改站位、清障或主攻范围。
+local function cooperate(state, env, world, shot, list, target, direction, facing)
+    local c, tiers = world.character, state.priorities or {}
+    local best = {mob = target, distance = math.sqrt(distance_squared(target, c)), ready = true}
+    local candidates = {best}
+    for _, mob in ipairs(list) do
+        if mob ~= target and (tiers[mob.object_id] or 0) >= (tiers[target.object_id] or 0)
+            and positioning.may_hit(shot, c, mob) then
+            candidates[#candidates + 1] = {mob = mob, distance = math.sqrt(distance_squared(mob, c)), ready = true}
+        end
+    end
+    local choice = focus.pick(state.focus, candidates, best)
+    if choice ~= best then
+        local status, _, face = env.aim(shot, c, choice.mob, facing, env.attack_terrain(), world)
+        if status == "inside" then
+            local caster, region = attack_region(shot, c, choice.mob, face)
+            if dead_zone.covers(state.dead_zone, shot.skill_id or 0, caster, region) then return target, direction end
+            if face == direction or face == facing then return choice.mob, face end
+            -- 转身由移动执行体轻推方向；不为协作在平台边或硬分区边增加这一步。
+            local graph = env.navigation()
+            local here = graph and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
+            local x = c.x + (face == "left" and -19 or 19)
+            if c.action_idle and here and band.inside(state.assignment, x, c.y)
+                and terrain.platform_at(graph, x, c.y, graph.model.stand_height) == here then
+                return choice.mob, face
+            end
+        end
+    end
+    return target, direction
+end
+
 local function prepare_hunt(state, task, world, env)
     local previous = state.hunt_order_version
     local order, why, a, lease = hunt_order.read(state, task, world, env)
@@ -811,6 +844,7 @@ local function tick(state, env, task)
     local world = env.observe()
     if type(world) ~= "table" or world.ready ~= true
         or type(world.character) ~= "table" or type(world.character.x) ~= "number" then
+        state.focus = nil
         release_skill(env)
         publish_state(state, env, "waiting_observation", "world_unavailable")
         return true
@@ -836,6 +870,9 @@ local function tick(state, env, task)
     end
     state.dead_zone = state.dead_zone or dead_zone.new()
     if type(world.map_id) == "number" then dead_zone.observe(state.dead_zone, world.map_id) end
+    if env.context and (task.hunt or task.mode == "area_continuous" or task.directive_topic) and not task.escort then
+        focus.observe(env.context, state)
+    end
     local directive, directive_reason, list, shot, resolve_reason
     if task.hunt then
         if world.map_id and world.map_id ~= task.map_id then
@@ -992,6 +1029,11 @@ local function tick(state, env, task)
             target = preferred_target(state, env, world, shot, list, target, facing)
             state.target_id = target.object_id
         end
+        if state.focus and task.positioning and continuous and not directive.focus_object_id
+            and range_status == "inside" and #list > 1 and not shot.area_direction then
+            target, direction = cooperate(state, env, world, shot, list, target, direction, facing)
+            state.target_id = target.object_id
+        end
         if task.hunt and task.positioning and directive.area and shot ~= directive.area and range_status ~= "inside" then
             local best, _, dir = space.coverage(directive.area, list, character, facing)
             if best then
@@ -1146,6 +1188,7 @@ local function tick(state, env, task)
         finish(state, env, "failed", tostring(reason or "attack_rejected"))
         return true
     end
+    if task.positioning and not clearing then focus.commit(env.context, state.focus, target) end
     publish_state(state, env, "engaged", "attacking")
     return true
 end

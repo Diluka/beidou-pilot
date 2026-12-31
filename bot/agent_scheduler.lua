@@ -92,6 +92,7 @@ end
 
 local function env_of(context)
     return {
+        context = context,
         bot_root = config.root(context),
         now = 0,
         real_now = context.tick.time,

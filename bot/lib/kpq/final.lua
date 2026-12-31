@@ -1,27 +1,38 @@
 -- 第五关：三层战场之间只有同图门，回程还需爬绳、跨台。
 local attack = require("lib.kpq.attack")
+local focus = require("lib.combat.focus")
 local M = {}
 
 local heights = { -2175, -1455, -435 }
 local ladders = { 475, -28, 395 }
 local battles = { [9300002] = 1, [9300000] = 2, [9300003] = 3 }
 local pass_id = 4001008
+local arena = { from = -290, to = 561 }
 
 -- 本端的空列表不是全图清场证明。每层都要落地查过，随后任何一层重新见怪、见证都补查。
-local function observe(s, scene, x, floor)
-    local target, pass, add
-    local md, dd, ad = math.huge, math.huge, 100
+local function observe(ctx, s, q, floor)
+    local scene, x = ctx.game.scene, ctx.game.character.x
+    local view = focus.observe(ctx, s)
+    local target, pass, add, airborne
+    local candidates, dd, ad = {}, math.huge, 100
     for _, mob in ipairs(scene.monsters or {}) do
-        local layer = battles[mob.template_id]
-        local dx = math.abs(mob.x - x)
-        if layer then
-            s.pending[layer] = true
-            if layer == floor and dx < md then
-                target, md = mob, dx
+        if mob.active ~= false and mob.hp_percent ~= 0 then
+            local layer = battles[mob.template_id]
+            local dx = math.abs(mob.x - x)
+            if layer then
+                s.pending[layer] = true
+                if layer == floor and math.abs(mob.y - heights[layer]) < 57 then
+                    local row = { mob = mob, here = true, distance = dx }
+                    candidates[#candidates + 1] = row
+                    if not target or dx < target.distance then target = row end
+                elseif layer == floor then
+                    -- 主怪跳起时不抢打杂兵，也不能把本层判空。
+                    airborne = mob
+                end
+            elseif floor == 3 and math.abs(mob.y - heights[3]) < 57 and dx < ad then
+                -- 王死后只处理身边阻路的小怪，不追逐无关掉落。
+                add, ad = mob, dx
             end
-        elseif floor == 3 and math.abs(mob.y - heights[3]) < 60 and dx < ad then
-            -- 王死后只处理身边阻路的小怪，不追逐无关掉落。
-            add, ad = mob, dx
         end
     end
     for _, item in ipairs(scene.drops or {}) do
@@ -38,8 +49,11 @@ local function observe(s, scene, x, floor)
             end
         end
     end
-    if not target and not pass then target = add end
-    return target, pass, dd
+    if not target then return airborne or not pass and add or nil, pass, dd end
+    local ready = attack.ready(ctx, candidates, arena, 0, view)
+        or attack.swing(ctx, s, q, target.mob, candidates)
+    local choice = ready or focus.pick(view, candidates, target)
+    return choice.mob, pass, dd, ready
 end
 
 function M.step(ctx, s, q)
@@ -65,9 +79,9 @@ function M.step(ctx, s, q)
         end
     end
     if floor then s.unplaced = nil end
-    local target, pass, distance
+    local target, pass, distance, ready
     if not q.clear then
-        target, pass, distance = observe(s, scene, x, floor)
+        target, pass, distance, ready = observe(ctx, s, q, floor)
     end
     local complete = scene.monsters_complete and scene.drops_complete
     if s.floor ~= floor or target or pass or not complete then s.empty = nil end
@@ -148,13 +162,13 @@ function M.step(ctx, s, q)
         end
         if target and math.abs(target.y - y) < 57 then
             if q.hold then return end
-            local handled, reason = attack.step(ctx, s, q, target)
+            local handled, reason = attack.step(ctx, s, q, target, ready)
             if handled == nil then return "failed", reason end
             if handled then return end
         end
         local dest = pass or target
         if dest then
-            align(math.max(-290, math.min(561, dest.x)), 7)
+            align(math.max(arena.from, math.min(arena.to, dest.x)), 7)
             return
         end
         if not complete then return end

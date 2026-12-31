@@ -113,6 +113,43 @@ assert(events:find('"selection_basis":"marginal_gain"'))
 assert(state:find('"arrived":1,"covered":1,"damage_open":false', 1, true))
 assert(state:find('"remaining":7,"targets":7', 1, true))
 
+-- 同一片战场，若队友连续出手伴随血量缓慢下降，覆盖不能当作即将打完。
+-- 停止更新血条和出手广播后，即便队友仍在场也应重新比较远端积压。
+local pack = c.scene.monsters
+c = party(-80, 100)
+c.world.facing, c.character.x = "Left", 0
+c.terrain.navigation, c.scene.monsters = nav, pack
+local target = pack[1]
+target.hp_source, target.hp_percent, target.hp_sequence = "server_mob_hp", 100, 1
+c.remote_attacks = {
+    status = "ok",
+    map_id = c.world.map_id,
+    scene_generation = 1,
+    first_seq = 1,
+    last_seq = 0,
+    events = {},
+}
+c:allow("move", "skill")
+c:start()
+c:advance(500)
+c:command("hunt")
+c:expect("skill")
+c:advance(300) -- 等当前任务的首份战场快照，让相邻两次掉血落在独立调度周期。
+local intent = "1,100100,8 first,goal:2,9,arrived,1,-200,200,0,1,0"
+for i = 1, 4 do
+    target.hp_percent, target.hp_sequence = 100 - 5 * i, i + 1
+    c.remote_attacks.last_seq = i
+    c.remote_attacks.events[i] = { seq = i, parsed = true, age_ms = 0, character_id = 43 }
+    publish(100 + i, intent, nil, 1)
+end
+assert(c:read("events.jsonl"):find('"reason":"support_here"'), "有慢怪证据时应保留支援价值")
+assert(c:count("move") == 0, "慢怪仍在接战，不能因已覆盖撤离")
+for i = 105, 110 do
+    publish(i, intent, nil, 1)
+    if c:count("move") > 0 then break end
+end
+assert(c:expect("move").keys[1] == "right", "慢怪证据过期后应恢复比较积压")
+
 -- 同层队友在加持范围外时只做短移；撤回报告后不能继续追旧位置。
 c = party(325, 100)
 c.world.instance_id = "mock-client"

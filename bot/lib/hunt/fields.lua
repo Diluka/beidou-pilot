@@ -4,6 +4,7 @@ local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
 local space = require("lib.combat.space")
 local mob_filter = require("lib.combat.mob_filter")
+local focus = require("lib.combat.focus")
 local band = require("lib.hunt.band")
 local rotation = require("lib.hunt.rotation")
 local visits = require("lib.hunt.visits")
@@ -219,7 +220,7 @@ local function assess(graph, world, shot, field, mobs, options, arrivals, stance
             stances = {}
         end
     end
-    local ids, count, best = {}, 0
+    local ids, count, best, assist = {}, 0
     for i, mob in ipairs(mobs) do
         if count + #mobs - i + 1 < minimum then return nil, "blocked" end
         local id = tonumber(mob.object_id)
@@ -243,11 +244,15 @@ local function assess(graph, world, shot, field, mobs, options, arrivals, stance
         if point then
             count, ids[id] = count + 1, true
             if not best or point.eta < best.eta then best = point end
+            if options.focus and focus.priority(options.focus, mob) == 1 then
+                local left = focus.remaining(options.focus, mob)
+                if left > point.eta then assist = math.max(assist or 0, left) end
+            end
         end
     end
     if not best then return nil, "blocked" end
     return {platform = field.platform, left = field.left, right = field.right, top = field.top, bottom = field.bottom,
-        ids = ids, count = count, x = best.x, y = best.y, eta = best.eta,
+        ids = ids, count = count, x = best.x, y = best.y, eta = best.eta, assist_seconds = assist,
         band = field.band, target_scope = field.target_scope}
 end
 

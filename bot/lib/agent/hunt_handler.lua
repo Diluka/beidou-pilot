@@ -8,6 +8,8 @@ local movement_graph = require("lib.movement.graph")
 local skills = require("lib.combat.skills")
 local hunt_effects = require("lib.combat.hunt_effects")
 local mob_filter = require("lib.combat.mob_filter")
+local explore = require("lib.combat.explore")
+local focus = require("lib.combat.focus")
 local fields = require("lib.hunt.fields")
 local visits = require("lib.hunt.visits")
 local band = require("lib.hunt.band")
@@ -113,7 +115,7 @@ local function preferences(s, env)
     return {speed = motion.max_speed and motion.max_speed > 0 and motion.max_speed or nil,
         max_jump_height = motion.max_jump_height and motion.max_jump_height > 0 and motion.max_jump_height or nil,
         skip_ids = s.skipped, exclude = s.excluded, blocked = s.blocked, types = s.types, band = s.band,
-        direction = s.direction, history = s.history}
+        direction = s.direction, history = s.history, focus = s.focus}
 end
 
 -- 和往返报价一样按毫秒比较，避免恰好相差一拍时被浮点尾差判成超限。
@@ -123,7 +125,7 @@ end
 
 -- 按怪群窗口的中心和所属平台匹配建议，不拿角色的射击站位代替目标群的位置。
 -- 沿用本轮完整扫描与至多四处团队报价；不为诊断另算路线，也不让建议触发扫描。
-local function prefer(s, best, candidates, facts)
+local function prefer(s, best, candidates, facts, baseline)
     if not best and s.advisory_empty then return end
     s.advisory_empty = not best
     local lease, matches, matched = s.lease, {}, false
@@ -141,13 +143,14 @@ local function prefer(s, best, candidates, facts)
     elseif matched then reason = "aligned"
     elseif not advised then reason = "no_candidate"
     elseif best.eta == 0 then reason = "engage_here"
-    -- 两边均需出发，耗时和包含转向、换层代价的原分只容许相差一次重扫间隔。
-    elseif advised.eta == 0 or over_interval(advised.eta, best.eta)
-        or over_interval(advised.score, best.score) or advised.count < best.count
+    elseif best.assist_seconds then reason = "team_evidence"
+    -- 相对探索前的原首选限一次重扫间隔，避免探索和建议叠加两份绕路余量。
+    elseif advised.eta == 0 or over_interval(advised.eta, baseline.eta)
+        or over_interval(advised.score, baseline.score) or advised.count < best.count
         or best.rate and (not advised.rate or advised.rate < best.rate) or fields.same(best, advised) then
         reason = "local_better"
     elseif facts then
-        local base, other = facts.quotes[best], facts.quotes[advised]
+        local base, other = facts.quotes[baseline], facts.quotes[advised]
         if not base or not other or other.remaining + other.support == 0
             or other.remaining < base.remaining or other.support < base.support
             or other.out + other.back > base.out + base.back + SCAN_INTERVAL * 1000
@@ -177,6 +180,54 @@ local function prefer(s, best, candidates, facts)
     return advised
 end
 
+-- 只在自然换场时错开同档去向。重叠窗口不重复抽签，已选好的收益、支援和折返依据优先。
+local function spread(s, world, best, candidates, facts)
+    if best.eta == 0 or best.selection_basis or best.shared or best.assist_seconds then return best end
+    local base = facts and facts.quotes[best]
+    if facts and (not base or base.support > 0) then return best end
+    local choices = {best}
+    for _, field in ipairs(candidates) do
+        if field ~= best and field.eta > 0 and field.count == best.count and field.rate == best.rate
+            and not over_interval(field.eta, best.eta) and not over_interval(field.score, best.score)
+            and (not s.direction or (field.x - world.character.x) * (best.x - world.character.x) >= 0) then
+            local quote = facts and facts.quotes[field]
+            if base and (not quote or quote.remaining + quote.support < base.remaining
+                or quote.remaining + quote.support == 0
+                or quote.score < base.score - SCAN_INTERVAL * 1000) then goto continue end
+            if field.assist_seconds and (not quote or quote.focus) then
+                s.verdict = nil
+                return field
+            end
+            for _, other in ipairs(choices) do
+                if fields.same(field, other) then goto continue end
+            end
+            choices[#choices + 1] = field
+        end
+        ::continue::
+    end
+    if #choices == 1 then return best end
+    -- 支援看全场；只有同台同一起步窗口的人需要错开去向，远处队友不占本地位次。
+    local view = s.focus
+    local origin = nearby_field(world.character, s.history.here)
+    local members = {view.actor}
+    for id, peer in pairs(view.peers) do
+        if peer.x >= origin.left and peer.x <= origin.right and peer.y >= origin.top and peer.y <= origin.bottom
+            and terrain.platform_at(s.graph, peer.x, peer.y, s.graph.model.stand_height) == origin.platform then
+            members[#members + 1] = id
+        end
+    end
+    if #members == 1 then return best end
+    table.sort(choices, function(a, b)
+        if a.platform ~= b.platform then return a.platform < b.platform end
+        if a.left ~= b.left then return a.left < b.left end
+        return a.top < b.top
+    end)
+    local index = explore.index(#choices, view.actor, members, view.map + view.party_id, s.round)
+    s.round = (s.round or 0) + 1
+    if choices[index] ~= best then s.verdict = nil end
+    return choices[index]
+end
+
 local function select_field(goal, env, world, shot, options, reason)
     local s = goal.runtime
     local advisory = s.lease and s.lease.advisory
@@ -184,10 +235,11 @@ local function select_field(goal, env, world, shot, options, reason)
     if not advisory then options.peer = advice.current(goal, env) end
     options.best_only, options.target_scope = true, "primary"
     local facts = not shot.projection_only and redistribute.scene(goal, env, world)
-    options.compare_team = advisory or facts and true
+    local party = not shot.projection_only and s.focus ~= nil
+    options.compare_team = advisory or party or facts and true
     local best = fields.scan(s.graph, world, shot, options)[1]
     if best and facts then
-        if advisory then facts.quotes = {} end
+        if advisory or party then facts.quotes = {} end
         local alternative = redistribute.compare(goal, env, world, best, options.candidates, facts, "select")
         if alternative then
             reason = redistribute.remember(s, env, s.field, alternative)
@@ -197,8 +249,10 @@ local function select_field(goal, env, world, shot, options, reason)
             best.selection_basis, s.departure = "return_demand", nil
         end
     end
+    local baseline = best
+    if best and party then best = spread(s, world, best, options.candidates, facts) end
     if advisory then
-        best = prefer(s, best, options.candidates, facts)
+        best = prefer(s, best, options.candidates, facts, baseline)
     elseif not best and s.band and s.band.assist_px and s.band.assist_px > 0 then
         options.target_scope = "edge"
         best = fields.scan(s.graph, world, shot, options)[1]
@@ -612,6 +666,7 @@ local function direct(goal, env)
         if s.entry_at and now - s.entry_at >= ENTRY_TIMEOUT then return pause(goal, env, "band_unreachable") end
     end
     if goal.recheck_at then return pause(goal, env, "executor_recheck") end
+    focus.observe(env.context, s)
     if world.monsters_complete ~= true or not world.mobs then return pause(goal, env, "monsters_incomplete") end
     local loadout, reason = skills.loadout(c, world.inventory_info, spec)
     if not loadout then

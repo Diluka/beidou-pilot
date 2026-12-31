@@ -1,5 +1,7 @@
 -- 首关的地形与任务目标在这里解释；费用和历史衰减与普通狩猎共用。
 local yield = require("lib.combat.field_yield")
+local explore = require("lib.combat.explore")
+local focus = require("lib.combat.focus")
 local M = {}
 
 -- 中绳 x=-437。每行是观测范围、行走边界和起跳高度。3 从 8 下落，5 从 6 下落。
@@ -26,6 +28,16 @@ function M.platform(v)
     for i, f in ipairs(floors) do
         if v.x >= f.left and v.x <= f.right and math.abs(v.y - f.y) < f.dy then return i end
     end
+end
+
+-- 两端都能看到脚点，但不能读取对方持键。跨层比较到共同入口的路程；
+-- 借道向上时与证书的直线距离反而变大，不能因此把已走大半的路再派给地面队员。
+function M.collect_cost(peer, k, drop)
+    local via = floors[k].via
+    if via and M.platform(peer) == via then return math.abs(peer.x - drop.x) end
+    local entry = floors[via or k]
+    local rope = -437
+    return math.abs(peer.x - rope) + math.abs(peer.y - entry.jump) + math.abs(drop.x - rope)
 end
 
 function M.start(ctx, f, k, drop)
@@ -93,45 +105,24 @@ function M.finish(ctx, f, reason)
 end
 
 -- 只跟踪同一只鳄鱼连续有效的血条变化。出手次数、缓存不变和对象消失均不是命中或击杀。
--- 同一队友连续在场且本人没在打时，用最近两次实际掉血间隔估算剩余时间。
-local function observe_mobs(ctx, f, q)
-    local g, now = ctx.game, ctx.tick.time
-    local peers, seen = {}, {}
-    if q.all then
-        for _, id in ipairs(q.members) do
-            local k = id ~= g.character.id and M.platform(q.players[id])
-            if k then peers[k] = id end
-        end
-    end
-    if g.scene.monsters_complete then
-        for _, mob in ipairs(g.scene.monsters) do
-            if mob.template_id == 9300001 and mob.hp_source == "server_mob_hp" and mob.hp_sequence then
-                local id, k = mob.object_id, M.platform(mob)
-                local old = f.seen[id]
-                local row = { k = k, peer = peers[k], hp = mob.hp_percent, seq = mob.hp_sequence }
-                seen[id] = row
-                if old and old.k == k and row.seq >= old.seq then
-                    local change = row.seq > old.seq and row.hp < old.hp
-                    local v = f.trip
-                    if v and v.target == id and v.target_floor == k then
-                        -- 离地时暂存，只有回到同台才采纳；回绳路上队友的战果不抵扣本次失台。
-                        if change then v.pending = (v.pending or 0) + (old.hp - row.hp) / 100 end
-                    elseif row.peer and row.peer == old.peer then
-                        if change then
-                            row.hit = now
-                            if old.hit and now - old.hit < 2 then
-                                row.finish = now + row.hp * (now - old.hit) / (old.hp - row.hp)
-                            end
-                        else
-                            row.hit, row.finish = old.hit, old.finish
-                        end
-                    end
+-- 只记本趟瞄准对象的进展；队友是否打得完统一看协作观测，不用缺帧的旧估计补齐。
+local function observe_progress(ctx, v)
+    observe_reward(ctx, v)
+    local scene = ctx.game.scene
+    if v.target and scene.monsters_complete then
+        for _, mob in ipairs(scene.monsters) do
+            if mob.object_id == v.target and mob.template_id == 9300001 and M.platform(mob) == v.target_floor
+                and mob.hp_source == "server_mob_hp" and mob.hp_sequence and mob.hp_percent then
+                -- 离地时暂存，只有回到同台才采纳；回绳路上队友的战果不抵扣本次失台。
+                if v.seq and mob.hp_sequence == v.seq + 1 and mob.hp_percent < v.percent then
+                    v.pending = (v.pending or 0) + (v.percent - mob.hp_percent) / 100
                 end
+                v.seq, v.percent = mob.hp_sequence, mob.hp_percent
+                return
             end
         end
     end
-    f.seen, f.at = seen, now
-    if f.trip then observe_reward(ctx, f.trip) end
+    v.seq, v.percent = nil, nil
 end
 
 local function deferred(f, drop, now)
@@ -161,19 +152,19 @@ function M.observe(ctx, s, q, coupons)
     local c = g.character
     local f = s.fields
     if not f then
-        f = {book = {}, seen = {}}
+        f = {book = {}}
         s.fields = f
     end
     local here = c.on_ground and M.platform(c)
-    f.stock, f.coupons = q.potions, coupons
+    f.stock, f.coupons, f.focus = q.potions, coupons, s.focus
     if ctx.tick.overrun or f.at and now - f.at > 2 then
-        f.seen = {}
         -- 战斗证据断开，但仍在中绳上时不能重置已付去程与等落点的起点。
         if not (M.on_middle(c) and f.trip and f.trip.route) then f.trip = nil end
     end
-    if not f.at or now - f.at >= 0.2 then observe_mobs(ctx, f, q) end
+    f.at = now
     local v = f.trip
     if v then
+        if v.target then observe_progress(ctx, v) end
         local loss = math.max(0, v.hp - c.hp)
         v.hp, v.loss, v.burst = c.hp, v.loss + loss, math.max(v.burst or 0, loss)
         if v.landed then
@@ -244,24 +235,28 @@ function M.depart(ctx, f)
     return true
 end
 
+-- 多走一段借道就不再是近似的去程。初次选场也不能为了试探，平白多绕一层。
+local TRANSFER = 2
 local function travel_time(y, floor)
     local jump = floor.via and floors[floor.via].jump or floor.jump
-    return 1 + math.abs(y - jump) / 100 + (floor.via and 2 or 0)
+    return 1 + math.abs(y - jump) / 100 + (floor.via and TRANSFER or 0)
 end
 
 -- 撤离时也用绳上的选择顺序。已让出的近台不能用来压低试探另一处的时间预算。
 local function compare(ctx, f, need, exclude)
     local scene, now = ctx.game.scene, ctx.tick.time
-    local count, covered, drops = {}, {}, {}
+    local count, covered, help, drops = {}, {}, {}, {}
     local c = ctx.game.character
     local y = c.on_rope and c.y or -232
     for _, mob in ipairs(scene.monsters or {}) do
         local k = M.platform(mob)
-        if k and k ~= exclude and mob.template_id == 9300001 and mob.active ~= false then
+        if k and k ~= exclude and mob.template_id == 9300001 and mob.active ~= false and mob.hp_percent ~= 0 then
             count[k] = (count[k] or 0) + 1
-            local row = f.seen[mob.object_id]
-            if row and row.k == k and row.finish and now - row.hit < 2 and row.finish > now
-                and row.finish <= now + travel_time(y, floors[k]) then
+            local eta = travel_time(y, floors[k])
+            local left = focus.remaining(f.focus, mob)
+            if left and left > eta and focus.priority(f.focus, mob) > 0 then
+                help[k] = math.max(help[k] or 0, left - eta)
+            elseif left and left > 0 and left <= eta then
                 covered[k] = (covered[k] or 0) + 1
             end
         end
@@ -269,45 +264,92 @@ local function compare(ctx, f, need, exclude)
     if need then
         for _, drop in ipairs(f.coupons or {}) do
             local k = M.platform(drop)
-            if k and drop.item_id == 4001007 and drop.landed and not deferred(f, drop, now) then drops[k] = drop end
+            if k and drop.item_id == 4001007 and drop.landed and not deferred(f, drop, now) then
+                local stack = drops[k] or {first = drop, count = 0}
+                stack.count = stack.count + 1
+                drops[k] = stack
+            end
         end
     end
-    local best, rate, pickup, skip = nil, 0, nil, {}
+    local result = {count = count, covered = covered, skip = {}, rate = 0, choices = {}, help = help}
+    local skip = result.skip
+    local best_cost, pickup_cost, available = math.huge, math.huge, 0
     local pace = f.progress and f.fight / math.max(1, f.progress) or 0
+    local scout = not exclude and not next(count) and not next(f.book)
     for k, floor in ipairs(floors) do
         local work = (count[k] or 0) - (covered[k] or 0)
         local unsafe, delay = safety(ctx, f, k)
         if unsafe then
             skip[#skip+1] = k .. "危险"
-        elseif drops[k] then
-            if not pickup or floor.y > floors[pickup].y then pickup = k end
-        elseif delay > 0 then
+            goto continue
+        end
+        local travel = travel_time(y, floor)
+        local stack = drops[k]
+        if stack then
+            -- 只能确认落地叠数，不假设每一叠能给几张。借道、重爬都要付出时间。
+            available = available + stack.count
+            local cost = travel / math.min(f.shortage, stack.count)
+            if cost < pickup_cost then
+                pickup_cost, result.pickup, result.coupon = cost, k, stack.first
+            end
+        end
+        if delay > 0 then
             skip[#skip+1] = ("%d暂让%.1fs"):format(k, delay)
         elseif covered[k] and work == 0 then
             skip[#skip+1] = k .. "队友推进"
-        elseif work > 0 then
+        elseif work > 0 or scout and floor.jump then
             -- 把下一份工作的初估与同一路线的真实成果按总时间合算，不提前兑现整台存量。
-            local travel = travel_time(y, floor)
             local row = f.routes and f.routes[k]
-            local score = (1 + (row and row.progress or 0)) / (travel + pace + (row and row.paid or 0))
-            if score > rate then best, rate = k, score end
+            local cost = (travel + pace + (row and row.paid or 0)) / (1 + (row and row.progress or 0))
+            result.choices[k] = cost
+            if cost < best_cost then best_cost, result.best = cost, k end
         end
+        ::continue::
     end
-    return {best = best, rate = rate, pickup = pickup, coupon = drops[pickup],
-        count = count, covered = covered, skip = skip}
+    result.rate = 1 / best_cost
+    if result.pickup and not scout and available < f.shortage and pickup_cost > best_cost + TRANSFER then
+        result.pickup, result.coupon = nil, nil
+    end
+    return result
 end
 
-local patrol = {8, 6, 4}
+-- 离台前和回绳后用同一个取舍标准，避免为了远券下台、却在绳上立刻选回脚下的怪。
+function M.prefers_battle(ctx, field)
+    return compare(ctx, field, true).pickup == nil
+end
+
+-- 接战/撤退用同一份成本，只有真正出发才抽签。能有效帮忙时，先比较赶到后还剩多少工作。
+local function choose(ctx, f, q, result)
+    local best = result.best
+    if result.pickup then return result.pickup, "取券" end
+    if not best then return nil, "等待" end
+    local near, assist, gain = {}, nil, 0
+    for k = 1, #floors do
+        local cost = result.choices[k]
+        if cost then
+            local extra = cost - result.choices[best]
+            if extra < TRANSFER then near[#near + 1] = k end
+            -- 剩余时间是可节省时间的上限，不能拿它折抵危险或无效路线。
+            local left = result.help[k]
+            if left and left - extra > gain then assist, gain = k, left - extra end
+        end
+    end
+    if assist then return assist, "支援" end
+    if #near < 2 then return best, "接战" end
+    local c = ctx.game.character
+    local members = (q.is_leader or q.bot_leader) and q.members or q.crew
+    -- 各端领题和到绳时间不同，用游戏内共同身份而不是本地时钟作种。
+    local seed = c.party.id + q.map
+    f.turn = (f.turn or 0) + 1
+    local pick = explore.index(#near, c.id, members, seed, f.turn)
+    return near[pick], ("同档[%s] 种%d 轮%d"):format(table.concat(near, ","), seed, f.turn)
+end
 
 function M.route(ctx, f, q, need)
     local c, now = ctx.game.character, ctx.tick.time
-    local v, scene = f.trip, ctx.game.scene
+    local v = f.trip
     if v and v.route then
-        if v.pickup then
-            if continue_pickup(ctx, f, v) then return v.route end
-        elseif not (need and v.wait and scene.drops and scene.drops[1]) then
-            return v.route
-        end
+        if not v.pickup or continue_pickup(ctx, f, v) then return v.route end
     end
     if f.recheck and now < f.recheck then return end
     local inv = ctx.game.inventory
@@ -322,24 +364,18 @@ function M.route(ctx, f, q, need)
         f.weapon, f.level = weapon, c.level
     end
     local result = compare(ctx, f, need)
-    local best, pickup = result.best, result.pickup
     if v and v.route then
-        -- 原台券已消失，或等落点时有券可捡。改选时可能要降回更低的起跳处。
-        if not v.pickup and not pickup then return v.route end
+        -- 原台券已消失。改选时可能要降回更低的起跳处。
         M.finish(ctx, f, "pickup")
         f.descend = true
     end
-    -- 尚无活怪读数时分散探路。巡台不再定期覆盖实战结果。
-    if not best and not pickup and not next(result.count) and not next(f.book) and reserve(c) > 0 then
-        best = 7
-        for i, id in ipairs(q.crew) do if id == c.id then best = patrol[i] end end
-    end
-    local k = pickup or best
+    local k, basis = choose(ctx, f, q, result)
     f.recheck = not k and now + 0.5 or nil
     if k or not f.waiting then
-        ctx.game.log(("废都选台 %s 台%d 怪%d 已覆盖%d 估计%.3f/s %s"):format(
-            pickup and "取券" or best and "接战" or "等待", k or 0, result.count[k] or 0, result.covered[k] or 0,
-            pickup and 0 or result.rate, table.concat(result.skip, ",")))
+        local cost = not result.pickup and result.choices[k]
+        ctx.game.log(("废都选台 %s 台%d 怪%d 已覆盖%d 估计%.3f/s %s %s"):format(
+            result.pickup and "取券" or k and "接战" or "等待", k or 0, result.count[k] or 0, result.covered[k] or 0,
+            cost and 1 / cost or 0, basis, table.concat(result.skip, ",")))
     end
     f.waiting = not k
     if k then
@@ -387,9 +423,8 @@ end
 -- 移动、转身和等待不切换血条跟踪对象；提交攻击意图也不是命中证明。
 function M.aimed(ctx, f, mob)
     local v, target_floor = f.trip, M.platform(mob)
-    local row = f.seen[mob.object_id]
-    if row and row.hit and ctx.tick.time - row.hit < 2 and v.target ~= mob.object_id then
-        ctx.game.log(("废都合击意图 站%d 目标%s 对象%s"):format(v.k, target_floor or "?", mob.object_id))
+    if v.target ~= mob.object_id or v.target_floor ~= target_floor then
+        v.seq, v.percent = mob.hp_sequence, mob.hp_percent
     end
     if target_floor ~= v.k and v.target ~= mob.object_id then
         ctx.game.log(("废都隔台 站%d 目标%s 对象%s"):format(v.k, target_floor or "?", mob.object_id))

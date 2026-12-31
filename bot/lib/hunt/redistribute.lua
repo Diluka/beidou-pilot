@@ -95,7 +95,9 @@ local function value(s, env, world, field, facts, density)
     local demand = commitment.assess(field, facts.peers, tostring(world.character.id), mobs, {}, facts.wall, out)
     demand.remaining = demand.remaining + airborne
     if not quoted then return nil, reason, demand end
-    local support = 0
+    -- 几何覆盖不意味着即将清完。赶得上的持续接战与增益机会合计至多一次，不修改覆盖统计。
+    local focus = field.assist_seconds and field.assist_seconds * 1000 > out
+    local support = focus and 1 or 0
     for _, peer in ipairs(facts.offers or {}) do
         for _, offer in ipairs(peer.offers) do
             if
@@ -117,6 +119,7 @@ local function value(s, env, world, field, facts, density)
         back = route.back_ms,
         covered = demand.covered,
         remaining = demand.remaining,
+        focus = focus,
         support = support,
         score = 2000 * (demand.remaining * (field.factor or 1) + support) - out - route.back_ms,
     }
@@ -180,7 +183,7 @@ function M.compare(goal, env, world, baseline, candidates, facts, mode)
     end
     local owner = relief(baseline, facts, world.character, base.out, base.mobs)
     local moving = mode ~= "select"
-    if moving and (base.covered == 0 or not owner or base.support > 0) then
+    if base.focus or moving and (base.covered == 0 or not owner or base.support > 0) then
         log(goal, env, base, nil, base.support > 0 and "support_here" or "keep_work", mode)
         return
     end
@@ -197,7 +200,8 @@ function M.compare(goal, env, world, baseline, candidates, facts, mode)
         end
     end
     local price = mode == "fight" and 4000 or moving and TRAVEL_PRICE_MS or 0
-    if not best or best.score <= base.score + price or not moving and base.covered == 0 and best.support == 0 then
+    if not best or best.score <= base.score + price or not moving and base.covered == 0 and best.support == 0
+        or not moving and baseline.eta == 0 and best.focus and best.field.eta > 0 then
         log(goal, env, base, best, "keep_cost", mode)
         return
     end

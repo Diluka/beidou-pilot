@@ -1,0 +1,67 @@
+local kpq = dofile(BOT_ROOT .. "/test/kpq_fixture.lua")
+
+-- 同一队两个队员从城内入场、各自领题。用原版中绳和左右起跳段核对实际方向，不读内部评分。
+local function climb(id, far, shortage, damage)
+    local c = kpq.enter({ actor_id = id, peer_id = 104 - id })
+    local a = c.character
+    c.scene.players[1].x, c.scene.players[1].y = 320, 110
+    kpq.page(c, "收集与战士首次转职所需最低等级相同数量的通行证。")
+    a.on_rope, a.on_ground, a.x, a.y, a.physics = true, false, -437, -240, nil
+    local left = { object_id = 1, template_id = 9300001, active = true, x = -545, y = -211 }
+    local right = { object_id = 2, template_id = 9300001, active = true, x = -183, y = -345 }
+    if far then
+        right.x, right.y = 100, -571
+    end
+    c.scene.monsters = id == 51 and { left, right } or { right, left }
+    if damage then
+        -- 先在绳底看见同一队友连续出手。到达前就会清掉的怪不值得专程支援。
+        a.y = -100
+        c.scene.players[1].x, c.scene.players[1].y = 90, -572
+        right.hp_source, right.hp_percent, right.hp_sequence = "server_mob_hp", 100, 1
+        local feed = {
+            status = "ok",
+            map_id = c.world.map_id,
+            scene_generation = c.world.scene_generation,
+            first_seq = 1,
+            last_seq = 0,
+            events = {},
+        }
+        c.remote_attacks = feed
+        c:advance(300)
+        for i = 1, 2 do
+            feed.last_seq = i
+            feed.events[i] = { seq = i, age_ms = 0, character_id = 104 - id, parsed = true }
+            right.hp_percent, right.hp_sequence = 100 - i * damage, i + 1
+            c:advance(i == 1 and 900 or 80)
+        end
+        a.y = -240
+    end
+    if shortage then
+        kpq.stock(c, 10 - shortage)
+        c.scene.drops = { { item_id = 4001007, object_id = 84, x = -11, y = -339, landed = true } }
+    end
+    c:advance(160)
+    assert(c.held[1] == "up" and c:count("jump") == 0)
+    -- 一旦选定，不会每拍重抽；另一侧出现落券也不打断已经承诺的攀爬。
+    if not shortage then
+        c.scene.drops = { { item_id = 4001007, object_id = 85, x = -600, y = -218, landed = true } }
+    end
+    for _, y in ipairs({ -280, -434, -841 }) do
+        a.y = y
+        c:advance(100)
+        if c:count("jump") > 0 then return c.held[1], y end
+    end
+    error("已过起跳处仍未离绳：" .. table.concat(c:session("lib.kpq.run").log_tail, ";"))
+end
+
+local one = climb(51)
+local two = climb(53)
+assert(one == "left" and two == "right" or one == "right" and two == "left", "同档路线未分散")
+for _, id in ipairs({ 51, 53 }) do
+    assert(climb(id, true) == "left", "不得为探索而多爬数层")
+    assert(climb(id, true, nil, 5) == "right", "赶得上且能分担较长战斗才值得转往队友处")
+    assert(climb(id, true, nil, 40) == "left", "队友已快打完时继续在近台开战")
+    assert(climb(id, true, 7) == "left", "单张远券不值得放弃眼前战场")
+    local side, y = climb(id, true, 1)
+    assert(side == "right" and y == -841, "能收尾时应为最后一张证书走借道路线")
+end

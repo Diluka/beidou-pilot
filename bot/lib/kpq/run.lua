@@ -277,6 +277,12 @@ function M.step(ctx, s, b, hold)
         if status == "failed" then return status, reason end
         return true, {map_id = exit, phase = s.q.phase}
     end
+    -- 报名执行者可能比主控先看到切图。只在从城内切到首关时等待，不能重发报名或放宽关内失联。
+    if b.signup and s.q and s.q.map == city and ctx.game.world.map_id == start
+        and checkpoint.waiting_identity(ctx.game.character, b) then
+        ctx.game.player.stop("owned")
+        return true, {map_id = start, phase = "waiting_identity", leader = b.leader}
+    end
     local q, why = scene(ctx, s, b)
     if not q then return why == "home" and "done" or "failed", why end
     local available = observe(ctx, q)
