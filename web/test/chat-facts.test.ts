@@ -34,7 +34,7 @@ function fixture(generate: Generate, read: ReadFacts, currentActor: (message: Ch
   const sent: string[] = [], inbox = actors.map(a => message(a));
   const log = new ChatLog();
   const director = new ChatDirector({ poll: () => ({ actors, messages: inbox.splice(0) }), pending: () => true, currentActor,
-    reply: (m, text) => { sent.push(`${m.actor.name}:${text}`); return true; } }, generate, log, read);
+    reply: (m, text) => { sent.push(`${m.actor.name}:${text}`); return "web_submitted"; } }, generate, log, read);
   director.poll(0);
   director.poll(500);
   const detail = log.view(log.view().rows[0].id).detail!;

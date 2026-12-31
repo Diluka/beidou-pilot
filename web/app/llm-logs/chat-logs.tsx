@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { chatSessions, type ChatCall, type ChatDetail, type ChatLogView, type ChatQuery, type ChatSession, type ChatSummary } from "@/lib/coop/chat-log-view";
+import { traceLabels, type TraceStep } from "@/lib/coop/chat-trace";
 import type { WorkbenchEnvironment } from "@/lib/workbench-selection";
 import styles from "./chat-logs.module.css";
 
@@ -34,6 +35,47 @@ function duration(row: { elapsedMs?: number }) {
 
 function counts(calls: number, queries: number) {
   return `发言调用 ${calls} 次${queries ? ` · 查询 ${queries} 次` : ""}`;
+}
+
+const completedSteps = new Set<TraceStep["code"]>([
+  "web_submitted", "lua_read", "lua_matched", "lua_validated", "lua_queued", "native_queued", "native_sent",
+  "lua_receipt", "lua_published", "web_confirmed",
+]);
+
+function DeliveryTrace({ call }: { call: ChatCall }) {
+  const steps = call.trace;
+  if (!steps?.length) return null;
+  const problem = steps.findLast(step => !completedSteps.has(step.code) && step.code !== "web_timeout");
+  const last = steps.findLast(step => !step.code.startsWith("web_"));
+  let hint = `${steps.length} 项记录`;
+  if (call.state === "sent") {
+    if (problem) hint = "已匹配实发回执，另有异常记录";
+  } else if (problem) hint = traceLabels[problem.code];
+  else if (last) hint = `客户端最后记录：${traceLabels[last.code]}`;
+  else if (call.state === "unconfirmed") hint = "未找到客户端记录";
+  return (
+    <details className={styles.trace} open={!!problem || call.state === "unconfirmed"}>
+      <summary>发送轨迹 · {hint}</summary>
+      {steps.map(({ at, code, slot, depth }, i) => {
+        const lua = code.startsWith("lua_");
+        const ok = completedSteps.has(code);
+        const waiting = code === "web_timeout" || code === "web_late";
+        return (
+          <div className={styles.step} key={`${code}-${i}`}>
+            <time>{time(at)}{!lua && `.${String(at % 1000).padStart(3, "0")}`}</time>
+            <span>{lua ? "主控" : code.startsWith("native_") ? "原生" : "Web"}</span>
+            <span data-status={ok ? "ok" : waiting ? "unconfirmed" : "failed"}>
+              {ok ? "✓" : waiting ? "!" : "×"} {traceLabels[code]}
+              {slot !== undefined && ` · 槽 ${slot}`}{depth !== undefined && ` · 队列 ${depth} 条`}
+            </span>
+          </div>
+        );
+      })}
+      {call.traceIncomplete && <p data-status="unavailable">部分客户端日志不可读，轨迹可能不完整。</p>}
+      {call.submittedAt !== undefined && !last && <p>未找到匹配的客户端轨迹，可能尚未写入、已轮换或客户端版本较旧。</p>}
+      <p>按处理步骤排列，主控时间精确到秒。轨迹仅供排查，不代替实发回执。</p>
+    </details>
+  );
 }
 
 function Round({ detail }: { detail: ChatDetail }) {
@@ -95,7 +137,7 @@ function Round({ detail }: { detail: ChatDetail }) {
         {detail.answerMs !== undefined && <p>导演综合回复 · {detail.answerMs} ms</p>}
       </section>}
       <section>
-        <h3>发言调用 · {detail.callCount} 次 · 实发 {detail.sentCount} 条</h3>
+        <h3>发言调用 · {detail.callCount} 次 · 已确认发出 {detail.sentCount} 条</h3>
         <p>提交后，客户端按原消息编号确认发出。已发出不代表对方已收到。</p>
         {detail.calls.map((call, index) => (
           <div className={styles.call} key={`${index}:${call.id}`}>
@@ -105,7 +147,8 @@ function Round({ detail }: { detail: ChatDetail }) {
             </div>
             <pre>{call.arguments || "（无参数）"}</pre>
             <p>调用 ID：{call.id || "—"}{call.replyTo && ` · 原消息：${call.replyTo}`}</p>
-            <p>提交 {call.submittedAt === undefined ? "—" : time(call.submittedAt)} · 实发 {call.sentAt === undefined ? "—" : time(call.sentAt)}</p>
+            <p>提交 {call.submittedAt === undefined ? "—" : time(call.submittedAt)} · 已确认发出 {call.sentAt === undefined ? "—" : time(call.sentAt)}</p>
+            <DeliveryTrace call={call} />
           </div>
         ))}
       </section>
@@ -293,7 +336,7 @@ export default function ChatLogs({ environment }: { environment: WorkbenchEnviro
           <div className={`${styles.heading} ${styles.line}`}>
             <div>
               <h2>{current ? <><span className={styles.channel} data-channel={current.latest.channel}>{channels[current.latest.channel]}</span> {current.title}</> : "会话详情"}</h2>
-              {current && <p>{current.rounds.length} 轮推理 · {counts(current.calls, current.queries)} · 实发 {current.sent} 条</p>}
+              {current && <p>{current.rounds.length} 轮推理 · {counts(current.calls, current.queries)} · 已确认发出 {current.sent} 条</p>}
             </div>
             {selected && <button className="ghost" onClick={() => choose("")}>返回列表</button>}
           </div>

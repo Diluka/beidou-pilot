@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { ChatCall, ChatDetail, ChatLine, ChatSession, ChatSummary, Scene } from "./chat-log-view.ts";
 import type { ChatMessage } from "./chat-mailbox.ts";
+import { withClientTrace, type ReceiptIssue, type Submission } from "./chat-trace.ts";
+import type { FleetStore } from "../fleet/store.ts";
 
 type Dispatch = { round: ChatDetail; call: ChatCall; at: number };
 
@@ -15,6 +17,12 @@ function matchKey(message: ChatMessage, requestId: string) {
 export class ChatLog {
   private readonly rounds: { detail: ChatDetail; messages: ChatLine[]; focus: ChatLine }[] = [];
   private readonly pending = new Map<string, Dispatch>();
+  private readonly bindings = new WeakMap<ChatCall, { bot: string; sessionId: string; key: string }>();
+  private readonly store?: FleetStore;
+
+  constructor(store?: FleetStore) {
+    this.store = store;
+  }
 
   begin(scene: Scene, instructions: string, now: number, conversation: { id: string; history: ChatLine[] }) {
     const focus = conversation.history[scene.history.findIndex(row => row.focus)];
@@ -29,21 +37,45 @@ export class ChatLog {
     return round;
   }
 
-  submitted(round: ChatDetail, call: ChatCall, message: ChatMessage, now: number) {
-    call.state = "submitted";
+  dispatch(round: ChatDetail, call: ChatCall, message: ChatMessage, now: number, result: Submission) {
     call.replyTo = message.id;
+    call.trace = [{ at: now, code: result, slot: message.slot }];
+    if (result !== "web_submitted") {
+      call.state = "failed";
+      return;
+    }
+    call.state = "submitted";
     call.submittedAt = now;
     if (!round.calls.some(c => c.state === "pending")) round.status = "submitted";
-    this.pending.set(matchKey(message, message.id), { round, call, at: now });
+    const key = matchKey(message, message.id);
+    this.bindings.set(call, { bot: message.actor.bot, sessionId: message.actor.sessionId, key });
+    this.pending.set(key, { round, call, at: now });
   }
 
-  observe(message: ChatMessage, line: ChatLine) {
-    if (message.kind !== "sent" || message.source !== "director" || !message.reply_to) return;
+  // A rejected receipt may explain a gap, but never changes the call state or enters the transcript.
+  discard(bot: string, id: string, issue: ReceiptIssue, slot: number, now: number, key?: string) {
+    for (const { detail } of this.rounds) {
+      for (const call of detail.calls) {
+        if (call.replyTo !== id || (call.state !== "submitted" && call.state !== "unconfirmed")) continue;
+        const binding = this.bindings.get(call);
+        if (binding?.bot !== bot) continue;
+        const code = key === binding.key ? "web_late" : issue;
+        if (!call.trace?.some(step => step.code === code)) call.trace?.push({ at: now, code, slot });
+        return;
+      }
+    }
+  }
+
+  observe(message: ChatMessage, line: ChatLine, now: number) {
+    if (message.kind !== "sent" || !message.reply_to) return;
+    const { actor, reply_to, slot } = message;
+    if (message.source !== "director") return this.discard(actor.bot, reply_to, "web_source", slot, now);
     const key = matchKey(message, message.reply_to);
     const item = this.pending.get(key);
-    if (!item) return;
+    if (!item) return this.discard(actor.bot, reply_to, "web_conversation", slot, now, key);
     item.call.state = "sent";
     item.call.sentAt = message.created_ms;
+    item.call.trace?.push({ at: now, code: "web_confirmed", slot });
     // A final reply need not appear in any subsequent prompt.
     this.rounds.find(entry => entry.detail === item.round)?.messages.push(line);
     if (++item.round.sentCount === item.round.callCount) item.round.status = "sent";
@@ -56,6 +88,7 @@ export class ChatLog {
       if (now - item.at < 20_000 && this.rounds.some(entry => entry.detail === item.round)) continue;
       this.pending.delete(key);
       item.call.state = "unconfirmed";
+      item.call.trace?.push({ at: now, code: "web_timeout" });
       if (item.round.status === "submitted") item.round.status = "unconfirmed";
     }
   }
@@ -80,7 +113,15 @@ export class ChatLog {
       historyCount, status, callCount, sentCount, queryCount, inputTokens, outputTokens } }) => ({
       id, sessionId, startedAt, elapsedMs, channel, sender, actors, historyCount, status, callCount, sentCount, queryCount, inputTokens, outputTokens,
     }));
-    const detail = id ? this.rounds.find(row => row.detail.id === id && (!sessionId || row.detail.sessionId === sessionId))?.detail : undefined;
+    let detail = id ? this.rounds.find(row => row.detail.id === id && (!sessionId || row.detail.sessionId === sessionId))?.detail : undefined;
+    const store = this.store;
+    if (detail && store) {
+      const { channel, calls } = detail;
+      detail = { ...detail, calls: calls.map(call => {
+        const binding = this.bindings.get(call);
+        return binding ? withClientTrace(store, call, binding.bot, binding.sessionId, channel) : call;
+      }) };
+    }
     return { rows, detail, session: sessionId ? this.session(sessionId) : undefined };
   }
 }

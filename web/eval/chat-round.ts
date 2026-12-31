@@ -15,7 +15,7 @@ export async function replyToLast({ actors, messages }: { actors: ChatActor[]; m
   const requests: ReturnType<typeof generate>[] = [];
   const director = new ChatDirector({
     poll: () => ({ actors, messages: inbox.splice(0) }), pending: () => true,
-    reply: (message, text) => { replies.push({ actor: message.actor.name, text }); return true; },
+    reply: (message, text) => { replies.push({ actor: message.actor.name, text }); return "web_submitted"; },
   }, (...args) => {
     const request = generate(...args);
     requests.push(request);
