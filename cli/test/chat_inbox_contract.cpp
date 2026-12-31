@@ -17,7 +17,7 @@ int main() {
     assert(inbox.Receive("party", "乙", "#跟随", 5, "c", 102, 8) == Delivery::Queued);
     assert(inbox.Receive("whisper", "甲", "在哪", 4, "d", 103) == Delivery::Queued);
     assert(inbox.RecordSent(Channel::Whisper, "甲", "第一段", "s1", 103, 0) == Delivery::Queued);
-    assert(inbox.RecordSent(Channel::Whisper, "甲", "第二段", "s2", 104, 0, {"director", "chat_123"})
+    assert(inbox.RecordSent(Channel::Whisper, "甲", "第二段", "s2", 104, 0, {"director", "chat_123", "aabb"})
            == Delivery::Queued);
     assert(inbox.RecordSent(Channel::Party, "", "已就绪", "s3", 105, 8, {"other", "chat_124"}) == Delivery::Queued);
     assert(inbox.Receive("whisper", "", "#状态", 5, "e", 104) == Delivery::Ignored);
@@ -35,6 +35,7 @@ int main() {
     assert(sent[0]["text"].Text() == "第一段" && sent[1]["text"].Text() == "第二段");
     assert(sent[0]["source"].Text() == "script" && sent[0].Dump().find("reply_to") == std::string::npos);
     assert(sent[1]["source"].Text() == "director" && sent[1]["reply_to"].Text() == "chat_123");
+    assert(sent[1].Dump().find("aabb") == std::string::npos);
     assert(sent[2]["source"].Text() == "other" && sent[2]["reply_to"].Text() == "chat_124");
     assert(sent[2]["channel"].Text() == "party" && sent[2]["party_generation"].Number() == 8);
     assert(sent[2].Dump().find("target") == std::string::npos && inbox.Sent().Elements().empty());
