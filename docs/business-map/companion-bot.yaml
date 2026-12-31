@@ -99,6 +99,7 @@ nodes:
       - {kind: file, value: bot/lib/movement/executor.lua, description: 提供当前可协同的行走段，掌握移动输入。}
       - {kind: file, value: bot/lib/movement/edges.lua, description: 根据地形和角色能力选择直上、实墙台阶、短斜跳或助跑。}
       - {kind: file, value: bot/lib/movement/jump.lua, description: 依据真实物理步判断站稳、腾空、制动与落点，供导航和机关共用。}
+      - {kind: file, value: bot/lib/movement/walk.lua, description: 走落和地面对齐持续持向但没有实际位移时，松开水平轴再按现场决策。}
       - {kind: file, value: bot/lib/movement/round_trip.lua, description: 从目标重新搜索返程，按当前速度、跳高和增益有效期给出时间估计。}
       - {kind: file, value: bot/lib/movement/displacement.lua, description: 在有自动技能权限的同台长直路比较实测位移与步行，落地后按实况重选。}
       - {kind: file, value: bot/lib/combat/executor.lua, description: 仅使用技能槽，按实时射程和行走方向清障，位移窗口只提交一次对应技能。}
@@ -211,7 +212,7 @@ flows:
       - {id: submit, kind: decision, name: 队长提交后确认过关了吗？, summary: 只按当前关卡的真实反馈继续。, notes: 首关和机关关确认开门后，机器人在门前松开方向并站稳，再按队员顺序错开过门，机器人队长最后走。首位不用等；后续从首次完整观察到前面的人都离开原图开始留出两秒换图时间，前人重现或名单缺读就重新计时。动作空闲且方向槽可用，才保护纵轴按上。受理后只松键等待换图，不重按。旧图离场不是到达证明，换图后仍逐端核实全员。}
       - {id: puzzle, kind: action, name: 依次挂绳、站平台、站木桶, summary: 三人优先配合队长所在位置，四人由队员站位。, notes: 平台和木桶用通用跳跃控制，按实际接地和脚下支撑判断落层，显示坐标滞后时不重复起跳。站稳后再提示玩家检查；机器人队长自己对话。三人时先尝试包含队长的组合，必要时再请玩家换位。}
       - {id: check, kind: decision, name: 队长检查后，现场出现什么结果？, summary: 错误才换位，开门才过门，未收到结果不猜。}
-      - {id: last, kind: action, name: 合力清场，拾取通行证后返回克鲁特, summary: 检查三层怪物和遗留的通行证。, notes: 末关在地面向目标走时，若原版动作空闲、连续两秒同方向且物理更新后仍停在原地，就松开方向约 0.2 秒，逐拍按现场目标重新判断。此恢复只处理水平行走，不补按传送、丢证或提交。}
+      - {id: last, kind: action, name: 合力清场，拾取通行证后返回克鲁特, summary: 检查三层怪物和遗留的通行证。, notes: 走落和走向指定位置共用地面停滞检查。原版动作空闲、连续两秒同方向且物理更新后仍停在原地，就松开水平轴约 0.2 秒，逐拍按现场目标重新判断。不补按传送、丢证或提交。}
       - {id: reward, kind: action, name: 各自对话领奖，确认进奖励图再离开, summary: 机器人队长交证关窗后留出对话冷却，再单独领奖。通过内拉正常退场回城，未确认不重领。}
       - {id: end, kind: outcome, name: 退出副本策略，按当前目标行动, summary: 只恢复仍适用且没有被替换的目标。, notes: 先回城时等待原跟随的同队角色出现，城内领奖续启也保留等待。重逢后恢复普通跟随；场景或队伍变化、本局等待期限到达时不再等候。在退场图明确要求跟随场外角色时，沿用进行中的回城动作；没有原会话时只走内拉回城，不重新接管副本。确认回到废都且已放键才继续最新跟随，停止后不恢复，单独回城不算通关。}
       - {id: stop, kind: outcome, name: 放键并停止本局动作, summary: 任意阶段停止、换目标或队伍身份改变时生效。, notes: 执行失败但尚未放键时显示失败原因并等待释放，不继续发布旧进度。停手不是离场，仍在副本地图时保留自保，不自动恢复副本外业务；跨图、换频道和外出补给会被拒绝。关卡及奖励图不跟随场外目标；退场图只允许经内拉回城后跟随。确认已离开副本后才解除限制。}

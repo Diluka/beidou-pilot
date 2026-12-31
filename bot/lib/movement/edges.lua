@@ -4,6 +4,7 @@
 -- 中断恢复由 lib.agent 层的 movement 执行体负责。输入只使用 move 槽。
 local terrain = require("lib.terrain")
 local jump = require("lib.movement.jump")
+local walk = require("lib.movement.walk")
 local movement_graph = require("lib.movement.graph")
 
 local M = {}
@@ -42,7 +43,7 @@ end
 
 -- 走到目标 x 的共用对齐：越过目标后停止，不再满速反向，避免轻功速度下
 -- 在平台上左右来回走。
-local function align_towards(state, character, player, target, tolerance)
+local function align_towards(state, character, player, target, tolerance, now)
     local delta = target - character.x
     if math.abs(delta) <= tolerance then return "reached" end
     local direction = delta > 0 and "right" or "left"
@@ -50,7 +51,7 @@ local function align_towards(state, character, player, target, tolerance)
         return "crossed"
     end
     state.align_direction = direction
-    if not player.move(direction) then return "rejected" end
+    if not walk.step(state, character, player, now, direction) then return "rejected" end
     state.walk_to = target
     return "moving"
 end
@@ -306,7 +307,7 @@ local function step_drop(state, now, character, player, _velocity)
         end
         local platform = platform_at(state.graph, character)
         if platform ~= edge.from then return fail(state, player, "source_mismatch") end
-        local alignment = align_towards(state, character, player, edge.destination, 8)
+        local alignment = align_towards(state, character, player, edge.destination, 8, now)
         if alignment == "rejected" then return fail(state, player, "move_rejected") end
         if alignment ~= "moving" then
             state.align_direction = nil
@@ -340,7 +341,7 @@ local function step_drop(state, now, character, player, _velocity)
             return "running"
         end
         local dx = edge.destination - character.x
-        if math.abs(dx) > 2 and not player.move(dx > 0 and "right" or "left") then
+        if math.abs(dx) > 2 and not walk.step(state, character, player, now, dx > 0 and "right" or "left") then
             return fail(state, player, "move_rejected")
         end
         if now - state.phase_at > DROP_TIMEOUT then return fail(state, player, "timeout") end
@@ -380,7 +381,7 @@ local function step_downjump(state, now, character, player, velocity)
         local target_y = target_platform and platform_height(target_platform, character.x) or nil
         local clear = finite(target_y) and downjump_column_clear(state.graph, edge, character.x)
         if not clear then
-            local alignment = align_towards(state, character, player, edge.x, ALIGN_TOLERANCE)
+            local alignment = align_towards(state, character, player, edge.x, ALIGN_TOLERANCE, now)
             if alignment == "rejected" then return fail(state, player, "move_rejected") end
             if alignment == "moving" then
                 if now - state.started_at > 8 then return fail(state, player, "timeout") end
@@ -541,7 +542,7 @@ local function step_rope_grab(state, now, character, player, velocity)
         if running then
             if not player.move(dx > 0 and "right" or "left") then return fail(state, player, "move_rejected") end
         else
-            local alignment = align_towards(state, character, player, target_x, 10)
+            local alignment = align_towards(state, character, player, target_x, 10, now)
             if alignment == "rejected" then return fail(state, player, "move_rejected") end
             if alignment == "moving" then return "running" end
             release(player)

@@ -1,6 +1,7 @@
 -- 第五关：三层战场之间只有同图门，回程还需爬绳、跨台。
 local attack = require("lib.kpq.attack")
 local focus = require("lib.combat.focus")
+local walk = require("lib.movement.walk")
 local M = {}
 
 local heights = { -2175, -1455, -435 }
@@ -59,8 +60,6 @@ end
 function M.step(ctx, s, q)
     local g, t = ctx.game, ctx.tick.time
     local c, p, scene = g.character, g.player, g.scene
-    local stopped = s.stopped
-    s.stopped = nil
     p.move(nil)
     p.jump(false)
     p.pickup(false)
@@ -112,22 +111,17 @@ function M.step(ctx, s, q)
         return
     end
 
+    local function move(dir)
+        walk.step(s, c, p, t, dir)
+        if s.walk_stop and s.walk_stop.release == t then
+            g.log(("废都末关行走停滞 %s (%g,%g)，松开方向"):format(dir, x, y))
+        end
+    end
     local function align(tx, margin)
         local dx = tx - x
         if math.abs(dx) <= margin then return math.abs(vx) < 4 end
         local dir = dx > 0 and "right" or "left"
-        -- 实机曾持右不走近五分钟。同拍松开再按不会产生边沿；连续停在同处只松一次。
-        if c.action_idle and vx == 0 and pose.update_id then
-            if not stopped or stopped.x ~= x or stopped.y ~= y or stopped.dir ~= dir then
-                stopped = { x = x, y = y, dir = dir, since = t, update = pose.update_id }
-            elseif not stopped.release and t - stopped.since >= 2 and pose.update_id > stopped.update then
-                stopped.release = t
-                g.log(("废都末关行走停滞 %s (%d,%d)，松开方向"):format(dir, x, y))
-            end
-            s.stopped = stopped
-            if stopped.release and t - stopped.release < 0.2 then return false end
-        end
-        if dx * vx <= 0 or math.abs(dx) >= 15 or math.abs(vx) < 15 then p.move(dir) end
+        if dx * vx <= 0 or math.abs(dx) >= 15 or math.abs(vx) < 15 then move(dir) end
         return false
     end
     local function portal(tx)
@@ -144,10 +138,12 @@ function M.step(ctx, s, q)
         end
     end
     local function cross(edge)
-        p.move("left")
         if x <= edge + 31 and (not s.leap or t - s.leap > 0.75) then
             s.leap = t
+            p.move("left")
             p.jump()
+        else
+            move("left")
         end
     end
 
@@ -182,13 +178,13 @@ function M.step(ctx, s, q)
     local up = not goal or y > heights[goal]
     if y < -2600 then
         if goal then
-            p.move(x < 147 and "right" or "left")
+            move(x < 147 and "right" or "left")
         elseif align(288, 10) and c.action_idle and (q.clear or (complete and q.passes ~= nil)) then
             return "gathered"
         end
     elseif y == -2445 then
         if not up then
-            p.move("left")
+            move("left")
         elseif x >= 372 then
             cross(372)
         else
@@ -196,7 +192,7 @@ function M.step(ctx, s, q)
         end
     elseif y == -1755 then
         if not up then
-            p.move("right")
+            move("right")
         elseif x >= -123 then
             cross(-123)
         else
@@ -206,7 +202,7 @@ function M.step(ctx, s, q)
         if up and x >= 327 then
             portal(488)
         else
-            p.move(x >= 327 and "left" or "right")
+            move(x >= 327 and "left" or "right")
         end
     elseif floor then
         if up then
