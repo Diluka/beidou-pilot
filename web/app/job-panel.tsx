@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import type { OperationJob } from "@/lib/operations";
 import type { JobSnapshot } from "@/lib/jobs";
+import { isBotControl } from "@/lib/quick-actions";
 
 const sources = { web: "Web", agent: "Agent · MCP", director: "导演" };
 const statuses = {
-  queued: "排队中", running: "执行中", accepted: "已受理，非完成确认", succeeded: "成功",
+  queued: "等待派发", running: "执行中", deferred: "已排队，尚未确认执行", accepted: "已受理，非完成确认", succeeded: "成功",
   partial: "部分完成", failed: "失败", cancelled: "已停止", superseded: "已被替代", unknown: "结果未知",
 };
 
@@ -12,7 +13,7 @@ type Props = {
   role: string;
   endpoint: string;
   request: <T>(url: string, init?: RequestInit) => Promise<T>;
-  onBusy: (role: string) => void;
+  onBusy: (job: Pick<JobSnapshot, "role" | "action"> | null) => void;
   localId?: string;
   localStatus?: JobSnapshot["status"];
   pending: boolean;
@@ -38,8 +39,9 @@ export default function JobPanel({ role, endpoint, request, onBusy, localId, loc
         const response = await request<{ jobs: OperationJob[] }>(`${endpoint}/jobs`);
         if (!active) return;
         const rows = response.jobs.filter(job => job.role === role);
-        busy = rows.some(job => job.id !== localId && (job.status === "queued" || job.status === "running"));
-        onBusy(busy ? role : "");
+        const activeJobs = rows.filter(job => job.id !== localId && (job.status === "queued" || job.status === "running"));
+        busy = activeJobs.length > 0;
+        onBusy(activeJobs.find(job => !isBotControl(job.action)) ?? activeJobs[0] ?? null);
         setJobs(rows);
         if (localId) request<{ job: JobSnapshot }>(`/api/jobs/${localId}`)
           .then(({ job }) => setJobs(current => current?.map(item => item.id === job.id ? { ...item, ...job } as OperationJob : item) ?? current))

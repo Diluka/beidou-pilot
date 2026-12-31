@@ -84,20 +84,20 @@ test("工作台查询分别读取当前角色状态、任务和队伍", async t 
   });
   const result = await workbenchStatus(role);
   assert.equal(result.code, 0);
-  assert.deepEqual(result.bot, { ready: true, reason: null, management: "test" });
+  assert.deepEqual(result.bot, { ...active.bot, management: "test" });
   assert.equal(result.targets?.hunt?.reason, "progress_stale");
 
-  status = { ...active, targets, data: { running: true, run_id: active.data.run_id, stage: "STARTING",
+  status = { ...active, targets, data: { running: true, run_id: active.data.run_id, instance_id: "i", stage: "STARTING",
     unavailable: ["原生观察状态尚未恢复有效采样。"] } };
   const gap = await workbenchStatus(role);
   assert.deepEqual(gap.bot, { ready: false, reason: "stale_bridge_state" });
   assert.equal(gap.quick, null);
   assert.equal(gap.targets, null);
-  assert.equal(quickActionAvailability({ quick: gap.quick, botReady: false, submitting: false, jobActive: false }).idle, false);
+  assert.equal(quickActionAvailability({ quick: gap.quick, botReady: false, submitting: false }).idle, false);
   status = { ...active, targets, bot: { ready: false, reason: "state_stale" } };
   const bridgeOnly = await workbenchStatus(role);
   assert.equal(bridgeOnly.targets, null);
-  const allowed = quickActionAvailability({ quick: bridgeOnly.quick, botReady: false, submitting: false, jobActive: false });
+  const allowed = quickActionAvailability({ quick: bridgeOnly.quick, botReady: false, submitting: false });
   assert.ok(allowed.idle && !allowed.combat && !allowed.move);
   for (const mismatch of [{ character_id: 8 }, { map_id: 44 }]) {
     status = { ...active, targets: { ...targets, ...mismatch } };
@@ -177,5 +177,11 @@ test("机器人快捷指令直接传结构化请求，拒绝旧邮箱指令", ()
   assert.ok("request" in step);
   assert.deepEqual(step.role, role);
   assert.deepEqual(step.request, request);
+  for (const kind of ["follow", "status", "kpq"]) {
+    const body = { action: "bot", kind, ...(kind === "follow" && { target: "owner" }) };
+    const [command] = actionSteps(role, parseActionRequest(body)).steps;
+    assert.ok("request" in command);
+    assert.deepEqual(command.request, { ...body, ttl: kind === "kpq" ? 10 : 300 });
+  }
   for (const kind of ["hunt", "stay", "stop"]) assert.throws(() => parseActionRequest({ action: "bot", kind }));
 });

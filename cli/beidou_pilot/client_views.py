@@ -73,7 +73,7 @@ def shop_status(backend: Backend, *, groups: bool) -> JsonObject:
 
 def script_status(backend: Backend, session: str | None = None) -> JsonObject:
     from .bridge import BridgeSnapshot, script_by_id
-    from .quick_mailbox import command_receiver
+    from .quick_mailbox import bound_character, command_receiver
 
     state = cast(BridgeSnapshot, bridge_status(backend))
     script = state.get("script")
@@ -83,10 +83,13 @@ def script_status(backend: Backend, session: str | None = None) -> JsonObject:
         script = script_by_id(state, session)
         if script is None:
             raise ClientError("script_session_mismatch", "当前原生状态没有指定脚本会话。", {"script_id": session})
-    actor = state.get("character")
-    character_id = None
-    if actor and actor["id"] == backend.runtime.character_id and state["run_id"] == backend.runtime.run_id:
-        character_id = actor["id"]
+    try:
+        character_id = bound_character(backend, state)["id"]
+    except ClientError as error:
+        if error.code not in ("bridge_identity_changed", "character_unavailable", "character_changed"):
+            raise
+        # 仍可诊断脚本和放键，但不能把无身份的现场交给投递端。
+        character_id = None
     receiver = command_receiver(state, character_id) if character_id else None
     report: JsonObject = {
         "source": "client-native-bridge",

@@ -292,6 +292,7 @@ class SupplySupervisorContract(unittest.TestCase):
                     | (receipt or {})
                 )
             self.assertEqual(args[:2], ["script", "start"])
+            self.assertEqual(os.environ["BEIDOU_HANDOFF_FROM"], session)
             case.idle.append(os.environ.get("BEIDOU_HANDOFF_IDLE"))
             case.starts.append((args, json.loads(os.environ["BEIDOU_REWARD_RESUME"])))
             result = next(outcomes, response({"status": "running"}))

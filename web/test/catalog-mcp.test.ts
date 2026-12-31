@@ -17,7 +17,7 @@ import { GET as getCatalog } from "../app/api/workbenches/catalog/route.ts";
 import { login, sessionCookie } from "../lib/auth.ts";
 import { saveSnapshot } from "../lib/catalog/store.ts";
 import type { CatalogRow } from "../lib/catalog/types.ts";
-import { inGame, testRepository } from "./client-fixture.ts";
+import { handoff, inGame, queued, testRepository } from "./client-fixture.ts";
 
 const token = "test-web-token";
 const authorization = `Bearer ${token}`;
@@ -111,7 +111,7 @@ test("SDK 通过无状态 Streamable HTTP 发现读写工具，和浏览器共�
   assert.deepEqual(tools.find(t => t.name === "search_workbenches")?.inputSchema.required, ["environment"]);
   assert.partialDeepStrictEqual(tools.find(t => t.name === "submit_workbench_action")?.inputSchema, {
     required: ["role", "request"], properties: { request: { additionalProperties: false, required: ["action"], properties: {
-      action: { enum: ["open", "build", "rebuild", "close", "bot", "move", "combat", "hunt", "idle", "supply", "revive",
+      action: { enum: ["open", "build", "rebuild", "close", "bot-start", "bot", "move", "combat", "hunt", "idle", "supply", "revive",
         "party-invite", "party-leave", "party-disband"] },
     } } },
   });
@@ -169,7 +169,7 @@ test("MCP 只接收结构化动作，现场读数与业务错误不暴露宿主�
   assert.partialDeepStrictEqual((await view({ role: "dev/../probe" })).structuredContent, { ok: false, error: { code: "invalid_role" } });
   await serve("probe", ({ action }) => {
     if (action === "status") return { ok: true, bot: { ready: false, reason: "private-diagnostic" }, targets: null,
-      data: { stage: "STARTING", running: true, run_id: inGame().data.run_id, debug: "private-diagnostic" } };
+      data: { stage: "STARTING", running: true, instance_id: "i", run_id: inGame().data.run_id, debug: "private-diagnostic" } };
     if (action === "quests") return { ok: true, data: { accepted: [], available: [], incomplete: false } };
     if (action === "party") return { ok: true, data: { instance_id: "i", character_id: 7, role: "none", party_id: null,
       leader_id: null, map_id: 42, scene_generation: 1, party_generation: 2, members: [], players: [], players_complete: true } };
@@ -192,9 +192,19 @@ test("Web 与 MCP 共用工作台占用、作业历史和定向取消，Agent �
   const client = await connect(t);
   mkdirSync(join(root, "workbenches"));
   const requestId = "1234567890abcdef1234567890abcdef";
-  const requests = await serve("probe", ({ action }, progress) => {
-    if (action === "status") return inGame();
-    if (action === "idle") return { ok: true, data: { status: "idle", message: "已停止", target_request_id: requestId } };
+  const nextId = "b".repeat(32);
+  const releaseMove = Promise.withResolvers<void>();
+  let transferring = false;
+  const requests = await serve("probe", async (request, progress) => {
+    if (request.action === "status") return transferring ? handoff() : inGame();
+    if (request.action === "idle") return transferring ? queued("c".repeat(32), nextId)
+      : { ok: true, data: { status: "idle", message: "已停止", target_request_id: requestId } };
+    if (request.action === "move") {
+      if (request.target === "43") return queued(nextId);
+      progress({ requestId });
+      await releaseMove.promise;
+      return { ok: false, error: { code: "superseded", message: "private-result" } };
+    }
     progress({ requestId });
     return { ok: true, data: { status: "accepted", message: "private-result", request_id: requestId } };
   });
@@ -253,11 +263,37 @@ esac
     await t.waitFor(async () => assert.equal((await detail(id)).job.status, "cancelled"), { timeout: 5000 });
     assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { job: { status: "cancelled", canCancel: false } });
   }
+  const first = await (await submit(web(`workbenches/${role}/actions`, { action: "move", kind: "map", target: "42" }), context)).json();
+  try {
+    await t.waitFor(async () => assert.equal((await detail(first.job.id)).job.canCancel, true), { timeout: 5000 });
+    transferring = true;
+    assert.partialDeepStrictEqual(await call("get_workbench_status", { role }), {
+      status: { bot: { canReceive: true, ready: false, reason: "command_handoff" }, targets: null },
+    });
+    const next = await call("submit_workbench_action", { role, request: { action: "move", kind: "map", target: "43" } });
+    assert.partialDeepStrictEqual(next, { ok: true, job: { action: "move", source: "agent" } });
+    assert.ok(typeof next === "object" && "job" in next && next.job && typeof next.job === "object" &&
+      "id" in next.job && typeof next.job.id === "string");
+    const id = next.job.id;
+    await t.waitFor(async () => assert.equal((await detail(id)).job.status, "deferred"), { timeout: 5000 });
+    assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { job: { status: "deferred", canCancel: true, requestId: nextId } });
+    assert.partialDeepStrictEqual(await call("cancel_workbench_job", { id: first.job.id }), { ok: false, error: { code: "not_cancellable" } });
+    assert.partialDeepStrictEqual(await agentSubmit("close"), { ok: false, error: { code: "job_conflict" } });
+    const stop = await (await cancelJob(web(`jobs/${id}/cancel`, {}), { params: Promise.resolve({ id }) })).json();
+    await t.waitFor(async () => assert.equal((await detail(stop.job.id)).job.status, "deferred"), { timeout: 5000 });
+    assert.partialDeepStrictEqual(await call("get_workbench_job", { id }), { job: { status: "deferred", canCancel: false } });
+  } finally {
+    releaseMove.resolve();
+  }
+  await t.waitFor(async () => assert.equal((await detail(first.job.id)).job.status, "superseded"), { timeout: 5000 });
   const history = await call("list_workbench_jobs", { role });
   assert.deepEqual(history, await (await listJobs(web(`workbenches/${role}/jobs`), context)).json());
   assert.equal(readFileSync(join(root, "actions"), "utf8").trim(), "dev/probe open");
-  const pair = [{ action: "hunt" }, { action: "idle", ifRequestId: requestId }];
-  assert.deepEqual(requests.filter(r => r.action !== "status"), [...pair, ...pair]);
+  const pair = [{ action: "hunt" }, { action: "run" }, { action: "idle", ifRequestId: requestId }];
+  assert.deepEqual(requests.filter(r => r.action !== "status"), [...pair, ...pair,
+    { action: "move", kind: "map", target: "42" }, { action: "move", kind: "map", target: "43" },
+    { action: "run" }, { action: "idle", ifRequestId: nextId },
+  ]);
 
   await t.test("MCP 将跟随目标和有效期传给客户端，并返回受理请求号", async t => {
     const requestId = "f".repeat(32);

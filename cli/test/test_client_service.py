@@ -110,16 +110,66 @@ class ClientServiceTest(unittest.TestCase):
             return json.loads(self.request({"action": "status"}).readline())
 
         result = status(heartbeat, scope)
-        self.assertEqual(result["bot"], {"ready": True, "reason": None, "management": "m1"})
+        receiver = {"sessionId": self.manager, "characterId": 4, "scene": {"mapId": 100, "generation": 1}}
+        self.assertEqual(
+            result["bot"], {"ready": True, "reason": None, "management": "m1", "canReceive": True, "receiver": receiver}
+        )
         self.assertEqual(result["targets"], scope)
         for field in scope:
             self.assertIsNone(status(heartbeat, {**scope, field: "old"})["targets"])
         for change, reason in [({"ts_ms": 0}, "state_stale"), ({"session_id": "old"}, "session_mismatch")]:
             result = status({**heartbeat, **change}, scope)
-            self.assertEqual(result["bot"], {"ready": False, "reason": reason})
+            self.assertEqual(
+                result["bot"], {"ready": False, "reason": reason, "canReceive": True, "receiver": receiver}
+            )
             self.assertIsNone(result["targets"])
         self.files.state["scripts"].append(self.files.state["scripts"][0])
         self.files.publish()
         self.assertEqual(status(heartbeat, scope)["bot"]["reason"], "native_script_ambiguous")
         self.files.publish(age=3)
         self.assertEqual(status(heartbeat, scope)["bot"]["reason"], "stale_bridge_state")
+
+    def test_handoff_retains_inbox_without_reusing_previous_scene(self):
+        sample = {"stage": "STARTING", "run_id": self.identity["runId"], "running": True}
+        self.enterContext(patch("beidou_pilot.client_views.status", side_effect=lambda _: sample.copy()))
+        previous = self.files.state["scripts"][0]
+        previous.update(
+            status="completed",
+            control_released=True,
+            reason="script_returned",
+            return_reason="agent_handoff",
+            return_value={"done": True, "command_handoff": True, "character_id": 4},
+        )
+        self.files.state.update(scripts=[previous], ready=False, map_id=None)
+        self.files.publish()
+        result = json.loads(self.request({"action": "status"}).readline())
+        self.assertEqual(
+            result["bot"],
+            {
+                "canReceive": True,
+                "ready": False,
+                "reason": "map_unavailable",
+                "receiver": {"sessionId": self.manager, "characterId": 4},
+            },
+        )
+        self.assertIsNone(result["targets"])
+        self.assertEqual(result["data"]["instance_id"], "client-1")
+        self.assertEqual(
+            json.loads(self.request({"action": "run"}).readline())["data"], {"run_id": self.identity["runId"]}
+        )
+        self.files.state["character"]["id"] = 9
+        self.files.publish()
+        changed = json.loads(self.request({"action": "status"}).readline())
+        self.assertNotIn("receiver", changed["bot"])
+        self.assertFalse(changed["bot"]["ready"])
+
+    def test_start_handoff_is_not_reported_as_running(self):
+        with patch(
+            "beidou_pilot.bot_start.start_manager", return_value={"status": "running", "handoff": "reward"}
+        ) as start:
+            result = json.loads(self.request({"action": "bot-start", "seconds": 10}).readline())
+            self.assertEqual(result["data"]["status"], "handoff")
+            self.assertEqual(start.call_args.args[1], 10)
+            for bad in [{"file": "other.lua"}, {"seconds": 0}, {"seconds": True}]:
+                self.assertFalse(json.loads(self.request({"action": "bot-start", **bad}).readline())["ok"])
+            start.assert_called_once()

@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { realpath } from "node:fs/promises";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 
 export interface ProcessResult<T extends string | Buffer> {
@@ -17,14 +17,15 @@ export function repositoryRoot(): string {
 
 const checkouts = new Map<string, string>();
 
-export async function mainCheckout() {
+// 作业重启后，即使第一次查询就是读取延后回执，也必须从主检出取角色目录。
+export function mainCheckout() {
   const root = repositoryRoot();
   const cached = checkouts.get(root);
   if (cached) return cached;
-  const git = await runText("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  const common = git.stdout.trimEnd();
-  if (git.code !== 0 || !path.isAbsolute(common)) throw new Error("无法定位主检出。");
-  const checkout = await realpath(path.dirname(common));
+  const common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { cwd: root, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "pipe"] }).trimEnd();
+  if (!path.isAbsolute(common)) throw new Error("无法定位主检出。");
+  const checkout = realpathSync(path.dirname(common));
   checkouts.set(root, checkout);
   return checkout;
 }

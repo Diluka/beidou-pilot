@@ -281,12 +281,14 @@ class LoginProfileContract(unittest.TestCase):
                 Path(context["supply_catalog"]).read_text(), "2\t2120000\t1\t0\n2120000\t200\t0\t0\t0\t0\t0\n"
             )
 
+            self.assertNotIn("handoff_from", context)
             resume = {"character_id": 7, "previous_session": "original", "result": {"status": "stored"}}
+            os.environ["BEIDOU_HANDOFF_FROM"] = "original"
             os.environ.update(BEIDOU_AGENT_RESUME=json.dumps(resume), BEIDOU_CONTROL_LEASE_CHARACTER_ID="7")
             os.environ.pop("BEIDOU_CONTROL_LEASE_TOKEN", None)
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(main([*command, "script", "start"]), 2)
-                os.environ.update(BEIDOU_CONTROL_LEASE_TOKEN="fixture", BEIDOU_HANDOFF_FROM="original")
+                os.environ["BEIDOU_CONTROL_LEASE_TOKEN"] = "fixture"
                 lease = {
                     "owner": "supply",
                     "sender": "agent-operation",
@@ -307,11 +309,25 @@ class LoginProfileContract(unittest.TestCase):
             self.assertTrue(context["agent_maintenance"])
             self.assertFalse(context["agent_login"])
             self.assertEqual(context["agent_resume"], resume)
+            self.assertEqual(context["handoff_from"], "original")
+            with patch.dict(os.environ, BEIDOU_HANDOFF_IDLE="shop_close"), redirect_stdout(io.StringIO()):
+                self.assertEqual(main([*command, "script", "start"]), 2)
             del os.environ["BEIDOU_AGENT_RESUME"]
+            with patch.dict(os.environ, BEIDOU_HANDOFF_IDLE="shop_close"), redirect_stdout(io.StringIO()):
+                with patch.dict(os.environ, BEIDOU_CONTROL_LEASE_CHARACTER_ID="8"):
+                    self.assertEqual(main([*command, "script", "start"]), 2)
+                self.assertEqual(main([*command, "script", "start", "--seconds", "5"]), 2)
+                self.assertEqual(main([*command, "script", "start"]), 0)
+                context = launch.call_args.kwargs["extra_context"]
+                self.assertEqual(context["handoff_idle"], "shop_close")
+                self.assertEqual(context["handoff_from"], "original")
+                self.assertNotIn("agent_resume", context)
+                self.assertNotIn("stopped_follow", context)
             with patch.dict(os.environ, BEIDOU_HANDOFF_IDLE="teleport"), redirect_stdout(io.StringIO()):
                 self.assertEqual(main([*command, "script", "start"]), 0)
                 context = launch.call_args.kwargs["extra_context"]
                 self.assertEqual(context["handoff_idle"], "teleport")
+                self.assertEqual(context["handoff_from"], "original")
                 self.assertNotIn("agent_resume", context)
                 self.assertNotIn("stopped_follow", context)
                 previous = {"sender": "Alice", "target": "Bob", "kind": "follow", "request_id": "old"}
@@ -323,10 +339,51 @@ class LoginProfileContract(unittest.TestCase):
                     "modules": [{"name": "lib.agent.manager"}],
                     "return_value": {"resume": {"kind": "follow_travel", "previous": previous}},
                 }
+                self.files.state["scripts"] = [self.files.state["script"]]
                 self.assertEqual(main([*command, "script", "start"]), 0)
                 context = launch.call_args.kwargs["extra_context"]
                 self.assertEqual(context["stopped_follow"], {"sender": "Alice", "target": "Bob"})
                 self.assertNotIn("agent_resume", context)
+            with patch.dict(os.environ, BEIDOU_HANDOFF_IDLE="shop_close"), redirect_stdout(io.StringIO()):
+                manager = self.files.state["scripts"][0]
+                self.files.state["script"] = dict(
+                    manager,
+                    id="other",
+                    return_value={"operation": {"kind": "shop_close"}, "resume": {"pending_id": "unrelated"}},
+                )
+                for intake in ({"pending_id": "new"}, {"pending_chat": {"id": "chat_2", "kind": "stop"}}):
+                    manager["return_value"] = {
+                        "operation": {"kind": "shop_close"},
+                        "resume": {"kind": "supply", "previous": previous, "last_command_ms": 123, **intake},
+                    }
+                    self.assertEqual(main([*command, "script", "start"]), 0)
+                    context = launch.call_args.kwargs["extra_context"]
+                    self.assertEqual(context["handoff_intake"], {"last_command_ms": 123, **intake})
+                    self.assertNotIn("agent_resume", context)
+                    self.assertNotIn("stopped_follow", context)
+                    self.files.state["script"] = None
+
+    def test_script_status_reports_command_owner_during_a_bound_handoff_only(self):
+        session = "f" * 32
+        script = bot_controller_script(session, "/opt/beidou-pilot/bot")
+        script.update(status="completed", control_released=True, reason="script_returned", return_reason="agent_handoff",
+                      return_value={"done": True, "kind": "agent_operation", "character_id": 7, "command_handoff": True})
+        self.files.state.update(script=script, scripts=[script])
+        for actor, ready, receiver in ((7, True, session), (7, False, session), (8, True, None), (None, False, None)):
+            self.files.state["ready"] = ready
+            if actor is None:
+                self.files.state["character"] = None
+            else:
+                self.files.state["character"]["id"] = actor
+            self.files.publish()
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(["--root", str(self.root), "--json", "script", "status"]), 0, output.getvalue())
+            data = json.loads(output.getvalue())["data"]
+            self.assertEqual(data["map_id"], 100)
+            self.assertEqual(data["ready"], ready)
+            self.assertEqual(data["character_id"], 7 if actor == 7 else None)
+            self.assertEqual(data["command_session_id"], receiver)
 
     def test_open_recovers_from_unanswered_stage_and_autostarts_without_replaying_selection(self) -> None:
         bot = self.root / "image" / "bot"

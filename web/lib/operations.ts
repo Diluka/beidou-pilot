@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { parseActionRequest, parseRole, type ActionRequest, type WorkbenchRole } from "./contracts.ts";
-import { activeJob, getJob, JobBusy, listJobs, publicJob, startJob, type JobSnapshot, type JobSource } from "./jobs.ts";
+import { activeJob, cancellationCandidate, getJob, JobBusy, listJobs, publicJob, startJob, type JobSnapshot, type JobSource } from "./jobs.ts";
+import { isBotControl } from "./quick-actions.ts";
 import { callClient } from "./client-service.ts";
 import { actionSteps, listParty, listQuests, workbenchStatus } from "./workbenches.ts";
 
@@ -54,7 +55,8 @@ export async function readOperation(role: WorkbenchRole, view: "status" | "snaps
       const response = z.object({ ok: z.literal(true), data: clientStatus }).safeParse(payload);
       if (code === 0 && response.success) {
         const reason = bot.reason && /^[a-z0-9_]+$/.test(bot.reason) ? bot.reason : null;
-        return { status: { ...response.data.data, bot: { ready: bot.ready, reason }, quick, targets } };
+        return { status: { ...response.data.data, bot: { ready: bot.ready, reason,
+          canReceive: bot.canReceive ?? bot.ready === true, receiver: bot.receiver }, quick, targets } };
       }
     }
   } catch {
@@ -66,34 +68,20 @@ export async function readOperation(role: WorkbenchRole, view: "status" | "snaps
 
 export type OperationJob = Omit<JobSnapshot, "output"> & { canCancel: boolean };
 
-// An unrelated status query, party command or failed stop says nothing about the
-// active hunt. The client still decides whether the request is the current goal.
-function huntCandidate(jobs: JobSnapshot[]) {
-  for (const job of jobs) {
-    if (job.action === "hunt" && job.status === "accepted") return job.id;
-    if (job.action === "hunt" && job.status === "cancelled") break;
-    if (job.status === "succeeded" && (job.action === "idle" || job.action === "close" || job.action === "rebuild")) break;
-  }
-  return null;
-}
-
-function cancellationId(job: JobSnapshot, huntId?: string | null) {
+function cancellationId(job: JobSnapshot, candidate?: string | null) {
   const id = job.requestId ?? job.huntRequestId;
   if (!job.runId || !id || !/^[0-9a-f]{32}$/.test(id)) return;
-  if (job.action === "hunt" && job.status === "accepted" && !activeJob(job.role)) {
-    if ((huntId === undefined ? huntCandidate(listJobs(job.role)) : huntId) === job.id) return id;
-  }
-  if ((job.action === "move" || job.action === "combat") && job.status === "running" && activeJob(job.role)?.id === job.id) return id;
+  if ((candidate === undefined ? cancellationCandidate(listJobs(job.role)) : candidate) === job.id) return id;
 }
 
-function describe(job: JobSnapshot, huntId?: string | null): OperationJob {
-  return { ...publicJob(job), canCancel: cancellationId(job, huntId) !== undefined };
+function describe(job: JobSnapshot, candidate?: string | null): OperationJob {
+  return { ...publicJob(job), canCancel: cancellationId(job, candidate) !== undefined };
 }
 
 export function listOperations(role: WorkbenchRole) {
   const jobs = listJobs(role.id);
-  const huntId = huntCandidate(jobs);
-  return { jobs: jobs.map(job => describe(job, huntId)) };
+  const candidate = cancellationCandidate(jobs);
+  return { jobs: jobs.map(job => describe(job, candidate)) };
 }
 
 function lookup(id: string) {
@@ -115,7 +103,7 @@ async function dispatch(role: WorkbenchRole, request: ActionRequest, source: Job
   const plan = actionSteps(role, request, target?.requestId);
   try {
     const { job, interrupt } = await startJob(role.id, request.action, plan.label, plan.steps,
-      { source, runId, targetJobId: target?.jobId });
+      { source, runId, targetJobId: target?.jobId, respondAsync: true });
     return { job: source === "web" ? { ...job, canCancel: cancellationId(job) !== undefined } : describe(job), interrupt };
   } catch (error) {
     if (error instanceof JobBusy) throw new OperationError("job_conflict", error.message, 409);
@@ -134,12 +122,17 @@ export async function submitOperation(role: WorkbenchRole, body: unknown, source
   // A stop or rebuild can arrive while the host is observing the client. Do not
   // start the older action after that newer operation has already finished.
   const previous = listJobs(role.id)[0]?.id;
-  if (activeJob(role.id)) throw new OperationError("job_conflict", "该工作台已有运行中的作业。", 409);
+  const active = activeJob(role.id);
+  if (active && (!isBotControl(request.action) || !isBotControl(active.action))) {
+    throw new OperationError("job_conflict", "该工作台已有运行中的作业。", 409);
+  }
   const { status } = await readOperation(role);
   if (previous !== listJobs(role.id)[0]?.id) {
     throw new OperationError("job_conflict", "核对现场时工作台已收到其他操作，请刷新后再试。", 409);
   }
-  if (!status?.quick || status.bot.reason === "stale_bridge_state") {
+  const needsMap = request.action === "move" ? request.kind !== "map" : request.action === "bot"
+    ? request.kind === "kpq" : request.action !== "supply";
+  if (!status?.quick || status.bot.reason === "stale_bridge_state" || (needsMap && status.quick.mapUnavailable)) {
     throw new OperationError("not_in_game", "无法确认当前角色已入图，请刷新现场。", 409);
   }
   if (status.bot.reason === "client_service_unavailable") {
@@ -152,8 +145,11 @@ export async function submitOperation(role: WorkbenchRole, body: unknown, source
   const party = request.action === "party-invite" || request.action === "party-leave" || request.action === "party-disband";
   if (request.action === "revive") {
     if (status.quick.hp !== 0) throw new OperationError("not_dead", "未确认角色死亡，未提交复活。", 409);
-  } else if (request.action !== "bot-start" && !party && !status.bot.ready) {
+  } else if (request.action !== "bot-start" && !party && !status.bot.canReceive) {
     throw new OperationError("bot_not_ready", "当前机器人未就绪，请先核对主控。", 409);
+  }
+  if (request.action === "bot" && request.ttl === 0 && !status.bot.ready) {
+    throw new OperationError("invalid_action", "交接或过场期间请设置大于 0 秒的指令有效期。");
   }
   return dispatch(role, request, source, status.quick.runId);
 }
@@ -163,8 +159,12 @@ export async function cancelOperation(id: string, source: JobSource) {
   const requestId = cancellationId(job);
   if (!requestId) throw new OperationError("not_cancellable", "该作业已结束、尚未发布或不支持按编号取消。", 409);
   const role = parseOperationRole(job.role);
-  const { status } = await readOperation(role);
-  if (!status?.quick || status.quick.runId !== job.runId || cancellationId(lookup(id)) !== requestId) {
+  // 传送期间地图可能不可用，只复核运行。客户端在收件时按原请求号决定能否停止。
+  const result = await callClient(role.id, { action: "run" }, 20_000);
+  if (!result.ok || typeof result.data.run_id !== "string" || !result.data.run_id) {
+    throw new OperationError("observation_unavailable", "无法确认当前运行，未提交停止。", 409);
+  }
+  if (result.data.run_id !== job.runId || cancellationId(lookup(id)) !== requestId) {
     throw new OperationError("target_changed", "原作业或运行实例已变化，未提交停止。", 409);
   }
   // Only the client can check the active request atomically with stopping it. Never

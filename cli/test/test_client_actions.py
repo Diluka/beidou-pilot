@@ -1,5 +1,6 @@
 """以实际输入锁、原生桥快照及邮箱文件核验服务端动作边界。"""
 
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -66,7 +67,7 @@ class ClientActionsTests(unittest.TestCase):
                     },
                 )
 
-    def test_rejects_missing_identity_and_released_handoffs_without_writing(self):
+    def test_rejects_missing_identity_and_incomplete_handoffs_without_writing(self):
         handoff = dict(
             self.manager,
             status="completed",
@@ -86,11 +87,86 @@ class ClientActionsTests(unittest.TestCase):
             with self.subTest(changes=changes), patch.dict(self.files.state, changes), self.assertRaises(ClientError):
                 self.files.publish()
                 execute(self.backend, request, self.fail)
-        self.files.publish()
-        with control(self.backend, "another"), self.assertRaises(ClientError) as error:
-            execute(self.backend, request, self.fail)
-        self.assertEqual(error.exception.code, "input_busy")
         self.assertFalse(list(self.queue.glob("*.cmd")))
+
+    def test_existing_lease_and_handoff_allow_bounded_commands_without_input(self):
+        previous = dict(
+            self.manager,
+            status="completed",
+            control_released=True,
+            reason="script_returned",
+            return_reason="agent_handoff",
+            return_value={"done": True, "command_handoff": True, "character_id": 4},
+        )
+        self.files.state["scripts"] = [previous]
+        self.files.publish()
+        self.backend.paths.control_lease.write_text("another")
+        for index, kind in enumerate(("follow", "status", "kpq"), 1):
+            request = {"action": "bot", "kind": kind, "ttl": 10 if kind == "kpq" else 300}
+            if kind == "follow":
+                request["target"] = "队长"
+            result = execute(self.backend, request, self.fail)
+            self.assertEqual(result["status"], "queued")
+            lines = (self.queue / f"slot{index}.cmd").read_text().splitlines()
+            fields = dict(line.split("=", 1) for line in lines)
+            self.assertEqual((fields["session_id"], fields["id"]), (previous["id"], result["request_id"]))
+            self.assertEqual(fields["ttl"], str(request["ttl"]))
+        self.assertEqual(self.backend.paths.control_lease.read_text(), "another")
+        with self.assertRaises(ClientError):
+            execute(self.backend, {"action": "bot", "kind": "status", "ttl": 0}, self.fail)
+        self.assertFalse((self.queue / "slot4.cmd").exists())
+        self.clock.sleep.assert_not_called()
+
+    def test_transition_and_receiver_recheck(self):
+        request = {"action": "bot", "kind": "follow", "target": "队长", "ttl": 300}
+        current = self.files.state
+        for change in ({"scripts": [dict(self.manager, id="d" * 32)]}, {"character": {"id": 8}}, {"run_id": "other"}):
+            with patch(
+                "beidou_pilot.quick_mailbox.BridgeClient.snapshot", side_effect=[current, {**current, **change}]
+            ):
+                with self.assertRaises(ClientError):
+                    execute(self.backend, request, self.fail)
+        current.update(ready=False, map_id=None, position=None)
+        self.files.publish()
+        for blocked in ({**request, "ttl": 0}, {"action": "bot", "kind": "kpq", "ttl": 10}):
+            with self.assertRaises(ClientError):
+                execute(self.backend, blocked, self.fail)
+        self.assertFalse(list(self.queue.glob("*.cmd")))
+        self.assertEqual(execute(self.backend, request, self.fail)["status"], "queued")
+
+    def test_handoff_between_samples_binds_only_the_direct_predecessor(self):
+        request = {"action": "bot", "kind": "follow", "target": "队长", "ttl": 300}
+        previous = dict(
+            self.manager,
+            status="completed",
+            control_released=True,
+            reason="script_returned",
+            return_reason="reward_handoff",
+            return_value={"done": True, "command_handoff": True, "session": self.manager["id"], "character_id": 4},
+        )
+        final = dict(self.files.state, scripts=[previous, dict(self.manager, id="d" * 32)])
+        with patch("beidou_pilot.quick_mailbox.BridgeClient.snapshot", side_effect=[self.files.state, final]):
+            result = execute(self.backend, request, self.fail)
+        self.assertEqual(result["status"], "queued")
+        self.assertIn(f"session_id={previous['id']}\n", (self.queue / "slot1.cmd").read_text())
+        self.clock.sleep.assert_not_called()
+
+    def test_only_matching_pending_command_can_confirm_queueing_after_timeout(self):
+        request = {"action": "bot", "kind": "follow", "target": "队长", "ttl": 300}
+
+        def defer(_):
+            lines = (self.queue / "slot1.cmd").read_text().splitlines()
+            fields = dict(line.split("=", 1) for line in lines)
+            (self.queue.parent / "state.json").write_text(json.dumps({"pending_command_id": fields["id"]}))
+
+        self.clock.monotonic.side_effect = [0, 0, 4, 0, 4]
+        self.clock.sleep.side_effect = defer
+        result = execute(self.backend, request, self.fail)
+        self.assertEqual(result["status"], "queued")
+        with self.assertRaises(ClientError) as error:
+            execute(self.backend, request, self.fail)
+        self.assertEqual(error.exception.code, "bot_not_confirmed")
+        self.assertNotEqual(error.exception.details["request_id"], result["request_id"])
 
     def test_rejected_and_inconclusive_receipts_are_not_success_or_retried(self):
         for index, (directory, content, reason) in enumerate(
@@ -124,7 +200,7 @@ class ClientActionsTests(unittest.TestCase):
             {"action": "party", "targetId": 1},
             {"action": "party-leave", "sceneGeneration": 2**53, "partyGeneration": 1},
             {"action": "hunt", "skillId": 1, "areaSkillId": 1},
-            {"action": "hunt", "mapId": 1},
+            {"action": "hunt", "mapId": -1},
             {"action": "hunt", "mobIds": "1"},
             {"action": "hunt", "avoidDamage": 1},
             {**bot, "target": "someone"},

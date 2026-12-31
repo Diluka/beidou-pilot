@@ -1,5 +1,6 @@
 """工作台任务列表和仅需确认受理的机器人指令。"""
 
+import json
 import re
 import time
 from typing import Literal
@@ -7,7 +8,7 @@ import uuid
 
 from .backend import Backend, ClientError, JsonObject
 from .quest_supervisor import QuestSupervisor, SupervisorError
-from .quick_mailbox import bot_mailbox, command_receiver, publish_quick_command, quick_observe
+from .quick_mailbox import bot_mailbox, check_receiver, publish_quick_command, queued, quick_observe, require_receiver
 
 
 def quick_quests(backend: Backend) -> JsonObject:
@@ -21,8 +22,6 @@ def quick_quests(backend: Backend) -> JsonObject:
 
 
 def quick_bot(backend: Backend, kind: Literal["follow", "status", "kpq"], target: str | None, ttl: int) -> JsonObject:
-    from .control import control
-
     if not 0 <= ttl <= 3600:
         raise ClientError("usage", "ttl 必须是 0 至 3600 的整数。")
     if target is not None:
@@ -35,17 +34,21 @@ def quick_bot(backend: Backend, kind: Literal["follow", "status", "kpq"], target
         ttl = 10
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
-    with control(backend, f"quick {kind}"):
-        state, actor = quick_observe(backend)
-        if state["run_id"] != backend.runtime.run_id:
-            raise ClientError("bridge_identity_changed", "运行会话已变化，未发布机器人指令。")
-        receiver = command_receiver(state, actor["id"])
-        # 已交接的主控不能再收取绑定会话的命令，也不能把旧命令转交给下一轮主控。
-        if not receiver or receiver["status"] != "running":
-            raise ClientError("input_busy", "没有唯一活动的机器人主控，未发布指令。")
-        publish_quick_command(
-            queue, kind, request_id, time.time_ns() // 1_000_000, receiver["id"], actor["id"], target=target, ttl=ttl
-        )
+    state, actor = quick_observe(backend, inbox_only=kind != "kpq")
+    receiver = require_receiver(state, actor["id"])
+    map_id = state.get("map_id") if kind == "kpq" else None
+    if kind == "kpq" and (type(map_id) is not int or map_id < 0 or not state.get("scene_generation")):
+        raise ClientError("map_unavailable", "无法确认当前地图，未提交报名。")
+    final, _ = quick_observe(backend, original=state, inbox_only=True)
+    receiver = check_receiver(state, final, receiver, actor["id"], map_id)
+    deferred = not final["ready"] or receiver["status"] == "completed"
+    if deferred and ttl == 0:
+        raise ClientError("usage", "交接或过场期间请设置大于 0 秒的指令有效期。")
+    publish_quick_command(
+        queue, kind, request_id, time.time_ns() // 1_000_000, receiver["id"], actor["id"], target=target, ttl=ttl
+    )
+    if deferred:
+        return queued(request_id)
 
     deadline = time.monotonic() + 3
     done, rejected = queue / "done" / request_id, queue / "rejected" / request_id
@@ -61,6 +64,14 @@ def quick_bot(backend: Backend, kind: Literal["follow", "status", "kpq"], target
                 break
             return {"status": "accepted", "request_id": request_id, "message": "机器人已受理指令，请查看实时状态。"}
         time.sleep(0.05)
+    else:
+        # 交易或窗口阻塞时主控会暂存请求；超时本身不能证明已排队。
+        try:
+            report = json.loads((queue.parent / "state.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+            report = None
+        if isinstance(report, dict) and report.get("pending_command_id") == request_id:
+            return queued(request_id)
     raise ClientError(
         "bot_not_confirmed", "机器人是否受理尚未确认，请核对状态，不要重复提交。", {"request_id": request_id}
     )

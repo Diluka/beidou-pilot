@@ -51,8 +51,8 @@ export async function workbenchStatus(role: WorkbenchRole) {
     payload = { ok: true, command: "status", data: result.data };
     bot = result.bot ?? { ready: false, reason: "native_scripts_invalid" };
   }
-  const quick = quickContext(payload);
   if (nativeSampleStale(payload, bot)) bot = { ready: false, reason: "stale_bridge_state" };
+  const quick = quickContext(payload, bot.receiver);
   const targets = result.ok && bot.ready && quick ? parseMoveTargets(result.targets) : null;
   const current = targets && quick && targets.mapId === quick.mapId && targets.characterId === quick.characterId;
   return { code, stderr, payload, bot, quick, targets: current ? targets : null };

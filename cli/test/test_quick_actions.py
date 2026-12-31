@@ -11,7 +11,7 @@ from beidou_pilot.quest_supervisor import SupervisorError
 class QuickQuestsTest(unittest.TestCase):
     def setUp(self):
         self.backend = SimpleNamespace(
-            root=Path("not-used"), name="beidou", instance="default", runtime=SimpleNamespace(character_id=7)
+            root=Path("not-used"), name="beidou", instance="default", runtime=SimpleNamespace(character_id=7, run_id="run")
         )
         self.state = {"instance_id": "instance", "run_id": "run", "ready": True, "character": {"id": 7}}
         self.snapshot = self.enterContext(

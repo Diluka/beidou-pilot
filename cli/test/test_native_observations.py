@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
@@ -16,11 +17,20 @@ from beidou_pilot.cli import main
 from beidou_pilot.engines.observe import read_observation
 from beidou_pilot.engines.stage import read_stage
 from beidou_pilot.errors import ClientError
-from beidou_pilot.observations import DOMAINS, NativeObserver, Session, active_session
+from beidou_pilot.observations import DOMAINS, NativeObserver, Session, active_session, content_geometry
 from .test_bridge import BridgeFiles
 
 
 class NativeObservationContract(unittest.TestCase):
+    def test_window_query_does_not_hold_the_shared_reader_forever(self):
+        with patch(
+            "beidou_pilot.observations.subprocess.run", side_effect=subprocess.TimeoutExpired("xwininfo", 3)
+        ) as run:
+            with self.assertRaises(ClientError) as failure:
+                content_geometry()
+            self.assertEqual(failure.exception.code, "observation_runtime_unavailable")
+            self.assertLessEqual(run.call_args.kwargs["timeout"], 3)
+
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

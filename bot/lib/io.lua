@@ -128,7 +128,7 @@ local function parse_command(path)
         id = true, kind = true, target = true, ttl = true, source = true, created_ms = true,
         session_id = true, character_id = true, move_kind = true, if_request_id = true,
         avoid_damage = true, mode = true, object_ids = true, mob_ids = true,
-        skill_id = true, area_skill_id = true, map_id = true,
+        skill_id = true, area_skill_id = true, map_id = true, scene_generation = true,
         proximity_range = true, hp_floor = true,
         region_left = true, region_top = true, region_right = true, region_bottom = true,
     }
@@ -154,9 +154,13 @@ local function parse_command(path)
         end
     end
     if fields.kind == "kpq" and fields.target then return fields, "unknown_field" end
-    if (fields.map_id or fields.mob_ids) and fields.kind ~= "hunt" and fields.kind ~= "combat" then
+    local battle = fields.kind == "hunt" or fields.kind == "combat"
+    if fields.mob_ids and not battle then return fields, "unknown_field" end
+    if (fields.map_id or fields.scene_generation) and not battle
+        and not (fields.kind == "move" and fields.move_kind ~= "map") then
         return fields, "unknown_field"
     end
+    if fields.scene_generation and not fields.scene_generation:match("^%d+$") then return fields, "invalid_scene" end
     if fields.map_id or fields.mob_ids then
         if not fields.map_id or not fields.map_id:match("^%d+$") or #fields.map_id > 10
             or tonumber(fields.map_id) > 2147483647 then return fields, "invalid_map_id" end
@@ -265,7 +269,7 @@ local function parse_command(path)
         return fields, "invalid_source"
     end
     local created = tonumber(fields.created_ms)
-    if ttl > 0 and (not created or created ~= created or created < 0 or created == math.huge) then
+    if (ttl > 0 or fields.created_ms) and (not created or created ~= created or created < 0 or created == math.huge) then
         return fields, "invalid_created_ms"
     end
     fields.ttl, fields.created_ms = ttl, created
@@ -294,47 +298,50 @@ local function receipt(ctx, command)
     return true
 end
 
-function M.poll(ctx, now)
+function M.poll(ctx, now, resume_id)
     local root = root_for(ctx)
     local commands = {}
-    for slot = 1, 8 do
-        local path = root .. "/queue/slot" .. slot .. ".cmd"
-        local claimed = root .. "/queue/slot" .. slot .. ".processing"
-        local processing = exists(claimed)
-        local interrupted = processing and not inflight[claimed]
-        local acquired = false
-        if not processing and exists(path) then acquired = os.rename(path, claimed) and true or false end
-        if acquired or interrupted then
-            local fields, parse_error = parse_command(claimed)
-            local id = fields and fields.id
-            if id and id:match("^[%w_-]+$") then
-                local command = fields
-                command._path = claimed
-                if recent_ids[id] or exists(root .. "/queue/done/" .. id)
-                    or exists(root .. "/queue/rejected/" .. id) then
-                    command._ok, command._reason, command._skip_receipt = false, "duplicate_id", true
-                    os.remove(claimed)
-                elseif interrupted then
-                    command._ok, command._reason = false, "interrupted"
-                    remember(id)
-                elseif parse_error then
-                    command._ok, command._reason = false, parse_error
-                    remember(id)
-                elseif command.ttl > 0 and os.time() * 1000 - command.created_ms >= command.ttl * 1000 then
-                    command._ok, command._reason = false, "expired"
-                    remember(id)
-                else
-                    command._ok = true
-                    remember(id)
-                end
-                if not command._skip_receipt then inflight[claimed] = true end
-                commands[#commands + 1] = command
-            else
-                os.remove(claimed)
+    local resumed
+    local function receive(claimed, interrupted)
+        local command, reason = parse_command(claimed)
+        local id = command and command.id
+        if not id or not id:match("^[%w_-]+$") then os.remove(claimed); return end
+        command._path = claimed
+        if recent_ids[id] or exists(root .. "/queue/done/" .. id) or exists(root .. "/queue/rejected/" .. id) then
+            command._ok, command._reason, command._skip_receipt = false, "duplicate_id", true
+            os.remove(claimed)
+        else
+            if interrupted and id ~= resume_id then
+                reason = "interrupted"
+            elseif not interrupted and not reason and command.ttl > 0
+                and os.time() * 1000 - command.created_ms >= command.ttl * 1000 then
+                reason = "expired"
             end
+            command._ok, command._reason = not reason, reason
+            remember(id)
+            inflight[claimed] = true
+        end
+        if interrupted and id == resume_id and command._ok then
+            -- 仅续接本次关店前已认领的原件，不重新计算投递期限。
+            command.session_id = ctx.tick.script_id
+            resumed = command
+        else
+            commands[#commands + 1] = command
         end
     end
-    return commands
+    -- 宿主可以在 .processing 尚未结算时复用 .cmd。一个备用认领位足以越过唯一等待的指令。
+    local spare = root .. "/queue/pending.processing"
+    if not inflight[spare] and exists(spare) then receive(spare, true) end
+    for slot = 1, 8 do
+        local path = root .. "/queue/slot" .. slot
+        local claimed = path .. ".processing"
+        if not inflight[claimed] and exists(claimed) then receive(claimed, true) end
+        if exists(path .. ".cmd") then
+            if exists(claimed) then claimed = spare end
+            if not exists(claimed) and os.rename(path .. ".cmd", claimed) then receive(claimed, false) end
+        end
+    end
+    return commands, resumed
 end
 
 local function coordination_snapshot(sample)
@@ -370,6 +377,7 @@ function M.publish(ctx, world, now)
         schema = 1, ts_ms = os.time() * 1000,
         session_id = ctx.tick and ctx.tick.script_id or JSON_NULL,
         mode = "agent",
+        pending_command_id = state.pending_command_id,
         map_id = world.map_id or JSON_NULL, scene_generation = world.scene_generation or JSON_NULL,
         x = character.x or JSON_NULL, y = character.y or JSON_NULL,
         hp = character.hp or JSON_NULL, max_hp = character.max_hp or JSON_NULL,

@@ -1,7 +1,7 @@
 -- @tick.gear 1
 -- @tick.budget_ms 250
 -- @tick.overrun skip
--- 手动 script start 绝对路径时，确保能按包根 require lib.*。
+-- 从镜像加载公共主控时，确保能按包根 require lib.*。
 local function ensure_package_path()
     local source = debug.getinfo(1, "S").source
     local root = type(source) == "string" and source:match("^@(.-)/[^/]+$") or nil

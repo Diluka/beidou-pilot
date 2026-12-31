@@ -8,7 +8,7 @@ import { mainCheckout } from "./processes.ts";
 
 export type ClientAction = Exclude<ActionRequest, { action: "open" | "close" | "build" | "rebuild" | "cli" | "click" | "idle" }>
   | { action: "idle"; ifRequestId?: string };
-type Query = { action: "status" | "snapshot" | "party" | "quests" | "stage" } | { action: "facts"; sections: string[] };
+type Query = { action: "status" | "snapshot" | "party" | "quests" | "stage" | "run" } | { action: "facts"; sections: string[] };
 const registration = z.object({
   run_id: z.string().regex(/^[a-zA-Z0-9][\w.-]*$/), container_id: z.string().regex(/^[a-f0-9]{64}$/),
   image: z.string().min(1), character_id: z.int32().positive().nullish(), world: z.int().default(0),
@@ -20,7 +20,11 @@ const progress = z.union([
 ]);
 const reply = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), data: z.record(z.string(), z.unknown()), targets: z.unknown().optional(),
-    bot: z.object({ ready: z.boolean(), reason: z.string().nullable(), management: z.string().optional() }).optional() }),
+    bot: z.object({ ready: z.boolean(), reason: z.string().nullable(), management: z.string().optional(),
+      canReceive: z.boolean().optional(), receiver: z.object({
+        sessionId: z.string().regex(/^[a-f0-9]{32}$/), characterId: z.int32().positive(),
+        scene: z.object({ mapId: z.int32().nonnegative(), generation: z.int().positive() }).optional(),
+      }).optional() }).optional() }),
   z.object({ ok: z.literal(false), error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }) }),
 ]);
 export type ClientProgress = z.infer<typeof progress>;
@@ -69,7 +73,10 @@ export async function callClient(id: string, request: ClientAction | Query, time
               onProgress?.(progress.parse(frame.progress));
             } else {
               const result = reply.parse(frame);
-              if (result.ok && request.action === "status" && result.data.run_id !== host.run_id) return unavailable;
+              if (result.ok && (request.action === "status" || request.action === "run") &&
+                  (result.data.run_id !== host.run_id || (result.bot?.receiver && result.bot.receiver.characterId !== host.character_id))) {
+                return { ok: false, error: { code: "target_changed", message: "客户端响应不属于当前运行。" } };
+              }
               return result;
             }
           }

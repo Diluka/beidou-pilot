@@ -95,8 +95,10 @@ def _dispatch(backend: Backend, request: JsonObject, progress: Callable[[JsonObj
         )
     if action not in ("combat", "hunt"):
         raise ClientError("usage", "未知客户端操作。")
-    if ("mobIds" in request) != ("mapId" in request):
-        raise ClientError("invalid_mob_ids", "主攻怪物与地图编号必须同时指定。")
+    if "mobIds" in request and "mapId" not in request:
+        raise ClientError("invalid_mob_ids", "指定主攻怪物时必须提供地图编号。")
+    if action == "combat" and "mapId" in request and "mobIds" not in request:
+        raise ClientError("invalid_mob_ids", "区域战斗指定地图编号时必须同时指定主攻怪物。")
     hp_floor = request.get("hpFloor")
     if "hpFloor" in request and type(hp_floor) not in (int, float):
         raise ClientError("usage", "HP 下限须为数字。")

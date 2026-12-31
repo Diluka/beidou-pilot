@@ -22,7 +22,9 @@ export type BotCommandKind = "follow" | "status" | "kpq";
 export type MoveKind = "map" | "npc" | "platform" | "player" | "portal";
 export type CombatMode = "area_continuous" | "area_single" | "objects";
 export type MobPreference = { mobIds: string; mapId: number } | { mobIds?: never; mapId?: never };
-export type HuntPreference = MobPreference & { skillId?: number; areaSkillId?: number; hpFloor?: number; avoidDamage?: boolean };
+export type HuntPreference = (MobPreference | { mapId: number; mobIds?: never }) & {
+  skillId?: number; areaSkillId?: number; hpFloor?: number; avoidDamage?: boolean;
+};
 
 export type PartyAction = PartyContext & (
   | { action: "party-invite"; targetId: number }
@@ -235,13 +237,17 @@ function parseRegionSize(value: unknown, minimum: number, maximum: number, label
   return value;
 }
 
+function targetMap(mapId: unknown) {
+  if (typeof mapId !== "number" || !Number.isInteger(mapId) || mapId < 0 || mapId > 2_147_483_647) {
+    throw new Error("请选择有效的当前地图。");
+  }
+  return mapId;
+}
+
 function parseMobPreference({ mobIds, mapId }: Record<string, unknown>): MobPreference {
   if (mobIds === undefined && mapId === undefined) return {};
   if (!validMobIds(mobIds)) throw new Error("主攻怪物须为 1 至 32 个不重复的模板 ID，以英文逗号分隔。");
-  if (typeof mapId !== "number" || !Number.isInteger(mapId) || mapId < 0 || mapId > 2_147_483_647) {
-    throw new Error("请选择当前地图的主攻怪物。");
-  }
-  return { mobIds, mapId };
+  return { mobIds, mapId: targetMap(mapId) };
 }
 
 export function parseActionRequest(value: unknown): ActionRequest {
@@ -298,7 +304,7 @@ export function parseActionRequest(value: unknown): ActionRequest {
     if (input.kind === "follow" && typeof input.target !== "string") {
       throw new Error("follow 指令必须指定目标。");
     }
-    const ttl = input.ttl === undefined ? 10 : input.ttl;
+    const ttl = input.ttl === undefined ? (input.kind === "kpq" ? 10 : 300) : input.ttl;
     if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 0 || ttl > 3600) {
       throw new Error("ttl 必须是 0 至 3600 的整数。");
     }
@@ -347,7 +353,7 @@ export function parseActionRequest(value: unknown): ActionRequest {
     const hpFloor = parseOptionalHpFloor(input.hpFloor);
     return {
       action: "hunt",
-      ...parseMobPreference(input),
+      ...(input.mobIds === undefined && input.mapId !== undefined ? { mapId: targetMap(input.mapId) } : parseMobPreference(input)),
       ...(input.avoidDamage !== undefined ? { avoidDamage: input.avoidDamage } : {}),
       ...(skillId !== undefined ? { skillId } : {}),
       ...(areaSkillId !== undefined ? { areaSkillId } : {}),

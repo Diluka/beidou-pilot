@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
-import { inGame, testRepository } from "./client-fixture.ts";
+import { handoff, inGame, queued, testRepository } from "./client-fixture.ts";
+import type { ClientReply } from "../lib/client-service.ts";
 import { cancelOperation, getOperation, listOperations, parseOperationRole, readOperation, submitOperation } from "../lib/operations.ts";
 
 const requestId = "e".repeat(32);
@@ -34,7 +35,97 @@ test("不同入口读同一作业，定向停止只传被取消的原始请求�
   assert.deepEqual(jobs.map(j => [j.action, j.source, j.targetJobId]), [["idle", "web", job.id], ["hunt", "agent", undefined]]);
   assert.equal("output" in jobs[0], false);
   await assert.rejects(cancelOperation(job.id, "agent"), { code: "not_cancellable" });
-  assert.deepEqual(requests, [{ action: "status" }, { action: "hunt" }, { action: "status" }, { action: "idle", ifRequestId: requestId }]);
+  assert.deepEqual(requests, [{ action: "status" }, { action: "hunt" }, { action: "run" }, { action: "idle", ifRequestId: requestId }]);
+});
+
+test("交接时主控不就绪仍可排队，定向取消排队不把原作业改成已停止", async t => {
+  const role = parseOperationRole("dev/deferred");
+  const { root, serve } = testRepository(t);
+  const stopId = "b".repeat(32);
+  let loading = false;
+  const requests = await serve(role.name, ({ action }) => {
+    if (action === "status") return loading ? { ok: false, error: { code: "scene_loading", message: "过场中" } } : handoff();
+    return action === "idle" ? queued(stopId, requestId) : queued(requestId);
+  });
+  const { status } = await readOperation(role);
+  assert.equal(status?.bot.ready, false);
+  assert.equal(status?.bot.canReceive, true);
+  assert.equal(status?.targets, null);
+  const { job } = await submitOperation(role, { action: "hunt" }, "agent");
+  assert.partialDeepStrictEqual(await finish(job.id), { status: "deferred", canCancel: true, requestId });
+  loading = true;
+  const { job: stop } = await cancelOperation(job.id, "web");
+  assert.partialDeepStrictEqual(await finish(stop.id), { status: "deferred", targetJobId: job.id, requestId: stopId });
+  assert.equal(getOperation(job.id).job.status, "deferred");
+  const queue = join(root, "private/workbenches", role.id, "bot/queue");
+  mkdirSync(join(queue, "rejected"), { recursive: true });
+  mkdirSync(join(queue, "done"), { recursive: true });
+  writeFileSync(join(queue, "rejected", requestId), "rejected=cancelled\n");
+  writeFileSync(join(queue, "done", stopId), "ok\n");
+  assert.equal(getOperation(job.id).job.status, "cancelled");
+  assert.equal(getOperation(stop.id).job.status, "succeeded");
+  assert.deepEqual(requests, [{ action: "status" }, { action: "status" }, { action: "hunt" },
+    { action: "run" }, { action: "idle", ifRequestId: requestId }]);
+});
+
+test("交接后核对移动终态，受理不是到达，已到达的请求不能再取消", async t => {
+  const role = parseOperationRole("dev/arrival");
+  const { root, serve } = testRepository(t);
+  await serve(role.name, ({ action }) => action === "status" ? handoff() : queued(requestId));
+  const { job } = await submitOperation(role, { action: "move", kind: "map", target: "42" }, "agent");
+  assert.partialDeepStrictEqual(await finish(job.id), { status: "deferred", requestId, canCancel: true });
+  const queue = join(root, "private/workbenches", role.id, "bot/queue");
+  mkdirSync(join(queue, "done"), { recursive: true });
+  writeFileSync(join(queue, "done", requestId), "ok\n");
+  assert.equal(getOperation(job.id).job.status, "deferred");
+  mkdirSync(join(queue, "move-results"));
+  writeFileSync(join(queue, "move-results", requestId), "ok\n");
+  assert.partialDeepStrictEqual(listOperations(role).jobs[0], { status: "succeeded", canCancel: false });
+  await assert.rejects(cancelOperation(job.id, "web"), { code: "not_cancellable" });
+});
+
+test("无图时只允许有绑定身份且不依赖地图的指令，交接跟随使用默认有效期", async t => {
+  const role = parseOperationRole("dev/gap");
+  const { data, bot } = handoff();
+  const receiver = { sessionId: bot.receiver.sessionId, characterId: bot.receiver.characterId };
+  const gap = { ok: true as const, bot: { ...bot, receiver }, targets: null,
+    data: { running: true, stage: "STARTING", run_id: data.run_id, instance_id: data.instance_id, map_id: null } };
+  let sample: ClientReply = gap;
+  let sequence = 0;
+  const requests = await testRepository(t).serve(role.name, ({ action }) =>
+    action === "status" ? sample : queued(String(++sequence).padStart(32, "0")));
+  const { status } = await readOperation(role);
+  assert.deepEqual(status?.bot.receiver, receiver);
+  assert.equal(status?.quick?.characterId, 7);
+  assert.equal(status?.quick?.mapUnavailable, true);
+  assert.equal(status?.quick?.hp, null);
+  await assert.rejects(submitOperation(role, { action: "bot", kind: "follow", target: "owner", ttl: 0 }, "agent"),
+    { code: "invalid_action" });
+  for (const action of [{ action: "hunt" }, { action: "move", kind: "npc", target: "门卫" }, { action: "bot", kind: "kpq" },
+    { action: "revive" }, { action: "party-leave", sceneGeneration: 2, partyGeneration: 1 }]) {
+    await assert.rejects(submitOperation(role, action, "web"), { code: "not_in_game" });
+  }
+  for (const action of [{ action: "move", kind: "map", target: "42" }, { action: "supply" }, { action: "bot", kind: "follow", target: "owner" }]) {
+    const { job } = await submitOperation(role, action, "agent");
+    assert.equal((await finish(job.id)).status, "deferred");
+  }
+  for (const invalid of [
+    { ...gap, bot: { ready: false, canReceive: false, reason: "session_mismatch" } },
+    { ...gap, data: { ...gap.data, instance_id: null } },
+  ]) {
+    sample = invalid;
+    await assert.rejects(submitOperation(role, { action: "supply" }, "agent"), { code: "not_in_game" });
+  }
+  for (const changed of [
+    { ...gap, bot: { ...gap.bot, receiver: { ...receiver, characterId: 8 } } },
+    { ...gap, data: { ...gap.data, run_id: "other" } },
+  ]) {
+    sample = changed;
+    await assert.rejects(submitOperation(role, { action: "supply" }, "agent"), { code: "observation_unavailable" });
+  }
+  assert.deepEqual(requests.filter(r => r.action !== "status"), [
+    { action: "move", kind: "map", target: "42" }, { action: "supply" }, { action: "bot", kind: "follow", target: "owner", ttl: 300 },
+  ]);
 });
 
 test("重启后按原作业取消不会改成无条件停止，其他角色看不到作业", async t => {
@@ -47,7 +138,7 @@ test("重启后按原作业取消不会改成无条件停止，其他角色看�
   const next = await serve(role.name, () => inGame(nextRun), nextRun);
   await assert.rejects(cancelOperation(job.id, "agent"), { code: "target_changed" });
   assert.deepEqual(first.map(r => r.action), ["status", "hunt"]);
-  assert.deepEqual(next, [{ action: "status" }]);
+  assert.deepEqual(next, [{ action: "run" }]);
   assert.deepEqual(listOperations(parseOperationRole("live/different-run")).jobs, []);
 });
 

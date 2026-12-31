@@ -78,8 +78,10 @@ function M.request(context, kind, message)
         if not instance or instance == "" then return false end
         identity = "instance_id=" .. instance
     end
+    -- 消息时间只裁决指令先后；补给结果监听从实际入槽开始计时，不计等窗耗时。
+    local created = kind == "supply" and os.time() * 1000 or message.created_ms
     local data = ("id=%s\nsender=%s\n%s\ncreated_ms=%d\nrun_id=%s\n"):format(
-        message.id, message.sender, identity, message.created_ms, run)
+        message.id, message.sender, identity, created, run)
     local directory = context.state.bot_root .. "/" .. kind
     for index = 1, 8 do
         local slot = directory .. "/slot" .. index

@@ -4,7 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { botCommandAvailability, controllerStatus, type BotReadiness } from "@/lib/bot-readiness";
 import { idleNotice, type IdleFeedback } from "@/lib/idle-feedback";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
-import { currentGoal, parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
+import { currentGoal, isBotControl, parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
 import JobPanel from "./job-panel";
 import CombatForm from "./combat-form";
@@ -140,6 +140,7 @@ function roleStatusText(status: RoleDisplayStatus): string {
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
   const operation = /^(构建|重启|启动|退出|补给|复活|前往|待命|战斗|狩猎|邀请|退队|解散队伍)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
+  if (job.status === "deferred") return { title: "指令已排队，尚未确认执行", icon: "…" };
   if (job.action === "hunt" && job.status === "running") return { title: "等待狩猎受理回执", icon: "↻" };
   if (job.status === "accepted") return { title: job.action === "hunt" ? "狩猎请求已受理" : "机器人指令已受理", icon: "→" };
   if (job.status === "unknown") return { title: "结果未知", icon: "?" };
@@ -171,7 +172,8 @@ export default function Dashboard() {
   const [skipCi, setSkipCi] = useState(false);
   const [commandLine, setCommandLine] = useState("snapshot");
   const [jobs, setJobs] = useState<Record<string, Job>>({});
-  const [sharedBusyRole, setSharedBusyRole] = useState("");
+  const [sharedJob, setSharedJob] = useState<Pick<Job, "role" | "action"> | null>(null);
+  const sharedBusyRole = sharedJob?.role;
   const [huntRuns, setHuntRuns] = useState<Record<string, QuickContext & { previousId?: string }>>({});
   const submittingRoles = useRef(new Set<string>());
   const [pendingActions, setPendingActions] = useState<Record<string, "submitting" | "stopping" | null>>({});
@@ -189,7 +191,7 @@ export default function Dashboard() {
   const visibleRoles = useMemo(() => roles.filter((item) => item.environment === environment), [roles, environment]);
   const job = selectedId ? jobs[selectedId] ?? null : null;
   const activeJobKey = Object.values(jobs)
-    .filter((candidate) => candidate.status === "queued" || candidate.status === "running")
+    .filter((candidate) => candidate.status === "queued" || candidate.status === "running" || candidate.status === "deferred")
     // 轮询只依赖活跃作业的身份，不能因更新输出而提前重新触发。
     .map((candidate) => `${candidate.role}:${candidate.id}:${candidate.action}`)
     .sort()
@@ -219,7 +221,8 @@ export default function Dashboard() {
     quick,
     botReady: botAvailability.enabled,
     submitting: Boolean(pendingAction),
-    jobActive: job?.status === "queued" || job?.status === "running" || (!!selectedId && sharedBusyRole === selectedId),
+    activeAction: job?.status === "queued" || job?.status === "running" ? job.action :
+      sharedBusyRole === selectedId ? sharedJob?.action : undefined,
   });
   const { busy } = availability;
 
@@ -326,7 +329,7 @@ export default function Dashboard() {
                 ? { ...current, [role]: { ...attempt, error: undefined } } : current;
             });
           }
-          if (response.job.status !== "queued" && response.job.status !== "running") {
+          if (response.job.status !== "queued" && response.job.status !== "running" && response.job.status !== "deferred") {
             // 同步实例状态后再解除作业对启停按钮的禁用。
             await refreshRoles().catch((requestError) => { if (active) setError(message(requestError)); });
             if (!active) return;
@@ -380,7 +383,7 @@ export default function Dashboard() {
     setSelectedId("");
     setStatus(null);
     setJobs({});
-    setSharedBusyRole("");
+    setSharedJob(null);
     setHuntRuns({});
     setIdleFeedback({});
     setCheckVersion(true);
@@ -390,9 +393,9 @@ export default function Dashboard() {
   }
 
   async function submitAction(body: Record<string, unknown>) {
-    // 停止不受运行中作业限制：交给后台判断能否打断当前快捷作业。
     const stopping = body.action === "idle";
-    if (!selected || (busy && !stopping) || (stopping && !quick)) return;
+    const allowed = stopping ? availability.idle : isBotControl(body.action) ? availability.botCommands : !busy;
+    if (!selected || !allowed) return;
     const roleId = selected.id;
     if (submittingRoles.current.has(roleId)) return;
     submittingRoles.current.add(roleId);
@@ -645,7 +648,7 @@ export default function Dashboard() {
                   {idle.recovery && !botAvailability.stopOnly && <p>请先刷新状态。若仍未就绪，运行 <code>script status</code> 确认没有活动主控或交接后，再到「机器人」页点「启动主控」。</p>}
                 </div>}
               </div>
-              {quick && !botAvailability.stopOnly && quickTab === "party" ? (
+              {quick && !quick.mapUnavailable && !botAvailability.stopOnly && quickTab === "party" ? (
                 <p className="hint">查看队伍无需启动机器人。开启「组队与跟随」后可操作队伍，未组队时会自动接受邀请。</p>
               ) : (
                 <p className={`hint ${botAvailability.warning ? "warning" : ""}`} role="status" aria-live="polite">
@@ -666,10 +669,10 @@ export default function Dashboard() {
                       <>
                         <div className="segmented" role="group" aria-label="移动方式">
                           <button aria-pressed={moveMode === "destination"} onClick={() => setMoveMode("destination")}>目的地输入</button>
-                          <button aria-pressed={moveMode === "reference"} onClick={() => setMoveMode("reference")}>当前地图参照物</button>
+                          <button aria-pressed={moveMode === "reference"} disabled={quick.mapUnavailable} onClick={() => setMoveMode("reference")}>当前地图参照物</button>
                         </div>
                         {moveMode === "destination" ? (
-                          <DestinationForm disabled={!availability.move}
+                          <DestinationForm disabled={!availability.botCommands} mapOnly={quick.mapUnavailable}
                             run={(kind, target) => void submitAction({ action: "move", kind, target })} />
                         ) : (
                           <MoveForm disabled={!availability.move} targets={selectedStatus?.targets ?? null}
@@ -689,8 +692,8 @@ export default function Dashboard() {
                         huntTab={quickTab === "hunt"} targets={selectedStatus?.targets ?? null}
                         run={(preference) => void submitAction({ action: "combat", ...preference })}
                         renderHunt={(selection, showHunt) => (
-                          <HuntForm disabled={busy || goal?.kind === "pending"} botReady={botAvailability.enabled} quick={quick} selection={selection}
-                            targets={selectedStatus?.targets ?? null} huntBusy={goal?.kind === "hunt"}
+                          <HuntForm disabled={!availability.combat} botReady={selectedStatus?.bot.ready === true} quick={quick} selection={selection}
+                            targets={selectedStatus?.targets ?? null} handoff={!!selectedStatus?.bot.canReceive && !quick.mapUnavailable}
                             run={(preference) => {
                               showHunt();
                               void submitAction({ action: "hunt", ...preference });
@@ -704,7 +707,7 @@ export default function Dashboard() {
                           {job?.action === "supply" && (job.status === "queued" || job.status === "running")
                             ? "等待补给结果…" : "开始补给"}
                         </button>
-                        <p className="hint">主控就绪后可补充药品、弹药、回城卷和宠物食品。自动补给进行中时，会加入本轮。</p>
+                        <p className="hint">可补充药品、弹药、回城卷和宠物食品。自动补给进行中时，会加入本轮。</p>
                       </div>
                     )}
                     {quickTab === "revive" && (
@@ -715,7 +718,7 @@ export default function Dashboard() {
                       </div>
                     )}
                     {quickTab === "quests" && <QuestList endpoint={endpoint} disabled={!availability.quests} />}
-                    {quickTab === "party" && (
+                    {quickTab === "party" && !quick.mapUnavailable && (
                       <PartyPanel key={`${quick.mapId}/${busy}`} endpoint={endpoint} quick={quick}
                         disabled={busy} run={(action) => void submitAction(action)} />
                     )}
@@ -725,13 +728,13 @@ export default function Dashboard() {
                           <button disabled={busy || selectedStatus?.bot.reason !== "script_not_running"}
                             onClick={() => void submitAction({ action: "bot-start" })}>启动主控</button>
                           <button disabled={!availability.botCommands}
-                            onClick={() => void submitAction({ action: "bot", kind: "status", ttl: 10 })}>状态</button>
+                            onClick={() => void submitAction({ action: "bot", kind: "status" })}>状态</button>
                         </div>
                         <div className="ref-row">
                           <input aria-label="跟随目标" value={followTarget} onChange={(event) => setFollowTarget(event.target.value)}
                             placeholder="输入跟随角色名" />
                           <button disabled={!followTarget.trim() || !availability.botCommands}
-                            onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget, ttl: 10 })}>跟随</button>
+                            onClick={() => void submitAction({ action: "bot", kind: "follow", target: followTarget })}>跟随</button>
                         </div>
                         <p className="hint">按角色名指定跟随目标。全图狩猎可在「狩猎」页设置。</p>
                       </div>
@@ -744,7 +747,7 @@ export default function Dashboard() {
             </section>
 
             {selected && <JobPanel key={`jobs:${selectedId}`} role={selectedId} endpoint={endpoint}
-              request={jsonRequest} onBusy={setSharedBusyRole} localId={job?.id} localStatus={job?.status} pending={!!pendingAction} />}
+              request={jsonRequest} onBusy={setSharedJob} localId={job?.id} localStatus={job?.status} pending={!!pendingAction} />}
 
             <details key={selectedId} className="panel diagnostic-panel terminal-panel">
               <summary><strong>命令与作业输出</strong>

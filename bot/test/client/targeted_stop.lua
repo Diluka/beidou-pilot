@@ -24,6 +24,75 @@ local function cancel(c, id)
     assert(c:session("lib.combat.executor").control_released)
 end
 
+-- 过场暂停主控，移动与定向取消会在恢复首拍一起认领。未授权任何动作，误派发即失败。
+for _, replace in ipairs({ false, true }) do
+    local c = Client.new()
+    c.scene.npcs = { { object_id = 11, template_id = 9020000, name = "东", x = 95, y = 100 } }
+    c:start()
+    c:advance(500)
+    c.world.ready = false
+    c:advance(200)
+    c:command("move", { id = a, move_kind = "npc", target = "东", created_ms = 2 })
+    local request = stop(c, a)
+    if replace then c:command("move", { id = b, move_kind = "npc", target = "东", created_ms = 11 }) end
+    c:advance(300)
+    assert(not c:read("queue/done/" .. request) and not c:read("queue/rejected/" .. request))
+    c.world.ready = true
+    if replace then
+        c:allow("move")
+        rejected(c, request)
+        assert(c:read("queue/rejected/" .. a) == "rejected=superseded\n")
+        assert(c:read("queue/done/" .. b) == "ok\n" and c:expect("move").keys[1] == "right")
+    else
+        c:advance(1000)
+        assert(c:read("queue/done/" .. request) == "ok\n")
+        assert(c:read("queue/rejected/" .. a) == "rejected=cancelled\n")
+        assert(not c:read("queue/done/" .. a) and c:count("move") == 0)
+    end
+end
+
+-- 此前的移动已实际派发；同拍撤销新目标不能恢复原路线。
+do
+    local c = Client.new()
+    c.scene.npcs = { { object_id = 11, template_id = 9020000, name = "东", x = 95, y = 100 } }
+    c:start()
+    c:allow("move")
+    c:command("move", { id = d, move_kind = "npc", target = "东", created_ms = 1 })
+    assert(c:expect("move").keys[1] == "right")
+    c.world.ready = false
+    c:advance(300)
+    local before = c:count("move")
+    c:command("move", { id = a, move_kind = "npc", target = "东", created_ms = 2 })
+    local request = stop(c, a)
+    c.world.ready = true
+    c:advance(1000)
+    assert(c:read("queue/done/" .. request) == "ok\n" and c:read("queue/rejected/" .. a) == "rejected=cancelled\n")
+    assert(c:read("queue/move-results/" .. d) == "rejected=superseded\n")
+    assert(c:count("move") == before and #c.held == 0)
+end
+
+-- 窗口期间尚未执行的命令也有原作业号。只允许定向撤销同一条，不能盖过新指令。
+do
+    local c = Client.new()
+    c.shop = { open = true }
+    c.scene.npcs = { { object_id = 11, template_id = 9020000, name = "东", x = 95, y = 100 } }
+    c:start()
+    c:advance(500)
+    c:command("move", { id = a, move_kind = "npc", target = "东" })
+    c:advance(300)
+    rejected(c, stop(c, b))
+    local first = stop(c, a)
+    c:command("move", { id = b, move_kind = "npc", target = "东" })
+    rejected(c, first)
+    assert(c:read("queue/rejected/" .. a) == "rejected=superseded\n")
+    local cancel_b = stop(c, b)
+    c:advance(300)
+    assert(c:read("queue/done/" .. cancel_b) == "ok\n" and c:read("queue/rejected/" .. b) == "rejected=cancelled\n")
+    c.shop.open = false
+    c:advance(1000)
+    assert(not c:read("queue/done/" .. b) and #c.held == 0)
+end
+
 do
     local c = Client.new()
     c:allow("move")

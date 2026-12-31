@@ -31,14 +31,24 @@ class ClientViewsTest(unittest.TestCase):
             "observers": [],
         }
         with patch.object(client_views, "bridge_status", return_value=state):
-            for run, actor in (("run", 7), ("run", 8), ("other", 7)):
-                with self.subTest(run=run, actor=actor):
-                    state.update(run_id=run, character={"id": actor})
+            for run, instance, actor, ready, bound in (
+                ("run", "native", 7, True, True),
+                ("run", "native", 7, False, True),
+                ("run", "native", 8, True, False),
+                ("run", "native", 7.0, True, False),
+                ("run", "native", None, False, False),
+                ("run", "", 7, True, False),
+                ("other", "native", 7, True, False),
+            ):
+                with self.subTest(run=run, instance=instance, actor=actor, ready=ready):
+                    state.update(
+                        run_id=run, instance_id=instance, character={"id": actor} if actor else None, ready=ready
+                    )
                     report = client_views.script_status(backend, probe["id"])
-                    bound = run == "run" and actor == 7
                     self.assertEqual(report["character_id"], 7 if bound else None)
                     self.assertEqual(report["command_session_id"], manager["id"] if bound else None)
                     self.assertEqual(report["script"], probe)
+                    self.assertEqual(report["held_keys"], [])
                     self.assertEqual(report["observers"], [])
 
     def test_status_rechecks_runtime_before_using_another_snapshot(self):

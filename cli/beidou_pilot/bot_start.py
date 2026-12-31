@@ -10,7 +10,7 @@ from typing import cast
 from .backend import Backend, ClientError, JsonObject
 from .bot_management import bot_root
 from .bot_package import AGENT_SESSIONS, IMAGE_BOT_ROOT, agent_executor_kind, is_agent_executor, is_agent_manager
-from .bridge import BridgeClient, BridgeScript, BridgeSnapshot
+from .bridge import BridgeClient, BridgeScript, BridgeSnapshot, script_by_id
 from .control import control
 from .control_lease import CHARACTER_ENV, TOKEN_ENV, maintenance_supported, require_workflow_character
 from .quick_mailbox import quick_observe
@@ -275,19 +275,24 @@ def _handoff_context(backend: Backend, state: BridgeSnapshot, seconds: float | N
         if (
             not maintenance_supported()
             or seconds is not None
-            or (sender, idle) not in (("agent-operation", "teleport"), ("reward", "reward"))
+            or (sender, idle)
+            not in (("agent-operation", "teleport"), ("agent-operation", "shop_close"), ("reward", "reward"))
             or os.environ.get("BEIDOU_AGENT_RESUME")
         ):
             raise ClientError("agent_resume_invalid", "交接待命只能由原编排器单独启动。")
         extra["handoff_idle"] = idle
-        # 待命只传失败通知的收件人，不传可恢复的任务或路线。
-        if idle == "teleport":
-            script = state.get("script")
+        # 只从已核验的前驱接收新指令或失败通知，不传已中断的任务和路线。
+        if sender == "agent-operation":
+            script = script_by_id(state, predecessor)
             if script and is_agent_manager(script, IMAGE_BOT_ROOT):
                 match script.get("return_value"):
+                    case {"operation": {"kind": "shop_close"}, "resume": dict(job)} if idle == "shop_close":
+                        extra["handoff_intake"] = {
+                            key: job[key] for key in ("pending_id", "pending_chat", "last_command_ms") if key in job
+                        }
                     case {
                         "resume": {"kind": "follow_travel", "previous": {"sender": str(name), "target": str(target)}}
-                    }:
+                    } if idle == "teleport":
                         extra["stopped_follow"] = {"sender": name, "target": target}
             return extra
     if sender not in ("agent-operation", "reward", "advance"):

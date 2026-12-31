@@ -12,76 +12,73 @@ import time
 from . import agent_routes, client_actions, client_views
 from .backend import Backend, ClientError, JsonObject
 from .bot_management import bot_root
-from .bot_package import is_agent_executor, is_agent_manager
 from .bridge import BridgeClient
 from .chat_facts import inspect_chat
 from .projection import concise
 from .quest_supervisor import QuestSupervisor
+from .quick_mailbox import bound_character, command_receiver
 from .snapshot import collect
 
 
 def _bot_state(backend: Backend, status: JsonObject) -> tuple[JsonObject, JsonObject | None]:
     """就绪以原生会话和主控心跳共同确认；目标还必须属于同一人在同一次入图的观察。"""
-    if status["stage"] != "IN_GAME":
-        return {"ready": False, "reason": "not_in_game"}, None
     try:
         state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+        actor = bound_character(backend, state)
     except ClientError as error:
         return {"ready": False, "reason": error.code}, None
-    actor = state.get("character")
+    if status["stage"] != "IN_GAME" and status.get("instance_id") is None:
+        status["instance_id"] = state["instance_id"]
     character = status.get("character")
     if (
-        not state["ready"]
-        or not actor
-        or not isinstance(character, dict)
-        or actor["id"] != backend.runtime.character_id
-        or actor["id"] != character.get("id")
-        or state["run_id"] != status["run_id"]
-        or state["instance_id"] != status.get("instance_id")
-        or state["map_id"] != status.get("map_id")
+        status.get("instance_id") != state["instance_id"]
+        or status["run_id"] != state["run_id"]
+        or isinstance(character, dict)
+        and character.get("id") != actor["id"]
     ):
         return {"ready": False, "reason": "bridge_identity_changed"}, None
-
     scripts = state.get("scripts")
     if not isinstance(scripts, list):
         return {"ready": False, "reason": "native_scripts_invalid"}, None
-    manager = None
-    sessions = set()
-    for script in scripts:
-        if script["id"] in sessions:
-            return {"ready": False, "reason": "native_script_ambiguous"}, None
-        sessions.add(script["id"])
-        if script["status"] in ("completed", "cancelled", "failed", "rejected") and script["control_released"]:
-            continue
-        if script["status"] != "running" or script.get("error") is not None:
-            return {"ready": False, "reason": "unknown_script_running"}, None
-        if is_agent_manager(script):
-            if manager:
-                return {"ready": False, "reason": "native_script_ambiguous"}, None
-            manager = script["id"]
-        elif not is_agent_executor(script):
-            return {"ready": False, "reason": "unknown_script_running"}, None
-    if not manager:
-        reason = "unknown_script_running" if any(s["status"] == "running" for s in scripts) else "script_not_running"
-        return {"ready": False, "reason": reason}, None
-
+    if len({s["id"] for s in scripts}) != len(scripts):
+        return {"ready": False, "reason": "native_script_ambiguous"}, None
+    receiver = command_receiver(state, actor["id"])
+    if not receiver:
+        active = any(s["status"] == "running" or not s.get("control_released") for s in scripts)
+        return {"ready": False, "reason": "unknown_script_running" if active else "script_not_running"}, None
+    manager = receiver["id"]
     root = bot_root(backend.root)
     if not all((root / "queue" / name).is_dir() for name in ("done", "rejected")):
         return {"ready": False, "reason": "mailbox_missing"}, None
+    # 过场只接收不依赖当前地图的命令。交接收件权来自原生前驱，不从旧心跳推断。
+    identity: JsonObject = {"sessionId": manager, "characterId": actor["id"]}
+    intake: JsonObject = {"canReceive": True, "receiver": identity, "ready": False}
+    if (
+        not state["ready"]
+        or status["stage"] != "IN_GAME"
+        or type(state["map_id"]) is not int
+        or state["map_id"] < 0
+        or state["map_id"] != status.get("map_id")
+        or state["scene_generation"] <= 0
+    ):
+        return {**intake, "reason": "map_unavailable"}, None
+    identity["scene"] = {"mapId": state["map_id"], "generation": state["scene_generation"]}
+    if receiver["status"] == "completed":
+        return {**intake, "reason": "command_handoff"}, None
     try:
         heartbeat = json.loads((root / "state.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"ready": False, "reason": "state_not_published"}, None
+        return {**intake, "reason": "state_not_published"}, None
     except (OSError, ValueError):
-        return {"ready": False, "reason": "state_invalid"}, None
+        return {**intake, "reason": "state_invalid"}, None
     if not isinstance(heartbeat, dict) or heartbeat.get("mode") != "agent":
         return {"ready": False, "reason": "state_invalid"}, None
     if heartbeat.get("session_id") != manager:
-        return {"ready": False, "reason": "session_mismatch"}, None
+        return {**intake, "reason": "session_mismatch"}, None
     stamp = heartbeat.get("ts_ms")
     if type(stamp) is not int or not 0 <= time.time_ns() // 1_000_000 - stamp <= 5000:
-        return {"ready": False, "reason": "state_stale"}, None
-    bot: JsonObject = {"ready": True, "reason": None}
+        return {**intake, "reason": "state_stale"}, None
+    bot: JsonObject = {**intake, "ready": True, "reason": None}
     if isinstance(heartbeat.get("management"), str):
         bot["management"] = heartbeat["management"]
     try:
@@ -116,6 +113,10 @@ def respond(backend: Backend, envelope: JsonObject, progress: Callable[[JsonObje
         or envelope.get("characterId") != runtime.character_id
     ):
         raise ClientError("target_changed", "工作台运行身份已变化，未提交操作。")
+    if request == {"action": "run"}:
+        state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
+        bound_character(backend, state)
+        return {"ok": True, "data": {"run_id": state["run_id"]}}
     if request == {"action": "status"}:
         status = client_views.status(backend)
         bot, targets = _bot_state(backend, status)
@@ -134,10 +135,10 @@ def respond(backend: Backend, envelope: JsonObject, progress: Callable[[JsonObje
             if error.details.get("script_submitted") is True:
                 raise ClientError("bot_not_confirmed", "主控已提交但结果未确认，请检查脚本状态，不要重发。") from error
             raise
-        if report.get("status") == "running":
-            data = {"status": "running", "message": "已复用当前主控。" if report.get("reused") else "已确认主控运行。"}
-        elif report.get("handoff"):
+        if report.get("handoff"):
             data = {"status": "handoff", "message": "主控已交接，请刷新状态核对。"}
+        elif report.get("status") == "running":
+            data = {"status": "running", "message": "已复用当前主控。" if report.get("reused") else "已确认主控运行。"}
         else:
             raise ClientError("bot_not_confirmed", "未确认主控运行，请检查脚本状态。")
     elif request == {"action": "snapshot"}:

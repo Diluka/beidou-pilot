@@ -975,6 +975,7 @@ details pre {
 }
 
 .job-result.cancelled,
+.job-result.deferred,
 .job-result.queued {
   border-color: #637582;
   background: rgb(99 117 130 / 10%);

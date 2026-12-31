@@ -1,6 +1,7 @@
 import type { ActionRequest } from "./contracts.ts";
+import type { CommandReceiver } from "./bot-readiness.ts";
 
-export type QuickContext = { instanceId: string; characterId: number; runId: string; hp: number | null; mapId?: number };
+export type QuickContext = { instanceId: string; characterId: number; runId: string; hp: number | null; mapId?: number; mapUnavailable?: true };
 export type QuestOption = { id: number; name: string };
 export type QuestChoices = { accepted: QuestOption[]; available: QuestOption[]; incomplete: boolean };
 export type PartyContext = { sceneGeneration: number; partyGeneration: number };
@@ -17,22 +18,27 @@ export type PartySnapshot = PartyContext & {
   playersComplete: boolean;
 };
 
-export function quickActionAvailability({ quick, botReady, submitting, jobActive }: {
+export function isBotControl(action: unknown) {
+  return action === "bot" || action === "idle" || action === "move" || action === "combat" || action === "hunt" || action === "supply";
+}
+
+export function quickActionAvailability({ quick, botReady, submitting, activeAction }: {
   quick: QuickContext | null;
   botReady: boolean;
   submitting: boolean;
-  jobActive: boolean;
+  activeAction?: ActionRequest["action"];
 }) {
-  const busy = submitting || jobActive;
-  const botCommands = botReady && !busy;
-  const inGame = quick !== null;
+  const busy = submitting || !!activeAction;
+  const available = !!quick && !submitting && (!activeAction || isBotControl(activeAction));
+  const botCommands = botReady && available;
+  const inGame = quick !== null && !quick.mapUnavailable;
   return {
     busy,
     botCommands,
     move: inGame && botCommands,
     combat: inGame && botCommands,
-    idle: inGame && !submitting,
-    supply: inGame && botCommands,
+    idle: available || (inGame && !submitting && activeAction === "revive"),
+    supply: botCommands,
     revive: inGame && !busy && quick.hp === 0,
     quests: inGame && !busy,
   };
@@ -53,13 +59,15 @@ export function sameQuickRun(previous: QuickContext, current: QuickContext | nul
     previous.characterId === current.characterId;
 }
 
-export function quickContext(payload: unknown): QuickContext | null {
+export function quickContext(payload: unknown, receiver?: CommandReceiver): QuickContext | null {
   const outer = record(payload);
   const data = record(outer?.data);
   const character = record(data?.character);
-  if (outer?.ok !== true || data?.running !== true || data.stage !== "IN_GAME" ||
-    typeof data.instance_id !== "string" || !data.instance_id || typeof data.run_id !== "string" || !data.run_id ||
-    !positiveInt32(character?.id)) return null;
+  if (outer?.ok !== true || data?.running !== true || typeof data.instance_id !== "string" || !data.instance_id ||
+      typeof data.run_id !== "string" || !data.run_id) return null;
+  if (receiver && !receiver.scene) return { instanceId: data.instance_id, runId: data.run_id,
+    characterId: receiver.characterId, hp: null, mapUnavailable: true };
+  if (data.stage !== "IN_GAME" || !positiveInt32(character?.id)) return null;
   const hp = data.native_values_valid === true && typeof character?.hp === "number" && character.hp >= 0 ? character.hp : null;
   return { instanceId: data.instance_id, runId: data.run_id, characterId: character.id, hp,
     ...(typeof data.map_id === "number" ? { mapId: data.map_id } : {}) };
@@ -128,10 +136,18 @@ export type SupplyStatus = "completed" | "partial";
 export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"], expectedRequestId?: string): {
   message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string; supplyStatus?: SupplyStatus;
   noActiveManager?: true; botRequestId?: string;
+  queuedRequestId?: string;
 } | null {
   const response = record(payload);
   const data = record(response?.data);
   const error = record(response?.error);
+  if (data?.status === "queued" && response?.ok === true) {
+    if (!isBotControl(action) || response.command !== undefined ||
+        typeof data.request_id !== "string" || !/^[a-f0-9]{32}$/.test(data.request_id) ||
+        (expectedRequestId && (action === "idle" ? data.target_request_id : data.request_id) !== expectedRequestId) ||
+        typeof data.message !== "string" || !data.message.trim()) return null;
+    return { confirmed: false, message: data.message, queuedRequestId: data.request_id };
+  }
   if (response?.ok === true && data && action) {
     switch (action) {
       case "open": case "rebuild":

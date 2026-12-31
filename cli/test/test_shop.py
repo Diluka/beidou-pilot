@@ -7,11 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 from beidou_pilot import shop
+from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import parser
+from beidou_pilot.control_lease import TOKEN_ENV
 from test.img_fixture import write_img
 
 
@@ -312,6 +315,55 @@ class ShopNativeContract(unittest.TestCase):
             shop_npc=11100,
         )
         self.assertTrue(result["closed"] and result["changed"])
+
+    def test_close_waits_for_fresh_frame_at_publication_and_confirmation(self) -> None:
+        backend = FakeBackend(snapshot())
+        backend.instance = "default"
+        with tempfile.TemporaryDirectory() as temporary:
+            bridge = Path(temporary)
+            backend.paths = SimpleNamespace(bridge=bridge)
+            sent = []
+            ages = iter([2, 0, 2, 0, 0])
+
+            def sample(run):
+                return {**FakeBridgeClient.state, "observed_at_ms": int((time.time() - next(ages)) * 1000)}
+
+            def publish(source, path):
+                sent.append(path.name)
+                request = source.read_text().split()[3]
+                (bridge / f"shop-lifecycle-result-{request}.json").write_text(
+                    json.dumps(
+                        {
+                            "protocol": 1,
+                            "request_id": request,
+                            "status": "sent",
+                            "reason": "shop_close_called",
+                        }
+                    )
+                )
+                backend.state = snapshot(open=False, window=None, npc_id=None)
+
+            with (
+                patch.dict(os.environ, {TOKEN_ENV: "fixture"}),
+                patch.object(shop, "BridgeClient", BridgeClient),
+                patch("beidou_pilot.bridge.load_runtime", return_value=SimpleNamespace(running=True, run_id="run-1")),
+                patch.object(BridgeClient, "_read_state", side_effect=sample),
+                patch.object(shop.os, "link", side_effect=publish),
+            ):
+                self.assertTrue(shop.close_shop(backend)["closed"])
+            self.assertEqual(sent, ["shop-lifecycle-action.txt"])
+
+    def test_stale_during_close_confirmation_preserves_cause_and_sent_request(self) -> None:
+        with (
+            patch.object(shop, "_native_lifecycle_request", return_value=IDENTITY) as native,
+            patch.object(FakeBridgeClient, "snapshot", side_effect=shop.ClientError("stale_bridge_state", "expired")),
+            self.assertRaises(shop.ClientError) as failure,
+        ):
+            shop.close_shop(FakeBackend(snapshot()))
+        native.assert_called_once()
+        self.assertEqual(failure.exception.code, "shop_lifecycle_not_confirmed")
+        self.assertEqual(failure.exception.details["cause"], "stale_bridge_state")
+        self.assertEqual(failure.exception.details["request_id"], IDENTITY["request_id"])
 
     def test_close_identity_change_after_native_call_is_unknown(self) -> None:
         backend = FakeBackend(snapshot())
