@@ -14,7 +14,6 @@ import CreateWorkbench from "./create-workbench";
 import WorkbenchMaintenance from "./workbench-maintenance";
 import ManagementPanel from "./management-panel";
 import FleetPanel from "./fleet-panel";
-import HuntAnalysisPanel from "./hunt-analysis";
 import HuntForm from "./hunt-form";
 import DestinationForm from "./destination-form";
 import MoveForm from "./move-form";
@@ -576,6 +575,10 @@ export default function Dashboard() {
           <div className="workspace-title">
             <button aria-expanded={catalogOpen} onClick={() => setCatalogOpen(!catalogOpen)}>角色档案</button>
             <a className="log-link" href={`/llm-logs/${environment}`} target="_blank" rel="noreferrer">LLM 日志 ↗</a>
+            <a className="log-link" target="_blank" rel="noreferrer"
+              href={`/hunts/${environment}${selected?.environment === environment ? `?role=${encodeURIComponent(selected.id)}` : ""}`}>
+              狩猎分析 ↗
+            </a>
             <button className="ghost" onClick={() => void refreshStatus()} disabled={!selected}>刷新状态</button>
           </div>
         </header>
@@ -593,9 +596,6 @@ export default function Dashboard() {
             bot={selectedStatus?.bot} targets={selectedStatus?.targets} />
         )}
         <FleetPanel key={environment} environment={environment} roles={visibleRoles} selectedId={selectedId} />
-        {selected && selected.environment === environment && (
-          <HuntAnalysisPanel key={selected.id} roleId={selected.id} targets={selectedStatus?.targets} />
-        )}
 
         <div className="dashboard-grid">
           <div className="dashboard-column">

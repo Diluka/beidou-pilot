@@ -1435,8 +1435,7 @@ details pre {
 .management input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); }
 .management select { width: auto; padding: 8px; }
 
-.fleet-panel,
-.hunt-analysis {
+.fleet-panel {
   display: block;
   margin-bottom: 14px;
   padding: 0 16px;
@@ -1446,7 +1445,6 @@ details pre {
 }
 
 .fleet-panel > summary,
-.hunt-analysis > summary,
 .fleet-heading,
 .fleet-panel li {
   display: flex;
@@ -1456,20 +1454,20 @@ details pre {
   color: var(--muted);
 }
 
-:is(.fleet-panel, .hunt-analysis) > summary {
+.fleet-panel > summary {
   padding: 12px 0;
 }
 
-:is(.fleet-panel, .hunt-analysis) > summary::before {
+.fleet-panel > summary::before {
   content: "▸";
   color: var(--cyan);
 }
 
-:is(.fleet-panel, .hunt-analysis)[open] > summary::before {
+.fleet-panel[open] > summary::before {
   content: "▾";
 }
 
-:is(.fleet-panel, .hunt-analysis) > summary > strong:first-child {
+.fleet-panel > summary > strong:first-child {
   font-size: 16px;
   color: var(--ink);
 }
@@ -1670,18 +1668,12 @@ details pre {
   padding: 14px 0;
 }
 
-.hunt-toolbar,
 .hunt-row,
 .hunt-labels {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
   align-items: center;
-}
-
-.hunt-toolbar select {
-  width: min(100%, 380px);
-  padding: 8px;
 }
 
 .hunt-metrics {

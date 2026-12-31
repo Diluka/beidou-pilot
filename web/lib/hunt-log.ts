@@ -76,6 +76,22 @@ function validEvidence(s: Record<string, unknown>, elapsed: number) {
       [v.new_covered, v.new_remaining, v.new_support, v.new_out_ms, v.new_back_ms].every(n => natural(n)));
 }
 
+function validCombat(value: unknown) {
+  if (!value || typeof value !== "object" || Object.keys(value).length !== 4) return false;
+  const { at_ms, after_seq, last_seq, events } = value as Record<string, unknown>;
+  if (!natural(at_ms, 1) || at_ms > 8640000000000000 || !natural(after_seq) || !natural(last_seq) ||
+      !Array.isArray(events) || events.length > 32 || last_seq - after_seq !== events.length) return false;
+  return events.every((row, index) => {
+    if (!Array.isArray(row) || row.length !== 8 || !row.every(Number.isSafeInteger)) return false;
+    const [seq, time, skill, damage, hits, misses, targets, unknown] = row;
+    if (seq !== after_seq + index + 1 || time < 1 || time > at_ms || (index && time < events[index - 1][1]) ||
+        skill < -1 || hits < 0 || misses < 0 || unknown < 0 || targets < -1 || targets > 15 ||
+        damage < hits || damage > hits * 2147483647) return false;
+    const segments = hits + misses + unknown;
+    return targets <= 0 ? segments === 0 : segments >= targets && segments <= targets * 15;
+  });
+}
+
 export function isHuntSample(value: unknown): value is HuntSample {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const s = value as Record<string, unknown>;
@@ -83,6 +99,12 @@ export function isHuntSample(value: unknown): value is HuntSample {
       !natural(s.character_id, 1) || !natural(s.map_id) || !natural(s.scene_generation, 1) || !natural(s.seq, 1) ||
       !natural(s.ts_ms, 1) || s.ts_ms > 8640000000000000 || !natural(s.elapsed_ms) ||
       (s.wall_precision_ms !== undefined && s.wall_precision_ms !== 1000)) return false;
+  if (s.party_members !== undefined && ((s.mode !== "party" && s.mode !== "coordinated") ||
+      !Array.isArray(s.party_members) || s.party_members.length > 6 || !s.party_members.includes(s.character_id) ||
+      !s.party_members.every((id, i, list) => natural(id, 1) && (!i || id > list[i - 1])))) return false;
+  if (s.combat !== undefined && !validCombat(s.combat)) return false;
+  if (s.channel !== undefined && (!natural(s.channel, 1) || s.channel > 20)) return false;
+  if ([s.map_name, s.skill_name].some(n => n !== undefined && (typeof n !== "string" || n.length > 160))) return false;
   if (s.end_reason !== undefined) return typeof s.end_reason === "string" && /^[a-z0-9_:.-]{1,96}$/.test(s.end_reason);
   if (!validEvidence(s, s.elapsed_ms)) return false;
   if (s.hp_margin !== undefined && (!natural(s.hp_margin) || !natural(s.hp) || s.hp_margin > s.hp)) return false;
@@ -145,7 +167,7 @@ export async function readHuntAnalysis(root: string, environment: string, name: 
   return (await readHuntHistory(root, environment, name, nowMs, telemetry)).analysis;
 }
 
-// Keep raw identities local. Only an explicit offline comparison needs the latest points.
+// Keep raw identities local. Only the analysis DTO may be returned to the browser.
 export async function readHuntHistory(root: string, environment: string, name: string, nowMs = Date.now(),
   telemetry?: { samples: readonly HuntSample[]; live: ReadonlySet<string> }) {
   const role = parseRole(environment, name);
@@ -209,13 +231,20 @@ export async function readHuntHistory(root: string, environment: string, name: s
       const ids = received.get(key);
       if (!ids) continue;
       if (points.some(p => !ids.has(p.seq))) result.gap = true;
-      points.sort((a, b) => b.seq - a.seq);
     }
   }
   let latest = true;
   let samples: HuntSample[] = [];
-  for (const [key, points] of rounds) {
-    const report = summarizeHunt(points.reverse(), nowMs);
+  const byId = new Map<string, HuntSample[]>();
+  for (const [key, rows] of rounds) {
+    // Stable sort preserves local observations ahead of telemetry replays.
+    const points: HuntSample[] = [];
+    for (const point of rows.sort((a, b) => a.seq - b.seq)) {
+      if (point.seq === points.at(-1)?.seq) continue;
+      points.push(point);
+      if (point.end_reason) break;
+    }
+    const report = summarizeHunt(points, nowMs);
     report.id = createHash("sha256").update(`${role.id}:${key}`).digest("hex").slice(0, 24);
     if (telemetry && latest) {
       const last = points.at(-1)!;
@@ -226,10 +255,11 @@ export async function readHuntHistory(root: string, environment: string, name: s
     latest = false;
     if (!report.samples) { result.truncated = true; continue; }
     if (!samples.length) samples = points;
+    byId.set(report.id, points);
     if (report.status === "recent") result.validForMs = Math.max(0, report.lastMs + 5000 - nowMs);
     if (report.partial) result.truncated = true;
     result.runs.push(report);
   }
   if (telemetry) result.gap ||= result.source === "file" || result.skipped > 0 || result.runs.some(r => r.partial || r.gaps > 0);
-  return { analysis: result, samples };
+  return { analysis: result, samples, rounds: byId };
 }

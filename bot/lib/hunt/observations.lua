@@ -152,10 +152,12 @@ end
 function M.capture(ctx, manager, world, graph, paused, geometry)
     local character, request = ctx.game.character, manager.active_request
     local party, coord = band.party(character), manager.coord
+    local location = ctx.chat.info()
     local live, applied = coord and coord.live, coord and coord.applied
     local sample = {
         phase = paused and "paused" or "unknown", mode = "unknown",
         party_id = party.party_id, party_generation = party.party_generation,
+        channel = location and location.channel, map_name = location and location.map_name,
         level = character.level, job = character.job, x = character.x, y = character.y, rope = character.on_rope,
         hp = character.hp, mp = character.mp, exp = character.experience,
         mesos = character.mesos_checksum_valid == true and character.mesos or nil,
@@ -194,6 +196,8 @@ function M.capture(ctx, manager, world, graph, paused, geometry)
         sample.skill_profile = geometry_info.digest(skills)
     end
     local aim = not paused and execution(ctx, manager, sample)
+    local skill = sample.skill and character.skills and character.skills[tostring(sample.skill)]
+    sample.skill_name = skill and skill.name
     inventory(world.inventory_info, sample)
     local fact = ctx.shared.read("agent.hunt.rewards")
     local reward = fact and fact.value

@@ -153,6 +153,8 @@ class HuntReader:
                     if isinstance(point, dict):
                         # 本机复盘含接收者身份，只上传原有采样投影；其他未知字段仍由协议拒绝。
                         for field in (
+                            "map_name",
+                            "skill_name",
                             "max_hp",
                             "max_mp",
                             "buff_stats",

@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { NextRequest } from "next/server.js";
+import { GET } from "../app/api/fleet/[environment]/hunts/route.ts";
+import { login, sessionCookie } from "../lib/auth.ts";
+import type { HuntSample } from "../lib/hunt-analysis.ts";
+import { readHuntTeamView } from "../lib/hunt-team-view.ts";
+
+const base = 1_800_000_000_000;
+const run = "a".repeat(32) + ":1";
+function rows(character: number, start: number, duration: number, fields: Partial<HuntSample> = {}) {
+  return Array.from({ length: duration + 1 }, (_, i) => {
+    const time = base + (start + i) * 1000;
+    return JSON.stringify({ schema: 1, run, seq: i + 1, ts_ms: time, elapsed_ms: i * 1000,
+      character_id: character, scene_generation: character, map_id: 10, phase: "fight", level: 40, exp: i * 10,
+      mode: "party", party_id: 77, party_members: [1, 2], combat_task: "private_marker",
+      combat: { at_ms: time, last_seq: i, after_seq: Math.max(0, i - 1),
+        events: i ? [[i, time - 10, 0, 100 * character, 1, 0, 1, 0]] : [] }, ...fields }) + "\n";
+  }).join("");
+}
+
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "hunt-team-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  function log(role: string, content: string) {
+    const dir = join(root, "private/workbenches", role);
+    mkdirSync(join(dir, "bot"), { recursive: true });
+    writeFileSync(join(dir, "config.yml"), "");
+    const file = join(dir, "bot/hunt.jsonl");
+    writeFileSync(file, content);
+    return file;
+  }
+  function read(selection: Parameters<typeof readHuntTeamView>[2] = {}) {
+    return readHuntTeamView(root, "dev", selection, base + 10_000);
+  }
+  return { root, log, read };
+}
+
+test("长轮与队友两轮分别求交，整轮含独自狩猎时间；新增尾部后锁定历史不变", async t => {
+  const { log, read } = fixture(t);
+  log("dev/A", rows(1, 0, 10));
+  const file = log("dev/B", rows(2, 1, 3) + rows(2, 5, 0, { seq: 5, end_reason: "stopped" }) +
+    rows(2, 6, 2, { run: run + "2" }));
+  const latest = await read({ role: "dev/A" });
+  assert.ok(latest);
+  assert.equal(latest.teams.length, 1);
+  assert.deepEqual(latest.rounds.map(r => [r.startMs - base, r.lastMs - base, r.status]),
+    [[6000, 8000, "recent"], [1000, 4000, "ended"]]);
+  assert.equal(latest.summary?.damage, 600);
+  assert.equal(latest.summary?.coveredMs, 2000);
+  assert.equal(latest.members[0].full?.combat?.damage, 1000);
+  assert.deepEqual(latest.summary?.members.map(m => m.share), [1 / 3, 2 / 3]);
+  const locked = { team: latest.team, round: latest.rounds[1].id };
+  const history = await read(locked);
+  assert.equal(history?.summary?.damage, 900);
+  assert.equal(history?.members[1].full?.endReason, "stopped");
+  assert.equal(history?.summary?.members[1].report?.endReason, "stopped");
+  appendFileSync(file, rows(2, 9, 0, { run: run + "2", seq: 4, elapsed_ms: 3000,
+    combat: { at_ms: base + 9000, after_seq: 2, last_seq: 3, events: [[3, base + 8900, 0, 200, 1, 0, 1, 0]] } }));
+  assert.deepEqual((await read(locked))?.summary, history?.summary);
+  assert.equal((await read({ team: latest.team }))?.summary?.damage, 900);
+  assert.equal((await read())?.round, latest.round);
+});
+
+test("同队同地图但频道不同，分别展示，不能分配全队伤害占比", async t => {
+  const { log, read } = fixture(t);
+  log("dev/A", rows(1, 0, 5, { channel: 1, map_name: "练级场" }));
+  log("dev/B", rows(2, 0, 5, { channel: 2 }));
+  const view = await read({ role: "dev/A" });
+  assert.equal(view?.rounds.length, 2);
+  assert.equal(view?.rounds.find(r => r.id === view.round)?.mapName, "练级场");
+  assert.equal(view?.summary?.observed, 1);
+  assert.equal(view?.summary?.members[0].share, null);
+});
+
+test("换名册、同队异图和断流不混合；缺样与真实零值分开，旧轮仍可回看", async t => {
+  const { log, read } = fixture(t);
+  log("dev/A", rows(1, 0, 4) + rows(1, 6, 2, { run: run + "2", party_members: [1, 3] }));
+  log("dev/B", rows(2, 0, 4, { map_id: 11 }));
+  log("dev/C", rows(3, 6, 2, { party_members: [1, 3] }));
+  const view = await read({ role: "dev/A" });
+  assert.equal(view?.teams.length, 2);
+  assert.equal(view?.summary?.complete, true);
+  assert.deepEqual(view?.members.map(m => m.role), ["dev/A", "dev/C"]);
+  const other = await read({ role: "dev/B" });
+  assert.equal(other?.rounds.length, 2);
+  assert.equal(other?.members[1].full?.mapId, 11);
+  assert.equal(other?.expected, 2);
+  assert.equal(other?.summary?.observed, 1);
+  assert.equal(other?.summary?.complete, false);
+  assert.deepEqual(other?.summary?.members.map(m => m.share), [null, null]);
+  assert.equal(other?.members.filter(m => m.full).length, 1);
+  assert.equal(await read({ team: other?.team, round: view?.round }), null);
+  log("dev/D", rows(4, 0, 2, { mode: "solo", party_id: undefined, party_members: undefined }) +
+    rows(4, 7, 0, { mode: "solo", party_id: undefined, party_members: undefined, seq: 4, elapsed_ms: 7000, gap: true }));
+  const solo = await read({ role: "dev/D" });
+  assert.equal(solo?.expected, 1);
+  assert.equal(solo?.rounds.length, 2);
+  assert.equal(solo?.summary?.damage, null);
+  assert.equal((await read({ team: solo?.team, round: solo?.rounds[1].id }))?.summary?.damage, 800);
+});
+
+test("同队号缺名册也不拼队；旧样本只显示个人原指标；无日志工作台可独立定位", async t => {
+  const { log, read } = fixture(t);
+  log("dev/A", rows(1, 0, 3, { party_members: undefined, combat: undefined }));
+  log("dev/B", rows(2, 0, 3, { party_members: undefined }));
+  log("dev/empty", "");
+  const old = await read({ role: "dev/A" });
+  assert.equal(old?.teams.length, 3);
+  assert.equal(old?.members.length, 1);
+  assert.equal(old?.members[0].full?.exp.value, 30);
+  assert.equal(old?.summary?.damage, null);
+  const unknown = await read({ role: "dev/B" });
+  assert.equal(unknown?.expected, null);
+  assert.equal(unknown?.summary?.members[0].share, null);
+  const empty = await read({ role: "dev/empty" });
+  assert.equal(empty?.round, null);
+  assert.equal(empty?.summary, null);
+  assert.ok(empty?.members[0].issue);
+});
+
+test("近期客户端身份只用于定位缺样队友，不把该工作台之前的单人轮带入比较", async t => {
+  const { root, log, read } = fixture(t);
+  log("dev/A", rows(1, 8, 2));
+  log("dev/B", rows(2, 0, 3, { mode: "solo", party_id: undefined, party_members: undefined }));
+  const runtime = join(root, "private/workbenches/dev/B/runtime/default");
+  const bridge = join(runtime, "test/runtime/bridge");
+  mkdirSync(bridge, { recursive: true });
+  writeFileSync(join(runtime, "host.json"), JSON.stringify({ run_id: "test", character_id: 2 }));
+  writeFileSync(join(bridge, "state.json"), JSON.stringify({ run_id: "test", ready: true, observed_at_ms: base + 9900,
+    character: { id: 2, party: { status: "joined", id: 77, generation: 1, leader_id: 1, member_ids: [1, 2] } } }));
+  const current = await read({ role: "dev/B" });
+  assert.deepEqual(current?.members.map(m => [m.role, m.full?.characterId]), [["dev/A", 1], ["dev/B", undefined]]);
+  assert.equal(current?.summary?.damage, 200);
+  assert.equal(current?.summary?.complete, false);
+  assert.equal(current?.members[1].role, (await read({ team: current?.team, round: current?.round }))?.members[1].role);
+});
+
+test("同一工作台换人不复用缺样成员身份；切段不能让攻击序号重放", async t => {
+  const { log, read } = fixture(t);
+  log("dev/A", rows(1, 0, 3) + rows(2, 4, 3, { run: run + "2" }));
+  const latest = await read({ role: "dev/A" });
+  assert.deepEqual(latest?.members.map(m => m.role), ["character:1", "dev/A"]);
+  const old = await read({ team: latest?.team, round: latest?.rounds[1].id });
+  assert.deepEqual(old?.members.map(m => m.role), ["dev/A", "character:2"]);
+  log("dev/A", rows(1, 0, 1) + rows(1, 2, 0, { seq: 3, elapsed_ms: 2000 }) + rows(1, 3, 0, {
+    seq: 4, elapsed_ms: 3000, combat: { at_ms: base + 3000, after_seq: 0, last_seq: 1,
+      events: [[1, base + 2900, 0, 100, 1, 0, 1, 0]] },
+  }));
+  const replay = await read({ role: "dev/A" });
+  assert.equal(replay?.summary?.damage, null);
+  assert.equal(replay?.members[0].full?.combat?.damage, 100);
+});
+
+test("GET 先校验登录，拒绝错区、重复参数和过期锁定；不读其他分区、目录链接或原始身份", async t => {
+  const { root, log } = fixture(t);
+  const env = process.env;
+  process.env = { ...env, BEIDOU_REPOSITORY_ROOT: root, BEIDOU_WEB_TOKEN: randomUUID() };
+  delete process.env.BEIDOU_WEB_TOKEN_FILE;
+  delete process.env.BEIDOU_WEB_SESSION_FILE;
+  t.after(() => { process.env = env; });
+  const session = login(process.env.BEIDOU_WEB_TOKEN);
+  function get(environment: string, query = "", cookie = session) {
+    const request = new NextRequest(`https://console.example/api/fleet/${environment}/hunts${query}`, {
+      headers: { cookie: `${sessionCookie}=${cookie}` },
+    });
+    return GET(request, { params: Promise.resolve({ environment }) });
+  }
+  assert.equal((await get("other", "", "")).status, 401);
+  assert.equal((await get("other")).status, 400);
+  assert.deepEqual((await (await get("dev")).json()).teams, []);
+  log("dev/A", rows(1, 0, 3));
+  log("live/B", rows(2, 0, 3));
+  symlinkSync(join(root, "private/workbenches/live/B"), join(root, "private/workbenches/dev/link"));
+  for (const query of ["?role=live/B", "?role=dev/A&role=dev/A", "?team=a&team=b", "?round=bad"]) {
+    assert.equal((await get("dev", query)).status, 400);
+  }
+  assert.equal((await get("dev", "?role=dev/link")).status, 404);
+  const response = await get("dev", "?role=dev/A");
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+  const body = await response.text();
+  assert.doesNotMatch(body, /live\/|dev\/link|private_marker|aaaaaaaaaa|after_seq|party_members|combat_task|private\//);
+  const data = JSON.parse(body);
+  assert.equal(data.summary.damage, 300);
+  assert.equal(data.members[1].full, null);
+  assert.equal((await get("dev", `?team=${data.team}&round=expired`)).status, 404);
+  assert.equal((await get("live", `?team=${data.team}`)).status, 404);
+});

@@ -78,6 +78,7 @@ _SAMPLE = (
         "scope",
         "combat_task",
         "combat",
+        "channel",
         "party_members",
         "rope",
         "gap",
@@ -218,6 +219,7 @@ def is_hunt_sample(value: object) -> bool:
         )
     if (
         not s.keys() <= _SAMPLE
+        or "channel" in s and (not _integer(s["channel"], 1) or s["channel"] > 20)
         or "combat" in s
         and not _valid_combat(s["combat"])
         or "hp_margin" in s

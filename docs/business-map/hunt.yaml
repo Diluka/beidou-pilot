@@ -44,6 +44,8 @@ nodes:
       - {kind: file, value: bot/lib/observation/map_heat.lua, description: 区分角色、打法和地形，计算站位的有效时间与经验。}
       - {kind: file, value: bot/lib/hunt/observations.lua, description: 观察角色、指令、实地平台和怪物，独立核实贡献奖励。}
       - {kind: file, value: bot/lib/hunt/sampling.lua, description: 按角色和狩猎请求留存样本，交接或中断不续算。}
+      - {kind: file, value: beidou-ijl15/ezorsia/NativeLocalAttacks.h, description: 按本人每次实际出手记录选中怪物和各段显示结果，不重复统计旁观广播。}
+      - {kind: file, value: bot/lib/hunt/combat.lua, description: 保存近期出手、技能、站位与各目标的结果，向同场脚本提供摘要。}
       - {kind: file, value: bot/lib/hunt/outcome.lua, description: 分目标记录支援提交和后续读数，增益来自接收端。}
       - {kind: file, value: bot/lib/hunt/verdict.lua, description: 保留本轮近期可核实的选场比较，不把候选当成执行。}
       - {kind: file, value: web/lib/coop/analytics/outcomes.ts, description: 按时间和身份关联候选与接收结果，用药和净恢复不归因到一次施法。}
@@ -123,6 +125,7 @@ flows:
     steps:
       - {id: request, kind: decision, name: 仍是同一轮有效狩猎吗, summary: 按主控会话、请求、角色、地图和场景区分。停止、替换或交接不延续旧轮。}
       - {id: record, kind: action, name: 在角色本地记录观察, summary: 保留角色经验与金币、贡献奖励、当前阶段、队伍条件、站位和活怪观察。写入失败不阻塞游戏动作。, notes: 只读观察会话独立于主控。贡献奖励必须匹配本轮、角色、地图和场景，过期或缺失时保持未知。站位热力另需 30 秒内三份有效奖励，不用它推断本轮击杀。}
+      - {id: attacks, kind: action, name: 分清打空、MISS 和造成伤害的出手, summary: 按本人出手序号去重，分技能汇总各目标的显示伤害。, notes: 无目标为打空，整次至少一段正伤害才算有效。未能解析的出手保留未知，既不算打空也不算 MISS。战斗反馈留在本地可用，不靠浏览器运行。}
       - {id: maps, kind: action, name: 区分长期站位和当前交战, summary: 近五分钟按平台分格；最近两秒按对象观察相对移动。, notes: 同一横坐标不同楼层分开。实收经验、站位损失、交战活动和怪物驻留各用自己的有效覆盖。短时压力不分摊给单怪，场景改变或断档后不续推方向。}
       - {id: upload, kind: decision, name: 后台确认收到样本了吗, summary: 只传低频样本和分格摘要，短时目标轨迹留在本地。}
       - {id: local, kind: action, name: 保留本地记录，恢复后补传, summary: 狩猎不等网络或存储，历史补传不能续期实时状态。}
@@ -133,7 +136,8 @@ flows:
     transitions:
       - {from: request, to: record, when: 正在狩猎}
       - {from: request, to: view, when: 停止或换轮}
-      - {from: record, to: maps}
+      - {from: record, to: attacks}
+      - {from: attacks, to: maps}
       - {from: maps, to: upload}
       - {from: upload, to: window, when: 已确认}
       - {from: upload, to: local, when: 未确认}
