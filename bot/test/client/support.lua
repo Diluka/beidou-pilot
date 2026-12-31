@@ -3,6 +3,7 @@ local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 -- 狩猎中的治疗需要队友上报。施法者扣蓝不能证明队友受益，上限变化也不是恢复量。
 for _, case in ipairs({ { 1000, 1000, "observed" }, { 350, 1000, "unchanged" }, { 700, 1600, "unknown" } }) do
     local c = Client.new()
+    c:manage("hunt", "buffs", "coordination", "metrics")
     local a = c.character
     a.job, a.level, a.magic_origin_is_caster = 231, 80, true
     a.on_rope, a.buffs_status, a.buffs = false, "ok", {}
@@ -60,6 +61,7 @@ end
 
 -- 连续两次低血且本轮净损失再发生一次就会触及停猎线，才向队友报告求助。
 local c = Client.new()
+c:manage("hunt", "coordination")
 local a = c.character
 a.party = { status = "joined", id = 80, generation = 1, member_ids = { 42, 30 }, leader_id = 42 }
 a.buffs_status, a.buffs = "ok", {}

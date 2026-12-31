@@ -1243,8 +1243,7 @@ function M.step(context, state)
     mark("resident")
     local idle = context.handoff_idle
     if not state.profession then
-        local plan, reason = growth.start(context, world)
-        if not plan then return false, reason end
+        local plan = growth.start(context, world)
         state.profession = plan
         state.rewards = rewards.start(context, world)
         if idle == "teleport" and context.stopped_follow then

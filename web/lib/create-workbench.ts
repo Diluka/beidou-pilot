@@ -1,8 +1,9 @@
-import { mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { parseRole } from "./contracts.ts";
 import { mainCheckout } from "./processes.ts";
-import { installBot } from "./bot-state.ts";
+import { prepareDirectories } from "./bot-state.ts";
+import { workbenchConfig } from "./workbench-config.ts";
 import { positiveInt32 } from "./quick-actions.ts";
 
 export class WorkbenchExistsError extends Error {}
@@ -19,8 +20,8 @@ export function parseCreation(value: unknown) {
   const role = parseRole(environment, name);
   const invalid = /[\p{Cc}\p{Cs}]/u;
   if (typeof username !== "string" || !username.trim() || invalid.test(username) ||
-      (password !== undefined && (typeof password !== "string" || invalid.test(password)))) {
-    throw new Error("请填写游戏账号，账号和密码不能包含控制字符。");
+       (password !== undefined && (typeof password !== "string" || invalid.test(password) || (password !== "" && !password.trim())))) {
+    throw new Error("请填写游戏账号。账号和密码不能只含空格或包含控制字符，密码可留空。");
   }
   if (!positiveInt32(characterId)) throw new Error("角色 ID 须为 1 到 2147483647 之间的整数。");
   return { role, account: { username, character_id: characterId, ...(password ? { password } : {}) } };
@@ -42,12 +43,9 @@ export async function createWorkbench({ role, account }: ReturnType<typeof parse
     throw error;
   }
   try {
-    await mkdir(path.join(directory, "scripts"));
-    await installBot(role);
-    // 工作台列表以 account.json 为准，最后发布，避免展示或启动未初始化完成的角色。
-    const temporary = path.join(directory, ".account.tmp");
-    await writeFile(temporary, `${JSON.stringify(account)}\n`, { mode: 0o600, flag: "wx" });
-    await rename(temporary, path.join(directory, "account.json"));
+    // 独占新目录，最后发布配置，避免展示或启动未初始化完成的工作台。
+    await prepareDirectories(directory);
+    await workbenchConfig("create", directory, account);
     return role;
   } catch (error) {
     await rm(directory, { recursive: true });

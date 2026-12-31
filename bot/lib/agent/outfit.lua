@@ -4,28 +4,19 @@ local equipment = require("lib.equipment")
 local handoff = require("lib.agent.handoff")
 local io_module = require("lib.io")
 local protocol = require("lib.agent.protocol")
-local refuge = require("lib.agent.idle_refuge")
 local M = {}
 
 function M.new(root)
-    local settings = config.read_values(root) or {}
-    local maps = {}
-    for raw in ((settings.resident_equipment_safe_maps or "") .. ","):gmatch("([^,]*),") do
-        local id = tonumber(raw:match("^%s*(%d+)%s*$") or "")
-        if not id or id <= 0 then maps = {}; break end
-        maps[id] = true
-    end
-    return {state = equipment.new(root), allowed = maps, next_check = 0}
+    return {state = equipment.new(root), next_check = 0}
 end
 
-local function safe(self, ctx, world)
+local function safe(ctx, world)
     local c, data = world.character, ctx.scene and ctx.scene.terrain
     if not world.ready or not c or not c.hp or c.hp <= 0 or not c.x or not c.y or c.attacking
-        or not (c.on_ground or c.on_rope) or not world.monsters_complete or not world.mobs
+        or not c.on_ground or not world.monsters_complete or not world.mobs
         or not data or data.status ~= "available" or not data.monster_spawns
         or (ctx.game.dialog and ctx.game.dialog.dialog_open) or (ctx.game.shop and ctx.game.shop.open) then return false end
-    if #data.monster_spawns == 0 and #world.mobs == 0 then return c.on_ground end
-    return self.allowed[world.map_id] and refuge.safe_here(ctx, world)
+    return #data.monster_spawns == 0 and #world.mobs == 0
 end
 
 local function release(self, ctx)
@@ -74,7 +65,7 @@ function M.step(worker, ctx, world, sessions, busy)
                 return false
             end
         end
-        if not safe(self, ctx, world) then
+        if not safe(ctx, world) then
             release(self, ctx)
             report.equipment = "waiting_safe"
             return expected ~= nil

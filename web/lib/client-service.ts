@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { ActionRequest } from "./contracts.ts";
 import { publication } from "./coop/bindings.ts";
 import { mainCheckout } from "./processes.ts";
+import { clientCharacterId } from "./workbench-config.ts";
 
 export type ClientAction = Exclude<ActionRequest, { action: "open" | "close" | "build" | "rebuild" | "cli" | "click" | "idle" | "bot" }>
   | (Extract<ActionRequest, { action: "bot" }> & { sessionId: string })
@@ -35,14 +36,13 @@ export async function callClient(id: string, request: ClientAction | Query, time
   expectedRun?: string, onProgress?: (event: ClientProgress) => void): Promise<ClientReply> {
   const match = /^(dev|live)\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.exec(id);
   if (!match) throw new Error("无效的工作台标识。");
-  const directory = path.join(await mainCheckout(), "private/workbenches", id);
+  const directory = path.join(mainCheckout(), "private/workbenches", id);
   const runtime = path.join(directory, "runtime/default");
+  const characterId = await clientCharacterId(directory);
   const host = registration.safeParse(publication(path.join(runtime, "host.json"))?.data).data;
-  const account = publication(path.join(directory, "account.json"))?.data;
   const unavailable = { ok: false, error: { code: "client_service_unavailable", message: "未连接到本轮客户端服务，请核对运行状态及镜像版本。" } } as const;
-  if (!host || !account) return unavailable;
-  if ((expectedRun !== undefined && host.run_id !== expectedRun) || (account.character_id ?? null) !== (host.character_id ?? null) ||
-      (account.world ?? 0) !== host.world) {
+  if (!host) return unavailable;
+  if ((expectedRun !== undefined && host.run_id !== expectedRun) || characterId !== (host.character_id ?? null) || host.world !== 0) {
     return { ok: false, error: { code: "target_changed", message: "工作台运行身份已变化，未提交操作。" } };
   }
   const state = path.join(runtime, host.run_id, "state");

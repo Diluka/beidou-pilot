@@ -1,5 +1,4 @@
 -- 待机只在需要换位置时借用一次同图导航。没有外部命令、回执或战斗任务。
-local config = require("lib.config")
 local defaults = require("defaults")
 local refuge = require("lib.refuge")
 local protocol = require("lib.agent.protocol")
@@ -114,7 +113,7 @@ local function choose(idle, world, data, ground_only)
     return nil, "no_refuge"
 end
 
--- 转职交接按原选点净空复核；换装只复核脚下或当前挂绳，不夺取狩猎目标。
+-- 转职交接按原选点净空复核；宠物准备只复核当前位置，不夺取狩猎目标。
 function M.safe_here(ctx, world, point)
     local idle = {verify = true, clearance = point and point.clearance or 200, failed = {}}
     local _, reason, anchor = choose(idle, world, ctx.scene and ctx.scene.terrain, false)
@@ -174,13 +173,9 @@ function M.step(ctx, env, epoch, advance, ground_only)
                 failed = {}, hit = {}}
             state.refuge_history = history
         end
-        local settings = config.read_values(config.root(ctx)) or {}
-        local delay = tonumber(settings.idle_refuge_delay) or defaults.idle_refuge_delay
-        if delay <= 0 and settings.manage_refuge == "1" then delay = defaults.idle_refuge_delay end
-        local clearance = tonumber(settings.idle_rope_clearance) or defaults.idle_rope_clearance
         idle = {epoch = epoch, map_id = scene.map_id, generation = scene.scene_generation,
-            character_id = scene.character_id, next_scan = advance and now or delay > 0 and now + delay or math.huge,
-            failed = history.failed, hit = history.hit, clearance = clearance > 0 and clearance or defaults.idle_rope_clearance}
+            character_id = scene.character_id, next_scan = advance and now or now + defaults.idle_refuge_delay,
+            failed = history.failed, hit = history.hit, clearance = defaults.idle_rope_clearance}
         state.idle_refuge = idle
     end
     if idle.goal_id then

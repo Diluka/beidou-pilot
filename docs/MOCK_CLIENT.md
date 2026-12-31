@@ -53,7 +53,7 @@ assert(c:read("queue/move-results/" .. id) == "rejected=cancelled\n")
 
 ## 准备现场与推进时间
 
-默认值见 [Client.new](../bot/test/mock_client.lua)。默认角色是 28 级战士，位于废都地图号，脚下用的是[合成地形](../bot/test/fixtures/synthetic.lua)，**不是实际废都地图**。默认关闭转职、AP、SP、奖励和待机避险；其余按正式配置规则。修改设置文件会替换整份内容，局部改动可用 `c:write("config.conf", c:read("config.conf") .. "manage_chat=0\n")`。
+默认值见 [Client.new](../bot/test/mock_client.lua)。默认角色是 28 级战士，位于废都地图号，脚下用的是[合成地形](../bot/test/fixtures/synthetic.lua)，**不是实际废都地图**。默认不授权任何托管模块。用 `c:manage("hunt", "metrics")` 指定本场景完整授权列表，`c:manage()` 清空。`c:allow(...)` 只声明允许出现的测试输入，不代替托管授权。
 
 | 需要控制的事实 | 写法与含义 |
 | --- | --- |

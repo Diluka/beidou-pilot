@@ -5,6 +5,7 @@ local c
 
 local function start()
     c = Client.new()
+    c:manage("chat")
     c.character.party = { status = "joined", id = 37, generation = 6, member_ids = { 42, 102 }, leader_id = 102 }
     c:start()
     c:advance(500)

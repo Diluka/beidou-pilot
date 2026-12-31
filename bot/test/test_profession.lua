@@ -1,7 +1,7 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local profession = require("lib.profession")
 local root = "tmp/bot-profession-test"
-local config = root .. "/config.conf"
+local config = root .. "/management.state"
 local ap_path, sp_path = root .. "/growth-ap.receipt.lua", root .. "/growth-sp.receipt.lua"
 assert(os.execute("mkdir -p tmp/bot-profession-test"))
 os.remove(config)
@@ -10,16 +10,18 @@ os.remove(sp_path)
 
 local function configure(text)
     local file = assert(io.open(config, "w"))
-    assert(file:write(text))
+    assert(file:write("manage_advance=1\n", text))
     assert(file:close())
 end
 
 local character = {id = 37, job = 0, level = 1}
 
 local function invalid(expected)
-    local memory, reason = profession.new(root, character)
-    assert(not memory and reason == expected, tostring(reason))
+    local job, reason = profession.due(profession.new(root, character), character)
+    assert(not job and reason == expected, tostring(reason))
 end
+assert(not assert(profession.new(root, character)).template)
+configure("")
 invalid("target_job_required")
 configure("#target_job=112\n")
 invalid("target_job_required")
@@ -44,7 +46,7 @@ for _, jobs in ipairs({
     {300, 310, 311, 312}, {300, 320, 321, 322}, {400, 410, 411, 412},
     {400, 420, 421, 422}, {500, 510, 511, 512}, {500, 520, 521, 522},
 }) do
-    configure("target_job=" .. jobs[4] .. "\r\nresident_ap_enabled=0\nresident_sp_enabled=0\n")
+    configure("target_job=" .. jobs[4] .. "\r\n")
     character.job = 0
     local memory = assert(profession.new(root, character))
     assert(memory.target_job == jobs[4])

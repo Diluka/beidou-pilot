@@ -2,7 +2,7 @@ local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 
 local function field(rope_only)
     local c = Client.new()
-    c:write("config.conf", c:read("config.conf"):gsub("manage_refuge=0", "manage_refuge=1"))
+    c:manage("refuge")
     local nav = c.terrain.navigation
     nav.platforms = {
         { index = 1, left = 0, right = 300, segments = { 0, 300, 100, 100 }, open_left = true, open_right = true },
@@ -90,6 +90,7 @@ end
 -- 宠物准备需要安全地面，不能拿绳上避险点交接。
 do
     local c = field(true)
+    c:manage("refuge", "pet")
     c.inventory.items = { { inventory_type = 5, slot = 1, item_id = 5000001 } }
     c:start(true)
     c:advance(2000)

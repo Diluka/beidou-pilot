@@ -40,7 +40,7 @@ function main(context)
         return "done"
     end
     local state = context.state
-    state.management = config.refresh(state.bot_root, state.legacy_purchase_off)
+    state.management = config.refresh(state.bot_root)
     state.agent_manager = state.agent_manager or manager.new()
     local ok, reason = manager.step(context, state.agent_manager)
     if not ok then

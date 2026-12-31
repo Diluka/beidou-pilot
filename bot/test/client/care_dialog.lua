@@ -14,17 +14,26 @@ local d = {
     button_layout_validation = "observed-cases-verified",
     buttons = { { control_id = 2, game_x = 180, game_y = 110, click_validation = "not-covered" } },
 }
-c:write(
-    "config.conf",
-    c:read("config.conf")
-        .. "manage_pet=0\nmanage_equip=0\nmanage_restock=0\n"
-        .. "stop_distance=20\nfollow_distance=40\n"
-)
 c.shop = { open = false }
 c:start(true)
 c:advance(500)
--- 仅有焦点窗口时，脚本信号缺失和明确关闭是不同事实。焦点、按钮、交易和远控都要复核。
+-- 未授权时不收起玩家正在使用的对话。开启后才尝试恢复，撤权时只结算已提交的关窗。
 c.dialog = d
+d.script_dialog_open = false
+c:advance(2000)
+c:manage("party")
+c:allow("npc_reply")
+local first = c:expect("npc_reply")
+c:manage()
+c:advance(200)
+assert(c:count("release") == 0)
+c:dispatch(first)
+assert(c:expect("release").token == first.token)
+c:advance(3500)
+assert(c:count("npc_reply") == 1)
+c:manage("party")
+d.script_dialog_open = nil
+-- 仅有焦点窗口时，脚本信号缺失和明确关闭是不同事实。焦点、按钮、交易和远控都要复核。
 c:advance(1500)
 assert(c:read("state.json"):find("dialog_unverified"))
 d.script_dialog_open, d.buttons[1].control_id = false, 6
@@ -41,8 +50,7 @@ c:advance(1500)
 assert(c:read("state.json"):find("remote_input"))
 c:write("remote-input", "0")
 c:advance(900)
-c:allow("npc_reply")
-for i = 1, 3 do
+for i = 2, 4 do
     local call = c:expect("npc_reply", i, 3000)
     assert(call.action == "close" and call.npc_id == d.npc_id and call.close_page:find(d.dialog_address, 1, true))
     c:dispatch(call)
@@ -50,7 +58,7 @@ for i = 1, 3 do
 end
 -- 派发不等于关窗。三次失败后退让，观察缺失也不能恢复；保留最后收到的跟随目标。
 c:advance(5000)
-assert(c:count("npc_reply") == 3 and c:read("state.json"):find("verifying"))
+assert(c:count("npc_reply") == 4 and c:read("state.json"):find("verifying"))
 c:command("stop")
 c:advance(200)
 local follow = c:command("follow", { target = "Alice" })
@@ -67,7 +75,7 @@ assert(c:read("state.json"):find('"phase":"closed"'))
 
 -- 原生事务槽由加点占用时，晚到的普通对话不能抢关。超时放槽后再核对新页面。
 c = Client.new()
-c:write("config.conf", "manage_advance=0\nmanage_sp=0\nmanage_ap=1\nmanage_rewards=0\nmanage_pet=0\nmanage_equip=0\n")
+c:manage("ap")
 c.shop = { open = false }
 local actor = c.character
 actor.str, actor.dex, actor.int, actor.luk, actor.ap = 12, 5, 4, 4, 5
@@ -98,7 +106,7 @@ c:advance(500)
 assert(c:read("growth-ap.receipt.lua") and c:count("auto_ap") == 1)
 c:cancel()
 c:advance(200)
-c:write("config.conf", "manage_advance=0\nmanage_sp=0\nmanage_ap=0\nmanage_rewards=0\n")
+c:manage()
 actor.str, actor.ap = 16, 0
 c:start()
 c:advance(500)

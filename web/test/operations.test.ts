@@ -212,13 +212,39 @@ test("脚本占用不允许普通委派穿过未知控制会话", async t => {
   await assert.rejects(submitOperation(role, { action: "party-leave", sceneGeneration: 1, partyGeneration: 1 }, "agent"), { code: "script_ambiguous" });
 });
 
-test("档案与运行角色不符时不向客户端发请求", async t => {
+test("常驻服务复用已核实的角色绑定；修改托管不影响访问，换绑或配置损坏立即阻止请求", async t => {
   const role = parseOperationRole("dev/mismatch");
   const { root, serve } = testRepository(t);
   const requests = await serve(role.name, () => inGame());
-  writeFileSync(join(root, "private/workbenches", role.id, "account.json"), JSON.stringify({ character_id: 8, world: 0 }));
-  await assert.rejects(readOperation(role), { code: "observation_unavailable" });
-  assert.deepEqual(requests, []);
+  const file = join(root, "private/workbenches", role.id, "config.yml");
+  assert.equal((await readOperation(role)).status?.quick?.characterId, 7);
+  const path = process.env.PATH;
+  process.env.PATH = root;
+  assert.equal((await readOperation(role)).status?.quick?.characterId, 7);
+  process.env.PATH = path;
+  writeFileSync(file, "account: {username: fixture, character_id: 7}\nbot: {management: [hunt]}\n");
+  assert.equal((await readOperation(role)).status?.quick?.characterId, 7);
+  for (const text of ["account: {username: other, character_id: 8}", "account: [private", "account: {username: other}"]) {
+    writeFileSync(file, text);
+    await assert.rejects(readOperation(role), { code: "observation_unavailable" });
+  }
+  assert.deepEqual(requests, [{ action: "status" }, { action: "status" }, { action: "status" }]);
+});
+
+test("主控未运行时可通过常驻服务恢复，已运行时可复用，不能提交关闭主控操作", async t => {
+  const role = parseOperationRole("dev/recover");
+  let running = false;
+  const requests = await testRepository(t).serve(role.name, ({ action }) => {
+    if (action === "status") return running ? inGame() : { ...inGame(), bot: { ready: false, reason: "script_not_running" } };
+    running = true;
+    return { ok: true, data: { status: "running", message: "主控运行中" } };
+  });
+  for (const source of ["web", "agent"] as const) {
+    const { job } = await submitOperation(role, { action: "bot-start" }, source);
+    assert.equal((await finish(job.id)).status, "succeeded");
+  }
+  await assert.rejects(submitOperation(role, { action: "bot-stop" }, "web"), { code: "invalid_action" });
+  assert.deepEqual(requests.map(r => r.action), ["status", "bot-start", "status", "bot-start"]);
 });
 
 test("状态回报来自其他运行实例时不派发动作", async t => {

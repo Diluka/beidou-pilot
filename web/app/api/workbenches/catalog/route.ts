@@ -4,7 +4,7 @@ import { CatalogUnavailable, queryCatalog } from "../../../../lib/catalog/query.
 import { catalogQuerySchema } from "../../../../lib/catalog/types.ts";
 import { noStoreHeaders } from "../../../../lib/http.ts";
 
-export function GET(request: NextRequest) {
+export async function GET(request: NextRequest) {
   const rejected = requireAuth(request);
   if (rejected) {
     rejected.headers.set("Cache-Control", noStoreHeaders["Cache-Control"]);
@@ -23,7 +23,7 @@ export function GET(request: NextRequest) {
     );
   }
   try {
-    return NextResponse.json({ ok: true, ...queryCatalog(query.data) }, { headers: noStoreHeaders });
+    return NextResponse.json({ ok: true, ...await queryCatalog(query.data) }, { headers: noStoreHeaders });
   } catch (error) {
     const unavailable = error instanceof CatalogUnavailable;
     const cause = unavailable

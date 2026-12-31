@@ -25,7 +25,7 @@ pilot client status dev/NAME
 
 ## 用已有角色完成最小上手
 
-准备方式见 [README](../README.md#十分钟跑通)和[外部资源配置](ARCHITECTURE.md#外部资源与配置)。新实例默认使用 `main` 当时的已提交版本构建或复用镜像；开发验证在 `workbench.json.ref` 明确指定提交。已有容器后续命令继续使用启动时的 CLI 与内置 Lua，与当前主检出无关。
+准备方式见 [README](../README.md#十分钟跑通)和[外部资源配置](ARCHITECTURE.md#外部资源与配置)。新实例默认使用 `main` 当时的已提交版本构建或复用镜像；开发验证用 `--ref REF` 明确指定提交。已有容器后续命令继续使用启动时的 CLI 与内置 Lua，与当前主检出无关。
 
 ```bash
 pilot client open dev/NAME                 # 已入图时跳过
@@ -34,7 +34,7 @@ pilot client status dev/NAME
 pilot client snapshot dev/NAME
 ```
 
-客户端从所选角色目录读取 `account.json`（权限 `0600`）：`username/password/character_id`，以及默认各为 0 的 `world/channel`。`character_id` 指已有角色；频道索引从 0 开始，返回实际频道从 1 开始。每个角色有自己的 `default` 客户端容器，角色目录读写挂到 `/work`。启动器将本次账号和分区服务器配置保存到 `runtime/default/RUN_ID`，`CLIENT_ROOT` 指向本次运行根。入图等待由 `workbench.json.timeout` 配置。
+宿主读取主检出角色根目录的 `config.yml`（权限 `0600`），按 `account.character_id` 选角，默认世界 0、第 1 频道。每个角色有自己的 `default` 客户端容器，角色目录读写挂到 `/work`。启动器将本次 `account.json` 和 `server.json` 快照保存到 `runtime/default/RUN_ID`，`CLIENT_ROOT` 指向本次运行根。
 
 入图需同时确认新鲜状态中的阶段、角色名称、频道、地图和位置，原生 `instance_id/run_id` 须属于本次运行。用 `source_revision` 核对版本。容器运行、认证成功和角色选择成功是前置条件。需要底层诊断时用 `workbenches/workbench dev/NAME` 加 `doctor`、`bridge status`、`capabilities` 等子命令。
 
@@ -69,7 +69,7 @@ pilot job get JOB_ID
 pilot client snapshot dev/GUI_NAME
 ```
 
-工作目录默认使用原版 GUI 的 `default` 实例。账号只支持 `world=0`，按账号配置的角色和频道正常登录。`--character/--character-index/--channel` 和固定账号/名称文件已退役。
+工作目录默认使用原版 GUI 的 `default` 实例。账号只支持 `world=0`，按角色绑定登录第 1 频道。`--character/--character-index/--channel` 和固定账号/名称文件已退役。
 
 通过当前 `snapshot`、`inspect stage` 和 `screenshot` 定位界面，优先使用新鲜对话正文与引用。根桌面 `click X Y` 必须依据当次截图。需要滚轮原语时，在所属 GUI 容器内执行，例如：
 
@@ -103,7 +103,7 @@ pilot workbench get dev/NAME
 
 ## 伴游机器人（应用层）
 
-伴游机器人是常驻在 GUI 客户端里的 tick 目录脚本包，已随镜像构建；`open` 确认入图后自动启动一次。跟随、狩猎、补给撤退和常驻养成由脚本决定，客户端本身不内置策略。
+伴游机器人是常驻在 GUI 客户端里的 tick 目录脚本包，已随镜像构建；`open` 确认入图后主控常驻。默认不授权任何模块，委派前先核对[托管设置](../bot/README.md#按角色设置托管)。跟随、狩猎、补给撤退和常驻养成由脚本决定，客户端本身不内置策略。
 
 - 角色配置、状态、事件和指令在 `/work/bot/`；工作台脚本仅供显式手动运行。
 - 启动、停止、指令格式和邮箱槽位见[机器人手册](../bot/README.md)。

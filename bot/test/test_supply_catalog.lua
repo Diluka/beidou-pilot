@@ -48,7 +48,7 @@ local projection = "3\t2120000\t1\t3\n"
     .. "1\t10\t20\t1\t2120000\t7\n"
     .. "1\t11\t21\t0\t0\t1322007\n"
     .. "1\t12\t22\t0\t4\n"
-local extra = "ok\t42\t4294967295\t1000\t300\t1\t9\t1322007\t4000009\n" .. fingerprint .. "\n"
+local extra = "ok\t42\t100000\t1000\t300\t1\t9\t1322007\t4000009\n" .. fingerprint .. "\n"
     .. "2000001\t0\thp=150\tmpR=50\n"
     .. "2020001\t0\tbuff=1\tspecial=1\n"
     .. "2020002\t0\tmoveTo=0\n"
@@ -70,7 +70,7 @@ local both = assert(read(projection:gsub("22\t0\t4\n", "22\t0\t12\n") .. extra))
 assert(both.recharge and both.accepts[4] and not both.accepts[2])
 local c = extended.commerce
 assert(not c.blocked and c.reserved[fingerprint] and c.item_ids[1322007] and c.item_ids[4000009])
-assert(c.max_count == 42 and c.max_proceeds == 4294967295 and c.equipment_max_cost == 1000
+assert(c.max_count == 42 and c.max_proceeds == 100000 and c.equipment_max_cost == 1000
     and c.equipment_mesos_reserve == 300)
 local facts = c.items
 assert(facts[4000009].info.known and not facts[4000010] and facts[4000011].info.known and facts[4000012].info.notSale == 1)
@@ -107,7 +107,8 @@ for _, invalid in ipairs({
     projection .. pickups:gsub("2044901", "2030000"), projection .. pickups:gsub("2101001", "2070000"),
     projection .. pickups:gsub("4000015", "3010063"), projection .. pickups:gsub("2044901", "4000000"),
     projection:gsub("1322007", "2000001") .. extra, projection .. extra:gsub("hp=150", "hp=1e3"),
-    projection .. extra:gsub("other=1", "bad=1"), projection .. extra:gsub("4294967295", "4294967296"),
+    projection .. extra:gsub("other=1", "bad=1"), projection .. extra:gsub("100000", "100001"),
+    projection .. extra:gsub("ok\t42\t", "ok\t2001\t"),
     projection .. extra:gsub(fingerprint, "123"), projection .. extra:gsub("4000011", "4000009"),
     projection .. extra:gsub("150842304000000000", "?"), projection .. extra:gsub("\t9\t1322007", "\t10\t1322007"),
 }) do

@@ -1,4 +1,29 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+-- 错误职业目标不能反复终止主控；授权修正后同一会话继续工作。
+do
+    local invalid = Client.new()
+    invalid.character.job = 200
+    invalid:write("management.state", "manage_advance=1\ntarget_job=112\n")
+    invalid:start()
+    invalid:advance(1200)
+    assert(invalid:read("state.json"):find("job_route_mismatch", 1, true))
+    assert(not invalid:read("advance.request"))
+    invalid:manage()
+    local stop = invalid:command("stop")
+    invalid:advance(1200)
+    assert(invalid:read("queue/done/" .. stop) == "ok\n" and invalid:session(invalid.id).status == "running")
+    assert(not invalid:read("state.json"):find("job_route_mismatch", 1, true))
+end
+do
+    local damaged = Client.new()
+    damaged:write("growth-sp.receipt.lua", "return {{")
+    damaged:start()
+    damaged:advance(1200)
+    assert(damaged:session(damaged.id).status == "running")
+    assert(damaged:read("state.json"):find("growth_receipt_invalid", 1, true))
+    assert(damaged:read("growth-sp.receipt.lua") == "return {{")
+end
+
 local c = Client.new()
 local ap, sp = "growth-ap.receipt.lua", "growth-sp.receipt.lua"
 local function advance_request()
@@ -14,7 +39,7 @@ actor.skills = {
     ["4000000"] = { level = 3 },
     ["4000001"] = { level = 8 },
 }
-c:write("config.conf", "target_job=422\nmanage_rewards=0\n")
+c:write("management.state", "target_job=422\nmanage_ap=1\nmanage_sp=1\nmanage_advance=1\n")
 c:start()
 c:advance(500)
 local workers = {}
@@ -39,7 +64,7 @@ for name, id in pairs(workers) do
     assert(c:session(name).id == id)
 end
 -- 超时后撤销加点权限，仍须核对技能实增恰好一级，才可交出转职控制权。
-c:write("config.conf", "target_job=422\nmanage_sp=0\nmanage_ap=0\nmanage_rewards=0\n")
+c:write("management.state", "target_job=422\nmanage_advance=1\n")
 actor.sp, actor.skills["4001334"] = 0, { level = 2 }
 c:advance(500)
 assert(c:read(sp) and not c:read("advance.request"))

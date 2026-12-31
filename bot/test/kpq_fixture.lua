@@ -24,7 +24,7 @@ function M.city(opts)
     end
     c:start()
     c:advance(500)
-    c:write("config.conf", "manage_advance=0\nmanage_ap=0\nmanage_sp=0\nmanage_refuge=0\nmanage_rewards=1\n")
+    c:manage("party", "coordination", "chat", "quest", "rewards", "travel", "hunt", "restock")
     c.scene.party_events = { clear = false, wrong = 0, pickups = {} }
     return c
 end

@@ -53,8 +53,8 @@ class CharacterFixtureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             private = Path(directory) / "private/workbenches/dev/speed-test"
             private.mkdir(parents=True)
-            account = private / "account.json"
-            account.write_text('{"username":"acct123","password":"secret","character_id":123}', encoding="utf-8")
+            account = private / "config.yml"
+            account.write_text('account: {username: acct123, password: secret, character_id: 123}\n', encoding="utf-8")
             account.chmod(0o600)
             calls = []
 

@@ -1,4 +1,5 @@
 -- 常驻主控只收起无人使用的对话。业务是否成功仍由原流程核对，不能通过再选一次来恢复。
+local config = require("lib.config")
 local handoff = require("lib.agent.handoff")
 local io_module = require("lib.io")
 local maintenance = require("lib.agent.maintenance")
@@ -38,6 +39,8 @@ function M.step(ctx, state, world)
     local busy = state.kpq or state.condition.dead or worker.handoff or worker.receipt or worker.shop_identity
         or worker.feeding or worker.scroll and worker.scroll.sent or equip and equip.started
         or pet_scroll and pet_scroll.sent or state.profession.ap.ap_guard.pending or state.profession.sp.skill_allocator.pending
+    -- 空授权不接管玩家对话；已提交的关窗仍等待派发结果，撤槽后不再重试。
+    if not (job and job.pending) and not config.any_enabled(ctx.state.bot_root) then busy = true end
     local remote = not closed and not busy and maintenance.remote_active(ctx.state.bot_root)
     if not busy and not remote and not job and not state.rewards.window_blocked and not ctx.handoff_idle
         and maintenance.claim_dialog(worker, ctx, d) then return end

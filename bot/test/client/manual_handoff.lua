@@ -1,10 +1,7 @@
 -- 正式维护包的指导书交接续启：成功回执核销原凭证，不重复发起同一笔。
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local c = Client.new()
-c:write(
-    "config.conf",
-    "manage_advance=0\nmanage_ap=0\nmanage_sp=0\nmanage_rewards=0\nmanage_refuge=0\nmanage_restock=0\nmanage_manuals=0\n"
-)
+c:manage("sell_items")
 c:write("agent-redeem.receipt.lua", "return {session='old-session',character_id=42,count=10,created_at=1}\n")
 c.world.map_id, c.world.scene_generation = 100, 7
 c.character.status, c.character.mesos, c.character.mesos_checksum_valid = "ok", 50000, true

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""核对 Agent 单次交接及补给结果，处理聊天回执、转职与领奖续启。"""
+"""核对 Agent 单次交接及补给结果，处理聊天回执、转职与领奖续启，监督常驻主控。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import time
 from typing import cast
 import uuid
 
-from . import client_views
+from . import client_views, resident
 from .backend import Backend
 from .bot_package import is_agent_manager
 from .bridge import BridgeScript
@@ -31,7 +31,9 @@ SLOTS = range(1, 9)
 MAX_REQUEST_BYTES = 16 * 1024
 MAX_REQUEST_AGE_MS = 5 * 60 * 1000
 CLI = "/usr/local/bin/beidou-pilot"
-_TRANSIENT_BRIDGE = {"stale_bridge_state", "bridge_not_ready", "bridge_unavailable"}
+_TRANSIENT_BRIDGE = {
+    "stale_bridge_state", "bridge_not_ready", "bridge_unavailable", "query_timeout", "query_unavailable"
+}
 # 先用原有的五次短采样，再覆盖实测 13 秒长帧及换图等待。每次均重新核实身份。
 HANDOFF_DELAYS = (0, 0.15, 0.15, 0.15, 0.15) + (1,) * 30
 
@@ -61,17 +63,25 @@ class SupplySupervisorError(Exception):
         self.uncertain = uncertain
         self.retain_lease = retain_lease
 
+    @property
+    def lock_busy(self) -> bool:
+        cause = self.__cause__
+        if isinstance(cause, ClientError) and cause.code == "input_busy":
+            cause = cause.__cause__
+        return not self.uncertain and isinstance(cause, BlockingIOError)
+
 
 class _QuickFailure(SupplySupervisorError):
     """错误码不能单独证明脚本尚未发布。未知状态不允许重发。"""
 
-    def __init__(self, stage: str, code: str, submitted: bool | None = None) -> None:
+    def __init__(self, stage: str, code: str, submitted: bool | None = None, *, not_admitted: bool = False) -> None:
         if not stage.endswith(".start"):
             submitted = False
         flag = "unknown" if submitted is None else str(submitted).lower()
         super().__init__(f"stage={stage} code={code} script_submitted={flag}", uncertain=submitted is None)
         self.code = code
         self.submitted = submitted
+        self.not_admitted = not_admitted
 
     @property
     def retryable(self) -> bool:
@@ -147,6 +157,7 @@ class SupplySupervisor:
         self.character_check = character_check
         self.consume_slots = consume_slots
         self.pending_idle: IdleRecovery | None = None
+        self.next_resident_check_ms = 0
         self.control_lease_path = client_root / "state/maple-input.lease"
         self.workflow_lock_path = client_root / "state/maple-workflow.lock"
         self.input_lock_path = client_root / "state/maple-input.lock"
@@ -324,6 +335,7 @@ class SupplySupervisor:
                     stage,
                     code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]+", code) else "invalid_response",
                     submitted if isinstance(submitted, bool) else None,
+                    not_admitted=isinstance(details, dict) and details.get("script_admitted") is False,
                 )
             raise SupplySupervisorError("客户端状态检查失败。")
         return cast(JsonObject, response["data"])
@@ -360,7 +372,8 @@ class SupplySupervisor:
             if self.consume_slots:
                 from . import agent_operation
 
-                agent_operation.poll(self)
+                if not agent_operation.poll(self):
+                    self._poll_resident()
             rejected = self.bot_root / "queue/rejected" / request.request_id
             if rejected.is_file():
                 rejection = rejected.read_text(encoding="utf-8").strip()
@@ -630,6 +643,8 @@ class SupplySupervisor:
             try:
                 started = self._data(args, 20, stage=f"{kind}.start")
             except _QuickFailure as error:
+                if error.not_admitted and deadline is None:
+                    self.pending_idle = IdleRecovery(request, action, command, None if travel else resume)
                 if not error.retryable:
                     raise
                 if starts == 3 or attempt == len(delays):
@@ -695,7 +710,7 @@ class SupplySupervisor:
             or type(cid) is not int
             or cid <= 0
             or type(created) is not int
-            or not 0 <= self.now_ms() - created <= 30_000
+            or not 0 < created <= self.now_ms()
             or (deadline is not None and (type(deadline) is not int or deadline <= self.now_ms()))
             or state.get("run_id") != run
             or state.get("instance_id") != instance
@@ -703,6 +718,11 @@ class SupplySupervisor:
             path.unlink()
             raise SupplySupervisorError("快捷服务交接已过期、目标或身份无效。")
         request = SupplyRequest(session, kind, created, run, instance, cid)
+        if self.now_ms() - created > 30_000:
+            durable_unlink(path)
+            if deadline is None:
+                self.pending_idle = IdleRecovery(request, action, command)
+            raise SupplySupervisorError("快捷服务交接已过期。")
         # script start 可能尚在持有短锁等本次交接。取得工作流控制权之前保留唤醒，
         # 由下一轮重新核验；一旦可能发布 quick，就绝不再消费这次唤醒。
         with self._workflow_control(request):
@@ -711,10 +731,12 @@ class SupplySupervisor:
                 self._check_quick(request, action, command, current, f"{kind}.handoff")
             except _QuickFailure as error:
                 # 暂时没有就绪帧时请求尚未发出，下轮仍受原 30 秒期限限制。
-                if kind == "reward" and error.code == "bridge_not_ready":
+                if error.code == "bridge_not_ready":
                     return False
                 durable_unlink(path)
                 raise
+            if self.now_ms() - created > 30_000:
+                return False  # 下次只处理过期，不再执行快捷动作。
             durable_unlink(path)
             if kind == "reward":
                 stop = self.bot_root / "reward.stop"
@@ -782,7 +804,11 @@ class SupplySupervisor:
         # 只保留本进程亲自交接、明确未启动的恢复意图。等新鲜帧时不占用控制租约，
         # 不从历史记录猜测是否应重启，也不再进入 quick 或恢复旧任务。
         request, action = pending.request, pending.action
-        kind = "reward" if pending.reward is not None else cast(str, cast(JsonObject, action["operation"])["kind"])
+        kind = "reward" if pending.reward is not None else "resident"
+        if request.sender == "agent-operation":
+            operation = cast(JsonObject, action["operation"]).get("kind")
+            if operation in ("teleport", "shop_close"):
+                kind = operation
         self.pending_idle = None
         try:
             with self._workflow_control(request):
@@ -799,14 +825,21 @@ class SupplySupervisor:
                         del os.environ["BEIDOU_REWARD_RESUME"]
                 if started.get("reused") or started.get("status") != "running":
                     raise _QuickFailure("idle.start", "unexpected_controller")
-        except _QuickFailure as error:
-            if not error.retryable:
+        except SupplySupervisorError as error:
+            if not (error.lock_busy or isinstance(error, _QuickFailure) and (error.retryable or error.not_admitted)):
                 raise
             self.pending_idle = pending
             self.sleep(1)
             return False
         print(f"交接失败后已恢复待命：{kind}", file=sys.stderr, flush=True)
         return True
+
+    def _poll_resident(self) -> bool:
+        now = self.now_ms()
+        if not self.consume_slots or self.pending_idle or now < self.next_resident_check_ms:
+            return False
+        self.next_resident_check_ms = now + 1000
+        return resident.poll(self.client_root)
 
     def poll_once(self) -> bool:
         from . import agent_operation
@@ -859,7 +892,7 @@ class SupplySupervisor:
             except (OSError, SupplySupervisorError):
                 processing.unlink(missing_ok=True)
             return True
-        return False
+        return self._poll_resident()
 
     def run(self) -> None:
         while True:

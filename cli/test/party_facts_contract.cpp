@@ -136,12 +136,15 @@ int main() {
         const auto reason = ManagementError(config);
         return std::string(reason ? reason : "");
     };
-    assert(management("").empty());
-    assert(management("manage_coordination=0\n#manage_party=0\n").empty());
+    assert(management("") == "management_disabled");
+    assert(management("manage_coordination=1\n#manage_party=1\n") == "management_disabled");
+    assert(management("manage_party=1\n").empty());
     assert(management("manage_party=1\nmanage_party=0") == "management_disabled");
     assert(management("manage_party=0\r\nmanage_party=1\r\n").empty());
     assert(management("manage_party=yes\n") == "management_disabled");
     std::istringstream unreadable;
+    unreadable.setstate(std::ios::failbit);
+    assert(std::string(ManagementError(unreadable)) == "management_unavailable");
     unreadable.setstate(std::ios::badbit);
     assert(std::string(ManagementError(unreadable)) == "management_unavailable");
 

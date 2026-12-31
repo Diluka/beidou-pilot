@@ -71,7 +71,7 @@ export default function WorkbenchMaintenance({ role, busy, onComplete, onClose }
       </> : <>
         <section>
           <h3>重建工作台</h3>
-          <p>迁移旧配置，修复启动选项和账号文件权限，补齐缺失目录。修改前备份原配置，保留账号绑定、已保存的托管设置、脚本和运行记录。不会重装或启动客户端。</p>
+          <p>检查 config.yml，修复文件权限，补齐脚本、地图和指令邮箱目录。不会改写账号绑定或托管设置，也不会重装或启动客户端。</p>
         </section>
         {blocked && <p className="maintenance-blocked">{blocked}</p>}
       </>}

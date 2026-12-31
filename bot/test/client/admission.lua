@@ -5,11 +5,11 @@ assert(c:expect("party", 2, 4000).text:find("自动带队", 1, true))
 -- 权限必须在入场时齐全；在场内打开权限不是新入场。
 for _, key in ipairs({ "party", "coordination", "chat", "quest", "rewards", "travel", "hunt" }) do
     local bot = kpq.city()
-    local enabled = bot:read("config.conf")
-    bot:write("config.conf", enabled .. "manage_" .. key .. "=0\n")
+    local enabled = bot:read("management.state")
+    bot:write("management.state", enabled:gsub("manage_" .. key .. "=1\n", ""))
     bot:enter(103000800, 545, 111)
     bot:advance(600)
-    bot:write("config.conf", enabled)
+    bot:write("management.state", enabled)
     bot:advance(500)
     assert(not bot:read("kpq.session") and bot:count("npc_talk") == 0 and bot:session(bot.id).status == "running", key)
 end

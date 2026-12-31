@@ -1,6 +1,7 @@
 -- 同拍来源仲裁和聊天桥只走真实邮箱、聊天和频道接口。
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local c = Client.new()
+c:manage("chat", "hunt", "travel")
 c:allow("skill", "whisper", "change_channel")
 c.character.job, c.character.magic_origin_is_caster = 200, true
 c.character.skills = { ["2001005"] = { level = 20, resource = { mpCon = 20, mad = 40, attackCount = 2 } } }
@@ -37,6 +38,7 @@ assert(c:expect("whisper").text:find("停止请求已受理", 1, true))
 assert(c:read("queue/done/oldcmd") == nil)
 
 c = Client.new()
+c:manage("chat", "travel")
 c:allow("whisper", "change_channel")
 c.chat = { channel = 3, map_name = "射手村", exp_required = 100 }
 c:start()

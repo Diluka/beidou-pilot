@@ -14,7 +14,7 @@
 | [真实队伍 #873](https://github.com/Diluka/beidou-pilot/pull/873)、[队伍操作 #874](https://github.com/Diluka/beidou-pilot/pull/874)、[Web 内置协调 #884](https://github.com/Diluka/beidou-pilot/pull/884)、[双区自动运行 #885](https://github.com/Diluka/beidou-pilot/pull/885) | 经认证的双向通信；以既有分区为首个使用者，再比较自由行动与平台分工 | 强制多人全服调度、客户端跨宿主互信、自动替玩家开猎 |
 | [本地执行与长帧复核](BOT_EXECUTION_MODEL.md#持续狩猎)、[能力边界](CLIENT_LIMITATIONS.md) | 分组、阶段、黑板、同步条件、可恢复检查点；两端异图和解谜回放 | 已有可靠副本号、自动交易、机关交互或完整 PQ/BOSS 通关 |
 
-[现行文件协议](BOT_COORDINATION_SERVICE.md#5-文件握手与失效)是迁移基线。早期的“不引入中间件”只描述第一版；新设计把 Redis 放在可选的 Web 服务内，基础 Bot 依然无此依赖。独立 CLI 仍能读取本地数据。保留 `coordination=off` 和既有采样偏好，不增加操作者必填的协调开关、地址或角色名单。
+[现行文件协议](BOT_COORDINATION_SERVICE.md#5-文件握手与失效)是迁移基线。早期的“不引入中间件”只描述第一版；新设计把 Redis 放在可选的 Web 服务内，基础 Bot 依然无此依赖。独立 CLI 仍能读取本地数据。`coordination` 与 `metrics` 分别授权，默认都关闭，不增加操作者必填的协调开关、地址或角色名单。
 
 ### 后续扩展：短期战斗投入
 

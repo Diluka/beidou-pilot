@@ -1,0 +1,8 @@
+# 保存为角色目录的 config.yml，权限 0600。新账号建角前省略 character_id。
+account:
+  username: "example"
+  character_id: 12345
+
+# 主控入图即常驻。只允许列表中的模块；开启 sp 或 advance 时填写 target_job。
+bot:
+  management: []

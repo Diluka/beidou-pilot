@@ -1,6 +1,7 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local function party(x, y)
     local c = Client.new()
+    c:manage("hunt", "coordination")
     c.world.facing = "Right"
     c.character.job, c.character.magic_origin_is_caster = 200, true
     c.character.skills = { ["2001005"] = { level = 20, resource = { mpCon = 20, mad = 40, attackCount = 2 } } }
@@ -152,6 +153,7 @@ assert(c:expect("move").keys[1] == "right", "慢怪证据过期后应恢复比�
 
 -- 同层队友在加持范围外时只做短移；撤回报告后不能继续追旧位置。
 c = party(325, 100)
+c:manage("hunt", "coordination", "buffs")
 c.world.instance_id = "mock-client"
 c.character.job, c.character.level = 231, 80
 c.character.skills["2301004"] = { level = 20, resource = { mpCon = 20 } }

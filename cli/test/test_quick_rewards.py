@@ -41,6 +41,7 @@ FOUR = ["     × 200000", "    点券 × 4000", "    北斗卫星指导书 × 25
 class TestQuickRewards(QuickServiceCase):
     def setUp(self):
         super().setUp()
+        self.options.write_text("manage_rewards=1\n")
         self.enterContext(patch("beidou_pilot.quick_service.time.sleep"))
         self.enterContext(patch("beidou_pilot.quick_service._REWARD_CLOSE_WAIT", 0))
         self.clock = self.enterContext(patch("beidou_pilot.quick_service.time.time", return_value=1234))
@@ -61,8 +62,7 @@ class TestQuickRewards(QuickServiceCase):
         return super().read(domain)
 
     def test_disabled_rewards_skip_daily_and_online_submission(self):
-        (self.backend.root / "bot").mkdir()
-        (self.backend.root / "bot/config.conf").write_text("manage_rewards=0\n", encoding="utf-8")
+        self.options.write_text("")
         for result in (claim_daily(self.backend), claim_online(self.backend, tier=10)):
             self.assertEqual(result["reason"], "management_disabled")
             self.assertFalse(result["reward_submitted"])

@@ -10,7 +10,7 @@ class PartyFactsTests(unittest.TestCase):
     def test_native_party_checks_management_only_on_pending_actions(self):
         # The GUI dispatch unit depends on the Windows client. Check its wiring separately from the C++ contract.
         source = (Path(__file__).resolve().parents[2] / "beidou-ijl15/ezorsia/NativeParty.cpp").read_text()
-        self.assertIn(r'"Z:\\work\\bot\\config.conf"', source)
+        self.assertIn(r'"Z:\\work\\bot\\management.state"', source)
         tick = source.split("void Tick(", 1)[1]
         self.assertLess(tick.index("party.TakeInvitation(actor)"), tick.index("if (CheckManagement()) return;"))
         self.assertLess(tick.index("if (CheckManagement()) return;"), tick.index("AcceptNotification(id)"))

@@ -1,5 +1,6 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local c = Client.new()
+c:manage("chat")
 local a = c.character
 a.hp, a.max_hp, a.mp, a.max_mp = 90, 120, 0, 45
 a.level, a.job, a.experience, a.sp = 90, 211, 2, 3

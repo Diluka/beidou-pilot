@@ -66,8 +66,7 @@ class TestManuals(QuickServiceCase):
         super().setUp()
         self.enterContext(patch("beidou_pilot.quick_service.time.sleep"))
         self.state["character"].update(hp=50, on_ground=True)
-        self.options = self.backend.root / "bot/config.conf"
-        self.options.parent.mkdir()
+        self.options.write_text("manage_manuals=1\n")
         self.inv = {
             "instance_id": "test",
             "client": {"run_id": "run"},
@@ -140,7 +139,7 @@ class TestManuals(QuickServiceCase):
 
     def test_revocation_on_offer_blocks_commit(self):
         def revoke():
-            self.options.write_text("manage_manuals=0\n")
+            self.options.write_text("")
             return OFFER
 
         self.pages[2:] = [revoke, CLOSED]
@@ -150,7 +149,7 @@ class TestManuals(QuickServiceCase):
         self.assertEqual(self.dialog, CLOSED)
 
     def test_revocation_while_editing_quantity_closes_only_our_prompt(self):
-        self.backend.desktop.side_effect = lambda actions: self.options.write_text("manage_manuals=0\n")
+        self.backend.desktop.side_effect = lambda actions: self.options.write_text("")
         self.pages[2:] = [CLOSED]
         result = manuals.redeem(self.backend, 10, None)
         self.assertEqual(result["reason"], "management_disabled")
@@ -170,6 +169,8 @@ class TestManuals(QuickServiceCase):
         self.assertEqual(self.books["quantity"], 26)
 
     def test_remote_input_during_checkout_yields_both_payment_and_exit(self):
+        self.options.write_text("manage_expand=1\nmanage_cash=1\n")
+
         def buy(backend, kind, *, guard, **kwargs):
             page = {"locker": {"character_id": 42}}
             guard(page, "buy")
@@ -200,7 +201,7 @@ class TestManuals(QuickServiceCase):
 
     def test_expand_requires_both_switches_and_unchanged_capacity(self):
         with patch.object(manuals.cashshop, "expand") as buy:
-            for config in ("manage_cash=0", "manage_expand=0\nmanage_cash=1"):
+            for config in ("manage_expand=1", "manage_cash=1"):
                 self.options.write_text(config)
                 self.assertEqual(manuals.expand(self.backend, 8, None)["reason"], "management_disabled")
             self.options.write_text("manage_expand=1\nmanage_cash=1")
@@ -208,6 +209,8 @@ class TestManuals(QuickServiceCase):
             buy.assert_not_called()
 
     def test_expand_post_payment_error_is_unknown(self):
+        self.options.write_text("manage_expand=1\nmanage_cash=1\n")
+
         def buy(backend, kind, *, guard, **kwargs):
             guard({"locker": {"character_id": 42}}, "confirm")
             raise ClientError("cashshop_capacity_not_confirmed", "未确认容量。")
