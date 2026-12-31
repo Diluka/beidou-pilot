@@ -39,7 +39,7 @@ async function fixture(t: TestContext, browser = false) {
   });
   register(token);
   publish("workbenches/dev/A/runtime/default/host.json", { run_id: "r7", container_id: "gui", character_id: 7 });
-  publish("workbenches/dev/A/account.json", { character_id: 7 });
+  publish("workbenches/dev/A/config.yml", { account: { username: "probe", character_id: 7 } });
   function enter(characterId: number, eligible = true) {
     publish("workbenches/dev/A/runtime/default/r7/runtime/bridge/state.json", {
       run_id: "r7", instance_id: "i7", ready: true, character: { id: characterId }, observed_at_ms: Date.now(),

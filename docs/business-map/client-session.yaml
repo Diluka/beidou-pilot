@@ -23,6 +23,8 @@ nodes:
         file: cli/beidou_pilot/session.py
         value: open_game
         description: 复用或启动 GUI 会话，按原生登录阶段等待入图与就绪状态。
+      - {kind: symbol, file: cli/beidou_pilot/bot_start.py, value: autostart_manager, description: 入图后复用或启动该角色的唯一常驻主控。}
+      - {kind: symbol, file: cli/beidou_pilot/resident.py, value: recoverable, description: 只恢复本次运行的常驻会话，不把交接或用户脚本当故障。}
       - kind: symbol
         file: beidou-ijl15/ezorsia/LoginAction.cpp
         value: Dispatch
@@ -172,7 +174,7 @@ flows:
     steps:
       - {id: select, kind: action, name: 选择并核验所属实例, summary: 按 live/NAME 或 dev/NAME 选择角色、读取登记并核验所属容器。, concept: client-session.open}
       - {id: existing, kind: decision, name: 是否已有运行会话, summary: 判断所选实例是否已有所属容器运行。}
-      - {id: matching, kind: decision, name: 请求是否允许复用现有会话, summary: 核对可证明的显式目标和账号中的角色、世界与频道，不匹配时保留现场。}
+      - {id: matching, kind: decision, name: 请求是否允许复用现有会话, summary: 核对本次目标、账号和角色绑定，不匹配时保留现场。}
       - {id: continue-gui, kind: decision, name: 已有会话还需要选角吗？, summary: 延续原运行的登录进度，已提交开始游戏时只观察。, concept: client-session.open}
       - {id: validate, kind: action, name: 核验新会话前置条件, summary: 核对目标、角色配置、资源、镜像和其他实例的角色占用。, concept: client-session.open}
       - {id: permitted, kind: decision, name: 是否允许建立会话, summary: 目标与配置有效且没有重复角色接管才允许启动。}
@@ -181,10 +183,9 @@ flows:
       - {id: stalled, kind: decision, name: 新建实例一直停在空闲选角页吗？, summary: 已调用开始游戏且持续没有请求、切场或角色变化。, notes: 仅限本次新建的已有角色实例。最后一次采样超时不能代替真实阶段。重新取得生命周期锁，复核原运行、原角色、窗口与可用按钮；已有人操作、已有进展或无法核实都保留现场。}
       - {id: replace, kind: decision, name: 已确认旧客户端退出吗？, summary: 沿用本次版本和角色，保留首次诊断。第二次失败不再重启。, concept: client-session.close}
       - {id: ready, kind: decision, name: 是否确认所选角色入图, summary: 暂态观察失败只在期限内继续观察，不重发输入；确认目标角色后才启动 Bot。}
-      - {id: bot-installed, kind: decision, name: 角色是否已启用机器人邮箱, summary: 工作台脚本不启用自动启动；仅有完整邮箱回执目录的角色启动公共 Bot。}
-      - {id: bot-start, kind: decision, name: Agent 主控是否已受理, summary: 每次运行只自动提交一次。与手动启动一样，在首个动作前核对本角色托管设置。, concept: companion-bot.permissions}
-      - {id: bot-unavailable, kind: outcome, name: 角色已入图但机器人未就绪, summary: 保留客户端，报告失败原因；没有当前机器人心跳时不可投递邮箱。}
-      - {id: opened, kind: outcome, name: 返回所选角色与运行状态, summary: 区分未启用、主控在运行与已放键交接。交接续启时核对实际新会话。}
+      - {id: bot-start, kind: decision, name: 常驻主控是否已受理, summary: 入图即启动主控，未授权任何模块也保持待命。, notes: 自动准备邮箱。异常退出后核对角色、旧会话放键和交接状态，安全时恢复主控，不重复提交结果未知的动作。, concept: companion-bot.permissions}
+      - {id: bot-unavailable, kind: outcome, name: 角色已入图但机器人未就绪, summary: 保留客户端并报告原因，未确认收件会话时不投递。}
+      - {id: opened, kind: outcome, name: 返回所选角色与运行状态, summary: 区分主控在运行与已放键交接。交接续启时核对实际新会话。}
       - {id: interrupted, kind: outcome, name: 未确认入图并保留事实, summary: 报告退出、超时或提交结果未知并保留现场；未知提交在同一运行只观察，不再次发送。}
       - {id: refused, kind: outcome, name: 拒绝启动或切换, summary: 返回核验或角色占用问题，保留已有客户端。}
     transitions:
@@ -201,9 +202,7 @@ flows:
       - {from: launch, to: character}
       - {from: character, to: ready, when: 已提交开始游戏或提交结果未知}
       - {from: character, to: interrupted, when: 无法确认目标或选中结果}
-      - {from: ready, to: bot-installed, when: 原生状态确认入图}
-      - {from: bot-installed, to: opened, when: 未启用机器人}
-      - {from: bot-installed, to: bot-start, when: 已启用机器人}
+      - {from: ready, to: bot-start, when: 原生状态确认入图}
       - {from: bot-start, to: opened, when: 主控在运行或已确认维护交接}
       - {from: bot-start, to: bot-unavailable, when: 脚本不可用或未确认受理}
       - {from: ready, to: refused, when: 入图后角色或频道不匹配}

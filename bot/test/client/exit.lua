@@ -1,5 +1,6 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local c = Client.new()
+c:manage("party", "chat", "travel")
 c:allow("move", "whisper")
 c.world.map_id = 103000890
 c.character.x, c.character.y = -671, 153

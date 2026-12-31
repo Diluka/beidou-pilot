@@ -23,6 +23,7 @@ end
 -- 红蓝同缺时先救命；等量优先奖励药，缺口更大时选足量药。只少药不算已恢复。
 for _, full in ipairs({ 400, 900 }) do
     local c = Client.new()
+    c:manage("potions")
     supply(c)
     stock(c, 2000002, 2000006, 2000016, 2000018, 2000005)
     local actor = c.character
@@ -55,8 +56,7 @@ end
 -- 万能药需要实际可治疾病；全部解除且用量落实才确认。增益药不降级覆盖未决的强药。
 do
     local c = Client.new()
-    local config = c:read("config.conf") .. "manage_buffs=0\n"
-    c:write("config.conf", config .. "manage_buff_items=0\n")
+    c:manage("potions")
     stock(c, 2050004, 2002002, 2002003, 2022179)
     local actor = c.character
     actor.buffs_status = "ok"
@@ -74,7 +74,7 @@ do
     actor.buffs = {}
     c:advance(500)
     assert(c:read("events.jsonl"):find('"status":"confirmed"'))
-    c:write("config.conf", config .. "manage_potions=0\n")
+    c:manage("buff_items")
     local high = c:expect("use_item", 2)
     assert(high.item_id == 2002003)
     c:dispatch(high)
@@ -91,6 +91,7 @@ end
 -- 同号蓝药和魔法盾的拒绝冷却不能串用；技能未确认时低血仍能抢先吃药。
 do
     local c = Client.new()
+    c:manage("potions", "buffs")
     mage(c)
     supply(c)
     stock(c, 2001002, 2000002)
@@ -115,7 +116,7 @@ do
     local red = c:expect("use_item", 2, 500)
     assert(red.item_id == 2000002 and c:read("events.jsonl"):find("hp_preempted"))
     c:dispatch(red)
-    c:write("config.conf", c:read("config.conf") .. "manage_potions=0\n")
+    c:manage("buffs")
     actor.hp, c.inventory.items[2].quantity = 300, 2
     c:advance(1000)
     assert(c:count("use_item") == 2 and c:read("state.json"):find('"status":"confirmed"'))
@@ -124,6 +125,7 @@ end
 -- 疾风步未确认不能立即补放；冷却结束后可以再试，确认后仍需遵守冷却。
 do
     local c = Client.new()
+    c:manage("buffs")
     c.character.skills = { ["1002"] = { level = 3 } }
     c.character.buffs_status, c.character.buffs = "ok", {}
     c:write("agent-condition.tsv", "1\t1\n1002\t3\tmpCon=10\ttime=12\tcooltime=60\tspeed=20\n")

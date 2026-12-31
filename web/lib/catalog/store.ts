@@ -1,22 +1,22 @@
-import { existsSync, lstatSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { WorkbenchEnvironment } from "../contracts.ts";
 import { repositoryRoot } from "../processes.ts";
+import type { Binding } from "../workbench-config.ts";
 import type { CatalogRow } from "./types.ts";
 
 export interface StoredEntry {
-  binding: { file: string; version: string; characterId: number; world: number; stamp: number } | null;
+  binding: Binding | null;
   run: string | null;
   checkedAt?: number;
   row: CatalogRow;
 }
 
-// An archive, replacement or rebind can happen between inventory passes. Compare
-// metadata only; the query path never reads credentials, notes or live client files.
-export function bindingVersion(file: string) {
-  const stat = lstatSync(/* turbopackIgnore: true */ file, { throwIfNoEntry: false });
-  return stat?.isFile() ? `${stat.ino}:${stat.mtimeMs}` : undefined;
+// Replacing config.yml can be just a management edit. Only a new directory
+// (archive and recreate) or another character changes the profile identity.
+export function sameBinding(a: Binding | null | undefined, b: Binding | null | undefined) {
+  return !!a && !!b && a.directory === b.directory && a.identity === b.identity && a.characterId === b.characterId;
 }
 
 function catalogPath(environment: WorkbenchEnvironment) {

@@ -57,9 +57,8 @@ export function testRepository(t: TestContext) {
     const runtime = join(directory, "runtime/default");
     const state = join(runtime, runId, "state");
     mkdirSync(state, { recursive: true });
-    const account = { character_id: 7, world: 0 };
-    writeFileSync(join(directory, "account.json"), JSON.stringify(account));
-    writeFileSync(join(runtime, "host.json"), JSON.stringify({ ...account, run_id: runId, container_id: containerId, image }));
+    writeFileSync(join(directory, "config.yml"), "account: {username: fixture, character_id: 7}\n", { mode: 0o600 });
+    writeFileSync(join(runtime, "host.json"), JSON.stringify({ character_id: 7, world: 0, run_id: runId, container_id: containerId, image }));
     const requests: Request[] = [];
     const server = createServer({ allowHalfOpen: true }, socket => {
       socket.setTimeout(5000, () => socket.destroy());

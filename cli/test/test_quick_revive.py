@@ -12,8 +12,6 @@ class QuickReviveTests(unittest.TestCase):
     def test_disabled_revive_neither_falls_back_nor_queues(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             backend = MagicMock(root=Path(directory))
-            (backend.root / "bot").mkdir()
-            (backend.root / "bot/config.conf").write_text("manage_revive=0\n", encoding="utf-8")
             with (
                 patch("beidou_pilot.control.control", return_value=nullcontext()),
                 patch("beidou_pilot.quick_revive.quick_observe", return_value=({"scripts": []}, {"hp": 0})),
@@ -32,6 +30,7 @@ class QuickReviveTests(unittest.TestCase):
             backend = MagicMock(root=role / "runtime/default/current-run")
             queue = role / "bot/queue"
             (queue / "done").mkdir(parents=True)
+            (queue.parent / "management.state").write_text("manage_revive=1\n")
             state = {"scripts": [{"id": "other", "status": "running", "modules": []}]}
 
             def publish(root, kind, request_id, _created, session_id, character_id):
@@ -71,11 +70,12 @@ class QuickReviveTests(unittest.TestCase):
                 fallback.assert_not_called()
 
     def test_idle_client_uses_native_revive(self) -> None:
-        backend = MagicMock(root=Path("not-used"))
+        backend = MagicMock(root=Path(self.enterContext(tempfile.TemporaryDirectory())))
+        (backend.root / "bot").mkdir()
+        (backend.root / "bot/management.state").write_text("manage_revive=1\n")
         state = {"instance_id": "instance-1", "run_id": "dev-run", "scripts": []}
         with (
             patch("beidou_pilot.control.control", return_value=nullcontext()),
-            patch("beidou_pilot.quick_revive.bot_mailbox"),
             patch("beidou_pilot.quick_revive.quick_observe", return_value=(state, {"id": 22, "hp": 0})),
             patch("beidou_pilot.quick_revive.publish_quick_command") as publish,
             patch("beidou_pilot.quick_revive.revive", return_value={"status": "revived"}) as fallback,

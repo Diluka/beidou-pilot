@@ -129,7 +129,7 @@ flows:
       - {id: equipment, kind: outcome, name: 复核普通装备, summary: 发现升级时等待安全换装机会。, concept: agent-care.equipment}
       - {id: pet, kind: outcome, name: 开启宠物管理后核对出战, summary: 已有只激活，确认无宠才考虑首购；不明则报告未完成。, concept: agent-care.pet}
       - {id: medicine, kind: outcome, name: 常驻核药与喂食, summary: 有宠时按实况检查，允许补货时缺药与其他物资一并采购。, concept: agent-care.medicine}
-      - {id: manuals, kind: outcome, name: 闲时检查指导书和消耗栏, summary: 默认按需兑换和扩格，扩格仍须允许点券消费。, concept: agent-care.manuals}
+      - {id: manuals, kind: outcome, name: 闲时检查指导书和消耗栏, summary: 仅授权后按需兑换和扩格，扩格还须允许点券消费。, concept: agent-care.manuals}
       - {id: supply, kind: outcome, name: 监测库存和背包余量, summary: 只为允许的补货或清包需求出发，到店后逐项核对权限。, concept: agent-care.supply}
     transitions:
       - {from: login, to: pet}
@@ -312,7 +312,7 @@ flows:
         summary: 先按角色保留需求选出能腾格的整槽，再核对出售、补货与购装权限。已发交易先核实，不重放。
         notes: |
           主力及宠物用药、指导书奖励药、增益储备、珍稀卷轴、点装、任务品、未知资料优先保护。普通强化卷、多余恢复药、指定召唤包和重复椅子按整槽处理。保护数量按同号全包重算，不拆堆凑额度。
-          更换镜像不清空历史凭证。默认每轮策略清包最多 2000 件、收入最多 100000 金币，显式额度优先。新拾取的淘汰件到店复核资料。已转职冒险家明确不适用的普通装核对实际职业与目标指纹；同类淘汰还须核对身上同槽实例。只在现有行程内按预算和金币保留额买至多一件明确升级，另已开启换装才安排穿戴。
+          更换镜像不清空历史凭证。清包与购装策略由程序管理，保留已有交易限制。新拾取的淘汰件到店复核资料。已转职冒险家明确不适用的普通装核对实际职业与目标指纹；同类淘汰还须核对身上同槽实例。只在现有行程内按预算和金币保留额买至多一件明确升级，另已开启换装才安排穿戴。
       - id: trade
         kind: decision
         name: 买卖或原槽充值确认成交了吗？

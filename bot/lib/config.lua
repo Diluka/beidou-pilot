@@ -1,6 +1,4 @@
--- 配置读取集中层（T5-B）：把 config.conf 等多份行式 key=value 配置的读取与解析
--- 收口到一处，调用点只保留各自的缓存时机与开关判定。
---
+-- 只消费工作台生成的托管投影，不读取账号或用户配置。
 -- 主控每拍固定一次配置快照；独立执行会话没有快照时直接读取。
 local M = {}
 
@@ -21,12 +19,10 @@ function M.read(path)
     return values
 end
 
--- 读取 <root>/config.conf；root 缺省为 /work/bot。
 local current_root, current, revision
 function M.read_values(root)
     if current and current_root == (root or DEFAULT_ROOT) then return current end
-    local values, errno = M.read((root or DEFAULT_ROOT) .. "/config.conf")
-    if errno and errno ~= 2 then error("management_config_unreadable") end
+    local values = M.read((root or DEFAULT_ROOT) .. "/management.state")
     return values
 end
 
@@ -35,23 +31,21 @@ local modules = {
     "ap", "sp", "advance", "revive", "return_trip", "pet", "pet_buy", "cash", "rewards", "travel", "paid_travel",
     "scroll", "party", "coordination", "chat", "quest", "metrics", "map_heat", "buff_items", "manuals", "expand",
 }
-local legacy = {
-    ap = "resident_ap_enabled", sp = "resident_sp_enabled", rewards = "resident_rewards_enabled",
-    equip = "resident_equipment_enabled", sell_equipment = "resident_equipment_enabled",
-    potions = "resident_condition_enabled", buffs = "resident_condition_enabled", revive = "resident_condition_enabled",
-    buff_items = "resident_condition_enabled",
-    metrics = "metrics_enabled", map_heat = "map_heat_enabled", refuge = "idle_refuge_delay",
-}
 
 local function enabled(values, key)
-    local raw = values["manage_" .. key]
-    if raw ~= nil then return raw == "1" end
-    if key == "coordination" then return not values.coordination or values.coordination == "auto" end
-    return tonumber(values[legacy[key]]) ~= 0
+    return values["manage_" .. key] == "1"
 end
 
 function M.enabled(root, key)
     return enabled(M.read_values(root) or {}, key)
+end
+
+function M.any_enabled(root)
+    local values = M.read_values(root) or {}
+    for _, key in ipairs(modules) do
+        if enabled(values, key) then return true end
+    end
+    return false
 end
 
 -- 回报当拍实际组合和保存批次。手改配置也能核对，旧心跳不会确认下一次相同的组合。
@@ -68,11 +62,10 @@ local function fingerprint(values)
     return table.concat(names, ",") .. ":" .. target .. suffix
 end
 
-function M.refresh(root, legacy_purchase_off)
+function M.refresh(root)
     current_root = root or DEFAULT_ROOT
     current = nil
     current = M.read_values(current_root) or {}
-    if legacy_purchase_off and not current.manage_buy_equipment then current.manage_buy_equipment = "0" end
     revision = fingerprint(current)
     return revision
 end

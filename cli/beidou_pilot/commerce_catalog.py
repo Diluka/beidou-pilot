@@ -1,9 +1,10 @@
-"""投影普通商店收购、角色配置和原版物品事实。是否换装、买卖由 Lua 决定。"""
+"""投影普通商店收购、交易保护和原版物品事实。是否换装、买卖由 Lua 决定。"""
 
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import re
+import stat
 from typing import cast
 
 from tools.shop_selection import Shop
@@ -53,7 +54,6 @@ class Commerce:
     max_proceeds: int = 100_000
     item_ids: frozenset[int] = frozenset()
     equipment_max_cost: int = 0
-    legacy_purchase_off: bool = False
     equipment_mesos_reserve: int = 0
     equipment: dict[tuple[int, int], set[int]] = field(default_factory=dict)
     reserved: set[str] = field(default_factory=set)
@@ -93,82 +93,63 @@ def _legacy(bot: Path, commerce: Commerce) -> None:
             break
 
 
-def _settings(bot: Path, shops: list[Shop]) -> Commerce:
+def _trade_guard(bot: Path, shops: list[Shop]) -> Commerce:
+    # 迁移只留下收窄的清包范围和已生效的购装额度、商店商品。缺字段不能回落到宽松默认值。
+    path = bot / "trade-guard.state"
     try:
-        raw = json.loads((bot / "supply_host.json").read_text(encoding="utf-8"))
+        mode = path.lstat().st_mode
     except FileNotFoundError:
         return Commerce()
-    if not isinstance(raw, dict) or raw.keys() - {
-        "max_count",
-        "max_cost",
-        "safe_towns",
-        "cleanup",
-        "equipment_enabled",
-        "equipment_max_cost",
-        "equipment_mesos_reserve",
-        "equipment_shops",
-    }:
-        raise ValueError("无法识别补给策略")
-    cleanup = raw.get("cleanup", {})
-    if not isinstance(cleanup, dict) or cleanup.keys() - {"item_ids", "max_count", "max_proceeds"}:
-        raise ValueError("无法识别清包策略")
-    ids = cleanup.get("item_ids", [])
-    enabled = raw.get("equipment_enabled", True)
-    grants = raw.get("equipment_shops", [])
+    if not stat.S_ISREG(mode):
+        raise ValueError("交易保护状态不是普通文件")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    fields = {"version", "sale_count", "sale_mesos", "sale_ids", "buy_mesos", "keep_mesos", "offers"}
+    if not isinstance(raw, dict) or raw.keys() != fields:
+        raise ValueError("交易保护状态不完整")
+    for key, minimum, maximum in (
+        ("version", 1, 1),
+        ("sale_count", 1, Commerce.max_count),
+        ("sale_mesos", 1, Commerce.max_proceeds),
+        ("buy_mesos", 0, 0x7FFFFFFFFFFFFFFF),
+        ("keep_mesos", 0, 0x7FFFFFFFFFFFFFFF),
+    ):
+        if type(raw[key]) is not int or not minimum <= raw[key] <= maximum:
+            raise ValueError("交易保护版本或额度无效")
+    ids, offers = raw["sale_ids"], raw["offers"]
     if (
         not isinstance(ids, list)
-        or any(type(i) is not int or i // 1_000_000 not in (1, 2, 3, 4) for i in ids)
-        or type(enabled) is not bool
-        or not isinstance(grants, list)
-        or (raw.get("equipment_enabled") is True and not grants)
+        or any(type(i) is not int or not 1_000_000 <= i < 5_000_000 for i in ids)
+        or not isinstance(offers, list)
+        or bool(offers) != bool(raw["buy_mesos"])
+        or (not offers and raw["keep_mesos"])
     ):
         raise ValueError("清包或购装范围无效")
     commerce = Commerce(
-        max_count=cleanup.get("max_count", Commerce.max_count),
-        max_proceeds=cleanup.get("max_proceeds", Commerce.max_proceeds),
+        max_count=raw["sale_count"],
+        max_proceeds=raw["sale_mesos"],
         item_ids=frozenset(ids),
-        equipment_max_cost=raw.get("equipment_max_cost", 0),
-        legacy_purchase_off=not enabled,
-        equipment_mesos_reserve=raw.get("equipment_mesos_reserve", 0),
+        equipment_max_cost=raw["buy_mesos"],
+        equipment_mesos_reserve=raw["keep_mesos"],
     )
-    for value, minimum in (
-        (commerce.max_count, 1),
-        (commerce.max_proceeds, 1),
-        (commerce.equipment_max_cost, 0),
-        (commerce.equipment_mesos_reserve, 0),
-        (raw.get("max_cost", 0), 0),
-        (raw.get("max_count", 1), 1),
-    ):
-        if type(value) is not int or not minimum <= value <= 0x7FFFFFFFFFFFFFFF:
-            raise ValueError("清包或购装预算无效")
-    if commerce.max_proceeds > 0xFFFFFFFF:
-        raise ValueError("清包金币上限无效")
     # shops_at 已将同图同 NPC 多入口标为 unknown，调用方只传入可确认的安全普通商店。
     offered = {(shop.map_id, shop.npc_id): shop.items for shop in shops}
-    for grant in grants:
-        if not isinstance(grant, dict) or type(grant.get("map_id")) is not int or type(grant.get("npc_id")) is not int:
-            raise ValueError("装备商店授权无效")
-        key = grant["map_id"], grant["npc_id"]
-        items = grant.get("items")
-        if (
-            not isinstance(items, list)
-            or not items
-            or any(type(i) is not int or i // 1_000_000 != 1 for i in items)
-            or len(set(items)) != len(items)
-            or not set(items).issubset(offered.get(key) or ())
-        ):
+    for offer in offers:
+        if not isinstance(offer, list) or len(offer) != 3 or any(type(value) is not int for value in offer):
+            raise ValueError("装备商品记录无效")
+        map_id, npc_id, item = offer
+        key = map_id, npc_id
+        if item // 1_000_000 != 1 or item not in (offered.get(key) or ()):
             raise ValueError("授权装备未在唯一普通商店核实")
-        # 目录只投影可交易范围；是否购买由每拍的托管设置决定。
-        commerce.equipment.setdefault(key, set()).update(items)
+        commerce.equipment.setdefault(key, set()).add(item)
     return commerce
 
 
 def settings(backend: Backend, shops: list[Shop]) -> Commerce:
     bot = bot_mailbox(backend).parent
     try:
-        commerce = _settings(bot, shops)
+        commerce = _trade_guard(bot, shops)
     except (OSError, ValueError):
-        commerce = Commerce(blocked="commerce_config_invalid")
+        commerce = Commerce(blocked="trade_guard_invalid")
     try:
         _legacy(bot, commerce)
     except (OSError, ValueError):
@@ -233,7 +214,8 @@ def plain_items(image: ImgDirectory, group: int, allowed: frozenset[int]) -> lis
             continue
         info = _properties(node)
         if any(
-            child.attrib["name"] not in ("icon", "iconRaw") and (child.attrib["name"] not in known or child.tag != "long")
+            child.attrib["name"] not in ("icon", "iconRaw")
+            and (child.attrib["name"] not in known or child.tag != "long")
             for child in node
         ):
             continue
@@ -357,7 +339,7 @@ def project(game_data: Path, commerce: Commerce, accepts: int, rows: list[str], 
         if accepts & 4:
             rows.extend(_etc(game_data, ids, commerce.item_ids))
     header = (
-        commerce.blocked or ("legacy_purchase_off" if commerce.legacy_purchase_off else "ok"),
+        commerce.blocked or "ok",
         commerce.max_count,
         commerce.max_proceeds,
         commerce.equipment_max_cost,

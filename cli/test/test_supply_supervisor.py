@@ -44,7 +44,7 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertIn("BEIDOU_SUPPLY_ROOT=/work/bot/supply", dockerfile)
         self.assertIn('BEIDOU_SUPPLY_ROOT="$BEIDOU_SUPPLY_ROOT"', entrypoint)
         self.assertIn("python3 -m beidou_pilot.supply_supervisor", bootstrap)
-        self.assertIn('kill -0 "$xvfb_pid" "$wm_pid" "$client_service_pid" "$supply_supervisor_pid"', bootstrap)
+        self.assertIn('kill -0 "$supply_supervisor_pid"\n', bootstrap)
 
     def test_native_chat_binds_final_reply_to_the_processing_request(self) -> None:
         repo = Path(__file__).resolve().parents[2]
@@ -189,6 +189,30 @@ class SupplySupervisorContract(unittest.TestCase):
             [["quick", "advance", "--job", "110", "--request-id", session], ["script", "start", "--seconds", "7.0"]],
         )
         self.assertFalse(supervisor.control_lease_path.exists())
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_expired_unbounded_quick_handoff_only_recovers_idle(self):
+        supervisor = self.supervisor()
+        supervisor.now_ms = lambda: 140000
+        for kind, target in (("reward", {"reward": "daily"}), ("advance", {"job": 110})):
+            path, session, _, _, action = self.quick_handoff(kind, **target)
+            del action["deadline_ms"]
+            path.write_text(session + "\n")
+            starts = []
+
+            def run(args, timeout):
+                self.assertEqual(args, ["script", "start"])
+                self.assertNotIn("BEIDOU_REWARD_RESUME", os.environ)
+                self.assertNotIn("BEIDOU_ADVANCE_RESUME", os.environ)
+                starts.append(os.environ["BEIDOU_HANDOFF_IDLE"])
+                return response({"status": "running"})
+
+            supervisor.runner = run
+            self.assertFalse(supervisor.poll_once())
+            self.assertFalse(path.exists())
+            self.assertTrue(supervisor.poll_once())
+            self.assertFalse(supervisor.poll_once())
+            self.assertEqual(starts, ["resident"])
 
     def test_reward_uses_only_a_released_manager_and_one_exact_tier(self):
         path, session, state, controller, action = self.quick_handoff("reward", reward="daily")

@@ -3,6 +3,7 @@ local route = "G\t101000000\nL\t103000000\t101000000\teast\t60,110\t\nend\n"
 
 local function travel(change)
     local c = Client.new()
+    c:manage("travel")
     c.world.instance_id = "mock-client"
     c.terrain.portals = { { index = 3, name = "east", x = 60, y = 110, target_map_id = 101000000, type = 2 } }
     if change then

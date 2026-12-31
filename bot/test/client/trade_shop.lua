@@ -16,8 +16,12 @@ local function run(mode)
     c:write("agent-supply.tsv", catalog)
     local chat = mode == "chat" or mode == "chat_idle"
     if chat or mode == "long_wait" then
-        c:write("config.conf", c:read("config.conf") .. "manage_chat=1\nstop_distance=20\nfollow_distance=40\n")
+        c:manage("restock", "chat", "party")
         c:allow("whisper")
+    elseif mode == "returning" then
+        c:manage("restock", "return_trip", "paid_travel")
+    else
+        c:manage("restock")
     end
     c.world.map_id, c.world.scene_generation = 100, 7
     c.character.job, c.character.mesos, c.character.mesos_checksum_valid = 300, 9000, true

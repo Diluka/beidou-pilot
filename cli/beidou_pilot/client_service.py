@@ -14,6 +14,7 @@ from .backend import Backend, ClientError, JsonObject
 from .bot_management import bot_root
 from .bridge import BridgeClient
 from .chat_facts import inspect_chat
+from .management_sync import ManagementSync
 from .projection import concise
 from .quest_supervisor import QuestSupervisor
 from .quick_mailbox import bound_character, command_receiver
@@ -198,6 +199,7 @@ def main() -> None:
     os.umask(0o077)
     root = Path(os.environ["CLIENT_ROOT"])
     endpoint = root / "state/client.sock"
+    management = ManagementSync(root)
     quests = QuestSupervisor(root)
 
     def poll_quests() -> None:
@@ -219,6 +221,7 @@ def main() -> None:
                 worker.start()
             server.timeout = 0.2
             while all(worker.is_alive() for worker in workers):
+                management.refresh()
                 server.handle_request()
             raise SystemExit("客户端查询服务已异常退出。")
         finally:

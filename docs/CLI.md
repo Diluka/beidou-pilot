@@ -43,7 +43,7 @@ pilot client idle dev/NAME
 ```
 
 - `status` 核对阶段、角色、频道、运行身份及 `status.bot.ready`、`status.bot.canReceive`、`status.bot.reason`、`status.quick` 和 `status.targets`；`snapshot` 核对地图、位置和现场。`party` 查队伍；`quests` 只查已接任务、候选和完整性，不执行普通任务。四种视图取同名 JSON 字段。
-- `open/build/rebuild` 可传 `--ref REF`、`--skip-ci`；`open/rebuild` 另可传 `--reuse-image`。省略 ref 时 `open` 沿用角色配置，`build/rebuild` 默认 `main`。`close` 仅关闭指定客户端。底层行为见[启动、观察与关闭](#启动观察与关闭)。
+- `open/build/rebuild` 可传 `--ref REF`、`--skip-ci`；`open/rebuild` 另可传 `--reuse-image`。省略 ref 时默认 `main`。`close` 仅关闭指定客户端。底层行为见[启动、观察与关闭](#启动观察与关闭)。
 - 两种移动写法等价，选一种即可。`--json` 传单个 [Web 动作对象](../web/lib/contracts.ts)，支持上述生命周期、`bot-start`、`bot`（`kind` 仅限 `follow`、`status`、`kpq`）、`move`、`combat`、`hunt`、`idle`、`supply`、`revive` 和 `party-invite/party-leave/party-disband`。队伍动作带新鲜 `party.sceneGeneration`、`party.partyGeneration` 作为同名字段；邀请另传 `targetId`（同图 `players[].id`）。不传来源、凭据、原始 CLI 或点击指令。
 - 提交后保存 `job.id`，检查 `interrupt`，按编号 `get`；`list` 的 `jobs` 可按角色核对 `source=web/agent/director`、动作及进度。`queued/running` 是 Web 作业排队或运行，`deferred` 表示已投递给机器人但未确认执行，`accepted` 表示主控已受理，这些状态都不证明完成。按 `job.requestId` 对照角色现场，不要重发。`succeeded` 仍要核对游戏事实；`partial/failed/cancelled/unknown/superseded` 分别表示部分完成、失败、取消、未知、被替换。退出 0 表示调用成功，不保证作业成功。
 - `status.bot.canReceive` 表示已核实收件身份，`status.bot.ready` 表示主控已就绪。交接或短暂无图时可投递前往地图、跟随和停止等不依赖本图的指令。`bot` 动作默认有效期 300 秒（副本报名 10 秒）；`ttl=0` 不跨主控，交接或过场时请指定正数。
@@ -52,38 +52,27 @@ pilot client idle dev/NAME
 
 ## 工作目录配置
 
-角色目录在主检出的 `private/workbenches/{live,dev}/NAME/`。`account.json`、可选 `workbench.json`、`scripts/` 和运行数据归该角色。常驻角色在 `PLAN.md` 接续养成；开发角色在 `STATE.md` 保留用途、夹具来源及交接备注，不必抄录档案可采集的字段。
+角色目录在主检出的 `private/workbenches/{live,dev}/NAME/`。`config.yml`（`0600`）、`scripts/` 和运行数据归该角色。常驻角色在 `PLAN.md` 接续养成；开发角色在 `STATE.md` 保留用途、夹具来源及交接备注，不必抄录档案可采集的字段。
 
 共享资源在主检出的 `private/workbenches/config/resources.json`，常驻与开发目标分别在同目录的 `live.server.json` 和 `dev.server.json`。分区决定目标，角色配置不能覆盖；目标缺失或不匹配时不改连另一服。部署步骤、开发服环境文件及公开示例见[工作台指南](../workbenches/README.md)。
 
-`workbench.json` 可省略，默认使用 main 和90秒入图等待。目录的最小 [配置示例](../workbenches/examples/workbench.example.json) 为：
-
-```json
-{"ref":"main"}
-```
-
-| 设置 | 默认及用途 |
-| --- | --- |
-| `ref` | `main`；开发验收可明确指定已提交版本 |
-| `timeout` | `90`；5至180的数值，仅限制入图等待 |
-| `bridge_artifact` | 可选的匹配 GUI 桥工件目录；相对路径按工作目录解析，省略时经 `gh` 获取相应提交成功 CI 的工件 |
-| `cache_dir` | 可选；须位于所属角色目录内的宿主绝对路径，默认 `<workbench>/cache`，读写挂载到容器内固定 `/cache`（客户端进程 `BEIDOU_CACHE_DIR=/cache`），保存版本化原生世界地图缓存 |
+从任一工作树调用都使用主检出的角色目录。宿主、Web 与本地工具用 Python 3.10+ 和 PyYAML 6 读取同一份角色配置，仅包含账号、可选职业目标和托管列表。旧工作台先停机，按[工作台指南](../workbenches/README.md)预览并执行迁移；运行时不回读旧配置。入图等待为 90 秒。
 
 需要下载桥工件时，`gh` 使用现有认证；受控服务可设置 `GH_TOKEN_FILE` 指向只读令牌文件，启动器只在实际下载前读取并导出给 `gh`。
 
 开发调试或复现选 `dev/NAME`。用 `server dev status` 核对开发服，需要时显式 `server dev up`。通过 `server dev cli` 使用该服实际提供的命令准备账号、角色和场景条件，再从目标客户端核对。`server dev stop` 保留数据，不重置开发服；常驻服不提供此管理入口，不能用于准备开发样本。
 
-启动设置仅在新建时读取。一个目录对应一个账号角色和容器，宿主实例名固定为 `default`；原生 `instance_id/run_id` 核验继续保留。已有容器的 `status/script/close` 依赖目录下的运行登记和实际容器，新建配置修改后新实例再按新版本构建。
+一个目录对应一个账号角色和容器，宿主实例名固定为 `default`；原生 `instance_id/run_id` 核验继续保留。已有容器的 `status/script/close` 依赖目录下的运行登记和实际容器，修改账号不会改变当前运行快照。
 
 ## 版本、挂载与输出
 
-客户端镜像按 `workbench.json.ref`（默认 `main`）的已提交 SHA 及固定子模块构建或复用；GUI 运行时装配使用当前宿主启动器配套的 Compose。`build/open --ref REF` 可为本次准备或新建临时覆盖配置，`rebuild --ref REF` 省略时明确使用 `main`；默认用 `git rev-parse --verify --end-of-options` 解析本地 ref，不自动 fetch，也不写回私密配置。已有实例继续运行启动时的 CLI、内置 Lua 和原生组件，实际版本查 `status` 的 `source_revision/image/run_id`。
+客户端镜像按本次 `--ref REF`（默认 `main`）的已提交 SHA 及固定子模块构建或复用；GUI 运行时装配使用当前宿主启动器配套的 Compose。`build`、`open` 与 `rebuild` 不保存版本选择；默认用 `git rev-parse --verify --end-of-options` 解析本地 ref，不自动 fetch，也不写回私密配置。已有实例继续运行启动时的 CLI、内置 Lua 和原生组件，实际版本查 `status` 的 `source_revision/image/run_id`。`build` 可以构建历史提交，但 `open`、`login` 和 `rebuild` 启动实例前要求镜像带有 `beidou.workbench.config=1` 标签，复用镜像也一样。
 
 `open` 和 `rebuild` 可附加 `--reuse-image`，例如 `workbenches/workbench dev/NAME rebuild --ref BRANCH --reuse-image`。工作台用当前容器或上次运行记录的源码提交查找本地标签 `local/beidou-pilot-beidou:<提交>`。找到时直接使用该标签当前指向的镜像，即使重新构建后镜像 ID 已变化，也无需解析所选 ref 或准备桥工件。找不到标签时按原流程使用 ref。`rebuild` 在 `data.source_revision` 报告实际提交；直接复用时 `preparation.client_image.source` 为 `workbench`。
 
-没有目标镜像、显式桥工件或有效的目标提交桥缓存时，`build`、创建实例的 `open` 和 `rebuild` 默认查询并限时等待该提交的 Windows 桥 CI。工作台在等待、下载和重试时向标准错误输出进展；CI 终止未成功、查询失败、超过等待上限或无法下载和校验工件时，报告具体错误，镜像准备失败不会关闭运行中的旧实例。
+没有目标镜像或有效的目标提交桥缓存时，`build`、创建实例的 `open` 和 `rebuild` 默认查询并限时等待该提交的 Windows 桥 CI。工作台在等待、下载和重试时向标准错误输出进展；CI 终止未成功、查询失败、超过等待上限或无法下载和校验工件时，报告具体错误，镜像准备失败不会关闭运行中的旧实例。
 
-`build`、`open` 和 `rebuild` 可附加 `--skip-ci`，例如 `workbenches/workbench dev/NAME build --ref BRANCH --skip-ci`。本次不查询或下载 CI 工件：优先复用目标镜像，否则核对配置的 `bridge_artifact` 或寻找兼容的本地桥缓存。复用桥工件须核对清单、DLL 的 SHA-256 及来源提交与目标提交的原生构建输入；缺少兼容工件时明确失败。此选项不写入工作台配置，也不在 Linux 宿主重新编译 Windows 桥。
+`build`、`open` 和 `rebuild` 可附加 `--skip-ci`，例如 `workbenches/workbench dev/NAME build --ref BRANCH --skip-ci`。本次不查询或下载 CI 工件：优先复用目标镜像，否则在 `tmp/client-images/bridges/` 寻找通过兼容性核验的本地桥缓存。复用桥工件须核对清单、DLL 的 SHA-256 及来源提交与目标提交的原生构建输入；缺少兼容工件时明确失败。此选项不写入工作台配置，也不在 Linux 宿主重新编译 Windows 桥。
 
 `build` 保留 `data.image/source_revision/backend`，并在 `data.preparation` 中报告实际执行的准备阶段：
 
@@ -97,7 +86,7 @@ pilot client idle dev/NAME
 
 `data.current_instance` 在暂无所属容器时为 `null`，存在时报告实际容器、镜像、运行身份及 `matches_prepared_image`。`native_inputs_match` 按原生源码输入比较，文档变更导致镜像 ID 不同时也能判断原生输入是否相同；本地缺少来源树时为 `null`。这个比较只覆盖原生输入，CLI、策略与整个镜像的差异另行核对。`build` 只准备产物；`rebuild` 在旧实例继续运行时先完成相同准备，成功后取得生命周期锁并正常关闭、归档、删除旧容器，再以已解析提交创建新实例。准备失败不会关闭旧实例，启动失败则明确保留已准备镜像而不会自动重放或回滚。
 
-整个工作目录以一个读写挂载进入容器 `/work`。宿主保存 `runtime/default/host.json`，本次 `CLIENT_ROOT=/work/runtime/default/RUN_ID`；桥、锁、日志和自动生成的账号/服务器快照按此隔离。Wine 前缀的宿主数据固定为角色目录 `runtime/default/prefix`，并在容器内覆盖到本次 `$CLIENT_ROOT/runtime/prefix`，由同一角色的 `default` 实例跨运行复用，不与其他角色共享。资源 `/client` 和 `/data` 保持各自现有只读格式和来源。用户脚本直接使用 `/work/scripts`。`cache_dir`（默认 `<workbench>/cache`）在创建新实例时创建并解析，不可用时启动失败（`cache_dir_unavailable`）；该目录读写挂到容器 `/cache`，客户端进程以 `BEIDOU_CACHE_DIR=/cache` 写入版本化世界地图缓存。
+整个工作目录以一个读写挂载进入容器 `/work`。宿主保存 `runtime/default/host.json`，本次 `CLIENT_ROOT=/work/runtime/default/RUN_ID`；桥、锁、日志和自动生成的账号/服务器快照按此隔离。Wine 前缀的宿主数据固定为角色目录 `runtime/default/prefix`，并在容器内覆盖到本次 `$CLIENT_ROOT/runtime/prefix`，由同一角色的 `default` 实例跨运行复用，不与其他角色共享。资源 `/client` 和 `/data` 保持各自现有只读格式和来源。用户脚本直接使用 `/work/scripts`。角色目录下的 `cache/`在创建新实例时创建并解析，不可用时启动失败（`cache_dir_unavailable`）；该目录读写挂到容器 `/cache`，客户端进程以 `BEIDOU_CACHE_DIR=/cache` 写入版本化世界地图缓存。
 
 普通结果为 JSON 信封，含 `ok/command/data`；客户端结果还含 `backend/instance`。失败含 `error.code/message/details`，已识别失败退出码2、中断130。`list` 和 `notes` 输出文本，`watch/events watch` 输出 JSONL，`resources-check` 输出原生资源检查 JSON；`server dev` 的输出来自 Compose 或服务端 CLI。
 
@@ -125,11 +114,13 @@ workbenches/workbench dev/NAME close
 
 `open` 新建和 `rebuild` 最多自动换一次实例：首次选角已派发，直到超时持续停在原角色页，未观察到请求或切场，工作台再次确认角色、运行、窗口和开始按钮仍一致，才正常关闭并确认退出，再以同一版本启动。每次启动独立计时；恢复时标准错误输出 `character_login_recovery` 和原运行编号，原诊断保留。复用已有客户端、人工远控操作、回执丢失、无法确认或第二次失败都保留现场，不循环重启。
 
-用 `Web 控制台的托管设置` 准备 Bot 邮箱，或通过 `Web 控制台的托管设置` 一并保存[托管设置](../bot/README.md#按角色设置托管)。新工作台默认开启全部托管项，包括 `manuals` 兑换指导书和 `expand` 点券扩格；只在开启 SP 分配或转职时要求指定唯一的[四转目标](../bot/README.md#职业模块)，例如 `target_job=112`。`Web 控制台的托管设置` 读取配置，不启动客户端。
+入图后 Agent 主控常驻，邮箱和状态目录自动准备。新角色默认不授权任何模块。通过 Web 保存[托管设置](../bot/README.md#按角色设置托管)，只有 `bot.management` 列出的模块才开启；启用 `sp` 或 `advance` 必须指定唯一的[四转目标](../bot/README.md#职业模块) `bot.target_job`。保存不启动客户端。
 
-启用邮箱后，只有 `open` 确认角色入图时才自动启动镜像中的公共 Bot（包括重建时的 `open`）。工作台的 `open` 回执在 `data.bot` 返回主控 `script_id`。启动和换场景阶段遇到暂态原生观察错误时，只在 `open` 的期限内继续观察，不重发登录输入。已有 `bot/queue/done` 与 `bot/queue/rejected` 的角色保持启用；单独存在工作台脚本不会启用。已活动的公共 Bot 会话沿用。若启动即需转职，`handoff=advance` 表示已交接给快捷服务，续启后按新会话查询。维护或领奖交接后也应按当前会话核验。同一运行若自动启动未确认，返回 `bot_autostart_failed`，保留已入图客户端，不自动重发；修正职业配置并确认没有未决启动后可[手动启动主控](#主控移动与狩猎)。公共入口缺失时原因是 `image_bot_package_missing`，不回退到角色副本。查询和轮询不启动脚本。
+`open`（含重建后的入图）确认角色就绪后启动或复用镜像中的主控，在 `data.bot` 返回 `script_id`。暂态观察错误只在期限内继续观察，不重发登录输入。若 `handoff=advance`，已交接给快捷服务；和维护、领奖交接一样，续启后按新会话核验。启动未确认时保留已入图客户端，先查 `script status` 和镜像版本；公共入口缺失时不回退到角色副本。确认没有未决启动后可[手动启动主控](#主控移动与狩猎)。查询和轮询不启动脚本。
 
-客户端使用权限为 `0600` 的 `account.json`：必填 `username`，省略 `password` 时由宿主在运行快照补入默认值；已有角色的 `open` 还要求真实 `character_id`（正 int32）。`world/channel` 可选、为0基索引，默认各为0。GUI 仅支持世界0、第1至20频道，并按CID选角。密码只从账号文件读取。
+无限期主控异常结束或被人工取消后，监督进程先确认运行、实例和角色未变且仍就绪，所有动作脚本都已终止并放键，也没有交接或控制租约，才恢复待命主控。恢复不重放原命令。不会抢占自备脚本，也不重启限时或自备脚本。只停当前目标用 `pilot client idle dev/NAME`；退出客户端用宿主 `close`。
+
+角色 `config.yml` 中 `account.username` 必填，省略 `account.password` 时由宿主在运行快照补入默认值。已有角色的 `open` 还要求真实 `account.character_id`（正 int32）。工作台按世界 0、第 1 频道登录，快照省略 `world/channel`，两项索引默认为 0。
 
 ### 首次登录与建角
 
@@ -148,9 +139,9 @@ workbenches/workbench dev/NAME character result REQUEST_ID
 
 角色外观等数值须按实际选择填写；`--hair` 是基础发型，`--hair-color` 是独立必填项，不能省略或并入 `--hair`。建角是独立的一次请求，不自动入图。运行中再次 `login` 只观察，不能重新应用启动选项；容器内 `beidou-pilot login [--timeout N]` 不带授权选项时只观察，不接受宿主启动选项。GUI 容器内可显式传 `--gender male|female` 发起首次登录动作，需要同意声明时另加 `--accept-terms`；GUI 动作必须指定性别。GUI 的账号提交、声明接受、性别、世界、频道与建角步骤由原生桥在游戏线程调用原版客户端内部入口完成，Python 只核对实例身份与页面、保持一次性去重并投影结果，不使用桌面键鼠坐标。已有角色账号若服务端仍要求设置性别，安全收紧后不再依据 CID 隐式选择性别；CID 不代表授权选择。`dev` 测试账号由执行会话按验收需要选择性别；`live` 账号须经用户确认。随后关闭所属实例并核对退出，以 `login --gender male|female` 新启动完成选择并核对角色列表，再关闭该实例、核对退出，最后按真实已有 CID `open`。此迁移路径尚未真实游戏实测。`live` 账号若同时需要接受声明，须另有明确授权并添加 `--accept-terms`；`dev` 测试账号直接添加。
 
-`character create` 返回请求与实例身份（GUI 的建角步骤由原生桥调用原版客户端内部动作，结果仍以新鲜角色列表的唯一新增 CID 核验）；`completed` 含真实 CID，`rejected` 为拒绝；`accepted` 或 `unknown` 并非完成，保留身份用 `character result` 查询，不重发。宿主 `character result` 要求原容器仍运行；实例退出或身份变化时未终结结果可能变为 `unknown`，无法保证恢复。容器停止后保留已有结果和身份等证据，人工核验，不保证可通过宿主命令查询。宿主仅在完成且账号文件与运行快照匹配、权限正确、绑定无冲突时写入 CID；`binding` 失败不代表建角失败，应依据结果及实际角色列表人工核对恢复，勿重发。完成绑定后，账号模式进程不支持同进程选角；先以工作台 `close` 并核对所属容器退出，再 `open` 并核对实际入图。GUI 建角同样经原生动作完成：打开建角页、确认类别、姓名核查、外观性别与逐槽外观轮转、最终确认；当前仅支持世界 0、第 1 至 20 频道、空角色列表、职业 `job=1` 与可打印 ASCII 角色名，外观候选须在当前界面实际核验，无法到达时停止。GUI 登录或建角超时、页面不明或原生动作拒绝时保留现场与身份，先观察或查询，不重放。
+`character create` 返回请求与实例身份（GUI 的建角步骤由原生桥调用原版客户端内部动作，结果仍以新鲜角色列表的唯一新增 CID 核验）；`completed` 含真实 CID，`rejected` 为拒绝；`accepted` 或 `unknown` 并非完成，保留身份用 `character result` 查询，不重发。宿主 `character result` 要求原容器仍运行；实例退出或身份变化时未终结结果可能变为 `unknown`，无法保证恢复。容器停止后保留已有结果和身份等证据，人工核验，不保证可通过宿主命令查询。宿主仅在完成且`config.yml` 中的账号与运行快照匹配、权限正确、绑定无冲突时写入 CID；`binding` 失败不代表建角失败，应依据结果及实际角色列表人工核对恢复，勿重发。完成绑定后，账号模式进程不支持同进程选角；先以工作台 `close` 并核对所属容器退出，再 `open` 并核对实际入图。GUI 建角同样经原生动作完成：打开建角页、确认类别、姓名核查、外观性别与逐槽外观轮转、最终确认；当前仅支持世界 0、第 1 至 20 频道、空角色列表、职业 `job=1` 与可打印 ASCII 角色名，外观候选须在当前界面实际核验，无法到达时停止。GUI 登录或建角超时、页面不明或原生动作拒绝时保留现场与身份，先观察或查询，不重放。
 
-启动器把账号与已解析的服务器配置自动保存到 `runtime/default/RUN_ID/account.json`、`server.json`。容器入口读取该快照、生成内部资源映射与 `state/container.json`，再运行原生进程。随后宿主向容器内 `open` 传入这两个快照路径，完成或确认登录；容器 CLI 的 `--server` 核对已有实例的服务器，连接保持原样。日常只维护工作目录根的账号和新建设置，运行快照由启动器管理。
+启动器把账号与已解析的服务器配置自动保存到 `runtime/default/RUN_ID/account.json`、`server.json`。容器入口读取该快照、生成内部资源映射与 `state/container.json`，再运行原生进程。随后宿主向容器内 `open` 传入这两个快照路径，完成或确认登录；容器 CLI 的 `--server` 核对已有实例的服务器，连接保持原样。日常只维护角色根目录的 `config.yml`，运行快照由启动器管理。
 
 已核验目标公告频道 IPv4 为 `127.0.0.0/8` 时，GUI 容器使用该目标内部IP并保留公告端口；其他地址沿用公告。该映射不修改服务端或原资源。
 
@@ -218,7 +209,7 @@ workbenches/workbench dev/NAME world-map route 100000000 100000100
 
 原生侧从客户端只读 `Data/` 的地图 IMG（`Map002/Map`，缺少 `Map002/` 时用 `Map/Map`）门户记录派生模型：只把指向其他地图的跨图门户当作有向边，排除带 script 的门户和外部目标 `999999999`；同地图内同名同目的地的门户合并为一条边，不推断反向边。路线按有向 BFS 搜索，最多 24 段。模型、路线搜索和版本化缓存都由原生实现（[WorldMap.h](../shared/lua-runtime/WorldMap.h)、[WorldMapImage.h](../shared/lua-runtime/WorldMapImage.h)）负责，Lua 侧不解析模型、不做搜索。
 
-缓存路径为 `<cache_dir>/world-map/<logic_version>/<source_fingerprint>.wmap`，当前 `logic_version=2`。首次加载时以地图 IMG 的相对路径、字节数与首尾内容采样哈希计算指纹，不依赖 mtime。版本或指纹变化会使用新路径，运行时不删除旧缓存。客户端资源在运行期间只读，同一游戏线程的后续查询复用已经核实的内存模型（`cache="memory"`），不再为每间商店扫描全部 IMG。更换资源须重启客户端；切换资源根或缓存根会使旧模型失效。缓存不可写时仍可在内存查询；首次载入资料缺失、观察通道或实例身份异常时返回错误，不猜测路线。
+缓存路径为 `/cache/world-map/<logic_version>/<source_fingerprint>.wmap`，当前 `logic_version=2`。首次加载时以地图 IMG 的相对路径、字节数与首尾内容采样哈希计算指纹，不依赖 mtime。版本或指纹变化会使用新路径，运行时不删除旧缓存。客户端资源在运行期间只读，同一游戏线程的后续查询复用已经核实的内存模型（`cache="memory"`），不再为每间商店扫描全部 IMG。更换资源须重启客户端；切换资源根或缓存根会使旧模型失效。缓存不可写时仍可在内存查询；首次载入资料缺失、观察通道或实例身份异常时返回错误，不猜测路线。
 
 `data` 字段：
 
@@ -415,7 +406,7 @@ workbenches/workbench dev/GUI_NAME preview > /tmp/beidou-preview.png
 workbenches/workbench dev/GUI_NAME close
 ```
 
-当前启动器配套的 [GUI Compose](../docker/compose.yaml) 装配角色 `ref` 所选镜像。原客户端只读挂到 `/client`，镜像内的桥位于 `/opt/beidou-pilot/native/ijl15.dll`。容器在 `$CLIENT_ROOT/client` 生成可写运行副本，`Data/` 读取原只读目录，`2ijl15.dll` 图片库仍保留；外部原始文件保持只读。CLI、桌面输入和录制直接使用本容器的桥和显示环境。
+当前启动器配套的 [GUI Compose](../docker/compose.yaml) 装配本次 `--ref REF` 所选镜像。原客户端只读挂到 `/client`，镜像内的桥位于 `/opt/beidou-pilot/native/ijl15.dll`。容器在 `$CLIENT_ROOT/client` 生成可写运行副本，`Data/` 读取原只读目录，`2ijl15.dll` 图片库仍保留；外部原始文件保持只读。CLI、桌面输入和录制直接使用本容器的桥和显示环境。
 
 GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核验目标，服务端公告地址保持原样。Wine prefix 的宿主数据位于角色级 `/work/runtime/default/prefix`，并以独立 bind mount 映射到本次 `$CLIENT_ROOT/runtime/prefix`，因此旧提交镜像也能按原路径使用同一角色的持久前缀；运行日志和桥数据仍位于本次 `$CLIENT_ROOT/runtime/`，均需允许 `1000:1000` 读写。旧版运行布局会在所属客户端正常 `close`、下一次启动或 `workbenches/cleanup-runtime --apply` 时迁移最后一次登记的前缀；角色级稳定前缀是后续保留副本，更早的前缀随历史 `RUN_ID` 目录由清理入口显式回收，活动实例始终保留。硬件路径使用 `/dev/dri/renderD128`、`DISPLAY=:97` 的 `1920x1080x24` Xvfb 和窗口管理器、VirtualGL EGL；Wine 虚拟桌面提供原客户端所需显示模式。GUI 启动诊断日志写入本次运行目录。
 
@@ -602,9 +593,9 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 
 ## 主控、移动与狩猎
 
-已入图时，手动启动或复用主控用 `pilot action submit dev/NAME --json '{"action":"bot-start"}'`，或在 Web「机器人」页点「启动主控」。默认持续运行；限时启动可传数字 `seconds`（0.001～4294967.295 秒），例如 `pilot action submit dev/NAME --json '{"action":"bot-start","seconds":20}'`。按 `job.id` 查作业，再用 `pilot client status dev/NAME` 核对 `status.bot.ready`。需要支持 `bot-start` 的新版客户端镜像；仅更新 Web 不会替换运行中的客户端。
+入图时主控自动常驻。需要显式恢复或复用时，用 `pilot action submit dev/NAME --json '{"action":"bot-start"}'`，或在 Web「机器人」页点「启动主控」。默认持续运行；限时启动可传数字 `seconds`（0.001～4294967.295 秒），例如 `pilot action submit dev/NAME --json '{"action":"bot-start","seconds":20}'`。按 `job.id` 查作业，再用 `pilot client status dev/NAME` 核对 `status.bot.ready`。需要支持 `bot-start` 的新版客户端镜像；仅更新 Web 不会替换运行中的客户端。
 
-仅开启 `sp` 或 `advance` 时要求四转目标 `target_job`。维护交接由内部服务持租约续启，限时主控只续用剩余时间，不另发启动请求。加点或转职交接期间执行体可暂缺。底层主控启动回执中的 `agent_sessions` 按 `scheduler`、`movement`、`combat` 标识执行会话。遇到 `bot_orphan_sessions`，先核对仍在运行的执行体；`input_busy` 表示有其他占用。`bot_sessions_unconfirmed` 表示提交后未能确认全部执行体，先查 `script status`，不要重发启动。若已进入 `handoff=agent|advance|reward`，以交接后的当前会话为准。
+只有启用 `sp` 或 `advance` 时才要求四转目标 `bot.target_job`。维护交接由内部服务持租约续启，限时主控只续用剩余时间，不另发启动请求。加点或转职交接期间执行体可暂缺。底层主控启动回执中的 `agent_sessions` 按 `scheduler`、`movement`、`combat` 标识执行会话。遇到 `bot_orphan_sessions`，先核对仍在运行的执行体；`input_busy` 表示有其他占用。`bot_sessions_unconfirmed` 表示提交后未能确认全部执行体，先查 `script status`，不要重发启动。若已进入 `handoff=agent|advance|reward`，以交接后的当前会话为准。
 
 `pilot client status dev/NAME` 核对当前主控。`status.bot.reason=unknown_script_running` 时，不向未知脚本投递指令或自动取消；先用 `script status` 核对归属，再按授权精确取消。主控异常退出且没有待接替的交接时，`pilot client idle dev/NAME` 的作业仅在本角色 `action_idle=true`、命令空闲或已结束、所有动作会话都已终止并释放控制且 `held_keys=[]` 时确认成功并标记 `job.noActiveManager=true`。旧状态文件不能证明当前待命，条件不全时按错误原因核对现场。
 

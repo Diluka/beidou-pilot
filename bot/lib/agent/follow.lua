@@ -26,14 +26,8 @@ local function phase(context, state, name, reason)
 end
 
 function M.start(context, state, request)
-    local values = config.read_values(context.state.bot_root) or {}
-    local stop = tonumber(values.stop_distance) or defaults.stop_distance
-    local resume = tonumber(values.follow_distance) or defaults.follow_distance
-    if not (stop > 0 and stop < resume and resume < math.huge) then
-        stop, resume = defaults.stop_distance, defaults.follow_distance
-    end
     state.active_request = request
-    state.follow = {stop = stop, resume = resume}
+    state.follow = {}
     state.follow_report = {request_id = request.request_id, target = request.target, target_id = request.target_id}
     phase(context, state, "starting")
 end
@@ -118,7 +112,7 @@ function M.step(context, state, world, status)
         if not leg then
             leg = new_leg(context, state, "follow", world)
             leg.target, leg.target_id = request.target, player.character_id
-            leg.stop_distance, leg.follow_distance = job.stop, job.resume
+            leg.stop_distance, leg.follow_distance = defaults.stop_distance, defaults.follow_distance
         end
         local fact = context.shared.read(protocol.state_topic("movement"))
         local movement = fact and fact.value

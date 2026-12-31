@@ -87,10 +87,12 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
 
     def test_list_and_notes_do_not_mix_roles_with_the_same_name(self):
         for env, role in (("live", self.live), ("dev", self.workbench)):
-            (role / "account.json").write_text("{}")
+            (role / "config.yml").write_text("{}")
             (role / "STATE.md").write_text(env + " sample conditions")
             (role / "PLAN.md").write_text(env + " growth plan")
-        (self.private_root / "dev/not-a-role").mkdir()
+        legacy = self.private_root / "dev/not-a-role"
+        legacy.mkdir()
+        (legacy / "account.json").write_text("{}")
         self.assertEqual({"live/fixture", "dev/fixture"}, set(self.command("list").stdout.splitlines()))
         for env in ("live", "dev"):
             self.assertEqual([env + "/fixture"], self.command("list", env).stdout.splitlines())
@@ -106,7 +108,7 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
 
     def test_status_json_reads_all_client_states_with_one_ps_and_one_inspect(self):
         for role in (self.live, self.workbench):
-            (role / "account.json").write_text("{}")
+            (role / "config.yml").write_text("{}")
         for name, role, running in (
             ("live-client", self.live, False),
             ("dev-client", self.workbench, True),
@@ -142,7 +144,7 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
         self.assertFalse(any(call[0] == "exec" for call in calls), calls)
 
     def test_status_json_streams_inspect_payload_larger_than_single_argument_limit(self):
-        (self.workbench / "account.json").write_text("{}")
+        (self.workbench / "config.yml").write_text("{}")
         self.state["containers"]["large-client"] = {
             "Id": "large-client",
             "State": {"Running": True, "Status": "running"},
@@ -172,7 +174,7 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
         self.assertEqual(1, len([call for call in calls if call[0] == "inspect"]), calls)
 
     def test_status_json_marks_a_mismatched_client_boundary_as_error(self):
-        (self.workbench / "account.json").write_text("{}")
+        (self.workbench / "config.yml").write_text("{}")
         self.state["containers"]["invalid-client"] = {
             "Id": "invalid-client",
             "State": {"Running": True, "Status": "running"},
@@ -203,11 +205,11 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
         self.assertEqual([], self.calls())
 
     def test_role_inputs_cannot_link_to_another_role(self):
-        (self.live / "account.json").write_text("{}")
+        (self.live / "config.yml").write_text("{}")
         (self.live / "scripts").mkdir()
         (self.live / "runtime/default").mkdir(parents=True)
         (self.workbench / "runtime").mkdir()
-        for relative in ("account.json", "scripts", "runtime/default"):
+        for relative in ("config.yml", "scripts", "runtime/default"):
             with self.subTest(relative=relative):
                 target = self.live / relative
                 link = self.workbench / relative
@@ -237,7 +239,7 @@ class WorkbenchEnvironmentContract(WorkbenchFixture):
         (self.config / "dev.server.json").unlink()
         self.assert_error(self.invoke("plan"), "server_config_required")
         (self.workbench / "workbench.json").write_text(json.dumps({"server": self.targets["live"]}))
-        self.assert_error(self.invoke("plan"), "workbench_config_invalid")
+        self.assert_error(self.invoke("plan"), "server_config_required")
         (self.workbench / "workbench.json").unlink()
         (self.workbench / "server.json").write_text(json.dumps(self.targets["live"]))
         self.assert_error(self.invoke("plan"), "workbench_migration_required")

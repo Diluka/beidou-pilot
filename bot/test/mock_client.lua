@@ -59,8 +59,16 @@ function Client.new()
         inbox = {},
         sent = {},
     }, Client)
-    self:write("config.conf", "manage_advance=0\nmanage_ap=0\nmanage_sp=0\nmanage_rewards=0\nmanage_refuge=0\n")
     return self
+end
+
+-- 整体替换托管投影。未指定的模块一律关闭，与允许观测的输入种类分开。
+function Client:manage(...)
+    local lines = {}
+    for i, key in ipairs({ ... }) do
+        lines[i] = "manage_" .. key .. "=1\n"
+    end
+    self:write("management.state", table.concat(lines))
 end
 
 function Client:write(path, text)

@@ -2,6 +2,8 @@
 import json
 import unittest
 
+from beidou_pilot.workbench_config import load
+
 from .test_workbench_build import WorkbenchFixture
 
 
@@ -10,11 +12,19 @@ class WorkbenchLoginContract(WorkbenchFixture):
         root = self.workbench / "runtime/default/run"
         (root / "state").mkdir(parents=True)
         (root / "state/container.json").write_text("{}")
+        self.profile = {"username": "fixture", "password": "fixture-secret"}
+        self.account = self.workbench / "config.yml"
+        self.account.write_text("account: {username: fixture, password: fixture-secret}\nbot: {management: [hunt]}\n")
+        self.account.chmod(0o600)
+        snapshot = root / "account.json"
+        snapshot.write_text(json.dumps(self.profile))
+        snapshot.chmod(0o600)
         state = json.loads(self.state_path.read_text())
         state["container"] = {
             "Id": "client", "Image": "image", "State": {"Running": True},
             "Config": {"User": "1000:1000", "Env": ["CLIENT_ROOT=/work/runtime/default/run"],
                        "Labels": {"beidou.workbench": str(self.workbench),
+                                  "beidou.workbench.config": "1",
                                   "beidou.client.instance": "default", "beidou.client.root": str(root),
                                   "beidou.task": "client-v17-maintained", "beidou.backend": "beidou"}},
             "HostConfig": {"Privileged": False, "NetworkMode": "isolated", "PortBindings": {}},
@@ -37,22 +47,33 @@ class WorkbenchLoginContract(WorkbenchFixture):
         self.assertEqual(1, len(executions))
         self.assertEqual(["beidou-pilot", "--json", *args], executions[0][executions[0].index("beidou-pilot"):])
 
-    def test_running_login_observes_once_and_does_not_replay_options(self):
+    def test_busy_role_blocks_character_actions_before_dispatch(self):
         self.running_client()
-        (self.workbench / "workbench.json").write_text(json.dumps({"timeout": 42}))
-        result = self.invoke("login")
-        self.assertEqual(0, result.returncode, result.stderr)
-        calls = json.loads(self.state_path.read_text())["calls"]
-        executions = [call for call in calls if call[0] == "exec"]
-        self.assertEqual(1, len(executions))
-        self.assertEqual(["beidou-pilot", "--json", "login", "--timeout", "42"], executions[0][executions[0].index("beidou-pilot"):])
-        result = self.invoke("login", "--accept-terms")
-        self.assertEqual("login_options_require_start", json.loads(result.stdout)["error"]["code"])
-        calls = json.loads(self.state_path.read_text())["calls"]
-        self.assertEqual(1, sum(call[0] == "exec" for call in calls))
+        flock = self.directory / "bin/flock"
+        flock.write_text("#!/bin/sh\nexit 1\n")
+        flock.chmod(0o700)
+        for action in ("create", "result"):
+            result = self.invoke("character", action)
+            self.assertEqual(2, result.returncode)
+            self.assertEqual("lifecycle_busy", json.loads(result.stdout)["error"]["code"])
+        self.assertFalse(any(call[0] == "exec" for call in json.loads(self.state_path.read_text())["calls"]))
+
+    def test_only_legacy_config_requires_explicit_migration(self):
+        (self.workbench / "account.json").write_text('{"username":"do-not-print"}')
+        for action in ("open", "login", "rebuild", "character"):
+            with self.subTest(action=action):
+                result = self.invoke(action)
+                self.assertEqual(2, result.returncode)
+                error = json.loads(result.stdout)["error"]
+                self.assertEqual("workbench_migration_required", error["code"])
+                self.assertIn("workbenches/migrate-config dev/fixture", error["message"])
+                self.assertNotIn("do-not-print", result.stdout + result.stderr)
+        self.assertEqual([], json.loads(self.state_path.read_text())["calls"])
 
     def test_running_gui_login_only_observes_and_rejects_replayed_options(self):
         self.running_client()
+        (self.workbench / "workbench.json").write_text('{"timeout":42}')
+        (self.workbench / "account.json").write_text('{"username":"other"}')
         result = self.invoke("login")
         self.assertEqual(0, result.returncode, result.stderr)
         calls = json.loads(self.state_path.read_text())["calls"]
@@ -80,24 +101,20 @@ class WorkbenchLoginContract(WorkbenchFixture):
                           "--server", "/work/runtime/default/run/server.json", "--timeout", "90"],
                          executions[0][executions[0].index("beidou-pilot"):])
 
-    def test_running_open_rejects_unknown_settings_before_exec(self):
+    def test_running_open_rejects_changed_account_before_exec(self):
         self.running_client()
         (self.workbench / "runtime/default/host.json").write_text(json.dumps({"container_id": "client", "image": "image"}))
-        (self.workbench / "workbench.json").write_text(json.dumps({"unsupported_option": True}))
-        result = self.invoke("open")
-        self.assertEqual(2, result.returncode)
-        self.assertEqual("workbench_config_invalid", json.loads(result.stdout)["error"]["code"])
+        self.account.write_text("account: {username: other}")
+        for action in (("open",), ("login",), ("character", "create")):
+            result = self.invoke(*action)
+            self.assertEqual(2, result.returncode)
+            self.assertEqual("account_identity_changed", json.loads(result.stdout)["error"]["code"])
         self.assertNotIn("exec", [call[0] for call in json.loads(self.state_path.read_text())["calls"]])
 
     def test_completed_create_binds_immediately_without_replay(self):
         self.running_client()
         (self.workbench / "runtime/default/host.json").write_text(
             json.dumps({"container_id": "client", "image": "image", "run_id": "run"}))
-        profile = {"username": "fixture", "password": "fixture-secret"}
-        account = self.workbench / "account.json"
-        for path in (account, self.workbench / "runtime/default/run/account.json"):
-            path.write_text(json.dumps(profile))
-            path.chmod(0o600)
         docker = self.directory / "bin/docker"
         docker.write_text(docker.read_text().replace('print("{}")',
             'print(json.dumps({"ok": True, "data": {"status": "completed", "run_id": "run", "instance_id": "native", "request_id": "a" * 32, "character_id": 42}}))'))
@@ -109,7 +126,10 @@ class WorkbenchLoginContract(WorkbenchFixture):
         response = json.loads(result.stdout)
         self.assertTrue(response["binding"]["ok"])
         self.assertEqual(42, response["data"]["character_id"])
-        self.assertEqual({**profile, "character_id": 42}, json.loads(account.read_text()))
+        config = load(self.workbench)
+        self.assertEqual({**self.profile, "character_id": 42}, config.account.fields())
+        self.assertEqual(("hunt",), config.management)
+        self.assertFalse((self.workbench / "account.json").exists())
         self.assertNotIn("fixture-secret", result.stdout + result.stderr)
         calls = json.loads(self.state_path.read_text())["calls"]
         executions = [call for call in calls if call[0] == "exec"]
@@ -120,18 +140,14 @@ class WorkbenchLoginContract(WorkbenchFixture):
         self.running_client()
         record = self.workbench / "runtime/default/host.json"
         record.write_text(json.dumps({"container_id": "client", "image": "image", "run_id": "run"}))
-        account = self.workbench / "account.json"
-        snapshot = self.workbench / "runtime/default/run/account.json"
-        profile = {"username": "fixture", "password": "fixture-secret"}
-        for path in (account, snapshot):
-            path.write_text(json.dumps(profile))
-            path.chmod(0o600)
+        account = self.account
+        original = account.read_bytes()
         docker = self.directory / "bin/docker"
         docker.write_text(docker.read_text().replace('print("{}")', 'print(json.dumps({"ok": True, "data": {"status": "unknown"}}))'))
         args = ["character", "result", "a" * 32]
         unknown = self.invoke(*args)
         self.assertEqual(0, unknown.returncode)
-        self.assertEqual(profile, json.loads(account.read_text()))
+        self.assertEqual(original, account.read_bytes())
         source = docker.read_text().replace('print(json.dumps({"ok": True, "data": {"status": "unknown"}}))',
             'print(json.dumps({"ok": True, "data": {"status": "completed", "run_id": "run", "instance_id": "native", "request_id": "a" * 32, "character_id": 42}}))')
         docker.write_text(source)
@@ -139,16 +155,16 @@ class WorkbenchLoginContract(WorkbenchFixture):
         result = self.invoke(*args)
         self.assertEqual(2, result.returncode)
         self.assertEqual("account_binding_conflict", json.loads(result.stdout)["binding"]["code"])
-        self.assertEqual(profile, json.loads(account.read_text()))
+        self.assertEqual(original, account.read_bytes())
         record.write_text(json.dumps({"container_id": "client", "image": "image", "run_id": "run"}))
         account.chmod(0o644)
         result = self.invoke(*args)
         self.assertEqual(2, result.returncode)
-        self.assertEqual(profile, json.loads(account.read_text()))
+        self.assertEqual(original, account.read_bytes())
         account.chmod(0o600)
         result = self.invoke(*args)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(42, json.loads(account.read_text())["character_id"])
+        self.assertEqual(42, load(self.workbench).account.character_id)
         calls = json.loads(self.state_path.read_text())["calls"]
         execution = [call for call in calls if call[0] == "exec"][-1]
         self.assertEqual(["beidou-pilot", "--json", *args], execution[execution.index("beidou-pilot"):])
@@ -160,12 +176,12 @@ class WorkbenchLoginContract(WorkbenchFixture):
         self.assertTrue(json.loads(result.stdout)["binding"]["ok"])
         self.assertEqual(original, account.read_bytes())
         self.assertEqual(inode, account.stat().st_ino)
-        account.write_text(json.dumps({**profile, "character_id": 43}))
+        account.write_text(json.dumps({"account": {**self.profile, "character_id": 43}}))
         result = self.invoke(*args)
         self.assertEqual(2, result.returncode)
         self.assertEqual("account_binding_conflict", json.loads(result.stdout)["binding"]["code"])
-        self.assertEqual(43, json.loads(account.read_text())["character_id"])
-        account.write_text(json.dumps({**profile, "username": "other", "character_id": 42}))
+        self.assertEqual(43, load(self.workbench).account.character_id)
+        account.write_text(json.dumps({"account": {**self.profile, "username": "other", "character_id": 42}}))
         result = self.invoke(*args)
         self.assertEqual(2, result.returncode)
         self.assertEqual("account_binding_conflict", json.loads(result.stdout)["binding"]["code"])
@@ -185,16 +201,14 @@ class WorkbenchLoginContract(WorkbenchFixture):
 
     def test_character_result_does_not_start_or_bind_a_stopped_client(self):
         self.running_client()
-        account = self.workbench / "account.json"
-        account.write_text(json.dumps({"username": "fixture"}))
-        account.chmod(0o600)
+        original = self.account.read_bytes()
         state = json.loads(self.state_path.read_text())
         state["container"]["State"]["Running"] = False
         self.state_path.write_text(json.dumps(state))
         result = self.invoke("character", "result", "a" * 32)
         self.assertEqual(2, result.returncode)
         self.assertEqual("client_not_running", json.loads(result.stdout)["error"]["code"])
-        self.assertEqual({"username": "fixture"}, json.loads(account.read_text()))
+        self.assertEqual(original, self.account.read_bytes())
         calls = json.loads(self.state_path.read_text())["calls"]
         self.assertFalse(any(call[0] in ("run", "exec") for call in calls))
 

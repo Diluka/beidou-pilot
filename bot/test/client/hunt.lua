@@ -2,6 +2,7 @@ local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 
 local function mage()
     local c = Client.new()
+    c:manage("hunt")
     c.world.facing = "Right"
     c.character.job, c.character.magic_origin_is_caster = 200, true
     c.character.skills = { ["2001005"] = { level = 20, resource = { mpCon = 20, mad = 40, attackCount = 2 } } }
@@ -62,7 +63,6 @@ do
     local c = mage()
     c.character.job, c.character.level = 212, 130
     c.character.skills["2111002"] = { level = 5, resource = { mpCon = 24, mad = 70, mobCount = 6 } }
-    c:write("config.conf", c:read("config.conf") .. "manage_potions=0\nmanage_restock=0\n")
     c.scene.monsters = { mob(1, 80) }
     c:start()
     c:advance(500)
@@ -140,6 +140,7 @@ end
 -- 弩手缺少一支弩箭时，即使有大量弓箭，也不能维持双发攻击。
 do
     local c = Client.new()
+    c:manage("hunt")
     c.world.facing, c.attack_terrain = "Right", true
     c.character.job, c.character.level = 320, 45
     c.character.attack_profile = { family = "crossBow", weapon_id = 1462003, action_set = 4, move_action = 8 }
@@ -149,7 +150,6 @@ do
     }
     c.inventory.equipped = { { slot = -11, item_id = 1462003 } }
     c.inventory.items = { { item_id = 2061000, quantity = 2 }, { item_id = 2060000, quantity = 100 } }
-    c:write("config.conf", c:read("config.conf") .. "manage_restock=0\n")
     c.scene.monsters = { mob(8, 35) }
     c:allow("skill")
     c:start()
@@ -165,6 +165,7 @@ end
 -- 贴身跳镖：移动先起跳，越过近战范围后才允许投掷一次。
 do
     local c = Client.new()
+    c:manage("hunt")
     c.world.facing, c.attack_terrain = "Right", true
     c.character.job, c.character.on_rope = 400, false
     c.character.attack_profile = { family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 8 }

@@ -24,6 +24,16 @@ class SupplyCatalogTest(unittest.TestCase):
         self.path = root / "bot/supply.tsv"
         self.bot = root / "role" / "bot"
         self.bot.mkdir(parents=True)
+        self.guard = self.bot / "trade-guard.state"
+        self.limits = {
+            "version": 1,
+            "sale_count": 2000,
+            "sale_mesos": 100000,
+            "sale_ids": [],
+            "buy_mesos": 0,
+            "keep_mesos": 0,
+            "offers": [],
+        }
         self.source = root / "shops.json"
         self.enterContext(
             patch.dict(
@@ -396,34 +406,32 @@ class SupplyCatalogTest(unittest.TestCase):
                 "plain\t0\t3010063",
             ],
         )
-        (self.bot / "supply_host.json").write_text('{"cleanup":{"item_ids":[3010019]}}')
+        self.guard.write_text(json.dumps(self.limits | {"sale_ids": [3010019]}))
         self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
         self.assertEqual(self.merchandise()[2], ["ok\t2000\t100000\t0\t0\t0\t1\t3010019", "plain\t8\t3010019"])
 
-    def test_cleanup_limits_do_not_override_explicit_caps_or_reuse_purchase_budget(self) -> None:
+    def test_sale_caps_are_independent_of_purchase_budget(self) -> None:
         self.commerce_index()
-        for cleanup, count, proceeds in (
-            ({}, 2000, 100000),
-            ({"max_count": 100}, 100, 100000),
-            ({"max_proceeds": 20}, 2000, 20),
-        ):
-            with self.subTest(cleanup=cleanup):
-                (self.bot / "supply_host.json").write_text(json.dumps({"max_count": 1, "cleanup": cleanup}))
+        for count, proceeds in ((100, 100000), (2000, 20)):
+            with self.subTest(count=count, proceeds=proceeds):
+                self.guard.write_text(json.dumps(self.limits | {"sale_count": count, "sale_mesos": proceeds}))
                 self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
                 _, _, commerce = self.merchandise()
                 header = commerce[0].split("\t")
-                self.assertEqual(header[:3], ["ok", str(count), str(proceeds)])
+                self.assertEqual(header[:5], ["ok", str(count), str(proceeds), "0", "0"])
 
     def test_exact_authorization_inventory_and_single_file_projection(self) -> None:
         self.commerce_index()
-        (self.bot / "supply_host.json").write_text(
+        self.guard.write_text(
             json.dumps(
                 {
-                    "cleanup": {"max_count": 42, "max_proceeds": 4294967295, "item_ids": [4000009, 1322007]},
-                    "equipment_enabled": True,
-                    "equipment_max_cost": 1000,
-                    "equipment_mesos_reserve": 300,
-                    "equipment_shops": [{"map_id": 1, "npc_id": 11, "items": [1322007]}],
+                    "version": 1,
+                    "sale_count": 42,
+                    "sale_mesos": 100000,
+                    "sale_ids": [4000009, 1322007],
+                    "buy_mesos": 1000,
+                    "keep_mesos": 300,
+                    "offers": [[1, 11, 1322007]],
                 }
             )
         )
@@ -452,7 +460,7 @@ class SupplyCatalogTest(unittest.TestCase):
         self.assertEqual(len(shops), 3)
         self.assertIn("1\t11\t21\t0\t0\t1322007", lines)
         self.assertNotIn("1322008", self.path.read_text())
-        self.assertEqual(commerce[0], f"ok\t42\t4294967295\t1000\t300\t0\t{len(commerce) - 1}\t1322007\t4000009")
+        self.assertEqual(commerce[0], f"ok\t42\t100000\t1000\t300\t0\t{len(commerce) - 1}\t1322007\t4000009")
         self.assertIn("etc\t0\t4000009", commerce)
         self.assertNotIn("4000011", self.path.read_text())
         self.assertNotIn("etc\t1\t4101002", lines)
@@ -464,35 +472,39 @@ class SupplyCatalogTest(unittest.TestCase):
             lines,
         )
 
-    def test_purchase_scope_is_available_for_live_management_changes(self) -> None:
+    def test_unreadable_guard_cannot_relax_sale_caps(self) -> None:
         self.commerce_index()
-        policy = {"equipment_shops": [{"map_id": 1, "npc_id": 11, "items": [1322007]}], "equipment_max_cost": 1000}
-        for legacy, status in (({}, "ok"), ({"equipment_enabled": False}, "legacy_purchase_off")):
-            (self.bot / "supply_host.json").write_text(json.dumps(policy | legacy))
-            self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
-            lines = self.path.read_text().splitlines()
-            self.assertIn("1\t11\t21\t0\t0\t1322007", lines)
-            self.assertTrue(any(line.startswith(f"{status}\t2000\t100000\t1000\t") for line in lines))
+        self.guard.symlink_to("missing")
+        self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
+        self.assertTrue(self.merchandise()[2][0].startswith("trade_guard_invalid\t"))
+        self.backend.read.assert_not_called()
 
-    def test_invalid_config_disables_commerce_only(self) -> None:
+    def test_invalid_guard_disables_commerce_only(self) -> None:
         self.commerce_index()
-        for config in (
+        for state in (
             "{",
             "[]",
-            '{"cleanup":{"max_count":false}}',
-            '{"cleanup":{"item_ids":[1]}}',
-            '{"equipment_enabled":true}',
-            '{"equipment_max_cost":-1}',
-            '{"unknown":true}',
-            '{"equipment_enabled":true,"equipment_shops":[{"map_id":1,"npc_id":13,"items":[1322007]}]}',
-            '{"equipment_enabled":true,"equipment_shops":[{"map_id":1,"npc_id":11,"items":[1322007,1322009]}]}',
-            '{"equipment_enabled":true,"equipment_shops":[{"map_id":2,"npc_id":11,"items":[1322007]}]}',
+            json.dumps({k: v for k, v in self.limits.items() if k != "sale_ids"}),
+            {"version": True},
+            {"sale_count": False},
+            {"sale_count": 2001},
+            {"sale_mesos": 100001},
+            {"sale_ids": [1]},
+            {"buy_mesos": -1},
+            {"buy_mesos": 1000},
+            {"offers": [[1, 11, 1322007]]},
+            {"keep_mesos": 10},
+            {"unknown": True},
+            {"buy_mesos": 1000, "offers": [[True, 11, 1322007]]},
+            {"buy_mesos": 1000, "offers": [[1, 13, 1322007]]},
+            {"buy_mesos": 1000, "offers": [[1, 11, 1322007], [1, 11, 1322009]]},
+            {"buy_mesos": 1000, "offers": [[2, 11, 1322007]]},
         ):
-            with self.subTest(config=config):
-                (self.bot / "supply_host.json").write_text(config)
+            with self.subTest(state=state):
+                self.guard.write_text(state if isinstance(state, str) else json.dumps(self.limits | state))
                 self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
                 text = self.path.read_text()
-                self.assertIn("commerce_config_invalid\t", text)
+                self.assertIn("trade_guard_invalid\t", text)
                 self.assertIn("1\t10\t20\t1\t2000001\t23\n", text)
                 self.assertIn("2120000\t200\t0\t0\t0\t0\t0\n", text)
                 self.assertNotIn("1322007", text)

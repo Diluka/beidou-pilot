@@ -1,4 +1,4 @@
-"""以工作台命令参数和原生桥快照验证队伍管理。"""
+"""以客户端服务请求和原生桥快照验证队伍管理。"""
 
 import tempfile
 import unittest
@@ -30,6 +30,8 @@ class QuickPartyTests(unittest.TestCase):
             paths=SimpleNamespace(bridge=self.request.parent),
         )
         self.request.parent.mkdir(parents=True)
+        (self.backend.root / "bot").mkdir()
+        (self.backend.root / "bot/management.state").write_text("manage_party=1\n")
         self.state = {
             "instance_id": "instance",
             "run_id": "run",
@@ -70,7 +72,7 @@ class QuickPartyTests(unittest.TestCase):
         root = self.backend.root / "role/bot"
         root.mkdir(parents=True)
         with patch.dict("os.environ", {"BEIDOU_BOT_ROOT": str(root)}):
-            (root / "config.conf").write_text("manage_party=1\nmanage_party=0\n", encoding="utf-8")
+            (root / "management.state").write_text("manage_party=1\nmanage_party=0\n", encoding="utf-8")
             self.assertEqual(self.command("list")["role"], "leader")
             for action, party in (("invite", NONE), ("leave", MEMBER), ("disband", LEADER)):
                 self.state["character"]["party"] = party
@@ -78,7 +80,7 @@ class QuickPartyTests(unittest.TestCase):
                     self.command(action)
                 self.assertEqual(error.exception.code, "management_disabled")
                 self.assertFalse(self.request.exists())
-            (root / "config.conf").write_text("manage_party=0\nmanage_party=1\n", encoding="utf-8")
+            (root / "management.state").write_text("manage_party=0\nmanage_party=1\n", encoding="utf-8")
             self.reply()
             self.assertEqual(self.command("invite")["status"], "dispatched")
 

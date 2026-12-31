@@ -8,9 +8,9 @@
 namespace BeiDouBridge {
 namespace NativeParty {
 
-// Match bot/lib/config.lua: missing keys default on; the last exact key wins.
+// Match bot/lib/config.lua: only the last exact key can grant permission.
 inline const char* ManagementError(std::istream& config) {
-    bool enabled = true;
+    bool enabled = false;
     for (std::string line; std::getline(config, line);) {
         if (line.rfind("manage_party=", 0) != 0) continue;
         if (line.back() == '\r') line.pop_back();

@@ -42,26 +42,21 @@ function M.new(root, character)
     -- 沿用每个角色的原收据，切换版本或关掉开关也必须先确认已派发的动作。
     local ap_path, sp_path = root .. "/growth-ap.receipt.lua", root .. "/growth-sp.receipt.lua"
     local previous_ap, ap_error = receipt.load(ap_path)
-    if ap_error then return nil, ap_error end
     local previous_sp, sp_error = receipt.load(sp_path)
-    if sp_error then return nil, sp_error end
     local memory = {
         root = root,
         character_id = character.id,
+        receipt_error = ap_error or sp_error,
         ap = {growth_receipt_path = ap_path, ap_guard = {unknown = previous_ap}},
         sp = {growth_receipt_path = sp_path, skill_allocator = {unknown = previous_sp}},
     }
     M.refresh(memory)
-    if memory.route_error then return nil, memory.route_error end
-    if memory.template then
-        local stage, reason = stage_of(memory.template, character)
-        if not stage then return nil, reason end
-    end
     return memory
 end
 
 -- 只看当前职业与等级，不把预计转职当作已经成功，跨多级也只返回紧邻一阶。
 function M.due(memory, character)
+    if memory.receipt_error then return nil, memory.receipt_error end
     if memory.route_error then return nil, memory.route_error end
     if not character or character.id ~= memory.character_id then return nil, "character_changed" end
     if not memory.template then return end

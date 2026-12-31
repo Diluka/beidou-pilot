@@ -5,16 +5,14 @@ local commerce = require("lib.supply.commerce")
 local config = require("lib.config")
 local root = "tmp/bot-test-build/commerce"
 assert(os.execute("mkdir -p tmp/bot-test-build/commerce"))
-local function reset()
-    os.remove(root .. "/config.conf")
-end
+local full = "manage_sell_items=1\nmanage_sell_equipment=1\nmanage_buy_equipment=1\n"
 local function configure(values)
-    local f = assert(io.open(root .. "/config.conf", "wb"))
+    local f = assert(io.open(root .. "/management.state", "wb"))
     assert(f:write(values))
     assert(f:close())
     config.refresh(root)
 end
-reset()
+configure(full)
 local function hat(id, slot, pointer, defense)
     local fp = ("%032x"):format(id)
     return {inventory_type=1.0, slot=slot, item_id=id, quantity=1, info={known=true}, equipment={
@@ -151,17 +149,17 @@ do
         caps[bag]=24
     end
     caps["1"], caps["2"], caps["4"] = 4, 7, 5
-    configure("manage_sell_items=0\nmanage_equip=0\n")
+    configure("manage_sell_equipment=1\n")
     commerce.plan(worker,game,p)
     assert(p.pressure=="1:1:1002008" and #p.sales==1 and p.sales[1].op.kind=="shop_sell_equipment")
-    configure("manage_sell_equipment=0\n")
+    configure("manage_sell_items=1\n")
     assert(not commerce.needs_shop(worker,p))
     commerce.plan(worker,game,p)
     assert(p.pressure=="4:2:4000000,2:4:2044901" and #p.sales==2)
-    configure("manage_sell_items=0\nmanage_sell_equipment=0\n")
+    configure("")
     commerce.plan(worker,game,p)
     assert(not p.pressure and #p.sales==0 and not commerce.needs_shop(worker,p))
-    configure("")
+    configure(full)
     caps["1"], caps["2"] = 24, 24
     caps["4"],items[5].quantity=5,200
     commerce.plan(worker,game,p)
@@ -185,9 +183,9 @@ do
     end
     local op=assert(candidate())
     assert(op.kind=="shop_sell_incompatible" and op.subject_fingerprint==h.equipment.instance_fingerprint)
-    configure("manage_sell_equipment=0\n")
+    configure("manage_sell_items=1\nmanage_buy_equipment=1\n")
     assert(not candidate())
-    configure("")
+    configure(full)
     template.info.cash=1
     assert(not candidate())
     template.info.cash=nil
@@ -235,10 +233,10 @@ items[5]=hat(1002009,1,"dd",3)
 game.inventory.capacities["1"]=2
 commerce.plan(worker,game,p,{sales_done=true})
 assert(p.refresh_gear and p.pressure and #p.sales==0 and commerce.needs_shop(worker,p))
-configure("manage_sell_equipment=0\n")
+configure("manage_sell_items=1\nmanage_buy_equipment=1\n")
 commerce.plan(worker,game,p,{sales_done=true,purchase_attempted=true})
 assert(not p.refresh_gear and not p.pressure and not commerce.needs_shop(worker,p))
-configure("")
+configure(full)
 commerce.plan(worker,game,p,{gear_checked=true,sales_done=true})
 assert(not p.refresh_gear and #p.sales==0)
 items[5],game.inventory.capacities["1"]=previous,24
@@ -256,13 +254,13 @@ live.buy_items[1].body_slots={}
 assert(not commerce.order(worker,shop,true), "静态槽位不能替代当前角色的真实可穿位置")
 live.buy_items[1].body_slots={-1}
 assert(commerce.order(worker,shop,true))
-configure("manage_buy_equipment=0\n")
+configure("manage_sell_items=1\nmanage_sell_equipment=1\n")
 assert(not commerce.order(worker,shop,true))
 commerce.plan(worker,game,p,worker.job)
 assert(not p.can_buy_equipment and commerce.order(worker,shop,false))
-configure("")
+configure(full)
 worker.job.purchase_attempted=true
 commerce.plan(worker,game,p,worker.job)
 assert(not commerce.order(worker,shop,true))
-reset()
+assert(os.remove(root .. "/management.state"))
 print("commerce planning: ok")

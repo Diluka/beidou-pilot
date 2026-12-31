@@ -26,10 +26,13 @@ workbenches/workbench server dev cli call GET /server/v1/online
 workbenches/workbench server dev cli call GET /server/v1/world/list
 ```
 
-注册时从私密文件送入单行 JSON，再用客户端完成首次登录与建角；密码不放到命令行：
+从当前工作树根目录运行，使用 Python 3.10+ 与 PyYAML 6。将 `DEV_ROLE_DIR` 设为**主检出**中 `private/workbenches/dev/NAME` 的绝对目录路径，确认角色 `config.yml` 权限为 `0600`。快照含密码，只能直接通过管道传给注册命令，不单独执行、显示或记录，也不把密码写进命令参数。
 
 ```bash
-jq -c '{name:.username, password, language:3}' "$DEV_ACCOUNT_FILE" |
+set +x
+set -o pipefail
+python3 -B cli/beidou_pilot/workbench_config.py snapshot "${DEV_ROLE_DIR:?请指定主检出的开发角色目录}" |
+  jq -c '{name:.username, password, language:3}' |
   workbenches/workbench server dev cli register
 ```
 
@@ -55,7 +58,7 @@ python3 docker/dev-server/test_character_fixture.py
 
 若测的是转职**之后**的战斗、位移或技能行为，不需要从一级练上去。先按[客户端操作指南](../../.agents/skills/beidou-pilot-client/references/first-login.md#缺少账号或角色)新建独享测试角色，或选一个空闲专用角色；在原版核对名称和当前职业后，关闭该角色客户端。不要停整个开发服，也不要改其他人的角色。
 
-[character-fixture](character-fixture) 从 `dev/ROLE` 的工作台绑定读取账号、CID 和世界。将下面的 `dev/ROLE`、`EXACTNAME` 和 `--expect-job` 替换为实际工作台、游戏角色名和原职业。其余参数示例把新手准备为会双飞斩和快速暗器的 30 级刺客：
+[character-fixture](character-fixture) 从主检出 `dev/ROLE` 的 `config.yml` 读取账号和 CID，使用世界 0。将下面的 `dev/ROLE`、`EXACTNAME` 和 `--expect-job` 替换为实际工作台、游戏角色名和原职业。其余参数示例把新手准备为会双飞斩和快速暗器的 30 级刺客：
 
 ```bash
 workbenches/workbench dev/ROLE close

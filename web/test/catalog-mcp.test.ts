@@ -31,15 +31,15 @@ function isolatedSession(t: TestContext) {
   return { root, serve, cookie: `${sessionCookie}=${login(token)}` };
 }
 
-function catalog(query: string, headers: HeadersInit) {
-  const response = getCatalog(new NextRequest(`${origin}/api/workbenches/catalog?${query}`, { headers }));
+async function catalog(query: string, headers: HeadersInit) {
+  const response = await getCatalog(new NextRequest(`${origin}/api/workbenches/catalog?${query}`, { headers }));
   assert.match(response.headers.get("cache-control") ?? "", /no-store/);
   return response;
 }
 
 test("浏览器仅接受会话，MCP 仅接受当前令牌并检查 Origin、报文格式和实际字节数", async (t) => {
   const { cookie } = isolatedSession(t);
-  assert.equal(catalog("environment=dev", { authorization }).status, 401);
+  assert.equal((await catalog("environment=dev", { authorization })).status, 401);
   const ping = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" });
   async function post(headers: Record<string, string>, body = ping) {
     const response = await POST(new NextRequest(`${origin}/api/mcp`, {
@@ -116,7 +116,7 @@ test("SDK 通过无状态 Streamable HTTP 发现读写工具，和浏览器共�
     } } },
   });
   const search = (args: Record<string, unknown>) => client.callTool({ name: "search_workbenches", arguments: args });
-  assert.equal(catalog("environment=dev", headers).status, 503);
+  assert.equal((await catalog("environment=dev", headers)).status, 503);
   const cold = await search({ environment: "dev" });
   assert.equal(cold.isError, true);
   assert.match(JSON.stringify(cold.content), /首次采集/);
@@ -136,17 +136,17 @@ test("SDK 通过无状态 Streamable HTTP 发现读写工具，和浏览器共�
   const result = await search({ environment: "dev", name: "123", job: 0, limit: 5 });
   assert.deepEqual(result.structuredContent, expected);
   assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify(result.structuredContent) }]);
-  assert.deepEqual(await catalog("environment=dev&name=123&job=0&limit=5", headers).json(), expected);
+  assert.deepEqual(await (await catalog("environment=dev&name=123&job=0&limit=5", headers)).json(), expected);
   const list = { ...expected, projection: "summary", items: [{ ...detail, skills: [], equipment: [row.equipment[0]] }] };
   assert.deepEqual((await search({ environment: "dev" })).structuredContent, list);
-  assert.deepEqual(await catalog("environment=dev", headers).json(), list);
+  assert.deepEqual(await (await catalog("environment=dev", headers)).json(), list);
   assert.deepEqual((await search({ environment: "dev", job: 1 })).structuredContent, { ...list, items: [], total: 0 });
   assert.equal((await search({})).isError, true);
   for (const args of [{ job: "0" }, { minLevel: 8, maxLevel: 3 }, { extra: true }, { limit: 101 }]) {
     assert.equal((await search({ environment: "dev", ...args })).isError, true);
   }
   for (const suffix of ["&job=", "&job=0xff", "&extra=true", "&limit=101", "&environment=live", "&minLevel=8&maxLevel=3"]) {
-    assert.equal(catalog(`environment=dev${suffix}`, headers).status, 400);
+    assert.equal((await catalog(`environment=dev${suffix}`, headers)).status, 400);
   }
 });
 

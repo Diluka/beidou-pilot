@@ -5,7 +5,7 @@ description: 查询北斗隔离开发服的在线状态、版本和世界列表�
 
 # 北斗开发服 CLI
 
-在仓库根目录运行 `workbenches/workbench server dev cli`。工作台会核验开发服身份，并在对应游戏容器内调用官方 `beidou-cli`。本技能沿用服务器工作区的 `beidou-cli` 操作约定，入口和可用命令以本项目的[开发服指南](../../../docker/dev-server/README.md#支持的管理调用)为准。授权仅限 `dev` 分区；未启动或配置不符时，不切换到 `live`，也不借用宿主的管理凭据。
+在仓库根目录运行 `workbenches/workbench server dev cli`。工作台会核验开发服身份，并在对应游戏容器内调用官方 `beidou-cli`。本技能沿用服务器工作区的 `beidou-cli` 操作约定，入口和可用命令以本项目的[开发服指南](../../../docker/dev-server/README.md#管理调用)为准。授权仅限 `dev` 分区；未启动或配置不符时，不切换到 `live`，也不借用宿主的管理凭据。
 
 ## API 文档从哪里查
 
@@ -30,10 +30,13 @@ workbenches/workbench server dev cli call GET /server/v1/world/list
 ## 准备开发角色
 
 1. **已有角色优先确认身份。** 用 `.agents/skills/beidou-pilot-client/scripts/pilot workbench search --env dev` [只读筛选角色](../../../docs/CLI.md#只读查询工作台档案)。停机不代表空闲，先核对认领和在线情况，再用 `workbenches/workbench dev/NAME snapshot` 确认已入图、角色 ID 与目标相符。`give` 使用角色的世界编号（从 0 开始）和实际正 CID；账号 ID、频道号都不能代替它们。
-2. **需要新账号时才注册。** 从主检出该开发工作台权限为 `0600` 的 `account.json` 读取输入。下面的 `DEV_ACCOUNT_FILE` 指向这份文件；关闭 shell 跟踪，不打印文件或将密码写入命令参数。
+2. **需要新账号时才注册。** 从当前工作树根目录运行，使用 Python 3.10+ 与 PyYAML 6。将 `DEV_ROLE_DIR` 设为**主检出**中 `private/workbenches/dev/NAME` 的绝对目录路径，确认角色 `config.yml` 权限为 `0600`。快照含密码，只能直接通过管道传给注册命令，不单独执行、显示或记录，也不把密码写进命令参数。
 
    ```bash
-   jq -c '{name:.username, password, language:3}' "${DEV_ACCOUNT_FILE:?请指定开发角色账号文件}" |
+   set +x
+   set -o pipefail
+   python3 -B cli/beidou_pilot/workbench_config.py snapshot "${DEV_ROLE_DIR:?请指定主检出的开发角色目录}" |
+     jq -c '{name:.username, password, language:3}' |
      workbenches/workbench server dev cli register
    ```
 

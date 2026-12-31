@@ -78,6 +78,8 @@ class QuickServiceCase(TestCase):
         self.backend = Mock(spec=Backend, root=root, instance="default", paths=InstancePaths(root))
         self.backend.name = "beidou"
         self.backend.paths.runtime_directory.mkdir()
+        self.options = root / "bot/management.state"
+        self.options.parent.mkdir()
         self.state = {
             "instance_id": "test",
             "run_id": "run",
@@ -118,6 +120,10 @@ class QuickServiceCase(TestCase):
 
 
 class TestQuickService(QuickServiceCase):
+    def setUp(self):
+        super().setUp()
+        self.options.write_text("manage_paid_travel=1\nmanage_rewards=1\nmanage_advance=1\ntarget_job=112\n")
+
     def reward(self):
         self.mesos += 5_800_000
         return RECEIPT
@@ -131,23 +137,20 @@ class TestQuickService(QuickServiceCase):
         return teleport_apply(self.backend, destination=101000000, request_id=REQUEST)
 
     def test_disabled_services_never_open_center(self):
-        root = self.backend.root / "bot"
-        root.mkdir()
+        self.options.write_text("")
         for key, action in (
             ("rewards", lambda: claim_newbie(self.backend)),
             ("advance", lambda: advance_job(self.backend, job=110)),
             ("paid_travel", self.apply),
         ):
             with self.subTest(key=key):
-                (root / "config.conf").write_text(f"manage_{key}=0\n", encoding="utf-8")
                 result = action()
                 self.assertEqual((result["status"], result["reason"]), ("rejected", "management_disabled"))
                 self.assertEqual(self.commands, [])
 
     def test_disable_after_fare_display_blocks_payment(self):
         def disable():
-            (self.backend.root / "bot").mkdir()
-            (self.backend.root / "bot/config.conf").write_text("manage_paid_travel=0\n", encoding="utf-8")
+            self.options.write_text("")
             return TOWNS
 
         self.pages = [home(1200, 300), MENU, disable, self.arrive]
@@ -174,12 +177,11 @@ class TestQuickService(QuickServiceCase):
         self.state["scripts"] = [self.state["script"]]
 
     def test_follow_rechecks_party_and_travel_before_each_menu_click_and_payment(self):
-        config = self.backend.root / "bot/config.conf"
-        config.parent.mkdir()
+        permissions = "manage_paid_travel=1\nmanage_party=1\nmanage_travel=1\n"
         for index, key in enumerate(("party", "travel")):
             for step in (1, 2, 3):
                 with self.subTest(key=key, step=step):
-                    config.write_text("")
+                    self.options.write_text(permissions)
                     self.state.update(map_id=100000000, scene_generation=5)
                     self.mesos = 1200
                     self.dialog = CLOSED
@@ -189,7 +191,7 @@ class TestQuickService(QuickServiceCase):
                     self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
 
                     def disable(page=self.pages[step - 1], key=key):
-                        config.write_text(f"manage_{key}=0\n")
+                        self.options.write_text(permissions.replace(f"manage_{key}=1\n", ""))
                         return page
 
                     self.pages[step - 1] = disable
@@ -200,8 +202,7 @@ class TestQuickService(QuickServiceCase):
 
     def test_independent_teleport_does_not_inherit_previous_follow_permissions(self):
         self.follow_handoff("f" * 32)
-        (self.backend.root / "bot").mkdir()
-        (self.backend.root / "bot/config.conf").write_text("manage_party=0\nmanage_travel=0\n")
+        self.options.write_text("manage_paid_travel=1\n")
         self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
         self.assertEqual(self.apply()["status"], "arrived")
 

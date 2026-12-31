@@ -3,6 +3,7 @@ local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 -- 二段跳由移动起跳、战斗提交技能。起跳受击则放弃，不能向过期的起跳点补交技能。
 for _, hurt in ipairs({ false, true }) do
     local c = Client.new()
+    c:manage("hunt")
     local a, nav = c.character, c.terrain.navigation
     nav.platforms = {
         { index = 1, left = 0, right = 1200, open_left = false, open_right = false, segments = { 0, 1200, 100, 100 } },

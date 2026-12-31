@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import time
-from typing import cast
+from typing import Callable, cast
 
 from .backend import Backend, ClientError, JsonObject
 from .bot_management import bot_root
@@ -14,6 +14,7 @@ from .bridge import BridgeClient, BridgeScript, BridgeSnapshot, script_by_id
 from .control import control
 from .control_lease import CHARACTER_ENV, TOKEN_ENV, maintenance_supported, require_workflow_character
 from .quick_mailbox import quick_observe
+from . import resident
 from .strategies import StrategyMetadata, compile_strategy, parse_options, read_strategy_entry
 
 
@@ -69,6 +70,7 @@ def launch_script(
     wait_for_start: bool,
     admission_control: AbstractContextManager[None] | None = None,
     extra_context: JsonObject | None = None,
+    before_publish: Callable[[BridgeSnapshot, str], None] | None = None,
 ) -> JsonObject:
     from .strategy_scene import scene_context
 
@@ -84,6 +86,7 @@ def launch_script(
         package_root=str(package_root) if package_root is not None else None,
         wait_for_start=wait_for_start,
         admission_control=admission_control,
+        before_publish=before_publish,
     )
     return {**report, "script_file": str(entry), "policy_entry": "main(context)"}
 
@@ -153,7 +156,7 @@ def _agent_start_error(script: JsonObject) -> ClientError:
     reason = script.get("return_reason") or script.get("error")
     return ClientError(
         "bot_start_failed",
-        f"Agent 启动失败：{reason}。请核对 /work/bot/config.conf 的唯一冒险家四转目标 target_job 和当前职业。",
+        f"Agent 启动失败：{reason}。请核对工作台 config.yml 的托管授权、目标职业和当前职业。",
         {"reason": reason, "script_id": script.get("id")},
     )
 
@@ -270,17 +273,26 @@ def _handoff_context(backend: Backend, state: BridgeSnapshot, seconds: float | N
         raise ClientError("character_changed", "当前角色与工作台启动时绑定的角色不符。")
     extra: JsonObject = {"handoff_from": predecessor}
     sender = lease.get("sender")
+    if sender not in ("agent-operation", "reward", "advance"):
+        raise ClientError("agent_resume_invalid", "无法识别主控交接来源。")
     idle = os.environ.get("BEIDOU_HANDOFF_IDLE")
     if idle:
         if (
             not maintenance_supported()
             or seconds is not None
-            or (sender, idle)
-            not in (("agent-operation", "teleport"), ("agent-operation", "shop_close"), ("reward", "reward"))
+            or (
+                idle != "resident"
+                and (sender, idle)
+                not in (("agent-operation", "teleport"), ("agent-operation", "shop_close"), ("reward", "reward"))
+            )
             or os.environ.get("BEIDOU_AGENT_RESUME")
         ):
             raise ClientError("agent_resume_invalid", "交接待命只能由原编排器单独启动。")
         extra["handoff_idle"] = idle
+        if idle == "resident":
+            if os.environ.get("BEIDOU_REWARD_RESUME") or os.environ.get("BEIDOU_ADVANCE_RESUME"):
+                raise ClientError("agent_resume_invalid", "恢复待命不能附带原交接回执。")
+            return extra
         # 只从已核验的前驱接收新指令或失败通知，不传已中断的任务和路线。
         if sender == "agent-operation":
             script = script_by_id(state, predecessor)
@@ -295,8 +307,6 @@ def _handoff_context(backend: Backend, state: BridgeSnapshot, seconds: float | N
                     } if idle == "teleport":
                         extra["stopped_follow"] = {"sender": name, "target": target}
             return extra
-    if sender not in ("agent-operation", "reward", "advance"):
-        raise ClientError("agent_resume_invalid", "无法识别主控交接来源。")
     kind = "agent" if sender == "agent-operation" else sender
     try:
         payload = json.loads(os.environ.get(f"BEIDOU_{kind.upper()}_RESUME", ""))
@@ -331,12 +341,23 @@ def autostart_manager(backend: Backend) -> JsonObject:
 
 
 def _start_default_bot(
-    backend: Backend, seconds: float | None, *, automatic: bool = False, handoff: bool = False
+    backend: Backend,
+    seconds: float | None,
+    *,
+    automatic: bool = False,
+    handoff: bool = False,
+    recover: str | None = None,
 ) -> JsonObject:
     """只提交镜像 Agent 主控；调度、移动和战斗会话由主控启动并监督。"""
     bridge = BridgeClient(backend.root, backend.name, backend.instance)
     package_root = IMAGE_BOT_ROOT
     entry = package_entry(package_root)
+    root = bot_root(backend.root)
+    try:
+        for folder in ("done", "rejected", "move-results"):
+            (root / "queue" / folder).mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise ClientError("mailbox_unavailable", "无法准备机器人邮箱。", {"script_submitted": False}) from error
     try:
         source, metadata = read_script_package(package_root)
         options = parse_options(metadata, [])
@@ -344,7 +365,9 @@ def _start_default_bot(
         state = bridge.snapshot() if automatic or handoff else quick_observe(backend)[0]
         if handoff:
             extra.update(_handoff_context(backend, state, seconds))
-        manager = _running_agent(state, check_handoff_in=None if automatic or handoff else bot_root(backend.root))
+        elif automatic:
+            resident.check_identity(backend, state)
+        manager = _running_agent(state, check_handoff_in=None if handoff else root)
     except ClientError as error:
         error.details["script_submitted"] = False
         raise
@@ -406,6 +429,22 @@ def _start_default_bot(
             extra["condition_error"] = error.code
         else:
             extra["condition_catalog"] = str(condition_path)
+    if recover:
+        # 只保留接令与自保，不把失败前的命令、登录维护或交接意图带到新会话。
+        extra["handoff_idle"] = "resident"
+
+    def before_publish(current: BridgeSnapshot, script_id: str) -> None:
+        resident.check_identity(backend, current)
+        if (
+            current["instance_id"] != state["instance_id"]
+            or _running_agent(current, check_handoff_in=None if handoff else root) is not None
+        ):
+            raise ClientError("input_busy", "主控或客户端实例已变化，未启动主控。")
+        if recover and resident.recoverable(backend, current, package_root) != recover:
+            raise ClientError("input_busy", "原主控已变化，未恢复待命。")
+        if seconds is None:
+            resident.record(backend, current, script_id)
+
     try:
         report = launch_script(
             bridge,
@@ -416,8 +455,12 @@ def _start_default_bot(
             seconds=seconds,
             wait_for_start=True,
             extra_context=extra,
+            before_publish=before_publish,
         )
     except ClientError as error:
+        if recover and error.details.get("script_admitted") is False:
+            # 仍持有输入锁，只有明确未受理才可交回原待命意图。回执丢失时保留新 ID。
+            resident.record(backend, state, recover)
         script = error.details.get("script")
         if error.code == "bridge_script_error" and isinstance(script, dict) and script.get("return_reason"):
             failure = _agent_start_error(script)

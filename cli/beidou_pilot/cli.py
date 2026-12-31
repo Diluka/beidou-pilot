@@ -30,8 +30,6 @@ from .strategies import (
 )
 from . import __version__
 
-WORKBENCH_BOT_STATE = Path("/work/bot")
-
 
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
@@ -573,21 +571,19 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         opened["playable"] = cast(int, character["hp"]) > 0
         if not opened["playable"]:
             opened["next_action"] = "revive"
-        queue = WORKBENCH_BOT_STATE / "queue"
-        if (queue / "done").is_dir() and (queue / "rejected").is_dir():
-            try:
-                bot = bot_start.autostart_manager(backend)
-            except ClientError as error:
-                raise ClientError(
-                    "bot_autostart_failed",
-                    "角色已入图但机器人自动启动未确认：" + error.message,
-                    {"client_ready": True, "cause": error.code, "details": error.details},
-                ) from error
-            opened["bot"] = {
-                **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
-                "reused": bot.get("reused", False),
-                **{key: bot[key] for key in ("agent_sessions", "handoff") if key in bot},
-            }
+        try:
+            bot = bot_start.autostart_manager(backend)
+        except ClientError as error:
+            raise ClientError(
+                "bot_autostart_failed",
+                "角色已入图但机器人自动启动未确认：" + error.message,
+                {"client_ready": True, "cause": error.code, "details": error.details},
+            ) from error
+        opened["bot"] = {
+            **{key: bot[key] for key in ("status", "script_id", "instance_id", "run_id", "script_file")},
+            "reused": bot.get("reused", False),
+            **{key: bot[key] for key in ("agent_sessions", "handoff") if key in bot},
+        }
         return opened
     if cmd == "close":
         raise ClientError("host_lifecycle_required", "请通过宿主工作台入口 close 关闭并确认所属容器退出。")

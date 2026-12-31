@@ -105,8 +105,8 @@ pilot client idle dev/NAME
 `plan` 只显示当前候选、证据缺口和预计分区，单次读取不能证明已接管。`status` 读取服务状态和各端反馈；`owner` 表示最近的运行方（`web`、`cli`），旧版状态可能缺失。心跳陈旧或已确认租期不足时不沿用旧 `steady`。只读命令不会发布分配。退出码：成功 0，参数 2，锁冲突 3，路径或持久化不可用 4。
 
 - 每轮只发现主检出 `private/workbenches/<分区>/NAME/bot/state.json`。运行时独占 `private/botfleet/<分区>/.lock`。一个分区可以同时有多队，各组独立握手、续租和退出。使用独立命令启动常驻服协调器仍需授权并指定 `run live --allow-live`；开发验证使用隔离环境。
-- 角色 `bot/config.conf` 的 `coordination=auto`（默认）允许该角色随实际队伍协作；`coordination=off` 不读分配、不参加。修改此偏好后重启角色主控，普通入退队不需要重启。
-- **升级**：先停掉旧的名单服务，再更新宿主工具、桥和客户端镜像。新版本不读取 INI，不接受旧协议。旧角色上报 `unsupported`，不回退到按同图或配置认领。旧文件留存不需要迁移。
+- 在角色 `config.yml` 的 `bot.management` 中明确授权 `coordination` 才参与分配，缺省关闭。按[托管设置](../bot/README.md#按角色设置托管)核对当前主控已采纳新授权。普通入退队不需要重启。
+- **升级**：先停掉旧的名单服务，再更新宿主工具、桥和客户端镜像。新版本不读取 INI，不接受旧协议。旧角色上报 `unsupported`，不回退到按同图或配置认领。旧名单文件无需迁移；角色配置仍需按[工作台指南](../workbenches/README.md)停机迁移。
 
 `plan` 和 `status` 输出 JSON。看 `groups["队号:地图号"].phase`、`ranges`、`waiting`、`renewals` 和 `bots[工作台].reason/applied`。`party_unknown` 表示尚无可信名册，`not_joined` 表示已确认离队，`party_unconfirmed` 表示候选名单无法互证，`member_count` 表示本组人数不足或超限，`peer_unconfirmed` 需检查同场互见。`unknown` 不算稳定分区，历史回执不能证明服务仍在运行。
 
@@ -122,7 +122,7 @@ pilot client idle dev/NAME
 
 按实际队号和地图号初分组。组内各端名册必须都包含全部候选 CID，允许有其他未参与成员。要求候选 CID 各异、规范化边界一致，且各端 `players_complete=true` 并各见其余候选恰好一次。两次不同发布、间隔至少 1 秒且身份和证据均稳定才认领。成员变动先解除原计划，再按现状重新认领；若已不足两人就继续独立。只有队长变更、槽位重排或同名册刷新时不重新分段。
 
-[原生阶段观察](../beidou-ijl15/ezorsia/ObserveWorld.cpp) 有 `world_id/channel`，当前 [tick 领域](LUA_TICK_API.md#独立只读领域) 没有可依赖的对应字段，双 GUI 的 `game.world` 中也均为 `nil`。同图号、账号配置中的频道或本地场景代次都不能证明同场。互见只是本轮普通野图的正向证据，不推导真实队伍关系或副本归属。
+[原生阶段观察](../beidou-ijl15/ezorsia/ObserveWorld.cpp) 有 `world_id/channel`，当前 [tick 领域](LUA_TICK_API.md#独立只读领域) 没有可依赖的对应字段，双 GUI 的 `game.world` 中也均为 `nil`。同图号、默认登录频道或本地场景代次都不能证明同场。互见只是本轮普通野图的正向证据，不推导真实队伍关系或副本归属。
 
 ### 4.2 主区无缝，边界补位
 
@@ -170,7 +170,7 @@ pilot client idle dev/NAME
 
 `eligible` 由主控按第 4 节本端条件计算，认领中的计划暂停不算退出。`visible_ids` 来自本拍 `game.scene.players`，仅在本地用于配对，不记录未入编队者的姓名、轨迹或聊天。未知字段用 `null`，从未接管时 `applied=null`。`sample_seq` 在主控会话内递增；常规每秒发布，资格、身份、应用结果或续租回执变化时 `force_publish`，一拍最多写一次。`applied.result` 取 `hold/positioning/active/released/expired/rejected`，后三者须保留原请求、Goal、地图、代次和原因直到下次认领或主控结束，不把旧回执算给新请求。
 
-**协调者 → Bot**：每个工作台只读自己 `/work/bot/coord.conf` 的完整快照。独立 CLI 由宿主写，Web 模式由持有本轮授权的 [bot-link 写入端](../cli/beidou_pilot/coop_assignment.py)核验下行后写入，不因断线切换写者。写同目录临时文件后原子替换。固定、扁平的 UTF-8 `key=value`，每键一次，拒绝重复、未知、缺失、非法值或不相容版本；不能套用会忽略坏行的普通角色配置读取器。
+**协调者 → Bot**：每个工作台只读自己 `/work/bot/coord.conf` 的完整快照。独立 CLI 由宿主写，Web 模式由持有本轮授权的 [bot-link 写入端](../cli/beidou_pilot/coop_assignment.py)核验下行后写入，不因断线切换写者。写同目录临时文件后原子替换。固定、扁平的 UTF-8 `key=value`，每键一次，拒绝重复、未知、缺失、非法值或不相容版本；与角色 YAML 配置分开解析。
 
 ```ini
 schema=2

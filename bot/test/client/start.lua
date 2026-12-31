@@ -14,7 +14,10 @@ local phases = c:session(c.id).tick.session_profile.phases
 for _, phase in ipairs({ "entry", "world", "poll", "terrain", "resident", "publish" }) do
     assert(phases[phase].samples > 0, phase .. " was not measured")
 end
-assert(c:read("state.json"))
+assert(c:read("state.json"):find('"management":":0"', 1, true))
+local rejected = c:command("hunt")
+c:advance(300)
+assert(c:read("queue/rejected/" .. rejected) == "rejected=hunt_disabled\n")
 
 -- 取消一个子会话，主控应发现它退出，并用新的 ID 恢复执行。
 local old = c:session("lib.combat.executor").id
@@ -39,7 +42,7 @@ local function stop(id)
 end
 stop("stale")
 c:allow("whisper")
-c:write("config.conf", "manage_advance=0\nmanage_ap=0\nmanage_sp=0\nmanage_rewards=1\nmanage_refuge=0\nmanage_chat=1\n")
+c:manage("chat", "rewards")
 c:start()
 c:advance(300)
 assert(c:count("whisper") == 0)

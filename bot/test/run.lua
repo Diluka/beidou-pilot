@@ -3,33 +3,29 @@ package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
 local cfg = require("lib.config")
 local original_read = cfg.read
-local snapshot = {resident_condition_enabled = "0", coordination = "off", resident_ap_enabled = "0"}
+local snapshot
 cfg.read = function() return snapshot end
 local before = cfg.refresh("test-role")
 assert(not cfg.enabled("test-role", "ap") and not cfg.enabled("test-role", "potions"))
-assert(not cfg.enabled("test-role", "coordination") and cfg.enabled("test-role", "cash"))
-assert(cfg.enabled("test-role", "manuals") and cfg.enabled("test-role", "expand"))
-snapshot = {manage_ap = "1", resident_ap_enabled = "0", manage_cash = "0"}
-assert(cfg.revision("test-role") == before and cfg.enabled("test-role", "cash"))
-assert(cfg.refresh("test-role") ~= before and not cfg.enabled("test-role", "cash"))
+assert(before == ":0" and not cfg.any_enabled("test-role"))
+snapshot = {manage_ap = "1", manage_coordination = "1", manage_cash = "yes"}
+assert(cfg.revision("test-role") == before and not cfg.enabled("test-role", "ap"))
+assert(cfg.refresh("test-role") == "ap,coordination:0" and not cfg.enabled("test-role", "cash"))
 assert(cfg.enabled("test-role", "ap"))
-snapshot = {}
-cfg.refresh("test-role", true)
-assert(not cfg.enabled("test-role", "buy_equipment"))
-snapshot = {manage_buy_equipment = "1"}
-cfg.refresh("test-role", true)
-assert(cfg.enabled("test-role", "buy_equipment"))
+assert(cfg.any_enabled("test-role") and cfg.enabled("test-role", "coordination"))
 snapshot = {management_generation = "0123456789abcdef"}
 local saved = cfg.refresh("test-role")
-assert(saved:match(":0:0123456789abcdef$"))
+assert(saved == ":0:0123456789abcdef" and not cfg.any_enabled("test-role"))
 snapshot = {management_generation = "abcdef0123456789"}
 assert(cfg.refresh("test-role") ~= saved)
-snapshot = {manage_manuals = "1", manage_expand = "0"}
-assert(cfg.refresh("test-role"):match("buff_items,manuals:0$"))
+snapshot = {manage_buff_items = "1", manage_manuals = "1"}
+assert(cfg.refresh("test-role") == "buff_items,manuals:0")
 assert(cfg.enabled("test-role", "manuals") and not cfg.enabled("test-role", "expand"))
-snapshot = {}
-assert(cfg.refresh("test-role"):match("buff_items,manuals,expand:0$"))
+snapshot = {manage_buff_items = "1", manage_manuals = "1", manage_expand = "1"}
+assert(cfg.refresh("test-role") == "buff_items,manuals,expand:0")
 assert(cfg.enabled("test-role", "expand"))
+snapshot = nil
+assert(cfg.refresh("test-role") == before and not cfg.enabled("test-role", "expand"))
 cfg.read = original_read
 
 for _, path in ipairs({"bot/test/capture_terrain.lua", "bot/test/owner_drive.lua"}) do

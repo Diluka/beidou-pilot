@@ -3,6 +3,7 @@ local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 -- 追赶中折返不等同于重新起步。停在 40 内后，距离超过 80 才再次追赶。
 do
     local c = Client.new()
+    c:manage("party")
     local other = { character_id = 7, name = "Alice", x = 95, y = 100 }
     c.scene.players = { other }
     c:allow("move")
@@ -58,6 +59,7 @@ end
 
 for _, ending in ipairs({ "arrived", "no_progress", "map_changed" }) do
     local c = Client.new()
+    c:manage("hunt")
     c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "拉克里斯", x = 95, y = 100 } }
     c:allow("move")
     c:start()

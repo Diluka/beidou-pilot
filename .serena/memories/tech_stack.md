@@ -2,7 +2,7 @@
 
 - 宿主通过 workbenches/workbench 的 live/NAME、dev/NAME 选择角色；容器内使用 beidou-pilot。beidou-ijl15 是原版桥 DLL 工程；原 headless 宿主已退役。
 - GUI 客户端镜像安装 CLI 和 shared/scripts，提供 Wine/VirtualGL 原生环境；shared/lua-runtime、shared/img 和固定 Lua 子模块由客户端使用。
-- 新建默认从 main 已提交版本构建或复用镜像，可选 workbench.json 保存 backend、ref、timeout 和明确的开发工件设置；已有实例按登记继续用启动版本，与当前宿主代码无关。
+- 角色只维护 config.yml（账号、目标职业、模块授权），宿主与两种容器共用 Python + PyYAML 6。主控随入图常驻，空授权待命。默认使用 main，单次选版用 --ref。详见 workbenches/README.md。
 - 两区服务器和资源配置都在主检出 private/workbenches/config/。开发服具备独立网络和数据；server dev 管理其生命周期与服务端 CLI，日常 stop 保留数据，角色 close 不停服。配置和样例见 workbenches/README.md。
 - 角色目录挂 /work；live 的 PLAN.md 记录养成，dev 的 STATE.md 记录当前可复现条件；/work/scripts 是用户脚本相对路径的基准。原版客户端只读挂载 /client，原版 Data/ 只读挂载 /data；GUI 运行时和 Python Catalog 经共享 IMG 解析库读取。
 - docker/gui/Dockerfile 构建角色所选版本的镜像，GUI 用启动器配套的 docker/compose.yaml 装配；开发服部署与客户端构建分开。

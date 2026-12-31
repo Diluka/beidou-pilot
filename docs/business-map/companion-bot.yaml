@@ -24,10 +24,12 @@ nodes:
   - id: companion-bot.permissions
     kind: invariant
     name: 每个角色只执行已开启的托管行为
-    summary: 同一工作台的自动维护、Web、MCP 和游戏指令共用权限。启用即授权，关闭后不再发起新动作。
+    summary: 自动维护、Web、MCP 和游戏指令共用角色 config.yml 中的授权列表。未列出的模块关闭，主控始终常驻。
     aliases: [托管权限, 模块开关, 托管预设]
     notes: 玩家只操作自己的角色，Bot 在工作台授权范围内独立执行，不等玩家接管。自动启动、手动启动、重启和交接恢复都要先读取本角色的设置。运行中关闭模块时，已提交的交易和加点仍须核对，未确认不重放。身份核验、生命安全、停止放键和装备保护始终有效。
     anchors:
+      - {kind: symbol, file: cli/beidou_pilot/workbench_config.py, value: validate, description: 统一核实角色绑定、职业目标和模块列表。}
+      - {kind: symbol, file: cli/beidou_pilot/management_sync.py, value: project, description: 按本次账号发布授权，配置损坏或绑定变化时撤权。}
       - {kind: symbol, file: bot/lib/config.lua, value: M.refresh, description: 读取该工作台本轮的实际开关与目标职业。}
       - {kind: symbol, file: bot/lib/agent/manager.lua, value: disabled_reason, description: 对新指令、当前任务和交接后恢复的目标核对权限。}
       - {kind: symbol, file: cli/beidou_pilot/bot_management.py, value: require_management, description: 不依赖主控的快捷操作也核对本角色设置。}
@@ -164,15 +166,15 @@ flows:
     summary: 不重做原业务，也不接管仍在使用的窗口。停止与目标替换在等待期间仍生效。
     startsAt: [owner]
     steps:
-      - {id: owner, kind: decision, name: 当前业务还在使用对话吗？, summary: 先让副本交谈、交易、维护交接等专用流程处理。, notes: 本次会话正在换装时先等它放键。从磁盘恢复的旧换装记录只供核对，不占用本次输入，不阻挡对话恢复。}
+      - {id: owner, kind: decision, name: 主控可以接管对话吗？, summary: 没有托管授权时不主动关窗。原业务仍在使用时不接管。, notes: 本次会话正在换装时先等它放键。从磁盘恢复的旧换装记录只供核对，不占用本次输入，不阻挡对话恢复。撤权后只核对已提交的关窗结果。}
       - {id: leave, kind: outcome, name: 交给原业务继续处理, summary: 不抢关正在使用的窗口。}
       - {id: check, kind: decision, name: 可以安全结束这个对话吗？, summary: 让出远控输入，核对角色、场景、焦点和结束按钮。, notes: 最近 15 秒有远控操作时不抢关。旁观连接不续期。没有明确结束按钮时不选项、不确认。}
       - {id: wait, kind: action, name: 暂停动作，记录原因并复查, summary: 继续接收控制消息。换页或换窗后重新判断。, notes: 先结算已有事务，取消过期查询和待发用卷。受阻指令不替换同拍的停止，换图不恢复旧点位。}
       - {id: close, kind: decision, name: 只按结束，对话已消失吗？, summary: 确认执行体放键，按下前再次核对原页。派发不等于关闭。}
       - {id: resume, kind: outcome, name: 继续最新有效目标或待命, summary: 停止或被替换的目标不会恢复。}
     transitions:
-      - {from: owner, when: 仍在使用, to: leave}
-      - {from: owner, when: 无业务使用, to: check}
+      - {from: owner, when: 空授权或仍在使用, to: leave}
+      - {from: owner, when: 已托管且无业务使用, to: check}
       - {from: check, when: 仍在操作或无法确认, to: wait}
       - {from: check, when: 已解除, to: resume}
       - {from: check, when: 可安全取消, to: close}

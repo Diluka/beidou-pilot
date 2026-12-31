@@ -37,7 +37,7 @@ RUN pnpm prune --prod
 
 FROM alpine-sources AS runtime
 RUN --mount=type=cache,target=/var/cache/apk \
-    apk add bash ca-certificates coreutils git github-cli jq python3 tar util-linux
+    apk add bash ca-certificates coreutils git github-cli jq python3 py3-yaml tar util-linux
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose

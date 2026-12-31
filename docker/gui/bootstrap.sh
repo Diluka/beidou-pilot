@@ -9,7 +9,7 @@ export WINEDLLOVERRIDES='ijl15=n,b;mscoree,mshtml='
 run_dir="$CLIENT_ROOT/runtime/runs/$RUN_ID"
 mkdir -p -- "$run_dir" "$WINEPREFIX" "$CLIENT_ROOT/runtime/bridge"
 # Heat belongs to the role volume, not the current run's CLIENT_ROOT.
-# Prepare the observer's output directory as the GUI user, even without a Bot install.
+# Prepare the observer's output directory as the GUI user.
 if ! mkdir -p -- /work/bot/maps; then
   echo '{"event":"observer_directory_unavailable","id":"resident-map-heat"}' >&2
 fi
@@ -54,6 +54,8 @@ desktop_pids+=("$wm_pid")
 /opt/VirtualGL/bin/vglrun -d egl glxinfo -B >"$run_dir/renderer.log" 2>&1
 wineboot -u >>"$run_dir/wine.log" 2>&1
 wine regedit /S /opt/beidou/chinese-fontlink.reg >>"$run_dir/wine.log" 2>&1
+# 第一份授权必须在任何消费者启动前就绪。交接期间也要继续同步权限。
+python3 -m beidou_pilot.management_sync
 python3 -m beidou_pilot.client_service >>"$run_dir/client-service.log" 2>&1 &
 client_service_pid=$!
 desktop_pids+=("$client_service_pid")
@@ -74,6 +76,10 @@ while true; do
     wait "$game_pid"
     exit 0
   fi
-  kill -0 "$xvfb_pid" "$wm_pid" "$client_service_pid" "$supply_supervisor_pid"
+  # 对多个 PID 一起执行 kill -0，任一存活就可能返回成功。授权同步停止时不能继续使用旧授权。
+  kill -0 "$client_service_pid"
+  kill -0 "$supply_supervisor_pid"
+  kill -0 "$xvfb_pid"
+  kill -0 "$wm_pid"
   sleep 0.2
 done

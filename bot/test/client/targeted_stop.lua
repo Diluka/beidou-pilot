@@ -129,6 +129,7 @@ end
 
 for _, kind in ipairs({ "hunt", "combat" }) do
     local c = Client.new()
+    c:manage("hunt")
     c:allow("skill")
     c.world.facing = "Right"
     c.character.job, c.character.magic_origin_is_caster = 200, true
@@ -155,6 +156,7 @@ end
 -- 跨图作业以外部号取消，不能把内部导航编号当作授权。
 do
     local c = Client.new()
+    c:manage("travel")
     c:allow("move")
     c.terrain.portals = { { index = 3, name = "east", x = 60, y = 110, target_map_id = 101000000, type = 2 } }
     c:start(true)

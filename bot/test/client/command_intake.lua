@@ -2,10 +2,7 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local function blocked()
     local c = Client.new()
-    c:write(
-        "config.conf",
-        c:read("config.conf") .. "manage_chat=1\nmanage_hunt=0\nstop_distance=20\nfollow_distance=40\n"
-    )
+    c:manage("chat", "party")
     c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "东", x = 95, y = 100 } }
     c.shop = { open = true }
     c:start()
@@ -75,7 +72,7 @@ end
 -- 受理时读取的是前驱，投递时新主控已经运行多拍。只允许有效期内、同角色的直接前驱。
 do
     local c = Client.new()
-    c:write("config.conf", "manage_advance=0\nmanage_ap=0\nmanage_sp=0\nmanage_rewards=1\nmanage_refuge=0\n")
+    c:manage("rewards")
     c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "东", x = 95, y = 100 } }
     local previous = c:start()
     c:wait(function() return c:read("reward.request") == previous .. "\n" end, 3000)

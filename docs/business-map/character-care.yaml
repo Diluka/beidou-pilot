@@ -253,7 +253,7 @@ flows:
     steps:
       - {id: growth, kind: decision, name: 开启了哪些成长项目？, summary: 按本角色最新设置规划。关闭后仍核实已派发的操作。}
       - {id: plan, kind: decision, name: 四转目标明确且与角色相符吗？, summary: 初心者可选任一冒险家路线，已转职角色必须在指定链上。}
-      - {id: invalid, kind: outcome, name: 报告路线错误，不执行成长动作, summary: 启动时目标缺失或与当前职业冲突，主控不启动执行体。}
+      - {id: invalid, kind: outcome, name: 报告路线错误，不执行成长动作, summary: 职业冲突只暂停成长，主控继续接令。更正目标后重新判断。, notes: 成长凭证无法核实时不覆盖或重试，先停机核实凭证。}
       - {id: due, kind: decision, name: 已达到下一阶段的转职等级吗？, summary: 法师一转 8 级，其余一转 10 级，后续为 30、70、120 级。}
       - {id: place, kind: decision, name: 当前地图确认无刷点且无怪吗？, summary: 普通加点不打开转职菜单，无须避险。}
       - {id: refuge, kind: decision, name: 已在安全位置停稳吗？, summary: 暂停狩猎，立即寻找安全平台或绳内点。连续两次复核位置不变且未掉血再交接。, notes: 受击或镜头移动会改变菜单布局读数。无路或观察不全时不打开菜单，继续复核。}

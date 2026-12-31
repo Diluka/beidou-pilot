@@ -107,6 +107,9 @@ class WorkbenchFixture(unittest.TestCase):
         self.entry.parent.mkdir(parents=True)
         shutil.copyfile(source / "workbenches/workbench", self.entry)
         shutil.copyfile(source / "workbenches/coop-network", self.entry.parent / "coop-network")
+        helper = self.repository / "cli/beidou_pilot/workbench_config.py"
+        helper.parent.mkdir(parents=True)
+        shutil.copyfile(source / "cli/beidou_pilot/workbench_config.py", helper)
         self.native = self.repository / "shared/lua-runtime/TickRuntime.cpp"
         self.native.parent.mkdir(parents=True)
         self.native.write_text("native version one\n")
@@ -121,10 +124,6 @@ class WorkbenchFixture(unittest.TestCase):
         self.git("add", "workbenches", "shared/lua-runtime/TickRuntime.cpp", "docker/gui/Dockerfile", "docker/gui/vnc-tunnel.py")
         self.git("commit", "-m", "fixture source")
         self.revision = self.git("rev-parse", "HEAD")
-        self.default_bridge = self.directory / "default-bridge"
-        self.default_bridge.mkdir()
-        (self.default_bridge / "manifest.json").write_text(json.dumps(self.bridge_manifest(self.revision, b"bridge fixture")))
-        (self.default_bridge / "ijl15.dll").write_bytes(b"bridge fixture")
         self.private_root = self.repository / "private/workbenches"
         self.config = self.private_root / "config"
         self.config.mkdir(parents=True)
@@ -233,9 +232,12 @@ class WorkbenchBuildContract(WorkbenchFixture):
                 self.assertTrue(all(call[1] == "list" for call in state["calls"]))
                 self.assertNotIn("build", [call[0] for call in json.loads(self.state_path.read_text())["calls"]])
 
-    def build(self, settings: dict[str, str | bool]):
-        settings = {"bridge_artifact": str(self.default_bridge), **settings}
-        (self.workbench / "workbench.json").write_text(json.dumps(settings))
+    def build(self):
+        cache = self.repository / "tmp/client-images/bridges" / self.git("rev-parse", "main")
+        cache.mkdir(parents=True, exist_ok=True)
+        manifest = self.bridge_manifest(cache.name, b"bridge fixture")
+        (cache / "manifest.json").write_text(json.dumps(manifest))
+        (cache / "ijl15.dll").write_bytes(b"bridge fixture")
         result = self.invoke("build")
         self.assertTrue(result.stdout.strip(), result.stderr)
         return result, json.loads(result.stdout)
@@ -255,15 +257,14 @@ class WorkbenchBuildContract(WorkbenchFixture):
         self.git("add", "README.md")
         self.git("commit", "-m", "update documentation")
         prepared_revision = self.git("rev-parse", "HEAD")
-        settings = {"ref": prepared_revision}
-        first, created = self.build(settings)
+        first, created = self.build()
         self.assertEqual(0, first.returncode, first.stderr)
         first_data = created["data"]
         self.assertEqual(prepared_revision, first_data["source_revision"])
         self.assertEqual(self.git("rev-parse", "HEAD^{tree}"), first_data["preparation"]["context"]["source"]["tree"])
         self.assertEqual({"context": "created", "bridge": "reused", "client_image": "created"},
                          {key: stage["outcome"] for key, stage in first_data["preparation"].items()})
-        repeated, reused = self.build(settings)
+        repeated, reused = self.build()
         self.assertEqual(0, repeated.returncode, repeated.stderr)
         self.assertEqual(first_data["image"], reused["data"]["image"])
         self.assertEqual({"context": "reused", "bridge": "reused", "client_image": "reused"},
@@ -278,14 +279,12 @@ class WorkbenchBuildContract(WorkbenchFixture):
         (self.repository / "shared/lua-runtime/TickRuntime.cpp").write_text("native version two\n")
         self.git("add", "shared/lua-runtime/TickRuntime.cpp")
         self.git("commit", "-m", "change native compilation input")
-        changed_revision = self.git("rev-parse", "HEAD")
-        (self.default_bridge / "manifest.json").write_text(json.dumps(self.bridge_manifest(changed_revision, b"bridge fixture")))
-        changed, report = self.build({"ref": changed_revision})
+        changed, report = self.build()
         self.assertEqual(0, changed.returncode, changed.stderr)
         self.assertFalse(report["data"]["current_instance"]["native_inputs_match"])
 
     def test_base_image_build_precedes_and_feeds_the_application_image(self) -> None:
-        result, _ = self.build({"ref": self.revision})
+        result, _ = self.build()
         self.assertEqual(0, result.returncode, result.stderr)
         builds = [call for call in json.loads(self.state_path.read_text())["calls"] if call[0] == "build"]
         self.assertEqual(2, len(builds))
@@ -297,18 +296,20 @@ class WorkbenchBuildContract(WorkbenchFixture):
             for variable in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
                 self.assertIn(variable, build)
 
-    def test_command_ref_overrides_config_without_writing_private_settings(self) -> None:
-        configured = {"ref": self.revision, "bridge_artifact": str(self.default_bridge)}
-        (self.workbench / "workbench.json").write_text(json.dumps(configured))
+    def test_command_ref_overrides_main_without_writing_private_settings(self) -> None:
+        self.build()
+        config = self.workbench / "config.yml"
+        config.write_text("account: {username: fixture}\n")
+        config.chmod(0o600)
+        original = config.read_bytes()
         (self.repository / "README.md").write_text("new committed revision\n")
         self.git("add", "README.md")
         self.git("commit", "-m", "new build target")
-        selected = self.git("rev-parse", "HEAD")
-
-        result = self.invoke("build", "--ref", selected)
+        result = self.invoke("build", "--ref", self.revision)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(selected, json.loads(result.stdout)["data"]["source_revision"])
-        self.assertEqual(configured, json.loads((self.workbench / "workbench.json").read_text()))
+        self.assertEqual(self.revision, json.loads(result.stdout)["data"]["source_revision"])
+        self.assertEqual(original, config.read_bytes())
+        self.assertNotEqual(self.revision, self.git("rev-parse", "main"))
 
     def test_rejects_invalid_command_ref_before_preparing_images(self) -> None:
         for source_ref in ("../main", "topic..other", "topic/", "topic.lock"):
@@ -318,35 +319,13 @@ class WorkbenchBuildContract(WorkbenchFixture):
                 self.assertEqual("usage", json.loads(result.stdout)["error"]["code"])
         self.assertEqual([], json.loads(self.state_path.read_text())["calls"])
 
-    def test_rejects_obsolete_settings_before_preparing_images(self) -> None:
-        for settings in (
-            {"harness": True},
-            {"harness": False},
-            {"model_proxy": "http://192.0.2.1:1080"},
-            {"backend": "beidou"},
-            {"backend": "headless"},
-        ):
-            with self.subTest(settings=settings):
-                failed, report = self.build(settings)
-                self.assertNotEqual(0, failed.returncode)
-                self.assertEqual("workbench_config_invalid", report["error"]["code"])
-                self.assertEqual({}, report["data"]["preparation"])
-        calls = json.loads(self.state_path.read_text())["calls"]
-        self.assertTrue(all(call[0] == "ps" for call in calls))
-
     def test_gui_reports_the_selected_manifest(self) -> None:
-        bridge = self.directory / "bridge"
-        bridge.mkdir()
-        dll = b"bridge fixture"
-        manifest = self.bridge_manifest(self.revision, dll)
-        (bridge / "manifest.json").write_text(json.dumps(manifest))
-        (bridge / "ijl15.dll").write_bytes(dll)
-        settings = {"ref": self.revision, "bridge_artifact": str(bridge)}
-        result, report = self.build(settings)
+        manifest = self.bridge_manifest(self.revision, b"bridge fixture")
+        result, report = self.build()
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(manifest, report["data"]["preparation"]["bridge"]["manifest"])
-        self.assertEqual("artifact", report["data"]["preparation"]["bridge"]["source"])
-        repeated, report = self.build(settings)
+        self.assertEqual("local-cache", report["data"]["preparation"]["bridge"]["source"])
+        repeated, report = self.build()
         self.assertEqual(0, repeated.returncode, repeated.stderr)
         self.assertEqual(manifest, report["data"]["preparation"]["bridge"]["manifest"])
         self.assertEqual("image", report["data"]["preparation"]["bridge"]["source"])
@@ -387,13 +366,10 @@ class WorkbenchBuildContract(WorkbenchFixture):
         self.assertNotIn("queried GitHub Actions", incompatible.stderr)
 
         (bridge / "ijl15.dll").write_bytes(b"tampered bridge")
-        (self.workbench / "workbench.json").write_text(json.dumps({"bridge_artifact": str(bridge)}))
-        for options in ([], ["--skip-ci"]):
-            with self.subTest(options=options):
-                tampered = self.invoke("build", "--ref", self.revision, *options)
-                self.assertEqual(2, tampered.returncode, tampered.stderr)
-                self.assertEqual("bridge_artifact_mismatch", json.loads(tampered.stdout)["error"]["code"])
-                self.assertNotIn("queried GitHub Actions", tampered.stderr)
+        tampered = self.invoke("build", "--ref", self.revision, "--skip-ci")
+        self.assertEqual(2, tampered.returncode, tampered.stderr)
+        self.assertEqual("bridge_local_unavailable", json.loads(tampered.stdout)["error"]["code"])
+        self.assertNotIn("queried GitHub Actions", tampered.stderr)
         calls = json.loads(self.state_path.read_text())["calls"]
         self.assertEqual(2, sum(call[0] == "build" for call in calls))
         self.assertFalse({"start", "stop", "rm", "exec"} & {call[0] for call in calls})
@@ -402,7 +378,7 @@ class WorkbenchBuildContract(WorkbenchFixture):
         state = json.loads(self.state_path.read_text())
         state["fail_build"] = True
         self.state_path.write_text(json.dumps(state))
-        failed, report = self.build({"ref": self.revision})
+        failed, report = self.build()
         self.assertEqual(17, failed.returncode)
         self.assertFalse(report["ok"])
         self.assertEqual(("build_command_failed", "client_image", 17),

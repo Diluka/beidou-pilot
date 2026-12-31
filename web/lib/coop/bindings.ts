@@ -59,9 +59,9 @@ export function botNetwork(request: IncomingMessage) {
 }
 
 export function hasWorkbench(root: string, environment: string, workbench: string) {
-  const account = path.join(root, "private/workbenches", environment, workbench, "account.json");
+  const config = path.join(root, "private/workbenches", environment, workbench, "config.yml");
   try {
-    return !!fs.lstatSync(account, { throwIfNoEntry: false })?.isFile() && fs.realpathSync(account) === account;
+    return !!fs.lstatSync(config, { throwIfNoEntry: false })?.isFile() && fs.realpathSync(config) === config;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code) return false;
     throw error;

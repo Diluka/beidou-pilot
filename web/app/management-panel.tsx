@@ -8,7 +8,7 @@ import { combatReason, type MoveTargets } from "@/lib/quick-actions";
 async function requestSettings(endpoint: string, draft?: Management): Promise<Management> {
   const response = await fetch(`${endpoint}/management`, draft ? {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ enabled: draft.enabled, targetJob: draft.targetJob }),
+    body: JSON.stringify({ enabled: draft.enabled, targetJob: draft.targetJob, revision: draft.revision }),
   } : { cache: "no-store" });
   const body = await response.json();
   if (!response.ok || !body.ok) throw new Error(body.error?.message || "无法读取托管设置。");
@@ -67,15 +67,20 @@ export default function ManagementPanel({ endpoint, running, bot, targets }: {
       {current && !applied && <span>上次主控回报：{presetName(current.split(":")[0].split(","))}</span>}
       {dirty && <span>有未保存的修改</span>}
     </summary>
-    {error && <p role="alert" className="error-banner">{error} {!saved && <button onClick={() => { setError(""); setReload(reload + 1); }}>重试</button>}</p>}
+    {error && <p role="alert" className="error-banner">{error} <button onClick={() => {
+      setSaved(null);
+      setDraft(null);
+      setError("");
+      setReload(reload + 1);
+    }}>{saved ? "放弃草稿并刷新" : "重试"}</button></p>}
     {draft && saved && <fieldset disabled={saving}>
       <div className="management-row">
         {Object.entries(presets).map(([label, enabled]) => <button key={label} aria-pressed={preset === label}
           onClick={() => setDraft({ ...draft, enabled })}>{label}</button>)}
         <span>{preset === "自定义" ? "自定义 · " : ""}已选 {draft.enabled.length} / {moduleKeys.length}</span>
       </div>
-      <p>保存即授权，入图后自动启动。全权托管包括装备买卖、购买宠物和消费游戏点券。仅狩猎只在当前地图战斗，可用已有恢复药品与技能，死亡后停止。</p>
-      <p>默认和「全权托管」均开启指导书兑换和消耗栏扩容。扩容还需开启「消费游戏点券」，每次花费 6,800 点券增加 8 格，每天最多自动购买一次。</p>
+      <p>入图后主控常驻，默认不托管。保存后只授权勾选的项目。仅狩猎只在当前地图战斗，可用已有恢复药品与技能，死亡后停止。</p>
+      <p>「全权托管」包括装备买卖、购买宠物、消费游戏点券、指导书兑换和消耗栏扩容。扩容还需开启「消费游戏点券」，每次花费 6,800 点券增加 8 格，每天最多自动购买一次。</p>
       <div className="management-grid">
         {groups.map(([title, options]) => <section key={title}>
           <h3>{title}</h3>
