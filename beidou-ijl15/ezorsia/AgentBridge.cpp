@@ -646,7 +646,7 @@ bool NativeShopWindowMatches(const BeiDouBridge::NativeShopAction::Request& requ
     }
     if (request.direction == BeiDouBridge::NativeShopAction::Direction::Sell) {
         const auto group = request.item / 10000;
-        if (group == 207 || group == 233) {
+        if ((group == 207 || group == 233) && !(wholeSlot && request.ammoGroup)) {
             reason = "shop_sell_price_unsupported";
             return false;
         }

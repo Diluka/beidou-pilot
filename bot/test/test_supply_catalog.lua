@@ -86,29 +86,53 @@ assert(gear.weapon_attack == 5 and gear.speed == -1 and gear.strength == 0 and g
 assert(not facts[1322009].equipment and facts[1322009].info.tradeBlock == 1)
 local blocked = assert(read(projection .. "legacy_cleanup_pending\t100\t100000\t0\t0\t0\t0\n"))
 assert(blocked.commerce.blocked == "legacy_cleanup_pending" and blocked.items[1].item_id == 2120000)
+local defaults = assert(read(projection .. "ok\t10000\t1000000\t0\t0\t0\t0\n"))
+assert(defaults.commerce.max_count == 10000 and defaults.commerce.max_proceeds == 1000000)
 
-local pickups = "ok\t42\t100000\t0\t0\t0\t4\t3010019\n"
-    .. "plain\t0\t2030007\t2044901\t2101001\n"
+local pickups = "ok\t42\t100000\t0\t0\t0\t10\t3010019\n"
+    .. "plain\t0\t2030000\t2030004\t2030007\t2030019\t2030020\t2044901\t2101001\n"
     .. "plain\t8\t3010019\n"
     .. "plain\t1\t2044904\n"
     .. "etc\t8192\t4000015\n"
+    .. "ammo\t0\t2070005\t10000\t22\n"
+    .. "ammo\t0\t2070006\t20000\t26\n"
+    .. "ammo\t0\t2330000\t250\t10\n"
+    .. "ammo\t24\t2070015\t1\t0\n"
+    .. "arrow\t0\t2060000\t2061000\n"
+    .. "arrow\t8\t2060005\n"
 local all = plan.compile(assert(read(projection:gsub("22\t0\t4\n", "22\t0\t16\n") .. pickups)))
 local setup = all.shops[3]
 assert(setup.accepts[3] and not setup.accepts[1] and not setup.accepts[2] and not setup.accepts[4] and not setup.recharge)
 assert(all.accepts[3] and all.commerce.item_ids[3010019])
-for _, id in ipairs({2030007, 2044901, 2101001, 3010019}) do
+for _, id in ipairs({2030000, 2030004, 2030007, 2030019, 2030020, 2044901, 2101001, 3010019}) do
     assert(all.commerce.items[id].info.known and all.commerce.items[id].info.plain and not all.by_id[id])
 end
 assert(all.commerce.items[3010019].info.tradeBlock == 1 and all.commerce.items[2044904].info.quest == 1)
 assert(all.commerce.items[4000015].info.pquest == 1 and not all.commerce.items[4000015].info.plain)
+for _, id in ipairs({2070005, 2070006, 2330000, 2070015, 2060000, 2061000, 2060005}) do
+    local info = all.commerce.items[id].info
+    assert(info.known and not info.plain and not all.by_id[id] and not all.sold[id])
+    if id // 10000 == 206 then assert(info.arrow and not info.ammo) else assert(info.ammo and not info.arrow) end
+end
+assert(all.commerce.items[2070015].info.notSale == 1 and all.commerce.items[2070015].info.tradeBlock == 1)
+assert(all.commerce.items[2070006].info.base_price == 20000 and all.commerce.items[2070006].info.unit_ticks == 26)
+assert(all.commerce.items[2330000].info.base_price == 250 and all.commerce.items[2330000].info.unit_ticks == 10)
+assert(all.commerce.items[2060005].info.tradeBlock == 1)
 
 for _, invalid in ipairs({
     projection, projection .. extra .. "junk\n", projection:gsub("2120000\t7\n", "2120000\t32\n") .. extra,
     projection .. pickups:gsub("2044901", "2030000"), projection .. pickups:gsub("2101001", "2070000"),
     projection .. pickups:gsub("4000015", "3010063"), projection .. pickups:gsub("2044901", "4000000"),
+    projection .. pickups:gsub("2070006", "2060001"), projection .. pickups:gsub("2330000", "2040804"),
+    projection .. pickups:gsub("2060000", "2062000"), projection .. pickups:gsub("2060000", "2070001"),
+    projection .. pickups:gsub("2070005", "2330000"), projection .. pickups:gsub("ammo\t24", "plain\t24"),
+    projection .. pickups:gsub("2070006\t20000\t26", "2070006"),
+    projection .. pickups:gsub("2070006\t20000\t26", "2070006\t20000\t-1"),
+    projection .. pickups:gsub("2070006\t20000\t26", "2070006\t0.1\t26"),
     projection:gsub("1322007", "2000001") .. extra, projection .. extra:gsub("hp=150", "hp=1e3"),
     projection .. extra:gsub("other=1", "bad=1"), projection .. extra:gsub("100000", "100001"),
     projection .. extra:gsub("ok\t42\t", "ok\t2001\t"),
+    projection .. "ok\t10000\t100000\t0\t0\t0\t0\n", projection .. "ok\t2000\t1000000\t0\t0\t0\t0\n",
     projection .. extra:gsub(fingerprint, "123"), projection .. extra:gsub("4000011", "4000009"),
     projection .. extra:gsub("150842304000000000", "?"), projection .. extra:gsub("\t9\t1322007", "\t10\t1322007"),
 }) do

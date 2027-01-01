@@ -52,15 +52,19 @@ nodes:
       - {kind: file, value: .agents/skills/beidou-pilot-client/scripts/pilot, description: 从客户端技能查询工作台。}
   - id: web-console.facts
     kind: scenario
-    name: 查询角色此刻的位置、穿戴和个人读数
+    name: 核对角色、队伍、周围场景和当前活动
     summary: Agent 和聊天导演按各自范围选角，用同一组工具读取现场，不以历史档案补缺。
-    aliases: [现场查询, MCP, getLocation, getAppearance, getCharacterStats, getSkills, getEquipment, getInventory]
+    aliases: [现场查询, MCP, getLocation, getAppearance, getCharacterStats, getSkills, getEquipment, getInventory, getParty, getQuests, getNearbyPlayers, getNearbyMonsters, getCurrentActivity]
     anchors:
-      - {kind: file, value: web/lib/tools/facts.ts, description: 六项查询共用参数、观察和结果筛选。}
+      - {kind: file, value: web/lib/tools/facts.ts, description: 导演和 MCP 共用查询定义、观察和结果筛选。}
       - {kind: file, value: web/lib/tools/workbench.ts, description: 根据带分区的工作台标识查询，结果带实际角色身份。}
       - {kind: file, value: web/lib/tools/director.ts, description: 首步只给本轮收件人查询，第二步只允许发言。}
       - {kind: file, value: web/lib/coop/chat-facts.ts, description: 先校验整轮收件角色与调用，再按角色合并读取。}
       - {kind: file, value: cli/beidou_pilot/chat_facts.py, description: 核实原生采样的角色和场景，区分外观与实装。}
+      - {kind: file, value: cli/beidou_pilot/scene_facts.py, description: 从同一角色快照核对队伍与同图他人，按怪物种类统计活动实例。}
+      - {kind: file, value: cli/beidou_pilot/quest_supervisor.py, description: 用同批任务和背包样本判定已接与静态候选。}
+      - {kind: file, value: bot/lib/io.lua, description: 发布本轮主控心跳，不把最近作业当当前活动。}
+      - {kind: file, value: bot/lib/agent/activity.lua, description: 用当前主控任务和同场执行反馈辨认活动与交战目标。}
   - id: web-console.management
     kind: scenario
     name: 管理角色工作台与托管范围
@@ -113,8 +117,12 @@ nodes:
     kind: scenario
     name: 指挥当前角色或查看任务列表
     summary: 操作者对当前运行角色发出明确指令；控制台区分受理与实际结果，切换工作台或实例时清除旧输入和任务列表。
-    aliases: [快捷指令, 当前目标, 游戏补给, 手动复活, 任务列表, 前往目的地]
+    aliases: [快捷指令, 当前目标, 游戏补给, 手动复活, 任务列表, 前往目的地, 抽奖, 高级快乐百宝券]
     anchors:
+      - {kind: file, value: web/app/gacha-form.tsx, description: 选择一个百宝箱地点和本批次数。}
+      - {kind: file, value: cli/beidou_pilot/gacha_request.py, description: 按运行和角色投递一批，只读等待批次结果。}
+      - {kind: file, value: bot/lib/agent/gacha.lua, description: 逐张检查空间与券数，记录未决及已确认次数。}
+      - {kind: file, value: cli/beidou_pilot/quick_gacha.py, description: 一次打开高级券菜单、选择地点并核实库存变化。}
       - {kind: file, value: web/app/goal-panel.tsx, description: 独立展示主控回报的目标、阶段、策略与等待原因。}
       - {kind: symbol, file: web/lib/quick-actions.ts, value: currentGoal, description: 区分实际进度、待确认请求与上次狩猎结束记录。}
       - kind: file
@@ -226,16 +234,19 @@ flows:
   - id: web-console.facts.flow
     scenario: web-console.facts
     name: 现场查询｜核实目标角色后取得读数
-    summary: 两个入口共用位置、外观、属性、技能、实装和背包查询。查询不接管角色。
+    summary: 角色读数、队伍、任务、身边玩家与怪物和当前活动均按需查询，不接管角色。
     startsAt: entry
     steps:
       - {id: entry, kind: decision, name: 谁在查询？, summary: 外部 Agent 指定工作台，导演只能指定本轮收件人。}
       - {id: role, kind: decision, name: 令牌与工作台参数有效吗？, summary: 核对分区和工作台，不接受聊天角色名替代。}
       - {id: cast, kind: decision, name: 整批查询都属于本轮吗？, summary: 核对收件人和调用编号，查询不得混入发言。}
       - {id: reject, kind: outcome, name: 拒绝请求，不读取也不发言, summary: 导演任一调用无效时整批拒绝。}
-      - {id: read, kind: decision, name: 能确认当前角色和对应读数吗？, summary: 导演的位置取刚复核的心跳，其他读数由客户端按角色和场景核验。, notes: MCP 查询位置时核对取频道前后的角色、地图与场景。导演同轮同角色只采样一次，按查询分别筛选，读取后复核收件身份，失效时取消本轮。}
+      - {id: read, kind: decision, name: 能确认当前角色和对应读数吗？, summary: 导演的位置取刚复核的心跳，其他读数由客户端按角色和场景核验。, notes: MCP 查询位置时核对取频道前后的角色、地图与场景。导演同轮同角色只采样一次，按查询分别筛选。与收件心跳地图或场景代次不同的样本不能补充现场，换队后不使用另一队名册；收件资格失效时取消本轮。}
       - {id: missing, kind: outcome, name: 报告不可用，不拿旧数据替代, summary: 不推断为零，也不以实装替代外观。}
-      - {id: result, kind: outcome, name: 按角色返回可确认的事实, summary: 位置与外观可观察，其他为本人读数；不完整不推断为没有。, notes: 外观不含实装属性。只对完整背包结果按物品编号汇总；数量未知不补零。}
+      - {id: scope, kind: decision, name: 问的是环境还是本人情况？, summary: 同图所见、组队名册和实际战斗目标分别核对。}
+      - {id: scene, kind: outcome, name: 返回该角色看到的环境, summary: 位置、外观、同图他人和怪物可观察。, notes: 外观不含实装属性。同图玩家包括同图队友，不等于完整队伍。怪物按当前活动实例统计，同图存在不代表正在攻击。}
+      - {id: activity, kind: outcome, name: 说明本人的当前活动和阶段, summary: 只认同一主控、同一场景的有效心跳。, notes: 指令受理不代表正在作战，目标与同场活怪匹配后才能报出怪物种类。无主控或心跳失效不推断为待命。}
+      - {id: result, kind: outcome, name: 返回本人读数并保留未知项, summary: 本人可查看属性、技能、实装、背包、队伍和任务。, notes: 队伍名册保留未识别的队友，不推测姓名。普通任务分已接与静态候选。只对完整背包结果按物品编号汇总；数量未知不补零。}
     transitions:
       - {from: entry, to: role, when: MCP}
       - {from: entry, to: cast, when: 聊天导演}
@@ -244,7 +255,10 @@ flows:
       - {from: cast, to: reject, when: 任一无效}
       - {from: cast, to: read, when: 全部有效}
       - {from: read, to: missing, when: 读数不可用或身份不符}
-      - {from: read, to: result, when: 有可信读数}
+      - {from: read, to: scope, when: 有可信读数}
+      - {from: scope, to: scene, when: 可观察环境}
+      - {from: scope, to: activity, when: 当前在做什么}
+      - {from: scope, to: result, when: 其他本人情况}
   - id: web-console.catalog.flow
     scenario: web-console.catalog
     name: 角色档案｜找出符合条件的工作台
@@ -405,6 +419,9 @@ flows:
       - {id: supply-handoff, kind: decision, name: 本角色的机器人能收件吗？, summary: 操作中或交接中仍可投递，确认角色和主控归属后只提交一次。}
       - {id: supply-agent, kind: action, name: 盘点全部适用物资，按缺口补货, summary: 已在自动补给时加入本轮，不另开一单。, concept: agent-care.supply}
       - {id: supply-result, kind: action, name: 等待并核对本轮补给回执, summary: 区分完成和部分完成，保留缺口或停止原因。未确认时先核对现场，不自动重发。}
+      - {id: gacha, kind: action, name: 选择百宝箱和抽奖次数, summary: 仅在 Web 点选，默认射手村一次，可选十地及一至一百次。不要求开启补给或出售。}
+      - {id: ticket, kind: decision, name: 本角色还能继续用券吗？, summary: 核实本批剩余次数、现金栏高级券及四栏空位。新目标可以终止后续用券。}
+      - {id: draw, kind: decision, name: 已确认扣一券并收到一件奖品吗？, summary: 放键后仅选择一次已核实的地点，核对菜单关闭、原券槽和唯一奖品增量。未决不重放。}
       - {id: result, kind: action, name: 分开查看当前目标与作业结果, summary: 已排队、已受理与执行完成分别展示，等回执时仍可发令。, notes: 狩猎、战斗、沿途防御和跟随按主控实际回报展示；已结束的狩猎不覆盖新动作。移动以实际到达为准，未确认不显示成功，也不自动重放。}
     transitions:
       - {from: select-role, to: choose-action}
@@ -426,6 +443,12 @@ flows:
       - {from: idle, to: result, when: 能，提示主控未运行}
       - {from: idle, to: result, when: 不能，报告待命未确认}
       - {from: choose-action, to: supply-handoff, when: 已入图且点击开始补给}
+      - {from: choose-action, to: gacha, when: 选择抽奖}
+      - {from: gacha, to: ticket}
+      - {from: ticket, to: draw, when: 仍需抽取且角色就绪、有券、有空间}
+      - {from: ticket, to: result, when: 已达次数、无券、空间不足或中断}
+      - {from: draw, to: ticket, when: 已核实，计一次}
+      - {from: draw, to: result, when: 拒绝或结果不明，停止}
       - {from: supply-handoff, to: supply-agent, when: 已启用补货且机器人可收件}
       - {from: supply-handoff, to: result, when: 补货关闭或无法确认角色、主控或交接，报告原因}
       - {from: supply-agent, to: supply-result}

@@ -2,12 +2,11 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 
 local catalog = table.concat({
-    "3\t2120000\t4\t1",
+    "3\t2120000\t3\t1",
     "2000001\t100\t0\t150\t0\t0\t0",
     "2000003\t100\t0\t0\t150\t0\t0",
-    "2030000\t100\t0\t0\t0\t0\t0",
     "2060000\t2000\t0\t0\t0\t0\t0",
-    "100\t11\t1\t4\t2000001\t2000003\t2030000\t2060000\t2",
+    "100\t11\t1\t3\t2000001\t2000003\t2060000\t2",
     "ok\t42\t100000\t0\t0\t0\t0",
 }, "\n") .. "\n"
 
@@ -142,6 +141,7 @@ local function run(mode)
         local stop = c:command("stop", { session_id = c.id, character_id = 42 })
         c:advance(500)
         assert(c:read("state.json"):find('"pending_command_id":"' .. stop .. '"'))
+        assert(c:read("state.json"):find('"activity":{"kind":"maintenance","phase":"paused"}', 1, true))
         assert(not c:read("queue/done/" .. stop) and not c:read("queue/rejected/" .. stop))
         assert(not c:session(c.id).control_released and c:read("agent-trade.receipt.lua") == pending)
         if mode == "stop" then

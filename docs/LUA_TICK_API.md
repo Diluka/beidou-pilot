@@ -518,7 +518,7 @@ end
 
 完成、取消、期限、角色变化、离开游戏或错误只结束对应会话；清除该会话仍拥有的方向与动作输入，确认最新原生释放后发布终态，不清后来者的有效输入。动作会话使用独立 Lua 状态并共享角色动作槽；受管观察会话同样独立，但不提供 `game.player`，不拥有动作槽，也不参与任务、补给等的输入交接。`script status` 分别在 `scripts` 和 `observers` 中列出两类会话。`script cancel --session` 和 `bridge stop` 只作用于普通动作会话；实例关闭会结束两类会话。镜像只托管只读的 `resident-map-heat`，用于站位热力与贡献奖励；用户脚本不能自行声明为受管。无法核实的奖励保持未知。换图清旧意图，稳定后的新main须根据当前[只读静态场景](#当前静态场景与跨图)重新决定；地形刷新不将旧动作输入带入新图，也不以输入变更改写已知原生动作。除[废都指定 NPC 的交谈、答复及不限地图的对话取消](#指定-npc-对话)外，普通控件、对话和商店开关仍由 CLI 操作；`auto_ap`、`skill_up`、`equip` 和 `shop_trade` 是窄化的原生一次性事务，不暴露通用窗口、快捷键或图形操作。
 
-**同店买卖。** `game.player.shop_trade(op)` 的表必须只含对应字段，数字用 Lua 整数（观察值可用 `math.tointeger`）。共用 `kind`、`window_ref`（本拍 `game.shop.window.instance_ref`）、`npc_id`、`item_id`、`count`（1–1000）。例如只在已核验的购买行上调用一次：
+**同店买卖。** `game.player.shop_trade(op)` 的表必须只含对应字段，数字用 Lua 整数（观察值可用 `math.tointeger`）。共用 `kind`、`window_ref`（本拍 `game.shop.window.instance_ref`）、`npc_id`、`item_id`、`count`（一般为 1–1000，弹药出售见下文）。例如只在已核验的购买行上调用一次：
 
 ```lua
 local ok, reason = game.player.shop_trade({kind="shop_buy", window_ref=game.shop.window.instance_ref,
@@ -527,9 +527,10 @@ local ok, reason = game.player.shop_trade({kind="shop_buy", window_ref=game.shop
     unit_price=math.tointeger(row.unit_price)})
 ```
 
-`shop_buy` 仅限消费栏普通单件正价商品，行号从 0 开始。买卖都排除 207、233 组。卖出须传 `slot` 正槽号和 `max_proceeds` 正的本笔收入上限，只能卖整格：
+`shop_buy` 仅限消费栏普通单件正价商品，行号从 0 开始。`shop_buy` 和普通 `shop_sell` 都排除 207、233 组。卖出须传 `slot` 正槽号和 `max_proceeds` 正的本笔收入上限，只能卖整格：
 
-- `shop_sell`：消费栏、其他栏或设置栏的 301 组椅子。椅子限单件，不传装备指纹。
+- `shop_sell`：消费栏、其他栏或设置栏的 301 组椅子。椅子限单件，不传装备指纹。206 组箭矢整格可卖 1–32767 支，按单价乘实际数量核对收入。
+- `shop_sell_ammo_group`：只卖一整组 207 飞镖或 233 子弹。`count` 为该槽实际剩余 1–32767 枚，不是组数或满组容量。派发前核对原槽、道具号、数量与唯一收购行。`shop_quote` 是收购行 `raw_price` 对应的**整组显示价**，与 `max_proceeds` 直接比较，不乘枚数，也不是充值费用。北斗 1.12 的实际收入可能与显示价不同；调用方还须在提交前按基础价加剩余枚数的折算值核对额度，提交后按该结算额核对钱包，详见[主控清包](../tools/BOT_SUPPLY.md#新版清包与购装)。空组不卖，不执行充值。
 - `shop_sell_equipment`：只卖一件，须传 `subject_fingerprint`、`dominator_slot` 负槽及 `dominator_fingerprint`，派发前同时复核待售件和身上对应装备。
 - `shop_sell_incompatible`：只卖一件，须传 `subject_fingerprint`，不得传支配装备字段。派发前核实当前角色为已转职的冒险家，待售槽中的普通装备指纹一致、强化次数为 0，且原版 `reqJob` 掩码（1～31）明确排除本职业系。要求未知、通用、新手或只是暂时达不到等级和属性要求时不能据此出售。
 
@@ -541,7 +542,15 @@ local ok, reason = game.player.shop_trade({kind="shop_sell_incompatible", window
     slot=math.tointeger(row.slot), max_proceeds=100000, subject_fingerprint=row.equipment.instance_fingerprint})
 ```
 
-`true` 只表示接受草稿，交易槽不排队。后续核对 `slots.transaction` 的本会话归属、`dispatched` 和 `shop_quote`（本笔单价，可为 0），以及原店、原场景下的库存与钱包变化，卖出还要确认原槽腾空。明确拒绝且未派发才按拒绝处理；结果不明不得重放。调用 `player.stop("owned")` 撤下已处理的事务，下一拍重新核验后才能提交下一笔。
+例如，已确认 `row` 是可售的非空飞镖或子弹组后：
+
+```lua
+local ok, reason = game.player.shop_trade({kind="shop_sell_ammo_group", window_ref=game.shop.window.instance_ref,
+    npc_id=math.tointeger(game.shop.npc_id), item_id=math.tointeger(row.item_id), count=math.tointeger(row.quantity),
+    slot=math.tointeger(row.slot), max_proceeds=100000})
+```
+
+`true` 只表示接受草稿，交易槽不排队。后续核对 `slots.transaction` 的本会话归属、`dispatched` 和 `shop_quote`（普通交易是单价，飞镖或子弹出售为整组金额，可为 0），以及原店、原场景下的库存与钱包变化。卖出还要确认原槽腾空且同号总量恰好减少 `count`。明确拒绝且未派发才按拒绝处理；结果不明不得重放。调用 `player.stop("owned")` 撤下已处理的事务，下一拍重新核验后才能提交下一笔。
 
 普通动作会话可在 `main(context)` 中调用 `game.attack_terrain(skill_id, object_id, direction [, far_x])`。它询问当前角色位置与当前场景活动对象之间的有向原版弹道：`true` 表示通畅，`false` 表示地形截断，`nil` 表示该分支、对象或几何不可核验，或多个候选弹道的结果不一致。两个 ID 均为正 uint32，方向只接受 `"left"` / `"right"`。同一会话每拍最多核对 12 条射线；弓和弩的两个起点占两条，预算用完则返回 `nil`。
 

@@ -233,11 +233,11 @@ flows:
       - {id: check, kind: decision, name: 任务记录是否完整？, concept: game-observation.quest-state, summary: 排除内部计数，核对任务记录、角色、背包与原版资料。}
       - {id: match, kind: action, name: 列出已接与符合静态条件的任务, summary: 只列出有接取人且能核实接取条件的未接任务。}
       - {id: partial, kind: action, name: 标明观察不完整, summary: 保留可确认的已接任务，不推断哪些任务可接。}
-      - {id: result, kind: outcome, name: 向查询者返回列表或失败原因, summary: 工作台返回分组列表，聊天按原请求私聊回复。}
+      - {id: result, kind: outcome, name: 向查询者返回列表或失败原因, summary: 工作台和导演保留分组，固定指令按原请求私聊回复。, notes: 导演与 MCP 的 getQuests 只取本次角色样本；名称筛选或截断不会把静态候选变成已接任务。}
     transitions:
       - {from: entry, to: raw, when: inspect quests}
-      - {from: entry, to: chat, when: 游戏聊天}
-      - {from: entry, to: check, when: MCP 或 Web 列表}
+      - {from: entry, to: chat, when: 固定任务指令}
+      - {from: entry, to: check, when: 导演、MCP 或 Web 列表}
       - {from: chat, to: check, when: 有效且已领取}
       - {from: chat, to: reject, when: 请求无效或无法提交}
       - {from: check, to: match, when: 完整}

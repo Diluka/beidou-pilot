@@ -283,7 +283,12 @@ def _handoff_context(backend: Backend, state: BridgeSnapshot, seconds: float | N
             or (
                 idle != "resident"
                 and (sender, idle)
-                not in (("agent-operation", "teleport"), ("agent-operation", "shop_close"), ("reward", "reward"))
+                not in (
+                    ("agent-operation", "teleport"),
+                    ("agent-operation", "shop_close"),
+                    ("agent-operation", "gacha_rejected"),
+                    ("reward", "reward"),
+                )
             )
             or os.environ.get("BEIDOU_AGENT_RESUME")
         ):
@@ -298,6 +303,17 @@ def _handoff_context(backend: Backend, state: BridgeSnapshot, seconds: float | N
             script = script_by_id(state, predecessor)
             if script and is_agent_manager(script, IMAGE_BOT_ROOT):
                 match script.get("return_value"):
+                    case {
+                        "operation": {"kind": "gacha", "pool": pool},
+                        "resume": {"kind": "gacha", "id": request, "drawn": drawn, "tickets_before": tickets},
+                    } if idle == "gacha_rejected":
+                        # 不交回可续抽的任务。主控只按原单券身份和现场库存核销拒绝。
+                        extra["gacha_rejected"] = {
+                            "id": request,
+                            "pool": pool,
+                            "drawn": drawn,
+                            "tickets_before": tickets,
+                        }
                     case {"operation": {"kind": "shop_close"}, "resume": dict(job)} if idle == "shop_close":
                         extra["handoff_intake"] = {
                             key: job[key] for key in ("pending_id", "pending_chat", "last_command_ms") if key in job

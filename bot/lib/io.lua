@@ -129,7 +129,7 @@ local function parse_command(path)
         session_id = true, character_id = true, move_kind = true, if_request_id = true,
         avoid_damage = true, mode = true, object_ids = true, mob_ids = true,
         skill_id = true, area_skill_id = true, map_id = true, scene_generation = true,
-        proximity_range = true, hp_floor = true,
+        proximity_range = true, hp_floor = true, count = true, pool = true,
         region_left = true, region_top = true, region_right = true, region_bottom = true,
     }
     for key in pairs(fields) do
@@ -140,9 +140,20 @@ local function parse_command(path)
     if fields.kind ~= "follow" and fields.kind ~= "hunt" and fields.kind ~= "stay"
         and fields.kind ~= "status" and fields.kind ~= "stop"
         and fields.kind ~= "supply" and fields.kind ~= "revive" and fields.kind ~= "move"
-        and fields.kind ~= "combat" and fields.kind ~= "kpq" then
+        and fields.kind ~= "combat" and fields.kind ~= "kpq" and fields.kind ~= "gacha" then
         return fields, "unknown_kind"
     end
+    if fields.kind == "gacha" then
+        if fields.source ~= "web" or not fields.session_id or not fields.character_id
+            or #fields.id ~= 32 or not fields.id:match("^[0-9a-f]+$") then return fields, "command_identity_missing" end
+        for _, key in ipairs({"count", "pool"}) do
+            local value = fields[key]
+            if not value or not value:match("^[1-9]%d*$") or tonumber(value) > (key == "count" and 100 or 10) then
+                return fields, "invalid_gacha_" .. key
+            end
+            fields[key] = tonumber(value)
+        end
+    elseif fields.count or fields.pool then return fields, "unknown_field" end
     if fields.area_skill_id and fields.kind ~= "hunt" then return fields, "unknown_field" end
     if fields.if_request_id then
         if fields.kind ~= "stop" then return fields, "unknown_field" end
@@ -362,10 +373,16 @@ local function coordination_snapshot(sample)
     return out
 end
 
-function M.publish(ctx, world, now)
+function M.publish(ctx, world, now, paused)
     local state = ctx.state
     local wall = support.wall(state, now, os.time())
-    local force = state.force_publish or state.opportunity_live and state.opportunity_live.management ~= state.management
+    -- 聊天换目标和自然终止没有邮箱受理回执。主请求变化立即刷新，同一请求换怪仍按秒发布。
+    local manager = state.agent_manager
+    local job = manager and manager.maintenance and manager.maintenance.job
+    local request = manager and manager.active_request
+    local request_id = job and job.id or request and request.request_id
+    local force = state.force_publish or request_id ~= state.published_request_id
+        or state.opportunity_live and state.opportunity_live.management ~= state.management
     if not force and last_publish ~= nil and now - last_publish < 1 then
         if state.opportunity_live then require("lib.hunt.opportunity").recheck(ctx) end
         if state.field_live then require("lib.hunt.field_view").recheck(ctx) end
@@ -435,6 +452,7 @@ function M.publish(ctx, world, now)
         end
     end
     if state.agent_manager then
+        status.activity = require("lib.agent.activity").snapshot(ctx, world, paused)
         require("lib.hunt.field_view").publish(ctx, world, state.coordination, status.battle)
     end
     local temporary = root .. "/state.json.tmp"
@@ -467,6 +485,7 @@ function M.publish(ctx, world, now)
         if ok then state.slow_reported_at = published end
     end
     state.last_publish_wall = published
+    state.published_request_id = request_id
     last_publish = now
     state.force_publish = nil
 
@@ -482,14 +501,18 @@ function M.publish(ctx, world, now)
     return true
 end
 
-function M.move_result(ctx, id, reason)
+function M.command_result(ctx, id, content)
     local destination = root_for(ctx) .. "/queue/move-results/" .. id
     local temporary = destination .. ".tmp"
     local file = io.open(temporary, "w")
     if not file then return false end
-    local written = file:write(reason and "rejected=" .. reason .. "\n" or "ok\n")
+    local written = file:write(content, "\n")
     local closed = file:close()
     return written and closed and os.rename(temporary, destination)
+end
+
+function M.move_result(ctx, id, reason)
+    return M.command_result(ctx, id, reason and "rejected=" .. reason or "ok")
 end
 
 function M.event(ctx, kind, data)

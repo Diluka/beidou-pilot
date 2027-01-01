@@ -221,12 +221,21 @@ struct ShopTradeRequest {
     std::int32_t dominatorSlot = 0;
     bool selling = false;
     bool incompatible = false;
+    bool ammoGroup = false; // Whole rechargeable slot; shop quote is for the entire group.
+
+    // The game reads the sold quantity as a signed short. Quivers and rechargeable
+    // groups can exceed the ordinary 1000-item transaction limit and cannot be split here.
+    static std::uint32_t CountLimit(std::uint32_t item, bool selling) {
+        const auto group = item / 10000;
+        return selling && (group == 206 || group == 207 || group == 233) ? INT16_MAX : 1000;
+    }
 
     bool operator==(const ShopTradeRequest& other) const {
         return windowRef == other.windowRef && npc == other.npc && selling == other.selling && target == other.target
                && count == other.count && price == other.price && buyTab == other.buyTab
                && subjectFingerprint == other.subjectFingerprint && dominatorSlot == other.dominatorSlot
-               && dominatorFingerprint == other.dominatorFingerprint && incompatible == other.incompatible;
+               && dominatorFingerprint == other.dominatorFingerprint && incompatible == other.incompatible
+               && ammoGroup == other.ammoGroup;
     }
 };
 

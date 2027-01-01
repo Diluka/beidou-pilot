@@ -189,6 +189,8 @@ class QuestCatalog:
                     continue
                 quest_id = int(raw_id)
                 records[quest_id] = self._parse_record(quest_id, name, checks.get(quest_id), says.get(quest_id))
+        # 对话查询缺名称、前置或选项资料时，不能把空目录当作已查全。
+        self.list_complete = bool(records and checks) and say_root is not None
         self._records = records
         self._internal_counters = referenced_info_numbers - records.keys()
         self._entries = tuple(records[key] for key in sorted(records))

@@ -22,6 +22,7 @@ _FIELDS = {
     "dismiss_notice": ("npc_id",),
     "claim_newbie": (),
     "redeem": ("count",),
+    "gacha": ("pool",),
     "expand": ("capacity",),
     "teleport": ("destination",),
     "pet_check": ("item_id", "slot"),
@@ -51,6 +52,7 @@ _RANGES = {
     "quantity": (0, 0xFFFFFFFF),
     "previous": (0, 0xFFFFFFFF),
     "count": (1, 10),
+    "pool": (1, 10),
     "unit_price": (1, 0x7FFFFFFF),
 }
 _TTL_MS = 30_000
@@ -103,6 +105,8 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
         return ["quick", "claim", "newbie", "--request-id", session]
     if kind == "redeem":
         return ["quick", "redeem", "--count", str(operation["count"]), "--request-id", session]
+    if kind == "gacha":
+        return ["quick", "gacha", "--pool", str(operation["pool"]), "--request-id", session]
     if kind == "expand":
         if operation["capacity"] > 88:
             raise SupplySupervisorError("消耗栏增加 8 格将超过 96 格。")
@@ -224,7 +228,7 @@ def _check_scene(
     for delay in HANDOFF_DELAYS if arrived else (0,):
         if delay:
             supervisor.sleep(delay)
-        if str(operation["kind"]).startswith("shop_") or operation["kind"] == "teleport" and not arrived:
+        if str(operation["kind"]).startswith("shop_") or operation["kind"] in ("teleport", "gacha") and not arrived:
             state = _handoff_observation(supervisor, request, operation)
         else:
             try:
@@ -357,6 +361,36 @@ def _equipment_receipt(data: JsonObject, operation: JsonObject) -> JsonObject:
 def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) -> JsonObject:
     operation = cast(JsonObject, handoff["operation"])
     data, error = response.get("data"), response.get("error")
+    if operation["kind"] == "gacha":
+        # 点击奖池就会扣券。只有单券事务明确报告未派发才是拒绝；残缺或跨笔回执只能停抽。
+        unknown: JsonObject = {"ok": False, "status": "unknown", "reason": "receipt_mismatch"}
+        if (
+            response.get("ok") is not True
+            or not isinstance(data, dict)
+            or data.get("request_id") != request.request_id
+            or type(data.get("pool")) is not int
+            or data["pool"] != operation["pool"]
+        ):
+            return unknown
+        status, reason = data.get("status"), data.get("reason")
+        # 事务号在绑定角色之前占用；重复请求并未再读取角色或重做操作。
+        if status == "unknown" and reason == "duplicate":
+            return {"ok": False, "status": "unknown", "reason": "duplicate"}
+        if type(data.get("character_id")) is not int or data["character_id"] != request.character_id:
+            return unknown
+        if status in ("rejected", "unknown") and isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,100}", reason):
+            return {"ok": False, "status": status, "reason": reason}
+        fields = ("tickets_before", "remaining", "item_id", "quantity")
+        if (
+            status != "drawn"
+            or any(type(data.get(k)) is not int for k in fields)
+            or data["tickets_before"] != cast(JsonObject, handoff["resume"])["tickets_before"]
+            or data["remaining"] != data["tickets_before"] - 1
+            or not 1_000_000 <= data["item_id"] < 5_000_000
+            or data["quantity"] != 1
+        ):
+            return unknown
+        return {"ok": True, "status": "drawn", **{k: data[k] for k in fields}}
     if response.get("ok") is False and isinstance(error, dict):
         # 仅接续明确未派发的错误；提交后观察失败、超时、无回执都不能作为拒绝重试。
         code = error.get("code")
@@ -748,6 +782,9 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         raise
     except SupplySupervisorError as error:
         supervisor._write_fence(request, "unknown", "agent:stopped", error.message, session)
+        if kind == "gacha":
+            # 原抽奖仍由主控的单券收据保护；失败后只允许核验同一现场、恢复待命。
+            raise _RecoverIdle(error.message) from error
         raise SupplySupervisorError(error.message, uncertain=True, retain_lease=True) from error
 
     # 落盘先于续启。即使续启回执丢失，也不可重做已完成的交易。
@@ -775,12 +812,12 @@ def _resume(supervisor: SupplySupervisor, payload: JsonObject) -> None:
             os.environ[_RESUME] = previous
 
 
-def _reject_handoff(destination: Path) -> None:
+def _reject_handoff(destination: Path, *, gacha_not_dispatched: bool) -> None:
     # 原子发布且不覆盖已经到达的结果。
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
         temporary = Path(output.name)
-        output.write(b"rejected=agent_handoff_failed\n")
+        output.write(b"rejected=gacha_not_dispatched\n" if gacha_not_dispatched else b"rejected=agent_handoff_failed\n")
     try:
         os.link(temporary, destination)
     except FileExistsError:
@@ -795,6 +832,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
     path = supervisor.bot_root / "agent-operation.request"
     queue_result = None
     consumed = False
+    gacha_not_dispatched = False
     try:
         try:
             with path.open("rb") as wake:
@@ -856,8 +894,9 @@ def poll(supervisor: SupplySupervisor) -> bool:
             return True
         resume = cast(JsonObject, handoff["resume"])
         identifier = resume.get("id")
-        if resume.get("kind") == "move" or (resume.get("kind") == "supply" and identifier not in (None, "")):
-            if not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identifier):
+        if resume.get("kind") in ("move", "gacha") or (resume.get("kind") == "supply" and identifier not in (None, "")):
+            pattern = r"[a-f0-9]{32}" if resume.get("kind") == "gacha" else r"[A-Za-z0-9_-]{1,128}"
+            if not isinstance(identifier, str) or not re.fullmatch(pattern, identifier):
                 raise SupplySupervisorError("交接回执 ID 无效。")
             directory = supervisor.bot_root / "queue/move-results"
             if directory.resolve() != supervisor.bot_root.resolve() / "queue/move-results":
@@ -874,10 +913,24 @@ def poll(supervisor: SupplySupervisor) -> bool:
         ):
             raise SupplySupervisorError("原交接命令终态不符。")
         command = command.copy()
+        # 过期时也要验证原批次；只能为这一批、这一张给出未派发证明。
+        operation = handoff["operation"]
+        gacha = operation.get("kind") == "gacha"
+        if gacha and (
+            handoff.get("command_handoff") is not True
+            or handoff.get("deadline_ms") is not None
+            or resume.get("kind") != "gacha"
+            or any(type(resume.get(key)) is not int for key in ("pool", "count", "drawn", "tickets_before"))
+            or resume["pool"] != operation.get("pool")
+            or not 0 <= resume["drawn"] < resume["count"] <= 100
+            or resume["tickets_before"] < 1
+        ):
+            raise SupplySupervisorError("抽奖缺少原主控的有效批次、奖池或剩余次数。")
         if age > _TTL_MS or not 0 <= supervisor.now_ms() - created <= _TTL_MS:
             if handoff.get("deadline_ms") is None and 0 < created <= supervisor.now_ms():
-                _arguments(handoff["operation"], session)  # 过期分支不会进入 _execute，仍需验证交接字段。
-                supervisor.pending_idle = IdleRecovery(request, handoff, command)
+                _arguments(operation, session)  # 过期分支不会进入 _execute，仍需验证交接字段。
+                gacha_not_dispatched = gacha
+                supervisor.pending_idle = IdleRecovery(request, handoff, command, gacha_not_dispatched=gacha)
             raise SupplySupervisorError("主控交接已过期。")
         try:
             with supervisor._workflow_control(request):
@@ -890,12 +943,16 @@ def poll(supervisor: SupplySupervisor) -> bool:
                     payload = _execute(supervisor, request, handoff)
                 except _RecoverIdle as error:
                     if supervisor._read_fence(request) is None:
+                        # 派发前先写 agent:dispatch。只有还没写过它且明确拒绝，才可核销本张券。
+                        gacha_not_dispatched = gacha and not error.uncertain
                         supervisor._write_fence(request, "completed", "agent:rejected", error.message, session)
                     if handoff.get("deadline_ms") is None:
-                        supervisor.pending_idle = IdleRecovery(request, handoff, command)
+                        supervisor.pending_idle = IdleRecovery(
+                            request, handoff, command, gacha_not_dispatched=gacha_not_dispatched
+                        )
                     raise
                 try:
-                    if handoff["operation"]["kind"] in ("teleport", "shop_close"):
+                    if handoff["operation"]["kind"] in ("teleport", "shop_close", "gacha"):
                         supervisor.resume_handoff(request, handoff, command, payload)
                     else:
                         _resume(supervisor, payload)
@@ -922,7 +979,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
             if not consumed:
                 path.unlink(missing_ok=True)
             if queue_result is not None:
-                _reject_handoff(queue_result)
+                _reject_handoff(queue_result, gacha_not_dispatched=gacha_not_dispatched)
         except OSError as failure:
             print(f"主控交接清理或写入回执失败：{failure}", file=sys.stderr)
             return False

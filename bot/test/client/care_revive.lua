@@ -30,6 +30,7 @@ for _, outcome in ipairs({ "resume", "stop", "floor", "timeout", "disabled", "re
         end
     end
     c:advance(500)
+    assert(c:read("state.json"):find('"activity":{"kind":"dead","phase":"wait"}', 1, true))
     if outcome == "stop" then
         local stop = c:command("stop")
         c:wait(function() return c:read("queue/done/" .. stop) end)

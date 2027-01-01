@@ -1666,16 +1666,18 @@ struct TickRuntime::Impl {
         const bool dominated = std::strcmp(kind, "shop_sell_equipment") == 0;
         const bool incompatible = std::strcmp(kind, "shop_sell_incompatible") == 0;
         const bool equipment = dominated || incompatible;
-        if (!buying && !equipment && std::strcmp(kind, "shop_sell")) return luaL_error(lua, "invalid shop_trade kind");
+        const bool ammoGroup = std::strcmp(kind, "shop_sell_ammo_group") == 0;
+        if (!buying && !equipment && !ammoGroup && std::strcmp(kind, "shop_sell"))
+            return luaL_error(lua, "invalid shop_trade kind");
         const auto* window = text("window_ref");
         const auto npc = integer("npc_id", 1, UINT32_MAX);
-        const auto item = integer("item_id", 1000000, 4999999);
+        const auto item = static_cast<std::uint32_t>(integer("item_id", 1000000, 4999999));
         const auto bag = item / 1000000;
         const bool chair = item / 10000 == 301;
+        const bool rechargeable = item / 10000 == 207 || item / 10000 == 233;
         const bool allowed = equipment ? bag == 1 : bag == 2 || (!buying && (bag == 4 || chair));
-        if (!allowed || item / 10000 == 207 || item / 10000 == 233)
-            return luaL_error(lua, "unsupported shop_trade item");
-        const auto count = integer("count", 1, equipment || chair ? 1 : 1000);
+        if (!allowed || rechargeable != ammoGroup) return luaL_error(lua, "unsupported shop_trade item");
+        const auto count = integer("count", 1, equipment || chair ? 1 : ShopTradeRequest::CountLimit(item, !buying));
         const auto target = buying ? integer("index", 0, 4095) : integer("slot", 1, 0x7fff);
         const auto price = buying ? integer("unit_price", 1, INT32_MAX) : integer("max_proceeds", 1, UINT32_MAX);
         const auto tab = buying ? integer("buy_tab_index", 0, 1) : 0;
@@ -1695,7 +1697,7 @@ struct TickRuntime::Impl {
         Action request;
         request.kind = ActionKind::ShopTrade;
         request.sessionId = session.id;
-        request.itemId = static_cast<std::uint32_t>(item);
+        request.itemId = item;
         request.shop.windowRef = window;
         request.shop.npc = static_cast<std::uint32_t>(npc);
         request.shop.target = static_cast<std::uint32_t>(target);
@@ -1704,6 +1706,7 @@ struct TickRuntime::Impl {
         request.shop.count = static_cast<std::uint32_t>(count);
         request.shop.selling = !buying;
         request.shop.incompatible = incompatible;
+        request.shop.ammoGroup = ammoGroup;
         request.shop.subjectFingerprint = subject;
         request.shop.dominatorSlot = static_cast<std::int32_t>(dominatorSlot);
         request.shop.dominatorFingerprint = dominator;

@@ -5,7 +5,7 @@ import type { ReceiptIssue, Submission } from "./chat-trace.ts";
 export type ChatActor = {
   bot: string; name: string; level: number; job: number; characterId: number; sessionId: string; enabled: boolean;
   party?: { id: number; generation: number; members: number[] };
-  mapId?: number; mapName?: string; channel?: number; partyRole?: "队长" | "队员";
+  mapId?: number; sceneGeneration?: number; mapName?: string; channel?: number; partyRole?: "队长" | "队员";
 };
 export type ChatMessage = {
   actor: ChatActor; slot: number; id: string; created_ms: number; channel: "whisper" | "party"; sender: string; text: string;
@@ -40,6 +40,7 @@ function actorFrom(bot: string, state: { stamp: number; content: string } | unde
   const actor: ChatActor = { bot, name: a.name, level: a.level, job: a.job, characterId: c.character_id,
     sessionId: data.session_id, enabled: a.enabled };
   if (data.map_id === 0 || (positive(data.map_id) && data.map_id <= 2147483647)) actor.mapId = data.map_id;
+  if (positive(data.scene_generation)) actor.sceneGeneration = data.scene_generation;
   if (line(a.map_name) && a.map_name.length <= 128) actor.mapName = a.map_name;
   if (positive(a.channel) && a.channel <= 20) actor.channel = a.channel;
   const members = c.party_member_ids;

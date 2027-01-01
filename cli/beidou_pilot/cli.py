@@ -16,7 +16,7 @@ from . import bot_start
 from .catalog import Catalog
 from .client_views import inspect, script_status, status
 from .control import control
-from .control_lease import TOKEN_ENV, require_maintenance
+from .control_lease import CHARACTER_ENV, TOKEN_ENV, require_maintenance
 from . import dialogs
 from .quick_rewards import TIERS
 from .projection import concise
@@ -155,6 +155,11 @@ def parser() -> Parser:
     redeem = actions.add_parser("redeem", parents=[common], allow_abbrev=False, help="按指定份数兑换北斗卫星指导书")
     redeem.add_argument("--count", type=int, choices=range(1, 11), required=True)
     redeem.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复兑换")
+    # 仅让持有交接租约的监督器子进程解析这一笔，不增加独立的工作台抽奖命令。
+    if os.environ.get(TOKEN_ENV) and os.environ.get("BEIDOU_HANDOFF_FROM"):
+        gacha = actions.add_parser("gacha", parents=[common], allow_abbrev=False)
+        gacha.add_argument("--pool", type=int, choices=range(1, 11), required=True)
+        gacha.add_argument("--request-id", required=True)
     expand = actions.add_parser("expand", parents=[common], allow_abbrev=False, help="核对当前消耗栏容量并购买 8 格")
     expand.add_argument("--capacity", type=positive_integer, required=True)
     expand.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复购买")
@@ -328,6 +333,31 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         if destination_for(args.to) is not None:
             return teleport_plan(args.to)
         return teleport_plan(args.to, NativeObserver(backend.root, backend.name, backend.instance).route)
+    if cmd == "quick" and args.quick_action == "gacha":
+        from .quick_gacha import draw
+        from .quick_mailbox import quick_observe
+
+        require_maintenance()
+        with control(backend, "quick gacha"):
+            # 普通输入锁在没有租约时也能取得；用券必须属于当前会话的真实主控交接。
+            try:
+                lease = json.loads(backend.paths.control_lease.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise ClientError("agent_handoff_invalid", "无法核对抽奖操作租约。") from error
+            state, character = quick_observe(backend)
+            if (
+                not isinstance(lease, dict)
+                or lease.get("owner") != "supply"
+                or lease.get("sender") != "agent-operation"
+                or lease.get("session_id") != args.request_id
+                or lease.get("request_id") != args.request_id
+                or os.environ.get("BEIDOU_HANDOFF_FROM") != args.request_id
+                or os.environ.get(CHARACTER_ENV) != str(character["id"])
+                or lease.get("run_id") != state["run_id"]
+                or lease.get("instance_id") != state["instance_id"]
+            ):
+                raise ClientError("agent_handoff_invalid", "抽奖交接与当前角色、运行或会话不符。")
+            return draw(backend, args.pool, args.request_id)
     if cmd == "quick" and args.quick_action in {"redeem", "expand"}:
         from . import quick_manuals
 

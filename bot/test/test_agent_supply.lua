@@ -64,16 +64,19 @@ do
     local feed = add(food, 10)
     for i = 2, 5 do slots[i].quantity = 5 end
     p = supply.plan(game, catalog, true)
-    assert(not p.low and not p.complete and p.safe_to_resume and #p.orders == 3)
-    assert(p.items[hp].count == 380 and p.items[food].count == 190 and p.items[scroll].count == 9)
+    assert(not p.low and not p.complete and p.safe_to_resume and #p.orders == 2)
+    assert(p.items[hp].count == 380 and p.items[food].count == 190 and not p.items[scroll])
     slots[2].quantity = 4
     p = supply.plan(game, catalog, true)
     assert(p.low and not p.safe_to_resume and p.roles.hp.have == 19)
-    slots[2].quantity, slots[1].quantity, feed.quantity = 5, 10, 150
-    p = supply.plan(game, catalog, true)
-    assert(p.low and p.safe_to_resume and p.items[scroll].count == 10 and p.items[food].count == 50)
-    slots[1].quantity = 9
-    assert(not supply.plan(game, catalog, false).safe_to_resume)
+    slots[2].quantity, feed.quantity = 5, 150
+    -- 即使商店仍在卖通用卷，存量也只供导航查询，不触发补给或影响安全量。
+    for _, n in ipairs({10, 9, 0}) do
+        slots[1].quantity = n
+        p = supply.plan(game, catalog, true)
+        assert(not p.low and p.safe_to_resume and p.counts[scroll] == n and p.items[food].count == 50)
+        assert(not p.items[scroll] and not p.roles.scroll and not p.items[2030004])
+    end
     slots[1].quantity, feed.quantity = 20, 9
     assert(supply.plan(game, catalog, true).low and not supply.plan(game, catalog, false).low)
     feed.quantity = nil
@@ -402,11 +405,11 @@ end
 
 do
     local game, data, _, shop, slots = fixture()
-    slots[1].quantity, game.character.mesos = 8, 15
-    local cycle, window = trade.new(), live(shop, scroll, 10)
+    slots[2].quantity, game.character.mesos = 8, 15
+    local cycle, window = trade.new(), live(shop, hp, 10)
     local p = supply.plan(game, data, true)
     local tx = trade.step(cycle, p, shop, window)
-    assert(tx.count == 1 and tx.item_id == scroll and tx.cost == 10)
+    assert(tx.count == 1 and tx.item_id == hp and tx.cost == 10)
     trade.reject(cycle, "declined")
     assert(trade.step(cycle, p, shop, window).kind == "next_shop")
     assert(not trade.choose(cycle, p, data.shops))
@@ -416,13 +419,14 @@ end
 
 do
     local game, data, _, shop, slots = fixture(1452000)
-    slots[1].quantity = 9
+    slots[2].quantity = 19
+    for i = 3, 5 do slots[i].quantity = 0 end
     local cycle, window = trade.new(), live(shop, 2060000, 1)
-    window.buy_items[2] = { item_id = scroll, bundle_quantity = 1, unit_price = 20 }
+    window.buy_items[2] = { item_id = hp, bundle_quantity = 1, unit_price = 20 }
     local p = supply.plan(game, data, false)
     local tx = trade.step(cycle, p, shop, window)
-    assert(tx.item_id == scroll and tx.count == 1) -- 先留十张，再补箭矢安全量。
-    slots[1].quantity, game.character.mesos = 10, 19980
+    assert(tx.item_id == hp and tx.count == 1) -- 先补足恢复药安全量，再补箭矢。
+    slots[2].quantity, game.character.mesos = 20, 19980
     p = supply.plan(game, data, false)
     assert(trade.confirm(cycle, p))
     tx = trade.step(cycle, p, shop, window)
@@ -430,7 +434,7 @@ do
     trade.reject(cycle, "declined")
     window.buy_items[3] = window.buy_items[2]
     assert(trade.step(cycle, p, shop, window).kind == "next_shop")
-    assert(cycle.reasons["buy:2030000:0"] == "ambiguous_quote")
+    assert(cycle.reasons["buy:2000001:0"] == "ambiguous_quote")
     game.world.map_id = 101
     assert(trade.step(trade.new(), supply.plan(game, data, false), shop, window).kind == "wait")
 end
@@ -487,14 +491,14 @@ do
     assert(trade.step(trade.new(), p, shop, live(shop, 2061000, 1)).kind == "next_shop")
 end
 
--- 射手村：特殊药品能兼作红蓝药，但只卖特殊药的店不能掩盖另一家店的红蓝药和卷。
+-- 射手村：特殊药品能兼作红蓝药；回城卷不算额外覆盖，只有缺宠粮时才为它去另一家店。
 do
     local game, data, _, luna = fixture()
     local red, special = 2000000, 2000004
     local event = store(9000069, 0, { special })
     event.map_id = 100000000
     luna.map_id, luna.npc_id, luna.cost = 100000102, 1011100, 1
-    luna.items = { red, hp, mp, scroll }
+    luna.items = { red, hp, mp, food, scroll }
     data.items[2].recovery = { mp = 100 }
     data.items[#data.items + 1] = { item_id = red, stack_max = 100, recovery = { hp = 50 } }
     data.items[#data.items + 1] = { item_id = special, stack_max = 100, recovery = { hpR = 50, mpR = 50 } }
@@ -504,7 +508,9 @@ do
     game.inventory.items = {}
     local catalog = supply.compile(data)
     local p = supply.plan(game, catalog, false)
-    assert(p.items[special].count == 800 and #p.orders == 2)
+    assert(p.items[special].count == 800 and #p.orders == 1 and not p.items[scroll] and not p.roles.scroll)
+    assert(trade.choose(trade.new(), p, data.shops) == event)
+    p = supply.plan(game, catalog, true)
     assert(trade.choose(trade.new(), p, data.shops) == luna)
     luna.reachable = false
     assert(trade.choose(trade.new(), p, data.shops) == event)
@@ -515,7 +521,7 @@ do
     assert(trade.step(cycle, p, event, free).kind == "next_shop")
     trade.skip(cycle, event, "visited")
     luna.reachable = true
-    game.inventory.items[1] = { inventory_type = 2, slot = 1, item_id = scroll, quantity = 20 }
+    game.inventory.items[1] = { inventory_type = 2, slot = 1, item_id = food, quantity = 100 }
     p = supply.plan(game, catalog, false)
     assert(trade.choose(cycle, p, data.shops) == luna)
     game.world.map_id = luna.map_id

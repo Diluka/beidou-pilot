@@ -40,7 +40,7 @@ pilot move dev/NAME --map 101000000
 
 按需要提交一个动作，例如 `pilot action submit dev/NAME --json '{"action":"hunt"}'`。用 `pilot job get JOB_ID` 的 `job.huntRequestId` 对照 `status.targets.hunt.requestId`，再看阶段和攻击次数。`action=bot` 只用于 `follow`、`status`、`kpq`。构建、重建和其他结构化动作见 [pilot 操作与作业](../../../docs/CLI.md#pilot-操作与作业)。首次登录、诊断、自备 Lua 等未迁移能力按下文使用底层入口。
 
-已入图时按需查[现场读数](../../../docs/CLI.md#pilot-现场查询)。`status` 看等级和职业，`snapshot` 看坐标。下面后四项可按需加 `--query`，省略则列出该类记录：
+已入图时按需查[现场读数](../../../docs/CLI.md#pilot-现场查询)。`status` 看等级和职业，`snapshot` 看坐标。下面除位置、属性和当前活动外均可加 `--query`：
 
 ```bash
 pilot client location dev/NAME
@@ -49,9 +49,14 @@ pilot client appearance dev/NAME --query 武器
 pilot client equipment dev/NAME --query 武器
 pilot client skills dev/NAME
 pilot client inventory dev/NAME --query 蓝色药水
+pilot client players dev/NAME
+pilot client monsters dev/NAME --query 蜗牛
+pilot client activity dev/NAME
 ```
 
 核对 `role`、`characterId` 和 `fact.actor`，从 `fact` 下取同名字段。`appearance` 不代表实装属性，`inventory.totals` 按同一物品编号汇总。`fallback` 是名称未命中时的备选；`complete=false`、`null` 或 `observation_unavailable` 不能据此判断没有。不要用旧档案补现场。
+
+`players` 包括同图队友，不是组队名册。`monsters` 按同图活怪种类计数，不等于正在攻击。确认战斗目标看 `fact.activity.phase=fight` 和 `fact.activity.target`，不从作业受理推断。
 
 ## 底层诊断与实例核对
 

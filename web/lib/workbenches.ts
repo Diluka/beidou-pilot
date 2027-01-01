@@ -4,7 +4,7 @@ import { parseWorkbenchListResponse } from "./contracts.ts";
 import type { ActionRequest, WorkbenchRole, WorkbenchSummary } from "./contracts.ts";
 import { runBinary, runText, workbenchProgram } from "./processes.ts";
 import { callClient, type ClientAction } from "./client-service.ts";
-import { parseMoveTargets, parseParty, parseQuestChoices, quickContext } from "./quick-actions.ts";
+import { gachaPools, parseMoveTargets, parseParty, parseQuestChoices, quickContext } from "./quick-actions.ts";
 
 export type ProcessStep = {
   program: string;
@@ -116,6 +116,10 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetR
   if (request.action === "bot") {
     if (!sessionId) throw new Error("未确认指令收件会话。");
     return { label: `${role.id} 机器人 ${request.kind}`, steps: [{ role, request: { ...request, sessionId }, timeoutMs: 10_000 }] };
+  }
+  if (request.action === "gacha") {
+    return { label: `抽奖 ${gachaPools[request.pool - 1]} ${request.count} 次 · ${role.id}`,
+      steps: [{ role, request, timeoutMs: 30 * 60_000 }] };
   }
   const labels = {
     hunt: "狩猎 当前地图", idle: "待命", supply: "补给", revive: "复活", "bot-start": "启动主控",

@@ -103,12 +103,15 @@ class CatalogSkillTest(unittest.TestCase):
             ("skills", "getSkills"),
             ("equipment", "getEquipment"),
             ("inventory", "getInventory"),
+            ("players", "getNearbyPlayers"),
+            ("monsters", "getNearbyMonsters"),
+            ("activity", "getCurrentActivity"),
         ):
             command = ["client", section, "dev/007"]
-            scope = "observable" if section in ("location", "appearance") else "private"
+            scope = "observable" if section in ("location", "appearance", "players", "monsters") else "private"
             fact = {"actor": "Hero", "scope": scope, "status": "ok", section: {"name": None}}
             check(command, tool, role, **role, characterId=7, fact=fact)
-            if section not in ("location", "stats"):
+            if section not in ("location", "stats", "activity"):
                 query = "红色 007"
                 check(
                     [*command, "--query", query],

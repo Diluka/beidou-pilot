@@ -5,7 +5,7 @@ import { isBotControl } from "./quick-actions.ts";
 import { callClient } from "./client-service.ts";
 import { actionSteps, listParty, listQuests, workbenchStatus } from "./workbenches.ts";
 
-// The console's free-form terminal and desktop click are not structured MCP capabilities.
+// The console's terminal, desktop clicks and ticket draws are not MCP controls.
 export const executableActions = ["open", "build", "rebuild", "close", "bot-start", "bot", "move", "combat", "hunt",
   "idle", "supply", "revive", "party-invite", "party-leave", "party-disband"] as const satisfies readonly ActionRequest["action"][];
 
@@ -115,6 +115,7 @@ export async function submitOperation(role: WorkbenchRole, body: unknown, source
   let request: ActionRequest;
   try { request = parseActionRequest(body); }
   catch (error) { throw new OperationError("invalid_action", error instanceof Error ? error.message : "操作参数无效。"); }
+  if (request.action === "gacha" && source !== "web") throw new OperationError("invalid_action", "仅可从 Web 控制台发起抽奖。");
   switch (request.action) {
     case "build": case "open": case "rebuild": case "close": case "cli": case "click": case "idle":
       return dispatch(role, request, source);
@@ -145,6 +146,8 @@ export async function submitOperation(role: WorkbenchRole, body: unknown, source
   const party = request.action === "party-invite" || request.action === "party-leave" || request.action === "party-disband";
   if (request.action === "revive") {
     if (status.quick.hp !== 0) throw new OperationError("not_dead", "未确认角色死亡，未提交复活。", 409);
+  } else if (request.action === "gacha" && (!status.bot.ready || !status.quick.hp)) {
+    throw new OperationError("bot_not_ready", "请等待角色存活、入图且主控就绪后再抽奖。", 409);
   } else if (request.action !== "bot-start" && !party && (!status.bot.canReceive || (request.action === "bot" && !status.bot.receiver))) {
     throw new OperationError("bot_not_ready", "当前机器人未就绪，请先核对主控。", 409);
   }

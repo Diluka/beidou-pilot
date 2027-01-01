@@ -6,7 +6,7 @@ import type { ActionRequest } from "./contracts.ts";
 import { mainCheckout, repositoryRoot, signalProcessGroup } from "./processes.ts";
 import type { ProcessStep } from "./workbenches.ts";
 import { callClient } from "./client-service.ts";
-import { isBotControl, quickJobReceipt, type SupplyStatus } from "./quick-actions.ts";
+import { isBotControl, quickJobReceipt, type GachaResult, type SupplyStatus } from "./quick-actions.ts";
 import { openHistory, publicJob } from "./job-history.ts";
 
 export { publicJob };
@@ -30,6 +30,7 @@ export interface JobSnapshot {
   noActiveManager?: true;
   huntRequestId?: string;
   supplyStatus?: SupplyStatus;
+  gacha?: GachaResult;
   errorCode?: string;
   moveAccepted?: boolean;
   createdAt: string;
@@ -68,7 +69,10 @@ async function runStep(job: JobSnapshot, step: ProcessStep): Promise<{ code: num
     const payload = await callClient(step.role.id, step.request, step.timeoutMs, job.runId, event => {
       if ("requestId" in event) job.requestId = event.requestId;
       else if ("moveAccepted" in event) job.moveAccepted = true;
-      else append(job, `${event.message}\n`);
+      else {
+        append(job, `${event.message}\n`);
+        if (job.action === "gacha") job.resultMessage = event.message;
+      }
     });
     append(job, `${JSON.stringify(payload)}\n`);
     return { code: payload.ok ? 0 : 2, payload, timedOut: false };
@@ -141,7 +145,9 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
       }
       const expectedId = target ? target.requestId ?? target.huntRequestId : job.requestId;
       const receipt = quickJobReceipt(payload, job.action, expectedId);
-      if (!receipt || ((receipt.confirmed || receipt.queuedRequestId) && code !== 0)) {
+      if (!receipt || ((receipt.confirmed || receipt.queuedRequestId) && code !== 0) ||
+          (receipt.gacha && "request" in step && step.request.action === "gacha" &&
+            (receipt.gacha.requested !== step.request.count || receipt.gacha.pool !== step.request.pool))) {
         job.resultMessage = "未收到可确认的操作结果，请检查完整输出和角色状态。";
         job.status = code === 0 || target || job.requestId ? "unknown" : "failed";
         job.errorCode = job.status === "unknown" ? "unconfirmed" : "command_failed";
@@ -163,9 +169,10 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
       job.requestId ??= receipt.botRequestId;
       job.huntRequestId = receipt.huntRequestId;
       job.supplyStatus = receipt.supplyStatus;
+      job.gacha = receipt.gacha;
     }
     job.status = !steps.length ? "unknown" : job.huntRequestId || job.action === "bot" ? "accepted" :
-      job.supplyStatus === "partial" ? "partial" : "succeeded";
+      job.supplyStatus === "partial" || (job.gacha && job.gacha.status !== "completed") ? "partial" : "succeeded";
   } catch (error) {
     append(job, `\n${error instanceof Error ? error.message : "后台作业失败。"}\n`);
     job.exitCode = 1;
@@ -209,6 +216,9 @@ export async function startJob(role: string, action: ActionRequest["action"], la
   }
   // 等待旧指令回执不占用控制入口。互斥按所有未结束作业计算，不能随任一回执提前解除。
   const interrupt = action === "idle" && !!latest;
+  if (action === "gacha" && active.some(job => job.action === "gacha")) {
+    throw new JobBusy("该角色正在抽奖，请等待本轮结束，不要重复提交。");
+  }
   if (store.maintenance.has(role) || (interrupt && latest.action === "idle") ||
       !active.every(job => (isBotControl(action) && isBotControl(job.action)) || (interrupt && job.action === "revive"))) {
     throw new JobBusy("该工作台已有运行中的 Web 作业。");

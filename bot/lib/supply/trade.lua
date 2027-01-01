@@ -86,7 +86,7 @@ function M.choose(cycle, p, shops)
                 end
             end
         end
-        -- 同等覆盖选同图，其次按导航代价。两瓶兼用药仍只覆盖 HP、MP 两类，不抵额外缺卷。
+        -- 同等覆盖选同图，其次按导航代价。两瓶兼用药仍只覆盖 HP、MP 两类。
         local nearby = shop.map_id == p.map_id
         local best_nearby = best and best.map_id == p.map_id
         local cheaper = reachable and best and (shop.cost < best.cost
@@ -165,7 +165,7 @@ function M.step(cycle, p, shop, live)
         return { kind = "wait", reason = "shop_unconfirmed" }
     end
     if not p.mesos then return { kind = "wait", reason = "mesos_unavailable" } end
-    -- 先按清单顺序保卷、红蓝药、适用弹药和食品的安全量，再补余量。
+    -- 先按清单顺序保红蓝药、适用弹药和食品的安全量，再补余量。
     for _, safety in ipairs({ true, false }) do
         for _, order in ipairs(p.orders) do
             local urgent = order.kind == "buy" and order.needed > 0

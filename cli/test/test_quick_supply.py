@@ -122,11 +122,15 @@ class QuickSupplyTest(unittest.TestCase):
         def events():
             return [
                 {"type": "agent/supply", "data": {"request_id": "other", "status": "complete"}},
-                {"type": "agent/supply", "data": {"request_id": self.command(), "status": "partial_safe"}},
+                {"type": "agent/supply", "data": {
+                    "request_id": self.command(), "status": "partial_safe", "sold_slots": 2, "sold": 1700, "discarded": 3,
+                }},
             ]
 
         with patch("beidou_pilot.supply_supervisor.SupplySupervisor._events", side_effect=events):
-            self.assertEqual(quick_supply(self.backend)["status"], "partial")
+            reply = quick_supply(self.backend)
+            self.assertEqual(reply["status"], "partial")
+            self.assertIn("已整槽出售 2 格。已丢弃无用禁售药 3 件。", reply["message"])
 
     def test_agent_completion_is_confirmed_for_current_character(self):
         def events():

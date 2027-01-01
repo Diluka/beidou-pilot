@@ -2133,6 +2133,12 @@ local incompatible={kind='shop_sell_incompatible',window_ref=buy.window_ref,npc_
                     slot=5,count=1,max_proceeds=6000,subject_fingerprint=('c'):rep(32)}
 local chair={kind='shop_sell',window_ref=buy.window_ref,npc_id=1011100,item_id=3010019,
              slot=7,count=1,max_proceeds=1}
+local stars={kind='shop_sell_ammo_group',window_ref=buy.window_ref,npc_id=1011100,item_id=2070006,
+             slot=9,count=1200,max_proceeds=20001}
+local bullets={kind='shop_sell_ammo_group',window_ref=buy.window_ref,npc_id=1011100,item_id=2330000,
+               slot=10,count=1,max_proceeds=500}
+local arrows={kind='shop_sell',window_ref=buy.window_ref,npc_id=1011100,item_id=2060000,
+              slot=11,count=2000,max_proceeds=5000}
 function main(c)
   local p,n=c.game.player,c.tick.index
   local function submit(order)
@@ -2153,7 +2159,7 @@ function main(c)
       local bad={}; for k,v in pairs(op) do bad[k]=v end; bad[field]=value
       assert(not pcall(p.shop_trade,bad),tostring(field))
     end
-    for _,op in ipairs{buy,sale,gear,incompatible,chair} do
+    for _,op in ipairs{buy,sale,gear,incompatible,chair,stars,bullets,arrows} do
       for field in pairs(op) do invalid(op,field,nil) end
       invalid(op,'extra',true); invalid(op,1,true); invalid(op,'count',0)
       invalid(op,'window_ref',''); invalid(op,'window_ref','x\0y'); invalid(op,'window_ref',42)
@@ -2174,6 +2180,10 @@ function main(c)
     invalid(incompatible,'count',2); invalid(incompatible,'subject_fingerprint',('C'):rep(32))
     invalid(incompatible,'item_id',3010019); invalid(incompatible,'slot',-1)
     invalid(chair,'count',2); invalid(chair,'item_id',3990019); invalid(buy,'item_id',3010019)
+    invalid(stars,'count',32768); invalid(bullets,'kind','shop_sell'); invalid(stars,'max_proceeds',0)
+    invalid(stars,'slot',0); invalid(bullets,'item_id',2060000); invalid(stars,'item_id',2000001)
+    invalid(stars,'kind','shop_buy'); invalid(arrows,'count',32768); invalid(sale,'count',1001)
+    invalid(stars,'unit_price',1); invalid(stars,'subject_fingerprint',gear.subject_fingerprint)
     assert(p.move('left') and not p.shop_trade(buy)); assert(p.stop('owned'))
     submit(buy); assert(p.stop('owned'))
   elseif n==2 or n==5 then
@@ -2187,12 +2197,15 @@ function main(c)
     assert(t.dispatched and t.shop_quote==0 and t.feedback_session_id=='shop')
     assert(p.stop('owned'))
   elseif n==9 then submit(gear)
-  elseif n==10 or n==12 or n==14 then
+  elseif n==10 or n==12 or n==14 or n==16 or n==18 or n==20 then
     assert(t.dispatched and t.feedback_session_id=='shop'); assert(p.stop('owned'))
   elseif n==11 then submit(incompatible)
   elseif n==13 then submit(chair)
-  elseif n==15 then submit(sale)
-  elseif n==16 then
+  elseif n==15 then submit(stars)
+  elseif n==17 then submit(bullets)
+  elseif n==19 then submit(arrows)
+  elseif n==21 then submit(sale)
+  elseif n==22 then
     assert(t.feedback_session_id=='shop' and not t.dispatched and t.shop_quote==nil)
     assert(t.reason=='shop_changed' and t.effect=='rejected')
     local ok,why=p.shop_trade(buy); assert(not ok and why=='unsupported')
@@ -2201,10 +2214,10 @@ function main(c)
 end)lua"));
     Step(native, runtime);
     Check(native.requests.empty(), "withdrawn shop draft reached the adapter");
-    for (int i = 2; i <= 14; ++i) Step(native, runtime);
+    for (int i = 2; i <= 20; ++i) Step(native, runtime);
     StatusIs(runtime, "shop", "running");
-    Check(native.requests.size() == 6 && native.delivered.size() == 6 && !native.actionActive,
-          "two buys and four distinct sales should each dispatch exactly once");
+    Check(native.requests.size() == 9 && native.delivered.size() == 9 && !native.actionActive,
+          "two buys and seven distinct sales should each dispatch exactly once");
     const auto& buy = native.delivered[0];
     Check(buy.kind == ActionKind::ShopTrade && buy.itemId == 2060000 && buy.shop.npc == 1011100 && !buy.shop.selling
               && buy.shop.windowRef == "0x123:0x0:0x12" && buy.shop.target == 0 && buy.shop.buyTab == 1
@@ -2228,6 +2241,17 @@ end)lua"));
     Check(chair.itemId == 3010019 && chair.shop.selling && !chair.shop.incompatible && chair.shop.count == 1
               && chair.shop.target == 7,
           "chair sale must bind one positive slot");
+    const auto& stars = native.delivered[6].shop;
+    Check(native.delivered[6].itemId == 2070006 && stars.selling && stars.ammoGroup && stars.count == 1200
+              && stars.target == 9 && stars.price == 20001,
+          "star sale must bind its full quantity and whole-group price cap");
+    const auto& bullets = native.delivered[7].shop;
+    Check(native.delivered[7].itemId == 2330000 && bullets.selling && bullets.ammoGroup && bullets.count == 1
+              && bullets.target == 10,
+          "a single bullet is still a rechargeable group");
+    const auto& arrows = native.delivered[8].shop;
+    Check(native.delivered[8].itemId == 2060000 && arrows.selling && !arrows.ammoGroup && arrows.count == 2000,
+          "an arrow stack is an ordinary unit-priced sale");
     auto& stale = native.slotResults[static_cast<std::size_t>(ActionSlot::Transaction)];
     stale.sessionId = "shop";
     stale.dispatched = true;
@@ -2236,7 +2260,7 @@ end)lua"));
     Step(native, runtime);
     native.supported = false;
     Drain(native, runtime, "shop", "completed", "script_returned");
-    Check(native.delivered.size() == 6, "rejected request should not reach native dispatch");
+    Check(native.delivered.size() == 9, "rejected request should not reach native dispatch");
 
     SlotBoundary other;
     TickRuntime pending(other);

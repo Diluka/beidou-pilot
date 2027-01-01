@@ -54,6 +54,7 @@ class IdleRecovery:
     action: JsonObject
     command: JsonObject
     reward: JsonObject | None = None
+    gacha_not_dispatched: bool = False
 
 
 class SupplySupervisorError(Exception):
@@ -404,7 +405,13 @@ class SupplySupervisor:
                 }
                 if not isinstance(outcome, str) or outcome not in messages:
                     raise SupplySupervisorError(f"补给停止：{outcome}")
-                return outcome, messages[outcome]
+                message = messages[outcome]
+                sold, discarded = data.get("sold_slots"), data.get("discarded")
+                if type(sold) is int and sold > 0:
+                    message += f"已整槽出售 {sold} 格。"
+                if type(discarded) is int and discarded > 0:
+                    message += f"已丢弃无用禁售药 {discarded} 件。"
+                return outcome, message
             if time.monotonic() >= deadline:
                 raise SupplySupervisorError("未在期限内确认本轮补给结果。", uncertain=True)
             self.sleep(min(0.2, max(0, deadline - time.monotonic())))
@@ -809,6 +816,8 @@ class SupplySupervisor:
             operation = cast(JsonObject, action["operation"]).get("kind")
             if operation in ("teleport", "shop_close"):
                 kind = operation
+            elif operation == "gacha" and pending.gacha_not_dispatched:
+                kind = "gacha_rejected"
         self.pending_idle = None
         try:
             with self._workflow_control(request):

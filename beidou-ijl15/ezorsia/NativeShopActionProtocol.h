@@ -39,6 +39,7 @@ struct Request {
     std::string dominatorFingerprint;
     std::uint64_t deadlineMs = 0;
     bool incompatible = false; // Tick-only; never inferred from a missing dominator in a CLI request.
+    bool ammoGroup = false;    // Only an explicit tick sale can use the whole-group price.
 
     bool EquipmentGuarded() const { return !subjectFingerprint.empty(); }
 };
@@ -89,7 +90,9 @@ inline bool TickRequest(const MapleControl::Action& action, Request& request) {
     const auto& trade = action.shop;
     const auto bag = action.itemId / 1000000;
     const auto group = action.itemId / 10000;
-    if (trade.npc == 0 || trade.count == 0 || trade.count > 1000 || trade.price == 0 || group == 207 || group == 233)
+    const bool rechargeable = group == 207 || group == 233;
+    if (trade.npc == 0 || trade.count == 0 || trade.count > trade.CountLimit(action.itemId, trade.selling)
+        || trade.price == 0 || rechargeable != trade.ammoGroup || (rechargeable && !trade.selling))
         return false;
     if (trade.selling) {
         const bool chair = group == 301 && trade.count == 1;
@@ -119,6 +122,7 @@ inline bool TickRequest(const MapleControl::Action& action, Request& request) {
     request.dominatorSlot = trade.dominatorSlot;
     request.dominatorFingerprint = trade.dominatorFingerprint;
     request.incompatible = trade.incompatible;
+    request.ammoGroup = trade.ammoGroup;
     return ValidEquipmentGuard(request);
 }
 
@@ -162,9 +166,10 @@ inline bool Expired(const Request& request, std::uint64_t nowMs) {
     return nowMs >= request.deadlineMs;
 }
 
-inline bool ExceedsProceedsLimit(const Request& request, std::uint32_t unitQuote) {
+inline bool ExceedsProceedsLimit(const Request& request, std::uint32_t quote) {
+    // The sell row already includes the remaining ammunition in its raw price, unlike ordinary stacks.
     return request.direction == Direction::Sell && request.price != 0 && request.count != 0
-           && unitQuote > request.price / request.count;
+           && quote > request.price / (request.ammoGroup ? 1 : request.count);
 }
 
 inline void Append16(std::vector<unsigned char>& payload, std::uint32_t value) {
@@ -182,7 +187,12 @@ inline void Append32(std::vector<unsigned char>& payload, std::uint32_t value) {
 inline bool Payload(const Request& request, std::vector<unsigned char>& payload) {
     const auto direction = static_cast<std::uint32_t>(request.direction);
     if (direction > 1 || request.item < 1000000 || request.item >= 5000000 || request.target > 0x7fff
-        || request.count == 0 || request.count > 1000
+        || request.count == 0
+        || request.count
+               > MapleControl::ShopTradeRequest::CountLimit(request.item, request.direction == Direction::Sell)
+        || (request.ammoGroup
+            && (request.direction != Direction::Sell || !request.target
+                || (request.item / 10000 != 207 && request.item / 10000 != 233)))
         || (request.direction == Direction::Buy && request.price > static_cast<std::uint32_t>(INT32_MAX))
         || !ValidEquipmentGuard(request))
         return false;
@@ -267,7 +277,7 @@ inline bool Parse(const std::string& line, Request& request) {
     const std::string fields[]{scene, character, window, windowTokenA, windowTokenB, npc,     direction,
                                item,  target,    count,  price,        buyTab,       deadline};
     const std::uint64_t maximums[]{UINT64_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, 1,
-                                   UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, 1,          UINT64_MAX};
+                                   UINT32_MAX, UINT32_MAX, 1000,       UINT32_MAX, 1,          UINT64_MAX};
     std::uint64_t values[13]{};
     for (int index = 0; index < 13; ++index)
         if (!ParseUnsigned(fields[index], maximums[index], values[index])) return false;

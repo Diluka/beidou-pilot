@@ -17,6 +17,9 @@ const facts = [
   { name: 'skills', tool: 'getSkills', searchable: true },
   { name: 'equipment', tool: 'getEquipment', searchable: true },
   { name: 'inventory', tool: 'getInventory', searchable: true },
+  { name: 'players', tool: 'getNearbyPlayers', searchable: true },
+  { name: 'monsters', tool: 'getNearbyMonsters', searchable: true },
+  { name: 'activity', tool: 'getCurrentActivity' },
 ];
 const filters = {
   job: 'job', 'min-level': 'minLevel', 'max-level': 'maxLevel', skill: 'skillId',

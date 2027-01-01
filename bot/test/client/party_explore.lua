@@ -18,6 +18,7 @@ local function climb(id, far, shortage, damage, earlier)
         }
         c:advance(500)
         assert(c:read("state.json"):find('"bot_leader":true'), c:read("state.json"))
+        assert(c:read("state.json"):find('"activity":{"kind":"kpq","phase":"active"}', 1, true))
     end
     a.on_rope, a.on_ground, a.x, a.y, a.physics = true, false, -437, -240, nil
     local left = { object_id = 1, template_id = 9300001, active = true, x = -545, y = -211 }
