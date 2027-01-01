@@ -71,7 +71,7 @@ for _, focused in ipairs({ true, false }) do
     c.dialog = d
     d.focused_talk_dialog_open = focused
     c:allow("npc_reply")
-    local move = c:command("move", { move_kind = "npc", target = "拉克里斯" })
+    local move
     if focused then
         for i = 1, 3 do
             local attempt = c:expect("npc_reply", i, 3000)
@@ -79,6 +79,11 @@ for _, focused in ipairs({ true, false }) do
             c:dispatch(attempt)
             assert(c:expect("release", i).token == attempt.token)
         end
+        -- 直到最后一次关窗的等待期结束才收件，重启前也要回执。
+        move = c:command("move", { move_kind = "npc", target = "拉克里斯" })
+        c:tick(2100)
+    else
+        move = c:command("move", { move_kind = "npc", target = "拉克里斯" })
     end
     c:advance(focused and 3000 or 11000)
     assert(c:count("npc_reply") == (focused and 3 or 0))
@@ -86,6 +91,35 @@ for _, focused in ipairs({ true, false }) do
     local ended = c:session(c.id)
     assert(ended.status == "completed" and ended.return_reason == "dialog_blocked" and ended.control_released)
     assert(not c:session("lib.movement.executor") and #c.held == 0)
+end
+
+-- 废都执行者让出不属于自己的对话，原局继续领题，不重启执行者，也不关闭题目页。
+do
+    local kpq = dofile(BOT_ROOT .. "/test/kpq_fixture.lua")
+    local bot = kpq.enter({ maintenance = true })
+    bot.shop = { open = false }
+    local before = bot.dialog
+    d.focused_talk_dialog_open = true
+    bot.dialog = d
+    local action = bot:expect("npc_reply", 1, 3000)
+    assert(action.action == "close" and action.session_id == bot.id)
+    local worker = bot:session("lib.kpq.run").id
+    bot:dispatch(action)
+    bot.dialog = before
+    local talk = bot:expect("npc_talk")
+    assert(talk.session_id == worker and talk.npc_id == 9020001)
+    bot:dispatch(talk)
+    bot.dialog = {
+        dialog_open = true,
+        dialog_address = "0xAA",
+        npc_id = talk.npc_id,
+        focused_talk_dialog_open = true,
+        focused_window = { address = "0xAA", type_name = "CUITalk" },
+        lines = { "收集与飞侠首次转职所需最低敏捷（DEX）相同数量的通行证。" },
+        buttons = { { control_id = 8193, game_x = 827, game_y = 406, width = 46, height = 18 }, d.buttons[1] },
+    }
+    local reply = bot:expect("npc_reply", 2)
+    assert(reply.action == "next" and reply.session_id == worker)
 end
 
 -- 原生事务槽由加点占用时，晚到的普通对话不能抢关。超时放槽后再核对新页面。

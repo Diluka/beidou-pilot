@@ -1418,9 +1418,10 @@ function M.step(context, state)
             cancel_active(context, state, "kpq_exit_forbidden")
         end
     end
-    if not (state.recovery and state.recovery.restart) then dialog_recovery.step(context, state, world) end
+    dialog_recovery.step(context, state, world)
     if state.recovery and state.recovery.restart then
         -- 让等待中的移动先拿到终态，避免作业占用工作台，反过来挡住重启。
+        poll_commands(context, state, now, status, world)
         cancel_active(context, state, "dialog_blocked")
         if state.pending_command then
             reject_command(context, state.pending_command, "dialog_blocked")

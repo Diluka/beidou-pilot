@@ -24,7 +24,7 @@ end
 
 function M.step(ctx, state, world)
     local job, worker = state.recovery, state.maintenance
-    if not worker then return end
+    if not worker or job and job.restart then return end
     local d, now = ctx.game.dialog, ctx.tick.time
     local open = d and (d.dialog_open or d.script_dialog_open or d.focused_talk_dialog_open or d.registered_talk_dialog_open)
     if not (d and d.dialog_open) then
@@ -37,12 +37,20 @@ function M.step(ctx, state, world)
     local pet_scroll = worker.pet_window and worker.pet_window.scroll
     -- 续启从磁盘读回的换装收据没有 started，只核对结果，不占本次输入槽。
     local equip = worker.gear.state.pending
-    local busy = state.kpq or state.condition.dead or worker.handoff or worker.receipt or worker.shop_identity
+    local busy = state.condition.dead or worker.handoff or worker.receipt or worker.shop_identity or maintenance.trading(worker)
         or worker.feeding or worker.scroll and worker.scroll.sent or equip and equip.started
         or pet_scroll and pet_scroll.sent or state.profession.ap.ap_guard.pending or state.profession.sp.skill_allocator.pending
+    -- 不因身处副本一律让出，也不能误关本局的答题、领奖或退券窗口。
+    if state.kpq and not job then
+        local session = state.kpq.session.session_id
+        local status = session and ctx.tick.session_status(session)
+        local progress = status and status.accepted_return_reason
+        if not (status and status.control_released and type(progress) == "table" and progress.unused_dialog
+            and progress.unused_dialog == d.dialog_address) then return end
+    end
     -- 空授权不启动托管；已提交的关窗仍等待派发结果，撤槽后不再重试。
     if not (job and job.pending) and not config.any_enabled(ctx.state.bot_root) then busy = true end
-    if not busy and not job and d.dialog_open and not state.rewards.window_blocked and not ctx.handoff_idle
+    if not busy and not job and not state.kpq and d.dialog_open and not state.rewards.window_blocked and not ctx.handoff_idle
         and maintenance.claim_dialog(worker, ctx, d) then return end
     if closed or busy then
         if job then
@@ -93,7 +101,7 @@ function M.step(ctx, state, world)
     end
     -- 同一层三次仍在，或像维护流程一样持续十秒都取不到焦点，不再无限循环。
     if ready and (job.attempts >= 3 and now >= job.retry_at or not job.can_close and now - job.started >= 10) then
-        job.restart = true
+        job.restart, job.can_close = true, false
         return report(ctx, job, "restart", "dialog_blocked")
     end
     if not job.can_close then return report(ctx, job, "waiting", "dialog_unverified") end
