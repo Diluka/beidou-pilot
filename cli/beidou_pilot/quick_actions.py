@@ -44,7 +44,7 @@ def quick_bot(
     if signup and (type(map_id) is not int or map_id < 0 or not state.get("scene_generation")):
         raise ClientError("map_unavailable", "无法确认当前地图，未提交报名。")
     final, _ = quick_observe(backend, original=state, inbox_only=True)
-    receiver = check_receiver(state, final, session_id, actor["id"], map_id)
+    receiver = check_receiver(backend, state, final, session_id, actor["id"], map_id)
     deferred = not final["ready"] or receiver["status"] == "completed"
     if deferred and ttl == 0:
         raise ClientError("usage", "交接或过场期间请设置大于 0 秒的指令有效期。")

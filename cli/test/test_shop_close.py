@@ -106,6 +106,21 @@ class ShopCloseTest(unittest.TestCase):
         self.assertEqual("unknown", raised.exception.details["lifecycle_result"])
         request.assert_called_once()
 
+    def test_missing_shop_then_missing_window_chain_rechecks_without_reclosing(self):
+        backend = Mock()
+        backend.read.side_effect = [
+            self.opened(), dict(self.closed(), unavailable=["shop"]),
+            self.closed(), {"windows": [], "unavailable": ["window_chain"]},
+            self.closed(), {"windows": [{"vtables": ["0xb3f13c"]}], "unavailable": []},
+        ]
+        with (
+            patch("beidou_pilot.shop._native_lifecycle_request", return_value={}) as request,
+            patch("beidou_pilot.shop._lifecycle_identity_unchanged", return_value=True),
+            patch("beidou_pilot.shop.time.sleep"),
+        ):
+            self.assertTrue(close_shop(backend)["closed"])
+        request.assert_called_once()
+
     def test_timeout_after_native_call_is_unknown_without_retry(self):
         backend = Mock()
         backend.read.return_value = self.opened()

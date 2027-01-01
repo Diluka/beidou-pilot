@@ -113,7 +113,7 @@ def notice():
         "address": "fixture-notice",
         "window": {
             "game_rect": {"left": 507, "top": 302, "right": 1013, "bottom": 418},
-            "buttons": [{"control_id": 1, "layout_x": 205, "layout_y": 86, "width": 47, "height": 19}],
+            "buttons": [{"control_id": 1, "layout_x": 205, "layout_y": 86, "width": 47, "height": 19, "enabled": True}],
         },
     }
 
@@ -438,6 +438,21 @@ class PurchaseTransactionTest(unittest.TestCase):
         self.lose.update([self.BUY, self.CONFIRM, self.DISMISS, self.EXIT])
         self.delayed = [self.dialog, ClientError("native_observation_busy", "忙"), state()]
         self.assertTrue(self.expand(keep_open=False)["closed"])
+        self.assertEqual(self.clicks, [self.BUY, self.CONFIRM, self.DISMISS, self.EXIT])
+
+    def test_missing_final_shop_read_after_return_only_reobserves(self):
+        missing = True
+
+        def observe(backend):
+            nonlocal missing
+            if self.clicks[-1:] == [self.EXIT] and self.bridge.snapshot.called and missing:
+                missing = False
+                raise ClientError("native_observation_busy", "原生观察繁忙")
+            return self.observe(backend)
+
+        cashshop._observe.side_effect = observe
+        self.assertTrue(self.expand(keep_open=False)["closed"])
+        self.assertFalse(missing)
         self.assertEqual(self.clicks, [self.BUY, self.CONFIRM, self.DISMISS, self.EXIT])
 
     def test_balance_mismatch_is_not_confirmed(self):

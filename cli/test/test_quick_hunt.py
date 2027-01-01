@@ -224,6 +224,18 @@ class QuickHuntTests(unittest.TestCase):
         self.assertEqual((fields["id"], fields["session_id"], fields["scene_generation"]),
                          (result["request_id"], "session", "4"))
 
+    def test_completed_predecessor_needs_a_live_handoff_before_queueing(self):
+        self.manager.update(status="completed", control_released=True, reason="script_returned",
+                            return_reason="agent_handoff", return_value={"done": True, "command_handoff": True,
+                                                                         "character_id": 7})
+        with self.assertRaises(ClientError) as error:
+            self.submit()
+        self.assertEqual(error.exception.code, "input_busy")
+        self.assertFalse(list(self.queue.glob("*.cmd")) or self.events)
+        (self.backend.root / "bot").mkdir()
+        (self.backend.root / "bot/agent-operation.request").write_text("session\n")
+        self.assertEqual(self.submit()["status"], "queued")
+
     def test_timeout_is_not_acceptance(self):
         with self.assertRaisesRegex(ClientError, "不要重复提交") as error:
             self.submit(timeout=True)

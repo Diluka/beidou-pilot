@@ -10,6 +10,7 @@ from unittest.mock import patch
 from beidou_pilot.backend import Backend, ClientError
 from beidou_pilot.client_actions import execute
 from beidou_pilot.control import control
+from beidou_pilot.control_lease import hold_workflow_lock
 from .test_bridge import BridgeFiles, bot_controller_script, bot_session_scripts
 
 
@@ -209,7 +210,29 @@ class ClientActionsTests(unittest.TestCase):
         )
         self.files.state["scripts"] = [previous]
         self.files.publish()
-        self.backend.paths.control_lease.write_text("another")
+        lease = json.dumps(
+            {
+                "owner": "supply",
+                "sender": "agent-operation",
+                "token": "another",
+                "request_id": previous["id"],
+                "session_id": previous["id"],
+                "run_id": self.files.state["run_id"],
+                "instance_id": self.files.state["instance_id"],
+            }
+        )
+        self.backend.paths.control_lease.write_text(lease)
+        lock = self.backend.root / "state/maple-workflow.lock"
+        lock.touch()
+        status = {"action": "bot", "sessionId": previous["id"], "kind": "status", "ttl": 10}
+        with self.assertRaises(ClientError):
+            execute(self.backend, status, self.fail)
+        self.assertFalse(list(self.queue.glob("*.cmd")))
+        self.enterContext(hold_workflow_lock(lock))
+        self.backend.paths.control_lease.write_text(json.dumps(dict(json.loads(lease), session_id="other")))
+        with self.assertRaises(ClientError):
+            execute(self.backend, status, self.fail)
+        self.backend.paths.control_lease.write_text(lease)
         for index, kind in enumerate(("follow", "status", "kpq", "lpq"), 1):
             request = {
                 "action": "bot",
@@ -225,7 +248,7 @@ class ClientActionsTests(unittest.TestCase):
             fields = dict(line.split("=", 1) for line in lines)
             self.assertEqual((fields["session_id"], fields["id"]), (previous["id"], result["request_id"]))
             self.assertEqual(fields["ttl"], str(request["ttl"]))
-        self.assertEqual(self.backend.paths.control_lease.read_text(), "another")
+        self.assertEqual(self.backend.paths.control_lease.read_text(), lease)
         with self.assertRaises(ClientError):
             execute(
                 self.backend, {"action": "bot", "sessionId": self.manager["id"], "kind": "status", "ttl": 0}, self.fail

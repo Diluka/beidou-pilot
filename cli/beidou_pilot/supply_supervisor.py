@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import fcntl
 import hashlib
 import json
@@ -34,6 +34,10 @@ CLI = "/usr/local/bin/beidou-pilot"
 _TRANSIENT_BRIDGE = {
     "stale_bridge_state", "bridge_not_ready", "bridge_unavailable", "query_timeout", "query_unavailable"
 }
+_TRANSIENT_OBSERVATION = {
+    "native_observation_busy", "native_observation_timeout", "native_observation_not_ready",
+    "native_observation_unavailable", "native_observation_invalid", "observation_unavailable",
+}
 # 先用原有的五次短采样，再覆盖实测 13 秒长帧及换图等待。每次均重新核实身份。
 HANDOFF_DELAYS = (0, 0.15, 0.15, 0.15, 0.15) + (1,) * 30
 
@@ -55,6 +59,8 @@ class IdleRecovery:
     command: JsonObject
     reward: JsonObject | None = None
     gacha_not_dispatched: bool = False
+    lease_token: str | None = None
+    admitted_script: str | None = None
 
 
 class SupplySupervisorError(Exception):
@@ -75,7 +81,12 @@ class SupplySupervisorError(Exception):
 class _QuickFailure(SupplySupervisorError):
     """错误码不能单独证明脚本尚未发布。未知状态不允许重发。"""
 
-    def __init__(self, stage: str, code: str, submitted: bool | None = None, *, not_admitted: bool = False) -> None:
+    def __init__(self, stage: str, code: str, details: JsonObject | None = None) -> None:
+        details = details or {}
+        submitted = details.get("script_submitted")
+        if type(submitted) is not bool:
+            submitted = None
+        not_admitted = details.get("script_admitted") is False
         if not stage.endswith(".start"):
             submitted = False
         flag = "unknown" if submitted is None else str(submitted).lower()
@@ -84,12 +95,27 @@ class _QuickFailure(SupplySupervisorError):
         super().__init__(f"stage={stage} code={code} script_submitted={flag}",
                          uncertain=submitted is None or (late and not_admitted is False))
         self.code = code
+        self.stage = stage
         self.submitted = submitted
         self.not_admitted = not_admitted
+        self.rejected_command: JsonObject | None = None
+        self.admitted_script: str | None = None
+        if submitted is True and code == "bridge_command_rejected" and not_admitted:
+            request_id = details.get("request_id")
+            if isinstance(request_id, str) and request_id and details.get("reason") == "invalid_or_stale_command":
+                self.rejected_command = {"id": request_id, "status": "rejected", "reason": details["reason"]}
+        if submitted is True and code == "bot_sessions_unconfirmed" and not not_admitted:
+            script_id = details.get("script_id")
+            if isinstance(script_id, str) and re.fullmatch(r"[0-9a-f]{32}", script_id):
+                self.admitted_script = script_id
 
     @property
     def retryable(self) -> bool:
-        return self.submitted is False and self.code in _TRANSIENT_BRIDGE | {"strategy_scene_unavailable"}
+        return self.submitted is False and (
+            self.code in _TRANSIENT_BRIDGE | {"strategy_scene_unavailable"}
+            or self.stage in ("idle.cashshop", "idle.shop", "shop_close / shop read")
+            and self.code in _TRANSIENT_OBSERVATION
+        )
 
 
 Runner = Callable[[list[str], float], JsonObject]
@@ -320,6 +346,14 @@ class SupplySupervisor:
         try:
             return client_views.read(self.client_root, view, timeout)
         except ClientError as error:
+            # Backend.read 在普通商店观察外统一包装 backend_failed。只挑出明确的原生暂态。
+            cause = error.__cause__
+            if (
+                error.code == "backend_failed"
+                and isinstance(cause, ClientError)
+                and cause.code in _TRANSIENT_OBSERVATION
+            ):
+                raise _QuickFailure(stage, cause.code) from error
             raise _QuickFailure(stage, error.code) from error
 
     def _data(self, arguments: list[str], timeout: float = 10, *, stage: str = "") -> JsonObject:
@@ -334,12 +368,10 @@ class SupplySupervisor:
                 error = response.get("error") if response.get("ok") is False else None
                 code = error.get("code") if isinstance(error, dict) else None
                 details = error.get("details") if isinstance(error, dict) else None
-                submitted = details.get("script_submitted") if isinstance(details, dict) else None
                 raise _QuickFailure(
                     stage,
                     code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]+", code) else "invalid_response",
-                    submitted if isinstance(submitted, bool) else None,
-                    not_admitted=isinstance(details, dict) and details.get("script_admitted") is False,
+                    details if isinstance(details, dict) else None,
                 )
             raise SupplySupervisorError("客户端状态检查失败。")
         return cast(JsonObject, response["data"])
@@ -419,8 +451,26 @@ class SupplySupervisor:
                 raise SupplySupervisorError("未在期限内确认本轮补给结果。", uncertain=True)
             self.sleep(min(0.2, max(0, deadline - time.monotonic())))
 
+    def _check_lease(self, request: SupplyRequest, token: str, stage: str) -> None:
+        try:
+            lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise _QuickFailure(stage, "lease_unavailable") from error
+        if (
+            not isinstance(lease, dict)
+            or lease.get("owner") != "supply"
+            or lease.get("run_id") != request.run_id
+            or lease.get("instance_id") != request.instance_id
+            or lease.get("sender") != request.sender
+            or lease.get("request_created_ms") != request.created_ms
+            or lease.get("request_id") != request.request_id
+            or lease.get("session_id") != request.request_id
+            or lease.get("token") != token
+        ):
+            raise _QuickFailure(stage, "lease_changed")
+
     @contextmanager
-    def _workflow_control(self, request: SupplyRequest) -> Iterator[None]:
+    def _workflow_control(self, request: SupplyRequest, *, recovery: IdleRecovery | None = None) -> Iterator[None]:
         self.bridge_lock_path.parent.mkdir(parents=True, exist_ok=True)
         self.input_lock_path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -429,7 +479,8 @@ class SupplySupervisor:
         except ClientError as error:
             raise SupplySupervisorError(error.message) from error
         release_lease = False
-        token = uuid.uuid4().hex
+        retained = recovery.lease_token if recovery else None
+        token = retained or uuid.uuid4().hex
         try:
             with (
                 self.input_lock_path.open("a+", encoding="utf-8") as input_lock,
@@ -441,32 +492,54 @@ class SupplySupervisor:
                 except BlockingIOError as error:
                     raise SupplySupervisorError("另一个命令正在控制客户端。") from error
                 self._validate_identity(request)
-                if self.control_lease_path.exists():
+                if retained:
+                    self._check_lease(request, token, "idle.release")
+                    fence = self._read_fence(request)
+                    if not fence or fence.get("status") != "unknown" or fence.get("session_id") != request.request_id:
+                        raise _QuickFailure("idle.release", "fence_changed")
+                elif self.control_lease_path.exists():
                     raise SupplySupervisorError("客户端已有控制租约，未执行操作。", uncertain=True)
                 stage = "reward.release" if request.sender == "reward" else "agent.release"
                 report = self._read(client_views.script_status, stage=stage)
-                if not self._released(report):
+                if recovery and recovery.admitted_script:
+                    # 已受理只核实本次主控接替，不再要求新主控放键或签发第二次启动。
+                    manager = self._quick_manager(report, recovery.admitted_script)
+                    if (
+                        not retained or recovery.admitted_script == request.request_id
+                        or report.get("run_id") != request.run_id or report.get("instance_id") != request.instance_id
+                        or report.get("character_id") not in (None, request.character_id)
+                    ):
+                        raise _QuickFailure("idle.takeover", "handoff_changed")
+                    if not manager or not report.get("character_id") or manager.get("status") == "rejected":
+                        raise _QuickFailure("idle.takeover", "bridge_not_ready")
+                    if manager.get("status") != "running" and manager.get("control_released") is not True:
+                        raise _QuickFailure("idle.takeover", "bridge_not_ready")
+                    self._check_lease(request, token, "idle.takeover")
+                elif not self._released(report):
+                    if recovery and self._quick_manager(report, request.request_id):
+                        raise _QuickFailure("idle.release", "bridge_not_ready")
                     raise SupplySupervisorError("Lua 输入尚未全部释放，未执行操作。")
-                atomic_write_text(
-                    self.control_lease_path,
-                    json.dumps(
-                        {
-                            "token": token,
-                            "owner": "supply",
-                            "run_id": request.run_id,
-                            "instance_id": request.instance_id,
-                            "request_id": request.request_id,
-                            "sender": request.sender,
-                            "request_created_ms": request.created_ms,
-                            "session_id": request.request_id,
-                            "pid": os.getpid(),
-                            "created_ms": self.now_ms(),
-                        },
-                        ensure_ascii=False,
-                        separators=(",", ":"),
+                if not retained:
+                    atomic_write_text(
+                        self.control_lease_path,
+                        json.dumps(
+                            {
+                                "token": token,
+                                "owner": "supply",
+                                "run_id": request.run_id,
+                                "instance_id": request.instance_id,
+                                "request_id": request.request_id,
+                                "sender": request.sender,
+                                "request_created_ms": request.created_ms,
+                                "session_id": request.request_id,
+                                "pid": os.getpid(),
+                                "created_ms": self.now_ms(),
+                            },
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        )
+                        + "\n",
                     )
-                    + "\n",
-                )
             environment = {TOKEN_ENV: token, "BEIDOU_HANDOFF_FROM": request.request_id}
             if request.character_id is not None:
                 environment[CHARACTER_ENV] = str(request.character_id)
@@ -476,7 +549,7 @@ class SupplySupervisor:
                 yield
                 release_lease = True
             except SupplySupervisorError as error:
-                release_lease = not error.retain_lease
+                release_lease = not retained and not error.retain_lease
                 raise
             finally:
                 for key, value in previous.items():
@@ -569,6 +642,11 @@ class SupplySupervisor:
         manager = self._quick_manager(current, request.request_id)
         actor = current.get("character")
         travel = request.sender == "agent-operation"
+        if stage == "idle.recheck" and manager and (
+            not self._released(current)
+            or request.sender == "advance" and isinstance(actor, dict) and actor.get("job") is None
+        ):
+            raise _QuickFailure(stage, "bridge_not_ready")
         if (
             not manager
             or manager.get("status") != "completed"
@@ -599,6 +677,8 @@ class SupplySupervisor:
             if type(scene) is not int or not (
                 operation["kind"] == "teleport" and current["map_id"] == operation["destination"]
                 and scene > cast(int, action["scene_generation"])
+                or stage == "idle.recheck" and operation["kind"] in ("pet_set", "pet_set_login")
+                and current["map_id"] == action["map_id"] and scene > cast(int, action["scene_generation"])
                 or current["map_id"] == action["map_id"] and scene == action["scene_generation"]
             ):
                 raise _QuickFailure(stage, "unexpected_scene")
@@ -633,18 +713,7 @@ class SupplySupervisor:
                         self.pending_idle = IdleRecovery(request, action, command, reward)
                     raise
                 continue
-            try:
-                lease = json.loads(self.control_lease_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as error:
-                raise _QuickFailure(recheck, "lease_unavailable") from error
-            if (
-                not isinstance(lease, dict)
-                or lease.get("run_id") != request.run_id
-                or lease.get("instance_id") != request.instance_id
-                or lease.get("session_id") != request.request_id
-                or lease.get("token") != os.environ[TOKEN_ENV]
-            ):
-                raise _QuickFailure(recheck, "lease_changed")
+            self._check_lease(request, os.environ[TOKEN_ENV], recheck)
             args = ["script", "start"]
             if isinstance(deadline, int):
                 remaining = deadline - self.now_ms()
@@ -652,12 +721,13 @@ class SupplySupervisor:
                     return
                 args.extend(["--seconds", str(remaining / 1000)])
             starts += 1
+            previous = os.environ.get(variable)
             os.environ[variable] = json.dumps(resume)
             try:
                 started = self._data(args, 20, stage=f"{kind}.start")
             except _QuickFailure as error:
                 if error.not_admitted and deadline is None:
-                    self.pending_idle = IdleRecovery(request, action, command, reward)
+                    self.pending_idle = IdleRecovery(request, action, error.rejected_command or command, reward)
                 if not error.retryable:
                     raise
                 if starts == 3 or attempt == len(delays):
@@ -667,7 +737,10 @@ class SupplySupervisor:
                 print(f"主控续启将复核：{error} attempt={starts}", file=sys.stderr, flush=True)
                 continue
             finally:
-                del os.environ[variable]
+                if previous is None:
+                    del os.environ[variable]
+                else:
+                    os.environ[variable] = previous
             if started.get("reused") or not (started.get("status") == "running" or started.get("handoff")):
                 raise _QuickFailure(f"{kind}.start", "unexpected_controller")
             return
@@ -796,7 +869,12 @@ class SupplySupervisor:
                     ) from error
                 return True
             else:
-                result = self._data(["quick", "advance", "--job", str(job), "--request-id", session], timeout=100)
+                try:
+                    result = self._data(["quick", "advance", "--job", str(job), "--request-id", session], timeout=100)
+                except SupplySupervisorError as error:
+                    if deadline is None:
+                        self.pending_idle = IdleRecovery(request, action, command)
+                    raise SupplySupervisorError(f"转职结果未知，不重放：{error}", uncertain=True) from error
                 status = result.get("status")
                 if (deadline is None and result.get("request_id") == session and status == "rejected"
                         and "character_id" not in result and result.get("reason") in _TRANSIENT_BRIDGE | {"character_unavailable"}):
@@ -811,7 +889,9 @@ class SupplySupervisor:
                     or status not in ("changed", "rejected", "unknown")
                     or (status == "changed" and result.get("after") != job)
                 ):
-                    raise SupplySupervisorError("转职回执不匹配，不重放。")
+                    if deadline is None:
+                        self.pending_idle = IdleRecovery(request, action, command)
+                    raise SupplySupervisorError("转职回执不匹配，不重放。", uncertain=True)
                 if status == "rejected":
                     marker = f"session={session}\n"
                     if result.get("reason") == "requirements_not_met":
@@ -823,22 +903,53 @@ class SupplySupervisor:
                 self.resume_handoff(request, action, command, resume)
         return True
 
+    def _check_idle_window(self, operation: str) -> None:
+        # 未决收据不核销。只读核实原生通道与窗口，不能代答商城提示或再次下单。
+        bridge = self.bridge_lock_path.parent
+        if any((bridge / name).exists() for name in (
+            "shop-action.txt", "shop-lifecycle-action.txt", "cashshop-action.txt"
+        )):
+            raise _QuickFailure("idle.recheck", "bridge_not_ready")
+        if operation in ("pet_set", "pet_set_login"):
+            from .cashshop import read_cashshop
+
+            page = self._read(read_cashshop, 3, stage="idle.cashshop")
+            if page.get("unavailable") or any(
+                page.get(key) != 0 for key in ("grid_count", "modal_count", "notice_count")
+            ):
+                raise _QuickFailure("idle.cashshop", "bridge_not_ready")
+        else:
+            shop = self._read(lambda backend: client_views.shop_status(backend, groups=False), 3, stage="idle.shop")
+            if shop.get("unavailable") != [] or shop.get("open") is not False and (
+                shop.get("busy") is not False or shop.get("quantity_dialog") is not None
+            ):
+                raise _QuickFailure("idle.shop", "bridge_not_ready")
+
     def _recover_idle(self, pending: IdleRecovery) -> bool:
-        # 只保留本进程亲自交接、明确未启动的恢复意图。等新鲜帧时不占用控制租约，
+        # 只保留本进程亲自交接、明确未启动的恢复意图。未决交易继续持有原令牌，
         # 不从历史记录猜测是否应重启，也不再进入 quick 或恢复旧任务。
         request, action = pending.request, pending.action
         kind = "reward" if pending.reward is not None else "resident"
+        operation = ""
         if request.sender == "agent-operation":
-            operation = cast(JsonObject, action["operation"]).get("kind")
+            operation = str(cast(JsonObject, action["operation"])["kind"])
             if operation in ("teleport", "shop_close"):
                 kind = operation
             elif operation == "gacha" and pending.gacha_not_dispatched:
                 kind = "gacha_rejected"
         self.pending_idle = None
         try:
-            with self._workflow_control(request):
+            with self._workflow_control(request, recovery=pending):
+                if pending.admitted_script:
+                    return True
+                bridge = self.bridge_lock_path.parent
+                if (bridge / "command.txt").exists() or (bridge / "script-center-action.txt").exists():
+                    raise _QuickFailure("idle.recheck", "bridge_not_ready")
+                if pending.lease_token or operation == "shop_close":
+                    self._check_idle_window(operation)
                 state = self._read(client_views.bridge_status, 3, stage="idle.recheck")
                 self._check_quick(request, action, pending.command, state, "idle.recheck")
+                self._check_lease(request, os.environ[TOKEN_ENV], "idle.recheck")
                 os.environ["BEIDOU_HANDOFF_IDLE"] = kind
                 if pending.reward is not None:
                     os.environ["BEIDOU_REWARD_RESUME"] = json.dumps(pending.reward)
@@ -851,7 +962,11 @@ class SupplySupervisor:
                 if started.get("reused") or started.get("status") != "running":
                     raise _QuickFailure("idle.start", "unexpected_controller")
         except SupplySupervisorError as error:
-            if not (error.lock_busy or isinstance(error, _QuickFailure) and (error.retryable or error.not_admitted)):
+            if isinstance(error, _QuickFailure) and pending.lease_token and error.admitted_script:
+                pending = replace(pending, admitted_script=error.admitted_script)
+            elif isinstance(error, _QuickFailure) and error.rejected_command:
+                pending = replace(pending, command=error.rejected_command)
+            elif not (error.lock_busy or isinstance(error, _QuickFailure) and (error.retryable or error.not_admitted)):
                 raise
             self.pending_idle = pending
             self.sleep(1)

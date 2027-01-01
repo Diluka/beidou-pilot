@@ -12,7 +12,7 @@ from . import client_views
 from .bot_management import require_management
 from .bot_package import is_agent_manager
 from .bridge import BridgeScript
-from .control_lease import maintenance_supported
+from .control_lease import TOKEN_ENV, maintenance_supported
 from .errors import ClientError, JsonObject, JsonValue
 from .supply_supervisor import (
     HANDOFF_DELAYS, IdleRecovery, SupplyRequest, SupplySupervisor, SupplySupervisorError, _QuickFailure,
@@ -224,10 +224,13 @@ def _check_scene(
     operation = cast(JsonObject, handoff["operation"])
     target = operation["destination"] if arrived else handoff["map_id"]
     original_scene = cast(int, handoff["scene_generation"])
-    # 快捷服务已核实本次传送的落点。独立的后验读取可能撞到过渡帧，
-    # 只重读状态，不重新执行传送；原角色、运行和放键条件始终不变。
-    for delay in HANDOFF_DELAYS if arrived else (0,):
+    # 过渡帧只重读状态，不重新执行操作；每次都复核原角色、运行和放键条件。
+    shop = operation["kind"] in ("shop_close", "shop_buy_group")
+    delays = HANDOFF_DELAYS if arrived else HANDOFF_DELAYS[:5] if shop else (0,)
+    for delay in delays:
         if delay:
+            if shop and supervisor.now_ms() + delay * 1000 >= request.created_ms + _TTL_MS:
+                break
             supervisor.sleep(delay)
         if str(operation["kind"]).startswith("shop_") or operation["kind"] in ("teleport", "gacha") and not arrived:
             state = _handoff_observation(supervisor, request, operation)
@@ -264,6 +267,10 @@ def _check_scene(
             raise SupplySupervisorError("主控交接场景代次无效或回退。")
         if arrived and state.get("ready") is not True and state.get("map_id") in (None, target, handoff["map_id"]):
             continue
+        if shop and scene == original_scene and state.get("map_id") in (None, target) and (
+            state.get("ready") is not True or not actor
+        ):
+            continue
         if state.get("ready") is not True or not actor:
             raise _QuickFailure(f"{operation['kind']} / bridge status", "bridge_not_ready")
         if state.get("map_id") != target:
@@ -275,6 +282,8 @@ def _check_scene(
         ):
             raise SupplySupervisorError(f"主控交接的场景代次不符：{original_scene} → {scene}。")
         return {"map_id": target, "scene_generation": scene}
+    if shop:
+        raise _QuickFailure(f"{operation['kind']} / bridge status", "bridge_not_ready")
     raise _RecoverIdle("传送回执已收到，但未读到新鲜、就绪的落地场景，未重发。")
 
 
@@ -425,11 +434,11 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             return {"ok": False, "status": "unconfirmed", "reason": code}
         details = error.get("details")
         cause = details.get("cause") if isinstance(details, dict) else None
-        if operation["kind"] == "shop_close" and (
-            code == "stale_bridge_state" or code == "shop_lifecycle_not_confirmed" and cause == "stale_bridge_state"
+        if operation["kind"] == "shop_close" and code in (
+            "stale_bridge_state", "shop_lifecycle_not_confirmed", "shop_close_not_confirmed"
         ):
             # 关闭窗口不买卖物品。保留关店结果未知，不补点，也不让这次读失败长期锁住输入。
-            raise _RecoverIdle("shop_close 未确认：stale_bridge_state。")
+            raise _RecoverIdle(f"shop_close 未确认：{cause or code}。")
         if str(operation["kind"]).startswith("pet_"):
             print(f"宠物操作停止：{operation['kind']} {code} {cause or ''}", file=sys.stderr, flush=True)
         if (operation["kind"], code) in (
@@ -740,7 +749,7 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
             or startup.get("character_id") != request.character_id
             or startup.get("pet_id") != operation["pet_id"]
             or startup.get("instance") != str(operation["instance"])
-            or startup.get("worn") != 9 - manifest.count(";")
+            or type(startup.get("worn")) is not int
             or not manifest.startswith(f"{operation['item_id']}:{operation['slot']};")
             or not isinstance(origin, dict)
             or any(type(origin.get(k)) is not int for k in ("x", "y", "hp"))
@@ -748,7 +757,14 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         ):
             raise SupplySupervisorError("整套穿戴缺少同角色的受控落点或原宠物进度。")
         positions = startup.get("positions")
-        if not isinstance(positions, dict) or any(
+        if not isinstance(positions, dict):
+            raise SupplySupervisorError("待穿清单缺少主控核实的装备槽。")
+        if startup.get("resume_only") is True:
+            from .pet_wear import wear_manifest
+
+            if wear_manifest(positions) != manifest or startup["worn"] != sum(slot < 0 for slot in positions.values()):
+                raise SupplySupervisorError("原宠续穿清单与已穿进度或可用装备不符。")
+        elif startup["worn"] != 9 - manifest.count(";") or any(
             positions.get(item) != int(slot) for item, slot in (row.split(":") for row in manifest[:-1].split(";"))
         ):
             raise SupplySupervisorError("待穿清单与主控核实的装备槽不符。")
@@ -990,6 +1006,17 @@ def poll(supervisor: SupplySupervisor) -> bool:
                             request, handoff, command, gacha_not_dispatched=gacha_not_dispatched
                         )
                     raise
+                except SupplySupervisorError as error:
+                    if (
+                        error.retain_lease
+                        and handoff.get("deadline_ms") is None
+                        and operation["kind"] in ("shop_close", "shop_buy_group", "pet_set", "pet_set_login")
+                    ):
+                        # 只凭本进程持有的令牌复核未决操作，不从磁盘上的旧租约推断可以接替。
+                        supervisor.pending_idle = IdleRecovery(
+                            request, handoff, command, lease_token=os.environ[TOKEN_ENV]
+                        )
+                    raise
                 if (
                     operation["kind"] == "teleport" and resume.get("kind") == "supply" and resume.get("auto") is True
                     and handoff.get("deadline_ms") is None
@@ -997,7 +1024,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
                 ):
                     return True
                 try:
-                    if handoff["operation"]["kind"] in ("teleport", "shop_close", "gacha"):
+                    if handoff["operation"]["kind"] in ("teleport", "shop_close", "shop_buy_group", "gacha"):
                         supervisor.resume_handoff(request, handoff, command, payload)
                     else:
                         _resume(supervisor, payload)
@@ -1008,7 +1035,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
                         and (error.retryable or error.not_admitted)
                         and handoff.get("deadline_ms") is None
                     ):
-                        supervisor.pending_idle = IdleRecovery(request, handoff, command)
+                        supervisor.pending_idle = IdleRecovery(request, handoff, error.rejected_command or command)
                     if error.uncertain:
                         # 续启回执丢失不能证明新主控没有接手，避免与其真实结果冲突。
                         queue_result = None

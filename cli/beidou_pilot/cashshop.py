@@ -1,6 +1,7 @@
 """现金商城观察、原生进出与已校验的点击购买事务。"""
 
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 import hashlib
 import os
 import subprocess
@@ -553,29 +554,79 @@ def _click_notice_control(backend: Backend, notice: JsonObject, control_id: int)
 
 
 def _dismiss_notice(
-    backend: Backend, *, timeout: float = 5.0, wait: float = 0.0, guard: PurchaseGuard | None = None
+    backend: Backend,
+    *,
+    timeout: float = 5.0,
+    wait: float = 0.0,
+    guard: PurchaseGuard | None = None,
+    paid: JsonObject | None = None,
 ) -> None:
     """成交后提示可缺席；如有提示，只点一次并检查消失。"""
     flow = Workflow({}, lambda: None)
+    failure = ("cashshop_notice_not_dismissed", "商城提示窗未关闭，未继续退出商城。")
+    address: str | None = None
+
+    def verify_notice(page: JsonObject) -> None:
+        nonlocal address
+        count = _count(page, "notice_count")
+        if _count(page, "modal_count") or count not in (0, 1):
+            raise ClientError(*failure)
+        if count:
+            notice = _window(page, "notice")
+            current = notice.get("address")
+            if not isinstance(current, str) or not current or (address is not None and address != current):
+                raise ClientError("cashshop_notice_changed", "成交提示窗已变化，不继续操作。")
+            address = current
+            window = _window_of(notice, "window")
+            if window.get("buttons") != [] and _notice_controls(window) != {1}:
+                raise ClientError(*failure)
+
+    def sample() -> JsonObject | None:
+        page = _sample(backend)
+        if page is not None and guard:
+            guard(page, "paid")
+            verify_notice(page)
+        return page
+
+    if guard and paid is not None and _count(paid, "notice_count"):
+        verify_notice(paid)
     try:
         state = flow.wait_for(
             "cashshop_notice_arrival",
-            lambda: _sample(backend),
-            lambda page: page is not None and _count(page, "notice_count") == 1,
-            wait=wait,
-            failure=("cashshop_no_notice", "未出现商城提示。"),
+            sample,
+            lambda page: page is not None and (address is not None or _count(page, "notice_count") == 1),
+            wait=timeout if address is not None else wait,
+            failure=failure if address is not None else ("cashshop_no_notice", "未出现商城提示。"),
         )
     except ClientError as error:
-        if error.code == "cashshop_no_notice":
+        if error.code != "cashshop_no_notice":
+            raise
+        if not guard:
             return
-        raise
-    assert state is not None
-    failure = ("cashshop_notice_not_dismissed", "商城提示窗未关闭，未继续退出商城。")
-    if guard:
+        # 最后一次采样可能耗尽到窗预算；缺样或旧帧都不能证明当前没有提示。
+        state = _observe_retry(backend, timeout=timeout)
         guard(state, "paid")
-        if _notice_controls(_window_of(_window(state, "notice"), "window")) != {1}:
-            raise ClientError(*failure)
-    flow.ensure(_notice_operation(backend, 1, failure=failure), initial=Outcome(state, 0), wait=timeout)
+        verify_notice(state)
+    assert state is not None
+    operation = _notice_operation(backend, 1, failure=failure)
+    if guard:
+        # 窗口登记可能早于可定位的按钮。只等同窗可点或自行消失，不能盲点或补点。
+        def ready(page: JsonObject | None) -> bool:
+            if page is None:
+                return False
+            if operation.reached(page):
+                return True
+            window = _window_of(_window(page, "notice"), "window")
+            return (
+                window.get("buttons") != []
+                and window.get("game_rect") is not None
+                and _button(window, 1).get("enabled") is True
+            )
+
+        if not ready(state):
+            state = flow.wait_for("cashshop_notice_ready", sample, ready, wait=timeout, failure=failure)
+        operation = replace(operation, observe=sample)
+    flow.ensure(operation, initial=Outcome(state, 0), wait=timeout)
 
 
 def _exit_button(backend: Backend, state: JsonObject) -> tuple[int, int]:
@@ -643,7 +694,7 @@ def close_shop(
     return {
         "closed": True,
         "already_closed": False,
-        "cashshop": _observe(backend),
+        "cashshop": _observe_retry(backend),
         "character": snapshot.get("character"),
     }
 
@@ -990,7 +1041,7 @@ def _purchase(
         else {"inventory_type": capacity_type, "before": capacity_before, "after": capacity_after},
     }
     try:
-        _dismiss_notice(backend, wait=2.0, guard=guard)
+        _dismiss_notice(backend, wait=2.0, guard=guard, paid=result_state)
         if not keep_open:
             report["cashshop"] = close_shop(backend)["cashshop"]
             report["closed"] = True

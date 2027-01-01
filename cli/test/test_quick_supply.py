@@ -42,6 +42,8 @@ class QuickSupplyTest(unittest.TestCase):
         return command["id"]
 
     def handoff(self, reason="agent_handoff", **fields):
+        sender = "agent-operation" if reason == "agent_handoff" else reason.removesuffix("_handoff")
+        (self.queue.parent / f"{sender}.request").write_text(self.manager["id"] + "\n")
         payload = {"done": True, "character_id": 4, "command_handoff": True, **fields}
         if reason != "agent_handoff":
             payload.setdefault("session", self.manager["id"])

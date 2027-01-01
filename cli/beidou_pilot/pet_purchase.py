@@ -16,8 +16,33 @@ def _field(
     browser: pet_offers._Browser, pet_id: int, *, returned: bool
 ) -> tuple[dict[tuple[int, int], int], str | None, int, set[tuple[int, int]]]:
     scene = browser.check(field=True, returned=returned)["scene_generation"]
-    actor = browser.backend.read("character")
-    bag = browser.backend.read("inventory", "--type", "1", "--type", "5", "--equipped")
+
+    def read(domain: str, *args: str) -> JsonObject:
+        if not returned:
+            return browser.backend.read(domain, *args)
+
+        def sample() -> JsonObject | None:
+            try:
+                return browser.backend.read(domain, *args)
+            except ClientError as error:
+                # Backend._observer 将原生只读通道错误包装成 backend_failed，不能泛重试引擎失败。
+                cause = error.__cause__ if error.code == "backend_failed" else error
+                if not isinstance(cause, ClientError) or cause.code not in shop._TRANSIENT_OBSERVATION_ERRORS:
+                    raise
+                return None
+
+        report = browser.flow.wait_for(
+            f"pet_delivery_{domain}",
+            sample,
+            lambda data: data is not None,
+            wait=5,
+            failure=("delivery_unknown", "回图后未能读取角色或背包，未确认整套交付。"),
+        )
+        assert report is not None
+        return report
+
+    actor = read("character")
+    bag = read("inventory", "--type", "1", "--type", "5", "--equipped")
     if browser.check(field=True, returned=returned)["scene_generation"] != scene:
         raise ClientError("pet_scene_changed", "读取背包期间场景已变化。")
     for report in (actor, bag):

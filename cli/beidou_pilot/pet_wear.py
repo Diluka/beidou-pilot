@@ -24,6 +24,42 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
     return _wear(backend, [(item_id, slot)], pet_id, instance)
 
 
+def wear_manifest(positions: dict[str, int]) -> str | None:
+    """按 Lua 原预设顺序复核可穿实物。缺前置的留在原槽；同槽冲突或穿戴事实矛盾则拒绝。"""
+    if not 1 <= len(positions) <= 9 or any(
+        not isinstance(key, str)
+        or len(key) != 7
+        or not key.isascii()
+        or not key.isdecimal()
+        or type(slot) is not int
+        or not -100 <= slot <= 24
+        or not slot
+        for key, slot in positions.items()
+    ):
+        return None
+    if len(set(positions.values())) != len(positions):
+        return None
+    gear = {int(key): slot for key, slot in positions.items()}
+    outfits = gear.keys() - _ABILITIES
+    if len(outfits) > 1 or any(item // 1000 != 1802 for item in outfits):
+        return None
+    entries = []
+    for item in (*_ABILITIES, *outfits):
+        if item not in gear:
+            continue
+        slot = gear[item]
+        # 翼靴、望远镜、天枰、挂件均需磁铁和拣取袋，望远镜还需翼靴。
+        if 1812004 <= item <= 1812007:
+            required = (1812000, 1812001, 1812004) if item == 1812005 else (1812000, 1812001)
+            if slot < 0 and any(gear.get(code, 0) >= 0 for code in required):
+                return None
+            if any(code not in gear for code in required):
+                continue
+        if slot > 0:
+            entries.append(f"{item}:{slot};")
+    return "".join(entries)
+
+
 def wear_set(
     backend: Backend, *, manifest: str, pet_id: int, instance: int, origin: tuple[int, int, int]
 ) -> JsonObject:
@@ -37,8 +73,6 @@ def wear_set(
     if (
         not 1 <= len(rows) <= 9
         or manifest != "".join(f"{item}:{slot};" for item, slot in rows)
-        or tuple(item for item, _ in rows[:-1]) != _ABILITIES[9 - len(rows) :]
-        or rows[-1][0] // 10000 != 180
         or len({slot for _, slot in rows}) != len(rows)
         or not isinstance(origin, tuple)
         or len(origin) != 3
@@ -115,7 +149,7 @@ def _wear(
             ):
                 raise ClientError("observation_changed", "穿戴观察不可用或不属于当前场景。")
 
-        def observe() -> tuple[int, int, dict[str, int], dict[int, str]]:
+        def observe(*, initial: bool = False) -> tuple[int, int, dict[str, int], dict[int, str]]:
             check()
             bag = backend.read("inventory", "--type", "1", "--type", "5", "--equipped")
             character = backend.read("character")
@@ -129,6 +163,7 @@ def _wear(
                 or care.get("character_id") != cid
                 or care.get("inventory_complete") is not True
                 or type(care.get("generation")) is not int
+                or care["generation"] <= 0
                 or care.get("active_count") != 1
                 or not isinstance(care.get("pets"), list)
                 or not isinstance(care.get("equipment"), dict)
@@ -164,6 +199,7 @@ def _wear(
             if (
                 type(pet_slot) is not int
                 or pet_slot <= 0
+                or (manifest and (pet_slot > 24 or sum(i["item_id"] // 10000 == 500 for i in items) != 1))
                 or [i["item_id"] for i in items if i["inventory_type"] == 5 and i["slot"] == pet_slot] != [pet_id]
             ):
                 raise ClientError("cash_slot_changed", "现金栏未确认原宠物。")
@@ -182,6 +218,9 @@ def _wear(
                 ):
                     continue
                 equipment = entry.get("equipment")
+                if initial and manifest and slot not in by_slot:
+                    # 前置不足的实物也须核对原槽和引用，但不允许双击。
+                    by_slot[slot] = item
                 if (
                     slot in refs
                     or by_slot.get(slot) != item
@@ -307,16 +346,21 @@ def _wear(
                     manifest=manifest,
                     completed=completed,
                 )
+                if len(worn) < 9:
+                    report["set_complete"] = False
             else:
                 report.update(status="equipped", item_id=rows[0][0], slot=rows[0][1])
             return report
 
         original_rect = None
-        generation, pet_slot, worn, refs = observe()
+        generation, pet_slot, worn, refs = observe(initial=True)
         if refs.keys() != by_slot.keys():
             raise ClientError("equipment_missing", "装备栏没有原物品。")
-        if manifest and tuple(sorted(worn.values())) != _ABILITIES[: 9 - len(rows)]:
-            raise ClientError("equipment_changed", "当前装备与待穿清单不构成完整套装。")
+        if manifest:
+            positions = {str(item): -int(slot) for slot, item in worn.items()}
+            positions.update({str(item): slot for slot, item in by_slot.items()})
+            if len(positions) != len(worn) + len(by_slot) or wear_manifest(positions) != manifest:
+                raise ClientError("equipment_changed", "已穿装备、前置条件或背包实物与待穿清单不符。")
         flow = Workflow({}, before_input)
         screen()
         before_input()

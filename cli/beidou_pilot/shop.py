@@ -164,6 +164,9 @@ def close_shop(backend: Backend) -> JsonObject:
                 {"lifecycle_result": "unknown", **request},
             )
         if snapshot["unavailable"]:
+            if time.monotonic() < deadline:
+                time.sleep(0.05)
+                continue
             raise ClientError(
                 "shop_lifecycle_not_confirmed",
                 "原生关闭调用后的商店读数不可用；请核对现场，勿重放。",
@@ -173,6 +176,9 @@ def close_shop(backend: Backend) -> JsonObject:
             try:
                 _verify_shop_closed(backend)
             except ClientError as error:
+                if error.code == "shop_close_not_confirmed" and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    continue
                 raise ClientError(
                     "shop_lifecycle_not_confirmed",
                     "普通商店已从领域观察消失，但窗口链未确认关闭；请核对现场，勿重放。",
