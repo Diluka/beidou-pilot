@@ -2,9 +2,11 @@
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import re
+import time
 from typing import cast
 
 from .backend import Backend, ClientError, JsonObject
@@ -29,6 +31,19 @@ def read(root: Path, view: Callable[[Backend], JsonObject], timeout: float = 10)
         raise ClientError("query_timeout", "客户端查询超时。") from error
     except (OSError, ValueError, KeyError) as error:
         raise ClientError("query_unavailable", "客户端读数不可用。") from error
+
+
+def manager_heartbeat(root: Path, manager: str) -> JsonObject:
+    """主控就绪与当前活动必须依据同一个运行中的主控和新鲜心跳。"""
+    heartbeat = json.loads((root / "state.json").read_text(encoding="utf-8"))
+    if not isinstance(heartbeat, dict) or heartbeat.get("mode") != "agent":
+        raise ClientError("state_invalid", "不是机器人主控心跳。")
+    if heartbeat.get("session_id") != manager:
+        raise ClientError("session_mismatch", "主控会话已变化。")
+    stamp = heartbeat.get("ts_ms")
+    if type(stamp) is not int or not 0 <= time.time_ns() // 1_000_000 - stamp <= 5000:
+        raise ClientError("state_stale", "主控心跳已过期。")
+    return heartbeat
 
 
 def status(backend: Backend) -> JsonObject:

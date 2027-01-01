@@ -362,10 +362,16 @@ local function coordination_snapshot(sample)
     return out
 end
 
-function M.publish(ctx, world, now)
+function M.publish(ctx, world, now, paused)
     local state = ctx.state
     local wall = support.wall(state, now, os.time())
-    local force = state.force_publish or state.opportunity_live and state.opportunity_live.management ~= state.management
+    -- 聊天换目标和自然终止没有邮箱受理回执。主请求变化立即刷新，同一请求换怪仍按秒发布。
+    local manager = state.agent_manager
+    local job = manager and manager.maintenance and manager.maintenance.job
+    local request = manager and manager.active_request
+    local request_id = job and job.id or request and request.request_id
+    local force = state.force_publish or request_id ~= state.published_request_id
+        or state.opportunity_live and state.opportunity_live.management ~= state.management
     if not force and last_publish ~= nil and now - last_publish < 1 then
         if state.opportunity_live then require("lib.hunt.opportunity").recheck(ctx) end
         if state.field_live then require("lib.hunt.field_view").recheck(ctx) end
@@ -435,6 +441,7 @@ function M.publish(ctx, world, now)
         end
     end
     if state.agent_manager then
+        status.activity = require("lib.agent.activity").snapshot(ctx, world, paused)
         require("lib.hunt.field_view").publish(ctx, world, state.coordination, status.battle)
     end
     local temporary = root .. "/state.json.tmp"
@@ -467,6 +474,7 @@ function M.publish(ctx, world, now)
         if ok then state.slow_reported_at = published end
     end
     state.last_publish_wall = published
+    state.published_request_id = request_id
     last_publish = now
     state.force_publish = nil
 

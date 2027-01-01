@@ -83,12 +83,40 @@ do
     local cast = c:expect("skill")
     local attack = event(c, "attack")
     assert(attack:find('"target_id":7,') and attack:find('"can_fly":true'))
+    -- 未开启聊天。近处的 9 和刚受理的命令都不能替代执行体反馈。
+    assert(not c:read("state.json"):match('"activity":(%b{})'):find("target_id"))
+    local fight = ('"activity":{"combat_session_id":"%s","kind":"combat","phase":"fight","target_id":7}'):format(
+        c:session("lib.combat.executor").id
+    )
+    c:wait(function() return c:read("state.json"):find(fight, 1, true) end)
     c.scene.monsters, c.scene.monsters_complete = { mob(9, 70) }, false
     assert(c:expect("release").token == cast.token)
     c:advance(400)
     assert(not c:read("queue/move-results/" .. id))
     c.scene.monsters_complete = true
     assert(receipt(c, id) == "ok\n" and c:count("skill") == 1)
+end
+
+-- 换请求或重进同图时，上一轮角色级战斗反馈尚未过期；同一对象号也可能已经复用。
+for _, change in ipairs({ "request", "scene" }) do
+    local c = setup()
+    c:allow("skill")
+    area(c, "area_continuous", "100101")
+    c:expect("skill")
+    c:wait(function() return c:read("state.json"):match('"activity":(%b{})'):find('"target_id":7') end)
+    if change == "request" then
+        c.scene.monsters[2] = mob(8, 90)
+        local replacement = c:command("combat", { mode = "objects", object_ids = "8" })
+        assert(receipt(c, replacement, "done") == "ok\n")
+        assert(c:read("state.json"):find('"activity":{"kind":"combat","phase":"starting"}', 1, true))
+        c:wait(function() return c:read("state.json"):match('"activity":(%b{})'):find('"target_id":8') end)
+    else
+        c.scene.monsters = { mob(7, 85, 130101) }
+        c:enter(c.world.map_id, 10, 100)
+        c:tick(250)
+        local state = c:read("state.json")
+        assert(state:find('"scene_generation":2') and not state:match('"activity":(%b{})'):find("target_id"), state)
+    end
 end
 
 -- 未学技能、缺蓝、没有目标不接受指令，不能回退到普通攻击。
@@ -107,12 +135,14 @@ for _, reason in ipairs({ "mp_insufficient", "hp_floor" }) do
     c:allow("skill")
     local id = c:command("combat", { mode = "objects", object_ids = "7", hp_floor = 0.5 })
     local cast = c:expect("skill")
+    c:wait(function() return c:read("state.json"):match('"activity":(%b{})'):find('"target_id":7') end)
     if reason == "hp_floor" then
         c.character.hp = 300
     else
         c.character.mp = 3
     end
     assert(receipt(c, id) == "rejected=" .. reason .. "\n")
+    assert(c:read("state.json"):find('"activity":{"kind":"idle","phase":"idle"}', 1, true))
     assert(c:expect("release").token == cast.token and c:count("skill") == 1)
     if reason == "mp_insufficient" then assert(receipt(c, area(c), "rejected") == "rejected=mp_insufficient\n") end
 end
@@ -125,6 +155,7 @@ do
     local first = c:expect("skill")
     c.character.x, c.scene.monsters = 90, { mob(7, 10) }
     c:tick(106000)
+    assert(not c:read("state.json"):match('"activity":(%b{})'):find("target_id"))
     assert(c:expect("release").token == first.token)
     assert(c:expect("move").keys[1] == "left" and c:count("skill") == 1)
     c.world.facing = "left"

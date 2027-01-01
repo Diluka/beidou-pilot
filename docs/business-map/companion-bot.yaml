@@ -56,7 +56,7 @@ nodes:
       - {kind: file, value: bot/agent_main.lua, description: 主控正常交接时按聊天授权保留收件权。}
       - {kind: file, value: bot/lib/agent/chat.lua, description: 识别指令和别名，组织私聊答复。}
       - {kind: file, value: web/lib/coop/chat-director.ts, description: 按会话决定沉默或由哪些在场角色发言。}
-      - {kind: file, value: web/lib/tools/facts.ts, description: 与 MCP 共用六项现场查询，不向导演开放工作台控制。}
+      - {kind: file, value: web/lib/tools/facts.ts, description: 与 MCP 共用角色、场景和当前活动查询，不向导演开放工作台控制。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 与其他入口共同决定本次受理的目标和拒绝原因。}
   - id: companion-bot.kpq
     kind: scenario
@@ -249,7 +249,7 @@ flows:
       - {id: silent, kind: outcome, name: 不应答也不执行, summary: 游戏正常显示消息，后续启动的脚本不会补收。}
       - {id: receive, kind: decision, name: 玩家发来了什么？, summary: 指令与副本处理方标记已识别消息，导演按来源与托管角色身份区分回声。, notes: 开启导演后按原对话保留最近 32 条收件与原生队列实际发言，空闲 5 分钟清除。指令、问路、协作和本端实发只作背景。来源与关联编号仅在本端传递，不改游戏正文；副本自行识别原版队聊信号。}
       - {id: direct, kind: decision, name: 这句话在对谁说？, summary: 私聊只有收件人可答。队聊先辨认交谈对象，再由各角色按人设决定是否接话。, notes: 同队多份收件合成一轮。交谈对象可以是全队、部分人或某个人，不等于本轮可发言名单。问候、报到和个人意见不能由一人代表全队，公共信息无需复读。导演不预设人数，保留角色沉默的自由；追问优先由当事人接话，旁人可评论但不代答。等级和职业等基础资料随轮提供，是否分享由人设决定。}
-      - {id: facts, kind: decision, name: 谁知道这件事？, summary: 只预置公共资料，按需区分可观察信息与本人读数。, notes: 姓名、等级、职业和队内身份随轮提供。位置和可见穿戴可经观察获知，不假定人人已经留意；外观不含被遮挡的装备和属性。角色属性、技能、实际装备详情和背包起初仅本人知道，旁人只能根据本人在原对话中说出的部分接话。单导演合并本轮所有人的查询结果，只追加一次推理。原始读数、草稿与私聊不进入队聊历史。读不到不补零，插话或身份失效时取消。}
+      - {id: facts, kind: decision, name: 谁知道这件事？, summary: 只预置公共资料，按需区分可观察信息与本人读数。, notes: 姓名、等级、职业和队内身份随轮提供。位置、外观、同图玩家和怪物按角色视角观察；同图不等于组队或交战。属性、技能、实装、背包、队伍名册、普通任务与当前活动为本人读数，旁人只能根据本人在原对话中说出的部分接话。查询结果不增加发言人。单导演合并本轮所有人的查询结果，只追加一次推理。原始读数、草稿与私聊不进入队聊历史。读不到不补零，插话或身份失效时取消。}
       - {id: ignore, kind: outcome, name: 保持沉默, summary: 未启用、机器人回声、无须回应、超时或失效时结束，不补发。}
       - {id: speak, kind: outcome, name: 在原对话发言后结束, summary: 插话撤销待投递台词，回复不触发下一轮。, notes: 仅 sendMessage 可发言，每名实际收件人至多一次、共至多三人。整轮校验后才投递，最终文本不转发。推理前复核聊天授权。队聊从原生收件到排队发出均须是同一队伍代次，换人后丢弃旧台词。逐句按原收件编号查看提交、校验、排队、实际发送与回执轨迹；客户端独立留存不含正文的诊断。只有匹配的本端实发回执才计入已发出，20 秒未确认不重发。诊断和队友回声不替代确认，已发出也不保证送达。}
       - {id: query, kind: action, name: 查询角色或解释用法, summary: 根据当前观察回答，未知命令不改变目标。}

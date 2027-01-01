@@ -142,6 +142,7 @@ local function run(mode)
         local stop = c:command("stop", { session_id = c.id, character_id = 42 })
         c:advance(500)
         assert(c:read("state.json"):find('"pending_command_id":"' .. stop .. '"'))
+        assert(c:read("state.json"):find('"activity":{"kind":"maintenance","phase":"paused"}', 1, true))
         assert(not c:read("queue/done/" .. stop) and not c:read("queue/rejected/" .. stop))
         assert(not c:session(c.id).control_released and c:read("agent-trade.receipt.lua") == pending)
         if mode == "stop" then

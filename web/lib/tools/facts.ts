@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { readFacts, type FactSection, type ReadFacts } from "../catalog/observe.ts";
 
-type Subject = { name: string; characterId: number; mapId?: number; mapName?: string; channel?: number };
+type Subject = {
+  name: string; characterId: number; mapId?: number; mapName?: string; channel?: number;
+  sceneGeneration?: number; party?: { id: number; generation: number };
+};
 const sample = z.object({ character_id: z.int32().positive(), name: z.string().min(1) }).catchall(z.unknown());
 type Observation = { subject: Subject; data?: z.infer<typeof sample> };
 const filter = z.strictObject({ query: z.string().max(64).optional() });
@@ -9,11 +12,9 @@ const noFilter = z.strictObject({});
 export type FactArgs = z.infer<typeof filter>;
 
 // The registry owns business arguments only. Each adapter supplies its own target selector.
-function fact(section: FactSection, description: string) {
-  const scope: "observable" | "private" = section === "location" || section === "appearance" ? "observable" : "private";
+function fact(section: FactSection, scope: "observable" | "private", inputSchema: typeof noFilter | typeof filter, description: string) {
   return {
-    section, description, scope,
-    inputSchema: section === "location" || section === "stats" ? noFilter : filter,
+    section, description, scope, inputSchema,
     execute({ subject, data }: Observation, { query }: FactArgs) {
       const { name, mapId, mapName, channel } = subject;
       const value = section !== "location" ? select(section, data?.[section], query) :
@@ -25,12 +26,17 @@ function fact(section: FactSection, description: string) {
 }
 
 export const factTools = {
-  getLocation: fact("location", "观察目标角色所在地图及游戏频道。队友可按情境引用。"),
-  getAppearance: fact("appearance", "辨认目标角色穿戴的装备和武器叫什么，返回外观名称与部位。可按部位、名称或编号查，不含属性或被时装遮住的装备。"),
-  getCharacterStats: fact("stats", "查角色当前 HP、MP、四维、经验、剩余 AP/SP、金币。"),
-  getSkills: fact("skills", "查本人已学技能及等级。query 可填技能名片段或编号；不确定名称时省略。"),
-  getEquipment: fact("equipment", "仅供本人核实实装的数值、加成、强化情况。辨认穿戴用 getAppearance，实装可能被时装遮挡。query 可填部位、名称或编号。"),
-  getInventory: fact("inventory", "查本人背包的物品、数量和容量，不含已穿戴装备。完整时 totals 合计同编号各格的数量。query 可填物品名片段或编号；查多种、泛称或别名时省略。"),
+  getLocation: fact("location", "observable", noFilter, "观察目标角色所在地图及游戏频道。队友可按情境引用。"),
+  getAppearance: fact("appearance", "observable", filter, "辨认目标角色穿戴的装备和武器叫什么，返回外观名称与部位。可按部位、名称或编号查，不含属性或被时装遮住的装备。"),
+  getCharacterStats: fact("stats", "private", noFilter, "查角色当前 HP、MP、四维、经验、剩余 AP/SP、金币。"),
+  getSkills: fact("skills", "private", filter, "查本人已学技能及等级。query 可填技能名片段或编号；不确定名称时省略。"),
+  getEquipment: fact("equipment", "private", filter, "仅供本人核实实装的数值、加成、强化情况。辨认穿戴用 getAppearance，实装可能被时装遮挡。query 可填部位、名称或编号。"),
+  getInventory: fact("inventory", "private", filter, "查本人背包的物品、数量和容量，不含已穿戴装备。完整时 totals 合计同编号各格的数量。query 可填物品名片段或编号；查多种、泛称或别名时省略。"),
+  getParty: fact("party", "private", noFilter, "查本人队伍、队长和成员。self 是本人；缺名的成员仍在名册，不能据此推测是否在线。"),
+  getQuests: fact("quests", "private", filter, "查本人普通任务。accepted 为已接，available 仅是静态候选，不保证现在能接。query 可填名称片段或任务编号。"),
+  getNearbyPlayers: fact("players", "observable", filter, "查该角色在当前地图看到的其他玩家，包括同图队友。query 可填名字片段。不是队伍名册，不代表全服在线。"),
+  getNearbyMonsters: fact("monsters", "observable", filter, "查该角色当前地图上观察到的活怪，按种类计数。query 可填名称片段或模板编号。要问正在打谁用 getCurrentActivity。"),
+  getCurrentActivity: fact("activity", "private", noFilter, "查本人当前活动 kind 与阶段 phase。仅 fight 且有 target 才能说具体在打哪种怪，不证明命中或击杀。"),
 };
 export type FactTool = (typeof factTools)[keyof typeof factTools];
 
@@ -49,8 +55,18 @@ export async function observeTools(bot: string, tools: FactTool[], recipient?: S
   // One failed client must not suppress another recipient's answer or expose host diagnostics.
   const data = sample.safeParse(await read(bot, [...sections]).catch(() => undefined)).data;
   if (recipient) {
-    const matches = data?.character_id === recipient.characterId && data.name === recipient.name;
-    return { subject: recipient, data: matches ? data : undefined };
+    if (!data || data.character_id !== recipient.characterId || data.name !== recipient.name) return { subject: recipient };
+    // A new bridge sample can already be in another scene while the previous heartbeat is still fresh.
+    if (data.map_id !== recipient.mapId || data.scene_generation !== recipient.sceneGeneration) {
+      delete data.players;
+      delete data.monsters;
+      delete data.activity;
+      delete data.party;
+    }
+    if (recipient.party && (recipient.party.id !== data.party_id || recipient.party.generation !== data.party_generation)) {
+      delete data.party;
+    }
+    return { subject: recipient, data };
   }
   if (!data) return;
   const subject: Subject = { characterId: data.character_id, name: data.name };
@@ -81,6 +97,31 @@ const list = z.object({
     level: stat, master_level: stat, resource: numbers, attributes: numbers, inventory_type: stat, quantity: stat,
   })),
 });
+const person = z.object({ name: z.string().nullable(), level: z.int().positive().nullable() });
+const party = z.object({
+  role: z.enum(["none", "leader", "member"]),
+  members: z.array(person.extend({ self: z.boolean(), leader: z.boolean() })).max(6),
+});
+const quest = z.object({ id: z.int().positive(), name: z.string() });
+const quests = z.object({ accepted: z.array(quest), available: z.array(quest), incomplete: z.boolean() });
+const players = z.object({ complete: z.boolean(), items: z.array(person) });
+const monster = z.object({ id: z.int32().positive().nullable(), name: z.string().nullable() });
+const monsters = z.object({ complete: z.boolean(), items: z.array(monster.extend({ count: z.int().positive() })) });
+const activity = z.object({
+  kind: z.enum(["idle", "move", "follow", "hunt", "combat", "maintenance", "kpq", "dead", "busy"]),
+  phase: z.enum(["idle", "starting", "active", "travel", "fight", "wait", "paused", "blocked"]),
+  target: monster.optional(),
+});
+
+function bounded<T>(rows: T[]) {
+  let size = 0, count = 0;
+  for (const item of rows) {
+    size += JSON.stringify(item).length;
+    if (size > 6000) break;
+    count++;
+  }
+  return { items: rows.slice(0, count), omitted: rows.length - count };
+}
 
 // The client service already projects native values. Search the current character's sample locally.
 function select(section: Exclude<FactSection, "location">, raw: unknown, query?: string) {
@@ -88,9 +129,31 @@ function select(section: Exclude<FactSection, "location">, raw: unknown, query?:
     const values = stats.safeParse(raw).data;
     return values && Object.keys(values).length ? values : undefined;
   }
+  if (section === "party") return party.safeParse(raw).data;
+  if (section === "activity") return activity.safeParse(raw).data;
+  const search = query?.trim().toLowerCase();
+  if (section === "quests") {
+    const data = quests.safeParse(raw).data;
+    if (!data) return;
+    const matches = (row: z.infer<typeof quest>) => !search || String(row.id) === search || row.name.toLowerCase().includes(search);
+    const accepted = data.accepted.filter(matches);
+    // Give accepted quests priority and keep one shared budget, even with hundreds of candidates.
+    const { items, omitted } = bounded([...accepted, ...data.available.filter(matches)]);
+    return { accepted: items.slice(0, accepted.length), available: items.slice(accepted.length),
+      omitted, incomplete: data.incomplete || omitted > 0 };
+  }
+  if (section === "players" || section === "monsters") {
+    const data = (section === "players" ? players : monsters).safeParse(raw).data;
+    if (!data) return;
+    const byId = section === "monsters" && search && /^\d+$/.test(search);
+    const rows = search ? data.items.filter(item => byId ? "id" in item && String(item.id) === search :
+      item.name?.toLowerCase().includes(search)) : data.items;
+    const { items, omitted } = bounded(rows);
+    const unknown = search && data.items.some(item => byId ? !("id" in item) || item.id === null : !item.name);
+    return { complete: data.complete && !omitted && !unknown, items, omitted };
+  }
   const data = list.safeParse(raw).data;
   if (!data) return;
-  const search = query?.trim().toLowerCase();
   const rows = data.items;
   const byName = search && !/^\d+$/.test(search);
   const matches = search ? rows.filter(item => String(item.id) === search || [item.name, item.part].some(
@@ -99,15 +162,8 @@ function select(section: Exclude<FactSection, "location">, raw: unknown, query?:
   // from this actor instead of treating a failed text search as proof they have none.
   const fallback = !!byName && matches.length === 0 && rows.length > 0;
   const source = fallback ? rows : matches;
-  let size = 0, count = 0;
-  for (const item of source) {
-    size += JSON.stringify(item).length;
-    if (size > 6000) break;
-    count++;
-  }
-  const omitted = source.length - count;
+  const { items, omitted } = bounded(source);
   const complete = data.complete && !omitted && !(byName && rows.some(item => !item.name));
-  const items = source.slice(0, count);
   const selection = { complete, omitted,
     items: section === "appearance" ? items.map(({ id, name, slot, part }) => ({ id, name, slot, part })) : items,
     fallback: fallback ? "名称未直接匹配，以下是本人该类记录，按实际名称核对" : undefined };

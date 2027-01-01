@@ -22,7 +22,7 @@
 
 ## pilot 现场查询
 
-先用 `pilot client status dev/NAME` 确认本人已入图。以下命令按需选用，和聊天导演共享[同名 MCP 工具](../web/lib/tools/README.md#共享范围与升级)。`pilot` 原命令不变，使用小驼峰工具名的新版 `pilot` 与 Web 须一起更新。MCP 位置查询需要支持 `facts.location` 的客户端镜像。
+先用 `pilot client status dev/NAME` 确认本人已入图。以下命令按需选用，和聊天导演共享[同名 MCP 工具](../web/lib/tools/README.md#共享范围与升级)。使用新查询时同步更新 `pilot`、Web 和角色的 GUI 镜像。旧客户端不能识别新领域。
 
 ```bash
 export PATH="$PWD/.agents/skills/beidou-pilot-client/scripts:$PATH"
@@ -32,11 +32,18 @@ pilot client appearance dev/NAME --query 武器
 pilot client skills dev/NAME
 pilot client equipment dev/NAME --query 武器
 pilot client inventory dev/NAME --query 蓝色药水
+pilot client players dev/NAME
+pilot client monsters dev/NAME --query 蜗牛
+pilot client activity dev/NAME
 ```
 
 结果用 `role`、`characterId`、`fact.actor` 核对角色。`fact` 下取与命令同名的字段，如 `fact.location.mapId`、`fact.stats.hp`、`fact.inventory.items`。`location` 查地图与频道，精确坐标看 `snapshot`。`appearance` 是可见外观，`equipment` 是实际穿戴。等级和职业看 `status`。
 
-后四项可选 `--query`（最长 64），按名称片段、编号或装备部位匹配；文字未命中时，`fallback` 表示返回同类备选，并非精确命中。`complete=false`、`omitted>0`、`null` 或 `observation_unavailable` 不代表没有。背包只在完整时提供 `totals`，按物品编号汇总，未知数量仍为 `null`。这些查询不产生作业，不启动客户端，不用历史记录或另一条链路补读。
+`appearance`、`skills`、`equipment`、`inventory` 可选 `--query`（最长 64），按名称片段、编号或装备部位匹配；文字未命中时，`fallback` 表示返回同类备选，并非精确命中。背包只在完整时提供 `totals`，按物品编号汇总，未知数量仍为 `null`。
+
+`players` 只看本端当前地图上的其他玩家，可按姓名片段 `--query`；`monsters` 看同图活怪的种类和数量，可按名称片段或模板号 `--query`。两者只返回匹配项。`activity` 看主控当前任务及阶段，`phase=fight` 且有 `target` 才能确定在和哪种怪交战，不证明命中或击杀。主控未运行或缺少可信心跳时不推断为待命。
+
+`complete=false`、`omitted>0`、`null` 或 `observation_unavailable` 不代表没有。这些查询不产生作业，不启动客户端，不用历史记录或另一条链路补读。`pilot client party`、`pilot client quests` 仍返回完整工作台视图，保留组队操作所需字段；聊天导演与直连 MCP 的 `getParty`、`getQuests` 返回[简要视图](../web/README.md#现场查询)。
 
 ## pilot 操作与作业
 

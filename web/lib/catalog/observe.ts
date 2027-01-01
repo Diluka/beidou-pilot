@@ -1,11 +1,11 @@
 import { callClient } from "../client-service.ts";
 import { z } from "zod";
 
-export type FactSection = "location" | "appearance" | "stats" | "skills" | "equipment" | "inventory";
+export type FactSection = "location" | "appearance" | "stats" | "skills" | "equipment" | "inventory"
+  | "party" | "quests" | "players" | "monsters" | "activity";
 export type ReadFacts = (bot: string, sections: FactSection[]) => Promise<unknown>;
 
-// Both the director and the catalog request fresh client facts. Only the catalog can
-// persist a projection; never answer a live conversation from a previous observation.
+// Only the catalog can persist an observation. Live tools never fall back to it.
 export const readFacts: ReadFacts = async (bot, sections) => {
   const result = await callClient(bot, { action: "facts", sections }, 4000);
   if (result.ok) return result.data;

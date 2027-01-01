@@ -24,6 +24,7 @@ const authorization = `Bearer ${token}`;
 const origin = "https://console.example";
 const factTools = {
   getLocation: true, getAppearance: true, getCharacterStats: true, getSkills: true, getEquipment: true, getInventory: true,
+  getParty: true, getQuests: true, getNearbyPlayers: true, getNearbyMonsters: true, getCurrentActivity: true,
 };
 
 function isolatedSession(t: TestContext) {
@@ -164,6 +165,9 @@ test("MCP 按角色只读指定现场分区，按导演规则过滤并区分外�
   const potion = { id: 2000000, name: "红色药水" };
   const stacks = [{ ...potion, slot: 1, quantity: 2 }, { ...potion, slot: 2, quantity: 3 }];
   const capacities = { 1: 24, 2: 24, 3: 24, 4: 24, 5: 24 };
+  const member = { name: actor, level: 8, self: true, leader: true };
+  const quest = { id: 1001, name: "新手训练" }, player = { name: "小舟", level: null };
+  const target = { id: 100100, name: "蜗牛" };
   const sections = new Map<string, object>([
     ["location", { map_id: 0, map_name: "村庄", channel: 2 }],
     ["stats", { hp: 100, job: 0, level: 8, debug: "private-diagnostic" }],
@@ -171,6 +175,11 @@ test("MCP 按角色只读指定现场分区，按导演规则过滤并区分外�
     ["equipment", { complete: true, items: [weapon] }],
     ["skills", { complete: true, items: [skill, { id: 1001, name: "团队治疗", level: 1 }] }],
     ["inventory", { complete: true, items: stacks, capacities }],
+    ["party", { role: "leader", id: 42, members: [{ ...member, character_id: 7 }] }],
+    ["quests", { accepted: [{ ...quest, progress: "private" }], available: [{ id: 1002, name: "训练结束" }], incomplete: false }],
+    ["players", { complete: true, items: [{ ...player, character_id: 23 }, { name: "路人", level: 4 }] }],
+    ["monsters", { complete: true, items: [{ ...target, count: 2, oid: 23 }, { id: 100101, name: "蓝蜗牛", count: 3 }] }],
+    ["activity", { kind: "hunt", phase: "fight", target: { ...target, oid: 23 }, request_id: "private" }],
   ]);
   const requests = await serve("probe", request => {
     assert.equal(request.action, "facts");
@@ -185,6 +194,11 @@ test("MCP 按角色只读指定现场分区，按导演规则过滤并区分外�
     ["getEquipment", "equipment", "private", { ...list, items: [weapon] }, {}],
     ["getSkills", "skills", "private", { ...list, items: [skill] }, { query: "蜗牛" }],
     ["getInventory", "inventory", "private", { ...list, items: stacks, capacities, totals: [{ ...potion, quantity: 5 }] }, { query: "2000000" }],
+    ["getParty", "party", "private", { role: "leader", members: [member] }, {}],
+    ["getQuests", "quests", "private", { accepted: [quest], available: [], incomplete: false, omitted: 0 }, { query: "1001" }],
+    ["getNearbyPlayers", "players", "observable", { ...list, items: [player] }, { query: "舟" }],
+    ["getNearbyMonsters", "monsters", "observable", { ...list, items: [{ ...target, count: 2 }] }, { query: "100100" }],
+    ["getCurrentActivity", "activity", "private", { kind: "hunt", phase: "fight", target }, {}],
   ] as const) {
     const result = await client.callTool({ name, arguments: { role, ...args } });
     assert.deepEqual(result.structuredContent, { ok: true, role, characterId: 7, fact: { actor, scope, status: "ok", ...args, [section]: data } }, name);
@@ -204,7 +218,7 @@ test("MCP 拒绝越界查询，身份不符、缺失读数或客户端失败均�
   for (const name of Object.keys(factTools)) {
     const inputSchema = tools.find(tool => tool.name === name)?.inputSchema;
     assert.ok(inputSchema, name);
-    const searchable = name !== "getLocation" && name !== "getCharacterStats";
+    const searchable = !["getLocation", "getCharacterStats", "getParty", "getCurrentActivity"].includes(name);
     assert.deepEqual(inputSchema.required, ["role"]);
     assert.deepEqual(Object.keys(inputSchema.properties ?? {}).sort(), searchable ? ["query", "role"] : ["role"]);
     if (searchable) assert.partialDeepStrictEqual(inputSchema.properties?.query, { type: "string", maxLength: 64 });
@@ -215,7 +229,8 @@ test("MCP 拒绝越界查询，身份不符、缺失读数或客户端失败均�
   assert.deepEqual(requests, []);
   await serve("missing", () => ({ ok: true, data: { character_id: 7, name: "小北", skills: null } }));
   await serve("failed", () => ({ ok: false, error: { code: "failed", message: "private-diagnostic" } }));
-  for (const [name, target] of [["getLocation", role], ["getCharacterStats", role], ["getSkills", "dev/missing"], ["getInventory", "dev/failed"]]) {
+  for (const [name, target] of [["getLocation", role], ["getCharacterStats", role], ["getSkills", "dev/missing"], ["getInventory", "dev/failed"],
+    ["getParty", "dev/missing"], ["getCurrentActivity", "dev/failed"], ["getQuests", role]]) {
     const result = await client.callTool({ name, arguments: { role: target } });
     assert.equal(result.isError, true);
     assert.partialDeepStrictEqual(result.structuredContent, { ok: false, error: { code: "observation_unavailable" } });

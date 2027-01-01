@@ -13,7 +13,7 @@ from . import agent_routes, client_actions, client_views
 from .backend import Backend, ClientError, JsonObject
 from .bot_management import bot_root
 from .bridge import BridgeClient
-from .chat_facts import inspect_chat
+from .chat_facts import FACT_SECTIONS, inspect_chat
 from .management_sync import ManagementSync
 from .projection import concise
 from .quest_supervisor import QuestSupervisor
@@ -67,18 +67,15 @@ def _bot_state(backend: Backend, status: JsonObject) -> tuple[JsonObject, JsonOb
     if receiver["status"] == "completed":
         return {**intake, "reason": "command_handoff"}, None
     try:
-        heartbeat = json.loads((root / "state.json").read_text(encoding="utf-8"))
+        heartbeat = client_views.manager_heartbeat(root, manager)
     except FileNotFoundError:
         return {**intake, "reason": "state_not_published"}, None
     except (OSError, ValueError):
         return {**intake, "reason": "state_invalid"}, None
-    if not isinstance(heartbeat, dict) or heartbeat.get("mode") != "agent":
-        return {"ready": False, "reason": "state_invalid"}, None
-    if heartbeat.get("session_id") != manager:
-        return {**intake, "reason": "session_mismatch"}, None
-    stamp = heartbeat.get("ts_ms")
-    if type(stamp) is not int or not 0 <= time.time_ns() // 1_000_000 - stamp <= 5000:
-        return {**intake, "reason": "state_stale"}, None
+    except ClientError as error:
+        if error.code == "state_invalid":
+            return {"ready": False, "reason": error.code}, None
+        return {**intake, "reason": error.code}, None
     bot: JsonObject = {**intake, "ready": True, "reason": None}
     if isinstance(heartbeat.get("management"), str):
         bot["management"] = heartbeat["management"]
@@ -155,7 +152,7 @@ def respond(backend: Backend, envelope: JsonObject, progress: Callable[[JsonObje
             request.keys() != {"action", "sections"}
             or not isinstance(sections, list)
             or not sections
-            or any(s not in ("location", "appearance", "stats", "skills", "equipment", "inventory") for s in sections)
+            or any(s not in FACT_SECTIONS for s in sections)
         ):
             raise ClientError("usage", "角色资料查询范围无效。")
         data = inspect_chat(backend, set(sections))
