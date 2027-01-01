@@ -24,7 +24,9 @@ Python 在客户端容器内核对角色、会话和操作回执，提供原生�
 
 伴游机器人（跟随、组队、组队任务、BOSS、可选大模型）是建立在本工具之上的应用层，设计见 [COMPANION_BOT.md](COMPANION_BOT.md)。包已随 GUI 镜像构建（`docker/gui/Dockerfile` 复制 `bot/`），用纯 Lua 固定槽位文件邮箱；客户端内部不内置策略，入图后也不会自动进入战斗。
 
-客户端只有 tick 引擎：脚本无需声明引擎，前导注释按需写 `@tick.gear/budget_ms/overrun/abort_commit`。每个会话有独立上下文，所有会话共享客户端唯一的 player 状态机；原版 GUI 在应用更新返回后推进。CLI 只负责受理和按会话 ID 观察/取消，不逐帧控制。运行契约与能力边界见 [Lua API](LUA_TICK_API.md#tick-环境)和[控制协议](CONTROL.md)。
+**数据帧决策引擎**根据最新现场判断目标、抢占、避险和恢复。用户脚本仍只有 tick Lua 一种运行时，前导注释按需写 `@tick.gear/budget_ms/overrun/abort_commit`。每个会话有独立上下文，所有会话共享客户端唯一的 player 状态机；原版 GUI 在应用更新返回后推进。运行契约见 [Lua API](LUA_TICK_API.md#tick-环境)和[控制协议](CONTROL.md)。
+
+**[工作流引擎](UI_WORKFLOW.md)** 负责把明确的界面操作落实到可观察的结果。主控交接时先放键，客户端在本次事务内调用可复用节点，按实际结果决定下一步、等待、重试或结束。交还控制权和结果后，由主控逐帧判断是否继续原目标。工作流不是第二个脚本运行时，CLI 不参与逐帧控制。
 
 操作者通过 Web 或 [pilot 与 MCP](CLI.md#pilot-操作与作业) 委派 Bot；首次登录、自备脚本、诊断和紧急放键保留底层入口。游戏服负责游戏状态；仓库仅管理开发服的部署与访问入口，不包含服务端实现、存档或数据库。
 

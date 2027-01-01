@@ -55,8 +55,7 @@ def input_status(backend: Backend) -> JsonObject:
     return result
 
 
-def focus_game(backend: Backend) -> JsonObject:
-    snapshot = read_ui(backend)
+def game_focused(snapshot: UISnapshot) -> bool:
     dialog = snapshot["dialog"]
     if any(dialog[key] is not False for key in (
         "script_dialog_open", "focused_talk_dialog_open", "registered_talk_dialog_open",
@@ -65,8 +64,11 @@ def focus_game(backend: Backend) -> JsonObject:
     if any(window["vtables"][0] == "0xafe110" for window in snapshot["windows"]):
         raise ClientError("shop_open", "普通商店仍打开，请先使用 shop close。", {"next_action": "shop close"})
     handler = dialog["keyboard_handler"]
-    if handler and handler["type_name"] == "CWndMan::IUIMsgHandler":
-        return {"focused": True, "changed": False}
+    return bool(handler and handler["type_name"] == "CWndMan::IUIMsgHandler")
+
+
+def click_scene(backend: Backend, snapshot: UISnapshot) -> None:
+    dialog = snapshot["dialog"]
     geometry = snapshot["game_geometry"]
     if geometry is None:
         raise ClientError("ui_unavailable", "游戏内容窗口几何位置不可用。")
@@ -105,40 +107,6 @@ def focus_game(backend: Backend) -> JsonObject:
     if target is None:
         raise ClientError("ui_blocked", "没有可确认的空白场景位置可恢复焦点。")
     win32_input.click_root(backend, target[0], target[1])
-    after = read_ui(backend)
-    handler = after["dialog"]["keyboard_handler"]
-    if not handler or handler["type_name"] != "CWndMan::IUIMsgHandler":
-        raise ClientError("game_focus_blocked", "空白场景点击后，游戏键盘焦点仍未恢复。",
-                          {"click_x": target[0], "click_y": target[1]})
-    return {"focused": True, "changed": True, "click_x": target[0], "click_y": target[1]}
-
-
-def open_window(backend: Backend, name: WindowName) -> UIWindow:
-    spec = WINDOWS.get(name)
-    if spec is None:
-        raise ClientError("ui_layout_unverified", "该窗口尚未完成本客户端布局校准。", {"window": name})
-    snapshot = read_ui(backend)
-    if any(snapshot["dialog"][key] is not False for key in (
-        "script_dialog_open", "focused_talk_dialog_open", "registered_talk_dialog_open",
-    )):
-        raise ClientError("dialog_open", "先处理当前 NPC 对话，再操作游戏窗口。")
-    matches = [window for window in snapshot["windows"] if window["vtables"][0] == spec.vtable]
-    if not matches:
-        focus_game(backend)
-        win32_input.key(backend, KEY_CODES[spec.key])
-        snapshot = read_ui(backend)
-        matches = [window for window in snapshot["windows"] if window["vtables"][0] == spec.vtable]
-    if len(matches) != 1:
-        raise ClientError("ui_window_missing", "未能唯一确认目标窗口。", {"window": name})
-    window = matches[0]
-    if (window["width"], window["height"]) != (spec.width, spec.height) or window["root_rect"] is None:
-        raise ClientError("ui_layout_changed", "窗口布局与已校准版本不符。", {"window": name})
-    click_title(backend, snapshot, window, name)
-    activated = read_ui(backend)
-    focused = activated["dialog"]["focused_window"]
-    if not focused or focused["address"] != window["address"]:
-        raise ClientError("ui_activation_failed", "标题栏点击后未确认目标窗口取得焦点。", {"window": name})
-    return next(current for current in activated["windows"] if current["address"] == window["address"])
 
 
 def click_title(backend: Backend, snapshot: UISnapshot, window: UIWindow, name: str) -> None:
@@ -179,23 +147,3 @@ def click_control(backend: Backend, window: UIWindow, control_id: int) -> None:
     button = buttons[0]
     click_window(backend, window, button["layout_x"] + button["width"] // 2,
                  button["layout_y"] + button["height"] // 2)
-
-
-def close_window(backend: Backend, name: WindowName) -> JsonObject:
-    spec = WINDOWS[name]
-    snapshot = read_ui(backend)
-    matches = [window for window in snapshot["windows"] if window["vtables"][0] == spec.vtable]
-    if not matches:
-        return {"window": name, "closed": True, "already_closed": True, "changed": False}
-    if len(matches) != 1:
-        raise ClientError("ui_window_ambiguous", "未能唯一确认需要关闭的窗口。", {"window": name})
-    focus_game(backend)
-    win32_input.key(backend, KEY_CODES[spec.key])
-    deadline = time.monotonic() + 1.2
-    snapshot = read_ui(backend)
-    while any(window["vtables"][0] == spec.vtable for window in snapshot["windows"]):
-        if time.monotonic() >= deadline:
-            raise ClientError("ui_close_not_confirmed", "快捷键已发送，活动窗口仍未关闭。", {"window": name})
-        time.sleep(0.1)
-        snapshot = read_ui(backend)
-    return {"window": name, "closed": True, "already_closed": False, "changed": True}

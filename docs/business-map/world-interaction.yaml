@@ -15,6 +15,8 @@ nodes:
   - kind: document
     value: docs/CLI.md
     description: 原版 GUI 的 NPC、商店与窗口操作及支持范围。
+  - {kind: file, value: cli/beidou_pilot/ui_workflow.py, description: 工作流决定已达成时跳过、等待结果、是否重试和下一步。}
+  - {kind: file, value: cli/beidou_pilot/notifications.py, description: 气泡仅确认派发，不从按下按钮推断业务结果。}
 - id: world-interaction.npc-contact
   kind: capability
   name: NPC 接触与对话决策
@@ -28,7 +30,7 @@ nodes:
   - kind: symbol
     file: cli/beidou_pilot/dialogs.py
     value: advance
-    description: 推进普通对话页并保留需要调用方决定的停点。
+    description: 按实际页面推进，过渡空帧不视作关闭；保留需要调用方决定的停点。
 - id: world-interaction.commerce
   kind: capability
   name: 普通商店交易
@@ -191,6 +193,7 @@ nodes:
   aliases: [新人福利, 每日签到, 在线奖励, 快速转职, 超级传送, 帮助按钮]
   anchors:
   - {kind: file, value: cli/beidou_pilot/quick_rewards.py, description: 核实签到和分档在线奖励的页面、余额和物品变化。}
+  - {kind: file, value: cli/beidou_pilot/center_workflow.py, description: 开窗和单次翻页分别复用，不自动选择下一项。}
   - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: advance_job, description: 逐页核对转职选项和实际职业。}
   - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: claim_newbie, description: 比较新人福利的实际到账和领取状态。}
   - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: _Service.teleport, description: 选定目的地后只读核实换场和落点。}

@@ -3,15 +3,18 @@
 import time
 from typing import cast
 
-from . import cashshop, ui
+from . import cashshop, script_center
 from .backend import Backend
 from .bot_management import require_management
+from .center_workflow import page_operation
 from .control_lease import require_workflow_character
 from .engines.desktop import DesktopActions
 from .engines.inventory import InventoryItem
 from .errors import ClientError, JsonObject
+from .inventory_ui import InventoryWindow, open_inventory
 from .quick_rewards import _BOOK
 from .quick_service import _closed, _run, _Service, _text
+from .ui_workflow import Operation, Workflow
 
 # 中文 1.12 的金币和经验图标不投影文字。确认页显示单价、份数、总量，结果页只显示总量。
 _ITEMS = {
@@ -93,58 +96,21 @@ def _stock(service: _Service, count: int = 0) -> tuple[dict[int, int], int]:
     return totals, slot
 
 
-def _toggle_bag(service: _Service, ref: str | None = None) -> str:
-    backend = service.backend
-    service.check()
-    spec = ui.WINDOWS["inventory"]
-    bags = [w.get("instance_ref") for w in ui.read_ui(backend)["windows"] if w["vtables"][0] == spec.vtable]
-    if bags != ([ref] if ref else []):
-        raise ClientError("window_blocked", "背包不是本次打开的窗口，未切换。")
-    bindings = cast(list[JsonObject], backend.read("hotkeys")["bindings"])
-    if [(b["type"], b["id"]) for b in bindings if b["key"] == "i"] != [(4, 1)]:
-        raise ClientError("inventory_key_changed", "背包键位已改变。")
-    ui.focus_game(backend)
-    _check_remote(service)
-    backend.desktop([{"action": "hold", "keys": ["i"], "seconds": 0.08}, {"action": "wait", "seconds": 0.25}])
-    bags = [w.get("instance_ref") for w in ui.read_ui(backend)["windows"] if w["vtables"][0] == spec.vtable]
-    if ref and not bags:
-        return ref
-    if not ref and len(bags) == 1 and bags[0]:
-        return bags[0]
-    raise ClientError("inventory_toggle_unconfirmed", "未确认背包开关结果，不重复按键。")
+def _book_prompt(service: _Service, bag: InventoryWindow, slot: int) -> Operation[JsonObject]:
+    def observe() -> JsonObject:
+        page = service.backend.read("dialog")
+        if page.get("dialog_open") and page.get("npc_id") != script_center.SCRIPT_CENTER_NPC_ID:
+            raise ClientError("dialog_changed", "当前对话不属于指导书。")
+        return page
 
+    def open_book(page: JsonObject) -> None:
+        if not _closed(page):
+            raise ClientError("window_blocked", "有其他对话，未双击指导书。")
+        if _stock(service)[1] != slot:
+            raise ClientError("manual_moved", "指导书槽位已变。")
+        bag.double_click(2, slot)
 
-def _open_book(service: _Service, slot: int, ref: str) -> None:
-    backend = service.backend
-    win = ui.open_window(backend, "inventory")
-    if win.get("instance_ref") != ref:
-        raise ClientError("inventory_unavailable", "激活后背包已变化。")
-    ui.click_window(backend, win, 54, 34)
-    previous = 0
-    while True:
-        screen = ui.read_ui(backend)
-        win = screen["windows"][-1] if screen["windows"] else None
-        focus = screen["dialog"]["focused_window"]
-        if not win or win.get("instance_ref") != ref or not focus or focus["address"] != win["address"]:
-            raise ClientError("inventory_focus_changed", "当前背包失去焦点。")
-        view, rect = win["inventory"], win["root_rect"]
-        if not view or not rect or view["selected_type"] != 2 or view["expanded"] or view["first_slot"] <= previous:
-            raise ClientError("inventory_layout_unverified", "未确认原版消耗栏与槽位。")
-        index = slot - view["first_slot"]
-        if 0 <= index < 24:
-            break
-        if index < 0:
-            raise ClientError("manual_not_visible", "指导书不在当前页。")
-        previous = view["first_slot"]
-        ui.click_window(backend, win, 80, 90)
-        backend.read("desktop", "scroll", "down", "--ticks", "1")
-    _available(service)
-    if _stock(service)[1] != slot or backend.read("hotkeys").get("drag_object") is not None:
-        raise ClientError("manual_moved", "指导书槽位已变或鼠标正在拖动物品。")
-    # 两次窗口消息不等于桌面双击；243 类物品不得走普通喝药入口。
-    backend.desktop(
-        [{"action": "double-click", "x": rect["left"] + 24 + index % 4 * 36, "y": rect["top"] + 66 + index // 4 * 34}]
-    )
+    return page_operation("book_prompt", {"lines": []}, observe, open_book)
 
 
 def redeem(backend: Backend, count: int, request_id: str | None) -> JsonObject:
@@ -155,11 +121,20 @@ def redeem(backend: Backend, count: int, request_id: str | None) -> JsonObject:
         service.close(home)
         if mesos + 1000 * count > 2147483647 or cash + 10000 * count > 2147483647:
             raise ClientError("reward_overflow", "余额不足以完整接收奖励。")
-        ref = _toggle_bag(service)
+        flow = Workflow(service.result, lambda: _available(service))
+        opening = flow.ensure(open_inventory(backend), attempts=2, wait=0.5)
+        bag = opening.state
+        assert bag is not None
         owned = None
+        stage = "book_prompt"
         try:
-            _open_book(service, slot, ref)
-            page = service.wait_page({"lines": []})
+            flow.ensure(bag.activate(), attempts=2, wait=0.2)
+            tab = flow.ensure(bag.select_tab(2), attempts=2, wait=0.3)
+            visible = bag.reveal_slot(slot)
+            if not visible.reached(tab.state):
+                flow.once("inventory_scroll", bag.point_to_grid)
+                flow.ensure(visible, attempts=2, wait=0.2)
+            page = flow.ensure(_book_prompt(service, bag, slot), wait=4).state
             expected = (
                 f"传说只要能集齐1本北斗卫星指导书即可获得以下奖励：{_listing(1)}"
                 f"你当前最多可以兑换{before[_BOOK]}份奖励，你想兑换多少份奖励？目前单次兑换上限：100份"
@@ -175,17 +150,17 @@ def redeem(backend: Backend, count: int, request_id: str | None) -> JsonObject:
             ):
                 raise ClientError("manual_prompt_changed", "未确认指导书份数输入页。", {"lines": page.get("lines")})
             owned = page
-            _available(service)
+            stage = "book_quantity"
             # 默认选中可兑最大份数（最多三位）。输入是否生效只能由下一页的明细证明。
             actions: DesktopActions = [
                 {"action": "hold", "keys": [key], "seconds": 0.07}
                 for key in ("BackSpace", "BackSpace", "BackSpace", *str(count))
             ]
-            backend.desktop(actions)
+            flow.once(stage, lambda: backend.desktop(actions))
             _available(service)
-            service.click(page, button=1)
+            offer = service.turn_page(page, button=1, step="book_quantity")
             owned = None
-            offer = service.wait_page(page)
+            stage = "book_offer"
             text = f"即将兑换{count}份以下奖励：{_listing(count, offer=True)}是否使用北斗卫星指导书×{count}本进行兑换？"
             if offer.get("dialog_type") != 1 or offer.get("choices") != [] or not _text(offer).startswith("即将兑换"):
                 raise ClientError("manual_offer_changed", "未确认指导书兑换页。")
@@ -195,8 +170,10 @@ def redeem(backend: Backend, count: int, request_id: str | None) -> JsonObject:
             if _stock(service, count) != (before, slot) or service.mesos() != mesos:
                 raise ClientError("manual_stock_changed", "确认前库存或金币已变化。")
             _available(service)
-            receipt = service.submit_reward(offer)
+            stage = "book_confirm"
+            receipt = service.turn_page(offer, button=6, commit=True, step="book_confirm")
             owned = None
+            stage = "book_receipt"
             _check_remote(service)
             if receipt["dialog_type"] != 0 or receipt["choices"]:
                 raise ClientError("manual_receipt_changed", "未确认兑换结果页。")
@@ -208,20 +185,31 @@ def redeem(backend: Backend, count: int, request_id: str | None) -> JsonObject:
             if _text(receipt) != _listing(count):
                 raise ClientError("manual_receipt_changed", "兑换结果清单不符。", {"lines": receipt["lines"]})
             service.close(receipt)
-        except ClientError:
+        except ClientError as error:
+            flow.record_failure(stage, 0, error)
             # 通用窗口恢复不处理输入页和付款页。只在明确尚未提交时结束同一张已核实的页。
             if owned and not service.sent:
-                _check_remote(service)
-                service.close(owned, verified=True)
+                try:
+                    _check_remote(service)
+                    service.close(owned, verified=True)
+                except ClientError as cleanup:
+                    service.result["close_error"] = cleanup.code
             raise
         finally:
-            if _closed(backend.read("dialog")) and any(
-                w.get("instance_ref") == ref for w in ui.read_ui(backend)["windows"]
-            ):
-                _toggle_bag(service, ref)
+            if opening.attempts:
+                # 即使兑换授权已撤销，仍可在原角色、无远控时收起自己开的窗口。
+                def can_close() -> None:
+                    service.check()
+                    _check_remote(service)
+
+                try:
+                    if _closed(backend.read("dialog")):
+                        Workflow({}, can_close).ensure(bag.close(), attempts=2, wait=0.5)
+                except ClientError as cleanup:
+                    service.result["bag_close_error"] = cleanup.code
         time.sleep(0.6)  # 原版对话冷却，结束以后再开首页核实点券。
         home, new_mesos, new_cash = service.center()
-        service.close(home)
+        service.close(home, verified=True)
         after, _ = _stock(service)
         delta = {str(item): after[item] - n for item, n in before.items()}
         service.result.update(count=count, items=delta, mesos=new_mesos - mesos, credit=new_cash - cash)
@@ -264,14 +252,20 @@ def expand(backend: Backend, capacity: int, request_id: str | None) -> JsonObjec
         finally:
             _check_remote(service)
             cashshop.close_shop(backend, before_exit=lambda page: guard(page, "exit"))
-        state = service.check(arrival=True)
-        if (
-            not state["ready"]
-            or state["map_id"] != service.source["map_id"]
-            or not state["character"]
-            or cashshop._capacity(backend, 2) != capacity + 8
-        ):
-            raise ClientError("capacity_unconfirmed", "退店后未确认原地图和消耗栏增加 8 格。")
+
+        def returned_capacity() -> int | None:
+            state = service.check(arrival=True)
+            if not state["ready"] or state["map_id"] != service.source["map_id"] or not state["character"]:
+                return None
+            return cashshop._capacity(backend, 2)
+
+        service.flow.wait_for(
+            "expand_capacity",
+            returned_capacity,
+            lambda current: current == capacity + 8,
+            wait=2,
+            failure=("capacity_unconfirmed", "退店后未确认原地图和消耗栏增加 8 格。"),
+        )
         service.result.update(capacity_before=capacity, capacity_after=capacity + 8, price=report["price"])
         return "claimed"
 

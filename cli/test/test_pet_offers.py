@@ -120,6 +120,50 @@ class PetOffers(unittest.TestCase):
         self.assertEqual(set(result["offers"]), {"1802014"})
         self.assertEqual(set(result["ambiguous_offers"]), {"60000104", "60000003"})
 
+    def test_first_page_already_selected_needs_no_input(self):
+        browser = pet_offers._Browser(self.backend)
+        self.open_shop(self.backend)
+        self.category, self.sub = 6, 1
+        self.assertEqual(cashshop._page(next(browser.pages(1))), 0)
+        self.click.assert_not_called()
+        self.key.assert_not_called()
+        self.close.assert_not_called()
+
+    def test_late_page_after_lost_key_receipt_does_not_skip_an_offer(self):
+        pending = False
+
+        def send(backend, key):
+            nonlocal pending
+            pending = True
+            raise ClientError("win32_input_not_confirmed", "未收到翻页回执")
+
+        def observe(backend):
+            nonlocal pending
+            page = self.observe(backend)
+            if pending:
+                pending = False
+                self.page = 1 - self.page
+            return page
+
+        self.key.side_effect = send
+        with patch.object(cashshop, "_observe", side_effect=observe), patch.object(pet_offers.time, "sleep"):
+            result = pet_offers.scan(self.backend)
+        self.assertEqual(set(result["offers"]), {"5000066", "5000003", "1812000", "1802014"})
+        self.assertEqual(self.key.call_count, 4)
+
+    def test_tab_timeout_not_hidden_by_exit_error(self):
+        self.click.side_effect = None
+        self.close.side_effect = ClientError("cashshop_close_blocked", "离店失败")
+        with patch.object(pet_offers.time, "monotonic", side_effect=range(100)), patch.object(pet_offers.time, "sleep"):
+            result = pet_offers.scan(self.backend)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertEqual(
+            result["workflow"], {"step": "cashshop_category", "attempts": 1, "reason": "cashshop_not_confirmed"}
+        )
+        self.assertEqual(result["cleanup_error"], "cashshop_close_blocked")
+        self.click.assert_called_once()
+        self.key.assert_not_called()
+
     def test_repeated_sn_never_quoted(self):
         self.pages[0, 0]["sn_candidate"] = 60000003
         result = pet_offers.scan(self.backend)

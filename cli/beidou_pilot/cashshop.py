@@ -1,6 +1,6 @@
 """现金商城观察、原生进出与已校验的点击购买事务。"""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 import hashlib
 import os
 import subprocess
@@ -14,6 +14,7 @@ from .errors import JsonValue
 from .img_resources import ImgDirectory
 from .observations import NativeObserver, project_geometry
 from .resources import load_resources
+from .ui_workflow import Operation, Outcome, Workflow
 
 # 背包扩容商品：服务端 Etc.wz/Commodity.img 的 SN、ItemId、售价，以及目标背包栏位。
 EXPANSIONS: dict[str, tuple[int, int, int, int]] = {
@@ -183,46 +184,64 @@ _TRANSIENT_OBSERVATION_ERRORS = {
 }
 
 
+_NOT_CONFIRMED = ("cashshop_not_confirmed", "现金商城页面未出现预期变化，未自动重放。")
+
+
+def _sample(backend: Backend, dialog_guard: PurchaseGuard | None = None) -> JsonObject | None:
+    try:
+        page = _observe(backend)
+    except ClientError as error:
+        if error.code not in _TRANSIENT_OBSERVATION_ERRORS:
+            raise
+        return None
+    if dialog_guard:
+        dialog_guard(page, "dialog")
+    return page
+
+
 def _observe_retry(backend: Backend, *, timeout: float = 5.0) -> JsonObject:
-    until = time.monotonic() + timeout
-    while True:
-        try:
-            return _observe(backend)
-        except ClientError as error:
-            if error.code not in _TRANSIENT_OBSERVATION_ERRORS or time.monotonic() >= until:
-                raise
-            time.sleep(0.05)
+    state = Workflow({}, lambda: None).wait_for(
+        "cashshop_read",
+        lambda: _sample(backend),
+        lambda page: page is not None,
+        wait=timeout,
+        failure=("native_observation_timeout", "未能读取现金商城。"),
+    )
+    assert state is not None
+    return state
 
 
-def _wait(backend: Backend, predicate, *, timeout: float, interval: float = 0.05) -> JsonObject:
-    until = time.monotonic() + timeout
-    last_error: ClientError | None = None
-    while True:
-        try:
-            state = _observe(backend)
-        except ClientError as error:
-            if error.code not in _TRANSIENT_OBSERVATION_ERRORS:
-                raise
-            state = None
-            last_error = error
-        if state is not None and predicate(state):
-            return state
-        if time.monotonic() >= until:
-            if last_error is not None and state is None:
-                raise last_error
-            raise ClientError("cashshop_not_confirmed", "现金商城页面未出现预期变化，未自动重放。", {"cashshop": state})
-        time.sleep(interval)
+def _shop_operation(
+    backend: Backend,
+    name: str,
+    reached: Callable[[JsonObject], bool],
+    perform: Callable[[JsonObject], None],
+    *,
+    failure: tuple[str, str] = _NOT_CONFIRMED,
+    guard: PurchaseGuard | None = None,
+) -> Operation[JsonObject | None]:
+    """通道繁忙时交给工作流继续等，不在缺少观察时投递。"""
+
+    def act(page: JsonObject | None) -> None:
+        if page is None:
+            raise ClientError("native_observation_unavailable", "未读取到商城页面，未操作。")
+        perform(page)
+
+    return Operation(
+        name, lambda: _sample(backend, guard), lambda page: page is not None and reached(page), act, failure
+    )
 
 
 def _open_if_needed(backend: Backend, *, timeout: float) -> tuple[JsonObject, bool]:
-    state = _observe_retry(backend)
-    if _count(state, "grid_count") == 1:
-        return state, False
-    if _count(state, "modal_count") != 0 or _count(state, "notice_count") != 0:
-        raise ClientError("cashshop_blocked", "现金商城有未处理的确认窗或提示窗。", {"cashshop": state})
-    _bridge(backend).cashshop_open()
-    state = _wait(backend, lambda current: _count(current, "grid_count") == 1, timeout=timeout)
-    return state, True
+    def enter(state: JsonObject) -> None:
+        if _count(state, "modal_count") != 0 or _count(state, "notice_count") != 0:
+            raise ClientError("cashshop_blocked", "现金商城有未处理的确认窗或提示窗。", {"cashshop": state})
+        _bridge(backend).cashshop_open()
+
+    opening = _shop_operation(backend, "cashshop_open", lambda page: _count(page, "grid_count") == 1, enter)
+    outcome = Workflow({}, lambda: None).ensure(opening, wait=timeout, initial=Outcome(_observe_retry(backend), 0))
+    assert outcome.state is not None
+    return outcome.state, bool(outcome.attempts)
 
 
 def _require_clean(state: JsonObject) -> JsonObject:
@@ -234,55 +253,80 @@ def _require_clean(state: JsonObject) -> JsonObject:
     return _window(state, "grid")
 
 
-def _select_category(backend: Backend, category: int, *, timeout: float = 20.0) -> JsonObject:
-    state = _observe(backend)
-    if _category(state) == category:
-        return state
-    left, top = _origin(state, "tabs")
-    order = [category] + [index for index in range(len(CATEGORY_TAB_OFFSETS)) if index != category]
-    for index in order:
-        observed = _category(state)
-        if observed is not None and observed == category:
-            return state
-        if 0 <= index < len(CATEGORY_TAB_OFFSETS):
-            _click(backend, left + CATEGORY_TAB_OFFSETS[index], top + CATEGORY_TAB_ROW_OFFSET)
-        until = time.monotonic() + min(timeout, 1.5)
-        while time.monotonic() < until:
-            time.sleep(0.05)
-            state = _observe(backend)
-            if _category(state) == category:
-                return state
-    raise ClientError(
-        "cashshop_category_not_selected", "未能在现金商城选中目标分类页签。", {"category": category, "cashshop": state}
+def _tab_operation(
+    backend: Backend,
+    *,
+    category: int,
+    subcategory: int | None = None,
+    offset: int,
+    before_click: Callable[[JsonObject], None] | None = None,
+) -> Operation[JsonObject | None]:
+    def select(page: JsonObject) -> None:
+        left, top = _origin(page, "tabs")
+        if before_click:
+            before_click(page)
+        _click(
+            backend, left + offset, top + (CATEGORY_TAB_ROW_OFFSET if subcategory is None else SUBCATEGORY_ROW_OFFSET)
+        )
+
+    return _shop_operation(
+        backend,
+        "cashshop_category" if subcategory is None else "cashshop_subcategory",
+        lambda page: _category(page) == category and (subcategory is None or _subcategory(page) == subcategory),
+        select,
     )
 
 
+def _page_operation(
+    backend: Backend,
+    page: int,
+    *,
+    before_key: Callable[[JsonObject], None] | None = None,
+) -> Operation[JsonObject | None]:
+    def advance(state: JsonObject) -> None:
+        if _page(state) is None:
+            raise ClientError("cashshop_page_unavailable", "现金商城页码观察不可用。", {"cashshop": state})
+        if before_key:
+            before_key(state)
+        win32_input.cashshop_key(backend, VK_PAGE_DOWN)
+
+    return _shop_operation(backend, "cashshop_page", lambda state: _page(state) not in (None, page), advance)
+
+
+def _scan_tabs(
+    backend: Backend, category: int, subcategory: int | None, offsets: Iterable[int], wait: float
+) -> JsonObject:
+    details: JsonObject = {}
+    for offset in offsets:
+        node = _tab_operation(backend, category=category, subcategory=subcategory, offset=offset)
+        try:
+            page = Workflow({}, lambda: None).ensure(node, wait=wait).state
+            assert page is not None
+            return page
+        except ClientError as error:
+            if error.code != "cashshop_not_confirmed":
+                raise
+            details = error.details
+    details.update(category=category, cashshop=_observe(backend))
+    if subcategory is None:
+        raise ClientError("cashshop_category_not_selected", "未能在现金商城选中目标分类页签。", details)
+    details["subcategory"] = subcategory
+    raise ClientError("cashshop_subcategory_not_selected", "未能在现金商城选中目标子分类。", details)
+
+
+def _select_category(backend: Backend, category: int, *, timeout: float = 20.0) -> JsonObject:
+    target = CATEGORY_TAB_OFFSETS[category]
+    offsets = [target, *(offset for offset in CATEGORY_TAB_OFFSETS if offset != target)]
+    return _scan_tabs(backend, category, None, offsets, min(timeout, 1.5))
+
+
 def _select_subcategory(backend: Backend, category: int, subcategory: int, *, timeout: float = 20.0) -> JsonObject:
-    state = _observe(backend)
-    if _subcategory(state) == subcategory:
-        return state
-    left, top = _origin(state, "tabs")
     candidates: list[int] = []
     calibrated = SUBCATEGORY_CENTERS.get(category)
     if calibrated is not None and subcategory < len(calibrated):
         candidates.append(calibrated[subcategory])
     candidates.extend(offset for offset in range(4, 500, 6) if offset not in candidates)
-    for offset in candidates:
-        observed = _subcategory(state)
-        if observed is not None and observed == subcategory:
-            return state
-        _click(backend, left + offset, top + SUBCATEGORY_ROW_OFFSET)
-        until = time.monotonic() + min(timeout, 1.0)
-        while time.monotonic() < until:
-            time.sleep(0.05)
-            state = _observe(backend)
-            if _subcategory(state) == subcategory:
-                return state
-    raise ClientError(
-        "cashshop_subcategory_not_selected",
-        "未能在现金商城选中目标子分类。",
-        {"category": category, "subcategory": subcategory, "cashshop": state},
-    )
+    return _scan_tabs(backend, category, subcategory, candidates, min(timeout, 1.0))
 
 
 def _matching_item(state: JsonObject, sn: int, item_id: int | None) -> JsonObject | None:
@@ -310,9 +354,19 @@ def _find_item(backend: Backend, sn: int, item_id: int | None) -> tuple[JsonObje
         raise ClientError("cashshop_page_unavailable", "现金商城页码观察不可用。", {"cashshop": state})
     # 商品页支持 Page_Down 翻页并循环；回到起始页即表示已覆盖全部页。
     visited = {start}
+    page = start
+    flow = Workflow({}, lambda: None)
     for _ in range(PAGE_MAX_STEPS):
-        win32_input.cashshop_key(backend, VK_PAGE_DOWN)
-        state = _wait(backend, lambda current: _page(current) is not None, timeout=2.0)
+        try:
+            state = flow.ensure(_page_operation(backend, page), wait=2.0, initial=Outcome(state, 0)).state
+        except ClientError as error:
+            if error.code != "cashshop_not_confirmed":
+                raise
+            # 只有一页时 PageDown 不改变页码，仍按当前分类找不到商品处理。
+            state = _observe(backend)
+            if _page(state) is None:
+                raise
+        assert state is not None
         item = _matching_item(state, sn, item_id)
         if item is not None:
             return state, item
@@ -334,90 +388,161 @@ def _pet_only_warning(notice: JsonObject) -> bool:
     # 原版指针在边框上，不读窗口之外的区域；任何其他文本仍按重复购买提示拒绝。
     window = _window_of(notice, "window")
     rect = window.get("root_rect")
-    if (window.get("vtables") != ["0xb3bb24", "0xb3bad8", "0xb3bad4"] or window.get("width") != 506
-        or window.get("height") != 116 or not isinstance(rect, dict)
-        or type(rect.get("left")) is not int or type(rect.get("top")) is not int
-        or rect["left"] < 0 or rect["top"] < 0):
+    if (
+        window.get("vtables") != ["0xb3bb24", "0xb3bad8", "0xb3bad4"]
+        or window.get("width") != 506
+        or window.get("height") != 116
+        or not isinstance(rect, dict)
+        or type(rect.get("left")) is not int
+        or type(rect.get("top")) is not int
+        or rect["left"] < 0
+        or rect["top"] < 0
+    ):
         return False
-    crop = f"188x34+{rect['left']+38}+{rect['top']+26}"
+    crop = f"188x34+{rect['left'] + 38}+{rect['top'] + 26}"
     try:
-        content = subprocess.run(["import","-silent","-window","root","-crop",crop,"-depth","8","rgb:-"],
-            env=dict(os.environ,DISPLAY=":97"),check=True,capture_output=True,timeout=2).stdout
+        content = subprocess.run(
+            ["import", "-silent", "-window", "root", "-crop", crop, "-depth", "8", "rgb:-"],
+            env=dict(os.environ, DISPLAY=":97"),
+            check=True,
+            capture_output=True,
+            timeout=2,
+        ).stdout
     except (OSError, subprocess.SubprocessError):
         return False
     return hashlib.sha256(content).hexdigest() == "e765695967467bcdfde78a07ce6c4baa7bdf38a49e63f9f379f931919c36a192"
 
 
-def _wait_modal(backend: Backend, sn: int, item_id: int | None, price: int, *,
-                timeout: float, guard: PurchaseGuard | None = None) -> tuple[JsonObject, JsonObject]:
-    until = time.monotonic() + timeout
+_NO_DIALOG = ("cashshop_modal_not_confirmed", "购买按钮点击后确认窗未出现，未继续确认。")
+
+
+def _has_dialog(state: JsonObject) -> bool:
+    return _count(state, "modal_count") == 1 or _count(state, "notice_count") == 1
+
+
+def _notice_operation(
+    backend: Backend, control: int, *, failure: tuple[str, str] = _NOT_CONFIRMED
+) -> Operation[JsonObject | None]:
+    return _shop_operation(
+        backend,
+        "cashshop_notice",
+        lambda page: _count(page, "notice_count") == 0,
+        lambda page: _click_notice_control(backend, _window(page, "notice"), control),
+        failure=failure,
+    )
+
+
+def _cancel_operation(backend: Backend) -> Operation[JsonObject | None]:
+    return _shop_operation(
+        backend,
+        "cashshop_cancel",
+        lambda page: _count(page, "modal_count") == 0,
+        lambda page: _click_notice_control(backend, _window(page, "modal"), 2),
+    )
+
+
+def _wait_modal(
+    backend: Backend,
+    flow: Workflow,
+    state: JsonObject,
+    sn: int,
+    item_id: int,
+    price: int,
+    *,
+    guard: PurchaseGuard | None,
+    deadline: float,
+) -> tuple[JsonObject, JsonObject]:
+    """先处理购买按钮引出的提示，再核验标准付款窗；本流程不点付款。"""
     warned = False
-    while True:
-        state = _observe_retry(backend)
+    while _count(state, "modal_count") != 1:
+        notice = _window(state, "notice")
+        controls = _notice_controls(_window_of(notice, "window"))
+        if controls == {1}:
+            flow.ensure(_notice_operation(backend, 1), initial=Outcome(state, 0), wait=2)
+            raise ClientError(
+                "cashshop_purchase_rejected",
+                "购买按钮点击后出现服务器提示，未进入确认窗，未购买。",
+                {"sn": sn, "item_id": item_id},
+            )
+        if not {6, 7} <= controls:
+            raise ClientError(
+                "cashshop_modal_not_confirmed",
+                "购买按钮点击后出现未识别的提示窗，未继续确认。",
+                {"sn": sn, "item_id": item_id, "notice": notice},
+            )
+        # 普通购买允许确认已有道具；托管购买只允许已核实的宠物配饰说明。
+        accept = guard is None
+        if guard and not warned and controls == {6, 7} and item_id // 10000 == 180:
+            # 窗口登记可能早于首帧正文。等到超时仍无法识别时走拒绝分支。
+            try:
+                accept = flow.wait_for(
+                    "cashshop_warning",
+                    lambda: _pet_only_warning(notice),
+                    bool,
+                    wait=1.5,
+                    interval=0.1,
+                    failure=("cashshop_duplicate", "未确认配饰提示。"),
+                )
+            except ClientError as error:
+                if error.code != "cashshop_duplicate":
+                    raise
+            state = _observe_retry(backend)
+            guard(state, "buy")
+            if state.get("notice") != notice or _count(state, "modal_count"):
+                raise ClientError("cashshop_notice_changed", "配饰提示已变化，不继续操作。")
+            accept = accept and _pet_only_warning(notice)
+        if not accept:
+            if controls == {6, 7}:
+                flow.ensure(_notice_operation(backend, 7), initial=Outcome(state, 0), wait=2)
+            raise ClientError("cashshop_duplicate", "出现重复购买提示，未确认购买。")
+        warned = True
+        page = flow.ensure(_notice_operation(backend, 6), initial=Outcome(state, 0), wait=2).state
+        assert page is not None
         if guard:
-            guard(state, "dialog")
-        if _count(state, "modal_count") == 1:
-            modal = _window(state, "modal")
-            items = modal.get("items")
-            if (isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict)
-                    and items[0].get("sn_candidate") == sn
-                    and (item_id is None or items[0].get("item_id_candidate") == item_id)
-                    and items[0].get("price_candidate") == price
-                    and items[0].get("secure_value_checksum_valid") is True):
-                return state, modal
-            _cancel_modal(backend, modal)
-            raise ClientError("cashshop_modal_mismatch", "购买确认窗商品与目标不一致，已取消，未确认购买。",
-                              {"sn": sn, "item_id": item_id, "price": price, "modal": modal})
-        if _count(state, "notice_count") == 1:
-            notice = _window(state, "notice")
-            controls = _notice_controls(_window_of(notice, "window"))
-            if {6, 7} <= controls:
-                if guard:
-                    if not warned and controls == {6, 7} and item_id and item_id // 10000 == 180:
-                        # 窗口已登记的首帧还没画出正文。只等本次窗口，不重放商品按钮。
-                        deadline = time.monotonic() + 1.5
-                        matched = _pet_only_warning(notice)
-                        while not matched and time.monotonic() < deadline:
-                            time.sleep(0.1)
-                            matched = _pet_only_warning(notice)
-                        fresh = _observe_retry(backend)
-                        guard(fresh, "buy")
-                        if fresh.get("notice") != notice or _count(fresh,"modal_count"):
-                            raise ClientError("cashshop_notice_changed", "配饰提示已变化，不继续操作。")
-                        if matched and _pet_only_warning(notice):
-                            warned = True
-                            _click_notice_control(backend, notice, 6)
-                            _wait(backend, lambda page: _count(page,"notice_count")==0, timeout=2)
-                            continue
-                    if controls == {6, 7}:
-                        _click_notice_control(backend, notice, 7)
-                        _wait(backend, lambda page: _count(page, "notice_count") == 0, timeout=2.0)
-                    raise ClientError("cashshop_duplicate", "出现重复购买提示，未确认购买。")
-                # “该道具已存在。真要买道具吗？”重复购买确认窗：确定后进入标准购买确认。
-                _click_notice_control(backend, notice, 6)
-                time.sleep(0.3)
-            elif controls == {1}:
-                # 单按钮信息提示窗（服务器拒绝或普通提示）：关闭后按成交未确认处理。
-                _click_notice_control(backend, notice, 1)
-                raise ClientError("cashshop_purchase_rejected", "购买按钮点击后出现服务器提示，未进入确认窗，未购买。",
-                                  {"sn": sn, "item_id": item_id})
-            else:
-                raise ClientError("cashshop_modal_not_confirmed", "购买按钮点击后出现未识别的提示窗，未继续确认。",
-                                  {"sn": sn, "item_id": item_id, "notice": notice})
-            state = None
-        if time.monotonic() >= until:
-            raise ClientError("cashshop_modal_not_confirmed", "购买按钮点击后确认窗未出现，未继续确认。",
-                              {"sn": sn, "item_id": item_id})
-        if state is not None and _count(state, "modal_count") == 0 and _count(state, "notice_count") == 0:
-            time.sleep(0.1)
+            guard(page, "dialog")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 and _count(page, "modal_count") != 1:
+            raise ClientError(*_NO_DIALOG, {"sn": sn, "item_id": item_id})
+        if not _has_dialog(page):
+            page = flow.wait_for(
+                "cashshop_modal",
+                lambda: _sample(backend, guard),
+                lambda p: p is not None and _has_dialog(p),
+                wait=remaining,
+                failure=_NO_DIALOG,
+            )
+            assert page is not None
+        state = page
+
+    modal = _window(state, "modal")
+    items = modal.get("items")
+    if (
+        isinstance(items, list)
+        and len(items) == 1
+        and isinstance(items[0], dict)
+        and items[0].get("sn_candidate") == sn
+        and items[0].get("item_id_candidate") == item_id
+        and items[0].get("price_candidate") == price
+        and items[0].get("secure_value_checksum_valid") is True
+    ):
+        return state, modal
+    flow.ensure(_cancel_operation(backend), initial=Outcome(state, 0), wait=2)
+    raise ClientError(
+        "cashshop_modal_mismatch",
+        "购买确认窗商品与目标不一致，已取消，未确认购买。",
+        {"sn": sn, "item_id": item_id, "price": price, "modal": modal},
+    )
 
 
 def _notice_controls(window: JsonObject) -> set[int]:
     buttons = window.get("buttons")
     if not isinstance(buttons, list):
         return set()
-    return {cast(int, button["control_id"]) for button in buttons
-            if isinstance(button, dict) and type(button.get("control_id")) is int}
+    return {
+        cast(int, button["control_id"])
+        for button in buttons
+        if isinstance(button, dict) and type(button.get("control_id")) is int
+    }
 
 
 def _click_notice_control(backend: Backend, notice: JsonObject, control_id: int) -> None:
@@ -427,77 +552,30 @@ def _click_notice_control(backend: Backend, notice: JsonObject, control_id: int)
     _click(backend, cast(int, rect["left"]) + x, cast(int, rect["top"]) + y)
 
 
-def _cancel_modal(backend: Backend, modal: JsonObject) -> None:
-    window = _window_of(modal, "window")
-    rect = _rect(window)
-    x, y = _button_center(window, 2)
-    _click(backend, cast(int, rect["left"]) + x, cast(int, rect["top"]) + y)
-
-
-def _dismiss_notice(backend: Backend, *, timeout: float = 5.0, wait: float = 0.0,
-                    guard: PurchaseGuard | None = None) -> bool:
-    """关闭服务器提示窗；wait 为等待提示窗出现的宽限时间。"""
-    until_appear = time.monotonic() + wait
-    while True:
-        try:
-            state = _observe(backend)
-        except ClientError as error:
-            if error.code not in _TRANSIENT_OBSERVATION_ERRORS:
-                raise
-            if time.monotonic() >= until_appear:
-                return True
-            time.sleep(0.05)
-            continue
-        if _count(state, "notice_count") == 1:
-            break
-        if time.monotonic() >= until_appear:
-            return True
-        time.sleep(0.05)
-    notice = _window(state, "notice")
-    window = _window_of(notice, "window")
+def _dismiss_notice(
+    backend: Backend, *, timeout: float = 5.0, wait: float = 0.0, guard: PurchaseGuard | None = None
+) -> None:
+    """成交后提示可缺席；如有提示，只点一次并检查消失。"""
+    flow = Workflow({}, lambda: None)
+    try:
+        state = flow.wait_for(
+            "cashshop_notice_arrival",
+            lambda: _sample(backend),
+            lambda page: page is not None and _count(page, "notice_count") == 1,
+            wait=wait,
+            failure=("cashshop_no_notice", "未出现商城提示。"),
+        )
+    except ClientError as error:
+        if error.code == "cashshop_no_notice":
+            return
+        raise
+    assert state is not None
+    failure = ("cashshop_notice_not_dismissed", "商城提示窗未关闭，未继续退出商城。")
     if guard:
         guard(state, "paid")
-        if _notice_controls(window) != {1}:
-            return False
-    rect = _rect(window)
-    x, y = _button_center(window, 1)
-    _click(backend, cast(int, rect["left"]) + x, cast(int, rect["top"]) + y)
-    until = time.monotonic() + timeout
-    while time.monotonic() < until:
-        time.sleep(0.05)
-        try:
-            if _count(_observe(backend), "notice_count") == 0:
-                return True
-        except ClientError as error:
-            if error.code not in _TRANSIENT_OBSERVATION_ERRORS:
-                raise
-    return False
-
-
-def _settle_purchase(backend: Backend, *, credit_before: int, timeout: float = 12.0,
-                     dismiss_timeout: bool = True) -> tuple[JsonObject, int]:
-    """等待点券余额变化；这是与服务器回包对应的成交证据，不把确认点击本身当成交。"""
-    until = time.monotonic() + timeout
-    while True:
-        try:
-            state = _observe(backend)
-        except ClientError as error:
-            if error.code not in _TRANSIENT_OBSERVATION_ERRORS:
-                raise
-            state = None
-        if state is not None:
-            credit, _, _ = _balances(state)
-            if credit != credit_before:
-                return state, credit
-        if time.monotonic() >= until:
-            if dismiss_timeout:
-                _dismiss_notice(backend, timeout=2.0, wait=1.0)
-            raise ClientError(
-                "cashshop_purchase_not_confirmed",
-                "确认点击后点券余额未变化，成交未确认，未自动重试。",
-                {"credit_before": credit_before},
-            )
-        time.sleep(0.1)
+        if _notice_controls(_window_of(_window(state, "notice"), "window")) != {1}:
+            raise ClientError(*failure)
+    flow.ensure(_notice_operation(backend, 1, failure=failure), initial=Outcome(state, 0), wait=timeout)
 
 
 def _exit_button(backend: Backend, state: JsonObject) -> tuple[int, int]:
@@ -523,43 +601,51 @@ def open_shop(backend: Backend, *, timeout: float = 20.0) -> JsonObject:
     return {"opened": True, "already_open": not opened, "cashshop": state}
 
 
-def close_shop(backend: Backend, *, timeout: float = 20.0,
-               before_exit: Callable[[JsonObject], None] | None = None) -> JsonObject:
+def close_shop(
+    backend: Backend, *, timeout: float = 20.0, before_exit: Callable[[JsonObject], None] | None = None
+) -> JsonObject:
     """点击商城 EXIT（Return to Game）并确认回到游戏场景。"""
-    state = _observe_retry(backend)
-    if _count(state, "grid_count") == 0:
-        return {"closed": True, "already_closed": True, "cashshop": state}
-    if _count(state, "modal_count") != 0 or _count(state, "notice_count") != 0:
-        raise ClientError(
-            "cashshop_close_blocked", "现金商城有未处理的确认窗或提示窗，未点击 EXIT。", {"cashshop": state}
-        )
-    x, y = _exit_button(backend, state)
-    if before_exit:
-        before_exit(state)
-    _click(backend, x, y)
-    _wait(backend, lambda current: _count(current, "grid_count") == 0, timeout=timeout)
-    bridge = _bridge(backend)
-    until = time.monotonic() + timeout
-    while True:
-        try:
-            snapshot = bridge.snapshot()
-        except ClientError as error:
-            if error.code not in {"stale_bridge_state", "bridge_unavailable"} or time.monotonic() >= until:
-                raise
-            time.sleep(0.1)
-            continue
-        if snapshot.get("ready") is True:
-            return {
-                "closed": True,
-                "already_closed": False,
-                "cashshop": _observe(backend),
-                "character": snapshot.get("character"),
-            }
-        if time.monotonic() >= until:
+
+    def leave(state: JsonObject) -> None:
+        if _count(state, "modal_count") != 0 or _count(state, "notice_count") != 0:
             raise ClientError(
-                "cashshop_exit_not_confirmed", "EXIT 点击后未确认角色回到游戏场景，未自动重放。", {"bridge": snapshot}
+                "cashshop_close_blocked", "现金商城有未处理的确认窗或提示窗，未点击 EXIT。", {"cashshop": state}
             )
-        time.sleep(0.1)
+        x, y = _exit_button(backend, state)
+        if before_exit:
+            before_exit(state)
+        _click(backend, x, y)
+
+    flow = Workflow({}, lambda: None)
+    exit_shop = _shop_operation(backend, "cashshop_exit", lambda page: _count(page, "grid_count") == 0, leave)
+    exit_result = flow.ensure(exit_shop, initial=Outcome(_observe_retry(backend), 0), wait=timeout)
+    if not exit_result.attempts:
+        return {"closed": True, "already_closed": True, "cashshop": exit_result.state}
+    bridge = _bridge(backend)
+
+    def scene() -> JsonObject | None:
+        try:
+            return cast(JsonObject, bridge.snapshot())
+        except ClientError as error:
+            if error.code not in {"stale_bridge_state", "bridge_unavailable"}:
+                raise
+            return None
+
+    snapshot = flow.wait_for(
+        "cashshop_return",
+        scene,
+        lambda current: current is not None and current.get("ready") is True,
+        wait=timeout,
+        interval=0.1,
+        failure=("cashshop_exit_not_confirmed", "EXIT 点击后未确认角色回到游戏场景，未自动重放。"),
+    )
+    assert snapshot is not None
+    return {
+        "closed": True,
+        "already_closed": False,
+        "cashshop": _observe(backend),
+        "character": snapshot.get("character"),
+    }
 
 
 def _derive_category(sn: int) -> tuple[int, int]:
@@ -687,14 +773,103 @@ def _dry_run(
     }
 
 
+def _buy_operation(backend: Backend, item: JsonObject, guard: PurchaseGuard | None) -> Operation[JsonObject | None]:
+    """只按当前已核价商品的购买按钮；提示选择和付款不属于该节点。"""
+
+    def click_buy(state: JsonObject) -> None:
+        slot = item.get("slot")
+        if type(slot) is not int or not 0 <= slot < 10:
+            raise ClientError("cashshop_layout_unavailable", "目标商品槽位无效，未点击购买。", {"item": item})
+        window = _window_of(_window(state, "grid"), "window")
+        buy_control = 2000 + slot * 3
+        buy_button = _button(window, buy_control)
+        if buy_button.get("enabled") is not True:
+            raise ClientError(
+                "cashshop_purchase_disabled",
+                "目标商品的购买按钮不可用，未购买。",
+                {"sn": item["sn_candidate"], "item_id": item["item_id_candidate"], "control_id": buy_control},
+            )
+        grid_left, grid_top = _origin(state, "grid")
+        x, y = _button_center(window, buy_control)
+        _click(backend, grid_left + x, grid_top + y)
+
+    return _shop_operation(backend, "cashshop_buy", _has_dialog, click_buy, failure=_NO_DIALOG, guard=guard)
+
+
+def _confirm_payment(
+    backend: Backend,
+    flow: Workflow,
+    state: JsonObject,
+    modal: JsonObject,
+    *,
+    credit_before: int,
+    guard: PurchaseGuard | None,
+    expansion: bool,
+) -> JsonObject:
+    """复核授权后只点一次。余额改变仅表示收到结果，实际成交由购买工作流判定。"""
+    modal_window = _window_of(modal, "window")
+    modal_rect = _rect(modal_window)
+    confirm_x, confirm_y = _button_center(modal_window, 1)
+    submitted = False
+
+    def confirm(_: JsonObject) -> None:
+        nonlocal submitted
+        submitted = True
+        _click(backend, cast(int, modal_rect["left"]) + confirm_x, cast(int, modal_rect["top"]) + confirm_y)
+
+    payment = _shop_operation(
+        backend,
+        "cashshop_payment",
+        lambda page: submitted and _balances(page)[0] != credit_before,
+        confirm,
+        failure=("cashshop_purchase_not_confirmed", "确认点击后点券余额未变化，成交未确认，未自动重试。"),
+    )
+    try:
+        checkout = Workflow(flow.result, lambda: guard(state, "confirm") if guard else None)
+        result_state = checkout.ensure(payment, initial=Outcome(state, 0), attempts=1, wait=12).state
+    except ClientError as error:
+        # 仅撤销未派发、仍是原窗口的扩格；付款结果不明时不再点确认窗。
+        try:
+            if (
+                not submitted
+                and expansion
+                and guard
+                and error.code in ("management_disabled", "management_unavailable", "capacity_changed")
+            ):
+                current = _observe_retry(backend)
+                guard(current, "dialog")
+                if (
+                    _count(current, "modal_count") == 1
+                    and _count(current, "notice_count") == 0
+                    and current.get("modal") == modal
+                ):
+                    flow.ensure(_cancel_operation(backend), initial=Outcome(current, 0), wait=2)
+            if error.code == "cashshop_purchase_not_confirmed":
+                error.details["credit_before"] = credit_before
+                if not guard:
+                    _dismiss_notice(backend, timeout=2, wait=1)
+        except ClientError as cleanup:
+            error.details["cleanup_error"] = cleanup.code
+        raise
+    assert result_state is not None
+    return result_state
+
+
 def _purchase(
-    backend: Backend, *, sn: int, item_id: int | None, capacity_type: int | None, keep_open: bool,
-    guard: PurchaseGuard | None = None, reserve: int = 0,
+    backend: Backend,
+    *,
+    sn: int,
+    item_id: int | None,
+    capacity_type: int | None,
+    keep_open: bool,
+    guard: PurchaseGuard | None = None,
+    reserve: int = 0,
 ) -> JsonObject:
     capacity_before = _capacity(backend, capacity_type) if capacity_type is not None else None
     if capacity_before is not None and capacity_before + EXPANSION_SLOTS > SLOT_LIMIT:
         raise ClientError(
-            "cashshop_capacity_limit", "再扩 8 格将超出背包容量上限，未购买。",
+            "cashshop_capacity_limit",
+            "再扩 8 格将超出背包容量上限，未购买。",
             {"inventory_type": capacity_type, "before": capacity_before, "limit": SLOT_LIMIT},
         )
     # 购宠由调用方定位原页，禁止重新扫描。扩容即使有托管检查也须自行定位商品。
@@ -729,52 +904,36 @@ def _purchase(
         expected = expansion_price(sn)
         if price != expected:
             raise ClientError(
-                "cashshop_price_mismatch", "扩容商品售价与静态资料不一致，未点击购买。",
+                "cashshop_price_mismatch",
+                "扩容商品售价与静态资料不一致，未点击购买。",
                 {"expected": expected, "observed": price},
             )
     credit_before, point_before, prepaid_before = _balances(state)
     if credit_before < price + reserve:
         raise ClientError(
-            "cashshop_insufficient_cash", "点券可用余额不足，未点击购买。",
+            "cashshop_insufficient_cash",
+            "点券可用余额不足，未点击购买。",
             {"price": price, "nx_credit": credit_before, "reserve": reserve},
         )
-    slot = item.get("slot")
-    if type(slot) is not int or not 0 <= slot < 10:
-        raise ClientError("cashshop_layout_unavailable", "目标商品槽位无效，未点击购买。", {"item": item})
-    window = _window_of(_window(state, "grid"), "window")
-    buy_control = 2000 + slot * 3
-    buy_button = _button(window, buy_control)
-    if buy_button.get("enabled") is not True:
-        raise ClientError(
-            "cashshop_purchase_disabled", "目标商品的购买按钮不可用，未购买。",
-            {"sn": sn, "item_id": item_id, "control_id": buy_control},
-        )
-    grid_left, grid_top = _origin(state, "grid")
-    x, y = _button_center(window, buy_control)
-    _click(backend, grid_left + x, grid_top + y)
-    state, modal = _wait_modal(backend, sn, item_id, price, timeout=8.0, guard=guard)
+    flow = Workflow({}, lambda: None)
+    buy_button_step = _buy_operation(backend, item, guard)
+    deadline = time.monotonic() + 8
+    dialog = flow.ensure(buy_button_step, initial=Outcome(state, 0), attempts=1, wait=8).state
+    assert dialog is not None
+    state, modal = _wait_modal(backend, flow, dialog, sn, item_id, price, guard=guard, deadline=deadline)
     if capacity_type is not None and _balances(state) != (credit_before, point_before, prepaid_before):
-        _cancel_modal(backend, modal)
+        flow.ensure(_cancel_operation(backend), initial=Outcome(state, 0), wait=2)
         raise ClientError("cashshop_balance_changed", "确认扩容前余额已变化，已取消，未付款。")
-    modal_window = _window_of(modal, "window")
-    modal_rect = _rect(modal_window)
-    confirm_x, confirm_y = _button_center(modal_window, 1)
-    if guard:
-        try:
-            guard(state, "confirm")
-        except ClientError as error:
-            # 扩格在确认前撤销授权或栏位改变时，不能把付款窗留给下一次操作。
-            if capacity_type is not None and error.code in ("management_disabled", "management_unavailable", "capacity_changed"):
-                current = _observe_retry(backend)
-                guard(current, "dialog")
-                if (_count(current, "modal_count") == 1 and _count(current, "notice_count") == 0
-                        and current.get("modal") == modal):
-                    _cancel_modal(backend, modal)
-                    _wait(backend, lambda page: _count(page, "modal_count") == 0, timeout=2)
-            raise
-    _click(backend, cast(int, modal_rect["left"]) + confirm_x, cast(int, modal_rect["top"]) + confirm_y)
-    result_state, credit_after = _settle_purchase(backend, credit_before=credit_before, dismiss_timeout=not guard)
-    _, point_after, prepaid_after = _balances(result_state)
+    result_state = _confirm_payment(
+        backend,
+        flow,
+        state,
+        modal,
+        credit_before=credit_before,
+        guard=guard,
+        expansion=capacity_type is not None,
+    )
+    credit_after, point_after, prepaid_after = _balances(result_state)
     if point_after != point_before or prepaid_after != prepaid_before:
         raise ClientError(
             "cashshop_payment_mismatch",
@@ -802,36 +961,39 @@ def _purchase(
         )
     if guard:
         guard(result_state, "paid")
-    notice_dismissed = _dismiss_notice(backend, wait=2.0, guard=guard)
-    if not notice_dismissed:
-        raise ClientError(
-            "cashshop_notice_not_dismissed",
-            "购买已成交，但商城提示窗未关闭，未继续退出商城。",
-            {"sn": sn, "item_id": item_id, "price": price},
-        )
-    closed = False
-    if not keep_open:
-        close_shop(backend)
-        closed = True
     report: JsonObject = {
         "status": "purchased",
         "sn": sn,
         "item_id": item_id,
         "price": price,
         "opened_by_cli": opened_by_cli,
-        "closed": closed,
+        "closed": False,
         "cash": {"before": credit_before, "after": credit_after},
         "capacity": None
         if capacity_before is None
         else {"inventory_type": capacity_type, "before": capacity_before, "after": capacity_after},
     }
-    if closed:
-        report["cashshop"] = _observe(backend)
+    try:
+        _dismiss_notice(backend, wait=2.0, guard=guard)
+        if not keep_open:
+            report["cashshop"] = close_shop(backend)["cashshop"]
+            report["closed"] = True
+    except ClientError as error:
+        # 提示或退出失败不能抹掉成交证据，也不能触发另一笔购买。
+        error.details["purchase"] = report
+        if error.code == "cashshop_notice_not_dismissed":
+            error.details.update(sn=sn, item_id=item_id, price=price)
+        raise
     return report
 
 
 def expand(
-    backend: Backend, item_type: str, *, dry_run: bool, keep_open: bool, reserve: int = 0,
+    backend: Backend,
+    item_type: str,
+    *,
+    dry_run: bool,
+    keep_open: bool,
+    reserve: int = 0,
     guard: PurchaseGuard | None = None,
 ) -> JsonObject:
     """购买一份扩容并保留 reserve 点券。guard 在 buy、dialog、confirm、paid 时复核。
@@ -867,21 +1029,31 @@ def buy(backend: Backend, *, sn: int | None, item: int | None, dry_run: bool, ke
         last_error: ClientError | None = None
         for candidate in candidates:
             try:
-                return _purchase(backend, sn=cast(int, candidate["sn"]), item_id=item, capacity_type=None,
-                                 keep_open=keep_open)
+                return _purchase(
+                    backend, sn=cast(int, candidate["sn"]), item_id=item, capacity_type=None, keep_open=keep_open
+                )
             except ClientError as error:
                 if error.code == "cashshop_purchase_disabled":
                     disabled = error
                     continue
-                if error.code not in {"cashshop_item_not_found", "cashshop_category_not_selected",
-                                      "cashshop_subcategory_not_selected"}:
+                if error.code not in {
+                    "cashshop_item_not_found",
+                    "cashshop_category_not_selected",
+                    "cashshop_subcategory_not_selected",
+                }:
                     raise
                 last_error = error
         if disabled is not None:
-            raise ClientError("cashshop_purchase_disabled", "候选 SN 的购买按钮都不可用，未购买。",
-                              {"item_id": item, "reason": disabled.details})
-        raise ClientError("cashshop_item_not_found", "候选 SN 都未能定位到在售商品，未购买。",
-                          {"item_id": item, "last_error": last_error.details if last_error else None})
+            raise ClientError(
+                "cashshop_purchase_disabled",
+                "候选 SN 的购买按钮都不可用，未购买。",
+                {"item_id": item, "reason": disabled.details},
+            )
+        raise ClientError(
+            "cashshop_item_not_found",
+            "候选 SN 都未能定位到在售商品，未购买。",
+            {"item_id": item, "last_error": last_error.details if last_error else None},
+        )
     if dry_run:
         return _dry_run(backend, sn=sn, item_id=None, capacity_type=None)
     return _purchase(backend, sn=sn, item_id=None, capacity_type=None, keep_open=keep_open)

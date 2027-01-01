@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from . import ui
+from . import ui, window_ui
 from .backend import Backend, ClientError, JsonObject
+from .engines.dialog import DialogRect
 from .engines.ui import InventoryView, UISnapshot, UIWindow
 from .ui_workflow import Operation
 
@@ -22,11 +23,13 @@ def _press_key(backend: Backend) -> None:
     backend.desktop([{"action": "hold", "keys": ["i"], "seconds": 0.08}])
 
 
-def open_inventory(backend: Backend) -> Operation["InventoryWindow | None"]:
+def open_inventory(backend: Backend, *, win32: bool = False) -> Operation["InventoryWindow | None"]:
     """只要求窗口存在。已打开时不切页、不改焦点。"""
 
+    native = window_ui.open_window(backend, "inventory") if win32 else None
+
     def read() -> InventoryWindow | None:
-        win = _window(ui.read_ui(backend))
+        win = native.observe() if native else _window(ui.read_ui(backend))
         if not win:
             return None
         if not win.get("instance_ref"):
@@ -37,8 +40,15 @@ def open_inventory(backend: Backend) -> Operation["InventoryWindow | None"]:
         "inventory_open",
         read,
         lambda win: win is not None,
-        lambda _: _press_key(backend),
+        lambda _: native.perform(None) if native else _press_key(backend),
         ("inventory_toggle_unconfirmed", "未确认已打开背包。"),
+    )
+
+
+def double_click_slot(backend: Backend, rect: DialogRect, index: int) -> None:
+    """对已由调用方定位的普通背包格投递一次真实桌面双击。"""
+    backend.desktop(
+        [{"action": "double-click", "x": rect["left"] + 24 + index % 4 * 36, "y": rect["top"] + 66 + index // 4 * 34}]
     )
 
 
@@ -107,20 +117,27 @@ class InventoryWindow:
             ("inventory_slot_not_visible", "背包未滚动到目标格。"),
         )
 
-    def _point(self, tab: int, slot: int) -> tuple[int, int]:
+    def _slot(self, tab: int, slot: int) -> tuple[UIWindow, DialogRect, int]:
         win, view = self._front()
         rect = win["root_rect"]
         index = slot - view["first_slot"]
         if not rect or view["selected_type"] != tab or not 0 <= index < 24:
             raise ClientError("inventory_slot_not_visible", "背包目标格不在当前页。")
+        return win, rect, index
+
+    def point(self, tab: int, slot: int) -> tuple[int, int]:
+        _, rect, index = self._slot(tab, slot)
         return rect["left"] + 24 + index % 4 * 36, rect["top"] + 66 + index // 4 * 34
 
-    def double_click(self, tab: int, slot: int) -> None:
+    def double_click(self, tab: int, slot: int, *, win32: bool = False) -> None:
         """只双击一次可见格，不切页、不滚动；效果由具体物品的工作流确认。"""
         if self.backend.read("hotkeys").get("drag_object") is not None:
             raise ClientError("inventory_changed", "鼠标正在拖动物品。")
-        x, y = self._point(tab, slot)
-        self.backend.desktop([{"action": "double-click", "x": x, "y": y}])
+        win, rect, index = self._slot(tab, slot)
+        if win32:
+            ui.click_window(self.backend, win, 24 + index % 4 * 36, 66 + index // 4 * 34, double=True)
+        else:
+            double_click_slot(self.backend, rect, index)
 
     def return_drag(self, tab: int, slot: int) -> Operation[bool]:
         """双击后原版仍拖着刚才的物品时，单击原槽放回。"""
@@ -134,7 +151,7 @@ class InventoryWindow:
             return False
 
         def put_back(_: bool) -> None:
-            x, y = self._point(tab, slot)
+            x, y = self.point(tab, slot)
             self.backend.desktop([{"action": "click", "x": x, "y": y}])
 
         return Operation("inventory_return", released, bool, put_back, ("inventory_dragged", "物品仍挂在鼠标上。"))

@@ -1,6 +1,5 @@
 """普通商店：在调用方持有控制锁时，逐槽确认一次充值。"""
 
-import time
 from typing import cast
 
 from . import ui
@@ -11,11 +10,13 @@ from .engines.inventory import InventorySnapshot
 from .engines.shop import SHOP_VTABLES, ShopSnapshot
 from .engines.ui import UISnapshot, UIWindow
 from .recharge_quote import quotes
+from .ui_workflow import Operation, Workflow
 
 
 _SHOP = ["0xafe110", "0xafe0c4", "0xafe0c0"]
 _QUESTION = ["0xb3bb24", "0xb3bad8", "0xb3bad4"]
 _BASE = {2: (142, 15, 70, 19), 1000: (142, 35, 70, 19), 1001: (372, 35, 70, 19)}
+_View = tuple[ShopSnapshot, UIWindow, list[UIWindow]]
 
 
 def _controls(window: UIWindow) -> dict[int, tuple[int, int, int, int]]:
@@ -90,7 +91,7 @@ class _Session:
             stacks[n] = (entry["item_id"], count)
         return stacks, mesos
 
-    def view(self, *, question: bool = False) -> tuple[ShopSnapshot, UIWindow, list[UIWindow]]:
+    def view(self, *, question: bool = False, previous: list[UIWindow] | None = None) -> _View:
         shop = cast(ShopSnapshot, self.read("shop"))
         screen = cast(UISnapshot, self.read("ui"))
         window = shop["window"]
@@ -122,7 +123,8 @@ class _Session:
             raise ClientError("shop_changed", "原店身份、窗口焦点或待处理交易状态不符。")
         self.shop_ref = window["instance_ref"]
         questions = [w for w in windows if w["vtables"] and w["vtables"][0] == _QUESTION[0]]
-        if question:
+        # 点行后的旧帧仍是原店前台；仅等待弹窗时允许观察到这份无弹窗基线。
+        if question and windows != previous:
             if (
                 questions != [windows[-1]]
                 or windows[-2] != window
@@ -175,6 +177,26 @@ def _buttons(window: UIWindow) -> dict[int, tuple[int, int, int, int]]:
     return buttons
 
 
+def _consume_tab(session: _Session) -> Operation[_View]:
+    def select(view: _View) -> None:
+        shop, window, _ = view
+        if shop["sell_tab_index"] not in (0, 2, 3, 4):
+            raise ClientError("tab_unknown", "未进入消费页。")
+        if _controls(window) != _BASE or [t for t in shop["sell_tabs"] if t["index"] == 1] != [
+            {"index": 1, "left": 51, "right": 84}
+        ]:
+            raise ClientError("tab_unknown", "未确认原版商店的消费页签布局。")
+        ui.click_window(session.backend, window, 301, 107)
+
+    return Operation(
+        "shop_consume_tab",
+        session.view,
+        lambda v: v[0]["sell_tab_index"] == 1,
+        select,
+        ("tab_unknown", "未进入消费页。"),
+    )
+
+
 def recharge(
     backend: Backend, *, npc_id: int, item_id: int, slot: int, quantity: int, capacity: int, cost: int
 ) -> JsonObject:
@@ -191,73 +213,108 @@ def recharge(
             run_id=session.start["run_id"],
             scene_generation=session.start["scene_generation"],
         )
-        shop, window, _ = session.view()
+        flow = Workflow(result, session.check)
         if npc_id <= 0 or item_id // 10000 not in (207, 233) or slot <= 0 or not 0 <= quantity < capacity or cost <= 0:
             raise ClientError("invalid_recharge", "只接受原槽未满且费用为正的飞镖或子弹。")
         # 卖完材料后仍在“其他”页，不能假定充值总是从刚开店的装备页开始。
-        if shop["sell_tab_index"] in (0, 2, 3, 4):
-            if _controls(window) != _BASE or [t for t in shop["sell_tabs"] if t["index"] == 1] != [
-                {"index": 1, "left": 51, "right": 84}
-            ]:
-                raise ClientError("tab_unknown", "未确认原版商店的消费页签布局。")
-            ui.click_window(backend, window, 301, 107)
-            shop, window, _ = session.view()
-        if shop["sell_tab_index"] != 1:
-            raise ClientError("tab_unknown", "未进入消费页。")
+        shop, _, _ = flow.ensure(_consume_tab(session)).state
         index, first = _row(shop, slot, item_id, quantity)
         # 每次只点一下实测的滚动箭头；卡住、跳行或重排行时不再点击。
         destination = min(index, max(first, index - 4))
         step = 1 if first < destination else -1
+        scroll_error = ("scroll_changed", "消费页滚动结果不符。")
+
+        def scroll(view: _View) -> None:
+            if _row(view[0], slot, item_id, quantity) != (index, next_first - step):
+                raise ClientError(*scroll_error)
+            _buttons(view[1])
+            ui.click_window(backend, view[1], 448, 316 if step == 1 else 132)
+
         for next_first in range(first + step, destination + step, step):
-            _buttons(window)
-            ui.click_window(backend, window, 448, 316 if step == 1 else 132)
-            shop, window, _ = session.view()
-            if _row(shop, slot, item_id, quantity) != (index, next_first):
-                raise ClientError("scroll_changed", "消费页滚动结果不符。")
+            flow.ensure(
+                Operation(
+                    "shop_scroll_row",
+                    session.view,
+                    lambda v: _row(v[0], slot, item_id, quantity) == (index, next_first),
+                    scroll,
+                    scroll_error,
+                )
+            )
         _verify_quote(backend, expected)
         before, money = session.assets()
         result["mesos_before"] = money
         if before.get(slot) != (item_id, quantity) or money < cost:
             raise ClientError("assets_changed", "充值原槽不符或金币不足。")
-        shop, window, baseline = session.view()
         button = 2000 + index - destination
-        if _row(shop, slot, item_id, quantity) != (index, destination) or button not in _buttons(window):
-            raise ClientError("button_unavailable", "未确认原槽对应的可见充值按钮。")
-        row_attempted = True  # 从此刻起即使点击调用报错也不能证明未发送，禁止自动重放。
-        ui.click_control(backend, window, button)
+        baseline: list[UIWindow] = []
 
-        _verify_quote(backend, expected)
-        if session.assets() != (before, money):
-            raise ClientError("assets_changed", "确认前弹药或余额已变化。")
-        pending, _, windows = session.view(question=True)
-        modal = windows[-1]
-        if (
-            windows[:-1] != baseline
-            or not modal.get("instance_ref")
-            or modal["instance_ref"] in {w.get("instance_ref") for w in baseline}
-            or modal["vtables"] != _QUESTION
-            or (modal["width"], modal["height"]) != (506, 116)
-            or not modal["root_rect"]
-            or _controls(modal) != {6: (155, 86, 47, 19), 7: (205, 86, 47, 19)}
-            or _row(pending, slot, item_id, quantity) != (index, destination)
-            or pending["sell_selected_index"] != index
-        ):
-            raise ClientError("confirmation_changed", "未能唯一确认本次原槽充值弹窗。")
-        ui.click_control(backend, modal, 6)
+        def open_question(view: _View) -> None:
+            nonlocal row_attempted, baseline
+            shop, window, baseline = view
+            if _row(shop, slot, item_id, quantity) != (index, destination) or button not in _buttons(window):
+                raise ClientError("button_unavailable", "未确认原槽对应的可见充值按钮。")
+            row_attempted = True  # 从此刻起即使点击调用报错也不能证明未发送，禁止自动重放。
+            ui.click_control(backend, window, button)
+
+        flow.ensure(
+            Operation(
+                "shop_recharge_row",
+                lambda: session.view(question=row_attempted, previous=baseline),
+                lambda v: v[2][-1] != v[1],
+                open_question,
+                ("confirmation_missing", "未确认原店上的唯一充值弹窗与按钮焦点。"),
+            ),
+            attempts=1,
+            wait=0.5,
+        )
 
         target = {**before, slot: (item_id, capacity)}
-        deadline = time.monotonic() + 2.0
-        while True:
+        effect_error = ("effect_unknown", "未确认原槽充满、其他弹药原样及准确扣款。")
+
+        submitted: UIWindow | None = None
+
+        def observe_confirmation() -> tuple[UIWindow, bool]:
+            if submitted is None:
+                _verify_quote(backend, expected)
+                if session.assets() != (before, money):
+                    raise ClientError("assets_changed", "确认前弹药或余额已变化。")
+                pending, _, windows = session.view(question=True)
+                modal = windows[-1]
+                if (
+                    windows[:-1] != baseline
+                    or not modal.get("instance_ref")
+                    or modal["instance_ref"] in {w.get("instance_ref") for w in baseline}
+                    or modal["vtables"] != _QUESTION
+                    or (modal["width"], modal["height"]) != (506, 116)
+                    or not modal["root_rect"]
+                    or _controls(modal) != {6: (155, 86, 47, 19), 7: (205, 86, 47, 19)}
+                    or _row(pending, slot, item_id, quantity) != (index, destination)
+                    or pending["sell_selected_index"] != index
+                ):
+                    raise ClientError("confirmation_changed", "未能唯一确认本次原槽充值弹窗。")
+                return modal, False
             after, balance = session.assets()
             session.check()
-            if after == target and balance == money - cost:
-                done, window, _ = session.view()
-                if _row(done, slot, item_id, capacity) != (index, destination) or button in _buttons(window):
-                    raise ClientError("shop_not_settled", "未确认原店充值按钮消失。")
-                return {**result, "completed": True, "quantity_after": capacity, "mesos_after": balance}
-            if after not in (before, target) or balance not in (money, money - cost) or time.monotonic() >= deadline:
-                raise ClientError("effect_unknown", "未确认原槽充满、其他弹药原样及准确扣款。")
-            time.sleep(0.05)
+            if after not in (before, target) or balance not in (money, money - cost):
+                raise ClientError(*effect_error)
+            if after != target or balance != money - cost:
+                return submitted, False
+            done, window, _ = session.view()
+            if _row(done, slot, item_id, capacity) != (index, destination) or button in _buttons(window):
+                raise ClientError("shop_not_settled", "未确认原店充值按钮消失。")
+            return submitted, True
+
+        def confirm(state: tuple[UIWindow, bool]) -> None:
+            nonlocal submitted
+            submitted = state[0]
+            ui.click_control(backend, submitted, 6)
+
+        flow.ensure(
+            Operation("shop_recharge_confirm", observe_confirmation, lambda state: state[1], confirm, effect_error),
+            attempts=1,
+            wait=2.0,
+        )
+        return {**result, "completed": True, "quantity_after": capacity, "mesos_after": money - cost}
     except ClientError as error:
         # 核价与库存读取期间也可能弹窗。只有新的无弹窗原店快照才允许上层按未提交收尾。
         if session is not None and not row_attempted:

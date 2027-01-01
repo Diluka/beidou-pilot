@@ -28,19 +28,20 @@ nodes:
   - id: character-care.equip
     kind: operation
     name: 在 GUI 背包中更换装备
-    summary: 通过原版背包界面点击更换指定装备，随后读取已装备槽位确认物品；Lua 不提供 GUI 双击或窗口动作入口。
+    summary: 已穿则不输入，否则定位原槽、双击一次并核对装备负槽。Lua 不提供 GUI 双击入口。
     aliases: [equip, 换装]
     anchors:
       - kind: file
         value: cli/beidou_pilot/items.py
         description: 装备工作流与背包点击换装。
+      - {kind: file, value: cli/beidou_pilot/inventory_ui.py, description: 与物品绑定、抽奖和指导书复用背包单步操作。}
       - kind: document
         value: docs/CLI.md
         description: equip 的 GUI 支持范围。
   - id: character-care.bind
     kind: operation
     name: 配置物品或技能快捷键
-    summary: 通过当前可见背包或已学技能拖放到已定位快捷栏，读回绑定表并确认拖拽结束；原生白名单与布局限制明确拒绝。
+    summary: 已绑定则不输入，否则按最新键位位置拖放一次物品或技能，读回绑定表并确认拖动结束。
     aliases: [快捷键绑定, bind]
     anchors:
       - kind: file

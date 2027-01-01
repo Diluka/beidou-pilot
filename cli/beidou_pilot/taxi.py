@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -11,6 +10,7 @@ from . import dialogs
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient, require_input_idle
 from .snapshot import collect
+from .ui_workflow import Operation, Outcome, Workflow
 
 
 @dataclass(frozen=True)
@@ -59,6 +59,26 @@ POLICIES = {
         ),
     )
 }
+
+
+@dataclass(frozen=True)
+class _Page:
+    label: str
+    dialog_type: int
+    lines: tuple[str, ...]
+    choices: tuple[tuple[int, str], ...] = ()
+
+    def matches(self, raw: JsonObject, npc_id: int) -> bool:
+        return (
+            raw.get("dialog_open") is True
+            and raw.get("npc_id") == npc_id
+            and raw.get("dialog_type") == self.dialog_type
+            and tuple(cast(list[str], raw.get("lines", []))) == self.lines
+            and tuple(
+                (choice.get("link_id"), choice.get("text")) for choice in cast(list[JsonObject], raw.get("choices", []))
+            )
+            == self.choices
+        )
 
 
 def _pending_path(backend: Backend) -> Path:
@@ -165,24 +185,38 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
             raise _unknown(pending, "固定出租车事务同时被其他请求占用；勿重放。", record) from error
         reserved = True
 
-    def require_page(
-        raw: JsonObject,
-        dialog_type: int,
-        lines: tuple[str, ...],
-        choices: tuple[tuple[int, str], ...],
-        message: str,
-    ) -> None:
-        actual_choices = tuple(
-            (choice.get("link_id"), choice.get("text")) for choice in cast(list[JsonObject], raw.get("choices", []))
+    intro = _Page("介绍页", 0, policy.introduction_lines)
+    menu = _Page("目的地菜单", 4, policy.menu_lines, policy.choices)
+    confirmation = _Page("确认页", 1, policy.confirmation_lines)
+
+    def require_page(raw: JsonObject, page: _Page) -> None:
+        if not page.matches(raw, policy.npc_id):
+            raise _unknown(pending, f"出租车{page.label}与白名单不匹配；已停止点击。", record)
+
+    def turn_page(source: _Page, target: _Page, action: str, selector: str | None = None) -> Operation[JsonObject]:
+        def observe() -> JsonObject:
+            raw = backend.read("dialog")
+            # 只有仍停在原页时才允许继续观察；任何其他页面都不能穿透。
+            if not source.matches(raw, policy.npc_id):
+                require_page(raw, target)
+            return raw
+
+        def turn(_: JsonObject) -> None:
+            dialogs._dispatch(
+                backend,
+                backend.read("dialog"),
+                action,
+                selector,
+                before_dispatch=lambda page: require_page(page, source),
+            )
+
+        return Operation(
+            f"taxi_{action}",
+            observe,
+            lambda raw: target.matches(raw, policy.npc_id),
+            turn,
+            ("taxi_result_unknown", f"未确认出租车{target.label}；勿重放。"),
         )
-        if (
-            raw.get("dialog_open") is not True
-            or raw.get("npc_id") != policy.npc_id
-            or raw.get("dialog_type") != dialog_type
-            or tuple(cast(list[str], raw.get("lines", []))) != lines
-            or actual_choices != choices
-        ):
-            raise _unknown(pending, message, record)
 
     dialogs.talk(backend, str(policy.npc_id), before_dispatch=reserve)
     if not reserved:
@@ -190,67 +224,41 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
     record["stage"] = "npc_opened"
     _write_pending(pending, record)
     raw = backend.read("dialog")
-    require_page(raw, 0, policy.introduction_lines, (), "出租车介绍页与白名单不匹配；已停止点击。")
-    dialogs.act(
-        backend,
-        "next",
-        before_dispatch=lambda current: require_page(
-            current, 0, policy.introduction_lines, (), "出租车介绍页在点击前已变化；已停止点击。"
-        ),
-    )
-    record["stage"] = "menu_opened"
-    _write_pending(pending, record)
-    raw = backend.read("dialog")
-    require_page(raw, 4, policy.menu_lines, policy.choices, "出租车目的地菜单与白名单不匹配；已停止点击。")
-    dialogs.act(
-        backend,
-        "select",
-        str(policy.choice_id),
-        before_dispatch=lambda current: require_page(
-            current, 4, policy.menu_lines, policy.choices, "出租车目的地菜单在点击前已变化；已停止点击。"
-        ),
-    )
-    record["stage"] = "confirmation_opened"
-    _write_pending(pending, record)
-    raw = backend.read("dialog")
-    require_page(raw, 1, policy.confirmation_lines, (), "出租车确认页与白名单不匹配；已停止点击。")
+    require_page(raw, intro)
 
-    require_input_idle(bridge, record["instance_id"], record["run_id"])
-    live = bridge.snapshot()
-    live_character = live.get("character")
-    wallet = collect(backend, all_entities=True).get("character")
-    if (
-        live.get("instance_id") != record["instance_id"]
-        or live.get("run_id") != record["run_id"]
-        or live.get("ready") is not True
-        or not isinstance(live_character, dict)
-        or live_character.get("id") != record["character_id"]
-        or live.get("scene_generation") != record["source_generation"]
-        or live.get("map_id") != policy.source_map
-        or not isinstance(wallet, dict)
-        or wallet.get("id") != record["character_id"]
-        or wallet.get("mesos") != mesos
-    ):
-        raise _unknown(pending, "最终确认前场景、角色或金币已经变化；已停止点击。", record)
-    record["stage"] = "confirmation_sent"
-    _write_pending(pending, record)
-    dialogs.act(
-        backend,
-        "yes",
-        before_dispatch=lambda current: require_page(
-            current, 1, policy.confirmation_lines, (), "出租车确认页在最终点击前已变化；已停止点击。"
-        ),
-    )
+    def confirm(_: JsonObject | None) -> None:
+        require_input_idle(bridge, record["instance_id"], record["run_id"])
+        live = bridge.snapshot()
+        live_character = live.get("character")
+        wallet = collect(backend, all_entities=True).get("character")
+        if (
+            live.get("instance_id") != record["instance_id"]
+            or live.get("run_id") != record["run_id"]
+            or live.get("ready") is not True
+            or not isinstance(live_character, dict)
+            or live_character.get("id") != record["character_id"]
+            or live.get("scene_generation") != record["source_generation"]
+            or live.get("map_id") != policy.source_map
+            or not isinstance(wallet, dict)
+            or wallet.get("id") != record["character_id"]
+            or wallet.get("mesos") != mesos
+        ):
+            raise _unknown(pending, "最终确认前场景、角色或金币已经变化；已停止点击。", record)
+        record["stage"] = "confirmation_sent"
+        _write_pending(pending, record)
+        dialogs._dispatch(
+            backend, backend.read("dialog"), "yes", before_dispatch=lambda page: require_page(page, confirmation)
+        )
 
-    deadline = time.monotonic() + 4
-    while time.monotonic() < deadline:
+    def arrival() -> JsonObject | None:
+        if record["stage"] != "confirmation_sent":
+            return None
         live = bridge.snapshot(max_age=5)
         if live.get("instance_id") != record["instance_id"] or live.get("run_id") != record["run_id"]:
             raise _unknown(pending, "出租车结果观察期间客户端会话身份已经变化；勿重放。", record)
         live_character = live.get("character")
         if live.get("ready") is not True or not isinstance(live_character, dict):
-            time.sleep(0.05)
-            continue
+            return None
         if live_character.get("id") != record["character_id"]:
             raise _unknown(pending, "出租车结果观察期间角色身份已经变化；勿重放。", record)
         generation = live.get("scene_generation")
@@ -277,7 +285,6 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
             ):
                 after = arrived_character.get("mesos")
                 if arrived_character.get("id") == record["character_id"] and after == mesos - policy.fare:
-                    pending.unlink()
                     return {
                         "status": "completed",
                         "policy": policy_id,
@@ -289,5 +296,28 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
                         "mesos_after": after,
                         "fare": policy.fare,
                     }
-        time.sleep(0.05)
-    raise _unknown(pending, "出租车确认后未观察到确定换图结果；勿重放。", record)
+        return None
+
+    flow = Workflow({}, lambda: None)
+    ride = Operation(
+        "taxi_confirm",
+        arrival,
+        lambda result: result is not None,
+        confirm,
+        ("taxi_result_unknown", "出租车确认后未观察到确定换图结果；勿重放。"),
+    )
+    try:
+        opened = flow.ensure(turn_page(intro, menu, "next"), initial=Outcome(raw, 0), wait=2.0)
+        record["stage"] = "menu_opened"
+        _write_pending(pending, record)
+        flow.ensure(turn_page(menu, confirmation, "select", str(policy.choice_id)), initial=opened, wait=2.0)
+        record["stage"] = "confirmation_opened"
+        _write_pending(pending, record)
+        result = flow.ensure(ride, wait=4.0).state
+    except ClientError as error:
+        if error.code == "taxi_result_unknown" and "taxi_result" not in error.details:
+            error.details.update(taxi_result="unknown", pending=str(pending), **record)
+        raise
+    assert result is not None
+    pending.unlink()
+    return result

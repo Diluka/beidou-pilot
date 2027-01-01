@@ -20,7 +20,25 @@ opening = flow.ensure(open_inventory(backend), attempts=2, wait=0.5)
 3. 没有达成就报告步骤、尝试次数和原因。不能因为附带的展示或清理失败抹掉已确认的业务效果。只收起自己打开且仍可识别的窗口；首次失败优先于清理错误。
 4. 在[抽奖](../cli/beidou_pilot/quick_gacha.py)中，菜单已打开可直接进入选地点，没打开则按需开包、激活、选现金页、定位、双击。切页未生效可再试。点击目标地点会扣券，只点一次；丢失输入回执也复查实际券数。扣一张计一次，奖品独立识别。未确认扣券的请求交回原有未决记录，不重放。
 
-测试优先验证一项操作不触发下一项、同一节点可由不同流程指定不同尝试次数、已满足时零输入、状态迟到只观察、错误停在原步骤。再用真实业务回放和原版客户端验证跨步状态传递、取消和实际效果。
+没有输入的等待用 `flow.wait_for(...)`，失败时尝试数为 0。输入份数等没有独立回显的手势用 `flow.once(...)`，只代表一次投递，必须在下一页核对数量与奖励。`ensure(initial=...)` 可以接续本轮刚观察到的同一状态。`observe_on_error` 指定哪些输入异常可继续观察实际效果，传空元组时直接报告异常。
+
+## 已接入的 GUI 业务
+
+| 入口 | 共用能力与结果依据 |
+| --- | --- |
+| [抽奖](../cli/beidou_pilot/quick_gacha.py)、[指导书](../cli/beidou_pilot/quick_manuals.py) | 共用开包、激活、选栏、定位、双击和关包。前者核实扣券，后者核实扣书、奖励和双余额。 |
+| [换装](../cli/beidou_pilot/items.py)、[物品与技能绑定](../cli/beidou_pilot/hotkeys.py) | 使用[窗口焦点、开窗、激活](../cli/beidou_pilot/window_ui.py)与背包定位；以装备负槽或键位表及拖动释放为准。 |
+| [脚本中心](../cli/beidou_pilot/quick_service.py)、[奖励](../cli/beidou_pilot/quick_rewards.py) | 复用[页面节点](../cli/beidou_pilot/center_workflow.py)。新人福利、签到、在线奖励、快速转职、超级传送分别核实余额、物品、职业或到图。独立脚本中心命令只执行请求的一步。 |
+| [宠物](../cli/beidou_pilot/pet.py)、[穿戴](../cli/beidou_pilot/pet_wear.py) | 原生读数已明确时不为核验开窗。召唤、登录核验与逐件穿戴复用背包操作，以原实例的出战及装备信息为准。 |
+| [商城](../cli/beidou_pilot/cashshop.py)、[报价](../cli/beidou_pilot/pet_offers.py)、[首购](../cli/beidou_pilot/pet_purchase.py) | 共用进店、导航和退出。报价不购买，首购逐件核实付款与取出，扩格核对容量。 |
+| [充值](../cli/beidou_pilot/shop_recharge.py) | 分开消费页、滚动、确认框与原槽核账；弹窗迟到时只观察。 |
+| [NPC 对话](../cli/beidou_pilot/dialogs.py)、[出租车](../cli/beidou_pilot/taxi.py)、[通知](../cli/beidou_pilot/notifications.py) | 复用单次派发和页面观察。分别核对弹窗、关闭、到站及车费；气泡按钮已派发不等同于效果已确认。 |
+
+登录、建角和普通商店收购使用原生请求。Lua 动作槽与纯读取不绕行 GUI 输入。
+
+## 验证原则
+
+先验证一个操作不触发下一项、同一节点可由不同流程指定尝试次数、已满足时零输入、状态迟到只观察、错误停在原步骤。再用真实业务回放和原版客户端验证跨步状态、取消和实际效果。不要为了保持旧实现的调用顺序或固定休眠次数而拒绝已满足的目标。对发奖、扣款等不可重复输入，保留派发次数断言。
 
 ## Lua 主控的适用边界（设计建议，非本次运行时变更）
 

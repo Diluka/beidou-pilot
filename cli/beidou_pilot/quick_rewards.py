@@ -1,7 +1,6 @@
 """脚本中心的签到与单档在线奖励。只核对现有脚本的奖励，不根据本机时钟推断可领状态。"""
 
 import re
-import time
 from typing import cast
 
 from . import quick_service
@@ -66,17 +65,24 @@ def _daily(service: _Service) -> str:
     service.close(page, verified=True)
     if text != "签到成功":
         return "already_claimed"
+
     # 成功提示比发放调用早，只重读背包，不能再点签到。
-    until = time.monotonic() + quick_service._WAIT
-    while True:
+    def read_books() -> int:
         after, _ = _inventory(service)
         service.result.update(quantity_after=after)
-        if after == before + 1:
-            service.result.update(quantity=1)
-            return "claimed"
-        if after != before or time.monotonic() >= until:
+        if after not in (before, before + 1):
             raise ClientError("reward_mismatch", "签到成功提示与北斗卫星指导书增量不符。")
-        time.sleep(0.05)
+        return after
+
+    service.flow.wait_for(
+        "daily_books",
+        read_books,
+        lambda after: after == before + 1,
+        wait=quick_service._WAIT,
+        failure=("reward_mismatch", "签到成功提示与北斗卫星指导书增量不符。"),
+    )
+    service.result.update(quantity=1)
+    return "claimed"
 
 
 def _duration(tier: int) -> str:
@@ -84,7 +90,7 @@ def _duration(tier: int) -> str:
 
 
 def _online_menu(service: _Service, home: JsonObject) -> tuple[JsonObject, int, list[int]]:
-    page = service.advance(home, 2, "在线奖励")
+    page = service.advance(home, 2, "在线奖励", step="online_menu")
     if page["dialog_type"] == 0 and _text(page) == "在线奖励正在初始化中，请稍后再试...":
         service.close(page, verified=True)
         raise ClientError("reward_initializing", _text(page), {"lines": page["lines"]})
@@ -145,7 +151,7 @@ def _online(service: _Service, tier: int) -> str:
     except ClientError:
         service.close(menu, verified=True)
         raise
-    offer = service.select_link(menu, TIERS.index(tier))
+    offer = service.select_link(menu, TIERS.index(tier), step="online_tier")
     # 金币名称由图标绘制，原生文本只投影乘号和数额。其他物品有具体名称。
     rewards = (
         f"×{gain}"

@@ -12,9 +12,11 @@ from .backend import Backend
 from .bot_management import bot_root, require_management
 from .bot_package import is_agent_manager
 from .bridge import BridgeClient, BridgeSnapshot, require_input_idle
+from .center_workflow import _closed, _option, _text, job_selection, open_center, page_changed, page_operation
 from .control_lease import CHARACTER_ENV
 from .errors import ClientError, JsonObject
 from .teleport_catalog import destination_for
+from .ui_workflow import Operation, Outcome, Workflow
 
 _CATEGORIES = ("BOSS地图", "练级地图", "城镇地图", "活动跳跳坐牢地图")
 _WAIT = 20.0
@@ -32,7 +34,7 @@ _CAMERA_WAIT = 3.0
 _REWARD_CLOSE_WAIT = 1.5
 # 脚本中心刚打开或翻页后，焦点与布局可能晚几拍才稳定；只在派发点击前有限等待。
 _DIALOG_SETTLE = 5.0
-_UNCONFIRMED = {"script_center_not_confirmed", "script_center_publish_failed"}
+_UNCONFIRMED = ("script_center_not_confirmed", "script_center_publish_failed")
 # 脚本中心的选项文字与客户端职业名不完全一致，例如 110 在此页显示为“勇士”。
 _JOB_MENU = {
     0: {100: "战士", 200: "法师", 300: "弓箭手", 400: "飞侠", 500: "海盗"},
@@ -48,34 +50,13 @@ for _first in _JOB_MENU[0]:
         _JOB_MENU[_second + 1] = {_second + 2: "我要进行4转"}
 
 
-def _closed(page: JsonObject) -> bool:
-    # 原生观察无 CUITalk 时 dialog_open 可能为 null，需三个独立来源都确认关闭。
-    return page.get("dialog_open") is False or (
-        page.get("dialog_open") is None
-        and page.get("script_dialog_open") is False
-        and page.get("focused_talk_dialog_open") is False
-        and page.get("registered_talk_dialog_open") is False
-        and page.get("registered_talk_count") == 0
-    )
-
-
-def _text(page: JsonObject) -> str:
-    return "".join("".join(cast(list[str], page["lines"])).split())
-
-
-def _option(page: JsonObject, index: int) -> JsonObject:
-    found = [item for item in cast(list[JsonObject], page["choices"]) if item["link_id"] == index]
-    if page["dialog_type"] != 4 or len(found) != 1:
-        raise ClientError("choice_unavailable", "当前页面没有唯一的目标选项。", {"lines": page["lines"]})
-    return found[0]
-
-
 class _Service:
     def __init__(self, backend: Backend, request_id: str) -> None:
         self.backend = backend
         self.bot_root = bot_root(backend.root)
         self.bridge = BridgeClient(backend.root, backend.name, backend.instance)
         self.result: JsonObject = {"request_id": request_id}
+        self.flow = Workflow(self.result, self._before_input)
         self.sent = False
         self.reward_reset_at: int | None = None
 
@@ -137,6 +118,9 @@ class _Service:
             raise ClientError("scene_changed", "脚本中心事务的场景已变化。")
         return state
 
+    def _before_input(self) -> None:
+        self.check()
+
     def mesos(self) -> int:
         wallet = self.backend.read("character")
         amount = wallet.get("mesos")
@@ -160,24 +144,29 @@ class _Service:
             raise
 
     def open_home(self, *, settle_camera: bool = False) -> JsonObject:
-        # 角色已挂稳时镜头仍可能滑动，导致首页按钮向量随之变化。开窗前只读等待，
-        # 不放宽 click 对当前页面、选项和完整按钮布局的复核，也不重发开窗请求。
+        # 已有对话不能当作本事务的窗口。转职前还需两次相同的镜头观察。
         previous = None
-        until = time.monotonic() + _CAMERA_WAIT
-        while True:
+
+        def observe() -> tuple[JsonObject, bool]:
+            nonlocal previous
             dialog = self.backend.read("dialog")
             if not _closed(dialog) or self.backend.read("shop").get("open") is not False:
                 raise ClientError("window_blocked", "对话或商店未确认关闭。")
             self.check()
             viewport = dialog.get("camera_viewport")
-            if not settle_camera or (viewport is not None and viewport == previous):
-                break
-            if time.monotonic() >= until:
-                raise ClientError("camera_unsettled", "未确认转职前镜头停稳，未打开脚本中心。")
+            settled = not settle_camera or (viewport is not None and viewport == previous)
             previous = viewport
-            time.sleep(0.2)
-        require_management(self.bot_root, *self.modules)
-        page = cast(JsonObject, script_center.open_center(self.backend)["dialog"])
+            return dialog, settled
+
+        dialog, _ = self.flow.wait_for(
+            "center_ready",
+            observe,
+            lambda state: state[1],
+            wait=_CAMERA_WAIT,
+            interval=0.2,
+            failure=("camera_unsettled", "未确认转职前镜头停稳，未打开脚本中心。"),
+        )
+        page = self.flow.ensure(open_center(self), initial=Outcome(dialog, 0), wait=_WAIT).state
         if page["dialog_type"] != 4 or "BeiDou脚本中心" not in _text(page):
             raise ClientError("center_changed", "脚本中心首页不匹配。", {"lines": page["lines"]})
         return page
@@ -212,8 +201,11 @@ class _Service:
         # 脚本中心首页有时先出现正文，按钮坐标随后才稳定。只重读同一页，不重发开窗或选择。
         original = self._reward_identity(page)
         controls = [b["control_id"] for b in cast(list[JsonObject], page["buttons"])]
-        deadline = time.monotonic() + _REWARD_CLOSE_WAIT
-        while True:
+        current = page
+
+        def observe() -> tuple[JsonObject, bool]:
+            nonlocal current, controls
+            previous = current
             if self.backend.read("shop").get("open") is not False:
                 raise ClientError("window_blocked", "商店未确认关闭，未点击领奖页面。")
             current = self.backend.read("dialog")
@@ -234,58 +226,71 @@ class _Service:
                 located = any(
                     b["control_id"] == button and b["game_x"] is not None and b["game_y"] is not None for b in buttons
                 )
-            if (
-                buttons
+            stable = (
+                bool(buttons)
                 and located
-                and current.get("game_rect")
-                and all(current[k] == page.get(k) for k in ("game_rect", "buttons", "choices"))
+                and bool(current.get("game_rect"))
+                and all(current[k] == previous.get(k) for k in ("game_rect", "buttons", "choices"))
                 and not any(b.get("layout_x") == b.get("layout_y") == 0 for b in buttons)
-            ):
-                return current
-            if time.monotonic() >= deadline:
-                # 尚未发布点击。用本轮最后一帧重新核验一次结束按钮，失败时只记 close_error。
-                if button != 2 and ids.count(2) == 1:
-                    self.close(current, verified=True)
-                raise ClientError("reward_layout_changed", "领奖页面布局尚未稳定，未点击。")
-            page = current
-            time.sleep(0.05)
+            )
+            return current, stable
 
-    def click(
+        try:
+            return self.flow.wait_for(
+                "reward_layout",
+                observe,
+                lambda state: state[1],
+                wait=_REWARD_CLOSE_WAIT,
+                failure=("reward_layout_changed", "领奖页面布局尚未稳定，未点击。"),
+            )[0]
+        except ClientError as error:
+            if (
+                error.code == "reward_layout_changed"
+                and button != 2
+                and any(b["control_id"] == 2 for b in cast(list[JsonObject], current["buttons"]))
+            ):
+                self.close(current, verified=True)
+            raise
+
+    def _prepare_click(
         self,
         page: JsonObject,
-        *,
-        link: int | None = None,
-        button: int | None = None,
-        commit: bool = False,
+        link: int | None,
+        button: int | None,
         verify_result: Callable[[JsonObject], None] | None = None,
-    ) -> None:
+    ) -> JsonObject:
         if self.reward_reset_at is not None and verify_result is None:
-            current = self._reward_layout(page, link, button)
-        else:
-            # 换页后相同序号可能代表另一个付费目标，非领奖入口仍要求完整布局不变。
+            return self._reward_layout(page, link, button)
+
+        # 非领奖入口仍要求完整布局不变，同一序号在另一页可能代表不同付费目标。
+        def observe() -> JsonObject:
             current = self.backend.read("dialog")
             if verify_result:
                 verify_result(current)
                 if current["buttons"] != page["buttons"]:
                     raise ClientError("reward_layout_changed", "关窗按钮布局尚未稳定，未点击。")
-            fields = ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines", "choices", "buttons")
-            if verify_result is None:
-                # 对话刚出现或翻页时，焦点和布局可能短暂未就绪。此时尚未派发点击，可等待到稳定再点。
-                until = time.monotonic() + _DIALOG_SETTLE
-                while (
-                    any(current.get(key) != page.get(key) for key in fields)
-                    or current.get("focused_talk_dialog_open") is not True
-                    or current.get("registered_talk_count") not in (0, 1)
-                ):
-                    if time.monotonic() >= until:
-                        break
-                    time.sleep(0.05)
-                    current = self.backend.read("dialog")
-            if any(current.get(key) != page.get(key) for key in fields):
-                raise ClientError("dialog_changed", "点击前对话或布局发生变化。")
-        # 原生观察优先取焦点 CUITalk；脚本中心可能不在普通对话登记表中。
-        if current.get("focused_talk_dialog_open") is not True or current.get("registered_talk_count") not in (0, 1):
-            raise ClientError("dialog_changed", "脚本中心不是当前唯一聚焦的对话。")
+            return current
+
+        fields = ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines", "choices", "buttons")
+        return self.flow.wait_for(
+            "center_layout",
+            observe,
+            lambda current: all(current.get(k) == page.get(k) for k in fields)
+            and current.get("focused_talk_dialog_open") is True
+            and current.get("registered_talk_count") in (0, 1),
+            wait=0 if verify_result else _DIALOG_SETTLE,
+            failure=("dialog_changed", "点击前对话、焦点或布局发生变化。"),
+        )
+
+    def _dispatch_click(
+        self,
+        current: JsonObject,
+        *,
+        link: int | None = None,
+        button: int | None = None,
+        commit: bool = False,
+    ) -> None:
+        """只定位刚经流程复核的目标并点击一次；不翻下一页、不清理、不等待。"""
         if link is not None:
             rect = _option(current, link).get("game_rect")
             if not isinstance(rect, dict):
@@ -301,14 +306,10 @@ class _Service:
         # 长列表含滚动区外的布局项，不能把它们当作当前可点击的目标。
         bounds = cast(dict[str, int] | None, current.get("game_rect"))
         if not bounds or not (bounds["left"] <= x < bounds["right"] and bounds["top"] <= y < bounds["bottom"]):
-            if self.reward_reset_at is not None and not verify_result and button != 2:
-                self.close(current, verified=True)
             raise ClientError("target_offscreen", "目标不在当前对话窗口内。")
-        self.check()
         # 在线奖励确认会把打开菜单时的领取标记写回当天。原生点击有效期为两秒，
         # 这段时间内即将重置或已经跨日时，只结束旧页，不能替新的一天提交。
         if commit and self.reward_reset_at is not None and time.time() + 2 >= self.reward_reset_at:
-            self.close(page, verified=True)
             raise ClientError("reward_day_changed", "奖励即将重置或已跨日，未提交领取。")
         # 事务中途关闭托管时，不再推进菜单或提交，仍允许核实后的关窗清理。
         if commit or link is not None or button == 8193:
@@ -322,27 +323,93 @@ class _Service:
             raise
         self.sent |= commit
 
-    def submit_reward(self, page: JsonObject, *, link: int | None = None) -> JsonObject:
-        # 发奖点击的回执超时也可能已经弹出结果。只观察后继页，由调用方逐字核实奖励；
-        # 不因点击回执丢失而直接退出留下窗口，更不能再发一次确认。
+    def click(
+        self,
+        page: JsonObject,
+        *,
+        link: int | None = None,
+        button: int | None = None,
+        commit: bool = False,
+        verify_result: Callable[[JsonObject], None] | None = None,
+    ) -> None:
+        current = self._prepare_click(page, link, button, verify_result)
+        self.check()
         try:
-            self.click(page, link=link, button=6 if link is None else None, commit=True)
+            self._dispatch_click(current, link=link, button=button, commit=commit)
         except ClientError as error:
-            if error.code not in _UNCONFIRMED:
-                raise
-        return self.wait_page(page, reward_result=True)
+            if (
+                self.reward_reset_at is not None
+                and not verify_result
+                and button != 2
+                and error.code in ("target_offscreen", "reward_day_changed")
+            ):
+                self.close(current, verified=True)
+            raise
 
-    def advance(self, page: JsonObject, link: int, label: str, *, commit: bool = False) -> JsonObject:
+    def submit_reward(self, page: JsonObject, *, link: int | None = None) -> JsonObject:
+        return self.turn_page(
+            page,
+            link=link,
+            button=6 if link is None else None,
+            commit=True,
+            step="daily_sign" if link is not None else "reward_submit",
+        )
+
+    def turn_page(
+        self,
+        page: JsonObject,
+        *,
+        step: str,
+        link: int | None = None,
+        button: int | None = None,
+        commit: bool = False,
+        closing: bool = False,
+    ) -> JsonObject:
+        current = self._prepare_click(page, link, button)
+        started = 0.0
+        latest = current
+
+        def click_once(bound: JsonObject) -> None:
+            nonlocal started
+            self._dispatch_click(bound, link=link, button=button, commit=commit)
+            started = time.monotonic()
+
+        def observe() -> JsonObject:
+            nonlocal latest
+            latest = self._observe_page(page, started, closing=closing, reward_result=commit)
+            return latest
+
+        node = page_operation(step, current, observe, click_once, closing=closing, reward_result=commit)
+        wait = min(_WAIT, _REWARD_CLOSE_WAIT) if closing and self.reward_reset_at else _WAIT
+        try:
+            # 领取回执丢失仍可能已经发奖，只等结果，不重发。
+            return self.flow.ensure(
+                node, initial=Outcome(current, 0), wait=wait, observe_on_error=_UNCONFIRMED if commit else ()
+            ).state
+        except ClientError as error:
+            if error.code == "page_not_confirmed":
+                error.details["lines"] = latest.get("lines")
+            if (
+                self.reward_reset_at is not None
+                and button != 2
+                and error.code in ("target_offscreen", "reward_day_changed")
+            ):
+                self.close(current, verified=True)
+            raise
+
+    def advance(
+        self, page: JsonObject, link: int, label: str, *, commit: bool = False, step: str = "center_select"
+    ) -> JsonObject:
         if _option(page, link)["text"] != label:
             raise ClientError("choice_changed", "选项编号与名称不匹配。", {"lines": page["lines"]})
         if commit:
             return self.submit_reward(page, link=link)
-        return self.select_link(page, link)
+        return self.select_link(page, link, step=step)
 
-    def select_link(self, page: JsonObject, link: int) -> JsonObject:
+    def select_link(self, page: JsonObject, link: int, *, step: str = "center_select") -> JsonObject:
         # 在线奖励的首页入口和选档只翻页。丢回执时不能重发，也不能让尚未过期的点击落到下一页。
         try:
-            self.click(page, link=link)
+            return self.turn_page(page, step=step, link=link)
         except ClientError as error:
             if self.result.get("reward") != "online":
                 raise
@@ -358,8 +425,27 @@ class _Service:
                 raise  # 超过原生请求的最长有效期，时钟或回执异常，不能确认上一请求失效。
             if remaining > 0:
                 time.sleep(remaining)
-            return self.wait_page(page, lost_selection=error)
-        return self.wait_page(page)
+            resolved = self.wait_page(page, lost_selection=error)
+            # 已核实翻页，丢失的选择回执不再是阻断。
+            if self.result.get("workflow") is error.details.get("workflow"):
+                self.result.pop("workflow", None)
+            return resolved
+
+    def _observe_page(self, previous: JsonObject, started: float, *, closing: bool, reward_result: bool) -> JsonObject:
+        page = self.backend.read("dialog")
+        if _closed(page):
+            if closing:
+                return page
+            # 在线列表仅允许一秒空窗；发奖后可等完整预算，其他流程不得接续新对话。
+            if not reward_result and (not self.result.get("reward") or time.monotonic() - started >= 1):
+                raise ClientError("dialog_closed", "脚本中心已关闭，不接续后来打开的页面。")
+            self.check()
+        elif page.get("dialog_open") is True:
+            if page.get("npc_id") != (previous["npc_id"] if closing else script_center.SCRIPT_CENTER_NPC_ID):
+                raise ClientError("dialog_changed", "脚本中心已切换到其他对话。")
+            if not closing and page.get("lines") != previous["lines"]:
+                self.check()
+        return page
 
     def wait_page(
         self,
@@ -370,10 +456,12 @@ class _Service:
         lost_selection: ClientError | None = None,
     ) -> JsonObject:
         started = time.monotonic()
-        budget = min(_WAIT, _REWARD_CLOSE_WAIT) if lost_selection or (closing and self.reward_reset_at) else _WAIT
         unchanged = True
-        while True:
-            page = self.backend.read("dialog")
+        page = previous
+
+        def observe() -> JsonObject:
+            nonlocal unchanged, page
+            page = self._observe_page(previous, started, closing=closing, reward_result=reward_result)
             if lost_selection:
                 self.check()
                 if page.get("dialog_open") is True:
@@ -382,36 +470,29 @@ class _Service:
                     page.get(k) == previous.get(k)
                     for k in ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines", "choices", "buttons")
                 )
-            if _closed(page):
-                if closing:
-                    return page
-                # 进入在线列表仅容许一秒空窗。提交发奖后在原等待预算内只读等待精确清单，
-                # 不再点击领取；其他操作一旦明确关窗就不接续后来打开的页面。
-                if not reward_result and (not self.result.get("reward") or time.monotonic() - started >= 1):
-                    raise ClientError("dialog_closed", "脚本中心已关闭，不接续后来打开的页面。")
-                self.check()
-            if page.get("dialog_open") is True:
-                expected_npc = previous["npc_id"] if closing else script_center.SCRIPT_CENTER_NPC_ID
-                if page.get("npc_id") != expected_npc:
-                    raise ClientError("dialog_changed", "脚本中心已切换到其他对话。")
-                if not closing and page.get("lines") and page["lines"] != previous["lines"]:
-                    # 转职页首帧文字先到，结束按钮的局部坐标仍为 (0, 0)。等布局就绪后
-                    # 才锁定本页，click 仍逐项复核，不能把后续真实漂移当作初始化。
-                    if (reward_result and page.get("dialog_type") == 0) or not any(
-                        b.get("layout_x") == b.get("layout_y") == 0 for b in cast(list[JsonObject], page["buttons"])
-                    ):
-                        self.check()
-                        return page
-            if time.monotonic() - started >= budget:
-                if lost_selection:
-                    # 一直停在已绑定原页，才允许以新鲜的焦点与布局复核结束。空窗、换页后不再认领原页。
-                    if unchanged:
-                        self.close(previous, verified=True)
-                    raise lost_selection
-                if reward_result:
-                    raise ClientError("reward_receipt_unconfirmed", "未确认发奖结果页，未重发领取。")
-                raise ClientError("page_not_confirmed", "未确认脚本中心页面切换。", {"lines": page.get("lines")})
-            time.sleep(0.05)
+            return page
+
+        budget = min(_WAIT, _REWARD_CLOSE_WAIT) if lost_selection or (closing and self.reward_reset_at) else _WAIT
+        try:
+            return self.flow.wait_for(
+                "center_wait",
+                observe,
+                _closed if closing else lambda page: page_changed(previous, page, reward_result=reward_result),
+                wait=budget,
+                failure=("reward_receipt_unconfirmed", "未确认发奖结果页，未重发领取。")
+                if reward_result
+                else ("page_not_confirmed", "未确认脚本中心页面切换。"),
+            )
+        except ClientError as error:
+            if error.code != "page_not_confirmed":
+                raise
+            if not lost_selection:
+                error.details["lines"] = page.get("lines")
+                raise
+            # 一直认得原页才允许结束；空窗、换页后不再认领原页。
+            if unchanged:
+                self.close(previous, verified=True)
+            raise lost_selection
 
     def _close_reward_result(self, receipt: JsonObject) -> None:
         # 原生 click 成功只代表投递。仅在本次领取的输入锁内，针对已核实的结果页重试关闭。
@@ -438,93 +519,130 @@ class _Service:
                 raise ClientError("reward_dialog_changed", "奖励结果窗口或焦点已变化，未继续点击。")
 
         check_page(receipt)
-        for attempt in range(1, 4):
-            # 采集时子控件变化会清空按钮而保留正文。只在已绑定的同一窗口内等新布局。
-            layout_deadline = time.monotonic() + _REWARD_CLOSE_WAIT
-            while True:
-                if self.backend.read("shop").get("open") is not False:
-                    raise ClientError("window_blocked", "商店未确认关闭，停止处理奖励结果页。")
-                page = self.backend.read("dialog")
-                self.check()
-                if _closed(page):
-                    return
-                check_page(page)
-                buttons = cast(list[JsonObject], page["buttons"])
-                ids = [b["control_id"] for b in buttons]
-                button = 1 if attempt < 3 and 1 in ids else 2
-                if ids.count(button) == 1 and all(
-                    b.get("game_x") is not None
-                    and b.get("game_y") is not None
-                    and not (b.get("layout_x") == b.get("layout_y") == 0)
-                    for b in buttons
-                ):
-                    try:
-                        self.click(page, button=button, verify_result=check_page)
-                    except ClientError as error:
-                        if error.code in _UNCONFIRMED:
-                            # 回执丢失时，至少等原生点击的两秒有效期过去再决定是否重试。
-                            wait = 2.0
-                            break
-                        if error.code != "reward_layout_changed":
-                            raise
-                    else:
-                        wait = _REWARD_CLOSE_WAIT
-                        break
-                if time.monotonic() >= layout_deadline:
-                    raise ClientError("button_unavailable", "没有稳定、可定位的奖励结果页关闭按钮。")
-                time.sleep(0.05)
-            self.result["close_attempts"] = attempt
-            deadline = time.monotonic() + wait
-            transition = False
-            while True:
-                page = self.backend.read("dialog")
-                self.check()
-                if _closed(page):
-                    return
-                # 原生采集中焦点或登记表恰好变化会使所有引用暂时为 null。
-                # 此后只等确认关闭，不再把重新出现的窗口当成本次结果页。
-                if page.get("dialog_open") is None and page.get("dialog_address") is None:
+        transition = False
+
+        def observe() -> JsonObject:
+            nonlocal transition
+            current = self.backend.read("dialog")
+            self.check()
+            if not _closed(current):
+                if current.get("dialog_open") is None and current.get("dialog_address") is None:
+                    # 空帧后只等关闭，不能把重新出现的窗口当成本次结果页重试。
                     transition = True
                 else:
-                    check_page(page)
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(0.05)
-            if transition or button == 2:
-                break
-        raise ClientError("reward_close_unconfirmed", "奖励结果窗口仍未关闭，未重发领取。")
+                    check_page(current)
+            return current
+
+        def layout() -> tuple[JsonObject, int | None]:
+            if self.backend.read("shop").get("open") is not False:
+                raise ClientError("window_blocked", "商店未确认关闭，停止处理奖励结果页。")
+            page = self.backend.read("dialog")
+            self.check()
+            if _closed(page):
+                return page, None
+            check_page(page)
+            buttons = cast(list[JsonObject], page["buttons"])
+            ids = [b["control_id"] for b in buttons]
+            button = 1 if attempt < 3 and 1 in ids else 2
+            if ids.count(button) != 1 or any(
+                b.get("game_x") is None or b.get("game_y") is None or b.get("layout_x") == b.get("layout_y") == 0
+                for b in buttons
+            ):
+                return page, None
+            # 子控件在采集中可能移动。只对连续两帧一致的按钮投递。
+            current = self.backend.read("dialog")
+            check_page(current)
+            if current["buttons"] != buttons:
+                return current, None
+            return current, button
+
+        for attempt in range(1, 4):
+            bound, button = self.flow.wait_for(
+                "reward_close_layout",
+                layout,
+                lambda state: _closed(state[0]) or state[1] is not None,
+                wait=_REWARD_CLOSE_WAIT,
+                failure=("button_unavailable", "没有稳定、可定位的奖励结果页关闭按钮。"),
+            )
+            if _closed(bound):
+                return
+
+            def dismiss(current: JsonObject) -> None:
+                self.result["close_attempts"] = attempt
+                self._dispatch_click(current, button=button)
+
+            node = Operation(
+                "reward_close",
+                observe,
+                _closed,
+                dismiss,
+                ("reward_close_unconfirmed", "奖励结果窗口仍未关闭，未重发领取。"),
+            )
+            try:
+                self._close_once(node, bound, previous=attempt - 1, wait=_REWARD_CLOSE_WAIT, observe_lost=True)
+                return
+            except ClientError as error:
+                if error.code != "reward_close_unconfirmed" or transition or button == 2:
+                    raise
+
+    def _close_once(
+        self, node: Operation[JsonObject], bound: JsonObject, *, previous: int, wait: float, observe_lost: bool
+    ) -> None:
+        # 本轮超时可能由流程决定重定位后收尾。仅把最终未恢复的失败交给 close 记录。
+        attempt = Workflow({}, self._before_input)
+        try:
+            attempt.ensure(node, initial=Outcome(bound, 0), wait=wait, observe_on_error=())
+        except ClientError as error:
+            # 每轮重新定位，但属于同一关窗步骤。输入守卫拦截时本轮尝试为零。
+            step = cast(JsonObject, error.details["workflow"])
+            step["attempts"] = previous + cast(int, step["attempts"])
+            if not observe_lost or error.code not in _UNCONFIRMED:
+                raise
+            # 点击回执丢失时等满原生请求有效期或确认已关，不能同时有两次关窗在途。
+            try:
+                attempt.wait_for(node.name, node.observe, node.reached, wait=2.0, failure=node.failure)
+            except ClientError as observation:
+                cast(JsonObject, observation.details["workflow"])["attempts"] = step["attempts"]
+                raise
 
     def _close_reward_menu(self, page: JsonObject, *, retry: bool) -> None:
         original = self._reward_identity(page)
-        for attempt in range(2):
-            # 每次都绑定新观察序号；原生桥在移动和按下前复核同一菜单、结束按钮和远控状态。
+        transition = False
+
+        def observe() -> JsonObject:
+            nonlocal transition
+            if not can_retry or transition:
+                return self._observe_page(page, 0, closing=True, reward_result=False)
+            current = self.backend.read("dialog")
+            self.check()
+            if not _closed(current):
+                if current.get("dialog_open") is None and current.get("dialog_address") is None:
+                    transition = True
+                elif self._reward_identity(current) != original:
+                    raise ClientError("dialog_changed", "在线奖励菜单已变化，未重试关窗。")
+            return current
+
+        def dismiss(current: JsonObject) -> None:
+            self.bridge.script_center("close", dialog_seq=cast(int, current.get("seq")))
+
+        node = Operation(
+            "reward_menu_close", observe, _closed, dismiss, ("page_not_confirmed", "未确认脚本中心页面切换。")
+        )
+        for attempt in range(2 if retry else 1):
+            # 只有全程认得原页，才可重新核验布局、绑定新的观察序号再关一次。
+            can_retry = retry and attempt == 0
             current = self._reward_layout(page, None, 2)
             try:
-                self.bridge.script_center("close", dialog_seq=cast(int, current.get("seq")))
-            except ClientError as error:
-                if not retry or error.code not in _UNCONFIRMED:
-                    raise
-                wait = 2.0  # 丢回执时等原生请求过期，不能让两次关窗同时在途。
-            else:
-                wait = _REWARD_CLOSE_WAIT
-            if not retry or attempt == 1:
-                self.wait_page(page, closing=True)
+                wait = _REWARD_CLOSE_WAIT if can_retry else min(_WAIT, _REWARD_CLOSE_WAIT)
+                self._close_once(node, current, previous=attempt, wait=wait, observe_lost=retry)
                 return
-            # 首次投递后必须连续认得原页才可再关。出现空帧只等关闭，不接管后来出现的同名菜单。
-            deadline = time.monotonic() + wait
-            while True:
-                observed = self.backend.read("dialog")
-                self.check()
-                if _closed(observed):
-                    return
-                if observed.get("dialog_open") is None and observed.get("dialog_address") is None:
+            except ClientError as error:
+                if error.code != "page_not_confirmed" or not can_retry:
+                    raise
+                if transition:
+                    # 空帧后只观察，不把随后出现的同名菜单当成原窗口重新投递。
                     self.wait_page(page, closing=True)
                     return
-                if self._reward_identity(observed) != original:
-                    raise ClientError("dialog_changed", "在线奖励菜单已变化，未重试关窗。")
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(0.05)
 
     def close(
         self,
@@ -542,13 +660,14 @@ class _Service:
             if bound_menu:
                 self._close_reward_menu(page, retry=rechecked_menu)
                 return
-            self.click(page, button=1 if page["dialog_type"] == 0 else 2)
-            self.wait_page(page, closing=True)
+            self.turn_page(page, step="center_close", button=1 if page["dialog_type"] == 0 else 2, closing=True)
         except ClientError as error:
             # 已有明确领取结论时，单独报告关窗失败，不让调用方误判为可以再领。
             # 选择与收尾可能都被拒绝。保留收尾的具体原因，区分远控让出与换页等情况。
             reason = error.details.get("reason") if bound_menu and error.code == "script_center_rejected" else None
             self.result.update(close_error=reason or error.code)
+            if "workflow" in error.details:
+                self.result.setdefault("workflow", error.details["workflow"])
             if not verified:
                 raise
 
@@ -562,7 +681,7 @@ class _Service:
     def claim(self) -> str:
         home, mesos, cash = self.center()
         self.result.update(mesos_before=mesos, cash_before=cash)
-        offer = self.advance(home, 0, "新人福利")
+        offer = self.advance(home, 0, "新人福利", step="newbie_offer")
         text = _text(offer)
         if offer["dialog_type"] == 0 and text == "您已经领取了新手奖励了。每个角色限领一次。":
             self.close(offer, verified=True)
@@ -598,71 +717,50 @@ class _Service:
         if not label:
             raise ClientError("invalid_job", "目标不是当前冒险家的下一转职业。")
         home, _, _ = self.center(settle_camera=True)
-        guide = self.advance(home, 69, "快速转职")
+        guide = self.advance(home, 69, "快速转职", step="job_open")
         if guide["dialog_type"] != 0 or _text(guide) != "嗨，我是全职业转职官我可以帮助你快速转职哦~~！":
             raise ClientError("guide_changed", "未见转职官引导页。", {"lines": guide["lines"]})
-        self.click(guide, button=8193)
-        menu = self.wait_page(guide)
+        menu = self.turn_page(guide, button=8193, step="job_guide")
         if not _text(menu).startswith("你想转职为一名？") or _option(menu, job)["text"] != label:
             raise ClientError("choice_changed", "转职选项与目标不符。", {"lines": menu["lines"]})
+        bound = self._prepare_click(menu, job, None)
         current = self.check()["character"]
         if not current or current["job"] != before:
             raise ClientError("job_changed", "选择前职业已变化。")
-        try:
-            self.click(menu, link=job, commit=True)
-        except ClientError as error:
-            if error.code != "script_center_not_confirmed":
-                raise
-            self.sent = True
-        until = time.monotonic() + _WAIT
-        while True:
-            page = self.backend.read("dialog")
-            current = self.check()["character"]
-            assert current is not None
-            after = current["job"]
-            self.result.update(after=after)
-            if _closed(page):
-                if after == job:
-                    return "changed"
-            elif page.get("dialog_open") is True and page.get("lines") != menu["lines"]:
-                # 新手转职后可能直接弹出任务传话列表。仅在实际职业已匹配时结束该列表，
-                # 不选其中的任务，也不把任意其他 NPC 页面当作转职成功。
-                if (
-                    after == job
-                    and page.get("npc_id") == dialogs.TASK_DIALOG_PROXY
-                    and page.get("script_dialog_open") is False
-                    and page.get("dialog_type") == 4
-                    and cast(list[str], page["lines"])[:1] == ["冒险岛上有人要给你传话。"]
-                ):
-                    self.close(page, verified=True)
-                    return "changed"
-                if (
-                    page.get("npc_id") == script_center.SCRIPT_CENTER_NPC_ID
-                    and page.get("dialog_type") == 0
-                    and _text(page) == "你还没有满足转职条件！"
-                    and after == before
-                ):
-                    self.result.update(reason="requirements_not_met", message=_text(page))
-                    self.close(page, verified=True)
-                    return "rejected"
-                raise ClientError("receipt_changed", "转职结果页无法确认。", {"lines": page.get("lines")})
-            if after not in (before, job) or time.monotonic() >= until:
-                raise ClientError("job_not_confirmed", "未确认目标职业和转职对话结束。")
-            time.sleep(0.05)
+        page, after = self.flow.ensure(
+            job_selection(self, menu, before, job),
+            initial=Outcome((bound, before), 0),
+            wait=_WAIT,
+            observe_on_error=("script_center_not_confirmed",),
+        ).state
+        if _closed(page):
+            return "changed"
+        # 新手转职后可能直接弹出任务传话列表。仅在实际职业已匹配时结束该列表，
+        # 不选其中的任务，也不把任意其他 NPC 页面当作转职成功。
+        if (
+            after == job
+            and page.get("npc_id") == dialogs.TASK_DIALOG_PROXY
+            and page.get("script_dialog_open") is False
+            and page.get("dialog_type") == 4
+            and cast(list[str], page["lines"])[:1] == ["冒险岛上有人要给你传话。"]
+        ):
+            self.close(page, verified=True)
+            return "changed"
+        if (
+            page.get("npc_id") == script_center.SCRIPT_CENTER_NPC_ID
+            and page.get("dialog_type") == 0
+            and _text(page) == "你还没有满足转职条件！"
+            and after == before
+        ):
+            self.result.update(reason="requirements_not_met", message=_text(page))
+            self.close(page, verified=True)
+            return "rejected"
+        raise ClientError("receipt_changed", "转职结果页无法确认。", {"lines": page.get("lines")})
 
-    def _wait_landing(self, destination: int, deadline: float, *, click_confirmed: bool) -> str:
-        # 长帧中桥快照可能已过期，换图也可能尚未就绪。只给这两种状态额外一轮，原图停滞不续期。
-        until = min(deadline, time.monotonic() + _WAIT)
-        loading_until = min(deadline, until + _WAIT)
-        stayed_at_origin = True
+    def _wait_landing(self, destination: int, until: float, loading_until: float, state: BridgeSnapshot | None) -> str:
+        # 仅在离开原场景或出现长帧后进入。换图加载、过期快照可多等一轮，绝不重新付费。
         while True:
-            try:
-                state = self.check(arrival=True)
-            except ClientError as error:
-                if error.code not in _TRAVEL_TRANSIENT or time.monotonic() >= loading_until:
-                    raise
-                stayed_at_origin = False
-            else:
+            if state is not None:
                 if (
                     state["ready"]
                     and state["map_id"] == destination
@@ -670,18 +768,15 @@ class _Service:
                 ):
                     self.result.update(map_id=destination)
                     return "arrived"
-                if (
-                    not state["ready"]
-                    or state["map_id"] != self.source["map_id"]
-                    or state["scene_generation"] != self.source["scene_generation"]
-                ):
-                    stayed_at_origin = False
                 if time.monotonic() >= (until if state["ready"] else loading_until):
-                    if click_confirmed and stayed_at_origin:
-                        self.result.update(reason="teleport_blocked")
-                        return "blocked"
                     raise ClientError("arrival_not_confirmed", "未确认换场到达目标地图。", {"map_id": state["map_id"]})
             time.sleep(0.05)
+            try:
+                state = self.check(arrival=True)
+            except ClientError as error:
+                if error.code not in _TRAVEL_TRANSIENT or time.monotonic() >= loading_until:
+                    raise
+                state = None
 
     def teleport(self, destination: int) -> str:
         deadline = time.monotonic() + _TRAVEL_BUDGET
@@ -695,8 +790,8 @@ class _Service:
         # 开窗或翻页回执也可能超时。请求目的地不代表实到，落点只由 _wait_landing 记录。
         self.result.update(destination=target.map_id)
         home = self.open_home()
-        menu = self.advance(home, 71, "超级传送")
-        page = self.advance(menu, target.category_index, _CATEGORIES[target.category_index])
+        menu = self.advance(home, 71, "超级传送", step="teleport_menu")
+        page = self.advance(menu, target.category_index, _CATEGORIES[target.category_index], step="teleport_category")
         text = "".join(cast(str, _option(page, target.index)["text"]).split())
         suffix = r"适合[0-9]+~[0-9]+级玩家" if target.category == "leveling" else ""
         price = re.fullmatch(re.escape(target.label) + r"（(?:消耗)?([0-9]+)([百千万]?)金币）" + suffix, text)
@@ -704,20 +799,64 @@ class _Service:
             raise ClientError("destination_changed", "目标名称或页面标价无法核实。", {"option": text})
         fare = int(price[1]) * {"": 1, "百": 100, "千": 1000, "万": 10000}[price[2]]
         self.result.update(price=fare)
-        if time.monotonic() >= deadline:
+        bound = self._prepare_click(page, target.index, None)
+        origin = self.check()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise ClientError("page_not_confirmed", "核对传送页面超时，未选择目的地。")
+        confirmed = False
+        until = loading_until = deadline
+
+        def pay(_: BridgeSnapshot | None) -> None:
+            nonlocal confirmed, until, loading_until
+            try:
+                self._dispatch_click(bound, link=target.index, commit=True)
+                confirmed = True
+            finally:
+                until = min(deadline, time.monotonic() + _WAIT)
+                loading_until = min(deadline, until + _WAIT)
+
+        def observe() -> BridgeSnapshot | None:
+            try:
+                return self.check(arrival=True)
+            except ClientError as error:
+                if error.code not in _TRAVEL_TRANSIENT or time.monotonic() >= loading_until:
+                    raise
+                return None
+
+        departure = Operation(
+            "teleport_pay",
+            observe,
+            lambda state: state is None
+            or not state["ready"]
+            or state["map_id"] != origin["map_id"]
+            or state["scene_generation"] != origin["scene_generation"],
+            pay,
+            ("arrival_not_confirmed", "未确认换场到达目标地图。"),
+        )
         try:
-            self.click(page, link=target.index, commit=True)
+            state = self.flow.ensure(
+                departure, initial=Outcome(origin, 0), wait=min(remaining, _WAIT), observe_on_error=_UNCONFIRMED
+            ).state
         except ClientError as error:
-            if error.code not in _UNCONFIRMED:
+            # 只有点击回执明确且全程留在原场景，才可报告路线阻断。
+            if error.code != "arrival_not_confirmed":
                 raise
-            # 回执不明仍可能到图，但不能据此认定传送不通。
-            return self._wait_landing(destination, deadline, click_confirmed=False)
-        return self._wait_landing(destination, deadline, click_confirmed=True)
+            if not confirmed:
+                error.details["map_id"] = origin["map_id"]
+                raise
+            self.result.update(reason="teleport_blocked")
+            return "blocked"
+        return self._wait_landing(destination, until, loading_until, state)
 
 
 def _run(
-    backend: Backend, request_id: str | None, action: Callable[[_Service], str], *, module: str, reward: str | None = None
+    backend: Backend,
+    request_id: str | None,
+    action: Callable[[_Service], str],
+    *,
+    module: str,
+    reward: str | None = None,
 ) -> JsonObject:
     if request_id is None:
         request_id = uuid.uuid4().hex
@@ -746,7 +885,11 @@ def _run(
         status = "unknown" if unknown else "rejected"
         if reward and not service.sent:
             service.result.update(reward_submitted=False)
-        service.result.update(reason=error.code, message=error.message, details=error.details)
+        # 工作流摘要单列，保留原生拒绝 details 的原有契约。
+        details = error.details.copy()
+        if "workflow" in details:
+            service.result.setdefault("workflow", details.pop("workflow"))
+        service.result.update(reason=error.code, message=error.message, details=details)
     return {**service.result, "status": status}
 
 

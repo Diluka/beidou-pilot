@@ -1,6 +1,7 @@
 """宠物装备只投放一次真实双击，在原场景按实时装备逐槽核对。"""
 
 import os
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -11,8 +12,8 @@ from beidou_pilot.errors import ClientError
 class PetWearTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="dev"))
-        self.enterContext(patch.object(pet_wear.time, "sleep"))
-        self.enterContext(patch.object(pet_wear.time, "monotonic", side_effect=range(200)))
+        self.enterContext(patch.object(time, "sleep"))
+        self.enterContext(patch.object(time, "monotonic", side_effect=(n / 10 for n in range(2000))))
         self.owner = self.enterContext(patch.object(pet_wear.pet_offers, "require_workflow_character"))
         self.bridge = bridge = self.enterContext(patch.object(cashshop, "_bridge")).return_value
         self.state = dict(
@@ -40,7 +41,7 @@ class PetWearTest(unittest.TestCase):
         self.care = dict(
             inventory_complete=True, active_count=1, character_id=9, generation=9, pets=[self.pet], equipment={}
         )
-        self.view = dict(selected_type=1, first_slot=1, expanded=False)
+        self.view = dict(selected_type=5, first_slot=1, expanded=False)
         self.bag = dict(
             instance_ref="bag",
             vtables=["0xb39108"],
@@ -50,7 +51,7 @@ class PetWearTest(unittest.TestCase):
             inventory=self.view,
             root_rect={"left": 10, "top": 20},
         )
-        self.windows = [{"vtables": ["0xb3f13c"]}]
+        self.windows = [{"vtables": ["0xb3f13c"], "address": "scene"}]
         self.focus = self.bag
         self.keyboard = None
         self.backend = Mock()
@@ -58,9 +59,15 @@ class PetWearTest(unittest.TestCase):
         self.backend.runtime.run_id = "r"
         self.backend.read.side_effect = self.read
         self.backend.desktop.side_effect = self.desktop
-        self.enterContext(patch.object(ui, "focus_game"))
-        self.enterContext(patch.object(ui, "open_window", return_value=self.bag))
-        self.tab = self.enterContext(patch.object(ui, "click_window"))
+        self.enterContext(patch.object(ui, "game_focused", return_value=True))
+        self.tab = Mock()
+
+        def click(backend, window, x, y):
+            if (x, y) == (19, 34) and self.view["selected_type"] == 5:
+                self.view["selected_type"] = 1
+            self.tab(backend, window, x, y)
+
+        self.enterContext(patch.object(ui, "click_window", side_effect=click))
         self.open_shop = self.enterContext(patch.object(cashshop, "open_shop"))
         self.close_shop = self.enterContext(patch.object(cashshop, "close_shop"))
         self.clicks = []
@@ -102,9 +109,7 @@ class PetWearTest(unittest.TestCase):
             self.clicks.append(actions[0])
             self.effect()
             return
-        self.assertEqual(
-            actions, [{"action": "hold", "keys": ["i"], "seconds": 0.08}, {"action": "wait", "seconds": 0.25}]
-        )
+        self.assertEqual(actions, [{"action": "hold", "keys": ["i"], "seconds": 0.08}])
         if self.bag in self.windows:
             self.windows.remove(self.bag)
         else:
@@ -118,19 +123,52 @@ class PetWearTest(unittest.TestCase):
 
     def test_delayed_equipment_does_not_replay(self):
         self.effect = lambda: self.items.remove(self.gear)
-        pet_wear.time.sleep.side_effect = lambda _: self.clicks and self.care.update(equipment=self.refreshed)
+        time.sleep.side_effect = lambda _: self.clicks and self.care.update(equipment=self.refreshed)
         self.assertEqual(pet_wear.wear(self.backend, **self.args)["status"], "equipped")
-        self.assertEqual(pet_wear.time.sleep.call_count, 2)  # 开包定位和等待穿戴回执各一次
+        self.assertEqual(self.care["equipment"], self.refreshed)
+        self.assertNotIn(self.gear, self.items)
         self.assertEqual(len(self.clicks), 1)
+
+    def test_active_equipment_page_skips_title_and_tab(self):
+        self.view["selected_type"] = 1
+        self.assertEqual(pet_wear.wear(self.backend, **self.args)["status"], "equipped")
+        self.tab.assert_not_called()
+        self.assertEqual(len(self.clicks), 1)
+
+    def test_lost_ack_settles_first_piece_before_next_click(self):
+        self.prepare_set()
+
+        def lost_ack():
+            if len(self.clicks) == 1:
+                raise ClientError("win32_input_not_confirmed", "unknown")
+            self.assertEqual(self.items[1]["item_id"], 1802026)
+            self.equip_next()
+
+        self.effect = lost_ack
+        time.sleep.side_effect = lambda _: len(self.clicks) == 1 and self.equip_next()
+        self.assertEqual(pet_wear.wear_set(self.backend, **self.batch)["completed"], 2)
+        self.assertEqual(len(self.clicks), 2)
+
+    def test_pending_first_piece_stops_set_at_original_step(self):
+        self.prepare_set()
+        self.effect = lambda: None
+        with self.assertRaises(ClientError) as raised:
+            pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
+        self.assertEqual(
+            raised.exception.details["workflow"], {"step": "pet_wear", "attempts": 1, "reason": "equipment_pending"}
+        )
+        self.assertEqual(len(self.clicks), 1)
+        self.assertNotIn(self.bag, self.windows)
 
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_snowman_first_slot_in_original_scene(self):
         result = pet_wear.wear(self.backend, **self.args)
         self.assertEqual(result, dict(status="equipped", character_id=9, **self.args))
         self.owner.assert_called_once_with(9)
-        self.tab.assert_called_once_with(self.backend, self.bag, 19, 34)
+        self.assertEqual(self.view["selected_type"], 1)
         self.assertEqual(self.clicks, [{"action": "double-click", "x": 34, "y": 86}])
-        self.assertEqual(self.backend.desktop.call_count, 3)
+        self.assertNotIn(self.bag, self.windows)
 
     def test_accessory_in_last_slot_preserves_old_slots(self):
         self.args["item_id"] = self.gear["item_id"] = 1802000
@@ -176,16 +214,24 @@ class PetWearTest(unittest.TestCase):
         self.backend.desktop.assert_not_called()
 
     def test_party_health_bars_allow_only_the_verified_display_layer(self):
-        bar = dict(vtables=["0xb3c82c", "0xb3c7e0", "0xb3c7dc"], width=169, height=73, buttons=[],
-                   root_rect=dict(left=730, top=400, right=899, bottom=473))
+        bar = dict(
+            vtables=["0xb3c82c", "0xb3c7e0", "0xb3c7dc"],
+            width=169,
+            height=73,
+            buttons=[],
+            root_rect=dict(left=730, top=400, right=899, bottom=473),
+        )
         self.windows.append(bar)
         party = dict(status="joined", member_ids=[3, 5, 7, 9])
         self.failed()
         self.state["character"]["party"] = party
         for target, change in (
-            (party, dict(status="unknown")), (party, dict(member_ids=[1, 2, 3, 4])),
-            (bar, dict(height=56)), (bar, dict(buttons=[{"control_id": 2}])),
-            (bar, dict(vtables=["0xb3c82c", "other", "other"])), (bar, dict(root_rect=None)),
+            (party, dict(status="unknown")),
+            (party, dict(member_ids=[1, 2, 3, 4])),
+            (bar, dict(height=56)),
+            (bar, dict(buttons=[{"control_id": 2}])),
+            (bar, dict(vtables=["0xb3c82c", "other", "other"])),
+            (bar, dict(root_rect=None)),
         ):
             with self.subTest(change=change), patch.dict(target, change):
                 self.failed()
@@ -204,8 +250,13 @@ class PetWearTest(unittest.TestCase):
 
     def test_party_bar_above_bag_does_not_allow_double_click(self):
         self.state["character"]["party"] = dict(status="joined", member_ids=[9, 12])
-        bar = dict(vtables=["0xb3c82c", "0xb3c7e0", "0xb3c7dc"], width=150, height=39, buttons=[],
-                   root_rect=dict(left=10, top=80, right=160, bottom=119))
+        bar = dict(
+            vtables=["0xb3c82c", "0xb3c7e0", "0xb3c7dc"],
+            width=150,
+            height=39,
+            buttons=[],
+            root_rect=dict(left=10, top=80, right=160, bottom=119),
+        )
         self.tab.side_effect = lambda *_: self.windows.append(bar)
         self.failed()
         self.assertIn(bar, self.windows)
@@ -241,6 +292,19 @@ class PetWearTest(unittest.TestCase):
         self.effect = Mock(side_effect=ClientError("backend_failed", "unknown"))
         self.failed(attempted=True)
         self.open_shop.assert_not_called()
+
+    def test_close_error_does_not_replace_original_failure(self):
+        def fail():
+            self.bag["instance_ref"] = "other"
+            raise ClientError("backend_failed", "unknown")
+
+        self.effect = fail
+        with self.assertRaises(ClientError) as raised:
+            pet_wear.wear(self.backend, **self.args)
+        self.assertEqual(raised.exception.details["cause"], "backend_failed")
+        self.assertEqual(raised.exception.details["cleanup_error"], "window_changed")
+        self.assertEqual(raised.exception.details["workflow"]["step"], "pet_wear")
+        self.assertEqual(self.backend.desktop.call_count, 2)
 
     def test_old_equipment_must_not_be_removed_or_relocated(self):
         self.care["equipment"] = {"27": 1812001}
@@ -468,7 +532,7 @@ class PetWearTest(unittest.TestCase):
             self.state["character"].update(hp=100)
 
         self.effect = lambda: self.state["character"].update(hp=70)
-        pet_wear.time.sleep.side_effect = confirm
+        time.sleep.side_effect = confirm
         result = pet_wear.wear_set(self.backend, **self.batch)
         self.assertEqual((result["status"], result["completed"]), ("interrupted", 1))
         self.assertEqual(len(self.clicks), 1)
