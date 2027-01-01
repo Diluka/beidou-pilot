@@ -10,9 +10,9 @@ local function character(job, levels)
     return c
 end
 
-local function candidates(c, rows, active, inventory, hp_floor)
+local function candidates(c, rows, active, inventory)
     local found = {}
-    for _, skill in ipairs(skills.candidates(c, { skills = rows }, active or {}, inventory, hp_floor)) do
+    for _, skill in ipairs(skills.candidates(c, { skills = rows }, active or {}, inventory)) do
         assert(skill.kind == "skill" and type(skill.id) == "number" and not found[skill.id])
         found[skill.id] = skill
     end
@@ -94,17 +94,16 @@ check(found[3121008], 3, { WATK = 26, CONCENTRATE = 50 })
 assert(not found[3101002] and not found[3101004])
 local inv = { status = "ok", checksums_valid = true, equipped = { { slot = -11, item_id = 1452051 } } }
 archer.hp = 89
-found = candidates(archer, arrows, nil, inv, 0.6)
+found = candidates(archer, arrows, nil, inv)
 check(found[3101004], 3, { SOULARROW = 1 })
 assert(not found[3101002])
 archer.hp = 90
-assert(not candidates(archer, arrows, nil, inv)[3101002])
-check(candidates(archer, arrows, nil, inv, 0.6)[3101002], 3, { BOOSTER = -2 })
+check(candidates(archer, arrows, nil, inv)[3101002], 3, { BOOSTER = -2 })
 inv.checksums_valid = false
-assert(not candidates(archer, arrows, nil, inv, 0.6)[3101004])
+assert(not candidates(archer, arrows, nil, inv)[3101004])
 inv.checksums_valid = true
 inv.equipped[1].item_id = 1462000
-found = candidates(archer, arrows, nil, inv, 0.6)
+found = candidates(archer, arrows, nil, inv)
 assert(not found[3101002] and not found[3101004])
 archer.mp = 20
 assert(candidates(archer, arrows, { CONCENTRATE = { value = 50 } })[3121002])

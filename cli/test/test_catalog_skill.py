@@ -157,7 +157,7 @@ class CatalogSkillTest(unittest.TestCase):
         for request in (
             move,
             {"action": "party-invite", "sceneGeneration": 2, "partyGeneration": 3, "targetId": 42},
-            {"action": "hunt", "hpFloor": 0.5},
+            {"action": "hunt", "skillId": 1001004},
         ):
             command = ["action", "submit", "dev/007", "--json", json.dumps(request)]
             check(command, "submitWorkbenchAction", {**role, "request": request}, job=job)
@@ -169,8 +169,8 @@ class CatalogSkillTest(unittest.TestCase):
             "[]",
             self.token,
             '{"action":3}',
-            '{"action":"hunt","hpFloor":NaN}',
-            '{"action":"hunt","hpFloor":1e999}',
+            '{"action":"hunt","skillId":NaN}',
+            '{"action":"hunt","skillId":1e999}',
         ):
             self.invoke(["action", "submit", "dev/name", "--json", request], 2)
         self.invoke(["info", "item", "   "], 2)

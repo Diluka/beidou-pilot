@@ -1,5 +1,5 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
-for _, outcome in ipairs({ "resume", "stop", "floor", "timeout", "disabled", "revoked", "dispatched" }) do
+for _, outcome in ipairs({ "resume", "stop", "timeout", "disabled", "revoked", "dispatched" }) do
     local c = Client.new()
     local actor = c.character
     actor.job, actor.magic_origin_is_caster = 200, true
@@ -12,7 +12,7 @@ for _, outcome in ipairs({ "resume", "stop", "floor", "timeout", "disabled", "re
     c.scene.monsters_complete = false
     c:start()
     c:advance(300)
-    local hunt = c:command("hunt", { hp_floor = 0.4, skill_id = 2001005 })
+    local hunt = c:command("hunt", { skill_id = 2001005 })
     c:advance(500)
     assert(c:read("queue/done/" .. hunt) == "ok\n")
     actor.hp, c.world.dead, c.world.revive_requestable = 0, true, true
@@ -41,13 +41,13 @@ for _, outcome in ipairs({ "resume", "stop", "floor", "timeout", "disabled", "re
     elseif outcome == "revoked" or outcome == "disabled" then
         assert(c:read("queue/rejected/" .. manual):find("revive_disabled"))
     end
-    actor.hp, c.world.dead, c.world.revive_requestable = outcome == "floor" and 240 or 500, false, false
+    actor.hp, c.world.dead, c.world.revive_requestable = 50, false, false
     c:enter(c.world.map_id, 10, 100)
     c:advance(1000)
     assert(c:count("revive") == (outcome == "disabled" and 0 or 1))
     local targets = c:read("targets.json")
     if outcome == "resume" then
-        assert(targets:find('"request_id":"' .. c.id .. "-hunt-", 1, true) and targets:find('"hp_floor":0.4'), targets)
+        assert(targets:find('"request_id":"' .. c.id .. "-hunt-", 1, true), targets)
         c.world.facing, c.scene.monsters_complete = "Right", true
         c.scene.monsters = {
             {

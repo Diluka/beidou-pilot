@@ -16,7 +16,6 @@ export default function HuntForm({ disabled, botReady, quick, targets, handoff, 
 }) {
   const [skillText, setSkillText] = useState("");
   const [areaText, setAreaText] = useState("");
-  const [hpText, setHpText] = useState("");
   const [avoidDamage, setAvoidDamage] = useState(true);
 
   const mapId = quick.mapId;
@@ -37,15 +36,12 @@ export default function HuntForm({ disabled, botReady, quick, targets, handoff, 
   // 手选只校验已填写的栏位。两栏都留空时，单体不可用不代表群攻也不可用。
   const autoAvailable = !manual && (targets.autoSkillId !== undefined || targets.autoAreaSkillId !== undefined);
   const hardError = manual && dual ? [single.unavailable, area?.unavailable].find(
-    (reason) => reason && !temporarySkillIssue(reason) && reason !== "hp_floor",
+    (reason) => reason && !temporarySkillIssue(reason),
   ) : undefined;
   const unavailable = autoAvailable ? undefined : hardError ?? area?.unavailable ?? single.unavailable;
-  const hpFloor = hpText.trim() === "" ? undefined : Number(hpText);
-  const hpValid = hpFloor === undefined || (hpFloor >= 0 && hpFloor <= 1);
   const canWait = (!manual || dual) && temporarySkillIssue(unavailable);
-  const hpPreview = area?.unavailable === "hp_floor" && !hardError;
   const canStart = !disabled && selection.valid &&
-    (!unavailable || canWait || hpPreview) && hpValid && quick.hp !== 0;
+    (!unavailable || canWait) && quick.hp !== 0;
 
   return (
     <form className="combat-form" onSubmit={(event) => {
@@ -55,7 +51,6 @@ export default function HuntForm({ disabled, botReady, quick, targets, handoff, 
         ...selection.preference,
         ...(single.skillId !== undefined && { skillId: single.skillId }),
         ...(area?.skillId !== undefined && { areaSkillId: area.skillId }),
-        ...(hpFloor !== undefined && { hpFloor }),
       });
     }}>
       <>
@@ -79,24 +74,17 @@ export default function HuntForm({ disabled, botReady, quick, targets, handoff, 
               ))}
             </select>
           </label>}
-          <label className="field-label">
-            HP 下限（默认 0.3）
-            <input type="number" min="0" max="1" step="any" value={hpText} placeholder="剩余 30% 时停止"
-              disabled={disabled} onChange={(event) => setHpText(event.target.value)} />
-          </label>
         </div>
         <label className="build-option">
           <input type="checkbox" checked={avoidDamage} disabled={disabled} onChange={(event) => setAvoidDamage(event.target.checked)} />
           转场时沿途防御（只打挡路怪）
         </label>
         {quick.hp === 0 && <p className="hint warning">角色已死亡，请先复活。</p>}
-        {hpPreview && <p className="hint warning">群攻会消耗 HP，预览按 30% 下限判断。开始时按所填下限重新核对。</p>}
-        {unavailable && !hpPreview && <p className="hint warning">
+        {unavailable && <p className="hint warning">
           {dual && unavailable === "no_attack_skill" ? "未学会可用的单体或群攻技能" : combatReason(unavailable)}。
           {manual && !canWait && "请改为自动选择或另选技能。"}
           {canWait && "可以开始狩猎。没有可替代的攻击时将暂停，等待资源恢复。"}
         </p>}
-        {!hpValid && <p className="hint warning">HP 下限请填写 0 至 1 之间的数，或留空。</p>}
         <button disabled={!canStart}>开始全图狩猎</button>
       </>
     </form>

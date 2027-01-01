@@ -193,7 +193,7 @@ local function local_intent(ctx, world, sample, own, layers)
     local stance = travel and { x = order.x, y = order.y, magic_origin_is_caster = c.magic_origin_is_caster } or c
     local damage =
         damage_at(ctx, order, request, world, layers[order.platform] or {}, stance, not travel and ctx.game.attack_terrain)
-    local cap = opportunity.outgoing(ctx, manager.condition, request)
+    local cap = opportunity.outgoing(ctx, manager.condition)
     local eta = travel and order.eta_ms or 0
     local heal = heal_covers(cap, stance, order, state.field_graph.platforms[order.platform], eta) and 1 or 0
     if damage + heal == 0 then return end

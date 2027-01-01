@@ -75,17 +75,15 @@ class QuickHuntTests(unittest.TestCase):
                 "character_id": "7",
                 "map_id": "100",
                 "avoid_damage": "1",
-                "hp_floor": "0.3",
             },
             self.fields,
         )
 
     def test_explicit_skill_without_defense(self):
-        self.submit(skillId=4001344, avoidDamage=False, hpFloor=0.0)
+        self.submit(skillId=4001344, avoidDamage=False)
         self.assertEqual("4001344", self.fields["skill_id"])
         self.assertNotIn("area_skill_id", self.fields)
         self.assertEqual("0", self.fields["avoid_damage"])
-        self.assertEqual("0.0", self.fields["hp_floor"])
 
     def test_area_only_does_not_request_a_single_skill(self):
         self.submit(areaSkillId=1001005)
@@ -93,11 +91,10 @@ class QuickHuntTests(unittest.TestCase):
         self.assertNotIn("skill_id", self.fields)
 
     def test_dual_skills_use_one_request(self):
-        result = self.submit(skillId=1001004, areaSkillId=1001005, hpFloor=0.5)
+        result = self.submit(skillId=1001004, areaSkillId=1001005)
         self.assertEqual(result["request_id"], self.fields["id"])
         self.assertEqual("1001004", self.fields["skill_id"])
         self.assertEqual("1001005", self.fields["area_skill_id"])
-        self.assertEqual("0.5", self.fields["hp_floor"])
         self.assertEqual("1", self.fields["avoid_damage"])
         self.assertEqual([self.queue / "slot1.cmd"], list(self.queue.glob("*.cmd")))
 
@@ -169,7 +166,6 @@ class QuickHuntTests(unittest.TestCase):
             ("skillId", [0, 2147483648, 1.5, True, "1001004"]),
             ("areaSkillId", [0, -1, 2147483648, 1.5]),
             ("mapId", [-1, 2147483648, "abc"]),
-            ("hpFloor", [float("nan"), float("inf"), -0.1, 1.1, None, False]),
             ("proximityRange", [100]),
         ]:
             for value in values:

@@ -429,11 +429,10 @@ function M.step(self, ctx, state, world)
             and not state.return_hunt
             and c.action_idle
         then
-            local floor = math.max(defaults.pot_hp / 100, state.active_request and state.active_request.hp_floor or 0)
             local continuing, order, target = hunt_order.continuation(ctx, state, world)
             -- 地面空闲不代表执行体已交还起跳。移速药会改变助跑条件，不能只看输入槽。
             local allow_skill = buffs and continuing ~= "committed"
-            local candidates = buffs and skills.candidates(c, self.catalog, active, game.inventory, floor) or {}
+            local candidates = buffs and skills.candidates(c, self.catalog, active, game.inventory) or {}
             if usable and buff_items then items.add_buffs(candidates, stock) end
             local ready, blocked = {}, {}
             if self.receiving and self.receiving.effects then
@@ -481,7 +480,7 @@ function M.step(self, ctx, state, world)
                     or not order and not live and #world.mobs == 0)
             local frame = {now = now, active = true, actor_id = self.actor, spare = spare}
             local choices, deferred = {}
-            if allow_skill then receiver.collect(self, ctx, state, world, ready, floor, frame, choices) end
+            if allow_skill then receiver.collect(self, ctx, state, world, ready, defaults.pot_hp / 100, frame, choices) end
             action, deferred = M.choose(ready, active, allow_skill, frame, choices)
             if deferred and not action and order then
                 io_module.event(ctx, "agent/hunt/continue", {phase = continuing or order.phase, request_id = order.request_id,

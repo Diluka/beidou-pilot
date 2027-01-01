@@ -67,7 +67,6 @@ function M.start(goal, _now)
             params = {
                 mode = "area_continuous", escort = true, request_id = spec.request_id, map_id = target.map_id,
                 skill_id = target.combat_skill_id, proximity_range = target.combat_proximity_range,
-                hp_floor = target.combat_hp_floor,
                 -- 旧调用方指定的区域仅用于额外限界，不能取代当前行走段。
                 region_left = target.region_left, region_right = target.region_right,
                 region_top = target.region_top, region_bottom = target.region_bottom,

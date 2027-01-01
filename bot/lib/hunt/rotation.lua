@@ -45,14 +45,13 @@ function M.read(goal, env)
         or current.party_relation ~= map.party_relation or current.exp_sharing ~= map.exp_sharing then return end
 
     local elapsed = map.to_ms + (now - snapshot.observed_at) * 1000
-    local margin = c.hp - spec.hp_floor * c.max_hp
     local view = {}
     for _, row in ipairs(map.cells) do
         -- HP 下降只是代理量。若按过去速率连一个发布间隔的余量都不够，不主动去那里。
         -- 未观测到 HP 不算安全，仍可走原有巡猎，但不因热力优先。
         if row.hp_ms >= MIN_MS and elapsed - row.last_hp_ms <= MAX_AGE_MS then
             local entry = {x_from = row.x_from, x_to = row.x_to,
-                unsafe = row.hp_down / row.hp_ms * PUBLISH_MS >= margin}
+                unsafe = row.hp_down / row.hp_ms * PUBLISH_MS >= c.hp}
             if row.exp_ms >= MIN_MS and elapsed - row.last_exp_ms <= MAX_AGE_MS then
                 entry.rate = row.exp_received / row.exp_ms
             end

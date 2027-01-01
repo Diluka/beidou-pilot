@@ -52,7 +52,7 @@ export function currentRisk(tracks: Track[], input: AutoInput, nowMs: number) {
     if (!area || live === false || last.hp_margin === undefined || !at.has(last.ts_ms) ||
         last.ts_ms > nowMs || nowMs - last.ts_ms > 5000 || last.policy !== "experience" ||
         area.terrain_version !== last.terrain_version || area.platforms !== last.zone) continue;
-    if (last.hp_margin <= 0) return `${name} 已到请求的生命下限`;
+    if (last.hp_margin <= 0) return `${name} 生命余量已耗尽`;
     const [platform, lo, hi] = area.platforms.split(":").map(Number);
     for (const row of heat?.cells ?? []) {
       const { id, left, right, hpMs, hpDown, lastHp } = observation(row);
@@ -112,7 +112,7 @@ export function autoPlan(result: HuntPreview, tracks: Track[], input: AutoInput,
       return hold(`${name} 尚未确认当前分配`);
     }
     if (last.hp_margin === undefined) return hold(`${name} 缺少本端生命余量`);
-    if (last.hp_margin <= 0) return unsafe(`${name} 已到请求的生命下限`);
+    if (last.hp_margin <= 0) return unsafe(`${name} 生命余量已耗尽`);
     if (!heat || heat.other_players === "incomplete") {
       return hold(`${name} 等待同轮、同条件的新鲜热力`);
     }

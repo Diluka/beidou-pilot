@@ -69,6 +69,32 @@ do
     assert(c:read("state.json"):find('"activity":{"kind":"idle","phase":"idle"}', 1, true))
 end
 
+-- 正在交战时突然残血，药已派发但还没回血；恢复后同一轮继续攻击新目标。
+do
+    local c = mage()
+    c:manage("hunt", "potions")
+    c:write("agent-supply.tsv", "2\t2120000\t1\t0\n2000002\t100\t0\t300\t0\t0\t0\n")
+    c.inventory.items = { { inventory_type = 2, slot = 1, item_id = 2000002, quantity = 3 } }
+    c.scene.monsters = { mob(1, 60) }
+    c:start()
+    c:advance(500)
+    local id = c:command("hunt")
+    c:dispatch(c:expect("skill"))
+    c:allow("use_item")
+    c.character.hp = 100
+    local red = c:expect("use_item")
+    assert(red.item_id == 2000002)
+    c:dispatch(red)
+    c.inventory.items[1].quantity = 2
+    c.scene.monsters = {}
+    c:advance(600)
+    c.character.hp = 400
+    c.scene.monsters = { mob(2, 80) }
+    assert(c:expect("skill", 2, 3000).skill_id == 2001005)
+    c:wait(function() return c:read("targets.json"):find('"target_id":2') end)
+    assert(c:read("targets.json"):find('"request_id":"' .. id .. '"', 1, true) and c:count("use_item") == 1)
+end
+
 -- 同一次狩猎按可覆盖数量切单攻、群攻；耗尽 MP 后不能自动重启。
 do
     local c = mage()
@@ -111,6 +137,7 @@ for _, reason in ipairs({ "map_changed", "cancelled" }) do
     end
     c.character.movement = { max_speed = 125, max_jump_height = 75 }
     c:allow("move")
+    c.character.hp = 1
     c.scene.monsters = { mob(1, 920), mob(2, 935) }
     c:start()
     c:advance(500)
