@@ -130,6 +130,9 @@ function M.new(context)
             -- 续启后由主控先收新命令，再按真实库存继续原补给；未决不得再下单或恢复旧目标。
             if not settled then
                 self.job.service_error = op.kind .. "_unconfirmed"
+            elseif op.kind == "redeem" and result.ok then
+                -- 每批沿用原补给目标，下一拍根据实收重算，不沿用上一次的份数。
+                self.job.manual_attempted, self.job.redeemed_session = nil, receipt.previous_session
             elseif op.kind == "expand" then
                 self.job.full_shop = nil
             end
@@ -722,7 +725,12 @@ local function supply_manuals(self, context)
     local book = (not job or not job.manual_attempted) and (p.counts[2430033] or 0) > 0 and manuals.allowed(self.root, "redeem")
     local space = job and job.full_shop and not job.expand_attempted
     if not book and not space then return end
-    local op = manuals.plan(self, context, self.stock, true)
+    -- 到店重选时，不按单店货单估计开书后的余量，和放键时的全局盘点保持一致。
+    if job and job.target then
+        p = supplies.plan(context.game, self.catalog, false, nil, nil, true, p.demand)
+        p.return_fare = job.return_fare
+    end
+    local op = manuals.plan(self, context, p, true)
     if op and not M.remote_active(self.root) then return op end
 end
 
@@ -1257,7 +1265,7 @@ function M.step(self, context, status, busy, request, scheduler)
             -- 先换书，再用到账后的库存重选药栏，不为普通药多交接一次。
             self.care_request, self.medicine.pending = nil, nil
             if following then return {kind = "start_supply", manual_only = not needs_supply} end
-            if self.stock.demand and needs_supply and config.enabled(self.root, "restock") and M.can_supply(self) then
+            if needs_supply and config.enabled(self.root, "restock") and M.can_supply(self) then
                 return {kind = "start_supply"}
             end
             self.job = {kind = op.kind, auto = true}

@@ -448,7 +448,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `quick claim newbie` | 领取新人福利，核对金币与点券的实际变化 |
 | `quick claim daily` | 为当前角色签到一次，核对北斗卫星指导书增加一本 |
 | `quick claim online --tier MINUTES` | 按账号今日累计在线分钟数领取指定档位，核对到账和已领标记 |
-| `quick redeem --count N` | 兑换 1～10 本北斗卫星指导书；核对三栏空间、扣书、五项实物和余额 |
+| `quick redeem --count N` | 单批兑换 1～100 本北斗卫星指导书；核对三栏空间、扣书、五项实物和余额 |
 | `quick expand --capacity N` | 确认消耗栏当前总容量为 N 后，花 6,800 点券购买 8 格并退店 |
 | `quick advance --job JOB_ID` | 从脚本中心快速转职一次，以同一角色实际转为指定职业为准 |
 | `quick teleport plan --to MAP_ID` | 只读查询超级传送候选落点、参考费用和剩余门户路线 |

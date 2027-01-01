@@ -153,7 +153,7 @@ def parser() -> Parser:
     claim.add_argument("--tier", type=int, choices=TIERS, help="在线奖励档位（分钟），仅 online 必填")
     claim.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复领取")
     redeem = actions.add_parser("redeem", parents=[common], allow_abbrev=False, help="按指定份数兑换北斗卫星指导书")
-    redeem.add_argument("--count", type=int, choices=range(1, 11), required=True)
+    redeem.add_argument("--count", type=int, choices=range(1, 101), metavar="1..100", required=True)
     redeem.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复兑换")
     # 仅让持有交接租约的监督器子进程解析这一笔，不增加独立的工作台抽奖命令。
     if os.environ.get(TOKEN_ENV) and os.environ.get("BEIDOU_HANDOFF_FROM"):

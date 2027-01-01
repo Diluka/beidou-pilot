@@ -143,21 +143,25 @@ flows:
       - {from: login, to: supply}
   - id: agent-care.manuals.flow
     name: 按需补药与消耗栏扩格
-    summary: 人物和宠物分别判断需要。实际能装就先换一批，扩格独立授权。
+    summary: 人物和宠物分别判断需要。补给中逐批计算兑换量，确认到账后再决定下一批。扩格独立授权。
     scenario: agent-care.manuals
     startsAt: idle
     steps:
       - {id: idle, kind: decision, name: 当前能安全开窗吗？, summary: 已落地、全图无活怪和刷点，窗口和输入空闲。, notes: 闲时和补给中可检查兑换；跟随中开启补货后可为宠物临时换药，不为此专程去店。两项分别检查授权、未决记录和下次允许时间。}
       - {id: room, kind: decision, name: 消耗栏需要腾格吗？, summary: 闲时至多三格，或动态补给时还装不下所需药品或弹药，优先尝试已授权的清包。}
       - {id: clean, kind: outcome, name: 先交给补给清包, summary: 重新盘点后若仍紧张且相同库存已经尝试过，再核对扩格授权。}
-      - {id: needed, kind: decision, name: 人物或宠物需要开书吗？, summary: 人物缺适用药，或已启用的宠物自动药栏没有对应的兑换药。, notes: 有书且已授权才换。宠物已出战并穿对应挂件时，不要求角色缺药或单次能恢复半量。每批一至十本，每本红蓝各十瓶。}
-      - {id: fit, kind: decision, name: 能容纳至少一份奖励吗？, summary: 按实际堆叠合计三种药、召回石和百宝券的占格。, notes: 能装就换，不另留四格，不预借扣书释放的槽。确认到账后按原版物品号配置宠物药栏。}
+      - {id: needed, kind: decision, name: 人物或宠物需要开书吗？, summary: 人物缺适用药，或已启用的宠物自动药栏没有对应的兑换药。, notes: 每本红蓝各十瓶，按能用的药和各自缺口计算本数。宠物已出战并穿对应挂件时，不要求角色缺药或单次能恢复半量。}
+      - id: fit
+        kind: decision
+        name: 本批最多能有效兑换多少本？
+        summary: 在缺口、持书和单批一百本内，按三栏余量选择本数。
+        notes: 三种药合算消耗格，另算召回石和百宝券，计入各自同号余堆。不能预借扣书释放的槽。保留能达到的续航，再尽量用指导书替代商店采购，不为凑整批多开。
       - {id: expand, kind: decision, name: 今天还能获准扩格吗？, summary: 同时开启扩格和点券消费，当前容量至多 88 格，本日未自动购入。}
       - {id: redeem, kind: action, name: 双击指导书，核对兑换份数和清单, summary: 放键并保存未决记录，输入本批数量。确认页不符不兑换。, notes: 复用已有背包，依次激活、选消耗栏、显示原槽，再独立双击指导书。只收起本次打开的背包。}
       - {id: buy, kind: action, name: 按 6800 点券购买消耗栏 8 格, summary: 放键并保存未决记录，付款前复核授权、原容量、价格和余额。}
       - {id: verify, kind: decision, name: 原角色的这笔操作结果明确吗？, summary: 换药核对扣书、五种物品和余额；扩格核对扣款、回图和容量。, notes: 收尾失败另记，不推翻已核实的兑换结果；若未取得完整到账证据仍保留未决。}
       - {id: wait, kind: outcome, name: 暂不操作，继续监测, summary: 以后按最新库存和授权重新判断。}
-      - {id: later, kind: outcome, name: 五分钟后再判断该项, summary: 记录已兑换或明确拒绝，按实际库存重算。}
+      - {id: later, kind: outcome, name: 本次不再开书, summary: 闲时兑换结束或明确拒绝后按原冷却再查，补给还有缺口则转向商店。}
       - {id: tomorrow, kind: outcome, name: 当天不再自动扩格, summary: 北京时间次日零点后才重新判断。}
       - {id: pending, kind: outcome, name: 保留未决记录并暂停该项, summary: 重启或跨日都不重放，先核实实际库存和点券。}
     transitions:
@@ -174,7 +178,8 @@ flows:
       - {from: expand, when: 否, to: wait}
       - {from: redeem, to: verify}
       - {from: buy, to: verify}
-      - {from: verify, when: 已兑换或明确拒绝, to: later}
+      - {from: verify, when: 补给中已确认本批到账，按当前库存继续, to: idle}
+      - {from: verify, when: 闲时已兑换或明确拒绝, to: later}
       - {from: verify, when: 已扩格, to: tomorrow}
       - {from: verify, when: 结果不明, to: pending}
   - id: agent-care.pet.flow
@@ -304,7 +309,7 @@ flows:
         name: 能确认无用禁售药已处理吗？
         summary: 仅在开启出售杂物、无其他玩家的安全落点处理职业不适用的指定禁售药。无候选或不安全时跳过，到店开窗前可再查。
         notes: 仅处理法师的物攻药和其他已转职冒险家的魔攻药。使用本拍引用逐槽丢出，核对原槽为空及总数减少；不以丢弃替代出售，不重放未决操作。
-      - {id: manual, kind: decision, name: 这次补给能先换药吗？, summary: 每轮至多一批。不能在野外换时到安全店图再查，明确结算后重算实际库存。, concept: agent-care.manuals}
+      - {id: manual, kind: decision, name: 还能用指导书补药吗？, summary: 每批至多一百本，到账后按缺口连续兑换。野外不能换时到安全店图再查。, concept: agent-care.manuals}
       - id: ammo
         kind: action
         name: 按当前武器补适用弹药
@@ -351,8 +356,8 @@ flows:
       - {from: list, to: discard}
       - {from: discard, when: 已核实或无需丢弃, to: manual}
       - {from: discard, when: 结果不明, to: stop}
-      - {from: manual, when: 已确认到账或明确拒绝, to: list}
-      - {from: manual, when: 无需或无法兑换，或本轮已核对, to: ammo}
+      - {from: manual, when: 本批到账或扩格成功，重算缺口, to: list}
+      - {from: manual, when: 无需、无法继续或已明确拒绝，按实有库存补差, to: ammo}
       - {from: manual, when: 结果不明, to: stop}
       - {from: ammo, to: shop}
       - {from: shop, when: 有, to: travel}

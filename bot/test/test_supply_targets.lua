@@ -49,6 +49,31 @@ local function fixture(weapon)
     return plan, add, game.character, shop, other, game.inventory
 end
 
+-- 双效药不是固定分配给某一栏。两栏各需 200 瓶、共用药 100 瓶时，15 本就能补齐。
+do
+    local plan, add = fixture()
+    add(both, 100)
+    local demand = {hp=200, mp=200}
+    local p = plan(demand)
+    assert(p.manual_missing == 150)
+    assert(trade.slots_needed(p, "target", 15) == 0, "15 本与双效药已足够，不再为商店药另留一格")
+    assert(trade.slots_needed(p, "target", 14) == 1)
+    add(gift, 100); add(gift, 50); add(2000018, 100); add(2000018, 50)
+    assert(plan(demand).complete and plan(demand).manual_missing == 0)
+end
+
+-- 只有红色奖励药有效，开书后原来分给红栏的双效药可以改给蓝栏。
+do
+    local plan, add, c = fixture()
+    c.max_mp = 650
+    add(both, 100); add(both, 100); add(both, 100)
+    local p = plan({hp=200, mp=200})
+    assert(p.manual_roles.hp and not p.manual_roles.mp and p.manual_missing == 100)
+    assert(trade.slots_needed(p, "target", 10) == 0)
+    add(gift, 100)
+    assert(plan({hp=200, mp=200}).complete)
+end
+
 -- 同店可续堆时不为另一种药多占一格；指导书的额外奖励也不能挤掉留给箭的最后一格。
 do
     local plan, add, _, shop, _, inv = fixture(1452000)
@@ -58,7 +83,7 @@ do
     inv.capacities["2"] = 2
     local p = plan({hp=100, mp=100, family=2060, ammo=1000}, shop)
     assert(p.items[strong].count == 20 and not p.items[red])
-    assert(trade.slots_needed(p) == 1 and trade.slots_needed(p, 2) == 1)
+    assert(trade.slots_needed(p) == 1 and trade.slots_needed(p, "hour", 2) == 1)
 end
 
 -- 只有红药在售，双恢复药必须留够蓝栏，不能因为先算红栏而漏补。
