@@ -392,10 +392,9 @@ export function currentGoal(quick: QuickContext | null, targets: MoveTargets | n
   if (!targets.huntSupported) return null;
   const hunt = targets.hunt;
   // 点击前已知的旧请求不能确认新一轮。补给归来、聊天接管等新请求则以主控回报为准。
-  const another = !!acceptedId && !!hunt && hunt.requestId !== acceptedId;
-  if (acceptedId && (!hunt || (another && hunt.requestId === previousId))) return { kind: "pending", another } as const;
+  if (acceptedId && (!hunt || (hunt.requestId === previousId && hunt.requestId !== acceptedId))) return { kind: "pending" } as const;
   if (!hunt) return null;
-  return { kind: hunt.phase === "stopped" ? "last" : "hunt", progress: hunt, targets, another } as const;
+  return { kind: hunt.phase === "stopped" ? "last" : "hunt", progress: hunt, targets } as const;
 }
 
 export function temporarySkillIssue(reason?: string) {

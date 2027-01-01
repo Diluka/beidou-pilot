@@ -237,11 +237,11 @@ test("受理不代表出手；显示最新一轮的真实改道、战斗、等�
     assert.equal(nodes(render({ ...options, targets }), "button")[0].props.disabled, false);
   }
   const other = renderGoal({ ...options, targets: parseMoveTargets({ ...scene, hunt: { ...progress, request_id: "hunt2" } }) });
-  assert.match(JSON.stringify(other), /另一轮狩猎/);
   assert.match(JSON.stringify(other), /清理当前区域.*已请求攻击/);
-  assert.doesNotMatch(JSON.stringify(other), /尚未读到进展|准备狩猎/);
+  assert.doesNotMatch(JSON.stringify(other), /另一轮狩猎|hint warning|尚未读到进展|准备狩猎/);
   const stopped = { ...options, targets: parseMoveTargets({ ...scene,
     hunt: { ...progress, request_id: "resumed-hunt-2", phase: "stopped", reason: "executor_missing" } }) };
-  assert.match(JSON.stringify(renderGoal(stopped)), /另一轮狩猎.*已停止.*执行器未就绪/);
+  assert.match(JSON.stringify(renderGoal(stopped)), /上次目标.*已停止.*执行器未就绪/);
+  assert.doesNotMatch(JSON.stringify(renderGoal(stopped)), /另一轮狩猎|hint warning/);
   assert.equal(nodes(render(stopped), "button")[0].props.disabled, false);
 });

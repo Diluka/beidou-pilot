@@ -4,6 +4,7 @@ import { parseWorkbenchListResponse } from "./contracts.ts";
 import type { ActionRequest, WorkbenchRole, WorkbenchSummary } from "./contracts.ts";
 import { runBinary, runText, workbenchProgram } from "./processes.ts";
 import { callClient, type ClientAction } from "./client-service.ts";
+import { activity as activityFact, location as locationFact } from "./tools/facts.ts";
 import { gachaPools, parseMoveTargets, parseParty, parseQuestChoices, quickContext } from "./quick-actions.ts";
 
 export type ProcessStep = {
@@ -57,6 +58,35 @@ export async function workbenchStatus(role: WorkbenchRole) {
   const current = targets && quick && targets.mapId === quick.mapId && targets.characterId === quick.characterId;
   return { code, stderr, payload, bot, quick, targets: current ? targets : null };
 }
+
+// 仅控制台需要补读当前活动。不要给 MCP 状态查询或作业预检增加现场读取。
+export async function dashboardStatus(role: WorkbenchRole) {
+  const status = await workbenchStatus(role);
+  const { bot, quick } = status;
+  const scene = bot.receiver?.scene;
+  if (!bot.ready || !quick || !scene || quick.mapId !== scene.mapId) return { ...status, activity: null };
+
+  const facts = await callClient(role.id, { action: "facts", sections: ["activity", "location"] }, 4000, quick.runId);
+  if (!facts.ok) {
+    const changed = ["target_changed", "bridge_identity_changed", "character_changed", "chat_character_changed",
+      "character_unavailable", "stale_bridge_state"].includes(facts.error.code);
+    return { ...status, activity: null, targets: changed ? null : status.targets };
+  }
+  const { data } = facts;
+  if (data.character_id !== quick.characterId || data.map_id !== quick.mapId || data.scene_generation !== scene.generation) {
+    // 两次查询间已换场，不能把旧目标和新活动拼在一起。
+    return { ...status, activity: null, targets: null };
+  }
+  const activity = activityFact.safeParse(data.activity).data;
+  const place = locationFact.safeParse(data.location).data;
+  if (!activity || (activity.kind === "idle") !== (activity.phase === "idle")) return { ...status, activity: null };
+  return { ...status, activity: {
+    ...activity, checkedAt: Date.now(), mapId: scene.mapId,
+    ...(place && place.map_id === scene.mapId && { mapName: place.map_name, channel: place.channel }),
+  } };
+}
+
+export type BotActivity = NonNullable<Awaited<ReturnType<typeof dashboardStatus>>["activity"]>;
 
 export async function workbenchLogs(role: WorkbenchRole, source: "container" | "bot", lines: number) {
   const result =

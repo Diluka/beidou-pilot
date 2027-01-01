@@ -608,10 +608,23 @@ button.ghost {
 
 .goal-panel header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  justify-content: space-between;
+  gap: 4px 12px;
 }
 
+.goal-panel time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.activity-line, .activity-location { display: flex; align-items: center; gap: 5px; }
+.activity-line { flex-wrap: wrap; gap: 4px 12px; }
+.activity-label { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 700; color: var(--cyan); }
+.activity-label::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.activity-label.idle { color: var(--accent); }
+.activity-label.caution { color: #efbf67; }
+.activity-location { color: var(--muted); }
+.activity-location svg { flex: none; }
+.activity-history { border-top: 1px solid var(--line); padding-top: 8px; }
+.activity-history[open] summary { margin-bottom: 6px; }
 .goal-panel [role="status"] { display: grid; gap: 5px; }
 .goal-panel strong { color: var(--cyan); font-size: 15px; }
 .goal-counts { color: var(--ink); font-variant-numeric: tabular-nums; }

@@ -7,6 +7,7 @@ import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-s
 import { currentGoal, isBotControl, parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
 import type { OperationJob } from "@/lib/operations";
+import type { BotActivity } from "@/lib/workbenches";
 import JobPanel from "./job-panel";
 import CombatForm from "./combat-form";
 import CatalogPanel from "./catalog-panel";
@@ -61,6 +62,7 @@ type Session = {
 type LoadedStatus = {
   value: unknown;
   bot: BotReadiness;
+  activity?: BotActivity | null;
   quick: QuickContext | null;
   targets: MoveTargets | null;
 };
@@ -86,11 +88,13 @@ async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   return body;
 }
 
-async function loadStatus(role: Pick<Role, "environment" | "name">): Promise<LoadedStatus> {
+async function loadStatus(role: Pick<Role, "environment" | "name">, mode: "panel" | "preflight" = "panel"): Promise<LoadedStatus> {
   try {
-    const response = await fetch(`/api/workbenches/${role.environment}/${encodeURIComponent(role.name)}/status`, { cache: "no-store" });
+    const url = `/api/workbenches/${role.environment}/${encodeURIComponent(role.name)}/status`;
+    const response = await fetch(mode === "panel" ? `${url}?activity=1` : url, { cache: "no-store" });
     const body = (await response.json()) as {
       bot?: BotReadiness;
+      activity?: BotActivity | null;
       quick?: QuickContext | null;
       targets?: unknown;
       error?: { message?: string };
@@ -102,7 +106,7 @@ async function loadStatus(role: Pick<Role, "environment" | "name">): Promise<Loa
       (body.bot.ready === true || body.bot.ready === false || body.bot.ready === null) &&
       (body.bot.reason === null || typeof body.bot.reason === "string")
     ) {
-      return { value: body, bot: body.bot, quick, targets };
+      return { value: body, bot: body.bot, quick, targets, activity: response.ok ? body.activity : null };
     }
     return {
       value: body,
@@ -202,6 +206,7 @@ export default function Dashboard() {
   const pendingAction = pendingActions[selectedId];
   const selectedStatus = status?.roleId === selectedId && status.containerId === selectedContainerId ? status : null;
   const sampleStale = selectedStatus?.bot.reason === "stale_bridge_state";
+  const activity = selectedStatus?.activity;
   const selectedStatusText = statusText(selectedStatus?.value, sampleStale);
   const moveMode = moveChoice ?? (selectedStatus?.targets ? "reference" : "destination");
   const quick = selected?.running ? selectedStatus?.quick ?? null : null;
@@ -213,7 +218,8 @@ export default function Dashboard() {
     currentHuntRun === quick?.runId ? job?.huntRequestId : undefined, submitted?.previousId);
   // 发令页需要刷新候选怪物；有活动目标时，所有标签页都保持相同的进度刷新频率。
   const trackingProgress = !!selected?.running && (quickTab === "hunt" || quickTab === "combat" ||
-    (!!goal && goal.kind !== "last") || (job?.status === "running" && (job.action === "combat" || job.action === "move")));
+    (!!activity && activity.kind !== "idle") || (!!goal && goal.kind !== "last") ||
+    (job?.status === "running" && (job.action === "combat" || job.action === "move")));
   const jobPresentation = job && (job.action !== "idle" || idle) &&
     (job.action !== "hunt" || job.status !== "accepted" || (quick && currentHuntRun === quick.runId)) ? jobStatusPresentation(job) : null;
   const endpoint = selected ? `/api/workbenches/${selected.environment}/${encodeURIComponent(selected.name)}` : "";
@@ -262,7 +268,6 @@ export default function Dashboard() {
     const nextStatus = await loadStatus({ environment: selectedEnvironment, name: selectedName });
     if (selectedIdRef.current !== roleId) return;
     setStatus({ roleId, containerId: selectedContainerId, ...nextStatus });
-    return nextStatus;
   }, [selectedContainerId, selectedEnvironment, selectedId, selectedName]);
 
   useEffect(() => {
@@ -416,18 +421,23 @@ export default function Dashboard() {
       const partyAction = body.action === "party-invite" || body.action === "party-leave" || body.action === "party-disband";
       if (partyAction || body.action === "supply" || body.action === "gacha" || body.action === "revive" || body.action === "bot-start") {
         // 轮询间隔内可能已重启或切换角色。保留页面选择时的上下文，不把它拼入操作请求。
-        const fresh = await refreshStatus();
-        if (!fresh || selectedIdRef.current !== roleId) return;
+        const fresh = await loadStatus(selected, "preflight");
+        if (selectedIdRef.current !== roleId) return;
+        // 预检不等待活动查询，也不拿缺少活动的结果覆盖正常面板。被拒绝时展示新的现场。
+        const reject = (message: string) => {
+          setStatus({ roleId, containerId: selected.containerId, ...fresh });
+          setError(message);
+        };
         if (!quick || !sameQuickRun(quick, fresh.quick) || fresh.bot.reason === "stale_bridge_state") {
-          throw new Error("无法确认仍是同一次运行的角色，未提交操作。请核对刷新后的状态。");
+          return reject("无法确认仍是同一次运行的角色，未提交操作。请核对刷新后的状态。");
         }
         const currentBot = botCommandAvailability(fresh.bot);
-        if (currentBot.stopOnly || (body.action === "supply" && !currentBot.enabled)) throw new Error(currentBot.message);
+        if (currentBot.stopOnly || (body.action === "supply" && !currentBot.enabled)) return reject(currentBot.message);
         if (body.action === "gacha" && (!fresh.bot.ready || fresh.quick?.mapUnavailable || !fresh.quick?.hp)) {
-          throw new Error("请等待角色存活、入图且主控就绪后再抽奖。");
+          return reject("请等待角色存活、入图且主控就绪后再抽奖。");
         }
-        if (partyAction && fresh.quick?.mapId !== quick.mapId) throw new Error("地图已变化，请重新选择队伍操作。");
-        if (body.action === "revive" && fresh.quick?.hp !== 0) throw new Error("未确认角色仍处于死亡状态，未提交复活。");
+        if (partyAction && fresh.quick?.mapId !== quick.mapId) return reject("地图已变化，请重新选择队伍操作。");
+        if (body.action === "revive" && fresh.quick?.hp !== 0) return reject("未确认角色仍处于死亡状态，未提交复活。");
       }
       const response = await jsonRequest<{ ok: true; job: Job; interrupt: boolean }>(`${endpoint}/actions`, {
         method: "POST",
@@ -799,7 +809,8 @@ export default function Dashboard() {
           </div>
 
           <div className="dashboard-column">
-            {selected?.running && <GoalPanel goal={goal} stale={sampleStale} ready={!!quick && !!selectedStatus?.bot.ready} />}
+            {selected?.running && <GoalPanel goal={goal} stale={sampleStale} activity={activity}
+              ready={!!quick && !!selectedStatus?.bot.ready} reason={selectedStatus?.bot.reason} />}
             <section className="panel monitor-panel">
               {selected ? (
                 <RemoteConsole
