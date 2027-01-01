@@ -310,7 +310,14 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
         opened = flow.ensure(turn_page(intro, menu, "next"), initial=Outcome(raw, 0), wait=2.0)
         record["stage"] = "menu_opened"
         _write_pending(pending, record)
-        flow.ensure(turn_page(menu, confirmation, "select", str(policy.choice_id)), initial=opened, wait=2.0)
+        # 选目的地只进入确认页。原版菜单已绘制但首击未生效时，仅在仍为同一菜单时再选一次。
+        flow.ensure(
+            turn_page(menu, confirmation, "select", str(policy.choice_id)),
+            initial=opened,
+            attempts=2,
+            wait=1.0,
+            retry_if=lambda page: menu.matches(page, policy.npc_id),
+        )
         record["stage"] = "confirmation_opened"
         _write_pending(pending, record)
         result = flow.ensure(ride, wait=4.0).state

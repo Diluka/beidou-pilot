@@ -460,6 +460,28 @@ class FixedTaxiTest(unittest.TestCase):
                 self.assertEqual(taxi.fixed(backend, "henesys-ellinia")["status"], "completed")
             self.assertEqual(calls, [("next", None), ("select", "2"), ("yes", None)])
 
+    def test_still_at_original_menu_may_select_again_but_only_pay_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = FakeBackend(Path(directory), [INTRO, MENU, CONFIRM])
+            bridge = FakeBridge([native(), native(), native(), native(), native(101000000, 5)])
+            calls = []
+
+            def click(backend, x, y):
+                if x == 40 and ("select", "2") not in calls:
+                    calls.append(("select", "2"))
+                    return
+                record_click(calls)(backend, x, y)
+
+            with (
+                patch.object(taxi, "BridgeClient", return_value=bridge),
+                patch.object(taxi, "collect", side_effect=[scene(), scene(), scene(101000000, 19200)]),
+                patch.object(taxi.dialogs, "talk", side_effect=lambda _b, target, before_dispatch: before_dispatch()),
+                patch.object(taxi.dialogs.win32_input, "click_root", side_effect=click),
+                patch.object(ui_workflow.time, "monotonic", side_effect=count(step=2)),
+            ):
+                self.assertEqual(taxi.fixed(backend, "henesys-ellinia")["status"], "completed")
+            self.assertEqual(calls, [("next", None), ("select", "2"), ("select", "2"), ("yes", None)])
+
     def test_stalled_intro_never_resends_next_or_selects_a_destination(self):
         with tempfile.TemporaryDirectory() as directory:
             backend = FakeBackend(Path(directory), [INTRO, INTRO])
