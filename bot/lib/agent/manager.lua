@@ -690,6 +690,14 @@ local function ongoing(request)
     return request and (request.kind == "hunt" or request.kind == "follow" or request.mode == "area_continuous")
 end
 
+-- Web 与 pilot 按同一契约读取进度。未有可执行指令的阶段也要携带版本和计数。
+local function hunt_segment(request, phase, reason)
+    return {request_id = request.intent_id or request.request_id, execution_id = request.request_id,
+        phase = phase, reason = reason, version = 0, map_id = request.map_id, target_id = 0, count = 0,
+        attacks = 0, hits = 0, skill_id = request.skill_id or request.area_skill_id or 0,
+        avoid_damage = request.avoid_damage, mob_ids = request.mob_ids}
+end
+
 local function suspend(state, request, reason)
     local wait = pool.offer(state.pool, "primary", pool.NORMAL, reason)
     wait.owner, wait.running = "continuation", false
@@ -708,10 +716,7 @@ local function suspend(state, request, reason)
         state.pending_moves[request.request_id] = nil
         return
     end
-    state.hunt = {request_id = request.intent_id or request.request_id, execution_id = request.request_id,
-        phase = "paused", reason = reason, map_id = request.map_id, target_id = 0, count = 0,
-        attacks = 0, hits = 0, skill_id = request.skill_id or request.area_skill_id or 0,
-        avoid_damage = request.avoid_damage, mob_ids = request.mob_ids}
+    state.hunt = hunt_segment(request, "paused", reason)
 end
 
 local function withdraw(context, state, reason)
@@ -789,10 +794,7 @@ local function publish_hunt(context, state, request, resume)
         request.request_id = context.tick.script_id .. "-hunt-" .. state.leg
         request.scene_generation, request.published_at = context.game.world.scene_generation, nil
     end
-    state.hunt = {request_id = request.intent_id, execution_id = request.request_id, map_id = request.map_id,
-        phase = "starting", version = 0, count = 0, attacks = 0,
-        hits = 0, skill_id = request.skill_id or request.area_skill_id or 0, target_id = 0,
-        avoid_damage = request.avoid_damage, mob_ids = request.mob_ids}
+    state.hunt = hunt_segment(request, "starting")
     state.targets_at = nil
     publish_request(context, state, request)
 end

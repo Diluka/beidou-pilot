@@ -776,6 +776,7 @@ local function return_from_operation(self, context)
     end
     self.live = result.shop
     if not self.live then return result.shop_error or "shop_unconfirmed" end
+    if result.quote_error then job.weapon_issue = result.quote_error end
     job.shop_permission = nil -- 已经进店；每笔交易单独授权，不妨碍关店。
     self.shop_identity = {character = receipt.character_id, map = result.map_id, scene = result.scene_generation}
     local shop = op.kind == "shop_open" and selected_shop(self)
@@ -1234,7 +1235,8 @@ function M.offer(self, context, world, request, busy)
     end
     local dialog = game.dialog
     if not (dialog and dialog.dialog_open) then self.notice_generation = nil end
-    local blocked = busy or self.suppress or self.feeding or game.world.dead or game.character.hp == 0
+    local blocked = busy and "activity_busy" or self.suppress and "suppressed" or self.feeding and "feeding"
+        or (game.world.dead or game.character.hp == 0) and "character_dead"
     local window = dialog and dialog.dialog_open or game.shop and game.shop.open
     local notice = dialog and dialog.dialog_open and notice_page(dialog) and not (game.shop and game.shop.open)
         and self.notice_generation ~= game.world.scene_generation and config.enabled(self.root, "travel")
@@ -1281,7 +1283,7 @@ function M.offer(self, context, world, request, busy)
     local supply = M.can_supply(self) and (clean_first or needs and ((stock.mesos or 0) > 0 or stock.pressure
         or stock.weapon_in_bag or config.enabled(self.root, "restock") and supply_manuals(self, context)))
     pool.update(queue, "supply", supply, stock and stock.low and not stock.safe_to_resume and 20 or pool.NORMAL,
-        blocked or window or self.trade_error or defer and not clean_first)
+        blocked or window and "window_open" or self.trade_error or defer and not clean_first and "cleanup_deferred")
     -- 兑换会改变药栏选择。补给内部也先兑换；能先清包时不为扩格付费。
     pool.update(queue, "manuals", op and not clean_first, op and op.kind == "redeem" and 50 or 90, window)
     if self.suppress then self.suppress, self.last_shortage = nil, self.shortage end

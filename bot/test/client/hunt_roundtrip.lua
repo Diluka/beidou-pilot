@@ -74,6 +74,14 @@ for _, case in ipairs({ "interrupted", "stop", "replace", "disabled", "normal", 
     route("quote\t100000000\t103000000", back)
     c:wait(function() return c.held[1] == "up" end)
     assert(goal("primary"):find('"blocked_by":"upkeep"') and goal("primary"):find(hunt, 1, true))
+    if case ~= "combat" then
+        -- Web 和 pilot 用同一个进度契约；若少了 version，会把整条挂起中的狩猎过滤掉。
+        local progress = assert(c:read("targets.json"):match('"hunt":(%b{})'))
+        assert(progress:find('"request_id":"' .. hunt .. '"') and progress:find('"phase":"paused"'))
+        for _, field in ipairs({ "version", "count", "skill_id", "target_id", "attacks", "hits" }) do
+            assert(progress:find('"' .. field .. '":%d+'), field .. " missing: " .. progress)
+        end
+    end
     local attacks = c:count("skill")
     c.terrain.portals = { { index = 4, name = "west", x = 10, y = 110, target_map_id = 103000000, type = 2 } }
     c.scene.monsters, c.scene.npcs = {}, { { template_id = 11, object_id = 55, name = "商人", x = 10, y = 100 } }

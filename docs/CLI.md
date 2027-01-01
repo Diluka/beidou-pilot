@@ -500,6 +500,8 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 
 直接构造 `NPC_TALK_MORE`（`0x3C`）裸包会让客户端断开重连，已废弃该路径；`quick choose` 保留用于对照复现，不再作为正常入口。
 
+`shop open [ITEM_ID] --npc-template-id TEMPLATE --npc-object-id OBJECT` 中，可选的装备编号只用于查找商品。例：`shop open 1372005 --npc-template-id 1031000 --npc-object-id OBJECT`（替换为现场对象）。推荐页已显示该物品，或已在全部页时不切页；否则按购装和换装授权尝试切到全部页。`opened` 仅指开店，`tab_attempts` 为切页输入次数，切页受阻另记 `quote_error`。实际询价使用切页后本店的货单。此操作不购买、不穿戴。
+
 ### 共用快捷服务
 
 ```bash

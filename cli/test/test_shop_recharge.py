@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from beidou_pilot import shop_recharge as action
+from beidou_pilot.cli import dispatch, parser
 from beidou_pilot.errors import ClientError
 from test.img_fixture import Real, write_img
 
@@ -41,6 +42,8 @@ class Store:
             for i, count in enumerate((1, 100, 300, 50, 60, 70, 80, 90, 110), 1)
         ]
         self.tab = 0
+        self.buy_tab = 1
+        self.offers = [1372002, 1372004, 1382003, 1382005, 1382004, 1322002]
         self.first = 0
         self.selected = -1
         self.modal = None
@@ -105,6 +108,8 @@ class Store:
                 "npc_id": 1011100,
                 "busy": False,
                 "quantity_dialog": None,
+                "buy_tab_index": self.buy_tab,
+                "buy_items": [{"item_id": item} for item in self.offers],
                 "sell_tab_index": self.tab,
                 "sell_tabs": [{"index": 1, "left": 51, "right": 84}],
                 "sell_first_index": self.first,
@@ -127,7 +132,9 @@ class Store:
 
     def click_window(self, backend, window, x, y):
         self.inputs.append((x, y))
-        if (x, y) == (301, 107):
+        if (x, y) == (32, 107):
+            self.buy_tab = 0
+        elif (x, y) == (301, 107):
             self.tab = 1
         elif (x, y) in ((448, 316), (448, 132)):
             self.first += 1 if y == 316 else -1
@@ -167,6 +174,34 @@ class RechargeTests(unittest.TestCase):
         self.enterContext(patch.object(action, "BridgeClient", side_effect=lambda *_: self.store))
         self.enterContext(patch.object(action.ui, "click_window", self.store.click_window))
         self.control = self.enterContext(patch.object(action.ui, "click_control", side_effect=self.store.click_control))
+
+    def test_missing_weapon_only_reveals_all_goods(self):
+        with patch.object(action, "require_management") as check:
+            result = {}
+            action.reveal_equipment(self.store, 1011100, 1372002, result)
+            self.assertEqual(result["tab_attempts"], 0)
+            action.reveal_equipment(self.store, 1011100, 1372005, result)
+            self.assertEqual(result["tab_attempts"], 1)
+            self.assertEqual(self.store.buy_tab, 0)
+            action.reveal_equipment(self.store, 1011100, 1372005, result)
+            self.assertEqual(result["tab_attempts"], 0)
+            self.assertEqual(self.store.inputs, [(32, 107)])
+            check.assert_called_once()
+
+    def test_missing_weapon_never_clicks_an_unknown_tab_or_without_permission(self):
+        for tab, code in ((None, "tab_unknown"), (1, "management_disabled")):
+            self.store.buy_tab = tab
+            with self.assertRaises(ClientError) as error:
+                action.reveal_equipment(self.store, 1011100, 1372005, {})
+            self.assertEqual(error.exception.code, code)
+        self.assertEqual(self.store.inputs, [])
+
+    def test_open_for_quote_reports_the_existing_shop_even_when_tab_is_blocked(self):
+        args = parser().parse_args(["shop", "open", "1372005", "--npc-object-id", "77", "--npc-template-id", "1011100"])
+        result = dispatch(self.store, args)
+        self.assertTrue(result["opened"] and result["already_open"])
+        self.assertEqual(result["quote_error"], "management_disabled")
+        self.assertFalse(self.store.inputs)
 
     def charge(self, **kwargs):
         return action.recharge(self.store, **{"npc_id": 1011100, **self.store.quote, **kwargs})

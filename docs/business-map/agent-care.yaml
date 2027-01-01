@@ -85,6 +85,7 @@ nodes:
       - {kind: file, value: bot/lib/supply/cleanup.lua, description: 按实际补给、物品用途与同号库存判断哪些槽位应当保留。}
       - {kind: file, value: bot/lib/supply/discard.lua, description: 在安全地点逐槽丢弃明确无用的禁售药，核对槽位和总量。}
       - {kind: file, value: cli/beidou_pilot/commerce_catalog.py, description: 核对历史未决交易、受保护装备及购装预算和范围。}
+      - {kind: symbol, file: cli/beidou_pilot/shop_recharge.py, value: reveal_equipment, description: 推荐页缺少指定装备才展开全部页，切页与下单分别核验。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: medicine, description: 合并日常可用药，单列备用小药，单独筛选可新购的药。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: rechargeable, description: 飞镖与枪弹共用持有组、可用容量和缺组判断。}
@@ -347,7 +348,7 @@ flows:
         name: 店里还有可执行的买卖吗？
         summary: 先按角色保留需求选出能腾格的整槽，再核对出售、补货与购装权限。窗口、余额或背包暂不可读时保留原店等待复核，已发交易不重放。
         notes: |
-          按本次武器店的唯一实时报价核对单件价格、唯一适配槽、限价和可用预算。未能下单时保留首次原因，不让后续药店覆盖。未穿上目标武器时单独报告，不把药品补齐算作整备完成。
+          推荐页缺少入门武器时，先确认原店全部页，再按本次唯一实时报价核对单件价格、唯一适配槽、限价和可用预算。未能下单时保留首次原因，不让后续药店覆盖。未穿上目标武器时单独报告，不把药品补齐算作整备完成。
           主力及宠物用药、指导书奖励药、增益储备、珍稀卷轴、点装、任务品、未知资料优先保护。普通强化卷、多余恢复药、指定召唤包和重复椅子按整槽处理。保护数量按同号全包重算，不拆堆凑额度。
           已转职冒险家出售普通未强化装备时，静态要求与实物一致、强化槽完整且明确排除本职业系的，即使因性别无可穿部位也可卖。仅性别不合不卖。同类淘汰还须当前可穿且身上同槽实例全面胜出。
           更换镜像不清空历史凭证。清包与购装策略由程序管理，保留已有交易限制。补给时新拾取的淘汰件不等预警就能到店复核。一般购装只在现有行程内按预算和金币保留额买至多一件明确升级，另已开启换装才安排穿戴。

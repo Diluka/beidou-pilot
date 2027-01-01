@@ -688,6 +688,8 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
     else:
         raise SupplySupervisorError("商店回执与本次操作不符。")
     result: JsonObject = {"ok": True, "status": status}
+    if kind == "shop_open" and isinstance(data.get("quote_error"), str):
+        result["quote_error"] = data["quote_error"]
     for key in ("cash_before", "cash_after", "mesos_before", "mesos_after", "quantity_after", "close_error", "price"):
         if key in data:
             result[key] = data[key]
@@ -699,6 +701,13 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
     operation = cast(JsonObject, handoff["operation"])
     args = _arguments(operation, session)
     kind = operation["kind"]
+    if kind == "shop_open":
+        resume = cast(JsonObject, handoff["resume"])
+        target = resume.get("weapon_target")
+        if resume.get("shop_permission") == "buy_equipment" and target is not None:
+            if type(target) is not int or target // 1000000 != 1 or resume.get("npc") != operation["npc_id"]:
+                raise SupplySupervisorError("开店询价的装备或商人不符。")
+            args.insert(2, str(target))
     if kind == "pet_summon":
         target = cast(JsonObject, handoff["resume"]).get("login_pet")
         if target is not None:

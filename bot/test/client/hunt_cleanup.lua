@@ -52,6 +52,9 @@ for _, cause in ipairs({ "full", "ammo", "manual", "protected", "portal", "unsaf
         c:advance(1100)
         assert(not c:read("agent-routes.request") and c:read("targets.json"):find(id, 1, true), cause)
         assert(not c:read("hunt.jsonl"):find('"end_reason":"restock"'))
+        if cause ~= "protected" then
+            c:wait(function() return c:read("state.json"):find('"reason":"cleanup_deferred"', 1, true) end)
+        end
         if i < 3 then bag[33] = nil end
     end
     if cause == "ammo" then
