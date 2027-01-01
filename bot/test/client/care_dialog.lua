@@ -17,7 +17,7 @@ local d = {
 c.shop = { open = false }
 c:start(true)
 c:advance(500)
--- 未授权时不收起玩家正在使用的对话。开启后才尝试恢复，撤权时只结算已提交的关窗。
+-- 开启托管才尝试恢复，撤权时只结算已提交的关窗。
 c.dialog = d
 d.script_dialog_open = false
 c:advance(2000)
@@ -32,33 +32,20 @@ assert(c:expect("release").token == first.token)
 c:advance(3500)
 assert(c:count("npc_reply") == 1)
 c:manage("party")
-d.script_dialog_open = nil
--- 仅有焦点窗口时，脚本信号缺失和明确关闭是不同事实。焦点、按钮、交易和远控都要复核。
+-- 失焦或正在交易时不提交。只有焦点时也可以结束，远控标记与布局标签都不是关窗许可。
+d.script_dialog_open, d.focused_window.address = nil, "0x105"
 c:advance(1500)
 assert(c:read("state.json"):find("dialog_unverified"))
-d.script_dialog_open, d.buttons[1].control_id = false, 6
+d.focused_window.address, d.button_layout_validation, c.shop.open = d.dialog_address, "unknown", true
 c:advance(1500)
-d.buttons[1].control_id, d.focused_window.address = 2, "0x105"
-c:advance(1500)
-d.focused_window.address, d.button_layout_validation = d.dialog_address, "unknown"
-c:advance(1500)
-d.button_layout_validation, c.shop.open = "observed-cases-verified", true
-c:advance(1500)
+assert(c:count("npc_reply") == 1)
 c.shop.open = false
 c:write("remote-input", tostring(os.time()))
-c:advance(1500)
-assert(c:read("state.json"):find("remote_input"))
-c:write("remote-input", "0")
-c:advance(900)
-for i = 2, 4 do
-    local call = c:expect("npc_reply", i, 3000)
-    assert(call.action == "close" and call.npc_id == d.npc_id and call.close_page:find(d.dialog_address, 1, true))
-    c:dispatch(call)
-    assert(c:expect("release", i).token == call.token)
-end
--- 派发不等于关窗。三次失败后退让，观察缺失也不能恢复；保留最后收到的跟随目标。
-c:advance(5000)
-assert(c:count("npc_reply") == 4 and c:read("state.json"):find("verifying"))
+local call = c:expect("npc_reply", 2)
+assert(call.action == "close" and call.npc_id == d.npc_id and call.close_page:find(d.dialog_address, 1, true))
+c:dispatch(call)
+assert(c:expect("release", 2).token == call.token)
+-- 派发不等于关窗。观察缺失也不能恢复；保留最后收到的跟随目标。
 c:command("stop")
 c:advance(200)
 local follow = c:command("follow", { target = "Alice" })
@@ -72,6 +59,34 @@ c.dialog = closed
 c:allow("move")
 assert(c:expect("move").keys[1] == "right")
 assert(c:read("state.json"):find('"phase":"closed"'))
+
+-- 关窗无效或无法定位焦点都不能无限等。旧移动要拿到终态，工作台才能接手重启。
+for _, focused in ipairs({ true, false }) do
+    c = Client.new()
+    c:manage("party")
+    c.shop = { open = false }
+    c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "拉克里斯", x = 95, y = 100 } }
+    c:start(true)
+    c:advance(500)
+    c.dialog = d
+    d.focused_talk_dialog_open = focused
+    c:allow("npc_reply")
+    local move = c:command("move", { move_kind = "npc", target = "拉克里斯" })
+    if focused then
+        for i = 1, 3 do
+            local attempt = c:expect("npc_reply", i, 3000)
+            assert(attempt.action == "close")
+            c:dispatch(attempt)
+            assert(c:expect("release", i).token == attempt.token)
+        end
+    end
+    c:advance(focused and 3000 or 11000)
+    assert(c:count("npc_reply") == (focused and 3 or 0))
+    assert(c:read("queue/rejected/" .. move) == "rejected=dialog_blocked\n", c:read("state.json"))
+    local ended = c:session(c.id)
+    assert(ended.status == "completed" and ended.return_reason == "dialog_blocked" and ended.control_released)
+    assert(not c:session("lib.movement.executor") and #c.held == 0)
+end
 
 -- 原生事务槽由加点占用时，晚到的普通对话不能抢关。超时放槽后再核对新页面。
 c = Client.new()
@@ -95,10 +110,11 @@ c.dialog = {
     choices = {},
     buttons = { { control_id = 2, game_x = 180, game_y = 110, click_validation = "verified-observed-case" } },
 }
-c:advance(2200)
-assert(c:read("growth-ap.receipt.lua") and c:count("auto_ap") == 1)
+c:advance(1500)
+assert(c:read("growth-ap.receipt.lua") and c:count("auto_ap") == 1 and c:count("npc_reply") == 0)
 c:allow("npc_reply")
 local reply = c:expect("npc_reply")
+assert(c:expect("release").token == c.calls.auto_ap[1].token)
 assert(reply.action == "close" and reply.npc_id == 1010001 and reply.close_page:find("0xBB", 1, true))
 c:dispatch(reply)
 c.dialog = closed

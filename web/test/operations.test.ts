@@ -76,11 +76,11 @@ test("抽奖错误在当前页面与共享作业保留相同的停因、建议�
   }
   const legacy = await draw();
   assert.equal(legacy.status, "failed");
-  assert.match(legacy.resultMessage!, /废弃都市.*0\/3.*远控.*15 秒/);
+  assert.match(legacy.resultMessage!, /废弃都市.*0\/3.*远控.*更新客户端/);
   code = "window_blocked";
   details = { request_id: requestId };
   const rejected = await draw();
-  assert.match(rejected.resultMessage!, /请求 3 次.*关闭.*商店/);
+  assert.match(rejected.resultMessage!, /请求 3 次.*对话或商店/);
   assert.doesNotMatch(rejected.resultMessage!, /已确认|余券/);
   code = "gacha_unconfirmed";
   details = { request_id: requestId, drawn: 1, last_confirmed_tickets: 50, extra: "private-field",
