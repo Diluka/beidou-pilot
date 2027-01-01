@@ -3593,7 +3593,7 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
         input.TakeDispatch(now); // Consume before every validation/native entry; never replay this request.
         nativeEquipInvoked = false;
         const char* reason = "equip_state_unavailable";
-        std::uint32_t context = 0;
+        std::uint32_t context = 0, user = 0;
         if (UnixMilliseconds() >= nativeEquipAdmission.deadlineMs)
             reason = "equip_request_expired";
         else if (!previousState.ready || !previousState.characterKnown || !previousState.character.known[6]
@@ -3608,15 +3608,21 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
                                                                   : "equip_executable_unavailable";
             else if (const auto mismatch = NativeEquipFingerprintMismatch())
                 reason = mismatch;
+            else if (!ReadAt(0x00BEBF98, user) || !user || user != transactionIdentity.native.user)
+                reason = "transaction_identity_changed";
             else if (ValidateNativeEquip(nativeEquipAdmission, context, reason)) {
+                // Recheck after key release: calling the native gate while busy opens a modal prompt.
+                const auto open = BeiDouBridge::NativeDropAction::ReadGate(user, ReadAt<std::uint32_t>);
                 // V17 0x4F5697 ends in ret 4: this is a callee-clean one-argument gate.
                 const auto gate = reinterpret_cast<int(__stdcall*)(int)>(0x004F5697);
-                const bool allowed = gate(1) != 0;
+                const bool allowed = open == MapleControl::Fact::True && gate(1) != 0;
                 if (!current()) return false;
                 const bool sameIdentity = allowed && TickTransactionIdentityMatches();
                 if (!current()) return false;
                 std::uint32_t liveContext = 0;
-                if (!allowed)
+                if (open == MapleControl::Fact::Unknown)
+                    reason = "equip_gate_unavailable";
+                else if (!allowed)
                     reason = "equip_native_gate_closed";
                 else if (!sameIdentity || !ReadAt(0x00BE7918, liveContext) || liveContext != context)
                     reason = "transaction_identity_changed";

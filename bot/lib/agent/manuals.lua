@@ -3,7 +3,7 @@ local config = require("lib.config")
 local idle = require("lib.agent.idle_refuge")
 local rewards = require("lib.agent.rewards")
 local supplies = require("lib.supply.plan")
-local trade = require("lib.supply.trade")
+local restock = require("lib.supply.restock")
 local feeding = require("lib.care.feeding")
 local medicine = require("lib.care.medicine")
 local receipt = require("lib.profession.growth_receipt")
@@ -77,18 +77,18 @@ local function batch(root, game, p, supply)
     -- 空间不够则先保一小时；不预借扣书才能释放的槽。
     local tier, reserve
     if supply and p.demand then
-        if (p.mesos or 0) > (p.return_fare or 0) and trade.slots_needed(p) <= p.free_slots then
+        if (p.mesos or 0) > (p.return_fare or 0) and restock.slots_needed(p) <= p.free_slots then
             tier = "target"
-        elseif trade.slots_needed(p, "hour") <= p.free_slots then
+        elseif restock.slots_needed(p, "hour") <= p.free_slots then
             tier = "hour"
         else
             tier = "low"
         end
-        reserve = math.max(p.free_slots, trade.slots_needed(p, tier))
+        reserve = math.max(p.free_slots, restock.slots_needed(p, tier))
     end
     for count = n, 1, -1 do
         local slots = stacks(count * 10, hp) + stacks(count * 10, mp) + stacks(count, cures)
-        if slots <= p.free_slots and (not reserve or slots + trade.slots_needed(p, tier, count) <= reserve) then
+        if slots <= p.free_slots and (not reserve or slots + restock.slots_needed(p, tier, count) <= reserve) then
             return count, pet_needed
         end
     end
@@ -100,7 +100,7 @@ function M.can_expand(worker, ctx, p, staging)
     return p.demand and not job.manual_only and (not job.expand_attempted or staging)
         and not job.out_of_budget and (p.mesos or 0) > (job.return_fare or 0)
         and M.allowed(worker.root, "expand") and ctx.game.inventory.capacities["2"] <= 88
-        and trade.slots_needed(p) > p.free_slots and ready(worker, "expand")
+        and restock.slots_needed(p) > p.free_slots and ready(worker, "expand")
 end
 
 function M.plan(worker, ctx, p, supply, staging)

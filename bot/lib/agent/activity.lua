@@ -1,4 +1,4 @@
--- 只在主控落盘心跳时读取本拍目标和执行体已提交的短期反馈，不推进任务，也不读取历史报告。
+-- 主控心跳和换装共用本拍目标与执行体已提交的短期反馈，不推进任务，也不读取历史报告。
 local protocol = require("lib.agent.protocol")
 local hunt_order = require("lib.agent.hunt_order")
 local M = {}

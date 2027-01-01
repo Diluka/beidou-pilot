@@ -1,5 +1,6 @@
 -- 只交付下一笔意图。主控负责导航、开关店和派发；未知结果保留 pending，不能重放。
 local supplies = require("lib.supply.plan")
+local trade = require("lib.trade")
 local M = {}
 
 function M.new()
@@ -116,29 +117,6 @@ function M.reject(cycle, reason)
     cycle.pending = nil
 end
 
-local function quote(live, order)
-    local rows = live.buy_items
-    if order.kind == "recharge" then rows = live.recharges end
-    if order.kind == "buy_group" then rows = live.groups end
-    local match
-    for _, row in ipairs(rows or {}) do
-        if row.item_id == order.item_id and (not order.slot or row.slot == order.slot) then
-            if match then return nil, "ambiguous_quote" end
-            match = row
-        end
-    end
-    if not match then return nil, order.kind == "recharge" and "recharge_unavailable" or "unavailable" end
-    local price = match.cost
-    if order.kind == "buy" then
-        if match.bundle_quantity ~= 1 then return nil, "unsupported_bundle" end
-        price = match.unit_price
-    elseif match.capacity ~= order.target or (order.slot and match.quantity ~= order.have) then
-        return nil, "group_changed"
-    end
-    if type(price) ~= "number" or not math.tointeger(price) or price <= 0 then return nil, "price_unavailable" end
-    return math.tointeger(price)
-end
-
 local function room(p, order)
     local remaining = 0
     for _, row in pairs(p.slots) do
@@ -211,12 +189,13 @@ function M.step(cycle, p, shop, live, expand)
         return { kind = "wait", reason = "shop_unconfirmed" }
     end
     if not p.mesos then return { kind = "wait", reason = "mesos_unavailable" } end
+    local listing = trade.listing(live)
     -- 先保安全量。空间紧张时先分给各项一小时用量，避免一项买满两小时挤掉其他物资。
     local tight = p.demand and M.slots_needed(p) > p.free_slots
     if p.demand and not tight then
         local budget = p.mesos - (p.return_fare or 0)
         for _, order in ipairs(p.orders) do
-            local price = quote(live, order)
+            local price = trade.quote(live, order, listing)
             if price then budget = budget - price * (order.kind == "recharge" and 1 or order.count) end
         end
         tight = budget < 0
@@ -238,7 +217,7 @@ function M.step(cycle, p, shop, live, expand)
                 wanted = order.count
             end
             if wanted and wanted > 0 and supports(cycle, p, shop, order) then
-                local price, why = quote(live, order)
+                local price, why = trade.quote(live, order, listing)
                 local count, cost
                 if price then
                     count, cost = batch(p, order, price, wanted, free)
@@ -266,41 +245,11 @@ function M.step(cycle, p, shop, live, expand)
     return { kind = "next_shop", reason = p.complete and "complete" or "no_more_orders" }
 end
 
-local function group_changed(tx, p)
-    -- 充值只能改变原槽；买组必须多出一个原先空闲的满槽，旧组不能变。
-    local added = 0
-    for slot, old in pairs(tx.slots_before) do
-        if old.item_id // 10000 == tx.item_id // 10000 then
-            local now = p.slots[slot]
-            local expected = slot == tx.slot and tx.target or old.quantity
-            if not now or now.item_id ~= old.item_id or now.quantity ~= expected then return false end
-        end
-    end
-    for slot, now in pairs(p.slots) do
-        if now.item_id // 10000 == tx.item_id // 10000 then
-            local old = tx.slots_before[slot]
-            if not old then
-                if now.item_id ~= tx.item_id or now.quantity ~= tx.target then return false end
-                added = added + 1
-            elseif old.item_id ~= now.item_id then
-                return false
-            end
-        end
-    end
-    return added == (tx.kind == "buy_group" and 1 or 0)
-end
-
 function M.confirm(cycle, p)
     local tx = cycle.pending
     if not tx then return false, "no_pending_transaction" end
-    if p.error or p.character_id ~= tx.character_id or p.mesos ~= tx.mesos_before - tx.cost then
-        return false, "wallet_unconfirmed"
-    end
-    if tx.kind == "buy" then
-        if p.counts[tx.item_id] ~= tx.quantity_before + tx.count then return false, "quantity_unconfirmed" end
-    elseif not group_changed(tx, p) then
-        return false, "group_unconfirmed"
-    end
+    local ok, reason = trade.confirm(tx, p)
+    if not ok then return false, reason end
     if tx.kind == "buy_group" then cycle.new_groups = cycle.new_groups - 1 end
     cycle.reasons[key(tx)] = nil
     tx.slots_before = nil

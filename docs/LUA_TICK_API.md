@@ -659,7 +659,7 @@ end
 local ok, reason = context.game.player.drop_item(item.drop_ref, 1)
 ```
 
-`drop_gate_open` 只表示原版丢物前对角色状态的检查，独立于 `action_idle`。为 `false`（忙）或 `nil`（未知）时先等，期间不占事务槽。原生派发前会再读一次，若已关闭或读不到则分别以 `drop_native_gate_closed`、`drop_gate_unavailable` 拒绝，不调用会弹出确认框的检查。通过预检仍须通过原版判断及物品限制。
+`drop_gate_open` 是丢物和换装共用的原版背包状态预检，独立于 `action_idle`。为 `false`（忙）或 `nil`（未知）时先等，期间不占事务槽。原生派发前会再读一次，若已关闭或读不到则拒绝，不调用会弹出提示框的检查。丢物分别返回 `drop_native_gate_closed`、`drop_gate_unavailable`，换装分别返回 `equip_native_gate_closed`、`equip_gate_unavailable`。通过预检仍须通过原版判断及物品限制。
 
 原版检查进入弹窗等嵌套处理时，`native_input_held` 不是拒绝。保留原事务等待回执；若检查返回时已经跨帧、意图未变且还没调用移动物品，原生会对该笔返回 `drop_gate_interrupted`（`effect="rejected"`，`dispatched=false`）。只有确认本会话的这类拒绝后才可撤槽、重新读取当拍背包再决定。已撤销、已替换或已派发的请求不会补写拒绝。
 

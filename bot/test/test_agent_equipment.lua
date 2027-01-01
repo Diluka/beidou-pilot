@@ -143,7 +143,7 @@ for _, current in ipairs({1472063, 1472000}) do
     local state, game = fixture({gear(1, "2", 9, nil, other), gear(2, "3", 11, nil, other)},
         {gear(-11, "1", 10, nil, current)})
     local plan = assert(equipment.inspect(state, game))
-    assert(not plan.candidate and not next(plan.sales) and not equipment.purchase(plan, {offer(other, 25)}))
+    assert(not plan.candidate and not next(plan.sales) and not equipment.need(plan, {offer(other, 25)}))
 end
 
 do
@@ -180,22 +180,22 @@ do
     local state, game = fixture({})
     local a, b = offer(1452001, 11), offer(1452002, 12)
     local plan = equipment.inspect(state, game)
-    local choice = assert(equipment.purchase(plan, { a, b }))
+    local choice = assert(equipment.need(plan, { a, b }))
     assert(choice.item_id == 1452002 and choice.destination_slot == -11 and choice.current_fingerprint == ("1"):rep(32))
     a.equipment.jump = 3
-    assert(not equipment.purchase(plan, { a, b }), "属性互有取舍不买")
-    assert(not equipment.purchase(plan, { b, offer(1452003, 12) }), "相同最大项不唯一")
-    assert(not equipment.purchase(plan, { offer(1000000, 2, -1) }), "不为填空槽购买")
-    assert(not equipment.purchase(plan, { offer(1462000, 25) }))
+    assert(not equipment.need(plan, { a, b }), "属性互有取舍不买")
+    assert(not equipment.need(plan, { b, offer(1452003, 12) }), "相同最大项不唯一")
+    assert(not equipment.need(plan, { offer(1000000, 2, -1) }), "不为填空槽购买")
+    assert(not equipment.need(plan, { offer(1462000, 25) }))
     b.equipment.requirements.level = 31
-    assert(not equipment.purchase(plan, { b }))
+    assert(not equipment.need(plan, { b }))
     b.equipment.requirements.level = 1
     local owned = gear(1, "3", 12)
     game.inventory.items = { owned }
-    assert(not equipment.purchase(equipment.inspect(state, game), { b }))
+    assert(not equipment.need(equipment.inspect(state, game), { b }))
     owned.equipment.weapon_attack = 15
-    assert(not equipment.purchase(equipment.inspect(state, game), { b }))
+    assert(not equipment.need(equipment.inspect(state, game), { b }))
     owned.equipment.weapon_attack, game.inventory.capacities["1"] = 10, 1
-    assert(not equipment.purchase(equipment.inspect(state, game), { b }))
+    assert(not equipment.need(equipment.inspect(state, game), { b }))
 end
 print("agent equipment planning: ok")

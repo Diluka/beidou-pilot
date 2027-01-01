@@ -257,8 +257,8 @@ function M.plan(state, game, expected_ref)
     return plan
 end
 
--- 预算与授权由补给层筛过；先选缺少的职业入门武器，其余商品只接受唯一的明确升级。
-function M.purchase(plan, offers)
+-- 只表达装备需求，不选择商店、定价或下单。先补职业武器，其余候选只接受唯一的明确升级。
+function M.need(plan, offers)
     if not plan.free_slots or plan.free_slots < 1 then return end
     local options, best, starter = {}, nil, nil
     for _, offer in ipairs(offers) do

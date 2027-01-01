@@ -2,7 +2,7 @@
 local receipt = require("lib.profession.growth_receipt")
 local config = require("lib.config")
 local rules = require("lib.equipment.rules")
-local M = { purchase = rules.purchase, starter_weapon = rules.starter_weapon }
+local M = { need = rules.need, starter_weapon = rules.starter_weapon }
 
 -- 证明随主控重新交接而保留。只追加换下、售出两种记录，不依赖 Wine 覆盖重命名。
 -- 记录序号区分先后两次实际换装；已售的内容仍占位，不能把其余副本当作普通清包候选。
@@ -69,11 +69,11 @@ function M.new(root)
     return state
 end
 
-function M.inspect(state, game)
+function M.inspect(state, game, expected_ref)
     if state.error then return nil, state.error end
     if state.pending then return nil, "equip_confirmation_pending" end
     if state.unknown then return nil, "equip_result_unknown" end
-    return rules.plan(state, game)
+    return rules.plan(state, game, expected_ref)
 end
 
 function M.sold(state, id)

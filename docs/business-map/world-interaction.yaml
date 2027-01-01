@@ -85,8 +85,8 @@ nodes:
   - player.shop_trade
   anchors:
   - kind: file
-    value: bot/lib/supply/shop_session.lua
-    description: 同店清包和普通补货逐笔提交并等待实际库存及金币变化。
+    value: bot/lib/trade.lua
+    description: 按调用方给出的买卖意图核对窗口、报价和授权，逐笔提交并等待实际库存及金币变化，不自行决定补给或换装需求。
   - kind: symbol
     file: cli/beidou_pilot/shop.py
     value: _trade
