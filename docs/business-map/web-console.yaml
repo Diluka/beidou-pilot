@@ -153,12 +153,13 @@ nodes:
   - id: web-console.hunt-analysis
     kind: scenario
     name: 查看队伍狩猎和成员表现
-    summary: 在独立页对照同队同图同一时段内的表现，点队员查看详情。单人和已结束的记录也可查看。
-    aliases: [狩猎分析, 历史狩猎, 经验趋势, 平台热点]
+    summary: 在独立页对照同队同图同一时段内的表现，点队员或成员叠加查看详情。单人和已结束的记录也可查看。
+    aliases: [狩猎分析, 历史狩猎, 经验趋势, 平台热点, 成员叠加]
     anchors:
       - {kind: file, value: 'web/app/hunts/[environment]/page.tsx', description: 按工作台分区进入队伍狩猎分析。}
       - {kind: file, value: 'web/app/api/fleet/[environment]/hunts/route.ts', description: 只读授权分区的队伍、时段与成员详情。}
-      - {kind: file, value: web/lib/hunt-party-statistics.ts, description: 按共同有效区间核算成员显示伤害、占比和队伍输出。}
+      - {kind: file, value: web/lib/hunt-party-statistics.ts, description: 按共同有效区间核算成员显示伤害、占比、队伍输出与成员叠加。}
+      - {kind: file, value: web/lib/hunt-team-view.ts, description: 按队伍时段归集成员，区分机器人成员与非机器人名册成员。}
       - {kind: file, value: web/lib/hunt-log.ts, description: 只读所选工作台的轮转记录，跳过损坏行并标出可用范围。}
       - {kind: file, value: tools/hunt-stats, description: 在宿主离线查看同口径的报告。}
   - id: web-console.coordinator
@@ -323,15 +324,15 @@ flows:
   - id: web-console.hunt-analysis.flow
     name: 狩猎分析｜这轮数据是否值得比较
     scenario: web-console.hunt-analysis
-    summary: 按队伍和时段核对全队产出与个人表现，不改变工作台操作对象。
+    summary: 按队伍和时段核对机器人成员的合计产出与个人表现，不改变工作台操作对象。
     startsAt: select
     steps:
       - {id: select, kind: action, name: 从工作台打开狩猎分析, summary: 默认定位所选角色，页内选队，跟随最新或锁定历史。}
-      - {id: sync, kind: action, name: 按名册、频道和地图核对队伍时段, summary: 单人独立查看，归属未知不合并，换图、换线和换队分段。}
+      - {id: sync, kind: action, name: 按名册、频道和地图核对队伍时段, summary: 单人独立查看，归属未知不合并，换图、换线和换队分段。没有工作台的名册成员不参与统计。}
       - {id: available, kind: decision, name: 有可读的狩猎记录吗, concept: hunt.analysis, summary: 读取本地狩猎记录，浏览器只看脱敏结果。}
       - {id: missing, kind: outcome, name: 区分没有样本与读取失败, summary: 不把无数据判为零收益或仍在运行。}
-      - {id: compare, kind: action, name: 对照同一时段的队伍输出, summary: 查看覆盖人数和有效时间。部分成员的合计不冒充全队。}
-      - {id: detail, kind: outcome, name: 点选队员对比技能、命中和走位, summary: 保持原队伍与时间选择，可另看个人整轮收益及轨迹。}
+      - {id: compare, kind: action, name: 对照同一时段的队伍输出, summary: 查看覆盖人数和有效时间。部分成员的合计不冒充全队，非机器人队员不参与覆盖和占比。}
+      - {id: detail, kind: outcome, name: 点选队员对比技能、命中和走位, summary: 保持原队伍与时间选择，可另看个人整轮收益及轨迹，或点成员叠加看共同时段的可加指标合计。}
     transitions:
       - {from: select, to: sync}
       - {from: sync, to: available}

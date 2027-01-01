@@ -96,6 +96,7 @@ class QuickServiceCase(TestCase):
         self.enterContext(patch.object(BridgeClient, "snapshot", side_effect=lambda: self.state.copy()))
         self.enterContext(patch.object(BridgeClient, "script_center", side_effect=self.dispatch))
         self.enterContext(patch("beidou_pilot.quick_service._WAIT", 0))
+        self.enterContext(patch("beidou_pilot.quick_service._DIALOG_SETTLE", 0))
         self.backend.read.side_effect = self.read
         self.commands = []
         self.pages = []
@@ -503,6 +504,44 @@ class TestQuickService(QuickServiceCase):
         self.backend.read.side_effect = read
         self.assertEqual(self.apply()["reason"], "dialog_changed")
         self.assertEqual(len(self.commands), 3)
+
+    def test_teleport_retries_unsettled_dialog_before_click(self):
+        cases = [
+            (step, change)
+            for step in range(3)
+            for change in ({"focused_talk_dialog_open": False}, {"lines": ["页面尚未稳定"]})
+        ]
+        for attempt, (step, change) in enumerate(cases):
+            with self.subTest(step=step, change=change):
+                self.dialog = CLOSED
+                self.mesos = 1200
+                self.state.update(map_id=100000000, scene_generation=5)
+                self.commands = []
+                self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
+                target = self.pages[step]
+                reads = 0
+
+                def read(domain):
+                    nonlocal reads
+                    observed = self.read(domain)
+                    if domain == "dialog" and observed is target:
+                        reads += 1
+                        if reads == 2:
+                            return {**observed, **change}
+                    return observed
+
+                self.backend.read.side_effect = read
+                with (
+                    patch("beidou_pilot.quick_service._DIALOG_SETTLE", 1.0),
+                    patch("beidou_pilot.quick_service.time.sleep"),
+                ):
+                    result = teleport_apply(self.backend, destination=101000000, request_id=f"{attempt:032x}")
+                self.assertEqual((result["status"], result["map_id"]), ("arrived", 101000000))
+                self.assertEqual(reads, 3)
+                self.assertEqual(
+                    self.commands,
+                    [("open", None, None), ("click", 385, 60), ("click", 40, 60), ("click", 40, 60)],
+                )
 
     def test_reject_identity_change_or_lua(self):
         self.state["scripts"] = [{"status": "running", "control_released": False}]

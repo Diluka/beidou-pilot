@@ -71,7 +71,7 @@ export type HuntReport = {
   phases: Record<HuntPhase, number>; // ms
   modes: Record<HuntMode, { durationMs: number; exp: ObservedMetric }>;
   exp: ObservedMetric; mesos: ObservedMetric; rewards: ObservedMetric; rewardExp: ObservedMetric;
-  attacks: ObservedMetric; ammo: ObservedMetric; potions: ObservedMetric;
+  attacks: ObservedMetric; hp: ObservedMetric; mp: ObservedMetric; ammo: ObservedMetric; potions: ObservedMetric;
   combat?: CombatReport;
   ropeMs: number; mobSamples: number;
   platforms: { id: number; left: number | null; right: number | null; y: number | null;
