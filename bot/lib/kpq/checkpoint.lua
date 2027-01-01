@@ -1,5 +1,7 @@
 -- 工作台只保存执行者编号。任务进度取同一原版实例、同一角色的最后一次有效回调，
 -- 不从文件反序列化游戏状态，也不从背包猜题。没有这份记录，不能中途接管。
+local puzzle = require("lib.party_quest.progress")
+local numbered = puzzle.numbered
 local M = {}
 local first, last = 103000800, 103000804
 
@@ -41,8 +43,7 @@ function M.capture(s, q, b)
         pass_done = q.pass_done, collected = q.collected, next_report = stage.next_report,
         next_share = stage.next_share, total = transfer.total, index = transfer.index, invited = transfer.invited,
         closed = q.closed, submitted = q.submitted, cooldown = q.cooldown, rewarded = s.rewarded,
-        group = stage.group, anchor = stage.anchor, drawn = stage.drawn, tried = stage.tried, targets = stage.targets,
-        pending = stage.pending, wrong = stage.wrong, changed = stage.changed,
+        puzzle = puzzle.capture(stage), pending = stage.pending,
     }
 end
 
@@ -57,13 +58,6 @@ function M.match(ctx, progress, roster)
     return record
 end
 
--- 原生返回值的表键按字符串传递，数字键包括角色 ID、站位组合和原发言顺序。
-local function numbered(rows)
-    local result = {}
-    for key, value in pairs(rows or {}) do result[tonumber(key)] = value end
-    return result
-end
-
 function M.restore(s, q, progress)
     local r = progress.checkpoint
     s.number, s.bot_leader, s.rewarded = r.number, progress.bot_leader, r.rewarded
@@ -74,10 +68,8 @@ function M.restore(s, q, progress)
     q.closed, q.submitted, q.cooldown = r.closed, r.submitted, r.cooldown
     if q.map == first then
         q.stage = {goal = progress.goal, next_report = r.next_report, next_share = r.next_share}
-    elseif q.map < last and r.tried then
-        q.stage = {move = {}, x = {}, y = {}, tried = numbered(r.tried),
-            group = r.group, anchor = r.anchor, drawn = r.drawn, targets = numbered(r.targets),
-            wrong = r.wrong, changed = r.changed}
+    elseif q.map < last and r.puzzle then
+        q.stage = puzzle.restore(r.puzzle)
     elseif q.map == last and r.pending then
         q.stage = {pending = numbered(r.pending)}
     end

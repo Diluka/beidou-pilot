@@ -1,5 +1,5 @@
 -- 只定义收件后驱动协作的队聊。给真人看的提示直接由各关发送。
-local combinations = require("lib.kpq.combinations")
+local by_name = require("lib.party_quest.combinations").index(require("lib.kpq.boards"))
 local M = {
     check = "废都准备报名，请队员确认等级。",
     level_ready = "废都等级符合要求，我准备好了。",
@@ -47,7 +47,7 @@ function M.parse(text)
     local object = tonumber(landed(text))
     if object then return { kind = "landed", object = object } end
     local n, places = text:match(wrong)
-    local combo = combinations.by_name[places]
+    local combo = by_name[places]
     local number = tonumber(n)
     if combo and number > 0 then
         return { kind = "wrong", number = number, map = combo.map, group = combo.group }
