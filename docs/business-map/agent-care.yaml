@@ -73,9 +73,10 @@ nodes:
   - id: agent-care.supply
     kind: scenario
     name: 统一补足当前角色所需物资
-    summary: 独立监测库存，按全量缺口选店、分批成交，确认安全量再恢复任务。
-    aliases: [自动补给, 飞镖, 枪弹, 箭矢, 弹药充值, 通用回城卷, 清包, 购装]
+    summary: 从本角色最近的打怪消耗估算两小时需求，优先保障一小时。按实际缺口选店、分批成交，确认安全量再恢复任务。
+    aliases: [自动补给, 动态补给, 狩猎续航, 飞镖, 枪弹, 箭矢, 弹药充值, 通用回城卷, 清包, 购装]
     anchors:
+      - {kind: file, value: bot/lib/supply/usage.lua, description: 只统计连续狩猎期间的耗药和弹药消耗，按角色保留近期有效样本。}
       - {kind: file, value: bot/lib/supply/commerce.lua, description: 整槽保护、出售证明、购装及单笔回执。}
       - {kind: file, value: bot/lib/supply/cleanup.lua, description: 按实际补给、物品用途与同号库存判断哪些槽位应当保留。}
       - {kind: file, value: bot/lib/supply/discard.lua, description: 在安全地点逐槽丢弃明确无用的禁售药，核对槽位和总量。}
@@ -141,13 +142,13 @@ flows:
       - {from: login, to: manuals}
       - {from: login, to: supply}
   - id: agent-care.manuals.flow
-    name: 按需补药与闲时消耗栏扩格
+    name: 按需补药与消耗栏扩格
     summary: 人物和宠物分别判断需要。实际能装就先换一批，扩格独立授权。
     scenario: agent-care.manuals
     startsAt: idle
     steps:
-      - {id: idle, kind: decision, name: 当前能安全开窗吗？, summary: 已落地、全图无活怪和刷点，窗口和输入空闲。, notes: 闲时和补给中可检查兑换；跟随中开启补货后可为宠物临时换药，不为此专程去店。扩格仅限闲时。两项分别检查授权、未决记录和下次允许时间。}
-      - {id: room, kind: decision, name: 消耗栏还剩几格？, summary: 无法兑换且至多三格时，优先尝试已授权的清包。}
+      - {id: idle, kind: decision, name: 当前能安全开窗吗？, summary: 已落地、全图无活怪和刷点，窗口和输入空闲。, notes: 闲时和补给中可检查兑换；跟随中开启补货后可为宠物临时换药，不为此专程去店。两项分别检查授权、未决记录和下次允许时间。}
+      - {id: room, kind: decision, name: 消耗栏需要腾格吗？, summary: 闲时至多三格，或动态补给时还装不下所需药品或弹药，优先尝试已授权的清包。}
       - {id: clean, kind: outcome, name: 先交给补给清包, summary: 重新盘点后若仍紧张且相同库存已经尝试过，再核对扩格授权。}
       - {id: needed, kind: decision, name: 人物或宠物需要开书吗？, summary: 人物缺适用药，或已启用的宠物自动药栏没有对应的兑换药。, notes: 有书且已授权才换。宠物已出战并穿对应挂件时，不要求角色缺药或单次能恢复半量。每批一至十本，每本红蓝各十瓶。}
       - {id: fit, kind: decision, name: 能容纳至少一份奖励吗？, summary: 按实际堆叠合计三种药、召回石和百宝券的占格。, notes: 能装就换，不另留四格，不预借扣书释放的槽。确认到账后按原版物品号配置宠物药栏。}
@@ -162,9 +163,9 @@ flows:
     transitions:
       - {from: idle, when: 否, to: wait}
       - {from: idle, when: 是, to: needed}
-      - {from: room, when: 至多三格且消耗栏有新清包机会, to: clean}
-      - {from: room, when: 至多三格且本轮无新清包机会, to: expand}
-      - {from: room, when: 至少四格, to: wait}
+      - {from: room, when: 需要且消耗栏有新清包机会, to: clean}
+      - {from: room, when: 需要且本轮无新清包机会, to: expand}
+      - {from: room, when: 不需要, to: wait}
       - {from: needed, when: 否, to: room}
       - {from: needed, when: 是且还能补入奖励药, to: fit}
       - {from: fit, when: 能, to: redeem}
@@ -290,14 +291,14 @@ flows:
         kind: decision
         name: 有新的库存预警且能出发吗？
         summary: 开启补货时检查短缺；只在允许出售的栏位检查满包压力。
-        notes: 药和箭矢按目标的 5% 向上取整；飞镖和枪弹按可用组总容量的 5% 向上取整，至少一发。未知不当零。角色存活且不忙、无对话时自动发起。装备、消耗、设置、其他任一栏剩余至多三格且该栏有可售候选时，零金币也能清包。消耗栏能清时先尝试清理再决定是否付费扩格。相同缺口不反复往返。
+        notes: 按本角色最近约十分钟的有效狩猎时间统计药品与适用弹药，用量除以实战时长折算两小时目标。交易、停手和换图间不差分。满一分钟前沿用原预警。动态预警按目标的 5% 向上取整，药品保留原安全底线。未知不当零。装备、消耗、设置、其他任一栏剩余至多三格且该栏有可售候选时，零金币也能清包。相同缺口不反复往返。
       - {id: wait, kind: outcome, name: 继续监测, summary: 缺口变化或收到指令后再判断。}
       - {id: request, kind: decision, name: 本角色已开启补货吗？, summary: 手动补给可加入自动补给，不重复开单，也不临时开启出售。}
       - id: list
         kind: action
         name: 重算药品和食品缺口
-        summary: 先用现药，按授权换书再重算。普通外购目标红蓝各 4 组，有宠食品补至 200。回城卷不补货。
-        notes: 新购药须满足等级且单次恢复至少达到对应上限的一半。现有奖励药和同效药也可按日常触发缺口判断；授权且有书或奖励药、库存安全时不凑四组。双恢复药合并目标后只扣一次原库存。普通回城卷按杂物出售，不留底也不预警。食品 2120000 即便未触发预警也随其他物资一起补。
+        summary: 先抵扣实有适用药，按授权开有限的指导书，到账后再算商店缺口。未积累样本时按原来红蓝各四组及奖励药规则处理。
+        notes: 动态目标红蓝各至少一组。新购药须达到等级且单次恢复至少达到对应上限的一半。现有奖励药和同效药也可按日常触发缺口判断。双恢复药的原库存只扣一次。指导书不能当成已经到账的药；商店不限总供应量，按实际缺口分批买。有宠食品补至 200，回城卷不补。
       - id: discard
         kind: decision
         name: 能确认无用禁售药已处理吗？
@@ -307,8 +308,8 @@ flows:
       - id: ammo
         kind: action
         name: 按当前武器补适用弹药
-        summary: 弓、弩按适用箭矢补至 4 组，普通箭目标 8000 支，已有可用掉落计入。飞镖和枪弹各以 8 组为目标。
-        notes: 飞镖和枪弹逐槽盘点。空组仍持有，等级不足也不算缺组。只按实际持有的组、商店在售的基础商品查报价；充值前只核价目标槽，仍核对全包身份和数量。无有效充值单价或不在消费页的初学者标仍计组数及余量，明确记录未充满，不为它换店。其他可充组按实际容量在原槽充值。仅在确实缺组且有基础商品时补新满组。
+        summary: 按本类弹药两小时的预计发数补差，至少一组。无有效样本时弓弩箭各按四组、魔法手套按两组、飞镖和枪弹按八组。
+        notes: 计入适用的实有箭支。飞镖和枪弹逐槽核价，先按精通后的实际容量原槽充满，再补不足的基础整组。动态盘点时等级不足的组不抵扣，不能充值的初学者标只抵实际余量，不为其换店。充值或买组都要核对全包身份和数量。
       - {id: shop, kind: decision, name: 还有能补货的可达商店吗？, summary: 先比需求覆盖，同等覆盖优先本图，再比较换图次数和路费。}
       - {id: travel, kind: decision, name: 能到店并确认商人吗？, summary: 需要返程时先反查店到原图的可用路线，到店后复核费用，采购与购装均预留回程费。, concept: agent-care.travel}
       - {id: dialog, kind: decision, name: 是否为意外出现的任务说明页？, summary: 保留原目标，核对唯一窗口、任务代理、说明类型和结束按钮。交易与选择窗口不代答。}
@@ -331,7 +332,7 @@ flows:
       - id: trade
         kind: decision
         name: 买卖或原槽充值确认成交了吗？
-        summary: 主控在同一会话内连续清包和普通补货，逐笔核对数量和金币再重算。开关店、定向购装、充值和买组才交接宿主。
+        summary: 清包核价后，算上同号余堆仍装不下时先按授权关店扩格，重算实际缺口。空间紧张时先保安全量和各类一小时所需，再补到两小时。逐笔核对数量和金币。
         notes: 清包以腾空原槽为准，不比价；商店收购价为零时也卖，须确认总量减少且金币未变。职业和当前武器都用不到的普通飞镖、子弹按整组结算：原版报价与北斗结算额都受额度约束，按每枚单价就近取 1/32、乘余量向上取整再加基础价核实到账。箭按单价乘数量。停止或结果不明不再提交。飞镖、子弹原槽充值前从当前售卖页切到消费页，操作明确受阻不为同一原因换店。只重读短时失效的状态，不重复交易。
         concept: world-interaction.trade
       - {id: close, kind: decision, name: 关店后能继续原任务吗？, summary: 读到旧帧只等新帧，不重复关店或买卖。, notes: 正常关店后本轮不再访问该店，钱用尽就结束采购。重新选药不把本轮已确认的采购品转成出售候选。持续缺帧时结束旧任务，保留结果并让出输入；原角色、场景、主控和放键核实后恢复待命。}
@@ -369,7 +370,8 @@ flows:
       - {from: travel, when: 去程传送不通，排除传送重选可达商店, to: shop}
       - {from: travel, when: 自动补给传送工作流中断且确认未付款, to: restart}
       - {from: travel, when: 其他失败或结果未确认, to: stop}
-      - {from: quote, when: 有, to: trade}
+      - {from: quote, when: 核价后整轮装不下且可扩格，关店后复核授权和容量, to: manual}
+      - {from: quote, when: 有，按现有容量分批交易, to: trade}
       - {from: quote, when: 没有, to: close}
       - {from: trade, when: 成交且原目标仍有效, to: quote}
       - {from: trade, when: 停止或换目标，核实在途交易后只关店, to: close}

@@ -1595,7 +1595,7 @@ function M.step(context, state)
         if not idle and not maintenance.trading(worker) then paused = outfit.step(worker, context, world, state.sessions, busy) end
         local result
         if not paused then
-            result = maintenance.step(worker, context, status, busy, state.active_request and state.active_request.kind,
+            result = maintenance.step(worker, context, status, busy, state.active_request,
                 state.sessions["agent:scheduler"])
         end
         if child and worker.child ~= child then state.active_request = nil end

@@ -204,6 +204,25 @@ class TestManuals(QuickServiceCase):
         self.assertEqual(self.books["quantity"], 26)
         self.assertNotIn(("click", 190, 190), self.commands)
 
+    def test_supply_rechecks_restock_on_manual_offer(self):
+        self.agent_handoff(REQUEST, {"kind": "redeem", "count": 10}, {"kind": "supply", "manual_attempted": True})
+        self.options.write_text("manage_manuals=1\nmanage_restock=1\n")
+
+        def revoke():
+            self.options.write_text("manage_manuals=1\n")
+            return OFFER
+
+        self.pages[2:] = [revoke, CLOSED]
+        result = manuals.redeem(self.backend, 10, REQUEST)
+        self.assertEqual((result["status"], result["reason"]), ("rejected", "management_disabled"))
+        self.assertNotIn(("click", 190, 190), self.commands)
+        self.assertEqual(self.books["quantity"], 26)
+        self.assertEqual(self.dialog, CLOSED)
+
+    def test_idle_redeem_does_not_require_restock(self):
+        self.agent_handoff(REQUEST, {"kind": "redeem", "count": 10}, {"kind": "redeem", "auto": True})
+        self.assertEqual(manuals.redeem(self.backend, 10, REQUEST)["status"], "claimed")
+
     def test_revocation_on_offer_blocks_commit(self):
         def revoke():
             self.options.write_text("")
@@ -239,6 +258,26 @@ class TestManuals(QuickServiceCase):
         self.assertEqual(self.commands.count(("click", 190, 190)), 1)
         self.assertEqual(self.dialog, CLOSED)
         self.assertEqual(self.books["quantity"], 26)
+
+    def test_supply_rechecks_restock_before_expansion_payment(self):
+        self.agent_handoff(REQUEST, {"kind": "expand", "capacity": 8}, {"kind": "supply", "expand_attempted": True})
+        permissions = "manage_expand=1\nmanage_cash=1\n"
+        self.options.write_text(permissions + "manage_restock=1\n")
+
+        def buy(backend, kind, *, guard, **kwargs):
+            page = {"locker": {"character_id": 42}}
+            guard(page, "buy")
+            self.options.write_text(permissions)
+            guard(page, "confirm")
+            self.fail("撤销补货授权后不得确认付款")
+
+        with (
+            patch.object(manuals.cashshop, "expand", side_effect=buy),
+            patch.object(manuals.cashshop, "close_shop") as close,
+        ):
+            result = manuals.expand(self.backend, 8, REQUEST)
+            self.assertEqual((result["status"], result["reason"]), ("rejected", "management_disabled"))
+            close.assert_called_once()
 
     def test_remote_input_during_checkout_yields_both_payment_and_exit(self):
         self.options.write_text("manage_expand=1\nmanage_cash=1\n")
