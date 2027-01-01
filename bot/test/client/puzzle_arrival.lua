@@ -54,9 +54,103 @@ do
     c:advance(1200)
     assert(c:count("party") == chats and #c.held == 0)
     table.insert(c.scene.players, { character_id = 33, name = "队友", x = 861, y = -75 })
-    c:advance(400)
-    assert(c:count("party") == chats, "最后一人刚出现，不能立刻报站稳")
-    assert(c:expect("party", chats + 1, 2500).text:find("大家站稳了", 1, true))
+    c:advance(9800)
+    assert(c:count("party") == chats, "队长有十秒自行检查，不要催促")
+    assert(c:expect("party", chats + 1, 1000).text:find("大家站稳了", 1, true))
+    c:advance(11000)
+    assert(c:count("party") == chats + 1, "同一轮等待只提醒一次")
+end
+
+-- 非指挥队员没有收到任何换组队聊。前两次实际站位都不是预定分工，玩家没等站稳就检查。
+do
+    local c = arrive(103000802, 42, 1028, -135)
+    local a = { character_id = 21, name = "甲", x = 950, y = -195 }
+    local b = { character_id = 33, name = "乙", x = 678, y = -135 }
+    c.scene.players_complete = true
+    c.scene.players = { a, b, { character_id = 71, name = "队长", x = 1186, y = -75 } }
+    local function wrong(n)
+        c.scene.party_events.wrong = n
+        c:advance(100)
+        return c:session("lib.kpq.run").return_reason.checkpoint.group
+    end
+    assert(wrong(1) == 123, "实际试了右上、左、右，尚未试到当前目标")
+    a.x, a.y = 861, -75
+    assert(wrong(2) == 243, "换了人也算同一组合，跳过已经试过的 143")
+    for i = 3, 12 do
+        assert(wrong(i) == 243, "重复检查不消耗新组合")
+    end
+    b.x, b.y = 755, -120
+    assert(wrong(13) == 243, "换位途中只有两个位置有人")
+    b.x, b.y = 861, -75
+    assert(wrong(14) == 243, "两人挤在同一位置不算三处")
+    b.x, b.y = 950, -195
+    assert(wrong(15) == 253, "刚进判定区就能换组")
+    -- 乙看清了本端漏掉的组合。检查序号和发言人不决定是否接受，重复通报也只跳一次。
+    local report = {
+        channel = "party",
+        sender = "乙",
+        text = "废都第16次检查，中下平台、左上平台、右侧平台不对，换一组。",
+    }
+    c.inbox = { report, report }
+    c:advance(300)
+    assert(c:session("lib.kpq.run").return_reason.checkpoint.group == 153)
+    c.scene.party_events.clear = true
+    c:advance(100)
+    assert(c:session("lib.kpq.run").return_reason.phase == "gate")
+end
+
+-- 普通队员自己先换位，已有人报错就不复述；漏报只在下一次判错时补充一次。
+do
+    local c = arrive(103000802, 42, 1028, -135)
+    local peer = { character_id = 33, name = "乙", x = 861, y = -75 }
+    c.scene.players_complete = true
+    c.scene.players = {
+        { character_id = 21, name = "甲", x = 678, y = -135 },
+        peer,
+        { character_id = 71, name = "队长", x = 1186, y = -75 },
+    }
+    local chats = c:count("party")
+    c.scene.party_events.wrong = 1
+    c:advance(300)
+    assert(c:session("lib.kpq.run").return_reason.checkpoint.group == 143 and c:count("party") == chats)
+    c.inbox = {
+        {
+            channel = "party",
+            sender = "甲",
+            text = "废都第1次检查，左侧平台、中下平台、右侧平台不对，换一组。",
+        },
+    }
+    c:advance(300)
+    peer.x, peer.y = 950, -195
+    c.scene.party_events.wrong = 2
+    c:advance(1000)
+    assert(c:session("lib.kpq.run").return_reason.checkpoint.group == 243 and c:count("party") == chats)
+    c.scene.party_events.wrong = 3
+    assert(
+        c:expect("party", chats + 1).text
+            == "废都第2次检查，左侧平台、右上平台、右侧平台不对，换一组。"
+    )
+    c.scene.party_events.wrong = 4
+    c:advance(1200)
+    assert(c:count("party") == chats + 1)
+end
+
+-- 三人局玩家队长占左台；判错后沿用其位置，未满十秒不再多说检查提示。
+do
+    local c = arrive(103000802, 21, 1028, -135, true)
+    local peer = { character_id = 33, name = "队友", x = 861, y = -75 }
+    c.scene.players_complete = true
+    c.scene.players = { peer, { character_id = 71, name = "队长", x = 678, y = -135 } }
+    c:advance(9000)
+    c.scene.party_events.wrong = 1
+    c:advance(100)
+    assert(c:session("lib.kpq.run").return_reason.checkpoint.group == 143)
+    peer.x, peer.y = 950, -195
+    c:advance(9000)
+    for _, call in ipairs(c.calls.party or {}) do
+        assert(not call.text:find("大家站稳了", 1, true))
+    end
+    assert(c:expect("party", c:count("party") + 1, 2000).text:find("大家站稳了", 1, true))
 end
 
 -- 绳子关和木桶关也按整队位次分配，即使此时看不到排在自己前面的两位队友。
@@ -98,4 +192,10 @@ do
     assert(#c.held == 0 and c:count("npc_talk") == 1, "只应有城内报名对话")
     c.scene.players = peers
     assert(c:expect("npc_talk", 2).npc_id == 9020001)
+    kpq.page(c, "欢迎来到第二关")
+    peers[1].x, peers[1].y = -719, -264
+    peers[2].x, peers[2].y = -584, -255
+    c.character.x, c.character.y, c.character.on_rope = -481, 25, true
+    c.character.on_ground = false
+    assert(c:expect("npc_talk", 3, 2500).npc_id == 9020001, "机器人队长不用等十秒提醒")
 end

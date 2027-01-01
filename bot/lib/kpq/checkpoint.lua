@@ -75,7 +75,7 @@ function M.restore(s, q, progress)
     if q.map == first then
         q.stage = {goal = progress.goal, next_report = r.next_report, next_share = r.next_share}
     elseif q.map < last and r.tried then
-        q.stage = {move = {}, x = {}, y = {}, tried = numbered(r.tried), pending = numbered(r.pending),
+        q.stage = {move = {}, x = {}, y = {}, tried = numbered(r.tried),
             group = r.group, anchor = r.anchor, drawn = r.drawn, targets = numbered(r.targets),
             wrong = r.wrong, changed = r.changed}
     elseif q.map == last and r.pending then
