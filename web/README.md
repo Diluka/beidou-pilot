@@ -68,9 +68,11 @@ Web 容器启动后，协调器自动在常驻服和开发服分别运行，无�
 
 ## 狩猎分析
 
-选中工作台后，点击顶栏「狩猎分析 ↗」打开独立页面。按队伍和地图时段对比显示伤害、贡献占比、DPS、DPH、有效攻击占比和命中率。点击成员查看技能明细、收益、HP/MP 观察下降、时间和轨迹；点「成员叠加」查看同一共同时段内所有已观察机器人成员的可加数据合计，时长按成员人时统计，平台位置、可见怪物和轨迹不叠加。选择保留队伍与所选时段，可跟随最新、锁定历史或切到个人整轮。单人和已结束的轮次也可查看。名册中的非机器人玩家没有对应工作台，不计入覆盖和占比，页面单独提示。已开启 `hunt` 和 `metrics` 的角色可独立采样，不依赖协同或浏览器。「仅狩猎」默认不采样。本人出手需要新版客户端和桥，更新 Web 不会升级已在运行的角色。
+选中工作台，点击顶栏「狩猎分析 ↗」。在同图整场内拖选时间，或用缩略轴平移、调整两端、点选分段。可看多个成员的曲线，对照上一场、前一等长时段或固定选区。点成员核对技能、收益、时间和轨迹；「成员叠加」合计可加数据。补给估算按计划时长、每瓶恢复量和预留比例逐人折算。每项独立排除缺样，不把非机器人玩家计入覆盖或占比。见[时段、指标与补给估算](../docs/HUNT_ANALYSIS.md)。
 
-登录后访问 `/hunts/dev?role=dev/NAME`（常驻服换成 `live`）。页面可见时每 5 秒读取 `GET /api/fleet/dev/hunts?role=dev/NAME`，用返回的 `teams[].id` 和 `rounds[].id` 作为 `team`、`round` 固定队伍和时段；点人只切换当前响应内的详情。`summary.members` 为共同窗口，`members[].full` 为个人整轮，`summary.aggregate` 为共同时段的可加合计，`nonBots` 为未纳入统计的名册成员名称；比例为 0～1。原单角色 `GET /api/workbenches/dev/NAME/hunt-analysis` 仍可用。`近期有样本` 表示最近 5 秒有观察，不能替代主控就绪检查。查看[指标和覆盖范围](../docs/HUNT_ANALYSIS.md)。
+登录后访问 `/hunts/dev?role=dev/NAME`（常驻服换成 `live`）。页面可见时每 5 秒刷新。示例：`GET /api/fleet/dev/hunts?role=dev/A&scope=session`；用返回的 `team`、`round` 锁定队伍和定位记录。可选 `from` 与 `to`（整场内 Unix 毫秒，起点早于终点），或 `minutes=5`、`minutes=15`，两种选法互斥。`compare=previous` 取上一场，`compare=before` 取本场内前一等长时段。`timeline` 含整场范围、`selection` 选区、`segments` 分段、`overview` 全场趋势、可选的 `bins` 选区趋势和 `baseline` 对照；`summary.members` 与 `summary.aggregate` 对应选区，`members[].full` 为定位记录的个人整轮，`nonBots` 为未纳入统计的名册成员。比例为 0～1。未指定 `scope` 的原单时段接口和 `GET /api/workbenches/dev/NAME/hunt-analysis` 仍可用。
+
+已开启 `hunt` 和 `metrics` 的角色可独立采样，不依赖协同或浏览器。「仅狩猎」默认不采样。本人出手需要新版客户端和桥，更新 Web 不会升级已在运行的角色。「近期有样本」表示最近 5 秒有观察，不能替代主控就绪检查。
 
 ## 组队
 

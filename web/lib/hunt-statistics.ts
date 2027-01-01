@@ -1,12 +1,12 @@
 import type { HuntAttack, HuntReport, HuntSample, ObservedMetric } from "./hunt-analysis.ts";
 import type { CombatReport, CombatTotals } from "./hunt-team.ts";
 
-function metric(): ObservedMetric {
+export function metric(): ObservedMetric {
   return { value: null, coveredMs: 0, perMinute: null };
 }
 
-function observe(target: ObservedMetric, dt: number, delta: number | undefined) {
-  if (delta === undefined) return;
+export function observe(target: ObservedMetric, dt: number, delta: number | undefined) {
+  if (delta === undefined || !Number.isFinite(delta)) return;
   target.value = (target.value ?? 0) + delta;
   target.coveredMs += dt;
   if (target.coveredMs >= 60_000) target.perMinute = target.value * 60_000 / target.coveredMs;
@@ -16,7 +16,11 @@ function gain(before?: number, after?: number) {
   if (before !== undefined && after !== undefined && after >= before) return after - before;
 }
 
-function consumption(before?: number, after?: number) {
+export function experience(prev: HuntSample, point: HuntSample) {
+  if (prev.level !== undefined && prev.level === point.level) return gain(prev.exp, point.exp);
+}
+
+export function consumption(before?: number, after?: number) {
   if (before !== undefined && after !== undefined) return Math.max(0, before - after);
 }
 
@@ -70,7 +74,7 @@ function totals(): CombatTotals {
     damage: 0, dph: null, hitRate: null, effectiveRate: null };
 }
 
-function summarizeCombat({ windows, events }: ReturnType<typeof combatTrack>): CombatReport {
+export function summarizeCombat({ windows, events }: ReturnType<typeof combatTrack>): CombatReport {
   const coveredMs = windows.reduce((sum, w) => sum + (w.end - w.start), 0);
   const report: CombatReport = { ...totals(), coveredMs, dps: null, skills: [] };
   const skills = new Map<number, CombatReport["skills"][number]>();
@@ -109,13 +113,14 @@ function summarizeCombat({ windows, events }: ReturnType<typeof combatTrack>): C
   return report;
 }
 
-// Input is a nonempty log window from a single run, in recording order.
-export function summarizeHunt(samples: readonly HuntSample[], nowMs: number, comparison?: ReturnType<typeof combatTrack>): HuntReport {
+// An aligned comparison may concatenate multiple runs, each with its own sequence.
+export function huntPoints(samples: readonly HuntSample[], comparison?: { windows: HuntWindow[]; origin?: number }) {
   const seen = new Set<number>();
   const points: HuntSample[] = [];
   let end: HuntSample | undefined;
   let windowIndex = 0;
   for (const sample of samples) {
+    if (comparison && sample.run !== points.at(-1)?.run) seen.clear();
     if (seen.has(sample.seq)) continue;
     if (sample.end_reason !== undefined) {
       end = sample;
@@ -131,11 +136,17 @@ export function summarizeHunt(samples: readonly HuntSample[], nowMs: number, com
       const window = windows[windowIndex];
       if (!window || time < window.start) continue;
       const previous = points.at(-1);
-      points.push({ ...sample, elapsed_ms: time - windows[0].start,
+      points.push({ ...sample, elapsed_ms: time - (comparison.origin ?? windows[0].start),
         gap: sample.gap || (previous && previous.combat!.at_ms < window.start) });
     }
   }
 
+  return { points, end };
+}
+
+export function summarizeHunt(samples: readonly HuntSample[], nowMs: number,
+  comparison?: ReturnType<typeof combatTrack> & { origin?: number }): HuntReport {
+  const { points, end } = huntPoints(samples, comparison);
   const first = points[0] ?? samples[0];
   const last = points.at(-1) ?? first;
   const age = nowMs - last.ts_ms;
@@ -208,8 +219,7 @@ export function summarizeHunt(samples: readonly HuntSample[], nowMs: number, com
     const dt = prev ? Math.max(0, point.elapsed_ms - prev.elapsed_ms) : 0;
     const connected = prev && continuous(prev, point, dt);
     const ground = point.rope ? undefined : point.platform;
-    const exp = connected && prev.level !== undefined && prev.level === point.level
-      ? gain(prev.exp, point.exp) : undefined;
+    const exp = connected ? experience(prev, point) : undefined;
     report.durationMs += dt;
     if (connected) {
       report.coveredMs += dt;

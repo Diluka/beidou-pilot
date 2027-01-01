@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import ts from "typescript";
 import * as quickActions from "../lib/quick-actions.ts";
 import * as mapSearch from "../lib/map-search.ts";
@@ -35,6 +36,19 @@ export function formFixture(file, browser = globalThis) {
     if (name === "@/lib/idle-feedback") return idleFeedback;
     if (name === "@/lib/workbench-selection") return workbenchSelection;
     if (name === "@/lib/management") return management;
+    if (name === "@/lib/hunt-supplies") return createRequire(import.meta.url)("../lib/hunt-supplies.ts");
+    if (name === "@/lib/hunt-brush") return createRequire(import.meta.url)("../lib/hunt-brush.ts");
+    if (file === "hunt-analysis") {
+      if (["./hunts/timeline", "./hunts/supplies"].includes(name)) return { default: name };
+      if (name === "./format" || name === "./hunts/format") return createRequire(import.meta.url)("../app/hunts/format.ts");
+      if (["./hunts/details", "./hunts/comparison"].includes(name)) {
+        const code = readFileSync(new URL(`../app/${name}.tsx`, import.meta.url), "utf8");
+        const { outputText } = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } });
+        const api = {};
+        new Function("exports", "require", outputText)(api, load);
+        return api;
+      }
+    }
     if (name === "./tactics-panel") return { TacticsPanel: name };
     if (name === "socket.io-client") return { io: () => ({ connected: false, on() {}, disconnect() {} }) };
     if (name === "./use-coop-view") {

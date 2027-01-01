@@ -1,6 +1,8 @@
 import { notFound } from "next/navigation";
 import HuntAnalysis from "../../hunt-analysis";
 import "../hunts.css";
+import "../timeline.css";
+import "../supplies.css";
 
 export const metadata = { title: "狩猎分析 · 北斗工作台" };
 export const instant = false;

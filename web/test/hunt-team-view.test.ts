@@ -174,13 +174,13 @@ test("旧轮缺样也按当前工作台身份识别机器人字符", async t => 
   assert.equal(view?.summary?.complete, false);
 });
 
-test("成员缺少某项观察时该叠加指标保持未知，不显示部分和", async t => {
+test("成员缺项时叠加仅统计有效观测，实测零与全员未知分开", async t => {
   const { log, read } = fixture(t);
   log("dev/A", rows(1, 0, 4, { mesos: 100 }));
   log("dev/B", rows(2, 0, 4));
   const view = await read({ role: "dev/A" });
-  assert.equal(view?.summary?.aggregate?.mesos.value, null);
-  assert.equal(view?.summary?.aggregate?.mesos.coveredMs, 0);
+  assert.deepEqual(view?.summary?.aggregate?.mesos, { value: 0, coveredMs: 4000, perMinute: null });
+  assert.deepEqual(view?.summary?.aggregate?.hp, { value: null, coveredMs: 0, perMinute: null });
   assert.equal(view?.summary?.aggregate?.exp.value, 80);
 });
 
@@ -244,6 +244,7 @@ test("名册中的非机器人队员不参与覆盖、占比与叠加", async t 
   assert.equal(aggregate?.phases.fight, 20_000);
   assert.equal(aggregate?.modes.party.durationMs, 20_000);
   assert.equal(aggregate?.modes.party.exp.value, 200);
+  assert.equal(aggregate?.modes.party.exp.coveredMs, 20000);
   assert.equal(aggregate?.samples, 22);
   assert.deepEqual(aggregate?.trend, [[0, 0], [1000, 20], [2000, 40], [3000, 60], [4000, 80],
     [5000, 100], [6000, 120], [7000, 140], [8000, 160], [9000, 180], [10000, 200]]
@@ -263,20 +264,24 @@ test("其他工作台历史中的机器人字符缺样仍计入覆盖，不当�
   assert.deepEqual(view?.summary?.members.map(m => m.share), [null, null, null]);
 });
 
-test("GET 先校验登录，拒绝错区、重复参数和过期锁定；不读其他分区、目录链接或原始身份", async t => {
-  const { root, log } = fixture(t);
+function api(t: TestContext, root: string) {
   const env = process.env;
   process.env = { ...env, BEIDOU_REPOSITORY_ROOT: root, BEIDOU_WEB_TOKEN: randomUUID() };
   delete process.env.BEIDOU_WEB_TOKEN_FILE;
   delete process.env.BEIDOU_WEB_SESSION_FILE;
   t.after(() => { process.env = env; });
   const session = login(process.env.BEIDOU_WEB_TOKEN);
-  function get(environment: string, query = "", cookie = session) {
+  return function get(environment: string, query = "", cookie = session) {
     const request = new NextRequest(`https://console.example/api/fleet/${environment}/hunts${query}`, {
       headers: { cookie: `${sessionCookie}=${cookie}` },
     });
     return GET(request, { params: Promise.resolve({ environment }) });
-  }
+  };
+}
+
+test("GET 先校验登录，拒绝错区、重复参数和过期锁定；不读其他分区、目录链接或原始身份", async t => {
+  const { root, log } = fixture(t);
+  const get = api(t, root);
   assert.equal((await get("other", "", "")).status, 401);
   assert.equal((await get("other")).status, 400);
   assert.deepEqual((await (await get("dev")).json()).teams, []);
@@ -298,6 +303,101 @@ test("GET 先校验登录，拒绝错区、重复参数和过期锁定；不读�
   assert.equal(data.members[1].full, null);
   assert.equal(data.summary.aggregate.combat.damage, 300);
   assert.deepEqual(data.nonBots, []);
+  assert.equal(data.timeline, undefined);
+  for (const query of ["scope=bad", "from=1&to=2", "scope=session&scope=session", "scope=session&minutes=1",
+    "scope=session&compare=next", "scope=session&from=1", "scope=session&to=1", "scope=session&from=0.5&to=1",
+    "scope=session&from=1&to=1", "scope=session&from=1&to=2&minutes=5", "scope=session&from=1&from=2&to=3"]) {
+    assert.equal((await get("dev", `?role=dev/A&${query}`)).status, 400, query);
+  }
+  const sessionQuery = `?scope=session&team=${data.team}&round=${data.round}&compare=before`;
+  assert.equal((await get("dev", sessionQuery, "")).status, 401);
+  assert.equal((await get("dev", `${sessionQuery}&from=${base - 1}&to=${base + 1}`)).status, 404);
+  const selected = await get("dev", `${sessionQuery}&from=${base + 1000}&to=${base + 2000}`);
+  const text = await selected.text();
+  assert.doesNotMatch(text, /live\/|dev\/link|private_marker|aaaaaaaaaa|after_seq|party_members|combat_task|private\//);
+  const report = JSON.parse(text);
+  assert.equal(report.summary.damage, 100);
+  assert.equal(report.timeline.baseline.damage, 100);
+  assert.equal(report.timeline.startMs, base);
+  assert.equal(report.round, data.round);
   assert.equal((await get("dev", `?team=${data.team}&round=expired`)).status, 404);
   assert.equal((await get("live", `?team=${data.team}`)).status, 404);
+});
+
+test("整场 GET：单点和旧版无战斗样本不缩短队友覆盖，仍能定位个人原轮", async t => {
+  const { root, log } = fixture(t);
+  const get = api(t, root);
+  log("dev/A", rows(1, 0, 60, { potions: 10 }));
+  for (const content of [rows(2, 30, 0), rows(2, 30, 5, { combat: undefined })]) {
+    log("dev/B", content);
+    const response = await get("dev", "?role=dev/B&scope=session");
+    assert.equal(response.status, 200);
+    const view = await response.json();
+    assert.equal(view.rounds.length, 1);
+    assert.deepEqual(view.timeline.selection, { startMs: base, lastMs: base + 60000 });
+    assert.equal(view.summary.coveredMs, 60000);
+    assert.equal(view.summary.damage, 6000);
+    assert.equal(view.summary.expPerMinute, 600);
+    assert.equal(view.summary.aggregate.potions.perMinute, 0);
+    assert.equal(view.summary.observed, 1);
+    assert.equal(view.summary.complete, false);
+    assert.equal(view.summary.members[0].share, null);
+    assert.equal(view.summary.members[1].report, null);
+    assert.equal(view.members[1].full.characterId, 2);
+  }
+  log("dev/B", rows(2, 500, 5, { combat: undefined }));
+  const old = await (await get("dev", "?role=dev/B&scope=session")).json();
+  assert.equal(old.rounds.length, 2);
+  assert.equal(old.members[1].full.exp.value, 50);
+  assert.equal(old.summary.damage, null);
+});
+
+test("整场累计长轮与多短轮的公共窗口；片段锚点保留整场范围和个人原轮", async t => {
+  const { log, read } = fixture(t);
+  log("dev/A", rows(1, 0, 100));
+  log("dev/B", rows(2, 1, 30) + rows(2, 60, 35, { run: run + "2" }));
+  const view = await read({ role: "dev/A", scope: "session" });
+  assert.ok(view?.timeline && view.summary);
+  assert.equal(view.timeline.segments.length, 2);
+  assert.deepEqual(view.timeline.selection, { startMs: base + 1000, lastMs: base + 95000 });
+  assert.equal(view.timeline.bins, undefined);
+  assert.equal(view.summary.coveredMs, 65000);
+  assert.equal(view.summary.damage, 19500);
+  assert.equal(view.summary.dps, 300);
+  assert.equal(view.summary.aggregate?.exp.value, 1300);
+  assert.equal(view.summary.expPerMinute, 1200);
+  assert.deepEqual(view.summary.members.map(m => m.share), [1 / 3, 2 / 3]);
+  assert.ok(view.timeline.overview.some(b => b.dps === null && b.expPerMinute === null));
+  const first = view.rounds[1];
+  const selected = await read({ team: view.team, round: first.id, scope: "session", from: first.startMs, to: first.lastMs });
+  assert.equal(selected?.timeline?.lastMs, view.timeline.lastMs);
+  assert.equal(selected?.timeline?.bins?.[0].expPerMinute, 1200);
+  assert.equal(selected?.summary?.damage, 9000);
+  assert.equal(selected?.members[0].full?.combat?.damage, 10000);
+  assert.equal(selected?.members[1].full?.combat?.damage, 6000);
+  assert.equal(selected?.summary?.expPerMinute, null);
+  const gap = await read({ team: view.team, scope: "session", from: base + 32000, to: base + 59000 });
+  assert.equal(gap?.summary?.damage, null);
+  assert.equal(gap?.summary?.coveredMs, 0);
+  log("dev/B", rows(2, 60, 35, { run: run + "2" }));
+  assert.equal(await read({ team: view.team, round: first.id, scope: "session", from: first.startMs, to: first.lastMs }), null);
+});
+
+test("同图单人精确五分钟间隔可合并；更长间隔、换图、换队、换线截断，上一场只取相同身份", async t => {
+  const { log, read } = fixture(t);
+  const solo = { mode: "solo" as const, party_members: undefined, party_id: undefined, channel: 1 };
+  for (const change of [{ map_id: 11 }, { channel: 2 }, { mode: "party" as const, party_id: 77, party_members: [1, 2] }]) {
+    log("dev/A", rows(1, 0, 2, solo) + rows(1, 303, 4, { ...solo, run: run + "2" }) +
+      rows(1, 310, 2, { ...solo, ...change, run: run + "3" }) + rows(1, 320, 3, { ...solo, run: run + "4" }) +
+      rows(1, 623, 2, { ...solo, run: run + "5" }));
+    const current = await read({ role: "dev/A", scope: "session", compare: "previous" });
+    assert.equal(current?.timeline?.segments.length, 2);
+    assert.equal(current?.summary?.damage, 500);
+    assert.equal(current?.timeline?.baseline?.damage, 400);
+    assert.equal(current?.timeline?.baseline?.startMs, base + 303000);
+    const recent = await read({ role: "dev/A", scope: "session", minutes: 5, compare: "before" });
+    assert.equal(recent?.timeline?.selection.startMs, base + 325000);
+    assert.equal(recent?.summary?.damage, 200);
+    assert.equal(recent?.timeline?.baseline, null);
+  }
 });

@@ -3,20 +3,22 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { WorkbenchEnvironment } from "./contracts.ts";
 import { hasWorkbench, readFleetParty } from "./coop/bindings.ts";
+import { lowerBound } from "./hunt-bins.ts";
 import { readHuntHistory } from "./hunt-log.ts";
 import { summarizeParty } from "./hunt-party-statistics.ts";
-import { continuous } from "./hunt-statistics.ts";
+import { huntSessions, sessionMember, summarizeSession, type SessionSelection } from "./hunt-session.ts";
+import { combatContinuous, continuous } from "./hunt-statistics.ts";
 import type { HuntRoundOption, HuntTeamView, PartyInput } from "./hunt-team.ts";
 
 type History = Awaited<ReturnType<typeof readHuntHistory>>;
 type Segment = {
   role: string; report: string; first: number; last: number; startMs: number; lastMs: number;
   character: number; mapId: number; channel?: number; mapName?: string; partyId: number | null; roster?: number[]; solo: boolean;
-  latest: boolean; ended: boolean;
+  latest: boolean; ended: boolean; observed: boolean;
 };
 type RoleIndex = { role: string; segments: Segment[]; issue: string | null };
 type Round = { option: HuntRoundOption; segments: Segment[] };
-type Selection = { role?: string | null; team?: string | null; round?: string | null };
+type Selection = SessionSelection & { role?: string | null; team?: string | null; round?: string | null };
 
 function key(...parts: (number | string)[]) {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 24);
@@ -28,6 +30,7 @@ function indexHistory({ analysis, rounds }: History): RoleIndex {
     const points = rounds.get(report.id)!;
     const count = report.samples;
     let start = 0, lastAttack = 0;
+    let observed = false;
     for (let i = 1; i <= count; i++) {
       const a = points[i - 1], b = points[i];
       // Keep the high-water mark across slices: a reset baseline cannot replay a
@@ -36,7 +39,10 @@ function indexHistory({ analysis, rounds }: History): RoleIndex {
       // Lost attack observations affect coverage, not the identity of a hunt.
       // combatTrack removes those intervals when intersecting the members' timelines.
       if (i < count && (!b.combat || b.combat.after_seq >= lastAttack) &&
-          continuous(a, b, b.elapsed_ms - a.elapsed_ms)) continue;
+          continuous(a, b, b.elapsed_ms - a.elapsed_ms)) {
+        observed ||= combatContinuous(a, b);
+        continue;
+      }
       const first = points[start];
       segments.push({
         role: analysis.role, report: report.id, first: first.seq, last: a.seq,
@@ -44,9 +50,11 @@ function indexHistory({ analysis, rounds }: History): RoleIndex {
         character: report.characterId, mapId: report.mapId, partyId: first.party_id ?? null,
         channel: first.channel, mapName: report.mapName,
         roster: first.party_members, solo: first.mode === "solo",
+        observed,
         latest: report === analysis.runs[0] && i === count, ended: i < count || report.status === "ended",
       });
       start = i;
+      observed = false;
     }
   }
   const issue = analysis.skipped ? `已跳过 ${analysis.skipped} 条损坏或未写完的记录。` :
@@ -125,6 +133,26 @@ function overlapRounds(segments: Segment[], now: number): Round[] {
   return rounds.sort((a, b) => b.option.lastMs - a.option.lastMs || b.option.startMs - a.option.startMs);
 }
 
+// A lone point or legacy log is useful for the personal report, but cannot
+// shorten another member's observation. Unmatched legacy rounds stay selectable.
+function sessionRounds(segments: Segment[], now: number) {
+  const missing = segments.filter(s => !s.observed);
+  if (!missing.length || missing.length === segments.length) return overlapRounds(segments, now);
+  const rounds = overlapRounds(segments.filter(s => s.observed), now);
+  const location = (s: Pick<Segment, "mapId" | "channel">) => `${s.mapId}:${s.channel}`;
+  const byMap = Map.groupBy(rounds.toSorted((a, b) => b.option.startMs - a.option.startMs), r => location(r.option));
+  const unmatched = missing.filter(s => {
+    const candidates = byMap.get(location(s)) ?? [];
+    const target = candidates[lowerBound(candidates, r => r.option.startMs <= s.lastMs)];
+    if (!target || target.option.lastMs < s.startMs ||
+        target.segments.some(other => other.role === s.role || other.character === s.character)) return true;
+    target.segments.push(s);
+    return false;
+  });
+  return rounds.concat(overlapRounds(unmatched, now)).sort((a, b) =>
+    b.option.lastMs - a.option.lastMs || b.option.startMs - a.option.startMs);
+}
+
 export async function readHuntTeamView(root: string, environment: WorkbenchEnvironment, selection: Selection,
   now = Date.now()): Promise<HuntTeamView | null> {
   root = await realpath(root);
@@ -145,7 +173,7 @@ export async function readHuntTeamView(root: string, environment: WorkbenchEnvir
     }
   }
   const teams = [...groups].map(([id, segments]) => {
-    const rounds = overlapRounds(segments, now);
+    const rounds = selection.scope ? sessionRounds(segments, now) : overlapRounds(segments, now);
     const [sample] = rounds[0].segments;
     const names = new Map<number, string>();
     for (const round of rounds) {
@@ -197,9 +225,9 @@ export async function readHuntTeamView(root: string, environment: WorkbenchEnvir
   const team = selection.team ?? (selection.role ? defaults.get(selection.role) : options[0]?.id) ?? null;
   const view: HuntTeamView = { teams: options, team, rounds: [], round: null, expected: null, summary: null,
     members: [], nonBots: [], generatedAt: now };
-  if (!team) return selection.role || selection.round ? null : view;
+  if (!team) return selection.role || selection.round || selection.from !== undefined ? null : view;
   const missing = empty.get(team);
-  if (missing && !selection.round) {
+  if (missing && !selection.round && selection.from === undefined) {
     view.members.push({ role: missing.role, name: roleName(missing.role), full: null, issue: missing.issue ?? "暂无狩猎记录。" });
     return view;
   }
@@ -214,6 +242,7 @@ export async function readHuntTeamView(root: string, environment: WorkbenchEnvir
   view.rounds = group.rounds.map(r => r.option);
   view.round = round.option.id;
   const input: PartyInput[] = [];
+  const histories = new Map<string, History["rounds"]>();
   for (const character of group.members) {
     const segment = round.segments.find(s => s.character === character);
     const alias = group.names.get(character);
@@ -221,19 +250,58 @@ export async function readHuntTeamView(root: string, environment: WorkbenchEnvir
     const name = roleName(role);
     const issue = roles.find(r => r.role === role)?.issue;
     if (!segment) {
-      view.members.push({ role, name, full: null, issue: issue ?? "该时段没有同图同队样本。" });
+      view.members.push({ role, name, full: null, issue: issue ?? (selection.scope ?
+        "定位段无该成员的个人整轮，选区按实际覆盖统计。" : "该时段没有同图同队样本。") });
       input.push({ role, id: "", samples: [] });
       continue;
     }
     const { analysis, rounds } = await readHuntHistory(root, environment, name, now);
     const full = analysis.runs.find(r => r.id === segment.report);
-    const samples = rounds.get(segment.report)?.filter(p => p.seq >= segment.first &&
-      (p.seq <= segment.last || (segment.ended && p.end_reason && p.seq === segment.last + 1)));
-    if (!full || !samples?.length) return null;
-    input.push({ role, id: full.id, samples });
+    if (!full) return null;
+    if (selection.scope) histories.set(role, rounds);
+    else {
+      const samples = rounds.get(segment.report)?.filter(p => p.seq >= segment.first &&
+        (p.seq <= segment.last || (segment.ended && p.end_reason && p.seq === segment.last + 1)));
+      if (!samples?.length) return null;
+      input.push({ role, id: full.id, samples });
+    }
     view.members.push({ role, name, full, issue: issue ?? null });
   }
-  view.summary = summarizeParty(input, group.expected, now);
+  if (!selection.scope) {
+    view.summary = summarizeParty(input, group.expected, now);
+    return view;
+  }
+
+  const aliases = view.members.map(m => m.role);
+  const compatible = group.rounds.filter(r => r.option.mapId === round.option.mapId && r.option.channel === round.option.channel &&
+    r.segments.every(s => aliases[group.members.indexOf(s.character)] === s.role));
+  const included = new Set(compatible.flatMap(r => r.segments));
+  const barriers = roles.flatMap(r => r.segments.filter(s => !included.has(s) &&
+    (group.members.includes(s.character) || aliases.includes(s.role))).map(s => s.startMs));
+  const { current, previous } = group.expected === null ? { current: [round], previous: undefined } :
+    huntSessions(compatible, barriers, round);
+  const prior = selection.compare === "previous" ? previous : undefined;
+  const tracks = new Map<Segment, ReturnType<typeof sessionMember>>();
+  for (const r of current.concat(prior ?? [])) {
+    for (const segment of r.segments) {
+      if (tracks.has(segment)) continue;
+      const { role, report, first, last } = segment;
+      if (!histories.has(role)) histories.set(role, (await readHuntHistory(root, environment, roleName(role), now)).rounds);
+      const points = histories.get(role)!.get(report);
+      if (!points) return null;
+      const a = lowerBound(points, p => p.seq >= first), b = lowerBound(points, p => p.seq > last);
+      if (points[a]?.seq !== first || points[b - 1]?.seq !== last) return null;
+      tracks.set(segment, sessionMember(role, report, points.slice(a, b)));
+    }
+  }
+  const prepare = (r: Round) => ({ option: r.option, members: aliases.map(role => {
+    const segment = r.segments.find(s => s.role === role);
+    return segment && tracks.get(segment);
+  }) });
+  const session = summarizeSession(current.map(prepare), prior?.map(prepare), aliases, group.expected, now, selection);
+  if (!session) return null;
+  view.timeline = session.timeline;
+  view.summary = session.summary;
   return view;
 }
 
