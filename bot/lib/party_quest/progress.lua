@@ -15,6 +15,7 @@ function M.capture(s)
     return {
         group = s.group,
         anchor = s.anchor,
+        leader_spot = s.leader_spot,
         drawn = s.drawn,
         tried = s.tried,
         targets = s.targets,
@@ -33,6 +34,7 @@ function M.restore(r)
         targets = M.numbered(r.targets),
         group = r.group,
         anchor = r.anchor,
+        leader_spot = r.leader_spot,
         drawn = r.drawn,
         wrong = r.wrong,
         changed = r.changed,

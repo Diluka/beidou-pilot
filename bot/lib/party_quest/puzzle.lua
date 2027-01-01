@@ -66,7 +66,7 @@ function M.step(ctx, s, q, board, actions)
     local leader = q.players[q.leader]
     local spot = leader and combinations.at(board.areas, leader) or 0
     local participates = #q.members == board.required
-    local anchor = manual and participates and spot or 0
+    local anchor = manual and participates and combinations.anchor(board, s, q.leader, spot) or 0
     result(s, q, board, speaker or q.is_leader, actions.wrong)
     if s.dialog then
         q.phase = s.dialog

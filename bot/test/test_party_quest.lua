@@ -14,11 +14,13 @@ local five, six = { 7, 11, 17, 19, 23 }, { 7, 11, 17, 19, 23, 31 }
 local four_crew, five_crew = { 7, 11, 17, 19 }, { 7, 11, 17, 19, 31 }
 
 -- 按成员的实际位置独立验证组合、换位人数、判错去重及队聊标识，不能用生成顺序充当预期答案。
-local function exhaust(members, crew, anchor)
-    local tried, seen, last = {}, {}, nil
+local function exhaust(members, crew, initial)
+    local state, seen, last = { tried = {} }, {}, nil
     for i = 1, 126 do
-        local plan = assert(combinations.choose(board, tried, anchor))
+        local anchor = initial == 0 and 0 or combinations.anchor(board, state, leader, last and last[leader] or initial)
+        local plan = assert(combinations.choose(board, state.tried, anchor))
         local targets = combinations.assign(plan, crew, leader, anchor)
+        state.anchor, state.targets = anchor, targets
         local moved, places, players = 0, {}, {}
         for _, id in ipairs(members) do
             local spot = targets[id]
@@ -28,7 +30,13 @@ local function exhaust(members, crew, anchor)
         end
         assert(not last or moved == 1)
         if members == six then assert(targets[leader] == 0) end
-        if anchor ~= 0 then assert((targets[leader] == anchor) == (i <= 70)) end
+        if initial ~= 0 then
+            assert((targets[leader] == initial) == (i <= 70))
+            -- 队长可能仍在上一个箱子，跳出判定区后才落在提示位置。全程不应重新分配。
+            if last then assert(combinations.anchor(board, state, leader, last[leader]) == anchor) end
+            assert(combinations.anchor(board, state, leader, 0) == anchor)
+            assert(combinations.anchor(board, state, leader, targets[leader]) == anchor)
+        end
         last = targets
         table.sort(places)
         assert(#places == 5)
@@ -43,10 +51,11 @@ local function exhaust(members, crew, anchor)
         assert(actual == plan.mask)
         local group = board.groups[actual]
         assert(by_name[group.text].group == actual and by_name[group.text].map == 101)
-        combinations.mark(tried, group)
-        combinations.mark(tried, group)
+        combinations.mark(state.tried, group)
+        combinations.mark(state.tried, group)
         if i == 125 then
-            local saved = progress.capture({ tried = tried, targets = targets, wrong = i, unreported = actual })
+            state.wrong, state.unreported = i, actual
+            local saved = progress.capture(state)
             local words, count = {}, 0
             for word, value in pairs(saved.tried) do
                 count = count + 1
@@ -54,19 +63,25 @@ local function exhaust(members, crew, anchor)
             end
             assert(count == 4, "126 个组合的记录必须放进原生回调的值预算")
             saved.tried = words
-            local restored = progress.restore(saved)
-            assert(restored.wrong == 125 and restored.unreported == actual)
-            tried = restored.tried
+            state = progress.restore(saved)
+            assert(state.wrong == 125 and state.unreported == actual)
+            assert(state.leader_spot == saved.leader_spot)
         end
     end
-    assert(not combinations.choose(board, tried, anchor))
-    assert(not combinations.choose(board, tried, 0), "改变队长位置不能清除旧记录")
+    assert(not combinations.choose(board, state.tried, initial))
+    assert(not combinations.choose(board, state.tried, 0), "改变队长位置不能清除旧记录")
 end
 
 exhaust(six, five_crew, 0)
 for anchor = 0, 9 do
     exhaust(five, four_crew, anchor)
 end
+
+-- 真人没有照提示去九号箱，选择五号箱时重新按实际站位配合。
+local state = { anchor = 9, leader_spot = 9, targets = { [leader] = 9 } }
+local anchor = combinations.anchor(board, state, leader, 5)
+assert(anchor == 5)
+assert(combinations.assign(combinations.choose(board, {}, anchor), four_crew, leader, anchor)[leader] == 5)
 
 -- 五人挤四箱、六人进五箱、队员缺读都不能排除答案。
 local players = { [7] = points[1], [11] = points[2], [17] = points[3], [19] = points[4], [23] = points[4] }
