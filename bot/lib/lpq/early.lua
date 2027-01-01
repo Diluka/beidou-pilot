@@ -1,6 +1,8 @@
 -- 第一至三关。巡查点只用来分配楼层、补足视野；出手和拾取只认当前场景的实例。
 local field = require("lib.lpq.field")
 local travel = require("lib.lpq.travel")
+local attack = require("lib.party_quest.attack")
+local terrain = require("lib.terrain")
 local M = {}
 
 local first, main, room, third = 922010100, 922010200, 922010201, 922010300
@@ -194,6 +196,7 @@ function M.step(ctx, s, q)
             target, best, fight = obj, cost, monster
         end
     end
+    local nearby = {}
     if map == first or map == third then
         for _, mob in ipairs(scene.monsters or {}) do
             local id = mob.template_id
@@ -205,11 +208,29 @@ function M.step(ctx, s, q)
                 and (map == first and (id == 9300005 or id == 9300006) or map == third and id == 9300007)
             then
                 consider(mob, true)
+                if math.abs(c.y - mob.y) <= 85 then nearby[#nearby + 1] = { mob = mob, distance = distance(c, mob) } end
             end
         end
     end
     for _, box in ipairs(boxes) do
         consider(box, false)
+    end
+    -- 首关 -539 的踏板紧贴上层老鼠，直接爬会被撞回气球层。只在两段行程之间
+    -- 从当前脚点清路，不为相邻分区改道；掉票仍由对应楼层负责。
+    if nearby[1] and c.on_ground and not c.on_rope and not travel.busy(s.field.travel or s.travel) then
+        local nav = ctx.scene.terrain.navigation
+        local index = nav and terrain.platform_at(nav, c.x, c.y, 5)
+        if index then
+            local floor = nav.platforms[index]
+            local shot = attack.ready(ctx, nearby, { from = floor.left, to = floor.right }, 8)
+            if shot then
+                q.phase, s.empty = "fight", nil
+                p.pickup(false)
+                p.jump(false)
+                p.skill(nil)
+                return action(attack.step(ctx, s.field, q, shot.mob, shot))
+            end
+        end
     end
     if target then
         s.empty, s.target, q.phase = nil, target.object_id, fight and "fight" or "break_box"
