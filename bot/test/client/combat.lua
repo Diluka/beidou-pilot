@@ -119,11 +119,11 @@ for _, change in ipairs({ "request", "scene" }) do
     end
 end
 
--- 未学技能、缺蓝、没有目标不接受指令，不能回退到普通攻击。
+-- 无攻击技能时仍需有可核对的实装和目标。
 do
     local c = setup()
     c.character.skills = {}
-    assert(receipt(c, area(c), "rejected") == "rejected=no_attack_skill\n")
+    assert(receipt(c, area(c), "rejected") == "rejected=weapon_unknown\n")
     c.scene.monsters = {}
     assert(receipt(c, area(c), "rejected") == "rejected=target_not_found\n")
     c.scene.monsters_complete = false

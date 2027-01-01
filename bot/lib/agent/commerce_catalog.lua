@@ -110,7 +110,11 @@ function M.read(lines)
     local header = split(lines())
     if not header or #header < 7 or not header[1]:match("^[a-z_]+$") then return end
     local c = {reserved = {}, items = {}, item_ids = {}}
-    if header[1] ~= "ok" then c.blocked = header[1] end
+    if header[1] == "starter_weapon" then
+        c.starter_weapon = true
+    elseif header[1] ~= "ok" then
+        c.blocked = header[1]
+    end
     -- 目录来源只有无保护记录的默认额度，或被 v1 迁移记录收窄的旧额度。
     if header[2] == "10000" and header[3] == "1000000" then
         c.max_count, c.max_proceeds = 10000, 1000000

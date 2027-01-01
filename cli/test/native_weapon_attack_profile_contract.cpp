@@ -97,8 +97,9 @@ void CheckWeapons(std::uint32_t prefix, std::uint32_t actionSet, const std::stri
 }
 
 int main() {
-    for (const auto& expected : std::array<Result, 8>{{
+    for (const auto& expected : std::array<Result, 10>{{
              {true, Reason::None, 1322005, "mace", 1, 2},
+             {true, Reason::None, 1332007, "swordOS", 1, 4},
              {true, Reason::None, 1402002, "swordTL", 5, 2},
              {true, Reason::None, 1432000, "spear", 2, 2},
              {true, Reason::None, 1452000, "bow", 3, 4},
@@ -106,6 +107,7 @@ int main() {
              {true, Reason::None, 1462003, "crossBow", 4, 8},
              {true, Reason::None, 1472000, "swordOL", 7, 6},
              {true, Reason::None, 1472061, "swordOL", 7, 6},
+             {true, Reason::None, 1492000, "gun", 9, 4},
          }}) {
         const auto actual = Capture(
             Fixture(expected.weaponId, expected.actionSet, expected.family, expected.moveAction | std::uint32_t{1}));
@@ -114,6 +116,11 @@ int main() {
                && actual.moveAction == expected.moveAction);
     }
 
+    CheckWeapons(133, 1, "swordOS", 2099,
+                 {2000, 2001, 2002, 2003, 2004, 2009, 2023, 2028, 2031, 2034, 2037, 2039, 2042, 2044, 2047,
+                  2048, 2050, 2052, 2053, 2058, 2062, 2064, 2065, 2067, 2068, 2069, 2070, 2071, 2072, 2074,
+                  2076, 2077, 2078, 2079, 2080, 2082, 2083, 2085, 2089, 2090, 2091, 2092, 2096, 2097, 2098});
+    assert(!VerifiedTuple(1332007, 1, "swordOL") && !VerifiedTuple(1332000, 1, "swordOL"));
     CheckWeapons(140, 5, "swordTL", 2068, {2000, 2001, 2006, 2007, 2008, 2009, 2010, 2013, 2014, 2038,
                                            2052, 2054, 2055, 2060, 2062, 2063, 2064, 2065, 2066, 2067});
     CheckWeapons(143, 2, "spear", 2061, {2036, 2037, 2051, 2052, 2053, 2060});
@@ -121,6 +128,7 @@ int main() {
                                        2061, 2063, 2064, 2065, 2072, 2074, 2075, 2076, 2080, 2081, 2082});
     CheckWeapons(147, 7, "swordOL", 2100, {2050, 2057, 2063, 2070, 2076, 2078, 2079, 2080, 2081, 2082,
                                            2085, 2087, 2088, 2090, 2091, 2092, 2096, 2097, 2098, 2099});
+    CheckWeapons(149, 9, "gun", 2048, {2024, 2027, 2028, 2029, 2031, 2033, 2034, 2039, 2040, 2041, 2045, 2046, 2047});
     assert(!VerifiedTuple(1402002, 2, "spear") && !VerifiedTuple(1432000, 5, "swordTL"));
     assert(!VerifiedTuple(1452000, 7, "swordOL") && !VerifiedTuple(1472000, 3, "bow"));
     assert(!VerifiedTuple(1322006, 1, "mace"));

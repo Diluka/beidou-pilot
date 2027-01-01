@@ -11,6 +11,9 @@ local weapon_actions = {
         ordinary = {{0, -61, 77, -9}, {-12, -55, 69, 11}, {20, -50, 94, -14},
             {17, -30, 82, -14}, {14, -30, 82, -12}},
         final = {{3, -40, 118, 1}, {36, -32, 108, -10}}},
+    [133] = {family = "swordOS", action_set = 1,
+        ordinary = {{11, -51, 85, -11}, {9, -58, 85, -11}, {-5, -50, 64, 2}, {18, -41, 78, -14},
+            {27, -28, 74, -18}, {27, -26, 70, -15}, {27, -26, 77, -15}}},
     -- 双手长剑的第 10 号变体挥击较远，保留两种可能，不能只按较远的框判定。
     [140] = {family = "swordTL", action_set = 5,
         ordinary = {{47, -95, 100, 2}, {31, -87, 86, -8}, {28, -83, 87, 24},
@@ -27,7 +30,17 @@ local weapon_actions = {
         ordinary = {{0, -81, 30, 5}, {0, -26, 30, -10}}},
     [147] = {family = "swordOL", action_set = 7, ammo = 2070, near = {65},
         ordinary = {{20, -30, 84, -15}, {12, -30, 83, -16}}},
+    -- 普通子弹路径不接受 2331、2332 特种弹。动作组 9 仅有 swingT1、swingT2，早退保留 65。
+    [149] = {family = "gun", action_set = 9, ammo = 2330, near = {61, 63, 65},
+        ordinary = {{31, -54, 63, -5}, {15, -36, 61, -5}}},
 }
+
+function M.ammo_requirement(kind, row, fallback)
+    local need = row.bulletConsume or row.bulletCount or fallback
+    -- 双弹射击的等级表必须明确两发，不能按普攻一发推断。
+    if kind == 149 and (row.bulletCount ~= 2 or need ~= 2) then return end
+    return weapon_actions[kind].ammo, need
+end
 
 -- 查询不给动作授权，不因缺蓝偷偷换成普通攻击。资源提示不流入求交或施放兜底。
 function M.query(skill_id, character, inventory, bullet_count)
@@ -67,7 +80,7 @@ function M.query(skill_id, character, inventory, bullet_count)
     if not effect or not profile or not actions or profile.weapon_id ~= weapon
         or profile.family ~= actions.family or profile.action_set ~= actions.action_set then return attack end
     local g = effect.geometry
-    if g.kind == "action_rectangle" and actions.final then
+    if g.kind == "action_rectangle" and (not skill_id or actions.final) then
         g.boxes = {table.unpack(actions.ordinary)}
         -- The native type-3 path consumes final actions; keep the ordinary
         -- alternatives too until those skill records' type is directly observed.
@@ -75,13 +88,17 @@ function M.query(skill_id, character, inventory, bullet_count)
         g.far_x = 0
         for _, box in ipairs(g.boxes) do g.far_x = math.max(g.far_x, box[3], -box[1]) end
         effect.obstruction = "ignore_terrain"
-    elseif effect.evidence == "physical_projectile" and g.far_x and actions.near and attack.skill_id then
-        local row = learned.resource or {}
-        local need = row.bulletConsume or row.bulletCount or bullet_count or 1
+    elseif effect.evidence == "physical_projectile" and g.far_x and actions.near then
+        local family, need = actions.ammo, 1
+        if skill_id then family, need = M.ammo_requirement(weapon // 10000, learned.resource or {}, bullet_count or 1) end
+        if not need then
+            attack.status, attack.reason, attack.effects = "unknown", "skill_resource_unavailable", {}
+            return attack
+        end
         local available = false
         for _, item in ipairs(inventory.items or {}) do
-            if item.item_id // 1000 == actions.ammo and ammo.usable(character.level, item.item_id)
-                and item.quantity >= need then
+            if item.item_id // 1000 == family and ammo.usable(character.level, item.item_id)
+                and item.quantity and item.quantity >= need then
                 available = true
                 break
             end
@@ -261,10 +278,10 @@ function M.evaluate(attack, stance, mob, direction, terrain_query, scene, threat
     end
     if obstruction == "directed_terrain" then
         local terrain_clear
-        if terrain_query and attack.skill_id and mob.object_id then
+        if terrain_query and mob.object_id then
             if g.melee_guard then
-                terrain_clear = terrain_query(attack.skill_id, mob.object_id, direction, g.far_x)
-            else
+                terrain_clear = terrain_query(attack.skill_id or 0, mob.object_id, direction, g.far_x)
+            elseif attack.skill_id then
                 terrain_clear = terrain_query(attack.skill_id, mob.object_id, direction)
             end
         end

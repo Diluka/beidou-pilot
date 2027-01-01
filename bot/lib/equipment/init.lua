@@ -2,7 +2,7 @@
 local receipt = require("lib.profession.growth_receipt")
 local config = require("lib.config")
 local rules = require("lib.equipment.rules")
-local M = { purchase = rules.purchase }
+local M = { purchase = rules.purchase, starter_weapon = rules.starter_weapon }
 
 -- 证明随主控重新交接而保留。只追加换下、售出两种记录，不依赖 Wine 覆盖重命名。
 -- 记录序号区分先后两次实际换装；已售的内容仍占位，不能把其余副本当作普通清包候选。
@@ -171,7 +171,8 @@ function M.step(state, ctx, expected_ref)
     local tx = { character_id = plan.character_id, scene_generation = plan.scene_generation, item_id = item.item_id,
         slot = item.slot, object_ref = item.object_ref, fingerprint = item.fingerprint,
         destination_slot = item.destination_slot }
-    if current and current.upgrade_count == 0 then
+    -- 换用职业武器不表示旧武器已淘汰，不能为跨类换装出具出售证明。
+    if current and current.category == item.category and current.upgrade_count == 0 then
         tx.subject, tx.sequence = current.fingerprint, state.sequence + 1
     end
     local saved, err = receipt.record(state.path, tx)
