@@ -222,6 +222,9 @@ function M.turret(order, world, shot, facing, ray, types, offset)
     local skip, front, back = {}, {}, {}
     shot.scan_cache = {left = {}, right = {}}
     local reverse = facing == "left" and "right" or "left"
+    if shot.pressure and shot.pressure[facing] and not shot.pressure[reverse] then
+        facing, reverse = reverse, facing
+    end
     for id in (order.skip_ids or ""):gmatch("%d+") do skip[tonumber(id)] = true end
     for _, mob in ipairs(world.mobs) do
         if mob.object_id and mob.object_id > 0 and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)

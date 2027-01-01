@@ -158,3 +158,30 @@ scene.mobs[8], rays = nil, 0
 assert(not turret({}, scene, crossbow, "right", ray, nil, 0))
 rays = 0
 assert(turret({}, scene, crossbow, "right", ray, nil, 1).object_id == 7)
+
+-- 预测用双方速度和实际步长。原始怪物框不得被预测覆盖，也不能凭预测直接出手。
+local motion = require("lib.combat.motion")
+local moving = mob(9, 175, 155, 195, 200)
+moving.x, moving.y = 185, 200
+scene.mobs = {moving}
+ch.physics = {step_ms = 30, velocity = {x = 0, y = 0}}
+assert(not motion.pressure(scene, crossbow))
+moving.velocity = {x = -125, y = 0, source = "native"}
+assert(motion.pressure(scene, crossbow).right.step == 3)
+ch.physics.velocity.x = -125
+assert(not motion.pressure(scene, crossbow))
+ch.physics.velocity.x, ch.physics.step_ms = 0, 20
+assert(not motion.pressure(scene, crossbow))
+ch.physics.step_ms = 30
+moving.attack_rect.top, moving.attack_rect.bottom = 80, 110
+assert(not motion.pressure(scene, crossbow))
+moving.velocity.y = 180
+assert(motion.pressure(scene, crossbow).right and moving.attack_rect.bottom == 110)
+moving.attack_rect = {left=529, right=545, top=160, bottom=200}
+moving.x, moving.velocity.y = 537, 0
+assert(motion.entering(crossbow, ch, moving, "right"))
+assert(range.evaluate(crossbow, ch, moving, "right", clear_bow, scene) == "outside")
+moving.velocity.x = 125
+assert(not motion.entering(crossbow, ch, moving, "right"))
+ch.physics.velocity = nil
+assert(not motion.pressure(scene, crossbow))

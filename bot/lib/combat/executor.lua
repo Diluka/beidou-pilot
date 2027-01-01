@@ -18,6 +18,7 @@ local displacement = require("lib.movement.displacement")
 local mob_filter = require("lib.combat.mob_filter")
 local dead_zone = require("lib.combat.dead_zone")
 local positioning = require("lib.combat.positioning")
+local motion = require("lib.combat.motion")
 local focus = require("lib.combat.focus")
 local hunt_effects = require("lib.combat.hunt_effects")
 local skills = require("lib.combat.skills")
@@ -700,6 +701,9 @@ local function prepare_hunt(state, task, world, env)
         publish_state(state, env, "waiting_observation", "navigation_unavailable")
         return
     end
+    if order.phase == "fight" and shot.effects[1].geometry.melee_guard then
+        shot.pressure = motion.pressure(world, shot)
+    end
     if order.turret and order.phase == "fight" then
         state.hunt_count = order.count
         local target, direction
@@ -746,6 +750,18 @@ local function prepare_hunt(state, task, world, env)
         state.hunt_count = #list
         if order.phase == "fight" then
             if env.context then observe_encounter(state, env, world, list, graph) end
+            -- 机动和硬分区同样先看另一侧。只在原许可名单里转向，不扩大沿路清障范围。
+            if shot.pressure and not order.focus_object_id then
+                local side = shot.pressure.left and "right" or "left"
+                if not shot.pressure[side] then
+                    directive_module.interchangeable(shot, list)
+                    for _, other in ipairs(list) do
+                        if range.evaluate(shot, c, other, side, env.attack_terrain(), world) == "inside" then
+                            return {mode = order.mode, safe_dir = side}, {other}, shot
+                        end
+                    end
+                end
+            end
             if contact and band.target(a, contact, order.target_scope) then
                 local primary = not state.types or state.types[contact.template_id]
                 local obstacle = false
@@ -1012,6 +1028,9 @@ local function tick(state, env, task)
     if directive.turret_dir then
         direction, range_status = directive.turret_dir, "inside"
         state.tactic, state.hold_position = "turret", true
+    elseif directive.safe_dir then
+        direction, range_status = directive.safe_dir, "inside"
+        state.tactic, state.hold_position = "motion_clear", true
     elseif directive.continuation then
         direction, range_status = facing, "inside"
         state.tactic = "sweep"
@@ -1116,6 +1135,40 @@ local function tick(state, env, task)
             if not clearing and state.target_scope == "edge" then shot.interchangeable = previous end
         end
         direction = direction or facing
+    end
+    if task.hunt and task.positioning and not clearing and not directive.clear and not directive.direct_only then
+        local risk = shot.pressure and shot.pressure[direction]
+        if risk and (range_status == "inside" or range_status == "variable"
+            or range_reason == "projectile_scan_varies" or range_reason == "out_of_range_x") then
+            local point = not risk.separation and motion.retreat(world, env.navigation(), shot, target, risk, state.assignment)
+            if point or risk.separation then
+                release_skill(env)
+                local tactic = point and "motion_retreat" or "motion_separate"
+                if state.last_tactic ~= tactic then
+                    event(env, "combat.motion", {task_id = state.task_id, tactic = tactic, target_id = target.object_id,
+                        threat = risk.mob.object_id, vx = risk.mob.velocity.x, vy = risk.mob.velocity.y,
+                        step = risk.step, gap = risk.gap, contact = risk.contact, x = character.x, to = point and point.x or nil})
+                end
+                state.stance, state.tactic, state.contact_id = point or nil, tactic, nil
+                publish_state(state, env, point and "positioning" or "waiting_position", tactic)
+                return true
+            end
+        end
+        local window = range_status == "outside" and not risk and motion.entering(shot, character, target, direction)
+        if window then
+            -- 同一目标连续报将入射程也只能让出一个预测窗口，不能靠续报停住追击。
+            if state.entering_id ~= target.object_id then
+                state.entering_id, state.enter_by = target.object_id, env.now + window
+            end
+            if env.now < state.enter_by then
+                release_skill(env)
+                state.tactic = "motion_entering"
+                publish_state(state, env, "waiting_position", "motion_entering")
+                return true
+            end
+        else
+            state.entering_id = nil
+        end
     end
     if state.hold_position then
         -- 驻守由指挥按实射复评；贴身解围不把没击退当作站位失败。

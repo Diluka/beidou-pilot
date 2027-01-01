@@ -28,7 +28,7 @@ function M.observe(ctx)
     if source_character then
         world.character = project_entity(source_character, {
             id = {"id", "character_id"}, name = {"name"},
-            x = {"x"}, y = {"y"}, hp = {"hp"}, max_hp = {"max_hp"},
+            x = {"x"}, y = {"y"}, velocity = {"velocity"}, hp = {"hp"}, max_hp = {"max_hp"},
             mp = {"mp"}, max_mp = {"max_mp"}, level = {"level"}, job = {"job"},
             strength = {"strength", "str"}, dexterity = {"dexterity", "dex"},
             intelligence = {"intelligence", "int"}, luck = {"luck", "luk"},
@@ -44,6 +44,9 @@ function M.observe(ctx)
     end
 
     local scene = game and game.scene
+    -- 透传实体运动与来源。GUI 没有可验证的敌方弹体集合，未知不能解释为场上无弹。
+    world.projectiles = scene and scene.projectiles
+    world.projectiles_complete = scene and scene.projectiles_complete
     local monsters = scene and scene.monsters
     world.monsters_known = type(monsters) == "table"
     world.monsters_complete = scene and scene.monsters_complete
@@ -52,7 +55,7 @@ function M.observe(ctx)
         for _, monster in ipairs(monsters) do
             local mob = project_entity(monster, {
                 object_id = {"object_id", "id"}, template_id = {"template_id", "monster_id"}, name = {"name"},
-                x = {"x"}, y = {"y"}, active = {"active"},
+                x = {"x"}, y = {"y"}, velocity = {"velocity"}, active = {"active"},
                 hp_sequence = {"hp_sequence"}, hp_source = {"hp_source"},
                 attack_rect = {"attack_rect"}, can_fly = {"can_fly"}, undead = {"undead"},
             })
