@@ -11,7 +11,7 @@ local function matches(leg, portal)
         and portal.x == leg.x and portal.y == leg.y
 end
 
-local function in_range(character, portal)
+function M.in_range(character, portal)
     local dy = character.y - portal.y
     return math.abs(character.x - portal.x) < 25 and dy > -100 and dy < 25
 end
@@ -51,20 +51,23 @@ function M.prepare(leg, scene, world, graph)
     return stand
 end
 
+function M.settled(leg, now, vx)
+    leg.settling = leg.settling or now
+    return now - leg.settling >= 0.15 and (not vx or math.abs(vx) < 1)
+end
+
 function M.activate(leg, env, scene, character)
     env.player.stop("owned")
-    if not character.on_ground or not in_range(character, leg) then return false, "portal_outside_range" end
+    if not character.on_ground or not M.in_range(character, leg) then return false, "portal_outside_range" end
     local found = false
     for _, portal in ipairs(scene.terrain.portals or {}) do
-        if portal.type ~= 0 and portal.x and portal.y and in_range(character, portal) then
+        if portal.type ~= 0 and portal.x and portal.y and M.in_range(character, portal) then
             if found or not matches(leg, portal) then return false, "portal_activation_ambiguous" end
             found = true
         end
     end
     if not found then return false, "portal_missing" end
-    leg.settling = leg.settling or env.now
-    local velocity = env.velocity()
-    if env.now - leg.settling < 0.15 or (velocity and math.abs(velocity) >= 1) then return true end
+    if not M.settled(leg, env.now, env.velocity()) then return true end
     if not env.await_vertical() then return true end
     if not env.player.move("up", "protected") then return false, "portal_input_failed" end
     leg.sent_at = env.now

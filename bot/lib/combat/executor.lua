@@ -21,7 +21,6 @@ local positioning = require("lib.combat.positioning")
 local motion = require("lib.combat.motion")
 local focus = require("lib.combat.focus")
 local hunt_effects = require("lib.combat.hunt_effects")
-local skills = require("lib.combat.skills")
 local space = require("lib.combat.space")
 local tactics = require("lib.combat.tactics")
 local terrain = require("lib.terrain")
@@ -103,6 +102,7 @@ local function state_value(state, phase, reason)
         if jump and phase == "jump_throw" then
             value.jump_id, value.jump_x, value.jump_y = jump.id, jump.x, jump.y
             value.jump_hp, value.jump_direction, value.jump_far_x = jump.hp, jump.direction, jump.far_x
+            value.jump_run, value.skill_id = jump.run, jump.shot.skill_id or 0
         end
     end
     if reason ~= nil then value.reason = tostring(reason) end
@@ -498,6 +498,7 @@ local function resume_jump(state, world, env, move)
         if accepted == nil then return end
         if not accepted then return blocked(state, env, reason) end
         jump.sent = true
+        require("lib.combat.air_sample").start(env.context, target.object_id, jump.shot.skill_id or 0, jump.y)
         state.pending_hits[target.object_id].ambiguous = true
         publish_state(state, env, "jump_throw", "attacking")
     elseif action == "released" then
@@ -581,7 +582,12 @@ end
 
 local function prepare_hunt(state, task, world, env)
     local previous = state.hunt_order_version
-    local order, why, a, lease = hunt_order.read(state, task, world, env)
+    local order, why, a, lease = env.order
+    if order then
+        state.hunt_order_version = order.version
+    else
+        order, why, a, lease = hunt_order.read(state, task, world, env)
+    end
     if state.audit and (not a or state.audit.counts.scope_seq ~= a.scope_seq) then
         audit.flush(state, env, true)
         if order then state.audit = nil end
@@ -638,7 +644,7 @@ local function prepare_hunt(state, task, world, env)
             state.hunt_blocked, state.tactic, state.last_state_at = nil, nil, nil
         end
     end
-    local move = directive_module.movement(task, world, env, order)
+    local move = env.move or directive_module.movement(task, world, env, order)
     if state.params.positioning then
         if state.hunt_blocked then
             state.target_id = state.hunt_blocked.target_id
@@ -667,19 +673,17 @@ local function prepare_hunt(state, task, world, env)
         resume_jump(state, world, env, move)
         return
     end
-    local loadout, reason = skills.loadout(c, world.inventory_info, task)
-    if not loadout then
-        loadout, reason = hunt_effects.fallback(state, world, task, native, hunt_effects.path(env), reason)
-    end
+    local loadout, reason = hunt_effects.loadout(state, world, task, native, hunt_effects.path(env))
     if not loadout then
         release_skill(env)
         state.target_id, state.skill_id, state.pending_hits = nil, nil, {}
-        publish_state(state, env, "paused", reason)
+        publish_state(state, env, hunt_effects.waiting[reason] and "waiting_observation" or "paused", reason)
         return
     end
     local shot = loadout.single or loadout.area
+    if shot.weapon_id then state.verified_weapon = shot.weapon_id end
     -- 自由狩猎允许原版替选；分区时只许可本次范围内的候选，保留完整场景判断干扰。
-    if not a and shot.effects[1].geometry.melee_guard then shot.free_aim = true end
+    if not a and order.mode ~= "objects" and shot.effects[1].geometry.melee_guard then shot.free_aim = true end
     -- 场景恢复可以重新计时；仅一只怪的弹道一直查不到不能让它永久占住战场。
     if state.phase == "paused" or state.phase == "waiting_observation" and state.reason ~= "terrain_clearance_unknown" then
         state.progress_at = env.now
@@ -728,7 +732,8 @@ local function prepare_hunt(state, task, world, env)
     if order.phase ~= "scout" then
         if a then mob_filter.projectiles(shot, graph, state.types, nil, a) end
         local function candidates_for(attack)
-            return directive_module.hunt_candidates(order, world, graph, attack, env, state.types, a, state.audit)
+            if order.mode == "objects" then return directive_module.candidates(world, order, attack) end
+            return directive_module.hunt_candidates(order, world, graph, attack, env, state.types, a, state.audit, technique)
         end
         local list, direct_only, flight_point = candidates_for(shot)
         local area, facing = loadout.area, env.facing()
@@ -759,7 +764,8 @@ local function prepare_hunt(state, task, world, env)
                     if other then return {mode = order.mode, safe_dir = side}, {other}, shot end
                 end
             end
-            if contact and band.target(a, contact, order.target_scope) then
+            if contact and band.target(a, contact, order.target_scope)
+                and (order.mode ~= "objects" or contact == find_mob({mobs = list}, contact.object_id)) then
                 local primary = not state.types or state.types[contact.template_id]
                 local obstacle = false
                 if not primary and task.avoid_damage ~= false and #list > 0 and order.target_scope ~= "edge" then
@@ -787,7 +793,7 @@ local function prepare_hunt(state, task, world, env)
                     end
                 end
             end
-            if #list == 0 and not order.skip_ids and not shot.projection_only then
+            if #list == 0 and order.mode ~= "objects" and not order.skip_ids and not shot.projection_only then
                 local next_mob = directive_module.continue_here(order, world, graph, shot, env, state.types, a, state.audit)
                 if next_mob then
                     return {mode = order.mode, direct_only = true, continuation = true}, {next_mob}, shot
@@ -795,7 +801,7 @@ local function prepare_hunt(state, task, world, env)
             end
             return {mode = order.mode, focus_object_id = focus or order.focus_object_id,
                 area = area, platform = order.platform, move = move, types = state.types,
-                direct_only = direct_only, flight_point = flight_point}, list, shot
+                direct_only = direct_only or order.direct_only, fixed = order.direct_only, flight_point = flight_point}, list, shot
         end
         -- 目的地只用于报告可接战。沿途重新按行走段选目标。
         if area then
@@ -831,7 +837,7 @@ local function prepare_hunt(state, task, world, env)
 end
 
 local function tick(state, env, task)
-    local control = read_control(env)
+    local control = not env.task and read_control(env)
     if control and control.action == "cancel" and control.task_id == state.task_id then
         finish(state, env, "cancelled", "goal_cancelled")
         return true
@@ -911,7 +917,7 @@ local function tick(state, env, task)
             finish(state, env, "failed", "map_changed")
             return true
         end
-        if world.map_id == task.map_id and world.scene_generation == task.scene_generation then protocol.ack(env, task) end
+        if not env.task and world.map_id == task.map_id and world.scene_generation == task.scene_generation then protocol.ack(env, task) end
         directive, list, shot = prepare_hunt(state, task, world, env)
         if not directive then return true end
         task = state.params -- 本拍按指令使用站位或沿途防御策略，不改共享任务。
@@ -1017,7 +1023,11 @@ local function tick(state, env, task)
         return true
     end
     local direction, range_status, range_reason, clearing
-    if directive.turret_dir then
+    if shot.close_only then
+        direction = target.x < character.x and "left" or "right"
+        range_status = math.abs(target.x - character.x) <= shot.close_only and math.abs(target.y - character.y) < 54
+            and "inside" or "outside"
+    elseif directive.turret_dir then
         direction, range_status = directive.turret_dir, "inside"
         state.tactic, state.hold_position = "turret", true
     elseif directive.safe_dir then
@@ -1045,7 +1055,8 @@ local function tick(state, env, task)
         if continuous and directive.types and not task.hunt and shot.effects[1].geometry.melee_guard then
             mob_filter.projectiles(shot, env.navigation(), directive.types, directive.region)
         end
-        if continuous then directive_module.interchangeable(shot, list) end
+        -- 允许原版在明确给出的多个可打对象之间替选；单一目标仍不能打到名单外。
+        if continuous or task.hunt and directive.mode == "objects" then directive_module.interchangeable(shot, list) end
         range_status, range_reason, direction =
             env.aim(shot, character, target, shot.area_direction or facing, env.attack_terrain(), world)
         -- 最近的怪可能贴身触发挥击。连续模式优先用当前能打中的其他候选，不改变锁定语义。
@@ -1188,7 +1199,7 @@ local function tick(state, env, task)
                     return true
                 end
             end
-            if directive.direct_only then return blocked(state, env, "attack_stance_unavailable") end
+            if directive.fixed then return blocked(state, env, "attack_stance_unavailable") end
             -- 平台分工要求实际接地后才出手，不能启动只能在空中完成的跳镖。
             if task.hunt and not (state.assignment and state.assignment.platforms)
                 and state.technique and state.technique.can_start and directive.move and state.jump_attempt ~= target.object_id
@@ -1197,12 +1208,13 @@ local function tick(state, env, task)
                     env.attack_terrain())
                 if launch then
                     state.jump_seq = (state.jump_seq or 0) + 1
-                    launch.id, launch.shot, launch.start = state.jump_seq, shot, env.now
-                    state.jump, state.jump_attempt, state.tactic = launch, target.object_id, "jump_throw"
+                    launch.id, launch.start = state.jump_seq, env.now
+                    state.jump, state.jump_attempt, state.tactic = launch, target.object_id, state.technique.name or "jump_throw"
                     publish_state(state, env, "jump_throw", "waiting_launch")
                     return true
                 end
             end
+            if directive.direct_only then return blocked(state, env, "attack_stance_unavailable") end
             state.stance = positioning.plan(state, env, world, target, shot)
             if not state.stance and directive.area and shot ~= directive.area and target.can_fly ~= true then
                 state.stance = positioning.plan(state, env, world, target, directive.area)
@@ -1262,7 +1274,7 @@ local function tick(state, env, task)
 end
 
 local function run(state, env)
-    local task = read_task(env)
+    local task = env.task or read_task(env)
     -- 站位战斗的无进展预算只扣这次无法观察的活动时间，不能清零此前累计的等待。
     -- 即使复帧先看到任务过期，也不能把旧站位或旧攻击的未命中样本带进下一次决策。
     if state.task_id and not state.params.hunt and state.params.positioning and env.real_now and state.last_real_step
@@ -1292,6 +1304,8 @@ local function run(state, env)
     if not state.sampled then M.reset_encounter(state) end
     if task and not task.hunt and state.task_id == task.task_id then protocol.ack(env, task) end
 end
+
+function M.feedback(state) return state_value(state, state.phase, state.reason) end
 
 function M.step(state, env)
     if type(state) ~= "table" or type(env) ~= "table" then return false, "invalid_context" end

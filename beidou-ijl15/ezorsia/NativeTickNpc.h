@@ -48,8 +48,11 @@ struct Conversation {
         : owner(talk.sessionId), npc(talk.npcId), deadline(now + 8000), atDispatch(verdict) {}
 
     void Observe(Value dialog, std::uint64_t now, NativePartyEvents::Verdict verdict) {
-        // A valid blue balloon check returns a party effect instead of a CUITalk page.
-        const bool noPage = npc == MapleControl::BlueBalloonNpc && window.empty() && verdict.NewSince(atDispatch);
+        // Box verdicts and successful boss submissions can return just an effect.
+        // Entry has no effect or page on success; only the scene change ends it.
+        const bool noPage = window.empty() && verdict.NewSince(atDispatch)
+                            && (npc == MapleControl::BlueBalloonNpc
+                                || (npc == MapleControl::BossBalloonNpc && verdict.clear && !atDispatch.clear));
         if (now >= deadline || ((!window.empty() || noPage) && Closed(dialog))) {
             *this = {};
             return;
@@ -101,11 +104,11 @@ inline const char* Resolve(const Action& action, const State& live, Value dialog
     const auto map = live.mapId;
     const bool close = action.kind == ActionKind::NpcReply && action.npcReply == NpcReply::Close;
     const bool yes = action.npcReply == NpcReply::Yes;
+    const auto ludi = MapleControl::LudiNpcRule(id);
     const bool allowedScene = (id == 9020000 && map == 103000000)
                               || (id == 9020001 && map >= 103000800 && map <= 103000804)
                               || (id == 9020002 && (map == 103000805 || map == 103000890))
-                              || (id == MapleControl::BlueBalloonNpc && map == MapleControl::BlueBalloonMap
-                                  && action.npcReply == NpcReply::Next);
+                              || (ludi.map && map == ludi.map && action.npcReply == NpcReply::Next);
     if (!live.ready || live.dead != MapleControl::Fact::False || !live.mapKnown || !id || (!close && !allowedScene))
         return "npc_scene_mismatch";
     auto& view = dialog["camera_viewport"];
@@ -156,6 +159,7 @@ inline const char* Resolve(const Action& action, const State& live, Value dialog
     for (auto button : dialog["buttons"].Elements()) {
         const auto control = button["control_id"].Number();
         if (close ? control != 2 : (yes ? control != 6 : (control != 8193 && control != 1))) continue;
+        if (!close && ludi.map && !(control == 1 ? ludi.ok : ludi.next)) return "npc_button_unverified";
         if (found || (!close && button["click_validation"].Text() != "verified-observed-case")
             || button["game_x"].Type() != Value::Kind::Number || button["game_y"].Type() != Value::Kind::Number)
             return "npc_button_unverified";

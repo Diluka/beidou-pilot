@@ -1,12 +1,14 @@
 -- 只判定原地跳镖。Movement 独占跳跃，Combat 只在本次授权后的初升窗口出手。
 local terrain = require("lib.terrain")
 local range = require("lib.hunt_range")
+local jump = require("lib.combat.vertical_jump")
+local ammo = require("lib.ammo")
 local M = {skill_id = 4001344}
 
 -- #614：同层重叠时不跳；第一步约 13px 时拒绝，初升 20px 已有出镖样本。
 local MIN_GAP, MAX_GAP = 20, 80
 local MIN_RISE, MAX_RISE = 20, 40
-local MARGIN = 16
+local MARGIN = jump.margin
 
 local function close(c, target, facing)
     if not target or not target.object_id or target.object_id <= 0 or target.active == false or target.can_fly or not target.attack_rect
@@ -18,39 +20,14 @@ end
 -- 跳镖不带方向惯性。上方有可落脚层时可能跳到另一层，不能把它当成战斗原地跳。
 function M.grounded(graph, c, target, world, facing)
     local profile = c.attack_profile
-    local v = c.physics and c.physics.velocity
-    local height = c.movement and c.movement.max_jump_height
-    if not graph or not graph.walls or not height or height < MIN_RISE or not v or v.x ~= 0 or v.y ~= 0
-        or c.on_ground ~= true or c.on_rope ~= false or c.action_idle ~= true or c.attacking
-        or not c.hp or c.hp <= 0 or not profile or profile.weapon_id ~= 1472061
-        or profile.family ~= "swordOL" or profile.action_set ~= 7 or world.ready ~= true or not world.map_id
-        or not world.scene_generation or world.monsters_complete ~= true or not close(c, target, facing) then
-        return nil, "jump_unavailable"
-    end
-    local index = terrain.platform_at(graph, c.x, c.y, 12)
-    if not index or terrain.platform_at(graph, target.x, target.y, 12) ~= index
+    if not profile or profile.family ~= "swordOL" or profile.action_set ~= 7 or not profile.weapon_id
+        or profile.weapon_id // 10000 ~= 147 or profile.weapon_id == 1472063
+        or not jump.equipped(world.inventory_info, profile.weapon_id) then return nil, "jump_unavailable" end
+    local index, why = jump.grounded(graph, c, target, world, facing, false)
+    if not index then return nil, why end
+    if c.movement.max_jump_height < MIN_RISE or not close(c, target, facing) then return nil, "jump_unavailable" end
+    if terrain.platform_at(graph, target.x, target.y, 12) ~= index
         or math.abs(target.y - c.y) > 12 then return nil, "jump_layer" end
-    local low, high = c.x - MARGIN, c.x + MARGIN
-    if terrain.platform_at(graph, low, c.y, 12) ~= index or terrain.platform_at(graph, high, c.y, 12) ~= index then
-        return nil, "jump_edge"
-    end
-    local top = c.y - height - 1
-    for i, platform in ipairs(graph.platforms) do
-        if i ~= index and platform.left <= high and platform.right >= low then
-            local b = platform.segments
-            for j = 1, #b, 4 do
-                if b[j] <= high and b[j+1] >= low and math.min(b[j+2], b[j+3]) <= c.y
-                    and math.max(b[j+2], b[j+3]) >= top then return nil, "jump_ceiling" end
-            end
-        end
-    end
-    for i = 1, #graph.walls, 3 do
-        local x = graph.walls[i]
-        if x >= math.min(low, target.x) and x <= math.max(high, target.x)
-            and graph.walls[i+1] < c.y and graph.walls[i+2] >= top - graph.model.stand_height then
-            return nil, "jump_wall"
-        end
-    end
     return index
 end
 
@@ -87,7 +64,8 @@ end
 function M.can_start(graph, c, target, shot, world, facing, terrain_query)
     local effect = shot and shot.effects and shot.effects[1]
     local g = effect and effect.geometry
-    if not g or shot.action ~= "skill" or shot.skill_id ~= M.skill_id or shot.weapon_id ~= 1472061
+    if not g or shot.action ~= "skill" or shot.skill_id ~= M.skill_id or not shot.weapon_id
+        or effect.evidence ~= "physical_projectile" or not c.attack_profile or shot.weapon_id ~= c.attack_profile.weapon_id
         or g.kind ~= "forward_bands" or not g.melee_guard or not g.far_x or not terrain_query then
         return nil, "jump_skill"
     end
@@ -134,26 +112,13 @@ function M.window(c, target, launch, world, facing)
 end
 
 -- 只有本次战斗起跳能在初升出手；按当拍装备、库存和目标重新确认。
-function M.resume(jump, world, move, target, env)
+function M.resume(launch, world, move, target, env)
+    local action = jump.resume(launch, world, move, target, env, M.window)
+    if action ~= "attack" then return action end
     local c = world.character
-    if jump.sent then return "released" end
-    if not target or target.active == false or env.now - jump.start > 0.35 or not move then return end
-    if move.jump_id ~= jump.id then
-        if c.on_ground and move.can_redirect ~= false then return "waiting_launch" end
-        return
-    end
-    if move.phase ~= "jump_throw" or move.target_id ~= jump.target_id then return end
-    local ok, why = M.window(c, target, jump, world, env.facing())
-    if not ok then return why == "waiting_rise" and why or nil end
-    local inventory = world.inventory_info
-    if not inventory or inventory.status ~= "ok" or not inventory.checksums_valid
-        or not c.mp or c.mp < jump.shot.mp_cost then return end
-    for _, equipped in ipairs(inventory.equipped or {}) do
-        if equipped.slot == -11 and equipped.item_id == jump.shot.weapon_id then
-            for _, item in ipairs(inventory.items or {}) do
-                if item.item_id // 1000 == 2070 and item.quantity >= 2 then return "attack" end
-            end
-        end
+    if not c.mp or c.mp < launch.shot.mp_cost then return end
+    for _, item in ipairs(world.inventory_info.items or {}) do
+        if item.item_id // 1000 == 2070 and item.quantity >= 2 and ammo.usable(c.level, item.item_id) then return "attack" end
     end
 end
 

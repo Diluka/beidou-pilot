@@ -2470,31 +2470,68 @@ end)lua"));
               && native.delivered.back().npcClosePage.find("0xabc") != std::string::npos && native.Released(),
           "close must bind the observed dialog as one transaction");
 
-    NativeBoundary boxes;
-    boxes.state.mapId = 922010800;
-    TickRuntime lpq(boxes);
-    Start(lpq, "blue", Source(R"lua(function main(c)
+    const std::map<unsigned, unsigned> rooms{{221024500, 2040034}, {922010100, 2040036}, {922010200, 2040037},
+                                             {922010300, 2040038}, {922010400, 2040039}, {922010500, 2040040},
+                                             {922010700, 2040042}, {922010800, 2040043}, {922010900, 2040044},
+                                             {922011100, 2040035}, {922010000, 2040047}};
+    for (const auto& [map, npc] : rooms) {
+        NativeBoundary tower;
+        tower.state.mapId = map;
+        TickRuntime lpq(tower);
+        Start(lpq, "tower", Source("local npc=" + std::to_string(npc) + R"lua(
+function main(c)
   local p = c.game.player
   if c.tick.index==1 then
-    assert(not pcall(p.npc_reply,2040043,'yes'))
-    for _,id in ipairs({2040042,2040044,2040043.0,4294967296+2040043}) do
+    assert(not pcall(p.npc_reply,npc,'yes'))
+    for _,id in ipairs({2040041,2040045,2040046,npc+0.0,4294967296+npc}) do
       assert(not pcall(p.npc_talk,id) and not pcall(p.npc_reply,id,'next'))
     end
-    assert(p.npc_talk(2040043))
+    for _,id in ipairs({2040034,2040035,2040036,2040037,2040038,2040039,2040040,2040042,2040043,2040044,2040047}) do
+      if id~=npc then
+        local ok,why = p.npc_talk(id)
+        assert(not ok and why=='npc_scene_mismatch')
+        ok,why = p.npc_reply(id,'next')
+        assert(not ok and why=='npc_scene_mismatch')
+      end
+    end
+    assert(p.npc_talk(npc))
   elseif c.tick.index==2 then
     p.stop('owned')
   elseif c.tick.index==4 then
-    assert(p.npc_reply(2040043,'next'))
+    assert(p.npc_reply(npc,'next'))
   elseif c.tick.index==5 then
     return 'done'
   end
 end)lua"));
-    Drain(boxes, lpq, "blue", "completed", "script_returned");
-    Check(boxes.delivered.size() == 2 && boxes.delivered[0].kind == ActionKind::NpcTalk
-              && boxes.delivered[0].npcId == 2040043 && boxes.delivered[1].kind == ActionKind::NpcReply
-              && boxes.delivered[1].npcId == 2040043 && boxes.delivered[1].npcReply == NpcReply::Next
-              && boxes.Released(),
-          "blue balloon talk and next use the existing transaction slot");
+        Drain(tower, lpq, "tower", "completed", "script_returned");
+        Check(tower.delivered.size() == 2 && tower.delivered[0].kind == ActionKind::NpcTalk
+                  && tower.delivered[0].npcId == npc && tower.delivered[1].kind == ActionKind::NpcReply
+                  && tower.delivered[1].npcId == npc && tower.delivered[1].npcReply == NpcReply::Next
+                  && tower.Released(),
+              "Ludi PQ talk and next use the existing transaction slot");
+    }
+
+    NativeBoundary sign;
+    sign.state.mapId = 221024500;
+    TickRuntime registration(sign);
+    Start(registration, "entry", Source(R"lua(function main(c)
+  local p = c.game.player
+  if c.tick.index == 1 then
+    assert(p.npc_talk(2040034))
+  elseif c.game.world.map_id == 922010100 then
+    local ok,why = p.npc_reply(2040034,'next')
+    assert(not ok and why=='npc_scene_mismatch')
+    return 'done'
+  end
+end)lua"));
+    Step(sign, registration);
+    Step(sign, registration);
+    Check(sign.delivered.size() == 1 && sign.delivered.front().kind == ActionKind::NpcTalk,
+          "old-style registration only talks to the sign");
+    sign.state.mapId = 922010100;
+    ++sign.state.sceneGeneration;
+    Drain(sign, registration, "entry", "completed", "script_returned");
+    Check(sign.delivered.size() == 1 && sign.Released(), "direct entry must not replay the sign or reply on stage one");
 }
 
 void DropItemAction() {

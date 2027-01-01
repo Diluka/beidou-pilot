@@ -58,10 +58,26 @@ nodes:
       - {kind: file, value: web/lib/coop/chat-director.ts, description: 按会话决定沉默或由哪些在场角色发言。}
       - {kind: file, value: web/lib/tools/facts.ts, description: 与 MCP 共用角色、场景和当前活动查询，不向导演开放工作台控制。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 与其他入口共同决定本次受理的目标和拒绝原因。}
+  - id: companion-bot.lpq-run
+    kind: scenario
+    name: 跟队完成玩具城时空裂缝
+    summary: 五至六人同队，从报名、分房收票、验题到击败首领，每人各自领奖回大厅。
+    aliases: [玩具城整局, 时空裂缝, 阿利莎尔]
+    anchors:
+      - {kind: file, value: bot/lib/agent/lpq.lua, description: 报名、授权、同队接管及撤销。}
+      - {kind: file, value: bot/lib/lpq/run.lua, description: 核对跨图和关卡结果。}
+      - {kind: file, value: bot/lib/lpq/cards.lua, description: 按关配置票种、数量、分工、机关、战区、集合点和出口。}
+      - {kind: file, value: bot/lib/lpq/boss.lua, description: 远射击鼠，把掉落留给机关，收齐票证后清掉召唤怪。}
+      - {kind: file, value: bot/lib/combat/positioning.lua, description: 按实际射程和可站范围选接战点，不追上孤立鼠台。}
+      - {kind: file, value: bot/lib/lpq/stages.lua, description: 按本关规则收集、集合、交票和过门。}
+      - {kind: file, value: bot/lib/party_quest/gate.lua, description: 废都和玩具城共用按上与放键，校验当前场景和原门脚点。}
+      - {kind: file, value: bot/lib/lpq/field.lua, description: 让战斗处理怪物，指定拾取目标，另用普攻击打木箱。}
+      - {kind: file, value: bot/lib/lpq/climb.lua, description: 按塔内地图限定走落方向和能否下穿。}
+      - {kind: file, value: bot/lib/movement/point.lua, description: 用通用路线和动作前往指定脚点。}
   - id: companion-bot.lpq
     kind: scenario
     name: 时空裂缝第八关站箱解谜
-    summary: 只接管从第七关进来的五人或六人队，按实际站位试题，过门到第九关后停下。
+    summary: 按实际站位试题；只接手第八关时过门即停，整局继续首领战。
     aliases: [玩具城组队任务, LPQ, 九选五, 蓝气球]
     anchors:
       - {kind: file, value: bot/lib/agent/lpq.lua, description: 核对原队入场、授权、停止和会话归属。}
@@ -142,16 +158,40 @@ nodes:
       - {kind: file, value: bot/lib/agent/pet_refuge.lua, description: 宠物开窗前复核原地面落点。}
       - {kind: file, value: bot/lib/refuge.lua, description: 估算地面怪可达范围和绳段净空。}
       - {kind: file, value: bot/lib/movement/executor.lua, description: 同图移动，核实接地或挂绳并放键。}
+  - id: companion-bot.collection
+    kind: scenario
+    name: 全队集齐本关票证并交给队长
+    summary: 废都首末关和时空裂缝集卡关各自指定目标，收集、交接、提交后看实际反馈。
+    aliases: [集卡, 收券, 收票, 交票]
+    anchors:
+      - {kind: file, value: bot/lib/party_quest/collection.lua, description: 按本关进度衔接收集、交接、提交与离场。}
+      - {kind: file, value: bot/lib/party_quest/handoff.lua, description: 区分玩家自行收证与核对逐人交接。}
+      - {kind: file, value: bot/lib/loot.lua, description: 按任务筛选落地物，间隔提交拾取意图。}
+      - {kind: file, value: bot/lib/kpq/run.lua, description: 首关个人答题换证，末关整队收证。}
+      - {kind: file, value: bot/lib/lpq/tickets.lua, description: 同关分房报数，回主图后核对每人份额。}
+  - id: companion-bot.combat-jump
+    kind: scenario
+    name: 野外和副本接战时判断能否跳攻
+    summary: 优先在地面出手。只为当前目标起跳，确认同一次起跳后再核实攻击机会。
+    aliases: [战斗跳跃, 跳砍, 剑客跳砍, 助跑跳砍, 跳攻]
+    anchors:
+      - {kind: file, value: bot/lib/combat/tactics.lua, description: 按职业选取适用技巧。}
+      - {kind: file, value: bot/lib/combat/encounter.lua, description: 副本在当前会话内指定怪物并传递移动反馈。}
+      - {kind: file, value: bot/lib/combat/executor.lua, description: 共用选技、射程、站位与最终攻击判断。}
+      - {kind: file, value: bot/lib/combat/vertical_jump.lua, description: 核实起落平台、净空、装备和本次移动确认。}
+      - {kind: file, value: bot/lib/combat/jump_swing.lua, description: 比较原地和助跑跳砍的候选普攻框。}
+      - {kind: file, value: bot/lib/movement/combat_jump.lua, description: 每个行动号只尝试一次跳跃，结束或超时撤键。}
   - id: companion-bot.claw-combat
     kind: scenario
-    name: 狩猎时用拳套投掷飞镖
+    name: 拳套近身时尝试原地跳镖
     summary: 怪离得太近时停掉地面攻击，面向目标起跳，确认离地后再出镖；距离合适时仍在地面攻击。
     aliases: [跳镖, 飞侠贴身战斗]
     anchors:
       - kind: file
         value: bot/lib/combat/jump_throw.lua
         description: 判断原地起跳和初升出手窗口。
-      - {kind: file, value: bot/lib/movement/executor.lua, description: 仅移动执行体提交战斗跳跃。}
+      - {kind: file, value: bot/lib/movement/combat_jump.lua, description: 核对战斗起跳请求并按跳。}
+      - {kind: file, value: beidou-ijl15/ezorsia/NativeWeaponAttackProfile.h, description: 逐件核对武器编号、动作组和攻击形象。}
   - id: companion-bot.refuge-model
     kind: invariant
     name: 避险结论保持有限
@@ -162,7 +202,9 @@ nodes:
         value: docs/CLIENT_LIMITATIONS.md
         description: 怪物观察和 idle 避险模型限制。
 relations:
-  - {from: companion-bot.lpq, type: part_of, to: companion-bot, summary: 主控只负责时空裂缝的九箱关。}
+  - {from: companion-bot.lpq-run, type: part_of, to: companion-bot, summary: 接管原队本次副本，回大厅不再报名。}
+  - {from: companion-bot.lpq-run, type: constrained_by, to: companion-bot.permissions, summary: 共用时空裂缝开关，整局还需现有狩猎和领奖能力。}
+  - {from: companion-bot.lpq, type: part_of, to: companion-bot.lpq-run, summary: 第八关既可独立接管，也供整局复用。}
   - {from: companion-bot.lpq, type: constrained_by, to: companion-bot.permissions, summary: 单独开启 lpq 和组队、协同、聊天、跨图权限；只开启废都不会接管。}
   - {from: companion-bot.lpq, type: invokes, to: field-play.npc, summary: 只有托管队长本人发起蓝气球对话。}
   - {from: companion-bot.dialog-recovery, type: part_of, to: companion-bot, summary: 主控不依赖原开窗者仍在线。}
@@ -181,21 +223,58 @@ relations:
   - {from: companion-bot.idle-refuge, type: part_of, to: companion-bot, summary: 默认机器人持续空闲时自动避险。}
   - {from: companion-bot.idle-refuge, type: constrained_by, to: companion-bot.refuge-model, summary: 待机位置只能降低接触风险。}
   - {from: companion-bot.refuge-model, type: part_of, to: companion-bot, summary: 模型限制约束所有避险结论。}
-  - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
+  - {from: companion-bot.kpq, type: invokes, to: companion-bot.collection, summary: 首末关各自确定收集目标和交付方式。}
+  - {from: companion-bot.lpq-run, type: invokes, to: companion-bot.collection, summary: 交票关按关号确定目标，数字箱和九箱另走机关规则。}
+  - {from: companion-bot.collection, type: invokes, to: companion-bot.combat-jump, summary: 需要打怪时只对本关指定目标判断跳攻机会。}
+  - {from: hunt.loop, type: invokes, to: companion-bot.combat-jump, summary: 机动接战可尝试跳攻，不接管副本收集任务。}
+  - {from: companion-bot.claw-combat, type: part_of, to: companion-bot.combat-jump, summary: 拳套双飞斩使用独立的初升窗口。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
+  - id: companion-bot.lpq-run.flow
+    scenario: companion-bot.lpq-run
+    name: 时空裂缝｜报名到领奖退场
+    summary: 逐关核实真实换图和物品。停止、撤权或队伍改变即撤回输入，未决交票和领奖不重发。
+    startsAt: signup
+    steps:
+      - {id: signup, kind: decision, name: 原队从报名大厅入场了吗？, summary: 托管队长按明确命令报名，队员随原队入场。}
+      - {id: early, kind: action, name: 前三关清怪、破箱并搜陷阱房, summary: 分别收齐 25、15、32 张通行证。}
+      - {id: rooms, kind: action, name: 按职业分入暗室和箱房, summary: 物理和魔法分工，利用瞬移和隐身收集通行证。}
+      - {id: handoff, kind: decision, concept: companion-bot.collection, name: 本关的票已交齐并开门了吗？, summary: 集合交给队长，核实通行证和通关特效。}
+      - {id: jump, kind: action, name: 走数字箱并在第七关召唤战斗, summary: 按正确次序穿越数字箱，远程击鼠后收齐三张票。}
+      - {id: boxes, kind: decision, concept: companion-bot.lpq, name: 第八关站箱验题通过了吗？, summary: 每次只排除本次已判错的组合。}
+      - {id: boss, kind: decision, concept: companion-bot.collection, name: 击败阿利莎尔后进入奖励关了吗？, summary: 击鼠召唤首领，收齐后清掉召唤怪，队长拿到「次元的钥匙」再提交。}
+      - {id: reward, kind: decision, name: 本人实际领取奖励回到大厅了吗？, summary: 奖励时间结束后各自交谈领取，不重放未确认的领取。}
+      - {id: done, kind: outcome, name: 放键并结束本局, summary: 不自动开启下一局。}
+      - {id: stop, kind: outcome, name: 停止并报告未完成的步骤, summary: 不把异常退场或交谈派发当成功。}
+    transitions:
+      - {from: signup, when: 已确认入场, to: early}
+      - {from: signup, when: 拒绝或条件不足, to: stop}
+      - {from: early, to: handoff}
+      - {from: handoff, when: 前两关通过, to: early}
+      - {from: handoff, when: 第三或第四关通过, to: rooms}
+      - {from: rooms, to: handoff}
+      - {from: handoff, when: 第五关通过, to: jump}
+      - {from: jump, to: handoff}
+      - {from: handoff, when: 第七关通过, to: boxes}
+      - {from: handoff, when: 交接或开门失败, to: stop}
+      - {from: boxes, when: 原队进入第九关, to: boss}
+      - {from: boxes, when: 中断, to: stop}
+      - {from: boss, when: 是, to: reward}
+      - {from: boss, when: 失败或异常退场, to: stop}
+      - {from: reward, when: 是, to: done}
+      - {from: reward, when: 无法确认, to: stop}
   - id: companion-bot.lpq.flow
     scenario: companion-bot.lpq
     name: 时空裂缝｜五人各占一箱，队长检查
-    summary: 不代替报名和其他关卡。中途停手不重启，不凭发送成功判定过关。
+    summary: 独立接管和本局自动推进使用同一套站位。中途停手不重启，不凭发送成功判定过关。
     startsAt: enter
     steps:
       - {id: enter, kind: decision, name: 本人随原队从第七关进入了吗？, summary: 核对五或六人名册、队长、授权和本次场景。}
       - {id: plan, kind: action, name: 按名册分配五个箱子, summary: 五人时队长也占位，六人时队长留在箱外。, notes: 先到先走。真人队长自选位置后尽量让他留在原箱。托管队长先找蓝气球领题，队员根据实际在场的队长通报识别带队方式。}
       - {id: check, kind: decision, name: 队长检查后现场出现什么结果？, summary: 托管队长等全队站稳再检查；真人可提前查。, notes: 只有本图收到通关特效才过门。人数不符时关掉本人提示页再核对，不排除答案。漏报通过本局同队聊天补齐；未确认派发结果不重放。}
       - {id: wrong, kind: action, name: 只排除实际占据的五个不同箱子, summary: 缺人、重叠或重复判错不消耗其他组合。}
-      - {id: gate, kind: decision, name: 本人实际进入第九关了吗？, summary: 错开时间爬梯过门，按上后等换图，不重复按。}
-      - {id: done, kind: outcome, name: 放键并结束第八关, summary: 不启动下一关战斗。}
+      - {id: gate, kind: decision, name: 本人实际进入第九关了吗？, summary: 错开时间爬梯过门，松键后仅在原图原脚点有新物理观察时才可补按。}
+      - {id: done, kind: outcome, name: 放键并结束第八关, summary: 只有整局会话进入下一关战斗。}
       - {id: stop, kind: outcome, name: 不启动或撤回本关动作, summary: 停止、替换、撤权、队伍变化或结果不明均停手。}
     transitions:
       - {from: enter, when: 是且允许托管, to: plan}
@@ -242,6 +321,7 @@ flows:
       - {id: resume, kind: decision, name: 异常中断后可接回当前关卡吗？, summary: 确认同一客户端、角色、队伍代次、名册、队长、关卡及场景，等待原会话放键。, notes: 工作台只记执行者编号。只读原生最后一次有效回调，沿用入场期限、题量、报数时刻、队友进度和机关组合。原执行者还在时，外部窗口先等关窗；退券迟到只等原事务，确认未派发才重新按库存决定。主动停止、目标替换、权限或队伍变化、没有安全记录均不接手。不重放对话、交证、过门和领奖。}
       - id: first
         kind: action
+        concept: companion-bot.collection
         name: 暂停原目标，队员各自领题收集证书
         summary: 缺证书的队员顺路收集，先把握眼前战机，全部达标再换通行许可证。
         notes: >-
@@ -253,7 +333,7 @@ flows:
           首关离台前，按当前技能、朝向、受击框和遮挡核实可打目标；眼前能有效接战时不为远券放弃站位。脚下能捡、已有取券行程、可以收尾或没有战机时再取自己负责的券。用背包实收确认完成。站台风险和目标进展分开看；不为隔台攻击走向边缘，射程不明不隔台试打。集合和已经开始的跳跃优先。
           首关左右两座低台之间的缺口能隔空攻击，普通横跳却够不到。去右侧低台时借道上层，在两台重叠的范围下跳。落在右斜坡时下跳到底层，回中绳重新选台。地面起跳抓绳或够券时先等动作空闲；若没跳起来，先松跳键，仍需起跳才重新按下，不让一次施法卡住整队。原版已确认挂绳且横向距中绳不超过 10 像素时，按中绳继续攀爬或选台；坐标尚未完全对齐不算抓错绳。首末关依可用单体技能与射程出手，未能读取原版动作框的近战仅在装备、资源和动作核实后同台近身尝试，不推定命中。机关和交证阶段保留恢复药，不发起额外增益施法。
       - {id: pass, kind: action, name: 在克鲁特旁丢下通行许可证，队长自己捡, summary: 首关每位队员一张；末关合计十张。, notes: 玩家带队时每人到集合点就独立丢出，不追队长、不排队、不等前人发言、空地或拾取确认。只报告本人已丢出，等实际开门。机器人队长仍须核齐全员报告、逐人点名、核对同一落地物、本人拾取和入包。两种方式和退回证书共用三态丢物，结果不明不重丢。}
-      - {id: submit, kind: decision, name: 队长提交后确认过关了吗？, summary: 只按当前关卡的真实反馈继续。, notes: 首关和机关关确认开门后，按队员顺序错开过门，机器人队长最后走。首位不用等；后续从首次完整观察到前面的人都离开原图开始留出两秒换图时间，前人重现或名单缺读就重新计时。还在机关上站稳的人原地等候，轮到自己再接近门；已离开站位的继续走到门前。动作空闲且方向槽可用，才保护纵轴按上。受理后只松键等待换图，不重按。以本人实际进入下一关为准，不把旧图离场当成到达。}
+      - {id: submit, kind: decision, name: 队长提交后确认过关了吗？, summary: 只按当前关卡的真实反馈继续。, notes: 首关和机关关确认开门后，按队员顺序错开过门，机器人队长最后走。首位不用等；后续从首次完整观察到前面的人都离开原图开始留出两秒换图时间，前人重现或名单缺读就重新计时。还在机关上站稳的人原地等候，轮到自己再接近门；已离开站位的继续走到门前。动作空闲且方向槽可用，才保护纵轴按上。按上后松键，至少两秒后新物理观察确认本人仍在原场景原门脚点才补按，原期限不延长。以本人实际进入下一关为准，不把旧图离场当成到达。}
       - {id: puzzle, kind: action, name: 依次挂绳、站平台、站木桶, summary: 先到的按本局名册就位，不在入口等全队。, notes: 三人局先给队长留位，看到玩家队长的实际站位后再配合调整。四人局三名队员各站一处，队长留在机关外。机器人队长先去克鲁特旁。已到位不会因队友迟到一分钟而停手。全员可见且站位正确、稳定后才能提示检查或由机器人队长验题。平台和木桶按实际接地和支撑判断落层，显示滞后不重复起跳。}
       - id: check
         kind: decision
@@ -262,7 +342,7 @@ flows:
         notes: >-
           玩家队长随时可检查。判错时按实际占据的三个不同位置记一次，不区分谁站哪处，不要求站稳或符合预定分工。重复判错或没形成组合不排除别的答案。正常由一人通报，队友在下次判错时补充漏报的组合，换位不等队聊。
           全队就位后连续十秒未见判定结果才提醒玩家队长一次。机器人队长仍在站稳后主动检查。
-      - {id: last, kind: action, name: 合力清场，拾取通行证后返回克鲁特, summary: 检查三层怪物和遗留的通行证。, notes: 走落和走向指定位置共用地面停滞检查。原版动作空闲、连续两秒同方向且物理更新后仍停在原地，就松开水平轴约 0.2 秒，逐拍按现场目标重新判断。不补按传送、丢证或提交。}
+      - {id: last, kind: action, concept: companion-bot.collection, name: 合力清场，拾取通行证后返回克鲁特, summary: 检查三层怪物和遗留的通行证。, notes: 走落和走向指定位置共用地面停滞检查。原版动作空闲、连续两秒同方向且物理更新后仍停在原地，就松开水平轴约 0.2 秒，逐拍按现场目标重新判断。不补按传送、丢证或提交。}
       - {id: reward, kind: action, name: 各自对话领奖，确认进奖励图再离开, summary: 机器人队长交证关窗后留出对话冷却，再单独领奖。通过内拉正常退场回城，未确认不重领。}
       - {id: end, kind: outcome, name: 退出副本策略，按当前目标行动, summary: 只恢复仍适用且没有被替换的目标。, notes: 先回城时等待原跟随的同队角色出现，城内领奖续启也保留等待。重逢后恢复普通跟随；场景或队伍变化、本局等待期限到达时不再等候。在退场图明确要求跟随场外角色时，沿用进行中的回城动作；没有原会话时只走内拉回城，不重新接管副本。确认回到废都且已放键才继续最新跟随，停止后不恢复，单独回城不算通关。}
       - {id: stop, kind: outcome, name: 放键并停止本局动作, summary: 任意阶段停止、换目标或队伍身份改变时生效。, notes: 执行失败但尚未放键时显示失败原因并等待释放，不继续发布旧进度。停手不是离场，仍在副本地图时保留自保，不自动恢复副本外业务；跨图、换频道和外出补给会被拒绝。关卡及奖励图不跟随场外目标；退场图只允许经内拉回城后跟随。确认已离开副本后才解除限制。}
@@ -412,18 +492,68 @@ flows:
       - {from: aim, to: observe, when: 现场信息暂缺}
       - {from: move, to: observe}
       - {from: attack, to: observe}
+  - id: companion-bot.collection.flow
+    name: 组队任务｜收集、交接和提交票证
+    summary: 本关决定打什么、捡什么以及何时交接。收到拾取请求不等于物品入包。
+    scenario: companion-bot.collection
+    startsAt: task
+    steps:
+      - {id: task, kind: decision, name: 按本关分工决定下一步, summary: 看目标票种、本人缺口、队伍报数和所在房间。}
+      - {id: fight, kind: action, concept: companion-bot.combat-jump, name: 对本关指定怪物接战, summary: 复用野外出手判断，关卡决定是否追击和走哪条路。}
+      - {id: boxes, kind: action, name: 走近机关箱并用普攻击打, summary: 看箱子状态和新掉落，不把木箱当怪物。}
+      - {id: pickup, kind: action, name: 靠近并拾取分给自己的票证, summary: 看落地物和背包变化，留给召唤机关的物品不捡。}
+      - {id: meet, kind: action, name: 返回本关集合点交接, summary: 废都首关先换证，分房队员先回主图。, notes: 废都玩家带队时按各人出包结果等开门。托管队长逐人点名、核对落地物和本人入包。时空裂缝由队员依次交票，队长亲自捡取。}
+      - {id: submit, kind: decision, name: 队长提交后通过了吗？, summary: 核实本关的通关特效、对话或实际换图。}
+      - {id: leave, kind: outcome, name: 按本关规则过门或领奖, summary: 看到开门后还要核实本人实际到达。}
+      - {id: stop, kind: outcome, name: 停手核对现场, summary: 中断或结果不明时不重放交票和提交。}
+    transitions:
+      - {from: task, when: 需要清怪, to: fight}
+      - {from: task, when: 需要破箱, to: boxes}
+      - {from: task, when: 有合适的落地物, to: pickup}
+      - {from: fight, to: task}
+      - {from: boxes, to: task}
+      - {from: pickup, to: task}
+      - {from: task, when: 可以集合, to: meet}
+      - {from: task, when: 任务中断, to: stop}
+      - {from: meet, to: submit}
+      - {from: submit, when: 已核实通过, to: leave}
+      - {from: submit, when: 交接或提交失败、结果不明, to: stop}
+  - id: companion-bot.combat-jump.flow
+    name: 接战｜地面攻击、跳砍或跳镖
+    summary: 由职业、实装、原目标和本次起跳反馈共同决定能否空中出手。
+    scenario: companion-bot.combat-jump
+    startsAt: check
+    steps:
+      - {id: check, kind: decision, name: 当前目标需要跳攻吗？, summary: 地面能打就先打。固定平台分工、定点击鼠和赶路不跳攻。}
+      - {id: ground, kind: outcome, name: 留在地面攻击或调整站位, summary: 普通跳台、爬绳和过门不转为战斗跳。}
+      - {id: claw, kind: outcome, concept: companion-bot.claw-combat, name: 核实双飞斩的初升窗口, summary: 同台近身时只尝试原地跳镖。}
+      - {id: plan, kind: decision, name: 能在原平台起落并够到高处吗？, summary: 核对实装普攻框、朝向、净空、速度和落脚余量。, notes: 仅剑客、勇士和英雄。静止或沿朝向接近满速时才预判。助跑到同一位置可在地面打到就不跳。}
+      - {id: launch, kind: action, name: 原地或顺势跳起, summary: 每个行动号只试一次，普通导航不能代替确认。}
+      - {id: window, kind: decision, name: 本次起跳能唯一打到原目标吗？, summary: 上升期间或在顶点按实际脚点和全部候选普攻框复核。, notes: 下降、受击、换武器、换目标或超时就放弃。}
+      - {id: swing, kind: action, name: 只提交一次普攻, summary: 不在空中施放强力攻击；提交不代表命中。}
+      - {id: release, kind: outcome, name: 撤下本次输入, summary: 错过窗口不补发，回到当前任务重新判断。, notes: 起跳、出手、命中和落地分别核对。只看本场景本人紧接着的一击是否匹配技能和原目标，不把后续普通攻击归为跳攻。}
+    transitions:
+      - {from: check, when: 地面可打或不适合跳攻, to: ground}
+      - {from: check, when: 飞侠拳套近身, to: claw}
+      - {from: check, when: 剑客系面对高处目标, to: plan}
+      - {from: plan, when: 条件不足, to: ground}
+      - {from: plan, when: 有安全机会, to: launch}
+      - {from: launch, to: window}
+      - {from: window, when: 确认起跳且满足出手条件, to: swing}
+      - {from: window, when: 未确认、中断或错过窗口, to: release}
+      - {from: swing, to: release}
   - id: companion-bot.claw-combat.flow
     name: 拳套近身时核对跳镖条件
-    summary: 移动执行体负责起跳，战斗执行体只在同一次起跳的初升窗口出手。
+    summary: 野外和副本使用同一套起跳与出镖条件，不能借用导航跳跃。
     scenario: companion-bot.claw-combat
     startsAt: range
     steps:
       - {id: range, kind: decision, name: 判断目标的水平距离, summary: 按当前装备区分地面射程、近身跳镖窗口和完全贴身。}
       - {id: ground, kind: outcome, name: 保持普通远程走位与地面出镖, summary: 在适当距离按配置用技能或普攻。}
       - {id: retreat, kind: outcome, name: 重新判断站位, summary: 完全重叠时不授权本次跳镖。}
-      - {id: jump, kind: action, name: 核实原地起跳条件, summary: 核对朝向、实际目标与上方净空，移动执行体确认后原地起跳。}
+      - {id: jump, kind: decision, name: 可以原地起跳吗？, summary: 核对实装拳套、同台目标、站立射线和净空。, notes: 飞侠职业号 400、410～412，双飞斩；只认已核实的动作组与实装武器，不包括 1472063。横距 20～80 像素，需排除其他可能被选中的对象。}
       - {id: airborne, kind: decision, name: 是否已离地且仍能朝目标出镖, summary: 继续核对原目标、朝向和角色动作。}
-      - {id: throw, kind: action, name: 空中提交一次飞镖攻击, summary: 根据当拍装备、弹药和目标重新核对。}
+      - {id: throw, kind: action, name: 空中提交一次双飞斩, summary: 上升 20～40 像素时复核近挥框、弹药和蓝量。}
       - {id: room, kind: outcome, name: 回到常规战斗判断, summary: 按最新落点和目标位置继续。}
       - {id: steer, kind: action, name: 改用走位, summary: 未进入出手窗口时撤销本次攻击。}
       - {id: clear, kind: outcome, name: 撤掉战斗方向和动作输入, summary: 没有合适窗口或战斗中断就放键；落地后重新判断。}
@@ -431,7 +561,8 @@ flows:
       - {from: range, to: ground, when: 目标不需要跳镖或拉距}
       - {from: range, to: retreat, when: 目标完全贴身}
       - {from: range, to: jump, when: 在近身跳镖区间}
-      - {from: jump, to: airborne}
+      - {from: jump, when: 条件满足并发起本次跳跃, to: airborne}
+      - {from: jump, when: 条件不足, to: retreat}
       - {from: airborne, to: throw, when: 目标和姿态均可确认且处于初升窗口}
       - {from: airborne, to: steer, when: 未确认或已错过窗口}
       - {from: throw, to: room}

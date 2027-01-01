@@ -224,6 +224,7 @@ end
 | `game.world` | `instance_id/scene_generation/ready/in_game/map_id`；既有角色快照位置仍提供 `x/y` 和 `position={x,y}`，`facing` 沿用 `Left/Right`；`settled/dead/revive_requestable` 未知时不提供。新实体运动字段不挂在此领域，GUI `settled` 保持未知 |
 | `game.scene` | `players/monsters/npcs/projectiles/drops` 的实体列表按本端支持范围提供，各行共享可移动物体的位置与向量契约；怪物项可带 `controlled`（本端是否持有该怪物控制权）：GUI 端保持未知；集合或字段不可读保留未知，不把不支持的集合写成空列表；完整性按本端实际能力声明 |
 | `game.scene.party_events` | 本端在当前场景收到的组队任务通关特效 `clear`（布尔）、错误特效累计次数 `wrong` 和最近 32 条拾取广播 `pickups`。每条含 `seq`、`object_id`、`character_id`、`pet`；序号从 1 开始，换场景时与特效一起重置。没有收到不代表未发生；未安装接收回调时字段缺失。不能由物品消失推断拾取者、数量或入包成功。 |
+| `game.scene.party_events.reactors`、`reactor_departures` | 当前场景收到生成事件的机关（例如木箱）及已经收到移除通知的机关。各行含 `object_id/template_id/x/y/state`。没有可靠样本时字段缺失；重新出现时从移除列表中删去。离开视野也可能收到移除，不能由空表或消失推断已打破、已掉落或已收齐。 |
 | `game.remote_attacks` | 本端被动收到的其他角色出手广播，按需读取当前场景最近 128 条。只说明本端观察到出手展示，不能据此确定施放位置、命中、伤害或击杀。 |
 | `game.local_attacks` | 本人近战、远程和魔法出手，按需读取当前场景最近 32 条，含实际选中对象和各段显示伤害。不会把按键意图或其他玩家的攻击计入。 |
 | `game.inventory.items[]` | 消费栏 200～202 类、其他栏 400～402 类的堆叠行可带 `drop_ref`。它标识当前物品栈，不保证可丢。见[丢出物品](#丢出物品) |
@@ -432,7 +433,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
 | `player.drop_item(drop_ref, count)` | 从指定堆叠丢出部分或整组物品。`count` 为 1～32767 的整数，不能超过该槽数量。与其他一次性事务共用互斥的 `transaction` 槽。见[丢出物品](#丢出物品) |
-| `player.npc_talk(id)`、`player.npc_reply(id, action [, address])` | 在废都和时空裂缝第八关的指定地图交谈或答复本会话的对话；`close` 可结束当前聚焦的可取消对话。见[指定 NPC 对话](#指定-npc-对话) |
+| `player.npc_talk(id)`、`player.npc_reply(id, action [, address])` | 在废都和时空裂缝的指定地图交谈或答复本会话的对话；`close` 可结束当前聚焦的可取消对话。见[指定 NPC 对话](#指定-npc-对话) |
 | `player.shop_trade(op)` | 在已打开的唯一普通商店提交一笔购买或整槽出售。只接收普通表，不开关店、不整批排队。用法和完成判据见下文。 |
 | `player.set_pet_potion(column, item_id, previous)` | 一次性配置事务。`column` 为 `"hp"` 或 `"mp"`，`previous` 为预期旧药号（空栏传 0）。仅接受当前背包有余量、具备对应恢复属性的新药品，须确认单宠出战及对应挂件已穿。`dispatched` 仅表示调用原版配置函数，业务层还须回读原场景两栏、宠物和库存；不打开窗口、不改变警报阈值。 |
 | `player.jump(false)`、`player.skill(nil)`、`player.use_item(nil)`、`player.pickup(false)` | 分别只撤跳、攻击／技能、物品或拾取；不取消已开始的原生动作 |
@@ -634,7 +635,7 @@ end
 交谈和答复只接受以下 NPC 模板整数。只能答复本会话打开的对话。所有动作都不接受坐标、菜单项或按钮编号。
 
 - 废都：`npc_talk`、`next` 和 `yes` 适用于废弃都市 `103000000` 的拉克里斯 `9020000`、第一至第五关 `103000800`～`103000804` 的克鲁特 `9020001`、奖励图 `103000805` 和退场图 `103000890` 的内拉 `9020002`。
-- 时空裂缝第八关 `922010800`：蓝气球 `2040043` 只支持 `npc_talk` 和 `next`。`next` 在说明页对应“确认”（控件 1），在下一页提示对应控件 8193。地图未知或不符时返回 `false,"npc_scene_mismatch"`，传入 `yes` 会报参数错误。
+- 时空裂缝只允许 `npc_talk` 和 `next`，地图不符或未知返回 `false,"npc_scene_mismatch"`，不接受 `yes`。报名图 `221024500` 的警示 `2040034` 只答复错误确认页，不代选菜单。第一至第五、七至九关主图 `922010100`～`922010500`、`922010700`～`922010900` 各只接受本关气球（模板号为 `2040035` 加关号），`next` 对应确认（控件 1）或下一步（8193）。领奖图 `922011100` 的 `2040035` 和退场图 `922010000` 的 `2040047` 只答复下一步。旧式报名和首领交证成功直接换图；不要补点。分房、数字箱和限时奖励图不开放交谈。
 
 1. 先调用 `player.stop("owned")`，等按键释放、角色动作空闲，再提交一次 `player.npc_talk(id)`。原生端要求本图只有一个匹配对象且在视口内，没有对话或商店占用。可以挂绳，不要求接地或距 NPC 在 200 像素内。
 2. 开窗和回复分别占用 `transaction` 槽。`false,"input_busy"` 表示尚未受理；`true` 只表示本拍草稿受理。后续按 `player.status().slots.transaction` 核对本会话 `feedback_session_id`。`effect="rejected"` 且未派发时读取 `reason`；`dispatched=true` 还须核对 `session_id`、`input_action`。拿到回执后用 `player.stop("owned")` 撤槽，再另拍提交下一步。对话期间 tick 继续运行。

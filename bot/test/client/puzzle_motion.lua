@@ -133,4 +133,11 @@ local pressed = c:count("move")
 c:advance(500)
 assert(#c.held == 0 and c:count("jump") == before + 3)
 c:advance(4500)
-assert(c:count("move") == pressed + 1 and #c.held == 0, "没有换图回执时只松键，不补按")
+assert(c:count("move") == pressed + 1 and #c.held == 0, "缺少新物理观察时只松键，不补按")
+-- 废都也可能在按上受理后留在原地。看到新物理帧仍站在原门，才可再给一次按键边沿。
+local worker = c:session("lib.kpq.run").id
+sample(119, 1330, -121, 0, 0, 121)
+assert(c.held[1] == "up")
+c:advance(1200)
+c:expect_failure(worker, "puzzle_gate_not_confirmed")
+assert(#c.held == 0 and c:session(worker).control_released, "补按不延长原过门期限")

@@ -5,35 +5,68 @@ local protocol = require("lib.lpq.protocol")
 local team = require("lib.party_quest.team")
 local M = {}
 local required = { "lpq", "party", "coordination", "chat", "travel" }
+local full_run = { "hunt", "rewards" }
 
-local function disabled(ctx)
+local function disabled(ctx, full)
     for _, key in ipairs(required) do
         if not config.enabled(ctx.state.bot_root, key) then return key .. "_disabled" end
     end
+    if full then
+        for _, key in ipairs(full_run) do
+            if not config.enabled(ctx.state.bot_root, key) then return key .. "_disabled" end
+        end
+    end
 end
 
--- 第七关只记本人和队伍身份。没有亲历这次进图，或停止后仍留在第八关，都不启动。
+local function binding(c, full)
+    local roster, party = team.identity(c, 5)
+    if not roster then return end
+    return {
+        roster = roster,
+        party = party.id,
+        generation = party.generation,
+        leader = party.leader_id,
+        actor = c.id,
+        full = full,
+    }
+end
+
+local function eligible(c) return c and c.level and c.level >= 35 and c.level <= 50 and c.hp and c.hp > 0 end
+
+function M.signup(ctx, state)
+    local c, w = ctx.game.character, ctx.game.world
+    local b = binding(c, true)
+    if not w.ready or w.map_id ~= protocol.lobby or not b or b.leader ~= c.id then return nil, "lpq_leader_required" end
+    if ctx.handoff_idle or state.lpq or state.maintenance and state.maintenance.handoff then return nil, "busy" end
+    local reason = disabled(ctx, true)
+    if reason then return nil, reason end
+    if not eligible(c) then return nil, "lpq_level" end
+    if not c.on_ground or not ctx.game.scene.players_complete then return nil, "lpq_not_ready" end
+    b.signup, b.bot_leader, b.scene, b.map = true, true, w.scene_generation, w.map_id
+    return b
+end
+
+-- 只认可亲历的报名大厅→第一关，或单独授权的第七→第八关。整局停手后不得借单关入口复活。
 function M.entered(ctx, state, world)
     if not world.ready or not world.map_id then return end
-    local prior = state.lpq_seven
-    state.lpq_seven = nil
-    state.lpq_inside = world.map_id == protocol.map or world.map_id == 922010900
-    if world.map_id ~= 922010700 and world.map_id ~= protocol.map then return end
-    if ctx.handoff_idle or state.lpq or disabled(ctx) then return end
-    if world.map_id == 922010700 then
-        local c = ctx.game.character
-        local roster, party = team.identity(c, 5)
-        if roster and c.id == state.condition.actor then
-            state.lpq_seven = {
-                roster = roster,
-                party = party.id,
-                generation = party.generation,
-                leader = party.leader_id,
-                actor = c.id,
-            }
+    local map, prior, c = world.map_id, state.lpq_entry, ctx.game.character
+    state.lpq_entry = nil
+    state.lpq_inside = map >= 922010000 and map <= 922011100
+    if not state.lpq_inside and not state.lpq then state.tower_started = nil end
+    if ctx.handoff_idle or state.lpq or state.tower_started then return end
+    if map == protocol.lobby or map == 922010700 then
+        local full = map == protocol.lobby
+        if disabled(ctx, full) or not c or c.id ~= state.condition.actor or full and not eligible(c) then return end
+        local b = binding(c, full)
+        if not b or full and b.leader == c.id then return end
+        if prior and prior.cancelled and prior.full == full and team.matches(c, prior, 5) then b.cancelled = true end
+        state.lpq_entry = b
+    elseif prior and map == (prior.full and protocol.first or protocol.map) and not disabled(ctx, prior.full) then
+        if prior.cancelled then
+            state.tower_started = prior.full
+            return
         end
-    elseif prior then
-        prior.scene = world.scene_generation
+        prior.scene, prior.map = world.scene_generation, map
         return prior
     end
 end
@@ -44,6 +77,8 @@ local function report(ctx, progress)
     if
         not last
         or last.phase ~= progress.phase
+        or last.map_id ~= progress.map_id
+        or last.passes ~= progress.passes
         or last.wrong ~= progress.wrong
         or last.clear ~= progress.clear
         or last.reason ~= progress.reason
@@ -55,9 +90,14 @@ end
 
 function M.begin(ctx, state, binding)
     local session = {}
+    if binding.full then
+        state.tower_started = true
+        binding.catalog = ctx.condition_catalog
+    end
     state.lpq = { binding = binding, session = session, start = ctx.tick.time }
     state.sessions["agent:lpq"] = session
-    report(ctx, { map_id = protocol.map, phase = "starting", leader = binding.leader })
+    state.profession.refuge, state.profession.landing = nil, nil
+    report(ctx, { map_id = binding.map, phase = "starting", leader = binding.leader })
 end
 
 function M.stop(ctx, state, reason)
@@ -68,23 +108,36 @@ function M.stop(ctx, state, reason)
         if status and (status.status == "running" or status.status == "starting") then ctx.plugins.stop(id, reason) end
     end
     state.lpq, state.sessions["agent:lpq"] = nil, nil
-    report(
-        ctx,
-        { map_id = ctx.game.world.map_id, phase = reason == "lpq_passed" and "completed" or "stopped", reason = reason }
-    )
+    report(ctx, {
+        map_id = ctx.game.world.map_id,
+        phase = (reason == "lpq_passed" or reason == "lpq_rewarded") and "completed" or "stopped",
+        reason = reason,
+    })
 end
 
 function M.forward(ctx, state, message)
     local signal = protocol.parse(message.text)
     if not signal then return false end
-    local run = state.lpq
-    if
-        run
-        and run.session.session_id
-        and ctx.game.world.scene_generation == run.binding.scene
-        and message.party_generation == run.binding.generation
-    then
-        signal.scene, signal.sender = run.binding.scene, message.sender
+    local run, w, c = state.lpq, ctx.game.world, ctx.game.character
+    local b = run and run.binding or state.lpq_entry
+    if not w.ready or not b or message.party_generation ~= b.generation or not team.matches(c, b, 5) then
+        return true
+    end
+    if signal.kind == "check" and not run and b.full and w.map_id == protocol.lobby and not disabled(ctx, true) then
+        for _, peer in ipairs(ctx.game.scene.players or {}) do
+            if peer.character_id == b.leader and peer.name == message.sender and eligible(c) then
+                local f = require("lib.lpq.formation")
+                local duty = f.duty(ctx.game)
+                if duty and ctx.chat.party(f.report(duty, true), { source = "coordination" }) then b.cancelled = nil end
+            end
+        end
+    elseif run and run.waiting and signal.kind == "ready" and w.map_id == protocol.lobby then
+        local id = run.waiting[message.sender]
+        if id then
+            run.duties[id], run.waiting[message.sender] = signal.duty, nil
+        end
+    elseif run and run.session.session_id then
+        signal.scene, signal.sender = w.scene_generation, message.sender
         ctx.events.publish("lpq.party", signal, { ttl_ms = 5000 })
     end
     return true
@@ -93,9 +146,9 @@ end
 function M.step(ctx, state, read_source, session_id_for)
     local run, now = state.lpq, ctx.tick.time
     local b, session = run.binding, run.session
-    local reason = disabled(ctx)
+    local reason = disabled(ctx, b.full)
     if reason then return reason end
-    if now - run.start >= 45 * 60 then return "lpq_timeout" end
+    if now - run.start >= (b.full and 48 or 45) * 60 then return "lpq_timeout" end
     if not ctx.game.world.ready then return end
     local c = ctx.game.character
     if not session.session_id and (not c or not c.party or c.party.status == "unknown" or not c.hp) then
@@ -105,15 +158,39 @@ function M.step(ctx, state, read_source, session_id_for)
     -- 主控先于执行者读取上拍的发言；转发或续租前必须确认仍是原队和原队长。
     if not team.matches(c, b, 5) then return "lpq_identity_changed" end
     if not session.session_id then
-        if ctx.game.world.scene_generation ~= b.scene or ctx.game.world.map_id ~= protocol.map then
-            return "unexpected_map"
-        end
-        if now - run.start > 10 then return "lpq_entry_unconfirmed" end
+        if ctx.game.world.scene_generation ~= b.scene or ctx.game.world.map_id ~= b.map then return "unexpected_map" end
+        if now - run.start > 10 then return run.waiting and "lpq_member_not_ready" or "lpq_entry_unconfirmed" end
         if not run.yielded then
             run.yielded = true
             return
         end
         if not handoff.release(ctx, state.sessions) then return end
+        if b.signup then
+            local f = require("lib.lpq.formation")
+            if not run.waiting then
+                local duty = f.duty(ctx.game)
+                if not duty then return "lpq_not_ready" end
+                local present = {}
+                for _, p in ipairs(ctx.game.scene.players) do
+                    if p.character_id then present[p.character_id] = p.name end
+                end
+                run.waiting, run.duties = {}, { [c.id] = duty }
+                for _, id in ipairs(c.party.member_ids) do
+                    if id ~= c.id then
+                        if not present[id] then return "lpq_missing_member" end
+                        run.waiting[present[id]] = id
+                    end
+                end
+                local ok, why = ctx.chat.party(protocol.check, { source = "coordination" })
+                if not ok then return why end
+                report(ctx, { map_id = b.map, phase = "check_party", leader = c.id })
+                return
+            end
+            if next(run.waiting) then return end
+            local _, why = f.assign(c.party.member_ids, run.duties)
+            if why then return why end
+            run.waiting = nil
+        end
         local source, why = read_source(ctx, "agent_lpq.lua")
         if not source then return why end
         state.leg = (state.leg or 0) + 1
@@ -132,7 +209,11 @@ function M.step(ctx, state, read_source, session_id_for)
             return status.return_reason or status.reason or "lpq_session_ended"
         end
         local progress = status.accepted_return_reason
-        if type(progress) == "table" and ctx.game.world.scene_generation == b.scene then
+        if
+            type(progress) == "table"
+            and ctx.game.world.scene_generation == progress.scene
+            and ctx.game.world.map_id == progress.map_id
+        then
             if progress.say and progress.number ~= b.ack and now >= (run.next_chat or 0) then
                 local ok, why = ctx.chat.party(progress.say, { source = "coordination" })
                 if ok then

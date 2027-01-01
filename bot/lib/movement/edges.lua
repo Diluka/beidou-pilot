@@ -6,6 +6,7 @@ local terrain = require("lib.terrain")
 local jump = require("lib.movement.jump")
 local walk = require("lib.movement.walk")
 local movement_graph = require("lib.movement.graph")
+local crossing = require("lib.movement.crossing")
 
 local M = {}
 
@@ -195,7 +196,7 @@ function M.new(edge, graph, character, now, options)
         },
         motion = options.motion,
     }
-    if edge.kind == "drop" or edge.kind == "downjump" or edge.kind == "rope_grab"
+    if edge.kind == "drop" or edge.kind == "walkoff" or edge.kind == "downjump" or edge.kind == "rope_grab"
         or edge.kind == "portal" then
         state.phase = "align"
         if edge.kind == "rope_grab" then
@@ -298,6 +299,18 @@ end
 
 local function step_drop(state, now, character, player, _velocity)
     local edge = state.edge
+    -- 没有固定落点的开放台沿：落地就让规划者按实际支撑重定位。
+    if edge.kind == "walkoff" then
+        if character.on_ground ~= true then
+            state.airborne = true
+            release(player)
+        elseif state.airborne or platform_at(state.graph, character, 5) ~= edge.from then
+            return done(state, player)
+        elseif not walk.step(state, character, player, now, edge.side > 0 and "right" or "left") then
+            return fail(state, player, "move_rejected")
+        end
+        return "running"
+    end
     if state.phase == "align" then
         if character.on_ground ~= true then
             state.airborne = true
@@ -474,6 +487,7 @@ local function passed_target(edge, character, target_y)
 end
 
 local function grab_complete(state, character, now)
+    if state.edge.continuous then return end
     local grab_y = state.edge.grab_y
     if finite(grab_y) and math.abs(character.y - grab_y) > 6 then
         if passed_target(state.edge, character, grab_y) then return nil end
@@ -482,6 +496,21 @@ local function grab_complete(state, character, now)
         return "running"
     end
     return nil
+end
+
+-- 侧跳的助跑窗有时就在入口内。保留水平速度和跳键，离开门区后再按上抓绳。
+function M.can_grab_up(graph, character)
+    for _, portal in ipairs(graph.portals or {}) do
+        if portal.type ~= 0 and portal.x and portal.y and crossing.in_range(character, portal) then return false end
+    end
+    return true
+end
+
+local function grab_up(state, character, player)
+    if state.edge.directional_launch and not M.can_grab_up(state.graph, character) then
+        return player.move(nil, "y")
+    end
+    return player.move("up")
 end
 
 local function step_rope_grab(state, now, character, player, velocity)
@@ -528,11 +557,26 @@ local function step_rope_grab(state, now, character, player, velocity)
             state.walk_to = launch.launch_x
             if remaining > launch.window_before then return "running" end
             if not fast then return fail(state, player, "runup_unavailable") end
-            if not player.move("up") or not player.jump() then return fail(state, player, "jump_rejected") end
+            if not grab_up(state, character, player) or not player.jump() then
+                return fail(state, player, "jump_rejected")
+            end
             state.phase, state.phase_at, state.jump_held = "grab_flight", now, true
             return "running"
         end
         local drop = edge.grab_y and edge.grab_y > character.y + 10
+        -- 绳轴贴台沿或需从绳顶下行时先精确制动；沿绳按下不要求地图允许下穿。
+        if edge.align or (edge.continuous and drop) then
+            local u, why = jump.observe(state, character, player, now)
+            if why then return fail(state, player, why) end
+            if not u then return "running" end
+            local aligned, reason = walk.approach(player, u, edge.align or target_x, 3, true)
+            if reason then return fail(state, player, reason) end
+            if not aligned or not u.ready then return "running" end
+            if drop then
+                if not player.move("down") then return fail(state, player, "move_rejected") end
+                return "running"
+            end
+        end
         local dx = target_x - character.x
         -- 用当前横速和跳高估算到顶点的位移。顺路经过绳轴时直接跳，不另找助跑点。
         local motion = state.motion
@@ -637,7 +681,7 @@ local function step_rope_grab(state, now, character, player, velocity)
                 return fail(state, player, "move_rejected")
             end
         end
-        if not player.move("up") then return fail(state, player, "move_rejected") end
+        if not grab_up(state, character, player) then return fail(state, player, "move_rejected") end
         if state.jump_held then
             local hold = 0.3
             if state.motion and state.motion.jump then
@@ -686,7 +730,7 @@ local function step_rope_climb(state, now, character, player, _velocity)
     end
     local direction = target_y < character.y and "up" or "down"
     if not player.move(direction) then return fail(state, player, "move_rejected") end
-    if now - state.started_at > 8 + math.abs(target_y - character.y) / 30 then
+    if now - state.started_at > (edge.timeout or 8 + math.abs(target_y - character.y) / 30) then
         return fail(state, player, "timeout")
     end
     return "running"
@@ -696,6 +740,20 @@ local function step_rope_leave(state, now, character, player, _velocity)
     local edge = state.edge
     local rope = rope_of(state)
     if not rope then return fail(state, player, "invalid_edge") end
+    if edge.axis_exit then
+        if character.on_ground and not character.on_rope then
+            state.rope.active = false
+            return done(state, player)
+        end
+        if not character.on_rope then
+            release(player)
+        elseif math.abs(character.x - rope.x) > 10 then
+            return fail(state, player, "rope_mismatch")
+        elseif not player.move(edge.axis_exit) then
+            return fail(state, player, "move_rejected")
+        end
+        return "running"
+    end
     if state.phase ~= "flight" then
         if not state.rope.active then return fail(state, player, "rope_mismatch") end
         if math.abs(character.x - rope.x) > 10 then return fail(state, player, "rope_mismatch") end
@@ -705,7 +763,7 @@ local function step_rope_leave(state, now, character, player, _velocity)
             state.rope.active = false
             return done(state, player)
         end
-        if state.dismount_at == nil and state.dismount_skipped ~= true then
+        if not edge.side_exit and state.dismount_at == nil and state.dismount_skipped ~= true then
             local target_platform = state.graph and state.graph.platforms[edge.to]
             local probe_x = state.graph and target_platform and
                 math.max(target_platform.left, math.min(target_platform.right, rope.x)) or nil
@@ -749,6 +807,7 @@ local function step_rope_leave(state, now, character, player, _velocity)
         return "running"
     end
     if state.phase == "prehold" then
+        if edge.side_exit and now - state.phase_at < 0.06 then return "running" end
         if not (player.move(state.leave_direction) and player.jump()) then
             return fail(state, player, "jump_rejected")
         end
@@ -769,7 +828,7 @@ local function step_rope_leave(state, now, character, player, _velocity)
         if math.abs(dx) > 4 and not player.move(dx > 0 and "right" or "left") then
             return fail(state, player, "move_rejected")
         end
-        if state.jump_held and now - state.phase_at >= 0.3 then
+        if state.jump_held and now - state.phase_at >= (edge.side_exit and 0.15 or 0.3) then
             player.jump(false)
             state.jump_held = nil
         end
@@ -869,7 +928,7 @@ function M.step(state, now, character, player, velocity, await_vertical, world)
     -- 对齐时短暂被撞离地，只计算连续离地时间，不把走到起跳点的路程算作滞空。
     if state.phase == "align" and character.on_ground then state.phase_at = now end
     if JUMP_KINDS[kind] then return step_jump(state, now, character, player) end
-    if kind == "drop" then return step_drop(state, now, character, player, velocity) end
+    if kind == "drop" or kind == "walkoff" then return step_drop(state, now, character, player, velocity) end
     if kind == "downjump" then return step_downjump(state, now, character, player, velocity) end
     if kind == "rope_grab" then return step_rope_grab(state, now, character, player, velocity) end
     if kind == "rope_climb" then return step_rope_climb(state, now, character, player, velocity) end

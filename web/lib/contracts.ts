@@ -18,7 +18,7 @@ export interface WorkbenchSummary extends WorkbenchRole {
   error: string | null;
 }
 
-export type BotCommandKind = "follow" | "status" | "kpq";
+export type BotCommandKind = "follow" | "status" | "kpq" | "lpq";
 export type MoveKind = "map" | "npc" | "platform" | "player" | "portal";
 export type CombatMode = "area_continuous" | "area_single" | "objects";
 export type MobPreference = { mobIds: string; mapId: number } | { mobIds?: never; mapId?: never };
@@ -282,7 +282,9 @@ export function parseActionRequest(value: unknown): ActionRequest {
   }
   if (input.action === "bot") {
     exactKeys(input, ["action", "kind", "target", "ttl"]);
-    if (input.kind !== "follow" && input.kind !== "status" && input.kind !== "kpq") {
+    const kind = input.kind;
+    const signup = kind === "kpq" || kind === "lpq";
+    if (kind !== "follow" && kind !== "status" && !signup) {
       throw new Error("机器人指令不受支持。狩猎用 action=hunt，停止当前目标用 action=idle。");
     }
     if (
@@ -294,19 +296,19 @@ export function parseActionRequest(value: unknown): ActionRequest {
     ) {
       throw new Error("target 必须是 1 至 64 个非控制字符。");
     }
-    if (input.kind === "follow" && typeof input.target !== "string") {
+    if (kind === "follow" && typeof input.target !== "string") {
       throw new Error("follow 指令必须指定目标。");
     }
-    const ttl = input.ttl === undefined ? (input.kind === "kpq" ? 10 : 300) : input.ttl;
+    const ttl = input.ttl === undefined ? (signup ? 10 : 300) : input.ttl;
     if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 0 || ttl > 3600) {
       throw new Error("ttl 必须是 0 至 3600 的整数。");
     }
-    if (input.kind !== "follow" && input.target !== undefined) throw new Error("只有跟随指令需要指定目标。");
+    if (kind !== "follow" && input.target !== undefined) throw new Error("只有跟随指令需要指定目标。");
     return {
       action: "bot",
-      kind: input.kind,
+      kind,
       ...(typeof input.target === "string" ? { target: input.target.trim() } : {}),
-      ttl: input.kind === "kpq" && ttl === 0 ? 10 : ttl,
+      ttl: signup && ttl === 0 ? 10 : ttl,
     };
   }
   if (input.action === "move") {

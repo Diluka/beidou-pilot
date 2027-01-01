@@ -1,5 +1,7 @@
 -- 废都首关：队员各自领题，队长和已收齐的队员只打怪，不主动捡券。
-local attack = require("lib.kpq.attack")
+local attack = require("lib.combat.opportunity")
+local encounter = require("lib.combat.encounter")
+local loot = require("lib.loot")
 local drop_item = require("lib.drop_item")
 local fields = require("lib.kpq.fields")
 local focus = require("lib.combat.focus")
@@ -138,11 +140,8 @@ end
 
 local function pickup(p, s, drop, now)
     walk(p)
-    -- 原版拾取是保持键；单拍脉冲后留出入包时间，数量只认背包。
-    if drop.landed and (not s.pick or now - s.pick > 0.55) then
-        p.pickup()
-        s.pick = now
-    end
+    local ok, reason = loot.pulse(p, s, drop, now, 0.55)
+    if ok == nil then return fail(p, reason) end
 end
 
 local margin = 19
@@ -392,10 +391,11 @@ function M.step(ctx, s, q)
         s.empty, s.down = nil, nil
         if drop and math.abs(drop.x - x) < 15 then return pickup(p, s, drop, now) end
         if not drop then
-            local acted, reason, aimed = attack.step(ctx, s, q, mob, ready)
+            local acted, reason, aimed, stance = encounter.target(ctx, q, mob)
             if acted == nil then return fail(p, reason) end
             if aimed then fields.aimed(ctx, field, mob) end
             if acted then return end
+            if stance.x and math.abs(stance.y - y) < 12 then target = stance end
         end
         local f, inset = floors[k], drop and 5 or margin
         local dest = math.max(f.from + inset, math.min(f.to - inset, target.x))

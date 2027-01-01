@@ -1,5 +1,7 @@
 -- 第五关：三层战场之间只有同图门，回程还需爬绳、跨台。
-local attack = require("lib.kpq.attack")
+local attack = require("lib.combat.opportunity")
+local encounter = require("lib.combat.encounter")
+local loot = require("lib.loot")
 local focus = require("lib.combat.focus")
 local walk = require("lib.movement.walk")
 local M = {}
@@ -150,17 +152,16 @@ function M.step(ctx, s, q)
     if floor and s.pending[floor] then
         if pass and distance < 15 and pass.landed then
             q.phase = "final_pickup"
-            if not s.pick or t - s.pick > 0.45 then
-                p.pickup()
-                s.pick = t
-            end
+            local ok, reason = loot.pulse(p, s, pass, t)
+            if ok == nil then return "failed", reason end
             return
         end
         if target and math.abs(target.y - y) < 57 then
             if q.hold then return end
-            local handled, reason = attack.step(ctx, s, q, target, ready)
+            local handled, reason, _, stance = encounter.target(ctx, q, target)
             if handled == nil then return "failed", reason end
             if handled then return end
+            if stance.x and math.abs(stance.y - y) < 12 then target = stance end
         end
         local dest = pass or target
         if dest then

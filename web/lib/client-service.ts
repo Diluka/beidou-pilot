@@ -23,6 +23,7 @@ const progress = z.union([
 const reply = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), data: z.record(z.string(), z.unknown()), targets: z.unknown().optional(),
     bot: z.object({ ready: z.boolean(), reason: z.string().nullable(), management: z.string().optional(),
+      lpq: z.object({ level: z.int().min(1).max(11) }).optional(),
       canReceive: z.boolean().optional(), receiver: z.object({
         sessionId: z.string().regex(/^[a-f0-9]{32}$/), characterId: z.int32().positive(),
         scene: z.object({ mapId: z.int32().nonnegative(), generation: z.int().positive() }).optional(),

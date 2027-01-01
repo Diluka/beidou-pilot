@@ -128,8 +128,94 @@ void TestSceneEvents() {
     assert(events.Snapshot().Dump() == empty);
 }
 
+void TestReactors() {
+    using namespace BeiDouBridge::NativePartyEvents;
+    State events;
+    const auto first = [] { return Scene{1, 2, 3, 922010200, 11}; };
+    const auto next = [] { return Scene{4, 5, 3, 922010201, 11}; };
+    const auto observe = [&](const Bytes& packet, Scene (*live)()) {
+        events.ObserveReactors(packet.data(), packet.size(), live);
+    };
+    // PacketCreator: signed short positions; only spawn carries the template.
+    Bytes spawn{0x17, 1};
+    Int(spawn, 1234);
+    Int(spawn, 2202003);
+    spawn.insert(spawn.end(), {0, 0xFE, 0xFF, 0x23, 1, 0, 0, 0});
+    const Bytes hit{0x15, 1, 0xD2, 4, 0, 0, 4, 0x23, 1, 0xFE, 0xFF, 1, 0, 0, 5};
+    const Bytes leave{0x18, 1, 0xD2, 4, 0, 0, 2, 0xFF, 0xFF, 0x23, 1};
+    observe(spawn, first);
+    assert(events.Snapshot().Type() == MapleControl::Value::Kind::Null);
+    events.Bind(10, first());
+    const auto original = events.Snapshot();
+    observe(spawn, first);
+    auto view = events.Snapshot();
+    assert(original.Dump() == view.Dump());
+    assert(view["reactors"].Elements().size() == 1 && view["reactor_departures"].Dump() == "[]");
+    auto row = view["reactors"].Elements().front();
+    assert(row["object_id"].Number() == 1234 && row["template_id"].Number() == 2202003);
+    assert(row["state"].Number() == 0 && row["x"].Number() == -2 && row["y"].Number() == 291);
+    observe(leave, first);
+    view = events.Snapshot();
+    assert(view["reactors"].Dump() == "[]" && view["reactor_departures"].Elements().size() == 1);
+    row = view["reactor_departures"].Elements().front();
+    assert(row["state"].Number() == 2 && row["x"].Number() == -1);
+    observe(hit, first);
+    assert(events.Snapshot().Dump() == view.Dump());
+    observe(spawn, first);
+    assert(events.Snapshot().Dump() == original.Dump());
+
+    // A new field can deliver its whole placement before the bridge publishes a tick.
+    observe({0x7D, 0}, first);
+    const auto empty = events.Snapshot().Dump();
+    assert(empty.find("reactor") == std::string::npos);
+    observe(spawn, next);
+    observe(hit, next);
+    assert(events.Snapshot().Dump() == empty);
+    events.Bind(0);
+    events.Bind(11, next());
+    row = events.Snapshot()["reactors"].Elements().front();
+    assert(row["template_id"].Number() == 2202003 && row["state"].Number() == 4);
+    assert(row["x"].Number() == 291 && row["y"].Number() == -2);
+    events.Bind(12, next());
+    assert(events.Snapshot().Dump() == empty);
+    observe(spawn, first);
+    auto otherActor = first();
+    ++otherActor[4];
+    events.Bind(13, otherActor);
+    events.Bind(14, first());
+    assert(events.Snapshot().Dump() == empty);
+    observe(spawn, [] { return Scene{}; });
+    observe(hit, first);
+    observe(leave, first);
+    assert(events.Snapshot().Dump() == empty);
+    auto invalid = spawn;
+    invalid[15] = 1;
+    observe(invalid, first);
+    assert(events.Snapshot().Dump() == empty);
+    for (const auto& packet : {spawn, hit, leave}) {
+        for (std::size_t n = 0; n < packet.size(); ++n) {
+            events.ObserveReactors(packet.data(), n, first);
+            assert(events.Snapshot().Dump() == empty);
+        }
+        auto extra = packet;
+        extra.push_back(0);
+        observe(extra, first);
+        assert(events.Snapshot().Dump() == empty);
+    }
+    observe(spawn, first);
+    auto other = spawn;
+    other[2]++;
+    observe(other, first);
+    observe(leave, first);
+    view = events.Snapshot();
+    assert(view["reactors"].Elements().size() == 1 && view["reactor_departures"].Elements().size() == 1);
+    row = view["reactors"].Elements().front();
+    assert(row["object_id"].Number() == 1235 && row["state"].Number() == 0);
+}
+
 int main() {
     TestSceneEvents();
+    TestReactors();
     using BeiDouBridge::NativeParty::ManagementError;
     const auto management = [](const std::string& text) {
         std::istringstream config(text);

@@ -4174,6 +4174,11 @@ void TickMapHeatObserver(ULONGLONG now) {
     tickRuntime.StartObserverPackage(kMapHeatObserverId, source, observer.packageRoot, error);
 }
 
+BeiDouBridge::NativePartyEvents::Scene BoundPacketScene() {
+    return {currentNative.field, currentNative.user, currentNative.stats, previousState.mapId,
+            previousState.character.id};
+}
+
 void Tick() {
     const ULONGLONG now = GetTickCount64();
     ReleaseTickNpcButton(now);
@@ -4204,7 +4209,7 @@ void Tick() {
     const auto activeScene = ready && previousState.characterKnown && previousState.mapKnown ? sceneGeneration : 0;
     localAttacks.Bind(activeScene);
     remoteAttacks.Bind(activeScene);
-    partyEvents.Bind(activeScene);
+    partyEvents.Bind(activeScene, BoundPacketScene());
     if (changed || !ready || previousState.dead != MapleControl::Fact::False)
         tickConversation = {};
     else if (!tickConversation.owner.empty())
@@ -4429,18 +4434,25 @@ void __fastcall UpdateHook(ClientApplication* app, void*, int now) {
 }
 
 namespace {
-bool PacketSceneMatches() {
+BeiDouBridge::NativePartyEvents::Scene LivePacketScene() {
     // World packets between two host updates must not leak into the previous
     // scene. Read only identity here; the ordinary handler still owns the packet.
     std::uint32_t field = 0, user = 0, context = 0, stats = 0, map = 0, actor = 0;
-    return ReadAt(0x00BEDED4, field) && field == currentNative.field && ReadAt(0x00BEBF98, user)
-           && user == currentNative.user && ReadAt(0x00BE7918, context) && context != 0
-           && ReadAt(context + 0x20B8, stats) && stats == currentNative.stats && ReadAt(stats, actor)
-           && actor == previousState.character.id && SecureValue(field + 0x138, map) && map == previousState.mapId;
+    if (!ReadAt(0x00BEDED4, field) || !field || !ReadAt(0x00BEBF98, user) || !user || !ReadAt(0x00BE7918, context)
+        || !context || !ReadAt(context + 0x20B8, stats) || !stats || !ReadAt(stats, actor) || !actor
+        || !SecureValue(field + 0x138, map))
+        return {};
+    return {field, user, stats, map, actor};
+}
+
+bool PacketSceneMatches() {
+    const auto live = LivePacketScene();
+    return live[0] && live == BoundPacketScene();
 }
 } // namespace
 
 void BeiDouBridge::NativePartyEvents::OnPacket(const unsigned char* data, std::size_t size) {
+    partyEvents.ObserveReactors(data, size, LivePacketScene);
     partyEvents.Observe(data, size, PacketSceneMatches);
 }
 

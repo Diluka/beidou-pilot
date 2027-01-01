@@ -50,7 +50,9 @@ pilot move dev/NAME --map 101000000
 
 命令行控制 Bot 只用 `pilot` 经 Web MCP 委派。确认本次运行使用支持客户端服务的新镜像；服务不可用时先核对部署，不改用底层命令。检查 `status.bot.ready` 和 `status.targets`，查队伍用 `pilot client party dev/NAME`，查普通任务用 `pilot client quests dev/NAME`。
 
-按需要提交一个动作，例如 `pilot action submit dev/NAME --json '{"action":"hunt"}'`。用 `pilot job get JOB_ID` 的 `job.huntRequestId` 对照 `status.targets.hunt.requestId`，再看阶段和攻击次数。`action=bot` 只用于 `follow`、`status`、`kpq`。构建、重建和其他结构化动作见 [pilot 操作与作业](../../../docs/CLI.md#pilot-操作与作业)。首次登录、诊断、自备 Lua 等未迁移能力按下文使用底层入口。
+按需要提交一个动作，例如 `pilot action submit dev/NAME --json '{"action":"hunt"}'`。用 `pilot job get JOB_ID` 的 `job.huntRequestId` 对照 `status.targets.hunt.requestId`，再看阶段和攻击次数。`action=bot` 只用于 `follow`、`status`、`kpq`、`lpq`。构建、重建和其他结构化动作见 [pilot 操作与作业](../../../docs/CLI.md#pilot-操作与作业)。首次登录、诊断、自备 Lua 等未迁移能力按下文使用底层入口。
+
+时空裂缝整局沿用 `lpq`（报名与跟队）。确认每个托管角色已开启 `lpq`、`party`、`coordination`、`chat`、`travel`、`hunt`、`rewards`。在报名大厅（221024500）核对队伍后，仅向队长提交 `pilot action submit dev/NAME --json '{"action":"bot","kind":"lpq"}'`，不传 `target`，默认有效期 10 秒。用 `pilot client activity dev/NAME` 核对 `kind=lpq`、`phase=active`，再用 `pilot client status dev/NAME` 查看 `status.bot.lpq.level`。作业受理不代表入场或通关。
 
 已入图时按需查[现场读数](../../../docs/CLI.md#pilot-现场查询)。`status` 看等级和职业，`snapshot` 看坐标。下面除位置、属性和当前活动外均可加 `--query`：
 

@@ -7,7 +7,9 @@ local protocol = require("lib.agent.protocol")
 local observe = require("lib.observation.effects").observe
 local band = require("lib.hunt.band")
 local range = require("lib.hunt_range")
-local M = {}
+local skills = require("lib.combat.skills")
+local opportunity = require("lib.combat.opportunity")
+local M = {waiting = opportunity.waiting}
 
 function M.path(env)
     if not env.controller then return env.context and env.context.condition_catalog end
@@ -16,7 +18,7 @@ function M.path(env)
 end
 
 local function available(state, path)
-    if not path then return false end
+    if not path then return state.effect_catalog end
     if state.effect_catalog == nil then state.effect_catalog = catalog.read(path) or false end
     return state.effect_catalog
 end
@@ -42,11 +44,15 @@ local function mixed(state, game, source)
     return found
 end
 
--- 只有混合攻击可用时，给选场和走位提供已筛选的几何。该视图本身绝不能提交技能。
-function M.fallback(state, world, spec, character, path, reason)
-    if spec.skill_id or spec.area_skill_id or not character or not character.skills_complete
-        or not character.skills or not available(state, path) then return nil, reason end
+-- 近身尝试只适用于已指定的现场对象，不能把试挥距离用作自动选场的几何。
+function M.loadout(state, world, spec, character, path)
+    local manual = spec.skill_id or spec.area_skill_id
+    local menu = not manual and spec.object_ids and {}
+    local loadout, reason = skills.loadout(world.character, world.inventory_info, spec, menu)
+    if loadout or manual or not character or not character.skills_complete
+        or not character.skills or not available(state, path) then return loadout, reason end
     local game = {character = character, inventory = world.inventory_info}
+    -- 只有混合攻击可用时，给选场和走位提供已筛选的几何。该视图本身绝不能提交技能。
     for _, id in ipairs(mixed(state, game, state.effect_catalog)) do
         local cap = capabilities.inspect(game, id, state.effect_catalog)
         if cap.usable then
@@ -64,6 +70,7 @@ function M.fallback(state, world, spec, character, path, reason)
             end
         elseif cap.reason == "mp_insufficient" then reason = cap.reason end
     end
+    if menu then return opportunity.close_loadout(game, state, reason, menu) end
     return nil, reason
 end
 

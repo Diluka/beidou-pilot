@@ -13,9 +13,11 @@ local mob_filter = require("lib.combat.mob_filter")
 local space = require("lib.combat.space")
 local range = require("lib.hunt_range")
 local terrain = require("lib.terrain")
+local combat_jump = require("lib.movement.combat_jump")
 local edges = require("lib.movement.edges")
 local crossing = require("lib.movement.crossing")
-local movement_graph = require("lib.movement.graph")
+local route = require("lib.movement.route")
+local walk = require("lib.movement.walk")
 local displacement = require("lib.movement.displacement")
 
 local M = {}
@@ -395,7 +397,7 @@ end
 local function ensure_graph(state, world, scene)
     if not scene.terrain.navigation then return nil, "terrain_unavailable" end
     if state.graph and state.graph_generation == world.scene_generation then return state.graph end
-    local graph, reason = movement_graph.build(scene.terrain, world.map_id, state.params.refuge)
+    local graph, reason = route.build(scene.terrain, world.map_id, nil, {refuge = state.params.refuge})
     if not graph then return nil, reason or "terrain_invalid" end
     state.graph, state.graph_generation = graph, world.scene_generation
     state.plan, state.edge_index, state.edge_state = nil, nil, nil
@@ -460,8 +462,7 @@ local function plan_from(state, graph, character, goal_platform, env)
             return plan_walk(state, character, goal_x, env.now)
         end
     end
-    local plan_options = {blocked = state.avoid, start_x = character.x, allow_overhead_drop = true,
-        allow_walkoff_drop = true, action_penalty = 0.75, current_attributes = true}
+    local plan_options = {blocked = state.avoid, start_x = character.x, action_penalty = 0.75, current_attributes = true}
     if state.params.rope then
         plan_options.rope_target = {index = state.params.rope, y = state.params.y}
     else
@@ -489,7 +490,7 @@ local function plan_from(state, graph, character, goal_platform, env)
     else
         -- 码头底层回到入口需探索多条绳路；限制单拍新建出边的节点数，不提高运行时预算。
         if leg then plan_options.batch_size = 16 end
-        edges, reason, resume = terrain.plan(graph, character.platform, goal_platform, plan_options)
+        edges, reason, resume = route.plan(graph, character.platform, goal_platform, plan_options)
     end
     if leg then
         leg.pending = nil
@@ -804,8 +805,12 @@ local function edge_step(state, env, world, character, graph)
     local tolerance = state.edge_index == #plan and state.params.tolerance or EDGE_TOLERANCE
     local edge_state = state.edge_state or {started_at = env.now, last_x = character.x, no_progress = 0}
     state.edge_state = edge_state
-    if math.abs(delta) <= tolerance and (state.edge_index < #plan or band.standing(state.assignment, character)) then
-        release_move(env)
+    local api = player(env)
+    if not api then return false end
+    local aligned, reason = walk.approach(api, character, destination, tolerance, false,
+        state.edge_index < #plan or math.abs(delta) <= tolerance and band.standing(state.assignment, character))
+    if reason then return replan(state, env, reason) end
+    if aligned then
         if state.edge_index < #plan then
             state.edge_index = state.edge_index + 1
             state.edge_attempts, state.edge_offset = 0, 0
@@ -818,11 +823,6 @@ local function edge_step(state, env, world, character, graph)
         end
         return replan(state, env, "edge_done_not_arrived")
     end
-    local api = player(env)
-    if not api then return false end
-    local direction = delta > 0 and "right" or "left"
-    local ok, reason = api.move(direction)
-    if not ok then return replan(state, env, reason or "move_rejected") end
     if state.params.avoid_damage then
         state.walk_to = destination
         -- 已向本段终点走过两个容差，下一处停顿不再算同一位置反复失败。
@@ -862,65 +862,26 @@ local function matching_combat(state, combat)
             and (not state.combat_id or combat.task_id == state.combat_id)))
 end
 
--- 仅接受 Hunt 本轮交战任务的单调行动号。拒绝也会消耗该号，旧事实不会再次按跳。
-local function combat_jump(state, env, world, graph, request)
-    local c, jump = world.character, state.jump
-    local id = request and request.phase == "jump_throw" and request.jump_id
-    if not jump and not (finite(id) and id > 0 and id % 1 == 0 and state.combat_id) then return false end
-    local reason
-    if jump and (id ~= state.jump_id or request.target_id ~= jump.target_id) then
-        reason = "jump_interrupted"
-    elseif not jump and state.jump_id and id <= state.jump_id then
-        publish_state(state, env, "holding", state.jump_reason)
-        return true
-    else
-        local target
-        for _, mob in ipairs(world.mobs or {}) do
-            if mob.object_id == request.target_id then target = mob; break end
-        end
-        if state.assignment and (not band.standing(state.assignment, c)
-            or not band.target(state.assignment, target, state.target_scope)) then target = nil end
-        local facing = env.facing()
-        if jump then
-            if c.on_ground and jump.airborne then
-                reason = "jump_landed"
-            elseif c.on_ground == nil or c.on_rope ~= false or not c.hp or c.hp < jump.hp
-                or world.monsters_complete ~= true or not target or target.active == false
-                or facing ~= jump.direction or math.abs(c.x - jump.x) > 1 then
-                reason = "jump_interrupted"
-            elseif env.now - jump.at >= 0.35 then
-                -- 沿用已验证原地跳的离地期限；即使攻击端失联也不能跨过上升期保持跳键。
-                reason = "jump_timeout"
-            elseif not c.on_ground then
-                jump.airborne = true
-            end
-        else
-            state.jump_id, state.jump_reason = id, nil
+-- 归属已由 matching_combat 核对；即使请求消失，已持有的跳键仍须由原执行体收回。
+local function hunt_jump(state, env, world, graph, request)
+    if not state.jump and (not state.combat_id or not request or request.phase ~= "jump_throw") then return false end
+    local handled, phase, reason = combat_jump.step(state, {
+        player = env.player, now = env.now, facing = env.facing,
+        event = function(topic, value) event(env, topic, value) end,
+        accept_target = function(target)
+            return not state.assignment or (band.standing(state.assignment, world.character)
+                and band.target(state.assignment, target, state.target_scope))
+        end,
+        prepare_jump = function()
             local edge = state.plan and state.plan[state.edge_index]
             release_owned(env)
             state.plan, state.edge_index, state.edge_state = nil, nil, nil
             state.params.x, state.params.y = nil, nil
-            local technique = tactics(state, c.job)
-            if not technique or not technique.grounded or request.skill_id ~= technique.skill_id
-                or not request.jump_far_x or (edge and edge.kind ~= "walk")
-                or request.jump_x ~= c.x or request.jump_y ~= c.y or request.jump_hp ~= c.hp
-                or request.jump_direction ~= facing or not technique.grounded(graph, c, target, world, facing) then
-                reason = "jump_rejected"
-            elseif not env.player.jump() then
-                reason = "jump_rejected"
-            else
-                state.jump = {target_id = request.target_id, at = env.now, x = c.x, hp = c.hp, direction = facing}
-                event(env, "movement.jump_throw", {task_id = state.task_id, jump_id = id, target_id = request.target_id,
-                    platform = c.platform, x = c.x, y = c.y})
-            end
-        end
-    end
-    if reason then
-        if jump then env.player.jump(false) end
-        state.jump, state.jump_reason = nil, reason
-    end
-    publish_state(state, env, reason and "holding" or "jump_throw", reason)
-    return true
+            return not edge or edge.kind == "walk"
+        end,
+    }, world, graph, request)
+    if handled then publish_state(state, env, phase, reason) end
+    return handled
 end
 
 -- 只报告可顺手攻击的行走段。出手时的停步和恢复由原版处理，方向意图保持不变。
@@ -1331,7 +1292,7 @@ local function tick(state, env, task)
             and not desired.hold_position and state.plan and (desired.route_target_id and previous_walk
                 or state.edge_index == #state.plan and state.plan[state.edge_index].kind == "walk")
         if params.hunt then state.target_id = target_id end
-        if params.hunt and combat_jump(state, env, world, graph, desired) then return true end
+        if params.hunt and hunt_jump(state, env, world, graph, desired) then return true end
         if desired and desired.phase == "positioning" and not band.inside(state.assignment, desired.x, desired.y) then
             finish(state, env, "blocked", "stance_outside_band")
             return true

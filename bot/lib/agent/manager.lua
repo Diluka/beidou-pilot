@@ -752,10 +752,7 @@ local function hunt_request(context, state, command, world)
         avoid_damage = command.avoid_damage ~= "0",
     }
     -- 只校验本次请求，不把自动选中的技能固化到 Goal；补给和交接后仍用原始偏好重新选择。
-    local loadout, why = skills.loadout(c, world.inventory_info, request)
-    if not loadout then
-        loadout, why = hunt_effects.fallback(state, world, request, context.game.character, context.condition_catalog, why)
-    end
+    local loadout, why = hunt_effects.loadout(state, world, request, context.game.character, context.condition_catalog)
     if not loadout then
         local stop = skills.stop_reason(bot_root(context), why)
         if stop or (request.skill_id or request.area_skill_id) and not skills.temporary[why] then
@@ -816,6 +813,7 @@ local function handle_cancel(context, state, command, withdrawn)
         state.active_request = nil
     else
         cancel_active(context, state, "cancelled")
+        if state.lpq_entry then state.lpq_entry.cancelled = true end
     end
     if state.maintenance then state.maintenance.suppress = true end
     if state.profession.refuge then
@@ -880,6 +878,11 @@ local function handle_command(context, state, command, now, request)
     if command.kind == "kpq" then
         cancel_active(context, state, "superseded")
         kpq.begin(context, state, nil, true)
+        return accept_command(context, command)
+    end
+    if command.kind == "lpq" then
+        cancel_active(context, state, "superseded")
+        lpq.begin(context, state, request)
         return accept_command(context, command)
     end
     if command.kind == "follow" then
@@ -993,6 +996,7 @@ local function prepare_command(context, state, command, now, world, ready)
         if kind == "hunt" then return hunt_request(context, state, command, world) end
         if kind == "combat" then return combat_request(command, now, world) end
         if kind == "kpq" then return nil, kpq.signup(context, state) end
+        if kind == "lpq" then return lpq.signup(context, state) end
     end
 end
 
@@ -1012,7 +1016,10 @@ local function poll_commands(context, state, now, status, world)
     local latest, request
     for _, command in ipairs(commands) do
         local candidate, invalid
-        if command._ok then
+        -- 报名只对当前大厅的原队生效。不能等窗口或交易解除后替另一支队伍重新报名。
+        if command._ok and command.kind == "lpq" and (blocked or shopping or job and job.interrupt) then
+            invalid = "busy"
+        elseif command._ok then
             candidate, invalid = prepare_command(context, state, command, now, world, ready)
         end
         if not command._ok then
@@ -1395,14 +1402,14 @@ function M.step(context, state)
     end
     -- 在旧地图的狩猎终态或跟随找人逻辑之前暂存目标；随后照常收件，新命令可当拍撤销。
     local entered, previous_worker, city_actor = kpq.entered(context, state, world)
-    local boxes = lpq.entered(context, state, world)
+    local tower = lpq.entered(context, state, world)
     state.pq_guard = state.kpq_inside and "kpq_exit_forbidden" or state.lpq_inside and "lpq_exit_forbidden" or nil
-    if (entered or boxes) and not plan.dead and not reward.window_blocked
+    if (entered or tower) and not plan.dead and not reward.window_blocked
         and not (worker and (worker.handoff or worker.job or worker.feeding))
         and (not active or active.kind == "hunt" or active.kind == "follow") then
         local previous = state.active_request
-        cancel_active(context, state, boxes and "lpq_entered" or "kpq_entered")
-        if boxes then lpq.begin(context, state, boxes)
+        cancel_active(context, state, tower and "lpq_entered" or "kpq_entered")
+        if tower then lpq.begin(context, state, tower)
         else kpq.begin(context, state, previous, false, previous_worker, city_actor) end
         status = nil
     end

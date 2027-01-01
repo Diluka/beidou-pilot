@@ -6,7 +6,7 @@ export const groups = [
   ["宠物与奖励", { pet: "管理宠物", pet_buy: "购买宠物", cash: "消费游戏点券", rewards: "签到与领奖",
     manuals: "兑换北斗卫星指导书", expand: "用点券扩充消耗栏" }],
   ["协作与聊天", { party: "组队与跟随", coordination: "协同狩猎", chat: "聊天指令与可选 AI 应答", quest: "废都组队任务",
-    lpq: "时空裂缝第八关（站箱与验题）" }],
+    lpq: "时空裂缝（报名与跟队）" }],
   ["统计", { metrics: "狩猎统计", map_heat: "地图热度" }],
 ] as const;
 

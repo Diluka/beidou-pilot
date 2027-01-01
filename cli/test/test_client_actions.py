@@ -147,7 +147,14 @@ class ClientActionsTests(unittest.TestCase):
             (self.queue / "slot1.cmd").unlink()
 
     def test_bound_bot_commands_confirm_acceptance_only(self):
-        for kind, ttl, expected in (("follow", 0, "0"), ("status", 0, "0"), ("kpq", 0, "10"), ("kpq", 3600, "3600")):
+        for kind, ttl, expected in (
+            ("follow", 0, "0"),
+            ("status", 0, "0"),
+            ("kpq", 0, "10"),
+            ("kpq", 3600, "3600"),
+            ("lpq", 0, "10"),
+            ("lpq", 3600, "3600"),
+        ):
             target = {"target": "同图玩家"} if kind == "follow" else {}
             with self.subTest(kind=kind, ttl=ttl):
                 result = self.submit(
@@ -203,12 +210,12 @@ class ClientActionsTests(unittest.TestCase):
         self.files.state["scripts"] = [previous]
         self.files.publish()
         self.backend.paths.control_lease.write_text("another")
-        for index, kind in enumerate(("follow", "status", "kpq"), 1):
+        for index, kind in enumerate(("follow", "status", "kpq", "lpq"), 1):
             request = {
                 "action": "bot",
                 "sessionId": self.manager["id"],
                 "kind": kind,
-                "ttl": 10 if kind == "kpq" else 300,
+                "ttl": 10 if kind in ("kpq", "lpq") else 300,
             }
             if kind == "follow":
                 request["target"] = "队长"
@@ -223,7 +230,7 @@ class ClientActionsTests(unittest.TestCase):
             execute(
                 self.backend, {"action": "bot", "sessionId": self.manager["id"], "kind": "status", "ttl": 0}, self.fail
             )
-        self.assertFalse((self.queue / "slot4.cmd").exists())
+        self.assertFalse((self.queue / "slot5.cmd").exists())
         self.clock.sleep.assert_not_called()
 
     def test_transition_and_receiver_recheck(self):
@@ -240,6 +247,7 @@ class ClientActionsTests(unittest.TestCase):
         for blocked in (
             {**request, "ttl": 0},
             {"action": "bot", "sessionId": self.manager["id"], "kind": "kpq", "ttl": 10},
+            {"action": "bot", "sessionId": self.manager["id"], "kind": "lpq", "ttl": 10},
         ):
             with self.assertRaises(ClientError):
                 execute(self.backend, blocked, self.fail)
@@ -330,6 +338,7 @@ class ClientActionsTests(unittest.TestCase):
             {"action": "hunt", "avoidDamage": 1},
             {**bot, "target": "someone"},
             {**bot, "kind": "kpq", "target": "someone"},
+            {**bot, "kind": "lpq", "target": "someone"},
             {**move, "kind": "platform", "target": "0"},
             {**move, "target": "-x"},
             {**move, "target": "a\nkind=stop"},

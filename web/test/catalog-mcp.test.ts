@@ -436,6 +436,28 @@ esac
     { action: "run" }, { action: "idle", ifRequestId: nextId },
   ]);
 
+  await t.test("时空裂缝报名绑定主控和默认有效期，MCP 状态只展示已确认的关号", async t => {
+    const state = inGame();
+    const requests = await serve("lpq", ({ action }) => action === "status"
+      ? { ...state, bot: { ...state.bot, lpq: { level: 5, leader: "private-result" } } }
+      : { ok: true, data: { status: "accepted", message: "已受理", request_id: requestId } });
+    const role = "dev/lpq";
+    const request = { action: "bot", kind: "lpq" };
+    const content = await call("submitWorkbenchAction", { role, request });
+    assert.ok(typeof content === "object" && "job" in content);
+    const job = content.job;
+    assert.ok(job && typeof job === "object" && "id" in job && typeof job.id === "string");
+    const { id } = job;
+    await t.waitFor(async () => assert.equal((await detail(id)).job.status, "accepted"), { timeout: 5000 });
+    assert.partialDeepStrictEqual(await call("getWorkbenchJob", { id }), {
+      job: { label: "机器人 lpq", source: "agent", status: "accepted", requestId },
+    });
+    assert.deepEqual(requests, [{ action: "status" }, { ...request, sessionId: state.bot.receiver.sessionId, ttl: 10 }]);
+    assert.partialDeepStrictEqual(await call("getWorkbenchStatus", { role, view: "status" }), {
+      status: { bot: { lpq: { level: 5 } } },
+    });
+  });
+
   await t.test("MCP 将跟随目标和有效期传给客户端，并返回受理请求号", async t => {
     const requestId = "f".repeat(32);
     const requests = await serve("follow", ({ action }) => {

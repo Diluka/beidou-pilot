@@ -242,7 +242,43 @@ struct ShopTradeRequest {
 enum class NpcReply { Next, Yes, Close };
 
 constexpr std::uint32_t BlueBalloonNpc = 2040043;
-constexpr std::uint32_t BlueBalloonMap = 922010800;
+constexpr std::uint32_t BossBalloonNpc = 2040044;
+
+// Only the old-style sign and main rooms. In particular, the same sergeant
+// offers a destructive Yes/No exit everywhere except the return map.
+struct LudiNpc {
+    std::uint32_t map;
+    bool ok, next;
+};
+
+constexpr LudiNpc LudiNpcRule(std::int64_t id) {
+    switch (id) {
+    case 2040034:
+        return {221024500, true, false}; // Successful registration warps without a page.
+    case 2040035:
+        return {922011100, false, true};
+    case 2040036:
+        return {922010100, true, true};
+    case 2040037:
+        return {922010200, true, true};
+    case 2040038:
+        return {922010300, true, true};
+    case 2040039:
+        return {922010400, true, true};
+    case 2040040:
+        return {922010500, true, true};
+    case 2040042:
+        return {922010700, true, true};
+    case BlueBalloonNpc:
+        return {922010800, true, true};
+    case BossBalloonNpc:
+        return {922010900, true, true};
+    case 2040047:
+        return {922010000, false, true};
+    default:
+        return {};
+    }
+}
 
 // Bind End to the focused window and its actual controls. Text, calibration labels and
 // the number of other dialogs say nothing about where a cancellation will land.

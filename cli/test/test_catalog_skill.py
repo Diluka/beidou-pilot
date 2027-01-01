@@ -157,6 +157,7 @@ class CatalogSkillTest(unittest.TestCase):
         for request in (
             move,
             {"action": "party-invite", "sceneGeneration": 2, "partyGeneration": 3, "targetId": 42},
+            {"action": "bot", "kind": "lpq"},
             {"action": "hunt", "skillId": 1001004},
         ):
             command = ["action", "submit", "dev/007", "--json", json.dumps(request)]

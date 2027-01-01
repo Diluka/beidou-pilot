@@ -415,7 +415,8 @@ function M.step(self, ctx, state, world)
     end
     -- 机关等待时要持续看队长检查结果；窗口与交证也不能被非必要的施法打断。
     local pq = state.kpq and ctx.state.kpq
-    local fighting = not state.lpq and (not state.kpq or pq and (pq.phase == "collect" or pq.phase == "assist" or pq.phase == "final_sweep"))
+    local fighting = state.lpq and ctx.state.lpq and ctx.state.lpq.fighting or not state.lpq
+        and (not state.kpq or pq and (pq.phase == "collect" or pq.phase == "assist" or pq.phase == "final_sweep"))
     if fighting and (buffs or buff_items) and not action and (self.exclusive or now >= self.next_scan) then
         self.next_scan = now + 0.5
         if

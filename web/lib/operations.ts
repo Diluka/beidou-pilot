@@ -56,7 +56,7 @@ export async function readOperation(role: WorkbenchRole, view: "status" | "snaps
       if (code === 0 && response.success) {
         const reason = bot.reason && /^[a-z0-9_]+$/.test(bot.reason) ? bot.reason : null;
         return { status: { ...response.data.data, bot: { ready: bot.ready, reason,
-          canReceive: bot.canReceive ?? bot.ready === true, receiver: bot.receiver }, quick, targets } };
+          canReceive: bot.canReceive ?? bot.ready === true, receiver: bot.receiver, ...(bot.lpq && { lpq: bot.lpq }) }, quick, targets } };
       }
     }
   } catch {
@@ -132,7 +132,7 @@ export async function submitOperation(role: WorkbenchRole, body: unknown, source
     throw new OperationError("job_conflict", "核对现场时工作台已收到其他操作，请刷新后再试。", 409);
   }
   const needsMap = request.action === "move" ? request.kind !== "map" : request.action === "bot"
-    ? request.kind === "kpq" : request.action !== "supply";
+    ? request.kind === "kpq" || request.kind === "lpq" : request.action !== "supply";
   if (!status?.quick || status.bot.reason === "stale_bridge_state" || (needsMap && status.quick.mapUnavailable)) {
     throw new OperationError("not_in_game", "无法确认当前角色已入图，请刷新现场。", 409);
   }
