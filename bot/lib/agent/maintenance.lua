@@ -183,6 +183,8 @@ function M.allowed(self)
             return config.enabled(root, "restock") and manuals.allowed(root, op.kind)
         end
         if job.shop_permission and not config.enabled(root, job.shop_permission) then return false end
+        if (job.shop_permission == "equip" or job.shop_permission == "buy_equipment") and job.target
+            and (not self.stock or self.stock.map_id ~= job.target) and not config.enabled(root, "travel") then return false end
         if op and op.kind == "shop_buy_equipment" and not commerce.purchase_allowed(root, self.stock.job, op.item_id) then
             return false
         end
@@ -765,6 +767,13 @@ local function supply_step(self, context)
     local ammo = p.roles.ammo
     if ammo and ammo.family and not job.family then
         job.needs_groups, job.family, job.new_groups = true, ammo.family, ammo.missing_groups
+        -- 先补药再换枪时，已去过的药店可能也是唯一弹药店。只在首次出现子弹需求时重选一次。
+        if ammo.family == 233 and not ammo.safe then
+            for _, shop in ipairs(self.catalog.sold[2330000] or {}) do
+                local key = shop.map_id .. ":" .. shop.npc_id
+                if job.visited[key] == "visited" then job.visited[key] = nil end
+            end
+        end
     end
     if job.needs_groups then
         if not ammo or job.family ~= ammo.family then return finish(self, context, "weapon_changed") end
@@ -1299,7 +1308,7 @@ function M.step(self, context, status, busy, request, scheduler)
             self.suppress, self.last_shortage = nil, self.shortage
         elseif not self.trade_error and M.can_supply(self) and not busy and not game.world.dead
             and game.character.hp ~= 0 and (clean_first or needs_supply
-                and ((self.stock.mesos or 0) > 0 or self.stock.pressure
+                and ((self.stock.mesos or 0) > 0 or self.stock.pressure or self.stock.weapon_in_bag
                     or config.enabled(self.root, "restock") and supply_manuals(self, context)))
             and not (game.dialog and game.dialog.dialog_open) and not (game.shop and game.shop.open) then
             return {kind = "start_supply"}

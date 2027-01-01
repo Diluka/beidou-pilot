@@ -146,7 +146,8 @@ function M.plan(self, game, p, job)
     if #consume > 0 then p.consume_cleanup = table.concat(consume, ",") end
     if not evaluation then return end
     -- 登录、转职交接和日常巡检都以实装为准，不依赖正在狩猎或药品预警。
-    local id = evaluation.starter_weapon
+    local id, profile = evaluation.starter_weapon, game.character.attack_profile
+    local kind = profile and profile.weapon_id == p.weapon_id and p.weapon_id and p.weapon_id // 10000
     if evaluation.weapon_in_bag then
         report.loadout = "weapon_in_bag"
         if equip and report.equipment == "waiting_safe" and config.enabled(self.root, "travel") then
@@ -154,9 +155,9 @@ function M.plan(self, game, p, job)
         end
     elseif id then
         report.loadout = "weapon_missing"
-    elseif p.weapon_id and p.weapon_id // 10000 == 149 then
+    elseif kind == 149 then
         report.loadout = p.roles.ammo and p.roles.ammo.safe and "ready" or "check_ammo"
-    elseif p.weapon_id and p.weapon_id // 10000 == 133 then
+    elseif kind == 133 then
         report.loadout = "ready"
     end
     if not buy_equipment or policy.equipment_max_cost <= 0 or not free[1] or free[1] < 1
@@ -170,7 +171,7 @@ function M.plan(self, game, p, job)
     if not cleanup.ordinary(item) or not equipment.purchase(evaluation, {item}) then return end
     for _, shop in ipairs(self.catalog.shops) do
         for _, offer in ipairs(shop.equipment or {}) do
-            if offer == id then
+            if offer == id and (shop.map_id == p.map_id or config.enabled(self.root, "travel")) then
                 p.weapon_shop, p.can_buy_equipment = shop, true
                 report.loadout = "buy_weapon"
                 return

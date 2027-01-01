@@ -356,12 +356,10 @@ local function rechargeable(p, catalog, c, family)
     local charges, smallest = {}, nil
     for slot, item in pairs(p.slots) do
         local id, quantity = item.item_id, item.quantity
-        if id // 10000 == family and (family ~= 233 or id // 1000 == 2330) then
-            -- 冷启动按持有组数；实测按达到使用等级的发数与可充值容量。
-            ammo.groups = ammo.groups + 1
-        end
         local info = catalog.by_id[id]
         if id // 10000 == family and usable(c.level, id) and (not info or (info.req_level or 0) <= c.level) then
+            -- 冷启动也只能用当前等级能打出的弹药组抵扣缺口。
+            ammo.groups = ammo.groups + 1
             local max = capacity(c, info)
             if not max or not quantity or quantity > max then
                 gap(p, "ammo", "group_unavailable")

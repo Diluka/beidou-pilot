@@ -110,13 +110,13 @@ local function resume(c, request, result)
     c:start({ agent_maintenance = true, agent_resume = request, handoff_from = c.id })
 end
 
-local function open(c, npc, price)
+local function open(c, npc, price, medicine)
     local request = operation(c, "shop_open", npc)
     local ref = "0x500:0xaa:0x0"
     local rows = {
         {
             index = 0,
-            item_id = npc == morgan and 1492000 or 2330000,
+            item_id = medicine or (npc == morgan and 1492000 or 2330000),
             unit_price = price,
             raw_price = price,
             bundle_quantity = 1,
@@ -162,15 +162,50 @@ do
     assert(c:read("agent-routes.request") == header and not c:read("agent-trade.receipt.lua"))
 end
 
-for _, owned in ipairs({ true, false }) do
+-- 购装授权不包括跨图；包里有可穿的枪时，没钱也能走免费门户去安全店图。
+for _, owned in ipairs({ false, true }) do
+    local c = fixture()
+    c.world.map_id = 103000000
+    c.terrain.monster_spawns = { { x = 20, y = 100 } }
+    if owned then
+        c:manage("equip", "travel")
+        c:write("management.state", c:read("management.state") .. "target_job=522\n")
+        c.character.mesos, c.inventory.items[3] = 0, weapon(1, true)
+    end
+    c:start(true)
+    c:advance(2300)
+    assert(not c:read("agent-operation.request"))
+    assert((c:read("agent-routes.request") ~= nil) == owned, c:read("state.json"))
+end
+
+for _, mode in ipairs({ "owned", "missing", "medicine" }) do
     local c = fixture()
     c:allow("equip")
     local gun = weapon(1, true)
-    if owned then c.inventory.items[3] = gun end
+    if mode == "owned" then c.inventory.items[3] = gun end
+    if mode == "medicine" then
+        c:allow("shop_trade")
+        c.inventory.items[1].quantity = 10
+        c.character.mesos = 134800
+    end
     c:start({ agent_maintenance = true, agent_login = true })
     local header
-    if not owned then
+    if mode == "medicine" then
         header = route(c)
+        open(c, curry, 320, 2000002)
+        local stock = c.inventory.items[1]
+        for i = 1, 4 do
+            local buy = c:expect("shop_trade", i)
+            assert(buy.item_id == 2000002 and buy.count > 0 and stock.quantity + buy.count <= 400, buy.count)
+            c:feedback(buy, { dispatched = true, shop_quote = 320, session_id = c.id })
+            stock.quantity, c.character.mesos = stock.quantity + buy.count, c.character.mesos - buy.count * 320
+            if stock.quantity == 400 then break end
+        end
+        assert(c.character.mesos == 10000)
+        close(c, curry)
+    end
+    if mode ~= "owned" then
+        header = route(c, header)
         local shop = open(c, morgan, 3000)
         local request = operation(c, "shop_buy_equipment", morgan)
         assert(request.operation.current_fingerprint == ("a"):rep(32) and request.operation.unit_price == 3000)

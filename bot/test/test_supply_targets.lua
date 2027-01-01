@@ -246,9 +246,10 @@ end
 
 do
     local plan, add, c = fixture(1492000)
-    c.job, c.level = 520, 70
+    c.job, c.level = 500, 10
     add(red, 400)
     add(blue, 400)
+    for _ = 1, 8 do add(2330001, 500) end -- 30 级才可用，不能让一转枪手无弹可打。
     for _ = 1, 8 do add(2331000, 500) end
     local p = plan()
     assert(p.low and p.roles.ammo.have == 0 and p.roles.ammo.missing_groups == 8)
