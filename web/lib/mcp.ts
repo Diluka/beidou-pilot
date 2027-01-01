@@ -23,7 +23,7 @@ async function respond(run: () => object | Promise<object>): Promise<CallToolRes
 }
 
 export async function handleMcp(request: Request): Promise<Response> {
-  const server = new McpServer({ name: "beidou-workbenches", version: "2.0.0" });
+  const server = new McpServer({ name: "beidou-workbenches", version: "2.1.0" });
   workbenchTools((name, { description, inputSchema, readOnly, execute }) => {
     const annotations = readOnly ? { readOnlyHint: true, openWorldHint: false } :
       { readOnlyHint: false, destructiveHint: true, idempotentHint: false };

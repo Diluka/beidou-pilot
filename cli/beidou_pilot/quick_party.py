@@ -7,7 +7,7 @@ from typing import Literal
 
 from .backend import Backend, ClientError, JsonObject
 from .bot_management import bot_root, require_management
-from .bridge import BridgeCharacter, BridgeParty
+from .bridge import BridgeCharacter, BridgeParty, BridgeSnapshot
 from .quick_mailbox import quick_observe
 
 
@@ -18,10 +18,10 @@ def _valid_id(value: object) -> bool:
     return type(value) is int and 0 < value <= 2_147_483_647
 
 
-def _party(character: BridgeCharacter) -> BridgeParty:
+def party_roster(character: BridgeCharacter) -> BridgeParty | None:
     party = character.get("party")
     if not isinstance(party, dict):
-        raise ClientError("unsupported_capability", "当前原生桥不支持队伍管理，请更新客户端。")
+        return None
     generation = party.get("generation")
     members = party.get("member_ids")
     if type(generation) is not int or generation <= 0:
@@ -45,12 +45,39 @@ def _party(character: BridgeCharacter) -> BridgeParty:
     return {"status": "unknown", "generation": generation}
 
 
-def _person(cid: int, name: str | None, level: int | None) -> JsonObject:
+def _party(character: BridgeCharacter) -> BridgeParty:
+    party = party_roster(character)
+    if party is None:
+        raise ClientError("unsupported_capability", "当前原生桥不支持队伍管理，请更新客户端。")
+    return party
+
+
+def player_details(name: str | None, level: int | None) -> JsonObject:
     return {
-        "id": cid,
         "name": name if isinstance(name, str) and name.strip() else None,
-        "level": level if type(level) is int and 0 < level <= 2_147_483_647 else None,
+        "level": level if _valid_id(level) else None,
     }
+
+
+def visible_players(state: BridgeSnapshot, character_id: int) -> tuple[dict[int, JsonObject], bool]:
+    players = state.get("players")
+    if not isinstance(players, list):
+        return {}, False
+    complete = state.get("players_complete") is True
+    visible: dict[int, JsonObject] = {}
+    for player in players:
+        if not isinstance(player, dict):
+            complete = False
+            continue
+        cid = player.get("character_id")
+        if cid is None or not _valid_id(cid) or cid == character_id:
+            continue
+        if cid in visible:
+            # 同一 ID 出现多次无法唯一定位，保留成员 ID 但不作为邀请对象。
+            visible[cid] = player_details(None, None)
+        else:
+            visible[cid] = player_details(player.get("name"), player.get("level"))
+    return visible, complete
 
 
 def quick_party(
@@ -82,27 +109,10 @@ def quick_party(
         if scene_generation != state["scene_generation"] or party_generation != party["generation"]:
             raise ClientError("party_changed", "场景或队伍已变化，请重新选择。")
     if action in ("list", "invite"):
-        players = state.get("players")
-        complete = state.get("players_complete") is True
-        if not isinstance(players, list):
-            complete = False
-            players = []
-        visible: dict[int, JsonObject] = {}
-        for player in players:
-            if not isinstance(player, dict):
-                complete = False
-                continue
-            cid = player.get("character_id")
-            if cid is None or not _valid_id(cid) or cid == character_id:
-                continue
-            if cid in visible:
-                # 同一 ID 出现多次无法唯一定位，保留成员 ID 但不作为邀请对象。
-                visible[cid] = _person(cid, None, None)
-            else:
-                visible[cid] = _person(cid, player.get("name"), player.get("level"))
-        candidates = {cid: person for cid, person in visible.items() if cid not in members and person["name"]}
+        visible, complete = visible_players(state, character_id)
+        candidates = {cid: {"id": cid, **p} for cid, p in visible.items() if cid not in members and p["name"]}
         if action == "list":
-            visible[character_id] = _person(character_id, character.get("name"), character.get("level"))
+            visible[character_id] = player_details(character.get("name"), character.get("level"))
             return {
                 "instance_id": instance_id,
                 "character_id": character_id,
@@ -112,7 +122,7 @@ def quick_party(
                 "role": role,
                 "party_id": party.get("id"),
                 "leader_id": party.get("leader_id"),
-                "members": [visible.get(cid, _person(cid, None, None)) for cid in members],
+                "members": [{"id": cid, **visible.get(cid, player_details(None, None))} for cid in members],
                 "players": list(candidates.values()) if role != "unknown" else [],
                 "players_complete": complete,
             }

@@ -1,12 +1,31 @@
 """导演与工作台共用的角色读数：按需采样，不返回原生操作引用和诊断信息。"""
 
 from .backend import Backend
+from .bot_management import bot_root
+from .bot_package import agent_executor_kind
+from .bridge import BridgeSnapshot, script_by_id
 from .catalog import Catalog
+from .client_views import manager_heartbeat
 from .errors import ClientError, JsonObject, JsonValue
 from .observations import NativeObserver
-from .quick_mailbox import quick_observe
+from .quest_supervisor import QuestSupervisor, SupervisorError
+from .quick_mailbox import command_receiver, quick_observe
+from .scene_facts import monster_target, scene_facts
 
 
+FACT_SECTIONS = (
+    "location",
+    "appearance",
+    "stats",
+    "skills",
+    "equipment",
+    "inventory",
+    "party",
+    "quests",
+    "players",
+    "monsters",
+    "activity",
+)
 _BASE = ("strength", "dexterity", "intelligence", "luck", "max_hp", "max_mp")
 _STATS = (*_BASE, "level", "job", "hp", "mp", "ability_points", "skill_points", "experience")
 _RESOURCE = ("mpCon", "hpCon", "damage", "mad", "attackCount", "mobCount", "bulletCount", "bulletConsume", "range", "x")
@@ -153,6 +172,61 @@ def _possessions(backend: Backend, report: JsonObject, sections: set[str]) -> Js
     return result
 
 
+def _activity(backend: Backend, state: BridgeSnapshot, character_id: int) -> JsonObject | None:
+    # 已结束的主控可能仍有收件权，但不能用它的最后一拍推断当前在做什么。
+    receiver = command_receiver(state, character_id)
+    if not receiver or receiver["status"] != "running":
+        return None
+    try:
+        heartbeat = manager_heartbeat(bot_root(backend.root), receiver["id"])
+    except (ClientError, OSError, ValueError):
+        return None  # 心跳不可用不影响独立的角色和场景观察。
+    coordination = heartbeat.get("coordination")
+    activity = heartbeat.get("activity")
+    if (
+        not isinstance(coordination, dict)
+        or coordination.get("character_id") != character_id
+        or heartbeat.get("map_id") != state["map_id"]
+        or heartbeat.get("scene_generation") != state["scene_generation"]
+        or not isinstance(activity, dict)
+    ):
+        return None
+    kind, phase = activity.get("kind"), activity.get("phase")
+    if kind not in ("idle", "move", "follow", "hunt", "combat", "maintenance", "kpq", "dead", "busy") or phase not in (
+        "idle",
+        "starting",
+        "active",
+        "travel",
+        "fight",
+        "wait",
+        "paused",
+        "blocked",
+    ):
+        return None
+    dead = state.get("dead")
+    if dead is not None and dead != (kind == "dead"):
+        return None
+    result: JsonObject = {"kind": kind, "phase": phase}
+    if phase == "fight":
+        # 主控心跳按秒更新，上一拍接战的执行体可能已退出或被替换。
+        session = activity.get("combat_session_id")
+        executor = script_by_id(state, session) if isinstance(session, str) else None
+        target = activity.get("target_id")
+        if (
+            kind not in ("move", "hunt", "combat")
+            or not executor
+            or executor["status"] != "running"
+            or agent_executor_kind(executor) != "combat"
+            or type(target) is not int
+            or target <= 0
+        ):
+            return None
+        monster = monster_target(backend, state, target)
+        if monster:
+            result["target"] = monster
+    return result
+
+
 def inspect_chat(backend: Backend, sections: set[str]) -> JsonObject:
     before, player = quick_observe(backend)
     if not player.get("name"):
@@ -165,7 +239,8 @@ def inspect_chat(backend: Backend, sections: set[str]) -> JsonObject:
     for domain, needed in (
         ("stage", {"location"}),
         ("character", {"stats", "skills"}),
-        ("inventory", {"appearance", "inventory", "equipment"}),
+        ("inventory", {"appearance", "inventory", "equipment", "quests"}),
+        ("quests", {"quests"}),
     ):
         if sections.isdisjoint(needed):
             continue
@@ -177,6 +252,9 @@ def inspect_chat(backend: Backend, sections: set[str]) -> JsonObject:
     after, current = quick_observe(backend, original=before)
     if (
         current.get("name") != player["name"]
+        or type(after["map_id"]) is not int
+        or after["map_id"] < 0
+        or after["scene_generation"] <= 0
         or after["scene_generation"] != before["scene_generation"]
         or after["map_id"] != before["map_id"]
         or any(
@@ -186,6 +264,14 @@ def inspect_chat(backend: Backend, sections: set[str]) -> JsonObject:
         or ("character" in reports and reports["character"].get("character_id") != player["id"])
     ):
         raise ClientError("chat_character_changed", "查询期间角色或场景已变化。")
+    if not sections.isdisjoint(("party", "players", "monsters", "activity")):
+        # 仅用于 Web 把本批场景绑定到收件心跳；不进入模型或 MCP 的事实字段。
+        result.update(map_id=after["map_id"], scene_generation=after["scene_generation"])
+        if "activity" in sections:
+            result["activity"] = _activity(backend, after, current["id"])
+        if "party" in sections and isinstance(party := current.get("party"), dict):
+            result.update(party_id=party.get("id"), party_generation=party.get("generation"))
+        result.update(scene_facts(backend, after, current, sections))
     if "stage" in reports:
         stage = reports["stage"]
         actor = stage.get("character")
@@ -195,9 +281,6 @@ def inspect_chat(backend: Backend, sections: set[str]) -> JsonObject:
             or not isinstance(actor, dict)
             or actor.get("id") != player["id"]
             or actor.get("name") != player["name"]
-            or type(map_id) is not int
-            or map_id < 0
-            or after["scene_generation"] <= 0
         ):
             raise ClientError("chat_character_changed", "无法确认当前角色和地图。")
         try:
@@ -212,6 +295,15 @@ def inspect_chat(backend: Backend, sections: set[str]) -> JsonObject:
         result["stats"] = stats
     if "skills" in sections:
         result["skills"] = _skills(character)
-    if "inventory" in reports:
+    if "inventory" in reports and not sections.isdisjoint(("inventory", "appearance", "equipment")):
         result.update(_possessions(backend, reports["inventory"], sections))
+    if "quests" in reports:
+        try:
+            result["quests"] = QuestSupervisor(backend.root, read_only=True).list_from_snapshot(
+                reports["quests"],
+                reports.get("inventory"),
+                current,
+            )
+        except (ClientError, SupervisorError):
+            result["quests"] = None  # 任务资料缺失或记录损坏，不把错误原文交给模型。
     return result

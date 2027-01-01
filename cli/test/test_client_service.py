@@ -40,7 +40,7 @@ class ClientServiceTest(unittest.TestCase):
             (self.queue / name).mkdir(parents=True)
         self.manager = "a" * 32
         package = r"Z:\opt\beidou-pilot\bot"
-        _, workers = bot_session_scripts(package)
+        self.workers, workers = bot_session_scripts(package)
         self.files.state["scripts"] = [bot_controller_script(self.manager, package), *workers]
         self.files.publish()
         self.endpoint = str(root / "client.sock")
@@ -106,6 +106,110 @@ class ClientServiceTest(unittest.TestCase):
                 )
         self.files.state["scene_generation"] += 1  # 新场景的阶段应答，桥快照仍为先前场景。
         self.assertEqual(json.loads(self.request(request).readline())["error"]["code"], "chat_character_changed")
+        self.assertFalse(list(self.queue.glob("*.cmd")))
+
+    def test_activity_needs_a_live_manager_and_current_scene_not_a_saved_target(self):
+        mob = {"object_id": 891, "template_id": 100100, "name": "蜗牛", "active": True}
+        self.files.state.update(monsters=[mob], monsters_complete=True, players=[], players_complete=True)
+        self.files.publish()
+        heartbeat = {
+            "mode": "agent",
+            "ts_ms": time.time_ns() // 1_000_000,
+            "session_id": self.manager,
+            "map_id": 100,
+            "scene_generation": 1,
+            "coordination": {"character_id": 4},
+            "activity": {
+                "kind": "hunt",
+                "phase": "fight",
+                "target_id": 891,
+                "request_id": "private",
+                "combat_session_id": self.workers["combat"],
+            },
+        }
+
+        def activity(**changes):
+            (self.queue.parent / "state.json").write_text(json.dumps(heartbeat | changes))
+            response = json.loads(self.request({"action": "facts", "sections": ["activity", "players"]}).readline())
+            self.assertEqual(response["data"]["players"], {"complete": True, "items": []})
+            self.assertNotIn(self.manager, str(response))
+            self.assertNotIn(self.workers["combat"], str(response))
+            self.assertNotIn("private", str(response))
+            return response["data"]["activity"]
+
+        fight = {"kind": "hunt", "phase": "fight"}
+        self.assertEqual(activity(), {**fight, "target": {"id": 100100, "name": "蜗牛"}})
+        self.assertEqual(
+            activity(activity={"kind": "move", "phase": "travel", "target_id": 891}),
+            {"kind": "move", "phase": "travel"},
+        )
+        for change in (
+            {"ts_ms": 0},
+            {"session_id": "old"},
+            {"mode": "other"},
+            {"coordination": {"character_id": 9}},
+            {"map_id": 101},
+            {"scene_generation": 2},
+            {"activity": None},
+            {"activity": {"kind": "hunt", "phase": "stopped"}},
+            {"activity": {**heartbeat["activity"], "combat_session_id": self.workers["movement"]}},
+        ):
+            with self.subTest(change=change):
+                self.assertIsNone(activity(**change))
+        self.files.state["dead"] = True
+        self.files.publish()
+        self.assertIsNone(activity())
+        self.files.state["dead"] = False
+        combat = self.files.state["scripts"][-1]
+        with patch.dict(combat, status="failed", control_released=True):
+            self.files.publish()
+            self.assertIsNone(activity())
+        mob["active"] = False
+        self.files.publish()
+        self.assertEqual(activity(), fight)
+        self.files.state["scripts"] = []
+        self.files.publish()
+        self.assertIsNone(activity())
+        self.assertFalse(list(self.queue.glob("*.cmd")))
+
+    def test_game_queries_share_current_inventory_and_never_ask_for_an_action(self):
+        self.files.state["character"]["party"] = {"status": "none", "generation": 1}
+        self.files.state.update(monsters=[], monsters_complete=False, players=[], players_complete=True)
+        self.files.publish()
+        queries = []
+        reports = {
+            "inventory": {
+                "checksums_valid": True,
+                "unavailable": [],
+                "items": [],
+                "equipped": [],
+                "capacities": {str(i): 24 for i in range(1, 6)},
+            },
+            "quests": {"quests": [{"quest_id": 2132, "state": "started", "progress": "private"}], "unavailable": []},
+        }
+
+        def observe(domain, timeout):
+            queries.append(domain)
+            return {**self.files.state, "data": reports[domain].copy()}, time.monotonic()
+
+        self.enterContext(patch("beidou_pilot.observations.NativeObserver._read", side_effect=observe))
+        catalog = self.enterContext(patch("beidou_pilot.quest_supervisor.QuestCatalog")).return_value
+        catalog.is_internal_counter.return_value = False
+        catalog.get.return_value.name = "训练"
+        request = {"action": "facts", "sections": ["party", "quests", "inventory", "players", "monsters", "activity"]}
+        data = json.loads(self.request(request).readline())["data"]
+        self.assertCountEqual(queries, ["inventory", "quests"])
+        self.assertEqual(data["party"], {"role": "none", "members": []})
+        self.assertEqual(data["quests"]["accepted"], [{"id": 2132, "name": "训练"}])
+        self.assertTrue(data["inventory"]["complete"])
+        self.assertEqual(data["monsters"], {"complete": False, "items": []})
+        self.assertIsNone(data["activity"])
+        self.assertNotIn("private", str(data))
+        reports["quests"]["quests"] = [{}]
+        data = json.loads(self.request(request).readline())["data"]
+        self.assertIsNone(data["quests"])
+        self.assertTrue(data["inventory"]["complete"])
+        self.assertFalse((self.queue.parent / "quest").exists())
         self.assertFalse(list(self.queue.glob("*.cmd")))
 
     def test_request_id_arrives_before_hunt_receipt_and_idle_is_not_blocked(self):

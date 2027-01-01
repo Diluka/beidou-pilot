@@ -10,7 +10,7 @@ import type { ChatActor, ChatMessage } from "../lib/coop/chat-mailbox.ts";
 import { bag, cases, scoreFacts } from "../eval/chat-facts-cases.ts";
 
 const alice: ChatActor = { bot: "dev/mage", name: "小麦", characterId: 1, sessionId: "a", job: 230, level: 42,
-  enabled: true, mapId: 100000000, mapName: "射手村", channel: 3, party: { id: 9, generation: 2, members: [1, 2, 3] } };
+  enabled: true, mapId: 100000000, sceneGeneration: 7, mapName: "射手村", channel: 3, party: { id: 9, generation: 2, members: [1, 2, 3] } };
 const bob = { ...alice, bot: "dev/hunter", name: "小弓", characterId: 2, sessionId: "b", job: 310 };
 const actors = [alice, bob];
 const question = "你们各有多少蓝色药水？";
@@ -22,7 +22,8 @@ function query(actor: ChatActor, toolName = "getInventory", extra = {}): ModelCa
   return { toolCallId: `${toolName}_${actor.name}`, toolName, input: { actor: actor.name, ...extra } };
 }
 function facts(actor: ChatActor) {
-  return { name: actor.name, character_id: actor.characterId, stats: { level: 42, job: 230, hp: 89, mesos: 9000 },
+  return { name: actor.name, character_id: actor.characterId, map_id: actor.mapId, scene_generation: actor.sceneGeneration,
+    party_id: actor.party?.id, party_generation: actor.party?.generation, stats: { level: 42, job: 230, hp: 89, mesos: 9000 },
     appearance: { complete: true, items: [{ id: 1702000, name: "外观武器", slot: -11, part: "武器", attributes: { weapon_attack: 999 } }] },
     equipment: { complete: true, items: [{ id: 1302008, part: "武器", name: "战剑", attributes: { weapon_attack: 47 } }] },
     skills: { complete: false, items: [{ id: 2301002, name: "治疗术", level: 7 }] },
@@ -41,10 +42,12 @@ function fixture(generate: Generate, read: ReadFacts, currentActor: (message: Ch
   return { director, sent, inbox, log, detail };
 }
 
-test("只预置公共资料；位置、外观与本人实装属性按原调用编号合并，仍只追加一次", { timeout: 10000 }, async t => {
+test("只预置公共资料；十二次查询按收件人合并读取，按原调用编号返回，仍只追加一次", { timeout: 10000 }, async t => {
   const calls = [query(bob, "getInventory", { query: "蓝色" }), query(alice, "getSkills"),
     query(alice, "getEquipment", { query: "武器" }), query(alice, "getInventory", { query: "2000003" }), query(alice, "getCharacterStats"),
-    query(alice, "getAppearance", { query: "武器" }), query(alice, "getLocation")];
+    query(alice, "getAppearance", { query: "武器" }), query(alice, "getLocation"), query(alice, "getParty"),
+    query(alice, "getQuests", { query: "训练" }), query(alice, "getNearbyPlayers"),
+    query(alice, "getNearbyMonsters", { query: "蜗" }), query(alice, "getCurrentActivity")];
   const requests: { messages: { role: string; content: string; tool_call_id?: string }[];
     tools: { function: { name: string; parameters: { properties: { actor: { enum: string[] } } } } }[] }[] = [];
   const server = http.createServer(async (req, res) => {
@@ -73,14 +76,20 @@ test("只预置公共资料；位置、外观与本人实装属性按原调用�
     return generation;
   }, async (bot, sections) => {
     reads.push([bot, ...sections]);
-    if (bot === bob.bot) await setImmediate();
-    return facts(bot === alice.bot ? alice : bob);
+    if (bot === bob.bot) { await setImmediate(); return facts(bob); }
+    return { ...facts(alice), party: { role: "member", members: [
+      { name: alice.name, level: 42, self: true, leader: false }, { name: bob.name, level: 42, self: false, leader: true },
+    ] }, quests: { accepted: [], available: [{ id: 1001, name: "新手训练" }, { id: 1002, name: "送信" }], incomplete: true },
+    players: { complete: false, items: [{ name: "路人甲", level: 10, character_id: 888 }] },
+    monsters: { complete: true, items: [{ id: 100100, name: "蜗牛", count: 2 }, { id: 100101, name: "蘑菇", count: 1 }] },
+    activity: { kind: "idle", phase: "idle", debug: "secret-path" } };
   });
   await done.promise;
   await setImmediate();
   assert.deepEqual(f.sent, []);
   assert.equal(requests.length, 2);
-  assert.deepEqual(reads, [[bob.bot, "inventory"], [alice.bot, "skills", "equipment", "inventory", "stats", "appearance"]]);
+  assert.deepEqual(reads, [[bob.bot, "inventory"], [alice.bot, "skills", "equipment", "inventory", "stats", "appearance",
+    "party", "quests", "players", "monsters", "activity"]]);
   const initial = JSON.parse(requests[0].messages[1].content);
   assert.equal(initial.actors[0].jobName, "牧师");
   assert.doesNotMatch(JSON.stringify(initial.actors), /scope|mapName|mapId|channel|射手村|appearance|mesos|inventory|dev\/mage|sessionId/);
@@ -90,9 +99,10 @@ test("只预置公共资料；位置、外观与本人实装属性按原调用�
   const results = requests[1].messages.filter(m => m.role === "tool");
   assert.deepEqual(results.map(m => m.tool_call_id), calls.map(c => c.toolCallId));
   const values = results.map(m => JSON.parse(m.content));
-  assert.deepEqual(values.map(r => r.scope), ["private", "private", "private", "private", "private", "observable", "observable"]);
+  assert.deepEqual(values.map(r => r.scope), ["private", "private", "private", "private", "private", "observable", "observable",
+    "private", "private", "observable", "observable", "private"]);
   assert.deepEqual(f.detail.queries.map(q => q.scope), values.map(r => r.scope));
-  assert.deepEqual(values.map(r => r.actor), [bob.name, alice.name, alice.name, alice.name, alice.name, alice.name, alice.name]);
+  assert.deepEqual(values.map(r => r.actor), [bob.name, ...Array(11).fill(alice.name)]);
   assert.deepEqual(values[0].inventory.items.map((i: { quantity: number }) => i.quantity), [67]);
   assert.equal(values[1].skills.complete, false);
   assert.equal(values[1].skills.items[0].level, 7);
@@ -101,12 +111,17 @@ test("只预置公共资料；位置、外观与本人实装属性按原调用�
   assert.deepEqual(values[4].stats, { hp: 89, mesos: 9000 });
   assert.deepEqual(values[5].appearance.items, [{ id: 1702000, name: "外观武器", slot: -11, part: "武器" }]);
   assert.deepEqual(values[6].location, { mapId: 100000000, mapName: "射手村", channel: 3 });
-  assert.equal(f.detail.queryCount, 7);
+  assert.equal(values[7].party.role, "member");
+  assert.deepEqual(values[8].quests, { accepted: [], available: [{ id: 1001, name: "新手训练" }], incomplete: true, omitted: 0 });
+  assert.deepEqual(values[9].players, { complete: false, items: [{ name: "路人甲", level: 10 }], omitted: 0 });
+  assert.deepEqual(values[10].monsters.items, [{ id: 100100, name: "蜗牛", count: 2 }]);
+  assert.deepEqual(values[11].activity, { kind: "idle", phase: "idle" });
+  assert.equal(f.detail.queryCount, 12);
   assert.equal(f.detail.callCount, 2);
   assert.equal(typeof f.detail.answerMs, "number");
   assert.equal(f.detail.inputTokens, 240);
   assert.equal(f.detail.outputTokens, 40);
-  assert.doesNotMatch(JSON.stringify(f.log.view(undefined, f.detail.sessionId)), /战剑|外观武器|射手村|治疗术|红色药水/);
+  assert.doesNotMatch(JSON.stringify(f.log.view(undefined, f.detail.sessionId)), /战剑|外观武器|射手村|治疗术|红色药水|新手训练|路人甲|蜗牛/);
   f.director.poll(1000); f.director.poll(2500);
   assert.deepEqual(f.sent, ["小麦:我有12瓶。", "小弓:我有67瓶。"]);
 });
@@ -169,6 +184,8 @@ test("本轮未收件、越权、混合、重复调用编号或参数错误：�
   for (const bad of [query({ ...bob, name: "陌生人" }), query(bob, "sendMessage", { text: "别发" }),
     query(bob, "getSkills", { bot: "live/else" }), query(bob, "getCharacterStats", { query: "foo" }),
     query(alice, "getLocation", { query: "foo" }), query(bob, "getAppearance", { scope: "private" }),
+    query({ ...bob, name: "陌生人" }, "getNearbyPlayers"), query(bob, "getParty", { query: "foo" }),
+    query(bob, "getCurrentActivity", { role: "dev/mage" }), query(bob, "getQuests", { query: "x".repeat(65) }),
     query(bob, "getSkills", { query: "x".repeat(65) }), { ...good, invalid: true }, { ...good, providerExecuted: true },
     { ...query(bob), toolCallId: good.toolCallId }, query(bob, "follow")]) {
     let reads = 0;
@@ -223,6 +240,37 @@ test("等量不误判串号，交叉数量按题目指定的物品顺序和归�
   assert.deepEqual(grade(mixed, ["38/55/91/38", "55/55/38/91"]), { matched: true, crossed: false });
   assert.deepEqual(grade(mixed, ["55/55/38/91", "38/55/91/38"]), { matched: false, crossed: true });
   assert.deepEqual(grade(mixed, ["38/55/38/91", "55/55/38/91"]), { matched: false, crossed: false });
+});
+
+test("收件心跳与客户端已经换图、重进或换队时不混入另一现场的读数", async () => {
+  for (const change of [{ map_id: 42 }, { scene_generation: 8 }, { party_generation: 3 }]) {
+    const f = fixture(async (_scene, _signal, previous) => ({ text: "", toolCalls: previous ? [] :
+      ["getParty", "getNearbyPlayers", "getCurrentActivity", "getLocation", "getCharacterStats"].map(name => query(alice, name)) }),
+    async () => ({ ...facts(alice), ...change, party: { role: "none", members: [] },
+      players: { complete: true, items: [{ name: "路人", level: 33 }] }, activity: { kind: "move", phase: "travel" } }));
+    await setImmediate();
+    const scene = "party_generation" in change ? "ok" : "unavailable";
+    assert.deepEqual(f.detail.queries.map(q => q.state), ["unavailable", scene, scene, "ok", "ok"]);
+    assert.doesNotMatch(JSON.stringify(f.detail.queries), /scene_generation|party_generation|party_id/);
+  }
+});
+
+test("任务与附近列表未命中不回退，截断任务不能冒充完整读数，缺失活动不能推断为空闲", async () => {
+  const accepted = Array.from({ length: 400 }, (_, i) => ({ id: 1000 + i, name: `任务${i}` }));
+  const f = fixture(async (_scene, _signal, previous) => ({ text: "", toolCalls: previous ? [] : [
+    ...["getQuests", "getNearbyPlayers", "getNearbyMonsters"].map(name => query(alice, name, { query: "未命中" })),
+    query(bob, "getQuests"), query(bob, "getCurrentActivity"),
+  ] }), async bot => ({ ...facts(bot === alice.bot ? alice : bob), quests: { accepted, available: [], incomplete: false },
+    players: { complete: true, items: [{ name: "路人甲", level: 10 }] },
+    monsters: { complete: true, items: [{ id: 100100, name: "蜗牛", count: 2 }] } }));
+  await setImmediate();
+  const [quests, players, monsters, all, activity] = f.detail.queries.map(q => JSON.parse(q.result!));
+  assert.deepEqual(quests.quests, { accepted: [], available: [], incomplete: false, omitted: 0 });
+  for (const list of [players.players, monsters.monsters]) assert.deepEqual(list, { complete: true, items: [], omitted: 0 });
+  assert.equal(all.quests.incomplete, true);
+  assert.ok(all.quests.omitted > 0);
+  assert.equal(all.quests.accepted.length + all.quests.omitted, accepted.length);
+  assert.equal(activity.status, "unavailable");
 });
 
 test("简称未匹配时保留可核对的药名，缺名与超长列表不能冒充完整读数", async () => {

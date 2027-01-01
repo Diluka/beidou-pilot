@@ -14,7 +14,7 @@
 
 已入图时，Agent 用 [pilot](../docs/CLI.md#pilot-操作与作业) 经 MCP 提交，例如 `pilot action submit dev/NAME --json '{"action":"move","kind":"map","target":"101000000"}'`。用 `pilot job get JOB_ID` 查询返回的 `job.id`，再核对实际地图和位置。浏览器动作接口返回 HTTP 202 也只说明已接单。仅对 `canCancel=true` 的移动、战斗和狩猎执行 `pilot job cancel JOB_ID`，分别查停止作业和原作业；客户端按本次运行和目标请求号核验，不回退到无条件停止。
 
-工作台 MCP 只读工具包括 `searchWorkbenches`、`getWorkbenchStatus`、`listWorkbenchJobs`、`getWorkbenchJob` 和下方六项现场查询；结构化写工具包括 `submitWorkbenchAction` 和 `cancelWorkbenchJob`。不接受 CLI 字符串、画面点击或任意 shell 透传。工具超时、结果未知或连接中断时，先查原作业和现场，不重发。
+工作台 MCP 只读工具包括 `searchWorkbenches`、`getWorkbenchStatus`、`listWorkbenchJobs`、`getWorkbenchJob` 和下方十一项现场查询；结构化写工具包括 `submitWorkbenchAction` 和 `cancelWorkbenchJob`。不接受 CLI 字符串、画面点击或任意 shell 透传。工具超时、结果未知或连接中断时，先查原作业和现场，不重发。
 
 **升级到工作台 MCP 2.0.0**：全部工具统一为 `lowerCamelCase`，不保留旧别名。同步更新 Web 和 `pilot`，直连 MCP 的调用方按[工具迁移表](lib/tools/README.md#共享范围与升级)更新名称并重新发现工具。
 
@@ -22,7 +22,9 @@
 
 ## 现场查询
 
-Agent 经 MCP 调用 `getLocation`、`getAppearance`、`getCharacterStats`、`getSkills`、`getEquipment`、`getInventory`，名称与[导演工具](#可选私聊与队聊应答)一致。用带分区的 `role` 代替导演的 `actor`。例如 `getInventory` 接受 `{"role":"dev/NAME","query":"蓝色药水"}`，等价命令是 `pilot client inventory dev/NAME --query 蓝色药水`。位置和属性不接受 `query`；其他四项可省略，最长 64 个字符。
+Agent 经 MCP 调用与[导演工具](#可选私聊与队聊应答)同名的十一项查询，用带分区的 `role` 代替导演的 `actor`。例如 `getInventory` 接受 `{"role":"dev/NAME","query":"蓝色药水"}`，等价命令是 `pilot client inventory dev/NAME --query 蓝色药水`。位置、属性、队伍和当前活动不接受 `query`；其他七项可选，最长 64 个字符。
+
+**MCP 2.1.0** 新增 `getParty`、`getQuests`、`getNearbyPlayers`、`getNearbyMonsters`、`getCurrentActivity`。更新 Web 后要为需要新查询的角色重建 GUI 镜像并启动新实例。旧客户端不能处理含新领域的批次。`getParty` 和 `getQuests` 只给出对话需要的内容；组队操作和未截断的普通任务列表仍用 `getWorkbenchStatus` 的 `party`、`quests` 视图。
 
 成功时用 `role`、`characterId`、`fact.actor` 核对归属，再看 `fact.status`、`fact.scope` 和对应的 `fact.inventory` 等字段。`getLocation` 在 MCP 需要支持 `facts.location` 的 GUI 镜像，读取地图编号、可确认的频道和地图名；导演直接使用本轮复核的心跳。客户端未就绪或无法核实读数时，MCP 返回 `observation_unavailable`，不会启动角色或回退到档案。详见 [pilot 现场查询](../docs/CLI.md#pilot-现场查询)。
 
@@ -188,7 +190,7 @@ BEIDOU_CHAT_REASONING=none
 - 服务和模型须支持工具调用。只有 `sendMessage` 发言，参数示例：`{"actor":"小白","text":"我在。"}`。模型同轮可为最多三名实际收件角色各调用一次。协调器先整轮校验工具名、参数、角色和台词格式，再依次投递。客户端仍会逐句检查队伍、协作暗号和游戏编码等条件，个别台词可能不发出。不调用发言工具就沉默，最终文本只供查看，不发到游戏中。
 - 用真人私聊「你好，你多少级了？」或在组队频道点名问候。私聊只由原收件角色答复；队聊可以沉默或由实际收到消息的角色依次作答。不监听公开聊天，不处理角色控制。固定指令、简短私聊问路和副本协作仍走原逻辑。停用时清空分区配置并重建 Web，或单独关闭该角色的聊天托管（也会停用固定聊天指令）。
 
-普通聊天一次推理即可。导演需要实际读数时，可在首步选择以下工具，`actor` 为该轮实际收件角色名。列表工具的 `query` 可省略，按名称片段或编号搜索，外观和实装也可按部位搜索；文字未匹配时给出本人的同类记录供核对。过长的列表截断并标明 `omitted`，`complete=false` 或 `unavailable` 不能当成没有。
+普通聊天一次推理即可。导演需要实际读数时，可在首步选择以下工具，`actor` 只能是该轮实际收件人。查到队友和其他玩家不会把他们加入收件名单。开启前确认允许将这些查询结果（包括其他玩家的可见姓名、等级）交给所选模型。支持 `query` 的列表可按名称片段或编号搜索，玩家只按姓名。技能、实装、外观和背包在文字未命中时可以返回 `fallback` 备选，任务和同图列表只返回匹配项。`omitted>0`、`complete=false`、`incomplete=true` 或 `unavailable` 不能当成没有。
 
 | 工具 | 参数示例 | 返回内容 |
 |---|---|---|
@@ -198,10 +200,15 @@ BEIDOU_CHAT_REASONING=none
 | `getSkills` | `{"actor":"小白","query":"治疗术"}` | 已学等级、可读的当前等级技能资源 |
 | `getEquipment` | `{"actor":"小白","query":"武器"}` | 已穿戴普通装备、实际属性、强化信息 |
 | `getInventory` | `{"actor":"小白","query":"蓝色药水"}` | 背包物品、各格数量、栏位和容量，完整时按同一角色与物品编号返回 `totals`，不含已穿戴装备 |
+| `getParty` | `{"actor":"小白"}` | 本人身份 `role` 和成员 `members`，`leader` 标出队长，`self` 标出本人。不能核对姓名的队员仍占一项；未知队伍不等于无队 |
+| `getQuests` | `{"actor":"小白","query":"修炼"}` | 普通任务 `accepted` 已接、`available` 静态候选。候选不保证现在能接，不能据此判断已完成。按名称或任务号筛选，截断时优先保留已接 |
+| `getNearbyPlayers` | `{"actor":"小白","query":"小明"}` | 当前地图上本端看到的其他玩家姓名和等级，包含同图队友，不是全服名单 |
+| `getNearbyMonsters` | `{"actor":"小白","query":"蜗牛"}` | 当前地图观察到的活怪，按模板计数，支持名称或模板号。不是刷新点或当前攻击目标 |
+| `getCurrentActivity` | `{"actor":"小白"}` | 本人主控当前活动 `kind` 与阶段 `phase`。只有交战反馈和同场活怪能对上时才给 `target`，不代表已命中或击杀。没有有效主控心跳时不可用 |
 
 首步不要混合查询和发言。每轮最多 12 个查询，同一人只运行一次只读观察，不同角色并行。全部结果回给同一导演，再统一生成回复，**多人查询也最多两次模型请求**。全轮共用 14 秒推理期限。外观查询需要支持 `appearance` 的客户端服务和提供 `cash_body` 的原生桥。缺少外观数据时不以实装替代。
 
-结果里的 `actor` 说明是谁的状态。位置和可见穿戴标为 `scope=observable`，队友可视情境观察到，不假定人人已经知道。其他四类工具标为 `scope=private`，本人可直接说，旁人只能引用本人在当前对话中说出的部分。外观看不出实装加成、强化次数或被时装盖住的装备。只有实际发出的内容进入对话，查询本身不写入聊天历史。
+结果里的 `actor` 说明是谁的状态。位置、可见穿戴、同图玩家和怪物标为 `scope=observable`，按角色视角观察，不假定人人已经知道。其他七类工具标为 `scope=private`，本人可直接说，旁人只能引用本人在当前对话中说出的部分。外观看不出实装加成、强化次数或被时装盖住的装备。只有实际发出的内容进入对话，查询本身不写入聊天历史。
 
 #### 本地评测队聊质量
 

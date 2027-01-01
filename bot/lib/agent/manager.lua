@@ -1605,7 +1605,7 @@ function M.step(context, state)
     mark("publish")
     publish_active_request(context, state)
     coordination.step(context, state, world, now, paused, handoff)
-    io_module.publish(context, world, now)
+    io_module.publish(context, world, now, paused or handoff)
     sample(context, state, world, paused or state.profession.refuge ~= nil, handoff and service .. "_handoff")
     if handoff then return handoff, service .. "_handoff" end
     if caring then return true end
