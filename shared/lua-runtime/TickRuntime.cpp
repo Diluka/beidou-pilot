@@ -8,9 +8,10 @@ extern "C" {
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <chrono>
+#include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <set>
@@ -421,13 +422,14 @@ bool ParseTickConfig(const std::string& source, TickConfig& config, std::string&
             }
             config.budgetMs = number;
         } else if (key == "@tick.budget_instructions") {
-            const auto endValue = value.data() + value.size();
-            const auto parsed = std::from_chars(value.data(), endValue, config.budgetInstructions);
-            if (parsed.ec != std::errc{} || parsed.ptr != endValue || value.front() == '0'
-                || config.budgetInstructions <= 0) {
+            char* stop = nullptr;
+            const auto count = std::strtoll(value.c_str(), &stop, 10);
+            if (value.empty() || value.front() < '1' || value.front() > '9' || stop != value.c_str() + value.size()
+                || count > INT_MAX) {
                 error = "@tick.budget_instructions must be a positive int32 without leading zeros";
                 return false;
             }
+            config.budgetInstructions = static_cast<int>(count);
         } else if (key == "@tick.overrun") {
             if (value != "abort" && value != "skip") {
                 error = "@tick.overrun must be abort or skip";
