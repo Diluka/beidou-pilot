@@ -16,6 +16,7 @@ local band = require("lib.hunt.band")
 local advice = require("lib.hunt.advice")
 local rotation = require("lib.hunt.rotation")
 local position = require("lib.hunt.position")
+local turret = require("lib.hunt.turret")
 local redistribute = require("lib.hunt.redistribute")
 local opportunity = require("lib.hunt.opportunity")
 local M = {}
@@ -80,6 +81,7 @@ local function issue(goal, env, phase, reason, field)
     if field then
         if phase == "travel" and field.eta then s.arrival = env.now + field.eta else s.arrival = nil end
         order.platform, order.count = field.platform, field.count
+        order.turret, order.weapon = field.turret, field.weapon
         order.selection_basis = field.selection_basis
         order.x, order.y, order.leave_rope = field.x, field.y, field.leave_rope
         if phase ~= "scout" then
@@ -580,7 +582,8 @@ local function pause(goal, env, reason)
     local s, order = goal.runtime, goal.runtime.order
     if reason ~= "movement_priority" then s.displaced, s.foot = nil, nil end
     if order and order.reason == "band_unreachable" then return end
-    if not s.band and order and order.phase ~= "paused" then
+    s.turret = nil
+    if not s.band and order and not order.turret and order.phase ~= "paused" then
         s.resume = {phase = order.phase, reason = order.reason, field = s.field}
     end
     if not order or order.phase ~= "paused" or order.reason ~= reason or not order.coord_entry and s.entry_at then
@@ -786,6 +789,18 @@ local function direct(goal, env)
         return
     end
     s.slow_empty = nil
+    -- 驻守仍然使用本轮任务对。硬分区、慢拍重扫及起跳收尾不交给炮位策略。
+    if not a and shot.effects[1].geometry.melee_guard and not shot.alternate then
+        local phase, reason, field = turret.step(s, env, world, shot, here, move, fight, preferences(s, env), SCAN_INTERVAL)
+        if phase == "keep" then return end
+        if phase then
+            s.resume, s.fallen = nil, nil
+            return issue(goal, env, phase, reason, field)
+        end
+    else
+        s.turret = nil
+    end
+    if s.order and s.order.turret then return nearby(goal, env, c, here) end
     decide(goal, env, world, shot, here, move, fight)
 end
 

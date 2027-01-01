@@ -1,9 +1,9 @@
--- 本人攻击环只在狩猎采样时读取。对象级结果留在本机；遥测只发送新出手的定长行。
+-- 采样和炮位评估各自维护读游标，共用本人出手的分类。对象级结果留在本机。
 local mailbox = require("lib.io")
 local M = {}
 local TOPIC, WINDOW, LIMIT = "agent.hunt.combat", 10000, 32
 
-local function attack(event, aim_id)
+function M.attack(event, aim_id)
     local targets = event.parsed and event.targets
     local record = {seq = event.seq, at_ms = event.at_ms, skill_id = event.skill_id or -1,
         x = event.x, y = event.y, aim_id = aim_id, by_target = {}}
@@ -99,7 +99,7 @@ function M.capture(ctx, run, point, aim)
             end
             previous = event.at_ms
             local aimed = stable and event.skill_id == aim.skill_id and aim.target_id or nil
-            local record, row = attack(event, aimed)
+            local record, row = M.attack(event, aimed)
             w.events[#w.events + 1], rows[#rows + 1] = record, row
         end
         w.from = math.max(w.from, at - WINDOW)

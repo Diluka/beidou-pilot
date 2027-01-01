@@ -1,0 +1,119 @@
+local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+
+local function mob(id, x, y, template)
+    return {
+        object_id = id,
+        template_id = template or 100100,
+        x = x,
+        y = y,
+        active = true,
+        can_fly = false,
+        attack_rect = { left = x - 10, right = x + 10, top = y - 48, bottom = y },
+    }
+end
+
+local function platform(i, l, r, y)
+    return { index = i, left = l, right = r, open_left = true, open_right = true, segments = { l, r, y, y } }
+end
+
+local function shooter(claw, x, y)
+    local c = Client.new()
+    c:manage("hunt") -- 不开统计，不需要队友、地图热力或站位配置。
+    local id, weapon, ammo = claw and 4001344 or 3001005, claw and 1472032 or 1452051, claw and 2070000 or 2060000
+    c.character.job, c.character.on_rope = claw and 410 or 300, false
+    c.character.x, c.character.y = x, y
+    c.character.movement = { max_speed = 125, max_jump_height = 77 }
+    c.character.attack_profile =
+        { family = claw and "swordOL" or "bow", weapon_id = weapon, action_set = claw and 7 or 3, move_action = 4 }
+    c.character.skills = {
+        [tostring(id)] = { level = 10, resource = { mpCon = 12, damage = 100, bulletCount = 2 } },
+        [claw and "4000001" or "3000002"] = { level = 8 },
+    }
+    c.inventory.equipped = { { slot = -11, item_id = weapon } }
+    c.inventory.items = { { slot = 1, item_id = ammo, quantity = 500 } }
+    c.world.facing, c.attack_terrain = "Right", true
+    local nav = c.terrain.navigation
+    nav.terrain_left, nav.terrain_right, nav.walls, nav.ropes = x - 900, x + 900, {}, {}
+    nav.platforms = { platform(1, x - 900, x + 900, y) }
+    for k in pairs(nav.candidates) do
+        nav.candidates[k] = {}
+    end
+    c.local_attacks = {
+        status = "ok",
+        character_id = c.character.id,
+        map_id = c.world.map_id,
+        scene_generation = 1,
+        first_seq = 1,
+        last_seq = 0,
+        events = {},
+        observed_at_ms = 1700000000000,
+    }
+    c:allow("skill", "move")
+    return c, id
+end
+
+local function begin(c, options)
+    c:start()
+    c:advance(500)
+    c:command("hunt", options)
+end
+
+local function fire(c, id, damage)
+    local ring = c.local_attacks
+    ring.last_seq = ring.last_seq + 1
+    ring.observed_at_ms = 1700000000000 + c.now
+    ring.events[ring.last_seq] = {
+        seq = ring.last_seq,
+        at_ms = ring.observed_at_ms,
+        parsed = true,
+        skill_id = id,
+        x = c.character.x,
+        y = c.character.y,
+        targets = { { object_id = 1, hits = { damage } } },
+    }
+end
+
+-- 离开默认窗口的邻层也可射。背后贴身一只怪不抢射击；原方向清空后转身，不追。
+for _, claw in ipairs({ false, true }) do
+    local x, y = claw and -610 or 835, claw and 320 or -54
+    local c, id = shooter(claw, x, y)
+    c.terrain.navigation.platforms = { platform(1, x - 900, x + 900, y + 60), platform(2, x - 90, x + 90, y) }
+    c.scene.monsters = { mob(1, x + 310, y + 60), mob(2, x - 22, y) }
+    begin(c)
+    assert(c:expect("skill").skill_id == id)
+    fire(c, id, 140)
+    c:advance(700)
+    assert(c:count("move") == 0 and c:read("events.jsonl"):find('"tactic":"turret"'))
+    c.scene.monsters = { mob(3, x - 310, y + 60) }
+    assert(c:expect("move").keys[1] == "left")
+    c.world.facing = "Left"
+    assert(c:expect("skill", 2).skill_id == id)
+    fire(c, id, 100)
+    c:advance(600)
+    c.scene.monsters = { mob(4, x - 700, y + 60) }
+    c:expect("release", 2)
+    c:advance(650)
+    assert(c:read("events.jsonl"):find('"reason":"waiting"') and #c.held == 0)
+    c.scene.monsters[2] = mob(5, x - 290, y + 60)
+    assert(c:expect("skill", 3, 300).skill_id == id)
+    c:command("stop")
+    c:advance(900)
+    assert(c:session("lib.combat.executor").control_released and #c.held == 0)
+end
+
+-- 空间可射不等于弹道通畅，无伤害时不能靠续按或旁人经验长期守点。
+for _, blocked in ipairs({ false, true }) do
+    local c, id = shooter(false, 230, 120)
+    c.scene.monsters = { mob(1, 400, 120) }
+    c.attack_terrain = not blocked
+    begin(c)
+    if not blocked then
+        c:expect("skill")
+        fire(c, id, 0)
+    end
+    c.character.experience = 9999
+    c:advance(4200)
+    if blocked then assert(c:count("skill") == 0) end
+    local events = c:read("events.jsonl")
+    assert(events:find('"reason":"no_hits"') and not events:find('"reason":"waiting"'), events)
+end

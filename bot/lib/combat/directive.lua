@@ -214,6 +214,31 @@ function M.interchangeable(shot, list, extra)
     end
 end
 
+-- 炮位不追对象。按本拍真实投射带和原版射线先查正面，再查背面；
+-- 相邻层按受击框选，不要求怪物脚点和射手落在同一窗口。
+function M.turret(order, world, shot, env, types)
+    local c, facing = world.character, env.facing()
+    if facing ~= "left" and facing ~= "right" then return nil, "facing_unknown" end
+    local skip, targets = {}, {}
+    for id in (order.skip_ids or ""):gmatch("%d+") do skip[tonumber(id)] = true end
+    for _, mob in ipairs(world.mobs) do
+        if mob.object_id and mob.object_id > 0 and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
+            and mob.x and mob.y and mob.attack_rect and not skip[mob.object_id] and (not types or types[mob.template_id]) then
+            targets[#targets + 1] = mob
+        end
+    end
+    table.sort(targets, function(a,b) return math.abs(a.x-c.x) < math.abs(b.x-c.x) end)
+    local reason = "turret_empty"
+    for _, side in ipairs({facing, facing == "left" and "right" or "left"}) do
+        for _, mob in ipairs(targets) do
+            local status, why = range.evaluate(shot, c, mob, side, env.attack_terrain(), world)
+            if status == "inside" then return mob, side end
+            if status ~= "outside" then reason = why end
+        end
+    end
+    return nil, reason
+end
+
 -- 同层顺手接射不扩大追击区。只补当前位置有攻击机会的主攻，不为窗口外目标另找站位。
 function M.continue_here(order, world, graph, shot, env, types, assignment, stats)
     local c = world.character

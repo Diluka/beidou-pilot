@@ -105,6 +105,7 @@ local function routes(graph, character, options)
     end
     return cache.points
 end
+M.routes = routes
 
 -- 本人实际移动能力和临时禁边可能不同，不能用第一处可达落点代表整个集合。
 function M.reachable(graph, character, options)

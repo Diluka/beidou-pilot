@@ -1,5 +1,6 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local position = require("lib.hunt.position")
+local range = require("lib.hunt_range")
 local nav = dofile("bot/test/fixtures/synthetic.lua").navigation
 nav.terrain_left, nav.terrain_right, nav.walls, nav.ropes = -700, 700, {}, {}
 nav.platforms =
@@ -107,5 +108,69 @@ world.mobs[2] = nil
 c.on_ground = false
 assert(not compare())
 c.on_ground = true
+-- 魔法也可能要求弹道；不能把所有缺射线的技能都当成投射机会。
+c.skills[2001004] = { level = 10 }
+shot = range.query(2001004, c)
+peer.offers = {}
+assert(select(2, range.evaluate(shot, c, world.mobs[1], "right", nil, world)) == "terrain_clearance_unknown")
+assert(select(2, compare()).stay == 0)
+
+for _, weapon in ipairs({
+    { job = 300, skill = 3001005, id = 1452051, family = "bow", action = 3, ammo = 2060000, side = 1 },
+    { job = 400, skill = 4001344, id = 1472061, family = "swordOL", action = 7, ammo = 2070015, side = -1 },
+}) do
+    c.job, c.level = weapon.job, 40
+    c.attack_profile = { weapon_id = weapon.id, family = weapon.family, action_set = weapon.action, move_action = 4 }
+    c.skills = { [weapon.skill] = { level = 10, resource = { mpCon = 14, bulletCount = 2 } } }
+    local inventory = {
+        status = "ok",
+        checksums_valid = true,
+        equipped = { { slot = -11, item_id = weapon.id } },
+    }
+    local side = weapon.side
+    world.mobs = { mob(1, side * 160) }
+    shot = range.query(weapon.skill, c, inventory)
+    assert(select(2, compare()).stay == 0, "缺弹药不能计作几何机会")
+    inventory.items = { { item_id = weapon.ammo, quantity = 50 } }
+    shot = range.query(weapon.skill, c, inventory)
+    local move, current = compare()
+    assert(not move and current.stay == 1 and current.attack == weapon.skill, "原地几何可射")
+    local direction = side == 1 and "right" or "left"
+    assert(range.evaluate(shot, c, world.mobs[1], direction, nil, world) == "unknown", "预测不授权出手")
+
+    world.mobs[2] = mob(2, side * 175)
+    assert(select(2, compare()).stay == 1, "允许同向替选，仍受单攻上限约束")
+    options.band = { x_min = -170, x_max = 170 }
+    assert(select(2, compare()).stay == 0, "不可替选区外对象")
+    options.band = { x_min = -200, x_max = 200 }
+    assert(select(2, compare()).stay == 1, "可替选区内对象")
+    options.types = { [10] = true }
+    world.mobs[2].template_id = 11
+    assert(select(2, compare()).stay == 0, "主攻后方的非目标不能替选")
+    world.mobs[2] = mob(2, side * 120)
+    world.mobs[2].template_id = 11
+    assert(select(2, compare()).stay == 1, "同区同层挡在主攻前的怪允许替选")
+    options.types = nil
+    options.band = nil
+    assert(not shot.free_aim and not shot.interchangeable and not shot.may_redirect)
+
+    world.mobs[2] = mob(2, side * 25)
+    assert(select(2, compare()).stay == 0, "近身挥击封锁同向远怪")
+    world.mobs[2].attack_rect = nil
+    assert(select(2, compare()).stay == 0, "缺少干扰对象受击框不能证明可射")
+    world.mobs = { mob(1, side * 50) }
+    assert(select(2, compare()).stay == 0, "投射近端有分歧或不在射程时不计机会")
+    world.mobs[2] = mob(2, side * 55)
+    local retreat = assert(compare())
+    assert(retreat.x * side < 0 and retreat.damage == 1, "搜索退开后的可射位置也允许同向替选")
+
+    world.mobs = { mob(1, side * 240) }
+    peer.offers = { offer }
+    offer.min_x, offer.max_x = side == 1 and 60 or -660, side == 1 and 660 or -60
+    local next_point, before = compare()
+    assert(before.stay == 0 and next_point.x == side * 80 and next_point.damage == 1)
+    assert(next_point.prediction.recheck and next_point.prediction.effects[1].targets[1].status == "unknown")
+    peer.offers = {}
+end
 peers = nil
 assert(not compare())
