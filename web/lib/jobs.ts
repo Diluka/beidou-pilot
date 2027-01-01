@@ -31,6 +31,7 @@ export interface JobSnapshot {
   huntRequestId?: string;
   supplyStatus?: SupplyStatus;
   gacha?: GachaResult;
+  gachaStop?: { pool: number; requested: number; drawn?: number; lastConfirmedTickets?: number };
   errorCode?: string;
   moveAccepted?: boolean;
   createdAt: string;
@@ -164,6 +165,15 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
         const reason = receipt.errorCode;
         job.errorCode = reason;
         job.status = receipt.noActiveManager ? "failed" : failureStatus(reason);
+        if ("request" in step && step.request.action === "gacha") {
+          const { count, pool } = step.request;
+          job.requestId ??= receipt.botRequestId;
+          job.gachaStop = { pool, requested: count,
+            drawn: receipt.drawn !== undefined && receipt.drawn <= count ? receipt.drawn : undefined,
+            lastConfirmedTickets: receipt.lastConfirmedTickets };
+          const summary = publicJob(job);
+          if (summary.errorCode === reason) job.resultMessage = summary.resultMessage;
+        }
         return;
       }
       job.requestId ??= receipt.botRequestId;

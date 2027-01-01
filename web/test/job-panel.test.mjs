@@ -54,6 +54,28 @@ test("共享作业按接口顺序呈现，按需读取输出，取消后重查�
   assert.equal(button(page.render(), "取消作业"), undefined);
 });
 
+test("阻断日志只列本角色的失败、未知及部分完成，并直接显示原因、时间和请求号", async t => {
+  const draw = { ...web, id: "draw", action: "gacha", status: "failed", finishedAt: "2027-01-01T04:35:49Z",
+    errorCode: "window_blocked", resultMessage: "请先关闭游戏窗口。", requestId: "c".repeat(32) };
+  let latest;
+  const page = panel({ role, endpoint, onBusy() {}, onGacha(row) { latest = row; }, async request() {
+    return { jobs: [{ ...draw, role: "live/alpha", id: "other" }, agent, draw, web,
+      { ...web, id: "partial", status: "partial" }, { ...web, id: "done", status: "succeeded" }] };
+  } });
+  page.render();
+  t.after(page.mount(0));
+  await setImmediate();
+  assert.equal(latest.id, draw.id);
+  nodes(page.render(), "button").find(node => text(node) === "阻断日志（3）").props.onClick();
+  const rows = nodes(page.render(), "article");
+  assert.equal(rows.length, 3);
+  assert.match(text(rows[0]), /请先关闭游戏窗口.*window_blocked.*cccc/);
+  assert.equal(nodes(rows[0], "time").at(-1).props.dateTime, draw.finishedAt);
+  assert.doesNotMatch(text(rows), /agent-id|other|done/);
+  button(page.render(), "全部作业").onClick();
+  assert.equal(nodes(page.render(), "article").length, 5);
+});
+
 test("控制台轮询发现 Agent 忙碌，切换角色后迟到的旧列表不能恢复忙碌或输出", async t => {
   const page = formFixture("dashboard");
   const workbenches = ["alpha", "beta"].map(name => ({ id: `dev/${name}`, environment: "dev", name, running: false }));

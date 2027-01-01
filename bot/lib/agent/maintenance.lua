@@ -349,7 +349,6 @@ function M.release(self, context, sessions)
         local reason = commerce.stage(self, context, action.operation)
         if reason then return finish(self, context, reason) end
     elseif kind == "gacha" then
-        if M.remote_active(self.root) then return finish(self, context, "remote_active") end
         local reason = gacha.stage(self, context)
         if reason then return finish(self, context, reason) end
     elseif kind == "expand" or kind == "redeem" then

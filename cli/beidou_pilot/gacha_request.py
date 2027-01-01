@@ -64,9 +64,11 @@ def submit_gacha(backend: Backend, count: int, pool: int, progress: Callable[[Js
             drawn, remaining, status = data.get("drawn"), data.get("remaining"), data.get("status")
             if type(drawn) is not int or not 0 <= drawn <= count or not isinstance(status, str):
                 break
-            details["drawn"] = drawn
             messages = {"completed": "抽奖完成", "insufficient_tickets": "百宝券不足", "inventory_full": "背包空间不足"}
             if status not in messages:
+                details["drawn"] = drawn
+                if type(remaining) is int and remaining >= 0:
+                    details["last_confirmed_tickets"] = remaining
                 raise ClientError(status, f"已确认 {drawn}/{count} 次，抽奖已停止（{status}）。请核对背包。", details)
             if type(remaining) is not int or remaining < 0 or (status == "completed") != (drawn == count):
                 break

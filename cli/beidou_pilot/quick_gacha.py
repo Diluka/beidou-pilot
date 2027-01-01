@@ -9,7 +9,7 @@ from .backend import Backend
 from .engines.inventory import InventoryItem
 from .engines.ui import UIWindow
 from .errors import ClientError, JsonObject
-from .quick_manuals import _check_remote, _toggle_bag
+from .quick_manuals import _toggle_bag
 from .quick_service import _closed, _run, _Service
 
 _TICKET = 5451000
@@ -100,7 +100,6 @@ def _available(service: _Service) -> None:
     actor = service.check()["character"]
     if not actor or actor["hp"] <= 0 or not actor["on_ground"]:
         raise ClientError("character_unavailable", "请在地面站稳后抽奖。")
-    _check_remote(service)
 
 
 def _open_ticket(service: _Service, bag: str, before: _Stock) -> None:
@@ -234,7 +233,6 @@ def draw(backend: Backend, pool: int, request_id: str) -> JsonObject:
                     raise ClientError("gacha_unconfirmed", "未同时确认扣一张券、唯一奖品到账和地点窗口关闭，不重抽。")
                 time.sleep(0.05)
         finally:
-            _check_remote(service)
             service.check()
             if menu and not service.sent and _menu(backend) == menu:
                 ui.click_control(backend, menu, 2000)

@@ -6,6 +6,7 @@ import { idleNotice, type IdleFeedback } from "@/lib/idle-feedback";
 import { preferredWorkbench, type WorkbenchEnvironment } from "@/lib/workbench-selection";
 import { currentGoal, isBotControl, parsedMoveTargets, quickActionAvailability, sameQuickRun, type MoveTargets, type QuickContext } from "@/lib/quick-actions";
 import type { JobSnapshot as Job } from "@/lib/jobs";
+import type { OperationJob } from "@/lib/operations";
 import JobPanel from "./job-panel";
 import CombatForm from "./combat-form";
 import CatalogPanel from "./catalog-panel";
@@ -174,6 +175,7 @@ export default function Dashboard() {
   const [commandLine, setCommandLine] = useState("snapshot");
   const [jobs, setJobs] = useState<Record<string, Job>>({});
   const [sharedJob, setSharedJob] = useState<Pick<Job, "role" | "action"> | null>(null);
+  const [sharedGacha, setSharedGacha] = useState<OperationJob | null>(null);
   const sharedBusyRole = sharedJob?.role;
   const [huntRuns, setHuntRuns] = useState<Record<string, QuickContext & { previousId?: string }>>({});
   const submittingRoles = useRef(new Set<string>());
@@ -228,6 +230,9 @@ export default function Dashboard() {
   const { busy } = availability;
   const drawing = (job?.action === "gacha" && (job.status === "queued" || job.status === "running")) ||
     (sharedBusyRole === selectedId && sharedJob?.action === "gacha");
+  const previousDraw = sharedGacha?.role === selectedId && sharedGacha.runId === quick?.runId ? sharedGacha : null;
+  const draw = job?.action === "gacha" && job.runId === quick?.runId && (!previousDraw || job.createdAt >= previousDraw.createdAt)
+    ? job : previousDraw;
 
   const refreshSession = useCallback(async () => {
     setSession(await jsonRequest<{ ok: true } & Session>("/api/session"));
@@ -387,6 +392,7 @@ export default function Dashboard() {
     setStatus(null);
     setJobs({});
     setSharedJob(null);
+    setSharedGacha(null);
     setHuntRuns({});
     setIdleFeedback({});
     setCheckVersion(true);
@@ -718,8 +724,11 @@ export default function Dashboard() {
                       </div>
                     )}
                     {quickTab === "gacha" && (
-                      <GachaForm disabled={!availability.gacha || !selectedStatus?.bot.ready} running={drawing}
-                        result={job?.action === "gacha" && job.runId === quick.runId ? job.resultMessage : undefined}
+                      <GachaForm running={drawing} result={draw}
+                        disabledReason={quick.mapUnavailable ? "等待角色入图后再抽奖。" :
+                          quick.hp === 0 ? "角色已死亡，请先复活。" : quick.hp === null ? "等待确认角色生命值。" :
+                          !selectedStatus?.bot.ready ? "抽奖需要主控就绪，请等待交接完成。" :
+                          pendingAction ? "正在提交指令。" : !availability.gacha ? "请等待当前工作台作业结束。" : undefined}
                         run={(count, pool) => void submitAction({ action: "gacha", count, pool })} />
                     )}
                     {quickTab === "revive" && (
@@ -759,7 +768,7 @@ export default function Dashboard() {
             </section>
 
             {selected && <JobPanel key={`jobs:${selectedId}`} role={selectedId} endpoint={endpoint}
-              request={jsonRequest} onBusy={setSharedJob} localId={job?.id} localStatus={job?.status} pending={!!pendingAction} />}
+              request={jsonRequest} onBusy={setSharedJob} onGacha={setSharedGacha} localId={job?.id} localStatus={job?.status} pending={!!pendingAction} />}
 
             <details key={selectedId} className="panel diagnostic-panel terminal-panel">
               <summary><strong>命令与作业输出</strong>

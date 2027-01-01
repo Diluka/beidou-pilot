@@ -60,6 +60,25 @@ test("跨进程只恢复安全摘要，未完成项为未知，不占用角色�
   assert.doesNotMatch(readFileSync(path.join(root, "jobs.sqlite"), "utf8"), /private|output/);
 });
 
+test("重启后可查看抽奖阻断原因和进度，不复制原始输出、奖品或错误正文", t => {
+  const { root, run } = fixture(t);
+  run(`
+    import { openHistory } from './lib/job-history.ts';
+    openHistory().save([{ id: 'blocked', role, action: 'gacha', source: 'web', status: 'failed',
+      gachaStop: { pool: 4, requested: 3, drawn: 1, lastConfirmedTickets: 50 },
+      errorCode: 'window_blocked', resultMessage: 'private-text', output: 'private-output',
+      createdAt: '2027-01-01T04:30:11Z', finishedAt: '2027-01-01T04:30:12Z' }]);
+  `);
+  run(`
+    const job = publicJob(listJobs(role)[0]);
+    assert.equal(job.errorCode, 'window_blocked');
+    assert.equal(job.finishedAt, '2027-01-01T04:30:12Z');
+    assert.match(job.resultMessage, /废弃都市.*已确认 1.3.*50 张.*窗口.*关闭/);
+    assert.doesNotMatch(JSON.stringify(job), /private/);
+  `);
+  assert.doesNotMatch(readFileSync(path.join(root, "jobs.sqlite"), "utf8"), /private/);
+});
+
 test("持久作业有界且按最近提交在前排列", t => {
   const { run } = fixture(t);
   run(`

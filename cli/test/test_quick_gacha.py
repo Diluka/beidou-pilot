@@ -234,10 +234,12 @@ class TestGacha(QuickServiceCase):
         self.assertEqual(gacha.draw(self.backend, 10, REQUEST)["reason"], "inventory_changed")
         self.backend.desktop.assert_not_called()
 
-    def test_remote_control_prevents_click(self):
+    def test_recent_remote_input_does_not_cancel_explicit_draw_or_bag_cleanup(self):
         (self.options.parent / "remote-input").write_text(str(int(gacha.time.time())))
-        self.assertEqual(gacha.draw(self.backend, 10, REQUEST)["reason"], "remote_input_active")
-        self.backend.desktop.assert_not_called()
+        result = gacha.draw(self.backend, 10, REQUEST)
+        self.assertEqual(result["status"], "drawn", result)
+        self.assertEqual(self.draws, [(583, 406)])
+        self.assertEqual(self.windows, [])
 
     def test_menu_requires_all_controls_not_only_target(self):
         self.menu["buttons"][1]["layout_x"] += 1

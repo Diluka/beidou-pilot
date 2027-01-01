@@ -109,6 +109,37 @@ class ClientActionsTests(unittest.TestCase):
             self.assertEqual(len(list(self.queue.glob("*.cmd"))), 1)
             (self.queue / "slot1.cmd").unlink()
 
+    def test_stopped_gacha_only_reports_confirmed_counts_without_retry(self):
+        def stop(_):
+            cmd = dict(line.split("=", 1) for line in (self.queue / "slot1.cmd").read_text().splitlines())
+            self.request_id = cmd["id"]
+            (self.queue / "move-results" / self.request_id).write_text(
+                json.dumps(
+                    {
+                        "request_id": self.request_id,
+                        "pool": 4,
+                        "requested": count,
+                        "drawn": 1,
+                        "remaining": 50,
+                        "status": status,
+                    }
+                )
+            )
+
+        for status, count, expected in (
+            ("gacha_unconfirmed", 3, {"drawn": 1, "last_confirmed_tickets": 50}),
+            ("completed", 1, {}),  # 缺少奖品明细，不能显示为已确认一次。
+        ):
+            with (
+                patch("beidou_pilot.gacha_request.time.sleep", side_effect=stop) as wait,
+                self.assertRaises(ClientError) as error,
+            ):
+                execute(self.backend, {"action": "gacha", "pool": 4, "count": count}, self.fail)
+            self.assertEqual(wait.call_count, 1)
+            self.assertEqual(error.exception.code, "gacha_unconfirmed")
+            self.assertEqual(error.exception.details, {"request_id": self.request_id, **expected})
+            (self.queue / "slot1.cmd").unlink()
+
     def test_bound_bot_commands_confirm_acceptance_only(self):
         for kind, ttl, expected in (("follow", 0, "0"), ("status", 0, "0"), ("kpq", 0, "10"), ("kpq", 3600, "3600")):
             target = {"target": "同图玩家"} if kind == "follow" else {}

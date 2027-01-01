@@ -58,6 +58,38 @@ test("Web 抽奖只向就绪角色提交，拒绝重复操作，保留实际次�
   assert.equal(getOperation(job.id, true).job.resultMessage, result.resultMessage);
 });
 
+test("抽奖错误在当前页面与共享作业保留相同的停因、建议和已核实的数字", async t => {
+  const role = parseOperationRole("dev/gacha-stop");
+  let code = "remote_active";
+  let details: Record<string, unknown> = { request_id: requestId, drawn: 0 };
+  const requests = await testRepository(t).serve(role.name, ({ action }) => action === "status" ? inGame() :
+    { ok: false, error: { code, message: "private-text", details } });
+  async function draw() {
+    const { job } = await submitOperation(role, { action: "gacha", count: 3, pool: 4 }, "web");
+    const result = await finish(job.id);
+    assert.equal(result.errorCode, code);
+    assert.equal(result.requestId, requestId);
+    assert.equal(result.resultMessage, getOperation(job.id, true).job.resultMessage);
+    assert.equal(result.resultMessage, listOperations(role).jobs[0].resultMessage);
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+    return result;
+  }
+  const legacy = await draw();
+  assert.equal(legacy.status, "failed");
+  assert.match(legacy.resultMessage!, /废弃都市.*0\/3.*远控.*15 秒/);
+  code = "window_blocked";
+  details = { request_id: requestId };
+  const rejected = await draw();
+  assert.match(rejected.resultMessage!, /请求 3 次.*关闭.*商店/);
+  assert.doesNotMatch(rejected.resultMessage!, /已确认|余券/);
+  code = "gacha_unconfirmed";
+  details = { request_id: requestId, drawn: 1, last_confirmed_tickets: 50, extra: "private-field" };
+  const uncertain = await draw();
+  assert.equal(uncertain.status, "unknown");
+  assert.match(uncertain.resultMessage!, /已确认 1\/3.*上次核实余券 50 张.*未确认.*不要重复/);
+  assert.equal(requests.filter(r => r.action === "gacha").length, 3);
+});
+
 test("抽奖回执必须对应本次请求；背包不足时提前结束，不重复发令", async t => {
   const role = parseOperationRole("dev/gacha-receipt");
   const data = { status: "completed", requested: 1, drawn: 1, remaining: 5, pool: 1, message: "drawn" };

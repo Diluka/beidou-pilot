@@ -85,6 +85,9 @@ do
     c.shop = { open = true }
     c:advance(600)
     assert(c:read("queue/rejected/" .. id) == "rejected=window_blocked\n")
+    local events = c:read("events.jsonl")
+    assert(events:find('"type":"agent/command_rejected"') and events:find('"reason":"window_blocked"'))
+    assert(events:find('"request_id":"' .. id .. '"') and events:find('"kind":"gacha"'))
     c.shop.open = false
     c:advance(600)
     assert(not c:read(wake) and not c:read(receipt))
@@ -105,6 +108,16 @@ for _, match in ipairs({ true, false }) do
     assert((c:read(receipt) == nil) == match and c:read(wake) == "")
 end
 verify(start(3, 0), "insufficient_tickets", 0)
+-- 移过远程画面后点抽奖，以及抽奖期间移动鼠标，都不应取消显式委派。
+do
+    local c = start(2, 51, 10)
+    for i = 1, 2 do
+        c:write("remote-input", tostring(os.time()))
+        single(c, i)
+    end
+    verify(c, "completed", 2)
+    assert(c.inventory.items[1].quantity == 49 and not c:read(receipt))
+end
 for kind = 1, 4 do
     verify(start(3, 3, 1, kind), "inventory_full", 0)
 end

@@ -104,7 +104,9 @@ def _toggle_bag(service: _Service, ref: str | None = None) -> str:
     if [(b["type"], b["id"]) for b in bindings if b["key"] == "i"] != [(4, 1)]:
         raise ClientError("inventory_key_changed", "背包键位已改变。")
     ui.focus_game(backend)
-    _check_remote(service)
+    # 主动点击抽奖不受远控时间限制，自动兑换指导书仍需让出窗口。
+    if service.modules != ("gacha",):
+        _check_remote(service)
     backend.desktop([{"action": "hold", "keys": ["i"], "seconds": 0.08}, {"action": "wait", "seconds": 0.25}])
     bags = [w.get("instance_ref") for w in ui.read_ui(backend)["windows"] if w["vtables"][0] == spec.vtable]
     if ref and not bags:

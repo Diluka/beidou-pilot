@@ -143,13 +143,15 @@ export type GachaResult = {
 };
 
 export function gachaSummary(result: GachaResult) {
-  const reason = result.status === "completed" ? "抽奖完成" : result.status === "insufficient_tickets" ? "百宝券不足，已停止" : "背包空间不足，已停止";
+  const reason = result.status === "completed" ? "抽奖完成" : result.status === "insufficient_tickets" ? "百宝券不足，已停止" :
+    "背包空间不足，已停止。请确保装备、消耗、设置和其他栏各有一个空位";
   return `${gachaPools[result.pool - 1]} · 已抽 ${result.drawn}/${result.requested} 次，剩余 ${result.remaining} 张券。${reason}。`;
 }
 
 export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"], expectedRequestId?: string): {
   message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string; supplyStatus?: SupplyStatus;
   gacha?: GachaResult;
+  drawn?: number; lastConfirmedTickets?: number;
   noActiveManager?: true; botRequestId?: string;
   queuedRequestId?: string;
 } | null {
@@ -159,7 +161,8 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
   const scoped = action === "move" || action === "combat" || action === "hunt";
   if (scoped && response?.ok === true &&
       (typeof data?.request_id !== "string" || !/^[a-f0-9]{32}$/.test(data.request_id))) return null;
-  const failedId = record(error?.details)?.request_id;
+  const details = record(error?.details);
+  const failedId = details?.request_id;
   if (scoped && expectedRequestId && failedId !== undefined && failedId !== expectedRequestId) return null;
   if (data?.status === "queued" && response?.ok === true) {
     if (!isBotControl(action) || action === "gacha" || response.command !== undefined ||
@@ -223,12 +226,20 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
     return { message: data.message, confirmed: true };
   }
   if (response?.ok === false && typeof error?.message === "string") {
+    const failure = { message: error.message, confirmed: false, errorCode: typeof error.code === "string" ? error.code : undefined };
+    if (action === "gacha" && details) {
+      const drawn = details.drawn, tickets = details.last_confirmed_tickets;
+      return { ...failure,
+        botRequestId: typeof failedId === "string" && /^[a-f0-9]{32}$/.test(failedId) ? failedId : undefined,
+        drawn: typeof drawn === "number" && Number.isInteger(drawn) && drawn >= 0 ? drawn : undefined,
+        lastConfirmedTickets: typeof tickets === "number" && Number.isSafeInteger(tickets) && tickets >= 0 ? tickets : undefined };
+    }
     // 旧镜像无执行会话和等待回执超时共用错误码，不能仅凭错误码建议重启。
     if (action === "idle" && error.code === "idle_not_confirmed" &&
-        (record(error.details)?.reason === "no_active_session" || error.message === "当前没有执行会话，且协调者尚未确认安全待命。")) {
+        (details?.reason === "no_active_session" || error.message === "当前没有执行会话，且协调者尚未确认安全待命。")) {
       return { message: "没有运行中的机器人主控，未确认安全待命。", confirmed: false, errorCode: error.code, noActiveManager: true };
     }
-    return { message: error.message, confirmed: false, errorCode: typeof error.code === "string" ? error.code : undefined };
+    return failure;
   }
   return null;
 }
