@@ -13,7 +13,7 @@ export function directorTools(recipients: string[], answerOnly: boolean) {
   const actor = z.enum(recipients);
   const subject = actor.describe("要查谁就填谁的名字。观察队友时填被观察的队友，不填观察者。");
   const reads = answerOnly ? {} : Object.fromEntries(Object.entries(factTools).map(([name, tool]) => [name, {
-    description: tool.description, inputSchema: chatInput(tool, subject),
+    description: tool.description, inputSchema: tool.scope === "reference" ? tool.inputSchema : chatInput(tool, subject),
   }]));
   return {
     sendMessage: {

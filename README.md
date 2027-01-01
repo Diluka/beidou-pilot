@@ -10,6 +10,7 @@
 | CLI 观察：角色、场景、背包、任务、同图玩家、通知 | 已交付 | `dev/NAME snapshot`、`inspect` |
 | tick Lua：动作槽、预算、会话、取消与放键 | 已交付 | [Tick Lua API](docs/LUA_TICK_API.md) |
 | 静态地形/导航数据、世界门户路线只读查询 | 已交付 | [CLI](docs/CLI.md) |
+| 聊天导演与 MCP 共享怪物、道具、地图图鉴 | 已交付 | [pilot 游戏图鉴](docs/CLI.md#pilot-游戏图鉴)、[Web 工具](web/README.md#游戏图鉴) |
 | 脚本目录包、模块装载、怪物与物理观察 | 已交付 | [CLI](docs/CLI.md) |
 | Web 工作台控制台：绑定已有角色、按角色设置托管、组队、生命周期、日志、批量状态、noVNC 远程控制 | 已交付 | [web/README.md](web/README.md) |
 | 按职业、等级、技能和穿戴装备选角，离线查历史 | 已交付 | [Web 角色档案](web/README.md#角色档案)、[Agent 查询](docs/CLI.md#只读查询工作台档案) |

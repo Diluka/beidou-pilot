@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { readFacts, type FactSection, type ReadFacts } from "../catalog/observe.ts";
+import { reference } from "./reference.ts";
 
 type Subject = {
   name: string; characterId: number; mapId?: number; mapName?: string; channel?: number;
@@ -26,6 +27,9 @@ function fact(section: FactSection, scope: "observable" | "private", inputSchema
 }
 
 export const factTools = {
+  getMonsterInfo: reference("monster", "查原版怪物图鉴：等级、最大生命、攻防、基础经验，以及有记载时的介绍、地图和奖励线索。不代表当前怪物、实得经验或服务端掉落表。"),
+  getItemInfo: reference("item", "查原版道具图鉴：说明、药品效果、装备模板属性与要求、基础价等。不是背包持有量、实装属性或店内报价。"),
+  getMapInfo: reference("map", "查原版地图图鉴：地区、地图名称、配置的怪物种类和 NPC。不是当前所见、实时数量或可达保证。"),
   getLocation: fact("location", "observable", noFilter, "观察目标角色所在地图及游戏频道。队友可按情境引用。"),
   getAppearance: fact("appearance", "observable", filter, "辨认目标角色穿戴的装备和武器叫什么，返回外观名称与部位。可按部位、名称或编号查，不含属性或被时装遮住的装备。"),
   getCharacterStats: fact("stats", "private", noFilter, "查角色当前 HP、MP、四维、经验、剩余 AP/SP、金币。"),
@@ -38,7 +42,8 @@ export const factTools = {
   getNearbyMonsters: fact("monsters", "observable", filter, "查该角色当前地图上观察到的活怪，按种类计数。query 可填名称片段或模板编号。要问正在打谁用 getCurrentActivity。"),
   getCurrentActivity: fact("activity", "private", noFilter, "查本人当前活动 kind 与阶段 phase。仅 fight 且有 target 才能说具体在打哪种怪，不证明命中或击杀。"),
 };
-export type FactTool = (typeof factTools)[keyof typeof factTools];
+type LookupTool = (typeof factTools)[keyof typeof factTools];
+export type FactTool = Exclude<LookupTool, { scope: "reference" }>;
 
 export function isLookup(name: string): name is keyof typeof factTools {
   return Object.hasOwn(factTools, name);

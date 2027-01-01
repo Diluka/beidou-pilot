@@ -113,7 +113,7 @@ function Round({ detail }: { detail: ChatDetail }) {
         </details>
       </section>
       {(firstStep || detail.queryCount > 0) && <section>
-        <h3>状态查询 · {detail.queryCount} 次</h3>
+        <h3>工具查询 · {detail.queryCount} 次</h3>
         {firstStep && <>
           <p>首次推理 · {duration(firstStep)} · 输入 {firstStep.inputTokens ?? "—"} / 输出 {firstStep.outputTokens ?? "—"} tokens</p>
           {firstStep.text && <pre>{firstStep.text}</pre>}
@@ -121,7 +121,7 @@ function Round({ detail }: { detail: ChatDetail }) {
         {detail.queries.map((query, index) => (
           <div className={styles.call} key={`${index}:${query.id}`}>
             <div className={styles.line}>
-              <code>#{index + 1} {query.name} · {query.actor || "未指定角色"}</code>
+              <code>#{index + 1} {query.name} · {query.scope === "reference" ? "游戏图鉴" : query.actor || "未指定角色"}</code>
               <strong data-status={query.state}>{queryResults[query.state]} · {duration(query)}</strong>
             </div>
             <p>调用 ID：{query.id || "—"}</p>
@@ -129,7 +129,8 @@ function Round({ detail }: { detail: ChatDetail }) {
             <pre>{query.arguments || "（无参数）"}</pre>
             <p>结果</p>
             <details>
-              <summary>{query.actor} · {query.scope === "observable" ? "可观察信息" : query.scope === "private" ? "本人读数" : "状态查询"} · 查看导演读数</summary>
+              <summary>{query.scope === "reference" ? "原版静态资料" :
+                `${query.actor} · ${query.scope === "observable" ? "可观察信息" : query.scope === "private" ? "本人读数" : "状态查询"}`} · 查看查询结果</summary>
               <pre>{query.result ?? (query.state === "pending" ? "等待结果…" : "（无结果）")}</pre>
             </details>
           </div>

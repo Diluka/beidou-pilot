@@ -1,11 +1,23 @@
 ---
 name: beidou-pilot-client
-description: "通过 pilot 选角、启停开发客户端、观察现场、委派移动和战斗、查询和取消作业。也用于首次登录、诊断和执行或取消底层 Lua。"
+description: "通过 pilot 查怪物、道具与地图图鉴，选角、启停开发客户端、观察现场、委派移动和战斗、查询和取消作业。也用于首次登录、诊断和执行或取消底层 Lua。"
 ---
 
 # 北斗客户端 CLI
 
 > 项目当前方向是“客户端自动化工具 + 伴游机器人应用层”。旧 Issue/PR 是历史记录，不是路线图；机器人设计、当前缺口和阶段见 [伴游机器人设计与路线](../../../docs/COMPANION_BOT.md) 与 [客户端能力边界](../../../docs/CLIENT_LIMITATIONS.md)。本技能只讲已交付的 CLI/Lua 操作，不把计划写成可用能力。
+
+## 查游戏知识
+
+查[原版图鉴](../../../docs/CLI.md#pilot-游戏图鉴)只需要 Web MCP，无须选角或启动游戏。从仓库根按需使用：
+
+```bash
+.agents/skills/beidou-pilot-client/scripts/pilot info monster 蓝蜗牛
+.agents/skills/beidou-pilot-client/scripts/pilot info item 2000003
+.agents/skills/beidou-pilot-client/scripts/pilot info map 明珠港郊外
+```
+
+同名时看 `fact.items` 中的编号区分，`complete=false` 表示不完整。图鉴不能确认当前服的掉落、商店报价、本人持有或实时怪物；这些要另核实现场。
 
 ## 从宿主选择工作台
 

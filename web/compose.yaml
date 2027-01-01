@@ -32,6 +32,9 @@ services:
     image: local/beidou-pilot-web:latest
     build:
       context: .
+      additional_contexts:
+        imgsrc: ../shared/img
+        notices: ..
       dockerfile: Dockerfile
     restart: unless-stopped
     read_only: true

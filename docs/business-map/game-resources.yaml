@@ -19,9 +19,12 @@ nodes:
   - id: game-resources.query
     kind: scenario
     name: 查询本地静态资料
-    summary: 按当前地图或物品 ID 从配置的原版 Data/IMG 查询名称、属性与几何；资料缺失或不可解析时明确返回未知，不向服务端或其他后端补齐。
-    aliases: [名称查询, 地形资料, 物品恢复属性]
+    summary: 导演和 MCP 按名称或编号查原版怪物、道具、地图图鉴。静态资料不是当前角色或游戏服的事实，不用现场或外部来源补缺。
+    aliases: [游戏图鉴, 名称查询, 地形资料, 物品恢复属性, getMonsterInfo, getItemInfo, getMapInfo]
     anchors:
+      - {kind: file, value: web/lib/tools/facts.ts, description: 图鉴与角色查询共用工具注册表，图鉴不接受角色参数。}
+      - {kind: file, value: web/lib/tools/reference.ts, description: 只返回允许分享的图鉴字段，标注为本地静态资料。}
+      - {kind: file, value: cli/beidou_pilot/game_info.py, description: 同批复用原版名称表和模板查询，保留同名候选、缺项和省略数量。}
       - kind: document
         value: docs/CLI.md
         description: 静态查询入口与结果来源说明。
@@ -161,6 +164,7 @@ relations:
   - {from: game-resources.metadata-limit, type: part_of, to: game-resources, summary: 静态资料边界界定可消费事实的意义。}
   - {from: game-resources.gui-copy, type: part_of, to: game-resources, summary: GUI 副本装配是同一原件保护责任的另一场景。}
   - {from: game-resources.query, type: invokes, to: game-resources.lookup, summary: 查询场景调用静态资料查询。}
+  - {from: companion-bot.chat, type: invokes, to: game-resources.query, summary: 导演在首轮按需查图鉴，知识不属于单个角色，不会增加发言人。}
   - {from: game-resources.query, type: reads, to: game-resources.catalog, summary: 查询结果来自本地 IMG 静态资料。}
   - {from: game-resources.lookup, type: invokes, to: game-resources.configure, summary: 静态查询通过统一配置确定资料根目录。}
   - {from: game-resources.lookup, type: invokes, to: game-resources.img-parser, summary: 查询经共享原生解析库读取原版 IMG。}
@@ -178,12 +182,13 @@ flows:
     scenario: game-resources.query
     startsAt: inspect
     steps:
-      - {id: inspect, kind: action, name: 确定查询目标, summary: 按当前地图、NPC、怪物或物品 ID 选择静态查询。, concept: game-resources.query}
+      - {id: inspect, kind: action, name: 确定查询目标, summary: 图鉴按名称或编号查怪物、道具和地图，底层资料也可按编号查 NPC。, concept: game-resources.query, notes: 图鉴不需要启动角色。导演先校验整批工具请求，再把图鉴问题合并读取，角色现场另按收件人核对。}
       - {id: configured, kind: decision, name: 资源配置与解析库是否可用, summary: 检查 game_data 路径、只读挂载与共享解析库加载结果。}
       - {id: refused, kind: outcome, name: 未开始查询, summary: 缺少配置或解析库不可用时明确报告，不猜造资料。}
-      - {id: read, kind: action, name: 读取原版 IMG 资料, summary: 点查只打开目标文件和必需的引用；跨图反查才遍历各图刷点。, concept: game-resources.catalog, notes: 只有几何依赖图像时才追踪位图引用。怪物动作只核对帧是否存在。NPC 优先使用明确的点击范围，其次才取站立帧；引用缺失或循环时不用占位尺寸。}
+      - {id: read, kind: action, name: 读取原版 IMG 资料, summary: 编号直接点查，名称优先同名、其次片段，保留多个候选。, concept: game-resources.catalog, notes: 图鉴最多返回五个候选，不把首项当唯一答案。地图图鉴只查指定地图的静态刷点，不扫描世界推测掉落。只有几何依赖图像时才追踪位图引用。怪物动作只核对帧是否存在。NPC 优先使用明确的点击范围，其次才取站立帧；引用缺失或循环时不用占位尺寸。}
       - {id: available, kind: decision, name: 资料是否存在且可解析, summary: 区分条目缺失、损坏与支持范围不足。}
-      - {id: found, kind: outcome, name: 返回有来源的静态资料, summary: 返回实际消费的 IMG 路径、哈希与查询结果。}
+      - {id: found, kind: outcome, name: 返回有来源的静态资料, summary: 图鉴注明静态来源、匹配方式及省略项，文件路径与哈希仅供底层核验。, notes: 模板属性不代表实装或当前生命值，基础价不代表成交价，静态刷点不能证明怪物现在在场。原版怪物图鉴的介绍、关联地图及奖励只是记载，不代表当前服会掉落；未收录也不等于没有。}
+      - {id: none, kind: outcome, name: 说明未找到匹配条目, summary: 没有匹配不证明游戏中不存在，资料不全须明确标出。}
       - {id: unknown, kind: outcome, name: 保留缺失或不可用, summary: 缺失条目保持未知，损坏条目明确报错，不向服务端补齐。}
     transitions:
       - {from: inspect, to: configured}
@@ -191,7 +196,8 @@ flows:
       - {from: configured, to: refused, when: 缺少配置或解析库不可用}
       - {from: read, to: available}
       - {from: available, to: found, when: 条目存在且可解析}
-      - {from: available, to: unknown, when: 条目缺失、损坏或超出支持范围}
+      - {from: available, to: none, when: 图鉴检索未命中}
+      - {from: available, to: unknown, when: 资料缺失、损坏或超出支持范围}
   - id: game-resources.gui-copy.flow
     name: 装配原件之外的 GUI 副本
     summary: 保留原客户端和 Data，只在独立运行副本替换桥 DLL 与运行配置。

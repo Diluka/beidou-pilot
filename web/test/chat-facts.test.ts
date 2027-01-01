@@ -5,9 +5,11 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { ChatDirector, chatModel } from "../lib/coop/chat-director.ts";
 import type { ModelCall, ReadFacts } from "../lib/coop/chat-facts.ts";
+import type { GameQuery, ReadGameInfo } from "../lib/game-info.ts";
 import { ChatLog } from "../lib/coop/chat-log.ts";
 import type { ChatActor, ChatMessage } from "../lib/coop/chat-mailbox.ts";
 import { bag, cases, scoreFacts } from "../eval/chat-facts-cases.ts";
+import { replyToLast } from "../eval/chat-round.ts";
 
 const alice: ChatActor = { bot: "dev/mage", name: "小麦", characterId: 1, sessionId: "a", job: 230, level: 42,
   enabled: true, mapId: 100000000, sceneGeneration: 7, mapName: "射手村", channel: 3, party: { id: 9, generation: 2, members: [1, 2, 3] } };
@@ -31,16 +33,102 @@ function facts(actor: ChatActor) {
       { id: 2000003, name: "蓝色药水", quantity: actor === alice ? 12 : 67 }] } };
 }
 type Generate = ReturnType<typeof chatModel>;
-function fixture(generate: Generate, read: ReadFacts, currentActor: (message: ChatMessage) => ChatActor | undefined = m => m.actor) {
+function fixture(generate: Generate, read: ReadFacts | undefined,
+  currentActor: (message: ChatMessage) => ChatActor | undefined = m => m.actor, readInfo?: ReadGameInfo) {
   const sent: string[] = [], inbox = actors.map(a => message(a));
   const log = new ChatLog();
   const director = new ChatDirector({ poll: () => ({ actors, messages: inbox.splice(0) }), pending: () => true, currentActor,
-    reply: (m, text) => { sent.push(`${m.actor.name}:${text}`); return "web_submitted"; } }, generate, log, read);
+    reply: (m, text) => { sent.push(`${m.actor.name}:${text}`); return "web_submitted"; } }, generate, log, read, readInfo);
   director.poll(0);
   director.poll(500);
   const detail = log.view(log.view().rows[0].id).detail!;
   return { director, sent, inbox, log, detail };
 }
+
+test("图鉴与角色读数分批，模板和实装不混用；按原顺序只追加一次推理", async () => {
+  const calls = [
+    { toolName: "getItemInfo", toolCallId: "base", input: { query: " 战剑 " } },
+    query(alice, "getEquipment", { query: "武器" }),
+    { toolName: "getMapInfo", toolCallId: "place", input: { query: "射手村" } },
+    { toolName: "getMonsterInfo", toolCallId: "mob", input: { query: "蜗牛" } },
+  ];
+  let steps = 0;
+  const reads: string[][] = [], lookups: GameQuery[][] = [];
+  const f = fixture(async (_scene, _signal, previous) => {
+    steps++;
+    if (!previous) return { text: "", toolCalls: calls };
+    return { text: "", toolCalls: [query(alice, "sendMessage", { text: "我这把是47攻，图鉴写的是40攻。" })] };
+  }, async (bot, sections) => { reads.push([bot, ...sections]); return facts(alice); }, undefined, async requests => {
+    lookups.push(requests);
+    const meta = { match: "exact", complete: true, omitted: 0 };
+    return [
+      { ...requests[0], ...meta, items: [{ id: 1302008, name: "战剑", category: "equipment", stats: { weaponAttack: 40, secret: 1 } }] },
+      null,
+      { ...requests[2], ...meta, items: [{ id: 100100, name: "蜗牛", level: 1, script: "hidden" }] },
+    ];
+  });
+  await setImmediate();
+  assert.equal(steps, 2);
+  assert.deepEqual(reads, [[alice.bot, "equipment"]]);
+  assert.deepEqual(lookups, [[{ kind: "item", query: "战剑" }, { kind: "map", query: "射手村" }, { kind: "monster", query: "蜗牛" }]]);
+  assert.deepEqual(f.detail.queries.map(q => q.id), calls.map(c => c.toolCallId));
+  const [base, actual, place, mob] = f.detail.queries.map(q => JSON.parse(q.result!));
+  assert.equal(base.scope, "reference");
+  assert.equal(base.items[0].stats.weaponAttack, 40);
+  assert.equal(actual.equipment.items[0].attributes.weapon_attack, 47);
+  assert.equal(place.status, "unavailable");
+  assert.equal(mob.items[0].level, 1);
+  assert.doesNotMatch(JSON.stringify([base, place, mob]), /actor|characterId|secret|hidden|dev\//);
+  f.director.poll(1000);
+  assert.deepEqual(f.sent, ["小麦:我这把是47攻，图鉴写的是40攻。"]);
+});
+
+test("图鉴不接受角色和路径，混入发言或非法请求时整批不读不发", async () => {
+  const valid = { toolName: "getItemInfo", toolCallId: "item", input: { query: "药水" } };
+  for (const bad of [query(alice, "sendMessage", { text: "先说" }), query(bob, "getMapInfo", { query: "0" }),
+    ...[{}, { query: "   " }, { query: "a\n" }, { query: "药", path: "/Data" }, { query: "药", role: alice.bot }]
+      .map(input => ({ toolName: "getMonsterInfo", toolCallId: "other", input }))]) {
+    let reads = 0;
+    const f = fixture(async () => ({ text: "", toolCalls: [valid, query(alice), bad] }),
+      async () => { reads++; }, undefined, async () => { reads++; return []; });
+    await setImmediate(); f.director.poll(1000);
+    assert.equal(f.detail.status, "invalid");
+    assert.equal(reads, 0);
+    assert.deepEqual(f.sent, []);
+  }
+});
+
+test("未配置读数的合成选角评测不因图鉴调用追加模型请求", async () => {
+  const trial = await replyToLast({ actors, messages: [message(alice)] }, async () => ({
+    text: "", toolCalls: [{ toolName: "getItemInfo", toolCallId: "info", input: { query: "药水" } }],
+  }));
+  assert.equal(trial.requests, 1);
+  assert.equal(trial.detail.status, "invalid");
+  assert.deepEqual(trial.replies, []);
+});
+
+test("图鉴不依赖角色观察；回执错配或读取异常保留未知，插话撤销原批次", async () => {
+  const call = { toolName: "getMonsterInfo", toolCallId: "ref", input: { query: "蜗牛" } };
+  for (const read of [async () => { throw new Error("private-diagnostic"); },
+    async () => [{ kind: "monster", query: "蓝蜗牛", match: "exact", items: [{ id: 100101, name: "蓝蜗牛" }], complete: true, omitted: 0 }]]) {
+    const f = fixture(async (_, _signal, previous) => ({ text: "", toolCalls: previous ? [] : [call] }), undefined, undefined, read);
+    await setImmediate();
+    assert.equal(f.detail.queries[0].state, "unavailable");
+    assert.doesNotMatch(f.detail.queries[0].result!, /private-diagnostic|蓝蜗牛/);
+  }
+  const pending = Promise.withResolvers<unknown[]>();
+  let signal: AbortSignal | undefined, steps = 0;
+  const f = fixture(async () => { steps++; return { text: "", toolCalls: [call] }; }, undefined, undefined,
+    (_, abort) => { signal = abort; return pending.promise; });
+  await setImmediate();
+  f.inbox.push(message(bob, 990)); f.director.poll(1000);
+  assert.equal(signal?.aborted, true);
+  pending.resolve([]);
+  await setImmediate();
+  assert.equal(steps, 1);
+  assert.equal(f.detail.status, "cancelled");
+  assert.deepEqual(f.sent, []);
+});
 
 test("只预置公共资料；十二次查询按收件人合并读取，按原调用编号返回，仍只追加一次", { timeout: 10000 }, async t => {
   const calls = [query(bob, "getInventory", { query: "蓝色" }), query(alice, "getSkills"),

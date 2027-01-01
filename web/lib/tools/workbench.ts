@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { queryCatalog } from "../catalog/query.ts";
 import { catalogQuerySchema } from "../catalog/types.ts";
+import { readGameInfo } from "../game-info.ts";
 import { factTools, observeTools } from "./facts.ts";
 import {
   cancelOperation, executableActions, getOperation, listOperations, OperationError,
@@ -47,6 +48,18 @@ type Register = <Shape extends z.ZodRawShape>(name: string, tool: {
 
 export function workbenchTools(register: Register) {
   for (const [name, tool] of Object.entries(factTools)) {
+    if (tool.scope === "reference") {
+      register(name, {
+        description: tool.description, inputSchema: tool.inputSchema, readOnly: true,
+        async execute({ query }) {
+          const [raw] = await readGameInfo([{ kind: tool.kind, query }]).catch(() => []);
+          const fact = tool.execute(query, raw);
+          if (fact.status !== "ok") throw new OperationError("game_info_unavailable", "本地图鉴不可用，请核对原版资料与解析库。", 503);
+          return { fact };
+        },
+      });
+      continue;
+    }
     register(name, {
       description: tool.description, inputSchema: tool.inputSchema.extend({ role }), readOnly: true,
       async execute({ role, ...args }) {

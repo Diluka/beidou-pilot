@@ -20,6 +20,20 @@ test("Web 运行镜像保留宿主工具与 custom server", () => {
   assert.match(dockerfile, /CMD \["node", "server\.mjs"\]/);
 });
 
+test("Web 用独立源码上下文编译 IMG 库，不复用宿主构建产物", async () => {
+  const ci = await readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(compose, /additional_contexts:\s+imgsrc: \.\.\/shared\/img\s/);
+  assert.match(ci, /--build-context imgsrc=shared\/img\s/);
+  assert.match(ci, /make -C shared\/img build\/libbeidou-img\.so\s+pnpm --dir web test/);
+  assert.deepEqual(dockerfile.match(/^COPY --from=(?:imgsrc|notices) .+$/gm), [
+    "COPY --from=imgsrc Makefile ImgResources.cpp ImgResources.h ImgKeys.cpp ./",
+    "COPY --from=notices LICENSE NOTICE /usr/share/licenses/beidou-pilot/",
+  ]);
+  const runtime = dockerfile.split(" AS runtime\n")[1];
+  assert.match(runtime, /^ENV BEIDOU_IMG_LIBRARY=\/\S+\/libbeidou-img\.so$/m);
+  assert.match(runtime, /^COPY --from=\S+ \S+\/libbeidou-img\.so \$\{BEIDOU_IMG_LIBRARY\}$/m);
+});
+
 test("Web Compose 默认不绑定宿主 IP", () => {
   assert.match(compose, /^\s*-\s*"\$\{BEIDOU_WEB_PORT:-3000\}:3000"\s*$/m);
   assert.doesNotMatch(compose, /^\s*-\s*"[^"\n]*(?:\d{1,3}\.){3}\d{1,3}[^"\n]*:\$\{BEIDOU_WEB_PORT/m);

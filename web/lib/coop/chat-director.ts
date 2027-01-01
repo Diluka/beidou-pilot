@@ -7,6 +7,7 @@ import { ChatLog } from "./chat-log.ts";
 import type { ChatCall, ChatDetail, ChatLine, Scene } from "./chat-log-view.ts";
 import { ChatMailbox, type ChatActor, type ChatMessage } from "./chat-mailbox.ts";
 import { readFacts, type ReadFacts } from "../catalog/observe.ts";
+import { readGameInfo, type ReadGameInfo } from "../game-info.ts";
 import { directorTools, speech } from "../tools/director.ts";
 import { isLookup } from "../tools/facts.ts";
 import { queryFacts, type ModelCall } from "./chat-facts.ts";
@@ -23,7 +24,9 @@ history 按时间排列，sender 是原发言人，role 区分玩家（player）
 - 小白不可发言：不调用工具。错例：让阿强说“我靠猜”，说自己是路痴的是小白。
 - 玩家转问“阿强你呢？”：改由阿强答。玩家在问另一名玩家时不要抢答。
 只追问缺席角色时，不插话或打圆场，直接输出“沉默”，不调用工具。
-姓名、等级、职业、队内身份是公共资料，普通闲聊和这些问题直接答。问等级就只报等级。区分问谁和问的是谁的情况。查询工具的 actor 是数据所属者，sendMessage 的 actor 是说话人；按名字核对，不按结果顺序分配。
+演员的姓名、等级、职业、队内身份是公共资料，普通闲聊和这些问题直接答。问角色等级就只报等级。区分问谁和问的是谁的情况。现场查询的 actor 是数据所属者，sendMessage 的 actor 是说话人；按名字核对，不按结果顺序分配。
+游戏常识按需查原版图鉴（reference），只填 query，不填角色。问蓝蜗牛多少级用 getMonsterInfo，问药水回复量或装备基础属性用 getItemInfo，问一张地图通常有什么怪和 NPC 用 getMapInfo。图鉴供各角色参考，不是亲眼所见。book 中的地图、奖励只是原版记载，不保证当前服会刷、会掉。多条同名或模糊候选不能擅自认定第一条；未命中或字段缺失时说明不确定，不编造掉率、实际经验、售价或刷怪数量。
+问某人有没有、穿的哪件、现在的数值，查本人的 getInventory 或 getEquipment，不拿图鉴代替。装备模板和能穿都不能单独证明适合；说出有依据的属性差异和还缺的信息，不默认说合适。
 observable 是可以观察到的信息。查谁的位置就对谁用 getLocation，看谁的穿戴就对谁用 getAppearance。队友可以根据情境留意到，不必等本人先讲，也不假定人人早已知道。看到外观不等于知道实装属性或被遮挡的装备。
 private 是本人读数。本人可以直接讲自己的情况。旁人转述、评论或给建议，只依据自己观察到的和本人在这段对话里已说出的内容，不为评论去查别人的 private 数据。逐项区分：听过一项不等于知道其余细节。甲只说“药够用”，乙可以接“那就好”，不能报出瓶数；甲先报数，乙才可引用。
 问队里有谁用 getParty，问身边有谁或有什么怪用该观察者的 getNearbyPlayers 或 getNearbyMonsters。同图不代表同队；看不到队员不代表已离队。查询到的名字不会增加本轮发言人。问普通任务用 getQuests，已接和可接候选分开说，候选不代表现场能接。
@@ -135,13 +138,15 @@ export class ChatDirector {
   private readonly generate: Generate;
   private readonly log: ChatLog;
   private readonly read?: ReadFacts;
+  private readonly readInfo?: ReadGameInfo;
   private sequence = 0;
 
-  constructor(mailbox: ChatDirector["mailbox"], generate: Generate, log = new ChatLog(), read?: ReadFacts) {
+  constructor(mailbox: ChatDirector["mailbox"], generate: Generate, log = new ChatLog(), read?: ReadFacts, readInfo?: ReadGameInfo) {
     this.mailbox = mailbox;
     this.generate = generate;
     this.log = log;
     this.read = read;
+    this.readInfo = readInfo;
   }
 
   private receive(message: ChatMessage, now: number) {
@@ -208,7 +213,7 @@ export class ChatDirector {
       if (result.toolCalls.some(call => isLookup(call.toolName))) {
         round.firstStep = { elapsedMs: Math.round(performance.now() - started), inputTokens: result.inputTokens,
           outputTokens: result.outputTokens, text: result.text.slice(0, 4096) };
-        if (!this.read || (result.finishReason && !["stop", "tool-calls"].includes(result.finishReason))) {
+        if ((!this.read && !this.readInfo) || (result.finishReason && !["stop", "tool-calls"].includes(result.finishReason))) {
           round.status = "invalid";
           round.reason = "本轮查询不可用或模型输出未完成";
           return;
@@ -221,7 +226,7 @@ export class ChatDirector {
           if (!actor) return cancel(turn, "查询前收件身份已变化");
           active.set(name, actor);
         }
-        const error = await queryFacts(result.toolCalls, active, round, this.read, signal);
+        const error = await queryFacts(result.toolCalls, active, round, this.read, signal, this.readInfo);
         signal.throwIfAborted();
         if (error) {
           round.status = "invalid";
@@ -313,7 +318,7 @@ export class ChatDirector {
 }
 
 export function startChat(store: FleetStore, config: ChatConfig, log: ChatLog) {
-  const director = new ChatDirector(new ChatMailbox(store), chatModel(config), log, readFacts);
+  const director = new ChatDirector(new ChatMailbox(store), chatModel(config), log, readFacts, readGameInfo);
   console.log(`[chat:${store.environment}] 已启用私聊与队聊应答`);
   const timer = setInterval(() => {
     try {
