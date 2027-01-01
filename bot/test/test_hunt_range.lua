@@ -167,6 +167,8 @@ scene.mobs = {moving}
 ch.physics = {step_ms = 30, velocity = {x = 0, y = 0}}
 assert(not motion.pressure(scene, crossbow))
 moving.velocity = {x = -125, y = 0, source = "native"}
+assert(not motion.pressure(scene, crossbow), "crossing a scan origin is not a melee swing")
+moving.x, moving.attack_rect.left, moving.attack_rect.right = 156, 140, 172
 assert(motion.pressure(scene, crossbow).right.step == 3)
 ch.physics.velocity.x = -125
 assert(not motion.pressure(scene, crossbow))

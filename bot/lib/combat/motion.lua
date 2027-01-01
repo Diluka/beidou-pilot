@@ -24,12 +24,20 @@ function M.entering(shot, c, mob, side)
     for i = 1, STEPS do
         projected.left, projected.right = r.left + dx * i, r.right + dx * i
         projected.top, projected.bottom = r.top + dy * i, r.bottom + dy * i
-        if range.overlaps(shot, c, projected, side) then return STEPS * c.physics.step_ms / 1000 end
+        if range.overlaps(shot, c, projected, side) then return true end
     end
     return false
 end
 
--- 先按左右方向折算成身前坐标。已经擦进挥击框的怪若正离开，等它走出判定框。
+-- 同一目标的连续预测不能续期；没有如期进射程或分离时，交回原有追击和解围。
+function M.wait(state, c, id, now)
+    if state.motion_wait_id ~= id then
+        state.motion_wait_id, state.motion_until = id, now + STEPS * c.physics.step_ms / 1000
+    end
+    return now < state.motion_until
+end
+
+-- 挥击看整张动作框，不以 65px 等起射点充当挥击前缘。
 local function approach(c, mob, g, dx, dy)
     local r = mob.attack_rect
     local sign = mob.x < c.x and -1 or 1
@@ -37,28 +45,23 @@ local function approach(c, mob, g, dx, dy)
     if sign < 0 then left, right = -right, -left end
     dx = dx * sign
     local top, bottom = r.top - c.y, r.bottom - c.y
-    local first, contact, near = nil, false, 0
+    local first, contact, last, near = nil, false, false, 0
     for _, box in ipairs(g.melee_guard) do
-        near = math.max(near, box[3], table.unpack(g.near_candidates))
-        if left < box[3] and right > box[1] and top < box[4] and bottom > box[2] then contact = true end
-    end
-    if left + math.min(0, dx * STEPS) >= near then return end
-    if not contact and dx >= 0 and dy == 0 then return end
-    for _, box in ipairs(g.melee_guard) do
-        -- 纯纵向接近只看真实挥击区，不把上下错层的目标算作水平追击。
-        local limit = dx < 0 and near or box[3]
-        for i = 1, STEPS do
-            if left + dx * i < limit and right + dx * i > box[1]
-                and top + dy * i < box[4] and bottom + dy * i > box[2] then
-                first = math.min(first or i, i)
-                break
+        near = math.max(near, box[3])
+        if left + math.min(0, dx * STEPS) < box[3] then
+            for i = 0, STEPS do
+                if left + dx * i < box[3] and right + dx * i > box[1]
+                    and top + dy * i < box[4] and bottom + dy * i > box[2] then
+                    first = math.min(first or i, i)
+                    if i == 0 then contact = true end
+                    if i == STEPS then last = true end
+                end
             end
         end
     end
-    if not first and not contact then return end
-    local step = first or STEPS
-    return {mob = mob, step = step, gap = left + dx * step, contact = contact, sign = sign,
-        near = near, separation = contact and dx > 0 and left + dx * STEPS >= near}
+    if not first then return end
+    return {mob = mob, step = first, gap = left + dx * first, contact = contact, sign = sign,
+        near = near, separation = contact and not last and dx >= 0}
 end
 
 -- 挥击由同向任意活怪触发，不能只看主攻名单。两侧独立，背后有怪不封正面。
@@ -67,7 +70,7 @@ function M.pressure(world, shot)
     local danger
     for _, mob in ipairs(world.mobs) do
         local dx, dy = relative(c, mob)
-        if dx and mob.active ~= false and mob.hp_percent ~= 0 and mob.x then
+        if dx and mob.object_id and mob.active ~= false and mob.hp_percent ~= 0 and mob.x then
             local risk = approach(c, mob, g, dx, dy)
             if risk then
                 danger = danger or {}
@@ -87,18 +90,25 @@ end
 function M.retreat(world, graph, shot, target, risk, assignment)
     local c, mob = world.character, risk.mob
     local speed = c.movement and c.movement.max_speed
-    if not speed or target.can_fly or not mob.y or shot.pressure.left and shot.pressure.right then return end
+    if not speed or target.can_fly or not target.attack_rect or not mob.y
+        or shot.pressure.left and shot.pressure.right then return end
     local here = terrain.platform_at(graph, c.x, c.y, graph.model.stand_height)
     if not here then return end
     local p = graph.platforms[here]
     local sign, r = risk.sign, mob.attack_rect
-    local edge = (sign > 0 and r.left or r.right) + mob.velocity.x * STEPS * c.physics.step_ms / 1000
+    local dt = STEPS * c.physics.step_ms / 1000
+    local edge = (sign > 0 and r.left or r.right) + mob.velocity.x * dt
+    local t, v = target.attack_rect, target.velocity
+    local projected = v and {left = t.left + v.x * dt, right = t.right + v.x * dt,
+        top = t.top + v.y * dt, bottom = t.bottom + v.y * dt}
     local room = space.room(world, p, shot, target, c.x)
     local function clear(x, y, margin)
         return (c.x - x) * sign > 0 and (edge - x) * sign >= risk.near + margin
             and (target.x - c.x) * (target.x - x) >= 0
             and band.inside(assignment, x - margin, y) and band.inside(assignment, x + margin, y)
             and (not room or room(x, y, margin))
+            and (not projected or range.overlaps(shot, {x = x + margin * sign, y = y}, projected,
+                sign > 0 and "right" or "left"))
             and terrain.platform_at(graph, x, y, graph.model.stand_height) == here
     end
     return range.approach(shot, c, target, p, world, nil, math.min(speed, shot.effects[1].geometry.far_x / 2), clear)

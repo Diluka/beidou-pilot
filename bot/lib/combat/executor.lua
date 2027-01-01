@@ -97,7 +97,7 @@ local function state_value(state, phase, reason)
         if phase == "engaged" then
             value.aim_since = state.aim_since
             value.direction = state.attack_direction
-            value.hold_position = state.hold_position
+            value.hold_position = state.hold_position or state.tactic == "motion_clear" or nil
             value.route_target_id = state.route_target_id
         end
         local jump = state.jump
@@ -594,6 +594,7 @@ local function prepare_hunt(state, task, world, env)
     state.assignment, state.target_scope = a, order and (order.target_scope or "primary")
     if not order or order.version ~= previous then
         release_skill(env)
+        state.motion_wait_id = nil
         state.effect_recovery, state.try_original, state.held_mixed = nil, nil, nil
         state.directive, state.stance, state.target_id, state.skill_id = nil, nil, nil, nil
         state.jump, state.jump_attempt, state.tactic, state.contact_id = nil, nil, nil, nil
@@ -751,14 +752,17 @@ local function prepare_hunt(state, task, world, env)
         if order.phase == "fight" then
             if env.context then observe_encounter(state, env, world, list, graph) end
             -- 机动和硬分区同样先看另一侧。只在原许可名单里转向，不扩大沿路清障范围。
-            if shot.pressure and not order.focus_object_id then
+            if shot.pressure and not order.focus_object_id and not direct_only then
                 local side = shot.pressure.left and "right" or "left"
-                if not shot.pressure[side] then
+                if not shot.pressure[side] and (contact or facing ~= side) then
                     directive_module.interchangeable(shot, list)
+                    -- 只借一组反向核验，不能为被遮挡的替代目标耗尽主攻弹道额度。
                     for _, other in ipairs(list) do
-                        if range.evaluate(shot, c, other, side, env.attack_terrain(), world) == "inside" then
+                        local status, why = range.evaluate(shot, c, other, side, env.attack_terrain(), world)
+                        if status == "inside" then
                             return {mode = order.mode, safe_dir = side}, {other}, shot
                         end
+                        if status == "blocked" or why == "terrain_clearance_unknown" then break end
                     end
                 end
             end
@@ -1030,7 +1034,7 @@ local function tick(state, env, task)
         state.tactic, state.hold_position = "turret", true
     elseif directive.safe_dir then
         direction, range_status = directive.safe_dir, "inside"
-        state.tactic, state.hold_position = "motion_clear", true
+        state.tactic = "motion_clear"
     elseif directive.continuation then
         direction, range_status = facing, "inside"
         state.tactic = "sweep"
@@ -1136,45 +1140,41 @@ local function tick(state, env, task)
         end
         direction = direction or facing
     end
+    local stalled = task.hunt and task.positioning and env.now - state.progress_at > STALL_SECONDS
+    if stalled and not state.hold_position then return blocked(state, env, "attack_stalled") end
     if task.hunt and task.positioning and not clearing and not directive.clear and not directive.direct_only then
-        local risk = shot.pressure and shot.pressure[direction]
-        if risk and (range_status == "inside" or range_status == "variable"
-            or range_reason == "projectile_scan_varies" or range_reason == "out_of_range_x") then
+        local side = target.x < character.x and "left" or "right"
+        local risk = shot.pressure and shot.pressure[directive.contact_dir and side or direction]
+        local entering = not risk and range_status == "outside" and motion.entering(shot, character, target, side)
+        if not entering and not (risk and risk.separation) then state.motion_wait_id = nil end
+        if risk and (range_status == "inside" or range_status == "variable" or range_reason == "out_of_range_x") then
             local point = not risk.separation and motion.retreat(world, env.navigation(), shot, target, risk, state.assignment)
-            if point or risk.separation then
+            if point or risk.separation and motion.wait(state, character, risk.mob.object_id, env.now) then
+                if stalled then return blocked(state, env, "attack_stalled") end
                 release_skill(env)
                 local tactic = point and "motion_retreat" or "motion_separate"
                 if state.last_tactic ~= tactic then
                     event(env, "combat.motion", {task_id = state.task_id, tactic = tactic, target_id = target.object_id,
                         threat = risk.mob.object_id, vx = risk.mob.velocity.x, vy = risk.mob.velocity.y,
-                        step = risk.step, gap = risk.gap, contact = risk.contact, x = character.x, to = point and point.x or nil})
+                        actor_vx = character.physics.velocity.x, actor_vy = character.physics.velocity.y,
+                        step = risk.step, step_ms = character.physics.step_ms, gap = risk.gap, near = risk.near,
+                        contact = risk.contact, x = character.x, to = point and point.x or nil})
                 end
                 state.stance, state.tactic, state.contact_id = point or nil, tactic, nil
                 publish_state(state, env, point and "positioning" or "waiting_position", tactic)
                 return true
             end
         end
-        local window = range_status == "outside" and not risk and motion.entering(shot, character, target, direction)
-        if window then
-            -- 同一目标连续报将入射程也只能让出一个预测窗口，不能靠续报停住追击。
-            if state.entering_id ~= target.object_id then
-                state.entering_id, state.enter_by = target.object_id, env.now + window
-            end
-            if env.now < state.enter_by then
-                release_skill(env)
-                state.tactic = "motion_entering"
-                publish_state(state, env, "waiting_position", "motion_entering")
-                return true
-            end
-        else
-            state.entering_id = nil
+        if entering and motion.wait(state, character, target.object_id, env.now) then
+            release_skill(env)
+            state.tactic = "motion_entering"
+            publish_state(state, env, "waiting_position", "motion_entering")
+            return true
         end
     end
     if state.hold_position then
         -- 驻守由指挥按实射复评；贴身解围不把没击退当作站位失败。
         state.progress_at, state.last_shot_x = env.now, nil
-    elseif task.hunt and task.positioning and env.now - state.progress_at > STALL_SECONDS then
-        return blocked(state, env, "attack_stalled")
     end
     if range_status ~= "inside" then
         if task.escort then return travel(state, env, range_reason) end
