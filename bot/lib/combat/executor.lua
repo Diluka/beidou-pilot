@@ -21,7 +21,6 @@ local positioning = require("lib.combat.positioning")
 local motion = require("lib.combat.motion")
 local focus = require("lib.combat.focus")
 local hunt_effects = require("lib.combat.hunt_effects")
-local skills = require("lib.combat.skills")
 local space = require("lib.combat.space")
 local tactics = require("lib.combat.tactics")
 local terrain = require("lib.terrain")
@@ -495,16 +494,11 @@ local function resume_jump(state, world, env, move)
     local technique = state.technique
     local action = technique and technique.resume and technique.resume(jump, world, move, target, env)
     if action == "attack" then
-        local game = env.context.game
-        local attacks = game.local_attacks
         local accepted, reason = swing(state, env, jump.shot, jump.direction, world, target)
         if accepted == nil then return end
         if not accepted then return blocked(state, env, reason) end
         jump.sent = true
-        if attacks and attacks.status == "ok" and attacks.last_seq and world.character.on_ground == false then
-            state.air_sample = {scene = world.scene_generation, seq = attacks.last_seq, id = target.object_id,
-                skill = jump.shot.skill_id or 0, source = jump.y, y = world.character.y, t = env.now}
-        end
+        require("lib.combat.air_sample").start(env.context, target.object_id, jump.shot.skill_id or 0, jump.y)
         state.pending_hits[target.object_id].ambiguous = true
         publish_state(state, env, "jump_throw", "attacking")
     elseif action == "released" then
@@ -679,17 +673,11 @@ local function prepare_hunt(state, task, world, env)
         resume_jump(state, world, env, move)
         return
     end
-    local loadout, reason = skills.loadout(c, world.inventory_info, task)
-    if not loadout then
-        loadout, reason = hunt_effects.fallback(state, world, task, native, hunt_effects.path(env), reason)
-    end
-    if not loadout and not task.skill_id and not task.area_skill_id then
-        loadout = require("lib.combat.opportunity").close_loadout(env.context, state, reason)
-    end
+    local loadout, reason = hunt_effects.loadout(state, world, task, native, hunt_effects.path(env))
     if not loadout then
         release_skill(env)
         state.target_id, state.skill_id, state.pending_hits = nil, nil, {}
-        publish_state(state, env, "paused", reason)
+        publish_state(state, env, hunt_effects.waiting[reason] and "waiting_observation" or "paused", reason)
         return
     end
     local shot = loadout.single or loadout.area
@@ -1067,7 +1055,8 @@ local function tick(state, env, task)
         if continuous and directive.types and not task.hunt and shot.effects[1].geometry.melee_guard then
             mob_filter.projectiles(shot, env.navigation(), directive.types, directive.region)
         end
-        if continuous then directive_module.interchangeable(shot, list) end
+        -- 允许原版在明确给出的多个可打对象之间替选；单一目标仍不能打到名单外。
+        if continuous or task.hunt and directive.mode == "objects" then directive_module.interchangeable(shot, list) end
         range_status, range_reason, direction =
             env.aim(shot, character, target, shot.area_direction or facing, env.attack_terrain(), world)
         -- 最近的怪可能贴身触发挥击。连续模式优先用当前能打中的其他候选，不改变锁定语义。
@@ -1286,24 +1275,6 @@ end
 
 local function run(state, env)
     local task = env.task or read_task(env)
-    local sample = state.air_sample
-    if sample then
-        local game = env.context.game
-        local feed = game.local_attacks
-        if not feed or feed.status ~= "ok" or feed.scene_generation ~= sample.scene or env.now - sample.t > 1 then
-            state.air_sample = nil
-        elseif feed.last_seq > sample.seq then
-            state.air_sample = nil
-            local first = feed.events[sample.seq - feed.first_seq + 2]
-            if first and first.seq == sample.seq + 1 and first.skill_id == sample.skill then
-                local result = require("lib.hunt.combat").attack(first, sample.id)
-                local hit = result.by_target[sample.id]
-                game.log(("战斗跳跃 id=%d 技能%d 脚点%g→%g 出手%g 仍离地%s 目标伤害%s"):format(
-                    sample.id, sample.skill, sample.source, sample.y, first.y or sample.y,
-                    tostring(game.character.on_ground == false), hit and hit.damage or "未确认"))
-            end
-        end
-    end
     -- 站位战斗的无进展预算只扣这次无法观察的活动时间，不能清零此前累计的等待。
     -- 即使复帧先看到任务过期，也不能把旧站位或旧攻击的未命中样本带进下一次决策。
     if state.task_id and not state.params.hunt and state.params.positioning and env.real_now and state.last_real_step

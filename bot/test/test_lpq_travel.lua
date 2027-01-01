@@ -56,6 +56,16 @@ assert(#steps_up == 2 and steps_up[1].kind == "jumpup" and steps_up[2].kind == "
 assert(not terrain.plan(wings, 1, 2, { speed = 125, blocked = wings.blocked }))
 assert(route_plan.plan(wings, 1, 2, {})[1].side == 1)
 
+-- 实机在 -152 撞楼梯立面，不能按开放边沿的候选一直向左走。
+local short = tower({ { -152, -81, -1433 }, { -180, 177, -1399 } }, nil, 922010100)
+assert(route_plan.plan(short, 1, 2, { start_x = -152, goal_x = 0 })[1].kind == "downjump")
+local headroom = tower({ { -203, -27, -1793 }, { -120, -69, -1859 }, { -125, -57, -1924 } })
+local vertical = assert(route_plan.plan(headroom, 1, 2, {}))[1]
+route_plan.clear_column(headroom, vertical, { { x = -87, y = -1924 } })
+assert(vertical.x == vertical.destination and vertical.x <= -110 and vertical.x >= -112)
+route_plan.clear_column(headroom, vertical, { { x = -114, y = -1924 } })
+assert(vertical.x == vertical.destination and vertical.x >= -80 and vertical.x <= -77)
+
 -- 二关接壤台有 53px 落差；三关连续不同高度的窄踏板有 76/77px 上升。
 local stairs = tower({ { -39, 46, -836 }, { -215, -39, -889 } })
 assert(route_plan.plan(stairs, 1, 2, {})[1].directional_launch.sign == -1)

@@ -752,10 +752,7 @@ local function hunt_request(context, state, command, world)
         avoid_damage = command.avoid_damage ~= "0",
     }
     -- 只校验本次请求，不把自动选中的技能固化到 Goal；补给和交接后仍用原始偏好重新选择。
-    local loadout, why = skills.loadout(c, world.inventory_info, request)
-    if not loadout then
-        loadout, why = hunt_effects.fallback(state, world, request, context.game.character, context.condition_catalog, why)
-    end
+    local loadout, why = hunt_effects.loadout(state, world, request, context.game.character, context.condition_catalog)
     if not loadout then
         local stop = skills.stop_reason(bot_root(context), why)
         if stop or (request.skill_id or request.area_skill_id) and not skills.temporary[why] then

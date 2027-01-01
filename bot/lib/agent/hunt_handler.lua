@@ -670,27 +670,14 @@ local function direct(goal, env)
     if goal.recheck_at then return pause(goal, env, "executor_recheck") end
     focus.observe(env.context, s)
     if world.monsters_complete ~= true or not world.mobs then return pause(goal, env, "monsters_incomplete") end
-    local loadout, reason = skills.loadout(c, world.inventory_info, spec)
+    local loadout, reason = hunt_effects.loadout(s, world, spec, env.character, hunt_effects.path(env))
     if not loadout then
-        loadout, reason = hunt_effects.fallback(s, world, spec, env.character, hunt_effects.path(env), reason)
-    end
-    if not loadout then
-        -- 读不到不等于卸下或换装。上次核实的编号只用于识别同一武器缺样，绝不据此出手。
-        if reason == "weapon_unknown" or reason == "skill_range_unverified" then
-            local inv = world.inventory_info
-            if not inv or inv.status ~= "ok" or not inv.checksums_valid or not inv.equipped then
-                return pause(goal, env, reason)
-            end
-            if not c.attack_profile and goal.verified_weapon then
-                for _, item in ipairs(inv.equipped) do
-                    if item.slot == -11 and item.item_id == goal.verified_weapon then
-                        -- 离地后原版可能不再发布站姿框。只保留正在执行的这一跳，不以旧框重选攻击。
-                        if c.on_ground == false and not c.on_rope and fight and fight.phase == "jump_throw"
-                            and fight.jump_id and move and move.jump_id == fight.jump_id then return end
-                        return pause(goal, env, reason)
-                    end
-                end
-            end
+        local pending = skills.pending_weapon(c, world.inventory_info, goal.verified_weapon, reason)
+        if pending then
+            -- 离地后原版可能不再发布站姿框。只保留正在执行的这一跳，不以旧框重选攻击。
+            if pending == "profile_pending" and c.on_ground == false and not c.on_rope and fight
+                and fight.phase == "jump_throw" and fight.jump_id and move and move.jump_id == fight.jump_id then return end
+            return pause(goal, env, reason)
         end
         if skills.stop_reason(env.bot_root, reason) then return reason end
         return pause(goal, env, reason)

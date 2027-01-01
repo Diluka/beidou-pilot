@@ -29,6 +29,7 @@ local function env_of(context, now)
 end
 
 function main(context)
+    if context.state.air_sample then require("lib.combat.air_sample").observe(context) end
     if type(context.shared) ~= "table" or type(context.events) ~= "table" or type(context.game) ~= "table" then
         context.state.combat_unavailable = "shared_events_or_game_unavailable"
         return "done"

@@ -41,6 +41,7 @@ end
 function M.observe(level, monsters, x, seen)
     local stage = stages[level]
     local rat, position, enemy, distance, alive
+    local ids = {}
     for _, mob in ipairs(monsters) do
         if mob.active ~= false and mob.hp_percent ~= 0 then
             alive = true
@@ -50,6 +51,7 @@ function M.observe(level, monsters, x, seen)
             if point and mob.x and mob.y and (not position or point.y > position.y) then
                 rat, position = mob, point
             elseif mob.x and mob.y and (id == stage.boss or stage.adds[id]) then
+                ids[#ids + 1] = mob.object_id
                 local dx = math.abs(x - mob.x)
                 if not enemy or dx < distance then
                     enemy, distance = mob, dx
@@ -61,7 +63,7 @@ function M.observe(level, monsters, x, seen)
     for _ in pairs(seen) do
         count = count + 1
     end
-    return rat, position, enemy, count, alive
+    return rat, position, enemy, count, alive, ids
 end
 
 -- 只派最近的托管成员收票，其他人继续应战；同距按原队顺序。
@@ -101,7 +103,7 @@ function M.step(ctx, s, q)
 
     s.seen = s.seen or {}
     s.triggers = s.triggers or {}
-    local rat, point, enemy, count, alive = M.observe(q.level, scene.monsters, c.x, s.seen)
+    local rat, point, enemy, count, alive, ids = M.observe(q.level, scene.monsters, c.x, s.seen)
     if count > (s.count or 0) then
         s.count = count
         g.log(("时空裂缝第%d关，已见首领%d 共%d只"):format(q.level, stage.boss, count))
@@ -153,7 +155,7 @@ function M.step(ctx, s, q)
         if reason then return "failed", reason end
     else
         q.phase = "boss_fight"
-        local _, reason = field.fight(ctx, s.field, q, enemy)
+        local _, reason = field.fight(ctx, s.field, q, enemy, ids)
         if
             reason == "no_attack_skill"
             or reason == "skill_range_unverified"

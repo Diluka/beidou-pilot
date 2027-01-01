@@ -27,6 +27,17 @@ function M.build(data, map, motion, policy)
             local right = math.min(source.right, target.right)
             local rise = source.segments[3] - target.segments[3]
             if policy.no_downjump and left <= right and rise < 0 then g.blocked[i .. ":" .. j .. ":downjump"] = true end
+            -- 下方宽台完全包住短踏板时，原生走落候选也可能指向封闭的楼梯立面。
+            -- 优先从脚下穿到宽台，净空、绳轴及禁下穿仍由原规划与执行器核实。
+            if
+                not policy.no_downjump
+                and rise < 0
+                and rise >= -model.drop_max
+                and target.left < source.left
+                and source.right < target.right
+            then
+                g.blocked[i .. ":" .. j .. ":drop"] = true
+            end
             -- 连续短台只重合数像素，直接助跑容易越过起跳窗；
             -- 中间有宽踏板时按两次竖跳处理，由通用规划逐次核验净空。
             if rise > 0 and rise <= height and right - left < 16 and left <= right + 30 then
@@ -75,6 +86,41 @@ function M.build(data, map, motion, policy)
     end
     g.candidates = { jumpup = jumps, step = steps, drop = c.drop, walk = c.walk, rope = c.rope }
     return g
+end
+
+-- 对齐前按本拍头顶怪物选列。只挪动同一块水平重叠带内的竖跳；有其它可落脚层时保留原计划。
+function M.clear_column(g, e, mobs)
+    if e.kind ~= "jumpup" or e.x ~= e.destination then return end
+    local a, b = g.platforms[e.from], g.platforms[e.to]
+    local l, r = math.max(a.left, b.left), math.min(a.right, b.right)
+    if r - l < 24 or not terrain.flat_strip(a, l, r) or not terrain.flat_strip(b, l, r) then return end
+    local y = a.segments[3]
+    local function clearance(x)
+        local gap = math.huge
+        for _, m in ipairs(mobs) do
+            if m.active ~= false and m.x and m.y and m.y < y and m.y >= y - g.motion.jump - g.model.stand_height then
+                gap = math.min(gap, math.abs(m.x - x))
+            end
+        end
+        return gap
+    end
+    if clearance(e.x) > 40 then return end
+    for i, p in ipairs(g.platforms) do
+        if
+            i ~= e.from
+            and i ~= e.to
+            and p.right >= l
+            and p.left <= r
+            and p.segments[3] >= y - g.motion.jump
+            and p.segments[3] < y
+        then
+            return
+        end
+    end
+    local x = clearance(l + 8) > clearance(r - 8) and l + 8 or r - 8
+    if clearance(x) > clearance(e.x) then
+        e.x, e.destination = x, x
+    end
 end
 
 function M.plan(g, from, to, options)

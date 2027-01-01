@@ -190,8 +190,10 @@ function M.step(ctx, s, q)
         return action(field.take(ctx, s.field, q, drop))
     end
     local target, best, fight
+    local ids = {}
     local function consider(obj, monster)
         if obj.object_id ~= s.target and not assigned(obj) then return end
+        if monster then ids[#ids + 1] = obj.object_id end
         local cost = obj.object_id == s.target and -1 or distance(c, obj)
         if not best or cost < best then
             target, best, fight = obj, cost, monster
@@ -209,7 +211,7 @@ function M.step(ctx, s, q)
                 and (map == first and (id == 9300005 or id == 9300006) or map == third and id == 9300007)
             then
                 consider(mob, true)
-                if math.abs(c.y - mob.y) <= 85 then nearby[#nearby + 1] = { mob = mob, distance = distance(c, mob) } end
+                if math.abs(c.y - mob.y) <= 150 then nearby[#nearby + 1] = { mob = mob, distance = distance(c, mob) } end
             end
         end
     end
@@ -235,7 +237,7 @@ function M.step(ctx, s, q)
     end
     if target then
         s.empty, s.target, q.phase = nil, target.object_id, fight and "fight" or "break_box"
-        if fight then return action(field.fight(ctx, s.field, q, target)) end
+        if fight then return action(field.fight(ctx, s.field, q, target, ids)) end
         return action(field.box(ctx, s.field, q, target))
     end
     if s.target then

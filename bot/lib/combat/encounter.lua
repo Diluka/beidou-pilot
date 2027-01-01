@@ -10,15 +10,16 @@ local M = {}
 function M.step(ctx, s, spec)
     local g, now = ctx.game, ctx.tick.time
     local e = s.encounter
-    if not e or e.scene ~= g.world.scene_generation or e.target ~= spec.object_ids or e.last + 1 ~= ctx.tick.index then
+    local target = spec.focus_object_id or spec.object_ids
+    if not e or e.scene ~= g.world.scene_generation or e.target ~= target or e.last + 1 ~= ctx.tick.index then
         if e then
             g.player.skill(nil)
             g.player.jump(false)
         end
         e = {
             scene = g.world.scene_generation,
-            target = spec.object_ids,
-            combat = { effect_catalog = spec.catalog },
+            target = target,
+            combat = { effect_catalog = spec.catalog, verified_weapon = s.verified_weapon },
             motion = {},
         }
         s.encounter = e
@@ -60,12 +61,28 @@ function M.step(ctx, s, spec)
     env.observe = function() return world end
     local ok, err = executor.step(e.combat, env)
     if not ok then return nil, err end
+    s.verified_weapon = e.combat.verified_weapon
     if env.receipt then return nil, env.receipt.reason end
     local result = executor.feedback(e.combat)
+    if result.phase ~= "engaged" and now >= (s.report_at or 0) then
+        s.report_at = now + 4
+        g.log(
+            ("接战 %s %s id=%s %s 站位%s,%s"):format(
+                result.phase,
+                result.reason or "",
+                target,
+                result.tactic or "",
+                result.x or "-",
+                result.y or "-"
+            )
+        )
+    end
     local handled, phase, reason = jump.step(e.motion, env, world, env.navigation(), result)
     e.move = handled and { phase = phase, reason = reason, jump_id = e.motion.jump_id, target_id = result.target_id }
         or nil
     if result.phase == "paused" then
+        -- 持有动作槽的短委派不经补货调度，不能等一个不会启动的补给行程。
+        if result.reason == "projectile_ammo_unverified" then return nil, result.reason end
         local stop = skills.stop_reason(env.bot_root, result.reason)
         if stop and stop ~= "inventory_unknown" and stop ~= "restricted" then return nil, stop end
     end
@@ -73,12 +90,18 @@ function M.step(ctx, s, spec)
 end
 
 -- 指定对象的短委派。只执行战斗端回传的转向或战斗跳，行程仍归调用者。
-function M.target(ctx, s, mob, fixed)
+function M.target(ctx, s, mob, fixed, ids)
     local p = ctx.game.player
     if s.hold then return true end
-    local result, why = M.step(ctx, s, { object_ids = mob.object_id, direct_only = fixed, catalog = s.catalog })
+    local many = ids and #ids > 1
+    local result, why = M.step(ctx, s, {
+        object_ids = many and table.concat(ids, ",") or mob.object_id,
+        focus_object_id = many and mob.object_id or nil,
+        direct_only = fixed,
+        catalog = s.catalog,
+    })
     if not result then return nil, why end
-    if result.phase == "need_facing" then
+    if result.phase == "need_facing" and (result.reason == "left" or result.reason == "right") then
         local ok, reason = p.move(result.reason)
         if not ok then return nil, reason end
     elseif result.phase == "positioning" or result.phase == "blocked" then

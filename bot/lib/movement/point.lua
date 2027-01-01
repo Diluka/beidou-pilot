@@ -115,6 +115,7 @@ function M.to(ctx, s, x, y, margin, policy, portal)
     if e.kind == "walk" or e.kind == "step" then
         s.action = { edge = e, graph = g, started_at = t }
     else
+        if g.motion and ctx.game.scene.monsters_complete then route.clear_column(g, e, ctx.game.scene.monsters) end
         s.action = edges.new(e, g, c, t, { motion = g.motion, miss = s.miss })
     end
     s.floor = nil

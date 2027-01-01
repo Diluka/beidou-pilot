@@ -4,6 +4,7 @@ local encounter = require("lib.combat.encounter")
 local M = {}
 
 function M.step(ctx, q, rules)
+    if ctx.state.air_sample then require("lib.combat.air_sample").observe(ctx) end
     if q.submitting and (not q.submitted or not q.clear) then return rules.submit(ctx, q) end
     if q.clear and (not q.main or q.map == q.main) then return rules.leave(ctx, q) end
     local me = ctx.game.character.id

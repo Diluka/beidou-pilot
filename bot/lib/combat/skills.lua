@@ -92,6 +92,17 @@ end
 
 M.temporary = {mp_insufficient = true, projectile_ammo_unverified = true, hp_insufficient = true}
 
+-- 读不到不等于卸下或换装。上次核实的编号只用于识别同一武器缺样，绝不据此出手。
+function M.pending_weapon(c, inv, verified, reason)
+    if reason ~= "weapon_unknown" and reason ~= "skill_range_unverified" then return end
+    if not inv or inv.status ~= "ok" or not inv.checksums_valid or not inv.equipped then return "inventory_unknown" end
+    if not c.attack_profile and verified then
+        for _, item in ipairs(inv.equipped) do
+            if item.slot == -11 and item.item_id == verified then return "profile_pending" end
+        end
+    end
+end
+
 -- 仅在没有替代攻击时判断。观察暂缺先停手重读；不能假定未托管的角色会用药或补货。
 function M.stop_reason(root, reason)
     if reason == "skills_unavailable" or reason == "mp_unknown" then return nil end

@@ -44,13 +44,18 @@ local function strike_box(game, target)
     if not ok then return nil, reason end
 end
 
-function M.fight(ctx, s, q, mob)
+function M.fight(ctx, s, q, mob, ids)
     local p, busy = begin(ctx, s, q, "fight", mob)
     if not p then return end
+    -- 战斗选的射击点可能和怪物不在同一平台。在途改追怪物脚点会撤掉刚规划的跳跃或绳段。
+    if busy then
+        local _, reason = travel.to(ctx, s.travel, s.travel.x, s.travel.y, 8)
+        return nil, reason
+    end
     local c, nav = ctx.game.character, ctx.scene.terrain.navigation
     -- 先实查原地射程。挂绳、腾空时仍由行程接管，不能把战斗的等待误当作已到位。
-    if not busy and c.on_ground and not c.on_rope then
-        local handled, reason, _, stance = encounter.target(ctx, q, mob)
+    if c.on_ground and not c.on_rope then
+        local handled, reason, _, stance = encounter.target(ctx, q, mob, false, ids)
         if handled or reason then return nil, reason end
         if stance.x then
             local _, why = travel.to(ctx, s.travel, stance.x, stance.y, 8)

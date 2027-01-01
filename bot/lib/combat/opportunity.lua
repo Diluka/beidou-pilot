@@ -16,6 +16,7 @@ local waiting = {
     buffs_unknown = true,
     restricted = true,
 }
+M.waiting = waiting
 
 -- 有些近战武器没有原版动作框。只接受选技菜单中已核实的单体挥击，
 -- 再核对职业、装备、等级消耗与施放窗口。副本实跑的近身距离只用于尝试，不证明命中。
@@ -46,7 +47,7 @@ function M.swing(ctx, s, q, mob, here)
     local menu = {}
     local shot, reason = skills.choose(c, g.inventory, nil, menu)
     if shot or reason ~= "skill_range_unverified" then return nil, waiting[reason] end
-    local skill, why = swing(g, q.catalog, menu, s.attack and s.attack.verified_weapon)
+    local skill, why = swing(g, q.catalog, menu, q.verified_weapon)
     if not skill then return nil, waiting[why] end
     if s.focus and #here > 1 then
         local choices, best = {}, nil
@@ -130,19 +131,18 @@ function M.basic(c, inventory, reason)
     return false
 end
 
-function M.close_loadout(ctx, state, reason)
-    if not ctx or not state.effect_catalog then return end
-    local game, menu = ctx.game, {}
+function M.close_loadout(game, state, reason, menu)
+    local pending = skills.pending_weapon(game.character, game.inventory, state.verified_weapon, reason)
+    if pending then return nil, pending end
     local id
     if reason == "skill_range_unverified" then
-        skills.choose(game.character, game.inventory, nil, menu)
         local why
         id, why = swing(game, state.effect_catalog, menu, state.verified_weapon)
-        if why and why ~= "skill_range_unverified" then return end
+        if why and why ~= "skill_range_unverified" then return nil, why end
     end
-    if not id and not M.basic(game.character, game.inventory, reason) then return end
+    if not id and not M.basic(game.character, game.inventory, reason) then return nil, reason end
     local shot = range.query(id, game.character, game.inventory)
-    if not shot.effects[1] then return end
+    if not shot.effects[1] then return nil, reason end
     shot.close_only = id and 73 or 36
     return { single = shot }
 end
