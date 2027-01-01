@@ -133,8 +133,19 @@ def open_window(backend: Backend, name: WindowName) -> UIWindow:
     window = matches[0]
     if (window["width"], window["height"]) != (spec.width, spec.height) or window["root_rect"] is None:
         raise ClientError("ui_layout_changed", "窗口布局与已校准版本不符。", {"window": name})
+    click_title(backend, snapshot, window, name)
+    activated = read_ui(backend)
+    focused = activated["dialog"]["focused_window"]
+    if not focused or focused["address"] != window["address"]:
+        raise ClientError("ui_activation_failed", "标题栏点击后未确认目标窗口取得焦点。", {"window": name})
+    return next(current for current in activated["windows"] if current["address"] == window["address"])
+
+
+def click_title(backend: Backend, snapshot: UISnapshot, window: UIWindow, name: WindowName) -> None:
     # 在可见标题栏激活窗口，防止重叠窗口接收加点或物品双击。
     rect = window["root_rect"]
+    if rect is None:
+        raise ClientError("ui_unavailable", "窗口根坐标不可用。")
     above = snapshot["windows"][snapshot["windows"].index(window) + 1:]
     title_point = None
     for x in range(20, window["width"] - 30, 10):
@@ -146,11 +157,6 @@ def open_window(backend: Backend, name: WindowName) -> UIWindow:
     if title_point is None:
         raise ClientError("ui_title_occluded", "目标窗口标题栏被其他窗口覆盖。", {"window": name})
     click_window(backend, window, *title_point)
-    activated = read_ui(backend)
-    focused = activated["dialog"]["focused_window"]
-    if not focused or focused["address"] != window["address"]:
-        raise ClientError("ui_activation_failed", "标题栏点击后未确认目标窗口取得焦点。", {"window": name})
-    return next(current for current in activated["windows"] if current["address"] == window["address"])
 
 
 def click_window(backend: Backend, window: UIWindow, x: int, y: int, *, double: bool = False) -> None:

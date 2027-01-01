@@ -137,21 +137,29 @@ export type SupplyStatus = "completed" | "partial";
 
 // 按原版高级券窗口的控件编号排序，不按画面行列排序。
 export const gachaPools = ["射手村", "魔法密林", "勇士部落", "废弃都市", "林中之城", "古代神社", "男澡堂", "女澡堂", "新叶城", "诺特勒斯号"] as const;
+const gachaSteps: Record<string, string> = {
+  inventory_open: "打开背包", inventory_activate: "激活背包", inventory_tab: "切换现金栏",
+  inventory_scroll: "滚动到百宝券", inventory_close: "关闭背包", ticket_menu: "打开地点选择窗口", ticket_draw: "选择地点抽奖",
+};
+export type GachaWorkflow = { step: string; attempts: number; reason?: string };
 export type GachaResult = {
   status: "completed" | "insufficient_tickets" | "inventory_full";
   pool: number; requested: number; drawn: number; remaining: number;
+  unidentified?: number;
 };
 
 export function gachaSummary(result: GachaResult) {
   const reason = result.status === "completed" ? "抽奖完成" : result.status === "insufficient_tickets" ? "百宝券不足，已停止" :
     "背包空间不足，已停止。请确保装备、消耗、设置和其他栏各有一个空位";
-  return `${gachaPools[result.pool - 1]} · 已抽 ${result.drawn}/${result.requested} 次，剩余 ${result.remaining} 张券。${reason}。`;
+  return `${gachaPools[result.pool - 1]} · 已抽 ${result.drawn}/${result.requested} 次，剩余 ${result.remaining} 张券。${reason}。` +
+    (result.unidentified ? `其中 ${result.unidentified} 次已扣券，奖品待核对。` : "");
 }
 
 export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"], expectedRequestId?: string): {
   message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string; supplyStatus?: SupplyStatus;
   gacha?: GachaResult;
-  drawn?: number; lastConfirmedTickets?: number;
+  workflow?: GachaWorkflow;
+  drawn?: number; lastConfirmedTickets?: number; unidentified?: number;
   noActiveManager?: true; botRequestId?: string;
   queuedRequestId?: string;
 } | null {
@@ -216,6 +224,7 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
           typeof remaining !== "number" || !Number.isSafeInteger(remaining) || remaining < 0 ||
           (status === "completed") !== (drawn === requested) || (status === "insufficient_tickets" && remaining !== 0)) return null;
       const gacha: GachaResult = { status, requested, drawn, remaining, pool };
+      if (positiveInt32(data.unidentified) && data.unidentified <= drawn) gacha.unidentified = data.unidentified;
       const awards = drawn > 0 && typeof data.awards === "string" && data.awards ? ` 获得：${data.awards}` : "";
       return { message: gachaSummary(gacha) + awards, confirmed: true, gacha };
     }
@@ -229,9 +238,15 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
     const failure = { message: error.message, confirmed: false, errorCode: typeof error.code === "string" ? error.code : undefined };
     if (action === "gacha" && details) {
       const drawn = details.drawn, tickets = details.last_confirmed_tickets;
+      const { step, attempts, reason } = record(details.workflow) ?? {};
+      const workflow = typeof step === "string" && Object.hasOwn(gachaSteps, step) &&
+        typeof attempts === "number" && Number.isInteger(attempts) && attempts >= 0 && attempts <= 100
+        ? { step: gachaSteps[step], attempts, reason: typeof reason === "string" ? reason : undefined } : undefined;
       return { ...failure,
+        workflow,
         botRequestId: typeof failedId === "string" && /^[a-f0-9]{32}$/.test(failedId) ? failedId : undefined,
         drawn: typeof drawn === "number" && Number.isInteger(drawn) && drawn >= 0 ? drawn : undefined,
+        unidentified: positiveInt32(details.unidentified) ? details.unidentified : undefined,
         lastConfirmedTickets: typeof tickets === "number" && Number.isSafeInteger(tickets) && tickets >= 0 ? tickets : undefined };
     }
     // 旧镜像无执行会话和等待回执超时共用错误码，不能仅凭错误码建议重启。

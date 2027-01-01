@@ -83,11 +83,16 @@ test("抽奖错误在当前页面与共享作业保留相同的停因、建议�
   assert.match(rejected.resultMessage!, /请求 3 次.*关闭.*商店/);
   assert.doesNotMatch(rejected.resultMessage!, /已确认|余券/);
   code = "gacha_unconfirmed";
-  details = { request_id: requestId, drawn: 1, last_confirmed_tickets: 50, extra: "private-field" };
+  details = { request_id: requestId, drawn: 1, last_confirmed_tickets: 50, extra: "private-field",
+    workflow: { step: "ticket_draw", attempts: 1, reason: "inventory_unavailable", message: "private-text" } };
   const uncertain = await draw();
   assert.equal(uncertain.status, "unknown");
-  assert.match(uncertain.resultMessage!, /已确认 1\/3.*上次核实余券 50 张.*未确认.*不要重复/);
-  assert.equal(requests.filter(r => r.action === "gacha").length, 3);
+  assert.match(uncertain.resultMessage!, /已确认 1\/3.*上次核实余券 50 张.*选择地点抽奖.*尝试 1 次.*读取完整背包.*未确认.*不要重复/);
+  details.workflow = { step: "inventory_open", attempts: 0, reason: "private-text" };
+  const unknown = await draw();
+  assert.equal(unknown.status, "unknown");
+  assert.match(unknown.resultMessage!, /打开背包.*尝试 0 次.*用券结果未确认/);
+  assert.equal(requests.filter(r => r.action === "gacha").length, 4);
 });
 
 test("抽奖回执必须对应本次请求；背包不足时提前结束，不重复发令", async t => {

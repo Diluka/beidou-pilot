@@ -90,14 +90,16 @@ class ClientActionsTests(unittest.TestCase):
                                 "remaining": 0,
                                 "requested": count,
                                 "pool": pool,
-                                "prizes": "2044901;" * drawn,
+                                "prizes": "2044901;" * (drawn - unidentified),
+                                "unidentified": unidentified,
                             }
                         )
                     )
 
-        for request, count, pool, status, drawn in (
-            ({}, 1, 1, "completed", 1),
-            ({"count": 100, "pool": 10}, 100, 10, "insufficient_tickets", 2),
+        for request, count, pool, status, drawn, unidentified in (
+            ({}, 1, 1, "completed", 1, 0),
+            ({"count": 3}, 3, 1, "completed", 3, 1),
+            ({"count": 100, "pool": 10}, 100, 10, "insufficient_tickets", 2, 0),
         ):
             progress = []
             with patch("beidou_pilot.gacha_request.time.sleep", side_effect=respond) as wait:
@@ -105,11 +107,14 @@ class ClientActionsTests(unittest.TestCase):
             self.assertEqual(wait.call_count, 2)
             self.assertEqual(len(progress), 1)
             self.assertEqual((result["status"], result["drawn"]), (status, drawn))
-            self.assertEqual(result["awards"], f"2044901 ×{drawn}")
+            self.assertEqual(result["awards"], f"2044901 ×{drawn - unidentified}")
+            self.assertEqual(result["unidentified"], unidentified)
             self.assertEqual(len(list(self.queue.glob("*.cmd"))), 1)
             (self.queue / "slot1.cmd").unlink()
 
     def test_stopped_gacha_only_reports_confirmed_counts_without_retry(self):
+        workflow = {"step": "ticket_draw", "attempts": 1, "reason": "inventory_unavailable"}
+
         def stop(_):
             cmd = dict(line.split("=", 1) for line in (self.queue / "slot1.cmd").read_text().splitlines())
             self.request_id = cmd["id"]
@@ -122,12 +127,13 @@ class ClientActionsTests(unittest.TestCase):
                         "drawn": 1,
                         "remaining": 50,
                         "status": status,
+                        "workflow": {**workflow, "message": "private"},
                     }
                 )
             )
 
         for status, count, expected in (
-            ("gacha_unconfirmed", 3, {"drawn": 1, "last_confirmed_tickets": 50}),
+            ("gacha_unconfirmed", 3, {"drawn": 1, "last_confirmed_tickets": 50, "workflow": workflow}),
             ("completed", 1, {}),  # 缺少奖品明细，不能显示为已确认一次。
         ):
             with (

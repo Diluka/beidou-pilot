@@ -100,6 +100,8 @@ test("抽奖必须有可核对的次数、地点、余券和停止原因，排�
   } }, "gacha");
   assert.match(receipt({})!.message, /射手村.*已抽 100\/100 次.*剩余 1 张券.*完成/);
   assert.match(receipt({ drawn: 2, requested: 2, awards: "超级药水 ×2" })!.message, /获得：超级药水 ×2/);
+  assert.match(receipt({ drawn: 2, requested: 2, unidentified: 1, awards: "超级药水 ×1" })!.message,
+    /已抽 2\/2.*1 次已扣券，奖品待核对.*获得：超级药水 ×1/);
   assert.match(receipt({ status: "insufficient_tickets", drawn: 0, remaining: 0 })!.message, /0\/100.*券不足/);
   assert.match(receipt({ status: "inventory_full", drawn: 2 })!.message, /2\/100.*空间不足/);
   for (const fields of [{ requested: 101 }, { status: "unknown" }, { status: "accepted" }, { status: "queued", request_id: "f".repeat(32) },
@@ -107,6 +109,20 @@ test("抽奖必须有可核对的次数、地点、余券和停止原因，排�
     { status: "insufficient_tickets", drawn: 1 }, { status: "inventory_full", drawn: 0.5 }]) {
     assert.equal(receipt(fields), null);
   }
+});
+
+test("抽奖阻断仅接受抽奖步骤和有效尝试次数，不改变不明结果", () => {
+  const stop = (step: string, attempts: unknown) => quickJobReceipt({ ok: false, error: {
+    code: "gacha_unconfirmed", message: "未确认", details: { workflow: { step, attempts, reason: "inventory_changed" } },
+  } }, "gacha")!;
+  for (const attempts of [0, 100]) {
+    const receipt = stop("inventory_scroll", attempts);
+    assert.equal(receipt.confirmed, false);
+    assert.equal(receipt.errorCode, "gacha_unconfirmed");
+    assert.deepEqual(receipt.workflow, { step: "滚动到百宝券", attempts, reason: "inventory_changed" });
+  }
+  for (const attempts of [true, "1", 1.5, -1, 101]) assert.equal(stop("ticket_draw", attempts).workflow, undefined);
+  for (const step of ["book_confirm", "private", "constructor"]) assert.equal(stop(step, 1).workflow, undefined);
 });
 
 test("移动保留原样目标，停止只允许由服务指定原请求号", () => {

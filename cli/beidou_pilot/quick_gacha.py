@@ -1,5 +1,6 @@
 """执行主控已选定的单张高级快乐百宝券。原版选择地点即扣券，无第二次确认。"""
 
+from collections import Counter
 from dataclasses import dataclass
 import time
 from typing import cast
@@ -9,31 +10,18 @@ from .backend import Backend
 from .engines.inventory import InventoryItem
 from .engines.ui import UIWindow
 from .errors import ClientError, JsonObject
-from .quick_manuals import _toggle_bag
+from .inventory_ui import InventoryWindow, open_inventory
 from .quick_service import _closed, _run, _Service
+from .ui_workflow import Operation, Workflow
 
 _TICKET = 5451000
 _MENU = ["0xb38f08", "0xb38ebc", "0xb38eb8"]
-# V17 地点编号按控件而非行列排序。最后两行中的左右地点并不相邻。
-_BUTTONS = {
-    2000: (227, 8, 12, 12),
-    2001: (15, 113, 103, 18),
-    2002: (128, 113, 103, 18),
-    2003: (15, 134, 103, 18),
-    2004: (128, 134, 103, 18),
-    2005: (128, 155, 103, 18),
-    2006: (15, 176, 103, 18),
-    2007: (15, 197, 103, 18),
-    2008: (128, 197, 103, 18),
-    2009: (128, 176, 103, 18),
-    2010: (15, 155, 103, 18),
-}
 _WAIT = 4.0
 
 
 @dataclass
 class _Stock:
-    slots: dict[tuple[int, int], tuple[int, int]]
+    items: Counter[int]
     tickets: int
     first: int
     full: bool
@@ -54,119 +42,79 @@ def _stock(service: _Service) -> _Stock:
     ):
         raise ClientError("inventory_unavailable", "不能确认同一角色五栏库存。")
     capacities = cast(dict[str, int], report["capacities"])
-    free = {kind: capacities.get(str(kind), 0) for kind in range(1, 6)}
-    slots = {}
+    free = {kind: capacities.get(str(kind), 0) for kind in range(1, 5)}
+    items: Counter[int] = Counter()
     tickets = first = 0
     for row in cast(list[InventoryItem], report["items"]):
         kind, slot, item, n = row["inventory_type"], row["slot"], row["item_id"], row["quantity"]
-        if kind == 5 and item != _TICKET:
-            continue  # 其他现金物品不参与扣券和发奖，例如原版宠物没有堆叠数量。
-        if (
-            kind != item // 1_000_000
-            or not 1 <= slot <= capacities.get(str(kind), 0)
-            or (kind, slot) in slots
-            or n is None
-            or n < 0
-            or (kind == 5 and not n)
-        ):
-            raise ClientError("inventory_unavailable", "未确认物品原槽或数量。")
-        free[kind] -= 1
-        slots[kind, slot] = item, n
-        if kind == 5:
+        if item == _TICKET:
+            if kind != 5 or not 1 <= slot <= capacities.get("5", 0) or not n or n < 0:
+                raise ClientError("inventory_unavailable", "未确认百宝券原槽或数量。")
             tickets += n
             first = min(first or slot, slot)
-    return _Stock(slots, tickets, first, any(free[kind] <= 0 for kind in range(1, 5)))
-
-
-def _prize(before: _Stock, after: _Stock) -> int | None:
-    # 分槽比对，不比较跨帧会变化的原生引用。旧堆 +1 和同号新开一格都可确认。
-    if after.tickets != before.tickets - 1:
-        return None
-    ticket = (5, before.first)
-    changes = {s for s in before.slots.keys() | after.slots.keys() if before.slots.get(s) != after.slots.get(s)}
-    if ticket not in changes or len(changes) != 2:
-        return None
-    changes.remove(ticket)
-    key = changes.pop()
-    if key[0] == 5 or key not in after.slots:
-        return None
-    item, n = after.slots[key]
-    if before.slots.get(key, (item, 0)) == (item, n - 1):
-        return item
-    return None
+        elif kind in free:
+            free[kind] -= 1
+            if n is not None:
+                items[item] += n
+    return _Stock(items, tickets, first, min(free.values()) <= 0)
 
 
 def _available(service: _Service) -> None:
     actor = service.check()["character"]
-    if not actor or actor["hp"] <= 0 or not actor["on_ground"]:
-        raise ClientError("character_unavailable", "请在地面站稳后抽奖。")
-
-
-def _open_ticket(service: _Service, bag: str, before: _Stock) -> None:
-    backend = service.backend
-    win = ui.open_window(backend, "inventory")
-    if win.get("instance_ref") != bag:
-        raise ClientError("inventory_unavailable", "激活后背包已变化。")
-    _available(service)
-    if not win["inventory"] or win["inventory"]["selected_type"] != 5:
-        ui.click_window(backend, win, 156, 34)
-        time.sleep(0.1)
-    previous = None
-    while True:
-        screen = ui.read_ui(backend)
-        win = screen["windows"][-1] if screen["windows"] else None
-        focus = screen["dialog"]["focused_window"]
-        if not win or win.get("instance_ref") != bag or not focus or focus["address"] != win["address"]:
-            raise ClientError("inventory_focus_changed", "现金栏不在前台。")
-        view, rect = win["inventory"], win["root_rect"]
-        if not view or not rect or view["selected_type"] != 5 or view["expanded"] or view["first_slot"] < 1:
-            raise ClientError("inventory_layout_unverified", "未确认原版现金栏布局。")
-        index = before.first - view["first_slot"]
-        if 0 <= index < 24:
-            break
-        _available(service)
-        if previous is None:
-            ui.click_window(backend, win, 150, 90)  # 把光标放在物品之间，仅滚动本次打开的背包。
-        elif abs(index) >= abs(previous):
-            raise ClientError("ticket_not_visible", "未确认现金页滚向原槽。")
-        previous = index
-        backend.read("desktop", "scroll", "up" if index < 0 else "down", "--ticks", "1")
-    if _stock(service) != before or backend.read("hotkeys").get("drag_object") is not None:
-        raise ClientError("inventory_changed", "双击前库存已变化或正在拖动物品。")
-    _available(service)
-    screen = ui.read_ui(backend)
-    focus = screen["dialog"]["focused_window"]
-    if not screen["windows"] or screen["windows"][-1] != win or not focus or focus["address"] != win["address"]:
-        raise ClientError("inventory_focus_changed", "双击前现金栏已变化。")
-    backend.desktop(
-        [{"action": "double-click", "x": rect["left"] + 24 + index % 4 * 36, "y": rect["top"] + 66 + index // 4 * 34}]
-    )
+    if not actor or actor["hp"] <= 0:
+        raise ClientError("character_unavailable", "请确认角色已入图且存活。")
 
 
 def _menu(backend: Backend) -> UIWindow | None:
     screen = ui.read_ui(backend)
     windows = screen["windows"]
-    matches = [win for win in windows if win["vtables"][0] == _MENU[0]]
-    if not matches:
+    menu = next((win for win in windows if win["vtables"] == _MENU), None)
+    if not menu:
         return None
-    menu = matches[0]
     focus = screen["dialog"]["focused_window"]
-    buttons = {b["control_id"]: (b["layout_x"], b["layout_y"], b["width"], b["height"]) for b in menu["buttons"]}
-    if (
-        len(matches) != 1
-        or windows[-1] != menu
-        or not menu.get("instance_ref")
-        or menu["vtables"] != _MENU
-        or not menu["root_rect"]
-        or (menu["width"], menu["height"]) != (246, 235)
-        or not focus
-        or focus["address"] != menu["address"]
-        or len(menu["buttons"]) != len(_BUTTONS)
-        or buttons != _BUTTONS
-        or not all(b.get("enabled") is True for b in menu["buttons"])
-    ):
-        raise ClientError("gacha_layout_changed", "未确认唯一聚焦的高级百宝券地点窗口及全部按钮。")
+    if windows[-1] != menu or not focus or focus["address"] != menu["address"]:
+        raise ClientError("gacha_layout_changed", "高级百宝券地点窗口不在前台。")
     return menu
+
+
+def _ticket_menu(service: _Service, bag: InventoryWindow, before: _Stock) -> Operation[UIWindow | None]:
+    def open_ticket(_: UIWindow | None) -> None:
+        current = _stock(service)
+        if current.first != before.first or current.tickets != before.tickets:
+            raise ClientError("inventory_changed", "双击前百宝券已变化。")
+        bag.double_click(5, before.first)
+
+    return Operation(
+        "ticket_menu",
+        lambda: _menu(service.backend),
+        lambda win: win is not None,
+        open_ticket,
+        ("gacha_menu_missing", "未看到高级百宝券地点窗口。"),
+    )
+
+
+def _draw_ticket(service: _Service, menu: UIWindow, pool: int, before: _Stock) -> Operation[_Stock]:
+    def select(current: _Stock) -> None:
+        if current.tickets != before.tickets:
+            raise ClientError("inventory_changed", "点选前券数已变化。")
+        if current.full:
+            raise ClientError("inventory_full", "背包已满。")
+        selected = _menu(service.backend)
+        if not selected or selected.get("instance_ref") != menu.get("instance_ref"):
+            raise ClientError("gacha_menu_changed", "选中地点前原窗口已变化。")
+        buttons = [b for b in selected["buttons"] if b["control_id"] == 2000 + pool]
+        if len(buttons) != 1 or not buttons[0].get("enabled"):
+            raise ClientError("gacha_layout_changed", "未找到可用的目标地点按钮。")
+        service.sent = True
+        ui.click_control(service.backend, selected, 2000 + pool)
+
+    return Operation(
+        "ticket_draw",
+        lambda: _stock(service),
+        lambda stock: service.sent and stock.tickets == before.tickets - 1,
+        select,
+        ("gacha_unconfirmed", "没有确认扣一张券，不重抽。"),
+    )
 
 
 def draw(backend: Backend, pool: int, request_id: str) -> JsonObject:
@@ -198,47 +146,59 @@ def draw(backend: Backend, pool: int, request_id: str) -> JsonObject:
         if resume.get("tickets_before") != before.tickets:
             raise ClientError("inventory_changed", "交接后券数变化。")
         _available(service)
-        if (
-            _menu(backend) is not None
-            or not _closed(backend.read("dialog"))
-            or backend.read("shop").get("open") is not False
-        ):
-            raise ClientError("window_blocked", "已有窗口，未使用百宝券。")
-        bag = _toggle_bag(service)
-        menu = None
-        try:
-            _open_ticket(service, bag, before)
-            deadline = time.monotonic() + _WAIT
-            while (menu := _menu(backend)) is None:
-                if time.monotonic() >= deadline:
-                    raise ClientError("gacha_menu_missing", "未看到高级百宝券地点窗口。")
-                time.sleep(0.05)
-            if _stock(service) != before:
-                raise ClientError("inventory_changed", "抽奖前库存已变化。")
+        if not _closed(backend.read("dialog")) or backend.read("shop").get("open") is not False:
+            raise ClientError("window_blocked", "已有对话或商店，未使用百宝券。")
+
+        def before_input() -> None:
             _available(service)
-            if _menu(backend) != menu:
-                raise ClientError("gacha_menu_changed", "选中地点前原窗口已变化。")
             if time.time_ns() // 1_000_000 >= expires:
                 raise ClientError("gacha_expired", "抽奖批次已过期，未使用百宝券。")
-            service.sent = True
-            ui.click_control(backend, menu, 2000 + pool)
+
+        flow = Workflow(service.result, before_input)
+        menu = _menu(backend)
+        existing_menu = menu is not None
+        opened_bag = None
+        try:
+            if not menu:
+                opening = flow.ensure(open_inventory(backend), attempts=2, wait=0.5)
+                bag = opening.state
+                assert bag is not None
+                if opening.attempts:
+                    opened_bag = bag
+                flow.ensure(bag.activate(), attempts=2, wait=0.2)
+                tab = flow.ensure(bag.select_tab(5), attempts=2, wait=0.3)
+                slot = bag.reveal_slot(before.first)
+                if not slot.reached(tab.state):
+                    before_input()
+                    bag.point_to_grid()
+                    flow.ensure(slot, attempts=2, wait=0.2)
+                menu = flow.ensure(_ticket_menu(service, bag, before), attempts=2, wait=_WAIT / 2).state
+                assert menu is not None
+            # 选择地点会消费。仅发送一次，等待扣券；物品识别不决定是否再点。
+            after = flow.ensure(_draw_ticket(service, menu, pool, before), wait=_WAIT).state
+            service.result.update(remaining=after.tickets)
+            increases = after.items - before.items
             deadline = time.monotonic() + _WAIT
-            while True:
-                after = _stock(service)
-                prize = _prize(before, after)
-                if prize and _menu(backend) is None:
-                    service.result.update(remaining=after.tickets, item_id=prize, quantity=1)
-                    return "drawn"
-                if time.monotonic() >= deadline:
-                    raise ClientError("gacha_unconfirmed", "未同时确认扣一张券、唯一奖品到账和地点窗口关闭，不重抽。")
+            while not increases and time.monotonic() < deadline:
                 time.sleep(0.05)
+                try:
+                    increases = _stock(service).items - before.items
+                except ClientError as error:
+                    service.result["prize_error"] = error.code
+                    break
+            if increases.total() == 1:
+                service.result.update(item_id=next(iter(increases)), quantity=1)
+            return "drawn"
         finally:
-            service.check()
-            if menu and not service.sent and _menu(backend) == menu:
-                ui.click_control(backend, menu, 2000)
-            windows = ui.read_ui(backend)["windows"]
-            if windows and windows[-1].get("instance_ref") == bag and _closed(backend.read("dialog")):
-                _toggle_bag(service, bag)
+            # 只收起自己打开的窗口；收尾失败不推翻已观察到的扣券。
+            try:
+                service.check()
+                if menu and not existing_menu and not service.sent and _menu(backend) == menu:
+                    ui.click_control(backend, menu, 2000)
+                if opened_bag and _closed(backend.read("dialog")) and not _menu(backend):
+                    flow.ensure(opened_bag.close(), attempts=2, wait=0.5)
+            except ClientError as error:
+                service.result["cleanup_error"] = error.code
 
     result = _run(backend, request_id, single, module="gacha")
     if result["status"] == "duplicate":

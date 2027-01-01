@@ -65,7 +65,8 @@ test("重启后可查看抽奖阻断原因和进度，不复制原始输出、�
   run(`
     import { openHistory } from './lib/job-history.ts';
     openHistory().save([{ id: 'blocked', role, action: 'gacha', source: 'web', status: 'failed',
-      gachaStop: { pool: 4, requested: 3, drawn: 1, lastConfirmedTickets: 50 },
+      gachaStop: { pool: 4, requested: 3, drawn: 1, lastConfirmedTickets: 50,
+        workflow: { step: '激活背包', attempts: 2, reason: 'private-reason' } },
       errorCode: 'window_blocked', resultMessage: 'private-text', output: 'private-output',
       createdAt: '2027-01-01T04:30:11Z', finishedAt: '2027-01-01T04:30:12Z' }]);
   `);
@@ -73,7 +74,7 @@ test("重启后可查看抽奖阻断原因和进度，不复制原始输出、�
     const job = publicJob(listJobs(role)[0]);
     assert.equal(job.errorCode, 'window_blocked');
     assert.equal(job.finishedAt, '2027-01-01T04:30:12Z');
-    assert.match(job.resultMessage, /废弃都市.*已确认 1.3.*50 张.*窗口.*关闭/);
+    assert.match(job.resultMessage, /废弃都市.*已确认 1.3.*50 张.*激活背包.*尝试 2 次.*窗口.*关闭/);
     assert.doesNotMatch(JSON.stringify(job), /private/);
   `);
   assert.doesNotMatch(readFileSync(path.join(root, "jobs.sqlite"), "utf8"), /private/);

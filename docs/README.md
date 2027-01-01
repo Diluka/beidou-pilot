@@ -28,6 +28,7 @@
 - [Lua API 导航](LUA_API.md)：指向唯一的 tick Lua 参考。
 - [Tick Lua API](LUA_TICK_API.md)：入口、预算、只读领域、运动观察、动作槽和错误语义。
 - [CLI 与 Lua 的边界](CLIENT_LIMITATIONS.md)：哪些动作/观察在哪个后端可用。
+- [GUI 操作与工作流](UI_WORKFLOW.md)：节点职责、按结果推进、失败归因和实时主控的适用边界。
 
 ## 设计与路线
 

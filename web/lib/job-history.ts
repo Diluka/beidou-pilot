@@ -15,8 +15,9 @@ const errors: Record<string, string> = {
   remote_active: "旧版主控因近期远控输入中止了操作。请更新客户端，或停止操作远程画面 15 秒后再试。",
   remote_input_active: "旧版客户端因近期远控输入未接管窗口。请更新客户端，或停止操作远程画面 15 秒后再试。",
   remote_input_unknown: "客户端未读到远控状态，请检查工作台的远控记录。",
-  window_blocked: "游戏窗口占用中，请先关闭打开的对话、商店或背包。",
-  character_unavailable: "无法确认角色状态，请等角色存活、入图并站稳。",
+  window_blocked: "游戏窗口占用中，请先关闭打开的对话或商店。",
+  dialog_open: "请先结束当前 NPC 对话。", shop_open: "请先关闭当前商店。",
+  character_unavailable: "无法确认角色状态，请核对角色是否已入图且存活。",
   character_dead: "角色已死亡，请先复活。",
   character_changed: "当前角色与指令指定的角色不一致，请核对工作台。",
   session_changed: "主控会话已更换，请刷新角色状态。",
@@ -35,11 +36,21 @@ const errors: Record<string, string> = {
   handoff_scene_changed: "交接期间角色或场景已变化，请核对当前角色和地图。",
   inventory_unavailable: "无法读取完整背包，请检查背包和客户端状态。",
   inventory_changed: "背包发生变化或正在拖动物品，请核对库存。",
-  inventory_focus_changed: "背包已失去焦点，请关闭遮挡现金栏的窗口。",
-  inventory_layout_unverified: "未识别现金栏布局，请收起展开的背包并核对客户端版本。",
+  inventory_focus_changed: "背包已失去焦点，请关闭遮挡背包的窗口。",
+  inventory_layout_unverified: "未识别背包布局，请收起展开的背包并核对客户端版本。",
   inventory_key_changed: "背包快捷键已更改，请将背包键恢复为 I。",
+  inventory_tab_not_confirmed: "未能切换到指定背包栏，请检查背包窗口。",
+  inventory_slot_not_visible: "目标格不在当前页，请检查背包栏和滚动位置。",
+  stale_bridge_state: "客户端画面状态已过期，请核对当前游戏画面。",
+  win32_input_not_confirmed: "未确认游戏窗口收到输入，请核对游戏画面。",
+  game_focus_blocked: "未能恢复游戏焦点，请核对当前窗口。",
+  ui_blocked: "无法恢复游戏焦点，请移开遮挡游戏画面的窗口。",
+  ui_control_missing: "未能定位操作按钮，请检查游戏窗口。",
+  ui_target_outside: "操作位置不在当前窗口内，请检查游戏画面。",
+  ui_title_occluded: "背包被其他窗口遮挡，请先移开遮挡窗口。",
+  ui_activation_failed: "无法激活背包窗口，请核对游戏画面。",
+  ui_unavailable: "暂时无法定位游戏窗口，请核对游戏画面。",
   inventory_toggle_unconfirmed: "未确认背包是否打开或关闭，请核对游戏画面及库存，不要重复提交。",
-  ticket_not_visible: "未能定位现金栏中的百宝券，请检查券所在的格子。",
   gacha_menu_missing: "使用百宝券后没有出现地点选择窗口，请检查游戏画面。",
   gacha_menu_changed: "选择地点前抽奖窗口已变化，请核对游戏画面。",
   gacha_layout_changed: "未识别百宝券地点按钮，请核对抽奖窗口和客户端版本。",
@@ -65,7 +76,8 @@ const requestPattern = /^[a-f0-9]{32}$/;
 // 日志、命令行、自由文本标签和 CLI 的诊断信息只供当前进程的 Web 详情查看。
 export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
   const { id, role, source, action, status, exitCode, createdAt, startedAt, finishedAt, targetJobId,
-    requestId, huntRequestId, runId, supplyStatus, gacha, gachaStop, noActiveManager, moveAccepted } = job;
+    requestId, huntRequestId, runId, supplyStatus, gacha, noActiveManager, moveAccepted } = job;
+  let { gachaStop } = job;
   const category = action === "bot" && job.label.match(/机器人 (follow|status|kpq)$/)?.[1];
   const label = category ? `机器人 ${category}` : labels[action];
   const errorCode = job.errorCode && (Object.hasOwn(errors, job.errorCode) ||
@@ -83,7 +95,15 @@ export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
     const { pool, requested, drawn, lastConfirmedTickets } = gachaStop;
     const progress = drawn === undefined ? `请求 ${requested} 次` : `已确认 ${drawn}/${requested} 次`;
     const tickets = lastConfirmedTickets === undefined ? "" : `，上次核实余券 ${lastConfirmedTickets} 张`;
-    resultMessage = `${gachaPools[pool - 1]} · ${progress}${tickets}。${resultMessage}`;
+    const pending = gachaStop.unidentified ? `其中 ${gachaStop.unidentified} 次已扣券，奖品待核对。` : "";
+    if (gachaStop.workflow) {
+      const { step, attempts, reason } = gachaStop.workflow;
+      const cause = reason && Object.hasOwn(errors, reason) ? reason : undefined;
+      gachaStop = { ...gachaStop, workflow: { step, attempts, reason: cause } };
+      resultMessage = `阻断步骤：${step}（尝试 ${attempts} 次）。` +
+        (cause && cause !== errorCode ? errors[cause] : "") + resultMessage;
+    }
+    resultMessage = `${gachaPools[pool - 1]} · ${progress}${tickets}。${pending}${resultMessage}`;
   }
   return { id, role, source, action, status, label, exitCode, createdAt, startedAt, finishedAt, targetJobId,
     requestId: requestId && requestPattern.test(requestId) ? requestId : undefined,
