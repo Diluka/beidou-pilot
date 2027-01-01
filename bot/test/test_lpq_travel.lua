@@ -49,6 +49,9 @@ local narrow = tower({ { 31, 207, -713 }, { -171, -18, -751 } })
 local launch = assert(climb.plan(narrow, 922010100, 1, 2))[1].directional_launch
 assert(launch.sign == -1 and launch.launch_x + launch.window_before + 18 < 59.375)
 local wings = tower({ { 69, 154, -2288 }, { -208, -32, -2289 } })
+local stack = tower({ { 49, 117, -506 }, { 78, 145, -539 }, { 106, 166, -572 } })
+local steps_up = assert(climb.plan(stack, 922010100, 1, 3, 93, 165))
+assert(#steps_up == 2 and steps_up[1].kind == "jumpup" and steps_up[2].kind == "jumpup")
 assert(not terrain.plan(wings, 1, 2, { speed = 125, blocked = wings.blocked }))
 assert(climb.plan(wings, 922010100, 1, 2)[1].side == 1)
 

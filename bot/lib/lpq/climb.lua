@@ -24,6 +24,22 @@ function M.build(navigation, motion)
             local left = math.max(source.left, target.left)
             local right = math.min(source.right, target.right)
             local rise = source.segments[3] - target.segments[3]
+            -- 首关 -506→-572 等连续短台只重合 11px。直接助跑容易越过起跳窗；
+            -- 中间有宽踏板时按两次竖跳处理，由通用规划逐次核验净空。
+            if rise > 0 and rise <= height and right - left < 16 and left <= right + 30 then
+                for k, mid in ipairs(g.platforms) do
+                    local y = mid.segments[3]
+                    if
+                        y < source.segments[3]
+                        and y > target.segments[3]
+                        and math.min(source.right, mid.right) - math.max(source.left, mid.left) >= 16
+                        and math.min(mid.right, target.right) - math.max(mid.left, target.left) >= 16
+                    then
+                        g.blocked[i .. ":" .. j .. ":horizontal_jump"] = true
+                        break
+                    end
+                end
+            end
             -- 折返台两端高差 13，斜坡精确高度由 vertical_launch 插值复核。
             if left <= right and rise > 0 and rise <= height + 13 then
                 local x = (left + right) / 2

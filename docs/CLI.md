@@ -82,9 +82,10 @@ pilot client idle dev/NAME
 
 - `status` 核对阶段、角色、频道、运行身份及 `status.bot.ready`、`status.bot.canReceive`、`status.bot.reason`、`status.quick` 和 `status.targets`；`snapshot` 核对地图、位置和现场。`party` 查队伍；`quests` 只查已接任务、候选和完整性，不执行普通任务。四种视图取同名 JSON 字段。
 - `open/build/rebuild` 可传 `--ref REF`、`--skip-ci`；`open/rebuild` 另可传 `--reuse-image`。省略 ref 时默认 `main`。`close` 仅关闭指定客户端。底层行为见[启动、观察与关闭](#启动观察与关闭)。
-- 两种移动写法等价，选一种即可。`--json` 传单个 [Web 动作对象](../web/lib/contracts.ts)，支持上述生命周期、`bot-start`、`bot`（`kind` 仅限 `follow`、`status`、`kpq`）、`move`、`combat`、`hunt`、`idle`、`supply`、`revive` 和 `party-invite/party-leave/party-disband`。队伍动作带新鲜 `party.sceneGeneration`、`party.partyGeneration` 作为同名字段；邀请另传 `targetId`（同图 `players[].id`）。不传来源、凭据、原始 CLI 或点击指令。
+- 两种移动写法等价，选一种即可。`--json` 传单个 [Web 动作对象](../web/lib/contracts.ts)，支持上述生命周期、`bot-start`、`bot`（`kind` 仅限 `follow`、`status`、`kpq`、`lpq`）、`move`、`combat`、`hunt`、`idle`、`supply`、`revive` 和 `party-invite/party-leave/party-disband`。队伍动作带新鲜 `party.sceneGeneration`、`party.partyGeneration` 作为同名字段；邀请另传 `targetId`（同图 `players[].id`）。不传来源、凭据、原始 CLI 或点击指令。
 - 提交后保存 `job.id`，检查 `interrupt`，按编号 `get`；`list` 的 `jobs` 可按角色核对 `source=web/agent/director`、动作及进度。`queued/running` 是 Web 作业排队或运行，`deferred` 表示已投递给机器人但未确认执行，`accepted` 表示主控已受理，这些状态都不证明完成。按 `job.requestId` 对照角色现场，不要重发。`succeeded` 仍要核对游戏事实；`partial/failed/cancelled/unknown/superseded` 分别表示部分完成、失败、取消、未知、被替换。退出 0 表示调用成功，不保证作业成功。
-- `status.bot.canReceive` 表示已核实收件身份，`status.bot.ready` 表示主控已就绪。交接或短暂无图时可投递前往地图、跟随和停止等不依赖本图的指令。`bot` 动作默认有效期 300 秒（副本报名 10 秒）；`ttl=0` 不跨主控，交接或过场时请指定正数。
+- `status.bot.canReceive` 表示已核实收件身份，`status.bot.ready` 表示主控已就绪。交接或短暂无图时可投递前往地图、跟随和停止等不依赖本图的指令。`bot` 的 `follow`、`status` 默认有效期 300 秒，`ttl=0` 不跨主控；`kpq`、`lpq` 报名要求已入图，`ttl` 省略或填 0 都按 10 秒处理。
+- [时空裂缝整局](../bot/README.md#时空裂缝整局)：在报名大厅 `221024500` 核对原队和分工，只对托管队长执行一次 `pilot action submit dev/NAME --json '{"action":"bot","kind":"lpq"}'`，等价于 MCP `submitWorkbenchAction` 的 `{"role":"dev/NAME","request":{"action":"bot","kind":"lpq"}}`。玩家带队时自行报名，队员随原队入首关。用 `pilot client activity dev/NAME` 查 `fact.activity.kind=lpq`、`phase=active`，用 `pilot client status dev/NAME` 查 `status.bot.lpq.level`（1～11）。关号缺失不代表通关；结束时逐人核实领奖入包和回大厅。
 - 仅当 `canCancel=true` 时，才能按编号停止已有请求号且仍在排队或执行的移动、战斗或狩猎。`cancel` 返回**独立的 idle 作业**，分别查新旧编号。服务核对本次运行和排队或执行中的目标请求号（32 位小写十六进制，区别于作业 ID），并比对停止回执的 `target_request_id`。旧版不支持或目标变化时，不能降级为无条件停止。`client idle` 用于明确要求结束工作台当前目标，保留主控与客户端。
 - 参数错误退出 2，调用失败退出 1。写请求不自动重试；超时、中断、无有效回执或状态未知时先查 `pilot job list dev/NAME`、已知编号和现场，不重放、不改走宿主。Web 不可用时保留未知，恢复后再核对。
 
@@ -633,7 +634,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 
 等待期间仍可提交新目标。经 MCP 投递的命令行指令、Web 和游戏指令同权，只保留最新有效目标。客户端服务返回 `status=queued` 和 `request_id` 时只表示已投递，对应 `job.status=deferred`，不表示已停止、到达或完成补给。通过 `pilot` 提交时按 `job.id` 查询作业，按 `job.requestId` 核对后续回执、角色状态和实际结果，未确认时不要重复提交。
 
-读现场用 `pilot client status dev/NAME`。另需向主控发指令时，例如跟随角色 Alice，用 `pilot action submit dev/NAME --json '{"action":"bot","kind":"follow","target":"Alice","ttl":10}'`。查询主控反馈或启动废都组队任务分别用 `kind=status` 或 `kind=kpq`，省略 `target`。这三种指令的 `accepted` 只表示主控受理。狩猎和停止分别用独立的 `hunt`、`idle` 动作。
+读现场用 `pilot client status dev/NAME`。另需向主控发指令时，例如跟随角色 Alice，用 `pilot action submit dev/NAME --json '{"action":"bot","kind":"follow","target":"Alice","ttl":10}'`。查询主控反馈、废都报名或时空裂缝报名分别用 `kind=status`、`kind=kpq` 或 `kind=lpq`，省略 `target`。这些指令的 `accepted` 只表示主控受理。狩猎和停止分别用独立的 `hunt`、`idle` 动作。
 
 `pilot action submit dev/NAME --json '{"action":"hunt"}'` 在当前地图持续狩猎，先清附近，再按活怪和可达路线选择下一群。普通狩猎不主动拾取。Web「战斗 → 全图狩猎」与「狩猎」使用同一条命令。提交时自动核对实例、角色、地图和机器人会话。
 
