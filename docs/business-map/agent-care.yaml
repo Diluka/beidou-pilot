@@ -332,7 +332,7 @@ flows:
       - id: trade
         kind: decision
         name: 买卖或原槽充值确认成交了吗？
-        summary: 先清包，再保安全量；位置紧张时先分配各类一小时所需，再补到两小时。逐笔核对数量和金币。仍装不下时关店按授权扩格，确认新增容量后按实有库存继续。
+        summary: 清包核价后，算上同号余堆仍装不下时先按授权关店扩格，重算实际缺口。空间紧张时先保安全量和各类一小时所需，再补到两小时。逐笔核对数量和金币。
         notes: 清包以腾空原槽为准，不比价；商店收购价为零时也卖，须确认总量减少且金币未变。职业和当前武器都用不到的普通飞镖、子弹按整组结算：原版报价与北斗结算额都受额度约束，按每枚单价就近取 1/32、乘余量向上取整再加基础价核实到账。箭按单价乘数量。停止或结果不明不再提交。飞镖、子弹原槽充值前从当前售卖页切到消费页，操作明确受阻不为同一原因换店。只重读短时失效的状态，不重复交易。
         concept: world-interaction.trade
       - {id: close, kind: decision, name: 关店后能继续原任务吗？, summary: 读到旧帧只等新帧，不重复关店或买卖。, notes: 正常关店后本轮不再访问该店，钱用尽就结束采购。重新选药不把本轮已确认的采购品转成出售候选。持续缺帧时结束旧任务，保留结果并让出输入；原角色、场景、主控和放键核实后恢复待命。}
@@ -368,7 +368,8 @@ flows:
       - {from: paused, when: 取消、被取代或身份不符, to: stop}
       - {from: travel, when: 去程传送不通，排除传送重选可达商店, to: shop}
       - {from: travel, when: 其他失败或结果未确认, to: stop}
-      - {from: quote, when: 有, to: trade}
+      - {from: quote, when: 核价后整轮装不下且可扩格，关店后复核授权和容量, to: manual}
+      - {from: quote, when: 有，按现有容量分批交易, to: trade}
       - {from: quote, when: 没有, to: close}
       - {from: trade, when: 成交且原目标仍有效, to: quote}
       - {from: trade, when: 停止或换目标，核实在途交易后只关店, to: close}

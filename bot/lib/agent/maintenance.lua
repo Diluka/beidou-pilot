@@ -130,9 +130,7 @@ function M.new(context)
             -- 续启后由主控先收新命令，再按真实库存继续原补给；未决不得再下单或恢复旧目标。
             if not settled then
                 self.job.service_error = op.kind .. "_unconfirmed"
-            elseif op.kind == "expand" and result.ok and self.job.full_shop then
-                -- 原店因满包而结束。确认扩格后只重开这家，按当前库存补剩余缺口。
-                self.job.visited[self.job.full_shop] = nil
+            elseif op.kind == "expand" then
                 self.job.full_shop = nil
             end
         end
@@ -669,7 +667,8 @@ local function return_from_operation(self, context)
     if job.kind ~= "supply" or job.npc ~= op.npc_id then return "invalid_supply_resume" end
     if op.kind == "shop_close" then
         if not result.ok then return result.reason or "shop_close_failed" end
-        trade.skip(self.cycle, {map_id = job.target, npc_id = job.npc}, "visited")
+        -- 只为扩格而关窗时没有订货。扩格完成或明确拒绝后都按现有容量重新选店。
+        if not job.full_shop then trade.skip(self.cycle, {map_id = job.target, npc_id = job.npc}, "visited") end
         job.target, job.npc, job.approached, job.no_teleport = nil, nil, nil, nil
         return
     end
@@ -753,6 +752,10 @@ local function supply_step(self, context)
         if service.kind == "redeem" then job.manual_attempted = true else job.expand_attempted = true end
         return handoff(self, context, service)
     end
+    if job.full_shop and not job.target and not self.query then
+        -- 关店后条件变化，无须或不能扩格时不重复关店。
+        job.full_shop, job.expand_attempted = nil, true
+    end
     -- 跟随只为宠物换药暂停，不拿未达采购目标但够用的库存当作出门理由。
     if job.manual_only then return finish(self, context, "complete") end
     local ammo = p.roles.ammo
@@ -767,7 +770,7 @@ local function supply_step(self, context)
     if not job.target then
         local shop, reason
         -- 满包也可能去安全店图扩格、原槽充值或补入已有堆。
-        local possible = restock and manuals.can_expand(self, context, p)
+        local possible = restock and p.free_slots == 0 and manuals.can_expand(self, context, p)
         for _, order in ipairs(restock and p.orders or {}) do
             if order.kind == "recharge" or p.free_slots > 0 then possible = true; break end
             if order.kind == "buy" and order.stack_max then
@@ -859,7 +862,12 @@ local function supply_step(self, context)
     p = self.stock
     if p.error then return finish(self, context, p.error) end
     local op = commerce.order(self, shop, false)
-    local tx = restock and not op and not job.close and trade.step(self.cycle, p, shop, view)
+    local tx = restock and not op and not job.close and trade.step(self.cycle, p, shop, view,
+        manuals.can_expand(self, context, p))
+    if tx and tx.kind == "expand" then
+        job.full_shop = true
+        return handoff(self, context, {kind = "shop_close", npc_id = job.npc})
+    end
     if tx and tx.kind == "buy" then
         op = {kind = "shop_buy", npc_id = job.npc, item_id = tx.item_id,
             count = tx.count, unit_price = tx.cost // tx.count}
@@ -889,9 +897,6 @@ local function supply_step(self, context)
     if purchase then return handoff(self, context, purchase) end
     for _, reason in pairs(self.cycle.reasons) do
         if reason == "insufficient_mesos" then job.out_of_budget = true end
-        if reason == "inventory_full" and p.demand and not job.expand_attempted then
-            job.full_shop = ("%d:%d"):format(job.target, job.npc)
-        end
     end
     job.close = nil
     return handoff(self, context, {kind = "shop_close", npc_id = job.npc})

@@ -79,10 +79,10 @@ end
 -- 野外只判断到店后能否扩格，绝不在这里开窗。实际消费还须确认商店有货且清包后仍装不下。
 function M.can_expand(worker, ctx, p, staging)
     local job = worker.job
-    return p.demand and p.free_slots == 0 and not job.manual_only and (not job.expand_attempted or staging)
+    return p.demand and not job.manual_only and (not job.expand_attempted or staging)
         and not job.out_of_budget and (p.mesos or 0) > (job.return_fare or 0)
         and M.allowed(worker.root, "expand") and ctx.game.inventory.capacities["2"] <= 88
-        and trade.slots_needed(p) > 0 and ready(worker, "expand")
+        and trade.slots_needed(p) > p.free_slots and ready(worker, "expand")
 end
 
 function M.plan(worker, ctx, p, supply, staging)
@@ -103,10 +103,10 @@ function M.plan(worker, ctx, p, supply, staging)
             return {kind = "redeem", count = math.tointeger(count)}, pet_needed
         end
     end
-    if not expand or p.free_slots > 3 then return end
+    if not expand then return end
     local capacity = math.tointeger(ctx.game.inventory.capacities["2"])
     if supply and M.can_expand(worker, ctx, p, staging == "expand")
-        or not supply and capacity <= 88 and ready(worker, "expand") then
+        or not supply and p.free_slots <= 3 and capacity <= 88 and ready(worker, "expand") then
         return {kind = "expand", capacity = capacity}
     end
 end

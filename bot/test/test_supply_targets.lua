@@ -94,6 +94,22 @@ do
     assert(trade.step(trade.new(), p, shop, live).count == 100)
 end
 
+-- 开发服的旧白药带署名，不能假定最后一个空格加上旧堆 23 瓶余量就能买 114 瓶。
+do
+    local plan, add, _, shop, _, inv = fixture()
+    add(red, 77); add(red, 100); add(red, 100); add(gift, 100); add(blue, 100); add(blue, 41)
+    inv.capacities["2"] = 7
+    local live = {npc_id=1, busy=false, buy_items={
+        {item_id=red, bundle_quantity=1, unit_price=320}, {item_id=blue, bundle_quantity=1, unit_price=310}}}
+    local p = plan({hp=491, mp=281}, shop, live)
+    assert(p.items[red].count == 114 and p.free_slots == 1 and trade.slots_needed(p) > 1)
+    local cycle = trade.new()
+    assert(trade.step(cycle, p, shop, live, true).kind == "expand" and not cycle.pending)
+    assert(trade.step(cycle, p, shop, live, false).count == 100)
+    p.mesos = 0
+    assert(trade.step(trade.new(), p, shop, live, true).kind == "next_shop")
+end
+
 -- 只抵实际库存，书和小药都不抵扣。两个商店售卖的红药不同，重算不能反复追购。
 do
     local plan, add, c, shop, other = fixture()

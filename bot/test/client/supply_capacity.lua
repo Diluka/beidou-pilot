@@ -1,4 +1,4 @@
--- 满包时先卖再用新空格，确实装不下才关店扩格。交接不能重放已完成的买卖。
+-- 满包时先卖，按最乐观的原堆余量仍装不下，核价后先关店扩格。交接不能重放已完成的买卖。
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local c = Client.new()
 c:write("agent-supply.tsv", table.concat({
@@ -92,13 +92,9 @@ local sell = c:expect("shop_trade")
 assert(sell.selling and sell.item_id == 2030000)
 c:feedback(sell, { dispatched = true, shop_quote = 1, session_id = c.id })
 items[24], c.character.mesos = nil, 10001
-local buy = c:expect("shop_trade", 2)
-assert(not buy.selling and buy.item_id == 2000002 and buy.count == 104)
-c:feedback(buy, { dispatched = true, shop_quote = 1, session_id = c.id })
-items[1].quantity, c.character.mesos = 100, 9897
-items[24] = { inventory_type = 2, slot = 24, item_id = 2000002, quantity = 100 }
 local close = operation("shop_close")
-assert(close.resume.full_shop == "100:11" and not c:read("agent-expand.receipt.lua"))
+assert(close.resume.full_shop and not c:read("agent-expand.receipt.lua"))
+assert(not c:read("agent-trade.receipt.lua") and c:count("shop_trade") == 1, "扩格之前不能抢先购买")
 c.shop.open = false
 resume(close, {})
 local expand = operation("expand")
@@ -108,8 +104,8 @@ resume(expand, { status = "expanded", capacity_after = 32, price = 6800 })
 c:wait(function() return not c:read("agent-expand.receipt.lua") end)
 assert(c:read("agent-expand.last.lua"))
 open("0x501:0xab:0x0")
-local rest = c:expect("shop_trade", 3)
-assert(not rest.selling and rest.item_id == 2000002 and rest.count + 200 > 400 and rest.count + 200 <= 480)
+local rest = c:expect("shop_trade", 2)
+assert(not rest.selling and rest.item_id == 2000002 and rest.count + 96 > 400 and rest.count + 96 <= 480)
 c:feedback(rest, { dispatched = true, shop_quote = 1, session_id = c.id })
 c.character.mesos = c.character.mesos - rest.count
 for i = 1, rest.count, 100 do
@@ -122,5 +118,5 @@ c.shop.open = false
 resume(close, {})
 c:advance(1200)
 local report = c:read("state.json")
-assert(tonumber(report:match('"hp_target":(%d+)')) == 200 + rest.count, report)
-assert(report:find('"hunt_minutes":120') and c:count("shop_trade") == 3, report)
+assert(tonumber(report:match('"hp_target":(%d+)')) == 96 + rest.count, report)
+assert(report:find('"hunt_minutes":120') and c:count("shop_trade") == 2, report)

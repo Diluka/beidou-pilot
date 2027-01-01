@@ -183,13 +183,14 @@ local function batch(p, order, price, wanted, free)
     end
     local stack = order.stack_max
     if not stack or stack < 1 then return nil, "capacity_unavailable" end
-    local space = free * stack + room(p, order)
+    -- 旧堆可能带有不同署名。一次报价不能同时依赖余堆和新格，成交后再看实际占格。
+    local space = free > 0 and free * stack or room(p, order)
     if space == 0 then return nil, "inventory_full" end
     local count = math.min(wanted, space, budget // price, 1000)
     return count, count * price
 end
 
-function M.step(cycle, p, shop, live)
+function M.step(cycle, p, shop, live, expand)
     local reason = bind(cycle, p)
     if reason then return { kind = "hold", reason = reason } end
     if not p.map_id or p.map_id ~= shop.map_id or not live or live.npc_id ~= shop.npc_id or live.open == false
@@ -229,6 +230,10 @@ function M.step(cycle, p, shop, live)
                 if price then
                     count, cost = batch(p, order, price, wanted, free)
                     if not count then why = cost end
+                    -- 先确认本店能买且确有容量缺口，再交还主控关店扩格。未产生待核订单。
+                    if expand and order.role ~= "food" and order.kind ~= "recharge" and (count or why == "inventory_full") then
+                        return {kind = "expand"}
+                    end
                 end
                 if count then
                     local tx = {
