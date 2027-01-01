@@ -257,6 +257,18 @@ void BlueBalloon(Action talk, Value closed, Value opened) {
     talk.sessionId = "lpq";
     talk.npcId = scene.npcs.front().templateId = 2040043;
     opened["npc_id"] = 2040043;
+    using ::NativeObservation::VerifiedDialogButtons;
+    assert(VerifiedDialogButtons(0, talk.npcId, true) == std::vector<unsigned int>({1, 8193}));
+    assert(VerifiedDialogButtons(0, 9020001, true) == std::vector<unsigned int>({8193}));
+    assert(VerifiedDialogButtons(4, talk.npcId, true).empty());
+    auto confirm = opened["buttons"].Elements().front();
+    confirm["control_id"] = 1;
+    confirm["game_x"] = 851;
+    confirm["game_y"] = 437;
+    confirm["width"] = 46;
+    confirm["height"] = 18;
+    opened["camera_viewport"]["right"] = 1280;
+    opened["buttons"] = Value::Array({confirm});
     page = closed;
     assert(Resolve(talk, scene, page, {}, tickNpcTarget));
     scene.mapId = 922010800;
@@ -278,6 +290,7 @@ void BlueBalloon(Action talk, Value closed, Value opened) {
         reply.kind = ActionKind::NpcReply;
         Target target;
         assert(!Resolve(reply, scene, opened, withPage, target));
+        assert(target.x == 874 && target.y == 446);
         reply.sessionId = "other";
         assert(Resolve(reply, scene, opened, withPage, target));
         reply.sessionId = "lpq";

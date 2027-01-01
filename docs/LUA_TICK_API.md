@@ -625,7 +625,7 @@ end
 交谈和答复只接受以下 NPC 模板整数。只能答复本会话打开的对话。所有动作都不接受坐标、菜单项或按钮编号。
 
 - 废都：`npc_talk`、`next` 和 `yes` 适用于废弃都市 `103000000` 的拉克里斯 `9020000`、第一至第五关 `103000800`～`103000804` 的克鲁特 `9020001`、奖励图 `103000805` 和退场图 `103000890` 的内拉 `9020002`。
-- 时空裂缝第八关 `922010800`：蓝气球 `2040043` 只支持 `npc_talk` 和 `next`。地图未知或不符时返回 `false,"npc_scene_mismatch"`，传入 `yes` 会报参数错误。
+- 时空裂缝第八关 `922010800`：蓝气球 `2040043` 只支持 `npc_talk` 和 `next`。`next` 在说明页对应“确认”（控件 1），在下一页提示对应控件 8193。地图未知或不符时返回 `false,"npc_scene_mismatch"`，传入 `yes` 会报参数错误。
 
 1. 先调用 `player.stop("owned")`，等按键释放、角色动作空闲，再提交一次 `player.npc_talk(id)`。原生端要求本图只有一个匹配对象且在视口内，没有对话或商店占用。可以挂绳，不要求接地或距 NPC 在 200 像素内。
 2. 开窗和回复分别占用 `transaction` 槽。`false,"input_busy"` 表示尚未受理；`true` 只表示本拍草稿受理。后续按 `player.status().slots.transaction` 核对本会话 `feedback_session_id`。`effect="rejected"` 且未派发时读取 `reason`；`dispatched=true` 还须核对 `session_id`、`input_action`。拿到回执后用 `player.stop("owned")` 撤槽，再另拍提交下一步。对话期间 tick 继续运行。

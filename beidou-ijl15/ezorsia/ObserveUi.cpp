@@ -358,13 +358,11 @@ DialogCapture CaptureDialog() {
             const auto dialogType = At<Address>(header, 0x7C);
             result["dialog_open"] = true;
             result["dialog_address"] = Hex(dialog);
-            result["npc_id"] = At<Address>(header, 0xA0);
+            const auto npc = At<Address>(header, 0xA0);
+            result["npc_id"] = npc;
             result["dialog_type"] = dialogType;
             const bool scriptManaged = scriptKnown && scriptDialog == dialog;
-            std::vector<unsigned int> verified;
-            if (dialogType == 0) verified = scriptManaged ? std::vector<unsigned int>{8193} :
-                std::vector<unsigned int>{1, 2, 8193};
-            else if (dialogType == 1) verified = {6};
+            const auto verified = VerifiedDialogButtons(dialogType, npc, scriptManaged);
             if (capture.camera.known && (!verified.empty() || dialogType == 4))
                 result["button_layout_validation"] = "observed-cases-verified";
             const auto layout = focusedWindow == dialog && haveFocusedLayout ? focusedLayout :
