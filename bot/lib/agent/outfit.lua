@@ -13,7 +13,7 @@ end
 local function safe(ctx, world)
     local c, data = world.character, ctx.scene and ctx.scene.terrain
     if not world.ready or not c or not c.hp or c.hp <= 0 or not c.x or not c.y or c.attacking
-        or not c.on_ground or not world.monsters_complete or not world.mobs
+        or not world.monsters_complete or not world.mobs
         or not data or data.status ~= "available" or not data.monster_spawns
         or (ctx.game.dialog and ctx.game.dialog.dialog_open) or (ctx.game.shop and ctx.game.shop.open) then return false end
     return #data.monster_spawns == 0 and #world.mobs == 0
@@ -65,7 +65,8 @@ function M.step(worker, ctx, world, sessions, busy)
                 return false
             end
         end
-        if not safe(ctx, world) then
+        -- 到店有升级时，沿用下方的限时停稳检查等落地，不能在空中穿戴。
+        if not safe(ctx, world) or not c.on_ground and (not job or not job.before_shop or c.on_rope) then
             release(self, ctx)
             report.equipment = "waiting_safe"
             return expected ~= nil
@@ -82,7 +83,7 @@ function M.step(worker, ctx, world, sessions, busy)
             release(self, ctx)
             return expected ~= nil
         end
-        if not point or not handoff.release(ctx, sessions) or not c.action_idle then return true end
+        if not point or not c.on_ground or not handoff.release(ctx, sessions) or not c.action_idle then return true end
         if c.x ~= point.x or c.y ~= point.y then point.x, point.y = c.x, c.y; return true end
     elseif self.anchor then
         ctx.shared.publish(protocol.EQUIPMENT_TOPIC, true, protocol.STATE_TTL_MS, "role")

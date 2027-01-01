@@ -29,15 +29,18 @@ end
 local function normalize(raw, plan)
     local e, id = raw.equipment, integer(raw.item_id)
     if not id or id // 1000000 ~= 1 or type(e) ~= "table" or e.ordinary ~= true
-        or type(e.body_slots) ~= "table" or #e.body_slots ~= 1 or e.requirements_known ~= true
+        or type(e.body_slots) ~= "table" or e.requirements_known ~= true
         or type(e.requirements) ~= "table" or not integer(e.remaining_upgrade_slots)
         or e.remaining_upgrade_slots < 0 or not integer(e.upgrade_count) or e.upgrade_count < 0
         or type(e.expiration) ~= "string" or not e.expiration:match("^%d+$") then return end
-    for index in pairs(e.body_slots) do
+    -- 性别不合时背包实物可以没有可穿部位，仍可核对职业。缺失、损坏或多槽不能当作空数组。
+    local dest
+    for index, slot in pairs(e.body_slots) do
         if index ~= 1 then return end
+        dest = integer(slot)
+        if not dest or dest > -1 or dest < -19 then return end -- 其余负槽没有实例详情，无法复核。
     end
-    local dest = integer(e.body_slots[1])
-    if not dest or dest > -1 or dest < -19 then return end -- 其余负槽没有实例详情，无法复核。
+    if not dest and (not plan or raw.slot < 0) then return end
     if dest == -11 and (not integer(e.attack_speed) or e.attack_speed <= 0) then return end
     local item = { item_id = id, category = id // 10000, destination_slot = dest, requirements = {},
         attack_speed = e.attack_speed, remaining_upgrade_slots = e.remaining_upgrade_slots,
@@ -109,6 +112,7 @@ function M.snapshot(game)
 end
 
 local function wearable(plan, item)
+    if not item.destination_slot then return false end
     local req = item.requirements
     if req.pop > 0 or req.level > plan.level or req.job ~= 0 and (not plan.mask or req.job & plan.mask == 0) then
         return false

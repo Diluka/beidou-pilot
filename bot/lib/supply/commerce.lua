@@ -46,7 +46,9 @@ local function eligible(policy, row, evaluation, p, keep)
         sale.subject_fingerprint = guard.subject_fingerprint
         if guard.incompatible then
             local item = evaluation.bag[row.slot]
-            if template.destination_slot ~= item.destination_slot
+            -- 目录必须给出唯一部位；实物有可穿部位时才比对，不能反向用目录补出可穿部位。
+            local dest = template.destination_slot
+            if not dest or dest < -19 or dest > -1 or item.destination_slot and dest ~= item.destination_slot
                 or template.remaining_upgrade_slots ~= item.remaining_upgrade_slots then return end
             sale.kind = "shop_sell_incompatible"
         else

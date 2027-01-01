@@ -211,6 +211,21 @@ do
     end
     local op=assert(candidate())
     assert(op.kind=="shop_sell_incompatible" and op.subject_fingerprint==h.equipment.instance_fingerprint)
+    h.equipment.body_slots={-5}
+    assert(not candidate(),"实物有部位时仍须与静态资料一致")
+    h.equipment.body_slots,h.equipment.destination_slot={},nil
+    op=assert(candidate())
+    assert(op.kind=="shop_sell_incompatible" and op.slot==2 and op.subject_fingerprint==h.equipment.instance_fingerprint)
+    assert(not op.dominator_slot and not op.destination_slot)
+    policy.reserved[op.subject_fingerprint]=true
+    assert(not candidate())
+    policy.reserved[op.subject_fingerprint]=nil
+    template.equipment.facts_complete=false
+    assert(not candidate())
+    template.equipment.facts_complete=true
+    template.equipment.destination_slot=nil
+    assert(not candidate(),"实物空部位不能放宽静态模板要求")
+    template.equipment.destination_slot=-1
     configure("manage_sell_items=1\nmanage_buy_equipment=1\n")
     assert(not candidate())
     configure(full)
