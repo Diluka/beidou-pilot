@@ -1182,12 +1182,21 @@ local function tick(state, env, task)
     local leg = state.crossing
     if leg then
         local status, reason = crossing.observe(leg, env, world, state.started_at)
-        if status == "waiting_portal" then
-            publish_state(state, env, status)
-            return true
+        if status == "waiting_observation" then
+            return wait_for_input(state, env, status, reason)
         elseif status then
             finish(state, env, status, reason)
             return true
+        end
+        if leg.releasing then
+            if env.now - leg.sent_at < 0.2 then
+                publish_state(state, env, "waiting_portal")
+                return true
+            end
+            if not crossing.released(env.player) then
+                return wait_for_input(state, env, "waiting_portal")
+            end
+            leg.releasing = nil
         end
     end
     if type(world) ~= "table" or not world.ready or not world.character or not world.map_id
@@ -1200,6 +1209,9 @@ local function tick(state, env, task)
     local scene = env.scene()
     if type(scene) ~= "table" or not scene.terrain or scene.terrain.status ~= "available" then
         return wait_for_input(state, env, "waiting_observation", "terrain_unavailable")
+    end
+    if leg and (scene.map_id ~= leg.from or scene.scene_generation ~= world.scene_generation) then
+        return wait_for_input(state, env, "waiting_observation", "portal_scene_mismatch")
     end
     if state.task_map_id == nil then
         state.task_map_id = world.map_id
@@ -1448,11 +1460,24 @@ local function tick(state, env, task)
     end
     if arrived(state, character, character.platform, goal_platform) then
         if leg then
+            -- 按门未换图时，先按当前落点走回门口。旧物理帧或未放开的方向键不能产生新边沿。
+            if leg.sent_at then
+                local pose = character.physics
+                -- 按门时缺读，恢复的第一帧只作为基准，下一次更新才能再试。
+                if not leg.update and pose then leg.update = pose.update_id end
+                if env.now - leg.sent_at < 2 or not leg.update or not pose or not pose.update_id
+                    or pose.update_id <= leg.update or not character.action_idle or not crossing.released(env.player) then
+                    return wait_for_input(state, env, "waiting_portal")
+                end
+            end
             local ok, reason = crossing.activate(leg, env, scene, character)
             if not ok then
                 finish(state, env, "blocked", reason)
             else
-                publish_state(state, env, leg.sent_at and "waiting_portal" or "settling")
+                if leg.releasing then
+                    state.plan, state.edge_index, state.edge_state = nil, nil, nil
+                end
+                publish_state(state, env, leg.releasing and "waiting_portal" or "settling")
             end
             return true
         end

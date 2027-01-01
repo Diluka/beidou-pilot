@@ -22,10 +22,65 @@ local function release(ctx, job)
     end
 end
 
-function M.step(ctx, state, world)
+local function occupied(state, worker)
+    -- 先让已占用动作槽的业务结算并撤槽；否则关闭请求会一直被同一主控自己的事务拒绝。
+    local pet_scroll = worker.pet_window and worker.pet_window.scroll
+    -- 续启从磁盘读回的换装收据没有 started，只核对结果，不占本次输入槽。
+    local equip = worker.gear.state.pending
+    return state.condition.dead or worker.handoff or worker.receipt or worker.shop_identity or maintenance.trading(worker)
+        or worker.feeding or worker.scroll and worker.scroll.sent or equip and equip.started
+        or pet_scroll and pet_scroll.sent or state.profession.ap.ap_guard.pending or state.profession.sp.skill_allocator.pending
+end
+
+local categories = {"BOSS地图", "练级地图", "城镇地图", "活动跳跳坐牢地图"}
+
+-- 仅决定是否先收件、保留当前菜单。目的地目录、实价与点击位置在放键后由宿主重新核对。
+function M.travel_menu(ctx, state)
+    local d, shop, worker = ctx.game.dialog, ctx.game.shop, state.maintenance
+    if not (worker and d and d.dialog_open and d.npc_id == 9900001 and d.dialog_type == 4
+        and d.focused_talk_dialog_open and d.dialog_address and d.dialog_address ~= "" and d.focused_window
+        and d.focused_window.type_name == "CUITalk" and d.focused_window.address == d.dialog_address
+        and (d.registered_talk_count == 1 or d.registered_talk_count == 0 and d.script_dialog_open)
+        and d.lines and #d.lines > 0 and d.choices and #d.choices > 0 and shop and shop.open == false) then return false end
+    if state.recovery or state.kpq or state.lpq or state.pq_guard or state.rewards.window_blocked or ctx.handoff_idle
+        or occupied(state, worker) or not config.enabled(worker.root, "travel")
+        or not config.enabled(worker.root, "paid_travel") then return false end
+
+    local text = table.concat(d.lines):gsub("%s+", "")
+    if text:find("BeiDou脚本中心", 1, true) then
+        local found = false
+        for _, choice in ipairs(d.choices) do
+            if choice.link_id == 71 then
+                if found or choice.text ~= "超级传送" then return false end
+                found = true
+            end
+        end
+        return found
+    end
+    if d.choices[1].text == categories[1] then
+        if #d.choices ~= #categories then return false end
+        for index, choice in ipairs(d.choices) do
+            if choice.link_id ~= index - 1 or choice.text ~= categories[index] then return false end
+        end
+        return true
+    end
+    local listed = false
+    for _, choice in ipairs(d.choices) do
+        local label = choice.text:gsub("%s+", "")
+        local price = label:gsub("适合%d+~%d+级玩家$", ""):match("^.+（(.-)金币）$")
+        if not price then return false end
+        local unit = price:gsub("^消耗", ""):match("^%d+(.*)$")
+        if unit ~= "" and unit ~= "百" and unit ~= "千" and unit ~= "万" then return false end
+        listed = listed or text:find(label, 1, true) ~= nil
+    end
+    return listed
+end
+
+function M.step(ctx, state, world, menu)
     local job, worker = state.recovery, state.maintenance
     if not worker or job and job.restart then return end
     local d, now = ctx.game.dialog, ctx.tick.time
+    if not menu or worker.job or state.active_request then state.menu_until = nil end
     local open = d and (d.dialog_open or d.script_dialog_open or d.focused_talk_dialog_open or d.registered_talk_dialog_open)
     if not (d and d.dialog_open) then
         worker.offered_dialog = nil
@@ -33,13 +88,7 @@ function M.step(ctx, state, world)
     end
     local closed = d and not d.dialog_open and not d.script_dialog_open
         and d.focused_talk_dialog_open == false and d.registered_talk_dialog_open == false
-    -- 先让已占用动作槽的业务结算并撤槽；否则关闭请求会一直被同一主控自己的事务拒绝。
-    local pet_scroll = worker.pet_window and worker.pet_window.scroll
-    -- 续启从磁盘读回的换装收据没有 started，只核对结果，不占本次输入槽。
-    local equip = worker.gear.state.pending
-    local busy = state.condition.dead or worker.handoff or worker.receipt or worker.shop_identity or maintenance.trading(worker)
-        or worker.feeding or worker.scroll and worker.scroll.sent or equip and equip.started
-        or pet_scroll and pet_scroll.sent or state.profession.ap.ap_guard.pending or state.profession.sp.skill_allocator.pending
+    local busy = occupied(state, worker)
     -- 不因身处副本一律让出，也不能误关本局的答题、领奖或退券窗口。
     local quest = state.kpq or state.lpq
     if quest and not job then
@@ -51,8 +100,14 @@ function M.step(ctx, state, world)
     end
     -- 空授权不启动托管；已提交的关窗仍等待派发结果，撤槽后不再重试。
     if not (job and job.pending) and not config.any_enabled(ctx.state.bot_root) then busy = true end
-    if not busy and not job and not quest and d.dialog_open and not state.rewards.window_blocked and not ctx.handoff_idle
-        and maintenance.claim_dialog(worker, ctx, d) then return end
+    if not busy and not job and not quest and d.dialog_open and not state.rewards.window_blocked and not ctx.handoff_idle then
+        if maintenance.claim_dialog(worker, ctx, d, menu) then return end
+        -- 空闲时菜单可能先于指令出现。只留一个控制周期，不能让未认领的页面一直挡住主控。
+        if menu and not worker.job and not state.active_request then
+            state.menu_until = state.menu_until or now + protocol.CONTROL_TTL_MS / 1000
+            if now < state.menu_until then return end
+        end
+    end
     if closed or busy then
         if job then
             release(ctx, job)

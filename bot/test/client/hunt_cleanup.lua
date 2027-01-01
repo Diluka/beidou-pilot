@@ -52,6 +52,9 @@ for _, cause in ipairs({ "full", "ammo", "manual", "protected", "portal", "unsaf
         c:advance(1100)
         assert(not c:read("agent-routes.request") and c:read("targets.json"):find(id, 1, true), cause)
         assert(not c:read("hunt.jsonl"):find('"end_reason":"restock"'))
+        if cause ~= "protected" then
+            c:wait(function() return c:read("state.json"):find('"reason":"cleanup_deferred"', 1, true) end)
+        end
         if i < 3 then bag[33] = nil end
     end
     if cause == "ammo" then
@@ -80,16 +83,18 @@ for _, cause in ipairs({ "full", "ammo", "manual", "protected", "portal", "unsaf
             c:write("agent-routes.result", header .. route .. "end\n")
             last = header
         end
+        c.character.physics.update_id = 100
         c:wait(function() return c.held[1] == "up" end)
+        c.character.physics.update_id = 200
         local before = c:count("skill")
         if cause == "unsafe" then bag[1].quantity = 1 end
         if cause == "stop" then c:command("stop") end
-        c:advance(5000)
+        c:advance(cause == "stop" and 5000 or 121000)
         local presses = 0
         for _, call in ipairs(c.calls.move) do
             if call.keys[1] == "up" then presses = presses + 1 end
         end
-        assert(presses == 1 and not c:read("agent-operation.request"))
+        assert(presses == (cause == "stop" and 1 or 2) and not c:read("agent-operation.request"), cause .. presses)
         if cause == "portal" then
             local supply = c:read("events.jsonl"):match('[^\n]*"type":"agent/supply"[^\n]*')
             assert(supply:find('"reason":"portal_timeout"') and supply:find('"status":"partial_safe"'))

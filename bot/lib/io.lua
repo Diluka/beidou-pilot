@@ -452,6 +452,11 @@ function M.publish(ctx, world, now, paused)
     end
     if state.agent_manager then
         status.activity = require("lib.agent.activity").snapshot(ctx, world, paused)
+        local pool = require("lib.agent.goal_pool")
+        status.goals = M.array(pool.snapshot(manager.pool))
+        if manager.condition and manager.condition.item_pool then
+            status.item_goals = M.array(pool.snapshot(manager.condition.item_pool))
+        end
         require("lib.hunt.field_view").publish(ctx, world, state.coordination, status.battle)
     end
     local temporary = root .. "/state.json.tmp"

@@ -964,11 +964,23 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             if (
                 any(value is None for value in npc_target)
                 or args.item is not None
+                and args.item // 1000000 != 1
                 or args.count != 1
                 or args.slot is not None
             ):
-                raise ClientError("usage", "shop open 必须同时指定 --npc-object-id 与 --npc-template-id。")
-            return shop.open_shop(backend, args.npc_object_id, args.npc_template_id)
+                raise ClientError("usage", "shop open 必须指定 NPC 对象与模板；可选物品仅限装备询价。")
+            if args.item is not None:
+                require_maintenance()
+            opened = shop.open_shop(backend, args.npc_object_id, args.npc_template_id)
+            if args.item is not None:
+                from .shop_recharge import reveal_equipment
+
+                # 开店和翻页独立确认。翻页未成仍须交还已打开的原店，不能再开或代购。
+                try:
+                    reveal_equipment(backend, args.npc_template_id, args.item, opened)
+                except ClientError as error:
+                    opened["quote_error"] = error.code
+            return opened
         if args.action == "close":
             return shop.close_shop(backend)
         if args.item is None:

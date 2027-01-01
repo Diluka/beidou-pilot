@@ -259,7 +259,7 @@ flows:
       - {id: set, kind: action, name: 写入方向或动作意图, summary: player 设置仅把草稿放入本 tick，重复设置幂等，替换或撤下只改当前槽。, concept: field-play.primitive}
       - {id: commit, kind: decision, name: 入口如何返回, summary: 正常返回后统一提交差异；入口返回 done 或错误则结束会话。}
       - {id: dispatch, kind: action, name: 原生消费者处理输入, summary: 原生按动作完成、准入和重复节奏决定派发、保持或拒绝，不按 Lua 调用频率重放。, concept: field-play.slot}
-      - {id: inspect, kind: action, name: 读取派发与角色动作事实, summary: 按槽核对当前意图与反馈所属会话；已开始的原生动作和实际效果仍分别观察。, concept: field-play.effect}
+      - {id: inspect, kind: action, name: 读取派发与角色动作事实, summary: 按槽核对当前意图与反馈所属会话；原生派发和实际效果分别观察。, notes: 丢物或换装遇到原版弹窗时保留事务。检查跨帧返回、仍是同一意图且尚未调用物品移动时，原生才报告门禁中断。确认未派发后重读背包；已派发只核对结果。, concept: field-play.effect}
       - {id: effect, kind: decision, name: 本次会话是否继续, summary: 继续时回到观察；结束由完成、取消、期限、身份变化或错误决定。}
       - {id: ending, kind: action, name: 清除并确认所属输入, summary: 停止该会话仍拥有的方向与动作输入，由 Runtime 确认真实释放。, concept: field-play.release}
       - {id: released, kind: outcome, name: 会话终态与释放事实, summary: 返回 completed/cancelled 及 control_released；命中、消耗和恢复等效果另行核对。}

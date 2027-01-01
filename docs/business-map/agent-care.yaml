@@ -10,6 +10,8 @@ nodes:
     summary: 首购和召唤只在启动时准备，之后定时核对已有宠物装备、药品和补给。
     aliases: [Agent 主控, 日常维护]
     anchors:
+      - {kind: symbol, file: bot/lib/agent/goal_pool.lua, value: M.first, description: 按优先级和入队顺序选取前置已完成的可执行需求。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.offer, description: 登记维护需求，等待时不预订商店和物品。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.new, description: 初始化三份状态；宿主交还控制时不重启宠物准备。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: observe, description: 比对现金栏、当前出战宠物、饱满度、当前药栏和背包中可用物资。}
       - {kind: file, value: beidou-ijl15/ezorsia/NativePetFacts.cpp, description: 从客户端收到的本人角色更新提取出战、药品和库存事实，不保留原始消息。}
@@ -83,6 +85,7 @@ nodes:
       - {kind: file, value: bot/lib/supply/cleanup.lua, description: 按实际补给、物品用途与同号库存判断哪些槽位应当保留。}
       - {kind: file, value: bot/lib/supply/discard.lua, description: 在安全地点逐槽丢弃明确无用的禁售药，核对槽位和总量。}
       - {kind: file, value: cli/beidou_pilot/commerce_catalog.py, description: 核对历史未决交易、受保护装备及购装预算和范围。}
+      - {kind: symbol, file: cli/beidou_pilot/shop_recharge.py, value: reveal_equipment, description: 推荐页缺少指定装备才展开全部页，切页与下单分别核验。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: medicine, description: 合并日常可用药，单列备用小药，单独筛选可新购的药。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: rechargeable, description: 飞镖与枪弹共用持有组、可用容量和缺组判断。}
@@ -97,7 +100,9 @@ nodes:
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: reserve_return, description: 出发前扣除去程资源反查返程，到店后按本图路线再核费用。}
       - {kind: symbol, file: bot/lib/supply/restock.lua, value: batch, description: 按钱包扣除返程费后的可花金额分批，实际验收不减票价。}
       - {kind: file, value: bot/lib/trade.lua, description: 共用买卖模块核实报价和权限，逐笔派发并核对库存、余额和凭证。}
-      - {kind: symbol, file: bot/lib/agent/manager.lua, value: handle_maintenance, description: 自动补给保存原任务，返程后重验恢复条件。}
+      - {kind: symbol, file: bot/lib/agent/manager.lua, value: handle_maintenance, description: 主控暂停持续目标，接收单趟补给结果。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.reconcile, description: 复核未决交易、补给缺口、返程和继续执行的依赖。}
+      - {kind: symbol, file: bot/lib/supply/commerce.lua, value: equipment_price, description: 按当店唯一报价核实装备槽、限价和预算。}
   - id: agent-care.travel
     kind: scenario
     name: 按完整路程选择跨图方式
@@ -107,6 +112,7 @@ nodes:
       - {kind: symbol, file: bot/lib/navigation/route.lua, value: M.plan, description: 比较有向门户、传送及已验证的通用卷落点组合。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: travel, description: 只派发已选路段，复核实到地图后继续。}
       - {kind: symbol, file: bot/lib/movement/executor.lua, value: plan_from, description: 按实际落点规划通往出口的路径，在复杂地形分拍计算。}
+      - {kind: symbol, file: bot/lib/movement/crossing.lua, value: M.observe, description: 按实际场景和整段时限判断过门结果。}
       - {kind: file, value: bot/lib/terrain.lua, description: 只生成实际探索到的平台和绳索的可走路线，保留待比较的落点。}
       - {kind: symbol, file: bot/lib/navigation/scroll.lua, value: M.step, description: 单次用卷，核对角色、场景、目标和实际消耗。}
       - {kind: symbol, file: cli/beidou_pilot/agent_operation.py, value: _execute, description: 交接后核验场景，执行单次传送或商店操作，未知时停止。}
@@ -129,11 +135,11 @@ relations:
 flows:
   - id: agent-care.login.flow
     name: 伴游机器人｜登录准备与常驻维护
-    summary: 常驻服和开发服的常驻主控共用一套维护规则。单一当前目标，独占操作依次执行，结果不明不重放。
+    summary: 主控保留最新有效指令，统一调度各项维护需求。独占窗口一次只交给一项。
     scenario: agent-care.login
     startsAt: login
     steps:
-      - {id: login, kind: action, name: 登录后只检查已开启的维护项目, summary: 每项单独判断，交接后重新核对权限，不重复准备宠物。, concept: companion-bot.permissions}
+      - {id: login, kind: action, name: 登记已获授权的维护需求, summary: 目标池按优先级选择就绪项，同级按入队顺序。, notes: 等待时不占槽，也不预选物品。无关需求可以先行，依赖项要等前置完成。交接后重新核对现场和权限，已派发的事务由原流程核实。, concept: companion-bot.permissions}
       - {id: equipment, kind: outcome, name: 复核普通装备, summary: 发现升级时等待安全换装机会。, concept: agent-care.equipment}
       - {id: pet, kind: outcome, name: 开启宠物管理后核对出战, summary: 已有只激活，确认无宠才考虑首购；不明则报告未完成。, concept: agent-care.pet}
       - {id: medicine, kind: outcome, name: 常驻核药与喂食, summary: 有宠时按实况检查，允许补货时缺药与其他物资一并采购。, concept: agent-care.medicine}
@@ -280,7 +286,7 @@ flows:
       - {id: need, kind: decision, name: 缺少适用的职业武器吗？, summary: 有可穿实物就不重复提需求，按当前职业和目标判断。}
       - {id: request, kind: outcome, name: 向补给提出装备需求, summary: 换装只给出需要的物品，不下单。补给另查授权与预算，由买卖模块核对成交。, concept: agent-care.supply}
       - {id: keep, kind: outcome, name: 不换装, summary: 出售单独判断。未来可用、取舍不明或事实缺失的装备保留。}
-      - {id: safe, kind: decision, name: 有安全换装的空档吗？, summary: 战斗、赶路或交互时不抢操作。野外只用当前已核实安全的地面。, notes: 不为普通升级专程回城。狩猎时只认当前任务明确等待，不把攻击间隙或换层当成脱战。要落地、动作空闲且原版允许操作背包。}
+      - {id: safe, kind: decision, name: 有安全换装的空档吗？, summary: 脱战、落地、放键且背包可操作时，才在安全位置换装。, notes: 待命、狩猎或跟随明确等待时检查脚下安全。狩猎赶路还可借当前分区地面行走或迈步自然交接的空档，须确认附近无威胁。攻击间隙、起跳和攀绳不算空档。不为普通升级专程回城。}
       - {id: wait, kind: action, name: 暂记待换装备，继续原任务, summary: 不持键、不占事务槽。更新候选，失效或撤权就取消。}
       - {id: wear, kind: decision, name: 提交一次后，确认这件已穿上吗？, summary: 站稳放键后按当拍库存重新选装，确认源槽移出、目标槽穿上。, notes: 不沿用捡到时的槽位或引用。派发前再核对原版背包条件，明确未发出才可等下次机会。}
       - {id: unknown, kind: outcome, name: 未确认不重发, summary: 不凭受理结果出售旧装。}
@@ -327,7 +333,7 @@ flows:
         summary: 按本类弹药两小时的预计发数补差，至少一组。无有效样本时弓弩箭各按四组、魔法手套按两组、飞镖和枪弹按八组。
         notes: 计入适用的实有箭支。飞镖和枪弹逐槽核价，先按精通后的实际容量原槽充满，再补不足的基础整组。冷启动和动态盘点都不计等级不足的组。换枪后才缺弹时可再去之前补药的弹药店。不能充值的初学者标只抵实际余量，不为其换店。充值或买组都要核对全包身份和数量。
       - {id: shop, kind: decision, name: 还有能补货的可达商店吗？, summary: 先比需求覆盖，同等覆盖优先本图，再比较换图次数和路费。}
-      - {id: travel, kind: decision, name: 能到店并确认商人吗？, summary: 需要返程时先反查店到原图的可用路线，到店后复核费用，采购与购装均预留回程费。, notes: 自动补给出发时普通门超时，仍在同一狩猎场景且角色、权限、药弹与未决状态复核安全才交回原目标，不重复按门。, concept: agent-care.travel}
+      - {id: travel, kind: decision, name: 能到店并确认商人吗？, summary: 需要返程时先反查店到原图的路线，采购与购装均预留回程费。, notes: 到店后复核费用。普通门整段超时仍在原狩猎场景时，可结束本轮清包，交主控复核恢复条件。, concept: agent-care.travel}
       - {id: dialog, kind: decision, name: 是否为意外出现的任务说明页？, summary: 保留原目标，核对唯一窗口、任务代理、说明类型和结束按钮。交易与选择窗口不代答。}
       - {id: dismiss, kind: action, name: 只点一次结束并核实关闭, summary: 重验角色、场景和说明页，结果不明不重复点击。}
       - {id: paused, kind: decision, name: 对话是否已结束且仍是原目标？, summary: 不抢占其他模块的对话，等待期间放键。恢复时复核原角色、位置和库存，不重复传送、用卷或下单。}
@@ -342,6 +348,7 @@ flows:
         name: 店里还有可执行的买卖吗？
         summary: 先按角色保留需求选出能腾格的整槽，再核对出售、补货与购装权限。窗口、余额或背包暂不可读时保留原店等待复核，已发交易不重放。
         notes: |
+          推荐页缺少入门武器时，先确认原店全部页，再按本次唯一实时报价核对单件价格、唯一适配槽、限价和可用预算。未能下单时保留首次原因，不让后续药店覆盖。未穿上目标武器时单独报告，不把药品补齐算作整备完成。
           主力及宠物用药、指导书奖励药、增益储备、珍稀卷轴、点装、任务品、未知资料优先保护。普通强化卷、多余恢复药、指定召唤包和重复椅子按整槽处理。保护数量按同号全包重算，不拆堆凑额度。
           已转职冒险家出售普通未强化装备时，静态要求与实物一致、强化槽完整且明确排除本职业系的，即使因性别无可穿部位也可卖。仅性别不合不卖。同类淘汰还须当前可穿且身上同槽实例全面胜出。
           更换镜像不清空历史凭证。清包与购装策略由程序管理，保留已有交易限制。补给时新拾取的淘汰件不等预警就能到店复核。一般购装只在现有行程内按预算和金币保留额买至多一件明确升级，另已开启换装才安排穿戴。
@@ -357,8 +364,8 @@ flows:
       - {id: idle, kind: outcome, name: 主控恢复待命, summary: 不恢复旧任务。商店窗口仍在时等待解除，不重复交易。}
       - {id: safe, kind: decision, name: 核心物资够安全恢复吗？, summary: 区分已补齐、未齐但安全与不足；食品短缺本身不阻止恢复。}
       - {id: back, kind: decision, name: 需要返程时能回到原图吗？, summary: 自动补给中断原任务后，只有开启返程才安排回原图。, concept: agent-care.travel}
-      - {id: resume, kind: outcome, name: 交回补给结果并复核药栏, summary: 有原任务时重新核对恢复条件。, notes: 恢复狩猎需同一角色存活并回到原图。}
-      - {id: stop, kind: outcome, name: 停止本轮，不自动恢复原任务, summary: 保留短缺或未确认原因，已发交易不盲目重放。}
+      - {id: resume, kind: outcome, name: 交回补给结果并复核药栏, summary: 主控确认原意图仍有效、角色存活且无未决事务后再继续。, notes: 先核对安全库存。狩猎或持续区域战斗须回原图，跟随按当前目标重新定位。狩猎保留原意图号，另发执行号重选路线和目标怪。}
+      - {id: stop, kind: outcome, name: 结束本趟，交主控复核, summary: 补给失败不撤销持续目标。未决交易阻止恢复，不能重放。, notes: 仍有效的目标保持暂停。依次核实交易、实际库存和返程条件；有授权且条件满足时重新规划补货或返程。停令、新指令或角色不符时撤销旧目标。}
       - {id: restart, kind: outcome, name: 请求重启当前客户端, summary: 自动补给传送在付款前被界面打断。重登入图后按实际库存和授权重新决定，不续跑旧路线或旧任务。}
     transitions:
       - {from: watch, when: 是, to: list}
@@ -419,7 +426,7 @@ flows:
         summary: 只比较已开启的交通方式；用卷和付费传送分别判断，复活返程只走普通门。
         notes: 已核实只需一个普通门户时，不查询不可能更短的传送中转余程。直达传送和通用卷仍交给同一规划器比较。传送计一段，不按余额筛路，可直达或从城镇、练级图接上门户。通用卷 2030000 只纳入已验证落点且全程用后仍留 10 张的方案。同样长的路线优先用卷。
       - {id: scroll, kind: action, name: 用一张通用卷回城, summary: 仅限 100030000 到 100000000。同一主控会话最多一次，确认换场和扣卷才继续。}
-      - {id: portal, kind: action, name: 接近并通过本段门户, summary: 按当前地图和指定出口通行。, notes: 大图分拍寻路，等待期间松开移动键。偏离计划时按实际落点重算，停止或更换目标时丢弃原进度。}
+      - {id: portal, kind: action, name: 接近并通过本段门户, summary: 指定门每次按一次上键，以新场景到达目标图为准。, notes: 未换图先放键，偏离时走回门口。距上次触发至少两秒、物理读数已更新、动作空闲且确认放键才再试。整段限时两分钟，换目标丢弃旧进度。用卷和付费点击不套用此规则。}
       - {id: teleport, kind: action, name: 通过快捷服务传送一次, summary: 放开输入后交接，核对选项、标价和落点。, notes: 读到旧帧时等待新帧，继续当前步骤，不重新开窗、翻页或付费。持续缺帧或结果不明时不重发，复核后只恢复待命。, concept: world-interaction.quick-service}
       - {id: check, kind: decision, name: 本段结果符合预期吗？, summary: 确认实际到图才继续；落地对话结束后只走剩余路程。, notes: 已核实的意外探索说明页只点一次结束，其他窗口释放前不再发出移动、传送或用卷。继续观察已派发步骤的结果。}
       - {id: arrived, kind: outcome, name: 已到目标地图, summary: 把后续定位、购物或任务恢复交还调用方。}

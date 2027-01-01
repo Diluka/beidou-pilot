@@ -128,7 +128,8 @@ local function update(ctx, manager, world, paused, ending)
     if run and (not request or request.request_id ~= run.request or request.character_id ~= run.actor
         or request.map_id ~= run.map or request.scene_generation ~= run.scene) then
         local hunt = manager.hunt
-        local reason = hunt and hunt.request_id == run.request and hunt.phase == "stopped" and hunt.reason
+        local reason = hunt and (hunt.execution_id or hunt.request_id) == run.request
+            and (hunt.phase == "stopped" or manager.suspended) and hunt.reason
         manager.sampling = nil
         local ok, why = record(ctx, run, {end_reason = reason or ending or "superseded"})
         if not ok or not request then return ok, why end

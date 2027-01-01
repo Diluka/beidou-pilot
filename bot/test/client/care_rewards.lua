@@ -182,3 +182,29 @@ c.dialog = closed
 c:allow("move")
 assert(c:expect("move").keys[1] == "right")
 assert(record("reward-state.lua").daily == "unknown" and c:read("queue/done/" .. waiting) == "ok\n")
+
+-- 签到延后不阻塞在线档位；两项重新同时到期时先签到，期间不得重复开窗。
+c = Client.new()
+c:manage("rewards")
+c:start()
+take()
+local retry = resume({ status = "rejected", reason = "inventory_full" }).daily_retry
+take(10)
+resume({ status = "rejected", reason = "insufficient_time", online_minutes = 1, claimed_tiers = {} })
+c:tick((retry - os.time() - 1) * 1000)
+assert(not c:read("reward.receipt.lua"))
+c:tick(300000)
+take()
+resume({ status = "claimed" })
+take(10)
+
+-- 已知没有宠物且未授权购买，不能每拍空占维护窗口，挤掉排在后面的签到。
+c = Client.new()
+c:manage("pet", "rewards")
+c.character.pet_care = { character_id = c.character.id, inventory_complete = true, active_count = 0, pets = {} }
+c.inventory.status, c.inventory.checksums_valid, c.inventory.items = "ok", true, {}
+c:start(true)
+c:advance(1200)
+assert(c:read("state.json"):find("purchase_disabled", 1, true))
+take()
+assert(not c:read("agent-operation.request"))

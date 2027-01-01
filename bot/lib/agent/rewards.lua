@@ -3,6 +3,7 @@ local config = require("lib.config")
 local handoff = require("lib.agent.handoff")
 local io_module = require("lib.io")
 local receipt = require("lib.profession.growth_receipt")
+local pool = require("lib.agent.goal_pool")
 local M = {}
 
 local TIERS = {10, 30, 60, 120, 240, 360, 480}
@@ -30,6 +31,7 @@ function M.start(ctx, world)
             plan.cancelled = previous.active_request
         else
             plan.resume, plan.hunt = previous.active_request, previous.hunt
+            plan.suspended = previous.suspended
         end
         plan.pet_reason = previous.pet_reason
         -- 领取结果与窗口是否关闭是两件事。即使奖励已确认，也不能带着残留窗口恢复行走。
@@ -88,7 +90,7 @@ function M.window_open(game)
         or dialog.registered_talk_dialog_open)) or (game.shop and game.shop.open)
 end
 
-function M.step(ctx, state, world)
+local function inspect(ctx, state, world)
     local plan, actor, now = state.rewards, world.character, os.time()
     local report = {status = "waiting", handoff_idle = ctx.handoff_idle}
     ctx.state.rewards_report = report
@@ -105,24 +107,24 @@ function M.step(ctx, state, world)
     report.daily, report.online, report.last = history.daily, history.online, history.last
     report.online_minutes = history.minutes
     if ctx.handoff_idle then report.reason = "handoff_idle"; return false end
-    local reward, tier, due = "daily", nil, history.daily_retry or 0
-    if history.daily and (not history.daily_retry or due > now) then
-        reward = "online"
-        for _, minutes in ipairs(TIERS) do
-            if not history.online[tostring(minutes)] then tier = minutes; break end
-        end
-        if not tier then
-            if not history.daily_retry then report.status = "finished"; return false end
-            report.next_at = history.daily_retry
-            return false
-        end
-        -- 菜单给的是账号今日累计值，不能拿本次 Bot 的运行时长代替。
-        due = history.online_retry or 0
-        if history.minutes then due = math.max(due, history.observed_at + (tier - history.minutes) * 60) end
-        if history.daily_retry and history.daily_retry < due then reward, tier, due = "daily", nil, history.daily_retry end
+    local daily = not history.daily and 0 or history.daily_retry
+    local tier, online
+    for _, minutes in ipairs(TIERS) do
+        if not history.online[tostring(minutes)] then tier = minutes; break end
     end
-    report.reward, report.tier = reward, tier
-    report.next_at = math.max(due, plan.ready_at)
+    if tier then
+        -- 菜单给的是账号今日累计值，不能拿本次 Bot 的运行时长代替。
+        online = history.online_retry or 0
+        if history.minutes then online = math.max(online, history.observed_at + (tier - history.minutes) * 60) end
+    end
+    if daily and (daily <= now or not online or daily <= online) then
+        report.reward, report.next_at = "daily", math.max(daily, plan.ready_at)
+    elseif online then
+        report.reward, report.tier, report.next_at = "online", tier, math.max(online, plan.ready_at)
+    else
+        report.status = "finished"
+        return false
+    end
     if now < report.next_at then return false end
     if not world.ready or not actor or actor.id ~= plan.character_id or not actor.hp or actor.hp <= 0 then
         report.reason = "character_unavailable"
@@ -132,10 +134,35 @@ function M.step(ctx, state, world)
         report.reason = "window_blocked"
         return false
     end
+    return daily and daily <= now, online and online <= now and tier
+end
+
+function M.offer(ctx, state, world)
+    local daily, tier = inspect(ctx, state, world)
+    local plan = state.rewards
+    local function offer(id, priority, due)
+        if not due then
+            pool.remove(state.pool, id)
+            if plan.releasing == id then plan.releasing = nil end
+            return
+        end
+        local goal = pool.offer(state.pool, id, plan.releasing == id and 0 or priority)
+        goal.owner = "rewards"
+        if id == "rewards:online" then goal.tier = tier end
+    end
+    offer("rewards:daily", 250, daily)
+    offer("rewards:online", 251, tier)
+end
+
+function M.step(ctx, state, world, id)
+    local plan, report = state.rewards, ctx.state.rewards_report
+    local tier = state.pool.goals[id].tier
+    report.reward, report.tier = tier and "online" or "daily", tier
     local released, reason = handoff.release(ctx, state.sessions, "reward")
+    plan.releasing = not released and id or nil
     if not released then report.reason = reason; return true end
     local request, err = handoff.publish(ctx, state, world, "reward", plan, {
-        reward = reward, tier = tier, history = history,
+        reward = report.reward, tier = tier, history = plan.history,
     })
     if not request then plan.error = err; report.status, report.reason = "fault", err; return false end
     report.status = "handoff"

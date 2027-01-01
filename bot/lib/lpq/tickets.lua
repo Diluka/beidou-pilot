@@ -1,6 +1,7 @@
 -- 同一关的分房共用库存报告。回主图集合后另记交接底数，不用收集途中的估计来丢票。
 local handoff = require("lib.party_quest.handoff")
 local cards = require("lib.lpq.cards")
+local pool = require("lib.agent.goal_pool")
 local M = {}
 local prefix = "时空裂缝第%d关，"
 local tickets = "我有%d张票。"
@@ -76,27 +77,46 @@ function M.tally(s, q, me)
     return total, s.done == true
 end
 
--- 只补队聊底数，不碰交接动作。已交完和零票的队员也要能回答后来归队的人。
+-- 只排待同步的需求。发送时才取当前库存或已冻结的集合数，不改已进发件箱的消息。
 function M.sync(s, q, me, now)
+    if q.clear then return end
+    s.goals = s.goals or pool.new()
     local count = s.gathered[me]
-    if not count or q.clear then return end
-    if now >= (s.next_reply or 0) then
+    local reply, missing
+    if count and now >= (s.next_reply or 0) then
         for _, msg in ipairs(q.messages) do
             if msg.id ~= me and msg.signal.level == q.level and msg.signal.kind == "repeat_gather" then
-                s.next_reply = now + 3
-                return gather:format(count)
+                reply = true
+                break
             end
         end
     end
-    if not q.all or s.finished or s.turn or (s.requests or 0) >= 3 then return end
-    s.next_request = s.next_request or now + 5
-    if now < s.next_request then return end
-    for _, id in ipairs(q.members) do
-        if (q.bot_leader or id ~= q.leader) and not s.gathered[id] then
-            s.requests, s.next_request = (s.requests or 0) + 1, now + 8
-            return repeat_gather
+    if count and q.all and not s.finished and not s.turn and (s.requests or 0) < 3 then
+        s.next_request = s.next_request or now + 5
+        for _, id in ipairs(q.members) do
+            if (q.bot_leader or id ~= q.leader) and not s.gathered[id] then
+                missing = true
+                break
+            end
         end
     end
+    local changed = not count and q.passes and ((s.reported or 0) ~= q.passes or (s.refresh and q.passes > 0))
+    pool.update(s.goals, "reply", reply, pool.URGENT)
+    pool.update(s.goals, "request", missing, pool.NORMAL, missing and now < s.next_request and "request_cooldown")
+    pool.update(s.goals, "report", changed, pool.BACKGROUND,
+        not q.collect_done and now < (s.next_report or 0) and "report_cooldown")
+    local goal = pool.first(s.goals)
+    if not goal then return end
+    pool.remove(s.goals, goal.id)
+    if goal.id == "reply" then
+        s.next_reply = now + 3
+        return gather:format(count)
+    elseif goal.id == "request" then
+        s.requests, s.next_request = (s.requests or 0) + 1, now + 8
+        return repeat_gather
+    end
+    s.reported, s.next_report, s.refresh = q.passes, now + 1, nil
+    return tickets:format(q.passes)
 end
 
 function M.observe(ctx, s, q)
@@ -104,21 +124,14 @@ function M.observe(ctx, s, q)
     s.prefix = s.prefix or prefix:format(q.level)
     q.total, q.collect_done = M.tally(s, q, me)
     q.gathered, q.received = s.gathered, s.received
-    local sync = M.sync(s, q, me, now)
-    if sync then q.say(s.prefix .. sync) end
     -- 分房期间可能错过队聊；本人换图或队员重聚后补报。连续拾取时合并为最新值。
     if s.scene ~= q.scene or (q.all and not s.all) then s.refresh = true end
     s.scene, s.all = q.scene, q.all
-    if not s.gathered[me] and q.passes and not q.clear then
-        local changed = (s.reported or 0) ~= q.passes or (s.refresh and q.passes > 0)
-        if changed and (now >= (s.next_report or 0) or q.collect_done) then
-            q.say(s.prefix .. tickets:format(q.passes))
-            s.reported, s.next_report, s.refresh = q.passes, now + 1, nil
-        end
-        if q.is_leader and q.collect_done and not s.announced then
-            q.say(s.prefix .. rally)
-            s.announced = true
-        end
+    local sync = M.sync(s, q, me, now)
+    if sync then q.say(s.prefix .. sync) end
+    if not s.gathered[me] and q.passes and not q.clear and q.is_leader and q.collect_done and not s.announced then
+        q.say(s.prefix .. rally)
+        s.announced = true
     end
 end
 

@@ -1,4 +1,4 @@
--- 单个已授权的普通跨图门户。只使用指定入口，不选替代路线，不重复触发。
+-- 单个已授权的普通跨图门户。每次只发一个上键边沿，由移动调度决定是否再靠近和激活。
 local terrain = require("lib.terrain")
 local M = {}
 
@@ -71,6 +71,9 @@ function M.activate(leg, env, scene, character)
     if not env.await_vertical() then return true end
     if not env.player.move("up", "protected") then return false, "portal_input_failed" end
     leg.sent_at = env.now
+    leg.releasing = true
+    leg.update = character.physics and character.physics.update_id
+    leg.settling = nil
     return true
 end
 
@@ -79,7 +82,7 @@ function M.observe(leg, env, world, started_at)
     local ready = world and world.ready and world.character and type(world.scene_generation) == "number"
         and type(world.map_id) == "number" and world.map_id > 0
     if ready and world.map_id ~= leg.from then
-        if not leg.sent_at or world.map_id ~= leg.to then return "failed", "unexpected_destination" end
+        if world.map_id ~= leg.to then return "failed", "unexpected_destination" end
         if world.scene_generation == leg.generation then return "failed", "portal_result_unconfirmed" end
         if world.character.hp and world.character.hp <= 0 then return "blocked", "character_dead" end
         return "arrived"
@@ -87,12 +90,11 @@ function M.observe(leg, env, world, started_at)
     if ready and leg.generation and world.scene_generation ~= leg.generation then
         return "failed", "portal_result_unconfirmed"
     end
-    if leg.sent_at then
-        if env.now - leg.sent_at >= 0.2 then env.player.stop("owned") end
-        if env.now - leg.sent_at >= 3 then return "failed", "portal_timeout" end
-        return "waiting_portal"
+    if env.now - started_at >= 120 then
+        if leg.sent_at then return "failed", "portal_timeout" end
+        return "blocked", "portal_approach_timeout"
     end
-    if env.now - started_at >= 120 then return "blocked", "portal_approach_timeout" end
+    if not ready then return "waiting_observation", "world_unavailable" end
 end
 
 return M

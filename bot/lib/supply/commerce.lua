@@ -56,6 +56,7 @@ end
 function M.plan(self, game, p, job)
     p.sales, p.pressure, p.can_buy_equipment, p.evaluation, p.refresh_gear = nil, nil, nil, nil, nil
     p.consume_cleanup, p.weapon_shop, p.weapon_in_bag = nil, nil, nil
+    p.weapon_issue = nil
     p.full_cleanup = nil
     self.report.weapon = p.weapon_id
     self.report.loadout = nil
@@ -85,7 +86,10 @@ function M.plan(self, game, p, job)
     local sell_equipment = config.enabled(self.root, "sell_equipment")
     local buy_equipment = config.enabled(self.root, "buy_equipment")
     local equip = config.enabled(self.root, "equip")
-    local evaluation = (sell_equipment or buy_equipment or equip) and equipment.inspect(self.gear.state, game) or nil
+    local evaluation
+    if sell_equipment or buy_equipment or equip then
+        evaluation, p.weapon_issue = equipment.inspect(self.gear.state, game)
+    end
     p.job = game.character.job
     local keep = sell_items and cleanup.reserve(game, policy)
     local sales, pressure, later, consume = {}, {}, {}, {}
@@ -151,15 +155,21 @@ function M.plan(self, game, p, job)
     elseif kind == 133 or (kind == 137 or kind == 138) and evaluation.weapon_ready then
         report.loadout = "ready"
     end
-    if not buy_equipment or policy.equipment_max_cost <= 0 or not free[1] or free[1] < 1
-        or not p.safe_to_resume or job and job.purchase_attempted then return end
+    if job and job.purchase_attempted then return end
+    if not buy_equipment then p.weapon_issue = "weapon_disabled"; return end
+    if policy.equipment_max_cost <= 0 then p.weapon_issue = "weapon_budget"; return end
+    if not free[1] or free[1] < 1 then p.weapon_issue = "weapon_no_space"; return end
+    if not p.safe_to_resume then p.weapon_issue = "weapon_unsafe_stock"; return end
     local budget = p.mesos - equipment_reserve(p, policy)
     if job and not policy.starter_weapon and budget > 0 then
         p.can_buy_equipment = true
     end
-    if not equip or not id or math.min(policy.equipment_max_cost, budget) < starter_prices[id] then return end
+    if not equip then p.weapon_issue = "weapon_disabled"; return end
+    if not id then p.weapon_issue = "weapon_need_changed"; return end
+    if math.min(policy.equipment_max_cost, budget) < starter_prices[id] then p.weapon_issue = "weapon_budget"; return end
     local item = policy.items[id]
-    if not cleanup.ordinary(item) or not equipment.need(evaluation, {item}) then return end
+    if not cleanup.ordinary(item) then p.weapon_issue = "weapon_catalog_unavailable"; return end
+    if not equipment.need(evaluation, {item}) then p.weapon_issue = "weapon_not_wearable"; return end
     for _, shop in ipairs(self.catalog.shops) do
         for _, offer in ipairs(shop.equipment or {}) do
             if offer == id and (shop.map_id == p.map_id or config.enabled(self.root, "travel")) then
@@ -171,23 +181,37 @@ function M.plan(self, game, p, job)
     end
 end
 
+local function equipment_price(row, item, limit, budget)
+    if row == false then return nil, "weapon_quote_ambiguous" end
+    if not row then return nil, "weapon_quote_missing" end
+    local slots = row.body_slots
+    if not slots or #slots ~= 1 or slots[1] ~= item.equipment.destination_slot then
+        return nil, "weapon_slot_mismatch"
+    end
+    local price, reason = trade.unit_price(row)
+    if not price then return nil, reason end
+    if price > limit then return nil, "weapon_price_limit" end
+    if price > budget then return nil, "weapon_budget" end
+    return price
+end
+
 local function upgrade(p, shop, policy, live)
     if not p.can_buy_equipment or not shop.equipment or #shop.equipment == 0 then return end
     local reserve = equipment_reserve(p, policy)
-    local offers, prices = {}, {}
+    local offers, prices, issue = {}, {}, nil
     local rows = live and trade.listing(live)
     for _, id in ipairs(shop.equipment) do
         local item = policy.items[id]
-        local row = rows and rows[id]
-        local price = row and row.bundle_quantity == 1 and item and item.equipment and row.body_slots
-            and #row.body_slots == 1 and row.body_slots[1] == item.equipment.destination_slot and row.unit_price
-        prices[id] = price
         local limit = starter_prices[id]
         local allowed = limit and shop == p.weapon_shop and id == p.evaluation.starter_weapon
             or not limit and not policy.starter_weapon
-        if allowed and cleanup.ordinary(item) and item.equipment and (not live or (price and price > 0
-            and price <= (limit or policy.equipment_max_cost) and p.mesos - price >= reserve)) then
-            offers[#offers + 1] = item
+        if allowed and cleanup.ordinary(item) and item.equipment then
+            if rows then
+                local price, reason = equipment_price(rows[id], item, limit or policy.equipment_max_cost, p.mesos - reserve)
+                prices[id] = price
+                if limit then issue = reason end
+            end
+            if not live or prices[id] then offers[#offers + 1] = item end
         end
     end
     local chosen = equipment.need(p.evaluation, offers)
@@ -196,6 +220,7 @@ local function upgrade(p, shop, policy, live)
             unit_price = prices[chosen.item_id], destination_slot = chosen.destination_slot,
             current_fingerprint = chosen.current_fingerprint, mesos_reserve = reserve}
     end
+    return nil, issue
 end
 
 local function accepted(self, p, shop)
@@ -260,15 +285,25 @@ function M.choose(self, p, supplies)
     if buyer then return buyer, "buy_equipment" end
 end
 
-function M.order(self, shop, buying)
-    local job, live, p = self.job, self.live, self.stock
-    if not p.sales or self.trade_error or job.close or job.purchased_ref or live.busy ~= false
+function M.order(self, shop, buying, view)
+    local job, live, p = self.job, view or self.live, self.stock
+    if self.trade_error or job.close or job.purchased_ref or live.busy ~= false
         or live.open ~= true or live.npc_id ~= shop.npc_id or shop.map_id ~= p.map_id then return end
     local policy = self.catalog.commerce
     if buying then
-        if config.enabled(self.root, "buy_equipment") then return upgrade(p, shop, policy, live) end
-        return
+        local order, reason
+        if p.sales and config.enabled(self.root, "buy_equipment") then order, reason = upgrade(p, shop, policy, live) end
+        if job.weapon_target and not job.purchase_attempted then
+            -- 选定武器店后目标随本轮跨店传递，后续药店不能覆盖首次未形成订单的原因。
+            if order and order.item_id == job.weapon_target or p.evaluation and p.evaluation.weapon_ready then
+                job.weapon_issue = nil
+            elseif not job.weapon_issue then
+                job.weapon_issue = reason or self.report.commerce_error or p.weapon_issue or "weapon_offer_unavailable"
+            end
+        end
+        return order
     end
+    if not p.sales then return end
     local sale = accepted(self, p, shop)
     if not sale then return end
     local op = sale.op

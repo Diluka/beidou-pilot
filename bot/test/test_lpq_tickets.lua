@@ -122,3 +122,29 @@ local turn = { id = 13 }
 book.turn = turn
 assert(tickets.sync(book, q, 13, 116) == "我已到集合点，带了2张票。")
 assert(book.finished and book.turn == turn and book.received[13])
+
+-- 连续拾取只报最新数；缺样不补发旧值；收齐时不等下一轮即可报齐。
+do
+    local s = { gathered = {} }
+    local stage = { passes = 1, messages = {}, level = 4, all = true, members = { 11, 12 }, bot_leader = true }
+    assert(tickets.sync(s, stage, 12, 0) == "我有1张票。")
+    stage.passes = 2
+    assert(not tickets.sync(s, stage, 12, 0.5))
+    stage.passes = nil
+    assert(not tickets.sync(s, stage, 12, 1))
+    stage.passes = 3
+    assert(tickets.sync(s, stage, 12, 1.1) == "我有3张票。")
+    stage.passes, stage.collect_done = 6, true
+    assert(tickets.sync(s, stage, 12, 1.2) == "我有6张票。")
+    -- 补报与催报同拍就绪：先回答，再催报。交接或新报告消除缺口后不能补催。
+    s.gathered[12] = 6
+    assert(not tickets.sync(s, stage, 12, 2))
+    stage.messages = { message(11, "时空裂缝第4关，请补报集合票数。") }
+    assert(tickets.sync(s, stage, 12, 7) == "我已到集合点，带了6张票。")
+    stage.messages = {}
+    assert(tickets.sync(s, stage, 12, 7.1) == "请补报集合票数。")
+    s.turn = { id = 11 }
+    assert(not tickets.sync(s, stage, 12, 16))
+    s.turn, s.gathered[11] = nil, 0
+    assert(not tickets.sync(s, stage, 12, 17))
+end

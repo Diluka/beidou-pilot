@@ -385,6 +385,17 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.actions, [["shop", "close"]])
         self.assertEqual(self.resumes[0]["result"]["status"], "closed")
 
+    def test_quote_weapon_missing_from_recommended_goods_does_not_reopen_or_buy(self):
+        self.handoff["operation"] = {"kind": "shop_open", "npc_id": 123, "object_id": 8}
+        self.handoff["resume"].update(npc=123, shop_permission="buy_equipment", weapon_target=1372005)
+        self.response["data"] = {"opened": True, "npc_id": 123, "quote_error": "tab_unknown"}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(
+            self.actions, [["shop", "open", "1372005", "--npc-template-id", "123", "--npc-object-id", "8"]]
+        )
+        self.assertEqual(self.resumes[0]["result"]["quote_error"], "tab_unknown")
+        self.assertEqual(self.resumes[0]["result"]["status"], "opened")
+
     def test_group_purchase_waits_for_ready_frame_and_resumes_once(self):
         self.supervisor.sleep = lambda _: None
         self.bridge_view.side_effect = [self.state, dict(self.state, ready=False), self.state, self.state]

@@ -102,7 +102,8 @@ for _, case in ipairs({
         c:dispatch(first)
         c.inventory.items[1].quantity = 49
         c:advance(2200)
-        assert(c:read("targets.json"):find('"request_id":"' .. c.id .. "-hunt-", 1, true))
+        assert(c:read("targets.json"):find('"request_id":"old-hunt"', 1, true))
+        assert(c:read("targets.json"):find('"execution_id":"' .. c.id .. "-hunt-", 1, true))
         assert(c:read("agent-routes.request") == header)
         assert(not c:read("agent-operation.request") and c:count("release") == 0)
         if case == "depleted" then
@@ -114,6 +115,7 @@ for _, case in ipairs({
         assert(c:expect("release").token == first.token)
     else
         c:advance(700)
-        assert(not c:read("targets.json"):find('"request_id":"' .. c.id .. "-hunt-", 1, true), case)
+        assert(not c:read("targets.json"):find('"execution_id":"' .. c.id .. "-hunt-", 1, true), case)
+        assert(c:count("skill") == 0, case)
     end
 end

@@ -1,9 +1,10 @@
-"""普通商店：在调用方持有控制锁时，逐槽确认一次充值。"""
+"""普通商店：在调用方持有控制锁时切换货单，或逐槽确认一次充值。"""
 
 from typing import cast
 
 from . import ui
 from .backend import Backend, ClientError, JsonObject
+from .bot_management import bot_root, require_management
 from .bridge import BridgeClient, require_input_idle
 from .control_lease import require_maintenance, require_workflow_character
 from .engines.inventory import InventorySnapshot
@@ -175,6 +176,25 @@ def _buttons(window: UIWindow) -> dict[int, tuple[int, int, int, int]]:
     ):
         raise ClientError("button_changed", "商店控件与实测的充值行布局不符。")
     return buttons
+
+
+def reveal_equipment(backend: Backend, npc_id: int, item_id: int, result: JsonObject) -> None:
+    """推荐页按等级过滤商品。只展开原店全部页，不选商品、不认定有货或成交。"""
+    session = _Session(backend, npc_id)
+
+    def visible(view: _View) -> bool:
+        shop = view[0]
+        return shop["buy_tab_index"] == 0 or any(row["item_id"] == item_id for row in shop["buy_items"])
+
+    def select(view: _View) -> None:
+        shop, window, _ = view
+        if shop["buy_tab_index"] != 1 or _controls(window) != _BASE:
+            raise ClientError("tab_unknown", "未确认原版商店的推荐页签布局。")
+        require_management(bot_root(backend.root), "buy_equipment", "equip")
+        ui.click_window(backend, window, 32, 107)
+
+    node = Operation("shop_all_goods", session.view, visible, select, ("tab_unknown", "未确认切换到全部商品。"))
+    result["tab_attempts"] = Workflow(result, session.check).ensure(node, attempts=2, wait=0.5).attempts
 
 
 def _consume_tab(session: _Session) -> Operation[_View]:

@@ -68,27 +68,35 @@ function M.due(memory, character)
     if level and character.level >= level then return memory.template.jobs[stage + 1] end
 end
 
-local function unresolved(worker)
-    return worker.pending or worker.unknown
-end
-
 local function observable(world)
     local character = world.character
     return world.ready == true and character and character.id and character.id > 0 and character.job ~= nil
 end
 
--- 只读探测，未决收据由 step 持续观察，不为超时、缺书、预算用尽等情况抢占动态目标。
-function M.wants(ctx, memory, world)
-    if unresolved(memory.ap.ap_guard) or unresolved(memory.sp.skill_allocator) then return false end
+-- pending 可能需要撤槽，交给获选后的 step；unknown 只核对迟到的事实，不长期占用独占窗口。
+function M.inspect(ctx, memory, world)
+    for _, kind in ipairs({"ap", "sp"}) do
+        local state = memory[kind]
+        local worker = state.ap_guard or state.skill_allocator
+        if worker.pending then return {status = "waiting", pending = kind} end
+        if worker.unknown then
+            local allocator = kind == "ap" and ap or sp
+            return allocator.observe({state = state, game = ctx.game}, observable(world) and world or {})
+        end
+    end
+    if not observable(world) then return {status = "waiting", reason = "observation_unavailable"} end
     local character = world.character
-    if not observable(world) or character.hp == 0 then return false end
     local job, reason = M.due(memory, character)
-    if reason then return false end
-    if job then return true end
-    if memory.retry_at and world.now < memory.retry_at then return false end
-    if character.job == 0 then return false end
-    if config.enabled(memory.root, "ap") and ap.wants({state = memory.ap, game = ctx.game}, world) then return true end
-    return config.enabled(memory.root, "sp") and sp.wants({state = memory.sp, game = ctx.game}, world) == true
+    if reason then return {status = "fault", reason = reason} end
+    if not memory.template and not config.enabled(memory.root, "ap") then return {status = "disabled"} end
+    if character.hp == 0 then return {status = "waiting", reason = "character_dead"} end
+    if job then return {status = "waiting", job = job, reason = "job_advancement_due"} end
+    if character.job ~= 0 and (not memory.retry_at or world.now >= memory.retry_at) then
+        local can_ap = config.enabled(memory.root, "ap") and ap.wants({state = memory.ap, game = ctx.game}, world)
+        local can_sp = config.enabled(memory.root, "sp") and sp.wants({state = memory.sp, game = ctx.game}, world)
+        if can_ap or can_sp then return {status = "waiting", ap = can_ap, sp = can_sp} end
+    end
+    return {status = "idle", reason = character.job == memory.target_job and "at_target_job" or "awaiting_level"}
 end
 
 -- 只处理本会话仍在等待的加点。旧凭证或超时后的 unknown 不能借新事务的拒绝解锁。
@@ -108,18 +116,18 @@ local function rejection_reason(ctx, world, pending)
     return slot.reason
 end
 
-function M.step(ctx, memory, world, can_submit)
+function M.step(ctx, memory, world, kind)
     -- 独立状态避免覆盖主控 ctx.state；确认所在 tick 不启动下一笔事务。
     -- 暂失角色事实仍让原状态机处理超时和换图，但不能用不完整的快照确认。
-    local observing_ap = unresolved(memory.ap.ap_guard)
-    if observing_ap or unresolved(memory.sp.skill_allocator) then
+    local state = memory[kind]
+    local worker = state.ap_guard or state.skill_allocator
+    local allocator = kind == "ap" and ap or sp
+    local pending = worker.pending
+    if pending then
         if not observable(world) then
             world = {ready = false, now = world.now, scene_generation = world.scene_generation}
         end
-        local state = observing_ap and memory.ap or memory.sp
-        local worker = state.ap_guard or state.skill_allocator
-        local pending = worker.pending
-        local reason = pending and rejection_reason(ctx, world, pending)
+        local reason = rejection_reason(ctx, world, pending)
         if reason then
             ctx.game.player.stop("owned")
             worker.pending = nil
@@ -132,27 +140,9 @@ function M.step(ctx, memory, world, can_submit)
             memory.retry_at = pending.requested_at + 2
             return {status = "rejected", reason = reason}
         end
-        if observing_ap then return ap.observe({state = memory.ap, game = ctx.game}, world) end
-        return sp.observe({state = memory.sp, game = ctx.game}, world)
+        return allocator.observe({state = state, game = ctx.game}, world)
     end
-    if not observable(world) then
-        return {status = "waiting", reason = "observation_unavailable"}
-    end
-    local character = world.character
-    local job, reason = M.due(memory, character)
-    if reason then return {status = "fault", reason = reason} end
-    if not memory.template and not config.enabled(memory.root, "ap") then return {status = "disabled"} end
-    if not can_submit then return {status = "idle", reason = "admission_unavailable"} end
-    if character.hp == 0 then return {status = "waiting", reason = "character_dead"} end
-    if job then return {status = "advance", job = job, reason = "job_advancement_due"} end
-    if character.job == 0 then return {status = "idle", reason = "awaiting_first_job"} end
-    local result
-    if config.enabled(memory.root, "ap") then
-        result = ap.step({state = memory.ap, game = ctx.game}, world)
-        if result.status ~= "idle" then return result end
-    end
-    if config.enabled(memory.root, "sp") then return sp.step({state = memory.sp, game = ctx.game}, world) end
-    return result or {status = "idle", reason = "disabled"}
+    return allocator.step({state = state, game = ctx.game}, world)
 end
 
 return M

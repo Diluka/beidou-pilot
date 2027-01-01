@@ -5,6 +5,7 @@
 -- 调度目标由主控发布，执行体各自复核该目标与本轮授权。
 local protocol = require("lib.agent.protocol")
 local config = require("lib.config")
+local pool = require("lib.agent.goal_pool")
 local scheduler = require("lib.agent.scheduler")
 local navigate_handler = require("lib.agent.navigate_handler")
 local crossing = require("lib.movement.crossing")
@@ -142,13 +143,13 @@ function main(context)
         if goal and goal.state == "active" and goal.spec.kind == "hunt" then goal.interrupted = true end
     end
     local now = protocol.active_time(context)
+    local state = context.state
     if not now then
         -- 取消只发布一次；加点期间也要记住它，不能让原目标因取消事实到期而恢复。
-        context.state.paused_cancel = read_shared(context, CANCEL_TOPIC) or context.state.paused_cancel
-        return true, context.state.terminal
+        state.paused_cancel = read_shared(context, CANCEL_TOPIC) or state.paused_cancel
+        if not state.agent or not state.controller then return true, state.terminal end
     end
     local agent = ensure_state(context)
-    local state = context.state
     local request = read_shared(context, REQUEST_TOPIC)
     local workers = state.controller and read_shared(context, protocol.WORKERS_TOPIC)
     -- 主控仍在但本拍没有成功提交续订时，不再派发，不把缺样等同于停止。
@@ -156,6 +157,24 @@ function main(context)
     if state.controller and (not request or not workers or workers.scheduler ~= context.tick.script_id) then
         return true, state.terminal
     end
+    local env = env_of(context)
+    env.now = now or state.paused_at - (state.paused_seconds or 0)
+    env.controller, env.workers, env.session_status = state.controller, workers, context.tick.session_status
+    -- 主控可以在复活等暂停期间切换请求。只按持续发布的意图保留原目标，
+    -- 让临时导航独占前台；分段号变化也可能是调度器错过了中间几拍。
+    local intent = workers and workers.intent_id
+    local current = agent.goals[state.suspended_goal_id or state.agent_goal_id]
+    if current and current.spec.intent_id then
+        if current.spec.intent_id ~= intent then
+            scheduler.cancel_goal(agent, current.id, env.now)
+            state.suspended_goal_id = nil
+        elseif (current.state == "active" or current.preempted_by)
+            and request.request_id ~= current.spec.request_id then
+            state.suspended_goal_id = scheduler.suspend_goal(agent, current.id, env)
+            state.agent_goal_id, state.agent_request_id, state.terminal = nil, nil, nil
+        end
+    end
+    if not now then return true, state.terminal end
     local idle_epoch, advance, ground_only
     if request and request.kind == "idle" then
         idle_epoch, request = request.epoch, nil
@@ -191,7 +210,19 @@ function main(context)
             state.agent_request_error = "unsupported_goal"
         else
             spec.controller, spec.request_kind = state.controller, request.kind
-            local goal_id, reason = scheduler.submit_goal(agent, spec, now)
+            local goal_id, reason
+            -- 优先级和抢占权只由入口根据已授权的请求赋予，不透传指令中的调度字段。
+            local maintenance = spec.kind == "navigate" and spec.target.maintenance == true
+            spec.priority, spec.can_preempt = maintenance and pool.URGENT or pool.NORMAL, maintenance
+            spec.preemptible = spec.kind == "hunt" or spec.kind == "follow"
+                or spec.kind == "attack" and request.mode == "area_continuous"
+            spec.intent_id = spec.preemptible and intent or nil
+            if spec.intent_id and state.suspended_goal_id then
+                goal_id, reason = scheduler.resume_goal(agent, state.suspended_goal_id, spec, env)
+                state.suspended_goal_id = nil
+            else
+                goal_id, reason = scheduler.submit_goal(agent, spec, now)
+            end
             state.agent_request_id = request.request_id
             state.agent_goal_id = goal_id
             if goal_id then
@@ -219,9 +250,6 @@ function main(context)
             }, SHARED_TTL_MS, "role")
         end
     end
-    local env = env_of(context)
-    env.now = now
-    env.controller, env.workers, env.session_status = state.controller, workers, context.tick.session_status
     -- 换图暂停所有 main，但共享心跳 TTL 仍会到期。首次恢复只重开当前单段的心跳窗口，
     -- 仍由 movement 核实落点并返回结果，未恢复的执行器照常超时。
     if state.crossing_generation and state.crossing_generation ~= context.tick.scene_generation then

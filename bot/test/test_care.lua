@@ -57,58 +57,106 @@ local function observe(red, blue, count)
     end
     local game = {inventory = inventory, character = {id = 1, status = "ok", level = 10, max_hp = 100, max_mp = 100}}
     local plan = supply.plan(game, {food_id = food, items = items, shops = {{items = {hp, mp}}}}, true)
-    return {now = 0, owned = true, active = true, configurable = {hp = true, mp = true}, slots = {hp = hp, mp = mp},
-        fullness = 70, supply = plan}
+    return {now = 0, owned = true, active = true, instance = 4, configurable = {hp = true, mp = true},
+        slots = {hp = hp, mp = mp}, fullness = 70, supply = plan}
 end
 
 do
     local state, obs = medicine.new(), observe(1, 50, 10)
-    assert(not medicine.step(state, obs) and obs.supply.low and state.checks.hp == "correct")
+    medicine.observe(state, obs)
+    assert(not next(state.due) and obs.supply.low and state.checks.hp == "correct")
     obs.slots.hp, obs.slots.mp = 0, hp
     obs.now = 9
-    assert(not medicine.step(state, obs))
+    medicine.observe(state, obs)
+    assert(not next(state.due))
     obs.now = 10
-    local red = medicine.step(state, obs)
+    medicine.observe(state, obs)
+    assert(state.due.hp and state.due.mp and not state.due.feed)
+    local red = medicine.step(state, obs, "hp")
     assert(red.kind == "set_potion" and red.slot == "hp" and red.item_id == hp)
+    assert(not medicine.step(state, obs, "hp"))
+    medicine.unconfirmed(state, {kind = "pet_hp", instance = 4, item_id = hp})
     obs.restocked = true
-    assert(not medicine.step(state, obs))
+    medicine.observe(state, obs)
+    assert(not state.due.hp and state.due.mp and state.checks.hp == "unconfirmed")
+    obs.slots.mp = mp
+    assert(not medicine.step(state, obs, "mp") and state.checks.mp == "correct")
+    obs.slots.hp = hp
+    medicine.observe(state, obs)
+    assert(not state.unconfirmed.hp and state.checks.hp == "correct")
 end
 
 do
     local state, obs = medicine.new(), observe(nil, 50, 10)
     obs.slots = {hp = 0, mp = 0}
-    local blue = medicine.step(state, obs)
+    medicine.observe(state, obs)
+    local blue = medicine.step(state, obs, "mp")
     assert(obs.supply.low and not obs.supply.hp_item and blue.slot == "mp")
 end
 
 do
     local state, obs = medicine.new(), observe(50, 50, 10)
     obs.owned = false
-    assert(not medicine.step(state, obs))
+    medicine.observe(state, obs)
+    assert(not next(state.due))
     obs.owned, obs.restocked, obs.slots.mp = true, true, nil
     obs.configurable = {hp = false, mp = true}
-    assert(not medicine.step(state, obs) and state.checks.mp == "unknown")
+    medicine.observe(state, obs)
+    assert(not next(state.due) and state.checks.mp == "unknown")
     obs.slots.mp = 0
-    assert(medicine.step(state, obs).slot == "mp")
+    medicine.observe(state, obs)
+    assert(medicine.step(state, obs, "mp").slot == "mp")
 end
 
 do
     local state, obs = medicine.new(), observe(50, 50, 10)
     obs.configurable, obs.fullness = false, 69
-    local feed = medicine.step(state, obs)
+    medicine.observe(state, obs)
+    local feed = medicine.step(state, obs, "feed")
     assert(feed.kind == "feed" and feed.quantity == 1 and feed.item_id == food and not obs.supply.low)
-    obs.now, obs.result = 1, {seq = feed.seq + 1, ok = true}
+    obs.now = 1
     obs.supply = observe(50, 50, 9).supply
-    assert(not medicine.step(state, obs) and state.checks.feed == "pending")
-    obs.result.seq = feed.seq
-    assert(not medicine.step(state, obs) and state.checks.feed == "confirmed" and obs.supply.low)
+    medicine.settle(state, {seq = feed.seq + 1, ok = true})
+    assert(not medicine.step(state, obs, "feed") and state.checks.feed == "pending")
+    medicine.settle(state, {seq = feed.seq, ok = true})
+    assert(state.checks.feed == "confirmed" and obs.supply.low)
     obs.now, obs.restocked = 9, true
-    assert(not medicine.step(state, obs))
+    medicine.observe(state, obs)
+    assert(not state.due.feed)
     obs.now, obs.restocked = 10, nil
-    feed = medicine.step(state, obs)
+    medicine.observe(state, obs)
+    feed = medicine.step(state, obs, "feed")
     assert(feed.kind == "feed")
-    obs.result = {seq = feed.seq, ok = true}
-    assert(not medicine.step(state, obs) and state.checks.feed == "unconfirmed")
+    medicine.settle(state, {seq = feed.seq, ok = false})
+    assert(state.checks.feed == "unconfirmed")
+end
+
+-- 喂食让位后从实际提交重新计时，不能在下一次定时核药时连续喂两次。
+do
+    local state, obs = medicine.new(), observe(50, 50, 10)
+    obs.fullness = 30
+    medicine.observe(state, obs)
+    obs.now = 9
+    local feed = medicine.step(state, obs, "feed")
+    medicine.settle(state, {seq = feed.seq, ok = true})
+    obs.now, obs.slots.hp = 10, 0
+    medicine.observe(state, obs)
+    assert(state.due.hp and not state.due.feed)
+    obs.now = 19
+    medicine.observe(state, obs)
+    assert(state.due.feed)
+end
+
+-- 同一轮的三件需求可独立获选；排队期间已吃饱或撤掉挂件，不得按旧观察提交。
+do
+    local state, obs = medicine.new(), observe(50, 50, 10)
+    obs.slots.hp, obs.slots.mp, obs.fullness = 0, 0, 69
+    medicine.observe(state, obs)
+    assert(state.due.hp and state.due.mp and state.due.feed and not state.pending)
+    obs.fullness, obs.configurable.hp = 70, false
+    assert(not medicine.step(state, obs, "feed"))
+    assert(not medicine.step(state, obs, "hp"))
+    assert(medicine.step(state, obs, "mp").slot == "mp")
 end
 
 for _, missing in ipairs({"fullness", "active", "owned", "food", "empty", "wrong_food"}) do
@@ -123,7 +171,9 @@ for _, missing in ipairs({"fullness", "active", "owned", "food", "empty", "wrong
     else
         obs[missing] = nil
     end
-    assert(not medicine.step(medicine.new(), obs))
+    local state = medicine.new()
+    medicine.observe(state, obs)
+    assert(not next(state.due))
 end
 
 print("care: pet preparation, medicine and feeding passed")

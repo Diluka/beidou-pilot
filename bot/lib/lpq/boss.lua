@@ -3,6 +3,7 @@ local encounter = require("lib.combat.encounter")
 local skills = require("lib.combat.skills")
 local field = require("lib.lpq.field")
 local travel = require("lib.lpq.travel")
+local pool = require("lib.agent.goal_pool")
 local M = { collector = require("lib.loot").collector }
 
 local stages = require("lib.lpq.cards")
@@ -98,10 +99,16 @@ function M.step(ctx, s, q)
         s.empty = nil
     end
 
-    local shoot = rat and c.id == q.roles.ranged
     local drop = not q.collect_done
         and field.loot(ctx, q, s.field, function(item) return M.collector(q.workers, q.players, item) == c.id end)
-    if shoot or (not drop and (not enemy or s.support)) then
+    -- 射手优先触发机关，其余人收票优先于接战。只保留分工需求，不保存上拍的怪或票。
+    s.goals = s.goals or pool.new()
+    pool.update(s.goals, "shoot_rat", rat and c.id == q.roles.ranged, pool.URGENT)
+    pool.update(s.goals, "boss_pickup", drop, pool.NORMAL)
+    pool.update(s.goals, "boss_fight", enemy, pool.BACKGROUND, s.support and "support_only")
+    local goal = pool.first(s.goals)
+    local shoot = goal and goal.id == "shoot_rat"
+    if shoot or not goal then
         if s.field then stop(s, p) end
         s.travel = s.travel or {}
         -- 机关约五秒才召唤，不追上鼠台；队友先到接战层等待。
@@ -119,12 +126,11 @@ function M.step(ctx, s, q)
 
     if s.travel then stop(s, p) end
     s.field = s.field or {}
-    if drop then
-        q.phase = "boss_pickup"
+    q.phase = goal.id
+    if goal.id == "boss_pickup" then
         local _, reason = field.take(ctx, s.field, q, drop)
         if reason then return "failed", reason end
     else
-        q.phase = "boss_fight"
         local _, reason = field.fight(ctx, s.field, q, enemy, ids)
         if
             reason == "no_attack_skill"

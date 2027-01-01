@@ -12,10 +12,19 @@ from .backend import Backend
 from .bot_management import bot_root, require_management
 from .bot_package import is_agent_manager
 from .bridge import BridgeClient, BridgeSnapshot, require_input_idle
-from .center_workflow import _closed, _option, _text, job_selection, open_center, page_changed, page_operation
+from .center_workflow import (
+    _closed,
+    _option,
+    _text,
+    focused_center,
+    job_selection,
+    open_center,
+    page_changed,
+    page_operation,
+)
 from .control_lease import CHARACTER_ENV
 from .errors import ClientError, JsonObject
-from .teleport_catalog import destination_for
+from .teleport_catalog import DESTINATIONS, destination_for
 from .ui_workflow import Operation, Outcome, Workflow
 
 _CATEGORIES = ("BOSS地图", "练级地图", "城镇地图", "活动跳跳坐牢地图")
@@ -56,6 +65,16 @@ def _choice_labels(page: JsonObject) -> list[tuple[int, str]]:
 
 def _button_ids(page: JsonObject) -> list[int]:
     return [cast(int, b["control_id"]) for b in cast(list[JsonObject], page["buttons"])]
+
+
+def _travel_page(page: JsonObject) -> bool:
+    return (
+        focused_center(page)
+        and (page["registered_talk_count"] == 1 or page.get("script_dialog_open") is True)
+        and page.get("dialog_type") == 4
+        and bool(page.get("lines"))
+        and bool(page.get("choices"))
+    )
 
 
 class _Service:
@@ -156,14 +175,16 @@ class _Service:
                 self.close(page, verified=True)
             raise
 
-    def open_home(self, *, settle_camera: bool = False) -> JsonObject:
-        # 已有对话不能当作本事务的窗口。转职前还需两次相同的镜头观察。
+    def _start_center(self, *, settle_camera: bool = False) -> JsonObject:
+        # 仅传送能从已有菜单开始；转职前还需两次相同的镜头观察。
         previous = None
 
         def observe() -> tuple[JsonObject, bool]:
             nonlocal previous
             dialog = self.backend.read("dialog")
-            if not _closed(dialog) or self.backend.read("shop").get("open") is not False:
+            if not _closed(dialog) and not (self.modules[0] == "paid_travel" and _travel_page(dialog)):
+                raise ClientError("window_blocked", "当前对话不能接续脚本中心操作。")
+            if self.backend.read("shop").get("open") is not False:
                 raise ClientError("window_blocked", "对话或商店未确认关闭。")
             self.check()
             viewport = dialog.get("camera_viewport")
@@ -179,13 +200,14 @@ class _Service:
             interval=0.2,
             failure=("camera_unsettled", "未确认转职前镜头停稳，未打开脚本中心。"),
         )
-        page = self.flow.ensure(open_center(self), initial=Outcome(dialog, 0), wait=_WAIT).state
-        if page["dialog_type"] != 4 or "BeiDou脚本中心" not in _text(page):
+        opened = self.flow.ensure(open_center(self), initial=Outcome(dialog, 0), wait=_WAIT)
+        page = opened.state
+        if opened.attempts and (page["dialog_type"] != 4 or "BeiDou脚本中心" not in _text(page)):
             raise ClientError("center_changed", "脚本中心首页不匹配。", {"lines": page["lines"]})
         return page
 
     def center(self, *, settle_camera: bool = False) -> tuple[JsonObject, int, int]:
-        page = self.open_home(settle_camera=settle_camera)
+        page = self._start_center(settle_camera=settle_camera)
         balance = re.findall(r"当前点券：([0-9]+)当前抵用券：[0-9]+当前信用券：[0-9]+当前金币：([0-9]+)", _text(page))
         if len(balance) != 1:
             raise ClientError("center_changed", "脚本中心首页或余额不匹配。", {"lines": page["lines"]})
@@ -195,19 +217,9 @@ class _Service:
 
     @staticmethod
     def _reward_identity(sample: JsonObject) -> tuple[object, ...]:
-        address, focus = sample.get("dialog_address"), sample.get("focused_window")
-        if (
-            not address
-            or sample.get("dialog_open") is not True
-            or sample.get("npc_id") != script_center.SCRIPT_CENTER_NPC_ID
-            or sample.get("focused_talk_dialog_open") is not True
-            or sample.get("registered_talk_count") not in (0, 1)
-            or not isinstance(focus, dict)
-            or focus.get("address") != address
-            or focus.get("type_name") != "CUITalk"
-        ):
+        if not focused_center(sample):
             raise ClientError("dialog_changed", "未能确认本次领奖的唯一聚焦对话。")
-        return address, sample["dialog_type"], sample["lines"], _choice_labels(sample)
+        return sample["dialog_address"], sample["dialog_type"], sample["lines"], _choice_labels(sample)
 
     def _reward_layout(self, page: JsonObject, link: int | None, button: int | None) -> JsonObject:
         # 脚本中心首页有时先出现正文，按钮坐标随后才稳定。只重读同一页，不重发开窗或选择。
@@ -279,12 +291,21 @@ class _Service:
 
         def observe() -> tuple[JsonObject, bool]:
             nonlocal layout
+            travel = self.modules[0] == "paid_travel"
+            if travel and self.backend.read("shop").get("open") is not False:
+                raise ClientError("window_blocked", "商店未确认关闭，未点击传送页面。")
             current = self.backend.read("dialog")
             if verify_result:
                 verify_result(current)
                 if current["buttons"] != page["buttons"]:
                     raise ClientError("reward_layout_changed", "关窗按钮布局尚未稳定，未点击。")
-            focused = current.get("focused_talk_dialog_open") is True and current.get("registered_talk_count") in (0, 1)
+            focused = (
+                _travel_page(current)
+                if travel
+                else (
+                    current.get("focused_talk_dialog_open") is True and current.get("registered_talk_count") in (0, 1)
+                )
+            )
             if not focused or any(current.get(k) != page.get(k) for k in fields):
                 return current, False
             stable = current["choices"] == layout["choices"] and current["buttons"] == layout["buttons"]
@@ -814,10 +835,25 @@ class _Service:
             raise ClientError("target_offscreen", "目标不在城镇首屏，当前无法核对滚动后的选项，未打开菜单。")
         # 开窗或翻页回执也可能超时。请求目的地不代表实到，落点只由 _wait_landing 记录。
         self.result.update(destination=target.map_id)
-        home = self.open_home()
-        menu = self.advance(home, 71, "超级传送", step="teleport_menu")
-        page = self.advance(menu, target.category_index, _CATEGORIES[target.category_index], step="teleport_category")
+        page = self._start_center()
+        from_home = "BeiDou脚本中心" in _text(page)
+        if from_home:
+            page = self.advance(page, 71, "超级传送", step="teleport_menu")
+        # 从首页进入时已核对过入口；直接接续时须用整组分类确认页面，不能只认一个同号选项。
+        select_category = from_home or _choice_labels(page) == list(enumerate(_CATEGORIES))
+        if select_category:
+            page = self.advance(
+                page, target.category_index, _CATEGORIES[target.category_index], step="teleport_category"
+            )
         text = "".join(cast(str, _option(page, target.index)["text"]).split())
+        if not select_category:
+            # 已有目的地页缺少本次翻页的分类凭据，按正文、选项编号和同类目录别名复核。
+            labels = {d.index: d.label for d in DESTINATIONS if d.category == target.category}
+            if text not in _text(page) or any(
+                index not in labels or not "".join(label.split()).startswith(labels[index] + "（")
+                for index, label in _choice_labels(page)
+            ):
+                raise ClientError("destination_changed", "无法确认当前列表属于目标传送分类。")
         suffix = r"适合[0-9]+~[0-9]+级玩家" if target.category == "leveling" else ""
         price = re.fullmatch(re.escape(target.label) + r"（(?:消耗)?([0-9]+)([百千万]?)金币）" + suffix, text)
         if not price:
