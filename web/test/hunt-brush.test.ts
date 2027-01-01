@@ -27,7 +27,7 @@ test("缩略轴平移不改变长度，边界手柄保留抓取偏移且不可�
 });
 
 function bin(startMs: number, expPerMinute: number | null): HuntBin {
-  return { startMs, lastMs: startMs + 1000, members: [], expPerMinute, dps: null, potionsPerMinute: null };
+  return { startMs, lastMs: startMs + 1000, members: [], expPerMinute, dps: null, potionsPerMinute: null, ammoPerMinute: null };
 }
 
 test("首尾空档、缺桶、空值和 NaN 均中断曲线和面积，零值单桶仍绘制", () => {
@@ -48,7 +48,7 @@ test("首尾空档、缺桶、空值和 NaN 均中断曲线和面积，零值单
 });
 
 test("成员按角色匹配，各自断线，缺失成员不影响另一人", () => {
-  const a = { role: "a", expPerMinute: 10, dps: null, potionsPerMinute: null };
+  const a = { role: "a", expPerMinute: 10, dps: null, potionsPerMinute: null, ammoPerMinute: null };
   const b = { ...a, role: "b", expPerMinute: 20 };
   const bins = [[a, b], [b], [b, a]].map((members, i) => ({ ...bin(12000 + i * 1000, 999), members }));
   const model = graph(selection, bins, ["a", "b"], "expPerMinute", null);

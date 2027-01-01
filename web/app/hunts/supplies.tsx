@@ -5,7 +5,9 @@ const fields = [
   ["minutes", "计划时长（分钟）"], ["hp", "每瓶实回 HP（点）"],
   ["mp", "每瓶实回 MP（点）"], ["reserve", "额外预留（%）"],
 ] as const;
-const columns = [["hp", "HP", "瓶"], ["mp", "MP", "瓶"], ["potions", "药食库存参考", "份"]] as const;
+const columns = [
+  ["hp", "HP", "瓶"], ["mp", "MP", "瓶"], ["potions", "药食库存参考", "份"], ["ammo", "弹药", "发"],
+] as const;
 
 export default function HuntSupplies({ view, plan, setPlan }: {
   view: HuntTeamView; plan: SupplyPlan; setPlan: (plan: SupplyPlan) => void;
@@ -40,12 +42,12 @@ export default function HuntSupplies({ view, plan, setPlan }: {
           const item = row[key];
           return <div key={key} data-kind={key}>
             <span>{label} </span>{item?.count == null ? "—" : `${item.count} ${unit}`}
-            <small>{item ? `降 ${item.value} ${key === "potions" ? "份" : "点"} · ${Math.floor(item.coveredMs / 1000)} 秒` : "暂无数据"}</small>
+            <small>{item ? `降 ${item.value} ${unit === "瓶" ? "点" : unit} · ${Math.floor(item.coveredMs / 1000)} 秒` : "暂无数据"}</small>
           </div>;
         })}
       </div>)}
     </> : <p>所选时段暂无成员数据。</p>}
     <p>各项有效观察不足 60 秒或缺数据时不计入。含预留，按人向上取整再合计。恢复可能抵消部分下降，实际需求可能更高。</p>
-    <p>药品和食物的库存下降仅作独立参考，不代表实际用药记录，请勿与 HP、MP 瓶数相加。</p>
+    <p>弹药和药食按库存下降估算，补入和丢弃都会影响结果。药食库存仅作参考，请勿与 HP、MP 瓶数相加。</p>
   </section>;
 }

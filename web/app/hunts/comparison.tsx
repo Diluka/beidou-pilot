@@ -10,6 +10,7 @@ const rate = (count: number, ms: number) => ms > 0 ? count * 60_000 / ms : null;
 const exp: Source = ({ report }) => report?.exp.perMinute ?? null;
 const dps: Source = ({ report }) => report?.combat?.dps ?? null;
 const food: Source = ({ report }) => report?.potions.perMinute ?? null;
+const ammo: Source = ({ report }) => report?.ammo.perMinute ?? null;
 const effective: Source = ({ report }) => report?.combat?.effectiveRate ?? null;
 const attacks = (key: "attempts" | "effective" | "empty" | "allMiss"): Source => ({ report }) => {
   const c = report?.combat;
@@ -30,8 +31,8 @@ const columns: Record<string, Column[]> = {
     ["命中率", m => m.report?.combat?.hitRate ?? null, "percent"]],
   出手: [["出手 / 分", attacks("attempts"), "neutral"], ["有效 / 分", attacks("effective")],
     ["打空 / 分", attacks("empty"), "lower"], ["全 MISS / 分", attacks("allMiss"), "lower"], ["有效出手率", effective, "percent"]],
-  消耗: [["药食下降 / 分", food, "lower"], ["HP 下降 / 分", m => m.report?.hp.perMinute ?? null, "lower"],
-    ["MP 下降 / 分", m => m.report?.mp.perMinute ?? null, "lower"], ["弹药下降 / 分", m => m.report?.ammo.perMinute ?? null, "lower"],
+  消耗: [["药食下降 / 分", food, "lower"], ["弹药下降 / 分", ammo, "lower"],
+    ["HP 下降 / 分", m => m.report?.hp.perMinute ?? null, "lower"], ["MP 下降 / 分", m => m.report?.mp.perMinute ?? null, "lower"],
     ["金币净变 / 分", m => m.report?.mesos.perMinute ?? null]],
 };
 
@@ -58,15 +59,24 @@ export function referenceRates(summary: PartySummary, baseline: PartySummary | n
     expPerMinute: compare(exp, baseline.expPerMinute),
     dps: summary.complete && baseline.complete ? compare(dps, baseline.dps) : null,
     potionsPerMinute: compare(food, baseline.aggregate?.potions.perMinute ?? null),
+    ammoPerMinute: compare(ammo, baseline.aggregate?.ammo.perMinute ?? null),
   };
 }
 
 export function figures(view: HuntTeamView, summary: PartySummary, reference: HuntRates | null, note: string) {
   const scope = !summary.complete ? "已观测" : view.nonBots.length ? "机器人" : view.expected === 1 ? "个人" : "全队";
-  const potions = summary.aggregate?.potions.perMinute ?? null;
   function coverage(read: Source) {
     const n = summary.members.filter(m => Number.isFinite(read(m))).length;
     return n < summary.members.length ? <small className="hunt-coverage">{n}/{summary.members.length} 人</small> : null;
+  }
+  function inventory(key: "potions" | "ammo", label: string, unit: string, read: Source) {
+    const metric = summary.aggregate?.[key];
+    const value = metric?.perMinute ?? null;
+    return <div>{label}下降 / 分{coverage(read)}
+      <div className="hunt-value"><strong>{amount(value)}</strong>
+        {change(value, reference?.[`${key}PerMinute`] ?? null, "cost")}</div>
+      <p>累计 {amount(metric?.value ?? null)} {unit}{coverage(m => m.report?.[key].value ?? null)}</p>
+    </div>;
   }
   return <div className="hunt-figures">
     <div>
@@ -79,8 +89,8 @@ export function figures(view: HuntTeamView, summary: PartySummary, reference: Hu
     <div className="hunt-aux">
       <div>{scope} DPS{coverage(dps)}<div className="hunt-value"><strong>{amount(summary.dps)}</strong>
         {change(summary.dps, reference?.dps ?? null, "relative")}</div></div>
-      <div>药食下降 / 分{coverage(food)}<div className="hunt-value"><strong>{amount(potions)}</strong>
-        {change(potions, reference?.potionsPerMinute ?? null, "cost")}</div></div>
+      {inventory("potions", "药食", "份", food)}
+      {inventory("ammo", "弹药", "发", ammo)}
     </div>
   </div>;
 }
@@ -95,7 +105,7 @@ function timeBar(run: HuntReport, label: string) {
 
 function breakdown(name: string, member: Member, before: Member | undefined, tab: string, color: number) {
   const run = member.report!, c = run.combat!;
-  const terms: Column[] = tab === "消耗" ? columns.消耗.slice(0, 3) : tab === "出手" ? columns.出手.slice(1, 4) :
+  const terms: Column[] = tab === "消耗" ? columns.消耗.slice(0, 4) : tab === "出手" ? columns.出手.slice(1, 4) :
     [["每分钟出手", attacks("attempts")], ["有效出手率", effective, "percent"], ["每次有效出手伤害", power]];
   const differences = terms.flatMap(([label, read, style]) => {
     const current = read(member), prior = before && read(before);
@@ -182,6 +192,7 @@ export function comparison(view: HuntTeamView, summary: PartySummary, baseline: 
           <p>只计本人客户端确认的显示伤害，不表示实际扣血或治疗贡献。伤害占比 = 个人显示伤害 ÷ 同一时段机器人成员显示伤害。缺样、未判定或总伤害为零时不计算。</p>
           <p>DPS 按共同有效秒数计算。DPH 按正伤害段数计算；每次有效出手伤害按有效出手次数计算。有效出手率排除未判定出手，命中率按命中与 MISS 段计算。</p>
           <p>实收经验含组队等来源。经验和库存等每分钟数值要求各自至少 60 秒有效样本，出手按战斗覆盖折算。合计只计有数据的成员，参与者不一致的合计不算涨跌。总伤害不直接对比不同时长。</p>
+          <p>弹药合计箭矢、飞镖和子弹。弹药和药食只累计相邻采样间的库存下降，补入可能抵消消耗，丢弃也会减少库存。</p>
         </details>
       </div>
     </section>

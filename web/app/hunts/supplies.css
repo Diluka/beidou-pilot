@@ -18,10 +18,9 @@
 }
 .supply-fields, .supply-line {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
-.supply-fields { margin: 10px 0 16px; }
+.supply-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 10px 0 16px; }
 .supply-fields input {
   display: block;
   box-sizing: border-box;
@@ -37,18 +36,18 @@
 .supply-fields input:focus-visible { outline: 2px solid var(--lime); }
 .supply-fields input[aria-invalid=true] { border-color: var(--orange); }
 .supply-fields span, .supply-total [data-kind=hp] b { color: var(--orange); }
-.supply-line { align-items: center; border-top: 1px solid var(--edge); padding: 10px 0; }
+.supply-line { grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: center; border-top: 1px solid var(--edge); padding: 10px 0; }
 .supply-line span { display: none; }
 .supply-total b { font-size: 19px; }
 .supply-total [data-kind=mp] b { color: var(--blue); }
 .supply-total [data-kind=potions] b { color: var(--muted); }
+.supply-total [data-kind=ammo] b { color: var(--cyan); }
 .supply-line [data-kind=potions] { border-left: 1px solid var(--track); padding-left: 14px; }
 @media (max-width: 790px) {
   .hunt-supplies { padding: 14px; }
   .supply-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .supply-line { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-  .supply-line strong, .supply-line [data-kind=potions] { grid-column: 1 / -1; }
+  .supply-line strong { grid-column: 1 / -1; }
   .supply-line [data-kind=potions] { border: 0; padding: 0; color: var(--muted); }
-  .supply-line [data-kind=potions] small { display: inline-block; margin-left: 8px; }
   .supply-line span { display: inline; }
 }

@@ -310,6 +310,26 @@ test("分项缺样不扩散；参与者不一致不对比合计，参考跟随�
   assert.doesNotMatch(text(page.render()), /NaN|Infinity/);
 });
 
+test("弹药在概览、趋势对照和成员消耗分项中使用相同的选区和参与者", async t => {
+  const range = { startMs: 12000, lastMs: 112000 };
+  function summary(rate, otherAmmo) {
+    const ammo = metric(rate * 1.5, 90000, rate);
+    return { ...data.summary, aggregate: { ...aggregate, ammo }, members: [
+      { role, report: { ...run, ammo } }, { role: other, report: { ...second, ammo: otherAmmo } },
+    ] };
+  }
+  const timeline = { ...range, selection: range, segments: [], overview: [], baseline: summary(80, metric(null)) };
+  const page = await panel(t, { ...data, summary: summary(60, metric(null)), timeline });
+  const reference = () => nodes(page.render(), "./hunts/timeline")[0].props.baseline.ammoPerMinute;
+  assert.equal(reference(), 80);
+  assert.match(text(page.render()), /弹药下降 \/ 分1\/2 人60−25%累计 90 发1\/2 人/);
+  page.click("消耗");
+  assert.match(text(page.render()), /弹药下降 \/ 分从 80 降至 60.*弹药下降 \/ 分60对照 80/);
+  await page.advance({ ...data, summary: summary(60, metric(0, 90000, 0)), timeline });
+  assert.equal(reference(), null);
+  assert.match(text(page.render()), /弹药下降 \/ 分60累计 90 发/);
+});
+
 test("成员只在部分段有战斗样本时隐藏合计 DPS 涨跌，个人可比值仍显示", async t => {
   const range = { startMs: 12000, lastMs: 112000 };
   const baseline = { ...data.summary, startMs: 1, lastMs: 10000, dps: 500 };
