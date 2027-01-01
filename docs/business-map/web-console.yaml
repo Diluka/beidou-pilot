@@ -141,6 +141,7 @@ nodes:
         description: 宿主管理实例生命周期，运行中的角色由客户端服务查询和操作。
       - {kind: symbol, file: cli/beidou_pilot/quick_mailbox.py, value: quick_observe, description: 从所属实例取得当前角色，交接时复核原身份。}
       - {kind: symbol, file: cli/beidou_pilot/quick_mailbox.py, value: command_receiver, description: 查找本角色唯一主控或明确保留收件权的前驱。}
+      - {kind: symbol, file: cli/beidou_pilot/quick_mailbox.py, value: handoff_active, description: 前驱已退出时复核相应唤醒或持锁的同会话交接租约。无人接替时不投递。}
       - {kind: symbol, file: bot/lib/agent/manager.lua, value: resolve_move, description: 同图玩家可按名称或已知角色编号定位；换场后不能使用上一代的参照物快照。}
       - {kind: symbol, file: cli/beidou_pilot/quick_supply.py, value: quick_supply, description: 核对当前角色与主控，只发起或接续一轮补给。}
       - {kind: symbol, file: web/lib/quick-actions.ts, value: quickJobReceipt, description: 核对补给终态，区分完成和部分完成。}

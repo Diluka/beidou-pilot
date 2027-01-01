@@ -117,7 +117,7 @@ nodes:
       - {kind: file, value: bot/lib/terrain.lua, description: 避开封闭台沿的跨间隙步行，按实时运动属性、飞行净空和落台余量判断能否跨过深落差。}
       - {kind: file, value: bot/lib/movement/edges.lua, description: 核实助跑速度，深落远跳持续同向，实际落在目标平台才推进。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 接受跟随、改目标和停止请求。}
-      - {kind: file, value: bot/lib/movement/executor.lua, description: 跟进同图角色，靠近时放键，过门后确认落点。}
+      - {kind: file, value: bot/lib/movement/executor.lua, description: 跟进同图角色，靠近时放键，过门后确认落点。固定目标或静止队友同段连续三次落回时暂避原跳，跟随对象移动或失联时重新判断。}
   - id: companion-bot.travel-defense
     kind: scenario
     name: 前往目的地时尽量少受伤
@@ -139,6 +139,7 @@ nodes:
     name: 用已学技能完成指定范围的战斗
     aliases: [快捷战斗, 区域连续, 自动选技, 战斗走位]
     summary: 快捷战斗默认自动选可用单体技能，按实际射程持续走位；显式技能不可用时说明原因。停顿后重看站位与朝向，不把无回调的整段时间算成攻击停滞。
+    notes: 读取实装武器和对应攻击形象的动作框，同一机制的武器共用范围判断。技能、装备、动作或消耗栏暂时不完整时先停手，恢复后复查；不能凭缺样认定弹药耗尽。区分输入受理、实际出手和可归因的命中，单凭未见伤害不能认定站位错误。
     anchors:
       - {kind: file, value: web/app/combat-form.tsx, description: 选择战斗模式、范围和技能偏好。}
       - {kind: symbol, file: cli/beidou_pilot/quick_combat.py, value: quick_combat, description: 按提交时位置固定范围并等待终态。}
@@ -191,7 +192,8 @@ nodes:
         value: bot/lib/combat/jump_throw.lua
         description: 判断原地起跳和初升出手窗口。
       - {kind: file, value: bot/lib/movement/combat_jump.lua, description: 核对战斗起跳请求并按跳。}
-      - {kind: file, value: beidou-ijl15/ezorsia/NativeWeaponAttackProfile.h, description: 逐件核对武器编号、动作组和攻击形象。}
+      - {kind: file, value: beidou-ijl15/ezorsia/NativeWeaponAttackProfile.h, description: 将实装武器模板与现场动作组、攻击形象进行核对。}
+      - {kind: file, value: beidou-ijl15/ezorsia/NativeSkillData.cpp, description: 读取本地武器模板和各动作独立的变体框，不依赖武器编号清单。}
   - id: companion-bot.refuge-model
     kind: invariant
     name: 避险结论保持有限
@@ -296,7 +298,7 @@ flows:
       - {id: owner, kind: decision, name: 主控可以接管对话吗？, summary: 没有托管授权时不主动关窗。原业务仍在使用时不接管。, notes: 当前会话的换装、交易或丢物先结算放键。旧换装记录只供核对，不阻挡恢复。副本执行者明确让出的外来窗口也由主控结束，不碰答题或未决退券。撤权后只核对已提交的关窗结果。}
       - {id: leave, kind: outcome, name: 交给原业务继续处理, summary: 不抢关正在使用的窗口。}
       - {id: check, kind: decision, name: 当前对话有可用的结束按钮吗？, summary: 只结束聚焦对话，不受远控输入、文案或历史采样标记限制。, notes: 只用结束控件，不点确认、下一步或菜单项。叠窗时每次只处理当前层。}
-      - {id: wait, kind: decision, name: 还能继续尝试关窗吗？, summary: 记录阻塞，继续收件。换窗后重新判断。, notes: 先结算已有事务，取消过期查询和待发用卷。受阻指令不替换同拍的停止，换图不恢复旧点位。同一窗口尝试三次仍未关闭，或持续十秒无法定位时，请求重启。}
+      - {id: wait, kind: decision, name: 还能继续尝试关窗吗？, summary: 记录阻塞，继续收件。换窗后重新判断。, notes: 先结算已有事务，取消过期查询和待发用卷。受阻指令不替换同拍的停止，换图不恢复旧点位。明确未派发不占关窗额度。三次仍未关，或累计观察阻塞十秒后仍无法定位或输入被拒时请求重启。未就绪不计时，相邻样本最多计半秒。}
       - {id: close, kind: decision, name: 只按结束，对话已消失吗？, summary: 确认执行体放键，按下前再次核对原页。派发不等于关闭。}
       - {id: restart, kind: outcome, name: 请求干净重启当前客户端, summary: 常驻主控无法解除阻塞时按本次运行号请求重启。不带旧目标或重发未决操作。}
       - {id: resume, kind: outcome, name: 继续最新有效目标或待命, summary: 停止或被替换的目标不会恢复。}
@@ -332,7 +334,7 @@ flows:
           在中绳或借道平台上发现取券目标已不安全，或确认该台已无券，就重新选路。去右上远台要爬到足够横移的高度再跳。为同一张券赶路却落错台，按这趟实付时间暂缓重复绕路。起跳接战前，若怪物挤占本人上次落脚处，可稍等空隙，最多等上一次失台恢复所用的时间。没有合适战场时暂停接战，情况改善或近期风险消退后复核。暂让战场不封死通行、取券或后续必做目标。整局从队长报名计到最后一人领奖返城，另看首关最后一人收齐和开门的时刻；超时和提前离场分列，不计作通关。
           首关离台前，按当前技能、朝向、受击框和遮挡核实可打目标；眼前能有效接战时不为远券放弃站位。脚下能捡、已有取券行程、可以收尾或没有战机时再取自己负责的券。用背包实收确认完成。站台风险和目标进展分开看；不为隔台攻击走向边缘，射程不明不隔台试打。集合和已经开始的跳跃优先。
           首关左右两座低台之间的缺口能隔空攻击，普通横跳却够不到。去右侧低台时借道上层，在两台重叠的范围下跳。落在右斜坡时下跳到底层，回中绳重新选台。地面起跳抓绳或够券时先等动作空闲；若没跳起来，先松跳键，仍需起跳才重新按下，不让一次施法卡住整队。原版已确认挂绳且横向距中绳不超过 10 像素时，按中绳继续攀爬或选台；坐标尚未完全对齐不算抓错绳。首末关依可用单体技能与射程出手，未能读取原版动作框的近战仅在装备、资源和动作核实后同台近身尝试，不推定命中。机关和交证阶段保留恢复药，不发起额外增益施法。
-      - {id: pass, kind: action, name: 在克鲁特旁丢下通行许可证，队长自己捡, summary: 首关每位队员一张；末关合计十张。, notes: 玩家带队时每人到集合点就独立丢出，不追队长、不排队、不等前人发言、空地或拾取确认。只报告本人已丢出，等实际开门。机器人队长仍须核齐全员报告、逐人点名、核对同一落地物、本人拾取和入包。两种方式和退回证书共用三态丢物，结果不明不重丢。}
+      - {id: pass, kind: action, name: 在克鲁特旁丢下通行许可证，队长自己捡, summary: 首关每位队员一张；末关合计十张。, notes: 玩家带队时每人到集合点就独立丢出，不追队长、不排队、不等前人发言、空地或拾取确认。只报告本人已丢出，等实际开门。机器人队长仍须核齐全员报告、逐人点名、核对同一落地物、本人拾取和入包。队长缺原物确认或已受邀队员缺前序确认时，等待五秒可询问一次；只重报已核实的交证，不补丢。}
       - {id: submit, kind: decision, name: 队长提交后确认过关了吗？, summary: 只按当前关卡的真实反馈继续。, notes: 首关和机关关确认开门后，按队员顺序错开过门，机器人队长最后走。首位不用等；后续从首次完整观察到前面的人都离开原图开始留出两秒换图时间，前人重现或名单缺读就重新计时。还在机关上站稳的人原地等候，轮到自己再接近门；已离开站位的继续走到门前。动作空闲且方向槽可用，才保护纵轴按上。按上后松键，至少两秒后新物理观察确认本人仍在原场景原门脚点才补按，原期限不延长。以本人实际进入下一关为准，不把旧图离场当成到达。}
       - {id: puzzle, kind: action, name: 依次挂绳、站平台、站木桶, summary: 先到的按本局名册就位，不在入口等全队。, notes: 三人局先给队长留位，看到玩家队长的实际站位后再配合调整。四人局三名队员各站一处，队长留在机关外。机器人队长先去克鲁特旁。已到位不会因队友迟到一分钟而停手。全员可见且站位正确、稳定后才能提示检查或由机器人队长验题。平台和木桶按实际接地和支撑判断落层，显示滞后不重复起跳。}
       - id: check
@@ -423,7 +425,7 @@ flows:
       - {id: target, kind: action, name: 确定跟随对象, summary: 不带名字用发令者，带名字只用指定角色。}
       - {id: observe, kind: decision, name: 目标还在当前地图吗？, summary: 按姓名核对角色，首次看见后同时核对角色编号。}
       - {id: track, kind: action, name: 靠近并保持距离, summary: 靠近后放键，目标走远再跟上，不因一次到达而结束。}
-      - {id: locate, kind: decision, name: 能确认同频道的目标地图吗？, summary: 完整观察确认离图后查找本次目标，拒绝旧回信。}
+      - {id: locate, kind: decision, name: 能确认同频道的目标地图吗？, summary: 完整观察确认离图后查找本次目标，拒绝旧回信。, notes: 没有回调的间隔不算连续缺席。名单暂缺时不撤销已发查询，定位过期不能用于付费，重新可见时按当前同图观察继续。}
       - {id: plan, kind: decision, name: 哪条获准路线最短？, summary: 与指定地图移动共用普通门、回城卷和传送规则。等长优先不花金币。}
       - {id: cross, kind: decision, name: 本段是否已到下一图？, summary: 核对实际落点与消费结果，换图后重新找人。结果不明不重复消费。, notes: 消费前再次定位，目标换图则放弃原计划。等放键或落地时若已同图或观察不全，先撤销未提交的消费。与目标重逢前最多付费传送一次。步行去出口时，跨过深落差须核实助跑、净空与落地支撑；落在门口仍须确认换图。}
       - {id: wait, kind: action, name: 放键等待观察, summary: 看不到完整现场时不使用旧坐标。}

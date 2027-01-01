@@ -359,7 +359,9 @@ end
 
 `character.magic_origin_is_caster` 是 V17 角色普通法术的原点事实：`true` 表示当前没有原生重定向引用，原点是角色；`false` 表示存在重定向，不能用角色坐标代替；未知时为 `nil`。它不验证施放准入，也不用于召唤或放置效果。
 
-V17 的 `character.attack_profile` 只在当前有效武器、原版动作组和攻击形象均匹配已核验记录时提供，例如 `{weapon_id=1322005, action_set=1, family="mace", move_action=4}`。短刀 `1332007` 使用 `1` 和 `swordOS`，短枪 `1492000` 使用 `9` 和 `gun`。`move_action` 去掉朝向位；原版 GUI 对照中 `2` 为普通行走，`4` 为普通站姿。它不是动作锁或出手许可；其他武器、形象不匹配或读取失败时整个字段为 `nil`。
+V17 的 `character.attack_profile` 按实装编号读取本端武器的 `info.attack` 和 `info.afterImage`，与现场动作组、形象核对后才提供 `weapon_id`、`action_set`、`family`、`move_action`。例如棍棒 `1322005` 是 `1/mace`，短枪 `1492000` 是 `9/gun`。`move_action` 去掉朝向位，原版 GUI 对照中 `2` 为普通行走，`4` 为普通站姿。武器或现场不匹配时没有该档案。背包及实装武器的 `equipment.action_set`、`equipment.after_image` 只说明模板属性，不代表已经穿上。消耗栏采样不完整时不能凭空列表判定缺弹，须核对 `inventory.checksums_valid` 和 `inventory.capacities["2"]`。
+
+`actions` 按动作名保存原始左向矩形列表，例如 `profile.actions.swingO1[1]` 是 `{left, top, right, bottom}`。同一动作的不同变体保留为独立候选，不合成大框；候选不全时省略该动作。形象文件暂时打不开时报告 `actions_pending=true`，等原生重读，不沿用上拍的框。动作资料不代表施放许可或命中。读取例：`local p = context.game.character.attack_profile; local boxes = p and p.actions and p.actions.swingO1`。
 
 `character.on_ground` 来自本端地面事实，`character.on_rope` 来自 V17 已校验的绳梯关联，二者未知时都不能靠重复坐标或互相取反推断；`character.attacking` 的攻击动画在当前 GUI 保持未知，不把任意单次动画伪装成攻击。`character.action_idle` 是独立的原生动作锁事实：GUI 读取已校验 Avatar 单次动作索引及其原生结束清理；负值代表无该单次动作。行走、腾空、输入保持或按键释放不单独决定此值。它不承诺MP、武器、目标、冷却、攀爬或UI等其他准入条件满足；未知时为nil。`character.native_updates` 只随真实角色更新增加，不是输入消费或服务器效果成功的凭据。
 
