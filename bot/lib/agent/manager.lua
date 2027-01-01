@@ -312,8 +312,8 @@ local function write_targets(context, state, world, graph)
         end
     end
     local loadout, hunt_reason = skills.loadout(world.character, world.inventory_info, {}, targets.skills)
-    -- 快捷战斗和独立导航不使用狩猎专用的过渡普攻，也不能用群攻冒充单攻。
-    local shot, reason = loadout and not loadout.hunt_only and loadout.single
+    -- 快捷战斗和独立导航仍只用单体预览。仅有群攻时，不能把它的可用性冒充为单体可用。
+    local shot, reason = loadout and loadout.single
     if not shot then shot, reason = skills.choose(world.character, world.inventory_info) end
     table.sort(targets.skills, function(left, right) return left.id < right.id end)
     local runtime_scene = context.scene

@@ -405,7 +405,7 @@ export function attackSkillChoices(targets: MoveTargets | null, value: string, h
   // 独立战斗、沿途防御和单栏狩猎都只接受单体；单栏技能行没有 kind。
   const skills = (targets?.skills ?? []).filter((skill) => hunt ? skill.kind === hunt.kind : skill.kind !== "area");
   const automatic = hunt?.kind === "area" ? targets?.autoAreaSkillId : targets?.autoSkillId;
-  const preview = automatic === undefined ? (hunt ? " · 暂无可用技能" : "") : automatic === 0 ? " · 新手普攻" :
+  const preview = automatic === undefined ? (hunt ? " · 暂无可用技能" : "") : automatic === 0 ? " · 普攻" :
     ` · ${skills.find((skill) => skill.id === automatic)?.name ?? automatic}`;
   const options = skills.map((skill) => {
     const reason = skill.unavailableReason;

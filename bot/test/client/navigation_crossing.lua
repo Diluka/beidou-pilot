@@ -8,7 +8,7 @@ local function travel(change)
     c.terrain.portals = { { index = 3, name = "east", x = 60, y = 110, target_map_id = 101000000, type = 2 } }
     if change then
         c.character.x = 60
-        change(c.terrain.portals[1], c.terrain.portals)
+        change(c.terrain.portals[1], c.terrain.portals, c)
     end
     c:start(true)
     c:advance(500)
@@ -26,6 +26,48 @@ local function result(c, status)
         4000
     )
     assert(#c.held == 0 and c:session("lib.movement.executor").control_released)
+end
+
+-- 码头规模的地形：远处的绳梯与平台不能耗尽本拍预算，近处下跳后仍能按门并确认入图。
+do
+    local c, header = travel(function(_, portals, client)
+        local nav = client.terrain.navigation
+        local function floor(x, y)
+            local index = #nav.platforms + 1
+            nav.platforms[index] = {
+                index = index,
+                left = x,
+                right = x + 100,
+                open_left = true,
+                open_right = true,
+                segments = { x, x + 100, y, y },
+            }
+        end
+        floor(0, -120)
+        client.character.y = -120
+        for i = 2, 74 do
+            local x = i * 240
+            for y = -200, 200, 200 do
+                floor(x, y)
+            end
+            nav.ropes[i] = { index = i, x = x + 50, y1 = -200, y2 = 200, platforms = {} }
+            nav.terrain_right = x + 100
+        end
+        -- 有同图门时还要比较实际落点到门口的步行代价。
+        portals[2] = { index = 4, name = "a", x = 500, y = 0, type = 1, target_name = "b", target_map_id = 103000000 }
+        portals[3] = { index = 5, name = "b", x = 740, y = 0, type = 0 }
+    end)
+    c:allow("move", "jump")
+    c:write("agent-routes.result", header .. route)
+    assert(c:expect("move").keys[1] == "down")
+    c:dispatch(c:expect("jump"))
+    c.character.on_ground = false
+    c:advance(180)
+    c.character.y, c.character.on_ground = 100, true
+    c:wait(function() return c.held[1] == "up" end)
+    c:wait(function() return #c.held == 0 end)
+    c:enter(101000000, 10, 100)
+    result(c, "arrived")
 end
 
 -- 传送操作回报本段不通；即使下一次查路仍推荐直达，也应改走两段普通门。

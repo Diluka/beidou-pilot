@@ -10,30 +10,58 @@ local c = {job = 500, level = 10, x = 0, y = 0, hp = 100, max_hp = 100, mp = 4,
 local inv = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1322005}}, items = {}}
 local manual = {skill_id = 5001003}
 
--- 只有一转空档和双弹路线能沿用新手棍棒。手选不替招，独立攻击也不借用过渡权限。
+-- 普攻不受职业或是否已转职限制。手选技能不替招。
 local start = assert(skills.loadout(c, inv, {}))
-assert(start.hunt_only and start.single.action == "attack" and not skills.choose(c, inv))
+assert(start.single.action == "attack" and skills.choose(c, inv).action == "attack")
 assert(select(2, skills.loadout(c, inv, manual)) == "skill_not_learned")
 c.skills[5001002] = {level = 1, resource = {damage = 100}}
-assert(not skills.loadout(c, inv, {}))
+assert(skills.loadout(c, inv, {}).single.action == "attack")
 c.skills[5001002] = nil
 local row = {damage = 61, mpCon = 4, bulletCount = 2, range = 215}
 c.skills["5001003"] = {level = 1, resource = row}
 local options = {}
 local transition = assert(skills.loadout(c, inv, {}, options))
-assert(transition.hunt_only and transition.single.weapon_id == 1322005 and not transition.single.skill_id)
-assert(options[1].unavailable_reason == "weapon_mismatch" and not skills.choose(c, inv))
+assert(transition.single.weapon_id == 1322005 and not transition.single.skill_id)
+assert(options[1].unavailable_reason == "weapon_mismatch" and skills.choose(c, inv).action == "attack")
 assert(select(2, skills.loadout(c, inv, manual)) == "weapon_mismatch")
-for _, job in ipairs({100, 520, 1500}) do
+c.skills = {}
+for _, job in ipairs({0, 100, 200, 300, 400, 500, 520, 1500}) do
     c.job = job
-    assert(not skills.loadout(c, inv, {}))
+    assert(skills.loadout(c, inv, {}).single.action == "attack")
+    assert(skills.choose(c, inv).action == "attack")
 end
 c.job, c.skills_complete = 500, false
 assert(select(2, skills.loadout(c, inv, {})) == "skills_unavailable")
 c.skills_complete = true
 c.attack_profile = {weapon_id = 1402004, family = "swordTL", action_set = 5}
 inv.equipped[1].item_id = 1402004
-assert(not skills.loadout(c, inv, {}))
+assert(skills.loadout(c, inv, {}).single.action == "attack")
+inv.equipped[1].item_id = 1332007
+c.attack_profile = {weapon_id = 1332007, family = "swordOS", action_set = 1}
+c.job, c.skills = 400, { [4001002] = {level = 1, resource = {mpCon = 5}} }
+local dagger = assert(skills.choose(c, inv))
+assert(dagger.action == "attack" and range.overlaps(dagger, c, {left=40, right=50, top=-24, bottom=-19}, "right"))
+assert(not range.overlaps(dagger, c, {left=2, right=5, top=-24, bottom=-19}, "right"))
+
+-- 无攻击技能的远程武器使用一发普攻，弹道查询传 0，不占用主动技能。
+for _, case in ipairs({{300,1452051,"bow",3,2060000,300}, {300,1462000,"crossBow",4,2061000,300},
+    {400,1472061,"swordOL",7,2070000,200}, {500,1492000,"gun",9,2330000,200}}) do
+    local job, id, family, group, ammo, far = table.unpack(case)
+    inv.equipped[1].item_id, inv.items = id, {{item_id = ammo, quantity = 1}}
+    c.job, c.skills, c.attack_profile = job, {}, {weapon_id = id, family = family, action_set = group}
+    local normal = assert(skills.loadout(c, inv, {})).single
+    local mob = {object_id = 7, attack_rect = {left=128, right=145, top=-36, bottom=0}}
+    assert(normal.action == "attack" and normal.mp_cost == 0 and not normal.skill_id)
+    assert(range.evaluate(normal, c, mob, "right", function(skill, object, facing, distance)
+        return skill == 0 and object == 7 and facing == "right" and distance == far
+    end, {monsters_complete=true, mobs={mob}}) == "inside")
+    inv.items = {}
+    assert(select(2, skills.choose(c, inv)) == "projectile_ammo_unverified")
+end
+-- 被排除的技能不能掩盖普攻缺弹，否则已授权的补给无法接手。
+c.skills = {[5001002] = {level = 1, resource = {damage = 100}}}
+assert(select(2, skills.loadout(c, inv, {})) == "projectile_ammo_unverified")
+c.skills = { ["5001003"] = {level = 1, resource = row} }
 
 -- 换装必须等现场形象吻合。子弹单槽至少两发，不能拼槽，也不能用飞镖或超等级弹药。
 inv.equipped[1].item_id, c.attack_profile = 1492000, club

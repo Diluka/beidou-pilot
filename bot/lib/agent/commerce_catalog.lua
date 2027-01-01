@@ -110,8 +110,8 @@ function M.read(lines)
     local header = split(lines())
     if not header or #header < 7 or not header[1]:match("^[a-z_]+$") then return end
     local c = {reserved = {}, items = {}, item_ids = {}}
-    if header[1] == "starter_gun" then
-        c.starter_gun = true
+    if header[1] == "starter_weapon" then
+        c.starter_weapon = true
     elseif header[1] ~= "ok" then
         c.blocked = header[1]
     end

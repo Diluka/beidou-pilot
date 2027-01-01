@@ -75,7 +75,7 @@ local function fixture(mode)
         "2330000\t800\t10\t0\t0\t0\t0\t1",
         "120000200\t1091000\t1091000\t0\t1\t1492000",
         "120000200\t1091002\t1091002\t3\t2000002\t2000003\t2330000\t2",
-        "starter_gun\t10000\t1000000\t3000\t0\t0\t1",
+        "starter_weapon\t10000\t1000000\t3000\t0\t0\t1",
         "1492000\t0\t-11\t7\t5\t10\t16" .. ("\t0"):rep(11) .. "\t13" .. ("\t0"):rep(8) .. "\t150842304000000000",
     }, "\n") .. "\n")
     return c
@@ -175,17 +175,13 @@ for _, owned in ipairs({ true, false }) do
         local request = operation(c, "shop_buy_equipment", morgan)
         assert(request.operation.current_fingerprint == ("a"):rep(32) and request.operation.unit_price == 3000)
         c.character.mesos, c.inventory.items[3] = 7000, gun
-        resume(
-            c,
-            request,
-            {
-                shop = shop,
-                status = "bought",
-                slot = 1,
-                fingerprint = gun.equipment.instance_fingerprint,
-                object_ref = gun.equipment.object_ref,
-            }
-        )
+        resume(c, request, {
+            shop = shop,
+            status = "bought",
+            slot = 1,
+            fingerprint = gun.equipment.instance_fingerprint,
+            object_ref = gun.equipment.object_ref,
+        })
         close(c, morgan)
     end
     local op = c:expect("equip")
@@ -206,7 +202,7 @@ for _, owned in ipairs({ true, false }) do
     close(c, curry)
     c:advance(2400)
     assert(c:read("agent-routes.request") == header and c:count("equip") == 1)
-    assert(c:read("state.json"):find('"loadout":"gun_ready"') and not c:read("targets.json"):find('"hunt":'))
+    assert(c:read("state.json"):find('"loadout":"ready"') and not c:read("targets.json"):find('"hunt":'))
     c.scene.monsters = {
         {
             object_id = 8,
@@ -223,7 +219,7 @@ for _, owned in ipairs({ true, false }) do
     assert(c:expect("skill").skill_id == 5001003)
 end
 
--- 两种真实一转空档：飞侠只有诅咒术，海盗学了双弹却仍用棍棒。独立战斗不冒用此过渡。
+-- 飞侠只有诅咒术，海盗已学双弹但还没换枪，自动战斗和狩猎都能用普攻。
 for _, job in ipairs({ 400, 500 }) do
     local c = fixture()
     c:manage("hunt")
@@ -243,10 +239,12 @@ for _, job in ipairs({ 400, 500 }) do
     c:allow("attack")
     c:start(true)
     c:advance(500)
-    assert(
-        c:read("targets.json"):find('"combat_unavailable"') and not c:read("targets.json"):find('"hunt_unavailable"')
-    )
-    c:command("hunt")
+    assert(c:read("targets.json"):find('"auto_skill_id":0') and not c:read("targets.json"):find('"hunt_unavailable"'))
+    if job == 400 then
+        c:command("combat", { mode = "objects", object_ids = "8" })
+    else
+        c:command("hunt")
+    end
     local attack = c:expect("attack")
     c:command("stop")
     assert(c:expect("release").token == attack.token)

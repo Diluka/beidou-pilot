@@ -847,15 +847,16 @@ struct TickRuntime::Impl {
         int validFar = 0;
         const auto far = arity == 4 ? lua_tointegerx(lua, 4, &validFar) : 0;
         if (arity < 3 || arity > 4 || lua_type(lua, 1) != LUA_TNUMBER || lua_type(lua, 2) != LUA_TNUMBER || !validSkill
-            || skill <= 0 || static_cast<std::uint64_t>(skill) > UINT32_MAX || !validObject || object <= 0
-            || static_cast<std::uint64_t>(object) > UINT32_MAX || (!left && !right)
+            || skill < 0 || (skill == 0 && arity != 4) || static_cast<std::uint64_t>(skill) > UINT32_MAX || !validObject
+            || object <= 0 || static_cast<std::uint64_t>(object) > UINT32_MAX || (!left && !right)
             || (arity == 4 && (lua_type(lua, 4) != LUA_TNUMBER || !validFar || far <= 0 || far > INT32_MAX)))
             return luaL_error(lua,
                               "attack_terrain expects skill id, object id, left or right and optional far distance");
         auto result = Fact::Unknown;
         unsigned cost = 1;
         if (far != 0) {
-            if (skill == 5001003) cost = 3;
+            // Ordinary attacks use the current weapon; reserve the widest supported fan of rays.
+            if (skill == 0 || skill == 5001003) cost = 3;
             if (skill == 3001004 || skill == 3001005 || skill == 3111006) cost = 2;
         }
         if (session.trajectoryReads + cost <= 12 && runtime.SameSharedRole(session) && runtime.observed.ready) {

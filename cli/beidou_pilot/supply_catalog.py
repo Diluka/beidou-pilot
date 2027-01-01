@@ -130,12 +130,8 @@ def prepare(backend: Backend, path: Path, *, job: int | None, weapon_id: int | N
     try:
         game_data = load_resources(backend.root).game_data
         directory = _shops() if maintenance else []
-        # 目录仅在启动和续启时生成，初心者可能在本次运行中一转并从其他武器切换到枪。
-        can_switch_to_gun = maintenance and job in (0, 500, 520, 521, 522)
         commerce = (
-            commerce_catalog.settings(backend, directory, include_starter_gun=can_switch_to_gun)
-            if maintenance
-            else commerce_catalog.Commerce()
+            commerce_catalog.settings(backend, directory, job=job) if maintenance else commerce_catalog.Commerce()
         )
         # 8 已表示充值；设置栏单独使用 16，不能把栏号 3 当成装备和消耗的组合。
         accepted = [
@@ -148,7 +144,8 @@ def prepare(backend: Backend, path: Path, *, job: int | None, weapon_id: int | N
             commerce_catalog.inventory(backend, commerce, categories) if maintenance else (set(), None)
         )
         ammo = _ammo_groups(job, weapon_id or equipped) if maintenance else ()
-        if can_switch_to_gun and 233 not in ammo:
+        # 目录仅在启动和续启时生成，初心者可能在本次运行中一转并从其他武器切换到枪。
+        if maintenance and job in commerce_catalog.GUN_JOBS and 233 not in ammo:
             ammo = (*ammo, 233)
         groups = (*MEDICINE_GROUPS, 212, *ammo) if maintenance else MEDICINE_GROUPS
         consumables: list[str] = []

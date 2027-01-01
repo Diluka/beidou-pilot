@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -74,6 +75,18 @@ template <class Read> bool Family(const Read& read, std::uintptr_t user, std::st
 
 // V17 Character/Weapon: only IDs whose info.attack and info.afterImage match
 // the tuple below. Gaps in each weapon category are intentionally excluded.
+inline bool VerifiedShortDagger(std::uint32_t id) {
+    // The other 32 daggers use swordOL despite sharing action set 1.
+    static constexpr std::array<std::uint32_t, 55> ids{{
+        1332005, 1332006, 1332007, 1332008, 1332010, 1332011, 1332012, 1332013, 1332014, 1332015, 1332016,
+        1332017, 1332018, 1332019, 1332020, 1332021, 1332022, 1332024, 1332025, 1332026, 1332027, 1332029,
+        1332030, 1332032, 1332033, 1332035, 1332036, 1332038, 1332040, 1332041, 1332043, 1332045, 1332046,
+        1332049, 1332051, 1332054, 1332055, 1332056, 1332057, 1332059, 1332060, 1332061, 1332063, 1332066,
+        1332073, 1332075, 1332081, 1332084, 1332086, 1332087, 1332088, 1332093, 1332094, 1332095, 1332099,
+    }};
+    return std::binary_search(ids.begin(), ids.end(), id);
+}
+
 inline bool VerifiedTwoHandedSword(std::uint32_t id) {
     return (id >= 1402002 && id <= 1402005) || (id >= 1402011 && id <= 1402012) || (id >= 1402015 && id <= 1402037)
            || (id >= 1402039 && id <= 1402051) || id == 1402053 || (id >= 1402056 && id <= 1402059) || id == 1402061
@@ -113,6 +126,7 @@ inline bool VerifiedGun(std::uint32_t id) {
 
 inline bool VerifiedTuple(std::uint32_t weaponId, std::uint32_t actionSet, const std::string& family) {
     return (weaponId == 1322005 && actionSet == 1 && family == "mace")
+           || (actionSet == 1 && family == "swordOS" && VerifiedShortDagger(weaponId))
            || (actionSet == 5 && family == "swordTL" && VerifiedTwoHandedSword(weaponId))
            || (actionSet == 2 && family == "spear" && VerifiedSpear(weaponId))
            || (actionSet == 3 && family == "bow" && VerifiedBow(weaponId))

@@ -292,17 +292,17 @@ inline bool MagicBulletSkill(std::uint32_t skillId, std::int32_t farDistance) {
 
 inline bool ArrowSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
     if (skillId == 3111006) return NativeWeaponAttackProfile::VerifiedBow(equipmentId);
-    return (skillId == 3001004 || skillId == 3001005)
+    return (skillId == 0 || skillId == 3001004 || skillId == 3001005)
            && (NativeWeaponAttackProfile::VerifiedBow(equipmentId)
                || NativeWeaponAttackProfile::VerifiedCrossbow(equipmentId));
 }
 
 inline bool ClawSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
-    return skillId == 4001344 && NativeWeaponAttackProfile::VerifiedClaw(equipmentId);
+    return (skillId == 0 || skillId == 4001344) && NativeWeaponAttackProfile::VerifiedClaw(equipmentId);
 }
 
 inline bool GunSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
-    return skillId == 5001003 && NativeWeaponAttackProfile::VerifiedGun(equipmentId);
+    return (skillId == 0 || skillId == 5001003) && NativeWeaponAttackProfile::VerifiedGun(equipmentId);
 }
 
 // For an already verified ground attack profile, 0x950921 starts at
@@ -332,15 +332,17 @@ inline bool PhysicalNearCandidates(std::uint32_t equipmentId, std::uint32_t skil
 }
 
 // Bow/crossbow and claw use passive levels 0..8. Double Fire instead uses
-// its own level's range (215..350 in ten pairs of levels).
+// its own level's range (215..350 in ten pairs of levels), unlike a plain gun shot.
 inline bool ValidPhysicalFarDistance(std::uint32_t equipmentId, std::uint32_t skillId,
                                      std::int32_t farDistance) {
     if (ArrowSkill(equipmentId, skillId))
         return farDistance >= 300 && farDistance <= 420 && (farDistance - 300) % 15 == 0;
     if (ClawSkill(equipmentId, skillId))
         return farDistance >= 200 && farDistance <= 400 && (farDistance - 200) % 25 == 0;
-    if (GunSkill(equipmentId, skillId))
+    if (GunSkill(equipmentId, skillId)) {
+        if (skillId == 0) return farDistance == 200;
         return farDistance >= 215 && farDistance <= 350 && (farDistance - 215) % 15 == 0;
+    }
     return false;
 }
 

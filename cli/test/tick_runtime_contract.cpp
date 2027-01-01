@@ -90,7 +90,7 @@ public:
         ++queries["attack_terrain"];
         const bool magic = (skill == 2001004 || skill == 2301005) && far == 0;
         const bool arrow = (skill == 3001005 || skill == 3111006) && far == 420;
-        const bool gun = skill == 5001003 && far == 215;
+        const bool gun = (skill == 5001003 && far == 215) || (skill == 0 && far == 200);
         if (object != 7 || (!magic && !arrow && !gun)) return Fact::Unknown;
         return facingLeft ? Fact::False : Fact::True;
     }
@@ -1637,6 +1637,24 @@ end)lua"));
     StatusIs(runtime, "gun-terrain", "completed", "script_returned");
     Check(native.queries["attack_terrain"] == 13 && native.intentCalls == 0 && native.heldCalls == 0,
           "four Double Fire queries consume all twelve rays without issuing an attack");
+
+    Start(runtime, "ordinary-terrain", Source(R"lua(function main(c)
+  local terrain = c.game.attack_terrain
+  assert(not pcall(terrain, 0, 7, 'right'))
+  assert(not pcall(terrain, 0, 7, 'right', 0))
+  assert(not pcall(terrain, -1, 7, 'right', 200))
+  assert(not pcall(terrain, 0, 0, 'right', 200))
+  assert(terrain(0, 7, 'left', 200) == false)
+  assert(terrain(0, 7, 'right', 200) == true)
+  assert(terrain(0, 7, 'right', 215) == nil)
+  assert(terrain(0, 7, 'right', 200) == true)
+  assert(terrain(2001004, 7, 'right') == nil)
+  return 'done'
+end)lua"));
+    Step(native, runtime);
+    StatusIs(runtime, "ordinary-terrain", "completed", "script_returned");
+    Check(native.queries["attack_terrain"] == 17 && native.intentCalls == 0 && native.heldCalls == 0,
+          "ordinary shots require a range and reserve three rays even when the adapter cannot verify the shot");
 }
 
 void Draft() {

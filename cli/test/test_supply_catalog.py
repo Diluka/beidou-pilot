@@ -484,7 +484,7 @@ class SupplyCatalogTest(unittest.TestCase):
         self.assertIsNone(prepare(self.backend, self.path, job=520, weapon_id=1492000, maintenance=True))
         self.assertEqual(self.merchandise()[2][1:], [])
 
-    def gun_index(self, **changes) -> None:
+    def weapon_index(self, **gun_changes) -> None:
         shop = {
             "entry": "ordinary",
             "npc_id": 1091000,
@@ -495,12 +495,17 @@ class SupplyCatalogTest(unittest.TestCase):
         index = build_index(
             {
                 "version": "dev",
-                "shops": [shop | changes, dict(shop, npc_id=1091002, shop_id=1091002, item_ids=[2330000])],
+                "shops": [
+                    shop | gun_changes,
+                    dict(shop, npc_id=1091002, shop_id=1091002, item_ids=[2330000]),
+                    dict(shop, npc_id=1001000, shop_id=1001000, item_ids=[1332007, 1332008, 1492000]),
+                ],
             },
             {
                 "version": "client",
-                "coverage": {"maps_without_static_mobs": [120000200]},
+                "coverage": {"maps_without_static_mobs": [104000003, 120000200]},
                 "placements": [
+                    {"map_id": 104000003, "npc_id": 1001000, "x": -276, "y": 136},
                     {"map_id": 120000200, "npc_id": 1091000, "x": 484, "y": 146},
                     {"map_id": 120000200, "npc_id": 1091002, "x": 3305, "y": 141},
                 ],
@@ -510,40 +515,72 @@ class SupplyCatalogTest(unittest.TestCase):
         self.backend.read.return_value = {"items": [], "equipped": [{"slot": -11, "item_id": 1482000}]}
 
     def test_starter_gun_only_at_morgan_with_bullets_before_switch(self) -> None:
-        self.gun_index()
+        self.weapon_index()
         write_img(
             self.backend.root / "Data/Character/Weapon/01492000.img",
             {"info": {"tuc": 7, "attackSpeed": 5, "reqLevel": 10, "reqJob": 16, "incPAD": 13}},
         )
-        for job in (0, 500, 520, 521, 522):
+        for job in (500, 520, 521, 522):
             with self.subTest(job=job):
                 self.assertIsNone(prepare(self.backend, self.path, job=job, weapon_id=None, maintenance=True))
                 items, shops, commerce = self.merchandise()
                 self.assertIn("2330000\t800\t10\t0\t0\t0\t0\t0", items)
                 self.assertEqual(
-                    shops, ["120000200\t1091000\t1091000\t0\t1\t1492000", "120000200\t1091002\t1091002\t1\t2330000\t1"]
+                    shops,
+                    [
+                        "104000003\t1001000\t1001000\t0\t1",
+                        "120000200\t1091000\t1091000\t0\t1\t1492000",
+                        "120000200\t1091002\t1091002\t1\t2330000\t1",
+                    ],
                 )
-                self.assertEqual(commerce[0], "starter_gun\t10000\t1000000\t3000\t0\t0\t1")
+                self.assertEqual(commerce[0], "starter_weapon\t10000\t1000000\t3000\t0\t0\t1")
                 self.assertTrue(commerce[1].startswith("1492000\t0\t-11\t7\t5\t10\t16\t"))
         for job, changes in (
             (510, {}),
+            (410, {}),
             (500, {"shop_id": 123}),
             (500, {"item_ids": [1492001]}),
             (500, {"entry": "scripted"}),
         ):
             with self.subTest(job=job, changes=changes):
-                self.gun_index(**changes)
+                self.weapon_index(**changes)
                 self.assertIsNone(prepare(self.backend, self.path, job=job, weapon_id=None, maintenance=True))
                 self.assertEqual(self.merchandise()[2], ["ok\t10000\t1000000\t0\t0\t0\t0"])
                 self.assertNotIn("1492000", self.path.read_text())
+                self.assertNotIn("1332007", self.path.read_text())
 
-    def test_starter_gun_never_expands_existing_guard_or_pending_trade(self) -> None:
-        self.gun_index()
+    def test_starter_dagger_and_beginner_budget_follow_verified_offers(self) -> None:
+        self.weapon_index()
+        write_img(
+            self.backend.root / "Data/Character/Weapon/01332007.img",
+            {"info": {"tuc": 7, "attackSpeed": 3, "reqLevel": 8, "incPAD": 22}},
+        )
+        for job in (400, 420, 421, 422):
+            with self.subTest(job=job):
+                self.assertIsNone(prepare(self.backend, self.path, job=job, weapon_id=1302000, maintenance=True))
+                items, shops, commerce = self.merchandise()
+                self.assertEqual(shops[0], "104000003\t1001000\t1001000\t0\t1\t1332007")
+                self.assertNotIn("1492000", self.path.read_text())
+                self.assertFalse(any(row.startswith("233") for row in items))
+                self.assertEqual(commerce[0], "starter_weapon\t10000\t1000000\t1000\t0\t0\t1")
+                self.assertTrue(commerce[1].startswith("1332007\t0\t-11\t7\t3\t8\t0\t"))
+        for changes, budget in (({}, 3000), ({"item_ids": [1492001]}, 1000)):
+            with self.subTest(changes=changes):
+                self.weapon_index(**changes)
+                self.assertIsNone(prepare(self.backend, self.path, job=0, weapon_id=1302000, maintenance=True))
+                _, shops, commerce = self.merchandise()
+                self.assertEqual(shops[0], "104000003\t1001000\t1001000\t0\t1\t1332007")
+                self.assertEqual("1492000" in shops[1].split("\t"), not changes)
+                self.assertEqual(commerce[0].split("\t")[3], str(budget))
+
+    def test_starter_weapons_never_expand_existing_guard_or_pending_trade(self) -> None:
+        self.weapon_index()
         pending = self.bot / "cleanup-pending.json"
         pending.write_text("{}")
-        self.assertIsNone(prepare(self.backend, self.path, job=500, weapon_id=None, maintenance=True))
+        self.assertIsNone(prepare(self.backend, self.path, job=0, weapon_id=None, maintenance=True))
         self.assertEqual(self.merchandise()[2], ["legacy_cleanup_pending\t10000\t1000000\t0\t0\t0\t0"])
         self.assertNotIn("1492000", self.path.read_text())
+        self.assertNotIn("1332007", self.path.read_text())
         pending.unlink()
         for guard, header, offer in (
             (self.limits, "ok\t2000\t100000\t0\t0", ""),
@@ -556,11 +593,12 @@ class SupplyCatalogTest(unittest.TestCase):
         ):
             with self.subTest(guard=guard):
                 self.guard.write_text(json.dumps(guard))
-                self.assertIsNone(prepare(self.backend, self.path, job=500, weapon_id=None, maintenance=True))
+                self.assertIsNone(prepare(self.backend, self.path, job=0, weapon_id=None, maintenance=True))
                 _, shops, commerce = self.merchandise()
-                self.assertEqual(shops[0], "120000200\t1091000\t1091000\t0\t1" + offer)
+                self.assertEqual(shops[0], "104000003\t1001000\t1001000\t0\t1")
+                self.assertEqual(shops[1], "120000200\t1091000\t1091000\t0\t1" + offer)
                 self.assertEqual(commerce, [header + "\t0\t0"])
-                self.assertIn("2330000", shops[1])
+                self.assertIn("2330000", shops[2])
 
     def test_sale_caps_are_independent_of_purchase_budget(self) -> None:
         self.commerce_index()

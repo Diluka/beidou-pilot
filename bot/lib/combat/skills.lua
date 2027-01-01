@@ -47,19 +47,14 @@ local function requested(character, inventory, id, kind)
 end
 
 -- 独立战斗只选单攻。Hunt 在同一次遍历中分别择优，并可生成菜单。
-local function automatic(character, inventory, options, hunt)
+local function automatic(character, inventory, options, allow_area)
     local result, reason = {}, nil
-    local pirate_skill, double_fire = false, false
     for raw_id, entry in pairs(character.skills) do
         local id = tonumber(raw_id)
-        if character.job == 500 and entry.level > 0 and id // 10000 == 500 then
-            pirate_skill = true
-            if id == 5001003 then double_fire = true end
-        end
         local row = entry.resource
         local kind, missing = slot(id, row)
         if entry.level > 0 and (kind or missing or (row and (row.damage or row.mad or 0) > 0)) then
-            local shot, why = resolve(character, inventory, id, entry, kind, hunt)
+            local shot, why = resolve(character, inventory, id, entry, kind, allow_area)
             why = missing or why
             if options then
                 local label = kind or (row and (row.mobCount or 0) > 1 and "area" or "single")
@@ -80,17 +75,15 @@ local function automatic(character, inventory, options, hunt)
     end
     if result.single or result.area then return result end
     if not character.skills_complete then return nil, "skills_unavailable" end
-    -- 飞侠模板先学诅咒术；枪手一转后还要换枪。仅自动狩猎可用已核实的棍棒过渡。
-    local transition = hunt and character.attack_profile and character.attack_profile.weapon_id == 1322005
-        and (character.job == 400 and not reason or character.job == 500 and (double_fire or not pirate_skill))
-    if not transition then
-        if reason then return nil, reason end
-        if character.job ~= 0 and character.job ~= 1000 then return nil, "no_attack_skill" end
+    -- 没有能用于当前武器的攻击技能就普攻。已选技但资源短缺时仍由用药、补货处理。
+    if reason and reason ~= "weapon_mismatch" and reason ~= "skill_range_unverified" and reason ~= "job_mismatch" then
+        return nil, reason
     end
     local shot = range.query(nil, character, inventory)
-    if not shot.weapon_id then return nil, "skill_range_unverified" end
+    if shot.status == "unknown" then return nil, shot.reason end
+    if not shot.weapon_id then return nil, reason or "skill_range_unverified" end
     shot.mob_count, shot.hp_cost, shot.mp_cost, shot.power = 1, 0, 0, 1
-    return {single = shot, hunt_only = transition}
+    return {single = shot}
 end
 
 function M.choose(character, inventory, id, options)

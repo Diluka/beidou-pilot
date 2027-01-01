@@ -62,6 +62,14 @@ SPECIAL = set(
 )
 
 
+GUN_JOBS = (0, 500, 520, 521, 522)
+# (地图、NPC、普通商店) → (启动时可能走此路线的职业、入门武器、单件上限)。
+STARTER_WEAPONS = {
+    (104000003, 1001000, 1001000): ((0, 400, 420, 421, 422), 1332007, 1000),
+    (120000200, 1091000, 1091000): (GUN_JOBS, 1492000, 3000),
+}
+
+
 @dataclass
 class Commerce:
     max_count: int = 10_000
@@ -70,7 +78,7 @@ class Commerce:
     equipment_max_cost: int = 0
     equipment_mesos_reserve: int = 0
     equipment: dict[tuple[int, int], set[int]] = field(default_factory=dict)
-    starter_gun: bool = False
+    starter_weapon: bool = False
     reserved: set[str] = field(default_factory=set)
     blocked: str | None = None
 
@@ -160,7 +168,7 @@ def _trade_guard(bot: Path, shops: list[Shop]) -> Commerce | None:
     return commerce
 
 
-def settings(backend: Backend, shops: list[Shop], *, include_starter_gun: bool) -> Commerce:
+def settings(backend: Backend, shops: list[Shop], *, job: int | None) -> Commerce:
     bot = bot_mailbox(backend).parent
     try:
         guard = _trade_guard(bot, shops)
@@ -173,16 +181,17 @@ def settings(backend: Backend, shops: list[Shop], *, include_starter_gun: bool) 
         commerce.blocked = "legacy_commerce_invalid"
     if commerce.blocked:
         commerce.equipment.clear()
-    elif guard is None and include_starter_gun:
-        # 仅投影中央走廊摩根的短枪；是否缺枪、可穿和现场报价由 Lua 核对。
+    elif guard is None:
+        # 初心者可能有多个候选；实际路线、可穿性和每件的现场报价由 Lua 核对。
         for shop in shops:
-            if (shop.map_id, shop.npc_id, shop.shop_id) == (120000200, 1091000, 1091000) and 1492000 in (
-                shop.items or ()
-            ):
-                commerce.starter_gun = True
-                commerce.equipment_max_cost = 3000
-                commerce.equipment[(shop.map_id, shop.npc_id)] = {1492000}
-                break
+            offer = STARTER_WEAPONS.get((shop.map_id, shop.npc_id, shop.shop_id))
+            if offer is None:
+                continue
+            jobs, item, limit = offer
+            if job in jobs and item in (shop.items or ()):
+                commerce.starter_weapon = True
+                commerce.equipment_max_cost = max(commerce.equipment_max_cost, limit)
+                commerce.equipment[(shop.map_id, shop.npc_id)] = {item}
     return commerce
 
 
@@ -406,7 +415,7 @@ def project(game_data: Path, commerce: Commerce, accepts: int, rows: list[str], 
         if accepts & 4:
             rows.extend(_etc(game_data, ids, commerce.item_ids))
     header = (
-        commerce.blocked or ("starter_gun" if commerce.starter_gun else "ok"),
+        commerce.blocked or ("starter_weapon" if commerce.starter_weapon else "ok"),
         commerce.max_count,
         commerce.max_proceeds,
         commerce.equipment_max_cost,
