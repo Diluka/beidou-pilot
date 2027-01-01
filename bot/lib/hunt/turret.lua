@@ -237,7 +237,7 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
         local reason
         if here ~= post.platform or math.abs(c.x - post.x) > stride then
             reason = "displaced"
-        elseif post.loss * beat >= s.history.reserve * (now - post.start) or contact and post.loss > 0 and n == 0 then
+        elseif post.loss * beat >= s.history.hp * (now - post.start) or contact and post.loss > 0 and n == 0 then
             reason = "exposed"
         elseif fight.phase == "area_empty" and fight.reason == "terrain_blocked" then
             reason = "terrain_blocked"
@@ -282,7 +282,7 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
         -- 只给阵地附近的点记实战成绩；等怪也消耗时间。一次正常射击作冷启动先验。
         for _, point in ipairs(t.points) do
             if point.platform == post.platform and math.abs(point.x - post.x) <= stride then
-                point.yield = (post.hits + 1) * beat / (now - post.start + beat) / (1 + post.loss / s.history.reserve)
+                point.yield = (post.hits + 1) * beat / (now - post.start + beat) / (1 + post.loss / s.history.hp)
             end
         end
         if reason == "no_hits" or reason == "exposed" or reason == "terrain_blocked" then

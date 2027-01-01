@@ -10,7 +10,6 @@ export type CombatPreference = MobPreference & {
   halfHeight: number;
   objectIds?: string;
   skillId?: number;
-  hpFloor?: number;
 };
 
 function positiveInteger(text: string): number | null {
@@ -29,15 +28,13 @@ export default function CombatForm({ disabled, targets, quick, huntTab, renderHu
   renderHunt: (selection: MobSelection, showHunt: () => void) => ReactNode;
   run: (preference: CombatPreference) => void;
 }) {
-  const [mode, setMode] = useState<CombatMode | "hunt">(huntTab || (targets?.hunt && targets.hunt.phase !== "stopped")
-    ? "hunt" : "area_continuous");
+  const [mode, setMode] = useState<CombatMode | "hunt">("hunt");
   // 保存选定的模板和名称，不依赖任何一只活怪的寿命。外层按运行、角色、地图重建。
   const [selected, setSelected] = useState<MobType[]>([]);
   const [halfWidth, setHalfWidth] = useState("200");
   const [halfHeight, setHalfHeight] = useState("120");
   const [objectId, setObjectId] = useState("");
   const [skillText, setSkillText] = useState("");
-  const [hpFloorText, setHpFloorText] = useState("");
   const fullMap = huntTab || mode === "hunt";
   const modeField = <label className="field-label">
     战斗模式
@@ -94,7 +91,6 @@ export default function CombatForm({ disabled, targets, quick, huntTab, renderHu
   const width = positiveInteger(halfWidth);
   const height = positiveInteger(halfHeight);
   const { options, skillId, unavailable } = attackSkillChoices(targets, skillText);
-  const hpFloor = hpFloorText.trim() === "" ? null : Number(hpFloorText);
   const regionValid = mode === "objects" || (width !== null && height !== null && width >= 16 && width <= 2000 && height >= 16 && height <= 1000);
   const objectsValid = mode !== "objects" || mobs.some((mob) => String(mob.objectId) === selectedObject);
   const matches = !selected.length ? mobs : mobs.filter((mob) => mob.templateId && selectedIds.has(mob.templateId));
@@ -103,8 +99,7 @@ export default function CombatForm({ disabled, targets, quick, huntTab, renderHu
     (!selected.length || (valid && mobs.every((mob) => mob.templateId)))
     ? offsets.filter((offset) => offset.x <= width && offset.y <= height).length : null;
   const nearest = count === 0 ? offsets.sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y))[0] : null;
-  const hpValid = hpFloor === null || (Number.isFinite(hpFloor) && hpFloor >= 0 && hpFloor <= 1);
-  const canStart = !disabled && regionValid && objectsValid && hpValid && !unavailable && (mode === "objects" || valid) &&
+  const canStart = !disabled && regionValid && objectsValid && !unavailable && (mode === "objects" || valid) &&
     (!targets?.mobTypes || current);
   const combat = targets?.combat;
   function submit() {
@@ -114,7 +109,6 @@ export default function CombatForm({ disabled, targets, quick, huntTab, renderHu
       ...(mode === "objects" ? { objectIds: selectedObject } : preference),
     };
     if (skillId !== undefined) command.skillId = skillId;
-    if (hpFloor !== null) command.hpFloor = hpFloor;
     run(command);
   }
 
@@ -162,11 +156,6 @@ export default function CombatForm({ disabled, targets, quick, huntTab, renderHu
             ))}
           </select>
         </label>
-        <label className="field-label">
-          HP 下限（可选）
-          <input value={hpFloorText} inputMode="decimal" placeholder="如 0.3，剩余 30% 时停止" disabled={disabled}
-            onChange={(event) => setHpFloorText(event.target.value)} />
-        </label>
       </div>
       {mode !== "objects" && regionValid && !combat && <p className="hint">
         开始时固定选区，左右各 {width}、上下各 {height} 像素。机器人按技能射程走位。
@@ -182,7 +171,6 @@ export default function CombatForm({ disabled, targets, quick, huntTab, renderHu
       {unavailable && <p className="hint warning">{combatReason(unavailable)}</p>}
       {!regionValid && <p className="hint warning">半宽须为 16 至 2000 的整数，半高须为 16 至 1000 的整数。</p>}
       {!objectsValid && targets && !objectId && <p className="hint warning">当前没有可指定的怪物。</p>}
-      {!hpValid && <p className="hint warning">HP 下限请填写 0 至 1 之间的数，或留空。</p>}
       <button disabled={!canStart}>开始战斗</button>
     </form>
   );

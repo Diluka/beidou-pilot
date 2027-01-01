@@ -346,7 +346,7 @@ flows:
       - {id: idle, kind: outcome, name: 主控恢复待命, summary: 不恢复旧任务。商店窗口仍在时等待解除，不重复交易。}
       - {id: safe, kind: decision, name: 核心物资够安全恢复吗？, summary: 区分已补齐、未齐但安全与不足；食品短缺本身不阻止恢复。}
       - {id: back, kind: decision, name: 需要返程时能回到原图吗？, summary: 自动补给中断原任务后，只有开启返程才安排回原图。, concept: agent-care.travel}
-      - {id: resume, kind: outcome, name: 交回补给结果并复核药栏, summary: 有原任务时重新核对恢复条件。, notes: 恢复狩猎需同角色、回到原图且生命高于原下限。}
+      - {id: resume, kind: outcome, name: 交回补给结果并复核药栏, summary: 有原任务时重新核对恢复条件。, notes: 恢复狩猎需同一角色存活并回到原图。}
       - {id: stop, kind: outcome, name: 停止本轮，不自动恢复原任务, summary: 保留短缺或未确认原因，已发交易不盲目重放。}
       - {id: restart, kind: outcome, name: 请求重启当前客户端, summary: 自动补给传送在付款前被界面打断。重登入图后按实际库存和授权重新决定，不续跑旧路线或旧任务。}
     transitions:

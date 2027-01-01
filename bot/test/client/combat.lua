@@ -130,21 +130,19 @@ do
     assert(receipt(c, area(c), "rejected") == "rejected=monsters_incomplete\n")
 end
 
-for _, reason in ipairs({ "mp_insufficient", "hp_floor" }) do
+-- 生命很低但能支付技能消耗时继续攻击，耗尽法力后放键。
+do
     local c = setup()
     c:allow("skill")
-    local id = c:command("combat", { mode = "objects", object_ids = "7", hp_floor = 0.5 })
+    c.character.hp = 1
+    local id = c:command("combat", { mode = "objects", object_ids = "7" })
     local cast = c:expect("skill")
     c:wait(function() return c:read("state.json"):match('"activity":(%b{})'):find('"target_id":7') end)
-    if reason == "hp_floor" then
-        c.character.hp = 300
-    else
-        c.character.mp = 3
-    end
-    assert(receipt(c, id) == "rejected=" .. reason .. "\n")
+    c.character.mp = 3
+    assert(receipt(c, id) == "rejected=mp_insufficient\n")
     assert(c:read("state.json"):find('"activity":{"kind":"idle","phase":"idle"}', 1, true))
     assert(c:expect("release").token == cast.token and c:count("skill") == 1)
-    if reason == "mp_insufficient" then assert(receipt(c, area(c), "rejected") == "rejected=mp_insufficient\n") end
+    assert(receipt(c, area(c), "rejected") == "rejected=mp_insufficient\n")
 end
 
 -- 复帧后目标已绕到背后：撤技能，转向成功再出手，取消后不再补发。

@@ -4,7 +4,8 @@ import { amount, clock, duration, percent, phases } from "./format";
 
 const modes = { solo: "单人", party: "组队", coordinated: "分区", unknown: "未知" };
 const endings = new Map(Object.entries({
-  executor_missing: "执行体心跳超时", restock: "转去补给", pet_care: "转去照料宠物", hp_floor: "生命值触及安全下限",
+  executor_missing: "执行体心跳超时", restock: "转去补给", pet_care: "转去照料宠物",
+  hp_insufficient: "生命值不足以施放技能", mp_insufficient: "法力不足以施放技能",
   advance_handoff: "转去转职", maintenance: "维护交接",
   reward_handoff: "转去领奖", character_dead: "角色死亡", cancelled: "已取消", goal_cancelled: "目标取消",
   superseded: "切换到新指令", map_changed: "地图变化", character_changed: "角色变化", session_changed: "会话变化",

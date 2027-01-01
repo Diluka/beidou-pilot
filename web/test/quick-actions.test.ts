@@ -225,16 +225,15 @@ test("只有待命终态才确认停止，只有明确无主控的回执才提�
   assert.equal(failed("待命结果未确认，请核对机器人状态。", { request_id: "sent" })?.noActiveManager, undefined);
 });
 
-test("全图狩猎不指定技能和下限时沿用默认值；可关闭转场防御并单独指定技能", () => {
+test("全图狩猎不指定技能时沿用默认值；可关闭转场防御并单独指定技能", () => {
   const role = parseRole("dev", "hunter");
   const plan = (options = {}) => actionSteps(role, parseActionRequest({ action: "hunt", ...options })).steps[0];
-  for (const options of [{}, { avoidDamage: true, hpFloor: 1 }, { avoidDamage: false, skillId: 4001344, hpFloor: 0 },
-    { areaSkillId: 1001005 }, { skillId: 1001004, areaSkillId: 1001005, avoidDamage: false, hpFloor: 0.2 }]) {
+  for (const options of [{}, { avoidDamage: true }, { avoidDamage: false, skillId: 4001344 },
+    { areaSkillId: 1001005 }, { skillId: 1001004, areaSkillId: 1001005, avoidDamage: false }]) {
     const step = plan(options);
     assert.ok("request" in step);
     assert.deepEqual(step.request, { action: "hunt", ...options });
   }
-  for (const hpFloor of [-1, 1.1, NaN, "0.3", null]) assert.throws(() => plan({ hpFloor }), /HP 下限/);
   for (const skillId of [0, -1, 1.2, "1", 2_147_483_648]) assert.throws(() => plan({ skillId }), /技能 ID/);
   for (const areaSkillId of [0, -1, 1.2, "1", 2_147_483_648, null]) assert.throws(() => plan({ areaSkillId }), /技能 ID/);
   assert.throws(() => plan({ skillId: 1001004, areaSkillId: 1001004 }), /同一个技能 ID/);
@@ -271,7 +270,7 @@ test("战斗与移动减伤提交结构化参数，自动选择不固定技能�
   const moving = parseActionRequest({ action: "move", kind: "npc", target: "向导",
     avoidDamage: true, skillId: 4001002, proximityRange: 90 });
   const combat = parseActionRequest({ action: "combat", mode: "area_continuous", halfWidth: 200, halfHeight: 120,
-    skillId: 4001002, proximityRange: 90, hpFloor: 0.3 });
+    skillId: 4001002, proximityRange: 90 });
   const objects = parseActionRequest({ action: "combat", mode: "objects", halfWidth: 200, halfHeight: 120,
     objectIds: "7,9" });
   for (const request of [moving, combat, objects]) {

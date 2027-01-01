@@ -163,7 +163,7 @@ local function offer(scene, cap, option, flat)
 end
 
 -- 只产生候选，不在这里决定是否抢占本人的维护窗口。属性冲突对自用路径同样有效。
-function M.collect(self, ctx, state, world, ready, floor, frame, choices)
+function M.collect(self, ctx, state, world, ready, potion_ratio, frame, choices)
     local scene = M.observe(ctx, world, state.active_request)
     -- 冷却期间也用新报告核对，遇间断、换人、换轮或生命变化就丢弃，不能靠本机重读续期。
     for id, last in pairs(self.flat_recovery or {}) do
@@ -184,7 +184,7 @@ function M.collect(self, ctx, state, world, ready, floor, frame, choices)
     for key, entry in pairs(ctx.game.character.skills) do
         local id = tonumber(key)
         if id and entry.level > 0 and not self.unknown[id] and frame.now >= (self.cooldown[id] or 0) then
-            local cap = capabilities.inspect(ctx.game, id, self.catalog, nil, floor)
+            local cap = capabilities.inspect(ctx.game, id, self.catalog)
             local first = cap.dispatchable and cap.action.effects[1]
             local at = options[id]
             if first and first.target == "self_and_party" and first.geometry and (first.kind ~= "attribute" or at) then
@@ -196,7 +196,7 @@ function M.collect(self, ctx, state, world, ready, floor, frame, choices)
                     if recovery then
                         -- 只在双方位置都入框之后判断。不能把施法者的用药线套给队友。
                         local actor = scene.actor
-                        local own = actor.max_hp and actor.hp <= floor * actor.max_hp
+                        local own = actor.max_hp and actor.hp <= potion_ratio * actor.max_hp
                         local fresh, missing, pressure = false, 0
                         for target, p in pairs(action.receivers) do
                             pressure = pressure or p.pressure

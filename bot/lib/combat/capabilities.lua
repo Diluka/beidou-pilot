@@ -39,7 +39,7 @@ local function stock(inv, id, family, level)
     return n
 end
 
-local function resources(out, character, inventory, active, catalog, row, hp_floor)
+local function resources(out, character, inventory, active, catalog, row)
     local id, weapon = out.id, out.weapon
     if not character.job then return "job_unknown" end
     if not paths.belongs(character.job, id) then return "job_mismatch" end
@@ -95,7 +95,7 @@ local function resources(out, character, inventory, active, catalog, row, hp_flo
     if mp > character.mp then return "mp_insufficient" end
     if not character.hp or not character.max_hp then return "hp_unknown" end
     if character.hp <= 0 then return "dead" end
-    if (row.hpCon or 0) > 0 and character.hp - row.hpCon <= hp_floor * character.max_hp then return "hp_floor" end
+    if character.hp <= (row.hpCon or 0) then return "hp_insufficient" end
 end
 
 local function window(character, active, cooldown, row, first)
@@ -144,7 +144,7 @@ local function unavailable(out, reason)
     return out
 end
 
-function M.inspect(game, id, catalog, remaining, hp_floor)
+function M.inspect(game, id, catalog, remaining)
     local c, inv = game.character, game.inventory
     local out = { id = id, weapon = weapon_id(inv) }
     local entry = c and c.skills and (c.skills[tostring(id)] or c.skills[id])
@@ -179,7 +179,7 @@ function M.inspect(game, id, catalog, remaining, hp_floor)
         active = {}
         for _, buff in ipairs(c.buffs) do active[buff.stat] = buff end
     end
-    out.reason = resources(out, c, inv, active, level_row and skills, row, hp_floor or 0.3)
+    out.reason = resources(out, c, inv, active, level_row and skills, row)
     -- 武器种类相符不代表当前客户端有可用动作框。只用现有原版 profile 补完，不能拿 range 字段顶替。
     local first = out.action.effects[1]
     if not out.reason and first and first.kind == "damage" and first.branch ~= "ordinary_cast" then

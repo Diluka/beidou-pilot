@@ -35,7 +35,7 @@ function M.start(goal)
     local common = {
         hunt = true, directive_topic = orders.TOPIC, request_id = spec.request_id,
         map_id = spec.map_id, scene_generation = spec.scene_generation,
-        hp_floor = spec.hp_floor, skill_id = spec.skill_id, area_skill_id = spec.area_skill_id,
+        skill_id = spec.skill_id, area_skill_id = spec.area_skill_id,
         avoid_damage = spec.avoid_damage, mob_ids = spec.mob_ids,
     }
     goal.runtime = {version = 0, skipped = {}, excluded = {}, visited = {}, types = types}
@@ -649,7 +649,6 @@ local function direct(goal, env)
     if c.id ~= spec.character_id then return "character_changed" end
     if not c.hp or not c.max_hp or c.max_hp <= 0 or not c.x or not c.y then return pause(goal, env, "world_unavailable") end
     if c.hp <= 0 then return "character_dead" end
-    if c.hp <= spec.hp_floor * c.max_hp then return "hp_floor" end
     local move = s.order and feedback(env, s.order, "movement")
     local fight = s.order and feedback(env, s.order, "combat")
     local routing
@@ -711,7 +710,7 @@ local function direct(goal, env)
         for edge in (s.blocked_edges or ""):gmatch("[^,]+") do s.blocked[edge] = true end
     end
     local here = c.on_ground and terrain.platform_at(s.graph, c.x, c.y, s.graph.model.stand_height)
-    visits.observe(s, env, world, here, move, fight, shot, spec.hp_floor)
+    visits.observe(s, env, world, here, move, fight, shot)
     if not c.on_ground then
         -- 绳上没有落点或长时间未接地时，没有可用的地面起点供再次选路。
         if move and move.phase == "blocked" then
