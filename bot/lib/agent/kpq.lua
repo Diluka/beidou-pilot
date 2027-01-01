@@ -4,6 +4,7 @@ local config = require("lib.config")
 local io_module = require("lib.io")
 local handoff = require("lib.agent.handoff")
 local protocol = require("lib.kpq.protocol")
+local team = require("lib.party_quest.team")
 local checkpoint = require("lib.kpq.checkpoint")
 local M = {}
 
@@ -16,17 +17,7 @@ local function disabled(ctx, exit_only)
     end
 end
 
-local function identity(c)
-    local p = c and c.party
-    if not p or p.status ~= "joined" or #p.member_ids < 3 or #p.member_ids > 4 then return end
-    local ids, seen = {}, {}
-    for _, id in ipairs(p.member_ids) do
-        ids[#ids + 1] = math.tointeger(id)
-        seen[id] = true
-    end
-    if not seen[p.leader_id] or not seen[c.id] then return end
-    return table.concat(ids, ","), p
-end
+local function identity(c) return team.identity(c, 3) end
 
 function M.signup(ctx, state)
     local c, w = ctx.game.character, ctx.game.world
@@ -110,12 +101,12 @@ local function present(ctx, target)
 end
 
 -- 关卡和奖励图不能跨图追人；退场图只允许通过内拉回城后再找人。
-function M.exit_reason(ctx, command)
+function M.exit_reason(ctx, command, forbidden)
     if command.kind == "supply" or command.kind == "move" and command.move_kind == "map" then
-        return "kpq_exit_forbidden"
+        return forbidden
     end
     if command.kind == "follow" and not present(ctx, command.target) then
-        if not M.at_exit(ctx) then return "kpq_exit_forbidden" end
+        if not M.at_exit(ctx) then return forbidden end
         if not config.enabled(ctx.state.bot_root, "travel") then return "travel_disabled" end
     end
 end

@@ -30,6 +30,7 @@ const errors: Record<string, string> = {
   party_disabled: "角色未开启组队与跟随。", travel_disabled: "角色未开启跨图移动。",
   supply_catalog_unavailable: "补给目录不可用，请检查客户端和店铺索引。",
   kpq_exit_forbidden: "废都组队任务进行中，请先完成或退出任务。",
+  lpq_exit_forbidden: "时空裂缝中，请先完成或退出任务。",
   expired: "指令等待过久，已过期。请检查主控是否就绪。",
   scene_changed: "操作过程中已换图，请核对当前位置。",
   identity_changed: "角色或客户端已变化，请核对当前工作台。",

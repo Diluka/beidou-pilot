@@ -2359,8 +2359,12 @@ void NpcActions() {
     end
     assert(not pcall(p.npc_talk) and not pcall(p.npc_talk,9020001,10,20))
     assert(not pcall(p.npc_reply,9020001) and not pcall(p.npc_reply,9020001,'next',nil))
+    local ok,why = p.npc_talk(2040043)
+    assert(not ok and why=='npc_scene_mismatch')
+    ok,why = p.npc_reply(2040043,'next')
+    assert(not ok and why=='npc_scene_mismatch')
     assert(p.npc_talk(9020001) and not p.move('right') and not p.drop_item('slot',1))
-    local ok,why = p.npc_reply(9020001,'yes')
+    ok,why = p.npc_reply(9020001,'yes')
     assert(not ok and why=='input_busy')
     t=p.status().slots.transaction
     assert(t.input_action=='npc_talk' and not t.dispatched and not t.feedback_session_id)
@@ -2419,6 +2423,32 @@ end)lua"));
               && native.delivered.back().npcId == 9900001
               && native.delivered.back().npcClosePage.find("0xabc") != std::string::npos && native.Released(),
           "close must bind the observed dialog as one transaction");
+
+    NativeBoundary boxes;
+    boxes.state.mapId = 922010800;
+    TickRuntime lpq(boxes);
+    Start(lpq, "blue", Source(R"lua(function main(c)
+  local p = c.game.player
+  if c.tick.index==1 then
+    assert(not pcall(p.npc_reply,2040043,'yes'))
+    for _,id in ipairs({2040042,2040044,2040043.0,4294967296+2040043}) do
+      assert(not pcall(p.npc_talk,id) and not pcall(p.npc_reply,id,'next'))
+    end
+    assert(p.npc_talk(2040043))
+  elseif c.tick.index==2 then
+    p.stop('owned')
+  elseif c.tick.index==4 then
+    assert(p.npc_reply(2040043,'next'))
+  elseif c.tick.index==5 then
+    return 'done'
+  end
+end)lua"));
+    Drain(boxes, lpq, "blue", "completed", "script_returned");
+    Check(boxes.delivered.size() == 2 && boxes.delivered[0].kind == ActionKind::NpcTalk
+              && boxes.delivered[0].npcId == 2040043 && boxes.delivered[1].kind == ActionKind::NpcReply
+              && boxes.delivered[1].npcId == 2040043 && boxes.delivered[1].npcReply == NpcReply::Next
+              && boxes.Released(),
+          "blue balloon talk and next use the existing transaction slot");
 }
 
 void DropItemAction() {

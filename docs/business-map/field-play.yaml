@@ -76,7 +76,7 @@ nodes:
         description: player.status 与只读领域可确认的事实范围。
   - id: field-play.npc
     kind: scenario
-    name: 在废都与指定 NPC 对话
+    name: 与组队任务指定 NPC 对话
     summary: 角色放键后可在画面内与指定 NPC 交谈，包括挂绳检查机关；只回答本会话打开并核实的页面。
     aliases: [npc_talk, npc_reply]
     anchors:
@@ -173,14 +173,14 @@ relations:
 flows:
   - id: field-play.npc.flow
     scenario: field-play.npc
-    name: 在废都与指定 NPC 对话
-    summary: 报名找拉克里斯，关内找克鲁特，奖励及离场图找内拉。对话期间脚本继续运行。
+    name: 与组队任务指定 NPC 对话
+    summary: 废都可找拉克里斯、克鲁特和内拉；时空裂缝仅第八关蓝气球。
     startsAt: ready
     steps:
       - {id: ready, kind: decision, name: 已放键且目标在画面内唯一可见吗？, summary: 核对地图与 NPC，没有其他对话或商店占用。}
       - {id: talk, kind: action, name: 发起一次原版交谈, summary: 不要求角色下绳或走到目标身旁。, concept: field-play.slot}
       - {id: page, kind: decision, name: 当前页面可以回答吗？, summary: 核对本会话目标、焦点、正文和唯一匹配按钮。}
-      - {id: reply, kind: action, name: 对这一页点一次下一步或是, summary: 页面发生变化时撤销尚未发出的点击。}
+      - {id: reply, kind: action, name: 对这一页点一次下一步或是, summary: 蓝气球只答下一步。页面变化则撤销未发出的点击。}
       - {id: check, kind: decision, name: 现场确认关页、换页或换图了吗？, summary: 以对话窗口和实际地图为准。}
       - {id: done, kind: outcome, name: 依据新现场继续任务, summary: 窗口关闭不代表已过关或领奖。}
       - {id: stop, kind: outcome, name: 停手核对，不重复提交, summary: 未知结果不可当作对话成功。}
@@ -189,6 +189,7 @@ flows:
       - {from: ready, when: 否, to: stop}
       - {from: talk, to: page}
       - {from: page, when: 直接换图, to: done}
+      - {from: page, when: 蓝气球派发后无窗口且同场景有新判题特效, to: done}
       - {from: page, when: 确认匹配, to: reply}
       - {from: page, when: 不匹配或超时, to: stop}
       - {from: reply, to: check}

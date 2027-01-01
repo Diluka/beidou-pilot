@@ -39,6 +39,7 @@ MODULES = (
     "coordination",
     "chat",
     "quest",
+    "lpq",
     "metrics",
     "map_heat",
     "buff_items",

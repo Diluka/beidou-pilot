@@ -3859,7 +3859,7 @@ bool DeliverTickNpc() {
     input.TakeDispatch(now);
     input.result.dispatched = true;
     input.result.reason = "npc_talk_dispatched";
-    tickConversation = {request, now};
+    tickConversation = {request, now, partyEvents.CurrentVerdict()};
     NativeDispatchScope modal(tickNpcInvoking);
     BeiDouBridge::NativeShopLifecycle::InvokeNpcTalk(
         reinterpret_cast<void*>(currentNative.user), npc.reference,
@@ -4211,11 +4211,6 @@ void Tick() {
     haveScene = true;
     NativeObservation::BindInventoryContext(previousState, runId, sceneDataRoot);
     pendingDrop.Observe(previousState);
-    if (changed || !previousState.ready || previousState.dead != MapleControl::Fact::False)
-        tickConversation = {};
-    else if (!tickConversation.owner.empty())
-        tickConversation.Observe(NativeObservation::Collect("dialog").data, now);
-
     const bool ready = previousState.ready;
     if (changed || !ready || !previousState.characterKnown) combatRewards = {};
     combatRewards.ready = ready && previousState.characterKnown;
@@ -4223,6 +4218,11 @@ void Tick() {
     localAttacks.Bind(activeScene);
     remoteAttacks.Bind(activeScene);
     partyEvents.Bind(activeScene);
+    if (changed || !ready || previousState.dead != MapleControl::Fact::False)
+        tickConversation = {};
+    else if (!tickConversation.owner.empty())
+        tickConversation.Observe(NativeObservation::Collect("dialog").data, now, partyEvents.CurrentVerdict());
+
     if (ready && previousState.characterKnown && previousState.character.known[6]
         && previousState.character.id == reviveDispatchedCharacter && previousState.character.values[6] > 0)
         reviveDispatchedCharacter = 0;

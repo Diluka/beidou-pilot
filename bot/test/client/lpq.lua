@@ -1,0 +1,175 @@
+local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+local seven, eight, nine = 922010700, 922010800, 922010900
+local points = {
+    { -217, -223, 187 },
+    { -150, -223, 194 },
+    { -217, -184, 188 },
+    { -150, -184, 195 },
+    { -82, -184, 204 },
+    { -215, -145, 189 },
+    { -149, -145, 196 },
+    { -84, -145, 205 },
+    { -13, -145, 215 },
+}
+local npc = { 159, -204, 257 }
+
+local function place(c, point)
+    local a, pose = c.character, c.character.physics
+    a.x, a.y, a.on_ground, a.on_rope = point[1], point[2], true, false
+    pose.x, pose.y, pose.on_ground = a.x, a.y, true
+    pose.support_foothold_id, pose.update_id = point[3], (pose.update_id or 0) + 1
+    c:advance(100)
+    pose.update_id = pose.update_id + 1
+    c:advance(100)
+end
+
+local function start(id, size, origin, authorization)
+    local c = Client.new()
+    c:allow("move", "jump", "npc_talk", "npc_reply", "party")
+    c.character.id, c.character.level, c.world.map_id = id, 40, origin or seven
+    local members = {}
+    for i = 11, 10 + size do
+        members[#members + 1] = i
+        if i ~= id then
+            local point = i == 16 and npc or points[i == 15 and 9 or i - 10]
+            table.insert(c.scene.players, { character_id = i, name = "玩家" .. i, x = point[1], y = point[2] })
+        end
+    end
+    c.character.party = { status = "joined", id = 19, generation = 2, leader_id = 10 + size, member_ids = members }
+    c.scene.party_events = { clear = false, wrong = 0, pickups = {} }
+    c:start()
+    c:manage("party", "coordination", "chat", "travel", authorization or "lpq")
+    c:advance(400)
+    c:enter(eight, -190, 454)
+    place(c, { -190, 454, 191 })
+    c:advance(300)
+    return c
+end
+
+-- 只开废都、无完整五人队或主控中途启动，都不能仅凭地图接手。
+for _, args in ipairs({ { 11, 5, seven, "quest" }, { 11, 4 }, { 11, 5, eight } }) do
+    local c = start(table.unpack(args))
+    assert(not c:session("lib.lpq.run") and #c.held == 0 and c:count("npc_talk") == 0)
+end
+
+for _, mode in ipairs({ "stop", "disable", "roster", "scene" }) do
+    local c = start(11, 5)
+    local id = assert(c:session("lib.lpq.run")).id
+    assert(c.held[1] == "right")
+    if mode == "stop" then
+        c:command("stop")
+    elseif mode == "disable" then
+        c:manage("party", "coordination", "chat", "travel")
+    elseif mode == "roster" then
+        c.character.party.generation = 3
+    else
+        c:enter(nine, 100, 100)
+    end
+    c:advance(600)
+    local ended = c:session(id)
+    if mode == "roster" then c:expect_failure(id, "lpq_identity_changed") end
+    if mode == "scene" then c:expect_failure(id, "unexpected_map") end
+    assert(not c:session("lib.lpq.run") and ended.control_released and #c.held == 0)
+    assert(ended.return_reason ~= "lpq_passed" and c:count("npc_talk") == 0)
+end
+
+-- 真人队长自选五号箱。队员按真实站位换组；过期通报与旁观者发言均不能改组。
+do
+    local c = start(13, 5)
+    local leader = c.scene.players[4]
+    leader.x, leader.y = -82, -184
+    place(c, points[3])
+    c:advance(1400)
+    local function spot() return c:session("lib.lpq.run").return_reason.spot end
+    assert(spot() == 3 and c:count("npc_talk") == 0)
+    local report = "时空裂缝第1次检查，2号箱、4号箱、5号箱、1号箱、3号箱不对，换一组。"
+    c.inbox = {
+        { channel = "party", sender = "玩家11", text = report, party_generation = 1 },
+        { channel = "party", sender = "外人", text = report, party_generation = 2 },
+    }
+    c:advance(300)
+    assert(spot() == 3)
+    c.inbox = { { channel = "party", sender = "玩家11", text = report, party_generation = 2 } }
+    c:advance(300)
+    assert(spot() == 6 and c:count("npc_talk") == 0)
+end
+
+local function reply(c, talk, text)
+    assert(talk.npc_id == 2040043)
+    c:dispatch(talk)
+    local closed = c.dialog
+    c.dialog = {
+        dialog_open = true,
+        dialog_address = "0xAA",
+        npc_id = 2040043,
+        lines = { text },
+        buttons = { { control_id = 1, game_x = 455, game_y = 333, width = 44, height = 17 } },
+    }
+    local click = c:expect("npc_reply", c:count("npc_reply") + 1)
+    assert(click.npc_id == 2040043 and click.action == "next")
+    c:dispatch(click)
+    c.dialog = closed
+    c:advance(300)
+end
+
+local function lead(size)
+    local c = start(10 + size, size)
+    place(c, npc)
+    reply(
+        c,
+        c:expect("npc_talk"),
+        "嗨。欢迎来到 玩具塔副本阶段8。在这个阶段，让5名成员站在那些箱子上。"
+    )
+    return c
+end
+
+-- 五人局机器人队长亲自占九号箱；人数不对只有提示。有效检查只给特效，不等不存在的页。
+do
+    local c = lead(5)
+    place(c, points[9])
+    assert(c:session("lib.lpq.run").return_reason.spot == 9)
+    reply(c, c:expect("npc_talk", 2), "看起来你还没有找到5个箱子。请考虑不同的箱子组合。")
+    local check = c:expect("npc_talk", 3)
+    assert(c:session("lib.lpq.run").return_reason.wrong == 0)
+    c:dispatch(check)
+    c.scene.party_events.wrong = 1
+    c:advance(1200)
+    assert(c:count("npc_reply") == 2 and c:count("npc_talk") == 3)
+    assert(
+        c:expect("party", 2).text
+            == "时空裂缝第1次检查，1号箱、2号箱、3号箱、4号箱、9号箱不对，换一组。"
+    )
+    c.scene.players[3].x = -82
+    c:dispatch(c:expect("npc_talk", 4))
+    c.scene.party_events.clear = true
+    c:advance(600)
+    assert(c:session("lib.lpq.run").return_reason.phase == "gate" and #c.held == 0)
+    assert(c:count("npc_reply") == 2)
+    c.scene.players = {}
+    c:advance(2200)
+    assert(c.held[1] == "right")
+    local next_jump = c:count("jump") + 1
+    place(c, { 49, -138, 217 })
+    c:wait(function() return c.held[1] == "up" end)
+    c:expect("jump", next_jump)
+    c.character.on_ground, c.character.on_rope = false, true
+    c:advance(300)
+    place(c, { -120, -391, 197 })
+    c:wait(function() return c.held[1] == "up" end)
+    local session = c:session("lib.lpq.run")
+    c:enter(nine, 100, 100)
+    c:advance(400)
+    local ended = c:session(session.id)
+    assert(ended.return_reason == "lpq_passed" and ended.control_released and #c.held == 0)
+end
+
+-- 六人局队长留在箱外。未确认结果时不能重复交谈或假定通过。
+do
+    local c = lead(6)
+    local check = c:expect("npc_talk", 2)
+    assert(c:session("lib.lpq.run").return_reason.spot == 0)
+    c:dispatch(check)
+    c:advance(9000)
+    c:expect_failure(check.session_id, "npc_page_missing")
+    assert(c:count("npc_talk") == 2 and c:count("npc_reply") == 1 and #c.held == 0)
+end

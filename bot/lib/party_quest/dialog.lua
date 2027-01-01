@@ -70,7 +70,7 @@ end
 
 function M.attach(ctx, q)
     local now, d = ctx.tick.time, ctx.game.dialog
-    q.talk = function(id)
+    q.talk = function(id, result_received)
         local s = q.dialog
         if not s then
             if now < (q.cooldown or 0) then return end
@@ -82,6 +82,12 @@ function M.attach(ctx, q)
         if s.id ~= id or s.reply then return nil, "npc_changed" end
         local ok, why = dispatch(ctx, s)
         if not ok then return nil, why end
+        -- 有些检查只有场景特效。须已确认派发，且没有出现或正在打开的对话；不把无窗口本身当结果。
+        if result_received and not s.address and d and not d.dialog_open and not d.script_dialog_open
+            and d.focused_talk_dialog_open == false and d.registered_talk_dialog_open == false then
+            q.dialog, q.cooldown = nil, now + 0.65
+            return nil, nil, true
+        end
         if not d or not d.dialog_open then return end
         if d.npc_id ~= id then return nil, "unexpected_dialog" end
         local body = page(d)

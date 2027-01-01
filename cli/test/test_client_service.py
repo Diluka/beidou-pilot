@@ -138,6 +138,7 @@ class ClientServiceTest(unittest.TestCase):
             return response["data"]["activity"]
 
         fight = {"kind": "hunt", "phase": "fight"}
+        self.assertEqual(activity(activity={"kind": "lpq", "phase": "active"}), {"kind": "lpq", "phase": "active"})
         self.assertEqual(activity(), {**fight, "target": {"id": 100100, "name": "蜗牛"}})
         self.assertEqual(
             activity(activity={"kind": "move", "phase": "travel", "target_id": 891}),

@@ -36,7 +36,7 @@ function M.step(ctx, state, world)
     local pet_scroll = worker.pet_window and worker.pet_window.scroll
     -- 续启从磁盘读回的换装收据没有 started，只核对结果，不占本次输入槽。
     local equip = worker.gear.state.pending
-    local busy = state.kpq or state.condition.dead or worker.handoff or worker.receipt or worker.shop_identity
+    local busy = state.kpq or state.lpq or state.condition.dead or worker.handoff or worker.receipt or worker.shop_identity
         or worker.feeding or worker.scroll and worker.scroll.sent or equip and equip.started
         or pet_scroll and pet_scroll.sent or state.profession.ap.ap_guard.pending or state.profession.sp.skill_allocator.pending
     -- 空授权不接管玩家对话；已提交的关窗仍等待派发结果，撤槽后不再重试。

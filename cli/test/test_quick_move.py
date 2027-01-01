@@ -175,7 +175,7 @@ class QuickMoveTests(unittest.TestCase):
         manager["modules"].append({"name": "lib.agent.scheduler"})
         workers = [
             dict(manager, id=name, modules=[{"name": name}])
-            for name in ("lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor", "lib.kpq.run")
+            for name in ("lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor", "lib.kpq.run", "lib.lpq.run")
         ]
         state = dict(self.agent_state, scripts=[*workers, manager], map_id=100000000)
         self.observed["map_id"] = 100000000

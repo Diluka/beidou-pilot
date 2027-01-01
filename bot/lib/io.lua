@@ -409,6 +409,7 @@ function M.publish(ctx, world, now, paused)
         rewards = state.rewards_report,
         dialog_recovery = state.dialog_recovery,
         kpq = state.kpq,
+        lpq = state.lpq,
         coordination = coordination_snapshot(state.coordination),
         chat_actor = {
             name = character.name, level = character.level, job = character.job,

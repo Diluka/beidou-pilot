@@ -189,6 +189,8 @@ def management(data: bytes, installed: bool, supply: dict[str, object]) -> tuple
                 active = raw == "1"
                 if raw not in ("0", "1"):
                     print(f"  manage_{key} 非标准值，按旧主控关闭。")
+            elif key == "lpq":
+                active = False  # 旧邮箱的废都权限没有授权玩具城。
             elif key == "coordination":
                 active = values.get("coordination", "auto") == "auto"
             elif key == "buy_equipment":

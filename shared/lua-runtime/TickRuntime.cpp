@@ -1801,8 +1801,12 @@ struct TickRuntime::Impl {
             else if (count != 2 || size != 4 || std::memcmp(text, "next", 4) != 0)
                 return luaL_error(lua, "npc_reply expects 'next', 'yes' or 'close', address");
         }
-        if (response != NpcReply::Close && (id < 9020000 || id > 9020002))
-            return luaL_error(lua, "unsupported NPC template");
+        if (response != NpcReply::Close && (id < 9020000 || id > 9020002)) {
+            if (id != BlueBalloonNpc) return luaL_error(lua, "unsupported NPC template");
+            if (response != NpcReply::Next) return luaL_error(lua, "blue balloon only accepts next");
+            if (!runtime.observed.mapKnown || runtime.observed.mapId != BlueBalloonMap)
+                return Reply(lua, false, "npc_scene_mismatch");
+        }
         if (runtime.TransactionBusy()) return Reply(lua, false, "input_busy");
         if (!runtime.adapter.Supports(kind)) return Reply(lua, false, "unsupported");
         Action requested;

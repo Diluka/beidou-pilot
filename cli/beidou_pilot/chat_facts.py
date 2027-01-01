@@ -192,7 +192,18 @@ def _activity(backend: Backend, state: BridgeSnapshot, character_id: int) -> Jso
     ):
         return None
     kind, phase = activity.get("kind"), activity.get("phase")
-    if kind not in ("idle", "move", "follow", "hunt", "combat", "maintenance", "kpq", "dead", "busy") or phase not in (
+    if kind not in (
+        "idle",
+        "move",
+        "follow",
+        "hunt",
+        "combat",
+        "maintenance",
+        "kpq",
+        "lpq",
+        "dead",
+        "busy",
+    ) or phase not in (
         "idle",
         "starting",
         "active",

@@ -241,6 +241,9 @@ struct ShopTradeRequest {
 
 enum class NpcReply { Next, Yes, Close };
 
+constexpr std::uint32_t BlueBalloonNpc = 2040043;
+constexpr std::uint32_t BlueBalloonMap = 922010800;
+
 // Bind cancellation to the native sample exposed to Lua, not a later page in the same CUITalk.
 inline std::string NpcClosePage(Value& dialog) {
     return Value::Array({dialog["dialog_open"], dialog["dialog_address"], dialog["npc_id"], dialog["dialog_type"],

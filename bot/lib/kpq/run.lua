@@ -1,5 +1,6 @@
 -- 按真实地图推进。只在中断当关恢复进度，过门后不复用对话、落地物或上一关的队聊。
 local dialog = require("lib.party_quest.dialog")
+local team = require("lib.party_quest.team")
 local first = require("lib.kpq.first")
 local final = require("lib.kpq.final")
 local handoff = require("lib.kpq.handoff")
@@ -32,17 +33,10 @@ local function scene(ctx, s, b)
     elseif map == start and (not old or old == city) then s.bot_leader = b.signup
     elseif not old or map ~= old + 1 or map > last or not s.q.clear then return nil, "unexpected_map" end
     local q = {scene = w.scene_generation, map = map, entered = os.time(), leader = b.leader, is_leader = c.id == b.leader,
-        crew = {}, members = {}, ready = {}, gathered = {}, received = {}, phase = "entering",
-        stage = {}, transfer = {}, gate = {}, prize = {}, outbox = {}, names = {}, start = ctx.tick.time}
-    for _, id in ipairs(p.member_ids) do
-        q.members[#q.members + 1] = math.tointeger(id)
-        if id ~= q.leader then q.crew[#q.crew + 1] = id end
-    end
+        ready = {}, gathered = {}, received = {}, phase = "entering",
+        stage = {}, transfer = {}, gate = {}, prize = {}, start = ctx.tick.time}
+    team.bind(q, s, p)
     if table.concat(q.members, ",") ~= b.roster then return nil, "unexpected_roster" end
-    q.say = function(text)
-        s.number = (s.number or 0) + 1
-        q.outbox[#q.outbox + 1] = {number = s.number, text = text}
-    end
     if not s.catalog and b.catalog then s.catalog = require("lib.agent.condition_catalog").read(b.catalog) end
     q.catalog = s.catalog
     if resume then
@@ -57,19 +51,8 @@ local function scene(ctx, s, b)
 end
 
 local function observe(ctx, q)
-    local g, c = ctx.game, ctx.game.character
-    q.players, q.all = {[c.id] = c}, g.scene.players_complete == true
-    for _, peer in ipairs(g.scene.players or {}) do
-        if peer.character_id and peer.x and peer.y then
-            if q.players[peer.character_id] then q.all = false end
-            q.players[peer.character_id] = peer
-        end
-    end
-    for _, id in ipairs(q.members) do
-        local peer = q.players[id]
-        if not peer or not peer.name then q.all = false
-        elseif id ~= c.id then q.names[peer.name] = id end
-    end
+    local g = ctx.game
+    team.observe(ctx, q)
     local inv = g.inventory
     q.passes, q.coupons, q.potions = nil, nil, nil
     if inv.status == "ok" and inv.checksums_valid and #inv.unavailable == 0 then
@@ -207,22 +190,6 @@ local function combat(ctx, q)
     end
 end
 
--- 按队员顺序放行，Bot 队长最后，不要求玩家等候。实测前人离场约一秒后本端才报新图，
--- 此后还会停在加载落点。只从完整缺席起留两秒错开首次按上，新图仍须重新核实全员。
-local function wait_gate(ctx, q)
-    local now, id = ctx.tick.time, ctx.game.character.id
-    if q.crew[1] == id then return false end
-    for _, other in ipairs(q.crew) do
-        if other == id then break end
-        if ctx.game.scene.players_complete ~= true or q.players[other] then
-            q.gate_empty = nil
-            return true
-        end
-    end
-    q.gate_empty = q.gate_empty or now
-    return now - q.gate_empty < 2
-end
-
 local function advance(ctx, s, q)
     if q.map == city then
         q.phase = "signup"
@@ -255,7 +222,7 @@ local function advance(ctx, s, q)
     end
     if q.clear and q.map < last then
         q.opened = q.opened or ctx.tick.time
-        q.wait_gate = wait_gate(ctx, q)
+        q.wait_gate = team.wait_gate(ctx, q)
         if q.wait_gate and ctx.tick.time - q.opened > 60 then return "failed", "gate_queue_timeout" end
     end
     if q.map == start and q.is_leader and not q.announced and ctx.tick.time - q.start > 3 then
