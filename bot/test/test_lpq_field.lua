@@ -20,6 +20,8 @@ local rope = { x = -26, y = 130 }
 assert(loot.nearest(rope, drops, 4001022, nil, 5) == drops[4])
 assert(loot.nearest(rope, drops, 4001022, nil, 8) == drops[5])
 assert(loot.nearest(rope, drops, 4001022, function(d) return d.x < 0 end, 5) == drops[5])
+assert(loot.stand(307, 265) == 265 and loot.stand(-307, 265) == -265)
+assert(loot.stand(138, 265) == 138 and loot.stand(307) == 307)
 -- 九关召唤物恰好是前几关的通行证；凭证落地后才可选。
 assert(not loot.nearest(pos, drops, 4001023))
 local proof = { object_id = 6, item_id = 4001023, x = 100, y = -100 }

@@ -81,8 +81,9 @@ function M.take(ctx, s, q, drop)
     local p, busy = begin(ctx, s, q, "take", drop)
     if not p or not drop.landed or (q.map ~= 922011000 and (not q.item or drop.item_id ~= q.item)) then return end
     local c = ctx.game.character
-    if busy or not c.on_ground or c.on_rope or math.abs(c.x - drop.x) >= 15 or math.abs(c.y - drop.y) >= 30 then
-        local _, reason = travel.to(ctx, s.travel, drop.x, drop.y, 12)
+    local x, margin = loot.stand(drop.x, q.card and q.card.wall)
+    if busy or not c.on_ground or c.on_rope or math.abs(c.x - x) > margin or math.abs(c.y - drop.y) >= 30 then
+        local _, reason = travel.to(ctx, s.travel, x, drop.y, margin)
         return nil, reason
     end
     return loot.pulse(p, s, drop, ctx.tick.time)

@@ -41,4 +41,10 @@ function M.collector(workers, players, drop, vertical)
     return best
 end
 
+-- 掉落目的地可能在人物可走范围外。走到墙边尝试拾取，不把墙后的坐标当作可跳上的平台。
+function M.stand(x, wall)
+    if wall and math.abs(x) >= wall then return x < 0 and -wall or wall, 2 end
+    return x, 12
+end
+
 return M

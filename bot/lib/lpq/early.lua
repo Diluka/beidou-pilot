@@ -192,17 +192,11 @@ function M.step(ctx, s, q)
         end
     end
     local nearby = {}
-    if map == first or map == third then
+    if q.card.mobs then
         for _, mob in ipairs(scene.monsters or {}) do
             local id = mob.template_id
-            if
-                mob.active ~= false
-                and mob.hp_percent ~= 0
-                and mob.x
-                and mob.y
-                and (map == first and (id == 9300005 or id == 9300006) or map == third and id == 9300007)
-            then
-                if q.card.drop_left and mob.x < q.card.drop_left then
+            if mob.active ~= false and mob.hp_percent ~= 0 and mob.x and mob.y and q.card.mobs[id] then
+                if q.card.wall and math.abs(mob.x) + 25 >= q.card.wall then
                     if assigned(mob) then outside = true end
                 else
                     consider(mob, true)
@@ -244,8 +238,17 @@ function M.step(ctx, s, q)
         return
     end
     if outside then
-        p.stop("owned")
         s.empty, q.phase = nil, "wait_drop_position"
+        -- 被撞到墙边时向台内让开，引怪回到可拾取范围。只在本台留有空间时退让。
+        if c.on_ground and not c.on_rope and math.abs(c.x) + 25 >= q.card.wall then
+            local nav = ctx.scene.terrain.navigation
+            local id = nav and terrain.platform_at(nav, c.x, c.y, 5)
+            local x = c.x < 0 and 60 - q.card.wall or q.card.wall - 60
+            if id and nav.platforms[id].left < x and nav.platforms[id].right > x then
+                return action(travel.to(ctx, s.travel, x, c.y))
+            end
+        end
+        p.stop("owned")
         return
     end
     if point and (not c.on_ground or math.abs(c.y - point[2]) > 300) then

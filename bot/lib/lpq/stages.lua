@@ -74,7 +74,7 @@ local function gather(ctx, q)
         -- 最下层的飞侠尚需隐身穿过守卫，不能因远端报齐而改走普通路线。
         local crossing = floor.stealth and (q.stage.crossing or c.y > -200 or c.on_rope and c.y >= -215)
         if not main or crossing or not q.collect_done then
-            q.fighting = floor.fight == true
+            q.fighting = floor.mobs ~= nil or floor.fight == true
             local status, reason = sections[floor.section].step(ctx, q.stage, q)
             if status == "failed" then return status, reason end
             if status ~= "ready" or not main or q.bot_leader and not q.collect_done then return end
