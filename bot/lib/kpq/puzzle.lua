@@ -29,35 +29,38 @@ local function assign(s, q, group, anchor)
     s.ready, s.prompt = nil, nil
 end
 
--- 通报实际排除的组合，而非让各端按自己的站稳时间各换一题。
-local function result(s, q, map, commander, mine, ready)
-    local wrong = q.wrong > s.wrong
-    local checked = not q.is_leader or s.checked == s.wrong
-    if wrong then
-        s.wrong, s.wait, s.prompt = q.wrong, nil, nil
+-- 组合编号还表示分工。判错只认实际占据的三个位置，换人、途中检查都按同一张表记账。
+local function occupied_group(q, map)
+    local occupied, count = {}, 0
+    for _, id in ipairs(q.members) do
+        local player = q.players[id]
+        if not player then return end
+        local spot = positions.at(map, player)
+        if spot ~= 0 then
+            occupied[spot], count = true, count + 1
+        end
     end
+    if count ~= 3 then return end
+    for _, group in ipairs(combinations.routes[map]) do
+        if occupied[group // 100] and occupied[group // 10 % 10] and occupied[group % 10] then return group end
+    end
+end
+
+local function result(s, q, map)
     if q.clear then return end
-    if mine then
-        if not wrong or not ready or not checked then return end
-        q.say(protocol.wrong:format(q.wrong, combinations.describe(map, s.group)))
-        s.tried[s.group] = true
-    else
-        for _, msg in ipairs(q.messages) do
-            local signal = msg.signal
-            if msg.id == commander and signal.kind == "wrong" and signal.map == map and not s.tried[signal.group] then
-                s.pending[signal.group] = signal.number
-            end
-        end
-        -- 队聊与现场特效没有先后保证；单看队聊不能推进，也不能代替开门特效。
-        for group, n in pairs(s.pending) do
-            if n <= q.wrong then
-                s.tried[group], s.pending[group] = true, nil
-            end
+    for _, msg in ipairs(q.messages) do
+        local signal = msg.signal
+        if signal.kind == "wrong" and signal.map == map then s.tried[signal.group] = true end
+    end
+    if q.wrong > s.wrong then
+        s.wrong, s.wait, s.ready, s.prompt = q.wrong, nil, nil, nil
+        local group = occupied_group(q, map)
+        if group and not s.tried[group] then
+            s.tried[group] = true
+            q.say(protocol.wrong:format(q.wrong, combinations.describe(map, group)))
         end
     end
-    if s.tried[s.group] then
-        s.group, s.ready, s.hint, s.changed = nil, nil, nil, true
-    end
+    if s.tried[s.group] then s.group, s.hint, s.changed = nil, nil, true end
 end
 
 -- 不能只看三名队员：四人局队长若也在判定区内，服务端同样会报错。
@@ -78,7 +81,7 @@ local function settled(s, q, map, t)
         end
     end
     s.ready = s.ready or t
-    return t - s.ready >= 0.45
+    return t - s.ready >= 1
 end
 
 -- 对话只由机器人队长发起。结果特效可能先于正文到达，仍须等原版关页。
@@ -114,17 +117,15 @@ end
 function M.step(ctx, s, q)
     local c, map, t = ctx.game.character, ctx.game.world.map_id, ctx.tick.time
     if not s.move then
-        s.move, s.tried, s.pending, s.x, s.y = {}, {}, {}, {}, {}
+        s.move, s.tried, s.x, s.y = {}, {}, {}, {}
         s.wrong = q.wrong
     end
     local manual = not q.bot_leader and not q.is_leader
-    local commander = manual and q.crew[1] or q.leader
-    local speaker = manual and c.id == commander
+    local speaker = manual and c.id == q.crew[1]
     local leader = q.players[q.leader]
     local spot = leader and positions.at(map, leader) or 0
     local anchor = manual and #q.crew == 2 and spot or 0
-    local ready = s.group and settled(s, q, map, t)
-    result(s, q, map, commander, c.id == commander, ready)
+    result(s, q, map)
     if s.dialog then
         q.phase = s.dialog
         return dialog(s, q, t)
@@ -154,8 +155,8 @@ function M.step(ctx, s, q)
         local group = choose(combinations.routes[map], s.tried, anchor)
         if not group then return "failed", "puzzle_combinations_exhausted" end
         assign(s, q, group, anchor)
-        ready = false
     end
+    local ready = settled(s, q, map, t)
     local draw = q.is_leader and not s.drawn
     local goal = draw and 0 or s.targets[c.id]
     q.phase = "position_" .. goal
@@ -170,18 +171,18 @@ function M.step(ctx, s, q)
             )
             s.hint = true
         elseif reached then
-            q.say("队长，请站到机关外，在克鲁特旁边等我们站稳。")
+            q.say("队长，请站到机关外，在克鲁特旁边检查。")
             s.hint = true
         end
     end
     if not reached then return end
     if draw and q.all then
         s.dialog = "draw"
-    elseif ready and t - s.ready >= 1 then
+    elseif ready then
         q.phase = "ready"
         if q.is_leader then
             s.dialog, s.checked = "check", q.wrong
-        elseif speaker and not s.prompt then
+        elseif speaker and not s.prompt and t - s.ready >= 10 then
             q.say(
                 s.changed and "大家站稳了，请队长双击克鲁特检查。"
                     or "大家站稳了，队长领题后请再双击克鲁特检查。"

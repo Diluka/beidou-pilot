@@ -7,7 +7,7 @@ local q = {
     map = 103000803,
     stage = {
         move = {}, tried = { [456] = true }, group = 356, targets = { [3] = 3, [16] = 6, [27] = 5 },
-        anchor = 0, wrong = 1, pending = {}, drawn = true,
+        anchor = 0, wrong = 1, drawn = true,
     },
     gate = {}, prize = {}, transfer = {}, received = {},
 }
