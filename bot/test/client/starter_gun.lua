@@ -1,0 +1,253 @@
+-- 真实主控在首次登录、买枪交接和再次入图时都只按实装与当下权限决策。
+local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+local map, morgan, curry = 120000200, 1091000, 1091002
+local function weapon(slot, gun)
+    local tag = gun and "b" or "a"
+    local fp = tag:rep(32)
+    local e = {
+        ordinary = true,
+        instance_fingerprint = fp,
+        object_ref = ("eq1|mock-client|run|42|1|1|%d|%s|%s"):format(slot, fp, tag),
+        body_slots = { -11 },
+        requirements_known = true,
+        requirements = {
+            job = gun and 16 or 0,
+            level = gun and 10 or 0,
+            strength = 0,
+            dexterity = 0,
+            intelligence = 0,
+            luck = 0,
+            pop = 0,
+        },
+        expiration = "150842304000000000",
+        remaining_upgrade_slots = 7,
+        upgrade_count = 0,
+        attack_speed = 5,
+        strength = 0,
+        dexterity = 0,
+        intelligence = 0,
+        luck = 0,
+        max_hp = 0,
+        max_mp = 0,
+        weapon_attack = gun and 13 or 19,
+        magic_attack = 0,
+        weapon_defense = 0,
+        magic_defense = 0,
+        accuracy = 0,
+        avoidability = 0,
+        hands = 0,
+        speed = 0,
+        jump = 0,
+    }
+    return { inventory_type = 1, slot = slot, quantity = 1, item_id = gun and 1492000 or 1322005, equipment = e }
+end
+
+local function fixture(mode)
+    local c = Client.new()
+    c:manage("hunt", "restock", "equip", "buy_equipment")
+    if mode == "no_buy" then c:manage("hunt", "restock", "equip") end
+    if mode == "no_equip" then c:manage("hunt", "restock", "buy_equipment") end
+    c:write(
+        "management.state",
+        c:read("management.state") .. "target_job=" .. (mode == "brawler" and 512 or 522) .. "\n"
+    )
+    c.world.map_id, c.world.facing, c.attack_terrain = map, "Right", true
+    local ch = c.character
+    ch.job, ch.level, ch.str, ch.dex, ch.int, ch.luk = 500, 10, 53, 9, 4, 4
+    ch.mesos, ch.mesos_checksum_valid = mode == "poor" and 2999 or 10000, true
+    ch.attack_profile = { family = "mace", weapon_id = 1322005, action_set = 1, move_action = 4 }
+    ch.skills = { ["5001003"] = { level = 1, resource = { mpCon = 4, range = 215, bulletCount = 2, damage = 61 } } }
+    ch.movement, ch.on_rope = { max_speed = 125, max_jump_height = 77 }, false
+    c.inventory.capacities = { ["1"] = 24, ["2"] = 24 }
+    c.inventory.equipped = { weapon(-11, false) }
+    c.inventory.items = {
+        { inventory_type = 2, slot = 1, item_id = 2000002, quantity = 400 },
+        { inventory_type = 2, slot = 2, item_id = 2000003, quantity = 400 },
+    }
+    c.scene.npcs = {
+        { template_id = morgan, object_id = 55, x = 10, y = 100 },
+        { template_id = curry, object_id = 56, x = 20, y = 100 },
+    }
+    c:write("agent-supply.tsv", table.concat({
+        "3\t2120000\t3\t2",
+        "2000002\t100\t0\t300\t0\t0\t0",
+        "2000003\t100\t0\t0\t150\t0\t0",
+        "2330000\t800\t10\t0\t0\t0\t0\t1",
+        "120000200\t1091000\t1091000\t0\t1\t1492000",
+        "120000200\t1091002\t1091002\t3\t2000002\t2000003\t2330000\t2",
+        "starter_gun\t10000\t1000000\t3000\t0\t0\t1",
+        "1492000\t0\t-11\t7\t5\t10\t16" .. ("\t0"):rep(11) .. "\t13" .. ("\t0"):rep(8) .. "\t150842304000000000",
+    }, "\n") .. "\n")
+    return c
+end
+
+local function route(c, previous)
+    local header = c:wait(function()
+        local now = c:read("agent-routes.request")
+        return now ~= previous and now
+    end)
+    c:write("agent-routes.result", header .. "G\t120000200\nend\n")
+    return header
+end
+
+local function operation(c, kind, npc)
+    c:wait(function() return c:read("agent-operation.request") == c.id .. "\n" end)
+    local session = c:session(c.id)
+    local request = session.return_value
+    assert(
+        session.control_released and request.operation.kind == kind and request.operation.npc_id == npc,
+        request.operation.kind
+    )
+    assert(request.resume.auto and not request.resume.previous)
+    request.previous_session = c.id
+    return request
+end
+
+local function resume(c, request, result)
+    result.ok, result.map_id, result.scene_generation = true, map, 1
+    request.result = result
+    c:write("agent-operation.request", "")
+    c:start({ agent_maintenance = true, agent_resume = request, handoff_from = c.id })
+end
+
+local function open(c, npc, price)
+    local request = operation(c, "shop_open", npc)
+    local ref = "0x500:0xaa:0x0"
+    local rows = {
+        {
+            index = 0,
+            item_id = npc == morgan and 1492000 or 2330000,
+            unit_price = price,
+            raw_price = price,
+            bundle_quantity = 1,
+            body_slots = npc == morgan and { -11 } or nil,
+        },
+    }
+    c.shop = {
+        status = "ok",
+        open = true,
+        npc_id = npc,
+        busy = false,
+        buy_tab_index = 0,
+        window = { instance_ref = ref },
+        unavailable = {},
+        buy_items = rows,
+    }
+    local shop = { npc_id = npc, open = true, busy = false, buy_tab_index = 0, window_ref = ref, buy_items = rows }
+    if npc == curry then shop.groups = { { item_id = 2330000, capacity = 800, cost = 600 } } end
+    resume(c, request, { shop = shop })
+    return shop
+end
+
+local function close(c, npc)
+    local request = operation(c, "shop_close", npc)
+    c.shop.open = false
+    resume(c, request, {})
+end
+
+for _, mode in ipairs({ "no_buy", "no_equip", "poor", "brawler" }) do
+    local c = fixture(mode)
+    c:start(true)
+    c:advance(2300)
+    assert(not c:read("agent-routes.request") and not c:read("agent-operation.request"), mode)
+end
+
+do
+    local c = fixture()
+    c:start(true)
+    local header = route(c)
+    open(c, morgan, 3001)
+    close(c, morgan)
+    c:advance(2800)
+    assert(c:read("agent-routes.request") == header and not c:read("agent-trade.receipt.lua"))
+end
+
+for _, owned in ipairs({ true, false }) do
+    local c = fixture()
+    c:allow("equip")
+    local gun = weapon(1, true)
+    if owned then c.inventory.items[3] = gun end
+    c:start({ agent_maintenance = true, agent_login = true })
+    local header
+    if not owned then
+        header = route(c)
+        local shop = open(c, morgan, 3000)
+        local request = operation(c, "shop_buy_equipment", morgan)
+        assert(request.operation.current_fingerprint == ("a"):rep(32) and request.operation.unit_price == 3000)
+        c.character.mesos, c.inventory.items[3] = 7000, gun
+        resume(
+            c,
+            request,
+            {
+                shop = shop,
+                status = "bought",
+                slot = 1,
+                fingerprint = gun.equipment.instance_fingerprint,
+                object_ref = gun.equipment.object_ref,
+            }
+        )
+        close(c, morgan)
+    end
+    local op = c:expect("equip")
+    assert(op.destination == -11 and op.ref == gun.equipment.object_ref)
+    c:dispatch(op)
+    c.inventory.equipped[1], c.inventory.items[3] = weapon(-11, true), weapon(1, false)
+    c.character.attack_profile = { family = "gun", weapon_id = 1492000, action_set = 9, move_action = 4 }
+    header = route(c, header)
+    assert(not c:read("equipment-proofs.log") and not c:read("agent-trade.receipt.lua"))
+    local shop = open(c, curry, 600)
+    for i = 1, 8 do
+        local buy = operation(c, "shop_buy_group", curry)
+        assert(buy.operation.item_id == 2330000 and buy.operation.capacity == 800 and buy.operation.cost == 600)
+        c.inventory.items[3 + i] = { inventory_type = 2, slot = 2 + i, item_id = 2330000, quantity = 800 }
+        c.character.mesos = c.character.mesos - 600
+        resume(c, buy, { shop = shop })
+    end
+    close(c, curry)
+    c:advance(2400)
+    assert(c:read("agent-routes.request") == header and c:count("equip") == 1)
+    assert(c:read("state.json"):find('"loadout":"gun_ready"') and not c:read("targets.json"):find('"hunt":'))
+    c.scene.monsters = {
+        {
+            object_id = 8,
+            template_id = 100100,
+            x = 88,
+            y = 100,
+            active = true,
+            can_fly = false,
+            attack_rect = { left = 78, right = 98, top = 70, bottom = 100 },
+        },
+    }
+    c:allow("skill", "move")
+    c:command("hunt")
+    assert(c:expect("skill").skill_id == 5001003)
+end
+
+-- 两种真实一转空档：飞侠只有诅咒术，海盗学了双弹却仍用棍棒。独立战斗不冒用此过渡。
+for _, job in ipairs({ 400, 500 }) do
+    local c = fixture()
+    c:manage("hunt")
+    c.character.job = job
+    if job == 400 then c.character.skills = { ["4001002"] = { level = 1, resource = { mpCon = 5, x = -1 } } } end
+    c.scene.monsters = {
+        {
+            object_id = 8,
+            template_id = 100100,
+            x = 60,
+            y = 100,
+            active = true,
+            can_fly = false,
+            attack_rect = { left = 48, right = 72, top = 70, bottom = 100 },
+        },
+    }
+    c:allow("attack")
+    c:start(true)
+    c:advance(500)
+    assert(
+        c:read("targets.json"):find('"combat_unavailable"') and not c:read("targets.json"):find('"hunt_unavailable"')
+    )
+    c:command("hunt")
+    local attack = c:expect("attack")
+    c:command("stop")
+    assert(c:expect("release").token == attack.token)
+end
