@@ -41,6 +41,9 @@ local function settle(self, ctx, result)
         if result.ok then
             local ok, why = trade.confirm(self.cycle, self.stock)
             if not ok then return why end
+            -- 关店后会改用全图货单重新选药。本轮已买到的替代品不能又变成待售杂物。
+            job.restocked_ids = job.restocked_ids or {}
+            job.restocked_ids[tostring(op.item_id)] = true
         else
             trade.reject(self.cycle, result.reason)
             job.close = true

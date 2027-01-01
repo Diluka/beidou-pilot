@@ -98,6 +98,7 @@ function M.plan(self, game, p, job)
         local kind = row.inventory_type
         if free[kind] and self.catalog.accepts[kind] and (kind == 1 and sell_equipment or kind ~= 1 and sell_items) then
             local sale, proof = eligible(policy, row, evaluation, p, keep)
+            if sale and job and job.restocked_ids and job.restocked_ids[("%d"):format(row.item_id)] then sale = nil end
             local proceeds = sale and sale.kind == "shop_sell_ammo_group" and ammo_proceeds(policy, sale) or 0
             if proceeds > policy.max_proceeds then sale = nil end
             -- 新拾取的淘汰件需要在开店交接时刷新静态资料。补给已经开始时不必等到满包，

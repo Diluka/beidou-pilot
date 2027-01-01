@@ -133,3 +133,76 @@ empty:advance(1200)
 assert(empty:read("queue/done/" .. request) == "ok\n" and empty:read("events.jsonl"):find(request, 1, true))
 assert(not empty:read("agent-routes.request") and not empty:read("agent-operation.request"))
 assert(empty:count("shop_trade") == 0)
+
+-- 明珠港杂货店真实案例：店里只卖巧克力，关店后全图选药又优先选回特殊药水。
+-- 预算已经用完，不能为了卖掉刚买的 85 份巧克力而再去另一家店。
+local stock = Client.new()
+stock:manage("restock", "sell_items")
+stock:allow("shop_trade")
+stock.world.map_id = 100
+stock.character.job, stock.character.mesos, stock.character.mesos_checksum_valid = 200, 255014, true
+stock.character.max_hp, stock.character.max_mp = 289, 634
+stock.character.hp, stock.character.mp = 289, 634
+stock.inventory.capacities, stock.inventory.equipped = { ["2"] = 28 }, {}
+stock.inventory.items = {
+    { inventory_type = 2, slot = 1, item_id = 2000001, quantity = 400 },
+    { inventory_type = 2, slot = 5, item_id = 2000004, quantity = 82 },
+}
+stock:write("agent-supply.tsv", table.concat({
+    "3\t2120000\t3\t2",
+    "2000001\t100\t0\t150\t0\t0\t0",
+    "2000004\t100\t0\t0\t0\t50\t50",
+    "2020028\t100\t0\t1000\t1000\t0\t0",
+    "100\t11\t1\t2\t2000001\t2020028\t2",
+    "101\t12\t2\t1\t2000004\t2",
+    "ok\t10000\t1000000\t0\t0\t0\t1",
+    "2020028\t0\thp=1000\tmp=1000",
+}, "\n") .. "\n")
+local rows = { { index = 0, item_id = 2020028, bundle_quantity = 1, unit_price = 3000, raw_price = 3000 } }
+stock.shop = {
+    status = "ok",
+    open = true,
+    npc_id = 11,
+    busy = false,
+    buy_tab_index = 0,
+    window = { instance_ref = ref },
+    unavailable = {},
+    buy_items = rows,
+}
+stock:start({
+    agent_maintenance = true,
+    agent_resume = {
+        character_id = 42,
+        previous_session = ("b"):rep(32),
+        operation = { kind = "shop_open", npc_id = 11 },
+        resume = { kind = "supply", id = id, target = 100, npc = 11 },
+        result = {
+            ok = true,
+            scene_generation = 1,
+            map_id = 100,
+            shop = {
+                npc_id = 11,
+                open = true,
+                busy = false,
+                buy_tab_index = 0,
+                window_ref = ref,
+                buy_items = rows,
+            },
+        },
+    },
+})
+local buy = stock:expect("shop_trade")
+assert(not buy.selling and buy.item_id == 2020028 and buy.count == 85)
+stock:feedback(buy, { dispatched = true, shop_quote = 3000, session_id = stock.id })
+stock.character.mesos = 14
+stock.inventory.items[3] = { inventory_type = 2, slot = 4, item_id = 2020028, quantity = 85 }
+stock:wait(function() return stock:read("agent-operation.request") == stock.id .. "\n" end)
+local close = stock:session(stock.id).return_value
+assert(close.operation.kind == "shop_close" and close.resume.out_of_budget)
+stock.shop.open = false
+close.previous_session, close.result = stock.id, { ok = true, scene_generation = 1, map_id = 100 }
+stock:write("agent-operation.request", "")
+stock:start({ agent_maintenance = true, agent_resume = close, handoff_from = stock.id })
+stock:advance(1200)
+assert(not stock:read("agent-routes.request"), "关店后不能为刚补的药再次找店")
+assert(stock:count("shop_trade") == 1 and stock:read("events.jsonl"):find("partial_safe"))
