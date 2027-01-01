@@ -104,6 +104,19 @@ class QuickServiceCase(TestCase):
         self.dialog = CLOSED
         self.mesos = 1200
 
+    def agent_handoff(self, request, operation, resume):
+        self.state["script"] = {
+            "id": request,
+            "status": "completed",
+            "control_released": True,
+            "reason": "script_returned",
+            "return_reason": "agent_handoff",
+            "module_root": r"Z:\opt\beidou-pilot\bot",
+            "modules": [{"name": "lib.agent.manager"}],
+            "return_value": {"kind": "agent_operation", "operation": operation, "resume": resume},
+        }
+        self.state["scripts"] = [self.state["script"]]
+
     def read(self, domain):
         wallet = {"mesos": self.mesos, "character_id": 42, "mesos_checksum_valid": True}
         return {"dialog": self.dialog, "shop": {"open": False}, "character": wallet}[domain]
@@ -195,21 +208,7 @@ class TestQuickService(QuickServiceCase):
         self.assertEqual(self.mesos, 1200)
 
     def follow_handoff(self, request):
-        self.state["script"] = {
-            "id": request,
-            "status": "completed",
-            "control_released": True,
-            "reason": "script_returned",
-            "return_reason": "agent_handoff",
-            "module_root": r"Z:\opt\beidou-pilot\bot",
-            "modules": [{"name": "lib.agent.manager"}],
-            "return_value": {
-                "kind": "agent_operation",
-                "operation": {"kind": "teleport", "destination": 101000000},
-                "resume": {"kind": "follow_travel"},
-            },
-        }
-        self.state["scripts"] = [self.state["script"]]
+        self.agent_handoff(request, {"kind": "teleport", "destination": 101000000}, {"kind": "follow_travel"})
 
     def test_follow_rechecks_party_and_travel_before_each_menu_click_and_payment(self):
         permissions = "manage_paid_travel=1\nmanage_party=1\nmanage_travel=1\n"
@@ -234,6 +233,23 @@ class TestQuickService(QuickServiceCase):
                     self.assertEqual((result["status"], result.get("reason")), ("rejected", "management_disabled"))
                     self.assertEqual(len(self.commands), step)
                     self.assertEqual(self.mesos, 1200)
+
+    def test_unrelated_handoffs_do_not_add_restock_to_quick_operations(self):
+        self.options.write_text("manage_manuals=1\nmanage_expand=1\nmanage_cash=1\n")
+        for module, operation, other in (("manuals", "redeem", "expand"), ("expand", "expand", "redeem")):
+            for request, kind, job, manager in (
+                ("f" * 32, operation, "supply", True),
+                (REQUEST, other, "supply", True),
+                (REQUEST, operation, operation, True),
+                (REQUEST, operation, "supply", False),
+            ):
+                with self.subTest(module=module, request=request, kind=kind, job=job, manager=manager):
+                    self.agent_handoff(request, {"kind": kind}, {"kind": job})
+                    if not manager:
+                        self.state["script"]["modules"] = []
+                    service = _Service(self.backend, REQUEST)
+                    service.bind(module)
+                    self.assertEqual(service.modules, (module,))
 
     def test_independent_teleport_does_not_inherit_previous_follow_permissions(self):
         self.follow_handoff("f" * 32)

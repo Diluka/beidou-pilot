@@ -9,10 +9,11 @@ import tempfile
 from typing import cast
 
 from . import client_views
+from .bot_management import require_management
 from .bot_package import is_agent_manager
 from .bridge import BridgeScript
 from .control_lease import maintenance_supported
-from .errors import JsonObject, JsonValue
+from .errors import ClientError, JsonObject, JsonValue
 from .supply_supervisor import (
     HANDOFF_DELAYS, IdleRecovery, SupplyRequest, SupplySupervisor, SupplySupervisorError, _QuickFailure,
 )
@@ -702,10 +703,12 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
             ):
                 raise SupplySupervisorError("召唤目标与登录时的原宠不符。")
             args.extend(["--pet-instance", target["instance"]])
+    supply = False
     if kind in ("redeem", "expand"):
         resume = cast(JsonObject, handoff["resume"])
         idle = resume.get("kind") == kind and resume.get("auto") is True and not resume.get("previous")
-        supply = kind == "redeem" and resume.get("kind") == "supply" and resume.get("manual_attempted") is True
+        attempted = "manual_attempted" if kind == "redeem" else "expand_attempted"
+        supply = resume.get("kind") == "supply" and resume.get(attempted) is True
         if not (idle or supply):
             raise SupplySupervisorError("不是原补给或闲时维护的交接。")
     if kind in ("pet_set", "pet_set_login"):
@@ -762,8 +765,17 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         raise _RecoverIdle("主控交接已过期。", rejected=True)
     supervisor._write_fence(request, "processing", "agent:dispatch", str(kind), session)
     try:
-        if kind == "shop_close" and (not shop or shop["busy"] is not False):
-            result: JsonObject = {"ok": False, "status": "rejected", "reason": "shop_changed"}
+        denied = None
+        if kind == "expand" and supply:
+            # 闲时扩格不依赖补货授权；补给交接期间撤权则交回明确拒绝，不进商城。
+            try:
+                require_management(supervisor.bot_root, "restock", "expand", "cash")
+            except ClientError as error:
+                denied = error.code
+        elif kind == "shop_close" and (not shop or shop["busy"] is not False):
+            denied = "shop_changed"
+        if denied:
+            result: JsonObject = {"ok": False, "status": "rejected", "reason": denied}
         else:
             response = supervisor.runner(args, 150 if args[0] in ("quick", "pet") else 20)
             result = _receipt(response, handoff, request)

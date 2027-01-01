@@ -53,6 +53,35 @@ local function live(shop, id, price)
     return { npc_id = shop.npc_id, busy = false, buy_items = { item } }
 end
 
+-- 装不下两小时全量时，先分给每种物资一小时，不能第一张红药单就把所有余位占完。
+do
+    local game, data, add, shop, slots = fixture(1452000)
+    local goal = {hp = 1200, mp = 1200, family = 2060, ammo = 4000}
+    game.inventory.capacities["2"] = 16
+    add(2060000, 1000)
+    local window = live(shop, hp, 1)
+    window.buy_items[2], window.buy_items[3] = live(shop, mp, 1).buy_items[1], live(shop, 2060000, 1).buy_items[1]
+    local cycle = trade.new()
+    local function plan() return supply.plan(game, data, false, shop, window, false, goal) end
+    assert(trade.slots_needed(plan()) == 19)
+    for _, spec in ipairs({{hp, 200}, {mp, 200}, {2060000, 1000}, {hp, 100}}) do
+        local tx = trade.step(cycle, plan(), shop, window)
+        assert(tx.item_id == spec[1] and tx.count == spec[2])
+        local stack = tx.item_id == 2060000 and 1000 or 100
+        for _ = 1, tx.count // stack do add(tx.item_id, stack) end
+        game.character.mesos = game.character.mesos - tx.cost
+        assert(trade.confirm(cycle, plan()))
+    end
+    assert(#slots == 16 and plan().free_slots == 0 and not plan().complete)
+    assert(trade.step(cycle, plan(), shop, window).kind == "next_shop")
+    -- 扩格后仍只补剩余需求；首批同号堆中空位不能重复扣格。
+    game.inventory.capacities["2"] = 24
+    slots[2].quantity = 65
+    assert(trade.slots_needed(plan()) == 13)
+    local tx = trade.step(trade.new(), plan(), shop, window)
+    assert(tx.item_id == hp and tx.count == 535)
+end
+
 do
     local game, data, add, _, slots = fixture()
     local catalog = supply.compile(data)

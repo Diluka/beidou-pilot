@@ -89,14 +89,19 @@ class _Service:
                     return
             raise ClientError("gacha_handoff_invalid", "未确认本次抽奖的单券操作。")
         # 传送拒绝也需携带原角色，监督进程才能核实未消费并续启主控。
-        if module == "paid_travel":
+        if module in ("paid_travel", "manuals", "expand"):
             script = self.source.get("script")
-            # 只继承同一请求的主控交接；独立快捷传送不受上一次跟随影响。
+            # 只继承同一请求、同一操作的主控授权，独立快捷操作不受上次任务影响。
             if script and script["id"] == self.result["request_id"] and is_agent_manager(script):
-                match script.get("return_value"):
-                    case {"resume": {"kind": "follow_travel"}}:
+                match module, script.get("return_value"):
+                    case "paid_travel", {"resume": {"kind": "follow_travel"}}:
                         self.modules += ("party", "travel")
-            require_management(self.bot_root, *self.modules)
+                    case "manuals", {"operation": {"kind": "redeem"}, "resume": {"kind": "supply"}}:
+                        self.modules += ("restock",)
+                    case "expand", {"operation": {"kind": "expand"}, "resume": {"kind": "supply"}}:
+                        self.modules += ("restock",)
+            if module == "paid_travel":
+                require_management(self.bot_root, *self.modules)
 
     def check(self, *, arrival: bool = False) -> BridgeSnapshot:
         require_input_idle(self.bridge, self.source["instance_id"], self.source["run_id"])
