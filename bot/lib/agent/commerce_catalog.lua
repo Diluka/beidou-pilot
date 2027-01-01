@@ -55,16 +55,23 @@ local function add(items, f)
         if mask & (1 << (i - 1)) ~= 0 then info[key] = 1 end
     end
     local kind = f[1]
-    if kind == "etc" or kind == "plain" or kind == "arrow" or kind == "ammo" then
+    if kind == "ammo" then
+        if #f ~= 5 then return end
+        local id = integer(f[3], 2070000, 2339999)
+        if not id or items[id] or id // 10000 ~= 207 and id // 10000 ~= 233 then return end
+        info.ammo, info.base_price, info.unit_ticks = true, integer(f[4], 0, 2147483647), integer(f[5], 0, 2147483647 * 32)
+        if not info.base_price or not info.unit_ticks then return end
+        items[id] = {item_id = id, info = info}
+        return true
+    end
+    if kind == "etc" or kind == "plain" or kind == "arrow" then
         -- 同标志的道具共用只读 info。只登记实际读到的 ID，间隙不补齐。
         if kind ~= "etc" then info[kind] = true end
         for i = 3, #f do
             local id = integer(f[i], 2030000, 4999999)
             if not id or items[id] then return end
             local group = id // 10000
-            if info.ammo then
-                if group ~= 207 and group ~= 233 then return end
-            elseif info.arrow then
+            if info.arrow then
                 if id // 1000 ~= 2060 and id // 1000 ~= 2061 then return end
             elseif info.plain then
                 if group ~= 203 and group ~= 204 and group ~= 210 and group ~= 301 then return end

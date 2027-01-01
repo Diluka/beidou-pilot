@@ -18,10 +18,16 @@ local function start(count, tickets, pool, full)
     end
     c:start(true)
     c:advance(300)
-    c:command(
-        "gacha",
-        { id = id, source = "web", session_id = c.id, character_id = 42, count = count, pool = pool or 1 }
-    )
+    c:command("gacha", {
+        id = id,
+        source = "web",
+        session_id = c.id,
+        character_id = 42,
+        count = count,
+        pool = pool or 1,
+        ttl = 30,
+        created_ms = os.time() * 1000,
+    })
     return c
 end
 local function single(c, expected, mode)
@@ -60,6 +66,7 @@ local function single(c, expected, mode)
             { source = "web", ttl = 30, created_ms = os.time() * 1000, session_id = c.id, character_id = 42 }
         )
     end
+    if mode == "expired" then h.resume.expires_ms = 1 end
     c:start({ agent_maintenance = true, agent_resume = h, handoff_from = c.id })
 end
 local function verify(c, status, drawn)
@@ -72,6 +79,30 @@ for _, count in ipairs({ 0, 101, 1.5 }) do
     local c = start(count, 3)
     c:advance(600)
     assert(c:read("queue/rejected/" .. id) == "rejected=invalid_gacha_count\n" and not c:read(wake))
+end
+do
+    local c = start(2, 2, 10)
+    c.shop = { open = true }
+    c:advance(600)
+    assert(c:read("queue/rejected/" .. id) == "rejected=window_blocked\n")
+    c.shop.open = false
+    c:advance(600)
+    assert(not c:read(wake) and not c:read(receipt))
+end
+for _, match in ipairs({ true, false }) do
+    local c = start(2, 2, 10)
+    c:wait(function() return c:read(wake) == c.id .. "\n" end)
+    local original = c:session(c.id).return_value.resume
+    c:write(wake, "")
+    if not match then original.pool = 9 end
+    c:start({
+        agent_maintenance = true,
+        handoff_from = c.id,
+        handoff_idle = "gacha_rejected",
+        gacha_rejected = original,
+    })
+    c:advance(300)
+    assert((c:read(receipt) == nil) == match and c:read(wake) == "")
 end
 verify(start(3, 0), "insufficient_tickets", 0)
 for kind = 1, 4 do
@@ -86,20 +117,28 @@ for _, case in ipairs({ { 1, 3, "completed" }, { 3, 2, "insufficient_tickets" },
     verify(c, case[3], n)
     assert(not c:read(receipt))
 end
-for _, mode in ipairs({ "unknown", "unchanged", "stop", "rejected" }) do
+for _, mode in ipairs({ "unknown", "unchanged", "stop", "rejected", "expired" }) do
     local c = start(3, 3, 10)
     single(c, 1, mode)
     if mode == "stop" then
         verify(c, "cancelled", 1)
+    elseif mode == "expired" then
+        verify(c, "gacha_expired", 1)
     elseif mode == "rejected" then
         verify(c, "gacha_layout_changed", 0)
     else
         verify(c, "gacha_unconfirmed", 0)
         assert(c:read(receipt))
-        local nextid = c:command(
-            "gacha",
-            { id = ("d"):rep(32), source = "web", session_id = c.id, character_id = 42, count = 1, pool = 1 }
-        )
+        local nextid = c:command("gacha", {
+            id = ("d"):rep(32),
+            source = "web",
+            session_id = c.id,
+            character_id = 42,
+            count = 1,
+            pool = 1,
+            ttl = 30,
+            created_ms = os.time() * 1000,
+        })
         c:advance(400)
         assert(c:read("queue/rejected/" .. nextid) == "rejected=gacha_unconfirmed\n" and not c:read(receipt .. ".tmp"))
     end

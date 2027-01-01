@@ -530,7 +530,7 @@ local ok, reason = game.player.shop_trade({kind="shop_buy", window_ref=game.shop
 `shop_buy` 仅限消费栏普通单件正价商品，行号从 0 开始。`shop_buy` 和普通 `shop_sell` 都排除 207、233 组。卖出须传 `slot` 正槽号和 `max_proceeds` 正的本笔收入上限，只能卖整格：
 
 - `shop_sell`：消费栏、其他栏或设置栏的 301 组椅子。椅子限单件，不传装备指纹。206 组箭矢整格可卖 1–32767 支，按单价乘实际数量核对收入。
-- `shop_sell_ammo_group`：只卖一整组 207 飞镖或 233 子弹。`count` 为该槽实际剩余 1–32767 枚，不是组数或满组容量。派发前核对原槽、道具号、数量与唯一收购行。`shop_quote` 是收购行 `raw_price` 对应的**整组金额**，与 `max_proceeds` 直接比较，不乘枚数，也不是充值费用。空组不卖，不执行充值。
+- `shop_sell_ammo_group`：只卖一整组 207 飞镖或 233 子弹。`count` 为该槽实际剩余 1–32767 枚，不是组数或满组容量。派发前核对原槽、道具号、数量与唯一收购行。`shop_quote` 是收购行 `raw_price` 对应的**整组显示价**，与 `max_proceeds` 直接比较，不乘枚数，也不是充值费用。北斗 1.12 的实际收入可能与显示价不同；调用方还须在提交前按基础价加剩余枚数的折算值核对额度，提交后按该结算额核对钱包，详见[主控清包](../tools/BOT_SUPPLY.md#新版清包与购装)。空组不卖，不执行充值。
 - `shop_sell_equipment`：只卖一件，须传 `subject_fingerprint`、`dominator_slot` 负槽及 `dominator_fingerprint`，派发前同时复核待售件和身上对应装备。
 - `shop_sell_incompatible`：只卖一件，须传 `subject_fingerprint`，不得传支配装备字段。派发前核实当前角色为已转职的冒险家，待售槽中的普通装备指纹一致、强化次数为 0，且原版 `reqJob` 掩码（1～31）明确排除本职业系。要求未知、通用、新手或只是暂时达不到等级和属性要求时不能据此出售。
 

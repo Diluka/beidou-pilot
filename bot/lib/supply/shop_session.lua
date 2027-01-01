@@ -52,6 +52,7 @@ local function settle(self, ctx, result)
     local start = fence.started
     log.event(ctx, "agent/trade", {kind = op.kind, item_id = op.item_id, slot = op.slot, count = op.count,
         status = reason or result.status, reason = result.reason, proceeds = result.proceeds, cost = result.cost,
+        ammo_quote = result.ammo_quote,
         started_ms = math.floor(start * 1000), elapsed_ms = math.floor((ctx.tick.time - start) * 1000)})
     return reason
 end
@@ -105,8 +106,11 @@ function M.poll(self, ctx)
     if ours and slot.dispatched and slot.input_action == "shop_trade" and slot.input_item_id == op.item_id
         and not window.busy and not p.error and p.mesos and slot.shop_quote then
         local total, occupied = stock(game.inventory, op)
-        -- 飞镖和子弹的收购行已经包含本组剩余弹数的价格。
-        local amount = op.kind == "shop_sell_ammo_group" and slot.shop_quote or slot.shop_quote * op.count
+        -- 飞镖和子弹的原版整组报价仍要过原生限额，但不能用它代替北斗实际结算额。
+        local amount = fence.ammo_proceeds or slot.shop_quote * op.count
+        if fence.ammo_proceeds and (slot.shop_quote < 0 or slot.shop_quote > op.max_proceeds) then
+            return true, "shop_quote_changed"
+        end
         if op.kind == "shop_buy" then
             if op.unit_price ~= slot.shop_quote then return true, "shop_quote_changed" end
             if total == fence.quantity + op.count and p.mesos == fence.mesos - amount then
@@ -114,7 +118,8 @@ function M.poll(self, ctx)
             end
         elseif not occupied and total == fence.quantity - op.count and p.mesos == fence.mesos + amount then
             -- 零价也清包：原格腾空、总量准确减少、钱包不变。
-            return true, settle(self, ctx, {ok = true, status = "sold", proceeds = amount})
+            return true, settle(self, ctx, {ok = true, status = "sold", proceeds = amount,
+                ammo_quote = fence.ammo_proceeds and slot.shop_quote})
         end
     end
     if ctx.tick.time - fence.started >= 2 then return true, "trade_unconfirmed" end

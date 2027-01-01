@@ -213,7 +213,8 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
           typeof remaining !== "number" || !Number.isSafeInteger(remaining) || remaining < 0 ||
           (status === "completed") !== (drawn === requested) || (status === "insufficient_tickets" && remaining !== 0)) return null;
       const gacha: GachaResult = { status, requested, drawn, remaining, pool };
-      return { message: gachaSummary(gacha), confirmed: true, gacha };
+      const awards = drawn > 0 && typeof data.awards === "string" && data.awards ? ` 获得：${data.awards}` : "";
+      return { message: gachaSummary(gacha) + awards, confirmed: true, gacha };
     }
     if (action === "hunt") {
       if (data.status !== "accepted" || typeof data.request_id !== "string") return null;

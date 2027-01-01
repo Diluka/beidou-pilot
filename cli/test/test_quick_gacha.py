@@ -28,7 +28,14 @@ class TestGacha(QuickServiceCase):
             "done": True,
             "command_handoff": True,
             "operation": {"kind": "gacha", "pool": 10},
-            "resume": {"kind": "gacha", "pool": 10, "count": 3, "drawn": 0, "tickets_before": 1},
+            "resume": {
+                "kind": "gacha",
+                "pool": 10,
+                "count": 3,
+                "drawn": 0,
+                "tickets_before": 1,
+                "expires_ms": 4102444800000,
+            },
         }
         self.state["script"] = {
             "id": REQUEST,
@@ -147,6 +154,11 @@ class TestGacha(QuickServiceCase):
         self.items.append(
             {"inventory_type": 1, "slot": 1, "item_id": 1002121, "quantity": 1, "equipment": {"ordinary": True}}
         )
+
+    def test_expired_batch_never_opens_inventory(self):
+        self.handoff["resume"]["expires_ms"] = 1
+        self.assertEqual(gacha.draw(self.backend, 10, REQUEST)["reason"], "gacha_expired")
+        self.backend.desktop.assert_not_called()
 
     def test_single_commit_last_ticket_with_pet_and_duplicate(self):
         result = gacha.draw(self.backend, 10, REQUEST)

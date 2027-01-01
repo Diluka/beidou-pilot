@@ -177,6 +177,9 @@ def draw(backend: Backend, pool: int, request_id: str) -> JsonObject:
         assert script is not None  # _Service.bind 已确认当前主控和操作种类。
         handoff = cast(JsonObject, script["return_value"])
         resume = cast(JsonObject, handoff["resume"])
+        expires = resume.get("expires_ms")
+        if type(expires) is not int or time.time_ns() // 1_000_000 >= expires:
+            raise ClientError("gacha_expired", "抽奖批次已过期，未使用百宝券。")
         if (
             type(pool) is not int
             or not 1 <= pool <= 10
@@ -216,6 +219,8 @@ def draw(backend: Backend, pool: int, request_id: str) -> JsonObject:
             _available(service)
             if _menu(backend) != menu:
                 raise ClientError("gacha_menu_changed", "选中地点前原窗口已变化。")
+            if time.time_ns() // 1_000_000 >= expires:
+                raise ClientError("gacha_expired", "抽奖批次已过期，未使用百宝券。")
             service.sent = True
             ui.click_control(backend, menu, 2000 + pool)
             deadline = time.monotonic() + _WAIT

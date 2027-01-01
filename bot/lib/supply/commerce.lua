@@ -22,6 +22,12 @@ local function equipment_reserve(p, policy)
     return math.max(policy.equipment_mesos_reserve, p.return_fare or 0)
 end
 
+-- 北斗按剩余枚数计算整组附加价，先将每枚价格折成 1/32，再对整组向上取整。
+local function ammo_proceeds(policy, op)
+    local info = policy.items[op.item_id].info
+    return info.base_price + (op.count * info.unit_ticks + 31) // 32
+end
+
 local function eligible(policy, row, evaluation, p, keep)
     local id, kind, n = row.item_id, row.inventory_type, row.quantity
     if not id or id // 1000000 ~= kind or not n or n < 1 or n % 1 ~= 0 then return end
@@ -92,6 +98,8 @@ function M.plan(self, game, p, job)
         local kind = row.inventory_type
         if free[kind] and self.catalog.accepts[kind] and (kind == 1 and sell_equipment or kind ~= 1 and sell_items) then
             local sale, proof = eligible(policy, row, evaluation, p, keep)
+            local proceeds = sale and sale.kind == "shop_sell_ammo_group" and ammo_proceeds(policy, sale) or 0
+            if proceeds > policy.max_proceeds then sale = nil end
             -- 新拾取的淘汰件需要在开店交接时刷新静态资料。补给已经开始时不必等到满包，
             -- 平时仍只在该栏紧张时出发。没有静态复核绝不形成出售请求。
             local guard = kind == 1 and evaluation and evaluation.sales[row.slot]
@@ -111,7 +119,7 @@ function M.plan(self, game, p, job)
             local rejected = job and job.rejected_sales and job.rejected_sales:find(("|%d:%d|"):format(kind, row.slot), 1, true)
             if sale and not rejected and not (job and job.sales_done) and (proof or (sale.count + (job and job.sold or 0)
                 + (job and job.discarded or 0) <= policy.max_count
-                and (job and job.proceeds or 0) < policy.max_proceeds)) then
+                and (job and job.proceeds or 0) + math.max(1, proceeds) <= policy.max_proceeds)) then
                 -- 优先把本轮额度用在紧张的栏位，不让宽裕栏的杂物挤掉清包机会。
                 local list = free[kind] <= 3 and sales or later
                 list[#list + 1] = {op = sale, proof = proof, category = kind}
@@ -235,6 +243,9 @@ function M.stage(self, context, op, quantity)
         operation = op, mesos = self.stock.mesos, proof = self.job.sale_proof, quantity = quantity,
         map_id = context.game.world.map_id, scene_generation = context.game.world.scene_generation,
         started = quantity and context.tick.time}
+    if op.kind == "shop_sell_ammo_group" then
+        fence.ammo_proceeds = ammo_proceeds(self.catalog.commerce, op)
+    end
     local ok, reason = receipt.record(self.trade_path, fence)
     if not ok then self.trade_error = reason; return reason end
     self.trade_fence = fence

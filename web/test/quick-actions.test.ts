@@ -99,6 +99,7 @@ test("抽奖必须有可核对的次数、地点、余券和停止原因，排�
     requested: 100, drawn: 100, pool: 1, remaining: 1, status: "completed", message: "opaque", ...fields,
   } }, "gacha");
   assert.match(receipt({})!.message, /射手村.*已抽 100\/100 次.*剩余 1 张券.*完成/);
+  assert.match(receipt({ drawn: 2, requested: 2, awards: "超级药水 ×2" })!.message, /获得：超级药水 ×2/);
   assert.match(receipt({ status: "insufficient_tickets", drawn: 0, remaining: 0 })!.message, /0\/100.*券不足/);
   assert.match(receipt({ status: "inventory_full", drawn: 2 })!.message, /2\/100.*空间不足/);
   for (const fields of [{ requested: 101 }, { status: "unknown" }, { status: "accepted" }, { status: "queued", request_id: "f".repeat(32) },

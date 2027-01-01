@@ -909,7 +909,9 @@ local function handle_command(context, state, command, now, request)
     if command.kind == "gacha" then
         cancel_active(context, state, "superseded")
         state.profession.refuge, state.profession.landing = nil, nil
-        state.maintenance.job = {kind = "gacha", id = command.id, count = command.count, pool = command.pool, drawn = 0}
+        -- 在客户端服务结束等待前停止发起下一张，已经发出的单券仍按实际结果结算。
+        state.maintenance.job = {kind = "gacha", id = command.id, count = command.count, pool = command.pool,
+            drawn = 0, expires_ms = command.created_ms + 28 * 60 * 1000}
         return accept_command(context, command)
     end
     if command.kind == "supply" or (command.kind == "move" and command.move_kind == "map") then
@@ -971,6 +973,8 @@ local function prepare_command(context, state, command, now, world, ready)
         if not state.maintenance then return nil, "agent_maintenance_unavailable" end
         if not ready then return nil, "world_unavailable" end
         if state.kpq_inside then return nil, "kpq_exit_forbidden" end
+        if state.recovery or state.rewards.window_blocked then return nil, "window_blocked" end
+        if not command.created_ms or os.time() * 1000 >= command.created_ms + 30000 then return nil, "expired" end
         local pending, err = require("lib.profession.growth_receipt").load(root .. "/agent-gacha.receipt.lua")
         if pending or err then return nil, "gacha_unconfirmed" end
     elseif kind == "supply" or command.move_kind == "map" then

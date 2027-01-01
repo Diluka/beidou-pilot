@@ -432,6 +432,8 @@ class SupplyCatalogTest(unittest.TestCase):
                 "02070010": {"bullet": {}, "info": {**star, "proc": 1}},
                 "02070011": {"bullet": {}, "info": star, "spec": {"script": "special"}},
                 "02070012": {"info": star},
+                "02070013": {"bullet": {}, "info": {"price": 500, "slotMax": 800}},
+                "02070014": {"bullet": {}, "info": {**star, "unitPrice": Real(-0.1)}},
                 "02070015": {"bullet": {}, "info": {"price": 1, "slotMax": 1000, "notSale": 1, "tradeBlock": 1}},
                 "02070016": {"bullet": {}, "info": {"unitPrice": Real(1), "slotMax": 800}},
             },
@@ -461,17 +463,17 @@ class SupplyCatalogTest(unittest.TestCase):
                     [
                         "arrow\t0\t2060000\t2061000",
                         "arrow\t8\t2060005",
-                        "ammo\t0\t2070006",
-                        "ammo\t0\t2330000",
-                        "ammo\t24\t2070015",
-                        "ammo\t8192\t2070007",
+                        "ammo\t0\t2070006\t20000\t26",
+                        "ammo\t0\t2330000\t250\t10",
+                        "ammo\t24\t2070015\t1\t0",
+                        "ammo\t8192\t2070007\t20000\t26",
                     ],
                 )
         self.guard.write_text(json.dumps(self.limits | {"sale_ids": [2070006]}))
         self.assertIsNone(prepare(self.backend, self.path, job=520, weapon_id=1492000, maintenance=True))
         items, _, commerce = self.merchandise()
         self.assertIn("2330000\t800\t10\t0\t0\t0\t0\t1", items)
-        self.assertEqual(commerce[1:], ["ammo\t0\t2070006"])
+        self.assertEqual(commerce[1:], ["ammo\t0\t2070006\t20000\t26"])
         (self.consume / "0207.img").write_bytes(b"invalid")
         self.assertIsNone(prepare(self.backend, self.path, job=520, weapon_id=1492000, maintenance=True))
         self.assertEqual(self.merchandise()[2][1:], [])

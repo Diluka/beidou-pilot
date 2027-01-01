@@ -5,6 +5,13 @@ from .catalog import Catalog
 from .engines.shop import ShopSnapshot
 
 
+def unit_price_ticks(unit: float) -> int:
+    """北斗 1.12 充值和收购共用 getRoundedUnitPrice(..., 5)：最近的 1/32，平局向上。"""
+    scaled = unit * 32
+    ticks = int(scaled)
+    return ticks + (scaled - ticks >= 0.5)
+
+
 def quotes(
     backend: Backend, *, shop: ShopSnapshot | None = None, target: tuple[int, int] | None = None
 ) -> tuple[list[JsonObject], list[JsonObject]]:
@@ -74,13 +81,8 @@ def quotes(
         unit = info.get("unitPrice")
         if type(unit) not in (int, float) or not 0 < unit <= 0x7FFFFFFF:
             continue
-        # ItemInformationProvider.getRoundedUnitPrice(..., 5) 先取最近的 1/32，恰好一半向上；
         # Shop.recharge 再对整组差额的总价向上取整。不能按每枚取整，也不能用 info.price。
-        scaled = unit * 32
-        ticks = int(scaled)
-        if scaled - ticks >= 0.5:
-            ticks += 1
-        cost = ((capacity - quantity) * ticks + 31) // 32
+        cost = ((capacity - quantity) * unit_price_ticks(unit) + 31) // 32
         if 0 < cost <= 0x7FFFFFFF:
             result.append({"item_id": item_id, "slot": slot, "quantity": quantity, "capacity": capacity, "cost": cost})
     purchase: list[JsonObject] = [

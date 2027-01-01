@@ -105,6 +105,7 @@ class ClientActionsTests(unittest.TestCase):
             self.assertEqual(wait.call_count, 2)
             self.assertEqual(len(progress), 1)
             self.assertEqual((result["status"], result["drawn"]), (status, drawn))
+            self.assertEqual(result["awards"], f"2044901 ×{drawn}")
             self.assertEqual(len(list(self.queue.glob("*.cmd"))), 1)
             (self.queue / "slot1.cmd").unlink()
 

@@ -14,6 +14,7 @@ from .catalog import _EQUIPMENT_REQUIREMENTS, _EQUIPMENT_STATS, _equipment_proje
 from .errors import ClientError, JsonObject
 from .img_resources import ImgDirectory
 from .quick_mailbox import bot_mailbox
+from .recharge_quote import unit_price_ticks
 
 
 # 位序与 lib.agent.commerce_catalog 一致。仅传非零标志，不能把缺失的 info 当作全零。
@@ -225,6 +226,7 @@ def plain_items(image: ImgDirectory, group: int, allowed: frozenset[int]) -> lis
     kind = {206: "arrow", 207: "ammo", 233: "ammo"}.get(group, "plain")
     known = fields[group].union(FLAGS, {"slotMax", "price"})
     by_flags: dict[int, list[int]] = {}
+    ammo = []
     names = (f"{i:08d}" for i in RETURN_SCROLL_TARGETS) if group == 203 else image.child_names(())
     for name in names:
         if len(name) != 8 or not name.isdecimal():
@@ -247,8 +249,18 @@ def plain_items(image: ImgDirectory, group: int, allowed: frozenset[int]) -> lis
         ):
             continue
         if kind in ("arrow", "ammo"):
-            # 充值单价不是整组收购价。没有基础价的非限制品不能只凭 unitPrice 认作普通弹药。
+            # 整组收购按基础价和剩余枚数结算，客户端显示价不一定等于实际到账。
             if "bullet" not in parts or info.get("slotMax", 0) <= 0 or info.get("reqLevel", 0) < 0:
+                continue
+            if kind == "ammo":
+                price, unit = info.get("price"), info.get("unitPrice")
+                if type(price) is not int or not 0 <= price <= 0x7FFFFFFF:
+                    continue
+                if unit is None and _flags(info):
+                    unit = 0  # 仅保留原版受限物（如初学者镖）的标记，不使其成为出售候选。
+                if type(unit) not in (int, float) or not 0 <= unit <= 0x7FFFFFFF:
+                    continue
+                ammo.append(f"ammo\t{_flags(info)}\t{item_id}\t{price}\t{unit_price_ticks(unit)}")
                 continue
             if info.get("price", -1) < 0 and not _flags(info):
                 continue
@@ -274,6 +286,8 @@ def plain_items(image: ImgDirectory, group: int, allowed: frozenset[int]) -> lis
         elif info.get("slotMax") != 1 or not (info.get("recoveryHP") or info.get("recoveryMP")):
             continue
         by_flags.setdefault(_flags(info), []).append(item_id)
+    if kind == "ammo":
+        return ammo
     return [f"{kind}\t{flags}\t" + "\t".join(map(str, members)) for flags, members in sorted(by_flags.items())]
 
 

@@ -7,9 +7,11 @@ from unittest.mock import patch
 
 from beidou_pilot.agent_operation import _arguments, _receipt, poll
 from beidou_pilot.backend import Backend, ClientError
+from beidou_pilot.bot_start import _handoff_context
 from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import dispatch, parser
 from beidou_pilot.control_lease import CHARACTER_ENV, TOKEN_ENV
+from beidou_pilot.strategies import compile_strategy
 from beidou_pilot.supply_supervisor import SupplyRequest, SupplySupervisorError
 from .test_agent_operation import AgentOperationCase, SESSION
 
@@ -188,3 +190,65 @@ class GachaOperationTest(AgentOperationCase):
         self.assertEqual(self.idle, ["resident"])
         self.assertFalse(self.resumes)
         self.assertEqual(len(self.actions), 1)
+
+    def test_expired_draw_reports_only_its_unsubmitted_ticket_during_idle_recovery(self):
+        self.supervisor.now_ms = lambda: self.handoff["created_ms"] + 30001
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.result.read_text(), "rejected=gacha_not_dispatched\n")
+        self.assertFalse(self.actions or self.resumes)
+        contexts = []
+
+        def runner(args, timeout):
+            self.assertEqual(args, ["script", "start"])
+            with patch("beidou_pilot.backend.load_runtime", return_value=SimpleNamespace(run_id="run", character_id=7)):
+                backend = Backend(self.supervisor.client_root)
+            contexts.append(_handoff_context(backend, self.state, None))
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = runner
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["gacha_rejected"])
+        self.assertFalse(self.actions or self.resumes)
+        self.assertEqual(
+            contexts,
+            [
+                {
+                    "handoff_from": SESSION,
+                    "handoff_idle": "gacha_rejected",
+                    "gacha_rejected": {"id": self.batch, "pool": 10, "drawn": 99, "tickets_before": 3},
+                }
+            ],
+        )
+        compiled = compile_strategy("function main() end", {}, {}, contexts[0])
+        self.assertIn('["gacha_rejected"]=', compiled)
+        self.assertIn(f'["id"]="{self.batch}"', compiled)
+        self.assertNotIn("agent_resume", compiled)
+
+    def test_draw_preflight_rejected_and_never_replayed(self):
+        self.bridge_view.side_effect = ClientError("query_timeout", "观察超时")
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.result.read_text(), "rejected=gacha_not_dispatched\n")
+        self.assertEqual(self.fence()["step"], "agent:rejected")
+        self.bridge_view.side_effect = None
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["gacha_rejected"])
+        self.wake.write_text(SESSION + "\n")
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.actions or self.resumes or self.supervisor.pending_idle)
+
+    def test_rejected_draw_cannot_be_credited_to_a_changed_role(self):
+        self.supervisor.now_ms = lambda: self.handoff["created_ms"] + 30001
+        self.assertTrue(self.supervisor.poll_once())
+        self.state["character"] = {"id": 8}
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertFalse(self.idle or self.actions or self.resumes)
+
+    def test_postflight_failure_is_not_an_unsubmitted_ticket(self):
+        self.bridge_view.side_effect = [self.state, ClientError("query_timeout", "观察超时"), self.state]
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.result.read_text(), "rejected=agent_handoff_failed\n")
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["resident"])
+        self.assertEqual(len(self.actions), 1)
+        self.assertFalse(self.resumes)

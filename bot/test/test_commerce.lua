@@ -126,15 +126,23 @@ do
     bag[13].quantity=nil
     assert(sales(supply.plan(game,test.catalog,false))=="")
     stock.item_ids={[2070006]=true,[2060000]=true,[2330000]=true}
-    stock.items[2070006].info={known=true,ammo=true}
+    stock.items[2070006].info={known=true,ammo=true,base_price=20000,unit_ticks=26}
     add(2060000,24,2000,nil,{known=true,arrow=true})
-    add(2330000,25,800,nil,{known=true,ammo=true})
+    add(2330000,25,800,nil,{known=true,ammo=true,base_price=250,unit_ticks=10})
     p=supply.plan(game,test.catalog,false)
     for job,expected in pairs({[0]="",[300]="2:20,2:25",[411]="2:24,2:25",[520]="2:20,2:24",[999]=""}) do
         game.character.job=job
         assert(sales(p)==expected,job)
     end
     game.character.job=100
+    -- 齿轮镖 50 枚按 26/32 计，真实收入 20041；不能因原版只显示 20040 而越过额度。
+    bag[20].quantity=50
+    p=supply.plan(game,test.catalog,false)
+    stock.max_proceeds=20041
+    commerce.plan(test,game,p,{proceeds=1})
+    assert(#p.sales==2 and p.sales[1].op.item_id==2060000 and p.sales[2].op.item_id==2330000)
+    commerce.plan(test,game,p,{proceeds=0})
+    assert(#p.sales==3 and p.sales[1].op.item_id==2070006)
     p.weapon_id=1472063
     assert(sales(p)=="2:25")
     p.weapon_id=nil

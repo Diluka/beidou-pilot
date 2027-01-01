@@ -34,6 +34,7 @@ end
 
 function M.plan(self, ctx)
     local job = self.job
+    if os.time() * 1000 >= job.expires_ms then return "gacha_expired" end
     local tickets, room = inventory(ctx.game)
     if not tickets then return "inventory_unavailable" end
     if job.remaining and tickets ~= job.remaining then return "gacha_inventory_changed" end
@@ -44,6 +45,19 @@ function M.plan(self, ctx)
     self.report.gacha = {request_id = job.id, pool = job.pool, requested = job.count, drawn = job.drawn,
         remaining = tickets, status = "drawing"}
     job.tickets_before = tickets
+end
+
+-- 仅接受监督器在调用单券事务前就已拒绝的原始交接。不根据重新登录或余券未变推断失败。
+function M.recover(self, ctx)
+    local path = self.root .. "/agent-gacha.receipt.lua"
+    local pending = receipt.load(path)
+    local rejected = ctx.gacha_rejected
+    if not pending or not rejected or ctx.handoff_from ~= pending.session or pending.request ~= rejected.id
+        or pending.character ~= ctx.game.character.id or pending.drawn ~= rejected.drawn or pending.pool ~= rejected.pool
+        or pending.tickets ~= rejected.tickets_before or inventory(ctx.game) ~= pending.tickets then return end
+    local ok, reason = receipt.clear(path)
+    log.event(ctx, "agent/gacha_rejected", {request_id = rejected.id, drawn = rejected.drawn,
+        status = ok and "not_dispatched" or reason})
 end
 
 function M.stage(self, ctx)

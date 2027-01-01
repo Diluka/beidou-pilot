@@ -1,11 +1,14 @@
 """Web 抽奖批次只投递一次。每一张的消费与续启由主控和原版单券事务负责。"""
 
+from collections import Counter
 from collections.abc import Callable
 import json
+import re
 import time
 import uuid
 
 from .backend import Backend, ClientError, JsonObject
+from .catalog import Catalog
 from .quick_mailbox import bot_mailbox, publish_quick_command, quick_observe, require_receiver
 
 
@@ -42,6 +45,10 @@ def submit_gacha(backend: Backend, count: int, pool: int, progress: Callable[[Js
                 reason = content.removeprefix("rejected=")
                 if reason == "agent_handoff_failed":
                     raise ClientError("gacha_unconfirmed", "交接未确认，请核对背包，不要重复抽奖。", details)
+                if reason == "gacha_not_dispatched":
+                    raise ClientError(reason, "交接未完成，本张券尚未使用。请等待主控就绪后核对本批已抽次数。", details)
+                if reason == "gacha_unconfirmed":
+                    raise ClientError(reason, "上次用券结果尚未核实，请先核对券数与背包。", details)
                 raise ClientError(reason, f"抽奖未受理（{reason}）。", details)
             try:
                 data = json.loads(content)
@@ -65,6 +72,20 @@ def submit_gacha(backend: Backend, count: int, pool: int, progress: Callable[[Js
                 break
             if status == "insufficient_tickets" and remaining != 0:
                 break
+            prizes = data.pop("prizes", "")
+            if not isinstance(prizes, str) or not re.fullmatch(r"(?:[1-4][0-9]{6};){0,100}", prizes):
+                break
+            ids = Counter(int(item) for item in prizes.split(";") if item)
+            if ids.total() != drawn:
+                break
+            if ids:
+                # 名称只是展示数据。即便静态表不可读，也保留已核验的到账编号和次数。
+                try:
+                    catalog = Catalog(backend.root)
+                    names = {item: catalog.item_name(item) for item in ids}
+                except (ClientError, OSError):
+                    names = {}
+                data["awards"] = "、".join(f"{names.get(item) or item} ×{n}" for item, n in ids.items())
             data["message"] = f"{messages[status]}，已抽 {drawn}/{count} 次，剩余 {remaining} 张券。"
             return data
         try:

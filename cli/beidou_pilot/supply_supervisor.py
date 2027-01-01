@@ -54,6 +54,7 @@ class IdleRecovery:
     action: JsonObject
     command: JsonObject
     reward: JsonObject | None = None
+    gacha_not_dispatched: bool = False
 
 
 class SupplySupervisorError(Exception):
@@ -815,6 +816,8 @@ class SupplySupervisor:
             operation = cast(JsonObject, action["operation"]).get("kind")
             if operation in ("teleport", "shop_close"):
                 kind = operation
+            elif operation == "gacha" and pending.gacha_not_dispatched:
+                kind = "gacha_rejected"
         self.pending_idle = None
         try:
             with self._workflow_control(request):

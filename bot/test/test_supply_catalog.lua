@@ -89,13 +89,15 @@ assert(blocked.commerce.blocked == "legacy_cleanup_pending" and blocked.items[1]
 local defaults = assert(read(projection .. "ok\t10000\t1000000\t0\t0\t0\t0\n"))
 assert(defaults.commerce.max_count == 10000 and defaults.commerce.max_proceeds == 1000000)
 
-local pickups = "ok\t42\t100000\t0\t0\t0\t8\t3010019\n"
+local pickups = "ok\t42\t100000\t0\t0\t0\t10\t3010019\n"
     .. "plain\t0\t2030000\t2030004\t2030007\t2030019\t2030020\t2044901\t2101001\n"
     .. "plain\t8\t3010019\n"
     .. "plain\t1\t2044904\n"
     .. "etc\t8192\t4000015\n"
-    .. "ammo\t0\t2070005\t2070006\t2330000\n"
-    .. "ammo\t24\t2070015\n"
+    .. "ammo\t0\t2070005\t10000\t22\n"
+    .. "ammo\t0\t2070006\t20000\t26\n"
+    .. "ammo\t0\t2330000\t250\t10\n"
+    .. "ammo\t24\t2070015\t1\t0\n"
     .. "arrow\t0\t2060000\t2061000\n"
     .. "arrow\t8\t2060005\n"
 local all = plan.compile(assert(read(projection:gsub("22\t0\t4\n", "22\t0\t16\n") .. pickups)))
@@ -113,6 +115,8 @@ for _, id in ipairs({2070005, 2070006, 2330000, 2070015, 2060000, 2061000, 20600
     if id // 10000 == 206 then assert(info.arrow and not info.ammo) else assert(info.ammo and not info.arrow) end
 end
 assert(all.commerce.items[2070015].info.notSale == 1 and all.commerce.items[2070015].info.tradeBlock == 1)
+assert(all.commerce.items[2070006].info.base_price == 20000 and all.commerce.items[2070006].info.unit_ticks == 26)
+assert(all.commerce.items[2330000].info.base_price == 250 and all.commerce.items[2330000].info.unit_ticks == 10)
 assert(all.commerce.items[2060005].info.tradeBlock == 1)
 
 for _, invalid in ipairs({
@@ -122,6 +126,9 @@ for _, invalid in ipairs({
     projection .. pickups:gsub("2070006", "2060001"), projection .. pickups:gsub("2330000", "2040804"),
     projection .. pickups:gsub("2060000", "2062000"), projection .. pickups:gsub("2060000", "2070001"),
     projection .. pickups:gsub("2070005", "2330000"), projection .. pickups:gsub("ammo\t24", "plain\t24"),
+    projection .. pickups:gsub("2070006\t20000\t26", "2070006"),
+    projection .. pickups:gsub("2070006\t20000\t26", "2070006\t20000\t-1"),
+    projection .. pickups:gsub("2070006\t20000\t26", "2070006\t0.1\t26"),
     projection:gsub("1322007", "2000001") .. extra, projection .. extra:gsub("hp=150", "hp=1e3"),
     projection .. extra:gsub("other=1", "bad=1"), projection .. extra:gsub("100000", "100001"),
     projection .. extra:gsub("ok\t42\t", "ok\t2001\t"),

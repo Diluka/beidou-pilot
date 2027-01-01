@@ -88,6 +88,7 @@ function M.new(context)
         next_check = 0, report = {supply = reason or context.supply_error or "watching", catalog_error = context.supply_error},
     }
     context.state.maintenance = self.report
+    if context.handoff_idle == "gacha_rejected" then gacha.recover(self, context) end
     local receipt = context.agent_resume
     self.trade_fence, self.trade_error = receipt_store.load(self.trade_path)
     if self.trade_fence and not (receipt and (receipt.previous_session == self.trade_fence.session

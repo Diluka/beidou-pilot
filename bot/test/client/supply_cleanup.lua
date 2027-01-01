@@ -13,6 +13,7 @@ c.inventory.items = {
     { inventory_type = 2, slot = 3, item_id = 2030000, quantity = 20 },
     { inventory_type = 2, slot = 4, item_id = 2070006, quantity = 50 },
     { inventory_type = 2, slot = 5, item_id = 2330003, quantity = 1600 },
+    { inventory_type = 2, slot = 9, item_id = 2330000, quantity = 60 },
     { inventory_type = 2, slot = 6, item_id = 2044901, quantity = 2 },
     { inventory_type = 2, slot = 7, item_id = 2049100, quantity = 3 },
     { inventory_type = 2, slot = 8, item_id = 2022182, quantity = 5 },
@@ -25,8 +26,10 @@ c:write("agent-supply.tsv", table.concat({
     "2000002\t100\t0\t300\t0\t0\t0",
     "2000003\t100\t0\t0\t150\t0\t0",
     "100\t11\t1\t2\t2000002\t2000003\t18",
-    "ok\t10000\t1000000\t0\t0\t0\t4",
-    "ammo\t0\t2070006\t2330003",
+    "ok\t10000\t1000000\t0\t0\t0\t6",
+    "ammo\t0\t2070006\t20000\t26",
+    "ammo\t0\t2330003\t1500\t19",
+    "ammo\t0\t2330000\t250\t10",
     "plain\t0\t2030000\t2044901\t2049100\t3010063",
     "2022182\t0\tstat=1",
     "2000002\t0\thp=300",
@@ -66,8 +69,9 @@ handoff(
 )
 for index, sale in ipairs({
     { 2030000, 3, 20, 200, 4000 },
-    { 2070006, 4, 50, 20040, 20040 },
-    { 2330003, 5, 1600, 1112, 1112 },
+    { 2070006, 4, 50, 20040, 20041 },
+    { 2330003, 5, 1600, 2460, 2450 },
+    { 2330000, 9, 60, 268, 269 },
     { 2044901, 6, 2, 1, 2 },
     { 3010063, 2, 1, 1, 1 },
 }) do
@@ -82,7 +86,14 @@ for index, sale in ipairs({
     end
     c:advance(100)
     assert(c:read("agent-trade.receipt.lua") and c:count("shop_trade") == index)
-    c.character.mesos = c.character.mesos + sale[5]
+    local before = c.character.mesos
+    if sale[1] // 10000 == 207 or sale[1] // 10000 == 233 then
+        -- 原槽已空，但若钱包只增加了窗口显示值，仍不能认作北斗实际到账。
+        c.character.mesos = before + sale[4]
+        c:advance(200)
+        assert(c:read("agent-trade.receipt.lua") and c:count("shop_trade") == index)
+    end
+    c.character.mesos = before + sale[5]
     c:wait(function() return not c:read("agent-trade.receipt.lua") end)
 end
 c:wait(function() return c:read("agent-operation.request") == c.id .. "\n" end)
@@ -90,8 +101,9 @@ c.shop.open = false
 handoff("shop_close")
 c:advance(2400)
 local events = c:read("events.jsonl")
-assert(events:find('"request_id":"' .. id .. '"') and events:find('"proceeds":25155'), events)
-assert(c:count("shop_trade") == 5 and #c.inventory.items == 5, "无卷也不能再买回来")
+assert(events:find('"request_id":"' .. id .. '"') and events:find('"proceeds":26763'), events)
+assert(events:find('"ammo_quote":20040') and events:find('"proceeds":20041') and events:find('"proceeds":269'))
+assert(c:count("shop_trade") == 6 and #c.inventory.items == 5, "无卷也不能再买回来")
 assert(c:read("agent-routes.request") == header and not c:read("agent-trade.receipt.lua"))
 
 -- 另起空卷库存，不继承上一次补给的短缺去重；即使旧货单中还列着通用卷也不应采购。
