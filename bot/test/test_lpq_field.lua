@@ -1,7 +1,7 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local field = require("lib.lpq.field")
 local loot = require("lib.loot")
-local opportunity = require("lib.combat.opportunity")
+local combat = require("lib.combat.hunt_effects")
 
 local pos = { x = 0, y = -100 }
 local drops = {
@@ -36,20 +36,25 @@ for _, row in ipairs({ { -265, -205, -214 }, { 121, 213, 132 }, { 118, 178, 149 
     assert(math.abs(stand - x) > 7 and math.abs(stand - x) + 7 <= 36)
 end
 
--- 缺单攻时物理职业可以近身尝试，但不能把空手、弹种不符或等级不够视为可用。
-local function basic(job, weapon, ammo, reason)
+-- 指定对象不能绕过普通狩猎对实装、弹种和弹药等级的校验。
+local function basic(job, weapon, profile, ammo)
     local inv = { status = "ok", checksums_valid = true, equipped = {}, items = {} }
     if weapon then inv.equipped[1] = { slot = -11, item_id = weapon } end
     if ammo then inv.items[1] = { item_id = ammo, quantity = 1 } end
-    return opportunity.basic({ job = job, level = 35 }, inv, reason or "no_attack_skill")
+    local c = { job = job, level = 35, skills_complete = true, skills = {}, attack_profile = profile }
+    local world = { character = c, inventory_info = inv }
+    local a, why = combat.loadout({ effect_catalog = {} }, world, {}, c)
+    local b, err = combat.loadout({ effect_catalog = {} }, world, { object_ids = 7 }, c)
+    assert((not a) == not b and why == err)
+    return b and b.single.action == "attack"
 end
-assert(basic(110, 1302020))
+local claw = { weapon_id = 1472032, family = "swordOL", action_set = 7 }
+local bow = { weapon_id = 1452022, family = "bow", action_set = 3 }
+assert(not basic(110, 1302020))
 assert(not basic(110, nil))
-assert(not basic(110, 1302020, nil, "mp_insufficient"))
-assert(not basic(220, 1382001))
-assert(not basic(410, 1472032))
-assert(not basic(410, 1472032, 2070016))
-assert(basic(410, 1472032, 2070000, "skill_range_unverified"))
-assert(not basic(310, 1452022, 2061000))
-assert(basic(310, 1452022, 2060000, "skill_resource_unavailable"))
+assert(not basic(410, 1472032, claw))
+assert(not basic(410, 1472032, claw, 2070016))
+assert(basic(410, 1472032, claw, 2070000))
+assert(not basic(310, 1452022, bow, 2061000))
+assert(basic(310, 1452022, bow, 2060000))
 print("时空裂缝：分片拾票、保留召唤物、短台破箱站位和普攻条件通过")

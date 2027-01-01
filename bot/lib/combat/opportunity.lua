@@ -3,9 +3,6 @@ local skills = require("lib.combat.skills")
 local capabilities = require("lib.combat.capabilities")
 local focus = require("lib.combat.focus")
 local range = require("lib.hunt_range")
-local ammo = require("lib.ammo")
-local supplies = require("lib.supply.plan")
-local ranges = require("lib.skill_range")
 local M = {}
 
 local waiting = {
@@ -100,50 +97,16 @@ function M.ready(ctx, candidates, floor, margin, view)
     return best, uncertain
 end
 
--- 缺少攻击技时检查普攻条件，缺蓝、禁用、主手空缺或弹药不足不改用其他动作。
-function M.basic(c, inventory, reason)
-    if
-        reason ~= "no_attack_skill"
-        and reason ~= "skill_resource_unavailable"
-        and reason ~= "skill_range_unverified"
-    then
-        return false
-    end
-    if not c.job or c.job % 1000 // 100 == 2 then return false end
-    if not inventory or inventory.status ~= "ok" or not inventory.checksums_valid then return false end
-    local weapon
-    for _, item in ipairs(inventory.equipped or {}) do
-        if item.slot == -11 then weapon = item.item_id end
-    end
-    if not weapon or weapon == 0 then return false end
-    local family = supplies.ammo_family(weapon)
-    if not family then
-        local effect = ranges.resolve({ action = "attack", weapon = weapon }).effects[1]
-        return effect ~= nil and effect.evidence == "melee_action_rectangle"
-    end
-    if family == 0 then return false end
-    local divisor = (family == 207 or family == 233) and 10000 or 1000
-    for _, item in ipairs(inventory.items or {}) do
-        if item.item_id // divisor == family and (item.quantity or 0) > 0 and ammo.usable(c.level, item.item_id) then
-            return true
-        end
-    end
-    return false
-end
-
+-- 普攻与弹药检查已经由通用选技完成。这里只保留已知近身对象的挥击技能候选。
 function M.close_loadout(game, state, reason, menu)
     local pending = skills.pending_weapon(game.character, game.inventory, state.verified_weapon, reason)
     if pending then return nil, pending end
-    local id
-    if reason == "skill_range_unverified" then
-        local why
-        id, why = swing(game, state.effect_catalog, menu, state.verified_weapon)
-        if why and why ~= "skill_range_unverified" then return nil, why end
-    end
-    if not id and not M.basic(game.character, game.inventory, reason) then return nil, reason end
+    if reason ~= "skill_range_unverified" then return nil, reason end
+    local id, why = swing(game, state.effect_catalog, menu, state.verified_weapon)
+    if not id then return nil, why or reason end
     local shot = range.query(id, game.character, game.inventory)
     if not shot.effects[1] then return nil, reason end
-    shot.close_only = id and 73 or 36
+    shot.close_only = 73
     return { single = shot }
 end
 
