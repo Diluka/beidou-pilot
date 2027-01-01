@@ -135,7 +135,7 @@ do
     assert(trade.step(trade.new(), p, shop, live, true).kind == "next_shop")
 end
 
--- 只抵实际库存，书和小药都不抵扣。两个商店售卖的红药不同，重算不能反复追购。
+-- 小药按总恢复量单列备用，不抵应急和正常续航；未兑换的书、增益药和等级不足的药不抵扣。
 do
     local plan, add, c, shop, other = fixture()
     add(2430033, 80)
@@ -149,11 +149,12 @@ do
     local p = plan(demand, shop)
     assert(p.demand == demand and p.low and not p.safe_to_resume)
     assert(p.roles.hp.have == 40 and p.roles.hp.low == 41 and p.roles.hp.target == 801)
+    assert(p.roles.hp.backup == 80 * 150 // 240)
     assert(p.items[red].count == 761 and p.items[red].needed == 1 and p.items[red].hour == 361)
     assert(p.roles.mp.target == 100 and p.roles.mp.low == 20 and p.roles.mp.safe)
     assert(p.hp_item == gift and p.current_medicine[gift] and p.current_medicine[red])
-    assert(not p.current_medicine[2000001] and not p.current_medicine[2000007] and not p.current_medicine[2000008])
-    assert(plan(nil, shop).complete and plan({}, shop).complete)
+    assert(p.current_medicine[2000001] and not p.current_medicine[2000007] and not p.current_medicine[2000008])
+    assert(plan(nil, shop).roles.hp.missing == 60 and plan({}, shop).roles.hp.missing == 60)
     local live = { npc_id = 2, buy_items = { { item_id = strong, bundle_quantity = 1, unit_price = 100 } } }
     p = plan(demand, other, live)
     assert(p.items[strong].count == 761 and not p.items[red])
@@ -192,14 +193,14 @@ do
     assert(plan(demand, shop, live).complete and plan(demand).complete)
 end
 
--- 只有一栏有样本，另一栏仍走有书且安全时不采购的旧规则。
+-- 只有一栏有样本，仍按同一顺序分配双效药；有书的另一栏不能停在安全线。
 do
     local plan, add = fixture()
     add(2430033, 1)
     add(both, 25)
     local p = plan({ hp = 100 })
-    assert(p.roles.mp.have == 20 and p.roles.mp.safe and p.roles.hp.have == 5)
-    assert(p.roles.hp.missing == 95 and p.items[red].needed == 15)
+    assert(p.roles.hp.have == 20 and p.roles.hp.safe and p.roles.mp.have == 5)
+    assert(p.roles.mp.missing == 95 and p.items[p.roles.mp.item_id].needed == 15)
 end
 
 do
