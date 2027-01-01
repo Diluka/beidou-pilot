@@ -1,5 +1,6 @@
 -- 七、九关：鼠台上的掉落由机关收走。射手不追上鼠台，其余人在下层接战。
 local attack = require("lib.party_quest.attack")
+local skills = require("lib.combat.skills")
 local field = require("lib.lpq.field")
 local travel = require("lib.lpq.travel")
 local M = {}
@@ -24,6 +25,17 @@ local stages = {
         arena = { x = 680, y = 184 },
     },
 }
+
+-- 与实际击鼠共用选技：实装、动作资料和单次弹药都可用后，再要求满级远程被动。
+function M.shooter(game)
+    local shot = skills.choose(game.character, game.inventory)
+    local effect = shot and shot.effects[1]
+    if not effect or effect.evidence ~= "physical_projectile" then return end
+    local reach = effect.modifiers[1]
+    if reach.level ~= 8 then return end
+    if reach.weapon == "bow" then return "bow" end
+    if reach.weapon == "claw" then return "ranged" end
+end
 
 -- 由下而上逐层击鼠，主战场就近清怪。三只战甲吹泡泡鱼同模板，按实例记录实际见过的召唤。
 function M.observe(level, monsters, x, seen)

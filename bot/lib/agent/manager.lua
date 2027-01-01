@@ -821,6 +821,7 @@ local function handle_cancel(context, state, command, withdrawn)
         state.active_request = nil
     else
         cancel_active(context, state, "cancelled")
+        if state.lpq_entry then state.lpq_entry.cancelled = true end
     end
     if state.maintenance then state.maintenance.suppress = true end
     if state.profession.refuge then
@@ -1023,7 +1024,10 @@ local function poll_commands(context, state, now, status, world)
     local latest, request
     for _, command in ipairs(commands) do
         local candidate, invalid
-        if command._ok then
+        -- 报名只对当前大厅的原队生效。不能等窗口或交易解除后替另一支队伍重新报名。
+        if command._ok and command.kind == "lpq" and (blocked or shopping or job and job.interrupt) then
+            invalid = "busy"
+        elseif command._ok then
             candidate, invalid = prepare_command(context, state, command, now, world, ready)
         end
         if not command._ok then

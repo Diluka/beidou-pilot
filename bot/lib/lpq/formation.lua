@@ -16,7 +16,9 @@ end
 
 function M.duty(game)
     local c, inv = game.character, game.inventory
-    if not c.skills_complete or not c.job or inv.status ~= "ok" or not inv.checksums_valid then return end
+    if not c.skills_complete or not c.job or inv.status ~= "ok" or not inv.checksums_valid or not inv.equipped then
+        return
+    end
     local function learned(id, level)
         local skill = c.skills[tostring(id)]
         return skill and skill.level >= (level or 1)
@@ -33,8 +35,10 @@ function M.duty(game)
         return "magic"
     end
     local stealth = learned(4001003, 3) or learned(14001003, 2)
-    if weapon == 145 and learned(3000002, 8) and (learned(3001004) or learned(3001005)) then return "bow" end
-    if weapon == 147 and learned(4000001, 8) and learned(4001344) then return stealth and "throw" or "ranged" end
+    if weapon == 145 or weapon == 147 then
+        local shooter = require("lib.lpq.boss").shooter(game)
+        if shooter then return stealth and shooter == "ranged" and "throw" or shooter end
+    end
     return stealth and "thief" or "physical"
 end
 
@@ -83,12 +87,23 @@ function M.meet(ctx, s, q, protocol)
     if not q.duties[me] and q.all then q.duties[me] = M.duty(ctx.game) end
     if q.duties[me] and (not q.reported or repeat_duty and now - q.reported > 2) then
         q.say(M.report(q.duties[me], false))
+        q.first_report = q.first_report or now
         q.reported = now
     end
     if s.roles then return true end
     q.phase = "formation"
     if now - q.start > 30 then return nil, "lpq_member_not_ready" end
     if not q.all or not q.reported then return end
+    -- 大厅确认不代表本轮由托管队长带队。首关全员可见后留一轮补报时间，
+    -- 只有队长实际报到才把他纳入清场和交接名册。
+    if not q.duties[q.leader] and now - q.first_report < 10 then
+        if not q.requested and now - q.first_report >= 5 then
+            q.say(protocol.repeat_duty)
+            q.requested = now
+        end
+        return
+    end
+    q.bot_leader = q.duties[q.leader] ~= nil
     local workers = q.bot_leader and q.members or q.crew
     local roles, reason = M.assign(workers, q.duties)
     if reason == "lpq_member_not_ready" then
@@ -99,7 +114,7 @@ function M.meet(ctx, s, q, protocol)
         return
     end
     if reason then return nil, reason end
-    s.roles, s.workers = roles, workers
+    s.roles, s.workers, s.bot_leader = roles, workers, q.bot_leader
     q.roles, q.workers = roles, workers
     return true
 end

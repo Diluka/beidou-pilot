@@ -64,7 +64,7 @@ end
 
 local function enter(ctx, s, b)
     local c, w = ctx.game.character, ctx.game.world
-    local old, map = s.q, w.map_id
+    local old, map = s.q, math.tointeger(w.map_id)
     if not old then
         if map ~= b.map or w.scene_generation ~= b.scene then return nil, "unexpected_map" end
         if b.catalog then s.catalog = require("lib.agent.condition_catalog").read(b.catalog) end
@@ -103,7 +103,7 @@ local function enter(ctx, s, b)
         start = ctx.tick.time,
         leader = b.leader,
         is_leader = c.id == b.leader,
-        bot_leader = b.bot_leader,
+        bot_leader = s.bot_leader or b.bot_leader,
         roles = s.roles,
         workers = s.workers,
         catalog = s.catalog,

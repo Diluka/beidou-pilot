@@ -21,7 +21,14 @@ end
 local function binding(c, full)
     local roster, party = team.identity(c, 5)
     if not roster then return end
-    return { roster = roster, party = party.id, generation = party.generation, leader = party.leader_id, actor = c.id, full = full }
+    return {
+        roster = roster,
+        party = party.id,
+        generation = party.generation,
+        leader = party.leader_id,
+        actor = c.id,
+        full = full,
+    }
 end
 
 local function eligible(c) return c and c.level and c.level >= 35 and c.level <= 50 and c.hp and c.hp > 0 end
@@ -45,16 +52,20 @@ function M.entered(ctx, state, world)
     local map, prior, c = world.map_id, state.lpq_entry, ctx.game.character
     state.lpq_entry = nil
     state.lpq_inside = map >= 922010000 and map <= 922011100
-    if not state.lpq_inside then state.tower_started = nil end
+    if not state.lpq_inside and not state.lpq then state.tower_started = nil end
     if ctx.handoff_idle or state.lpq or state.tower_started then return end
     if map == protocol.lobby or map == 922010700 then
         local full = map == protocol.lobby
         if disabled(ctx, full) or not c or c.id ~= state.condition.actor or full and not eligible(c) then return end
         local b = binding(c, full)
         if not b or full and b.leader == c.id then return end
-        if prior and prior.full == full and team.matches(c, prior, 5) then b = prior end
+        if prior and prior.cancelled and prior.full == full and team.matches(c, prior, 5) then b.cancelled = true end
         state.lpq_entry = b
     elseif prior and map == (prior.full and protocol.first or protocol.map) and not disabled(ctx, prior.full) then
+        if prior.cancelled then
+            state.tower_started = prior.full
+            return
+        end
         prior.scene, prior.map = world.scene_generation, map
         return prior
     end
@@ -97,14 +108,11 @@ function M.stop(ctx, state, reason)
         if status and (status.status == "running" or status.status == "starting") then ctx.plugins.stop(id, reason) end
     end
     state.lpq, state.sessions["agent:lpq"] = nil, nil
-    report(
-        ctx,
-        {
-            map_id = ctx.game.world.map_id,
-            phase = (reason == "lpq_passed" or reason == "lpq_rewarded") and "completed" or "stopped",
-            reason = reason,
-        }
-    )
+    report(ctx, {
+        map_id = ctx.game.world.map_id,
+        phase = (reason == "lpq_passed" or reason == "lpq_rewarded") and "completed" or "stopped",
+        reason = reason,
+    })
 end
 
 function M.forward(ctx, state, message)
@@ -120,9 +128,7 @@ function M.forward(ctx, state, message)
             if peer.character_id == b.leader and peer.name == message.sender and eligible(c) then
                 local f = require("lib.lpq.formation")
                 local duty = f.duty(ctx.game)
-                if duty and ctx.chat.party(f.report(duty, true), { source = "coordination" }) then
-                    b.bot_leader = true
-                end
+                if duty and ctx.chat.party(f.report(duty, true), { source = "coordination" }) then b.cancelled = nil end
             end
         end
     elseif run and run.waiting and signal.kind == "ready" and w.map_id == protocol.lobby then
