@@ -3,6 +3,7 @@
 from unittest.mock import patch
 
 from beidou_pilot import quick_manuals as manuals
+from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import dispatch, parser
 from beidou_pilot.errors import ClientError
 from .test_quick_service import CLOSED, REQUEST, QuickServiceCase, home, page
@@ -78,8 +79,19 @@ class TestManuals(QuickServiceCase):
             "items": [],
         }
         self.books = self.add(2430033, 26)
-        self.bag = self.enterContext(patch.object(manuals, "_toggle_bag", return_value="bag"))
-        self.open = self.enterContext(patch.object(manuals, "_open_book", side_effect=self.open_book))
+        self.bag = {
+            "address": "bag-address",
+            "instance_ref": "bag",
+            "vtables": ["0xb39108"],
+            "width": 175,
+            "height": 289,
+            "root_rect": {"left": 347, "top": 142},
+            "inventory": {"selected_type": 5, "first_slot": 1, "expanded": False},
+        }
+        self.windows = []
+        self.actions = []
+        self.backend.desktop.side_effect = self.desktop
+        self.enterContext(patch.object(BridgeClient, "win32_input", side_effect=self.click))
         self.pages = [home(1200, 3200), CLOSED, OFFER, self.receive, CLOSED, home(11200, 103200), CLOSED]
 
     def add(self, item, quantity):
@@ -93,12 +105,34 @@ class TestManuals(QuickServiceCase):
         if domain == "inventory":
             return self.inv
         if domain == "ui":
-            return {"windows": [{"instance_ref": "bag"}], "unavailable": []}
+            return {
+                "windows": self.windows,
+                "dialog": {**self.dialog, "focused_window": self.windows[-1] if self.windows else None},
+                "unavailable": [],
+            }
+        if domain == "hotkeys":
+            return {"bindings": [{"key": "i", "type": 4, "id": 1}], "drag_object": None}
+        if domain == "stage":
+            return {"game_geometry": {"x": 323, "y": 119}}
         return super().read(domain)
 
-    def open_book(self, service, slot, ref):
-        self.assertEqual((slot, ref), (1, "bag"))
-        self.dialog = PROMPT
+    def click(self, action, *, x, y, **_):
+        self.assertEqual((action, x, y), ("click", 78, 57))
+        self.actions.append("select")
+        self.bag["inventory"]["selected_type"] = 2
+
+    def desktop(self, actions):
+        action = actions[0]
+        if action.get("keys") == ["i"]:
+            self.actions.append("toggle")
+            self.windows = [] if self.windows else [self.bag]
+        elif action["action"] == "double-click":
+            self.assertEqual(self.bag["inventory"]["selected_type"], 2)
+            self.assertEqual((action["x"], action["y"]), (371, 208))
+            self.actions.append("book")
+            self.dialog = PROMPT
+        else:
+            self.actions.append("quantity")
 
     def receive(self):
         self.books["quantity"] -= 10
@@ -113,16 +147,47 @@ class TestManuals(QuickServiceCase):
         result = dispatch(self.backend, args)
         self.assertEqual(result["status"], "claimed", result)
         self.assertEqual((result["items"]["2430033"], result["credit"], result["mesos"]), (-10, 100000, 10000))
-        self.assertEqual(self.bag.call_count, 2)
+        self.assertEqual(self.actions, ["toggle", "select", "book", "quantity", "toggle"])
         self.assertEqual(dispatch(self.backend, args)["status"], "duplicate")
-        self.open.assert_called_once()
+        self.assertEqual(self.actions.count("book"), 1)
+
+    def test_reuse_open_inventory_without_closing_or_selecting_again(self):
+        self.windows = [self.bag]
+        self.bag["inventory"]["selected_type"] = 2
+        result = manuals.redeem(self.backend, 10, REQUEST)
+        self.assertEqual(result["status"], "claimed", result)
+        self.assertEqual(self.actions, ["book", "quantity"])
+        self.assertEqual(self.windows, [self.bag])
+
+    def test_final_close_does_not_undo_verified_receipt(self):
+        self.pages[-1] = home(11200, 103200)
+        result = manuals.redeem(self.backend, 10, REQUEST)
+        self.assertEqual((result["status"], result["close_error"]), ("claimed", "page_not_confirmed"))
+        self.assertEqual(self.books["quantity"], 16)
+        self.assertEqual(self.actions.count("book"), 1)
+
+    def test_quantity_input_error_preserved_when_bag_cleanup_also_fails(self):
+        def failed(actions):
+            if actions[0].get("keys") == ["BackSpace"]:
+                raise ClientError("input_busy", "本次输入未提交")
+            if actions[0].get("keys") == ["i"] and self.windows:
+                raise ClientError("backend_failed", "关包失败")
+            self.desktop(actions)
+
+        self.backend.desktop.side_effect = failed
+        self.pages[2:] = [CLOSED]
+        result = manuals.redeem(self.backend, 10, REQUEST)
+        self.assertEqual(result["reason"], "input_busy")
+        self.assertEqual(result["workflow"], {"step": "book_quantity", "attempts": 1, "reason": "input_busy"})
+        self.assertEqual(result["bag_close_error"], "backend_failed")
+        self.assertEqual(self.books["quantity"], 26)
 
     def test_each_inventory_must_fit_before_opening(self):
         for kind, capacity in (("2", 3), ("4", 0), ("5", 0)):
             with self.subTest(kind=kind), patch.dict(self.inv["capacities"], {kind: capacity}):
                 self.assertEqual(manuals.redeem(self.backend, 10, None)["reason"], "inventory_full")
         self.assertFalse(self.commands)
-        self.bag.assert_not_called()
+        self.backend.desktop.assert_not_called()
 
     def test_existing_partial_stacks_allow_one_but_not_two(self):
         self.inv["capacities"]["2"] = 4
@@ -133,7 +198,9 @@ class TestManuals(QuickServiceCase):
         self.add(5451000, 99)
         self.assertEqual(manuals.redeem(self.backend, 2, None)["reason"], "inventory_full")
         self.pages[2:] = [OFFER, CLOSED]  # 客户端没有按预期输入 1 份，不点「是」。
-        self.assertEqual(manuals.redeem(self.backend, 1, None)["reason"], "manual_offer_changed")
+        result = manuals.redeem(self.backend, 1, None)
+        self.assertEqual(result["reason"], "manual_offer_changed")
+        self.assertEqual(result["workflow"]["step"], "book_offer")
         self.assertEqual(self.books["quantity"], 26)
         self.assertNotIn(("click", 190, 190), self.commands)
 
@@ -149,13 +216,18 @@ class TestManuals(QuickServiceCase):
         self.assertEqual(self.dialog, CLOSED)
 
     def test_revocation_while_editing_quantity_closes_only_our_prompt(self):
-        self.backend.desktop.side_effect = lambda actions: self.options.write_text("")
+        def revoke(actions):
+            self.desktop(actions)
+            if self.actions[-1] == "quantity":
+                self.options.write_text("")
+
+        self.backend.desktop.side_effect = revoke
         self.pages[2:] = [CLOSED]
         result = manuals.redeem(self.backend, 10, None)
         self.assertEqual(result["reason"], "management_disabled")
         self.assertEqual(self.dialog, CLOSED)
         self.assertEqual(self.commands[-1], ("click", 70, 190))
-        self.assertEqual(self.bag.call_count, 2)
+        self.assertEqual(self.actions.count("toggle"), 2)
 
     def test_rejected_confirmation_ends_verified_offer_without_second_attempt(self):
         def refused():

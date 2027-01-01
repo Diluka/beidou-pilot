@@ -263,17 +263,6 @@ workbenches/workbench dev/NAME world-map route 100000000 100000100
 
 `status=ok` 时 `legs` 为按顺序的腿序列，起点与终点相同时为空数组；起点或终点地图号不在模型内时返回 `map_unknown`（`error` 区分 `source_map_unknown` 与 `target_map_unknown`），有向门户不可达返回 `no_route`，超过 24 段返回 `route_too_long`；`no_route`、`map_unknown` 与 `route_too_long` 的 `legs` 为空，且都按正常 JSON 返回（退出码 0）。该查询复用只读观察请求通道（domain `world-route`，请求额外携带 start 与 goal 两个地图号），但不是普通观察领域：不出现在 `capabilities.observation_domains`，也不能用 `inspect` 或领域观察读取。腿序列如何交给 tick 脚本见 [Tick Lua API](LUA_TICK_API.md#当前静态场景与跨图)；付费交通不在路线模型内。
 
-## 已验证固定出租车事务
-
-```bash
-workbenches/workbench dev/NAME taxi fixed henesys-ellinia
-workbenches/workbench dev/NAME taxi status
-```
-
-`taxi fixed POLICY` 是停手后的原版 GUI 一次性事务，不是通用 NPC 自动接受，也不会把出租车边加入普通 `world-map route`。当前只开放精确策略 `henesys-ellinia`：源图 `100000000`、NPC 模板 `1012000`、非初学者角色、目的地 link `2`、固定费用 800、目标图 `101000000`。调用前必须显式取消活动 Lua 并确认 `control_released=true`；角色还须位于源图、金币读数至少 800、没有其他对话或商店，且唯一出租车 NPC 在画面内并距角色不超过 100 像素。任一准入条件不成立时命令在首次点击前拒绝，调用方可继续已有普通门户方案。
-
-命令在打开 NPC 对话前写入角色稳定实例目录 `/work/runtime/default/fixed-taxi-pending.json` 的持久 pending fence；该文件跨客户端 run 保留，并逐页核对 NPC、对话类型、完整目的地菜单、确认正文、实例、角色、场景和金币。最终 `yes` 只点击一次；只有 `scene_generation` 改变、精确到达 `101000000` 且金币减少 800 才返回 `status=completed` 并清除 fence。首次 NPC 点击后的页面不符、读数失败、错误目标、费用不符或超时都返回 `taxi_result_unknown`，保留 fence 并禁止重放或自动改走门户。`taxi status` 只读返回 `idle` 或保留的 `unknown` 记录，可在活动 Lua 期间检查；它不清除未知结果。当前没有公共 tick Lua 出租车动作，后续导航须在事务完成后重新规划并重新启动脚本。
-
 ## 离线检查资源
 
 ```bash
@@ -455,7 +444,6 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | 命令组 | 用途 |
 | --- | --- |
 | `talk TARGET`、`dialog` | 游戏线程调用原版 NPC 交互。原版等待关窗期间，只接续同一角色、场景及 NPC 聚焦对话中已核对的选项或按钮点击；结果不明时观察现场，不重发。 |
-| `taxi fixed POLICY`、`taxi status` | 停手后执行精确白名单固定出租车事务，或只读查看 pending fence |
 | `quick center`、`quick click SELECTOR` | 原生打开脚本中心，并通过客户端窗口消息点击当前对话页选项；不移动桌面光标 |
 | `quick claim newbie` | 领取新人福利，核对金币与点券的实际变化 |
 | `quick claim daily` | 为当前角色签到一次，核对北斗卫星指导书增加一本 |
@@ -491,7 +479,9 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 
 `cashshop read` 提供运行时商品页、三种点券余额、当前分类/子分类/页码、本页商品身份候选、确认窗与提示窗候选，以及商城窗口的绘制原点；未识别到商品窗口时不能推断商城一定关闭。`cashshop open` 绑定当前 `instance_id/run_id/native PID/scene_generation/character`，在游戏线程重新核对角色空闲后发送一次进入现金商城请求（`ENTER_CASHSHOP`），只有观察到商品页才返回 `opened`；结果未知返回 `cashshop_not_confirmed`，不自动重放。`cashshop close` 只点击商城底部条上的 EXIT（Return to Game，control 1003）并确认商品页消失、原生桥重新报告角色回到可操作场景；它不等于关闭客户端进程。
 
-`cashshop expand`/`cashshop buy` 是已校验的一次性购买事务，任何一步验证失败都停手且不重放：先确认商品页在场、无确认窗/提示窗、余额校验通过；再按 SN 前缀确定分类页签与子分类（SN 前十进制位为分类号、随后两位为子分类号），用校准的页签/子分类位置点击切换分类；商品页内用 `Page_Down` 逐页翻页（循环回起始页即停止）定位含目标 SN 的页，购买按钮位置由原生观察到的商品页绘制原点和该槽位按钮矩形算出。点击购买前要求目标槽位的购买按钮处于可用态，不可用时报告 `cashshop_purchase_disabled` 且不点击。点击购买后必须等到唯一确认窗，且确认窗内的商品地址、SN、ItemId、售价与校验和一致才点击“确定”；不一致时点击“取消”并报告 `cashshop_modal_mismatch`。重复购买同一道具时客户端先弹“该道具已存在”确认窗，CLI 点击其“确定”后继续等待标准购买确认窗；单按钮信息提示窗按未成交处理并关闭。确认后以点券余额恰好减少商品售价、另两种余额不变作为成交证据；`expand` 还要核对目标背包栏位恰好 +8。购买后如出现服务器提示窗，用该窗口自己的确认按钮关闭；随后默认点击 EXIT 退出商城回到游戏（`--keep-open` 保留商城）。点券余额变化不符、栏位未增加或确认窗后状态不明时返回对应错误且不重试。
+`cashshop expand`/`cashshop buy` 先确认商品页在场、无确认窗/提示窗、余额校验通过；再按 SN 前缀确定分类页签与子分类（SN 前十进制位为分类号、随后两位为子分类号），用校准的页签/子分类位置点击切换分类；商品页内用 `Page_Down` 逐页翻页（循环回起始页即停止）定位含目标 SN 的页，购买按钮位置由原生观察到的商品页绘制原点和该槽位按钮矩形算出。点击购买前要求目标槽位的购买按钮处于可用态，不可用时报告 `cashshop_purchase_disabled` 且不点击。
+
+**打开确认窗和提交付款分开处理。** 等待后仍未出现提示或确认窗、同一商品与槽位及三种余额均未变时，工作流最多再尝试打开一次。只在唯一确认窗内的商品地址、SN、ItemId、售价与校验和一致时点击一次“确定”；不一致时点击“取消”并报告 `cashshop_modal_mismatch`。重复购买同一道具时客户端先弹“该道具已存在”确认窗，CLI 点击其“确定”后继续等待标准购买确认窗；单按钮信息提示窗按未成交处理并关闭。确认后以点券余额恰好减少商品售价、另两种余额不变作为成交证据；`expand` 还要核对目标背包栏位恰好 +8。购买后如出现服务器提示窗，用该窗口自己的确认按钮关闭；随后默认点击 EXIT 退出商城回到游戏（`--keep-open` 保留商城）。点券余额变化不符、栏位未增加或确认窗后状态不明时返回对应错误且不重试。
 
 商城 UI 的点击位置来自本客户端构建的校准布局（分类页签中心、子分类行、商品页绘制原点），每次点击后都会用原生观察的状态变化复核；客户端版本、分辨率或商城布局变化会导致页面不变化并 fail-closed，不会盲点继续。购买确认窗默认支付方式在该客户端为点券，CLI 在后验中同时核对信用卡与抵用券余额未变化，不保证其他支付方式。商城购买依赖具体客户端构建的布局校准，尚未在常驻服验收；手工成交不代表 CLI 自动交易已通过验收。
 

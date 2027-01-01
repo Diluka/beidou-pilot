@@ -143,6 +143,37 @@ const gachaSteps: Record<string, string> = {
   inventory_scroll: "滚动到百宝券", inventory_close: "关闭背包", ticket_menu: "打开地点选择窗口", ticket_draw: "选择地点抽奖",
 };
 export type GachaWorkflow = { step: string; attempts: number; reason?: string };
+const cliSteps: Record<string, string> = {
+  inventory_open: "打开背包", inventory_activate: "激活背包", inventory_tab: "切换背包栏",
+  inventory_scroll: "定位物品", inventory_close: "关闭背包", equip_item: "穿戴装备", hotkey_bind: "绑定快捷键",
+  skills_open: "打开技能窗口", skill_tab: "切换技能栏", skill_scroll: "定位技能",
+  book_prompt: "打开指导书", book_quantity: "填写兑换份数", book_offer: "核对兑换清单", book_confirm: "确认兑换",
+  center_open: "打开脚本中心", center_layout: "等待对话布局", center_close: "关闭对话",
+  cashshop_open: "进入商城", cashshop_category: "切换商城分类", cashshop_page: "翻页",
+  cashshop_buy: "打开购买确认窗", cashshop_payment: "确认付款", cashshop_exit: "退出商城",
+  pet_summon: "召唤宠物", pet_wear: "穿戴宠物装备", pet_withdraw: "取出宠物商品",
+  shop_recharge_confirm: "确认充值", npc_talk: "打开对话", notification_respond: "响应通知",
+};
+
+// 命令正常退出也可能只表示收到了游戏拒绝。只提取已知结构，不把终端文字写入共享历史。
+export function cliBlockage(payload: unknown) {
+  const response = record(payload);
+  const data = record(response?.data);
+  const error = record(response?.error);
+  const quick = response?.ok === true && response.command === "quick" &&
+    (data?.status === "rejected" || data?.status === "blocked" || data?.status === "unknown");
+  if (!quick && response?.ok !== false) return null;
+  const details = record(error?.details);
+  const { step, attempts, reason } = record(quick ? data?.workflow : details?.workflow ?? record(details?.cause)?.workflow) ?? {};
+  const code = (quick ? data?.reason : error?.code) ?? reason;
+  return {
+    errorCode: typeof code === "string" ? code : undefined,
+    status: quick ? (data?.status === "unknown" ? "unknown" as const : "failed" as const) : undefined,
+    step: typeof step === "string" && Object.hasOwn(cliSteps, step) && typeof attempts === "number" &&
+      Number.isSafeInteger(attempts) && attempts >= 0 ? { name: cliSteps[step], attempts } : undefined,
+  };
+}
+
 export type GachaResult = {
   status: "completed" | "insufficient_tickets" | "inventory_full";
   pool: number; requested: number; drawn: number; remaining: number;

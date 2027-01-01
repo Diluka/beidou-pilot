@@ -141,6 +141,21 @@ class NotificationContract(unittest.TestCase):
         self.assertEqual("native_observation_not_ready", result["data"]["observation_error"]["code"])
         self.desktop.assert_called_once()
 
+    def test_lost_receipt_does_not_claim_dispatch_or_retry(self) -> None:
+        self.desktop.side_effect = ClientError("win32_input_not_confirmed", "回执丢失")
+        code, result = self.invoke("notifications", "respond", self.reference(), "--button", "2001")
+        self.assertEqual((2, "win32_input_not_confirmed"), (code, result["error"]["code"]))
+        self.assertNotIn("input_dispatched", result["error"]["details"])
+        self.desktop.assert_called_once()
+
+    def test_new_run_cannot_supply_the_after_observation(self) -> None:
+        self.desktop.side_effect = lambda *_: setattr(self, "run_id", "new-run")
+        code, result = self.invoke("notifications", "respond", self.reference(), "--button", "2001")
+        self.assertEqual((2, "notification_identity_changed"), (code, result["error"]["code"]))
+        self.assertTrue(result["error"]["details"]["input_dispatched"])
+        self.assertEqual(result["error"]["details"]["effect"], "unknown")
+        self.desktop.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

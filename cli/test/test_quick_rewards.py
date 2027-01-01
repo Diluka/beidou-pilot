@@ -103,9 +103,25 @@ class TestQuickRewards(QuickServiceCase):
         self.pages = [home(1200, 300), SIGN, CLOSED]
         result = claim_daily(self.backend, request_id=REQUEST)
         self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["workflow"], {"step": "daily_books", "attempts": 0, "reason": "reward_mismatch"})
         self.assertNotIn("reward_submitted", result)
         self.assertEqual(claim_daily(self.backend, request_id=REQUEST)["status"], "duplicate")
         self.assertEqual(len(self.commands), 3)
+
+    def test_delayed_book_only_rereads_inventory_after_sign_in(self):
+        self.pages = [home(1200, 300), SIGN, CLOSED]
+        quantities = iter((5, 5, 5, 6))
+
+        def read(domain):
+            if domain == "inventory":
+                self.books["quantity"] = next(quantities)
+            return self.read(domain)
+
+        self.backend.read.side_effect = read
+        with patch("beidou_pilot.quick_service._WAIT", 1):
+            result = claim_daily(self.backend)
+        self.assertEqual((result["status"], result["quantity_after"]), ("claimed", 6))
+        self.assertEqual(self.commands, [("open", None, None), ("click", 35, 60), ("click", 40, 190)])
 
     def test_online_home_rechecks_layout_without_reopening_or_replaying(self):
         first, moved = home(1200, 300), home(1200, 300)
@@ -262,6 +278,7 @@ class TestQuickRewards(QuickServiceCase):
         with patch("beidou_pilot.quick_service.time.sleep") as wait:
             result = claim_online(self.backend, tier=10, request_id=REQUEST)
         self.assertEqual((result["status"], result["claimed_tiers"]), ("claimed", [10]))
+        self.assertNotIn("workflow", result)
         self.assertEqual([call.args[0] for call in wait.call_args_list], [0.5, 0.5, 0.6, 0.5])
         self.assertEqual(self.commands.count(("click", 40, 60)), 2)
         self.assertEqual(self.commands.count(("click", 30, 60)), 1)
@@ -362,7 +379,7 @@ class TestQuickRewards(QuickServiceCase):
         self.pages = [home(1200, 300), menu(10, "10分钟"), lost, CLOSED]
         with patch("beidou_pilot.quick_service.time.sleep") as wait:
             result = claim_online(self.backend, tier=10)
-        wait.assert_called_once_with(2.0)
+        self.assertGreaterEqual(sum(call.args[0] for call in wait.call_args_list), 2.0)
         self.assertEqual((result["status"], result["reward_submitted"]), ("unknown", False))
         self.assertEqual(self.commands[-2:], [("click", 30, 60), ("click", 70, 190)])
         self.assertEqual(self.dialog, CLOSED)
@@ -436,6 +453,10 @@ class TestQuickRewards(QuickServiceCase):
         stuck = {**menu(30, "30分钟", (10, 30)), "seq": 78}
         result = self.half_hour_claim(stuck, stuck)
         self.assertEqual((result["status"], result["close_error"]), ("claimed", "page_not_confirmed"))
+        self.assertEqual(
+            result["workflow"], {"step": "reward_menu_close", "attempts": 2, "reason": "page_not_confirmed"}
+        )
+        self.assertEqual(result["close_attempts"], 1)  # 结果页与复查菜单独立计数。
         self.assertEqual(self.commands[7:], [("close", 71, None), ("close", 78, None)])
 
     def test_online_recheck_lost_end_ack_waits_for_closure_without_replay(self):
@@ -582,11 +603,29 @@ class TestQuickRewards(QuickServiceCase):
         stuck = page(0, HOUR, buttons=(1, 2))
         result = self.hour_claim(stuck, stuck, stuck)
         self.assertEqual((result["status"], result["reason"]), ("unknown", "reward_close_unconfirmed"))
+        self.assertEqual(result["close_attempts"], 3)
+        self.assertEqual(
+            result["workflow"], {"step": "reward_close", "attempts": 3, "reason": "reward_close_unconfirmed"}
+        )
         self.assertEqual(result["close_error"], "reward_close_unconfirmed")
         self.assertNotIn("reward_submitted", result)
         self.assertEqual(claim_online(self.backend, tier=60, request_id=REQUEST)["status"], "duplicate")
         self.assertEqual(self.commands[4:], [("click", 40, 190), ("click", 40, 190), ("click", 70, 190)])
         self.assertEqual(self.commands.count(("click", 190, 190)), 1)
+
+    def test_lost_final_close_ack_counts_all_inputs_not_just_the_last_wait(self):
+        def lost():
+            raise ClientError("script_center_not_confirmed", "结束回执丢失")
+
+        stuck = page(0, HOUR, buttons=(1, 2))
+        with patch("time.monotonic", side_effect=range(100)):
+            result = self.hour_claim(stuck, stuck, lost)
+        self.assertEqual(self.commands[4:], [("click", 40, 190), ("click", 40, 190), ("click", 70, 190)])
+        self.assertEqual(result["close_attempts"], 3)
+        self.assertEqual(
+            result["workflow"], {"step": "reward_close", "attempts": 3, "reason": "reward_close_unconfirmed"}
+        )
+        self.assertEqual(result["status"], "unknown")
 
     def test_replaced_receipt_or_changed_focus_must_not_be_clicked(self):
         for change in (

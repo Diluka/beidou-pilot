@@ -20,12 +20,26 @@ def _page(dialog_type: int, link_ids: list[int], text: str = "page") -> dict[str
 class ScriptCenterTests(unittest.TestCase):
     def test_open_center_confirms_script_center_dialog(self) -> None:
         backend = MagicMock(root=Path("/unused"), name="beidou", instance="default")
-        backend.read.return_value = _page(4, [71], "欢迎来到脚本中心")
+        backend.read.side_effect = [{"dialog_open": False}, _page(4, [71], "欢迎来到脚本中心")]
         with patch("beidou_pilot.script_center.BridgeClient") as client:
             result = open_center(backend)
         client.return_value.script_center.assert_called_once_with("open", timeout=2.0)
         self.assertEqual(result["status"], "opened")
         self.assertEqual(result["npc_id"], 9900001)
+
+    def test_already_open_needs_no_input(self):
+        backend = MagicMock()
+        backend.read.return_value = _page(4, [71])
+        with patch("beidou_pilot.script_center.BridgeClient") as client:
+            self.assertEqual(open_center(backend)["status"], "opened")
+        client.assert_not_called()
+
+    def test_uncertain_page_does_not_advance_or_resubmit(self):
+        backend = MagicMock()
+        backend.read.side_effect = [_page(4, [71]), {"dialog_open": None}, _page(4, [0], "after")]
+        with patch("beidou_pilot.script_center.BridgeClient") as client:
+            self.assertEqual(choose(backend, "71")["after"]["lines"], ["after"])
+        client.return_value.script_center.assert_called_once()
 
     def test_open_center_times_out_without_replay(self) -> None:
         backend = MagicMock(root=Path("/unused"), name="beidou", instance="default")
@@ -72,8 +86,11 @@ def _choice_page(link_ids: list[int], text: str = "menu") -> dict[str, object]:
         "dialog_type": 4,
         "lines": [text],
         "choices": [
-            {"link_id": link_id, "text": f"选项{link_id}",
-             "game_rect": {"left": 100 + link_id * 10, "top": 200, "right": 160 + link_id * 10, "bottom": 220}}
+            {
+                "link_id": link_id,
+                "text": f"选项{link_id}",
+                "game_rect": {"left": 100 + link_id * 10, "top": 200, "right": 160 + link_id * 10, "bottom": 220},
+            }
             for link_id in link_ids
         ],
         "buttons": [],

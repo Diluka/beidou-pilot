@@ -1,18 +1,23 @@
 """独占一次原版背包，逐件核实同一宠物的实时装备；遇险只结算已发出的双击。"""
 
-import time
+import sys
 from typing import Literal, cast
 
-from . import pet, pet_offers, ui
+from . import pet, pet_offers, ui, window_ui
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeSnapshot
 from .control_lease import require_maintenance
 from .engines.inventory import InventorySnapshot
 from .engines.ui import UIWindow
-from .items import BAG_EQUIP_TAB
+from .inventory_ui import double_click_slot, open_inventory
+from .ui_workflow import Operation, Workflow
 
 _ABILITIES = tuple(range(1812000, 1812008))
 _PARTY_HP = ["0xb3c82c", "0xb3c7e0", "0xb3c7dc"]
+
+
+class _Interrupted(Exception):
+    """停止投递下一次输入，已经提交的穿戴仍须等到确认。"""
 
 
 def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: int) -> JsonObject:
@@ -190,9 +195,7 @@ def _wear(
                 refs[slot] = equipment["object_ref"]
             return care["generation"], pet_slot, worn.copy(), refs
 
-        def screen(
-            bag_ref: str | None = None, focus_mode: Literal["observe", "activate", "bag"] | None = None
-        ) -> UIWindow | None:
+        def screen(bag_ref: str | None = None, focus_mode: Literal["observe", "bag"] | None = None) -> UIWindow | None:
             state = ui.read_ui(backend)
             verify(cast(JsonObject, state))
             # 除常驻场景外，原版还有小地图、提示条和鼠标层；它们不是交互框。
@@ -238,12 +241,6 @@ def _wear(
                     and handler["type_name"] == "CWndMan::IUIMsgHandler"
                     and state["windows"][-1] == win
                 ):
-                    if focus_mode == "activate":
-                        # 原版有时把焦点归还场景。只点同一背包标题栏，不重新开窗或切页。
-                        check()
-                        if not interrupted:
-                            ui.click_window(backend, win, 20, 12)
-                            return screen(bag_ref, "bag")
                     return win
                 if (
                     state["windows"][-1] != win
@@ -253,21 +250,54 @@ def _wear(
                     raise ClientError("inventory_focus_changed", "原背包未取得焦点。")
             return win
 
-        def toggle(bag_ref: str | None = None) -> bool:
+        def before_input() -> None:
             check()
-            screen(bag_ref, "observe" if attempted else None)
-            if not bag_ref and interrupted:
-                return False
-            bindings = backend.read("hotkeys")["bindings"]
-            if [(b["type"], b["id"]) for b in bindings if b["key"] == "i"] != [(4, 1)]:
-                raise ClientError("inventory_key_changed", "背包键位已改变。")
-            ui.focus_game(backend)
-            screen(bag_ref, "observe" if attempted else None)
-            check()
-            if not bag_ref and interrupted:
-                return False
-            backend.desktop([{"action": "hold", "keys": ["i"], "seconds": 0.08}, {"action": "wait", "seconds": 0.25}])
-            return True
+            if interrupted:
+                raise _Interrupted
+
+        def equip_piece(item_id: int, slot: int) -> Operation[tuple[dict[str, int], dict[int, str]]]:
+            remaining = refs.copy()
+            del remaining[slot]
+            sent = False
+
+            def receipt() -> tuple[dict[str, int], dict[int, str]]:
+                if sent:
+                    screen(bag_ref, "observe")
+                epoch, current_slot, refreshed, current_refs = observe()
+                if (
+                    epoch != generation
+                    or current_slot != pet_slot
+                    or current_refs not in (refs, remaining)
+                    or not worn.items() <= refreshed.items()
+                    or (not sent and (current_refs != refs or refreshed != worn))
+                ):
+                    raise ClientError("equipment_changed", "原装备、宠物或现金槽已变化。")
+                return refreshed, current_refs
+
+            def click(_) -> None:
+                nonlocal attempted, sent
+                win = screen(bag_ref, "bag")
+                assert win is not None and win["root_rect"]
+                view = win["inventory"]
+                if (
+                    not view
+                    or view["selected_type"] != 1
+                    or view["expanded"] is not False
+                    or not 1 <= view["first_slot"] <= slot
+                ):
+                    raise ClientError("equipment_not_visible", "原装备槽不可见。")
+                before_input()
+                attempted = sent = True
+                double_click_slot(backend, win["root_rect"], slot - view["first_slot"])
+
+            # 背包和穿戴槽可能先后更新，必须同时看到原槽清空、全部旧件保留且只多出本件。
+            return Operation(
+                "pet_wear",
+                receipt,
+                lambda state: state[1] == remaining and len(state[0]) == len(worn) + 1 and item_id in state[0].values(),
+                click,
+                ("equipment_pending", "未确认原槽清空、保留全部旧件并新增目标装备。"),
+            )
 
         def result() -> JsonObject:
             report: JsonObject = dict(character_id=cid, pet_id=pet_id, instance=instance)
@@ -287,100 +317,89 @@ def _wear(
             raise ClientError("equipment_missing", "装备栏没有原物品。")
         if manifest and tuple(sorted(worn.values())) != _ABILITIES[: 9 - len(rows)]:
             raise ClientError("equipment_changed", "当前装备与待穿清单不构成完整套装。")
-        if not toggle():
-            return result()
+        flow = Workflow({}, before_input)
+        screen()
+        before_input()
+        flow.ensure(window_ui.focus_game(backend))
+        screen()
+        opening = flow.ensure(open_inventory(backend), wait=0.25)
+        if not opening.attempts:
+            raise ClientError("window_changed", "已有背包，未接管外部窗口。")
+        bag = opening.state
         opened = pet._window(backend, pet._BAG)
-        if not opened or not opened["root_rect"]:
+        if not bag or not opened or not opened["root_rect"] or opened["instance_ref"] != bag.ref:
             raise ClientError("inventory_missing", "未确认本次打开的背包。")
-        bag_ref = opened["instance_ref"]
+        bag_ref = bag.ref
         try:
             screen(bag_ref)
-            check()
-            if not interrupted:
-                win = ui.open_window(backend, "inventory")
-                if win.get("instance_ref") != bag_ref or not win["root_rect"]:
-                    raise ClientError("window_changed", "激活后背包已变化。")
-                check()
-                if not interrupted:
-                    ui.click_window(backend, win, *BAG_EQUIP_TAB)
-            # 进城后小地图尺寸会变，激活标题栏、切到装备页时背包还可能吸附移位。
-            # 仅在首次双击之前等同一前台背包稳定，之后锁定，绝不跟随窗口移动。
-            rect = None
-            for _ in range(5):
-                check()
-                if interrupted:
-                    break
+            flow.ensure(bag.activate(), wait=0.2)
+            flow.ensure(bag.select_tab(1), wait=0.25)
+            # 初次激活、切页时背包可能吸附移位。连续两次一致后锁定，之后绝不跟随窗口移动。
+            previous = None
+
+            def stable_rect():
+                nonlocal previous
+                before_input()
                 current = screen(bag_ref, "bag")
                 assert current and current["root_rect"]
-                if current["root_rect"] == rect:
-                    original_rect = rect
-                    break
-                rect = current["root_rect"].copy()
-                time.sleep(0.1)
-            else:
-                raise ClientError("window_changed", "背包位置尚未稳定，未双击装备。")
-            for item_id, slot in rows:
-                if observe() != (generation, pet_slot, worn, refs):
-                    raise ClientError("equipment_changed", "原装备、宠物或现金槽已变化。")
-                if interrupted:
-                    break
-                win = screen(bag_ref, "activate")
-                assert win is not None
-                view, rect = win["inventory"], win["root_rect"]
-                if (
-                    not rect
-                    or not view
-                    or view["selected_type"] != 1
-                    or view["expanded"] is not False
-                    or not 1 <= view["first_slot"] <= slot
-                ):
-                    raise ClientError("equipment_not_visible", "原装备槽不可见。")
-                index = slot - view["first_slot"]
-                check()
-                if interrupted:
-                    break
-                attempted = True
-                backend.desktop(
-                    [
-                        {
-                            "action": "double-click",
-                            "x": rect["left"] + 24 + index % 4 * 36,
-                            "y": rect["top"] + 66 + index // 4 * 34,
-                        }
-                    ]
-                )
-                remaining = refs.copy()
-                del remaining[slot]
-                deadline = time.monotonic() + 3
-                while True:
-                    screen(bag_ref, "observe")
-                    epoch, current_slot, refreshed, current_refs = observe()
-                    if (
-                        epoch != generation
-                        or current_slot != pet_slot
-                        or current_refs not in (refs, remaining)
-                        or not worn.items() <= refreshed.items()
-                    ):
-                        raise ClientError("equipment_changed", "双击后原宠物或装备身份变化。")
-                    # 背包和穿戴槽可能先后更新。即使受击也只等本件确认，不重放双击。
-                    if current_refs == remaining and len(refreshed) == len(worn) + 1 and item_id in refreshed.values():
-                        worn, refs = refreshed, remaining
-                        completed += 1
-                        break
-                    if time.monotonic() >= deadline:
-                        raise ClientError("equipment_pending", "未确认原槽清空、保留全部旧件并新增目标装备。")
-                    time.sleep(0.1)
-                if interrupted:
-                    break
-        finally:
-            toggle(bag_ref)
-            screen()
+                if previous == current["root_rect"]:
+                    return previous
+                previous = current["root_rect"].copy()
+                return None
 
+            original_rect = flow.wait_for(
+                "pet_inventory_stable",
+                stable_rect,
+                bool,
+                wait=0.4,
+                interval=0.1,
+                failure=("window_changed", "背包位置尚未稳定，未双击装备。"),
+            )
+            for item_id, slot in rows:
+                if interrupted:
+                    break
+                # 上件穿戴后仅允许原版场景接回焦点，再激活同一个背包，不重开或切页。
+                screen(bag_ref, "observe")
+                flow.ensure(bag.activate(), wait=0.2)
+                piece = equip_piece(item_id, slot)
+                try:
+                    worn, refs = flow.ensure(piece, wait=3).state
+                except ClientError as error:
+                    if error.code != "equipment_pending" or not manifest or interrupted:
+                        raise
+                    # 原版有时没有穿上本件。重新核对整套：若已穿前缀、余下所有原件和
+                    # 所有槽位均未变化，就只交回实际进度，由主控决定是否续穿；绝不在此补点。
+                    current = piece.observe()
+                    if current == (worn, refs) and not interrupted:
+                        break
+                    if not piece.reached(current):
+                        raise
+                    worn, refs = current
+                completed += 1
+        finally:
+            # 受击时仍只收本次背包。若已发双击，只允许焦点在原背包或回到原版场景。
+            primary = sys.exception()
+            try:
+                cleanup = Workflow(flow.result, check)
+                check()
+                screen(bag_ref, "observe" if attempted else None)
+                cleanup.ensure(window_ui.focus_game(backend))
+                screen(bag_ref, "observe" if attempted else None)
+                cleanup.ensure(bag.close(), wait=0.25)
+                screen()
+            except ClientError as error:
+                if not isinstance(primary, ClientError):
+                    raise
+                primary.details["cleanup_error"] = error.code
         check()
         return result()
+    except _Interrupted:
+        return result()
     except ClientError as error:
+        details: JsonObject = {"cause": error.code}
+        for key in ("workflow", "cleanup_error"):
+            if key in error.details:
+                details[key] = error.details[key]
         if attempted:
-            raise ClientError(
-                "pet_wear_unconfirmed", "宠物装备结果未确认，不得重放。", {"cause": error.code}
-            ) from error
-        raise ClientError("pet_wear_rejected", error.message, {"cause": error.code}) from error
+            raise ClientError("pet_wear_unconfirmed", "宠物装备结果未确认，不得重放。", details) from error
+        raise ClientError("pet_wear_rejected", error.message, details) from error

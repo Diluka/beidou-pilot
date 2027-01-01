@@ -23,6 +23,7 @@ nodes:
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: check_pet, description: 单宠登录检查和已收起时的召唤决定。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: check_wear, description: 安全地面上定时复核已有整套装备，只接续待穿清单。}
       - {kind: symbol, file: cli/beidou_pilot/pet.py, value: inspect_pet, description: 按原宠物实例核对出战，双击之前重新确认唯一现金槽位。}
+      - {kind: file, value: cli/beidou_pilot/cashshop.py, description: 报价和首购共用进店、切分类、翻页与退店；报价不触发购买。}
       - {kind: symbol, file: bot/lib/care/startup.lua, value: M.step, description: 每次交接都由真实回执核对同一套清单和原实例。}
       - {kind: symbol, file: cli/beidou_pilot/pet_offers.py, value: _quote, description: 首购在本次商城内核对保管箱和实际报价，独立报价命令只查询、不下单。}
       - {kind: symbol, file: cli/beidou_pilot/pet_purchase.py, value: checkout_set, description: 一次进店完成整套核价、逐件购买与取出，退出后核实整套新增物品。}
@@ -56,6 +57,7 @@ nodes:
       - {kind: symbol, file: bot/lib/agent/manuals.lua, value: M.stage, description: 放键后复算需求，先保存未决记录再交接。}
       - {kind: symbol, file: bot/lib/agent/manuals.lua, value: M.settle, description: 核对原交易并记录下次允许时间。}
       - {kind: symbol, file: cli/beidou_pilot/quick_manuals.py, value: redeem, description: 核实输入份数、奖励清单、扣书与实际到账。}
+      - {kind: file, value: cli/beidou_pilot/inventory_ui.py, description: 开包、激活、选栏、显示目标格和双击分别执行，不隐含兑换。}
       - {kind: symbol, file: cli/beidou_pilot/quick_manuals.py, value: expand, description: 核实消费授权、原容量与返回原图后的格数。}
       - {kind: symbol, file: cli/beidou_pilot/cashshop.py, value: _purchase, description: 按原版报价和确认窗购买，核对实扣与容量增量。}
       - {kind: symbol, file: cli/beidou_pilot/agent_operation.py, value: _receipt, description: 绑定原角色、请求及预期份数或格数。}
@@ -150,9 +152,9 @@ flows:
       - {id: needed, kind: decision, name: 人物或宠物需要开书吗？, summary: 人物缺适用药，或已启用的宠物自动药栏没有对应的兑换药。, notes: 有书且已授权才换。宠物已出战并穿对应挂件时，不要求角色缺药或单次能恢复半量。每批一至十本，每本红蓝各十瓶。}
       - {id: fit, kind: decision, name: 能容纳至少一份奖励吗？, summary: 按实际堆叠合计三种药、召回石和百宝券的占格。, notes: 能装就换，不另留四格，不预借扣书释放的槽。确认到账后按原版物品号配置宠物药栏。}
       - {id: expand, kind: decision, name: 今天还能获准扩格吗？, summary: 同时开启扩格和点券消费，当前容量至多 88 格，本日未自动购入。}
-      - {id: redeem, kind: action, name: 双击指导书，核对兑换份数和清单, summary: 放键并保存未决记录，输入本批数量。确认页不符不兑换。}
+      - {id: redeem, kind: action, name: 双击指导书，核对兑换份数和清单, summary: 放键并保存未决记录，输入本批数量。确认页不符不兑换。, notes: 复用已有背包，依次激活、选消耗栏、显示原槽，再独立双击指导书。只收起本次打开的背包。}
       - {id: buy, kind: action, name: 按 6800 点券购买消耗栏 8 格, summary: 放键并保存未决记录，付款前复核授权、原容量、价格和余额。}
-      - {id: verify, kind: decision, name: 原角色的这笔操作结果明确吗？, summary: 换药核对扣书、五种物品和余额；扩格核对扣款、回图和容量。}
+      - {id: verify, kind: decision, name: 原角色的这笔操作结果明确吗？, summary: 换药核对扣书、五种物品和余额；扩格核对扣款、回图和容量。, notes: 收尾失败另记，不推翻已核实的兑换结果；若未取得完整到账证据仍保留未决。}
       - {id: wait, kind: outcome, name: 暂不操作，继续监测, summary: 以后按最新库存和授权重新判断。}
       - {id: later, kind: outcome, name: 五分钟后再判断该项, summary: 记录已兑换或明确拒绝，按实际库存重算。}
       - {id: tomorrow, kind: outcome, name: 当天不再自动扩格, summary: 北京时间次日零点后才重新判断。}
@@ -186,13 +188,13 @@ flows:
       - {id: budget, kind: decision, name: 选定的整套商品点券够买吗？, summary: 在同一商城核实宠物、功能装备和配饰的总价。, notes: 主控预先随机选一只，只选一次。扣除自带能力，不重复购买；只接受已核实的在售单品和现价。余额等于总价即足够。}
       - {id: claim, kind: decision, name: 请求一次新人福利后够吗？, summary: 重读实际点券并复核原清单，不换宠、不重复领取。, concept: world-interaction.quick-service}
       - {id: buy, kind: decision, name: 一次进店完成整套购买了吗？, summary: 每笔核对商品、单价、扣款和同一实例取出，再买下一件。, notes: 余额足够时在核价的同一次商城内完成整套。需要出店领取新人福利时，返回后重新核实原清单。全部取出才统一回图核对新增槽位；变价、交付不明或中途失败均停手，不重放。}
-      - {id: active, kind: decision, name: 宠物是否已激活？, summary: 核对同角色的现金原槽、宠物实例和出战槽。已出战不再切换。, notes: 自动登录只关闭已核实的基本操作提示。没有原生字段的旧桥只识别已校准的空装饰格；不确定不双击。}
+      - {id: active, kind: decision, name: 宠物是否已激活？, summary: 核对同角色现金原槽、宠物实例和出战槽。已出战不再切换。, notes: 原生信息完整时无需打开装备窗口。自动登录只关闭已核实的基本操作提示。没有原生字段的旧桥只识别已校准的空装饰格；不确定不双击。}
       - {id: landing, kind: decision, name: 当前落点能安全操作吗？, summary: 回图后按实际坐标和怪物重新判断，必要时先避险。, notes: 同地图不等于同位置。保留已经核实的整套购买进度，召唤、逐件穿戴前仍须核对安全。}
       - {id: follow, kind: decision, name: 跟随途中能安全召唤原宠吗？, summary: 召唤优先于跟随。无安全落点时才先跟随，途中持续复核。, notes: 只记住最新跟随对象和未召唤的唯一原宠。交接后也不等跟随结束；核对原角色、现金槽和实例，已出战不再切换。已发结果不明不重放，不转入首购。}
       - {id: summon, kind: decision, name: 召唤一次后原宠物已出战吗？, summary: 核对实际出战身份，不把请求成功当成激活。, notes: 只在本次普通背包中定位原槽。原版焦点回到场景时可重新激活一次，滚动后必须确认向原槽靠近。双击前复核焦点、现金页、槽位和原宠仍收起；不确定时不双击并记录原因。}
       - {id: origin, kind: decision, name: 有可核实的整套装备待穿吗？, summary: 已有宠物不重买，只按完整持有的套装续穿。, notes: 只对唯一对应的原预设、已经穿好的前缀及背包中无重复的其余商品接续。缺件或冲突不补单。}
       - {id: outfit, kind: decision, name: 待穿清单的当前落点安全吗？, summary: 无怪图就地穿，有活怪或刷点时优先回城。按实际落点和威胁复核，不沿用商城或上次穿戴的结论。, concept: companion-bot.idle-refuge}
-      - {id: gear, kind: decision, name: 功能装备和配饰都穿好了吗？, summary: 核对原版队伍血条，按顺序在前台背包逐件双击和核实。掉血、离地或移位就停下，不点下一件。, notes: 已双击的只等待结果。仅关闭本次确认的背包，回读实物与确认数量一致才重新避险并接续剩余项。连续两次未前进就停止本轮。}
+      - {id: gear, kind: decision, name: 功能装备和配饰都穿好了吗？, summary: 在前台背包逐件双击和核实。掉血、离地或移位就停下。, notes: 已双击的只等待结果。原槽与穿戴栏均未变时，只报告确实穿上的前几件；只有一侧更新则仍未确认。仅关闭本次打开的背包，主控回读整套实物与报告相符才接续剩余项。连续两次未前进就停止本轮。}
       - {id: upkeep, kind: decision, name: 日常复核时能就地续穿吗？, summary: 每隔 10 秒检查实物、窗口和当前地面；只在无怪、无刷点且无其他操作占用时续穿。, notes: 背包与穿戴槽必须组成原宠完整套装。缺件不补购，窗口阻挡时不接管，危险地图不为日常检查另行回城。}
       - {id: ready, kind: action, name: 确认出战，检查药栏, summary: 准备就绪后立即复核两栏，之后继续定时照料。}
       - {id: watching, kind: outcome, name: 等待下次安全检查, summary: 继续其他维护及原任务，不为定时检查补单或抢占外部窗口。}

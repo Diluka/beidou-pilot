@@ -9,11 +9,12 @@ from unittest.mock import Mock, patch
 
 from beidou_pilot.backend import Backend
 from beidou_pilot.bridge import BridgeClient
+from beidou_pilot.center_workflow import open_center
 from beidou_pilot.cli import dispatch, parser
 from beidou_pilot.control_lease import TOKEN_ENV
 from beidou_pilot.errors import ClientError, JsonObject
 from beidou_pilot.instances import InstancePaths
-from beidou_pilot.quick_service import advance_job, claim_newbie, teleport_apply
+from beidou_pilot.quick_service import _Service, advance_job, claim_newbie, teleport_apply
 
 CLOSED = {
     "camera_viewport": {"left": -606, "top": -88, "right": 674, "bottom": 632},
@@ -136,6 +137,39 @@ class TestQuickService(QuickServiceCase):
 
     def apply(self):
         return teleport_apply(self.backend, destination=101000000, request_id=REQUEST)
+
+    def test_open_only_then_select_only_and_do_not_take_over_an_existing_dialog(self):
+        service = _Service(self.backend, REQUEST)
+        service.bind("rewards")
+        self.pages = [home(1200, 300), OFFER]
+        node = open_center(service)
+        first = service.flow.ensure(node)
+        self.assertEqual(first.attempts, 1)
+        self.assertEqual(service.flow.ensure(node).attempts, 0)
+        self.assertEqual(self.commands, [("open", None, None)])
+        self.assertEqual(claim_newbie(self.backend)["reason"], "window_blocked")
+        self.assertEqual(service.advance(first.state, 0, "新人福利"), OFFER)
+        self.assertEqual(self.commands, [("open", None, None), ("click", 30, 60)])
+        self.assertFalse(service.sent)
+
+    def test_job_selection_lost_ack_waits_for_actual_job_without_replaying(self):
+        self.state["character"]["job"] = 100
+
+        def lost():
+            self.dialog = CLOSED
+            raise ClientError("script_center_not_confirmed", "丢失回执")
+
+        self.pages = [home(1200, 300), GUIDE, JOBS, lost]
+
+        def settle(_):
+            if len(self.commands) == 4:
+                self.state["character"]["job"] = 110
+
+        with patch("beidou_pilot.quick_service._WAIT", 1), patch("time.sleep", side_effect=settle):
+            result = advance_job(self.backend, job=110)
+        self.assertEqual((result["status"], result["after"]), ("changed", 110))
+        self.assertNotIn("workflow", result)
+        self.assertEqual(self.commands.count(("click", 80, 60)), 1)
 
     def test_disabled_services_never_open_center(self):
         self.options.write_text("")
@@ -345,8 +379,7 @@ class TestQuickService(QuickServiceCase):
         self.pages = [home(1200, 300), OFFER, self.reward, CLOSED, home(5801200, 1500300), CLOSED]
         with patch("beidou_pilot.quick_service.time.sleep") as pause:
             result = dispatch(self.backend, parser().parse_args(["quick", "claim", "newbie", "--request-id", REQUEST]))
-        pause.assert_called_once()
-        self.assertGreater(pause.call_args.args[0], 0.5)
+        self.assertGreater(sum(call.args[0] for call in pause.call_args_list), 0.5)
         self.assertEqual(result["status"], "claimed")
         self.assertEqual((result["mesos_after"], result["cash_after"]), (5801200, 1500300))
         self.assertEqual(claim_newbie(self.backend, request_id=REQUEST)["status"], "duplicate")
@@ -561,7 +594,9 @@ class TestQuickService(QuickServiceCase):
             raise ClientError("script_center_not_confirmed", "未知")
 
         self.pages = [home(1200, 300), MENU, TOWNS, lost]
-        self.assertEqual(self.apply()["status"], "unknown")
+        result = self.apply()
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["workflow"], {"step": "teleport_pay", "attempts": 1, "reason": "arrival_not_confirmed"})
         self.assertEqual(self.apply()["status"], "duplicate")
         self.assertEqual(len(self.commands), 4)
 

@@ -175,6 +175,7 @@ class RechargeTests(unittest.TestCase):
         with self.assertRaises(ClientError) as error:
             self.charge(**kwargs)
         self.assertEqual(error.exception.code, code, error.exception.details)
+        return error.exception.details
 
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_single_charge_and_receipt(self):
@@ -233,8 +234,11 @@ class RechargeTests(unittest.TestCase):
     def test_scroll_stall_does_not_retry(self):
         self.store.tab, self.store.first = 1, 2
         with patch.object(action.ui, "click_window") as click:
-            self.fail_with("shop_recharge_rejected")
+            details = self.fail_with("shop_recharge_rejected")
             click.assert_called_once()
+            self.assertEqual(
+                details["workflow"], {"step": "shop_scroll_row", "attempts": 1, "reason": "scroll_changed"}
+            )
         self.control.assert_not_called()
 
     def test_unknown_partition_never_operates(self):
@@ -276,6 +280,36 @@ class RechargeTests(unittest.TestCase):
         self.fail_with("shop_recharge_not_confirmed")
         self.control.assert_called_once()
 
+    def test_late_question_only_reobserves_original_shop(self):
+        self.store.tab = 1
+        old = {domain: self.store.read(domain) for domain in ("shop", "ui")}
+        read = self.store.read
+
+        def delayed(domain, *args):
+            if self.store.inputs == [2000] and domain in old:
+                return old.pop(domain)
+            return read(domain, *args)
+
+        with (
+            patch.object(self.store, "read", side_effect=delayed),
+            patch("beidou_pilot.ui_workflow.time.sleep"),
+        ):
+            self.assertTrue(self.charge()["completed"])
+        self.assertFalse(old, "旧帧之后应继续读取，直到目标确认窗出现")
+        self.assertEqual(self.store.inputs, [2000, 6])
+
+    def test_missing_question_times_out_without_replaying_row(self):
+        self.store.tab = 1
+        self.control.side_effect = lambda backend, window, control: self.store.inputs.append(control)
+        with (
+            patch("beidou_pilot.ui_workflow.time.sleep") as wait,
+            patch("beidou_pilot.ui_workflow.time.monotonic", side_effect=lambda: 13 if wait.called else 10),
+        ):
+            details = self.fail_with("shop_recharge_not_confirmed")
+        self.assertEqual(details["cause"], "confirmation_missing")
+        self.assertEqual(details["workflow"]["attempts"], 1)
+        self.assertEqual(self.store.inputs, [2000])
+
     def test_confirmation_timeout_does_not_repeat_click(self):
         self.store.tab = 1
 
@@ -286,8 +320,29 @@ class RechargeTests(unittest.TestCase):
             self.store.click_control(backend, window, control)
 
         self.control.side_effect = unchanged
-        with patch.object(action.time, "monotonic", side_effect=[10, 13]):
-            self.fail_with("shop_recharge_not_confirmed")
+        with (
+            patch("beidou_pilot.ui_workflow.time.sleep") as wait,
+            patch("beidou_pilot.ui_workflow.time.monotonic", side_effect=lambda: 13 if wait.called else 10),
+        ):
+            details = self.fail_with("shop_recharge_not_confirmed")
+        self.assertEqual(
+            details["workflow"], {"step": "shop_recharge_confirm", "attempts": 1, "reason": "effect_unknown"}
+        )
+        self.assertEqual(self.store.inputs, [2000, 6])
+
+    def test_lost_input_receipts_and_late_debit_only_reobserve(self):
+        self.store.tab = 1
+
+        def lost(backend, window, control):
+            self.store.click_control(backend, window, control)
+            if control == 6:
+                self.store.cash += self.store.quote["cost"]
+            raise ClientError("win32_input_not_confirmed", "未取得输入回执")
+
+        self.control.side_effect = lost
+        with patch("beidou_pilot.ui_workflow.time.sleep") as wait:
+            wait.side_effect = lambda _: setattr(self.store, "cash", 5049844)
+            self.assertEqual(self.charge()["mesos_after"], 5049844)
         self.assertEqual(self.store.inputs, [2000, 6])
 
     def test_wrong_shop_or_script_busy_does_not_act(self):

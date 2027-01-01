@@ -34,7 +34,7 @@ class AutoApTest(unittest.TestCase):
              patch.object(Path, "is_file", return_value=False), \
              patch("beidou_pilot.auto_ap.scene_context", return_value=initial_scene), \
              patch("beidou_pilot.auto_ap.compile_strategy", return_value="compiled") as compile_script, \
-             patch("beidou_pilot.ui.open_window") as open_window:
+             patch("beidou_pilot.window_ui.open_window") as open_window:
             bridge.return_value.snapshot.return_value = {"scripts": []}
             cli_bridge.return_value.directory = Path("/nonexistent/bridge")
             self.assertEqual(dispatch(backend, parser().parse_args(["auto-ap"]))["status"], "allocated")
@@ -59,7 +59,7 @@ class AutoApTest(unittest.TestCase):
                 backend.read.return_value = observation(ap)
                 with patch("beidou_pilot.auto_ap.BridgeClient") as bridge, \
                      patch("beidou_pilot.auto_ap.scene_context", return_value={"character_id": scene_id}), \
-                     patch("beidou_pilot.ui.open_window") as open_window:
+                     patch("beidou_pilot.window_ui.open_window") as open_window:
                     bridge.return_value.snapshot.return_value = {"scripts": scripts}
                     if expected is None:
                         self.assertEqual(auto_ap(backend)["status"], "unchanged")

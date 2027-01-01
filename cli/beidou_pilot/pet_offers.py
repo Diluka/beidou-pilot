@@ -1,7 +1,7 @@
 """单宠商城报价。调用者持有 control；这里只切换已校准的页签与翻页。"""
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import time
 
 from . import cashshop as shop
@@ -9,6 +9,7 @@ from .backend import Backend
 from .bridge import BridgeSnapshot, require_input_idle
 from .control_lease import require_maintenance, require_workflow_character
 from .errors import ClientError, JsonObject
+from .ui_workflow import Outcome, Workflow
 
 # 1280×720 原版商城：宠物、宠物装备两个链接相对 tabs 的横坐标。
 _TABS = (18, 65)
@@ -72,8 +73,9 @@ class _Browser:
         require_maintenance()
         self.backend = backend
         self.bridge = shop._bridge(backend)
-        self.source = self._snapshot()
         self.cid = backend.runtime.character_id
+        self.flow = Workflow({}, lambda: require_workflow_character(self.cid))
+        self.source = self._snapshot()
         if not self.cid or self.cid <= 0 or self.source["run_id"] != backend.runtime.run_id:
             raise ClientError("character_unavailable", "当前实例未绑定角色。")
         require_workflow_character(self.cid)
@@ -83,19 +85,28 @@ class _Browser:
 
     def _snapshot(self, source: BridgeSnapshot | None = None, page: JsonObject | None = None) -> BridgeSnapshot:
         # 切换场景时桥可能暂停采样。只等新的 1 秒内读数，绝不包住点击、按键或购买。
-        until = time.monotonic() + 3
         waited = False
-        while True:
+
+        def sample() -> BridgeSnapshot | None:
+            nonlocal waited
             try:
                 if source is not None:
                     require_input_idle(self.bridge, source["instance_id"], source["run_id"])
-                state = self.bridge.snapshot()
-                break
+                return self.bridge.snapshot()
             except ClientError as error:
-                if error.code != "stale_bridge_state" or time.monotonic() >= until:
+                if error.code != "stale_bridge_state":
                     raise
                 waited = True
-                time.sleep(0.05)
+                return None
+
+        state = self.flow.wait_for(
+            "pet_bridge_snapshot",
+            sample,
+            lambda s: s is not None,
+            wait=3,
+            failure=("stale_bridge_state", "未等到新鲜的客户端采样。"),
+        )
+        assert state is not None
         if waited and page is not None:
             # 不能沿用等待前的商品、按钮或确认窗；忽略每次采样都会变化的序号和时间。
             current = shop._observe_retry(self.backend)
@@ -149,42 +160,58 @@ class _Browser:
             raise ClientError("cashshop_changed", "商城场景、保管箱或余额已变化。")
         return state
 
-    def tab(self, state: JsonObject, sub: int | None) -> JsonObject:
+    def return_to_map(
+        self, failure: ClientError | None, *, before_exit: Callable[[JsonObject], None] | None = None
+    ) -> bool:
+        try:
+            if before_exit is None:
+                self.check()
+                shop.close_shop(self.backend)
+            elif shop.close_shop(self.backend, before_exit=before_exit)["already_closed"]:
+                raise ClientError("shop_changed", "商城已被其他操作关闭。")
+            self.check(field=True, returned=True)
+            return True
+        except ClientError as error:
+            if failure is None:
+                raise
+            # 保留最早阻断；未核实回图也不能把首购判为可重新尝试。
+            failure.details["cleanup_error"] = error.code
+            return False
+
+    def _before_tab(self, state: JsonObject) -> None:
         geometry = state.get("game_geometry")
         if not isinstance(geometry, dict) or (geometry.get("width"), geometry.get("height")) != (1280, 720):
             raise ClientError("cashshop_layout_unavailable", "未核实当前商城分辨率。")
         x, y = shop._origin(state, "tabs")
         if (x, y) != (512, 77):
             raise ClientError("cashshop_layout_unavailable", "商城分类绘制原点与校准不符。")
-        if sub is None:
-            shop._click(self.backend, x + shop.CATEGORY_TAB_OFFSETS[6], y + shop.CATEGORY_TAB_ROW_OFFSET)
-        else:
-            shop._click(self.backend, x + _TABS[sub], y + shop.SUBCATEGORY_ROW_OFFSET)
-        page = shop._wait(
-            self.backend,
-            lambda p: shop._category(p) == 6 and (sub is None or shop._subcategory(p) == sub),
-            timeout=3,
-        )
-        return self.verify(page)
 
     def pages(self, sub: int) -> Iterator[JsonObject]:
-        state = self.verify(shop._observe_retry(self.backend))
-        if shop._category(state) != 6:
-            state = self.tab(state, None)
-        if shop._subcategory(state) != sub:
-            state = self.tab(state, sub)
+        # 只点击已校准的目标页签，不使用普通商城的候选坐标扫描。
+        current = Outcome(self.verify(shop._observe_retry(self.backend)), 0)
+        for target, offset in ((None, shop.CATEGORY_TAB_OFFSETS[6]), (sub, _TABS[sub])):
+            tab = shop._tab_operation(
+                self.backend, category=6, subcategory=target, offset=offset, before_click=self._before_tab
+            )
+            current = self.flow.ensure(tab, initial=current, wait=3)
+            state = current.state
+            assert state is not None
+            if current.attempts:
+                self.verify(state)
         first = shop._page(state)
         for _ in range(shop.PAGE_MAX_STEPS):
             page = shop._page(state)
             if page is None or page < 0:
                 raise ClientError("cashshop_page_unavailable", "无法核实商城页码。")
             yield state
-            shop.win32_input.cashshop_key(self.backend, shop.VK_PAGE_DOWN)
-            state = self.verify(shop._wait(self.backend, lambda p: shop._page(p) not in (None, page), timeout=3))
-            current = shop._page(state)
-            if shop._category(state) != 6 or shop._subcategory(state) != sub or current not in (page + 1, 0):
+            advance = shop._page_operation(self.backend, page)
+            current = self.flow.ensure(advance, initial=current, wait=3)
+            assert current.state is not None
+            state = self.verify(current.state)
+            number = shop._page(state)
+            if shop._category(state) != 6 or shop._subcategory(state) != sub or number not in (page + 1, 0):
                 raise ClientError("cashshop_page_changed", "商城分类或翻页顺序不符。")
-            if current == first:
+            if number == first:
                 return
         raise ClientError("cashshop_page_unavailable", "未确认浏览完整分类。")
 
@@ -256,15 +283,20 @@ def scan(backend: Backend) -> JsonObject:
         opened = shop.open_shop(backend)
         if opened["already_open"]:
             raise ClientError("cashshop_already_open", "商城不是本次操作打开的。")
+        failure = None
         try:
-            result = _quote(browser)
+            return _quote(browser)
+        except ClientError as error:
+            failure = error
+            raise
         finally:
-            browser.check()
-            shop.close_shop(backend)
-            browser.check(field=True, returned=True)
-        return result
+            browser.return_to_map(failure)
     except ClientError as error:
-        return {"status": "unavailable", "reason": error.code}
+        result: JsonObject = {"status": "unavailable", "reason": error.code}
+        for key in ("workflow", "cleanup_error"):
+            if key in error.details:
+                result[key] = error.details[key]
+        return result
 
 
 def _locate(browser: _Browser, *, item_id: int, sn: int, price: int) -> JsonObject:

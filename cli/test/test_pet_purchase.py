@@ -174,7 +174,7 @@ class PetSet(unittest.TestCase):
 
     def withdraw(self, actions):
         self.assertEqual(self.phase, "dismissed")
-        self.assertEqual([a for a in actions if a["action"] != "wait"], [{"action": "double-click", "x": 599, "y": 544}])
+        self.assertEqual(actions, [{"action": "double-click", "x": 599, "y": 544}])
         i = len(self.withdrawals)
         code, sn, price = self.pages[self.sub][self.page]
         self.credit -= price
@@ -342,6 +342,62 @@ class PetSet(unittest.TestCase):
         self.fails()
         self.backend.desktop.assert_called_once()
         self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS])
+
+    def test_late_empty_locker_and_receipt_only_observed(self):
+        delayed = []
+
+        def withdraw(actions):
+            if not self.withdrawals:
+                delayed.append(self.observe(self.backend))
+                delayed.append(dict(delayed[0], locker=dict(delayed[0]["locker"], items=[])))
+            self.withdraw(actions)
+
+        self.backend.desktop.side_effect = withdraw
+        shop._observe.side_effect = lambda backend: delayed.pop(0) if delayed else self.observe(backend)
+        with patch.object(shop.time, "monotonic", side_effect=(i / 100 for i in range(100000))):
+            result = self.checkout()
+        self.assertEqual(result["status"], "delivered_set")
+        self.assertEqual(result["credit_after"], 0)
+        self.assertEqual(self.backend.desktop.call_count, 10)
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 10 + [EXIT])
+
+    def test_missing_receipt_reports_the_single_unconfirmed_input(self):
+        self.change = lambda phase, page: self.withdrawals and page["locker"].update(last_withdrawal=None)
+        with self.assertRaises(ClientError) as error:
+            self.checkout()
+        self.assertEqual(error.exception.code, "pet_purchase_unconfirmed")
+        self.assertEqual(
+            error.exception.details["workflow"], {"step": "pet_withdraw", "attempts": 1, "reason": "withdrawal_unknown"}
+        )
+        self.backend.desktop.assert_called_once()
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS])
+
+    def test_native_observation_lag_after_withdrawal_does_not_repeat_it(self):
+        lag = 2
+
+        def observe(backend):
+            nonlocal lag
+            if self.withdrawals and lag:
+                lag -= 1
+                raise ClientError("native_observation_not_ready", "未采样")
+            return self.observe(backend)
+
+        shop._observe.side_effect = observe
+        self.assertEqual(self.checkout()["status"], "delivered_set")
+        self.assertEqual(lag, 0)
+        self.assertEqual(self.backend.desktop.call_count, 10)
+
+    def test_unbound_shop_scene_never_selects_or_buys(self):
+        self.change = lambda phase, page: page.update(scene_generation=2)
+        with self.assertRaises(ClientError) as error:
+            self.checkout()
+        self.assertEqual(error.exception.code, "pet_purchase_unconfirmed")
+        self.assertEqual(
+            error.exception.details["workflow"], {"step": "pet_shop_scene", "attempts": 0, "reason": "shop_not_ready"}
+        )
+        self.bridge.cashshop_open.assert_called_once()
+        shop._click.assert_not_called()
+        self.backend.desktop.assert_not_called()
 
     def test_item_still_in_locker_not_replayed(self):
         self.change = lambda phase, page: self.withdrawals and page["locker"].update(items=[self.stored_pet])

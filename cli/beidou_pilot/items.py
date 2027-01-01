@@ -1,41 +1,13 @@
 """GUI 背包点击换装，并核对已装备负槽位。"""
 
-import time
-from typing import cast
+from typing import Literal, cast
 
+from . import ui, window_ui
 from .backend import Backend, ClientError, JsonObject
 from .catalog import Catalog
 from .engines.inventory import InventorySnapshot
-from .ui import click_window, open_window, read_ui
-
-
-# 以 CUIItem 原点为基准；已用普通开窗和现存截图校准。
-BAG_EQUIP_TAB = (19, 34)
-
-
-def _select_slot(backend: Backend, slot: int) -> None:
-    window = open_window(backend, "inventory")
-    click_window(backend, window, *BAG_EQUIP_TAB)
-    window = next(item for item in read_ui(backend)["windows"] if item["address"] == window["address"])
-    view = window["inventory"]
-    if view is None or view["selected_type"] != 1:
-        raise ClientError("inventory_tab_not_confirmed", "未确认背包切换到装备类型。")
-    if view["expanded"]:
-        raise ClientError("inventory_layout_unverified", "当前是展开背包，请先切回普通背包。")
-    while not view["first_slot"] <= slot < view["first_slot"] + 24:
-        direction = "up" if slot < view["first_slot"] else "down"
-        previous_first = view["first_slot"]
-        click_window(backend, window, 80, 90)
-        backend.read("desktop", "scroll", direction, "--ticks", "1")
-        window = next(item for item in read_ui(backend)["windows"] if item["address"] == window["address"])
-        view = window["inventory"]
-        if (view is None or view["selected_type"] != 1
-                or (direction == "down" and view["first_slot"] <= previous_first)
-                or (direction == "up" and view["first_slot"] >= previous_first)):
-            raise ClientError("inventory_scroll_not_confirmed", "背包滚动未确认，已停止物品操作。")
-    index = slot - view["first_slot"]
-    # 客户端自身的普通背包槽位命中矩形中心；不依赖桌面偏移。
-    click_window(backend, window, 24 + index % 4 * 36, 66 + index // 4 * 34, double=True)
+from .inventory_ui import InventoryWindow, open_inventory
+from .ui_workflow import Operation, Workflow
 
 
 def read_inventory(backend: Backend, inventory_type: int, *, equipped: bool = False) -> InventorySnapshot:
@@ -44,40 +16,79 @@ def read_inventory(backend: Backend, inventory_type: int, *, equipped: bool = Fa
         arguments.append("--equipped")
     snapshot = cast(InventorySnapshot, backend.read("inventory", *arguments))
     if snapshot["native_values_valid"] is not True or snapshot["unavailable"]:
-        raise ClientError("inventory_unavailable", "当前背包读数不可用。",
-                          {"unavailable": snapshot["unavailable"]})
+        raise ClientError("inventory_unavailable", "当前背包读数不可用。", {"unavailable": snapshot["unavailable"]})
     return snapshot
+
+
+def prepare_slot(flow: Workflow, backend: Backend, tab: Literal[1, 2], slot: int) -> InventoryWindow:
+    """换装和绑定共用的定位流程，到目标格可见为止。"""
+    opening = open_inventory(backend)
+    if opening.observe() is None:
+        flow.ensure(window_ui.focus_game(backend), wait=0.3)
+    bag = flow.ensure(opening, attempts=2, wait=0.5).state
+    assert bag is not None
+    flow.ensure(bag.activate(), attempts=2, wait=0.2)
+    page = flow.ensure(bag.select_tab(tab), attempts=2, wait=0.3)
+    reveal = bag.reveal_slot(slot)
+    if not reveal.reached(page.state):
+        flow.once("inventory_scroll", bag.point_to_grid)
+        flow.ensure(reveal, attempts=2, wait=0.2)
+    return bag
+
+
+def _worn_slot(snapshot: InventorySnapshot, item_id: int) -> int | None:
+    return next((item["slot"] for item in snapshot["equipped"] if item["item_id"] == item_id), None)
+
+
+def _equip_item(bag: InventoryWindow, item_id: int, slot: int, reference: str) -> Operation[InventorySnapshot]:
+    def double_click(state: InventorySnapshot) -> None:
+        source = next((item for item in state["items"] if item["slot"] == slot), None)
+        if not source or source["item_id"] != item_id or source.get("equipment", {}).get("object_ref") != reference:
+            raise ClientError("inventory_changed", "装备来源已变化，未执行换装。")
+        bag.double_click(1, slot)
+
+    return Operation(
+        "equip_item",
+        lambda: read_inventory(bag.backend, 1, equipped=True),
+        lambda state: _worn_slot(state, item_id) is not None,
+        double_click,
+        ("equip_not_confirmed", "双击后未在已装备负槽位确认该物品。"),
+    )
 
 
 def equip(backend: Backend, item_id: int) -> JsonObject:
     before = read_inventory(backend, 1, equipped=True)
-    wearing = next((item for item in before["equipped"] if item["item_id"] == item_id), None)
-    if wearing:
-        return {"item_id": item_id, "equipped": True, "changed": False, "slot": wearing["slot"]}
+    wearing = _worn_slot(before, item_id)
+    if wearing is not None:
+        return {"item_id": item_id, "equipped": True, "changed": False, "slot": wearing}
     item = next((item for item in before["items"] if item["item_id"] == item_id), None)
     if item is None:
         raise ClientError("item_missing", "装备背包中没有该物品。", {"item_id": item_id})
     slot = item["slot"]
     properties = item.get("equipment")
-    if properties is None or not properties.get("object_ref"):
+    if properties is None or not (reference := properties.get("object_ref")):
         raise ClientError("equipment_metadata_unavailable", "当前装备对象引用不可用，未执行换装。")
     if properties.get("ordinary") is not True:
         raise ClientError("unsupported_capability", "当前只支持已核实的普通装备。")
-    slots = properties.get("body_slots")
-    if not slots:
+    if not properties.get("body_slots"):
         raise ClientError("equipment_slot_requirement", "本端未提供当前角色可确认的兼容身上槽位。")
-    # 客户端自身的双击命中矩形完成换装；不在 Python 侧猜目的槽位。
-    _select_slot(backend, slot)
-    deadline = time.monotonic() + 1.2
-    after = read_inventory(backend, 1, equipped=True)
-    wearing = next((entry for entry in after["equipped"] if entry["item_id"] == item_id), None)
-    while wearing is None and time.monotonic() < deadline:
-        time.sleep(0.1)
-        after = read_inventory(backend, 1, equipped=True)
-        wearing = next((entry for entry in after["equipped"] if entry["item_id"] == item_id), None)
-    if wearing is None:
-        raise ClientError("equip_not_confirmed", "双击后未在已装备负槽位确认该物品。",
-                          {"item_id": item_id, "bag_slot": slot,
-                           "requirements": Catalog(backend.root).equipment_requirements(item_id)})
-    return {"item_id": item_id, "equipped": True, "changed": True,
-            "bag_slot": slot, "slot": wearing["slot"]}
+
+    flow = Workflow({}, lambda: window_ui.check_dialog(ui.read_ui(backend)))
+    bag = prepare_slot(flow, backend, 1, slot)
+    try:
+        outcome = flow.ensure(_equip_item(bag, item_id, slot, reference), wait=1.2)
+    except ClientError as error:
+        if error.code == "equip_not_confirmed":
+            error.details.update(
+                item_id=item_id, bag_slot=slot, requirements=Catalog(backend.root).equipment_requirements(item_id)
+            )
+        raise
+    result: JsonObject = {
+        "item_id": item_id,
+        "equipped": True,
+        "changed": bool(outcome.attempts),
+        "slot": _worn_slot(outcome.state, item_id),
+    }
+    if outcome.attempts:
+        result["bag_slot"] = slot
+    return result

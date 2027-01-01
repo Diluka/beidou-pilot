@@ -1,17 +1,21 @@
 """单宠登录核对。召唤是开关操作，只有识别到收起状态才可双击。"""
 
+from dataclasses import dataclass
 import hashlib
 import os
 import subprocess
+import sys
 import time
 
-from . import dialogs, ui
+from . import dialogs, ui, window_ui
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeClient, require_input_idle
 from .control_lease import TOKEN_ENV, require_maintenance, require_workflow_character
 from .engines.dialog import DialogRect
 from .engines.ui import UIWindow
+from .inventory_ui import InventoryWindow, double_click_slot, open_inventory
 from .items import read_inventory
+from .ui_workflow import Operation, Outcome, Workflow
 
 
 _EQUIP, _PANEL, _BAG = "0xb389e8", "0xb38a70", "0xb39108"
@@ -21,6 +25,15 @@ _STATES = {
     "d935b7674da5b48e227df69304fdd9b615c4e5b78ef5470731f36ccd747491b0": True,
     "98d5b63ccaab5f7a6af60d3da4a79414e4ce3ece3a8f7916e600c1dc24f78e9f": False,
 }
+
+
+@dataclass(frozen=True)
+class _CashView:
+    window: UIWindow
+    rect: DialogRect
+    first: int
+    tab: int
+    focused: bool
 
 
 def _indicator(panel: UIWindow) -> bool | None:
@@ -77,6 +90,7 @@ def check_login_guide(backend: Backend) -> None:
         ):
             raise ClientError("pet_scene_changed", "登录核对期间场景已变化。")
 
+    flow = Workflow({}, check)
     check()
     # 1 级角色每次登录都可能停在同一张基础操作提示页，不能把它当作普通弹窗一律确认。
     # 开始自动交接时原生可能刚入图，提示页和按钮稍后才登记。等待稳定页面，不重放关闭。
@@ -127,12 +141,16 @@ def check_login_guide(backend: Backend) -> None:
         # 已能读到按钮不表示登录过渡已经放开输入。与脚本中心同样先等过 NPC 冷却，
         # 再由 act 两次核对同一张页面和已定位的结束按钮，绝不重复点击。
         time.sleep(0.6)
-        dialogs.act(backend, "end", before_dispatch=verify_guide)
-        until = time.monotonic() + 1.5
-        while backend.read("dialog").get("registered_talk_count") != 0:
-            if time.monotonic() >= until:
-                raise ClientError("pet_guide_not_closed", "未确认登录提示已关闭，不继续召唤。")
-            time.sleep(0.1)
+        flow.ensure(
+            Operation(
+                "pet_login_guide_close",
+                lambda: backend.read("dialog"),
+                lambda page: page.get("registered_talk_count") == 0,
+                lambda _: dialogs.act(backend, "end", before_dispatch=verify_guide),
+                ("pet_guide_not_closed", "未确认登录提示已关闭，不继续召唤。"),
+            ),
+            wait=1.5,
+        )
 
 
 def inspect_pet(
@@ -174,20 +192,21 @@ def inspect_pet(
         ):
             raise ClientError("pet_target_changed", "无法确认现金栏中的唯一原宠物。")
 
-    def toggle(key: str, expected: int) -> None:
-        check()
+    def equip_key(current: UIWindow | None) -> None:
+        if current and current.get("instance_ref") != equip["instance_ref"]:
+            raise ClientError("pet_window_changed", "装备窗已被替换，不关闭。")
         bindings = backend.read("hotkeys")["bindings"]
-        if [(b["type"], b["id"]) for b in bindings if b["key"] == key] != [(4, expected)]:
+        if [(b["type"], b["id"]) for b in bindings if b["key"] == "e"] != [(4, 0)]:
             raise ClientError("pet_key_changed", "原版装备或背包键位已改变，未按键。")
-        ui.focus_game(backend)
-        backend.desktop([{"action": "hold", "keys": [key], "seconds": 0.08}, {"action": "wait", "seconds": 0.25}])
+        backend.desktop([{"action": "hold", "keys": ["e"], "seconds": 0.08}])
 
     original_instance = str(instance) if instance is not None else None
 
-    def read_active() -> bool | None:
+    def read_active(report: JsonObject | None = None) -> bool | None:
         nonlocal original_instance
         # 先用本次完整登录和后续出战快照。旧版桥没有该字段时才使用已校准的空装饰格。
-        report = backend.read("character")
+        if report is None:
+            report = backend.read("character")
         if "pet_care" in report:
             facts = report["pet_care"]
             if (
@@ -237,63 +256,129 @@ def inspect_pet(
             return None
         return value
 
-    def cash_slot(bag: UIWindow) -> tuple[DialogRect, int]:
-        # 激活标题时背包会吸附移位，切页后焦点也可能回到场景。只调整本次背包，不重开或试点物品。
-        activated = ui.open_window(backend, "inventory")
-        if activated.get("instance_ref") != bag["instance_ref"]:
-            raise ClientError("pet_window_changed", "背包窗口已变化。")
-        refocused = False
-        selected = False
-        previous_first = None
-        verified = None
+    flow = Workflow({}, check)
+
+    def focus_game() -> None:
+        try:
+            flow.ensure(window_ui.focus_game(backend))
+        except ClientError as error:
+            if error.code not in ("dialog_open", "shop_open", "scene_unavailable", "ui_blocked", "ui_unavailable"):
+                raise
+            raise ClientError(
+                "pet_focus_blocked", "无法安全操作宠物窗口，未尝试召唤。", {**error.details, "reason": error.code}
+            ) from error
+
+    def cash_view() -> _CashView:
+        check()
+        screen = ui.read_ui(backend)
+        win = screen["windows"][-1] if screen["windows"] else None
+        if not win or win.get("instance_ref") != bag.ref or win["address"] != opened["address"]:
+            raise ClientError("pet_slot_unavailable", "原背包不在最前，未双击。", {"cause": "bag_obscured"})
+        view, rect, focus = win["inventory"], win["root_rect"], screen["dialog"]["focused_window"]
+        if not rect or not view or view["expanded"] or not 1 <= view["first_slot"] <= 96:
+            raise ClientError("pet_slot_unavailable", "无法确认普通背包布局，未双击。", {"cause": "bag_layout"})
+        focused = bool(focus and focus["address"] == win["address"])
+        handler = screen["dialog"].get("keyboard_handler")
+        if not focused and not (
+            focus and focus["vtables"][0] == "0xb3f13c" and handler and handler["type_name"] == "CWndMan::IUIMsgHandler"
+        ):
+            raise ClientError("pet_slot_unavailable", "原背包失去焦点，未双击。", {"cause": "focus_changed"})
+        return _CashView(win, rect.copy(), view["first_slot"], view["selected_type"], focused)
+
+    def select_cash(view: _CashView) -> None:
+        if not view.focused:
+            raise ClientError("pet_slot_unavailable", "原背包失去焦点，未切页。", {"cause": "focus_changed"})
+        ui.click_window(backend, view.window, 155, 34)
+
+    def scroll(view: _CashView) -> None:
+        if not view.focused or view.tab != 5:
+            raise ClientError("pet_slot_unavailable", "现金页失去焦点，未滚动。", {"cause": "cash_tab"})
+        backend.read("desktop", "scroll", "up" if slot < view.first else "down", "--ticks", "1")
+
+    def visible(view: _CashView) -> bool:
+        return 0 <= slot - view.first < 24
+
+    def activate_bag() -> None:
+        try:
+            flow.ensure(bag.activate(), wait=0.2)
+        except ClientError as error:
+            if error.code != "inventory_focus_changed":
+                raise
+            raise ClientError(
+                "pet_slot_unavailable", "原背包失去焦点，未双击。", {**error.details, "cause": "focus_changed"}
+            ) from error
+
+    def cash_slot() -> tuple[_CashView, bool | None]:
+        # 切页、滚动都可能把焦点交回场景。整次定位只允许额外激活一次，不重开背包。
+        activate_bag()
+        tab = Operation(
+            "pet_cash_tab",
+            cash_view,
+            lambda view: view.tab == 5,
+            select_cash,
+            ("pet_slot_unavailable", "未确认切到现金页，未双击。"),
+        )
+        try:
+            current = flow.ensure(tab, wait=0.1).state
+        except ClientError as error:
+            if error.code == "pet_slot_unavailable":
+                error.details.setdefault("cause", "cash_tab")
+            raise
+        refocused = pointed = False
         while True:
-            check()
-            screen = ui.read_ui(backend)
-            win = screen["windows"][-1] if screen["windows"] else None
-            if not win or win.get("instance_ref") != bag["instance_ref"] or win["address"] != bag["address"]:
-                raise ClientError("pet_slot_unavailable", "原背包不在最前，未双击。", {"cause": "bag_obscured"})
-            view, rect, focus = win["inventory"], win["root_rect"], screen["dialog"]["focused_window"]
-            if not rect or not view or view["expanded"] or not 1 <= view["first_slot"] <= 96:
-                raise ClientError("pet_slot_unavailable", "无法确认普通背包布局，未双击。", {"cause": "bag_layout"})
-            if not focus or focus["address"] != win["address"]:
-                handler = screen["dialog"].get("keyboard_handler")
-                if (
-                    not refocused
-                    and focus
-                    and focus["vtables"][0] == "0xb3f13c"
-                    and handler
-                    and handler["type_name"] == "CWndMan::IUIMsgHandler"
-                ):
-                    refocused = True
-                    ui.click_window(backend, win, 20, 12)
-                    verified = None
-                    continue
-                raise ClientError("pet_slot_unavailable", "原背包失去焦点，未双击。", {"cause": "focus_changed"})
-            first = view["first_slot"]
-            if verified is not None:
-                if view["selected_type"] != 5 or verified != (rect, first):
-                    raise ClientError("pet_slot_unavailable", "双击前现金页或位置已变化，未双击。", {"cause": "slot_changed"})
-                return rect, slot - first
-            if view["selected_type"] != 5:
-                if selected or previous_first is not None:
-                    raise ClientError("pet_slot_unavailable", "未确认切到现金页，未双击。", {"cause": "cash_tab"})
-                selected = True
-                ui.click_window(backend, win, 155, 34)
-                time.sleep(0.1)
+            if not current.focused:
+                if refocused:
+                    raise ClientError("pet_slot_unavailable", "原背包失去焦点，未双击。", {"cause": "focus_changed"})
+                activate_bag()
+                refocused = True
+                current = cash_view()
                 continue
-            if 0 <= slot - first < 24:
+            if current.tab != 5:
+                raise ClientError("pet_slot_unavailable", "现金页已变化，未双击。", {"cause": "cash_tab"})
+            if visible(current):
                 verify_slot()
-                if read_active() is not False:
-                    raise ClientError("pet_state_changed", "无法再次确认收起状态，不切换出战。")
-                verified = rect, first
-                continue
-            if previous_first is not None and not (slot < first < previous_first or previous_first < first < slot):
-                raise ClientError("pet_slot_unavailable", "未确认现金页滚向原槽，未双击。", {"cause": "scroll_unconfirmed"})
-            # 原版背包在关闭后仍记住同一现金页的滚动位置。把光标放在栏间空隙，不点物品。
-            if previous_first is None:
-                ui.click_window(backend, win, 150, 90)
-            previous_first = first
-            backend.read("desktop", "scroll", "up" if slot < first else "down", "--ticks", "1")
+                active = read_active()
+                confirmed = cash_view()
+                if not confirmed.focused:
+                    current = confirmed
+                    continue
+                if confirmed.tab != 5 or (confirmed.rect, confirmed.first) != (current.rect, current.first):
+                    raise ClientError(
+                        "pet_slot_unavailable", "双击前现金页或位置已变化，未双击。", {"cause": "slot_changed"}
+                    )
+                return confirmed, active
+            if not pointed:
+                check()
+                bag.point_to_grid()
+                pointed = True
+            # 现金页会记住滚动位置。每次只滚一行，确认接近目标后才决定是否继续。
+            first = current.first
+            step = Operation(
+                "pet_cash_scroll",
+                cash_view,
+                lambda v: visible(v) or slot < v.first < first or first < v.first < slot,
+                scroll,
+                ("pet_slot_unavailable", "未确认现金页滚向原槽，未双击。"),
+            )
+            try:
+                current = flow.ensure(step, wait=0.2).state
+            except ClientError as error:
+                if error.code == "pet_slot_unavailable":
+                    error.details.setdefault("cause", "scroll_unconfirmed")
+                raise
+
+    def summon_once(active: bool | None) -> None:
+        if active is not False:
+            raise ClientError("pet_state_changed", "无法再次确认收起状态，不切换出战。")
+        double_click_slot(backend, target.rect, slot - target.first)
+
+    def expand_panel(_: UIWindow | None) -> None:
+        parent = _window(backend, _EQUIP)
+        if not parent or parent.get("instance_ref") != equip["instance_ref"]:
+            raise ClientError("pet_window_changed", "宠物装备窗已变化。")
+        if not any(b["enabled"] and b["control_id"] == 3002 for b in parent["buttons"]):
+            raise ClientError("pet_window_missing", "未识别宠物装备按钮。")
+        ui.click_control(backend, parent, 3002)
 
     # 只读预检尚未提交任何动作。已有装备窗或背包（包括展开布局）一律不接管。
     try:
@@ -309,67 +394,115 @@ def inspect_pet(
         if summon:
             raise ClientError("pet_window_blocked", "登录核验不能同时召唤。")
         check_login_guide(backend)
-    equip = bag = None
+    equip = None
+    bag: InventoryWindow | None = None
     changed = False
     try:
-        try:
-            toggle("e", 0)
-        except ClientError as error:
-            if error.code not in ("dialog_open", "shop_open", "scene_unavailable", "ui_blocked", "ui_unavailable"):
-                raise
-            raise ClientError(
-                "pet_focus_blocked", "无法安全打开宠物装备窗，未尝试召唤。", {"reason": error.code}
-            ) from error
-        equip = _window(backend, _EQUIP)
-        if not equip:
-            raise ClientError("pet_window_missing", "未能打开角色装备窗。")
-        if not _window(backend, _PANEL):
-            if not any(b["enabled"] and b["control_id"] == 3002 for b in equip["buttons"]):
-                raise ClientError("pet_window_missing", "未识别宠物装备按钮。")
-            check()
-            ui.click_control(backend, equip, 3002)
-            time.sleep(0.25)
-        # 首次展开时原生窗口已登记，布局仍可能移动；只重读，不再点展开按钮。
-        until = time.monotonic() + 1.5
-        active = read_active()
-        while active is None and time.monotonic() < until:
-            time.sleep(0.1)
-            active = read_active()
-        if active is False and summon:
-            toggle("i", 1)
-            bag = _window(backend, _BAG)
-            if not bag:
-                raise ClientError("pet_window_missing", "未能打开背包。")
-            rect, index = cash_slot(bag)
-            check()
-            changed = True
-            backend.desktop(
-                [
-                    {
-                        "action": "double-click",
-                        "x": rect["left"] + 24 + index % 4 * 36,
-                        "y": rect["top"] + 66 + index // 4 * 34,
-                    }
-                ]
+        # 原生快照可核验时无需开装备窗。只有旧桥缺字段且未绑定实例才需要读空装饰格。
+        report = backend.read("character")
+        active = read_active(report) if "pet_care" in report else None
+        if original_instance is None and "pet_care" not in report:
+            focus_game()
+            opening = flow.ensure(
+                Operation(
+                    "pet_equipment_open",
+                    lambda: _window(backend, _EQUIP),
+                    bool,
+                    equip_key,
+                    ("pet_window_missing", "未能打开角色装备窗。"),
+                ),
+                wait=0.25,
             )
-            until = time.monotonic() + 3
-            while time.monotonic() < until:
-                time.sleep(0.1)
-                if read_active() is True:
-                    active = True
-                    break
-            else:
-                active = None
+            if not opening.attempts:
+                raise ClientError("pet_window_blocked", "已有装备窗，未接管外部窗口。")
+            equip = opening.state
+            assert equip is not None
+            flow.ensure(
+                Operation(
+                    "pet_panel_open",
+                    lambda: _window(backend, _PANEL),
+                    bool,
+                    expand_panel,
+                    ("pet_window_missing", "未能打开宠物装备窗。"),
+                ),
+                wait=0.25,
+            )
+        # 原生窗口登记后布局仍可能移动，状态不明只重读，不再点击展开按钮。
+        if active is None:
+            try:
+                active = flow.wait_for(
+                    "pet_state",
+                    read_active,
+                    lambda value: value is not None,
+                    wait=1.5,
+                    interval=0.1,
+                    failure=("pet_state_unknown", "未能核实宠物出战状态。"),
+                )
+            except ClientError as error:
+                if error.code != "pet_state_unknown":
+                    raise
+        if active is False and summon:
+            focus_game()
+            try:
+                inventory = flow.ensure(open_inventory(backend), wait=0.25)
+            except ClientError as error:
+                if error.code == "inventory_key_changed":
+                    raise ClientError("pet_key_changed", error.message, error.details) from error
+                if error.code == "inventory_toggle_unconfirmed":
+                    raise ClientError("pet_window_missing", "未能打开背包。", error.details) from error
+                raise
+            if not inventory.attempts:
+                raise ClientError("pet_window_blocked", "已有背包，未接管外部窗口。")
+            opened = _window(backend, _BAG)
+            if not opened or not inventory.state or opened["instance_ref"] != inventory.state.ref:
+                raise ClientError("pet_window_changed", "背包窗口已变化。")
+            bag = inventory.state
+            target, active = cash_slot()
+            try:
+                outcome = flow.ensure(
+                    Operation(
+                        "pet_summon",
+                        read_active,
+                        lambda value: value is True,
+                        summon_once,
+                        ("pet_summon_unconfirmed", "未确认原宠物出战，不重放。"),
+                    ),
+                    initial=Outcome(active, 0),
+                    wait=3,
+                )
+                active, changed = outcome.state, bool(outcome.attempts)
+            except ClientError as error:
+                if error.code != "pet_summon_unconfirmed":
+                    raise
+                active, changed = None, True
         verify_slot()
     finally:
-        for original, marker, key, binding in ((bag, _BAG, "i", 1), (equip, _EQUIP, "e", 0)):
-            if original:
+        primary = sys.exception()
+        try:
+            for original, marker in ((bag.ref if bag else None, _BAG), (equip and equip["instance_ref"], _EQUIP)):
+                if not original:
+                    continue
                 current = _window(backend, marker)
-                if not current or current.get("instance_ref") != original["instance_ref"]:
+                if not current or current.get("instance_ref") != original:
                     raise ClientError("pet_window_changed", "宠物操作窗口已被替换，不继续操作。")
-                toggle(key, binding)
-                if _window(backend, marker):
-                    raise ClientError("pet_close_unconfirmed", "未确认原窗口关闭，不重新操作。")
+                flow.ensure(window_ui.focus_game(backend))
+                if marker == _BAG:
+                    flow.ensure(bag.close(), wait=0.25)
+                else:
+                    flow.ensure(
+                        Operation(
+                            "pet_equipment_close",
+                            lambda: _window(backend, _EQUIP),
+                            lambda win: not win,
+                            equip_key,
+                            ("pet_close_unconfirmed", "未确认原窗口关闭，不重新操作。"),
+                        ),
+                        wait=0.25,
+                    )
+        except ClientError as error:
+            if not isinstance(primary, ClientError):
+                raise
+            primary.details["cleanup_error"] = error.code
     check()
     return {
         "status": "active" if active else "stored" if active is False else "unconfirmed",
@@ -377,4 +510,5 @@ def inspect_pet(
         "slot": slot,
         "character_id": actor["id"],
         "changed": changed,
+        **flow.result,
     }

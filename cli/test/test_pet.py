@@ -40,6 +40,8 @@ class PetTest(unittest.TestCase):
         self.backend.desktop.side_effect = self.input
         self.bag = {
             "instance_ref": "inventory",
+            "width": 175,
+            "height": 289,
             "address": "a",
             "vtables": [pet._BAG],
             "inventory": {"selected_type": 5, "expanded": False, "first_slot": 1},
@@ -48,8 +50,10 @@ class PetTest(unittest.TestCase):
         self.windows = {}
         self.clicks = 0
         self.enterContext(patch.object(pet, "_window", side_effect=lambda b, marker: self.windows.get(marker)))
-        self.ui = self.enterContext(patch.object(pet, "ui"))
-        self.ui.open_window.return_value = self.bag
+        self.ui = pet.ui
+        self.enterContext(patch.object(self.ui, "game_focused", return_value=True))
+        self.enterContext(patch.object(self.ui, "click_window"))
+        self.enterContext(patch.object(self.ui, "read_ui"))
         self.ui.read_ui.side_effect = lambda _: {
             "windows": [self.bag] if pet._BAG in self.windows else [],
             "dialog": {"focused_window": {"address": "a"}},
@@ -94,8 +98,83 @@ class PetTest(unittest.TestCase):
             self.assertEqual(self.clicks, 0)
 
     def test_unknown_after_summon_is_not_replayed(self):
-        self.assertEqual(pet.inspect_pet(self.backend, 5000003, 1, summon=True)["status"], "unconfirmed")
+        result = pet.inspect_pet(self.backend, 5000003, 1, summon=True)
+        self.assertEqual(result["status"], "unconfirmed")
+        self.assertEqual(result["workflow"], {"step": "pet_summon", "attempts": 1, "reason": "pet_summon_unconfirmed"})
         self.assertEqual(self.clicks, 1)
+
+    def native(self, active):
+        self.backend.read.return_value.update(
+            instance_id="i",
+            scene_generation=2,
+            pet_care={
+                "character_id": 6,
+                "inventory_complete": True,
+                "active_count": int(active),
+                "pets": [dict(self.pets[0], instance="7", active=active)],
+            },
+        )
+
+    def test_native_check_and_active_summon_need_no_window(self):
+        for active, summon in ((False, False), (True, True)):
+            self.native(active)
+            result = pet.inspect_pet(self.backend, 5000003, 1, summon=summon)
+            self.assertEqual(result["status"], "active" if active else "stored")
+            self.assertFalse(result["changed"])
+        self.backend.desktop.assert_not_called()
+        self.ui.click_window.assert_not_called()
+        self.indicator.assert_not_called()
+
+    def test_native_incomplete_never_falls_back_to_visual_or_toggles(self):
+        self.native(False)
+        self.backend.read.return_value["pet_care"]["inventory_complete"] = False
+        result = pet.inspect_pet(self.backend, 5000003, 1, summon=True)
+        self.assertEqual(result["status"], "unconfirmed")
+        self.assertEqual(result["workflow"]["attempts"], 0)
+        self.backend.desktop.assert_not_called()
+        self.indicator.assert_not_called()
+
+    def test_native_summon_only_opens_bag_and_waits_on_missing_ack(self):
+        self.native(False)
+
+        def input(actions):
+            self.input(actions)
+            if actions[0]["action"] == "double-click":
+                raise ClientError("win32_input_not_confirmed", "unknown")
+
+        self.backend.desktop.side_effect = input
+        pet.time.sleep.side_effect = lambda _: self.clicks and self.native(True)
+        result = pet.inspect_pet(self.backend, 5000003, 1, summon=True, instance=7)
+        self.assertEqual((result["status"], result["changed"], self.clicks), ("active", True, 1))
+        self.assertEqual(self.backend.desktop.call_count, 3)
+        self.ui.click_window.assert_not_called()
+        self.indicator.assert_not_called()
+
+    def test_original_instance_is_bound_before_opening_bag(self):
+        self.native(False)
+
+        def replace(actions):
+            self.input(actions)
+            self.backend.read.return_value["pet_care"]["pets"][0]["instance"] = "8"
+
+        self.backend.desktop.side_effect = replace
+        with self.assertRaises(ClientError) as raised:
+            pet.inspect_pet(self.backend, 5000003, 1, summon=True)
+        self.assertEqual(raised.exception.code, "pet_state_changed")
+        self.assertEqual(self.clicks, 0)
+        self.assertFalse(self.windows)
+
+    def test_already_active_at_last_check_skips_double_click(self):
+        self.native(False)
+
+        def activate(actions):
+            self.input(actions)
+            self.native(True)
+
+        self.backend.desktop.side_effect = activate
+        result = pet.inspect_pet(self.backend, 5000003, 1, summon=True)
+        self.assertEqual((result["status"], result["changed"], self.clicks), ("active", False, 0))
+        self.assertFalse(self.windows)
 
     def test_scroll_back_to_original_cash_slot_and_verify_before_one_click(self):
         self.bag["inventory"]["first_slot"] = 5
@@ -118,6 +197,7 @@ class PetTest(unittest.TestCase):
         with self.assertRaises(ClientError) as raised:
             pet.inspect_pet(self.backend, 5000003, 1, summon=True)
         self.assertEqual(raised.exception.details["cause"], "scroll_unconfirmed")
+        self.assertEqual(raised.exception.details["workflow"]["step"], "pet_cash_scroll")
         self.bag["inventory"]["first_slot"] = 1
         self.ui.read_ui.side_effect = lambda _: {
             "windows": list(self.windows.values())[-1:] if pet._BAG in self.windows else [],
@@ -216,10 +296,22 @@ class PetTest(unittest.TestCase):
             before_dispatch({**guide, "buttons": [{**settled, "uncalibrated_vector_x": 2874}]})
 
         act.side_effect = close
-        self.backend.read.side_effect = [{"dialog_open": False}, guide, {"registered_talk_count": 0}, keys, {}, keys]
+        self.backend.read.side_effect = [
+            {"dialog_open": False},
+            guide,
+            guide,
+            {"registered_talk_count": 0},
+            {},
+            keys,
+            {},
+            keys,
+        ]
         self.assertEqual(pet.inspect_pet(self.backend, 5000003, 1, summon=False, login=True)["status"], "stored")
+        self.backend.read.side_effect = [guide, {"registered_talk_count": 0}]
+        pet.check_login_guide(self.backend)
+        act.assert_called_once()
         guide["lines"] = ["另一个对话"]
-        self.backend.read.side_effect = [guide]
+        self.backend.read.side_effect = [guide, guide]
         with self.assertRaises(ClientError) as raised:
             pet.inspect_pet(self.backend, 5000003, 1, summon=False, login=True)
         self.assertEqual(raised.exception.code, "pet_window_blocked")

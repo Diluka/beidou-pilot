@@ -220,9 +220,6 @@ def parser() -> Parser:
     )
     q = command("talk", "按当前NPC名称、模板ID或引用打开对话")
     q.add_argument("target")
-    q = command("taxi", "执行或读取已验证的固定出租车一次性事务")
-    q.add_argument("action", choices=["fixed", "status"])
-    q.add_argument("policy", nargs="?")
     q = command("click", "激活当前控件引用；GUI另可点击根桌面坐标")
     q.add_argument("target", help="当前控件引用；GUI也接受既有引用或x坐标")
     q.add_argument("y", nargs="?", type=int, help="仅GUI坐标点击")
@@ -412,7 +409,6 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         "skill-up-reconcile",
         "click",
         "talk",
-        "taxi",
         "dialog",
         "ui",
         "equip",
@@ -429,8 +425,6 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         and args.dry_run
         or cmd == "ui"
         and args.action == "input-status"
-        or cmd == "taxi"
-        and args.action == "status"
     ):
         from .bridge import BridgeClient
 
@@ -702,16 +696,6 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         return inspect(backend, kind, args.id)
     if cmd == "talk":
         return dialogs.talk(backend, args.target)
-    if cmd == "taxi":
-        from . import taxi
-
-        if args.action == "status":
-            if args.policy is not None:
-                raise ClientError("usage", "taxi status 不接收策略参数。")
-            return taxi.status(backend)
-        if args.policy is None:
-            raise ClientError("usage", "taxi fixed 需要策略ID。")
-        return taxi.fixed(backend, args.policy)
     if cmd == "dialog":
         if args.action == "dismiss-notice":
             if args.selector is not None or args.accept or args.seconds is not None:
@@ -1131,7 +1115,6 @@ def main(argv: list[str] | None = None) -> int:
             or (args.command == "script" and args.action in {"status", "describe"})
             or (args.command == "notifications" and args.action == "read")
             or (args.command == "dialog" and args.action == "read")
-            or (args.command == "taxi" and args.action == "status")
             or (args.command == "ui" and args.action in {"read", "input-status"})
             or (args.command == "shop" and args.action == "read")
             or (args.command == "cashshop" and (args.action == "read" or args.dry_run))

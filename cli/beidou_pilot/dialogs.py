@@ -11,6 +11,7 @@ from .backend import Backend, ClientError, JsonObject
 from .snapshot import BUTTONS, collect
 from .bridge import BridgeClient, require_input_idle
 from .control_lease import CHARACTER_ENV, TOKEN_ENV, require_maintenance
+from .ui_workflow import Operation, Workflow
 
 
 TASK_DIALOG_PROXY = 9010000
@@ -62,7 +63,17 @@ def act(
     selector: str | None = None,
     before_dispatch: Callable[[JsonObject], None] | None = None,
 ) -> JsonObject:
-    raw = backend.read("dialog")
+    target = _dispatch(backend, backend.read("dialog"), action, selector, before_dispatch)
+    return {"action": action, "target": target, "dialog": backend.read("dialog"), "state": backend.read("observe")}
+
+
+def _dispatch(
+    backend: Backend,
+    raw: JsonObject,
+    action: str,
+    selector: str | None = None,
+    before_dispatch: Callable[[JsonObject], None] | None = None,
+) -> JsonObject:
     if raw["dialog_open"] is not True:
         raise ClientError("no_dialog", "当前没有已识别的NPC对话。")
     if before_dispatch is not None:
@@ -96,7 +107,23 @@ def act(
         cast(JsonObject | None, target["root_rect"]),
         before_dispatch=(None if before_dispatch is None else lambda: before_dispatch(backend.read("dialog"))),
     )
-    return {"action": action, "target": target, "dialog": backend.read("dialog"), "state": backend.read("observe")}
+    return target
+
+
+def _confirmed_closed(page: JsonObject) -> bool:
+    # 无 CUITalk 和采样中窗口引用变化都可能返回 null，需三个来源与登记数共同确认。
+    return (
+        "dialog_open" in page
+        and (page["dialog_open"] is False or page["dialog_open"] is None)
+        and page.get("script_dialog_open") is False
+        and page.get("focused_talk_dialog_open") is False
+        and page.get("registered_talk_dialog_open") is False
+        and type(page.get("registered_talk_count")) is int
+        and page["registered_talk_count"] == 0
+        and page.get("dialog_address") is None
+        and page.get("npc_id") is None
+        and page.get("dialog_type") is None
+    )
 
 
 def dismiss_notice(backend: Backend, npc_id: int | None) -> JsonObject:
@@ -151,34 +178,11 @@ def dismiss_notice(backend: Backend, npc_id: int | None) -> JsonObject:
                     or view.get("unavailable") != []
                 ):
                     raise ClientError("notice_observation_changed", "对话或商店观察不完整或不属于当前场景。")
-            # 无 CUITalk 时原版 dialog_open 为 null，三种来源和登记数必须都能确认关闭。
-            return (
-                "dialog_open" in page
-                and (page["dialog_open"] is False or page["dialog_open"] is None)
-                and page.get("script_dialog_open") is False
-                and page.get("focused_talk_dialog_open") is False
-                and page.get("registered_talk_dialog_open") is False
-                and type(page.get("registered_talk_count")) is int
-                and page["registered_talk_count"] == 0
-                and page.get("dialog_address") is None
-                and page.get("npc_id") is None
-                and page.get("dialog_type") is None
-            )
+            return _confirmed_closed(page)
 
         result: JsonObject = {"npc_id": npc_id, "character_id": cid}
         original = backend.read("dialog")
-        if confirmed_closed(original):
-            return {**result, "status": "already_closed"}
         lines = original.get("lines")
-        if (
-            original.get("npc_id") != npc_id
-            or not isinstance(original.get("dialog_address"), str)
-            or not original["dialog_address"]
-            or not isinstance(lines, list)
-            or not lines
-            or not all(isinstance(line, str) and line.strip() for line in lines)
-        ):
-            raise ClientError("notice_unrecognized", "未确认任务说明页的来源和正文。")
         target = None
 
         def verify_page(page: JsonObject) -> JsonObject:
@@ -223,96 +227,150 @@ def dismiss_notice(backend: Backend, npc_id: int | None) -> JsonObject:
                 or (target is not None and rect != target)
             ):
                 raise ClientError("notice_layout_changed", "说明页的结束按钮无法确认或仍在移动。")
-            # act 选定控件、派发前各核验一次。第二次通过后，回执丢失不再视为未派发。
+            # 选定控件、派发前各核验一次。第二次通过后，回执丢失不再视为未派发。
             attempted = target is not None
             target = rect
 
-        verify_page(original)
-        time.sleep(0.6)
+        def observe_notice() -> JsonObject | None:
+            page = backend.read("dialog") if attempted else original
+            if confirmed_closed(page):
+                return None
+            if attempted and page.get("dialog_address") != original["dialog_address"]:
+                raise ClientError("notice_not_closed", "未确认说明页关闭。")
+            return page
+
+        def before_end() -> None:
+            if (
+                original.get("npc_id") != npc_id
+                or not isinstance(original.get("dialog_address"), str)
+                or not original["dialog_address"]
+                or not isinstance(lines, list)
+                or not lines
+                or not all(isinstance(line, str) and line.strip() for line in lines)
+            ):
+                raise ClientError("notice_unrecognized", "未确认任务说明页的来源和正文。")
+            verify_page(original)
+            time.sleep(0.6)  # 保留原版窗口滑入的稳定时间，随后重新选定并复核结束按钮。
+
+        def end_notice(_: JsonObject | None) -> None:
+            _dispatch(backend, backend.read("dialog"), "end", before_dispatch=verify)
+
+        flow = Workflow(result, before_end)
+        closing = Operation(
+            "notice_end",
+            observe_notice,
+            lambda page: page is None,
+            end_notice,
+            ("notice_not_closed", "未确认说明页关闭。"),
+        )
         try:
-            after = cast(JsonObject, act(backend, "end", before_dispatch=verify)["dialog"])
+            outcome = flow.ensure(closing, wait=1.5, observe_on_error=())
         except ClientError as error:
             if not attempted and error.code == "no_dialog" and confirmed_closed(backend.read("dialog")):
-                return {**result, "status": "already_closed"}
+                return {"npc_id": npc_id, "character_id": cid, "status": "already_closed"}
             raise
-        deadline = time.monotonic() + 1.5
-        while not confirmed_closed(after):
-            if time.monotonic() >= deadline or after.get("dialog_address") != original["dialog_address"]:
-                raise ClientError("notice_not_closed", "未确认说明页关闭。")
-            time.sleep(0.1)
-            after = backend.read("dialog")
-        return {**result, "status": "dismissed"}
+        return {**result, "status": "dismissed" if outcome.attempts else "already_closed"}
     except ClientError as error:
+        details: JsonObject = {"cause": error.code}
+        if "workflow" in error.details:
+            details["workflow"] = error.details["workflow"]
         if attempted and error.code not in ("win32_input_rejected", "win32_input_pending", "game_geometry_unavailable"):
-            raise ClientError(
-                "agent_notice_unconfirmed", "结束说明页结果未知，勿重放。", {"cause": error.code}
-            ) from error
-        raise ClientError("agent_notice_rejected", error.message, {"cause": error.code}) from error
+            raise ClientError("agent_notice_unconfirmed", "结束说明页结果未知，勿重放。", details) from error
+        raise ClientError("agent_notice_rejected", error.message, details) from error
 
 
 def advance(backend: Backend, *, accept: bool = False, seconds: float = 20) -> JsonObject:
     deadline = time.monotonic() + seconds
     pages: list[JsonObject] = []
+    flow = Workflow({}, lambda: None)
+
+    def observe_page() -> JsonObject:
+        nonlocal current
+        current = backend.read("dialog")
+        return current
+
+    def known(page: JsonObject) -> bool:
+        return page["dialog_open"] is True or _confirmed_closed(page)
+
+    def resolve(page: JsonObject) -> JsonObject:
+        if known(page):
+            return page
+        return flow.wait_for(
+            "dialog_observe",
+            observe_page,
+            known,
+            wait=max(0, deadline - time.monotonic()),
+            failure=("dialog_not_confirmed", "未确认当前对话页或窗口关闭，勿重放。"),
+        )
+
+    def original_invalidated(page: JsonObject) -> bool:
+        return (
+            page["dialog_open"] is not True
+            or bool(page["choices"])
+            or any(page[key] != original[key] for key in ("npc_id", "dialog_type", "lines"))
+        )
+
+    def turn(page: JsonObject) -> None:
+        _dispatch(backend, page, action)
+
+    current = backend.read("dialog")
     while time.monotonic() < deadline:
-        d = backend.read("dialog")
-        if d["dialog_open"] is not True:
+        if _confirmed_closed(current):
             return {"status": "closed", "pages": pages, "state": backend.read("observe")}
-        if d["choices"]:
-            return {"status": "choice_required", "pages": pages, "dialog": d}
-        kind = d["dialog_type"]
+        if current["dialog_open"] is not True:
+            current = resolve(current)
+            continue
+        if current["choices"]:
+            return {"status": "choice_required", "pages": pages, "dialog": current}
+        kind = current["dialog_type"]
         if kind == 1 and not accept:
-            return {"status": "confirmation_required", "pages": pages, "dialog": d}
+            return {"status": "confirmation_required", "pages": pages, "dialog": current}
         if kind not in (0, 1):
-            return {"status": "input_required", "pages": pages, "dialog": d}
-        pages.append({"npc_id": d["npc_id"], "lines": d["lines"]})
-        result = act(backend, "yes" if kind == 1 else "next")
-        after = cast(JsonObject, result["dialog"])
-        if [after["npc_id"], after["dialog_type"], after["lines"]] == [d["npc_id"], d["dialog_type"], d["lines"]]:
-            return {"status": "unchanged", "pages": pages, "dialog": after}
-    return {"status": "budget_reached", "pages": pages, "dialog": backend.read("dialog")}
+            return {"status": "input_required", "pages": pages, "dialog": current}
+        action = "yes" if kind == 1 else "next"
+        original = current
+        entry = {"npc_id": original["npc_id"], "lines": original["lines"]}
+        node = Operation(
+            f"dialog_{action}", observe_page, original_invalidated, turn, ("dialog_unchanged", "对话正文未变。")
+        )
+        try:
+            outcome = flow.ensure(node, observe_on_error=())
+        except ClientError as error:
+            if error.code == "dialog_unchanged":
+                return {"status": "unchanged", "pages": [*pages, entry], "dialog": current}
+            raise
+        # 窗口切换的空帧也会使原按钮失效。先等可判定的页面，再判断这次输入有无进展。
+        current = resolve(outcome.state)
+        if outcome.attempts:
+            pages.append(entry)
+            if not original_invalidated(current):
+                return {"status": "unchanged", "pages": pages, "dialog": current}
+    return {"status": "budget_reached", "pages": pages, "dialog": current}
 
 
-def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | None = None) -> JsonObject:
+def talk(backend: Backend, selector: str) -> JsonObject:
     state = collect(backend, all_entities=True)
     npc = choose(cast(list[JsonObject], state.get("npcs", [])), selector, "name")
     current = cast(JsonObject, state["dialog"])
-    if current["open"]:
-        if current["npc_id"] == npc["template_id"]:
-            return {"status": "already_open", "dialog": current}
-        raise ClientError("dialog_blocks_talk", "请先结束当前NPC对话。", {"dialog": current})
-    existing_shop = backend.read("shop")
-    if existing_shop.get("open"):
-        if existing_shop.get("npc_id") == npc["template_id"]:
-            return {"status": "already_open", "npc": npc, "shop": existing_shop}
-        raise ClientError("shop_blocks_talk", "请先退出当前商店再与另一NPC交互。")
-    baseline_ui = backend.read("ui")
-    baseline_windows = baseline_ui.get("windows")
-    baseline_refs = (
-        {
-            window["instance_ref"]
-            for window in baseline_windows
-            if isinstance(window, dict) and isinstance(window.get("instance_ref"), str)
-        }
-        if isinstance(baseline_windows, list)
-        else None
-    )
-    if before_dispatch is not None:
-        before_dispatch()
-    bridge = BridgeClient(backend.root, backend.name, backend.instance)
+    baseline_refs: set[str] | None = None
+    request: JsonObject | None = None
     transport_error: ClientError | None = None
     transport_sent = False
-    try:
-        request = bridge.npc_talk(
-            cast(int, npc["object_id"]), cast(int, npc["template_id"]), cast(int, npc["x"]), cast(int, npc["y"])
-        )
-        transport_sent = True
-    except ClientError as error:
-        if error.code == "npc_talk_rejected":
-            raise
-        if error.code not in {"npc_talk_publish_failed", "npc_talk_not_confirmed"}:
-            raise
-        request = error.details
-        transport_error = error
+    bridge: BridgeClient | None = None
+
+    def publish(_: JsonObject | None) -> None:
+        nonlocal bridge, request, transport_sent, transport_error
+        bridge = BridgeClient(backend.root, backend.name, backend.instance)
+        try:
+            request = bridge.npc_talk(
+                cast(int, npc["object_id"]), cast(int, npc["template_id"]), cast(int, npc["x"]), cast(int, npc["y"])
+            )
+            transport_sent = True
+        except ClientError as error:
+            if error.code not in {"npc_talk_publish_failed", "npc_talk_not_confirmed"}:
+                raise
+            request = error.details
+            transport_error = error
 
     def observe(read: Callable[[], JsonObject], candidate: JsonObject | None) -> JsonObject:
         try:
@@ -336,8 +394,26 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
                 },
             ) from error
 
-    deadline = time.monotonic() + 2.0
-    while True:
+    def window_state() -> JsonObject | None:
+        nonlocal baseline_refs
+        if request is None:
+            if current["open"]:
+                if current["npc_id"] == npc["template_id"]:
+                    return {"status": "already_open", "dialog": current}
+                raise ClientError("dialog_blocks_talk", "请先结束当前NPC对话。", {"dialog": current})
+            existing_shop = backend.read("shop")
+            if existing_shop.get("open"):
+                if existing_shop.get("npc_id") == npc["template_id"]:
+                    return {"status": "already_open", "npc": npc, "shop": existing_shop}
+                raise ClientError("shop_blocks_talk", "请先退出当前商店再与另一NPC交互。")
+            baseline_windows = backend.read("ui").get("windows")
+            if isinstance(baseline_windows, list):
+                baseline_refs = {
+                    window["instance_ref"]
+                    for window in baseline_windows
+                    if isinstance(window, dict) and isinstance(window.get("instance_ref"), str)
+                }
+            return None
         d = observe(lambda: backend.read("dialog"), None)
         if d.get("dialog_open") is True:
             if d.get("npc_id") == npc["template_id"]:
@@ -417,7 +493,8 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
                     if focus_matches and handler_matches:
                         candidates.append(window)
                 if new_window_count == 1 and len(candidates) == 1:
-                    current_bridge = observe(lambda: bridge.snapshot(), candidates[0])
+                    assert bridge is not None
+                    current_bridge = observe(bridge.snapshot, candidates[0])
                     character = current_bridge.get("character")
                     same_identity = (
                         current_bridge.get("instance_id") == request.get("instance_id")
@@ -439,15 +516,26 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
                         "window": candidates[0],
                         "request": request,
                     }
-        if time.monotonic() >= deadline:
-            raise ClientError(
-                "talk_not_confirmed",
-                "未确认目标 NPC 对话或商店；请核对现场，勿重放。",
-                {
-                    "talk_result": "unknown",
-                    "npc": npc,
-                    "request": request,
-                    "transport_error": transport_error.code if transport_error is not None else None,
-                },
+        return None
+
+    flow = Workflow({}, lambda: None)
+    opening = Operation(
+        "npc_talk",
+        window_state,
+        lambda result: result is not None,
+        publish,
+        ("talk_not_confirmed", "未确认目标 NPC 对话或商店；请核对现场，勿重放。"),
+    )
+    try:
+        result = flow.ensure(opening, wait=2.0).state
+    except ClientError as error:
+        if error.code == "talk_not_confirmed" and "talk_result" not in error.details:
+            error.details.update(
+                talk_result="unknown",
+                npc=npc,
+                request=request,
+                transport_error=transport_error.code if transport_error is not None else None,
             )
-        time.sleep(0.05)
+        raise
+    assert result is not None
+    return result

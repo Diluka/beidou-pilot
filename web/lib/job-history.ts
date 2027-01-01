@@ -52,6 +52,13 @@ const errors: Record<string, string> = {
   ui_activation_failed: "无法激活背包窗口，请核对游戏画面。",
   ui_unavailable: "暂时无法定位游戏窗口，请核对游戏画面。",
   inventory_toggle_unconfirmed: "未确认背包是否打开或关闭，请核对游戏画面及库存，不要重复提交。",
+  hotkey_bind_not_confirmed: "未确认快捷键绑定，请核对快捷栏和鼠标上是否还挂着物品。",
+  equip_not_confirmed: "没有在装备栏确认已穿上该物品，请检查穿戴条件。",
+  cashshop_modal_not_confirmed: "购买确认窗未出现，未继续付款。请检查商城窗口。",
+  cashshop_purchase_not_confirmed: "付款结果未确认，请先核对点券和物品，不要重复购买。",
+  manual_offer_changed: "指导书兑换份数或奖励与预期不符，未确认兑换。",
+  manual_mismatch: "扣书与奖励增量不符，请核对库存和余额，不要重复兑换。",
+  win32_key_release_unconfirmed: "按键释放未确认，请先检查客户端输入状态。",
   gacha_menu_missing: "使用百宝券后没有出现地点选择窗口，请检查游戏画面。",
   gacha_menu_changed: "选择地点前抽奖窗口已变化，请核对游戏画面。",
   gacha_layout_changed: "未识别百宝券地点按钮，请核对抽奖窗口和客户端版本。",
@@ -77,7 +84,7 @@ const requestPattern = /^[a-f0-9]{32}$/;
 // 日志、命令行、自由文本标签和 CLI 的诊断信息只供当前进程的 Web 详情查看。
 export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
   const { id, role, source, action, status, exitCode, createdAt, startedAt, finishedAt, targetJobId,
-    requestId, huntRequestId, runId, supplyStatus, gacha, noActiveManager, moveAccepted } = job;
+    requestId, huntRequestId, runId, supplyStatus, gacha, blockedStep, noActiveManager, moveAccepted } = job;
   let { gachaStop } = job;
   const category = action === "bot" && job.label.match(/机器人 (follow|status|kpq)$/)?.[1];
   const label = category ? `机器人 ${category}` : labels[action];
@@ -92,6 +99,7 @@ export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
     succeeded: action === "party-invite" ? "邀请已发出，是否加入以队伍成员为准。" :
       action === "cli" || action === "click" ? "命令已执行，请另行确认游戏效果。" : "操作已完成。",
   }[status];
+  if (blockedStep && resultMessage) resultMessage = `阻断步骤：${blockedStep.name}（尝试 ${blockedStep.attempts} 次）。${resultMessage}`;
   if (gachaStop && resultMessage) {
     const { pool, requested, drawn, lastConfirmedTickets } = gachaStop;
     const progress = drawn === undefined ? `请求 ${requested} 次` : `已确认 ${drawn}/${requested} 次`;
@@ -110,7 +118,7 @@ export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
     requestId: requestId && requestPattern.test(requestId) ? requestId : undefined,
     huntRequestId: huntRequestId && requestPattern.test(huntRequestId) ? huntRequestId : undefined,
     runId: runId && /^[A-Za-z0-9][\w.-]{0,127}$/.test(runId) ? runId : undefined,
-    supplyStatus, gacha, gachaStop, noActiveManager, moveAccepted, errorCode, resultMessage };
+    supplyStatus, gacha, gachaStop, blockedStep, noActiveManager, moveAccepted, errorCode, resultMessage };
 }
 
 export function openHistory() {
