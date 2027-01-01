@@ -688,7 +688,7 @@ class _Service:
             self.turn_page(page, step="center_close", button=1 if page["dialog_type"] == 0 else 2, closing=True)
         except ClientError as error:
             # 已有明确领取结论时，单独报告关窗失败，不让调用方误判为可以再领。
-            # 选择与收尾可能都被拒绝。保留收尾的具体原因，区分远控让出与换页等情况。
+            # 选择与收尾可能都被拒绝，分别保留原因。
             reason = error.details.get("reason") if bound_menu and error.code == "script_center_rejected" else None
             self.result.update(close_error=reason or error.code)
             if "workflow" in error.details:

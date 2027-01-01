@@ -304,15 +304,6 @@ local function handoff(self, context, operation)
     return {kind = "yield"}
 end
 
-function M.remote_active(root)
-    -- Web 只在实际操作时续写，同一角色的多个观看窗口不阻止恢复。
-    local file, _, code = io.open(root .. "/remote-input", "r")
-    if not file then return code ~= 2 end -- 文件不存在表示尚无远控输入。
-    local last = tonumber(file:read("l"))
-    file:close()
-    return not last or os.time() - last < 15
-end
-
 -- 放键或等待落地期间队友可能已经回到本图。消费前交还跟随，由它核对身份和坐标。
 local function relocate(job, scene)
     if job.kind ~= "follow_travel" then return false end
@@ -342,7 +333,6 @@ function M.release(self, context, sessions)
     end
     if changed then return finish(self, context, "handoff_scene_changed") end
     if relocate(self.job, game.scene) then return finish(self, context, "relocate") end
-    if action.operation.kind == "dismiss_notice" and M.remote_active(self.root) then return end
     local waiting = context.tick.control_release_pending
     for _, entry in pairs(sessions) do
         if entry.session_id then
@@ -370,7 +360,6 @@ function M.release(self, context, sessions)
         local reason = gacha.stage(self, context)
         if reason then return finish(self, context, reason) end
     elseif kind == "expand" or kind == "redeem" then
-        if M.remote_active(self.root) then return finish(self, context, "remote_active") end
         local reason = manuals.stage(self, context, action.operation)
         if reason then return finish(self, context, reason) end
     elseif self.pet_window then
@@ -730,8 +719,7 @@ local function supply_manuals(self, context)
         p = supplies.plan(context.game, self.catalog, false, nil, nil, true, p.demand)
         p.return_fare = job.return_fare
     end
-    local op = manuals.plan(self, context, p, true)
-    if op and not M.remote_active(self.root) then return op end
+    return manuals.plan(self, context, p, true)
 end
 
 local function supply_step(self, context)
@@ -1259,7 +1247,7 @@ function M.step(self, context, status, busy, request, scheduler)
         if observed and context.agent_maintenance and not busy and (not request_kind or following)
             and not self.suppress and not self.trade_error then
             op, pet_needed = manuals.plan(self, context, self.stock, following)
-            if op and (following and not pet_needed or M.remote_active(self.root)) then op = nil end
+            if following and not pet_needed then op = nil end
         end
         if op and op.kind == "redeem" then
             -- 先换书，再用到账后的库存重选药栏，不为普通药多交接一次。

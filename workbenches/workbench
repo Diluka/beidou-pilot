@@ -485,8 +485,7 @@ confirm_stalled_selection() {
         and ([.windows[] | select(.vtables[0]=="0xaf6d90")]
              | length == 1 and .[0].address == $a.window and any(.[0].buttons[]; .control_id==1000 and .enabled==true)))
     ' <<<"$login_output" >/dev/null || return 1
-    [ ! "$workbench/bot/remote-input" -nt "$run_root/account.json" ] &&
-        [ ! -e "$run_root/runtime/runs/$run_id/bot-autostart.attempt" ]
+    [ ! -e "$run_root/runtime/runs/$run_id/bot-autostart.attempt" ]
 }
 
 stop_client() {

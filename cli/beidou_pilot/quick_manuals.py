@@ -34,24 +34,12 @@ def _listing(count: int, *, offer: bool = False) -> str:
     )
 
 
-def _check_remote(service: _Service) -> None:
-    try:
-        last = int((service.bot_root / "remote-input").read_text(encoding="utf-8").strip())
-    except FileNotFoundError:
-        return
-    except (OSError, ValueError) as error:
-        raise ClientError("remote_input_unknown", "远控状态不可用。") from error
-    if time.time() - last < 15:
-        raise ClientError("remote_input_active", "有近期远控操作，未接管窗口。")
-
-
 def _available(service: _Service) -> None:
     require_workflow_character(service.cid)
     require_management(service.bot_root, *service.modules)
     actor = service.check()["character"]
     if not actor or actor["hp"] <= 0 or not actor["on_ground"]:
         raise ClientError("character_unavailable", "角色未在地面站稳。")
-    _check_remote(service)
 
 
 def _stock(service: _Service, count: int = 0) -> tuple[dict[int, int], int]:
@@ -174,7 +162,6 @@ def redeem(backend: Backend, count: int, request_id: str | None) -> JsonObject:
             receipt = service.turn_page(offer, button=6, commit=True, step="book_confirm")
             owned = None
             stage = "book_receipt"
-            _check_remote(service)
             if receipt["dialog_type"] != 0 or receipt["choices"]:
                 raise ClientError("manual_receipt_changed", "未确认兑换结果页。")
             if _text(receipt).startswith("背包空间不足，无法兑换以下物品："):
@@ -187,24 +174,16 @@ def redeem(backend: Backend, count: int, request_id: str | None) -> JsonObject:
             service.close(receipt)
         except ClientError as error:
             flow.record_failure(stage, 0, error)
-            # 通用窗口恢复不处理输入页和付款页。只在明确尚未提交时结束同一张已核实的页。
+            # 只在明确尚未提交时结束同一张已核实的页。
             if owned and not service.sent:
-                try:
-                    _check_remote(service)
-                    service.close(owned, verified=True)
-                except ClientError as cleanup:
-                    service.result["close_error"] = cleanup.code
+                service.close(owned, verified=True)
             raise
         finally:
             if opening.attempts:
-                # 即使兑换授权已撤销，仍可在原角色、无远控时收起自己开的窗口。
-                def can_close() -> None:
-                    service.check()
-                    _check_remote(service)
-
+                # 即使兑换授权已撤销，仍可在原角色收起自己开的窗口。
                 try:
                     if _closed(backend.read("dialog")):
-                        Workflow({}, can_close).ensure(bag.close(), attempts=2, wait=0.5)
+                        Workflow({}, service.flow.before_input).ensure(bag.close(), attempts=2, wait=0.5)
                 except ClientError as cleanup:
                     service.result["bag_close_error"] = cleanup.code
         time.sleep(0.6)  # 原版对话冷却，结束以后再开首页核实点券。
@@ -234,7 +213,6 @@ def expand(backend: Backend, capacity: int, request_id: str | None) -> JsonObjec
             raise ClientError("window_blocked", "对话或商店未关闭。")
 
         def guard(page: JsonObject, phase: str) -> None:
-            _check_remote(service)
             service.check(arrival=True)
             locker = page.get("locker")
             if not isinstance(locker, dict) or locker.get("character_id") != service.cid:
@@ -244,13 +222,11 @@ def expand(backend: Backend, capacity: int, request_id: str | None) -> JsonObjec
             if phase == "confirm":
                 if cashshop._capacity(backend, 2) != capacity:
                     raise ClientError("capacity_changed", "确认前目标栏位容量发生变化。")
-                _check_remote(service)
                 service.sent = True
 
         try:
             report = cashshop.expand(backend, "use", dry_run=False, keep_open=True, guard=guard)
         finally:
-            _check_remote(service)
             cashshop.close_shop(backend, before_exit=lambda page: guard(page, "exit"))
 
         def returned_capacity() -> int | None:

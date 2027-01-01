@@ -22,7 +22,7 @@ function M.city(opts)
         local history = "return {day=%d,character_id=%d,daily='claimed',online={},minutes=0,observed_at=%d}"
         c:write("reward-state.lua", history:format((os.time() + 8 * 3600) // 86400, c.character.id, os.time()))
     end
-    c:start()
+    c:start(opts.maintenance)
     c:advance(500)
     c:manage("party", "coordination", "chat", "quest", "rewards", "travel", "hunt", "restock")
     c.scene.party_events = { clear = false, wrong = 0, pickups = {} }

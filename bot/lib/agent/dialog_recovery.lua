@@ -1,4 +1,4 @@
--- 常驻主控只收起无人使用的对话。业务是否成功仍由原流程核对，不能通过再选一次来恢复。
+-- 当前流程不用的对话逐层结束。关窗与业务结果无关，不能通过再选一次来恢复。
 local config = require("lib.config")
 local handoff = require("lib.agent.handoff")
 local io_module = require("lib.io")
@@ -24,11 +24,12 @@ end
 
 function M.step(ctx, state, world)
     local job, worker = state.recovery, state.maintenance
-    if not worker then return end
+    if not worker or job and job.restart then return end
     local d, now = ctx.game.dialog, ctx.tick.time
+    local open = d and (d.dialog_open or d.script_dialog_open or d.focused_talk_dialog_open or d.registered_talk_dialog_open)
     if not (d and d.dialog_open) then
         worker.offered_dialog = nil
-        if not job then return end
+        if not job and not open then return end
     end
     local closed = d and not d.dialog_open and not d.script_dialog_open
         and d.focused_talk_dialog_open == false and d.registered_talk_dialog_open == false
@@ -36,13 +37,20 @@ function M.step(ctx, state, world)
     local pet_scroll = worker.pet_window and worker.pet_window.scroll
     -- 续启从磁盘读回的换装收据没有 started，只核对结果，不占本次输入槽。
     local equip = worker.gear.state.pending
-    local busy = state.kpq or state.condition.dead or worker.handoff or worker.receipt or worker.shop_identity
+    local busy = state.condition.dead or worker.handoff or worker.receipt or worker.shop_identity or maintenance.trading(worker)
         or worker.feeding or worker.scroll and worker.scroll.sent or equip and equip.started
         or pet_scroll and pet_scroll.sent or state.profession.ap.ap_guard.pending or state.profession.sp.skill_allocator.pending
-    -- 空授权不接管玩家对话；已提交的关窗仍等待派发结果，撤槽后不再重试。
+    -- 不因身处副本一律让出，也不能误关本局的答题、领奖或退券窗口。
+    if state.kpq and not job then
+        local session = state.kpq.session.session_id
+        local status = session and ctx.tick.session_status(session)
+        local progress = status and status.accepted_return_reason
+        if not (status and status.control_released and type(progress) == "table" and progress.unused_dialog
+            and progress.unused_dialog == d.dialog_address) then return end
+    end
+    -- 空授权不启动托管；已提交的关窗仍等待派发结果，撤槽后不再重试。
     if not (job and job.pending) and not config.any_enabled(ctx.state.bot_root) then busy = true end
-    local remote = not closed and not busy and maintenance.remote_active(ctx.state.bot_root)
-    if not busy and not remote and not job and not state.rewards.window_blocked and not ctx.handoff_idle
+    if not busy and not job and not state.kpq and d.dialog_open and not state.rewards.window_blocked and not ctx.handoff_idle
         and maintenance.claim_dialog(worker, ctx, d) then return end
     if closed or busy then
         if job then
@@ -56,48 +64,29 @@ function M.step(ctx, state, world)
 
     if not job then
         maintenance.pause_route(worker)
-        job = {attempts = 0, origin = state.targets_generation or world.scene_generation}
+        job = {attempts = 0, origin = state.targets_generation or world.scene_generation, started = now}
         state.recovery, state.targets_at = job, nil
     end
     local paused = ctx.shared.publish(protocol.DIALOG_TOPIC, true, protocol.STATE_TTL_MS, "role")
     local actor, shop = world.character, ctx.game.shop
     local id = d and d.npc_id and math.tointeger(d.npc_id)
     local address = d and d.dialog_address
-    local usable = world.ready and actor and actor.id == state.condition.actor and actor.hp and actor.hp > 0
-        and world.scene_generation and shop and shop.open == false and d and d.dialog_open and id and id > 0
-        and (d.registered_talk_count == 1 or d.registered_talk_count == 0 and d.script_dialog_open ~= nil)
-        and address and address ~= "" and d.focused_talk_dialog_open and d.focused_window
-        and d.focused_window.type_name == "CUITalk" and d.focused_window.address == address and d.lines and #d.lines > 0
-        and d.choices and (d.dialog_type == 0 and #d.choices == 0 or d.dialog_type == 4 and #d.choices > 0
-            and d.button_layout_validation == "observed-cases-verified")
-    local button
-    if usable then
-        for _, b in ipairs(d.buttons or {}) do
-            if b.control_id == 2 then
-                if button then button = nil; break end
-                button = b
-            end
+    local ready = world.ready and actor and actor.id == state.condition.actor and actor.hp and actor.hp > 0
+        and world.scene_generation and shop and shop.open == false and open
+    if address and (job.address ~= address or job.npc ~= id or job.generation ~= world.scene_generation) then
+        job.address, job.npc, job.generation = address, id, world.scene_generation
+        job.attempts, job.retry_at, job.started = 0, nil, now
+        -- 撤旧槽在本拍结束时生效，下一拍才能给新窗口提交关窗。
+        if job.pending then
+            release(ctx, job)
+            job.can_close = false
+            return report(ctx, job, "waiting", "release_pending")
         end
     end
-    job.can_close = button and button.game_x ~= nil and button.game_y ~= nil
-        and button.click_validation == (d.dialog_type == 4 and "not-covered" or "verified-observed-case")
-    if not job.can_close then
-        release(ctx, job)
-        job.since, job.npc = nil, id
-        return report(ctx, job, "waiting", "dialog_unverified")
-    end
-    local body = table.concat(d.lines, "\n")
-    if job.address ~= address or job.npc ~= id or job.generation ~= world.scene_generation
-        or job.body ~= body or job.kind ~= d.dialog_type then
-        release(ctx, job)
-        job.address, job.npc, job.generation = address, id, world.scene_generation
-        job.body, job.kind, job.attempts, job.retry_at, job.since = body, d.dialog_type, 0, nil, nil
-    end
-    if remote then
-        release(ctx, job)
-        job.since = nil
-        return report(ctx, job, "waiting", "remote_input")
-    end
+    -- 原生端在移动和按下前定位唯一的结束控件并排除重叠。主控不再按文案、类型或采样标签筛页。
+    job.can_close = ready and d.dialog_open and id and id > 0 and address and address ~= ""
+        and d.focused_talk_dialog_open and d.focused_window and d.focused_window.address == address
+        and d.focused_window.type_name == "CUITalk"
     if job.pending then
         local slot = ctx.game.player.status().slots.transaction
         local ours = slot.feedback_session_id == ctx.tick.script_id
@@ -105,19 +94,18 @@ function M.step(ctx, state, world)
             and slot.input_action == "npc_reply"
         if dispatched or ours and slot.effect == "rejected" or now - job.pending >= 2 then
             release(ctx, job)
-            job.retry_at = now + (job.attempts >= 3 and 30 or 2)
+            job.retry_at = now + 2
             return report(ctx, job, "verifying", ours and slot.reason or "dispatch_unconfirmed")
         end
         return
     end
-    if job.retry_at and now < job.retry_at then return end
-    -- 相同对话连续失败后先退让，重新采样，不持续点击或永久等待旧回执。
-    if job.attempts >= 3 then job.attempts, job.since = 0, nil end
-    if not job.since or job.x ~= button.game_x or job.y ~= button.game_y then
-        job.x, job.y, job.since = button.game_x, button.game_y, now
-        return report(ctx, job, "waiting", "settling")
+    -- 同一层三次仍在，或像维护流程一样持续十秒都取不到焦点，不再无限循环。
+    if ready and (job.attempts >= 3 and now >= job.retry_at or not job.can_close and now - job.started >= 10) then
+        job.restart, job.can_close = true, false
+        return report(ctx, job, "restart", "dialog_blocked")
     end
-    if now - job.since < 1 then return end
+    if not job.can_close then return report(ctx, job, "waiting", "dialog_unverified") end
+    if job.retry_at and now < job.retry_at then return end
     if not paused or not handoff.release(ctx, state.sessions) then
         return report(ctx, job, "waiting", "release_pending")
     end
@@ -127,7 +115,7 @@ function M.step(ctx, state, world)
         job.pending = now
         report(ctx, job, "submitted")
     else
-        job.retry_at = now + (job.attempts >= 3 and 30 or 2)
+        job.retry_at = now + 2
         report(ctx, job, "waiting", reason)
     end
 end

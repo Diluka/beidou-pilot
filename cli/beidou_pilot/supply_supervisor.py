@@ -673,7 +673,7 @@ class SupplySupervisor:
             "script_center_rejected", "script_center_not_confirmed", "script_center_publish_failed",
         ):
             return False
-        atomic_write_text(self.client_root / "state/workflow-restart.request", request.run_id + "\n")
+        resident.request_restart(self.client_root, request.run_id)
         print(f"工作流在提交前中断，已请求重启：{result['reason']}", file=sys.stderr, flush=True)
         return True
 

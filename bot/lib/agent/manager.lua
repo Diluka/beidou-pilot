@@ -23,6 +23,7 @@ local condition = require("lib.agent.condition")
 local growth = require("lib.agent.profession")
 local rewards = require("lib.agent.rewards")
 local dialog_recovery = require("lib.agent.dialog_recovery")
+local handoff = require("lib.agent.handoff")
 local hunt_order = require("lib.agent.hunt_order")
 local coordination = require("lib.agent.coordination")
 local kpq = require("lib.agent.kpq")
@@ -1390,7 +1391,7 @@ function M.step(context, state)
             reward.check_window, reward.window_blocked, state.targets_at = nil, nil, nil
         end
     end
-    -- 远控可能已经换图。跟随会重新找人，跨图子段自行核实落点；本图点位和战斗目标不能沿用。
+    -- 对话期间可能换图。跟随会重新找人，跨图子段自行核实落点；本图点位和战斗目标不能沿用。
     if state.recovery and active and active == state.active_request and active.kind ~= "follow" and not active.maintenance
         and world.ready and world.scene_generation ~= (active.scene_generation or state.recovery.origin) then
         cancel_active(context, state, "scene_changed")
@@ -1418,6 +1419,19 @@ function M.step(context, state)
         end
     end
     dialog_recovery.step(context, state, world)
+    if state.recovery and state.recovery.restart then
+        -- 让等待中的移动先拿到终态，避免作业占用工作台，反过来挡住重启。
+        poll_commands(context, state, now, status, world)
+        cancel_active(context, state, "dialog_blocked")
+        if state.pending_command then
+            reject_command(context, state.pending_command, "dialog_blocked")
+            state.pending_command, context.state.pending_command_id = nil, nil
+        end
+        for id in pairs(state.pending_moves) do finish_pending(context, state, {request_id = id}) end
+        io_module.publish(context, world, now)
+        if not handoff.release(context, state.sessions, "dialog_blocked") then return true end
+        return {done = true}, "dialog_blocked"
+    end
     -- 先结算已有狩猎，再落盘目标。下一次主控回调可能在数十秒以后。
     if state.active_request and state.active_request.kind == "hunt" then
         finish_pending(context, state, status)
@@ -1431,7 +1445,7 @@ function M.step(context, state)
     if state.recovery or idle and (reward.window_blocked or plan.dead) then supervise(context, state, world, now) end
     if reward.window_blocked or state.recovery or state.pending_command and not (worker and worker.job) then
         -- 遗留窗口不占用外部目标。执行体放键、暂停计时，收件后只保留最新意图。
-        if state.follow then follow.withdraw(state.follow) end -- 不能沿用远控期间过期的找人结果。
+        if state.follow then follow.withdraw(state.follow) end -- 不能沿用阻塞期间过期的找人结果。
         condition.withdraw(plan, context) -- 迟到的窗口也要撤下本会话上一拍的用药或技能输入。
         for id, move in pairs(state.pending_moves) do
             if move.result_reason ~= nil then finish_pending(context, state, {request_id = id}) end
