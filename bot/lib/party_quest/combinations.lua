@@ -91,15 +91,20 @@ function M.mark(tried, group) tried[group.word] = (tried[group.word] or 0) | gro
 -- 若某一箱的组合已经用尽，按共同的错题集还原换箱计划；队长另选时再优先配合实际位置。
 function M.anchor(board, s, spot)
     if not board.anchored then return spot end
-    if spot == 0 or spot == s.leader_spot then return s.anchor or 0 end
-    s.leader_spot = spot
+    if spot == 0 then return s.anchor or 0 end
+    if not next(s.tried) then return spot end
     local available = 0
     for mask, group in pairs(board.groups) do
         if not M.tried(s.tried, group) then available = available | mask end
     end
     for i = 1, #board.names do
         if available & bit(i) == 0 then
-            if available & bit(spot) == 0 or M.choose(board, s.tried, i).seats[board.required] == spot then return i end
+            if available & bit(spot) == 0 then return i end
+            -- 迟到的错题也会改变路线。站在原箱尚未出发和已经到达提示箱的队长，属于同一次换位。
+            local plan, previous = M.choose(board, s.tried, i)
+            if plan.seats[board.required] == spot or previous and previous.seats[board.required] == spot then
+                return i
+            end
             break
         end
     end
@@ -112,14 +117,16 @@ function M.choose(board, tried, anchor)
         if not board.anchored[anchor] then board.anchored[anchor] = generate(#board.names, board.required, anchor) end
         order = board.anchored[anchor]
     end
-    local first
-    for _, plan in ipairs(order) do
+    local first, previous
+    for i, plan in ipairs(order) do
         if not M.tried(tried, board.groups[plan.mask]) then
-            first = first or plan
+            if not first then
+                first, previous = plan, order[i - 1]
+            end
             if anchor == 0 or plan.mask & bit(anchor) ~= 0 then return plan end
         end
     end
-    return first
+    return first, previous
 end
 
 -- 队员够时队长在机关外；否则末位给队长，若他已站在组内另一处就与那位队员互换。

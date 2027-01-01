@@ -48,7 +48,7 @@ local function messages(ctx, q, controller)
                 if id == q.leader and not q.bot_leader then
                     -- 队长带队通报可能晚于队员第一拍。撤下真人临时分工，保留已排除的答案。
                     q.bot_leader = true
-                    q.stage.group, q.stage.anchor, q.stage.leader_spot = nil, nil, nil
+                    q.stage.group, q.stage.anchor = nil, nil
                 end
                 if signal.kind == "wrong" then q.messages[#q.messages + 1] = { id = id, signal = signal } end
             end
