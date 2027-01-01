@@ -29,7 +29,6 @@ const actionInput = z.strictObject({
     objectIds: z.string().optional().describe("combat objects 必填，英文逗号分隔的怪物实例 ID"),
     mobIds: z.string().optional().describe("combat/hunt 主攻怪物模板 ID，英文逗号分隔，须配合 mapId"),
     mapId: z.number().optional().describe("主攻怪物所在地图；hunt 可单独指定当前地图 ID，换图后不再执行"),
-    hpFloor: z.number().optional().describe("combat/hunt 的 HP 下限比例"),
     skillId: z.number().optional().describe("move 沿途防御、combat 攻击或 hunt 单体技能 ID"),
     areaSkillId: z.number().optional().describe("hunt 群攻技能 ID"),
     proximityRange: z.number().optional().describe("move/combat 搭配 skillId 的代理射程"),

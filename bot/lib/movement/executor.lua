@@ -1174,12 +1174,6 @@ local function tick(state, env, task)
         finish(state, env, params.hunt and "unsafe" or "blocked", "character_dead")
         return true
     end
-    local floor = params.hunt and (task.value.hp_floor or 0.3)
-    if floor and floor > 0 and character.hp and character.max_hp and character.max_hp > 0
-        and character.hp / character.max_hp <= floor then
-        finish(state, env, "unsafe", "hp_floor")
-        return true
-    end
     character.platform = terrain.platform_at(graph, character.x, character.y, graph.model.stand_height)
     state.grounded = character.on_ground == true and character.platform ~= nil
     -- 位置状态互斥：地面优先，其次绳，最后空中；绳在平台端点附近时

@@ -23,7 +23,7 @@ export type MoveKind = "map" | "npc" | "platform" | "player" | "portal";
 export type CombatMode = "area_continuous" | "area_single" | "objects";
 export type MobPreference = { mobIds: string; mapId: number } | { mobIds?: never; mapId?: never };
 export type HuntPreference = (MobPreference | { mapId: number; mobIds?: never }) & {
-  skillId?: number; areaSkillId?: number; hpFloor?: number; avoidDamage?: boolean;
+  skillId?: number; areaSkillId?: number; avoidDamage?: boolean;
 };
 
 export type PartyAction = PartyContext & (
@@ -50,7 +50,7 @@ export type ActionRequest =
     }
   | (MobPreference & {
       action: "combat"; mode: CombatMode; halfWidth: number; halfHeight: number;
-      objectIds?: string; skillId?: number; proximityRange?: number; hpFloor?: number;
+      objectIds?: string; skillId?: number; proximityRange?: number;
     })
   | ({ action: "hunt" } & HuntPreference)
   | { action: "idle" }
@@ -214,14 +214,6 @@ function parseOptionalSkillId(value: unknown): number | undefined {
   return value;
 }
 
-function parseOptionalHpFloor(value: unknown): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
-    throw new Error("HP 下限须为 0 至 1 的比例。");
-  }
-  return value;
-}
-
 function parseOptionalProximityRange(value: unknown, skillId: number | undefined): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 2000) {
@@ -346,25 +338,23 @@ export function parseActionRequest(value: unknown): ActionRequest {
     };
   }
   if (input.action === "hunt") {
-    exactKeys(input, ["action", "avoidDamage", "skillId", "areaSkillId", "hpFloor", "mobIds", "mapId"]);
+    exactKeys(input, ["action", "avoidDamage", "skillId", "areaSkillId", "mobIds", "mapId"]);
     if (input.avoidDamage !== undefined && typeof input.avoidDamage !== "boolean") {
       throw new Error("转场沿途防御偏好必须是布尔值。");
     }
     const skillId = parseOptionalSkillId(input.skillId);
     const areaSkillId = parseOptionalSkillId(input.areaSkillId);
     if (areaSkillId !== undefined && areaSkillId === skillId) throw new Error("单体与群攻不能指定同一个技能 ID。");
-    const hpFloor = parseOptionalHpFloor(input.hpFloor);
     return {
       action: "hunt",
       ...(input.mobIds === undefined && input.mapId !== undefined ? { mapId: targetMap(input.mapId) } : parseMobPreference(input)),
       ...(input.avoidDamage !== undefined ? { avoidDamage: input.avoidDamage } : {}),
       ...(skillId !== undefined ? { skillId } : {}),
       ...(areaSkillId !== undefined ? { areaSkillId } : {}),
-      ...(hpFloor !== undefined ? { hpFloor } : {}),
     };
   }
   if (input.action === "combat") {
-    exactKeys(input, ["action", "mode", "halfWidth", "halfHeight", "objectIds", "skillId", "proximityRange", "hpFloor", "mobIds", "mapId"]);
+    exactKeys(input, ["action", "mode", "halfWidth", "halfHeight", "objectIds", "skillId", "proximityRange", "mobIds", "mapId"]);
     if (input.mode !== "area_continuous" && input.mode !== "area_single" && input.mode !== "objects") {
       throw new Error("请选择有效的战斗模式。");
     }
@@ -387,14 +377,12 @@ export function parseActionRequest(value: unknown): ActionRequest {
     }
     const skillId = parseOptionalSkillId(input.skillId);
     const proximityRange = parseOptionalProximityRange(input.proximityRange, skillId);
-    const hpFloor = parseOptionalHpFloor(input.hpFloor);
     return {
       action: "combat", mode: input.mode, halfWidth, halfHeight,
       ...preference,
       ...(objectIds !== undefined ? { objectIds } : {}),
       ...(skillId !== undefined ? { skillId } : {}),
       ...(proximityRange !== undefined ? { proximityRange } : {}),
-      ...(hpFloor !== undefined ? { hpFloor } : {}),
     };
   }
   if (input.action === "gacha") {

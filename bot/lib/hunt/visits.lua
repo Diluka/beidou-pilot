@@ -7,7 +7,7 @@ local M = {}
 function M.factor(history, platform, travel, work)
     if not history or not history.book[platform] then return 1 end
     local result = feedback.estimate(history.book, platform, history.now, {
-        travel = travel, work = work, reserve = history.reserve, seconds = 2,
+        travel = travel, work = work, reserve = history.hp, seconds = 2,
     })
     if result.unsafe or result.delay > 0 then return nil end
     -- 正向收益已由实收热力决定。每只最多两秒，保留原有窗口剪枝上界。
@@ -52,7 +52,7 @@ function M.order(s, env, phase, reason, field)
     end
 end
 
-function M.observe(s, env, world, here, move, fight, shot, floor)
+function M.observe(s, env, world, here, move, fight, shot)
     local c, h, now = world.character, s.history, env.now
     local alternate = shot.alternate and shot.alternate.skill_id
     if not h or h.weapon ~= shot.weapon_id or h.skill ~= shot.skill_id or h.alternate ~= alternate then
@@ -60,7 +60,7 @@ function M.observe(s, env, world, here, move, fight, shot, floor)
         s.history, s.visit = h, nil
     end
     local from, y, hp, at = h.here, h.y, h.hp, h.now
-    h.now, h.hp, h.reserve, h.here, h.y = now, c.hp, c.hp - floor * c.max_hp, here, c.y
+    h.now, h.hp, h.here, h.y = now, c.hp, here, c.y
     -- 执行体比调度快：出手后马上离地时，最新回执已经变为等待接地。次数只证明尝试过。
     local attacks = fight and fight.attacks
     local attempted = not here and from and attacks and h.attacks and attacks > h.attacks

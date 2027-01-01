@@ -83,7 +83,6 @@ local request = c:command("combat", {
     region_top = 10,
     region_bottom = 160,
     skill_id = 2001005,
-    hp_floor = 0.3,
 })
 local cast = c:expect("skill")
 assert(cast.skill_id == 2001005 and c:read("queue/done/" .. request) == "ok\n")

@@ -32,7 +32,6 @@ local STATE_INTERVAL = 0.15
 local STALL_SECONDS = 15
 local ATTACK_EVENT_INTERVAL = 1
 local TASK_LOST_SECONDS = 2
-local HP_FLOOR_DEFAULT = 0
 local PROXIMITY_VERTICAL = 60
 -- 不在一次原生动作结束后原地连打；前进一段再争取下一次出手机会。
 local ESCORT_STRIDE = 48
@@ -210,7 +209,6 @@ local function accept_task(state, fact, env)
             state.params[key] = value
         end
     end
-    state.hp_floor = tonumber(fact.hp_floor) or HP_FLOOR_DEFAULT
     state.phase, state.attacks, state.hits, state.engaged = "starting", 0, 0, false
     state.target_id, state.locked_id, state.selection_epoch = nil, nil, nil
     state.directive, state.pending_hits = nil, {}
@@ -918,11 +916,6 @@ local function tick(state, env, task)
     state.last_mp = character.mp
     if type(character.hp) == "number" and character.hp <= 0 then
         finish(state, env, "failed", "character_dead")
-        return true
-    end
-    if state.hp_floor > 0 and type(character.hp) == "number" and type(character.max_hp) == "number"
-        and character.max_hp > 0 and character.hp / character.max_hp <= state.hp_floor then
-        finish(state, env, "unsafe", "hp_floor")
         return true
     end
     state.dead_zone = state.dead_zone or dead_zone.new()

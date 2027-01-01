@@ -5,8 +5,8 @@ local paths = require("lib.profession.skill_templates")
 local config = require("lib.config")
 local M = {}
 
-local function resolve(character, inventory, id, entry, hp_floor, kind)
-    if not kind or kind == "area" and not hp_floor then return nil, "skill_range_unverified" end
+local function resolve(character, inventory, id, entry, kind, allow_area)
+    if not kind or kind == "area" and not allow_area then return nil, "skill_range_unverified" end
     if not character.job or not paths.belongs(character.job, id) then return nil, "job_mismatch" end
     local row = entry.resource
     if not row or not row.mpCon or row.mpCon < 0 then return nil, "skill_resource_unavailable" end
@@ -26,8 +26,7 @@ local function resolve(character, inventory, id, entry, hp_floor, kind)
     local effect = shot.effects[1]
     -- partial 只在 hunt_range 已用现场装备补完动作框/投射近端时才可执行。
     if effect.branch ~= "ordinary_cast" and not shot.weapon_id then return nil, "skill_range_unverified" end
-    if hp_cost > 0 and (not character.hp or not character.max_hp or character.max_hp <= 0
-        or character.hp - hp_cost <= (hp_floor or 0) * character.max_hp) then return nil, "hp_floor" end
+    if hp_cost > 0 and (not character.hp or character.hp <= hp_cost) then return nil, "hp_insufficient" end
     if not shot.mp_cost then return nil, "mp_unknown" end
     if character.mp < shot.mp_cost then return nil, "mp_insufficient" end
     shot.power = power * count
@@ -35,7 +34,7 @@ local function resolve(character, inventory, id, entry, hp_floor, kind)
     return shot
 end
 
-local function requested(character, inventory, id, kind, hp_floor)
+local function requested(character, inventory, id, kind)
     id = math.tointeger(id)
     local entry = character.skills[tostring(id)] or character.skills[id]
     if not entry or entry.level <= 0 then
@@ -44,18 +43,18 @@ local function requested(character, inventory, id, kind, hp_floor)
     local actual, reason = slot(id, entry.resource)
     if reason then return nil, reason end
     if kind and actual and kind ~= actual then return nil, "skill_kind_mismatch" end
-    return resolve(character, inventory, id, entry, hp_floor, actual)
+    return resolve(character, inventory, id, entry, actual, kind == "area")
 end
 
--- 独立战斗不传 hp_floor，维持原来的单攻范围。Hunt 在同一次遍历中分别择优，并可生成菜单。
-local function automatic(character, inventory, options, hp_floor)
+-- 独立战斗只选单攻。Hunt 在同一次遍历中分别择优，并可生成菜单。
+local function automatic(character, inventory, options, allow_area)
     local result, reason = {}, nil
     for raw_id, entry in pairs(character.skills) do
         local id = tonumber(raw_id)
         local row = entry.resource
         local kind, missing = slot(id, row)
         if entry.level > 0 and (kind or missing or (row and (row.damage or row.mad or 0) > 0)) then
-            local shot, why = resolve(character, inventory, id, entry, hp_floor, kind)
+            local shot, why = resolve(character, inventory, id, entry, kind, allow_area)
             why = missing or why
             if options then
                 local label = kind or (row and (row.mobCount or 0) > 1 and "area" or "single")
@@ -69,7 +68,7 @@ local function automatic(character, inventory, options, hp_floor)
                     (shot.mp_cost < best.mp_cost or (shot.mp_cost == best.mp_cost and id < best.skill_id))) then
                     result[kind] = shot
                 end
-            elseif not reason or reason == "skill_range_unverified" or why == "mp_insufficient" then
+            elseif not reason or reason == "skill_range_unverified" or why == "mp_insufficient" or why == "hp_insufficient" then
                 reason = why
             end
         end
@@ -91,28 +90,27 @@ function M.choose(character, inventory, id, options)
     return result and result.single, reason
 end
 
-local temporary = {mp_insufficient = true, projectile_ammo_unverified = true, hp_floor = true}
+M.temporary = {mp_insufficient = true, projectile_ammo_unverified = true, hp_insufficient = true}
 
 -- 仅在没有替代攻击时判断。观察暂缺先停手重读；不能假定未托管的角色会用药或补货。
 function M.stop_reason(root, reason)
     if reason == "skills_unavailable" or reason == "mp_unknown" then return nil end
-    if reason == "mp_insufficient" and config.enabled(root, "potions") then return nil end
+    if (reason == "mp_insufficient" or reason == "hp_insufficient") and config.enabled(root, "potions") then return nil end
     if reason == "projectile_ammo_unverified" and config.enabled(root, "restock") then return nil end
     return reason
 end
 
 function M.loadout(character, inventory, spec, options)
     if not character or not character.skills then return nil, "skills_unavailable" end
-    local floor = spec.hp_floor or 0.3
-    if not spec.skill_id and not spec.area_skill_id then return automatic(character, inventory, options, floor) end
-    if options then automatic(character, inventory, options, floor) end
+    if not spec.skill_id and not spec.area_skill_id then return automatic(character, inventory, options, true) end
+    if options then automatic(character, inventory, options, true) end
     -- 任一手选即关闭自动补槽；缺蓝、弹药或生命余量只暂时移除对应项，非法配置拒绝整份。
     local result, reason = {}, nil
     for kind, id in pairs({single = spec.skill_id, area = spec.area_skill_id}) do
-        local shot, why = requested(character, inventory, id, kind, floor)
-        if not shot and not temporary[why] then return nil, why end
+        local shot, why = requested(character, inventory, id, kind)
+        if not shot and not M.temporary[why] then return nil, why end
         result[kind] = shot
-        if not reason or why == "mp_insufficient" then reason = why end
+        if not reason or why == "mp_insufficient" or why == "hp_insufficient" then reason = why end
     end
     if not result.single and not result.area then return nil, reason end
     return result

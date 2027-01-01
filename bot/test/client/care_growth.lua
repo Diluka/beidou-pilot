@@ -99,7 +99,7 @@ c:write("management.state", "target_job=222\nmanage_advance=1\nmanage_hunt=1\n")
 c.scene.monsters_complete = false
 c:start()
 c:advance(300)
-local hunt = c:command("hunt", { hp_floor = 0.4, skill_id = 2001005 })
+local hunt = c:command("hunt", { skill_id = 2001005 })
 c:advance(500)
 assert(c:read("queue/done/" .. hunt) == "ok\n")
 c.character.level, c.scene.monsters_complete = 30, true

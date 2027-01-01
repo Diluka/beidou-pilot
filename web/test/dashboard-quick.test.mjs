@@ -6,7 +6,7 @@ import { formFixture, nodes } from "./form-fixture.mjs";
 const endpoint = "/api/workbenches/dev/probe";
 const quick = { runId: "run1", instanceId: "client1", characterId: 22, mapId: 100, hp: 0 };
 
-async function dashboard(t, bot = { ready: true, reason: null }, targets = null) {
+async function dashboard(t, bot = { ready: true, reason: null }, targets = null, activity = null) {
   const page = formFixture("dashboard");
   const requests = [];
   let current = quick;
@@ -17,6 +17,7 @@ async function dashboard(t, bot = { ready: true, reason: null }, targets = null)
       "/api/session": { authenticated: true, configured: true },
       "/api/workbenches": { workbenches: [{ id: "dev/probe", environment: "dev", name: "probe", running: true, containerId: "1" }] },
       [`${endpoint}/status`]: { quick: current, bot: { ...bot }, targets },
+      [`${endpoint}/status?activity=1`]: { quick: current, bot: { ...bot }, targets, activity },
       [`${endpoint}/actions`]: { job: { role: "dev/probe", action: request?.action, status: "succeeded" } },
       [`${endpoint}/quests`]: { quests: { available: [{ id: 123, name: "入门" }], accepted: [{ id: 456, name: "修炼" }], incomplete: false } },
     }[url];
@@ -47,12 +48,14 @@ test("LLM 日志从当前分区独立打开，不要求选中角色", async t =>
 test("独立目标跨标签显示，切区后清除；命令输出默认收起", async t => {
   const targets = { characterId: 22, mapId: 100, options: [], skills: [], mobs: [], huntSupported: true,
     hunt: { requestId: "h", phase: "fight", attacks: 7, hits: 4, version: 2, count: 3, skillId: 0, targetId: 0 } };
-  const page = await dashboard(t, { ready: true, reason: null }, targets);
+  const activity = { kind: "hunt", phase: "fight", checkedAt: 100000, mapId: 100 };
+  const page = await dashboard(t, { ready: true, reason: null }, targets, activity);
   for (const tab of ["狩猎", "战斗", "补给", "移动"]) {
     page.click(tab);
     const view = page.render();
     const panel = nodes(view, "./goal-panel");
     assert.equal(panel.length, 1);
+    assert.deepEqual(panel[0].props.activity, activity);
     assert.equal(panel[0].props.goal.progress.attacks, 7);
     const commands = nodes(view, "section").find(node => node.props.className === "panel command-panel");
     assert.equal(nodes(commands, "./goal-panel").length, 0);

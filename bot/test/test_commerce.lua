@@ -58,8 +58,10 @@ do
         capacities={["1"]=24,["2"]=36,["3"]=5,["4"]=24}}
     local stock = {items={},item_ids={},reserved={},max_count=2000,max_proceeds=100000,equipment_max_cost=0}
     local test = create()
+    local apple = 2010000
     test.catalog = supply.compile({shops={{map_id=100,npc_id=11,items={2000000,2000003},accepts={[2]=true,[3]=true,[4]=true}}},
         commerce=stock,items={catalog.by_id[2000000],catalog.by_id[2000003],
+            {item_id=apple,stack_max=100,recovery={hp=30}},
             {item_id=2020012,stack_max=100,recovery={hp=4000}}, {item_id=2000005,stack_max=100,recovery={hpR=100,mpR=100}}}})
     local function add(id,slot,n,spec,info)
         bag[#bag+1]={inventory_type=id//1000000,slot=slot,item_id=id,quantity=n}
@@ -110,6 +112,20 @@ do
         end
         return table.concat(slots,",")
     end
+    -- 只有紧张时才卖备用小药；仍需满足原有的药量安全和宠物保护条件。
+    add(apple,24,100,{hp=30},known)
+    stock.item_ids = {[apple]=true}
+    local function plan() return supply.plan(game,test.catalog,false,nil,nil,false,{hp=400,mp=400}) end
+    assert(plan().free_slots > 3 and sales(plan()) == "")
+    game.inventory.capacities["2"] = 36 - plan().free_slots + 3
+    local tight = plan()
+    assert(tight.free_slots == 3 and sales(tight) == "2:24" and tight.consume_cleanup)
+    tight.pet_hp = apple
+    assert(sales(tight) == "")
+    items[1].quantity = 1
+    assert(not plan().roles.hp.safe and sales(plan()) == "")
+    items[1].quantity, game.inventory.capacities["2"], stock.item_ids = 400, 36, {}
+    table.remove(bag)
     local p = supply.plan(game,test.catalog,false)
     assert(p.roles.hp.safe and p.roles.mp.safe)
     assert(sales(p)=="3:2,2:3,2:4,2:7,2:12,2:14,2:18,2:19,2:22,2:26,4:6",sales(p))

@@ -344,7 +344,7 @@ class ClientActionsTests(unittest.TestCase):
             {**move, "target": "a\nkind=stop"},
             {**move, "avoidDamage": True, "skillId": 1, "proximityRange": 2001},
             {**combat, "objectIds": "7", "halfWidth": 100.5},
-            {**combat, "mode": "area_single", "hpFloor": True},
+            {**combat, "mode": "area_single", "avoidDamage": True},
             *({**combat, "objectIds": value} for value in ("9" * 5000, "7,0", "1\nkind=stop", "１", "4294967296")),
             *({**bot, "kind": kind} for kind in ("stop", "stay", "hunt", "follow", "status\nkind=stop")),
             *({**bot, "ttl": ttl} for ttl in (None, True, 1.5, -1, 3601)),

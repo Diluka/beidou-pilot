@@ -32,6 +32,7 @@ COMBAT_ERRORS = {
     "map_changed": "角色已换图，停止战斗",
     "weapon_mismatch": "当前武器不适合该技能",
     "projectile_ammo_unverified": "无法确认投射物或弹药",
+    "hp_insufficient": "生命值不足，无法施放技能",
     "mp_insufficient": "魔力不足",
     "attack_stance_unavailable": "未能找到可出手的站位",
     "target_not_found": "所选范围内没有可见目标，请调整区域或改选怪物",
@@ -39,7 +40,6 @@ COMBAT_ERRORS = {
     "monsters_incomplete": "怪物列表未读全，请等场景更新后再试",
     "target_gone": "目标已不在当前范围",
     "attack_stalled": "攻击未能取得进展",
-    "hp_floor": "生命值达到停止战斗的下限",
 }
 
 
@@ -77,7 +77,6 @@ def quick_combat(
     target_map_id: int | None = None,
     skill_id: int | None = None,
     proximity_range: int | None = None,
-    hp_floor: float | None = None,
 ) -> JsonObject:
     if mode not in COMBAT_MODES:
         raise ClientError("invalid_combat_mode", "战斗模式无效。")
@@ -97,8 +96,6 @@ def quick_combat(
         raise ClientError("invalid_combat_option", "指定代理射程时必须同时指定技能 ID。")
     if proximity_range is not None and not 1 <= proximity_range <= 2000:
         raise ClientError("invalid_combat_option", "代理射程须为 1 至 2000。")
-    if hp_floor is not None and not 0 <= hp_floor <= 1:
-        raise ClientError("invalid_combat_option", "HP 下限须为 0 至 1 的比例。")
 
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
@@ -114,7 +111,7 @@ def quick_combat(
         isinstance(character_state.get(field), (int, float)) for field in ("x", "y")
     ):
         raise ClientError("character_unavailable", "无法确认当前角色位置，未请求战斗。")
-    extra: dict[str, str | int | float] = {
+    extra: dict[str, str | int] = {
         "mode": mode, "map_id": map_id, "scene_generation": state["scene_generation"],
     }
     if mob_ids is not None:
@@ -133,8 +130,6 @@ def quick_combat(
         extra["skill_id"] = skill_id
     if proximity_range is not None:
         extra["proximity_range"] = proximity_range
-    if hp_floor is not None:
-        extra["hp_floor"] = hp_floor
     (queue / "move-results").mkdir(parents=True, exist_ok=True)
     final_state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
     receiver = check_receiver(state, final_state, receiver["id"], character["id"], map_id)

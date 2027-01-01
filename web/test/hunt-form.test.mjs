@@ -21,7 +21,7 @@ const quick = quickContext({ ok: true, data: {
   character: { id: 22, hp: 100 }, native_values_valid: true,
 } });
 const progress = { request_id: "hunt1", phase: "fight", version: 1, count: 2, attacks: 3, hits: 2,
-  target_id: 7, skill_id: 4001344, hp_floor: 0.3, avoid_damage: false };
+  target_id: 7, skill_id: 4001344, avoid_damage: false };
 const props = { disabled: false, botReady: true, quick, targets: parseMoveTargets(scene),
   selection: { control: null, valid: true, preference: {} } };
 const submit = (form) => form.props.onSubmit({ preventDefault() {} });
@@ -106,22 +106,23 @@ test("只有群攻或只有单体时也能自动开始；缺资源可等，失�
     { avoidDamage: true, skillId: single.id, areaSkillId: area.id }]);
 });
 
-test("按自定义 HP 下限提交群攻以便复核；回到旧客户端时只提供一个技能栏", () => {
+test("生命值不足时可提交群攻等待恢复；回到旧客户端时只提供一个技能栏", () => {
   reset();
   const calls = [];
   const run = (value) => calls.push(value);
   const targets = parseMoveTargets({ ...loadout, auto_area_skill_id: undefined,
-    skills: [single, { ...area, unavailable_reason: "hp_floor" }] });
+    skills: [single, { ...area, unavailable_reason: "hp_insufficient" }] });
   const initial = render({ ...props, targets, run });
-  assert.match(JSON.stringify(initial), /按默认 HP 下限暂不可用/);
+  assert.match(JSON.stringify(initial), /生命值不足/);
   choose(initial, 1, area.id);
-  nodes(initial, "input")[0].props.onChange({ target: { value: "0.15" } });
-  submit(render({ ...props, targets, run }));
+  const manual = render({ ...props, targets, run });
+  assert.match(JSON.stringify(manual), /用药或补货托管.*等待资源恢复/);
+  submit(manual);
   const singleSlot = render({ ...props, run });
   assert.equal(nodes(singleSlot, "select").length, 1);
   assert.doesNotMatch(JSON.stringify(singleSlot), /群攻技能|不使用/);
   submit(singleSlot);
-  assert.deepEqual(calls, [{ avoidDamage: true, areaSkillId: area.id, hpFloor: 0.15 }, { avoidDamage: true, hpFloor: 0.15 }]);
+  assert.deepEqual(calls, [{ avoidDamage: true, areaSkillId: area.id }, { avoidDamage: true }]);
 });
 
 test("只按实际狩猎进度展示当前战术，不推测未报告的行为", () => {
@@ -136,7 +137,7 @@ test("只按实际狩猎进度展示当前战术，不推测未报告的行为",
   }
 });
 
-test("默认一键开始，无需已见活怪；可手选技能、设下限和关闭沿途防御", () => {
+test("默认一键开始，无需已见活怪；可手选技能和关闭沿途防御", () => {
   reset();
   const calls = [];
   const options = { ...props, run: (value) => calls.push(value) };
@@ -144,17 +145,9 @@ test("默认一键开始，无需已见活怪；可手选技能、设下限和�
   assert.match(JSON.stringify(form), /自动选择 · 双飞斩.*开始全图狩猎/);
   submit(form);
   nodes(form, "select")[0].props.onChange({ target: { value: "4001344" } });
-  nodes(form, "input")[0].props.onChange({ target: { value: "0.5" } });
-  nodes(form, "input")[1].props.onChange({ target: { checked: false } });
+  nodes(form, "input")[0].props.onChange({ target: { checked: false } });
   submit(render(options));
-  assert.deepEqual(calls, [{ avoidDamage: true }, { skillId: 4001344, hpFloor: 0.5, avoidDamage: false }]);
-  for (const value of ["-1", "1.1", "x"]) {
-    nodes(form, "input")[0].props.onChange({ target: { value } });
-    form = render(options);
-    assert.equal(nodes(form, "button")[0].props.disabled, true);
-    submit(form);
-  }
-  nodes(form, "input")[0].props.onChange({ target: { value: "" } });
+  assert.deepEqual(calls, [{ avoidDamage: true }, { skillId: 4001344, avoidDamage: false }]);
   form = render({ ...options, targets: parseMoveTargets({ ...scene, skills: [] }) });
   assert.match(JSON.stringify(form), /请改为自动选择/);
   submit(form);
@@ -163,7 +156,7 @@ test("默认一键开始，无需已见活怪；可手选技能、设下限和�
 
 test("自动选技可等待临时资源恢复，仍需先学会可用技能", () => {
   reset();
-  for (const reason of ["mp_insufficient", "projectile_ammo_unverified", "no_attack_skill"]) {
+  for (const reason of ["hp_insufficient", "mp_insufficient", "projectile_ammo_unverified", "no_attack_skill"]) {
     const targets = parseMoveTargets({ ...scene, auto_skill_id: undefined, combat_unavailable: reason });
     const form = render({ ...props, targets });
     assert.equal(nodes(form, "button")[0].props.disabled, reason === "no_attack_skill");
@@ -213,6 +206,7 @@ test("受理不代表出手；显示最新一轮的真实改道、战斗、等�
     ["wait", "no_candidates", /等待目标.*暂时没有/], ["scout", "scouting", /探查刷怪点/],
     ["wait", "no_monsters", /暂未看到活怪.*等待刷新/],
     ["wait", "no_reachable_field", /看得到怪物.*没有可到达的攻击位置/],
+    ["paused", "hp_insufficient", /暂停.*生命值不足/],
     ["paused", "mp_insufficient", /暂停.*魔力不足/], ["paused", "monsters_incomplete", /暂停.*怪物信息未读全/],
     ["paused", "movement_priority", /暂停.*等待当前移动结束/], ["paused", "terrain_unavailable", /暂停.*地形信息/],
     ["paused", "progress_stale", /狩猎暂停.*尚未收到最新狩猎进度/],
@@ -220,7 +214,6 @@ test("受理不代表出手；显示最新一轮的真实改道、战斗、等�
     ["observing", "slow_updates", /更新较慢.*暂时无法确认当前动作/],
     ["stopped", "directive_unavailable", /已停止.*无法发布狩猎指令/], ["stopped", "character_changed", /已停止.*角色已变化/],
     ["stopped", "handler_error", /已停止.*狩猎指挥异常/], ["stopped", "executor_missing", /已停止.*执行器未就绪/],
-    ["stopped", "hp_floor", /上次目标.*已停止.*停止下限/],
     ["stopped", "superseded", /已停止.*切换到新指令/],
   ]) {
     const targets = parsedMoveTargets(parseMoveTargets({ ...scene, mobs: [{ object_id: 7, label: "蓝蜗牛" }],
@@ -237,11 +230,11 @@ test("受理不代表出手；显示最新一轮的真实改道、战斗、等�
     assert.equal(nodes(render({ ...options, targets }), "button")[0].props.disabled, false);
   }
   const other = renderGoal({ ...options, targets: parseMoveTargets({ ...scene, hunt: { ...progress, request_id: "hunt2" } }) });
-  assert.match(JSON.stringify(other), /另一轮狩猎/);
   assert.match(JSON.stringify(other), /清理当前区域.*已请求攻击/);
-  assert.doesNotMatch(JSON.stringify(other), /尚未读到进展|准备狩猎/);
+  assert.doesNotMatch(JSON.stringify(other), /另一轮狩猎|hint warning|尚未读到进展|准备狩猎/);
   const stopped = { ...options, targets: parseMoveTargets({ ...scene,
     hunt: { ...progress, request_id: "resumed-hunt-2", phase: "stopped", reason: "executor_missing" } }) };
-  assert.match(JSON.stringify(renderGoal(stopped)), /另一轮狩猎.*已停止.*执行器未就绪/);
+  assert.match(JSON.stringify(renderGoal(stopped)), /上次目标.*已停止.*执行器未就绪/);
+  assert.doesNotMatch(JSON.stringify(renderGoal(stopped)), /另一轮狩猎|hint warning/);
   assert.equal(nodes(render(stopped), "button")[0].props.disabled, false);
 });

@@ -117,20 +117,26 @@ do
 end
 
 do
-    local game, data, add, shop = fixture()
+    local game, data, add, shop, slots = fixture()
     game.character.max_hp = 301
     data.items[#data.items + 1] = { item_id = 2000002, stack_max = 80, recovery = { hp = 300 } }
     data.items[#data.items + 1] = { item_id = 2000005, stack_max = 100, recovery = { hpR = 50, mpR = 50 } }
-    shop.items = { 2000002, 2000005, mp }
+    shop.items = { hp, 2000002, 2000005, mp }
     local p = supply.plan(game, data, false)
-    assert(not p.hp_item and p.roles.hp.item_id == 2000005 and p.mp_item == mp and p.low)
+    -- 升到 301 HP，150 点药不再是采购候选，但背包里的四组足够使用。
+    assert(p.hp_item == hp and p.roles.hp.have == 400 and p.mp_item == mp and not p.low and p.complete)
+    assert(not p.medicines.hp[hp] and p.medicines.hp[2000005])
+    p = supply.plan(game, data, false, shop, nil, false, {hp=450, mp=100})
+    assert(p.roles.hp.have == 400 and p.roles.hp.missing == 50 and not p.items[hp])
+    assert(p.items[2000005].count == 50 and not p.low)
+    for i = 2, 5 do slots[i].quantity = 0 end
     add(2000002, 1)
     p = supply.plan(game, data, false)
     assert(p.hp_item == 2000002 and p.items[2000002].count == 319)
     game.inventory.items = { game.inventory.items[1], game.inventory.items[10] }
     shop.items = { 2000005 }
     p = supply.plan(game, data, false)
-    assert(p.hp_item == 2000002 and not p.mp_item and #p.orders == 1 and p.orders[1].count == 800)
+    assert(p.hp_item == 2000002 and not p.mp_item and #p.orders == 1 and p.orders[1].count == 799)
     game.inventory.items[2].item_id = 2000005
     p = supply.plan(game, data, false)
     assert(p.hp_item == 2000005 and p.mp_item == 2000005 and p.orders[1].count == 799)
@@ -191,7 +197,7 @@ do
     assert(p.unknown.mp == "quantity_unavailable" and not p.safe_to_resume and not p.items[water])
 end
 
--- 等级够且能顶替小药才合并；缺大药时不能用小药冲抵，也不能把只剩一瓶的普通药优先绑给宠物。
+-- 达到等级才合并，跨药号抵扣库存；宠物优先绑定奖励药。
 do
     local game, data, add, shop, slots = fixture()
     local gift = { item_id = 2000016, stack_max = 100, recovery = { hp = 300 } }
@@ -211,7 +217,7 @@ do
     data.items[#data.items + 1] = { item_id = large, stack_max = 100, recovery = { hp = 1000 } }
     shop.items = { large, mp }
     p = supply.plan(game, data, false, shop, live(shop, large, 50))
-    assert(p.items[large].count == 400 and p.hp_item == gift.item_id)
+    assert(p.items[large].count == 300 and p.hp_item == gift.item_id)
 end
 
 -- 双恢复药只能抵扣一次；宠物可以用小药不等于能拿小药替代大药。
@@ -231,10 +237,11 @@ do
     assert(p.items[both].count == 650 and p.roles.hp.missing == 300 and p.roles.mp.missing == 350)
     game.character.max_hp = 601
     p = supply.plan(game, data, false)
-    assert(not p.low and p.hp_item == 2000016 and p.mp_item == 2000018 and p.items[both].count == 750)
+    assert(not p.low and p.hp_item == 2000016 and p.mp_item == 2000018 and p.items[both].count == 650)
     game.character.max_hp = 751
     p = supply.plan(game, data, false)
     assert(p.low and p.hp_item == 2000016 and p.items[both].count == 750 and not p.manual_roles.hp)
+    assert(p.roles.hp.backup == 99 and p.roles.hp.have == 0 and p.items[both].needed == 20)
     game.character.max_hp = 600
     for _ = 1, 6 do add(both, 100) end
     p = supply.plan(game, data, false)
@@ -263,7 +270,7 @@ do
     end
     local p = plan()
     assert(p.roles.hp.have == 275 and p.roles.mp.have == 296 and p.roles.hp.safe and p.roles.mp.safe)
-    assert(#p.orders == 1 and p.orders[1].item_id == 2060000 and not p.medicines.hp and not p.medicines.mp)
+    assert(#p.orders == 1 and p.orders[1].item_id == 2060000 and not p.medicines.hp[2000002])
     local red, blue = add(2000016,1), add(2000018,1)
     p = plan()
     assert(p.hp_item == 2000016 and p.mp_item == 2000018 and #p.orders == 1)
@@ -275,6 +282,7 @@ do
     gift.req_level, game.character.max_hp = 40, 1100
     p = plan()
     assert(p.hp_item == 2000016 and not p.roles.hp.safe and p.items[2001000].count == 400)
+    assert(p.roles.hp.backup == 276 * 300 // 440)
     red.quantity = 0
     assert(plan().hp_item == 2000002 and not plan().roles.hp.safe)
     red.quantity = 1
@@ -468,6 +476,19 @@ do
     assert(trade.step(trade.new(), supply.plan(game, data, false), shop, window).kind == "wait")
 end
 
+-- 宠粮不参与一小时采购，不能挤掉下家店红药的最后一格。
+do
+    local game, data, _, _, slots = fixture()
+    local pet_shop = store(3, 0, {food})
+    data.shops[2] = pet_shop
+    for i = 2, 5 do slots[i].quantity = 5 end
+    game.inventory.capacities["2"] = #slots + 1
+    local window = live(pet_shop, food, 10)
+    local p = supply.plan(game, data, true, pet_shop, window, false, {hp=400, mp=400})
+    assert(p.other_slots == 2 and p.free_slots == 1 and p.items[food].count == 200)
+    assert(trade.step(trade.new(), p, pet_shop, window).kind == "next_shop")
+end
+
 -- 标准箭矢按四整组补差，计入现有兼容掉落，不把弩矢当作弓矢。逐笔用实收确认。
 do
     local game, data, add, shop = fixture(1452002)
@@ -598,7 +619,8 @@ do
     luna.items[#luna.items + 1] = special
     window.buy_items[3] = { item_id = special, unit_price = 0, bundle_quantity = 1 }
     p = supply.plan(game, catalog, false, luna, window)
-    assert(#p.orders == 1 and p.orders[1].item_id == mp and p.orders[1].count == 400)
+    assert(#p.orders == 2 and p.items[red].count == 200 and p.items[mp].count == 200)
+    assert(p.safe_to_resume and not p.items[special], "共用库存先保两栏，不买零价药")
     game.inventory.items = { game.inventory.items[1] }
     p = supply.plan(game, catalog, false, luna, window)
     assert(p.items[red].count == 400 and p.items[mp].count == 400 and not p.items[special])

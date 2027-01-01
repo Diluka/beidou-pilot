@@ -129,7 +129,7 @@ local function parse_command(path)
         session_id = true, character_id = true, move_kind = true, if_request_id = true,
         avoid_damage = true, mode = true, object_ids = true, mob_ids = true,
         skill_id = true, area_skill_id = true, map_id = true, scene_generation = true,
-        proximity_range = true, hp_floor = true, count = true, pool = true,
+        proximity_range = true, count = true, pool = true,
         region_left = true, region_top = true, region_right = true, region_bottom = true,
     }
     for key in pairs(fields) do
@@ -190,10 +190,6 @@ local function parse_command(path)
                 local skill = math.tointeger(fields[key])
                 if not skill or skill <= 0 or skill > 2147483647 then return fields, "invalid_skill" end
             end
-        end
-        if fields.hp_floor then
-            local floor = tonumber(fields.hp_floor)
-            if not floor or floor < 0 or floor > 1 then return fields, "invalid_hp_floor" end
         end
         if fields.avoid_damage and fields.avoid_damage ~= "0" and fields.avoid_damage ~= "1" then
             return fields, "invalid_avoid_damage"
@@ -261,9 +257,8 @@ local function parse_command(path)
         if fields.proximity_range and not tonumber(fields.proximity_range) then
             return fields, "invalid_proximity_range"
         end
-        if fields.hp_floor and not tonumber(fields.hp_floor) then return fields, "invalid_hp_floor" end
     elseif fields.move_kind or fields.avoid_damage or fields.mode or fields.object_ids
-        or fields.skill_id or fields.proximity_range or fields.hp_floor or fields.region_left then
+        or fields.skill_id or fields.proximity_range or fields.region_left then
         return fields, "unknown_field"
     elseif (fields.kind == "follow" or fields.kind == "status" or fields.kind == "kpq" or fields.kind == "lpq")
         and (fields.source == "web" or fields.session_id or fields.character_id)

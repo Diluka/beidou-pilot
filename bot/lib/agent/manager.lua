@@ -632,7 +632,6 @@ local function move_request(context, state, command, world)
         end
         request.skill_id = tonumber(command.skill_id)
         request.proximity_range = tonumber(command.proximity_range)
-        request.hp_floor = tonumber(command.hp_floor)
     end
     return request
 end
@@ -658,7 +657,6 @@ local function combat_request(command, now, world)
     end
     request.skill_id = tonumber(command.skill_id)
     request.proximity_range = tonumber(command.proximity_range)
-    request.hp_floor = tonumber(command.hp_floor)
     if request.skill_id and request.proximity_range then request.range_policy = "proximity" end
     request.map_id = world.map_id
     local directive, reason = directives.resolve({}, request, world)
@@ -735,7 +733,7 @@ end
 
 local function publish_hunt(context, state, request)
     state.hunt = {request_id = request.request_id, phase = "starting", version = 0, count = 0, attacks = 0,
-        hits = 0, skill_id = request.skill_id or request.area_skill_id or 0, target_id = 0, hp_floor = request.hp_floor,
+        hits = 0, skill_id = request.skill_id or request.area_skill_id or 0, target_id = 0,
         avoid_damage = request.avoid_damage, mob_ids = request.mob_ids}
     state.targets_at = nil
     publish_request(context, state, request)
@@ -744,16 +742,14 @@ end
 local function hunt_request(context, state, command, world)
     if not world.scene_generation then return nil, "world_unavailable" end
     local c = world.character
-    local floor = tonumber(command.hp_floor) or 0.3
     if not c.hp or not c.max_hp or c.max_hp <= 0 then return nil, "world_unavailable" end
     if c.hp <= 0 then return nil, "character_dead" end
-    if c.hp <= floor * c.max_hp then return nil, "hp_floor" end
     local request = {
         kind = "hunt", request_id = command.id, version = protocol.VERSION,
         map_id = world.map_id, scene_generation = world.scene_generation, character_id = c.id,
         mob_ids = command.mob_ids,
         skill_id = tonumber(command.skill_id), area_skill_id = tonumber(command.area_skill_id),
-        hp_floor = floor, avoid_damage = command.avoid_damage ~= "0",
+        avoid_damage = command.avoid_damage ~= "0",
     }
     -- 只校验本次请求，不把自动选中的技能固化到 Goal；补给和交接后仍用原始偏好重新选择。
     local loadout, why = skills.loadout(c, world.inventory_info, request)
@@ -762,8 +758,7 @@ local function hunt_request(context, state, command, world)
     end
     if not loadout then
         local stop = skills.stop_reason(bot_root(context), why)
-        if stop or (why ~= "mp_insufficient" and why ~= "projectile_ammo_unverified"
-            and (request.skill_id or request.area_skill_id or why == "hp_floor")) then
+        if stop or (request.skill_id or request.area_skill_id) and not skills.temporary[why] then
             return nil, stop or why
         end
     end
@@ -1222,7 +1217,7 @@ local function handle_maintenance(context, state, result)
         elseif previous and previous.kind == "hunt" then
             local world, actor = context.game.world, context.game.character
             if result.ok and previous.map_id == world.map_id and previous.character_id == actor.id
-                and actor.hp and actor.max_hp and actor.hp > previous.hp_floor * actor.max_hp then
+                and actor.hp and actor.hp > 0 then
                 state.leg = (state.leg or 0) + 1
                 previous.request_id = context.tick.script_id .. "-hunt-" .. state.leg
                 previous.scene_generation, previous.published_at = world.scene_generation, nil
@@ -1362,7 +1357,7 @@ function M.step(context, state)
     local status = read_status(context, state)
     local dead = world.ready and actor and actor.id == plan.actor and actor.hp == 0
     if not plan.dead and dead then
-        -- 调度器可能先看到了死亡，也可能在上一拍已经按生命下限结束狩猎。
+        -- 调度器可能先看到了死亡。只保留死亡时仍在执行的狩猎。
         if status and not (status.state == "failed" and status.reason == "character_dead") then
             finish_pending(context, state, status)
         end
@@ -1599,8 +1594,7 @@ function M.step(context, state)
     if not state.pq_guard and not caring and state.return_hunt and world.ready then
         local previous = state.return_hunt
         state.return_hunt = nil
-        if actor and actor.id == previous.character_id and actor.hp and actor.max_hp
-            and actor.hp > previous.hp_floor * actor.max_hp then
+        if actor and actor.id == previous.character_id and actor.hp and actor.hp > 0 then
             if world.map_id == previous.map_id then
                 handle_maintenance(context, state, {kind = "finish", ok = true, previous = previous})
             elseif worker then

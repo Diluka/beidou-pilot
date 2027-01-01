@@ -82,7 +82,7 @@ nodes:
       - {kind: file, value: bot/lib/supply/discard.lua, description: 在安全地点逐槽丢弃明确无用的禁售药，核对槽位和总量。}
       - {kind: file, value: cli/beidou_pilot/commerce_catalog.py, description: 核对历史未决交易、受保护装备及购装预算和范围。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
-      - {kind: symbol, file: bot/lib/supply/plan.lua, value: medicine, description: 分别抵扣足以替代拟购红药、蓝药的奖励药库存。}
+      - {kind: symbol, file: bot/lib/supply/plan.lua, value: medicine, description: 合并日常可用药，单列备用小药，单独筛选可新购的药。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: rechargeable, description: 飞镖与枪弹共用持有组、可用容量和缺组判断。}
       - {kind: symbol, file: cli/beidou_pilot/supply_catalog.py, value: prepare, description: 合并客户端物品和 Bot 共享的匹配版本商店目录，缺可靠目录时仍保留背包护理。}
       - {kind: symbol, file: bot/lib/agent/supply_catalog.lua, value: parse, description: 区分完整选店资料和仅限背包物品的资料。}
@@ -302,8 +302,10 @@ flows:
       - id: list
         kind: action
         name: 重算药品和食品缺口
-        summary: 先抵扣实有适用药，按授权开有限的指导书，到账后再算商店缺口。未积累样本时按原来红蓝各四组及奖励药规则处理。
-        notes: 动态目标红蓝各至少一组。新购药须达到等级且单次恢复至少达到对应上限的一半。现有奖励药和同效药也可按日常触发缺口判断。双恢复药的原库存只扣一次。指导书不能当成已经到账的药；商店不限总供应量，按实际缺口分批买。有宠食品补至 200，回城卷不补。
+        summary: 合并实有药量，先保应急再算续航。按授权开书，到账后才扣减采购量。
+        notes: |
+          达到等级的纯恢复药不分来源，单次恢复达到日常缺口或上限一半就算一份（默认红 40%、蓝 50%）。不同编号合计，双效药只分一次。较弱的单效药按总恢复量折算备用份数，不抵应急预警和采购目标。消耗栏剩余超过三格时保留备用小药，紧张时按原安全条件清理。
+          新购药仍须达到等级、单次恢复至少一半。狩猎不足一分钟按四组备药，有授权且有适用指导书或兑换药时，进店至少按一组补差，不在预警线停购。指导书不算现货；按实际缺口分批买。有宠食品补至 200，回城卷不补。
       - id: discard
         kind: decision
         name: 能确认无用禁售药已处理吗？
@@ -345,7 +347,7 @@ flows:
       - {id: idle, kind: outcome, name: 主控恢复待命, summary: 不恢复旧任务。商店窗口仍在时等待解除，不重复交易。}
       - {id: safe, kind: decision, name: 核心物资够安全恢复吗？, summary: 区分已补齐、未齐但安全与不足；食品短缺本身不阻止恢复。}
       - {id: back, kind: decision, name: 需要返程时能回到原图吗？, summary: 自动补给中断原任务后，只有开启返程才安排回原图。, concept: agent-care.travel}
-      - {id: resume, kind: outcome, name: 交回补给结果并复核药栏, summary: 有原任务时重新核对恢复条件。, notes: 恢复狩猎需同角色、回到原图且生命高于原下限。}
+      - {id: resume, kind: outcome, name: 交回补给结果并复核药栏, summary: 有原任务时重新核对恢复条件。, notes: 恢复狩猎需同一角色存活并回到原图。}
       - {id: stop, kind: outcome, name: 停止本轮，不自动恢复原任务, summary: 保留短缺或未确认原因，已发交易不盲目重放。}
       - {id: restart, kind: outcome, name: 请求重启当前客户端, summary: 自动补给传送在付款前被界面打断。重登入图后按实际库存和授权重新决定，不续跑旧路线或旧任务。}
     transitions:

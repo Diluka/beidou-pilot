@@ -5,7 +5,7 @@ import { formFixture, nodes } from "./form-fixture.mjs";
 
 const combat = formFixture("combat-form");
 const quick = { instanceId: "instance", runId: "run", characterId: 22, mapId: 1, hp: 100 };
-const render = (props) => combat.render({ quick, huntTab: false, ...props });
+const render = (props) => combat.render({ quick, huntTab: false, renderHunt: () => null, ...props });
 const reset = () => combat.reset();
 
 test("群攻只供狩猎：独立战斗不展示群攻，只有群攻可用时不能自动或手动提交", () => {
@@ -15,6 +15,7 @@ test("群攻只供狩猎：独立战斗不展示群攻，只有群攻可用时�
     skills: [{ id: 1001005, name: "群体攻击", level: 10, kind: "area" }],
   });
   const props = { targets, disabled: false, run: () => assert.fail("不得发起群攻战斗") };
+  chooseMode(render(props), "area_continuous");
   const form = render(props);
   assert.doesNotMatch(JSON.stringify(form), /群体攻击/);
   assert.equal(nodes(form, "button")[0].props.disabled, true);
@@ -22,7 +23,7 @@ test("群攻只供狩猎：独立战斗不展示群攻，只有群攻可用时�
   render(props).props.onSubmit({ preventDefault() {} });
 });
 
-test("指定怪物保留显式技能与 HP，自动模式不传技能", () => {
+test("指定怪物保留显式技能，自动模式不传技能", () => {
   reset();
   const calls = [];
   const props = { disabled: false, targets: { mobs: [{ objectId: 7, label: "怪物", hpPercent: null }], skills: [{ id: 123, name: "技能", level: 1 }] }, run: (value) => calls.push(value) };
@@ -30,17 +31,16 @@ test("指定怪物保留显式技能与 HP，自动模式不传技能", () => {
   nodes(form, "select")[0].props.onChange({ target: { value: "objects" } });
   form = render(props);
   nodes(form, "select")[2].props.onChange({ target: { value: "123" } });
-  nodes(form, "input")[0].props.onChange({ target: { value: "0.3" } });
   form = render(props);
   form.props.onSubmit({ preventDefault() {} });
-  assert.deepEqual(calls[0], { mode: "objects", halfWidth: 200, halfHeight: 120, objectIds: "7", skillId: 123, hpFloor: 0.3 });
+  assert.deepEqual(calls[0], { mode: "objects", halfWidth: 200, halfHeight: 120, objectIds: "7", skillId: 123 });
   nodes(form, "select")[2].props.onChange({ target: { value: "" } });
   form = render(props);
   form.props.onSubmit({ preventDefault() {} });
   assert.equal("skillId" in calls[1], false);
 });
 
-test("默认范围显示选技和距离；不提交无效参数或不可用技能", () => {
+test("区域模式默认范围显示选技和距离；不提交无效参数或不可用技能", () => {
   reset();
   const calls = [];
   const targets = {
@@ -48,19 +48,22 @@ test("默认范围显示选技和距离；不提交无效参数或不可用技�
     mobs: [{ objectId: 7, label: "蓝蜗牛", offset: { x: 233, y: 60 } }],
   };
   const props = { disabled: false, targets, run: (value) => calls.push(value) };
+  chooseMode(render(props), "area_continuous");
   let form = render(props);
   assert.match(JSON.stringify(form), /双飞斩/);
   assert.match(JSON.stringify(form), /横向 233/);
   form.props.onSubmit({ preventDefault() {} });
   assert.deepEqual(calls, [{ mode: "area_continuous", halfWidth: 200, halfHeight: 120 }]);
-  for (const [index, text] of [[0, "15"], [1, "1001"], [2, "1.1"]]) {
+  for (const [index, text] of [[0, "15"], [1, "1001"]]) {
     reset();
+    chooseMode(render(props), "area_continuous");
     nodes(render(props), "input")[index].props.onChange({ target: { value: text } });
     form = render(props);
     assert.equal(nodes(form, "button")[0].props.disabled, true);
     form.props.onSubmit({ preventDefault() {} });
   }
   reset();
+  chooseMode(render(props), "area_continuous");
   form = render({ ...props, targets: { ...targets, autoSkillId: undefined, combatUnavailable: "mp_insufficient" } });
   assert.equal(nodes(form, "button")[0].props.disabled, true);
   form.props.onSubmit({ preventDefault() {} });
@@ -75,7 +78,7 @@ const chooseMode = (form, value) => nodes(form, "select")[0].props.onChange({ ta
 const toggle = (form, index) => nodes(nodes(form, "fieldset")[0], "input")[index].props.onChange();
 const submit = (form) => nodes(form, "form")[0].props.onSubmit({ preventDefault() {} });
 
-test("战斗全图复用狩猎发令，保留多选和零只类型，进度只看回执和原始投影", () => {
+test("战斗默认全图复用狩猎发令，保留多选和零只类型，进度只看回执和原始投影", () => {
   reset();
   const hunt = formFixture("hunt-form");
   const calls = [];
@@ -85,7 +88,9 @@ test("战斗全图复用狩猎发令，保留多选和零只类型，进度只�
       renderHunt: (selection) => hunt.render({ disabled: false, botReady: true, quick, targets, selection,
         run: (preference) => calls.push(preference) }) });
   };
-  chooseMode(view(), "hunt");
+  assert.equal(nodes(view(), "select")[0].props.value, "hunt");
+  submit(view());
+  assert.deepEqual(calls.splice(0), [{ avoidDamage: true }]);
   assert.doesNotMatch(JSON.stringify(view()), /区域半宽|区域半高|最近一只|选区内暂时/);
   assert.match(JSON.stringify(view()), /主攻怪物.*蓝蜗牛.*待刷新/);
   toggle(view(), 0);
@@ -113,6 +118,7 @@ test("区域预览只计主攻，指定实例不带模板，零只不自动解�
   reset();
   const calls = [];
   const view = (changes = {}) => render({ disabled: false, targets: parseMoveTargets({ ...scene, ...changes }), run: (v) => calls.push(v) });
+  chooseMode(view(), "area_continuous");
   assert.match(JSON.stringify(view()), /当前选区内可见 1 只怪物/);
   toggle(view(), 1);
   assert.match(JSON.stringify(view()), /未看到主攻怪物/);

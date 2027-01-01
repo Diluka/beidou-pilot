@@ -328,6 +328,7 @@ const combatReasons: Record<string, string> = {
   weapon_unknown: "无法确认已装备的武器",
   job_mismatch: "当前职业不能使用该技能",
   projectile_ammo_unverified: "请检查飞镖或箭矢是否足够",
+  hp_insufficient: "生命值不足，无法使用该技能",
   mp_insufficient: "魔力不足，请补充 MP 或改选其他技能",
   mp_unknown: "未读到当前魔力值",
   attack_stance_unavailable: "还没有找到可出手的站位",
@@ -338,7 +339,6 @@ const combatReasons: Record<string, string> = {
   invalid_mob_ids: "主攻怪物类型无效，请重新选择",
   attack_stalled: "战斗未取得进展",
   target_gone: "目标已离开",
-  hp_floor: "生命值已达到停止下限",
   out_of_range_x: "正在调整与怪物的距离",
   out_of_range_y: "正在调整高度",
   terrain_blocked: "地形阻挡",
@@ -367,7 +367,7 @@ export type MoveTargets = {
   huntLoadoutSupported?: boolean;
   hunt?: CombatProgress & {
     version: number; count: number; platform?: number; x?: number; y?: number;
-    avoidDamage?: boolean; hpFloor?: number; tactic?: string;
+    avoidDamage?: boolean; tactic?: string;
   };
   options: MoveTargetOption[];
   mobs: CombatTargetOption[];
@@ -392,14 +392,13 @@ export function currentGoal(quick: QuickContext | null, targets: MoveTargets | n
   if (!targets.huntSupported) return null;
   const hunt = targets.hunt;
   // 点击前已知的旧请求不能确认新一轮。补给归来、聊天接管等新请求则以主控回报为准。
-  const another = !!acceptedId && !!hunt && hunt.requestId !== acceptedId;
-  if (acceptedId && (!hunt || (another && hunt.requestId === previousId))) return { kind: "pending", another } as const;
+  if (acceptedId && (!hunt || (hunt.requestId === previousId && hunt.requestId !== acceptedId))) return { kind: "pending" } as const;
   if (!hunt) return null;
-  return { kind: hunt.phase === "stopped" ? "last" : "hunt", progress: hunt, targets, another } as const;
+  return { kind: hunt.phase === "stopped" ? "last" : "hunt", progress: hunt, targets } as const;
 }
 
 export function temporarySkillIssue(reason?: string) {
-  return reason === "mp_insufficient" || reason === "projectile_ammo_unverified";
+  return reason === "hp_insufficient" || reason === "mp_insufficient" || reason === "projectile_ammo_unverified";
 }
 
 export function attackSkillChoices(targets: MoveTargets | null, value: string, hunt?: { kind: SkillKind; otherSelected: boolean }) {
@@ -410,10 +409,9 @@ export function attackSkillChoices(targets: MoveTargets | null, value: string, h
     ` · ${skills.find((skill) => skill.id === automatic)?.name ?? automatic}`;
   const options = skills.map((skill) => {
     const reason = skill.unavailableReason;
-    const hpPreview = hunt?.kind === "area" && reason === "hp_floor";
-    const issue = hpPreview ? "按默认 HP 下限暂不可用" : reason && combatReason(reason);
+    const issue = reason && combatReason(reason);
     return {
-      value: String(skill.id), disabled: !!reason && !hpPreview && !(hunt && temporarySkillIssue(reason)),
+      value: String(skill.id), disabled: !!reason && !(hunt && temporarySkillIssue(reason)),
       label: `${skill.name} · Lv ${skill.level}${issue ? ` · ${issue}` : ""}`,
     };
   });
@@ -424,7 +422,7 @@ export function attackSkillChoices(targets: MoveTargets | null, value: string, h
   if (value && !selected) unavailable = "skill_not_learned";
   if (!value && !hunt?.otherSelected && automatic === undefined) {
     unavailable = hunt?.kind === "area"
-      ? skills.find((skill) => temporarySkillIssue(skill.unavailableReason) || skill.unavailableReason === "hp_floor")?.unavailableReason
+      ? skills.find((skill) => temporarySkillIssue(skill.unavailableReason))?.unavailableReason
       : targets?.combatUnavailable ?? (targets?.huntLoadoutSupported ? "no_attack_skill" : undefined);
   }
   return { options, skillId: selected?.id, unavailable };
@@ -557,7 +555,6 @@ export function parseMoveTargets(payload: unknown): MoveTargets | null {
         ...(typeof progress.platform === "number" ? { platform: progress.platform } : {}),
         ...(typeof progress.x === "number" && typeof progress.y === "number" ? { x: progress.x, y: progress.y } : {}),
         ...(typeof progress.avoid_damage === "boolean" ? { avoidDamage: progress.avoid_damage } : {}),
-        ...(typeof progress.hp_floor === "number" ? { hpFloor: progress.hp_floor } : {}),
       };
     }
   }

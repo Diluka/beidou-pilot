@@ -2,7 +2,6 @@
 local band = require("lib.hunt.band")
 local cells = require("lib.hunt.cells")
 local config = require("lib.config")
-local defaults = require("defaults")
 local effects = require("lib.skill_effects")
 local states = require("lib.observation.effects").states
 local capabilities = require("lib.combat.capabilities")
@@ -17,29 +16,27 @@ local function discount(active)
 end
 
 -- 只核对本次要评估的本人技能：战场投入看群疗，短移站位看祝福。
-local function ready(ctx, plan, request, id)
+local function ready(ctx, plan, id)
     local c, now = ctx.game.character, ctx.tick.time
     local learned = c.skills_complete and c.skills and (c.skills[tostring(id)] or c.skills[id])
     if not learned or not learned.level or learned.level <= 0 or not plan.catalog
         or not config.enabled(ctx.state.bot_root, "buffs") or plan.unknown[id] or now < (plan.cooldown[id] or 0)
         or plan.pending or plan.receiving or plan.exclusive or not states(c) then return end
-    local floor = math.max(request.hp_floor, defaults.pot_hp / 100)
-    local cap = capabilities.inspect(ctx.game, id, plan.catalog, nil, floor)
+    local cap = capabilities.inspect(ctx.game, id, plan.catalog)
     local first = cap.dispatchable and cap.action.effects[1]
-    if first and first.target == "self_and_party" and first.geometry then return cap, floor end
+    if first and first.target == "self_and_party" and first.geometry then return cap end
 end
 
-function M.outgoing(ctx, plan, request)
-    local heal = ready(ctx, plan, request, HEAL)
-    return heal
+function M.outgoing(ctx, plan)
+    return ready(ctx, plan, HEAL)
 end
 
-local function blessing(ctx, plan, request)
-    local bless, floor = ready(ctx, plan, request, BLESS)
+local function blessing(ctx, plan)
+    local bless = ready(ctx, plan, BLESS)
     if not bless then return end
     local c, active = ctx.game.character, {}
     for _, buff in ipairs(c.buffs) do active[buff.stat] = buff end
-    for _, option in ipairs(skills.candidates(c, plan.catalog, active, ctx.game.inventory, floor)) do
+    for _, option in ipairs(skills.candidates(c, plan.catalog, active, ctx.game.inventory)) do
         if option.id == BLESS then
             for stat in pairs(option.effects) do
                 for _, unknown in pairs(plan.unknown) do
@@ -76,7 +73,7 @@ local function snapshot(ctx, world, sample, report, battle, wall)
         map_id = world.map_id, scene_generation = world.scene_generation, party_id = sample.party_id,
         party_generation = sample.party_generation, at = now, wall = wall}
     -- 缺血与求助都不是落点。施法者只在相遇时按双端实际范围评估恢复，不能借此引导走位或转场。
-    local bless = blessing(ctx, plan, request)
+    local bless = blessing(ctx, plan)
     if bless and improvement(bless, states(ctx.game.character)) == nil then bless = nil end
     local count, lifetime = 0, 0
     -- shared 只支持 1 KiB 的浅表；一份事实原子替换全部队友，技能成本和等级只传一次。

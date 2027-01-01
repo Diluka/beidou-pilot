@@ -1,4 +1,5 @@
 import { combatReason, mobTypeNames, type currentGoal } from "@/lib/quick-actions";
+import type { BotActivity } from "@/lib/workbenches";
 
 const phases: Record<string, string> = {
   starting: "准备狩猎", fight: "清理当前区域", travel: "前往下一群", scout: "探查刷怪点",
@@ -45,20 +46,24 @@ const followPhases: Record<string, string> = {
   crossing: "跨图跟随 · 前往传送门", teleport: "使用超级传送", scroll: "使用回城卷",
 };
 
-const names = { hunt: "全图狩猎", pending: "全图狩猎", last: "全图狩猎", combat: "战斗", escort: "沿途防御", follow: "跟随" };
+const names = {
+  idle: "待命中", move: "移动", follow: "跟随", hunt: "全图狩猎", combat: "战斗", escort: "沿途防御",
+  maintenance: "角色维护", kpq: "废都组队任务", lpq: "时空裂缝组队任务", dead: "角色已死亡", busy: "主控忙碌",
+};
 
-export default function GoalPanel({ goal, stale, ready }: {
-  goal: ReturnType<typeof currentGoal>; stale: boolean; ready: boolean;
-}) {
-  let content;
-  if (stale || !ready || !goal) {
-    content = <p className={stale ? "hint warning" : "hint"}>{stale ? "原生采样过期，等待更新后确认目标进度。" :
-      !ready ? "等待角色和主控就绪。" : "暂无目标进度回报。"}</p>;
-  } else if (goal.kind === "pending") {
-    content = <p className="hint">{goal.another && "当前快照来自另一轮狩猎。"}狩猎请求已受理，尚未读到进展。请勿重复提交。</p>;
+const stages = {
+  idle: "", starting: "准备中", active: "进行中", travel: "正在赶路", fight: "正在交战", wait: "等待中",
+  paused: "已暂停", blocked: "操作受阻",
+};
+
+type Goal = NonNullable<ReturnType<typeof currentGoal>>;
+
+function goalProgress(goal: Goal, targetName?: string | null) {
+  if (goal.kind === "pending") {
+    return <p className="hint">狩猎请求已受理，尚未读到进展。请勿重复提交。</p>;
   } else if (goal.kind === "follow") {
     const { phase, target, goal: map } = goal.progress;
-    content = <p><strong>{followPhases[phase] ?? "等待跟随状态"}</strong> · {target}{map && ` · 目标地图 ${map}`}</p>;
+    return <p><strong>{followPhases[phase] ?? "等待跟随状态"}</strong> · {target}{map && ` · 目标地图 ${map}`}</p>;
   } else {
     const { progress, targets, kind } = goal;
     const hunt = kind === "hunt" || kind === "last" ? progress : null;
@@ -74,16 +79,13 @@ export default function GoalPanel({ goal, stale, ready }: {
       hunt && phase === "travel" && `目标区域${mobIds ? "主攻" : ""} ${hunt.count} 只`,
       travelling && hunt?.x !== undefined && `目的地 (${hunt.x}, ${hunt.y})`,
       travelling && hunt?.avoidDamage !== undefined && (hunt.avoidDamage ? "沿途防御" : "只赶路"),
-      hunt?.hpFloor !== undefined && `HP 下限 ${Number((hunt.hpFloor * 100).toFixed(2))}%`,
-      hunt && `指令版本 ${hunt.version}`,
     ].filter(Boolean);
     const actions = [
       hunt?.tactic && tactics[hunt.tactic] && `策略：${tactics[hunt.tactic]}`,
       skillId > 0 && (targets.skills.find(item => item.id === skillId)?.name ?? `技能 ${skillId}`),
-      targetId > 0 && (targets.mobs.find(item => item.objectId === targetId)?.label ?? `怪物 ${targetId}`),
+      targetName || (targetId > 0 && (targets.mobs.find(item => item.objectId === targetId)?.label ?? `怪物 ${targetId}`)),
     ].filter(Boolean);
-    content = <>
-      {"another" in goal && goal.another && <p className="hint warning">主控报告的是另一轮狩猎，与上次网页受理的请求不同。</p>}
+    return <>
       <p><strong>{phaseText}</strong>{reasonText && ` · ${reasonText}`}</p>
       {mobIds && <p className="hint">主攻：{mobTypeNames(mobIds, targets.mobTypes)}</p>}
       {!rechecking && <>
@@ -96,10 +98,57 @@ export default function GoalPanel({ goal, stale, ready }: {
       </>}
     </>;
   }
+}
+
+export default function GoalPanel({ goal, activity, stale, ready, reason }: {
+  goal: Goal | null; activity?: BotActivity | null; stale: boolean; ready: boolean; reason?: string | null;
+}) {
+  if (stale || !ready) {
+    const message = stale ? "原生采样过期，等待更新。" : reason === "state_stale" ? "主控心跳已过期，暂时无法确认活动。" :
+      reason === "command_handoff" ? "正在交接主控，等待新主控回报。" : reason === "map_unavailable" ? "等待角色进入地图。" :
+      reason === "script_not_running" ? "主控未运行。" : "等待角色和主控就绪。";
+    return <section className="panel goal-panel" aria-labelledby="goal-title">
+      <h2 id="goal-title">Bot 当前活动</h2>
+      <p role="status" className={stale || reason === "state_stale" ? "hint warning" : "hint"}>{message}</p>
+    </section>;
+  }
+
+  // 活动是本次实际动作，专项进度可能仍属于维护前的目标。沿途防御归属移动。
+  const progress = goal && goal.kind !== "last" && goal.kind !== "pending" ? goal.kind : null;
+  const matches = !activity || activity.kind === (progress === "escort" ? "move" : progress);
+  const pending = goal?.kind === "pending" && (!activity || activity.kind === "hunt");
+  const kind = matches && progress ? progress : activity?.kind;
+  const detail = matches && progress ? goal : null;
+  const target = activity?.phase === "fight" ? activity.target?.name : null;
+  const warning = !pending && (!kind || kind === "dead" || activity?.phase === "blocked" || activity?.phase === "paused");
+  const updated = activity && new Date(activity.checkedAt);
   return <section className="panel goal-panel" aria-labelledby="goal-title">
-    <header><h2 id="goal-title">{goal?.kind === "last" ? "上次目标" : "当前目标"}</h2>
-      {goal && ready && !stale && <span className="pill">{names[goal.kind]}</span>}
+    <header><h2 id="goal-title">Bot 当前活动</h2>
+      {updated && <time dateTime={updated.toISOString()}>更新于 {updated.toLocaleTimeString("zh-CN", { hour12: false })}</time>}
     </header>
-    <div role="status">{content}</div>
+    <div role="status">
+      <div className="activity-line">
+        <span className={`activity-label${warning ? " caution" : kind === "idle" ? " idle" : ""}`}>
+          {pending ? "等待狩猎回报" : kind ? names[kind] : "活动未知"}
+        </span>
+        {!pending && !detail && activity && activity.phase !== "idle" && <span>
+          {activity.kind === "dead" ? "等待复活" : stages[activity.phase]}{target && ` · ${target}`}
+        </span>}
+      </div>
+      {detail && goalProgress(detail, target)}
+      {!kind && goal?.kind !== "pending" && <p className="hint">主控已就绪，暂时读不到当前动作。可查看「运行日志 → 机器人事件」。</p>}
+      {activity?.phase === "blocked" && <p className="hint">请在「运行日志 → 机器人事件」中查看受阻原因。</p>}
+      {goal?.kind === "pending" && goalProgress(goal)}
+      {activity && <p className="activity-location">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/>
+        </svg>
+        {activity.mapName || `地图 ${activity.mapId}`}{activity.channel && ` · 频道 ${activity.channel}`}
+      </p>}
+    </div>
+    {goal?.kind === "last" && <details className="activity-history">
+      <summary>上次目标 · 全图狩猎</summary>
+      {goalProgress(goal)}
+    </details>}
   </section>;
 }

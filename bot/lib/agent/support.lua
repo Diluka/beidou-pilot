@@ -27,15 +27,15 @@ function M.local_state(ctx, world, sample)
         result.hp, result.max_hp, result.mp, result.max_mp = c.hp, c.max_hp, c.mp, c.max_mp
         -- 只在实际发布时观察自己。首次跨过吃药线不能代表自救不足；不等同伴回复，也不改变用药。
         local request = ctx.state.agent_manager and ctx.state.agent_manager.active_request
-        if result.activity == "hunt" and request and request.kind == "hunt" and request.hp_floor
+        if result.activity == "hunt" and request and request.kind == "hunt"
             and sample.request_id and request.request_id == sample.request_id and c.hp < c.max_hp * defaults.pot_hp / 100 then
             local now = ctx.tick.time
             if last and last.request == sample.request_id and last.scene == world.scene_generation
                 and last.map == world.map_id and last.actor == c.id and last.party == sample.party_id
                 and last.generation == sample.party_generation and last.maximum == c.max_hp
                 and last.seq + 1 == sample.sample_seq and now > last.at and now - last.at < 2.5
-                -- 同样一段净损失再来一次就会触及本人停猎线。微小波动不等于需要救援。
-                and c.hp < last.hp and c.hp - (last.hp - c.hp) <= c.max_hp * request.hp_floor then
+                -- 再损失同样的生命将只剩三成或更少时向队友求助，不打断本人的狩猎或用药。
+                and c.hp < last.hp and c.hp - (last.hp - c.hp) <= c.max_hp * 0.3 then
                 result.pressure = true
             end
             ctx.state.recovery_sample = {request = sample.request_id, scene = world.scene_generation, map = world.map_id,
