@@ -95,6 +95,31 @@ do
     assert(c:read("targets.json"):find('"request_id":"' .. id .. '"', 1, true) and c:count("use_item") == 1)
 end
 
+-- 只选耗血群攻时，支付不了本次消耗就不能出手。只有托管用药才等待恢复。
+for _, potions in ipairs({ false, true }) do
+    local c = Client.new()
+    c:manage("hunt")
+    if potions then c:manage("hunt", "potions") end
+    c.world.facing, c.character.hp = "Right", 8
+    c.character.attack_profile = { family = "mace", weapon_id = 1322005, action_set = 1, move_action = 2 }
+    c.character.skills = { ["1001005"] = { level = 1, resource = { mpCon = 6, hpCon = 8, damage = 72, mobCount = 6 } } }
+    c.inventory.status, c.inventory.equipped = "ok", { { slot = -11, item_id = 1322005 } }
+    c.scene.monsters = { mob(1, 60) }
+    c:start()
+    c:advance(500)
+    local id = c:command("hunt", { area_skill_id = 1001005 })
+    c:advance(800)
+    assert(c:count("skill") == 0)
+    if potions then
+        assert(c:read("queue/done/" .. id) == "ok\n" and c:read("targets.json"):find("hp_insufficient"))
+        c:allow("skill")
+        c.character.hp = 9
+        assert(c:expect("skill").skill_id == 1001005)
+    else
+        assert(c:read("queue/rejected/" .. id) == "rejected=hp_insufficient\n")
+    end
+end
+
 -- 同一次狩猎按可覆盖数量切单攻、群攻；耗尽 MP 后不能自动重启。
 do
     local c = mage()

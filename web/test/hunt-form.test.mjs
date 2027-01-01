@@ -115,7 +115,9 @@ test("生命值不足时可提交群攻等待恢复；回到旧客户端时只�
   const initial = render({ ...props, targets, run });
   assert.match(JSON.stringify(initial), /生命值不足/);
   choose(initial, 1, area.id);
-  submit(render({ ...props, targets, run }));
+  const manual = render({ ...props, targets, run });
+  assert.match(JSON.stringify(manual), /用药或补货托管.*等待资源恢复/);
+  submit(manual);
   const singleSlot = render({ ...props, run });
   assert.equal(nodes(singleSlot, "select").length, 1);
   assert.doesNotMatch(JSON.stringify(singleSlot), /群攻技能|不使用/);

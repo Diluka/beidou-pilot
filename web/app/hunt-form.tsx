@@ -83,7 +83,7 @@ export default function HuntForm({ disabled, botReady, quick, targets, handoff, 
         {unavailable && <p className="hint warning">
           {dual && unavailable === "no_attack_skill" ? "未学会可用的单体或群攻技能" : combatReason(unavailable)}。
           {manual && !canWait && "请改为自动选择或另选技能。"}
-          {canWait && "可以开始狩猎。没有可替代的攻击时将暂停，等待资源恢复。"}
+          {canWait && "若没有其他可用攻击，只有开启对应的用药或补货托管才会等待资源恢复，否则无法开始或继续狩猎。"}
         </p>}
         <button disabled={!canStart}>开始全图狩猎</button>
       </>
