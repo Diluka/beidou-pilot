@@ -62,7 +62,6 @@ local function request_spec(request)
             if type(request.proximity_range) == "number" then
                 target.combat_proximity_range = request.proximity_range
             end
-            if type(request.hp_floor) == "number" then target.combat_hp_floor = request.hp_floor end
         end
         return {
             kind = "navigate",
@@ -83,7 +82,6 @@ local function request_spec(request)
             skill_id = type(request.skill_id) == "number" and request.skill_id or nil,
             range_policy = type(request.range_policy) == "string" and request.range_policy or nil,
             proximity_range = type(request.proximity_range) == "number" and request.proximity_range or nil,
-            hp_floor = type(request.hp_floor) == "number" and request.hp_floor or nil,
             positioning = true,
         }
     end

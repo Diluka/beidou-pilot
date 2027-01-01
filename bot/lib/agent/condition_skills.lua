@@ -1,5 +1,6 @@
 -- 只生成自身增益候选，不判断补放时机。映射依据北斗 1.12 StatEffect.loadFromData 和原版 Skill IMG。
 -- 仅靠 time/pad 等字段无法区分增益、召唤、怪物效果和持续扣血（龙之魂）。
+local defaults = require("defaults")
 local M = {}
 local rules = {}
 
@@ -138,7 +139,7 @@ function M.attack_mp(character, base)
     return M.mp_cost(base, M.mp_percent(character, nil, active), active)
 end
 
-local function candidate(id, rule, row, character, active, percent, hp_floor)
+local function candidate(id, rule, row, character, active, percent)
     if
         (row.time or 0) <= 0
         or (row.cooltime or 0) < 0
@@ -153,13 +154,7 @@ local function candidate(id, rule, row, character, active, percent, hp_floor)
 
     local hp = row.hpCon or 0
     if rule.effects.BOOSTER then
-        if
-            hp <= 0
-            or not hp_floor
-            or hp_floor < 0
-            or (character.max_hp or 0) <= 0
-            or character.hp - hp <= character.max_hp * hp_floor
-        then
+        if hp <= 0 or (character.max_hp or 0) <= 0 or character.hp - hp <= character.max_hp * defaults.pot_hp / 100 then
             return
         end
     elseif hp ~= 0 then
@@ -190,7 +185,7 @@ local function candidate(id, rule, row, character, active, percent, hp_floor)
     }
 end
 
-function M.candidates(character, catalog, active, inventory, hp_floor)
+function M.candidates(character, catalog, active, inventory)
     local result = {}
     if
         not character.skills
@@ -213,7 +208,7 @@ function M.candidates(character, catalog, active, inventory, hp_floor)
             local levels = catalog.skills[id]
             local row = levels and levels[learned.level]
             if row then
-                local skill = candidate(id, rule, row, character, active, percent, hp_floor)
+                local skill = candidate(id, rule, row, character, active, percent)
                 if skill then result[#result + 1] = skill end
             end
         end

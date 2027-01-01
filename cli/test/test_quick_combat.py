@@ -67,14 +67,12 @@ class QuickCombatTests(unittest.TestCase):
             "region_left": -190, "region_top": -100, "region_right": 210, "region_bottom": 140,
         }, kwargs["extra"])
 
-    def test_dev_skill_proxy_and_hp_floor_are_forwarded(self):
-        calls, _ = self.run_combat("ok", half_width=64, half_height=32, skill_id=4001002,
-                                   proximity_range=90, hp_floor=0.3)
+    def test_dev_skill_proxy_is_forwarded(self):
+        calls, _ = self.run_combat("ok", half_width=64, half_height=32, skill_id=4001002, proximity_range=90)
         extra = calls[0][1]["extra"]
         self.assertEqual(64, extra["region_right"] - 10)
         self.assertEqual(4001002, extra["skill_id"])
         self.assertEqual(90, extra["proximity_range"])
-        self.assertEqual(0.3, extra["hp_floor"])
 
     def test_template_ids_bind_both_area_modes_to_current_map(self):
         for mode in ("area_continuous", "area_single"):
@@ -133,8 +131,8 @@ class QuickCombatTests(unittest.TestCase):
         self.assertEqual("invalid_object_ids", error.exception.code)
 
     def test_explicit_skill_is_independent_of_dev_range(self):
-        calls, result = self.run_combat("ok", mode="objects", object_ids="7", skill_id=4001344, hp_floor=0.3)
-        self.assertEqual({"mode": "objects", "object_ids": "7", "skill_id": 4001344, "hp_floor": 0.3,
+        calls, result = self.run_combat("ok", mode="objects", object_ids="7", skill_id=4001344)
+        self.assertEqual({"mode": "objects", "object_ids": "7", "skill_id": 4001344,
                           "map_id": 100, "scene_generation": 3},
                          calls[0][1]["extra"])
         self.assertIn("所选目标", result["message"])
@@ -147,6 +145,9 @@ class QuickCombatTests(unittest.TestCase):
         with self.assertRaises(ClientError) as error:
             self.run_combat("rejected=need_escape")
         self.assertEqual("need_escape", error.exception.code)
+        with self.assertRaisesRegex(ClientError, "生命值不足") as error:
+            self.run_combat("rejected=hp_insufficient")
+        self.assertEqual("hp_insufficient", error.exception.code)
         with self.assertRaises(ClientError) as error:
             self.run_combat("rejected=mp_insufficient")
         self.assertEqual("mp_insufficient", error.exception.code)

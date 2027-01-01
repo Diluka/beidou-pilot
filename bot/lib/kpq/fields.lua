@@ -197,7 +197,7 @@ function M.observe(ctx, s, q, coupons)
 end
 
 local function reserve(c)
-    -- 与通用战斗的生命下限一致。恢复交给主控，不能先假设下一瓶药生效。
+    -- 废都首关选台预留三成生命，不能先假设下一瓶药生效。
     return c.max_hp and c.hp - c.max_hp * 0.3 or 0
 end
 

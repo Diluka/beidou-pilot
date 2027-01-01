@@ -20,7 +20,6 @@ function M.start(goal, _now)
     if type(spec.directive_topic) == "string" and spec.directive_topic ~= "" then
         params.directive_topic = spec.directive_topic
     end
-    if type(spec.hp_floor) == "number" then params.hp_floor = spec.hp_floor end
     if type(spec.skill_id) == "number" then params.skill_id = spec.skill_id end
     if params.mode == nil and params.directive_topic == nil then error("invalid_directive") end
     if params.mode == "objects" and params.object_ids == nil and params.directive_topic == nil then

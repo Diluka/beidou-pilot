@@ -57,9 +57,9 @@ ice.character.skills["2201002"].resource.range = nil
 assert(capabilities.inspect(ice, 2201002, ice_catalog, { [2201002] = 0 }).dispatch_reason == "distance_unknown")
 
 local hero, _, slash = actor(111, 1402004, 1001005, 20, { damage = 130, hpCon = 16, mpCon = 14, mobCount = 6 })
-hero.character.hp = 316
-assert(slash().reason == "hp_floor")
-hero.character.hp = 317
+hero.character.hp = 16
+assert(slash().reason == "hp_insufficient")
+hero.character.hp = 17
 assert(slash().usable and slash().dispatch_reason == "skill_range_unverified")
 hero.character.skills["1001005"].resource.hpCon = nil
 assert(slash().reason == "hp_cost_unknown")
