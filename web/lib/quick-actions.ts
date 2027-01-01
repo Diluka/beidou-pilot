@@ -19,7 +19,8 @@ export type PartySnapshot = PartyContext & {
 };
 
 export function isBotControl(action: unknown) {
-  return action === "bot" || action === "idle" || action === "move" || action === "combat" || action === "hunt" || action === "supply";
+  return action === "bot" || action === "idle" || action === "move" || action === "combat" || action === "hunt" ||
+    action === "supply" || action === "gacha";
 }
 
 export function quickActionAvailability({ quick, botReady, submitting, activeAction }: {
@@ -39,6 +40,7 @@ export function quickActionAvailability({ quick, botReady, submitting, activeAct
     combat: inGame && botCommands,
     idle: available || (inGame && !submitting && activeAction === "revive"),
     supply: botCommands,
+    gacha: inGame && botCommands && activeAction !== "gacha" && quick.hp !== null && quick.hp > 0,
     revive: inGame && !busy && quick.hp === 0,
     quests: inGame && !busy,
   };
@@ -133,8 +135,21 @@ export function filterQuests(choices: QuestChoices, search: string): QuestChoice
 
 export type SupplyStatus = "completed" | "partial";
 
+// 按原版高级券窗口的控件编号排序，不按画面行列排序。
+export const gachaPools = ["射手村", "魔法密林", "勇士部落", "废弃都市", "林中之城", "古代神社", "男澡堂", "女澡堂", "新叶城", "诺特勒斯号"] as const;
+export type GachaResult = {
+  status: "completed" | "insufficient_tickets" | "inventory_full";
+  pool: number; requested: number; drawn: number; remaining: number;
+};
+
+export function gachaSummary(result: GachaResult) {
+  const reason = result.status === "completed" ? "抽奖完成" : result.status === "insufficient_tickets" ? "百宝券不足，已停止" : "背包空间不足，已停止";
+  return `${gachaPools[result.pool - 1]} · 已抽 ${result.drawn}/${result.requested} 次，剩余 ${result.remaining} 张券。${reason}。`;
+}
+
 export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"], expectedRequestId?: string): {
   message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string; supplyStatus?: SupplyStatus;
+  gacha?: GachaResult;
   noActiveManager?: true; botRequestId?: string;
   queuedRequestId?: string;
 } | null {
@@ -147,7 +162,7 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
   const failedId = record(error?.details)?.request_id;
   if (scoped && expectedRequestId && failedId !== undefined && failedId !== expectedRequestId) return null;
   if (data?.status === "queued" && response?.ok === true) {
-    if (!isBotControl(action) || response.command !== undefined ||
+    if (!isBotControl(action) || action === "gacha" || response.command !== undefined ||
         typeof data.request_id !== "string" || !/^[a-f0-9]{32}$/.test(data.request_id) ||
         (expectedRequestId && (action === "idle" ? data.target_request_id : data.request_id) !== expectedRequestId) ||
         typeof data.message !== "string" || !data.message.trim()) return null;
@@ -189,6 +204,16 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
     if (action === "supply") {
       if (data.status !== "completed" && data.status !== "partial") return null;
       return { message: data.message, confirmed: true, supplyStatus: data.status };
+    }
+    if (action === "gacha") {
+      const { status, requested, drawn, remaining, pool } = data;
+      if ((status !== "completed" && status !== "insufficient_tickets" && status !== "inventory_full") ||
+          !positiveInt32(requested) || requested > 100 || !positiveInt32(pool) || pool > gachaPools.length ||
+          typeof drawn !== "number" || !Number.isInteger(drawn) || drawn < 0 || drawn > requested ||
+          typeof remaining !== "number" || !Number.isSafeInteger(remaining) || remaining < 0 ||
+          (status === "completed") !== (drawn === requested) || (status === "insufficient_tickets" && remaining !== 0)) return null;
+      const gacha: GachaResult = { status, requested, drawn, remaining, pool };
+      return { message: gachaSummary(gacha), confirmed: true, gacha };
     }
     if (action === "hunt") {
       if (data.status !== "accepted" || typeof data.request_id !== "string") return null;

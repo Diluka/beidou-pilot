@@ -34,6 +34,19 @@ FLAGS = (
     "pquest",
 )
 RECOVERY = ("hp", "mp", "hpR", "mpR", "moveTo")
+# 原版 203 组还包括牛奶、请帖和回退卷，部分物品与通用回城卷共享目的地。
+RETURN_SCROLL_TARGETS = {
+    2030000: 999999999,
+    2030001: 104000000,
+    2030002: 101000000,
+    2030003: 102000000,
+    2030004: 100000000,
+    2030005: 103000000,
+    2030006: 105040300,
+    2030007: 211041500,
+    2030019: 120000000,
+    2030020: 600000000,
+}
 BUFFS = set(
     (
         "time pad pdd mad mdd acc eva speed jump booster mhpR mhpRRate mmpR mmpRRate padRate madRate pddRate "
@@ -212,7 +225,7 @@ def plain_items(image: ImgDirectory, group: int, allowed: frozenset[int]) -> lis
     kind = {206: "arrow", 207: "ammo", 233: "ammo"}.get(group, "plain")
     known = fields[group].union(FLAGS, {"slotMax", "price"})
     by_flags: dict[int, list[int]] = {}
-    names = ("02030007",) if group == 203 else image.child_names(())
+    names = (f"{i:08d}" for i in RETURN_SCROLL_TARGETS) if group == 203 else image.child_names(())
     for name in names:
         if len(name) != 8 or not name.isdecimal():
             continue
@@ -247,7 +260,13 @@ def plain_items(image: ImgDirectory, group: int, allowed: frozenset[int]) -> lis
                 continue
         elif group == 203:
             spec, _ = image.read_tree((name, "spec"), canvases="none")
-            if not info or spec is None or len(spec) != 1 or _properties(spec) != {"moveTo": 211041500}:
+            if (
+                info.get("price", -1) < 0
+                or spec is None
+                or len(spec) != 1
+                or spec[0].tag != "long"
+                or _properties(spec) != {"moveTo": RETURN_SCROLL_TARGETS[item_id]}
+            ):
                 continue
         elif group == 210:
             if info.get("type") != 1 or not image.child_names((name, "mob")):

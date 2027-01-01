@@ -68,7 +68,10 @@ function M.surplus(row, facts, p, keep)
         if group == 206 then return family ~= 3 and weapon ~= 145 and weapon ~= 146 and p.weapon_id ~= 1472063 end
         return false
     end
-    if facts.info.plain then return id // 10000 == 204 or id == 2030007 or id >= 2101001 and id <= 2101005 end
+    if facts.info.plain then
+        return id // 10000 == 204 or id >= 2030000 and id <= 2030007 or id == 2030019 or id == 2030020
+            or id >= 2101001 and id <= 2101005
+    end
     local spec = facts.spec
     if id < 2000000 or id >= 2030000 or not spec or spec.moveTo or spec.special or spec.other or spec.buff then
         return false

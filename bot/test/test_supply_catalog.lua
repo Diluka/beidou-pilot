@@ -90,7 +90,7 @@ local defaults = assert(read(projection .. "ok\t10000\t1000000\t0\t0\t0\t0\n"))
 assert(defaults.commerce.max_count == 10000 and defaults.commerce.max_proceeds == 1000000)
 
 local pickups = "ok\t42\t100000\t0\t0\t0\t8\t3010019\n"
-    .. "plain\t0\t2030007\t2044901\t2101001\n"
+    .. "plain\t0\t2030000\t2030004\t2030007\t2030019\t2030020\t2044901\t2101001\n"
     .. "plain\t8\t3010019\n"
     .. "plain\t1\t2044904\n"
     .. "etc\t8192\t4000015\n"
@@ -102,7 +102,7 @@ local all = plan.compile(assert(read(projection:gsub("22\t0\t4\n", "22\t0\t16\n"
 local setup = all.shops[3]
 assert(setup.accepts[3] and not setup.accepts[1] and not setup.accepts[2] and not setup.accepts[4] and not setup.recharge)
 assert(all.accepts[3] and all.commerce.item_ids[3010019])
-for _, id in ipairs({2030007, 2044901, 2101001, 3010019}) do
+for _, id in ipairs({2030000, 2030004, 2030007, 2030019, 2030020, 2044901, 2101001, 3010019}) do
     assert(all.commerce.items[id].info.known and all.commerce.items[id].info.plain and not all.by_id[id])
 end
 assert(all.commerce.items[3010019].info.tradeBlock == 1 and all.commerce.items[2044904].info.quest == 1)

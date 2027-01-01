@@ -104,7 +104,7 @@ local function ordinary(p, name, id, stack, target, have, low, current_safe, sub
     local usable = have + (substitute or 0)
     local safe = current_safe or usable >= low
     p.roles[name] = { item_id = id, have = usable, target = target, low = low, safe = safe }
-    if not safe or (name == "scroll" and have == 10) then p.low = true end
+    if not safe then p.low = true end
     if not safe and name ~= "food" then p.safe_to_resume = false end
     local order = p.items[id]
     if not order then
@@ -320,8 +320,6 @@ function M.plan(game, catalog, has_pet, shop, live, manuals_enabled)
     if not catalog.by_id then catalog = M.compile(catalog) end
     p.complete, p.safe_to_resume = true, true
     local c = game.character
-    local scroll = catalog.by_id[2030000]
-    ordinary(p, "scroll", 2030000, scroll and scroll.stack_max, 20, p.counts[2030000], 10)
     if not positive(c.level) then
         gap(p, "character", "level_unavailable")
     else

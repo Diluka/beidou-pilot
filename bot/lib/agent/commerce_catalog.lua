@@ -67,7 +67,7 @@ local function add(items, f)
             elseif info.arrow then
                 if id // 1000 ~= 2060 and id // 1000 ~= 2061 then return end
             elseif info.plain then
-                if id ~= 2030007 and group ~= 204 and group ~= 210 and group ~= 301 then return end
+                if group ~= 203 and group ~= 204 and group ~= 210 and group ~= 301 then return end
             elseif id < 4000000 then return end
             items[id] = {item_id = id, info = info}
         end

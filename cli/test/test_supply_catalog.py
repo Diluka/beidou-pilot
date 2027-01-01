@@ -109,24 +109,21 @@ class SupplyCatalogTest(unittest.TestCase):
             patch.object(ImgDirectory, "read_tree", autospec=True, side_effect=ImgDirectory.read_tree) as read,
         ):
             self.assertIsNone(prepare(self.backend, self.path, job=400, weapon_id=1472061, maintenance=True))
-        self.assertCountEqual(
-            [c.args[0].name for c in opened.call_args_list], ["0200.img", "0203.img", "0207.img", "0212.img"]
-        )
+        self.assertCountEqual([c.args[0].name for c in opened.call_args_list], ["0200.img", "0207.img", "0212.img"])
         self.assertCountEqual(
             [c.args[1] for c in read.call_args_list if c.args[0].path.name in ("0203.img", "0212.img")],
-            [("02030000", "info"), ("02120000", "info")],
+            [("02120000", "info")],
         )
         self.assertEqual(
             self.path.read_text(),
             (
-                "1\t2120000\t6\t1\n"
+                "1\t2120000\t5\t1\n"
                 "2000001\t100\t0\t150\t0\t0\t0\n"
                 "2000002\t150\t10\t0\t0\t50\t25\n"
-                "2030000\t100\t0\t0\t0\t0\t0\n"
                 "2070000\t500\t10\t0\t0\t0\t0\t1\n"
                 "2070015\t1000\t10\t0\t0\t0\t0\t0\n"
                 "2120000\t200\t0\t0\t0\t0\t0\n"
-                "1\t10\t20\t4\t2000001\t2030000\t2070000\t2120000\n"
+                "1\t10\t20\t3\t2000001\t2070000\t2120000\n"
             ),
         )
         self.backend.read.assert_not_called()
@@ -152,7 +149,7 @@ class SupplyCatalogTest(unittest.TestCase):
                 patch("beidou_pilot.supply_catalog.ImgDirectory", wraps=ImgDirectory) as opened,
             ):
                 self.assertIsNone(prepare(self.backend, self.path, job=job, weapon_id=weapon_id, maintenance=True))
-                self.assertCountEqual([int(c.args[0].stem) for c in opened.call_args_list], [200, 203, 212, *groups])
+                self.assertCountEqual([int(c.args[0].stem) for c in opened.call_args_list], [200, 212, *groups])
                 items, shops, _ = self.merchandise()
                 ids = {int(line.split("\t", 1)[0]) for line in items}
                 self.assertEqual({i // 10000 for i in ids} & {206, 207, 233}, groups)
@@ -181,7 +178,7 @@ class SupplyCatalogTest(unittest.TestCase):
         )
         items, shops, _ = self.merchandise()
         self.assertIn("2000001\t100\t0\t150\t0\t0\t0", items)
-        self.assertIn("1\t10\t20\t3\t2000001\t2030000\t2120000", shops)
+        self.assertIn("1\t10\t20\t2\t2000001\t2120000", shops)
         self.assertNotIn("2070000", self.path.read_text())
 
     def test_other_base_ammo_only_proves_recharge_not_purchase_or_sale(self) -> None:
@@ -355,9 +352,18 @@ class SupplyCatalogTest(unittest.TestCase):
         write_img(
             self.consume / "0203.img",
             {
-                "02030000": {"info": {}},
-                "02030004": {"info": {"price": 1}, "spec": {"moveTo": 211041500}},
+                "02030000": {"info": {"price": 200}, "spec": {"moveTo": 999999999}},
+                "02030001": {"info": {"price": 250, "quest": 1}, "spec": {"moveTo": 104000000}},
+                "02030002": {"info": {"price": 250}, "spec": {"moveTo": 101000000, "script": "unknown"}},
+                "02030003": {"info": {"price": 250}, "spec": {"moveTo": 211041500}},
+                "02030004": {"info": {"price": 250}, "spec": {"moveTo": 100000000}},
+                "02030005": {"info": {"price": 250}, "spec": {"moveTo": Real(103000000)}},
+                "02030006": {"info": {"price": -1}, "spec": {"moveTo": 105040300}},
                 "02030007": {"info": {"price": 1}, "spec": {"moveTo": 211041500}},
+                "02030008": {"info": {"price": 200}, "spec": {"moveTo": 999999999}},
+                "02030019": {"info": {"price": 250}, "spec": {"moveTo": 120000000}},
+                "02030020": {"info": {"price": 250}, "spec": {"moveTo": 600000000}},
+                "02030100": {"info": {"price": 225}, "spec": {"moveTo": 999999999}},
             },
         )
         scroll = {"success": 60, "incPAD": 2, "price": 1}
@@ -395,11 +401,12 @@ class SupplyCatalogTest(unittest.TestCase):
         self.assertIsNone(prepare(self.backend, self.path, job=100, weapon_id=1322005, maintenance=True))
         items, shops, commerce = self.merchandise()
         self.assertIn("1\t10\t20\t1\t2000001\t23", shops)
-        self.assertFalse(any(row.startswith(("204", "210", "301", "2030007")) for row in items))
+        self.assertFalse(any(row.startswith(("203", "204", "210", "301")) for row in items))
         self.assertCountEqual(
             [line for line in commerce if line.startswith("plain\t")],
             [
-                "plain\t0\t2030007",
+                "plain\t0\t2030000\t2030004\t2030007\t2030019\t2030020",
+                "plain\t1\t2030001",
                 "plain\t0\t2044901\t2044902",
                 "plain\t8\t2044903",
                 "plain\t1\t2044904",

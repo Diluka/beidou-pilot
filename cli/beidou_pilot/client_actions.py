@@ -6,6 +6,7 @@ from typing import TypeVar
 from .backend import Backend, ClientError, JsonObject
 from .quick_actions import quick_bot, quick_quests
 from .quick_combat import quick_combat
+from .gacha_request import submit_gacha
 from .quick_hunt import quick_hunt
 from .quick_move import quick_idle, quick_move
 from .quick_party import quick_party
@@ -73,6 +74,10 @@ def _dispatch(backend: Backend, request: JsonObject, progress: Callable[[JsonObj
     if action == "supply":
         fields()
         return quick_supply(backend)
+    if action == "gacha":
+        fields("count", "pool")
+        count, pool = optional("count", int), optional("pool", int)
+        return submit_gacha(backend, 1 if count is None else count, 1 if pool is None else pool, progress)
     if action == "idle":
         fields("ifRequestId")
         return quick_idle(backend, if_request_id=optional("ifRequestId", str))

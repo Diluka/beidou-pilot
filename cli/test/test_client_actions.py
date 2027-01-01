@@ -46,6 +46,68 @@ class ClientActionsTests(unittest.TestCase):
         self.clock.sleep.side_effect = reply
         return execute(self.backend, request, self.fail)
 
+    def test_gacha_validates_before_publication(self):
+        for invalid in (
+            {"count": 0},
+            {"count": 101},
+            {"count": 1.5},
+            {"count": True},
+            {"pool": 0},
+            {"pool": 11},
+            {"pool": "1"},
+            {"count": None},
+            {"itemId": 5451000},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ClientError) as raised:
+                execute(self.backend, {"action": "gacha", **invalid}, self.fail)
+            self.assertEqual(raised.exception.code, "usage")
+        self.assertFalse(list(self.queue.glob("*.cmd")))
+
+    def test_gacha_one_batch_progress_and_terminal_receipt(self):
+        def respond(_):
+            with control(self.backend, "test"):
+                cmd = dict(line.split("=", 1) for line in (self.queue / "slot1.cmd").read_text().splitlines())
+                self.assertEqual((cmd["source"], cmd["kind"], cmd["session_id"]), ("web", "gacha", self.manager["id"]))
+                self.assertEqual((cmd["count"], cmd["pool"]), (str(count), str(pool)))
+                job = cmd["id"]
+                accepted = self.queue / "done" / job
+                if not accepted.exists():
+                    accepted.write_text("ok\n")
+                    (self.queue.parent / "state.json").write_text(
+                        json.dumps(
+                            {
+                                "maintenance": {"gacha": {"request_id": job, "drawn": 0}},
+                            }
+                        )
+                    )
+                else:
+                    (self.queue / "move-results" / job).write_text(
+                        json.dumps(
+                            {
+                                "request_id": job,
+                                "status": status,
+                                "drawn": drawn,
+                                "remaining": 0,
+                                "requested": count,
+                                "pool": pool,
+                                "prizes": "2044901;" * drawn,
+                            }
+                        )
+                    )
+
+        for request, count, pool, status, drawn in (
+            ({}, 1, 1, "completed", 1),
+            ({"count": 100, "pool": 10}, 100, 10, "insufficient_tickets", 2),
+        ):
+            progress = []
+            with patch("beidou_pilot.gacha_request.time.sleep", side_effect=respond) as wait:
+                result = execute(self.backend, {"action": "gacha", **request}, progress.append)
+            self.assertEqual(wait.call_count, 2)
+            self.assertEqual(len(progress), 1)
+            self.assertEqual((result["status"], result["drawn"]), (status, drawn))
+            self.assertEqual(len(list(self.queue.glob("*.cmd"))), 1)
+            (self.queue / "slot1.cmd").unlink()
+
     def test_bound_bot_commands_confirm_acceptance_only(self):
         for kind, ttl, expected in (("follow", 0, "0"), ("status", 0, "0"), ("kpq", 0, "10"), ("kpq", 3600, "3600")):
             target = {"target": "同图玩家"} if kind == "follow" else {}

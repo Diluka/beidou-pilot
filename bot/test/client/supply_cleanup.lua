@@ -21,14 +21,13 @@ c.inventory.items = {
 }
 c.scene.npcs = { { template_id = 11, object_id = 55, x = 10, y = 100 } }
 c:write("agent-supply.tsv", table.concat({
-    "3\t2120000\t3\t1",
+    "3\t2120000\t2\t1",
     "2000002\t100\t0\t300\t0\t0\t0",
     "2000003\t100\t0\t0\t150\t0\t0",
-    "2030000\t100\t0\t0\t0\t0\t0",
-    "100\t11\t1\t3\t2000002\t2000003\t2030000\t18",
+    "100\t11\t1\t2\t2000002\t2000003\t18",
     "ok\t10000\t1000000\t0\t0\t0\t4",
     "ammo\t0\t2070006\t2330003",
-    "plain\t0\t2044901\t2049100\t3010063",
+    "plain\t0\t2030000\t2044901\t2049100\t3010063",
     "2022182\t0\tstat=1",
     "2000002\t0\thp=300",
 }, "\n") .. "\n")
@@ -59,10 +58,14 @@ c.shop = {
     buy_tab_index = 0,
     window = { instance_ref = ref },
     unavailable = {},
-    buy_items = {},
+    buy_items = { { index = 0, item_id = 2030000, unit_price = 400, raw_price = 400, bundle_quantity = 1 } },
 }
-handoff("shop_open", { npc_id = 11, open = true, busy = false, buy_tab_index = 0, window_ref = ref, buy_items = {} })
+handoff(
+    "shop_open",
+    { npc_id = 11, open = true, busy = false, buy_tab_index = 0, window_ref = ref, buy_items = c.shop.buy_items }
+)
 for index, sale in ipairs({
+    { 2030000, 3, 20, 200, 4000 },
     { 2070006, 4, 50, 20040, 20040 },
     { 2330003, 5, 1600, 1112, 1112 },
     { 2044901, 6, 2, 1, 2 },
@@ -85,7 +88,36 @@ end
 c:wait(function() return c:read("agent-operation.request") == c.id .. "\n" end)
 c.shop.open = false
 handoff("shop_close")
-c:advance(600)
+c:advance(2400)
 local events = c:read("events.jsonl")
-assert(events:find('"request_id":"' .. id .. '"') and events:find('"proceeds":21155'), events)
-assert(c:count("shop_trade") == 4 and #c.inventory.items == 6)
+assert(events:find('"request_id":"' .. id .. '"') and events:find('"proceeds":25155'), events)
+assert(c:count("shop_trade") == 5 and #c.inventory.items == 5, "无卷也不能再买回来")
+assert(c:read("agent-routes.request") == header and not c:read("agent-trade.receipt.lua"))
+
+-- 另起空卷库存，不继承上一次补给的短缺去重；即使旧货单中还列着通用卷也不应采购。
+local empty = Client.new()
+empty:manage("restock", "sell_items")
+empty.world.map_id = 100
+empty.character.mesos, empty.character.mesos_checksum_valid = 9000, true
+empty.inventory.capacities, empty.inventory.equipped = { ["2"] = 24 }, {}
+empty.inventory.items = {
+    { inventory_type = 2, slot = 1, item_id = 2000002, quantity = 400 },
+    { inventory_type = 2, slot = 2, item_id = 2000003, quantity = 400 },
+}
+empty:write("agent-supply.tsv", table.concat({
+    "3\t2120000\t3\t1",
+    "2000002\t100\t0\t300\t0\t0\t0",
+    "2000003\t100\t0\t0\t150\t0\t0",
+    "2030000\t100\t0\t0\t0\t0\t0",
+    "100\t11\t1\t3\t2000002\t2000003\t2030000\t2",
+    "ok\t10000\t1000000\t0\t0\t0\t1",
+    "plain\t0\t2030000",
+}, "\n") .. "\n")
+empty:start(true)
+empty:advance(2400)
+assert(empty:read("state.json"):find('"short":false') and not empty:read("agent-routes.request"))
+local request = empty:command("supply")
+empty:advance(1200)
+assert(empty:read("queue/done/" .. request) == "ok\n" and empty:read("events.jsonl"):find(request, 1, true))
+assert(not empty:read("agent-routes.request") and not empty:read("agent-operation.request"))
+assert(empty:count("shop_trade") == 0)

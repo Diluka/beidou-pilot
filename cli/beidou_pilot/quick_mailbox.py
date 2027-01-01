@@ -135,7 +135,7 @@ def queued(request_id: str) -> JsonObject:
 
 def publish_quick_command(
     queue: Path,
-    kind: Literal["supply", "revive", "stop", "move", "combat", "hunt", "follow", "status", "kpq"],
+    kind: Literal["supply", "revive", "stop", "move", "combat", "hunt", "follow", "status", "kpq", "gacha"],
     request_id: str,
     created_ms: int,
     session_id: str,

@@ -230,6 +230,7 @@ test("MCP 只接收结构化动作，现场读数与业务错误不暴露宿主�
   const action = (args: Record<string, unknown>) => client.callTool({ name: "submitWorkbenchAction", arguments: { role, ...args } });
   for (const args of [
     { request: { action: "cli", commandLine: "status" } }, { request: { action: "click", x: 10, y: 20 } },
+    { request: { action: "gacha" } },
     { request: { action: "open", source: "web" } }, { request: { action: "open" }, source: "web" },
     { request: { action: "open", skipCi: "false" } },
   ]) assert.equal((await action(args)).isError, true);

@@ -709,11 +709,11 @@ local function cancel_active(context, state, reason)
             io_module.event(context, "agent/supply", {status = reason or "cancelled", request_id = job.id})
         elseif job.kind == "follow_travel" and job.previous then
             follow.stop(context, state, reason, job.previous)
-        elseif job.id then
+        elseif job.id and job.kind ~= "gacha" then
             state.pending_moves[job.id] = {result_reason = reason or "cancelled"}
         end
         discard_previous(state, job, reason or "cancelled")
-        maintenance.cancel(state.maintenance, context)
+        maintenance.cancel(state.maintenance, context, reason)
     end
     local request = state.active_request
     if not request then return end
@@ -906,6 +906,12 @@ local function handle_command(context, state, command, now, request)
         end
         return accept_command(context, command)
     end
+    if command.kind == "gacha" then
+        cancel_active(context, state, "superseded")
+        state.profession.refuge, state.profession.landing = nil, nil
+        state.maintenance.job = {kind = "gacha", id = command.id, count = command.count, pool = command.pool, drawn = 0}
+        return accept_command(context, command)
+    end
     if command.kind == "supply" or (command.kind == "move" and command.move_kind == "map") then
         local worker = state.maintenance
         if command.kind == "supply" then
@@ -961,6 +967,12 @@ local function prepare_command(context, state, command, now, world, ready)
         reason = follow.validate(context, command.target)
         if ready or reason ~= "character_unavailable" then return nil, reason end
         command.unverified = true
+    elseif kind == "gacha" then
+        if not state.maintenance then return nil, "agent_maintenance_unavailable" end
+        if not ready then return nil, "world_unavailable" end
+        if state.kpq_inside then return nil, "kpq_exit_forbidden" end
+        local pending, err = require("lib.profession.growth_receipt").load(root .. "/agent-gacha.receipt.lua")
+        if pending or err then return nil, "gacha_unconfirmed" end
     elseif kind == "supply" or command.move_kind == "map" then
         if not state.maintenance then return nil, "agent_maintenance_unavailable" end
         if kind == "supply" and not maintenance.can_supply(state.maintenance) then

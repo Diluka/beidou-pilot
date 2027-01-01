@@ -16,9 +16,7 @@ from .resources import load_resources
 
 
 FOOD_ID = 2120000
-RETURN_SCROLL = 2030000
 MEDICINE_GROUPS = (200, 201, 202)
-FIXED_ITEMS = {203: RETURN_SCROLL, 212: FOOD_ID}
 RECHARGE_BASES = frozenset((2070000, 2330000))
 
 
@@ -48,9 +46,8 @@ def _ammo_groups(job: int | None, weapon_id: int | None) -> tuple[int, ...]:
 def _items(
     image: ImgDirectory, group: int, consumables: list[str] | None, allowed: frozenset[int]
 ) -> dict[int, tuple[int, ...]]:
-    # 药和弹药保留后续拾取的候选；卷和宠物食品只请求固定编号的 info。
-    fixed = FIXED_ITEMS.get(group)
-    names = (f"{fixed:08d}",) if fixed else image.child_names(())
+    # 药和弹药保留后续拾取的候选；宠物食品只请求固定编号的 info。
+    names = (f"{FOOD_ID:08d}",) if group == 212 else image.child_names(())
     items = {}
     for name in names:
         if len(name) != 8 or not name.isdecimal():
@@ -145,7 +142,7 @@ def prepare(backend: Backend, path: Path, *, job: int | None, weapon_id: int | N
             commerce_catalog.inventory(backend, commerce, categories) if maintenance else (set(), None)
         )
         ammo = _ammo_groups(job, weapon_id or equipped) if maintenance else ()
-        groups = (*MEDICINE_GROUPS, *FIXED_ITEMS, *ammo) if maintenance else MEDICINE_GROUPS
+        groups = (*MEDICINE_GROUPS, 212, *ammo) if maintenance else MEDICINE_GROUPS
         consumables: list[str] = []
         sales = consumables if categories & 2 and not commerce.blocked else None
         # 清包需要识别当前武器不用的弹药；补货和充值仍只看原有 groups 与基础商品。
@@ -168,8 +165,8 @@ def prepare(backend: Backend, path: Path, *, job: int | None, weapon_id: int | N
             except ClientError as error:
                 if error.code != "metadata_unreadable":
                     raise
-                # 清包专用的异类弹药资料缺失只影响识别，不改变本职业补给能力。
-                if group in groups or group not in (206, 207, 233):
+                # 仅供清包识别的资料缺失不影响补货。
+                if group in groups:
                     incomplete = True
                 continue
             if group in groups:

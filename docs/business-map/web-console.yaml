@@ -113,8 +113,12 @@ nodes:
     kind: scenario
     name: 指挥当前角色或查看任务列表
     summary: 操作者对当前运行角色发出明确指令；控制台区分受理与实际结果，切换工作台或实例时清除旧输入和任务列表。
-    aliases: [快捷指令, 当前目标, 游戏补给, 手动复活, 任务列表, 前往目的地]
+    aliases: [快捷指令, 当前目标, 游戏补给, 手动复活, 任务列表, 前往目的地, 抽奖, 高级快乐百宝券]
     anchors:
+      - {kind: file, value: web/app/gacha-form.tsx, description: 选择一个百宝箱地点和本批次数。}
+      - {kind: file, value: cli/beidou_pilot/gacha_request.py, description: 按运行和角色投递一批，只读等待批次结果。}
+      - {kind: file, value: bot/lib/agent/gacha.lua, description: 逐张检查空间与券数，记录未决及已确认次数。}
+      - {kind: file, value: cli/beidou_pilot/quick_gacha.py, description: 一次打开高级券菜单、选择地点并核实库存变化。}
       - {kind: file, value: web/app/goal-panel.tsx, description: 独立展示主控回报的目标、阶段、策略与等待原因。}
       - {kind: symbol, file: web/lib/quick-actions.ts, value: currentGoal, description: 区分实际进度、待确认请求与上次狩猎结束记录。}
       - kind: file
@@ -404,6 +408,9 @@ flows:
       - {id: supply-handoff, kind: decision, name: 本角色的机器人能收件吗？, summary: 操作中或交接中仍可投递，确认角色和主控归属后只提交一次。}
       - {id: supply-agent, kind: action, name: 盘点全部适用物资，按缺口补货, summary: 已在自动补给时加入本轮，不另开一单。, concept: agent-care.supply}
       - {id: supply-result, kind: action, name: 等待并核对本轮补给回执, summary: 区分完成和部分完成，保留缺口或停止原因。未确认时先核对现场，不自动重发。}
+      - {id: gacha, kind: action, name: 选择百宝箱和抽奖次数, summary: 仅在 Web 点选，默认射手村一次，可选十地及一至一百次。不要求开启补给或出售。}
+      - {id: ticket, kind: decision, name: 本角色还能继续用券吗？, summary: 核实本批剩余次数、现金栏高级券及四栏空位。新目标可以终止后续用券。}
+      - {id: draw, kind: decision, name: 已确认扣一券并收到一件奖品吗？, summary: 放键后仅选择一次已核实的地点，核对菜单关闭、原券槽和唯一奖品增量。未决不重放。}
       - {id: result, kind: action, name: 分开查看当前目标与作业结果, summary: 已排队、已受理与执行完成分别展示，等回执时仍可发令。, notes: 狩猎、战斗、沿途防御和跟随按主控实际回报展示；已结束的狩猎不覆盖新动作。移动以实际到达为准，未确认不显示成功，也不自动重放。}
     transitions:
       - {from: select-role, to: choose-action}
@@ -425,6 +432,12 @@ flows:
       - {from: idle, to: result, when: 能，提示主控未运行}
       - {from: idle, to: result, when: 不能，报告待命未确认}
       - {from: choose-action, to: supply-handoff, when: 已入图且点击开始补给}
+      - {from: choose-action, to: gacha, when: 选择抽奖}
+      - {from: gacha, to: ticket}
+      - {from: ticket, to: draw, when: 仍需抽取且角色就绪、有券、有空间}
+      - {from: ticket, to: result, when: 已达次数、无券、空间不足或中断}
+      - {from: draw, to: ticket, when: 已核实，计一次}
+      - {from: draw, to: result, when: 拒绝或结果不明，停止}
       - {from: supply-handoff, to: supply-agent, when: 已启用补货且机器人可收件}
       - {from: supply-handoff, to: result, when: 补货关闭或无法确认角色、主控或交接，报告原因}
       - {from: supply-agent, to: supply-result}

@@ -9,7 +9,7 @@ local function fixture(job, flags, allowed)
     c.inventory.items = {
         { inventory_type = 2, slot = 1, item_id = 2000001, quantity = 400 },
         { inventory_type = 2, slot = 2, item_id = 2000003, quantity = 400 },
-        { inventory_type = 2, slot = 3, item_id = 2030000, quantity = 20 },
+        { inventory_type = 2, slot = 3, item_id = 2340000, quantity = 2 },
         { inventory_type = 2, slot = 4, item_id = 2022282, quantity = 2, drop_ref = "physical" },
         { inventory_type = 2, slot = 5, item_id = 2022283, quantity = 3, drop_ref = "magic" },
         { inventory_type = 2, slot = 6, item_id = 2022284, quantity = 4, drop_ref = "utility" },
@@ -18,11 +18,10 @@ local function fixture(job, flags, allowed)
     c.dialog.dialog_open = nil -- 原版无对话时只有聚焦、登记、脚本三个具体信号。
     c:manage("restock", "sell_items")
     c:write("agent-supply.tsv", table.concat({
-        "3\t2120000\t3\t1",
+        "3\t2120000\t2\t1",
         "2000001\t100\t0\t400\t0\t0\t0",
         "2000003\t100\t0\t0\t150\t0\t0",
-        "2030000\t100\t0\t0\t0\t0\t0",
-        "103000000\t11\t1\t3\t2000001\t2000003\t2030000\t2",
+        "103000000\t11\t1\t2\t2000001\t2000003\t2",
         "ok\t42\t100000\t0\t0\t0\t3" .. (allowed or ""),
         "2022282\t16\tstat=1",
         "2022283\t" .. (flags or "16\tstat=1"),

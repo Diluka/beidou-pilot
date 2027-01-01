@@ -11,6 +11,7 @@ local pet = require("lib.care.pet")
 local startup = require("lib.care.startup")
 local pet_refuge = require("lib.agent.pet_refuge")
 local manuals = require("lib.agent.manuals")
+local gacha = require("lib.agent.gacha")
 local medicine = require("lib.care.medicine")
 local feeding = require("lib.care.feeding")
 local query = require("lib.navigation.query")
@@ -99,6 +100,15 @@ function M.new(context)
         self.scroll_used, self.notice_generation = self.job.scroll_used, self.job.notice_generation
         self.pet.done, self.pet.reason = self.job.kind ~= "pet" and self.job.pet_reason ~= nil, self.job.pet_reason
         local op = receipt.operation
+        if op.kind == "gacha" then
+            local status = gacha.settle(self, context, receipt)
+            self.receipt = nil
+            if status then
+                gacha.finish(self, context, status)
+                self.job = nil
+            end
+            return self
+        end
         if op.kind == "redeem" or op.kind == "expand" then
             local status, settled = manuals.settle(self, context, receipt)
             self.report[op.kind] = status
@@ -172,7 +182,8 @@ local function release_scroll(self, context)
     end
 end
 
-function M.cancel(self, context)
+function M.cancel(self, context, reason)
+    if self.job and self.job.kind == "gacha" then gacha.finish(self, context, reason or "cancelled") end
     release_scroll(self, context)
     if self.job and self.job.kind == "supply" and not self.job.manual_only then
         self.last_cleanup = self.stock and self.stock.consume_cleanup
@@ -207,6 +218,11 @@ end
 
 local function finish(self, context, reason)
     local job = self.job
+    if job.kind == "gacha" then
+        gacha.finish(self, context, reason)
+        self.job, self.handoff = nil, nil
+        return {kind = "finish", status = reason, ok = false}
+    end
     release_scroll(self, context)
     local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe" or reason == "relocate"
         or reason == "bound" or reason == "dismissed"
@@ -331,6 +347,10 @@ function M.release(self, context, sessions)
     if kind == "shop_buy_equipment" then
         local reason = commerce.stage(self, context, action.operation)
         if reason then return finish(self, context, reason) end
+    elseif kind == "gacha" then
+        if M.remote_active(self.root) then return finish(self, context, "remote_active") end
+        local reason = gacha.stage(self, context)
+        if reason then return finish(self, context, reason) end
     elseif kind == "expand" or kind == "redeem" then
         if M.remote_active(self.root) then return finish(self, context, "remote_active") end
         local reason = manuals.stage(self, context, action.operation)
@@ -359,7 +379,7 @@ function M.release(self, context, sessions)
     local file = io.open(path .. ".tmp", "wb")
     local written = file and file:write(context.tick.script_id, "\n")
     if not file or not file:close() or not written or not os.rename(path .. ".tmp", path) then
-        if kind == "expand" or kind == "redeem" then
+        if kind == "expand" or kind == "redeem" or kind == "gacha" then
             local _, reason = receipt_store.clear(self.root .. "/agent-" .. kind .. ".receipt.lua")
             if reason then return finish(self, context, reason) end
         end
@@ -395,7 +415,7 @@ local function observe(self, context, now, view)
         return
     end
     self.report.hp_item, self.report.mp_item = p.hp_item, p.mp_item
-    self.report.short, self.report.scrolls = p.low, p.roles.scroll and p.roles.scroll.have
+    self.report.short, self.report.scrolls = p.low, p.counts[2030000]
     self.report.food = p.roles.food and p.roles.food.have
     self.report.unpriced_groups = p.roles.ammo and p.roles.ammo.unpriced
     p.pet_hp, p.pet_mp = self.report.current_hp_item, self.report.current_mp_item
@@ -445,7 +465,7 @@ local function observe(self, context, now, view)
     self.shortage = config.enabled(self.root, "restock") and p.low and table.concat({
         p.map_id, p.mesos or "?", p.weapon_id or "?", p.free_slots,
         p.roles.hp and p.roles.hp.have or "?", p.roles.mp and p.roles.mp.have or "?",
-        p.roles.ammo and p.roles.ammo.have or "?", self.report.food or "?", self.report.scrolls or "?",
+        p.roles.ammo and p.roles.ammo.have or "?", self.report.food or "?",
         p.pressure or ""}, ":") or p.pressure
     if not self.shortage then self.last_shortage = nil end
 end
@@ -1060,6 +1080,11 @@ function M.step(self, context, status, busy, request_kind, scheduler)
     if not game.world.ready or not game.character.id then
         if self.feeding then M.cancel_feed(self, context) end
         return
+    end
+    if self.job and self.job.kind == "gacha" then
+        local reason = gacha.plan(self, context)
+        if reason then return finish(self, context, reason) end
+        return handoff(self, context, {kind = "gacha", pool = self.job.pool})
     end
     if self.job and self.child then
         if not M.allowed(self) then return finish(self, context, "management_disabled") end
