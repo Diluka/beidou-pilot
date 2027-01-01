@@ -1,6 +1,6 @@
 -- 药弹足够时，回图后捡回几支箭不能再次抢占同一轮狩猎。真缺弹和实际满包仍要维护。
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
-for _, cause in ipairs({ "full", "ammo", "manual", "protected" }) do
+for _, cause in ipairs({ "full", "ammo", "manual", "protected", "portal", "unsafe", "stop" }) do
     local c = Client.new()
     c:manage("hunt", "restock", "sell_items", "travel", "return_trip", "metrics")
     c:allow("skill", "move")
@@ -14,6 +14,7 @@ for _, cause in ipairs({ "full", "ammo", "manual", "protected" }) do
         "arrow\t0\t2060000\t2061000",
     }, "\n") .. "\n")
     c.world.facing, c.attack_terrain = "Right", true
+    c.terrain.portals = { { index = 3, name = "east", x = 10, y = 110, target_map_id = 100000000, type = 2 } }
     local ch = c.character
     ch.job, ch.level, ch.mesos, ch.mesos_checksum_valid = 500, 14, 100000, true
     ch.attack_profile = { family = "gun", weapon_id = 1492000, action_set = 9, move_action = 4 }
@@ -66,4 +67,36 @@ for _, cause in ipairs({ "full", "ammo", "manual", "protected" }) do
     end
     c:advance(1800)
     assert((c:read("agent-routes.request") ~= nil) == (cause ~= "protected"), cause)
+    if cause == "portal" or cause == "unsafe" or cause == "stop" then
+        local last
+        for _, suffix in ipairs({ "batch\t100000000", "full\t100000000", "quote\t100000000\t103000000" }) do
+            local header = c:wait(function()
+                local h = c:read("agent-routes.request")
+                if h ~= last then return h end
+            end)
+            assert(header:find(suffix .. "\n", 1, true), header)
+            local route = suffix:match("^quote") and "G\t103000000\nL\t100000000\t103000000\twest\t10,110\t\n"
+                or "G\t100000000\nL\t103000000\t100000000\teast\t10,110\t\n"
+            c:write("agent-routes.result", header .. route .. "end\n")
+            last = header
+        end
+        c:wait(function() return c.held[1] == "up" end)
+        local before = c:count("skill")
+        if cause == "unsafe" then bag[1].quantity = 1 end
+        if cause == "stop" then c:command("stop") end
+        c:advance(5000)
+        local presses = 0
+        for _, call in ipairs(c.calls.move) do
+            if call.keys[1] == "up" then presses = presses + 1 end
+        end
+        assert(presses == 1 and not c:read("agent-operation.request"))
+        if cause == "portal" then
+            local supply = c:read("events.jsonl"):match('[^\n]*"type":"agent/supply"[^\n]*')
+            assert(supply:find('"reason":"portal_timeout"') and supply:find('"status":"partial_safe"'))
+            assert(c:count("skill") > before, "安全清包未能出图，原狩猎没有恢复")
+            assert(c:read("agent-routes.request") == last, "未改变的清包需求不该再次抢占")
+        else
+            assert(c:count("skill") == before and #c.held == 0, cause)
+        end
+    end
 end

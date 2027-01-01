@@ -281,7 +281,7 @@ local function finish(self, context, reason)
         if not job.manual_only then
             self.last_shortage = self.shortage
             self.last_cleanup = self.stock and self.stock.consume_cleanup
-            if job.teleport_blocked and reason == "partial_safe" and job.auto and job.previous
+            if (job.teleport_blocked or job.travel_error) and reason == "partial_safe" and job.auto and job.previous
                 and job.previous.kind == "hunt" and self.stock.low then
                 self.deferred_restock = self.stock.pressure or ""
             end
@@ -294,6 +294,7 @@ local function finish(self, context, reason)
     self.dialog_wait, self.report.waiting_dialog = nil, nil
     if self.report.supply == "watching" and self.report.catalog_error then self.report.supply = self.report.catalog_error end
     io_module.event(context, "agent/" .. job.kind, {status = reason, request_id = job.id, automatic = job.auto,
+        reason = job.travel_error,
         sold = job.sold, sold_slots = job.sold_slots, discarded = job.discarded, proofs = job.proofs,
         proceeds = job.proceeds, purchased = job.purchased, missing = job.kind == "pet" and self.report.pet_missing or nil,
         hunt_minutes = job.kind == "supply" and self.report.hunt_minutes or nil})
@@ -1206,6 +1207,21 @@ function M.step(self, context, status, busy, request, scheduler)
             -- movement 确认尚未触发门户才会交还。释放旧的接近点，从当前位置重新计算。
             self.job.approached, self.plan = nil, nil
         elseif status.state == "failed" or status.state == "cancelled" then
+            -- 普通门只按一次。若自动补给第一段仍在原狩猎场景，复核本拍药弹后可交回原目标。
+            -- 不重试过门，也不把途中、返程或未决交易误报为已完成补给。
+            local job, world = self.job, game.world
+            local previous = job.previous
+            if status.state == "failed" and status.reason == "portal_timeout" and self.child.target_kind == "crossing"
+                and job.kind == "supply" and job.auto and not job.returning and previous and previous.kind == "hunt"
+                and job.origin == world.map_id and previous.scene_generation == world.scene_generation
+                and previous.character_id == game.character.id and config.enabled(self.root, "hunt")
+                and not self.trade_fence and not self.trade_error and not self.shop_identity and not self.receipt then
+                observe(self, context, now)
+                if self.stock and not self.stock.error and self.stock.safe_to_resume then
+                    job.travel_error = status.reason
+                    return finish(self, context, "partial_safe")
+                end
+            end
             return finish(self, context, status.reason or status.state)
         elseif status.state ~= "done" then return end
         self.child = nil
