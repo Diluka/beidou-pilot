@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+﻿// SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
 #include "Contract.h"
@@ -74,6 +74,24 @@ bool CashShopWindowPresent();
 Value Notifications();
 void PollNotifications(MapleControl::EventTransport& events, const MapleControl::State& state);
 MapleControl::Observation Collect(const std::string& domain);
+
+// Only this CScriptMan introduction has a verified End alongside Next. Never infer it from a button ID alone.
+inline void VerifyAdvanceGuideEnd(Value& dialog) {
+    if (dialog["npc_id"].Number() != 9900001 || dialog["dialog_type"].Number() != 0
+        || !dialog["choices"].Elements().empty() || dialog["buttons"].Elements().size() != 2)
+        return;
+    std::string text;
+    for (const auto& line : dialog["lines"].Elements())
+        for (char c : line.Text())
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') text += c;
+    static constexpr auto guide = u8"嗨，我是全职业转职官我可以帮助你快速转职哦~~！";
+    if (text != reinterpret_cast<const char*>(guide)) return;
+    auto buttons = dialog["buttons"].Elements();
+    const auto end = buttons[0]["control_id"].Number() == 2 ? 0 : 1;
+    if (buttons[end]["control_id"].Number() != 2 || buttons[1 - end]["control_id"].Number() != 8193) return;
+    buttons[end]["click_validation"] = "verified-observed-case";
+    dialog["buttons"] = Value::Array({buttons[0], buttons[1]});
+}
 
 // Only CLI dialog reads replace this reference, not tick samples or shop checks.
 struct ScriptCenterMenu {

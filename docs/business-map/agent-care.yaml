@@ -314,6 +314,11 @@ flows:
       - {id: dialog, kind: decision, name: 是否为意外出现的任务说明页？, summary: 保留原目标，核对唯一窗口、任务代理、说明类型和结束按钮。交易与选择窗口不代答。}
       - {id: dismiss, kind: action, name: 只点一次结束并核实关闭, summary: 重验角色、场景和说明页，结果不明不重复点击。}
       - {id: paused, kind: decision, name: 对话是否已结束且仍是原目标？, summary: 不抢占其他模块的对话，等待期间放键。恢复时复核原角色、位置和库存，不重复传送、用卷或下单。}
+      - id: interrupted
+        kind: decision
+        name: 自动补给传送付款前被打断，能先继续狩猎吗？
+        summary: 收起残窗，重新盘点药品和弹药，核对原图和狩猎目标。
+        notes: 只处理工作流已确认未支付的页面干扰。仍可安全狩猎时先恢复，三十秒后再评估补给；若提前缺药或缺箭则不等。仍需补货或返程时保留目标，冷却后重新规划。新指令优先，付款结果不明不重放。
       - id: quote
         kind: decision
         name: 店里还有可执行的买卖吗？
@@ -358,6 +363,10 @@ flows:
       - {from: paused, when: 原目标且窗口已释放, to: travel}
       - {from: paused, when: 取消、被取代或身份不符, to: stop}
       - {from: travel, when: 去程传送不通，排除传送重选可达商店, to: shop}
+      - {from: travel, when: 自动补给途中遇对话干扰且未付款，原任务为狩猎, to: interrupted}
+      - {from: interrupted, when: 在原图且物资够用, to: resume}
+      - {from: interrupted, when: 仍缺物资或需要返程，冷却结束, to: list}
+      - {from: interrupted, when: 已取消或被取代, to: switch}
       - {from: travel, when: 其他失败或结果未确认, to: stop}
       - {from: quote, when: 有, to: trade}
       - {from: quote, when: 没有, to: close}

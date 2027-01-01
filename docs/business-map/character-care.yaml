@@ -260,6 +260,11 @@ flows:
       - {id: refuge, kind: decision, name: 已在安全位置停稳吗？, summary: 暂停狩猎，立即寻找安全平台或绳内点。连续两次复核位置不变且未掉血再交接。, notes: 受击或镜头移动会改变菜单布局读数。无路或观察不全时不打开菜单，继续复核。}
       - {id: retry, kind: action, name: 保留目标并重新观察, summary: 换图、掉落或再次受击后不沿用旧位置。}
       - {id: advance, kind: decision, name: 交接快速转职后职业相符吗？, summary: 停手放键，只选紧邻的下一职业，核对角色实际变化。, concept: world-interaction.quick-service}
+      - id: interrupted
+        kind: action
+        name: 继续有效目标，同级也能重新尝试转职
+        summary: 距上次交接满三十秒，再按当前职业、授权和现场重新规划。
+        notes: 仅限同角色且与该次交接匹配的拒绝记录。旧版只有会话号的拒绝也可重新评估。游戏明确提示转职条件不足则等升级；职业选择结果不明时只核实，不重新选职业。
       - {id: points, kind: decision, name: 是否有可分配的点数？, summary: 一转后按开关先分配 AP，再分配 SP。}
       - {id: ap, kind: action, name: 让原版分配剩余能力值, summary: 记录四项属性和分配前总点数。, concept: character-care.auto-ap}
       - {id: sp, kind: action, name: 按同一职业模板加一点技能, summary: 核对已投入点数和当前阶段上限。, concept: character-care.auto-sp}
@@ -280,7 +285,9 @@ flows:
       - {from: retry, to: due}
       - {from: due, when: 转职关闭、未达级或已四转, to: points}
       - {from: advance, when: 相符, to: due}
-      - {from: advance, when: 被拒或未确认, to: wait}
+      - {from: advance, when: 选职业前中断或明确未派发, to: interrupted}
+      - {from: interrupted, to: growth}
+      - {from: advance, when: 游戏明确拒绝条件或结果未确认, to: wait}
       - {from: points, when: 可分配 AP, to: ap}
       - {from: points, when: 可分配 SP, to: sp}
       - {from: points, when: 无可分配点数, to: wait}

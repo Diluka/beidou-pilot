@@ -21,6 +21,7 @@ local io_module = require("lib.io")
 local terrain = require("lib.terrain")
 local movement_graph = require("lib.movement.graph")
 local config = require("lib.config")
+local defaults = require("defaults")
 local M = {}
 
 -- 现金栏正槽可以证明持有，但空栏不证明没有宠物（已穿戴、商城保管箱未覆盖）。
@@ -608,6 +609,11 @@ local function shop_target(game, npc_id)
     return found
 end
 
+local interrupted_page = {
+    dialog_changed = true, dialog_closed = true, page_not_confirmed = true, window_blocked = true,
+    script_center_rejected = true, script_center_not_confirmed = true, script_center_publish_failed = true,
+}
+
 local function return_from_operation(self, context)
     local receipt = self.receipt
     local job, result, op = self.job, receipt.result, receipt.operation
@@ -623,12 +629,20 @@ local function return_from_operation(self, context)
         return
     end
     if op.kind == "teleport" then
-        -- 交接结束后只走余程；明确拒绝时同样不能重复点击。
-        job.no_teleport = true
-        if result.status == "blocked" then
-            -- 本趟排除传送。去店前可以改选其他商店，返程和指定移动保留原目的地。
-            job.teleport_blocked = true
-            io_module.event(context, "agent/teleport", {status = "blocked", from = result.map_id, to = op.destination})
+        -- rejected 的菜单中断没有提交付款；blocked 已点过付款，本趟不能再用传送。
+        local interrupted = result.status == "rejected" and interrupted_page[result.reason] and job.kind == "supply"
+            and job.auto and job.previous and job.previous.kind == "hunt"
+        job.no_teleport = not interrupted
+        if interrupted or result.status == "blocked" then
+            if interrupted then
+                job.retry_at = context.tick.time + defaults.maintenance_retry_seconds
+                self.report.supply = "teleport_retry_wait"
+            else
+                job.teleport_blocked = true
+            end
+            io_module.event(context, "agent/teleport", {status = result.status, reason = result.reason,
+                from = result.map_id, to = op.destination})
+            -- 去程按最新库存重选商店，返程和指定移动保留原目的地。
             if job.kind == "supply" and not job.returning then
                 job.target, job.npc, job.shop_permission, job.return_fare, job.approached = nil, nil, nil, nil, nil
             end
@@ -704,6 +718,14 @@ local function supply_step(self, context)
     if not M.can_supply(self) then return finish(self, context, "supply_catalog_unavailable") end
     if not p or p.error then return finish(self, context, p and p.error or "supply_catalog_unavailable") end
     if job.equip_error then return finish(self, context, job.equip_error) end
+    if job.retry_at and job.auto then
+        if p.safe_to_resume and game.world.map_id == job.origin then
+            self.retry_supply_at = job.retry_at
+            return finish(self, context, "partial_safe")
+        end
+        if context.tick.time < job.retry_at then return end
+        job.retry_at = nil
+    end
     if job.purchased_ref and not job.target then
         if not job.equipped and not job.equip_skipped then return end -- 关店后由主控核实新购实例。
         local reason = commerce.finish_purchase(self)
@@ -1199,7 +1221,13 @@ function M.step(self, context, status, busy, request_kind, scheduler)
             or not self.stock.safe_to_resume or self.deferred_restock ~= (self.stock.pressure or "")) then
             self.deferred_restock = nil
         end
-        local needs_supply = not self.deferred_restock and self.shortage and self.shortage ~= self.last_shortage
+        -- 付款前被打断的补给仍未完成；冷却到期即使库存没变也再评估，缺药或缺箭则提前处理。
+        if self.retry_supply_at and (now >= self.retry_supply_at or not self.stock.safe_to_resume
+            or request_kind ~= "hunt") then
+            self.retry_supply_at, self.last_shortage = nil, nil
+        end
+        local needs_supply = not self.deferred_restock and not self.retry_supply_at
+            and self.shortage and self.shortage ~= self.last_shortage
         local op, pet_needed
         local following = request_kind == "follow" and config.enabled(self.root, "restock") and M.can_supply(self)
         if observed and context.agent_maintenance and not busy and (not request_kind or following)

@@ -1,5 +1,6 @@
 -- 主控持有职业计划。加点在本会话完成；转职必须在所有动作会话终止后交给快捷服务。
 local profession = require("lib.profession")
+local defaults = require("defaults")
 local receipt = require("lib.profession.growth_receipt")
 local io_module = require("lib.io")
 local protocol = require("lib.agent.protocol")
@@ -19,7 +20,13 @@ function M.start(ctx, world)
     plan.previous = previous
     if previous then
         local rejected = config.read(root .. "/advance.rejected")
-        plan.rejected = rejected and rejected.session == previous.session
+        if rejected and rejected.session == previous.session then
+            plan.rejected = true
+            -- 旧版只记录拒绝会话号。按原交接时间退让，重启不延长；游戏明确拒绝条件才等升级。
+            if rejected.reason ~= "requirements_not_met" then
+                plan.retry_at = previous.created_ms // 1000 + defaults.maintenance_retry_seconds
+            end
+        end
     end
     local resume = ctx.advance_resume
     if handoff.matches(resume, previous, world) then
@@ -90,13 +97,16 @@ function M.step(ctx, state, world)
     if plan.previous then
         local previous = plan.previous
         local observed = world.ready and actor and actor.id == previous.character_id
-        if observed and (actor.job == previous.job or (plan.rejected and actor.level > previous.level)) then
+        local retry = plan.retry_at and os.time() >= plan.retry_at
+        if observed and (actor.job == previous.job or retry or (plan.rejected and actor.level > previous.level)) then
             local cleared, err = receipt.clear(plan.path)
             if not cleared then report.status, report.reason = "fault", err; return false end
             plan.previous = nil
         else
             report.status = plan.rejected and "rejected" or "unknown"
-            report.reason, report.next_job = "advance_unconfirmed", previous.job
+            report.reason = plan.retry_at and "advance_retry_wait" or plan.rejected and "requirements_not_met"
+                or "advance_unconfirmed"
+            report.next_job, report.retry_at = previous.job, plan.retry_at
             return false
         end
     end

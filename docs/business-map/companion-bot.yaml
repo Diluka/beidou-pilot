@@ -175,7 +175,7 @@ flows:
     steps:
       - {id: owner, kind: decision, name: 主控可以接管对话吗？, summary: 没有托管授权时不主动关窗。原业务仍在使用时不接管。, notes: 本次会话正在换装时先等它放键。从磁盘恢复的旧换装记录只供核对，不占用本次输入，不阻挡对话恢复。撤权后只核对已提交的关窗结果。}
       - {id: leave, kind: outcome, name: 交给原业务继续处理, summary: 不抢关正在使用的窗口。}
-      - {id: check, kind: decision, name: 可以安全结束这个对话吗？, summary: 让出远控输入，核对角色、场景、焦点和结束按钮。, notes: 最近 15 秒有远控操作时不抢关。旁观连接不续期。没有明确结束按钮时不选项、不确认。}
+      - {id: check, kind: decision, name: 可以安全结束这个对话吗？, summary: 让出远控输入，核对角色、场景、焦点和结束按钮。, notes: 最近 15 秒有远控操作时不抢关。旁观连接不续期。脚本中心遗留的转职官欢迎页须匹配完整正文、无选项且仅有下一步和结束按钮；只点结束。没有明确结束按钮时不选项、不确认。}
       - {id: wait, kind: action, name: 暂停动作，记录原因并复查, summary: 继续接收控制消息。换页或换窗后重新判断。, notes: 先结算已有事务，取消过期查询和待发用卷。受阻指令不替换同拍的停止，换图不恢复旧点位。}
       - {id: close, kind: decision, name: 只按结束，对话已消失吗？, summary: 确认执行体放键，按下前再次核对原页。派发不等于关闭。}
       - {id: resume, kind: outcome, name: 继续最新有效目标或待命, summary: 停止或被替换的目标不会恢复。}

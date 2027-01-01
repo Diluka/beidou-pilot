@@ -561,11 +561,16 @@ class SupplySupervisor:
         return None
 
     def _check_quick(
-        self, request: SupplyRequest, action: JsonObject, command: JsonObject, current: JsonObject, stage: str
+        self, request: SupplyRequest, action: JsonObject, command: JsonObject, current: JsonObject, stage: str,
+        *, resuming: bool = False,
     ) -> None:
         manager = self._quick_manager(current, request.request_id)
         actor = current.get("character")
         travel = request.sender == "agent-operation"
+        # 发起转职前只能是原职业；续启复核时原版可能已经显示本次选择的职业。
+        advanced = (
+            resuming and request.sender == "advance" and isinstance(actor, dict) and actor.get("job") == action["job"]
+        )
         if (
             not manager
             or manager.get("status") != "completed"
@@ -582,7 +587,7 @@ class SupplySupervisor:
             and (
                 not isinstance(actor, dict)
                 or actor.get("id") != request.character_id
-                or not travel and actor.get("job") != action["before"]
+                or not travel and not advanced and actor.get("job") != action["before"]
             )
         ):
             raise _QuickFailure(stage, "handoff_changed")
@@ -603,8 +608,9 @@ class SupplySupervisor:
     ) -> None:
         # 重采和续启都不能重新进入快捷服务；限时任务不延长。
         travel = request.sender == "agent-operation"
-        kind = cast(JsonObject, action["operation"])["kind"] if travel else "reward"
-        variable = "BEIDOU_AGENT_RESUME" if travel else "BEIDOU_REWARD_RESUME"
+        kind = cast(JsonObject, action["operation"])["kind"] if travel else request.sender
+        variable = f"BEIDOU_{'AGENT' if travel else request.sender.upper()}_RESUME"
+        idle = IdleRecovery(request, action, command, resume if request.sender == "reward" else None)
         recheck = f"{kind}.recheck"
         deadline = action.get("deadline_ms")
         starts = 0
@@ -614,7 +620,7 @@ class SupplySupervisor:
                 self.sleep(delay)
             try:
                 current = self._read(client_views.bridge_status, 3, stage=recheck)
-                self._check_quick(request, action, command, current, recheck)
+                self._check_quick(request, action, command, current, recheck, resuming=True)
                 if travel:
                     result = cast(JsonObject, resume["result"])
                     if any(current[key] != result[key] for key in ("map_id", "scene_generation")):
@@ -624,7 +630,7 @@ class SupplySupervisor:
                     raise
                 if attempt == len(delays):
                     if deadline is None:
-                        self.pending_idle = IdleRecovery(request, action, command, None if travel else resume)
+                        self.pending_idle = idle
                     raise
                 continue
             try:
@@ -651,12 +657,12 @@ class SupplySupervisor:
                 started = self._data(args, 20, stage=f"{kind}.start")
             except _QuickFailure as error:
                 if error.not_admitted and deadline is None:
-                    self.pending_idle = IdleRecovery(request, action, command, None if travel else resume)
+                    self.pending_idle = idle
                 if not error.retryable:
                     raise
                 if starts == 3 or attempt == len(delays):
                     if deadline is None:
-                        self.pending_idle = IdleRecovery(request, action, command, None if travel else resume)
+                        self.pending_idle = idle
                     raise
                 print(f"主控续启将复核：{error} attempt={starts}", file=sys.stderr, flush=True)
                 continue
@@ -791,20 +797,13 @@ class SupplySupervisor:
                 ):
                     raise SupplySupervisorError("转职回执不匹配，不重放。")
                 if status == "rejected":
-                    atomic_write_text(self.bot_root / "advance.rejected", f"session={session}\n")
+                    # 只有确认没有提交最终选择，或游戏明确拒绝，才能再次评估。无法确认时不写标记。
+                    reason = (
+                        "requirements_not_met" if result.get("reason") == "requirements_not_met" else "not_submitted"
+                    )
+                    atomic_write_text(self.bot_root / "advance.rejected", f"session={session}\nreason={reason}\n")
                 resume = {"session": session, "status": status, "reason": result.get("reason")}
-            args = ["script", "start"]
-            if deadline is not None:
-                remaining = deadline - self.now_ms()
-                if remaining <= 0:
-                    return True
-                args.extend(["--seconds", str(remaining / 1000)])
-            variable = f"BEIDOU_{kind.upper()}_RESUME"
-            os.environ[variable] = json.dumps(resume)
-            try:
-                self._data(args, timeout=20)
-            finally:
-                del os.environ[variable]
+                self.resume_handoff(request, action, command, resume)
         return True
 
     def _recover_idle(self, pending: IdleRecovery) -> bool:
@@ -822,7 +821,7 @@ class SupplySupervisor:
         try:
             with self._workflow_control(request):
                 state = self._read(client_views.bridge_status, 3, stage="idle.recheck")
-                self._check_quick(request, action, pending.command, state, "idle.recheck")
+                self._check_quick(request, action, pending.command, state, "idle.recheck", resuming=True)
                 os.environ["BEIDOU_HANDOFF_IDLE"] = kind
                 if pending.reward is not None:
                     os.environ["BEIDOU_REWARD_RESUME"] = json.dumps(pending.reward)

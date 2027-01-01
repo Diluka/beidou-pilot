@@ -305,6 +305,75 @@ class TestQuickService(QuickServiceCase):
             self.assertEqual(advance_job(self.backend, job=110)["reason"], "requirements_not_met")
         self.assertEqual(len(self.commands), 5)
 
+    def test_second_job_waits_through_closed_frames_and_uses_the_settled_guide_button(self):
+        self.state["character"].update(job=200, level=30)
+        jobs = page(4, ["你想转职为一名？", "法师(冰,雷)"], ((220, "法师(冰,雷)"),))
+        guide = {**GUIDE, "buttons": [{**GUIDE["buttons"][0], "game_x": 357}, GUIDE["buttons"][1]]}
+
+        def changed():
+            self.state["character"]["job"] = 220
+            return CLOSED
+
+        self.pages = [home(1200, 300), guide, jobs, changed]
+        frames = iter([CLOSED, CLOSED, GUIDE])
+
+        def read(domain):
+            if domain == "dialog" and self.dialog is guide:
+                return next(frames, guide)
+            return self.read(domain)
+
+        self.backend.read.side_effect = read
+        with (
+            patch("beidou_pilot.quick_service._WAIT", 1),
+            patch("beidou_pilot.quick_service._DIALOG_SETTLE", 1),
+            patch("time.sleep"),
+        ):
+            result = advance_job(self.backend, job=220)
+        self.assertEqual((result["status"], result.get("after")), ("changed", 220))
+        self.assertEqual(
+            self.commands, [("open", None, None), ("click", 375, 60), ("click", 367, 190), ("click", 130, 60)]
+        )
+
+    def test_advance_relocation_does_not_rebind_a_new_window_or_replaced_button(self):
+        self.state["character"]["job"] = 200
+        for change in (
+            {"dialog_address": "0x22222222"},
+            {"buttons": [{**GUIDE["buttons"][0], "control_id": 6}, GUIDE["buttons"][1]]},
+        ):
+            with self.subTest(change=change):
+                self.dialog = CLOSED
+                self.commands.clear()
+                self.pages = [home(1200, 300), GUIDE]
+
+                def read(domain):
+                    value = self.read(domain)
+                    if domain == "dialog" and value is GUIDE:
+                        self.dialog = {**GUIDE, **change}
+                    return value
+
+                self.backend.read.side_effect = read
+                with patch("beidou_pilot.quick_service._DIALOG_SETTLE", 0.2), patch("time.sleep"):
+                    result = advance_job(self.backend, job=220)
+                self.assertEqual((result["status"], result["reason"]), ("rejected", "dialog_changed"))
+                self.assertEqual(self.commands, [("open", None, None), ("click", 375, 60)])
+
+    def test_job_only_a_lost_final_selection_makes_the_job_unknown(self):
+        self.state["character"]["job"] = 100
+
+        def lost():
+            raise ClientError("script_center_publish_failed", "请求发布结果未知")
+
+        for index, expected in enumerate(("rejected", "rejected", "rejected", "unknown")):
+            with self.subTest(step=index):
+                self.dialog = CLOSED
+                self.commands.clear()
+                self.pages = [home(1200, 300), GUIDE, JOBS][:index] + [lost]
+                request = f"{index:032x}"
+                result = advance_job(self.backend, job=110, request_id=request)
+                self.assertEqual((result["status"], result["reason"]), (expected, "script_center_publish_failed"))
+                self.assertEqual(advance_job(self.backend, job=110, request_id=request)["status"], "duplicate")
+                self.assertEqual(len(self.commands), index + 1)
+
     def test_advance_reports_game_rejection_and_closes_message(self):
         self.state["character"].update(job=100, level=10)
         self.pages = [home(1200, 300), GUIDE, JOBS, page(0, ["你还没有满足转职条件！"], buttons=(1,)), CLOSED]
@@ -538,6 +607,51 @@ class TestQuickService(QuickServiceCase):
         self.assertEqual(self.apply()["reason"], "dialog_changed")
         self.assertEqual(len(self.commands), 3)
 
+    def test_teleport_relocates_the_same_fare_after_a_page_gap_but_does_not_change_the_order(self):
+        for change in ({}, {"text": "魔法密林（消耗9百金币）"}, {"link_id": 3}):
+            with self.subTest(change=change):
+                self.state.update(map_id=100000000, scene_generation=5)
+                self.commands.clear()
+                self.dialog = CLOSED
+                self.mesos = 1200
+                choice = {
+                    **TOWNS["choices"][0],
+                    **change,
+                    "game_rect": {"left": 130, "right": 150, "top": 70, "bottom": 90},
+                }
+                relocated = {**TOWNS, "choices": [choice]}
+                self.pages = [home(1200, 300), MENU, relocated, self.arrive]
+                frames = iter([CLOSED, TOWNS])
+
+                def read(domain):
+                    if domain == "dialog" and self.dialog is relocated:
+                        return next(frames, relocated)
+                    return self.read(domain)
+
+                self.backend.read.side_effect = read
+                with (
+                    patch("beidou_pilot.quick_service._WAIT", 1),
+                    patch("beidou_pilot.quick_service._DIALOG_SETTLE", 0.2),
+                ):
+                    result = teleport_apply(self.backend, destination=101000000)
+                if change:
+                    self.assertEqual((result["status"], result["reason"]), ("rejected", "dialog_changed"))
+                    self.assertEqual((len(self.commands), self.mesos), (3, 1200))
+                else:
+                    self.assertEqual((result["status"], result["price"]), ("arrived", 800))
+                    self.assertEqual((self.commands[-1], len(self.commands)), (("click", 140, 80), 4))
+
+    def test_another_npc_after_a_short_gap_is_not_a_destination(self):
+        self.pages = [home(1200, 300), MENU, CLOSED]
+
+        def show_other(_):
+            self.dialog = {**TOWNS, "npc_id": 9000066}
+
+        with patch("beidou_pilot.quick_service._WAIT", 1), patch("time.sleep", side_effect=show_other):
+            result = self.apply()
+        self.assertEqual((result["status"], result["reason"]), ("rejected", "dialog_changed"))
+        self.assertEqual(len(self.commands), 3)
+
     def test_teleport_retries_unsettled_dialog_before_click(self):
         cases = [
             (step, change)
@@ -616,7 +730,8 @@ class TestQuickService(QuickServiceCase):
 
         self.pages = [home(1200, 300), lost]
         result = self.apply()
-        self.assertEqual((result["status"], result["destination"]), ("unknown", 101000000))
+        self.assertEqual((result["status"], result["destination"]), ("rejected", 101000000))
+        self.assertEqual(result["reason"], "script_center_not_confirmed")
         self.assertNotIn("map_id", result)
         self.assertNotIn("price", result)
         self.assertEqual(len(self.commands), 2)
