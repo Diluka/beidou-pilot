@@ -5,36 +5,15 @@
 -- 战斗执行体只写 skill 槽；目标区域/模式/目标来自
 -- directive，Goal 只表示一场战斗会话；不移动、不用物品。状态/终态通过共享事实和事件汇报。
 local protocol = require("lib.agent.protocol")
-local config = require("lib.config")
 local combat_executor = require("lib.combat.executor")
-local world_module = require("lib.world")
-local hunt_range = require("lib.hunt_range")
-local skills = require("lib.combat.skills")
+local environment = require("lib.combat.environment")
 local io_module = require("lib.io")
 
 local function env_of(context, now)
-    return {
-        context = context,
-        bot_root = config.root(context),
-        now = now,
-        real_now = context.tick.time,
-        character = context.game.character,
+    return environment(context, now, {
         script_id = context.tick and context.tick.script_id,
         controller = context.state.controller,
         scheduler = context.state.scheduler,
-        player = context.game.player,
-        navigation = function()
-            local terrain = context.scene and context.scene.terrain
-            return terrain and terrain.navigation
-        end,
-        observe = function() return world_module.observe(context) end,
-        facing = function()
-            local facing = context.game.world and context.game.world.facing
-            return type(facing) == "string" and facing:lower() or nil
-        end,
-        attack_terrain = function() return context.game.attack_terrain end,
-        resolve = skills.choose,
-        aim = hunt_range.aim,
         read = function(topic) return context.shared.read(topic) end,
         publish = function(topic, value, ttl_ms)
             if not protocol.flat(value) then return false, "invalid_value" end
@@ -46,7 +25,7 @@ local function env_of(context, now)
             if ok then io_module.event(context, "agent/" .. topic:gsub("%.", "/"), value) end
             return ok, seq
         end,
-    }
+    })
 end
 
 function main(context)

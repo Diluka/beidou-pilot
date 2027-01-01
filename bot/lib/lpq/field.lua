@@ -1,30 +1,13 @@
 -- 关卡逐拍选择现场对象，负责判断击杀、破箱、入包及收集进度。
-local attack = require("lib.party_quest.attack")
-local ammo = require("lib.ammo")
-local supplies = require("lib.supply.plan")
-local ranges = require("lib.skill_range")
+local encounter = require("lib.combat.encounter")
 local terrain = require("lib.terrain")
 local travel = require("lib.lpq.travel")
+local loot = require("lib.loot")
 local M = {}
-
--- 先按本关票种和分工筛选，再比较距离；第七、九关的召唤物不是本关票。
-function M.nearest(c, drops, item, accept)
-    if not item then return end
-    local best, distance
-    for _, drop in ipairs(drops) do
-        if drop.item_id == item and drop.landed and drop.x and drop.y and (not accept or accept(drop)) then
-            local d = (drop.x - c.x) ^ 2 + (drop.y - c.y) ^ 2
-            if not best or d < distance or d == distance and drop.object_id < best.object_id then
-                best, distance = drop, d
-            end
-        end
-    end
-    return best
-end
 
 function M.loot(ctx, q, accept)
     local g = ctx.game
-    if g.scene.drops_complete then return M.nearest(g.character, g.scene.drops, q.item, accept) end
+    if g.scene.drops_complete then return loot.nearest(g.character, g.scene.drops, q.item, accept) end
 end
 
 -- 切目标或动作时撤旧意图。同一行程跨台期间，方向和跳跃须由 travel 保持到离地。
@@ -45,38 +28,8 @@ local function begin(ctx, s, q, action, target)
     return p, busy
 end
 
--- 只在没有可识别单攻时允许物理职业尝试近身普攻。临时缺蓝、禁用状态等仍交给原战斗处理。
-function M.basic(c, inventory, reason)
-    if
-        reason ~= "no_attack_skill"
-        and reason ~= "skill_range_unverified"
-        and reason ~= "skill_resource_unavailable"
-    then
-        return false
-    end
-    if not c.job or c.job % 1000 // 100 == 2 then return false end
-    if not inventory or inventory.status ~= "ok" or not inventory.checksums_valid then return false end
-    local weapon
-    for _, item in ipairs(inventory.equipped or {}) do
-        if item.slot == -11 then weapon = item.item_id end
-    end
-    if not weapon or weapon == 0 then return false end
-    local family = supplies.ammo_family(weapon)
-    if not family then
-        local effect = ranges.resolve({ action = "attack", weapon = weapon }).effects[1]
-        return effect ~= nil and effect.evidence == "melee_action_rectangle"
-    end
-    if family == 0 then return false end -- 特殊手套没有已核实的普通投射路径。
-    local divisor = (family == 207 or family == 233) and 10000 or 1000
-    for _, item in ipairs(inventory.items or {}) do
-        if item.item_id // divisor == family and (item.quantity or 0) > 0 and ammo.usable(c.level, item.item_id) then
-            return true
-        end
-    end
-    return false
-end
-
-local function strike(game, target)
+-- 木箱是机关，不是战斗目标，必须走原版普通攻击而非角色选技。
+local function strike_box(game, target)
     local c, p = game.character, game.player
     local facing = game.world.facing and game.world.facing:lower()
     if facing ~= "left" and facing ~= "right" then return end
@@ -97,14 +50,11 @@ function M.fight(ctx, s, q, mob)
     local c, nav = ctx.game.character, ctx.scene.terrain.navigation
     -- 先实查原地射程。挂绳、腾空时仍由行程接管，不能把战斗的等待误当作已到位。
     if not busy and c.on_ground and not c.on_rope then
-        local handled, reason = attack.step(ctx, s, q, mob)
-        if handled then return end
-        if handled == nil then
-            if not M.basic(c, ctx.game.inventory, reason) then return nil, reason end
-            local floor = nav and terrain.platform_at(nav, c.x, c.y, 20)
-            if floor and math.abs(c.x - mob.x) <= 36 and terrain.platform_at(nav, mob.x, mob.y, 20) == floor then
-                return strike(ctx.game, mob)
-            end
+        local handled, reason, _, stance = encounter.target(ctx, q, mob)
+        if handled or reason then return nil, reason end
+        if stance.x then
+            local _, why = travel.to(ctx, s.travel, stance.x, stance.y, 8)
+            return nil, why
         end
     end
     -- 阿利莎尔跳起时不把空中位置交给地面寻路。
@@ -125,13 +75,7 @@ function M.take(ctx, s, q, drop)
         local _, reason = travel.to(ctx, s.travel, drop.x, drop.y, 12)
         return nil, reason
     end
-    -- 拾取是保持键。与废都末关一样只脉冲一拍，留出回执和入包时间。
-    local now = ctx.tick.time
-    if not s.pick or now - s.pick >= 0.45 then
-        local ok, why = p.pickup()
-        if not ok then return nil, why end
-        s.pick = now
-    end
+    return loot.pulse(p, s, drop, ctx.tick.time)
 end
 
 -- 箱子可能紧贴短台一端（如二关 -214,-738），从较宽一侧留出停步和转身距离。
@@ -157,7 +101,7 @@ function M.box(ctx, s, q, box)
         local _, reason = travel.to(ctx, s.travel, x, box.y, 7)
         return nil, reason
     end
-    return strike(ctx.game, box)
+    return strike_box(ctx.game, box)
 end
 
 return M

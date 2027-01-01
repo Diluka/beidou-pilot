@@ -313,7 +313,7 @@ function M.blockers(world, graph, target, types, shot, region, facing, assignmen
 end
 
 -- 附近首战先清本平台和原地能打的飞行怪。邻层不跨层追击。
-function M.hunt_candidates(order, world, graph, shot, env, types, assignment, stats)
+function M.hunt_candidates(order, world, graph, shot, env, types, assignment, stats, technique)
     local skip, here, nearby, flying = {}, {}, {}, {}
     for id in (order.skip_ids or ""):gmatch("%d+") do skip[tonumber(id)] = true end
     local window = {region = region_from(order), types = types, assignment = assignment, audit = stats,
@@ -354,6 +354,14 @@ function M.hunt_candidates(order, world, graph, shot, env, types, assignment, st
         if status == "inside" then here[#here + 1] = mob end
     end
     if #here > 0 then return here, true end
+    -- 邻台不值得追过去，但当前脚点可能有合适的战斗起跳窗口。只允许本地出手。
+    if technique and technique.can_start and not (assignment and assignment.platforms) then
+        for _, mob in ipairs(nearby) do
+            if technique.can_start(graph, c, mob, shot, world, env.facing(), env.attack_terrain()) then
+                return {mob}, true
+            end
+        end
+    end
     -- 每拍最多下达一个短移点。先试较近对象，共用本拍投射几何，不复用上一拍位置。
     if #flying > 0 and order.phase == "fight"
         and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height) == order.platform then

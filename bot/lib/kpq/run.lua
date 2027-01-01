@@ -4,6 +4,7 @@ local team = require("lib.party_quest.team")
 local first = require("lib.kpq.first")
 local final = require("lib.kpq.final")
 local handoff = require("lib.kpq.handoff")
+local collection = require("lib.party_quest.collection")
 local puzzle = require("lib.kpq.puzzle")
 local prize = require("lib.kpq.prize")
 local protocol = require("lib.kpq.protocol")
@@ -148,47 +149,33 @@ local function submit(ctx, q)
     elseif ctx.tick.time - q.closed > 5 then return "failed", "submission_unconfirmed" end
 end
 
-local function combat(ctx, q)
-    if q.submitting and not q.submitted then return submit(ctx, q) end
-    if q.clear then
-        -- 快速拾取后玩家可能已提交。清掉本会话仍持有的交证事务，再走门或领奖。
-        if not q.released then
-            ctx.game.player.stop("owned")
-            q.released = true
-            return
-        end
-        if q.map == start then return first.gate(ctx, q.gate, q) end
-        return prize.step(ctx, q.prize, q)
-    end
-    local id = ctx.game.character.id
-    if q.gathered[id] == nil then
-        local module = q.map == start and first or final
-        local status, why = module.step(ctx, q.stage, q)
-        if q.collected and not q.ready[id] and not q.is_leader then
-            q.ready[id] = true
-            q.say(protocol.ready)
-        end
-        if status ~= "gathered" then return status, why end
-        if not q.passes then return end
-        q.gathered[id] = q.passes
-        if q.bot_leader then q.say(protocol.gather:format(q.passes)) end
-    end
-    if q.pass_done or q.received[id] then q.phase = "wait_clear"; return end
-    local result, why = handoff.step(ctx, q.transfer, q)
-    if result == "failed" then return result, why end
-    if result == "submitted_ready" then
-        q.submitting = true
+local function leave(ctx, q)
+    if not q.released then
         ctx.game.player.stop("owned")
-    elseif result == "dropped" or result == "empty" then
-        ctx.game.player.stop("owned")
-        q.pass_done, q.transfer.turn, q.phase = true, nil, "wait_clear"
-        if result == "dropped" then q.say(("我在克鲁特旁丢下了%d张通行许可证。"):format(q.gathered[id])) end
-    elseif result == "delivered" then
-        ctx.game.player.stop("owned")
-        q.received[id] = true
-        if q.gathered[id] > 0 then q.say(protocol.delivered) end
+        q.released = true
+        return
     end
+    if q.map == start then return first.gate(ctx, q.gate, q) end
+    return prize.step(ctx, q.prize, q)
 end
+
+local function gather(ctx, q)
+    local id = ctx.game.character.id
+    local module = q.map == start and first or final
+    local status, why = module.step(ctx, q.stage, q)
+    if q.collected and not q.ready[id] and not q.is_leader then
+        q.ready[id] = true
+        q.say(protocol.ready)
+    end
+    if status ~= "gathered" then return status, why end
+    if not q.passes then return end
+    q.gathered[id] = q.passes
+    if q.bot_leader then q.say(protocol.gather:format(q.passes)) end
+    return status
+end
+
+local cards = {gather = gather, transfer = handoff.step, submit = submit, leave = leave,
+    delivered = protocol.delivered, dropped = "我在克鲁特旁丢下了%d张通行许可证。"}
 
 local function advance(ctx, s, q)
     if q.map == city then
@@ -229,7 +216,7 @@ local function advance(ctx, s, q)
         q.say(protocol.leading)
         q.announced = true
     end
-    if battle then return combat(ctx, q) end
+    if battle then return collection.step(ctx, q, cards) end
     return puzzle.step(ctx, q.stage, q)
 end
 

@@ -684,7 +684,12 @@ local function direct(goal, env)
             end
             if not c.attack_profile and goal.verified_weapon then
                 for _, item in ipairs(inv.equipped) do
-                    if item.slot == -11 and item.item_id == goal.verified_weapon then return pause(goal, env, reason) end
+                    if item.slot == -11 and item.item_id == goal.verified_weapon then
+                        -- 离地后原版可能不再发布站姿框。只保留正在执行的这一跳，不以旧框重选攻击。
+                        if c.on_ground == false and not c.on_rope and fight and fight.phase == "jump_throw"
+                            and fight.jump_id and move and move.jump_id == fight.jump_id then return end
+                        return pause(goal, env, reason)
+                    end
                 end
             end
         end

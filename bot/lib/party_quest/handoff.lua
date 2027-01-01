@@ -141,14 +141,13 @@ local function incoming(ctx, s, q, turn, drop)
         or q.hold
         or not c.on_ground
         or not c.action_idle
-        or (turn.next and now < turn.next)
     then
         return
     end
     if math.abs(drop.x - c.x) >= 65 or math.abs(drop.y - c.y) >= 50 then return end
-    local ok, reason = p.pickup()
-    if not ok then return "failed", reason end
-    turn.touched, turn.next = true, now + 0.6
+    local ok, reason = require("lib.loot").pulse(p, turn, drop, now, 0.6)
+    if ok == nil then return "failed", reason end
+    if ok then turn.touched = true end
 end
 
 local function observe(ctx, s, q)

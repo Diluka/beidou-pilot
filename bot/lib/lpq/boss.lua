@@ -1,5 +1,5 @@
 -- 七、九关：鼠台上的掉落由机关收走。射手不追上鼠台，其余人在下层接战。
-local attack = require("lib.party_quest.attack")
+local encounter = require("lib.combat.encounter")
 local skills = require("lib.combat.skills")
 local field = require("lib.lpq.field")
 local travel = require("lib.lpq.travel")
@@ -140,7 +140,7 @@ function M.step(ctx, s, q)
         if not shoot or not arrived then return end
         p.jump(false)
         -- 老鼠会在小台上往返；超出投射带时等它回来，不向断崖外追击。
-        local handled, why = attack.step(ctx, s, q, rat)
+        local handled, why = encounter.target(ctx, q, rat, true)
         if handled == nil then return "failed", why end
         return
     end

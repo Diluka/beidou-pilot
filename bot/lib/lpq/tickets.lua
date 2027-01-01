@@ -1,6 +1,7 @@
 -- 同一关的分房共用库存报告。回主图集合后另记交接底数，不用收集途中的估计来丢票。
 local handoff = require("lib.party_quest.handoff")
-local M = { targets = { [1] = 25, [2] = 15, [3] = 32, [4] = 6, [5] = 24, [7] = 3, [9] = 1 } }
+local cards = require("lib.lpq.cards")
+local M = {}
 local prefix = "时空裂缝第%d关，"
 local tickets = "我有%d张票。"
 local rally = "票已收齐，请集合。"
@@ -19,8 +20,8 @@ local receiver, object_id = pattern(invite), pattern(landed)
 function M.parse(text)
     local number, body = text:match(header)
     local level = tonumber(number)
-    local target = M.targets[level]
-    if not target or #number ~= 1 then return end
+    if not cards[level] or #number ~= 1 then return end
+    local target = cards[level].target
     if body == rally then return { kind = "rally", level = level } end
     if body == repeat_gather then return { kind = "repeat_gather", level = level } end
     for kind, format in pairs(counts) do
@@ -124,14 +125,8 @@ end
 function M.step(ctx, s, q)
     local me = ctx.game.character.id
     local map = 922010000 + q.level * 100
-    local item = q.level == 9 and 4001023 or 4001022
-    if
-        not q.target
-        or ctx.game.world.map_id ~= map
-        or q.map ~= map
-        or q.item ~= item
-        or q.target ~= M.targets[q.level]
-    then
+    local item = q.card.item
+    if not q.target or ctx.game.world.map_id ~= map or q.map ~= map or q.item ~= item or q.target ~= q.card.target then
         return "failed", "handoff_state"
     end
     if q.clear or s.finished then return end

@@ -116,8 +116,10 @@ local function enter(ctx, s, b)
     }
     team.bind(q, s, c.party)
     if b.full then
-        q.target = require("lib.lpq.tickets").targets[level]
-        if q.target then q.item = level == 9 and 4001023 or 4001022 end
+        q.card = require("lib.lpq.cards")[level]
+        if q.card then
+            q.target, q.item = q.card.target, q.card.item
+        end
         if old then q.names = old.names end
     end
     s.q = q

@@ -1,7 +1,8 @@
 -- 第一至三关。巡查点只用来分配楼层、补足视野；出手和拾取只认当前场景的实例。
 local field = require("lib.lpq.field")
 local travel = require("lib.lpq.travel")
-local attack = require("lib.party_quest.attack")
+local attack = require("lib.combat.opportunity")
+local encounter = require("lib.combat.encounter")
 local terrain = require("lib.terrain")
 local M = {}
 
@@ -228,7 +229,7 @@ function M.step(ctx, s, q)
                 p.pickup(false)
                 p.jump(false)
                 p.skill(nil)
-                return action(attack.step(ctx, s.field, q, shot.mob, shot))
+                return action(encounter.target(ctx, q, shot.mob, true))
             end
         end
     end

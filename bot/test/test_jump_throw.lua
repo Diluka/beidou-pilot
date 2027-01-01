@@ -58,4 +58,33 @@ actor.physics.velocity.y, actor.y = -90, 35
 assert(not jump.window(actor, target, launch, world, "right"))
 actor.y, world.scene_generation = 69, 4
 assert(not jump.window(actor, target, launch, world, "right") and rays == 1)
+
+-- 同一已核实动作组的另一把拳套也能请求跳镖，起跳后仍需核实当前主手与可用的一槽飞镖。
+nav, actor, target, shot, world = scene()
+local inv = world.inventory_info
+actor.attack_profile.weapon_id, inv.equipped[1].item_id = 1472032, 1472032
+assert(not jump.can_start(nav, actor, target, shot, world, "right", clear))
+shot = assert(skills.choose(actor, inv, 4001344))
+actor.attack_profile.action_set = 5
+assert(not jump.can_start(nav, actor, target, shot, world, "right", clear))
+actor.attack_profile.action_set = 7
+assert(not jump.can_start(nav, actor, target, shot, world, "right", function() return false end))
+launch = assert(jump.can_start(nav, actor, target, shot, world, "right", clear))
+launch.start, launch.id = 1, 4
+actor.on_ground, actor.y, actor.physics.velocity.y, actor.attack_profile = false, 69, -100, nil
+local move = {jump_id = 4, phase = "jump_throw", target_id = 7}
+local env = {now = 1.12, facing = function() return "right" end}
+local function resume() return jump.resume(launch, world, move, target, env) end
+assert(resume() == "attack")
+inv.equipped[1].item_id = 1472061
+assert(not resume())
+inv.equipped[1].item_id, inv.items[1].quantity = 1472032, 1
+inv.items[2] = {item_id = 2070000, quantity = 1}
+assert(not resume())
+actor.level, inv.items[2] = 40, {item_id = 2070016, quantity = 10}
+assert(not resume())
+actor.level = 50
+assert(resume() == "attack")
+launch.sent = true
+assert(resume() == "released")
 print("jump throw geometry and rising window passed")

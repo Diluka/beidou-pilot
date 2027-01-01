@@ -107,8 +107,9 @@ local drops = {
     { item_id = 4001022, x = 599, y = 0, landed = true },
     { item_id = 4001023, x = 930, y = 184, landed = true },
 }
-assert(field.nearest(drops[1], drops, 4001022) == drops[2])
-assert(field.nearest(drops[2], drops, 4001023) == drops[3])
+local loot = require("lib.loot")
+assert(loot.nearest(drops[1], drops, 4001022) == drops[2])
+assert(loot.nearest(drops[2], drops, 4001023) == drops[3])
 local players = { [1] = drops[3], [2] = { x = 920, y = 184 }, [3] = { x = 940, y = 184 } }
 assert(boss.collector({ 3, 2 }, players, drops[3]) == 3)
 players[3].y = 74

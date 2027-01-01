@@ -1,5 +1,19 @@
 -- 保持同一方向时，原版可能在门后没有继续行走。同拍清除再写入不会形成新的按键边沿。
+local jump = require("lib.movement.jump")
 local M = {}
+
+-- 普通路段进入容差就停，需精确站位时按同一步脚点速度提前制动。
+function M.approach(p, position, target, margin, precise, can_stop)
+    if precise then return jump.align(p, position, target, margin) end
+    local delta = target - position.x
+    if can_stop and math.abs(delta) <= margin then
+        p.move(nil)
+        return true
+    end
+    local ok, why = p.move(delta > 0 and "right" or "left")
+    if not ok then return false, why or "move_rejected" end
+    return false
+end
 
 function M.step(state, c, p, now, direction)
     local pose = c.physics

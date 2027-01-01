@@ -4,15 +4,8 @@ local travel = require("lib.lpq.travel")
 local tickets = require("lib.lpq.tickets")
 local team = require("lib.party_quest.team")
 local M = {}
-local floors = {
-    [1] = { x = -120, y = -180, exit = -38 },
-    [2] = { x = 175, y = -2643, exit = 94 },
-    [3] = { x = -90, y = -1563, exit = -187 },
-    [4] = { x = 60, y = -2171, exit = 175 },
-    [5] = { x = 58, y = -215, exit = 128 },
-    [7] = { x = 70, y = -774, exit = 179 },
-    [9] = { x = 222, y = 74 },
-}
+local collection = require("lib.party_quest.collection")
+local sections = { early = require("lib.lpq.early"), rooms = require("lib.lpq.rooms"), boss = require("lib.lpq.boss") }
 
 local function submit(ctx, q)
     local now = ctx.tick.time
@@ -50,45 +43,37 @@ local function submit(ctx, q)
     q.page = nil
 end
 
-local function collect(ctx, q)
-    if q.level <= 3 then return require("lib.lpq.early").step(ctx, q.stage, q) end
-    if q.level <= 5 then return require("lib.lpq.rooms").step(ctx, q.stage, q) end
-    return require("lib.lpq.boss").step(ctx, q.stage, q)
-end
-
-function M.step(ctx, q)
-    local c, p, now = ctx.game.character, ctx.game.player, ctx.tick.time
-    local floor = floors[q.level]
-    local main = q.map == q.main
-    tickets.observe(ctx, q.transfer, q)
-    if q.submitting and (not q.submitted or not q.clear) then return submit(ctx, q) end
-    if q.clear and main then
-        if q.level == 9 then
-            q.phase = "wait_bonus"
-            p.stop("owned")
-            if now - q.opened > 8 then return "failed", "lpq_bonus_unconfirmed" end
-            return
-        end
-        if q.is_leader and (not q.submitted or q.passes ~= 0) then
-            if now - q.opened > 8 then return "failed", "lpq_submission_unconfirmed" end
-            return
-        end
-        q.phase = "gate"
-        if team.wait_gate(ctx, q) then
-            p.stop("owned")
-            if now - q.opened > 60 then return "failed", "gate_queue_timeout" end
-            return
-        end
-        local _, reason = travel.portal(ctx, q.gate, floor.exit, floor.y)
-        if reason then return "failed", reason end
+local function leave(ctx, q)
+    local p, now, floor = ctx.game.player, ctx.tick.time, q.card
+    if not floor.exit then
+        q.phase = "wait_bonus"
+        p.stop("owned")
+        if now - q.opened > 8 then return "failed", "lpq_bonus_unconfirmed" end
         return
     end
+    if q.is_leader and (not q.submitted or q.passes ~= 0) then
+        if now - q.opened > 8 then return "failed", "lpq_submission_unconfirmed" end
+        return
+    end
+    q.phase = "gate"
+    if team.wait_gate(ctx, q) then
+        p.stop("owned")
+        if now - q.opened > 60 then return "failed", "gate_queue_timeout" end
+        return
+    end
+    local _, reason = travel.portal(ctx, q.gate, floor.exit, floor.y)
+    if reason then return "failed", reason end
+end
+
+local function gather(ctx, q)
+    local floor, main = q.card, q.map == q.main
+    local c, p = ctx.game.character, ctx.game.player
     if not q.rally then
         -- 最下层的飞侠尚需隐身穿过守卫，不能因远端报齐而改走普通路线。
-        local crossing = q.level == 5 and (q.stage.crossing or c.y > -200 or c.on_rope and c.y >= -215)
+        local crossing = floor.stealth and (q.stage.crossing or c.y > -200 or c.on_rope and c.y >= -215)
         if not main or crossing or not q.collect_done then
-            q.fighting = q.level == 1 or q.level == 3 or q.level == 4 or q.level == 7 or q.level == 9
-            local status, reason = collect(ctx, q)
+            q.fighting = floor.fight == true
+            local status, reason = sections[floor.section].step(ctx, q.stage, q)
             if status == "failed" then return status, reason end
             if status ~= "ready" or not main or q.bot_leader and not q.collect_done then return end
         end
@@ -104,12 +89,14 @@ function M.step(ctx, q)
         q.arrived = true
     end
     q.phase = "wait_pass"
-    local status, why = tickets.step(ctx, q.transfer, q)
-    if status == "failed" then return status, why end
-    if status == "submitted_ready" and q.is_leader then
-        p.stop("owned")
-        q.submitting = true
-    end
+    return "gathered"
+end
+
+local rules = { gather = gather, transfer = tickets.step, submit = submit, leave = leave }
+
+function M.step(ctx, q)
+    tickets.observe(ctx, q.transfer, q)
+    return collection.step(ctx, q, rules)
 end
 
 return M
