@@ -22,10 +22,10 @@ def read_inventory(backend: Backend, inventory_type: int, *, equipped: bool = Fa
 
 def prepare_slot(flow: Workflow, backend: Backend, tab: Literal[1, 2], slot: int) -> InventoryWindow:
     """换装和绑定共用的定位流程，到目标格可见为止。"""
-    opening = open_inventory(backend, win32=True)
+    opening = open_inventory(backend)
     if opening.observe() is None:
         flow.ensure(window_ui.focus_game(backend), wait=0.3)
-    bag = flow.ensure(opening, wait=0.5).state
+    bag = flow.ensure(opening, attempts=2, wait=0.5).state
     assert bag is not None
     flow.ensure(bag.activate(), attempts=2, wait=0.2)
     page = flow.ensure(bag.select_tab(tab), attempts=2, wait=0.3)
@@ -45,7 +45,7 @@ def _equip_item(bag: InventoryWindow, item_id: int, slot: int, reference: str) -
         source = next((item for item in state["items"] if item["slot"] == slot), None)
         if not source or source["item_id"] != item_id or source.get("equipment", {}).get("object_ref") != reference:
             raise ClientError("inventory_changed", "装备来源已变化，未执行换装。")
-        bag.double_click(1, slot, win32=True)
+        bag.double_click(1, slot)
 
     return Operation(
         "equip_item",

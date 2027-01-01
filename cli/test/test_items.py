@@ -33,20 +33,27 @@ class EquipmentTests(unittest.TestCase):
             "keyboard_handler": {"type_name": "CWndMan::IUIMsgHandler"},
         }
         self.click = self.enterContext(patch("beidou_pilot.win32_input.click_root"))
+        self.inputs = []
         self.enterContext(patch("beidou_pilot.ui_workflow.time.sleep"))
         self.after_click = None
 
     def read(self, name, *args):
         if name == "inventory":
             self.assertEqual(args, ("--type", "1", "--equipped"))
-            if self.after_click and self.click.called:
+            if self.after_click and any(action["action"] == "double-click" for action in self.inputs):
                 self.after_click()
             return deepcopy(self.inventory)
         if name == "ui":
-            return deepcopy({"unavailable": [], "windows": [self.bag], "dialog": self.dialog})
+            return deepcopy({"unavailable": [], "windows": [self.bag] if self.bag else [], "dialog": self.dialog})
         if name == "hotkeys":
-            return {"drag_object": None, "unavailable": [], "bindings": []}
+            return {"drag_object": None, "unavailable": [], "bindings": [{"key": "i", "type": 4, "id": 1}]}
         self.fail((name, args))
+
+    def desktop(self, actions):
+        self.inputs.extend(actions)
+        if actions[0]["action"] == "hold":
+            self.assertEqual(actions[0]["keys"], ["i"])
+            self.bag = self.closed_bag
 
     def wear(self):
         self.inventory.update(items=[], equipped=[{"item_id": 1002001, "slot": -1}])
@@ -59,7 +66,7 @@ class EquipmentTests(unittest.TestCase):
         )
         self.click.assert_not_called()
 
-    def test_delayed_equipment_uses_one_native_double_click(self):
+    def test_delayed_equipment_uses_one_desktop_double_click(self):
         def delayed():
             self.after_click = self.wear
 
@@ -68,17 +75,15 @@ class EquipmentTests(unittest.TestCase):
             items.equip(self, 1002001),
             {"item_id": 1002001, "slot": -1, "equipped": True, "changed": True, "bag_slot": 2},
         )
-        self.assertEqual([call.args[1:] for call in self.click.call_args_list], [(160, 266), (160, 266)])
+        self.assertEqual(self.inputs, [{"action": "double-click", "x": 160, "y": 266}])
 
-    def test_lost_second_click_receipt_observes_without_replay(self):
-        def click(_, x, y):
-            if self.click.call_count == 2:
-                self.wear()
-                raise ClientError("win32_input_not_confirmed", "未收到回执。")
-
-        self.click.side_effect = click
+    def test_closed_bag_opens_only_when_needed(self):
+        self.closed_bag, self.bag = self.bag, None
+        self.after_click = self.wear
+        self.assertTrue(items.equip(self, 1002001)["changed"])
+        self.assertEqual([action["action"] for action in self.inputs], ["hold", "double-click"])
         self.assertEqual(items.equip(self, 1002001)["slot"], -1)
-        self.assertEqual(self.click.call_count, 2)
+        self.assertEqual(len(self.inputs), 2)
 
     def test_equipped_while_selecting_tab_skips_double_click(self):
         self.bag["inventory"]["selected_type"] = 2
@@ -117,4 +122,4 @@ class EquipmentTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "equip_not_confirmed")
         self.assertEqual(raised.exception.details["requirements"], {"level": 20})
         self.assertEqual(raised.exception.details["workflow"]["attempts"], 1)
-        self.assertEqual(self.click.call_count, 2)
+        self.assertEqual([action["action"] for action in self.inputs], ["double-click"])

@@ -104,7 +104,7 @@ def _skill_source(flow: Workflow, backend: Backend, identifier: int) -> SourcePo
     opening = window_ui.open_window(backend, "skills")
     if opening.observe() is None:
         flow.ensure(window_ui.focus_game(backend), wait=0.3)
-    window = flow.ensure(opening, wait=0.5).state
+    window = flow.ensure(opening, attempts=2, wait=0.5).state
     assert window is not None
     active = window_ui.activate_window(backend, "skills", window["instance_ref"])
     flow.ensure(active, attempts=2, wait=0.2)

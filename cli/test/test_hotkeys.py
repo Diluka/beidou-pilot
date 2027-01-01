@@ -184,19 +184,26 @@ class BindingTests(unittest.TestCase):
         self.screen["windows"] = [self.status]
         self.window["vtables"] = ["0xb3b5cc"]
 
-        def open_skill(_, vk):
-            self.assertEqual(vk, 0x4B)
-            self.screen["windows"].append(self.window)
+        self.keys["bindings"].append({"key_code": 37, "key": "k", "type": 4, "id": 3})
+        self.keys["bindings"][0]["key"] = "Prior"
+        original = self.desktop
+
+        def open_skill(actions):
+            if actions[0]["action"] == "hold":
+                self.assertEqual(actions[0]["keys"], ["k"])
+                self.screen["windows"].append(self.window)
+            else:
+                original(actions)
 
         def click(_, x, y):
             if (x, y) == (154, 234):
                 self.window["skills"].update(selected_tab=1, ids=[1, 2, 3, 4, 5, 1001004])
 
         self.click.side_effect = click
-        with patch("beidou_pilot.win32_input.key", side_effect=open_skill) as key:
-            result = hotkeys.bind_skill(self, 1001004, "pgup")
+        self.desktop = open_skill
+        result = hotkeys.bind_skill(self, 1001004, "pgup")
         self.assertTrue(result["changed"])
-        key.assert_called_once()
+        self.assertEqual(self.screen["windows"].count(self.window), 1)
         self.assertEqual([call.args[1:] for call in self.click.call_args_list], [(154, 234), (200, 330)])
         self.assertEqual(
             self.actions,

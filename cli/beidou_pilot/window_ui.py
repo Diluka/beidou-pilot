@@ -1,8 +1,11 @@
 """普通窗口的单步操作。恢复键盘焦点、按键开窗、激活窗口分别由调用方安排。"""
 
-from . import ui, win32_input
+from typing import cast
+
+from . import ui
 from .backend import Backend, ClientError
 from .engines.ui import UISnapshot, UIWindow
+from .errors import JsonObject
 from .ui_workflow import Operation
 
 
@@ -44,6 +47,16 @@ def check_dialog(screen: UISnapshot) -> None:
         raise ClientError("dialog_open", "先处理当前 NPC 对话，再操作游戏窗口。")
 
 
+def press_window_key(backend: Backend, name: ui.WindowName) -> None:
+    # 原版能回执 Win32 键消息却不开窗。复用宠物和开书已经验证的真实按下/释放手势。
+    key = ui.WINDOWS[name].key
+    bindings = cast(list[JsonObject], backend.read("hotkeys")["bindings"])
+    expected = {"inventory": 1, "stats": 2, "skills": 3}[name]
+    if [(b["type"], b["id"]) for b in bindings if b["key"] == key] != [(4, expected)]:
+        raise ClientError(f"{name}_key_changed", f"窗口快捷键 {key.upper()} 的绑定已改变。")
+    backend.desktop([{"action": "hold", "keys": [key], "seconds": 0.08}])
+
+
 def open_window(backend: Backend, name: ui.WindowName) -> Operation[UIWindow | None]:
     def read() -> UIWindow | None:
         screen = ui.read_ui(backend)
@@ -51,7 +64,7 @@ def open_window(backend: Backend, name: ui.WindowName) -> Operation[UIWindow | N
         return current_window(screen, name)
 
     def press(_: UIWindow | None) -> None:
-        win32_input.key(backend, ui.KEY_CODES[ui.WINDOWS[name].key])
+        press_window_key(backend, name)
 
     return Operation(
         f"{name}_open", read, lambda win: win is not None, press, ("ui_window_missing", "未打开目标窗口。")
