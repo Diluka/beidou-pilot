@@ -479,7 +479,26 @@ local function plan_from(state, graph, character, goal_platform, env)
         end
         state.motion = {speed = plan_options.speed, jump = plan_options.max_jump_height}
     end
-    local edges, reason = terrain.plan(graph, character.platform, goal_platform, plan_options)
+    local leg = state.crossing
+    local pending = leg and leg.pending
+    local edges, reason, resume
+    -- 收键后仍会滑行，同台坐标变化只影响步行耗时；起跳与按门仍由执行器按实位对齐。
+    if pending and pending.graph == graph and pending.from == character.platform
+        and pending.speed == plan_options.speed and pending.jump == plan_options.max_jump_height then
+        edges, reason, resume = pending.resume()
+    else
+        -- 码头底层回到入口需探索多条绳路；限制单拍新建出边的节点数，不提高运行时预算。
+        if leg then plan_options.batch_size = 16 end
+        edges, reason, resume = terrain.plan(graph, character.platform, goal_platform, plan_options)
+    end
+    if leg then
+        leg.pending = nil
+        if resume then
+            leg.pending = {graph=graph, from=character.platform, speed=plan_options.speed,
+                jump=plan_options.max_jump_height, resume=resume}
+            return true, "planning"
+        end
+    end
     if not edges then return false, reason or "no_path" end
     if #edges == 0 and character.platform == goal_platform then return plan_walk(state, character, goal_x, env.now) end
     if #edges == 0 then return false, "no_path" end
@@ -1465,6 +1484,7 @@ local function tick(state, env, task)
     end
     if not state.plan then
         local planned, reason = plan_from(state, graph, character, goal_platform, env)
+        if reason == "planning" then return wait_for_input(state, env, "replanning", reason) end
         if not planned then
             if tostring(reason or ""):match("^unsupported") then
                 return replan(state, env, reason)

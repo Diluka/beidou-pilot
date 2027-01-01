@@ -1348,8 +1348,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
             or height_range(platforms[to_index], platform_x[to_index], platform_x[to_index])
     end
     local prefer_fall = not target_platforms and source_y and target_y and target_y > source_y
-    local function search(avoid_descending_rope, avoid_beyond_reference, origin, x0, portal_ready)
-        local landings = all_landings and {} or nil
+    local function frontier(origin, x0, portal_ready)
         origin, x0 = origin or from_index, x0 or start_x
         local position_keys = {}
         local function node_key(index, x)
@@ -1372,8 +1371,23 @@ local function plan(graph, from_index, to_index, options, all_landings)
             end
             table.insert(open, lo, candidate)
         end
-        local closed, selected, selected_rank, selected_cost, selected_rope = {}
+        return {open=open, distances=distances, closed={}, enqueue=enqueue, node_key=node_key}
+    end
+    local pending, remaining
+    local function search(avoid_descending_rope, avoid_beyond_reference, origin, x0, portal_ready)
+        local landings = all_landings and {} or nil
+        local queue = pending or frontier(origin, x0, portal_ready)
+        pending = nil
+        local open, distances, closed = queue.open, queue.distances, queue.closed
+        local node_key, enqueue = queue.node_key, queue.enqueue
+        local selected, selected_rank, selected_cost, selected_rope = queue.selected, queue.rank, queue.cost, queue.rope
         while #open > 0 do
+            -- 只在两个完整节点之间暂停，保留当前最优终点及所有待选落点。
+            if remaining == 0 then
+                queue.selected, queue.rank, queue.cost, queue.rope = selected, selected_rank, selected_cost, selected_rope
+                pending = queue
+                return nil
+            end
             local current = table.remove(open)
             if positioned and selected_rank == (best_rank or 1) and current.cost >= selected_cost then break end
             if not closed[current.key] and current.cost == distances[current.key] then
@@ -1397,6 +1411,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
                     end
                 end
                 closed[current.key] = true
+                if remaining and not expanded[current.index] then remaining = remaining - 1 end
                 for _, edge in ipairs(outgoing(current.index)) do
                     local descending_rope = (edge.kind == "rope_climb"
                         or edge.kind == "rope_grab" or edge.kind == "rope_leave")
@@ -1451,28 +1466,32 @@ local function plan(graph, from_index, to_index, options, all_landings)
     end
     -- 搜索展开后才知道是否有超出参考范围的边。优先正常路线，其次才是超程尝试；
     -- 在两类路线中分别优先用下落代替向下离绳。
+    local avoid_rope, avoid_beyond = prefer_fall, true
     local path, selected, selected_rope
-    if prefer_fall then path, selected, selected_rope = search(true, true) end
-    if not path then path, selected, selected_rope = search(false, true) end
-    if next(beyond_reference_edges) then
-        if not path then
-            if prefer_fall then path, selected, selected_rope = search(true, false) end
-            if not path then path, selected, selected_rope = search(false, false) end
-        elseif target_platforms and target_platforms[selected] ~= best_rank then
-            -- The reference must not displace a better-ranked target.
-            local full_path, full_target, full_rope = search(false, false)
-            if full_path and target_platforms[full_target] < target_platforms[selected] then
-                path, selected, selected_rope = full_path, full_target, full_rope
+    local function advance()
+        remaining = options.batch_size
+        while true do
+            local route, target, rope = search(avoid_rope, avoid_beyond)
+            if pending then return nil, "planning", advance end
+            if route and (not path or target_platforms[target] < target_platforms[selected]) then
+                path, selected, selected_rope = route, target, rope
+            end
+            if not path and avoid_rope then
+                avoid_rope = false
+            elseif avoid_beyond and next(beyond_reference_edges)
+                and (not path or target_platforms and target_platforms[selected] ~= best_rank) then
+                avoid_rope, avoid_beyond = prefer_fall, false
+            else
+                break
             end
         end
-    end
-    if path then
+        if not path then return nil, "no_path" end
         for _, edge in ipairs(path) do edge.cost = nil end
         if target_platforms then return path, nil, selected end
         if options.rope_targets ~= nil then return path, nil, selected_rope and selected_rope.index end
         return path
     end
-    return nil, "no_path"
+    return advance()
 end
 
 function M.plan(graph, from_index, to_index, options)

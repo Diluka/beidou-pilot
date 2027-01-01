@@ -70,6 +70,54 @@ do
     result(c, "arrived")
 end
 
+-- 远门需要实际展开整排平台与绳路。续算时保持松键；同平台惯性滑行不能让搜索反复重启。
+for _, cancel in ipairs({ false, true }) do
+    local c, header = travel(function(_, _, client)
+        local nav = client.terrain.navigation
+        nav.platforms, nav.ropes, nav.walls = {}, {}, {}
+        nav.candidates = { walk = {}, step = {}, jumpup = {}, drop = {}, rope = {} }
+        local walk = nav.candidates.walk
+        for i = 1, 240 do
+            local x = (i - 1) * 100
+            nav.platforms[i] = {
+                index = i,
+                left = x,
+                right = x + 100,
+                open_left = true,
+                open_right = true,
+                segments = { x, x + 100, 100, 100 },
+            }
+            if i > 1 then
+                for _, value in ipairs({ i, i - 1, x, x - 10, 0 }) do
+                    walk[#walk + 1] = value
+                end
+            end
+            if i % 3 == 0 then
+                nav.ropes[#nav.ropes + 1] = { index = i, x = x + 50, y1 = -80, y2 = 80, platforms = {} }
+            end
+        end
+        nav.terrain_right = 24000
+        client.character.x = 23990
+    end)
+    c:allow("move")
+    c:write("agent-routes.result", header .. route)
+    c:wait(function() return (c:read("events.jsonl") or ""):find('"phase":"replanning"', 1, true) end)
+    assert(#c.held == 0)
+    if cancel then
+        local stop = c:command("stop")
+        c:wait(function() return c:read("queue/done/" .. stop) end)
+        c:advance(2000)
+        assert(c:count("move") == 0 and #c.held == 0, "取消后不能恢复旧路径")
+    else
+        for _ = 1, 80 do
+            c.character.x = c.character.x - 1
+            c:advance(40)
+            if c.held[1] then break end
+        end
+        assert(c.held[1] == "left", "在单拍预算内续算完成后应向门口出发")
+    end
+end
+
 -- 传送操作回报本段不通；即使下一次查路仍推荐直达，也应改走两段普通门。
 do
     local c = Client.new()
