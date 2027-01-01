@@ -80,7 +80,7 @@ body:has(.hunt-analysis) { background: #0d131d; }
 .hunt-info { border-top: 1px solid var(--edge); padding-block: 7px; font-size: 12px; }
 .hunt-figures { align-self: center; margin: 18px 0; padding: 4px 22px; border-right: 1px solid var(--edge); min-width: 0; }
 .hunt-figures p { font-size: 12px; color: var(--muted); line-height: 1.7; }
-.hunt-coverage { margin-left: 7px; font-size: 12px; color: var(--orange); }
+.hunt-coverage { display: inline-block; margin-left: 7px; font-size: 12px; color: var(--orange); white-space: nowrap; }
 .hunt-value { margin: 7px 0; font-size: clamp(32px, 3.55vw, 46px); line-height: 1.12; color: var(--lime); letter-spacing: -.03em; }
 .hunt-value small, .hunt-breakdown small { font-size: 13px; letter-spacing: normal; white-space: nowrap; color: var(--muted); }
 .hunt-figures > :first-child .hunt-value small { background: color-mix(in srgb, currentColor 8%, transparent); font-size: 15px; font-weight: 600; border-radius: 6px; padding: 5px 8px; }
@@ -88,7 +88,7 @@ body:has(.hunt-analysis) { background: #0d131d; }
 .hunt-aux .hunt-value { color: var(--fg); font-size: 23px; letter-spacing: -.02em; align-items: baseline; margin: 6px 0 0; gap: 5px; }
 
 .hunt-heading { padding: 12px 22px; }
-.hunt-comparison { overflow-x: auto; }
+.hunt-comparison { position: relative; overflow-x: auto; }
 .hunt-columns, .hunt-analysis .hunt-member {
   display: grid;
   width: 100%;
