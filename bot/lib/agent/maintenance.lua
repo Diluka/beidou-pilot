@@ -1,10 +1,10 @@
 -- 新主控的任务交接。库存、宠物、药品各有独立状态；这里只编排本轮到店或跨图行程。
 local supplies = require("lib.supply.plan")
 local usage = require("lib.supply.usage")
-local trade = require("lib.supply.trade")
+local restock = require("lib.supply.restock")
 local commerce = require("lib.supply.commerce")
 local discard = require("lib.supply.discard")
-local session = require("lib.supply.shop_session")
+local trade = require("lib.trade")
 local outfit = require("lib.agent.outfit")
 local receipt_store = require("lib.profession.growth_receipt")
 local inventory_catalog = require("lib.agent.supply_catalog")
@@ -59,7 +59,7 @@ local function login_pet(game, row)
 end
 
 local function new_cycle(job)
-    local cycle = trade.new()
+    local cycle = restock.new()
     cycle.skipped = job.visited or {}
     cycle.new_groups, cycle.family = job.new_groups, job.family
     cycle.recharge_blocked = job.recharge_blocked
@@ -85,19 +85,15 @@ function M.new(context)
     local self = {
         root = context.state.bot_root,
         usage = usage.new(context.state.bot_root),
-        gear = outfit.new(context.state.bot_root), trade_path = context.state.bot_root .. "/agent-trade.receipt.lua",
+        gear = outfit.new(context.state.bot_root),
+        on_trade = commerce.settle, trade_event = io_module.event,
         catalog = data and supplies.compile(data), pet = pet.new(), medicine = medicine.new(), unconfirmed_food = {},
         next_check = 0, report = {supply = reason or context.supply_error or "watching", catalog_error = context.supply_error},
     }
     context.state.maintenance = self.report
     if context.handoff_idle == "gacha_rejected" then gacha.recover(self, context) end
     local receipt = context.agent_resume
-    self.trade_fence, self.trade_error = receipt_store.load(self.trade_path)
-    if self.trade_fence and not (receipt and (receipt.previous_session == self.trade_fence.session
-        or receipt.resume.purchased_ref and receipt.operation.kind == "shop_close"
-            and self.trade_fence.operation.kind == "shop_buy_equipment")) then
-        self.trade_error = "trade_unconfirmed"
-    end
+    trade.restore(self, receipt)
     if receipt then
         self.job, self.receipt = receipt.resume, receipt
         self.scroll_used, self.notice_generation = self.job.scroll_used, self.job.notice_generation
@@ -188,7 +184,7 @@ function M.allowed(self)
         if op and op.kind == "shop_buy_equipment" and not commerce.purchase_allowed(root, self.stock.job, op.item_id) then
             return false
         end
-        if op then return commerce.allowed(root, op.kind) end
+        if op then return trade.allowed(root, op.kind) end
     end
     return true
 end
@@ -363,7 +359,7 @@ function M.release(self, context, sessions)
     usage.flush(self.usage)
     local kind = action.operation.kind
     if kind == "shop_buy_equipment" then
-        local reason = commerce.stage(self, context, action.operation)
+        local reason = trade.stage(self, context, action.operation)
         if reason then return finish(self, context, reason) end
     elseif kind == "gacha" then
         local reason = gacha.stage(self, context)
@@ -577,7 +573,7 @@ local function travel(self, context)
         if reason == "pending" then return end
         if not ok then
             if reason ~= "no_route" then return finish(self, context, reason) end
-            trade.skip(self.cycle, selected_shop(self), "no_return_route")
+            restock.skip(self.cycle, selected_shop(self), "no_return_route")
             self.plan, job.target, job.npc, job.shop_permission = nil, nil, nil, nil
             return
         end
@@ -620,7 +616,7 @@ local function select_shop(self, context)
     observe(self, context, context.tick.time)
     local store, reason
     if not self.job.weapon_only and config.enabled(self.root, "restock") then
-        store, reason = trade.choose(self.cycle, self.stock, self.catalog.shops)
+        store, reason = restock.choose(self.cycle, self.stock, self.catalog.shops)
     end
     local shop, permission = commerce.choose(self, self.stock, store)
     self.job.shop_permission = permission
@@ -673,8 +669,13 @@ local function return_from_operation(self, context)
     if job.kind ~= "supply" or job.npc ~= op.npc_id then return "invalid_supply_resume" end
     if op.kind == "shop_close" then
         if not result.ok then return result.reason or "shop_close_failed" end
+        -- 新增实例和余额已核实，关店后结清购买。后续穿戴有自己的收据，不再占用交易。
+        if job.purchased_ref then
+            local reason = commerce.finish_purchase(self)
+            if reason then return reason end
+        end
         -- 只为扩格而关窗时没有订货。扩格完成或明确拒绝后都按现有容量重新选店。
-        if not job.full_shop then trade.skip(self.cycle, {map_id = job.target, npc_id = job.npc}, "visited") end
+        if not job.full_shop then restock.skip(self.cycle, {map_id = job.target, npc_id = job.npc}, "visited") end
         job.target, job.npc, job.approached, job.no_teleport = nil, nil, nil, nil
         return
     end
@@ -693,7 +694,7 @@ local function return_from_operation(self, context)
         self.cycle.character_id = job.tx.character_id
         self.cycle.pending, job.tx = job.tx, nil
         if not result.ok then
-            trade.reject(self.cycle, result.reason)
+            restock.reject(self.cycle, result.reason)
             if op.kind == "shop_recharge" and result.reason == "shop_recharge_rejected" then
                 -- 现场已确认没有点过充值行。切页、滚动、原槽等本端失败不能靠换城修复。
                 job.recharge_blocked = result.cause or result.reason
@@ -704,7 +705,7 @@ local function return_from_operation(self, context)
                 job.close = true
             end
         else
-            local ok, reason = trade.confirm(self.cycle, self.stock)
+            local ok, reason = restock.confirm(self.cycle, self.stock)
             if not ok then return reason end
             if op.kind == "shop_buy_group" then job.new_groups = self.cycle.new_groups end
         end
@@ -744,22 +745,20 @@ local function supply_step(self, context)
     if job.equip_error then return finish(self, context, job.equip_error) end
     if job.purchased_ref and not job.target then
         if not job.equipped and not job.equip_skipped then return end -- 关店后由主控核实新购实例。
-        local reason = commerce.finish_purchase(self)
-        if reason then return finish(self, context, reason) end
-        job.equipped, job.equip_skipped, job.sales_done = nil, nil, true
+        job.purchased_ref, job.equipped, job.equip_skipped, job.sales_done = nil, nil, nil, true
         observe(self, context, context.tick.time)
         p = self.stock
         if p.error then return finish(self, context, p.error) end
     end
     -- 只为换装出发时，不为少一瓶药再跨城。换枪后缺弹或途中缺药则转入常规补给。
     if p.low or p.pressure then job.weapon_only = nil end
-    local restock = not job.weapon_only and config.enabled(self.root, "restock")
+    local restocking = not job.weapon_only and config.enabled(self.root, "restock")
     if not job.manual_only and not job.returning and not self.live and not self.query then
         local handled, reason = discard.step(self, context)
         if reason then return finish(self, context, reason) end
         if handled then return end
     end
-    local service = restock and not job.target and not self.query and supply_manuals(self, context)
+    local service = restocking and not job.target and not self.query and supply_manuals(self, context)
     if service then
         if service.kind == "redeem" then job.manual_attempted = true else job.expand_attempted = true end
         return handoff(self, context, service)
@@ -789,8 +788,8 @@ local function supply_step(self, context)
     if not job.target then
         local shop, reason
         -- 满包也可能去安全店图扩格、原槽充值或补入已有堆。
-        local possible = restock and p.free_slots == 0 and manuals.can_expand(self, context, p)
-        for _, order in ipairs(restock and p.orders or {}) do
+        local possible = restocking and p.free_slots == 0 and manuals.can_expand(self, context, p)
+        for _, order in ipairs(restocking and p.orders or {}) do
             if order.kind == "recharge" or p.free_slots > 0 then possible = true; break end
             if order.kind == "buy" and order.stack_max then
                 for _, row in pairs(p.slots) do
@@ -833,11 +832,11 @@ local function supply_step(self, context)
         end
         -- 背包已有武器时只借用安全店图。换装后重算弹药，不开无用窗口，也不把该店记为已访问。
         if job.shop_permission == "equip" then
-            if not job.before_shop then
-                job.before_shop, self.gear.next_check = true, 0
+            if not job.before_shop_until then
+                job.before_shop_until, self.gear.next_check = context.tick.time + 2, 0
                 return
             end
-            job.before_shop, job.target, job.npc, job.shop_permission = nil, nil, nil, nil
+            job.before_shop_until, job.target, job.npc, job.shop_permission = nil, nil, nil, nil
             if p.weapon_in_bag then return finish(self, context, "equip_unavailable") end
             return
         end
@@ -864,7 +863,7 @@ local function supply_step(self, context)
             return move(self, {target_kind = "point", x = points[target].x, y = points[target].y, tolerance = 10})
         end
         -- 野外不能开书时，等到店落地、问完回程价后再查，避免在商店已打开后才发现可兑换。
-        if restock and not job.manual_attempted and (p.counts[2430033] or 0) > 0 and manuals.allowed(self.root, "redeem") then
+        if restocking and not job.manual_attempted and (p.counts[2430033] or 0) > 0 and manuals.allowed(self.root, "redeem") then
             if not c.on_ground and not c.on_rope then return end
             local op = supply_manuals(self, context)
             if op and op.kind == "redeem" then
@@ -873,25 +872,24 @@ local function supply_step(self, context)
                 return handoff(self, context, op)
             end
         end
-        -- 本拍可能刚结算传送、接近商人或查路，主控尚未获得换装机会。只让出一次，
-        -- 后续由换装本身等放键和确认；没有升级、不安全或明确拒绝都不阻塞开店。
-        if not job.before_shop and not context.handoff_idle and config.enabled(self.root, "equip") then
-            job.before_shop, self.gear.next_check = true, 0
+        -- 到店有升级时，最多等两秒让角色落地、背包解忙。没有升级或不安全就直接继续。
+        if not job.before_shop_until and not context.handoff_idle and config.enabled(self.root, "equip") then
+            job.before_shop_until, self.gear.next_check = context.tick.time + 2, 0
             return
         end
-        job.before_shop = nil
+        job.before_shop_until = nil
         return handoff(self, context, {kind = "shop_open", npc_id = job.npc, object_id = npc.object_id})
     end
     self.report.supply = "shopping"
     local shop = selected_shop(self)
     if not shop then return finish(self, context, "shop_unconfirmed") end
-    local view = session.window(self, context)
+    local view = trade.window(self, context)
     if not view or view.busy then return finish(self, context, "shop_unconfirmed") end
     observe(self, context, context.tick.time, view)
     p = self.stock
     if p.error then return finish(self, context, p.error) end
-    local op = commerce.order(self, shop, false)
-    local tx = restock and not op and not job.close and trade.step(self.cycle, p, shop, view,
+    local op, sale = commerce.order(self, shop, false)
+    local tx = restocking and not op and not job.close and restock.step(self.cycle, p, shop, view,
         manuals.can_expand(self, context, p))
     if tx and tx.kind == "expand" then
         job.full_shop = true
@@ -902,7 +900,7 @@ local function supply_step(self, context)
             count = tx.count, unit_price = tx.cost // tx.count}
     end
     if op then
-        local reason = session.submit(self, context, op, view)
+        local reason = trade.submit(self, context, op, view, sale)
         if reason then return finish(self, context, reason) end
         return
     end
@@ -1144,7 +1142,7 @@ function M.step(self, context, status, busy, request, scheduler)
         -- 等待成交时只盘点，不推进喂食、配置药栏或选购下一件。
         local has_pet = ownership(game.inventory)
         self.stock = supplies.plan(game, self.catalog, has_pet, nil, nil, nil, self.stock.demand)
-        local poll = self.trade_fence.operation.kind == "drop_item" and discard.poll or session.poll
+        local poll = self.trade_fence.operation.kind == "drop_item" and discard.poll or trade.poll
         local done, reason = poll(self, context)
         if done and reason then
             game.player.stop("owned")
@@ -1249,14 +1247,10 @@ function M.step(self, context, status, busy, request, scheduler)
     local job = self.job
     if job and job.interrupt then
         if self.shop_identity then
-            local view = session.window(self, context)
+            local view = trade.window(self, context)
             if not view then return finish(self, context, "shop_unconfirmed") end
             if view.busy then return end
             return handoff(self, context, {kind = "shop_close", npc_id = job.npc})
-        end
-        if job.purchased_ref then
-            local reason = commerce.finish_purchase(self)
-            if reason then return finish(self, context, reason) end
         end
         return finish(self, context, job.interrupt)
     end

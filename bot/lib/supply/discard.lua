@@ -3,14 +3,14 @@ local jobs = require("lib.profession.skill_templates").adventurer_jobs
 local condition = require("lib.agent.condition_items")
 local ground = require("lib.agent.idle_refuge")
 local drop = require("lib.drop_item")
-local commerce = require("lib.supply.commerce")
+local trade = require("lib.trade")
 local log = require("lib.io")
 local M = {}
 
 local function candidate(self, game, p)
     local policy, profession = self.catalog.commerce, game.character.job
     if not policy or policy.blocked or self.trade_error or self.trade_fence or not p.mesos
-        or not jobs[profession] or not commerce.allowed(self.root, "drop_item") then return end
+        or not jobs[profession] or not trade.allowed(self.root, "drop_item") then return end
     -- 恶魔药剂仅加物攻；神秘煮锅的主效果是魔攻，现有状态管理也不将它当物防药。
     -- 有独立功能用途的增强药、不明确的职业保持原样。
     local id = profession // 100 == 2 and 2022282 or 2022283
@@ -53,7 +53,7 @@ local function settle(self, ctx, rejected)
         job.discarded = (job.discarded or 0) + op.count
     end
     self.next_check = 0
-    local reason = commerce.clear(self)
+    local reason = trade.clear(self)
     log.event(ctx, "agent/trade", {kind = op.kind, item_id = op.item_id, slot = op.slot, count = op.count,
         status = reason or (rejected and "rejected" or "discarded"), reason = rejected})
     return true, reason
@@ -74,7 +74,7 @@ function M.step(self, ctx)
         or (job.sold or 0) + (job.discarded or 0) + row.quantity > self.catalog.commerce.max_count then return end
     local op = {kind = "drop_item", item_id = row.item_id, slot = row.slot, count = row.quantity,
         expected_total = p.counts[row.item_id]}
-    local reason = commerce.stage(self, ctx, op, op.expected_total)
+    local reason = trade.stage(self, ctx, op, op.expected_total)
     if reason then return true, reason end
     local _, why = drop.step(ctx, op)
     if not op.started then return settle(self, ctx, why or "drop_not_submitted") end

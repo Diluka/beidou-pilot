@@ -2,21 +2,9 @@
 local equipment = require("lib.equipment")
 local config = require("lib.config")
 local cleanup = require("lib.supply.cleanup")
-local receipt = require("lib.profession.growth_receipt")
+local trade = require("lib.trade")
+local restock = require("lib.supply.restock")
 local M = {}
-
-local permissions = {
-    shop_buy = "restock", shop_buy_group = "restock", shop_recharge = "restock",
-    shop_sell = "sell_items", shop_sell_equipment = "sell_equipment", shop_sell_incompatible = "sell_equipment",
-    shop_sell_ammo_group = "sell_items", drop_item = "sell_items",
-    shop_buy_equipment = "buy_equipment",
-}
-
--- 选货与真正提交可能隔着多拍放键。只拦截新交易，不拦截关店和已派发交易的核验。
-function M.allowed(root, kind)
-    local key = permissions[kind]
-    return not key or config.enabled(root, key)
-end
 
 -- 同一目录可能包含多个职业的货单，不能把最高一档预算用在每件武器上。
 local starter_prices = { [1332007] = 1000, [1492000] = 3000 }
@@ -27,12 +15,6 @@ end
 
 local function equipment_reserve(p, policy)
     return math.max(policy.equipment_mesos_reserve, p.return_fare or 0)
-end
-
--- 北斗按剩余枚数计算整组附加价，先将每枚价格折成 1/32，再对整组向上取整。
-local function ammo_proceeds(policy, op)
-    local info = policy.items[op.item_id].info
-    return info.base_price + (op.count * info.unit_ticks + 31) // 32
 end
 
 local function eligible(policy, row, evaluation, p, keep)
@@ -111,7 +93,11 @@ function M.plan(self, game, p, job)
         if free[kind] and self.catalog.accepts[kind] and (kind == 1 and sell_equipment or kind ~= 1 and sell_items) then
             local sale, proof = eligible(policy, row, evaluation, p, keep)
             if sale and job and job.restocked_ids and job.restocked_ids[("%d"):format(row.item_id)] then sale = nil end
-            local proceeds = sale and sale.kind == "shop_sell_ammo_group" and ammo_proceeds(policy, sale) or 0
+            local ammo_proceeds
+            if sale and sale.kind == "shop_sell_ammo_group" then
+                ammo_proceeds = trade.ammo_proceeds(policy.items[sale.item_id].info, sale.count)
+            end
+            local proceeds = ammo_proceeds or 0
             if proceeds > policy.max_proceeds then sale = nil end
             -- 新拾取的淘汰件需要在开店交接时刷新静态资料。补给已经开始时不必等到满包，
             -- 平时仍只在该栏紧张时出发。没有静态复核绝不形成出售请求。
@@ -135,7 +121,7 @@ function M.plan(self, game, p, job)
                 and (job and job.proceeds or 0) + math.max(1, proceeds) <= policy.max_proceeds)) then
                 -- 优先把本轮额度用在紧张的栏位，不让宽裕栏的杂物挤掉清包机会。
                 local list = free[kind] <= 3 and sales or later
-                list[#list + 1] = {op = sale, proof = proof, category = kind}
+                list[#list + 1] = {op = sale, proof = proof, category = kind, ammo_proceeds = ammo_proceeds}
             end
         end
     end
@@ -150,8 +136,11 @@ function M.plan(self, game, p, job)
     local kind = profile and profile.weapon_id == p.weapon_id and p.weapon_id and p.weapon_id // 10000
     if evaluation.weapon_in_bag then
         report.loadout = "weapon_in_bag"
-        if equip and report.equipment == "waiting_safe" and config.enabled(self.root, "travel") then
+        -- 只在确实没有安全落点时发起整备。查路期间主控会报告忙，仍按本趟意图复核实物和权限。
+        if equip and config.enabled(self.root, "travel") and (report.equipment_reason == "unsafe_position"
+            or job and job.equip_trip) then
             p.weapon_in_bag = evaluation.weapon_in_bag
+            if job then job.equip_trip = true end
         end
     elseif id then
         report.loadout = "weapon_missing"
@@ -168,7 +157,7 @@ function M.plan(self, game, p, job)
     end
     if not equip or not id or math.min(policy.equipment_max_cost, budget) < starter_prices[id] then return end
     local item = policy.items[id]
-    if not cleanup.ordinary(item) or not equipment.purchase(evaluation, {item}) then return end
+    if not cleanup.ordinary(item) or not equipment.need(evaluation, {item}) then return end
     for _, shop in ipairs(self.catalog.shops) do
         for _, offer in ipairs(shop.equipment or {}) do
             if offer == id and (shop.map_id == p.map_id or config.enabled(self.root, "travel")) then
@@ -184,18 +173,13 @@ local function upgrade(p, shop, policy, live)
     if not p.can_buy_equipment or not shop.equipment or #shop.equipment == 0 then return end
     local reserve = equipment_reserve(p, policy)
     local offers, prices = {}, {}
-    if live then
-        for _, row in ipairs(live.buy_items) do
-            local item = policy.items[row.item_id]
-            local compatible = item and item.equipment and row.body_slots and #row.body_slots == 1
-                and row.body_slots[1] == item.equipment.destination_slot
-            if prices[row.item_id] ~= nil then prices[row.item_id] = false
-            else prices[row.item_id] = compatible and row.bundle_quantity == 1 and row.unit_price or false end
-        end
-    end
+    local rows = live and trade.listing(live)
     for _, id in ipairs(shop.equipment) do
-        local price = prices[id]
         local item = policy.items[id]
+        local row = rows and rows[id]
+        local price = row and row.bundle_quantity == 1 and item and item.equipment and row.body_slots
+            and #row.body_slots == 1 and row.body_slots[1] == item.equipment.destination_slot and row.unit_price
+        prices[id] = price
         local limit = starter_prices[id]
         local allowed = limit and shop == p.weapon_shop and id == p.evaluation.starter_weapon
             or not limit and not policy.starter_weapon
@@ -204,7 +188,7 @@ local function upgrade(p, shop, policy, live)
             offers[#offers + 1] = item
         end
     end
-    local chosen = equipment.purchase(p.evaluation, offers)
+    local chosen = equipment.need(p.evaluation, offers)
     if chosen then
         return {kind = "shop_buy_equipment", item_id = chosen.item_id, npc_id = shop.npc_id,
             unit_price = prices[chosen.item_id], destination_slot = chosen.destination_slot,
@@ -214,7 +198,7 @@ end
 
 local function accepted(self, p, shop)
     for _, sale in ipairs(p.sales or {}) do
-        if (not shop or shop.accepts and shop.accepts[sale.category]) and M.allowed(self.root, sale.op.kind) then
+        if (not shop or shop.accepts and shop.accepts[sale.category]) and trade.allowed(self.root, sale.op.kind) then
             return sale
         end
     end
@@ -268,7 +252,7 @@ function M.choose(self, p, supplies)
     if buyer and seller and buyer.cost <= seller.cost and accepted(self, p, buyer) then seller = buyer end
     if seller then
         local sale = accepted(self, p, seller)
-        return seller, sale and permissions[sale.op.kind] or "sell_equipment"
+        return seller, sale and trade.permission(sale.op.kind) or "sell_equipment"
     end
     if supplies then return supplies, "restock" end
     if buyer then return buyer, "buy_equipment" end
@@ -285,67 +269,42 @@ function M.order(self, shop, buying)
     end
     local sale = accepted(self, p, shop)
     if not sale then return end
-    job.sale_proof = sale.proof
     local op = sale.op
     op.npc_id, op.max_proceeds = shop.npc_id, sale.proof and 0xffffffff or policy.max_proceeds - (job.proceeds or 0)
-    return op
+    return op, sale
 end
 
-function M.clear(self)
-    local ok, reason = receipt.clear(self.trade_path)
-    if not ok then self.trade_error = reason; return reason end
-    self.trade_fence = nil
-end
-
--- 无论是否需要交接，先记下本笔，再允许提交。未核对的交易不能被下一轮当成新订单。
-function M.stage(self, context, op, quantity)
-    if not M.allowed(self.root, op.kind) then return "management_disabled" end
-    local fence = {session = context.tick.script_id, character = context.game.character.id,
-        operation = op, mesos = self.stock.mesos, proof = self.job.sale_proof, quantity = quantity,
-        map_id = context.game.world.map_id, scene_generation = context.game.world.scene_generation,
-        started = quantity and context.tick.time}
-    if op.kind == "shop_sell_ammo_group" then
-        fence.ammo_proceeds = ammo_proceeds(self.catalog.commerce, op)
-    end
-    local ok, reason = receipt.record(self.trade_path, fence)
-    if not ok then self.trade_error = reason; return reason end
-    self.trade_fence = fence
-end
-
--- 只有定向购装跨会话，须把宿主回执与交接前的原单匹配。
 function M.confirm_purchase(self, context, response)
-    local fence, job = self.trade_fence, self.job
-    local op, result = response.operation, response.result
-    if not fence or fence.session ~= response.previous_session or fence.character ~= response.character_id then
-        return "trade_receipt_mismatch"
-    end
-    for key, value in pairs(fence.operation) do
-        if op[key] ~= value then return "trade_receipt_mismatch" end
-    end
+    local job, result = self.job, response.result
+    local reason = trade.confirm_purchase(self.trade_fence, response, self.stock.mesos, context.game.inventory)
+    if reason == "trade_receipt_mismatch" then return reason end
     job.purchase_attempted = true
+    if reason then return reason end
     if not result.ok then
-        if result.status ~= "rejected" then return "trade_unconfirmed" end
         job.sales_done = true
         self.report.trade_rejected = result.reason
-        return M.clear(self)
+        return trade.clear(self)
     end
-    if self.stock.mesos ~= fence.mesos - op.unit_price then return "wallet_unconfirmed" end
-    for _, row in ipairs(context.game.inventory.items) do
-        if row.slot == result.slot and row.item_id == op.item_id and row.equipment
-            and row.equipment.instance_fingerprint == result.fingerprint and row.equipment.object_ref == result.object_ref then
-            job.purchased_ref, job.close = result.object_ref, true
-            job.purchased = op.item_id
-            return
-        end
-    end
-    return "purchase_unconfirmed"
+    job.purchased_ref, job.close = result.object_ref, true
+    job.purchased = response.operation.item_id
 end
 
--- 同店出售由 shop_session 按实际原槽、总量与钱包确认，这里只核销证明或记账。
-function M.settle_sale(self, result)
+-- 买卖结果已由交易层核实。记账或核销失败时返回原因，保留凭证。
+function M.settle(self, result)
     local fence, job = self.trade_fence, self.job
     local op = fence.operation
-    if not result.ok then
+    if op.kind == "shop_buy" then
+        if result.ok then
+            local ok, why = restock.confirm(self.cycle, self.stock)
+            if not ok then return why end
+            -- 关店后会改用全图货单重新选药。本轮已买到的替代品不能又变成待售杂物。
+            job.restocked_ids = job.restocked_ids or {}
+            job.restocked_ids[tostring(op.item_id)] = true
+        else
+            restock.reject(self.cycle, result.reason)
+            job.close = true
+        end
+    elseif not result.ok then
         if result.reason == "shop_sell_proceeds_limit" or result.reason == "shop_sell_item_changed" then
             -- 原生明确未派发：超额或没有匹配收购行仅跳过该槽。其他现场变化停止本轮出售。
             job.rejected_sales = (job.rejected_sales or "") .. ("|%d:%d|"):format(op.item_id // 1000000, op.slot)
@@ -353,8 +312,6 @@ function M.settle_sale(self, result)
             job.sales_done = true
         end
         self.report.trade_rejected = result.reason
-    elseif result.proceeds < 0 or result.proceeds > op.max_proceeds then
-        return "wallet_unconfirmed"
     elseif fence.proof then
         local ok, reason = equipment.sold(self.gear.state, fence.proof)
         if not ok then return reason or "sale_proof_unconfirmed" end
@@ -363,17 +320,14 @@ function M.settle_sale(self, result)
         job.sold = (job.sold or 0) + op.count
         job.proceeds = (job.proceeds or 0) + result.proceeds
     end
-    if result.ok then job.sold_slots = (job.sold_slots or 0) + 1 end
-    job.sale_proof = nil
-    return M.clear(self)
+    if result.proceeds then job.sold_slots = (job.sold_slots or 0) + 1 end
 end
 
 function M.finish_purchase(self)
     if not self.trade_fence or self.trade_fence.operation.kind ~= "shop_buy_equipment" then
         return "purchase_receipt_mismatch"
     end
-    self.job.purchased_ref = nil
-    return M.clear(self)
+    return trade.clear(self)
 end
 
 return M

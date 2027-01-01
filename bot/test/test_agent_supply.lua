@@ -1,7 +1,7 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 
 local supply = require("lib.supply.plan")
-local trade = require("lib.supply.trade")
+local restock = require("lib.supply.restock")
 
 local hp, mp, food, scroll = 2000001, 2000003, 2120000, 2030000
 local star, bullet = 2070000, 2330000
@@ -61,24 +61,24 @@ do
     add(2060000, 1000)
     local window = live(shop, hp, 1)
     window.buy_items[2], window.buy_items[3] = live(shop, mp, 1).buy_items[1], live(shop, 2060000, 1).buy_items[1]
-    local cycle = trade.new()
+    local cycle = restock.new()
     local function plan() return supply.plan(game, data, false, shop, window, false, goal) end
-    assert(trade.slots_needed(plan()) == 19)
+    assert(restock.slots_needed(plan()) == 19)
     for _, spec in ipairs({{hp, 200}, {mp, 200}, {2060000, 1000}, {hp, 100}}) do
-        local tx = trade.step(cycle, plan(), shop, window)
+        local tx = restock.step(cycle, plan(), shop, window)
         assert(tx.item_id == spec[1] and tx.count == spec[2])
         local stack = tx.item_id == 2060000 and 1000 or 100
         for _ = 1, tx.count // stack do add(tx.item_id, stack) end
         game.character.mesos = game.character.mesos - tx.cost
-        assert(trade.confirm(cycle, plan()))
+        assert(restock.confirm(cycle, plan()))
     end
     assert(#slots == 16 and plan().free_slots == 0 and not plan().complete)
-    assert(trade.step(cycle, plan(), shop, window).kind == "next_shop")
+    assert(restock.step(cycle, plan(), shop, window).kind == "next_shop")
     -- 扩格后仍只补剩余需求；首批同号堆中空位不能重复扣格。
     game.inventory.capacities["2"] = 24
     slots[2].quantity = 65
-    assert(trade.slots_needed(plan()) == 13)
-    local tx = trade.step(trade.new(), plan(), shop, window)
+    assert(restock.slots_needed(plan()) == 13)
+    local tx = restock.step(restock.new(), plan(), shop, window)
     assert(tx.item_id == hp and tx.count == 535)
 end
 
@@ -156,7 +156,7 @@ do
     assert(not p.hp_item and p.roles.hp.item_id == 2000002 and p.low)
     data.shops[2].reachable = false
     p = supply.plan(game, catalog, false)
-    assert(p.low and not trade.choose(trade.new(), p, catalog.shops))
+    assert(p.low and not restock.choose(restock.new(), p, catalog.shops))
 end
 
 -- 同效奖励药与普通药共用安全线和四组目标；原槽空间、成交前后数量仍按商品号核对。
@@ -176,21 +176,21 @@ do
     local blue = add(free_mp, 100)
     local window = live(shop, white, 10)
     window.buy_items[2] = { item_id = water, unit_price = 15, bundle_quantity = 1 }
-    local cycle = trade.new()
+    local cycle = restock.new()
     local p = supply.plan(game, data, false, shop, window)
     assert(p.low and not p.safe_to_resume and p.roles.hp.have == 19 and p.roles.hp.missing == 381)
     assert(p.roles.mp.missing == 0 and p.mp_item == free_mp and #p.orders == 1)
-    local tx = trade.step(cycle, p, shop, window)
+    local tx = restock.step(cycle, p, shop, window)
     assert(tx.item_id == white and tx.count == 1 and tx.quantity_before == 9)
     game.character.mesos = game.character.mesos - tx.cost
     reward.quantity = 11
-    assert(not trade.confirm(cycle, supply.plan(game, data, false)))
+    assert(not restock.confirm(cycle, supply.plan(game, data, false)))
     reward.quantity, red.quantity = 10, 10
     p = supply.plan(game, data, false, shop, window)
-    assert(trade.confirm(cycle, p) and not p.low and p.safe_to_resume and p.items[white].count == 380)
+    assert(restock.confirm(cycle, p) and not p.low and p.safe_to_resume and p.items[white].count == 380)
     assert(p.hp_item == free_hp)
     game.inventory.capacities["2"] = #slots
-    tx = trade.step(cycle, supply.plan(game, data, false, shop, window), shop, window)
+    tx = restock.step(cycle, supply.plan(game, data, false, shop, window), shop, window)
     assert(tx.item_id == white and tx.count == 90, "不能把奖励药的半空槽当成普通药的容量")
     blue.quantity = nil
     p = supply.plan(game, data, false)
@@ -248,7 +248,7 @@ do
     assert(p.items[both].count == 50 and p.roles.hp.missing == 0 and p.roles.mp.missing == 50)
     add(both, 50)
     p = supply.plan(game, data, false)
-    assert(p.complete and #p.orders == 0 and not trade.choose(trade.new(), p, data.shops))
+    assert(p.complete and #p.orders == 0 and not restock.choose(restock.new(), p, data.shops))
 end
 
 -- 有书的弓手带着够用的普通药去补箭，店内不能重排成几百个西瓜。
@@ -320,10 +320,10 @@ do
     game.inventory.capacities["2"] = 18
     local p = supply.plan(game, data, false)
     assert(#p.orders == 5 and p.roles.ammo.groups == 8 and not p.low and p.roles.ammo.target == 4400)
-    local cycle = trade.new()
-    assert(not trade.choose(cycle, p, data.shops))
+    local cycle = restock.new()
+    assert(not restock.choose(cycle, p, data.shops))
     shop.recharge = true
-    assert(trade.choose(cycle, p, data.shops) == shop)
+    assert(restock.choose(cycle, p, data.shops) == shop)
     local window = { npc_id = 1, busy = false, recharges = {} }
     for _, group in ipairs(groups) do
         window.recharges[#window.recharges + 1] = {
@@ -331,14 +331,14 @@ do
         }
     end
     for _ = 1, 5 do
-        local tx = trade.step(cycle, p, shop, window)
+        local tx = restock.step(cycle, p, shop, window)
         assert(tx.kind == "recharge" and tx.count == 550 - tx.quantity_before)
-        assert(trade.step(cycle, p, shop, window).kind == "hold")
+        assert(restock.step(cycle, p, shop, window).kind == "hold")
         game.character.mesos = game.character.mesos - tx.cost
-        assert(not trade.confirm(cycle, supply.plan(game, data, false)))
+        assert(not restock.confirm(cycle, supply.plan(game, data, false)))
         game.inventory.items[tx.slot].quantity = 550
         p = supply.plan(game, data, false)
-        assert(trade.confirm(cycle, p))
+        assert(restock.confirm(cycle, p))
     end
     assert(p.complete and p.roles.ammo.groups == 8 and #cycle.confirmed == 5)
     game.character.skills_complete, game.character.skills = false, {}
@@ -358,7 +358,7 @@ do
     for _ = 1, 7 do add(star, 500) end
     p = supply.plan(game, data, false)
     assert(#p.orders == 0 and p.safe_to_resume and not p.complete and not p.low)
-    assert(p.roles.ammo.groups == 8 and p.roles.ammo.have == 3577 and not trade.choose(trade.new(), p, data.shops))
+    assert(p.roles.ammo.groups == 8 and p.roles.ammo.have == 3577 and not restock.choose(restock.new(), p, data.shops))
     game.inventory.items[#game.inventory.items].quantity = 30
     p = supply.plan(game, data, false)
     assert(#p.orders == 1 and p.orders[1].kind == "recharge" and p.orders[1].item_id == star)
@@ -375,17 +375,17 @@ do
     data.items[8].basic = true
     p = supply.plan(game, data, false)
     assert(p.low and #p.orders == 2 and p.orders[2].count == 7)
-    local cycle, window = trade.new(), live(shop, bullet, 50)
-    assert(trade.step(cycle, p, shop, window).kind == "next_shop") -- 普通行不是购组证据。
-    cycle = trade.new()
+    local cycle, window = restock.new(), live(shop, bullet, 50)
+    assert(restock.step(cycle, p, shop, window).kind == "next_shop") -- 普通行不是购组证据。
+    cycle = restock.new()
     window.groups = { { item_id = bullet, capacity = 600, cost = 50 } }
-    local tx = trade.step(cycle, p, shop, window)
+    local tx = restock.step(cycle, p, shop, window)
     assert(tx.kind == "buy_group" and tx.count == 1)
     group.quantity, game.character.mesos = 600, 19950
-    assert(not trade.confirm(cycle, supply.plan(game, data, false))) -- 充旧组不证明新购。
+    assert(not restock.confirm(cycle, supply.plan(game, data, false))) -- 充旧组不证明新购。
     group.quantity = 29
     add(bullet, 600)
-    assert(trade.confirm(cycle, supply.plan(game, data, false)) and cycle.new_groups == 6)
+    assert(restock.confirm(cycle, supply.plan(game, data, false)) and cycle.new_groups == 6)
 end
 
 do
@@ -393,16 +393,16 @@ do
     for _ = 1, 8 do add(bullet, 0) end
     data.items[8].basic = true
     shop.items[#shop.items + 1] = bullet
-    local cycle, p = trade.new(), supply.plan(game, data, false)
+    local cycle, p = restock.new(), supply.plan(game, data, false)
     assert(p.low and not p.safe_to_resume and p.roles.ammo.missing_groups == 0 and #p.orders == 8)
-    assert(not trade.choose(cycle, p, data.shops))
+    assert(not restock.choose(cycle, p, data.shops))
     table.remove(game.inventory.items)
     p = supply.plan(game, data, false)
-    assert(p.roles.ammo.missing_groups == 1 and not trade.choose(cycle, p, data.shops))
-    assert(trade.choose(trade.new(), p, data.shops) == shop)
+    assert(p.roles.ammo.missing_groups == 1 and not restock.choose(cycle, p, data.shops))
+    assert(restock.choose(restock.new(), p, data.shops) == shop)
     game.inventory.items[10].quantity = nil
     p = supply.plan(game, data, false)
-    assert(p.unknown.missing_groups and not trade.choose(trade.new(), p, data.shops))
+    assert(p.unknown.missing_groups and not restock.choose(restock.new(), p, data.shops))
 end
 
 do
@@ -410,70 +410,70 @@ do
     local closer, far = store(2, 1, { food }), store(3, 4, { hp, food })
     local feed = add(food, 99)
     slots[2].quantity = 90
-    local cycle, p = trade.new(), supply.plan(game, data, true)
+    local cycle, p = restock.new(), supply.plan(game, data, true)
     local shops = { closer, far, shop }
-    assert(trade.choose(cycle, p, shops) == shop)
-    trade.skip(cycle, shop, "unreachable")
-    assert(trade.choose(cycle, p, shops) == far)
+    assert(restock.choose(cycle, p, shops) == shop)
+    restock.skip(cycle, shop, "unreachable")
+    assert(restock.choose(cycle, p, shops) == far)
     far.reachable = false
-    assert(trade.choose(cycle, p, shops) == closer)
+    assert(restock.choose(cycle, p, shops) == closer)
     local cheaper = store(4, 1, {food})
     closer.fare, cheaper.fare = 5000, 500
-    assert(trade.choose(cycle, p, {closer, cheaper}) == cheaper)
+    assert(restock.choose(cycle, p, {closer, cheaper}) == cheaper)
     game.inventory.capacities["2"] = 10
     local window = live(closer, food, 10)
     p = supply.plan(game, data, true)
     window.busy = true
-    assert(trade.step(cycle, p, closer, window).kind == "wait")
+    assert(restock.step(cycle, p, closer, window).kind == "wait")
     window.busy = false
-    local tx = trade.step(cycle, p, closer, window)
+    local tx = restock.step(cycle, p, closer, window)
     assert(tx.kind == "buy" and tx.count == 1 and tx.cost == 10) -- 满包只能填原槽。
     feed.quantity = 100
-    assert(not trade.confirm(cycle, supply.plan(game, data, true)))
+    assert(not restock.confirm(cycle, supply.plan(game, data, true)))
     game.character.mesos, game.character.id = 19990, 102
-    assert(not trade.confirm(cycle, supply.plan(game, data, true)))
-    assert(not trade.choose(cycle, p, shops))
+    assert(not restock.confirm(cycle, supply.plan(game, data, true)))
+    assert(not restock.choose(cycle, p, shops))
     game.character.id = 101
     p = supply.plan(game, data, true)
-    assert(trade.confirm(cycle, p))
-    assert(trade.step(cycle, p, closer, window).kind == "next_shop")
-    assert(not trade.choose(cycle, p, shops))
+    assert(restock.confirm(cycle, p))
+    assert(restock.step(cycle, p, closer, window).kind == "next_shop")
+    assert(not restock.choose(cycle, p, shops))
 end
 
 do
     local game, data, _, shop, slots = fixture()
     slots[2].quantity, game.character.mesos = 8, 15
-    local cycle, window = trade.new(), live(shop, hp, 10)
+    local cycle, window = restock.new(), live(shop, hp, 10)
     local p = supply.plan(game, data, true)
-    local tx = trade.step(cycle, p, shop, window)
+    local tx = restock.step(cycle, p, shop, window)
     assert(tx.count == 1 and tx.item_id == hp and tx.cost == 10)
-    trade.reject(cycle, "declined")
-    assert(trade.step(cycle, p, shop, window).kind == "next_shop")
-    assert(not trade.choose(cycle, p, data.shops))
+    restock.reject(cycle, "declined")
+    assert(restock.step(cycle, p, shop, window).kind == "next_shop")
+    assert(not restock.choose(cycle, p, data.shops))
     game.character.mesos_checksum_valid = false
-    assert(trade.step(trade.new(), supply.plan(game, data, false), shop, window).kind == "wait")
+    assert(restock.step(restock.new(), supply.plan(game, data, false), shop, window).kind == "wait")
 end
 
 do
     local game, data, _, shop, slots = fixture(1452000)
     slots[2].quantity = 19
     for i = 3, 5 do slots[i].quantity = 0 end
-    local cycle, window = trade.new(), live(shop, 2060000, 1)
+    local cycle, window = restock.new(), live(shop, 2060000, 1)
     window.buy_items[2] = { item_id = hp, bundle_quantity = 1, unit_price = 20 }
     local p = supply.plan(game, data, false)
-    local tx = trade.step(cycle, p, shop, window)
+    local tx = restock.step(cycle, p, shop, window)
     assert(tx.item_id == hp and tx.count == 1) -- 先补足恢复药安全量，再补箭矢。
     slots[2].quantity, game.character.mesos = 20, 19980
     p = supply.plan(game, data, false)
-    assert(trade.confirm(cycle, p))
-    tx = trade.step(cycle, p, shop, window)
+    assert(restock.confirm(cycle, p))
+    tx = restock.step(cycle, p, shop, window)
     assert(tx.item_id == 2060000 and tx.count == 200)
-    trade.reject(cycle, "declined")
+    restock.reject(cycle, "declined")
     window.buy_items[3] = window.buy_items[2]
-    assert(trade.step(cycle, p, shop, window).kind == "next_shop")
+    assert(restock.step(cycle, p, shop, window).kind == "next_shop")
     assert(cycle.reasons["buy:2000001:0"] == "ambiguous_quote")
     game.world.map_id = 101
-    assert(trade.step(trade.new(), supply.plan(game, data, false), shop, window).kind == "wait")
+    assert(restock.step(restock.new(), supply.plan(game, data, false), shop, window).kind == "wait")
 end
 
 -- 宠粮不参与一小时采购，不能挤掉下家店红药的最后一格。
@@ -486,7 +486,7 @@ do
     local window = live(pet_shop, food, 10)
     local p = supply.plan(game, data, true, pet_shop, window, false, {hp=400, mp=400})
     assert(p.other_slots == 2 and p.free_slots == 1 and p.items[food].count == 200)
-    assert(trade.step(trade.new(), p, pet_shop, window).kind == "next_shop")
+    assert(restock.step(restock.new(), p, pet_shop, window).kind == "next_shop")
 end
 
 -- 标准箭矢按四整组补差，计入现有兼容掉落，不把弩矢当作弓矢。逐笔用实收确认。
@@ -503,23 +503,23 @@ do
     assert(p.items[2060000].count == 4218)
     game.inventory.capacities["2"] = #game.inventory.items
     p = supply.plan(game, catalog, false)
-    assert(trade.step(trade.new(), p, shop, window).count == 218 and p.roles.ammo.missing == 4218)
+    assert(restock.step(restock.new(), p, shop, window).count == 218 and p.roles.ammo.missing == 4218)
     game.character.mesos = 186
     p = supply.plan(game, catalog, false)
-    assert(trade.step(trade.new(), p, shop, window).count == 186)
+    assert(restock.step(restock.new(), p, shop, window).count == 186)
     game.character.mesos = 20000
     partial.quantity = 2000
     p = supply.plan(game, catalog, false)
-    assert(not p.complete and p.safe_to_resume and trade.step(trade.new(), p, shop, window).kind == "next_shop")
+    assert(not p.complete and p.safe_to_resume and restock.step(restock.new(), p, shop, window).kind == "next_shop")
     game.inventory.capacities["2"] = #game.inventory.items + 2
     for i = 1, 4 do
-        local cycle = trade.new()
+        local cycle = restock.new()
         p = supply.plan(game, catalog, false)
-        local tx = trade.step(cycle, p, shop, window)
+        local tx = restock.step(cycle, p, shop, window)
         assert(tx.item_id == 2060000 and tx.count == 1000 and tx.target == 8000)
         if i % 2 == 1 then partial = add(2060000, tx.count) else partial.quantity = partial.quantity + tx.count end
         game.character.mesos = game.character.mesos - tx.cost
-        assert(trade.confirm(cycle, supply.plan(game, catalog, false)))
+        assert(restock.confirm(cycle, supply.plan(game, catalog, false)))
     end
     p = supply.plan(game, catalog, false)
     assert(p.free_slots == 0 and p.complete and p.roles.ammo.have == 8000 and #p.orders == 0)
@@ -534,11 +534,11 @@ do
     assert(not p.low and p.roles.ammo.target == 8000 and p.roles.ammo.have == 400)
     arrows.quantity = 399
     p = supply.plan(game, data, false)
-    assert(p.low and not p.safe_to_resume and trade.step(trade.new(), p, shop, live(shop, 2061000, 1)).count == 1)
+    assert(p.low and not p.safe_to_resume and restock.step(restock.new(), p, shop, live(shop, 2061000, 1)).count == 1)
     game.inventory.capacities["2"] = #game.inventory.items
     p = supply.plan(game, data, false)
     assert(p.low and not p.safe_to_resume and not p.complete)
-    assert(trade.step(trade.new(), p, shop, live(shop, 2061000, 1)).kind == "next_shop")
+    assert(restock.step(restock.new(), p, shop, live(shop, 2061000, 1)).kind == "next_shop")
 end
 
 -- 射手村：特殊药品能兼作红蓝药；回城卷不算额外覆盖，只有缺宠粮时才为它去另一家店。
@@ -559,25 +559,25 @@ do
     local catalog = supply.compile(data)
     local p = supply.plan(game, catalog, false)
     assert(p.items[special].count == 800 and #p.orders == 1 and not p.items[scroll] and not p.roles.scroll)
-    assert(trade.choose(trade.new(), p, data.shops) == event)
+    assert(restock.choose(restock.new(), p, data.shops) == event)
     p = supply.plan(game, catalog, true)
-    assert(trade.choose(trade.new(), p, data.shops) == luna)
+    assert(restock.choose(restock.new(), p, data.shops) == luna)
     luna.reachable = false
-    assert(trade.choose(trade.new(), p, data.shops) == event)
-    local cycle = trade.new()
+    assert(restock.choose(restock.new(), p, data.shops) == event)
+    local cycle = restock.new()
     local free = live(event, special, 0)
     p = supply.plan(game, catalog, false, event, free)
     assert(p.low and not p.safe_to_resume and not p.hp_item and not p.mp_item)
-    assert(trade.step(cycle, p, event, free).kind == "next_shop")
-    trade.skip(cycle, event, "visited")
+    assert(restock.step(cycle, p, event, free).kind == "next_shop")
+    restock.skip(cycle, event, "visited")
     luna.reachable = true
     game.inventory.items[1] = { inventory_type = 2, slot = 1, item_id = food, quantity = 100 }
     p = supply.plan(game, catalog, false)
-    assert(trade.choose(cycle, p, data.shops) == luna)
+    assert(restock.choose(cycle, p, data.shops) == luna)
     game.world.map_id = luna.map_id
-    assert(trade.choose(trade.new(), p, data.shops) == event) -- 旧盘点仍在活动商店地图。
+    assert(restock.choose(restock.new(), p, data.shops) == event) -- 旧盘点仍在活动商店地图。
     p = supply.plan(game, catalog, false)
-    assert(trade.choose(trade.new(), p, data.shops) == luna)
+    assert(restock.choose(restock.new(), p, data.shops) == luna)
 
     -- 每笔交易后重启主控，只有现场货单和最新背包，没有上一轮路径可达性。
     local window = live(luna, red, 25)
@@ -588,8 +588,8 @@ do
     for _ = 1, 4 do
         p = supply.plan(game, supply.compile(data), false, luna, window)
         assert(p.roles.hp.item_id == red and p.roles.mp.item_id == mp)
-        local resumed = trade.new()
-        local tx = trade.step(resumed, p, luna, window)
+        local resumed = restock.new()
+        local tx = restock.step(resumed, p, luna, window)
         assert(tx.kind == "buy" and bought[tx.item_id])
         bought[tx.item_id] = bought[tx.item_id] + tx.count
         game.character.mesos = game.character.mesos - tx.cost
@@ -606,7 +606,7 @@ do
             slots[#slots + 1] = { inventory_type = 2, slot = #slots + 1, item_id = tx.item_id, quantity = count }
             remaining = remaining - count
         end
-        assert(trade.confirm(resumed, supply.plan(game, catalog, false)))
+        assert(restock.confirm(resumed, supply.plan(game, catalog, false)))
     end
     p = supply.plan(game, catalog, false)
     assert(p.complete and p.hp_item == red and p.mp_item == mp and bought[red] == 400 and bought[mp] == 400)

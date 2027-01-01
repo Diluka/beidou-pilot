@@ -1,6 +1,6 @@
 -- 回程费限制每笔可花的金币，不改变交易回读时使用的钱包余额。
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
-local trade = require("lib.supply.trade")
+local restock = require("lib.supply.restock")
 local commerce = require("lib.supply.commerce")
 
 local shop = { map_id = 100, npc_id = 11, items = { 2060000, 2070000 }, recharge = true }
@@ -17,30 +17,30 @@ local p = {
 }
 
 -- 先补安全量，下一批只花剩下的 40；回读失败时即使票价变化也不能再发一笔。
-local cycle = trade.new()
+local cycle = restock.new()
 p.mesos, p.return_fare = 900, 800
-local tx = trade.step(cycle, p, shop, live)
+local tx = restock.step(cycle, p, shop, live)
 assert(tx.count == 30 and tx.cost == 60 and tx.mesos_before == 900)
 p.mesos, p.counts[2060000] = 840, 30
-assert(trade.confirm(cycle, p))
+assert(restock.confirm(cycle, p))
 p.roles.ammo.safe, p.orders[1].needed, p.orders[1].count = true, 0, 470
-tx = trade.step(cycle, p, shop, live)
+tx = restock.step(cycle, p, shop, live)
 assert(tx.count == 20 and tx.cost == 40 and tx.mesos_before == 840)
 p.mesos, p.counts[2060000], p.return_fare = 0, 50, 0
-local ok, reason = trade.confirm(cycle, p)
+local ok, reason = restock.confirm(cycle, p)
 assert(not ok and reason == "wallet_unconfirmed" and cycle.pending == tx)
 p.mesos = 800
-assert(trade.step(cycle, p, shop, live).kind == "hold")
-assert(trade.confirm(cycle, p) and #cycle.confirmed == 2)
-assert(trade.step(trade.new(), p, shop, live).count == 400)
+assert(restock.step(cycle, p, shop, live).kind == "hold")
+assert(restock.confirm(cycle, p) and #cycle.confirmed == 2)
+assert(restock.step(restock.new(), p, shop, live).count == 400)
 p.return_fare = nil
-assert(trade.step(trade.new(), p, shop, live).count == 400)
+assert(restock.step(restock.new(), p, shop, live).count == 400)
 
 p.return_fare = 800
 for _, wallet in ipairs({ 799, 800, 801 }) do
     p.mesos = wallet
-    cycle = trade.new()
-    assert(trade.step(cycle, p, shop, live).kind == "next_shop")
+    cycle = restock.new()
+    assert(restock.step(cycle, p, shop, live).kind == "next_shop")
     assert(not cycle.pending and cycle.reasons["buy:2060000:0"] == "insufficient_mesos")
 end
 
@@ -53,9 +53,9 @@ for _, order in ipairs({
 }) do
     local price = order.slot and 100 or 500
     p.orders, p.mesos = { order }, 800 + price - 1
-    assert(trade.step(trade.new(), p, shop, live).kind == "next_shop")
-    cycle, p.mesos = trade.new(), 800 + price
-    tx = trade.step(cycle, p, shop, live)
+    assert(restock.step(restock.new(), p, shop, live).kind == "next_shop")
+    cycle, p.mesos = restock.new(), 800 + price
+    tx = restock.step(cycle, p, shop, live)
     assert(tx.kind == order.kind and tx.cost == price and tx.mesos_before == 800 + price)
     p.mesos = 800
     if order.slot then
@@ -63,7 +63,7 @@ for _, order in ipairs({
     else
         p.slots = { p.slots[1], { item_id = 2070000, quantity = 500 } }
     end
-    assert(trade.confirm(cycle, p))
+    assert(restock.confirm(cycle, p))
 end
 
 -- 用可实际穿戴的升级品核对购装计划、现场筛价和交给执行器的保留额。

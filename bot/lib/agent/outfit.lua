@@ -1,22 +1,15 @@
 -- 主控只在确有升级且位置安全时短暂借用输入。商店交易和常驻检查走同一次换装确认。
 local config = require("lib.config")
+local activity = require("lib.agent.activity")
 local equipment = require("lib.equipment")
 local handoff = require("lib.agent.handoff")
 local io_module = require("lib.io")
 local protocol = require("lib.agent.protocol")
+local refuge = require("lib.agent.idle_refuge")
 local M = {}
 
 function M.new(root)
     return {state = equipment.new(root), next_check = 0}
-end
-
-local function safe(ctx, world)
-    local c, data = world.character, ctx.scene and ctx.scene.terrain
-    if not world.ready or not c or not c.hp or c.hp <= 0 or not c.x or not c.y or c.attacking
-        or not world.monsters_complete or not world.mobs
-        or not data or data.status ~= "available" or not data.monster_spawns
-        or (ctx.game.dialog and ctx.game.dialog.dialog_open) or (ctx.game.shop and ctx.game.shop.open) then return false end
-    return #data.monster_spawns == 0 and #world.mobs == 0
 end
 
 local function release(self, ctx)
@@ -24,6 +17,42 @@ local function release(self, ctx)
         ctx.shared.publish(protocol.EQUIPMENT_TOPIC, false, protocol.STATE_TTL_MS, "role")
         self.anchor = nil
     end
+end
+
+-- 只暂记物品号和目标部位。原槽、对象引用和属性都可能在等待时变化，不能据此提交。
+function M.observe(worker, ctx)
+    local self, report, now = worker.gear, worker.report, ctx.tick.time
+    if self.state.pending or self.state.unknown then return end
+    if not config.enabled(worker.root, "equip") then
+        release(self, ctx)
+        report.equipment_candidate, report.equipment_slot, report.equipment_need = nil, nil, nil
+        report.equipment, report.equipment_reason = "disabled", nil
+        self.next_check = 0
+        return
+    end
+    if now < self.next_check and not self.anchor and self.scene == ctx.game.world.scene_generation then return end
+    self.next_check, self.scene = now + 1, ctx.game.world.scene_generation
+    local plan, reason = equipment.inspect(self.state, ctx.game, worker.job and worker.job.purchased_ref)
+    local item = plan and plan.candidate
+    report.protected_equipment, report.equipment_need = plan and plan.protected, plan and plan.starter_weapon
+    -- 登录与日常更新共用盘点；首次有效快照才算完成自检，商店续启不算新登录。
+    if ctx.agent_login and not self.login_checked and plan then
+        self.login_checked = true
+        io_module.event(ctx, "agent/equipment", {status = "login_checked", item_id = item and item.item_id,
+            need = plan.starter_weapon})
+    end
+    if not item then
+        release(self, ctx)
+        report.equipment_candidate, report.equipment_slot = nil, nil
+        report.equipment, report.equipment_reason = reason or "watching", nil
+        return
+    end
+    if report.equipment_candidate ~= item.item_id or report.equipment_slot ~= item.destination_slot then
+        io_module.event(ctx, "agent/equipment", {status = "candidate", item_id = item.item_id,
+            destination_slot = item.destination_slot})
+    end
+    report.equipment_candidate, report.equipment_slot = item.item_id, item.destination_slot
+    if not self.anchor then report.equipment, report.equipment_reason = "waiting_safe", "waiting_activity" end
 end
 
 function M.step(worker, ctx, world, sessions, busy)
@@ -48,33 +77,47 @@ function M.step(worker, ctx, world, sessions, busy)
             if expected and worker.trade_error then job.equip_error = "purchase_unconfirmed" end
             return false
         end
-        if not expected and not self.anchor and now < self.next_check then return false end
-        self.next_check = now + 1
-        local plan, reason = equipment.inspect(self.state, ctx.game)
-        report.protected_equipment = plan and plan.protected
-        if not expected and not (plan and plan.candidate) then
-            release(self, ctx)
-            report.equipment = reason or "watching"
-            return false
-        end
+        if not expected and not report.equipment_candidate then return false end
         if expected then
             self.deadline = self.deadline or now + 5
             if now >= self.deadline then
                 release(self, ctx)
-                job.equip_error = "purchase_unconfirmed"
+                -- 未派发，实物留给下一次常驻盘点，不阻塞已成交的补给行程。
+                self.deadline, job.equip_skipped = nil, true
                 return false
             end
         end
-        -- 到店有升级时，沿用下方的限时停稳检查等落地，不能在空中穿戴。
-        if not safe(ctx, world) or not c.on_ground and (not job or not job.before_shop or c.on_rope) then
+        -- 持续狩猎只有调度器明确等待才算空档，攻击动画结束或两次出手间放键不算。
+        local current = not job and activity.snapshot(ctx, world)
+        local reason
+        if current and current.kind ~= "idle" and not (current.phase == "wait"
+            and (current.kind == "hunt" or current.kind == "follow")) then
+            reason = "waiting_activity"
+        elseif not c or not c.action_idle or c.attacking or not c.on_ground or c.on_rope
+            or not ctx.game.character.drop_gate_open or (ctx.game.dialog and ctx.game.dialog.dialog_open)
+            or (ctx.game.shop and ctx.game.shop.open) then
+            -- 与退券共用原版背包预检。关闭或未知时不占事务槽，不暂停其他执行体。
+            reason = "inventory_busy"
+        elseif not job and not handoff.release(ctx, sessions) then
+            reason = "waiting_activity"
+        elseif report.equipment_reason == "unsafe_position" and not job then
+            return false -- 下次盘点再检查野外地形。
+        else
+            -- 仅在已确认有风险的地图复核脚下平台。缺少观察不能触发外出整备。
+            local risk = refuge.map_risk(ctx)
+            if risk == nil then reason = "observation_unavailable"
+            elseif risk and not refuge.safe_here(ctx, world) then reason = "unsafe_position" end
+        end
+        if reason then
             release(self, ctx)
-            report.equipment = "waiting_safe"
+            report.equipment, report.equipment_reason = "waiting_safe", reason
+            if reason == "inventory_busy" and job and job.before_shop_until then return now < job.before_shop_until end
             return expected ~= nil
         end
         local point = self.anchor
         if not point then
             self.anchor = {x = c.x, y = c.y, hp = c.hp, scene = world.scene_generation, start = now}
-            report.equipment = "waiting_release"
+            report.equipment, report.equipment_reason = "waiting_release", nil
         elseif point.scene ~= world.scene_generation or c.hp < point.hp or now - point.start > 2 then
             release(self, ctx)
             return expected ~= nil
@@ -83,7 +126,7 @@ function M.step(worker, ctx, world, sessions, busy)
             release(self, ctx)
             return expected ~= nil
         end
-        if not point or not c.on_ground or not handoff.release(ctx, sessions) or not c.action_idle then return true end
+        if not point or not handoff.release(ctx, sessions) then return true end
         if c.x ~= point.x or c.y ~= point.y then point.x, point.y = c.x, c.y; return true end
     elseif self.anchor then
         ctx.shared.publish(protocol.EQUIPMENT_TOPIC, true, protocol.STATE_TTL_MS, "role")
@@ -93,6 +136,7 @@ function M.step(worker, ctx, world, sessions, busy)
         io_module.event(ctx, "agent/equipment", {status = status, reason = reason, purchased = expected ~= nil})
     end
     report.equipment, report.equipment_reason = status, reason
+    report.equipment_candidate, report.equipment_slot = nil, nil
     if status == "pending" then return true end
     release(self, ctx)
     self.deadline = nil
@@ -101,7 +145,10 @@ function M.step(worker, ctx, world, sessions, busy)
         worker.next_check, self.next_check = 0, 0
         return true
     end
-    if expected then job.equip_error = reason or "purchase_unconfirmed" end
+    if expected then
+        if status == "unknown" then job.equip_error = reason or "equip_result_unknown"
+        else job.equip_skipped = true end
+    end
     return false
 end
 

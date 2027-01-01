@@ -1439,6 +1439,8 @@ function M.step(context, state)
     end
     mark("poll")
     poll_commands(context, state, now, status, world)
+    -- 只读盘点不必等战斗、移动或组队任务结束；实际换装仍在维护调度内串行执行。
+    if worker and not idle and not maintenance.trading(worker) then outfit.observe(worker, context) end
     mark("terrain")
     update_targets(context, state, world)
     mark("resident")

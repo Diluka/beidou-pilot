@@ -64,12 +64,14 @@ nodes:
   - id: agent-care.equipment
     kind: scenario
     name: 比较普通装备并安全穿戴
-    summary: 换装、购装和同类淘汰要核对可穿性。明确排除本职业系的普通装独立判断出售资格。
+    summary: 统一负责登录自检、新装备比较与择机穿戴。需要补装备时只提出需求，不发起交易。明确排除本职业系的普通装独立判断出售资格。
     aliases: [普通装备自动换装, 装备保护, 装备交易]
     anchors:
       - {kind: file, value: bot/lib/equipment/init.lua, description: 核对当前可穿的明确升级，确认换装并保护旧件。}
       - {kind: file, value: bot/lib/equipment/rules.lua, description: 区分职业排除与可穿装备间的优劣比较。}
-      - {kind: file, value: bot/lib/agent/outfit.lua, description: 确认安全位置与放键后才换装。}
+      - {kind: file, value: bot/lib/agent/outfit.lua, description: 发现升级后等待空档，复核安全位置、背包操作条件和放键。}
+      - {kind: file, value: bot/lib/agent/idle_refuge.lua, description: 复用已有避险判定，只复核脚下的安全平台。}
+      - {kind: file, value: beidou-ijl15/ezorsia/AgentBridge.cpp, description: 换装派发前再读原版背包门禁，避免战斗中触发阻塞提示。}
   - id: agent-care.supply
     kind: scenario
     name: 统一补足当前角色所需物资
@@ -77,7 +79,7 @@ nodes:
     aliases: [自动补给, 动态补给, 狩猎续航, 飞镖, 枪弹, 箭矢, 弹药充值, 通用回城卷, 清包, 购装]
     anchors:
       - {kind: file, value: bot/lib/supply/usage.lua, description: 只统计连续狩猎期间的耗药和弹药消耗，按角色保留近期有效样本。}
-      - {kind: file, value: bot/lib/supply/commerce.lua, description: 整槽保护、出售证明、购装及单笔回执。}
+      - {kind: file, value: bot/lib/supply/commerce.lua, description: 根据装备需求、清包策略、预算和货单决定本趟买卖内容。}
       - {kind: file, value: bot/lib/supply/cleanup.lua, description: 按实际补给、物品用途与同号库存判断哪些槽位应当保留。}
       - {kind: file, value: bot/lib/supply/discard.lua, description: 在安全地点逐槽丢弃明确无用的禁售药，核对槽位和总量。}
       - {kind: file, value: cli/beidou_pilot/commerce_catalog.py, description: 核对历史未决交易、受保护装备及购装预算和范围。}
@@ -89,12 +91,12 @@ nodes:
       - {kind: symbol, file: cli/beidou_pilot/recharge_quote.py, value: quotes, description: 按物品单价、角色精通和原槽余量核算费用。}
       - {kind: symbol, file: cli/beidou_pilot/shop_recharge.py, value: recharge, description: 验证原槽、可见充值行、确认框、扣款和余量。}
       - {kind: symbol, file: cli/beidou_pilot/shop.py, value: buy_group, description: 每笔只买一组基础商品，核对新增满槽和原有组不变。}
-      - {kind: symbol, file: bot/lib/supply/trade.lua, value: M.choose, description: 选择可达且能覆盖剩余需求的商店。}
-      - {kind: symbol, file: bot/lib/supply/trade.lua, value: M.confirm, description: 核对金币、数量或原槽及新组的变化。}
+      - {kind: symbol, file: bot/lib/supply/restock.lua, value: M.choose, description: 选择可达且能覆盖剩余需求的商店。}
+      - {kind: symbol, file: bot/lib/supply/restock.lua, value: M.confirm, description: 按确认结果更新本轮剩余采购量。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: supply_step, description: 到店接近商人、处理清包与采购、判断返程。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: reserve_return, description: 出发前扣除去程资源反查返程，到店后按本图路线再核费用。}
-      - {kind: symbol, file: bot/lib/supply/trade.lua, value: batch, description: 按钱包扣除返程费后的可花金额分批，实际验收不减票价。}
-      - {kind: file, value: bot/lib/supply/shop_session.lua, description: 同一窗口内逐笔派发，确认库存与余额后重新盘点。}
+      - {kind: symbol, file: bot/lib/supply/restock.lua, value: batch, description: 按钱包扣除返程费后的可花金额分批，实际验收不减票价。}
+      - {kind: file, value: bot/lib/trade.lua, description: 共用买卖模块核实报价和权限，逐笔派发并核对库存、余额和凭证。}
       - {kind: symbol, file: bot/lib/agent/manager.lua, value: handle_maintenance, description: 自动补给保存原任务，返程后重验恢复条件。}
   - id: agent-care.travel
     kind: scenario
@@ -274,18 +276,23 @@ flows:
     scenario: agent-care.equipment
     startsAt: inspect
     steps:
-      - {id: inspect, kind: decision, name: 允许换装且有合适的装备吗？, summary: 登录和转职后也检查。枪手和刀飞先用包内可穿的枪或短刀，换下的新手武器不视为淘汰。, notes: 核对实例、目标职业和穿戴要求。购装不代替换装授权；不能只因短枪面板攻击低于棍棒就拒绝职业武器。}
+      - {id: inspect, kind: decision, name: 允许换装且有合适的装备吗？, summary: 登录、转职和日常盘点时检查新装备，战斗中也能发现升级。, notes: 核对实装、职业和穿戴要求。枪手和刀飞优先用包内可穿的枪或短刀，换下的新手武器不视为淘汰。购装不代替换装授权。}
+      - {id: need, kind: decision, name: 缺少适用的职业武器吗？, summary: 有可穿实物就不重复提需求，按当前职业和目标判断。}
+      - {id: request, kind: outcome, name: 向补给提出装备需求, summary: 换装只给出需要的物品，不下单。补给另查授权与预算，由买卖模块核对成交。, concept: agent-care.supply}
       - {id: keep, kind: outcome, name: 不换装, summary: 出售单独判断。未来可用、取舍不明或事实缺失的装备保留。}
-      - {id: safe, kind: decision, name: 位置安全且已停手吗？, summary: 避开战斗、交互和其他事务。}
-      - {id: wait, kind: outcome, name: 推迟换装, summary: 下一次机会按新观察重算。}
-      - {id: wear, kind: decision, name: 提交一次后，确认这件已穿上吗？, summary: 记录待核事务，复核目标负槽与原背包正槽。}
+      - {id: safe, kind: decision, name: 有安全换装的空档吗？, summary: 战斗、赶路或交互时不抢操作。野外只用当前已核实安全的地面。, notes: 不为普通升级专程回城。狩猎时只认当前任务明确等待，不把攻击间隙或换层当成脱战。要落地、动作空闲且原版允许操作背包。}
+      - {id: wait, kind: action, name: 暂记待换装备，继续原任务, summary: 不持键、不占事务槽。更新候选，失效或撤权就取消。}
+      - {id: wear, kind: decision, name: 提交一次后，确认这件已穿上吗？, summary: 站稳放键后按当拍库存重新选装，确认源槽移出、目标槽穿上。, notes: 不沿用捡到时的槽位或引用。派发前再核对原版背包条件，明确未发出才可等下次机会。}
       - {id: unknown, kind: outcome, name: 未确认不重发, summary: 不凭受理结果出售旧装。}
       - {id: proof, kind: outcome, name: 换装确认，旧件按单件处理, summary: 只有确认换下且明确淘汰的旧件才产生一份证明，不扩大到同属性副本。}
     transitions:
       - {from: inspect, when: 有, to: safe}
-      - {from: inspect, when: 无, to: keep}
+      - {from: inspect, when: 无, to: need}
+      - {from: need, when: 是, to: request}
+      - {from: need, when: 否或无法确定, to: keep}
       - {from: safe, when: 是, to: wear}
       - {from: safe, when: 否, to: wait}
+      - {from: wait, to: inspect}
       - {from: wear, when: 已确认, to: proof}
       - {from: wear, when: 无法确认, to: unknown}
   - id: agent-care.supply.flow
@@ -328,7 +335,7 @@ flows:
         kind: action
         name: 开店前复核背包升级
         summary: 已开启换装且安全时，先换上明确升级的装备。确认后按新库存清包，本次换下的旧件也在同店复核。
-        notes: 传送、查路或走近商人结束后也要给换装机会。没有升级、未授权或不安全时不强求换装；无法确认时不凭猜测卖装备。新购装备仍在关店后单独核对穿戴。
+        notes: 查路期间按本趟整备意图、实物和权限复核，不因主控正忙而重开。到店有升级时最多等两秒让角色站稳、背包解忙。没有升级、未授权或不安全时不强求换装；无法确认时不凭猜测卖装备。已核对实物和扣款的购买在关店后结清，穿戴另行确认。门禁忙时保留实物，留待下一次盘点。
         concept: agent-care.equipment
       - id: quote
         kind: decision

@@ -76,7 +76,9 @@ end
 local function arrive(mode)
     local c = fixture(mode)
     if mode == "unsafe" then c.terrain.monster_spawns = { { x = 20, y = 100 } } end
-    if mode == "landing" then c.character.on_ground = false end
+    if mode == "landing" then
+        c.character.on_ground, c.character.action_idle = false, false
+    end
     c:start({
         agent_maintenance = true,
         agent_resume = {
@@ -100,7 +102,10 @@ end
 local c = arrive("landing")
 c:advance(200)
 assert(not c:read("agent-operation.request") and c:count("equip") == 0, "传送落地前不能抢先开店或穿戴")
-c.character.on_ground = true
+c.character.on_ground, c.character.action_idle, c.character.drop_gate_open = true, true, false
+c:advance(200)
+assert(not c:read("agent-operation.request") and c:count("equip") == 0, "落地时背包仍忙，先等换装机会")
+c.character.drop_gate_open = true
 local equip = c:expect("equip")
 assert(equip.destination == -7 and equip.ref == c.inventory.items[1].equipment.object_ref)
 c:dispatch(equip)
@@ -154,8 +159,12 @@ local close = operation(c, "shop_close")
 assert(close.resume.sold_slots == 3 and close.resume.proofs == 1 and close.resume.sold == 2)
 assert(not c:read("agent-trade.receipt.lua") and c:count("shop_trade") == 4)
 
-for _, mode in ipairs({ "disabled", "unsafe", "rejected" }) do
+for _, mode in ipairs({ "disabled", "unsafe", "rejected", "busy" }) do
     c = arrive(mode)
+    if mode == "busy" then
+        c.character.drop_gate_open = false
+        c:advance(2200)
+    end
     if mode == "rejected" then c:reject(c:expect("equip"), "input_busy") end
     operation(c, "shop_open")
     assert(c:count("equip") == (mode == "rejected" and 1 or 0) and not c:read("equipment-proofs.log"))

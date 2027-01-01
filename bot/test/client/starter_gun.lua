@@ -147,9 +147,15 @@ end
 
 for _, mode in ipairs({ "no_buy", "no_equip", "poor", "brawler" }) do
     local c = fixture(mode)
-    c:start(true)
+    c:start({ agent_maintenance = true, agent_login = true })
     c:advance(2300)
     assert(not c:read("agent-routes.request") and not c:read("agent-operation.request"), mode)
+    if mode == "no_buy" then
+        -- 换装模块自己能提出需求，不因此获得购买权限。
+        assert(c:read("state.json"):find('"equipment_need":1492000'))
+        local _, checks = c:read("events.jsonl"):gsub('"status":"login_checked"', "")
+        assert(checks == 1)
+    end
 end
 
 do
@@ -173,12 +179,15 @@ for _, owned in ipairs({ false, true }) do
         c.character.mesos, c.inventory.items[3] = 0, weapon(1, true)
     end
     c:start(true)
+    local header = owned and c:wait(function() return c:read("agent-routes.request") end)
     c:advance(2300)
     assert(not c:read("agent-operation.request"))
-    assert((c:read("agent-routes.request") ~= nil) == owned, c:read("state.json"))
+    -- 查路跨过两次盘点也不能取消或重开整备行程。
+    assert(c:read("agent-routes.request") == (header or nil), c:read("state.json"))
+    if owned then assert(c:read("state.json"):find('"supply":"planning"'), c:read("state.json")) end
 end
 
-for _, mode in ipairs({ "owned", "missing", "medicine" }) do
+for _, mode in ipairs({ "owned", "missing", "medicine", "busy", "gate_closed" }) do
     local c = fixture()
     c:allow("equip")
     local gun = weapon(1, true)
@@ -219,7 +228,17 @@ for _, mode in ipairs({ "owned", "missing", "medicine" }) do
         })
         close(c, morgan)
     end
-    local op = c:expect("equip")
+    -- 购装已成交。换装门禁暂时不放行，不能把已核对的扣款锁成未知交易。
+    if mode == "busy" or mode == "gate_closed" then
+        if mode == "gate_closed" then c:reject(c:expect("equip"), "equip_native_gate_closed") end
+        c.character.drop_gate_open = false
+        c:advance(5500)
+        assert(not c:read("agent-trade.receipt.lua") and not c:read("equipment.receipt.lua"), c:read("state.json"))
+        assert(c:read("agent-routes.request") == header and c.character.mesos == 7000)
+        c.character.drop_gate_open = true
+    end
+    local attempts = mode == "gate_closed" and 2 or 1
+    local op = c:expect("equip", attempts)
     assert(op.destination == -11 and op.ref == gun.equipment.object_ref)
     c:dispatch(op)
     c.inventory.equipped[1], c.inventory.items[3] = weapon(-11, true), weapon(1, false)
@@ -236,7 +255,7 @@ for _, mode in ipairs({ "owned", "missing", "medicine" }) do
     end
     close(c, curry)
     c:advance(2400)
-    assert(c:read("agent-routes.request") == header and c:count("equip") == 1)
+    assert(c:read("agent-routes.request") == header and c:count("equip") == attempts)
     assert(c:read("state.json"):find('"loadout":"ready"') and not c:read("targets.json"):find('"hunt":'))
     c.scene.monsters = {
         {

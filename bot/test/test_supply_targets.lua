@@ -1,5 +1,5 @@
 local supply = require("lib.supply.plan")
-local trade = require("lib.supply.trade")
+local restock = require("lib.supply.restock")
 
 local red, blue, gift, both, strong = 2000002, 2000006, 2000016, 2000004, 2001000
 local arrow, bolt, star, bullet = 2060000, 2061000, 2070000, 2330000
@@ -56,8 +56,8 @@ do
     local demand = {hp=200, mp=200}
     local p = plan(demand)
     assert(p.manual_missing == 150)
-    assert(trade.slots_needed(p, "target", 15) == 0, "15 本与双效药已足够，不再为商店药另留一格")
-    assert(trade.slots_needed(p, "target", 14) == 1)
+    assert(restock.slots_needed(p, "target", 15) == 0, "15 本与双效药已足够，不再为商店药另留一格")
+    assert(restock.slots_needed(p, "target", 14) == 1)
     add(gift, 100); add(gift, 50); add(2000018, 100); add(2000018, 50)
     assert(plan(demand).complete and plan(demand).manual_missing == 0)
 end
@@ -69,7 +69,7 @@ do
     add(both, 100); add(both, 100); add(both, 100)
     local p = plan({hp=200, mp=200})
     assert(p.manual_roles.hp and not p.manual_roles.mp and p.manual_missing == 100)
-    assert(trade.slots_needed(p, "target", 10) == 0)
+    assert(restock.slots_needed(p, "target", 10) == 0)
     add(gift, 100)
     assert(plan({hp=200, mp=200}).complete)
 end
@@ -83,7 +83,7 @@ do
     inv.capacities["2"] = 2
     local p = plan({hp=100, mp=100, family=2060, ammo=1000}, shop)
     assert(p.items[strong].count == 20 and not p.items[red])
-    assert(trade.slots_needed(p) == 1 and trade.slots_needed(p, "hour", 2) == 1)
+    assert(restock.slots_needed(p) == 1 and restock.slots_needed(p, "hour", 2) == 1)
 end
 
 -- 只有红药在售，双恢复药必须留够蓝栏，不能因为先算红栏而漏补。
@@ -113,10 +113,10 @@ do
     inv.capacities["2"] = 6
     c.mesos = 1000000
     local p = plan({hp=400, mp=400, family=2060, ammo=4000}, shop, live)
-    assert(trade.step(trade.new(), p, shop, live).kind == "next_shop")
+    assert(restock.step(restock.new(), p, shop, live).kind == "next_shop")
     inv.capacities["2"], c.mesos = 24, 60000
     p = plan({hp=600, mp=600, family=2060, ammo=1000}, shop, live)
-    assert(trade.step(trade.new(), p, shop, live).count == 100)
+    assert(restock.step(restock.new(), p, shop, live).count == 100)
 end
 
 -- 开发服的旧白药带署名，不能假定最后一个空格加上旧堆 23 瓶余量就能买 114 瓶。
@@ -127,12 +127,12 @@ do
     local live = {npc_id=1, busy=false, buy_items={
         {item_id=red, bundle_quantity=1, unit_price=320}, {item_id=blue, bundle_quantity=1, unit_price=310}}}
     local p = plan({hp=491, mp=281}, shop, live)
-    assert(p.items[red].count == 114 and p.free_slots == 1 and trade.slots_needed(p) > 1)
-    local cycle = trade.new()
-    assert(trade.step(cycle, p, shop, live, true).kind == "expand" and not cycle.pending)
-    assert(trade.step(cycle, p, shop, live, false).count == 100)
+    assert(p.items[red].count == 114 and p.free_slots == 1 and restock.slots_needed(p) > 1)
+    local cycle = restock.new()
+    assert(restock.step(cycle, p, shop, live, true).kind == "expand" and not cycle.pending)
+    assert(restock.step(cycle, p, shop, live, false).count == 100)
     p.mesos = 0
-    assert(trade.step(trade.new(), p, shop, live, true).kind == "next_shop")
+    assert(restock.step(restock.new(), p, shop, live, true).kind == "next_shop")
 end
 
 -- 小药按总恢复量单列备用，不抵应急和正常续航；未兑换的书、增益药和等级不足的药不抵扣。
@@ -232,7 +232,7 @@ do
     assert(ammo.family == 207 and ammo.have == 77 and ammo.low == 59 and ammo.safe)
     assert(ammo.capacity == 627 and ammo.missing == 1101 and ammo.missing_groups == 2)
     local live = { npc_id = 1, busy = false, groups = { { item_id = star, capacity = 550, cost = 100 } } }
-    local tx = trade.step(trade.new(), p, shop, live)
+    local tx = restock.step(restock.new(), p, shop, live)
     assert(tx.kind == "buy_group" and tx.count == 1 and tx.target == 550)
     add(star, 550)
     assert(plan(demand).roles.ammo.missing_groups == 1)

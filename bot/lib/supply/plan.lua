@@ -1,5 +1,6 @@
 -- 只盘点，不操作客户端。主动监测和显式补给共用同一张差额清单。
 local defaults = require("defaults")
+local trade = require("lib.trade")
 local M = {}
 M.reward_potions = { hp = 2000016, mp = 2000018 }
 
@@ -142,15 +143,10 @@ local function local_goods(shop, live)
     local goods = {}
     for _, id in ipairs(shop.items) do goods[id] = true end
     if not live then return goods end
-    local priced = {}
-    if live.npc_id ~= shop.npc_id then return priced end
-    for _, row in ipairs(live.buy_items or {}) do
-        local id = row.item_id
-        if goods[id] then
-            priced[id] = priced[id] == nil and row.bundle_quantity == 1 and positive(row.unit_price) or false
-        end
-    end
-    return priced
+    if live.npc_id ~= shop.npc_id then return {} end
+    local rows = trade.listing(live)
+    for id in pairs(goods) do goods[id] = trade.unit_price(rows[id]) ~= nil end
+    return goods
 end
 
 local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
