@@ -1,4 +1,5 @@
 """工作台新实例启动的离线 Docker 合同，不运行 Docker 或游戏。"""
+import fcntl
 import json
 from pathlib import Path
 import sys
@@ -50,7 +51,7 @@ elif a[0] == 'compose':
     labels = {'beidou.workbench': values['WORKBENCH_ROOT'], 'beidou.client.root': str(root), 'beidou.client.instance': values['MAPLE_INSTANCE'], 'beidou.task': 'client-v17-maintained', 'beidou.backend': 'beidou', 'beidou.character.id': values['CHARACTER_ID']}
     image = s['images'][values['CLIENT_IMAGE']]
     labels.update(image['Config']['Labels'])
-    s['client'] = {'Id': 'client', 'Image': image['Id'], 'State': {'Running': True}, 'Config': {'User': '1000:1000', 'Env': ['CLIENT_ROOT=' + values['CLIENT_RUNTIME_ROOT']], 'Labels': labels}, 'HostConfig': {'Privileged': False, 'NetworkMode': 'fixture_game', 'PortBindings': {}}}
+    s['client'] = {'Id': 'client', 'Image': image['Id'], 'State': {'Running': True}, 'Config': {'User': '1000:1000', 'Env': ['CLIENT_ROOT=' + values['CLIENT_RUNTIME_ROOT'], 'RUN_ID=' + os.environ['RUN_ID']], 'Labels': labels}, 'HostConfig': {'Privileged': False, 'NetworkMode': 'fixture_game', 'PortBindings': {}}}
     p.write_text(json.dumps(s))
 elif a[0] == 'stop':
     s['client']['State'] = {'Running': False, 'Pid': 0, 'ExitCode': 0, 'FinishedAt': '2026-11-28T00:00:00Z'}
@@ -194,9 +195,9 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         state.update(stall=count, **overrides)
         self.state_path.write_text(json.dumps(state))
 
-    def test_fresh_open_replaces_one_confirmed_stalled_client(self):
+    def test_fresh_open_replaces_one_confirmed_stalled_client_despite_remote_input(self):
         self.prepare(cid=True)
-        self.stall(1)
+        self.stall(1, remote=True)
         result = self.invoke('open')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn('character_login_recovery', result.stderr)
@@ -233,14 +234,14 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         calls = json.loads(self.state_path.read_text())['calls']
         self.assertEqual([c[0] for c in calls if c[0] in ('compose','stop','rm')], ['compose','stop','rm','compose'])
 
-    def test_recovery_never_closes_changed_unconfirmed_or_controlled_client(self):
+    def test_recovery_never_closes_changed_or_unconfirmed_client(self):
         self.prepare(cid=True)
         for case in ({'idle':False}, {'status':'unknown'}, {'changed':{'stage':'IN_GAME'}},
                      {'changed':{'login':{'request_pending':True}}}, {'changed':{'instance_id':'other'}},
-                     {'changed':{'windows':[]}}, {'remote':True}):
+                     {'changed':{'windows':[]}}):
             with self.subTest(case=case):
                 self.stall(1, idle=case.get('idle',True), status=case.get('status','dispatched'),
-                           changed=case.get('changed',{}), remote=case.get('remote',False))
+                           changed=case.get('changed',{}))
                 result = self.invoke('open')
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertNotIn('character_login_recovery', result.stderr)
@@ -323,6 +324,75 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         reopened = self.invoke('open', '--ref', 'missing-ref', '--reuse-image')
         self.assertEqual(0, reopened.returncode, reopened.stderr + reopened.stdout)
         self.assertEqual('recreated-image', json.loads(record.read_text())['image'])
+
+    def test_if_run_only_applies_to_an_exact_restart(self):
+        run = '20270101T010203.123456789Z'
+        for args in (('open', '--reuse-image', '--if-run', run), ('rebuild', '--if-run', run),
+                     ('rebuild', '--reuse-image', '--if-run', '../other')):
+            with self.subTest(args=args):
+                self.assertEqual(json.loads(self.invoke(*args).stdout)['error']['code'], 'usage')
+        self.assertFalse(json.loads(self.state_path.read_text())['calls'])
+
+    def test_workflow_restart_consumes_only_the_running_clients_request(self):
+        self.prepare(cid=True)
+        self.assertEqual(self.invoke('open').returncode, 0)
+        record = self.workbench / 'runtime/default/host.json'
+        original = json.loads(record.read_text())
+        run = original['run_id']
+        request = record.parent / run / 'state/workflow-restart.request'
+        request.write_text(run + '\n')
+        args = ('rebuild', '--reuse-image', '--if-run', run)
+        with (record.parent / 'lifecycle.lock').open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(json.loads(self.invoke(*args).stdout)['error']['code'], 'lifecycle_busy')
+            self.assertTrue(request.exists())
+        result = self.invoke(*args, '--ref', 'main')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertFalse(request.exists())
+        current = json.loads(record.read_text())
+        self.assertNotEqual(run, current['run_id'])
+        self.assertEqual(current['image'], original['image'])
+        self.assertFalse((record.parent / current['run_id'] / 'state/workflow-restart.request').exists())
+        request.write_text(run + '\n')  # 旧通知迟到，不能再关新端。
+        self.assertNotEqual(self.invoke(*args).returncode, 0)
+        self.assertEqual(current, json.loads(record.read_text()))
+        self.assertEqual(self.invoke('close').returncode, 0)
+        self.assertNotEqual(self.invoke('rebuild', '--reuse-image', '--if-run', current['run_id']).returncode, 0)
+        calls = json.loads(self.state_path.read_text())['calls']
+        self.assertEqual([a[0] for a in calls if a[0] in ('stop', 'compose', 'build')],
+                         ['compose', 'stop', 'compose', 'stop'])
+
+    def test_workflow_restart_requires_exact_request_account_and_image(self):
+        self.prepare(cid=True)
+        self.assertEqual(self.invoke('open').returncode, 0)
+        record = self.workbench / 'runtime/default/host.json'
+        run = json.loads(record.read_text())['run_id']
+        request = record.parent / run / 'state/workflow-restart.request'
+        args = ('rebuild', '--reuse-image', '--if-run', run)
+        for content in (None, 'other\n', run, run + '\n\n'):
+            with self.subTest(content=content):
+                if content is not None:
+                    request.write_text(content)
+                self.assertNotEqual(self.invoke(*args).returncode, 0)
+        request.write_text(run + '\n')
+        config = self.workbench / 'config.yml'
+        original = config.read_text()
+        changed = json.loads(original)
+        changed['account']['character_id'] = 43
+        config.write_text(json.dumps(changed))
+        self.assertEqual(json.loads(self.invoke(*args).stdout)['error']['code'], 'account_identity_changed')
+        config.write_text(original)
+        state = json.loads(self.state_path.read_text())
+        state['images'][state['compose_env']['CLIENT_IMAGE']]['Id'] = 'changed'
+        self.state_path.write_text(json.dumps(state))
+        self.assertNotEqual(self.invoke(*args).returncode, 0)
+        state = json.loads(self.state_path.read_text())
+        state['images'] = {}
+        self.state_path.write_text(json.dumps(state))
+        self.assertNotEqual(self.invoke(*args).returncode, 0)
+        self.assertTrue(request.exists())
+        calls = json.loads(self.state_path.read_text())['calls']
+        self.assertEqual([a[0] for a in calls if a[0] in ('compose', 'stop', 'rm', 'build')], ['compose'])
 
     def test_reuse_image_falls_back_to_selected_ref_if_recorded_image_is_missing(self):
         self.prepare(cid=True)

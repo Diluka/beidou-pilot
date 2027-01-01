@@ -456,7 +456,7 @@ def _start_default_bot(
             or _running_agent(current, check_handoff_in=None if handoff else root) is not None
         ):
             raise ClientError("input_busy", "主控或客户端实例已变化，未启动主控。")
-        if recover and resident.recoverable(backend, current, package_root) != recover:
+        if recover and resident.recoverable(backend, current, package_root) != (recover, False):
             raise ClientError("input_busy", "原主控已变化，未恢复待命。")
         if seconds is None:
             resident.record(backend, current, script_id)

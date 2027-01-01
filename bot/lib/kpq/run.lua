@@ -234,12 +234,19 @@ local function advance(ctx, s, q)
 end
 
 function M.step(ctx, s, b, hold)
+    local d = ctx.game.dialog
+    local window = d and (d.dialog_open or d.focused_talk_dialog_open
+        or d.registered_talk_dialog_open or d.script_dialog_open)
     if b.exit_scene then
         local c, w = ctx.game.character, ctx.game.world
         if c.id ~= b.actor or not c.hp or c.hp <= 0 then return "failed", "kpq_identity_changed" end
         if w.map_id == city and w.scene_generation ~= b.exit_scene then return "done", "returned" end
         if w.map_id ~= exit or w.scene_generation ~= b.exit_scene then return "failed", "unexpected_map" end
         if hold then ctx.game.player.stop("owned"); return true end
+        if window and not (s.q and s.q.dialog) then
+            ctx.game.player.stop("owned")
+            return true, {map_id = exit, phase = "waiting_window", unused_dialog = d.dialog_address}
+        end
         s.q = s.q or {map = exit, prize = {}}
         dialog.attach(ctx, s.q)
         local status, reason = prize.step(ctx, s.q.prize, s.q)
@@ -259,13 +266,13 @@ function M.step(ctx, s, b, hold)
     if q.outbox[1] and q.outbox[1].number == b.ack then table.remove(q.outbox, 1) end
     dialog.attach(ctx, q)
     q.hold = hold
-    local d = ctx.game.dialog
-    local external = not q.dialog and d and (d.dialog_open or d.focused_talk_dialog_open
-        or d.registered_talk_dialog_open or d.script_dialog_open)
+    local external = window and not q.dialog
+    local unused_dialog
     if hold or external or not available and q.map >= start and q.map <= last then
         -- 不替外部窗口点确认。保留已发起的原生事务，尤其不能在模态重入期间撤掉未返回的门禁。
         if not q.stage.sharing and (q.is_leader or not q.transfer.turn) and not q.dialog then
             ctx.game.player.stop("owned")
+            if external then unused_dialog = d.dialog_address end
         end
         if external then q.phase = "waiting_window"
         elseif not available then q.phase = "waiting_party_events" end
@@ -276,6 +283,7 @@ function M.step(ctx, s, b, hold)
     end
     local msg = q.outbox[1]
     return true, {phase = q.phase, map_id = q.map, leader = q.leader, all = q.all, bot_leader = q.bot_leader,
+        unused_dialog = unused_dialog,
         coupons = q.coupons, goal = q.stage.goal, passes = q.passes, wrong = q.wrong, clear = q.clear,
         say = msg and msg.text, number = msg and msg.number, checkpoint = checkpoint.capture(s, q, b)}
 end

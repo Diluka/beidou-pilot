@@ -12,11 +12,11 @@ const labels = {
 
 const errors: Record<string, string> = {
   input_busy: "主控会话已变化或输入被占用，请核对主控状态。",
-  remote_active: "旧版主控因近期远控输入中止了操作。请更新客户端，或停止操作远程画面 15 秒后再试。",
-  remote_input_active: "旧版客户端因近期远控输入未接管窗口。请更新客户端，或停止操作远程画面 15 秒后再试。",
-  remote_input_unknown: "客户端未读到远控状态，请检查工作台的远控记录。",
-  window_blocked: "游戏窗口占用中，请先关闭打开的对话或商店。",
-  dialog_open: "请先结束当前 NPC 对话。", shop_open: "请先关闭当前商店。",
+  remote_active: "旧版主控因近期远控输入中止了操作。请更新客户端。",
+  remote_input_active: "旧版客户端因近期远控输入未接管窗口。请更新客户端。",
+  remote_input_unknown: "旧版客户端未能读取远控状态。请更新客户端。",
+  window_blocked: "对话或商店窗口尚未关闭。",
+  dialog_open: "当前 NPC 对话尚未结束。", shop_open: "当前商店尚未关闭。",
   character_unavailable: "无法确认角色状态，请核对角色是否已入图且存活。",
   character_dead: "角色已死亡，请先复活。",
   character_changed: "当前角色与指令指定的角色不一致，请核对工作台。",

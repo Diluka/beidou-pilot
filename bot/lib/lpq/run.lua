@@ -81,9 +81,15 @@ function M.step(ctx, s, b, hold)
     local external = not q.dialog
         and d
         and (d.dialog_open or d.focused_talk_dialog_open or d.registered_talk_dialog_open or d.script_dialog_open)
-    if hold or external or not events then
+    -- 对话消失时主控可能还在撤下关窗事务；本拍的空草稿不代表上拍输入已释放。
+    if external then q.wait_window = true end
+    if q.wait_window and not external then
+        local owner = ctx.tick.session_status(s.controller)
+        if owner and owner.control_released then q.wait_window = nil end
+    end
+    if hold or q.wait_window or not events then
         if not q.dialog then ctx.game.player.stop("owned") end
-        q.phase = external and "waiting_window" or hold and "self_care" or "waiting_party_events"
+        q.phase = q.wait_window and "waiting_window" or hold and "self_care" or "waiting_party_events"
     else
         q.wrong, q.clear = events.wrong, events.clear
         if q.clear then
@@ -104,6 +110,7 @@ function M.step(ctx, s, b, hold)
         {
             map_id = q.map,
             phase = q.phase,
+            unused_dialog = external and d.dialog_address or nil,
             all = q.all,
             leader = q.leader,
             wrong = q.wrong,

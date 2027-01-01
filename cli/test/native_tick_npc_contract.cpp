@@ -78,29 +78,6 @@ void WriteScriptCenterResult(const Center::Request&, const Center::Result& resul
     receipt = result;
 }
 
-using DWORD = unsigned int;
-using HANDLE = int;
-constexpr int INVALID_HANDLE_VALUE = -1, ERROR_FILE_NOT_FOUND = 2, GENERIC_READ = 1, FILE_SHARE_READ = 1,
-              FILE_SHARE_DELETE = 4, OPEN_EXISTING = 3, FILE_ATTRIBUTE_NORMAL = 128, FALSE = 0;
-std::string remoteInput;
-int readError = ERROR_FILE_NOT_FOUND;
-
-HANDLE CreateFileA(const std::string& path, int, int, std::nullptr_t, int, int, std::nullptr_t) {
-    assert(path == "Z:\\work\\bot\\remote-input");
-    return readError ? INVALID_HANDLE_VALUE : 1;
-}
-
-int GetLastError() {
-    return readError;
-}
-
-bool ReadFile(HANDLE, char* bytes, DWORD limit, DWORD* size, std::nullptr_t) {
-    *size = static_cast<DWORD>(remoteInput.copy(bytes, limit));
-    return true;
-}
-
-void CloseHandle(HANDLE) {}
-
 std::uint64_t UnixMilliseconds() {
     return 100000;
 }
@@ -204,6 +181,13 @@ void nativeNpcTalk(void*, NativeNpcReference) {
     registered["registered_talk_dialog_open"] = true;
     registered["script_dialog_open"] = false;
     assert(!Resolve(reply, scene, registered, tickConversation, target));
+    registered["registered_talk_count"] = 2;
+    assert(Resolve(reply, scene, registered, tickConversation, target));
+    registered["registered_talk_count"] = 1;
+    auto uncovered = button;
+    uncovered["click_validation"] = "not-covered";
+    registered["buttons"] = Value::Array({uncovered});
+    assert(Resolve(reply, scene, registered, tickConversation, target));
     auto wrong = reply;
     wrong.sessionId = "other";
     assert(Resolve(wrong, scene, page, tickConversation, target));
@@ -314,16 +298,6 @@ void BlueBalloon(Action talk, Value closed, Value opened) {
 }
 
 void ScriptCenterClick() {
-    assert(!RemoteInputActive());
-    readError = 5;
-    assert(RemoteInputActive());
-    readError = 0;
-    for (const auto* stamp : {"", "bad", "86\n", "100\n", "101\n"}) {
-        remoteInput = stamp;
-        assert(RemoteInputActive());
-    }
-    remoteInput = "85\n";
-    assert(!RemoteInputActive());
     scene.characterKnown = true;
     scene.character.id = 42;
     const auto menu = page;
@@ -346,13 +320,12 @@ void ScriptCenterClick() {
         clicks.clear();
         pending.Advance(0);
         assert(pending.active && clicks == std::vector<int>{0});
-        if (change == 0) page["lines"] = Value::Array({"replacement"});
-        if (change == 1) remoteInput = "100\n";
+        if (change == 0) page["dialog_address"] = page["focused_window"]["address"] = "0xbb";
+        if (change == 1) page["focused_talk_dialog_open"] = false;
         if (change == 2) pending.request.deadlineMs = UnixMilliseconds();
         pending.Advance(50);
         assert(!pending.active && receipt.status == Center::Status::Rejected && clicks.size() == 1);
         page = menu;
-        remoteInput = "85\n";
     }
     for (int change = 0; change < 5; ++change) {
         auto pending = initial;
@@ -360,13 +333,12 @@ void ScriptCenterClick() {
             pending.request.action = Center::Action::Click;
             pending.request.x = 225;
             pending.request.y = 110;
-            remoteInput = "100\n"; // Existing business clicks do not use the cleanup guard.
         }
         clicks.clear();
         pending.Advance(0);
+        if (change == 0) page["lines"] = Value::Array({"updated label"});
         pending.Advance(50);
         assert(pending.active && clicks == std::vector<int>({0, 1}));
-        remoteInput = "100\n";
         if (change == 1) pending.request.deadlineMs = UnixMilliseconds();
         if (change == 2) currentWindow = nullptr;
         if (change == 3) postOk = false;
@@ -376,7 +348,7 @@ void ScriptCenterClick() {
         currentWindow = &window;
         postOk = true;
     }
-    readError = ERROR_FILE_NOT_FOUND;
+    page = menu;
 }
 
 void CloseDialog() {
@@ -472,20 +444,19 @@ void CloseDialog() {
     other.npcClosePage = MapleControl::NpcClosePage(medal);
     assert(Resolve(other, scene, medal, {}, target));
     medal["focused_talk_dialog_open"] = true;
-    medal["script_dialog_open"] = {};
     other.npcClosePage = MapleControl::NpcClosePage(medal);
-    assert(Resolve(other, scene, medal, {}, target));
-    next["control_id"] = 1;
-    center["buttons"] = Value::Array({centerEnd, next});
-    reject(center);
-    for (auto field : {"dialog_address", "npc_id", "focused_talk_dialog_open", "focused_window", "lines", "choices",
-                       "button_layout_validation", "buttons", "game_rect", "camera_viewport"}) {
+    medal["script_dialog_open"] = {};
+    medal["lines"] = {};
+    medal["button_layout_validation"] = {};
+    assert(!Resolve(other, scene, medal, {}, target));
+    for (auto field : {"dialog_address", "npc_id", "focused_talk_dialog_open", "focused_window", "choices", "buttons",
+                       "game_rect", "camera_viewport"}) {
         auto invalid = page;
         invalid[field] = {};
         reject(invalid);
     }
     auto invalid = page;
-    invalid["registered_talk_count"] = 2;
+    invalid["focused_window"]["type_name"] = "other";
     reject(invalid);
     invalid = page;
     invalid["focused_window"]["address"] = "0xbb";
@@ -503,6 +474,9 @@ void CloseDialog() {
     overlap["game_rect"]["bottom"] = 120;
     invalid["choices"] = Value::Array({overlap});
     reject(invalid);
+    overlap["game_rect"] = {};
+    invalid["choices"] = Value::Array({overlap});
+    reject(invalid);
     for (int id : {1, 6, 7, 8193}) {
         auto wrong = end;
         wrong["control_id"] = id;
@@ -517,14 +491,13 @@ void CloseDialog() {
     assert(!Resolve(close, scene, page, tickConversation, tickNpcTarget));
     assert(transactionInput.SetIntent(close, 10));
     assert(DeliverTickNpc() && clicks == std::vector<int>{0});
-    readError = 0;
-    remoteInput = "100\n";
+    page["focused_window"]["address"] = "0xnew";
+    page["dialog_address"] = "0xnew";
     nowMs += 50;
     assert(DeliverTickNpc() && !transactionInput.Result().dispatched
-           && transactionInput.Result().reason == "remote_input");
+           && transactionInput.Result().reason == "npc_page_mismatch");
     assert(clicks.size() == 1 && !tickReplyRelease.window);
     transactionInput.ReleaseAction();
-    readError = ERROR_FILE_NOT_FOUND;
     clicks.clear();
     for (int attempt = 0; attempt < 4; ++attempt) {
         page = original;
@@ -541,6 +514,11 @@ void CloseDialog() {
             changed["width"] = 48;
             changed["game_x"] = 201; // Same center, different button bounds.
             page["buttons"] = Value::Array({changed});
+        } else if (attempt == 2) {
+            auto changed = link;
+            changed["text"] = "new label";
+            changed["click_validation"] = "not-covered";
+            page["choices"] = Value::Array({changed});
         }
         nowMs += 50;
         assert(DeliverTickNpc() && !transactionInput.DispatchPending());
@@ -552,6 +530,45 @@ void CloseDialog() {
     }
     assert(clicks == std::vector<int>({0, 0, 0, 1, 2, 0, 1, 2}));
 
+    // A script-managed sign-in receipt has Confirm and End, both marked not-covered.
+    page["dialog_type"] = 0;
+    page["lines"] = Value::Array({"签到成功"});
+    page["registered_talk_count"] = 2;
+    page["choices"] = Value::Array();
+    auto confirm = end;
+    confirm["control_id"] = 1;
+    confirm["game_x"] = 300;
+    page["buttons"] = Value::Array({confirm, end});
+    close.npcClosePage = MapleControl::NpcClosePage(page);
+    assert(!Resolve(close, scene, page, {}, tickNpcTarget));
+    clicks.clear();
+    assert(transactionInput.SetIntent(close, 10));
+    assert(DeliverTickNpc() && clicks == std::vector<int>{0});
+    page["lines"] = Value::Array({"签到成功！"});
+    page["registered_talk_count"] = 1;
+    nowMs += 50;
+    assert(DeliverTickNpc() && transactionInput.Result().dispatched);
+    transactionInput.ReleaseAction();
+    ReleaseTickNpcButton(nowMs + 50);
+    assert(clicks == std::vector<int>({0, 1, 2}) && tickConversation.answered == answered);
+    // The End button on a question must never turn into a Yes or No click.
+    page["dialog_type"] = 1;
+    page["lines"] = Value::Array();
+    auto yes = confirm;
+    yes["control_id"] = 6;
+    auto no = end;
+    no["control_id"] = 7;
+    no["game_x"] = 120;
+    page["buttons"] = Value::Array({yes, no, end});
+    close.npcClosePage = MapleControl::NpcClosePage(page);
+    assert(!Resolve(close, scene, page, {}, target) && target.x == 225 && target.y == 110);
+    page["buttons"] = Value::Array({yes, no});
+    reject(page);
+    yes["game_x"] = 201;
+    page["buttons"] = Value::Array({yes, no, end});
+    reject(page);
+
+    page = original;
     close.npcId = 1010000;
     page["npc_id"] = close.npcId;
     page["registered_talk_count"] = 1;
@@ -560,10 +577,10 @@ void CloseDialog() {
     assert(!Resolve(close, scene, page, {}, target));
     page["dialog_type"] = 0;
     page["choices"] = Value::Array();
-    reject(page);
+    close.npcClosePage = MapleControl::NpcClosePage(page);
+    assert(!Resolve(close, scene, page, {}, target));
     end["click_validation"] = "verified-observed-case";
-    auto confirm = end;
-    confirm["control_id"] = 1;
+    confirm["game_x"] = 200;
     page["buttons"] = Value::Array({confirm, end});
     reject(page);
     confirm["game_x"] = 300;
@@ -571,7 +588,7 @@ void CloseDialog() {
     close.npcClosePage = MapleControl::NpcClosePage(page);
     assert(!Resolve(close, scene, page, {}, target) && target.x == 225 && target.y == 110);
     page["dialog_type"] = 1;
-    reject(page);
+    assert(Resolve(close, scene, page, {}, target));
 }
 }
 

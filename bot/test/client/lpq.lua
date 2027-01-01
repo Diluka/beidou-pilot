@@ -37,7 +37,8 @@ local function start(id, size, origin, authorization, incomplete)
     end
     c.character.party = { status = "joined", id = 19, generation = 2, leader_id = 10 + size, member_ids = members }
     c.scene.party_events = { clear = false, wrong = 0, pickups = {} }
-    c:start()
+    c.shop = { open = false }
+    c:start(true)
     c:manage("party", "coordination", "chat", "travel", authorization or "lpq")
     c:advance(400)
     c.scene.players_complete = not incomplete
@@ -117,6 +118,8 @@ local function reply(c, talk, text)
         dialog_open = true,
         dialog_address = "0xAA",
         npc_id = 2040043,
+        focused_talk_dialog_open = true,
+        focused_window = { address = "0xAA", type_name = "CUITalk" },
         lines = { text },
         buttons = { { control_id = 1, game_x = 455, game_y = 333, width = 44, height = 17 } },
     }
@@ -125,6 +128,29 @@ local function reply(c, talk, text)
     c:dispatch(click)
     c.dialog = closed
     c:advance(300)
+end
+
+-- 主控只处理执行者已经放手的外部对话，之后仍由原执行者确认领题页。
+do
+    local c = start(15, 5)
+    local worker, closed = c:session("lib.lpq.run").id, c.dialog
+    c.dialog = {
+        dialog_open = true,
+        dialog_address = "0xBB",
+        npc_id = 2040047,
+        focused_talk_dialog_open = true,
+        focused_window = { address = "0xBB", type_name = "CUITalk" },
+        buttons = { { control_id = 2, game_x = 385, game_y = 437, width = 85, height = 19 } },
+    }
+    local close = c:expect("npc_reply")
+    assert(close.action == "close" and close.session_id == c.id)
+    c:dispatch(close)
+    c.dialog = closed
+    c:advance(400)
+    place(c, npc)
+    local talk = c:expect("npc_talk")
+    assert(talk.session_id == worker)
+    reply(c, talk, "欢迎来到玩具塔，请站在箱子上。")
 end
 
 local function lead(size)

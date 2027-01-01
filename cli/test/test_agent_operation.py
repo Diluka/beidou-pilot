@@ -652,8 +652,9 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.resumes[0]["resume"], self.handoff["resume"])
         self.assertFalse(poll(self.supervisor))
 
-    def test_supply_alone_does_not_authorize_redeem(self):
+    def test_supply_expand_marker_does_not_authorize_redeem(self):
         self.handoff["operation"] = {"kind": "redeem", "count": 1}
+        self.handoff["resume"]["expand_attempted"] = True
         self.assertTrue(poll(self.supervisor))
         self.assertFalse(self.actions or self.resumes)
 
@@ -687,6 +688,49 @@ class AgentOperationTest(AgentOperationCase):
         result = self.resumes[0]["result"]
         self.assertEqual((result["status"], result["capacity_after"], result["price"]), ("expanded", 40, 6800))
         self.assertEqual(result["scene_generation"], 9)
+
+    def configure_supply_expand(self, disabled=None):
+        self.configure_expand()
+        self.handoff["resume"] = {
+            "kind": "supply", "expand_attempted": True, "origin": 100,
+            "previous": {"kind": "follow", "character_id": 7, "target": "Leader"},
+        }
+        (self.supervisor.bot_root / "management.state").write_text(
+            "".join(f"manage_{key}=1\n" for key in ("restock", "expand", "cash") if key != disabled)
+        )
+
+    def test_supply_expands_once_and_keeps_original_job_after_shop_return(self):
+        self.configure_supply_expand()
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["quick", "expand", "--capacity", "32", "--request-id", SESSION]])
+        self.assertEqual(self.resumes[0]["resume"], self.handoff["resume"])
+        result = self.resumes[0]["result"]
+        self.assertEqual((result["status"], result["capacity_after"], result["scene_generation"]), ("expanded", 40, 9))
+        self.assertFalse(poll(self.supervisor))
+
+    def assert_supply_expansion_denied(self, disabled):
+        self.configure_supply_expand(disabled)
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions)
+        result = self.resumes[0]["result"]
+        self.assertEqual((result["status"], result["reason"]), ("rejected", "management_disabled"))
+        self.assertFalse(poll(self.supervisor))
+
+    def test_supply_expansion_requires_restock(self):
+        self.assert_supply_expansion_denied("restock")
+
+    def test_supply_expansion_requires_expand(self):
+        self.assert_supply_expansion_denied("expand")
+
+    def test_supply_expansion_requires_cash(self):
+        self.assert_supply_expansion_denied("cash")
+
+    def test_supply_expansion_rejects_numeric_marker_even_after_redeeming(self):
+        self.configure_supply_expand()
+        self.handoff["resume"]["manual_attempted"] = True
+        self.handoff["resume"]["expand_attempted"] = 1
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions or self.resumes)
 
     def test_expansion_requires_a_new_scene_after_purchase(self):
         self.configure_expand()
@@ -977,6 +1021,17 @@ class AgentOperationTest(AgentOperationCase):
             self.actions, [["quick", "teleport", "apply", "--destination", "200", "--request-id", SESSION]]
         )
         self.assertEqual(self.resumes[0]["result"]["scene_generation"], 7)
+
+    def test_interrupted_automatic_supply_restarts_without_resending_hunt_or_travel(self):
+        self.handoff.update(operation={"kind": "teleport", "destination": 200},
+                            resume={"kind": "supply", "auto": True, "previous": {"kind": "hunt"}})
+        self.response["data"] = {"request_id": SESSION, "character_id": 7, "status": "rejected", "reason": "dialog_changed"}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.fence()["status"], "completed")
+        self.assertEqual((self.supervisor.client_root / "state/workflow-restart.request").read_text(), "run\n")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.assertFalse(self.resumes or self.idle)
+        self.assertEqual(len(self.actions), 1)
 
     def test_disabled_follow_teleport_returns_rejection_and_releases_lease(self):
         self.handoff.update(operation={"kind": "teleport", "destination": 101000000}, resume={"kind": "follow_travel"})

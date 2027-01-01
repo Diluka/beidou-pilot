@@ -73,6 +73,22 @@ class ResidentContract(unittest.TestCase):
             for key in ("handoff_from", "advance_resume", "agent_resume", "reward_resume"):
                 self.assertNotIn(key, context)
 
+    def test_blocked_dialog_restarts_only_the_released_resident_run_once(self):
+        marker = self.root / "state/workflow-restart.request"
+        self.manager.update(status="completed", reason="script_returned", return_reason="dialog_blocked")
+        for change in ({"control_released": False}, {"id": "b" * 32}, {"return_reason": "reward_handoff"}):
+            with self.subTest(change=change), patch.dict(self.manager, change):
+                self.files.publish()
+                self.assertFalse(resident.poll(self.root))
+                self.assertFalse(marker.exists())
+        self.files.publish()
+        self.assertTrue(resident.poll(self.root))
+        self.assertEqual(marker.read_text(), self.state["run_id"] + "\n")
+        marker.unlink()
+        self.assertFalse(resident.poll(self.root))
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.files.directory / "command.txt").exists())
+
     def test_autostart_with_lost_reply_requires_later_proof_of_failure(self):
         self.record.unlink()
         self.state.update(scripts=[], script=None)

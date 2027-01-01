@@ -74,6 +74,8 @@ Web 本身也用 Docker Compose 部署在工作台宿主。因为工作台会把
 
 Web 主按钮在工作台未运行时调用 `open`，运行时调用 `rebuild`。`rebuild --ref REF` 默认先解析本地 ref、准备并核验镜像，再取得角色生命周期锁，正常关闭旧实例并启动目标版本。取消「重新构建」时传入 `--reuse-image`，优先用本工作台现用或上次使用的镜像，不比较所选版本；缺少镜像时仍按 ref 准备。重启省略 ref 时使用 `main`；不保存版本选择，也不自动 fetch。`preview` 保留为活动容器 Xvfb 根窗口的单帧 PNG 接口；主界面的实时画面改由认证 noVNC 提供，因此不再周期替换 `<img>`，避免轮询闪烁。
 
+常驻自动转职、自动补给传送在最终提交前中断，或常驻主控无法解除阻塞对话并以 `dialog_blocked` 放键退出时，监督进程不在旧客户端续启主控，只在该运行目录下写 `state/workflow-restart.request`，内容仅为本次运行号。Web 随已有工作台盘点发现请求，主进程提交互斥的重启作业。工作台通过 `rebuild --reuse-image --if-run RUN_ID` 在启停锁内复核运行与绑定，只允许使用原镜像。新运行按正常启动处理，不重放旧目标。自动重启需要配套 Web 和工作台，客户端不自行操作 Docker。
+
 生产自定义服务器在同一 HTTP 端口接受 `/api/workbenches/{live|dev}/NAME/remote` WebSocket。握手必须同时通过 HttpOnly 会话与精确 Origin 校验；同一工作台可以建立多条独立连接。服务器为每条连接以固定参数执行宿主 `remote` 命令；GUI 容器按连接启动 `x11vnc -inetd`，通过 `docker exec -i` 标准流和容器内 Unix `socketpair` 传输 RFB，不监听或发布 VNC/TCP 端口。网关分别跟踪每条 WebSocket 的 RFB 输入字节流，正常断线时按顺序补发该连接仍按下的键鼠释放帧，再用内部长度帧的零长度控制消息让对应 x11vnc 收到 socket EOF；残缺输入流同样结束当前会话，不阻塞其他连接。远程会话不取得 `maple-input.lock`，不检查活动 Lua 或残留按键，也不在退出时全局释放 X11 键鼠；多个远程窗口及 CLI/Lua 输入按实际到达顺序共同作用于显示。剪贴板保持禁用，会话失效或令牌轮换仍会关闭对应控制连接。
 
 ## 外部资源与配置

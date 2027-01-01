@@ -229,7 +229,8 @@ flows:
       - {id: later, kind: action, name: 按条件推迟领取, summary: 时长不足按菜单安排下一次，空间不足留待后续检查。}
       - {id: resume, kind: decision, name: 可以安全续启主控吗, summary: 跨长帧只复查状态，核对原运行、角色、场景、交接终态与放键。, notes: 启动已提交或不明时不重复启动，更不重领。限时主控只用剩余时间。}
       - {id: idle, kind: outcome, name: 放弃旧目标，恢复待命接令, summary: 常驻主控确认未启动时，等同一交接安全就绪后仅恢复待命。, notes: 保留领奖结果，不恢复旧目标或自动维护交接。窗口仍阻挡时可停，解除后可接受新行动。身份改变、有人接管或启动结果不明则停止恢复。}
-      - {id: window, kind: decision, name: 仍有窗口挡住角色吗, summary: 放键并清理可安全取消的遗留对话，仍能接收停止。, concept: companion-bot.dialog-recovery}
+      - {id: window, kind: decision, name: 仍有窗口挡住角色吗, summary: 逐层清理不再使用的对话，仍能接收停止。不因关窗重发领取。, concept: companion-bot.dialog-recovery}
+      - {id: restart, kind: outcome, name: 干净重启，保留领奖结论, summary: 持续无法关窗时不再原地等待，不恢复旧动作。}
       - {id: restore, kind: outcome, name: 继续当前有效目标或待命, summary: 新指令替换原目标；停止、换图和角色变化都不恢复旧请求。}
       - {id: failed, kind: outcome, name: 停止交接并报告原因, summary: 保留失败阶段和是否已提交的证据，不能以重试领取来探测。}
     transitions:
@@ -244,7 +245,8 @@ flows:
       - {from: resume, when: 安全续启, to: window}
       - {from: resume, when: 常驻续启因暂时观察故障耗尽且确认未提交，复核通过, to: idle}
       - {from: resume, when: 身份或提交状态无法核实，或限时任务耗尽, to: failed}
-      - {from: window, when: 仍被阻挡, to: window}
+      - {from: window, when: 正在清理, to: window}
+      - {from: window, when: 无法解除阻塞，已请求重启, to: restart}
       - {from: window, when: 不再阻挡, to: restore}
   - id: character-care.profession.flow
     name: 从初心者培养到指定四转职业
@@ -260,6 +262,7 @@ flows:
       - {id: refuge, kind: decision, name: 已在安全位置停稳吗？, summary: 暂停狩猎，立即寻找安全平台或绳内点。连续两次复核位置不变且未掉血再交接。, notes: 受击或镜头移动会改变菜单布局读数。无路或观察不全时不打开菜单，继续复核。}
       - {id: retry, kind: action, name: 保留目标并重新观察, summary: 换图、掉落或再次受击后不沿用旧位置。}
       - {id: advance, kind: decision, name: 交接快速转职后职业相符吗？, summary: 停手放键，只选紧邻的下一职业，核对角色实际变化。, concept: world-interaction.quick-service}
+      - {id: restart, kind: outcome, name: 请求重启当前客户端, summary: 职业选择前界面中断，不续接旧主控。新实例从当前职业和授权重新判断。, notes: 与同一角色和交接匹配的明确拒绝不再锁死同级转职，包括仅保存会话号的旧记录。游戏明确提示条件不足仍等升级；最终选择未确认不重选。}
       - {id: points, kind: decision, name: 是否有可分配的点数？, summary: 一转后按开关先分配 AP，再分配 SP。}
       - {id: ap, kind: action, name: 让原版分配剩余能力值, summary: 记录四项属性和分配前总点数。, concept: character-care.auto-ap}
       - {id: sp, kind: action, name: 按同一职业模板加一点技能, summary: 核对已投入点数和当前阶段上限。, concept: character-care.auto-sp}
@@ -280,7 +283,8 @@ flows:
       - {from: retry, to: due}
       - {from: due, when: 转职关闭、未达级或已四转, to: points}
       - {from: advance, when: 相符, to: due}
-      - {from: advance, when: 被拒或未确认, to: wait}
+      - {from: advance, when: 常驻转职工作流在提交前被界面打断, to: restart}
+      - {from: advance, when: 游戏提示条件不足、其他拒绝或结果不明, to: wait}
       - {from: points, when: 可分配 AP, to: ap}
       - {from: points, when: 可分配 SP, to: sp}
       - {from: points, when: 无可分配点数, to: wait}

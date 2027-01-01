@@ -88,37 +88,11 @@ test("握手尚未进入输入阶段时断线无需补发", () => {
   assert.deepEqual(tracker.releaseFrames(), []);
 });
 
-test("只在完整键鼠消息后通知活动，不传递按键内容；握手、刷新和断线补帧不计入", (t) => {
-  const mark = t.mock.fn();
-  const tracker = createInputReleaseTracker(mark);
-  const key = standardKey(0x61, true);
-  tracker.observe(Buffer.concat([handshake, Buffer.from([3, 1, 0, 0, 0, 0, 4, 0, 3, 0]), key.subarray(0, 7)]));
-  tracker.renewHeld();
-  assert.equal(mark.mock.callCount(), 0);
-  tracker.observe(key.subarray(7));
-  tracker.observe(Buffer.concat([standardKey(0x61, false), qemuKey(0x62, 0x30, true), qemuKey(0x62, 0x30, false)]));
-  tracker.observe(Buffer.from([5, 0, 1, 2, 3, 4]));
-  tracker.renewHeld();
-  tracker.releaseFrames();
-  assert.deepEqual(mark.mock.calls.map(call => call.arguments), [[], [], [], [], []]);
-});
-
-test("长按续期覆盖组合键与扩展鼠标，标记位不表示按住，解析失效不再续期", (t) => {
-  const mark = t.mock.fn();
-  const tracker = createInputReleaseTracker(mark);
-  tracker.observe(handshake);
-  function checkHeld(frame, held) {
-    tracker.observe(frame);
-    const before = mark.mock.callCount();
-    tracker.renewHeld();
-    assert.equal(mark.mock.callCount() - before, held ? 1 : 0);
-  }
-  checkHeld(standardKey(0x61, true), true);
-  checkHeld(qemuKey(0x62, 0x30, true), true);
-  checkHeld(standardKey(0x61, false), true);
-  checkHeld(Buffer.from([5, 0x80, 0, 0, 0, 0, 1]), true);
-  checkHeld(qemuKey(0x62, 0x30, false), true);
-  checkHeld(Buffer.from([5, 0x80, 0, 0, 0, 0, 0]), false);
-  checkHeld(Buffer.from([5, 1, 0, 0, 0, 0]), true);
-  checkHeld(Buffer.from([9]), false);
+test("主窗和弹窗断线只补发各自按住的键和最后的鼠标位置", () => {
+  const main = createInputReleaseTracker();
+  const popup = createInputReleaseTracker();
+  main.observe(Buffer.concat([handshake, standardKey(0x61, true), Buffer.from([5, 1, 0, 10, 0, 20])]));
+  popup.observe(Buffer.concat([handshake, qemuKey(0x62, 0x30, true), Buffer.from([5, 1, 0, 30, 0, 40])]));
+  assert.deepEqual(main.releaseFrames(), [standardKey(0x61, false), Buffer.from([5, 0, 0, 10, 0, 20])]);
+  assert.deepEqual(popup.releaseFrames(), [qemuKey(0x62, 0x30, false), Buffer.from([5, 0, 0, 30, 0, 40])]);
 });

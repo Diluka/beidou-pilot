@@ -9,8 +9,8 @@ import { chatConfig } from "./lib/coop/chat-config.ts";
 import { registerChatLog } from "./lib/coop/chat-log-reader.ts";
 import { attachGateway, socketPath } from "./lib/coop/gateway.ts";
 import { createRuntime } from "./lib/coop/runtime.ts";
+import { restartWorkflow } from "./lib/workflow-restart.ts";
 import { createInputReleaseTracker } from "./lib/rfb-input.mjs";
-import { createRemoteActivity } from "./lib/remote-activity.mjs";
 import { expectedOrigin, forwardedProtocol, parseRemotePath } from "./lib/remote-path.mjs";
 
 const listenHost = process.env.HOSTNAME || "0.0.0.0";
@@ -26,7 +26,6 @@ const chat = { dev: chatConfig("dev", process.env), live: chatConfig("live", pro
 delete process.env.BEIDOU_CHAT_API_KEY;
 const handle = app.getRequestHandler();
 const sessions = new Set();
-const markRemoteInput = createRemoteActivity(repositoryRoot);
 const webSocketServer = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
 
 function writeTunnelFrame(stream, payload) {
@@ -117,13 +116,12 @@ server.on("upgrade", (request, socket, head) => {
     let stopping = false;
     let alive = true;
     let checkingSession = false;
-    const inputRelease = createInputReleaseTracker(() => markRemoteInput(role));
+    const inputRelease = createInputReleaseTracker();
 
     const stop = () => {
       if (stopping) return;
       stopping = true;
       if (!command.stdin.writable) return;
-      inputRelease.renewHeld();
       const releaseFrames = inputRelease.releaseFrames();
       if (!releaseFrames) console.error(`远程控制 ${role} 的 RFB 输入流不完整；关闭当前会话。`);
       else for (const frame of releaseFrames) writeTunnelFrame(command.stdin, frame);
@@ -138,7 +136,6 @@ server.on("upgrade", (request, socket, head) => {
       }
       alive = false;
       webSocket.ping();
-      if (!stopping && webSocket.readyState === WebSocket.OPEN && command.stdin.writable) inputRelease.renewHeld();
       if (checkingSession) return;
       checkingSession = true;
       try {
@@ -230,6 +227,9 @@ function startCatalog() {
   if (shuttingDown) return;
   const worker = new Worker(new URL("./lib/catalog/worker.ts", import.meta.url));
   coordinators.add(worker);
+  worker.on("message", request => {
+    if (!shuttingDown) void restartWorkflow(request).catch(error => console.error("工作流重启未受理", error));
+  });
   worker.on("error", error => console.error("[catalog] 角色档案线程异常", error));
   worker.once("exit", () => {
     coordinators.delete(worker);

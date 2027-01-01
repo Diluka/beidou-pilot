@@ -44,10 +44,28 @@ for _, job in ipairs({ 100, 212 }) do
     assert(call.ref == (job == 100 and "magic" or "physical") and call.count == (job == 100 and 3 or 2))
     assert(c:read(receipt))
     c:dispatch(call)
+    local closed = c.dialog
+    if job == 100 then
+        c.dialog = {
+            dialog_open = true,
+            npc_id = 9900001,
+            dialog_address = "0xAA",
+            focused_talk_dialog_open = true,
+            focused_window = { address = "0xAA", type_name = "CUITalk" },
+            buttons = { { control_id = 2, game_x = 385, game_y = 437 } },
+        }
+    end
     c:advance(600)
     assert(c:count("drop_item") == 1 and c:read(receipt))
     table.remove(c.inventory.items, job == 100 and 5 or 4)
     c:wait(function() return not c:read(receipt) end)
+    if job == 100 then
+        c:allow("npc_reply")
+        local close = c:expect("npc_reply")
+        assert(close.action == "close" and close.npc_id == 9900001)
+        c:dispatch(close)
+        c.dialog = closed
+    end
     c:advance(1500)
     assert(c:count("drop_item") == 1 and c:read("events.jsonl"):find('"status":"discarded"'))
 end

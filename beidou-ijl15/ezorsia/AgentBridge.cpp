@@ -2009,23 +2009,6 @@ void WriteScriptCenterResult(const BeiDouBridge::ScriptCenter::Request& request,
     if (ok && resultClosed) MoveFileExA((prefix + ".tmp").c_str(), (prefix + ".json").c_str(), MOVEFILE_WRITE_THROUGH);
 }
 
-bool RemoteInputActive() {
-    // Each Wine container mounts just its own workbench at /work. Web atomically replaces this file.
-    HANDLE file = CreateFileA("Z:\\work\\bot\\remote-input", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return GetLastError() != ERROR_FILE_NOT_FOUND;
-    std::array<char, 24> bytes{};
-    DWORD size = 0;
-    const bool ok = ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &size, nullptr) != FALSE;
-    CloseHandle(file);
-    if (!ok || size == bytes.size()) return true;
-    if (size && bytes[size - 1] == '\n') --size;
-    std::uint64_t last = 0;
-    if (!BeiDouBridge::ScriptCenter::ParseUnsigned(std::string(bytes.data(), size), UINT64_MAX, last)) return true;
-    const auto now = UnixMilliseconds() / 1000;
-    return last > now || now - last < 15;
-}
-
 struct PendingScriptCenterClick {
     bool active = false;
     BeiDouBridge::ScriptCenter::Request request;
@@ -2064,7 +2047,6 @@ struct PendingScriptCenterClick {
             if (const auto reason = BeiDouBridge::NativeTickNpc::Resolve(
                     close, previousState, NativeObservation::Collect("dialog").data, {}, target))
                 return finish(Status::Rejected, reason);
-            if (RemoteInputActive()) return finish(Status::Rejected, "remote_input");
             request.x = target.x;
             request.y = target.y;
         }
@@ -3823,7 +3805,6 @@ bool DeliverTickNpc() {
     if (request.kind == ActionKind::NpcReply) {
         const auto window = FindClientGameWindow();
         if (!window || (tickReplyWindow && window != tickReplyWindow)) return reject("npc_window_changed");
-        if (request.npcReply == MapleControl::NpcReply::Close && RemoteInputActive()) return reject("remote_input");
         if (!tickReplyWindow) {
             PostScriptCenterClick(target.x, target.y, 0, window);
             tickReplyWindow = window;

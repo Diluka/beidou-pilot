@@ -138,26 +138,59 @@ local function quote(live, order)
     return math.tointeger(price)
 end
 
-local function batch(p, order, price, safety)
+local function room(p, order)
+    local remaining = 0
+    for _, row in pairs(p.slots) do
+        if row.item_id == order.item_id then remaining = remaining + math.max(0, order.stack_max - row.quantity) end
+    end
+    return remaining
+end
+
+-- 同号药可以接着堆，原槽充值不占新格；新镖和枪弹每组各占一格。
+function M.slots_needed(p, books)
+    local slots = p.other_slots or 0
+    for _, order in ipairs(p.orders) do
+        if order.kind == "buy_group" then
+            local ammo = p.roles.ammo
+            local short = books and math.max(0, (ammo.target + 1) // 2 - ammo.capacity)
+            slots = slots + (short and (short + order.target - 1) // order.target or order.count)
+        elseif order.kind == "buy" and order.role ~= "food" then
+            local count = order.count
+            if books then
+                -- 比较开书前后，实际要为一小时物资留多少格；两栏可能共买同号药。
+                count = order.hour or count
+                for _, name in ipairs({"hp", "mp"}) do
+                    local role = p.roles[name]
+                    if role and role.item_id == order.item_id and p.manual_roles[name] then
+                        count = count - math.min(books * 10, math.max(0, (role.target + 1) // 2 - role.have))
+                    end
+                end
+            end
+            local missing = math.max(0, count - room(p, order))
+            slots = slots + (missing + order.stack_max - 1) // order.stack_max
+        end
+    end
+    return slots
+end
+
+local function batch(p, order, price, wanted, free)
     local budget = p.mesos - (p.return_fare or 0)
     if price > budget then return nil, "insufficient_mesos" end
     if order.kind == "recharge" then return order.count, price end
     if order.kind == "buy_group" then
-        if p.free_slots < 1 then return nil, "inventory_full" end
+        if free < 1 then return nil, "inventory_full" end
         return 1, price
     end
     local stack = order.stack_max
     if not stack or stack < 1 then return nil, "capacity_unavailable" end
-    local space = p.free_slots * stack
-    for _, row in pairs(p.slots) do
-        if row.item_id == order.item_id then space = space + math.max(0, stack - row.quantity) end
-    end
+    -- 旧堆可能带有不同署名。一次报价不能同时依赖余堆和新格，成交后再看实际占格。
+    local space = free > 0 and free * stack or room(p, order)
     if space == 0 then return nil, "inventory_full" end
-    local count = math.min(safety and order.needed or order.count, space, budget // price, 1000)
+    local count = math.min(wanted, space, budget // price, 1000)
     return count, count * price
 end
 
-function M.step(cycle, p, shop, live)
+function M.step(cycle, p, shop, live, expand)
     local reason = bind(cycle, p)
     if reason then return { kind = "hold", reason = reason } end
     if not p.map_id or p.map_id ~= shop.map_id or not live or live.npc_id ~= shop.npc_id or live.open == false
@@ -165,17 +198,42 @@ function M.step(cycle, p, shop, live)
         return { kind = "wait", reason = "shop_unconfirmed" }
     end
     if not p.mesos then return { kind = "wait", reason = "mesos_unavailable" } end
-    -- 先按清单顺序保红蓝药、适用弹药和食品的安全量，再补余量。
-    for _, safety in ipairs({ true, false }) do
+    -- 先保安全量。空间紧张时先分给各项一小时用量，避免一项买满两小时挤掉其他物资。
+    local tight = p.demand and M.slots_needed(p) > p.free_slots
+    if p.demand and not tight then
+        local budget = p.mesos - (p.return_fare or 0)
         for _, order in ipairs(p.orders) do
-            local urgent = order.kind == "buy" and order.needed > 0
-                or (order.role == "ammo" and p.roles.ammo.safe == false)
-            if (not safety or urgent) and supports(cycle, p, shop, order) then
+            local price = quote(live, order)
+            if price then budget = budget - price * (order.kind == "recharge" and 1 or order.count) end
+        end
+        tight = budget < 0
+    end
+    for pass = 1, 3 do
+        -- 本店买不到的物资仍需保留一小时空间。剩余原堆始终可补。
+        local free = p.free_slots
+        if tight and pass == 3 then free = math.max(0, free - M.slots_needed(p, 0)) end
+        for _, order in ipairs(p.orders) do
+            local wanted
+            if pass == 1 and not (tight and order.role == "food") then
+                if order.kind == "buy" then wanted = order.needed
+                elseif p.roles.ammo.safe == false then wanted = order.count end
+            elseif pass == 2 and tight then
+                local ammo = p.roles.ammo
+                if order.kind == "buy" then wanted = order.hour
+                elseif ammo.have * 2 < ammo.target then wanted = order.count end
+            elseif pass == 3 then
+                wanted = order.count
+            end
+            if wanted and wanted > 0 and supports(cycle, p, shop, order) then
                 local price, why = quote(live, order)
                 local count, cost
                 if price then
-                    count, cost = batch(p, order, price, safety)
+                    count, cost = batch(p, order, price, wanted, free)
                     if not count then why = cost end
+                    -- 先确认本店能买且确有容量缺口，再交还主控关店扩格。未产生待核订单。
+                    if expand and order.role ~= "food" and order.kind ~= "recharge" and (count or why == "inventory_full") then
+                        return {kind = "expand"}
+                    end
                 end
                 if count then
                     local tx = {

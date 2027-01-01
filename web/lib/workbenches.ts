@@ -88,7 +88,10 @@ export async function listQuests(role: WorkbenchRole) {
   return parseQuestChoices(result.data);
 }
 
-export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetRequestId?: string, sessionId?: string): { label: string; steps: ProcessStep[] } {
+// 只有宿主巡检能请求按运行号重启，Web 和 MCP 的 ActionRequest 不开放这个参数。
+type WorkflowRestart = { action: "rebuild"; reuseImage: true; ifRun: string; ref?: never; skipCi?: never };
+
+export function actionSteps(role: WorkbenchRole, request: ActionRequest | WorkflowRestart, targetRequestId?: string, sessionId?: string): { label: string; steps: ProcessStep[] } {
   const workbench = workbenchProgram();
   if (request.action === "open" || request.action === "build" || request.action === "rebuild") {
     const args = [role.id, request.action];
@@ -96,6 +99,7 @@ export function actionSteps(role: WorkbenchRole, request: ActionRequest, targetR
     if (request.skipCi) args.push("--skip-ci");
     const reuseImage = request.action !== "build" && request.reuseImage;
     if (reuseImage) args.push("--reuse-image");
+    if ("ifRun" in request) args.push("--if-run", request.ifRun);
     const operation = request.action === "open" ? "启动" : request.action === "build" ? "构建" : "重启";
     const label = `${operation} ${role.id}${request.action === "open" || reuseImage ? "" : `@${request.ref}`}`;
     const timeoutMs = (request.action === "open" ? 30 : 60) * 60_000;
