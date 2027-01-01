@@ -25,6 +25,7 @@ function M.start(ctx, world)
             -- 旧版只记录拒绝会话号。按原交接时间退让，重启不延长；游戏明确拒绝条件才等升级。
             if rejected.reason ~= "requirements_not_met" then
                 plan.retry_at = previous.created_ms // 1000 + defaults.maintenance_retry_seconds
+                plan.retry_tick = ctx.tick.time + (plan.retry_at - os.time())
             end
         end
     end
@@ -97,7 +98,7 @@ function M.step(ctx, state, world)
     if plan.previous then
         local previous = plan.previous
         local observed = world.ready and actor and actor.id == previous.character_id
-        local retry = plan.retry_at and os.time() >= plan.retry_at
+        local retry = plan.retry_tick and ctx.tick.time >= plan.retry_tick
         if observed and (actor.job == previous.job or retry or (plan.rejected and actor.level > previous.level)) then
             local cleared, err = receipt.clear(plan.path)
             if not cleared then report.status, report.reason = "fault", err; return false end
