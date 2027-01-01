@@ -20,6 +20,19 @@
 - 默认连接 `http://127.0.0.1:3000/api/mcp`（Streamable HTTP）。`BEIDOU_WEB_PORT` 改本机端口，`BEIDOU_WEB_MCP_URL` 优先指定完整可信地址。沿用 Web 控制台令牌：优先 `BEIDOU_WEB_TOKEN_FILE`，其次 `BEIDOU_WEB_TOKEN`，默认读取主检出的 `private/workbenches/web/token`。不要将令牌写入参数、配置或日志。
 - 参数错误退出 2；查询失败退出 1，标准错误给出 `error` 和 `message`。旧版 Web 未上线 MCP、服务不可达或认证失败时无法查询，不视为空结果，也不扫描本地角色目录补数据。
 
+## pilot 游戏图鉴
+
+沿用上述 Web MCP 地址和认证。查原版游戏知识不需要工作台、角色或在线服务器：
+
+```bash
+export PATH="$PWD/.agents/skills/beidou-pilot-client/scripts:$PATH"
+pilot info monster 蓝蜗牛
+pilot info item 2000003
+pilot info map 明珠港郊外
+```
+
+分别调用 `getMonsterInfo`、`getItemInfo`、`getMapInfo`，名称中有空格时加引号。先核对 `fact.match`、`fact.items` 和 `fact.complete`；多条同名可按返回的编号重查。`match=none` 只表示本次未命中，`game_info_unavailable` 表示资料不可用。不要把模板、图鉴奖励或地图刷点当成本人持有、实际掉落或实时怪物。字段与部署条件见 [Web 游戏图鉴](../web/README.md#游戏图鉴)。
+
 ## pilot 现场查询
 
 先用 `pilot client status dev/NAME` 确认本人已入图。以下命令按需选用，和聊天导演共享[同名 MCP 工具](../web/lib/tools/README.md#共享范围与升级)。使用新查询时同步更新 `pilot`、Web 和角色的 GUI 镜像。旧客户端不能识别新领域。
@@ -269,7 +282,7 @@ workbenches/workbench dev/NAME resources-check
 
 该命令使用GUI镜像，读取公共资源配置并只读解析原版 Data/IMG，全程离线；所有工作目录都可使用。
 
-Python `Catalog` 同样直接读取资源配置的 `game_data`，在自身进程内加载独立的 `libbeidou-img.so` 解码原版 IMG；不向游戏客户端、桥 DLL 或服务器请求静态数据。解析库随 GUI 镜像交付，源码离线开发可用 `make -C shared/img build/libbeidou-img.so` 构建，`BEIDOU_IMG_LIBRARY` 可显式选择该本地库。资源只取北斗 `Data/`；缺失条目保持未知，不回退到旧 NX 或导出 XML。内存节点兼容库仍保留上游 `nl::node` / `nl::nx` 名称，它们不是 NX 文件来源。
+Python `Catalog` 同样直接读取资源配置的 `game_data`，在自身进程内加载独立的 `libbeidou-img.so` 解码原版 IMG；不向游戏客户端、桥 DLL 或服务器请求静态数据。解析库随 GUI 和 Web 镜像各自构建交付，源码离线开发可用 `make -C shared/img build/libbeidou-img.so` 构建，`BEIDOU_IMG_LIBRARY` 可显式选择该本地库。资源只取北斗 `Data/`；缺失条目保持未知，不回退到旧 NX 或导出 XML。内存节点兼容库仍保留上游 `nl::node` / `nl::nx` 名称，它们不是 NX 文件来源。
 
 ## 客户端事件
 

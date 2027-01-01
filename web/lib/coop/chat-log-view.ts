@@ -36,7 +36,7 @@ export type ChatCall = {
 
 export type ChatQuery = {
   id: string; name: string; actor: string; arguments: string;
-  scope?: "observable" | "private";
+  scope?: "observable" | "private" | "reference";
   state: "pending" | "ok" | "unavailable" | "rejected" | "cancelled";
   elapsedMs?: number; result?: string;
 };

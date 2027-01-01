@@ -72,6 +72,10 @@ _ITEM_NAMES = {1: "Eqp", 2: "Consume", 3: "Ins", 4: "Etc", 5: "Cash"}
 _ITEM_FOLDERS = {2: "Consume", 3: "Install", 4: "Etc", 5: "Cash"}
 
 
+def item_table(item_id: int) -> str | None:
+    return "Pet" if item_id // 10_000 == 500 else _ITEM_NAMES.get(item_id // 1_000_000)
+
+
 def _equipment_projection(item_id: int, info: JsonObject, available: bool) -> JsonObject | None:
     if item_id // 1_000_000 != 1:
         return None
@@ -110,7 +114,7 @@ class Catalog:
     def __init__(self, client_root: Path) -> None:
         resources = load_resources(client_root)
         self.root = resources.game_data.resolve()
-        # 同次查询只复用名称表和消费品分组；各次返回的来源单独收集。
+        # 同次查询只复用名称表和物品分组；各次返回的来源单独收集。
         self._files: dict[Path, ImgDirectory] = {}
 
     def _shared_file(self, path: Path) -> ImgDirectory | None:
@@ -142,6 +146,52 @@ class Catalog:
             "resource_manifest": None,
         }
 
+    def name_index(self, filename: str) -> tuple[dict[int, list[JsonObject]], bool]:
+        """浅层记录优先，保留同一编号的地区别名。损坏的引用会影响检索完整性。"""
+        image = self._shared_file(self.root / f"String/{filename}.img")
+        if image is None:
+            return {}, False
+        root, _ = image.read_tree((), canvases="none", reference_root=image.path.parent)
+        if root is None or root.tag != "imgdir":
+            return {}, False
+        records: dict[int, list[JsonObject]] = {}
+        # Map 有地区及 china/chinese 子区，Eqp 有部位，Etc 有同名外层；数字节点以下不再是分组。
+        groups = [root]
+        for group in groups:
+            for node in group.findall("imgdir"):
+                key = node.attrib["name"]
+                if not key.isdecimal():
+                    groups.append(node)
+                else:
+                    records.setdefault(int(key), []).append(_properties(node))
+        return records, bool(records) and root.find(".//*[@error]") is None
+
+    def monster_book(self, monster_id: int) -> tuple[JsonObject, bool]:
+        """图鉴是选读资料；未收录与引用损坏不同，不能据此推断掉落。"""
+        image = self._shared_file(self.root / "String/MonsterBook.img")
+        if image is None:
+            return {}, True
+        node, _ = image.read_tree(
+            (str(monster_id),), canvases="none", reference_root=image.path.parent, children=("episode", "map", "reward")
+        )
+        if node is None:
+            return {}, True
+        chapter: JsonObject = {"episode": _properties(node).get("episode")}
+        complete = node.tag == "imgdir" and node.find(".//*[@error]") is None
+        if node.find("./*[@name='episode']") is not None and not isinstance(chapter["episode"], str):
+            complete = False
+        for key in ("map", "reward"):
+            group = node.find(f"./*[@name='{key}']")
+            if group is None:
+                continue
+            entries = _properties(group)
+            ordered = {
+                int(k): v for k, v in entries.items() if k.isdecimal() and type(v) is int and 0 <= v <= 999_999_999
+            }
+            complete &= group.tag == "imgdir" and len(ordered) == len(group)
+            chapter[key] = list(dict.fromkeys(ordered[i] for i in sorted(ordered)))
+        return chapter, complete
+
     def _name_record(self, filename: str, identifier: int, sources: list[Path] | None = None) -> JsonObject:
         relative = f"String/{filename}.img"
         image = self._shared_file(self.root / relative)
@@ -155,6 +205,7 @@ class Catalog:
         paths = [(key,)]
         if filename == "Map":
             paths.extend((area, key) for area in image.child_names(()) if not area.isdecimal())
+            paths.append(("china", "chinese", key))
         elif filename == "Eqp":
             paths.extend(("Eqp", slot, key) for slot in image.child_names(("Eqp",)))
         elif filename == "Etc":
@@ -213,7 +264,7 @@ class Catalog:
         return self._life_map_index[1].get(monster_id, ())
 
     def item_name(self, item_id: int, sources: list[Path] | None = None) -> str | None:
-        filename = _ITEM_NAMES.get(item_id // 1000000, "Cash")
+        filename = item_table(item_id) or "Cash"
         value = self._name_record(filename, item_id, sources).get("name")
         return value if isinstance(value, str) else None
 
@@ -408,6 +459,9 @@ class Catalog:
             npcs: list[JsonValue] = []
             monsters: list[JsonValue] = []
             labels: dict[tuple[str, int], str | None] = {}
+            life = root.find("./*[@name='life']")
+            if life is not None and (life.tag != "imgdir" or life.find(".//*[@error]") is not None):
+                unavailable.append("地图刷点存在无法读取的引用。")
             for node in root.findall("./imgdir[@name='life']/imgdir"):
                 fields = _properties(node)
                 template_id = int(str(fields["id"]))
@@ -453,10 +507,18 @@ class Catalog:
         if category == 1:
             node, used = self._equipment_data(item_id, ("info", "spec"))
             sources.extend(used)
-        elif folder := _ITEM_FOLDERS.get(category):
-            path = self.root / f"Item/{folder}/{item_id // 10000:04d}.img"
+        elif item_table(item_id) == "Pet":
+            path = self.root / f"Item/Pet/{item_id:07d}.img"
             if path.is_file():
                 node, used = ImgDirectory(path, single_file=True).read_tree(
+                    (), canvases="none", reference_root=self.root / "Item", children=("info",)
+                )
+                sources.extend(used or (path,))
+        elif folder := _ITEM_FOLDERS.get(category):
+            path = self.root / f"Item/{folder}/{item_id // 10000:04d}.img"
+            image = self._shared_file(path)
+            if image is not None:
+                node, used = image.read_tree(
                     (f"{item_id:08d}",), canvases="none", reference_root=self.root / "Item", children=("info", "spec")
                 )
                 sources.extend(used or (path,))
@@ -469,6 +531,8 @@ class Catalog:
             unavailable.append("本地静态资料没有该物品名称，保留物品 ID。")
         if node is None:
             unavailable.append("本地静态资料没有该物品属性，装备要求和价格未知。")
+        elif node.find(".//*[@error]") is not None:
+            unavailable.append("物品属性存在无法读取的引用。")
         return {
             "id": item_id,
             "name": name,

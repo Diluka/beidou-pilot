@@ -16,7 +16,7 @@
 
 已入图时，Agent 用 [pilot](../docs/CLI.md#pilot-操作与作业) 经 MCP 提交，例如 `pilot action submit dev/NAME --json '{"action":"move","kind":"map","target":"101000000"}'`。用 `pilot job get JOB_ID` 查询返回的 `job.id`，再核对实际地图和位置。浏览器动作接口返回 HTTP 202 也只说明已接单。仅对 `canCancel=true` 的移动、战斗和狩猎执行 `pilot job cancel JOB_ID`，分别查停止作业和原作业；客户端按本次运行和目标请求号核验，不回退到无条件停止。
 
-工作台 MCP 只读工具包括 `searchWorkbenches`、`getWorkbenchStatus`、`listWorkbenchJobs`、`getWorkbenchJob` 和下方十一项现场查询；结构化写工具包括 `submitWorkbenchAction` 和 `cancelWorkbenchJob`。不接受 CLI 字符串、画面点击或任意 shell 透传。工具超时、结果未知或连接中断时，先查原作业和现场，不重发。
+工作台 MCP 只读工具包括 `searchWorkbenches`、`getWorkbenchStatus`、`listWorkbenchJobs`、`getWorkbenchJob` 和下方三项图鉴、十一项现场查询；结构化写工具包括 `submitWorkbenchAction` 和 `cancelWorkbenchJob`。不接受 CLI 字符串、画面点击或任意 shell 透传。工具超时、结果未知或连接中断时，先查原作业和现场，不重发。
 
 **升级到工作台 MCP 2.0.0**：全部工具统一为 `lowerCamelCase`，不保留旧别名。同步更新 Web 和 `pilot`，直连 MCP 的调用方按[工具迁移表](lib/tools/README.md#共享范围与升级)更新名称并重新发现工具。
 
@@ -29,6 +29,22 @@
 已打开背包、切到现金页或打开高级百宝券菜单时，抽奖从当前步骤继续。只在准备步骤未生效时重试；选中地点后只复查扣券，不重复点击。实扣一张券就计一次，无法唯一识别的奖品标为「奖品待核对」，不影响下一抽。
 
 仅 Web 会话可向 `POST /api/workbenches/dev/NAME/actions` 提交 `{"action":"gacha","count":1,"pool":1}`，不作为 MCP、聊天或自动托管指令。`count` 为 1～100 的整数；`pool` 按 1～10 分别对应射手村、魔法密林、勇士部落、废弃都市、林中之城、古代神社、男澡堂、女澡堂、新叶城、诺特勒斯号，两项省略时均取 1。
+
+## 游戏图鉴
+
+问“蓝蜗牛多少级”查图鉴；问“你周围有几只蓝蜗牛”查现场。**MCP 2.2.0** 和聊天导演共用以下三个图鉴工具。两端只传 `query`，不传 `role`、`actor` 或文件路径。MCP 仍需认证，但不用启动游戏、登录账号或创建作业。
+
+| 工具 | 输入 | 能查到什么 |
+|---|---|---|
+| `getMonsterInfo` | `{"query":"100101"}` | 怪物名称、等级、最大 HP/MP、攻防、基础经验等。有原版图鉴记载时，`book` 可含介绍、关联地图和奖励线索；**不是当前服掉落表**。 |
+| `getItemInfo` | `{"query":"蓝色药水"}` | 道具类别、说明、基础价、堆叠上限、恢复效果；装备可含穿戴要求、基础属性、攻速和初始升级槽。`requirements.jobMask` 是职业限制位掩码，不是角色职业编号。 |
+| `getMapInfo` | `{"query":"明珠港郊外"}` | 地图、地区、说明，以及静态配置的怪物和 NPC 种类，不提供实时人数、怪物数量或可达保证。 |
+
+`query` 为 1～64 个字符的名称、片段或十进制编号字符串。编号精确查；名称先查同名，无同名时再查片段。`fact.scope=reference`、`source=local-original-img` 表示本地原版资料。`match` 是 `id`、`exact`、`partial` 或 `none`；同名可以有多条，不自动选第一条。`items` 按编号最多列五项，`omitted` 为额外候选数。地图每类最多列 12 种，怪物图鉴每类关联最多列 20 条。`complete=false` 提示缺项或截断；缺字段不等于零，未命中也不证明游戏中不存在。读取器或资源不可用时，MCP 返回 `game_info_unavailable`，导演得到 `unavailable`。
+
+图鉴字段只说明模板。实际装备和强化看 `getEquipment`，持有数量看 `getInventory`；基础价不是当前商店的报价。装备图鉴不评判职业配装优劣。
+
+部署时更新宿主检出及 Web 镜像，沿用 `private/workbenches/config/resources.json` 的 `game_data` 和只读 Data 挂载。镜像编译解析库，不内置游戏资源。仅为使用图鉴无须重建 GUI 镜像。命令行入口见 [pilot 游戏图鉴](../docs/CLI.md#pilot-游戏图鉴)。
 
 ## 现场查询
 
@@ -218,7 +234,7 @@ BEIDOU_CHAT_REASONING=none
 | `getNearbyMonsters` | `{"actor":"小白","query":"蜗牛"}` | 当前地图观察到的活怪，按模板计数，支持名称或模板号。不是刷新点或当前攻击目标 |
 | `getCurrentActivity` | `{"actor":"小白"}` | 本人主控当前活动 `kind` 与阶段 `phase`。只有交战反馈和同场活怪能对上时才给 `target`，不代表已命中或击杀。没有有效主控心跳时不可用 |
 
-首步不要混合查询和发言。每轮最多 12 个查询，同一人只运行一次只读观察，不同角色并行。全部结果回给同一导演，再统一生成回复，**多人查询也最多两次模型请求**。全轮共用 14 秒推理期限。外观查询需要支持 `appearance` 的客户端服务和提供 `cash_body` 的原生桥。缺少外观数据时不以实装替代。
+首步可同时查[游戏图鉴](#游戏图鉴)和角色现场，不要混入发言。两类合计每轮最多 12 个查询；图鉴合为一批，同一人只运行一次只读观察，不同角色并行。全部结果回给同一导演，再统一生成回复，**多人查询也最多两次模型请求**。全轮共用 14 秒推理期限。外观查询需要支持 `appearance` 的客户端服务和提供 `cash_body` 的原生桥。缺少外观数据时不以实装替代。
 
 结果里的 `actor` 说明是谁的状态。位置、可见穿戴、同图玩家和怪物标为 `scope=observable`，按角色视角观察，不假定人人已经知道。其他七类工具标为 `scope=private`，本人可直接说，旁人只能引用本人在当前对话中说出的部分。外观看不出实装加成、强化次数或被时装盖住的装备。只有实际发出的内容进入对话，查询本身不写入聊天历史。
 
@@ -268,7 +284,7 @@ node --env-file=.env eval/chat-identity.ts 12
 
 登录工作台后选择分区，点击「LLM 日志」进入 `/llm-logs/dev` 或 `/llm-logs/live`。左侧每个会话一行，按最近推理时间排序。私聊按收件角色、主控和对端区分，队聊按队号和成员集合区分；空闲 5 分钟后另起会话。可以按频道或会话中出现过的处理结果筛选。
 
-选择会话才读取正文。右侧按顺序展示保留轮次中的输入消息和已确认发出的回复，不重复展示多轮共有的上下文。固定指令、回执和机器人回声只作背景，不单独产生推理记录。点开提问下方的轮次可对照当时的模型输入、系统指令、候选角色、最终文本、工具参数和逐句状态。状态查询与实际发言分别计数；登录控制台的操作者可展开查看各角色的查询结果、耗时和用量，包括没有说出口的读数。模型未提供用量时不推算。窄屏点「返回列表」切换会话。
+选择会话才读取正文。右侧按顺序展示保留轮次中的输入消息和已确认发出的回复，不重复展示多轮共有的上下文。固定指令、回执和机器人回声只作背景，不单独产生推理记录。点开提问下方的轮次可对照当时的模型输入、系统指令、候选角色、最终文本、工具参数和逐句状态。查询与实际发言分别计数；图鉴显示为原版静态资料，现场查询显示所属角色。登录控制台的操作者可展开查看查询结果、耗时和用量，包括没有说出口的读数。模型未提供用量时不推算。窄屏点「返回列表」切换会话。
 
 排查队聊接错人时，展开对应轮次的「模型输入」与「候选角色」。会话标题汇总多轮参与者，不能证明某个角色收到了这一次提问。历史中的托管角色即使本轮不可发言，原话也仍归该角色。
 
@@ -318,9 +334,10 @@ docker compose --file web/compose.yaml down
 
 ## 本地开发
 
-开发和测试需要 Python 3.10+ 与 PyYAML 6，供服务端调用[共享配置工具](../cli/beidou_pilot/workbench_config.py)读取绑定、创建工作台和保存托管设置。
+开发和测试按 CI 使用 Python 3.14、PyYAML 6、Make 和支持 C++17 的 g++。图鉴及其离线测试需要本地 IMG 解析库，测试使用合成 IMG，不依赖玩家的游戏文件。
 
 ```bash
+make -C shared/img build/libbeidou-img.so
 cd web
 corepack pnpm install --frozen-lockfile
 BEIDOU_REPOSITORY_ROOT="$(git rev-parse --show-toplevel)" \
@@ -333,12 +350,13 @@ corepack pnpm dev
 ## 验证
 
 ```bash
+make -C shared/img build/libbeidou-img.so
 cd web
 corepack pnpm test
 corepack pnpm lint
 corepack pnpm typecheck
 corepack pnpm build
-docker build --file Dockerfile --tag local/beidou-pilot-web:test .
+docker build --build-context imgsrc=../shared/img --build-context notices=.. --file Dockerfile --tag local/beidou-pilot-web:test .
 ```
 
 Next.js 固定为 16.4.6，Node.js 使用 24，pnpm 固定为 11.29.0。

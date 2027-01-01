@@ -121,6 +121,23 @@ class CatalogSkillTest(unittest.TestCase):
                     characterId=7,
                     fact={**fact, "query": query},
                 )
+        for kind, tool, query in (
+            ("monster", "getMonsterInfo", "蜗牛"),
+            ("item", "getItemInfo", "02000000"),
+            ("map", "getMapInfo", "魔法密林 北部"),
+        ):
+            fact = {
+                "scope": "reference",
+                "source": "local-original-img",
+                "status": "ok",
+                "kind": kind,
+                "query": query,
+                "match": "id" if query.isdigit() else "exact",
+                "items": [{"id": 2000000, "name": "红色药水"}] if query.isdigit() else [{"id": 100100, "name": query}],
+                "complete": True,
+                "omitted": 0,
+            }
+            check(["info", kind, query], tool, {"query": query}, fact=fact)
         check(["job", "list", "dev/007"], "listWorkbenchJobs", role, jobs=[job])
         check(["job", "list", "live/007"], "listWorkbenchJobs", {"role": "live/007"}, jobs=[])
         check(["job", "get", "job-2"], "getWorkbenchJob", {"id": "job-2"}, job=job)
@@ -156,7 +173,13 @@ class CatalogSkillTest(unittest.TestCase):
             '{"action":"hunt","hpFloor":1e999}',
         ):
             self.invoke(["action", "submit", "dev/name", "--json", request], 2)
+        self.invoke(["info", "item", "   "], 2)
         for command in (
+            "info monster",
+            "info map dev/name 100000000",
+            "info item 2000000 --query 红色药水",
+            "info submitWorkbenchAction dev/name",
+            "info constructor dev/name",
             "client open test/name",
             "client close dev/../x",
             "move dev/name --map",
@@ -170,12 +193,16 @@ class CatalogSkillTest(unittest.TestCase):
             self.invoke(command.split(), 2)
         self.assertFalse((self.root / "calls").exists())
 
-    def test_observation_unavailable(self):
-        response = {"ok": False, "error": {"code": "observation_unavailable", "message": self.token}}
-        self.env.update(BEIDOU_WEB_TOKEN=self.token, RESPONSE=json.dumps(response))
-        result = self.invoke(["client", "inventory", "dev/007"], 1)
-        self.assertFalse(result.stdout)
-        self.assertEqual(json.loads(result.stderr)["error"], "observation_unavailable")
+    def test_fact_unavailable(self):
+        for command, code in (
+            (["client", "inventory", "dev/007"], "observation_unavailable"),
+            (["info", "monster", "蜗牛"], "game_info_unavailable"),
+        ):
+            response = {"ok": False, "error": {"code": code, "message": self.token}}
+            self.env.update(BEIDOU_WEB_TOKEN=self.token, RESPONSE=json.dumps(response))
+            result = self.invoke(command, 1)
+            self.assertFalse(result.stdout)
+            self.assertEqual(json.loads(result.stderr)["error"], code)
 
     def test_write_failure_never_replayed(self):
         for code, command in (
@@ -214,6 +241,9 @@ class CatalogSkillTest(unittest.TestCase):
     def test_help_without_token_or_runtime(self):
         for command, expected in (
             ("", "workbench"),
+            ("", "pilot info monster QUERY"),
+            ("info", "pilot info item QUERY"),
+            ("info map", "pilot info map QUERY"),
             ("client", "open"),
             ("client open", "--reuse-image"),
             ("client appearance", "ENV/NAME [--query TEXT]"),

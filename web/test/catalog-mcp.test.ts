@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
+import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -107,6 +109,7 @@ test("SDK 通过无状态 Streamable HTTP 发现读写工具，和浏览器共�
   assert.deepEqual(Object.fromEntries(tools.map(tool => [tool.name, tool.annotations?.readOnlyHint])), {
     searchWorkbenches: true, getWorkbenchStatus: true, listWorkbenchJobs: true, getWorkbenchJob: true,
     ...factTools,
+    getMonsterInfo: true, getItemInfo: true, getMapInfo: true,
     submitWorkbenchAction: false, cancelWorkbenchJob: false,
   });
   for (const tool of tools) {
@@ -153,6 +156,55 @@ test("SDK 通过无状态 Streamable HTTP 发现读写工具，和浏览器共�
   for (const suffix of ["&job=", "&job=0xff", "&extra=true", "&limit=101", "&environment=live", "&minLevel=8&maxLevel=3"]) {
     assert.equal((await catalog(`environment=dev${suffix}`, headers)).status, 400);
   }
+});
+
+test("MCP 不指定角色就能查原版图鉴，区分无匹配和资料不可用", async t => {
+  const { root } = isolatedSession(t);
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const cli = fileURLToPath(new URL("../../cli", import.meta.url));
+  symlinkSync(cli, join(root, "cli"), "dir");
+  const client = await connect(t);
+  const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
+  const missing = await call("getMonsterInfo", { query: "蜗牛" });
+  assert.equal(missing.isError, true);
+  assert.partialDeepStrictEqual(missing.structuredContent, { error: { code: "game_info_unavailable" } });
+  assert.ok(!JSON.stringify(missing).includes(root));
+  const config = join(root, "private/workbenches/config");
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, "resources.json"), JSON.stringify({ game_data: "../Data" }));
+  execFileSync("python3", ["-B", "-c", `
+from pathlib import Path
+from test.img_fixture import write_img
+import sys
+data = Path(sys.argv[1])
+write_img(data/'String/Mob.img', {'100101': {'name':'蓝蜗牛'}})
+write_img(data/'Mob/0100101.img', {'info':{'level':2,'maxHP':15,'script':'not-public'}})
+write_img(data/'String/MonsterBook.img', {'100101':{'episode':'图鉴记载','map':{'0':0},'reward':{'0':2000003}}})
+write_img(data/'String/Consume.img', {'2000003':{'name':'蓝色药水'}})
+write_img(data/'Item/Consume/0200.img', {'02000003':{'info':{'price':100},'spec':{'mp':100}}})
+write_img(data/'String/Eqp.img', {'Eqp':{'Weapon':{'1372016':{'name':'凤凰短杖'}}}})
+write_img(data/'Character/Weapon/01372016.img', {'info':{'reqJob':2,'reqLevel':78,'incMAD':93,'attackSpeed':6,'tuc':7}})
+write_img(data/'String/Map.img', {'island':{'0':{'mapName':'入口'}}})
+write_img(data/'Map/Map/Map0/000000000.img', {'life':{'0':{'type':'m','id':'100101'}}})
+  `, join(root, "private/workbenches/Data")], { cwd: cli });
+  for (const [name, kind, query, item] of [
+    ["getMonsterInfo", "monster", "蓝蜗牛", { id: 100101, name: "蓝蜗牛", level: 2, maxHp: 15,
+      book: { description: "图鉴记载", maps: [{ id: 0, name: "入口" }], rewards: [{ id: 2000003, name: "蓝色药水" }] } }],
+    ["getItemInfo", "item", "2000003", { id: 2000003, name: "蓝色药水", category: "consume", basePrice: 100, effects: { mp: 100 } }],
+    ["getItemInfo", "item", "1372016", { id: 1372016, name: "凤凰短杖", category: "equipment", attackSpeed: 6, upgradeSlots: 7,
+      requirements: { level: 78, jobMask: 2 }, stats: { magicAttack: 93 } }],
+    ["getMapInfo", "map", "0", { id: 0, name: "入口", monsters: [{ id: 100101, name: "蓝蜗牛" }], npcs: [] }],
+  ] as const) {
+    const result = await call(name, { query });
+    assert.deepEqual(result.structuredContent, { ok: true, fact: { scope: "reference", source: "local-original-img", status: "ok",
+      kind, query, match: kind === "monster" ? "exact" : "id", complete: true, omitted: 0, items: [item] } });
+    assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify(result.structuredContent) }]);
+    for (const bad of [{}, { query, role: "dev/probe" }, { query, actor: "路人" }, { query: " " }, { query: "a".repeat(65) }]) {
+      assert.equal((await call(name, bad)).isError, true);
+    }
+  }
+  assert.partialDeepStrictEqual((await call("getMonsterInfo", { query: "不存在" })).structuredContent,
+    { ok: true, fact: { match: "none", items: [] } });
 });
 
 test("MCP 按角色只读指定现场分区，按导演规则过滤并区分外观和私有属性", async (t) => {

@@ -10,6 +10,11 @@ const { parseArgs } = require('node:util');
 const skill = dirname(__dirname);
 const root = resolve(skill, '../../..');
 const views = ['status', 'snapshot', 'party', 'quests'];
+const infoTools = new Map([
+  ['monster', 'getMonsterInfo'],
+  ['item', 'getItemInfo'],
+  ['map', 'getMapInfo'],
+]);
 const facts = [
   { name: 'location', tool: 'getLocation' },
   { name: 'appearance', tool: 'getAppearance', searchable: true },
@@ -28,6 +33,7 @@ const filters = {
 const usage = [
   `workbench search --env dev|live ${Object.keys(filters).map(key => `[--${key} N]`).join(' ')}`,
   'workbench get ENV/NAME',
+  ...Array.from(infoTools.keys(), kind => `info ${kind} QUERY`),
   ...views.map(view => `client ${view} ENV/NAME`),
   ...facts.map(({ name, searchable }) => `client ${name} ENV/NAME${searchable ? ' [--query TEXT]' : ''}`),
   'client open ENV/NAME [--ref REF] [--skip-ci] [--reuse-image]',
@@ -51,7 +57,8 @@ function query(argv) {
     const prefix = argv.slice(0, Math.min(help, depth)).join(' ');
     const lines = usage.filter(line => !prefix || line.startsWith(prefix + ' '));
     if (!lines.length) invalid();
-    console.log('通过 Web MCP 查询工作台、委派客户端动作并核对作业。');
+    console.log('通过 Web MCP 查询原版资料和工作台、委派客户端动作并核对作业。');
+    if (!prefix || resource === 'info') console.log('info 的 QUERY 为名称或数字编号，无需指定工作台。');
     for (const line of lines) console.log(`  pilot ${line}`);
     process.exit(0);
   }
@@ -84,6 +91,12 @@ function query(argv) {
     return ['searchWorkbenches', search, 'items'];
   }
   if (positionals.length !== 1) invalid();
+  if (resource === 'info') {
+    const tool = infoTools.get(action);
+    const [query] = positionals;
+    if (!tool || !query.trim()) invalid();
+    return [tool, { query }, 'fact'];
+  }
   const [role] = positionals;
   if (command === 'workbench get') {
     const [environment, name, extra] = role.split('/');
