@@ -141,7 +141,6 @@ class SupplySupervisorContract(unittest.TestCase):
             self.assertTrue(os.environ[TOKEN_ENV])
             writes.append(args)
             if args[0] == "quick":
-                state["character"]["job"] = 110
                 return response(
                     {
                         "request_id": session,
@@ -167,7 +166,6 @@ class SupplySupervisorContract(unittest.TestCase):
                 (action, "character_id", 19),
                 (action, "scene_generation", 3),
                 (action, "before", 200),
-                (state["character"], "job", 110),
                 (state, "command", {"status": "completed", "reason": "stopped"}),
                 (state, "held_keys", ["left"]),
             ):
@@ -193,48 +191,52 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertFalse(supervisor.control_lease_path.exists())
 
     @patch.dict(os.environ, {"RUN_ID": "run-1"})
-    def test_advance_records_only_confirmed_rejections_and_retries_only_manager_start(self):
+    def test_interrupted_advance_requests_clean_restart_without_resuming_old_goal(self):
+        path, session, state, _, action = self.quick_handoff("advance", job=220)
+        state["character"]["job"] = action["before"] = 200
+        del action["deadline_ms"]
+        path.write_text(session + "\n")
         supervisor = self.supervisor()
         supervisor.now_ms = lambda: 100000
-        marker = self.root / "bot/advance.rejected"
-        for status, reason, recorded in (
-            ("unknown", "script_center_not_confirmed", None),
-            ("rejected", "dialog_closed", "not_submitted"),
-            ("rejected", "requirements_not_met", "requirements_not_met"),
-        ):
-            path, session, _, _, _ = self.quick_handoff("advance", job=110)
+
+        def run(args, timeout):
+            self.cli_calls.append(args)
+            return response({"request_id": session, "character_id": 7, "before": 200, "target": 220,
+                             "status": "rejected", "reason": "dialog_closed"})
+
+        supervisor.runner = run
+        self.assertTrue(supervisor.poll_once())
+        self.assertFalse(supervisor.poll_once())
+        self.assertEqual(self.cli_calls, [["quick", "advance", "--job", "220", "--request-id", session]])
+        self.assertEqual((self.root / "state/workflow-restart.request").read_text(), "run-1\n")
+        self.assertEqual((self.root / "bot/advance.rejected").read_text(), f"session={session}\n")
+        self.assertFalse(supervisor.control_lease_path.exists())
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_advance_does_not_restart_on_permanent_refusal_unknown_or_timed_run(self):
+        supervisor = self.supervisor()
+        supervisor.now_ms = lambda: 100000
+        for status, reason, timed in (("unknown", "dialog_closed", False), ("rejected", "requirements_not_met", False),
+                                      ("rejected", "dialog_changed", True)):
+            path, session, _, _, action = self.quick_handoff("advance", job=110)
+            if not timed:
+                del action["deadline_ms"]
             path.write_text(session + "\n")
-            calls = []
 
             def run(args, timeout):
-                calls.append(args[0])
                 if args[0] == "quick":
-                    return response(
-                        {
-                            "request_id": session,
-                            "character_id": 7,
-                            "before": 100,
-                            "target": 110,
-                            "status": status,
-                            "reason": reason,
-                        }
-                    )
+                    return response({"request_id": session, "character_id": 7, "before": 100, "target": 110,
+                                     "status": status, "reason": reason})
                 self.assertEqual(json.loads(os.environ["BEIDOU_ADVANCE_RESUME"])["reason"], reason)
-                if len(calls) == 2:
-                    return {
-                        "ok": False,
-                        "error": {"code": "stale_bridge_state", "details": {"script_submitted": False}},
-                    }
                 return response({"status": "running"})
 
             supervisor.runner = run
-            with self.subTest(status=status, reason=reason):
-                self.assertTrue(supervisor._poll_quick("advance"))
-                self.assertEqual(calls, ["quick", "script", "script"])
-                if recorded:
-                    self.assertEqual(marker.read_text(), f"session={session}\nreason={recorded}\n")
-                else:
-                    self.assertFalse(marker.exists())
+            self.assertTrue(supervisor.poll_once())
+            self.assertFalse((self.root / "state/workflow-restart.request").exists())
+            if status == "unknown":
+                self.assertFalse((self.root / "bot/advance.rejected").exists())
+            elif reason == "requirements_not_met":
+                self.assertIn("requirements_not_met", (self.root / "bot/advance.rejected").read_text())
 
     @patch.dict(os.environ, {"RUN_ID": "run-1"})
     def test_expired_unbounded_quick_handoff_only_recovers_idle(self):

@@ -1,6 +1,7 @@
 import { parentPort } from "node:worker_threads";
 import { mainCheckout } from "../processes.ts";
 import { listWorkbenches } from "../workbenches.ts";
+import { workflowRestartRequest } from "../workflow-restart.ts";
 import { collectCatalog } from "./collector.ts";
 import { POLL_MS } from "./query.ts";
 
@@ -15,6 +16,10 @@ parentPort!.once("message", () => {
 async function refresh() {
   try {
     const roles = await listWorkbenches();
+    for (const role of roles) {
+      const request = workflowRestartRequest(root, role);
+      if (request && !stopping) parentPort!.postMessage(request);
+    }
     await Promise.all((["dev", "live"] as const).map(async environment => {
       try {
         await collectCatalog(root, environment, roles);

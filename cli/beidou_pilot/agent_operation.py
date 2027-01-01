@@ -978,6 +978,12 @@ def poll(supervisor: SupplySupervisor) -> bool:
                             request, handoff, command, gacha_not_dispatched=gacha_not_dispatched
                         )
                     raise
+                if (
+                    operation["kind"] == "teleport" and resume.get("kind") == "supply" and resume.get("auto") is True
+                    and handoff.get("deadline_ms") is None
+                    and supervisor.restart_interrupted(request, cast(JsonObject, payload["result"]))
+                ):
+                    return True
                 try:
                     if handoff["operation"]["kind"] in ("teleport", "shop_close", "gacha"):
                         supervisor.resume_handoff(request, handoff, command, payload)

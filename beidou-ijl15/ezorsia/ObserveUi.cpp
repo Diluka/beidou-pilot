@@ -452,7 +452,6 @@ DialogCapture CaptureDialog() {
                     result["choices"] = Value::Array();
                     unavailable.Add("CUITalk text array changed while collecting the observation");
                 }
-                else if (scriptManaged) VerifyAdvanceGuideEnd(result);
             }
         }
         else unavailable.Add("Active window is not a verified CUITalk; it cannot be treated as closed");

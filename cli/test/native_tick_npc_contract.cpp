@@ -383,37 +383,6 @@ void CloseDialog() {
     other.npcClosePage = MapleControl::NpcClosePage(center);
     assert(!transactionInput.SameIntent(close, other));
     assert(!Resolve(other, scene, center, {}, target) && target.x == 428 && target.y == 494);
-    // A late script-center job guide can outlive its caller. Close only the exact introduction, never Next.
-    auto guide = center;
-    guide["dialog_type"] = 0;
-    guide["registered_talk_count"] = 1;
-    guide["choices"] = Value::Array();
-    guide["lines"] = Value::Array({"嗨，我是 全职业转职官 ", "我可以帮助你快速转职哦~~！"});
-    auto guideNext = next;
-    guideNext["click_validation"] = "verified-observed-case";
-    guide["buttons"] = Value::Array({guideNext, centerEnd});
-    reject(guide);
-    for (int change = 0; change < 6; ++change) {
-        auto invalid = guide;
-        if (change == 0) invalid["lines"] = Value::Array({"你还没有满足转职条件！"});
-        if (change == 1) invalid["npc_id"] = 9020001;
-        if (change == 2) invalid["dialog_type"] = 1;
-        if (change == 3) invalid["choices"].Add(link);
-        if (change == 4) invalid["buttons"].Add(centerEnd);
-        if (change == 5) invalid["buttons"] = Value::Array({centerEnd, centerEnd});
-        const auto original = invalid.Dump();
-        ::NativeObservation::VerifyAdvanceGuideEnd(invalid);
-        assert(invalid.Dump() == original);
-    }
-    ::NativeObservation::VerifyAdvanceGuideEnd(guide);
-    auto dismiss = close;
-    dismiss.npcClosePage = MapleControl::NpcClosePage(guide);
-    assert(!Resolve(dismiss, scene, guide, {}, target) && target.x == 428 && target.y == 494);
-    auto advance = dismiss;
-    advance.npcReply = NpcReply::Next;
-    assert(Resolve(advance, scene, guide, {}, target));
-    guide["lines"] = Value::Array({"changed"});
-    assert(Resolve(dismiss, scene, guide, {}, target));
     // The medal menu is focused, but neither CScriptMan nor the active list tracks it.
     auto medal = center;
     medal["npc_id"] = 9000040;

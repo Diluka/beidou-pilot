@@ -75,59 +75,21 @@ for _, id in pairs(workers) do
     assert(c:session(id).control_released)
 end
 
--- 结果未知不能靠超时解锁。游戏明确提示条件不足才等升级。
-c:write("advance.rejected", "session=other\n")
+-- 结果不明、未对应本次请求的拒绝不能重放；游戏明确拒绝条件时等升级。
+c:write("advance.rejected", "session=unrelated\n")
 c:start({ advance_resume = { session = c.id, status = "unknown" } })
-c:tick(60000)
 c:advance(1000)
 assert(c:read("state.json"):find("advance_unconfirmed") and c:read("advance.request") ~= c.id .. "\n")
 actor.job, actor.level = 420, 70
 assert(advance_request().job == 421)
 c:write("advance.rejected", "session=" .. c.id .. "\nreason=requirements_not_met\n")
 c:start()
-c:tick(60000)
 c:advance(1000)
 assert(c:read("state.json"):find('"status":"rejected"') and c:read("advance.request") ~= c.id .. "\n")
 actor.level = 71
 assert(advance_request().job == 421)
 
--- 同级的旧版拒绝也能恢复。重新启动不能重置原有冷却，过期后仍以当前开关和职业路线为准。
-c = Client.new()
-c.character.job, c.character.level = 200, 30
-c:write("management.state", "target_job=222\nmanage_advance=1\n")
-c:start()
-local first = advance_request()
-assert(first.before == 200 and first.job == 220)
-c:write("advance.rejected", "session=" .. first.session .. "\n")
-c:start()
-c:tick(25000)
-c:advance(500)
-assert(c:read("advance.request") == first.session .. "\n")
-c:manage()
-c:tick(6000)
-c:advance(500)
-assert(c:read("advance.request") == first.session .. "\n")
-c:write("management.state", "target_job=232\nmanage_advance=1\n")
-local next_try = advance_request()
-assert(next_try.job == 230 and next_try.level == 30 and next_try.session ~= first.session)
-
--- 翻页一度消失，当前等级不变。只有确认原窗已关，才重新交接；成功后不再试同一职业。
-c:write("advance.rejected", "session=" .. c.id .. "\nreason=not_submitted\n")
-c:start({ advance_resume = { session = c.id, status = "rejected", reason = "dialog_closed" } })
-c:advance(1200)
-assert(c:read("state.json"):find("advance_retry_wait"))
-c.dialog.dialog_open = true
-c:tick(31000)
-c:advance(500)
-assert(c:read("advance.request") == next_try.session .. "\n")
-c.dialog.dialog_open = false
-assert(advance_request().job == 230)
-c.character.job = 230
-c:start({ advance_resume = { session = c.id, status = "changed" } })
-c:advance(1000)
-assert(not c:read("growth-advance.receipt.lua") and c:session(c.id).status == "running")
-
--- 从狩猎交接时遇到翻页中断，退让期间应继续攻击；新停止指令不能被后续同级重试覆盖。
+-- 新客户端遇到旧版只有会话号的拒绝，按当前职业和路线重新判断，不带回旧目标或等待升级。
 c = Client.new()
 c.character.job, c.character.level, c.character.magic_origin_is_caster = 200, 29, true
 c.character.skills = {
@@ -141,27 +103,14 @@ local hunt = c:command("hunt", { hp_floor = 0.4, skill_id = 2001005 })
 c:advance(500)
 assert(c:read("queue/done/" .. hunt) == "ok\n")
 c.character.level, c.scene.monsters_complete = 30, true
-local interrupted = advance_request()
-assert(interrupted.active_request.request_id == hunt and interrupted.job == 220)
-c:write("advance.rejected", "session=" .. interrupted.session .. "\nreason=not_submitted\n")
-c.world.facing = "Right"
-c.scene.monsters = {
-    {
-        object_id = 1,
-        template_id = 100100,
-        x = 60,
-        y = 100,
-        active = true,
-        can_fly = false,
-        attack_rect = { left = 48, right = 72, top = 70, bottom = 100 },
-    },
-}
-c:allow("skill")
-c:start({ advance_resume = { session = interrupted.session, status = "rejected", reason = "dialog_closed" } })
-assert(c:expect("skill").skill_id == 2001005)
-local stop = c:command("stop")
-c:wait(function() return c:read("queue/done/" .. stop) end)
-c.scene.monsters = {}
-c:tick(31000)
-local retried = advance_request()
-assert(retried.job == 220 and retried.level == 30 and not retried.active_request)
+local old = advance_request()
+assert(old.job == 220 and old.active_request.request_id == hunt)
+c:write("advance.rejected", "session=" .. old.session .. "\n")
+c:write("management.state", "target_job=232\nmanage_advance=1\nmanage_hunt=1\n")
+c:start()
+local fresh = advance_request()
+assert(fresh.job == 230 and fresh.level == 30 and fresh.session ~= old.session and not fresh.active_request)
+c.character.job = 230
+c:start()
+c:advance(1000)
+assert(not c:read("growth-advance.receipt.lua") and c:session(c.id).status == "running")

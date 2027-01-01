@@ -496,8 +496,14 @@ flows:
     name: 启动或重启客户端并跟踪作业
     summary: 主按钮随当前工作台运行状态显示启动或重启；可为本次操作选择不等待 CI，控制台分别跟踪各工作台的作业。
     scenario: web-console.jobs
-    startsAt: select
+    startsAt: [select, interruption]
     steps:
+      - id: interruption
+        kind: decision
+        name: 中断通知还属于当前运行吗？
+        summary: 自动转职或补给传送在提交前中断，Web 请求原镜像重启。
+        notes: 控制台盘点时只看运行中的工作台。工作台忙就等下轮，同一运行只受理一次，同一角色两次自动重启至少间隔一分钟。启停锁内核实运行、账号和镜像。重登后不延续旧任务、页面或工作流进度。
+      - {id: leave, kind: outcome, name: 不操作其他实例, summary: 旧运行已退出、被替换或原镜像不可用时不启动、不构建。}
       - {id: select, kind: action, name: 选择一个工作台, summary: 默认收起命令输出和运行日志，只显示本工作台的作业摘要。, notes: 展开命令区可发令、查完整输出和退出码；运行日志展开后才读取。机器人已确认可收件时允许投递，交接期不用等新主控心跳。}
       - {id: start, kind: action, name: 点击启动、重启或其他操作, summary: 未运行显示启动，运行中显示重启；两者都可选择本次不等待 CI。}
       - {id: prepare-kind, kind: decision, name: 本次操作需要准备镜像吗, summary: 启动和重启需要镜像；退出与其他操作不需要。}
@@ -512,6 +518,8 @@ flows:
       - {id: switch, kind: action, name: 切换到另一个工作台, summary: 命令区立即改为该工作台自己的最后作业，不沿用先前工作台的日志。}
       - {id: finish, kind: action, name: 醒目显示终态并刷新工作台, summary: 成功显示绿色勾选，补给部分完成显示黄色提示，失败显示红色警示。, notes: 保留作业输出和退出码供排障。}
     transitions:
+      - {from: interruption, when: 本次运行、角色和镜像均匹配, to: launch}
+      - {from: interruption, when: 不匹配, to: leave}
       - {from: select, to: start}
       - {from: start, to: prepare-kind}
       - {from: prepare-kind, to: reuse, when: 需要准备镜像}
