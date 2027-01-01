@@ -256,6 +256,22 @@ class ClientServiceTest(unittest.TestCase):
             result["bot"], {"ready": True, "reason": None, "management": "m1", "canReceive": True, "receiver": receiver}
         )
         self.assertEqual(result["targets"], scope)
+        active = {
+            **heartbeat,
+            "coordination": {"character_id": 4},
+            "activity": {"kind": "lpq", "phase": "active"},
+            "lpq": {"level": 9, "leader": "private"},
+        }
+        self.assertEqual(status(active, None)["bot"]["lpq"], {"level": 9})
+        for change in (
+            {"coordination": {"character_id": 5}},
+            {"map_id": 101},
+            {"scene_generation": 2},
+            {"activity": {"kind": "lpq", "phase": "paused"}},
+            {"lpq": {"level": True}},
+            {"lpq": {"level": 12}},
+        ):
+            self.assertNotIn("lpq", status(active | change, scope)["bot"])
         for field in scope:
             self.assertIsNone(status(heartbeat, {**scope, field: "old"})["targets"])
         for change, reason in [({"ts_ms": 0}, "state_stale"), ({"session_id": "old"}, "session_mismatch")]:

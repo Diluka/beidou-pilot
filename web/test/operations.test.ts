@@ -198,7 +198,7 @@ test("无图时只允许有绑定身份且不依赖地图的指令，交接跟�
   await assert.rejects(submitOperation(role, { action: "bot", kind: "follow", target: "owner", ttl: 0 }, "agent"),
     { code: "invalid_action" });
   for (const action of [{ action: "hunt" }, { action: "move", kind: "npc", target: "门卫" }, { action: "bot", kind: "kpq" },
-    { action: "revive" }, { action: "party-leave", sceneGeneration: 2, partyGeneration: 1 }]) {
+    { action: "bot", kind: "lpq" }, { action: "revive" }, { action: "party-leave", sceneGeneration: 2, partyGeneration: 1 }]) {
     await assert.rejects(submitOperation(role, action, "web"), { code: "not_in_game" });
   }
   for (const action of [{ action: "move", kind: "map", target: "42" }, { action: "supply" }, { action: "bot", kind: "follow", target: "owner" }]) {

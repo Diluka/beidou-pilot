@@ -414,7 +414,8 @@ export default function Dashboard() {
     setIdleFeedback((current) => ({ ...current, [roleId]: scope ? { ...scope, kind: "submitting" } : undefined }));
     try {
       const partyAction = body.action === "party-invite" || body.action === "party-leave" || body.action === "party-disband";
-      if (partyAction || body.action === "supply" || body.action === "gacha" || body.action === "revive" || body.action === "bot-start") {
+      const signup = body.action === "bot" && body.kind === "lpq";
+      if (partyAction || signup || body.action === "supply" || body.action === "gacha" || body.action === "revive" || body.action === "bot-start") {
         // 轮询间隔内可能已重启或切换角色。保留页面选择时的上下文，不把它拼入操作请求。
         const fresh = await refreshStatus();
         if (!fresh || selectedIdRef.current !== roleId) return;
@@ -422,11 +423,11 @@ export default function Dashboard() {
           throw new Error("无法确认仍是同一次运行的角色，未提交操作。请核对刷新后的状态。");
         }
         const currentBot = botCommandAvailability(fresh.bot);
-        if (currentBot.stopOnly || (body.action === "supply" && !currentBot.enabled)) throw new Error(currentBot.message);
+        if (currentBot.stopOnly || ((body.action === "supply" || signup) && !currentBot.enabled)) throw new Error(currentBot.message);
         if (body.action === "gacha" && (!fresh.bot.ready || fresh.quick?.mapUnavailable || !fresh.quick?.hp)) {
           throw new Error("请等待角色存活、入图且主控就绪后再抽奖。");
         }
-        if (partyAction && fresh.quick?.mapId !== quick.mapId) throw new Error("地图已变化，请重新选择队伍操作。");
+        if ((partyAction || signup) && fresh.quick?.mapId !== quick.mapId) throw new Error("地图已变化，请重新选择队伍操作。");
         if (body.action === "revive" && fresh.quick?.hp !== 0) throw new Error("未确认角色仍处于死亡状态，未提交复活。");
       }
       const response = await jsonRequest<{ ok: true; job: Job; interrupt: boolean }>(`${endpoint}/actions`, {
@@ -668,6 +669,7 @@ export default function Dashboard() {
                   {botAvailability.message}
                 </p>
               )}
+              {selectedStatus?.bot.lpq && <p className="hint" role="status">时空裂缝 · 第 {selectedStatus.bot.lpq.level} 关</p>}
               {botAvailability.stopOnly ? null : quick ? (
                 <div className="quick-targets" key={`${selectedId}/${quick.runId}/${quick.instanceId}/${quick.characterId}`}>
                   <div className="command-tabs" role="tablist" aria-label="快捷指令">
@@ -740,8 +742,15 @@ export default function Dashboard() {
                     )}
                     {quickTab === "quests" && <QuestList endpoint={endpoint} disabled={!availability.quests} />}
                     {quickTab === "party" && !quick.mapUnavailable && (
-                      <PartyPanel key={`${quick.mapId}/${busy}`} endpoint={endpoint} quick={quick}
-                        disabled={busy} run={(action) => void submitAction(action)} />
+                      <>
+                        <PartyPanel key={`${quick.mapId}/${busy}`} endpoint={endpoint} quick={quick}
+                          disabled={busy} run={(action) => void submitAction(action)} />
+                        <div className="tab-actions">
+                          <button disabled={!availability.botCommands || quick.mapId !== 221024500}
+                            onClick={() => void submitAction({ action: "bot", kind: "lpq" })}>报名时空裂缝</button>
+                          <p className="hint">队长在报名大厅（221024500）发起。每个托管角色需开启时空裂缝、组队、协同、聊天、跨图、狩猎与领奖。</p>
+                        </div>
+                      </>
                     )}
                     {quickTab === "bot" && (
                       <div className="tab-actions">

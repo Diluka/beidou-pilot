@@ -58,10 +58,18 @@ nodes:
       - {kind: file, value: web/lib/coop/chat-director.ts, description: 按会话决定沉默或由哪些在场角色发言。}
       - {kind: file, value: web/lib/tools/facts.ts, description: 与 MCP 共用角色、场景和当前活动查询，不向导演开放工作台控制。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 与其他入口共同决定本次受理的目标和拒绝原因。}
+  - id: companion-bot.lpq-run
+    kind: scenario
+    name: 跟队完成玩具城时空裂缝
+    summary: 五至六人同队，从报名、分房收票、验题到击败首领，每人各自领奖回大厅。
+    aliases: [玩具城整局, 时空裂缝, 阿利莎尔]
+    anchors:
+      - {kind: file, value: bot/lib/agent/lpq.lua, description: 报名、授权、同队接管及撤销。}
+      - {kind: file, value: bot/lib/lpq/run.lua, description: 核对跨图和关卡结果。}
   - id: companion-bot.lpq
     kind: scenario
     name: 时空裂缝第八关站箱解谜
-    summary: 只接管从第七关进来的五人或六人队，按实际站位试题，过门到第九关后停下。
+    summary: 按实际站位试题；单关授权过门后停下，整局授权可继续首领战。
     aliases: [玩具城组队任务, LPQ, 九选五, 蓝气球]
     anchors:
       - {kind: file, value: bot/lib/agent/lpq.lua, description: 核对原队入场、授权、停止和会话归属。}
@@ -162,7 +170,9 @@ nodes:
         value: docs/CLIENT_LIMITATIONS.md
         description: 怪物观察和 idle 避险模型限制。
 relations:
-  - {from: companion-bot.lpq, type: part_of, to: companion-bot, summary: 主控只负责时空裂缝的九箱关。}
+  - {from: companion-bot.lpq-run, type: part_of, to: companion-bot, summary: 接管原队本次副本，回大厅不再报名。}
+  - {from: companion-bot.lpq-run, type: constrained_by, to: companion-bot.permissions, summary: 共用时空裂缝开关，整局还需现有狩猎和领奖能力。}
+  - {from: companion-bot.lpq, type: part_of, to: companion-bot.lpq-run, summary: 第八关既可独立接管，也供整局复用。}
   - {from: companion-bot.lpq, type: constrained_by, to: companion-bot.permissions, summary: 单独开启 lpq 和组队、协同、聊天、跨图权限；只开启废都不会接管。}
   - {from: companion-bot.lpq, type: invokes, to: field-play.npc, summary: 只有托管队长本人发起蓝气球对话。}
   - {from: companion-bot.dialog-recovery, type: part_of, to: companion-bot, summary: 主控不依赖原开窗者仍在线。}
@@ -184,10 +194,43 @@ relations:
   - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
+  - id: companion-bot.lpq-run.flow
+    scenario: companion-bot.lpq-run
+    name: 时空裂缝｜报名到领奖退场
+    summary: 逐关核实真实换图和物品。停止、撤权或队伍改变即撤回输入，未决交票和领奖不重发。
+    startsAt: signup
+    steps:
+      - {id: signup, kind: decision, name: 原队从报名大厅入场了吗？, summary: 托管队长按明确命令报名，队员随原队入场。}
+      - {id: early, kind: action, name: 前三关清怪、破箱并搜陷阱房, summary: 分别收齐 25、15、32 张通行证。}
+      - {id: rooms, kind: action, name: 按职业分入暗室和箱房, summary: 物理和魔法分工，利用瞬移和隐身收集通行证。}
+      - {id: handoff, kind: decision, name: 本关的票已交齐并开门了吗？, summary: 集合交给队长，核实通行证和通关特效。}
+      - {id: jump, kind: action, name: 走数字箱并在第七关召唤战斗, summary: 按正确次序穿越数字箱，远程击鼠后收齐三张票。}
+      - {id: boxes, kind: decision, concept: companion-bot.lpq, name: 第八关站箱验题通过了吗？, summary: 每次只排除本次已判错的组合。}
+      - {id: boss, kind: decision, name: 击败阿利莎尔后进入奖励关了吗？, summary: 击鼠触发首领，队长拿到凭证后提交。}
+      - {id: reward, kind: decision, name: 本人实际领取奖励回到大厅了吗？, summary: 奖励时间结束后各自交谈领取，不重放未确认的领取。}
+      - {id: done, kind: outcome, name: 放键并结束本局, summary: 不自动开启下一局。}
+      - {id: stop, kind: outcome, name: 停止并报告未完成的步骤, summary: 不把异常退场或交谈派发当成功。}
+    transitions:
+      - {from: signup, when: 已确认入场, to: early}
+      - {from: signup, when: 拒绝或条件不足, to: stop}
+      - {from: early, to: handoff}
+      - {from: handoff, when: 前两关通过, to: early}
+      - {from: handoff, when: 第三或第四关通过, to: rooms}
+      - {from: rooms, to: handoff}
+      - {from: handoff, when: 第五关通过, to: jump}
+      - {from: jump, to: handoff}
+      - {from: handoff, when: 第七关通过, to: boxes}
+      - {from: handoff, when: 交接或开门失败, to: stop}
+      - {from: boxes, when: 原队进入第九关, to: boss}
+      - {from: boxes, when: 中断, to: stop}
+      - {from: boss, when: 是, to: reward}
+      - {from: boss, when: 失败或异常退场, to: stop}
+      - {from: reward, when: 是, to: done}
+      - {from: reward, when: 无法确认, to: stop}
   - id: companion-bot.lpq.flow
     scenario: companion-bot.lpq
     name: 时空裂缝｜五人各占一箱，队长检查
-    summary: 不代替报名和其他关卡。中途停手不重启，不凭发送成功判定过关。
+    summary: 独立接管和本局自动推进使用同一套站位。中途停手不重启，不凭发送成功判定过关。
     startsAt: enter
     steps:
       - {id: enter, kind: decision, name: 本人随原队从第七关进入了吗？, summary: 核对五或六人名册、队长、授权和本次场景。}
@@ -195,7 +238,7 @@ flows:
       - {id: check, kind: decision, name: 队长检查后现场出现什么结果？, summary: 托管队长等全队站稳再检查；真人可提前查。, notes: 只有本图收到通关特效才过门。人数不符时关掉本人提示页再核对，不排除答案。漏报通过本局同队聊天补齐；未确认派发结果不重放。}
       - {id: wrong, kind: action, name: 只排除实际占据的五个不同箱子, summary: 缺人、重叠或重复判错不消耗其他组合。}
       - {id: gate, kind: decision, name: 本人实际进入第九关了吗？, summary: 错开时间爬梯过门，按上后等换图，不重复按。}
-      - {id: done, kind: outcome, name: 放键并结束第八关, summary: 不启动下一关战斗。}
+      - {id: done, kind: outcome, name: 放键并结束第八关, summary: 只有整局会话进入下一关战斗。}
       - {id: stop, kind: outcome, name: 不启动或撤回本关动作, summary: 停止、替换、撤权、队伍变化或结果不明均停手。}
     transitions:
       - {from: enter, when: 是且允许托管, to: plan}

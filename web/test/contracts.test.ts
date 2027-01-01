@@ -47,8 +47,10 @@ test("动作请求在 HTTP 边界完成结构化校验", () => {
   assert.throws(() => parseActionRequest({ action: "click", x: 1920, y: 0 }));
   assert.throws(() => parseActionRequest({ action: "bot", kind: "follow", ttl: 10 }));
   assert.throws(() => parseActionRequest({ action: "bot", kind: "follow", target: "x".repeat(65), ttl: 10 }));
-  assert.deepEqual(parseActionRequest({ action: "bot", kind: "kpq", ttl: 0 }), { action: "bot", kind: "kpq", ttl: 10 });
-  assert.throws(() => parseActionRequest({ action: "bot", kind: "kpq", target: "leader", ttl: 10 }));
+  for (const kind of ["kpq", "lpq"]) {
+    assert.deepEqual(parseActionRequest({ action: "bot", kind, ttl: 0 }), { action: "bot", kind, ttl: 10 });
+    assert.throws(() => parseActionRequest({ action: "bot", kind, target: "leader", ttl: 10 }));
+  }
   for (const kind of ["hunt", "stop", "stay"]) assert.throws(() => parseActionRequest({ action: "bot", kind }));
   assert.throws(() => parseActionRequest({ action: "bot", kind: "status", target: "leader" }));
   assert.deepEqual(parseActionRequest({ action: "bot-start", seconds: 15 }), { action: "bot-start", seconds: 15 });

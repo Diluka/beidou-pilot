@@ -84,7 +84,7 @@ def _dispatch(backend: Backend, request: JsonObject, progress: Callable[[JsonObj
     if action == "bot":
         fields("kind", "target", "ttl", "sessionId")
         kind = required("kind", str)
-        if kind not in ("follow", "kpq", "status"):
+        if kind not in ("follow", "kpq", "lpq", "status"):
             raise ClientError("usage", "机器人指令不受支持。")
         return quick_bot(backend, kind, optional("target", str), required("ttl", int), required("sessionId", str))
     if action == "move":

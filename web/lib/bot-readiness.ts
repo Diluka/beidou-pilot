@@ -10,6 +10,7 @@ export interface BotReadiness {
   receiver?: CommandReceiver;
   reason: string | null;
   management?: string;
+  lpq?: { level: number };
 }
 
 function unconfirmedSessions(reason: string | null) {

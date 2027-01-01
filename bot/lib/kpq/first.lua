@@ -1,5 +1,5 @@
 -- 废都首关：队员各自领题，队长和已收齐的队员只打怪，不主动捡券。
-local attack = require("lib.kpq.attack")
+local attack = require("lib.party_quest.attack")
 local drop_item = require("lib.drop_item")
 local fields = require("lib.kpq.fields")
 local focus = require("lib.combat.focus")

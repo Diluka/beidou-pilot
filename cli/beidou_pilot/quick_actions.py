@@ -21,7 +21,9 @@ def quick_quests(backend: Backend) -> JsonObject:
     return result
 
 
-def quick_bot(backend: Backend, kind: Literal["follow", "status", "kpq"], target: str | None, ttl: int, session_id: str) -> JsonObject:
+def quick_bot(
+    backend: Backend, kind: Literal["follow", "status", "kpq", "lpq"], target: str | None, ttl: int, session_id: str
+) -> JsonObject:
     if not 0 <= ttl <= 3600:
         raise ClientError("usage", "ttl 必须是 0 至 3600 的整数。")
     if target is not None:
@@ -30,15 +32,16 @@ def quick_bot(backend: Backend, kind: Literal["follow", "status", "kpq"], target
         target = target.strip()
     if kind == "follow" and (not target or len(target.encode()) > 64 or re.search(r"\s", target)):
         raise ClientError("invalid_follow_target", "请指定有效的跟随角色名。")
-    if kind == "kpq" and ttl == 0:
+    signup = kind in ("kpq", "lpq")
+    if signup and ttl == 0:
         ttl = 10
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
-    state, actor = quick_observe(backend, inbox_only=kind != "kpq")
+    state, actor = quick_observe(backend, inbox_only=not signup)
     # 预查后的普通重启不能接走旧意图。正常交接仍把原始会话留给 Lua 核对。
     require_receiver(state, actor["id"])
-    map_id = state.get("map_id") if kind == "kpq" else None
-    if kind == "kpq" and (type(map_id) is not int or map_id < 0 or not state.get("scene_generation")):
+    map_id = state.get("map_id") if signup else None
+    if signup and (type(map_id) is not int or map_id < 0 or not state.get("scene_generation")):
         raise ClientError("map_unavailable", "无法确认当前地图，未提交报名。")
     final, _ = quick_observe(backend, original=state, inbox_only=True)
     receiver = check_receiver(state, final, session_id, actor["id"], map_id)

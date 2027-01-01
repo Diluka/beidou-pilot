@@ -89,6 +89,33 @@ test("任务列表只读查询一次，按名称和 ID 在本地筛选已接和�
   assert.deepEqual(page.requests, [`${endpoint}/quests`]);
 });
 
+test("时空裂缝只在报名大厅发令，换图撤销旧选择，显示主控确认的关号", async t => {
+  const bot = { ready: true, reason: null };
+  const page = await dashboard(t, bot);
+  page.click("队伍");
+  const signup = () => nodes(page.render(), "button").find(node => node.props.children === "报名时空裂缝").props;
+  assert.equal(signup().disabled, true);
+  const lobby = { ...quick, hp: 100, mapId: 221024500 };
+  for (const current of [quick, lobby]) {
+    page.update(lobby);
+    page.click("刷新状态");
+    await setImmediate();
+    page.requests.length = 0;
+    assert.equal(signup().disabled, false);
+    page.update(current);
+    signup().onClick();
+    await setImmediate();
+    assert.deepEqual(page.requests.filter(Array.isArray), current === lobby
+      ? [[`${endpoint}/actions`, { action: "bot", kind: "lpq" }]] : []);
+  }
+  bot.lpq = { level: 8 };
+  page.update({ ...lobby, mapId: 922010800 });
+  page.click("刷新状态");
+  await setImmediate();
+  assert.ok(nodes(page.render(), "p").some(node => Array.isArray(node.props.children) &&
+    node.props.children.join("").includes("时空裂缝 · 第 8 关")));
+});
+
 test("无法确认脚本占用时，快捷区仅保留停止并提示核对", async (t) => {
   const bot = { ready: false, reason: null };
   const page = await dashboard(t, bot);

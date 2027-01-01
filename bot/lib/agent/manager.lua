@@ -887,6 +887,11 @@ local function handle_command(context, state, command, now, request)
         kpq.begin(context, state, nil, true)
         return accept_command(context, command)
     end
+    if command.kind == "lpq" then
+        cancel_active(context, state, "superseded")
+        lpq.begin(context, state, request)
+        return accept_command(context, command)
+    end
     if command.kind == "follow" then
         local request = {kind = "follow", request_id = command.id, character_id = context.game.character.id,
             target = command.target, sender = command.sender}
@@ -998,6 +1003,7 @@ local function prepare_command(context, state, command, now, world, ready)
         if kind == "hunt" then return hunt_request(context, state, command, world) end
         if kind == "combat" then return combat_request(command, now, world) end
         if kind == "kpq" then return nil, kpq.signup(context, state) end
+        if kind == "lpq" then return lpq.signup(context, state) end
     end
 end
 
@@ -1400,14 +1406,14 @@ function M.step(context, state)
     end
     -- 在旧地图的狩猎终态或跟随找人逻辑之前暂存目标；随后照常收件，新命令可当拍撤销。
     local entered, previous_worker, city_actor = kpq.entered(context, state, world)
-    local boxes = lpq.entered(context, state, world)
+    local tower = lpq.entered(context, state, world)
     state.pq_guard = state.kpq_inside and "kpq_exit_forbidden" or state.lpq_inside and "lpq_exit_forbidden" or nil
-    if (entered or boxes) and not plan.dead and not reward.window_blocked
+    if (entered or tower) and not plan.dead and not reward.window_blocked
         and not (worker and (worker.handoff or worker.job or worker.feeding))
         and (not active or active.kind == "hunt" or active.kind == "follow") then
         local previous = state.active_request
-        cancel_active(context, state, boxes and "lpq_entered" or "kpq_entered")
-        if boxes then lpq.begin(context, state, boxes)
+        cancel_active(context, state, tower and "lpq_entered" or "kpq_entered")
+        if tower then lpq.begin(context, state, tower)
         else kpq.begin(context, state, previous, false, previous_worker, city_actor) end
         status = nil
     end

@@ -1,4 +1,4 @@
--- 关卡负责候选、撤旧攻击和接近。原地能打的目标不要求和角色站在同一个平台。
+-- 各组队任务负责候选、撤旧攻击和接近。原地能打的目标不要求和角色站在同一个平台。
 local skills = require("lib.combat.skills")
 local capabilities = require("lib.combat.capabilities")
 local focus = require("lib.combat.focus")

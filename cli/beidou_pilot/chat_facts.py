@@ -172,15 +172,7 @@ def _possessions(backend: Backend, report: JsonObject, sections: set[str]) -> Js
     return result
 
 
-def _activity(backend: Backend, state: BridgeSnapshot, character_id: int) -> JsonObject | None:
-    # 已结束的主控可能仍有收件权，但不能用它的最后一拍推断当前在做什么。
-    receiver = command_receiver(state, character_id)
-    if not receiver or receiver["status"] != "running":
-        return None
-    try:
-        heartbeat = manager_heartbeat(bot_root(backend.root), receiver["id"])
-    except (ClientError, OSError, ValueError):
-        return None  # 心跳不可用不影响独立的角色和场景观察。
+def scene_activity(heartbeat: JsonObject, state: BridgeSnapshot, character_id: int) -> JsonObject | None:
     coordination = heartbeat.get("coordination")
     activity = heartbeat.get("activity")
     if (
@@ -190,6 +182,24 @@ def _activity(backend: Backend, state: BridgeSnapshot, character_id: int) -> Jso
         or heartbeat.get("scene_generation") != state["scene_generation"]
         or not isinstance(activity, dict)
     ):
+        return None
+    dead = state.get("dead")
+    if dead is not None and dead != (activity.get("kind") == "dead"):
+        return None
+    return activity
+
+
+def _activity(backend: Backend, state: BridgeSnapshot, character_id: int) -> JsonObject | None:
+    # 已结束的主控可能仍有收件权，但不能用它的最后一拍推断当前在做什么。
+    receiver = command_receiver(state, character_id)
+    if not receiver or receiver["status"] != "running":
+        return None
+    try:
+        heartbeat = manager_heartbeat(bot_root(backend.root), receiver["id"])
+    except (ClientError, OSError, ValueError):
+        return None  # 心跳不可用不影响独立的角色和场景观察。
+    activity = scene_activity(heartbeat, state, character_id)
+    if activity is None:
         return None
     kind, phase = activity.get("kind"), activity.get("phase")
     if kind not in (
@@ -213,9 +223,6 @@ def _activity(backend: Backend, state: BridgeSnapshot, character_id: int) -> Jso
         "paused",
         "blocked",
     ):
-        return None
-    dead = state.get("dead")
-    if dead is not None and dead != (kind == "dead"):
         return None
     result: JsonObject = {"kind": kind, "phase": phase}
     if phase == "fight":

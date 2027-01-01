@@ -13,7 +13,7 @@ from . import agent_routes, client_actions, client_views
 from .backend import Backend, ClientError, JsonObject
 from .bot_management import bot_root
 from .bridge import BridgeClient
-from .chat_facts import FACT_SECTIONS, inspect_chat
+from .chat_facts import FACT_SECTIONS, inspect_chat, scene_activity
 from .management_sync import ManagementSync
 from .projection import concise
 from .quest_supervisor import QuestSupervisor
@@ -79,6 +79,12 @@ def _bot_state(backend: Backend, status: JsonObject) -> tuple[JsonObject, JsonOb
     bot: JsonObject = {**intake, "ready": True, "reason": None}
     if isinstance(heartbeat.get("management"), str):
         bot["management"] = heartbeat["management"]
+    activity = scene_activity(heartbeat, state, actor["id"])
+    lpq = heartbeat.get("lpq")
+    if activity and activity.get("kind") == "lpq" and activity.get("phase") == "active" and isinstance(lpq, dict):
+        level = lpq.get("level")
+        if type(level) is int and 1 <= level <= 11:
+            bot["lpq"] = {"level": level}
     try:
         targets = json.loads((root / "targets.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):

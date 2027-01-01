@@ -140,7 +140,7 @@ local function parse_command(path)
     if fields.kind ~= "follow" and fields.kind ~= "hunt" and fields.kind ~= "stay"
         and fields.kind ~= "status" and fields.kind ~= "stop"
         and fields.kind ~= "supply" and fields.kind ~= "revive" and fields.kind ~= "move"
-        and fields.kind ~= "combat" and fields.kind ~= "kpq" and fields.kind ~= "gacha" then
+        and fields.kind ~= "combat" and fields.kind ~= "kpq" and fields.kind ~= "lpq" and fields.kind ~= "gacha" then
         return fields, "unknown_kind"
     end
     if fields.kind == "gacha" then
@@ -164,7 +164,7 @@ local function parse_command(path)
             return fields, "stop_identity_missing"
         end
     end
-    if fields.kind == "kpq" and fields.target then return fields, "unknown_field" end
+    if (fields.kind == "kpq" or fields.kind == "lpq") and fields.target then return fields, "unknown_field" end
     local battle = fields.kind == "hunt" or fields.kind == "combat"
     if fields.mob_ids and not battle then return fields, "unknown_field" end
     if (fields.map_id or fields.scene_generation) and not battle
@@ -265,7 +265,7 @@ local function parse_command(path)
     elseif fields.move_kind or fields.avoid_damage or fields.mode or fields.object_ids
         or fields.skill_id or fields.proximity_range or fields.hp_floor or fields.region_left then
         return fields, "unknown_field"
-    elseif (fields.kind == "follow" or fields.kind == "status" or fields.kind == "kpq")
+    elseif (fields.kind == "follow" or fields.kind == "status" or fields.kind == "kpq" or fields.kind == "lpq")
         and (fields.source == "web" or fields.session_id or fields.character_id)
         and (not fields.session_id or fields.session_id == "" or not fields.character_id) then
         return fields, "command_identity_missing"

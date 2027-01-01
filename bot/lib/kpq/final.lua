@@ -1,5 +1,5 @@
 -- 第五关：三层战场之间只有同图门，回程还需爬绳、跨台。
-local attack = require("lib.kpq.attack")
+local attack = require("lib.party_quest.attack")
 local focus = require("lib.combat.focus")
 local walk = require("lib.movement.walk")
 local M = {}

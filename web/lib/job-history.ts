@@ -87,7 +87,7 @@ export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
   const { id, role, source, action, status, exitCode, createdAt, startedAt, finishedAt, targetJobId,
     requestId, huntRequestId, runId, supplyStatus, gacha, blockedStep, noActiveManager, moveAccepted } = job;
   let { gachaStop } = job;
-  const category = action === "bot" && job.label.match(/机器人 (follow|status|kpq)$/)?.[1];
+  const category = action === "bot" && job.label.match(/机器人 (follow|status|kpq|lpq)$/)?.[1];
   const label = category ? `机器人 ${category}` : labels[action];
   const errorCode = job.errorCode && (Object.hasOwn(errors, job.errorCode) ||
     /^(?:(move|idle|combat|hunt|revive|supply|bot)_not_confirmed|action_unknown|party_unknown|open_timeout|superseded|cancelled)$/.test(job.errorCode))

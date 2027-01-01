@@ -1,4 +1,4 @@
--- 只接管第八关，不报名、不战斗。各端以原队身份和本端收到的场景事件为准。
+-- 关内分房保留成员和收票进度，跨关重建。单关委派不能升级为整局。
 local board = require("lib.lpq.board")
 local protocol = require("lib.lpq.protocol")
 local dialog = require("lib.party_quest.dialog")
@@ -44,36 +44,118 @@ local function messages(ctx, q, controller)
         if event.source == controller and event.topic == "lpq.party" and event.value.scene == q.scene then
             local signal = event.value
             local id = q.names[signal.sender]
-            if id then
-                if id == q.leader and not q.bot_leader then
+            if id and (not signal.level or signal.level == q.level) and (not signal.map or signal.map == q.map) then
+                if id == q.leader and not q.bot_leader and q.level == 8 then
                     -- 队长带队通报可能晚于队员第一拍。撤下真人临时分工，保留已排除的答案。
                     q.bot_leader = true
                     q.stage.group, q.stage.anchor = nil, nil
                 end
-                if signal.kind == "wrong" then q.messages[#q.messages + 1] = { id = id, signal = signal } end
+                q.messages[#q.messages + 1] = { id = id, signal = signal }
             end
         end
     end
 end
 
+local function room(main, map)
+    return main == 922010200 and map == 922010201
+        or main == 922010400 and map > main and map <= main + 5
+        or main == 922010500 and map > main and map <= main + 6
+end
+
+local function enter(ctx, s, b)
+    local c, w = ctx.game.character, ctx.game.world
+    local old, map = s.q, w.map_id
+    if not old then
+        if map ~= b.map or w.scene_generation ~= b.scene then return nil, "unexpected_map" end
+        if b.catalog then s.catalog = require("lib.agent.condition_catalog").read(b.catalog) end
+    elseif old.map == map and old.scene == w.scene_generation then
+        return old
+    elseif not b.full then
+        if old.clear and map == 922010900 then return nil, "lpq_passed" end
+        return nil, "unexpected_map"
+    elseif old.map == old.main and room(old.main, map) or room(old.main, old.map) and map == old.main then
+        if old.dialog or old.rally then return nil, "unexpected_map" end
+        old.map, old.scene, old.phase = map, w.scene_generation, "room"
+        old.opened, old.clear, old.gate_empty = nil, false, nil
+        return old
+    elseif map == 922010000 and old.level and old.level > 0 then
+        -- 整局提前退场，只从安全退场图回大厅，不声称获得奖励。
+    elseif old.map == protocol.lobby and map == protocol.first and b.signup and old.dialog and not old.rejected then
+        -- 旧式警示牌报名成功直接换图，没有成功页。
+    elseif
+        old.map ~= old.main
+        or map ~= old.map + 100
+        or not (
+            old.clear
+            or old.level == 6 and old.stage.row == 16 and old.stage.enter
+            or old.level == 9 and (not old.is_leader or old.submitting and old.drawn)
+            or old.level == 10
+        )
+    then
+        return nil, "unexpected_map"
+    end
+    local level = map ~= protocol.lobby and (map - 922010000) // 100 or nil
+    local q = {
+        scene = w.scene_generation,
+        map = map,
+        main = map,
+        level = level,
+        start = ctx.tick.time,
+        leader = b.leader,
+        is_leader = c.id == b.leader,
+        bot_leader = b.bot_leader,
+        roles = s.roles,
+        workers = s.workers,
+        catalog = s.catalog,
+        phase = "entering",
+        stage = {},
+        messages = {},
+        transfer = {},
+        gate = {},
+        meet = {},
+    }
+    team.bind(q, s, c.party)
+    if b.full then
+        q.target = require("lib.lpq.tickets").targets[level]
+        if q.target then q.item = level == 9 and 4001023 or 4001022 end
+        if old then q.names = old.names end
+    end
+    s.q = q
+    ctx.game.log(("时空裂缝入图 %d 队长%d"):format(map, b.leader))
+    return q
+end
+
+local function advance(ctx, s, q)
+    if q.map == protocol.lobby then return require("lib.lpq.entrance").step(ctx, q.stage, q) end
+    if q.level == 0 or q.level >= 10 then return require("lib.lpq.prize").step(ctx, q) end
+    if q.level == 1 then
+        local ready, why = require("lib.lpq.formation").meet(ctx, s, q, protocol)
+        if why then return "failed", why end
+        if not ready then return end
+    end
+    if q.level == 6 then
+        q.wait_gate = team.wait_gate(ctx, q)
+        return require("lib.lpq.numbers").step(ctx, q.stage, q)
+    end
+    if q.level ~= 8 then return require("lib.lpq.stages").step(ctx, q) end
+    if q.clear then
+        q.wait_gate = team.wait_gate(ctx, q)
+        if q.wait_gate and ctx.tick.time - q.opened > 60 then return "failed", "gate_queue_timeout" end
+    elseif q.is_leader and q.all and not q.announced then
+        q.say(protocol.leading)
+        q.announced = true
+    end
+    return puzzle.step(ctx, q.stage, q, board, actions)
+end
+
 function M.step(ctx, s, b, hold)
     local c, w = ctx.game.character, ctx.game.world
     if not team.matches(c, b, board.required) then return "failed", "lpq_identity_changed" end
-    local q = s.q
-    if q and q.clear and w.map_id == 922010900 then return "done", "lpq_passed" end
-    if w.map_id ~= protocol.map or w.scene_generation ~= b.scene then return "failed", "unexpected_map" end
-    if not q then
-        q = {
-            map = w.map_id,
-            scene = b.scene,
-            leader = b.leader,
-            is_leader = c.id == b.leader,
-            stage = {},
-            messages = {},
-        }
-        team.bind(q, s, c.party)
-        s.q = q
+    if b.full and s.q and s.q.level and w.map_id == protocol.lobby then
+        return require("lib.lpq.prize").home(ctx, s.q)
     end
+    local q, why = enter(ctx, s, b)
+    if not q then return why == "lpq_passed" and "done" or "failed", why end
     team.observe(ctx, q)
     messages(ctx, q, s.controller)
     if q.outbox[1] and q.outbox[1].number == b.ack then table.remove(q.outbox, 1) end
@@ -87,21 +169,27 @@ function M.step(ctx, s, b, hold)
         local owner = ctx.tick.session_status(s.controller)
         if owner and owner.control_released then q.wait_window = nil end
     end
-    if hold or q.wait_window or not events then
+    if hold or q.wait_window or not events and q.level and q.level > 0 and q.level <= 10 then
         if not q.dialog then ctx.game.player.stop("owned") end
         q.phase = q.wait_window and "waiting_window" or hold and "self_care" or "waiting_party_events"
     else
-        q.wrong, q.clear = events.wrong, events.clear
-        if q.clear then
-            q.opened = q.opened or ctx.tick.time
-            q.wait_gate = team.wait_gate(ctx, q)
-            if q.wait_gate and ctx.tick.time - q.opened > 60 then return "failed", "gate_queue_timeout" end
-        elseif q.is_leader and q.all and not q.announced then
-            q.say(protocol.leading)
-            q.announced = true
+        if events then
+            q.wrong, q.clear, q.pickups = events.wrong, events.clear, events.pickups
+            if q.clear then q.opened = q.opened or ctx.tick.time end
         end
+        if q.item then
+            local inv = ctx.game.inventory
+            q.passes = nil
+            if inv.status == "ok" and inv.checksums_valid and #inv.unavailable == 0 then
+                q.passes = 0
+                for _, item in ipairs(inv.items) do
+                    if item.item_id == q.item then q.passes = q.passes + item.quantity end
+                end
+            end
+        end
+        q.fighting = false
         dialog.attach(ctx, q)
-        local status, reason = puzzle.step(ctx, q.stage, q, board, actions)
+        local status, reason = advance(ctx, s, q)
         q.messages = {}
         if status == "failed" then return status, reason end
     end
@@ -109,6 +197,11 @@ function M.step(ctx, s, b, hold)
     return true,
         {
             map_id = q.map,
+            scene = q.scene,
+            level = q.level,
+            passes = q.passes,
+            total = q.total,
+            fighting = q.fighting,
             phase = q.phase,
             unused_dialog = external and d.dialog_address or nil,
             all = q.all,
