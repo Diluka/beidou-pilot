@@ -98,40 +98,30 @@ local function add_order(p, order)
     p.orders[#p.orders + 1] = order
 end
 
-local function ordinary(p, name, id, stack, target, have, low, options)
+local function ordinary(p, name, id, stack, target, have, low, medicine)
     if have == false then return gap(p, name, "quantity_unavailable") end
-    options = options or {}
     have = have or 0
-    local usable = have + (options.substitute or 0)
-    local safe = options.current_safe or usable >= low
-    local role = { item_id = id, have = usable, target = target, low = low, safe = safe }
+    local safe = have >= low
+    local role = { item_id = id, have = have, target = target, low = low, safe = safe,
+        missing = math.max(0, target - have), backup = medicine and medicine.backup }
     p.roles[name] = role
     if not safe then p.low = true end
     if not safe and name ~= "food" then p.safe_to_resume = false end
-    if options.measured then
-        role.missing = math.max(0, target - usable)
-        if options.unavailable then
-            if role.missing > 0 then p.complete = false end
-            return
-        end
+    if medicine and medicine.unavailable then
+        if role.missing > 0 then p.complete = false end
+        return
     end
+    -- 缺口按用途合并，成交只认本次商品号的原始库存。
     local order = p.items[id]
     if not order then
-        local stock = options.measured and (p.counts[id] or 0) or have
-        order = { kind = "buy", item_id = id, stack_max = stack, have = stock, target = 0, needed = 0, role = name }
+        local stock = p.counts[id] or 0
+        order = { kind = "buy", item_id = id, stack_max = stack, have = stock, target = stock, needed = 0, role = name }
         p.items[id] = order
     end
-    if options.measured then
-        -- 实测盘点已分摊所有可用库存。只合并缺口，成交仍按所购商品原号核对。
-        order.target = math.max(order.target, order.have) + role.missing
-        order.needed = order.needed + math.max(0, low - usable)
-        order.hour = (order.hour or 0) + math.max(0, (target + 1) // 2 - usable)
-    else
-        -- 冷启动时先扣各栏替代药，合并目标后再扣同号库存。
-        target = math.max(0, target - (options.substitute or 0))
-        order.target = order.target + target
-        role.missing = math.min(target, math.max(0, order.target - have))
-        if not safe then order.needed = math.max(order.needed, low - usable) end
+    order.target = order.target + role.missing
+    order.needed = order.needed + math.max(0, low - have)
+    if name ~= "food" and p.demand then
+        order.hour = (order.hour or 0) + math.max(0, (target + 1) // 2 - have)
     end
     if order.target > order.have then
         if not order.count then add_order(p, order) end
@@ -175,18 +165,12 @@ local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
     local reward_id = M.reward_potions[name]
     local reward, quantity = catalog.by_id[reward_id], p.counts[reward_id] or 0
     local effect = reward and reward.recovery and not reward.mixed and strength(reward) or 0
-    -- 现有奖励药及同效药能补满日常触发时的缺口即可沿用。新买的药仍至少恢复半量。
+    -- 已有药按日常缺口或半量取小，不区分商店、掉落和奖励。新购仍至少恢复半量。
     local threshold = math.min(50, 100 - defaults["pot_" .. name])
     p.manual_roles[name] = effect > 0 and effect * 100 >= maximum * threshold
-    local reward_value = quantity > 0 and p.manual_roles[name] and effect or 0
-    local function substitute(item, value)
-        if item.item_id ~= reward_id and reward_value >= value then return quantity end
-        return 0
-    end
-
     local demand = p.demand and p.demand[name]
-    local stock = demand and {}
-    local options = {}
+    local stock, options, total, weak = {}, {}, 0, 0
+    local other = name == "hp" and "mp" or "hp"
     local current, available, current_value, available_value, current_rank, can_reach, elsewhere
     local fallback, fallback_value = nil, 0
     for _, item in ipairs(catalog.medicines) do
@@ -194,21 +178,20 @@ local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
         if has_pet and value > fallback_value and (p.counts[id] or 0) > 0 then
             fallback, fallback_value = id, value
         end
-        local standard = value * 2 >= maximum
-        if standard or (p.manual_roles[name] and value == effect and p.counts[id] ~= nil) then
+        if value * 100 >= maximum * threshold then
             if p.counts[id] == false then return gap(p, name, "quantity_unavailable") end
             local count = p.counts[id] or 0
-            if stock and count > 0 then stock[id] = count end
-            local usable = count + substitute(item, value)
-            local target = demand and math.max(item.stack_max, demand) or item.stack_max * 4
-            local reserved = p.items[id] and p.items[id].target or 0
-            local rank = usable >= target + reserved and 2 or (usable * 20 >= target and 1 or 0)
-            if count > 0 and prefer(item, value, rank, current, current_value, current_rank) then
-                current, current_value, current_rank = item, value, rank
+            if count > 0 then
+                stock[id], total = count, total + count
+                local target = demand and math.max(item.stack_max, demand) or item.stack_max * 4
+                local rank = count >= target and 2 or (count * 20 >= target and 1 or 0)
+                if prefer(item, value, rank, current, current_value, current_rank) then
+                    current, current_value, current_rank = item, value, rank
+                end
             end
-            if standard and catalog.sold[id] then
+            if value * 2 >= maximum and catalog.sold[id] then
                 options[id] = true
-                if demand and goods and not elsewhere and offered(catalog, id) then elsewhere = item end
+                if goods and not elsewhere and offered(catalog, id) then elsewhere = item end
                 if not goods or goods[id] then
                     local reachable = (goods or offered(catalog, id)) and 1 or 0
                     -- 动态补货优先续同号旧堆，避免放着空余容量却为另一种合格药扩格。
@@ -222,49 +205,35 @@ local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
                     end
                 end
             end
+        elseif value > 0 and p.counts[id] ~= nil and (item.recovery[other] or 0) == 0
+            and (item.recovery[other .. "R"] or 0) == 0 then
+            -- 还有足量药时自保不会优先用小药。单列备用量，消耗栏紧张时仍允许按原规则腾格。
+            weak = weak and p.counts[id] and weak + math.floor(value) * p.counts[id]
+            if p.free_slots > 3 then p.current_medicine[id] = true end
         end
     end
     -- 药栏只用当前有货的编号。小药也可让宠物先用，不因此冲抵角色必需的大药。
     p[name .. "_item"] = quantity > 0 and effect > 0 and reward_id or current and current.item_id or fallback
-    -- 药栏可能先用奖励药，本店拟购药也可能和实际支撑安全量的库存不同。
-    if current then p.current_medicine[current.item_id] = true end
-    if demand then
-        -- 书不是库存。选店和开窗后分别按可购药重算，已有的合格药不限编号。
-        p.medicines[name] = options
-        local item = available or elsewhere or current
-        if not item then
-            if next(options) or p.manual_roles[name] then p.low = true end
-            return gap(p, name, "medicine_unavailable")
-        end
-        local target = math.max(item.stack_max, demand)
-        return {
-            item = item, stock = stock, have = 0, target = target, hour = (target + 1) // 2,
-            unavailable = not available, low = math.max((item.stack_max + 4) // 5, (target + 19) // 20),
-        }
-    end
-    local safe = current_rank and current_rank > 0
-    local prefer_manuals = manuals_enabled and p.manual_roles[name] and ((p.counts[2430033] or 0) > 0 or quantity > 0)
-    if safe and (prefer_manuals or current_value * 2 < maximum and not available) then
-        local low = (current.stack_max + 4) // 5
-        p.roles[name] = {item_id = current.item_id, have = p.counts[current.item_id] + substitute(current, current_value),
-            target = low, low = low, safe = true, missing = 0}
-        return
-    end
     p.medicines[name] = options
-    local selected, value = current, current_value
-    local sold = current and current_value * 2 >= maximum
-        and (goods and goods[current.item_id] or not goods and offered(catalog, current.item_id))
-    if available and (not current or (not sold and current_rank < 2)) then
-        selected, value = available, available_value
+    -- 没有实测用量时沿用在售主力药的堆叠规格；非卖品和不足半量的药只参与抵扣。
+    if not demand and current and options[current.item_id]
+        and (goods and goods[current.item_id] or not goods and offered(catalog, current.item_id)) then
+        available = current
     end
-    if not selected or value * 2 < maximum then
-        if prefer_manuals or goods and next(options) then p.low = true end
+    local item = available or elsewhere or current
+    if not item then
+        if next(options) or p.manual_roles[name] then p.low = true end
         return gap(p, name, "medicine_unavailable")
     end
-    local id, target = selected.item_id, selected.stack_max * 4
-    -- 购药候选与仍在用的药可能不同。任何一组实有可替代库存达到安全量即可返程。
-    ordinary(p, name, id, selected.stack_max, target, p.counts[id], (target + 19) // 20,
-        { current_safe = safe, substitute = substitute(selected, value) })
+    local stack = item.stack_max
+    local target = demand and math.max(stack, demand) or stack * 4
+    local low = math.max((stack + 4) // 5, (target + 19) // 20)
+    -- 缺药时仍可按四组开书；进店补差或已有安全量时，至少备一组，不把预警线当目标。
+    if not demand and manuals_enabled and p.manual_roles[name] and ((p.counts[2430033] or 0) > 0 or quantity > 0)
+        and (goods or total >= low) then target = stack end
+    local dose = (maximum * (100 - defaults["pot_" .. name]) + 99) // 100
+    return {item = item, stock = stock, have = 0, target = target, hour = (target + 1) // 2, low = low,
+        unavailable = not available, backup = weak and weak // dose or nil, current = current and current.item_id}
 end
 
 -- 实际盘点和试算开书后的余量共用同一种双效药分法，不锁死上次分给红蓝的数量。
@@ -300,17 +269,15 @@ local function allocate_medicine(p, hp, mp)
     local roles = { hp = hp, mp = mp }
     local shared = 0
     for name, role in pairs(roles) do
-        local cold = p.roles[name == "hp" and "mp" or "hp"]
+        local other = roles[name == "hp" and "mp" or "hp"]
+        -- 冷启动时主力单效药已独立够用，其他整槽恢复药仍可按原规则清理。
+        local enough = not p.demand and role.current and role.stock[role.current] >= role.target
+            and not (other and other.stock[role.current])
         for id, count in pairs(role.stock) do
-            p.current_medicine[id] = true
+            if not enough or id == role.current then p.current_medicine[id] = true end
             if hp and mp and hp.stock[id] and mp.stock[id] then
                 if role == hp then shared = shared + count end
             else
-                -- 另一栏可能沿用冷启动，授权换书且已安全时只有角色目标，没有采购单。
-                if cold and cold.item_id == id then
-                    count = math.min(count, math.max(0, cold.have - cold.target))
-                    cold.have = cold.have - count
-                end
                 role.have = role.have + count
             end
         end
@@ -335,8 +302,7 @@ local function allocate_medicine(p, hp, mp)
                 -- 本店无适用药，为下一家店留出一小时的空位。
                 p.other_slots = (p.other_slots or 0) + math.ceil((role.hour - role.have) / role.item.stack_max)
             end
-            ordinary(p, name, role.item.item_id, role.item.stack_max, role.target, role.have, role.low,
-                { measured = true, unavailable = role.unavailable })
+            ordinary(p, name, role.item.item_id, role.item.stack_max, role.target, role.have, role.low, role)
         end
     end
 end
@@ -367,7 +333,7 @@ local function arrows(p, catalog, family, level)
     -- 没有当前武器样本时，弓、弩各备四组；魔法手套备两组混合箭矢。
     local demand = p.demand and p.demand.family == family and p.demand.ammo
     local target = demand and math.max(chosen.stack_max, demand) or (family == 0 and 2 or 4) * chosen.stack_max
-    ordinary(p, "ammo", chosen.item_id, chosen.stack_max, target, have, (target + 19) // 20, { measured = not not demand })
+    ordinary(p, "ammo", chosen.item_id, chosen.stack_max, target, have, (target + 19) // 20)
 end
 
 -- 开发服 ItemInformationProvider.getExtraSlotMaxFromPlayer：基础容量外还要计入精通。

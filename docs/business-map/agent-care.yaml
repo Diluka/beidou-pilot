@@ -82,7 +82,7 @@ nodes:
       - {kind: file, value: bot/lib/supply/discard.lua, description: 在安全地点逐槽丢弃明确无用的禁售药，核对槽位和总量。}
       - {kind: file, value: cli/beidou_pilot/commerce_catalog.py, description: 核对历史未决交易、受保护装备及购装预算和范围。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: M.plan, description: 按现用药品、武器、持宠情况和通用卷库存合并缺口。}
-      - {kind: symbol, file: bot/lib/supply/plan.lua, value: medicine, description: 分别抵扣足以替代拟购红药、蓝药的奖励药库存。}
+      - {kind: symbol, file: bot/lib/supply/plan.lua, value: medicine, description: 合并日常可用药，单列备用小药，单独筛选可新购的药。}
       - {kind: symbol, file: bot/lib/supply/plan.lua, value: rechargeable, description: 飞镖与枪弹共用持有组、可用容量和缺组判断。}
       - {kind: symbol, file: cli/beidou_pilot/supply_catalog.py, value: prepare, description: 合并客户端物品和 Bot 共享的匹配版本商店目录，缺可靠目录时仍保留背包护理。}
       - {kind: symbol, file: bot/lib/agent/supply_catalog.lua, value: parse, description: 区分完整选店资料和仅限背包物品的资料。}
@@ -302,8 +302,10 @@ flows:
       - id: list
         kind: action
         name: 重算药品和食品缺口
-        summary: 先抵扣实有适用药，按授权开有限的指导书，到账后再算商店缺口。未积累样本时按原来红蓝各四组及奖励药规则处理。
-        notes: 动态目标红蓝各至少一组。新购药须达到等级且单次恢复至少达到对应上限的一半。现有奖励药和同效药也可按日常触发缺口判断。双恢复药的原库存只扣一次。指导书不能当成已经到账的药；商店不限总供应量，按实际缺口分批买。有宠食品补至 200，回城卷不补。
+        summary: 合并实有药量，先保应急再算续航。按授权开书，到账后才扣减采购量。
+        notes: |
+          达到等级的纯恢复药不分来源，单次恢复达到日常缺口或上限一半就算一份（默认红 40%、蓝 50%）。不同编号合计，双效药只分一次。较弱的单效药按总恢复量折算备用份数，不抵应急预警和采购目标。消耗栏剩余超过三格时保留备用小药，紧张时按原安全条件清理。
+          新购药仍须达到等级、单次恢复至少一半。狩猎不足一分钟按四组备药，有授权且有适用指导书或兑换药时，进店至少按一组补差，不在预警线停购。指导书不算现货；按实际缺口分批买。有宠食品补至 200，回城卷不补。
       - id: discard
         kind: decision
         name: 能确认无用禁售药已处理吗？

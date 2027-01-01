@@ -86,7 +86,7 @@ export async function observeTools(bot: string, tools: FactTool[], recipient?: S
 }
 
 // Only game fields cross either tool boundary. Level and class are already in the public profile.
-const location = z.object({
+export const location = z.object({
   map_id: z.int32().nonnegative(), map_name: z.string().nullish(), channel: z.int().min(1).max(20).nullish(),
 });
 const stat = z.number().nullish();
@@ -112,7 +112,7 @@ const quests = z.object({ accepted: z.array(quest), available: z.array(quest), i
 const players = z.object({ complete: z.boolean(), items: z.array(person) });
 const monster = z.object({ id: z.int32().positive().nullable(), name: z.string().nullable() });
 const monsters = z.object({ complete: z.boolean(), items: z.array(monster.extend({ count: z.int().positive() })) });
-const activity = z.object({
+export const activity = z.object({
   kind: z.enum(["idle", "move", "follow", "hunt", "combat", "maintenance", "kpq", "lpq", "dead", "busy"]),
   phase: z.enum(["idle", "starting", "active", "travel", "fight", "wait", "paused", "blocked"]),
   target: monster.optional(),

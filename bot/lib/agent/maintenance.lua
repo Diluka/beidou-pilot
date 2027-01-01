@@ -426,6 +426,7 @@ local function observe(self, context, now, view, hunt_id)
         self.report[name .. "_have"] = role and role.have
         self.report[name .. "_target"] = role and role.target
         self.report[name .. "_low"] = role and role.low
+        self.report[name .. "_backup"] = role and role.backup
         local used = demand and demand[name]
         if role and role.have and used and used > 0 and (name ~= "ammo" or demand.family == supplies.ammo_family(p.weapon_id)) then
             local duration = role.have * 120 // used

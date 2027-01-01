@@ -117,14 +117,15 @@ nodes:
     kind: scenario
     name: 指挥当前角色或查看任务列表
     summary: 操作者对当前运行角色发出明确指令；控制台区分受理与实际结果，切换工作台或实例时清除旧输入和任务列表。
-    aliases: [快捷指令, 当前目标, 游戏补给, 手动复活, 任务列表, 前往目的地, 抽奖, 高级快乐百宝券]
+    aliases: [快捷指令, Bot 当前活动, 当前目标, 游戏补给, 手动复活, 任务列表, 前往目的地, 抽奖, 高级快乐百宝券]
     anchors:
       - {kind: file, value: web/app/gacha-form.tsx, description: 选择一个百宝箱地点和本批次数。}
       - {kind: file, value: cli/beidou_pilot/gacha_request.py, description: 按运行和角色投递一批，只读等待批次结果。}
       - {kind: file, value: bot/lib/agent/gacha.lua, description: 逐张检查空间与券数，记录未决及已确认次数。}
       - {kind: file, value: cli/beidou_pilot/inventory_ui.py, description: 独立开包、激活、选栏、显示目标格、双击和关包。}
       - {kind: file, value: cli/beidou_pilot/quick_gacha.py, description: 按需打开高级券菜单、选择地点并核实扣券与物品变化。}
-      - {kind: file, value: web/app/goal-panel.tsx, description: 独立展示主控回报的目标、阶段、策略与等待原因。}
+      - {kind: symbol, file: web/lib/workbenches.ts, value: dashboardStatus, description: 按本次运行、角色和场景核对活动与位置读数。}
+      - {kind: file, value: web/app/goal-panel.tsx, description: 展示当前活动、地点和匹配的进度，将上次狩猎单独列出。}
       - {kind: symbol, file: web/lib/quick-actions.ts, value: currentGoal, description: 区分实际进度、待确认请求与上次狩猎结束记录。}
       - kind: file
         value: web/app/destination-form.tsx
@@ -229,6 +230,7 @@ relations:
   - {from: web-console.login, type: writes, to: web-console.session, summary: 登录创建会话，退出或令牌轮换删除会话。}
   - {from: web-console.login, type: constrained_by, to: web-console.access-boundary, summary: 浏览器只凭随机 cookie 进入管理界面。}
   - {from: web-console.quick-actions, type: part_of, to: web-console, summary: 当前角色的快捷操作沿用工作台认证和作业回执。}
+  - {from: web-console.quick-actions, type: invokes, to: web-console.facts, summary: 活动卡片只取当前角色、同一场景的活动和位置。}
   - {from: web-console.party, type: part_of, to: web-console.quick-actions, summary: 组队按角色提交，不要求启动机器人。}
   - {from: web-console.party, type: reads, to: game-observation.facts, summary: 以实际队长和队伍名册为准，同图玩家只用于选择邀请对象。}
   - {from: web-console.party, type: constrained_by, to: web-console.access-boundary, summary: 查询和作业均需认证，变更请求校验同源。}
@@ -419,7 +421,7 @@ flows:
       - {id: choose-action, kind: decision, name: 操作者选择什么操作, summary: 打开任务列表只读；停止当前任务不退出客户端，也不自动拉起主控。, notes: 实例运行不等于主控就绪。状态过期仍可请求停止，按本次回执显示已待命、主控未运行或未确认，不能靠旧狩猎状态判断。}
       - {id: party, kind: action, name: 打开队伍并选择玩家, summary: 依游戏中的实际身份邀请、退出或解散。, concept: web-console.party}
       - {id: choose-target, kind: action, name: 选择目的地, summary: 输入地图或同图 NPC 名称，或从当前地图选择参照物。, notes: 按地图名、地区或编号筛选，重名按地区和编号区分。修改输入会清除旧选择，静态目录不可用时仍可输入编号。常驻主控支持跨图，可能消耗游戏金币；候选不代表可达。选择当前地图的 NPC、玩家、平台或传送门时可开启沿途减伤。}
-      - {id: hunt, kind: action, name: 在战斗或狩猎页开始全图狩猎, summary: 战斗页默认全图狩猎，两个入口共用进度和停止。, concept: hunt.loop, notes: 全图模式不设区域宽高，也不要求附近有怪。仅选中模式不会启动，开始后按当前地图持续选场。可多选主攻怪物类型，不是画面里的几个实例。只知道调度仍在处理本轮时提示进度更新较慢，不展示旧目标或坐标。观测中断不能把已开打的任务当成首次启动；观测恢复后显示对应任务的实际阶段或结束原因。}
+      - {id: hunt, kind: action, name: 在战斗或狩猎页开始全图狩猎, summary: 战斗页默认全图狩猎，两个入口共用进度和停止。, concept: hunt.loop, notes: 全图模式不设区域宽高，也不要求附近有怪。仅选中模式不会启动，开始后按当前地图持续选场。可多选主攻怪物类型，不是画面里的几个实例。新请求受理后仍只有提交前的旧进度时，提示等待回报；补给续猎或其他入口接手时直接显示实际进度，不因请求号变化告警。只知道调度仍在处理本轮时提示进度更新较慢，不展示旧目标或坐标。观测中断不能把已开打的任务当成首次启动；观测恢复后显示对应任务的实际阶段或结束原因。}
       - {id: combat, kind: action, name: 选择区域战斗或指定怪物, summary: 区域可多选主攻类型，指定怪物只选具体实例。, concept: companion-bot.quick-combat}
       - {id: list-quests, kind: action, name: 只读查询当前角色的任务, summary: 区分已接、符合静态条件和观察不完整。, concept: game-observation.quest-list}
       - {id: list-result, kind: outcome, name: 查看列表或查询提示, summary: 按名称或编号筛选，列表为空或查询失败时可刷新。}
@@ -433,7 +435,7 @@ flows:
       - {id: ticket, kind: decision, name: 本角色还能继续用券吗？, summary: 核实本批剩余次数、现金栏高级券及四栏空位。新目标可以终止后续用券。}
       - {id: prepare-draw, kind: decision, name: 选定地点可以点击吗？, summary: 已打开的背包、现金页或百宝券菜单直接沿用。, notes: 每步先看状态，缺哪步才操作哪步。准备步骤未生效才有限重试，不要求其他地点按钮也可用。}
       - {id: draw, kind: decision, name: 点选后已确认实扣一张券吗？, summary: 只点一次目标地点，等待原角色的券数减少一张。, notes: 物品增量只用于识别奖品。已扣券但无法识别时仍记一次，标明奖品待核对。扣券结果不明则停止，不补点。}
-      - {id: result, kind: action, name: 分开查看当前目标与作业结果, summary: 已排队、已受理与执行完成分别展示，等回执时仍可发令。, notes: 抽奖停下时展示原因和处理建议，只报告已确认的次数和最后核实的券数。狩猎、战斗、沿途防御和跟随按主控实际回报展示；已结束的狩猎不覆盖新动作。移动以实际到达为准，未确认不显示成功，也不自动重放。}
+      - {id: result, kind: action, name: 分开查看当前活动与作业结果, summary: 只在主控明确回报时显示待命，受理不代表已经执行。, notes: 卡片按当前角色和场景显示活动、位置与查询时间；无活动读数时仍可查看有效的专项进度，两者都缺失时显示未知。狩猎、战斗、沿途防御和跟随的进度不能覆盖其他活动，已结束的狩猎单列为上次目标。已排队、已受理与执行完成分别展示，等回执时仍可发令。抽奖停下时展示原因和处理建议，只报告已确认的次数和最后核实的券数。移动以实际到达为准，未确认不显示成功，也不自动重放。}
     transitions:
       - {from: select-role, to: choose-action}
       - {from: choose-action, to: party, when: 要组队或离队}
