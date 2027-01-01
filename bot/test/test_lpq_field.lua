@@ -15,6 +15,11 @@ local drops = {
 assert(loot.nearest(pos, drops, 4001022) == drops[5])
 assert(loot.nearest(pos, drops, 4001022, function(drop) return drop.y < -200 end) == drops[3])
 assert(not loot.nearest(pos, drops, 4001022, function(drop) return drop.x == 1 end))
+-- 走向绳轴时不因邻票更近拆掉在途动作；票已消失或改由他人负责时才重新选。
+local rope = { x = -26, y = 130 }
+assert(loot.nearest(rope, drops, 4001022, nil, 5) == drops[4])
+assert(loot.nearest(rope, drops, 4001022, nil, 8) == drops[5])
+assert(loot.nearest(rope, drops, 4001022, function(d) return d.x < 0 end, 5) == drops[5])
 -- 九关召唤物恰好是前几关的通行证；凭证落地后才可选。
 assert(not loot.nearest(pos, drops, 4001023))
 local proof = { object_id = 6, item_id = 4001023, x = 100, y = -100 }

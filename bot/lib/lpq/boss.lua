@@ -3,7 +3,7 @@ local encounter = require("lib.combat.encounter")
 local skills = require("lib.combat.skills")
 local field = require("lib.lpq.field")
 local travel = require("lib.lpq.travel")
-local M = {}
+local M = { collector = require("lib.loot").collector }
 
 local stages = {
     [7] = {
@@ -66,21 +66,6 @@ function M.observe(level, monsters, x, seen)
     return rat, position, enemy, count, alive, ids
 end
 
--- 只派最近的托管成员收票，其他人继续应战；同距按原队顺序。
-function M.collector(workers, players, drop)
-    local best, distance
-    for _, id in ipairs(workers) do
-        local peer = players[id]
-        if peer then
-            local d = math.abs(peer.x - drop.x) + math.abs(peer.y - drop.y)
-            if not best or d < distance then
-                best, distance = id, d
-            end
-        end
-    end
-    return best
-end
-
 -- 下跳、抓绳需要持续输入；只在停手或换控制者时撤销行程。
 local function stop(s, p)
     p.move(nil)
@@ -130,7 +115,7 @@ function M.step(ctx, s, q)
     end
 
     local shoot = rat and c.id == q.roles.ranged
-    local drop = field.loot(ctx, q, function(item) return M.collector(q.workers, q.players, item) == c.id end)
+    local drop = field.loot(ctx, q, s.field, function(item) return M.collector(q.workers, q.players, item) == c.id end)
     if shoot or (not drop and (not enemy or s.support)) then
         if s.field then stop(s, p) end
         s.travel = s.travel or {}

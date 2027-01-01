@@ -5,9 +5,11 @@ local travel = require("lib.lpq.travel")
 local loot = require("lib.loot")
 local M = {}
 
-function M.loot(ctx, q, accept)
+function M.loot(ctx, q, s, accept)
     local g = ctx.game
-    if g.scene.drops_complete then return loot.nearest(g.character, g.scene.drops, q.item, accept) end
+    if not g.scene.drops_complete then return end
+    local preferred = s and s.action == "take" and s.scene == q.scene and s.object
+    return loot.nearest(g.character, g.scene.drops, q.item, accept, preferred)
 end
 
 -- 切目标或动作时撤旧意图。同一行程跨台期间，方向和跳跃须由 travel 保持到离地。
@@ -17,6 +19,9 @@ local function begin(ctx, s, q, action, target)
     if s.scene ~= q.scene or s.action ~= action or s.object ~= target.object_id then
         s.scene, s.action, s.object = q.scene, action, target.object_id
         s.travel, s.pick = {}, nil
+        if action == "take" then
+            ctx.game.log(("取物 %s id=%s (%g,%g)"):format(target.item_id, target.object_id, target.x, target.y))
+        end
     end
     local busy = travel.busy(s.travel)
     if q.hold or not busy then

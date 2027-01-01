@@ -10,14 +10,31 @@ function M.pulse(player, state, drop, now, interval)
     return true
 end
 
-function M.nearest(c, drops, item, accept)
+-- 行程中仍优先同一件落地物。两张票离得很近时，走向绳轴可能反复交换距离排名。
+function M.nearest(c, drops, item, accept, preferred)
     if not item then return end
     local best, distance
     for _, drop in ipairs(drops) do
         if drop.item_id == item and drop.landed and drop.x and drop.y and (not accept or accept(drop)) then
+            if preferred and drop.object_id == preferred then return drop end
             local d = (drop.x - c.x) ^ 2 + (drop.y - c.y) ^ 2
             if not best or d < distance or d == distance and drop.object_id < best.object_id then
                 best, distance = drop, d
+            end
+        end
+    end
+    return best
+end
+
+-- 多层地图按额外的换层成本比较，同距按名册先后。
+function M.collector(workers, players, drop, vertical)
+    local best, cost
+    for _, id in ipairs(workers) do
+        local peer = players[id]
+        if peer then
+            local d = math.abs(peer.x - drop.x) + (vertical or 1) * math.abs(peer.y - drop.y)
+            if not cost or d < cost then
+                best, cost = id, d
             end
         end
     end

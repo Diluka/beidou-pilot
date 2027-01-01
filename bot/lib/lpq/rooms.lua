@@ -70,7 +70,7 @@ local function enter(ctx, s, room, door)
 end
 
 local function dark_room(ctx, route, q, room)
-    local drop = field.loot(ctx, q)
+    local drop = field.loot(ctx, q, route.field)
     if drop then return field.take(ctx, route.field, q, drop) end
     local template = room <= 403 and 9300008 or 9300014
     for _, mob in ipairs(ctx.game.scene.monsters or {}) do
@@ -116,7 +116,7 @@ local function box_room(ctx, route, q, room, index)
         end
         route.arrived = true
     end
-    local drop = field.loot(ctx, q)
+    local drop = field.loot(ctx, q, route.field)
     if drop then return field.take(ctx, route.field, q, drop) end
     local box = M.crate(room, index, ctx.game.scene.party_events.reactors)
     if box then return field.box(ctx, route.field, q, box) end

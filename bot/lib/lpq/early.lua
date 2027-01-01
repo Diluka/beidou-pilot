@@ -4,6 +4,7 @@ local travel = require("lib.lpq.travel")
 local attack = require("lib.combat.opportunity")
 local encounter = require("lib.combat.encounter")
 local terrain = require("lib.terrain")
+local loot = require("lib.loot")
 local M = {}
 
 local first, main, room, third = 922010100, 922010200, 922010201, 922010300
@@ -99,19 +100,7 @@ end
 local function distance(c, obj) return math.abs(c.x - obj.x) + 2 * math.abs(c.y - obj.y) end
 
 -- 没有手头任务时按现场距离补漏，等距依名册顺序；自己的楼层有迟到的掉落时不受邻近范围限制。
-function M.helper(workers, players, obj)
-    local best, cost
-    for _, id in ipairs(workers) do
-        local peer = players[id]
-        if peer then
-            local d = distance(peer, obj)
-            if not cost or d < cost then
-                best, cost = id, d
-            end
-        end
-    end
-    return best
-end
+function M.helper(workers, players, obj) return loot.collector(workers, players, obj, 2) end
 
 function M.step(ctx, s, q)
     local c, scene, p = ctx.game.character, ctx.game.scene, ctx.game.player
@@ -182,9 +171,12 @@ function M.step(ctx, s, q)
         local i = M.band(map, obj.y)
         if band then return i == band end
         if s.own[i] then return true end
-        return map ~= room and math.abs(c.y - obj.y) <= 500 and M.helper(q.workers, q.players, obj) == c.id
+        -- 怪物和箱子只协助邻层。票会消失，原负责人若已跌到塔底，允许最近的空闲队员接手。
+        return map ~= room
+            and (obj.item_id == q.item or math.abs(c.y - obj.y) <= 500)
+            and M.helper(q.workers, q.players, obj) == c.id
     end
-    local drop = field.loot(ctx, q, assigned)
+    local drop = field.loot(ctx, q, s.field, assigned)
     if drop then
         s.empty, s.target, q.phase = nil, drop.object_id, "take_pass"
         return action(field.take(ctx, s.field, q, drop))
@@ -211,7 +203,9 @@ function M.step(ctx, s, q)
                 and (map == first and (id == 9300005 or id == 9300006) or map == third and id == 9300007)
             then
                 consider(mob, true)
-                if math.abs(c.y - mob.y) <= 150 then nearby[#nearby + 1] = { mob = mob, distance = distance(c, mob) } end
+                if math.abs(c.y - mob.y) <= 150 then
+                    nearby[#nearby + 1] = { mob = mob, distance = distance(c, mob) }
+                end
             end
         end
     end
@@ -273,6 +267,7 @@ function M.step(ctx, s, q)
     elseif map == room then
         s.leaving = true
     else
+        if q.bot_leader and q.total < q.target then q.phase = "wait_missing_pass" end
         return "ready"
     end
 end
