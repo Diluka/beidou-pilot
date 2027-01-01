@@ -74,7 +74,6 @@ export default function GoalPanel({ goal, stale, ready }: {
       hunt && phase === "travel" && `目标区域${mobIds ? "主攻" : ""} ${hunt.count} 只`,
       travelling && hunt?.x !== undefined && `目的地 (${hunt.x}, ${hunt.y})`,
       travelling && hunt?.avoidDamage !== undefined && (hunt.avoidDamage ? "沿途防御" : "只赶路"),
-      hunt?.hpFloor !== undefined && `HP 下限 ${Number((hunt.hpFloor * 100).toFixed(2))}%`,
       hunt && `指令版本 ${hunt.version}`,
     ].filter(Boolean);
     const actions = [

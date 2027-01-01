@@ -36,16 +36,19 @@ assert(skills.choose(mage).skill_id == 2001004)
 mage.skills = {}
 assert(select(2, skills.choose(mage)) == "no_attack_skill")
 
-local warrior = {job = 100, hp = 38, max_hp = 100, mp = 10, skills_complete = true,
+local warrior = {job = 100, hp = 8, max_hp = 100, mp = 10, skills_complete = true,
     attack_profile = {family = "mace", weapon_id = 1322005, action_set = 1}, skills = {
         [1001004] = {level = 1, resource = {mpCon = 4, damage = 108}},
         [1001005] = {level = 1, resource = {mpCon = 6, hpCon = 8, damage = 72, mobCount = 6}},
     }}
 local weapon = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1322005}}}
-assert(select(2, skills.loadout(warrior, weapon, {area_skill_id = 1001005, hp_floor = 0.3})) == "hp_floor")
-warrior.hp = 39
-local pair = assert(skills.loadout(warrior, weapon, {skill_id = 1001004, area_skill_id = 1001005, hp_floor = 0.3}))
+assert(select(2, skills.loadout(warrior, weapon, {area_skill_id = 1001005})) == "hp_insufficient")
+local single = assert(skills.loadout(warrior, weapon, {}))
+assert(single.single and not single.area)
+warrior.hp = 9
+assert(not skills.choose(warrior, weapon, 1001005))
+local pair = assert(skills.loadout(warrior, weapon, {skill_id = 1001004, area_skill_id = 1001005}))
 assert(pair.single and pair.area and pair.area.mob_count == 6)
 warrior.mp = 6
-assert(skills.loadout(warrior, weapon, {skill_id = 1001004, area_skill_id = 1001005, hp_floor = 0.2}).area)
+assert(skills.loadout(warrior, weapon, {}).area)
 print("quick combat skill selection and resource checks passed")

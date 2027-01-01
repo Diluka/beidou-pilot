@@ -68,7 +68,7 @@
 
 ## 自动分工的低频证据
 
-普通 HuntSample 仍使用 `schema=1`。可选 `hp_margin` 是本端 HP 高于本轮停手线的非负整数余量，不能大于当前 HP。`heat` 是有地形版本时的可选投影，不携带逐帧坐标、怪物号或原始攻击广播。未收到摘要不能视为空地图。偏好 `auto` 由 Web 维护，客户端仍只报告实际执行的 `free`、`fixed` 或 `experience`。
+普通 HuntSample 仍使用 `schema=1`。可选 `hp_margin` 是本端发布的可用生命余量，用于估算分区风险。当前客户端填入剩余 HP，历史样本沿用发布值，须为不大于当时 HP 的非负整数。`heat` 是有地形版本时的可选投影，不携带逐帧坐标、怪物号或原始攻击广播。未收到摘要不能视为空地图。偏好 `auto` 由 Web 维护，客户端仍只报告实际执行的 `free`、`fixed` 或 `experience`。
 
 `from_ms`、`to_ms` 和各末次观察均相对**本角色这一轮**的 `elapsed_ms`，最长 300000 ms。`other_players` 区分 `none/seen/incomplete`，`party_relation` 为 `teammate/non_teammate/mixed/unknown`，`exp_sharing` 目前只认 `unknown`。`cells` 最多 32 行，每行顺序见 [HuntHeatCell](../hunt-analysis.ts)：
 

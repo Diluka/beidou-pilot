@@ -104,10 +104,7 @@ def _dispatch(backend: Backend, request: JsonObject, progress: Callable[[JsonObj
         raise ClientError("invalid_mob_ids", "指定主攻怪物时必须提供地图编号。")
     if action == "combat" and "mapId" in request and "mobIds" not in request:
         raise ClientError("invalid_mob_ids", "区域战斗指定地图编号时必须同时指定主攻怪物。")
-    hp_floor = request.get("hpFloor")
-    if "hpFloor" in request and type(hp_floor) not in (int, float):
-        raise ClientError("usage", "HP 下限须为数字。")
-    common = ("mobIds", "mapId", "hpFloor", "skillId")
+    common = ("mobIds", "mapId", "skillId")
     if action == "hunt":
         fields(*common, "areaSkillId", "avoidDamage")
         return quick_hunt(
@@ -117,7 +114,6 @@ def _dispatch(backend: Backend, request: JsonObject, progress: Callable[[JsonObj
             target_map_id=optional("mapId", int),
             skill_id=optional("skillId", int),
             area_skill_id=optional("areaSkillId", int),
-            hp_floor=0.3 if hp_floor is None else hp_floor,
             avoid_damage=optional("avoidDamage", bool) is not False,
         )
     fields(*common, "mode", "halfWidth", "halfHeight", "objectIds", "proximityRange")
@@ -132,5 +128,4 @@ def _dispatch(backend: Backend, request: JsonObject, progress: Callable[[JsonObj
         target_map_id=optional("mapId", int),
         skill_id=optional("skillId", int),
         proximity_range=optional("proximityRange", int),
-        hp_floor=hp_floor,
     )

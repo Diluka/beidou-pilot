@@ -105,8 +105,8 @@ test("动态证据随快照替换，区分已选、候选和实收，未测不�
   assert.match(b, /B #2.*选用 · #3 \[-100, 100\].*候选 · #2 \[0, 100\].*现方案实收 40 \/ 65 秒.*43 EXP \/ 8 秒.*HP 下降 27 \/ 4 秒.*往返 2.4 秒.*当前等待 1 秒/);
   assert.doesNotMatch(text(view), /已到位：|undefined|NaN/);
   const risk = render({ ...team.preview, auto: { ...auto, unsafe: true, changed: [], members: [] }, platforms: {},
-    decision: "rollback", recommended: "fixed", reason: "已到请求的生命下限" });
-  assert.match(text(risk), /建议退回等宽分区.*生命下限/);
+    decision: "rollback", recommended: "fixed", reason: "生命余量已耗尽" });
+  assert.match(text(risk), /建议退回等宽分区.*生命余量/);
   assert.doesNotMatch(text(risk), /分工不变|锚点/);
   assert.doesNotMatch(text(render(null)), /拟调整|43 EXP|锚点/);
 });

@@ -59,7 +59,7 @@ for _, case in ipairs({ { 1000, 1000, "observed" }, { 350, 1000, "unchanged" }, 
     if case[3] == "unknown" then assert(c:read("events.jsonl"):find("max_hp_changed")) end
 end
 
--- 连续两次低血且本轮净损失再发生一次就会触及停猎线，才向队友报告求助。
+-- 连续两次低血且再损失同样的生命就只剩三成时求助，仍在狩猎。
 local c = Client.new()
 c:manage("hunt", "coordination")
 local a = c.character
@@ -69,7 +69,7 @@ a.job, a.magic_origin_is_caster = 200, true
 a.skills = { ["2001005"] = { level = 20, resource = { mpCon = 20, mad = 40, attackCount = 2 } } }
 c:start()
 c:advance(500)
-c:command("hunt", { hp_floor = 0.3 })
+c:command("hunt")
 c:advance(400)
 local function pressure(hp)
     a.hp = hp
@@ -82,4 +82,4 @@ local function pressure(hp)
     assert(support:find('"activity":"hunt"') and support:find('"hp":' .. hp))
     return support:find('"pressure":true', 1, true)
 end
-assert(not pressure(350) and not pressure(349) and pressure(240) and not pressure(241))
+assert(not pressure(350) and not pressure(349) and pressure(240) and pressure(100) and not pressure(101))

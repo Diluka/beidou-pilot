@@ -14,7 +14,6 @@ for _, case in ipairs({
     "stop",
     "replace",
     "disabled",
-    "floor",
     "unsafe",
     "scene",
     "character",
@@ -43,11 +42,10 @@ for _, case in ipairs({
         character_id = 42,
         map_id = c.world.map_id,
         scene_generation = 1,
-        hp_floor = 0.4,
         skill_id = 2001005,
     }
     if case == "disabled" then c:manage("restock", "paid_travel") end
-    if case == "floor" then c.character.hp = 240 end
+    if case == "resume" then c.character.hp = 100 end
     if case == "scene" then c.world.scene_generation = 2 end
     if case == "character" then hunt.character_id = 43 end
     c.dialog.dialog_open = true
@@ -82,7 +80,7 @@ for _, case in ipairs({
     c:advance(300)
     assert(c:count("skill") == 0, "对话没有关闭时不得攻击")
     if case == "stop" then c:command("stop") end
-    if case == "replace" then c:command("hunt", { id = "newhunt", hp_floor = 0.5 }) end
+    if case == "replace" then c:command("hunt", { id = "newhunt" }) end
     c:advance(200)
     c.dialog.dialog_open = false
     local header
@@ -104,7 +102,8 @@ for _, case in ipairs({
         c:dispatch(first)
         c.inventory.items[1].quantity = 49
         c:advance(2200)
-        assert(c:read("targets.json"):find('"hp_floor":0.4') and c:read("agent-routes.request") == header)
+        assert(c:read("targets.json"):find('"request_id":"' .. c.id .. "-hunt-", 1, true))
+        assert(c:read("agent-routes.request") == header)
         assert(not c:read("agent-operation.request") and c:count("release") == 0)
         if case == "depleted" then
             c.inventory.items[1].quantity = 1
@@ -115,6 +114,6 @@ for _, case in ipairs({
         assert(c:expect("release").token == first.token)
     else
         c:advance(700)
-        assert(not c:read("targets.json"):find('"hp_floor":0.4'), case)
+        assert(not c:read("targets.json"):find('"request_id":"' .. c.id .. "-hunt-", 1, true), case)
     end
 end

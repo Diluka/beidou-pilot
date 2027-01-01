@@ -97,7 +97,6 @@ local function eligible(ctx, manager, world, s, sample, paused, handoff)
         or not sample.terrain_left or not sample.terrain_right or sample.terrain_left >= sample.terrain_right then
         return "observation_stale"
     end
-    if c.hp <= request.hp_floor * c.max_hp then return "safety_exit" end
     if request.character_id ~= c.id or sample.character_id ~= c.id or request.map_id ~= world.map_id
         or request.scene_generation ~= world.scene_generation then return "identity_changed" end
     local live = s.live

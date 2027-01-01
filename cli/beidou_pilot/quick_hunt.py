@@ -30,7 +30,6 @@ def quick_hunt(
     target_map_id: int | None = None,
     skill_id: int | None = None,
     area_skill_id: int | None = None,
-    hp_floor: float = 0.3,
     avoid_damage: bool = True,
 ) -> JsonObject:
     validate_mob_selection(mob_ids, target_map_id)
@@ -39,8 +38,6 @@ def quick_hunt(
             raise ClientError("invalid_hunt_option", "技能 ID 必须是正整数且不超过 2147483647。")
     if area_skill_id is not None and area_skill_id == skill_id:
         raise ClientError("invalid_hunt_option", "单体与群攻不能指定同一个技能 ID。")
-    if not 0 <= hp_floor <= 1:
-        raise ClientError("invalid_hunt_option", "HP 下限须为 0 至 1 的比例。")
 
     queue = bot_mailbox(backend)
     request_id = uuid.uuid4().hex
@@ -53,10 +50,9 @@ def quick_hunt(
         raise ClientError("map_changed", "角色已换图，请重新选择狩猎目标。")
     final = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
     receiver = check_receiver(state, final, receiver["id"], character["id"], map_id)
-    extra: dict[str, str | int | float] = {
+    extra: dict[str, str | int] = {
         "map_id": map_id,
         "scene_generation": state["scene_generation"],
-        "hp_floor": hp_floor,
         "avoid_damage": int(avoid_damage),
     }
     if mob_ids is not None:
