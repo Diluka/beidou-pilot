@@ -81,12 +81,44 @@ do
     assert(not inspect().sales[1])
 end
 
+-- 性别不合时原生可穿部位为空；只有明确排除本职业才可清包。
+do
+    local top = gear(1, "2", 9, nil, 1041013, -5)
+    local state, game = fixture({ top }, {})
+    game.character.job, game.character.level = 400, 28
+    local e = top.equipment
+    e.body_slots = {}
+    local function inspect() return assert(equipment.inspect(state, game)) end
+    local plan = inspect()
+    assert(plan.sales[1].incompatible and plan.protected == 0 and not plan.candidate)
+    assert(not plan.bag[1].destination_slot and not plan.bag[1].wearable)
+    for _, mask in ipairs({ 0, 8, 12 }) do
+        e.requirements.job = mask
+        plan = inspect()
+        assert(not plan.candidate and not plan.sales[1] and not plan.bag[1].wearable)
+    end
+    e.requirements.job = 2
+    assert(inspect().sales[1].incompatible)
+    e.upgrade_count = 1
+    assert(not inspect().sales[1])
+    e.upgrade_count = 0
+    e.body_slots = nil
+    assert(not inspect().sales[1])
+    for _, slots in ipairs({ false, { false }, { 0 }, { -5, -6 }, { [2] = -5 }, { bad = -5 } }) do
+        e.body_slots = slots
+        assert(not inspect().sales[1])
+    end
+    e.body_slots, e.instance_fingerprint = {}, ("f"):rep(32)
+    assert(not inspect().sales[1])
+end
+
 -- 已知更强或更弱都不能越过需求、比较完整性和同用途条件。
 for _, mutate in ipairs({
     function(e) e.requirements.level = 31 end,
     function(e) e.requirements.job = 6; e.requirements.level = 31 end,
     function(e) e.requirements.pop = 1 end,
     function(e) e.requirements.dexterity, e.dexterity = 55, 8 end, -- 新件不能用自身加成满足派发要求。
+    function(e) e.body_slots = {} end,
     function(e) e.body_slots = { -11, -10 } end,
     function(e) e.body_slots = { -11, [3] = -10 } end,
     function(e) e.remaining_upgrade_slots = nil end,

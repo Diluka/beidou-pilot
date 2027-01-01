@@ -214,7 +214,7 @@ function M.start(self, kind, id, target, origin)
     if kind == "supply" and not M.can_supply(self) then return nil, "supply_catalog_unavailable" end
     self.job = {kind = kind, id = id, target = target, origin = origin, auto = id == nil}
     if kind == "supply" then
-        self.next_check = 0
+        self.next_check, self.gear.next_check = 0, 0
         self.cycle = new_cycle(self.job)
         self.report.supply = "planning"
     end
@@ -812,6 +812,13 @@ local function supply_step(self, context)
                 return handoff(self, context, op)
             end
         end
+        -- 本拍可能刚结算传送、接近商人或查路，主控尚未获得换装机会。只让出一次，
+        -- 后续由换装本身等放键和确认；没有升级、不安全或明确拒绝都不阻塞开店。
+        if not job.before_shop and not context.handoff_idle and config.enabled(self.root, "equip") then
+            job.before_shop, self.gear.next_check = true, 0
+            return
+        end
+        job.before_shop = nil
         return handoff(self, context, {kind = "shop_open", npc_id = job.npc, object_id = npc.object_id})
     end
     self.report.supply = "shopping"

@@ -64,11 +64,11 @@ nodes:
   - id: agent-care.equipment
     kind: scenario
     name: 比较普通装备并安全穿戴
-    summary: 自动换装、清包和购装使用同一套可穿性与属性比较规则。
+    summary: 换装、购装和同类淘汰要核对可穿性。明确排除本职业系的普通装独立判断出售资格。
     aliases: [普通装备自动换装, 装备保护, 装备交易]
     anchors:
       - {kind: file, value: bot/lib/equipment/init.lua, description: 核对当前可穿的明确升级，确认换装并保护旧件。}
-      - {kind: file, value: bot/lib/equipment/rules.lua, description: 换装、购装和淘汰共用穿戴要求和实例比较规则。}
+      - {kind: file, value: bot/lib/equipment/rules.lua, description: 区分职业排除与可穿装备间的优劣比较。}
       - {kind: file, value: bot/lib/agent/outfit.lua, description: 确认安全位置与放键后才换装。}
   - id: agent-care.supply
     kind: scenario
@@ -267,7 +267,7 @@ flows:
     startsAt: inspect
     steps:
       - {id: inspect, kind: decision, name: 允许换装且有符合要求的升级吗？, summary: 核对实例、同槽用途和穿戴要求；允许购装不代表也允许穿上。}
-      - {id: keep, kind: outcome, name: 保留装备, summary: 未来可用、取舍不明或事实缺失不自动卖出。}
+      - {id: keep, kind: outcome, name: 不换装, summary: 出售单独判断。未来可用、取舍不明或事实缺失的装备保留。}
       - {id: safe, kind: decision, name: 位置安全且已停手吗？, summary: 避开战斗、交互和其他事务。}
       - {id: wait, kind: outcome, name: 推迟换装, summary: 下一次机会按新观察重算。}
       - {id: wear, kind: decision, name: 提交一次后，确认这件已穿上吗？, summary: 记录待核事务，复核目标负槽与原背包正槽。}
@@ -282,7 +282,7 @@ flows:
       - {from: wear, when: 无法确认, to: unknown}
   - id: agent-care.supply.flow
     name: 全量补给｜一次出发，按实际缺口补货
-    summary: 指令和自动监测共用一轮补给。普通购买、原槽充值与基础组购买逐笔核对。
+    summary: 手动和自动补给都按授权先安全换装，再清包，最后按实际缺口补货。
     scenario: agent-care.supply
     startsAt: [watch, request]
     steps:
@@ -314,13 +314,20 @@ flows:
       - {id: dialog, kind: decision, name: 是否为意外出现的任务说明页？, summary: 保留原目标，核对唯一窗口、任务代理、说明类型和结束按钮。交易与选择窗口不代答。}
       - {id: dismiss, kind: action, name: 只点一次结束并核实关闭, summary: 重验角色、场景和说明页，结果不明不重复点击。}
       - {id: paused, kind: decision, name: 对话是否已结束且仍是原目标？, summary: 不抢占其他模块的对话，等待期间放键。恢复时复核原角色、位置和库存，不重复传送、用卷或下单。}
+      - id: outfit
+        kind: action
+        name: 开店前复核背包升级
+        summary: 已开启换装且安全时，先换上明确升级的装备。确认后按新库存清包，本次换下的旧件也在同店复核。
+        notes: 传送、查路或走近商人结束后也要给换装机会。没有升级、未授权或不安全时不强求换装；无法确认时不凭猜测卖装备。新购装备仍在关店后单独核对穿戴。
+        concept: agent-care.equipment
       - id: quote
         kind: decision
         name: 店里还有可执行的买卖吗？
         summary: 先按角色保留需求选出能腾格的整槽，再核对出售、补货与购装权限。已发交易先核实，不重放。
         notes: |
           主力及宠物用药、指导书奖励药、增益储备、珍稀卷轴、点装、任务品、未知资料优先保护。普通强化卷、多余恢复药、指定召唤包和重复椅子按整槽处理。保护数量按同号全包重算，不拆堆凑额度。
-          更换镜像不清空历史凭证。清包与购装策略由程序管理，保留已有交易限制。补给时新拾取的淘汰件不等预警就能到店复核。已转职冒险家明确不适用的普通装核对实际职业与目标指纹；同类淘汰还须核对身上同槽实例。只在现有行程内按预算和金币保留额买至多一件明确升级，另已开启换装才安排穿戴。
+          已转职冒险家出售普通未强化装备时，静态要求与实物一致、强化槽完整且明确排除本职业系的，即使因性别无可穿部位也可卖。仅性别不合不卖。同类淘汰还须当前可穿且身上同槽实例全面胜出。
+          更换镜像不清空历史凭证。清包与购装策略由程序管理，保留已有交易限制。补给时新拾取的淘汰件不等预警就能到店复核。只在现有行程内按预算和金币保留额买至多一件明确升级，另已开启换装才安排穿戴。
       - id: trade
         kind: decision
         name: 买卖或原槽充值确认成交了吗？
@@ -348,7 +355,8 @@ flows:
       - {from: ammo, to: shop}
       - {from: shop, when: 有, to: travel}
       - {from: shop, when: 无店可补或已补齐, to: safe}
-      - {from: travel, when: 已确认, to: quote}
+      - {from: travel, when: 已到商人身边, to: outfit}
+      - {from: outfit, to: quote}
       - {from: travel, when: 在安全店图首次满足兑换条件, to: manual}
       - {from: travel, when: 出发前已知不能返程，跳过该店, to: shop}
       - {from: travel, when: 对话临时占用, to: dialog}

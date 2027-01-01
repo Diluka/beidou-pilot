@@ -120,7 +120,7 @@ local status, reason = drop.step(ctx, ctx.state.drop)
 
 常驻服和隔离开发服的常驻主控按已开启的项目独立检查需求，串行推进当前目标。**同时开启宠物管理、购宠和点券消费时，无宠角色可能在登录后按整套预算消费游戏点券。** 已有宠物只核对激活和续穿已有套装，不追加购买。配置宠物药栏还需开启用药。同版服务共用 Bot 选店资料。开店后由同一主控逐笔清包和购买普通物资，成交核实后才继续。开关店、定向购装、逐组充值与买组、宠物窗口和脚本中心仍在放键后交接。遇到意外探索说明页，自动结束并继续原目标。具体运行界限见[执行模型](../docs/BOT_EXECUTION_MODEL.md#常驻维护与跨图导航)。
 
-**补货、出售杂物、出售装备、购装和换装分别控制。** 补给时就会按授权清理已有库存；任一普通栏至多剩三格且有可清物时，还能独立触发。出售杂物包括普通卷轴、杂药、重复椅子和非本职业的闲置弹药（可零价），以及安全地点丢弃两种职业不适用的禁售药。出售装备包括明确异职业的普通装备。要保留这些物品，请关闭对应出售开关。查看 `maintenance` 的 `equipment`、`protected_equipment`、`equip_free`、`consume_free`、`setup_free`、`etc_free`、`cleanup_candidates`、`commerce_error`，以及 `agent/equipment`、`agent/trade` 事件。保留规则、购装预算与清包上限见[新版清包与购装](../tools/BOT_SUPPLY.md#新版清包与购装)。
+**补货、出售杂物、出售装备、购装和换装分别控制。** 补给到店时按授权先安全换装，再清理背包（含刚换下的淘汰件），最后补货。任一普通栏至多剩三格且有可清物时，还能独立触发。出售杂物包括普通卷轴、杂药、重复椅子和非本职业的闲置弹药（可零价），以及安全地点丢弃两种职业不适用的禁售药。出售装备包括明确异职业的普通装备，不因性别限制而漏卖，也不会只因性别不合就卖掉。要保留这些物品，请关闭对应出售开关。查看 `maintenance` 的 `equipment`、`protected_equipment`、`equip_free`、`consume_free`、`setup_free`、`etc_free`、`cleanup_candidates`、`commerce_error`，以及 `agent/equipment`、`agent/trade` 事件。保留规则、购装预算与清包上限见[新版清包与购装](../tools/BOT_SUPPLY.md#新版清包与购装)。
 
 ## 角色状态管理
 
