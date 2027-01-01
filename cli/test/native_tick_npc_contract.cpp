@@ -5,7 +5,9 @@
 #include "NativeTickNpc.h"
 #include "ScriptCenterProtocol.h"
 
+#include <algorithm>
 #include <cassert>
+#include <map>
 
 namespace {
 using namespace BeiDouBridge::NativeTickNpc;
@@ -295,6 +297,71 @@ void BlueBalloon(Action talk, Value closed, Value opened) {
     for (int i = 0; i < 3; ++i) effect("quest/party/wrong_kor");
     stale.Observe(page, ++nowMs, partyEvents.CurrentVerdict());
     assert(stale.owner == "lpq");
+}
+
+void LudiTower(Action talk, Value closed, Value opened) {
+    using ::NativeObservation::VerifiedDialogButtons;
+    talk.sessionId = "tower";
+    auto room = scene;
+    Target target;
+    const std::map<unsigned, unsigned> rooms{{221024500, 2040034}, {922010100, 2040036}, {922010200, 2040037},
+                                             {922010300, 2040038}, {922010400, 2040039}, {922010500, 2040040},
+                                             {922010700, 2040042}, {922010800, 2040043}, {922010900, 2040044},
+                                             {922011100, 2040035}, {922010000, 2040047}};
+    for (const auto& entry : rooms) {
+        const auto npc = entry.second;
+        talk.npcId = room.npcs.front().templateId = npc;
+        room.mapId = entry.first;
+        assert(!Resolve(talk, room, closed, {}, target));
+        Conversation pending(talk, nowMs, {3, 0, false});
+        pending.Observe(closed, nowMs, {3, 0, false});
+        assert(pending.owner == "tower");
+        auto effect = pending;
+        effect.Observe(closed, nowMs, {3, 1, false});
+        assert(effect.owner.empty() == (npc == 2040043));
+        effect.Observe(closed, nowMs, {3, 1, true});
+        assert(effect.owner.empty() == (npc == 2040043 || npc == 2040044));
+        pending.Observe(closed, nowMs, {4, 0, true});
+        assert(pending.owner == "tower");
+
+        opened["npc_id"] = npc;
+        pending.Observe(opened, nowMs, {3, 0, false});
+        auto reply = talk;
+        reply.kind = ActionKind::NpcReply;
+        const bool ok = npc != 2040035 && npc != 2040047;
+        const bool next = npc != 2040034;
+        const auto verified = VerifiedDialogButtons(0, npc, true);
+        auto button = opened["buttons"].Elements().front();
+        for (const auto control : {1u, 8193u}) {
+            const bool allowed = control == 1 ? ok : next;
+            assert((std::find(verified.begin(), verified.end(), control) != verified.end()) == allowed);
+            button["control_id"] = control;
+            opened["buttons"] = Value::Array({button});
+            assert(!Resolve(reply, room, opened, pending, target) == allowed);
+        }
+        button["control_id"] = ok ? 1 : 8193;
+        opened["buttons"] = Value::Array({button});
+        auto menu = opened;
+        menu["dialog_type"] = 4;
+        menu["choices"] = Value::Array({Value::Object({{"link_id", 0}})});
+        assert(Resolve(reply, room, menu, pending, target));
+        menu["dialog_type"] = 0;
+        assert(Resolve(reply, room, menu, pending, target));
+        auto yes = opened;
+        yes["dialog_type"] = 1;
+        button["control_id"] = 6;
+        yes["buttons"] = Value::Array({button});
+        auto confirm = reply;
+        confirm.npcReply = NpcReply::Yes;
+        assert(Resolve(confirm, room, yes, pending, target));
+        // Even an owned page cannot be used after moving to a different room.
+        for (const auto map : {922010100u, 922010201u, 922010401u, 922010506u, 922010600u, 922011000u}) {
+            if (map == entry.first) continue;
+            room.mapId = map;
+            assert(Resolve(talk, room, closed, {}, target));
+            assert(Resolve(reply, room, opened, pending, target));
+        }
+    }
 }
 
 void ScriptCenterClick() {
@@ -638,5 +705,6 @@ int main() {
     ReleaseTickNpcButton(nowMs + 100);
     assert(!tickReplyRelease.window && clicks == std::vector<int>({0, 0, 1, 2}));
     BlueBalloon(talk, closed, opened);
+    LudiTower(talk, closed, opened);
     CloseDialog();
 }
