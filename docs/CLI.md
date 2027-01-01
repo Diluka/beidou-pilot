@@ -535,6 +535,8 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 - `advance` 的 `--job` 是冒险家**下一转**职业，不是最终培养目标。打开首页前先等镜头停稳；视口持续变化或不可读时返回 `rejected/camera_unsettled`，不打开菜单。命令逐页核对转职官引导、选项编号和文字，不替游戏判断等级。成功示例：`{"status":"changed","before":100,"after":110}`。条件不足返回游戏原文；不以技能初始化推断四转成功。若转职后直接出现新手任务传话列表，仅在职业已匹配时结束该列表，不选择任务。自动培养由 Agent 主控调用同一事务。
 - `teleport apply` 只执行一个指定落点，不代替调用方跑完余程。核对当前页面的名称、标价和可点击范围，不读钱包。提交前对话页或焦点尚未稳定时，只在尚未派发点击的情况下等待并重读同一页，超时仍按 `dialog_changed` 拒绝；页面内容真正变化不会继续点击。原角色换场到达目标即返回 `arrived` 和 `map_id`；`price` 是菜单标价，不代表实扣，不再返回 `mesos_before`、`mesos_after`。目的地点击已确认、整个等待期仍在原场景时返回 `blocked/teleport_blocked`，不推断是钱不够还是其他原因。点击未确认、加载或观察中断且未确认到达时仍为 `unknown`，不重放。
 
+快速转职和超级传送在翻页后允许旧窗口与后继页之间有一秒空窗，只观察，不重发点击。原窗口、正文、选项编号与文字、按钮编号不变而坐标变化时，工作流重新确认布局稳定才点击。开窗或翻页未确认、但尚未尝试最终选职业或付款时返回 `rejected`，不代表没有残留窗口。最终操作可能已经派发而效果未明仍为 `unknown`，不重放。
+
 `ui input-status` 依次读取 UI、普通商店和桥快照，分别报告可用性；它们不是原子同帧快照。`input_recovered=null` 表示未证明游戏输入已恢复：即便 `held_keys=[]` 或会话 `control_released=true`，仍需观察实际位移。可对照同一 `instance_id/run_id` 的后续快照、窗口链、键盘处理者、`character_updates` 和 tick profile 的变化；profile 是运行时累计值，不能只看一次采样。`shop close` 仅当商店观察与 UI 窗口链均可用且未见已识别商店窗口时返回关闭成功；观察冲突或不可用返回 `shop_close_not_confirmed`，不额外盲点或发送 ESC。该检查也不证明输入恢复；失败时停止依赖移动的脚本，必要时通过工作台关闭并重开客户端。
 
 GUI 的 `inspect skills` 可选返回 `skill_point_books`（原版分册 key 到点数的映射）和 `skill_point_books_complete`。原版相关代码指纹、链表边界与安全字节校验通过时才返回映射；代码指纹不是完整客户端 build 身份认证。失败时为 `null`/`false`，旧桥可能不提供字段。空映射仅代表该次可读取的链为空，缺失 key 不是已确认的零点数。字段没有已核验的职业、技能页对应关系，不能据此直接加点；`complete=true` 只表示链表结构遍历、校验和角色及首指针复核通过；它不是一致快照，不校验节点在采样期间的原地变化，不能用于加点。当前只有静态布局证据，尚无特殊职业实际样本。

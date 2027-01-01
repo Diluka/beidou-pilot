@@ -11,6 +11,7 @@ usage() {
 
   build [--ref REF] [--skip-ci] 从本次 REF 或 main 构建/复用镜像
   rebuild [--ref REF] [--skip-ci] [--reuse-image] 准备镜像成功后重建实例
+  rebuild --reuse-image --if-run RUN_ID 仅处理当前运行发出的工作流重启请求，不构建
   plan             只读核对服务器，不构建或启动
   open [--ref REF] [--skip-ci] [--reuse-image] 创建实例并确认入图；已有实例沿用原版本
   login            无 CID 账号登录；须先认领并核验账号在线状态
@@ -227,6 +228,7 @@ if [ "$#" -gt 0 ]; then shift; fi
 source_ref_override=
 skip_ci=false
 reuse_image=false
+if_run=
 log_lines=200
 if [ "$command" = build ] || [ "$command" = rebuild ] || [ "$command" = open ]; then
     while [ "$#" -gt 0 ]; do
@@ -245,9 +247,16 @@ if [ "$command" = build ] || [ "$command" = rebuild ] || [ "$command" = open ]; 
                 reuse_image=true
                 shift
                 ;;
+            --if-run)
+                [[ "$command" == rebuild && -z "$if_run" && "${2-}" =~ ^[0-9]{8}T[0-9]{6}\.[0-9]+Z$ ]] ||
+                    fail usage '--if-run 仅接受本次工作流请求的运行 ID。'
+                if_run=$2
+                shift 2
+                ;;
             *) fail usage "不支持的 $command 参数；请查看 workbench --help。" ;;
         esac
     done
+    [ -z "$if_run" ] || "$reuse_image" || fail usage '--if-run 须与 rebuild --reuse-image 一起使用。'
 elif [ "$command" = logs ]; then
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -848,6 +857,7 @@ if "$reuse_image"; then
     fi
 fi
 if [ -z "$image" ]; then
+    [ -z "$if_run" ] || fail image_unavailable '工作流重启只能复用当前镜像，不回退构建。'
     begin_preparation_stage context
     revision=$(git -C "$repository" rev-parse --verify --end-of-options "$source_ref^{commit}")
     context="$main_root/tmp/client-images/$revision"
@@ -899,6 +909,22 @@ mkdir -p "$state"
 exec 8>"$state/lifecycle.lock"
 flock -n 8 || fail lifecycle_busy '该实例正在启停。'
 locate
+if [ -n "$if_run" ]; then
+    # 在启停锁内重新确认发起通知的实例，不能替已退出或被手动重建的客户端开机。
+    restart_request="$state/$if_run/state/workflow-restart.request"
+    "$running" && [ -f "$record" ] &&
+        jq -e --arg run "$if_run" --arg root "$state/$if_run" --arg image "$image" --arg server "$server_id" \
+            --slurpfile host "$record" '
+            .Image == $image and (.Config.Env | index("RUN_ID=" + $run) != null) and
+            .Config.Labels["beidou.client.root"] == $root and $host[0].run_id == $run and
+            $host[0].target_container_id == $server and $host[0].character_id > 0 and
+            .Config.Labels["beidou.character.id"] == ($host[0].character_id | tostring)' <<<"$inspect" >/dev/null ||
+        fail workflow_restart_stale '工作流重启请求与当前运行、镜像或角色不符。'
+    check_running_account
+    [ -f "$restart_request" ] && [ "$(realpath "$restart_request")" = "$restart_request" ] &&
+        jq -eRs --arg run "$if_run" '. == $run + "\n"' "$restart_request" >/dev/null ||
+        fail workflow_restart_missing '没有本次运行的工作流重启请求。'
+fi
 if [ "$command" = rebuild ] && [ -n "$id" ]; then
     current_instance=$(jq -c --arg image "$image" --argjson current "$current_instance" '{container_id:.Id,image:.Image,running:.State.Running,
         run_id:(.Config.Env | map(select(startswith("RUN_ID=")) | ltrimstr("RUN_ID=")) | first),
@@ -940,6 +966,7 @@ prepare_run() {
 
 # 在关闭原实例前确认所选镜像能读取本次账号快照。
 prepare_run
+if [ -n "$if_run" ]; then rm -- "$restart_request"; fi
 previous_root=
 coop_revoke
 if "$running"; then

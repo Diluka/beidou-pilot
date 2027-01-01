@@ -20,6 +20,13 @@ function M.start(ctx, world)
     if previous then
         local rejected = config.read(root .. "/advance.rejected")
         plan.rejected = rejected and rejected.session == previous.session
+        -- 新实例只按当前职业规划。旧版仅记录会话号的明确拒绝也不再阻挡同级转职。
+        if plan.rejected and not ctx.advance_resume and previous.character_id == world.character.id
+            and rejected.reason ~= "requirements_not_met" then
+            local cleared, reason = receipt.clear(plan.path)
+            if not cleared then plan.receipt_error = reason end
+            plan.previous = nil
+        end
     end
     local resume = ctx.advance_resume
     if handoff.matches(resume, previous, world) then

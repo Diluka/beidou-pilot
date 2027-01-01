@@ -978,6 +978,17 @@ class AgentOperationTest(AgentOperationCase):
         )
         self.assertEqual(self.resumes[0]["result"]["scene_generation"], 7)
 
+    def test_interrupted_automatic_supply_restarts_without_resending_hunt_or_travel(self):
+        self.handoff.update(operation={"kind": "teleport", "destination": 200},
+                            resume={"kind": "supply", "auto": True, "previous": {"kind": "hunt"}})
+        self.response["data"] = {"request_id": SESSION, "character_id": 7, "status": "rejected", "reason": "dialog_changed"}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.fence()["status"], "completed")
+        self.assertEqual((self.supervisor.client_root / "state/workflow-restart.request").read_text(), "run\n")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.assertFalse(self.resumes or self.idle)
+        self.assertEqual(len(self.actions), 1)
+
     def test_disabled_follow_teleport_returns_rejection_and_releases_lease(self):
         self.handoff.update(operation={"kind": "teleport", "destination": 101000000}, resume={"kind": "follow_travel"})
         (self.supervisor.bot_root / "management.state").write_text("manage_party=1\nmanage_travel=1\n")

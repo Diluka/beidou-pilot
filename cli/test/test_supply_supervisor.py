@@ -191,6 +191,54 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertFalse(supervisor.control_lease_path.exists())
 
     @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_interrupted_advance_requests_clean_restart_without_resuming_old_goal(self):
+        path, session, state, _, action = self.quick_handoff("advance", job=220)
+        state["character"]["job"] = action["before"] = 200
+        del action["deadline_ms"]
+        path.write_text(session + "\n")
+        supervisor = self.supervisor()
+        supervisor.now_ms = lambda: 100000
+
+        def run(args, timeout):
+            self.cli_calls.append(args)
+            return response({"request_id": session, "character_id": 7, "before": 200, "target": 220,
+                             "status": "rejected", "reason": "dialog_closed"})
+
+        supervisor.runner = run
+        self.assertTrue(supervisor.poll_once())
+        self.assertFalse(supervisor.poll_once())
+        self.assertEqual(self.cli_calls, [["quick", "advance", "--job", "220", "--request-id", session]])
+        self.assertEqual((self.root / "state/workflow-restart.request").read_text(), "run-1\n")
+        self.assertEqual((self.root / "bot/advance.rejected").read_text(), f"session={session}\n")
+        self.assertFalse(supervisor.control_lease_path.exists())
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_advance_does_not_restart_on_permanent_refusal_unknown_or_timed_run(self):
+        supervisor = self.supervisor()
+        supervisor.now_ms = lambda: 100000
+        for status, reason, timed in (("unknown", "dialog_closed", False), ("rejected", "requirements_not_met", False),
+                                      ("rejected", "dialog_changed", True)):
+            path, session, _, _, action = self.quick_handoff("advance", job=110)
+            if not timed:
+                del action["deadline_ms"]
+            path.write_text(session + "\n")
+
+            def run(args, timeout):
+                if args[0] == "quick":
+                    return response({"request_id": session, "character_id": 7, "before": 100, "target": 110,
+                                     "status": status, "reason": reason})
+                self.assertEqual(json.loads(os.environ["BEIDOU_ADVANCE_RESUME"])["reason"], reason)
+                return response({"status": "running"})
+
+            supervisor.runner = run
+            self.assertTrue(supervisor.poll_once())
+            self.assertFalse((self.root / "state/workflow-restart.request").exists())
+            if status == "unknown":
+                self.assertFalse((self.root / "bot/advance.rejected").exists())
+            elif reason == "requirements_not_met":
+                self.assertIn("requirements_not_met", (self.root / "bot/advance.rejected").read_text())
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
     def test_expired_unbounded_quick_handoff_only_recovers_idle(self):
         supervisor = self.supervisor()
         supervisor.now_ms = lambda: 140000

@@ -50,6 +50,14 @@ for _first in _JOB_MENU[0]:
         _JOB_MENU[_second + 1] = {_second + 2: "我要进行4转"}
 
 
+def _choice_labels(page: JsonObject) -> list[tuple[int, str]]:
+    return [(cast(int, c["link_id"]), cast(str, c["text"])) for c in cast(list[JsonObject], page["choices"])]
+
+
+def _button_ids(page: JsonObject) -> list[int]:
+    return [cast(int, b["control_id"]) for b in cast(list[JsonObject], page["buttons"])]
+
+
 class _Service:
     def __init__(self, backend: Backend, request_id: str) -> None:
         self.backend = backend
@@ -194,13 +202,12 @@ class _Service:
             or focus.get("type_name") != "CUITalk"
         ):
             raise ClientError("dialog_changed", "未能确认本次领奖的唯一聚焦对话。")
-        choices = [(c["link_id"], c["text"]) for c in cast(list[JsonObject], sample["choices"])]
-        return address, sample["dialog_type"], sample["lines"], choices
+        return address, sample["dialog_type"], sample["lines"], _choice_labels(sample)
 
     def _reward_layout(self, page: JsonObject, link: int | None, button: int | None) -> JsonObject:
         # 脚本中心首页有时先出现正文，按钮坐标随后才稳定。只重读同一页，不重发开窗或选择。
         original = self._reward_identity(page)
-        controls = [b["control_id"] for b in cast(list[JsonObject], page["buttons"])]
+        controls = _button_ids(page)
         current = page
 
         def observe() -> tuple[JsonObject, bool]:
@@ -214,7 +221,7 @@ class _Service:
                 raise ClientError("dialog_changed", "领奖窗口、正文或选项已变化，未点击。")
             buttons = cast(list[JsonObject], current["buttons"])
             # 原生采集期间子控件变动会暂时清空按钮表。空帧不点击，也不据此改绑其他按钮。
-            ids = [b["control_id"] for b in buttons]
+            ids = _button_ids(current)
             if len(set(ids)) != len(ids) or (ids and controls and ids != controls):
                 raise ClientError("dialog_changed", "领奖窗口的按钮编号变化或不唯一，未点击。")
             if button == 6 and ids and sorted(ids) != [2, 6, 7]:
@@ -262,25 +269,37 @@ class _Service:
         if self.reward_reset_at is not None and verify_result is None:
             return self._reward_layout(page, link, button)
 
-        # 非领奖入口仍要求完整布局不变，同一序号在另一页可能代表不同付费目标。
-        def observe() -> JsonObject:
+        layout = page
+        fields = ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines")
+
+        def observe() -> tuple[JsonObject, bool]:
+            nonlocal layout
             current = self.backend.read("dialog")
             if verify_result:
                 verify_result(current)
                 if current["buttons"] != page["buttons"]:
                     raise ClientError("reward_layout_changed", "关窗按钮布局尚未稳定，未点击。")
-            return current
+            focused = current.get("focused_talk_dialog_open") is True and current.get("registered_talk_count") in (0, 1)
+            if not focused or any(current.get(k) != page.get(k) for k in fields):
+                return current, False
+            stable = current["choices"] == layout["choices"] and current["buttons"] == layout["buttons"]
+            # 转职、传送的首帧坐标可能已过时。只更新同页同选项的布局，下一帧稳定后才使用新坐标。
+            if (
+                not stable
+                and self.modules[0] in ("advance", "paid_travel")
+                and _choice_labels(current) == _choice_labels(page)
+                and _button_ids(current) == _button_ids(page)
+            ):
+                layout = current
+            return current, stable
 
-        fields = ("dialog_open", "dialog_address", "npc_id", "dialog_type", "lines", "choices", "buttons")
         return self.flow.wait_for(
             "center_layout",
             observe,
-            lambda current: all(current.get(k) == page.get(k) for k in fields)
-            and current.get("focused_talk_dialog_open") is True
-            and current.get("registered_talk_count") in (0, 1),
+            lambda state: state[1],
             wait=0 if verify_result else _DIALOG_SETTLE,
             failure=("dialog_changed", "点击前对话、焦点或布局发生变化。"),
-        )
+        )[0]
 
     def _dispatch_click(
         self,
@@ -436,8 +455,9 @@ class _Service:
         if _closed(page):
             if closing:
                 return page
-            # 在线列表仅允许一秒空窗；发奖后可等完整预算，其他流程不得接续新对话。
-            if not reward_result and (not self.result.get("reward") or time.monotonic() - started >= 1):
+            # 转职和传送翻页也会先销毁旧窗再显示下一页。沿用奖励菜单的一秒空窗，不补点。
+            allow_gap = self.result.get("reward") or self.modules[0] in ("advance", "paid_travel")
+            if not reward_result and (not allow_gap or time.monotonic() - started >= 1):
                 raise ClientError("dialog_closed", "脚本中心已关闭，不接续后来打开的页面。")
             self.check()
         elif page.get("dialog_open") is True:
@@ -881,7 +901,8 @@ def _run(
         service.bind(module)
         status = action(service)
     except ClientError as error:
-        unknown = service.sent or error.code in _UNCONFIRMED
+        # 转职和传送只有最终选择才会改变职业或扣费。开窗、翻页丢回执不等于已尝试提交。
+        unknown = service.sent or (module not in ("advance", "paid_travel") and error.code in _UNCONFIRMED)
         status = "unknown" if unknown else "rejected"
         if reward and not service.sent:
             service.result.update(reward_submitted=False)

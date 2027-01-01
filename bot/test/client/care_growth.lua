@@ -75,15 +75,42 @@ for _, id in pairs(workers) do
     assert(c:session(id).control_released)
 end
 
--- 续启时没有转职事实，旧收据阻止重复提交。明确拒绝后仅在新等级重试。
+-- 结果不明、未对应本次请求的拒绝不能重放；游戏明确拒绝条件时等升级。
+c:write("advance.rejected", "session=unrelated\n")
 c:start({ advance_resume = { session = c.id, status = "unknown" } })
 c:advance(1000)
 assert(c:read("state.json"):find("advance_unconfirmed") and c:read("advance.request") ~= c.id .. "\n")
 actor.job, actor.level = 420, 70
 assert(advance_request().job == 421)
-c:write("advance.rejected", "session=" .. c.id .. "\n")
+c:write("advance.rejected", "session=" .. c.id .. "\nreason=requirements_not_met\n")
 c:start()
 c:advance(1000)
 assert(c:read("state.json"):find('"status":"rejected"') and c:read("advance.request") ~= c.id .. "\n")
 actor.level = 71
 assert(advance_request().job == 421)
+
+-- 新客户端遇到旧版只有会话号的拒绝，按当前职业和路线重新判断，不带回旧目标或等待升级。
+c = Client.new()
+c.character.job, c.character.level, c.character.magic_origin_is_caster = 200, 29, true
+c.character.skills = {
+    ["2001005"] = { level = 20, resource = { mpCon = 20, mad = 40, attackCount = 2 } },
+}
+c:write("management.state", "target_job=222\nmanage_advance=1\nmanage_hunt=1\n")
+c.scene.monsters_complete = false
+c:start()
+c:advance(300)
+local hunt = c:command("hunt", { hp_floor = 0.4, skill_id = 2001005 })
+c:advance(500)
+assert(c:read("queue/done/" .. hunt) == "ok\n")
+c.character.level, c.scene.monsters_complete = 30, true
+local old = advance_request()
+assert(old.job == 220 and old.active_request.request_id == hunt)
+c:write("advance.rejected", "session=" .. old.session .. "\n")
+c:write("management.state", "target_job=232\nmanage_advance=1\nmanage_hunt=1\n")
+c:start()
+local fresh = advance_request()
+assert(fresh.job == 230 and fresh.level == 30 and fresh.session ~= old.session and not fresh.active_request)
+c.character.job = 230
+c:start()
+c:advance(1000)
+assert(not c:read("growth-advance.receipt.lua") and c:session(c.id).status == "running")

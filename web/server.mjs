@@ -9,6 +9,7 @@ import { chatConfig } from "./lib/coop/chat-config.ts";
 import { registerChatLog } from "./lib/coop/chat-log-reader.ts";
 import { attachGateway, socketPath } from "./lib/coop/gateway.ts";
 import { createRuntime } from "./lib/coop/runtime.ts";
+import { restartWorkflow } from "./lib/workflow-restart.ts";
 import { createInputReleaseTracker } from "./lib/rfb-input.mjs";
 import { createRemoteActivity } from "./lib/remote-activity.mjs";
 import { expectedOrigin, forwardedProtocol, parseRemotePath } from "./lib/remote-path.mjs";
@@ -230,6 +231,9 @@ function startCatalog() {
   if (shuttingDown) return;
   const worker = new Worker(new URL("./lib/catalog/worker.ts", import.meta.url));
   coordinators.add(worker);
+  worker.on("message", request => {
+    if (!shuttingDown) void restartWorkflow(request).catch(error => console.error("工作流重启未受理", error));
+  });
   worker.on("error", error => console.error("[catalog] 角色档案线程异常", error));
   worker.once("exit", () => {
     coordinators.delete(worker);

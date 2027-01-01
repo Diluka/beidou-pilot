@@ -341,6 +341,7 @@ flows:
       - {id: back, kind: decision, name: 需要返程时能回到原图吗？, summary: 自动补给中断原任务后，只有开启返程才安排回原图。, concept: agent-care.travel}
       - {id: resume, kind: outcome, name: 交回补给结果并复核药栏, summary: 有原任务时重新核对恢复条件。, notes: 恢复狩猎需同角色、回到原图且生命高于原下限。}
       - {id: stop, kind: outcome, name: 停止本轮，不自动恢复原任务, summary: 保留短缺或未确认原因，已发交易不盲目重放。}
+      - {id: restart, kind: outcome, name: 请求重启当前客户端, summary: 自动补给传送在付款前被界面打断。重登入图后按实际库存和授权重新决定，不续跑旧路线或旧任务。}
     transitions:
       - {from: watch, when: 是, to: list}
       - {from: watch, when: 否, to: wait}
@@ -366,6 +367,7 @@ flows:
       - {from: paused, when: 原目标且窗口已释放, to: travel}
       - {from: paused, when: 取消、被取代或身份不符, to: stop}
       - {from: travel, when: 去程传送不通，排除传送重选可达商店, to: shop}
+      - {from: travel, when: 自动补给传送工作流中断且确认未付款, to: restart}
       - {from: travel, when: 其他失败或结果未确认, to: stop}
       - {from: quote, when: 有, to: trade}
       - {from: quote, when: 没有, to: close}

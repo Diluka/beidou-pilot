@@ -666,6 +666,17 @@ class SupplySupervisor:
                 raise _QuickFailure(f"{kind}.start", "unexpected_controller")
             return
 
+    def restart_interrupted(self, request: SupplyRequest, result: JsonObject) -> bool:
+        """只为确定未提交的界面中断请求干净重启。宿主只接收运行号，不继承任务。"""
+        if result.get("status") != "rejected" or result.get("reason") not in (
+            "dialog_changed", "dialog_closed", "page_not_confirmed", "button_unavailable", "layout_unavailable",
+            "script_center_rejected", "script_center_not_confirmed", "script_center_publish_failed",
+        ):
+            return False
+        atomic_write_text(self.client_root / "state/workflow-restart.request", request.run_id + "\n")
+        print(f"工作流在提交前中断，已请求重启：{result['reason']}", file=sys.stderr, flush=True)
+        return True
+
     def _poll_quick(self, kind: str) -> bool:
         """复用现有 GUI 编排进程和工作流锁。文件只唤醒，操作参数取自原生主控终态。"""
         path = self.bot_root / f"{kind}.request"
@@ -791,7 +802,12 @@ class SupplySupervisor:
                 ):
                     raise SupplySupervisorError("转职回执不匹配，不重放。")
                 if status == "rejected":
-                    atomic_write_text(self.bot_root / "advance.rejected", f"session={session}\n")
+                    marker = f"session={session}\n"
+                    if result.get("reason") == "requirements_not_met":
+                        marker += "reason=requirements_not_met\n"
+                    atomic_write_text(self.bot_root / "advance.rejected", marker)
+                    if deadline is None and self.restart_interrupted(request, result):
+                        return True
                 resume = {"session": session, "status": status, "reason": result.get("reason")}
             args = ["script", "start"]
             if deadline is not None:
