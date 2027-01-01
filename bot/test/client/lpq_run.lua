@@ -154,6 +154,18 @@ for _, mode in ipairs({ "wrong", "revoke", "stop", "reject", "success" }) do
         f.stand(member, -38, -180)
         assert(#member.held == 0)
         up(member)
+        -- 方向槽受理却未切图。缺物理更新、离开原位都不补按；原位恢复后等新按键边沿。
+        member:advance(2200)
+        assert(#member.held == 0)
+        f.pose(member, -39, -180)
+        member:advance(60)
+        assert(#member.held == 0)
+        f.pose(member, -38, -180)
+        up(member)
+        member:advance(200)
+        assert(#member.held == 0)
+        member:advance(4000)
+        member:expect_failure(member.worker, "gate_not_confirmed")
     else
         assert(
             not member:session("lib.lpq.run") and member:session(member.worker).control_released and #member.held == 0

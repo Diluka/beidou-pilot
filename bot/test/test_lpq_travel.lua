@@ -1,6 +1,7 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
 local policy = require("lib.lpq.climb")
 local route_plan = require("lib.movement.route")
+local edges = require("lib.movement.edges")
 local terrain = require("lib.terrain")
 
 -- 只给规划器局部几何，坐标按塔内最窄跳距和层高取样；不构造角色、动作槽或回执。
@@ -77,6 +78,16 @@ local steps = tower({ { 34, 134, -448 }, { 34, 134, -468 }, { 34, 134, -525 }, {
 local route = assert(route_plan.plan(steps, 1, 5, {}))
 assert(#route == 2 and route[1].to == 3 and route[2].to == 5)
 assert(route[1].rise == 77 and route[2].rise == 76)
+
+-- 第一间暗室出来的助跑窗和门重叠，起跳时不能按上；离开门区后才能抓绳。
+local entrance = tower({ { 38, 98, -1365 }, { -4, 81, -1563 } }, { { 4, -1561, -1033 } }, 922010400)
+entrance.portals = { { x = 69, y = -1367, type = 1 }, { x = 4, y = -1365, type = 0 } }
+local grab = assert(route_plan.plan(entrance, 1, 2, { start_x = 69, goal_x = 4 }))[1]
+assert(grab.kind == "rope_grab" and grab.directional_launch.sign == -1)
+assert(not edges.can_grab_up(entrance, { x = grab.directional_launch.launch_x, y = -1365 }))
+assert(not edges.can_grab_up(entrance, { x = 45, y = -1400 }))
+assert(edges.can_grab_up(entrance, { x = 44, y = -1400 }))
+assert(edges.can_grab_up(entrance, { x = 4, y = -1400 }))
 
 -- 暗室出生侧不能从 -15 直接下穿到 165；出口侧要下绳，不能封掉同平台对的绳路。
 for map = 922010401, 922010405 do

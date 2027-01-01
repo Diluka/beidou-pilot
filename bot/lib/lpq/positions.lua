@@ -49,7 +49,7 @@ end
 function M.step(ctx, s, goal, wait_gate)
     local c, p, t = ctx.game.character, ctx.game.player, ctx.tick.time
     if s.enter then
-        local reason = gate.press(ctx, s, 6)
+        local reason = gate.press(ctx, s, 6, true)
         return nil, reason and "puzzle_" .. reason
     end
     if s.goal ~= goal then
@@ -106,7 +106,7 @@ function M.step(ctx, s, goal, wait_gate)
         s.start, s.still = t, s.still or t
         if t - s.still < 0.32 then return end
         if goal ~= "gate" then return true end
-        if not wait_gate then return nil, gate.press(ctx, s, 6) end
+        if not wait_gate then return nil, gate.press(ctx, s, 6, true) end
     elseif action == "jump" then
         local _, err = jump.launch(s, u, p, t, 0, x, "vertical")
         return nil, err

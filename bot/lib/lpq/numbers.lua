@@ -52,12 +52,12 @@ function M.step(ctx, s, q)
             p.move(nil)
             local pose = c.physics
             if c.on_ground and pose and pose.on_ground and M.landed(s.row, pose.x, pose.y) then
-                s.ready_at, s.start = s.enter + 1.2, now -- 沿用同图快捷门从受理时起的间隔。
+                s.ready_at, s.start = s.pressed_at + 1.2, now -- 冷却从本次实际按上起算。
                 s.enter, s.wait_input, s.floor, s.still = nil, nil, nil, nil
                 return
             end
         end
-        local reason = gate.press(ctx, s, 6)
+        local reason = gate.press(ctx, s, 6, true)
         if reason then return "failed", reason end
         return
     end
@@ -89,7 +89,7 @@ function M.step(ctx, s, q)
         s.still = s.still or now
         if now - s.still < 0.32 then return end
         s.row = row
-        local err = gate.press(ctx, s, 6)
+        local err = gate.press(ctx, s, 6, true)
         if err then return "failed", err end
     end
 end

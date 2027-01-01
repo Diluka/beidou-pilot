@@ -6,6 +6,7 @@ local terrain = require("lib.terrain")
 local jump = require("lib.movement.jump")
 local walk = require("lib.movement.walk")
 local movement_graph = require("lib.movement.graph")
+local crossing = require("lib.movement.crossing")
 
 local M = {}
 
@@ -497,6 +498,21 @@ local function grab_complete(state, character, now)
     return nil
 end
 
+-- 侧跳的助跑窗有时就在入口内。保留水平速度和跳键，离开门区后再按上抓绳。
+function M.can_grab_up(graph, character)
+    for _, portal in ipairs(graph.portals or {}) do
+        if portal.type ~= 0 and portal.x and portal.y and crossing.in_range(character, portal) then return false end
+    end
+    return true
+end
+
+local function grab_up(state, character, player)
+    if state.edge.directional_launch and not M.can_grab_up(state.graph, character) then
+        return player.move(nil, "y")
+    end
+    return player.move("up")
+end
+
 local function step_rope_grab(state, now, character, player, velocity)
     local edge = state.edge
     local rope = rope_of(state)
@@ -541,7 +557,9 @@ local function step_rope_grab(state, now, character, player, velocity)
             state.walk_to = launch.launch_x
             if remaining > launch.window_before then return "running" end
             if not fast then return fail(state, player, "runup_unavailable") end
-            if not player.move("up") or not player.jump() then return fail(state, player, "jump_rejected") end
+            if not grab_up(state, character, player) or not player.jump() then
+                return fail(state, player, "jump_rejected")
+            end
             state.phase, state.phase_at, state.jump_held = "grab_flight", now, true
             return "running"
         end
@@ -663,7 +681,7 @@ local function step_rope_grab(state, now, character, player, velocity)
                 return fail(state, player, "move_rejected")
             end
         end
-        if not player.move("up") then return fail(state, player, "move_rejected") end
+        if not grab_up(state, character, player) then return fail(state, player, "move_rejected") end
         if state.jump_held then
             local hold = 0.3
             if state.motion and state.motion.jump then
