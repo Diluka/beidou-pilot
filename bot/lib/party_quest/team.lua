@@ -13,6 +13,17 @@ function M.identity(c, required)
     return table.concat(ids, ","), p
 end
 
+function M.matches(c, binding, required)
+    local roster, party = M.identity(c, required)
+    return roster == binding.roster
+        and party.id == binding.party
+        and party.generation == binding.generation
+        and party.leader_id == binding.leader
+        and c.id == binding.actor
+        and c.hp
+        and c.hp > 0
+end
+
 function M.bind(q, s, party)
     q.members, q.crew, q.names, q.outbox = {}, {}, {}, {}
     for _, id in ipairs(party.member_ids) do

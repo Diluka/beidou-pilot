@@ -87,15 +87,23 @@ function M.tried(tried, group) return (tried[group.word] or 0) & group.bit ~= 0 
 
 function M.mark(tried, group) tried[group.word] = (tried[group.word] or 0) | group.bit end
 
--- 手排路线逐组优先配合当前站位。自动路线以队长自选的位置为起点；按计划换位时
--- 沿用原路线，否则队长移到新箱子的一刻会把其余人一起重新分配。
-function M.anchor(board, s, leader, spot)
+-- 队长换箱时，各端可能看到不同的途经箱。不能用本端上一拍的分工判断队长是否照提示走。
+-- 若某一箱的组合已经用尽，按共同的错题集还原换箱计划；队长另选时再优先配合实际位置。
+function M.anchor(board, s, spot)
     if not board.anchored then return spot end
-    if spot ~= 0 and spot ~= s.leader_spot then
-        s.leader_spot = spot
-        if not s.targets or spot ~= s.targets[leader] then return spot end
+    if spot == 0 or spot == s.leader_spot then return s.anchor or 0 end
+    s.leader_spot = spot
+    local available = 0
+    for mask, group in pairs(board.groups) do
+        if not M.tried(s.tried, group) then available = available | mask end
     end
-    return s.anchor or 0
+    for i = 1, #board.names do
+        if available & bit(i) == 0 then
+            if available & bit(spot) == 0 or M.choose(board, s.tried, i).seats[board.required] == spot then return i end
+            break
+        end
+    end
+    return spot
 end
 
 function M.choose(board, tried, anchor)

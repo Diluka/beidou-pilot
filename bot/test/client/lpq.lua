@@ -23,7 +23,7 @@ local function place(c, point)
     c:advance(100)
 end
 
-local function start(id, size, origin, authorization)
+local function start(id, size, origin, authorization, incomplete)
     local c = Client.new()
     c:allow("move", "jump", "npc_talk", "npc_reply", "party")
     c.character.id, c.character.level, c.world.map_id = id, 40, origin or seven
@@ -40,6 +40,7 @@ local function start(id, size, origin, authorization)
     c:start()
     c:manage("party", "coordination", "chat", "travel", authorization or "lpq")
     c:advance(400)
+    c.scene.players_complete = not incomplete
     c:enter(eight, -190, 454)
     place(c, { -190, 454, 191 })
     c:advance(300)
@@ -71,6 +72,20 @@ for _, mode in ipairs({ "stop", "disable", "roster", "scene" }) do
     if mode == "scene" then c:expect_failure(id, "unexpected_map") end
     assert(not c:session("lib.lpq.run") and ended.control_released and #c.held == 0)
     assert(ended.return_reason ~= "lpq_passed" and c:count("npc_talk") == 0)
+end
+
+-- 执行者已准备好带队通知，但主控尚未转发时，换队长必须撤下消息，即使队伍代次不变。
+do
+    local c = start(15, 5, seven, "lpq", true)
+    local id = c:session("lib.lpq.run").id
+    c.scene.players_complete = true
+    c:wait(function() return c:session(id).return_reason.say end)
+    assert(c:count("party") == 0)
+    c.character.party.leader_id = 11
+    c:advance(1000)
+    local ended = c:session(id)
+    if ended.status == "failed" then c:expect_failure(id, "lpq_identity_changed") end
+    assert(ended.control_released and c:count("party") == 0)
 end
 
 -- 真人队长自选五号箱。队员按真实站位换组；过期通报与旁观者发言均不能改组。

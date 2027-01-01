@@ -97,24 +97,18 @@ function M.step(ctx, state, read_source, session_id_for)
     if reason then return reason end
     if now - run.start >= 45 * 60 then return "lpq_timeout" end
     if not ctx.game.world.ready then return end
+    local c = ctx.game.character
+    if not session.session_id and (not c or not c.party or c.party.status == "unknown" or not c.hp) then
+        if now - run.start > 10 then return "lpq_entry_unconfirmed" end
+        return
+    end
+    -- 主控先于执行者读取上拍的发言；转发或续租前必须确认仍是原队和原队长。
+    if not team.matches(c, b, 5) then return "lpq_identity_changed" end
     if not session.session_id then
         if ctx.game.world.scene_generation ~= b.scene or ctx.game.world.map_id ~= protocol.map then
             return "unexpected_map"
         end
         if now - run.start > 10 then return "lpq_entry_unconfirmed" end
-        local c = ctx.game.character
-        if not c or not c.party or c.party.status == "unknown" or not c.hp then return end
-        local roster, party = team.identity(c, 5)
-        if
-            roster ~= b.roster
-            or party.id ~= b.party
-            or party.generation ~= b.generation
-            or party.leader_id ~= b.leader
-            or c.id ~= b.actor
-            or c.hp <= 0
-        then
-            return "lpq_identity_changed"
-        end
         if not run.yielded then
             run.yielded = true
             return

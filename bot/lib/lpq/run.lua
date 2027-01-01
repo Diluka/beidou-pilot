@@ -58,18 +58,7 @@ end
 
 function M.step(ctx, s, b, hold)
     local c, w = ctx.game.character, ctx.game.world
-    local roster, party = team.identity(c, board.required)
-    if
-        roster ~= b.roster
-        or party.id ~= b.party
-        or party.generation ~= b.generation
-        or party.leader_id ~= b.leader
-        or c.id ~= b.actor
-        or not c.hp
-        or c.hp <= 0
-    then
-        return "failed", "lpq_identity_changed"
-    end
+    if not team.matches(c, b, board.required) then return "failed", "lpq_identity_changed" end
     local q = s.q
     if q and q.clear and w.map_id == 922010900 then return "done", "lpq_passed" end
     if w.map_id ~= protocol.map or w.scene_generation ~= b.scene then return "failed", "unexpected_map" end
@@ -82,7 +71,7 @@ function M.step(ctx, s, b, hold)
             stage = {},
             messages = {},
         }
-        team.bind(q, s, party)
+        team.bind(q, s, c.party)
         s.q = q
     end
     team.observe(ctx, q)
