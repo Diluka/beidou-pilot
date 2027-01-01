@@ -106,13 +106,19 @@ inline bool VerifiedClaw(std::uint32_t id) {
            || id == 1472089 || (id >= 1472093 && id <= 1472095) || id == 1472100;
 }
 
+inline bool VerifiedGun(std::uint32_t id) {
+    return (id >= 1492000 && id <= 1492023) || id == 1492025 || id == 1492026 || id == 1492030 || id == 1492032
+           || (id >= 1492035 && id <= 1492038) || (id >= 1492042 && id <= 1492044) || id == 1492048;
+}
+
 inline bool VerifiedTuple(std::uint32_t weaponId, std::uint32_t actionSet, const std::string& family) {
     return (weaponId == 1322005 && actionSet == 1 && family == "mace")
            || (actionSet == 5 && family == "swordTL" && VerifiedTwoHandedSword(weaponId))
            || (actionSet == 2 && family == "spear" && VerifiedSpear(weaponId))
            || (actionSet == 3 && family == "bow" && VerifiedBow(weaponId))
            || (actionSet == 4 && family == "crossBow" && VerifiedCrossbow(weaponId))
-           || (actionSet == 7 && family == "swordOL" && VerifiedClaw(weaponId));
+           || (actionSet == 7 && family == "swordOL" && VerifiedClaw(weaponId))
+           || (actionSet == 9 && family == "gun" && VerifiedGun(weaponId));
 }
 
 template <class Read> Result Capture(std::uintptr_t user, const Read& read) {

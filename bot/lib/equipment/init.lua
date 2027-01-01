@@ -171,7 +171,8 @@ function M.step(state, ctx, expected_ref)
     local tx = { character_id = plan.character_id, scene_generation = plan.scene_generation, item_id = item.item_id,
         slot = item.slot, object_ref = item.object_ref, fingerprint = item.fingerprint,
         destination_slot = item.destination_slot }
-    if current and current.upgrade_count == 0 then
+    -- 职业换枪不表示旧武器已淘汰，不能为跨类换装出具出售证明。
+    if current and current.category == item.category and current.upgrade_count == 0 then
         tx.subject, tx.sequence = current.fingerprint, state.sequence + 1
     end
     local saved, err = receipt.record(state.path, tx)

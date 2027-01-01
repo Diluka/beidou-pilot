@@ -97,7 +97,7 @@ void CheckWeapons(std::uint32_t prefix, std::uint32_t actionSet, const std::stri
 }
 
 int main() {
-    for (const auto& expected : std::array<Result, 8>{{
+    for (const auto& expected : std::array<Result, 9>{{
              {true, Reason::None, 1322005, "mace", 1, 2},
              {true, Reason::None, 1402002, "swordTL", 5, 2},
              {true, Reason::None, 1432000, "spear", 2, 2},
@@ -106,6 +106,7 @@ int main() {
              {true, Reason::None, 1462003, "crossBow", 4, 8},
              {true, Reason::None, 1472000, "swordOL", 7, 6},
              {true, Reason::None, 1472061, "swordOL", 7, 6},
+             {true, Reason::None, 1492000, "gun", 9, 4},
          }}) {
         const auto actual = Capture(
             Fixture(expected.weaponId, expected.actionSet, expected.family, expected.moveAction | std::uint32_t{1}));
@@ -121,6 +122,7 @@ int main() {
                                        2061, 2063, 2064, 2065, 2072, 2074, 2075, 2076, 2080, 2081, 2082});
     CheckWeapons(147, 7, "swordOL", 2100, {2050, 2057, 2063, 2070, 2076, 2078, 2079, 2080, 2081, 2082,
                                            2085, 2087, 2088, 2090, 2091, 2092, 2096, 2097, 2098, 2099});
+    CheckWeapons(149, 9, "gun", 2048, {2024, 2027, 2028, 2029, 2031, 2033, 2034, 2039, 2040, 2041, 2045, 2046, 2047});
     assert(!VerifiedTuple(1402002, 2, "spear") && !VerifiedTuple(1432000, 5, "swordTL"));
     assert(!VerifiedTuple(1452000, 7, "swordOL") && !VerifiedTuple(1472000, 3, "bow"));
     assert(!VerifiedTuple(1322006, 1, "mace"));

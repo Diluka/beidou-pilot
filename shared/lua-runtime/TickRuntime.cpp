@@ -853,7 +853,11 @@ struct TickRuntime::Impl {
             return luaL_error(lua,
                               "attack_terrain expects skill id, object id, left or right and optional far distance");
         auto result = Fact::Unknown;
-        const unsigned cost = far != 0 && (skill == 3001004 || skill == 3001005 || skill == 3111006) ? 2 : 1;
+        unsigned cost = 1;
+        if (far != 0) {
+            if (skill == 5001003) cost = 3;
+            if (skill == 3001004 || skill == 3001005 || skill == 3111006) cost = 2;
+        }
         if (session.trajectoryReads + cost <= 12 && runtime.SameSharedRole(session) && runtime.observed.ready) {
             session.trajectoryReads += cost;
             result =

@@ -66,7 +66,9 @@ end
 -- 每次只使用本拍槽位。已消费的数量、收入及一次购装机会随本轮 job 跨会话传递。
 function M.plan(self, game, p, job)
     p.sales, p.pressure, p.can_buy_equipment, p.evaluation, p.refresh_gear = nil, nil, nil, nil, nil
-    p.consume_cleanup = nil
+    p.consume_cleanup, p.gun_shop, p.gun_in_bag = nil, nil, nil
+    self.report.weapon = p.weapon_id
+    self.report.loadout = nil
     local policy = self.catalog.commerce
     if not policy then return end
     local report, inventory = self.report, game.inventory
@@ -92,7 +94,8 @@ function M.plan(self, game, p, job)
     local sell_items = config.enabled(self.root, "sell_items")
     local sell_equipment = config.enabled(self.root, "sell_equipment")
     local buy_equipment = config.enabled(self.root, "buy_equipment")
-    local evaluation = (sell_equipment or buy_equipment) and equipment.inspect(self.gear.state, game) or nil
+    local equip = config.enabled(self.root, "equip")
+    local evaluation = (sell_equipment or buy_equipment or equip) and equipment.inspect(self.gear.state, game) or nil
     p.job = game.character.job
     local keep = sell_items and cleanup.reserve(game, policy)
     local sales, pressure, later, consume = {}, {}, {}, {}
@@ -134,9 +137,37 @@ function M.plan(self, game, p, job)
     p.sales, p.evaluation = sales, evaluation
     if #pressure > 0 then p.pressure = table.concat(pressure, ",") end
     if #consume > 0 then p.consume_cleanup = table.concat(consume, ",") end
-    if buy_equipment and evaluation and free[1] and free[1] > 0 and p.safe_to_resume and job and not job.purchase_attempted
-        and policy.equipment_max_cost > 0 and p.mesos > equipment_reserve(p, policy) then
+    if not evaluation then return end
+    -- 登录、转职交接和日常巡检都以实装为准，不依赖正在狩猎或药品预警。
+    if evaluation.gun_in_bag then
+        report.loadout = "gun_in_bag"
+        if equip and report.equipment == "waiting_safe" and config.enabled(self.root, "travel") then
+            p.gun_in_bag = evaluation.gun_in_bag
+        end
+    elseif evaluation.needs_gun then
+        report.loadout = "gun_missing"
+    elseif p.weapon_id and p.weapon_id // 10000 == 149 then
+        report.loadout = p.roles.ammo and p.roles.ammo.safe and "gun_ready" or "check_ammo"
+    end
+    if not buy_equipment or policy.equipment_max_cost <= 0 or not free[1] or free[1] < 1
+        or not p.safe_to_resume or job and job.purchase_attempted then return end
+    local budget = p.mesos - equipment_reserve(p, policy)
+    if job and not policy.starter_gun and budget > 0 then
         p.can_buy_equipment = true
+    end
+    if not equip or not evaluation.needs_gun or policy.equipment_max_cost < 3000 or budget < 3000 then return end
+    local gun = policy.items[1492000]
+    if not cleanup.ordinary(gun) or not equipment.purchase(evaluation, {gun}) then return end
+    for _, shop in ipairs(self.catalog.shops) do
+        if shop.map_id == 120000200 and shop.npc_id == 1091000 and shop.shop_id == 1091000 then
+            for _, id in ipairs(shop.equipment) do
+                if id == 1492000 then
+                    p.gun_shop, p.can_buy_equipment = shop, true
+                    report.loadout = "buy_gun"
+                    return
+                end
+            end
+        end
     end
 end
 
@@ -156,7 +187,8 @@ local function upgrade(p, shop, policy, live)
     for _, id in ipairs(shop.equipment) do
         local price = prices[id]
         local item = policy.items[id]
-        if cleanup.ordinary(item) and item.equipment and (not live or (price and price > 0
+        local allowed = id == 1492000 and shop == p.gun_shop or id ~= 1492000 and not policy.starter_gun
+        if allowed and cleanup.ordinary(item) and item.equipment and (not live or (price and price > 0
             and price <= policy.equipment_max_cost and p.mesos - price >= reserve)) then
             offers[#offers + 1] = item
         end
@@ -178,6 +210,7 @@ local function accepted(self, p, shop)
 end
 
 function M.needs_shop(self, p)
+    if p.gun_in_bag then return true end
     if p.refresh_gear and config.enabled(self.root, "sell_equipment") or accepted(self, p) then return true end
     if p.can_buy_equipment and config.enabled(self.root, "buy_equipment") then
         for _, shop in ipairs(self.catalog.shops) do
@@ -192,6 +225,18 @@ end
 -- 优先使用补给选中的同一窗口；仅清包或授权购装时也能选到普通装备店。
 function M.choose(self, p, supplies)
     if supplies and not config.enabled(self.root, "restock") then supplies = nil end
+    -- 先换枪，才能在同一轮按新武器购买子弹，避免提前访问并跳过唯一的弹药商店。
+    local gun = p.gun_shop
+    if gun and gun.reachable and not self.cycle.skipped[gun.map_id .. ":" .. gun.npc_id] then
+        return gun, "buy_equipment"
+    end
+    if p.gun_in_bag then
+        local closest
+        for _, shop in ipairs(self.catalog.sold[2330000] or {}) do
+            if shop.reachable and (not closest or shop.cost < closest.cost) then closest = shop end
+        end
+        if closest then return closest, "equip" end
+    end
     if supplies and (not p.pressure or accepted(self, p, supplies)) then return supplies, "restock" end
     if not p.sales then return end
     local refresh = p.refresh_gear and config.enabled(self.root, "sell_equipment")

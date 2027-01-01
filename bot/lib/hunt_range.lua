@@ -27,7 +27,17 @@ local weapon_actions = {
         ordinary = {{0, -81, 30, 5}, {0, -26, 30, -10}}},
     [147] = {family = "swordOL", action_set = 7, ammo = 2070, near = {65},
         ordinary = {{20, -30, 84, -15}, {12, -30, 83, -16}}},
+    -- 普通子弹路径不接受 2331、2332 特种弹。动作组 9 仅有 swingT1、swingT2，早退保留 65。
+    [149] = {family = "gun", action_set = 9, ammo = 2330, near = {61, 63, 65},
+        ordinary = {{31, -54, 63, -5}, {15, -36, 61, -5}}},
 }
+
+function M.ammo_requirement(kind, row, fallback)
+    local need = row.bulletConsume or row.bulletCount or fallback
+    -- 双弹射击的等级表必须明确两发，不能按普攻一发推断。
+    if kind == 149 and (row.bulletCount ~= 2 or need ~= 2) then return end
+    return weapon_actions[kind].ammo, need
+end
 
 -- 查询不给动作授权，不因缺蓝偷偷换成普通攻击。资源提示不流入求交或施放兜底。
 function M.query(skill_id, character, inventory, bullet_count)
@@ -76,12 +86,15 @@ function M.query(skill_id, character, inventory, bullet_count)
         for _, box in ipairs(g.boxes) do g.far_x = math.max(g.far_x, box[3], -box[1]) end
         effect.obstruction = "ignore_terrain"
     elseif effect.evidence == "physical_projectile" and g.far_x and actions.near and attack.skill_id then
-        local row = learned.resource or {}
-        local need = row.bulletConsume or row.bulletCount or bullet_count or 1
+        local family, need = M.ammo_requirement(weapon // 10000, learned.resource or {}, bullet_count or 1)
+        if not need then
+            attack.status, attack.reason, attack.effects = "unknown", "skill_resource_unavailable", {}
+            return attack
+        end
         local available = false
         for _, item in ipairs(inventory.items or {}) do
-            if item.item_id // 1000 == actions.ammo and ammo.usable(character.level, item.item_id)
-                and item.quantity >= need then
+            if item.item_id // 1000 == family and ammo.usable(character.level, item.item_id)
+                and item.quantity and item.quantity >= need then
                 available = true
                 break
             end

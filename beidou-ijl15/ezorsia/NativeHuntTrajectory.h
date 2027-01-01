@@ -96,12 +96,14 @@ struct PhysicalRayResult {
     bool endpointKnown = false;
 };
 
+constexpr unsigned kMaxPhysicalRays = 3;
+
 struct PhysicalResult {
     Status status = Status::Unknown;
     Reason reason = Reason::None;
     Point start{};
     std::int32_t footholdSn = 0;
-    std::array<PhysicalRayResult, 2> rays{};
+    std::array<PhysicalRayResult, kMaxPhysicalRays> rays{};
     std::uint32_t rayCount = 0;
 };
 
@@ -299,12 +301,16 @@ inline bool ClawSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
     return skillId == 4001344 && NativeWeaponAttackProfile::VerifiedClaw(equipmentId);
 }
 
+inline bool GunSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
+    return skillId == 5001003 && NativeWeaponAttackProfile::VerifiedGun(equipmentId);
+}
+
 // For an already verified ground attack profile, 0x950921 starts at
 // 65 and replaces it with the action-RECT result when available. Every verified
 // bow/crossbow action yields 30; its pre-RECT exits retain 65. Every verified claw action
-// and pre-RECT exit yields 65.
+// and pre-RECT exit yields 65. Gun group 9 uses swingT1 (63) or swingT2 (61).
 inline bool PhysicalNearCandidates(std::uint32_t equipmentId, std::uint32_t skillId,
-                                   std::array<std::int32_t, 2>& output, std::uint32_t& count) {
+                                   std::array<std::int32_t, kMaxPhysicalRays>& output, std::uint32_t& count) {
     if (ArrowSkill(equipmentId, skillId)) {
         output = {{30, 65}};
         count = 2;
@@ -315,19 +321,26 @@ inline bool PhysicalNearCandidates(std::uint32_t equipmentId, std::uint32_t skil
         count = 1;
         return true;
     }
-    output = {{0, 0}};
+    if (GunSkill(equipmentId, skillId)) {
+        output = {{61, 63, 65}};
+        count = 3;
+        return true;
+    }
+    output = {};
     count = 0;
     return false;
 }
 
-// These are the complete V17 resource-backed passive levels 0..8 for the
-// supported skills: bow/crossbow 300 + 15*level, claw 200 + 25*level.
+// Bow/crossbow and claw use passive levels 0..8. Double Fire instead uses
+// its own level's range (215..350 in ten pairs of levels).
 inline bool ValidPhysicalFarDistance(std::uint32_t equipmentId, std::uint32_t skillId,
                                      std::int32_t farDistance) {
     if (ArrowSkill(equipmentId, skillId))
         return farDistance >= 300 && farDistance <= 420 && (farDistance - 300) % 15 == 0;
     if (ClawSkill(equipmentId, skillId))
         return farDistance >= 200 && farDistance <= 400 && (farDistance - 200) % 25 == 0;
+    if (GunSkill(equipmentId, skillId))
+        return farDistance >= 215 && farDistance <= 350 && (farDistance - 215) % 15 == 0;
     return false;
 }
 
@@ -463,7 +476,7 @@ PhysicalResult EvaluatePhysicalProjectile(const Context& context, std::uintptr_t
         result.reason = Reason::FingerprintMismatch;
         return result;
     }
-    std::array<std::int32_t, 2> nearDistances{};
+    std::array<std::int32_t, kMaxPhysicalRays> nearDistances{};
     if (!PhysicalNearCandidates(equipmentId, skillId, nearDistances, result.rayCount)) {
         result.reason = Reason::UnsupportedPhysicalProfile;
         return result;

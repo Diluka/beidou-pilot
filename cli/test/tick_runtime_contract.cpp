@@ -90,7 +90,8 @@ public:
         ++queries["attack_terrain"];
         const bool magic = (skill == 2001004 || skill == 2301005) && far == 0;
         const bool arrow = (skill == 3001005 || skill == 3111006) && far == 420;
-        if (object != 7 || (!magic && !arrow)) return Fact::Unknown;
+        const bool gun = skill == 5001003 && far == 215;
+        if (object != 7 || (!magic && !arrow && !gun)) return Fact::Unknown;
         return facingLeft ? Fact::False : Fact::True;
     }
 
@@ -1622,6 +1623,20 @@ end)lua"));
     StatusIs(runtime, "mob-hp", "completed", "script_returned");
     Check(native.queries["attack_terrain"] == 9 && native.intentCalls == 0 && native.heldCalls == 0,
           "only bounded read-only queries reach the adapter; each bow query with a range consumes two slots");
+
+    native.state.character.attackProfile = {true, 1492000, "gun", 9, 4};
+    Start(runtime, "gun-terrain", Source(R"lua(function main(c)
+  local profile = c.game.character.attack_profile
+  assert(profile.weapon_id == 1492000 and profile.family == 'gun' and profile.action_set == 9 and profile.move_action == 4)
+  for i = 1, 4 do assert(c.game.attack_terrain(5001003, 7, 'right', 215) == true) end
+  assert(c.game.attack_terrain(5001003, 7, 'right', 215) == nil)
+  assert(c.game.attack_terrain(2001004, 7, 'left') == nil)
+  return 'done'
+end)lua"));
+    Step(native, runtime);
+    StatusIs(runtime, "gun-terrain", "completed", "script_returned");
+    Check(native.queries["attack_terrain"] == 13 && native.intentCalls == 0 && native.heldCalls == 0,
+          "four Double Fire queries consume all twelve rays without issuing an attack");
 }
 
 void Draft() {

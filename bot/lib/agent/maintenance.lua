@@ -183,6 +183,10 @@ function M.allowed(self)
             return config.enabled(root, "restock") and manuals.allowed(root, op.kind)
         end
         if job.shop_permission and not config.enabled(root, job.shop_permission) then return false end
+        if op and op.kind == "shop_buy_equipment" and op.item_id == 1492000 then
+            local settings = config.read_values(root)
+            if not config.enabled(root, "equip") or settings.target_job_duplicate or settings.target_job ~= "522" then return false end
+        end
         if op then return commerce.allowed(root, op.kind) end
     end
     return true
@@ -487,6 +491,9 @@ local function observe(self, context, now, view, hunt_id)
         p.roles.hp and p.roles.hp.have or "?", p.roles.mp and p.roles.mp.have or "?",
         p.roles.ammo and p.roles.ammo.have or "?", self.report.food or "?",
         p.pressure or ""}, ":") or p.pressure
+    if p.gun_shop or p.gun_in_bag then
+        self.shortage = (self.shortage or "") .. ":gun:" .. (p.gun_in_bag or "buy")
+    end
     if not self.shortage then self.last_shortage = nil end
 end
 
@@ -807,6 +814,16 @@ local function supply_step(self, context)
             local ok, reason = reserve_return(self, context)
             if reason == "pending" then return end
             if not ok then return finish(self, context, reason) end
+        end
+        -- 野外背包已有枪时只借用安全店图。换装后重算弹药，不开无用窗口，也不把该店记为已访问。
+        if job.shop_permission == "equip" then
+            if not job.before_shop then
+                job.before_shop, self.gear.next_check = true, 0
+                return
+            end
+            job.before_shop, job.target, job.npc, job.shop_permission = nil, nil, nil, nil
+            if p.gun_in_bag then return finish(self, context, "equip_unavailable") end
+            return
         end
         local npc = shop_target(game, job.npc)
         if not npc or not npc.object_id or not npc.x or not npc.y then return finish(self, context, "npc_unavailable") end

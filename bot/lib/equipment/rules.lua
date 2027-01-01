@@ -1,6 +1,8 @@
 -- 装备、清包与购置共用同一套穿戴和比较规则。计划不保留原生只读代理。
-local adventurer_jobs = require("lib.profession.skill_templates").adventurer_jobs
+local config = require("lib.config")
+local routes = require("lib.profession.skill_templates")
 local M = {}
+local starter_weapons = { [1302000] = true, [1312004] = true, [1322005] = true }
 local stats = {
     "strength", "dexterity", "intelligence", "luck", "max_hp", "max_mp", "weapon_attack", "magic_attack",
     "weapon_defense", "magic_defense", "accuracy", "avoidability", "hands", "speed", "jump",
@@ -102,7 +104,14 @@ function M.snapshot(game)
                 return nil, "inventory_unavailable"
             end
             -- false 是有物但详情不全；不能拿它当作空槽确认换装。
-            plan.bag[slot] = normalize(raw, plan) or false
+            local item = normalize(raw, plan)
+            plan.bag[slot] = item or false
+            -- 无法识别的装备、无法核对的枪或已持有同款时，不能再购买入门短枪。
+            local id = item and item.item_id or integer(raw.item_id)
+            if not id or id // 1000000 ~= 1 or id == 1492000
+                or id // 10000 == 149 and (not item or item.destination_slot ~= -11) then
+                plan.skip_gun_purchase = true
+            end
             plan.last_slot = math.max(plan.last_slot, slot)
             plan.protected = plan.protected + 1
         end
@@ -163,12 +172,21 @@ function M.plan(state, game, expected_ref)
     local plan, reason = M.snapshot(game)
     if not plan then return nil, reason end
     local expected = expected_ref and M.identity(expected_ref)
+    local weapon = plan.equipped[-11]
+    local switch_gun = false
+    -- 换枪只核对武器槽，不能同时处理已穿的盾牌。
+    if routes.job_stage(routes.templates.corsair, game.character.job) and not plan.equipped[-10]
+        and (not weapon or starter_weapons[weapon.item_id] and wearable(plan, weapon)) then
+        local settings = config.read_values(state.root)
+        switch_gun = settings and not settings.target_job_duplicate and settings.target_job == "522"
+    end
+    local gun
     local claimed = {}
     -- 按正槽升序处理，内容等价的副本只选最小槽。V17 背包数组至多 256 格。
     for slot = 1, plan.last_slot do
         local item = plan.bag[slot]
         -- 已转职的冒险家不会跨职业系。不能把等级、四维、人气或空槽不符当作职业不符。
-        if item and plan.mask and adventurer_jobs[game.character.job] and item.requirements.job > 0
+        if item and plan.mask and routes.adventurer_jobs[game.character.job] and item.requirements.job > 0
             and item.requirements.job <= 31 and item.requirements.job & plan.mask == 0
             and item.upgrade_count == 0 and not state.proofs[item.fingerprint] then
             plan.sales[slot] = { item_id = item.item_id, slot = slot, quantity = 1, incompatible = true,
@@ -178,7 +196,12 @@ function M.plan(state, game, expected_ref)
             item.wearable = true
             local current = plan.equipped[item.destination_slot]
             local usable = current and wearable(plan, current)
-            if (not expected_ref or expected == item.identity)
+            local matching = not expected_ref or expected == item.identity
+            -- 不先换成更强的棍棒，否则下一拍就失去了用新手武器换枪的条件。
+            local prefer_gun = switch_gun and item.destination_slot == -11
+            if prefer_gun and item.category == 149 then
+                if matching and (not gun or compare(item, gun)) then gun = item end
+            elseif matching and not prefer_gun
                 and (usable and compare(item, current) or not expected_ref and not current and fills_empty(item)) then
                 local selected = plan.candidate
                 if not selected or compare(item, selected) then plan.candidate = item end
@@ -199,17 +222,29 @@ function M.plan(state, game, expected_ref)
         end
         ::continue::
     end
+    -- 交易要复核现穿实例，空武器槽只可从背包穿戴。
+    if gun then
+        plan.candidate, plan.gun_in_bag = gun, gun.item_id
+    elseif switch_gun and weapon and not plan.skip_gun_purchase and not expected_ref then
+        plan.needs_gun = true
+    end
     return plan
 end
 
--- 预算与授权由补给层筛过；这里只接受唯一能胜过所有其它合格商品的候选。
+-- 预算与授权由补给层筛过；先选缺少的入门短枪，其余商品只接受唯一的明确升级。
 function M.purchase(plan, offers)
     if not plan.free_slots or plan.free_slots < 1 then return end
-    local options, best = {}, nil
+    local options, best, gun = {}, nil, nil
     for _, offer in ipairs(offers) do
         local item = normalize(offer)
         local current = item and plan.equipped[item.destination_slot]
-        if current and wearable(plan, current) and wearable(plan, item) and compare(item, current) then
+        if not current or not wearable(plan, current) or not wearable(plan, item) then goto continue end
+        if item.item_id == 1492000 then
+            if plan.needs_gun and item.destination_slot == -11 then
+                if gun then return end
+                gun = { item_id = item.item_id, destination_slot = -11, current_fingerprint = current.fingerprint }
+            end
+        elseif (item.destination_slot ~= -11 or not (plan.needs_gun or plan.gun_in_bag)) and compare(item, current) then
             for _, owned in pairs(plan.bag) do
                 if owned and owned.wearable and compare(owned, item) ~= nil then goto continue end
             end
@@ -218,6 +253,7 @@ function M.purchase(plan, offers)
         end
         ::continue::
     end
+    if gun then return gun end
     if not best then return end
     for _, item in ipairs(options) do
         if item ~= best and not compare(best, item) then return end

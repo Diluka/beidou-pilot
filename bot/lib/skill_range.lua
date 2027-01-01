@@ -17,6 +17,7 @@ local direct = {
     [3001004] = arrow_skill, [3001005] = arrow_skill,
     [3111006] = {branch = "bow", limit = 30},
     [4001344] = {branch = "claw", limit = 20},
+    [5001003] = {branch = "gun", limit = 20},
 }
 local limits = {[2121005] = 30, [2301002] = 30, [3121006] = 30, [3221005] = 30}
 
@@ -118,7 +119,10 @@ local function physical_range(request, weapon, job)
     local rule = projectile[weapon]
     local far_x, missing = nil, {"near_x", "ranged_branch_selection"}
     local modifier = {kind = "weapon_base", base_far_x = rule.base, weapon = weapon}
-    if not rule.adventurer then
+    if request.action == "skill" and weapon == "gun" then
+        far_x = request.resource.range
+        modifier.kind, modifier.skill_id, modifier.level = "skill_range", request.skill_id, request.level
+    elseif not rule.adventurer then
         far_x = rule.base
     else
         local passive_id = adventurer_jobs[job] and rule.adventurer or cygnus_jobs[job] and rule.cygnus
@@ -245,7 +249,7 @@ function M.resolve(request)
         elseif branch == "swing" then
             out.effects[1] = melee_range(request.weapon ~= 1322005) -- only this item was tested with both skills
             if rule.area then out.effects[1].multiple_targets = true end
-        elseif branch == "arrow" or branch == "bow" or branch == "claw" then
+        elseif branch == "arrow" or projectile[branch] then
             if not weapon then
                 out.reason = "weapon_unknown"
                 return out
@@ -254,10 +258,26 @@ function M.resolve(request)
                 out.applicability, out.reason = "not_applicable", "weapon_mismatch"
                 return out
             end
-            local family = branch == "claw" and 4 or 3
-            if adventurer_jobs[job] and job // 100 ~= family or cygnus_jobs[job] then
+            local family = sid // 1000000
+            if adventurer_jobs[job] and job // 100 ~= family or cygnus_jobs[job]
+                or branch == "gun" and job ~= 500 and job ~= 520 then
                 out.applicability, out.reason = "not_applicable", "job_mismatch"
                 return out
+            end
+            if branch == "gun" then
+                -- 三连射杀可能改派双弹，不把本次几何套在已学三连的角色上。
+                local passives = request.passives
+                local triple = passives and (passives[5210000] or passives["5210000"])
+                if type(triple) == "table" then triple = triple.level end
+                if triple and triple > 0 then
+                    out.reason = "insufficient_evidence"
+                    return out
+                end
+                -- 双弹射击每两级一档，必须有当级 range，不回退到火枪普攻的 200。
+                if not request.resource or request.resource.range ~= 200 + 15 * ((level + 1) // 2) then
+                    out.reason = "skill_resource_unavailable"
+                    return out
+                end
             end
             out.effects[1] = physical_range(request, weapon, job)
         elseif sid == 2121005 then

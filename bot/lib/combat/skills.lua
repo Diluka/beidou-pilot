@@ -50,8 +50,13 @@ end
 -- 独立战斗不传 hp_floor，维持原来的单攻范围。Hunt 在同一次遍历中分别择优，并可生成菜单。
 local function automatic(character, inventory, options, hp_floor)
     local result, reason = {}, nil
+    local pirate_skill, double_fire = false, false
     for raw_id, entry in pairs(character.skills) do
         local id = tonumber(raw_id)
+        if character.job == 500 and entry.level > 0 and id // 10000 == 500 then
+            pirate_skill = true
+            if id == 5001003 then double_fire = true end
+        end
         local row = entry.resource
         local kind, missing = slot(id, row)
         if entry.level > 0 and (kind or missing or (row and (row.damage or row.mad or 0) > 0)) then
@@ -76,12 +81,17 @@ local function automatic(character, inventory, options, hp_floor)
     end
     if result.single or result.area then return result end
     if not character.skills_complete then return nil, "skills_unavailable" end
-    if reason then return nil, reason end
-    if character.job ~= 0 and character.job ~= 1000 then return nil, "no_attack_skill" end
+    -- 仅自动 Hunt 在一转未加点或学了双弹但仍拿新手棍棒时过渡；换枪后不替代缺弹或缺蓝。
+    local transition = hp_floor and character.job == 500 and (double_fire or not pirate_skill)
+        and character.attack_profile and character.attack_profile.weapon_id == 1322005
+    if not transition then
+        if reason then return nil, reason end
+        if character.job ~= 0 and character.job ~= 1000 then return nil, "no_attack_skill" end
+    end
     local shot = range.query(nil, character, inventory)
     if not shot.weapon_id then return nil, "skill_range_unverified" end
     shot.mob_count, shot.hp_cost, shot.mp_cost, shot.power = 1, 0, 0, 1
-    return {single = shot}
+    return {single = shot, hunt_only = transition}
 end
 
 function M.choose(character, inventory, id, options)
