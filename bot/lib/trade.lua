@@ -50,13 +50,16 @@ function M.stage(self, context, op, quantity, sale)
 end
 
 -- 不把上一拍的 game 代理带到下一拍。充值报价由宿主按原槽核验，普通货单看本拍。
-function M.window(self, ctx)
-    local shop, live = ctx.game.shop, self.live
-    if not shop or shop.status ~= "ok" or not shop.open or not shop.window or not live.window_ref
-        or (live.buy_tab_index ~= 0 and live.buy_tab_index ~= 1)
+function M.window(self, ctx, live)
+    local shop = ctx.game.shop
+    live = live or self.live
+    -- 整份窗口链未读到时没有换店证据。已读到关窗、异店、异页或歧义窗口则立即停止。
+    if not shop or shop.status == "unavailable" then return nil end
+    if shop.status ~= "ok" or not shop.open or not shop.window or not live.window_ref
+        or live.npc_id ~= self.job.npc or (live.buy_tab_index ~= 0 and live.buy_tab_index ~= 1)
         or shop.window.instance_ref ~= live.window_ref or shop.npc_id ~= self.job.npc
         or shop.buy_tab_index ~= live.buy_tab_index or not shop.unavailable or #shop.unavailable > 0
-        or shop.quantity_dialog or not shop.buy_items or shop.busy == nil then return nil end
+        or shop.quantity_dialog or not shop.buy_items or shop.busy == nil then return nil, "shop_window_changed" end
     return {open = true, npc_id = shop.npc_id, busy = shop.busy, buy_items = shop.buy_items,
         recharges = live.recharges, groups = live.groups}
 end
@@ -245,9 +248,9 @@ function M.poll(self, ctx)
     if ours and slot.effect == "rejected" and slot.dispatched == false then
         return true, settle(self, ctx, {ok = false, status = "rejected", reason = slot.reason})
     end
-    local window = M.window(self, ctx)
-    if not window then return true, "shop_window_changed" end
-    if ours and slot.dispatched and slot.input_action == "shop_trade" and slot.input_item_id == op.item_id
+    local window, reason = M.window(self, ctx)
+    if reason then return true, reason end
+    if window and ours and slot.dispatched and slot.input_action == "shop_trade" and slot.input_item_id == op.item_id
         and not window.busy and not p.error and p.mesos and slot.shop_quote then
         local total, occupied = stock(game.inventory, op)
         -- 飞镖和子弹的原版整组报价仍要过原生限额，但不能用它代替北斗实际结算额。
@@ -266,6 +269,7 @@ function M.poll(self, ctx)
                 ammo_quote = fence.ammo_proceeds and slot.shop_quote})
         end
     end
+    -- 长帧之后先核对当前原单。只有仍然没有充分证据才结束本轮并保留收据。
     if ctx.tick.time - fence.started >= 2 then return true, "trade_unconfirmed" end
     return false
 end

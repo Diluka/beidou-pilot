@@ -98,6 +98,7 @@ function M.new(context)
         self.job, self.receipt = receipt.resume, receipt
         self.scroll_used, self.notice_generation = self.job.scroll_used, self.job.notice_generation
         self.pet.done, self.pet.reason = self.job.kind ~= "pet" and self.job.pet_reason ~= nil, self.job.pet_reason
+        self.report.pet_missing = self.job.pet_missing
         local op = receipt.operation
         if op.kind == "gacha" then
             local status, workflow = gacha.settle(self, context, receipt)
@@ -251,12 +252,13 @@ local function finish(self, context, reason)
     if self.query then query.cancel(self.query) end
     if job.kind == "pet" then
         self.pet.done, self.pet.reason, self.report.pet = true, reason, reason
+        self.report.pet_missing = job.startup and job.startup.missing or job.pet_missing
         self.pet_window, self.report.pet_refuge = nil, nil
         self.next_wear = context.tick.time + 10
         -- ok 决定是否交还暂存目标；召唤结果仍以 reason 为准，未确认也不能重发。
         ok = job.login_pet ~= nil and job.previous ~= nil
-            or job.upkeep == true and (reason == "ready" or reason == "pet_wear_rejected")
-        self.restocked = reason == "ready" or reason == "active"
+            or job.upkeep == true and (reason == "ready" or reason == "equipment_partial" or reason == "pet_wear_rejected")
+        self.restocked = reason == "ready" or reason == "active" or reason == "equipment_partial"
         self.medicine.next_at = 0
         self.report.supply = "watching"
     elseif job.kind == "potion" then
@@ -293,7 +295,7 @@ local function finish(self, context, reason)
     if self.report.supply == "watching" and self.report.catalog_error then self.report.supply = self.report.catalog_error end
     io_module.event(context, "agent/" .. job.kind, {status = reason, request_id = job.id, automatic = job.auto,
         sold = job.sold, sold_slots = job.sold_slots, discarded = job.discarded, proofs = job.proofs,
-        proceeds = job.proceeds, purchased = job.purchased,
+        proceeds = job.proceeds, purchased = job.purchased, missing = job.kind == "pet" and self.report.pet_missing or nil,
         hunt_minutes = job.kind == "supply" and self.report.hunt_minutes or nil})
     return {kind = "finish", id = job.kind == "move" and job.id or nil, status = reason, ok = ok, previous = job.previous}
 end
@@ -301,6 +303,7 @@ end
 local function handoff(self, context, operation)
     local world = context.game.world
     self.job.pet_reason = self.pet.reason
+    if self.job.kind ~= "pet" then self.job.pet_missing = self.report.pet_missing end
     self.job.scroll_used = self.scroll_used
     self.handoff = {
         done = true, kind = "agent_operation", character_id = context.game.character.id,
@@ -634,12 +637,33 @@ local function shop_target(game, npc_id)
     return found
 end
 
+-- 同一轮缺样共用一次观察期，窗口忙、背包和金币轮流缺读也不续期。已派发的原生交易由 trade.poll 计时。
+local function shop_timeout(self, context, reason)
+    local cycle, now = self.cycle, context.tick.time
+    cycle.shop_wait = cycle.shop_wait or now + 2
+    if now >= cycle.shop_wait then return reason end
+end
+
+local function wait_shop(self, context, reason)
+    if shop_timeout(self, context, reason) then return finish(self, context, reason) end
+end
+
 local function return_from_operation(self, context)
     local receipt = self.receipt
     local job, result, op = self.job, receipt.result, receipt.operation
-    self.receipt = nil
     if context.game.character.id ~= receipt.character_id or context.game.world.map_id ~= result.map_id
         or context.game.world.scene_generation ~= result.scene_generation then return "resume_identity_changed" end
+    -- 成交后的盘点依赖原单；没读全之前不消费回执，也不改写原槽快照。
+    if result.ok and result.shop and job.kind == "supply" and job.npc == op.npc_id and self.stock then
+        local view, reason = trade.window(self, context, result.shop)
+        if reason then return reason end
+        if not view or view.busy then return shop_timeout(self, context, "shop_unconfirmed") end
+        if self.stock.error == "inventory_unavailable" then return shop_timeout(self, context, self.stock.error) end
+        if op.kind ~= "shop_open" and not self.stock.error and not self.stock.mesos then
+            return shop_timeout(self, context, "mesos_unavailable")
+        end
+    end
+    self.receipt = nil
     if op.kind == "dismiss_notice" then
         if op.npc_id ~= 9000066 or job.notice_generation ~= result.scene_generation then return "notice_changed" end
         self.report.notice = result.reason or result.status
@@ -741,6 +765,17 @@ local function supply_step(self, context)
     local job, p, game = self.job, self.stock, context.game
     if job.service_error then return finish(self, context, job.service_error) end
     if not M.can_supply(self) then return finish(self, context, "supply_catalog_unavailable") end
+    local view, window_error
+    if self.live then
+        self.report.supply = "shopping"
+        view, window_error = trade.window(self, context)
+        if window_error then return finish(self, context, window_error) end
+        if not view or view.busy then return wait_shop(self, context, "shop_unconfirmed") end
+        self.live.busy = view.busy
+        observe(self, context, context.tick.time, view)
+        p = self.stock
+        if p.error == "inventory_unavailable" then return wait_shop(self, context, p.error) end
+    end
     if not p or p.error then return finish(self, context, p and p.error or "supply_catalog_unavailable") end
     if job.equip_error then return finish(self, context, job.equip_error) end
     if job.purchased_ref and not job.target then
@@ -880,17 +915,15 @@ local function supply_step(self, context)
         job.before_shop_until = nil
         return handoff(self, context, {kind = "shop_open", npc_id = job.npc, object_id = npc.object_id})
     end
-    self.report.supply = "shopping"
     local shop = selected_shop(self)
     if not shop then return finish(self, context, "shop_unconfirmed") end
-    local view = trade.window(self, context)
-    if not view or view.busy then return finish(self, context, "shop_unconfirmed") end
-    observe(self, context, context.tick.time, view)
-    p = self.stock
-    if p.error then return finish(self, context, p.error) end
+    -- 单独清包或购装不会走 restock.step 的余额检查。
+    if not restocking and not job.close and not p.mesos then return wait_shop(self, context, "mesos_unavailable") end
     local op, sale = commerce.order(self, shop, false)
     local tx = restocking and not op and not job.close and restock.step(self.cycle, p, shop, view,
         manuals.can_expand(self, context, p))
+    if tx and tx.kind == "wait" then return wait_shop(self, context, tx.reason) end
+    self.cycle.shop_wait = nil
     if tx and tx.kind == "expand" then
         job.full_shop = true
         return handoff(self, context, {kind = "shop_close", npc_id = job.npc})
@@ -918,7 +951,6 @@ local function supply_step(self, context)
         return handoff(self, context, {kind = "shop_" .. tx.kind, npc_id = job.npc, item_id = tx.item_id,
             capacity = tx.target, cost = tx.cost, slot = tx.slot, quantity = tx.slot and tx.quantity_before or nil})
     end
-    if tx and tx.kind == "wait" then return finish(self, context, tx.reason) end
     if tx and tx.kind == "hold" then return finish(self, context, tx.reason) end
     local purchase = commerce.order(self, shop, true)
     if purchase then return handoff(self, context, purchase) end
@@ -927,6 +959,14 @@ local function supply_step(self, context)
     end
     job.close = nil
     return handoff(self, context, {kind = "shop_close", npc_id = job.npc})
+end
+
+local function prepare_wear(self, context)
+    local wear, reason, missing = startup.resume_wear(self.job, context.game)
+    self.job.pet_missing = missing
+    if not wear then return finish(self, context, reason or "active") end
+    self.job.purchase = true
+    return wear
 end
 
 local function check_pet(self, context, busy)
@@ -970,10 +1010,7 @@ local function check_pet(self, context, busy)
         if result.status == "active" then
             if self.job.previous then return finish(self, context, "active") end -- 续穿留给日常检查。
             self.job.login_pet = nil
-            local wear = startup.resume_wear(self.job, game)
-            if not wear then return finish(self, context, "active") end
-            self.job.purchase = true
-            return wear
+            return prepare_wear(self, context)
         end
         if op.kind == "pet_summon" then return finish(self, context, "summon_unconfirmed") end
         local action = pet.step(self.pet, {owned = owned, pet_id = id, active = false})
@@ -1005,10 +1042,7 @@ local function check_pet(self, context, busy)
         if row and not row.active then
             self.job.login_pet = login_pet(game, row)
         elseif row and not (game.dialog and game.dialog.dialog_open) then
-            local wear = startup.resume_wear(self.job, game)
-            if not wear then return finish(self, context, "active") end
-            self.job.purchase = true
-            return wear
+            return prepare_wear(self, context)
         end
         return {kind = context.agent_login and "pet_login" or "pet_check", item_id = id, slot = slot}
     end
@@ -1046,13 +1080,16 @@ end
 -- 新会话从首次观察重新计时，补给、领奖的交接不会让未决变成可重试。
 local function check_wear(self, context, now)
     local reason = self.pet.reason
-    if reason ~= "active" and reason ~= "ready" and reason ~= "pet_wear_rejected" then return end
+    if reason ~= "active" and reason ~= "ready" and reason ~= "equipment_partial" and reason ~= "pet_wear_rejected" then return end
     if not self.next_wear then self.next_wear = now + 10 end
     if now < self.next_wear then return end
     self.next_wear = now + 10
     local game = context.game
     local job = {kind = "pet", auto = true, purchase = true, upkeep = true}
-    local op = startup.resume_wear(job, game)
+    local op, status, missing = startup.resume_wear(job, game)
+    if status == "equipment_partial" or status == "ready" then
+        self.report.pet_missing, self.pet.reason, self.report.pet = missing, status, status
+    end
     if not op then return end
     local window = {operation = op, character_id = game.character.id}
     if not pet_refuge.confirm(window, context) then return end
@@ -1243,13 +1280,14 @@ function M.step(self, context, status, busy, request, scheduler)
     if self.receipt then
         local reason = return_from_operation(self, context)
         if reason then return finish(self, context, reason) end
+        if self.receipt then return end
     end
     local job = self.job
     if job and job.interrupt then
         if self.shop_identity then
-            local view = trade.window(self, context)
-            if not view then return finish(self, context, "shop_unconfirmed") end
-            if view.busy then return end
+            local view, reason = trade.window(self, context)
+            if reason then return finish(self, context, reason) end
+            if not view or view.busy then return wait_shop(self, context, "shop_unconfirmed") end
             return handoff(self, context, {kind = "shop_close", npc_id = job.npc})
         end
         return finish(self, context, job.interrupt)
@@ -1268,7 +1306,13 @@ function M.step(self, context, status, busy, request, scheduler)
             or not self.stock.safe_to_resume or self.deferred_restock ~= (self.stock.pressure or "")) then
             self.deferred_restock = nil
         end
-        local needs_supply = not self.deferred_restock and self.shortage and self.shortage ~= self.last_shortage
+        -- 预警只说明顺路能清。狩猎中要专程出发，必须是同一栏已满且有可清槽，
+        -- 或本来就需要补货、整备。不能用另一栏的空位或卖品数量判断这次是否值得走。
+        local stock = self.stock
+        local defer_cleanup = request_kind == "hunt" and stock and stock.pressure and not stock.full_cleanup
+            and not (stock.low and config.enabled(self.root, "restock") or stock.weapon_shop or stock.weapon_in_bag)
+        self.report.cleanup_deferred = defer_cleanup or nil
+        local needs_supply = not defer_cleanup and not self.deferred_restock and self.shortage and self.shortage ~= self.last_shortage
         local op, pet_needed
         local following = request_kind == "follow" and config.enabled(self.root, "restock") and M.can_supply(self)
         if observed and context.agent_maintenance and not busy and (not request_kind or following)

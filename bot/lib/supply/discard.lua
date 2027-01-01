@@ -41,6 +41,7 @@ function M.plan(self, game, p)
     local key = ("drop:%d:%d"):format(row.slot, row.item_id)
     p.consume_cleanup = p.consume_cleanup and p.consume_cleanup .. "," .. key or key
     if p.free_slots <= 3 then p.pressure = p.pressure and p.pressure .. "," .. key or key end
+    if p.free_slots == 0 then p.full_cleanup = true end
 end
 
 local function settle(self, ctx, rejected)

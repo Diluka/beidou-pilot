@@ -23,6 +23,8 @@ local function weapon(slot, gun)
         remaining_upgrade_slots = 7,
         upgrade_count = 0,
         attack_speed = 5,
+        action_set = gun and 9 or 1,
+        after_image = gun and "gun" or "mace",
         strength = 0,
         dexterity = 0,
         intelligence = 0,
@@ -76,7 +78,11 @@ local function fixture(mode)
         "120000200\t1091000\t1091000\t0\t1\t1492000",
         "120000200\t1091002\t1091002\t3\t2000002\t2000003\t2330000\t2",
         "starter_weapon\t10000\t1000000\t3000\t0\t0\t1",
-        "1492000\t0\t-11\t7\t5\t10\t16" .. ("\t0"):rep(11) .. "\t13" .. ("\t0"):rep(8) .. "\t150842304000000000",
+        "1492000\t0\t-11\t7\t5\t10\t16"
+            .. ("\t0"):rep(11)
+            .. "\t13"
+            .. ("\t0"):rep(8)
+            .. "\t150842304000000000\t9\tgun",
     }, "\n") .. "\n")
     return c
 end
@@ -187,7 +193,7 @@ for _, owned in ipairs({ false, true }) do
     if owned then assert(c:read("state.json"):find('"supply":"planning"'), c:read("state.json")) end
 end
 
-for _, mode in ipairs({ "owned", "missing", "medicine", "busy", "gate_closed" }) do
+for _, mode in ipairs({ "owned", "missing", "medicine", "busy", "gate_closed", "bag_gap", "shop_busy", "wallet_gap" }) do
     local c = fixture()
     c:allow("equip")
     local gun = weapon(1, true)
@@ -216,6 +222,13 @@ for _, mode in ipairs({ "owned", "missing", "medicine", "busy", "gate_closed" })
     if mode ~= "owned" then
         header = route(c, header)
         local shop = open(c, morgan, 3000)
+        if mode == "wallet_gap" then
+            -- 只为买枪进店，没有普通补货单，也不能按金币为零直接关店。
+            c.character.mesos_checksum_valid = false
+            c:advance(100)
+            assert(c:read("agent-operation.request") == "" and not c:read("agent-trade.receipt.lua"))
+            c.character.mesos_checksum_valid = true
+        end
         local request = operation(c, "shop_buy_equipment", morgan)
         assert(request.operation.current_fingerprint == ("a"):rep(32) and request.operation.unit_price == 3000)
         c.character.mesos, c.inventory.items[3] = 7000, gun
@@ -226,6 +239,15 @@ for _, mode in ipairs({ "owned", "missing", "medicine", "busy", "gate_closed" })
             fingerprint = gun.equipment.instance_fingerprint,
             object_ref = gun.equipment.object_ref,
         })
+        if mode == "bag_gap" or mode == "shop_busy" then
+            local pending = assert(c:read("agent-trade.receipt.lua"))
+            c.inventory.checksums_valid, c.shop.busy = mode ~= "bag_gap", mode == "shop_busy"
+            c:advance(100)
+            assert(c:read("agent-trade.receipt.lua") == pending and c:read("agent-operation.request") == "")
+            assert(c:count("equip") == 0)
+            c.inventory.checksums_valid, c.shop.busy = true, false
+            if mode == "shop_busy" then c:tick(3000) end -- 恢复首拍先核实原单，不再补买。
+        end
         close(c, morgan)
     end
     -- 购装已成交。换装门禁暂时不放行，不能把已核对的扣款锁成未知交易。
@@ -273,6 +295,32 @@ for _, mode in ipairs({ "owned", "missing", "medicine", "busy", "gate_closed" })
     assert(c:expect("skill").skill_id == 5001003)
 end
 
+-- 盘点与窗口轮流缺样不能重新计时，迟到的正确库存也不能解锁未决购买。
+do
+    local c = fixture()
+    c:start({ agent_maintenance = true, agent_login = true })
+    route(c)
+    local shop = open(c, morgan, 3000)
+    local request = operation(c, "shop_buy_equipment", morgan)
+    local pending = assert(c:read("agent-trade.receipt.lua"))
+    local gun = weapon(1, true)
+    c.character.mesos, c.inventory.items[3], c.inventory.checksums_valid = 7000, gun, false
+    resume(c, request, {
+        shop = shop,
+        status = "bought",
+        slot = 1,
+        fingerprint = gun.equipment.instance_fingerprint,
+        object_ref = gun.equipment.object_ref,
+    })
+    c:advance(1200)
+    c.inventory.checksums_valid, c.shop.busy = true, true
+    c:advance(900)
+    c.shop.busy = false
+    c:advance(200)
+    assert(c:read("agent-trade.receipt.lua") == pending and c:read("agent-operation.request") == "")
+    assert(c:read("state.json"):find("trade_unconfirmed"))
+end
+
 -- 只少一瓶白药，登录购刀后不应另找药店，也不重放旧的狩猎。
 do
     local c = fixture()
@@ -289,7 +337,11 @@ do
         "104000003\t1001000\t1001000\t0\t1\t1332007",
         "120000200\t1091002\t1091002\t2\t2000002\t2000003\t2",
         "starter_weapon\t10000\t1000000\t1000\t0\t0\t1",
-        "1332007\t0\t-11\t7\t3\t8\t0" .. ("\t0"):rep(11) .. "\t22" .. ("\t0"):rep(8) .. "\t150842304000000000",
+        "1332007\t0\t-11\t7\t3\t8\t0"
+            .. ("\t0"):rep(11)
+            .. "\t22"
+            .. ("\t0"):rep(8)
+            .. "\t150842304000000000\t1\tswordOS",
     }, "\n") .. "\n")
     c:start({ agent_maintenance = true, agent_login = true })
     local header = c:wait(function() return c:read("agent-routes.request") end)
@@ -300,6 +352,7 @@ do
     local blade = weapon(1, true)
     blade.item_id, blade.equipment.requirements.job, blade.equipment.requirements.level = 1332007, 0, 8
     blade.equipment.attack_speed, blade.equipment.weapon_attack = 3, 22
+    blade.equipment.action_set, blade.equipment.after_image = 1, "swordOS"
     c.character.mesos, c.inventory.items[3] = 9000, blade
     resume(c, buy, {
         shop = shop,

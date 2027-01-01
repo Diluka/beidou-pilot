@@ -111,10 +111,48 @@ local function run(mode)
             result = { ok = true, scene_generation = 7, map_id = 100, shop = live },
         },
     })
+    if mode == "wallet_gap" or mode == "wallet_timeout" then
+        c.character.mesos_checksum_valid = false
+        c:advance(mode == "wallet_gap" and 20 or 2100)
+        assert(c:count("shop_trade") == 0 and not c:read("agent-trade.receipt.lua"))
+        c.character.mesos_checksum_valid = true
+        if mode == "wallet_timeout" then
+            c:advance(200)
+            assert(c:count("shop_trade") == 0 and c:read("events.jsonl"):find("mesos_unavailable"))
+            return
+        end
+    end
     local trade = c:expect("shop_trade")
     assert(trade.item_id == 2060000 and trade.count > 0 and trade.price == 1)
     local pending = assert(c:read("agent-trade.receipt.lua"), "派发前必须先落交易收据")
-    if mode == "takeover" then
+    if mode == "window_gap" or mode == "window_changed" or mode == "window_timeout" or mode == "window_late" then
+        c:feedback(trade, { dispatched = true, shop_quote = 1, session_id = c.id })
+        c.shop.status = "unavailable"
+        c:advance(100)
+        assert(c:read("agent-trade.receipt.lua") == pending and not c:read("agent-operation.request"))
+        c.inventory.items[3] = { inventory_type = 2, slot = 3, item_id = trade.item_id, quantity = trade.count }
+        c.character.mesos = c.character.mesos - trade.count * trade.price
+        if mode == "window_timeout" then
+            c:advance(1940)
+            assert(c:read("events.jsonl"):find("trade_unconfirmed"))
+        end
+        c.shop.status = "ok"
+        if mode == "window_changed" then c.shop.window.instance_ref = "0x501:0xbb:0x0" end
+        if mode == "window_late" then
+            c:tick(2000)
+        else
+            c:advance(100)
+        end
+        assert(c:count("shop_trade") == 1)
+        -- 即使跨过等待期限，首个恢复拍有同窗、派发、原价、库存和钱包双证就可核对原单。
+        if mode == "window_gap" or mode == "window_late" then
+            assert(not c:read("agent-trade.receipt.lua") and c:read("events.jsonl"):find('"status":"bought"'))
+        else
+            assert(c:read("agent-trade.receipt.lua") == pending and not c:read("agent-operation.request"))
+            local reason = mode == "window_changed" and "shop_window_changed" or "trade_unconfirmed"
+            assert(c:read("events.jsonl"):find(reason))
+        end
+    elseif mode == "takeover" then
         local supply = c:command("supply")
         c:advance(200)
         assert(c:read("queue/done/" .. supply) == "ok\n")
@@ -276,6 +314,12 @@ local function run(mode)
 end
 
 run("success")
+run("wallet_gap")
+run("wallet_timeout")
+run("window_gap")
+run("window_changed")
+run("window_timeout")
+run("window_late")
 run("reject")
 run("unknown")
 run("interrupt")
