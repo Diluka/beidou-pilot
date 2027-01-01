@@ -8,7 +8,7 @@ from typing import cast
 from . import ui
 from .backend import Backend
 from .engines.inventory import InventoryItem
-from .engines.ui import UIWindow
+from .engines.ui import UISnapshot, UIWindow
 from .errors import ClientError, JsonObject
 from .inventory_ui import InventoryWindow, open_inventory
 from .quick_service import _closed, _run, _Service
@@ -66,15 +66,27 @@ def _available(service: _Service) -> None:
 
 
 def _menu(backend: Backend) -> UIWindow | None:
-    screen = ui.read_ui(backend)
-    windows = screen["windows"]
-    menu = next((win for win in windows if win["vtables"] == _MENU), None)
-    if not menu:
-        return None
-    focus = screen["dialog"]["focused_window"]
-    if windows[-1] != menu or not focus or focus["address"] != menu["address"]:
-        raise ClientError("gacha_layout_changed", "高级百宝券地点窗口不在前台。")
-    return menu
+    return next((win for win in ui.read_ui(backend)["windows"] if win["vtables"] == _MENU), None)
+
+
+def _activate_menu(backend: Backend, menu: UIWindow) -> Operation[UISnapshot]:
+    def focused(screen: UISnapshot) -> bool:
+        focus = screen["dialog"]["focused_window"]
+        return bool(focus and focus["address"] == menu["address"])
+
+    def activate(screen: UISnapshot) -> None:
+        current = next((win for win in screen["windows"] if win.get("instance_ref") == menu.get("instance_ref")), None)
+        if not current:
+            raise ClientError("gacha_menu_changed", "地点窗口已关闭。")
+        ui.click_title(backend, screen, current, "gacha")
+
+    return Operation(
+        "ticket_activate",
+        lambda: ui.read_ui(backend),
+        focused,
+        activate,
+        ("gacha_layout_changed", "地点窗口未获得焦点。"),
+    )
 
 
 def _ticket_menu(service: _Service, bag: InventoryWindow, before: _Stock) -> Operation[UIWindow | None]:
@@ -174,6 +186,8 @@ def draw(backend: Backend, pool: int, request_id: str) -> JsonObject:
                     flow.ensure(slot, attempts=2, wait=0.2)
                 menu = flow.ensure(_ticket_menu(service, bag, before), attempts=2, wait=_WAIT / 2).state
                 assert menu is not None
+                flow.ensure(bag.return_drag(5, before.first), wait=0.3)
+            flow.ensure(_activate_menu(backend, menu), attempts=2, wait=0.3)
             # 选择地点会消费。仅发送一次，等待扣券；物品识别不决定是否再点。
             after = flow.ensure(_draw_ticket(service, menu, pool, before), wait=_WAIT).state
             service.result.update(remaining=after.tickets)
@@ -193,7 +207,13 @@ def draw(backend: Backend, pool: int, request_id: str) -> JsonObject:
             # 只收起自己打开的窗口；收尾失败不推翻已观察到的扣券。
             try:
                 service.check()
-                if menu and not existing_menu and not service.sent and _menu(backend) == menu:
+                if (
+                    menu
+                    and not existing_menu
+                    and not service.sent
+                    and _menu(backend) == menu
+                    and backend.read("hotkeys").get("drag_object") is None
+                ):
                     ui.click_control(backend, menu, 2000)
                 if opened_bag and _closed(backend.read("dialog")) and not _menu(backend):
                     flow.ensure(opened_bag.close(), attempts=2, wait=0.5)

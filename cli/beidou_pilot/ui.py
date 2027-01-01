@@ -141,7 +141,7 @@ def open_window(backend: Backend, name: WindowName) -> UIWindow:
     return next(current for current in activated["windows"] if current["address"] == window["address"])
 
 
-def click_title(backend: Backend, snapshot: UISnapshot, window: UIWindow, name: WindowName) -> None:
+def click_title(backend: Backend, snapshot: UISnapshot, window: UIWindow, name: str) -> None:
     # 在可见标题栏激活窗口，防止重叠窗口接收加点或物品双击。
     rect = window["root_rect"]
     if rect is None:

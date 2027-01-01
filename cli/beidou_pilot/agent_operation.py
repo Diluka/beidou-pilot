@@ -364,8 +364,8 @@ def _workflow_failure(data: JsonObject, status: str, kind: str) -> JsonObject:
     if not isinstance(workflow, dict):
         return result
     step, attempts, reason = workflow.get("step"), workflow.get("attempts"), workflow.get("reason")
-    steps = ("inventory_open", "inventory_activate", "inventory_tab", "inventory_scroll", "inventory_close")
-    steps += ("ticket_menu", "ticket_draw") if kind == "gacha" else ("book_prompt", "book_quantity", "book_confirm")
+    steps = ("inventory_open", "inventory_activate", "inventory_tab", "inventory_scroll", "inventory_return", "inventory_close")
+    steps += ("ticket_menu", "ticket_activate", "ticket_draw") if kind == "gacha" else ("book_prompt", "book_quantity", "book_confirm")
     if (
         step in steps
         and type(attempts) is int

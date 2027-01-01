@@ -286,6 +286,45 @@ class TestGacha(QuickServiceCase):
         self.backend.desktop.assert_not_called()
         self.assertEqual(self.draws, [(583, 406)])
 
+    def test_menu_behind_bag_with_own_ticket_drag_returns_it_and_activates_menu(self):
+        self.ticket["slot"] = 1
+        self.bag["root_rect"].update(right=522, bottom=431)
+        drag = None
+
+        def read(domain, *args):
+            result = self.read(domain, *args)
+            if domain == "hotkeys":
+                result["drag_object"] = drag
+            return result
+
+        def desktop(actions):
+            nonlocal drag
+            if actions[0]["action"] == "click":
+                self.assertEqual(actions, [{"action": "click", "x": 371, "y": 208}])
+                self.assertIsNotNone(drag)
+                drag = None
+                return
+            self.desktop(actions)
+            if actions[0]["action"] == "double-click":
+                self.windows.reverse()
+                drag = {"inventory_type": 5, "slot": 1}
+
+        def click(action, *, x, y, **kwargs):
+            self.assertIsNone(drag)
+            if self.windows == [self.menu, self.bag]:
+                self.assertEqual((x, y), (537, 254))
+                self.windows.reverse()
+                return
+            self.click(action, x=x, y=y, **kwargs)
+
+        self.backend.read.side_effect = read
+        self.backend.desktop.side_effect = desktop
+        with patch.object(BridgeClient, "win32_input", side_effect=click):
+            result = gacha.draw(self.backend, 10, REQUEST)
+        self.assertEqual(result["status"], "drawn", result)
+        self.assertEqual(self.draws, [(583, 406)])
+        self.assertEqual(self.windows, [])
+
     def test_only_requested_button_disabled(self):
         next(b for b in self.menu["buttons"] if b["control_id"] == 2010)["enabled"] = False
         result = gacha.draw(self.backend, 10, REQUEST)

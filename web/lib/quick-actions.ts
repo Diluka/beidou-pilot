@@ -139,6 +139,7 @@ export type SupplyStatus = "completed" | "partial";
 export const gachaPools = ["射手村", "魔法密林", "勇士部落", "废弃都市", "林中之城", "古代神社", "男澡堂", "女澡堂", "新叶城", "诺特勒斯号"] as const;
 const gachaSteps: Record<string, string> = {
   inventory_open: "打开背包", inventory_activate: "激活背包", inventory_tab: "切换现金栏",
+  inventory_return: "放回拖动的百宝券", ticket_activate: "激活地点选择窗口",
   inventory_scroll: "滚动到百宝券", inventory_close: "关闭背包", ticket_menu: "打开地点选择窗口", ticket_draw: "选择地点抽奖",
 };
 export type GachaWorkflow = { step: string; attempts: number; reason?: string };

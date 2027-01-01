@@ -36,6 +36,7 @@ const errors: Record<string, string> = {
   handoff_scene_changed: "交接期间角色或场景已变化，请核对当前角色和地图。",
   inventory_unavailable: "无法读取完整背包，请检查背包和客户端状态。",
   inventory_changed: "背包发生变化或正在拖动物品，请核对库存。",
+  inventory_dragged: "物品仍挂在鼠标上，请放回原格。",
   inventory_focus_changed: "背包已失去焦点，请关闭遮挡背包的窗口。",
   inventory_layout_unverified: "未识别背包布局，请收起展开的背包并核对客户端版本。",
   inventory_key_changed: "背包快捷键已更改，请将背包键恢复为 I。",

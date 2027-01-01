@@ -107,24 +107,37 @@ class InventoryWindow:
             ("inventory_slot_not_visible", "背包未滚动到目标格。"),
         )
 
-    def double_click(self, tab: int, slot: int) -> None:
-        """只双击一次可见格，不切页、不滚动；效果由具体物品的工作流确认。"""
-        if self.backend.read("hotkeys").get("drag_object") is not None:
-            raise ClientError("inventory_changed", "鼠标正在拖动物品。")
+    def _point(self, tab: int, slot: int) -> tuple[int, int]:
         win, view = self._front()
         rect = win["root_rect"]
         index = slot - view["first_slot"]
         if not rect or view["selected_type"] != tab or not 0 <= index < 24:
             raise ClientError("inventory_slot_not_visible", "背包目标格不在当前页。")
-        self.backend.desktop(
-            [
-                {
-                    "action": "double-click",
-                    "x": rect["left"] + 24 + index % 4 * 36,
-                    "y": rect["top"] + 66 + index // 4 * 34,
-                }
-            ]
-        )
+        return rect["left"] + 24 + index % 4 * 36, rect["top"] + 66 + index // 4 * 34
+
+    def double_click(self, tab: int, slot: int) -> None:
+        """只双击一次可见格，不切页、不滚动；效果由具体物品的工作流确认。"""
+        if self.backend.read("hotkeys").get("drag_object") is not None:
+            raise ClientError("inventory_changed", "鼠标正在拖动物品。")
+        x, y = self._point(tab, slot)
+        self.backend.desktop([{"action": "double-click", "x": x, "y": y}])
+
+    def return_drag(self, tab: int, slot: int) -> Operation[bool]:
+        """双击后原版仍拖着刚才的物品时，单击原槽放回。"""
+
+        def released() -> bool:
+            drag = self.backend.read("hotkeys").get("drag_object")
+            if drag is None:
+                return True
+            if not isinstance(drag, dict) or drag.get("inventory_type") != tab or drag.get("slot") != slot:
+                raise ClientError("inventory_changed", "鼠标正在拖动其他物品。")
+            return False
+
+        def put_back(_: bool) -> None:
+            x, y = self._point(tab, slot)
+            self.backend.desktop([{"action": "click", "x": x, "y": y}])
+
+        return Operation("inventory_return", released, bool, put_back, ("inventory_dragged", "物品仍挂在鼠标上。"))
 
     def close(self) -> Operation[UIWindow | None]:
         return Operation(
