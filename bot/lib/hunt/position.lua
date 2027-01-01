@@ -1,5 +1,7 @@
 -- 比较一个短步行窗口内的位置，不把预测当作出手指令。原执行体在落地后分别重选技能与受益人。
 local choose = require("lib.agent.arbitration").choose
+local directive = require("lib.combat.directive")
+local mob_filter = require("lib.combat.mob_filter")
 local band = require("lib.hunt.band")
 local fields = require("lib.hunt.fields")
 local rotation = require("lib.hunt.rotation")
@@ -71,24 +73,44 @@ function M.valid(graph, world, here, options, peers, field, shot)
     return selected and selected.peer == field.peer and selected.kind == field.kind and selected.skill == field.skill
 end
 
+-- 与选场相同：自由狩猎允许替选，分区只接受本窗口候选和许可的挡路怪。
+-- range 会记录可能的改投，不能把预测状态写回实际技能。
+local function probe(attack, graph, options, members)
+    local effect = attack.effects[1]
+    if not effect or not effect.geometry.melee_guard then return attack end
+    local projectile = { effects = attack.effects, free_aim = not options.band }
+    if options.band then
+        directive.interchangeable(projectile, members)
+        mob_filter.projectiles(projectile, graph, options.types, nil, options.band)
+    end
+    return projectile, true
+end
+
 -- 每个点分别求可打到的对象，并保留人数上限；不同朝向、单攻和群攻不能相加。
-local function attack_at(point, shot, members, world)
+local function attack_at(point, shot, members, world, graph, options)
+    local targets = {}
+    for _, mob in ipairs(members) do
+        if math.abs(mob.x - point.x) <= 200 and math.abs(mob.y - point.y) <= 120 then targets[#targets + 1] = mob end
+    end
     local best, selected = { kind = "damage", max_targets = 0, targets = {} }
     for _, attack in ipairs({ shot, shot.alternate }) do
+        local candidate, physical = probe(attack, graph, options, targets)
         for _, side in ipairs({ "left", "right" }) do
             local hits = {}
-            for _, mob in ipairs(members) do
+            for _, mob in ipairs(targets) do
+                local status, why = range.evaluate(candidate, point, mob, side, nil, world, world.mobs)
+                -- 仅投射带与挥击检查均通过的物理投射可暂计上限，保留未核实的状态。
                 if
-                    math.abs(mob.x - point.x) <= 200
-                    and math.abs(mob.y - point.y) <= 120
-                    and range.evaluate(attack, point, mob, side, nil, world, world.mobs) == "inside"
+                    status == "inside"
+                    or physical and (why == "projectile_stance_unknown" or why == "terrain_clearance_unknown")
                 then
-                    hits[#hits + 1] = { object_id = mob.object_id, status = "inside" }
+                    hits[#hits + 1] = { object_id = mob.object_id, status = status, unknown = why }
                     if #hits >= (attack.mob_count or 1) then break end
                 end
             end
             if #hits > best.max_targets then
-                best, selected = { kind = "damage", max_targets = #hits, targets = hits }, attack
+                best = { kind = "damage", max_targets = #hits, targets = hits, uncertain = hits[1].unknown }
+                selected = attack
             end
         end
     end
@@ -120,18 +142,11 @@ local function candidates(graph, world, shot, here, options, peers, members, rea
             right = mob
         end
     end
+    local attack = probe(shot.alternate or shot, graph, options, members)
     for _, mob in ipairs({ left or false, right or false }) do
         if mob then
-            local point = range.approach(
-                shot.alternate or shot,
-                c,
-                mob,
-                graph.platforms[here],
-                world,
-                world.mobs,
-                reach,
-                band.room(options.band)
-            )
+            local point =
+                range.approach(attack, c, mob, graph.platforms[here], world, world.mobs, reach, band.room(options.band))
             if point then add(point.x) end
         end
     end
@@ -166,8 +181,8 @@ function M.compare(graph, world, shot, here, options, peers, now, field)
     local actions, rejected = {}, 0
     for i, x in ipairs(points) do
         local travel = math.ceil(math.abs(x - c.x) * 1000 / speed)
-        local point = { x = x, y = c.y, magic_origin_is_caster = c.magic_origin_is_caster }
-        local damage, attack = attack_at(point, shot, members, world)
+        local point = i == 1 and c or { x = x, y = c.y, magic_origin_is_caster = c.magic_origin_is_caster }
+        local damage, attack = attack_at(point, shot, members, world, graph, options)
         local effects = { damage }
         local cost = { travel_ms = travel, mp = attack and attack.mp_cost or 0 }
         local action = {
@@ -176,7 +191,7 @@ function M.compare(graph, world, shot, here, options, peers, now, field)
             slots = i == 1 and { "skill" } or { "move", "skill" },
             x = x,
             y = c.y,
-            prediction = { effects = effects, cost = cost, recheck = i ~= 1 },
+            prediction = { effects = effects, cost = cost, recheck = i ~= 1 or damage.uncertain ~= nil },
             safe = i == 1 or safe(graph, c, here, x, world, options),
             feasible = true,
             permitted = true,

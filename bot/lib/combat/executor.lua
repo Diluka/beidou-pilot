@@ -700,9 +700,24 @@ local function prepare_hunt(state, task, world, env)
         publish_state(state, env, "waiting_observation", "navigation_unavailable")
         return
     end
-    -- 职业近身技巧优先于投射选怪；定向狩猎仍只为主攻或当前路段上的阻挡出手。
+    if order.turret and order.phase == "fight" then
+        state.hunt_count = order.count
+        local target, direction
+        if not a and shot.skill_id == order.turret and shot.weapon_id == order.weapon
+            and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height) == order.platform then
+            target, direction = directive_module.turret(order, world, shot, env.facing(), env.attack_terrain(),
+                state.types, state.turret_offset or 0)
+            state.turret_offset = target and 0 or (state.turret_offset or 0) + 1
+        end
+        if target then return {mode = order.mode, turret_dir = direction}, {target}, shot end
+        release_skill(env)
+        state.target_id, state.skill_id, state.tactic = nil, nil, "turret"
+        publish_state(state, env, "area_empty", direction or "turret_changed")
+        return
+    end
+    -- 机动狩猎保留贴身解围；定向狩猎仍只为主攻或当前路段上的阻挡出手。
     local contact, contact_dir
-    if technique and technique.contact and (state.params.positioning or task.avoid_damage ~= false) then
+    if not order.turret and technique and technique.contact and (state.params.positioning or task.avoid_damage ~= false) then
         contact, contact_dir = technique.contact(graph, world, shot, env.facing())
     end
     local previous_contact = state.contact_id
@@ -994,7 +1009,10 @@ local function tick(state, env, task)
         return true
     end
     local direction, range_status, range_reason, clearing
-    if directive.continuation then
+    if directive.turret_dir then
+        direction, range_status = directive.turret_dir, "inside"
+        state.tactic, state.hold_position = "turret", true
+    elseif directive.continuation then
         direction, range_status = facing, "inside"
         state.tactic = "sweep"
     elseif directive.contact_dir then
@@ -1100,7 +1118,7 @@ local function tick(state, env, task)
         direction = direction or facing
     end
     if state.hold_position then
-        -- 一只怪贴身时持续给原版攻击意图，不把没击退当作站位失败。
+        -- 驻守由指挥按实射复评；贴身解围不把没击退当作站位失败。
         state.progress_at, state.last_shot_x = env.now, nil
     elseif task.hunt and task.positioning and env.now - state.progress_at > STALL_SECONDS then
         return blocked(state, env, "attack_stalled")

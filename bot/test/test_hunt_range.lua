@@ -135,3 +135,26 @@ complete.mobs[2] = mob(9, 120, 180, 129, 195)
 assert(select(2, range.evaluate(crossbow, ch, far_target, "right", clear_bow, complete))
     == "projectile_melee_fallback_possible")
 assert(rays == 4)
+
+-- 弩每目标消耗两条原版射线。前方六只被挡，背面可射；撤掉背面怪后还能轮到正面第七只。
+local turret = require("lib.combat.directive").turret
+local scene = {character = ch, monsters_complete = true, mobs = {}}
+for i = 1, 7 do
+    local x = ch.x + 110 + 10 * i
+    scene.mobs[i] = mob(i, x, 160, x + 10, 200)
+end
+scene.mobs[8] = mob(8, ch.x - 180, 160, ch.x - 170, 200)
+for _, target in ipairs(scene.mobs) do target.y = ch.y end
+crossbow.free_aim = true
+local function ray(_, id)
+    rays = rays + 2
+    assert(rays <= 12)
+    return id >= 7
+end
+rays = 0
+local back, side = turret({}, scene, crossbow, "right", ray, nil, 0)
+assert(side == "left" and back.object_id == 8)
+scene.mobs[8], rays = nil, 0
+assert(not turret({}, scene, crossbow, "right", ray, nil, 0))
+rays = 0
+assert(turret({}, scene, crossbow, "right", ray, nil, 1).object_id == 7)

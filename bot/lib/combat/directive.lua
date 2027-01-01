@@ -214,6 +214,43 @@ function M.interchangeable(shot, list, extra)
     end
 end
 
+-- 炮位不追对象。按本拍真实投射带和原版射线先查正面，再查背面；
+-- 相邻层按受击框选，不要求怪物脚点和射手落在同一窗口。
+function M.turret(order, world, shot, facing, ray, types, offset)
+    local c = world.character
+    if facing ~= "left" and facing ~= "right" then return nil, "facing_unknown" end
+    local skip, front, back = {}, {}, {}
+    shot.scan_cache = {left = {}, right = {}}
+    local reverse = facing == "left" and "right" or "left"
+    for id in (order.skip_ids or ""):gmatch("%d+") do skip[tonumber(id)] = true end
+    for _, mob in ipairs(world.mobs) do
+        if mob.object_id and mob.object_id > 0 and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)
+            and mob.x and mob.y and mob.attack_rect and not skip[mob.object_id] and (not types or types[mob.template_id]) then
+            if range.may_overlap(shot, c, mob, facing) then front[#front + 1] = mob end
+            if range.may_overlap(shot, c, mob, reverse) then back[#back + 1] = mob end
+        end
+    end
+    -- 一拍最多 12 条原版射线，弓弩两个起点。背面有候选时给它留一次，
+    -- 超额部分逐拍轮转，不能让墙前几只怪永远占满查询。
+    local budget = 12 // #shot.effects[1].geometry.near_candidates
+    local reason = "turret_empty"
+    for i, targets in ipairs({front, back}) do
+        local side = i == 1 and facing or reverse
+        local limit = i == 1 and #back > 0 and budget - 1 or budget
+        local start = #targets > limit and offset or 0
+        table.sort(targets, function(a, b) return math.abs(a.x - c.x) < math.abs(b.x - c.x) end)
+        for j = 1, math.min(#targets, limit) do
+            local mob = targets[(start + j - 1) % #targets + 1]
+            local status, why = range.evaluate(shot, c, mob, side, ray, world)
+            if status == "inside" then return mob, side end
+            if status == "blocked" or why == "terrain_clearance_unknown" then budget = budget - 1 end
+            if reason ~= "terrain_clearance_unknown" then reason = why end
+        end
+        if #targets > limit then reason = "terrain_clearance_unknown" end
+    end
+    return nil, reason
+end
+
 -- 同层顺手接射不扩大追击区。只补当前位置有攻击机会的主攻，不为窗口外目标另找站位。
 function M.continue_here(order, world, graph, shot, env, types, assignment, stats)
     local c = world.character

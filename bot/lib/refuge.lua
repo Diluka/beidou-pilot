@@ -18,6 +18,7 @@ local function height_at(platform, x)
     if right == left then return y1 end
     return y1 + (x - left) / (right - left) * (y2 - y1)
 end
+M.height_at = height_at
 
 local function drops_to(source, target, model)
     local overlap_left = math.max(source.left, target.left)

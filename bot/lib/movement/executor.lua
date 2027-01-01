@@ -1297,7 +1297,7 @@ local function tick(state, env, task)
         local desired = fact and fact.value
         if not matching_combat(state, desired) then desired = nil end
         local turn
-        if not desired and task.value.rescan and order and order.phase == "fight" then
+        if not desired and task.value.rescan and order and order.phase == "fight" and not order.turret then
             desired, turn = rescan_position(state, env, task.value, world, order)
         end
         -- 清障仅借用当前行走段，路线仍属于原主攻。正常提前接战只走完同目标最后一段。
