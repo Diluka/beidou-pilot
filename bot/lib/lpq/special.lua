@@ -56,12 +56,15 @@ function M.blink(ctx, s, goal)
             p.skill(nil)
             p.move(nil)
             s.dest, s.aim, s.cast = nil, nil, nil
+            -- 原版在消费瞬移落点后才开始 600ms 冷却。相邻层未破箱就继续下行时也要等。
+            s.next_blink = now + 0.6
             return
         end
         if now - s.aim >= 0.1 then return cast(ctx, s, teleports) end
         return
     end
     if c.on_ground and (y == goal or goal == -1291 and y == -1276) then return true end
+    if s.next_blink and now < s.next_blink then return end
     -- 下绳或跳离绳子时 y 可能短暂高于出发台，行程中不能据此改投上一层。
     if not s.start then
         s.x, s.start, s.landing = M.blink_route(y, goal)
