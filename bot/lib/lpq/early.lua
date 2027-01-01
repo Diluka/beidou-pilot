@@ -177,10 +177,6 @@ function M.step(ctx, s, q)
             and M.helper(q.workers, q.players, obj) == c.id
     end
     local drop = field.loot(ctx, q, s.field, assigned)
-    if drop then
-        s.empty, s.target, q.phase = nil, drop.object_id, "take_pass"
-        return action(field.take(ctx, s.field, q, drop))
-    end
     local target, best, fight, outside
     local ids = {}
     local function consider(obj, monster)
@@ -210,9 +206,11 @@ function M.step(ctx, s, q)
     for _, box in ipairs(boxes) do
         consider(box, false)
     end
-    -- 首关 -539 的踏板紧贴上层老鼠，直接爬会被撞回气球层。只在两段行程之间
-    -- 从当前脚点清路，不为相邻分区改道；掉票仍由对应楼层负责。
-    if nearby[1] and c.on_ground and not c.on_rope and not travel.busy(s.field.travel or s.travel) then
+    -- 远处有票时也要清路，否则上层怪能在每次起跳时把人撞回绳底。
+    -- 已到脚边的票优先捡，跨台动作途中不抢键，其他分区的怪只从当前站位打。
+    local close = drop and math.abs(c.y - drop.y) < 30 and math.abs(c.x - drop.x) < 65
+    local busy = travel.busy(s.field.travel or s.travel)
+    if not close and nearby[1] and c.on_ground and not c.on_rope and not busy then
         local nav = ctx.scene.terrain.navigation
         local index = nav and terrain.platform_at(nav, c.x, c.y, 5)
         if index then
@@ -225,6 +223,17 @@ function M.step(ctx, s, q)
                 p.skill(nil)
                 return action(encounter.target(ctx, q, shot.mob, true))
             end
+        end
+    end
+    if drop then
+        local guarding = fight
+            and math.abs(target.y - c.y) <= 150
+            and (target.y - c.y) * (target.y - drop.y) <= 0
+            and distance(c, target) < distance(c, drop)
+        if busy then guarding = fight and s.field.action == "fight" end
+        if close or not guarding then
+            s.empty, s.target, q.phase = nil, drop.object_id, "take_pass"
+            return action(field.take(ctx, s.field, q, drop))
         end
     end
     if target then

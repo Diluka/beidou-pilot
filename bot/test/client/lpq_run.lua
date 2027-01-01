@@ -54,6 +54,8 @@ do
             attack_rect = { left = -78, right = -53, top = -243, bottom = -213 },
         },
     }
+    -- 上层已有落票，不能使清路失效；底层并没有通往目标层的直达路。
+    member.scene.drops = { { object_id = 161, item_id = 4001022, landed = true, x = -134, y = -2996 } }
     assert(member:expect("skill").skill_id == 2001005)
     assert(member:count("jump") == 0)
 end
