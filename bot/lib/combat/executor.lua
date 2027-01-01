@@ -594,7 +594,7 @@ local function prepare_hunt(state, task, world, env)
     state.assignment, state.target_scope = a, order and (order.target_scope or "primary")
     if not order or order.version ~= previous then
         release_skill(env)
-        state.motion_wait_id = nil
+        state.motion_wait_id, state.side_offset = nil, nil
         state.effect_recovery, state.try_original, state.held_mixed = nil, nil, nil
         state.directive, state.stance, state.target_id, state.skill_id = nil, nil, nil, nil
         state.jump, state.jump_attempt, state.tactic, state.contact_id = nil, nil, nil, nil
@@ -755,15 +755,10 @@ local function prepare_hunt(state, task, world, env)
             if shot.pressure and not order.focus_object_id and not direct_only then
                 local side = shot.pressure.left and "right" or "left"
                 if not shot.pressure[side] and (contact or facing ~= side) then
-                    directive_module.interchangeable(shot, list)
-                    -- 只借一组反向核验，不能为被遮挡的替代目标耗尽主攻弹道额度。
-                    for _, other in ipairs(list) do
-                        local status, why = range.evaluate(shot, c, other, side, env.attack_terrain(), world)
-                        if status == "inside" then
-                            return {mode = order.mode, safe_dir = side}, {other}, shot
-                        end
-                        if status == "blocked" or why == "terrain_clearance_unknown" then break end
-                    end
+                    local other
+                    other, state.side_offset = directive_module.open_side(world, shot, list, side,
+                        env.attack_terrain(), state.side_offset)
+                    if other then return {mode = order.mode, safe_dir = side}, {other}, shot end
                 end
             end
             if contact and band.target(a, contact, order.target_scope) then

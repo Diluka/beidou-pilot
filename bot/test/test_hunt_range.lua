@@ -159,6 +159,24 @@ assert(not turret({}, scene, crossbow, "right", ray, nil, 0))
 rays = 0
 assert(turret({}, scene, crossbow, "right", ray, nil, 1).object_id == 7)
 
+-- 右侧贴身，左侧一远一近。远怪被挡不能饿死近怪；换序后同样能射，转身时重验。
+local open_side = require("lib.combat.directive").open_side
+local close = mob(1, 115, 152, 135, 200)
+local wall = mob(2, -90, 152, -70, 200)
+local clear = mob(7, 30, 152, 50, 200)
+for _, list in ipairs({{close, wall, clear}, {close, clear, wall}}) do
+    scene.mobs, rays = list, 0
+    local target, offset = open_side(scene, bow, list, "left", ray)
+    assert(rays == 2)
+    if list[2] == wall then
+        assert(not target)
+        rays = 0
+        target, offset = open_side(scene, bow, list, "left", ray, offset)
+    end
+    assert(target == clear and rays == 2)
+    assert(not open_side(scene, bow, list, "left", function() return false end, offset))
+end
+
 -- 预测用双方速度和实际步长。原始怪物框不得被预测覆盖，也不能凭预测直接出手。
 local motion = require("lib.combat.motion")
 local moving = mob(9, 175, 155, 195, 200)
