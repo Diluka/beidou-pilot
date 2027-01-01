@@ -1,6 +1,6 @@
 -- 真实主控在首次登录、买枪交接和再次入图时都只按实装与当下权限决策。
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
-local map, morgan, curry = 120000200, 1091000, 1091002
+local map, morgan, curry, selvin = 120000200, 1091000, 1091002, 1001000
 local function weapon(slot, gun)
     local tag = gun and "b" or "a"
     local fp = tag:rep(32)
@@ -86,7 +86,7 @@ local function route(c, previous)
         local now = c:read("agent-routes.request")
         return now ~= previous and now
     end)
-    c:write("agent-routes.result", header .. "G\t120000200\nend\n")
+    c:write("agent-routes.result", header .. "G\t" .. c.world.map_id .. "\nend\n")
     return header
 end
 
@@ -104,7 +104,7 @@ local function operation(c, kind, npc)
 end
 
 local function resume(c, request, result)
-    result.ok, result.map_id, result.scene_generation = true, map, 1
+    result.ok, result.map_id, result.scene_generation = true, c.world.map_id, 1
     request.result = result
     c:write("agent-operation.request", "")
     c:start({ agent_maintenance = true, agent_resume = request, handoff_from = c.id })
@@ -116,11 +116,11 @@ local function open(c, npc, price, medicine)
     local rows = {
         {
             index = 0,
-            item_id = medicine or (npc == morgan and 1492000 or 2330000),
+            item_id = medicine or (npc == selvin and 1332007 or npc == morgan and 1492000 or 2330000),
             unit_price = price,
             raw_price = price,
             bundle_quantity = 1,
-            body_slots = npc == morgan and { -11 } or nil,
+            body_slots = npc ~= curry and { -11 } or nil,
         },
     }
     c.shop = {
@@ -252,6 +252,52 @@ for _, mode in ipairs({ "owned", "missing", "medicine" }) do
     c:allow("skill", "move")
     c:command("hunt")
     assert(c:expect("skill").skill_id == 5001003)
+end
+
+-- 只少一瓶白药，登录购刀后不应另找药店，也不重放旧的狩猎。
+do
+    local c = fixture()
+    c:allow("equip")
+    c:write("management.state", (c:read("management.state"):gsub("target_job=522", "target_job=422")))
+    c.world.map_id = 104000003
+    c.scene.npcs = { { template_id = selvin, object_id = 55, x = 10, y = 100 } }
+    c.character.job, c.character.skills = 400, { ["4001002"] = { level = 1, resource = { mpCon = 5 } } }
+    c.inventory.items[1].quantity = 399
+    c:write("agent-supply.tsv", table.concat({
+        "3\t2120000\t2\t2",
+        "2000002\t100\t0\t300\t0\t0\t0",
+        "2000003\t100\t0\t0\t150\t0\t0",
+        "104000003\t1001000\t1001000\t0\t1\t1332007",
+        "120000200\t1091002\t1091002\t2\t2000002\t2000003\t2",
+        "starter_weapon\t10000\t1000000\t1000\t0\t0\t1",
+        "1332007\t0\t-11\t7\t3\t8\t0" .. ("\t0"):rep(11) .. "\t22" .. ("\t0"):rep(8) .. "\t150842304000000000",
+    }, "\n") .. "\n")
+    c:start({ agent_maintenance = true, agent_login = true })
+    local header = c:wait(function() return c:read("agent-routes.request") end)
+    c:write("agent-routes.result", header .. "G\t104000003\nG\t120000200\nend\n")
+    local shop = open(c, selvin, 1000)
+    local buy = operation(c, "shop_buy_equipment", selvin)
+    assert(buy.operation.item_id == 1332007 and buy.operation.unit_price == 1000)
+    local blade = weapon(1, true)
+    blade.item_id, blade.equipment.requirements.job, blade.equipment.requirements.level = 1332007, 0, 8
+    blade.equipment.attack_speed, blade.equipment.weapon_attack = 3, 22
+    c.character.mesos, c.inventory.items[3] = 9000, blade
+    resume(c, buy, {
+        shop = shop,
+        status = "bought",
+        slot = 1,
+        fingerprint = blade.equipment.instance_fingerprint,
+        object_ref = blade.equipment.object_ref,
+    })
+    close(c, selvin)
+    c:dispatch(c:expect("equip"))
+    blade.slot = -11
+    blade.equipment.object_ref = weapon(-11, true).equipment.object_ref
+    c.inventory.equipped[1], c.inventory.items[3] = blade, weapon(1, false)
+    c.character.attack_profile = { family = "swordOS", weapon_id = 1332007, action_set = 1, move_action = 4 }
+    c:advance(2400)
+    assert(c:read("state.json"):find('"loadout":"ready"') and c:read("agent-routes.request") == header)
+    assert(c:read("events.jsonl"):find("equipment_confirmed") and not c:read("targets.json"):find('"hunt":'))
 end
 
 -- 飞侠只有诅咒术，海盗已学双弹但还没换枪，自动战斗和狩猎都能用普攻。

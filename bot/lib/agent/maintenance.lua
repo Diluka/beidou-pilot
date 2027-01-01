@@ -231,6 +231,10 @@ function M.start(self, kind, id, target, origin)
     self.job = {kind = kind, id = id, target = target, origin = origin, auto = id == nil}
     if kind == "supply" then
         usage.flush(self.usage)
+        local p = self.stock
+        if not id and p and (p.weapon_shop or p.weapon_in_bag) and not p.low and not p.pressure then
+            self.job.weapon_only = true
+        end
         self.next_check, self.gear.next_check = 0, 0
         self.cycle = new_cycle(self.job)
         self.report.supply = "planning"
@@ -615,7 +619,7 @@ local function select_shop(self, context)
     end
     observe(self, context, context.tick.time)
     local store, reason
-    if config.enabled(self.root, "restock") then
+    if not self.job.weapon_only and config.enabled(self.root, "restock") then
         store, reason = trade.choose(self.cycle, self.stock, self.catalog.shops)
     end
     local shop, permission = commerce.choose(self, self.stock, store)
@@ -747,7 +751,9 @@ local function supply_step(self, context)
         p = self.stock
         if p.error then return finish(self, context, p.error) end
     end
-    local restock = config.enabled(self.root, "restock")
+    -- 只为换装出发时，不为少一瓶药再跨城。换枪后缺弹或途中缺药则转入常规补给。
+    if p.low or p.pressure then job.weapon_only = nil end
+    local restock = not job.weapon_only and config.enabled(self.root, "restock")
     if not job.manual_only and not job.returning and not self.live and not self.query then
         local handled, reason = discard.step(self, context)
         if reason then return finish(self, context, reason) end
