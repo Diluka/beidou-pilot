@@ -701,6 +701,7 @@ local function prepare_hunt(state, task, world, env)
         return
     end
     if order.turret and order.phase == "fight" then
+        state.hunt_count = order.count
         local target, direction
         if not a and shot.skill_id == order.turret and shot.weapon_id == order.weapon
             and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height) == order.platform then
@@ -716,7 +717,7 @@ local function prepare_hunt(state, task, world, env)
     end
     -- 机动狩猎保留贴身解围；定向狩猎仍只为主攻或当前路段上的阻挡出手。
     local contact, contact_dir
-    if technique and technique.contact and (state.params.positioning or task.avoid_damage ~= false) then
+    if not order.turret and technique and technique.contact and (state.params.positioning or task.avoid_damage ~= false) then
         contact, contact_dir = technique.contact(graph, world, shot, env.facing())
     end
     local previous_contact = state.contact_id

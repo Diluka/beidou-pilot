@@ -81,12 +81,15 @@ end
 -- 本人出手环不依赖 metrics。进站前的攻击、未解析、普攻和全 MISS 不能续期。
 local function feedback(t, source, now, scan)
     local post = t.post
-    if post and t.seq >= source.first_seq - 1 and t.seq < source.last_seq then
+    if t.seq >= source.first_seq - 1 and t.seq < source.last_seq then
         for i = t.seq - source.first_seq + 2, #source.events do
             local event = source.events[i]
             if event.skill_id == t.skill and event.parsed then
                 local hit = combat.attack(event)
                 if hit.result == "effective" then
+                    t.search, t.adjust_after, t.rest = nil, nil, nil
+                end
+                if post and hit.result == "effective" then
                     if post.shot_at then
                         local gap = (event.at_ms - post.shot_at) / 1000
                         if gap > 0 and gap <= 3 * scan then t.cadence = math.max(scan, math.min(t.cadence or gap, gap)) end
@@ -144,7 +147,8 @@ local function seek(t, s, world, options, probe, targets, now)
     local best, score, arrivals
     local horizon = t.reach / options.speed
     for _, point in ipairs(t.points) do
-        if point.clear > 1 and point.count > 0 and (not point.retry or point.retry <= now) then
+        if point.clear > 1 and point.clear * 2 >= point.samples and point.count > 0
+            and (not point.retry or point.retry <= now) then
             arrivals = arrivals or fields.routes(s.graph, world.character, options)
             local eta
             for _, landing in ipairs(arrivals[point.platform] or {}) do
@@ -202,11 +206,16 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
     feedback(t, source, now, scan)
     survey(t, world, probe, targets)
     local mobile = t.avoid and here == t.avoid.platform and math.abs(c.x - t.avoid.x) <= STOP and now < t.avoid.retry
+    -- 连续短移同样消耗一次找位预算；不能靠改目标、挥击或换指令把成本清零。
+    local crossing = t.reach / options.speed
+    if t.search and now - t.search > crossing + beat then
+        t.search, t.rest = nil, now + crossing
+    end
     if t.destination then
         local dest = t.destination
         local _, unsafe, count = coverage(dest, probe, world, targets)
         local missed = unsafe or count == 0
-        if move.phase == "blocked" or now > t.deadline or (missed and t.missed) then
+        if move.phase == "blocked" or now > t.deadline or (missed and t.missed) or t.rest and now < t.rest then
             dest.retry = now + dest.eta + 2 * beat
             if dest.adjust then t.adjust_after = now + beat end
         elseif (n == 0 or mobile) and move.phase ~= "arrived"
@@ -217,6 +226,7 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
         t.destination, t.missed = nil, nil
     end
     if post then
+        s.order.count = n
         arrivals(post, seen, now, scan)
         post.loss = post.loss + math.max(0, post.hp - c.hp)
         post.hp = c.hp
@@ -229,6 +239,7 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
             reason = "terrain_blocked"
         elseif n > 0 then
             if post.empty then
+                post.waited = post.waited + now - post.empty
                 post.empty, post.wait, post.resumed = nil, nil, now
             end
             if now - math.max(post.last or post.start, post.resumed or post.start) < 3 * beat then
@@ -242,10 +253,10 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
             -- 用本轮实射赚到的时间等回补。没有本人的有效投射，不能仅凭安全或队伍经验站桩。
             if not post.empty then
                 post.empty, post.shot_at = now, nil
-                local wave = post.period and post.wave + post.period - now
-                post.wait = math.min((post.hits - (post.spent or 0)) * beat,
-                    wave and math.max(beat, wave + scan) or t.reach / options.speed)
-                post.spent = post.hits
+                local wave = post.period and post.wave + post.period - now or 0
+                -- 恢复开火只扣实际等过的时间。安全且连续命中的点，至少与走出射程的时间比较。
+                local patience = post.loss == 0 and crossing or beat
+                post.wait = math.max(0, math.min(post.hits * beat - post.waited, math.max(wave + scan, patience)))
                 if post.wait > 0 then
                     s.order.reason = "turret_wait"
                     report(env, t, "waiting", s.order)
@@ -271,9 +282,11 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
         t.post = nil
     end
     if n > 0 and not mobile then
-        t.post = {x = c.x, y = c.y, platform = here, hp = c.hp, loss = 0, start = now, hits = 0, damage = 0, seen = seen}
+        t.post = {x = c.x, y = c.y, platform = here, hp = c.hp, loss = 0, start = now, hits = 0,
+            damage = 0, waited = 0, seen = seen}
         return "fight", "turret_probe", order(t, t.post, n)
     end
+    if t.rest and now < t.rest then return end
     local best
     if not mobile and contact and now >= (t.adjust_after or 0) and not (fight and fight.phase == "jump_throw") then
         local step = adjust(s, here, probe, world, targets, stride)
@@ -285,6 +298,8 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
     -- 自动建议下转场仍由原协调比较负责。就地射击和同台脱困不需要重新分工。
     if not best and not s.lease then best = seek(t, s, world, options, probe, targets, now) end
     if best then
+        t.search = t.search or now
+        if best.adjust then t.adjust_after = now + best.eta + beat end
         t.destination, t.deadline = best, now + best.eta + 2 * beat
         return "travel", best.adjust and "turret_adjust" or "turret_seek", order(t, best)
     end

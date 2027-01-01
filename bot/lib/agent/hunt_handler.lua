@@ -719,7 +719,8 @@ local function direct(goal, env)
             return move.reason or "route_blocked"
         end
         if s.entry_at and s.order and not s.order.coord_entry then return pause(goal, env, "movement_priority") end
-        if s.order and s.order.phase == "travel" and not s.field.joint and move and fight and env.now >= s.next_scan then
+        if s.order and s.order.phase == "travel" and not s.field.joint and not s.order.turret
+            and move and fight and env.now >= s.next_scan then
             -- 暂以最近脚下平台估算优先级，落地前不提交转向。
             move.can_redirect = false
             s.deferred, s.next_scan = true, env.now + SCAN_INTERVAL

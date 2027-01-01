@@ -201,3 +201,18 @@ for _, local_wave in ipairs({ true, false }) do
     c:advance(4100)
     assert(c:read("events.jsonl"):find('"reason":"depleted"') and #c.held == 0)
 end
+
+-- 同一侧的近怪跟着后退，短移和寻位都没换来投射，不能永远刷新路线。
+do
+    local c = shooter(false, 300, 200)
+    c.scene.monsters = { mob(1, 325, 200) }
+    begin(c)
+    c:expect("move")
+    for _ = 1, 12 do
+        c.character.x = c.character.x - 20
+        c.scene.monsters[1] = mob(1, c.character.x + 25, 200)
+        c:advance(450)
+    end
+    local log = c:read("events.jsonl")
+    assert(log:find('"reason":"turret_adjust".-"reason":"nearby"'), log)
+end
