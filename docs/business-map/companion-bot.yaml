@@ -66,7 +66,9 @@ nodes:
     anchors:
       - {kind: file, value: bot/lib/agent/lpq.lua, description: 报名、授权、同队接管及撤销。}
       - {kind: file, value: bot/lib/lpq/run.lua, description: 核对跨图和关卡结果。}
-      - {kind: file, value: bot/lib/lpq/cards.lua, description: 列出每个集卡关的票种、数量、分工、集合点和出口。}
+      - {kind: file, value: bot/lib/lpq/cards.lua, description: 按关配置票种、数量、分工、机关、战区、集合点和出口。}
+      - {kind: file, value: bot/lib/lpq/boss.lua, description: 远射击鼠，把掉落留给机关，收齐票证后清掉召唤怪。}
+      - {kind: file, value: bot/lib/combat/positioning.lua, description: 按实际射程和可站范围选接战点，不追上孤立鼠台。}
       - {kind: file, value: bot/lib/lpq/stages.lua, description: 按本关规则收集、集合、交票和过门。}
       - {kind: file, value: bot/lib/lpq/field.lua, description: 让战斗处理怪物，指定拾取目标，另用普攻击打木箱。}
       - {kind: file, value: bot/lib/lpq/climb.lua, description: 按塔内地图限定走落方向和能否下穿。}
@@ -239,7 +241,7 @@ flows:
       - {id: handoff, kind: decision, concept: companion-bot.collection, name: 本关的票已交齐并开门了吗？, summary: 集合交给队长，核实通行证和通关特效。}
       - {id: jump, kind: action, name: 走数字箱并在第七关召唤战斗, summary: 按正确次序穿越数字箱，远程击鼠后收齐三张票。}
       - {id: boxes, kind: decision, concept: companion-bot.lpq, name: 第八关站箱验题通过了吗？, summary: 每次只排除本次已判错的组合。}
-      - {id: boss, kind: decision, concept: companion-bot.collection, name: 击败阿利莎尔后进入奖励关了吗？, summary: 击鼠触发首领，队长拿到凭证后提交。}
+      - {id: boss, kind: decision, concept: companion-bot.collection, name: 击败阿利莎尔后进入奖励关了吗？, summary: 击鼠召唤首领，收齐后清掉召唤怪，队长拿到「次元的钥匙」再提交。}
       - {id: reward, kind: decision, name: 本人实际领取奖励回到大厅了吗？, summary: 奖励时间结束后各自交谈领取，不重放未确认的领取。}
       - {id: done, kind: outcome, name: 放键并结束本局, summary: 不自动开启下一局。}
       - {id: stop, kind: outcome, name: 停止并报告未完成的步骤, summary: 不把异常退场或交谈派发当成功。}
