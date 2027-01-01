@@ -184,6 +184,12 @@ if [ "$UNAVAILABLE" = 1 ]; then echo secret-name >&2; exit 2; fi
             },
         )
 
+    def test_explicit_old_defaults_remain_sale_limits(self):
+        self.supply.write_text('{"cleanup":{"max_count":2000,"max_proceeds":100000}}')
+        self.command("dev/one", "--apply")
+        guard = json.loads(self.guard.read_text())
+        self.assertEqual((guard["sale_count"], guard["sale_mesos"]), (2000, 100000))
+
     def test_disabled_purchase_drops_offers_but_keeps_sale_limits(self):
         self.install()
         self.settings.write_text("target_job=112\nmanage_buy_equipment=0\n")

@@ -15,6 +15,7 @@ import WorkbenchMaintenance from "./workbench-maintenance";
 import ManagementPanel from "./management-panel";
 import FleetPanel from "./fleet-panel";
 import HuntForm from "./hunt-form";
+import GachaForm from "./gacha-form";
 import DestinationForm from "./destination-form";
 import MoveForm from "./move-form";
 import PartyPanel from "./party-panel";
@@ -24,13 +25,14 @@ import RuntimeLogs from "./runtime-logs";
 
 type Environment = WorkbenchEnvironment;
 
-type QuickTab = "move" | "combat" | "hunt" | "supply" | "revive" | "quests" | "party" | "bot";
+type QuickTab = "move" | "combat" | "hunt" | "supply" | "gacha" | "revive" | "quests" | "party" | "bot";
 
 const QUICK_TABS: { id: QuickTab; label: string }[] = [
   { id: "move", label: "移动" },
   { id: "combat", label: "战斗" },
   { id: "hunt", label: "狩猎" },
   { id: "supply", label: "补给" },
+  { id: "gacha", label: "抽奖" },
   { id: "revive", label: "复活" },
   { id: "quests", label: "任务" },
   { id: "party", label: "队伍" },
@@ -137,7 +139,7 @@ function roleStatusText(status: RoleDisplayStatus): string {
 }
 
 function jobStatusPresentation(job: Job): { title: string; icon: string } {
-  const operation = /^(构建|重启|启动|退出|补给|复活|前往|待命|战斗|狩猎|邀请|退队|解散队伍)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
+  const operation = /^(构建|重启|启动|退出|补给|抽奖|复活|前往|待命|战斗|狩猎|邀请|退队|解散队伍)(?:\s|$)/.exec(job.label)?.[1] ?? "作业";
   if (job.status === "queued") return { title: `${operation}等待中`, icon: "…" };
   if (job.status === "deferred") return { title: "指令已排队，尚未确认执行", icon: "…" };
   if (job.action === "hunt" && job.status === "running") return { title: "等待狩猎受理回执", icon: "↻" };
@@ -147,7 +149,7 @@ function jobStatusPresentation(job: Job): { title: string; icon: string } {
   if (job.status === "running" && job.action === "combat") return { title: "等待战斗结果", icon: "↻" };
   if (job.status === "running") return { title: `${operation}进行中`, icon: "↻" };
   if (job.status === "cancelled") return { title: `${job.action === "move" ? "移动" : operation}已停止`, icon: "■" };
-  if (job.status === "partial") return { title: "补给部分完成", icon: "!" };
+  if (job.status === "partial") return { title: job.action === "gacha" ? "抽奖提前停止" : "补给部分完成", icon: "!" };
   if (job.status === "succeeded" && job.action === "party-invite") return { title: "邀请已发出", icon: "→" };
   if (job.status === "succeeded") return { title: `${operation}成功`, icon: "✓" };
   return { title: `${operation}失败`, icon: "!" };
@@ -224,6 +226,8 @@ export default function Dashboard() {
       sharedBusyRole === selectedId ? sharedJob?.action : undefined,
   });
   const { busy } = availability;
+  const drawing = (job?.action === "gacha" && (job.status === "queued" || job.status === "running")) ||
+    (sharedBusyRole === selectedId && sharedJob?.action === "gacha");
 
   const refreshSession = useCallback(async () => {
     setSession(await jsonRequest<{ ok: true } & Session>("/api/session"));
@@ -404,7 +408,7 @@ export default function Dashboard() {
     setIdleFeedback((current) => ({ ...current, [roleId]: scope ? { ...scope, kind: "submitting" } : undefined }));
     try {
       const partyAction = body.action === "party-invite" || body.action === "party-leave" || body.action === "party-disband";
-      if (partyAction || body.action === "supply" || body.action === "revive" || body.action === "bot-start") {
+      if (partyAction || body.action === "supply" || body.action === "gacha" || body.action === "revive" || body.action === "bot-start") {
         // 轮询间隔内可能已重启或切换角色。保留页面选择时的上下文，不把它拼入操作请求。
         const fresh = await refreshStatus();
         if (!fresh || selectedIdRef.current !== roleId) return;
@@ -413,6 +417,9 @@ export default function Dashboard() {
         }
         const currentBot = botCommandAvailability(fresh.bot);
         if (currentBot.stopOnly || (body.action === "supply" && !currentBot.enabled)) throw new Error(currentBot.message);
+        if (body.action === "gacha" && (!fresh.bot.ready || fresh.quick?.mapUnavailable || !fresh.quick?.hp)) {
+          throw new Error("请等待角色存活、入图且主控就绪后再抽奖。");
+        }
         if (partyAction && fresh.quick?.mapId !== quick.mapId) throw new Error("地图已变化，请重新选择队伍操作。");
         if (body.action === "revive" && fresh.quick?.hp !== 0) throw new Error("未确认角色仍处于死亡状态，未提交复活。");
       }
@@ -707,8 +714,13 @@ export default function Dashboard() {
                           {job?.action === "supply" && (job.status === "queued" || job.status === "running")
                             ? "等待补给结果…" : "开始补给"}
                         </button>
-                        <p className="hint">可补充药品、弹药、回城卷和宠物食品。自动补给进行中时，会加入本轮。</p>
+                        <p className="hint">补充药品、弹药和宠物食品，按托管设置清包。开启出售杂物会卖掉普通回城卷，不再补买。</p>
                       </div>
+                    )}
+                    {quickTab === "gacha" && (
+                      <GachaForm disabled={!availability.gacha || !selectedStatus?.bot.ready} running={drawing}
+                        result={job?.action === "gacha" && job.runId === quick.runId ? job.resultMessage : undefined}
+                        run={(count, pool) => void submitAction({ action: "gacha", count, pool })} />
                     )}
                     {quickTab === "revive" && (
                       <div className="tab-actions">
@@ -766,7 +778,7 @@ export default function Dashboard() {
                     <div className="job-result-copy">
                       <strong>{jobPresentation.title}</strong>
                       <span>{job.label}</span>
-                      {job.resultMessage ? <span>{job.resultMessage}</span> : job.status === "running" && /^(补给|复活|前往|待命|战斗)\s/.test(job.label)
+                      {job.resultMessage ? <span>{job.resultMessage}</span> : job.status === "running" && /^(补给|抽奖|复活|前往|待命|战斗)\s/.test(job.label)
                         ? <span>已受理 Web 作业，正在等待游戏结果。</span> : null}
                     </div>
                     {job.status !== "cancelled" && job.exitCode !== null && <span className="job-result-code">退出码 {job.exitCode}</span>}

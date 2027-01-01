@@ -1,6 +1,7 @@
 """脚本中心的单次服务。调用方持有 control；只用当前对话的窗口消息点击，不直发选择包。"""
 
 from collections.abc import Callable
+import os
 import re
 import time
 from typing import cast
@@ -11,6 +12,7 @@ from .backend import Backend
 from .bot_management import bot_root, require_management
 from .bot_package import is_agent_manager
 from .bridge import BridgeClient, BridgeSnapshot, require_input_idle
+from .control_lease import CHARACTER_ENV
 from .errors import ClientError, JsonObject
 from .teleport_catalog import destination_for
 
@@ -79,7 +81,7 @@ class _Service:
 
     def bind(self, module: str) -> None:
         self.modules: tuple[str, ...] = (module,)
-        if module != "paid_travel":
+        if module not in ("paid_travel", "gacha"):
             require_management(self.bot_root, module)
         self.source = self.bridge.snapshot()
         character = self.source["character"]
@@ -87,6 +89,24 @@ class _Service:
             raise ClientError("character_unavailable", "当前角色或地图未知。")
         self.cid = character["id"]
         self.result.update(character_id=self.cid, before=self.source["map_id"])
+        if module == "gacha":
+            # 无托管开关：只允许原角色、原主控对本张券的显式交接。入口另核对独占租约。
+            script = self.source.get("script")
+            if (
+                os.environ.get("BEIDOU_HANDOFF_FROM") != self.result["request_id"]
+                or os.environ.get(CHARACTER_ENV) != str(self.cid)
+                or not script
+                or not is_agent_manager(script)
+                or script["id"] != self.result["request_id"]
+                or script["status"] != "completed"
+                or script.get("return_reason") != "agent_handoff"
+                or not script["control_released"]
+            ):
+                raise ClientError("gacha_handoff_invalid", "未确认本次抽奖的主控交接。")
+            match script.get("return_value"):
+                case {"kind": "agent_operation", "operation": {"kind": "gacha"}, "resume": {"kind": "gacha"}}:
+                    return
+            raise ClientError("gacha_handoff_invalid", "未确认本次抽奖的单券操作。")
         # 传送拒绝也需携带原角色，监督进程才能核实未消费并续启主控。
         if module == "paid_travel":
             script = self.source.get("script")

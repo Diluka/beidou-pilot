@@ -43,7 +43,7 @@ local policy = {item_ids={},max_count=3,max_proceeds=10,equipment_max_cost=500,e
     items={[4000003]={info={known=true}},[4000000]={info={known=true}},[1002008]=hat(1002008,1,"aa",5),
         [1002033]=hat(1002033,2,"bb",8)}}
 local catalog = supply.compile({shops={shop},commerce=policy,food_id=2120000,items={
-    {item_id=2030000,stack_max=100},{item_id=2000000,stack_max=100,recovery={hp=50}},
+    {item_id=2000000,stack_max=100,recovery={hp=50}},
     {item_id=2000003,stack_max=100,recovery={mp=50}},
 }})
 local function create()
@@ -59,7 +59,7 @@ do
     local stock = {items={},item_ids={},reserved={},max_count=2000,max_proceeds=100000,equipment_max_cost=0}
     local test = create()
     test.catalog = supply.compile({shops={{map_id=100,npc_id=11,items={2000000,2000003},accepts={[2]=true,[3]=true,[4]=true}}},
-        commerce=stock,items={catalog.by_id[2000000],catalog.by_id[2000003],catalog.by_id[2030000],
+        commerce=stock,items={catalog.by_id[2000000],catalog.by_id[2000003],
             {item_id=2020012,stack_max=100,recovery={hp=4000}}, {item_id=2000005,stack_max=100,recovery={hpR=100,mpR=100}}}})
     local function add(id,slot,n,spec,info)
         bag[#bag+1]={inventory_type=id//1000000,slot=slot,item_id=id,quantity=n}
@@ -68,6 +68,7 @@ do
     local known = {known=true}
     stock.items[2000000]={info=known,spec={hp=50}}
     stock.items[2000003]={info=known,spec={mp=50}}
+    stock.items[2030000]={info={known=true,plain=true}}
     add(2020012,4,2,{hp=4000},known)
     add(2000016,5,5,{hp=300},known)
     add(2000005,6,1,{hpR=100,mpR=100},known)
@@ -88,6 +89,11 @@ do
     add(2044902,21,1,nil,known)
     add(2044907,22,1,nil,{known=true,plain=true,tradeBlock=1})
     add(2044906,23,1,nil,{known=true,plain=true,tradeBlock=1})
+    add(2030004,26,3)
+    add(2030008,27,1) -- 咖啡牛奶也有 moveTo，不能当成通用卷。
+    add(2030100,28,1)
+    add(2030001,29,1,nil,{known=true,plain=true,quest=1})
+    add(2030019,30,1,nil,{known=true,plain=true,notSale=1})
     add(3010019,2,1,nil,{known=true,plain=true,tradeBlock=1})
     add(3010019,1,1,nil,{known=true,plain=true,tradeBlock=1})
     add(4001007,1,1,nil,known)
@@ -106,7 +112,7 @@ do
     end
     local p = supply.plan(game,test.catalog,false)
     assert(p.roles.hp.safe and p.roles.mp.safe)
-    assert(sales(p)=="3:2,2:4,2:7,2:12,2:14,2:18,2:19,2:22,4:6",sales(p))
+    assert(sales(p)=="3:2,2:3,2:4,2:7,2:12,2:14,2:18,2:19,2:22,2:26,4:6",sales(p))
     assert(p.pressure=="3:2:3010019" and test.report.setup_free==3 and p.consume_cleanup)
     stock.item_ids={[2020012]=true,[2049100]=true,[4006001]=true}
     assert(sales(p)=="2:4" and not p.pressure)
@@ -119,9 +125,31 @@ do
     stock.item_ids={[2040804]=true}
     bag[13].quantity=nil
     assert(sales(supply.plan(game,test.catalog,false))=="")
+    stock.item_ids={[2070006]=true,[2060000]=true,[2330000]=true}
+    stock.items[2070006].info={known=true,ammo=true,base_price=20000,unit_ticks=26}
+    add(2060000,24,2000,nil,{known=true,arrow=true})
+    add(2330000,25,800,nil,{known=true,ammo=true,base_price=250,unit_ticks=10})
+    p=supply.plan(game,test.catalog,false)
+    for job,expected in pairs({[0]="",[300]="2:20,2:25",[411]="2:24,2:25",[520]="2:20,2:24",[999]=""}) do
+        game.character.job=job
+        assert(sales(p)==expected,job)
+    end
+    game.character.job=100
+    -- 齿轮镖 50 枚按 26/32 计，真实收入 20041；不能因原版只显示 20040 而越过额度。
+    bag[20].quantity=50
+    p=supply.plan(game,test.catalog,false)
+    stock.max_proceeds=20041
+    commerce.plan(test,game,p,{proceeds=1})
+    assert(#p.sales==2 and p.sales[1].op.item_id==2060000 and p.sales[2].op.item_id==2330000)
+    commerce.plan(test,game,p,{proceeds=0})
+    assert(#p.sales==3 and p.sales[1].op.item_id==2070006)
+    p.weapon_id=1472063
+    assert(sales(p)=="2:25")
+    p.weapon_id=nil
+    assert(sales(p)=="")
     -- 混合药有恢复数值，但自动自救不会吃。不能因此把唯一一组可用纯恢复药清掉。
     game.inventory.items={{inventory_type=2,slot=1,item_id=2022179,quantity=20},
-        {inventory_type=2,slot=2,item_id=2020012,quantity=10}, {inventory_type=2,slot=3,item_id=2030000,quantity=20}}
+        {inventory_type=2,slot=2,item_id=2020012,quantity=10}}
     stock.item_ids={}
     test.catalog=supply.compile({shops={{map_id=100,npc_id=11,items={2022179},accepts={[2]=true}}},commerce=stock,
         items={{item_id=2022179,stack_max=100,recovery={hpR=90,mpR=90},mixed=true},
@@ -230,6 +258,10 @@ policy.blocked=nil
 -- 新拾取的未投影普通装备可触发一次到店刷新，但本身不足以授权出售。
 local previous=items[5]
 items[5]=hat(1002009,1,"dd",3)
+commerce.plan(worker,game,p)
+assert(not p.refresh_gear and not p.pressure, "不紧张时不为新掉落单独出门")
+commerce.plan(worker,game,p,{kind="supply",id="explicit"})
+assert(p.refresh_gear and not p.pressure and commerce.needs_shop(worker,p), "主动补给时也刷新新拾取的淘汰装备")
 game.inventory.capacities["1"]=2
 commerce.plan(worker,game,p,{sales_done=true})
 assert(p.refresh_gear and p.pressure and #p.sales==0 and commerce.needs_shop(worker,p))

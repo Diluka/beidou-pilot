@@ -691,7 +691,7 @@ flows:
   - id: confirm
     kind: decision
     name: 库存和金币是否同时符合报价
-    summary: 核对库存和钱包。整槽卖出须原槽腾空，手动部分出售只确认原槽减量，不报腾格。零价物品确认余额不变；定向购装须确认唯一新增实例、原有装备仍在。
+    summary: 整槽卖出须原槽腾空，手动部分出售只确认减量。飞镖和子弹按北斗整组结算额确认余额，其余按单价乘数量，零价确认余额不变。定向购装须确认唯一新增实例、原有装备仍在。
     concept: world-interaction.trade-confirmation
   - id: completed
     kind: outcome

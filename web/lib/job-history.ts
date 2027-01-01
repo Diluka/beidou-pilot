@@ -2,10 +2,11 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { JobSnapshot } from "./jobs.ts";
+import { gachaSummary } from "./quick-actions.ts";
 
 const labels = {
   open: "启动", close: "退出", build: "构建", rebuild: "重启", cli: "CLI", click: "画面点击", bot: "机器人指令",
-  move: "移动", combat: "战斗", hunt: "狩猎", supply: "补给", revive: "复活", idle: "停止", "bot-start": "启动主控",
+  move: "移动", combat: "战斗", hunt: "狩猎", supply: "补给", gacha: "抽奖", revive: "复活", idle: "停止", "bot-start": "启动主控",
   "party-invite": "邀请入队", "party-leave": "退队", "party-disband": "解散队伍",
 };
 
@@ -27,13 +28,13 @@ const requestPattern = /^[a-f0-9]{32}$/;
 // 日志、命令行、自由文本标签和 CLI 的诊断信息只供当前进程的 Web 详情查看。
 export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
   const { id, role, source, action, status, exitCode, createdAt, startedAt, finishedAt, targetJobId,
-    requestId, huntRequestId, runId, supplyStatus, noActiveManager, moveAccepted } = job;
+    requestId, huntRequestId, runId, supplyStatus, gacha, noActiveManager, moveAccepted } = job;
   const category = action === "bot" && job.label.match(/机器人 (follow|status|kpq)$/)?.[1];
   const label = category ? `机器人 ${category}` : labels[action];
   const errorCode = job.errorCode && (Object.hasOwn(errors, job.errorCode) ||
     /^(?:(move|idle|combat|hunt|revive|supply|bot)_not_confirmed|action_unknown|party_unknown|open_timeout|superseded|cancelled)$/.test(job.errorCode))
     ? job.errorCode : status === "unknown" ? "unconfirmed" : status === "failed" ? "command_failed" : undefined;
-  const resultMessage = (errorCode && errors[errorCode]) || {
+  const resultMessage = gacha && (status === "succeeded" || status === "partial") ? gachaSummary(gacha) : (errorCode && errors[errorCode]) || {
     queued: undefined, running: undefined, deferred: "指令已排队，尚未确认执行，请勿重复提交。",
     accepted: "已受理，请查看实时状态。", partial: "补给部分完成，请核对库存。",
     cancelled: "已取消。", superseded: "已被更新的指令替换。", failed: "操作失败，请核对角色状态。",
@@ -45,7 +46,7 @@ export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
     requestId: requestId && requestPattern.test(requestId) ? requestId : undefined,
     huntRequestId: huntRequestId && requestPattern.test(huntRequestId) ? huntRequestId : undefined,
     runId: runId && /^[A-Za-z0-9][\w.-]{0,127}$/.test(runId) ? runId : undefined,
-    supplyStatus, noActiveManager, moveAccepted, errorCode, resultMessage };
+    supplyStatus, gacha, noActiveManager, moveAccepted, errorCode, resultMessage };
 }
 
 export function openHistory() {

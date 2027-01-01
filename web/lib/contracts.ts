@@ -1,4 +1,4 @@
-import { positiveInt32, validGeneration, validMobIds, type PartyContext } from "./quick-actions.ts";
+import { gachaPools, positiveInt32, validGeneration, validMobIds, type PartyContext } from "./quick-actions.ts";
 
 export type WorkbenchEnvironment = "live" | "dev";
 
@@ -42,6 +42,7 @@ export type ActionRequest =
   | { action: "bot-start"; seconds?: number }
   | { action: "bot"; kind: BotCommandKind; target?: string; ttl: number }
   | { action: "supply" }
+  | { action: "gacha"; count: number; pool: number }
   | { action: "revive" }
   | {
       action: "move"; kind: MoveKind; target: string;
@@ -393,6 +394,13 @@ export function parseActionRequest(value: unknown): ActionRequest {
       ...(proximityRange !== undefined ? { proximityRange } : {}),
       ...(hpFloor !== undefined ? { hpFloor } : {}),
     };
+  }
+  if (input.action === "gacha") {
+    exactKeys(input, ["action", "count", "pool"]);
+    const { count = 1, pool = 1 } = input;
+    if (!positiveInt32(count) || count > 100) throw new Error("抽奖次数须为 1 到 100 的整数。");
+    if (!positiveInt32(pool) || pool > gachaPools.length) throw new Error("请选择有效的抽奖地点。");
+    return { action: "gacha", count, pool };
   }
   if (input.action === "idle" || input.action === "supply" || input.action === "revive") {
     exactKeys(input, ["action"]);

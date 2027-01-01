@@ -70,6 +70,45 @@ test("两个分区都只提交一次绑定角色的补给，等待期限覆盖�
   }
 });
 
+test("抽奖默认一张，整批只发一次，拒绝非整数、超限和外部身份", () => {
+  const role = parseRole("dev", "draw");
+  assert.deepEqual(parseActionRequest({ action: "gacha" }), { action: "gacha", count: 1, pool: 1 });
+  const request = parseActionRequest({ action: "gacha", count: 100, pool: 10 });
+  const { steps, label } = actionSteps(role, request);
+  assert.match(label, /诺特勒斯号 100 次/);
+  assert.deepEqual(steps, [{ role, request: { action: "gacha", count: 100, pool: 10 }, timeoutMs: 30 * 60_000 }]);
+  for (const count of [0, -1, 101, 1.5, "10", null, true, NaN, Infinity]) {
+    assert.throws(() => parseActionRequest({ action: "gacha", count }), /次数/);
+  }
+  for (const pool of [0, 11, 2.3, null, "3"]) assert.throws(() => parseActionRequest({ action: "gacha", pool }), /地点/);
+  assert.throws(() => parseActionRequest({ action: "gacha", characterId: 42 }), /未知字段/);
+});
+
+test("只在活着、已入图、可发令且无本轮抽奖时允许抽奖；等待结果仍可停止和换目标", () => {
+  const state = { quick: { ...identity, runId: "current-run", hp: 100 }, botReady: true, submitting: false };
+  assert.equal(quickActionAvailability(state).gacha, true);
+  for (const hp of [null, 0]) assert.equal(quickActionAvailability({ ...state, quick: { ...state.quick, hp } }).gacha, false);
+  assert.equal(quickActionAvailability({ ...state, activeAction: "rebuild" }).gacha, false);
+  assert.equal(quickActionAvailability({ ...state, submitting: true }).gacha, false);
+  assert.partialDeepStrictEqual(quickActionAvailability({ ...state, activeAction: "gacha" }),
+    { gacha: false, idle: true, move: true, combat: true });
+});
+
+test("抽奖必须有可核对的次数、地点、余券和停止原因，排队与受理不作完成凭证", () => {
+  const receipt = (fields: object) => quickJobReceipt({ ok: true, data: {
+    requested: 100, drawn: 100, pool: 1, remaining: 1, status: "completed", message: "opaque", ...fields,
+  } }, "gacha");
+  assert.match(receipt({})!.message, /射手村.*已抽 100\/100 次.*剩余 1 张券.*完成/);
+  assert.match(receipt({ drawn: 2, requested: 2, awards: "超级药水 ×2" })!.message, /获得：超级药水 ×2/);
+  assert.match(receipt({ status: "insufficient_tickets", drawn: 0, remaining: 0 })!.message, /0\/100.*券不足/);
+  assert.match(receipt({ status: "inventory_full", drawn: 2 })!.message, /2\/100.*空间不足/);
+  for (const fields of [{ requested: 101 }, { status: "unknown" }, { status: "accepted" }, { status: "queued", request_id: "f".repeat(32) },
+    { pool: 11 }, { drawn: 10 }, { drawn: 101 }, { remaining: -1 }, { status: "inventory_full" },
+    { status: "insufficient_tickets", drawn: 1 }, { status: "inventory_full", drawn: 0.5 }]) {
+    assert.equal(receipt(fields), null);
+  }
+});
+
 test("移动保留原样目标，停止只允许由服务指定原请求号", () => {
   const role = parseRole("dev", "test-role");
   for (const [kind, target] of [["map", "100000000"], ["npc", "港口 向导"],
@@ -92,7 +131,7 @@ test("已入图的空闲角色可查询任务，补给和移动需要主控就�
   const state = { quick: { ...identity, runId: "current-run", hp: 100 }, botReady: false,
     submitting: false };
   const available = quickActionAvailability(state);
-  assert.deepEqual(available, { busy: false, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quests: true });
+  assert.deepEqual(available, { busy: false, botCommands: false, move: false, combat: false, idle: true, supply: false, gacha: false, revive: false, quests: true });
   const beforeEntry = quickActionAvailability({ ...state, quick: null, botReady: true });
   assert.equal(beforeEntry.supply, false);
   assert.equal(beforeEntry.quests, false);
@@ -109,7 +148,7 @@ test("控制作业可互相切换，复活只允许停止，启停和提交中�
   const state = { quick: { ...identity, runId: "current-run", hp: 0 }, botReady: true,
     submitting: false };
   assert.equal(quickActionAvailability(state).idle, true);
-  const allBusy = { busy: true, botCommands: false, move: false, combat: false, idle: true, supply: false, revive: false, quests: false };
+  const allBusy = { busy: true, botCommands: false, move: false, combat: false, idle: true, supply: false, gacha: false, revive: false, quests: false };
   assert.deepEqual(quickActionAvailability({ ...state, activeAction: "revive" }), allBusy);
   for (const activeAction of ["move", "bot", "idle", "combat", "hunt", "supply"] as const) {
     assert.deepEqual(quickActionAvailability({ ...state, activeAction }),

@@ -90,6 +90,11 @@ bool NativeShopWindowMatches(const Request& request, const char*& reason, std::u
         return false;
     }
     quote = request.direction == BeiDouBridge::NativeShopAction::Direction::Buy ? request.price : 3;
+    if (request.ammoGroup) quote = 20001;
+    if (BeiDouBridge::NativeShopAction::ExceedsProceedsLimit(request, quote)) {
+        reason = "shop_sell_proceeds_limit";
+        return false;
+    }
     if (change == Change::Withdraw) transactionInput.ReleaseAction();
     if (change == Change::Reenter) ++sequence;
     if (change == Change::Expire) clockMs = request.deadlineMs;
@@ -195,6 +200,22 @@ int main() {
     assert(DispatchNativeShop(request, false, reason, price));
     assert(!transactionInput.Result().dispatched && calls == 3);
     tickRuntime.controls = true;
+    order.itemId = 2070006;
+    order.shop.ammoGroup = true;
+    order.shop.count = 1200;
+    order.shop.price = 20001;
+    live.inventory = {{2, 4, 2070006, 1200, true}};
+    attempt(true);
+    assert(price == 20001);
+    // Same type, same slot but more ammunition than the original request: never sell a changed group.
+    live.inventory[0].quantity = 1201;
+    attempt(false);
+    assert(std::string(reason) == "shop_inventory_or_wallet_changed");
+    live.inventory[0].quantity = 1200;
+    order.shop.price = 20000;
+    attempt(false);
+    assert(std::string(reason) == "shop_sell_proceeds_limit");
+    order.shop.ammoGroup = false;
     order.itemId = 3010019;
     order.shop.count = 1;
     live.inventory = {{3, 4, 3010019, 1, true}};

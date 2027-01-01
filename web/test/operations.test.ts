@@ -20,6 +20,65 @@ async function finish(id: string) {
   return assert.fail("作业未完成");
 }
 
+test("Web 抽奖只向就绪角色提交，拒绝重复操作，保留实际次数且不保存原始文本", async t => {
+  const role = parseOperationRole("dev/gacha");
+  let state: ClientReply = handoff();
+  const release = Promise.withResolvers<void>();
+  const requests = await testRepository(t).serve(role.name, async ({ action }, progress) => {
+    if (action === "status") return state;
+    assert.equal(action, "gacha");
+    progress({ message: "已抽 1 次" });
+    await release.promise;
+    return { ok: true, data: { status: "insufficient_tickets", requested: 10, drawn: 3, remaining: 0, pool: 4, message: "private-text" } };
+  });
+  const draw = { action: "gacha", count: 10, pool: 4 };
+  for (const source of ["agent", "director"] as const) {
+    await assert.rejects(submitOperation(role, draw, source), { code: "invalid_action" });
+  }
+  assert.equal(requests.length, 0);
+  await assert.rejects(submitOperation(role, draw, "web"), { code: "bot_not_ready" });
+  const dead = inGame();
+  dead.data.character.hp = 0;
+  state = dead;
+  await assert.rejects(submitOperation(role, draw, "web"), { code: "bot_not_ready" });
+  state = inGame();
+  const { job } = await submitOperation(role, draw, "web");
+  try {
+    await t.waitFor(() => assert.equal(getOperation(job.id, true).job.resultMessage, "已抽 1 次"));
+    assert.equal(getOperation(job.id).job.resultMessage, undefined);
+    await assert.rejects(submitOperation(role, draw, "web"), { code: "job_conflict" });
+  } finally {
+    release.resolve();
+  }
+  assert.deepEqual(requests.filter(r => r.action !== "status"), [draw]);
+  const result = await finish(job.id);
+  assert.equal(result.status, "partial");
+  assert.match(result.resultMessage!, /废弃都市.*3\/10.*券不足/);
+  assert.doesNotMatch(JSON.stringify(result), /private-text/);
+  assert.equal(getOperation(job.id, true).job.resultMessage, result.resultMessage);
+});
+
+test("抽奖回执必须对应本次请求；背包不足时提前结束，不重复发令", async t => {
+  const role = parseOperationRole("dev/gacha-receipt");
+  const data = { status: "completed", requested: 1, drawn: 1, remaining: 5, pool: 1, message: "drawn" };
+  const requests = await testRepository(t).serve(role.name, ({ action }) =>
+    action === "status" ? inGame() : { ok: true, data });
+  const submit = async () => finish((await submitOperation(role, { action: "gacha" }, "web")).job.id);
+  assert.equal((await submit()).status, "succeeded");
+  data.pool = 2;
+  assert.equal((await submit()).status, "unknown");
+  data.pool = 1;
+  data.requested = data.drawn = 2;
+  assert.equal((await submit()).status, "unknown");
+  data.requested = 1;
+  data.drawn = 0;
+  data.status = "inventory_full";
+  const partial = await submit();
+  assert.equal(partial.status, "partial");
+  assert.match(partial.resultMessage!, /0\/1.*剩余 5 张券.*背包空间不足/);
+  assert.deepEqual(requests.filter(r => r.action !== "status"), Array(4).fill({ action: "gacha", count: 1, pool: 1 }));
+});
+
 test("不同入口读同一作业，定向停止只传被取消的原始请求号", async t => {
   const role = parseOperationRole("dev/hunt-target");
   const requests = await testRepository(t).serve(role.name, ({ action }) => {

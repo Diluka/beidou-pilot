@@ -134,7 +134,8 @@ def trade_guard(raw: dict[str, object], purchase: bool) -> str | None:
             print("  原购装未授权、无预算或无货单；不保留未生效的购装范围，之后打开模块也不能据此购买。")
         offers.clear()
         budget = reserve = 0
-    if not sale_ids and count == 2000 and proceeds == 100000 and not offers:
+    # 新角色默认额度已提高，旧角色明确写入的旧默认值也必须保留下来。
+    if not sale_ids and "max_count" not in cleanup and "max_proceeds" not in cleanup and not offers:
         return None
     print(
         f"  保留交易保护：清包上限 {count} 件、{proceeds} 金币，限定物品 {len(sale_ids)} 种，购装货项 {len(offers)} 条（运行时复核）。"
