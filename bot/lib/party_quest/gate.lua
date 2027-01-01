@@ -2,20 +2,18 @@
 local crossing = require("lib.movement.crossing")
 local M = {}
 
-function M.press(ctx, s, timeout, aligned)
+function M.press(ctx, s, timeout)
     local c, p, now = ctx.game.character, ctx.game.player, ctx.tick.time
     local w, pose = ctx.game.world, c.physics
-    local pulse = s.portal or aligned
     if s.enter then
-        local elapsed = now - (s.pressed_at or s.enter)
-        if elapsed >= (pulse and 0.10 or 0.3) then p.move(nil) end
+        local elapsed = now - s.pressed_at
+        if elapsed >= 0.10 then p.move(nil) end
         if now - s.enter >= timeout then return "gate_not_confirmed" end
         -- 方向键有时没有触发门。仅原场景、原脚点、物理持续更新、确已松键时再给边沿。
         -- 不延长初始期限；加载中、被挤走或已经到下一排都不得补按。
         local origin = s.origin
         if
-            not pulse
-            or elapsed < 2
+            elapsed < 2
             or not origin
             or not w.ready
             or w.scene_generation ~= origin.scene
@@ -42,7 +40,7 @@ function M.press(ctx, s, timeout, aligned)
     if not accepted then return reason or "gate_input_rejected" end
     s.enter, s.pressed_at = s.enter or now, now
     s.origin = nil
-    if pulse and pose and pose.update_id then
+    if pose and pose.update_id then
         s.origin = { map = w.map_id, scene = w.scene_generation, x = c.x, y = c.y, update = pose.update_id }
     end
     ctx.game.log(("组队过门 按上受理 图%d 位置%g,%g"):format(ctx.game.world.map_id, c.x, c.y))

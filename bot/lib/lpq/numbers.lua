@@ -57,7 +57,7 @@ function M.step(ctx, s, q)
                 return
             end
         end
-        local reason = gate.press(ctx, s, 6, true)
+        local reason = gate.press(ctx, s, 6)
         if reason then return "failed", reason end
         return
     end
@@ -89,7 +89,7 @@ function M.step(ctx, s, q)
         s.still = s.still or now
         if now - s.still < 0.32 then return end
         s.row = row
-        local err = gate.press(ctx, s, 6, true)
+        local err = gate.press(ctx, s, 6)
         if err then return "failed", err end
     end
 end
