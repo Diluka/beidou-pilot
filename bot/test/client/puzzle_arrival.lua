@@ -28,6 +28,19 @@ local function arrive(map, actor, x, y, three)
     return c
 end
 
+-- 读每名角色实际收到的目标，不依赖组合内部编号。最后一位是队长，0 表示留在机关外。
+local function formation(c)
+    local targets = {}
+    for id, spot in pairs(c:session("lib.kpq.run").return_reason.checkpoint.puzzle.targets) do
+        targets[tonumber(id)] = math.tointeger(spot)
+    end
+    local row = {}
+    for _, id in ipairs(c.character.party.member_ids) do
+        row[#row + 1] = assert(targets[id])
+    end
+    return table.concat(row, ",")
+end
+
 local function place(c, x, y)
     local a, pose = c.character, c.character.physics
     a.x, a.y = x, y
@@ -71,20 +84,20 @@ do
     local function wrong(n)
         c.scene.party_events.wrong = n
         c:advance(100)
-        return c:session("lib.kpq.run").return_reason.checkpoint.group
+        return formation(c)
     end
-    assert(wrong(1) == 123, "实际试了右上、左、右，尚未试到当前目标")
+    assert(wrong(1) == "1,2,3,0", "实际试了右上、左、右，尚未试到当前目标")
     a.x, a.y = 861, -75
-    assert(wrong(2) == 243, "换了人也算同一组合，跳过已经试过的 143")
+    assert(wrong(2) == "2,4,3,0", "换了人也算同一组合，跳过已经试过的 143")
     for i = 3, 12 do
-        assert(wrong(i) == 243, "重复检查不消耗新组合")
+        assert(wrong(i) == "2,4,3,0", "重复检查不消耗新组合")
     end
     b.x, b.y = 755, -120
-    assert(wrong(13) == 243, "换位途中只有两个位置有人")
+    assert(wrong(13) == "2,4,3,0", "换位途中只有两个位置有人")
     b.x, b.y = 861, -75
-    assert(wrong(14) == 243, "两人挤在同一位置不算三处")
+    assert(wrong(14) == "2,4,3,0", "两人挤在同一位置不算三处")
     b.x, b.y = 950, -195
-    assert(wrong(15) == 253, "刚进判定区就能换组")
+    assert(wrong(15) == "2,5,3,0", "刚进判定区就能换组")
     -- 乙看清了本端漏掉的组合。检查序号和发言人不决定是否接受，重复通报也只跳一次。
     local report = {
         channel = "party",
@@ -93,7 +106,7 @@ do
     }
     c.inbox = { report, report }
     c:advance(300)
-    assert(c:session("lib.kpq.run").return_reason.checkpoint.group == 153)
+    assert(formation(c) == "1,5,3,0")
     c.scene.party_events.clear = true
     c:advance(100)
     assert(c:session("lib.kpq.run").return_reason.phase == "gate")
@@ -112,7 +125,7 @@ do
     local chats = c:count("party")
     c.scene.party_events.wrong = 1
     c:advance(300)
-    assert(c:session("lib.kpq.run").return_reason.checkpoint.group == 143 and c:count("party") == chats)
+    assert(formation(c) == "1,4,3,0" and c:count("party") == chats)
     c.inbox = {
         {
             channel = "party",
@@ -124,7 +137,7 @@ do
     peer.x, peer.y = 950, -195
     c.scene.party_events.wrong = 2
     c:advance(1000)
-    assert(c:session("lib.kpq.run").return_reason.checkpoint.group == 243 and c:count("party") == chats)
+    assert(formation(c) == "2,4,3,0" and c:count("party") == chats)
     c.scene.party_events.wrong = 3
     assert(
         c:expect("party", chats + 1).text
@@ -144,7 +157,7 @@ do
     c:advance(9000)
     c.scene.party_events.wrong = 1
     c:advance(100)
-    assert(c:session("lib.kpq.run").return_reason.checkpoint.group == 143)
+    assert(formation(c) == "3,4,1")
     peer.x, peer.y = 950, -195
     c:advance(9000)
     for _, call in ipairs(c.calls.party or {}) do

@@ -1,5 +1,5 @@
 -- 按真实地图推进。只在中断当关恢复进度，过门后不复用对话、落地物或上一关的队聊。
-local dialog = require("lib.kpq.dialog")
+local dialog = require("lib.party_quest.dialog")
 local first = require("lib.kpq.first")
 local final = require("lib.kpq.final")
 local handoff = require("lib.kpq.handoff")

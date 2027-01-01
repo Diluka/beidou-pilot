@@ -1,36 +1,8 @@
--- 0 到克鲁特，1..6 按机关判定顺序站位，9 到已开启的门。只控制本人。
+-- 数字只表示机关位置。领题点和出口是独立的移动目标。
 local jump = require("lib.movement.jump")
-local gate = require("lib.kpq.gate")
+local gate = require("lib.party_quest.gate")
 local terrain = require("lib.terrain")
 local M = {}
-
--- 9020001 逐人计数，矩形右边和下边不含端点。木桶只认桶面上下 2 像素。
-local areas = {
-    [103000801] = { { -755, -132, 4, 218 }, { -721, -340, 4, 166 }, { -586, -326, 4, 150 }, { -483, -181, 4, 222 } },
-    [103000802] = {
-        { 608, -180, 140, 50 },
-        { 791, -117, 140, 45 },
-        { 958, -180, 140, 50 },
-        { 876, -238, 140, 45 },
-        { 702, -238, 140, 45 },
-    },
-    [103000803] = {
-        { 910, -236, 35, 5 },
-        { 877, -184, 35, 5 },
-        { 946, -184, 35, 5 },
-        { 845, -132, 35, 5 },
-        { 910, -132, 35, 5 },
-        { 981, -132, 35, 5 },
-    },
-}
-
-function M.at(map, player)
-    local x, y = player.x, player.y
-    for index, r in ipairs(areas[map]) do
-        if x >= r[1] and x < r[1] + r[3] and y >= r[2] and y < r[2] + r[4] then return index end
-    end
-    return 0
-end
 
 local xs, ys = { -753, -719, -584, -481 }, { -25, -264, -255, 25 }
 local platforms = { 678, 861, 1028, 946, 772 }
@@ -65,7 +37,7 @@ local function rope(c, p, s, t, goal)
     s.grab = nil
     local dest
     if y > 50 then
-        dest = xs[lower] or (goal == 0 and -348 or -218)
+        dest = xs[lower] or (goal == "npc" and -348 or -218)
     elseif y < -290 then
         dest = xs[goal == 2 and 2 or 3]
     elseif x > -400 then
@@ -81,7 +53,7 @@ local function rope(c, p, s, t, goal)
     local v = c.physics and c.physics.velocity
     if not v then return end
     local dx, vx = dest - x, v.x
-    local floorGoal = y > 50 and (goal == 0 or goal == 9)
+    local floorGoal = y > 50 and (goal == "npc" or goal == "gate")
     if math.abs(dx) > (floorGoal and 13 or 6) then
         if math.abs(dx) >= 14 or dx * vx <= 0 or math.abs(vx) <= 15 then p.move(dx > 0 and "right" or "left") end
     elseif math.abs(vx) <= 4 then
@@ -101,7 +73,7 @@ local function stand(ctx, s, t, goal, third)
     local function trace(event, aim)
         local pose = c.physics
         if not pose.update_id then return end
-        local fmt = "废都跳跃 %s goal=%d aim=%g update=%d x=%.1f y=%.1f vx=%.1f vy=%.1f fh=%s display=%g,%g"
+        local fmt = "废都跳跃 %s goal=%s aim=%g update=%d x=%.1f y=%.1f vx=%.1f vy=%.1f fh=%s display=%g,%g"
         ctx.game.log(
             fmt:format(
                 event,
@@ -137,9 +109,9 @@ local function stand(ctx, s, t, goal, third)
         local lead = terrain.stair_lead(motion.max_speed or 125, motion.max_jump_height or 77.00625, 60)
         jump.stair(s, u, p, t, edge, side, lead, miss)
     end
-    local exit = goal == 0 or goal == 9
+    local exit = goal == "npc" or goal == "gate"
     if exit and x >= (third and 1170 or 1115) and y <= -75 then
-        if goal == 0 then
+        if goal == "npc" then
             if y == -75 then return align(third and 1186 or 1147, 10) end
             move(-1)
         elseif y == -121 then
@@ -280,7 +252,7 @@ function M.step(ctx, s, goal, wait_gate)
     end
     s.start, s.still = t, s.still or t
     if t - s.still < 0.32 then return end
-    if goal ~= 9 then return true end
+    if goal ~= "gate" then return true end
     if wait_gate then return end
     return nil, gate.press(ctx, s, 6)
 end

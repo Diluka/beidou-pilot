@@ -70,6 +70,9 @@ nodes:
       - {kind: file, value: bot/lib/kpq/checkpoint.lua, description: 只恢复同一角色本局的有效进度，不接过未决操作。}
       - {kind: file, value: bot/lib/kpq/fields.lua, description: 首关区分捡券、通行和接战，观察本端与队友所在平台的进展。}
       - {kind: file, value: bot/lib/kpq/first.lua, description: 据攻击窗口、拾取距离和个人缺口决定收券时机。}
+      - {kind: file, value: bot/lib/kpq/boards.lua, description: 定义挂绳、平台和木桶的判定区与换位顺序。}
+      - {kind: file, value: bot/lib/party_quest/puzzle.lua, description: 按名册安排站位，站稳才主动验题，判错按实际位置排除答案。}
+      - {kind: file, value: bot/lib/party_quest/combinations.lua, description: 区分角色分工与位置集合，优先配合队长所在位置。}
       - {kind: file, value: bot/lib/kpq/positions.lua, description: 用接地、物理脚点与本次落点修正起跳。}
       - {kind: file, value: bot/lib/agent/kpq.lua, description: 为每轮确认队伍身份，不复用上次通关的进度。}
       - {kind: file, value: bot/lib/combat/field_yield.lua, description: 按实际投入、收益、失台与损血估计再去一次是否值得。}

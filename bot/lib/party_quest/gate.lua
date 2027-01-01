@@ -16,7 +16,7 @@ function M.press(ctx, s, timeout)
     local accepted, reason = p.move("up", "protected")
     if not accepted then return reason or "gate_input_rejected" end
     s.enter = now
-    ctx.game.log(("废都过门 按上受理 图%d 位置%g,%g"):format(ctx.game.world.map_id, c.x, c.y))
+    ctx.game.log(("组队过门 按上受理 图%d 位置%g,%g"):format(ctx.game.world.map_id, c.x, c.y))
 end
 
 return M

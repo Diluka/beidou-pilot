@@ -3,7 +3,7 @@ local attack = require("lib.kpq.attack")
 local drop_item = require("lib.drop_item")
 local fields = require("lib.kpq.fields")
 local focus = require("lib.combat.focus")
-local gate = require("lib.kpq.gate")
+local gate = require("lib.party_quest.gate")
 local floors, platform = fields.floors, fields.platform
 local M = {}
 
