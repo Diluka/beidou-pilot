@@ -18,6 +18,7 @@ bool nativeShopLaneBusy = false;
 State scene;
 State& previousState = scene;
 std::uint64_t sceneGeneration = 3;
+BeiDouBridge::NativePartyEvents::State partyEvents;
 Value page;
 BeiDouBridge::NativeTickAction transactionInput;
 std::vector<int> clicks;
@@ -100,7 +101,7 @@ bool ReadAt(std::uintptr_t, std::uint32_t& value) {
 }
 
 NativeNpcLookup ReadUniqueNativeNpc(std::uint32_t object, std::uint32_t id, NativeNpcAdmission& npc) {
-    assert(object == 7 && id == 9020001);
+    assert(object == 7 && id == scene.npcs.front().templateId);
     npc.identity.coordinates = {750, 300};
     return NativeNpcLookup::Matched;
 }
@@ -118,6 +119,7 @@ void nativeNpcTalk(void*, NativeNpcReference);
 #include "dispatch_npc.inc"
 
 void nativeNpcTalk(void*, NativeNpcReference) {
+    if (transactionInput.Intent().npcId == 2040043) return;
     // Reenter before the original function returns, exactly as a modal CUITalk would.
     ++talks;
     ++sequence;
@@ -127,8 +129,9 @@ void nativeNpcTalk(void*, NativeNpcReference) {
     transactionInput.ReleaseAction();
     assert(transactionInput.Released());
     const auto closed = page;
-    tickConversation.Observe(closed, nowMs);
-    tickConversation.Observe({}, nowMs + 100);
+    const auto verdict = partyEvents.CurrentVerdict();
+    tickConversation.Observe(closed, nowMs, verdict);
+    tickConversation.Observe({}, nowMs + 100, verdict);
     assert(tickConversation.owner == "kpq" && tickConversation.window.empty());
     const auto waiting = tickConversation;
     nowMs += 250;
@@ -150,28 +153,28 @@ void nativeNpcTalk(void*, NativeNpcReference) {
     page["buttons"] = Value::Array({button});
     Target target;
     assert(Resolve(reply, scene, page, waiting, target));
-    tickConversation.Observe(page, nowMs);
+    tickConversation.Observe(page, nowMs, verdict);
     assert(tickConversation.window == "0xab");
     auto reopened = page;
     reopened["dialog_address"] = "0xac";
     reopened["focused_window"]["address"] = "0xac";
     assert(Resolve(reply, scene, reopened, tickConversation, target));
     auto replaced = tickConversation;
-    replaced.Observe(reopened, nowMs + 1);
+    replaced.Observe(reopened, nowMs + 1, verdict);
     assert(replaced.owner.empty());
     auto dismissed = tickConversation;
-    dismissed.Observe({}, nowMs + 1);
+    dismissed.Observe({}, nowMs + 1, verdict);
     assert(!dismissed.owner.empty());
-    dismissed.Observe(closed, nowMs + 2);
+    dismissed.Observe(closed, nowMs + 2, verdict);
     assert(dismissed.owner.empty());
     // Even if the allocator reuses the same CUITalk address after a close.
-    dismissed.Observe(page, nowMs + 3);
+    dismissed.Observe(page, nowMs + 3, verdict);
     assert(Resolve(reply, scene, page, dismissed, target));
     auto expired = waiting;
-    expired.Observe(page, waiting.deadline);
+    expired.Observe(page, waiting.deadline, verdict);
     assert(expired.owner.empty());
     expired = tickConversation;
-    expired.Observe(page, tickConversation.deadline);
+    expired.Observe(page, tickConversation.deadline, verdict);
     assert(expired.owner.empty());
     auto registered = page;
     registered["registered_talk_count"] = 1;
@@ -221,6 +224,77 @@ void nativeNpcTalk(void*, NativeNpcReference) {
     assert(DeliverTickNpc() && transactionInput.Result().dispatched && !transactionInput.DispatchPending());
     assert(tickReplyRelease.window == &window && clicks == std::vector<int>({0, 0, 1}));
     assert(Resolve(reply, scene, page, tickConversation, target));
+}
+
+void BlueBalloon(Action talk, Value closed, Value opened) {
+    const auto effect = [](const std::string& path) {
+        std::vector<unsigned char> packet{0x8A, 0, 3, static_cast<unsigned char>(path.size()), 0};
+        packet.insert(packet.end(), path.begin(), path.end());
+        partyEvents.Observe(packet.data(), packet.size(), [] { return true; });
+    };
+    partyEvents.Bind(sceneGeneration);
+    Conversation kerning(talk, nowMs, partyEvents.CurrentVerdict());
+    effect("quest/party/wrong_kor");
+    kerning.Observe(closed, nowMs, partyEvents.CurrentVerdict());
+    assert(kerning.owner == "kpq");
+
+    talk.sessionId = "lpq";
+    talk.npcId = scene.npcs.front().templateId = 2040043;
+    opened["npc_id"] = 2040043;
+    using ::NativeObservation::VerifiedDialogButtons;
+    assert(VerifiedDialogButtons(0, talk.npcId, true) == std::vector<unsigned int>({1, 8193}));
+    assert(VerifiedDialogButtons(0, 9020001, true) == std::vector<unsigned int>({8193}));
+    assert(VerifiedDialogButtons(4, talk.npcId, true).empty());
+    auto confirm = opened["buttons"].Elements().front();
+    confirm["control_id"] = 1;
+    confirm["game_x"] = 851;
+    confirm["game_y"] = 437;
+    confirm["width"] = 46;
+    confirm["height"] = 18;
+    opened["camera_viewport"]["right"] = 1280;
+    opened["buttons"] = Value::Array({confirm});
+    page = closed;
+    assert(Resolve(talk, scene, page, {}, tickNpcTarget));
+    scene.mapId = 922010800;
+    tickConversation = {};
+    for (const auto* path : {"quest/party/wrong_kor", "quest/party/clear"}) {
+        assert(!Resolve(talk, scene, page, tickConversation, tickNpcTarget));
+        transactionInput.SetIntent(talk, 10);
+        assert(DeliverTickNpc() && transactionInput.Result().dispatched);
+        transactionInput.ReleaseAction();
+        tickConversation.Observe(page, ++nowMs, partyEvents.CurrentVerdict());
+        assert(tickConversation.owner == "lpq" && Resolve(talk, scene, page, tickConversation, tickNpcTarget));
+        effect(path);
+        const auto verdict = partyEvents.CurrentVerdict();
+        tickConversation.Observe({}, ++nowMs, verdict);
+        assert(tickConversation.owner == "lpq");
+        auto withPage = tickConversation;
+        withPage.Observe(opened, ++nowMs, verdict);
+        auto reply = talk;
+        reply.kind = ActionKind::NpcReply;
+        Target target;
+        assert(!Resolve(reply, scene, opened, withPage, target));
+        assert(target.x == 874 && target.y == 446);
+        reply.sessionId = "other";
+        assert(Resolve(reply, scene, opened, withPage, target));
+        reply.sessionId = "lpq";
+        auto yes = opened;
+        yes["dialog_type"] = 1;
+        auto button = opened["buttons"].Elements().front();
+        button["control_id"] = 6;
+        yes["buttons"] = Value::Array({button});
+        reply.npcReply = NpcReply::Yes;
+        assert(Resolve(reply, scene, yes, withPage, target));
+        tickConversation.Observe(page, ++nowMs, verdict);
+        assert(tickConversation.owner.empty());
+    }
+    Conversation stale(talk, nowMs, partyEvents.CurrentVerdict());
+    stale.Observe(page, ++nowMs, partyEvents.CurrentVerdict());
+    assert(stale.owner == "lpq");
+    partyEvents.Bind(++sceneGeneration);
+    for (int i = 0; i < 3; ++i) effect("quest/party/wrong_kor");
+    stale.Observe(page, ++nowMs, partyEvents.CurrentVerdict());
+    assert(stale.owner == "lpq");
 }
 
 void ScriptCenterClick() {
@@ -548,18 +622,21 @@ int main() {
     bad = scene;
     bad.npcs[0].x = 800;
     assert(Resolve(talk, bad, page, {}, tickNpcTarget));
-    assert(Resolve(talk, scene, page, {talk, nowMs}, tickNpcTarget));
+    const auto closed = page;
+    assert(Resolve(talk, scene, page, {talk, nowMs, {}}, tickNpcTarget));
     assert(!Resolve(talk, scene, page, {}, tickNpcTarget));
     transactionInput.SetIntent(talk, 10);
     assert(!DeliverTickNpc());
     assert(refs == 1 && talks == 1 && !tickNpcInvoking);
     assert(transactionInput.Intent().kind == ActionKind::NpcReply && transactionInput.Result().dispatched);
     transactionInput.ReleaseAction();
+    const auto opened = page;
     page = {};
     ReleaseTickNpcButton(nowMs + 49);
     assert(clicks.size() == 3);
     ReleaseTickNpcButton(nowMs + 50);
     ReleaseTickNpcButton(nowMs + 100);
     assert(!tickReplyRelease.window && clicks == std::vector<int>({0, 0, 1, 2}));
+    BlueBalloon(talk, closed, opened);
     CloseDialog();
 }

@@ -17,7 +17,7 @@ local four_crew, five_crew = { 7, 11, 17, 19 }, { 7, 11, 17, 19, 31 }
 local function exhaust(members, crew, initial)
     local state, seen, last = { tried = {} }, {}, nil
     for i = 1, 126 do
-        local anchor = initial == 0 and 0 or combinations.anchor(board, state, leader, last and last[leader] or initial)
+        local anchor = initial == 0 and 0 or combinations.anchor(board, state, last and last[leader] or initial)
         local plan = assert(combinations.choose(board, state.tried, anchor))
         local targets = combinations.assign(plan, crew, leader, anchor)
         state.anchor, state.targets = anchor, targets
@@ -33,9 +33,11 @@ local function exhaust(members, crew, initial)
         if initial ~= 0 then
             assert((targets[leader] == initial) == (i <= 70))
             -- 队长可能仍在上一个箱子，跳出判定区后才落在提示位置。全程不应重新分配。
-            if last then assert(combinations.anchor(board, state, leader, last[leader]) == anchor) end
-            assert(combinations.anchor(board, state, leader, 0) == anchor)
-            assert(combinations.anchor(board, state, leader, targets[leader]) == anchor)
+            if last then assert(combinations.anchor(board, state, last[leader]) == anchor) end
+            assert(combinations.anchor(board, state, 0) == anchor)
+            state.anchor = combinations.anchor(board, state, targets[leader])
+            local current = combinations.choose(board, state.tried, state.anchor)
+            assert(table.concat(current.seats) == table.concat(plan.seats))
         end
         last = targets
         table.sort(places)
@@ -65,7 +67,6 @@ local function exhaust(members, crew, initial)
             saved.tried = words
             state = progress.restore(saved)
             assert(state.wrong == 125 and state.unreported == actual)
-            assert(state.leader_spot == saved.leader_spot)
         end
     end
     assert(not combinations.choose(board, state.tried, initial))
@@ -78,10 +79,29 @@ for anchor = 0, 9 do
 end
 
 -- 真人没有照提示去九号箱，选择五号箱时重新按实际站位配合。
-local state = { anchor = 9, leader_spot = 9, targets = { [leader] = 9 } }
-local anchor = combinations.anchor(board, state, leader, 5)
+local state = { anchor = 9, tried = {} }
+local anchor = combinations.anchor(board, state, 5)
 assert(anchor == 5)
 assert(combinations.assign(combinations.choose(board, {}, anchor), four_crew, leader, anchor)[leader] == 5)
+
+-- 九号箱的 70 组试完后，途经八号箱的观察只有部分队员收到。到达四号箱后必须重新一致。
+local function route_after(steps, delayed)
+    local s = { anchor = 9, tried = {} }
+    for i = 1, delayed and 69 or 70 do
+        combinations.mark(s.tried, board.groups[board.order[i].mask])
+    end
+    for _, spot in ipairs(steps) do
+        s.anchor = combinations.anchor(board, s, spot)
+    end
+    if delayed then
+        combinations.mark(s.tried, board.groups[board.order[70].mask])
+        s.anchor = combinations.anchor(board, s, 4)
+    end
+    return table.concat(combinations.choose(board, s.tried, s.anchor).seats)
+end
+assert(route_after({ 9, 0, 4 }) == "23184")
+assert(route_after({ 9, 8, 0, 4 }) == "23184")
+assert(route_after({ 9, 0, 4 }, true) == "23184")
 
 -- 五人挤四箱、六人进五箱、队员缺读都不能排除答案。
 local players = { [7] = points[1], [11] = points[2], [17] = points[3], [19] = points[4], [23] = points[4] }

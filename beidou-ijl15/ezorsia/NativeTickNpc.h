@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Contract.h"
+#include "NativePartyEvents.h"
 
 namespace BeiDouBridge {
 namespace NativeTickNpc {
@@ -39,14 +40,17 @@ struct Conversation {
     std::string window;
     std::string answered;
     std::uint64_t deadline = 0;
+    NativePartyEvents::Verdict atDispatch;
 
     Conversation() = default;
 
-    Conversation(const Action& talk, std::uint64_t now)
-        : owner(talk.sessionId), npc(talk.npcId), deadline(now + 8000) {}
+    Conversation(const Action& talk, std::uint64_t now, NativePartyEvents::Verdict verdict)
+        : owner(talk.sessionId), npc(talk.npcId), deadline(now + 8000), atDispatch(verdict) {}
 
-    void Observe(Value dialog, std::uint64_t now) {
-        if (now >= deadline || (!window.empty() && Closed(dialog))) {
+    void Observe(Value dialog, std::uint64_t now, NativePartyEvents::Verdict verdict) {
+        // A valid blue balloon check returns a party effect instead of a CUITalk page.
+        const bool noPage = npc == MapleControl::BlueBalloonNpc && window.empty() && verdict.NewSince(atDispatch);
+        if (now >= deadline || ((!window.empty() || noPage) && Closed(dialog))) {
             *this = {};
             return;
         }
@@ -99,7 +103,9 @@ inline const char* Resolve(const Action& action, const State& live, Value dialog
     const bool yes = action.npcReply == NpcReply::Yes;
     const bool allowedScene = (id == 9020000 && map == 103000000)
                               || (id == 9020001 && map >= 103000800 && map <= 103000804)
-                              || (id == 9020002 && (map == 103000805 || map == 103000890));
+                              || (id == 9020002 && (map == 103000805 || map == 103000890))
+                              || (id == MapleControl::BlueBalloonNpc && map == MapleControl::BlueBalloonMap
+                                  && action.npcReply == NpcReply::Next);
     if (!live.ready || live.dead != MapleControl::Fact::False || !live.mapKnown || !id || (!close && !allowedScene))
         return "npc_scene_mismatch";
     auto& view = dialog["camera_viewport"];

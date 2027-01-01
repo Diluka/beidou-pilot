@@ -41,8 +41,9 @@ function M.step(ctx, state, world)
         or worker.feeding or worker.scroll and worker.scroll.sent or equip and equip.started
         or pet_scroll and pet_scroll.sent or state.profession.ap.ap_guard.pending or state.profession.sp.skill_allocator.pending
     -- 不因身处副本一律让出，也不能误关本局的答题、领奖或退券窗口。
-    if state.kpq and not job then
-        local session = state.kpq.session.session_id
+    local quest = state.kpq or state.lpq
+    if quest and not job then
+        local session = quest.session.session_id
         local status = session and ctx.tick.session_status(session)
         local progress = status and status.accepted_return_reason
         if not (status and status.control_released and type(progress) == "table" and progress.unused_dialog
@@ -50,7 +51,7 @@ function M.step(ctx, state, world)
     end
     -- 空授权不启动托管；已提交的关窗仍等待派发结果，撤槽后不再重试。
     if not (job and job.pending) and not config.any_enabled(ctx.state.bot_root) then busy = true end
-    if not busy and not job and not state.kpq and d.dialog_open and not state.rewards.window_blocked and not ctx.handoff_idle
+    if not busy and not job and not quest and d.dialog_open and not state.rewards.window_blocked and not ctx.handoff_idle
         and maintenance.claim_dialog(worker, ctx, d) then return end
     if closed or busy then
         if job then

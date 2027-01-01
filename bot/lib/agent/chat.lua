@@ -2,7 +2,9 @@
 local text = require("lib.agent.chat_text")
 local bridge = require("lib.agent.chat_bridge")
 local trace = require("lib.agent.chat_trace")
-local partySignal = require("lib.kpq.protocol").parse
+local kpqSignal = require("lib.kpq.protocol").parse
+local lpqSignal = require("lib.lpq.protocol").parse
+local function partySignal(line) return kpqSignal(line) or lpqSignal(line) end
 local mailbox = require("lib.io")
 local enabled = require("lib.config").enabled
 local M = {}
@@ -14,6 +16,7 @@ local reasons = {
     revive_disabled = "已关闭复活",
     travel_disabled = "已关闭跨图与换频道",
     kpq_exit_forbidden = "组队任务期间不能离开副本",
+    lpq_exit_forbidden = "时空裂缝期间不能离开副本",
     restock_disabled = "已关闭补货",
     superseded = "已被更新的指令替换",
     character_alive = "角色仍然存活",
@@ -159,8 +162,8 @@ local function receive(context, state, message, commands, config)
             reply(context, sender, reasons.travel_disabled)
         elseif context.chat.info().channel == channel then
             reply(context, sender, "已在频道 " .. channel)
-        elseif state.kpq_inside then
-            reply(context, sender, reasons.kpq_exit_forbidden)
+        elseif state.pq_guard then
+            reply(context, sender, reasons[state.pq_guard])
         else
             local ok, reason = context.chat.change_channel(channel)
             reply(context, sender, ok and ("已请求切换到频道 " .. channel) or ("切换频道失败：" .. reason))
@@ -194,7 +197,8 @@ function M.poll(context, state, commands)
             config = file and file:read(8193) or ""
             if file then file:close() end
         end
-        if message.channel == "party" and require("lib.agent.kpq").forward(context, state, message) then
+        if message.channel == "party" and (require("lib.agent.kpq").forward(context, state, message)
+            or require("lib.agent.lpq").forward(context, state, message)) then
             message.source = "coordination"
         else
             message.source = receive(context, state, message, commands, config) and "chat" or "command"

@@ -27,6 +27,7 @@ local handoff = require("lib.agent.handoff")
 local hunt_order = require("lib.agent.hunt_order")
 local coordination = require("lib.agent.coordination")
 local kpq = require("lib.agent.kpq")
+local lpq = require("lib.agent.lpq")
 local directives, hunt_effects, sampling
 
 local M = {}
@@ -698,6 +699,7 @@ local function discard_previous(state, job, reason)
 end
 
 local function cancel_active(context, state, reason)
+    if state.lpq then lpq.stop(context, state, reason) end
     if state.kpq or state.kpq_candidate and reason ~= "kpq_entered" then kpq.stop(context, state, reason) end
     state.return_hunt = nil
     if state.maintenance and state.maintenance.pet.reason == "deferred" and reason ~= "restock" and reason ~= "pet_care" then
@@ -774,7 +776,7 @@ local function matches_stop(state, command, status, latest)
         return waiting.id == command.if_request_id and (waiting.kind == "hunt" or waiting.kind == "move"
             or waiting.kind == "combat")
     end
-    if state.profession.refuge or state.kpq then return false end
+    if state.profession.refuge or state.kpq or state.lpq then return false end
     local worker, request = state.maintenance, state.active_request
     if worker and worker.handoff then return false end
     if worker and worker.job then
@@ -962,8 +964,8 @@ local function prepare_command(context, state, command, now, world, ready)
     if reason then return nil, reason end
     if kind == "status" or kind == "revive" or kind == "stay" or kind == "stop" then return end
     if state.condition.dead then return nil, "character_dead" end
-    if state.kpq_inside then
-        reason = kpq.exit_reason(context, command)
+    if state.pq_guard then
+        reason = kpq.exit_reason(context, command, state.pq_guard)
         if reason then return nil, reason end
     end
     if kind == "follow" then
@@ -973,7 +975,7 @@ local function prepare_command(context, state, command, now, world, ready)
     elseif kind == "gacha" then
         if not state.maintenance then return nil, "agent_maintenance_unavailable" end
         if not ready then return nil, "world_unavailable" end
-        if state.kpq_inside then return nil, "kpq_exit_forbidden" end
+        if state.pq_guard then return nil, state.pq_guard end
         if state.recovery or state.rewards.window_blocked then return nil, "window_blocked" end
         if not command.created_ms or os.time() * 1000 >= command.created_ms + 30000 then return nil, "expired" end
         local pending, err = require("lib.profession.growth_receipt").load(root .. "/agent-gacha.receipt.lua")
@@ -1146,10 +1148,10 @@ local function publish_active_request(context, state)
     if not request and refuge and worker and worker.pet_window and maintenance.allowed(worker) then
         request = worker.pet_window.request
     end
-    if state.rewards.window_blocked or state.recovery or state.kpq or state.pending_command then
+    if state.rewards.window_blocked or state.recovery or state.kpq or state.lpq or state.pending_command then
         request = {kind = "maintenance"}
     elseif not request then
-        request = refuge and not state.kpq_inside and not (worker and worker.job)
+        request = refuge and not state.pq_guard and not (worker and worker.job)
             and {kind = "idle", epoch = state.idle_epoch or context.tick.script_id} or {kind = "maintenance"}
     end
     if request.kind == "follow" then request = state.follow.leg or {kind = "maintenance"} end
@@ -1375,7 +1377,7 @@ function M.step(context, state)
     -- 传送失败没有恢复收据；两种故障待命都要防止残窗或迟到的脚本中心被当成空闲现场。
     local shop = context.game.shop
     local foreign_shop = shop and shop.open and not (worker and (worker.shop_identity or worker.receipt))
-    if window or reward.window_blocked or foreign_shop or not worker and not state.kpq and rewards.window_open(context.game)
+    if window or reward.window_blocked or foreign_shop or not worker and not state.kpq and not state.lpq and rewards.window_open(context.game)
         or (idle and not state.active_request and not job) then
         if window and reward.resume and state.active_request == reward.resume and world.ready and actor
             and (world.map_id ~= window.map or world.scene_generation ~= window.generation
@@ -1398,24 +1400,27 @@ function M.step(context, state)
     end
     -- 在旧地图的狩猎终态或跟随找人逻辑之前暂存目标；随后照常收件，新命令可当拍撤销。
     local entered, previous_worker, city_actor = kpq.entered(context, state, world)
-    if entered and not plan.dead and not reward.window_blocked
+    local boxes = lpq.entered(context, state, world)
+    state.pq_guard = state.kpq_inside and "kpq_exit_forbidden" or state.lpq_inside and "lpq_exit_forbidden" or nil
+    if (entered or boxes) and not plan.dead and not reward.window_blocked
         and not (worker and (worker.handoff or worker.job or worker.feeding))
         and (not active or active.kind == "hunt" or active.kind == "follow") then
         local previous = state.active_request
-        cancel_active(context, state, "kpq_entered")
-        kpq.begin(context, state, previous, false, previous_worker, city_actor)
+        cancel_active(context, state, boxes and "lpq_entered" or "kpq_entered")
+        if boxes then lpq.begin(context, state, boxes)
+        else kpq.begin(context, state, previous, false, previous_worker, city_actor) end
         status = nil
     end
     -- 未接管也要撤下场外路线。先处理旧任务，再照常收件，允许停止或换成本图目标。
-    if state.kpq_inside then
+    if state.pq_guard then
         state.profession.refuge, state.profession.landing = nil, nil
         if worker and worker.feeding then maintenance.cancel_feed(worker, context) end
         if worker and worker.job then
-            cancel_active(context, state, "kpq_exit_forbidden")
+            cancel_active(context, state, state.pq_guard)
         elseif state.follow and (state.follow.leg and state.follow.leg.target_kind == "crossing"
-            or kpq.exit_reason(context, state.active_request)) then
-            chat.follow_failed(context, state.active_request, "kpq_exit_forbidden")
-            cancel_active(context, state, "kpq_exit_forbidden")
+            or kpq.exit_reason(context, state.active_request, state.pq_guard)) then
+            chat.follow_failed(context, state.active_request, state.pq_guard)
+            cancel_active(context, state, state.pq_guard)
         end
     end
     dialog_recovery.step(context, state, world)
@@ -1533,12 +1538,13 @@ function M.step(context, state)
         state.follow, state.active_request = nil, nil
         kpq.begin(context, state, request, false)
     end
-    if state.kpq then
-        local previous, after_exit = state.kpq.previous, state.kpq.after_exit
+    if state.kpq or state.lpq then
+        local run, quest = state.kpq or state.lpq, state.kpq and kpq or lpq
+        local previous, after_exit = run.previous, run.after_exit
         condition.step(plan, context, state, world)
-        local reason = kpq.step(context, state, read_source, session_id_for)
+        local reason = quest.step(context, state, read_source, session_id_for)
         if reason then
-            kpq.stop(context, state, reason)
+            quest.stop(context, state, reason)
             if after_exit then
                 local returned = world.map_id == 103000000
                     and (reason == "home" or reason == "left_early" or reason == "returned")
@@ -1557,7 +1563,7 @@ function M.step(context, state)
         sample(context, state, world, true)
         return true
     end
-    local autonomous = not idle and not state.kpq_inside
+    local autonomous = not idle and not state.pq_guard
     if state.follow and worker and autonomous and not state.profession.refuge
         and not (state.follow.leg and state.follow.leg.target_kind == "crossing") then
         handle_maintenance(context, state, maintenance.follow_pet(worker, context, state.active_request, world))
@@ -1580,7 +1586,7 @@ function M.step(context, state)
         mark("resident")
     end
     local caring = not (worker and maintenance.trading(worker)) and condition.step(plan, context, state, world)
-    if not state.kpq_inside and not caring and state.return_hunt and world.ready then
+    if not state.pq_guard and not caring and state.return_hunt and world.ready then
         local previous = state.return_hunt
         state.return_hunt = nil
         if actor and actor.id == previous.character_id and actor.hp and actor.max_hp
@@ -1622,7 +1628,7 @@ function M.step(context, state)
         end
     end
     local service = "advance"
-    if not state.kpq_inside and not paused and not crossing and not state.profession.refuge
+    if not state.pq_guard and not paused and not crossing and not state.profession.refuge
         and not (worker and (worker.job or worker.feeding)) then
         paused, handoff = rewards.step(context, state, world)
         service = "reward"

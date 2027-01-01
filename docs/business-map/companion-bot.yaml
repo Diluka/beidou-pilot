@@ -58,6 +58,17 @@ nodes:
       - {kind: file, value: web/lib/coop/chat-director.ts, description: 按会话决定沉默或由哪些在场角色发言。}
       - {kind: file, value: web/lib/tools/facts.ts, description: 与 MCP 共用角色、场景和当前活动查询，不向导演开放工作台控制。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 与其他入口共同决定本次受理的目标和拒绝原因。}
+  - id: companion-bot.lpq
+    kind: scenario
+    name: 时空裂缝第八关站箱解谜
+    summary: 只接管从第七关进来的五人或六人队，按实际站位试题，过门到第九关后停下。
+    aliases: [玩具城组队任务, LPQ, 九选五, 蓝气球]
+    anchors:
+      - {kind: file, value: bot/lib/agent/lpq.lua, description: 核对原队入场、授权、停止和会话归属。}
+      - {kind: file, value: bot/lib/lpq/run.lua, description: 对照同图成员、对话和判题特效推进本关。}
+      - {kind: file, value: bot/lib/lpq/positions.lua, description: 从实际脚点上楼、换箱、爬梯过门。}
+      - {kind: file, value: bot/lib/party_quest/puzzle.lua, description: 按队伍分工就位和换组。}
+      - {kind: file, value: bot/lib/party_quest/combinations.lua, description: 按位置集合排除错题，顺序试题时只换一人。}
   - id: companion-bot.kpq
     kind: scenario
     name: 跟队完成废弃都市组队任务
@@ -151,6 +162,9 @@ nodes:
         value: docs/CLIENT_LIMITATIONS.md
         description: 怪物观察和 idle 避险模型限制。
 relations:
+  - {from: companion-bot.lpq, type: part_of, to: companion-bot, summary: 主控只负责时空裂缝的九箱关。}
+  - {from: companion-bot.lpq, type: constrained_by, to: companion-bot.permissions, summary: 单独开启 lpq 和组队、协同、聊天、跨图权限；只开启废都不会接管。}
+  - {from: companion-bot.lpq, type: invokes, to: field-play.npc, summary: 只有托管队长本人发起蓝气球对话。}
   - {from: companion-bot.dialog-recovery, type: part_of, to: companion-bot, summary: 主控不依赖原开窗者仍在线。}
   - {from: companion-bot.kpq, type: part_of, to: companion-bot, summary: 废都专用协作由主控接管。}
   - {from: companion-bot.kpq, type: constrained_by, to: companion-bot.permissions, summary: 废都组队任务需要 quest 等托管权限；查询普通任务列表无需 quest 权限。}
@@ -170,6 +184,30 @@ relations:
   - {from: companion-bot.claw-combat, type: part_of, to: companion-bot, summary: 拳套近身跳镖由狩猎战斗策略决定。}
   - {from: companion-bot.claw-combat, type: constrained_by, to: field-play.effect, summary: 动作槽受理不算命中，另看当前目标的掉血或击杀。}
 flows:
+  - id: companion-bot.lpq.flow
+    scenario: companion-bot.lpq
+    name: 时空裂缝｜五人各占一箱，队长检查
+    summary: 不代替报名和其他关卡。中途停手不重启，不凭发送成功判定过关。
+    startsAt: enter
+    steps:
+      - {id: enter, kind: decision, name: 本人随原队从第七关进入了吗？, summary: 核对五或六人名册、队长、授权和本次场景。}
+      - {id: plan, kind: action, name: 按名册分配五个箱子, summary: 五人时队长也占位，六人时队长留在箱外。, notes: 先到先走。真人队长自选位置后尽量让他留在原箱。托管队长先找蓝气球领题，队员根据实际在场的队长通报识别带队方式。}
+      - {id: check, kind: decision, name: 队长检查后现场出现什么结果？, summary: 托管队长等全队站稳再检查；真人可提前查。, notes: 只有本图收到通关特效才过门。人数不符时关掉本人提示页再核对，不排除答案。漏报通过本局同队聊天补齐；未确认派发结果不重放。}
+      - {id: wrong, kind: action, name: 只排除实际占据的五个不同箱子, summary: 缺人、重叠或重复判错不消耗其他组合。}
+      - {id: gate, kind: decision, name: 本人实际进入第九关了吗？, summary: 错开时间爬梯过门，按上后等换图，不重复按。}
+      - {id: done, kind: outcome, name: 放键并结束第八关, summary: 不启动下一关战斗。}
+      - {id: stop, kind: outcome, name: 不启动或撤回本关动作, summary: 停止、替换、撤权、队伍变化或结果不明均停手。}
+    transitions:
+      - {from: enter, when: 是且允许托管, to: plan}
+      - {from: enter, when: 条件不符, to: stop}
+      - {from: plan, to: check}
+      - {from: check, when: 判错特效, to: wrong}
+      - {from: wrong, to: plan}
+      - {from: check, when: 人数不符, to: plan}
+      - {from: check, when: 通关特效, to: gate}
+      - {from: check, when: 结果不明或执行中断, to: stop}
+      - {from: gate, when: 已进入, to: done}
+      - {from: gate, when: 超时或异常换图, to: stop}
   - id: companion-bot.dialog-recovery.flow
     scenario: companion-bot.dialog-recovery
     name: 从遗留对话恢复托管

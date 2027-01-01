@@ -73,6 +73,16 @@ test("创建仅绑定已有角色，初始化邮箱和脚本目录，不启动�
   });
 });
 
+test("时空裂缝单独授权，不沿用废都开关", async t => {
+  const { post } = fixture(t);
+  assert.equal((await post(binding)).status, 201);
+  const initial = await managementSettings(role);
+  const before = await managementSettings(role, { ...initial, enabled: ["quest"] });
+  assert.deepEqual(before.enabled, ["quest"]);
+  const after = await managementSettings(role, { ...before, enabled: ["lpq", "party"] });
+  assert.deepEqual(after.enabled, ["party", "lpq"]);
+});
+
 test("托管只改授权和目标，按心跳顺序回显，非法输入不改配置也不返回凭据", async t => {
   const { post, directory } = fixture(t);
   assert.equal((await post(binding)).status, 201);

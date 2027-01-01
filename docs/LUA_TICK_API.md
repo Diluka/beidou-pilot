@@ -223,7 +223,7 @@ end
 | `game.inventory.cash_body` | 本角色当前现金穿戴槽 -101 至 -111，仅提供部位号字符串 `"1"` 至 `"11"` 对应的物品编号，不含属性或操作引用。空表表示这些槽没有现金穿戴；缺失或 `nil` 表示读数未知。 |
 | `game.inventory`、`game.quests` | 本端原生背包/装备和任务领域。普通装备的 `equipment` 含 opaque `object_ref`、`body_slots`、实际实例 RUC/CUC、四维、HP/MP、攻魔、防御、命中/回避/hands/速度/跳跃、静态武器 `attack_speed`、十进制字符串 `expiration`、`instance_fingerprint`，以及 `requirements_known` 和静态 IMG `requirements={level,job,strength,dexterity,intelligence,luck,pop}`；未知要求或武器攻速不补零为已知。任务动态性仍遵循本端来源声明 |
 | `game.chat` | GUI 不提供历史快照，`status="unsupported"`；实时收发用 [context.chat](#游戏聊天) |
-| `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致。没有通用窗口操作或 `player.interact` 入口；废都指定 NPC 的交谈、答复和不限地图的 `close` 见[指定 NPC 对话](#指定-npc-对话) |
+| `game.dialog/shop/ui/hotkeys/interaction/notifications` | 按需只读观察；支持范围与原生领域一致。没有通用窗口操作或 `player.interact` 入口；交谈、答复和不限地图的 `close` 见[指定 NPC 对话](#指定-npc-对话) |
 
 `game.remote_attacks.status="ok"` 时提供 `map_id/scene_generation/first_seq/last_seq/events`。`events` 按 `seq` 递增，每项只含序号 `seq`、本端收到至采样的毫秒数 `age_ms`、角色 ID `character_id`（未知为 `nil`）和整条广播是否解析成功 `parsed`。解析失败也占序号。领域缺失或状态非 `ok` 表示未知，不能当作空窗口。
 
@@ -425,7 +425,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
 | `player.drop_item(drop_ref, count)` | 从指定堆叠丢出部分或整组物品。`count` 为 1～32767 的整数，不能超过该槽数量。与其他一次性事务共用互斥的 `transaction` 槽。见[丢出物品](#丢出物品) |
-| `player.npc_talk(id)`、`player.npc_reply(id, action [, address])` | 在废都指定地图交谈或答复本会话的对话；`close` 可结束当前聚焦的可取消对话。见[指定 NPC 对话](#指定-npc-对话) |
+| `player.npc_talk(id)`、`player.npc_reply(id, action [, address])` | 在废都和时空裂缝第八关的指定地图交谈或答复本会话的对话；`close` 可结束当前聚焦的可取消对话。见[指定 NPC 对话](#指定-npc-对话) |
 | `player.shop_trade(op)` | 在已打开的唯一普通商店提交一笔购买或整槽出售。只接收普通表，不开关店、不整批排队。用法和完成判据见下文。 |
 | `player.set_pet_potion(column, item_id, previous)` | 一次性配置事务。`column` 为 `"hp"` 或 `"mp"`，`previous` 为预期旧药号（空栏传 0）。仅接受当前背包有余量、具备对应恢复属性的新药品，须确认单宠出战及对应挂件已穿。`dispatched` 仅表示调用原版配置函数，业务层还须回读原场景两栏、宠物和库存；不打开窗口、不改变警报阈值。 |
 | `player.jump(false)`、`player.skill(nil)`、`player.use_item(nil)`、`player.pickup(false)` | 分别只撤跳、攻击／技能、物品或拾取；不取消已开始的原生动作 |
@@ -516,7 +516,7 @@ end
 
 清槽、停止、取消和放键不受药品间隔限制。清空输入不停止空中运动、受击惯性或已经发生的动画；跳跃飞行/落地看物理事实。用药、拾取、技能派发以及 `action_idle=true` 均不是命中、消耗、恢复或buff生效凭据。
 
-完成、取消、期限、角色变化、离开游戏或错误只结束对应会话；清除该会话仍拥有的方向与动作输入，确认最新原生释放后发布终态，不清后来者的有效输入。动作会话使用独立 Lua 状态并共享角色动作槽；受管观察会话同样独立，但不提供 `game.player`，不拥有动作槽，也不参与任务、补给等的输入交接。`script status` 分别在 `scripts` 和 `observers` 中列出两类会话。`script cancel --session` 和 `bridge stop` 只作用于普通动作会话；实例关闭会结束两类会话。镜像只托管只读的 `resident-map-heat`，用于站位热力与贡献奖励；用户脚本不能自行声明为受管。无法核实的奖励保持未知。换图清旧意图，稳定后的新main须根据当前[只读静态场景](#当前静态场景与跨图)重新决定；地形刷新不将旧动作输入带入新图，也不以输入变更改写已知原生动作。除[废都指定 NPC 的交谈、答复及不限地图的对话取消](#指定-npc-对话)外，普通控件、对话和商店开关仍由 CLI 操作；`auto_ap`、`skill_up`、`equip` 和 `shop_trade` 是窄化的原生一次性事务，不暴露通用窗口、快捷键或图形操作。
+完成、取消、期限、角色变化、离开游戏或错误只结束对应会话；清除该会话仍拥有的方向与动作输入，确认最新原生释放后发布终态，不清后来者的有效输入。动作会话使用独立 Lua 状态并共享角色动作槽；受管观察会话同样独立，但不提供 `game.player`，不拥有动作槽，也不参与任务、补给等的输入交接。`script status` 分别在 `scripts` 和 `observers` 中列出两类会话。`script cancel --session` 和 `bridge stop` 只作用于普通动作会话；实例关闭会结束两类会话。镜像只托管只读的 `resident-map-heat`，用于站位热力与贡献奖励；用户脚本不能自行声明为受管。无法核实的奖励保持未知。换图清旧意图，稳定后的新main须根据当前[只读静态场景](#当前静态场景与跨图)重新决定；地形刷新不将旧动作输入带入新图，也不以输入变更改写已知原生动作。除[指定 NPC 的交谈、答复及不限地图的对话取消](#指定-npc-对话)外，普通控件、对话和商店开关仍由 CLI 操作；`auto_ap`、`skill_up`、`equip` 和 `shop_trade` 是窄化的原生一次性事务，不暴露通用窗口、快捷键或图形操作。
 
 **同店买卖。** `game.player.shop_trade(op)` 的表必须只含对应字段，数字用 Lua 整数（观察值可用 `math.tointeger`）。共用 `kind`、`window_ref`（本拍 `game.shop.window.instance_ref`）、`npc_id`、`item_id`、`count`（一般为 1–1000，弹药出售见下文）。例如只在已核验的购买行上调用一次：
 
@@ -622,14 +622,19 @@ end
 
 ### 指定 NPC 对话
 
-`npc_talk` 和答复动作 `next`、`yes` 只接受以下 NPC 模板整数：废弃都市 `103000000` 的拉克里斯 `9020000`、第一至第五关 `103000800`～`103000804` 的克鲁特 `9020001`、奖励图 `103000805` 和退场图 `103000890` 的内拉 `9020002`。只能答复本会话打开的对话。所有动作都不接受坐标、菜单项或按钮编号。
+交谈和答复只接受以下 NPC 模板整数。只能答复本会话打开的对话。所有动作都不接受坐标、菜单项或按钮编号。
+
+- 废都：`npc_talk`、`next` 和 `yes` 适用于废弃都市 `103000000` 的拉克里斯 `9020000`、第一至第五关 `103000800`～`103000804` 的克鲁特 `9020001`、奖励图 `103000805` 和退场图 `103000890` 的内拉 `9020002`。
+- 时空裂缝第八关 `922010800`：蓝气球 `2040043` 只支持 `npc_talk` 和 `next`。`next` 在说明页对应“确认”（控件 1），在下一页提示对应控件 8193。地图未知或不符时返回 `false,"npc_scene_mismatch"`，传入 `yes` 会报参数错误。
 
 1. 先调用 `player.stop("owned")`，等按键释放、角色动作空闲，再提交一次 `player.npc_talk(id)`。原生端要求本图只有一个匹配对象且在视口内，没有对话或商店占用。可以挂绳，不要求接地或距 NPC 在 200 像素内。
 2. 开窗和回复分别占用 `transaction` 槽。`false,"input_busy"` 表示尚未受理；`true` 只表示本拍草稿受理。后续按 `player.status().slots.transaction` 核对本会话 `feedback_session_id`。`effect="rejected"` 且未派发时读取 `reason`；`dispatched=true` 还须核对 `session_id`、`input_action`。拿到回执后用 `player.stop("owned")` 撤槽，再另拍提交下一步。对话期间 tick 继续运行。
 3. 按 `game.dialog.dialog_open`、`npc_id`、`focused_talk_dialog_open`、`dialog_address` 和 `focused_window.address` 确认当前页；`table.concat(game.dialog.lines, "")` 合并正文。核实内容后才提交一次 `player.npc_reply(id, action)`。`next` 仅匹配类型 0 的下一步或确认按钮，`yes` 仅匹配类型 1 的是按钮。按下前复核页面、焦点和按钮；派发前取消不会按下，已按下则仍向原窗口松开。未确认换页时不要重发。
 4. 实际结果看换图、换页或关页。关页时 `dialog_open` 可能是 `nil`；还要确认 `focused_talk_dialog_open`、`registered_talk_dialog_open` 都为 `false`，且 `script_dialog_open` 不为真。**派发不证明过关或领奖，结果不明时不要重试。**
 
-**只结束对话**：在提交当拍读取 `local d = context.game.dialog`，确认是要结束的窗口后调用 `player.npc_reply(math.tointeger(d.npc_id), "close", d.dialog_address)`。可结束其他会话或手动打开的对话，不限废都。未读取当前对话、NPC 或地址不匹配时返回 `false,"npc_page_mismatch"`。
+**蓝气球检查箱子**：有效检查只播放特效，不弹窗。交谈前记下 `game.scene.party_events`；核对派发回执后，看同一场景的 `wrong` 是否增加（答错）或 `clear` 是否从 `false` 变为 `true`（过关）。原生端确认本次未开窗且派发后出现上述变化，就结束这次交谈的等待。已有特效不算新结果；若弹出说明页，仍按上面的确认步骤处理。
+
+**只结束对话**：在提交当拍读取 `local d = context.game.dialog`，确认是要结束的窗口后调用 `player.npc_reply(math.tointeger(d.npc_id), "close", d.dialog_address)`。可结束其他会话或手动打开的对话，不限地图和 NPC。未读取当前对话、NPC 或地址不匹配时返回 `false,"npc_page_mismatch"`。
 
 `close` 只点当前聚焦 `CUITalk` 的唯一结束按钮（控件 2）。结束按钮中心必须在对话框内，且不命中其他按钮或菜单项；选项编号 2 不代表结束按钮。无论是提示页、菜单还是确认页，关窗都不依赖正文、`click_validation` 或远控输入。`next` 和 `yes` 仍按各自的回复规则处理。
 

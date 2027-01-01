@@ -241,6 +241,9 @@ struct ShopTradeRequest {
 
 enum class NpcReply { Next, Yes, Close };
 
+constexpr std::uint32_t BlueBalloonNpc = 2040043;
+constexpr std::uint32_t BlueBalloonMap = 922010800;
+
 // Bind End to the focused window and its actual controls. Text, calibration labels and
 // the number of other dialogs say nothing about where a cancellation will land.
 inline std::string NpcClosePage(Value& dialog) {

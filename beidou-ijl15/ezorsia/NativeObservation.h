@@ -62,6 +62,17 @@ Value LearnedSkills(const std::string& dataRoot, const std::map<std::uint32_t, s
                     const std::map<std::uint32_t, std::uint32_t>& masters);
 Value Quests();
 Value Hotkeys();
+
+// Blue Balloon's script-managed instructions use OK (1), not Next (8193).
+// Only the OK projection was calibrated here; End (2) remains unverified.
+inline std::vector<unsigned int> VerifiedDialogButtons(std::uint32_t type, std::uint32_t npc, bool scriptManaged) {
+    if (type == 1) return {6};
+    if (type != 0) return {};
+    if (!scriptManaged) return {1, 2, 8193};
+    if (npc == MapleControl::BlueBalloonNpc) return {1, 8193};
+    return {8193};
+}
+
 Value Dialog();
 Value Window(std::uintptr_t address);
 bool WindowActive(std::uintptr_t address, bool& known);

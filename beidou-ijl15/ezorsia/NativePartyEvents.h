@@ -11,6 +11,15 @@
 namespace BeiDouBridge {
 namespace NativePartyEvents {
 
+struct Verdict {
+    std::uint64_t generation = 0, wrong = 0;
+    bool clear = false;
+
+    bool NewSince(const Verdict& before) const {
+        return generation && generation == before.generation && (wrong > before.wrong || (clear && !before.clear));
+    }
+};
+
 class State {
     struct Pickup {
         std::uint64_t sequence;
@@ -23,6 +32,8 @@ class State {
     std::deque<Pickup> pickups;
 
 public:
+    Verdict CurrentVerdict() const { return {generation, wrong, clear}; }
+
     void Bind(std::uint64_t scene) {
         if (scene == generation) return;
         generation = scene;

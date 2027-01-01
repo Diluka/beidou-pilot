@@ -113,7 +113,7 @@ const players = z.object({ complete: z.boolean(), items: z.array(person) });
 const monster = z.object({ id: z.int32().positive().nullable(), name: z.string().nullable() });
 const monsters = z.object({ complete: z.boolean(), items: z.array(monster.extend({ count: z.int().positive() })) });
 const activity = z.object({
-  kind: z.enum(["idle", "move", "follow", "hunt", "combat", "maintenance", "kpq", "dead", "busy"]),
+  kind: z.enum(["idle", "move", "follow", "hunt", "combat", "maintenance", "kpq", "lpq", "dead", "busy"]),
   phase: z.enum(["idle", "starting", "active", "travel", "fight", "wait", "paused", "blocked"]),
   target: monster.optional(),
 });

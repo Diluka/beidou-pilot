@@ -54,6 +54,7 @@ function M.snapshot(ctx, world, paused)
     if job and job.interrupt then return {kind = "maintenance", phase = "paused"} end
     if state.pending_command then return {kind = "busy", phase = "wait"} end
     if state.kpq then return {kind = "kpq", phase = state.kpq.session.session_id and "active" or "starting"} end
+    if state.lpq then return {kind = "lpq", phase = state.lpq.session.session_id and "active" or "starting"} end
     if job and job.kind == "move" then return {kind = "move", phase = "travel"} end
     if job and job.kind == "follow_travel" then return {kind = "follow", phase = "travel"} end
     if paused or job or state.profession.refuge or worker and (worker.handoff or worker.feeding) then

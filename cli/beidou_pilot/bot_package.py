@@ -31,9 +31,11 @@ def agent_executor_kind(script: BridgeScript, package_root: Path = IMAGE_BOT_ROO
     # Runtime 列出所有传递依赖。主控引用调度代码不等于独立调度会话。
     if is_agent_manager(script, package_root):
         return None
-    # 废都执行会话只在实际进场后存在，不列入启动时必须就绪的三个常驻会话。
+    # 副本执行会话只在实际进场后存在，不列入启动时必须就绪的三个常驻会话。
     if _bundled_marker(script, "lib.kpq.run", package_root):
         return "kpq"
+    if _bundled_marker(script, "lib.lpq.run", package_root):
+        return "lpq"
     for kind, (_, marker) in AGENT_SESSIONS.items():
         if _bundled_marker(script, marker, package_root):
             return kind
