@@ -361,7 +361,20 @@ def _wear(
                 # 上件穿戴后仅允许原版场景接回焦点，再激活同一个背包，不重开或切页。
                 screen(bag_ref, "observe")
                 flow.ensure(bag.activate(), wait=0.2)
-                worn, refs = flow.ensure(equip_piece(item_id, slot), wait=3).state
+                piece = equip_piece(item_id, slot)
+                try:
+                    worn, refs = flow.ensure(piece, wait=3).state
+                except ClientError as error:
+                    if error.code != "equipment_pending" or not manifest or interrupted:
+                        raise
+                    # 原版有时没有穿上本件。重新核对整套：若已穿前缀、余下所有原件和
+                    # 所有槽位均未变化，就只交回实际进度，由主控决定是否续穿；绝不在此补点。
+                    current = piece.observe()
+                    if current == (worn, refs) and not interrupted:
+                        break
+                    if not piece.reached(current):
+                        raise
+                    worn, refs = current
                 completed += 1
         finally:
             # 受击时仍只收本次背包。若已发双击，只允许焦点在原背包或回到原版场景。

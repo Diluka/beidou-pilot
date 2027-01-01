@@ -149,9 +149,25 @@ class PetWearTest(unittest.TestCase):
         self.assertEqual(pet_wear.wear_set(self.backend, **self.batch)["completed"], 2)
         self.assertEqual(len(self.clicks), 2)
 
-    def test_pending_first_piece_stops_set_at_original_step(self):
+    def test_no_effect_after_two_pieces_returns_only_the_confirmed_prefix(self):
+        self.prepare_set(9)
+        self.effect = lambda: self.equip_next() if len(self.clicks) <= 2 else None
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 2))
+        self.assertEqual(self.items[1]["item_id"], 1812002)
+        self.assertEqual(len(self.clicks), 3)
+        self.assertNotIn(self.bag, self.windows)
+
+    def test_no_progress_returns_to_the_decision_engine_without_reclick(self):
         self.prepare_set()
         self.effect = lambda: None
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 0))
+        self.assertEqual(len(self.clicks), 1)
+
+    def test_partial_observation_cannot_be_resumed_as_an_unchanged_piece(self):
+        self.prepare_set()
+        self.effect = lambda: self.items.pop(1)
         with self.assertRaises(ClientError) as raised:
             pet_wear.wear_set(self.backend, **self.batch)
         self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
