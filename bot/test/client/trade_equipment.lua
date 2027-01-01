@@ -104,6 +104,7 @@ do
     c.character.attack_profile = { family = "bow", weapon_id = 1452000, action_set = 3, move_action = 4 }
     c.character.skills = { ["3001005"] = { level = 10, resource = { mpCon = 12, damage = 100, bulletCount = 2 } } }
     local bow = c.inventory.items[1]
+    c.inventory.capacities["2"] = 24
     c.inventory.items = { { inventory_type = 2, slot = 1, item_id = 2060000, quantity = 500 } }
     local mob = {
         object_id = 7,

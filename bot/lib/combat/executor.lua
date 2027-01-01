@@ -16,11 +16,12 @@ local audit = require("lib.combat.audit")
 local directive_module = require("lib.combat.directive")
 local displacement = require("lib.movement.displacement")
 local mob_filter = require("lib.combat.mob_filter")
-local dead_zone = require("lib.combat.dead_zone")
+local attack_progress = require("lib.combat.attack_progress")
 local positioning = require("lib.combat.positioning")
 local motion = require("lib.combat.motion")
 local focus = require("lib.combat.focus")
 local hunt_effects = require("lib.combat.hunt_effects")
+local skills = require("lib.combat.skills")
 local space = require("lib.combat.space")
 local tactics = require("lib.combat.tactics")
 local terrain = require("lib.terrain")
@@ -77,12 +78,14 @@ local function state_value(state, phase, reason)
         target_id = state.target_id or 0,
         attacks = state.attacks or 0,
         hits = state.hits or 0,
-        misses = state.dead_zone and state.dead_zone.pending_misses or 0,
-        dead_zone_samples = state.dead_zone and #(state.dead_zone.samples[state.skill_id or 0] or {}) or 0,
+        -- 兼容原有统计字段；输入拒绝、未见掉血和显示 MISS 均不是站位错误的证据。
+        misses = 0,
+        dead_zone_samples = 0,
     }
     if state.params.hunt then
         value.map_id, value.scene_generation = state.params.map_id, state.params.scene_generation
         value.hunt_version = state.hunt_order_version or 0
+        value.local_hit_seq = state.local_hit_seq
         if state.lease then
             value.scope_seq, value.coord_revision = state.lease.scope_seq, state.lease.revision
         end
@@ -110,6 +113,7 @@ local function state_value(state, phase, reason)
 end
 
 local function publish_state(state, env, phase, reason)
+    if phase ~= "engaged" then state.attack_cursor = nil end
     if state.assignment and phase == "positioning" and not band.inside(state.assignment, state.stance.x, state.stance.y) then
         audit.check(state.audit, "stance", false)
         state.target_id = nil
@@ -185,6 +189,8 @@ local function finish(state, env, status, reason)
 end
 
 local function accept_task(state, fact, env)
+    if not fact.hunt then state.verified_weapon = nil end
+    state.attack_cursor, state.local_hit_seq = nil, nil
     state.ray_wait = nil
     state.focus = nil
     if state.finished_task_id and state.finished_task_id ~= fact.task_id then
@@ -197,7 +203,7 @@ local function accept_task(state, fact, env)
     state.goal_id = fact.goal_id
     state.stance, state.reason, state.skill_id = nil, nil, nil
     state.progress_at, state.progress_x, state.progress_y = env.now, nil, nil
-    state.attack_event_at, state.last_mp, state.last_shot_x = nil, nil, nil
+    state.attack_event_at, state.last_shot_x = nil, nil
     state.hunt_order_version, state.hunt_blocked, state.hunt_count = nil, nil, nil
     state.can_engage, state.last_can_engage = nil, nil
     state.types, state.type_error = mob_filter.parse(fact.mob_ids)
@@ -212,7 +218,6 @@ local function accept_task(state, fact, env)
     state.target_id, state.locked_id, state.selection_epoch = nil, nil, nil
     state.directive, state.pending_hits = nil, {}
     state.task_missing_since, state.last_state_at = nil, nil
-    state.dead_zone = state.dead_zone or dead_zone.new()
     -- directive 更新不产生 accept；只有新 Goal/Task 才进入这里。
     event(env, "combat.accept", {task_id = state.task_id, goal_id = tostring(state.goal_id or "")})
     return true
@@ -312,7 +317,6 @@ local function observe_hit(state, world, env, id, pending)
     end
     if hp and pending.hp and hp < pending.hp then
         state.pending_hits[id] = nil
-        if not state.params.escort then dead_zone.record_hit(state.dead_zone) end
         state.progress_at = env.now
         state.hits = state.hits + 1
         event(env, "combat.hit", {task_id = state.task_id, target_id = id, killed = hp <= 0 and 1 or 0,
@@ -326,35 +330,6 @@ local function observe_hit(state, world, env, id, pending)
         -- 一个完整观察窗没有看到目标掉血。不判定未命中，只给已核验的原攻击一次机会。
         state.try_original = id
     end
-    if state.params.escort then return end  -- 赶路中不把移动目标的血量用于学习站位死区。
-    if id ~= state.target_id or not hp or not pending.hp or pending.ambiguous then return end
-    local skill_id = pending.skill_id or 0
-    local caster = pending.caster
-    local target = pending.region
-    if caster and target and dead_zone.record_miss(state.dead_zone, skill_id, caster, target) then
-        event(env, "combat.dead_zone", {
-            task_id = state.task_id,
-            skill_id = skill_id,
-            map_id = world.map_id or 0,
-        })
-    end
-end
-
-local function attack_region(shot, character, target, direction)
-    local reach = 60
-    local effect = shot.effects and shot.effects[1]
-    local geometry = effect and effect.geometry
-    if geometry and type(geometry.far_x) == "number" and geometry.far_x > 0 then reach = geometry.far_x end
-    local sign = direction == "left" and -1 or 1
-    local caster = {left = character.x, right = character.x + sign * reach}
-    local rect = target.attack_rect
-    local target_region
-    if type(rect) == "table" and type(rect.left) == "number" and type(rect.right) == "number" then
-        target_region = {left = rect.left, right = rect.right}
-    else
-        target_region = {left = target.x - 20, right = target.x + 20}
-    end
-    return caster, target_region
 end
 
 local function swing(state, env, shot, direction, world, target)
@@ -411,7 +386,6 @@ local function swing(state, env, shot, direction, world, target)
     if state.params.escort and not state.hold_position then state.last_shot_x = world.character.x end
     -- 每拍写的是当前意图。续按同一技能不重置观察起点，也不把每个 tick 计为一次新请求。
     local pending = state.pending_hits[state.target_id]
-    local ambiguous = state.hold_position or shot.may_redirect or shot.interchangeable ~= nil or shot.intervening ~= nil
     if shot.targets then
         -- 选取顺序未知，逐对象观察可能覆盖的集合，不把提交、扣蓝或消失当作伤害。
         local tick = env.context.tick
@@ -420,7 +394,7 @@ local function swing(state, env, shot, direction, world, target)
             local prior = state.pending_hits[id]
             if not prior or prior.skill_id ~= shot.skill_id then
                 local mob = find_mob(world, id)
-                local hit = {skill_id = shot.skill_id, since = env.now, ambiguous = true}
+                local hit = {skill_id = shot.skill_id, since = env.now}
                 if mob and mob.hp_source == "server_mob_hp" and mob.hp_sequence and mob.hp_percent then
                     hit.sequence, hit.template_id, hit.hp = mob.hp_sequence, mob.template_id, mob.hp_percent
                     hit.index, hit.time = tick.index, tick.time
@@ -430,19 +404,22 @@ local function swing(state, env, shot, direction, world, target)
         end
     end
     if pending and not state.jump and state.phase == "engaged" and pending.skill_id == shot.skill_id then
-        pending.ambiguous = pending.ambiguous or ambiguous
+        if state.last_target_id ~= state.target_id then state.attack_cursor = nil end
         return true
+    end
+    -- 每个观察窗只读一次出手环；没有记录仍可通过血条、离场或实际移动取得进展。
+    if state.params.positioning then
+        local cursor, seq = attack_progress.observe(state.attack_cursor, env.context.game.local_attacks,
+            world, target, shot.skill_id or 0)
+        state.attack_cursor = cursor
+        if seq then state.progress_at, state.local_hit_seq = env.now, seq end
     end
     state.attacks = (state.attacks or 0) + 1
     if not shot.targets then
-        local caster, target_region = attack_region(shot, world.character, target, direction)
         state.pending_hits[state.target_id] = {
             skill_id = shot.skill_id,
             hp = type(target.hp_percent) == "number" and target.hp_percent or nil,
             since = env.now,
-            ambiguous = ambiguous,
-            caster = caster,
-            region = target_region,
         }
     end
     local first = a and audit.sent(state, kind, world.character, target) == 1
@@ -499,7 +476,6 @@ local function resume_jump(state, world, env, move)
         if not accepted then return blocked(state, env, reason) end
         jump.sent = true
         require("lib.combat.air_sample").start(env.context, target.object_id, jump.shot.skill_id or 0, jump.y)
-        state.pending_hits[target.object_id].ambiguous = true
         publish_state(state, env, "jump_throw", "attacking")
     elseif action == "released" then
         release_skill(env)
@@ -529,17 +505,14 @@ local function observe_encounter(state, env, world, list, navigation)
 end
 
 -- 原打法已找到可直接出手的对象。只为更高档的同向候选多核验一次真实弹道；
--- 遮挡、未知、死区一律保留原选择，不因优先级改变走位、职业技巧或中断续按。
+-- 遮挡、未知一律保留原选择，不因优先级改变走位、职业技巧或中断续按。
 local function preferred_target(state, env, world, shot, list, target, facing)
     local tiers, c = state.priorities, world.character
     local best, tier = nil, tiers[target.object_id] or 0
     for _, mob in ipairs(list) do
         local value = tiers[mob.object_id]
         if value and value > tier and range.may_overlap(shot, c, mob, facing) then
-            local caster, region = attack_region(shot, c, mob, facing)
-            if not dead_zone.covers(state.dead_zone, shot.skill_id or 0, caster, region) then
-                best, tier = mob, value
-            end
+            best, tier = mob, value
         end
     end
     if best then
@@ -564,8 +537,6 @@ local function cooperate(state, env, world, shot, list, target, direction, facin
     if choice ~= best then
         local status, _, face = env.aim(shot, c, choice.mob, facing, env.attack_terrain(), world)
         if status == "inside" then
-            local caster, region = attack_region(shot, c, choice.mob, face)
-            if dead_zone.covers(state.dead_zone, shot.skill_id or 0, caster, region) then return target, direction end
             if face == direction or face == facing then return choice.mob, face end
             -- 转身由移动执行体轻推方向；不为协作在平台边或硬分区边增加这一步。
             local graph = env.navigation()
@@ -597,6 +568,7 @@ local function prepare_hunt(state, task, world, env)
     state.lease = lease
     state.assignment, state.target_scope = a, order and (order.target_scope or "primary")
     if not order or order.version ~= previous then
+        state.attack_cursor = nil
         release_skill(env)
         state.motion_wait_id, state.side_offset = nil, nil
         state.effect_recovery, state.try_original, state.held_mixed = nil, nil, nil
@@ -843,7 +815,7 @@ local function tick(state, env, task)
         return true
     end
     if not task then
-        state.jump = nil
+        state.jump, state.attack_cursor = nil, nil
         if state.task_id then
             state.task_missing_since = state.task_missing_since or env.now
             if env.now - state.task_missing_since > TASK_LOST_SECONDS then
@@ -897,17 +869,10 @@ local function tick(state, env, task)
         or math.abs(character.x - state.progress_x) + math.abs(character.y - state.progress_y) >= 24) then
         state.progress_at, state.progress_x, state.progress_y = env.now, character.x, character.y
     end
-    -- 没有可比较的 HP 样本时，真实的 MP 消耗也表明角色在出手；重复提交意图本身不算进展。
-    if not state.effect_recovery and next(state.pending_hits) and character.mp and state.last_mp and character.mp < state.last_mp then
-        state.progress_at = env.now
-    end
-    state.last_mp = character.mp
     if type(character.hp) == "number" and character.hp <= 0 then
         finish(state, env, "failed", "character_dead")
         return true
     end
-    state.dead_zone = state.dead_zone or dead_zone.new()
-    if type(world.map_id) == "number" then dead_zone.observe(state.dead_zone, world.map_id) end
     if env.context and (task.hunt or task.mode == "area_continuous" or task.directive_topic) and not task.escort then
         focus.observe(env.context, state)
     end
@@ -1010,9 +975,17 @@ local function tick(state, env, task)
     end
     if not shot then
         if task.escort then return travel(state, env, resolve_reason) end
+        local pending = skills.pending_weapon(character, world.inventory_info, state.verified_weapon, resolve_reason)
+        if pending or skills.observation_pending(resolve_reason) then
+            release_skill(env)
+            state.pending_hits = {}
+            publish_state(state, env, "waiting_observation", pending or resolve_reason)
+            return true
+        end
         finish(state, env, resolve_reason == "mp_insufficient" and "need_escape" or "failed", resolve_reason)
         return true
     end
+    if not task.hunt then state.verified_weapon = shot.weapon_id end
     state.skill_id = shot.skill_id
     if task.hunt then state.tactic = shot == directive.area and "area" or "single" end
     if state.assignment and task.escort then state.tactic = "escort" end
@@ -1238,23 +1211,6 @@ local function tick(state, env, task)
         publish_state(state, env, "need_facing", direction)
         return true
     end
-    local caster, target_region = attack_region(shot, character, target, direction)
-    if not task.escort and not clearing and not state.hold_position
-        and dead_zone.covers(state.dead_zone, shot.skill_id or 0, caster, target_region) then
-        release_skill(env)
-        event(env, "combat.dead_zone_blocked", {
-            task_id = state.task_id,
-            skill_id = shot.skill_id or 0,
-            target_id = state.target_id or 0,
-        })
-        if task.positioning then
-            if directive.direct_only then return blocked(state, env, "dead_zone") end
-            state.stance = positioning.plan(state, env, world, target, shot)
-            if task.hunt and not state.stance then return blocked(state, env, "dead_zone") end
-        end
-        publish_state(state, env, state.stance and "positioning" or "need_position", "dead_zone")
-        return true
-    end
     if task.hunt and task.positioning and not clearing and not state.hold_position then
         state.jump_attempt = nil
         local graph = env.navigation()
@@ -1280,6 +1236,7 @@ local function run(state, env)
     if state.task_id and not state.params.hunt and state.params.positioning and env.real_now and state.last_real_step
         and env.real_now - state.last_real_step >= protocol.TASK_TTL_MS / 1000 then
         state.progress_at = state.progress_at + (env.now - state.last_step)
+        state.attack_cursor = nil
         state.stance, state.pending_hits, state.last_state_at = nil, {}, nil
     end
     state.last_real_step, state.last_step = env.real_now, env.now

@@ -87,7 +87,7 @@ local function automatic(character, inventory, options, allow_area)
 end
 
 function M.choose(character, inventory, id, options)
-    if not character or not character.skills then return nil, "skills_unavailable" end
+    if not character or not character.skills or character.skills_complete == false then return nil, "skills_unavailable" end
     if id then return requested(character, inventory, id) end
     local result, reason = automatic(character, inventory, options)
     return result and result.single, reason
@@ -95,8 +95,14 @@ end
 
 M.temporary = {mp_insufficient = true, projectile_ammo_unverified = true, hp_insufficient = true}
 
+function M.observation_pending(reason)
+    return reason == "skills_unavailable" or reason == "mp_unknown" or reason == "inventory_unknown"
+        or reason == "profile_pending"
+end
+
 -- 读不到不等于卸下或换装。上次核实的编号只用于识别同一武器缺样，绝不据此出手。
 function M.pending_weapon(c, inv, verified, reason)
+    if reason == "profile_pending" then return reason end
     if reason ~= "weapon_unknown" and reason ~= "skill_range_unverified" then return end
     if not inv or inv.status ~= "ok" or not inv.checksums_valid or not inv.equipped then return "inventory_unknown" end
     if not c.attack_profile and verified then
@@ -108,14 +114,14 @@ end
 
 -- 仅在没有替代攻击时判断。观察暂缺先停手重读；不能假定未托管的角色会用药或补货。
 function M.stop_reason(root, reason)
-    if reason == "skills_unavailable" or reason == "mp_unknown" then return nil end
+    if M.observation_pending(reason) then return nil end
     if (reason == "mp_insufficient" or reason == "hp_insufficient") and config.enabled(root, "potions") then return nil end
     if reason == "projectile_ammo_unverified" and config.enabled(root, "restock") then return nil end
     return reason
 end
 
 function M.loadout(character, inventory, spec, options)
-    if not character or not character.skills then return nil, "skills_unavailable" end
+    if not character or not character.skills or character.skills_complete == false then return nil, "skills_unavailable" end
     if not spec.skill_id and not spec.area_skill_id then return automatic(character, inventory, options, true) end
     if options then automatic(character, inventory, options, true) end
     -- 任一手选即关闭自动补槽；缺蓝、弹药或生命余量只暂时移除对应项，非法配置拒绝整份。

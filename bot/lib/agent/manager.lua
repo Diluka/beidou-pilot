@@ -666,7 +666,11 @@ local function combat_request(command, now, world)
     end
     if not request.range_policy then
         local shot, why = skills.choose(world.character, world.inventory_info, request.skill_id)
-        if not shot then return nil, why end
+        if not shot then
+            command.unverified = skills.pending_weapon(world.character, world.inventory_info, nil, why)
+                or skills.observation_pending(why) and why
+            if not command.unverified then return nil, why end
+        end
     end
     return request
 end
@@ -754,6 +758,8 @@ local function hunt_request(context, state, command, world)
     -- 只校验本次请求，不把自动选中的技能固化到 Goal；补给和交接后仍用原始偏好重新选择。
     local loadout, why = hunt_effects.loadout(state, world, request, context.game.character, context.condition_catalog)
     if not loadout then
+        command.unverified = skills.pending_weapon(c, world.inventory_info, nil, why) or skills.observation_pending(why) and why
+        if command.unverified then return request end
         local stop = skills.stop_reason(bot_root(context), why)
         if stop or (request.skill_id or request.area_skill_id) and not skills.temporary[why] then
             return nil, stop or why
@@ -868,9 +874,10 @@ local function handle_command(context, state, command, now, request)
             return reject_command(context, command, "character_unavailable")
         end
         if actor.hp ~= 0 then return reject_command(context, command, "character_alive") end
-        if plan.failed then return reject_command(context, command, plan.failed) end
+        if plan.failed and not plan.revive_retryable then return reject_command(context, command, plan.failed) end
         if plan.death and plan.death.command then return reject_command(context, command, "revive_busy") end
         plan.death = plan.death or {kind = "revive", priority = 0, character_id = actor.id}
+        plan.failed, plan.revive_retryable = nil, nil
         plan.death.command = command -- 等同一笔自动或手动复活的实际结果，再写回执。
         return
     end
@@ -969,7 +976,7 @@ local function prepare_command(context, state, command, now, world, ready)
     if kind == "follow" then
         reason = follow.validate(context, command.target)
         if ready or reason ~= "character_unavailable" then return nil, reason end
-        command.unverified = true
+        command.unverified = "world_unavailable"
     elseif kind == "gacha" then
         if not state.maintenance then return nil, "agent_maintenance_unavailable" end
         if not ready then return nil, "world_unavailable" end
@@ -985,7 +992,7 @@ local function prepare_command(context, state, command, now, world, ready)
         end
     elseif not ready then
         -- 只有本图移动、狩猎、战斗和副本报名还需要现场验证。
-        command.unverified = true
+        command.unverified = "world_unavailable"
     else
         command.unverified = nil
         if command.map_id and tonumber(command.map_id) ~= world.map_id then return nil, "map_changed" end
@@ -1034,9 +1041,9 @@ local function poll_commands(context, state, now, status, world)
             reject_command(context, command, "superseded")
         elseif command.unverified and (pending and not pending.unverified or latest and not latest.unverified
             or state.active_request or job) then
-            reject_command(context, command, "world_unavailable")
+            reject_command(context, command, command.unverified)
         elseif latest and latest.unverified and not command.unverified then
-            reject_command(context, latest, "world_unavailable")
+            reject_command(context, latest, latest.unverified)
             latest, request = command, candidate
         elseif not latest or (command.created_ms or 0) >= (latest.created_ms or 0) then
             if latest then reject_command(context, latest, "superseded") end

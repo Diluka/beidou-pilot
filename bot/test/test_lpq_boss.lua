@@ -1,4 +1,5 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local actions = dofile("bot/test/fixtures/weapon.lua")
 local boss = require("lib.lpq.boss")
 local range = require("lib.hunt_range")
 local field = require("lib.lpq.field")
@@ -43,7 +44,7 @@ local stance = {
         [3000002] = { level = 8 },
         [3001005] = { level = 20, resource = { mpCon = 16, damage = 130, bulletCount = 2 } },
     },
-    attack_profile = { weapon_id = 1452022, family = "bow", action_set = 3 },
+    attack_profile = { weapon_id = 1452022, family = "bow", action_set = 3, actions = actions.bow },
 }
 local inventory = {
     status = "ok",
@@ -114,7 +115,7 @@ stance.skills = {
     [4000001] = { level = 8 },
     [4001344] = { level = 20, resource = { mpCon = 16, damage = 150, bulletCount = 2 } },
 }
-stance.attack_profile = { weapon_id = 1472032, family = "swordOL", action_set = 7 }
+stance.attack_profile = { weapon_id = 1472032, family = "swordOL", action_set = 7, actions = actions.swordOL }
 inventory.equipped[1].item_id = 1472032
 inventory.items[1].item_id = 2070007
 assert(not boss.shooter(game)) -- 等级不够的飞镖

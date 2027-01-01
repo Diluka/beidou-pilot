@@ -26,7 +26,9 @@ function M.scene(goal, env, world)
     end
     local facts = view.read(goal, env, world)
     if not facts then
-        s.shift_probe = nil
+        -- 半秒重扫可能落在两份有效报告之间。空档不使用旧战场，也不抹掉待确认的候选；
+        -- 明确撤回或当前报告未通过核验时仍清空。改道必须由 compare 用新序号重新报价。
+        if s.shift_probe and env.read(view.TOPIC) then s.shift_probe = nil end
         return
     end
     facts.offers = opportunity.read(goal, env, world)

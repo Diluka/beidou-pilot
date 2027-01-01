@@ -1,3 +1,4 @@
+local actions = dofile("bot/test/fixtures/weapon.lua")
 -- V1 已学等级、负槽与药品/材料的代表值；下列空状态和动作空闲是显式的离线前提。
 local capabilities = require("lib.combat.capabilities")
 local function actor(job, weapon, id, level, row)
@@ -79,9 +80,13 @@ assert(shot().reason == "ammo_insufficient")
 bow.inventory.items[1].quantity = 1000
 assert(shot().usable and shot().action.effects[1].geometry.far_x == 420 and not shot().dispatchable)
 bow.inventory.equipped[1].item_id = 1452051
-bow.character.attack_profile = { weapon_id = 1452051, family = "bow", action_set = 3 }
+bow.character.attack_profile = { weapon_id = 1452051, family = "bow", action_set = 3, actions = actions.bow }
 bow.character.attack_profile.move_action = 2
 assert(shot().dispatchable and shot().profile == 1452051)
+bow.inventory.capacities = { ["4"] = 24 }
+assert(shot().reason == "inventory_unknown")
+bow.inventory.capacities = { ["2"] = 24 }
+assert(shot().dispatchable)
 bow.inventory.items[1].quantity = nil
 assert(shot().reason == "inventory_unknown")
 bow.inventory.items[1].quantity = 1000
@@ -99,6 +104,9 @@ thief.character.skills_complete = false
 assert(capabilities.inspect(thief, 4111006, thief_catalog).reason == "skills_unknown")
 thief.character.skills["4111002"] = { level = 30, resource = { mpCon = 55 } }
 thief_catalog.skills[4111002] = { [30] = { itemCon = 4006001, itemConNo = 1, mpCon = 55 } }
+thief.inventory.capacities = { ["2"] = 24 }
+assert(capabilities.inspect(thief, 4111002, thief_catalog).reason == "inventory_unknown")
+thief.inventory.capacities["4"] = 24
 assert(capabilities.inspect(thief, 4111002, thief_catalog).reason == "material_insufficient")
 thief.inventory.items[2] = { item_id = 4006001, quantity = 50 }
 local shadow = capabilities.inspect(thief, 4111002, thief_catalog)

@@ -1,4 +1,5 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local actions = dofile("bot/test/fixtures/weapon.lua")
 local position = require("lib.hunt.position")
 local range = require("lib.hunt_range")
 local nav = dofile("bot/test/fixtures/synthetic.lua").navigation
@@ -120,7 +121,8 @@ for _, weapon in ipairs({
     { job = 400, skill = 4001344, id = 1472061, family = "swordOL", action = 7, ammo = 2070015, side = -1 },
 }) do
     c.job, c.level = weapon.job, 40
-    c.attack_profile = { weapon_id = weapon.id, family = weapon.family, action_set = weapon.action, move_action = 4 }
+    c.attack_profile = { weapon_id = weapon.id, family = weapon.family, action_set = weapon.action, move_action = 4,
+        actions = actions[weapon.family] }
     c.skills = { [weapon.skill] = { level = 10, resource = { mpCon = 14, bulletCount = 2 } } }
     local inventory = {
         status = "ok",

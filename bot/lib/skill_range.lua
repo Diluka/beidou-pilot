@@ -158,11 +158,10 @@ local function physical_range(request, weapon, job)
     return effect
 end
 
-local function melee_range(skill_weapon_unverified)
-    local missing = {"action_rectangle_coordinates", "obstruction"}
-    if skill_weapon_unverified then missing[#missing + 1] = "weapon_applicability" end
+local warrior_weapon = {sword = true, axe = true, blunt = true, spear = true, polearm = true}
+local function melee_range()
     return attack_effect("melee_action_rectangle", "caster", "mirror_x", "unknown",
-        {kind = "action_rectangle"}, missing)
+        {kind = "action_rectangle"}, {"action_rectangle_coordinates", "obstruction"})
 end
 
 function M.resolve(request)
@@ -178,7 +177,7 @@ function M.resolve(request)
         if projectile[weapon] then
             out.effects[1] = physical_range(request, weapon, job)
         elseif melee_weapons[weapon] then
-            out.effects[1] = melee_range(false)
+            out.effects[1] = melee_range()
         else
             out.reason = "weapon_unknown"
             return out
@@ -247,7 +246,12 @@ function M.resolve(request)
                 if sid == 2301002 then out.effects[1].target_filter = "undead" end
             end
         elseif branch == "swing" then
-            out.effects[1] = melee_range(request.weapon ~= 1322005) -- only this item was tested with both skills
+            if not warrior_weapon[weapon] then
+                out.reason = weapon and "weapon_mismatch" or "weapon_unknown"
+                if weapon then out.applicability = "not_applicable" end
+                return out
+            end
+            out.effects[1] = melee_range()
             if rule.area then out.effects[1].multiple_targets = true end
         elseif branch == "arrow" or projectile[branch] then
             if not weapon then

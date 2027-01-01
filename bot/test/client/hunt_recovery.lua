@@ -131,6 +131,26 @@ do
     c:wait(function() return c:read("targets.json"):find('"target_id":2') end)
 end
 
+-- 原版追赶步数增加时，连续数十秒才有一拍。不可让调度把旧输入当成出手，也不能丢请求。
+do
+    local c = hunter()
+    c.scene.monsters = { mob(1, 230, 100) }
+    c:start()
+    c:advance(500)
+    local id = c:command("hunt")
+    local first = c:expect("skill")
+    c.scene.monsters = { mob(2, 240, 100) }
+    for _, seconds in ipairs({ 8, 13, 15, 18, 24, 27, 35, 45, 59 }) do
+        c:tick(seconds * 1000)
+        assert(c:count("skill") == 1 and #c.held == 0 and c:session(c.id).status == "running", seconds)
+    end
+    assert(c:expect("release").token == first.token)
+    assert(not c:read("events.jsonl"):find('"agent/combat/hit"'))
+    c:expect("skill", 2, 4000)
+    c:wait(function() return c:read("targets.json"):find('"target_id":2') end)
+    assert(c:read("targets.json"):find('"request_id":"' .. id .. '"'))
+end
+
 -- 调度会话退出后，旧执行体必须停手，重建后才可继续同一请求。
 do
     local c = hunter()

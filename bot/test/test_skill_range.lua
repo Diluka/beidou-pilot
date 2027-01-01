@@ -68,9 +68,12 @@ assert(normal.effects[1].modifiers == nil and normal.effects[1].geometry.far_x =
 local slash = range.resolve({action = "skill", skill_id = 1001005, level = 1, weapon = 1322005, passives = unrelated})
 assert(slash.status == "partial" and slash.effects[1].multiple_targets and slash.effects[1].geometry.kind == "action_rectangle")
 assert(slash.effects[1].modifiers == nil and #slash.effects[1].missing == 2)
-for _, weapon in ipairs({"bow", "blunt", 1422005}) do
-    local unsupported_melee = range.resolve({action = "skill", skill_id = 1001004, level = 5, weapon = weapon})
-    assert(unsupported_melee.status == "partial" and unsupported_melee.effects[1].missing[3] == "weapon_applicability")
+for _, weapon in ipairs({"blunt", 1422005, 1442007}) do
+    local swing = range.resolve({action = "skill", skill_id = 1001004, level = 5, weapon = weapon})
+    assert(swing.status == "partial" and swing.effects[1].missing[1] == "action_rectangle_coordinates")
+end
+for _, weapon in ipairs({"bow", "dagger", "wand"}) do
+    assert(range.resolve({action = "skill", skill_id = 1001004, level = 5, weapon = weapon}).reason == "weapon_mismatch")
 end
 
 for _, query in ipairs({

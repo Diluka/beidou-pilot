@@ -1,9 +1,11 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local actions = dofile("bot/test/fixtures/weapon.lua")
 
 local skills = require("lib.combat.skills")
 
 local thief = {x = 100, y = 100, hp = 200, max_hp = 200, mp = 60, job = 400, skills_complete = true,
-    attack_profile = {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 4},
+    attack_profile = {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 4,
+        actions = actions.swordOL},
     skills = {
         ["4000001"] = {level = 8, resource = {range = 200}},
         ["4001344"] = {level = 16, name = "双飞斩", resource = {mpCon = 14, damage = 130, bulletCount = 2}},
@@ -37,7 +39,7 @@ mage.skills = {}
 assert(select(2, skills.choose(mage)) == "weapon_unknown")
 
 local warrior = {job = 100, hp = 8, max_hp = 100, mp = 10, skills_complete = true,
-    attack_profile = {family = "mace", weapon_id = 1322005, action_set = 1}, skills = {
+    attack_profile = {family = "mace", weapon_id = 1322005, action_set = 1, actions = actions.mace}, skills = {
         [1001004] = {level = 1, resource = {mpCon = 4, damage = 108}},
         [1001005] = {level = 1, resource = {mpCon = 6, hpCon = 8, damage = 72, mobCount = 6}},
     }}
