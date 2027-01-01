@@ -51,6 +51,8 @@ QUEST_2137 = QuestRecord(
 
 
 class FakeQuestCatalog:
+    list_complete = True
+
     def __init__(self, *entries: QuestRecord) -> None:
         self.values = entries or (QUEST_2132,)
 
@@ -198,7 +200,73 @@ class QuestSupervisorContract(unittest.TestCase):
 
                 fake.records = records
                 with self.assertRaisesRegex(quest_supervisor.SupervisorError, "无法识别"):
-                    supervisor._quest_records()
+                    supervisor.structured_list()
+
+    def test_snapshot_uses_only_supplied_records_character_and_all_inventory_slots(self) -> None:
+        quest = replace(QUEST_2137, accept_items=(ItemCondition(4000003, 2),))
+        with tempfile.TemporaryDirectory() as temporary, patch("beidou_pilot.client_views.Backend") as backend:
+            root = Path(temporary)
+            supervisor = quest_supervisor.QuestSupervisor(
+                root, root / "quest", quest_catalog=FakeQuestCatalog(QUEST_2132, quest), read_only=True
+            )
+            quests = FakeBackend().read("quests")
+            item = {"item_id": 4000003, "quantity": 1}
+            inventory = {"native_values_valid": True, "items": [item], "equipped": [item]}
+            character = {"job": 300, "level": 20}
+            self.assertEqual(
+                {
+                    "accepted": [{"id": 2132, "name": QUEST_2132.name}],
+                    "available": [{"id": 2137, "name": quest.name}],
+                    "incomplete": False,
+                },
+                supervisor.list_from_snapshot(quests, inventory, character),
+            )
+            self.assertEqual(
+                [], supervisor.list_from_snapshot(quests, inventory | {"equipped": []}, character)["available"]
+            )
+            self.assertEqual(
+                [],
+                supervisor.list_from_snapshot(
+                    FakeBackend(prerequisite_completed=False).read("quests"), inventory, character
+                )["available"],
+            )
+            backend.assert_not_called()
+            self.assertFalse(supervisor.root.exists())
+
+    def test_snapshot_keeps_unrelated_candidates_when_only_one_quantity_is_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            conditional = replace(QUEST_2137, quest_id=2150, accept_items=(ItemCondition(2070000, -1),))
+            supervisor = self.make_supervisor(Path(temporary), FakeBackend(), QUEST_2132, QUEST_2137, conditional)
+            inventory = {"native_values_valid": True, "items": [{"item_id": 2070000, "quantity": 0}], "equipped": []}
+            character = {"job": 300, "level": 20}
+            quests = FakeBackend().read("quests")
+            known = supervisor.list_from_snapshot(quests, inventory, character)
+            self.assertFalse(known["incomplete"])
+            self.assertEqual([q["id"] for q in known["available"]], [2137, 2150])
+            inventory["items"][0]["quantity"] = None
+            partial = supervisor.list_from_snapshot(quests, inventory, character)
+            self.assertTrue(partial["incomplete"])
+            self.assertEqual([q["id"] for q in partial["available"]], [2137])
+
+    def test_snapshot_incomplete_reports_retain_only_confirmed_started_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            supervisor = self.make_supervisor(Path(temporary), FakeBackend(), QUEST_2132, QUEST_2137)
+            quests = FakeBackend().read("quests")
+            inventory = {"native_values_valid": True, "items": [], "equipped": []}
+            character = {"job": 300, "level": 20}
+            expected = {"accepted": [{"id": 2132, "name": QUEST_2132.name}], "available": [], "incomplete": True}
+            for report in (None, {}, inventory | {"native_values_valid": False}, inventory | {"items": [{}]}):
+                with self.subTest(report=report):
+                    self.assertEqual(expected, supervisor.list_from_snapshot(quests, report, character))
+            partial = quests | {"unavailable": ["quests"]}
+            self.assertEqual(expected, supervisor.list_from_snapshot(partial, inventory, character))
+            missing = supervisor.list_from_snapshot(FakeBackend(quest_id=404).read("quests"), inventory, character)
+            self.assertTrue(missing["incomplete"])
+            self.assertEqual(missing["accepted"][0]["id"], 404)
+            supervisor.quest_catalog.list_complete = False
+            self.assertEqual(expected, supervisor.list_from_snapshot(quests, inventory, character))
+            with self.assertRaises(quest_supervisor.SupervisorError):
+                supervisor.list_from_snapshot(quests | {"quests": [{"quest_id": 1, "state": []}]}, None, character)
 
     def test_interrupted_processing_requests_retry_without_repeating_query(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

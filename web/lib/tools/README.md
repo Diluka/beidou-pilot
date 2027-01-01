@@ -15,7 +15,7 @@
 ## 添加一个工具
 
 1. **先看数据来源与权限。** 两端读取同一种现场事实，放入 `factTools`。只属于工作台的管理能力在 `workbenchTools` 显式注册；依赖原聊天收件的工具只加入 `directorTools`。不要把所有工具注册完再依赖提示词限制使用。
-2. **为共享查询定义一次业务契约。** 参照 `getInventory: fact("inventory", "…")`，键就是两端公开名。`fact` 组合严格的 `inputSchema`、`section`、`scope` 和 `execute`。业务参数不要包含 `role`、`actor`、会话号或来源。新数据域先补客户端读取和 `FactSection`，在 `select` 明确允许返回的字段、缺失和不完整语义；不是列表的领域须明确自己的输入、投影和测试，不能套用列表默认行为。
+2. **为共享查询定义一次业务契约。** 参照 `getInventory: fact("inventory", "private", filter, "…")`，键就是两端公开名。显式选择 `observable` 或 `private`，无筛选用 `noFilter`，可按名称检索用 `filter`。业务参数不要包含 `role`、`actor`、会话号或来源。新数据域先补客户端读取、`FACT_SECTIONS` 和 `FactSection`，在 `select` 明确允许返回的字段、缺失和不完整语义；不是物品列表的领域要使用自己的投影和测试。
 3. **在入口绑定上下文。** 工作台只接受已认证请求中的 `role`，按当前登记核对角色和运行。导演用本轮实际收件人生成 `actor` 枚举，[整批校验](../coop/chat-facts.ts) 在任何读取之前完成。两端遍历同一注册表，新增共享查询无需另写两份声明。需要命令行语法时，在 [pilot](../../../.agents/skills/beidou-pilot-client/scripts/pilot) 只映射命令和参数，不实现查询或回退。
 4. **保留调度和结果边界。** 不将 `execute` 直接交给模型自动调用：首轮最多 12 个查询，不能混入发言。同角色合并为一次观察，不同角色并行，按原调用 ID 返回；读取前后复核收件资格，第二轮只提供 `sendMessage`。MCP 每次只查一个工具，返回 `role`、`characterId` 和 `fact`。不可确认时导演得到 `status=unavailable`，MCP 返回 `observation_unavailable`；不读历史档案补缺。写操作只走统一作业服务，不绕过定向取消或重试未知结果。
 5. **核对实际调用方。** 在 [导演测试](../../test/chat-director.test.ts) 检查模型真实收到的声明，在[读数测试](../../test/chat-facts.test.ts) 检查分组、身份变化和取消，在 [MCP 测试](../../test/catalog-mcp.test.ts) 通过 SDK 检查发现、严格参数、结果、脱敏和错误。若增加命令，同步 [pilot 测试](../../../cli/test/test_catalog_skill.py)、[技能](../../../.agents/skills/beidou-pilot-client/SKILL.md)与[命令手册](../../../docs/CLI.md)。业务变化同步[业务图](../../../docs/business-map/web-console.yaml)。
@@ -24,12 +24,18 @@
 
 ```bash
 (cd web && node --test test/chat-director.test.ts test/chat-facts.test.ts test/catalog-mcp.test.ts)
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest test.test_catalog_skill test.test_client_service test.test_inspect_chat
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=cli python3 -m unittest test.test_catalog_skill test.test_client_service test.test_inspect_chat test.test_scene_facts test.test_quest_supervisor
 ```
 
 ## 共享范围与升级
 
-两端同名：`getLocation`、`getAppearance`、`getCharacterStats`、`getSkills`、`getEquipment`、`getInventory`。前两项可观察，后四项为本人读数。MCP 六项均通过客户端 `facts` 采样。导演的位置已有本轮复核过的心跳，不再请求 `location`，也不以其他来源补缺；其余五项合并请求。参数和结果示例见 [Web 手册](../../README.md#现场查询)。
+两个入口共用[十一项查询](../../README.md#现场查询)。`getLocation`、`getAppearance`、`getNearbyPlayers`、`getNearbyMonsters` 按观察者视角返回；`getCharacterStats`、`getSkills`、`getEquipment`、`getInventory`、`getParty`、`getQuests`、`getCurrentActivity` 为本人读数。MCP 都通过客户端 `facts` 采样。导演用本轮复核过的心跳取位置，其他十项按角色合并请求。
+
+工作台 MCP `2.1.0` 新增队伍、普通任务、同图玩家、同图怪物和活动查询。同步更新 Web 和 GUI 镜像，启动新实例后再使用；旧客户端会拒绝含未知领域的整批读取。`getParty` 和 `getQuests` 是供对话使用的简要视图，保留原有 `getWorkbenchStatus` 的组队操作参数及完整任务列表，不把操作身份发给模型。
+
+- [队伍和场景](../../../cli/beidou_pilot/scene_facts.py) 使用本轮桥快照。未知姓名保留空值，同图玩家按本人观察，怪物按存活实例去重。对话不拿成员 ID 或对象号当名字。
+- [任务](../../../cli/beidou_pilot/quest_supervisor.py) 复用同批原生任务、人物和全栏背包，不调用固定聊天槽。按名称或编号筛选后优先保留已接任务，截断标记 `incomplete` 与 `omitted`。
+- [活动](../../../bot/lib/agent/activity.lua) 只读主控当拍状态和执行反馈。客户端核对心跳时效、主控、角色与场景；仅把仍能在当前活怪中确认的目标转换为模板号和名称。不从作业记录、攻击偏好或同图列表推测目标。
 
 以下是七项单端工具及保留原因。工作台 MCP 服务版本 `2.0.0` 不注册旧别名；直连方请刷新 `tools/list`，按表迁移。`pilot` 原命令语法不变，须与 Web 一起更新。MCP 的 `getLocation` 还需重建到支持 `facts.location` 的 GUI 镜像；旧镜像不回退到通用状态查询。
 

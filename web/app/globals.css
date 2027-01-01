@@ -723,6 +723,7 @@ button.ghost {
 }
 
 .preference-fields input,
+.preference-fields select,
 .combat-form select {
   font: inherit;
   min-width: 0;

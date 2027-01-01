@@ -131,9 +131,9 @@ test("只投影可信基础资料；旧心跳、未知职业或可选字段损�
   const [old] = box.poll(now).actors;
   assert.deepEqual(chatProfile(old), { jobName: "新手", jobStage: 0 });
   assert.deepEqual(chatProfile({ ...old, job: 232 }), { jobName: "主教", jobFamily: "魔法师", jobStage: 4 });
-  publish(folder, { ...state, map_id: 0, chat_actor: { ...actor, job: 231, channel: 20, map_name: "村庄", party_role: "member" } });
+  publish(folder, { ...state, map_id: 0, scene_generation: 3, chat_actor: { ...actor, job: 231, channel: 20, map_name: "村庄", party_role: "member" } });
   const [known] = box.poll(now).actors;
-  assert.deepEqual([known.mapId, known.mapName, known.channel], [0, "村庄", 20]);
+  assert.deepEqual([known.mapId, known.sceneGeneration, known.mapName, known.channel], [0, 3, "村庄", 20]);
   assert.deepEqual(chatProfile(known), { jobName: "祭司", jobFamily: "魔法师", jobStage: 3, partyRole: "队员" });
   publish(folder, { ...state, map_id: -1, coordination: { character_id: 7 },
     chat_actor: { ...actor, job: 299, channel: 21, map_name: "村\n庄", party_role: "leader", gender: "男" } });

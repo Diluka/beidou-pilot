@@ -709,11 +709,11 @@ local function cancel_active(context, state, reason)
             io_module.event(context, "agent/supply", {status = reason or "cancelled", request_id = job.id})
         elseif job.kind == "follow_travel" and job.previous then
             follow.stop(context, state, reason, job.previous)
-        elseif job.id then
+        elseif job.id and job.kind ~= "gacha" then
             state.pending_moves[job.id] = {result_reason = reason or "cancelled"}
         end
         discard_previous(state, job, reason or "cancelled")
-        maintenance.cancel(state.maintenance, context)
+        maintenance.cancel(state.maintenance, context, reason)
     end
     local request = state.active_request
     if not request then return end
@@ -906,6 +906,14 @@ local function handle_command(context, state, command, now, request)
         end
         return accept_command(context, command)
     end
+    if command.kind == "gacha" then
+        cancel_active(context, state, "superseded")
+        state.profession.refuge, state.profession.landing = nil, nil
+        -- 在客户端服务结束等待前停止发起下一张，已经发出的单券仍按实际结果结算。
+        state.maintenance.job = {kind = "gacha", id = command.id, count = command.count, pool = command.pool,
+            drawn = 0, expires_ms = command.created_ms + 28 * 60 * 1000}
+        return accept_command(context, command)
+    end
     if command.kind == "supply" or (command.kind == "move" and command.move_kind == "map") then
         local worker = state.maintenance
         if command.kind == "supply" then
@@ -961,6 +969,14 @@ local function prepare_command(context, state, command, now, world, ready)
         reason = follow.validate(context, command.target)
         if ready or reason ~= "character_unavailable" then return nil, reason end
         command.unverified = true
+    elseif kind == "gacha" then
+        if not state.maintenance then return nil, "agent_maintenance_unavailable" end
+        if not ready then return nil, "world_unavailable" end
+        if state.kpq_inside then return nil, "kpq_exit_forbidden" end
+        if state.recovery or state.rewards.window_blocked then return nil, "window_blocked" end
+        if not command.created_ms or os.time() * 1000 >= command.created_ms + 30000 then return nil, "expired" end
+        local pending, err = require("lib.profession.growth_receipt").load(root .. "/agent-gacha.receipt.lua")
+        if pending or err then return nil, "gacha_unconfirmed" end
     elseif kind == "supply" or command.move_kind == "map" then
         if not state.maintenance then return nil, "agent_maintenance_unavailable" end
         if kind == "supply" and not maintenance.can_supply(state.maintenance) then
@@ -990,7 +1006,7 @@ local function poll_commands(context, state, now, status, world)
     local ready = world.ready and world.character and world.character.id and world.map_id
     local worker = state.maintenance
     local job = worker and worker.job
-    local shopping = job and job.kind == "supply" and (worker.shop_identity or job.interrupt
+    local shopping = job and job.kind == "supply" and (worker.shop_identity or maintenance.trading(worker) or job.interrupt
         or worker.receipt and worker.receipt.operation.kind:match("^shop_"))
     local blocked = not ready or state.rewards.window_blocked or state.recovery
     local pending = state.pending_command
@@ -1576,7 +1592,7 @@ function M.step(context, state)
         local child = worker.child
         local busy = crossing or (state.active_request and state.active_request.kind ~= "hunt"
             and state.active_request.kind ~= "follow" and state.active_request.mode ~= "area_continuous")
-        if not idle then paused = outfit.step(worker, context, world, state.sessions, busy) end
+        if not idle and not maintenance.trading(worker) then paused = outfit.step(worker, context, world, state.sessions, busy) end
         local result
         if not paused then
             result = maintenance.step(worker, context, status, busy, state.active_request and state.active_request.kind,
@@ -1605,7 +1621,7 @@ function M.step(context, state)
     mark("publish")
     publish_active_request(context, state)
     coordination.step(context, state, world, now, paused, handoff)
-    io_module.publish(context, world, now)
+    io_module.publish(context, world, now, paused or handoff)
     sample(context, state, world, paused or state.profession.refuge ~= nil, handoff and service .. "_handoff")
     if handoff then return handoff, service .. "_handoff" end
     if caring then return true end

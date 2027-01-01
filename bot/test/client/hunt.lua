@@ -32,15 +32,22 @@ do
     c.scene.monsters_complete = false
     c:start()
     c:advance(500)
+    assert(c:read("state.json"):find('"activity":{"kind":"idle","phase":"idle"}', 1, true))
     local id = c:command("hunt", { map_id = c.world.map_id, mob_ids = "100101" })
     c:advance(1200)
     assert(c:read("queue/done/" .. id) == "ok\n" and c:count("skill") == 0)
+    local activity = assert(c:read("state.json"):match('"activity":(%b{})'))
+    assert(activity:find('"kind":"hunt"') and not activity:find("target_id") and not activity:find("fight"), activity)
     c.scene.monsters_complete = true
     local first = c:expect("skill")
     assert(first.skill_id == 2001005)
     c:dispatch(first)
     c.character.mp = 180
     c:wait(function() return c:read("targets.json"):find('"target_id":2') end)
+    local fight = ('"activity":{"combat_session_id":"%s","kind":"hunt","phase":"fight","target_id":2}'):format(
+        c:session("lib.combat.executor").id
+    )
+    c:wait(function() return c:read("state.json"):find(fight, 1, true) end)
     assert(c:read("targets.json"):find('"hits":0'))
     c.scene.monsters[2].hp_percent, c.scene.monsters[2].hp_sequence = 75, 2
     c:wait(function() return c:read("targets.json"):find('"hits":1') end)
@@ -48,14 +55,18 @@ do
     assert(c:expect("release").token == first.token)
     c:advance(1600)
     assert(c:count("skill") == 1)
+    assert(not c:read("state.json"):match('"activity":(%b{})'):find("target_id"))
     c.scene.monsters[2] = mob(3, 80, 100101)
     assert(c:expect("skill", 2, 3000).skill_id == 2001005)
     c:wait(function() return c:read("targets.json"):find('"target_id":3') end)
     local stop = c:command("stop")
+    c:wait(function() return c:read("queue/done/" .. stop) end)
+    assert(c:read("state.json"):find('"activity":{"kind":"idle","phase":"idle"}', 1, true))
     assert(c:expect("release", 2).token == c.calls.skill[2].token)
     c:advance(1200)
     assert(c:read("queue/done/" .. stop) == "ok\n" and c:count("skill") == 2)
     assert(c:session("lib.combat.executor").control_released and c:read("targets.json"):find('"reason":"cancelled"'))
+    assert(c:read("state.json"):find('"activity":{"kind":"idle","phase":"idle"}', 1, true))
 end
 
 -- 同一次狩猎按可覆盖数量切单攻、群攻；耗尽 MP 后不能自动重启。

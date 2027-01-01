@@ -1,11 +1,11 @@
--- 自动补给传送不通，改查普通路线。回城卷恰好 10 张，触发补货但仍安全。
+-- 自动补给传送不通，改查普通路线。宠物食品不足，触发补货但人物仍安全。
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local catalog = table.concat({
     "3\t2120000\t3\t1",
     "2000002\t100\t0\t300\t0\t0\t0",
     "2000003\t100\t0\t0\t150\t0\t0",
-    "2030000\t100\t0\t0\t0\t0\t0",
-    "100\t11\t1\t3\t2000002\t2000003\t2030000\t2",
+    "2120000\t200\t0\t0\t0\t0\t0",
+    "100\t11\t1\t3\t2000002\t2000003\t2120000\t2",
     "ok\t42\t100000\t0\t0\t0\t0",
 }, "\n") .. "\n"
 
@@ -33,7 +33,8 @@ for _, case in ipairs({
     c.inventory.items = {
         { inventory_type = 2, slot = 1, item_id = 2000002, quantity = case == "unsafe" and 1 or 50 },
         { inventory_type = 2, slot = 2, item_id = 2000003, quantity = 50 },
-        { inventory_type = 2, slot = 3, item_id = 2030000, quantity = 10 },
+        { inventory_type = 2, slot = 3, item_id = 2120000, quantity = 9 },
+        { inventory_type = 5, slot = 1, item_id = 5000001, quantity = 1 },
     }
     local hunt = {
         kind = "hunt",

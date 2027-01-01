@@ -11,6 +11,7 @@ from typing import cast
 
 from . import client_views
 from .bot_management import bot_root
+from .bridge import BridgeCharacter
 from .catalog import Catalog
 from .errors import ClientError, JsonObject
 from .quest_catalog import QuestCatalog, QuestRecord
@@ -115,8 +116,8 @@ class QuestSupervisor:
             self.catalog = Catalog(self.client_root)
         return self.catalog
 
-    def _quest_records(self) -> tuple[dict[int, QuestState], bool]:
-        data = self._inspect("quests")
+    @staticmethod
+    def _quest_records(data: JsonObject) -> tuple[dict[int, QuestState], bool]:
         records = data.get("quests")
         unavailable = data.get("unavailable")
         if (
@@ -136,7 +137,7 @@ class QuestSupervisor:
                 type(quest_id) is not int
                 or not 1 <= quest_id <= 65535
                 or quest_id in result
-                or state not in {"started", "completed", "unknown", "not_in_client_records"}
+                or state not in ("started", "completed", "unknown", "not_in_client_records")
                 or (progress is not None and not isinstance(progress, str))
             ):
                 raise SupervisorError("当前任务列表包含无法识别的记录，已停下。")
@@ -149,22 +150,26 @@ class QuestSupervisor:
             raise SupervisorError("角色状态不可用，已停下。")
         return cast(JsonObject, character)
 
-    def _inventory_counts(self) -> dict[int, int]:
-        inventory = self._inspect("inventory")
+    @staticmethod
+    def _inventory_counts(inventory: JsonObject, *, unknown: set[int] | None = None) -> dict[int, int] | None:
         items, equipped = inventory.get("items"), inventory.get("equipped")
         if (
             inventory.get("native_values_valid") is not True
             or not isinstance(items, list)
             or not isinstance(equipped, list)
         ):
-            raise SupervisorError("背包状态不可用，已停下。")
+            return None
         counts: dict[int, int] = {}
         for item in [*items, *equipped]:
-            if not isinstance(item, dict):
-                continue
-            item_id, quantity = item.get("item_id"), item.get("quantity")
-            if isinstance(item_id, int) and isinstance(quantity, int) and quantity > 0:
+            item_id, quantity = (item.get("item_id"), item.get("quantity")) if isinstance(item, dict) else (None, None)
+            if type(item_id) is not int or item_id <= 0:
+                if unknown is not None:
+                    return None
+            elif type(quantity) is int and quantity >= 0:
                 counts[item_id] = counts.get(item_id, 0) + quantity
+            elif unknown is not None:
+                # 已用尽的飞镖数量可为 0；未知数量只影响依赖这个物品的前置条件。
+                unknown.add(item_id)
         return counts
 
     def _eligible(
@@ -242,29 +247,57 @@ class QuestSupervisor:
         return f"{'待交' if complete else '进行中'}；{summary}"
 
     def _observe(self) -> tuple[dict[int, QuestState], dict[int, int], list[QuestRecord], bool]:
-        catalog = self._quest_data()
-        records, incomplete = self._quest_records()
-        inventory = self._inventory_counts()
+        self._quest_data()
+        records, incomplete = self._quest_records(self._inspect("quests"))
+        inventory = self._inventory_counts(self._inspect("inventory"))
+        if inventory is None:
+            raise SupervisorError("背包状态不可用，已停下。")
         character = self._character()
-        available = []
-        if not incomplete:
-            available = [
-                quest
-                for quest in catalog.entries()
-                if quest.quest_id not in records
-                and quest.start_npc is not None
-                and self._eligible(quest, character, records, inventory)
-            ]
+        available = [] if incomplete else self._available(character, records, inventory)
         return records, inventory, available, incomplete
+
+    def _available(
+        self, character: JsonObject, records: dict[int, QuestState], inventory: dict[int, int]
+    ) -> list[QuestRecord]:
+        return [
+            quest
+            for quest in self._quest_data().entries()
+            if quest.quest_id not in records
+            and quest.start_npc is not None
+            and self._eligible(quest, character, records, inventory)
+        ]
+
+    def list_from_snapshot(
+        self, quests: JsonObject, inventory: JsonObject | None, character: BridgeCharacter
+    ) -> JsonObject:
+        """调用方已核对角色和场景；只消费本轮全栏样本，背包未知时仅列已接任务。"""
+        records, incomplete = self._quest_records(quests)
+        unknown: set[int] = set()
+        counts = self._inventory_counts(inventory, unknown=unknown) if inventory is not None else None
+        if incomplete or counts is None or not self._quest_data().list_complete:
+            return self._structured(records, [], True)
+        available = self._available({"job": character.get("job"), "level": character.get("level")}, records, counts)
+        if unknown:
+            available = [
+                quest for quest in available if not any(item.item_id in unknown for item in quest.accept_items)
+            ]
+        return self._structured(
+            records, available, bool(unknown) or any(s.state == "unknown" for s in records.values())
+        )
 
     def structured_list(self) -> JsonObject:
         records, _, available, incomplete = self._observe()
+        return self._structured(records, available, incomplete)
+
+    def _structured(self, records: dict[int, QuestState], available: list[QuestRecord], incomplete: bool) -> JsonObject:
         catalog = self._quest_data()
         accepted = []
         for quest_id, state in sorted(records.items()):
             if state.state != "started" or catalog.is_internal_counter(quest_id):
                 continue
             quest = catalog.get(quest_id)
+            if quest is None:
+                incomplete = True
             accepted.append({"id": quest_id, "name": quest.name if quest else "原版普通任务资料缺失"})
         return {
             "accepted": accepted,

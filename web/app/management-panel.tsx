@@ -81,6 +81,7 @@ export default function ManagementPanel({ endpoint, running, bot, targets }: {
       </div>
       <p>入图后主控常驻，默认不托管。保存后只授权勾选的项目。仅狩猎只在当前地图战斗，可用已有恢复药品与技能，死亡后停止。</p>
       <p>「全权托管」包括装备买卖、购买宠物、消费游戏点券、指导书兑换和消耗栏扩容。扩容还需开启「消费游戏点券」，每次花费 6,800 点券增加 8 格，每天最多自动购买一次。</p>
+      <p>「出售杂物」也会清理普通回城卷、闲置弹药，并在安全地点丢弃本职业用不到的指定禁售药。清包会检查已有库存。</p>
       <div className="management-grid">
         {groups.map(([title, options]) => <section key={title}>
           <h3>{title}</h3>

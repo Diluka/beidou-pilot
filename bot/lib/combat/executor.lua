@@ -133,6 +133,8 @@ local function publish_state(state, env, phase, reason)
         and env.now - state.last_state_at < STATE_INTERVAL then return end
     state.last_state_at = env.now
     local value = state_value(state, phase, reason)
+    -- 普通战斗的反馈也按角色共享；不能让上一张图的对象号出现在新场景心跳中。
+    if phase == "engaged" and not state.params.hunt then value.scene_generation = env.context.tick.scene_generation end
     local ok = publish(env, protocol.state_topic("combat"), value)
     if ok and state.audit and value.x then audit.sent(state, "stance", value) end
 end

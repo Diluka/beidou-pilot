@@ -130,6 +130,16 @@ class QuestCatalogContract(unittest.TestCase):
             },
         )
 
+    def test_empty_or_missing_static_inputs_do_not_prove_an_empty_list(self) -> None:
+        self.assertFalse(QuestCatalog(self.root).list_complete)  # 尚无对话选项资料。
+        write_img(self.data / "Quest/Say.img", {"2137": {"0": {"0": "开始训练"}}})
+        self.assertTrue(QuestCatalog(self.root).list_complete)
+        for name in ("QuestInfo.img", "Check.img"):
+            with self.subTest(name=name):
+                write_img(self.data / "Quest" / name, {})
+                self.assertFalse(QuestCatalog(self.root).list_complete)
+                self._write_resources()
+
     def test_parses_real_2137_requirements_and_objectives(self) -> None:
         (self.data / "Quest/Act.img").write_bytes(b"unrelated rewards")
         quest = QuestCatalog(self.root).get(2137)

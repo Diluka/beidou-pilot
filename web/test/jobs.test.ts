@@ -41,7 +41,7 @@ const idleScript = `
   console.log(JSON.stringify({ok:true,data:{status:'idle',message:'已待命。'}}));
 `;
 
-async function interruptCase(action: "move" | "combat" | "hunt") {
+async function interruptCase(action: "move" | "combat" | "hunt" | "gacha") {
   const root = await mkdtemp(path.join(os.tmpdir(), "beidou-web-job-"));
   try {
     const role = `dev/interrupt-${action}`;
@@ -111,6 +111,10 @@ test("停止可打断进行中的战斗作业", async () => {
 
 test("狩猎尚在等受理回执时也可以停止", async () => {
   await interruptCase("hunt");
+});
+
+test("抽奖等待期间仍可停止", async () => {
+  await interruptCase("gacha");
 });
 
 test("狩猎必须收到带请求编号的受理回执，空回执和其他操作的终态都不能代替", async () => {

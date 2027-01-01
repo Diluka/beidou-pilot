@@ -2,6 +2,7 @@
 local supplies = require("lib.supply.plan")
 local trade = require("lib.supply.trade")
 local commerce = require("lib.supply.commerce")
+local discard = require("lib.supply.discard")
 local session = require("lib.supply.shop_session")
 local outfit = require("lib.agent.outfit")
 local receipt_store = require("lib.profession.growth_receipt")
@@ -10,6 +11,7 @@ local pet = require("lib.care.pet")
 local startup = require("lib.care.startup")
 local pet_refuge = require("lib.agent.pet_refuge")
 local manuals = require("lib.agent.manuals")
+local gacha = require("lib.agent.gacha")
 local medicine = require("lib.care.medicine")
 local feeding = require("lib.care.feeding")
 local query = require("lib.navigation.query")
@@ -86,6 +88,7 @@ function M.new(context)
         next_check = 0, report = {supply = reason or context.supply_error or "watching", catalog_error = context.supply_error},
     }
     context.state.maintenance = self.report
+    if context.handoff_idle == "gacha_rejected" then gacha.recover(self, context) end
     local receipt = context.agent_resume
     self.trade_fence, self.trade_error = receipt_store.load(self.trade_path)
     if self.trade_fence and not (receipt and (receipt.previous_session == self.trade_fence.session
@@ -98,6 +101,15 @@ function M.new(context)
         self.scroll_used, self.notice_generation = self.job.scroll_used, self.job.notice_generation
         self.pet.done, self.pet.reason = self.job.kind ~= "pet" and self.job.pet_reason ~= nil, self.job.pet_reason
         local op = receipt.operation
+        if op.kind == "gacha" then
+            local status = gacha.settle(self, context, receipt)
+            self.receipt = nil
+            if status then
+                gacha.finish(self, context, status)
+                self.job = nil
+            end
+            return self
+        end
         if op.kind == "redeem" or op.kind == "expand" then
             local status, settled = manuals.settle(self, context, receipt)
             self.report[op.kind] = status
@@ -130,7 +142,8 @@ end
 
 function M.trading(self)
     -- 只用当前会话已落盘的本笔收据判定在途；不另设可能被跳帧打断的等待标记。
-    return self.shop_identity and self.trade_fence and self.trade_fence.started and not self.trade_error
+    local fence = self.trade_fence
+    return fence and fence.started and not self.trade_error and (self.shop_identity or fence.operation.kind == "drop_item")
 end
 
 -- 派发移动子段和唤醒宿主前都复核。已经提交的交易、用卷和交接回执另行结算。
@@ -170,7 +183,8 @@ local function release_scroll(self, context)
     end
 end
 
-function M.cancel(self, context)
+function M.cancel(self, context, reason)
+    if self.job and self.job.kind == "gacha" then gacha.finish(self, context, reason or "cancelled") end
     release_scroll(self, context)
     if self.job and self.job.kind == "supply" and not self.job.manual_only then
         self.last_cleanup = self.stock and self.stock.consume_cleanup
@@ -205,6 +219,11 @@ end
 
 local function finish(self, context, reason)
     local job = self.job
+    if job.kind == "gacha" then
+        gacha.finish(self, context, reason)
+        self.job, self.handoff = nil, nil
+        return {kind = "finish", status = reason, ok = false}
+    end
     release_scroll(self, context)
     local ok = reason == "arrived" or reason == "complete" or reason == "partial_safe" or reason == "relocate"
         or reason == "bound" or reason == "dismissed"
@@ -231,6 +250,7 @@ local function finish(self, context, reason)
         if self.trade_fence then self.trade_error = "trade_unconfirmed" end
         self.report.commerce_error = self.trade_error or self.report.commerce_error
         self.report.sold, self.report.proofs, self.report.proceeds = job.sold, job.proofs, job.proceeds
+        self.report.discarded = job.discarded
         self.report.purchased = job.purchased
         self.report.supply = reason
         self.restocked = true
@@ -251,7 +271,8 @@ local function finish(self, context, reason)
     self.dialog_wait, self.report.waiting_dialog = nil, nil
     if self.report.supply == "watching" and self.report.catalog_error then self.report.supply = self.report.catalog_error end
     io_module.event(context, "agent/" .. job.kind, {status = reason, request_id = job.id, automatic = job.auto,
-        sold = job.sold, proofs = job.proofs, proceeds = job.proceeds, purchased = job.purchased})
+        sold = job.sold, sold_slots = job.sold_slots, discarded = job.discarded, proofs = job.proofs,
+        proceeds = job.proceeds, purchased = job.purchased})
     return {kind = "finish", id = job.kind == "move" and job.id or nil, status = reason, ok = ok, previous = job.previous}
 end
 
@@ -327,6 +348,10 @@ function M.release(self, context, sessions)
     if kind == "shop_buy_equipment" then
         local reason = commerce.stage(self, context, action.operation)
         if reason then return finish(self, context, reason) end
+    elseif kind == "gacha" then
+        if M.remote_active(self.root) then return finish(self, context, "remote_active") end
+        local reason = gacha.stage(self, context)
+        if reason then return finish(self, context, reason) end
     elseif kind == "expand" or kind == "redeem" then
         if M.remote_active(self.root) then return finish(self, context, "remote_active") end
         local reason = manuals.stage(self, context, action.operation)
@@ -355,7 +380,7 @@ function M.release(self, context, sessions)
     local file = io.open(path .. ".tmp", "wb")
     local written = file and file:write(context.tick.script_id, "\n")
     if not file or not file:close() or not written or not os.rename(path .. ".tmp", path) then
-        if kind == "expand" or kind == "redeem" then
+        if kind == "expand" or kind == "redeem" or kind == "gacha" then
             local _, reason = receipt_store.clear(self.root .. "/agent-" .. kind .. ".receipt.lua")
             if reason then return finish(self, context, reason) end
         end
@@ -391,12 +416,13 @@ local function observe(self, context, now, view)
         return
     end
     self.report.hp_item, self.report.mp_item = p.hp_item, p.mp_item
-    self.report.short, self.report.scrolls = p.low, p.roles.scroll and p.roles.scroll.have
+    self.report.short, self.report.scrolls = p.low, p.counts[2030000]
     self.report.food = p.roles.food and p.roles.food.have
     self.report.unpriced_groups = p.roles.ammo and p.roles.ammo.unpriced
     p.pet_hp, p.pet_mp = self.report.current_hp_item, self.report.current_mp_item
     p.pet_medicine_unknown = has_pet and (not p.pet_hp or not p.pet_mp or p.pet_hp < 0 or p.pet_mp < 0)
     commerce.plan(self, game, p, self.job)
+    discard.plan(self, game, p, self.job)
     if not p.consume_cleanup then self.last_cleanup = nil end
     local target, original = feeding.pets(game, self.feeding)
     self.report.fullness = target and target.fullness
@@ -440,7 +466,7 @@ local function observe(self, context, now, view)
     self.shortage = config.enabled(self.root, "restock") and p.low and table.concat({
         p.map_id, p.mesos or "?", p.weapon_id or "?", p.free_slots,
         p.roles.hp and p.roles.hp.have or "?", p.roles.mp and p.roles.mp.have or "?",
-        p.roles.ammo and p.roles.ammo.have or "?", self.report.food or "?", self.report.scrolls or "?",
+        p.roles.ammo and p.roles.ammo.have or "?", self.report.food or "?",
         p.pressure or ""}, ":") or p.pressure
     if not self.shortage then self.last_shortage = nil end
 end
@@ -685,6 +711,11 @@ local function supply_step(self, context)
         if p.error then return finish(self, context, p.error) end
     end
     local restock = config.enabled(self.root, "restock")
+    if not job.manual_only and not job.returning and not self.live and not self.query then
+        local handled, reason = discard.step(self, context)
+        if reason then return finish(self, context, reason) end
+        if handled then return end
+    end
     local exchange = restock and not job.target and not self.query and supply_manuals(self, context)
     if exchange then
         job.manual_attempted = true
@@ -1036,7 +1067,8 @@ function M.step(self, context, status, busy, request_kind, scheduler)
         -- 等待成交时只盘点，不推进喂食、配置药栏或选购下一件。
         local has_pet = ownership(game.inventory)
         self.stock = supplies.plan(game, self.catalog, has_pet)
-        local done, reason = session.poll(self, context)
+        local poll = self.trade_fence.operation.kind == "drop_item" and discard.poll or session.poll
+        local done, reason = poll(self, context)
         if done and reason then
             game.player.stop("owned")
             return finish(self, context, reason)
@@ -1049,6 +1081,11 @@ function M.step(self, context, status, busy, request_kind, scheduler)
     if not game.world.ready or not game.character.id then
         if self.feeding then M.cancel_feed(self, context) end
         return
+    end
+    if self.job and self.job.kind == "gacha" then
+        local reason = gacha.plan(self, context)
+        if reason then return finish(self, context, reason) end
+        return handoff(self, context, {kind = "gacha", pool = self.job.pool})
     end
     if self.job and self.child then
         if not M.allowed(self) then return finish(self, context, "management_disabled") end
