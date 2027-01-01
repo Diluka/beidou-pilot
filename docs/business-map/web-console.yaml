@@ -481,7 +481,7 @@ flows:
       - {id: match, kind: decision, name: 原请求仍是目标吗？, summary: 移动、战斗或狩猎须匹配原请求号，拒绝旧请求误停新任务。}
       - {id: retained, kind: outcome, name: 不替换当前目标, summary: 无法核实原请求时不改用无条件停止。}
       - {id: stop, kind: action, name: 单独记录停止请求, summary: 核对停止回执和被取消的原作业。}
-      - {id: receipt, kind: outcome, name: 按实际回执展示结果, summary: 受理不等于完成，结果未知时核实现场，不自动重发。, notes: 共享作业可筛选阻断日志，按角色查看失败、结果未知及部分完成的时间、已知原因和处理建议。重启后仅保留有界的安全摘要，不恢复执行；原始进程输出不入历史。}
+      - {id: receipt, kind: outcome, name: 按实际回执展示结果, summary: 受理不等于完成，结果未知时核实现场，不自动重发。, notes: 共享作业可筛选阻断日志，按角色查看失败、结果未知及部分完成的时间、已知步骤、尝试次数与原因。快捷服务即使正常退出也要报告明确拒绝。重启后仅保留有界的安全摘要，不恢复执行；原始进程输出不入历史。}
     transitions:
       - {from: submit, to: valid}
       - {from: valid, when: 不满足, to: refused}

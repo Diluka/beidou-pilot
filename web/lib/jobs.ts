@@ -6,7 +6,7 @@ import type { ActionRequest } from "./contracts.ts";
 import { mainCheckout, repositoryRoot, signalProcessGroup } from "./processes.ts";
 import type { ProcessStep } from "./workbenches.ts";
 import { callClient } from "./client-service.ts";
-import { isBotControl, quickJobReceipt, type GachaResult, type GachaWorkflow, type SupplyStatus } from "./quick-actions.ts";
+import { cliBlockage, isBotControl, quickJobReceipt, type GachaResult, type GachaWorkflow, type SupplyStatus } from "./quick-actions.ts";
 import { openHistory, publicJob } from "./job-history.ts";
 
 export { publicJob };
@@ -34,6 +34,7 @@ export interface JobSnapshot {
   gachaStop?: { pool: number; requested: number; drawn?: number; lastConfirmedTickets?: number; unidentified?: number;
     workflow?: GachaWorkflow };
   errorCode?: string;
+  blockedStep?: { name: string; attempts: number };
   moveAccepted?: boolean;
   createdAt: string;
   startedAt: string | null;
@@ -118,7 +119,7 @@ async function runStep(job: JobSnapshot, step: ProcessStep): Promise<{ code: num
       if (killTimeout) clearTimeout(killTimeout);
       if (timedOut) append(job, `\n命令等待超过 ${step.timeoutMs}ms，已请求停止。\n`);
       let payload: unknown = null;
-      if (stdout.length <= maximumJobOutput && job.action !== "cli" && job.action !== "click") {
+      if (stdout.length <= maximumJobOutput) {
         try { payload = JSON.parse(stdout); }
         catch (error) { if (!(error instanceof SyntaxError)) return reject(error); }
       }
@@ -141,8 +142,12 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
         return;
       }
       if (job.action === "cli" || job.action === "click") {
-        if (code === 0) continue;
-        job.status = "failed";
+        const stop = cliBlockage(payload);
+        if (code === 0 && !stop) continue;
+        job.status = stop?.status ?? failureStatus(stop?.errorCode);
+        job.blockedStep = stop?.step;
+        job.errorCode = stop?.errorCode;
+        job.resultMessage = publicJob(job).resultMessage;
         return;
       }
       const expectedId = target ? target.requestId ?? target.huntRequestId : job.requestId;

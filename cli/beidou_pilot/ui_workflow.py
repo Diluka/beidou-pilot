@@ -89,6 +89,7 @@ class Workflow:
         attempts: int = 1,
         wait: float = 0,
         initial: Outcome[T] | None = None,
+        retry_if: Callable[[T], bool] | None = None,
         observe_on_error: tuple[str, ...] = ("win32_input_not_confirmed",),
     ) -> Outcome[T]:
         """每次输入前后都观察。等待只复查结果；是否允许再输入由本次流程指定。"""
@@ -97,7 +98,7 @@ class Workflow:
             state = node.observe() if initial is None else initial.state
             done = node.reached(state)
             while not done:
-                if sent >= attempts:
+                if sent >= attempts or (sent and retry_if is not None and not retry_if(state)):
                     raise ClientError(*node.failure)
                 self.before_input()
                 sent += 1

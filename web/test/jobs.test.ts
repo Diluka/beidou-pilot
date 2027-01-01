@@ -27,6 +27,22 @@ async function finished(job: JobSnapshot) {
   assert.fail(`未收到作业 ${job.id} 的终态`);
 }
 
+test("终端步骤即使退出 0 也如实显示未付款、未确认和失败，不公开命令正文", async () => {
+  for (const [status, expected] of [["rejected", "failed"], ["unknown", "unknown"]] as const) {
+    const { job } = await startJob("dev/cli-flow", "cli", "private", [reply({ ok: true, command: "quick", data: {
+      status, reason: "cashshop_modal_not_confirmed", message: "private-message", workflow: { step: "cashshop_buy", attempts: 2 },
+    } })]);
+    const result = publicJob(await finished(job));
+    assert.equal(result.status, expected);
+    assert.match(result.resultMessage!, /打开购买确认窗.*尝试 2 次.*未继续付款/);
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+  }
+  const { job } = await startJob("dev/cli-flow", "cli", "private", [reply({ ok: false, error: {
+    code: "hotkey_bind_not_confirmed", details: { cause: { workflow: { step: "hotkey_bind", attempts: 1 } } },
+  } }, 2)]);
+  assert.match(publicJob(await finished(job)).resultMessage!, /绑定快捷键.*尝试 1 次.*快捷栏/);
+});
+
 const waitScript = `
   const fs = require('node:fs');
   const timer = setInterval(() => {

@@ -257,13 +257,19 @@ def _bind(backend: Backend, kind: BindingKind, identifier: int, key: str) -> Jso
     source = (_item_source if kind == "item" else _skill_source)(flow, backend, identifier)
     details: JsonObject = {"kind": kind, "id": identifier, "key": target["key"]}
     binding = _drag_binding(backend, target, kind, identifier, source, details)
+    previous = _binding(snapshot, code)
     try:
-        outcome = flow.ensure(binding, wait=1.4)
+        # 原版切页后的首次拖放有时没有生效。只在键位仍为原值、鼠标已释放时重试。
+        outcome = flow.ensure(
+            binding,
+            wait=1.4,
+            attempts=2,
+            retry_if=lambda state: state["drag_object"] is None and _binding(state, code) == previous,
+        )
     except ClientError as error:
         if error.code == "hotkey_bind_not_confirmed":
             error.details.update(details)
         raise
     if outcome.attempts:
-        previous = _binding(snapshot, code)
         result.update(changed=True, previous_type=previous["type"], previous_id=previous["id"])
     return result

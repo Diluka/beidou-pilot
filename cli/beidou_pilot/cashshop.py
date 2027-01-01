@@ -917,8 +917,24 @@ def _purchase(
         )
     flow = Workflow({}, lambda: None)
     buy_button_step = _buy_operation(backend, item, guard)
+
+    def still_on_offer(page: JsonObject | None) -> bool:
+        if page is None:
+            return False
+        _require_clean(page)
+        if _matching_item(page, sn, item_id) != item or _balances(page) != (
+            credit_before,
+            point_before,
+            prepaid_before,
+        ):
+            return False
+        if guard:
+            guard(page, "buy")
+        return True
+
+    # 打开购买确认窗与确认付款是独立步骤。只允许在商品、槽位与余额未变时再开一次窗。
     deadline = time.monotonic() + 8
-    dialog = flow.ensure(buy_button_step, initial=Outcome(state, 0), attempts=1, wait=8).state
+    dialog = flow.ensure(buy_button_step, initial=Outcome(state, 0), attempts=2, wait=4, retry_if=still_on_offer).state
     assert dialog is not None
     state, modal = _wait_modal(backend, flow, dialog, sn, item_id, price, guard=guard, deadline=deadline)
     if capacity_type is not None and _balances(state) != (credit_before, point_before, prepaid_before):

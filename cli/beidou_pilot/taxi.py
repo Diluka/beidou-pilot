@@ -196,9 +196,9 @@ def fixed(backend: Backend, policy_id: str) -> JsonObject:
     def turn_page(source: _Page, target: _Page, action: str, selector: str | None = None) -> Operation[JsonObject]:
         def observe() -> JsonObject:
             raw = backend.read("dialog")
-            # 只有仍停在原页时才允许继续观察；任何其他页面都不能穿透。
-            if not source.matches(raw, policy.npc_id):
-                require_page(raw, target)
+            # 原版翻页会先返回空帧或只有部分选项的菜单。只观察，等完整目标页才继续。
+            if raw.get("npc_id") not in (None, policy.npc_id):
+                raise _unknown(pending, "出租车对话已切换到其他 NPC。", record)
             return raw
 
         def turn(_: JsonObject) -> None:

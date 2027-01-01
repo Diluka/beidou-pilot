@@ -255,6 +255,32 @@ class BindingTests(unittest.TestCase):
         self.click.assert_not_called()
         self.assertEqual(self.actions, [])
 
+    def test_unchanged_target_after_missed_drop_can_retry_but_changed_target_cannot(self):
+        original = self.desktop
+
+        def miss_once(actions):
+            if not self.actions:
+                self.actions.extend(actions)
+                return
+            original(actions)
+
+        self.desktop = miss_once
+        result = hotkeys.bind_item(self, 2000000, "pgup")
+        self.assertTrue(result["changed"])
+        self.assertEqual(len(self.actions), 2)
+        self.assertFalse(hotkeys.bind_item(self, 2000000, "pgup")["changed"])
+        self.assertEqual(len(self.actions), 2)
+
+        def changed(actions):
+            self.actions.extend(actions)
+            self.keys["bindings"][0].update(type=2, id=2000003)
+
+        self.keys["bindings"][0].update(type=0, id=0)
+        self.desktop = changed
+        with self.assertRaises(ClientError):
+            hotkeys.bind_item(self, 2000000, "pgup")
+        self.assertEqual(len(self.actions), 3)
+
     def test_bound_but_still_dragging_is_not_success(self):
         self.release = False
         with self.assertRaises(ClientError) as raised:

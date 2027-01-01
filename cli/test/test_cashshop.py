@@ -468,12 +468,34 @@ class PurchaseTransactionTest(unittest.TestCase):
         self.assertEqual(self.clicks, [self.BUY, self.CONFIRM])
         self.key.assert_not_called()
 
+    def test_missing_dialog_retries_only_opening_not_payment(self):
+        original = self.dialog
+
+        def miss(backend, x, y):
+            if not self.clicks:
+                self.clicks.append((x, y))
+                return
+            self.dialog = original
+            self.click(backend, x, y)
+
+        with patch.object(cashshop, "_click", side_effect=miss):
+            result = self.expand()
+        self.assertEqual(result["status"], "purchased")
+        self.assertEqual(self.clicks.count(self.BUY), 2)
+        self.assertEqual(self.clicks.count(self.CONFIRM), 1)
+
     def test_missing_dialog_stops_at_buy(self):
         self.dialog = state()
         with self.assertRaises(ClientError) as caught:
             self.expand()
         self.assertEqual(caught.exception.code, "cashshop_modal_not_confirmed")
         self.assertEqual(caught.exception.details["workflow"]["step"], "cashshop_buy")
+        self.assertEqual(self.clicks, [self.BUY, self.BUY])
+
+    def test_missing_dialog_and_changed_balance_never_click_again(self):
+        self.dialog = state(nx_credit=39000)
+        with self.assertRaises(ClientError):
+            self.expand()
         self.assertEqual(self.clicks, [self.BUY])
 
     def test_insufficient_cash_is_blocked_before_buy_click(self):
