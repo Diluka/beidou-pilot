@@ -143,11 +143,12 @@ local function survey(t, world, probe, targets)
 end
 
 -- 比较所有近期观察到的阵地，而不是恰好在这一拍轮到的那一组。出发前按最新受击框复算。
-local function seek(t, s, world, options, probe, targets, now)
+local function seek(t, s, world, options, probe, targets, now, escape)
     local best, score, arrivals
-    local horizon = t.reach / options.speed
+    local horizon = escape and now - escape.since or t.reach / options.speed
     for _, point in ipairs(t.points) do
-        if point.clear > 1 and point.clear * 2 >= point.samples and point.count > 0
+        if (not escape or point.platform ~= escape.platform)
+            and point.clear > 1 and point.clear * 2 >= point.samples and point.count > 0
             and (not point.retry or point.retry <= now) then
             arrivals = arrivals or fields.routes(s.graph, world.character, options)
             local eta
@@ -199,6 +200,8 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
     local probe = {effects = shot.effects, free_aim = true, scan_cache = {left = {}, right = {}},
         height = s.graph.model.stand_height, near = 0}
     for _, box in ipairs(g.melee_guard) do probe.near = math.max(probe.near, box[3]) end
+    -- 两种起射点之间的近怪也需要拉开，不能只在已经触发挥击时才退让。
+    for _, x in ipairs(g.near_candidates) do probe.near = math.max(probe.near, x) end
     local n, contact = coverage(c, probe, world, targets, seen)
     local beat = t.cadence or 2 * scan
     local stride = math.min(t.reach / 2, options.speed * beat)
@@ -208,7 +211,7 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
     local mobile = t.avoid and here == t.avoid.platform and math.abs(c.x - t.avoid.x) <= STOP and now < t.avoid.retry
     -- 连续短移同样消耗一次找位预算；不能靠改目标、挥击或换指令把成本清零。
     local crossing = t.reach / options.speed
-    if t.search and now - t.search > crossing + beat then
+    if t.search and now - t.search > crossing + beat and not t.escape then
         t.search, t.rest = nil, now + crossing
     end
     if t.destination then
@@ -218,13 +221,14 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
         if move.phase == "blocked" or now > t.deadline or (missed and t.missed) or t.rest and now < t.rest then
             dest.retry = now + dest.eta + 2 * beat
             if dest.adjust then t.adjust_after = now + beat end
-        elseif (n == 0 or mobile) and move.phase ~= "arrived"
+        elseif (n == 0 or mobile or t.escape and here == t.escape and contact) and move.phase ~= "arrived"
             and (here ~= dest.platform or math.abs(c.x - dest.x) > STOP) then
             t.missed = missed
             return "keep"
         end
-        t.destination, t.missed = nil, nil
+        t.destination, t.missed, t.escape = nil, nil, nil
     end
+    if t.pressure and t.pressure.platform ~= here then t.pressure = nil end
     if post then
         s.order.count = n
         arrivals(post, seen, now, scan)
@@ -266,6 +270,15 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
             reason = "depleted"
         end
         report(env, t, reason, s.order)
+        -- 偶然一发不能证明身陷近怪的长台值得守。多次被迫解围后，允许用
+        -- 已付出的受阻时间换一处别台炮位。重新稳定输出或离台即清除。
+        if post.hits * beat >= crossing then
+            t.pressure = nil
+        elseif reason == "obstructed" or reason == "exposed" then
+            local pressure = t.pressure or {platform = here, since = post.start, interruptions = 0}
+            pressure.interruptions = pressure.interruptions + 1
+            t.pressure = pressure
+        end
         -- 只给阵地附近的点记实战成绩；等怪也消耗时间。一次正常射击作冷启动先验。
         for _, point in ipairs(t.points) do
             if point.platform == post.platform and math.abs(point.x - post.x) <= stride then
@@ -288,20 +301,25 @@ function M.step(s, env, world, shot, here, move, fight, options, scan)
     end
     if t.rest and now < t.rest then return end
     local best
-    if not mobile and contact and now >= (t.adjust_after or 0) and not (fight and fight.phase == "jump_throw") then
+    local independent = not s.lease and not s.focus
+    if independent and t.pressure and t.pressure.interruptions >= 2 and now - t.pressure.since > crossing then
+        best = seek(t, s, world, options, probe, targets, now, t.pressure)
+        if best then t.escape, t.pressure = here, nil end
+    end
+    if not best and not mobile and contact and now >= (t.adjust_after or 0) and not (fight and fight.phase == "jump_throw") then
         local step = adjust(s, here, probe, world, targets, stride)
         if step then
             step.eta, step.adjust = math.abs(c.x - step.x) / options.speed, true
             best = step
         end
     end
-    -- 自动建议下转场仍由原协调比较负责。就地射击和同台脱困不需要重新分工。
-    if not best and not s.lease then best = seek(t, s, world, options, probe, targets, now) end
+    -- 同图队友的错峰、自动建议仍由原选场比较负责。就地射击和同台脱困不需要重新分工。
+    if not best and independent then best = seek(t, s, world, options, probe, targets, now) end
     if best then
         t.search = t.search or now
         if best.adjust then t.adjust_after = now + best.eta + beat end
         t.destination, t.deadline = best, now + best.eta + 2 * beat
-        return "travel", best.adjust and "turret_adjust" or "turret_seek", order(t, best)
+        return "travel", t.escape and "turret_escape" or best.adjust and "turret_adjust" or "turret_seek", order(t, best)
     end
 end
 

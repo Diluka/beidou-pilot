@@ -139,6 +139,42 @@ for _, claw in ipairs({ false, true }) do
     assert(#c.held == 0 and c:read("targets.json"):find("map_changed"))
 end
 
+-- 弓的两个近端只通过一个，尚未碰到挥击框，也应该向空处拉开。
+do
+    local c = shooter(false, 0, 100)
+    c.scene.monsters = { mob(1, 240, 100) }
+    begin(c)
+    c:expect("skill")
+    c.scene.monsters = { mob(2, 50, 100) }
+    assert(c:expect("move").keys[1] == "left")
+    assert(c:read("events.jsonl"):find('"reason":"turret_adjust"'))
+end
+
+-- 多次刚开火就被逼停，另一层一直能打，才离开当前受压平台。测试不写炮位坐标。
+do
+    local c, id = shooter(false, 0, 100)
+    local nav = c.terrain.navigation
+    nav.platforms[2] = platform(2, -180, -30, 45)
+    nav.candidates.jumpup = { 1, 2, -100, -100, 55 }
+    c:allow("jump")
+    c.scene.monsters = { mob(1, 180, 100) }
+    begin(c)
+    c:expect("skill")
+    fire(c, id, 120)
+    c:advance(1800)
+    c.scene.monsters[2] = mob(2, 28, 100)
+    c:expect("move")
+    assert(not c:read("events.jsonl"):find("turret_escape"))
+    c.scene.monsters[2] = nil
+    c:expect("skill", 2)
+    fire(c, id, 100)
+    c:advance(1600)
+    c.scene.monsters[2] = mob(3, 32, 100)
+    c:advance(700)
+    local log = c:read("events.jsonl")
+    assert(log:find('"platform":2,.-"reason":"turret_escape"'), log)
+end
+
 -- 定向狩猎只认主攻；清场后即使另一侧有无关的怪，也不改打它。缺弹撤单。
 do
     local c, id = shooter(false, -500, 200)
@@ -215,4 +251,17 @@ do
     end
     local log = c:read("events.jsonl")
     assert(log:find('"reason":"turret_adjust".-"reason":"nearby"'), log)
+end
+
+-- 无分区租约也可能有同图队友。两侧等价远群继续交给原队伍错峰，不能自行改派寻位。
+do
+    local c = shooter(false, 0, 100)
+    c.character.party = { status = "joined", id = 73, generation = 1, leader_id = 42, member_ids = { 42, 71 } }
+    c.scene.players = { { character_id = 71, x = 0, y = 100 } }
+    c.scene.monsters = { mob(1, 620, 100), mob(2, -620, 100) }
+    begin(c)
+    c:expect("move")
+    c:advance(1800)
+    local log = c:read("events.jsonl")
+    assert(log:find('"reason":"field_selected"') and not log:find("turret_seek"), log)
 end

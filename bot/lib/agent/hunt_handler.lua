@@ -792,7 +792,7 @@ local function direct(goal, env)
     s.slow_empty = nil
     -- 驻守仍然使用本轮任务对。硬分区、慢拍重扫及起跳收尾不交给炮位策略。
     if not a and shot.effects[1].geometry.melee_guard and not shot.alternate
-        and (not s.lease or s.order and (s.order.phase == "fight" or s.order.turret)) then
+        and (not s.lease and not s.focus or s.order and (s.order.phase == "fight" or s.order.reason == "turret_adjust")) then
         local phase, reason, field = turret.step(s, env, world, shot, here, move, fight, preferences(s, env), SCAN_INTERVAL)
         if phase == "keep" then return end
         if phase then
