@@ -58,7 +58,6 @@ const errors: Record<string, string> = {
   cashshop_purchase_not_confirmed: "付款结果未确认，请先核对点券和物品，不要重复购买。",
   manual_offer_changed: "指导书兑换份数或奖励与预期不符，未确认兑换。",
   manual_mismatch: "扣书与奖励增量不符，请核对库存和余额，不要重复兑换。",
-  taxi_result_unknown: "乘车结果未确认，请检查对话、当前地图和金币，不要重发。",
   win32_key_release_unconfirmed: "按键释放未确认，请先检查客户端输入状态。",
   gacha_menu_missing: "使用百宝券后没有出现地点选择窗口，请检查游戏画面。",
   gacha_menu_changed: "选择地点前抽奖窗口已变化，请核对游戏画面。",

@@ -108,7 +108,7 @@ class DialogTalkContract(unittest.TestCase):
         native.assert_called_once_with(1000000002, 1012100, -7, -77)
         self.assertEqual([], backend.desktop_actions)
 
-    def test_matching_open_window_skips_both_fence_and_native_call(self) -> None:
+    def test_matching_open_window_needs_no_native_call(self) -> None:
         for domain in ("shop", "dialog"):
             with self.subTest(domain=domain):
                 opened = {"open": True, "npc_id": self.npc["template_id"]}
@@ -118,7 +118,7 @@ class DialogTalkContract(unittest.TestCase):
                     patch.object(dialogs, "collect", return_value=snapshot),
                     patch.object(dialogs, "BridgeClient") as bridge,
                 ):
-                    result = dialogs.talk(backend, "1012100", before_dispatch=lambda: self.fail("不应占用事务"))
+                    result = dialogs.talk(backend, "1012100")
                 self.assertEqual(result["status"], "already_open")
                 self.assertEqual(result[domain], opened)
                 bridge.return_value.npc_talk.assert_not_called()

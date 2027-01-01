@@ -32,7 +32,7 @@ opening = flow.ensure(open_inventory(backend), attempts=2, wait=0.5)
 | [宠物](../cli/beidou_pilot/pet.py)、[穿戴](../cli/beidou_pilot/pet_wear.py) | 原生读数已明确时不为核验开窗。召唤、登录核验与逐件穿戴复用背包操作，以原实例的出战及装备信息为准。 |
 | [商城](../cli/beidou_pilot/cashshop.py)、[报价](../cli/beidou_pilot/pet_offers.py)、[首购](../cli/beidou_pilot/pet_purchase.py) | 共用进店、导航和退出。报价不购买，首购逐件核实付款与取出，扩格核对容量。 |
 | [充值](../cli/beidou_pilot/shop_recharge.py) | 分开消费页、滚动、确认框与原槽核账；弹窗迟到时只观察。 |
-| [NPC 对话](../cli/beidou_pilot/dialogs.py)、[出租车](../cli/beidou_pilot/taxi.py)、[通知](../cli/beidou_pilot/notifications.py) | 复用单次派发和页面观察。分别核对弹窗、关闭、到站及车费；气泡按钮已派发不等同于效果已确认。 |
+| [NPC 对话](../cli/beidou_pilot/dialogs.py)、[通知](../cli/beidou_pilot/notifications.py) | 复用单次派发和页面观察。按实际窗口判断打开、翻页或关闭；气泡按钮已派发不等同于效果已确认。 |
 
 登录、建角和普通商店收购使用原生请求。Lua 动作槽与纯读取不绕行 GUI 输入。
 

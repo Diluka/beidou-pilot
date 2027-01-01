@@ -151,7 +151,6 @@ const cliSteps: Record<string, string> = {
   center_open: "打开脚本中心", center_layout: "等待对话布局", center_close: "关闭对话",
   cashshop_open: "进入商城", cashshop_category: "切换商城分类", cashshop_page: "翻页",
   cashshop_buy: "打开购买确认窗", cashshop_payment: "确认付款", cashshop_exit: "退出商城",
-  taxi_next: "打开目的地菜单", taxi_select: "选择目的地", taxi_confirm: "乘车及核对到站",
   pet_summon: "召唤宠物", pet_wear: "穿戴宠物装备", pet_withdraw: "取出宠物商品",
   shop_recharge_confirm: "确认充值", npc_talk: "打开对话", notification_respond: "响应通知",
 };

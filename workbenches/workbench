@@ -597,7 +597,7 @@ case "$command" in
         # 旧端只保留观察和安全退出，不向不识别新授权的镜像提交任务。
         case "$command:${1-}" in
             inspect:*|snapshot:*|watch:*|events:*|screenshot:*|capabilities:*|doctor:*|world-map:*|hotkeys:*|stop:*|bridge:*|\
-            script:cancel|script:status|script:describe|quick:idle|notifications:read|dialog:read|taxi:status|\
+            script:cancel|script:status|script:describe|quick:idle|notifications:read|dialog:read|\
             ui:read|ui:input-status|shop:read|cashshop:read) ;;
             *) require_config_image "$inspect" ;;
         esac

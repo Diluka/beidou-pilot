@@ -348,7 +348,7 @@ def advance(backend: Backend, *, accept: bool = False, seconds: float = 20) -> J
     return {"status": "budget_reached", "pages": pages, "dialog": current}
 
 
-def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | None = None) -> JsonObject:
+def talk(backend: Backend, selector: str) -> JsonObject:
     state = collect(backend, all_entities=True)
     npc = choose(cast(list[JsonObject], state.get("npcs", [])), selector, "name")
     current = cast(JsonObject, state["dialog"])
@@ -518,7 +518,7 @@ def talk(backend: Backend, selector: str, before_dispatch: Callable[[], None] | 
                     }
         return None
 
-    flow = Workflow({}, before_dispatch or (lambda: None))
+    flow = Workflow({}, lambda: None)
     opening = Operation(
         "npc_talk",
         window_state,
