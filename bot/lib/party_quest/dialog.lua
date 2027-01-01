@@ -104,10 +104,13 @@ function M.attach(ctx, q)
         if not s.reply then s.reply = {id = s.id, action = action, start = now} end
         if action ~= s.reply.action then return nil, "reply_changed" end
         if not s.reply.pending and not s.reply.sent then
-            if not d or d.npc_id ~= s.id or d.dialog_address ~= s.address or page(d) ~= s.body then
+            if not d or not d.dialog_open or d.npc_id ~= s.id or d.dialog_address ~= s.address then
                 return nil, "dialog_changed"
             end
+            local body = page(d)
+            if body and body ~= s.body then return nil, "dialog_changed" end
             if now - s.start > 8 then return nil, "npc_button_unstable" end
+            if not body then s.reply.still = nil; return end
             if not settled(d, s.reply, now) then return end
         end
         local ok, why = dispatch(ctx, s.reply, action)

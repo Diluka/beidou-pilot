@@ -94,6 +94,7 @@ local function messages(ctx, s, q)
                     if id == q.leader then s.bot_leader = true end
                 end
                 if signal.kind == "delivered" and id ~= q.leader and q.gathered[id] then q.received[id] = true end
+                if signal.kind == "recheck" and not q.clear then handoff.recheck(ctx, q, id, signal) end
                 if signal.kind == "resume" and (q.map == start or q.map == last) and not q.clear then
                     -- 新会话收不到断线期间的队聊。只重报本人已经核实的进度，不重做交接。
                     local me = ctx.game.character.id

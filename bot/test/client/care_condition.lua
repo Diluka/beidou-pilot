@@ -20,6 +20,46 @@ local function mage(c)
     c:write("agent-condition.tsv", "1\t1\n2001002\t20\tx=80\tmpCon=12\ttime=600\n")
 end
 
+-- 物品入口忙时没有令牌。受理后即便回报同名原因，也不能凭 unknown 重放。
+for _, outcome in ipairs({ "unknown", "denied", "dialog_sent", "dialog_denied" }) do
+    local c = Client.new()
+    local denied = outcome == "denied" or outcome == "dialog_denied"
+    c:manage("potions")
+    supply(c)
+    stock(c, 2000002)
+    c.character.hp, c.character.max_hp = 100, 400
+    c:allow("use_item")
+    if denied then c.deny.use_item = "transaction_input_busy" end
+    c:start()
+    local first = c:expect("use_item")
+    if denied then
+        assert(not first.token and first.denied == "transaction_input_busy")
+        c.deny.use_item = nil
+    elseif outcome == "dialog_sent" then
+        c:dispatch(first)
+    else
+        c:feedback(first, { reason = "transaction_input_busy" })
+    end
+    c.character.hp = 10
+    if outcome == "dialog_denied" or outcome == "dialog_sent" then
+        -- 对话让主控提前撤槽；恢复后仍要区分原请求是否已派发。
+        c.dialog.dialog_open = true
+        c:wait(function() return c:read("state.json"):find("window_blocked") end)
+        c.dialog.dialog_open = false
+    end
+    c:advance(2500)
+    assert(c:count("use_item") == 1)
+    if denied then
+        local retry = c:expect("use_item", 2)
+        assert(retry.token and retry.item_id == 2000002)
+        c:dispatch(retry)
+        c.inventory.items[1].quantity, c.character.hp = 2, 310
+    end
+    c:advance(5000)
+    assert(c:count("use_item") == (denied and 2 or 1))
+    assert(c:read("events.jsonl"):find(denied and '"status":"confirmed"' or "effect_unconfirmed"))
+end
+
 -- 红蓝同缺时先救命；等量优先奖励药，缺口更大时选足量药。只少药不算已恢复。
 for _, full in ipairs({ 400, 900 }) do
     local c = Client.new()

@@ -27,6 +27,8 @@ M.gather = "我已到克鲁特身边，带了%d张通行许可证。"
 M.handed = "我交的%d张通行许可证，队长已捡。"
 M.invite = "%s，请把通行许可证交给我。"
 M.landed = "通行许可证已落地，队长请捡第%d号物品。"
+M.recheck = "请重报第%d号通行许可证的交接结果。"
+M.recheck_member = "%s，请重报你交的通行许可证。"
 M.wrong = "废都第%d次检查，%s不对，换一组。"
 local function pass_message(template)
     local current = pattern(template)
@@ -35,6 +37,7 @@ local function pass_message(template)
 end
 local gather, handed = pass_message(M.gather), pass_message(M.handed)
 local invite, landed, wrong = pass_message(M.invite), pass_message(M.landed), pattern(M.wrong)
+local recheck, recheck_member = pattern(M.recheck), pattern(M.recheck_member)
 
 function M.parse(text)
     if fixed[text] then return { kind = fixed[text] } end
@@ -46,6 +49,10 @@ function M.parse(text)
     if name then return { kind = "invite", name = name } end
     local object = tonumber(landed(text))
     if object then return { kind = "landed", object = object } end
+    object = tonumber(text:match(recheck))
+    if object then return { kind = "recheck", object = object } end
+    name = text:match(recheck_member)
+    if name then return { kind = "recheck", name = name } end
     local n, places = text:match(wrong)
     local combo = by_name[places]
     local number = tonumber(n)

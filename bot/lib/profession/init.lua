@@ -85,9 +85,27 @@ function M.wants(ctx, memory, world)
     local job, reason = M.due(memory, character)
     if reason then return false end
     if job then return true end
+    if memory.retry_at and world.now < memory.retry_at then return false end
     if character.job == 0 then return false end
     if config.enabled(memory.root, "ap") and ap.wants({state = memory.ap, game = ctx.game}, world) then return true end
     return config.enabled(memory.root, "sp") and sp.wants({state = memory.sp, game = ctx.game}, world) == true
+end
+
+-- 只处理本会话仍在等待的加点。旧凭证或超时后的 unknown 不能借新事务的拒绝解锁。
+local function rejection_reason(ctx, world, pending)
+    local slot = ctx.game.player.status().slots.transaction
+    if slot.feedback_session_id ~= ctx.tick.script_id then return end
+    if slot.dispatched then pending.dispatched = true end
+    if pending.dispatched or slot.dispatched ~= false or slot.effect ~= "rejected" then return end
+    if world.scene_generation ~= pending.scene_generation or not world.character
+        or world.character.id ~= pending.character_id or world.character.job ~= pending.job then return end
+    -- 入口拒绝会清空意图；原生受理后的拒绝必须仍对应同一动作、同一目标技能。
+    if slot.input_action then
+        local action = pending.skill_id and "skill_up" or "auto_ap"
+        if slot.session_id ~= ctx.tick.script_id or slot.input_action ~= action
+            or slot.input_skill_id ~= pending.skill_id then return end
+    end
+    return slot.reason
 end
 
 function M.step(ctx, memory, world, can_submit)
@@ -97,6 +115,22 @@ function M.step(ctx, memory, world, can_submit)
     if observing_ap or unresolved(memory.sp.skill_allocator) then
         if not observable(world) then
             world = {ready = false, now = world.now, scene_generation = world.scene_generation}
+        end
+        local state = observing_ap and memory.ap or memory.sp
+        local worker = state.ap_guard or state.skill_allocator
+        local pending = worker.pending
+        local reason = pending and rejection_reason(ctx, world, pending)
+        if reason then
+            ctx.game.player.stop("owned")
+            worker.pending = nil
+            local cleared, err = receipt.clear(state.growth_receipt_path)
+            if not cleared then
+                worker.unknown = pending
+                return {status = "unknown", reason = err}
+            end
+            -- 沿用两秒确认窗口，持续拒绝时让回动态控制，不推迟到级转职。
+            memory.retry_at = pending.requested_at + 2
+            return {status = "rejected", reason = reason}
         end
         if observing_ap then return ap.observe({state = memory.ap, game = ctx.game}, world) end
         return sp.observe({state = memory.sp, game = ctx.game}, world)

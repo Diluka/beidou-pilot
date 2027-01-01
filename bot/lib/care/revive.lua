@@ -8,6 +8,7 @@ local waiting_for_window = {
     revive_ui_unavailable = true,
     revive_not_requestable = true,
     input_busy = true,
+    transaction_input_busy = true,
 }
 
 function M.step(context, world, pending, allowed)
@@ -27,7 +28,7 @@ function M.step(context, world, pending, allowed)
             if status.reason == "revive_request_dispatched"
                 or (status.input_action == "revive" and status.dispatched and status.effect ~= "rejected") then
                 pending.dispatched = true
-            elseif not pending.dispatched and status.effect == "rejected" then
+            elseif not pending.dispatched and status.dispatched == false and status.effect == "rejected" then
                 if waiting_for_window[status.reason] then
                     pending.reason = status.reason
                     pending.submitted = nil
@@ -44,6 +45,8 @@ function M.step(context, world, pending, allowed)
     -- 本拍的反馈可能刚把 submitted 清空；撤销授权后不能随即重试。
     if not pending.submitted and not allowed then return false, "revive_disabled" end
     if now - pending.started_at >= 3 then
+        -- 同一会话的新命令可以重查窗口；已受理但没有回执的请求仍须防重放。
+        pending.retryable = not pending.submitted
         return false, pending.reason or "revive_not_confirmed"
     end
     if not pending.submitted and world.ready and character and character.hp == 0

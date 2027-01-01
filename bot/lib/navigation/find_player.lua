@@ -71,24 +71,28 @@ function M.poll(context, query)
         or world.instance_id ~= query.instance or not actor or actor.id ~= query.character
         or context.tick.script_id ~= query.session or context.state.bot_root ~= query.root then
         reason = "find_owner_changed"
-    elseif context.tick.time >= query.deadline then
-        reason = "find_timeout"
     elseif read(query.path .. ".active") ~= query.identity then
         reason = "find_cancelled"
     else
         local data = read(query.path .. ".result")
-        if not data or data:sub(1, #query.identity) ~= query.identity then return nil, "pending" end
-        local body = data:sub(#query.identity + 1)
-        local status = body:match("^status=([a-z_]+)\n$")
-        local from, destination = body:match("^status=located\nfrom=(%d+)\ngoal=(%d+)\n$")
-        destination = tonumber(destination)
-        if terminal[status] then
+        local body = data and data:sub(1, #query.identity) == query.identity and data:sub(#query.identity + 1)
+        local status = body and body:match("^status=([a-z_]+)\n$")
+        -- 晚读的同图回信只让主控等待现场；异图定位过期后绝不据此选路或确认消费。
+        if context.tick.time >= query.deadline and status ~= "same_map" then
+            reason = "find_timeout"
+        elseif not body then
+            return nil, "pending"
+        elseif terminal[status] then
             reason = status
-        elseif tonumber(from) == query.map_id and destination > 0 and destination < 999999999
-            and destination ~= query.map_id then
-            goal = destination
         else
-            reason = "invalid_find_response"
+            local from, destination = body:match("^status=located\nfrom=(%d+)\ngoal=(%d+)\n$")
+            destination = tonumber(destination)
+            if tonumber(from) == query.map_id and destination > 0 and destination < 999999999
+                and destination ~= query.map_id then
+                goal = destination
+            else
+                reason = "invalid_find_response"
+            end
         end
     end
     M.cancel(query)

@@ -42,9 +42,31 @@ do
     assert(#c.held == 0)
     c:advance(200)
     assert(c.held[1] == "left")
+    -- 无回调的间隔不是连续缺席；复帧仍未看见时也不能沿用旧坐标。
+    c.scene.players = {}
+    c:advance(200)
+    c:tick(1200)
+    assert(#c.held == 0)
+    c.scene.players = { other }
+    c:advance(200)
+    assert(c.held[1] == "left", "同一个人重新可见后应恢复跟随")
     other.character_id = 8
     c:advance(500)
     assert(#c.held == 0 and c:read("events.jsonl"):find('"reason":"target_changed"'))
+    c:command("follow", { target = other.name })
+    c:advance(200)
+    assert(c.held[1] == "left")
+    c.scene.players = {}
+    c:advance(1200)
+    assert(#c.held == 0 and c:read("events.jsonl"):find('"reason":"travel_disabled"'))
+    -- 持续低频但每次都能读全名单，也要能结束仅同图的跟随。
+    c:command("follow", { target = other.name })
+    c:advance(200)
+    for _ = 1, 3 do
+        c:tick(1200)
+    end
+    local _, stops = c:read("events.jsonl"):gsub('"reason":"travel_disabled"', "")
+    assert(stops == 2)
 end
 
 do

@@ -54,7 +54,11 @@ c:write("follow-find.result", stale .. "status=timeout_or_offline\n")
 ask("#跟随 Bob", "跟随请求已受理：Bob")
 local header = lookup()
 assert(header ~= stale)
-c:advance(300)
+c.scene.players_complete = false
+c:advance(100)
+assert(c:read("follow-find.active") == header, "名单缺样不能撤销已发的查询")
+c.scene.players_complete = true
+c:advance(1200)
 assert(not c:read("follow-find.request") and c:read("follow-find.active") == header)
 c:write("follow-find.result", header:gsub("Bob", "Other") .. "status=same_map\n")
 c:advance(300)
@@ -92,3 +96,29 @@ c:expect("move", 3)
 bob.character_id = 99
 assert(c:expect("whisper", c:count("whisper") + 1).text:find("目标身份不符"))
 assert(#c:expect("move", 4).keys == 0)
+
+-- 原生已回信，主控恢复回调时已过找人期限。只能继续等同图实况，不能沿用旧异图定位。
+ask("#跟随 Bob", "跟随请求已受理：Bob")
+c:advance(200)
+assert(c.held[1] == "right")
+c.scene.players = {}
+local late = lookup()
+c:advance(7000)
+c:write("follow-find.result", late .. "status=same_map\n")
+c:tick(3100)
+assert(#c.held == 0 and not c:read("follow-find.active") and not c:read("agent-routes.request"))
+c.scene.players = { bob }
+c:advance(300)
+assert(c.held[1] == "right", "晚读同图回信后应按当前可见的玩家继续跟随")
+ask("#停止", "停止请求已受理")
+c.scene.players = {}
+for _, result in ipairs({ receipt, "status=same_map\n" }) do
+    ask("#跟随 Bob", "跟随请求已受理：Bob")
+    local request = lookup()
+    local next_reply = c:count("whisper") + 1
+    c:advance(7000)
+    c:write("follow-find.result", (result == receipt and request or late) .. result)
+    c:tick(3100)
+    assert(c:expect("whisper", next_reply).text:find("已停止跟随 Bob：查找超时"))
+    assert(not c:read("follow-find.active") and not c:read("agent-routes.request"))
+end

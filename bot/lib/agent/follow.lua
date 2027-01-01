@@ -32,11 +32,15 @@ function M.start(context, state, request)
     phase(context, state, "starting")
 end
 
-function M.withdraw(job)
-    if job.query then find.cancel(job.query) end
+local function discard_trip(job)
     if job.trip and job.trip.query then routes.cancel(job.trip.query) end
-    job.trip = nil
-    job.query, job.missing_at, job.same_map_at = nil, nil, nil
+    job.trip, job.missing = nil, nil
+end
+
+function M.withdraw(job)
+    discard_trip(job)
+    if job.query then find.cancel(job.query) end
+    job.query, job.same_map_at = nil, nil
 end
 
 function M.stop(context, state, reason, suspended)
@@ -63,7 +67,10 @@ function M.step(context, state, world, status)
     local job, request, report = state.follow, state.active_request, state.follow_report
     local now, scene = context.tick.time, context.game.scene
     local leg = job.leg
-    if not world.ready or not world.map_id or not world.scene_generation or not world.character then return end
+    if not world.ready or not world.map_id or not world.scene_generation or not world.character then
+        job.missing = nil
+        return
+    end
     if world.character.id ~= request.character_id then return "character_changed" end
     local player
     for _, p in ipairs(scene.players or {}) do
@@ -122,7 +129,9 @@ function M.step(context, state, world, status)
     end
 
     if scene.players_complete ~= true or not scene.players then
-        M.withdraw(job)
+        -- 名单缺样时撤下路线和消费计划。已发的找人请求仍有效，撤单重查反会触发同名保护。
+        discard_trip(job)
+        report.goal = nil
         phase(context, state, "waiting_observation")
         return
     end
@@ -140,11 +149,18 @@ function M.step(context, state, world, status)
         if now - job.same_map_at >= 30 then return "same_map" end
         return
     end
-    -- 短暂走出视野不反复拆建同图任务。执行体已停止追旧坐标。
-    job.missing_at = job.missing_at or now
-    if now - job.missing_at < 1 then
-        phase(context, state, "waiting_observation")
-        return
+    if not job.trip and not job.query then
+        -- 首次超过状态有效期的空档不计缺席。持续低频回调时，每次完整观察最多计一个有效期。
+        local missing = job.missing or {last = now, elapsed = 0}
+        local gap, ttl = now - missing.last, protocol.STATE_TTL_MS / 1000
+        if gap <= ttl or missing.slow then missing.elapsed = missing.elapsed + math.min(gap, ttl) end
+        missing.last, missing.slow = now, gap > ttl
+        job.missing = missing
+        if missing.elapsed < 1 then
+            phase(context, state, "waiting_observation")
+            return
+        end
+        job.missing = nil
     end
     job.leg = nil
     if not config.enabled(context.state.bot_root, "travel") then return "travel_disabled" end
@@ -157,7 +173,10 @@ function M.step(context, state, world, status)
     end
     if job.query then
         local goal, reason = find.poll(context, job.query)
-        if reason == "pending" then return end
+        if reason == "pending" then
+            phase(context, state, job.trip and "confirming" or "locating")
+            return
+        end
         job.query = nil
         if reason == "same_map" then
             job.trip, job.same_map_at, report.goal = nil, now, nil
@@ -186,7 +205,7 @@ function M.step(context, state, world, status)
         phase(context, state, "confirming")
         return
     end
-    job.trip, job.missing_at = nil, nil
+    job.trip = nil
     leg = new_leg(context, state, "navigate", world)
     leg.target_kind, leg.target_map_id, leg.portal = "crossing", next_leg.to, next_leg.portal
     leg.x, leg.y = next_leg.portal_at[1][1], next_leg.portal_at[1][2]
