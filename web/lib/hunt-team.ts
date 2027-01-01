@@ -1,4 +1,5 @@
 import type { HuntMode, HuntPhase, HuntReport, HuntSample, ObservedMetric } from "./hunt-analysis.ts";
+import type { HuntTimeline } from "./hunt-timeline.ts";
 
 export type CombatTotals = {
   attempts: number; effective: number; empty: number; allMiss: number; unknown: number;
@@ -40,6 +41,7 @@ export type HuntRoundOption = {
   id: string; startMs: number; lastMs: number; mapId: number; channel?: number; mapName?: string; status: HuntReport["status"];
 };
 export type HuntTeamView = {
+  timeline?: HuntTimeline;
   teams: HuntTeamOption[]; team: string | null; rounds: HuntRoundOption[]; round: string | null;
   expected: number | null; summary: PartySummary | null;
   members: { role: string; name: string; full: HuntReport | null; issue: string | null }[];

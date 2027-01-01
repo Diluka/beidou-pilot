@@ -99,16 +99,20 @@ async function panel(t, initial = data) {
   await setImmediate();
   return {
     render, requests, timers, document,
-    members: () => nodes(render(), "button").filter(n => n.props["aria-controls"] === "hunt-detail" &&
-      n.props["data-member"] !== "all"),
-    aggregate: () => nodes(render(), "button").find(n => n.props["data-member"] === "all"),
-    async change(index, value, next = data) {
-      nodes(render(), "select")[index].props.onChange({ target: { value } });
+    click(label) { nodes(render(), "button").find(n => text(n) === label).props.onClick(); },
+    async update(next = data) {
       cleanup();
       current = next;
       render();
       cleanup = fixture.mountEffect();
       await setImmediate();
+    },
+    members: () => nodes(render(), "button").filter(n => n.props["aria-controls"] === "hunt-detail" &&
+      n.props["data-member"] !== "all"),
+    aggregate: () => nodes(render(), "button").find(n => n.props["data-member"] === "all"),
+    async change(index, value, next = data) {
+      nodes(render(), "select")[index].props.onChange({ target: { value } });
+      await this.update(next);
     },
     async advance(next) {
       current = next;
@@ -143,20 +147,22 @@ test("工作台另开分析页：带上当前角色，切区后不沿用旧角�
 test("按角色定位，按身份对齐同窗成员，点人和切整轮都不重新请求或改变上表", async t => {
   const page = await panel(t);
   const request = page.requests[0];
-  assert.equal(request.url, "/api/fleet/dev/hunts?role=dev%2F%E5%B0%8F+%E9%9B%AA%231");
+  assert.equal(request.url, "/api/fleet/dev/hunts?scope=session&role=dev%2F%E5%B0%8F+%E9%9B%AA%231&compare=previous");
   assert.equal(request.method ?? "GET", "GET");
   assert.equal(request.cache, "no-store");
-  assert.match(text(page.render()), /全队显示伤害2,500全队 DPS250.*覆盖 2 \/ 2 人10 秒/);
+  assert.match(text(page.render()), /有效 10 秒.*机器人覆盖 2 \/ 2.*全队实收经验 \/ 分—.*全队 DPS250/);
+  assert.match(text(page.members()[1]), /实收经验 \/ 分100DPS100出手 \/ 分60有效出手率50%移动占比36.84%/);
+  page.click("伤害");
   const [b, a] = page.members();
   assert.equal(a.props["aria-pressed"], true);
-  assert.match(text(a), /1,000.*40%.*DPS100DPH200.*50%.*62.5%/);
-  assert.equal(nodes(a, "i").at(-1).props.style.width, "40%");
-  assert.equal(nodes(b, "i").at(-1).props.style.width, "60%");
+  assert.match(text(a), /1,000.*40%.*DPS100DPH200.*62.5%/);
+  assert.equal(nodes(a, "i").at(-1).props.style.width, `${1000 * 100 / 1500}%`);
+  assert.equal(nodes(b, "i").at(-1).props.style.width, "100%");
   assert.match(text(page.render()), /实际出手 · 10 次.*有效 5 \/ 10 次.*打空 2 次.*全 MISS 3 次.*命中 5 \/ 8 段.*普通攻击/);
   b.props.onClick();
   assert.match(text(page.render()), /乙 · 对比时段详情.*角色 #47.*角色经验增量150/);
   nodes(page.render(), "button").find(n => text(n) === "个人整轮").props.onClick();
-  assert.match(text(page.render()), /全队显示伤害2,500.*乙 · 个人整轮.*角色经验增量360/);
+  assert.match(text(page.render()), /全队 DPS250.*乙 · 个人整轮.*角色经验增量360/);
   page.members()[1].props.onClick();
   assert.match(text(page.render()), /小 雪#1 · 对比时段详情.*角色 #23/);
   assert.equal(page.requests.length, 1);
@@ -188,10 +194,11 @@ test("成员叠加展示同一共同时段的可加数据，点人后仍在当�
 test("非机器人队员不计入覆盖与占比，叠加只说明已观察的机器人成员", async t => {
   const page = await panel(t, { ...data, nonBots: ["角色 #9"] });
   const view = page.render();
-  assert.match(text(view), /机器人显示伤害2,500机器人 DPS250机器人实收经验 \/ 分—/);
+  assert.match(text(view), /机器人实收经验 \/ 分—.*机器人 DPS250/);
   assert.match(text(view), /队伍含 1 名非机器人队员（角色 #9），不参与覆盖、占比与叠加。/);
-  assert.match(text(view), /成员 · 点击看详情显示伤害成员占比DPS/);
-  assert.match(text(view), /成员占比 = 个人显示伤害 ÷ 同一时段已观察机器人成员显示伤害，非机器人队员不参与统计。/);
+  page.click("伤害");
+  assert.match(text(page.render()), /队员 · 点击看详情显示伤害伤害占比DPS/);
+  assert.match(text(view), /伤害占比 = 个人显示伤害 ÷ 同一时段机器人成员显示伤害/);
   page.aggregate().props.onClick();
   assert.match(text(page.render()), /已观察 2 \/ 2 名机器人成员 · 共同时段/);
   assert.match(text(page.render()), /队伍另有 1 名非机器人队员（角色 #9），不参与叠加。/);
@@ -223,9 +230,11 @@ test("锁定时段不随点人变化，过期不悄悄改成最新；换队清�
   const past = { ...data, round: "b", members: [{ role, name: "小 雪#1", full: history }, data.members[0]],
     summary: { ...data.summary, members: [] } };
   await page.change(1, "b", past);
-  assert.equal(page.requests.at(-1).url, "/api/fleet/dev/hunts?team=party&round=b");
+  assert.equal(page.requests.at(-1).url, "/api/fleet/dev/hunts?scope=session&team=party&round=b&compare=previous&from=12000&to=112000");
+  page.click("个人整轮");
   assert.match(text(page.render()), /已结束.*个人整轮.*缺少连续战斗样本.*结束原因：转去补给.*记录不完整/);
   page.members()[1].props.onClick();
+  page.click("个人整轮");
   await page.advance(past);
   assert.equal(nodes(page.render(), "select")[1].props.value, "b");
   assert.match(text(page.render()), /乙 · 个人整轮/);
@@ -234,7 +243,7 @@ test("锁定时段不随点人变化，过期不悄悄改成最新；换队清�
   assert.doesNotMatch(text(page.render()), /角色 #47/);
   await page.advance(past);
   await page.change(0, "solo", { ...data, team: "solo", round: null, rounds: [], summary: null, members: [] });
-  assert.equal(page.requests.at(-1).url, "/api/fleet/dev/hunts?team=solo");
+  assert.equal(page.requests.at(-1).url, "/api/fleet/dev/hunts?scope=session&team=solo&compare=previous");
   assert.match(text(page.render()), /暂无狩猎样本/);
 });
 
@@ -243,13 +252,89 @@ test("缺样不充当零输出，过期、未判定及无轨迹均可辨认", as
     combat: { ...run.combat, unknown: 1, attempts: 11, unknownSegments: 2 } };
   const page = await panel(t, { ...data, members: [{ role, name: "甲", full: stale }, { role: other, name: "乙", full: null, issue: "缺少本轮样本" }],
     summary: { ...data.summary, complete: false, observed: 1, damage: null, dps: null, members: [{ role, share: null, report: stale }] } });
-  assert.match(text(page.render()), /已观测显示伤害—.*样本已过期，结束状态未知.*有效 5 \/ 10 次.*未知 1 次 \/ 2 段.*经验样本不足.*暂无平台坐标和角色轨迹/);
-  assert.match(text(page.members()[1]), /缺样显示伤害—队内占比—DPS—/);
+  page.click("伤害");
+  assert.match(text(page.render()), /已观测 DPS.*—.*样本已过期，结束状态未知.*有效 5 \/ 10 次.*未知 1 次 \/ 2 段.*经验样本不足.*暂无平台坐标和角色轨迹/);
+  assert.match(text(page.members()[1]), /缺样显示伤害—伤害占比—DPS—/);
   page.members()[1].props.onClick();
   assert.match(text(page.render()), /缺少本轮样本/);
   const zero = { ...run, combat: { ...run.combat, damage: 0, dps: 0, dph: null, hits: 0, hitRate: 0, effectiveRate: 0 } };
   await page.advance({ ...data, summary: { ...data.summary, members: [{ role, share: null, report: zero }] } });
-  assert.match(text(page.members()[1]), /显示伤害0队内占比—DPS0DPH—有效攻击占比0%命中率0%/);
+  assert.match(text(page.members()[1]), /显示伤害0伤害占比—DPS0DPH—命中率0%/);
+  page.click("出手");
+  assert.match(text(page.members()[1]), /有效出手率0%/);
+});
+
+test("框选锁定锚点，固定参照不随轮询变化；等长、近五分钟、恢复整场分别传参", async t => {
+  const range = { startMs: 12000, lastMs: 712000 };
+  const timeline = { ...range, selection: range, segments: [range], overview: [], baseline: null };
+  const session = { ...data, timeline };
+  const page = await panel(t, session);
+  await page.change(2, "pin", session);
+  const cut = { startMs: 322050, lastMs: 412000 };
+  const clipped = { ...session, timeline: { ...timeline, selection: cut }, summary: { ...data.summary, dps: 300 } };
+  const brush = () => nodes(page.render(), "./hunts/timeline")[0].props;
+  brush().onRange(cut);
+  await page.update(clipped);
+  assert.equal(page.requests.at(-1).url, "/api/fleet/dev/hunts?scope=session&team=party&round=a&from=322050&to=412000");
+  assert.equal(brush().baseline.dps, 250);
+  assert.match(text(page.render()), /固定对照.*与选区重叠.*全队 DPS300\+20%/);
+  await page.advance(clipped);
+  assert.equal(brush().baseline.dps, 250);
+  await page.change(2, "before", clipped);
+  assert.match(page.requests.at(-1).url, /compare=before&from=322050&to=412000/);
+  assert.equal(brush().baseline, null);
+  page.click("近 5 分");
+  await page.update(session);
+  assert.match(page.requests.at(-1).url, /compare=before&minutes=5$/);
+  brush().onRange(null);
+  await page.update(session);
+  assert.equal(page.requests.at(-1).url, "/api/fleet/dev/hunts?scope=session&team=party&round=a&compare=before");
+});
+
+test("分项缺样不扩散；参与者不一致不对比合计，参考跟随角色身份而非工作台或行序", async t => {
+  const missing = { ...run, exp: metric(null), hp: metric(null), mp: metric(0, 60000, 0) };
+  const changed = { ...second, exp: metric(300, 90000, 200), hp: metric(30, 90000, 20) };
+  const summary = { ...data.summary, members: [{ role, report: missing }, { role: other, report: changed }],
+    aggregate: { ...aggregate, hp: changed.hp, exp: changed.exp }, expPerMinute: 200 };
+  const range = { startMs: 12000, lastMs: 112000 };
+  const baseline = { ...data.summary, startMs: 1, lastMs: 10000, expPerMinute: 500,
+    members: [{ role, report: second }, { role: other, report: run }] };
+  const page = await panel(t, { ...data, summary, timeline: { ...range, selection: range, segments: [], overview: [], baseline } });
+  assert.equal(nodes(page.render(), "./hunts/timeline")[0].props.baseline.expPerMinute, null);
+  assert.match(text(page.members()[0]), /实收经验 \/ 分200\+100/);
+  assert.match(text(page.render()), /实收经验 \/ 分1\/2 人200/);
+  page.click("消耗");
+  assert.match(text(page.members()[1]), /HP 下降 \/ 分—MP 下降 \/ 分0/);
+  page.aggregate().props.onClick();
+  assert.match(text(page.render()), /部分覆盖：.*HP 1\/2 人/);
+  assert.doesNotMatch(text(page.render()), /NaN|Infinity/);
+});
+
+test("成员只在部分段有战斗样本时隐藏合计 DPS 涨跌，个人可比值仍显示", async t => {
+  const range = { startMs: 12000, lastMs: 112000 };
+  const baseline = { ...data.summary, startMs: 1, lastMs: 10000, dps: 500 };
+  const page = await panel(t, { ...data, summary: { ...data.summary, complete: false },
+    timeline: { ...range, selection: range, segments: [range], overview: [], baseline } });
+  assert.equal(nodes(page.render(), "./hunts/timeline")[0].props.baseline.dps, null);
+  assert.doesNotMatch(text(page.render()), /250−50%/);
+  assert.match(text(page.members()[1]), /DPS100持平/);
+  nodes(page.render(), "select")[2].props.onChange({ target: { value: "before" } });
+  assert.equal(nodes(page.render(), "./hunts/timeline")[0].props.baseline, null);
+});
+
+test("点分段同步定位整轮，补给计划跨历史切换和暂时读取失败保留", async t => {
+  const range = { startMs: 12000, lastMs: 212000 }, first = { startMs: 12000, lastMs: 112000 };
+  const session = { ...data, timeline: { ...range, selection: range, segments: [{ ...first, id: "b" }], overview: [], baseline: null } };
+  const page = await panel(t, session);
+  const plan = () => nodes(page.render(), "./hunts/supplies")[0].props;
+  plan().setPlan({ ...plan().plan, hp: "1234" });
+  nodes(page.render(), "./hunts/timeline")[0].props.onRange(first);
+  await page.update(session);
+  assert.match(page.requests.at(-1).url, /round=b&compare=previous&from=12000&to=112000/);
+  await page.change(1, "a", session);
+  await page.advance(null);
+  await page.advance(session);
+  assert.equal(plan().plan.hp, "1234");
 });
 
 test("隐藏时暂停，重新可见即刷新；超时重试，离开页面中止请求", async t => {
