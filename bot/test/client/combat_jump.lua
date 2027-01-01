@@ -126,6 +126,101 @@ do
     assert(c:count("jump") == 0 and c:count("attack") == 0)
 end
 
+-- 目标一击消失，本地出手环稍后才更新。只认紧跟受理的第一条记录，不补猜缺失脚点。
+local function proof(tower, mode)
+    local c = start(false, tower)
+    c:dispatch(c:expect("jump"))
+    local feed = {
+        status = "ok",
+        character_id = c.character.id,
+        map_id = c.world.map_id,
+        scene_generation = c.world.scene_generation,
+        first_seq = 8,
+        last_seq = 7,
+        events = {},
+        observed_at_ms = 1700000000000 + c.now,
+    }
+    c.local_attacks = feed
+    rise(c, 100, 20, -400)
+    c:advance(60)
+    rise(c, 100, 73, -80)
+    c:dispatch(c:expect("attack", 1, 140))
+    c.scene.monsters = {}
+    c:advance(60)
+    local function land()
+        c.character.physics.velocity.y = 0
+        f.pose(c, 100, floor)
+    end
+    local function record(seq)
+        return {
+            seq = seq,
+            at_ms = 1700000000000 + c.now,
+            skill_id = 0,
+            parsed = true,
+            x = 100,
+            y = floor - 75,
+            targets = { { object_id = 7, hits = { 81, 19 } } },
+        }
+    end
+    local first = record(8)
+    if mode == "ground" then
+        land()
+    elseif mode == "stale" then
+        first.at_ms = feed.observed_at_ms - 1
+    elseif mode == "missing_y" then
+        first.y = nil
+    elseif mode == "floor_y" then
+        first.y = floor
+    elseif mode == "actor" then
+        feed.character_id = 77
+    elseif mode == "scene" then
+        feed.scene_generation = 43
+    elseif mode == "other" then
+        first.targets[1].object_id = 8
+    elseif mode == "miss" then
+        first.targets[1].hits = { 0, -1 }
+    elseif mode == "unparsed" then
+        first.parsed, first.targets = false, nil
+    elseif mode == "skill" then
+        first.skill_id = 1001004
+    end
+    feed.observed_at_ms, feed.last_seq, feed.events = 1700000000000 + c.now, 9, { first, record(9) }
+    if mode == "gap" then
+        feed.first_seq, feed.events = 9, { record(9) }
+    end
+    c:advance(80)
+    land()
+    c:advance(100)
+    local events = c:read("events.jsonl")
+    local hit = events:match('[^\n]*"type":"agent/combat/air_sample"[^\n]*')
+    local landing = events:match('[^\n]*"type":"agent/combat/air_landing"[^\n]*')
+    assert(landing and landing:find('"y":%-2916'), mode)
+    assert(select(2, events:gsub('"type":"agent/combat/air_landing"', "")) == 1, mode)
+    if mode == "valid" then
+        assert(select(2, events:gsub('"type":"agent/combat/air_sample"', "")) == 1 and landing:find('"seq":8'))
+        assert(hit and hit:find('"seq":8') and hit:find('"damage":100') and hit:find('"attack_y":%-2991'), events)
+    else
+        assert(not hit, mode)
+    end
+end
+proof(true, "valid")
+for _, mode in ipairs({
+    "valid",
+    "ground",
+    "stale",
+    "missing_y",
+    "floor_y",
+    "actor",
+    "scene",
+    "other",
+    "miss",
+    "unparsed",
+    "skill",
+    "gap",
+}) do
+    proof(false, mode)
+end
+
 -- 两个入口共享一套外部观察。初升时部分挥击框仍不够高，必须等实际脚点进入窗口。
 for _, tower in ipairs({ true, false }) do
     for _, run in ipairs({ false, true }) do
