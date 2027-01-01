@@ -159,16 +159,17 @@ nodes:
     kind: scenario
     name: 查看队伍狩猎和成员表现
     summary: 在同图时间轴框选时段，对照队伍收益、成员表现和补给需求。可查单人、历史和成员叠加。
-    aliases: [狩猎分析, 历史狩猎, 经验趋势, 平台热点, 成员叠加, 补给估算, 同图整场]
+    aliases: [狩猎分析, 历史狩猎, 经验趋势, 弹药消耗, 平台热点, 成员叠加, 补给估算, 同图整场]
     anchors:
       - {kind: file, value: 'web/app/hunts/[environment]/page.tsx', description: 按工作台分区进入队伍狩猎分析。}
       - {kind: file, value: 'web/app/api/fleet/[environment]/hunts/route.ts', description: 只读授权分区的队伍、时段与成员详情。}
       - {kind: file, value: web/lib/hunt-party-statistics.ts, description: 按共同有效区间核算成员显示伤害、占比、队伍输出与成员叠加。}
       - {kind: file, value: web/lib/hunt-team-view.ts, description: 按队伍时段归集成员，区分机器人成员与非机器人名册成员。}
       - {kind: file, value: web/lib/hunt-session.ts, description: 按同图连续时段去重、裁剪选区，重算个人与合计并定位参照时段。}
+      - {kind: file, value: web/lib/hunt-bins.ts, description: 按时间格计算个人和队伍的经验、伤害、药食与弹药趋势。}
       - {kind: file, value: web/app/hunts/timeline.tsx, description: 框选时间、平移选区和叠加成员曲线。}
       - {kind: file, value: web/app/hunts/comparison.tsx, description: 分项核对成员差异、覆盖与时间分配。}
-      - {kind: file, value: web/lib/hunt-supplies.ts, description: 根据有效下降速度和用户的补给计划按人折算瓶数。}
+      - {kind: file, value: web/lib/hunt-supplies.ts, description: 按人估算药品瓶数、药食份数和弹药发数。}
       - {kind: file, value: web/lib/hunt-log.ts, description: 只读所选工作台的轮转记录，跳过损坏行并标出可用范围。}
       - {kind: file, value: tools/hunt-stats, description: 在宿主离线查看同口径的报告。}
   - id: web-console.coordinator
@@ -348,8 +349,8 @@ flows:
       - {id: missing, kind: outcome, name: 区分没有样本与读取失败, summary: 不把无数据判为零收益或仍在运行。}
       - {id: range, kind: action, name: 在同图整场内选择范围, summary: 框选、平移或输入时间，跨段只累计共同有效区间，不跨空档补算。}
       - {id: compare, kind: decision, name: 对照后要核对什么？, summary: 可选上一场、前一等长时段或固定选区。各指标排除缺样并标明覆盖，非机器人不参与统计。}
-      - {id: detail, kind: outcome, name: 查看差异和原始分项, summary: 按选区核对出手、收益、移动和消耗，保留成员叠加与个人整轮入口。}
-      - {id: supply, kind: outcome, name: 估算各人需要携带的补给, summary: 按有效观察、目标时长和药品恢复量折算，标明恢复抵消影响，不当作实际用药记录。}
+      - {id: detail, kind: outcome, name: 查看差异和原始分项, summary: 按选区核对出手、收益、移动和消耗，可叠加成员或查看个人整轮。, notes: 药食和弹药分开累计相邻有效样本中的库存下降，可查看总量和每分钟趋势。补入可能抵消下降，丢弃也会减少库存，不能当作实际用量。}
+      - {id: supply, kind: outcome, name: 估算各人需要携带的补给, summary: 按计划时长和预留量估算药品、药食与弹药。, notes: 各项独立观察满一分钟才估算。HP、MP 按每瓶实回量换算，药食和弹药按各自库存下降速度折算，按人向上取整再合计。}
     transitions:
       - {from: select, to: sync}
       - {from: sync, to: available}

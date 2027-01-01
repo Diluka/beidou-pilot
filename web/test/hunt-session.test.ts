@@ -45,11 +45,27 @@ test("任意毫秒选区：出手按事件时刻，收益、消耗、转移仅�
   assert.equal(timeline.baseline?.damage, 100);
   assert.equal(timeline.baseline?.aggregate?.transfers[0].count, 1);
   assert.equal(timeline.bins?.[0].potionsPerMinute, 60);
+  assert.equal(timeline.bins?.[0].ammoPerMinute, 60);
   assert.equal(timeline.bins?.[0].dps, summary.dps);
   const short = inspect([round(samples("one", 3))], { from: base + 1749, to: base + 1750 });
   assert.equal(short.summary.damage, 20);
   assert.equal(short.summary.aggregate?.exp.value, null);
   assert.equal(short.summary.aggregate?.samples, 0);
+});
+
+test("弹药趋势独立累计库存下降，补入不冲减，缺样不补差，成员按各自覆盖折算后合计", () => {
+  const a = samples("a", 15), b = samples("b", 15);
+  const inventory = [100, 96, 120, 118, undefined, 50, 50, 50, 50, 50, 50];
+  a.forEach((point, i) => { point.ammo = inventory[i]; });
+  b.forEach((point, i) => { point.ammo = i <= 5 ? 100 - i : undefined; });
+  const team = round(a);
+  team.members.push(sessionMember("dev/B", "b", b));
+  const { summary, timeline } = summarizeSession([team], undefined, ["dev/A", "dev/B"], 2, base, {})!;
+  assert.deepEqual(summary.members[0].report?.ammo, { value: 6, coveredMs: 8000, perMinute: null });
+  assert.deepEqual(timeline.overview[0].members.map(m => m.ammoPerMinute), [120, 60]);
+  assert.deepEqual(timeline.overview.map(bin => bin.ammoPerMinute), [180, 0, null]);
+  assert.equal(timeline.segments[0].ammoPerMinute, 105);
+  assert.equal(timeline.overview[2].potionsPerMinute, 120);
 });
 
 test("重叠时间不重复，跨任务不补差，暂停导致的短缺口在趋势中留白", () => {
@@ -66,6 +82,7 @@ test("重叠时间不重复，跨任务不补差，暂停导致的短缺口在�
   assert.deepEqual(timeline.overview.map(b => [b.startMs - base, b.lastMs - base, b.expPerMinute]),
     [[0, 1000, 600], [1000, 3000, null], [3000, 8000, 600], [8000, 9000, 600]]);
   assert.equal(timeline.overview[1].members[0].dps, null);
+  assert.equal(timeline.overview[1].ammoPerMinute, null);
 });
 
 test("跨桶差分按结束点只计一次；极长或碎片化记录限制桶数", () => {

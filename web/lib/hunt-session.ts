@@ -108,7 +108,7 @@ export function summarizeSession(current: SessionRound[], previous: SessionRound
     segments: current.map(({ option: { id, startMs, lastMs } }) => {
       const [bin] = huntBins(tracks, windows, { startMs, lastMs }, true);
       return { id, startMs, lastMs, expPerMinute: bin?.expPerMinute ?? null,
-        potionsPerMinute: bin?.potionsPerMinute ?? null, dps: bin?.dps ?? null };
+        potionsPerMinute: bin?.potionsPerMinute ?? null, ammoPerMinute: bin?.ammoPerMinute ?? null, dps: bin?.dps ?? null };
     }),
   };
   if (selection.startMs !== startMs || selection.lastMs !== lastMs) timeline.bins = huntBins(tracks, windows, selection);

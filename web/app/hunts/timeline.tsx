@@ -6,6 +6,7 @@ const metrics = {
   expPerMinute: { tab: "经验", title: "实收经验 / 分", unit: "经验/分", color: "var(--lime)" },
   dps: { tab: "DPS", title: "DPS", unit: "DPS", color: "var(--blue)" },
   potionsPerMinute: { tab: "药食", title: "药食下降 / 分", unit: "份/分", color: "var(--orange)" },
+  ammoPerMinute: { tab: "弹药", title: "弹药下降 / 分", unit: "发/分", color: "var(--cyan)" },
 };
 type Metric = keyof HuntRates;
 type Props = {

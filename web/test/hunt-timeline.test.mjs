@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { formFixture, nodes } from "./form-fixture.mjs";
 
-const rates = { expPerMinute: 25, dps: 0, potionsPerMinute: NaN };
+const rates = { expPerMinute: 25, dps: 0, potionsPerMinute: NaN, ammoPerMinute: 90 };
 const all = { startMs: 10000, lastMs: 20000 };
 const selection = { startMs: 12000, lastMs: 18000 };
 const members = [{ role: "a", name: "青禾" }, { role: "b", name: "朔风" }];
-const bin = { ...all, ...rates, members: [{ ...rates, role: "b" }, { ...rates, role: "a", dps: null }] };
+const bin = { ...all, ...rates, members: [{ ...rates, role: "b" }, { ...rates, role: "a", dps: null, ammoPerMinute: 0 }] };
 
 function chart() {
   const fixture = formFixture("hunts/timeline");
@@ -79,6 +79,9 @@ test("悬停能区分真实零和未知值，成员叠图不显示队伍对照�
   assert.deepEqual(nodes(render(), "g").map(n => n.props["data-member"]), [0, 1, undefined]);
   assert.ok(!region("plot").children.some(n => n?.props?.className === "hunt-axis-reference"));
   button("合计").onClick();
+  button("弹药").onClick();
+  assert.deepEqual(nodes(region("tip").children, "b").map(n => n.props.children), ["90", "0", "90"]);
+  assert.equal(nodes(region("segments").children[0], "b")[0].props.children, "90 发/分");
   button("药食").onClick();
   assert.doesNotMatch(JSON.stringify(render()), /NaN|Infinity/);
   assert.equal(nodes(render(), "path").length, 0);

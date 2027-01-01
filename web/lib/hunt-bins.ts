@@ -78,7 +78,7 @@ export function huntBins(tracks: PartyTrack[], windows: HuntWindow[], range: Hun
   });
   const rows = tracks.map(track => {
     const slice = clipTrack(track, range);
-    const counters = bins.map(() => ({ exp: metric(), potions: metric() }));
+    const counters = bins.map(() => ({ exp: metric(), potions: metric(), ammo: metric() }));
     // A counter pair crossing an internal bin edge belongs wholly to its end
     // observation. Only the outer selection and real coverage gaps discard pairs.
     const { points } = huntPoints(slice.samples, slice);
@@ -88,11 +88,14 @@ export function huntBins(tracks: PartyTrack[], windows: HuntWindow[], range: Hun
       const bucket = counters[lowerBound(bins, bin => bin.lastMs >= b.combat!.at_ms)];
       observe(bucket.exp, dt, experience(a, b));
       observe(bucket.potions, dt, consumption(a.potions, b.potions));
+      observe(bucket.ammo, dt, consumption(a.ammo, b.ammo));
     }
     return bins.map((bin, i) => {
       const combat = summarizeCombat(bin.hidden ? { windows: [], events: [] } : clipTrack(slice, bin));
       return { combat, member: { role: track.role, dps: combat.dps,
-        expPerMinute: bin.hidden ? null : rate(counters[i].exp), potionsPerMinute: bin.hidden ? null : rate(counters[i].potions) } };
+        expPerMinute: bin.hidden ? null : rate(counters[i].exp),
+        potionsPerMinute: bin.hidden ? null : rate(counters[i].potions),
+        ammoPerMinute: bin.hidden ? null : rate(counters[i].ammo) } };
     });
   });
   return bins.map((bin, i) => {
@@ -102,6 +105,7 @@ export function huntBins(tracks: PartyTrack[], windows: HuntWindow[], range: Hun
     const dps = covered && members.some(member => member.dps !== null) ? damage * 1000 / covered : null;
     return { startMs: bin.startMs, lastMs: bin.lastMs, members, dps,
       expPerMinute: sumKnown(members.map(m => m.expPerMinute)),
-      potionsPerMinute: sumKnown(members.map(m => m.potionsPerMinute)) };
+      potionsPerMinute: sumKnown(members.map(m => m.potionsPerMinute)),
+      ammoPerMinute: sumKnown(members.map(m => m.ammoPerMinute)) };
   });
 }

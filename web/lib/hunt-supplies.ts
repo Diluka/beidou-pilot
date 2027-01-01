@@ -1,6 +1,7 @@
 import type { HuntReport, ObservedMetric } from "./hunt-analysis.ts";
 
-type Member = { role: string; report: Pick<HuntReport, "hp" | "mp" | "potions"> | null };
+type Supply = "hp" | "mp" | "potions" | "ammo";
+type Member = { role: string; report: Pick<HuntReport, Supply> | null };
 export type SupplyPlan = { minutes: string; hp: string; mp: string; reserve: string };
 
 function readInteger(text: string, min: number) {
@@ -30,12 +31,12 @@ export function estimateSupplies(members: Member[], plan: SupplyPlan) {
 
   const rows = members.map(({ role, report }) => ({
     role, hp: estimate(report?.hp, inputs.hp), mp: estimate(report?.mp, inputs.mp),
-    potions: estimate(report?.potions, 1),
+    potions: estimate(report?.potions, 1), ammo: estimate(report?.ammo, 1),
   }));
-  function total(key: "hp" | "mp" | "potions") {
+  function total(key: Supply) {
     const counts = rows.map(row => row[key]?.count).filter(count => count != null);
     const sum = counts.reduce((a, b) => a + b, 0);
     return { covered: counts.length, count: counts.length && Number.isSafeInteger(sum) ? sum : null };
   }
-  return { inputs, rows, totals: { hp: total("hp"), mp: total("mp"), potions: total("potions") } };
+  return { inputs, rows, totals: { hp: total("hp"), mp: total("mp"), potions: total("potions"), ammo: total("ammo") } };
 }

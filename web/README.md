@@ -98,7 +98,7 @@ Web 容器启动后，协调器自动在常驻服和开发服分别运行，无�
 
 ## 狩猎分析
 
-选中工作台，点击顶栏「狩猎分析 ↗」。在同图整场内拖选时间，或用缩略轴平移、调整两端、点选分段。可看多个成员的曲线，对照上一场、前一等长时段或固定选区。点成员核对技能、收益、时间和轨迹；「成员叠加」合计可加数据。补给估算按计划时长、每瓶恢复量和预留比例逐人折算。每项独立排除缺样，不把非机器人玩家计入覆盖或占比。见[时段、指标与补给估算](../docs/HUNT_ANALYSIS.md)。
+选中工作台，点击顶栏「狩猎分析 ↗」。在同图整场内拖选时间，或用缩略轴平移、调整两端、点选分段。可看多个成员的经验、DPS、药食和弹药曲线，对照上一场、前一等长时段或固定选区。点成员核对技能、收益、时间和轨迹；「成员叠加」合计可加数据。补给估算按计划时长和预留比例逐人折算药食、弹药，HP 和 MP 另按每瓶恢复量换算。每项独立排除缺样，不把非机器人玩家计入覆盖或占比。见[时段、指标与补给估算](../docs/HUNT_ANALYSIS.md)。
 
 登录后访问 `/hunts/dev?role=dev/NAME`（常驻服换成 `live`）。页面可见时每 5 秒刷新。示例：`GET /api/fleet/dev/hunts?role=dev/A&scope=session`；用返回的 `team`、`round` 锁定队伍和定位记录。可选 `from` 与 `to`（整场内 Unix 毫秒，起点早于终点），或 `minutes=5`、`minutes=15`，两种选法互斥。`compare=previous` 取上一场，`compare=before` 取本场内前一等长时段。`timeline` 含整场范围、`selection` 选区、`segments` 分段、`overview` 全场趋势、可选的 `bins` 选区趋势和 `baseline` 对照；`summary.members` 与 `summary.aggregate` 对应选区，`members[].full` 为定位记录的个人整轮，`nonBots` 为未纳入统计的名册成员。比例为 0～1。未指定 `scope` 的原单时段接口和 `GET /api/workbenches/dev/NAME/hunt-analysis` 仍可用。
 
