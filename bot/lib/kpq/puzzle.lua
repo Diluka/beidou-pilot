@@ -46,18 +46,30 @@ local function occupied_group(q, map)
     end
 end
 
-local function result(s, q, map)
+local function result(s, q, map, speaker)
     if q.clear then return end
     for _, msg in ipairs(q.messages) do
         local signal = msg.signal
-        if signal.kind == "wrong" and signal.map == map then s.tried[signal.group] = true end
+        if signal.kind == "wrong" and signal.map == map then
+            s.tried[signal.group] = true
+            if s.unreported == signal.group then s.unreported = nil end
+        end
     end
     if q.wrong > s.wrong then
+        -- 每端当场记账并换位。正常只由一人报错，其余人到下次检查才补充没人报过的组合。
+        if s.unreported then
+            q.say(protocol.wrong:format(s.wrong, combinations.describe(map, s.unreported)))
+            s.unreported = nil
+        end
         s.wrong, s.wait, s.ready, s.prompt = q.wrong, nil, nil, nil
         local group = occupied_group(q, map)
         if group and not s.tried[group] then
             s.tried[group] = true
-            q.say(protocol.wrong:format(q.wrong, combinations.describe(map, group)))
+            if speaker then
+                q.say(protocol.wrong:format(q.wrong, combinations.describe(map, group)))
+            else
+                s.unreported = group
+            end
         end
     end
     if s.tried[s.group] then s.group, s.hint, s.changed = nil, nil, true end
@@ -125,7 +137,7 @@ function M.step(ctx, s, q)
     local leader = q.players[q.leader]
     local spot = leader and positions.at(map, leader) or 0
     local anchor = manual and #q.crew == 2 and spot or 0
-    result(s, q, map)
+    result(s, q, map, speaker or q.is_leader)
     if s.dialog then
         q.phase = s.dialog
         return dialog(s, q, t)

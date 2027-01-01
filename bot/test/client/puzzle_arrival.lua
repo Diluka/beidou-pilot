@@ -99,6 +99,42 @@ do
     assert(c:session("lib.kpq.run").return_reason.phase == "gate")
 end
 
+-- 普通队员自己先换位，已有人报错就不复述；漏报只在下一次判错时补充一次。
+do
+    local c = arrive(103000802, 42, 1028, -135)
+    local peer = { character_id = 33, name = "乙", x = 861, y = -75 }
+    c.scene.players_complete = true
+    c.scene.players = {
+        { character_id = 21, name = "甲", x = 678, y = -135 },
+        peer,
+        { character_id = 71, name = "队长", x = 1186, y = -75 },
+    }
+    local chats = c:count("party")
+    c.scene.party_events.wrong = 1
+    c:advance(300)
+    assert(c:session("lib.kpq.run").return_reason.checkpoint.group == 143 and c:count("party") == chats)
+    c.inbox = {
+        {
+            channel = "party",
+            sender = "甲",
+            text = "废都第1次检查，左侧平台、中下平台、右侧平台不对，换一组。",
+        },
+    }
+    c:advance(300)
+    peer.x, peer.y = 950, -195
+    c.scene.party_events.wrong = 2
+    c:advance(1000)
+    assert(c:session("lib.kpq.run").return_reason.checkpoint.group == 243 and c:count("party") == chats)
+    c.scene.party_events.wrong = 3
+    assert(
+        c:expect("party", chats + 1).text
+            == "废都第2次检查，左侧平台、右上平台、右侧平台不对，换一组。"
+    )
+    c.scene.party_events.wrong = 4
+    c:advance(1200)
+    assert(c:count("party") == chats + 1)
+end
+
 -- 三人局玩家队长占左台；判错后沿用其位置，未满十秒不再多说检查提示。
 do
     local c = arrive(103000802, 21, 1028, -135, true)
