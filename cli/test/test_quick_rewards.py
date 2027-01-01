@@ -99,6 +99,15 @@ class TestQuickRewards(QuickServiceCase):
                 self.assertEqual((result["status"], result["reason"]), ("rejected", reason))
         self.assertFalse(self.commands)
 
+    def test_daily_interrupted_by_other_dialog_does_not_replay_or_answer_it(self):
+        guide = {**page(0, ["教程"], buttons=(2, 8193)), "npc_id": 9010000}
+        self.pages = [home(1200, 300), guide]
+        result = claim_daily(self.backend, request_id=REQUEST)
+        self.assertEqual((result["status"], result["reason"]), ("unknown", "dialog_changed"))
+        self.assertNotIn("reward_submitted", result)
+        self.assertEqual(claim_daily(self.backend, request_id=REQUEST)["status"], "duplicate")
+        self.assertEqual(self.commands, [("open", None, None), ("click", 35, 60)])
+
     def test_signing_text_alone_is_unknown_and_never_repeated(self):
         self.pages = [home(1200, 300), SIGN, CLOSED]
         result = claim_daily(self.backend, request_id=REQUEST)
@@ -336,13 +345,13 @@ class TestQuickRewards(QuickServiceCase):
         self.assertEqual(result["close_error"], "page_not_confirmed")
         self.assertEqual(self.commands[1:], [("click", 40, 60), ("close", 48, None)])
 
-    def test_rejected_online_link_reports_active_operator_separately(self):
-        def remote():
-            raise ClientError("script_center_rejected", "远控中。", {"reason": "remote_input"})
+    def test_rejected_online_link_reports_changed_target_separately(self):
+        def changed():
+            raise ClientError("script_center_rejected", "关窗目标已变化。", {"reason": "npc_page_mismatch"})
 
-        self.pages = [{**home(1200, 300), "seq": 49}, self.reject_selection, remote]
+        self.pages = [{**home(1200, 300), "seq": 49}, self.reject_selection, changed]
         result = claim_online(self.backend, tier=30)
-        self.assertEqual((result["reason"], result["close_error"]), ("script_center_rejected", "remote_input"))
+        self.assertEqual((result["reason"], result["close_error"]), ("script_center_rejected", "npc_page_mismatch"))
         self.assertFalse(result["reward_submitted"])
         self.assertEqual(self.commands[1:], [("click", 40, 60), ("close", 49, None)])
 
@@ -475,10 +484,7 @@ class TestQuickRewards(QuickServiceCase):
         self.assertNotIn("close_error", result)
         self.assertEqual(self.commands[7:], [("close", 71, None)])
 
-    def test_online_recheck_never_rebinds_or_overrides_remote_input(self):
-        def remote():
-            raise ClientError("script_center_rejected", "远控中。", {"reason": "remote_input"})
-
+    def test_online_recheck_never_rebinds_to_changed_page(self):
         original = menu(30, "30分钟", (10, 30))
         other = {**original, "dialog_address": "0x11", "focused_window": {"address": "0x11", "type_name": "CUITalk"}}
         for changed, reason in (
@@ -488,7 +494,6 @@ class TestQuickRewards(QuickServiceCase):
             ({**original, "choices": original["choices"][1:]}, "dialog_changed"),
             ({**original, "buttons": [{"control_id": 8193}]}, "dialog_changed"),
             ({"dialog_open": None, "dialog_address": None}, "page_not_confirmed"),
-            (remote, "remote_input"),
         ):
             with self.subTest(reason=reason, changed=changed):
                 result = self.half_hour_claim(changed)

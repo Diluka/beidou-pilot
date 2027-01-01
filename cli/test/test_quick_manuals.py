@@ -279,24 +279,27 @@ class TestManuals(QuickServiceCase):
             self.assertEqual((result["status"], result["reason"]), ("rejected", "management_disabled"))
             close.assert_called_once()
 
-    def test_remote_input_during_checkout_yields_both_payment_and_exit(self):
+    def test_remote_input_during_checkout_does_not_block_payment_or_exit(self):
         self.options.write_text("manage_expand=1\nmanage_cash=1\n")
+        page = {"locker": {"character_id": 42}}
 
         def buy(backend, kind, *, guard, **kwargs):
-            page = {"locker": {"character_id": 42}}
             guard(page, "buy")
             (self.options.parent / "remote-input").write_text("1000\n")
             guard(page, "confirm")
-            self.fail("远控接管后不得授权付款")
+            self.inv["capacities"]["2"] += 8
+            return {"price": 4000}
 
         with (
             patch.object(manuals.cashshop, "expand", side_effect=buy),
-            patch.object(manuals.cashshop, "close_shop") as close,
+            patch.object(
+                manuals.cashshop, "close_shop", side_effect=lambda backend, before_exit: before_exit(page)
+            ) as close,
             patch.object(manuals.time, "time", return_value=1001),
         ):
             result = manuals.expand(self.backend, 8, REQUEST)
-            self.assertEqual((result["status"], result["reason"]), ("rejected", "remote_input_active"))
-            close.assert_not_called()
+            self.assertEqual((result["status"], result["capacity_after"]), ("claimed", 16))
+            close.assert_called_once()
 
     def test_missing_cash_ticket_is_unknown_even_with_success_text(self):
         def partial():

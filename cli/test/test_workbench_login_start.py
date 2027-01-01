@@ -195,9 +195,9 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         state.update(stall=count, **overrides)
         self.state_path.write_text(json.dumps(state))
 
-    def test_fresh_open_replaces_one_confirmed_stalled_client(self):
+    def test_fresh_open_replaces_one_confirmed_stalled_client_despite_remote_input(self):
         self.prepare(cid=True)
-        self.stall(1)
+        self.stall(1, remote=True)
         result = self.invoke('open')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn('character_login_recovery', result.stderr)
@@ -234,14 +234,14 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         calls = json.loads(self.state_path.read_text())['calls']
         self.assertEqual([c[0] for c in calls if c[0] in ('compose','stop','rm')], ['compose','stop','rm','compose'])
 
-    def test_recovery_never_closes_changed_unconfirmed_or_controlled_client(self):
+    def test_recovery_never_closes_changed_or_unconfirmed_client(self):
         self.prepare(cid=True)
         for case in ({'idle':False}, {'status':'unknown'}, {'changed':{'stage':'IN_GAME'}},
                      {'changed':{'login':{'request_pending':True}}}, {'changed':{'instance_id':'other'}},
-                     {'changed':{'windows':[]}}, {'remote':True}):
+                     {'changed':{'windows':[]}}):
             with self.subTest(case=case):
                 self.stall(1, idle=case.get('idle',True), status=case.get('status','dispatched'),
-                           changed=case.get('changed',{}), remote=case.get('remote',False))
+                           changed=case.get('changed',{}))
                 result = self.invoke('open')
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertNotIn('character_login_recovery', result.stderr)

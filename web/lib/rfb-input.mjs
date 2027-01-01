@@ -36,12 +36,11 @@ function messageLength(buffer) {
   }
 }
 
-export function createInputReleaseTracker(onInput = () => {}) {
+export function createInputReleaseTracker() {
   const heldKeys = new Map();
   let pending = Buffer.alloc(0);
   let stage = "version";
   let invalid = false;
-  let pointerHeld = false;
   let pointerRelease = Buffer.from([5, 0, 0, 0, 0, 0]);
 
   function track(message) {
@@ -64,13 +63,8 @@ export function createInputReleaseTracker(onInput = () => {}) {
         heldKeys.delete(identity);
       }
     } else if (message[0] === 5) {
-      // Bit 7 only announces the extended button mask.
-      pointerHeld = Boolean((message[1] & 0x7f) || message[6]);
       pointerRelease = Buffer.from([5, 0, message[2], message[3], message[4], message[5]]);
-    } else {
-      return;
     }
-    onInput();
   }
 
   function parse() {
@@ -130,10 +124,6 @@ export function createInputReleaseTracker(onInput = () => {}) {
       }
       pending = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk);
       parse();
-    },
-
-    renewHeld() {
-      if (!invalid && (heldKeys.size || pointerHeld)) onInput();
     },
 
     releaseFrames() {

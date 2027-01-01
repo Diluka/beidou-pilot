@@ -180,7 +180,7 @@ flows:
       - {id: permitted, kind: decision, name: 是否允许建立会话, summary: 目标与配置有效且没有重复角色接管才允许启动。}
       - {id: launch, kind: action, name: 启动容器并登录, summary: 登记新运行身份，使用绑定角色的账号登录。, concept: client-session.open}
       - {id: character, kind: decision, name: 能否选中绑定角色并开始游戏？, summary: 按 CID 唯一匹配，未选中或选错时由原版界面自动选中目标。, notes: 建角绑定后首次打开也适用。重新确认选中索引、角色详情和开始按钮后才记录开始游戏意图。调用前核验期限、运行、进程、窗口、索引与角色。频道或开始游戏明确过期未调用才重读；已派发或结果不明确不重发。, concept: client-session.open}
-      - {id: stalled, kind: decision, name: 新建实例一直停在空闲选角页吗？, summary: 已调用开始游戏且持续没有请求、切场或角色变化。, notes: 仅限本次新建的已有角色实例。最后一次采样超时不能代替真实阶段。重新取得生命周期锁，复核原运行、原角色、窗口与可用按钮；已有人操作、已有进展或无法核实都保留现场。}
+      - {id: stalled, kind: decision, name: 新建实例一直停在空闲选角页吗？, summary: 已调用开始游戏且持续没有请求、切场或角色变化。, notes: 仅限本次新建的已有角色实例。最后一次采样超时不能代替真实阶段。重新取得生命周期锁，复核原运行、原角色、窗口与可用按钮；已有进展或无法核实都保留现场。}
       - {id: replace, kind: decision, name: 已确认旧客户端退出吗？, summary: 沿用本次版本和角色，保留首次诊断。第二次失败不再重启。, concept: client-session.close}
       - {id: ready, kind: decision, name: 是否确认所选角色入图, summary: 暂态观察失败只在期限内继续观察，不重发输入；确认目标角色后才启动 Bot。}
       - {id: bot-start, kind: decision, name: 常驻主控是否已受理, summary: 入图即启动主控，未授权任何模块也保持待命。, notes: 自动准备邮箱。异常退出后核对角色、旧会话放键和交接状态，安全时恢复主控，不重复提交结果未知的动作。, concept: companion-bot.permissions}

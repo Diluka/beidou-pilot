@@ -136,3 +136,49 @@ assert(c:read("queue/rejected/" .. stale):find("session_changed") and #c.held ==
 local next_move = c:count("move") + 1
 c:command("move", { move_kind = "npc", target = "拉克里斯" })
 assert(c:expect("move", next_move).keys[1] == "right")
+
+-- 提交签到后另一扇 NPC 对话抢焦。先结束当前层，再结束露出的脚本结果页，不能再次签到。
+c = Client.new()
+c:manage("rewards", "travel")
+c.shop = { open = false }
+c:start(true)
+take()
+local closed = c.dialog
+c.dialog = {
+    dialog_open = true,
+    script_dialog_open = true,
+    focused_talk_dialog_open = true,
+    focused_window = { address = "0xAB", type_name = "CUITalk" },
+    dialog_address = "0xAB",
+    registered_talk_count = 2,
+    npc_id = 9010000,
+    dialog_type = 0,
+    lines = { "教程" },
+    choices = {},
+    buttons = { { control_id = 2, game_x = 386, game_y = 437, click_validation = "verified-observed-case" } },
+}
+c:write("remote-input", tostring(os.time()))
+c:allow("npc_reply")
+c:start({ agent_maintenance = true, reward_resume = { session = c.id, status = "unknown", reason = "dialog_changed" } })
+local guide = c:expect("npc_reply")
+assert(guide.action == "close" and guide.npc_id == 9010000)
+c:dispatch(guide)
+c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "拉克里斯", x = 95, y = 100 } }
+local waiting = c:command("move", { move_kind = "npc", target = "拉克里斯" })
+local d = c.dialog
+d.npc_id, d.registered_talk_count, d.lines = 9900001, 1, { "签到成功" }
+d.dialog_address, d.focused_window.address = "0xCD", "0xCD"
+d.buttons = {
+    { control_id = 1, game_x = 851, game_y = 437, click_validation = "not-covered" },
+    { control_id = 2, game_x = 385, game_y = 437, click_validation = "not-covered" },
+}
+local receipt = c:expect("npc_reply", 2)
+assert(receipt.action == "close" and receipt.npc_id == 9900001 and receipt.close_page:find("0xCD", 1, true))
+c:dispatch(receipt)
+d.lines = { "签到成功！" }
+c:advance(500)
+assert(c:count("npc_reply") == 2 and not c:read("queue/done/" .. waiting))
+c.dialog = closed
+c:allow("move")
+assert(c:expect("move").keys[1] == "right")
+assert(record("reward-state.lua").daily == "unknown" and c:read("queue/done/" .. waiting) == "ok\n")

@@ -241,13 +241,18 @@ struct ShopTradeRequest {
 
 enum class NpcReply { Next, Yes, Close };
 
-// Bind cancellation to the native sample exposed to Lua, not a later page in the same CUITalk.
+// Bind End to the focused window and its actual controls. Text, calibration labels and
+// the number of other dialogs say nothing about where a cancellation will land.
 inline std::string NpcClosePage(Value& dialog) {
+    auto choices = Value::Array(), buttons = Value::Array();
+    for (auto choice : dialog["choices"].Elements())
+        choices.Add(Value::Array({choice["link_id"], choice["game_rect"]}));
+    for (auto button : dialog["buttons"].Elements())
+        buttons.Add(Value::Array(
+            {button["control_id"], button["game_x"], button["game_y"], button["width"], button["height"]}));
     return Value::Array({dialog["dialog_open"], dialog["dialog_address"], dialog["npc_id"], dialog["dialog_type"],
                          dialog["focused_talk_dialog_open"], dialog["focused_window"]["address"],
-                         dialog["focused_window"]["type_name"], dialog["registered_talk_count"],
-                         dialog["script_dialog_open"], dialog["lines"], dialog["choices"], dialog["game_rect"],
-                         dialog["button_layout_validation"], dialog["buttons"]})
+                         dialog["focused_window"]["type_name"], dialog["game_rect"], choices, buttons})
         .Dump();
 }
 
