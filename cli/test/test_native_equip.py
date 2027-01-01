@@ -9,6 +9,36 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class NativeEquipTests(unittest.TestCase):
+    def test_inventory_only_publishes_capacity_for_complete_stable_tabs(self) -> None:
+        project = ROOT / "beidou-ijl15/ezorsia"
+        with tempfile.TemporaryDirectory() as temporary:
+            world = pathlib.Path(temporary) / "ObserveWorld.cpp"
+            world.write_text((project / world.name).read_text().replace('#include "stdafx.h"', ""))
+            executable = world.with_name("native-inventory")
+            subprocess.run(
+                [
+                    "g++",
+                    "-std=c++17",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-D__cdecl=",
+                    "-ffunction-sections",
+                    "-fdata-sections",
+                    "-Wl,--gc-sections",
+                    f"-I{project}",
+                    "-Ishared/lua-runtime",
+                    str(world),
+                    "shared/lua-runtime/Observation.cpp",
+                    "cli/test/native_inventory_contract.cpp",
+                    "-o",
+                    str(executable),
+                ],
+                cwd=ROOT,
+                check=True,
+            )
+            subprocess.run([str(executable)], check=True)
+
     def test_equipment_layout_reference_and_checksum_contract(self) -> None:
         source = ROOT / "beidou-ijl15/tests/native_equipment.cpp"
         with tempfile.TemporaryDirectory() as temporary:
@@ -77,6 +107,7 @@ class NativeEquipTests(unittest.TestCase):
             self.assertIn(f'{{"{field}"', observation)
         self.assertIn("An inventory item changed during instance observation", observation)
         self.assertIn("An equipped item changed during instance observation", observation)
+        self.assertIn("requirements.AddWeaponTo(equipment, slots);", observation)
 
 
 if __name__ == "__main__":

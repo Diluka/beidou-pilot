@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
-#include "NativeWeaponAttackProfile.h"
+#include "../../shared/lua-runtime/Contract.h"
 
 #include <algorithm>
 #include <array>
@@ -290,38 +290,42 @@ inline bool MagicBulletSkill(std::uint32_t skillId, std::int32_t farDistance) {
     return (skillId == 2001004 || skillId == 2301005) && farDistance == 0;
 }
 
-inline bool ArrowSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
-    if (skillId == 3111006) return NativeWeaponAttackProfile::VerifiedBow(equipmentId);
-    return (skillId == 0 || skillId == 3001004 || skillId == 3001005)
-           && (NativeWeaponAttackProfile::VerifiedBow(equipmentId)
-               || NativeWeaponAttackProfile::VerifiedCrossbow(equipmentId));
+// Only the resource-verified live profile may select a calibrated ray family.
+inline bool ArrowSkill(const MapleControl::AttackProfile& profile, std::uint32_t skillId) {
+    if (!profile.known) return false;
+    const bool bow = profile.weaponId / 10000 == 145 && profile.actionSet == 3 && profile.family == "bow";
+    if (skillId == 3111006) return bow;
+    const bool crossbow = profile.weaponId / 10000 == 146 && profile.actionSet == 4 && profile.family == "crossBow";
+    return (skillId == 0 || skillId == 3001004 || skillId == 3001005) && (bow || crossbow);
 }
 
-inline bool ClawSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
-    return (skillId == 0 || skillId == 4001344) && NativeWeaponAttackProfile::VerifiedClaw(equipmentId);
+inline bool ClawSkill(const MapleControl::AttackProfile& profile, std::uint32_t skillId) {
+    return profile.known && profile.weaponId / 10000 == 147 && profile.weaponId != 1472063 && profile.actionSet == 7
+           && profile.family == "swordOL" && (skillId == 0 || skillId == 4001344);
 }
 
-inline bool GunSkill(std::uint32_t equipmentId, std::uint32_t skillId) {
-    return (skillId == 0 || skillId == 5001003) && NativeWeaponAttackProfile::VerifiedGun(equipmentId);
+inline bool GunSkill(const MapleControl::AttackProfile& profile, std::uint32_t skillId) {
+    return profile.known && profile.weaponId / 10000 == 149 && profile.actionSet == 9 && profile.family == "gun"
+           && (skillId == 0 || skillId == 5001003);
 }
 
 // For an already verified ground attack profile, 0x950921 starts at
 // 65 and replaces it with the action-RECT result when available. Every verified
 // bow/crossbow action yields 30; its pre-RECT exits retain 65. Every verified claw action
 // and pre-RECT exit yields 65. Gun group 9 uses swingT1 (63) or swingT2 (61).
-inline bool PhysicalNearCandidates(std::uint32_t equipmentId, std::uint32_t skillId,
+inline bool PhysicalNearCandidates(const MapleControl::AttackProfile& profile, std::uint32_t skillId,
                                    std::array<std::int32_t, kMaxPhysicalRays>& output, std::uint32_t& count) {
-    if (ArrowSkill(equipmentId, skillId)) {
+    if (ArrowSkill(profile, skillId)) {
         output = {{30, 65}};
         count = 2;
         return true;
     }
-    if (ClawSkill(equipmentId, skillId)) {
+    if (ClawSkill(profile, skillId)) {
         output = {{65, 0}};
         count = 1;
         return true;
     }
-    if (GunSkill(equipmentId, skillId)) {
+    if (GunSkill(profile, skillId)) {
         output = {{61, 63, 65}};
         count = 3;
         return true;
@@ -333,13 +337,11 @@ inline bool PhysicalNearCandidates(std::uint32_t equipmentId, std::uint32_t skil
 
 // Bow/crossbow and claw use passive levels 0..8. Double Fire instead uses
 // its own level's range (215..350 in ten pairs of levels), unlike a plain gun shot.
-inline bool ValidPhysicalFarDistance(std::uint32_t equipmentId, std::uint32_t skillId,
+inline bool ValidPhysicalFarDistance(const MapleControl::AttackProfile& profile, std::uint32_t skillId,
                                      std::int32_t farDistance) {
-    if (ArrowSkill(equipmentId, skillId))
-        return farDistance >= 300 && farDistance <= 420 && (farDistance - 300) % 15 == 0;
-    if (ClawSkill(equipmentId, skillId))
-        return farDistance >= 200 && farDistance <= 400 && (farDistance - 200) % 25 == 0;
-    if (GunSkill(equipmentId, skillId)) {
+    if (ArrowSkill(profile, skillId)) return farDistance >= 300 && farDistance <= 420 && (farDistance - 300) % 15 == 0;
+    if (ClawSkill(profile, skillId)) return farDistance >= 200 && farDistance <= 400 && (farDistance - 200) % 25 == 0;
+    if (GunSkill(profile, skillId)) {
         if (skillId == 0) return farDistance == 200;
         return farDistance >= 215 && farDistance <= 350 && (farDistance - 215) % 15 == 0;
     }
@@ -462,7 +464,7 @@ Result EvaluateMagicBullet(const Context& context, std::uintptr_t user, std::uin
 // level status; per-ray fields remain diagnostic when that status is Unknown.
 template <class Read, class CurrentRect, class Invoke>
 PhysicalResult EvaluatePhysicalProjectile(const Context& context, std::uintptr_t user, std::uintptr_t target,
-                                          std::uintptr_t membershipPosition, std::uint32_t equipmentId,
+                                          std::uintptr_t membershipPosition, const MapleControl::AttackProfile& profile,
                                           std::uint32_t skillId, std::int32_t farDistance, Direction direction,
                                           const Read& read, const CurrentRect& currentRect, const Invoke& invoke) {
     PhysicalResult result;
@@ -479,11 +481,11 @@ PhysicalResult EvaluatePhysicalProjectile(const Context& context, std::uintptr_t
         return result;
     }
     std::array<std::int32_t, kMaxPhysicalRays> nearDistances{};
-    if (!PhysicalNearCandidates(equipmentId, skillId, nearDistances, result.rayCount)) {
+    if (!PhysicalNearCandidates(profile, skillId, nearDistances, result.rayCount)) {
         result.reason = Reason::UnsupportedPhysicalProfile;
         return result;
     }
-    if (!ValidPhysicalFarDistance(equipmentId, skillId, farDistance)) {
+    if (!ValidPhysicalFarDistance(profile, skillId, farDistance)) {
         result.rayCount = 0;
         result.reason = Reason::InvalidFarDistance;
         return result;

@@ -122,6 +122,8 @@ class BridgeAttackProfile(TypedDict):
     family: str
     action_set: int
     move_action: int
+    actions: NotRequired[dict[str, list[list[int]]]]  # 各动作的左向矩形 [lt.x, lt.y, rb.x, rb.y]
+    actions_pending: NotRequired[Literal[True]]
 
 
 class BridgeCharacter(TypedDict):

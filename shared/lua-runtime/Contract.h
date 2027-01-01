@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -36,10 +37,16 @@ struct AttackProfile {
     std::string family;
     std::uint32_t actionSet = 0;
     std::uint32_t moveAction = 0;
+    // Immutable, shared by snapshots of the same afterimage family.
+    std::shared_ptr<const Value> actions{};
+    bool actionsPending = false;
 
     Value Document() const {
-        return Value::Object(
+        auto document = Value::Object(
             {{"weapon_id", weaponId}, {"family", family}, {"action_set", actionSet}, {"move_action", moveAction}});
+        if (actions) document["actions"] = *actions;
+        if (actionsPending) document["actions_pending"] = true;
+        return document;
     }
 
     void AddTo(Value& character) const {

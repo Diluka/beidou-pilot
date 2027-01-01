@@ -3,6 +3,7 @@
 
 #include "Contract.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstddef>
 #include <map>
@@ -48,6 +49,27 @@ void Players(std::vector<MapleControl::OtherPlayer>& output);
 // Uses the same verified NPC membership collector as Scene(), not another pool.
 void Npcs(std::vector<MapleControl::Npc>& output);
 Value Inventory();
+
+struct EquipmentRequirements {
+    bool known = false;
+    bool attackSpeedKnown = false;
+    std::int64_t level = 0, job = 0, strength = 0, dexterity = 0, intelligence = 0, luck = 0, pop = 0;
+    std::int64_t attackSpeed = 0;
+    std::uint32_t actionSet = 0;
+    std::string afterImage;
+
+    void AddWeaponTo(Value& equipment, const Value& bodySlots) const {
+        if (!actionSet) return;
+        for (const auto& slot : bodySlots.Elements()) {
+            if (slot.Number() != -11) continue;
+            equipment["action_set"] = actionSet;
+            equipment["after_image"] = afterImage;
+            return;
+        }
+    }
+};
+
+EquipmentRequirements StaticEquipmentRequirements(const std::string& dataRoot, std::uint32_t identifier);
 Value EquipmentBodySlots(std::uint32_t character, std::uint32_t identifier);
 std::int64_t EquipmentJobMask(std::uint32_t identifier);
 void BindInventoryContext(const MapleControl::State& state, const std::string& run, const std::string& dataRoot);
@@ -58,6 +80,9 @@ std::string EquipmentReference(std::uintptr_t item, std::uint32_t character, std
                                std::int32_t slot, const std::string& fingerprint);
 Value Character();
 bool PotionRestores(const std::string& dataRoot, std::uint32_t item, bool mp);
+MapleControl::AttackProfile
+WeaponAttackProfile(const std::string& dataRoot, std::uint32_t weaponId,
+                    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 Value LearnedSkills(const std::string& dataRoot, const std::map<std::uint32_t, std::uint32_t>& levels,
                     const std::map<std::uint32_t, std::uint32_t>& masters);
 Value Quests();
