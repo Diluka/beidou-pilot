@@ -702,7 +702,8 @@ local function prepare_hunt(state, task, world, env)
         local target, direction
         if not a and shot.skill_id == order.turret and shot.weapon_id == order.weapon
             and terrain.platform_at(graph, c.x, c.y, graph.model.stand_height) == order.platform then
-            target, direction = directive_module.turret(order, world, shot, env, state.types, state.turret_offset or 0)
+            target, direction = directive_module.turret(order, world, shot, env.facing(), env.attack_terrain(),
+                state.types, state.turret_offset or 0)
             state.turret_offset = target and 0 or (state.turret_offset or 0) + 1
         end
         if target then return {mode = order.mode, turret_dir = direction}, {target}, shot end

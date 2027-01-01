@@ -216,8 +216,8 @@ end
 
 -- 炮位不追对象。按本拍真实投射带和原版射线先查正面，再查背面；
 -- 相邻层按受击框选，不要求怪物脚点和射手落在同一窗口。
-function M.turret(order, world, shot, env, types, offset)
-    local c, facing = world.character, env.facing()
+function M.turret(order, world, shot, facing, ray, types, offset)
+    local c = world.character
     if facing ~= "left" and facing ~= "right" then return nil, "facing_unknown" end
     local skip, front, back = {}, {}, {}
     shot.scan_cache = {left = {}, right = {}}
@@ -238,10 +238,10 @@ function M.turret(order, world, shot, env, types, offset)
         local side = i == 1 and facing or reverse
         local limit = i == 1 and #back > 0 and budget - 1 or budget
         local start = #targets > limit and offset or 0
-        table.sort(targets, function(a,b) return math.abs(a.x-c.x) < math.abs(b.x-c.x) end)
+        table.sort(targets, function(a, b) return math.abs(a.x - c.x) < math.abs(b.x - c.x) end)
         for j = 1, math.min(#targets, limit) do
             local mob = targets[(start + j - 1) % #targets + 1]
-            local status, why = range.evaluate(shot, c, mob, side, env.attack_terrain(), world)
+            local status, why = range.evaluate(shot, c, mob, side, ray, world)
             if status == "inside" then return mob, side end
             if status == "blocked" or why == "terrain_clearance_unknown" then budget = budget - 1 end
             if reason ~= "terrain_clearance_unknown" then reason = why end

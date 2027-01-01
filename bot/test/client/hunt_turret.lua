@@ -158,3 +158,46 @@ do
     c:advance(800)
     assert(#c.held == 0 and c:read("targets.json"):find("projectile_ammo_unverified"))
 end
+
+-- 寻位不锁路。去程出现背向可射的新怪要停下转身；目的地已空时也不能继续走完。
+for _, intercept in ipairs({ true, false }) do
+    local c, id = shooter(true, 0, 0)
+    c.scene.monsters = { mob(1, 620, 0), mob(2, 690, 0) }
+    begin(c)
+    assert(c:expect("move").keys[1] == "right")
+    c:wait(function() return c:read("events.jsonl"):find('"reason":"turret_seek"') end, 3000)
+    c:advance(180)
+    if intercept then
+        c.scene.monsters[3] = mob(3, -320, 0)
+        c:wait(function()
+            local calls = c.calls.move
+            return calls[#calls].keys[1] == "left"
+        end, 1100)
+        c.world.facing = "Left"
+        assert(c:expect("skill", 1, 500).skill_id == id)
+    else
+        c.scene.monsters = {}
+        c:advance(1650)
+        assert(#c.held == 0 and c:count("skill") == 0)
+    end
+end
+
+-- 在同一阵地持续命中，远处每次出现新对象与本地可射方向回补分开对照。
+for _, local_wave in ipairs({ true, false }) do
+    local c, id = shooter(false, 185, 235)
+    c.scene.monsters = { mob(1, 320, 235) }
+    begin(c)
+    c:expect("skill")
+    for i = 1, 7 do
+        if i == 2 or i == 5 then c.scene.monsters[2] = mob(i, local_wave and 485 or 860, 235) end
+        fire(c, id, 100)
+        c:advance(800)
+    end
+    c.scene.monsters = {}
+    c:advance(700)
+    local log = c:read("events.jsonl")
+    assert(log:find('"reason":"waiting"') and not log:find("turret_seek"))
+    assert((log:find('"period":') ~= nil) == local_wave, log)
+    c:advance(4100)
+    assert(c:read("events.jsonl"):find('"reason":"depleted"') and #c.held == 0)
+end
