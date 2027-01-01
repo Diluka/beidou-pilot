@@ -1,4 +1,75 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
+-- 第一拍仅暂停执行体；确认放键前后遇到长帧，都不能让未提交的请求锁住新命令。
+for _, releasing in ipairs({ false, true }) do
+    local c = Client.new()
+    c:manage("revive")
+    c:start()
+    c:advance(500)
+    if releasing then
+        c:allow("move")
+        c.scene.npcs = { { object_id = 7, template_id = 9020000, name = "拉克里斯", x = 95, y = 100 } }
+        c:command("move", { move_kind = "npc", target = "拉克里斯" })
+        assert(c:expect("move").keys[1] == "right")
+        -- 移动刚核对过持键，1ms 后主控先看到死亡，下一帧放键尚未确认。
+        c:tick(119 - c.now % 100)
+    end
+    c.character.hp, c.world.dead = 0, nil
+    local old = c:command("revive")
+    if releasing then c:tick(1) end
+    c:wait(function() return (c:read("events.jsonl") or ""):find('"status":"reviving"') end)
+    c:tick(3300)
+    local result = c:read("queue/rejected/" .. old)
+    assert(result and result:find(releasing and "release_pending" or "revive_not_confirmed"), result)
+    assert(c:count("revive") == 0)
+    local fresh = c:command("revive")
+    c:allow("revive")
+    local retry = c:expect("revive")
+    assert(retry.token and not c:read("queue/done/" .. fresh))
+    c:dispatch(retry)
+    c.character.hp = 50
+    c:advance(500)
+    assert(c:read("queue/done/" .. fresh) == "ok\n" and c:count("revive") == 1)
+end
+
+-- 旧请求过期不代表已点击。只有明确未派发时，新命令才能再次申请。
+for _, outcome in ipairs({ "missing", "sent", "late", "absent" }) do
+    local c = Client.new()
+    c:manage("revive")
+    c:start()
+    c:advance(500)
+    c.character.hp, c.world.dead, c.world.revive_requestable = 0, nil, nil
+    c:allow("revive")
+    local denied = outcome == "late" or outcome == "absent"
+    if denied then c.deny.revive = "revive_dialog_unavailable" end
+    local old = c:command("revive")
+    local first = c:expect("revive")
+    if denied then
+        assert(first.denied == "revive_dialog_unavailable" and not first.token)
+    elseif outcome == "sent" then
+        c:dispatch(first)
+    end
+    if outcome == "absent" then
+        c:advance(3300)
+    else
+        c:tick(denied and 3300 or 11000)
+    end
+    c:wait(function() return c:read("queue/rejected/" .. old) end)
+    local n = c:count("revive")
+    c.deny.revive = nil
+    local fresh = c:command("revive")
+    if denied then
+        local retry = c:expect("revive", n + 1)
+        assert(retry.token and not c:read("queue/done/" .. fresh))
+        c:dispatch(retry)
+        c.character.hp, c.world.dead, c.world.revive_requestable = 50, false, false
+        c:advance(500)
+        assert(c:read("queue/done/" .. fresh) == "ok\n" and c:count("revive") == n + 1)
+    else
+        c:advance(500)
+        assert(c:count("revive") == 1 and c:read("queue/rejected/" .. fresh):find("revive_not_confirmed"))
+    end
+end
+
 for _, outcome in ipairs({ "resume", "stop", "timeout", "disabled", "revoked", "dispatched" }) do
     local c = Client.new()
     local actor = c.character

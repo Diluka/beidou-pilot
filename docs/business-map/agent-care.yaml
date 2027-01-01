@@ -16,19 +16,19 @@ nodes:
   - id: agent-care.pet
     kind: scenario
     name: 每次登录确认宠物激活
-    summary: 已有宠物核对出战；完整套装中断时只续穿，确认无宠后才考虑购买整套。
+    summary: 已有宠物分别核对出战和实有装备，按前置顺序穿戴。确认无宠后才考虑购买整套。
     aliases: [召唤宠物, 宠物首购, 宠物技能]
     anchors:
       - {kind: symbol, file: bot/lib/care/pet.lua, value: M.step, description: 锁定预设、复核预算、逐笔核实扣费与到账。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: check_pet, description: 单宠登录检查和已收起时的召唤决定。}
-      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: check_wear, description: 安全地面上定时复核已有整套装备，只接续待穿清单。}
+      - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: check_wear, description: 安全地面上定时复核现有装备，只接续待穿清单。}
       - {kind: symbol, file: cli/beidou_pilot/pet.py, value: inspect_pet, description: 按原宠物实例核对出战，双击之前重新确认唯一现金槽位。}
       - {kind: file, value: cli/beidou_pilot/cashshop.py, description: 报价和首购共用进店、切分类、翻页与退店；报价不触发购买。}
       - {kind: symbol, file: bot/lib/care/startup.lua, value: M.step, description: 每次交接都由真实回执核对同一套清单和原实例。}
       - {kind: symbol, file: cli/beidou_pilot/pet_offers.py, value: _quote, description: 首购在本次商城内核对保管箱和实际报价，独立报价命令只查询、不下单。}
       - {kind: symbol, file: cli/beidou_pilot/pet_purchase.py, value: checkout_set, description: 一次进店完成整套核价、逐件购买与取出，退出后核实整套新增物品。}
       - {kind: symbol, file: cli/beidou_pilot/pet_wear.py, value: wear_set, description: 一次开包，逐件确认原槽清空、目标穿上且旧件保留。}
-      - {kind: symbol, file: bot/lib/care/pet.lua, value: prepare, description: 首购和续穿共用出战与整套实物核验，按已确认进度交接余下清单。}
+      - {kind: symbol, file: bot/lib/care/pet.lua, value: prepare, description: 先核对出战和实例，首购要求全套，已有宠物按前置条件交接可穿实物。}
       - {kind: symbol, file: bot/lib/agent/pet_refuge.lua, value: M.return_portal, description: 仅首购和整套穿戴在有怪图优先走普通直达回城门。}
       - {kind: symbol, file: bot/lib/care/catalog.lua, value: M.plan, description: 扣除自带能力，按核验报价汇总功能装备、配饰和本体。}
   - id: agent-care.medicine
@@ -202,11 +202,11 @@ flows:
       - {id: landing, kind: decision, name: 当前落点能安全操作吗？, summary: 回图后按实际坐标和怪物重新判断，必要时先避险。, notes: 同地图不等于同位置。保留已经核实的整套购买进度，召唤、逐件穿戴前仍须核对安全。}
       - {id: follow, kind: decision, name: 跟随途中能安全召唤原宠吗？, summary: 召唤优先于跟随。无安全落点时才先跟随，途中持续复核。, notes: 只记住最新跟随对象和未召唤的唯一原宠。交接后也不等跟随结束；核对原角色、现金槽和实例，已出战不再切换。已发结果不明不重放，不转入首购。}
       - {id: summon, kind: decision, name: 召唤一次后原宠物已出战吗？, summary: 核对实际出战身份，不把请求成功当成激活。, notes: 只在本次普通背包中定位原槽。原版焦点回到场景时可重新激活一次，滚动后必须确认向原槽靠近。双击前复核焦点、现金页、槽位和原宠仍收起；不确定时不双击并记录原因。}
-      - {id: origin, kind: decision, name: 有可核实的整套装备待穿吗？, summary: 已有宠物不重买，只按完整持有的套装续穿。, notes: 只对唯一对应的原预设、已经穿好的前缀及背包中无重复的其余商品接续。缺件或冲突不补单。}
+      - {id: origin, kind: decision, name: 有可核实的装备待穿吗？, summary: 已出战不等于已穿戴。缺件时也核对现有的功能装备，不重买。, notes: 只处理唯一出战宠物、原预设和可核实的实物，按前置顺序穿戴，缺件或冲突不补单。首购本身仍须核对整套交付。}
       - {id: outfit, kind: decision, name: 待穿清单的当前落点安全吗？, summary: 无怪图就地穿，有活怪或刷点时优先回城。按实际落点和威胁复核，不沿用商城或上次穿戴的结论。, concept: companion-bot.idle-refuge}
       - {id: gear, kind: decision, name: 功能装备和配饰都穿好了吗？, summary: 在前台背包逐件双击和核实。掉血、离地或移位就停下。, notes: 已双击的只等待结果。原槽与穿戴栏均未变时，只报告确实穿上的前几件；只有一侧更新则仍未确认。仅关闭本次打开的背包，主控回读整套实物与报告相符才接续剩余项。连续两次未前进就停止本轮。}
-      - {id: upkeep, kind: decision, name: 日常复核时能就地续穿吗？, summary: 每隔 10 秒检查实物、窗口和当前地面；只在无怪、无刷点且无其他操作占用时续穿。, notes: 背包与穿戴槽必须组成原宠完整套装。缺件不补购，窗口阻挡时不接管，危险地图不为日常检查另行回城。}
-      - {id: ready, kind: action, name: 确认出战，检查药栏, summary: 准备就绪后立即复核两栏，之后继续定时照料。}
+      - {id: upkeep, kind: decision, name: 日常复核时能就地续穿吗？, summary: 每隔 10 秒检查实物、窗口和当前地面；只在无怪、无刷点且无其他操作占用时续穿。, notes: 逐件核对已穿装备和背包实物。缺件不补购，窗口阻挡时不接管，危险地图不为日常检查另行回城。}
+      - {id: ready, kind: action, name: 确认出战，检查药栏, summary: 分开报告本批穿戴与整套完成。缺件时列明物品号，独立检查已穿药包和用药权限，之后继续定时照料。}
       - {id: watching, kind: outcome, name: 等待下次安全检查, summary: 继续其他维护及原任务，不为定时检查补单或抢占外部窗口。}
       - {id: stop, kind: outcome, name: 本次准备未完成, summary: 预算不足一件不买；结果不明不重发，本次不再尝试。}
     transitions:
@@ -276,7 +276,7 @@ flows:
     scenario: agent-care.equipment
     startsAt: inspect
     steps:
-      - {id: inspect, kind: decision, name: 允许换装且有合适的装备吗？, summary: 登录、转职和日常盘点时检查新装备，战斗中也能发现升级。, notes: 核对实装、职业和穿戴要求。枪手和刀飞优先用包内可穿的枪或短刀，换下的新手武器不视为淘汰。购装不代替换装授权。}
+      - {id: inspect, kind: decision, name: 允许换装且有合适的装备吗？, summary: 登录、转职和日常盘点时检查新装备，战斗中也能发现升级。, notes: 核对实装、职业和穿戴要求。法师、枪手和刀飞优先用包内可穿的杖、枪或短刀，按动作组、形象和实物属性确认。换下的新手武器不视为淘汰。购装不代替换装授权。}
       - {id: need, kind: decision, name: 缺少适用的职业武器吗？, summary: 有可穿实物就不重复提需求，按当前职业和目标判断。}
       - {id: request, kind: outcome, name: 向补给提出装备需求, summary: 换装只给出需要的物品，不下单。补给另查授权与预算，由买卖模块核对成交。, concept: agent-care.supply}
       - {id: keep, kind: outcome, name: 不换装, summary: 出售单独判断。未来可用、取舍不明或事实缺失的装备保留。}
@@ -305,7 +305,7 @@ flows:
         kind: decision
         name: 有新的库存预警且能出发吗？
         summary: 登录、转职后和日常巡检均核对实装与库存。缺少职业入门武器时可独立发起整备，不等狩猎或缺药。
-        notes: 按本角色最近约十分钟的有效狩猎时间统计药品与适用弹药，用量除以实战时长折算两小时目标。交易、停手和换图间不差分。满一分钟前沿用原预警。动态预警按目标的 5% 向上取整，药品保留原安全底线。未知不当零。装备、消耗、设置、其他任一栏剩余至多三格且该栏有可售候选时，零金币也能清包。相同缺口不反复往返。
+        notes: 按本角色最近约十分钟的有效狩猎时间统计药品与适用弹药，用量除以实战时长折算两小时目标。交易、停手和换图间不差分。满一分钟前沿用原预警。动态预警按目标的 5% 向上取整，药品保留原安全底线。未知不当零。任一栏剩余至多三格且该栏有可售候选时记录清包需求，零金币也能清包。狩猎中，少量杂物越过预警线只留待顺路处理，实际空间不足时再专程出发。核心物资告急不等清包。
       - {id: wait, kind: outcome, name: 继续监测, summary: 缺口变化或收到指令后再判断。}
       - {id: request, kind: decision, name: 本角色已开启补货吗？, summary: 手动补给可加入自动补给，不重复开单，也不临时开启出售。}
       - id: list
@@ -327,7 +327,7 @@ flows:
         summary: 按本类弹药两小时的预计发数补差，至少一组。无有效样本时弓弩箭各按四组、魔法手套按两组、飞镖和枪弹按八组。
         notes: 计入适用的实有箭支。飞镖和枪弹逐槽核价，先按精通后的实际容量原槽充满，再补不足的基础整组。冷启动和动态盘点都不计等级不足的组。换枪后才缺弹时可再去之前补药的弹药店。不能充值的初学者标只抵实际余量，不为其换店。充值或买组都要核对全包身份和数量。
       - {id: shop, kind: decision, name: 还有能补货的可达商店吗？, summary: 先比需求覆盖，同等覆盖优先本图，再比较换图次数和路费。}
-      - {id: travel, kind: decision, name: 能到店并确认商人吗？, summary: 需要返程时先反查店到原图的可用路线，到店后复核费用，采购与购装均预留回程费。, concept: agent-care.travel}
+      - {id: travel, kind: decision, name: 能到店并确认商人吗？, summary: 需要返程时先反查店到原图的可用路线，到店后复核费用，采购与购装均预留回程费。, notes: 自动补给出发时普通门超时，仍在同一狩猎场景且角色、权限、药弹与未决状态复核安全才交回原目标，不重复按门。, concept: agent-care.travel}
       - {id: dialog, kind: decision, name: 是否为意外出现的任务说明页？, summary: 保留原目标，核对唯一窗口、任务代理、说明类型和结束按钮。交易与选择窗口不代答。}
       - {id: dismiss, kind: action, name: 只点一次结束并核实关闭, summary: 重验角色、场景和说明页，结果不明不重复点击。}
       - {id: paused, kind: decision, name: 对话是否已结束且仍是原目标？, summary: 不抢占其他模块的对话，等待期间放键。恢复时复核原角色、位置和库存，不重复传送、用卷或下单。}
@@ -340,12 +340,12 @@ flows:
       - id: quote
         kind: decision
         name: 店里还有可执行的买卖吗？
-        summary: 先按角色保留需求选出能腾格的整槽，再核对出售、补货与购装权限。已发交易先核实，不重放。
+        summary: 先按角色保留需求选出能腾格的整槽，再核对出售、补货与购装权限。窗口、余额或背包暂不可读时保留原店等待复核，已发交易不重放。
         notes: |
           主力及宠物用药、指导书奖励药、增益储备、珍稀卷轴、点装、任务品、未知资料优先保护。普通强化卷、多余恢复药、指定召唤包和重复椅子按整槽处理。保护数量按同号全包重算，不拆堆凑额度。
           已转职冒险家出售普通未强化装备时，静态要求与实物一致、强化槽完整且明确排除本职业系的，即使因性别无可穿部位也可卖。仅性别不合不卖。同类淘汰还须当前可穿且身上同槽实例全面胜出。
           更换镜像不清空历史凭证。清包与购装策略由程序管理，保留已有交易限制。补给时新拾取的淘汰件不等预警就能到店复核。一般购装只在现有行程内按预算和金币保留额买至多一件明确升级，另已开启换装才安排穿戴。
-          同时授权购装与换装且缺少匹配武器时，按已有交易保护买一把入门武器。无旧限制时，枪手只买摩根的短枪（最多 3000 金币），刀飞只买赛尔文的短刀（最多 1000 金币）。跨图整备需要移动授权。确认穿戴后按补货权限重算子弹；只为换装出发且没有库存预警时，不为补满药品另跑一趟。登录自检不重复买，也不恢复历史目标。
+          同时授权购装与换装且缺少匹配武器时，按已有交易保护买一把入门武器。无旧限制时，枪手只买摩根的短枪（最多 3000 金币），刀飞只买赛尔文的短刀（最多 1000 金币），三条法师路线只买妖精佛罗拉的木制短杖（最多 2000 金币）。跨图整备需要移动授权。确认穿戴后按补货权限重算子弹；只为换装出发且没有库存预警时，不为补满药品另跑一趟。登录自检不重复买，也不恢复历史目标。
       - id: trade
         kind: decision
         name: 买卖或原槽充值确认成交了吗？

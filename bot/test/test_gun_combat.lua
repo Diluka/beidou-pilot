@@ -1,9 +1,10 @@
+local actions = dofile("bot/test/fixtures/weapon.lua")
 local skills = require("lib.combat.skills")
 local capabilities = require("lib.combat.capabilities")
 local range = require("lib.hunt_range")
 
-local gun = {weapon_id = 1492000, family = "gun", action_set = 9}
-local club = {weapon_id = 1322005, family = "mace", action_set = 1}
+local gun = {weapon_id = 1492000, family = "gun", action_set = 9, actions = actions.gun}
+local club = {weapon_id = 1322005, family = "mace", action_set = 1, actions = actions.mace}
 local c = {job = 500, level = 10, x = 0, y = 0, hp = 100, max_hp = 100, mp = 4,
     on_ground = true, on_rope = false, action_idle = true, buffs_status = "ok", buffs = {},
     skills = {}, skills_complete = true, attack_profile = club}
@@ -33,11 +34,11 @@ end
 c.job, c.skills_complete = 500, false
 assert(select(2, skills.loadout(c, inv, {})) == "skills_unavailable")
 c.skills_complete = true
-c.attack_profile = {weapon_id = 1402004, family = "swordTL", action_set = 5}
+c.attack_profile = {weapon_id = 1402004, family = "swordTL", action_set = 5, actions = actions.swordTL}
 inv.equipped[1].item_id = 1402004
 assert(skills.loadout(c, inv, {}).single.action == "attack")
 inv.equipped[1].item_id = 1332007
-c.attack_profile = {weapon_id = 1332007, family = "swordOS", action_set = 1}
+c.attack_profile = {weapon_id = 1332007, family = "swordOS", action_set = 1, actions = actions.swordOS}
 c.job, c.skills = 400, { [4001002] = {level = 1, resource = {mpCon = 5}} }
 local dagger = assert(skills.choose(c, inv))
 assert(dagger.action == "attack" and range.overlaps(dagger, c, {left=40, right=50, top=-24, bottom=-19}, "right"))
@@ -48,7 +49,8 @@ for _, case in ipairs({{300,1452051,"bow",3,2060000,300}, {300,1462000,"crossBow
     {400,1472061,"swordOL",7,2070000,200}, {500,1492000,"gun",9,2330000,200}}) do
     local job, id, family, group, ammo, far = table.unpack(case)
     inv.equipped[1].item_id, inv.items = id, {{item_id = ammo, quantity = 1}}
-    c.job, c.skills, c.attack_profile = job, {}, {weapon_id = id, family = family, action_set = group}
+    c.job, c.skills, c.attack_profile = job, {}, {weapon_id = id, family = family, action_set = group,
+        actions = actions[family]}
     local normal = assert(skills.loadout(c, inv, {})).single
     local mob = {object_id = 7, attack_rect = {left=128, right=145, top=-36, bottom=0}}
     assert(normal.action == "attack" and normal.mp_cost == 0 and not normal.skill_id)

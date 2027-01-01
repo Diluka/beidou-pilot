@@ -1,3 +1,4 @@
+local actions = dofile("bot/test/fixtures/weapon.lua")
 local skills = require("lib.combat.skills")
 local range = require("lib.hunt_range")
 local space = require("lib.combat.space")
@@ -78,7 +79,7 @@ assert(select(2, skills.loadout(c, inv, {})) == "weapon_mismatch")
 
 -- 箭扫射仍是单体。不能跨槽凑四支或拿弩代替弓。
 c.job, slot.item_id = 311, 1452012
-c.attack_profile = {weapon_id = slot.item_id, family = "bow", action_set = 3, move_action = 4}
+c.attack_profile = {weapon_id = slot.item_id, family = "bow", action_set = 3, move_action = 4, actions = actions.bow}
 c.skills = {[3111006] = {level = 30, resource = {mpCon = 32, damage = 100, bulletCount = 4}},
     [3000002] = {level = 8, resource = {range = 120}}}
 inv.items = {{item_id = 2060000, quantity = 3}, {item_id = 2060000, quantity = 1}}

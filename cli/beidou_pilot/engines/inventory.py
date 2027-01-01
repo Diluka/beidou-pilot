@@ -13,6 +13,8 @@ class EquipmentProperties(TypedDict):
     object_ref: str | None
     ordinary: NotRequired[bool]
     body_slots: NotRequired[list[int]]
+    action_set: NotRequired[int]
+    after_image: NotRequired[str]
 
 
 class InventoryItem(TypedDict):

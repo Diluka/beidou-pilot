@@ -5,7 +5,7 @@ import uuid
 
 from .backend import Backend
 from .errors import ClientError, JsonObject
-from .quick_mailbox import bot_mailbox, publish_quick_command, queued, quick_observe, require_receiver
+from .quick_mailbox import bot_mailbox, check_handoff, publish_quick_command, queued, quick_observe, require_receiver
 from .supply_supervisor import SupplyRequest, SupplySupervisor, SupplySupervisorError
 
 
@@ -28,6 +28,7 @@ def quick_supply(backend: Backend) -> JsonObject:
         supervisor._validate_request(request)
     except SupplySupervisorError as error:
         raise ClientError("supply_identity", error.message) from error
+    check_handoff(backend, state, receiver)
     publish_quick_command(queue, "supply", request_id, created_ms, receiver["id"], character["id"])
     if not state["ready"] or receiver["status"] == "completed":
         return queued(request_id)

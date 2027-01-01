@@ -123,7 +123,9 @@ end
 do
     local c = setup()
     c.character.skills = {}
-    assert(receipt(c, area(c), "rejected") == "rejected=weapon_unknown\n")
+    c.inventory.equipped = { { slot = -11, item_id = 1999999 } }
+    local rejected = receipt(c, area(c), "rejected")
+    assert(rejected == "rejected=weapon_unknown\n", rejected)
     c.scene.monsters = {}
     assert(receipt(c, area(c), "rejected") == "rejected=target_not_found\n")
     c.scene.monsters_complete = false
@@ -165,21 +167,72 @@ do
     assert(c:session("lib.combat.executor").control_released)
 end
 
--- 三个完整观察窗未掉血才阻止原地重试；血量未知不能学习死区。
-for _, known in ipairs({ true, false }) do
+-- 拒绝、没等到回执、血条暂时没变或不可读，都不能把正常站位记成死区。
+for _, feedback in ipairs({ "denied", "rejected", "absent", "dispatched", "unknown_hp" }) do
     local c = setup()
     c:allow("skill", "move")
-    if not known then c.scene.monsters[1].hp_percent = nil end
-    area(c)
+    if feedback == "denied" then c.deny.skill = "input_busy" end
+    if feedback == "unknown_hp" then c.scene.monsters[1].hp_percent = nil end
+    local id = area(c)
     local cast = c:expect("skill")
-    c:dispatch(cast)
-    c:advance(2500)
-    assert(not event(c, "dead_zone"))
-    c:advance(900)
-    if known then
-        assert(event(c, "dead_zone") and event(c, "dead_zone_blocked"))
-        assert(c:expect("release").token == cast.token)
-    else
-        assert(not event(c, "dead_zone") and not event(c, "hit"))
+    if feedback == "denied" then
+        assert(not cast.token and cast.denied == "input_busy")
+    elseif feedback == "rejected" then
+        c:reject(cast, "native_skill_rejected")
+    elseif feedback ~= "absent" then
+        c:dispatch(cast)
     end
+    c:advance(3400)
+    assert(not event(c, "dead_zone") and not event(c, "dead_zone_blocked") and not event(c, "hit"), feedback)
+    assert(c:count("move") == 0 and not c:read("queue/move-results/" .. id))
+    if feedback == "denied" then
+        c.deny.skill = nil
+        assert(c:expect("skill", c:count("skill") + 1).token)
+    end
+    c.scene.monsters[1].hp_percent = 90
+    c:advance(1200)
+    c.scene.monsters[1].hp_percent = 80
+    c:wait(function() return event(c, "hit") end)
+    c.scene.monsters = {}
+    assert(receipt(c, id) == "ok\n")
+end
+
+-- 本人同技能同对象的新增正伤害可作进展，但不冒充服务器掉血。旧记录不能反复续期。
+for _, matching in ipairs({ true, false }) do
+    local c = setup()
+    c:allow("skill")
+    local ring = {
+        status = "ok",
+        character_id = c.character.id,
+        map_id = c.world.map_id,
+        scene_generation = 1,
+        first_seq = 1,
+        last_seq = 0,
+        events = {},
+        observed_at_ms = 1700000000000,
+    }
+    c.local_attacks = ring
+    local id = area(c)
+    local cast = c:expect("skill")
+    c:advance(8000)
+    c.character.mp = 180
+    ring.observed_at_ms = 1700000000000 + c.now
+    local function record(skill, object, damage)
+        ring.last_seq = ring.last_seq + 1
+        ring.events[ring.last_seq] = {
+            seq = ring.last_seq,
+            at_ms = ring.observed_at_ms,
+            skill_id = skill,
+            parsed = true,
+            targets = { { object_id = object, hits = { damage } } },
+        }
+    end
+    record(cast.skill_id, 7, 0)
+    record(2001004, 7, 10)
+    record(cast.skill_id, matching and 7 or 8, 10)
+    c:advance(8000)
+    assert(not event(c, "hit"))
+    assert((not c:read("queue/move-results/" .. id)) == matching)
+    if matching then c:advance(9000) end
+    assert(receipt(c, id) == "rejected=attack_stalled\n" and #c.held == 0)
 end

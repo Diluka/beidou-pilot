@@ -22,6 +22,18 @@ local function gear(id, slot, attack, destination)
         weapon_attack = attack, magic_attack = 0, weapon_defense = 0, magic_defense = 0, accuracy = 0,
         avoidability = 0, hands = 0, speed = 0, jump = 0,
     }
+    local category = id // 10000
+    if category == 133 then
+        e.action_set, e.after_image = 1, id == 1332000 and "swordOL" or "swordOS"
+    elseif category == 149 and id ~= 1492024 then
+        e.action_set, e.after_image = 9, "gun"
+    elseif category == 137 or category == 138 then
+        e.action_set, e.after_image, e.magic_attack = 6, "mace", 23
+    elseif category == 132 then
+        e.action_set, e.after_image = 1, "mace"
+    elseif category == 130 or category == 131 then
+        e.action_set, e.after_image = 1, "swordOL"
+    end
     if slot then
         e.instance_fingerprint = fingerprint
         e.object_ref = ("eq1|test|run|123|7|1|%d|%s|%x"):format(slot, fingerprint, id)
@@ -42,6 +54,9 @@ local function inspect(items, worn)
 end
 
 for _, route in ipairs({
+    { target = 212, jobs = { 200, 210, 211, 212 }, starter = 1372005, other = 1492000, unsupported = 1382000 },
+    { target = 222, jobs = { 200, 220, 221, 222 }, starter = 1372005, other = 1492000, unsupported = 1372006 },
+    { target = 232, jobs = { 200, 230, 231, 232 }, starter = 1372005, other = 1492000, unsupported = 1372006 },
     { target = 422, jobs = { 400, 420, 421, 422 }, starter = 1332007, other = 1492000, unsupported = 1332000 },
     { target = 522, jobs = { 500, 520, 521, 522 }, starter = 1492000, other = 1332007, unsupported = 1492024 },
 }) do
@@ -77,22 +92,41 @@ for _, route in ipairs({
         end
     end
     local unsupported = gear(route.unsupported, 1, 80)
+    unsupported.equipment.after_image = nil
     assert(inspect({ unsupported, owned }).weapon_in_bag == route.starter)
-    assert(inspect({ unsupported }).starter_weapon == route.starter)
+    assert(not inspect({ unsupported }).starter_weapon)
     local worn = { gear(route.starter, -11, 9) }
     local plan = inspect({ unsupported, gear(1322005, 2, 19) }, worn)
     assert(not plan.starter_weapon and not plan.candidate and not next(plan.sales))
     assert(not equipment.need(plan, { product, gear(route.unsupported, nil, 80) }))
-    assert(not next(inspect({ owned }, { gear(route.unsupported, -11, 80) }).sales))
+    local unknown = gear(route.unsupported, -11, 80)
+    unknown.equipment.action_set = nil
+    assert(not next(inspect({ owned }, { unknown }).sales))
+    product.equipment.after_image = nil
+    assert(not equipment.need(inspect({}), { product }))
     owned.equipment.object_ref = nil
     assert(not inspect({ owned }).starter_weapon and not inspect({ owned }).candidate)
 end
 
+configure("target_job=232")
+character.job = 200
+local staff, wand = gear(1382000, 1, 20), gear(1372005, nil, 15)
+staff.equipment.requirements.job = 2
+assert(inspect({ staff }).weapon_in_bag == 1382000)
+staff.equipment.requirements.intelligence = 32
+assert(inspect({ staff }).starter_weapon == 1372005)
+staff.equipment.requirements.intelligence, staff.equipment.magic_attack = 0, 0
+assert(not inspect({ staff }).candidate)
+wand.equipment.magic_attack = 0
+assert(not equipment.need(inspect({}), { wand }))
+wand.equipment.magic_attack, wand.equipment.action_set = 23, 1
+assert(not equipment.need(inspect({}), { wand }))
 configure("target_job=412")
 character.job = 400
 assert(inspect({ gear(1332000, 1, 80) }, { gear(1332007, -11, 10) }).candidate.slot == 1)
 assert(equipment.need(inspect({}, { gear(1332000, -11, 8) }), { gear(1332007, nil, 10) }))
 configure("target_job=422")
+assert(inspect({ gear(1332000, 1, 27) }).weapon_in_bag == 1332000)
 assert(inspect({ gear(1332005, 1, 23) }).weapon_in_bag == 1332005)
 assert(inspect({ gear(1332005, 1, 23) }, { gear(1332007, -11, 10) }).candidate.slot == 1)
 configure("target_job=522")

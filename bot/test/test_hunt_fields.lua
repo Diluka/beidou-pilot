@@ -1,3 +1,4 @@
+local actions = dofile("bot/test/fixtures/weapon.lua")
 local fields = require("lib.hunt.fields")
 local terrain = require("lib.terrain")
 local skills = require("lib.combat.skills")
@@ -200,7 +201,7 @@ assert(terrain.plan(real, 69, terrain.platform_at(real, far.x, far.y, 12), optio
 
 -- 同区两个投射候选允许原版任选；行走中进入射程即可接战。
 c.x, c.y, c.job = 100, 100, 400
-c.attack_profile = {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 4}
+c.attack_profile = {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 4, actions = actions.swordOL}
 c.skills = {[4001344] = {level = 16, resource = {mpCon = 14, damage = 130, bulletCount = 2}}}
 local projectile = assert(skills.choose(c, {status = "ok", checksums_valid = true,
     equipped = {{slot = -11, item_id = 1472061}}, items = {{item_id = 2070015, quantity = 50}}}))

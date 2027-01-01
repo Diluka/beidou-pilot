@@ -514,6 +514,64 @@ class SupplyCatalogTest(unittest.TestCase):
         self.source.write_text(json.dumps(index))
         self.backend.read.return_value = {"items": [], "equipped": [{"slot": -11, "item_id": 1482000}]}
 
+    def test_starter_wand_before_and_after_mage_advancement(self) -> None:
+        shop = {
+            "entry": "ordinary",
+            "npc_id": 1031000,
+            "shop_id": 1031000,
+            "item_ids": [1372005, 1372006, 1382000],
+            "buys": {"status": "yes", "inventory_types": [1], "limits": []},
+        }
+        index = build_index(
+            {"version": "dev", "shops": [shop, dict(shop, npc_id=1031001, shop_id=1031001)]},
+            {
+                "version": "client",
+                "coverage": {"maps_without_static_mobs": [101000001]},
+                "placements": [{"map_id": 101000001, "npc_id": npc, "x": -302, "y": 138} for npc in (1031000, 1031001)],
+            },
+        )
+        self.source.write_text(json.dumps(index))
+        self.backend.read.return_value = {"items": [], "equipped": [{"slot": -11, "item_id": 1322005}]}
+        write_img(
+            self.backend.root / "Data/Character/Weapon/01372005.img",
+            {
+                "info": {
+                    "tuc": 7,
+                    "attackSpeed": 6,
+                    "reqLevel": 8,
+                    "reqJob": 0,
+                    "incPAD": 15,
+                    "incMAD": 23,
+                    "attack": 6,
+                    "afterImage": "mace",
+                }
+            },
+        )
+        for job in (0, 200, 210, 211, 212, 220, 221, 222, 230, 231, 232):
+            with self.subTest(job=job):
+                self.assertIsNone(prepare(self.backend, self.path, job=job, weapon_id=1322005, maintenance=True))
+                _, shops, commerce = self.merchandise()
+                self.assertEqual(
+                    shops, ["101000001\t1031000\t1031000\t0\t1\t1372005", "101000001\t1031001\t1031001\t0\t1"]
+                )
+                self.assertEqual(commerce[0], "starter_weapon\t10000\t1000000\t2000\t0\t0\t1")
+                self.assertEqual(commerce[1].split("\t")[:7], ["1372005", "0", "-11", "7", "6", "8", "0"])
+                self.assertEqual(commerce[1].split("\t")[18:20], ["15", "23"])
+                self.assertEqual(commerce[1].split("\t")[-2:], ["6", "mace"])
+        for job in (None, 100, 201, 1200):
+            self.assertIsNone(prepare(self.backend, self.path, job=job, weapon_id=1322005, maintenance=True))
+            self.assertNotIn("1372005", self.path.read_text())
+        self.guard.write_text(json.dumps(self.limits))
+        self.assertIsNone(prepare(self.backend, self.path, job=200, weapon_id=1322005, maintenance=True))
+        self.assertNotIn("1372005", self.path.read_text())
+        self.guard.unlink()
+        pending = self.bot / "equipment-purchases/pending"
+        pending.mkdir(parents=True)
+        (pending / "wand.json").write_text("{}")
+        self.assertIsNone(prepare(self.backend, self.path, job=200, weapon_id=1322005, maintenance=True))
+        self.assertNotIn("1372005", self.path.read_text())
+        self.assertTrue(self.merchandise()[2][0].startswith("legacy_equipment_purchase_pending\t"))
+
     def test_starter_gun_only_at_morgan_with_bullets_before_switch(self) -> None:
         self.weapon_index()
         write_img(

@@ -47,16 +47,37 @@ local function preset_for(id)
     end
 end
 
--- 依照预设的前置顺序交接整段待穿清单，不按背包位置排序，也不复用商城报价清单。
-local function wear_manifest(items, positions, worn)
-    local entries = {}
-    for i = worn + 2, #items do
+-- 已穿的前置也必须已穿；在包的前置可在同一批先穿。药包、配饰不依赖拾取装备。
+local function wear_plan(items, positions)
+    local plan = {worn = 0, count = 0, pending = {}}
+    local entries, missing = {}, {}
+    for i = 2, #items do
         local id = items[i].item_id
-        local slot = positions[tostring(id)]
-        if not slot or slot <= 0 then return end
-        entries[#entries + 1] = ("%d:%d;"):format(id, slot)
+        local key = tostring(id)
+        local slot = positions[key]
+        if not slot then
+            missing[#missing + 1] = id
+        else
+            plan.count = plan.count + 1
+            local eligible = true
+            if id >= 1812004 and id <= 1812007 then
+                local magnet, pouch, boots = positions["1812000"], positions["1812001"], positions["1812004"]
+                eligible = magnet and pouch and (id ~= 1812005 or boots)
+                if slot < 0 and (not eligible or magnet > 0 or pouch > 0 or id == 1812005 and boots > 0) then
+                    return
+                end
+            end
+            if slot < 0 then
+                plan.worn = plan.worn + 1
+            elseif eligible then
+                plan.pending[#plan.pending + 1] = key
+                entries[#entries + 1] = ("%d:%d;"):format(id, slot)
+            end
+        end
     end
-    return table.concat(entries)
+    plan.manifest = table.concat(entries)
+    if #missing > 0 then plan.missing = table.concat(missing, ",") end
+    return plan
 end
 
 -- 正数是装备栏原槽，负数是实时穿戴槽。只有回执确认的前缀能换槽，其余均须留在原位。
@@ -64,41 +85,42 @@ local function prepare(state, obs, items)
     if obs.owned ~= true or obs.pet_id ~= state.pet_id or obs.instance ~= state.instance or obs.slot ~= state.slot then
         return finish(state, "pet_changed")
     end
-    if obs.count ~= #items - 1 then return finish(state, "equipment_changed") end
-    local worn = 0
-    for i = 2, #items do
-        local pos = obs.positions[tostring(items[i].item_id)]
-        if not pos then return finish(state, "equipment_changed") end
-        if pos < 0 then
-            if worn ~= i - 2 then return finish(state, "equip_unconfirmed") end
-            worn = worn + 1
+    local plan = wear_plan(items, obs.positions)
+    if not plan or plan.count ~= obs.count or plan.missing and not state.resume_only then
+        return finish(state, "equipment_changed")
+    end
+    if state.positions then
+        local previous = wear_plan(items, state.positions)
+        if not previous or previous.count ~= obs.count or (obs.completed or 0) > #previous.pending then
+            return finish(state, "equipment_changed")
         end
-        if state.positions then
-            local original = state.positions[tostring(items[i].item_id)]
-            if obs.completed ~= nil and i >= state.worn + 2 and pos < 0 then
-                if obs.occupied[original] then return finish(state, "equip_unconfirmed") end
-            elseif pos ~= original then
-                return finish(state, "equipment_changed")
-            end
+        local moved = {}
+        for i = 1, obs.completed or 0 do moved[previous.pending[i]] = true end
+        for key, original in pairs(state.positions) do
+            local pos = obs.positions[key]
+            if moved[key] then
+                if not pos or pos >= 0 or obs.occupied[original] then return finish(state, "equip_unconfirmed") end
+            elseif pos ~= original then return finish(state, "equipment_changed") end
         end
     end
     if obs.completed ~= nil then
-        if worn - state.worn ~= obs.completed or (obs.result.status == "equipped") ~= (worn == #items - 1) then
+        if plan.worn - state.worn ~= obs.completed or (obs.result.status == "equipped") ~= (#plan.pending == 0)
+            or obs.result.set_complete == true and plan.missing then
             return finish(state, "equip_unconfirmed")
         end
         -- 反复受击而一件都没穿上时只允许重新避险一次；有实际进度才恢复额度。
         if obs.completed == 0 and state.no_progress then return finish(state, "wear_interrupted") end
         state.no_progress = obs.completed == 0 or nil
     end
-    state.positions, state.worn = obs.positions, worn
+    state.positions, state.worn, state.missing = obs.positions, plan.worn, plan.missing
     if not obs.active then
         if state.resume_only or obs.completed ~= nil then return finish(state, "summon_unconfirmed") end
         return {kind = "pet_summon", item_id = state.pet_id, slot = state.slot}
     end
-    local next_item = items[worn + 2]
-    if not next_item then return finish(state, "ready") end
-    return {kind = "pet_wear_set", item_id = next_item.item_id, slot = obs.positions[tostring(next_item.item_id)],
-        pet_id = state.pet_id, instance = tonumber(state.instance), manifest = wear_manifest(items, obs.positions, worn)}
+    local first = plan.pending[1]
+    if not first then return finish(state, plan.missing and "equipment_partial" or "ready") end
+    return {kind = "pet_wear_set", item_id = tonumber(first), slot = obs.positions[first],
+        pet_id = state.pet_id, instance = tonumber(state.instance), manifest = plan.manifest}
 end
 
 -- 核验上次发出的动作，不从进度重发。预设可以跨会话重建，实际价格必须与上次完全一致。
@@ -118,10 +140,12 @@ function M.matches(state, op)
         if op.kind == "pet_summon" then return op.item_id == state.pet_id and op.slot == state.slot end
     end
     if op.kind ~= "pet_wear_set" or not state.positions or not state.worn then return false end
-    local item = items[state.worn + 2]
-    return item and op.item_id == item.item_id and op.slot == state.positions[tostring(item.item_id)]
+    local plan = wear_plan(items, state.positions)
+    local first = plan and plan.pending[1]
+    return first and plan.worn == state.worn and plan.missing == state.missing and (state.resume_only or not plan.missing)
+        and op.item_id == tonumber(first) and op.slot == state.positions[first]
         and op.pet_id == state.pet_id and op.instance == tonumber(state.instance)
-        and op.manifest and op.manifest == wear_manifest(items, state.positions, state.worn)
+        and op.manifest == plan.manifest
 end
 
 function M.step(state, obs)

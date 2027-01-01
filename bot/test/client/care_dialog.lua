@@ -60,6 +60,38 @@ c:allow("move")
 assert(c:expect("move").keys[1] == "right")
 assert(c:read("state.json"):find('"phase":"closed"'))
 
+-- 更新中断不是持续失焦。即使第一拍仍失焦，下一拍关窗后也能执行已排队的移动。
+for _, gap in ipairs({ "pause", "unready", "rejected" }) do
+    local bot = Client.new()
+    local normal = bot.dialog
+    bot:manage("party")
+    bot:allow("move", "npc_reply")
+    bot.shop = { open = false }
+    bot.scene.npcs = { { object_id = 7, template_id = 9020000, name = "拉克里斯", x = 95, y = 100 } }
+    bot:start(true)
+    bot:advance(500)
+    bot.dialog, d.focused_talk_dialog_open = d, gap == "rejected"
+    bot:advance(500)
+    local id = bot:command("move", { move_kind = "npc", target = "拉克里斯" })
+    if gap == "unready" then
+        bot.world.ready = false
+        bot:advance(11000)
+        bot.world.ready = true
+    elseif gap == "rejected" then
+        -- 三次提交都在按下前被拒，长帧期间没有三次关窗生效的观察。
+        for i, reason in ipairs({ "native_input_held", "native_input_held", "npc_button_unavailable" }) do
+            bot:reject(bot:expect("npc_reply", i), reason)
+            bot:tick(4000)
+            bot:tick(6000)
+        end
+    end
+    bot:tick(11000)
+    assert(bot:session(bot.id).status == "running", gap)
+    bot.dialog = normal
+    assert(bot:expect("move").keys[1] == "right")
+    assert(bot:read("queue/done/" .. id) == "ok\n" and not bot:read("queue/rejected/" .. id))
+end
+
 -- 关窗无效或无法定位焦点都不能无限等。旧移动要拿到终态，工作台才能接手重启。
 for _, focused in ipairs({ true, false }) do
     c = Client.new()
@@ -91,6 +123,28 @@ for _, focused in ipairs({ true, false }) do
     local ended = c:session(c.id)
     assert(ended.status == "completed" and ended.return_reason == "dialog_blocked" and ended.control_released)
     assert(not c:session("lib.movement.executor") and #c.held == 0)
+end
+
+-- 同一窗口持续可见，每拍正常。即使第一次确已派发，此后持续拒绝也不能永久挂起。
+for _, first_sent in ipairs({ false, true }) do
+    local bot = Client.new()
+    bot:manage("party")
+    bot:allow("npc_reply")
+    bot.shop = { open = false }
+    bot:start(true)
+    bot:advance(500)
+    bot.dialog, d.focused_talk_dialog_open = d, true
+    for i = 1, 5 do
+        local call = bot:expect("npc_reply", i, 3000)
+        if i == 1 and first_sent then
+            bot:dispatch(call)
+        else
+            bot:reject(call, "native_input_held")
+        end
+    end
+    bot:advance(3000)
+    local ended = bot:session(bot.id)
+    assert(ended.return_reason == "dialog_blocked" and ended.control_released and #bot.held == 0)
 end
 
 -- 废都执行者让出不属于自己的对话，原局继续领题，不重启执行者，也不关闭题目页。

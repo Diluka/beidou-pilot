@@ -275,6 +275,7 @@ local function finish(state, env, status, reason)
     if status == "arrived" and (follow or state.params.position_topic) then
         state.plan, state.edge_index, state.edge_state = nil, nil, nil
         if follow then
+            state.last_jump = nil
             state.params.chasing = false
             state.attempts, state.replans, state.platform_changes = 0, 0, 0
             state.edge_attempts, state.edge_offset = 0, 0
@@ -401,6 +402,7 @@ local function ensure_graph(state, world, scene)
     if not graph then return nil, reason or "terrain_invalid" end
     state.graph, state.graph_generation = graph, world.scene_generation
     state.plan, state.edge_index, state.edge_state = nil, nil, nil
+    state.last_jump = nil
     state.avoid = {}
     for _, pair in ipairs(state.block_hints or {}) do state.avoid[pair] = math.huge end
     state.edge_attempts, state.edge_offset = 0, 0
@@ -455,6 +457,20 @@ end
 local function plan_from(state, graph, character, goal_platform, env)
     local goal_x = params_goal_x(state)
     if goal_x == nil then return false, "target_x_missing" end
+    -- 跳上后补走时跌落会丢掉计划，不经过边失败重试。等实际落回起跳平台、
+    -- 需要重新寻路时才避让；一次跌落、腾空或按计划折返都不封路。
+    local last = state.last_jump
+    if last and character.platform == last.from and last.count >= MAX_ATTEMPTS then
+        state.avoid[last.key] = env.now + AVOID_TTL
+        if state.params.goal_kind == "follow" then
+            state.params.fall_avoid = state.params.fall_avoid or {}
+            state.params.fall_avoid[last.key] = state.avoid[last.key]
+        end
+        event(env, "movement.edge_avoid", {
+            task_id = state.task_id, key = last.key, kind = last.kind, reason = "repeated_fall", ttl = AVOID_TTL,
+        })
+        state.last_jump = nil
+    end
     if goal_platform and character.platform == goal_platform then
         -- 调用方已核对到达；离终点很近但尚未过分界线时仍需继续走。
         -- 同平台也可能借两扇门绕经另一层回到远端。
@@ -617,6 +633,19 @@ local function m2_edge_step(state, env, world, character, graph, edge)
         })
         state.edge_attempts, state.edge_offset = 0, 0
         state.platform_changes = 0
+        -- 跌落时可能已经滑出很远，比较同一目标的起跳点和落台点，不比较回落点。
+        if prior and not state.params.hunt and not state.params.position_topic then
+            local last, key = state.last_jump, edge_key(edge)
+            if last and last.key == key and math.abs(last.x - prior.x) <= EDGE_TOLERANCE
+                and math.abs(last.landing - character.x) <= EDGE_TOLERANCE then
+                last.count = last.count + 1
+            else
+                state.last_jump = {key = key, kind = edge.kind, from = edge.from, x = prior.x,
+                    landing = character.x, count = 1}
+            end
+        else
+            state.last_jump = nil
+        end
         if state.edge_misses then state.edge_misses[edge_key(edge)] = nil end
         state.edge_index = state.edge_index + 1
         state.edge_state = nil
@@ -812,6 +841,7 @@ local function edge_step(state, env, world, character, graph)
     if reason then return replan(state, env, reason) end
     if aligned then
         if state.edge_index < #plan then
+            if edge.from ~= edge.to then state.last_jump = nil end
             state.edge_index = state.edge_index + 1
             state.edge_attempts, state.edge_offset = 0, 0
             state.edge_state = {started_at = env.now, last_x = character.x, no_progress = 0}
@@ -1055,6 +1085,16 @@ local function apply_follow(state, env, graph, portal)
         end
     end
     local visible = target and finite(target.x) and finite(target.y)
+    -- 即使正在跨台，也不能把目标失联或挪位前的回落算到新站位。保留其他原因的避让。
+    if not visible or target.x ~= params.x or target.y ~= params.y then
+        state.last_jump = nil
+        if params.fall_avoid then
+            for key, expiry in pairs(params.fall_avoid) do
+                if state.avoid[key] == expiry then state.avoid[key] = nil end
+            end
+            params.fall_avoid = nil
+        end
+    end
     -- 已承诺的跨台边先落脚。丢人时立即放键；按下的门由外层继续核实，不能重按。
     if visible and not portal and committed(state) then return true end
     local destination = visible and terrain.platform_at(graph, target.x, target.y, EDGE_TOLERANCE)
@@ -1471,6 +1511,7 @@ local function run(state, env)
         if not ml or ml.edge.kind ~= "portal" then
             release_owned(env)
             state.plan, state.edge_index, state.edge_state = nil, nil, nil
+            state.last_jump = nil
             state.edge_attempts, state.edge_offset = 0, 0
         elseif not ml.pressed_at then
             ml.phase = "align"

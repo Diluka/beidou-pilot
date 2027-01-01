@@ -132,7 +132,7 @@ def quick_combat(
         extra["proximity_range"] = proximity_range
     (queue / "move-results").mkdir(parents=True, exist_ok=True)
     final_state = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
-    receiver = check_receiver(state, final_state, receiver["id"], character["id"], map_id)
+    receiver = check_receiver(backend, state, final_state, receiver["id"], character["id"], map_id)
     publish_quick_command(
         queue,
         "combat",

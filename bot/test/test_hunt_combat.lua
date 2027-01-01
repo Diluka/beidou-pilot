@@ -1,3 +1,4 @@
+local actions = dofile("bot/test/fixtures/weapon.lua")
 local skills = require("lib.combat.skills")
 local nav = dofile("bot/test/fixtures/synthetic.lua").navigation
 nav.platforms = {
@@ -31,7 +32,8 @@ local function typed(id, x, template, y)
     return target
 end
 -- 当前朝向能打两只主攻，另一边虽有一只主攻和更多杂怪，不能牺牲主攻覆盖数。
-local melee = {job=100, mp=100, hp=100, max_hp=100, attack_profile={weapon_id=1322005, family="mace", action_set=1},
+local melee = {job=100, mp=100, hp=100, max_hp=100,
+    attack_profile={weapon_id=1322005, family="mace", action_set=1, actions=actions.mace},
     skills={[1001005]={level=1,resource={damage=72,hpCon=8,mpCon=6,mobCount=6}}}}
 local swing = assert(skills.loadout(melee,{status="ok",checksums_valid=true,equipped={{slot=-11,item_id=1322005}}},
     {area_skill_id=1001005})).area

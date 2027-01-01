@@ -463,10 +463,9 @@ local function decide(goal, env, world, shot, here, move, fight)
     local round = phase == "fight" and field.stalled
     if round then
         local c = world.character
-        -- 只看命中、实际耗蓝或站位进展，不把续按、换目标和接战时的击退算成进展。
-        if fight.hits ~= round.hits
-            or fight.phase == "positioning" and math.abs(c.x - round.x) + math.abs(c.y - round.y) >= 24
-            or fight.phase == "engaged" and c.mp and round.mp and c.mp < round.mp then
+        -- 只看目标掉血、本人对目标的正伤害或站位进展；单凭耗蓝不能证明攻击有效。
+        if fight.hits ~= round.hits or fight.local_hit_seq ~= round.local_hit_seq
+            or fight.phase == "positioning" and math.abs(c.x - round.x) + math.abs(c.y - round.y) >= 24 then
             field.stalled = nil
         else
             round.ids = attempted(world, field, round.ids, fight.target_id)
@@ -550,7 +549,8 @@ local function decide(goal, env, world, shot, here, move, fight)
                         for tried in pairs(field.stalled.ids) do s.skipped[tried] = s.skipped[id] end
                     else
                         local c = world.character
-                        field.stalled = {ids = {[id] = true}, hits = fight.hits, x = c.x, y = c.y, mp = c.mp}
+                        field.stalled = {ids = {[id] = true}, hits = fight.hits, x = c.x, y = c.y,
+                            local_hit_seq = fight.local_hit_seq}
                     end
                 end
                 return issue(goal, env, "fight", "attack_stalled", s.field)
@@ -677,7 +677,7 @@ local function direct(goal, env)
             -- 离地后原版可能不再发布站姿框。只保留正在执行的这一跳，不以旧框重选攻击。
             if pending == "profile_pending" and c.on_ground == false and not c.on_rope and fight
                 and fight.phase == "jump_throw" and fight.jump_id and move and move.jump_id == fight.jump_id then return end
-            return pause(goal, env, reason)
+            return pause(goal, env, pending)
         end
         if skills.stop_reason(env.bot_root, reason) then return reason end
         return pause(goal, env, reason)

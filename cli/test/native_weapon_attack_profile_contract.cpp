@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-#include "Contract.h"
+#include "NativeObservation.h"
 #include "NativeWeaponAttackProfile.h"
 
 #include <array>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <iostream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -75,96 +77,90 @@ Memory Fixture(std::uint32_t weapon, std::uint32_t actionSet, const std::string&
     return memory;
 }
 
-Result Capture(const Memory& memory) {
+Result Capture(const Memory& memory, const std::string& root) {
     return BeiDouBridge::NativeWeaponAttackProfile::Capture(
-        user, [&](std::uintptr_t address, auto& output) { return memory.Read(address, output); });
+        user, [&](std::uintptr_t address, auto& output) { return memory.Read(address, output); }, root);
+}
 }
 
-// Check the whole prefix against the gaps in V17 Character/Weapon, including IDs outside the item span.
-void CheckWeapons(std::uint32_t prefix, std::uint32_t actionSet, const std::string& family, std::uint32_t last,
-                  const std::vector<std::uint32_t>& gaps) {
-    auto nextGap = gaps.begin();
-    for (std::uint32_t suffix = 0; suffix < 10000; ++suffix) {
-        const auto id = prefix * 10000 + suffix;
-        const bool gap = nextGap != gaps.end() && suffix == *nextGap;
-        if (gap) ++nextGap;
-        assert(VerifiedTuple(id, actionSet, family) == (suffix >= 2000 && suffix <= last && !gap));
-        assert(!VerifiedTuple(id, actionSet + 1, family));
-        assert(!VerifiedTuple(id, actionSet, "mace"));
+int main(int argc, char** argv) {
+    assert(argc >= 2);
+    const std::string root = argv[1];
+    if (argc == 3 && std::string(argv[2]) == "retry") {
+        using NativeObservation::WeaponAttackProfile;
+        const auto start = std::chrono::steady_clock::now();
+        const auto first = WeaponAttackProfile(root, 1442007, start);
+        assert(first.known && first.actionsPending && !first.actions);
+        std::cout << first.Document().Dump() << '\n';
+        const auto directory = std::filesystem::path(root) / "Character/Afterimage";
+        std::filesystem::copy_file(directory / "restored.img", directory / "poleArm.img");
+        for (const auto elapsed : {4999, 5000, 5001}) {
+            const auto current = WeaponAttackProfile(root, 1442007, start + std::chrono::milliseconds(elapsed));
+            std::cout << current.Document().Dump() << '\n';
+        }
+        return 0;
     }
-    assert(nextGap == gaps.end());
-}
-}
-
-int main() {
-    for (const auto& expected : std::array<Result, 10>{{
-             {true, Reason::None, 1322005, "mace", 1, 2},
-             {true, Reason::None, 1332007, "swordOS", 1, 4},
-             {true, Reason::None, 1402002, "swordTL", 5, 2},
-             {true, Reason::None, 1432000, "spear", 2, 2},
-             {true, Reason::None, 1452000, "bow", 3, 4},
-             {true, Reason::None, 1452051, "bow", 3, 4},
-             {true, Reason::None, 1462003, "crossBow", 4, 8},
-             {true, Reason::None, 1472000, "swordOL", 7, 6},
-             {true, Reason::None, 1472061, "swordOL", 7, 6},
-             {true, Reason::None, 1492000, "gun", 9, 4},
-         }}) {
-        const auto actual = Capture(
-            Fixture(expected.weaponId, expected.actionSet, expected.family, expected.moveAction | std::uint32_t{1}));
-        assert(actual.known && actual.reason == Reason::None && actual.weaponId == expected.weaponId
-               && actual.family == expected.family && actual.actionSet == expected.actionSet
-               && actual.moveAction == expected.moveAction);
+    for (int index = 2; index < argc; ++index) {
+        const auto profile = NativeObservation::WeaponAttackProfile(root, std::stoul(argv[index]));
+        std::cout << (profile.known ? profile.Document().Dump() : "null") << '\n';
     }
+    if (argc > 2) return 0;
 
-    CheckWeapons(133, 1, "swordOS", 2099,
-                 {2000, 2001, 2002, 2003, 2004, 2009, 2023, 2028, 2031, 2034, 2037, 2039, 2042, 2044, 2047,
-                  2048, 2050, 2052, 2053, 2058, 2062, 2064, 2065, 2067, 2068, 2069, 2070, 2071, 2072, 2074,
-                  2076, 2077, 2078, 2079, 2080, 2082, 2083, 2085, 2089, 2090, 2091, 2092, 2096, 2097, 2098});
-    assert(!VerifiedTuple(1332007, 1, "swordOL") && !VerifiedTuple(1332000, 1, "swordOL"));
-    CheckWeapons(140, 5, "swordTL", 2068, {2000, 2001, 2006, 2007, 2008, 2009, 2010, 2013, 2014, 2038,
-                                           2052, 2054, 2055, 2060, 2062, 2063, 2064, 2065, 2066, 2067});
-    CheckWeapons(143, 2, "spear", 2061, {2036, 2037, 2051, 2052, 2053, 2060});
-    CheckWeapons(145, 3, "bow", 2085, {2024, 2043, 2047, 2049, 2050, 2052, 2053, 2054, 2055, 2056, 2058,
-                                       2061, 2063, 2064, 2065, 2072, 2074, 2075, 2076, 2080, 2081, 2082});
-    CheckWeapons(147, 7, "swordOL", 2100, {2050, 2057, 2063, 2070, 2076, 2078, 2079, 2080, 2081, 2082,
-                                           2085, 2087, 2088, 2090, 2091, 2092, 2096, 2097, 2098, 2099});
-    CheckWeapons(149, 9, "gun", 2048, {2024, 2027, 2028, 2029, 2031, 2033, 2034, 2039, 2040, 2041, 2045, 2046, 2047});
-    assert(!VerifiedTuple(1402002, 2, "spear") && !VerifiedTuple(1432000, 5, "swordTL"));
-    assert(!VerifiedTuple(1452000, 7, "swordOL") && !VerifiedTuple(1472000, 3, "bow"));
-    assert(!VerifiedTuple(1322006, 1, "mace"));
+    using MapleControl::Value;
+    using NativeObservation::StaticEquipmentRequirements;
+    const auto equipped = StaticEquipmentRequirements(root, 1442007);
+    assert(equipped.known && equipped.level == 20 && equipped.job == 1 && equipped.strength == 0);
+    assert(equipped.attackSpeedKnown && equipped.attackSpeed == 7);
+    auto equipment = Value::Object();
+    equipped.AddWeaponTo(equipment, Value::Array({-1}));
+    assert(equipment.Dump() == "{}");
+    const auto cap = StaticEquipmentRequirements(root, 1002000);
+    assert(cap.known && cap.dexterity == 10 && cap.luck == 5 && !cap.attackSpeedKnown && !cap.actionSet);
+    assert(!StaticEquipmentRequirements(root, 1002001).known);
+    for (const auto id : {1472063, 1452053}) {
+        const auto invalid = StaticEquipmentRequirements(root, id);
+        assert(invalid.known);
+        invalid.AddWeaponTo(equipment, Value::Array({-11}));
+        assert(equipment.Dump() == "{}");
+    }
+    equipped.AddWeaponTo(equipment, Value::Array({-11}));
+    assert(equipment.Dump() == "{\"action_set\":2,\"after_image\":\"poleArm\"}");
 
-    unsigned crossbows = 0;
-    for (std::uint32_t id = 1460000; id < 1470000; ++id)
-        if (VerifiedTuple(id, 4, "crossBow")) ++crossbows;
-    assert(crossbows == 64 && VerifiedTuple(1462075, 4, "crossBow"));
-    assert(!VerifiedTuple(1462020, 4, "crossBow") && !VerifiedTuple(1462003, 3, "bow"));
-    assert(!VerifiedTuple(1462003, 3, "crossBow") && !VerifiedTuple(1462003, 4, "crossbow"));
-    assert(Capture(Fixture(1462003, 4, "crossBowX", 3)).reason == Reason::FieldUnavailable);
-
-    auto memory = Fixture(1452051, 1, "bow", 3);
-    auto result = Capture(memory);
-    assert(!result.known && result.reason == Reason::UnsupportedTuple);
-    memory = Fixture(1452051, 3, "mace", 3);
-    result = Capture(memory);
-    assert(!result.known && result.reason == Reason::UnsupportedTuple);
-    memory = Fixture(1452052, 3, "bow", 3);
-    result = Capture(memory);
-    assert(!result.known && result.reason == Reason::UnsupportedTuple);
+    auto memory = Fixture(1442007, 2, "poleArm", 3);
+    auto result = Capture(memory, root);
+    assert(result.profile.known && result.reason == Reason::None && result.profile.weaponId == 1442007
+           && result.profile.family == "poleArm" && result.profile.actionSet == 2 && result.profile.moveAction == 2);
+    auto output = MapleControl::Value::Object();
+    result.profile.AddTo(output);
+    std::cout << output.Dump() << '\n';
+    const auto moved = Capture(Fixture(1442007, 2, "poleArm", 4), root);
+    assert(moved.profile.moveAction == 4 && moved.profile.actions == result.profile.actions);
+    const auto swapped = Capture(Fixture(1442009, 2, "poleArm", 5), root);
+    assert(swapped.profile.known && swapped.profile.weaponId == 1442009 && swapped.profile.actions
+           && swapped.profile.actions == result.profile.actions);
+    assert(Capture(Fixture(1442007, 1, "poleArm", 3), root).reason == Reason::UnsupportedTuple);
+    assert(Capture(Fixture(1442007, 2, "spear", 3), root).reason == Reason::UnsupportedTuple);
+    assert(Capture(Fixture(1442008, 2, "poleArm", 3), root).reason == Reason::UnsupportedTuple);
+    assert(Capture(Fixture(1462003, 4, "crossBowX", 3), root).reason == Reason::FieldUnavailable);
+    assert(!Capture(memory, "").profile.known);
+    assert(!Capture(memory, root + "/other").profile.known);
+    const auto reloaded = Capture(memory, root);
+    assert(reloaded.profile.known && reloaded.profile.actions && reloaded.profile.actions != result.profile.actions);
 
     memory = Fixture(1322005, 1, "mace", 2);
     memory.Put(kActionSetFingerprint, std::array<unsigned char, 13>{});
-    result = Capture(memory);
-    assert(!result.known && result.reason == Reason::FingerprintMismatch);
+    result = Capture(memory, root);
+    assert(!result.profile.known && result.reason == Reason::FingerprintMismatch);
 
     memory = Fixture(1322005, 1, "mace", 2);
     memory.Put(kLocalUserGlobal, static_cast<std::uint32_t>(user + 4));
-    result = Capture(memory);
-    assert(!result.known && result.reason == Reason::UserMismatch);
+    result = Capture(memory, root);
+    assert(!result.profile.known && result.reason == Reason::UserMismatch);
 
     memory = Fixture(1322005, 1, "mace", 2);
     memory.Put(characters - 4, static_cast<std::uint32_t>(3));
-    result = Capture(memory);
-    assert(!result.known && result.reason == Reason::FieldUnavailable);
+    result = Capture(memory, root);
+    assert(!result.profile.known && result.reason == Reason::FieldUnavailable);
 
     MapleControl::AttackProfile profile;
     auto character = MapleControl::Value::Object();

@@ -16,7 +16,8 @@ from .bot_package import is_agent_manager
 from .bridge import BridgeClient, BridgeSnapshot
 from .control_lease import atomic_write_text
 from .quick_mailbox import (
-    bot_mailbox, check_receiver, command_receiver, publish_quick_command, queued, quick_observe, require_receiver,
+    bot_mailbox, check_handoff, check_receiver, command_receiver, publish_quick_command, queued, quick_observe,
+    require_receiver,
 )
 
 
@@ -123,7 +124,7 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
         if latest.get("map_id") != start or latest.get("map_checksum_valid") is not True:
             raise ClientError("map_changed", "当前地图已变化或无法确认，未请求移动。")
     final = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
-    receiver = check_receiver(state, final, receiver["id"], character["id"], start)
+    receiver = check_receiver(backend, state, final, receiver["id"], character["id"], start)
     publish_quick_command(
         queue,
         "move",
@@ -229,6 +230,7 @@ def quick_idle(backend: Backend, *, if_request_id: str | None = None) -> JsonObj
             _check_pending_handoff(queue.parent, state, character["id"])
             return {"status": "idle", "manager_running": False,
                     "message": "当前任务已停止，机器人主控未运行。", "request_id": request_id}
+    check_handoff(backend, state, receiver)
     publish_quick_command(
         queue, "stop", request_id, time.time_ns() // 1_000_000, receiver["id"], character["id"],
         extra={"if_request_id": if_request_id} if if_request_id is not None else None,

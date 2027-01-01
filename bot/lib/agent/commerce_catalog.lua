@@ -22,13 +22,20 @@ end
 
 local function equipment(f)
     -- 固定字段顺序取自 _equipment_projection；FILETIME 不转浮点。
-    if #f ~= 6 + #requirements + #stats or not f[#f]:match("^%d+$") then return end
+    local expiration = 6 + #requirements + #stats
+    if (#f ~= expiration and #f ~= expiration + 2) or not f[expiration]:match("^%d+$") then return end
     local slot = integer(f[3], -51, -1)
     local remaining = integer(f[4], 0, 2147483647)
     local speed = integer(f[5], 0, 2147483647)
     if not slot or not remaining or not speed or (slot ~= -11 and speed ~= 0) then return end
     local item = {facts_complete=true, ordinary=true, body_slots={slot}, destination_slot=slot,
-        remaining_upgrade_slots=remaining, upgrade_count=0, expiration=f[#f], requirements_known=true, requirements={}}
+        remaining_upgrade_slots=remaining, upgrade_count=0, expiration=f[expiration], requirements_known=true, requirements={}}
+    -- 旧目录或缺失动作的武器仍可用于背包盘点，但不能据此推断适合职业路线。
+    if #f > expiration then
+        local action, family = integer(f[expiration + 1], 1, 0xffffffff), f[expiration + 2]
+        if slot ~= -11 or not action or #family > 8 or not family:match("^[A-Za-z]+$") then return end
+        item.action_set, item.after_image = action, family
+    end
     if slot == -11 then
         item.weapon_category = tonumber(f[1]) // 10000
         item.attack_speed = speed

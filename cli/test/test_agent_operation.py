@@ -385,6 +385,34 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.actions, [["shop", "close"]])
         self.assertEqual(self.resumes[0]["result"]["status"], "closed")
 
+    def test_group_purchase_waits_for_ready_frame_and_resumes_once(self):
+        self.supervisor.sleep = lambda _: None
+        self.bridge_view.side_effect = [self.state, dict(self.state, ready=False), self.state, self.state]
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual([p["result"]["status"] for p in self.resumes], ["bought_group"])
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertEqual(len(self.actions), 1)
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+
+    def test_close_waits_for_ready_frame_and_resumes_once(self):
+        self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
+        self.response["data"] = {"closed": True}
+        self.supervisor.sleep = lambda _: None
+        self.bridge_view.side_effect = [self.state, dict(self.state, ready=False), self.state, self.state]
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual([p["result"]["status"] for p in self.resumes], ["closed"])
+        self.assertEqual(self.actions, [["shop", "close"]])
+
+    def test_close_unconfirmed_window_only_recovers_idle(self):
+        self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
+        self.response = {"ok": False, "error": {"code": "shop_lifecycle_not_confirmed",
+                         "details": {"lifecycle_result": "unknown"}}}
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["shop_close"])
+        self.assertEqual(self.actions, [["shop", "close"]])
+        self.assertEqual(self.fence()["status"], "unknown")
+
     def test_stale_inside_close_releases_input_and_later_starts_only_idle(self):
         self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
         self.response = {"ok": False, "error": {"code": "stale_bridge_state"}}
@@ -610,7 +638,16 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.fence()["status"], "unknown")
         self.assertIn("stale_bridge_state", self.fence()["message"])
         self.assertTrue(self.supervisor.control_lease_path.exists())
-        self.assertIsNone(self.supervisor.pending_idle)
+        for elapsed in (1, 30, 600, 3600):
+            self.supervisor.now_ms = lambda: self.handoff["created_ms"] + elapsed * 1000
+            self.assertFalse(self.supervisor.poll_once())
+            self.assertTrue(self.supervisor.control_lease_path.exists())
+            self.assertFalse(self.resumes or self.idle)
+        self.bridge_view.side_effect = None
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["resident"])
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.assertEqual(self.fence()["status"], "unknown")
         self.wake.write_text(SESSION + "\n")
         self.assertTrue(poll(self.supervisor))
         self.assertFalse(self.resumes)
@@ -884,6 +921,26 @@ class AgentOperationTest(AgentOperationCase):
         self.assertFalse(poll(self.supervisor))
         self.assertEqual(len(self.actions), 1)
 
+    def test_partial_wear_only_accepts_existing_pet_and_matching_progress(self):
+        self.configure_wear(completed=1)
+        batch = {"pet_id": 5000041, "manifest": "1812000:1;"}
+        self.handoff["operation"].update(item_id=1812000, slot=1, **batch)
+        self.response["data"].update(set_complete=False, **batch)
+        startup = self.handoff["resume"]["startup"]
+        startup.update(pet_id=5000041, positions={"1812000": 1}, worn=0)
+        for changes in (
+            {"worn": 1}, {"worn": False}, {"resume_only": False}, {"positions": {"1812000": 2}},
+            {"positions": {"1812000": 1, "1812001": 1}}, {"positions": {"1812000": 1, "1812001": 2}},
+        ):
+            with self.subTest(changes=changes), patch.dict(startup, changes):
+                self.wake.write_text(SESSION + "\n")
+                self.assertTrue(poll(self.supervisor))
+                self.assertFalse(self.actions)
+        self.wake.write_text(SESSION + "\n")
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual([a[:4] for a in self.actions], [["pet", "wear-set", "--manifest", "1812000:1;"]])
+        self.assertFalse(self.resumes[0]["result"]["set_complete"])
+
     def test_wear_unknown_window_change_never_resumes(self):
         self.configure_wear()
         self.response = {"ok": False, "error": {"code": "pet_wear_unconfirmed", "details": {"cause": "window_changed"}}}
@@ -980,6 +1037,26 @@ class AgentOperationTest(AgentOperationCase):
         self.assertTrue(poll(self.supervisor))
         self.assertFalse(self.resumes)
         self.assertEqual(self.fence()["status"], "unknown")
+        self.assertEqual(len(self.actions), 1)
+
+    def test_pet_purchase_unconfirmed_waits_for_return_without_rebuying(self):
+        self.configure_set()
+        self.supervisor.sleep = lambda _: None
+        self.response = {"ok": False, "error": {"code": "pet_purchase_unconfirmed",
+                         "details": {"cause": "cashshop_notice_not_dismissed"}}}
+        self.assertTrue(self.supervisor.poll_once())
+        page = {"grid_count": 1, "modal_count": 0, "notice_count": 1}
+        with patch("beidou_pilot.cashshop.read_cashshop", side_effect=[
+            ClientError("native_observation_timeout", "暂缺"), page, page,
+        ]):
+            self.assertFalse(self.supervisor.poll_once())
+            self.assertFalse(self.supervisor.poll_once())
+            self.assertTrue(self.supervisor.control_lease_path.exists())
+            page.update(grid_count=0, notice_count=0)
+            self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["resident"])
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(self.resumes or self.supervisor.control_lease_path.exists())
         self.assertEqual(len(self.actions), 1)
 
     def test_claim_passes_cash_balance(self):
@@ -1264,6 +1341,157 @@ class AgentOperationTest(AgentOperationCase):
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(len(self.actions), 1)
         self.assertFalse(self.resumes)
+
+    def test_unknown_group_waits_for_clear_input_without_replaying_trade(self):
+        self.supervisor.sleep = lambda _: None
+        self.response = {"ok": False, "error": {"code": "shop_trade_not_confirmed"}}
+        self.assertTrue(self.supervisor.poll_once())
+        pending = self.supervisor.bridge_lock_path.parent / "shop-action.txt"
+        pending.touch()
+        self.assertFalse(self.supervisor.poll_once())
+        pending.unlink()
+        self.shop["busy"] = True
+        self.assertFalse(self.supervisor.poll_once())
+        self.shop["busy"] = False
+        self.state["held_keys"] = [38]
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertTrue(self.supervisor.control_lease_path.exists())
+        self.state["held_keys"] = []
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["resident"])
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(self.resumes or self.supervisor.control_lease_path.exists())
+        self.assertEqual(len(self.actions), 1)
+
+    def test_unknown_group_cannot_replace_another_lease(self):
+        self.response = SupplySupervisorError("timeout", uncertain=True)
+        self.assertTrue(self.supervisor.poll_once())
+        lease = self.supervisor.control_lease_path
+        replacement = json.dumps(dict(json.loads(lease.read_text()), token="other"))
+        lease.write_text(replacement)
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertFalse(self.idle or self.resumes)
+        self.assertEqual(lease.read_text(), replacement)
+
+    def busy_shop(self, code):
+        with patch("beidou_pilot.backend.load_runtime"):
+            backend = Backend(self.supervisor.client_root)
+        observer = self.enterContext(patch("beidou_pilot.backend.NativeObserver"))
+        observer.return_value.observe.side_effect = ClientError(code, "读取商店失败")
+        self.shop_view.side_effect = lambda _, groups: backend.read("shop")
+
+    def test_busy_native_shop_before_close_only_recovers_idle(self):
+        self.handoff["operation"] = {"kind": "shop_close", "npc_id": 123}
+        self.busy_shop("native_observation_busy")
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.wake.exists())
+        self.shop_view.side_effect = self.read_shop
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["shop_close"])
+        self.assertFalse(self.actions or self.resumes)
+
+    def test_busy_native_shop_during_unknown_trade_keeps_recovery(self):
+        self.supervisor.sleep = lambda _: None
+        self.response = SupplySupervisorError("timeout", uncertain=True)
+        self.assertTrue(self.supervisor.poll_once())
+        self.busy_shop("native_observation_busy")
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertTrue(self.supervisor.control_lease_path.exists())
+        self.shop_view.side_effect = self.read_shop
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["resident"])
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+
+    def test_wrapped_shop_identity_error_is_not_retried(self):
+        self.response = SupplySupervisorError("timeout", uncertain=True)
+        self.assertTrue(self.supervisor.poll_once())
+        self.busy_shop("bridge_session_mismatch")
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertIsNone(self.supervisor.pending_idle)
+        self.assertTrue(self.supervisor.control_lease_path.exists())
+        self.assertFalse(self.idle or self.resumes)
+
+    def reject_idle_start(self):
+        self.supervisor.sleep = lambda _: None
+        self.response = SupplySupervisorError("timeout", uncertain=True)
+        self.assertTrue(self.supervisor.poll_once())
+        command = {"id": "cd" * 16, "status": "rejected", "reason": "invalid_or_stale_command"}
+
+        def reject(args, timeout):
+            self.assertEqual(args, ["script", "start"])
+            self.state["command"] = command
+            return {"ok": False, "error": {"code": "bridge_command_rejected", "details": {
+                "script_submitted": True, "script_admitted": False,
+                "request_id": command["id"], "reason": command["reason"],
+            }}}
+
+        self.supervisor.runner = reject
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertTrue(self.supervisor.control_lease_path.exists())
+        self.supervisor.runner = self.run_cli
+
+    def test_retained_lease_rechecks_exact_rejected_idle_command(self):
+        self.reject_idle_start()
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertEqual(self.idle, ["resident"])
+        self.assertEqual(len(self.actions), 1)
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+
+    def test_retained_lease_never_restarts_for_someone_elses_rejection(self):
+        self.reject_idle_start()
+        self.state["command"]["id"] = "ef" * 16
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertFalse(self.idle or self.resumes)
+        self.assertTrue(self.supervisor.control_lease_path.exists())
+
+    def test_unknown_group_never_retries_a_missing_start_receipt(self):
+        self.response = SupplySupervisorError("timeout", uncertain=True)
+        self.assertTrue(self.supervisor.poll_once())
+        starts = []
+
+        def run(args, timeout):
+            starts.append(args)
+            raise SupplySupervisorError("start timeout", uncertain=True)
+
+        self.supervisor.runner = run
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertEqual(starts, [["script", "start"]])
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.fence()["status"], "unknown")
+
+    def test_unconfirmed_executors_only_release_lease_after_matching_successor(self):
+        self.supervisor.sleep = lambda _: None
+        self.response = SupplySupervisorError("timeout", uncertain=True)
+        self.assertTrue(self.supervisor.poll_once())
+        session = "cd" * 16
+        starts = []
+
+        def run(args, timeout):
+            starts.append(args)
+            return {"ok": False, "error": {"code": "bot_sessions_unconfirmed", "details": {
+                "script_submitted": True, "script_id": session,
+            }}}
+
+        self.supervisor.runner = run
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertTrue(self.supervisor.control_lease_path.exists())
+        manager = dict(self.controller, id=session, status="running", control_released=False)
+        self.state.update(script=manager, character_id=7)
+        self.state["scripts"].append(manager)
+        with patch.dict(manager, id="ef" * 16):
+            self.assertFalse(self.supervisor.poll_once())
+            self.assertTrue(self.supervisor.control_lease_path.exists())
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.assertEqual(starts, [["script", "start"]])
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.fence()["status"], "unknown")
 
     def test_interrupted_write_retains_lease(self):
         self.response = SupplySupervisorError("timeout", uncertain=True)

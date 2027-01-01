@@ -24,6 +24,86 @@ do
     assert(damaged:read("growth-sp.receipt.lua") == "return {{")
 end
 
+-- 同图死亡时，旧加点不能占着事务槽阻止复活；撤槽不代表可以再加一次。
+for _, action in ipairs({ "skill_up", "auto_ap" }) do
+    local c = Client.new()
+    local actor = c.character
+    actor.job, actor.level, actor.str, actor.dex, actor.int, actor.luk = 400, 20, 10, 4, 4, 4
+    local ap = action == "auto_ap"
+    local path = ap and "growth-ap.receipt.lua" or "growth-sp.receipt.lua"
+    c:write("management.state", "target_job=422\nmanage_ap=1\nmanage_sp=1\nmanage_revive=1\n")
+    c:start()
+    c:advance(500)
+    c:allow(action, "revive")
+    actor.ap, actor.sp = ap and 5 or 0, ap and 0 or 1
+    local first = c:expect(action)
+    if ap then c:dispatch(first) end
+    actor.hp = 0
+    local revive = c:expect("revive")
+    assert(revive.token and c:read(path) and c:expect("release").token == first.token)
+    c:dispatch(revive)
+    actor.hp = 50
+    c:advance(3200)
+    assert(c:count(action) == 1 and c:count("revive") == 1 and c:read(path))
+end
+
+-- 入口拒绝和受理后的派发前拒绝均不应锁死转职；无回执或已派发则继续保留凭证。
+for _, action in ipairs({ "skill_up", "auto_ap" }) do
+    for _, outcome in ipairs({ "missing", "sent", "denied", "rejected", "recover", "revoked", "changed" }) do
+        local c = Client.new()
+        local actor = c.character
+        actor.job, actor.level, actor.str, actor.dex, actor.int, actor.luk = 400, 20, 10, 4, 4, 4
+        local ap = action == "auto_ap"
+        local path = ap and "growth-ap.receipt.lua" or "growth-sp.receipt.lua"
+        local reason = ap and "auto_ap_state_unavailable" or "skill_up_gate_closed"
+        c:write("management.state", "target_job=422\nmanage_ap=1\nmanage_sp=1\nmanage_advance=1\n")
+        c:start()
+        c:advance(500)
+        c:allow(action)
+        if outcome == "denied" then c.deny[action] = ap and reason or "skill_up_state_unavailable" end
+        actor.ap, actor.sp = ap and 5 or 0, ap and 0 or 1
+        local first = c:expect(action)
+        assert(c:read(path))
+        if outcome == "denied" then
+            assert(first.denied and not first.token)
+        elseif outcome == "sent" then
+            c:dispatch(first)
+            c:advance(300)
+            c:reject(first, reason) -- 后续反馈不能覆盖已经观察到的派发。
+        elseif outcome ~= "missing" then
+            c:reject(first, reason)
+        end
+        if outcome == "changed" then c:enter(c.world.map_id, 20, 100) end
+        if outcome == "revoked" then
+            c:manage()
+            c:advance(3200)
+            assert(not c:read(path) and c:count(action) == 1 and not c:read("advance.request"))
+            c:write("management.state", "target_job=422\nmanage_advance=1\n")
+        end
+        if outcome == "recover" then
+            c:advance(1000)
+            assert(not c:read(path) and c:count(action) == 1)
+            local retry = c:expect(action, 2)
+            assert(retry.token and retry.token ~= first.token and c:read(path))
+            c:dispatch(retry)
+            if ap then
+                actor.ap, actor.str = 0, 15
+            else
+                actor.sp, actor.skills[("%d"):format(retry.skill_id)] = 0, { level = 1 }
+            end
+        end
+        actor.level = 30
+        c:tick(3300)
+        c:advance(1000)
+        assert(c:count(action) == (outcome == "recover" and 2 or 1))
+        if outcome == "missing" or outcome == "sent" or outcome == "changed" then
+            assert(c:read(path) and not c:read("advance.request"))
+        else
+            assert(not c:read(path) and c:read("advance.request") == c.id .. "\n", action .. ":" .. outcome)
+        end
+    end
+end
+
 local c = Client.new()
 local ap, sp = "growth-ap.receipt.lua", "growth-sp.receipt.lua"
 local function advance_request()

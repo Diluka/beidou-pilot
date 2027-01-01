@@ -4,42 +4,38 @@ local ammo = require("lib.ammo")
 local costs = require("lib.agent.condition_skills")
 local M = {}
 
--- 原生 attack_profile 只发布逐件核对过的 V17 武器和现场形象组合。
--- 武器类型只选候选表，仍须核对装备槽、动作组和形象，不能按编号前缀放行。
-local weapon_actions = {
-    [132] = {family = "mace", action_set = 1,
-        ordinary = {{0, -61, 77, -9}, {-12, -55, 69, 11}, {20, -50, 94, -14},
-            {17, -30, 82, -14}, {14, -30, 82, -12}},
-        final = {{3, -40, 118, 1}, {36, -32, 108, -10}}},
-    [133] = {family = "swordOS", action_set = 1,
-        ordinary = {{11, -51, 85, -11}, {9, -58, 85, -11}, {-5, -50, 64, 2}, {18, -41, 78, -14},
-            {27, -28, 74, -18}, {27, -26, 70, -15}, {27, -26, 77, -15}}},
-    -- 双手长剑的第 10 号变体挥击较远，保留两种可能，不能只按较远的框判定。
-    [140] = {family = "swordTL", action_set = 5,
-        ordinary = {{47, -95, 100, 2}, {31, -87, 86, -8}, {28, -83, 87, 24},
-            {16, -32, 110, -10}, {44, -32, 127, -10},
-            {47, -95, 110, 2}, {31, -87, 96, -8}, {28, -83, 92, 24}},
-        final = {{55, -106, 116, 10}, {50, -34, 135, -6}, {55, -106, 123, 10}}},
-    [143] = {family = "spear", action_set = 2,
-        ordinary = {{51, -120, 133, 24}, {47, -122, 116, 20}, {52, -125, 120, 20},
-            {36, -33, 130, -4}, {24, -46, 111, 0}},
-        final = {{67, -123, 144, 23}, {10, -34, 124, -1}}},
-    [145] = {family = "bow", action_set = 3, ammo = 2060, near = {30, 65},
-        ordinary = {{0, -81, 30, 5}, {0, -73, 30, 14}}},
-    [146] = {family = "crossBow", action_set = 4, ammo = 2061, near = {30, 65},
-        ordinary = {{0, -81, 30, 5}, {0, -26, 30, -10}}},
-    [147] = {family = "swordOL", action_set = 7, ammo = 2070, near = {65},
-        ordinary = {{20, -30, 84, -15}, {12, -30, 83, -16}}},
-    -- 普通子弹路径不接受 2331、2332 特种弹。动作组 9 仅有 swingT1、swingT2，早退保留 65。
-    [149] = {family = "gun", action_set = 9, ammo = 2330, near = {61, 63, 65},
-        ordinary = {{31, -54, 63, -5}, {15, -36, 61, -5}}},
+-- V17 站立动作选择器。只列该机制可能选用的动作，不把同一形象的俯卧、蓄力、
+-- 其他职业动作混进来。具体坐标由原生按实装、动作组和攻击形象从本端资源读取。
+local swings = {
+    [1] = {"swingO1", "swingO2", "swingO3", "stabO1", "stabO2", "swingOF", "stabOF"},
+    [2] = {"swingP1", "swingP2", "swingT2", "stabT1", "stabT2", "swingPF", "stabTF"},
+    [5] = {"swingT1", "swingT2", "swingT3", "stabO1", "stabO2", "swingTF", "stabOF"},
 }
+local projectiles = {
+    [145] = {family = "bow", action_set = 3, ammo = 2060, "swingT1", "swingT3"},
+    [146] = {family = "crossBow", action_set = 4, ammo = 2061, "swingT1", "stabT1"},
+    [147] = {family = "swordOL", action_set = 7, ammo = 2070, "stabO1", "stabO2"},
+    [149] = {family = "gun", action_set = 9, ammo = 2330, "swingT1", "swingT2"},
+}
+
+local function rectangles(profile, names, count)
+    local boxes = {}
+    for i = 1, count do
+        local variants = profile.actions[names[i]]
+        if not variants or #variants == 0 then return end
+        for _, raw in ipairs(variants) do
+            -- 原框朝左。每个变体独立求交；缺少候选时不能把剩下的框当作必然选择。
+            boxes[#boxes + 1] = {-raw[3], raw[2], -raw[1], raw[4]}
+        end
+    end
+    return boxes
+end
 
 function M.ammo_requirement(kind, row, fallback)
     local need = row.bulletConsume or row.bulletCount or fallback
     -- 双弹射击的等级表必须明确两发，不能按普攻一发推断。
     if kind == 149 and (row.bulletCount ~= 2 or need ~= 2) then return end
-    return weapon_actions[kind].ammo, need
+    return projectiles[kind].ammo, need
 end
 
 -- 查询不给动作授权，不因缺蓝偷偷换成普通攻击。资源提示不流入求交或施放兜底。
@@ -76,42 +72,54 @@ function M.query(skill_id, character, inventory, bullet_count)
         attack.weapon_id = weapon
         return attack
     end
-    local actions = weapon and weapon_actions[weapon // 10000]
-    if not effect or not profile or not actions or profile.weapon_id ~= weapon
-        or profile.family ~= actions.family or profile.action_set ~= actions.action_set then return attack end
+    if not effect or not weapon or not profile or profile.weapon_id ~= weapon then return attack end
+    local actions = projectiles[weapon // 10000]
     local g = effect.geometry
-    if g.kind == "action_rectangle" and (not skill_id or actions.final) then
-        g.boxes = {table.unpack(actions.ordinary)}
-        -- The native type-3 path consumes final actions; keep the ordinary
-        -- alternatives too until those skill records' type is directly observed.
-        if skill_id then for _, box in ipairs(actions.final) do g.boxes[#g.boxes + 1] = box end end
+    if profile.actions_pending and (g.kind == "action_rectangle" and swings[profile.action_set]
+        or effect.evidence == "physical_projectile" and actions and actions.action_set == profile.action_set
+            and actions.family == profile.family and weapon ~= 1472063) then
+        attack.status, attack.reason, attack.effects = "unknown", "profile_pending", {}
+        return attack
+    end
+    if not profile.actions then return attack end
+    if g.kind == "action_rectangle" then
+        local names = swings[profile.action_set]
+        if not names then return attack end
+        -- 普攻只用常规动作，挥击技能还要计入两种终结动作。
+        g.boxes = rectangles(profile, names, skill_id and #names or #names - 2)
+        if not g.boxes then return attack end
         g.far_x = 0
         for _, box in ipairs(g.boxes) do g.far_x = math.max(g.far_x, box[3], -box[1]) end
         effect.obstruction = "ignore_terrain"
-    elseif effect.evidence == "physical_projectile" and g.far_x and actions.near then
+    elseif effect.evidence == "physical_projectile" and g.far_x and actions and weapon ~= 1472063
+        and profile.family == actions.family and profile.action_set == actions.action_set then
+        local guard = rectangles(profile, actions, #actions)
+        if not guard then return attack end
         local family, need = actions.ammo, 1
         if skill_id then family, need = M.ammo_requirement(weapon // 10000, learned.resource or {}, bullet_count or 1) end
         if not need then
             attack.status, attack.reason, attack.effects = "unknown", "skill_resource_unavailable", {}
             return attack
         end
-        local available = false
-        for _, item in ipairs(inventory.items or {}) do
-            if item.item_id // 1000 == family and ammo.usable(character.level, item.item_id)
-                and item.quantity and item.quantity >= need then
-                available = true
-                break
-            end
-        end
-        if not available then
-            attack.status, attack.reason, attack.effects = "unknown", "projectile_ammo_unverified", {}
+        local available = ammo.stock(inventory, family, character.level)
+        if not available or available < need then
+            attack.status, attack.effects = "unknown", {}
+            attack.reason = available and "projectile_ammo_unverified" or "inventory_unknown"
             return attack
         end
-        g.near_candidates, g.melee_guard = actions.near, actions.ordinary
+        -- 原版近挥探测早退时使用 65，否则从每个候选动作框得到扫描起点。
+        local near, seen = {65}, {[65] = true}
+        for _, rect in ipairs(guard) do
+            local x = math.max(rect[1] + 1, math.min(65, rect[3]))
+            if not seen[x] then near[#near + 1], seen[x] = x, true end
+        end
+        table.sort(near)
+        g.near_candidates, g.melee_guard = near, guard
     else
         return attack
     end
     attack.weapon_id = weapon
+    effect.missing, effect.status, attack.status, attack.reason = {}, "known", "known", nil
     return attack
 end
 

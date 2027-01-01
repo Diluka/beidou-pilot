@@ -1214,8 +1214,7 @@ MapleControl::Fact BeiDouTickAdapter::AttackTerrain(std::uint32_t skill, std::ui
     const bool magic = MagicBulletSkill(skill, farDistance);
     const auto& profile = previousState.character.attackProfile;
     // The ray uses the current origin and foothold. The avatar's movement animation is not a cast gate.
-    const bool physical = profile.known && previousState.onGround == Fact::True
-                          && ValidPhysicalFarDistance(profile.weaponId, skill, farDistance);
+    const bool physical = previousState.onGround == Fact::True && ValidPhysicalFarDistance(profile, skill, farDistance);
     if (!magic && !physical) return Fact::Unknown;
     const auto target = std::find_if(trajectoryMobs.begin(), trajectoryMobs.end(),
                                      [object](const auto& row) { return row.id == object; });
@@ -1228,13 +1227,13 @@ MapleControl::Fact BeiDouTickAdapter::AttackTerrain(std::uint32_t skill, std::ui
     const Context context{matched, trajectoryGameThread};
     const auto direction = facingLeft ? Direction::Left : Direction::Right;
     const auto read = [](auto address, auto& output) { return ReadAt(address, output); };
-    const auto status = magic ? EvaluateMagicBullet(context, currentNative.user, target->address, target->position,
-                                                    direction, read, ReadCurrentMobRect, InvokeOriginal)
-                                    .status
-                              : EvaluatePhysicalProjectile(context, currentNative.user, target->address,
-                                                           target->position, profile.weaponId, skill, farDistance,
-                                                           direction, read, ReadCurrentMobRect, InvokeOriginal)
-                                    .status;
+    const auto status =
+        magic ? EvaluateMagicBullet(context, currentNative.user, target->address, target->position, direction, read,
+                                    ReadCurrentMobRect, InvokeOriginal)
+                    .status
+              : EvaluatePhysicalProjectile(context, currentNative.user, target->address, target->position, profile,
+                                           skill, farDistance, direction, read, ReadCurrentMobRect, InvokeOriginal)
+                    .status;
     if (status == Status::Clear) return Fact::True;
     if (status == Status::Blocked) return Fact::False;
     return Fact::Unknown;
@@ -1423,11 +1422,9 @@ MapleControl::State CaptureState(NativeContext& native, bool retainTrajectoryTar
             static const bool v17 = NativeAutoApExecutableMatches() == NativeAutoApHash::Match;
             if (v17) {
                 state.dropGateOpen = BeiDouBridge::NativeDropAction::ReadGate(native.user, ReadAt<std::uint32_t>);
-                const auto profile = BeiDouBridge::NativeWeaponAttackProfile::Capture(
-                    native.user, [](std::uintptr_t address, auto& output) { return ReadAt(address, output); });
-                if (profile.known)
-                    state.character.attackProfile = {true, profile.weaponId, profile.family, profile.actionSet,
-                                                     profile.moveAction};
+                const auto read = [](std::uintptr_t address, auto& output) { return ReadAt(address, output); };
+                state.character.attackProfile =
+                    BeiDouBridge::NativeWeaponAttackProfile::Capture(native.user, read, sceneDataRoot).profile;
             }
         }
     }

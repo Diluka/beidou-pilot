@@ -3,7 +3,7 @@
 local effects = require("lib.skill_effects")
 local buffs = require("lib.agent.condition_skills")
 local ranges = require("lib.hunt_range")
-local usable = require("lib.ammo").usable
+local ammunition = require("lib.ammo")
 local paths = require("lib.profession.skill_templates")
 local M = {}
 
@@ -26,14 +26,14 @@ local function weapon_id(inv)
     return id
 end
 
-local function stock(inv, id, family, level)
+local function stock(inv, id)
     if not inv or inv.status ~= "ok" or inv.checksums_valid ~= true or not inv.items then return end
+    if inv.capacities and not inv.capacities[tostring(id // 1000000)] then return end
     local n = 0
     for _, item in ipairs(inv.items) do
-        if (id and item.item_id == id) or (family and item.item_id // 1000 == family and usable(level, item.item_id)) then
+        if item.item_id == id then
             if not item.quantity or item.quantity < 0 then return end
-            -- 不能把两个不足一次投射的弹药槽拼成一组。
-            n = family and math.max(n, item.quantity) or n + item.quantity
+            n = n + item.quantity
         end
     end
     return n
@@ -57,7 +57,7 @@ local function resources(out, character, inventory, active, catalog, row)
             end
             local ammo, need = ranges.ammo_requirement(kind, row, id == 3001004 and 1)
             if not need or need <= 0 then return "ammo_cost_unknown" end
-            out.ammo = { family = ammo, need = need, available = stock(inventory, nil, ammo, character.level) }
+            out.ammo = { family = ammo, need = need, available = ammunition.stock(inventory, ammo, character.level) }
             if not out.ammo.available then return "inventory_unknown" end
             if out.ammo.available < need then return "ammo_insufficient" end
         end
@@ -189,7 +189,7 @@ function M.inspect(game, id, catalog, remaining)
             first.obstruction = shot.effects[1].obstruction
             out.profile = shot.weapon_id
         else
-            out.range_reason = "skill_range_unverified"
+            out.range_reason = shot.reason == "profile_pending" and shot.reason or "skill_range_unverified"
         end
     end
     out.usable = out.reason == nil

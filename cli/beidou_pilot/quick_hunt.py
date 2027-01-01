@@ -49,7 +49,7 @@ def quick_hunt(
     if target_map_id is not None and target_map_id != map_id:
         raise ClientError("map_changed", "角色已换图，请重新选择狩猎目标。")
     final = BridgeClient(backend.root, backend.name, backend.instance).snapshot()
-    receiver = check_receiver(state, final, receiver["id"], character["id"], map_id)
+    receiver = check_receiver(backend, state, final, receiver["id"], character["id"], map_id)
     extra: dict[str, str | int] = {
         "map_id": map_id,
         "scene_generation": state["scene_generation"],

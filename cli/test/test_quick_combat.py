@@ -67,6 +67,16 @@ class QuickCombatTests(unittest.TestCase):
             "region_left": -190, "region_top": -100, "region_right": 210, "region_bottom": 140,
         }, kwargs["extra"])
 
+    def test_final_completed_controller_without_wakeup_cannot_receive_combat(self):
+        previous = dict(self.agent_state["scripts"][0], status="completed", control_released=True,
+                        reason="script_returned", return_reason="agent_handoff",
+                        return_value={"done": True, "command_handoff": True, "character_id": 7})
+        final = dict(self.agent_state, scripts=[previous])
+        with self.assertRaises(ClientError) as error:
+            self.run_combat("ok", final=final)
+        self.assertEqual(error.exception.code, "input_busy")
+        self.assertFalse(list((self.queue / "done").iterdir()))
+
     def test_dev_skill_proxy_is_forwarded(self):
         calls, _ = self.run_combat("ok", half_width=64, half_height=32, skill_id=4001002, proximity_range=90)
         extra = calls[0][1]["extra"]

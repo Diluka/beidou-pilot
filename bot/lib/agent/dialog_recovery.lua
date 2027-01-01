@@ -65,7 +65,7 @@ function M.step(ctx, state, world)
 
     if not job then
         maintenance.pause_route(worker)
-        job = {attempts = 0, origin = state.targets_generation or world.scene_generation, started = now}
+        job = {attempts = 0, closes = 0, origin = state.targets_generation or world.scene_generation, blocked = 0}
         state.recovery, state.targets_at = job, nil
     end
     local paused = ctx.shared.publish(protocol.DIALOG_TOPIC, true, protocol.STATE_TTL_MS, "role")
@@ -74,9 +74,10 @@ function M.step(ctx, state, world)
     local address = d and d.dialog_address
     local ready = world.ready and actor and actor.id == state.condition.actor and actor.hp and actor.hp > 0
         and world.scene_generation and shop and shop.open == false and open
-    if address and (job.address ~= address or job.npc ~= id or job.generation ~= world.scene_generation) then
+    if ready and address and id and (job.address ~= address or job.npc ~= id or job.generation ~= world.scene_generation) then
         job.address, job.npc, job.generation = address, id, world.scene_generation
-        job.attempts, job.retry_at, job.started = 0, nil, now
+        job.attempts, job.retry_at, job.blocked, job.observed = 0, nil, 0, nil
+        job.closes, job.rejected = 0, nil
         -- 撤旧槽在本拍结束时生效，下一拍才能给新窗口提交关窗。
         if job.pending then
             release(ctx, job)
@@ -88,20 +89,31 @@ function M.step(ctx, state, world)
     job.can_close = ready and d.dialog_open and id and id > 0 and address and address ~= ""
         and d.focused_talk_dialog_open and d.focused_window and d.focused_window.address == address
         and d.focused_window.type_name == "CUITalk"
+    -- 只有原窗口仍可观察的相邻样本能证明阻塞。长帧至多贡献一个状态有效期，
+    -- 不把原版更新卡顿当成反复关窗无效；明确未派发的尝试也不算关过一次。
+    if ready and job.observed then
+        job.blocked = job.blocked + math.min(now - job.observed, protocol.STATE_TTL_MS / 1000)
+    end
+    job.observed = ready and now or nil
     if job.pending then
         local slot = ctx.game.player.status().slots.transaction
         local ours = slot.feedback_session_id == ctx.tick.script_id
         local dispatched = ours and slot.dispatched and slot.session_id == ctx.tick.script_id
             and slot.input_action == "npc_reply"
-        if dispatched or ours and slot.effect == "rejected" or now - job.pending >= 2 then
+        local rejected = ours and slot.dispatched == false and slot.effect == "rejected"
+        if dispatched or rejected or now - job.pending >= 2 then
+            job.rejected = rejected
+            -- 无回执不等于未按下，保守占用一次关窗额度。
+            if not rejected then job.closes = job.closes + 1 end
             release(ctx, job)
             job.retry_at = now + 2
             return report(ctx, job, "verifying", ours and slot.reason or "dispatch_unconfirmed")
         end
         return
     end
-    -- 同一层三次仍在，或像维护流程一样持续十秒都取不到焦点，不再无限循环。
-    if ready and (job.attempts >= 3 and now >= job.retry_at or not job.can_close and now - job.started >= 10) then
+    -- 关窗后仍在同一层，或连续观测到无法定位、输入一直被拒，才允许重启。
+    if ready and (job.closes >= 3 and now >= job.retry_at
+        or job.blocked >= 10 and (not job.can_close or job.rejected)) then
         job.restart, job.can_close = true, false
         return report(ctx, job, "restart", "dialog_blocked")
     end
@@ -116,6 +128,7 @@ function M.step(ctx, state, world)
         job.pending = now
         report(ctx, job, "submitted")
     else
+        job.rejected = true
         job.retry_at = now + 2
         report(ctx, job, "waiting", reason)
     end

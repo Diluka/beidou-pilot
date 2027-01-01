@@ -71,12 +71,31 @@ local function release(self, ctx)
     end
 end
 
+-- 物品槽准入失败会清空意图，但回报为 unknown。只认原生入口明确拒绝的原因。
+local item_denied = {
+    transaction_input_busy = true,
+    state_unavailable_or_dead = true,
+    inventory_unavailable = true,
+    item_not_in_inventory = true,
+    native_context_unavailable = true,
+}
+
 function M.withdraw(self, ctx)
     local pending = self.pending
     if pending and pending.held then
         if pending.kind == "skill" then
             ctx.game.player.skill(nil)
         else
+            -- 未认领对话也会提前撤槽；只在撤槽前读取本次反馈，不能用后来的回执解锁。
+            local slot = ctx.game.player.status().slots.item
+            if slot.feedback_session_id == ctx.tick.script_id and ctx.game.character
+                and ctx.game.character.id == self.actor then
+                pending.dispatched = slot.dispatched
+                local denied = not slot.input_action and slot.effect == "unknown" and item_denied[slot.reason]
+                if slot.dispatched == false and (slot.effect == "rejected" or denied) then
+                    pending.rejected = slot.reason
+                end
+            end
             ctx.game.player.use_item(nil)
         end
         pending.held = nil
@@ -89,6 +108,11 @@ function M.recover(self, ctx, sessions, world)
     if not death.started_at then
         M.withdraw(self, ctx)
         self.pending = nil
+        -- 同图死亡不会清空旧加点槽。只撤本会话的输入，未决加点仍由成长模块核对。
+        local slot = ctx.game.player.status().slots.transaction
+        if slot.session_id == ctx.tick.script_id and (slot.input_action == "auto_ap" or slot.input_action == "skill_up") then
+            ctx.game.player.stop("owned")
+        end
         death.started_at = world.now
         record(self, ctx, death, "reviving")
     end
@@ -100,12 +124,14 @@ function M.recover(self, ctx, sessions, world)
     elseif ready or death.submitted or (world.character and world.character.hp and world.character.hp > 0) then
         ok, reason = revive.step(ctx, world, death, allowed)
     elseif world.now - death.started_at >= 3 then
+        death.retryable = true -- 仍在等待放键，尚未提交复活。
         ok, reason = false, "release_pending"
     end
     if ok ~= nil then
         release(self, ctx)
         self.death = nil
         self.failed = not ok and reason or nil
+        self.revive_retryable = death.retryable
         record(self, ctx, death, ok and "revived" or "revive_failed", reason)
     end
     return ok, reason
@@ -315,15 +341,16 @@ local function confirm(self, ctx, actor, pending, active, stock, urgent)
         pending.observed = nil
     end
     if pending.held then
-        local slot = ctx.game.player.status().slots[pending.kind == "skill" and "attack" or "item"]
-        if slot.feedback_session_id == ctx.tick.script_id then
-            pending.dispatched = slot.dispatched
-            rejected = slot.effect == "rejected"
-                and (pending.kind == "skill" or slot.dispatched == false)
-                and slot.reason
+        if pending.kind == "skill" then
+            local slot = ctx.game.player.status().slots.attack
+            if slot.feedback_session_id == ctx.tick.script_id then
+                pending.dispatched = slot.dispatched
+                rejected = slot.effect == "rejected" and slot.reason
+            end
         end
         M.withdraw(self, ctx)
     end
+    rejected = rejected or pending.rejected
     if not confirmed and not rejected and not urgent and now - pending.sent < 2 then return true end
     self.pending = nil
     local key = cooldown_key(pending.kind, pending.id)

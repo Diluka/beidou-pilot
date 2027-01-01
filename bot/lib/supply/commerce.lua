@@ -7,7 +7,7 @@ local restock = require("lib.supply.restock")
 local M = {}
 
 -- 同一目录可能包含多个职业的货单，不能把最高一档预算用在每件武器上。
-local starter_prices = { [1332007] = 1000, [1492000] = 3000 }
+local starter_prices = { [1332007] = 1000, [1372005] = 2000, [1492000] = 3000 }
 
 function M.purchase_allowed(root, job, item_id)
     return not starter_prices[item_id] or config.enabled(root, "equip") and equipment.starter_weapon(root, job) == item_id
@@ -56,6 +56,7 @@ end
 function M.plan(self, game, p, job)
     p.sales, p.pressure, p.can_buy_equipment, p.evaluation, p.refresh_gear = nil, nil, nil, nil, nil
     p.consume_cleanup, p.weapon_shop, p.weapon_in_bag = nil, nil, nil
+    p.full_cleanup = nil
     self.report.weapon = p.weapon_id
     self.report.loadout = nil
     local policy = self.catalog.commerce
@@ -113,6 +114,7 @@ function M.plan(self, game, p, job)
                 if refresh and (not job or not job.gear_checked) and (job or free[kind] <= 3) then p.refresh_gear = true end
                 if free[kind] <= 3 then
                     pressure[#pressure + 1] = key
+                    if free[kind] == 0 then p.full_cleanup = true end
                 end
             end
             local rejected = job and job.rejected_sales and job.rejected_sales:find(("|%d:%d|"):format(kind, row.slot), 1, true)
@@ -146,7 +148,7 @@ function M.plan(self, game, p, job)
         report.loadout = "weapon_missing"
     elseif kind == 149 then
         report.loadout = p.roles.ammo and p.roles.ammo.safe and "ready" or "check_ammo"
-    elseif kind == 133 then
+    elseif kind == 133 or (kind == 137 or kind == 138) and evaluation.weapon_ready then
         report.loadout = "ready"
     end
     if not buy_equipment or policy.equipment_max_cost <= 0 or not free[1] or free[1] < 1

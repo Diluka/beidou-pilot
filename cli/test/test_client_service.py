@@ -299,6 +299,10 @@ class ClientServiceTest(unittest.TestCase):
         )
         self.files.state.update(scripts=[previous], ready=False, map_id=None)
         self.files.publish()
+        stopped = json.loads(self.request({"action": "status"}).readline())
+        self.assertFalse(stopped["bot"].get("canReceive"))
+        self.assertNotIn("receiver", stopped["bot"])
+        (self.queue.parent / "agent-operation.request").write_text(self.manager + "\n")
         result = json.loads(self.request({"action": "status"}).readline())
         self.assertEqual(
             result["bot"],

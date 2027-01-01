@@ -191,6 +191,73 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertFalse(supervisor.control_lease_path.exists())
 
     @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_advance_timeout_only_starts_idle_after_rechecking_job_and_release(self):
+        path, session, state, _, action = self.quick_handoff("advance", job=110)
+        del action["deadline_ms"]
+        path.write_text(session + "\n")
+        supervisor = self.supervisor()
+        supervisor.now_ms = lambda: 100000
+
+        def run(args, timeout):
+            self.cli_calls.append(args[0])
+            if args[0] == "quick":
+                state["ready"] = False
+                raise SupplySupervisorError("timeout", uncertain=True)
+            self.assertEqual(os.environ["BEIDOU_HANDOFF_IDLE"], "resident")
+            self.assertNotIn("BEIDOU_ADVANCE_RESUME", os.environ)
+            return response({"status": "running"})
+
+        supervisor.runner = run
+        supervisor.poll_once()
+        self.assertFalse(path.exists())
+        self.assertFalse(supervisor.poll_once())
+        self.assertEqual(self.cli_calls, ["quick"])
+        state["ready"] = True
+        state["held_keys"] = [38]
+        self.assertFalse(supervisor.poll_once())
+        state["held_keys"] = []
+        del state["character"]["job"]
+        self.assertFalse(supervisor.poll_once())
+        state["character"]["job"] = 110
+        pending = self.root / "runtime/bridge/script-center-action.txt"
+        pending.touch()
+        self.assertFalse(supervisor.poll_once())
+        pending.unlink()
+        self.assertTrue(supervisor.poll_once())
+        self.assertFalse(supervisor.poll_once())
+        self.assertEqual(self.cli_calls, ["quick", "script"])
+        self.assertFalse((self.root / "bot/advance.rejected").exists())
+        self.assertFalse(supervisor.control_lease_path.exists())
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_advance_missing_receipt_does_not_take_over_different_job_or_manager(self):
+        supervisor = self.supervisor()
+        supervisor.now_ms = lambda: 100000
+        for change in ("job", "manager", "character", "instance_id"):
+            path, session, state, controller, action = self.quick_handoff("advance", job=110)
+            del action["deadline_ms"]
+            path.write_text(session + "\n")
+
+            def run(args, timeout):
+                self.cli_calls.append(args[0])
+                return response({})
+
+            supervisor.runner = run
+            supervisor.poll_once()
+            if change == "job":
+                state["character"]["job"] = 120
+            elif change == "manager":
+                state["scripts"].append(dict(controller, id="d" * 32))
+            elif change == "character":
+                state["character"]["id"] = 8
+            else:
+                state["instance_id"] = "new"
+            with self.subTest(change=change):
+                self.assertFalse(supervisor.poll_once())
+                self.assertIsNone(supervisor.pending_idle)
+        self.assertEqual(self.cli_calls, ["quick"] * 4)
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
     def test_advance_missing_frame_before_binding_only_recovers_idle(self):
         path, session, _, _, action = self.quick_handoff("advance", job=110)
         del action["deadline_ms"]

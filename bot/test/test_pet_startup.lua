@@ -213,14 +213,88 @@ for _, issue in ipairs({"instance", "debit", "balance", "receipt", "delivery", "
     assert(run(issue) ~= "ready", issue)
 end
 
--- 中断后只从完整套装的实际穿戴前缀续接；证据不足不触碰原作业。
+-- 有序现物可以少于整套，仍须逐次核实原槽、已穿前缀与回执。缺件不补购。
+for count = 1, 8 do
+    local job, game = fresh()
+    local before = draws
+    delivery(game, true)
+    local missing = {}
+    for i = count + 2, #ids do
+        game.inventory.items[i] = nil
+        missing[#missing + 1] = ids[i]
+    end
+    for i = 1, count do
+        local op = assert(startup.resume_wear(job, game))
+        assert(startup.validate(job, game, op) and op.kind == "pet_wear_set")
+        local manifest = ""
+        for j = i, count do manifest = manifest .. ids[j + 1] .. ":" .. j .. ";" end
+        assert(op.manifest == manifest and job.startup.missing == table.concat(missing, ","))
+        wear(game, i + 1)
+        assert(not startup.validate(job, game, op))
+        local _, next_op, reason = resume(job, game, op, {ok = true, character_id = 9, instance = 4, pet_id = snow,
+            status = i == count and "equipped" or "interrupted", manifest = manifest, completed = 1, set_complete = false})
+        if i == count then
+            assert(not next_op and reason == "equipment_partial")
+        else
+            assert(next_op and next_op.item_id == ids[i + 2])
+        end
+        job = {} -- 重新登录后从实物恢复，不能重放已确认的前缀。
+    end
+    local op, reason, absent = startup.resume_wear(job, game)
+    assert(not op and not job.startup and reason == "equipment_partial" and absent == table.concat(missing, ","))
+    assert(not startup.begin(job, game) and before == draws)
+end
+
+-- 没有装备也要明确缺件；已交接后的代次缺读不能使旧请求再次生效。
+do
+    local job, game, care = fresh()
+    delivery(game, true)
+    game.inventory.items = {game.inventory.items[1]}
+    local op, reason, absent = startup.resume_wear(job, game)
+    assert(not op and reason == "equipment_partial" and absent == table.concat(ids, ",", 2))
+    game.inventory.items[2] = {inventory_type = 1, slot = 2, item_id = 1812000}
+    op = assert(startup.resume_wear(job, game))
+    local result = {ok = true, character_id = 9, instance = 4, pet_id = snow,
+        status = "equipped", manifest = op.manifest, completed = 1, set_complete = false}
+    wear(game, 2)
+    care.generation = nil
+    local next_op
+    job, next_op, reason = resume(job, game, op, result)
+    assert(not next_op and reason == "pet_inventory_unknown")
+    care.generation = 8
+    assert(not startup.step(job, game, op, result) and not startup.resume_wear(job, game))
+end
+
+-- 缺少拣取袋时翼靴、望远镜、天枰和挂件都要留在原槽；药包和配饰仍可穿。
+do
+    local job, game, care = fresh()
+    delivery(game, true)
+    table.remove(game.inventory.items, 3)
+    local op = assert(startup.resume_wear(job, game))
+    assert(op.manifest == "1812000:1;1812002:3;1812003:4;1802026:9;" and job.startup.missing == "1812001")
+    game.inventory.items[5].slot = 18
+    assert(not startup.validate(job, game, op))
+    game.inventory.items[5].slot = 5
+    assert(startup.validate(job, game, op))
+    for _, i in ipairs({2, 4, 5}) do wear(game, i) end
+    table.remove(game.inventory.items)
+    care.equipment["14"] = 1802026
+    local _, next_op, reason = resume(job, game, op, {ok = true, character_id = 9, instance = 4, pet_id = snow,
+        status = "equipped", manifest = op.manifest, completed = 4, set_complete = false})
+    assert(not next_op and reason == "equipment_partial")
+    table.insert(game.inventory.items, {inventory_type = 1, slot = 2, item_id = 1812001})
+    op = assert(startup.resume_wear({}, game))
+    assert(op.manifest == "1812001:2;1812004:5;1812005:6;1812006:7;1812007:8;")
+end
+
+-- 中断后只从实际穿戴前缀续接；证据不足不触碰原作业。
 for _, issue in ipairs({"start", "prefix", "complete", "gap", "absent", "duplicate", "unknown", "inactive", "extra"}) do
     local job, game, care = fresh()
     local before, items = draws, game.inventory.items
     delivery(game, issue ~= "inactive")
     local first = issue == "start" and 2 or issue == "complete" and 11 or 5
     for i = 2, first - 1 do wear(game, i) end
-    if issue == "gap" then care.equipment["23"], items[2].item_id = ids[5], ids[2] end
+    if issue == "gap" then care.equipment["23"], items[3].item_id = ids[6], ids[2] end
     if issue == "absent" then items[2] = nil end
     if issue == "duplicate" then items[2].item_id = ids[2] end
     if issue == "unknown" then care.pets[1].item_id, items[1].item_id = 5000028, 5000028 end

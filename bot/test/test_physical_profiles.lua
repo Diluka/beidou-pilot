@@ -1,4 +1,5 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local actions = dofile("bot/test/fixtures/weapon.lua")
 
 local skills = require("lib.combat.skills")
 local range = require("lib.hunt_range")
@@ -18,7 +19,8 @@ local cases = {
 for _, case in ipairs(cases) do
     local character = {job = case.job, x = 0, y = 100, hp = 100, max_hp = 100, mp = 100,
         on_ground = true, action_idle = true, skills_complete = true,
-        attack_profile = {weapon_id = case.weapon, family = case.family, action_set = case.set, move_action = 4},
+        attack_profile = {weapon_id = case.weapon, family = case.family, action_set = case.set, move_action = 4,
+            actions = actions[case.family]},
         skills = {[case.skill] = {level = 10, resource = {mpCon = 10, damage = 150}}}}
     local inventory = {status = "ok", checksums_valid = true,
         equipped = {{slot = -11, item_id = case.weapon}}, items = {}}
@@ -46,11 +48,21 @@ for _, case in ipairs(cases) do
     character.attack_profile = nil
     assert(not skills.loadout(character, inventory, {}))
     character.attack_profile = profile
-    for key, wrong in pairs({family = "swordTS", action_set = 1, weapon_id = 1322005}) do
+    for key, wrong in pairs({actions = {}, action_set = 1, weapon_id = 1322005}) do
         local saved = profile[key]
         profile[key] = wrong
         assert(not skills.loadout(character, inventory, {}), case.job .. ": " .. key)
         profile[key] = saved
+    end
+    if case.family == "swordTL" then
+        -- 同组双手剑的攻击框长度不同，换装观察仍须与装备槽一致。
+        local edge = target(5, 130, 1)
+        assert(range.evaluate(loadout.single, character, edge, "right") == "variable")
+        profile.family, profile.actions, profile.weapon_id = "swordTS", actions.swordTS, 1402000
+        assert(not skills.loadout(character, inventory, {}))
+        inventory.equipped[1].item_id = 1402000
+        local short = assert(skills.loadout(character, inventory, {}))
+        assert(range.evaluate(short.single, character, edge, "right") == "outside")
     end
     inventory.checksums_valid = false
     assert(not skills.loadout(character, inventory, {}))

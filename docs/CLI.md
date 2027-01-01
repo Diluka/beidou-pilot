@@ -84,7 +84,7 @@ pilot client idle dev/NAME
 - `open/build/rebuild` 可传 `--ref REF`、`--skip-ci`；`open/rebuild` 另可传 `--reuse-image`。省略 ref 时默认 `main`。`close` 仅关闭指定客户端。底层行为见[启动、观察与关闭](#启动观察与关闭)。
 - 两种移动写法等价，选一种即可。`--json` 传单个 [Web 动作对象](../web/lib/contracts.ts)，支持上述生命周期、`bot-start`、`bot`（`kind` 仅限 `follow`、`status`、`kpq`、`lpq`）、`move`、`combat`、`hunt`、`idle`、`supply`、`revive` 和 `party-invite/party-leave/party-disband`。队伍动作带新鲜 `party.sceneGeneration`、`party.partyGeneration` 作为同名字段；邀请另传 `targetId`（同图 `players[].id`）。不传来源、凭据、原始 CLI 或点击指令。
 - 提交后保存 `job.id`，检查 `interrupt`，按编号 `get`；`list` 的 `jobs` 可按角色核对 `source=web/agent/director`、动作及进度。`queued/running` 是 Web 作业排队或运行，`deferred` 表示已投递给机器人但未确认执行，`accepted` 表示主控已受理，这些状态都不证明完成。按 `job.requestId` 对照角色现场，不要重发。`succeeded` 仍要核对游戏事实；`partial/failed/cancelled/unknown/superseded` 分别表示部分完成、失败、取消、未知、被替换。退出 0 表示调用成功，不保证作业成功。
-- `status.bot.canReceive` 表示已核实收件身份，`status.bot.ready` 表示主控已就绪。交接或短暂无图时可投递前往地图、跟随和停止等不依赖本图的指令。`bot` 的 `follow`、`status` 默认有效期 300 秒，`ttl=0` 不跨主控；`kpq`、`lpq` 报名要求已入图，`ttl` 省略或填 0 都按 10 秒处理。
+- `status.bot.canReceive` 表示已核实收件身份，`status.bot.ready` 表示主控已就绪。交接或短暂无图时可投递前往地图、跟随和停止等不依赖本图的指令。仅有退出的前驱、没有对应唤醒或持锁的交接租约时，报告 `canReceive=false`、`handoff_unconfirmed`，先核对接替者，不重复提交。`bot` 的 `follow`、`status` 默认有效期 300 秒，`ttl=0` 不跨主控；`kpq`、`lpq` 报名要求已入图，`ttl` 省略或填 0 都按 10 秒处理。
 - [时空裂缝整局](../bot/README.md#时空裂缝整局)：在报名大厅 `221024500` 核对原队和分工，只对托管队长执行一次 `pilot action submit dev/NAME --json '{"action":"bot","kind":"lpq"}'`，等价于 MCP `submitWorkbenchAction` 的 `{"role":"dev/NAME","request":{"action":"bot","kind":"lpq"}}`。玩家带队时自行报名，队员随原队入首关。用 `pilot client activity dev/NAME` 查 `fact.activity.kind=lpq`、`phase=active`，用 `pilot client status dev/NAME` 查 `status.bot.lpq.level`（1～11）。关号缺失不代表通关；结束时逐人核实领奖入包和回大厅。
 - 仅当 `canCancel=true` 时，才能按编号停止已有请求号且仍在排队或执行的移动、战斗或狩猎。`cancel` 返回**独立的 idle 作业**，分别查新旧编号。服务核对本次运行和排队或执行中的目标请求号（32 位小写十六进制，区别于作业 ID），并比对停止回执的 `target_request_id`。旧版不支持或目标变化时，不能降级为无条件停止。`client idle` 用于明确要求结束工作台当前目标，保留主控与客户端。
 - 参数错误退出 2，调用失败退出 1。写请求不自动重试；超时、中断、无有效回执或状态未知时先查 `pilot job list dev/NAME`、已知编号和现场，不重放、不改走宿主。Web 不可用时保留未知，恢复后再核对。
@@ -463,7 +463,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `pet offers` | 核对无宠、空保管箱、前 24 格空位、余额和原版在售单品，浏览后退出商城，不购买。 |
 | `dialog dismiss-notice --npc-id 9000066` | 仅限 Agent 主控在原角色放键后交接，核实单一、非脚本、无选项的任务说明页，点一次结束并复读；不会选择任务或确认交易。 |
 | `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 核实原装备正槽及出战宠物，原版双击穿戴一件，在原图核对原槽清空、当前穿戴新增目标且旧件未丢失。 |
-| `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出余下装备的 `物品号:原槽;`，一次开包，逐件确认。组队血条可保留，背包仍须在前台。首件双击前的窗口拒绝可由主控日后重新核对；受击、离地或移位时停止后续穿戴，`interrupted` 和 `completed` 表示已核实的中断及本批实际穿戴件数，结果不明不重试。 |
+| `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出本批可穿实物的 `物品号:原槽;`，一次开包，逐件确认。已有宠物可只穿部分，`completed` 是本批实际穿戴件数，`set_complete` 才说明整套是否齐全。组队血条可保留，背包仍须在前台。首件双击前的窗口拒绝可日后复核；受击、离地或移位时中断，结果不明不重试。 |
 | `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过 tick `use_item(2120000)` 喂一次。槽位与宠物参数用于核对，不指定游戏目标。确认原槽减一和同一实例饱满度上升。 |
 | `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 仅在对应功能挂件已穿、原药栏与目标药品均可核实时修正一栏。调用原版配置功能，不开窗口，原图确认目标栏更新、另一栏和药品数量不变。 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
@@ -651,7 +651,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - 现场查询失败或 `status.targets` 缺失时先核对原生采样是否过期，不能用缓存判断任务是否还在运行。采样恢复后，`observing/slow_updates` 表示调度仍在处理本轮但当前动作不明；`paused/progress_stale` 表示正在等新进度，`paused/executor_recheck` 表示移动和战斗正在重新确认，`stopped/executor_missing` 表示执行确认超时、该次狩猎已结束。用 `workbenches/workbench dev/NAME bridge status` 的 [host_profile](LUA_TICK_API.md#性能观测) 对照原版步进与脚本负载。
 - `tools/hunt-stats dev/NAME` 只读显示该工作台 Hunt 的[收益、时间分布、平台驻留与移动历史](HUNT_ANALYSIS.md)。无需启动协调器或 Web；按指标单独计算有效时间，不把角色总经验归因于击杀。
 - 移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
-- 用 `pilot client idle dev/NAME` 停止。新指令可取代狩猎，换图或死亡也会结束本轮。死亡时尚未停止的狩猎可在[确认复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始，旧请求号不复用。
+- 用 `pilot client idle dev/NAME` 明确停止当前目标。新指令可取代狩猎，换图或死亡也会结束本轮。自动补给返图续猎或[复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始时保留原狩猎偏好，分配新请求号。按旧作业编号取消不能停止新请求；收到 `target_changed` 时先核对当前目标，不自动改用无条件停止。
 - `pilot client idle dev/NAME` 在投递前遇到过期的原生桥快照时，最多多等半秒读取新快照。仍须核实本次运行、角色与收件身份，不使用旧值，也不重发停令。持续过期时会报错，不能据此认为狩猎已停止。
 - `pilot client idle dev/NAME` 不退出客户端，也不启动新主控。交接中可投递停止请求，等回执确认放键。若主控未运行、没有待接替的交接，并已确认当前角色待命和放键，作业成功并标记 `job.noActiveManager=true`（底层回执 `status=idle, manager_running=false`）。若没有执行会话但观察器未确认待命，客户端返回 `idle_not_confirmed`，`details.reason=no_active_session`。
 

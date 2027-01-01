@@ -1,4 +1,5 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local actions = dofile("bot/test/fixtures/weapon.lua")
 
 local jump = require("lib.combat.jump_throw")
 local skills = require("lib.combat.skills")
@@ -16,7 +17,8 @@ local function scene()
     local c = {id = 1, x = 130, y = 100, on_ground = true, on_rope = false, action_idle = true,
         physics = {velocity = {x = 0, y = 0}}, movement = {max_jump_height = 77.00625}, job = 400,
         mp = 70, hp = 100, max_hp = 100, skills_complete = true,
-        attack_profile = {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 4},
+        attack_profile = {family = "swordOL", weapon_id = 1472061, action_set = 7, move_action = 4,
+            actions = actions.swordOL},
         skills = {[4001344] = {level = 10, resource = {mpCon = 11, damage = 100, bulletCount = 2}}}}
     local inventory = {status = "ok", checksums_valid = true, equipped = {{slot = -11, item_id = 1472061}},
         items = {{item_id = 2070015, quantity = 40}}}

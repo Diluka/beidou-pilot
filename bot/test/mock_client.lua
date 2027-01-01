@@ -1,5 +1,6 @@
 -- 此处是测试驱动的独立 Lua VM。正式包在 TickRuntime 的各自会话中运行。
 local native = assert(mock_native, "请用 bot/test/run.sh 运行客户端场景")
+local weapon_actions = dofile(BOT_ROOT .. "/test/fixtures/weapon.lua")
 local Client = {}
 Client.__index = Client
 
@@ -137,6 +138,10 @@ function Client:feedback(call, result) native.feedback(call, result) end
 function Client:tick(ms)
     ms = ms or 20
     self.now = self.now + ms
+    local profile = self.character and self.character.attack_profile
+    if profile and not profile.actions_pending and profile.actions == nil then
+        profile.actions = weapon_actions[profile.family]
+    end
     local calls, held = native.tick(self, ms)
     self.held = held
     for _, call in ipairs(calls) do

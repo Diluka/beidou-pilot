@@ -83,14 +83,15 @@ function M.begin(job, game, login)
     return advance(job, {character_id = game.character.id}, obs)
 end
 
--- 已出战且整套实物完整时只续穿，既不伪造历史报价，也不进入购买或福利分支。
+-- 完整快照中已有的实物只续穿，既不伪造历史报价，也不进入购买或福利分支。
 function M.resume_wear(job, game)
     if job.startup then return end
     local obs = snapshot(game)
     if not obs or not obs.active then return end
     local state = {resume_only = true, character_id = game.character.id, pet_id = obs.pet_id,
         instance = obs.instance, slot = obs.slot}
-    local op = advance(job, state, obs)
+    local op, reason = advance(job, state, obs)
+    if reason == "equipment_partial" or reason == "ready" then return nil, reason, state.missing end
     return op
 end
 
@@ -112,10 +113,12 @@ function M.validate(job, game, op)
     end
     if obs.pet_id ~= state.pet_id or obs.instance ~= state.instance or obs.slot ~= state.slot
         or obs.active ~= (op.kind == "pet_wear_set") then return nil, "pet_changed" end
-    if obs.count ~= 9 then return nil, "equipment_changed" end
+    local count = 0
     for key, pos in pairs(state.positions) do
         if obs.positions[key] ~= pos then return nil, "equipment_changed" end
+        count = count + 1
     end
+    if obs.count ~= count or not state.resume_only and count ~= 9 then return nil, "equipment_changed" end
     return true
 end
 

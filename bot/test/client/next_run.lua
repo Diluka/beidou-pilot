@@ -142,8 +142,7 @@ do
     assert(c:read("queue/rejected/" .. id) == "rejected=kpq_level\n" and c:count("npc_talk") == 0)
 end
 
--- 机器人队长：首轮逐人核对拾取，回城不自动报名。显式再报名后重新确认等级和队员进度。
-do
+local function receiving()
     local c = kpq.leader(kpq.city({ signed_in = true }))
     assert(c:expect("party", 2, 4000).text:find("自动带队", 1, true))
     local first = c:session("lib.kpq.run").id
@@ -151,6 +150,130 @@ do
         say(c, name, "证书收齐了，我继续帮忙。")
         say(c, name, "我已到克鲁特身边，带了1张通行许可证。")
     end
+    return c, first
+end
+
+-- 只有队员最后一句丢了。即使等到重报，也不补捡，不能由其他人代报或报错数量。
+local request = "请重报第91号通行许可证的交接结果。"
+for _, outcome in ipairs({ "reported", "timeout", "pet" }) do
+    local c, first = receiving()
+    assert(c:expect("party", 4).text == "队友，请把通行许可证交给我。")
+    c.scene.drops = { { object_id = 91, item_id = 4001008, landed = true, x = 545, y = 111 } }
+    say(c, "队友", "通行许可证已落地，队长请捡第91号物品。")
+    assert(c:expect("pickup").session_id == first)
+    c.scene.drops = {}
+    c.scene.party_events.pickups = { { seq = 1, character_id = 42, object_id = 91, pet = outcome == "pet" } }
+    c.inventory.items = { { inventory_type = 4, slot = 3, item_id = 4001008, quantity = 1 } }
+    if outcome == "pet" then
+        c:advance(200)
+        c:expect_failure(first, "handoff_wrong_picker")
+    else
+        for _ = 1, 8 do
+            c:tick(500)
+        end
+        assert(c:count("party") == 4)
+        assert(c:expect("party", 5).text == request)
+        say(c, "队长", "我交的1张通行许可证，队长已捡。")
+        say(c, "队友", "我交的2张通行许可证，队长已捡。")
+        for _ = 1, 24 do
+            c:tick(500)
+        end
+        assert(c:count("party") == 5)
+        if outcome == "timeout" then
+            for _ = 1, 60 do
+                c:tick(500)
+            end
+            c:expect_failure(first, "handoff_unconfirmed")
+        else
+            say(c, "队友", "我交的1张通行许可证，队长已捡。")
+            assert(c:expect("party", 6).text == "队长，请把通行许可证交给我。")
+        end
+    end
+    assert(c:count("pickup") == 1 and c:count("npc_talk") == 1)
+end
+
+local function member(peer)
+    local c = kpq.enter({ peer_id = peer })
+    kpq.page(c, "收集与战士首次转职所需最低等级相同数量的通行证。")
+    kpq.stock(c, 10)
+    c:expect("party")
+    say(c, "队友", "证书收齐了，我继续帮忙。")
+    say(c, "队长", "这局废都我来自动带队，大家按题收集证书。")
+    kpq.page(c, "这是正确的答案！为此，你刚刚获得了一个通行证。")
+    c.inventory.items = { { inventory_type = 4, slot = 3, item_id = 4001008, quantity = 1, drop_ref = "pass" } }
+    c:expect("party", 2)
+    say(c, "队长", "我已到克鲁特身边，带了0张通行许可证。")
+    say(c, "队友", "我已到克鲁特身边，带了1张通行许可证。")
+    return c
+end
+
+-- 队长已点名本人，唯独本端漏收前序队员的确认。只点名询问一次，不以邀请代替确认。
+do
+    local c = member(33)
+    say(c, "队友", "Bot，请把通行许可证交给我。")
+    for _ = 1, 12 do
+        c:tick(500)
+    end
+    assert(c:count("party") == 2 and c:count("drop_item") == 0)
+    say(c, "队长", "Bot，请把通行许可证交给我。")
+    for _ = 1, 8 do
+        c:tick(500)
+    end
+    assert(c:count("party") == 2 and c:count("drop_item") == 0)
+    assert(c:expect("party", 3).text == "队友，请重报你交的通行许可证。")
+    say(c, "队长", "Bot，请把通行许可证交给我。")
+    say(c, "队友", "我交的2张通行许可证，队长已捡。")
+    for _ = 1, 12 do
+        c:tick(500)
+    end
+    assert(c:count("party") == 3 and c:count("drop_item") == 0)
+    say(c, "队友", "我交的1张通行许可证，队长已捡。")
+    c:dispatch(c:expect("drop_item"))
+    c.inventory.items = {}
+    c.scene.drops = { { object_id = 92, item_id = 4001008, landed = true, x = 545, y = 111 } }
+    c:expect("party", 4)
+    c.scene.drops = {}
+    c.scene.party_events.pickups = { { seq = 1, character_id = 71, object_id = 92, pet = false } }
+    assert(c:expect("party", 5).text == "通行许可证已经由队长捡起。")
+    say(c, "队友", "Bot，请重报你交的通行许可证。")
+    c:advance(1000)
+    assert(c:count("party") == 5 and c:count("drop_item") == 1)
+end
+
+-- 交证人只对队长询问本人已确认的物件、或后续队员点名重报，每人一次。
+do
+    local c = member(55)
+    say(c, "队长", "Bot，请把通行许可证交给我。")
+    c:dispatch(c:expect("drop_item"))
+    c.inventory.items = {}
+    c.scene.drops = { { object_id = 91, item_id = 4001008, landed = true, x = 545, y = 111 } }
+    c:expect("party", 3)
+    say(c, "队长", request)
+    say(c, "队友", "Bot，请重报你交的通行许可证。")
+    assert(c:count("party") == 3)
+    c.scene.drops = {}
+    c.scene.party_events.pickups = { { seq = 1, character_id = 71, object_id = 91, pet = false } }
+    assert(c:expect("party", 4).text == "通行许可证已经由队长捡起。")
+    say(c, "队友", request)
+    say(c, "队友", "队长，请重报你交的通行许可证。")
+    say(c, "队长", "请重报第92号通行许可证的交接结果。")
+    c:advance(1000)
+    assert(c:count("party") == 4)
+    say(c, "队长", request)
+    assert(c:expect("party", 5).text == "我交的1张通行许可证，队长已捡。")
+    say(c, "队长", request)
+    c:advance(1500)
+    assert(c:count("party") == 5 and c:count("drop_item") == 1)
+    say(c, "队友", "Bot，请重报你交的通行许可证。")
+    assert(c:expect("party", 6).text == "我交的1张通行许可证，队长已捡。")
+    say(c, "队友", "Bot，请重报你交的通行许可证。")
+    c:advance(1500)
+    assert(c:count("party") == 6 and c:count("drop_item") == 1)
+end
+
+-- 机器人队长：首轮逐人核对拾取，回城不自动报名。显式再报名后重新确认等级和队员进度。
+do
+    local c, first = receiving()
     for i, name in ipairs({ "队友", "队长" }) do
         assert(c:expect("party", 3 + i).text == name .. "，请把通行许可证交给我。")
         local object = 90 + i

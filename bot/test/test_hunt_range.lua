@@ -1,3 +1,4 @@
+local actions = dofile("bot/test/fixtures/weapon.lua")
 local range = require("lib.hunt_range")
 local ch = {x = 100, y = 200, magic_origin_is_caster = true, mp = 60, job = 200,
     skills = {["2001005"] = {level = 20}, ["2001004"] = {level = 20}}, skills_complete = true}
@@ -69,7 +70,7 @@ assert(range.query(nil, ch, weapon).reason == "weapon_unknown")
 -- For the named mace, test the action alternatives, not their enclosing box.
 weapon.checksums_valid, weapon.equipped[1].item_id = true, 1322005
 ch.job = 100
-ch.attack_profile = {weapon_id = 1322005, family = "mace", action_set = 1, move_action = 4}
+ch.attack_profile = {weapon_id = 1322005, family = "mace", action_set = 1, move_action = 4, actions = actions.mace}
 ch.skills = {["1001004"] = {level = 5}}
 local mace = range.query(nil, ch, weapon)
 assert(check(mace, 144, 174, 146, 182) == "inside")
@@ -80,16 +81,18 @@ local slash = range.query(1001004, ch, weapon)
 assert(check(slash, 144, 174, 146, 182) == "inside")
 assert(check(slash, 122, 174, 125, 182) == "variable")
 assert(range.may_overlap(slash, ch, {attack_rect={left=122,right=125,top=174,bottom=182}}, "right"))
-ch.attack_profile.family = "swordOL"
+ch.attack_profile.actions = {}
 assert(select(2, check(range.query(nil, ch, weapon), 144, 174, 146, 182)) == "action_rect_unknown")
 
 local function mob(id, l, t, r, b)
     return {x = l, object_id = id, active = true, attack_rect = {left = l, top = t, right = r, bottom = b}}
 end
 ch.job = 300
-ch.attack_profile = {weapon_id = 1452051, family = "bow", action_set = 3, move_action = 4}
+ch.attack_profile = {weapon_id = 1452051, family = "bow", action_set = 3, move_action = 4, actions = actions.bow}
 ch.skills = {["3001005"] = {level = 10}}
 weapon.equipped[1].item_id = 1452051
+assert(range.query(3001005, ch, weapon).reason == "inventory_unknown")
+weapon.items = {}
 assert(range.query(3001005, ch, weapon).reason == "projectile_ammo_unverified")
 weapon.items = {{item_id = 2060000, quantity = 10}}
 local bow = range.query(3001005, ch, weapon)
@@ -125,7 +128,8 @@ assert(rays == 3, "unverified shots never query the native terrain")
 complete.mobs[2] = mob(9, 120, 208, 129, 212)
 assert(select(2, range.evaluate(bow, ch, far_target, "right", clear_bow, complete)) == "projectile_melee_fallback_possible")
 ch.job = 320
-ch.attack_profile = {weapon_id = 1462003, family = "crossBow", action_set = 4, move_action = 4}
+ch.attack_profile = {weapon_id = 1462003, family = "crossBow", action_set = 4, move_action = 4,
+    actions = actions.crossBow}
 weapon.equipped[1].item_id = 1462003
 assert(range.query(3001005, ch, weapon).reason == "projectile_ammo_unverified")
 weapon.items = {{item_id = 2061000, quantity = 10}}

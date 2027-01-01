@@ -49,6 +49,11 @@ class QuickMoveTests(unittest.TestCase):
             patch("beidou_pilot.control.control", side_effect=AssertionError("收件不能争抢输入")),
             patch("beidou_pilot.quick_mailbox.BridgeClient.snapshot", return_value=self.agent_state),
         ):
+            with self.assertRaises(ClientError) as error:
+                quick_move(self.backend, "npc", "拉克里斯", progress=events.append)
+            self.assertEqual(error.exception.code, "input_busy")
+            self.assertFalse(list(self.queue.glob("*.cmd")) or events)
+            (self.queue.parent / "agent-operation.request").write_text("session\n")
             move = quick_move(self.backend, "npc", "拉克里斯", progress=events.append)
             stop = quick_idle(self.backend, if_request_id=move["request_id"])
         self.assertEqual(events, [{"requestId": move["request_id"]}])

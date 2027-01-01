@@ -65,6 +65,8 @@ SPECIAL = set(
 GUN_JOBS = (0, 500, 520, 521, 522)
 # (地图、NPC、普通商店) → (启动时可能走此路线的职业、入门武器、单件上限)。
 STARTER_WEAPONS = {
+    # 1.12 魔法密林武器店，妖精佛罗拉的木制短杖（普通金币价，非点券、非组合）。
+    (101000001, 1031000, 1031000): ((0, 200, 210, 211, 212, 220, 221, 222, 230, 231, 232), 1372005, 2000),
     (104000003, 1001000, 1001000): ((0, 400, 420, 421, 422), 1332007, 1000),
     (120000200, 1091000, 1091000): (GUN_JOBS, 1492000, 3000),
 }
@@ -338,6 +340,15 @@ def _gear(game_data: Path, item_id: int) -> str | None:
         if numbers[1] >= 0 and numbers[2] >= 0 and all(-2147483648 <= n <= 2147483647 for n in numbers):
             fields.extend(map(str, numbers))
             fields.append(str(gear["expiration"]))
+            if gear["destination_slot"] == -11 and item_id != 1472063:  # 与原生武器投影一致，排除箭矢拳套。
+                action, family = info.get("attack"), info.get("afterImage")
+                if (
+                    type(action) is int
+                    and 0 < action <= 0xFFFFFFFF
+                    and isinstance(family, str)
+                    and re.fullmatch(r"[A-Za-z]{1,8}", family)
+                ):
+                    fields.extend((str(action), family))
     return "\t".join(fields)
 
 

@@ -1,6 +1,8 @@
 """Current-character and atomic mailbox boundaries for Web quick actions."""
 
 from collections.abc import Callable
+import fcntl
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -47,6 +49,37 @@ def quick_observe(
     if not inbox_only and state.get("ready") is not True:
         raise ClientError("character_unavailable", "无法确认当前角色读数，请刷新后核对。")
     return state, character
+
+
+def handoff_active(backend: Backend, state: BridgeSnapshot, receiver: BridgeScript) -> bool:
+    """主控先发布唤醒再退出；监督器先取得工作流锁和同一会话租约再消费唤醒。"""
+    reason = str(receiver["return_reason"])
+    sender = "agent-operation" if reason == "agent_handoff" else reason.removesuffix("_handoff")
+    session = receiver["id"]
+    try:
+        try:
+            with (bot_root(backend.root) / f"{sender}.request").open("rb") as wake:
+                return wake.read(35) in ((session + "\n").encode(), (session + "\r\n").encode())
+        except FileNotFoundError:
+            pass
+        with (backend.root / "state/maple-workflow.lock").open("rb") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                lease = json.loads(backend.paths.control_lease.read_text(encoding="utf-8"))
+                return (
+                    isinstance(lease, dict)
+                    and lease.get("owner") == "supply"
+                    and lease.get("sender") == sender
+                    and lease.get("session_id") == lease.get("request_id") == session
+                    and lease.get("instance_id") == state["instance_id"]
+                    and lease.get("run_id") == state["run_id"]
+                    and isinstance(lease.get("token"), str)
+                    and bool(lease["token"])
+                )
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 def _retains_inbox(previous: BridgeScript, character_id: int) -> bool:
@@ -103,8 +136,13 @@ def require_receiver(state: BridgeSnapshot, character_id: int) -> BridgeScript:
     return receiver
 
 
+def check_handoff(backend: Backend, state: BridgeSnapshot, receiver: BridgeScript) -> None:
+    if receiver["status"] == "completed" and not handoff_active(backend, state, receiver):
+        raise ClientError("input_busy", "无法确认本次交接仍有接替者，未提交指令。")
+
+
 def check_receiver(
-    state: BridgeSnapshot, final: BridgeSnapshot, session_id: str, character_id: int, map_id: int | None,
+    backend: Backend, state: BridgeSnapshot, final: BridgeSnapshot, session_id: str, character_id: int, map_id: int | None,
 ) -> BridgeScript:
     current = require_receiver(final, character_id)
     if final["instance_id"] != state["instance_id"] or final["run_id"] != state["run_id"]:
@@ -126,6 +164,7 @@ def check_receiver(
         ):
             raise ClientError("input_busy", "机器人会话已变化，未提交指令。")
         return previous
+    check_handoff(backend, final, current)
     return current
 
 

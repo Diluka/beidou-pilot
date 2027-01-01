@@ -200,8 +200,7 @@ do
     assert(c:expect("skill", 2).skill_id == 2001005)
 end
 
--- 弩手缺少一支弩箭时，即使有大量弓箭，也不能维持双发攻击。
-do
+local function crossbow(x)
     local c = Client.new()
     c:manage("hunt")
     c.world.facing, c.attack_terrain = "Right", true
@@ -212,17 +211,62 @@ do
         ["3001005"] = { level = 4, resource = { mpCon = 10, damage = 98, bulletCount = 2 } },
     }
     c.inventory.equipped = { { slot = -11, item_id = 1462003 } }
-    c.inventory.items = { { item_id = 2061000, quantity = 2 }, { item_id = 2060000, quantity = 100 } }
-    c.scene.monsters = { mob(8, 35) }
+    c.inventory.capacities = { ["1"] = 24, ["2"] = 24 }
+    c.inventory.items = { { item_id = 2061000, quantity = 400 }, { item_id = 2060000, quantity = 100 } }
+    c.scene.monsters = { mob(8, x) }
     c:allow("skill")
     c:start()
     c:advance(500)
-    c:command("hunt")
-    assert(c:expect("skill").skill_id == 3001005)
+    return c
+end
+
+-- 未开补货。缺读只撤输入，原请求恢复；完整背包只剩一支弩箭时才结束双发攻击。
+for _, kind in ipairs({ "combat", "hunt" }) do
+    local c = crossbow(kind == "hunt" and 35 or 85)
+    local id = c:command(kind, kind == "combat" and { mode = "objects", object_ids = "8", skill_id = 3001005 } or {})
+    local cast = c:expect("skill")
+    local inv, ch = c.inventory, c.character
+    local profile, skills, passive, items = ch.attack_profile, ch.skills, ch.skills["3000002"], inv.items
+    local gaps = { "consumables", "inventory", "profile", "skills", "passive" }
+    for i, missing in ipairs(gaps) do
+        if missing == "consumables" then
+            inv.capacities["2"], inv.unavailable, inv.items = nil, { "Inventory array unavailable: 2" }, {}
+        elseif missing == "inventory" then
+            inv.status = "unavailable"
+        elseif missing == "profile" then
+            ch.attack_profile = nil
+        elseif missing == "skills" then
+            ch.skills, ch.skills_complete = nil, false
+        else
+            ch.skills["3000002"], ch.skills_complete = nil, false
+        end
+        c:tick(100)
+        assert(c:count("release") == i and c.calls.release[i].token == cast.token, kind .. ":" .. missing)
+        inv.capacities["2"], inv.unavailable, inv.items, inv.status = 24, {}, items, "ok"
+        ch.attack_profile, ch.skills, skills["3000002"], ch.skills_complete = profile, skills, passive, true
+        if i == #gaps then items[1].quantity = 2 end
+        cast = c:expect("skill", i + 1)
+        assert(cast.skill_id == 3001005 and not c:read("queue/move-results/" .. id))
+    end
     c.inventory.items[1].quantity = 1
-    assert(c:expect("release").token == c.calls.skill[1].token)
+    assert(c:expect("release", #gaps + 1).token == cast.token)
     c:advance(1200)
-    assert(c:read("targets.json"):find("projectile_ammo_unverified") and c:count("skill") == 1)
+    local outcome = c:read(kind == "hunt" and "targets.json" or "queue/move-results/" .. id)
+    assert(outcome:find("projectile_ammo_unverified") and c:count("skill") == #gaps + 1)
+end
+
+-- 缺读时新手选命令不能覆盖已核实目标。当前命令仍等消耗栏恢复后继续。
+do
+    local c = crossbow(35)
+    local id = c:command("hunt")
+    c:expect("skill")
+    c.inventory.capacities["2"] = nil
+    local other = c:command("combat", { mode = "objects", object_ids = "8", skill_id = 3001005 })
+    c:advance(500)
+    assert(c:read("queue/rejected/" .. other) == "rejected=inventory_unknown\n")
+    c.inventory.capacities["2"] = 24
+    assert(c:expect("skill", 2).skill_id == 3001005)
+    assert(c:read("targets.json"):find(id) and not c:read("queue/move-results/" .. id))
 end
 
 -- 贴身跳镖：移动先起跳，越过近战范围后才允许投掷一次。

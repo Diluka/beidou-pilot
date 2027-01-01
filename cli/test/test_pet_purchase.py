@@ -332,6 +332,115 @@ class PetSet(unittest.TestCase):
         self.fails()
         self.backend.desktop.assert_not_called()
 
+    def test_late_notice_button_is_clicked_only_once_ready(self):
+        samples = 0
+
+        def change(phase, page):
+            nonlocal samples
+            if phase == "paid" and len(self.withdrawals) == 2:
+                samples += 1
+                buttons = page["notice"]["window"]["buttons"]
+                if samples <= 2:
+                    buttons.clear()
+                elif samples == 3:
+                    buttons[0]["enabled"] = False
+                elif samples == 4:
+                    page["notice"]["window"]["game_rect"] = None
+
+        self.change = change
+        with patch.object(shop.time, "monotonic", side_effect=(i / 100 for i in range(100000))):
+            self.assertEqual(self.checkout()["status"], "delivered_set")
+        self.assertGreaterEqual(samples, 5)
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 10 + [EXIT])
+        self.assertEqual(self.backend.desktop.call_count, 10)
+
+    def test_disabled_notice_never_clicked_or_withdrawn(self):
+        def change(phase, page):
+            if phase == "paid":
+                page["notice"]["window"]["buttons"][0]["enabled"] = False
+
+        self.change = change
+        with self.assertRaises(ClientError) as error:
+            self.checkout()
+        self.assertEqual(error.exception.details["cause"], "cashshop_notice_not_dismissed")
+        self.assertEqual(self.clicks, [BUY, CONFIRM])
+        self.backend.desktop.assert_not_called()
+
+    def test_replaced_notice_never_clicked(self):
+        first = True
+
+        def change(phase, page):
+            nonlocal first
+            if phase == "paid":
+                if not first:
+                    page["notice"]["address"] = "replacement"
+                first = False
+
+        self.change = change
+        self.fails()
+        self.assertEqual(self.clicks, [BUY, CONFIRM])
+        self.backend.desktop.assert_not_called()
+
+    def test_stuck_notice_never_reclicked_or_withdrawn(self):
+        def stick(phase, page):
+            if phase == "dismissed":
+                page.update(notice_count=1, notice=notice())
+
+        self.change = stick
+        with self.assertRaises(ClientError) as error:
+            self.checkout()
+        self.assertEqual(error.exception.details["cause"], "cashshop_notice_not_dismissed")
+        self.assertEqual(error.exception.details["workflow"]["attempts"], 1)
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS])
+        self.backend.desktop.assert_not_called()
+
+    def test_missing_samples_after_payment_do_not_hide_a_notice(self):
+        samples = 0
+
+        def change(phase, page):
+            nonlocal samples
+            if phase == "paid" and not self.withdrawals:
+                samples += 1
+                if samples in (2, 3):
+                    raise ClientError("native_observation_busy", "繁忙")
+
+        self.change = change
+        self.assertEqual(self.checkout()["status"], "delivered_set")
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 10 + [EXIT])
+        self.assertEqual(self.backend.desktop.call_count, 10)
+
+    def test_changed_locker_on_first_closed_frame_blocks_withdrawal(self):
+        def change(phase, page):
+            if phase == "dismissed":
+                page["locker"]["character_id"] = 88
+                self.change = lambda phase, page: None
+
+        self.change = change
+        self.fails()
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS])
+        self.backend.desktop.assert_not_called()
+
+    def test_notice_arriving_after_optional_wait_is_checked_before_withdrawal(self):
+        clock = 0.0
+
+        def change(phase, page):
+            nonlocal clock
+            if phase == "paid" and not self.withdrawals and clock < 4:
+                page.update(notice=None, notice_count=0)
+                clock += 2
+
+        self.change = change
+        with patch.object(shop.time, "monotonic", side_effect=lambda: clock):
+            self.assertEqual(self.checkout()["status"], "delivered_set")
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 10 + [EXIT])
+        self.assertEqual(self.backend.desktop.call_count, 10)
+
+    def test_unknown_payment_notice_never_clicked(self):
+        self.change = lambda phase, page: phase == "paid" and page.update(notice=duplicate_notice())
+        self.fails()
+        self.assertEqual(self.clicks, [BUY, CONFIRM])
+        self.backend.desktop.assert_not_called()
+
     def test_layout_shift_stops_withdrawal(self):
         self.change = lambda phase, p: phase == "dismissed" and p["layout"]["tabs"].update(left=511)
         self.fails()
@@ -564,6 +673,37 @@ class PetSet(unittest.TestCase):
         self.returned_instance = "444"
         self.fails()
         self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 10 + [EXIT])
+
+    def test_transient_inventory_read_on_return_does_not_repeat_checkout(self):
+        missing = True
+
+        def read(domain, *args):
+            nonlocal missing
+            if self.phase == "returned" and domain == "inventory" and missing:
+                missing = False
+                raise ClientError("backend_failed", "读取失败") from ClientError("native_observation_busy", "繁忙")
+            return self.read(domain, *args)
+
+        self.backend.read.side_effect = read
+        self.assertEqual(self.checkout()["status"], "delivered_set")
+        self.assertFalse(missing)
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 10 + [EXIT])
+        self.assertEqual(self.backend.desktop.call_count, 10)
+
+    def test_missing_return_observations_never_imply_delivery(self):
+        def read(domain, *args):
+            if self.phase == "returned":
+                raise ClientError("backend_failed", "读取失败") from ClientError("native_observation_busy", "繁忙")
+            return self.read(domain, *args)
+
+        self.backend.read.side_effect = read
+        with self.assertRaises(ClientError) as error:
+            self.checkout()
+        self.assertEqual(error.exception.code, "pet_purchase_unconfirmed")
+        self.assertEqual(error.exception.details["cause"], "delivery_unknown")
+        self.assertEqual(error.exception.details["workflow"]["attempts"], 0)
+        self.assertEqual(self.clicks, [BUY, CONFIRM, DISMISS] * 10 + [EXIT])
+        self.assertEqual(self.backend.desktop.call_count, 10)
 
     def test_equipment_slot_swap_on_return_is_not_delivered(self):
         def read(domain, *args):

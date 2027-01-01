@@ -17,7 +17,7 @@ from .chat_facts import FACT_SECTIONS, inspect_chat, scene_activity
 from .management_sync import ManagementSync
 from .projection import concise
 from .quest_supervisor import QuestSupervisor
-from .quick_mailbox import bound_character, command_receiver
+from .quick_mailbox import bound_character, command_receiver, handoff_active
 from .snapshot import collect
 
 
@@ -47,6 +47,8 @@ def _bot_state(backend: Backend, status: JsonObject) -> tuple[JsonObject, JsonOb
     if not receiver:
         active = any(s["status"] == "running" or not s.get("control_released") for s in scripts)
         return {"ready": False, "reason": "unknown_script_running" if active else "script_not_running"}, None
+    if receiver["status"] == "completed" and not handoff_active(backend, state, receiver):
+        return {"ready": False, "canReceive": False, "reason": "handoff_unconfirmed"}, None
     manager = receiver["id"]
     root = bot_root(backend.root)
     if not all((root / "queue" / name).is_dir() for name in ("done", "rejected")):

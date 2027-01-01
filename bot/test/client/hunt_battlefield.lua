@@ -145,11 +145,46 @@ for i = 1, 4 do
 end
 assert(c:read("events.jsonl"):find('"reason":"support_here"'), "有慢怪证据时应保留支援价值")
 assert(c:count("move") == 0, "慢怪仍在接战，不能因已覆盖撤离")
-for i = 105, 110 do
+publish(105, intent, nil, 1)
+c:wait(function() return c:read("events.jsonl"):find('"reason":"confirm_backlog"') end)
+c:advance(500) -- 下一份报告尚未发布，前一份已过期，不能单凭旧报告改道。
+assert(c:count("move") == 0)
+for i = 106, 110 do
     publish(i, intent, nil, 1)
     if c:count("move") > 0 then break end
 end
 assert(c:expect("move").keys[1] == "right", "慢怪证据过期后应恢复比较积压")
+assert(c:read("events.jsonl"):find('"reason":"redistribute"'), "应由后续独立报告确认重选")
+
+-- 明确撤回或超出确认窗后，不能用此前的积压证据凑够两份；新报告要从头确认。
+for _, gap in ipairs({ "withdrawn", "expired" }) do
+    c = party(-80, 100)
+    c.world.facing, c.character.x = "Left", 0
+    c.terrain.navigation, c.scene.monsters = nav, pack
+    c:allow("move", "skill")
+    c:start()
+    c:advance(500)
+    c:command("hunt")
+    c:expect("skill")
+    c:advance(300)
+    publish(201, intent, nil, 1)
+    c:wait(function() return c:read("events.jsonl"):find('"reason":"confirm_backlog"') end)
+    if gap == "withdrawn" then
+        c:write("support.conf", "")
+        c:write("battlefield.conf", "")
+        c:advance(1000)
+    else
+        c:advance(2600)
+    end
+    publish(202, intent, nil, 1)
+    c:wait(function()
+        local _, count = c:read("events.jsonl"):gsub('"reason":"confirm_backlog"', "")
+        return count >= 2 or c:count("move") > 0
+    end)
+    assert(c:count("move") == 0, gap)
+    publish(203, intent, nil, 1)
+    assert(c:expect("move").keys[1] == "right", gap)
+end
 
 -- 同层队友在加持范围外时只做短移；撤回报告后不能继续追旧位置。
 c = party(325, 100)

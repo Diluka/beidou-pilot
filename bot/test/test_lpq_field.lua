@@ -1,4 +1,5 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local actions = dofile("bot/test/fixtures/weapon.lua")
 local field = require("lib.lpq.field")
 local loot = require("lib.loot")
 local combat = require("lib.combat.hunt_effects")
@@ -50,8 +51,8 @@ local function basic(job, weapon, profile, ammo)
     assert((not a) == not b and why == err)
     return b and b.single.action == "attack"
 end
-local claw = { weapon_id = 1472032, family = "swordOL", action_set = 7 }
-local bow = { weapon_id = 1452022, family = "bow", action_set = 3 }
+local claw = { weapon_id = 1472032, family = "swordOL", action_set = 7, actions = actions.swordOL }
+local bow = { weapon_id = 1452022, family = "bow", action_set = 3, actions = actions.bow }
 assert(not basic(110, 1302020))
 assert(not basic(110, nil))
 assert(not basic(410, 1472032, claw))

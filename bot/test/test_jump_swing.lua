@@ -1,4 +1,5 @@
 package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local actions = dofile("bot/test/fixtures/weapon.lua")
 
 local tactics = require("lib.combat.tactics")
 local skills = require("lib.combat.skills")
@@ -30,7 +31,7 @@ local function scene()
         action_idle = true,
         physics = { velocity = { x = 0, y = 0 } },
         movement = { max_speed = 125, max_jump_height = 77 },
-        attack_profile = { weapon_id = 1402004, action_set = 5, family = "swordTL" },
+        attack_profile = { weapon_id = 1402004, action_set = 5, family = "swordTL", actions = actions.swordTL },
         skills_complete = true,
         skills = { ["1001004"] = { level = 1, resource = { damage = 108, mpCon = 4 } } },
     }

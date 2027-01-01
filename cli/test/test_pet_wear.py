@@ -408,6 +408,70 @@ class PetWearTest(unittest.TestCase):
         worn = self.care["equipment"]
         worn[self.body[len(worn)]] = self.items.pop(1)["item_id"]
 
+    def test_wear_owned_prefix_without_claiming_a_complete_set(self):
+        for length in range(1, 9):
+            for worn in range(length):
+                with self.subTest(length=length, worn=worn):
+                    self.prepare_set(9 - worn)
+                    del self.items[1 + length - worn :]
+                    self.batch["manifest"] = "".join(f"{row['item_id']}:{row['slot']};" for row in self.items[1:])
+                    self.clicks.clear()
+                    result = pet_wear.wear_set(self.backend, **self.batch)
+                    self.assertEqual((result["status"], result["completed"]), ("equipped", length - worn))
+                    self.assertIs(result["set_complete"], False)
+                    self.assertEqual(len(self.clicks), length - worn)
+                    self.assertEqual(self.items, [self.cash])
+                    self.assertEqual(list(self.care["equipment"].values()), list(range(1812000, 1812000 + length)))
+
+    def test_missing_prerequisites_leave_blocked_items_in_their_original_slots(self):
+        self.prepare_set(9)
+        self.items = [self.cash, self.items[1], self.items[3], self.items[9], self.items[5], self.items[6]]
+        self.batch["manifest"] = "1812000:8;1812002:10;1802026:5;"
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["completed"], result["set_complete"]), (3, False))
+        self.assertEqual([row["slot"] for row in self.items[1:]], [12, 13])
+        self.assertEqual(len(self.clicks), 3)
+
+    def test_partial_wear_requires_a_single_cash_pet_and_valid_generation(self):
+        args = dict(manifest="1812000:1;", pet_id=5000020, instance=4, origin=(12, -21, 75))
+        self.items.append(dict(self.cash, slot=2))
+        with self.assertRaises(ClientError):
+            pet_wear.wear_set(self.backend, **args)
+        self.items.pop()
+        self.care["generation"] = 0
+        with self.assertRaises(ClientError):
+            pet_wear.wear_set(self.backend, **args)
+        self.backend.desktop.assert_not_called()
+
+    def test_blocked_gear_cannot_move_during_partial_wear(self):
+        self.prepare_set(9)
+        self.items = [self.cash, self.items[1], self.items[3], self.items[5]]
+        self.batch["manifest"] = "1812000:8;1812002:10;"
+
+        def move_boots():
+            self.equip_next()
+            self.items[-1]["slot"] = 2
+
+        self.effect = move_boots
+        with self.assertRaises(ClientError) as raised:
+            pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
+        self.assertEqual(len(self.clicks), 1)
+
+    def test_partial_set_rejects_missing_prerequisites_and_extra_gear_before_input(self):
+        for codes in ((1812004,), (1812000, 1812001, 1812005), (1812001, 1812000), (1812000, 1802026, 1802014)):
+            self.prepare_set(9)
+            del self.items[1 + len(codes) :]
+            for row, code in zip(self.items[1:], codes):
+                row["item_id"] = code
+            self.batch["manifest"] = "".join(f"{row['item_id']}:{row['slot']};" for row in self.items[1:])
+            with self.subTest(codes=codes), self.assertRaises(ClientError):
+                pet_wear.wear_set(self.backend, **self.batch)
+        self.batch["manifest"] = "1812000:8;"
+        with self.assertRaises(ClientError):
+            pet_wear.wear_set(self.backend, **self.batch)
+        self.backend.desktop.assert_not_called()
+
     def test_full_set_uses_one_bag_and_one_tab_in_manifest_order(self):
         self.prepare_set(9)
         result = pet_wear.wear_set(self.backend, **self.batch)
