@@ -17,8 +17,12 @@ AGENT_SESSIONS = {
 }
 
 
+def is_bot_package(script: BridgeScript, root: Path) -> bool:
+    return script.get("module_root", "").replace("\\", "/").removeprefix("Z:") == root.as_posix()
+
+
 def _bundled_marker(script: BridgeScript, name: str, root: Path) -> bool:
-    if script.get("module_root", "").replace("\\", "/").removeprefix("Z:") != root.as_posix():
+    if not is_bot_package(script, root):
         return False
     return any(module["name"] == name for module in script.get("modules", []))
 

@@ -1,5 +1,5 @@
 -- @tick.gear 3
--- @tick.budget_ms 250
+-- @tick.budget_instructions 10000000
 -- @tick.overrun skip
 
 -- 战斗执行体只写 skill 槽；目标区域/模式/目标来自

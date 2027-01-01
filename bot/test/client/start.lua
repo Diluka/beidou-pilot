@@ -1,6 +1,8 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local c = Client.new()
+mock_native.delay_read(BOT_ROOT .. "/lib/agent/manager.lua")
 c:start()
+assert(c:session(c.id).tick.session_profile.initialization_us >= 300000)
 c:advance(500)
 local ids = {}
 for _, name in ipairs({ "lib.agent.manager", "lib.agent.scheduler", "lib.movement.executor", "lib.combat.executor" }) do
@@ -9,6 +11,7 @@ for _, name in ipairs({ "lib.agent.manager", "lib.agent.scheduler", "lib.movemen
     ids[s.id] = true
     assert(s.module_root == BOT_ROOT and s.resumes >= 2, name .. " must run multiple ticks from the real package")
     assert(s.tick.session_profile.initialization_us >= 0 and s.budget_yields == 0)
+    assert(s.tick.budget_instructions > 0 and s.tick.budget_ms == nil)
 end
 local phases = c:session(c.id).tick.session_profile.phases
 for _, phase in ipairs({ "entry", "world", "poll", "terrain", "resident", "publish" }) do

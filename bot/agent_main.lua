@@ -1,5 +1,5 @@
 -- @tick.gear 1
--- @tick.budget_ms 250
+-- @tick.budget_instructions 10000000
 -- @tick.overrun skip
 -- 从镜像加载公共主控时，确保能按包根 require lib.*。
 local function ensure_package_path()

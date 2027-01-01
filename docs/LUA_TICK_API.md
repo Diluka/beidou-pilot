@@ -14,7 +14,7 @@ workbenches/workbench dev/NAME script run control-tick.lua --ticks 10 --seconds 
 ```
 
 - 脚本接受 UTF-8 单文件或含 `main.lua` 的目录包，入口声明顶层 `main(context)`。相对路径从该角色的 `/work/scripts` 解析，显式绝对路径按容器内部位置解释。内置 Lua 随客户端镜像固定。源码上限为 1 MiB，不接受预编译字节码。目录包见[目录脚本包与模块装载](#目录脚本包与模块装载)。
-- `script run` 同步等结果，`script start` 等原生受理。自定义执行默认30秒，`--seconds` 范围为 `0.001..4294967.295` 秒；显式 `--continuous` 表示无总期限。总期限与单次调用的 `budget_ms` 分开。
+- `script run` 同步等结果，`script start` 等原生受理。自定义执行默认30秒，`--seconds` 范围为 `0.001..4294967.295` 秒；显式 `--continuous` 表示无总期限。总期限与单次调用预算分开。
 - CLI 中断、等待超时或观察失败只结束等待，已发布脚本继续运行。先用 `script status` 核对当前会话；取消用 `script cancel --session SCRIPT_ID` 并核对终态与放键，客户端关闭另用 `close`。
 - 每次装载读取当前入口文件内容；`@option` 由 CLI 解析为策略参数，入口收到 `context.options`。
 - 每个会话新建独立Lua状态，不跨会话恢复内存；所有tick会话共享客户端级player。未知字段为 `nil`，与已知 `false`、`0`、空表不同。时间及间隔使用秒，原生更新、释放确认和调度按实际发生时间判断。
@@ -37,9 +37,14 @@ local function main(context)
 end
 ```
 
-运行元数据只读取首段可执行代码之前的前导单行注释，允许空行、普通注释与尾部 `--` 说明；Lua 长注释内部不解释元数据。脚本统一按 tick 引擎执行，无需声明引擎；`@tick.*` 可单独出现在前导注释中；未知或重复的 `@tick.*`、格式错误在发布前拒绝。预算为正有限十进制毫秒数，支持小数，不接受符号、科学计数、NaN 或无穷；`overrun` 为 `abort/skip`，`abort_commit` 为小写 `true/false`。未配置时为 **第3档（30Hz）/ 100ms / abort / true**，单次预算与调用周期独立。
+运行元数据只读取首段可执行代码之前的前导单行注释，允许空行、普通注释与尾部 `--` 说明；Lua 长注释内部不解释元数据。脚本统一按 tick 引擎执行，无需声明引擎。未知或重复的 `@tick.*`、格式错误在发布前拒绝。`overrun` 为 `abort/skip`，`abort_commit` 为小写 `true/false`。未配置时为 **第3档（30Hz）/ 100ms / abort / true**，单次预算与调用周期独立。
 
-策略文件仍采用唯一顶层 `main(context)` 和既有 `@option` 参数规则。CLI 注入 `options` 和初始 `scene` 身份锚点；原生 tick 引擎随后维护当前只读 `scene`，调用方已有的 `route` 等额外上下文按原规则保留。编译结果返回 `{main=main, context=__beidou_context}`，不在装载阶段执行 `main`；初始 `scene` 身份由原生 tick 引擎核对。
+初始化和每次 `main` 各有一份完整预算。以下两种声明只能选一种：
+
+- `-- @tick.budget_ms 100`（默认）：按墙钟毫秒计，包含线程暂停、文件读取和原生调用。接受正有限十进制数，可带小数，不接受符号、科学计数、NaN 或无穷。
+- `-- @tick.budget_instructions 100000`：按入口 Lua 线程的虚拟机指令计，取值 1～2147483647，无前导零。线程被暂停或等待原生调用时不扣指令。`script describe` 和会话状态中 `tick.budget_instructions` 为有效额度，`tick.budget_ms` 为 `null`。CLI 显式 `--budget-ms N` 改为使用墙钟额度。
+
+策略文件仍采用唯一顶层 `main(context)` 和既有 `@option` 参数规则。CLI 注入 `options` 和初始 `scene` 身份锚点；原生 tick 引擎随后维护当前只读 `scene`，调用方已有的 `route` 等额外上下文按原规则保留。编译结果返回 `{main=main, context=__beidou_context}`，不在装载阶段执行 `main`；初始 `scene` 身份由原生 tick 引擎核对。入口、上下文、场景身份和回调结果的 `done` 都要直接写在表中；运行时在受保护调用之外不执行 `__index` 来推算这些字段。
 
 ### 游戏聊天
 
@@ -178,7 +183,9 @@ end
 | `context.route` | 调用方在启动会话前注入的预计算腿序列，可由原生只读路线查询提供；无路线不伪造 |
 | `context.game` | 只读领域入口及客户端级 `player` 状态机 |
 
-单次调用用Lua指令hook核对墙钟预算，包括初始化。`abort` 默认先提交有效草稿，然后停止入口并清除该会话仍拥有的输入，释放确认后以 `cancelled/tick_overrun` 结束；不保证终止帧的意图已被客户端消费。`abort_commit=false` 丢弃当次草稿，已经发生的动作不会被回滚。`skip` 中断当次入口、保留草稿参与本帧提交且保留会话，下次 `context.tick.overrun=true`；脚本自行分片或降低负载。`state`修改不事务回滚。hook不能抢占阻塞中的原生C函数，本环境仍用于受信本地脚本。
+原生引擎用 Lua 计数钩子中断超限调用。指令额度限制 Lua 循环，不限制原生 C 函数的执行时间。只有入口线程每次调用重置计数；自建协程独立计数，跨拍挂起时会保留自身的剩余额度。两种预算都不能抢占阻塞中的 C 函数。本环境只用于受信本地脚本。
+
+回调超限时，`abort` 默认先提交有效草稿，然后停止入口并清除该会话仍拥有的输入，释放确认后以 `cancelled/tick_overrun` 结束；不保证终止帧的意图已被客户端消费。`abort_commit=false` 丢弃当次草稿，已经发生的动作不会被回滚。`skip` 中断当次入口、保留草稿参与本帧提交且保留会话，下次 `context.tick.overrun=true`；脚本自行分片或降低负载。`state` 修改不事务回滚。
 
 ### 定向会话观察
 
@@ -199,11 +206,11 @@ end
 
 比较测量窗口时用累计计数和 `total_us` 的差分计算均值；`max_us` 是生命周期峰值，不能用差分求区间峰值。这些是墙钟时间，不是独占 CPU 时间，也不等同于总帧耗时或动作延迟。
 
-`script status` 的每个会话在 `tick.session_profile.initialization_us` 单列入口顶层执行的墙钟微秒（包括顶层 `require`）。使用初始化预算的同一计时区间，不含入口编译、上下文安装或后续 `main` 回调。顶层执行后即使报错或超预算也保留耗时；编译失败等根本没有进入顶层执行时是 `null`。初始化超限直接 `rejected/tick_overrun`，`skip` 只对已开始的回调生效。检查初始化失败不能只看 `budget_yields` 或 `max_resume_us`，二者都只统计回调。
+`script status` 的每个会话在 `tick.session_profile.initialization_us` 单列入口顶层执行的墙钟微秒（包括顶层 `require`），不含入口编译、上下文安装或后续 `main` 回调。顶层执行后即使报错或超预算也保留耗时；编译失败等根本没有进入顶层执行时是 `null`。初始化超限直接 `rejected/tick_overrun`，`skip` 只对已开始的回调生效。按指令计数时，墙钟耗时仅用于诊断，不能据此判定超限。检查初始化失败不能只看 `budget_yields` 或 `max_resume_us`，二者都只统计回调。
 
 `bridge status` 的可选 `host_profile` 记录 GUI 最近一次完整更新，`seq` 通常落后外层快照一帧，首帧为 0。`steps/total_steps/max_steps` 为该帧、累计和单帧最多的本地角色更新次数。`interval` 为相邻更新入口间隔；`original` 为原版更新耗时，其中 `local` 是本地角色原版更新，`physics` 是桥在每个角色步末采样的耗时；`bridge` 为原版更新返回后的桥处理（含运行时、状态发布和输入投递）。各项的 `last_us/total_us/max_us` 均为单调墙钟微秒。用本次运行内累计值的差分对照步数和帧数；追赶多步不代表 Lua 补跑。不要用历史峰值判断当前是否就绪。
 
-需要定位单个 Lua 包内部阶段时，入口可在阶段边界调用 `context.tick.profile_mark(name)`。名称固定为 `entry/metrics/world/poll/resident/supply/terrain/idle/hunt/follow/travel/publish`；未知名称或参数数量错误按普通 Lua 错误结束会话，避免用户输入形成无界指标。每次 `main` 从 `entry` 开始，marker 结束前一阶段并启动新阶段；正常返回、提前返回、Lua 错误及预算 overrun 都由 Runtime 使用与预算相同的 `steady_clock` 收尾，阻塞 C 调用结束后也会计入当时阶段。marker 只更新内存计数，不写文件，也不改变预算或动作提交语义。
+需要定位单个 Lua 包内部阶段时，入口可在阶段边界调用 `context.tick.profile_mark(name)`。名称固定为 `entry/metrics/world/poll/resident/supply/terrain/idle/hunt/follow/travel/publish`；未知名称或参数数量错误按普通 Lua 错误结束会话，避免用户输入形成无界指标。每次 `main` 从 `entry` 开始，marker 结束前一阶段并启动新阶段；正常返回、提前返回、Lua 错误及预算 overrun 都由 Runtime 使用 `steady_clock` 收尾，阻塞 C 调用结束后也会计入当时阶段。marker 只更新内存计数，不写文件，也不改变预算或动作提交语义。
 
 会话状态的 `tick.session_profile` 是该 session 独有的累计结果，终态后仍可读取：`scope="session"`，`last_overrun_phase` 为最近一次超限时所在阶段或 null，`phases` 固定包含上述名称。每阶段提供 `samples/total_us/max_us` 及非累计 histogram：`0_10ms`、`10_25ms`、`25_50ms`、`50_100ms`、`100_200ms`、`200_500ms`、`500_1000ms`、`gte_1000ms`。相邻 marker 之间的时间完整归前一阶段；同一阶段可在一次回调中出现多段，因此阶段 `samples` 不等于 tick 数。它与 runtime 生命周期 `tick.profile` 是两套不同作用域，不得混合求差或把阶段和完整 `lua` 时间相加。
 

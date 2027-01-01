@@ -73,6 +73,125 @@ local function fire(c, id, damage)
     }
 end
 
+-- 同一站位、同一受击框，只有相向运动会在三个物理步内进入近端；不依赖热力或分工。
+for _, claw in ipairs({ false, true }) do
+    for _, speed in ipairs({ 125, 0, -125 }) do
+        local c, id = shooter(claw, 0, 100)
+        c.character.physics.step_ms = 30
+        c.scene.projectiles, c.scene.projectiles_complete = nil, nil
+        local approaching = mob(1, claw and 104 or 56, 100)
+        if not claw then
+            approaching.attack_rect.left, approaching.attack_rect.right = 40, 72
+        end
+        approaching.velocity = { x = speed, y = 0, source = "native" }
+        c.scene.monsters = { approaching }
+        begin(c)
+        if speed < 0 then
+            assert(c:expect("move").keys[1] == "left" and c:count("skill") == 0)
+            assert(c:read("events.jsonl"):find('"tactic":"motion_retreat"'))
+            c.character.x = -60
+        end
+        assert(c:expect("skill").skill_id == id)
+        if speed >= 0 then assert(c:count("move") == 0) end
+        c:command("stop")
+        c:advance(600)
+        assert(#c.held == 0)
+    end
+end
+
+-- 自己向怪物靠近也会封住射线；有反向目标时先转身，到位后仍须重新核实弹道。
+do
+    local c, id = shooter(false, 0, 100)
+    c.character.physics.step_ms = 30
+    c.character.party = { status = "joined", id = 73, generation = 1, leader_id = 42, member_ids = { 42, 71 } }
+    c.scene.players = { { character_id = 71, x = 100, y = 100 } }
+    local front = mob(1, 56, 100)
+    front.attack_rect.left, front.attack_rect.right = 40, 72
+    front.velocity = { x = 0, y = 0, source = "native" }
+    c.scene.monsters = { front, mob(2, -180, 100) }
+    begin(c)
+    assert(c:expect("skill").skill_id == id)
+    c.character.physics.velocity.x = 125
+    c:expect("release")
+    assert(c:expect("move").keys[1] == "left")
+    c.world.facing, c.attack_terrain = "Left", false
+    c:advance(150)
+    assert(c:count("skill") == 1)
+    c.attack_terrain = true
+    assert(c:expect("skill", 2).skill_id == id)
+    c:wait(function() return c:read("targets.json"):find('"target_id":2') end)
+end
+
+-- 无炮台的机动分支：贴身怪的框跨过角色时按实际来侧后退，不跟随当前朝向。
+for _, sign in ipairs({ -1, 1 }) do
+    local c, id = shooter(false, 0, 100)
+    c.local_attacks = nil
+    c.character.physics.step_ms = 30
+    c.world.facing = sign == 1 and "Left" or "Right"
+    local close = mob(1, sign * 5, 100)
+    close.velocity = { x = 0, y = 0, source = "native" }
+    c.scene.monsters = { close }
+    begin(c)
+    assert(c:expect("move").keys[1] == (sign == 1 and "left" or "right"))
+    assert(c:count("skill") == 0)
+    c.character.x = -sign * 95
+    c.world.facing = sign == 1 and "Right" or "Left"
+    assert(c:expect("skill").skill_id == id)
+end
+
+-- 即将分离时先不挥弓。持续收到相同快照也只能短等一次，随后恢复原本的解围。
+do
+    local c, id = shooter(false, 0, 100)
+    c.local_attacks = nil
+    c.character.physics.step_ms = 30
+    local close = mob(1, 39, 100)
+    close.velocity = { x = 125, y = 0, source = "native" }
+    c.scene.monsters = { close }
+    begin(c)
+    c:wait(function() return (c:read("events.jsonl") or ""):find('"tactic":"motion_separate"') end)
+    assert(c:count("move") == 0 and c:count("skill") == 0)
+    assert(c:expect("skill", 1, 180).skill_id == id)
+end
+
+-- 射程外的目标即将回来时不追，也不凭预计位置开火。速度未兑现则恢复追击。
+for _, returns in ipairs({ true, false }) do
+    local c, id = shooter(false, 0, 100)
+    c.local_attacks = nil
+    c.character.physics.step_ms = 30
+    c.scene.monsters = { mob(1, 150, 100) }
+    begin(c)
+    assert(c:expect("skill").skill_id == id)
+    local low = mob(1, 75, 100)
+    low.attack_rect.top = 90
+    low.velocity = { x = 0, y = -125, source = "native" }
+    c.scene.monsters = { low }
+    c:expect("release")
+    c:advance(40)
+    assert(c:count("move") == 0 and c:count("skill") == 1)
+    if returns then
+        low.attack_rect.top, low.attack_rect.bottom = 82, 92
+        assert(c:expect("skill", 2).skill_id == id and c:count("move") == 0)
+    else
+        assert(c:expect("move", 1, 300).keys[1] == "left" and c:count("skill") == 1)
+    end
+end
+
+-- 机动反向出手不续期。即便射线通过，长期没有实际进展也要放弃这只怪。
+do
+    local c = shooter(false, 0, 100)
+    c.local_attacks = nil
+    c.character.physics.step_ms = 30
+    local close = mob(1, 25, 100)
+    close.velocity = { x = 0, y = 0, source = "native" }
+    c.scene.monsters = { close, mob(2, -150, 100) }
+    begin(c)
+    assert(c:expect("move").keys[1] == "left")
+    c.world.facing = "Left"
+    c:expect("skill")
+    c:wait(function() return c:read("targets.json"):find("motion_clear") end)
+    c:wait(function() return c:read("events.jsonl"):find('"reason":"attack_stalled"') end, 16500)
+end
+
 -- 离开默认窗口的邻层也可射。背后贴身一只怪不抢射击；原方向清空后转身，不追。
 for _, claw in ipairs({ false, true }) do
     local x, y = claw and -610 or 835, claw and 320 or -54

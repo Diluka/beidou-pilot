@@ -353,7 +353,26 @@ def resume_manager(backend: Backend, seconds: float | None) -> JsonObject:
 
 def autostart_manager(backend: Backend) -> JsonObject:
     """open 已持有实例输入锁。"""
-    return _start_default_bot(backend, None, automatic=True)
+    run = backend.runtime.run_dir
+    attempt = run / "bot-autostart.attempt"
+    first = not attempt.exists() and not (run / resident.RECORD).exists()
+    try:
+        return _start_default_bot(backend, None, automatic=True)
+    except ClientError as error:
+        # 入图已经确认，缺帧可能发生在首次观察，也可能发生在准备资料后的发布前检查。
+        # 只把本次明确未提交的首启留给常驻监督，不占着输入锁等帧，也不消费未知提交。
+        if (
+            first
+            and error.details.get("script_submitted") is False
+            and error.code
+            in ("stale_bridge_state", "bridge_not_ready", "strategy_scene_unavailable", "bridge_unavailable")
+        ):
+            try:
+                (run / resident.PENDING_START).touch(mode=0o600)
+                attempt.unlink(missing_ok=True)
+            except OSError as failure:
+                raise ClientError("bot_autostart_record_failed", "无法登记等待新帧的首次启动。") from failure
+        raise
 
 
 def _start_default_bot(
@@ -458,6 +477,8 @@ def _start_default_bot(
             raise ClientError("input_busy", "主控或客户端实例已变化，未启动主控。")
         if recover and resident.recoverable(backend, current, package_root) != (recover, False):
             raise ClientError("input_busy", "原主控已变化，未恢复待命。")
+        # 新启动取代先前等待首帧的意图，限时主控结束后不能由旧标记延长。
+        (backend.runtime.run_dir / resident.PENDING_START).unlink(missing_ok=True)
         if seconds is None:
             resident.record(backend, current, script_id)
 
@@ -474,9 +495,23 @@ def _start_default_bot(
             before_publish=before_publish,
         )
     except ClientError as error:
-        if recover and error.details.get("script_admitted") is False:
+        if (
+            seconds is None
+            and (not recover or script_by_id(state, recover) is None)
+            and error.code == "bridge_command_rejected"
+            and error.details.get("script_admitted") is False
+            and error.details.get("reason") == "invalid_or_stale_command"
+        ):
+            resident.record(
+                backend,
+                state,
+                cast(str, error.details["script_id"]),
+                rejected_command=cast(str, error.details["request_id"]),
+            )
+        elif recover and error.details.get("script_admitted") is False:
             # 仍持有输入锁，只有明确未受理才可交回原待命意图。回执丢失时保留新 ID。
-            resident.record(backend, state, recover)
+            rejected = state["command"]["id"] if script_by_id(state, recover) is None else None
+            resident.record(backend, state, recover, rejected_command=rejected)
         script = error.details.get("script")
         if error.code == "bridge_script_error" and isinstance(script, dict) and script.get("return_reason"):
             failure = _agent_start_error(script)

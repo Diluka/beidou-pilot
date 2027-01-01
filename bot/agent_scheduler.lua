@@ -1,5 +1,5 @@
 -- @tick.gear 1
--- @tick.budget_ms 250
+-- @tick.budget_instructions 10000000
 -- @tick.overrun skip
 
 -- 调度目标由主控发布，执行体各自复核该目标与本轮授权。

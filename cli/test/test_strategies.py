@@ -491,6 +491,19 @@ class LuaStrategyContract(unittest.TestCase):
                 execution = parse_script_execution("--@tick.budget_ms " + budget + "\n")
                 self.assertEqual(expected, execution.budget_ms)
 
+    def test_instruction_limit_and_explicit_wall_override(self) -> None:
+        comment = "--[[\n-- @tick.budget_ms 1\n]]\n"
+        source = comment + "-- @tick.budget_instructions 100000\r\n" + POLICY
+        self.path.write_text(source)
+        code, output = self.cli("script", "describe", str(self.path))
+        self.assertEqual(0, code, output)
+        tick = json.loads(output)["data"]["tick"]
+        self.assertEqual(100000, tick["budget_instructions"])
+        self.assertIsNone(tick["budget_ms"])
+        overridden = override_tick_budget(source, "50")
+        self.assertEqual(comment + "-- @tick.budget_ms 50\r\n" + POLICY, overridden)
+        self.assertEqual(50, parse_script_execution(overridden).budget_ms)
+
     def test_cli_budget_override_replaces_only_the_budget_declaration(self) -> None:
         source = "-- @tick.gear 2\n-- @tick.budget_ms 100\n" + POLICY
         overridden = override_tick_budget(source, "750")
@@ -529,6 +542,13 @@ class LuaStrategyContract(unittest.TestCase):
             "-- @tick.budget_ms 1e2",
             "-- @tick.budget_ms NaN",
             "-- @tick.budget_ms inf",
+            "-- @tick.budget_instructions 100\n-- @tick.budget_ms 20",
+            "-- @tick.budget_ms 50\n-- @tick.budget_instructions 100",
+            "-- @tick.budget_instructions 0",
+            "-- @tick.budget_instructions 010",
+            "-- @tick.budget_instructions 1.5",
+            "-- @tick.budget_instructions 2147483648",
+            "-- @tick.budget_instructions " + "9" * 5000,
             "-- @tick.overrun restart",
             "-- @tick.abort_commit True",
             "-- @tick.abort_commit 1",
