@@ -115,5 +115,46 @@ for _, blocked in ipairs({ false, true }) do
     c:advance(4200)
     if blocked then assert(c:count("skill") == 0) end
     local events = c:read("events.jsonl")
-    assert(events:find('"reason":"no_hits"') and not events:find('"reason":"waiting"'), events)
+    local reason = blocked and "terrain_blocked" or "no_hits"
+    assert(events:find('"reason":"' .. reason .. '"') and not events:find('"reason":"waiting"'), events)
+end
+
+-- 只有近端封锁时，向空处小步退，不朝怪物身后找更远的站位。
+for _, claw in ipairs({ false, true }) do
+    local c, id = shooter(claw, 420, 35)
+    c.scene.monsters = { mob(1, 445, 35) }
+    begin(c)
+    assert(c:expect("move").keys[1] == "left" and c:count("skill") == 0)
+    assert(c:read("events.jsonl"):find('"reason":"turret_adjust"'))
+    c.character.x = 315
+    assert(c:expect("skill").skill_id == id)
+    c.scene.monsters_complete = false
+    c:expect("release")
+    c:advance(700)
+    assert(#c.held == 0 and c:count("skill") == 1)
+    c.scene.monsters_complete = true
+    c:expect("skill", 2)
+    c:enter(102000000, 0, 0)
+    c:advance(700)
+    assert(#c.held == 0 and c:read("targets.json"):find("map_changed"))
+end
+
+-- 定向狩猎只认主攻；清场后即使另一侧有无关的怪，也不改打它。缺弹撤单。
+do
+    local c, id = shooter(false, -500, 200)
+    c.scene.monsters = { mob(1, -360, 200), mob(2, -800, 200, 100101) }
+    begin(c, { map_id = c.world.map_id, mob_ids = "100100" })
+    c:expect("skill")
+    fire(c, id, 110)
+    c:advance(600)
+    table.remove(c.scene.monsters, 1)
+    c:expect("release")
+    c:advance(1800)
+    assert(c:count("skill") == 1 and c:count("move") == 0)
+    c.scene.monsters[2] = mob(4, -150, 200)
+    c:expect("skill", 2)
+    c.inventory.items[1].quantity = 0
+    c:expect("release", 2)
+    c:advance(800)
+    assert(#c.held == 0 and c:read("targets.json"):find("projectile_ammo_unverified"))
 end
