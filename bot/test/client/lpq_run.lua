@@ -38,6 +38,26 @@ do
     assert(not member:session("lib.lpq.run") and member:count("party") == 1 and #member.held == 0)
 end
 
+-- 负责最上层的人经过下层时，先从本层击退能打到的老鼠，不必追去其他分区。
+do
+    local member = f.first(11)
+    member.character.job, member.character.magic_origin_is_caster = 220, true
+    member.character.skills = { ["2001005"] = { level = 20, resource = { mpCon = 20, mad = 40, attackCount = 2 } } }
+    member.inventory.equipped = { { slot = -11, item_id = 1382001 } }
+    member.scene.monsters = {
+        {
+            object_id = 160,
+            template_id = 9300006,
+            active = true,
+            x = -65,
+            y = -213,
+            attack_rect = { left = -78, right = -53, top = -243, bottom = -213 },
+        },
+    }
+    assert(member:expect("skill").skill_id == 2001005)
+    assert(member:count("jump") == 0)
+end
+
 -- 亲自报名的队长在首关停手，此后手动七进八也不应借单关入口重启。
 do
     local leader = f.first(15)
