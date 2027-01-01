@@ -61,6 +61,8 @@ local function leave(ctx, q)
         if now - q.opened > 60 then return "failed", "gate_queue_timeout" end
         return
     end
+    -- 可以先走到门前，首位也为开门特效留出与后续队员相同的换图间隔。
+    q.gate.not_before = q.opened + 2
     local _, reason = travel.portal(ctx, q.gate, floor.exit, floor.y)
     if reason then return "failed", reason end
 end

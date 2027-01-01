@@ -58,6 +58,17 @@ do
     assert(member:count("jump") == 0)
 end
 
+-- 最左立面不能可靠承接掉落。只等本段目标走回内侧，不因暂时不能出手就判清空。
+do
+    local leader = f.first(15)
+    local mob = { object_id = 161, template_id = 9300006, active = true, x = -265, y = -180 }
+    leader.scene.monsters = { mob }
+    f.stand(leader, -270, -180)
+    assert(leader:count("skill") == 0)
+    mob.x = -220
+    assert(leader:expect("skill").skill_id == 1001004)
+end
+
 -- 亲自报名的队长在首关停手，此后手动七进八也不应借单关入口重启。
 do
     local leader = f.first(15)
@@ -141,6 +152,7 @@ for _, mode in ipairs({ "wrong", "revoke", "stop", "reject", "success" }) do
         f.sent(member, prefix .. "队长已捡走我的4张票。")
         member.scene.party_events.clear = true
         f.stand(member, -38, -180)
+        assert(#member.held == 0)
         up(member)
     else
         assert(

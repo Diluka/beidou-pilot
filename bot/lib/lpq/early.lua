@@ -181,7 +181,7 @@ function M.step(ctx, s, q)
         s.empty, s.target, q.phase = nil, drop.object_id, "take_pass"
         return action(field.take(ctx, s.field, q, drop))
     end
-    local target, best, fight
+    local target, best, fight, outside
     local ids = {}
     local function consider(obj, monster)
         if obj.object_id ~= s.target and not assigned(obj) then return end
@@ -202,9 +202,13 @@ function M.step(ctx, s, q)
                 and mob.y
                 and (map == first and (id == 9300005 or id == 9300006) or map == third and id == 9300007)
             then
-                consider(mob, true)
-                if math.abs(c.y - mob.y) <= 150 then
-                    nearby[#nearby + 1] = { mob = mob, distance = distance(c, mob) }
+                if q.card.drop_left and mob.x < q.card.drop_left then
+                    if assigned(mob) then outside = true end
+                else
+                    consider(mob, true)
+                    if math.abs(c.y - mob.y) <= 150 then
+                        nearby[#nearby + 1] = { mob = mob, distance = distance(c, mob) }
+                    end
                 end
             end
         end
@@ -237,6 +241,11 @@ function M.step(ctx, s, q)
     if s.target then
         s.target, s.field = nil, {}
         p.stop("owned")
+        return
+    end
+    if outside then
+        p.stop("owned")
+        s.empty, q.phase = nil, "wait_drop_position"
         return
     end
     if point and (not c.on_ground or math.abs(c.y - point[2]) > 300) then
