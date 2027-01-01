@@ -6,7 +6,7 @@ import type { ActionRequest } from "./contracts.ts";
 import { mainCheckout, repositoryRoot, signalProcessGroup } from "./processes.ts";
 import type { ProcessStep } from "./workbenches.ts";
 import { callClient } from "./client-service.ts";
-import { isBotControl, quickJobReceipt, type GachaResult, type SupplyStatus } from "./quick-actions.ts";
+import { isBotControl, quickJobReceipt, type GachaResult, type GachaWorkflow, type SupplyStatus } from "./quick-actions.ts";
 import { openHistory, publicJob } from "./job-history.ts";
 
 export { publicJob };
@@ -31,6 +31,8 @@ export interface JobSnapshot {
   huntRequestId?: string;
   supplyStatus?: SupplyStatus;
   gacha?: GachaResult;
+  gachaStop?: { pool: number; requested: number; drawn?: number; lastConfirmedTickets?: number; unidentified?: number;
+    workflow?: GachaWorkflow };
   errorCode?: string;
   moveAccepted?: boolean;
   createdAt: string;
@@ -164,6 +166,17 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
         const reason = receipt.errorCode;
         job.errorCode = reason;
         job.status = receipt.noActiveManager ? "failed" : failureStatus(reason);
+        if ("request" in step && step.request.action === "gacha") {
+          const { count, pool } = step.request;
+          job.requestId ??= receipt.botRequestId;
+          const drawn = receipt.drawn !== undefined && receipt.drawn <= count ? receipt.drawn : undefined;
+          job.gachaStop = { pool, requested: count, drawn, workflow: receipt.workflow,
+            unidentified: receipt.unidentified && drawn && receipt.unidentified <= drawn ? receipt.unidentified : undefined,
+            lastConfirmedTickets: receipt.lastConfirmedTickets };
+          const summary = publicJob(job);
+          job.gachaStop = summary.gachaStop;
+          job.resultMessage = summary.resultMessage;
+        }
         return;
       }
       job.requestId ??= receipt.botRequestId;

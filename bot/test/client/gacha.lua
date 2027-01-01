@@ -52,6 +52,7 @@ local function single(c, expected, mode)
     }
     if mode == "unknown" or mode == "rejected" then
         h.result.status, h.result.ok, h.result.reason = mode, false, "gacha_layout_changed"
+        h.result.workflow = { step = "ticket_draw", attempts = 0, reason = h.result.reason }
     elseif mode ~= "unchanged" then
         c.inventory.items[2] = { inventory_type = 2, slot = 4, item_id = 2044901, quantity = expected }
         if n == 1 then
@@ -65,6 +66,9 @@ local function single(c, expected, mode)
             "stop",
             { source = "web", ttl = 30, created_ms = os.time() * 1000, session_id = c.id, character_id = 42 }
         )
+    end
+    if mode == "unidentified" then
+        h.result.item_id, h.result.quantity = nil, nil
     end
     if mode == "expired" then h.resume.expires_ms = 1 end
     c:start({ agent_maintenance = true, agent_resume = h, handoff_from = c.id })
@@ -85,6 +89,9 @@ do
     c.shop = { open = true }
     c:advance(600)
     assert(c:read("queue/rejected/" .. id) == "rejected=window_blocked\n")
+    local events = c:read("events.jsonl")
+    assert(events:find('"type":"agent/command_rejected"') and events:find('"reason":"window_blocked"'))
+    assert(events:find('"request_id":"' .. id .. '"') and events:find('"kind":"gacha"'))
     c.shop.open = false
     c:advance(600)
     assert(not c:read(wake) and not c:read(receipt))
@@ -105,6 +112,24 @@ for _, match in ipairs({ true, false }) do
     assert((c:read(receipt) == nil) == match and c:read(wake) == "")
 end
 verify(start(3, 0), "insufficient_tickets", 0)
+do
+    local c = start(2, 2, 10)
+    single(c, 1, "unidentified")
+    single(c, 2)
+    verify(c, "completed", 2)
+    assert(c:read(result):find('"unidentified":1') and c:read(result):find('"prizes":"2044901;"'))
+    assert(not c:read(receipt))
+end
+-- 移过远程画面后点抽奖，以及抽奖期间移动鼠标，都不应取消显式委派。
+do
+    local c = start(2, 51, 10)
+    for i = 1, 2 do
+        c:write("remote-input", tostring(os.time()))
+        single(c, i)
+    end
+    verify(c, "completed", 2)
+    assert(c.inventory.items[1].quantity == 49 and not c:read(receipt))
+end
 for kind = 1, 4 do
     verify(start(3, 3, 1, kind), "inventory_full", 0)
 end
@@ -141,5 +166,10 @@ for _, mode in ipairs({ "unknown", "unchanged", "stop", "rejected", "expired" })
         })
         c:advance(400)
         assert(c:read("queue/rejected/" .. nextid) == "rejected=gacha_unconfirmed\n" and not c:read(receipt .. ".tmp"))
+    end
+    if mode == "unknown" or mode == "rejected" then
+        local workflow = '"workflow":{"attempts":0,"reason":"gacha_layout_changed","step":"ticket_draw"}'
+        assert(c:read(result):find(workflow, 1, true))
+        assert(c:read("events.jsonl"):find(workflow, 1, true))
     end
 end

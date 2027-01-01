@@ -102,10 +102,10 @@ function M.new(context)
         self.pet.done, self.pet.reason = self.job.kind ~= "pet" and self.job.pet_reason ~= nil, self.job.pet_reason
         local op = receipt.operation
         if op.kind == "gacha" then
-            local status = gacha.settle(self, context, receipt)
+            local status, workflow = gacha.settle(self, context, receipt)
             self.receipt = nil
             if status then
-                gacha.finish(self, context, status)
+                gacha.finish(self, context, status, workflow)
                 self.job = nil
             end
             return self
@@ -113,9 +113,13 @@ function M.new(context)
         if op.kind == "redeem" or op.kind == "expand" then
             local status, settled = manuals.settle(self, context, receipt)
             self.report[op.kind] = status
+            local result = receipt.result
+            local current = receipt.character_id == context.game.character.id and result.map_id == context.game.world.map_id
+                and result.scene_generation == context.game.world.scene_generation
             io_module.event(context, "agent/" .. op.kind, {status = status, count = op.count,
-                request_id = receipt.previous_session, reason = receipt.result.reason, capacity_before = op.capacity,
-                capacity_after = receipt.result.capacity_after, price = receipt.result.price, automatic = true})
+                request_id = receipt.previous_session, reason = result.reason, capacity_before = op.capacity,
+                workflow = current and result.workflow or nil,
+                capacity_after = result.capacity_after, price = result.price, automatic = true})
             self.receipt = nil
             if op.kind ~= "redeem" or self.job.kind ~= "supply" then
                 self.job = nil
@@ -349,7 +353,6 @@ function M.release(self, context, sessions)
         local reason = commerce.stage(self, context, action.operation)
         if reason then return finish(self, context, reason) end
     elseif kind == "gacha" then
-        if M.remote_active(self.root) then return finish(self, context, "remote_active") end
         local reason = gacha.stage(self, context)
         if reason then return finish(self, context, reason) end
     elseif kind == "expand" or kind == "redeem" then

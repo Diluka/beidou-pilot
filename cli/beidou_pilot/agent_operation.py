@@ -358,6 +358,25 @@ def _equipment_receipt(data: JsonObject, operation: JsonObject) -> JsonObject:
     }
 
 
+def _workflow_failure(data: JsonObject, status: str, kind: str) -> JsonObject:
+    result: JsonObject = {"ok": False, "status": status, "reason": data.get("reason")}
+    workflow = data.get("workflow")
+    if not isinstance(workflow, dict):
+        return result
+    step, attempts, reason = workflow.get("step"), workflow.get("attempts"), workflow.get("reason")
+    steps = ("inventory_open", "inventory_activate", "inventory_tab", "inventory_scroll", "inventory_return", "inventory_close")
+    steps += ("ticket_menu", "ticket_activate", "ticket_draw") if kind == "gacha" else ("book_prompt", "book_quantity", "book_confirm")
+    if (
+        step in steps
+        and type(attempts) is int
+        and 0 <= attempts <= 100
+        and isinstance(reason, str)
+        and re.fullmatch(r"[a-z0-9_]{1,100}", reason)
+    ):
+        result["workflow"] = {"step": step, "attempts": attempts, "reason": reason}
+    return result
+
+
 def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) -> JsonObject:
     operation = cast(JsonObject, handoff["operation"])
     data, error = response.get("data"), response.get("error")
@@ -379,18 +398,20 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         if type(data.get("character_id")) is not int or data["character_id"] != request.character_id:
             return unknown
         if status in ("rejected", "unknown") and isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,100}", reason):
-            return {"ok": False, "status": status, "reason": reason}
-        fields = ("tickets_before", "remaining", "item_id", "quantity")
+            return _workflow_failure(data, status, "gacha")
+        fields = ("tickets_before", "remaining")
         if (
             status != "drawn"
             or any(type(data.get(k)) is not int for k in fields)
             or data["tickets_before"] != cast(JsonObject, handoff["resume"])["tickets_before"]
             or data["remaining"] != data["tickets_before"] - 1
-            or not 1_000_000 <= data["item_id"] < 5_000_000
-            or data["quantity"] != 1
         ):
             return unknown
-        return {"ok": True, "status": "drawn", **{k: data[k] for k in fields}}
+        drawn: JsonObject = {"ok": True, "status": "drawn", **{k: data[k] for k in fields}}
+        item = data.get("item_id")
+        if type(item) is int and 1_000_000 <= item < 5_000_000 and type(data.get("quantity")) is int and data["quantity"] == 1:
+            drawn.update(item_id=item, quantity=1)
+        return drawn
     if response.get("ok") is False and isinstance(error, dict):
         # 仅接续明确未派发的错误；提交后观察失败、超时、无回执都不能作为拒绝重试。
         code = error.get("code")
@@ -494,6 +515,8 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
         status = data.get("status")
         if data.get("request_id") != request.request_id or data.get("character_id") not in (None, request.character_id):
             raise SupplySupervisorError("补给快捷服务回执身份不匹配。")
+        if kind == "redeem" and status in ("rejected", "unknown") and type(data.get("character_id")) is int:
+            return _workflow_failure(data, "rejected" if status == "rejected" else "unconfirmed", kind)
         if status == "rejected":
             return {"ok": False, "status": status, "reason": data.get("reason")}
         # 未确认只恢复待命，主控保留该项未决收据，不会误把重复请求当作成交。

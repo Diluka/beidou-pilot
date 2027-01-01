@@ -120,7 +120,46 @@ class GachaOperationTest(AgentOperationCase):
         self.assertFalse(self.actions or self.resumes)
         self.assertEqual(self.result.read_text(), "rejected=agent_handoff_failed\n")
 
-    def test_invalid_ticket_or_reward_delta_never_becomes_success_or_rejection(self):
+    def test_prize_metadata_cannot_undo_confirmed_ticket_debit(self):
+        for updates in ({"quantity": 2}, {"quantity": True}, {"item_id": 5451000}, {"item_id": None}):
+            with self.subTest(updates=updates), patch.dict(self.response["data"], updates):
+                result = _receipt(self.response, self.handoff, self.request)
+                self.assertEqual(result, {"ok": True, "status": "drawn", "tickets_before": 3, "remaining": 2})
+
+    def test_workflow_is_only_diagnostic_for_the_original_failed_transaction(self):
+        step = {"step": "inventory_scroll", "attempts": 2, "reason": "inventory_slot_not_visible"}
+        data = self.response["data"]
+        data.update(workflow={**step, "message": "private"})
+        self.assertNotIn("workflow", _receipt(self.response, self.handoff, self.request))
+        data.update(status="unknown", reason="inventory_unavailable")
+        self.assertEqual(
+            _receipt(self.response, self.handoff, self.request),
+            {"ok": False, "status": "unknown", "reason": "inventory_unavailable", "workflow": step},
+        )
+        for changes in ({"pool": 9}, {"request_id": self.batch}, {"character_id": 8}, {"reason": "duplicate"}):
+            with self.subTest(changes=changes), patch.dict(data, changes):
+                self.assertNotIn("workflow", _receipt(self.response, self.handoff, self.request))
+        for changes in (
+            {"step": "book_prompt"},
+            {"attempts": True},
+            {"attempts": -1},
+            {"attempts": 101},
+            {"reason": "private text"},
+        ):
+            with self.subTest(changes=changes), patch.dict(data["workflow"], changes):
+                self.assertNotIn("workflow", _receipt(self.response, self.handoff, self.request))
+
+        handoff = {"operation": {"kind": "redeem", "count": 1}}
+        step = {"step": "book_prompt", "attempts": 0, "reason": "manual_prompt_changed"}
+        data.update(workflow=step, reason=step["reason"])
+        for status, expected in (("unknown", "unconfirmed"), ("rejected", "rejected")):
+            data.update(status=status)
+            result = _receipt(self.response, handoff, self.request)
+            self.assertEqual(result, {"ok": False, "status": expected, "reason": step["reason"], "workflow": step})
+        data.pop("character_id")
+        self.assertNotIn("workflow", _receipt(self.response, handoff, self.request))
+
+    def test_invalid_ticket_delta_never_becomes_success_or_rejection(self):
         for updates in (
             {"request_id": self.batch},
             {"character_id": 8},
@@ -128,9 +167,6 @@ class GachaOperationTest(AgentOperationCase):
             {"remaining": 3},
             {"remaining": 1},
             {"tickets_before": 4, "remaining": 3},
-            {"quantity": 2},
-            {"quantity": True},
-            {"item_id": 5451000},
             {"status": "rejected", "reason": "inventory_full", "request_id": "other"},
         ):
             with self.subTest(updates=updates), patch.dict(self.response["data"], updates):

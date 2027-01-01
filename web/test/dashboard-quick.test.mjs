@@ -160,6 +160,28 @@ test("复核发现运行、实例或角色变化以及失去读数时中止，�
   assert.deepEqual(page.requests, [`${endpoint}/status`, [`${endpoint}/actions`, { action: "supply" }]]);
 });
 
+test("抽奖禁用有原因，刷新可见同一角色本次运行的阻断回执，不沿用其他工作台或旧实例", async t => {
+  const page = await dashboard(t);
+  page.click("抽奖");
+  const form = formFixture("gacha-form");
+  const render = () => form.render(nodes(page.render(), "./gacha-form")[0].props);
+  assert.equal(nodes(render(), "button")[0].props.disabled, true);
+  assert.match(JSON.stringify(render()), /请先复活/);
+  page.update({ ...quick, hp: 100 });
+  page.click("刷新状态");
+  await setImmediate();
+  const { onGacha } = nodes(page.render(), "./job-panel")[0].props;
+  const stop = { action: "gacha", role: "dev/probe", runId: quick.runId, status: "failed", errorCode: "window_blocked",
+    finishedAt: "2027-01-01T04:35:49Z", resultMessage: "请先关闭窗口。" };
+  onGacha(stop);
+  assert.equal(nodes(render(), "button")[0].props.disabled, false);
+  assert.match(JSON.stringify(render()), /alert.*抽奖已停止.*请先关闭窗口.*window_blocked/);
+  for (const other of [{ runId: "older" }, { role: "live/probe" }]) {
+    onGacha({ ...stop, ...other });
+    assert.doesNotMatch(JSON.stringify(render()), /window_blocked/);
+  }
+});
+
 test("角色已恢复、队伍操作前换图或复核期间切换工作台时不提交旧选择", async (t) => {
   const page = await dashboard(t);
   page.click("复活");

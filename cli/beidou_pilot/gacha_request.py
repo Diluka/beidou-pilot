@@ -64,9 +64,19 @@ def submit_gacha(backend: Backend, count: int, pool: int, progress: Callable[[Js
             drawn, remaining, status = data.get("drawn"), data.get("remaining"), data.get("status")
             if type(drawn) is not int or not 0 <= drawn <= count or not isinstance(status, str):
                 break
-            details["drawn"] = drawn
+            unidentified = data.get("unidentified", 0)
+            if type(unidentified) is not int or not 0 <= unidentified <= drawn:
+                break
             messages = {"completed": "抽奖完成", "insufficient_tickets": "百宝券不足", "inventory_full": "背包空间不足"}
+            workflow = data.pop("workflow", None)
             if status not in messages:
+                details["drawn"] = drawn
+                if isinstance(workflow, dict):
+                    details["workflow"] = {key: workflow.get(key) for key in ("step", "attempts", "reason")}
+                if unidentified:
+                    details["unidentified"] = unidentified
+                if type(remaining) is int and remaining >= 0:
+                    details["last_confirmed_tickets"] = remaining
                 raise ClientError(status, f"已确认 {drawn}/{count} 次，抽奖已停止（{status}）。请核对背包。", details)
             if type(remaining) is not int or remaining < 0 or (status == "completed") != (drawn == count):
                 break
@@ -76,7 +86,7 @@ def submit_gacha(backend: Backend, count: int, pool: int, progress: Callable[[Js
             if not isinstance(prizes, str) or not re.fullmatch(r"(?:[1-4][0-9]{6};){0,100}", prizes):
                 break
             ids = Counter(int(item) for item in prizes.split(";") if item)
-            if ids.total() != drawn:
+            if ids.total() + unidentified != drawn:
                 break
             if ids:
                 # 名称只是展示数据。即便静态表不可读，也保留已核验的到账编号和次数。

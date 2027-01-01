@@ -1019,6 +1019,11 @@ details pre {
   color: #a7b7c1;
 }
 
+.draw-receipt { padding: 10px 12px; border-left: 3px solid var(--cyan); background: rgb(76 216 218 / 7%); overflow-wrap: anywhere; }
+.draw-receipt.failed, .draw-receipt.unknown, .draw-receipt.partial { border-color: #d6a83c; background: rgb(214 168 60 / 10%); }
+.draw-receipt p { margin: 6px 0; }
+.draw-receipt time, .draw-receipt code { color: var(--muted); font-size: 12px; }
+.draw-receipt time { margin-left: 10px; }
 .shared-jobs { max-height: 340px; overflow: auto; }
 .shared-jobs article { padding: 12px 0; overflow-wrap: anywhere; }
 .shared-jobs article + article { border-top: 1px solid var(--line); }

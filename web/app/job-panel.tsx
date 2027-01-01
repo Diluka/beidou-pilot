@@ -14,19 +14,23 @@ type Props = {
   endpoint: string;
   request: <T>(url: string, init?: RequestInit) => Promise<T>;
   onBusy: (job: Pick<JobSnapshot, "role" | "action"> | null) => void;
+  onGacha?: (job: OperationJob | null) => void;
   localId?: string;
   localStatus?: JobSnapshot["status"];
   pending: boolean;
 };
 
-export default function JobPanel({ role, endpoint, request, onBusy, localId, localStatus, pending }: Props) {
+export default function JobPanel({ role, endpoint, request, onBusy, onGacha, localId, localStatus, pending }: Props) {
   const [jobs, setJobs] = useState<OperationJob[] | null>(null);
+  const [blockedOnly, setBlockedOnly] = useState(false);
   const [error, setError] = useState("");
   const [cancelling, setCancelling] = useState("");
   const [notice, setNotice] = useState("");
   const [expanded, setExpanded] = useState("");
   const [output, setOutput] = useState("");
-  const selected = jobs?.find(job => job.id === expanded);
+  const blocked = jobs?.filter(job => job.status === "failed" || job.status === "unknown" || job.status === "partial");
+  const visible = blockedOnly ? blocked : jobs;
+  const selected = visible?.find(job => job.id === expanded);
   const outputId = selected?.id;
   const liveOutput = selected?.status === "queued" || selected?.status === "running" ? selected : null;
 
@@ -42,10 +46,8 @@ export default function JobPanel({ role, endpoint, request, onBusy, localId, loc
         const activeJobs = rows.filter(job => job.id !== localId && (job.status === "queued" || job.status === "running"));
         busy = activeJobs.length > 0;
         onBusy(activeJobs.find(job => !isBotControl(job.action)) ?? activeJobs[0] ?? null);
+        onGacha?.(rows.find(job => job.action === "gacha") ?? null);
         setJobs(rows);
-        if (localId) request<{ job: JobSnapshot }>(`/api/jobs/${localId}`)
-          .then(({ job }) => setJobs(current => current?.map(item => item.id === job.id ? { ...item, ...job } as OperationJob : item) ?? current))
-          .catch(() => undefined);
         setError("");
       } catch (reason) {
         if (active) setError(reason instanceof Error ? reason.message : "作业刷新失败");
@@ -57,7 +59,7 @@ export default function JobPanel({ role, endpoint, request, onBusy, localId, loc
       active = false;
       window.clearTimeout(timer);
     };
-  }, [role, endpoint, request, onBusy, localId, localStatus, pending, cancelling]);
+  }, [role, endpoint, request, onBusy, onGacha, localId, localStatus, pending, cancelling]);
 
   useEffect(() => {
     if (!outputId) return;
@@ -89,16 +91,24 @@ export default function JobPanel({ role, endpoint, request, onBusy, localId, loc
 
   return <section className="panel">
     <div className="panel-heading"><h2>共享作业</h2><span className="hint">最近在前 · 回执不代表当前目标</span></div>
+    <div className="segmented" role="group" aria-label="作业筛选">
+      <button aria-pressed={!blockedOnly} onClick={() => setBlockedOnly(false)}>全部作业</button>
+      <button aria-pressed={blockedOnly} onClick={() => setBlockedOnly(true)}>阻断日志{blocked ? `（${blocked.length}）` : ""}</button>
+    </div>
     {error ? <p className="hint warning" role="alert">刷新失败：{error}。等待重试。</p>
-      : !jobs || !jobs.length ? <p className="hint">{jobs ? "暂无作业。" : "读取中…"}</p> : null}
+      : !visible?.length ? <p className="hint">{!jobs ? "读取中…" : blockedOnly ? "暂无失败、结果未知或部分完成的作业。" : "暂无作业。"}</p> : null}
     {notice && <p className="hint" role="status">{notice}</p>}
     <div className="shared-jobs">
-      {jobs?.map(job => <article key={job.id}>
+      {visible?.map(job => <article key={job.id}>
         <header><strong>{sources[job.source]}</strong>{job.label} · {job.action}
           <span className={`job-summary ${job.status}`}>{statuses[job.status]}</span></header>
         <small><time dateTime={job.createdAt}>{new Date(job.createdAt).toLocaleString("zh-CN")}</time> · ID {job.id}</small>
         {job.targetJobId && <small>停止对象 {job.targetJobId}</small>}
-        {job.resultMessage || job.errorCode}
+        {job.resultMessage}
+        {(job.errorCode || job.status === "partial") && <small>
+          {job.finishedAt && <>停止于 <time dateTime={job.finishedAt}>{new Date(job.finishedAt).toLocaleString("zh-CN")}</time> </>}
+          <code>{job.errorCode ?? job.gacha?.status}</code>{job.requestId && ` · 请求 ${job.requestId}`}
+        </small>}
         <footer>
           <button className="ghost" aria-expanded={job.id === expanded} onClick={() => {
             setExpanded(job.id === expanded ? "" : job.id);

@@ -23,10 +23,11 @@ local function inventory(game)
     return math.tointeger(tickets), math.min(table.unpack(free)) > 0
 end
 
-function M.finish(self, ctx, status)
+function M.finish(self, ctx, status, workflow)
     local job = self.job
     local result = {request_id = job.id, status = status, pool = job.pool, requested = job.count,
-        drawn = job.drawn, remaining = job.remaining, prizes = job.prizes}
+        drawn = job.drawn, remaining = job.remaining, prizes = job.prizes, unidentified = job.unidentified,
+        workflow = workflow}
     self.report.gacha = result
     if not log.command_result(ctx, job.id, log.encode(result)) then self.report.gacha.status = "result_write_failed" end
     log.event(ctx, "agent/gacha", result)
@@ -82,16 +83,20 @@ function M.settle(self, ctx, response)
     end
     local tickets = inventory(ctx.game)
     if result.status == "rejected" and not result.ok and tickets == pending.tickets then
-        if not receipt.clear(path) then return "gacha_unconfirmed" end
-        return result.reason or "gacha_rejected"
+        if not receipt.clear(path) then return "gacha_unconfirmed", result.workflow end
+        return result.reason or "gacha_rejected", result.workflow
     end
-    if not result.ok or result.status ~= "drawn" or not result.item_id or result.quantity ~= 1
+    if not result.ok or result.status ~= "drawn"
         or result.tickets_before ~= pending.tickets or result.remaining ~= pending.tickets - 1
-        or tickets ~= result.remaining then return "gacha_unconfirmed" end
+        or tickets ~= result.remaining then return "gacha_unconfirmed", result.workflow end
     if not receipt.clear(path) then return "gacha_unconfirmed" end
     job.drawn, job.remaining = job.drawn + 1, tickets
     -- 交接只允许标量和小表；百次的物品号串也不超过 800 字节。
-    job.prizes = (job.prizes or "") .. ("%d;"):format(result.item_id)
+    if result.item_id then
+        job.prizes = (job.prizes or "") .. ("%d;"):format(result.item_id)
+    else
+        job.unidentified = (job.unidentified or 0) + 1
+    end
     log.event(ctx, "agent/gacha_draw", {request_id = job.id, drawn = job.drawn, pool = job.pool,
         remaining = tickets, item_id = result.item_id})
     if job.drawn == job.count then return "completed" end

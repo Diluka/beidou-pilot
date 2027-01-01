@@ -8,6 +8,8 @@ from beidou_pilot import quick_gacha as gacha
 from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.control_lease import CHARACTER_ENV
 from beidou_pilot.errors import ClientError
+from beidou_pilot.inventory_ui import open_inventory
+from beidou_pilot.ui_workflow import Workflow
 from .test_quick_service import CLOSED, REQUEST, QuickServiceCase
 
 
@@ -155,6 +157,42 @@ class TestGacha(QuickServiceCase):
             {"inventory_type": 1, "slot": 1, "item_id": 1002121, "quantity": 1, "equipment": {"ordinary": True}}
         )
 
+    def test_open_activation_tab_and_slot_do_not_start_each_other(self):
+        flow = Workflow({}, lambda: None)
+        opening = flow.ensure(open_inventory(self.backend))
+        self.assertEqual(opening.attempts, 1)
+        self.assertEqual(self.windows, [self.bag])
+        self.assertEqual(self.bag["inventory"]["selected_type"], 2)
+        bag = opening.state
+        self.assertEqual(flow.ensure(open_inventory(self.backend)).attempts, 0)
+        self.assertEqual(flow.ensure(bag.activate()).attempts, 0)
+        self.assertEqual(flow.ensure(bag.select_tab(5)).attempts, 1)
+        self.assertEqual(self.bag["inventory"]["first_slot"], 1)
+        self.assertEqual(flow.ensure(bag.select_tab(5)).attempts, 0)
+        self.assertEqual(flow.ensure(bag.reveal_slot(27)).attempts, 1)
+        self.assertEqual(flow.ensure(bag.reveal_slot(27)).attempts, 0)
+        self.assertEqual(self.backend.desktop.call_count, 1)
+        self.assertEqual(self.draws, [])
+        self.assertEqual(flow.ensure(bag.close()).attempts, 1)
+        self.assertEqual(flow.ensure(bag.close()).attempts, 0)
+        self.assertEqual(self.windows, [])
+
+    def test_same_open_operation_can_stop_or_retry_by_workflow_policy(self):
+        self.backend.desktop.side_effect = None
+        node = open_inventory(self.backend)
+        for attempts in (1, 3):
+            self.backend.desktop.reset_mock()
+            log = {}
+            flow = Workflow(log, lambda: None)
+            with self.assertRaises(ClientError):
+                flow.ensure(node, attempts=attempts)
+            self.assertEqual(self.backend.desktop.call_count, attempts)
+            self.assertEqual(
+                log["workflow"],
+                {"step": "inventory_open", "attempts": attempts, "reason": "inventory_toggle_unconfirmed"},
+            )
+            self.assertEqual(self.draws, [])
+
     def test_expired_batch_never_opens_inventory(self):
         self.handoff["resume"]["expires_ms"] = 1
         self.assertEqual(gacha.draw(self.backend, 10, REQUEST)["reason"], "gacha_expired")
@@ -234,17 +272,109 @@ class TestGacha(QuickServiceCase):
         self.assertEqual(gacha.draw(self.backend, 10, REQUEST)["reason"], "inventory_changed")
         self.backend.desktop.assert_not_called()
 
-    def test_remote_control_prevents_click(self):
+    def test_recent_remote_input_does_not_cancel_explicit_draw_or_bag_cleanup(self):
         (self.options.parent / "remote-input").write_text(str(int(gacha.time.time())))
-        self.assertEqual(gacha.draw(self.backend, 10, REQUEST)["reason"], "remote_input_active")
-        self.backend.desktop.assert_not_called()
+        result = gacha.draw(self.backend, 10, REQUEST)
+        self.assertEqual(result["status"], "drawn", result)
+        self.assertEqual(self.draws, [(583, 406)])
+        self.assertEqual(self.windows, [])
 
-    def test_menu_requires_all_controls_not_only_target(self):
-        self.menu["buttons"][1]["layout_x"] += 1
+    def test_existing_menu_only_needs_requested_control(self):
+        self.menu["buttons"][1].update(layout_x=99, enabled=False)
+        self.windows.append(self.menu)
+        self.assertEqual(gacha.draw(self.backend, 10, REQUEST)["status"], "drawn")
+        self.backend.desktop.assert_not_called()
+        self.assertEqual(self.draws, [(583, 406)])
+
+    def test_menu_behind_bag_with_own_ticket_drag_returns_it_and_activates_menu(self):
+        self.ticket["slot"] = 1
+        self.bag["root_rect"].update(right=522, bottom=431)
+        drag = None
+
+        def read(domain, *args):
+            result = self.read(domain, *args)
+            if domain == "hotkeys":
+                result["drag_object"] = drag
+            return result
+
+        def desktop(actions):
+            nonlocal drag
+            if actions[0]["action"] == "click":
+                self.assertEqual(actions, [{"action": "click", "x": 371, "y": 208}])
+                self.assertIsNotNone(drag)
+                drag = None
+                return
+            self.desktop(actions)
+            if actions[0]["action"] == "double-click":
+                self.windows.reverse()
+                drag = {"inventory_type": 5, "slot": 1}
+
+        def click(action, *, x, y, **kwargs):
+            self.assertIsNone(drag)
+            if self.windows == [self.menu, self.bag]:
+                self.assertEqual((x, y), (537, 254))
+                self.windows.reverse()
+                return
+            self.click(action, x=x, y=y, **kwargs)
+
+        self.backend.read.side_effect = read
+        self.backend.desktop.side_effect = desktop
+        with patch.object(BridgeClient, "win32_input", side_effect=click):
+            result = gacha.draw(self.backend, 10, REQUEST)
+        self.assertEqual(result["status"], "drawn", result)
+        self.assertEqual(self.draws, [(583, 406)])
+        self.assertEqual(self.windows, [])
+
+    def test_only_requested_button_disabled(self):
+        next(b for b in self.menu["buttons"] if b["control_id"] == 2010)["enabled"] = False
         result = gacha.draw(self.backend, 10, REQUEST)
         self.assertEqual((result["status"], result["reason"]), ("rejected", "gacha_layout_changed"))
+        self.assertEqual(result["workflow"], {"step": "ticket_draw", "attempts": 1, "reason": "gacha_layout_changed"})
         self.assertEqual(self.draws, [])
-        self.assertEqual(self.windows, [self.bag, self.menu], "不接管未识别的窗口")
+        self.assertEqual(self.windows, [])
+
+    def test_retry_open_bag_when_first_key_had_no_effect(self):
+        def miss_first_key(actions):
+            if self.backend.desktop.call_count > 1:
+                self.desktop(actions)
+
+        self.backend.desktop.side_effect = miss_first_key
+        result = gacha.draw(self.backend, 10, REQUEST)
+        self.assertEqual(result["status"], "drawn", result)
+        self.assertEqual(len(self.draws), 1)
+        self.assertEqual(self.windows, [])
+
+    def test_existing_cash_page_skips_toggles_and_only_retries_missing_menu(self):
+        self.windows.append(self.bag)
+        self.bag["inventory"]["selected_type"] = 5
+
+        def missed_once(actions):
+            self.assertEqual(actions[0]["action"], "double-click")
+            if self.backend.desktop.call_count == 2:
+                self.desktop(actions)
+
+        self.backend.desktop.side_effect = missed_once
+        self.assertEqual(gacha.draw(self.backend, 10, REQUEST)["status"], "drawn")
+        self.assertEqual(self.backend.desktop.call_count, 2)
+        self.assertEqual(self.draws, [(583, 406)])
+        self.assertEqual(self.windows, [self.bag])
+
+    def test_retry_tab_only_if_still_not_selected(self):
+        self.windows.append(self.bag)
+        tabs = []
+
+        def click(action, *, x, y, **kwargs):
+            if (x, y) == (180, 57):
+                tabs.append((x, y))
+                if len(tabs) == 1:
+                    return
+            self.click(action, x=x, y=y, **kwargs)
+
+        with patch.object(BridgeClient, "win32_input", side_effect=click):
+            self.assertEqual(gacha.draw(self.backend, 10, REQUEST)["status"], "drawn")
+        self.assertEqual(len(tabs), 2)
+        self.assertEqual(self.windows, [self.bag])
+        self.assertEqual(len(self.draws), 1)
 
     def test_changed_inventory_on_menu_closes_only_owned_windows(self):
         def change(actions):
@@ -284,17 +414,34 @@ class TestGacha(QuickServiceCase):
     def test_ticket_debited_without_prize_does_not_replay(self):
         self.reward = lambda: self.items.remove(self.ticket)
         result = gacha.draw(self.backend, 10, REQUEST)
-        self.assertEqual((result["status"], result["reason"]), ("unknown", "gacha_unconfirmed"))
+        self.assertEqual((result["status"], result["remaining"]), ("drawn", 0))
+        self.assertNotIn("item_id", result)
         self.assertEqual(gacha.draw(self.backend, 10, REQUEST)["status"], "unknown")
         self.assertEqual(len(self.draws), 1)
 
-    def test_ambiguous_increase_never_confirms(self):
+    def test_ambiguous_increase_counts_ticket_but_does_not_guess_prize(self):
         def receive():
             self.equipment()
             self.items.append({"inventory_type": 2, "slot": 1, "item_id": 2000000, "quantity": 1})
 
         self.reward = receive
-        self.assertEqual(gacha.draw(self.backend, 10, REQUEST)["status"], "unknown")
+        result = gacha.draw(self.backend, 10, REQUEST)
+        self.assertEqual(result["status"], "drawn")
+        self.assertNotIn("item_id", result)
+        self.assertEqual(len(self.draws), 1)
+
+    def test_lost_click_reply_and_simultaneous_potion_consumption_still_count(self):
+        potion = {"inventory_type": 2, "slot": 4, "item_id": 2000000, "quantity": 20}
+        self.items.append(potion)
+
+        def receive():
+            self.equipment()
+            potion["quantity"] -= 1
+            raise ClientError("win32_input_not_confirmed", "回执丢失")
+
+        self.reward = receive
+        result = gacha.draw(self.backend, 10, REQUEST)
+        self.assertEqual((result["status"], result["item_id"]), ("drawn", 1002121))
         self.assertEqual(len(self.draws), 1)
 
     def test_lost_click_reply_does_not_replay(self):

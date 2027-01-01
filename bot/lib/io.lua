@@ -306,6 +306,9 @@ local function receipt(ctx, command)
     if not os.rename(temporary, destination) then return false, "receipt_move_failed" end
     os.remove(command._path)
     inflight[command._path] = nil
+    if not command._ok and command._reason ~= "cancelled" and command._reason ~= "superseded" then
+        M.event(ctx, "agent/command_rejected", {request_id = command.id, kind = command.kind, reason = command._reason})
+    end
     return true
 end
 

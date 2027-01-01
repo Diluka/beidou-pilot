@@ -122,7 +122,8 @@ nodes:
       - {kind: file, value: web/app/gacha-form.tsx, description: 选择一个百宝箱地点和本批次数。}
       - {kind: file, value: cli/beidou_pilot/gacha_request.py, description: 按运行和角色投递一批，只读等待批次结果。}
       - {kind: file, value: bot/lib/agent/gacha.lua, description: 逐张检查空间与券数，记录未决及已确认次数。}
-      - {kind: file, value: cli/beidou_pilot/quick_gacha.py, description: 一次打开高级券菜单、选择地点并核实库存变化。}
+      - {kind: file, value: cli/beidou_pilot/inventory_ui.py, description: 独立开包、激活、选栏、显示目标格、双击和关包。}
+      - {kind: file, value: cli/beidou_pilot/quick_gacha.py, description: 按需打开高级券菜单、选择地点并核实扣券与物品变化。}
       - {kind: file, value: web/app/goal-panel.tsx, description: 独立展示主控回报的目标、阶段、策略与等待原因。}
       - {kind: symbol, file: web/lib/quick-actions.ts, value: currentGoal, description: 区分实际进度、待确认请求与上次狩猎结束记录。}
       - kind: file
@@ -427,10 +428,11 @@ flows:
       - {id: supply-handoff, kind: decision, name: 本角色的机器人能收件吗？, summary: 操作中或交接中仍可投递，确认角色和主控归属后只提交一次。}
       - {id: supply-agent, kind: action, name: 盘点全部适用物资，按缺口补货, summary: 已在自动补给时加入本轮，不另开一单。, concept: agent-care.supply}
       - {id: supply-result, kind: action, name: 等待并核对本轮补给回执, summary: 区分完成和部分完成，保留缺口或停止原因。未确认时先核对现场，不自动重发。}
-      - {id: gacha, kind: action, name: 选择百宝箱和抽奖次数, summary: 仅在 Web 点选，默认射手村一次，可选十地及一至一百次。不要求开启补给或出售。}
+      - {id: gacha, kind: action, name: 选择百宝箱和抽奖次数, summary: 默认射手村一次，可选十地及一至一百次。, notes: 仅在 Web 主动点选。无需补给或出售权限，近期远控输入不阻止本批用券。按钮不可用时显示具体原因。}
       - {id: ticket, kind: decision, name: 本角色还能继续用券吗？, summary: 核实本批剩余次数、现金栏高级券及四栏空位。新目标可以终止后续用券。}
-      - {id: draw, kind: decision, name: 已确认扣一券并收到一件奖品吗？, summary: 放键后仅选择一次已核实的地点，核对菜单关闭、原券槽和唯一奖品增量。未决不重放。}
-      - {id: result, kind: action, name: 分开查看当前目标与作业结果, summary: 已排队、已受理与执行完成分别展示，等回执时仍可发令。, notes: 狩猎、战斗、沿途防御和跟随按主控实际回报展示；已结束的狩猎不覆盖新动作。移动以实际到达为准，未确认不显示成功，也不自动重放。}
+      - {id: prepare-draw, kind: decision, name: 选定地点可以点击吗？, summary: 已打开的背包、现金页或百宝券菜单直接沿用。, notes: 每步先看状态，缺哪步才操作哪步。准备步骤未生效才有限重试，不要求其他地点按钮也可用。}
+      - {id: draw, kind: decision, name: 点选后已确认实扣一张券吗？, summary: 只点一次目标地点，等待原角色的券数减少一张。, notes: 物品增量只用于识别奖品。已扣券但无法识别时仍记一次，标明奖品待核对。扣券结果不明则停止，不补点。}
+      - {id: result, kind: action, name: 分开查看当前目标与作业结果, summary: 已排队、已受理与执行完成分别展示，等回执时仍可发令。, notes: 抽奖停下时展示原因和处理建议，只报告已确认的次数和最后核实的券数。狩猎、战斗、沿途防御和跟随按主控实际回报展示；已结束的狩猎不覆盖新动作。移动以实际到达为准，未确认不显示成功，也不自动重放。}
     transitions:
       - {from: select-role, to: choose-action}
       - {from: choose-action, to: party, when: 要组队或离队}
@@ -453,8 +455,10 @@ flows:
       - {from: choose-action, to: supply-handoff, when: 已入图且点击开始补给}
       - {from: choose-action, to: gacha, when: 选择抽奖}
       - {from: gacha, to: ticket}
-      - {from: ticket, to: draw, when: 仍需抽取且角色就绪、有券、有空间}
+      - {from: ticket, to: prepare-draw, when: 仍需抽取且角色就绪、有券、有空间}
       - {from: ticket, to: result, when: 已达次数、无券、空间不足或中断}
+      - {from: prepare-draw, to: draw, when: 选定地点可点击}
+      - {from: prepare-draw, to: result, when: 无法完成准备，报告具体原因}
       - {from: draw, to: ticket, when: 已核实，计一次}
       - {from: draw, to: result, when: 拒绝或结果不明，停止}
       - {from: supply-handoff, to: supply-agent, when: 已启用补货且机器人可收件}
@@ -477,7 +481,7 @@ flows:
       - {id: match, kind: decision, name: 原请求仍是目标吗？, summary: 移动、战斗或狩猎须匹配原请求号，拒绝旧请求误停新任务。}
       - {id: retained, kind: outcome, name: 不替换当前目标, summary: 无法核实原请求时不改用无条件停止。}
       - {id: stop, kind: action, name: 单独记录停止请求, summary: 核对停止回执和被取消的原作业。}
-      - {id: receipt, kind: outcome, name: 按实际回执展示结果, summary: 受理不等于完成，结果未知时核实现场，不自动重发。, notes: 重启后保留有界摘要，不恢复执行；原始进程输出不入历史。}
+      - {id: receipt, kind: outcome, name: 按实际回执展示结果, summary: 受理不等于完成，结果未知时核实现场，不自动重发。, notes: 共享作业可筛选阻断日志，按角色查看失败、结果未知及部分完成的时间、已知原因和处理建议。重启后仅保留有界的安全摘要，不恢复执行；原始进程输出不入历史。}
     transitions:
       - {from: submit, to: valid}
       - {from: valid, when: 不满足, to: refused}
