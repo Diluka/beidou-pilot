@@ -19,6 +19,7 @@ function M.plan(state, env, world, mob, shot)
     local previous = state.stance
     -- 保留一小段已规划的路，避免对移动目标逐帧重置导航边；每拍仍先核对当前位置能否出手。
     if previous and previous.target == mob.object_id and previous.skill == shot.skill_id
+        and (not env.stance_top or previous.y >= env.stance_top)
         and band.inside(state.assignment, previous.x, previous.y)
         and previous.until_time > env.now then return previous end
     local point
@@ -37,6 +38,7 @@ function M.plan(state, env, world, mob, shot)
             if not platform or state.assignment and state.assignment.zones and not state.assignment.zones[index] then return end
             local room = state.params.hunt and space.room(world, platform, shot, mob, index == here and c.x)
             local p = range.approach(shot, c, mob, platform, world, nil, nil, audit.room(state.assignment, state.audit, room))
+            if p and env.stance_top and p.y < env.stance_top then return end
             if p then p.cross = there and index ~= there end
             return p
         end

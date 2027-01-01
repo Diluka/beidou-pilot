@@ -67,8 +67,8 @@ function M.fight(ctx, s, q, mob, ids)
             return nil, why
         end
     end
-    -- 阿利莎尔跳起时不把空中位置交给地面寻路。
-    if nav and not terrain.platform_at(nav, mob.x, mob.y, 20) then
+    -- 追击也只能走到战场内的实际脚点，不能跟着离地目标去机关台。
+    if q.stance_top and mob.y < q.stance_top or nav and not terrain.platform_at(nav, mob.x, mob.y, 20) then
         p.move(nil)
         p.jump(false)
         return

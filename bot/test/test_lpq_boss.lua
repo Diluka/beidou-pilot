@@ -28,6 +28,8 @@ for id = 9300015, 9300017 do
     local minion = mob(id, id, 690)
     rat, _, enemy, count = boss.observe(9, { high, fish, alishar, minion, last }, 680, {})
     assert(rat == last and enemy == minion and count == 1)
+    local trigger, _, guard, _, _, ids = boss.observe(9, { last, alishar, minion, fish }, 941, {}, true)
+    assert(not trigger and guard == minion and #ids == 1 and ids[1] == minion.object_id)
 end
 
 -- 验证射击平台两端的停步误差都留在地面，并有机会射中巡逻到左侧的鼠。
@@ -87,6 +89,26 @@ local function platforms()
     check(9, 9300006, 574, 0, 180, 262, 74)
 end
 platforms()
+-- 从左墙看离地目标，唯一合适的射击点在机关孤台。加入边界后连缓存站位也应作废。
+do
+    local plan = require("lib.combat.positioning").plan
+    local nav = { model = { stand_height = 70, wall_margin = 12 }, platforms = {} }
+    for i, row in ipairs({ { -310, 1210, 184 }, { 554, 636, 0 } }) do
+        local l, r, y = table.unpack(row)
+        nav.platforms[i] = { index = i, left = l, right = r, segments = { l, r, y, y } }
+    end
+    stance.x, stance.y = -310, 184
+    local target = mob(9300012, 9, 240)
+    target.y, target.attack_rect = 50, { left = 180, right = 300, top = -65, bottom = 50 }
+    local world = { character = stance, monsters_complete = true, mobs = { target } }
+    local state, env = { params = { hunt = true } }, { now = 1, navigation = function() return nav end }
+    state.stance = assert(plan(state, env, world, target, shot))
+    assert(state.stance.y == 0)
+    env.stance_top = require("lib.lpq.cards")[9].stance_top
+    assert(not plan(state, env, world, target, shot))
+    target.y, target.attack_rect.top, target.attack_rect.bottom = 184, 69, 184
+    assert(plan(state, env, world, target, shot).y == 184)
+end
 stance.job = 410
 stance.skills = {
     [4000001] = { level = 8 },

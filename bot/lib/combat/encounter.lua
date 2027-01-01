@@ -27,6 +27,7 @@ function M.step(ctx, s, spec)
     e.last = ctx.tick.index
     local env = environment(ctx, now, {
         read = ctx.shared.read,
+        stance_top = spec.stance_top,
         event = function(topic, value)
             if topic == "combat.attack" or topic == "movement.jump_throw" then
                 g.log(
@@ -98,6 +99,7 @@ function M.target(ctx, s, mob, fixed, ids)
         object_ids = many and table.concat(ids, ",") or mob.object_id,
         focus_object_id = many and mob.object_id or nil,
         direct_only = fixed,
+        stance_top = s.stance_top,
         catalog = s.catalog,
     })
     if not result then return nil, why end

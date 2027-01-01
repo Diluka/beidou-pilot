@@ -363,7 +363,10 @@ f.stand(c, -120, -391, 197)
 up(c)
 
 -- 第九关改认次元钥匙，不能拾取机关的普通票。交证只有特效和换图。
-f.enter(c, 922010900, 680, 184, 74)
+f.enter(c, 922010900, 680, 184, 74, 0)
+local floors = c.terrain.navigation.platforms
+floors[2].left, floors[2].right, floors[2].segments = 180, 262, { 180, 262, 74, 74 }
+floors[3].left, floors[3].right, floors[3].segments = 554, 636, { 554, 636, 0, 0 }
 for _, peer in ipairs(c.scene.players) do
     peer.x, peer.y = 222, 74
 end
@@ -371,7 +374,26 @@ c.scene.drops = { { object_id = 34, item_id = 4001022, x = 680, y = 184, landed 
 pickups = c:count("pickup")
 c:advance(400)
 assert(c:count("pickup") == pickups)
+-- 首领跳起时，空中受击框只与孤台的攻击范围相交。不能因此投奔孤台或退出，落地后仍能打。
+c.scene.monsters = {
+    {
+        template_id = 9300012,
+        object_id = 31,
+        x = 600,
+        y = 0,
+        active = true,
+        attack_rect = { left = 581, right = 619, top = -60, bottom = 0 },
+    },
+}
+f.stand(c, 680, 184)
+assert(c:session(c.worker).return_reason.phase == "boss_fight" and #c.held == 0)
 kill(9300012, 4001023, 680, 184, 1)
+-- 背包已满额，仍要清掉踏板上的召唤怪；不再捡票、击鼠或提前与气球对话。
+local swings = c:count("skill")
+c.scene.monsters = { { template_id = 9300016, object_id = 41, x = 710, y = 184, active = true } }
+assert(c:expect("skill", swings + 1).skill_id == 1001004)
+assert(c:count("pickup") == pickups + 1 and c:count("npc_talk") == c.talks)
+c.scene.monsters = {}
 f.stand(c, 222, 74)
 gather(c, 9, empty)
 f.page(

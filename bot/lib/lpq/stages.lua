@@ -73,7 +73,7 @@ local function gather(ctx, q)
     if not q.rally then
         -- 最下层的飞侠尚需隐身穿过守卫，不能因远端报齐而改走普通路线。
         local crossing = floor.stealth and (q.stage.crossing or c.y > -200 or c.on_rope and c.y >= -215)
-        if not main or crossing or not q.collect_done then
+        if not main or crossing or not q.collect_done or floor.adds then
             q.fighting = floor.mobs ~= nil or floor.fight == true
             local status, reason = sections[floor.section].step(ctx, q.stage, q)
             if status == "failed" then return status, reason end

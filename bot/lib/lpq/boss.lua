@@ -5,26 +5,7 @@ local field = require("lib.lpq.field")
 local travel = require("lib.lpq.travel")
 local M = { collector = require("lib.loot").collector }
 
-local stages = {
-    [7] = {
-        rats = {
-            [9300170] = { x = -196, y = -990 },
-            [9300169] = { x = -196, y = -1263 },
-            [9300171] = { x = -196, y = -1469 },
-        },
-        trigger = 4001156,
-        boss = 9300010,
-        adds = { [9300009] = true },
-        arena = { x = -110, y = -211 },
-    },
-    [9] = {
-        rats = { [9300006] = { x = 246, y = 74 } },
-        trigger = 4001022,
-        boss = 9300012,
-        adds = { [9300015] = true, [9300016] = true, [9300017] = true },
-        arena = { x = 680, y = 184 },
-    },
-}
+local stages = require("lib.lpq.cards")
 
 -- 与实际击鼠共用选技：实装、动作资料和单次弹药都可用后，再要求满级远程被动。
 function M.shooter(game)
@@ -38,7 +19,7 @@ function M.shooter(game)
 end
 
 -- 由下而上逐层击鼠，主战场就近清怪。三只战甲吹泡泡鱼同模板，按实例记录实际见过的召唤。
-function M.observe(level, monsters, x, seen)
+function M.observe(level, monsters, x, seen, clearing)
     local stage = stages[level]
     local rat, position, enemy, distance, alive
     local ids = {}
@@ -46,11 +27,11 @@ function M.observe(level, monsters, x, seen)
         if mob.active ~= false and mob.hp_percent ~= 0 then
             alive = true
             local id = mob.template_id
-            local point = stage.rats[id]
+            local point = not clearing and stage.rats[id]
             if id == stage.boss then seen[mob.object_id] = true end
             if point and mob.x and mob.y and (not position or point.y > position.y) then
                 rat, position = mob, point
-            elseif mob.x and mob.y and (id == stage.boss or stage.adds[id]) then
+            elseif mob.x and mob.y and (stage.adds[id] or not clearing and id == stage.boss) then
                 ids[#ids + 1] = mob.object_id
                 local dx = math.abs(x - mob.x)
                 if not enemy or dx < distance then
@@ -78,17 +59,20 @@ function M.step(ctx, s, q)
     local c, p, scene = g.character, g.player, g.scene
     p.pickup(false)
     if not q.hold then p.skill(nil) end
-    local ready = q.clear or q.collect_done or q.total >= q.target
-    if ready or q.hold or not scene.monsters_complete then
+    if q.hold or not scene.monsters_complete then
         stop(s, p)
         s.empty = nil
-        if ready then return "ready" end
         return
     end
 
     s.seen = s.seen or {}
     s.triggers = s.triggers or {}
-    local rat, point, enemy, count, alive, ids = M.observe(q.level, scene.monsters, c.x, s.seen)
+    -- 收齐后只清名单内的召唤怪。踏板被占时直接集合会被反复撞落。
+    local rat, point, enemy, count, alive, ids = M.observe(q.level, scene.monsters, c.x, s.seen, q.collect_done)
+    if q.collect_done and (not enemy or s.support) then
+        stop(s, p)
+        return "ready"
+    end
     if count > (s.count or 0) then
         s.count = count
         g.log(("时空裂缝第%d关，已见首领%d 共%d只"):format(q.level, stage.boss, count))
@@ -115,7 +99,8 @@ function M.step(ctx, s, q)
     end
 
     local shoot = rat and c.id == q.roles.ranged
-    local drop = field.loot(ctx, q, s.field, function(item) return M.collector(q.workers, q.players, item) == c.id end)
+    local drop = not q.collect_done
+        and field.loot(ctx, q, s.field, function(item) return M.collector(q.workers, q.players, item) == c.id end)
     if shoot or (not drop and (not enemy or s.support)) then
         if s.field then stop(s, p) end
         s.travel = s.travel or {}

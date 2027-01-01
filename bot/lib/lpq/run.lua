@@ -118,7 +118,7 @@ local function enter(ctx, s, b)
     if b.full then
         q.card = require("lib.lpq.cards")[level]
         if q.card then
-            q.target, q.item = q.card.target, q.card.item
+            q.target, q.item, q.stance_top = q.card.target, q.card.item, q.card.stance_top
         end
         if old then q.names = old.names end
     end
