@@ -3,7 +3,7 @@ import test from "node:test";
 import { inGame, testRepository } from "./client-fixture.ts";
 import type { ClientReply } from "../lib/client-service.ts";
 import { parseActionRequest, parseRole, parseWorkbenchListResponse } from "../lib/contracts.ts";
-import { actionSteps, listParty, listQuests, workbenchStatus } from "../lib/workbenches.ts";
+import { actionSteps, dashboardStatus, listParty, listQuests, workbenchStatus } from "../lib/workbenches.ts";
 import { quickActionAvailability } from "../lib/quick-actions.ts";
 
 process.env.BEIDOU_REPOSITORY_ROOT = "/srv/beidou-pilot";
@@ -108,6 +108,48 @@ test("工作台查询分别读取当前角色状态、任务和队伍", async t 
   assert.equal(snapshot.characterId, 7);
   assert.equal(snapshot.instanceId, "i");
   assert.equal(snapshot.partyGeneration, 5);
+});
+
+test("面板不依赖目标列表，按当前角色和场景补读活动与地点", async t => {
+  const active = inGame();
+  let status: ClientReply = { ...active, targets: null };
+  const sample = { character_id: 7, map_id: 42, scene_generation: 5,
+    location: { map_id: 42, map_name: "射手村", channel: 1 }, activity: { kind: "idle", phase: "idle", extra: "private" } };
+  let facts: ClientReply = { ok: true, data: sample };
+  const requests = await testRepository(t).serve(role.name, request => request.action === "status" ? status : facts);
+  const before = Date.now();
+  const first = await dashboardStatus(role);
+  assert.deepEqual(requests, [{ action: "status" }, { action: "facts", sections: ["activity", "location"] }]);
+  assert.ok(first.activity && first.activity.checkedAt >= before && first.activity.checkedAt <= Date.now());
+  assert.deepEqual(first.activity, { kind: "idle", phase: "idle", mapName: "射手村", channel: 1,
+    mapId: 42, checkedAt: first.activity.checkedAt });
+  facts = { ok: true, data: { ...sample, location: { ...sample.location, map_id: 9 } } };
+  const partial = await dashboardStatus(role);
+  assert.equal(partial.activity?.kind, "idle");
+  assert.equal(partial.activity?.mapName, undefined);
+  status = active;
+  for (const mismatch of [{ character_id: 8 }, { map_id: 43 }, { scene_generation: 6 }]) {
+    facts = { ok: true, data: { ...sample, ...mismatch } };
+    const changed = await dashboardStatus(role);
+    assert.equal(changed.activity, null);
+    assert.equal(changed.targets, null);
+  }
+  for (const activity of [null, { kind: "idle", phase: "active" }, { kind: "unknown", phase: "idle" }]) {
+    facts = { ok: true, data: { ...sample, activity } };
+    assert.equal((await dashboardStatus(role)).activity, null);
+  }
+  for (const code of ["chat_character_changed", "character_changed", "bridge_identity_changed", "target_changed"]) {
+    facts = { ok: false, error: { code, message: "现场已变化" } };
+    assert.equal((await dashboardStatus(role)).targets, null);
+  }
+  facts = { ok: false, error: { code: "usage", message: "旧客户端" } };
+  const legacy = await dashboardStatus(role);
+  assert.equal(legacy.activity, null);
+  assert.equal(legacy.targets?.mapId, 42);
+  status = { ...active, bot: { ready: false, reason: "state_stale" } };
+  requests.length = 0;
+  assert.equal((await dashboardStatus(role)).activity, null);
+  assert.deepEqual(requests, [{ action: "status" }]);
 });
 
 function hostStep(plan: ReturnType<typeof actionSteps>) {
