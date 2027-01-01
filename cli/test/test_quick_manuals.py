@@ -79,6 +79,7 @@ class TestManuals(QuickServiceCase):
             "items": [],
         }
         self.books = self.add(2430033, 26)
+        self.prompt = PROMPT
         self.bag = {
             "address": "bag-address",
             "instance_ref": "bag",
@@ -130,9 +131,10 @@ class TestManuals(QuickServiceCase):
             self.assertEqual(self.bag["inventory"]["selected_type"], 2)
             self.assertEqual((action["x"], action["y"]), (371, 208))
             self.actions.append("book")
-            self.dialog = PROMPT
+            self.dialog = self.prompt
         else:
             self.actions.append("quantity")
+            self.quantity_keys = [step["keys"][0] for step in actions]
 
     def receive(self):
         self.books["quantity"] -= 10
@@ -150,6 +152,72 @@ class TestManuals(QuickServiceCase):
         self.assertEqual(self.actions, ["toggle", "select", "book", "quantity", "toggle"])
         self.assertEqual(dispatch(self.backend, args)["status"], "duplicate")
         self.assertEqual(self.actions.count("book"), 1)
+
+    def configure_hundred(self, *, mesos=100000, credit=1000000):
+        self.books["quantity"] = 100
+        self.inv["capacities"] = {"2": 22, "4": 2, "5": 1}
+        self.prompt = {**PROMPT, "lines": [line.replace("26", "100") for line in PROMPT["lines"]]}
+        self.pages[2] = page(
+            1,
+            [
+                "即将兑换 100 份 以下奖励：",
+                "× 1000 × 100份 = 100000",
+                "× 1000 × 100份 = 100000",
+                "点券 × 10000 × 100份 = 1000000",
+                "白色药水 × 10 × 100份 = 1000",
+                "活力神水 × 10 × 100份 = 1000",
+                "万能疗伤药 × 1 × 100份 = 100",
+                "召回石 × 2 × 100份 = 200",
+                "高级快乐百宝券 × 1 × 100份 = 100",
+                "是否使用 北斗卫星指导书 × 100 本 进行兑换？",
+            ],
+            buttons=(6, 7, 2),
+        )
+
+        def receive():
+            self.inv["items"].remove(self.books)
+            self.mesos += mesos
+            for item, stacks in ((2000016, 10), (2000018, 10), (2050004, 1), (4006001, 2), (5451000, 1)):
+                for _ in range(stacks):
+                    self.add(item, 100)
+            return page(0, [line + "0" for line in RECEIPT["lines"]], buttons=(1, 2))
+
+        self.pages[3] = receive
+        self.pages[5] = home(1200 + mesos, 3200 + credit)
+
+    def test_hundred_books_fit_exactly_without_borrowing_the_book_slot(self):
+        self.configure_hundred()
+        for kind, capacity in (("2", 21), ("4", 1), ("5", 0)):
+            with self.subTest(kind=kind), patch.dict(self.inv["capacities"], {kind: capacity}):
+                self.assertEqual(manuals.redeem(self.backend, 100, None)["reason"], "inventory_full")
+        self.backend.desktop.assert_not_called()
+        args = parser().parse_args(["quick", "redeem", "--count", "100", "--request-id", REQUEST])
+        result = dispatch(self.backend, args)
+        self.assertEqual(result["status"], "claimed", result)
+        self.assertEqual(self.quantity_keys, ["BackSpace"] * 3 + ["1", "0", "0"])
+        self.assertEqual((result["count"], result["credit"], result["mesos"]), (100, 1000000, 100000))
+        self.assertEqual(
+            result["items"],
+            {"2430033": -100, "2000016": 1000, "2000018": 1000, "2050004": 100, "4006001": 200, "5451000": 100},
+        )
+
+    def test_hundred_books_short_credit_stays_unconfirmed(self):
+        self.configure_hundred(credit=999999)
+        result = manuals.redeem(self.backend, 100, REQUEST)
+        self.assertEqual((result["status"], result["reason"]), ("unknown", "manual_mismatch"))
+        self.assertEqual(manuals.redeem(self.backend, 100, REQUEST)["status"], "duplicate")
+        self.assertEqual(self.commands.count(("click", 190, 190)), 1)
+
+    def test_hundred_books_short_mesos_stays_unconfirmed(self):
+        self.configure_hundred(mesos=99999)
+        result = manuals.redeem(self.backend, 100, REQUEST)
+        self.assertEqual((result["status"], result["reason"]), ("unknown", "manual_mismatch"))
+
+    def test_redeem_count_out_of_range(self):
+        for count in ("0", "101"):
+            with self.subTest(count=count), self.assertRaises(ClientError) as error:
+                parser().parse_args(["quick", "redeem", "--count", count])
+            self.assertEqual(error.exception.code, "usage")
 
     def test_reuse_open_inventory_without_closing_or_selecting_again(self):
         self.windows = [self.bag]

@@ -1,4 +1,5 @@
 -- 只交付下一笔意图。主控负责导航、开关店和派发；未知结果保留 pending，不能重放。
+local supplies = require("lib.supply.plan")
 local M = {}
 
 function M.new()
@@ -146,25 +147,37 @@ local function room(p, order)
     return remaining
 end
 
+local function goal(role, tier)
+    if tier == "hour" then return (role.target + 1) // 2 end
+    return tier == "low" and role.low or role.target
+end
+
 -- 同号药可以接着堆，原槽充值不占新格；新镖和枪弹每组各占一格。
-function M.slots_needed(p, books)
+function M.slots_needed(p, tier, books)
     local slots = p.other_slots or 0
+    local shared = books and books > 0 and p.shared_medicine and supplies.shared_stock(p, p.roles, books)
     for _, order in ipairs(p.orders) do
         if order.kind == "buy_group" then
             local ammo = p.roles.ammo
-            local short = books and math.max(0, (ammo.target + 1) // 2 - ammo.capacity)
+            local short = tier and math.max(0, goal(ammo, tier) - ammo.capacity)
             slots = slots + (short and (short + order.target - 1) // order.target or order.count)
         elseif order.kind == "buy" and order.role ~= "food" then
             local count = order.count
-            if books then
-                -- 比较开书前后，实际要为一小时物资留多少格；两栏可能共买同号药。
-                count = order.hour or count
+            if order.role == "ammo" then
+                if tier == "hour" then count = order.hour or count end
+                if tier == "low" then count = order.needed end
+            elseif books then
+                -- 比较开书前后仍需留给商店的格数，两栏可能共买同号药。
+                count = 0
                 for _, name in ipairs({"hp", "mp"}) do
                     local role = p.roles[name]
-                    if role and role.item_id == order.item_id and p.manual_roles[name] then
-                        count = count - math.min(books * 10, math.max(0, (role.target + 1) // 2 - role.have))
+                    if role and role.item_id == order.item_id then
+                        local have = shared and shared[name] or role.have + (p.manual_roles[name] and books * 10 or 0)
+                        count = count + math.max(0, goal(role, tier) - have)
                     end
                 end
+            elseif tier == "hour" then count = order.hour or count
+            elseif tier == "low" then count = order.needed
             end
             local missing = math.max(0, count - room(p, order))
             slots = slots + (missing + order.stack_max - 1) // order.stack_max
@@ -211,7 +224,7 @@ function M.step(cycle, p, shop, live, expand)
     for pass = 1, 3 do
         -- 本店买不到的物资仍需保留一小时空间。剩余原堆始终可补。
         local free = p.free_slots
-        if tight and pass == 3 then free = math.max(0, free - M.slots_needed(p, 0)) end
+        if tight and pass == 3 then free = math.max(0, free - M.slots_needed(p, "hour")) end
         for _, order in ipairs(p.orders) do
             local wanted
             if pass == 1 and not (tight and order.role == "food") then

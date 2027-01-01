@@ -641,14 +641,16 @@ class AgentOperationTest(AgentOperationCase):
         self.assertFalse(poll(self.supervisor))
 
     def test_supply_redeems_before_shopping_and_keeps_follow(self):
-        self.handoff["operation"] = {"kind": "redeem", "count": 3}
+        self.handoff["operation"] = {"kind": "redeem", "count": 100}
         self.handoff["resume"] = {
             "kind": "supply", "auto": True, "manual_attempted": True, "origin": 100,
             "previous": {"kind": "follow", "character_id": 7, "target": "Leader"},
         }
-        self.response["data"] = {"request_id": SESSION, "character_id": 7, "status": "claimed", "count": 3}
+        self.response["data"] = {"request_id": SESSION, "character_id": 7, "status": "claimed", "count": 100}
         self.assertTrue(poll(self.supervisor))
-        self.assertEqual(self.actions, [["quick", "redeem", "--count", "3", "--request-id", SESSION]])
+        self.assertEqual(self.actions, [["quick", "redeem", "--count", "100", "--request-id", SESSION]])
+        result = self.resumes[0]["result"]
+        self.assertEqual((result["status"], result["count"]), ("redeemed", 100))
         self.assertEqual(self.resumes[0]["resume"], self.handoff["resume"])
         self.assertFalse(poll(self.supervisor))
 
@@ -659,15 +661,24 @@ class AgentOperationTest(AgentOperationCase):
         self.assertFalse(self.actions or self.resumes)
 
     def test_mismatched_count_can_only_resume_with_an_unconfirmed_receipt(self):
-        self.handoff["operation"] = {"kind": "redeem", "count": 1}
+        self.handoff["operation"] = {"kind": "redeem", "count": 100}
         self.handoff["resume"] = {"kind": "redeem", "auto": True}
         self.response["data"] = {"request_id": SESSION, "character_id": 7, "status": "claimed", "count": 10}
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(self.resumes[0]["result"]["status"], "unconfirmed")
         self.assertFalse(self.resumes[0]["result"]["ok"])
 
+    def test_hundred_books_receipt_from_another_session_cannot_resume(self):
+        self.handoff["operation"] = {"kind": "redeem", "count": 100}
+        self.handoff["resume"] = {"kind": "supply", "manual_attempted": True}
+        self.response["data"] = {"request_id": "f" * 32, "character_id": 7, "status": "claimed", "count": 100}
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(self.actions, [["quick", "redeem", "--count", "100", "--request-id", SESSION]])
+        self.assertFalse(self.resumes)
+        self.assertFalse(poll(self.supervisor))
+
     def test_no_dispatch_when_batch_exceeds_the_maximum(self):
-        self.handoff["operation"] = {"kind": "redeem", "count": 11}
+        self.handoff["operation"] = {"kind": "redeem", "count": 101}
         self.handoff["resume"] = {"kind": "redeem", "auto": True}
         self.assertTrue(poll(self.supervisor))
         self.assertFalse(self.actions or self.resumes)

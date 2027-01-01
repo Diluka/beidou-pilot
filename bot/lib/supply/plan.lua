@@ -267,6 +267,34 @@ local function medicine(p, catalog, c, name, goods, manuals_enabled, has_pet)
         { current_safe = safe, substitute = substitute(selected, value) })
 end
 
+-- 实际盘点和试算开书后的余量共用同一种双效药分法，不锁死上次分给红蓝的数量。
+function M.shared_stock(p, roles, books)
+    local pool = p.shared_medicine
+    local have = {hp = pool.hp, mp = pool.mp}
+    local shared = pool.count
+    for name in pairs(have) do
+        if p.manual_roles[name] then have[name] = have[name] + books * 10 end
+    end
+    local function assign(name, goal)
+        local take = math.min(shared, math.max(0, goal - have[name]))
+        have[name], shared = have[name] + take, shared - take
+    end
+    -- 只有一栏完全无可购替代时，把共用药留给它，另一栏由商店补齐。
+    local no_hp, no_mp = not next(p.medicines.hp), not next(p.medicines.mp)
+    if no_hp ~= no_mp then
+        local scarce = no_hp and "hp" or "mp"
+        assign(scarce, roles[scarce].target)
+    end
+    assign("hp", roles.hp.low)
+    assign("mp", roles.mp.low)
+    assign("hp", (roles.hp.target + 1) // 2)
+    assign("mp", (roles.mp.target + 1) // 2)
+    assign("hp", roles.hp.target)
+    assign("mp", roles.mp.target)
+    have.hp = have.hp + shared
+    return have
+end
+
 -- 先扣各栏专用库存，再把双效药按安全量、一小时、两小时依次分给两栏。
 local function allocate_medicine(p, hp, mp)
     local roles = { hp = hp, mp = mp }
@@ -288,20 +316,17 @@ local function allocate_medicine(p, hp, mp)
         end
     end
     if shared > 0 then
-        -- 只有一栏完全无可购替代时，把共用药留给它，另一栏由商店补齐。
-        local no_hp, no_mp = not next(p.medicines.hp), not next(p.medicines.mp)
-        if no_hp ~= no_mp then
-            local scarce = no_hp and hp or mp
-            local take = math.min(shared, math.max(0, scarce.target - scarce.have))
-            scarce.have, shared = scarce.have + take, shared - take
+        -- 开书后双效药可以重新分配。相同数量的红蓝药既要各自够用，也要覆盖总缺口。
+        local red, blue = math.max(0, hp.target - hp.have), math.max(0, mp.target - mp.have)
+        local missing = math.max(0, red + blue - shared)
+        if p.manual_roles.hp and p.manual_roles.mp then
+            p.manual_missing = math.max(red - shared, blue - shared, (missing + 1) // 2)
+        elseif p.manual_roles.hp or p.manual_roles.mp then
+            p.manual_missing = math.min(missing, p.manual_roles.hp and red or blue)
         end
-        for _, limit in ipairs({ "low", "hour", "target" }) do
-            for _, role in ipairs({ hp, mp }) do
-                local take = math.min(shared, math.max(0, role[limit] - role.have))
-                role.have, shared = role.have + take, shared - take
-            end
-        end
-        hp.have = hp.have + shared
+        p.shared_medicine = {hp = hp.have, mp = mp.have, count = shared}
+        local have = M.shared_stock(p, roles, 0)
+        hp.have, mp.have = have.hp, have.mp
     end
     for _, name in ipairs({ "hp", "mp" }) do
         local role = roles[name]

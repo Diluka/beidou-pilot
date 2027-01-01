@@ -52,7 +52,7 @@ _RANGES = {
     "mesos_reserve": (0, 0xFFFFFFFF),
     "quantity": (0, 0xFFFFFFFF),
     "previous": (0, 0xFFFFFFFF),
-    "count": (1, 10),
+    "count": (1, 100),
     "pool": (1, 10),
     "unit_price": (1, 0x7FFFFFFF),
 }

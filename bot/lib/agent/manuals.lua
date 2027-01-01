@@ -26,10 +26,16 @@ local function ready(worker, kind)
         worker.report[kind] = invalid or "invalid_cooldown"
         return false
     end
-    return not last or os.time() >= last.next_at
+    -- 冷却限制下一轮；本轮上一批已核销且仍是最新一笔，才允许立即续兑。
+    return not last or os.time() >= last.next_at or kind == "redeem" and worker.job
+        and worker.job.redeemed_session and worker.job.redeemed_session == last.session
 end
 
--- 每本同时给两种药，按较大的缺口算本数；单批至多十本，余量由商店补。
+local function stacks(quantity, room)
+    return math.max(0, (quantity - room + 99) // 100)
+end
+
+-- 每本同时给红蓝各十瓶。只为有效缺口开书，不按单次上限固定兑换。
 local function batch(root, game, p, supply)
     local ids, counts = supplies.reward_potions, p.counts
     if not counts[2430033] or counts[2430033] <= 0 or counts[ids.hp] == false or counts[ids.mp] == false then return end
@@ -38,17 +44,19 @@ local function batch(root, game, p, supply)
     for name, id in pairs(ids) do
         local role = p.roles[name]
         if configurable and configurable[name] and (counts[id] or 0) == 0 then
-            needed, pet_needed = 10, true
-        elseif supply and p.demand and p.manual_roles[name] and role then
-            needed = math.max(needed, math.min(10, (role.missing + 9) // 10))
+            pet_needed = true
+        end
+        if supply and p.manual_roles[name] and role then
+            needed = math.max(needed, p.manual_missing or role.missing)
         elseif p.manual_roles[name] and (role and not role.safe or p.unknown[name] == "medicine_unavailable") then
-            needed = math.max(needed, (100 - (counts[id] or 0)) // 10)
+            needed = math.max(needed, 100 - (counts[id] or 0))
         end
     end
-    local n = math.min(counts[2430033], needed)
+    if pet_needed then needed = math.max(needed, 100) end
+    local n = math.min(counts[2430033], 100, (needed + 9) // 10)
     if n < 1 then return end
 
-    -- 1.12 默认每堆 100；小批内召回石和百宝券最多各需一格。未知数量不算余量。
+    -- 1.12 五种奖励每堆 100。先抵同号余堆，未知数量不算余量。
     local inv = game.inventory
     local etc, cash = inv.capacities["4"], inv.capacities["5"]
     if not etc or not cash then return end
@@ -63,16 +71,26 @@ local function batch(root, game, p, supply)
         elseif row.item_id == ids.hp then hp = hp + room
         elseif row.item_id == ids.mp then mp = mp + room end
     end
-    if etc <= 0 then n = math.min(n, stones // 2) end
-    if cash <= 0 then n = math.min(n, tickets) end
+    n = math.min(n, (stones + etc * 100) // 2, tickets + cash * 100)
     if n < 1 then return end
-    -- 每种药本批至多新用一格，不预借扣书释放的格子，也不能与商店同名药合堆。
-    local reserve = supply and p.demand and trade.slots_needed(p, 0)
+    -- 整堆边界会使占格跳变。从最大有用批量倒查，优先保住能装下的两小时，
+    -- 空间不够则先保一小时；不预借扣书才能释放的槽。
+    local tier, reserve
+    if supply and p.demand then
+        if (p.mesos or 0) > (p.return_fare or 0) and trade.slots_needed(p) <= p.free_slots then
+            tier = "target"
+        elseif trade.slots_needed(p, "hour") <= p.free_slots then
+            tier = "hour"
+        else
+            tier = "low"
+        end
+        reserve = math.max(p.free_slots, trade.slots_needed(p, tier))
+    end
     for count = n, 1, -1 do
-        local slots = (hp < count * 10 and 1 or 0) + (mp < count * 10 and 1 or 0) + (cures < count and 1 or 0)
-        -- 不能为开书占掉本来能买齐的一小时物资（尤其是弹药）的最后空位。
-        if slots <= p.free_slots and (not reserve or reserve > p.free_slots
-            or slots + trade.slots_needed(p, count) <= p.free_slots) then return count, pet_needed end
+        local slots = stacks(count * 10, hp) + stacks(count * 10, mp) + stacks(count, cures)
+        if slots <= p.free_slots and (not reserve or slots + trade.slots_needed(p, tier, count) <= reserve) then
+            return count, pet_needed
+        end
     end
 end
 
@@ -98,7 +116,7 @@ function M.plan(worker, ctx, p, supply, staging)
         if win.inventory or win.skills or kind == "0xb389e8" or kind == "0xb38a70" then return end
     end
     if redeem then
-        local count, pet_needed = batch(worker.root, ctx.game, p, supply)
+        local count, pet_needed = batch(worker.root, ctx.game, p, supply and not (job and job.manual_only))
         if count and ready(worker, "redeem") then
             return {kind = "redeem", count = math.tointeger(count)}, pet_needed
         end
@@ -114,6 +132,7 @@ end
 -- 先记未决再唤醒。主控重启、回执丢失或跨日都不能被当作一笔新交易。
 function M.stage(worker, ctx, op)
     local p = supplies.plan(ctx.game, worker.catalog, false, nil, nil, M.allowed(worker.root, "redeem"), worker.stock.demand)
+    p.return_fare = worker.job.return_fare
     local current = M.plan(worker, ctx, p, worker.job.kind == "supply", op.kind)
     if not current or current.kind ~= op.kind or current.count ~= op.count or current.capacity ~= op.capacity then
         return "stock_changed"
