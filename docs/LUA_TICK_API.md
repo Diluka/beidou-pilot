@@ -426,7 +426,7 @@ python3 tools/motion_compare.py --left gui-events.jsonl --right other-events.jso
 | `player.skill_up(skill_id)` | 正 int32 技能 ID；一次性请求给该技能增加1点。仅支持原生白名单中的冒险家职业和技能，职业组、前置、SP、等级、四转 master level 与分阶累计上限均由原生端逐次复核 |
 | `player.equip(object_ref, destination_slot)` | 一次性原生换装；`object_ref` 必须原样来自当前 `game.inventory` 普通装备，`destination_slot` 是该装备唯一兼容的负身上槽。更新线程重新核对实例、运行、角色、场景、源槽、对象指纹、唯一槽、输入空闲和原版背包门禁，只调用一次原版移动请求，不打开背包或使用鼠标/键盘 |
 | `player.drop_item(drop_ref, count)` | 从指定堆叠丢出部分或整组物品。`count` 为 1～32767 的整数，不能超过该槽数量。与其他一次性事务共用互斥的 `transaction` 槽。见[丢出物品](#丢出物品) |
-| `player.npc_talk(id)`、`player.npc_reply(id, action [, address])` | 在废都和时空裂缝第八关的指定地图交谈或答复本会话的对话；`close` 可结束当前聚焦的可取消对话。见[指定 NPC 对话](#指定-npc-对话) |
+| `player.npc_talk(id)`、`player.npc_reply(id, action [, address])` | 在废都和时空裂缝的指定地图交谈或答复本会话的对话；`close` 可结束当前聚焦的可取消对话。见[指定 NPC 对话](#指定-npc-对话) |
 | `player.shop_trade(op)` | 在已打开的唯一普通商店提交一笔购买或整槽出售。只接收普通表，不开关店、不整批排队。用法和完成判据见下文。 |
 | `player.set_pet_potion(column, item_id, previous)` | 一次性配置事务。`column` 为 `"hp"` 或 `"mp"`，`previous` 为预期旧药号（空栏传 0）。仅接受当前背包有余量、具备对应恢复属性的新药品，须确认单宠出战及对应挂件已穿。`dispatched` 仅表示调用原版配置函数，业务层还须回读原场景两栏、宠物和库存；不打开窗口、不改变警报阈值。 |
 | `player.jump(false)`、`player.skill(nil)`、`player.use_item(nil)`、`player.pickup(false)` | 分别只撤跳、攻击／技能、物品或拾取；不取消已开始的原生动作 |

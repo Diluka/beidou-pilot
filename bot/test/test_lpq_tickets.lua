@@ -76,3 +76,49 @@ q.messages = { message(13, "时空裂缝第4关，我已到集合点，带了2�
 assert(tickets.tally(book, q, 11) == 6)
 book.turn, q.passes, q.messages = { id = 13 }, 6, {}
 assert(tickets.tally(book, q, 11) == 6)
+
+-- 本端加载时漏掉其他人的集合数。只限次请求，不要求真人队长报数。
+book, q.all, q.is_leader, q.passes = {}, true, false, 0
+tickets.tally(book, q, 12)
+book.gathered[12] = 0
+assert(not tickets.sync(book, q, 12, 0))
+assert(not tickets.sync(book, q, 12, 4))
+for _, now in ipairs({ 5, 13, 21 }) do
+    assert(tickets.sync(book, q, 12, now) == "请补报集合票数。")
+    assert(not tickets.sync(book, q, 12, now + 1))
+end
+assert(not tickets.sync(book, q, 12, 100))
+
+-- 晚到的补报能接上已确认的上一位，不会拿不符的回执放行。
+q.messages = {
+    message(13, "时空裂缝第4关，队长已捡走我的2张票。"),
+    message(14, "时空裂缝第4关，队长已捡走我的1张票。"),
+}
+tickets.tally(book, q, 12)
+assert(not book.received[13] and not book.received[14])
+q.messages = {
+    message(13, "时空裂缝第4关，我已到集合点，带了2张票。"),
+    message(14, "时空裂缝第4关，我已到集合点，带了3张票。"),
+    message(15, "时空裂缝第4关，我已到集合点，带了0张票。"),
+}
+assert(tickets.tally(book, q, 12) == 3 and book.received[13] and not book.received[14])
+book.requests, q.bot_leader = 0, false
+assert(not tickets.sync(book, q, 12, 101))
+q.bot_leader = true
+assert(tickets.sync(book, q, 12, 101) == "请补报集合票数。")
+q.messages = { message(11, "时空裂缝第4关，我已到集合点，带了1张票。") }
+tickets.tally(book, q, 12)
+assert(not tickets.sync(book, q, 12, 111))
+
+-- 交过票后背包已空，仍只回最初的数；未集合不响应，重复请求限频，不重启交接。
+q.messages = { message(11, "时空裂缝第3关，请补报集合票数。") }
+assert(not tickets.sync(book, q, 12, 112))
+q.messages = { message(11, "时空裂缝第4关，请补报集合票数。") }
+assert(not tickets.sync({ gathered = {} }, q, 12, 112))
+book.finished = true
+assert(tickets.sync(book, q, 12, 112) == "我已到集合点，带了0张票。")
+assert(not tickets.sync(book, q, 12, 113))
+local turn = { id = 13 }
+book.turn = turn
+assert(tickets.sync(book, q, 13, 116) == "我已到集合点，带了2张票。")
+assert(book.finished and book.turn == turn and book.received[13])

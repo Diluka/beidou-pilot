@@ -174,13 +174,13 @@ flows:
   - id: field-play.npc.flow
     scenario: field-play.npc
     name: 与组队任务指定 NPC 对话
-    summary: 废都可找拉克里斯、克鲁特和内拉；时空裂缝仅第八关蓝气球。
+    summary: 废都可找拉克里斯、克鲁特和内拉；时空裂缝可找警示牌、本关气球及领奖和退场 NPC。
     startsAt: ready
     steps:
       - {id: ready, kind: decision, name: 已放键且目标在画面内唯一可见吗？, summary: 核对地图与 NPC，没有其他对话或商店占用。}
       - {id: talk, kind: action, name: 发起一次原版交谈, summary: 不要求角色下绳或走到目标身旁。, concept: field-play.slot}
       - {id: page, kind: decision, name: 当前页面可以回答吗？, summary: 核对本会话目标、焦点、正文和唯一匹配按钮。}
-      - {id: reply, kind: action, name: 对这一页点一次下一步或是, summary: 蓝气球只答下一步。页面变化则撤销未发出的点击。}
+      - {id: reply, kind: action, name: 对这一页点一次下一步或是, summary: 时空裂缝只答下一步或确认。页面变化则撤销未发出的点击。}
       - {id: check, kind: decision, name: 现场确认关页、换页或换图了吗？, summary: 以对话窗口和实际地图为准。}
       - {id: done, kind: outcome, name: 依据新现场继续任务, summary: 窗口关闭不代表已过关或领奖。}
       - {id: stop, kind: outcome, name: 停手核对，不重复提交, summary: 未知结果不可当作对话成功。}

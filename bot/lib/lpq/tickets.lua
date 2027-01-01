@@ -52,7 +52,9 @@ function M.tally(s, q, me)
             elseif signal.kind == "gather" and not s.gathered[id] then
                 s.gathered[id], s.stock[id] = signal.count, signal.count
                 -- 回程加载漏了集合数，前一位交完的消息可能先到；只认与补报相符的确认。
-                if s.early_receipt[id] == signal.count then s.received[id], s.stock[id] = true, 0 end
+                if s.early_receipt[id] == signal.count then
+                    s.received[id], s.stock[id] = true, 0
+                end
             elseif signal.kind == "delivered" and id ~= q.leader then
                 if not s.gathered[id] then
                     s.early_receipt[id] = signal.count

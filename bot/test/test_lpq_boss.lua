@@ -34,7 +34,13 @@ end
 -- 几何求交仅测试投射带；地形必须由原版另行确认，不能把鼠脚点当作攻击框。
 local stance = {
     job = 310,
-    skills = { [3000002] = { level = 8 }, [3001005] = { level = 20 } },
+    level = 45,
+    mp = 200,
+    skills_complete = true,
+    skills = {
+        [3000002] = { level = 8 },
+        [3001005] = { level = 20, resource = { mpCon = 16, damage = 130, bulletCount = 2 } },
+    },
     attack_profile = { weapon_id = 1452022, family = "bow", action_set = 3 },
 }
 local inventory = {
@@ -43,6 +49,22 @@ local inventory = {
     equipped = { { slot = -11, item_id = 1452022 } },
     items = { { item_id = 2060000, quantity = 100 } },
 }
+local game = { character = stance, inventory = inventory }
+assert(boss.shooter(game) == "bow")
+inventory.items[1].quantity = 0
+assert(not boss.shooter(game))
+inventory.items[1].quantity = 1
+assert(not boss.shooter(game))
+inventory.items[1].quantity = 100
+inventory.items[1].item_id = 2061000
+assert(not boss.shooter(game))
+inventory.items[1].item_id = 2060000
+stance.skills[3000002].level = 7
+assert(not boss.shooter(game))
+stance.skills[3000002].level = 8
+inventory.equipped[1].item_id = 1452012
+assert(not boss.shooter(game))
+inventory.equipped[1].item_id = 1452022
 local shot = range.query(3001005, stance, inventory)
 local function clear() return true end
 local function check(level, id, x, y, left, right, ground)
@@ -66,10 +88,16 @@ local function platforms()
 end
 platforms()
 stance.job = 410
-stance.skills = { [4000001] = { level = 8 }, [4001344] = { level = 20 } }
+stance.skills = {
+    [4000001] = { level = 8 },
+    [4001344] = { level = 20, resource = { mpCon = 16, damage = 150, bulletCount = 2 } },
+}
 stance.attack_profile = { weapon_id = 1472032, family = "swordOL", action_set = 7 }
 inventory.equipped[1].item_id = 1472032
+inventory.items[1].item_id = 2070007
+assert(not boss.shooter(game)) -- 等级不够的飞镖
 inventory.items[1].item_id = 2070000
+assert(boss.shooter(game) == "ranged")
 shot = range.query(4001344, stance, inventory)
 platforms()
 
