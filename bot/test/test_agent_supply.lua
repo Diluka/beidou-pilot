@@ -369,12 +369,12 @@ do
     local group = add(bullet, 30)
     add(2330002, 800) -- 仅等级 50 以上可用。
     local p = supply.plan(game, data, false)
-    assert(not p.low and p.roles.ammo.missing_groups == 6 and #p.orders == 1 and p.unknown.missing_groups)
+    assert(not p.low and p.roles.ammo.missing_groups == 7 and #p.orders == 1 and p.unknown.missing_groups)
     group.quantity = 29
     shop.items[#shop.items + 1] = bullet
     data.items[8].basic = true
     p = supply.plan(game, data, false)
-    assert(p.low and #p.orders == 2 and p.orders[2].count == 6)
+    assert(p.low and #p.orders == 2 and p.orders[2].count == 7)
     local cycle, window = trade.new(), live(shop, bullet, 50)
     assert(trade.step(cycle, p, shop, window).kind == "next_shop") -- 普通行不是购组证据。
     cycle = trade.new()
@@ -385,7 +385,7 @@ do
     assert(not trade.confirm(cycle, supply.plan(game, data, false))) -- 充旧组不证明新购。
     group.quantity = 29
     add(bullet, 600)
-    assert(trade.confirm(cycle, supply.plan(game, data, false)) and cycle.new_groups == 5)
+    assert(trade.confirm(cycle, supply.plan(game, data, false)) and cycle.new_groups == 6)
 end
 
 do

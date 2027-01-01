@@ -113,7 +113,7 @@ test("手选技能不可用或消失时阻止前往；改自动后即使暂时�
   for (const skills of [[{ ...scene.skills[0], unavailable_reason: "mp_insufficient" }], []]) {
     const form = render({ ...props, targets: parseMoveTargets({ ...scene, skills, auto_skill_id: 0 }) });
     const select = nodes(form, "select")[1];
-    assert.match(JSON.stringify(select), /自动选择 · 新手普攻/);
+    assert.match(JSON.stringify(select), /自动选择 · 普攻/);
     assert.equal(nodes(select, "option").find((item) => item.props.value === "4001344").props.disabled, true);
     assert.match(JSON.stringify(form), /改为自动选择/);
     assert.equal(nodes(form, "button")[0].props.disabled, true);

@@ -131,7 +131,11 @@ function M.describe(request)
             damage.strength = { missing = "attack_coefficient" }
         end
         damage.hit_count = row.attackCount or row.bulletCount
-        if type(row.mobCount) == "number" and row.mobCount > 0 then action.count = { limit = row.mobCount } end
+        if sid == 5001003 then
+            action.count = { limit = 1 } -- 两发命中同一目标，原版无 mobCount。
+        elseif type(row.mobCount) == "number" and row.mobCount > 0 then
+            action.count = { limit = row.mobCount }
+        end
     end
 
     action.cost = {

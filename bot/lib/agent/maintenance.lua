@@ -183,6 +183,11 @@ function M.allowed(self)
             return config.enabled(root, "restock") and manuals.allowed(root, op.kind)
         end
         if job.shop_permission and not config.enabled(root, job.shop_permission) then return false end
+        if (job.shop_permission == "equip" or job.shop_permission == "buy_equipment") and job.target
+            and (not self.stock or self.stock.map_id ~= job.target) and not config.enabled(root, "travel") then return false end
+        if op and op.kind == "shop_buy_equipment" and not commerce.purchase_allowed(root, self.stock.job, op.item_id) then
+            return false
+        end
         if op then return commerce.allowed(root, op.kind) end
     end
     return true
@@ -226,6 +231,10 @@ function M.start(self, kind, id, target, origin)
     self.job = {kind = kind, id = id, target = target, origin = origin, auto = id == nil}
     if kind == "supply" then
         usage.flush(self.usage)
+        local p = self.stock
+        if not id and p and (p.weapon_shop or p.weapon_in_bag) and not p.low and not p.pressure then
+            self.job.weapon_only = true
+        end
         self.next_check, self.gear.next_check = 0, 0
         self.cycle = new_cycle(self.job)
         self.report.supply = "planning"
@@ -488,6 +497,10 @@ local function observe(self, context, now, view, hunt_id)
         p.roles.hp and p.roles.hp.have or "?", p.roles.mp and p.roles.mp.have or "?",
         p.roles.ammo and p.roles.ammo.have or "?", self.report.food or "?",
         p.pressure or ""}, ":") or p.pressure
+    if p.weapon_shop or p.weapon_in_bag then
+        self.shortage = (self.shortage or "") .. (p.weapon_in_bag and ":equip:" or ":buy:")
+            .. (p.weapon_in_bag or p.evaluation.starter_weapon)
+    end
     if not self.shortage then self.last_shortage = nil end
 end
 
@@ -606,7 +619,7 @@ local function select_shop(self, context)
     end
     observe(self, context, context.tick.time)
     local store, reason
-    if config.enabled(self.root, "restock") then
+    if not self.job.weapon_only and config.enabled(self.root, "restock") then
         store, reason = trade.choose(self.cycle, self.stock, self.catalog.shops)
     end
     local shop, permission = commerce.choose(self, self.stock, store)
@@ -738,7 +751,9 @@ local function supply_step(self, context)
         p = self.stock
         if p.error then return finish(self, context, p.error) end
     end
-    local restock = config.enabled(self.root, "restock")
+    -- 只为换装出发时，不为少一瓶药再跨城。换枪后缺弹或途中缺药则转入常规补给。
+    if p.low or p.pressure then job.weapon_only = nil end
+    local restock = not job.weapon_only and config.enabled(self.root, "restock")
     if not job.manual_only and not job.returning and not self.live and not self.query then
         local handled, reason = discard.step(self, context)
         if reason then return finish(self, context, reason) end
@@ -758,6 +773,13 @@ local function supply_step(self, context)
     local ammo = p.roles.ammo
     if ammo and ammo.family and not job.family then
         job.needs_groups, job.family, job.new_groups = true, ammo.family, ammo.missing_groups
+        -- 先补药再换枪时，已去过的药店可能也是唯一弹药店。只在首次出现子弹需求时重选一次。
+        if ammo.family == 233 and not ammo.safe then
+            for _, shop in ipairs(self.catalog.sold[2330000] or {}) do
+                local key = shop.map_id .. ":" .. shop.npc_id
+                if job.visited[key] == "visited" then job.visited[key] = nil end
+            end
+        end
     end
     if job.needs_groups then
         if not ammo or job.family ~= ammo.family then return finish(self, context, "weapon_changed") end
@@ -808,6 +830,16 @@ local function supply_step(self, context)
             local ok, reason = reserve_return(self, context)
             if reason == "pending" then return end
             if not ok then return finish(self, context, reason) end
+        end
+        -- 背包已有武器时只借用安全店图。换装后重算弹药，不开无用窗口，也不把该店记为已访问。
+        if job.shop_permission == "equip" then
+            if not job.before_shop then
+                job.before_shop, self.gear.next_check = true, 0
+                return
+            end
+            job.before_shop, job.target, job.npc, job.shop_permission = nil, nil, nil, nil
+            if p.weapon_in_bag then return finish(self, context, "equip_unavailable") end
+            return
         end
         local npc = shop_target(game, job.npc)
         if not npc or not npc.object_id or not npc.x or not npc.y then return finish(self, context, "npc_unavailable") end
@@ -1282,7 +1314,7 @@ function M.step(self, context, status, busy, request, scheduler)
             self.suppress, self.last_shortage = nil, self.shortage
         elseif not self.trade_error and M.can_supply(self) and not busy and not game.world.dead
             and game.character.hp ~= 0 and (clean_first or needs_supply
-                and ((self.stock.mesos or 0) > 0 or self.stock.pressure
+                and ((self.stock.mesos or 0) > 0 or self.stock.pressure or self.stock.weapon_in_bag
                     or config.enabled(self.root, "restock") and supply_manuals(self, context)))
             and not (game.dialog and game.dialog.dialog_open) and not (game.shop and game.shop.open) then
             return {kind = "start_supply"}

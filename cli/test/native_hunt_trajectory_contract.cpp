@@ -183,9 +183,9 @@ int main() {
     result = EvaluateMagicBullet({true, true}, user, target, position, Direction::Right, removedRead, noRect, noCall);
     assert(result.reason == Reason::TargetMismatch && forbidden == 0);
 
-    std::array<std::int32_t, 2> nearDistances{};
+    std::array<std::int32_t, kMaxPhysicalRays> nearDistances{};
     std::uint32_t nearCount = 0;
-    for (std::uint32_t id = 1450000; id < 1480000; ++id) {
+    for (std::uint32_t id = 1450000; id < 1500000; ++id) {
         using BeiDouBridge::NativeWeaponAttackProfile::VerifiedTuple;
         const bool bow = VerifiedTuple(id, 3, "bow");
         assert(PhysicalNearCandidates(id, 3111006, nearDistances, nearCount) == bow);
@@ -198,6 +198,15 @@ int main() {
         const bool claw = VerifiedTuple(id, 7, "swordOL");
         assert(PhysicalNearCandidates(id, 4001344, nearDistances, nearCount) == claw);
         assert(ValidPhysicalFarDistance(id, 4001344, 400) == claw);
+        const bool gun = VerifiedTuple(id, 9, "gun");
+        assert(PhysicalNearCandidates(id, 5001003, nearDistances, nearCount) == gun);
+        assert(ValidPhysicalFarDistance(id, 5001003, 215) == gun);
+        assert(PhysicalNearCandidates(id, 0, nearDistances, nearCount) == (arrow || claw || gun));
+        if (arrow) assert(nearCount == 2 && nearDistances[0] == 30 && nearDistances[1] == 65);
+        if (claw) assert(nearCount == 1 && nearDistances[0] == 65);
+        if (gun) assert(nearCount == 3 && nearDistances[0] == 61 && nearDistances[1] == 63 && nearDistances[2] == 65);
+        assert(ValidPhysicalFarDistance(id, 0, 200) == (claw || gun));
+        assert(ValidPhysicalFarDistance(id, 0, 420) == arrow);
     }
     assert(PhysicalNearCandidates(1452051, 3001004, nearDistances, nearCount));
     assert(nearCount == 2 && nearDistances[0] == 30 && nearDistances[1] == 65);
@@ -207,8 +216,18 @@ int main() {
     assert(!PhysicalNearCandidates(1462020, 3001004, nearDistances, nearCount));
     assert(PhysicalNearCandidates(1472061, 4001344, nearDistances, nearCount));
     assert(nearCount == 1 && nearDistances[0] == 65);
-    assert(!PhysicalNearCandidates(1452051, 0, nearDistances, nearCount) && nearCount == 0);
+    assert(PhysicalNearCandidates(1492000, 5001003, nearDistances, nearCount));
+    assert(nearCount == 3 && nearDistances[0] == 61 && nearDistances[1] == 63 && nearDistances[2] == 65);
+    for (auto far : {215, 230, 245, 260, 275, 290, 305, 320, 335, 350})
+        assert(ValidPhysicalFarDistance(1492000, 5001003, far));
+    for (auto far : {200, 214, 216, 349, 351, 365}) assert(!ValidPhysicalFarDistance(1492000, 5001003, far));
+    assert(!PhysicalNearCandidates(1332007, 0, nearDistances, nearCount) && nearCount == 0);
+    assert(!ValidPhysicalFarDistance(1492000, 0, 215) && !ValidPhysicalFarDistance(1492000, 0, 350));
+    assert(!ValidPhysicalFarDistance(1452051, 0, 0) && !ValidPhysicalFarDistance(1472063, 0, 200));
     for (std::int32_t level = 0; level <= 8; ++level) {
+        assert(ValidPhysicalFarDistance(1452051, 0, 300 + level * 15));
+        assert(ValidPhysicalFarDistance(1462003, 0, 300 + level * 15));
+        assert(ValidPhysicalFarDistance(1472061, 0, 200 + level * 25));
         assert(ValidPhysicalFarDistance(1452051, 3001005, 300 + level * 15));
         assert(ValidPhysicalFarDistance(1452051, 3111006, 300 + level * 15));
         assert(ValidPhysicalFarDistance(1462003, 3001004, 300 + level * 15));
@@ -332,6 +351,29 @@ int main() {
     assert(physical.status == Status::Clear && physical.reason == Reason::None && physical.rayCount == 1
            && physicalCalls == 1 && physical.rays[0].nearDistance == 65 && physical.rays[0].requestedEnd.x == 200);
 
+    physicalCalls = 0;
+    physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1492000, 5001003, 215, Direction::Right,
+                                          physicalRead, clawRect, clawClear);
+    assert(physical.status == Status::Clear && physical.rayCount == 3 && physicalCalls == 3);
+    assert(physical.rays[0].selection.left == 161 && physical.rays[1].selection.left == 163
+           && physical.rays[2].selection.left == 165 && physical.rays[2].selection.right == 315);
+    physicalCalls = 0;
+    const auto leftRect = [](std::uintptr_t, Rect& out) {
+        out = {1, 140, 41, 230};
+        return true;
+    };
+    const auto thirdBlocked = [&](std::uintptr_t, std::int32_t, std::int32_t, std::int32_t& ex, std::int32_t&,
+                                  std::int32_t, std::int32_t& ret) {
+        assert(ex == 20 - physicalCalls);
+        ++physicalCalls;
+        ret = ex == 18 ? 0 : 1;
+        return true;
+    };
+    physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1492048, 5001003, 350, Direction::Left,
+                                          physicalRead, leftRect, thirdBlocked);
+    assert(physical.status == Status::Unknown && physical.reason == Reason::RayDisagreement && physicalCalls == 3);
+    assert(physical.rays[2].selection.left == -250 && physical.rays[2].selection.right == 35);
+
     int physicalForbidden = 0;
     const auto forbiddenRect = [&](std::uintptr_t, Rect&) {
         ++physicalForbidden;
@@ -345,7 +387,14 @@ int main() {
     physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1452051, 3001004, 301, Direction::Right,
                                           physicalRead, forbiddenRect, forbiddenCall);
     assert(physical.reason == Reason::InvalidFarDistance && physical.rayCount == 0 && physicalForbidden == 0);
-    physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1452051, 0, 300, Direction::Right,
+    physicalCalls = 0;
+    physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1492000, 0, 200, Direction::Right,
+                                          physicalRead, clawRect, clawClear);
+    assert(physical.status == Status::Clear && physicalCalls == 3 && physical.rays[2].selection.right == 300);
+    physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1492000, 0, 215, Direction::Right,
+                                          physicalRead, forbiddenRect, forbiddenCall);
+    assert(physical.reason == Reason::InvalidFarDistance && physical.rayCount == 0 && physicalForbidden == 0);
+    physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1332007, 0, 300, Direction::Right,
                                           physicalRead, forbiddenRect, forbiddenCall);
     assert(physical.reason == Reason::UnsupportedPhysicalProfile && physical.rayCount == 0 && physicalForbidden == 0);
     physical = EvaluatePhysicalProjectile({true, true}, user, target, position, 1462003, 3111006, 420, Direction::Right,

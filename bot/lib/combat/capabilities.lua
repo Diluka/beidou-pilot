@@ -7,7 +7,8 @@ local usable = require("lib.ammo").usable
 local paths = require("lib.profession.skill_templates")
 local M = {}
 
-local projectile = { [3001004] = 145, [3001005] = 145, [3111006] = 145, [4001344] = 147, [4111005] = 147 }
+local projectile = { [3001004] = 145, [3001005] = 145, [3111006] = 145, [4001344] = 147, [4111005] = 147,
+    [5001003] = 149 }
 local required = { [1111003] = { [130] = true, [140] = true }, [1311001] = { [143] = true }, [1311003] = { [143] = true } }
 local melee = { [130] = true, [131] = true, [132] = true, [140] = true, [141] = true, [142] = true,
     [143] = true, [144] = true }
@@ -54,8 +55,7 @@ local function resources(out, character, inventory, active, catalog, row)
             if kind ~= family and not (kind == 146 and (id == 3001004 or id == 3001005)) then
                 return "weapon_mismatch"
             end
-            local ammo = kind == 147 and 2070 or kind == 146 and 2061 or 2060
-            local need = row.bulletConsume or row.bulletCount or (id == 3001004 and 1)
+            local ammo, need = ranges.ammo_requirement(kind, row, id == 3001004 and 1)
             if not need or need <= 0 then return "ammo_cost_unknown" end
             out.ammo = { family = ammo, need = need, available = stock(inventory, nil, ammo, character.level) }
             if not out.ammo.available then return "inventory_unknown" end

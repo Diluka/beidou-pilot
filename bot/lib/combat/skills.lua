@@ -75,10 +75,13 @@ local function automatic(character, inventory, options, allow_area)
     end
     if result.single or result.area then return result end
     if not character.skills_complete then return nil, "skills_unavailable" end
-    if reason then return nil, reason end
-    if character.job ~= 0 and character.job ~= 1000 then return nil, "no_attack_skill" end
+    -- 没有能用于当前武器的攻击技能就普攻。已选技但资源短缺时仍由用药、补货处理。
+    if reason and reason ~= "weapon_mismatch" and reason ~= "skill_range_unverified" and reason ~= "job_mismatch" then
+        return nil, reason
+    end
     local shot = range.query(nil, character, inventory)
-    if not shot.weapon_id then return nil, "skill_range_unverified" end
+    if shot.status == "unknown" then return nil, shot.reason end
+    if not shot.weapon_id then return nil, reason or "skill_range_unverified" end
     shot.mob_count, shot.hp_cost, shot.mp_cost, shot.power = 1, 0, 0, 1
     return {single = shot}
 end

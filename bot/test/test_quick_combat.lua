@@ -34,7 +34,7 @@ mage.skills[2001005].resource = {mpCon = 20, mad = 40, attackCount = 2}
 mage.mp = 6
 assert(skills.choose(mage).skill_id == 2001004)
 mage.skills = {}
-assert(select(2, skills.choose(mage)) == "no_attack_skill")
+assert(select(2, skills.choose(mage)) == "weapon_unknown")
 
 local warrior = {job = 100, hp = 8, max_hp = 100, mp = 10, skills_complete = true,
     attack_profile = {family = "mace", weapon_id = 1322005, action_set = 1}, skills = {

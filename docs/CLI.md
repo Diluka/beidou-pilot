@@ -672,7 +672,7 @@ pilot action submit dev/NAME --json '{"action":"combat","mode":"area_continuous"
 
 - 两种区域模式均支持上述主攻偏好，不得与指定实例 `objectIds`、`objects` 模式或开发代理 `proximityRange` 混用。`area_continuous` 在本轮选区中重新选同类，清空结束；`area_single` 只锁定一个匹配实例。需要清空后仍等下一批时使用 `hunt`。
 - 上例以提交时的位置固定选怪范围（左右各 200、上下各 120 像素），持续选怪。`area_single` 锁定一个对象，`objects` 只选 `objectIds`（英文逗号分隔的字符串）指定的对象。选区不是攻击距离；机器人会自行接近、拉开、换层和转身，实际出手前再核对技能几何和所需的弹道。
-- 省略 `skillId` 时，从当前职业已学、装备和射程已核验、MP 与弹药足够的单体技能中，按当前等级的攻击系数择优，同分优先低消耗。仅无攻击技能且普攻范围已核验的新手使用普攻。`"skillId":4001344` 单独指定即只用双飞斩，不会在缺蓝时改用普攻。`skillId` 与 `proximityRange` 同时传入才走开发服测试代理。
+- 省略 `skillId` 时，从当前职业已学、装备和射程已核验、MP 与弹药足够的单体技能中，按当前等级的攻击系数择优，同分优先低消耗。没有适合当前武器的单攻技能时，用已核验的武器普攻，不限职业。`"skillId":4001344` 单独指定即只用双飞斩，不会在缺蓝时改用普攻。`skillId` 与 `proximityRange` 同时传入才走开发服测试代理。
 - 技能名和当前等级的耗蓝、攻击系数及弹药数来自当前客户端的只读 IMG。等级数据缺失时返回 `skill_resource_unavailable`，请核对资源目录和原生桥版本；仅名称缺失时用技能 ID 显示。无需生成技能表。
 - 长时间没有走位或出手进展会停止并说明原因，可随时用 `pilot client idle dev/NAME` 中断。`pilot client status dev/NAME` 可看自动选择、不可用原因和正在执行的战斗阶段；`hp_insufficient` 表示生命值不足以施放耗血技能。请求攻击不等于命中，目标离开可见列表不等于击杀。
 

@@ -359,7 +359,7 @@ end
 
 `character.magic_origin_is_caster` 是 V17 角色普通法术的原点事实：`true` 表示当前没有原生重定向引用，原点是角色；`false` 表示存在重定向，不能用角色坐标代替；未知时为 `nil`。它不验证施放准入，也不用于召唤或放置效果。
 
-V17 的 `character.attack_profile` 只在当前有效武器、原版动作组和攻击形象均匹配已核验记录时提供，例如 `{weapon_id=1322005, action_set=1, family="mace", move_action=4}`。`move_action` 去掉朝向位；原版 GUI 对照中 `2` 为普通行走，`4` 为普通站姿。它不是动作锁或出手许可；其他武器、形象不匹配或读取失败时整个字段为 `nil`。
+V17 的 `character.attack_profile` 只在当前有效武器、原版动作组和攻击形象均匹配已核验记录时提供，例如 `{weapon_id=1322005, action_set=1, family="mace", move_action=4}`。短刀 `1332007` 使用 `1` 和 `swordOS`，短枪 `1492000` 使用 `9` 和 `gun`。`move_action` 去掉朝向位；原版 GUI 对照中 `2` 为普通行走，`4` 为普通站姿。它不是动作锁或出手许可；其他武器、形象不匹配或读取失败时整个字段为 `nil`。
 
 `character.on_ground` 来自本端地面事实，`character.on_rope` 来自 V17 已校验的绳梯关联，二者未知时都不能靠重复坐标或互相取反推断；`character.attacking` 的攻击动画在当前 GUI 保持未知，不把任意单次动画伪装成攻击。`character.action_idle` 是独立的原生动作锁事实：GUI 读取已校验 Avatar 单次动作索引及其原生结束清理；负值代表无该单次动作。行走、腾空、输入保持或按键释放不单独决定此值。它不承诺MP、武器、目标、冷却、攀爬或UI等其他准入条件满足；未知时为nil。`character.native_updates` 只随真实角色更新增加，不是输入消费或服务器效果成功的凭据。
 
@@ -560,9 +560,11 @@ local ok, reason = game.player.shop_trade({kind="shop_sell_ammo_group", window_r
 
 `true` 只表示接受草稿，交易槽不排队。后续核对 `slots.transaction` 的本会话归属、`dispatched` 和 `shop_quote`（普通交易是单价，飞镖或子弹出售为整组金额，可为 0），以及原店、原场景下的库存与钱包变化。卖出还要确认原槽腾空且同号总量恰好减少 `count`。明确拒绝且未派发才按拒绝处理；结果不明不得重放。调用 `player.stop("owned")` 撤下已处理的事务，下一拍重新核验后才能提交下一笔。
 
-普通动作会话可在 `main(context)` 中调用 `game.attack_terrain(skill_id, object_id, direction [, far_x])`。它询问当前角色位置与当前场景活动对象之间的有向原版弹道：`true` 表示通畅，`false` 表示地形截断，`nil` 表示该分支、对象或几何不可核验，或多个候选弹道的结果不一致。两个 ID 均为正 uint32，方向只接受 `"left"` / `"right"`。同一会话每拍最多核对 12 条射线；弓和弩的两个起点占两条，预算用完则返回 `nil`。
+普通动作会话可在 `main(context)` 中调用 `game.attack_terrain(skill_id, object_id, direction [, far_x])`。它询问当前角色位置与当前场景活动对象之间的有向原版弹道：`true` 表示通畅，`false` 表示地形截断，`nil` 表示该分支、对象或几何不可核验，或多个候选弹道的结果不一致。两个 ID 均为 uint32，只有带 `far_x` 的普攻可以传技能号 0，对象号必须为正。方向只接受 `"left"` / `"right"`。同一会话每拍最多核对 12 条射线；弓弩技能的两个起点占两条，预算用完则返回 `nil`。
 
+- 普攻投射如 `game.attack_terrain(0, mob.object_id, "right", 200)`，每次预留三条射线。火枪远端固定为 200，弓弩和拳套按对应被动等级计算。仍须核对实装、弹药和近身挥击条件，查询本身不出手。
 - 魔法弹 `2001004` 和圣箭术 `2301005` 使用普通角色原点，不传 `far_x`，例如 `game.attack_terrain(2301005, mob.object_id, "left")`。
+- 双弹射击 `5001003` 要求接地、枪械动作匹配，按当前等级的 `resource.range` 传入远端（215 至 350，步长 15），如一级 `game.attack_terrain(5001003, mob.object_id, "right", 215)`。三个近端候选共占三条射线；调用方另行核实技能等级和子弹。
 - V17 [已核验弓、弩和拳套](V17_SKILL_RANGE_RESEARCH.md#精确装备的近端候选)的箭技 `3001004` / `3001005`、箭扫射 `3111006`（仅弓）或双飞斩 `4001344` 必须传入调用方按已核验的当前技能和被动等级算出的远端。例如 `game.attack_terrain(3111006, mob.object_id, "right", 420)` 查询远程箭 Lv8 对应的场景；它不代查被动等级。`far_x` 必须为正整数且属于该武器的可用远端值，并要求当前武器动作形象匹配、角色接地。射线取当前原点和脚下落点，行走中、攻击后均可查询，不按 `move_action` 判断施法时机。
 
 该查询不模拟未来站位、不派发输入，也不证明目标被原版选中、施法准入或实际命中。
