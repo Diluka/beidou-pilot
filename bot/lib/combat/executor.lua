@@ -18,6 +18,7 @@ local displacement = require("lib.movement.displacement")
 local mob_filter = require("lib.combat.mob_filter")
 local dead_zone = require("lib.combat.dead_zone")
 local positioning = require("lib.combat.positioning")
+local motion = require("lib.combat.motion")
 local focus = require("lib.combat.focus")
 local hunt_effects = require("lib.combat.hunt_effects")
 local skills = require("lib.combat.skills")
@@ -96,7 +97,7 @@ local function state_value(state, phase, reason)
         if phase == "engaged" then
             value.aim_since = state.aim_since
             value.direction = state.attack_direction
-            value.hold_position = state.hold_position
+            value.hold_position = state.hold_position or state.tactic == "motion_clear" or nil
             value.route_target_id = state.route_target_id
         end
         local jump = state.jump
@@ -593,6 +594,7 @@ local function prepare_hunt(state, task, world, env)
     state.assignment, state.target_scope = a, order and (order.target_scope or "primary")
     if not order or order.version ~= previous then
         release_skill(env)
+        state.motion_wait_id, state.side_offset = nil, nil
         state.effect_recovery, state.try_original, state.held_mixed = nil, nil, nil
         state.directive, state.stance, state.target_id, state.skill_id = nil, nil, nil, nil
         state.jump, state.jump_attempt, state.tactic, state.contact_id = nil, nil, nil, nil
@@ -700,6 +702,9 @@ local function prepare_hunt(state, task, world, env)
         publish_state(state, env, "waiting_observation", "navigation_unavailable")
         return
     end
+    if order.phase == "fight" and shot.effects[1].geometry.melee_guard then
+        shot.pressure = motion.pressure(world, shot)
+    end
     if order.turret and order.phase == "fight" then
         state.hunt_count = order.count
         local target, direction
@@ -746,6 +751,16 @@ local function prepare_hunt(state, task, world, env)
         state.hunt_count = #list
         if order.phase == "fight" then
             if env.context then observe_encounter(state, env, world, list, graph) end
+            -- 机动和硬分区同样先看另一侧。只在原许可名单里转向，不扩大沿路清障范围。
+            if shot.pressure and not order.focus_object_id and not direct_only then
+                local side = shot.pressure.left and "right" or "left"
+                if not shot.pressure[side] and (contact or facing ~= side) then
+                    local other
+                    other, state.side_offset = directive_module.open_side(world, shot, list, side,
+                        env.attack_terrain(), state.side_offset)
+                    if other then return {mode = order.mode, safe_dir = side}, {other}, shot end
+                end
+            end
             if contact and band.target(a, contact, order.target_scope) then
                 local primary = not state.types or state.types[contact.template_id]
                 local obstacle = false
@@ -1012,6 +1027,9 @@ local function tick(state, env, task)
     if directive.turret_dir then
         direction, range_status = directive.turret_dir, "inside"
         state.tactic, state.hold_position = "turret", true
+    elseif directive.safe_dir then
+        direction, range_status = directive.safe_dir, "inside"
+        state.tactic = "motion_clear"
     elseif directive.continuation then
         direction, range_status = facing, "inside"
         state.tactic = "sweep"
@@ -1117,11 +1135,41 @@ local function tick(state, env, task)
         end
         direction = direction or facing
     end
+    local stalled = task.hunt and task.positioning and env.now - state.progress_at > STALL_SECONDS
+    if stalled and not state.hold_position then return blocked(state, env, "attack_stalled") end
+    if task.hunt and task.positioning and not clearing and not directive.clear and not directive.direct_only then
+        local side = target.x < character.x and "left" or "right"
+        local risk = shot.pressure and shot.pressure[directive.contact_dir and side or direction]
+        local entering = not risk and range_status == "outside" and motion.entering(shot, character, target, side)
+        if not entering and not (risk and risk.separation) then state.motion_wait_id = nil end
+        if risk and (range_status == "inside" or range_status == "variable" or range_reason == "out_of_range_x") then
+            local point = not risk.separation and motion.retreat(world, env.navigation(), shot, target, risk, state.assignment)
+            if point or risk.separation and motion.wait(state, character, risk.mob.object_id, env.now) then
+                if stalled then return blocked(state, env, "attack_stalled") end
+                release_skill(env)
+                local tactic = point and "motion_retreat" or "motion_separate"
+                if state.last_tactic ~= tactic then
+                    event(env, "combat.motion", {task_id = state.task_id, tactic = tactic, target_id = target.object_id,
+                        threat = risk.mob.object_id, vx = risk.mob.velocity.x, vy = risk.mob.velocity.y,
+                        actor_vx = character.physics.velocity.x, actor_vy = character.physics.velocity.y,
+                        step = risk.step, step_ms = character.physics.step_ms, gap = risk.gap, near = risk.near,
+                        contact = risk.contact, x = character.x, to = point and point.x or nil})
+                end
+                state.stance, state.tactic, state.contact_id = point or nil, tactic, nil
+                publish_state(state, env, point and "positioning" or "waiting_position", tactic)
+                return true
+            end
+        end
+        if entering and motion.wait(state, character, target.object_id, env.now) then
+            release_skill(env)
+            state.tactic = "motion_entering"
+            publish_state(state, env, "waiting_position", "motion_entering")
+            return true
+        end
+    end
     if state.hold_position then
         -- 驻守由指挥按实射复评；贴身解围不把没击退当作站位失败。
         state.progress_at, state.last_shot_x = env.now, nil
-    elseif task.hunt and task.positioning and env.now - state.progress_at > STALL_SECONDS then
-        return blocked(state, env, "attack_stalled")
     end
     if range_status ~= "inside" then
         if task.escort then return travel(state, env, range_reason) end

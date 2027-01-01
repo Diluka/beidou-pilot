@@ -214,6 +214,18 @@ function M.interchangeable(shot, list, extra)
     end
 end
 
+-- 机动接战每拍只借一组反向射线。被挡后下一拍从后一个候选开始，转身时仍要重验。
+function M.open_side(world, shot, list, side, ray, offset)
+    M.interchangeable(shot, list)
+    for i = 1, #list do
+        local index = ((offset or 0) + i - 1) % #list + 1
+        local mob = list[index]
+        local status, why = range.evaluate(shot, world.character, mob, side, ray, world)
+        if status == "inside" then return mob, index - 1 end
+        if status == "blocked" or why == "terrain_clearance_unknown" then return nil, index end
+    end
+end
+
 -- 炮位不追对象。按本拍真实投射带和原版射线先查正面，再查背面；
 -- 相邻层按受击框选，不要求怪物脚点和射手落在同一窗口。
 function M.turret(order, world, shot, facing, ray, types, offset)
@@ -222,6 +234,9 @@ function M.turret(order, world, shot, facing, ray, types, offset)
     local skip, front, back = {}, {}, {}
     shot.scan_cache = {left = {}, right = {}}
     local reverse = facing == "left" and "right" or "left"
+    if shot.pressure and shot.pressure[facing] and not shot.pressure[reverse] then
+        facing, reverse = reverse, facing
+    end
     for id in (order.skip_ids or ""):gmatch("%d+") do skip[tonumber(id)] = true end
     for _, mob in ipairs(world.mobs) do
         if mob.object_id and mob.object_id > 0 and mob.active ~= false and (not mob.hp_percent or mob.hp_percent > 0)

@@ -158,3 +158,50 @@ scene.mobs[8], rays = nil, 0
 assert(not turret({}, scene, crossbow, "right", ray, nil, 0))
 rays = 0
 assert(turret({}, scene, crossbow, "right", ray, nil, 1).object_id == 7)
+
+-- 右侧贴身，左侧一远一近。远怪被挡不能饿死近怪；换序后同样能射，转身时重验。
+local open_side = require("lib.combat.directive").open_side
+local close = mob(1, 115, 152, 135, 200)
+local wall = mob(2, -90, 152, -70, 200)
+local clear = mob(7, 30, 152, 50, 200)
+for _, list in ipairs({{close, wall, clear}, {close, clear, wall}}) do
+    scene.mobs, rays = list, 0
+    local target, offset = open_side(scene, bow, list, "left", ray)
+    assert(rays == 2)
+    if list[2] == wall then
+        assert(not target)
+        rays = 0
+        target, offset = open_side(scene, bow, list, "left", ray, offset)
+    end
+    assert(target == clear and rays == 2)
+    assert(not open_side(scene, bow, list, "left", function() return false end, offset))
+end
+
+-- 预测用双方速度和实际步长。原始怪物框不得被预测覆盖，也不能凭预测直接出手。
+local motion = require("lib.combat.motion")
+local moving = mob(9, 175, 155, 195, 200)
+moving.x, moving.y = 185, 200
+scene.mobs = {moving}
+ch.physics = {step_ms = 30, velocity = {x = 0, y = 0}}
+assert(not motion.pressure(scene, crossbow))
+moving.velocity = {x = -125, y = 0, source = "native"}
+assert(not motion.pressure(scene, crossbow), "crossing a scan origin is not a melee swing")
+moving.x, moving.attack_rect.left, moving.attack_rect.right = 156, 140, 172
+assert(motion.pressure(scene, crossbow).right.step == 3)
+ch.physics.velocity.x = -125
+assert(not motion.pressure(scene, crossbow))
+ch.physics.velocity.x, ch.physics.step_ms = 0, 20
+assert(not motion.pressure(scene, crossbow))
+ch.physics.step_ms = 30
+moving.attack_rect.top, moving.attack_rect.bottom = 80, 110
+assert(not motion.pressure(scene, crossbow))
+moving.velocity.y = 180
+assert(motion.pressure(scene, crossbow).right and moving.attack_rect.bottom == 110)
+moving.attack_rect = {left=529, right=545, top=160, bottom=200}
+moving.x, moving.velocity.y = 537, 0
+assert(motion.entering(crossbow, ch, moving, "right"))
+assert(range.evaluate(crossbow, ch, moving, "right", clear_bow, scene) == "outside")
+moving.velocity.x = 125
+assert(not motion.entering(crossbow, ch, moving, "right"))
+ch.physics.velocity = nil
+assert(not motion.pressure(scene, crossbow))

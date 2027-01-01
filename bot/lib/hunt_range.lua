@@ -242,6 +242,10 @@ function M.may_overlap(attack, stance, mob, direction)
     return spatial_overlap(attack, stance, mob, direction) ~= "outside"
 end
 
+function M.overlaps(attack, stance, rect, direction)
+    return spatial_overlap(attack, stance, {attack_rect = rect}, direction) == "inside"
+end
+
 -- Evaluate the actual current stance; prospective spatial overlap does not clear terrain.
 function M.evaluate(attack, stance, mob, direction, terrain_query, scene, threats)
     local status, reason, obstruction = spatial_overlap(attack, stance, mob, direction)
