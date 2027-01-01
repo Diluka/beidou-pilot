@@ -254,7 +254,9 @@ local function run(mode)
                 c.shop.open = false
                 close.previous_session = c.id
                 close.result = { ok = true, map_id = 100, scene_generation = 7 }
+                if mode == "interrupt" then mock_native.delay_read(BOT_ROOT .. "/lib/agent/manager.lua") end
                 c:start({ agent_maintenance = true, agent_resume = close, handoff_from = c.id })
+                if mode == "interrupt" then assert(c:session(c.id).tick.session_profile.initialization_us >= 300000) end
             end
             c:allow("move")
             assert(c:expect("move").keys[1] == "right")

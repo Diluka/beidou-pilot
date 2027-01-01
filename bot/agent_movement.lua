@@ -1,5 +1,5 @@
 -- @tick.gear 3
--- @tick.budget_ms 250
+-- @tick.budget_instructions 10000000
 -- @tick.overrun skip
 
 -- 主控监督的移动执行体。

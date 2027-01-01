@@ -73,9 +73,92 @@ class ResidentContract(unittest.TestCase):
             for key in ("handoff_from", "advance_resume", "agent_resume", "reward_resume"):
                 self.assertNotIn(key, context)
 
+    def test_rejected_initialization_after_shop_handoff_recovers_only_idle_with_cooldown(self):
+        self.manager.update(
+            status="completed", return_reason="agent_handoff", return_value={"operation": {"kind": "shop_close"}}
+        )
+        rejected = tick_script("b" * 32, status="rejected", reason="tick_overrun", control_released=True)
+        rejected.update(module_root="Z:" + str(self.bot).replace("/", "\\"), modules=[])
+        self.state["scripts"].append(rejected)  # script 仍是最后接纳的旧主控。
+        resident.record(self.backend, self.state, rejected["id"])
+        self.files.publish()
+        publish = BridgeClient._publish
+
+        def receive(bridge, *args):
+            request = publish(bridge, *args)
+            script_id = self.files.command()[6]
+            (self.files.directory / "command.txt").unlink()
+            retry = bot_controller_script(script_id, str(self.bot))
+            self.state["scripts"].append(retry)
+            if self.state["script"] == self.manager:
+                retry.update(status="rejected", reason="tick_overrun", control_released=True)
+                self.state["command"] = {"id": request, "status": "rejected", "reason": "script_load_error"}
+            else:
+                self.state["scripts"].extend(bot_session_scripts(str(self.bot))[1])
+                self.state["script"] = retry
+                self.state["command"] = {"id": request, "status": "running", "reason": None}
+            self.files.publish()
+            return request
+
+        with (
+            patch.object(BridgeClient, "_publish", receive),
+            patch.object(bot_start, "launch_script", wraps=bot_start.launch_script) as launch,
+        ):
+            os.utime(self.record, (0, 0))
+            self.assertFalse(resident.poll(self.root))  # 待命初始化也被拒绝。
+            launch.assert_called_once()
+            self.assertEqual(json.loads(self.record.read_text())["script_id"], self.state["scripts"][-1]["id"])
+            self.assertFalse(resident.poll(self.root))
+            launch.assert_called_once()
+            probe = tick_script("c" * 32, status="completed", control_released=True)
+            self.state["scripts"].append(probe)
+            self.state["script"] = probe
+            self.files.publish()
+            os.utime(self.record, (0, 0))
+            self.assertTrue(resident.poll(self.root))
+            self.assertFalse(resident.poll(self.root))
+            self.assertEqual(launch.call_count, 2)
+            for call in launch.call_args_list:
+                context = call.kwargs["extra_context"]
+                self.assertEqual(context["handoff_idle"], "resident")
+                self.assertFalse(context["agent_login"])
+                for key in ("handoff_from", "handoff_intake", "agent_resume", "reward_resume", "advance_resume"):
+                    self.assertNotIn(key, context)
+
+    def test_rejected_initialization_needs_current_released_resident_and_no_pending_handoff(self):
+        self.manager.update(status="rejected", reason="tick_overrun", modules=[])
+        os.utime(self.record, (0, 0))
+        for change in (
+            {"reason": "script_error"},
+            {"tick": {"index": 1}},
+            {"tick": {}},
+            {"module_root": "/work/scripts"},
+            {"control_released": False},
+            {"id": "b" * 32},
+        ):
+            with self.subTest(change=change), patch.dict(self.manager, change):
+                self.files.publish()
+                self.assertFalse(resident.poll(self.root))
+                self.assertFalse((self.files.directory / "command.txt").exists())
+        pending = self.root / "bot/agent-operation.request"
+        pending.parent.mkdir(exist_ok=True)
+        pending.write_text("pending")
+        self.files.publish()
+        self.assertFalse(resident.poll(self.root))
+        pending.unlink()
+        newer = bot_controller_script("c" * 32, str(self.bot))
+        newer.update(status="completed", control_released=True)
+        self.state["scripts"].append(newer)
+        self.files.publish()
+        self.assertFalse(resident.poll(self.root))
+        self.assertFalse((self.files.directory / "command.txt").exists())
+
     def test_blocked_dialog_restarts_only_the_released_resident_run_once(self):
         marker = self.root / "state/workflow-restart.request"
         self.manager.update(status="completed", reason="script_returned", return_reason="dialog_blocked")
+        rejected_worker = tick_script("d" * 32, status="rejected", reason="tick_overrun", control_released=True)
+        rejected_worker.update(module_root=str(self.bot), modules=[])
+        self.state["scripts"].append(rejected_worker)
         for change in ({"control_released": False}, {"id": "b" * 32}, {"return_reason": "reward_handoff"}):
             with self.subTest(change=change), patch.dict(self.manager, change):
                 self.files.publish()
@@ -88,6 +171,63 @@ class ResidentContract(unittest.TestCase):
         self.assertFalse(resident.poll(self.root))
         self.assertFalse(marker.exists())
         self.assertFalse((self.files.directory / "command.txt").exists())
+
+    def test_autostart_waits_for_frame_only_before_publication(self):
+        self.record.unlink()
+        self.state.update(scripts=[], script=None)
+        self.files.publish()
+        stale = ClientError("stale_bridge_state", "入图后的下一次采样晚到")
+        with patch.object(BridgeClient, "_ready_state", side_effect=stale), self.assertRaises(ClientError):
+            bot_start.autostart_manager(self.backend)
+        self.assertFalse((self.files.directory / "command.txt").exists())
+        self.files.publish(age=5)
+        self.assertFalse(resident.poll(self.root))
+        self.files.publish()
+        with patch.object(BridgeClient, "_wait", side_effect=ClientError("bridge_timeout", "已投递")) as wait:
+            self.assertFalse(resident.poll(self.root))
+            wait.assert_called_once()
+            self.assertEqual(self.files.command()[6], json.loads(self.record.read_text())["script_id"])
+            (self.files.directory / "command.txt").unlink()
+            self.assertFalse(resident.poll(self.root))
+            wait.assert_called_once()
+
+    def test_deferred_open_never_extends_a_new_finite_controller(self):
+        self.record.unlink()
+        pending = self.backend.runtime.run_dir / resident.PENDING_START
+        pending.touch()
+        with patch.object(BridgeClient, "_wait", side_effect=ClientError("bridge_timeout", "已投递")):
+            with self.assertRaises(ClientError):
+                bot_start.start_manager(self.backend, seconds=2)
+        self.assertFalse(pending.exists())
+        self.assertFalse(self.record.exists())
+
+    def test_scene_change_before_admission_recovers_only_the_exact_rejected_command(self):
+        self.record.unlink()
+        self.state.update(scripts=[], script=None)
+        self.files.publish()
+        publish = BridgeClient._publish
+
+        def reject(bridge, *args):
+            request = publish(bridge, *args)
+            (self.files.directory / "command.txt").unlink()
+            self.state["command"] = {"id": request, "status": "rejected", "reason": "invalid_or_stale_command"}
+            self.state["scene_generation"] += 1
+            self.files.publish()
+            return request
+
+        with patch.object(BridgeClient, "_publish", reject), self.assertRaises(ClientError):
+            bot_start.autostart_manager(self.backend)
+        with patch.dict(self.state["command"], id="other"):
+            self.files.publish()
+            self.assertFalse(resident.poll(self.root))
+            self.assertFalse((self.files.directory / "command.txt").exists())
+        self.files.publish()
+        with patch.object(BridgeClient, "_publish", side_effect=ClientError("bridge_command_write_failed", "未发布")):
+            self.assertFalse(resident.poll(self.root))
+        with patch.object(BridgeClient, "_wait", side_effect=ClientError("bridge_timeout", "未知")) as wait:
+            self.assertFalse(resident.poll(self.root))
+            wait.assert_called_once()
+            self.assertNotIn("rejected_command", json.loads(self.record.read_text()))
 
     def test_autostart_with_lost_reply_requires_later_proof_of_failure(self):
         self.record.unlink()

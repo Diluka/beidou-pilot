@@ -156,7 +156,7 @@ workbenches/workbench dev/NAME close
 
 `open`（含重建后的入图）确认角色就绪后启动或复用镜像中的主控，在 `data.bot` 返回 `script_id`。暂态观察错误只在期限内继续观察，不重发登录输入。若 `handoff=advance`，已交接给快捷服务；和维护、领奖交接一样，续启后按新会话核验。启动未确认时保留已入图客户端，先查 `script status` 和镜像版本；公共入口缺失时不回退到角色副本。确认没有未决启动后可[手动启动主控](#主控移动与狩猎)。查询和轮询不启动脚本。
 
-无限期主控异常结束或被人工取消后，监督进程先确认运行、实例和角色未变且仍就绪，所有动作脚本都已终止并放键，也没有交接或控制租约，才恢复待命主控。恢复不重放原命令。不会抢占自备脚本，也不重启限时或自备脚本。只停当前目标用 `pilot client idle dev/NAME`；退出客户端用宿主 `close`。
+首次入图后如果缺少新帧，且主控明确还没投递，监督进程会在新帧就绪后接续首次启动。发布后仅回执晚到不重发，也不提前写入移动失败结果。无限期主控异常结束、被取消、取令时因场景失效被明确拒收，或在首拍前超出指令预算时，监督进程核实本次登记、角色与实例，确认所有动作脚本都已终止并放键、没有交接或控制租约，才恢复待命。初始化连续超限时，两次提交至少相隔 5 秒。恢复不重放原命令，不抢占自备脚本，也不重启限时或自备脚本。只停当前目标用 `pilot client idle dev/NAME`；退出客户端用宿主 `close`。
 
 角色 `config.yml` 中 `account.username` 必填，省略 `account.password` 时由宿主在运行快照补入默认值。已有角色的 `open` 还要求真实 `account.character_id`（正 int32）。工作台按世界 0、第 1 频道登录，快照省略 `world/channel`，两项索引默认为 0。
 
@@ -334,7 +334,7 @@ workbenches/workbench dev/NAME script cancel --session SCRIPT_ID
 
 容器内用 `beidou-pilot --json script status` 查看 `scripts` 列出的主控与托管会话，再用 `beidou-pilot --json script status --session SCRIPT_ID` 核对指定会话。会话编号与 Web 作业编号不同。动态会话失败或被精确取消时，原生运行时只清理它所属的输入。需要释放全部会话时使用 `beidou-pilot --json bridge stop` 或逐个执行 `script cancel`；`pilot client idle dev/NAME` 只停止当前 Bot 目标，不退出主控。危险地图结束验证时也可直接关闭所属客户端。
 
-`script describe/run/start` 的相对路径从所选角色的 `/work/scripts` 解析，例如 `tick_observe.lua`；绝对路径指向容器内指定位置，例如 `/opt/beidou-pilot/shared/scripts/examples/tick-jump-attack.lua`。单文件和目录包规则相同。运行期限用 `--seconds`（默认 30，范围 `0.001..4294967.295` 秒）或显式 `--continuous`；期限与单次回调的 `@tick.budget_ms` 独立。脚本日志由原生端写入所属实例桥目录的 `script-events.jsonl`，游戏效果另行核对。
+`script describe/run/start` 的相对路径从所选角色的 `/work/scripts` 解析，例如 `tick_observe.lua`；绝对路径指向容器内指定位置，例如 `/opt/beidou-pilot/shared/scripts/examples/tick-jump-attack.lua`。单文件和目录包规则相同。运行期限用 `--seconds`（默认 30，范围 `0.001..4294967.295` 秒）或显式 `--continuous`；期限与单次调用预算独立。脚本日志由原生端写入所属实例桥目录的 `script-events.jsonl`，游戏效果另行核对。
 
 tick 引擎按每会话频率档位到期调用 `main(context)`，通过 `context.state` 保留跨调用状态，通过 `context.game` 的只读领域观察，通过 `context.game.player` 提交方向与动作意图；调用频率、预算、领域字段和动作槽语义以 [Tick Lua API](LUA_TICK_API.md#tick-环境) 为准。tick 入口可以是单文件，也可以是目录脚本包：目录内固定 `main.lua` 为入口，其余 `.lua` 由入口用原生 `require` 按包内相对路径装载，模块文件保持原位置、不复制进会话目录；GUI 由原生把包根映射到本端文件系统，会话状态可查实际装载模块，模块缺失、编译或运行错误带来源模块与行号。完整示例：
 
@@ -356,7 +356,9 @@ end
 workbenches/workbench dev/NAME script run tick_observe.lua --ticks 120 --continuous
 ```
 
-脚本统一按 tick 引擎执行，无需声明引擎；`@tick.gear/budget_ms/overrun/abort_commit` 可单独出现在前导注释中；未知或重复的 `@tick.*`、非法值在发布前拒绝。`@tick.gear` 接受 `1/2/3/4`，分别为 10Hz、20Hz、30Hz 和本端原生更新不节流，默认第 3 档；不接受前导零、符号或任意 tick 倍率。首次稳定回调立即执行，之后按绝对相位跳过过期周期，不突发补跑。固定频率是目标而非严格最大延迟。默认单次预算 **100ms / abort / abort_commit=true**；`abort` 默认提交已写草稿后以 `tick_overrun` 终止该会话并放键，`abort_commit=false` 则丢弃草稿；`skip` 仅中断本次调用。预算 hook 无法抢占阻塞的原生 C 调用，适用受信脚本而非恶意源码沙箱。
+脚本统一按 tick 引擎执行，无需声明引擎；未知或重复的 `@tick.*`、非法值在发布前拒绝。`@tick.gear` 接受 `1/2/3/4`，分别为 10Hz、20Hz、30Hz 和本端原生更新不节流，默认第 3 档；不接受前导零、符号或任意 tick 倍率。首次稳定回调立即执行，之后按绝对相位跳过过期周期，不突发补跑。固定频率是目标而非严格最大延迟。
+
+默认单次预算 **100ms / abort / abort_commit=true**。用 `-- @tick.budget_instructions 100000` 替换 `-- @tick.budget_ms 100` 可改按 Lua 指令计数，不把停顿算作执行工作量。`--budget-ms N` 显式覆盖为墙钟预算。`abort` 默认提交已写草稿后以 `tick_overrun` 终止该会话并放键，`abort_commit=false` 则丢弃草稿；`skip` 仅中断本次回调。预算 hook 无法抢占阻塞的原生 C 调用，适用受信脚本而非恶意源码沙箱。
 
 ### 策略参数与状态
 

@@ -410,6 +410,9 @@ void Declarations() {
           error);
     Check(config.budgetMs == .5 && config.skipOverrun && !config.abortCommit && config.gear == TickGear::ThirtyHz,
           "decimal budgets and explicit policies must not be truncated; default decision gear is 3");
+    Check(ParseTickConfig("-- @tick.budget_instructions 2147483647", config, error)
+              && config.budgetInstructions == 2147483647,
+          "instruction budgets use the native hook count range");
     for (int gear = 1; gear <= 4; ++gear)
         Check(ParseTickConfig("-- @tick.gear " + std::to_string(gear) + " -- cadence", config, error)
                   && static_cast<int>(config.gear) == gear,
@@ -425,6 +428,14 @@ void Declarations() {
                                            "-- @tick.budget_ms +1",
                                            "-- @tick.budget_ms NaN",
                                            "-- @tick.budget_ms inf",
+                                           "-- @tick.budget_instructions 1\n-- @tick.budget_ms 1",
+                                           "-- @tick.budget_ms 1\n-- @tick.budget_instructions 1",
+                                           "-- @tick.budget_instructions 1\n-- @tick.budget_instructions 1",
+                                           "-- @tick.budget_instructions 0",
+                                           "-- @tick.budget_instructions 01",
+                                           "-- @tick.budget_instructions 1.5",
+                                           "-- @tick.budget_instructions -1",
+                                           "-- @tick.budget_instructions 2147483648",
                                            "-- @tick.overrun Skip",
                                            "-- @tick.abort_commit 1",
                                            "-- @tick.unknown true",
@@ -3757,6 +3768,47 @@ end)lua",
 }
 
 void Budgets() {
+    {
+        NativeBoundary native;
+        TickRuntime runtime(native);
+        std::string error;
+        const std::string quota = "-- @tick.budget_instructions 10000\n-- @tick.overrun skip\n";
+        Check(!runtime.Start("spin", Source(quota + "while true do end"), 0, error), "unbounded initialization");
+        StatusIs(runtime, "spin", "rejected", "tick_overrun");
+        Check(TickField(runtime, "spin", "index").Number() == 0
+                  && TickField(runtime, "spin", "budget_ms").Type() == Value::Kind::Null
+                  && TickField(runtime, "spin", "budget_instructions").Number() == 10000
+                  && Field(runtime.CurrentStatus("spin"), "control_released").Boolean(),
+              "refused start must expose its effective limit and never own input");
+        Start(runtime, "quota", Source(quota + R"lua(
+local function work() local n=0; for i=1,3000 do n=n+i end; return n end
+local sum=work()
+function main(c)
+  assert(c.tick.overrun == (c.tick.index==3))
+  assert(work()==sum)
+  if c.tick.index==2 then while true do end end
+  if c.tick.index==3 then return 'done' end
+end
+)lua"));
+        Step(native, runtime);
+        Check(TickField(runtime, "quota", "overruns").Number() == 0, "main must get a fresh instruction budget");
+        Step(native, runtime);
+        StatusIs(runtime, "quota", "running");
+        Check(TickField(runtime, "quota", "overruns").Number() == 1, "infinite callback must yield under skip");
+        Step(native, runtime);
+        StatusIs(runtime, "quota", "completed");
+        Start(runtime, "plain-fields", Source(quota + R"lua(
+local mt={__index=function() while true do end end}
+return {context={scene=setmetatable({},mt)}, main=function(c)
+  if c.tick.index==1 then return setmetatable({}, mt) end
+  return {done=true}
+end}
+)lua"));
+        Step(native, runtime);
+        StatusIs(runtime, "plain-fields", "running");
+        Step(native, runtime);
+        StatusIs(runtime, "plain-fields", "completed");
+    }
     for (const bool commit : {true, false}) {
         NativeBoundary native;
         TickRuntime runtime(native);

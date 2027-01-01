@@ -76,6 +76,7 @@ enum class TickGear { TenHz = 1, TwentyHz = 2, ThirtyHz = 3, Native = 4 };
 struct TickConfig {
     TickGear gear = TickGear::ThirtyHz;
     double budgetMs = 100;
+    int budgetInstructions = 0; // Nonzero selects the VM instruction limit instead of elapsed time.
     bool skipOverrun = false;
     bool abortCommit = true;
 };
@@ -89,7 +90,7 @@ bool ParseTickConfig(const std::string& source, TickConfig& config, std::string&
 // Only action sessions share this instance's movement and action input intents.
 class TickRuntime {
 public:
-    // Scheduling time only. Execution budgets and profiling always use real time.
+    // Scheduling time only. Neither instruction counts nor wall-clock timings use this seam.
     using Now = std::function<std::chrono::steady_clock::time_point()>;
     explicit TickRuntime(TickAdapter& adapter, Now now = std::chrono::steady_clock::now);
     ~TickRuntime();

@@ -54,10 +54,11 @@ class StrategyOption:
 
 @dataclass(frozen=True)
 class ScriptExecution:
-    budget_ms: float = 100
+    budget_ms: float | None = 100
     overrun: Literal["abort", "skip"] = "abort"
     abort_commit: bool = True
     gear: TickGear = 3
+    budget_instructions: int | None = None
 
 
 @dataclass(frozen=True)
@@ -108,15 +109,27 @@ def parse_script_execution(source: str) -> ScriptExecution:
             raise _invalid_metadata("@tick 配置须为前导注释中的单个声明值。", line_number)
         key, raw_value = match.groups()
         value = raw_value.partition("--")[0].strip()
-        if key not in {"tick.gear", "tick.budget_ms", "tick.overrun", "tick.abort_commit"} or key in declared:
+        if (
+            key not in {"tick.gear", "tick.budget_ms", "tick.budget_instructions", "tick.overrun", "tick.abort_commit"}
+            or key in declared
+        ):
             raise _invalid_metadata(f"脚本运行配置未知或重复：@{key}。", line_number)
         declared[key] = value
-    budget = declared.get("tick.budget_ms", "100")
-    if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", budget):
-        raise _invalid_metadata("@tick.budget_ms 须为正有限十进制数。")
-    budget_ms = float(budget)
-    if not math.isfinite(budget_ms) or budget_ms <= 0:
-        raise _invalid_metadata("@tick.budget_ms 须为正有限十进制数。")
+    budget_ms = instructions = None
+    if "tick.budget_instructions" in declared:
+        if "tick.budget_ms" in declared:
+            raise _invalid_metadata("@tick.budget_ms 和 @tick.budget_instructions 只能指定一种。")
+        count = declared["tick.budget_instructions"]
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", count) or int(count) > 2_147_483_647:
+            raise _invalid_metadata("@tick.budget_instructions 须为无前导零的正 int32。")
+        instructions = int(count)
+    else:
+        budget = declared.get("tick.budget_ms", "100")
+        if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", budget):
+            raise _invalid_metadata("@tick.budget_ms 须为正有限十进制数。")
+        budget_ms = float(budget)
+        if not math.isfinite(budget_ms) or budget_ms <= 0:
+            raise _invalid_metadata("@tick.budget_ms 须为正有限十进制数。")
     overrun = declared.get("tick.overrun", "abort")
     abort_commit = declared.get("tick.abort_commit", "true")
     if overrun not in {"abort", "skip"}:
@@ -126,23 +139,22 @@ def parse_script_execution(source: str) -> ScriptExecution:
     gear = declared.get("tick.gear", "3")
     if gear not in _TICK_GEARS:
         raise _invalid_metadata("@tick.gear 只接受 1、2、3 或 4。")
-    return ScriptExecution(budget_ms, overrun, abort_commit == "true", _TICK_GEARS[gear])
+    return ScriptExecution(budget_ms, overrun, abort_commit == "true", _TICK_GEARS[gear], instructions)
 
 
 def override_tick_budget(source: str, budget_ms: str) -> str:
     """Apply the already validated explicit CLI budget to the leading comments."""
     parse_script_execution(source)
-    header, body = split_script_header(source)
+    end, comments = _script_header(source)
+    header, body = source[:end], source[end:]
     directive = f"-- @tick.budget_ms {budget_ms}"
-    lines = header.splitlines(keepends=True)
-    for index, line in enumerate(lines):
-        if re.match(r"^\s*--+\s*@tick\.budget_ms\b", line):
-            newline = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
-            lines[index] = directive + newline
-            break
-    else:
-        lines.append(("" if not header or header.endswith(("\n", "\r")) else "\n") + directive + "\n")
-    return "".join(lines) + body
+    for number, line in comments:
+        if re.match(r"^--+\s*@tick\.budget_(ms|instructions)\b", line):
+            lines = header.split("\n")
+            prefix, _, suffix = lines[number - 1].rpartition(line)
+            lines[number - 1] = prefix + directive + suffix
+            return "\n".join(lines) + body
+    return header + ("" if not header or header.endswith(("\n", "\r")) else "\n") + directive + "\n" + body
 
 
 def _invalid_metadata(message: str, line: int | None = None) -> ClientError:
@@ -377,6 +389,11 @@ def describe_strategy(path: Path, metadata: StrategyMetadata, package_root: Path
         "tick": {
             "gear": metadata.execution.gear,
             "budget_ms": metadata.execution.budget_ms,
+            **(
+                {"budget_instructions": metadata.execution.budget_instructions}
+                if metadata.execution.budget_instructions
+                else {}
+            ),
             "overrun": metadata.execution.overrun,
             "abort_commit": metadata.execution.abort_commit,
         },

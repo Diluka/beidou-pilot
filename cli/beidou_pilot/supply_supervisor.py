@@ -79,7 +79,10 @@ class _QuickFailure(SupplySupervisorError):
         if not stage.endswith(".start"):
             submitted = False
         flag = "unknown" if submitted is None else str(submitted).lower()
-        super().__init__(f"stage={stage} code={code} script_submitted={flag}", uncertain=submitted is None)
+        # 发布后的帧或启动回执晚到，不代表接手失败。原主控的移动结果仍由新会话写入。
+        late = submitted is True and code in _TRANSIENT_BRIDGE | {"bridge_timeout", "bot_sessions_unconfirmed"}
+        super().__init__(f"stage={stage} code={code} script_submitted={flag}",
+                         uncertain=submitted is None or (late and not_admitted is False))
         self.code = code
         self.submitted = submitted
         self.not_admitted = not_admitted
@@ -583,6 +586,8 @@ class SupplySupervisor:
                 not isinstance(actor, dict)
                 or actor.get("id") != request.character_id
                 or not travel and actor.get("job") != action["before"]
+                and not (request.sender == "advance" and stage in ("advance.recheck", "idle.recheck")
+                         and actor.get("job") == action["job"])
             )
         ):
             raise _QuickFailure(stage, "handoff_changed")
@@ -603,8 +608,9 @@ class SupplySupervisor:
     ) -> None:
         # 重采和续启都不能重新进入快捷服务；限时任务不延长。
         travel = request.sender == "agent-operation"
-        kind = cast(JsonObject, action["operation"])["kind"] if travel else "reward"
-        variable = "BEIDOU_AGENT_RESUME" if travel else "BEIDOU_REWARD_RESUME"
+        kind = cast(JsonObject, action["operation"])["kind"] if travel else request.sender
+        variable = "BEIDOU_AGENT_RESUME" if travel else f"BEIDOU_{request.sender.upper()}_RESUME"
+        reward = resume if request.sender == "reward" else None
         recheck = f"{kind}.recheck"
         deadline = action.get("deadline_ms")
         starts = 0
@@ -624,7 +630,7 @@ class SupplySupervisor:
                     raise
                 if attempt == len(delays):
                     if deadline is None:
-                        self.pending_idle = IdleRecovery(request, action, command, None if travel else resume)
+                        self.pending_idle = IdleRecovery(request, action, command, reward)
                     raise
                 continue
             try:
@@ -651,12 +657,12 @@ class SupplySupervisor:
                 started = self._data(args, 20, stage=f"{kind}.start")
             except _QuickFailure as error:
                 if error.not_admitted and deadline is None:
-                    self.pending_idle = IdleRecovery(request, action, command, None if travel else resume)
+                    self.pending_idle = IdleRecovery(request, action, command, reward)
                 if not error.retryable:
                     raise
                 if starts == 3 or attempt == len(delays):
                     if deadline is None:
-                        self.pending_idle = IdleRecovery(request, action, command, None if travel else resume)
+                        self.pending_idle = IdleRecovery(request, action, command, reward)
                     raise
                 print(f"主控续启将复核：{error} attempt={starts}", file=sys.stderr, flush=True)
                 continue
@@ -792,6 +798,11 @@ class SupplySupervisor:
             else:
                 result = self._data(["quick", "advance", "--job", str(job), "--request-id", session], timeout=100)
                 status = result.get("status")
+                if (deadline is None and result.get("request_id") == session and status == "rejected"
+                        and "character_id" not in result and result.get("reason") in _TRANSIENT_BRIDGE | {"character_unavailable"}):
+                    # 服务已消费请求号，首帧尚未绑定到角色。只交回待命，不重放转职。
+                    self.pending_idle = IdleRecovery(request, action, command)
+                    return True
                 if (
                     result.get("request_id") != session
                     or result.get("character_id") != cid
@@ -809,18 +820,7 @@ class SupplySupervisor:
                     if deadline is None and self.restart_interrupted(request, result):
                         return True
                 resume = {"session": session, "status": status, "reason": result.get("reason")}
-            args = ["script", "start"]
-            if deadline is not None:
-                remaining = deadline - self.now_ms()
-                if remaining <= 0:
-                    return True
-                args.extend(["--seconds", str(remaining / 1000)])
-            variable = f"BEIDOU_{kind.upper()}_RESUME"
-            os.environ[variable] = json.dumps(resume)
-            try:
-                self._data(args, timeout=20)
-            finally:
-                del os.environ[variable]
+                self.resume_handoff(request, action, command, resume)
         return True
 
     def _recover_idle(self, pending: IdleRecovery) -> bool:
