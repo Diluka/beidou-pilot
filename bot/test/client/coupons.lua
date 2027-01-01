@@ -24,6 +24,87 @@ assert(c:expect("party", 2).text == "证书收齐了，我继续帮忙。")
 assert(c:count("drop_item") == 2 and c:session(worker).status == "running")
 assert(c.held[1] == "left", "核实扣减后继续向中绳移动")
 
+-- 报满后宠物再捡到券，爬绳和背包忙时仍走助攻路线；失效的余量不能沿用。
+do
+    local bot = kpq.enter()
+    local id = kpq.page(bot, question)
+    local actor = bot.character
+    kpq.stock(bot, 25)
+    assert(bot:expect("party").text == "证书收齐了，我继续帮忙。")
+    actor.x, actor.y, actor.on_ground, actor.on_rope = -437, -160, false, true
+    kpq.stock(bot, 29)
+    bot:advance(600)
+    assert(bot.held[1] == "up" and bot:count("drop_item") == 0)
+    actor.x, actor.y, actor.on_ground, actor.on_rope = 545, 111, true, false
+    bot:advance(600)
+    assert(bot.held[1] == "left" and bot:count("drop_item") == 0, "交证区不退券")
+    actor.x, actor.y = -317, 102
+    kpq.stock(bot, 25)
+    bot:advance(600)
+    assert(bot.held[1] == "left" and bot:count("drop_item") == 0)
+    actor.drop_gate_open = false
+    kpq.stock(bot, 28)
+    bot:advance(600)
+    assert(bot.held[1] == "left" and bot:count("drop_item") == 0)
+    actor.drop_gate_open = true
+    kpq.stock(bot, 27, 8, "latest")
+    local drop = bot:expect("drop_item")
+    assert(drop.session_id == id and drop.ref == "latest" and drop.count == 2)
+    bot:dispatch(drop)
+    bot:advance(7200)
+    assert(bot:count("drop_item") == 1 and bot:expect("party", 2).text:find("等证书退回", 1, true))
+    kpq.stock(bot, 25, 8, "latest")
+    bot:advance(1500)
+    assert(bot.held[1] == "left" and bot:count("drop_item") == 1 and bot:count("party") == 2)
+end
+
+-- 全员报满后，即使已经在克鲁特身旁也要先让开位置，不能带余券换证。
+do
+    local bot = kpq.enter()
+    kpq.page(bot, question)
+    kpq.stock(bot, 25)
+    local ready = bot:expect("party").text
+    bot.inbox = { { channel = "party", sender = "队友", text = ready } }
+    kpq.stock(bot, 26)
+    bot:advance(600)
+    assert(bot.held[1] == "left" and bot:count("drop_item") == 0 and bot:count("npc_talk") == 1)
+    bot.character.x = 320
+    local drop = bot:expect("drop_item")
+    assert(drop.count == 1)
+    bot:dispatch(drop)
+    kpq.stock(bot, 25)
+    bot:advance(600)
+    assert(bot.held[1] == "right" and bot:count("drop_item") == 1)
+end
+
+-- 回程不等退券才下绳；到底层后，即便背包忙也不能越过余券直接换证。
+do
+    local bot = kpq.enter()
+    kpq.page(bot, question)
+    kpq.stock(bot, 25)
+    local ready = bot:expect("party").text
+    local actor = bot.character
+    actor.x, actor.y, actor.on_ground, actor.on_rope = -437, -160, false, true
+    kpq.stock(bot, 28)
+    bot:advance(400)
+    assert(bot.held[1] == "up")
+    bot.inbox = { { channel = "party", sender = "队友", text = ready } }
+    bot:expect("jump", bot:count("jump") + 1)
+    assert(bot.held[1] == "right" and bot:count("drop_item") == 0)
+    actor.x, actor.y, actor.on_ground, actor.on_rope = 320, 102, true, false
+    actor.drop_gate_open = false
+    bot:advance(1200)
+    assert(#bot.held == 0 and bot:count("drop_item") == 0 and bot:count("npc_talk") == 1)
+    actor.drop_gate_open = true
+    local drop = bot:expect("drop_item")
+    assert(drop.count == 3)
+    bot:dispatch(drop)
+    kpq.stock(bot, 25)
+    actor.x, actor.y = 545, 111
+    bot:expect("npc_talk", 2)
+    assert(bot:count("drop_item") == 1)
+end
+
 -- 挂绳时不能等待地面速度。落地后仍需等背包可操作，实际大叠优先，一次退 7。
 do
     local bot = kpq.enter()

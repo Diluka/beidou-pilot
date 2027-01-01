@@ -651,7 +651,7 @@ workbenches/workbench dev/NAME shop buy 1302007 --count 1 --expect-npc 1011000 -
 - 现场查询失败或 `status.targets` 缺失时先核对原生采样是否过期，不能用缓存判断任务是否还在运行。采样恢复后，`observing/slow_updates` 表示调度仍在处理本轮但当前动作不明；`paused/progress_stale` 表示正在等新进度，`paused/executor_recheck` 表示移动和战斗正在重新确认，`stopped/executor_missing` 表示执行确认超时、该次狩猎已结束。用 `workbenches/workbench dev/NAME bridge status` 的 [host_profile](LUA_TICK_API.md#性能观测) 对照原版步进与脚本负载。
 - `tools/hunt-stats dev/NAME` 只读显示该工作台 Hunt 的[收益、时间分布、平台驻留与移动历史](HUNT_ANALYSIS.md)。无需启动协调器或 Web；按指标单独计算有效时间，不把角色总经验归因于击杀。
 - 移动和狩猎会比较普通路线与[同图传送门](MAP_SHORTCUTS.md)，可连续上行，无须指定地图或门名。等待时 `no_monsters` 表示暂未观察到活怪，`no_reachable_field` 表示看到活怪但当前没有可达战场。
-- 用 `pilot client idle dev/NAME` 明确停止当前目标。新指令可取代狩猎，换图或死亡也会结束本轮。自动补给返图续猎或[复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后重新开始时保留原狩猎偏好，分配新请求号。按旧作业编号取消不能停止新请求；收到 `target_changed` 时先核对当前目标，不自动改用无条件停止。
+- 用 `pilot client idle dev/NAME` 明确停止当前目标。自动补给返图续猎或[复活并回到原图](BOT_EXECUTION_MODEL.md#角色状态管理)后，原狩猎作业与请求号不变，只有 `execution_id` 更新。挂起和恢复后均可按原作业定向取消。有效新指令会替换旧目标；收到 `target_changed` 时先核对当前目标，不自动改用无条件停止。
 - `pilot client idle dev/NAME` 在投递前遇到过期的原生桥快照时，最多多等半秒读取新快照。仍须核实本次运行、角色与收件身份，不使用旧值，也不重发停令。持续过期时会报错，不能据此认为狩猎已停止。
 - `pilot client idle dev/NAME` 不退出客户端，也不启动新主控。交接中可投递停止请求，等回执确认放键。若主控未运行、没有待接替的交接，并已确认当前角色待命和放键，作业成功并标记 `job.noActiveManager=true`（底层回执 `status=idle, manager_running=false`）。若没有执行会话但观察器未确认待命，客户端返回 `idle_not_confirmed`，`details.reason=no_active_session`。
 

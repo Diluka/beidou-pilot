@@ -149,7 +149,7 @@ do
     assert(c:expect("move").keys[1] == "right" and not c:read("agent-operation.request"))
 end
 
-for _, status in ipairs({ "arrived", "unexpected_destination", "portal_timeout", "portal_result_unconfirmed" }) do
+for _, status in ipairs({ "arrived", "unexpected_destination", "portal_result_unconfirmed" }) do
     local c, header = travel()
     c:write("agent-routes.result", "other\n" .. route)
     c:advance(200)
@@ -171,7 +171,64 @@ for _, status in ipairs({ "arrived", "unexpected_destination", "portal_timeout",
         c.world.map_id = 101000000
     end
     result(c, status)
-    assert(c:count("move") == 4, "一次授权只触发一次门户")
+    assert(c:count("move") == 4, "离开原图后不能再按门")
+end
+
+-- 接近途中已实际到图，无需用上键受理证明到达。
+do
+    local c, header = travel()
+    c:allow("move")
+    c:write("agent-routes.result", header .. route)
+    assert(c:expect("move").keys[1] == "right")
+    c:enter(101000000, 10, 100)
+    result(c, "arrived")
+    assert(c:count("move") == 2 and #c.calls.move[2].keys == 0)
+end
+
+for _, outcome in ipairs({ "retry", "stop", "overlap", "late", "missing" }) do
+    local c, header = travel(function(_, portals, client)
+        client.character.physics.update_id = 100
+        if outcome == "missing" then client.character.physics.update_id = nil end
+        if outcome == "overlap" then portals[2] = { name = "other", x = 85, y = 100, type = 2 } end
+    end)
+    c:allow("move")
+    c:write("agent-routes.result", header .. route)
+    assert(c:expect("move").keys[1] == "up")
+    assert(#c:expect("move", 2).keys == 0)
+    c:advance(3200)
+    assert(c:count("move") == 2, "旧物理帧不能补按")
+    c.character.physics.update_id = 200
+    if outcome == "missing" then
+        c:advance(1200)
+        assert(c:count("move") == 2, "缺读恢复首帧不能补按")
+        c.character.physics.update_id = 201
+        assert(c:expect("move", 3).keys[1] == "up")
+        c:enter(101000000, 10, 100)
+        result(c, "arrived")
+    elseif outcome == "retry" then
+        c.character.x = 10
+        assert(c:expect("move", 3).keys[1] == "right")
+        c.character.x = 60
+        assert(#c:expect("move", 4).keys == 0)
+        assert(c:expect("move", 5).keys[1] == "up")
+        c:enter(101000000, 10, 100)
+        result(c, "arrived")
+    elseif outcome == "stop" then
+        c:command("stop")
+        c:advance(3000)
+        assert(c:count("move") == 2 and #c.held == 0)
+    elseif outcome == "overlap" then
+        c.character.x = 61
+        result(c, "portal_activation_ambiguous")
+        assert(c:count("move") == 2)
+    else
+        c.world.ready = false
+        c:advance(3300)
+        c.world.ready = true
+        c:enter(101000000, 10, 100)
+        result(c, "arrived")
+        assert(c:count("move") == 2)
+    end
 end
 
 for _, case in ipairs({

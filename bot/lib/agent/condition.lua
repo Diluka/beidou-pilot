@@ -4,6 +4,7 @@ local skills = require("lib.agent.condition_skills")
 local items = require("lib.agent.condition_items")
 local receiver = require("lib.agent.receiver")
 local arbitration = require("lib.agent.arbitration")
+local pool = require("lib.agent.goal_pool")
 local hunt_order = require("lib.agent.hunt_order")
 local supply_catalog = require("lib.agent.supply_catalog")
 local supply = require("lib.supply.plan")
@@ -20,6 +21,7 @@ function M.new(ctx, worker, character_id)
     local report = { status = "watching" }
     ctx.state.condition_report = report
     local self = { actor = character_id, report = report, cooldown = {}, unknown = {}, next_scan = 0 }
+    self.item_pool = pool.new()
     self.catalog, report.catalog_error = catalog.read(ctx.condition_catalog)
     if worker then
         self.items = worker.catalog and worker.catalog.by_id
@@ -287,11 +289,12 @@ end
 
 local function observe_buffs(actor)
     if not actor or actor.buffs_status ~= "ok" or not actor.buffs then return end
-    local active = {}
+    local active, disease = {}, false
     for _, entry in ipairs(actor.buffs) do
         if entry.disease or not active[entry.stat] then active[entry.stat] = entry end
+        if entry.disease and items.curable[entry.stat] then disease = true end
     end
-    return active
+    return active, disease
 end
 
 local function cleared(active, action)
@@ -300,6 +303,29 @@ local function cleared(active, action)
         if active[stat] and active[stat].disease then return false end
     end
     return true
+end
+
+-- 用药后先保留核销窗口。即便数值已经恢复，也要等消耗量和实际效果都确认。
+local function offer(queue, id, needed, priority, blocked, running)
+    local goal = pool.update(queue, id, needed or running == id, priority, blocked)
+    if goal then goal.running = running == id end
+end
+
+-- 只排恢复需求。轮到时再按当拍缺口选药，缺药或冷却中的目标让位，不占用物品槽。
+local function recovery(self, actor, active, stock)
+    local queue = self.item_pool
+    local goal = pool.first(queue)
+    while goal do
+        local action
+        if goal.id == "cleanse" then
+            action = items.cleanse(stock, active)
+        else
+            action = potion(self, actor, stock, goal.id, goal.id == "hp" and 1 or 2)
+        end
+        if action then return action, goal end
+        goal.blocked = "no_usable_item"
+        goal = pool.first(queue)
+    end
 end
 
 local function confirm(self, ctx, actor, pending, active, stock, urgent)
@@ -377,6 +403,7 @@ function M.step(self, ctx, state, world)
     local potions = config.enabled(ctx.state.bot_root, "potions")
     local buffs = config.enabled(ctx.state.bot_root, "buffs")
     local buff_items = config.enabled(ctx.state.bot_root, "buff_items")
+    if not potions and not self.pending and #self.item_pool.goal_order > 0 then self.item_pool = pool.new() end
     receiver.check(self, ctx, state, world)
     if not potions and not buffs and not buff_items and not self.pending then
         release(self, ctx)
@@ -392,7 +419,7 @@ function M.step(self, ctx, state, world)
     if not self.pending and not self.exclusive and not hp_low and not mp_low and now < self.next_scan then
         return false
     end
-    local active = observe_buffs(game.character)
+    local active, disease = observe_buffs(game.character)
     local stock = counts(game.inventory)
     local cure = self.unknown[2050004]
     if cure and stock and (stock[cure.id] or 0) == cure.quantity - 1 and cleared(active, cure) then
@@ -401,7 +428,8 @@ function M.step(self, ctx, state, world)
     end
     local worker = state.maintenance
     local pending = self.pending
-    local urgent = (pending or worker and worker.feeding)
+    local feeding = worker and worker.feeding
+    local urgent = (pending or feeding)
         and potions
         and hp_low
         and stock
@@ -409,37 +437,48 @@ function M.step(self, ctx, state, world)
         and not self.unknown.hp
         and (not pending or pending.resource ~= "hp")
         and potion(self, c, stock, "hp", 1)
-    if worker and worker.feeding then
+    -- 已提交的操作先核销；急救打断可能新增未确认药品，分配物品槽时必须重选。
+    local waiting = not feeding and pending and confirm(self, ctx, c, pending, active, stock, urgent)
+    local settling = pending and not hp_low
+    local window = (game.dialog and game.dialog.dialog_open) or (game.shop and game.shop.open)
+    local interval = now < (self.next_item or 0)
+    local blocked = feeding and "feeding"
+        or waiting and "awaiting_effect"
+        or settling and "settling"
+        or window and "window_open"
+        or not stock and "inventory_unavailable"
+        or interval and "item_interval"
+        or worker and worker.scroll and "scroll_in_use"
+    if (potions or buff_items) and not blocked then
+        local slot = game.player.status().slots.item
+        if slot.input_action or slot.protected or slot.protection_releasing then blocked = "item_busy" end
+    end
+    if potions or pending then
+        local queue = self.item_pool
+        local running = self.pending and (self.pending.resource or self.pending.cleanses and "cleanse")
+        local unavailable = blocked or not self.items and "catalog_unavailable"
+        offer(queue, "hp", potions and hp_low, pool.URGENT, unavailable or self.unknown.hp and "unconfirmed", running)
+        offer(queue, "cleanse", potions and disease, 20, blocked or self.unknown[2050004] and "unconfirmed"
+            or now < (self.cooldown[cooldown_key("item", 2050004)] or 0) and "cooldown", running)
+        offer(queue, "mp", potions and mp_low, pool.NORMAL, unavailable or self.unknown.mp and "unconfirmed", running)
+    end
+    if feeding then
         if not urgent then return false end
         -- 先撤下食品；可能已经派发时沿用宠物模块的未确认保护与原生物品间隔。
         maintenance.cancel_feed(worker, ctx)
         self.next_item = now + 0.1
         return true
     end
-    if pending then
-        if confirm(self, ctx, c, pending, active, stock, urgent) then return true end
-        if not hp_low then return false end
-    end
-    if (game.dialog and game.dialog.dialog_open) or (game.shop and game.shop.open) then
+    if waiting then return true end
+    if settling then return false end
+    if window then
         release(self, ctx)
         return false
     end
-    local action
-    if potions and hp_low and stock and self.items and now < (self.next_item or 0) then return true end
-    local usable = (potions or buff_items) and stock and now >= (self.next_item or 0) and not (worker and worker.scroll)
-    if usable then
-        local slot = game.player.status().slots.item
-        usable = not slot.input_action and not slot.protected and not slot.protection_releasing
-    end
-    if usable and potions then
-        if self.items and hp_low and not self.unknown.hp then action = potion(self, c, stock, "hp", 1) end
-        if not action and not self.unknown[2050004] and now >= (self.cooldown[cooldown_key("item", 2050004)] or 0) then
-            action = items.cleanse(stock, active)
-        end
-        if not action and self.items and mp_low and not self.unknown.mp then
-            action = potion(self, c, stock, "mp", 2)
-        end
-    end
+    if potions and hp_low and stock and self.items and interval then return true end
+    local action, item_goal
+    local usable = not blocked
+    if usable and potions then action, item_goal = recovery(self, c, active, stock) end
     -- 机关等待时要持续看队长检查结果；窗口与交证也不能被非必要的施法打断。
     local pq = state.kpq and ctx.state.kpq
     local fighting = state.lpq and ctx.state.lpq and ctx.state.lpq.fighting or not state.lpq
@@ -454,7 +493,7 @@ function M.step(self, ctx, state, world)
             and not state.profession.refuge
             and not state.profession.allocating
             and not (worker and worker.job)
-            and not state.return_hunt
+            and not state.suspended
             and c.action_idle
         then
             local continuing, order, target = hunt_order.continuation(ctx, state, world)
@@ -541,11 +580,13 @@ function M.step(self, ctx, state, world)
     end
     if not ok then
         release(self, ctx)
+        if item_goal then item_goal.blocked = "rejected" end
         self.cooldown[cooldown_key(action.kind, action.id)] = now + 3
         record(self, ctx, action, "rejected", reason)
         return false
     end
     action.sent, action.held, self.pending = now, true, action
+    if item_goal then item_goal.running = true end
     if action.receivers then receiver.sent(self, ctx, action) end
     record(self, ctx, action, "submitted", action.resource)
     return true

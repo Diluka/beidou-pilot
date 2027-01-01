@@ -2,7 +2,7 @@ schemaVersion: 1
 map:
   id: companion-bot
   title: 伴游机器人应用策略
-  summary: 主控管理长期目标，调度器协调移动和战斗；待命时按当前场景寻找避险位置。
+  summary: 主控保留最新有效外令，内部需求按依赖和优先级排队，调度器协调移动和战斗。
 nodes:
   - id: companion-bot
     kind: domain
@@ -14,6 +14,8 @@ nodes:
       - {kind: file, value: bot/agent_main.lua, description: 唯一公共主控入口。}
       - {kind: symbol, file: cli/beidou_pilot/bot_start.py, value: start_manager, description: 操作者通过统一服务手动启动或复用主控，不能取代已有交接。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 管理当前目标、子会话和维护交接。}
+      - {kind: file, value: bot/lib/agent/goal_pool.lua, description: 同域需求去重排队，前置完成后按优先级选择就绪项。}
+      - {kind: file, value: bot/lib/agent/scheduler.lua, description: 整组核对动作槽，挂起可抢占的执行段，恢复时重拆任务。}
       - {kind: file, value: cli/beidou_pilot/quick_move.py, description: 核对活动主控，失败后只凭可验证的放键与待命事实报告状态。}
       - kind: document
         value: docs/COMPANION_BOT.md
@@ -295,7 +297,7 @@ flows:
     summary: 不重做原业务，也不接管仍在使用的窗口。停止与目标替换在等待期间仍生效。
     startsAt: [owner]
     steps:
-      - {id: owner, kind: decision, name: 主控可以接管对话吗？, summary: 没有托管授权时不主动关窗。原业务仍在使用时不接管。, notes: 当前会话的换装、交易或丢物先结算放键。旧换装记录只供核对，不阻挡恢复。副本执行者明确让出的外来窗口也由主控结束，不碰答题或未决退券。撤权后只核对已提交的关窗结果。}
+      - {id: owner, kind: decision, name: 主控可以接管对话吗？, summary: 没有托管授权时不主动关窗。原业务仍在使用时不接管。, notes: 先收件，已核实的传送菜单优先交给本次移动。当前会话的换装、交易或丢物先结算放键。旧换装记录只供核对，不阻挡恢复。副本执行者明确让出的外来窗口也由主控结束，不碰答题或未决退券。撤权后只核对已提交的关窗结果。}
       - {id: leave, kind: outcome, name: 交给原业务继续处理, summary: 不抢关正在使用的窗口。}
       - {id: check, kind: decision, name: 当前对话有可用的结束按钮吗？, summary: 只结束聚焦对话，不受远控输入、文案或历史采样标记限制。, notes: 只用结束控件，不点确认、下一步或菜单项。叠窗时每次只处理当前层。}
       - {id: wait, kind: decision, name: 还能继续尝试关窗吗？, summary: 记录阻塞，继续收件。换窗后重新判断。, notes: 先结算已有事务，取消过期查询和待发用卷。受阻指令不替换同拍的停止，换图不恢复旧点位。明确未派发不占关窗额度。三次仍未关，或累计观察阻塞十秒后仍无法定位或输入被拒时请求重启。未就绪不计时，相邻样本最多计半秒。}
@@ -388,7 +390,7 @@ flows:
       - {id: choose, kind: decision, name: 最新有效指令能执行吗？, summary: 游戏指令、Web 和 CLI 同权。执行前复核权限、角色、现场和放键。, notes: 按接收时间只留最新有效目标。无效或未授权的请求不覆盖它。停止撤销旧目标，指定任务的取消只撤销匹配任务。复活单独核实。}
       - {id: pending, kind: action, name: 暂缓执行，继续接令, summary: 先核对已发交易，不重放。窗口解除后只复核最新目标。}
       - {id: follow, kind: action, name: 跟随发令者或指定角色, summary: 回复发令者，持续追踪选定的角色。, concept: companion-bot.follow}
-      - {id: accepted, kind: action, name: 由主控推进动作, summary: 区分受理和完成，复活等待实际结果，补给由服务回传结果。}
+      - {id: accepted, kind: action, name: 由主控推进动作, summary: 受理只证明已收件，按现场判断是否完成。, notes: 狩猎等持续指令保留原编号。自动维护先等未决核销，再按实际库存与位置解除补给、返程依赖。查路失败可重评，停止或换目标不能恢复旧请求。}
       - {id: rejected, kind: action, name: 说明未执行的原因, summary: 被替换或条件不符不报成功。}
       - {id: reply, kind: outcome, name: 私聊答复发件人, summary: 队聊指令也只私聊回复。指令留在队聊，回执只进对应的私聊历史。}
     transitions:

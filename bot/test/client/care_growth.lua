@@ -104,6 +104,53 @@ for _, action in ipairs({ "skill_up", "auto_ap" }) do
     end
 end
 
+-- 同拍有两类加点和福利时只提交 AP。未决期间不交接；超时只挡住成长，不饿死签到。
+do
+    local c = Client.new()
+    local actor = c.character
+    actor.job, actor.level, actor.str, actor.dex, actor.int, actor.luk = 400, 20, 10, 4, 4, 4
+    c:write("management.state", "target_job=422\nmanage_ap=1\nmanage_sp=1\nmanage_rewards=1\n")
+    c:start()
+    c:advance(300)
+    c:allow("auto_ap")
+    actor.ap, actor.sp = 5, 1
+    c:tick(3000)
+    c:dispatch(c:expect("auto_ap"))
+    c:advance(1200)
+    assert(not c:read("reward.request") and c:session("lib.agent.scheduler"))
+    assert(c:read("state.json"):find('"reward":"daily"', 1, true))
+    c:wait(function() return c:read("reward.request") == c.id .. "\n" end)
+    assert(c:count("auto_ap") == 1 and c:read("growth-ap.receipt.lua") and not c:read("growth-sp.receipt.lua"))
+end
+
+-- 野图转职获选后才借用调度器避险。到期的福利不得在移动和复核落点期间交接。
+do
+    local c = Client.new()
+    local nav = c.terrain.navigation
+    nav.platforms = {
+        { index = 1, left = 0, right = 300, segments = { 0, 300, 100, 100 }, open_left = true, open_right = true },
+        { index = 2, left = 100, right = 200, segments = { 100, 200, 40, 40 }, open_left = true, open_right = true },
+    }
+    nav.ropes, nav.walls = {}, {}
+    nav.candidates = { walk = {}, step = {}, drop = {}, jumpup = { 1, 2, 150, 150, 60 }, rope = {} }
+    c.terrain.monster_spawns = { { x = 20, y = 100 } }
+    c:write("management.state", "target_job=112\nmanage_advance=1\nmanage_refuge=1\nmanage_rewards=1\n")
+    c:start()
+    c:advance(300)
+    c.character.level = 30
+    c:allow("move", "jump")
+    c:tick(3000)
+    assert(c:expect("move").keys[1] == "right")
+    c.character.x = 150
+    c:dispatch(c:expect("jump"))
+    c.character.on_ground, c.character.y = false, 60
+    c:advance(120)
+    assert(not c:read("advance.request") and not c:read("reward.request"))
+    c.character.on_ground, c.character.y = true, 40
+    c:wait(function() return c:read("advance.request") == c.id .. "\n" end)
+    assert(not c:read("reward.request") and #c.held == 0)
+end
+
 local c = Client.new()
 local ap, sp = "growth-ap.receipt.lua", "growth-sp.receipt.lua"
 local function advance_request()

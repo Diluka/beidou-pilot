@@ -93,6 +93,70 @@ for _, full in ipairs({ 400, 900 }) do
     assert(c:count("use_item") == 2 and c:read("events.jsonl"):find(reason))
 end
 
+-- 三种需求同拍排队。补血已回升仍等扣药；轮到补蓝时只认换过的库存。
+do
+    local c = Client.new()
+    c:manage("potions")
+    supply(c)
+    stock(c, 2000002, 2050004, 2000006)
+    local actor = c.character
+    actor.hp, actor.mp, actor.max_hp, actor.max_mp = 10, 10, 300, 300
+    actor.buffs_status, actor.buffs = "ok", { { stat = "SEAL", disease = true } }
+    c.inventory.checksums_valid = false
+    c:start()
+    c:advance(1100)
+    local goals = assert(c:read("state.json"):match('"item_goals":(%b[])'))
+    assert(goals:match('"id":"hp".-"id":"cleanse".-"id":"mp"') and goals:find("inventory_unavailable"))
+    c.inventory.checksums_valid = true
+    c:allow("use_item")
+    local red = c:expect("use_item")
+    assert(red.item_id == 2000002)
+    c:dispatch(red)
+    actor.hp = 300
+    c:advance(1100)
+    goals = assert(c:read("state.json"):match('"item_goals":(%b[])'))
+    assert(c:count("use_item") == 1 and goals:find('"state":"running"') and goals:find("awaiting_effect"))
+    c.inventory.items[1].quantity = 2
+    local cure = c:expect("use_item", 2)
+    assert(cure.item_id == 2050004)
+    c:dispatch(cure)
+    c.inventory.items[2].quantity, actor.buffs = 2, {}
+    c.inventory.items[3].item_id = 2000018
+    local blue = c:expect("use_item", 3)
+    assert(blue.item_id == 2000018)
+    c:dispatch(blue)
+    c.inventory.items[3].quantity, actor.mp = 2, 300
+    c:advance(1100)
+    assert(c:count("use_item") == 3 and c:read("state.json"):find('"item_goals":%[%]'))
+end
+
+-- 红药、万能药都缺时允许补蓝；补齐库存时已自行解除的疾病不能触发旧目标。
+do
+    local c = Client.new()
+    c:manage("potions")
+    supply(c)
+    stock(c, 2000006)
+    local actor = c.character
+    actor.hp, actor.mp, actor.max_hp, actor.max_mp = 10, 10, 300, 300
+    actor.buffs_status, actor.buffs = "ok", { { stat = "POISON", disease = true } }
+    c:allow("use_item")
+    c:start()
+    local blue = c:expect("use_item")
+    assert(blue.item_id == 2000006)
+    c:dispatch(blue)
+    actor.mp, c.inventory.items[1].quantity = 300, 2
+    c:advance(1100)
+    assert(c:read("state.json"):find("no_usable_item"))
+    actor.buffs = {}
+    stock(c, 2050004, 2000002)
+    local red = c:expect("use_item", 2)
+    assert(red.item_id == 2000002)
+    c:dispatch(red)
+    actor.hp, c.inventory.items[2].quantity = 300, 2
+    c:advance(1100)
+    assert(c:count("use_item") == 2)
+end
+
 -- 万能药需要实际可治疾病；全部解除且用量落实才确认。增益药不降级覆盖未决的强药。
 do
     local c = Client.new()

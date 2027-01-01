@@ -2,7 +2,7 @@ schemaVersion: 1
 map:
   id: cooperation
   title: 队伍协作
-  summary: 同队成员可以分图取证；重新集合后按本次尝试检查证据和站位。
+  summary: 组队副本按分工选择现场目标；分图取证演练另行检查集合条件。
 nodes:
   - id: cooperation
     kind: domain
@@ -20,9 +20,40 @@ nodes:
       - {kind: file, value: web/lib/coop/mission/model.ts, description: 参与者、场景证据和操作身份。}
       - {kind: file, value: web/lib/coop/mission/checkpoint.ts, description: 保存关键变更和待复核的结果。}
       - {kind: file, value: web/lib/coop/mission/index.ts, description: 改组、就绪与唯一提交许可。}
+  - id: cooperation.party-goals
+    kind: scenario
+    name: 按本关分工选择下一项目标
+    summary: 废都和时空裂缝各自在本关内比较可并存的需求，不改变队员分工。
+    aliases: [组队候选, 退券, 收票, 缺报]
+    anchors:
+      - {kind: file, value: bot/lib/kpq/first.lua, description: 按是否报满和所在位置安排退券。}
+      - {kind: file, value: bot/lib/kpq/final.lua, description: 比较收证与清怪。}
+      - {kind: file, value: bot/lib/lpq/early.lua, description: 看守挡路时先清场。}
+      - {kind: file, value: bot/lib/lpq/boss.lua, description: 按角色选择打鼠、拾取或战斗。}
+      - {kind: file, value: bot/lib/lpq/prize.lua, description: 比较拾物与打箱。}
+      - {kind: file, value: bot/lib/lpq/tickets.lua, description: 依次考虑回复、催报和主动报告。}
 relations:
+  - {from: cooperation.party-goals, type: part_of, to: cooperation, summary: 队员在本关分工内自行选择就绪目标。}
   - {from: cooperation.reunion, type: part_of, to: cooperation, summary: 组别和场景可变，只有当前任务与尝试的证据可以放行。}
 flows:
+  - id: cooperation.party-goals.flow
+    scenario: cooperation.party-goals
+    name: 组队副本｜收集、清场和报数怎样取舍
+    summary: 各关按本人现场更新候选。只排需求，不预存地上的物品、背包槽位或按键。
+    startsAt: observe
+    steps:
+      - {id: observe, kind: action, name: 核对本关分工和现场, summary: 按本人的职责、所在位置和可见对象更新需求。}
+      - {id: choose, kind: decision, name: 本项有就绪目标吗？, summary: 现场行动和队讯各自按优先级择一，暂不可做的候选让行。}
+      - {id: kerning, kind: outcome, name: 废都按位置退券或收证, summary: 首关首次超量先分券，终关近证先拾、远证让位清怪。, notes: 报满后顺路退多余券，回到底层须先退完才能换证。}
+      - {id: tower, kind: outcome, name: 时空裂缝按分工推进本关, summary: 早期优先收票，远票有怪看守时先清路。, notes: 首领关指定远程优先打鼠，再考虑拾取和战斗，支援角色不抢战斗。奖励关掉落观察完整且有目标时先拾取，否则考虑打箱。}
+      - {id: report, kind: outcome, name: 按当前票数发出一条队讯, summary: 优先回复，再催缺报，最后主动报变化；催报和主动报告各看冷却。}
+      - {id: wait, kind: outcome, name: 等下一拍重查, summary: 不按旧位置、旧数量或旧队讯行动。}
+    transitions:
+      - {from: observe, to: choose}
+      - {from: choose, when: 废都首关或终关有可做事项, to: kerning}
+      - {from: choose, when: 时空裂缝现场行动可执行, to: tower}
+      - {from: choose, when: 时空裂缝队讯可发送, to: report}
+      - {from: choose, when: 本项暂无候选就绪, to: wait}
   - id: cooperation.reunion.flow
     scenario: cooperation.reunion
     name: 分图取证｜集合后怎样确认可以提交

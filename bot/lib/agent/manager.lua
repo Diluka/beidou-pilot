@@ -8,6 +8,7 @@
 --
 -- 只做接线和协议翻译，不自己写游戏输入。
 local protocol = require("lib.agent.protocol")
+local pool = require("lib.agent.goal_pool")
 local config = require("lib.config")
 local defaults = require("defaults")
 local io_module = require("lib.io")
@@ -229,7 +230,8 @@ end
 -- 一次受理只开启狩猎；页面进度必须来自当前请求正在执行的版本。
 local function hunt_progress(context, state)
     local hunt = state.hunt
-    if not hunt or hunt.phase == "stopped" then return hunt end
+    if not hunt or hunt.phase == "stopped" or state.suspended then return hunt end
+    local execution = hunt.execution_id or hunt.request_id
     if state.rewards.window_blocked or state.recovery then
         hunt.phase, hunt.reason, hunt.target_id, hunt.tactic = "paused", "window_blocked", 0, nil
         return hunt
@@ -238,12 +240,12 @@ local function hunt_progress(context, state)
     local fact = context.shared.read(hunt_order.TOPIC)
     local order = fact and fact.value
     local scheduler = state.sessions["agent:scheduler"]
-    if not order or order.request_id ~= hunt.request_id
+    if not order or order.request_id ~= execution
         or fact.session_id and (not scheduler or fact.session_id ~= scheduler.session_id) then
         local current = scheduler and scheduler.session_id and context.tick.session_status(scheduler.session_id)
         local report = current and current.status == "running" and current.accepted_return_reason
         local age = type(report) == "table" and report.reported_at and now_of(context) - report.reported_at
-        if age and age >= 0 and age < REQUEST_TTL_MS / 1000 and report.request_id == hunt.request_id
+        if age and age >= 0 and age < REQUEST_TTL_MS / 1000 and report.request_id == execution
             and report.state == "active" and report.hunt_version then
             hunt.phase, hunt.reason, hunt.version = "observing", "slow_updates", report.hunt_version
         elseif hunt.phase ~= "starting" or (hunt.version or 0) > 0 then
@@ -257,7 +259,7 @@ local function hunt_progress(context, state)
     hunt.count, hunt.target_id = order.count or 0, 0
     local feedback = context.shared.read(protocol.state_topic("combat"))
     local combat = feedback and feedback.value
-    if combat and combat.request_id == hunt.request_id and combat.hunt_version == order.version
+    if combat and combat.request_id == execution and combat.hunt_version == order.version
         and combat.task_id == order.combat_id then
         hunt.attacks, hunt.hits = combat.attacks, combat.hits
         hunt.skill_id, hunt.target_id = combat.skill_id, combat.target_id
@@ -492,8 +494,8 @@ local function write_targets(context, state, world, graph)
         local hunt = hunt_progress(context, state)
         local fact = state.sampling and context.shared.read("agent.hunt.combat")
         local recent = fact and fact.session_id == context.tick.script_id and fact.value
-        if hunt.phase ~= "stopped" and recent and recent.run_id == state.sampling.id
-            and recent.request_id == hunt.request_id then
+        if hunt.phase ~= "stopped" and not state.suspended and recent and recent.run_id == state.sampling.id
+            and recent.request_id == (hunt.execution_id or hunt.request_id) then
             hunt.recent_combat = recent
         end
         file:write(',"hunt":', io_module.encode(hunt))
@@ -643,6 +645,7 @@ local function combat_request(command, now, world)
     local request = {
         request_id = request_id,
         kind = "combat",
+        character_id = world.character.id,
         mode = mode,
         mob_ids = command.mob_ids,
         selection_epoch = epoch,
@@ -679,7 +682,51 @@ local function finish_hunt(state, reason)
     state.hunt.phase, state.hunt.reason = "stopped", reason
     state.hunt.target_id, state.hunt.tactic = 0, nil
     state.targets_at = nil
-    state.active_request = nil
+    if state.active_request and state.active_request.kind == "hunt" then state.active_request = nil end
+end
+
+-- 目标由主控持有。暂停只交还执行权，不把当时的路径、目标怪或动作留给下一段。
+local function ongoing(request)
+    return request and (request.kind == "hunt" or request.kind == "follow" or request.mode == "area_continuous")
+end
+
+local function suspend(state, request, reason)
+    local wait = pool.offer(state.pool, "primary", pool.NORMAL, reason)
+    wait.owner, wait.running = "continuation", false
+    wait.request = request
+    wait.supply = wait.supply or reason == "supply" or reason == "hunt_return"
+    wait.revive = reason == "character_dead"
+    state.suspended, state.active_request, state.targets_at = wait, nil, nil
+    if request.kind == "follow" then
+        if state.follow then follow.withdraw(state.follow) end
+        state.follow = nil
+        state.follow_report = {request_id = request.request_id, target = request.target, target_id = request.target_id,
+            phase = "paused", reason = reason}
+        return
+    end
+    if request.kind == "combat" then
+        state.pending_moves[request.request_id] = nil
+        return
+    end
+    state.hunt = {request_id = request.intent_id or request.request_id, execution_id = request.request_id,
+        phase = "paused", reason = reason, map_id = request.map_id, target_id = 0, count = 0,
+        attacks = 0, hits = 0, skill_id = request.skill_id or request.area_skill_id or 0,
+        avoid_damage = request.avoid_damage, mob_ids = request.mob_ids}
+end
+
+local function withdraw(context, state, reason)
+    local wait = state.suspended
+    if not wait then return end
+    pool.remove(state.pool, wait.id)
+    pool.remove(state.pool, "upkeep")
+    pool.remove(state.pool, "settlement")
+    pool.remove(state.pool, "return_trip")
+    state.suspended = nil
+    local request = wait.request
+    if not reason then return request end
+    if request.kind == "hunt" then finish_hunt(state, reason)
+    elseif request.kind == "follow" then follow.stop(context, state, reason, request)
+    else state.pending_moves[request.request_id] = {command_id = request.command_id, result_reason = reason} end
 end
 
 local function cancel_goal(context, state, request)
@@ -700,10 +747,10 @@ local function discard_previous(state, job, reason)
     job.previous = nil
 end
 
-local function cancel_active(context, state, reason)
+local function cancel_active(context, state, reason, preserve_hunt)
     if state.lpq then lpq.stop(context, state, reason) end
     if state.kpq or state.kpq_candidate and reason ~= "kpq_entered" then kpq.stop(context, state, reason) end
-    state.return_hunt = nil
+    if not preserve_hunt then withdraw(context, state, reason or "cancelled") end
     if state.maintenance and state.maintenance.pet.reason == "deferred" and reason ~= "restock" and reason ~= "pet_care" then
         state.maintenance.pet.reason, state.maintenance.report.pet = "cancelled", "cancelled"
     end
@@ -735,8 +782,15 @@ local function cancel_active(context, state, reason)
     state.active_request = nil
 end
 
-local function publish_hunt(context, state, request)
-    state.hunt = {request_id = request.request_id, phase = "starting", version = 0, count = 0, attacks = 0,
+local function publish_hunt(context, state, request, resume)
+    request.intent_id = request.intent_id or request.request_id
+    if resume then
+        state.leg = (state.leg or 0) + 1
+        request.request_id = context.tick.script_id .. "-hunt-" .. state.leg
+        request.scene_generation, request.published_at = context.game.world.scene_generation, nil
+    end
+    state.hunt = {request_id = request.intent_id, execution_id = request.request_id, map_id = request.map_id,
+        phase = "starting", version = 0, count = 0, attacks = 0,
         hits = 0, skill_id = request.skill_id or request.area_skill_id or 0, target_id = 0,
         avoid_damage = request.avoid_damage, mob_ids = request.mob_ids}
     state.targets_at = nil
@@ -774,7 +828,11 @@ local function matches_stop(state, command, status, latest)
         return waiting.id == command.if_request_id and (waiting.kind == "hunt" or waiting.kind == "move"
             or waiting.kind == "combat")
     end
-    if state.profession.refuge or state.kpq or state.lpq then return false end
+    if state.kpq or state.lpq then return false end
+    local intent = state.suspended and state.suspended.request or state.active_request
+    if intent and intent.kind == "hunt" then return state.hunt.request_id == command.if_request_id end
+    if state.suspended then return intent.command_id == command.if_request_id end
+    if state.profession.refuge then return false end
     local worker, request = state.maintenance, state.active_request
     if worker and worker.handoff then return false end
     if worker and worker.job then
@@ -784,8 +842,7 @@ local function matches_stop(state, command, status, latest)
             and (not request or request.maintenance and request.command_id == job.id)
     end
     if not request or request.maintenance then return false end
-    -- 狩猎重建后属于新一轮。移动和战斗在补给后换调度号，但操作服务仍在等待原命令的回执。
-    if request.kind == "hunt" then return request.request_id == command.if_request_id end
+    -- 移动和战斗在补给后换调度号，但操作服务仍在等待原命令的回执。
     if request.command_id ~= command.if_request_id then return false end
     local pending = state.pending_moves[request.request_id]
     return (request.kind == "navigate" or request.kind == "combat") and pending and pending.result_reason == nil
@@ -804,6 +861,8 @@ local function handle_cancel(context, state, command, withdrawn)
         reject_command(context, withdrawn, "cancelled")
     elseif target and state.pending_command then
         reject_command(context, state.pending_command, "cancelled")
+    elseif target and state.suspended then
+        cancel_active(context, state, "cancelled")
     elseif target then
         -- 定向停止只收尾匹配的请求，不撤销并行喂食，也不改写其他尚未落盘的终态。
         local request = state.active_request
@@ -904,6 +963,8 @@ local function handle_command(context, state, command, now, request)
         local job = worker and worker.job
         if job and job.kind == "pet" and job.login_pet then
             -- 召唤先完成，只替换之后要跟随的对象，不撤掉原宠避险或未结算的回执。
+            withdraw(context, state, "superseded")
+            suspend(state, request, "pet")
             job.previous = request
         else
             local previous = job and job.previous or state.active_request
@@ -935,6 +996,7 @@ local function handle_command(context, state, command, now, request)
                     io_module.event(context, "agent/supply", {status = "superseded", request_id = job.id})
                 end
                 discard_previous(state, job, "superseded")
+                withdraw(context, state, "superseded")
                 job.origin, job.return_fare, job.quoted_here, job.direct_town = nil, nil, nil, nil
                 job.id, job.manual_only, job.auto = command.id, nil, false
                 return accept_command(context, command)
@@ -1007,7 +1069,7 @@ local function prepare_command(context, state, command, now, world, ready)
     end
 end
 
-local function poll_commands(context, state, now, status, world)
+local function poll_commands(context, state, now, status, world, menu)
     local commands, resumed = io_module.poll(context, now, state.resume_id)
     state.resume_id = nil
     if resumed then state.pending_command, context.state.pending_command_id = resumed, resumed.id end
@@ -1024,7 +1086,9 @@ local function poll_commands(context, state, now, status, world)
     for _, command in ipairs(commands) do
         local candidate, invalid
         -- 报名只对当前大厅的原队生效。不能等窗口或交易解除后替另一支队伍重新报名。
-        if command._ok and command.kind == "lpq" and (blocked or shopping or job and job.interrupt) then
+        if command._ok and command.kind == "gacha" and menu then
+            invalid = "window_blocked"
+        elseif command._ok and command.kind == "lpq" and (menu or blocked or shopping or job and job.interrupt) then
             invalid = "busy"
         elseif command._ok then
             candidate, invalid = prepare_command(context, state, command, now, world, ready)
@@ -1040,7 +1104,7 @@ local function poll_commands(context, state, now, status, world)
         elseif command.created_ms and state.last_command_ms and command.created_ms < state.last_command_ms then
             reject_command(context, command, "superseded")
         elseif command.unverified and (pending and not pending.unverified or latest and not latest.unverified
-            or state.active_request or job) then
+            or state.active_request or state.suspended or job) then
             reject_command(context, command, command.unverified)
         elseif latest and latest.unverified and not command.unverified then
             reject_command(context, latest, latest.unverified)
@@ -1089,7 +1153,7 @@ local function poll_commands(context, state, now, status, world)
     if withdrawn then state.last_command_ms = withdrawn.created_ms
     elseif not cancel then state.last_command_ms = latest.created_ms end
     -- 停止作业按 done 确认放键。先停掉后续动作，原生交易核单撤槽后才能确认待命。
-    local wait_trade = stop and not cancel and not latest.sender and worker and maintenance.trading(worker)
+    local wait_trade = stop and not latest.sender and worker and maintenance.trading(worker)
     if wait_trade or not stop and (blocked and not paused_goal or job and job.interrupt) then
         cancel_active(context, state, stop and "cancelled" or "superseded")
         state.profession.refuge, state.profession.landing = nil, nil
@@ -1152,12 +1216,21 @@ local function publish_active_request(context, state)
     -- 显式待命覆盖旧请求；不能把主控掉线、事实过期或单独运行的调度器当作待命。
     -- 等待路线、用卷和商店交接期间不是待机，不能再启动避险移动。
     local worker = state.maintenance
+    if state.suspended then
+        if worker and worker.job then maintenance.reconcile(worker, context, state.suspended) end
+    elseif ongoing(state.active_request) then
+        local goal = pool.offer(state.pool, "primary", pool.NORMAL)
+        goal.request, goal.running = state.active_request, true
+    else
+        pool.remove(state.pool, "primary")
+    end
     local refuge = config.enabled(bot_root(context), "refuge")
     local request = state.profession.refuge or state.active_request
     if not request and refuge and worker and worker.pet_window and maintenance.allowed(worker) then
         request = worker.pet_window.request
     end
-    if state.rewards.window_blocked or state.recovery or state.kpq or state.lpq or state.pending_command then
+    if state.rewards.window_blocked or state.recovery or state.kpq or state.lpq or state.pending_command
+        or state.suspended and not request then
         request = {kind = "maintenance"}
     elseif not request then
         request = refuge and not state.pq_guard and not (worker and worker.job)
@@ -1168,7 +1241,9 @@ local function publish_active_request(context, state)
     local sessions = state.sessions
     local scheduler, movement, combat = sessions["agent:scheduler"], sessions["agent:movement"], sessions["agent:combat"]
     if scheduler and scheduler.session_id then
+        local intent = state.suspended and state.suspended.request or state.active_request
         context.shared.publish(protocol.WORKERS_TOPIC, {scheduler = scheduler.session_id, condition_catalog = context.condition_catalog,
+            intent_id = ongoing(intent) and (intent.intent_id or intent.command_id or intent.request_id) or nil,
             movement = movement and movement.session_id, combat = combat and combat.session_id}, REQUEST_TTL_MS, "role")
     end
     context.shared.publish(REQUEST_TOPIC, request, REQUEST_TTL_MS, "role")
@@ -1188,7 +1263,9 @@ local function handle_maintenance(context, state, result)
     elseif result.kind == "start_supply" or result.kind == "start_care" or result.kind == "start_notice"
         or result.kind == "start_wear" or result.kind == "start_pet" then
         local previous = state.active_request
-        if previous then
+        if ongoing(previous) then
+            suspend(state, previous, result.kind == "start_supply" and "supply" or "pet_care")
+        elseif previous then
             state.pending_moves[previous.request_id] = nil
             cancel_active(context, state, result.kind == "start_supply" and "restock" or "pet_care")
         end
@@ -1202,7 +1279,9 @@ local function handle_maintenance(context, state, result)
             maintenance.start(worker, "supply", nil, nil, previous and context.game.world.map_id)
             worker.job.manual_only = result.manual_only
         end
-        worker.job.previous = previous
+        if not state.suspended or previous and previous.kind == "follow" and worker.job.login_pet then
+            worker.job.previous = previous
+        end
     elseif result.kind == "finish" then
         state.active_request = nil
         if result.id then
@@ -1211,7 +1290,16 @@ local function handle_maintenance(context, state, result)
             state.pending_moves[result.id] = pending
         end
         local previous = result.previous
-        if previous and previous.kind == "follow" then
+        if state.suspended then
+            -- 本次维护的结果只影响下一步选择，不能决定长期目标的生死。
+            local wait = state.suspended
+            wait.uncertain, wait.no_teleport = result.blocked, result.no_teleport
+            wait.waiting_equip = result.waiting_equip
+            wait.blocked, wait.checked = nil, nil
+            wait.retry_at = not result.ok and now_of(context) + 5 or nil
+            if wait.request.kind == "hunt" then state.hunt.reason = result.status end
+            state.targets_at = nil
+        elseif previous and previous.kind == "follow" then
             if result.ok and previous.character_id == context.game.character.id then
                 follow.start(context, state, previous)
             else
@@ -1222,10 +1310,7 @@ local function handle_maintenance(context, state, result)
             local world, actor = context.game.world, context.game.character
             if result.ok and previous.map_id == world.map_id and previous.character_id == actor.id
                 and actor.hp and actor.hp > 0 then
-                state.leg = (state.leg or 0) + 1
-                previous.request_id = context.tick.script_id .. "-hunt-" .. state.leg
-                previous.scene_generation, previous.published_at = world.scene_generation, nil
-                publish_hunt(context, state, previous)
+                publish_hunt(context, state, previous, true)
             end
         elseif previous then
             if result.ok and previous.mode ~= "objects" then
@@ -1246,6 +1331,7 @@ end
 function M.new()
     return {
         sessions = {},
+        pool = pool.new(),
         order = {},
         pending_moves = {},
         active_request = nil,
@@ -1295,7 +1381,11 @@ function M.step(context, state)
         if state.rewards.resume then plan = state.rewards end
         if plan.resume and not idle then
             state.active_request = plan.resume
-            if plan.resume.kind == "hunt" then
+            if plan.suspended then
+                suspend(state, plan.resume, "resume")
+                local wait = state.suspended
+                wait.supply, wait.revive, wait.no_teleport = plan.suspended.supply, plan.suspended.revive, plan.suspended.no_teleport
+            elseif plan.resume.kind == "hunt" then
                 state.hunt = plan.hunt
             elseif plan.resume.kind == "follow" then
                 follow.start(context, state, plan.resume)
@@ -1307,6 +1397,12 @@ function M.step(context, state)
     if context.agent_maintenance and not state.maintenance then
         state.maintenance = maintenance.new(context)
         local receipt = state.maintenance.receipt
+        -- previous 只作为同一轮主控跨 GUI 交接的载体，不能让单次维护持有目标的生命周期。
+        local resumed = state.maintenance.job
+        if resumed and ongoing(resumed.previous) and not idle then
+            suspend(state, resumed.previous, resumed.kind)
+            if not resumed.login_pet and resumed.kind ~= "follow_travel" then resumed.previous = nil end
+        end
         local intake = idle == "shop_close" and context.handoff_intake
         if receipt and receipt.operation.kind == "shop_close" and context.handoff_from
             and receipt.previous_session == context.handoff_from and receipt.character_id == world.character.id then
@@ -1331,7 +1427,7 @@ function M.step(context, state)
     if disabled and state.follow then chat.follow_failed(context, active, disabled) end
     if disabled then cancel_active(context, state, disabled) end
     local job = worker and worker.job
-    if job and job.previous then
+    if job and job.previous and not state.suspended then
         local previous = job.previous
         local reason = disabled_reason(root, previous, state)
         if reason then
@@ -1349,9 +1445,16 @@ function M.step(context, state)
         cancel_goal(context, state, worker.child)
         state.active_request = nil
     end
-    if state.return_hunt and (not config.enabled(root, "return_trip")
-        or disabled_reason(root, state.return_hunt, state)) then
-        state.return_hunt = nil
+    if state.suspended then
+        local intent = state.suspended.request
+        local reason = disabled_reason(root, intent, state)
+        if world.ready and actor and actor.id and actor.id ~= intent.character_id then reason = "character_changed" end
+        if state.suspended.revive and not config.enabled(root, "return_trip") then reason = "character_dead" end
+        if reason then
+            if intent.kind == "follow" then chat.follow_failed(context, intent, reason) end
+            if job then job.previous = nil end
+            withdraw(context, state, reason)
+        end
     end
     if state.profession.refuge and (not config.enabled(root, "refuge") or not config.enabled(root, "advance")) then
         state.profession.refuge, state.profession.landing = nil, nil
@@ -1361,19 +1464,22 @@ function M.step(context, state)
     local status = read_status(context, state)
     local dead = world.ready and actor and actor.id == plan.actor and actor.hp == 0
     if not plan.dead and dead then
-        -- 调度器可能先看到了死亡。只保留死亡时仍在执行的狩猎。
+        -- 调度器可能先看到了死亡。维护暂时占槽时，原狩猎同样需要等待复活。
         if status and not (status.state == "failed" and status.reason == "character_dead") then
             finish_pending(context, state, status)
         end
-        local previous = state.active_request
-        cancel_active(context, state, "character_dead")
+        local previous = state.suspended and state.suspended.request or state.active_request
+        local recover = not idle and previous and previous.kind == "hunt" and config.enabled(root, "revive")
+            and config.enabled(root, "return_trip")
+        if recover and state.active_request == previous then state.active_request = nil end
+        cancel_active(context, state, "character_dead", recover)
         state.profession.refuge, state.profession.landing = nil, nil
         plan.dead = true
         condition.withdraw(plan, context)
-        plan.pending = nil
-        if not idle and previous and previous.kind == "hunt" and config.enabled(root, "revive")
-            and config.enabled(root, "return_trip") then
-            state.return_hunt = previous
+        plan.pending, plan.item_pool = nil, pool.new()
+        if recover then
+            suspend(state, previous, "character_dead")
+            state.suspended.checked = nil
         end
     end
     -- 死亡后才开启复活时，只允许新建未派发过的请求，不重试结果不明的事务或找回旧目标。
@@ -1432,7 +1538,10 @@ function M.step(context, state)
             cancel_active(context, state, state.pq_guard)
         end
     end
-    dialog_recovery.step(context, state, world)
+    -- 能用于传送的页面先交给本拍新指令认领，不能在收件前就点击结束。
+    local menu = dialog_recovery.travel_menu(context, state)
+    if worker then worker.travel_menu = nil end
+    if not menu then dialog_recovery.step(context, state, world) end
     if state.recovery and state.recovery.restart then
         -- 让等待中的移动先拿到终态，避免作业占用工作台，反过来挡住重启。
         poll_commands(context, state, now, status, world)
@@ -1452,7 +1561,8 @@ function M.step(context, state)
         status = nil
     end
     mark("poll")
-    poll_commands(context, state, now, status, world)
+    poll_commands(context, state, now, status, world, menu)
+    if menu then dialog_recovery.step(context, state, world, menu) end
     -- 只读盘点不必等战斗、移动或组队任务结束；实际换装仍在维护调度内串行执行。
     if worker and not idle and not maintenance.trading(worker) then outfit.observe(worker, context) end
     mark("terrain")
@@ -1476,13 +1586,17 @@ function M.step(context, state)
     end
     if plan.dead then
         local death = plan.death
-        if death then
+        if worker and worker.gear.state.pending then
+            -- 同场景死亡不会释放换装事务。先核销原单或转为未决，再开始复活的窗口计时。
+            outfit.step(worker, context, world, state.sessions, true)
+        elseif death then
             local ok, reason = condition.recover(plan, context, state.sessions, world)
             if ok ~= nil then
                 if death.command then
                     if ok then accept_command(context, death.command) else reject_command(context, death.command, reason) end
                 end
-                if not ok then state.return_hunt = nil end
+                if not ok then withdraw(context, state, "character_dead")
+                elseif state.suspended then state.suspended.blocked = nil end
             end
         end
         if not plan.death and world.ready and actor and actor.id == plan.actor and actor.hp and actor.hp > 0 then
@@ -1519,7 +1633,10 @@ function M.step(context, state)
             if #receipts.pending(context) > 0 then return true end
         end
         local result = maintenance.release(worker, context, state.sessions)
-        if result and result.done then return result end
+        if result and result.done then
+            if state.suspended then result.resume.previous = state.suspended.request end
+            return result
+        end
         handle_maintenance(context, state, result)
         return true
     end
@@ -1575,10 +1692,6 @@ function M.step(context, state)
         return true
     end
     local autonomous = not idle and not state.pq_guard
-    if state.follow and worker and autonomous and not state.profession.refuge
-        and not (state.follow.leg and state.follow.leg.target_kind == "crossing") then
-        handle_maintenance(context, state, maintenance.follow_pet(worker, context, state.active_request, world))
-    end
     if state.follow and not state.profession.refuge then
         mark("follow")
         local previous = state.follow.leg
@@ -1590,58 +1703,75 @@ function M.step(context, state)
             -- 沿用地图移动的用卷、放键与传送交接；只暂存跟随意图，不恢复旧路线。
             worker.job = {kind = "follow_travel", target = trip.legs[1].to, previous = state.active_request}
             worker.plan = trip
-            state.follow, state.active_request = nil, nil
+            suspend(state, state.active_request, "follow_travel")
         elseif previous and not state.follow.leg then
             cancel_goal(context, state, previous)
         end
         mark("resident")
     end
     local caring = not (worker and maintenance.trading(worker)) and condition.step(plan, context, state, world)
-    if not state.pq_guard and not caring and state.return_hunt and world.ready then
-        local previous = state.return_hunt
-        state.return_hunt = nil
-        if actor and actor.id == previous.character_id and actor.hp and actor.hp > 0 then
-            if world.map_id == previous.map_id then
-                handle_maintenance(context, state, {kind = "finish", ok = true, previous = previous})
-            elseif worker then
-                maintenance.start(worker, "revive_return", nil, previous.map_id)
-                worker.job.previous = previous
-            end
-        end
-    end
+    local wait = state.suspended
     -- 移动子段自己放键并确认已派发的门户。临时说明页不能取消整个补给目标。
-    local paused, handoff = caring
+    local paused, handoff, service = caring, nil, "advance"
     local crossing = state.follow and (state.follow.trip ~= nil or state.follow.leg and state.follow.leg.target_kind == "crossing")
-    -- 故障会话保留安全保护与新指令，不让自主任务再次交出控制权。
-    if autonomous and not paused and not crossing
-        and not (worker and (worker.job or worker.feeding or worker.gear.state.pending or worker.gear.anchor)) then
-        paused, handoff = growth.step(context, state, world)
-    end
-    if worker and (autonomous or worker.job) and not paused and not state.profession.refuge then
+    if worker and worker.job and not paused then
+        -- 已领取的行程、已提交的输入由原工作流核销。优先级只用于分配尚未承诺的窗口。
         mark("supply")
         local child = worker.child
-        local busy = crossing or (state.active_request and state.active_request.kind ~= "hunt"
-            and state.active_request.kind ~= "follow" and state.active_request.mode ~= "area_continuous")
-        if not idle and not maintenance.trading(worker) then paused = outfit.step(worker, context, world, state.sessions, busy) end
+        if not idle and not maintenance.trading(worker) then paused = outfit.step(worker, context, world, state.sessions) end
         local result
-        if not paused then
-            result = maintenance.step(worker, context, status, busy, state.active_request,
-                state.sessions["agent:scheduler"])
-        end
+        if not paused then result = maintenance.step(worker, context, status, state.sessions["agent:scheduler"]) end
         if child and worker.child ~= child then state.active_request = nil end
         handle_maintenance(context, state, result)
         mark("resident")
+    elseif idle then
+        rewards.offer(context, state, world)
+    elseif autonomous and not paused and not crossing then
+        -- 所有可并存的独占需求先登记，再选择本拍可执行的一项。未就绪的候选不挡住队尾。
+        -- 挂起期间仍属同一个持续目标，不能把它算成待命并清空本轮缺口记录。
+        local request, op = state.active_request or wait and wait.request
+        local busy = wait ~= nil or request and not ongoing(request)
+        growth.offer(context, state, world)
+        rewards.offer(context, state, world)
+        local ready = world.ready and actor and actor.id
+        if worker and ready then
+            mark("supply")
+            op = maintenance.offer(worker, context, world, request, busy or state.profession.refuge)
+            if wait then maintenance.reconcile(worker, context, wait) end
+            paused = outfit.step(worker, context, world, state.sessions, busy or state.profession.refuge)
+            if wait and wait.waiting_equip and worker.report.equipment == "confirmed" then
+                wait.waiting_equip, wait.uncertain = nil, nil
+            end
+            mark("resident")
+        end
+        local goal = not paused and not (worker and worker.feeding) and pool.first(state.pool)
+        if goal and goal.priority ~= 0 and (not ready or wait and wait.uncertain) then goal = nil end
+        if goal and goal.owner == "continuation" then
+            if actor.id == wait.request.character_id and actor.hp and actor.hp > 0 and not wait.blocked then
+                if goal ~= wait then
+                    maintenance.resume_step(worker, wait, goal)
+                elseif worker or world.map_id == wait.request.map_id then
+                    local saved = withdraw(context, state)
+                    if saved.kind == "follow" then follow.start(context, state, saved)
+                    elseif saved.kind == "hunt" then publish_hunt(context, state, saved, true)
+                    else handle_maintenance(context, state, {kind = "finish", ok = true, previous = saved}) end
+                end
+            end
+        elseif goal and goal.owner == "growth" then
+            paused, handoff = growth.step(context, state, world, goal.id)
+        elseif goal and not state.profession.refuge then
+            if goal.owner == "rewards" then
+                service = "reward"
+                paused, handoff = rewards.step(context, state, world, goal.id)
+            elseif worker and goal.id ~= "equip" then
+                handle_maintenance(context, state, maintenance.dispatch(worker, context, request, goal, op))
+            end
+        end
     end
     for request_id, pending in pairs(state.pending_moves) do
         if pending.result_reason ~= nil then
             finish_pending(context, state, {request_id = request_id})
         end
-    end
-    local service = "advance"
-    if not state.pq_guard and not paused and not crossing and not state.profession.refuge
-        and not (worker and (worker.job or worker.feeding)) then
-        paused, handoff = rewards.step(context, state, world)
-        service = "reward"
     end
     if handoff and state.follow then
         follow.stop(context, state, service .. "_handoff")

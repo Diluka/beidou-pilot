@@ -146,7 +146,6 @@ std::uint64_t nativeSkillUpActionSequence = 0;
 bool nativeSkillUpActionInvoked = false;
 BeiDouBridge::NativeEquipAction::Admission nativeEquipAdmission;
 std::uint64_t nativeEquipSequence = 0;
-bool nativeEquipInvoked = false;
 BeiDouBridge::NativeDropAction::Request nativeDropAdmission;
 BeiDouBridge::NativeDropAction::Pending pendingDrop;
 BeiDouBridge::NativeShopAction::Request nativeShopAdmission;
@@ -386,8 +385,6 @@ public:
                 BeiDouBridge::NativeAutoApTransaction::ReportedDispatched(result.dispatched, nativeAutoApConfirmed);
         if (transactionInput.Intent().kind == MapleControl::ActionKind::SkillUp)
             result.dispatched = result.dispatched && nativeSkillUpActionInvoked;
-        if (transactionInput.Intent().kind == MapleControl::ActionKind::Equip)
-            result.dispatched = result.dispatched && nativeEquipInvoked;
         if (transactionInput.Intent().kind == MapleControl::ActionKind::Revive
             || transactionInput.Intent().kind == MapleControl::ActionKind::SetPetPotion)
             result.dispatched = result.dispatched && transactionInput.result.dispatched;
@@ -2785,7 +2782,6 @@ bool BeiDouTickAdapter::SetActionIntent(ActionSlot slot, const MapleControl::Act
             return false;
         }
         nativeEquipAdmission = {source, request.equipmentDestination, ++nativeEquipSequence, UnixMilliseconds() + 5000};
-        nativeEquipInvoked = false;
         return acceptTransaction();
     }
     if (request.kind == MapleControl::ActionKind::Revive) {
@@ -3554,10 +3550,10 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
             const auto open = BeiDouBridge::NativeDropAction::ReadGate(user, ReadAt<std::uint32_t>);
             const auto gate = reinterpret_cast<int(__stdcall*)(int)>(0x004F5697);
             const bool allowed = open == MapleControl::Fact::True && gate(1) != 0;
-            if (!input.CheckDropGate(revision, sequence == frame)) return false;
+            if (!input.CheckInventoryGate(revision, sequence == frame)) return false;
             MapleControl::State live;
             const bool sameIdentity = allowed && TickTransactionIdentityMatches(&live);
-            if (!input.CheckDropGate(revision, sequence == frame)) return false;
+            if (!input.CheckInventoryGate(revision, sequence == frame)) return false;
             std::uint32_t context = 0, character = 0;
             std::uint64_t serial = 0;
             if (open == MapleControl::Fact::Unknown)
@@ -3588,7 +3584,6 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
         input.result.effect = "rejected";
     } else if (kind == ActionKind::Equip) {
         input.TakeDispatch(now); // Consume before every validation/native entry; never replay this request.
-        nativeEquipInvoked = false;
         const char* reason = "equip_state_unavailable";
         std::uint32_t context = 0, user = 0;
         if (UnixMilliseconds() >= nativeEquipAdmission.deadlineMs)
@@ -3613,9 +3608,9 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
                 // V17 0x4F5697 ends in ret 4: this is a callee-clean one-argument gate.
                 const auto gate = reinterpret_cast<int(__stdcall*)(int)>(0x004F5697);
                 const bool allowed = open == MapleControl::Fact::True && gate(1) != 0;
-                if (!current()) return false;
+                if (!input.CheckInventoryGate(revision, sequence == frame)) return false;
                 const bool sameIdentity = allowed && TickTransactionIdentityMatches();
-                if (!current()) return false;
+                if (!input.CheckInventoryGate(revision, sequence == frame)) return false;
                 std::uint32_t liveContext = 0;
                 if (open == MapleControl::Fact::Unknown)
                     reason = "equip_gate_unavailable";
@@ -3624,7 +3619,7 @@ bool DeliverTickTransaction(std::uint64_t frame, std::uint64_t now) {
                 else if (!sameIdentity || !ReadAt(0x00BE7918, liveContext) || liveContext != context)
                     reason = "transaction_identity_changed";
                 else {
-                    nativeEquipInvoked = true;
+                    input.result.dispatched = true;
                     input.result.reason = "equip_request_dispatched";
                     input.result.effect = "unknown";
                     MoveInventoryItem(context, 1, nativeEquipAdmission.source.slot, nativeEquipAdmission.destination,

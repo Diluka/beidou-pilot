@@ -185,14 +185,15 @@ struct NativeTickAction {
         return intent;
     }
 
-    // A modal gate can advance the frame without retiring the consumed drop. Only before
+    // A modal gate can advance the frame without retiring the consumed drop or equip. Only before
     // MoveInventoryItem may we tell that same owner the request definitely did not run.
-    bool CheckDropGate(std::uint64_t revision, bool sameFrame) {
-        if (revision != intentRevision || intent.kind != MapleControl::ActionKind::DropItem || !dispatched
-            || result.dispatched || result.effect != "unknown")
+    bool CheckInventoryGate(std::uint64_t revision, bool sameFrame) {
+        using MapleControl::ActionKind;
+        if (revision != intentRevision || (intent.kind != ActionKind::DropItem && intent.kind != ActionKind::Equip)
+            || !dispatched || result.dispatched || result.effect != "unknown")
             return false;
         if (!sameFrame) {
-            result.reason = "drop_gate_interrupted";
+            result.reason = intent.kind == ActionKind::Equip ? "equip_gate_interrupted" : "drop_gate_interrupted";
             result.effect = "rejected";
         }
         return sameFrame;
@@ -262,7 +263,7 @@ struct NativeTickAction {
         else if (itemResult)
             value.dispatched = item.Dispatched();
         else if (intent.kind == MapleControl::ActionKind::ShopTrade || intent.kind == MapleControl::ActionKind::DropItem
-                 || intent.kind == MapleControl::ActionKind::NpcTalk
+                 || intent.kind == MapleControl::ActionKind::Equip || intent.kind == MapleControl::ActionKind::NpcTalk
                  || intent.kind == MapleControl::ActionKind::NpcReply)
             // Consuming an intent prevents replay. Failed slot checks never dispatched a request.
             value.dispatched = dispatched && result.dispatched;

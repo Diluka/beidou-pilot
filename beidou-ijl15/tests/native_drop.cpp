@@ -103,45 +103,72 @@ int main(int argc, char** argv) {
     ++stale.inventory[1].itemId;
     reject(stale);
 
+    MapleControl::Action equip;
+    equip.kind = MapleControl::ActionKind::Equip;
+    equip.sessionId = "wear";
+    equip.equipmentReference = "eq1|client|run|42|7|1|14|0123456789abcdef0123456789abcdef|abc";
+    equip.equipmentDestination = -1;
     // Reentry during the gate or the subsequent identity refresh retires only this attempt.
-    for (const bool gateReturnedInFrame : {false, true}) {
-        BeiDouBridge::NativeTickAction interrupted;
-        assert(interrupted.SetIntent(action, 1));
-        const auto revision = interrupted.IntentRevision();
-        assert(!interrupted.CheckDropGate(revision, false));
-        assert(interrupted.DispatchPending() && interrupted.Result().reason == "native_input_held");
-        interrupted.TakeDispatch(2);
-        if (gateReturnedInFrame) assert(interrupted.CheckDropGate(revision, true));
-        assert(!interrupted.CheckDropGate(revision, false));
-        const auto receipt = interrupted.Result();
-        assert(receipt.sessionId == action.sessionId && !receipt.dispatched && receipt.effect == "rejected"
-               && receipt.reason == "drop_gate_interrupted");
-        assert(!interrupted.DispatchPending() && !interrupted.CheckDropGate(revision, true));
-        assert(!interrupted.SetIntent(action, 1) && !interrupted.DispatchPending());
+    for (const auto& move : {action, equip}) {
+        const auto reason =
+            move.kind == MapleControl::ActionKind::Equip ? "equip_gate_interrupted" : "drop_gate_interrupted";
+        for (const bool gateReturnedInFrame : {false, true}) {
+            BeiDouBridge::NativeTickAction interrupted;
+            assert(interrupted.SetIntent(move, 1));
+            const auto revision = interrupted.IntentRevision();
+            assert(!interrupted.CheckInventoryGate(revision, false));
+            assert(interrupted.DispatchPending() && interrupted.Result().reason == "native_input_held");
+            interrupted.TakeDispatch(2);
+            if (gateReturnedInFrame) assert(interrupted.CheckInventoryGate(revision, true));
+            assert(!interrupted.CheckInventoryGate(revision, false));
+            const auto receipt = interrupted.Result();
+            assert(receipt.sessionId == move.sessionId && !receipt.dispatched && receipt.effect == "rejected"
+                   && receipt.reason == reason);
+            assert(!interrupted.DispatchPending() && !interrupted.CheckInventoryGate(revision, true));
+            assert(!interrupted.SetIntent(move, 1) && !interrupted.DispatchPending());
+        }
     }
+
+    BeiDouBridge::NativeTickAction wear;
+    assert(wear.SetIntent(equip, 1));
+    const auto original = wear.IntentRevision();
+    wear.TakeDispatch(1);
+    wear.ReleaseAction();
+    assert(!wear.CheckInventoryGate(original, false) && wear.Result().reason == "native_input_cleared");
+    equip.equipmentDestination = -11;
+    assert(wear.SetIntent(equip, 1));
+    wear.TakeDispatch(2);
+    assert(!wear.CheckInventoryGate(original, false) && wear.Result().reason == "native_input_held");
+    assert(wear.CheckInventoryGate(wear.IntentRevision(), true) && !wear.Result().dispatched);
+    wear.result.reason = "equip_request_dispatched";
+    wear.result.dispatched = true;
+    assert(!wear.CheckInventoryGate(wear.IntentRevision(), false));
+    assert(wear.Result().dispatched && wear.Result().effect == "unknown"
+           && wear.Result().reason == "equip_request_dispatched");
+    assert(!wear.SetIntent(equip, 1) && !wear.DispatchPending() && wear.Result().dispatched);
 
     BeiDouBridge::NativeTickAction other;
     MapleControl::Action talk;
     talk.kind = MapleControl::ActionKind::NpcTalk;
     assert(other.SetIntent(talk, 1));
     other.TakeDispatch(1);
-    assert(!other.CheckDropGate(other.IntentRevision(), false) && other.Result().reason == "native_input_held");
+    assert(!other.CheckInventoryGate(other.IntentRevision(), false) && other.Result().reason == "native_input_held");
 
     BeiDouBridge::NativeTickAction input;
     assert(input.SetIntent(action, 1));
     const auto retired = input.IntentRevision();
     input.TakeDispatch(1);
     input.ReleaseAction();
-    assert(!input.CheckDropGate(retired, false) && input.Result().reason == "native_input_cleared");
+    assert(!input.CheckInventoryGate(retired, false) && input.Result().reason == "native_input_cleared");
     assert(input.SetIntent(action, 1)); // Even the same session and slot now have a different revision.
     input.TakeDispatch(2);
-    assert(!input.CheckDropGate(retired, false) && input.Result().reason == "native_input_held");
-    assert(input.CheckDropGate(input.IntentRevision(), true));
+    assert(!input.CheckInventoryGate(retired, false) && input.Result().reason == "native_input_held");
+    assert(input.CheckInventoryGate(input.IntentRevision(), true));
     assert(!input.Result().dispatched); // A consumed intent can still fail the native gate.
     assert(!pending.Prepare(state, request, 2));
     input.result.dispatched = true;
     input.result.reason = "drop_item_dispatched";
-    assert(!input.CheckDropGate(input.IntentRevision(), false));
+    assert(!input.CheckInventoryGate(input.IntentRevision(), false));
     assert(input.Result().dispatched && input.Result().effect == "unknown"
            && input.Result().reason == "drop_item_dispatched");
     input.ReleaseAction();

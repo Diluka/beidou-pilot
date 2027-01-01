@@ -27,6 +27,20 @@ def _text(page: JsonObject) -> str:
     return "".join("".join(cast(list[str], page["lines"])).split())
 
 
+def focused_center(page: JsonObject) -> bool:
+    address, focus = page.get("dialog_address"), page.get("focused_window")
+    return (
+        bool(address)
+        and page.get("dialog_open") is True
+        and page.get("npc_id") == script_center.SCRIPT_CENTER_NPC_ID
+        and page.get("focused_talk_dialog_open") is True
+        and page.get("registered_talk_count") in (0, 1)
+        and isinstance(focus, dict)
+        and focus.get("address") == address
+        and focus.get("type_name") == "CUITalk"
+    )
+
+
 def _option(page: JsonObject, index: int) -> JsonObject:
     found = [item for item in cast(list[JsonObject], page["choices"]) if item["link_id"] == index]
     if page["dialog_type"] != 4 or len(found) != 1:

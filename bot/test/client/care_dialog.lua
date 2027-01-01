@@ -218,3 +218,97 @@ assert(c:read("growth-ap.receipt.lua"))
 actor.str = 17
 c:advance(500)
 assert(not c:read("growth-ap.receipt.lua") and c:count("auto_ap") == 1)
+
+local function center()
+    local bot = Client.new()
+    bot:manage("travel", "paid_travel")
+    bot.world.instance_id = "mock-client"
+    bot.terrain.portals = { { index = 3, name = "east", x = 60, y = 110, target_map_id = 101000000, type = 2 } }
+    bot.shop = { open = false }
+    bot:start(true)
+    bot:advance(500)
+    bot.dialog = {
+        dialog_open = true,
+        npc_id = 9900001,
+        dialog_type = 4,
+        dialog_address = "0x104",
+        focused_window = { address = "0x104", type_name = "CUITalk" },
+        focused_talk_dialog_open = true,
+        registered_talk_count = 1,
+        lines = { "欢迎来到 BeiDou 脚本中心" },
+        choices = { { link_id = 61, text = "超级传送" }, { link_id = 71, text = "超级传送" } },
+        buttons = d.buttons,
+    }
+    return bot
+end
+
+-- 菜单与命令同拍，或先打开页面再发命令。查路慢于收件周期也不能先关窗。
+for _, page in ipairs({ "home", "category", "town" }) do
+    local bot = center()
+    local menu = bot.dialog
+    if page == "category" then
+        menu.registered_talk_count, menu.script_dialog_open = 0, true
+        menu.lines = { "您想去哪里呢？" }
+        menu.choices = {
+            { link_id = 0, text = "BOSS地图" },
+            { link_id = 1, text = "练级地图" },
+            { link_id = 2, text = "城镇地图" },
+            { link_id = 3, text = "活动跳跳坐牢地图" },
+        }
+    elseif page == "town" then
+        menu.lines = { "魔法密林（消耗8百金币）" }
+        menu.choices = { { link_id = 2, text = "魔法密林    （消耗8百金币）" } }
+    end
+    if page ~= "home" then bot:advance(500) end
+    local id = bot:command("move", { move_kind = "map", target = 101000000 })
+    local header = bot:wait(function() return bot:read("agent-routes.request") end)
+    bot:advance(1200)
+    bot:write("agent-routes.result", header .. "G\t101000000\nT\t101000000\t800\ttown\nend\n")
+    bot:wait(function() return bot:read("agent-operation.request") == bot.id .. "\n" end)
+    local ended = bot:session(bot.id)
+    local out = ended.return_value
+    assert(ended.control_released and #bot.held == 0 and bot:count("npc_reply") == 0)
+    assert(out.resume.id == id and out.operation.kind == "teleport" and out.operation.destination == 101000000)
+end
+
+-- 其他业务页、同名的另一入口、未授权或已经开始关窗都不能交给传送。
+for _, case in ipairs({ "reward", "wrong_link", "disabled", "dispatched" }) do
+    local bot = center()
+    bot:allow("npc_reply")
+    if case == "reward" then
+        bot.dialog.lines, bot.dialog.choices = { "在线奖励" }, d.choices
+    elseif case == "wrong_link" then
+        bot.dialog.choices[2] = nil
+    elseif case == "disabled" then
+        bot:manage("travel")
+    end
+    if case ~= "dispatched" then bot:command("move", { move_kind = "map", target = 101000000 }) end
+    local close = bot:expect("npc_reply")
+    assert(close.action == "close")
+    bot:dispatch(close)
+    if case == "dispatched" then bot:command("move", { move_kind = "map", target = 101000000 }) end
+    assert(bot:expect("release").token == close.token)
+    bot:advance(500)
+    assert(not bot:read("agent-routes.request") and not bot:read("agent-operation.request"), case)
+end
+
+-- 最优路线走普通门，菜单应交还恢复流程，不能在开窗时开始行走。
+do
+    local bot = center()
+    bot:command("move", { move_kind = "map", target = 101000000 })
+    local header = bot:wait(function() return bot:read("agent-routes.request") end)
+    local route = "G\t101000000\nL\t103000000\t101000000\teast\t60,110\t\nend\n"
+    bot:write("agent-routes.result", header .. route)
+    bot:allow("npc_reply")
+    local close = bot:expect("npc_reply")
+    assert(close.action == "close" and not bot:read("agent-operation.request"))
+    bot:dispatch(close)
+    bot.dialog = closed
+    bot:allow("move")
+    local next_header = bot:wait(function()
+        local current = bot:read("agent-routes.request")
+        return current ~= header and current
+    end)
+    bot:write("agent-routes.result", next_header .. route)
+    assert(bot:expect("move").keys[1] == "right" and bot:count("npc_reply") == 1)
+end

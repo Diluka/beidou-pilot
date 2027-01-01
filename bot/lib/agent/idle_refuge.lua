@@ -1,5 +1,6 @@
 -- 待机只在需要换位置时借用一次同图导航。没有外部命令、回执或战斗任务。
 local defaults = require("defaults")
+local pool = require("lib.agent.goal_pool")
 local refuge = require("lib.refuge")
 local protocol = require("lib.agent.protocol")
 local movement_graph = require("lib.movement.graph")
@@ -245,6 +246,7 @@ function M.step(ctx, env, epoch, advance, ground_only)
     if target then
         target.map_id, target.scene_generation = idle.map_id, idle.generation
         idle.goal_id, reason = scheduler.submit_goal(agent, {kind = "navigate", target = target,
+            priority = advance and pool.NORMAL or pool.BACKGROUND,
             controller = env.controller, request_kind = advance and "advance_refuge" or "idle", epoch = epoch}, now)
         if idle.goal_id then
             idle.target, reason, anchor = target, "moving_" .. target.kind, target.platform or target.rope

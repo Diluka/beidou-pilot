@@ -60,6 +60,7 @@ function M.snapshot(ctx, world, paused)
     if paused or job or state.profession.refuge or worker and (worker.handoff or worker.feeding) then
         return {kind = "maintenance", phase = "active"}
     end
+    if state.suspended and not request then return {kind = state.suspended.request.kind, phase = "paused"} end
     if not request then
         -- 待命避险由调度器发起，没有外部请求号。停止时 epoch 会改变。
         local move = owned(ctx, "agent:scheduler", protocol.task_topic("movement"))

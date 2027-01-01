@@ -1,0 +1,22 @@
+package.path = "bot/?.lua;bot/?/init.lua;" .. package.path
+local pool = require("lib.agent.goal_pool")
+local q = pool.new()
+local hunt = pool.offer(q, "hunt", 5, nil, "home")
+local home = pool.offer(q, "home", 10, nil, "restock")
+local stock = pool.offer(q, "restock", 20, "inventory_unavailable")
+local equip = pool.offer(q, "equip", 200, "in_combat")
+local other = pool.offer(q, "wear", 200)
+assert(pool.first(q) == other, "高优先级任务被依赖阻塞，不能阻挡就绪的独立需求")
+assert(pool.offer(q, "equip", 200) == equip and #q.goal_order == 5)
+assert(pool.first(q) == equip, "重新观察不应改变同级顺序")
+stock.blocked = nil
+assert(pool.first(q) == stock)
+stock.running = true
+assert(pool.first(q) == equip and pool.blocker(q, hunt) == home.id)
+pool.remove(q, "restock")
+assert(pool.first(q) == home)
+pool.update(q, "home", false)
+assert(pool.first(q) == hunt)
+pool.remove(q, "hunt")
+assert(pool.first(q) == equip)
+print("goal pool tests passed")

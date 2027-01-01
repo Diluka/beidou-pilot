@@ -6,6 +6,7 @@ local drop_item = require("lib.drop_item")
 local fields = require("lib.kpq.fields")
 local focus = require("lib.combat.focus")
 local gate = require("lib.party_quest.gate")
+local pool = require("lib.agent.goal_pool")
 local floors, platform = fields.floors, fields.platform
 local M = {}
 
@@ -255,13 +256,35 @@ function M.step(ctx, s, q)
     end
     if q.passes ~= 0 then return fail(p, "unexpected_pass_count") end
     local asking = not q.is_leader and not s.goal
-    -- 第一次整叠补券仍立即分余量。助攻途中宠物又捡到券时，不在战场上打断助攻反复丢物。
-    local assisting = q.collected or q.is_leader
-    local sharing = not asking and q.coupons > (s.goal or 0) and (not assisting or c.on_ground and y >= 70)
     local need = s.goal and q.coupons < s.goal
     if s.goal and q.coupons == s.goal then q.collected = true end
     if (q.returning or q.collected) and (asking or need) then return fail(p, "missing_coupons") end
-    q.phase = sharing and "share_coupons" or asking and "question" or q.returning and "return" or need and "collect" or "assist"
+    if asking or need then
+        q.phase = asking and "question" or "collect"
+    else
+        -- 首次超量必须先分。报满后能顺路退券就退，否则继续助攻；全员齐后先下楼，
+        -- 到底层才让换证依赖退券，避免挂绳时两个需求相互等待。
+        s.goals = s.goals or pool.new()
+        local ready = q.collected or q.is_leader
+        local at_bottom = c.on_ground and y >= 70
+        local blocked
+        if ready then
+            if not at_bottom then
+                blocked = "not_at_bottom"
+            elseif x > 320 then
+                -- 回程时退券目标还负责先走出交证区；助攻时不为退券改道。
+                if not q.returning then blocked = "handoff_area" end
+            elseif not vx or not c.action_idle or not c.drop_gate_open or now < (s.next_share or 0) then
+                blocked = "drop_busy"
+            end
+        end
+        pool.update(s.goals, "share_coupons", q.coupons > (s.goal or 0), pool.NORMAL, blocked)
+        pool.update(s.goals, "return", ready, pool.URGENT, not q.returning and "waiting_party",
+            at_bottom and "share_coupons" or nil)
+        pool.update(s.goals, "assist", ready and not q.returning, pool.BACKGROUND)
+        local goal = pool.first(s.goals)
+        q.phase = goal and goal.id or "wait_coupon_gate"
+    end
 
     local bottom, assigned
     if need then
@@ -294,14 +317,15 @@ function M.step(ctx, s, q)
         p.jump(now < s.leap - 0.3)
         return
     end
+    if q.phase == "wait_coupon_gate" then return walk(p) end
     -- 挂绳时没有地面或速度读数，原地等待不会落地。沿用回程的离绳动作，落稳后再选槽。
-    if sharing then
+    if q.phase == "share_coupons" then
         s.grab = nil
         if c.on_rope then return leap("right") end
         return share(ctx, s, q, vx)
     end
     local field, k, action
-    if not asking and not q.returning then
+    if q.phase == "collect" or q.phase == "assist" then
         focus.observe(ctx, s)
         field, k = fields.observe(ctx, s, q, assigned)
         field.shortage = need and s.goal - q.coupons or 0
@@ -316,7 +340,7 @@ function M.step(ctx, s, q)
     local id = bottom and bottom.object_id
     if id and id ~= s.bottom then ctx.game.log(("废都取底层券 对象%d"):format(id)) end
     s.bottom = id
-    if asking or q.returning or bottom then
+    if asking or q.phase == "return" or bottom then
         s.grab = nil
         if s.fields then fields.finish(ctx, s.fields, "task") end
         if c.on_rope then return leap("right") end

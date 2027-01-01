@@ -118,7 +118,8 @@ for _, outcome in ipairs({ "resume", "stop", "timeout", "disabled", "revoked", "
     assert(c:count("revive") == (outcome == "disabled" and 0 or 1))
     local targets = c:read("targets.json")
     if outcome == "resume" then
-        assert(targets:find('"request_id":"' .. c.id .. "-hunt-", 1, true), targets)
+        assert(targets:find('"request_id":"' .. hunt .. '"', 1, true), targets)
+        assert(targets:find('"execution_id":"' .. c.id .. "-hunt-", 1, true), targets)
         c.world.facing, c.scene.monsters_complete = "Right", true
         c.scene.monsters = {
             {
@@ -134,7 +135,8 @@ for _, outcome in ipairs({ "resume", "stop", "timeout", "disabled", "revoked", "
         c:allow("skill")
         assert(c:expect("skill").skill_id == 2001005)
     else
-        assert(targets:find('"phase":"stopped"') and targets:find('"reason":"character_dead"'), targets)
+        local reason = outcome == "stop" and "cancelled" or "character_dead"
+        assert(targets:find('"phase":"stopped"') and targets:find('"reason":"' .. reason .. '"'), targets)
     end
     if outcome ~= "timeout" and outcome ~= "disabled" and outcome ~= "revoked" then
         assert(c:read("queue/done/" .. manual) == "ok\n")

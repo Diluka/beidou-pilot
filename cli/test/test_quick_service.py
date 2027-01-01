@@ -539,6 +539,81 @@ class TestQuickService(QuickServiceCase):
         )
         self.assertEqual(self.apply()["status"], "duplicate")
 
+    def test_teleport_continues_from_confirmed_page_without_open_or_close(self):
+        for start in range(3):
+            with self.subTest(start=start):
+                self.state.update(map_id=100000000, scene_generation=5)
+                self.mesos = 1200
+                self.commands.clear()
+                pages = [{**home(1200, 300), "registered_talk_count": 0, "script_dialog_open": True}, MENU, TOWNS]
+                self.dialog = pages[start]
+                self.pages = [*pages[start + 1 :], self.arrive]
+                result = teleport_apply(self.backend, destination=101000000)
+                self.assertEqual((result["status"], result["map_id"], result["price"]), ("arrived", 101000000, 800))
+                self.assertEqual(self.commands, [("click", 385, 60), ("click", 40, 60), ("click", 40, 60)][start:])
+
+    def test_existing_destination_uses_actual_price_once_even_when_payment_ack_is_lost(self):
+        def lost():
+            raise ClientError("script_center_not_confirmed", "未知")
+
+        label = "射手训练场（710金币）　　 　　适合 1 ~ 15 级玩家"
+        self.dialog = page(4, [label], ((0, label), (1, "大木林（580金币）适合15~20级玩家")))
+        self.pages = [lost]
+        result = teleport_apply(self.backend, destination=104040000, request_id=REQUEST)
+        self.assertEqual((result["status"], result["price"]), ("unknown", 710))
+        self.assertEqual(result["workflow"], {"step": "teleport_pay", "attempts": 1, "reason": "arrival_not_confirmed"})
+        self.assertEqual(teleport_apply(self.backend, destination=104040000, request_id=REQUEST)["status"], "duplicate")
+        self.assertEqual(self.commands, [("click", 30, 60)])
+
+    def test_existing_dialog_must_identify_the_requested_teleport_page(self):
+        for self.dialog in (
+            {**CLOSED, "registered_talk_count": None},
+            {**home(1200, 300), "npc_id": 9000066},
+            {**home(1200, 300), "choices": [{"link_id": 61, "text": "超级传送"}]},
+            {**MENU, "choices": MENU["choices"][2:3]},
+            {**MENU, "dialog_type": 1},
+            {**MENU, "focused_talk_dialog_open": False},
+            {**TOWNS, "focused_window": {"address": "0x9999", "type_name": "CUITalk"}},
+            {**TOWNS, "registered_talk_count": 0, "script_dialog_open": False},
+            {**TOWNS, "registered_talk_count": 2},
+            {**TOWNS, "lines": ["其他功能"]},
+            {**TOWNS, "choices": TOWNS["choices"] * 2},
+            {**TOWNS, "choices": [*TOWNS["choices"], {"link_id": 0, "text": "新人福利"}]},
+            page(4, ["扎昆BOSS（消耗38万金币）"], ((2, "扎昆BOSS（消耗38万金币）"),)),
+            page(4, ["魔法密林"], ((2, "魔法密林"),)),
+            OFFER,
+            JOBS,
+        ):
+            with self.subTest(dialog=self.dialog):
+                self.assertEqual(teleport_apply(self.backend, destination=101000000)["status"], "rejected")
+                self.assertEqual(self.commands, [])
+
+    def test_existing_page_cannot_authorize_payment_after_focus_or_shop_changes(self):
+        for changed in ("dialog", "shop"):
+            with self.subTest(changed=changed):
+                self.dialog = TOWNS
+                reads = 0
+
+                def read(domain):
+                    nonlocal reads
+                    if domain == changed:
+                        reads += 1
+                        if reads > 1:
+                            return {"open": True} if domain == "shop" else {**TOWNS, "focused_window": None}
+                    return self.read(domain)
+
+                self.backend.read.side_effect = read
+                self.assertEqual(teleport_apply(self.backend, destination=101000000)["status"], "rejected")
+                self.assertEqual(self.commands, [])
+
+    def test_existing_pages_do_not_authorize_rewards_or_job_changes(self):
+        self.state["character"]["job"] = 100
+        for self.dialog in (home(1200, 300), MENU, TOWNS, OFFER, JOBS):
+            with self.subTest(dialog=self.dialog):
+                self.assertEqual(claim_newbie(self.backend)["reason"], "window_blocked")
+                self.assertEqual(advance_job(self.backend, job=110)["reason"], "window_blocked")
+                self.assertEqual(self.commands, [])
+
     def test_expired_frame_between_menu_and_payment_does_not_restart_teleport(self):
         self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
         expired = []

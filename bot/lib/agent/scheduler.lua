@@ -4,6 +4,7 @@
 -- 不写游戏输入、不做业务决策、不理解具体执行体的内部状态。
 -- 所有跨会话交互都通过 env 提供的扁平标量 publish/read/event/poll；离线测试可用假 env。
 local protocol = require("lib.agent.protocol")
+local pool = require("lib.agent.goal_pool")
 local slots_module = require("lib.agent.slots")
 
 local M = {}
@@ -61,6 +62,7 @@ end
 
 local function goal_event_value(goal, state, reason)
     local value = {goal_id = goal.id, kind = goal.spec.kind or "unknown", state = state}
+    value.priority, value.preempted_by = goal.priority, goal.preempted_by
     if type(goal.spec.request_id) == "string" then value.request_id = goal.spec.request_id end
     if reason ~= nil then value.reason = tostring(reason) end
     local target = goal.spec.target
@@ -73,13 +75,14 @@ local function goal_event_value(goal, state, reason)
 end
 
 local function transition_goal(state, goal, next_state, reason, env)
-    if goal.state == next_state then return end
+    if goal.state == next_state and goal.reason == reason then return end
     goal.state = next_state
     goal.reason = reason
     goal.updated_at = env.now
     publish_event(env, protocol.GOAL_STATE_TOPIC, goal_event_value(goal, next_state, reason))
     if next_state ~= "pending" and next_state ~= "active" then
-        goal.runtime = nil -- 终态只保留结果，释放策略持有的地形与现场缓存。
+        goal.runtime = nil -- 挂起也不保留策略持有的地形与现场缓存。
+        if next_state == "suspended" then return end
         publish_event(env, protocol.GOAL_RESULT_TOPIC, goal_event_value(goal, next_state, reason))
     end
 end
@@ -184,32 +187,22 @@ local function goal_tasks(state, goal_id)
     return tasks
 end
 
-function M.submit_goal(state, spec, now)
-    if type(spec) ~= "table" or type(spec.kind) ~= "string" then return nil, "invalid_goal" end
-    local handler = state.handlers[spec.kind]
-    if not handler or type(handler.start) ~= "function" then return nil, "unknown_kind" end
-    state.next_goal = state.next_goal + 1
-    local goal = {
-        id = state.prefix .. "g" .. tostring(state.next_goal),
-        spec = spec,
-        state = "pending",
-        created_at = now,
-        tasks = {},
-    }
-    state.goals[goal.id] = goal
-    state.goal_order[#state.goal_order + 1] = goal.id
+local function start_tasks(state, goal, now)
+    local handler = state.handlers[goal.spec.kind]
     local ok, task_specs = pcall(handler.start, goal, now)
-    if not ok or type(task_specs) ~= "table" then
-        goal.state = "failed"
-        goal.reason = ok and "handler_invalid" or "handler_error"
-        return goal.id, nil
-    end
+    if not ok or type(task_specs) ~= "table" then return ok and "handler_invalid" or "handler_error" end
     for _, task_spec in ipairs(task_specs) do
         if type(task_spec) ~= "table" or not protocol.executor_name(task_spec.executor) then
-            goal.state = "failed"
-            goal.reason = "invalid_task"
-            return goal.id, nil
+            return "invalid_task"
         end
+    end
+    -- 重新排队时清掉已退役的编号，避免反复挂起后每拍遍历所有历史分段。
+    local order = {}
+    for _, id in ipairs(state.task_order) do
+        if state.tasks[id] then order[#order + 1] = id end
+    end
+    state.task_order = order
+    for _, task_spec in ipairs(task_specs) do
         state.next_task = state.next_task + 1
         local task = {
             id = state.prefix .. "t" .. tostring(state.next_task),
@@ -226,16 +219,69 @@ function M.submit_goal(state, spec, now)
         state.task_order[#state.task_order + 1] = task.id
         goal.tasks[#goal.tasks + 1] = task.id
     end
-    goal.state = "active"
+end
+
+function M.submit_goal(state, spec, now)
+    if type(spec) ~= "table" or type(spec.kind) ~= "string" then return nil, "invalid_goal" end
+    if spec.priority ~= nil and type(spec.priority) ~= "number" then return nil, "invalid_priority" end
+    local handler = state.handlers[spec.kind]
+    if not handler or type(handler.start) ~= "function" then return nil, "unknown_kind" end
+    state.next_goal = state.next_goal + 1
+    local goal = {
+        id = state.prefix .. "g" .. tostring(state.next_goal),
+        spec = spec,
+        priority = spec.priority or pool.NORMAL,
+        state = "pending",
+        created_at = now,
+        tasks = {},
+    }
+    pool.insert(state, goal)
+    goal.reason = start_tasks(state, goal, now)
+    goal.state = goal.reason and "failed" or "active"
     return goal.id, nil
+end
+
+function M.suspend_goal(state, goal_id, env, preempted_by)
+    local goal = state.goals[goal_id]
+    if not goal or goal.state ~= "active" and goal.state ~= "suspended" then return end
+    -- 主控明确暂停时撤销自动唤醒资格，即使当时已经因为槽冲突挂起。
+    goal.preempted_by, goal.needs_rebuild = preempted_by, preempted_by ~= nil
+    for _, task in ipairs(goal_tasks(state, goal_id)) do
+        if task.state == "active" then publish_control(state, task, "cancel", env) end
+        slots_module.release(state.slots, task.id)
+        task.state = "suspended"
+    end
+    transition_goal(state, goal, "suspended", preempted_by and "preempted" or "interrupted", env)
+    return goal.id
+end
+
+local function rebuild_goal(state, old, spec, env)
+    -- 只沿用目标身份。新任务重新排队取槽，旧执行体迟到的结果不能命中新任务。
+    cancel_remaining_tasks(state, old, env)
+    local goal = {
+        id = old.id, created_at = old.created_at, priority = old.priority, spec = spec, tasks = {},
+        state = old.state, reason = old.reason, updated_at = old.updated_at,
+    }
+    state.goals[goal.id] = goal
+    local reason = start_tasks(state, goal, env.now)
+    if reason then transition_goal(state, goal, "failed", reason, env) end
+    return goal
+end
+
+function M.resume_goal(state, goal_id, spec, env)
+    local old = state.goals[goal_id]
+    if not old or old.state ~= "suspended" or old.spec.kind ~= spec.kind then return nil, "not_suspended" end
+    local goal = rebuild_goal(state, old, spec, env)
+    if goal.state ~= "failed" then transition_goal(state, goal, "active", nil, env) end
+    return goal.id
 end
 
 function M.cancel_goal(state, goal_id, now)
     local goal = state.goals[goal_id]
     if not goal or goal.state == "done" or goal.state == "failed" or goal.state == "cancelled" then return end
-    goal.cancelled_at = now
+    goal.cancelled_at, goal.preempted_by = now, nil
     for _, task in ipairs(goal_tasks(state, goal_id)) do
-        if task.state == "pending" then
+        if task.state == "pending" or task.state == "suspended" then
             slots_module.release(state.slots, task.id)
             remove_task(state, task)
         else
@@ -338,21 +384,69 @@ local function check_liveness(state, env)
     env.hold_input = elapsed >= stale_ms / 1000
 end
 
-local function activate_pending(state, env)
-    local wait_ms = state.config.resource_wait_ms
-    for _, id in ipairs(state.task_order) do
+-- 先核对整组冲突，再撤下可抢占的目标。拿不到独占槽时不打断其它执行体。
+local function make_room(state, goal, ids, env)
+    local victims
+    for _, id in ipairs(ids) do
         local task = state.tasks[id]
-        if task and task.state == "pending" then
-            local ok, reason = slots_module.try_acquire(state.slots, task.id, task.slots)
-            if ok then
-                task.state = "active"
-                task.started_at = env.now
-                task.last_seen = env.now
-                task.pending_since = nil
-            elseif env.now - (task.pending_since or env.now) > wait_ms / 1000 then
-                complete_task(state, task, "failed", reason or "resource_unavailable", env)
+        if task and task.state ~= "active" then
+            for _, slot in ipairs(task.slots) do
+                local owner = state.tasks[slots_module.owner(state.slots, slot)]
+                if owner then
+                    local other = state.goals[owner.goal_id]
+                    if not goal.spec.can_preempt or not other.spec.preemptible or goal.priority >= other.priority then
+                        if task.waiting_for ~= owner.id then
+                            task.waiting_for = owner.id
+                            publish_event(env, "agent.task.wait", {goal_id = goal.id, task_id = id, slot = slot,
+                                priority = goal.priority, owner = owner.id, owner_goal = other.id})
+                        end
+                        return false, "slot_busy:" .. slot
+                    end
+                    victims = victims or {}
+                    victims[other.id] = true
+                end
             end
         end
+    end
+    if victims then
+        for id in pairs(victims) do M.suspend_goal(state, id, env, goal.id) end
+    end
+    return true
+end
+
+local function activate_pending(state, env)
+    for _, goal_id in ipairs(state.goal_order) do
+        local goal = state.goals[goal_id]
+        if goal.state ~= "active" and not goal.preempted_by then goto continue end
+        -- 旧分段的护航等子任务可能已经结束。先拆出完整新组，等槽期间不重复生成编号。
+        if goal.needs_rebuild then
+            local preempted_by = goal.preempted_by
+            goal = rebuild_goal(state, goal, goal.spec, env)
+            if goal.state == "failed" then goto continue end
+            goal.preempted_by = preempted_by
+        end
+        -- 可挂起的持续目标整组重算，未凑齐前不独占一半的槽，也不消耗短任务的等槽耐心。
+        if goal.spec.preemptible and not make_room(state, goal, goal.tasks, env) then goto continue end
+        if goal.preempted_by then
+            goal.preempted_by = nil
+            transition_goal(state, goal, "active", nil, env)
+        end
+        for _, id in ipairs(goal.tasks) do
+            local task = state.tasks[id]
+            if task and task.state == "pending" then
+                local ok, reason = true, nil
+                if not goal.spec.preemptible then ok, reason = make_room(state, goal, {id}, env) end
+                if ok then ok, reason = slots_module.try_acquire(state.slots, task.id, task.slots) end
+                if ok then
+                    task.state = "active"
+                    task.started_at, task.last_seen = env.now, env.now
+                    task.pending_since, task.waiting_for = nil, nil
+                elseif not goal.spec.preemptible and env.now - task.pending_since > state.config.resource_wait_ms / 1000 then
+                    complete_task(state, task, "failed", reason or "resource_unavailable", env)
+                end
+            end
+        end
+        ::continue::
     end
 end
 

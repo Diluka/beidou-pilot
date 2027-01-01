@@ -4,6 +4,7 @@ local encounter = require("lib.combat.encounter")
 local loot = require("lib.loot")
 local focus = require("lib.combat.focus")
 local walk = require("lib.movement.walk")
+local pool = require("lib.agent.goal_pool")
 local M = {}
 
 local heights = { -2175, -1455, -435 }
@@ -150,13 +151,19 @@ function M.step(ctx, s, q)
     end
 
     if floor and s.pending[floor] then
-        if pass and distance < 15 and pass.landed then
+        -- 脚边落证优先；其余时候先尝试本层接战，不能出手时仍沿原路线向证靠近。
+        s.goals = s.goals or pool.new()
+        local close = pass and distance < 15 and pass.landed
+        pool.update(s.goals, "take_pass", pass, close and pool.URGENT or pool.BACKGROUND)
+        pool.update(s.goals, "clear_floor", target, pool.NORMAL)
+        local goal = pool.first(s.goals)
+        if goal and goal.id == "take_pass" and close then
             q.phase = "final_pickup"
             local ok, reason = loot.pulse(p, s, pass, t)
             if ok == nil then return "failed", reason end
             return
         end
-        if target and math.abs(target.y - y) < 57 then
+        if goal and goal.id == "clear_floor" and math.abs(target.y - y) < 57 then
             if q.hold then return end
             local handled, reason, _, stance = encounter.target(ctx, q, target)
             if handled == nil then return "failed", reason end

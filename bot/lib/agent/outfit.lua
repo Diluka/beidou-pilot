@@ -3,9 +3,12 @@ local config = require("lib.config")
 local activity = require("lib.agent.activity")
 local equipment = require("lib.equipment")
 local handoff = require("lib.agent.handoff")
+local hunt_order = require("lib.agent.hunt_order")
 local io_module = require("lib.io")
+local pool = require("lib.agent.goal_pool")
 local protocol = require("lib.agent.protocol")
 local refuge = require("lib.agent.idle_refuge")
+local displacement = require("lib.movement.displacement")
 local M = {}
 
 function M.new(root)
@@ -24,13 +27,15 @@ function M.observe(worker, ctx)
     local self, report, now = worker.gear, worker.report, ctx.tick.time
     if self.state.pending or self.state.unknown then return end
     if not config.enabled(worker.root, "equip") then
+        pool.remove(worker.pool, "equip")
         release(self, ctx)
         report.equipment_candidate, report.equipment_slot, report.equipment_need = nil, nil, nil
         report.equipment, report.equipment_reason = "disabled", nil
         self.next_check = 0
         return
     end
-    if now < self.next_check and not self.anchor and self.scene == ctx.game.world.scene_generation then return end
+    local same_scene = self.scene == ctx.game.world.scene_generation
+    if now < self.next_check and not self.anchor and same_scene then return end
     self.next_check, self.scene = now + 1, ctx.game.world.scene_generation
     local plan, reason = equipment.inspect(self.state, ctx.game, worker.job and worker.job.purchased_ref)
     local item = plan and plan.candidate
@@ -42,23 +47,25 @@ function M.observe(worker, ctx)
             need = plan.starter_weapon})
     end
     if not item then
+        pool.remove(worker.pool, "equip")
         release(self, ctx)
         report.equipment_candidate, report.equipment_slot = nil, nil
         report.equipment, report.equipment_reason = reason or "watching", nil
         return
     end
-    if report.equipment_candidate ~= item.item_id or report.equipment_slot ~= item.destination_slot then
+    if not same_scene or report.equipment_candidate ~= item.item_id or report.equipment_slot ~= item.destination_slot then
         io_module.event(ctx, "agent/equipment", {status = "candidate", item_id = item.item_id,
             destination_slot = item.destination_slot})
+        if not self.anchor then report.equipment, report.equipment_reason = "waiting_safe", "waiting_activity" end
     end
     report.equipment_candidate, report.equipment_slot = item.item_id, item.destination_slot
-    if not self.anchor then report.equipment, report.equipment_reason = "waiting_safe", "waiting_activity" end
+    self.recheck_position = true
+    if not worker.job then pool.offer(worker.pool, "equip", pool.BACKGROUND, "waiting_activity") end
 end
 
 function M.step(worker, ctx, world, sessions, busy)
     local self, report, job = worker.gear, worker.report, worker.job
     local now, c = ctx.tick.time, world.character
-    if job and (job.equipped or job.equip_skipped or job.equip_error) then return false end
     local expected = job and not job.target and job.purchased_ref or nil
     local enabled = config.enabled(worker.root, "equip")
     local unavailable = not enabled or busy or worker.suppress or worker.feeding or worker.child
@@ -66,7 +73,14 @@ function M.step(worker, ctx, world, sessions, busy)
         or (job and (job.kind ~= "supply" or job.returning or job.purchased_ref and not expected
             or job.target and job.target ~= world.map_id))
     if not self.state.pending and not self.state.unknown then
+        if job then
+            pool.remove(worker.pool, "equip") -- 到店整备和购装归本趟补给，不和自己排队。
+            if job.equipped or job.equip_skipped or job.equip_error then return false end
+        end
         if unavailable then
+            if enabled and not job and report.equipment_candidate then
+                pool.offer(worker.pool, "equip", pool.BACKGROUND, "waiting_activity")
+            end
             release(self, ctx)
             if not enabled then
                 self.deadline = nil
@@ -87,10 +101,10 @@ function M.step(worker, ctx, world, sessions, busy)
                 return false
             end
         end
-        -- 持续狩猎只有调度器明确等待才算空档，攻击动画结束或两次出手间放键不算。
         local current = not job and activity.snapshot(ctx, world)
+        local travel = current and current.kind == "hunt" and current.phase == "travel"
         local reason
-        if current and current.kind ~= "idle" and not (current.phase == "wait"
+        if current and current.kind ~= "idle" and not travel and not (current.phase == "wait"
             and (current.kind == "hunt" or current.kind == "follow")) then
             reason = "waiting_activity"
         elseif not c or not c.action_idle or c.attacking or not c.on_ground or c.on_rope
@@ -100,16 +114,38 @@ function M.step(worker, ctx, world, sessions, busy)
             reason = "inventory_busy"
         elseif not job and not handoff.release(ctx, sessions) then
             reason = "waiting_activity"
-        elseif report.equipment_reason == "unsafe_position" and not job then
+        elseif travel then
+            -- 只借地面路段自然交接的一拍。原版动作空闲不代表方向已放开，也不代表可以打断起跳。
+            local state = ctx.state.agent_manager
+            local motion, order = hunt_order.continuation(ctx, state, world)
+            local coord = state.coord
+            local movement = ctx.shared.read(protocol.state_topic("movement"))
+            local edge = movement and movement.value.edge
+            if motion ~= "travel" or order.scope_seq ~= (coord and coord.live and coord.scope_seq)
+                or edge ~= "walk" and edge ~= "step" then
+                reason = "waiting_activity"
+            elseif refuge.map_risk(ctx) == nil then
+                reason = "observation_unavailable"
+            elseif not displacement.clear(world, c.x, c.x, c.y) then
+                reason = "nearby_threat" -- 赶路时只是本拍让行，不据此要求回城整备。
+            end
+        elseif report.equipment_reason == "unsafe_position" and not self.recheck_position and not job then
             return false -- 下次盘点再检查野外地形。
         else
             -- 仅在已确认有风险的地图复核脚下平台。缺少观察不能触发外出整备。
+            self.recheck_position = nil
             local risk = refuge.map_risk(ctx)
             if risk == nil then reason = "observation_unavailable"
             elseif risk and not refuge.safe_here(ctx, world) then reason = "unsafe_position" end
         end
+        if not job then
+            local goal = pool.offer(worker.pool, "equip", pool.BACKGROUND, reason)
+            if not reason and pool.first(worker.pool) ~= goal then reason = "waiting_priority" end
+        end
         if reason then
             release(self, ctx)
+            -- 本拍补给已盘点。首次确认没有安全落点后，下拍让补给复核职业入门武器需求。
+            if not job and reason == "unsafe_position" and report.equipment_reason ~= reason then worker.next_check = 0 end
             report.equipment, report.equipment_reason = "waiting_safe", reason
             if reason == "inventory_busy" and job and job.before_shop_until then return now < job.before_shop_until end
             return expected ~= nil
@@ -126,11 +162,14 @@ function M.step(worker, ctx, world, sessions, busy)
             release(self, ctx)
             return expected ~= nil
         end
-        if not point or not handoff.release(ctx, sessions) then return true end
-        if c.x ~= point.x or c.y ~= point.y then point.x, point.y = c.x, c.y; return true end
+        if not travel then
+            if not point or not handoff.release(ctx, sessions) then return true end
+            if c.x ~= point.x or c.y ~= point.y then point.x, point.y = c.x, c.y; return true end
+        end
     elseif self.anchor then
         ctx.shared.publish(protocol.EQUIPMENT_TOPIC, true, protocol.STATE_TTL_MS, "role")
     end
+    pool.remove(worker.pool, "equip")
     local status, reason = equipment.step(self.state, ctx, expected)
     if report.equipment ~= status or report.equipment_reason ~= reason then
         io_module.event(ctx, "agent/equipment", {status = status, reason = reason, purchased = expected ~= nil})

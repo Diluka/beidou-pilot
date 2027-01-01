@@ -5,6 +5,7 @@ local attack = require("lib.combat.opportunity")
 local encounter = require("lib.combat.encounter")
 local terrain = require("lib.terrain")
 local loot = require("lib.loot")
+local pool = require("lib.agent.goal_pool")
 local M = {}
 
 local first, main, room, third = 922010100, 922010200, 922010201, 922010300
@@ -108,6 +109,7 @@ function M.step(ctx, s, q)
     if map == room then s.trapped = true end
     if s.scene ~= q.scene then
         s.scene, s.field, s.travel, s.opened = q.scene, {}, {}, {}
+        s.goals = pool.new()
         s.route, s.empty, s.target, s.leaving = nil, nil, nil, nil
     end
     local function action(_, reason)
@@ -210,6 +212,15 @@ function M.step(ctx, s, q)
     -- 已到脚边的票优先捡，跨台动作途中不抢键，其他分区的怪只从当前站位打。
     local close = drop and math.abs(c.y - drop.y) < 30 and math.abs(c.x - drop.x) < 65
     local busy = travel.busy(s.field.travel or s.travel)
+    -- 本层清场与收票共享行程，挡路时先清怪。原地清路的出手机会不改变分工和行程目标。
+    local guarding = drop
+        and fight
+        and math.abs(target.y - c.y) <= 150
+        and (target.y - c.y) * (target.y - drop.y) <= 0
+        and distance(c, target) < distance(c, drop)
+    if busy then guarding = fight and s.field.action == "fight" end
+    pool.update(s.goals, "take_pass", drop, pool.URGENT, not close and guarding and "guarded")
+    pool.update(s.goals, "clear_floor", target, pool.NORMAL)
     if not close and nearby[1] and c.on_ground and not c.on_rope and not busy then
         local nav = ctx.scene.terrain.navigation
         local index = nav and terrain.platform_at(nav, c.x, c.y, 5)
@@ -225,18 +236,11 @@ function M.step(ctx, s, q)
             end
         end
     end
-    if drop then
-        local guarding = fight
-            and math.abs(target.y - c.y) <= 150
-            and (target.y - c.y) * (target.y - drop.y) <= 0
-            and distance(c, target) < distance(c, drop)
-        if busy then guarding = fight and s.field.action == "fight" end
-        if close or not guarding then
-            s.empty, s.target, q.phase = nil, drop.object_id, "take_pass"
-            return action(field.take(ctx, s.field, q, drop))
-        end
-    end
-    if target then
+    local goal = pool.first(s.goals)
+    if goal and goal.id == "take_pass" then
+        s.empty, s.target, q.phase = nil, drop.object_id, "take_pass"
+        return action(field.take(ctx, s.field, q, drop))
+    elseif goal then
         s.empty, s.target, q.phase = nil, target.object_id, fight and "fight" or "break_box"
         if fight then return action(field.fight(ctx, s.field, q, target, ids)) end
         return action(field.box(ctx, s.field, q, target))

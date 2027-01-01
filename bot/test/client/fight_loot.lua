@@ -194,7 +194,14 @@ do
     end
     assert(c:expect("move", c:count("move") + 1).keys[1] == "left")
     slow.active = false
-    c:expect("skill", c:count("skill") + 1)
+    -- 同层仍有可攻击目标。未落地的票不抢出手，落地后先捡；票消失就恢复清场。
     c.scene.drops[1].item_id = 4001008
+    c.scene.drops[1].landed = false
+    c:expect("skill", c:count("skill") + 1)
+    assert(c:count("pickup") == 0)
+    c.scene.drops[1].landed = true
     c:expect("pickup")
+    c.scene.drops = {}
+    c:expect("skill", c:count("skill") + 1)
+    assert(c:count("pickup") == 1)
 end
