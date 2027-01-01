@@ -42,7 +42,8 @@ nodes:
     kind: capability
     name: tick 调度与动作槽提交
     summary: 每个会话按 @tick.gear 档位到期调用 main(context)，上下文状态跨调用保留；所有会话共享客户端唯一 player 状态机，回调返回后统一提交意图差异。慢帧跳过过期周期，不补跑旧判断。
-    aliases: ["@tick.gear", "@tick.budget_ms", "context.state", 动作槽]
+    notes: Bot 在首次装载、交接续启和每拍决策时分别按 Lua 执行的指令数限制死循环。线程停顿或慢读取只增加耗时，不耗用指令额度。自备脚本未指定指令数时仍使用墙钟预算。显式的总期限独立生效。
+    aliases: ["@tick.gear", "@tick.budget_ms", "@tick.budget_instructions", "context.state", 动作槽]
     anchors:
       - {kind: symbol, file: beidou-ijl15/ezorsia/AgentBridge.cpp, value: UpdateHook, description: 分开记录宿主更新间隔、原版追赶步数和桥开销，不拿脚本耗时当整帧耗时。}
       - {kind: symbol, file: shared/lua-runtime/TickRuntime.cpp, value: TickRuntime::StartSession, description: 会话区分顶层初始化与后续回调耗时；初始化超限拒绝启动，未执行初始化时耗时未知。}
@@ -236,7 +237,7 @@ relations:
   - {from: script-execution.run, type: constrained_by, to: script-execution.effect-boundary, summary: 运行结束仅报告执行事实，游戏目标需另外观察。}
   - {from: script-execution.tick-scheduling, type: consumes, to: script-execution.lua-api, summary: 调度只消费 tick 上下文与共享 player 动作槽。}
   - {from: script-execution.tick-scene, type: part_of, to: script-execution, summary: 当前静态场景、原生导航数据与跨图路线查询由执行领域定义接口。}
-  - {from: script-execution.tick-scheduling, type: constrained_by, to: script-execution.trusted-source, summary: 单次调用预算限制入口执行时间。}
+  - {from: script-execution.tick-scheduling, type: constrained_by, to: script-execution.trusted-source, summary: 每次调用按声明限制执行指令数或耗时。}
   - {from: script-execution.cancel, type: writes, to: script-execution.session, summary: 停止会话并在释放后更新终态。}
   - {from: script-execution.cancel, type: constrained_by, to: client-session.identity, summary: 不向后继实例或其他控制者补发旧取消。}
   - {from: script-execution.status, type: reads, to: script-execution.session, summary: 读取会话状态、调度与所属输入释放事实。}

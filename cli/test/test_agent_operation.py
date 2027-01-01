@@ -1175,6 +1175,22 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.fence()["status"], "completed")
         self.assertEqual(len(self.actions), 1)
 
+    def test_teleport_published_start_with_a_late_reply_does_not_reject_the_original_move(self):
+        result = self.move()
+        starts = []
+
+        def late_start(args, timeout):
+            if args == ["script", "start"]:
+                starts.append(args)
+                return {"ok": False, "error": {"code": "bridge_timeout", "details": {"script_submitted": True}}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = late_start
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertFalse(result.exists())
+        self.assertEqual((len(starts), len(self.actions)), (1, 1))
+
     def test_teleport_ambiguous_start_never_issues_an_idle_start(self):
         result = self.move()
         starts = []

@@ -1,5 +1,5 @@
 -- @tick.gear 1
--- @tick.budget_ms 250
+-- @tick.budget_instructions 10000000
 -- @tick.overrun skip
 -- Managed by the client instance. This session never submits player actions.
 local config = require("lib.config")

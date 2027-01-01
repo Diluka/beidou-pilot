@@ -1,13 +1,14 @@
-"""只监督本次运行实际提交的无限期主控，不从历史脚本推断启动意图。"""
+"""只监督本次运行明确登记的首次启动和无限期主控，不从历史脚本推断启动意图。"""
 
 import json
 import os
 from pathlib import Path
 import sys
+import time
 
 from .backend import Backend
 from .bot_management import bot_root
-from .bot_package import is_agent_manager
+from .bot_package import is_agent_manager, is_bot_package
 from .bridge import BridgeClient, BridgeSnapshot
 from .control import control
 from .control_lease import atomic_write_text, hold_workflow_lock
@@ -16,6 +17,8 @@ from .quick_mailbox import bound_character
 
 
 RECORD = "bot-resident.json"
+PENDING_START = "bot-autostart.pending"
+INIT_RETRY_SECONDS = 5
 
 
 def check_identity(backend: Backend, state: BridgeSnapshot) -> None:
@@ -33,10 +36,13 @@ def _identity(backend: Backend, state: BridgeSnapshot, script_id: str) -> dict[s
     }
 
 
-def record(backend: Backend, state: BridgeSnapshot, script_id: str) -> None:
+def record(backend: Backend, state: BridgeSnapshot, script_id: str, *, rejected_command: str | None = None) -> None:
     # 在发布前替换旧会话。即使等待受理时 CLI 被中断，也只能核对新 ID，不能再按旧失败重发。
+    identity = _identity(backend, state, script_id)
+    if rejected_command:
+        identity["rejected_command"] = rejected_command
     try:
-        atomic_write_text(backend.runtime.run_dir / RECORD, json.dumps(_identity(backend, state, script_id)) + "\n")
+        atomic_write_text(backend.runtime.run_dir / RECORD, json.dumps(identity) + "\n")
     except OSError as error:
         raise ClientError("bot_resident_record_failed", "无法记录常驻会话，未发布主控。") from error
 
@@ -48,13 +54,15 @@ def request_restart(root: Path, run_id: str) -> None:
 def recoverable(backend: Backend, state: BridgeSnapshot, package: Path) -> tuple[str, bool] | None:
     """返回本次常驻会话号和是否应重启客户端。"""
     # 正常交接（包括已消费唤醒但结果未知）只归原编排事务处理。短探针可能晚于主控结束。
-    manager = next((s for s in reversed(state.get("scripts", [])) if is_agent_manager(s, package)), None)
-    if not manager or not manager.get("id"):
+    registration = backend.runtime.run_dir / RECORD
+    try:
+        recorded = json.loads(registration.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ClientError("bot_resident_unavailable", "无法核实常驻会话，未恢复待命。") from error
+    if not isinstance(recorded, dict) or not (script_id := recorded.get("script_id")):
         return None
-    restart = manager["status"] == "completed" and manager.get("return_reason") == "dialog_blocked"
-    if not restart and manager["status"] not in ("failed", "cancelled"):
-        return None
-    if manager.get("return_reason") in ("agent_handoff", "advance_handoff", "reward_handoff"):
+    rejected = recorded.pop("rejected_command", None)
+    if recorded != _identity(backend, state, script_id):
         return None
     # 自备脚本的提交进程可能已退出，但桥还未取走它的命令。
     if (backend.paths.bridge / "command.txt").exists():
@@ -62,23 +70,64 @@ def recoverable(backend: Backend, state: BridgeSnapshot, package: Path) -> tuple
     root = bot_root(backend.root)
     if any((root / name).exists() for name in ("agent-operation.request", "advance.request", "reward.request")):
         return None
-    try:
-        recorded = json.loads((backend.runtime.run_dir / RECORD).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise ClientError("bot_resident_unavailable", "无法核实常驻会话，未恢复待命。") from error
-    return (manager["id"], restart) if recorded == _identity(backend, state, manager["id"]) else None
+    if rejected:
+        # 取令时已换图或没有就绪帧。桥明确拒收了本次命令，没有创建会话。
+        if state["command"] != {"id": rejected, "status": "rejected", "reason": "invalid_or_stale_command"}:
+            return None
+        return script_id, False
+    for manager in reversed(state.get("scripts", [])):
+        # 初始化可能还没有加载主控模块。只允许登记的拒绝会话补位，不把被拒的子脚本当主控。
+        if is_agent_manager(manager, package) or (
+            manager["id"] == script_id and manager["status"] == "rejected" and is_bot_package(manager, package)
+        ):
+            break
+    else:
+        return None
+    if manager["id"] != script_id or manager.get("control_released") is not True:
+        return None
+    restart = manager["status"] == "completed" and manager.get("return_reason") == "dialog_blocked"
+    if manager["status"] == "rejected":
+        tick = manager.get("tick")
+        if (
+            manager.get("reason") != "tick_overrun"
+            or not isinstance(tick, dict)
+            or tick.get("index") != 0
+            # 每次发布前都会更新登记，连续初始化超限也不随监督器频繁重发。
+            or time.time() - registration.stat().st_mtime < INIT_RETRY_SECONDS
+        ):
+            return None
+    elif not restart and manager["status"] not in ("failed", "cancelled"):
+        return None
+    if manager.get("return_reason") in ("agent_handoff", "advance_handoff", "reward_handoff"):
+        return None
+    return script_id, restart
 
 
 def poll(root: Path) -> bool:
     from . import bot_start
 
     run = os.environ.get("RUN_ID")
-    if not run or not (root / "runtime/runs" / run / RECORD).is_file():
+    if not run:
+        return False
+    directory = root / "runtime/runs" / run
+    pending = directory / PENDING_START
+    initial = not (directory / RECORD).is_file()
+    if initial and not pending.is_file():
         return False
     try:
         backend = Backend(root)
         bridge = BridgeClient(root)
         state = bridge.snapshot()
+        if initial:
+            check_identity(backend, state)
+            with hold_workflow_lock(root / "state/maple-workflow.lock"), control(backend, "resident"):
+                if (directory / RECORD).exists() or (backend.paths.bridge / "command.txt").exists():
+                    return False
+                if bot_start._running_agent(state, check_handoff_in=bot_root(root)) is not None:
+                    return False
+                pending.unlink()
+                bot_start.autostart_manager(backend)
+                return True
         recovery = recoverable(backend, state, bot_start.IMAGE_BOT_ROOT)
         if not recovery or bot_start._running_agent(state, check_handoff_in=bot_root(root)) is not None:
             return False

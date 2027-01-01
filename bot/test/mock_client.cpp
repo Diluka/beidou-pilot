@@ -17,6 +17,7 @@ extern "C" {
 #include <memory>
 #include <set>
 #include <string_view>
+#include <thread>
 
 namespace {
 using namespace MapleControl;
@@ -414,6 +415,13 @@ struct MockClient final : TickAdapter {
 };
 
 std::unique_ptr<MockClient> client;
+std::string delayedRead;
+
+// Stall one real host read without adding any work to the Bot VM.
+int DelayRead(lua_State* lua) {
+    delayedRead = luaL_checkstring(lua, 1);
+    return 0;
+}
 
 int Reset(lua_State*) {
     static int index = 0;
@@ -513,6 +521,10 @@ std::time_t __wrap_time(std::time_t* p) {
 FILE* __real_fopen64(const char*, const char*);
 
 FILE* __wrap_fopen64(const char* path, const char* mode) {
+    if (!delayedRead.empty() && *mode == 'r' && delayedRead == path) {
+        delayedRead.clear();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
     return __real_fopen64(Local(path).c_str(), mode);
 }
 
@@ -537,9 +549,9 @@ int main(int argc, char** argv) {
     lua_pushstring(lua, argv[1]);
     lua_setglobal(lua, "BOT_ROOT");
     const luaL_Reg functions[] = {
-        {"reset", Reset},       {"start", Start},       {"observe", ObserveHeat}, {"tick", Tick},
-        {"sessions", Sessions}, {"feedback", Feedback}, {"cancel", Cancel},       {"expect_failure", ExpectFailure},
-        {nullptr, nullptr}};
+        {"reset", Reset},          {"start", Start},       {"observe", ObserveHeat}, {"tick", Tick},
+        {"sessions", Sessions},    {"feedback", Feedback}, {"cancel", Cancel},       {"expect_failure", ExpectFailure},
+        {"delay_read", DelayRead}, {nullptr, nullptr}};
     luaL_newlib(lua, functions);
     lua_setglobal(lua, "mock_native");
     lua_getglobal(lua, "debug");

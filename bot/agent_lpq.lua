@@ -1,5 +1,5 @@
 -- @tick.gear 4
--- @tick.budget_ms 250
+-- @tick.budget_instructions 10000000
 local run = require("lib.lpq.run")
 local protocol = require("lib.agent.protocol")
 

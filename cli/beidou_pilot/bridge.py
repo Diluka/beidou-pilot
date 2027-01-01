@@ -171,7 +171,8 @@ class BridgeTick(TypedDict):
     delta: float
     scene_generation: int
     overrun: bool
-    budget_ms: float
+    budget_ms: float | None
+    budget_instructions: NotRequired[int]
     overrun_policy: Literal["abort", "skip"]
     abort_commit: bool
     overruns: int

@@ -9,7 +9,9 @@ extern "C" {
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <set>
@@ -419,6 +421,15 @@ bool ParseTickConfig(const std::string& source, TickConfig& config, std::string&
                 return false;
             }
             config.budgetMs = number;
+        } else if (key == "@tick.budget_instructions") {
+            char* stop = nullptr;
+            const auto count = std::strtoll(value.c_str(), &stop, 10);
+            if (value.empty() || value.front() < '1' || value.front() > '9' || stop != value.c_str() + value.size()
+                || count > INT_MAX) {
+                error = "@tick.budget_instructions must be a positive int32 without leading zeros";
+                return false;
+            }
+            config.budgetInstructions = static_cast<int>(count);
         } else if (key == "@tick.overrun") {
             if (value != "abort" && value != "skip") {
                 error = "@tick.overrun must be abort or skip";
@@ -435,6 +446,10 @@ bool ParseTickConfig(const std::string& source, TickConfig& config, std::string&
             error = "unknown tick declaration: " + key;
             return false;
         }
+    }
+    if (config.budgetInstructions && seen.count("@tick.budget_ms")) {
+        error = "choose either @tick.budget_ms or @tick.budget_instructions";
+        return false;
     }
     return true;
 }
@@ -647,8 +662,9 @@ struct TickRuntime::Impl {
         return kSessionPhaseNames.size();
     }
 
-    static bool BudgetExceeded(const Session& session, Clock::time_point now) {
-        return std::chrono::duration<double, std::milli>(now - session.started).count() >= session.config.budgetMs;
+    static bool WallBudgetExceeded(const Session& session, Clock::time_point now) {
+        return !session.config.budgetInstructions
+               && std::chrono::duration<double, std::milli>(now - session.started).count() >= session.config.budgetMs;
     }
 
     static void NoteOverrun(Session& session) {
@@ -767,10 +783,18 @@ struct TickRuntime::Impl {
 
     static void Budget(lua_State* lua, lua_Debug*) {
         auto& session = Self(lua);
-        if (BudgetExceeded(session, Clock::now())) {
+        if (session.config.budgetInstructions || WallBudgetExceeded(session, Clock::now())) {
             NoteOverrun(session);
             luaL_error(lua, "tick execution budget exceeded");
         }
+    }
+
+    static void BeginCall(Session& session) {
+        // Reset the VM counter separately for initialization and every main call.
+        // The steady clock still measures pauses for diagnostics, not as Lua work.
+        if (session.config.budgetInstructions)
+            lua_sethook(session.lua, Budget, LUA_MASKCOUNT, session.config.budgetInstructions);
+        session.started = Clock::now();
     }
 
     static Session& Invocation(lua_State* lua) {
@@ -854,7 +878,7 @@ struct TickRuntime::Impl {
         const auto phase = PhaseIndex(name);
         if (phase == kSessionPhaseNames.size()) return luaL_error(lua, "undefined tick profile phase");
         const auto now = Clock::now();
-        if (BudgetExceeded(session, now)) NoteOverrun(session);
+        if (WallBudgetExceeded(session, now)) NoteOverrun(session);
         FinishPhase(session, now);
         session.phase = phase;
         session.phaseStarted = now;
@@ -2334,7 +2358,7 @@ struct TickRuntime::Impl {
         lua_pushvalue(lua, -1);
         session.game = luaL_ref(lua, LUA_REGISTRYINDEX);
         lua_setglobal(lua, "game");
-        lua_sethook(lua, Budget, LUA_MASKCOUNT, 1000);
+        if (!session.config.budgetInstructions) lua_sethook(lua, Budget, LUA_MASKCOUNT, 1000);
     }
 
     bool SameScene() {
@@ -2394,24 +2418,33 @@ struct TickRuntime::Impl {
         for (auto& session : sessions) InstallScene(*session);
     }
 
+    // Outside lua_pcall the host must not invoke __index (or its budget hook).
+    static void RawField(lua_State* lua, int index, const char* key) {
+        const int table = lua_absindex(lua, index);
+        lua_pushstring(lua, key);
+        lua_rawget(lua, table);
+    }
+
     bool Context(Session& session, std::string& error) {
         auto* lua = session.lua;
         // The chunk result is the only wrapper protocol. Global main gets a new
         // empty context; user globals cannot smuggle stale CLI identity into it.
         if (lua_istable(lua, -1)) {
-            lua_getfield(lua, -1, "main");
+            RawField(lua, -1, "main");
             if (!lua_isfunction(lua, -1)) {
                 error = "tick chunk must return a main function";
                 return false;
             }
             session.main = luaL_ref(lua, LUA_REGISTRYINDEX);
-            lua_getfield(lua, -1, "context");
+            RawField(lua, -1, "context");
             if (!lua_istable(lua, -1)) {
                 error = "tick chunk must return a context table";
                 return false;
             }
         } else {
-            lua_getglobal(lua, "main");
+            lua_pushglobaltable(lua);
+            RawField(lua, -1, "main");
+            lua_remove(lua, -2);
             if (!lua_isfunction(lua, -1)) {
                 error = "tick script must define main(context)";
                 return false;
@@ -2424,14 +2457,14 @@ struct TickRuntime::Impl {
             error = "tick context must be a plain table";
             return false;
         }
-        lua_getfield(lua, context, "scene");
+        RawField(lua, context, "scene");
         if (!lua_isnil(lua, -1)) {
             if (!lua_istable(lua, -1)) {
                 error = "context.scene must be a table";
                 return false;
             }
             const int scene = lua_absindex(lua, -1);
-            lua_getfield(lua, scene, "instance_id");
+            RawField(lua, scene, "instance_id");
             if (!lua_isnil(lua, -1)
                 && (lua_type(lua, -1) != LUA_TSTRING || observed.instanceId.size() != lua_rawlen(lua, -1)
                     || observed.instanceId != lua_tostring(lua, -1))) {
@@ -2444,7 +2477,7 @@ struct TickRuntime::Impl {
                 {"map_id", {observed.mapKnown, observed.mapId}},
                 {"scene_generation", {true, observed.sceneGeneration}}};
             for (const auto& anchor : anchors) {
-                lua_getfield(lua, scene, anchor.first);
+                RawField(lua, scene, anchor.first);
                 if (!lua_isnil(lua, -1)
                     && (!anchor.second.first || !lua_isinteger(lua, -1) || lua_tointeger(lua, -1) < 0
                         || static_cast<std::uint64_t>(lua_tointeger(lua, -1)) != anchor.second.second)) {
@@ -2706,6 +2739,7 @@ struct TickRuntime::Impl {
         const bool owned = OwnsInput(session);
         auto logTail = Value::Array();
         for (const auto& line : session.logTail) logTail.Add(line);
+        const auto budgetMs = session.config.budgetInstructions ? Value{} : Value(session.config.budgetMs);
         auto status =
             Value::Object({{"id", session.id},
                            {"status", session.status},
@@ -2735,12 +2769,14 @@ struct TickRuntime::Impl {
                                                    {"scene_generation", session.generation},
                                                    {"overrun", session.previousOverrun},
                                                    {"overruns", session.overruns},
-                                                   {"budget_ms", session.config.budgetMs},
+                                                   {"budget_ms", budgetMs},
                                                    {"overrun_policy", session.config.skipOverrun ? "skip" : "abort"},
                                                    {"abort_commit", session.config.abortCommit},
                                                    {"profile", ProfileValue()},
                                                    {"session_profile", SessionProfileValue(session)}})},
                            {"player", session.observer ? Value{} : Player()}});
+        if (session.config.budgetInstructions)
+            status["tick"]["budget_instructions"] = session.config.budgetInstructions;
         if (session.PackageMode()) {
             // Only directory sessions expose package origin; single-file loading
             // keeps its existing status shape.
@@ -2866,13 +2902,12 @@ bool TickRuntime::StartSession(const std::string& scriptId, const std::string& s
         error = message != nullptr ? message : "Lua load failed";
         return reject("script_load_error");
     }
-    session.started = Clock::now();
+    Impl::BeginCall(session);
     const int loaded = lua_pcall(session.lua, 0, 1, msgh);
     if (msgh != 0) lua_remove(session.lua, msgh);
-    const auto initialization = Clock::now() - session.started;
-    session.initializationUs = std::chrono::duration<double, std::micro>(initialization).count();
-    if (session.overran
-        || std::chrono::duration<double, std::milli>(initialization).count() >= session.config.budgetMs) {
+    const auto finished = Clock::now();
+    session.initializationUs = std::chrono::duration<double, std::micro>(finished - session.started).count();
+    if (session.overran || Impl::WallBudgetExceeded(session, finished)) {
         error = "tick execution budget exceeded during initialization";
         return reject("tick_overrun");
     }
@@ -3033,7 +3068,7 @@ void TickRuntime::Tick(bool sceneChanged) {
             session.eventPollCalls = 0;
             session.overran = false;
             session.overrunPhase.clear();
-            session.started = Clock::now();
+            Impl::BeginCall(session);
             session.phase = 0;
             session.phaseStarted = session.started;
             session.phaseActive = true;
@@ -3042,7 +3077,7 @@ void TickRuntime::Tick(bool sceneChanged) {
             session.lastUs = std::chrono::duration<double, std::micro>(finished - session.started).count();
             runtime.luaTiming.Record(session.lastUs);
             session.maxUs = (std::max)(session.maxUs, session.lastUs);
-            if (Impl::BudgetExceeded(session, finished)) Impl::NoteOverrun(session);
+            if (Impl::WallBudgetExceeded(session, finished)) Impl::NoteOverrun(session);
             if (session.overran) {
                 if (session.overrunPhase.empty()) session.overrunPhase = kSessionPhaseNames[session.phase];
                 session.lastOverrunPhase = session.overrunPhase;
@@ -3062,7 +3097,7 @@ void TickRuntime::Tick(bool sceneChanged) {
                         session.error = session.returnReason.Type() == Value::Kind::String ? session.returnReason.Text()
                                                                                            : "script returned failed";
                 } else if (lua_istable(lua, -2)) {
-                    lua_getfield(lua, -2, "done");
+                    Impl::RawField(lua, -2, "done");
                     done = lua_toboolean(lua, -1) != 0;
                     lua_pop(lua, 1);
                 }

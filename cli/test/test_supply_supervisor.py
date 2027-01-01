@@ -191,6 +191,51 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertFalse(supervisor.control_lease_path.exists())
 
     @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_advance_missing_frame_before_binding_only_recovers_idle(self):
+        path, session, _, _, action = self.quick_handoff("advance", job=110)
+        del action["deadline_ms"]
+        path.write_text(session + "\n")
+        supervisor = self.supervisor()
+        supervisor.now_ms = lambda: 100000
+
+        def run(args, timeout):
+            self.cli_calls.append(args[0])
+            if args[0] == "quick":
+                return response({"request_id": session, "status": "rejected", "reason": "stale_bridge_state"})
+            self.assertEqual(os.environ["BEIDOU_HANDOFF_IDLE"], "resident")
+            self.assertNotIn("BEIDOU_ADVANCE_RESUME", os.environ)
+            return response({"status": "running"})
+
+        supervisor.runner = run
+        self.assertTrue(supervisor.poll_once())
+        self.assertTrue(supervisor.poll_once())
+        self.assertEqual(self.cli_calls, ["quick", "script"])
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_advance_rechecks_a_late_frame_after_job_change_without_second_advance(self):
+        path, session, state, _, action = self.quick_handoff("advance", job=110)
+        del action["deadline_ms"]
+        path.write_text(session + "\n")
+        supervisor = self.supervisor()
+        supervisor.now_ms = lambda: 100000
+
+        def run(args, timeout):
+            self.cli_calls.append(args[0])
+            if args[0] == "quick":
+                state["character"]["job"] = 110
+                return response({"request_id": session, "character_id": 7, "before": 100, "target": 110,
+                                 "status": "changed", "after": 110})
+            self.assertEqual(json.loads(os.environ["BEIDOU_ADVANCE_RESUME"])["status"], "changed")
+            if len(self.cli_calls) == 2:
+                return {"ok": False, "error": {"code": "stale_bridge_state", "details": {"script_submitted": False}}}
+            return response({"status": "running"})
+
+        supervisor.runner = run
+        self.assertTrue(supervisor.poll_once())
+        self.assertFalse(supervisor.poll_once())
+        self.assertEqual(self.cli_calls, ["quick", "script", "script"])
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
     def test_interrupted_advance_requests_clean_restart_without_resuming_old_goal(self):
         path, session, state, _, action = self.quick_handoff("advance", job=220)
         state["character"]["job"] = action["before"] = 200

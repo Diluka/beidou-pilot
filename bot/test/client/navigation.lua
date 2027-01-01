@@ -67,11 +67,19 @@ for _, ending in ipairs({ "arrived", "no_progress", "map_changed" }) do
     local id = c:command("move", { move_kind = "npc", target = "拉克里斯", avoid_damage = 1 })
     assert(c:expect("move").keys[1] == "right")
     if ending == "arrived" then
+        -- 读取配置时线程停顿，不能丢掉本拍的结算，也不能重建主控或重发移动。
+        mock_native.delay_read("/work/bot/management.state")
         c.character.x = 95
+        c:tick(100) -- 主控和执行体都到期，先由主控读取。
     elseif ending == "map_changed" then
         c:enter(101000000, 10, 100)
     end
     local result = c:wait(function() return c:read("queue/move-results/" .. id) end, 15000)
     assert(result == (ending == "arrived" and "ok\n" or "rejected=" .. ending .. "\n"))
+    if ending == "arrived" then
+        local s = c:session(c.id)
+        assert(s.status == "running" and s.max_resume_us >= 300000 and s.tick.overruns == 0)
+        assert(c:count("move") == 2 and #c:expect("move", 2).keys == 0)
+    end
     assert(#c.held == 0 and c:session("lib.movement.executor").control_released)
 end

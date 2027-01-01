@@ -64,7 +64,7 @@ assert(c:read("queue/move-results/" .. id) == "rejected=cancelled\n")
 | 窗口和消息 | 设置 `c.dialog`、`c.shop`、`c.ui`、`c.chat`。首次聊天轮询之后把消息数组写入 `c.inbox`；`c.sent` 仅提供已发观察。聊天请求入队不表示对方收到。 |
 | 主控和维护 | `c:start()` 启动常规测试主控，`c:start(true)` 开启维护；`c:start({ agent_maintenance = true, agent_resume = ... })` 给出宿主交接结果。启动前写入 `agent-condition.tsv` 或 `agent-supply.tsv` 会把对应目录路径交给主控。 |
 | 热力观察 | `c:observe()` 装载独立只读观察者；贡献记录使用 `c.combat_rewards`。见[击杀与热力](../bot/test/client/hunt_observations.lua)。 |
-| 一帧或一段时间 | `c:tick()` 推进一帧，默认 20 ms。`c:tick(3000)` 表示跨过 3 秒只有一次宿主更新；`c:advance(3000)` 则按至多 20 ms 一帧连续推进。调度和 `os.time()` 一起前进，执行预算仍按真实耗时计算。 |
+| 一帧或一段时间 | `c:tick()` 推进一帧，默认 20 ms。`c:tick(3000)` 表示跨过 3 秒只有一次宿主更新；`c:advance(3000)` 则按至多 20 ms 一帧连续推进。调度和 `os.time()` 一起前进。`mock_native.delay_read(path)` 让下一次匹配的文件读取实际停顿 300 ms，不向 Bot 注入 Lua 工作量。 |
 | 换图 | `c:enter(map_id, x, y)` 增加场景代次并执行切图帧，下一稳定帧才恢复决策。同图重入也要换代次。 |
 
 ## 观察动作，不替脚本判成功
