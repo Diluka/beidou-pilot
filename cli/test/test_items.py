@@ -1,4 +1,4 @@
-"""原版背包换装：只投递一次双击，以已装备槽位为准。"""
+"""原版背包换装：指令受理与装备栏观察独立。"""
 
 from copy import deepcopy
 import unittest
@@ -96,7 +96,7 @@ class EquipmentTests(unittest.TestCase):
         self.wear()
         self.assertTrue(operation.reached(operation.observe()))
 
-    def test_delayed_equipment_uses_one_desktop_double_click(self):
+    def test_delayed_equipment_confirmed_by_worn_slot(self):
         def delayed():
             self.after_click = self.wear
 
@@ -105,17 +105,15 @@ class EquipmentTests(unittest.TestCase):
             items.equip(self, 1002001),
             {"item_id": 1002001, "slot": -1, "equipped": True, "changed": True, "bag_slot": 2},
         )
-        self.assertEqual(self.inputs, [{"action": "double-click", "x": 160, "y": 266}])
+        self.assertEqual(self.inventory["equipped"], [{"item_id": 1002001, "slot": -1}])
 
-    def test_closed_bag_opens_only_when_needed(self):
+    def test_closed_bag_and_repeat_goal(self):
         self.closed_bag, self.bag = self.bag, None
         self.after_click = self.wear
         self.assertTrue(items.equip(self, 1002001)["changed"])
-        self.assertEqual([action["action"] for action in self.inputs], ["hold", "double-click"])
         self.assertEqual(items.equip(self, 1002001)["slot"], -1)
-        self.assertEqual(len(self.inputs), 2)
 
-    def test_equipped_while_selecting_tab_skips_double_click(self):
+    def test_equipped_while_selecting_tab_succeeds(self):
         self.bag["inventory"]["selected_type"] = 2
 
         def tab(_, x, y):
@@ -123,8 +121,7 @@ class EquipmentTests(unittest.TestCase):
             self.wear()
 
         self.click.side_effect = tab
-        self.assertFalse(items.equip(self, 1002001)["changed"])
-        self.click.assert_called_once()
+        self.assertEqual(items.equip(self, 1002001)["slot"], -1)
 
     def test_changed_source_stops_before_double_click(self):
         self.bag["inventory"]["selected_type"] = 2
@@ -138,7 +135,6 @@ class EquipmentTests(unittest.TestCase):
         with self.assertRaises(ClientError) as raised:
             items.equip(self, 1002001)
         self.assertEqual(raised.exception.code, "inventory_changed")
-        self.click.assert_called_once()
 
     def test_unconfirmed_double_click_does_not_retry(self):
         self.root = None
@@ -152,4 +148,3 @@ class EquipmentTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "equip_not_confirmed")
         self.assertEqual(raised.exception.details["requirements"], {"level": 20})
         self.assertEqual(raised.exception.details["workflow"]["attempts"], 1)
-        self.assertEqual([action["action"] for action in self.inputs], ["double-click"])

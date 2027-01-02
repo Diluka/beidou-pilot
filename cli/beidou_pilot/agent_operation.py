@@ -454,6 +454,9 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             print(f"宠物操作停止：{operation['kind']} {code} {cause or ''}", file=sys.stderr, flush=True)
         if operation["kind"] == "pet_fill" and code != "pet_purchase_rejected":
             raise SupplySupervisorError(f"补齐宠物装备未确认：{code}。")
+        if operation["kind"] == "pet_wear_set" and code == "pet_wear_unconfirmed":
+            # 穿戴不涉及付款。把未决事实交给原主控复查装备栏，宿主不重发双击。
+            return {"ok": False, "status": "unconfirmed", "reason": code, "cause": cause}
         if (operation["kind"], code) in (
             ("shop_recharge", "shop_recharge_rejected"),
             ("pet_wear_set", "pet_wear_rejected"),

@@ -380,7 +380,15 @@ def _wear(
             for item_id, slot in pending:
                 if interrupted:
                     break
-                worn, _ = flow.ensure(equip_piece(item_id, slot), wait=3).state
+                # 单件未达不阻断独立装备。清单只交还实穿进度，下一轮由 Lua 按实物重新安排。
+                if manifest and not worn.issuperset(_required(item_id)):
+                    continue
+                try:
+                    worn, _ = flow.ensure(equip_piece(item_id, slot), wait=3).state
+                except ClientError as error:
+                    if not manifest or error.code != "equipment_pending":
+                        raise
+                    worn, _ = observe()
         finally:
             # 受击时仍只收本次背包。若已发双击，只允许焦点在原背包或回到原版场景。
             primary = sys.exception()

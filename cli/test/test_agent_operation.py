@@ -977,12 +977,12 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual([a[:4] for a in self.actions], [["pet", "wear-set", "--manifest", "1812000:1;"]])
         self.assertFalse(self.resumes[0]["result"]["set_complete"])
 
-    def test_wear_unknown_window_change_never_resumes(self):
+    def test_wear_unknown_window_change_returns_to_lua_for_observation(self):
         self.configure_wear()
         self.response = {"ok": False, "error": {"code": "pet_wear_unconfirmed", "details": {"cause": "window_changed"}}}
         self.assertTrue(poll(self.supervisor))
-        self.assertEqual(self.fence()["status"], "unknown")
-        self.assertFalse(self.resumes)
+        self.assertEqual(self.resumes[0]["result"]["status"], "unconfirmed")
+        self.assertEqual(self.resumes[0]["result"]["reason"], "pet_wear_unconfirmed")
         self.assertFalse(poll(self.supervisor))
         self.assertEqual(len(self.actions), 1)
 

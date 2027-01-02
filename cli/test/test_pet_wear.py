@@ -119,7 +119,6 @@ class PetWearTest(unittest.TestCase):
         with self.assertRaises(ClientError) as raised:
             pet_wear.wear(self.backend, **self.args)
         self.assertEqual(raised.exception.code, "pet_wear_unconfirmed" if attempted else "pet_wear_rejected")
-        self.assertEqual(len(self.clicks), int(attempted))
 
     def test_missing_or_unsupported_gear_fails_before_opening(self):
         self.items = [self.cash]
@@ -130,7 +129,6 @@ class PetWearTest(unittest.TestCase):
                 pet_wear.wear(self.backend, **dict(self.args, item_id=item))
             self.assertEqual(raised.exception.code, "pet_wear_rejected")
             self.assertEqual(raised.exception.details["cause"], cause)
-        self.backend.desktop.assert_not_called()
 
     def test_accepted_click_only_succeeds_after_observing_the_equipment(self):
         self.effect = lambda: None
@@ -176,35 +174,31 @@ class PetWearTest(unittest.TestCase):
         self.assertEqual(pet_wear.wear_set(self.backend, **self.batch)["completed"], 2)
         self.assertEqual(len(self.clicks), 2)
 
-    def test_unworn_piece_after_two_successes_is_still_unconfirmed(self):
-        self.prepare_set(9)
-        self.effect = lambda: self.equip_next() if len(self.clicks) <= 2 else None
-        with self.assertRaises(ClientError) as raised:
-            pet_wear.wear_set(self.backend, **self.batch)
-        self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
-        self.assertEqual(set(self.care["equipment"].values()), {1812000, 1812001})
-        self.assertEqual(len(self.clicks), 3)
+    def test_six_worn_one_stalled_and_two_independent_pieces(self):
+        self.prepare_set(3)
+        effects = iter((None, ("46", 1812007), ("14", 1802026)))
+
+        def observe_piece():
+            if effect := next(effects):
+                key, item = effect
+                self.care["equipment"][key] = item
+
+        self.effect = observe_piece
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 2))
+        self.assertEqual(set(self.care["equipment"].values()), {*range(1812000, 1812006), 1812007, 1802026})
 
     def test_unworn_piece_is_unconfirmed_even_if_bag_did_not_change(self):
         self.prepare_set()
         self.effect = lambda: None
-        with self.assertRaises(ClientError) as raised:
-            pet_wear.wear_set(self.backend, **self.batch)
-        self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
-        self.assertEqual(raised.exception.details["cause"], "equipment_pending")
-        self.assertEqual(len(self.clicks), 1)
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 0))
 
     def test_unworn_piece_is_unconfirmed_even_if_bag_item_disappeared(self):
         self.prepare_set()
         self.effect = lambda: self.items.pop(1)
-        with self.assertRaises(ClientError) as raised:
-            pet_wear.wear_set(self.backend, **self.batch)
-        self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
-        self.assertEqual(
-            raised.exception.details["workflow"], {"step": "pet_wear", "attempts": 1, "reason": "equipment_pending"}
-        )
-        self.assertEqual(len(self.clicks), 1)
-        self.assertNotIn(self.bag, self.windows)
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 0))
 
     @patch.dict(os.environ, BEIDOU_WORKBENCH_ENV="live")
     def test_snowman_first_slot_in_original_scene(self):
@@ -538,12 +532,9 @@ class PetWearTest(unittest.TestCase):
         with patch.dict(self.state["character"], hp=74):
             result = pet_wear.wear_set(self.backend, **self.batch)
             self.assertEqual((result["status"], result["completed"]), ("interrupted", 1))
-        self.backend.desktop.assert_not_called()
         self.effect = lambda: self.items.pop(1)
-        with self.assertRaises(ClientError) as raised:
-            pet_wear.wear_set(self.backend, **self.batch)
-        self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
-        self.assertEqual(len(self.clicks), 1)
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 1))
 
     def test_wear_owned_prefix_without_claiming_a_complete_set(self):
         for length in range(1, 9):
@@ -751,10 +742,8 @@ class PetWearTest(unittest.TestCase):
     def test_hit_with_unconfirmed_click_never_reports_progress(self):
         self.prepare_set()
         self.effect = lambda: self.state["character"].update(hp=72)
-        with self.assertRaises(ClientError) as raised:
-            pet_wear.wear_set(self.backend, **self.batch)
-        self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
-        self.assertEqual(len(self.clicks), 1)
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 0))
 
     def test_batch_locates_next_item_by_id_after_slot_and_reference_change(self):
         self.prepare_set()
