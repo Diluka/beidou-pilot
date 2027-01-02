@@ -729,7 +729,9 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
     return result
 
 
-def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: JsonObject) -> JsonObject:
+def _execute(
+    supervisor: SupplySupervisor, request: SupplyRequest, handoff: JsonObject, command: JsonObject
+) -> JsonObject:
     session = request.request_id
     operation = cast(JsonObject, handoff["operation"])
     args = _arguments(operation, session)
@@ -821,17 +823,26 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         ):
             raise SupplySupervisorError("待穿清单与主控核实的装备槽不符。")
         args.extend(["--origin", str(origin["x"]), str(origin["y"]), str(origin["hp"])])
-    # 只在派发前把观察失败转为待命。派发后的交易核对失败仍保留未知栅栏和租约。
+    # 穿戴切图时只交还原批次，先让主控按当前实装重排，不派发旧落点的点击。
+    interrupted = False
     try:
         shop = _shop(supervisor, request, operation) if kind == "shop_close" else None
-        _check_scene(supervisor, request, handoff)
+        if kind == "pet_wear_set":
+            current = supervisor._read(client_views.bridge_status, stage="pet_wear_set.preflight")
+            supervisor._check_quick(request, handoff, command, current, "pet_wear_set.preflight")
+            interrupted = current["scene_generation"] != handoff["scene_generation"]
+        else:
+            _check_scene(supervisor, request, handoff)
     except _QuickFailure as error:
         if not error.retryable and error.code != "handoff_expired":
             raise
-        raise _RecoverIdle(error.message, rejected=True) from error
+        if kind != "pet_wear_set":
+            raise _RecoverIdle(error.message, rejected=True) from error
+        interrupted = True
     if not 0 <= supervisor.now_ms() - request.created_ms <= _TTL_MS:
         raise _RecoverIdle("主控交接已过期。", rejected=True)
-    supervisor._write_fence(request, "processing", "agent:dispatch", str(kind), session)
+    if not interrupted:
+        supervisor._write_fence(request, "processing", "agent:dispatch", str(kind), session)
     try:
         denied = None
         dispatched = handoff
@@ -856,8 +867,13 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
                 denied = error.code
         elif kind == "shop_close" and (not shop or shop["busy"] is not False):
             denied = "shop_changed"
-        if denied:
-            result: JsonObject = {"ok": False, "status": "rejected", "reason": denied}
+        if interrupted:
+            result: JsonObject = {
+                "ok": True, "status": "interrupted", "completed": 0, "character_id": request.character_id,
+                **{key: operation[key] for key in ("pet_id", "instance", "manifest")},
+            }
+        elif denied:
+            result = {"ok": False, "status": "rejected", "reason": denied}
         else:
             response = supervisor.runner(args, 150 if args[0] in ("quick", "pet") else 20)
             result = _receipt(response, dispatched, request)
@@ -889,16 +905,17 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         if kind == "pet_fill" and result["status"] == "filled" and not result["withdrawn"] and not result["purchased"]:
             # 接手时已齐，无须进店。零取出、零购买、零扣款也可在原场景直接交还。
             shop_return = None
-        result.update(
-            _check_scene(
-                supervisor,
-                request,
-                handoff,
-                arrived=result["status"] == "arrived",
-                shop_return=shop_return,
-                potion_script=potion_script,
+        if kind != "pet_wear_set":  # 穿戴回执在续启前核对当前场景，不要求回到原图。
+            result.update(
+                _check_scene(
+                    supervisor,
+                    request,
+                    handoff,
+                    arrived=result["status"] == "arrived",
+                    shop_return=shop_return,
+                    potion_script=potion_script,
+                )
             )
-        )
     except _RecoverIdle as error:
         if not error.uncertain:
             supervisor._write_fence(request, "completed", "agent:rejected", error.message, session)
@@ -1010,7 +1027,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
             or type(created) is not int
             or report.get("run_id") != run
             or report.get("instance_id") != instance
-            or report.get("scene_generation") != scene
+            or handoff["operation"].get("kind") != "pet_wear_set" and report.get("scene_generation") != scene
         ):
             raise SupplySupervisorError("主控交接身份不匹配。")
         request = SupplyRequest(session, "agent-operation", created, run, instance, character)
@@ -1065,7 +1082,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
                 if supervisor._read_fence(request) is not None:
                     return True
                 try:
-                    payload = _execute(supervisor, request, handoff)
+                    payload = _execute(supervisor, request, handoff, command)
                 except _RecoverIdle as error:
                     if supervisor._read_fence(request) is None:
                         # 派发前先写 agent:dispatch。只有还没写过它且明确拒绝，才可核销本张券。
@@ -1094,7 +1111,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
                 ):
                     return True
                 try:
-                    if handoff["operation"]["kind"] in ("teleport", "shop_close", "shop_buy_group", "gacha"):
+                    if operation["kind"] in ("teleport", "shop_close", "shop_buy_group", "gacha", "pet_wear_set"):
                         supervisor.resume_handoff(request, handoff, command, payload)
                     else:
                         _resume(supervisor, payload)
@@ -1105,7 +1122,10 @@ def poll(supervisor: SupplySupervisor) -> bool:
                         and (error.retryable or error.not_admitted)
                         and handoff.get("deadline_ms") is None
                     ):
-                        supervisor.pending_idle = IdleRecovery(request, handoff, error.rejected_command or command)
+                        supervisor.pending_idle = IdleRecovery(
+                            request, handoff, error.rejected_command or command,
+                            wear=payload if operation["kind"] == "pet_wear_set" else None,
+                        )
                     if error.uncertain:
                         # 续启回执丢失不能证明新主控没有接手，避免与其真实结果冲突。
                         queue_result = None

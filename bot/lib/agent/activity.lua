@@ -62,6 +62,8 @@ function M.snapshot(ctx, world, paused)
     end
     if state.suspended and not request then return {kind = state.suspended.request.kind, phase = "paused"} end
     if not request then
+        local quest = state.pool.goals.party_quest
+        if quest then return {kind = quest.kind, phase = "starting"} end
         -- 待命避险由调度器发起，没有外部请求号。停止时 epoch 会改变。
         local move = owned(ctx, "agent:scheduler", protocol.task_topic("movement"))
         if move and move.request_kind == "idle" and move.epoch == (state.idle_epoch or ctx.tick.script_id)

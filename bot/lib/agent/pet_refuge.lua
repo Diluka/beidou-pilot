@@ -14,7 +14,10 @@ local function blocked(window, game)
 end
 
 function M.confirm(window, ctx)
-    return not blocked(window, ctx.game) and idle.confirm_ground(ctx, window.landing)
+    if blocked(window, ctx.game) then return false end
+    -- 已经在穿的装备不因进副本而改走回城路线。是否真的受击由当前穿戴操作报告。
+    if window.operation.kind == "pet_wear_set" and ctx.state.agent_manager.pq_guard then return true end
+    return idle.confirm_ground(ctx, window.landing)
 end
 
 -- 只决定是否暂停跟随。野图高台仍须交回调度器连续两次核实，不能拿候选点直接开窗。
@@ -38,7 +41,7 @@ end
 -- 不让角色为找高台反复穿越刷怪层，也绝不把脚本门、付费传送当作回城。
 function M.return_portal(worker, ctx)
     local window, world = worker.pet_window, ctx.game.world
-    if window.checked_exit or window.scroll or not config.enabled(worker.root, "refuge")
+    if ctx.state.agent_manager.pq_guard or window.checked_exit or window.scroll or not config.enabled(worker.root, "refuge")
         or not needs_return(window, ctx) then return end
     local data = ctx.scene.terrain
     local target = data and data.return_map
@@ -84,7 +87,7 @@ function M.step(worker, ctx, scheduler)
         window.request, worker.report.pet_refuge = nil, "window_blocked"
         return
     end
-    if idle.confirm_ground(ctx) then
+    if ctx.state.agent_manager.pq_guard or idle.confirm_ground(ctx) then
         window.request, worker.report.pet_refuge = nil, nil
         return true
     end

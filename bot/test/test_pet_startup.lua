@@ -205,11 +205,11 @@ local function run(issue)
     return reason
 end
 
-assert(run() == "ready" and run("active") == "ready")
+assert(run() == "ready" and run("active") == "ready" and run("changed_generation") == "ready")
 assert(run("moved_gear") == "ready" and run("moved_bag") == "ready" and run("replaced") == "ready")
 assert(run("oversize") == "pet_instance_unknown")
 for _, issue in ipairs({"instance", "debit", "balance", "receipt", "delivery", "missing", "replay", "inactive", "stale",
-    "wrong_pet", "lost_gear", "old_op", "changed_generation", "old_generation",
+    "wrong_pet", "lost_gear", "old_op", "old_generation",
     "wrong_id", "wrong_sn", "price", "zero", "malformed", "wrong_actor", "bad_serial", "truncated"}) do
     assert(run(issue) ~= "ready", issue)
 end
@@ -246,7 +246,7 @@ for count = 1, 8 do
     assert(not startup.begin(job, game) and before == draws)
 end
 
--- 没有装备也要明确缺件；已交接后的代次缺读不能使旧请求再次生效。
+-- 没有装备也要明确缺件；代次缺读不否认本件已穿，也不能使旧请求再次生效。
 do
     local job, game, care = fresh()
     delivery(game, true)
@@ -261,7 +261,7 @@ do
     care.generation = nil
     local next_op
     job, next_op, reason = resume(job, game, op, result)
-    assert(not next_op and reason == "pet_inventory_unknown")
+    assert(not next_op and reason == "wear_observed")
     care.generation = 8
     assert(not startup.step(job, game, op, result) and not startup.resume_wear(job, game))
 end

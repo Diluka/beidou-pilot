@@ -104,7 +104,7 @@ function M.validate(job, game, op)
     if not matches(state, game, op) then return nil, "pet_step_mismatch" end
     local obs, reason = snapshot(game)
     if not obs then return nil, reason end
-    if obs.generation ~= state.generation then return nil, "pet_target_changed" end
+    if op.kind ~= "pet_wear_set" and obs.generation ~= state.generation then return nil, "pet_target_changed" end
     if not state.instance then
         if obs.owned then return nil, "pet_items_present" end
         return true
@@ -139,8 +139,12 @@ function M.step(job, game, operation, result)
     local kind = operation.kind
     local shop = kind == "pet_set_login" or kind == "pet_set" or kind == "pet_fill"
     if kind == "pet_wear_set" then
-        local status = pet.settle_wear(state, game.character.pet_care, operation, result)
+        local status, worn = pet.settle_wear(state, game.character.pet_care, operation, result)
         if status then return nil, status end
+        -- 本批验收只读实穿；只有编排后续动作才需要重新定位背包。
+        local obs, reason = snapshot(game)
+        if not obs then return nil, worn and "wear_observed" or result.reason or reason end
+        return advance(job, state, obs)
     elseif kind == "claim_newbie" then
         if not ((result.ok == true and (result.status == "claimed" or result.status == "already_claimed"))
             or (result.ok == false and result.status == "rejected")) then
@@ -151,7 +155,6 @@ function M.step(job, game, operation, result)
         return nil, "pet_target_changed"
     end
     local obs, reason = snapshot(game)
-    if not obs and kind == "pet_wear_set" then return nil, "wear_observed" end
     if not obs then return nil, reason end
     -- 派发前实物已齐时操作可直接成功，不需要为了换代次而进出商城。
     local already_owned = kind == "pet_fill" and result.status == "filled" and result.withdrawn == 0

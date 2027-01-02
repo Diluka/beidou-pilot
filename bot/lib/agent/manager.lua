@@ -756,7 +756,10 @@ end
 -- 停手优先于按地图接管。时空裂缝没有逐步检查点，换主控不能再验一次题或交一次票。
 local function mark_party_quest(context, state, stopped)
     if not state.pq_guard then return end
-    if stopped then state.pq_stopped = true end
+    if stopped then
+        state.pq_stopped = true
+        pool.remove(state.pool, "party_quest")
+    end
     if state.pq_marked then return end
     local f = io.open(bot_root(context) .. "/pq.stop", "w")
     if not f then return context.game.log("本局停手记录写入失败") end
@@ -1234,12 +1237,16 @@ local function publish_active_request(context, state)
     -- 显式待命覆盖旧请求；不能把主控掉线、事实过期或单独运行的调度器当作待命。
     -- 等待路线、用卷和商店交接期间不是待机，不能再启动避险移动。
     local worker = state.maintenance
-    if state.suspended then
-        if worker and worker.job then maintenance.reconcile(worker, context, state.suspended) end
-    elseif ongoing(state.active_request) then
+    if worker and worker.job then maintenance.reconcile(worker, context, state.suspended) end
+    if state.kpq or state.lpq then
+        local goal = pool.offer(state.pool, "party_quest", pool.URGENT)
+        goal.running, goal.kind = true, state.kpq and "kpq" or "lpq"
+        goal.request = {map_id = context.game.world.map_id}
+    end
+    if not state.suspended and ongoing(state.active_request) then
         local goal = pool.offer(state.pool, "primary", pool.NORMAL)
         goal.request, goal.running = state.active_request, true
-    else
+    elseif not state.suspended then
         pool.remove(state.pool, "primary")
     end
     local refuge = config.enabled(bot_root(context), "refuge")
@@ -1565,9 +1572,26 @@ function M.step(context, state)
             mark_party_quest(context, state, true)
         end
     end
-    if (entered or tower) and not state.pq_stopped and not plan.dead and not reward.window_blocked
-        and not (worker and (worker.handoff or worker.job or worker.feeding))
-        and (not active or active.kind == "hunt" or active.kind == "follow") then
+    -- 入池不需要先拿到执行槽。在途工作流仍有自己的目标，依赖它的关卡只排队。
+    local candidate
+    if (entered or tower) and not state.pq_stopped then
+        local prior = worker and worker.job and maintenance.reconcile(worker, context, state.suspended)
+        local blocked = plan.dead and "character_dead" or reward.window_blocked and "window_blocked"
+            or worker and worker.feeding and "feeding"
+            or active and active.kind ~= "hunt" and active.kind ~= "follow" and "activity_busy"
+        if not state.pool.goals.party_quest then
+            -- 场外候选已不能派发，不能让旧图的优先级挡住本关。出场后由各需求重新观察。
+            for _, goal in pairs(state.pool.goals) do
+                if not goal.running and not goal.blocked then goal.blocked = state.pq_guard end
+            end
+            context.state.force_publish = true
+        end
+        candidate = pool.offer(state.pool, "party_quest", pool.URGENT, blocked, prior and prior.id)
+        candidate.kind, candidate.request = tower and "lpq" or "kpq", {map_id = world.map_id}
+    elseif not state.kpq and not state.lpq and world.ready then
+        pool.remove(state.pool, "party_quest")
+    end
+    if candidate and pool.first(state.pool) == candidate then
         local previous = state.active_request
         cancel_active(context, state, tower and "lpq_entered" or "kpq_entered")
         if tower then lpq.begin(context, state, tower)
@@ -1579,7 +1603,16 @@ function M.step(context, state)
         state.profession.refuge, state.profession.landing = nil, nil
         if worker and worker.feeding then maintenance.cancel_feed(worker, context) end
         if worker and worker.job then
-            cancel_active(context, state, state.pq_guard)
+            local startup = worker.job.startup
+            if startup and startup.phase == "pet_wear_set" then
+                startup.fill_buy = nil -- 只续穿现物，不带商城或场外路线进副本。
+                if worker.child then
+                    cancel_goal(context, state, worker.child)
+                    worker.child, state.active_request = nil, nil
+                end
+            else
+                cancel_active(context, state, state.pq_guard)
+            end
         elseif state.follow and (state.follow.leg and state.follow.leg.target_kind == "crossing"
             or kpq.exit_reason(context, state.active_request, state.pq_guard)) then
             chat.follow_failed(context, state.active_request, state.pq_guard)

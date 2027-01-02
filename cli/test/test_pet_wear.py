@@ -1,4 +1,4 @@
-"""宠物装备只投放一次真实双击，在原场景按实时装备逐槽核对。"""
+"""宠物装备只投放一次真实双击，按原宠实时装备逐槽核对。"""
 
 import os
 import time
@@ -635,9 +635,10 @@ class PetWearTest(unittest.TestCase):
 
     def test_initial_inventory_snap_uses_final_rect_without_another_toggle(self):
         self.prepare_set()
-        opening = dict(self.bag, root_rect={"left": 8, "top": 16})
-        with patch.object(pet_wear.pet, "_window", return_value=opening):
-            result = pet_wear.wear_set(self.backend, **self.batch)
+        self.bag["root_rect"] = {"left": 8, "top": 16}
+        time.monotonic.side_effect = (n / 100 for n in range(2000))
+        time.sleep.side_effect = lambda _: self.bag.update(root_rect={"left": 10, "top": 20})
+        result = pet_wear.wear_set(self.backend, **self.batch)
         self.assertEqual(result["completed"], 2)
         self.assertEqual(self.backend.desktop.call_count, 4)
         self.assertEqual(self.clicks[0]["x"], 34 + 2 * 36)
@@ -693,29 +694,30 @@ class PetWearTest(unittest.TestCase):
 
         def after_click():
             self.equip_next()
-            self.state["character"]["on_ground"] = False
+            self.state["character"]["hp"] = 70
 
         self.effect = after_click
         result = pet_wear.wear_set(self.backend, **self.batch)
         self.assertEqual((result["status"], result["completed"]), ("equipped", 1))
         self.assertEqual(len(self.clicks), 1)
 
-    def test_handoff_hit_shift_or_airborne_stops_before_opening(self):
+    def test_handoff_hp_loss_stops_before_opening(self):
         self.prepare_set()
-        for key, change in (
-            ("character", {"hp": 74}),
-            ("character", {"on_ground": False}),
-            ("position", {"x": 13}),
-            ("position", {"y": -20}),
-        ):
-            with self.subTest(change=change), patch.dict(self.state[key], change):
-                result = pet_wear.wear_set(self.backend, **self.batch)
-                self.assertEqual((result["status"], result["completed"]), ("interrupted", 0))
+        self.state["character"]["hp"] = 74
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 0))
         self.backend.desktop.assert_not_called()
 
-    def test_knockback_before_first_double_click_only_closes_own_bag(self):
+    def test_displacement_and_airborne_without_damage_do_not_interrupt(self):
         self.prepare_set()
+        self.state["character"]["on_ground"] = False
         self.tab.side_effect = lambda *_: self.state["position"].update(x=18)
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("equipped", 2))
+
+    def test_hit_before_first_double_click_only_closes_own_bag(self):
+        self.prepare_set()
+        self.tab.side_effect = lambda *_: self.state["character"].update(hp=70)
         result = pet_wear.wear_set(self.backend, **self.batch)
         self.assertEqual((result["status"], result["completed"]), ("interrupted", 0))
         self.assertEqual(self.backend.desktop.call_count, 2)
@@ -760,8 +762,83 @@ class PetWearTest(unittest.TestCase):
         self.effect = move_next
         self.assertEqual(pet_wear.wear_set(self.backend, **self.batch)["completed"], 2)
 
+    def test_change_map_after_four_pieces_then_resume_in_existing_bag(self):
+        self.prepare_set(9)
+
+        def cross_map():
+            self.equip_next()
+            if len(self.clicks) == 4:
+                self.state.update(scene_generation=9, map_id=103000800, position={"x": -100, "y": 20})
+                self.bag.update(instance_ref="new-bag", root_rect={"left": 100, "top": 50})
+                self.focus = self.windows[0]
+
+        self.effect = cross_map
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 4))
+        self.assertEqual(len(self.items[1:]), 5)
+        self.assertIn(self.bag, self.windows)
+
+        def activate(_, win, x, y):
+            self.focus = win
+
+        self.tab.side_effect = activate
+        self.batch["manifest"] = "1812004:12;1812005:13;1812006:14;1812007:15;1802026:5;"
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("equipped", 5))
+        self.assertEqual(list(self.care["equipment"].values()), [*range(1812000, 1812008), 1802026])
+        self.assertEqual((self.clicks[4]["x"], self.clicks[4]["y"]), (232, 184))
+        self.assertIn(self.bag, self.windows)
+
+    def test_cross_map_during_last_click_still_confirms_original_pet(self):
+        self.prepare_set(1)
+        self.effect = lambda: (self.equip_next(), self.state.update(scene_generation=9, map_id=1234, ready=False))
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("equipped", 1))
+        self.assertNotIn("cleanup_error", result)
+
+    def test_cross_map_during_tab_selection_returns_before_using_stale_bag(self):
+        self.prepare_set()
+        self.tab.side_effect = lambda *_: (
+            self.state.update(scene_generation=9, map_id=1234),
+            self.bag.update(instance_ref="new-bag"),
+        )
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 0))
+        self.assertIn(self.bag, self.windows)
+        self.assertEqual(len(self.items), 3)
+
+    def test_cross_map_after_click_without_effect_only_counts_actual_wear(self):
+        self.prepare_set()
+        self.effect = lambda: self.state.update(scene_generation=9, map_id=1234)
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("interrupted", 0))
+        self.assertEqual(len(self.items), 3)
+
+    def test_cross_map_before_next_input_prefers_latest_actual_wear(self):
+        self.prepare_set(1)
+        self.tab.side_effect = lambda *_: (self.equip_next(), self.state.update(scene_generation=9, map_id=1234))
+        result = pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual((result["status"], result["completed"]), ("equipped", 1))
+
+    def test_cross_map_with_unreadable_pet_after_click_remains_unconfirmed(self):
+        self.prepare_set()
+        self.effect = lambda: (self.care.update(equipment=None), self.state.update(scene_generation=9))
+        with self.assertRaises(ClientError) as raised:
+            pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
+        self.assertIn(self.bag, self.windows)
+
+    def test_batch_does_not_take_over_an_unrelated_window(self):
+        self.prepare_set()
+        self.windows.extend([self.bag, {"vtables": ["other"]}])
+        with self.assertRaises(ClientError) as raised:
+            pet_wear.wear_set(self.backend, **self.batch)
+        self.assertEqual(raised.exception.code, "pet_wear_rejected")
+        self.assertIn(self.bag, self.windows)
+        self.assertEqual(len(self.items), 3)
+
     def test_new_input_requires_original_pet_and_safe_window(self):
-        for change in ("pet", "window", "scene", "position_of_bag"):
+        for change in ("pet", "window", "position_of_bag"):
             with self.subTest(change=change), patch.dict(self.pet), patch.dict(self.state), patch.dict(self.bag):
                 self.prepare_set()
 
@@ -773,15 +850,13 @@ class PetWearTest(unittest.TestCase):
                         self.bag["instance_ref"] = "new-window"
                     elif change == "position_of_bag":
                         self.bag["root_rect"] = {"left": 300, "top": 40}
-                    elif change == "scene":
-                        self.state["scene_generation"] += 1
 
                 self.effect = change_after_click
                 with self.assertRaises(ClientError) as raised:
                     pet_wear.wear_set(self.backend, **self.batch)
                 self.assertEqual(raised.exception.code, "pet_wear_unconfirmed")
                 self.assertEqual(len(self.clicks), 1)
-                if change in ("window", "position_of_bag", "scene"):
+                if change in ("window", "position_of_bag"):
                     self.assertIn(self.bag, self.windows)
                     self.windows.pop()
                 self.clicks.clear()

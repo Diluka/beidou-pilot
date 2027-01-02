@@ -1,9 +1,9 @@
-"""独占一次原版背包，逐件核实同一宠物的实时装备；遇险只结算已发出的双击。"""
+"""逐件核实原宠实装；换图只放弃旧窗口，未穿目标交回主控重排。"""
 
 import sys
 from typing import Literal, cast
 
-from . import pet, pet_offers, ui, window_ui
+from . import pet_offers, ui, window_ui
 from .backend import Backend, ClientError, JsonObject
 from .bridge import BridgeSnapshot
 from .control_lease import require_maintenance
@@ -109,6 +109,7 @@ def _wear(
         browser = pet_offers._Browser(backend)
         start, cid = browser.source, browser.cid
         scene = start["scene_generation"]
+        scene_changed = False
         interrupted = False
         last_hp = origin[2] if origin else 0
         targets = {item for item, _ in rows}
@@ -116,25 +117,20 @@ def _wear(
         party_size = 0
 
         def monitor(state: BridgeSnapshot) -> None:
-            nonlocal interrupted, last_hp, party_size
+            nonlocal interrupted, last_hp, party_size, scene_changed
             actor = state["character"]
             party = actor.get("party") if actor else None
             members = party.get("member_ids", []) if party and party.get("status") == "joined" else []
             party_size = len(members) if isinstance(members, list) and cid in members else 0
             if not origin:
                 return
-            position = state.get("position")
-            if (
-                not actor
-                or not position
-                or type(actor.get("hp")) is not int
-                or actor["hp"] <= 0
-                or type(actor.get("on_ground")) is not bool
-                or any(type(position.get(k)) not in (int, float) for k in ("x", "y"))
-            ):
+            scene_changed = (
+                state["scene_generation"] != scene or state["map_id"] != start["map_id"] or not state["ready"]
+            )
+            if not actor or type(actor.get("hp")) is not int or actor["hp"] <= 0:
                 interrupted = True
                 return
-            if actor["hp"] < last_hp or not actor["on_ground"] or (position.get("x"), position.get("y")) != origin[:2]:
+            if actor["hp"] < last_hp:
                 interrupted = True
             last_hp = actor["hp"]
 
@@ -149,13 +145,15 @@ def _wear(
                 not isinstance(client, dict)
                 or client.get("run_id") != start["run_id"]
                 or data.get("instance_id") != start["instance_id"]
-                or data.get("scene_generation") != scene
                 or data.get("unavailable") != []
             ):
                 raise ClientError("observation_changed", "穿戴观察不可用或不属于当前场景。")
+            if data.get("scene_generation") != scene:
+                raise ClientError("pet_scene_changed" if manifest else "observation_changed", "背包场景已变化。")
 
         def observe() -> tuple[set[int], int]:
             # 结果只认原宠的实时穿戴。背包、焦点和窗口只在需要投递下一次输入时检查。
+            nonlocal worn
             state = browser._snapshot()
             monitor(state)
             character = backend.read("character")
@@ -193,6 +191,8 @@ def _wear(
                 for key, item in care["equipment"].items()
                 if key in _EQUIPMENT_SLOTS and type(item) is int and item // 10000 in (180, 181)
             }
+            if scene_changed:
+                raise _Interrupted
             pet_slot = active[0].get("slot") if care.get("inventory_complete") is True else None
             return worn, pet_slot if type(pet_slot) is int else 0
 
@@ -243,6 +243,8 @@ def _wear(
                     windows.remove(bar)
             if not windows and bag_ref is None:
                 return None
+            if manifest and bag_ref is None and len(windows) == 1:
+                bag_ref = windows[0].get("instance_ref")
             spec = ui.WINDOWS["inventory"]
             if (
                 len(windows) != 1
@@ -334,23 +336,21 @@ def _wear(
         original_rect = None
         worn, pet_slot = observe()
         pending = [(item, slot) for item, slot in rows if item not in worn]
-        if not pending:
+        if interrupted or not pending:
             return result()
         if manifest and any(not (worn | targets).issuperset(_required(item)) for item, _ in pending):
             raise ClientError("equipment_changed", "缺少待穿物品的前置装备。")
         locate(*pending[0], pet_slot)
         flow = Workflow({}, before_input)
-        screen()
         before_input()
-        flow.ensure(window_ui.focus_game(backend))
-        screen()
+        if screen() is None:
+            flow.ensure(window_ui.focus_game(backend))
+            screen()
         opening = flow.ensure(open_inventory(backend), wait=0.25)
-        if not opening.attempts:
+        if not opening.attempts and not manifest:
             raise ClientError("window_changed", "已有背包，未接管外部窗口。")
         bag = opening.state
-        opened = pet._window(backend, pet._BAG)
-        if not bag or not opened or not opened["root_rect"] or opened["instance_ref"] != bag.ref:
-            raise ClientError("inventory_missing", "未确认本次打开的背包。")
+        assert bag is not None
         bag_ref = bag.ref
         try:
             screen(bag_ref)
@@ -384,31 +384,39 @@ def _wear(
                 if manifest and not worn.issuperset(_required(item_id)):
                     continue
                 try:
-                    worn, _ = flow.ensure(equip_piece(item_id, slot), wait=3).state
+                    flow.ensure(equip_piece(item_id, slot), wait=3)
                 except ClientError as error:
                     if not manifest or error.code != "equipment_pending":
                         raise
-                    worn, _ = observe()
+                    observe()
+        except ClientError as error:
+            if manifest and error.code in ("pet_scene_changed", "inventory_focus_changed", "window_changed"):
+                # 旧引用可能在激活、切页或下次输入检查时失效；交回前仍以原宠最新实穿为准。
+                observe()
+            raise
         finally:
-            # 受击时仍只收本次背包。若已发双击，只允许焦点在原背包或回到原版场景。
-            primary = sys.exception()
-            try:
-                cleanup = Workflow(flow.result, check)
-                check()
-                screen(bag_ref, "observe" if attempted else None)
-                cleanup.ensure(window_ui.focus_game(backend))
-                screen(bag_ref, "observe" if attempted else None)
-                cleanup.ensure(bag.close(), wait=0.25)
-                screen()
-            except ClientError as error:
-                if isinstance(primary, ClientError):
-                    primary.details["cleanup_error"] = error.code
-                else:
-                    cleanup_error = error.code
+            # 批穿可借用已开的普通背包，只收起本次打开且仍在原场景的窗口。
+            if opening.attempts and not scene_changed:
+                primary = sys.exception()
+                try:
+                    cleanup = Workflow(flow.result, check)
+                    check()
+                    screen(bag_ref, "observe" if attempted else None)
+                    cleanup.ensure(window_ui.focus_game(backend))
+                    screen(bag_ref, "observe" if attempted else None)
+                    cleanup.ensure(bag.close(), wait=0.25)
+                    screen()
+                except ClientError as error:
+                    if isinstance(primary, ClientError):
+                        primary.details["cleanup_error"] = error.code
+                    else:
+                        cleanup_error = error.code
         return result()
     except _Interrupted:
         return result()
     except ClientError as error:
+        if manifest and error.code == "pet_scene_changed":
+            return result()
         details: JsonObject = {"cause": error.code}
         for key in ("workflow", "cleanup_error"):
             if key in error.details:
