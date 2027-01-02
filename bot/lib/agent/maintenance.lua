@@ -119,8 +119,7 @@ function M.new(context)
             local status, settled = manuals.settle(self, context, receipt)
             self.report[op.kind] = status
             local result = receipt.result
-            local current = receipt.character_id == context.game.character.id and result.map_id == context.game.world.map_id
-                and result.scene_generation == context.game.world.scene_generation
+            local current = receipt.character_id == context.game.character.id
             io_module.event(context, "agent/" .. op.kind, {status = status, count = op.count,
                 request_id = receipt.previous_session, reason = result.reason, capacity_before = op.capacity,
                 workflow = current and result.workflow or nil,
@@ -152,7 +151,8 @@ function M.new(context)
 end
 
 function M.cancel_feed(self, context)
-    local result = feeding.poll(self, context)
+    local target, original = feeding.pets(context.game, self.feeding)
+    local result = feeding.poll(self, context, config.enabled(self.root, "pet") and target, original, self.stock)
     medicine.settle(self.medicine, result)
 end
 
@@ -213,10 +213,7 @@ local function settle_pet(self, context)
     local receipt, game = self.receipt, context.game
     self.receipt = nil
     local op, result = receipt.operation, receipt.result
-    if receipt.character_id ~= game.character.id or op.kind ~= "pet_wear_set"
-        and (result.map_id ~= game.world.map_id or result.scene_generation ~= game.world.scene_generation) then
-        return nil, "pet_target_changed"
-    end
+    if receipt.character_id ~= game.character.id then return nil, "pet_target_changed" end
     local next_op, reason = startup.step(self.job, game, op, result)
     if op.kind == "pet_fill" then
         io_module.event(context, "agent/pet_fill", {status = result.status, withdrawn = result.withdrawn,
@@ -1087,10 +1084,7 @@ local function check_pet(self, context, busy)
         local receipt = self.receipt
         self.receipt = nil
         local op, result = receipt.operation, receipt.result
-        if receipt.character_id ~= game.character.id or result.map_id ~= game.world.map_id
-            or result.scene_generation ~= game.world.scene_generation then
-            return finish(self, context, "pet_target_changed")
-        end
+        if receipt.character_id ~= game.character.id then return finish(self, context, "pet_target_changed") end
         if op.item_id ~= id or op.slot ~= slot then return finish(self, context, "pet_target_changed") end
         if not result.ok or (result.status ~= "active" and result.status ~= "stored") then
             self.report.pet_cause = result.cause
@@ -1455,7 +1449,6 @@ function M.step(self, context, status, scheduler)
         local op, result = receipt.operation, receipt.result
         local column = op.kind == "pet_hp" and "hp" or "mp"
         local confirmed = result.ok and result.status == "bound" and receipt.character_id == game.character.id
-            and result.map_id == game.world.map_id and result.scene_generation == game.world.scene_generation
             and result.instance == op.instance and result.column == column and self.report["current_"..column.."_item"] == op.item_id
         if not confirmed and result.status ~= "rejected" then medicine.unconfirmed(self.medicine, self.job.request) end
         return finish(self, context, confirmed and "bound" or result.reason or "potion_unconfirmed")

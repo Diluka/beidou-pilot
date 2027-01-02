@@ -77,18 +77,17 @@ function M.settle(self, ctx, response)
     local pending = receipt.load(path)
     if not pending or pending.session ~= response.previous_session or pending.character ~= response.character_id
         or pending.character ~= ctx.game.character.id or pending.request ~= job.id or pending.drawn ~= job.drawn
-        or pending.tickets ~= job.tickets_before or pending.pool ~= job.pool or response.operation.pool ~= job.pool
-        or result.map_id ~= ctx.game.world.map_id or result.scene_generation ~= ctx.game.world.scene_generation then
+        or pending.tickets ~= job.tickets_before or pending.pool ~= job.pool or response.operation.pool ~= job.pool then
         return "gacha_unconfirmed"
     end
     local tickets = inventory(ctx.game)
+    if tickets == nil then return "gacha_unconfirmed", result.workflow end
     if result.status == "rejected" and not result.ok and tickets == pending.tickets then
         if not receipt.clear(path) then return "gacha_unconfirmed", result.workflow end
         return result.reason or "gacha_rejected", result.workflow
     end
-    if not result.ok or result.status ~= "drawn"
-        or result.tickets_before ~= pending.tickets or result.remaining ~= pending.tickets - 1
-        or tickets ~= result.remaining then return "gacha_unconfirmed", result.workflow end
+    -- 券减少就是本次点选成功的证据；不再要求宿主状态或地图/场景同时一致。
+    if tickets >= pending.tickets then return "gacha_unconfirmed", result.workflow end
     if not receipt.clear(path) then return "gacha_unconfirmed" end
     job.drawn, job.remaining = job.drawn + 1, tickets
     -- 交接只允许标量和小表；百次的物品号串也不超过 800 字节。

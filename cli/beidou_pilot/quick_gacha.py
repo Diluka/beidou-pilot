@@ -37,7 +37,6 @@ def _stock(service: _Service) -> _Stock:
         or report.get("checksums_valid") is not True
         or report.get("unavailable") != []
         or report.get("instance_id") != service.source["instance_id"]
-        or report.get("scene_generation") != service.source["scene_generation"]
         or cast(JsonObject, report["client"])["run_id"] != service.source["run_id"]
     ):
         raise ClientError("inventory_unavailable", "不能确认同一角色五栏库存。")
@@ -145,10 +144,8 @@ def draw(backend: Backend, pool: int, request_id: str) -> JsonObject:
             or handoff["operation"] != {"kind": "gacha", "pool": pool}
             or resume.get("pool") != pool
             or handoff.get("character_id") != service.cid
-            or handoff.get("map_id") != service.source["map_id"]
-            or handoff.get("scene_generation") != service.source["scene_generation"]
         ):
-            raise ClientError("gacha_handoff_invalid", "地点或场景与本次交接不符。")
+            raise ClientError("gacha_handoff_invalid", "地点或角色与本次交接不符。")
         before = _stock(service)
         service.result.update(tickets_before=before.tickets)
         if not before.tickets:

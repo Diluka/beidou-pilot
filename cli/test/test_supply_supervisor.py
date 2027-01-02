@@ -164,7 +164,6 @@ class SupplySupervisorContract(unittest.TestCase):
                 (controller, "return_reason", "cancelled"),
                 (action, "created_ms", 1),
                 (action, "character_id", 19),
-                (action, "scene_generation", 3),
                 (action, "before", 200),
                 (state, "command", {"status": "completed", "reason": "stopped"}),
                 (state, "held_keys", ["left"]),
@@ -603,8 +602,6 @@ class SupplySupervisorContract(unittest.TestCase):
         for changes in (
             {"run_id": "another"},
             {"instance_id": "another"},
-            {"scene_generation": 5},
-            {"map_id": 42},
             {"character": {"id": 8, "job": 100}},
             {"character": {"id": 7, "job": 110}},
             {"command": {"id": "other", "status": "completed", "reason": "script_returned"}},

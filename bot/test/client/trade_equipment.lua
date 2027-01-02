@@ -1,11 +1,11 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
-local function gear(slot, tag, attack, pointer)
+local function gear(slot, tag, attack, pointer, generation)
     local fp = tag:rep(32)
     local e = {
         ordinary = true,
         instance_fingerprint = fp,
         body_slots = { -11 },
-        object_ref = ("eq1|mock-client|run|123|7|1|%d|%s|%s"):format(slot, fp, pointer or tag),
+        object_ref = ("eq1|mock-client|run|123|%d|1|%d|%s|%s"):format(generation or 7, slot, fp, pointer or tag),
         requirements_known = true,
         requirements = {
             job = 4,
@@ -324,6 +324,18 @@ c.inventory.equipped = { gear(-11, "a", 12, "abc") }
 c.inventory.items = { gear(6, "a", 12, "abc") }
 c:wait(function() return not c:read(receipt) end)
 assert(c:read("events.jsonl"):find("equipment_confirmed") and not c:read(proofs))
+
+-- 换图后同一装备实例仍在目标槽，不能因场景代次不同把已完成的换装判成未知。
+c = archer()
+c:allow("equip")
+c:start(true)
+local moved = c:expect("equip")
+c:dispatch(moved)
+c.world.scene_generation = 8
+c.inventory.equipped = { gear(-11, "a", 12, "abc", 8) }
+c.inventory.items = { gear(6, "1", 10, "1", 8) }
+c:advance(200)
+assert(not c:read(receipt) and c:read("events.jsonl"):find("equipment_confirmed"))
 
 -- 背包暂时不能盘点也可以确认身上的目标，不为尚未看到的换下物签发出售证明。
 c = archer()

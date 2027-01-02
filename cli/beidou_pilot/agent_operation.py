@@ -61,6 +61,9 @@ _RANGES = {
 }
 _TTL_MS = 30_000
 _RESUME = "BEIDOU_AGENT_RESUME"
+SCENE_OPERATIONS = (
+    "teleport", "shop_open", "shop_close", "shop_buy_equipment", "shop_recharge", "shop_buy_group", "dismiss_notice",
+)
 
 
 class _RecoverIdle(SupplySupervisorError):
@@ -233,6 +236,7 @@ def _check_scene(
     potion_script: str | None = None,
 ) -> JsonObject:
     operation = cast(JsonObject, handoff["operation"])
+    scene_bound = operation["kind"] in SCENE_OPERATIONS
     target = operation["destination"] if arrived else handoff["map_id"]
     original_scene = cast(int, handoff["scene_generation"])
     # 过渡帧只重读状态，不重新执行操作；每次都复核原角色、运行和放键条件。
@@ -274,7 +278,11 @@ def _check_scene(
         ):
             raise SupplySupervisorError("配药后的原主控交接记录不符。")
         scene = state.get("scene_generation")
-        if type(scene) is not int or scene < original_scene:
+        if type(scene) is not int:
+            if scene_bound:
+                raise SupplySupervisorError("主控交接场景代次无效或回退。")
+            scene = original_scene
+        elif scene_bound and scene < original_scene:
             raise SupplySupervisorError("主控交接场景代次无效或回退。")
         if arrived and state.get("ready") is not True and state.get("map_id") in (None, target, handoff["map_id"]):
             continue
@@ -284,15 +292,20 @@ def _check_scene(
             continue
         if state.get("ready") is not True or not actor:
             raise _QuickFailure(f"{operation['kind']} / bridge status", "bridge_not_ready")
-        if state.get("map_id") != target:
+        if scene_bound and state.get("map_id") != target:
             raise SupplySupervisorError(
                 f"主控交接未确认角色就绪或目标地图：期望 {target}，实际 {state.get('map_id')}。"
             )
-        if ((arrived or shop_return) and scene == original_scene) or (
-            not arrived and shop_return is False and scene != original_scene
+        if scene_bound and (
+            (arrived or shop_return) and scene == original_scene
+            or not arrived and shop_return is False and scene != original_scene
         ):
             raise SupplySupervisorError(f"主控交接的场景代次不符：{original_scene} → {scene}。")
-        return {"map_id": target, "scene_generation": scene}
+        current_map = state.get("map_id")
+        return {
+            "map_id": target if scene_bound else current_map if type(current_map) is int else handoff["map_id"],
+            "scene_generation": scene,
+        }
     if shop:
         raise _QuickFailure(f"{operation['kind']} / bridge status", "bridge_not_ready")
     raise _RecoverIdle("传送回执已收到，但未读到新鲜、就绪的落地场景，未重发。")
@@ -1016,6 +1029,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
             or not _complete(handoff)
         ):
             raise SupplySupervisorError("没有已确认的镜像主控交接。")
+        kind = handoff["operation"].get("kind")
         character, scene, origin = handoff.get("character_id"), handoff.get("scene_generation"), handoff.get("map_id")
         created = handoff.get("created_ms")
         run, instance = supervisor._identity()
@@ -1029,7 +1043,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
             or type(created) is not int
             or report.get("run_id") != run
             or report.get("instance_id") != instance
-            or handoff["operation"].get("kind") != "pet_wear_set" and report.get("scene_generation") != scene
+            or kind in SCENE_OPERATIONS and report.get("scene_generation") != scene
         ):
             raise SupplySupervisorError("主控交接身份不匹配。")
         request = SupplyRequest(session, "agent-operation", created, run, instance, character)

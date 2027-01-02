@@ -40,15 +40,15 @@ local function handoff(kind)
     assert(h.operation.kind == kind, h.operation.kind)
     c:write(wake, "")
     h.previous_session = c.id
-    h.result = { ok = true, map_id = c.world.map_id, scene_generation = c.world.scene_generation }
+    h.result = { ok = true }
     return h
 end
 
 c:start(true)
 local fill = handoff("pet_fill")
 assert(fill.operation.buy == 0)
-pet.generation, c.world.scene_generation = 7, 2
-fill.result.status, fill.result.scene_generation, fill.result.character_id = "partial", 2, c.character.id
+pet.generation = 7
+fill.result.status, fill.result.character_id = "partial", c.character.id
 fill.result.pet_id, fill.result.instance = 5000041, 4
 fill.result.withdrawn, fill.result.purchased, fill.result.spent = 0, 0, 0
 c:start({ agent_maintenance = true, agent_resume = fill, handoff_from = c.id })
@@ -73,12 +73,10 @@ c:start({ agent_maintenance = true, agent_resume = mp, handoff_from = c.id })
 local food = c:expect("use_item", 1, 12000)
 assert(food.item_id == 2120000)
 c:dispatch(food)
--- 只见饱满度上升，未见食品减少，这一代原宠不可重试。
-pet.pets[1].fullness = 70
+-- 饱满度和食品都没有变化，结果不明，这一代原宠不可重试。
 c:advance(5000)
 local event = assert(c:read("events.jsonl"):match('[^\n]*"type":"agent/feed"[^\n]*'))
 assert(event:find('"status":"unconfirmed"'), event)
-pet.pets[1].fullness = 69
 c:advance(11000)
 assert(c:count("use_item") == 1 and c:read(wake) == "")
 

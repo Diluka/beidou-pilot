@@ -476,7 +476,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 已穿跳过。背包前 24 格用于定位待穿实物；双击后只按原宠目标装备栏确认，不要求原槽清空。 |
 | `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出本批 `物品号:原槽;`，逐件按原宠装备栏确认。`completed` 是本批已穿件数，不代表整套齐全。可借用已开的普通背包，双击前激活。掉血或旧场景失效时交回进度，主控按实物重新安排；坐标变化不影响验收。 |
 | `pet fill-set --manifest LIST --pet-id PET --pet-instance INSTANCE [--buy]` | 仅供原主控同角色交接。`pet` 允许取回缺件；`--buy` 另需 `pet_buy` 和 `cash`，会实际消费点券。`withdrawn`、`purchased`、`spent` 分别记录取回旧库存件数、新购件数和实付点券。`filled`、`partial` 说明物品是否齐备，不代表穿戴成功。 |
-| `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过 tick `use_item(2120000)` 喂一次。槽位与宠物参数用于核对，不指定游戏目标。确认原槽减一和同一实例饱满度上升。 |
+| `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过 tick `use_item(2120000)` 喂一次。槽位与宠物参数用于核对，不指定游戏目标。同一实例饱满度上升或食品数量减少，任一发生即确认成功。 |
 | `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 原宠目标药栏已达标时返回 `already_bound=true`。改栏前核实对应挂件、药栏和现药，调用原版配置功能，不开窗口，在原图按原宠目标药栏确认。 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
 | `shop read/open/buy/sell/close` | 普通商店读取、精确 NPC 开店、指定买卖与关店；开关和交易均由游戏线程调用原版语义函数并以后验观察确认 |
@@ -534,7 +534,7 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 **手动 `quick redeem` 和 `quick expand` 会实际扣书或消费点券，不受[主控闲时策略、冷却和每日次数](../bot/README.md#闲时补药与扩格)限制。** 先核对没有未决收据，角色落地并收起背包。下列两项成功均返回 `claimed`：
 
 - `redeem` 按指定份数兑换，不自动缩量。按 1.12 默认堆叠计算，消耗栏能收三种药，其他栏能收召回石，现金栏能收高级快乐百宝券即可。不提前计算扣书腾出的空间。双击原版普通背包内的书，输入份数并逐项核对确认页，份数或奖励不符不兑换。回执 `items` 按物品号给出增减量，`mesos` 和 `credit` 分别为金币和点券增量；经验只核对奖励清单，不作到账判据。
-- `expand` 的 `--capacity` 是 `inspect inventory` 返回的 `capacities["2"]`，不是空格数或目标容量。示例为 24 → 32；若当前容量不同或超过 88 则不买。付款前核对授权、商品标价、余额和原容量，退店回到原地图后复核 `capacity_before`、`capacity_after` 和实付 `price`。独立的 `cashshop expand --type use` 是另一条手动商城购买命令，不走主控调度。
+- `expand` 的 `--capacity` 是 `inspect inventory` 返回的 `capacities["2"]`，不是空格数或目标容量。示例为 24 → 32；若当前容量不同或超过 88 则不买。付款前核对授权、商品标价、余额和原容量，退店后复核 `capacity_before`、`capacity_after` 和实付 `price`，不要求地图或场景代次不变。独立的 `cashshop expand --type use` 是另一条手动商城购买命令，不走主控调度。
 
 其他快捷服务：
 

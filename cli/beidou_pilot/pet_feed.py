@@ -8,7 +8,6 @@ from .bridge import BridgeClient, require_input_idle
 from .control_lease import require_maintenance, require_workflow_character
 from .engines.inventory import InventorySnapshot
 from .strategies import compile_strategy
-from .strategy_scene import scene_context
 
 
 _FEED = """local submitted = false
@@ -21,7 +20,7 @@ local function main(context)
         return "done", "submitted"
     end
     local care, inventory = game.character.pet_care, game.inventory
-    if item.input_action or context.tick.scene_generation ~= original.scene_generation
+    if item.input_action
         or game.character.id ~= original.character_id or not care or care.character_id ~= original.character_id
         or care.generation ~= original.generation
         or not care.inventory_complete or inventory.status ~= "ok" or not inventory.checksums_valid
@@ -73,8 +72,8 @@ def feed(
         bridge = BridgeClient(backend.root, backend.name, backend.instance)
         start = bridge.snapshot()
         actor = start["character"]
-        if not start["ready"] or not actor or start["map_id"] is None:
-            raise ClientError("character_unavailable", "喂食前无法确认角色或地图。")
+        if not start["ready"] or not actor:
+            raise ClientError("character_unavailable", "喂食前无法确认角色。")
         cid = actor["id"]
         require_workflow_character(cid)
 
@@ -86,9 +85,9 @@ def feed(
                 not current["ready"]
                 or not character
                 or character["id"] != cid
-                or any(current[k] != start[k] for k in ("pid", "instance_id", "run_id", "map_id", "scene_generation"))
+                or any(current[k] != start[k] for k in ("pid", "instance_id", "run_id"))
             ):
-                raise ClientError("identity_changed", "喂食期间客户端、角色或场景已变化。")
+                raise ClientError("identity_changed", "喂食期间客户端或角色已变化。")
 
         def check_observation(data: JsonObject) -> None:
             client = data.get("client")
@@ -96,10 +95,9 @@ def feed(
                 not isinstance(client, dict)
                 or client.get("run_id") != start["run_id"]
                 or data.get("instance_id") != start["instance_id"]
-                or data.get("scene_generation") != start["scene_generation"]
                 or data.get("unavailable") != []
             ):
-                raise ClientError("observation_changed", "喂食读数不可用或不属于原场景。")
+                raise ClientError("observation_changed", "喂食读数不可用或不属于原角色实例。")
 
         def observe() -> tuple[int, int, dict[int, int], int]:
             check()
@@ -169,7 +167,6 @@ def feed(
         code = compile_strategy(
             _FEED,
             {
-                "scene_generation": start["scene_generation"],
                 "character_id": cid,
                 "generation": generation,
                 "pet_slot": pet_slot,
@@ -180,7 +177,7 @@ def feed(
                 "before": before,
                 "stacks": {str(n): count for n, count in stacks.items()},
             },
-            scene_context(start),
+            {"instance_id": start["instance_id"], "character_id": cid},
         )
         check()
         # 发布后即使等待超时也不能重放；仅脚本明确拒绝时可确认未提交。
@@ -203,10 +200,10 @@ def feed(
             epoch, current_slot, food, value = observe()
             if (epoch, current_slot) != (generation, pet_slot) or food not in (stacks, expected) or value < fullness:
                 raise ClientError("target_changed", "喂食后宠物身份、食品槽位或饱满度变化不符。")
-            if food == expected and value > fullness:
+            if food == expected or value > fullness:
                 break
             if time.monotonic() >= deadline:
-                raise ClientError("effect_unknown", "未确认原食品减一且原宠物饱满度上升。")
+                raise ClientError("effect_unknown", "未确认原食品减少或原宠物饱满度上升。")
             time.sleep(0.1)
         check()
         return {

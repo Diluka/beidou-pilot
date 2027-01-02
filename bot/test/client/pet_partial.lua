@@ -39,8 +39,6 @@ h.result = {
     completed = 1,
     set_complete = false,
     character_id = c.character.id,
-    map_id = c.world.map_id,
-    scene_generation = c.world.scene_generation,
     pet_id = 5000041,
     instance = 4,
     manifest = "1812000:1;",
@@ -53,13 +51,11 @@ assert(fill.operation.pet_id == 5000041 and fill.operation.instance == 4)
 assert(fill.resume.startup.missing == h.resume.startup.missing)
 c:write(wake, "")
 fill.previous_session = c.id
-c.character.pet_care.generation, c.world.scene_generation = 8, 3
+c.character.pet_care.generation = 8
 fill.result = {
     ok = true,
     status = "partial",
     character_id = c.character.id,
-    map_id = c.world.map_id,
-    scene_generation = c.world.scene_generation,
     pet_id = 5000041,
     instance = 4,
     withdrawn = 0,
@@ -84,7 +80,6 @@ c.inventory.items[4] = nil
 c.character.pet_care.equipment["24"] = 1812002
 later.previous_session = c.id
 later.result = h.result
-later.result.scene_generation = c.world.scene_generation
 later.result.manifest = later.operation.manifest
 c:start({ agent_maintenance = true, agent_resume = later, handoff_from = c.id })
 c:wait(function() return c:read(wake) == c.id .. "\n" end)

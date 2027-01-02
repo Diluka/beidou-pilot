@@ -70,9 +70,7 @@ function M.observe(ctx, world)
         local identity_changed = character and (
             (character.id ~= nil and character.id ~= pending.character_id)
             or (character.job ~= nil and character.job ~= pending.job))
-        local scene_changed = world.scene_generation ~= nil
-            and world.scene_generation ~= pending.scene_generation
-        if identity_changed or scene_changed then
+        if identity_changed then
             ctx.game.player.stop("owned")
             memory.unknown, memory.pending = pending, nil
             return {status = "unknown", block_dynamic = false, reason = "ap_context_changed"}
@@ -116,7 +114,6 @@ function M.step(ctx, world)
         character_level = character.level,
         character_id = character.id,
         job = character.job,
-        scene_generation = world.scene_generation,
         requested_at = world.now or 0,
     }
     local saved, reason = receipt.record(path, candidate)

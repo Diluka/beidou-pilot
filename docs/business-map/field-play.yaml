@@ -88,7 +88,7 @@ nodes:
     summary: 交出方从指定背包槽丢出部分或整组物品，接收方自行拾取并核对入包数量。
     aliases: [drop_item, drop_ref, 丢证]
     anchors:
-      - {kind: file, value: bot/lib/drop_item.lua, description: 共用的单笔丢物操作，只判断本人是否已按指定数量丢出。}
+      - {kind: file, value: bot/lib/drop_item.lua, description: 共用的单笔丢物操作，按该物品总量减少或原地出现新的同号掉落判断是否已丢出。}
       - {kind: symbol, file: beidou-ijl15/ezorsia/AgentBridge.cpp, value: DeliverTickTransaction, description: 派发前复核当前角色、场景和源栈，核对一次性事务回执。}
       - {kind: document, value: docs/LUA_TICK_API.md, description: 从当前背包选取丢物引用并区分派发和交接结果。}
   - id: field-play.return-scroll
@@ -206,7 +206,7 @@ flows:
       - {id: admit, kind: decision, name: 派发前仍允许丢出吗？, summary: 核对角色、场景、原栈、物品限制与事务冲突，要求角色落地空闲且可操作。, notes: 动作空闲不保证背包可操作。提交前等角色丢物条件满足，派发前再读，忙或未知时拒绝，避免弹窗阻塞；通过预检仍走原版检查。物品号、数量或栈对象变化均使原引用失效。静态资料无法核实或已知受限时拒绝，组队任务标记本身不等于任务物品限制。}
       - {id: stop, kind: outcome, name: 不丢出物品, summary: 拒绝时查看原因；取消或结束时释放本会话输入。, notes: 原版检查被弹窗打断且跨帧返回时，只有原意图未变、尚未调用物品移动才明确拒绝。超时、关窗或背包不变均不等同于未派发。}
       - {id: move, kind: action, name: 通过原版物品移动丢出一次, summary: 核对本会话事务回执，派发不保证物品落地。, concept: field-play.slot}
-      - {id: debit, kind: decision, name: 本人丢物结果如何？, summary: 暂时不可操作或等待回执返回 pending；本人已派发且源槽与总量恰减返回 success；拒绝、证据冲突或失去原回执返回 failed。}
+      - {id: debit, kind: decision, name: 本人丢物结果如何？, summary: 暂时不可操作或等待回执返回 pending；该物品总量减少或原地出现新的同号掉落返回 success；明确拒绝或长期无变化返回 failed。}
       - {id: dropped, kind: outcome, name: 已丢出，接收者自行拾取, summary: 丢物已成功不等于队友已拾取。玩家队长无需发送确认。}
       - {id: ground, kind: decision, name: 自动交接双方确认同一件新落地物了吗？, summary: 仅机器人队长需继续核实落地物与拾取，交出方扣减时还要核对其他物品不变。}
       - {id: receive, kind: decision, name: 接收方自行拾取后数量相符吗？, summary: 核对接收方背包内该物品总量的实际增量。}

@@ -167,7 +167,6 @@ class PetPotionTest(unittest.TestCase):
             (self.state, dict(held_keys=[1])),
             (self.state, dict(run_id="other")),
             (self.state, dict(character={"id": 8})),
-            (self.state, dict(scene_generation=52)),
             (self.actor, dict(action_idle=False)),
             (self.care, dict(equipment={}, login_equipment={"24": 1812002})),
             (self.care, dict(active_count=2)),
@@ -203,8 +202,6 @@ class PetPotionTest(unittest.TestCase):
         for data, change in (
             (self.care, dict(hp_item=2000000)),
             (self.pet, dict(instance="5")),
-            (self.state, dict(scene_generation=51)),
-            (self.state, dict(map_id=456)),
             (self.state, dict(character={"id": 10})),
             (self.state, dict(scripts=[dict(status="completed", control_released=False)])),
         ):
@@ -295,7 +292,6 @@ run(nil, "rejected")
 run(nil, "unknown")
 run(function(ctx) ctx.game.player.set_pet_potion=nil end)
 run(function(ctx) ctx.game.character.id=8 end)
-run(function(ctx) ctx.tick.scene_generation=51; ctx.scene.scene_generation=51 end)
 run(function(_, care) care.hp_item=2010000 end)
 run(function(_, care) care.mp_item=nil end)
 run(function(_, care) care.equipment={} end)

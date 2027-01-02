@@ -144,8 +144,11 @@ class _Service:
             raise ClientError("identity_changed", "脚本中心事务的客户端或角色已变化。")
         if not arrival and (
             not state["ready"]
-            or state["scene_generation"] != self.source["scene_generation"]
-            or state["map_id"] != self.source["map_id"]
+            or self.modules[0] not in ("manuals", "expand", "gacha")
+            and (
+                state["scene_generation"] != self.source["scene_generation"]
+                or state["map_id"] != self.source["map_id"]
+            )
         ):
             raise ClientError("scene_changed", "脚本中心事务的场景已变化。")
         return state

@@ -157,7 +157,8 @@ function M.settle(worker, ctx, response)
     if not pending or pending.session ~= response.previous_session or pending.character_id ~= response.character_id
         or pending.count ~= op.count or pending.capacity ~= op.capacity
         or response.character_id ~= ctx.game.character.id
-        or result.map_id ~= ctx.game.world.map_id or result.scene_generation ~= ctx.game.world.scene_generation
+        or result.ok and op.kind == "redeem" and result.count ~= op.count
+        or result.ok and op.kind == "expand" and result.capacity_after ~= op.capacity + 8
         or not result.ok and result.status ~= "rejected" then return "unconfirmed" end
     local now = os.time()
     local next_at = now + 300

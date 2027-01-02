@@ -90,7 +90,7 @@ local function facts_key(world, template)
     local character = world.character
     local parts = {
         tostring(character.id), tostring(character.job), tostring(character.level), tostring(character.sp),
-        tostring(character.skills_complete), tostring(world.scene_generation), template.id, tostring(template.revision),
+        tostring(character.skills_complete), template.id, tostring(template.revision),
     }
     local seen = {}
     for _, stage in ipairs(template.stages) do
@@ -196,9 +196,7 @@ function M.observe(ctx, world)
         local identity_changed = character and (
             (character.id ~= nil and character.id ~= pending.character_id)
             or (character.job ~= nil and character.job ~= pending.job))
-        local scene_changed = world.scene_generation ~= nil
-            and world.scene_generation ~= pending.scene_generation
-        if identity_changed or scene_changed then
+        if identity_changed then
             ctx.game.player.stop("owned")
             memory.unknown, memory.pending = pending, nil
             return disposition("unknown", "skill_context_changed")
@@ -255,7 +253,6 @@ function M.step(ctx, world)
         character_level = character.level,
         job = character.job,
         character_id = character.id,
-        scene_generation = world.scene_generation,
         requested_at = world.now or 0,
     }
     local saved, reason = receipt.record(path, pending)

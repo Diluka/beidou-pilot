@@ -132,8 +132,8 @@ do
     assert(bot:count("drop_item") == 1)
 end
 
--- 归属丢失、实际少扣/多扣、错槽、永久拒绝均不能补丢，也不能报满。
-for _, fault in ipairs({ "lost", "foreign", "count", "slot", "restricted" }) do
+-- 归属丢失和永久拒绝不能补丢；有明确扣减时，少扣、多扣或换槽都算本次丢物已生效。
+for _, fault in ipairs({ "lost", "restricted" }) do
     local bot = kpq.enter()
     local id = kpq.page(bot, question)
     bot.character.x, bot.character.y = -317, 102
@@ -142,16 +142,9 @@ for _, fault in ipairs({ "lost", "foreign", "count", "slot", "restricted" }) do
     local reason = "drop_receipt_lost"
     if fault == "lost" then
         bot:feedback(drop, { session_id = "" })
-    elseif fault == "foreign" then
-        bot:feedback(drop, { session_id = "other", dispatched = true })
-        kpq.stock(bot, 25)
     elseif fault == "restricted" then
         reason = "drop_item_restricted_or_unknown"
         bot:reject(drop, reason)
-    else
-        bot:dispatch(drop)
-        kpq.stock(bot, fault == "count" and 24 or 25, fault == "slot" and 9 or 4)
-        reason = "drop_count_changed"
     end
     local message = bot:expect("party", 1, 7500).text
     -- 同一主控采样间隔内就失败时，主控尚未看到退券阶段，只能发首关通用告警。
@@ -164,6 +157,23 @@ for _, fault in ipairs({ "lost", "foreign", "count", "slot", "restricted" }) do
     bot:expect_failure(id, reason)
     assert(bot:session(id).control_released)
     assert(bot:count("drop_item") == 1 and bot:count("party") == 1 and bot:count("npc_talk") == 1)
+end
+
+for _, fault in ipairs({ "foreign", "count", "slot" }) do
+    local bot = kpq.enter()
+    local id = kpq.page(bot, question)
+    bot.character.x, bot.character.y = -317, 102
+    kpq.stock(bot, 26)
+    local drop = bot:expect("drop_item")
+    if fault == "foreign" then
+        bot:feedback(drop, { session_id = "other", dispatched = true })
+        kpq.stock(bot, 25)
+    else
+        bot:dispatch(drop)
+        kpq.stock(bot, fault == "count" and 24 or 25, fault == "slot" and 9 or 4)
+    end
+    bot:advance(1500)
+    assert(bot:session(id).status == "running" and bot:count("drop_item") == 1)
 end
 
 -- 已发输入等待原版过门禁时，外部弹窗和缺读不是撤销依据；关窗后只认原来的回执。

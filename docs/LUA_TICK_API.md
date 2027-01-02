@@ -266,7 +266,7 @@ buff 归 `game.character`，不在 `player.status()`。GUI 桥按 GIVE_BUFF/CANC
 
 `hp_item`、`mp_item` 是当前客户端宠物自动药栏（0 为空、`nil` 为未知）。`equipment` 是当前已穿的宠物装备，键为 `abs(负槽位) - 100` 的十进制字符串。首购、穿戴和药栏配置只以原角色的实时数据为准。`login_hp_item`、`login_mp_item`、`login_equipment` 保留登录同步值供诊断，不用来确认改栏或穿戴；原版客户端收到药品号 0 时可能沿用本地配置。
 
-`player.use_item(2120000)` 只需物品号。GUI 桥对 212 类采用原版客户端的宠物食品入口，无需打开背包、绑定键位或指定目标。游戏决定哪只出战宠物进食；主控只在能确认唯一最低饱满度且低于 70 时提交。原槽和食品总数各减一、同一宠物实例饱满度上升才算成功。**须使用配套原生桥**：旧版普通用药入口可能只消耗食品而不增加饱满度。
+`player.use_item(2120000)` 只需物品号。GUI 桥对 212 类采用原版客户端的宠物食品入口，无需打开背包、绑定键位或指定目标。游戏决定哪只出战宠物进食；主控只在能确认唯一最低饱满度且低于 70 时提交。同一宠物实例饱满度上升或食品数量减少，任一发生即可确认成功，不要求地图或场景代次一致。**须使用配套原生桥**：旧版普通用药入口可能只消耗食品而不增加饱满度。
 
 `game.scene.monsters_complete`、`game.scene.drops_complete` 分别表示本次**客户端观察列表**的完整性。`true` 表示原生列表遍历及成员复核通过；`false` 表示读取失败或确认不完整；`nil` 表示没有可判断的样本。`game.scene.status="ok"` 不保证两个列表都完整。仅空列表且对应标志为 `true` 时，才可确认本端没有观察到该类对象；这个结论不覆盖全图，也不保证每条记录的可选字段都已知。
 
@@ -607,7 +607,7 @@ end
 
 `context.game.player.skill_up(skill_id)` 每次只申请1点。原生端复用 CLI `skill-up` 的同一套职业白名单、技能组成员、资源等级、四转 master level、前置、当前 SP、客户端 gate 和分阶累计上限校验；外部 CLI 在活动脚本期间仍保持 `input_busy`，不会与常驻动作槽并发。常驻请求以同角色、同职业、目标技能基础等级恰好增加1作为成功证据；请求期间若升级同时奖励 SP，不要求旧快照满足严格 `SP-1`。未确认请求在原生 fence 中保持防重放，脚本停止或重启也不会自动提交同一点。
 
-`context.game.player.equip(object_ref, destination_slot)` 的 `true` 只表示动作草稿受理；对应会话的 `player.status().slots.transaction.dispatched=true` 也只表示原版移动请求已调用一次。策略必须等待新的 `game.inventory`，确认源槽不再持有旧 object_ref，且目标负槽出现相同 `instance_fingerprint`；发送后结果未知时不得重放。非普通装备、过期引用、同场景源槽变化、多兼容槽、目标槽不匹配、角色动作忙或原版背包门禁关闭均 fail closed。
+`context.game.player.equip(object_ref, destination_slot)` 的 `true` 只表示动作草稿受理；对应会话的 `player.status().slots.transaction.dispatched=true` 也只表示原版移动请求已调用一次。策略必须等待新的 `game.inventory`，确认源槽不再持有旧 object_ref，且目标负槽出现相同 `instance_fingerprint`；地图或场景代次变化不改变已派发换装的确认，发送后结果未知时不得重放。非普通装备、过期引用、同场景源槽变化、多兼容槽、目标槽不匹配、角色动作忙或原版背包门禁关闭均 fail closed。
 
 ```lua
 local function main(context)
@@ -672,7 +672,7 @@ local ok, reason = context.game.player.drop_item(item.drop_ref, 1)
 
 `ok=true` 只表示本拍草稿受理。派发前取消不会丢出。后续读取 `player.status().slots.transaction`，先确认 `feedback_session_id` 属于本会话。`effect="rejected"` 且 `dispatched=false` 时读 `reason`；若在准入时被拒绝，`input_action` 和 `session_id` 可能为空。确认派发还须核对 `input_action="drop_item"` 和本会话 `session_id`。`dispatched=true` 只表示调用了一次原版物品移动请求。**结果未确认时不要补丢。**
 
-同一客户端未观察到该角色源槽和该物品总量都恰好减少指定数量前，后续丢物会被拒绝（`drop_confirmation_pending`）。停止或重开脚本不清除这项保护。交接时还应核实其他物品不变，双方看到同一件新落地物；接收方须自行拾取，并确认背包中该物品总量恰好增加指定数量，才算交接完成。
+同一客户端未观察到该角色该物品总量减少或原地出现新的同号掉落前，后续丢物会被拒绝（`drop_confirmation_pending`）。停止或重开脚本不清除这项保护。交接时还应核实其他物品不变，双方看到同一件新落地物；接收方须自行拾取，并确认背包中该物品总量恰好增加指定数量，才算交接完成。
 
 ## 策略参数与静态场景
 

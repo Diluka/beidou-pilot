@@ -13,7 +13,6 @@ end
 
 local function resume(c, h, result)
     result.character_id, result.pet_id, result.instance = c.character.id, 5000041, 4
-    result.map_id, result.scene_generation = c.world.map_id, c.world.scene_generation
     h.result = result
     c:start({ agent_maintenance = true, agent_resume = h, handoff_from = c.id })
 end
@@ -102,11 +101,11 @@ for _, mode in ipairs({
         if mode == "unconfirmed" or mode == "rejected" then
             resume(c, fill, { ok = false, status = mode, reason = "pet_purchase_" .. mode })
         elseif mode == "following" or mode == "summon" or mode == "window" then
-            pet.generation, c.world.scene_generation = 8, 3
+            pet.generation = 8
             resume(c, fill, { ok = true, status = "partial", withdrawn = 0, purchased = 0, spent = 0 })
         elseif mode == "follow" or mode == "stop" then
             -- 回图同拍来的指令应替换后续计划，不能抹去已经发生的取件。
-            pet.generation, c.world.scene_generation = 8, 3
+            pet.generation = 8
             bag[4] = { inventory_type = 1, slot = 9, item_id = 1812002, quantity = 1 }
             resume(c, fill, { ok = true, status = "partial", withdrawn = 1, purchased = 0, spent = 0 })
             c:command(mode, mode == "follow" and { target = "Alice" } or nil)
@@ -122,7 +121,7 @@ for _, mode in ipairs({
                 resume(c, wear, { ok = true, status = "equipped", manifest = wear.operation.manifest, completed = 1 })
             end
         else
-            pet.generation, c.world.scene_generation = 8, 3
+            pet.generation = 8
             bag[4] = { inventory_type = 1, slot = 9, item_id = 1812002, quantity = 1 }
             if op.buy == 1 then bag[5] = { inventory_type = 1, slot = 2, item_id = 1812003, quantity = 1 } end
             resume(c, fill, { ok = true, status = "partial", withdrawn = 1, purchased = op.buy, spent = 1800 * op.buy })

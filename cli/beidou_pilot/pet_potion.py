@@ -9,7 +9,6 @@ from .catalog import Catalog
 from .control_lease import require_maintenance, require_workflow_character
 from .engines.inventory import InventorySnapshot
 from .strategies import compile_strategy
-from .strategy_scene import scene_context
 
 
 _COLUMNS = {"hp": ("24", 1812002), "mp": ("25", 1812003)}
@@ -34,8 +33,8 @@ local function main(context)
         if slot.input_action or slot.protection_releasing then return "done", "rejected" end
     end
     local world, care, inventory = game.world, game.character.pet_care, game.inventory
-    if not world.ready or world.dead or world.instance_id ~= original.instance_id or world.map_id ~= original.map_id
-        or context.tick.scene_generation ~= original.scene_generation or game.character.id ~= original.character_id
+    if not world.ready or world.dead or world.instance_id ~= original.instance_id
+        or game.character.id ~= original.character_id
         or not care or care.character_id ~= original.character_id or care.generation ~= original.generation
         or not care.inventory_complete or care.active_count ~= 1 or not care.pets or not care.equipment
         or care.equipment[original.pendant_slot] ~= original.pendant
@@ -90,9 +89,16 @@ def bind(
         pendant_slot, pendant = _COLUMNS[column]
         bridge = BridgeClient(backend.root, backend.name, backend.instance)
         start = bridge.snapshot()
-        scene = scene_context(start)
+        character = start["character"]
         cid = backend.runtime.character_id
-        if not cid or cid <= 0 or scene["character_id"] != cid or start["run_id"] != backend.runtime.run_id:
+        if (
+            not cid
+            or cid <= 0
+            or not start["ready"]
+            or not character
+            or character["id"] != cid
+            or start["run_id"] != backend.runtime.run_id
+        ):
             raise ClientError("character_unavailable", "当前实例未绑定原角色。")
         require_workflow_character(cid)
 
@@ -103,25 +109,26 @@ def bind(
                 current.get("dead")
                 or current["pid"] != start["pid"]
                 or current["run_id"] != start["run_id"]
-                or scene_context(current) != scene
+                or current["instance_id"] != start["instance_id"]
+                or not isinstance(current.get("character"), dict)
+                or current["character"].get("id") != cid
             ):
-                raise ClientError("identity_changed", "药品配置期间客户端、角色或场景已变化。")
+                raise ClientError("identity_changed", "药品配置期间客户端或角色已变化。")
 
-        def require_scene(data: JsonObject) -> None:
+        def require_observation(data: JsonObject) -> None:
             client = data.get("client")
             if (
                 not isinstance(client, dict)
                 or client.get("run_id") != start["run_id"]
                 or data.get("instance_id") != start["instance_id"]
-                or data.get("scene_generation") != start["scene_generation"]
                 or data.get("unavailable") != []
             ):
-                raise ClientError("observation_changed", "药品配置读数不可用或不属于原场景。")
+                raise ClientError("observation_changed", "药品配置读数不可用或不属于原角色实例。")
 
         def observe_pet() -> tuple[JsonObject, JsonObject, JsonObject]:
             check()
             character = backend.read("character")
-            require_scene(character)
+            require_observation(character)
             care = character.get("pet_care")
             if (
                 character.get("character_id") != cid
@@ -164,7 +171,7 @@ def bind(
         if not any(type(spec.get(k)) is int and spec[k] > 0 for k in (column, column + "R")):
             raise ClientError("wrong_recovery", "药品没有对应栏的恢复属性。")
         bag = backend.read("inventory", "--type", "2", "--type", "5")
-        require_scene(bag)
+        require_observation(bag)
         if (
             bag.get("native_values_valid") is not True
             or character.get("action_idle") is not True
@@ -198,7 +205,8 @@ def bind(
         code = compile_strategy(
             _BIND,
             {
-                **scene,
+                "instance_id": start["instance_id"],
+                "character_id": cid,
                 "generation": care["generation"],
                 "pet_slot": pet_slot,
                 "pet_id": pet_id,
@@ -211,7 +219,7 @@ def bind(
                 "stacks": {str(n): count for n, count in stacks.items()},
                 **columns,
             },
-            scene,
+            {"instance_id": start["instance_id"], "character_id": cid},
         )
         check()
         # 发布后仅本次脚本明确拒绝可认定未派发；超时或反馈归属不明都不能重放。
