@@ -252,16 +252,16 @@ flows:
     startsAt: [due]
     steps:
       - {id: due, kind: decision, name: 本日是否有待处理的奖励？, summary: 优先签到，再按上次菜单的累计时长估算下一档。}
-      - {id: ready, kind: decision, name: 现在可以交接吗？, summary: 角色存活，职业操作已让出控制，对话和商店空闲。}
+      - {id: ready, kind: decision, name: 现在可以交接吗？, summary: 角色存活，职业操作已让出控制，对话和商店空闲，不在组队任务关内地图。}
       - {id: wait, kind: outcome, name: 正常运行，稍后再判断, summary: 跨日重新判断，未到时间不反复打开菜单。}
-      - {id: claim, kind: decision, name: 保存目标、放键后领取一次, summary: 在线奖励入口或选档被拒时收起原页，不重放领取。, notes: 只清理本次仍聚焦的同一页。发奖清单和核对到账后打开的已领菜单若仍在，只重试关窗，分开记录关窗与领取结果。结果页无法确认关闭时，不把未完成的到账核验记作成功。, concept: world-interaction.quick-service}
+      - {id: claim, kind: decision, name: 保存目标、放键后领取一次, summary: 在线奖励入口或选档被拒时收起原页，不重放领取。, notes: 只清理本次仍聚焦的同一页。签到成功提示和在线结果页直接作为本次结果，不再重开菜单核对物品或已领标记；关窗失败另报 close_error，不改变已看到的结果。结果未知时不能记作成功或重发。交接途中进入组队任务关内地图时，提交前拒绝领奖，旧图任务不恢复；提交后才进入的，已看到的结果仍按同角色、同会话记录。, concept: world-interaction.quick-service}
       - {id: finish, kind: action, name: 本日不再请求该项, summary: 分开标明已领和未确认，未知不能记作成功或自动重发。, notes: 交接跨日时，如果实际发放可能发生在新的一天，只保留本项的未知状态，不继承旧日时长或其他奖励。}
       - {id: later, kind: action, name: 按条件推迟领取, summary: 时长不足按菜单安排下一次，空间不足留待后续检查。}
-      - {id: resume, kind: decision, name: 可以安全续启主控吗, summary: 跨长帧只复查状态，核对原运行、角色、场景、交接终态与放键。, notes: 启动已提交或不明时不重复启动，更不重领。限时主控只用剩余时间。}
+      - {id: resume, kind: decision, name: 可以安全续启主控吗, summary: 跨长帧只复查状态，核对原运行、角色、交接终态与放键；旧目标恢复另核对地图和场景。, notes: 启动已提交或不明时不重复启动，更不重领。限时主控只用剩余时间。}
       - {id: idle, kind: outcome, name: 放弃旧目标，恢复待命接令, summary: 常驻主控确认未启动时，等同一交接安全就绪后仅恢复待命。, notes: 保留领奖结果，不恢复旧目标或自动维护交接。窗口仍阻挡时可停，解除后可接受新行动。身份改变、有人接管或启动结果不明则停止恢复。}
       - {id: window, kind: decision, name: 续启后有操作被挡住吗, summary: 只在下一步确实需要时关窗。没有下一步就留在待机，不重发领取。, concept: companion-bot.dialog-recovery}
       - {id: restart, kind: outcome, name: 重启并保留领奖结论, summary: 持续无法关窗时不再原地等待。只交接仍有效的持续猎令，不恢复旧动作。}
-      - {id: restore, kind: outcome, name: 继续当前有效目标或待命, summary: 新指令替换原目标；停止、换图和角色变化都不恢复旧请求。}
+      - {id: restore, kind: outcome, name: 继续当前有效目标或待命, summary: 新指令替换原目标；停止、换图和角色变化都不恢复旧请求。, notes: 换图只阻止旧目标恢复，不改变已经看到的领奖结果。}
       - {id: failed, kind: outcome, name: 停止交接并报告原因, summary: 保留失败阶段和是否已提交的证据，不能以重试领取来探测。}
     transitions:
       - {from: due, when: 已开启领奖且有待领取奖励, to: ready}

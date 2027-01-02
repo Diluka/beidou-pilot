@@ -25,6 +25,7 @@ from .bridge import BridgeScript
 from .control_lease import CHARACTER_ENV, TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject
 from .quick_rewards import TIERS
+from .quick_service import reward_map_blocked
 
 
 SLOTS = range(1, 9)
@@ -860,6 +861,13 @@ class SupplySupervisor:
                         "session": session,
                         "status": "rejected",
                         "reason": "cancelled",
+                        "reward_submitted": False,
+                    }
+                elif reward_map_blocked(current.get("map_id")):
+                    resume = {
+                        "session": session,
+                        "status": "rejected",
+                        "reason": "party_quest_map",
                         "reward_submitted": False,
                     }
                 else:

@@ -208,4 +208,31 @@ c:start(true)
 c:advance(1200)
 assert(c:read("state.json"):find("purchase_disabled", 1, true))
 take()
+
+-- 领奖结果只按角色/会话核销；换图仍记录结果，但不恢复原图任务。
+do
+    local changed = Client.new()
+    changed:manage("rewards")
+    changed:start()
+    changed:wait(function() return changed:read("reward.request") == changed.id .. "\n" end, 3000)
+    local previous = changed.id
+    changed.world.map_id, changed.world.scene_generation = changed.world.map_id + 1, changed.world.scene_generation + 1
+    changed:start({ reward_resume = { session = previous, status = "claimed" }, handoff_from = previous })
+    changed:advance(200)
+    assert(not changed:read("reward.receipt.lua"))
+    local state = assert(load(assert(changed:read("reward-state.lua")), "reward-state", "t", {}))()
+    assert(state.daily == "claimed")
+end
+
+-- 组队任务关内地图不发起领奖；即使奖励已到期也保持关闭。
+do
+    for _, map in ipairs({ 103000800, 922010000 }) do
+        local c = Client.new()
+        c:manage("rewards", "party")
+        c.world.map_id = map
+        c:start()
+        c:advance(1500)
+        assert(not c:read("reward.request"))
+    end
+end
 assert(not c:read("agent-operation.request"))

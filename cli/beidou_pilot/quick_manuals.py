@@ -12,10 +12,10 @@ from .engines.desktop import DesktopActions
 from .engines.inventory import InventoryItem
 from .errors import ClientError, JsonObject
 from .inventory_ui import InventoryWindow, open_inventory
-from .quick_rewards import _BOOK
 from .quick_service import _closed, _run, _Service, _text
 from .ui_workflow import Operation, Workflow
 
+_BOOK = 2430033
 # 中文 1.12 的金币和经验图标不投影文字。确认页显示单价、份数、总量，结果页只显示总量。
 _ITEMS = {
     2000016: ("白色药水", 10),

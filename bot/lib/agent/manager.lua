@@ -1528,11 +1528,6 @@ function M.step(context, state)
     local foreign_shop = shop and shop.open and not (worker and (worker.shop_identity or worker.receipt))
     if window or reward.window_blocked or foreign_shop or not worker and not state.kpq and not state.lpq and rewards.window_open(context.game)
         or (idle and not state.active_request and not job) then
-        if window and reward.resume and state.active_request == reward.resume and world.ready and actor
-            and (world.map_id ~= window.map or world.scene_generation ~= window.generation
-            or actor.id ~= reward.character_id) then
-            cancel_active(context, state, "reward_scene_changed")
-        end
         local dialog_blocked = not worker and rewards.window_open(context.game)
         if not plan.dead and (not world.ready or not actor or foreign_shop or dialog_blocked) then
             reward.window_blocked = true

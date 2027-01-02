@@ -33,6 +33,11 @@ function M.matches(resume, previous, world)
         and previous.map_id == world.map_id and previous.scene_generation == world.scene_generation
 end
 
+-- 操作结果只认同一角色和同一会话；地图/场景只用于判断原任务能否在原现场恢复。
+function M.matches_actor(resume, previous, world)
+    return resume and previous and previous.session == resume.session and previous.character_id == world.character.id
+end
+
 -- 跨客户端只交出仍归主控持有的猎令，不带当前执行段、窗口、路线或交易。
 function M.restart_hunt(ctx, state, world)
     -- 内存中的未决限制无法跨客户端核销，不能把它丢掉后重新规划消费。
