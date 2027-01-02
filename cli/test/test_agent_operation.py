@@ -5,12 +5,14 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from beidou_pilot import client_views
 from beidou_pilot.agent_operation import poll
 from beidou_pilot.backend import Backend, ClientError
+from beidou_pilot.bot_start import _handoff_context
 from beidou_pilot.bridge import BridgeClient
 from beidou_pilot.cli import dispatch, parser
 from beidou_pilot.control_lease import CHARACTER_ENV, TOKEN_ENV
@@ -995,12 +997,110 @@ class AgentOperationTest(AgentOperationCase):
         self.assertFalse(poll(self.supervisor))
         self.assertEqual(len(self.actions), 1)
 
-    def test_interrupted_before_first_click_still_requires_the_same_scene(self):
+    def test_wear_changed_scene_before_dispatch_returns_the_original_batch_without_clicking(self):
+        self.configure_wear()
+        self.state.update(scene_generation=7, map_id=200)
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions)
+        self.assertEqual(self.resumes[0]["resume"], self.handoff["resume"])
+        self.assertEqual(self.resumes[0]["result"], {
+            **self.response["data"], "ok": True, "status": "interrupted", "completed": 0,
+            "map_id": 200, "scene_generation": 7,
+        })
+
+    def test_expired_wear_does_not_click_or_discard_the_pending_batch(self):
+        self.configure_wear()
+        self.state.update(scene_generation=7, map_id=200)
+        self.supervisor.now_ms = lambda: self.handoff["created_ms"] + 30_001
+        self.assertTrue(self.supervisor.poll_once())
+        if self.supervisor.pending_idle:
+            self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.actions or self.idle)
+        self.assertEqual(self.resumes[0]["resume"], self.handoff["resume"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "interrupted")
+
+    def test_wear_loading_during_preflight_waits_only_to_resume(self):
+        self.configure_wear()
+        loading = dict(self.state, ready=False, character=None, map_id=None)
+        self.bridge_view.side_effect = [loading, loading, dict(self.state, scene_generation=7, map_id=200)]
+        self.supervisor.sleep = lambda _: None
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.actions or self.idle)
+        self.assertEqual(self.resumes[0]["result"]["map_id"], 200)
+        self.assertEqual(self.resumes[0]["result"]["status"], "interrupted")
+
+    def test_interrupted_before_first_click_returns_to_lua_on_reentering_the_map(self):
         self.configure_wear("interrupted", 0)
         self.after["scene_generation"] = 9
         self.assertTrue(poll(self.supervisor))
-        self.assertFalse(self.resumes)
-        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
+        self.assertEqual(self.fence()["step"], "agent:interrupted")
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+
+    def test_wear_unconfirmed_survives_long_load_without_replaying_clicks(self):
+        self.configure_wear()
+        self.response = {"ok": False, "error": {"code": "pet_wear_unconfirmed", "details": {"cause": "loading"}}}
+        self.after.update(ready=False, character=None, map_id=None, scene_generation=7)
+        self.supervisor.sleep = lambda _: None
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.resumes or self.idle)
+        self.assertFalse(self.supervisor.control_lease_path.exists())
+        self.state.update(ready=True, character={"id": 7}, map_id=200)
+        self.assertTrue(self.supervisor.poll_once())
+        self.assertEqual(self.resumes[0]["result"], {
+            "ok": False, "status": "unconfirmed", "reason": "pet_wear_unconfirmed", "cause": "loading",
+            "scene_generation": 7, "map_id": 200,
+        })
+        self.assertFalse(self.supervisor.poll_once())
+        self.assertEqual(len(self.actions), 1)
+
+    def test_wear_resume_rechecks_scene_at_script_start_without_losing_progress(self):
+        self.configure_wear("interrupted", 1)
+        contexts = []
+
+        def runner(args, timeout):
+            if args == ["script", "start"]:
+                self.state.update(scene_generation=8, map_id=300)
+                runtime = SimpleNamespace(run_id="run", character_id=7)
+                with patch("beidou_pilot.backend.load_runtime", return_value=runtime):
+                    backend = Backend(self.supervisor.client_root)
+                contexts.append(_handoff_context(backend, self.state, None))
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = runner
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(contexts[0]["agent_resume"]["result"], {
+            **self.response["data"], "ok": True, "scene_generation": 8, "map_id": 300,
+        })
+        self.assertEqual(len(self.actions), 1)
+
+    def test_wear_does_not_resume_as_another_character_after_map_change(self):
+        self.configure_wear()
+        self.after.update(scene_generation=7, map_id=200, character={"id": 8})
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.resumes or self.idle)
+        self.assertEqual(len(self.actions), 1)
+
+    def test_wear_waits_for_release_then_rechecks_only_unsubmitted_start(self):
+        self.configure_wear()
+        self.after.update(scene_generation=7, map_id=200, held_keys=[38])
+        attempts = []
+
+        def runner(args, timeout):
+            if args == ["script", "start"]:
+                self.assertFalse(self.state["held_keys"])
+                attempts.append(json.loads(os.environ["BEIDOU_AGENT_RESUME"])["result"]["map_id"])
+                if len(attempts) == 1:
+                    self.state.update(scene_generation=8, map_id=300)
+                    return {"ok": False, "error": {"code": "bridge_not_ready", "details": {"script_submitted": False}}}
+            return self.run_cli(args, timeout)
+
+        self.supervisor.runner = runner
+        self.supervisor.sleep = lambda _: self.state.update(held_keys=[])
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(attempts, [200, 300])
+        self.assertEqual(self.resumes[0]["result"]["status"], "equipped")
+        self.assertEqual(len(self.actions), 1)
 
     def test_wear_cannot_skip_unconfirmed_tail_or_replay_uncertain_click(self):
         self.configure_wear("equipped", 1)

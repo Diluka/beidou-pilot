@@ -77,12 +77,12 @@ local function wear_plan(items, positions)
 end
 
 -- 只看同一出战宠物的实时装备，不用背包变化推断穿戴，也不因操作报错否认已达目标。
-function M.settle_wear(state, care, op, result)
+function M.settle_wear(state, care, op, result, changed)
     local target = care and care.pets and care.pets[1]
-    if not target or care.character_id ~= state.character_id or not care.generation or not care.equipment then
+    if not target or care.character_id ~= state.character_id or not care.equipment then
         return "pet_inventory_unknown"
     end
-    if care.generation ~= state.generation or #care.pets ~= 1 or care.active_count ~= 1 or not target.active
+    if #care.pets ~= 1 or care.active_count ~= 1 or not target.active
         or target.instance ~= state.instance or target.item_id ~= state.pet_id then return "pet_target_changed" end
     local equipped = {}
     for _, id in pairs(care.equipment) do equipped[id] = true end
@@ -91,22 +91,26 @@ function M.settle_wear(state, care, op, result)
         total = total + 1
         if equipped[tonumber(key)] then worn = worn + 1 end
     end
+    if worn == total then
+        state.no_progress = nil
+        local items = catalog.items(preset_for(state.pet_id))
+        for i = 2, #items do
+            if not equipped[items[i].item_id] then return nil, true end
+        end
+        state.missing = nil
+        return "ready"
+    end
     if result.ok then
         local completed = type(result.completed) == "number" and math.tointeger(result.completed)
-        if (result.status ~= "equipped" and result.status ~= "interrupted") or not completed or completed < 0
+        if result.status ~= "interrupted" or not completed or completed < 0 or worn < completed
             or result.character_id ~= state.character_id or result.manifest ~= op.manifest
-            or result.pet_id ~= op.pet_id or result.instance ~= op.instance
-            or worn < completed or result.status == "equipped" and worn < total then return "equip_unconfirmed" end
-    elseif worn < total then return result.reason or "equip_unconfirmed" end
-    -- 反复受击而一件都没穿上时只允许重新避险一次；有实际进度才恢复额度。
-    if worn == 0 and state.no_progress then return "wear_interrupted" end
-    state.no_progress = worn == 0 or nil
-    local items = catalog.items(preset_for(state.pet_id))
-    for i = 2, #items do
-        if not equipped[items[i].item_id] then return end
-    end
-    state.missing = nil
-    return "ready"
+            or result.pet_id ~= op.pet_id or result.instance ~= op.instance then return "equip_unconfirmed" end
+    elseif not changed and result.reason ~= "pet_wear_unconfirmed" and result.cause ~= "window_changed"
+        and result.cause ~= "inventory_focus_changed" then return result.reason or "equip_unconfirmed" end
+    -- 工作流只重排仍未达的现物。切图交还输入不消耗节点重试次数。
+    local stalled = worn == 0 and not changed
+    if stalled and state.no_progress then return "wear_interrupted" end
+    state.no_progress = stalled or nil
 end
 
 -- 正数是背包槽，负数是实时穿戴槽。后续步骤按当前实物重排。

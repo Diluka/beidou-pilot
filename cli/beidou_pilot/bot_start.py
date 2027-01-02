@@ -341,6 +341,9 @@ def _handoff_context(backend: Backend, state: BridgeSnapshot, seconds: float | N
         not maintenance_supported() or seconds is not None or character["id"] != payload.get("character_id")
     ):
         raise ClientError("agent_resume_invalid", "仅接受同一角色的常驻补给交接。")
+    match payload:
+        case {"operation": {"kind": "pet_wear_set"}, "result": dict(result)} if kind == "agent":
+            result.update(map_id=state["map_id"], scene_generation=state["scene_generation"])
     extra[f"{kind}_resume"] = payload
     return extra
 

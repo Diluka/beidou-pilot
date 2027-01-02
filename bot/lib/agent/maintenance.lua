@@ -213,8 +213,10 @@ local function settle_pet(self, context)
     local receipt, game = self.receipt, context.game
     self.receipt = nil
     local op, result = receipt.operation, receipt.result
-    if receipt.character_id ~= game.character.id or result.map_id ~= game.world.map_id
-        or result.scene_generation ~= game.world.scene_generation then return nil, "pet_target_changed" end
+    if receipt.character_id ~= game.character.id or op.kind ~= "pet_wear_set"
+        and (result.map_id ~= game.world.map_id or result.scene_generation ~= game.world.scene_generation) then
+        return nil, "pet_target_changed"
+    end
     local next_op, reason = startup.step(self.job, game, op, result)
     if op.kind == "pet_fill" then
         io_module.event(context, "agent/pet_fill", {status = result.status, withdrawn = result.withdrawn,
@@ -241,6 +243,7 @@ local function end_pet(self, context, reason)
 end
 
 function M.cancel(self, context, reason)
+    pool.remove(self.pool, "upkeep")
     if self.job and self.job.kind == "gacha" then gacha.finish(self, context, reason or "cancelled") end
     release_scroll(self, context)
     if self.job and self.job.kind == "supply" and not self.job.manual_only then
@@ -295,6 +298,7 @@ end
 
 local function finish(self, context, reason)
     local job = self.job
+    pool.remove(self.pool, "upkeep")
     if job.kind == "gacha" then
         gacha.finish(self, context, reason)
         self.job, self.handoff = nil, nil
@@ -386,6 +390,7 @@ end
 function M.release(self, context, sessions)
     local action = self.handoff
     local game = context.game
+    if action.operation.kind == "pet_wear_set" and not game.world.ready then return end
     if self.job.interrupt or not M.allowed(self) then
         if not self.live or self.job.kind ~= "supply" then return finish(self, context, "management_disabled") end
         -- 交易仍在等放键，尚无已派发收据。撤掉订单，只交接关闭本店。
@@ -439,7 +444,8 @@ function M.release(self, context, sessions)
                 operation.buy, self.job.startup.fill_buy = 0, 0
             end
             if operation.kind == "pet_wear_set" then
-                -- 交接后主控不再运行，背包打开前仍须能发现这段时间内的击退。
+                -- 只用本次交出的场景辨别加载中断。普通换图并不会改变宠物资料代次。
+                self.job.startup.wear_scene = action.scene_generation
                 local c = game.character
                 action.origin = {x = c.x, y = c.y, hp = c.hp}
             end
@@ -532,14 +538,13 @@ end
 -- 继续原目标的前提按现场重新计算。工作流在途时只展示依赖；结束后也不能靠它的成功码解锁。
 function M.reconcile(self, context, wait)
     local game, now, job = context.game, context.tick.time, self.job
-    local intent, queue = wait.request, self.pool
+    local intent, queue = wait and wait.request, self.pool
     local returning = job and (job.returning or job.kind == "hunt_return" or job.kind == "revive_return")
-    local away = intent.kind ~= "follow" and game.world.map_id ~= intent.map_id
-    local reason = wait.uncertain or self.trade_error or self.trade_fence and "pending_receipt"
-    local action = job and not returning and job.kind
-    local delay = wait.retry_at and now < wait.retry_at and "retry_pending" or nil
+    local reason = wait and (wait.uncertain or self.trade_error or self.trade_fence and "pending_receipt")
+    local action = job and not returning and (job.startup and job.startup.phase or job.kind)
+    local delay = wait and wait.retry_at and now < wait.retry_at and "retry_pending" or nil
     local stock_reason
-    if not job and not reason and wait.supply then
+    if not job and not reason and wait and wait.supply then
         if not wait.checked or now >= self.next_check then
             observe(self, context, now)
             self.next_check, wait.checked = now + 1, true
@@ -563,6 +568,8 @@ function M.reconcile(self, context, wait)
         prerequisite.owner, prerequisite.running, prerequisite.kind = "continuation", job ~= nil, action
     end
     local before = prerequisite or settlement
+    if not wait then return before end
+    local away = intent.kind ~= "follow" and game.world.map_id ~= intent.map_id
     local back = pool.update(queue, "return_trip", away, 25,
         not config.enabled(self.root, "return_trip") and "return_disabled" or delay, before and before.id)
     if back then back.owner, back.running = "continuation", not not returning end
@@ -570,6 +577,7 @@ function M.reconcile(self, context, wait)
     wait.blocked_by = dependency and dependency.id
     wait.blocked = (game.shop and game.shop.open or game.dialog and game.dialog.dialog_open) and "window_blocked"
         or (self.feeding or self.gear.state.pending) and "transaction_pending" or nil
+    return returning and back or before
 end
 
 function M.resume_step(self, wait, goal)

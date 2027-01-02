@@ -62,6 +62,7 @@ class IdleRecovery:
     gacha_not_dispatched: bool = False
     lease_token: str | None = None
     admitted_script: str | None = None
+    wear: JsonObject | None = None
 
 
 class SupplySupervisorError(Exception):
@@ -643,7 +644,7 @@ class SupplySupervisor:
         manager = self._quick_manager(current, request.request_id)
         actor = current.get("character")
         travel = request.sender == "agent-operation"
-        if stage == "idle.recheck" and manager and (
+        if stage in ("idle.recheck", "pet_wear_set.recheck") and manager and (
             not self._released(current)
             or request.sender == "advance" and isinstance(actor, dict) and actor.get("job") is None
         ):
@@ -678,6 +679,7 @@ class SupplySupervisor:
             if type(scene) is not int or not (
                 operation["kind"] == "teleport" and current["map_id"] == operation["destination"]
                 and scene > cast(int, action["scene_generation"])
+                or operation["kind"] == "pet_wear_set" and scene > cast(int, action["scene_generation"])
                 or stage == "idle.recheck" and operation["kind"] in PET_SHOP_OPERATIONS
                 and current["map_id"] == action["map_id"] and scene > cast(int, action["scene_generation"])
                 or current["map_id"] == action["map_id"] and scene == action["scene_generation"]
@@ -704,7 +706,9 @@ class SupplySupervisor:
                 self._check_quick(request, action, command, current, recheck)
                 if travel:
                     result = cast(JsonObject, resume["result"])
-                    if any(current[key] != result[key] for key in ("map_id", "scene_generation")):
+                    if kind == "pet_wear_set":
+                        result.update(map_id=current["map_id"], scene_generation=current["scene_generation"])
+                    elif any(current[key] != result[key] for key in ("map_id", "scene_generation")):
                         raise _QuickFailure(recheck, "unexpected_scene")
             except _QuickFailure as error:
                 if error.code not in _TRANSIENT_BRIDGE:
@@ -948,6 +952,10 @@ class SupplySupervisor:
                 bridge = self.bridge_lock_path.parent
                 if (bridge / "command.txt").exists() or (bridge / "script-center-action.txt").exists():
                     raise _QuickFailure("idle.recheck", "bridge_not_ready")
+                if pending.wear is not None:
+                    # 超过短时重采窗口也只接回穿戴回执，不重新调用穿戴器。
+                    self.resume_handoff(request, action, pending.command, pending.wear)
+                    return True
                 if pending.lease_token or operation == "shop_close":
                     self._check_idle_window(operation)
                 state = self._read(client_views.bridge_status, 3, stage="idle.recheck")

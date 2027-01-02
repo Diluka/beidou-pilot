@@ -474,7 +474,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `pet offers` | 核对无宠、空保管箱、前 24 格空位、余额和原版在售单品，浏览后退出商城，不购买。 |
 | `dialog dismiss-notice --npc-id 9000066` | 仅限 Agent 主控在原角色放键后交接，核实单一、非脚本、无选项的任务说明页，点一次结束并复读；不会选择任务或确认交易。 |
 | `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 已穿跳过。背包前 24 格用于定位待穿实物；双击后只按原宠目标装备栏确认，不要求原槽清空。 |
-| `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出本批 `物品号:原槽;`，一次开包，逐件按原宠装备栏确认。`completed` 是本批已穿件数，不代表整套齐全。组队血条可保留，背包仍须在前台。受击、离地或移位时中断，已双击而结果不明不重放。 |
+| `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出本批 `物品号:原槽;`，逐件按原宠装备栏确认。`completed` 是本批已穿件数，不代表整套齐全。可借用已开的普通背包，双击前激活。掉血或旧场景失效时交回进度，主控按实物重新安排；坐标变化不影响验收。 |
 | `pet fill-set --manifest LIST --pet-id PET --pet-instance INSTANCE [--buy]` | 仅供原主控同角色交接。`pet` 允许取回缺件；`--buy` 另需 `pet_buy` 和 `cash`，会实际消费点券。`withdrawn`、`purchased`、`spent` 分别记录取回旧库存件数、新购件数和实付点券。`filled`、`partial` 说明物品是否齐备，不代表穿戴成功。 |
 | `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过 tick `use_item(2120000)` 喂一次。槽位与宠物参数用于核对，不指定游戏目标。确认原槽减一和同一实例饱满度上升。 |
 | `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 原宠目标药栏已达标时返回 `already_bound=true`。改栏前核实对应挂件、药栏和现药，调用原版配置功能，不开窗口，在原图按原宠目标药栏确认。 |
