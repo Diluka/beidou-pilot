@@ -156,7 +156,8 @@ def parser() -> Parser:
     redeem.add_argument("--count", type=int, choices=range(1, 101), metavar="1..100", required=True)
     redeem.add_argument("--request-id", help="32 位小写十六进制请求 ID，同一请求不重复兑换")
     # 仅让持有交接租约的监督器子进程解析这一笔，不增加独立的工作台抽奖命令。
-    if os.environ.get(TOKEN_ENV) and os.environ.get("BEIDOU_HANDOFF_FROM"):
+    handoff = os.environ.get(TOKEN_ENV) and os.environ.get("BEIDOU_HANDOFF_FROM")
+    if handoff:
         gacha = actions.add_parser("gacha", parents=[common], allow_abbrev=False)
         gacha.add_argument("--pool", type=int, choices=range(1, 11), required=True)
         gacha.add_argument("--request-id", required=True)
@@ -261,6 +262,7 @@ def parser() -> Parser:
             "offers",
             "buy-set",
             "login-buy-set",
+            *(["fill-set"] if handoff else []),
             "wear",
             "wear-set",
             "feed",
@@ -270,6 +272,8 @@ def parser() -> Parser:
     )
     q.add_argument("item", type=int, nargs="?")
     q.add_argument("--manifest", help="主控选定的宠物整套清单，仅供受控交接")
+    if handoff:
+        q.add_argument("--buy", action="store_true", help="补齐原宠装备时允许购买保管箱中也没有的缺件")
     q.add_argument("--origin", type=int, nargs=3, metavar=("X", "Y", "HP"), help="穿戴交接时的角色落点和生命值")
     for name in ("slot", "pet-id", "pet-instance", "fullness", "before", "previous"):
         q.add_argument("--" + name, type=int)
@@ -818,6 +822,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
             "offers": set(),
             "buy-set": {"manifest"},
             "login-buy-set": {"manifest"},
+            "fill-set": {"manifest", "pet_id", "pet_instance"},
             "wear": {"item", "slot", "pet_id", "pet_instance"},
             "wear-set": {"manifest", "pet_id", "pet_instance", "origin"},
             "feed": {"item", "slot", "pet_id", "pet_instance", "fullness", "before"},
@@ -826,8 +831,35 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         }
         if args.action == "summon" and args.pet_instance is not None:
             required["summon"] = {"item", "slot", "pet_instance"}
-        if provided != required.get(args.action, {"item", "slot"}):
+        if provided != required.get(args.action, {"item", "slot"}) or (
+            getattr(args, "buy", False) and args.action != "fill-set"
+        ):
             raise ClientError("usage", "宠物操作参数与指定动作不匹配。")
+        if args.action == "fill-set":
+            from .pet_purchase import fill_set
+
+            # 普通输入锁也能在没有工作流租约时取得。补齐只接受当前主控交接的子命令。
+            predecessor = os.environ.get("BEIDOU_HANDOFF_FROM")
+            try:
+                lease = json.loads(backend.paths.control_lease.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise ClientError("pet_purchase_rejected", "无法核对补齐装备的交接租约。") from error
+            if (
+                not isinstance(lease, dict)
+                or lease.get("owner") != "supply"
+                or lease.get("sender") != "agent-operation"
+                or not predecessor
+                or lease.get("request_id") != predecessor
+                or lease.get("session_id") != predecessor
+                or not os.environ.get(TOKEN_ENV)
+                or lease.get("token") != os.environ[TOKEN_ENV]
+                or lease.get("run_id") != backend.runtime.run_id
+                or os.environ.get(CHARACTER_ENV) != str(backend.runtime.character_id)
+            ):
+                raise ClientError("pet_purchase_rejected", "补齐装备必须由原主控在同角色交接。")
+            return fill_set(
+                backend, manifest=args.manifest, pet_id=args.pet_id, instance=args.pet_instance, buy=args.buy
+            )
         if args.action in ("buy-set", "login-buy-set"):
             if not os.environ.get(TOKEN_ENV):
                 raise ClientError("pet_preflight_failed", "首次购买必须由原主控的整套预算交接。")

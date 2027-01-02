@@ -862,6 +862,31 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual(self.resumes[0]["result"]["status"], "bound")
         self.assertEqual(self.resumes[0]["result"]["scene_generation"], 6)
 
+    def test_already_bound_potion_resumes_from_original_controller_without_a_new_script(self):
+        self.configure_potion()
+        self.after = {}
+        del self.response["data"]["script_id"]
+        self.response["data"]["already_bound"] = True
+        self.assertTrue(poll(self.supervisor))
+        self.assertEqual(
+            self.resumes[0]["result"], {**self.response["data"], "ok": True, "map_id": 100, "scene_generation": 6}
+        )
+
+    def test_potion_without_already_bound_proof_requires_a_script(self):
+        self.configure_potion()
+        self.after = {}
+        del self.response["data"]["script_id"]
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.resumes)
+        self.assertEqual(self.fence()["status"], "unknown")
+
+    def test_already_bound_marker_does_not_bypass_script_identity_if_present(self):
+        self.configure_potion()
+        self.response["data"].update(already_bound=True, script_id=SESSION)
+        self.assertTrue(poll(self.supervisor))
+        self.assertFalse(self.resumes)
+        self.assertEqual(self.fence()["status"], "unknown")
+
     def test_potion_does_not_accept_changed_scene(self):
         self.configure_potion()
         self.after["scene_generation"] = 9
@@ -952,12 +977,12 @@ class AgentOperationTest(AgentOperationCase):
         self.assertEqual([a[:4] for a in self.actions], [["pet", "wear-set", "--manifest", "1812000:1;"]])
         self.assertFalse(self.resumes[0]["result"]["set_complete"])
 
-    def test_wear_unknown_window_change_never_resumes(self):
+    def test_wear_unknown_window_change_returns_to_lua_for_observation(self):
         self.configure_wear()
         self.response = {"ok": False, "error": {"code": "pet_wear_unconfirmed", "details": {"cause": "window_changed"}}}
         self.assertTrue(poll(self.supervisor))
-        self.assertEqual(self.fence()["status"], "unknown")
-        self.assertFalse(self.resumes)
+        self.assertEqual(self.resumes[0]["result"]["status"], "unconfirmed")
+        self.assertEqual(self.resumes[0]["result"]["reason"], "pet_wear_unconfirmed")
         self.assertFalse(poll(self.supervisor))
         self.assertEqual(len(self.actions), 1)
 

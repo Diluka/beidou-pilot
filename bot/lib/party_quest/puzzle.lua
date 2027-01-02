@@ -1,4 +1,5 @@
 local combinations = require("lib.party_quest.combinations")
+local dialog = require("lib.party_quest.dialog")
 local M = {}
 
 -- 真人可以在换位途中检查。判错时看实际位置，不要求站稳或与计划分工一致。
@@ -69,6 +70,7 @@ function M.step(ctx, s, q, board, actions)
     result(s, q, board, speaker or q.is_leader, actions.wrong)
     local anchor = manual and participates and combinations.anchor(board, s, spot) or 0
     if s.dialog then
+        if dialog.blocked(q) then return end
         q.phase = s.dialog
         return actions.dialog(s, q, t)
     end
@@ -89,6 +91,7 @@ function M.step(ctx, s, q, board, actions)
             end
             return
         end
+        if dialog.blocked(q) then return end
         local _, reason = actions.move(ctx, s.move, "gate", q.wait_gate)
         if reason then return "failed", reason end
         return
@@ -109,6 +112,10 @@ function M.step(ctx, s, q, board, actions)
     local draw = q.is_leader and not s.drawn
     local goal = draw and 0 or s.targets[c.id]
     q.phase = "position_" .. goal
+    if q.external then
+        if combinations.at(board.areas, c) ~= goal or q.is_leader and (draw or ready) then dialog.blocked(q) end
+        return
+    end
     local reached, reason = actions.move(ctx, s.move, goal == 0 and "npc" or goal)
     if reason then return "failed", reason end
     local npc = actions.npc_name

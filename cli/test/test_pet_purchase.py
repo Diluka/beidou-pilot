@@ -14,7 +14,7 @@ BUY, CONFIRM, EXIT = (613, 219), (677, 430), (956, 629)
 CANCEL, DECLINE, DISMISS = (727, 430), (735, 397), (735, 397)
 
 
-class PetSet(unittest.TestCase):
+class PetShopCase(unittest.TestCase):
     offers = [
         (PET, 60000033, 5100),
         (1812000, 60100000, 2400),
@@ -113,7 +113,10 @@ class PetSet(unittest.TestCase):
                 dict(inventory_type=5 if row["item_id"] == PET else 1, slot=row["slot"], item_id=row["item_id"])
                 for row in self.withdrawals
             )
-            care["pets"].append(dict(item_id=PET, slot=self.withdrawals[0]["slot"], instance=self.returned_instance))
+            if self.withdrawals[0]["item_id"] == PET:
+                care["pets"].append(
+                    dict(item_id=PET, slot=self.withdrawals[0]["slot"], instance=self.returned_instance)
+                )
         return {**data, **{"character": dict(self.actor, pet_care=care), "inventory": bag}[domain]}
 
     def observe(self, backend):
@@ -186,6 +189,8 @@ class PetSet(unittest.TestCase):
             self.checkout()
         self.assertEqual(error.exception.code, code, error.exception.details)
 
+
+class PetSet(PetShopCase):
     def test_pet_accessory_warning_still_requires_standard_confirmation(self):
         self.warning_for = self.offers[-1][0]
         original = shop._click_notice_control

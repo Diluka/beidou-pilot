@@ -359,6 +359,11 @@ local function swing(state, env, shot, direction, world, target)
             return nil
         end
     end
+    if env.dialog_open then
+        release_skill(env)
+        publish_state(state, env, "waiting_dialog", "dialog_open")
+        return nil
+    end
     if shot.action == "skill" then
         local ok, reason = api.skill(shot.skill_id)
         if ok == false then return false, reason or "skill_rejected" end
@@ -887,7 +892,7 @@ local function tick(state, env, task)
     else
         if task.escort and not task.skill_id and not task.proximity_range then
             local move = directive_module.movement(task, world, env)
-            if move and move.phase == "displacing" then
+            if move and move.phase == "displacing" and not env.dialog_open then
                 local clear = displacement.clear(world, move.x, move.motion_goal, move.floor_y)
                 if not (clear and displacement.submit(state, env, move)) then release_skill(env) end
                 local value = state_value(state, "travelling", "displacing")

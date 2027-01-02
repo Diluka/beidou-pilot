@@ -85,7 +85,7 @@ function M.sold(state, id)
     return ok, reason
 end
 
-local function publish(state, tx, snapshot)
+local function publish(state, tx, game)
     local fp = tx.subject
     if not fp then return true end
     -- 写完证明但尚未清除换装收据时重启，复用同一份证明。
@@ -95,6 +95,9 @@ local function publish(state, tx, snapshot)
         return previous and previous.id == id and previous.dominator == tx.fingerprint
             and previous.slot == tx.destination_slot and previous.actor == tx.character_id, "equipment_proof_mismatch"
     end
+    -- 背包只用来生成旧件的出售证明。暂时无法核实就保留旧件，不影响换装结果。
+    local snapshot = rules.snapshot(game)
+    if not snapshot then return true end
     for _, old in pairs(snapshot.bag) do
         if old and old.fingerprint == fp and old.upgrade_count == 0 then
             local line = ("%d %d %s %d %s"):format(
@@ -121,13 +124,19 @@ local function settle(state, result, reason)
     return result, reason
 end
 
+local function worn(game, object_ref, destination)
+    local target = rules.identity(object_ref)
+    if not target then return false end
+    for _, item in ipairs(game.inventory.equipped or {}) do
+        if (not destination or item.slot == destination) and item.equipment
+            and rules.identity(item.equipment.object_ref) == target then return true end
+    end
+    return false
+end
+
 local function poll(state, ctx, tx)
     local game = ctx.game
-    local snapshot = rules.snapshot(game)
-    local equipped = snapshot and snapshot.equipped[tx.destination_slot]
-    local source = snapshot and snapshot.bag[tx.slot]
-    local confirmed = equipped and equipped.item_id == tx.item_id and equipped.identity == rules.identity(tx.object_ref)
-        and (source == nil or source and source.identity ~= equipped.identity)
+    local confirmed = worn(game, tx.object_ref, tx.destination_slot)
     local rejected
     if state.pending and tx.started then
         local slot = game.player.status().slots.transaction
@@ -143,7 +152,7 @@ local function poll(state, ctx, tx)
         game.player.stop("owned")
     end
     if confirmed then
-        local ok, reason = publish(state, tx, snapshot)
+        local ok, reason = publish(state, tx, game)
         if ok then return settle(state, "confirmed", "equipment_confirmed") end
         state.error = reason
     elseif rejected then
@@ -158,6 +167,7 @@ function M.step(state, ctx, expected_ref)
     if state.pending or state.unknown then return poll(state, ctx, state.pending or state.unknown) end
     if not config.enabled(state.root, "equip") then return "disabled" end
     local game = ctx.game
+    if expected_ref and worn(game, expected_ref) then return "confirmed", "equipment_confirmed" end
     local plan, reason = rules.plan(state, game, expected_ref)
     local item = plan and plan.candidate
     if not item then

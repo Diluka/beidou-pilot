@@ -45,7 +45,7 @@ local function messages(ctx, q, controller)
             local signal = event.value
             local id = q.names[signal.sender]
             if id and (not signal.level or signal.level == q.level) and (not signal.map or signal.map == q.map) then
-                if id == q.leader and not q.bot_leader and q.level == 8 then
+                if id == q.leader and not q.bot_leader and q.level == 8 and signal.kind == "leading" then
                     -- 队长带队通报可能晚于队员第一拍。撤下真人临时分工，保留已排除的答案。
                     q.bot_leader = true
                     q.stage.group, q.stage.anchor = nil, nil
@@ -66,7 +66,9 @@ local function enter(ctx, s, b)
     local c, w = ctx.game.character, ctx.game.world
     local old, map = s.q, math.tointeger(w.map_id)
     if not old then
-        if map ~= b.map or w.scene_generation ~= b.scene then return nil, "unexpected_map" end
+        if not (b.signup and map == protocol.first) and (map ~= b.map or w.scene_generation ~= b.scene) then
+            return nil, "unexpected_map"
+        end
         if b.catalog then s.catalog = require("lib.agent.condition_catalog").read(b.catalog) end
     elseif old.map == map and old.scene == w.scene_generation then
         return old
@@ -80,8 +82,8 @@ local function enter(ctx, s, b)
         return old
     elseif map == 922010000 and old.level and old.level > 0 then
         -- 整局提前退场，只从安全退场图回大厅，不声称获得奖励。
-    elseif old.map == protocol.lobby and map == protocol.first and b.signup and old.dialog and not old.rejected then
-        -- 旧式警示牌报名成功直接换图，没有成功页。
+    elseif old.map == protocol.lobby and map == protocol.first and b.signup then
+        -- 无论警示牌由谁点击，首关都以当前队伍重新报到。
     elseif
         old.map ~= old.main
         or map ~= old.map + 100
@@ -128,15 +130,17 @@ local function enter(ctx, s, b)
 end
 
 local function advance(ctx, s, q)
+    if (q.map == protocol.lobby or q.level == 0 or q.level >= 10) and dialog.blocked(q) then return end
     if q.map == protocol.lobby then return require("lib.lpq.entrance").step(ctx, q.stage, q) end
     if q.level == 0 or q.level >= 10 then return require("lib.lpq.prize").step(ctx, q) end
-    if q.level == 1 then
-        local ready, why = require("lib.lpq.formation").meet(ctx, s, q, protocol)
+    if q.card and not q.joined_clear then
+        local ready, why = require("lib.lpq.formation").meet(ctx, s, q)
         if why then return "failed", why end
         if not ready then return end
     end
     if q.level == 6 then
         q.wait_gate = team.wait_gate(ctx, q)
+        if dialog.blocked(q) then return end
         return require("lib.lpq.numbers").step(ctx, q.stage, q)
     end
     if q.level ~= 8 then return require("lib.lpq.stages").step(ctx, q) end
@@ -166,16 +170,26 @@ function M.step(ctx, s, b, hold)
         and d
         and (d.dialog_open or d.focused_talk_dialog_open or d.registered_talk_dialog_open or d.script_dialog_open)
     -- 对话消失时主控可能还在撤下关窗事务；本拍的空草稿不代表上拍输入已释放。
-    if external then q.wait_window = true end
+    q.external, q.blocked_dialog = external and d, nil
+    if external then
+        q.wait_window = true
+        ctx.game.player.stop("owned")
+    end
     if q.wait_window and not external then
         local owner = ctx.tick.session_status(s.controller)
         if owner and owner.control_released then q.wait_window = nil end
     end
-    if hold or q.wait_window or not events and q.level and q.level > 0 and q.level <= 10 then
+    local missing_events = not events and q.level and q.level > 0 and q.level <= 10
+    if hold or q.wait_window and not external or missing_events then
         if not q.dialog then ctx.game.player.stop("owned") end
         q.phase = q.wait_window and "waiting_window" or hold and "self_care" or "waiting_party_events"
     else
         if events then
+            if q.clear == nil then
+                q.joined_clear = events.clear
+                -- 已有判错说明领过题；不能把历史次数归到此刻站位。
+                if q.level == 8 and events.wrong > 0 then q.stage.drawn = true end
+            end
             q.wrong, q.clear, q.pickups = events.wrong, events.clear, events.pickups
             if q.clear then q.opened = q.opened or ctx.tick.time end
         end
@@ -205,7 +219,7 @@ function M.step(ctx, s, b, hold)
             total = q.total,
             fighting = q.fighting,
             phase = q.phase,
-            unused_dialog = external and d.dialog_address or nil,
+            blocked_dialog = q.blocked_dialog,
             all = q.all,
             leader = q.leader,
             wrong = q.wrong,

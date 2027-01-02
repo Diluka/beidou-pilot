@@ -254,12 +254,15 @@ function M.step(ctx, s, q)
         p.move(nil)
         return
     end
-    if q.passes ~= 0 then return fail(p, "unexpected_pass_count") end
-    local asking = not q.is_leader and not s.goal
-    local need = s.goal and q.coupons < s.goal
+    -- 首次接手时可能已经换好了通行证，直接回交接点，不重领题目或再换一次。
+    local has_pass = q.passes > 0
+    local asking = not has_pass and not q.is_leader and not s.goal
+    local need = not has_pass and s.goal and q.coupons < s.goal
     if s.goal and q.coupons == s.goal then q.collected = true end
     if (q.returning or q.collected) and (asking or need) then return fail(p, "missing_coupons") end
-    if asking or need then
+    if has_pass then
+        q.collected, q.phase = true, "return"
+    elseif asking or need then
         q.phase = asking and "question" or "collect"
     else
         -- 首次超量必须先分。报满后能顺路退券就退，否则继续助攻；全员齐后先下楼，
@@ -360,7 +363,7 @@ function M.step(ctx, s, q)
         if math.abs(x - 545) >= 15 then return walk(p, x < 545 and "right" or "left") end
         walk(p)
         if not vx or math.abs(vx) > 4 then return end
-        if q.is_leader then return "gathered" end
+        if q.is_leader or has_pass then return "gathered" end
         s.dialog = asking and "question" or "redeem"
         return dialog(ctx, s, q)
     end

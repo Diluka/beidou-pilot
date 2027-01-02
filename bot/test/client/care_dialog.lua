@@ -1,6 +1,4 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
-local c = Client.new()
-local closed = c.dialog
 local d = {
     dialog_open = true,
     npc_id = 9000040,
@@ -14,15 +12,66 @@ local d = {
     button_layout_validation = "observed-cases-verified",
     buttons = { { control_id = 2, game_x = 180, game_y = 110, click_validation = "not-covered" } },
 }
+-- 刀飞停在废都退场图，没有目标。即使完整托管、对话一直在前台或失焦，主控都应保持待命。
+do
+    local bot = Client.new()
+    bot:enter(103000890, -667, 153)
+    bot:manage("party", "travel", "coordination", "chat", "quest", "hunt", "rewards", "potions", "pet")
+    bot.shop = { open = false }
+    bot:start(true)
+    bot:advance(500)
+    bot.dialog, d.npc_id = d, 9020002
+    for _, focused in ipairs({ true, false }) do
+        d.focused_talk_dialog_open = focused
+        local status = bot:command("status")
+        bot:advance(12000)
+        assert(bot:read("queue/done/" .. status) and bot:session(bot.id).status == "running")
+        assert(bot:read("state.json"):find('"kind":"idle"') and not bot:read("state.json"):find('"dialog_recovery"'))
+    end
+    d.npc_id, d.focused_talk_dialog_open = 9000040, true
+end
+
+local function walk_to_npc(bot, x)
+    bot.scene.npcs = { { object_id = 7, template_id = 9020000, name = "拉克里斯", x = x or 95, y = 100 } }
+    return bot:command("move", { move_kind = "npc", target = "拉克里斯" })
+end
+
+-- 已到达和跟随驻足，虽然有指令，也没有动作被挡住。目标离开才需要解除阻塞。
+do
+    local bot = Client.new()
+    bot:manage("party", "travel")
+    bot.shop = { open = false }
+    bot:start(true)
+    bot:advance(500)
+    bot.dialog = d
+    local id = walk_to_npc(bot, 10)
+    bot:wait(function() return bot:read("queue/move-results/" .. id) == "ok\n" end)
+    bot.scene.players = { { name = "Alice", character_id = 15, x = 10, y = 100 } }
+    bot:command("follow", { target = "Alice" })
+    bot:advance(12000)
+    assert(bot:read("targets.json"):find('"phase":"holding"'))
+    bot.scene.players[1].x = 95
+    bot:allow("npc_reply")
+    local reply = bot:expect("npc_reply")
+    assert(reply.action == "close" and bot:read("events.jsonl"):find('"purpose":"movement"'))
+    bot:dispatch(reply)
+    bot.scene.players[1].x = 10
+    bot:advance(12000)
+    assert(bot:read("targets.json"):find('"phase":"holding"') and bot:session(bot.id).status == "running")
+end
+
+local c = Client.new()
+local closed = c.dialog
 c.shop = { open = false }
 c:start(true)
 c:advance(500)
--- 开启托管才尝试恢复，撤权时只结算已提交的关窗。
+-- 有移动需求且已授权才尝试恢复，撤权时只结算已提交的关窗。
 c.dialog = d
 d.script_dialog_open = false
 c:advance(2000)
 c:manage("party")
 c:allow("npc_reply")
+walk_to_npc(c)
 local first = c:expect("npc_reply")
 c:manage()
 c:advance(200)
@@ -47,8 +96,11 @@ c:dispatch(call)
 assert(c:expect("release", 2).token == call.token)
 -- 派发不等于关窗。观察缺失也不能恢复；保留最后收到的跟随目标。
 c:command("stop")
-c:advance(200)
+c:advance(12000)
+assert(c:read("state.json"):find('"kind":"idle"'))
+c.scene.players = { { name = "Alice", character_id = 15, x = 95, y = 100 } }
 local follow = c:command("follow", { target = "Alice" })
+c:dispatch(c:expect("npc_reply", 3))
 c:advance(500)
 assert(c:read("queue/done/" .. follow) == "ok\n")
 c.dialog = { dialog_open = false }
@@ -58,7 +110,7 @@ c.scene.players = { { name = "Alice", character_id = 15, x = 95, y = 100 } }
 c.dialog = closed
 c:allow("move")
 assert(c:expect("move").keys[1] == "right")
-assert(c:read("state.json"):find('"phase":"closed"'))
+c:wait(function() return c:read("state.json"):find('"phase":"closed"') end)
 
 -- 更新中断不是持续失焦。即使第一拍仍失焦，下一拍关窗后也能执行已排队的移动。
 for _, gap in ipairs({ "pause", "unready", "rejected" }) do
@@ -103,7 +155,7 @@ for _, focused in ipairs({ true, false }) do
     c.dialog = d
     d.focused_talk_dialog_open = focused
     c:allow("npc_reply")
-    local move
+    local move = walk_to_npc(c)
     if focused then
         for i = 1, 3 do
             local attempt = c:expect("npc_reply", i, 3000)
@@ -111,15 +163,10 @@ for _, focused in ipairs({ true, false }) do
             c:dispatch(attempt)
             assert(c:expect("release", i).token == attempt.token)
         end
-        -- 直到最后一次关窗的等待期结束才收件，重启前也要回执。
-        move = c:command("move", { move_kind = "npc", target = "拉克里斯" })
-        c:tick(2100)
-    else
-        move = c:command("move", { move_kind = "npc", target = "拉克里斯" })
     end
     c:advance(focused and 3000 or 11000)
     assert(c:count("npc_reply") == (focused and 3 or 0))
-    assert(c:read("queue/rejected/" .. move) == "rejected=dialog_blocked\n", c:read("state.json"))
+    assert(c:read("queue/done/" .. move) and c:read("queue/move-results/" .. move) == "rejected=dialog_blocked\n")
     local ended = c:session(c.id)
     assert(ended.status == "completed" and ended.return_reason == "dialog_blocked" and ended.control_released)
     assert(not c:session("lib.movement.executor") and #c.held == 0)
@@ -134,6 +181,7 @@ for _, first_sent in ipairs({ false, true }) do
     bot:start(true)
     bot:advance(500)
     bot.dialog, d.focused_talk_dialog_open = d, true
+    walk_to_npc(bot)
     for i = 1, 5 do
         local call = bot:expect("npc_reply", i, 3000)
         if i == 1 and first_sent then
@@ -176,7 +224,7 @@ do
     assert(reply.action == "next" and reply.session_id == worker)
 end
 
--- 原生事务槽由加点占用时，晚到的普通对话不能抢关。超时放槽后再核对新页面。
+-- 加点事务不会因为放槽就生成关窗需求。直到移动被阻塞才处理。
 c = Client.new()
 c:manage("ap")
 c.shop = { open = false }
@@ -200,11 +248,14 @@ c.dialog = {
 }
 c:advance(1500)
 assert(c:read("growth-ap.receipt.lua") and c:count("auto_ap") == 1 and c:count("npc_reply") == 0)
+c:advance(3000)
 c:allow("npc_reply")
+walk_to_npc(c)
 local reply = c:expect("npc_reply")
 assert(c:expect("release").token == c.calls.auto_ap[1].token)
 assert(reply.action == "close" and reply.npc_id == 1010001 and reply.close_page:find("0xBB", 1, true))
 c:dispatch(reply)
+c:command("stop")
 c.dialog = closed
 c:advance(500)
 assert(c:read("growth-ap.receipt.lua") and c:count("auto_ap") == 1)
@@ -253,6 +304,7 @@ local function reward_dialog()
     }
     page.buttons = { { control_id = 2, game_x = 180, game_y = 110, width = 46, height = 18 } }
     bot:allow("npc_reply")
+    walk_to_npc(bot)
     return bot, page
 end
 
@@ -281,6 +333,7 @@ for _, stage in ipairs({ "admission", "before_down", "blocked" }) do
         local close = bot:expect("npc_reply", rejected + 1, 1500)
         assert(close.action == "close" and close.close_page:find("[2,385,110,46,18]", 1, true))
         bot:dispatch(close)
+        bot:allow("move")
         bot.dialog = closed
         bot:advance(500)
         assert(bot:session(bot.id).status == "running" and bot:read("state.json"):find('"phase":"closed"'))
@@ -322,7 +375,7 @@ for _, page in ipairs({ "home", "category", "town" }) do
         menu.lines = { "魔法密林（消耗8百金币）" }
         menu.choices = { { link_id = 2, text = "魔法密林    （消耗8百金币）" } }
     end
-    if page ~= "home" then bot:advance(500) end
+    if page ~= "home" then bot:advance(12000) end
     local id = bot:command("move", { move_kind = "map", target = 101000000 })
     local header = bot:wait(function() return bot:read("agent-routes.request") end)
     bot:advance(1200)
@@ -334,10 +387,21 @@ for _, page in ipairs({ "home", "category", "town" }) do
     assert(out.resume.id == id and out.operation.kind == "teleport" and out.operation.destination == 101000000)
 end
 
+-- 只读查路不要求关窗。路线不存在时，原来的 NPC 页面一直保留。
+do
+    local bot = center()
+    bot.dialog = d
+    local id = bot:command("move", { move_kind = "map", target = 101000000 })
+    local header = bot:wait(function() return bot:read("agent-routes.request") end)
+    bot:advance(1000)
+    bot:write("agent-routes.result", header .. "G\t101000000\nend\n")
+    bot:wait(function() return bot:read("queue/move-results/" .. id) end)
+    assert(bot:read("queue/move-results/" .. id):find("no_route"))
+end
+
 -- 其他业务页、同名的另一入口、未授权或已经开始关窗都不能交给传送。
 for _, case in ipairs({ "reward", "wrong_link", "disabled", "dispatched" }) do
     local bot = center()
-    bot:allow("npc_reply")
     if case == "reward" then
         bot.dialog.lines, bot.dialog.choices = { "在线奖励" }, d.choices
     elseif case == "wrong_link" then
@@ -345,20 +409,27 @@ for _, case in ipairs({ "reward", "wrong_link", "disabled", "dispatched" }) do
     elseif case == "disabled" then
         bot:manage("travel")
     end
-    if case ~= "dispatched" then bot:command("move", { move_kind = "map", target = 101000000 }) end
+    if case == "dispatched" then
+        walk_to_npc(bot)
+    else
+        bot:command("move", { move_kind = "map", target = 101000000 })
+        local header = bot:wait(function() return bot:read("agent-routes.request") end)
+        bot:write("agent-routes.result", header .. "G\t101000000\nL\t103000000\t101000000\teast\t60,110\t\nend\n")
+    end
+    bot:allow("npc_reply")
     local close = bot:expect("npc_reply")
     assert(close.action == "close")
     bot:dispatch(close)
     if case == "dispatched" then bot:command("move", { move_kind = "map", target = 101000000 }) end
     assert(bot:expect("release").token == close.token)
     bot:advance(500)
-    assert(not bot:read("agent-routes.request") and not bot:read("agent-operation.request"), case)
+    assert(not bot:read("agent-operation.request"), case)
 end
 
--- 最优路线走普通门，菜单应交还恢复流程，不能在开窗时开始行走。
-do
+-- 最优路线走普通门时才关窗。等待中已到目的地，不用再处理新场景对话。
+for _, arrived in ipairs({ false, true }) do
     local bot = center()
-    bot:command("move", { move_kind = "map", target = 101000000 })
+    local id = bot:command("move", { move_kind = "map", target = 101000000 })
     local header = bot:wait(function() return bot:read("agent-routes.request") end)
     local route = "G\t101000000\nL\t103000000\t101000000\teast\t60,110\t\nend\n"
     bot:write("agent-routes.result", header .. route)
@@ -366,6 +437,15 @@ do
     local close = bot:expect("npc_reply")
     assert(close.action == "close" and not bot:read("agent-operation.request"))
     bot:dispatch(close)
+    if arrived then
+        bot:expect("release")
+        bot:enter(101000000, 50, 100)
+        bot.dialog = d
+        bot:advance(12000)
+        assert(bot:read("queue/move-results/" .. id) == "ok\n" and bot:session(bot.id).status == "running")
+        assert(bot:read("state.json"):find('"kind":"idle"'))
+        goto continue
+    end
     bot.dialog = closed
     bot:allow("move")
     local next_header = bot:wait(function()
@@ -374,4 +454,5 @@ do
     end)
     bot:write("agent-routes.result", next_header .. route)
     assert(bot:expect("move").keys[1] == "right" and bot:count("npc_reply") == 1)
+    ::continue::
 end

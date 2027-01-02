@@ -196,7 +196,7 @@ local function state_value(state, phase, reason)
     if edge then value.edge = tostring(edge.kind) end
     local holder = state.edge_state
     if holder and holder.ml and holder.ml.phase then value.edge_phase = tostring(holder.ml.phase) end
-    if state.params.goal_kind == "follow" or state.params.avoid_damage or state.params.hunt then
+    if phase == "waiting_dialog" or state.params.goal_kind == "follow" or state.params.avoid_damage or state.params.hunt then
         value.goal_id, value.request_id = state.params.goal_id, state.params.request_id
         value.map_id, value.scene_generation = state.task_map_id, state.params.scene_generation or state.graph_generation
         value.target_id = state.params.target_id
@@ -223,7 +223,7 @@ local function state_value(state, phase, reason)
             table.sort(keys)
             value.blocked_edges = table.concat(keys, ",")
         end
-        if state.finishing_edge and phase ~= "stopped" then
+        if state.finishing_edge and phase ~= "stopped" and phase ~= "waiting_dialog" then
             value.phase, value.reason, value.walk_to = "executing", "finishing_edge", nil
         else
             value.target_id = state.target_id
@@ -1268,12 +1268,6 @@ local function tick(state, env, task)
         end
     end
     local portal_pending = portal and portal.pressed_at
-    -- 跨图门户已在上面观察；同图门户按下后也只能先核实结果。其余未完成的
-    -- 接近动作交回维护模块，结束的是当前步行子段，不是父目标。
-    if params.maintenance and env.dialog_open and not portal_pending then
-        finish(state, env, "blocked", "dialog_open")
-        return true
-    end
     -- 导航跳抓时，接近顶点恰好会失去脚下平台投影；仍须由当前动作保持上键并确认挂绳。
     local follow = params.goal_kind == "follow"
     if state.displacement then
@@ -1322,6 +1316,7 @@ local function tick(state, env, task)
         -- 门触发后，即使仍在地面也必须先放键、核对落点，不能被受击或到达判断抢先重算。
         -- 触发前仍按普通行走处理中断。其他狩猎跨平台动作沿用边自身的落点判定。
         if portal_pending or not portal and committed(state) then
+            if env.dialog_open and not portal_pending then return wait_for_input(state, env, "waiting_dialog", "dialog_open") end
             if edge_step(state, env, world, character, graph) then publish_state(state, env, "executing") end
             return true
         end
@@ -1352,7 +1347,7 @@ local function tick(state, env, task)
             and not desired.hold_position and state.plan and (desired.route_target_id and previous_walk
                 or state.edge_index == #state.plan and state.plan[state.edge_index].kind == "walk")
         if params.hunt then state.target_id = target_id end
-        if params.hunt and hunt_jump(state, env, world, graph, desired) then return true end
+        if params.hunt and not env.dialog_open and hunt_jump(state, env, world, graph, desired) then return true end
         if desired and desired.phase == "positioning" and not band.inside(state.assignment, desired.x, desired.y) then
             finish(state, env, "blocked", "stance_outside_band")
             return true
@@ -1370,6 +1365,7 @@ local function tick(state, env, task)
             if desired and desired.phase == "need_facing" then turn = desired.reason end
             if (turn == "left" or turn == "right") and character.on_ground
                 and band.standing(state.assignment, character) and env.facing() ~= turn then
+                if env.dialog_open then return wait_for_input(state, env, "waiting_dialog", "dialog_open") end
                 player(env).move(turn)
                 publish_state(state, env, "turning", turn)
             else
@@ -1478,6 +1474,7 @@ local function tick(state, env, task)
                     return wait_for_input(state, env, "waiting_portal")
                 end
             end
+            if env.dialog_open then return wait_for_input(state, env, "waiting_dialog", "dialog_open") end
             local ok, reason = crossing.activate(leg, env, scene, character)
             if not ok then
                 finish(state, env, "blocked", reason)
@@ -1530,6 +1527,8 @@ local function tick(state, env, task)
         end
         if reason == "planned" then publish_state(state, env, "executing", "plan") end
     end
+    -- 已到达、跟随驻足、等待目标和无路都不用关窗。只有准备走下一条边时才申请。
+    if env.dialog_open then return wait_for_input(state, env, "waiting_dialog", "dialog_open") end
     if not edge_step(state, env, world, character, graph) then return true end
     if state.params.avoid_damage then escort_walk(state, character) end
     publish_state(state, env, "executing")

@@ -13,6 +13,7 @@ from .inventory_ui import double_click_slot, open_inventory
 from .ui_workflow import Operation, Workflow
 
 _ABILITIES = tuple(range(1812000, 1812008))
+_EQUIPMENT_SLOTS = frozenset(map(str, range(1, 101)))
 _PARTY_HP = ["0xb3c82c", "0xb3c7e0", "0xb3c7dc"]
 
 
@@ -24,15 +25,22 @@ def wear(backend: Backend, *, item_id: int, slot: int, pet_id: int, instance: in
     return _wear(backend, [(item_id, slot)], pet_id, instance)
 
 
+def _required(item: int) -> tuple[int, ...]:
+    # 翼靴、望远镜、天枰、挂件均需磁铁和拣取袋，望远镜还需翼靴。
+    if 1812004 <= item <= 1812007:
+        return (1812000, 1812001, 1812004) if item == 1812005 else (1812000, 1812001)
+    return ()
+
+
 def wear_manifest(positions: dict[str, int]) -> str | None:
-    """按 Lua 原预设顺序复核可穿实物。缺前置的留在原槽；同槽冲突或穿戴事实矛盾则拒绝。"""
+    """按 Lua 预设顺序核对清单。已穿、超出前 24 槽或缺可用前置的物品不再投递。"""
     if not 1 <= len(positions) <= 9 or any(
         not isinstance(key, str)
         or len(key) != 7
         or not key.isascii()
         or not key.isdecimal()
         or type(slot) is not int
-        or not -100 <= slot <= 24
+        or slot < -100
         or not slot
         for key, slot in positions.items()
     ):
@@ -45,18 +53,10 @@ def wear_manifest(positions: dict[str, int]) -> str | None:
         return None
     entries = []
     for item in (*_ABILITIES, *outfits):
-        if item not in gear:
+        if not 1 <= gear.get(item, 0) <= 24:
             continue
-        slot = gear[item]
-        # 翼靴、望远镜、天枰、挂件均需磁铁和拣取袋，望远镜还需翼靴。
-        if 1812004 <= item <= 1812007:
-            required = (1812000, 1812001, 1812004) if item == 1812005 else (1812000, 1812001)
-            if slot < 0 and any(gear.get(code, 0) >= 0 for code in required):
-                return None
-            if any(code not in gear for code in required):
-                continue
-        if slot > 0:
-            entries.append(f"{item}:{slot};")
+        if all(code in gear and gear[code] <= 24 for code in _required(item)):
+            entries.append(f"{item}:{gear[item]};")
     return "".join(entries)
 
 
@@ -70,8 +70,12 @@ def wear_set(
             if not (code.isdecimal() and number.isdecimal()):
                 break
             rows.append((int(code), int(number)))
+    items = [item for item, _ in rows]
+    outfits = [item for item in items if item // 1000 == 1802]
     if (
         not 1 <= len(rows) <= 9
+        or len(outfits) > 1
+        or items != [item for item in _ABILITIES if item in items] + outfits
         or manifest != "".join(f"{item}:{slot};" for item, slot in rows)
         or len({slot for _, slot in rows}) != len(rows)
         or not isinstance(origin, tuple)
@@ -107,8 +111,8 @@ def _wear(
         scene = start["scene_generation"]
         interrupted = False
         last_hp = origin[2] if origin else 0
-        completed = 0
-        by_slot = {slot: item for item, slot in rows}
+        targets = {item for item, _ in rows}
+        cleanup_error = None
         party_size = 0
 
         def monitor(state: BridgeSnapshot) -> None:
@@ -128,7 +132,8 @@ def _wear(
                 or type(actor.get("on_ground")) is not bool
                 or any(type(position.get(k)) not in (int, float) for k in ("x", "y"))
             ):
-                raise ClientError("pet_scene_changed", "无法核实生命和位置。")
+                interrupted = True
+                return
             if actor["hp"] < last_hp or not actor["on_ground"] or (position.get("x"), position.get("y")) != origin[:2]:
                 interrupted = True
             last_hp = actor["hp"]
@@ -149,90 +154,71 @@ def _wear(
             ):
                 raise ClientError("observation_changed", "穿戴观察不可用或不属于当前场景。")
 
-        def observe(*, initial: bool = False) -> tuple[int, int, dict[str, int], dict[int, str]]:
-            check()
-            bag = backend.read("inventory", "--type", "1", "--type", "5", "--equipped")
+        def observe() -> tuple[set[int], int]:
+            # 结果只认原宠的实时穿戴。背包、焦点和窗口只在需要投递下一次输入时检查。
+            state = browser._snapshot()
+            monitor(state)
             character = backend.read("character")
-            verify(bag)
-            verify(character)
             care = character.get("pet_care")
+            client = character.get("client")
             if (
-                bag.get("native_values_valid") is not True
+                any(state[key] != start[key] for key in ("instance_id", "run_id", "pid"))
+                or (state["character"] and state["character"]["id"] != cid)
                 or character.get("character_id") != cid
+                or character.get("instance_id") != start["instance_id"]
+                or not isinstance(client, dict)
+                or client.get("run_id") != start["run_id"]
                 or not isinstance(care, dict)
                 or care.get("character_id") != cid
-                or care.get("inventory_complete") is not True
                 or type(care.get("generation")) is not int
                 or care["generation"] <= 0
                 or care.get("active_count") != 1
                 or not isinstance(care.get("pets"), list)
                 or not isinstance(care.get("equipment"), dict)
             ):
-                raise ClientError("pet_unavailable", "未确认完整背包、宠物装备和唯一出战宠物。")
-            worn = care["equipment"]
-            if any(
-                not isinstance(key, str)
-                or not key.isdecimal()
-                or len(key) > 3
-                or str(int(key)) != key
-                or not 1 <= int(key) <= 100
-                or type(code) is not int
-                or code // 10000 not in (180, 181)
-                for key, code in worn.items()
-            ):
-                raise ClientError("equipment_unknown", "实时宠物装备槽位或物品身份未知。")
+                raise ClientError("pet_unavailable", "未确认宠物装备和唯一出战宠物。")
             pets = care["pets"]
             if any(not isinstance(p, dict) or type(p.get("active")) is not bool for p in pets):
                 raise ClientError("pet_unavailable", "宠物出战状态未知。")
             active = [p for p in pets if p["active"]]
             if (
                 len(active) != 1
-                or (manifest and len(pets) != 1)
                 or active[0].get("item_id") != pet_id
                 or active[0].get("instance") != str(instance)
                 or sum(p.get("instance") == str(instance) for p in pets) != 1
             ):
                 raise ClientError("pet_changed", "不是原出战宠物实例。")
-            pet_slot = active[0].get("slot")
+            worn = {
+                item
+                for key, item in care["equipment"].items()
+                if key in _EQUIPMENT_SLOTS and type(item) is int and item // 10000 in (180, 181)
+            }
+            pet_slot = active[0].get("slot") if care.get("inventory_complete") is True else None
+            return worn, pet_slot if type(pet_slot) is int else 0
+
+        def locate(item_id: int, slot: int, pet_slot: int) -> int:
+            bag = backend.read("inventory", "--type", "1", "--type", "5", "--equipped")
+            verify(bag)
             inventory = cast(InventorySnapshot, bag)
             items = inventory["items"]
             if (
-                type(pet_slot) is not int
+                bag.get("native_values_valid") is not True
                 or pet_slot <= 0
                 or (manifest and (pet_slot > 24 or sum(i["item_id"] // 10000 == 500 for i in items) != 1))
                 or [i["item_id"] for i in items if i["inventory_type"] == 5 and i["slot"] == pet_slot] != [pet_id]
             ):
                 raise ClientError("cash_slot_changed", "现金栏未确认原宠物。")
-            if not attempted and (
-                set(by_slot.values()).intersection(worn.values())
-                or any(i["item_id"] in by_slot.values() for i in inventory["equipped"])
-            ):
-                raise ClientError("already_worn", "已有相同宠物装备，未操作。")
-            refs = {}
-            for entry in items:
-                slot, item = entry["slot"], entry["item_id"]
-                if entry["inventory_type"] != 1 or (
-                    slot not in by_slot
-                    and item not in by_slot.values()
-                    and not (manifest and item // 10000 in (180, 181))
-                ):
-                    continue
-                equipment = entry.get("equipment")
-                if initial and manifest and slot not in by_slot:
-                    # 前置不足的实物也须核对原槽和引用，但不允许双击。
-                    by_slot[slot] = item
-                if (
-                    slot in refs
-                    or by_slot.get(slot) != item
-                    or entry["quantity"] != 1
-                    or not equipment
-                    or not isinstance(equipment.get("object_ref"), str)
-                    or not equipment["object_ref"]
-                    or equipment["object_ref"] in refs.values()
-                ):
-                    raise ClientError("equipment_changed", "装备栏原槽或物品引用不唯一。")
-                refs[slot] = equipment["object_ref"]
-            return care["generation"], pet_slot, worn.copy(), refs
+            if any(i["item_id"] == item_id for i in inventory["equipped"]):
+                raise ClientError("equipment_changed", "装备栏与原宠实时穿戴不符。")
+            gear = [i for i in items if i["inventory_type"] == 1]
+            if manifest:
+                slot = min((i["slot"] for i in gear if i["item_id"] == item_id and 1 <= i["slot"] <= 24), default=0)
+            entries = [i for i in gear if i["slot"] == slot]
+            if not slot or not entries or entries[0]["item_id"] != item_id:
+                raise ClientError("equipment_missing", "装备栏没有待穿物品。")
+            if len(entries) != 1 or entries[0]["quantity"] != 1 or not entries[0].get("equipment"):
+                raise ClientError("equipment_changed", "无法确认待穿装备。")
+            return slot
 
         def screen(bag_ref: str | None = None, focus_mode: Literal["observe", "bag"] | None = None) -> UIWindow | None:
             state = ui.read_ui(backend)
@@ -294,27 +280,14 @@ def _wear(
             if interrupted:
                 raise _Interrupted
 
-        def equip_piece(item_id: int, slot: int) -> Operation[tuple[dict[str, int], dict[int, str]]]:
-            remaining = refs.copy()
-            del remaining[slot]
-            sent = False
-
-            def receipt() -> tuple[dict[str, int], dict[int, str]]:
-                if sent:
-                    screen(bag_ref, "observe")
-                epoch, current_slot, refreshed, current_refs = observe()
-                if (
-                    epoch != generation
-                    or current_slot != pet_slot
-                    or current_refs not in (refs, remaining)
-                    or not worn.items() <= refreshed.items()
-                    or (not sent and (current_refs != refs or refreshed != worn))
-                ):
-                    raise ClientError("equipment_changed", "原装备、宠物或现金槽已变化。")
-                return refreshed, current_refs
-
-            def click(_) -> None:
-                nonlocal attempted, sent
+        def equip_piece(item_id: int, requested_slot: int) -> Operation[tuple[set[int], int]]:
+            def click(state: tuple[set[int], int]) -> None:
+                nonlocal attempted
+                if manifest and not state[0].issuperset(_required(item_id)):
+                    raise ClientError("equipment_changed", "缺少待穿物品的前置装备。")
+                screen(bag_ref, "observe")
+                flow.ensure(bag.activate(), wait=0.2)
+                slot = locate(item_id, requested_slot, state[1])
                 win = screen(bag_ref, "bag")
                 assert win is not None and win["root_rect"]
                 view = win["inventory"]
@@ -326,21 +299,25 @@ def _wear(
                 ):
                     raise ClientError("equipment_not_visible", "原装备槽不可见。")
                 before_input()
-                attempted = sent = True
-                double_click_slot(backend, win["root_rect"], slot - view["first_slot"])
+                attempted = True
+                try:
+                    double_click_slot(backend, win["root_rect"], slot - view["first_slot"])
+                except ClientError as error:
+                    if error.code == "win32_input_not_confirmed" or item_id not in observe()[0]:
+                        raise
 
-            # 背包和穿戴槽可能先后更新，必须同时看到原槽清空、全部旧件保留且只多出本件。
             return Operation(
                 "pet_wear",
-                receipt,
-                lambda state: state[1] == remaining and len(state[0]) == len(worn) + 1 and item_id in state[0].values(),
+                observe,
+                lambda state: item_id in state[0],
                 click,
-                ("equipment_pending", "未确认原槽清空、保留全部旧件并新增目标装备。"),
+                ("equipment_pending", "未确认原宠已穿上目标装备。"),
             )
 
         def result() -> JsonObject:
             report: JsonObject = dict(character_id=cid, pet_id=pet_id, instance=instance)
             if manifest:
+                completed = len(targets & worn)
                 report.update(
                     status="equipped" if completed == len(rows) else "interrupted",
                     manifest=manifest,
@@ -350,17 +327,18 @@ def _wear(
                     report["set_complete"] = False
             else:
                 report.update(status="equipped", item_id=rows[0][0], slot=rows[0][1])
+            if cleanup_error:
+                report["cleanup_error"] = cleanup_error
             return report
 
         original_rect = None
-        generation, pet_slot, worn, refs = observe(initial=True)
-        if refs.keys() != by_slot.keys():
-            raise ClientError("equipment_missing", "装备栏没有原物品。")
-        if manifest:
-            positions = {str(item): -int(slot) for slot, item in worn.items()}
-            positions.update({str(item): slot for slot, item in by_slot.items()})
-            if len(positions) != len(worn) + len(by_slot) or wear_manifest(positions) != manifest:
-                raise ClientError("equipment_changed", "已穿装备、前置条件或背包实物与待穿清单不符。")
+        worn, pet_slot = observe()
+        pending = [(item, slot) for item, slot in rows if item not in worn]
+        if not pending:
+            return result()
+        if manifest and any(not (worn | targets).issuperset(_required(item)) for item, _ in pending):
+            raise ClientError("equipment_changed", "缺少待穿物品的前置装备。")
+        locate(*pending[0], pet_slot)
         flow = Workflow({}, before_input)
         screen()
         before_input()
@@ -399,27 +377,18 @@ def _wear(
                 interval=0.1,
                 failure=("window_changed", "背包位置尚未稳定，未双击装备。"),
             )
-            for item_id, slot in rows:
+            for item_id, slot in pending:
                 if interrupted:
                     break
-                # 上件穿戴后仅允许原版场景接回焦点，再激活同一个背包，不重开或切页。
-                screen(bag_ref, "observe")
-                flow.ensure(bag.activate(), wait=0.2)
-                piece = equip_piece(item_id, slot)
+                # 单件未达不阻断独立装备。清单只交还实穿进度，下一轮由 Lua 按实物重新安排。
+                if manifest and not worn.issuperset(_required(item_id)):
+                    continue
                 try:
-                    worn, refs = flow.ensure(piece, wait=3).state
+                    worn, _ = flow.ensure(equip_piece(item_id, slot), wait=3).state
                 except ClientError as error:
-                    if error.code != "equipment_pending" or not manifest or interrupted:
+                    if not manifest or error.code != "equipment_pending":
                         raise
-                    # 原版有时没有穿上本件。重新核对整套：若已穿前缀、余下所有原件和
-                    # 所有槽位均未变化，就只交回实际进度，由主控决定是否续穿；绝不在此补点。
-                    current = piece.observe()
-                    if current == (worn, refs) and not interrupted:
-                        break
-                    if not piece.reached(current):
-                        raise
-                    worn, refs = current
-                completed += 1
+                    worn, _ = observe()
         finally:
             # 受击时仍只收本次背包。若已发双击，只允许焦点在原背包或回到原版场景。
             primary = sys.exception()
@@ -432,10 +401,10 @@ def _wear(
                 cleanup.ensure(bag.close(), wait=0.25)
                 screen()
             except ClientError as error:
-                if not isinstance(primary, ClientError):
-                    raise
-                primary.details["cleanup_error"] = error.code
-        check()
+                if isinstance(primary, ClientError):
+                    primary.details["cleanup_error"] = error.code
+                else:
+                    cleanup_error = error.code
         return result()
     except _Interrupted:
         return result()

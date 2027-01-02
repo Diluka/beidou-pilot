@@ -44,7 +44,6 @@ for _, job in ipairs({ 100, 212 }) do
     assert(call.ref == (job == 100 and "magic" or "physical") and call.count == (job == 100 and 3 or 2))
     assert(c:read(receipt))
     c:dispatch(call)
-    local closed = c.dialog
     if job == 100 then
         c.dialog = {
             dialog_open = true,
@@ -59,13 +58,7 @@ for _, job in ipairs({ 100, 212 }) do
     assert(c:count("drop_item") == 1 and c:read(receipt))
     table.remove(c.inventory.items, job == 100 and 5 or 4)
     c:wait(function() return not c:read(receipt) end)
-    if job == 100 then
-        c:allow("npc_reply")
-        local close = c:expect("npc_reply")
-        assert(close.action == "close" and close.npc_id == 9900001)
-        c:dispatch(close)
-        c.dialog = closed
-    end
+    -- 丢物已完成，核销收据不需要关掉随后出现的窗口。
     c:advance(1500)
     assert(c:count("drop_item") == 1 and c:read("events.jsonl"):find('"status":"discarded"'))
 end

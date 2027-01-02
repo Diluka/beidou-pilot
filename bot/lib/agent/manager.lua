@@ -753,7 +753,22 @@ local function discard_previous(state, job, reason)
     job.previous = nil
 end
 
+-- 停手优先于按地图接管。时空裂缝没有逐步检查点，换主控不能再验一次题或交一次票。
+local function mark_party_quest(context, state, stopped)
+    if not state.pq_guard then return end
+    if stopped then state.pq_stopped = true end
+    if state.pq_marked then return end
+    local f = io.open(bot_root(context) .. "/pq.stop", "w")
+    if not f then return context.game.log("本局停手记录写入失败") end
+    local ok = f:write(context.tick.script_id)
+    state.pq_marked = f:close() and ok and true or false
+    if not state.pq_marked then context.game.log("本局停手记录写入失败") end
+end
+
 local function cancel_active(context, state, reason, preserve_hunt)
+    if state.lpq or state.kpq or reason == "cancelled" or reason == "superseded" then
+        mark_party_quest(context, state, true)
+    end
     if state.lpq then lpq.stop(context, state, reason) end
     if state.kpq or state.kpq_candidate and reason ~= "kpq_entered" then kpq.stop(context, state, reason) end
     if not preserve_hunt then withdraw(context, state, reason or "cancelled") end
@@ -1072,7 +1087,7 @@ local function prepare_command(context, state, command, now, world, ready)
     end
 end
 
-local function poll_commands(context, state, now, status, world, menu)
+local function poll_commands(context, state, now, status, world)
     local commands, resumed = io_module.poll(context, now, state.resume_id)
     state.resume_id = nil
     if resumed then state.pending_command, context.state.pending_command_id = resumed, resumed.id end
@@ -1089,9 +1104,9 @@ local function poll_commands(context, state, now, status, world, menu)
     for _, command in ipairs(commands) do
         local candidate, invalid
         -- 报名只对当前大厅的原队生效。不能等窗口或交易解除后替另一支队伍重新报名。
-        if command._ok and command.kind == "gacha" and menu then
+        if command._ok and command.kind == "gacha" and rewards.window_open(context.game) then
             invalid = "window_blocked"
-        elseif command._ok and command.kind == "lpq" and (menu or blocked or shopping or job and job.interrupt) then
+        elseif command._ok and command.kind == "lpq" and (rewards.window_open(context.game) or blocked or shopping or job and job.interrupt) then
             invalid = "busy"
         elseif command._ok then
             candidate, invalid = prepare_command(context, state, command, now, world, ready)
@@ -1232,7 +1247,8 @@ local function publish_active_request(context, state)
     if not request and refuge and worker and worker.pet_window and maintenance.allowed(worker) then
         request = worker.pet_window.request
     end
-    if state.rewards.window_blocked or state.recovery or state.kpq or state.lpq or state.pending_command
+    if (state.rewards.window_blocked or state.recovery) and not (state.recovery and state.recovery.executor)
+        or state.kpq or state.lpq or state.pending_command
         or state.suspended and not request then
         request = {kind = "maintenance"}
     elseif not request then
@@ -1263,7 +1279,7 @@ local function handle_maintenance(context, state, result)
         child.request_id = context.tick.script_id .. "-leg-" .. state.leg
         child.kind, child.version = "navigate", protocol.VERSION
         publish_request(context, state, child)
-    elseif result.kind == "start_supply" or result.kind == "start_care" or result.kind == "start_notice"
+    elseif result.kind == "start_supply" or result.kind == "start_care"
         or result.kind == "start_wear" or result.kind == "start_pet" then
         local previous = state.active_request
         if ongoing(previous) then
@@ -1272,9 +1288,7 @@ local function handle_maintenance(context, state, result)
             state.pending_moves[previous.request_id] = nil
             cancel_active(context, state, result.kind == "start_supply" and "restock" or "pet_care")
         end
-        if result.kind == "start_notice" then
-            worker.job = {kind = "notice", auto = true}
-        elseif result.kind == "start_wear" or result.kind == "start_pet" then
+        if result.kind == "start_wear" or result.kind == "start_pet" then
             worker.job, worker.pet_window = result.job, result.window
         elseif result.kind == "start_care" then
             worker.job = {kind = "potion", auto = true, request = result.request}
@@ -1512,7 +1526,7 @@ function M.step(context, state)
             or actor.id ~= reward.character_id) then
             cancel_active(context, state, "reward_scene_changed")
         end
-        local dialog_blocked = (window or idle or not worker) and rewards.window_open(context.game)
+        local dialog_blocked = not worker and rewards.window_open(context.game)
         if not plan.dead and (not world.ready or not actor or foreign_shop or dialog_blocked) then
             reward.window_blocked = true
             context.state.rewards_report = {status = "waiting", reason = "window_blocked", handoff_idle = idle,
@@ -1527,16 +1541,37 @@ function M.step(context, state)
         cancel_active(context, state, "scene_changed")
     end
     -- 在旧地图的狩猎终态或跟随找人逻辑之前暂存目标；随后照常收件，新命令可当拍撤销。
-    local entered, previous_worker, city_actor = kpq.entered(context, state, world)
+    local entered, previous_worker = kpq.entered(context, state, world)
     local tower = lpq.entered(context, state, world)
     state.pq_guard = state.kpq_inside and "kpq_exit_forbidden" or state.lpq_inside and "lpq_exit_forbidden" or nil
-    if (entered or tower) and not plan.dead and not reward.window_blocked
+    if world.ready and world.map_id then
+        if not state.pq_checked then
+            state.pq_checked = true
+            local f = io.open(root .. "/pq.stop", "r")
+            if f then
+                local owner = f:read(33)
+                f:close()
+                if owner and #owner == 32 and context.tick.session_status(owner) then
+                    state.pq_stopped, state.pq_marked = true, true
+                else
+                    os.remove(root .. "/pq.stop")
+                end
+            end
+        end
+        if not state.pq_guard then
+            if state.pq_marked then os.remove(root .. "/pq.stop") end
+            state.pq_stopped, state.pq_marked = nil, nil
+        elseif state.pq_stopped then
+            mark_party_quest(context, state, true)
+        end
+    end
+    if (entered or tower) and not state.pq_stopped and not plan.dead and not reward.window_blocked
         and not (worker and (worker.handoff or worker.job or worker.feeding))
         and (not active or active.kind == "hunt" or active.kind == "follow") then
         local previous = state.active_request
         cancel_active(context, state, tower and "lpq_entered" or "kpq_entered")
         if tower then lpq.begin(context, state, tower)
-        else kpq.begin(context, state, previous, false, previous_worker, city_actor) end
+        else kpq.begin(context, state, previous, false, previous_worker) end
         status = nil
     end
     -- 未接管也要撤下场外路线。先处理旧任务，再照常收件，允许停止或换成本图目标。
@@ -1551,14 +1586,23 @@ function M.step(context, state)
             cancel_active(context, state, state.pq_guard)
         end
     end
-    -- 能用于传送的页面先交给本拍新指令认领，不能在收件前就点击结束。
-    local menu = dialog_recovery.travel_menu(context, state)
-    if worker then worker.travel_menu = nil end
-    if not menu then dialog_recovery.step(context, state, world) end
+    -- 先结算旧猎令并收件。停止和替换当拍生效，传送可以直接使用现成的菜单。
+    if state.active_request and state.active_request.kind == "hunt" then
+        finish_pending(context, state, status)
+        status = nil
+    end
+    mark("poll")
+    poll_commands(context, state, now, status, world)
+    local in_quest = state.kpq or state.lpq
+    if worker and not in_quest then
+        worker.travel_menu = worker.job and dialog_recovery.travel_menu(context, state)
+        if state.recovery or protocol.dialog_open(context.game.dialog) then
+            local purpose, executor = dialog_recovery.request(context, state)
+            if purpose or state.recovery then dialog_recovery.step(context, state, world, purpose, executor) end
+        end
+    end
     if state.recovery and state.recovery.restart then
         -- 让等待中的移动先拿到终态，避免作业占用工作台，反过来挡住重启。
-        if state.active_request and state.active_request.kind == "hunt" then finish_pending(context, state, status) end
-        poll_commands(context, state, now, status, world)
         -- 放键可能跨拍，期间仍用同一个挂起目标接收定向停止和替换。
         if state.active_request and state.active_request.kind == "hunt" then
             suspend(state, state.active_request, "dialog_blocked")
@@ -1573,21 +1617,13 @@ function M.step(context, state)
         if not handoff.release(context, state.sessions, "dialog_blocked") then return true end
         return {done = true, restart_hunt = handoff.restart_hunt(context, state, world)}, "dialog_blocked"
     end
-    -- 先结算已有狩猎，再落盘目标。下一次主控回调可能在数十秒以后。
-    if state.active_request and state.active_request.kind == "hunt" then
-        finish_pending(context, state, status)
-        status = nil
-    end
-    mark("poll")
-    poll_commands(context, state, now, status, world, menu)
-    if menu then dialog_recovery.step(context, state, world, menu) end
     -- 只读盘点不必等战斗、移动或组队任务结束；实际换装仍在维护调度内串行执行。
     if worker and not idle and not maintenance.trading(worker) then outfit.observe(worker, context) end
     mark("terrain")
     update_targets(context, state, world)
     mark("resident")
-    if state.recovery or idle and (reward.window_blocked or plan.dead) then supervise(context, state, world, now) end
-    if reward.window_blocked or state.recovery or state.pending_command and not (worker and worker.job) then
+    if state.recovery and not in_quest or idle and (reward.window_blocked or plan.dead) then supervise(context, state, world, now) end
+    if reward.window_blocked or state.recovery and not in_quest or state.pending_command and not (worker and worker.job) then
         -- 遗留窗口不占用外部目标。执行体放键、暂停计时，收件后只保留最新意图。
         if state.follow then follow.withdraw(state.follow) end -- 不能沿用阻塞期间过期的找人结果。
         condition.withdraw(plan, context) -- 迟到的窗口也要撤下本会话上一拍的用药或技能输入。
@@ -1689,10 +1725,19 @@ function M.step(context, state)
     end
     if state.kpq or state.lpq then
         local run, quest = state.kpq or state.lpq, state.kpq and kpq or lpq
+        if state.lpq then mark_party_quest(context, state, false) end
         local previous, after_exit = run.previous, run.after_exit
-        condition.step(plan, context, state, world)
+        if not state.recovery then condition.step(plan, context, state, world) end
+        -- 即使等关窗，副本也要继续续租、核对身份和授权。只有当前执行者仍被挡住才继续。
         local reason = quest.step(context, state, read_source, session_id_for)
+        local d = context.game.dialog
+        local blocked = not reason and run.blocked_dialog and d and d.dialog_address == run.blocked_dialog
+        if worker and (blocked or state.recovery) then
+            condition.withdraw(plan, context)
+            dialog_recovery.step(context, state, world, blocked and (state.kpq and "kpq" or "lpq"))
+        end
         if reason then
+            mark_party_quest(context, state, true)
             quest.stop(context, state, reason)
             if after_exit then
                 local returned = world.map_id == 103000000

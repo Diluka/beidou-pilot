@@ -45,7 +45,7 @@ local function party(c, x, y)
 end
 
 -- 这里只合成集合点、打怪处的水平地面，换层和换图由外部物理观察提供。
-function M.enter(c, map, x, y, ...)
+local function scene(c, x, y, ...)
     local nav = c.terrain.navigation
     nav.terrain_left, nav.terrain_right = -350, 850
     nav.walls, nav.ropes, nav.platforms = {}, {}, {}
@@ -57,6 +57,10 @@ function M.enter(c, map, x, y, ...)
     c.scene.party_events = { clear = false, wrong = 0, pickups = {} }
     party(c, x, y)
     M.pose(c, x, y)
+end
+
+function M.enter(c, map, x, y, ...)
+    scene(c, x, y, ...)
     c:enter(map, x, y)
 end
 
@@ -90,10 +94,10 @@ function M.page(c, npc, text)
     c.dialog = closed
 end
 
-function M.lobby(id)
+function M.start(id, map, x, y, ...)
     local c = Client.new()
     c:allow("move", "jump", "pickup", "party", "npc_talk", "npc_reply", "drop_item", "skill")
-    c.world.map_id, c.world.facing, c.talks = 221024500, "Right", 0
+    c.world.map_id, c.world.facing, c.talks = map, "Right", 0
     local a = c.character
     a.id, a.name, a.level, a.job = id, "玩家" .. id, 40, 110
     a.buffs_status, a.buffs = "ok", {}
@@ -101,8 +105,7 @@ function M.lobby(id)
     c.inventory.equipped = { { slot = -11, item_id = 1302000 } }
     c:write("agent-condition.tsv", "1\t1\n1001004\t1\tmpCon=4\tdamage=108\n")
     a.party = { status = "joined", id = 19, generation = 2, leader_id = 15, member_ids = { 11, 12, 13, 14, 15 } }
-    party(c, 189, 1670)
-    M.pose(c, 189, 1670)
+    scene(c, x, y, ...)
     c.shop = { open = false }
     local history = "return {day=%d,character_id=%d,daily='claimed',online={},minutes=0,observed_at=%d}"
     c:write("reward-state.lua", history:format((os.time() + 8 * 3600) // 86400, id, os.time()))
@@ -111,6 +114,8 @@ function M.lobby(id)
     c:advance(500)
     return c
 end
+
+function M.lobby(id) return M.start(id, 221024500, 189, 1670) end
 
 function M.signup(id)
     local c = M.lobby(id)

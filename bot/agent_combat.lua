@@ -13,6 +13,7 @@ local function env_of(context, now)
     return environment(context, now, {
         script_id = context.tick and context.tick.script_id,
         controller = context.state.controller,
+        dialog_open = not protocol.dialog_closed(context.game.dialog),
         scheduler = context.state.scheduler,
         read = function(topic) return context.shared.read(topic) end,
         publish = function(topic, value, ttl_ms)

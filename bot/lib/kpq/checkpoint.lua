@@ -1,11 +1,11 @@
 -- 工作台只保存执行者编号。任务进度取同一原版实例、同一角色的最后一次有效回调，
--- 不从文件反序列化游戏状态，也不从背包猜题。没有这份记录，不能中途接管。
+-- 不从文件反序列化游戏状态，也不从背包猜题。首次接手不需要旧进度。
 local puzzle = require("lib.party_quest.progress")
 local numbered = puzzle.numbered
 local M = {}
 local first, last = 103000800, 103000804
 
--- 只供亲历城→首关的主控和已报名执行者使用。已知身份变化不是缺读，交回原校验立即停止。
+-- 已有报名流程跨图时等待读数。已知身份变化不是缺读，交回原校验立即停止。
 function M.waiting_identity(c, binding)
     if not c then return true end
     if c.id and c.id ~= binding.actor or c.hp and c.hp <= 0 then return false end

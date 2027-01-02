@@ -15,7 +15,8 @@ from .bridge import BridgeScript
 from .control_lease import TOKEN_ENV, maintenance_supported
 from .errors import ClientError, JsonObject, JsonValue
 from .supply_supervisor import (
-    HANDOFF_DELAYS, IdleRecovery, SupplyRequest, SupplySupervisor, SupplySupervisorError, _QuickFailure,
+    HANDOFF_DELAYS, PET_SHOP_OPERATIONS, IdleRecovery, SupplyRequest, SupplySupervisor, SupplySupervisorError,
+    _QuickFailure,
 )
 
 
@@ -31,6 +32,7 @@ _FIELDS = {
     "pet_summon": ("item_id", "slot"),
     "pet_set": ("manifest",),
     "pet_set_login": ("manifest",),
+    "pet_fill": ("pet_id", "instance", "manifest", "buy"),
     "pet_wear_set": ("item_id", "slot", "pet_id", "instance", "manifest"),
     "pet_hp": ("item_id", "slot", "pet_id", "instance", "previous"),
     "pet_mp": ("item_id", "slot", "pet_id", "instance", "previous"),
@@ -48,6 +50,7 @@ _FIELDS = {
     "shop_close": ("npc_id",),
 }
 _RANGES = {
+    "buy": (0, 1),
     "destination_slot": (-51, -1),
     "mesos_reserve": (0, 0xFFFFFFFF),
     "quantity": (0, 0xFFFFFFFF),
@@ -88,7 +91,14 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
     for key in _FIELDS[kind]:
         value = operation[key]
         if key == "manifest":
-            if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9]{7}:(?:[1-9]|1[0-9]|2[0-4]);){1,9}", value):
+            if kind == "pet_fill":
+                if (
+                    not isinstance(value, str)
+                    or not re.fullmatch(r"(?:[0-9]{7}:[0-9]{8}:0;){10}", value)
+                    or not value.startswith(f"{operation['pet_id']}:")
+                ):
+                    raise SupplySupervisorError("补齐装备必须使用原宠的零价预设清单。")
+            elif not isinstance(value, str) or not re.fullmatch(r"(?:[0-9]{7}:(?:[1-9]|1[0-9]|2[0-4]);){1,9}", value):
                 raise SupplySupervisorError("宠物穿戴清单格式无效。")
             continue
         if key.endswith("_fingerprint"):
@@ -112,16 +122,17 @@ def _arguments(operation: JsonObject, session: str) -> list[str]:
         if operation["capacity"] > 88:
             raise SupplySupervisorError("消耗栏增加 8 格将超过 96 格。")
         return ["quick", "expand", "--capacity", str(operation["capacity"]), "--request-id", session]
-    if kind == "pet_wear_set":
+    if kind in ("pet_wear_set", "pet_fill"):
         return [
             "pet",
-            "wear-set",
+            "fill-set" if kind == "pet_fill" else "wear-set",
             "--manifest",
             str(operation["manifest"]),
             "--pet-id",
             str(operation["pet_id"]),
             "--pet-instance",
             str(operation["instance"]),
+            *(["--buy"] if operation.get("buy") else []),
         ]
     if kind in ("pet_hp", "pet_mp"):
         args = ["pet", kind.removeprefix("pet_"), str(operation["item_id"])]
@@ -441,9 +452,15 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
             raise _RecoverIdle(f"shop_close 未确认：{cause or code}。")
         if str(operation["kind"]).startswith("pet_"):
             print(f"宠物操作停止：{operation['kind']} {code} {cause or ''}", file=sys.stderr, flush=True)
+        if operation["kind"] == "pet_fill" and code != "pet_purchase_rejected":
+            raise SupplySupervisorError(f"补齐宠物装备未确认：{code}。")
+        if operation["kind"] == "pet_wear_set" and code == "pet_wear_unconfirmed":
+            # 穿戴不涉及付款。把未决事实交给原主控复查装备栏，宿主不重发双击。
+            return {"ok": False, "status": "unconfirmed", "reason": code, "cause": cause}
         if (operation["kind"], code) in (
             ("shop_recharge", "shop_recharge_rejected"),
             ("pet_wear_set", "pet_wear_rejected"),
+            ("pet_fill", "pet_purchase_rejected"),
         ):
             return {
                 "ok": False,
@@ -567,6 +584,22 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
                 raise SupplySupervisorError("传送结果未确认。")
         elif status not in ("claimed", "already_claimed"):
             raise SupplySupervisorError("新人福利结果未确认。")
+    elif kind == "pet_fill":
+        fields = ("character_id", "pet_id", "instance", "withdrawn", "purchased", "spent")
+        if (
+            data.get("status") not in ("filled", "partial")
+            or any(type(data.get(k)) is not int for k in fields)
+            or data["character_id"] != request.character_id
+            or any(data[k] != operation[k] for k in ("pet_id", "instance"))
+            or not 0 <= data["withdrawn"] <= 9
+            or not 0 <= data["purchased"] <= 9 - data["withdrawn"]
+            or data["purchased"] and not operation["buy"]
+            or data["spent"] < data["purchased"]
+            or not data["purchased"] and data["spent"] != 0
+            or "cause" in data and not isinstance(data["cause"], str)
+        ):
+            raise SupplySupervisorError("补齐装备的原宠、取出件数或实际扣款不符。")
+        return {**data, "ok": True}
     elif kind in ("pet_set", "pet_set_login"):
         if data.get("character_id") != request.character_id:
             raise SupplySupervisorError("宠物首购回执角色不符。")
@@ -729,7 +762,7 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         supply = resume.get("kind") == "supply" and resume.get(attempted) is True
         if not (idle or supply):
             raise SupplySupervisorError("不是原补给或闲时维护的交接。")
-    if kind in ("pet_set", "pet_set_login"):
+    if kind in PET_SHOP_OPERATIONS:
         resume = cast(JsonObject, handoff["resume"])
         startup = resume.get("startup")
         if (
@@ -739,7 +772,17 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
             or startup.get("phase") != kind
             or startup.get("manifest") != operation["manifest"]
             or startup.get("character_id") != request.character_id
-            or startup.get("instance") is not None
+        ):
+            raise SupplySupervisorError("宠物商城交接与原角色或预设清单不符。")
+        if kind == "pet_fill":
+            if (
+                startup.get("resume_only") is not True
+                or startup.get("pet_id") != operation["pet_id"]
+                or startup.get("instance") != str(operation["instance"])
+            ):
+                raise SupplySupervisorError("补齐装备必须来自同一只已持有的原宠。")
+        elif (
+            startup.get("instance") is not None
             or startup.get("resume_only")
             or not operation["manifest"].startswith(f"{startup.get('pet_id')}:")
             or bool(startup.get("quoted")) != (":0;" not in operation["manifest"])
@@ -791,7 +834,21 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
     supervisor._write_fence(request, "processing", "agent:dispatch", str(kind), session)
     try:
         denied = None
-        if kind == "expand" and supply:
+        dispatched = handoff
+        if kind == "pet_fill":
+            try:
+                require_management(supervisor.bot_root, "pet")
+            except ClientError as error:
+                denied = error.code
+            if not denied and operation["buy"]:
+                try:
+                    require_management(supervisor.bot_root, "pet_buy", "cash")
+                except ClientError:
+                    # 仍可取已有库存。按实际派发权限核对扣款，续启时保留原生交接原文。
+                    stock_only = {**operation, "buy": 0}
+                    dispatched = {**handoff, "operation": stock_only}
+                    args = _arguments(stock_only, session)
+        elif kind == "expand" and supply:
             # 闲时扩格不依赖补货授权；补给交接期间撤权则交回明确拒绝，不进商城。
             try:
                 require_management(supervisor.bot_root, "restock", "expand", "cash")
@@ -803,7 +860,7 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
             result: JsonObject = {"ok": False, "status": "rejected", "reason": denied}
         else:
             response = supervisor.runner(args, 150 if args[0] in ("quick", "pet") else 20)
-            result = _receipt(response, handoff, request)
+            result = _receipt(response, dispatched, request)
         if kind in ("shop_open", "shop_buy_equipment", "shop_buy_group", "shop_recharge"):
             # 后续报价缺失不能抹掉已确认的本次成交或明确拒绝，也不能沿用旧报价。
             try:
@@ -815,11 +872,12 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
                 )
             except SupplySupervisorError as error:
                 result["shop_error"] = error.message
-        shopping = kind in ("pet_set", "pet_set_login", "expand")
+        shopping = kind in PET_SHOP_OPERATIONS or kind == "expand"
         potion_script = None
         if kind in ("pet_hp", "pet_mp"):
             potion_script = result.get("script_id")
-            if (potion_script is not None or result["ok"]) and (
+            needs_script = result["ok"] and result.get("already_bound") is not True
+            if (potion_script is not None or needs_script) and (
                 not isinstance(potion_script, str)
                 or not re.fullmatch(r"[a-f0-9]{32}", potion_script)
                 or potion_script == session
@@ -828,6 +886,9 @@ def _execute(supervisor: SupplySupervisor, request: SupplyRequest, handoff: Json
         # 明确拒绝可能发生在入店前，或进入商城核价后正常返回原地图。后者场景代次已增加，
         # 不能把一次未成交的安全退出升级为未知扣款、冻结角色。仍须同一实例、角色、地图和放键终态。
         shop_return = (True if result["ok"] else None) if shopping else False
+        if kind == "pet_fill" and result["status"] == "filled" and not result["withdrawn"] and not result["purchased"]:
+            # 接手时已齐，无须进店。零取出、零购买、零扣款也可在原场景直接交还。
+            shop_return = None
         result.update(
             _check_scene(
                 supervisor,
@@ -1019,7 +1080,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
                     if (
                         error.retain_lease
                         and handoff.get("deadline_ms") is None
-                        and operation["kind"] in ("shop_close", "shop_buy_group", "pet_set", "pet_set_login")
+                        and operation["kind"] in ("shop_close", "shop_buy_group", *PET_SHOP_OPERATIONS)
                     ):
                         # 只凭本进程持有的令牌复核未决操作，不从磁盘上的旧租约推断可以接替。
                         supervisor.pending_idle = IdleRecovery(

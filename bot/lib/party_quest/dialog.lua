@@ -1,6 +1,13 @@
 -- 一次只处理一位 NPC 的一页。提交、窗口出现、关闭和业务结果是不同的事实。
 local M = {}
 
+-- 由准备执行具体动作的步骤调用。等队友、等结果和等切图不需要结束外部窗口。
+function M.blocked(q)
+    if not q.external then return false end
+    q.phase, q.blocked_dialog = "waiting_window", q.external.dialog_address
+    return true
+end
+
 local function page(d)
     if d and d.dialog_open and d.lines then
         local text = table.concat(d.lines, "")

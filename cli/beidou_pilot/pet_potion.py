@@ -1,4 +1,4 @@
-"""独占控制期间只提交一次原版宠物药栏配置，在原场景核对两栏和药品库存。"""
+"""必要时提交一次原版宠物药栏配置，在原场景按原宠的目标药栏核销。"""
 
 import time
 from typing import cast
@@ -83,15 +83,11 @@ def bind(
             or slot <= 0
             or item_id // 10000 not in (200, 201, 202)
             or previous < 0
-            or previous == item_id
             or pet_id // 10000 != 500
             or instance <= 0
         ):
             raise ClientError("invalid_target", "需要原出战宠物、有效药栏及普通消费背包原槽中的新药品。")
         pendant_slot, pendant = _COLUMNS[column]
-        spec = Catalog(backend.root).consume_properties(item_id, "spec")
-        if not any(type(spec.get(k)) is int and spec[k] > 0 for k in (column, column + "R")):
-            raise ClientError("wrong_recovery", "药品没有对应栏的恢复属性。")
         bridge = BridgeClient(backend.root, backend.name, backend.instance)
         start = bridge.snapshot()
         scene = scene_context(start)
@@ -111,35 +107,30 @@ def bind(
             ):
                 raise ClientError("identity_changed", "药品配置期间客户端、角色或场景已变化。")
 
-        def observe() -> tuple[int, int, dict[int, int], dict[str, int]]:
+        def require_scene(data: JsonObject) -> None:
+            client = data.get("client")
+            if (
+                not isinstance(client, dict)
+                or client.get("run_id") != start["run_id"]
+                or data.get("instance_id") != start["instance_id"]
+                or data.get("scene_generation") != start["scene_generation"]
+                or data.get("unavailable") != []
+            ):
+                raise ClientError("observation_changed", "药品配置读数不可用或不属于原场景。")
+
+        def observe_pet() -> tuple[JsonObject, JsonObject, JsonObject]:
             check()
-            bag = backend.read("inventory", "--type", "2", "--type", "5")
             character = backend.read("character")
-            for data in (bag, character):
-                client = data.get("client")
-                if (
-                    not isinstance(client, dict)
-                    or client.get("run_id") != start["run_id"]
-                    or data.get("instance_id") != start["instance_id"]
-                    or data.get("scene_generation") != start["scene_generation"]
-                    or data.get("unavailable") != []
-                ):
-                    raise ClientError("observation_changed", "药品配置读数不可用或不属于原场景。")
+            require_scene(character)
             care = character.get("pet_care")
             if (
-                bag.get("native_values_valid") is not True
-                or character.get("character_id") != cid
-                or character.get("action_idle") is not True
+                character.get("character_id") != cid
                 or not isinstance(care, dict)
                 or care.get("character_id") != cid
-                or care.get("inventory_complete") is not True
-                or type(care.get("generation")) is not int
                 or care.get("active_count") != 1
                 or not isinstance(care.get("pets"), list)
-                or not isinstance(care.get("equipment"), dict)
-                or care["equipment"].get(pendant_slot) != pendant
             ):
-                raise ClientError("pet_unavailable", "未确认角色空闲、完整宠物、背包和对应自动用药挂件。")
+                raise ClientError("pet_unavailable", "未确认原角色的当前出战宠物。")
             pets = care["pets"]
             if any(not isinstance(p, dict) or type(p.get("active")) is not bool for p in pets):
                 raise ClientError("pet_unknown", "宠物出战状态未知。")
@@ -151,35 +142,64 @@ def bind(
                 or sum(p.get("instance") == str(instance) for p in pets) != 1
             ):
                 raise ClientError("pet_changed", "未确认原实例是唯一出战宠物。")
-            pet_slot = active[0].get("slot")
-            items = cast(InventorySnapshot, bag)["items"]
-            if (
-                type(pet_slot) is not int
-                or pet_slot <= 0
-                or [i["item_id"] for i in items if i["inventory_type"] == 5 and i["slot"] == pet_slot] != [pet_id]
-            ):
-                raise ClientError("cash_slot_changed", "现金栏原宠物已变化。")
-            stacks = {}
-            for entry in items:
-                if entry["inventory_type"] != 2 or entry["item_id"] != item_id:
-                    continue
-                n, count = entry["slot"], entry["quantity"]
-                if n <= 0 or n in stacks or count is None or count <= 0:
-                    raise ClientError("quantity_unknown", "背包药品槽位或数量不明确。")
-                stacks[n] = count
-            columns = {key: care.get(f"{key}_item") for key in _COLUMNS}
-            if slot not in stacks or any(type(v) is not int or v < 0 for v in columns.values()):
-                raise ClientError("potion_unknown", "未确认原槽药品和当前两栏配置。")
-            return care["generation"], pet_slot, stacks, columns
+            return character, care, active[0]
 
-        generation, pet_slot, stacks, columns = observe()
+        character, care, pet = observe_pet()
+        receipt: JsonObject = {
+            "status": "bound",
+            "character_id": cid,
+            "item_id": item_id,
+            "pet_id": pet_id,
+            "instance": instance,
+            "column": column,
+            "previous": previous,
+            "slot": slot,
+        }
+        target = f"{column}_item"
+        if care.get(target) == item_id:
+            # 原宠当前药栏已经达标，只有实际改栏才依赖药品库存、挂件和另一栏。
+            check()
+            return {**receipt, "already_bound": True}
+        spec = Catalog(backend.root).consume_properties(item_id, "spec")
+        if not any(type(spec.get(k)) is int and spec[k] > 0 for k in (column, column + "R")):
+            raise ClientError("wrong_recovery", "药品没有对应栏的恢复属性。")
+        bag = backend.read("inventory", "--type", "2", "--type", "5")
+        require_scene(bag)
+        if (
+            bag.get("native_values_valid") is not True
+            or character.get("action_idle") is not True
+            or care.get("inventory_complete") is not True
+            or type(care.get("generation")) is not int
+            or not isinstance(care.get("equipment"), dict)
+            or care["equipment"].get(pendant_slot) != pendant
+        ):
+            raise ClientError("pet_unavailable", "未确认角色空闲、完整背包和对应自动用药挂件。")
+        pet_slot = pet.get("slot")
+        items = cast(InventorySnapshot, bag)["items"]
+        if (
+            type(pet_slot) is not int
+            or pet_slot <= 0
+            or [i["item_id"] for i in items if i["inventory_type"] == 5 and i["slot"] == pet_slot] != [pet_id]
+        ):
+            raise ClientError("cash_slot_changed", "现金栏原宠物已变化。")
+        stacks = {}
+        for entry in items:
+            if entry["inventory_type"] != 2 or entry["item_id"] != item_id:
+                continue
+            n, count = entry["slot"], entry["quantity"]
+            if n <= 0 or n in stacks or count is None or count <= 0:
+                raise ClientError("quantity_unknown", "背包药品槽位或数量不明确。")
+            stacks[n] = count
+        columns = {key: care.get(f"{key}_item") for key in _COLUMNS}
+        if slot not in stacks or any(type(v) is not int or v < 0 for v in columns.values()):
+            raise ClientError("potion_unknown", "未确认原槽药品和当前两栏配置。")
         if columns[column] != previous:
             raise ClientError("previous_changed", "原药栏与请求不一致。")
         code = compile_strategy(
             _BIND,
             {
                 **scene,
-                "generation": generation,
+                "generation": care["generation"],
                 "pet_slot": pet_slot,
                 "pet_id": pet_id,
                 "instance": str(instance),
@@ -212,29 +232,18 @@ def bind(
             raise ClientError("potion_rejected", "药栏配置条件不符或客户端不支持，未派发。")
         if script.get("return_reason") != "dispatched":
             raise ClientError("script_unconfirmed", "未确认本次药栏配置已派发。")
-        expected = {**columns, column: item_id}
         deadline = time.monotonic() + 3
         while True:
-            epoch, current_slot, after, refreshed = observe()
-            if (epoch, current_slot, after) != (generation, pet_slot, stacks) or refreshed not in (columns, expected):
-                raise ClientError("potion_changed", "宠物、药品库存或药栏变化不符。")
-            if refreshed == expected:
+            _, refreshed, _ = observe_pet()
+            if refreshed.get(target) == item_id:
                 break
+            if refreshed.get(target) != previous:
+                raise ClientError("potion_changed", "原宠物目标药栏变化不符。")
             if time.monotonic() >= deadline:
-                raise ClientError("effect_unknown", "未确认原宠物只更新指定药栏。")
+                raise ClientError("effect_unknown", "未确认原宠物的指定药栏生效。")
             time.sleep(0.1)
         check()
-        return {
-            "status": "bound",
-            "character_id": cid,
-            "item_id": item_id,
-            "pet_id": pet_id,
-            "instance": instance,
-            "column": column,
-            "previous": previous,
-            "slot": slot,
-            "script_id": script_id,
-        }
+        return {**receipt, "script_id": script_id}
     except ClientError as error:
         details: JsonObject = {"cause": error.code}
         script_id = script_id or error.details.get("script_id")

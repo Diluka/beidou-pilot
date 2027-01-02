@@ -406,6 +406,12 @@ c.inventory.items = {}
 c.scene.party_events.clear = true
 c:advance(400)
 assert(c:session(c.worker).return_reason.phase == "wait_bonus")
+local closed = c.dialog
+c.dialog = { dialog_open = true, dialog_address = "0x121", npc_id = 2040047 }
+c:advance(1100)
+local waiting = c:session(c.worker).return_reason
+assert(waiting.phase == "wait_bonus" and not waiting.blocked_dialog)
+c.dialog = closed
 f.enter(c, 922011000, 214, 489)
 box(51, 2202004, 224, 489, 2000004)
 c.inventory.items = { { inventory_type = 2, slot = 4, item_id = 2000004, quantity = 1 } }

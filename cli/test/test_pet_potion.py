@@ -1,4 +1,4 @@
-"""宠物药栏：原场景单次提交，独立核验两栏、出战宠物和库存。"""
+"""宠物药栏：原场景单次提交，独立核验出战宠物和目标药栏。"""
 
 import ctypes.util
 import os
@@ -120,6 +120,28 @@ class PetPotionTest(unittest.TestCase):
         self.medicine.write_bytes(b"invalid")
         self.assertEqual(self.failed(), "metadata_unreadable")
 
+    def test_current_target_is_bound_even_if_previous_is_stale_and_inventory_changed(self):
+        self.care.update(mp_item=2010003, hp_item=None, inventory_complete=False, equipment={})
+        self.actor["action_idle"] = False
+        self.mp["slot"] = 3
+        for previous in (2000001, 2010003):
+            with self.subTest(previous=previous):
+                self.args.update(item_id=2010003, slot=2, column="mp", previous=previous)
+                self.assertEqual(
+                    pet_potion.bind(self.backend, **self.args),
+                    dict(status="bound", character_id=9, already_bound=True, **self.args),
+                )
+
+    def test_already_bound_still_requires_the_original_pet_and_current_target(self):
+        self.care["hp_item"] = 2010000
+        for data, change, cause in (
+            (self.pet, dict(instance="9"), "pet_changed"),
+            (self.care, dict(character_id=8), "pet_unavailable"),
+            (self.care, dict(hp_item=2010003), "previous_changed"),
+        ):
+            with self.subTest(change=change), patch.dict(data, change):
+                self.assertEqual(self.failed(), cause)
+
     def test_mp_delayed_readback_accepts_ratio_recovery(self):
         self.args.update(item_id=2010003, slot=2, column="mp", previous=2000001)
         self.effect = lambda: None
@@ -166,15 +188,21 @@ class PetPotionTest(unittest.TestCase):
         self.effect = lambda: None
         self.assertEqual(self.failed(ran=True), "effect_unknown")
 
-    def test_changes_after_submission_are_unconfirmed(self):
+    def test_actual_target_after_submission_is_independent_of_other_column_and_inventory(self):
+        def effect():
+            self.care.update(hp_item=2010000, mp_item=2010003, generation=52, equipment={})
+            self.hp["quantity"] = 14
+            self.second["slot"] = 3
+
+        self.effect = effect
+        self.assertEqual(
+            pet_potion.bind(self.backend, **self.args), dict(status="bound", character_id=9, script_id="s", **self.args)
+        )
+
+    def test_identity_or_target_changes_after_submission_are_unconfirmed(self):
         for data, change in (
-            (self.care, dict(mp_item=2010003)),
-            (self.care, dict(generation=52)),
-            (self.care, dict(equipment={})),
             (self.care, dict(hp_item=2000000)),
             (self.pet, dict(instance="5")),
-            (self.hp, dict(quantity=14)),
-            (self.second, dict(slot=3)),
             (self.state, dict(scene_generation=51)),
             (self.state, dict(map_id=456)),
             (self.state, dict(character={"id": 10})),

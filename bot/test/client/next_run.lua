@@ -60,20 +60,17 @@ local function player_leads(path)
         c:start({ reward_resume = { session = previous, status = "claimed" }, handoff_from = previous })
         c:advance(500)
     end
-    if path == "during_reward" then
-        -- 主控未亲历切图、也没有本局检查点时，不能凭首关地图复用上一局。
-        c:advance(2000)
-        assert(not c:session("lib.kpq.run") and c:count("npc_talk") == 5)
-        return
+    if path ~= "during_reward" then
+        assert(c:session(c.id).status == "running" and c:read("targets.json"):match('"follow":{[^}]*"target":"队长"'))
     end
-    assert(c:session(c.id).status == "running" and c:read("targets.json"):match('"follow":{[^}]*"target":"队长"'))
     local party, players = c.character.party, c.scene.players
     if path == "roster" then
         -- 只模拟本拍投影缺失；原生名册真的失效再恢复会改变代次，见下方 generation 反例。
         c.character.party = nil
         c.scene.players, c.scene.players_complete = {}, false
     end
-    c:enter(103000800, 545, 111)
+    -- 领奖交接时已进首关，也要按现场领新题，不能复用上局题目或重复交证。
+    if path ~= "during_reward" then c:enter(103000800, 545, 111) end
     if path == "roster" then
         c:advance(500)
         assert(c:count("npc_talk") == 5 and not c:session("lib.kpq.run"))
@@ -83,7 +80,7 @@ local function player_leads(path)
         for _ = 1, 21 do
             c:tick(500)
         end
-        assert(c:read("state.json"):find("waiting_identity", 1, true) and c:count("npc_talk") == 5)
+        assert(not c:session("lib.kpq.run") and c:count("npc_talk") == 5)
         c.character.hp = 600
     end
     local second = kpq.page(c, "收集与飞侠首次转职所需最低敏捷（DEX）相同数量的通行证。")
@@ -97,14 +94,20 @@ for _, path in ipairs({ "same", "reward", "during_reward", "roster" }) do
     player_leads(path)
 end
 
--- 只有缺读可等。实际离队、转队长、换代次、停止和换场都应永久撤销本次入场。
+-- 名册暂缺时不能按上张地图的队伍行动；尚未领取任务也要接受停止和新目标。
 for _, change in ipairs({ "leave", "leader", "generation", "stop", "follow", "scene", "dead", "disabled" }) do
     local c = kpq.city({ signed_in = true })
     local party, config = c.character.party, c:read("management.state")
     c.character.party = { status = "unknown" }
     c:enter(103000800, 545, 111)
     c:advance(500)
-    assert(c:read("state.json"):find("waiting_identity", 1, true))
+    assert(not c:session("lib.kpq.run"))
+    local pending = change == "stop" or change == "follow"
+    local worker
+    if not pending then
+        c.character.party = party
+        worker = c:expect("npc_talk").session_id
+    end
     if change == "leave" then
         c.character.party = { status = "none", generation = 3, departure = "leave" }
     elseif change == "leader" then
@@ -126,8 +129,11 @@ for _, change in ipairs({ "leave", "leader", "generation", "stop", "follow", "sc
     c.character.party, c.character.hp = party, 600
     c:write("management.state", config)
     c:advance(1000)
-    assert(not c:session("lib.kpq.run") and c:count("npc_talk") == 0, change)
-    assert(c:read("state.json"):find('"phase":"stopped"'), change)
+    if worker and c:session(worker).status == "failed" then
+        c:expect_failure(worker, change == "scene" and "unexpected_map" or "kpq_identity_changed")
+    end
+    assert(not c:session("lib.kpq.run") and c:count("npc_talk") == (pending and 0 or 1), change)
+    if not pending then assert(c:read("state.json"):find('"phase":"stopped"'), change) end
 end
 
 -- 自己超出报名等级，无论队员还是队长，都不能发起报名；未收齐确认也不能找拉克里斯。

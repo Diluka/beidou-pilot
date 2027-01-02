@@ -46,29 +46,36 @@ function M.signup(ctx, state)
     return b
 end
 
--- 只认可亲历的报名大厅→第一关，或单独授权的第七→第八关。整局停手后不得借单关入口复活。
+-- 大厅只记准备和反悔。关内重新读取本人身份；副房没有独立分工，领奖图也不能推断此前事务。
 function M.entered(ctx, state, world)
     if not world.ready or not world.map_id then return end
     local map, prior, c = world.map_id, state.lpq_entry, ctx.game.character
-    state.lpq_entry = nil
     state.lpq_inside = map >= 922010000 and map <= 922011100
-    if not state.lpq_inside and not state.lpq then state.tower_started = nil end
-    if ctx.handoff_idle or state.lpq or state.tower_started then return end
-    if map == protocol.lobby or map == 922010700 then
-        local full = map == protocol.lobby
-        if disabled(ctx, full) or not c or c.id ~= state.condition.actor or full and not eligible(c) then return end
-        local b = binding(c, full)
-        if not b or full and b.leader == c.id then return end
-        if prior and prior.cancelled and prior.full == full and team.matches(c, prior, 5) then b.cancelled = true end
-        state.lpq_entry = b
-    elseif prior and map == (prior.full and protocol.first or protocol.map) and not disabled(ctx, prior.full) then
-        if prior.cancelled then
-            state.tower_started = prior.full
-            return
-        end
-        prior.scene, prior.map = world.scene_generation, map
-        return prior
+    if not state.lpq_inside and map ~= protocol.lobby then
+        state.lpq_entry = nil
+        return
     end
+    if state.lpq or not c or c.id ~= state.condition.actor or not c.hp or c.hp <= 0 then return end
+    if ctx.handoff_idle and (map == protocol.lobby or ctx.handoff_idle ~= "resident") then return end
+    if map ~= protocol.lobby and (map < protocol.first or map > 922010900 or map % 100 ~= 0) then return end
+    local b = binding(c, true)
+    if not b then return end
+    if prior and prior.cancelled and team.matches(c, prior, 5) then b.cancelled = true end
+    if map == protocol.lobby then
+        state.lpq_entry = b
+        return
+    end
+    state.lpq_entry = nil
+    if b.cancelled then
+        state.pq_stopped = true
+        return
+    end
+    if disabled(ctx, true) then
+        if map ~= protocol.map or disabled(ctx, false) then return end
+        b.full = false
+    end
+    b.scene, b.map, b.bot_leader = world.scene_generation, map, b.leader == c.id
+    return b
 end
 
 local function report(ctx, progress)
@@ -90,10 +97,8 @@ end
 
 function M.begin(ctx, state, binding)
     local session = {}
-    if binding.full then
-        state.tower_started = true
-        binding.catalog = ctx.condition_catalog
-    end
+    if binding.full then binding.catalog = ctx.condition_catalog end
+    state.lpq_entry = nil
     state.lpq = { binding = binding, session = session, start = ctx.tick.time }
     state.sessions["agent:lpq"] = session
     state.profession.refuge, state.profession.landing = nil, nil
@@ -102,6 +107,10 @@ end
 
 function M.stop(ctx, state, reason)
     local id = state.lpq.session.session_id
+    local b = state.lpq.binding
+    if b.signup and ctx.game.world.map_id == protocol.lobby and (reason == "cancelled" or reason == "superseded") then
+        b.cancelled, state.lpq_entry = true, b
+    end
     ctx.shared.publish("agent.lpq", false, 1000, "role")
     if id then
         local status = ctx.tick.session_status(id)
@@ -123,12 +132,18 @@ function M.forward(ctx, state, message)
     if not w.ready or not b or message.party_generation ~= b.generation or not team.matches(c, b, 5) then
         return true
     end
-    if signal.kind == "check" and not run and b.full and w.map_id == protocol.lobby and not disabled(ctx, true) then
+    if
+        signal.kind == "check"
+        and not run
+        and b.leader ~= c.id
+        and w.map_id == protocol.lobby
+        and not disabled(ctx, true)
+    then
         for _, peer in ipairs(ctx.game.scene.players or {}) do
             if peer.character_id == b.leader and peer.name == message.sender and eligible(c) then
                 local f = require("lib.lpq.formation")
                 local duty = f.duty(ctx.game)
-                if duty and ctx.chat.party(f.report(duty, true), { source = "coordination" }) then b.cancelled = nil end
+                if duty and ctx.chat.party(f.report(duty), { source = "coordination" }) then b.cancelled = nil end
             end
         end
     elseif run and run.waiting and signal.kind == "ready" and w.map_id == protocol.lobby then
@@ -145,6 +160,7 @@ end
 
 function M.step(ctx, state, read_source, session_id_for)
     local run, now = state.lpq, ctx.tick.time
+    run.blocked_dialog = nil
     local b, session = run.binding, run.session
     local reason = disabled(ctx, b.full)
     if reason then return reason end
@@ -158,6 +174,10 @@ function M.step(ctx, state, read_source, session_id_for)
     -- 主控先于执行者读取上拍的发言；转发或续租前必须确认仍是原队和原队长。
     if not team.matches(c, b, 5) then return "lpq_identity_changed" end
     if not session.session_id then
+        if b.signup and ctx.game.world.map_id == protocol.first then
+            b.signup, run.waiting = nil, nil
+            b.map, b.scene, run.start = protocol.first, ctx.game.world.scene_generation, now
+        end
         if ctx.game.world.scene_generation ~= b.scene or ctx.game.world.map_id ~= b.map then return "unexpected_map" end
         if now - run.start > 10 then return run.waiting and "lpq_member_not_ready" or "lpq_entry_unconfirmed" end
         if not run.yielded then
@@ -187,7 +207,7 @@ function M.step(ctx, state, read_source, session_id_for)
                 return
             end
             if next(run.waiting) then return end
-            local _, why = f.assign(c.party.member_ids, run.duties)
+            local _, why = f.assign(c.party.member_ids, run.duties, 1)
             if why then return why end
             run.waiting = nil
         end
@@ -214,6 +234,7 @@ function M.step(ctx, state, read_source, session_id_for)
             and ctx.game.world.scene_generation == progress.scene
             and ctx.game.world.map_id == progress.map_id
         then
+            if status.control_released then run.blocked_dialog = progress.blocked_dialog end
             if progress.say and progress.number ~= b.ack and now >= (run.next_chat or 0) then
                 local ok, why = ctx.chat.party(progress.say, { source = "coordination" })
                 if ok then

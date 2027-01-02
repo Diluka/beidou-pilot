@@ -39,53 +39,36 @@ function M.signup(ctx, state)
     return "kpq_approach_npc"
 end
 
--- 首次启动只允许续接本客户端原有的副本。正常进场仍须亲历城内到首关的切图。
+-- 报名只管城内交互。场内每拍按现有地图和身份判断，不消耗一次性的切图信号。
 function M.entered(ctx, state, world)
     if not world.ready or not world.map_id then return end
-    -- 会话停止、未获授权都不代表离场；切图缺读时保持上一张可信地图的限制。
+    local initial = state.kpq_inside == nil
     state.kpq_inside = world.map_id >= first and world.map_id <= 103000805 or world.map_id == exit
-    local was_city, prior = state.kpq_city, state.kpq_city_actor
-    state.kpq_city = world.map_id == city
-    local actor, c = world.character, ctx.game.character
-    local p = c and c.party
-    state.kpq_city_actor = state.kpq_city and c and c.id == state.condition.actor and {id = c.id, party = p} or nil
-    local entering = was_city and world.map_id == first
-    if entering then
-        ctx.game.log(("废都入场 场景%s 角色%s HP%s 队伍%s 代次%s 队长%s 人数%s"):format(
-            world.scene_generation, actor and actor.id, actor and actor.hp, p and (p.id or p.status),
-            p and p.generation, p and p.leader_id, p and p.member_ids and #p.member_ids))
-        if state.kpq and state.kpq.binding.signup then state.kpq.entry_scene = world.scene_generation end
+    if not state.kpq_inside or world.map_id == exit then
+        state.kpq_candidate = nil
+        return
     end
-    if was_city == nil and state.kpq_inside and world.map_id ~= exit and not ctx.handoff_idle then
-        state.kpq_candidate = checkpoint.previous(ctx)
+    if state.kpq or state.pq_stopped then return end
+    if initial then
+        local prior = checkpoint.previous(ctx)
+        if prior and ctx.tick.session_status(prior) then state.kpq_candidate = prior end
     end
-    if state.kpq_candidate and (not state.kpq_inside or world.map_id == exit or disabled(ctx)) then
-        M.stop(ctx, state, "kpq_recovery_forbidden")
-    end
-    if state.kpq or ctx.handoff_idle or not state.kpq_inside or world.map_id == exit then return end
-    if not state.kpq_candidate and not entering then return end
-    if disabled(ctx) then return end
-    if entering and identity(prior) then
-        -- 仅用城内本人和名册暂存跟随。首关核实原队身份之前，不启动执行者。
-        return prior.party.leader_id ~= prior.id, nil, prior
-    end
-    if not actor or actor.id ~= state.condition.actor or not actor.hp or actor.hp <= 0 then return end
-    local roster, party = identity(c)
-    if not roster then return end
-    if entering then return party.leader_id ~= actor.id end
+    if disabled(ctx) or ctx.handoff_idle and ctx.handoff_idle ~= "resident" then return end
+    local c = ctx.game.character
+    local roster = identity(c)
+    if not roster or c.id ~= state.condition.actor or not c.hp or c.hp <= 0 then return end
     local id = state.kpq_candidate
+    if not id then return true end
+    -- 本客户端已经实际做过这关，不能把交证、领奖等未决步骤当成首次接手。
     local old = ctx.tick.session_status(id)
     local record = old and checkpoint.match(ctx, old.accepted_return_reason, roster)
     if not record or record.controller == ctx.tick.script_id then
-        state.kpq_candidate = nil
+        state.pq_stopped = true
+        M.stop(ctx, state, "kpq_recovery_unconfirmed")
         return
     end
     local parent = ctx.tick.session_status(record.controller)
     if not parent or parent.status == "running" or parent.status == "starting" or not parent.control_released then return end
-    if checkpoint.previous(ctx) ~= id then
-        state.kpq_candidate = nil
-        return
-    end
     return true, id
 end
 
@@ -125,8 +108,8 @@ local function report(ctx, value)
     end
 end
 
-function M.begin(ctx, state, previous, signup, old, city_actor)
-    local actor = city_actor or ctx.game.character
+function M.begin(ctx, state, previous, signup, old)
+    local actor = ctx.game.character
     local binding = {actor = actor.id, started = ctx.tick.time}
     local run = {binding = binding, start = ctx.tick.time, session = {}}
     if M.at_exit(ctx) then
@@ -134,7 +117,6 @@ function M.begin(ctx, state, previous, signup, old, city_actor)
         binding.exit_scene, run.after_exit = ctx.game.world.scene_generation, previous
     else
         local roster, party = identity(actor)
-        if city_actor then run.entry_scene = ctx.game.world.scene_generation end
         binding.party, binding.leader, binding.generation = party.id, party.leader_id, party.generation
         binding.roster, binding.signup, binding.catalog = roster, signup, ctx.condition_catalog
         run.previous = previous
@@ -198,6 +180,7 @@ end
 
 function M.step(ctx, state, read_source, session_id_for)
     local run, now = state.kpq, ctx.tick.time
+    run.blocked_dialog = nil
     local binding, session = run.binding, run.session
     local reason = disabled(ctx, binding.exit_scene)
     if reason then return reason end
@@ -205,17 +188,17 @@ function M.step(ctx, state, read_source, session_id_for)
     if now > deadline then return "kpq_timeout" end
     if not ctx.game.world.ready then return end
     local c, world = ctx.game.character, ctx.game.world
-    if run.entry_scene then
-        if world.map_id ~= first or world.scene_generation ~= run.entry_scene then return "unexpected_map" end
+    if binding.signup and world.map_id == first then
+        -- 等队员回复期间外部已进场，无须补问、补点或再次报名。
         if checkpoint.waiting_identity(c, binding) then
             report(ctx, {map_id = first, phase = "waiting_identity", leader = binding.leader})
             return
         end
         if c.hp and c.hp <= 0 then return "kpq_identity_changed" end
-        run.entry_scene, run.release_at = nil, now
+        binding.signup, run.waiting, run.release_at = false, nil, now
     end
     local roster, party = identity(c)
-    if binding.actor ~= c.id then return "character_changed" end
+    if not c or binding.actor ~= c.id then return "character_changed" end
     if not binding.exit_scene and (not roster or binding.roster ~= roster or binding.party ~= party.id
         or binding.generation ~= party.generation or binding.leader ~= party.leader_id) then return "kpq_party_changed" end
     if not session.session_id then
@@ -309,6 +292,7 @@ function M.step(ctx, state, read_source, session_id_for)
             return status.return_reason or status.reason or "kpq_session_ended"
         end
         if type(progress) == "table" and progress.map_id == ctx.game.world.map_id then
+            if status.control_released then run.blocked_dialog = progress.blocked_dialog end
             if progress.say and progress.number ~= binding.ack and now >= (run.next_chat or 0) then
                 local ok, why = ctx.chat.party(progress.say, {source = "coordination"})
                 if ok then binding.ack = progress.number

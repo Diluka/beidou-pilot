@@ -44,6 +44,16 @@ function M.bounded(run, controller, scheduler)
     end}
 end
 
+function M.dialog_open(dialog)
+    return dialog and (dialog.dialog_open or dialog.script_dialog_open or dialog.focused_talk_dialog_open
+        or dialog.registered_talk_dialog_open)
+end
+
+function M.dialog_closed(dialog)
+    return dialog and not dialog.dialog_open and not dialog.script_dialog_open
+        and dialog.focused_talk_dialog_open == false and dialog.registered_talk_dialog_open == false
+end
+
 -- 加点、换装、复活和补技能期间三个执行会话不互发心跳，不计入失联、等槽或移动卡住的计时。
 function M.active_time(context)
     local state, now = context.state, context.tick.time
@@ -51,9 +61,7 @@ function M.active_time(context)
     if not fact or fact.value ~= true then fact = context.shared.read(M.CONDITION_TOPIC) end
     if not fact or fact.value ~= true then fact = context.shared.read(M.EQUIPMENT_TOPIC) end
     if not fact or fact.value ~= true then fact = context.shared.read(M.DIALOG_TOPIC) end
-    -- 脚本中心可能比续启主控晚一拍出现。执行体也按当拍窗口放键，避免把输入阻塞误报为无路。
-    local dialog = context.game and context.game.dialog
-    if fact and fact.value == true or dialog and dialog.npc_id == 9900001 and dialog.dialog_open then
+    if fact and fact.value == true then
         state.paused_at = state.paused_at or now
         return nil
     end
