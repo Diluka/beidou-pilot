@@ -158,6 +158,7 @@ local function leave(ctx, q)
         q.released = true
         return
     end
+    if dialog.blocked(q) then return end
     if q.map == start then return first.gate(ctx, q.gate, q) end
     return prize.step(ctx, q.prize, q)
 end
@@ -184,6 +185,7 @@ local function advance(ctx, s, q)
     if q.map == city then
         q.phase = "signup"
         if not q.all then return "failed", "kpq_missing_member" end
+        if dialog.blocked(q) then return end
         if q.rejected then
             local closed, why = q.reply("next")
             if closed or why then return "failed", why or "signup_rejected" end
@@ -200,7 +202,10 @@ local function advance(ctx, s, q)
         end
         return
     end
-    if q.map == bonus or q.map == exit then return prize.step(ctx, q.prize, q) end
+    if q.map == bonus or q.map == exit then
+        if not dialog.blocked(q) then return prize.step(ctx, q.prize, q) end
+        return
+    end
     -- 机关按本局名册分配站位，先到者直接出发；全员互见与站稳由机关验题时核对。
     local battle = q.map == start or q.map == last
     if battle and not q.joined and not q.clear then
@@ -256,16 +261,13 @@ function M.step(ctx, s, b, hold)
     if q.outbox[1] and q.outbox[1].number == b.ack then table.remove(q.outbox, 1) end
     dialog.attach(ctx, q)
     q.hold = hold
-    local external = window and not q.dialog
-    local blocked_dialog
-    if hold or external or not available and q.map >= start and q.map <= last then
-        -- 不替外部窗口点确认。保留已发起的原生事务，尤其不能在模态重入期间撤掉未返回的门禁。
-        if not q.stage.sharing and (q.is_leader or not q.transfer.turn) and not q.dialog then
-            ctx.game.player.stop("owned")
-            if external and not hold and (available or q.map == city or q.map >= bonus)
-                and not (q.pass_done and not q.clear) then blocked_dialog = d.dialog_address end
-        end
-        if external then q.phase = "waiting_window"
+    q.external, q.blocked_dialog = window and not q.dialog and d, nil
+    -- 未退完的券和交证事务仍由原执行者核销，不对外申请关窗。
+    local in_flight = q.stage.sharing or not q.is_leader and q.transfer.turn
+    if q.external and not in_flight then ctx.game.player.stop("owned") end
+    if hold or q.external and in_flight or not available and q.map >= start and q.map <= last then
+        if not q.external and not in_flight and not q.dialog then ctx.game.player.stop("owned") end
+        if q.external then q.phase = "waiting_window"
         elseif not available then q.phase = "waiting_party_events" end
     else
         local status, reason = advance(ctx, s, q)
@@ -274,7 +276,7 @@ function M.step(ctx, s, b, hold)
     end
     local msg = q.outbox[1]
     return true, {phase = q.phase, map_id = q.map, leader = q.leader, all = q.all, bot_leader = q.bot_leader,
-        blocked_dialog = blocked_dialog,
+        blocked_dialog = q.blocked_dialog,
         coupons = q.coupons, goal = q.stage.goal, passes = q.passes, wrong = q.wrong, clear = q.clear,
         say = msg and msg.text, number = msg and msg.number, checkpoint = checkpoint.capture(s, q, b)}
 end

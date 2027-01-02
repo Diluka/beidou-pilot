@@ -130,6 +130,7 @@ local function enter(ctx, s, b)
 end
 
 local function advance(ctx, s, q)
+    if (q.map == protocol.lobby or q.level == 0 or q.level >= 10) and dialog.blocked(q) then return end
     if q.map == protocol.lobby then return require("lib.lpq.entrance").step(ctx, q.stage, q) end
     if q.level == 0 or q.level >= 10 then return require("lib.lpq.prize").step(ctx, q) end
     if q.card and not q.joined_clear then
@@ -139,6 +140,7 @@ local function advance(ctx, s, q)
     end
     if q.level == 6 then
         q.wait_gate = team.wait_gate(ctx, q)
+        if dialog.blocked(q) then return end
         return require("lib.lpq.numbers").step(ctx, q.stage, q)
     end
     if q.level ~= 8 then return require("lib.lpq.stages").step(ctx, q) end
@@ -168,12 +170,17 @@ function M.step(ctx, s, b, hold)
         and d
         and (d.dialog_open or d.focused_talk_dialog_open or d.registered_talk_dialog_open or d.script_dialog_open)
     -- 对话消失时主控可能还在撤下关窗事务；本拍的空草稿不代表上拍输入已释放。
-    if external then q.wait_window = true end
+    q.external, q.blocked_dialog = external and d, nil
+    if external then
+        q.wait_window = true
+        ctx.game.player.stop("owned")
+    end
     if q.wait_window and not external then
         local owner = ctx.tick.session_status(s.controller)
         if owner and owner.control_released then q.wait_window = nil end
     end
-    if hold or q.wait_window or not events and q.level and q.level > 0 and q.level <= 10 then
+    local missing_events = not events and q.level and q.level > 0 and q.level <= 10
+    if hold or q.wait_window and not external or missing_events then
         if not q.dialog then ctx.game.player.stop("owned") end
         q.phase = q.wait_window and "waiting_window" or hold and "self_care" or "waiting_party_events"
     else
@@ -212,7 +219,7 @@ function M.step(ctx, s, b, hold)
             total = q.total,
             fighting = q.fighting,
             phase = q.phase,
-            blocked_dialog = external and not hold and (not q.pass_done or events and events.clear) and d.dialog_address or nil,
+            blocked_dialog = q.blocked_dialog,
             all = q.all,
             leader = q.leader,
             wrong = q.wrong,

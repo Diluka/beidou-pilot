@@ -180,6 +180,7 @@ end
 
 function M.step(ctx, state, read_source, session_id_for)
     local run, now = state.kpq, ctx.tick.time
+    run.blocked_dialog = nil
     local binding, session = run.binding, run.session
     local reason = disabled(ctx, binding.exit_scene)
     if reason then return reason end
@@ -291,6 +292,7 @@ function M.step(ctx, state, read_source, session_id_for)
             return status.return_reason or status.reason or "kpq_session_ended"
         end
         if type(progress) == "table" and progress.map_id == ctx.game.world.map_id then
+            if status.control_released then run.blocked_dialog = progress.blocked_dialog end
             if progress.say and progress.number ~= binding.ack and now >= (run.next_chat or 0) then
                 local ok, why = ctx.chat.party(progress.say, {source = "coordination"})
                 if ok then binding.ack = progress.number

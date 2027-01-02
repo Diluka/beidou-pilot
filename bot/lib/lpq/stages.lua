@@ -3,6 +3,7 @@
 local travel = require("lib.lpq.travel")
 local tickets = require("lib.lpq.tickets")
 local team = require("lib.party_quest.team")
+local dialog = require("lib.party_quest.dialog")
 local M = {}
 local collection = require("lib.party_quest.collection")
 local sections = { early = require("lib.lpq.early"), rooms = require("lib.lpq.rooms"), boss = require("lib.lpq.boss") }
@@ -63,6 +64,7 @@ local function leave(ctx, q)
     end
     -- 可以先走到门前，首位也为开门特效留出与后续队员相同的换图间隔。
     q.gate.not_before = q.opened + 2
+    if dialog.blocked(q) then return end
     local _, reason = travel.portal(ctx, q.gate, floor.exit, floor.y)
     if reason then return "failed", reason end
 end

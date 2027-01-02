@@ -95,18 +95,12 @@ end
 
 -- 关窗没有自己的目标。只有正在等这一步的调用方能要求它执行。
 function M.request(ctx, state)
-    local quest = state.kpq or state.lpq
-    if quest then
-        local session = quest.session.session_id
-        local status = session and ctx.tick.session_status(session)
-        local progress = status and status.accepted_return_reason
-        if status and status.control_released and type(progress) == "table" and progress.blocked_dialog
-            and ctx.game.dialog and progress.blocked_dialog == ctx.game.dialog.dialog_address then return state.kpq and "kpq" or "lpq" end
-        return
-    end
     local worker = state.maintenance
-    if worker.job and not worker.travel_menu and maintenance.allowed(worker) then
-        if worker.dialog_wait or worker.job.close_menu then return worker.job.kind end
+    if worker.job and maintenance.allowed(worker) then
+        local waiting = worker.dialog_wait
+        local world = ctx.game.world
+        if waiting and waiting.character == ctx.game.character.id and waiting.map == world.map_id
+            and waiting.generation == world.scene_generation then return worker.job.kind end
         if worker.pet_window and worker.report.pet_refuge == "window_blocked" then return worker.pet_window.operation.kind end
     end
     local request = state.follow and state.follow.leg or state.active_request

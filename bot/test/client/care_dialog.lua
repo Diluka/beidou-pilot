@@ -387,10 +387,21 @@ for _, page in ipairs({ "home", "category", "town" }) do
     assert(out.resume.id == id and out.operation.kind == "teleport" and out.operation.destination == 101000000)
 end
 
+-- 只读查路不要求关窗。路线不存在时，原来的 NPC 页面一直保留。
+do
+    local bot = center()
+    bot.dialog = d
+    local id = bot:command("move", { move_kind = "map", target = 101000000 })
+    local header = bot:wait(function() return bot:read("agent-routes.request") end)
+    bot:advance(1000)
+    bot:write("agent-routes.result", header .. "G\t101000000\nend\n")
+    bot:wait(function() return bot:read("queue/move-results/" .. id) end)
+    assert(bot:read("queue/move-results/" .. id):find("no_route"))
+end
+
 -- 其他业务页、同名的另一入口、未授权或已经开始关窗都不能交给传送。
 for _, case in ipairs({ "reward", "wrong_link", "disabled", "dispatched" }) do
     local bot = center()
-    bot:allow("npc_reply")
     if case == "reward" then
         bot.dialog.lines, bot.dialog.choices = { "在线奖励" }, d.choices
     elseif case == "wrong_link" then
@@ -402,20 +413,23 @@ for _, case in ipairs({ "reward", "wrong_link", "disabled", "dispatched" }) do
         walk_to_npc(bot)
     else
         bot:command("move", { move_kind = "map", target = 101000000 })
+        local header = bot:wait(function() return bot:read("agent-routes.request") end)
+        bot:write("agent-routes.result", header .. "G\t101000000\nL\t103000000\t101000000\teast\t60,110\t\nend\n")
     end
+    bot:allow("npc_reply")
     local close = bot:expect("npc_reply")
     assert(close.action == "close")
     bot:dispatch(close)
     if case == "dispatched" then bot:command("move", { move_kind = "map", target = 101000000 }) end
     assert(bot:expect("release").token == close.token)
     bot:advance(500)
-    assert(not bot:read("agent-routes.request") and not bot:read("agent-operation.request"), case)
+    assert(not bot:read("agent-operation.request"), case)
 end
 
--- 最优路线走普通门，菜单应交还恢复流程，不能在开窗时开始行走。
-do
+-- 最优路线走普通门时才关窗。等待中已到目的地，不用再处理新场景对话。
+for _, arrived in ipairs({ false, true }) do
     local bot = center()
-    bot:command("move", { move_kind = "map", target = 101000000 })
+    local id = bot:command("move", { move_kind = "map", target = 101000000 })
     local header = bot:wait(function() return bot:read("agent-routes.request") end)
     local route = "G\t101000000\nL\t103000000\t101000000\teast\t60,110\t\nend\n"
     bot:write("agent-routes.result", header .. route)
@@ -423,6 +437,15 @@ do
     local close = bot:expect("npc_reply")
     assert(close.action == "close" and not bot:read("agent-operation.request"))
     bot:dispatch(close)
+    if arrived then
+        bot:expect("release")
+        bot:enter(101000000, 50, 100)
+        bot.dialog = d
+        bot:advance(12000)
+        assert(bot:read("queue/move-results/" .. id) == "ok\n" and bot:session(bot.id).status == "running")
+        assert(bot:read("state.json"):find('"kind":"idle"'))
+        goto continue
+    end
     bot.dialog = closed
     bot:allow("move")
     local next_header = bot:wait(function()
@@ -431,4 +454,5 @@ do
     end)
     bot:write("agent-routes.result", next_header .. route)
     assert(bot:expect("move").keys[1] == "right" and bot:count("npc_reply") == 1)
+    ::continue::
 end

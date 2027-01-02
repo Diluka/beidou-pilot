@@ -315,19 +315,25 @@ assert(equip.ref == c.inventory.items[1].equipment.object_ref and equip.destinat
 local pending = assert(c:read(receipt))
 assert(pending:find(equip.ref, 1, true))
 c:dispatch(equip)
--- 同指纹不同对象、或原件还在背包里，均不足以确认。
+-- 同指纹不同对象不是要求穿戴的实例。目标出现后，原槽观察滞后不影响成功。
 c.inventory.equipped = { gear(-11, "a", 12, "def") }
 c.inventory.items = { gear(6, "1", 10) }
 c:advance(200)
 assert(c:read(receipt) == pending and not c:read(proofs))
 c.inventory.equipped = { gear(-11, "a", 12, "abc") }
 c.inventory.items = { gear(6, "a", 12, "abc") }
-c:advance(200)
-assert(c:read(receipt) == pending and not c:read(proofs))
-c.inventory.items = { gear(6, "1", 10) }
 c:wait(function() return not c:read(receipt) end)
-assert(c:read(proofs) == "1 123 " .. ("1"):rep(32) .. " -11 " .. ("a"):rep(32) .. "\n")
-assert(c:count("equip") == 1 and c:expect("release").token == equip.token)
+assert(c:read("events.jsonl"):find("equipment_confirmed") and not c:read(proofs))
+
+-- 背包暂时不能盘点也可以确认身上的目标，不为尚未看到的换下物签发出售证明。
+c = archer()
+c:allow("equip")
+c:start(true)
+c:dispatch(c:expect("equip"))
+c.inventory.items, c.inventory.unavailable = {}, { "items" }
+c.inventory.equipped = { gear(-11, "a", 12, "abc") }
+c:wait(function() return not c:read(receipt) end)
+assert(c:read("events.jsonl"):find("equipment_confirmed") and not c:read(proofs))
 
 for _, outcome in ipairs({ "timeout", "rejected", "enhanced", "broken_ledger" }) do
     c = archer()

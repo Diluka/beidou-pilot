@@ -100,6 +100,11 @@ do
     c:advance(1400)
     local function spot() return c:session("lib.lpq.run").return_reason.spot end
     assert(spot() == 3 and c:count("npc_talk") == 0)
+    local closed = c.dialog
+    c.dialog = { dialog_open = true, dialog_address = "0x110", npc_id = 2040047 }
+    c:advance(1500)
+    assert(not c:session("lib.lpq.run").return_reason.blocked_dialog and spot() == 3)
+    c.dialog = closed
     local report = "时空裂缝第1次检查，2号箱、4号箱、5号箱、1号箱、3号箱不对，换一组。"
     c.inbox = {
         { channel = "party", sender = "玩家11", text = report, party_generation = 1 },
@@ -132,8 +137,8 @@ local function reply(c, talk, text)
     c:advance(300)
 end
 
--- 主控只处理执行者已经放手的外部对话，之后仍由原执行者确认领题页。
-do
+-- 缺少判题观察时继续等待。领题确实被挡才结束外部对话，关窗期间撤权也应停手。
+for _, revoke in ipairs({ false, true }) do
     local c = start(15, 5)
     local worker, closed = c:session("lib.lpq.run").id, c.dialog
     c.dialog = {
@@ -144,15 +149,27 @@ do
         focused_window = { address = "0xBB", type_name = "CUITalk" },
         buttons = { { control_id = 2, game_x = 385, game_y = 437, width = 85, height = 19 } },
     }
+    local events = c.scene.party_events
+    c.scene.party_events = nil
+    c:advance(1500)
+    assert(not c:read("events.jsonl"):find("agent/dialog_recovery"))
+    c.scene.party_events = events
     local close = c:expect("npc_reply")
     assert(close.action == "close" and close.session_id == c.id)
     c:dispatch(close)
-    c.dialog = closed
-    c:advance(400)
-    place(c, npc)
-    local talk = c:expect("npc_talk")
-    assert(talk.session_id == worker)
-    reply(c, talk, "欢迎来到玩具塔，请站在箱子上。")
+    if revoke then
+        c:manage("party", "coordination", "chat", "travel")
+        c:advance(12000)
+        assert(c:session(c.id).status == "running" and c:session(worker).control_released)
+        assert(c:read("state.json"):find('"reason":"lpq_disabled"'))
+    else
+        c.dialog = closed
+        c:advance(400)
+        place(c, npc)
+        local talk = c:expect("npc_talk")
+        assert(talk.session_id == worker)
+        reply(c, talk, "欢迎来到玩具塔，请站在箱子上。")
+    end
 end
 
 -- 已有判错说明题目已领，历史次数不能排除当前站位。新检查派发后主控重启也不重复检查。

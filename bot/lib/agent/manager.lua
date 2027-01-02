@@ -1593,9 +1593,9 @@ function M.step(context, state)
     end
     mark("poll")
     poll_commands(context, state, now, status, world)
-    if worker then
-        worker.travel_menu = nil
-        if dialog_recovery.travel_menu(context, state) then maintenance.claim_menu(worker, context) end
+    local in_quest = state.kpq or state.lpq
+    if worker and not in_quest then
+        worker.travel_menu = worker.job and dialog_recovery.travel_menu(context, state)
         if state.recovery or protocol.dialog_open(context.game.dialog) then
             local purpose, executor = dialog_recovery.request(context, state)
             if purpose or state.recovery then dialog_recovery.step(context, state, world, purpose, executor) end
@@ -1622,8 +1622,8 @@ function M.step(context, state)
     mark("terrain")
     update_targets(context, state, world)
     mark("resident")
-    if state.recovery or idle and (reward.window_blocked or plan.dead) then supervise(context, state, world, now) end
-    if reward.window_blocked or state.recovery or state.pending_command and not (worker and worker.job) then
+    if state.recovery and not in_quest or idle and (reward.window_blocked or plan.dead) then supervise(context, state, world, now) end
+    if reward.window_blocked or state.recovery and not in_quest or state.pending_command and not (worker and worker.job) then
         -- 遗留窗口不占用外部目标。执行体放键、暂停计时，收件后只保留最新意图。
         if state.follow then follow.withdraw(state.follow) end -- 不能沿用阻塞期间过期的找人结果。
         condition.withdraw(plan, context) -- 迟到的窗口也要撤下本会话上一拍的用药或技能输入。
@@ -1727,8 +1727,15 @@ function M.step(context, state)
         local run, quest = state.kpq or state.lpq, state.kpq and kpq or lpq
         if state.lpq then mark_party_quest(context, state, false) end
         local previous, after_exit = run.previous, run.after_exit
-        condition.step(plan, context, state, world)
+        if not state.recovery then condition.step(plan, context, state, world) end
+        -- 即使等关窗，副本也要继续续租、核对身份和授权。只有当前执行者仍被挡住才继续。
         local reason = quest.step(context, state, read_source, session_id_for)
+        local d = context.game.dialog
+        local blocked = not reason and run.blocked_dialog and d and d.dialog_address == run.blocked_dialog
+        if worker and (blocked or state.recovery) then
+            condition.withdraw(plan, context)
+            dialog_recovery.step(context, state, world, blocked and (state.kpq and "kpq" or "lpq"))
+        end
         if reason then
             mark_party_quest(context, state, true)
             quest.stop(context, state, reason)

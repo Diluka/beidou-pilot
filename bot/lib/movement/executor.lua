@@ -223,7 +223,7 @@ local function state_value(state, phase, reason)
             table.sort(keys)
             value.blocked_edges = table.concat(keys, ",")
         end
-        if state.finishing_edge and phase ~= "stopped" then
+        if state.finishing_edge and phase ~= "stopped" and phase ~= "waiting_dialog" then
             value.phase, value.reason, value.walk_to = "executing", "finishing_edge", nil
         else
             value.target_id = state.target_id

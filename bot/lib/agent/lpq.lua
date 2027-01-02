@@ -160,6 +160,7 @@ end
 
 function M.step(ctx, state, read_source, session_id_for)
     local run, now = state.lpq, ctx.tick.time
+    run.blocked_dialog = nil
     local b, session = run.binding, run.session
     local reason = disabled(ctx, b.full)
     if reason then return reason end
@@ -233,6 +234,7 @@ function M.step(ctx, state, read_source, session_id_for)
             and ctx.game.world.scene_generation == progress.scene
             and ctx.game.world.map_id == progress.map_id
         then
+            if status.control_released then run.blocked_dialog = progress.blocked_dialog end
             if progress.say and progress.number ~= b.ack and now >= (run.next_chat or 0) then
                 local ok, why = ctx.chat.party(progress.say, { source = "coordination" })
                 if ok then

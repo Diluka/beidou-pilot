@@ -102,7 +102,7 @@ function M.new(context)
         self.unconfirmed_food = self.job.unconfirmed_food or self.unconfirmed_food
         self.medicine.unconfirmed = self.job.unconfirmed_potions or self.medicine.unconfirmed
         self.job.unconfirmed_food, self.job.unconfirmed_potions = nil, nil
-        self.scroll_used, self.notice_generation = self.job.scroll_used, self.job.notice_generation
+        self.scroll_used = self.job.scroll_used
         self.pet.done, self.pet.reason = self.job.kind ~= "pet" and self.job.pet_reason ~= nil, self.job.pet_reason
         self.report.pet_missing = self.job.pet_missing
         local op = receipt.operation
@@ -641,6 +641,7 @@ local function reserve_return(self, context, outbound)
     return true
 end
 
+local wait_dialog
 local function travel(self, context)
     local job, game = self.job, context.game
     if not M.allowed(self) then return finish(self, context, "management_disabled") end
@@ -670,13 +671,14 @@ local function travel(self, context)
     if result.status == "arrived" then self.plan = nil; return end
     if result.status ~= "action" then return finish(self, context, result.reason or result.status) end
     local leg = result.leg
+    -- 查路和确认到达都不需要输入。真正要赶路时，先看本步能否直接用眼前的菜单。
+    if leg.kind ~= "teleport" or not self.travel_menu then
+        local waiting = wait_dialog(self, context)
+        if waiting then return waiting end
+    end
     if leg.kind == "teleport" then
         if not config.enabled(self.root, "paid_travel") then return finish(self, context, "management_disabled") end
         return handoff(self, context, {kind = "teleport", destination = leg.to})
-    elseif self.travel_menu then
-        -- 不需要传送。下一拍让恢复流程收起窗口，再从实际位置查路。
-        self.plan, job.close_menu = nil, true
-        return
     elseif leg.kind == "portal" then
         local point = leg.portal_at[1]
         return move(self, {target_kind = "crossing", map_id = leg.from, target_map_id = leg.to,
@@ -1008,6 +1010,8 @@ local function supply_step(self, context)
             return
         end
         job.before_shop_until = nil
+        local waiting = wait_dialog(self, context)
+        if waiting then return waiting end
         return handoff(self, context, {kind = "shop_open", npc_id = job.npc, object_id = npc.object_id})
     end
     local shop = selected_shop(self)
@@ -1192,27 +1196,15 @@ local function notice_page(dialog)
         and dialog.choices and #dialog.choices == 0 and dialog.lines and #dialog.lines > 0
 end
 
--- 传送步骤可以直接使用当前菜单；其他行程到确实需要操作时再报告阻塞。
-function M.claim_menu(self, context)
-    local job = self.job
-    if job and job.target and job.target ~= context.game.world.map_id
-        and (job.kind == "move" or job.kind == "supply" or job.kind == "follow_travel")
-        and not (job.close_menu or job.no_teleport or job.teleport_blocked or self.child or self.scroll) then
-        self.travel_menu = true
-    end
-end
-
 function M.pause_route(self)
     if self.query then query.cancel(self.query); self.query = nil end
     self.plan, self.scroll, self.scroll_confirmed = nil, nil, nil
     if self.pet_window then self.pet_window.scroll = nil end
 end
 
-local function wait_dialog(self, context)
+wait_dialog = function(self, context)
     local job, game, now = self.job, context.game, context.tick.time
     local dialog, world = game.dialog, game.world
-    if self.travel_menu then return end
-    if not (dialog and dialog.dialog_open) then job.close_menu = nil end
     local waiting = self.dialog_wait
     if waiting and (game.character.id ~= waiting.character or world.map_id ~= waiting.map
         or world.scene_generation ~= waiting.generation) then
@@ -1235,7 +1227,7 @@ local function wait_dialog(self, context)
     end
     if not self.live and not (game.shop and game.shop.open) and notice_page(dialog)
         and job.notice_generation ~= world.scene_generation then
-        job.notice_generation, self.notice_generation = world.scene_generation, world.scene_generation
+        job.notice_generation = world.scene_generation
         job.approached = nil
         return handoff(self, context, {kind = "dismiss_notice", npc_id = 9000066})
     end
@@ -1262,7 +1254,6 @@ function M.offer(self, context, world, request, busy)
         self.next_check = now + 1
     end
     local dialog = game.dialog
-    if not (dialog and dialog.dialog_open) then self.notice_generation = nil end
     local blocked = busy and "activity_busy" or self.suppress and "suppressed" or self.feeding and "feeding"
         or (game.world.dead or game.character.hp == 0) and "character_dead"
     local window = dialog and dialog.dialog_open or game.shop and game.shop.open
@@ -1500,11 +1491,13 @@ function M.step(self, context, status, scheduler)
     -- 跟随只借用一个消费段。落图、被窗口打断或计划已撤销时交还找人，不能续走旧余程。
     if job.kind == "follow_travel" then
         if game.world.map_id == job.target then return finish(self, context, "arrived") end
-        if not self.plan or game.dialog and game.dialog.dialog_open and not self.travel_menu then return finish(self, context, "relocate") end
+        if not self.plan then return finish(self, context, "relocate") end
     end
     if job.kind == "move" and game.world.map_id == job.target then return finish(self, context, "arrived") end
-    local waiting = wait_dialog(self, context)
-    if waiting then return waiting end
+    if self.dialog_wait or job.kind == "notice" or self.scroll then
+        local waiting = wait_dialog(self, context)
+        if waiting then return waiting end
+    end
     if job.kind == "supply" then
         if self.trade_error then return finish(self, context, self.trade_error) end
         return supply_step(self, context)
