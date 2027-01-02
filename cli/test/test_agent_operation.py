@@ -1008,6 +1008,17 @@ class AgentOperationTest(AgentOperationCase):
             "map_id": 200, "scene_generation": 7,
         })
 
+    def test_expired_wear_does_not_click_or_discard_the_pending_batch(self):
+        self.configure_wear()
+        self.state.update(scene_generation=7, map_id=200)
+        self.supervisor.now_ms = lambda: self.handoff["created_ms"] + 30_001
+        self.assertTrue(self.supervisor.poll_once())
+        if self.supervisor.pending_idle:
+            self.assertTrue(self.supervisor.poll_once())
+        self.assertFalse(self.actions or self.idle)
+        self.assertEqual(self.resumes[0]["resume"], self.handoff["resume"])
+        self.assertEqual(self.resumes[0]["result"]["status"], "interrupted")
+
     def test_wear_loading_during_preflight_waits_only_to_resume(self):
         self.configure_wear()
         loading = dict(self.state, ready=False, character=None, map_id=None)

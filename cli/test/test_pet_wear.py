@@ -762,6 +762,22 @@ class PetWearTest(unittest.TestCase):
         self.effect = move_next
         self.assertEqual(pet_wear.wear_set(self.backend, **self.batch)["completed"], 2)
 
+    def test_batch_reveals_hidden_slot_in_scrolled_bag(self):
+        self.prepare_set(9)
+        self.windows.append(self.bag)
+        self.view.update(selected_type=1, first_slot=9)
+
+        def read(domain, *args):
+            if domain == "desktop":
+                self.assertEqual(args, ("scroll", "up", "--ticks", "1"))
+                self.view.update(first_slot=5)
+                return {}
+            return self.read(domain, *args)
+
+        self.backend.read.side_effect = read
+        self.assertEqual(pet_wear.wear_set(self.backend, **self.batch)["completed"], 9)
+        self.assertEqual((self.clicks[0]["x"], self.clicks[0]["y"]), (142, 86))
+
     def test_change_map_after_four_pieces_then_resume_in_existing_bag(self):
         self.prepare_set(9)
 

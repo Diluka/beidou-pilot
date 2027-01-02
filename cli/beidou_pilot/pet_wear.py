@@ -294,6 +294,19 @@ def _wear(
                 assert win is not None and win["root_rect"]
                 view = win["inventory"]
                 if (
+                    manifest
+                    and view
+                    and view["selected_type"] == 1
+                    and not view["expanded"]
+                    and slot < view["first_slot"]
+                ):
+                    flow.once("inventory_scroll", bag.point_to_grid)
+                    flow.ensure(bag.reveal_slot(slot), wait=0.2)
+                    slot = locate(item_id, requested_slot, state[1])
+                    win = screen(bag_ref, "bag")
+                    assert win is not None and win["root_rect"]
+                    view = win["inventory"]
+                if (
                     not view
                     or view["selected_type"] != 1
                     or view["expanded"] is not False

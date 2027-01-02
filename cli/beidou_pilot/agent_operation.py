@@ -730,7 +730,7 @@ def _receipt(response: JsonObject, handoff: JsonObject, request: SupplyRequest) 
 
 
 def _execute(
-    supervisor: SupplySupervisor, request: SupplyRequest, handoff: JsonObject, command: JsonObject
+    supervisor: SupplySupervisor, request: SupplyRequest, handoff: JsonObject, command: JsonObject, *, expired: bool
 ) -> JsonObject:
     session = request.request_id
     operation = cast(JsonObject, handoff["operation"])
@@ -830,7 +830,7 @@ def _execute(
         if kind == "pet_wear_set":
             current = supervisor._read(client_views.bridge_status, stage="pet_wear_set.preflight")
             supervisor._check_quick(request, handoff, command, current, "pet_wear_set.preflight")
-            interrupted = current["scene_generation"] != handoff["scene_generation"]
+            interrupted = expired or current["scene_generation"] != handoff["scene_generation"]
         else:
             _check_scene(supervisor, request, handoff)
     except _QuickFailure as error:
@@ -840,7 +840,9 @@ def _execute(
             raise _RecoverIdle(error.message, rejected=True) from error
         interrupted = True
     if not 0 <= supervisor.now_ms() - request.created_ms <= _TTL_MS:
-        raise _RecoverIdle("主控交接已过期。", rejected=True)
+        if kind != "pet_wear_set":
+            raise _RecoverIdle("主控交接已过期。", rejected=True)
+        interrupted = True
     if not interrupted:
         supervisor._write_fence(request, "processing", "agent:dispatch", str(kind), session)
     try:
@@ -1068,7 +1070,10 @@ def poll(supervisor: SupplySupervisor) -> bool:
             or resume["tickets_before"] < 1
         ):
             raise SupplySupervisorError("抽奖缺少原主控的有效批次、奖池或剩余次数。")
-        if age > _TTL_MS or not 0 <= supervisor.now_ms() - created <= _TTL_MS:
+        expired = age > _TTL_MS or not 0 <= supervisor.now_ms() - created <= _TTL_MS
+        # 点击许可过期仍可交还未派发的穿戴清单；不能用空待命覆盖在途目标。
+        if expired and not (operation["kind"] == "pet_wear_set" and handoff.get("deadline_ms") is None
+                            and 0 < created <= supervisor.now_ms()):
             if handoff.get("deadline_ms") is None and 0 < created <= supervisor.now_ms():
                 _arguments(operation, session)  # 过期分支不会进入 _execute，仍需验证交接字段。
                 gacha_not_dispatched = gacha
@@ -1082,7 +1087,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
                 if supervisor._read_fence(request) is not None:
                     return True
                 try:
-                    payload = _execute(supervisor, request, handoff, command)
+                    payload = _execute(supervisor, request, handoff, command, expired=expired)
                 except _RecoverIdle as error:
                     if supervisor._read_fence(request) is None:
                         # 派发前先写 agent:dispatch。只有还没写过它且明确拒绝，才可核销本张券。

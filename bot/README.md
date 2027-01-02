@@ -160,6 +160,8 @@ local status, reason = drop.step(ctx, ctx.state.drop)
 
 **已有宠物先穿现物，再补缺件。** 登录时核实唯一原宠，已穿的保持不动，按前置条件先穿背包里的装备。仍缺件时本轮最多进一次商城：开启 `pet` 即可取保管箱库存，另开 `pet_buy` 和 `cash` 才按现价购买箱内也没有的装备。回图后逐件核对原宠装备栏，按已穿药包分别绑定现有药品。`maintenance.pet=equipment_partial` 时查看 `pet_missing`。日常每 10 秒在安全空档复查续穿，不重复进店。
 
+**穿戴中被队长带进废都或时空裂缝。** 确认关卡、队内身份和授权后，组队目标立即进入[目标池](../docs/BOT_EXECUTION_MODEL.md#目标池)。如果原宠已经穿了四件、还有五件在包，就在关内接着穿这五件，不回城、不再进店。组队目标此时显示 `blocked_by=upkeep`，等穿戴完成或工作流确认无法继续，再接手关卡。停手和撤权仍然生效。
+
 **补货、出售杂物、出售装备、购装和换装分别控制。** 补给到店时按授权先安全换装，再清理背包（含刚换下的淘汰件），最后补货。任一普通栏至多剩三格且有可清物时预警。狩猎中若只需清包，等该栏满且能腾格再出发；`maintenance.cleanup_deferred` 表示留待顺路处理。出售杂物包括普通卷轴、杂药、重复椅子和非本职业的闲置弹药（可零价），以及安全地点丢弃两种职业不适用的禁售药。出售装备包括明确异职业的普通装备，不因性别限制而漏卖，也不会只因性别不合就卖掉。要保留这些物品，请关闭对应出售开关。查看 `maintenance` 的 `equipment`、`protected_equipment`、`equip_free`、`consume_free`、`setup_free`、`etc_free`、`cleanup_candidates`、`commerce_error`，以及 `agent/equipment`、`agent/trade` 事件。保留规则、购装预算与清包上限见[新版清包与购装](../tools/BOT_SUPPLY.md#新版清包与购装)。
 
 ## 角色状态管理

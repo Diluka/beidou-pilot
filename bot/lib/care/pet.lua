@@ -77,7 +77,7 @@ local function wear_plan(items, positions)
 end
 
 -- 只看同一出战宠物的实时装备，不用背包变化推断穿戴，也不因操作报错否认已达目标。
-function M.settle_wear(state, care, op, result)
+function M.settle_wear(state, care, op, result, changed)
     local target = care and care.pets and care.pets[1]
     if not target or care.character_id ~= state.character_id or not care.equipment then
         return "pet_inventory_unknown"
@@ -105,10 +105,10 @@ function M.settle_wear(state, care, op, result)
         if result.status ~= "interrupted" or not completed or completed < 0 or worn < completed
             or result.character_id ~= state.character_id or result.manifest ~= op.manifest
             or result.pet_id ~= op.pet_id or result.instance ~= op.instance then return "equip_unconfirmed" end
-    elseif result.reason ~= "pet_wear_unconfirmed" and care.generation == state.generation and result.cause ~= "window_changed"
+    elseif not changed and result.reason ~= "pet_wear_unconfirmed" and result.cause ~= "window_changed"
         and result.cause ~= "inventory_focus_changed" then return result.reason or "equip_unconfirmed" end
     -- 工作流只重排仍未达的现物。切图交还输入不消耗节点重试次数。
-    local stalled = worn == 0 and care.generation == state.generation
+    local stalled = worn == 0 and not changed
     if stalled and state.no_progress then return "wear_interrupted" end
     state.no_progress = stalled or nil
 end

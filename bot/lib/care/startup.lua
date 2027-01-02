@@ -139,7 +139,8 @@ function M.step(job, game, operation, result)
     local kind = operation.kind
     local shop = kind == "pet_set_login" or kind == "pet_set" or kind == "pet_fill"
     if kind == "pet_wear_set" then
-        local status, worn = pet.settle_wear(state, game.character.pet_care, operation, result)
+        local changed = state.wear_scene and state.wear_scene ~= game.world.scene_generation
+        local status, worn = pet.settle_wear(state, game.character.pet_care, operation, result, changed)
         if status then return nil, status end
         -- 本批验收只读实穿；只有编排后续动作才需要重新定位背包。
         local obs, reason = snapshot(game)

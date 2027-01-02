@@ -444,7 +444,8 @@ function M.release(self, context, sessions)
                 operation.buy, self.job.startup.fill_buy = 0, 0
             end
             if operation.kind == "pet_wear_set" then
-                -- 交接后主控不再运行，背包打开前仍须能发现这段时间内的击退。
+                -- 只用本次交出的场景辨别加载中断。普通换图并不会改变宠物资料代次。
+                self.job.startup.wear_scene = action.scene_generation
                 local c = game.character
                 action.origin = {x = c.x, y = c.y, hp = c.hp}
             end

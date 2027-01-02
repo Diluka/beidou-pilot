@@ -252,12 +252,11 @@ flows:
       - {from: outfit, when: 已确认安全, to: gear}
       - {from: outfit, when: 无法确认, to: stop}
       - {from: gear, when: 本批穿完后复查, to: origin}
-      - {from: gear, when: 中断且已核实进度，可接续, to: outfit}
-      - {from: gear, when: 首件双击前明确因窗口或焦点拒绝, to: upkeep}
+      - {from: gear, when: 切图、受击或窗口干扰，按当前实物重排, to: origin}
       - {from: ready, to: upkeep}
       - {from: upkeep, when: 安全且有待穿装备, to: gear}
       - {from: upkeep, when: 无需穿戴或当前不适合，继续日常维护, to: watching}
-      - {from: gear, when: 未确认或连续两次无进展, to: stop}
+      - {from: gear, when: 无法核实原宠或连续两次无进展, to: stop}
   - id: agent-care.medicine.flow
     name: 常驻照料｜逐栏核药与定时喂食
     summary: 根据实时药栏和最新饱满度分别判断。低血量、低法力的即时恢复由角色状态管理独立判断。

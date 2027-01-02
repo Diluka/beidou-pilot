@@ -22,10 +22,13 @@ end
 local function resume(c, h, status, count)
     h.previous_session = c.id
     h.result = {
-        ok = status ~= "unconfirmed",
+        ok = status == "interrupted" or status == "equipped",
         status = status,
         completed = count,
-        reason = status == "unconfirmed" and "pet_wear_unconfirmed" or nil,
+        reason = status == "unconfirmed" and "pet_wear_unconfirmed"
+            or status == "rejected" and "pet_wear_rejected"
+            or nil,
+        cause = status == "rejected" and "pet_unavailable" or nil,
         character_id = c.character.id,
         pet_id = 5000041,
         instance = 9,
@@ -36,7 +39,20 @@ local function resume(c, h, status, count)
     c:start({ agent_maintenance = true, agent_resume = h, handoff_from = c.id })
 end
 
-for _, mode in ipairs({ "kpq", "lpq", "stop", "revoked", "changed", "done", "stalled", "partial" }) do
+for _, mode in ipairs({
+    "kpq",
+    "lpq",
+    "stop",
+    "revoked",
+    "changed",
+    "done",
+    "stalled",
+    "partial",
+    "before",
+    "no_quest",
+    "loading",
+    "retry",
+}) do
     local lpq = mode == "lpq"
     local c = Client.new()
     c:write("events.jsonl", "")
@@ -77,13 +93,32 @@ for _, mode in ipairs({ "kpq", "lpq", "stop", "revoked", "changed", "done", "sta
         local item = table.remove(bag, i)
         a.pet_care.equipment[tostring(slots[item.slot])] = item.item_id
     end
+    if mode == "loading" or mode == "retry" then
+        wear(7)
+        wear(4)
+        wear(2)
+    end
     c:start(true)
-    local h = handoff(c)
-    wear(7)
-    wear(4)
-    wear(2)
+    local h
+    if mode == "before" then
+        -- 申请穿戴后、宿主领到操作前换图。落点与旧槽都不可沿用。
+        c:wait(function()
+            local current = c:read("state.json")
+            return current and current:find('"session_id":"' .. c.id .. '"') and goal(c, "upkeep")
+        end)
+    else
+        h = handoff(c)
+    end
+    if mode == "retry" then
+        resume(c, h, "interrupted", 0)
+        h = handoff(c)
+    elseif mode ~= "loading" then
+        wear(7)
+        wear(4)
+        wear(2)
+    end
     c.terrain.monster_spawns = { { x = 500, y = 400, template_id = 9300000 } }
-    a.pet_care.generation = 6
+    -- 普通换图只更新场景代次，原生宠物快照的代次不变。
     if lpq then
         tower.enter(c, 922010100, -120, -180)
     else
@@ -95,13 +130,22 @@ for _, mode in ipairs({ "kpq", "lpq", "stop", "revoked", "changed", "done", "sta
             wear(2)
         end
     end
-    resume(c, h, "unconfirmed")
+    if mode == "loading" then
+        resume(c, h, "rejected")
+    elseif mode == "retry" then
+        resume(c, h, "interrupted", 0)
+    elseif h then
+        resume(c, h, "unconfirmed")
+    end
     local kind = lpq and "lpq" or "kpq"
     local module = "lib." .. kind .. ".run"
     if mode == "stop" then c:command("stop") end
     if mode == "revoked" then c:manage("party", "coordination", "chat", "travel", "quest", "hunt", "rewards") end
-    if mode == "kpq" or lpq or mode == "stalled" or mode == "partial" then
-        c:wait(function() return c:read("state.json"):find('"session_id":"' .. c.id .. '"') end)
+    if mode ~= "stop" and mode ~= "revoked" and mode ~= "changed" and mode ~= "done" then
+        c:wait(function()
+            local current = c:read("state.json")
+            return current:find('"session_id":"' .. c.id .. '"') and current:find('"map_id":' .. c.world.map_id)
+        end)
         local quest = assert(goal(c, "party_quest"), c:read("state.json"))
         assert(quest:find('"blocked_by":"upkeep"') and quest:find('"state":"blocked"') and quest:find(kind), quest)
         local pending = assert(goal(c, "upkeep"))
@@ -110,10 +154,16 @@ for _, mode in ipairs({ "kpq", "lpq", "stop", "revoked", "changed", "done", "sta
         assert(not c:session(module) and not next(c.held))
         local manifest = "1812002:3;1812004:5;1812005:6;1812007:8;" .. (mode == "partial" and "" or "1802053:9;")
         assert(next_batch.operation.manifest == manifest and next_batch.map_id == c.world.map_id)
+        if mode == "no_quest" then c:manage("pet") end
         -- 单次零进度仍可重试；第二次按最新实物决定结果，不因未完成就重购。
         resume(c, next_batch, "interrupted", 0)
         local retry = handoff(c)
-        assert(not c:session(module) and goal(c, "party_quest"):find('"blocked_by":"upkeep"'))
+        assert(not c:session(module))
+        if mode == "no_quest" then
+            assert(not goal(c, "party_quest"))
+        else
+            assert(goal(c, "party_quest"):find('"blocked_by":"upkeep"'))
+        end
         assert(retry.operation.manifest == manifest)
         if mode == "stalled" then
             resume(c, retry, "interrupted", 0)
@@ -127,8 +177,9 @@ for _, mode in ipairs({ "kpq", "lpq", "stop", "revoked", "changed", "done", "sta
     end
     c:advance(1200)
     assert(c:read(wake) == "", mode)
-    if mode == "stop" then
+    if mode == "stop" or mode == "no_quest" then
         assert(not goal(c, "party_quest") and not c:session(module) and not next(c.held))
+        if mode == "no_quest" then assert(c:read("events.jsonl"):find('"status":"ready"')) end
     else
         assert(c:session(module) and goal(c, "party_quest"):find('"state":"running"'), mode)
         assert(not goal(c, "upkeep"))
