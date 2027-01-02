@@ -25,6 +25,7 @@ from .bridge import BridgeScript
 from .control_lease import CHARACTER_ENV, TOKEN_ENV, atomic_write_text, durable_unlink, hold_workflow_lock
 from .errors import ClientError, JsonObject
 from .quick_rewards import TIERS
+from .quick_service import reward_map_blocked
 
 
 SLOTS = range(1, 9)
@@ -41,6 +42,7 @@ _TRANSIENT_OBSERVATION = {
 # 先用原有的五次短采样，再覆盖实测 13 秒长帧及换图等待。每次均重新核实身份。
 HANDOFF_DELAYS = (0, 0.15, 0.15, 0.15, 0.15) + (1,) * 30
 PET_SHOP_OPERATIONS = ("pet_set", "pet_set_login", "pet_fill")
+SHOP_OPERATIONS = ("shop_open", "shop_close", "shop_buy_equipment", "shop_recharge", "shop_buy_group")
 
 
 @dataclass(frozen=True)
@@ -659,8 +661,6 @@ class SupplySupervisor:
             or current.get("command") != command
             or current.get("run_id") != request.run_id
             or current.get("instance_id") != request.instance_id
-            or not travel and current.get("scene_generation") != action.get("scene_generation")
-            or not travel and current.get("map_id") not in (None, action["map_id"])
             or actor is not None
             and (
                 not isinstance(actor, dict)
@@ -675,14 +675,17 @@ class SupplySupervisor:
             raise _QuickFailure(stage, "bridge_not_ready")
         if travel:
             operation = cast(JsonObject, action["operation"])
+            kind = operation["kind"]
             scene = current.get("scene_generation")
-            if type(scene) is not int or not (
-                operation["kind"] == "teleport" and current["map_id"] == operation["destination"]
-                and scene > cast(int, action["scene_generation"])
-                or operation["kind"] == "pet_wear_set" and scene > cast(int, action["scene_generation"])
-                or stage == "idle.recheck" and operation["kind"] in PET_SHOP_OPERATIONS
-                and current["map_id"] == action["map_id"] and scene > cast(int, action["scene_generation"])
+            if type(scene) is not int:
+                raise _QuickFailure(stage, "unexpected_scene")
+            if kind == "teleport" and not (
+                current["map_id"] == operation["destination"] and scene > cast(int, action["scene_generation"])
                 or current["map_id"] == action["map_id"] and scene == action["scene_generation"]
+            ):
+                raise _QuickFailure(stage, "unexpected_scene")
+            if kind in SHOP_OPERATIONS and not (
+                current["map_id"] == action["map_id"] and scene == action["scene_generation"]
             ):
                 raise _QuickFailure(stage, "unexpected_scene")
 
@@ -706,10 +709,11 @@ class SupplySupervisor:
                 self._check_quick(request, action, command, current, recheck)
                 if travel:
                     result = cast(JsonObject, resume["result"])
-                    if kind == "pet_wear_set":
-                        result.update(map_id=current["map_id"], scene_generation=current["scene_generation"])
-                    elif any(current[key] != result[key] for key in ("map_id", "scene_generation")):
+                    if kind in ("teleport", *SHOP_OPERATIONS) and any(
+                        current[key] != result[key] for key in ("map_id", "scene_generation")
+                    ):
                         raise _QuickFailure(recheck, "unexpected_scene")
+                    result.update(map_id=current["map_id"], scene_generation=current["scene_generation"])
             except _QuickFailure as error:
                 if error.code not in _TRANSIENT_BRIDGE:
                     raise
@@ -857,6 +861,13 @@ class SupplySupervisor:
                         "session": session,
                         "status": "rejected",
                         "reason": "cancelled",
+                        "reward_submitted": False,
+                    }
+                elif reward_map_blocked(current.get("map_id")):
+                    resume = {
+                        "session": session,
+                        "status": "rejected",
+                        "reason": "party_quest_map",
                         "reward_submitted": False,
                     }
                 else:

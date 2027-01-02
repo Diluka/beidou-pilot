@@ -6,12 +6,22 @@ local function finish(op, status, reason)
     return status, reason
 end
 
+local function ground_drop(ctx, op)
+    local scene = ctx.game.scene
+    if not op.drops_complete or not scene or type(scene.drops) ~= "table" then return false end
+    if op.map_id ~= ctx.game.world.map_id then return false end
+    for _, drop in ipairs(scene.drops) do
+        if drop.item_id == op.item_id and drop.object_id and not op.drop_ids[drop.object_id] then return true end
+    end
+    return false
+end
+
 function M.step(ctx, op)
     if op.result then return op.result, op.reason end
     local g, tick = ctx.game, ctx.tick
     local c, p, inv = g.character, g.player, g.inventory
     if op.started then
-        if op.owner ~= tick.script_id or op.actor ~= c.id or op.scene ~= g.world.scene_generation then
+        if op.owner ~= tick.script_id or op.actor ~= c.id then
             return finish(op, "failed", "drop_context_changed")
         end
         if not op.sent then
@@ -29,16 +39,15 @@ function M.step(ctx, op)
                 return finish(op, "failed", tx.reason)
             end
             if not current then
-                -- 本会话的原意图已撤下或被替换，不能无限等一个已丢失的回执，更不能重发。
-                if mine and tx.reason == "native_input_cleared" or tick.time - op.started > 6 then
-                    return finish(op, "failed", "drop_receipt_lost")
-                end
+                -- 回执可能随换图被清空；仍按背包减少或地面新掉落核对，不重发。
+                op.sent, op.lost = true, true
+            elseif not tx.dispatched then
                 return "pending", "drop_wait_dispatch"
+            else
+                -- 原版已调用，撤下本次输入。之后只核对扣减，不因回执清空或迟到而重发。
+                op.sent = true
+                p.stop("owned")
             end
-            if not tx.dispatched then return "pending", "drop_wait_dispatch" end
-            -- 原版已调用，撤下本次输入。之后只核对扣减，不因回执清空或迟到而重发。
-            op.sent = true
-            p.stop("owned")
         end
     else
         if type(op.item_id) ~= "number" or not math.tointeger(op.item_id) or op.item_id <= 0
@@ -65,11 +74,11 @@ function M.step(ctx, op)
         end
     end
     if op.started then
-        if total == op.before and remaining == op.remaining + op.count then return "pending", "drop_wait_inventory" end
-        if remaining ~= op.remaining or total ~= op.before - op.count then
-            return finish(op, "failed", "drop_count_changed")
-        end
-        return finish(op, "success")
+        -- 背包中该物品总量减少，或原地出现新的同号掉落，任一即可确认。
+        if total < op.before then return finish(op, "success") end
+        if ground_drop(ctx, op) then return finish(op, "success") end
+        if op.lost and tick.time - op.started > 6 then return finish(op, "failed", "drop_receipt_lost") end
+        return "pending", "drop_wait_inventory"
     end
 
     if op.expected_total and total ~= op.expected_total then return finish(op, "failed", "drop_source_changed") end
@@ -81,9 +90,18 @@ function M.step(ctx, op)
         if reason == "input_busy" then return "pending", reason end
         return finish(op, "failed", reason)
     end
-    op.owner, op.actor, op.scene = tick.script_id, c.id, g.world.scene_generation
+    local drop_ids, drops_complete = {}, false
+    local scene = g.scene
+    if scene and type(scene.drops) == "table" then
+        drops_complete = scene.drops_complete == true
+        for _, drop in ipairs(scene.drops) do
+            if drop.object_id then drop_ids[drop.object_id] = true end
+        end
+    end
+    op.owner, op.actor, op.map_id = tick.script_id, c.id, g.world.map_id
     op.started, op.tab, op.slot = tick.time, source.inventory_type, source.slot
     op.before, op.remaining = total, source.quantity - op.count
+    op.drop_ids, op.drops_complete = drop_ids, drops_complete
     return "pending", "drop_wait_dispatch"
 end
 

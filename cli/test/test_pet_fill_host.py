@@ -155,11 +155,11 @@ class PetFillHostTest(AgentOperationCase):
             self.resumes[0]["result"], {**self.response["data"], "ok": True, "map_id": 100, "scene_generation": 6}
         )
 
-    def test_partial_requires_actual_shop_return(self):
+    def test_partial_confirms_without_scene_change(self):
         self.after = {}
         self.assertTrue(poll(self.supervisor))
-        self.assertFalse(self.resumes)
-        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertEqual(self.resumes[0]["result"]["status"], "partial")
+        self.assertEqual(self.fence()["status"], "completed")
 
     def test_wrong_pet_counts_or_spending_cannot_confirm_receipt(self):
         for changed in (

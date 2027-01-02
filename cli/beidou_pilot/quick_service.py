@@ -44,6 +44,17 @@ _REWARD_CLOSE_WAIT = 1.5
 # 脚本中心刚打开或翻页后，焦点与布局可能晚几拍才稳定；只在派发点击前有限等待。
 _DIALOG_SETTLE = 5.0
 _UNCONFIRMED = ("script_center_not_confirmed", "script_center_publish_failed")
+
+
+def reward_map_blocked(map_id: object) -> bool:
+    """组队任务关内地图不允许发起或提交签到和在线奖励。"""
+    return isinstance(map_id, int) and (
+        103000800 <= map_id <= 103000805
+        or map_id == 103000890
+        or 922010000 <= map_id <= 922011100
+    )
+
+
 # 脚本中心的选项文字与客户端职业名不完全一致，例如 110 在此页显示为“勇士”。
 _JOB_MENU = {
     0: {100: "战士", 200: "法师", 300: "弓箭手", 400: "飞侠", 500: "海盗"},
@@ -97,6 +108,12 @@ class _Service:
             raise ClientError("character_unavailable", "当前角色或地图未知。")
         self.cid = character["id"]
         self.result.update(character_id=self.cid, before=self.source["map_id"])
+        if (
+            module == "rewards"
+            and self.result.get("reward") in ("daily", "online")
+            and reward_map_blocked(self.source["map_id"])
+        ):
+            raise ClientError("party_quest_map", "组队任务地图内不领取奖励。")
         if module == "gacha":
             # 无托管开关：只允许原角色、原主控对本张券的显式交接。入口另核对独占租约。
             script = self.source.get("script")
@@ -142,10 +159,20 @@ class _Service:
             or (state["ready"] and not character)
         ):
             raise ClientError("identity_changed", "脚本中心事务的客户端或角色已变化。")
+        if (
+            self.modules[0] == "rewards"
+            and self.result.get("reward") in ("daily", "online")
+            and not self.sent
+            and reward_map_blocked(state.get("map_id"))
+        ):
+            raise ClientError("party_quest_map", "组队任务地图内不领取奖励。")
         if not arrival and (
             not state["ready"]
-            or state["scene_generation"] != self.source["scene_generation"]
-            or state["map_id"] != self.source["map_id"]
+            or self.modules[0] not in ("manuals", "expand", "gacha", "rewards")
+            and (
+                state["scene_generation"] != self.source["scene_generation"]
+                or state["map_id"] != self.source["map_id"]
+            )
         ):
             raise ClientError("scene_changed", "脚本中心事务的场景已变化。")
         return state

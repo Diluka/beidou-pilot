@@ -70,6 +70,9 @@ local function single(c, expected, mode)
     if mode == "unidentified" then
         h.result.item_id, h.result.quantity = nil, nil
     end
+    if mode == "debit_unknown" then
+        h.result.status, h.result.ok, h.result.reason = "unknown", false, "gacha_layout_changed"
+    end
     if mode == "expired" then h.resume.expires_ms = 1 end
     c:start({ agent_maintenance = true, agent_resume = h, handoff_from = c.id })
 end
@@ -172,4 +175,13 @@ for _, mode in ipairs({ "unknown", "unchanged", "stop", "rejected", "expired" })
         assert(c:read(result):find(workflow, 1, true))
         assert(c:read("events.jsonl"):find(workflow, 1, true))
     end
+end
+
+-- 宿主状态未确认但券确实减少，仍按扣券确认本张并继续。
+do
+    local c = start(2, 2, 10)
+    single(c, 1, "debit_unknown")
+    single(c, 2)
+    verify(c, "completed", 2)
+    assert(not c:read(receipt))
 end

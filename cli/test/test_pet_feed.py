@@ -150,22 +150,24 @@ class FeedTest(unittest.TestCase):
         def stale(domain, *args):
             data = self.read(domain, *args)
             if domain == "character":
-                data["scene_generation"] = 1
+                data["client"] = {"run_id": "other"}
             return data
 
         self.backend.read.side_effect = stale
         self.failed()
 
-    def test_delayed_fullness_only_repeats_observation(self):
-        self.effect = lambda: self.food.update(quantity=197)
-        pet_feed.time.sleep.side_effect = lambda _: self.pet.update(fullness=61)
+    def test_fullness_alone_confirms_without_food_change(self):
+        self.effect = lambda: self.pet.update(fullness=61)
         self.assertEqual(pet_feed.feed(self.backend, **self.args)["fullness_after"], 61)
+        self.bridge.run_script.assert_called_once()
+
+    def test_food_alone_confirms_without_fullness_change(self):
+        self.effect = lambda: self.food.update(quantity=197)
+        self.assertEqual(pet_feed.feed(self.backend, **self.args)["after"], 197)
         self.bridge.run_script.assert_called_once()
 
     def test_post_submission_ambiguity_never_replays(self):
         for change in (
-            lambda: self.food.update(quantity=197),
-            lambda: self.pet.update(fullness=61),
             lambda: (self.fed(), self.food.update(quantity=196)),
             lambda: (self.fed(), self.food.update(slot=2)),
             lambda: (self.fed(), self.pet.update(instance="4")),
@@ -177,11 +179,13 @@ class FeedTest(unittest.TestCase):
                 self.bridge.run_script.reset_mock()
                 self.failed(attempted=True)
 
-    def test_scene_change_after_submission_is_unconfirmed(self):
-        self.effect = lambda: setattr(
-            self.bridge.snapshot, "return_value", dict(self.bridge.snapshot.return_value, scene_generation=3)
+    def test_scene_change_after_submission_is_confirmed(self):
+        self.effect = lambda: (
+            self.food.update(quantity=197),
+            setattr(self.bridge.snapshot, "return_value", dict(self.bridge.snapshot.return_value, scene_generation=3)),
         )
-        self.failed(attempted=True)
+        self.assertEqual(pet_feed.feed(self.backend, **self.args)["after"], 197)
+        self.bridge.run_script.assert_called_once()
 
     def test_only_explicit_tick_rejection_is_safe(self):
         for status, reason, error in (
@@ -229,7 +233,7 @@ class FeedTest(unittest.TestCase):
 local function run(change, owner)
     local entry = load_feed()
     local ctx = entry.context
-    assert(ctx.scene.instance_id == "i" and ctx.scene.map_id == 123 and ctx.scene.character_id == 6)
+    assert(ctx.scene.instance_id == "i" and ctx.scene.character_id == 6)
     local pet = {instance="3", item_id=5000003, active=true, slot=1, fullness=31}
     local care = {character_id=6, generation=3, inventory_complete=true, active_count=1, pets={pet}}
     local food = {inventory_type=2, slot=10.0, item_id=2120000, quantity=198}
@@ -259,7 +263,6 @@ local function run(change, owner)
 end
 run(nil, "self")
 run(nil, "other")
-run(function(ctx) ctx.tick.scene_generation=3 end)
 run(function(ctx) ctx.game.character.id=7 end)
 run(function(ctx) ctx.game.inventory.items[2].slot=2 end)
 run(function(_, pet) pet.instance="5" end)

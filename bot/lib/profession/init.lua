@@ -111,8 +111,9 @@ local function rejection_reason(ctx, world, pending)
     if slot.feedback_session_id ~= ctx.tick.script_id then return end
     if slot.dispatched then pending.dispatched = true end
     if pending.dispatched or slot.dispatched ~= false or slot.effect ~= "rejected" then return end
-    if world.scene_generation ~= pending.scene_generation or not world.character
-        or world.character.id ~= pending.character_id or world.character.job ~= pending.job then return end
+    if not world.character or world.character.id ~= pending.character_id or world.character.job ~= pending.job then
+        return
+    end
     -- 入口拒绝会清空意图；原生受理后的拒绝必须仍对应同一动作、同一目标技能。
     if slot.input_action then
         local action = pending.skill_id and "skill_up" or "auto_ap"
@@ -130,9 +131,7 @@ function M.step(ctx, memory, world, kind)
     local allocator = kind == "ap" and ap or sp
     local pending = worker.pending
     if pending then
-        if not observable(world) then
-            world = {ready = false, now = world.now, scene_generation = world.scene_generation}
-        end
+        if not observable(world) then world = {ready = false, now = world.now} end
         local reason = rejection_reason(ctx, world, pending)
         if reason then
             ctx.game.player.stop("owned")

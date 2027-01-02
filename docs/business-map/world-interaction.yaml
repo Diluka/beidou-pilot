@@ -160,8 +160,9 @@ nodes:
   summary: 在原版菜单核对奖励领取、快速转职和超级传送的选项与实际结果。
   aliases: [新人福利, 每日签到, 在线奖励, 快速转职, 超级传送, 帮助按钮]
   anchors:
-  - {kind: file, value: cli/beidou_pilot/quick_rewards.py, description: 核实签到和分档在线奖励的页面、余额和物品变化。}
+  - {kind: file, value: cli/beidou_pilot/quick_rewards.py, description: 核实签到和分档在线奖励的页面，以成功提示或无选项结果页记录本次结果。}
   - {kind: file, value: cli/beidou_pilot/center_workflow.py, description: 开窗和单次翻页分别复用，不自动选择下一项。}
+  - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: reward_map_blocked, description: 组队任务关内地图不发起或提交签到和在线奖励。}
   - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: advance_job, description: 逐页核对转职选项和实际职业。}
   - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: claim_newbie, description: 比较新人福利的实际到账和领取状态。}
   - {kind: symbol, file: cli/beidou_pilot/quick_service.py, value: _Service.teleport, description: 选定目的地后只读核实换场和落点。}
@@ -269,7 +270,7 @@ flows:
   steps:
   - {id: plan, kind: action, name: 查询目标的传送落点, summary: 直达优先，非直达只考虑城镇和练级图作为中转。}
   - {id: candidates, kind: outcome, name: 返回落点与剩余门户路线, summary: 由调用方决定是否前往哪个落点，不发生传送或扣费。}
-  - {id: request, kind: decision, name: 可以发起本次操作吗？, summary: 先检查领奖、转职或付费传送的对应开关，再核对请求和角色状态。, notes: 请求未执行，角色已入图、控制空闲且商店已关。仅传送可接续已聚焦的脚本中心菜单，其他操作须无对话。快速转职还要等镜头停稳。, concept: companion-bot.permissions}
+  - {id: request, kind: decision, name: 可以发起本次操作吗？, summary: 先检查领奖、转职或付费传送的对应开关，再核对请求和角色状态。, notes: 请求未执行，角色已入图、控制空闲且商店已关。仅传送可接续已聚焦的脚本中心菜单，其他操作须无对话。快速转职还要等镜头停稳。签到和在线奖励在组队任务关内地图不发起或提交。, concept: companion-bot.permissions}
   - id: select
     kind: decision
     name: 核对当前页和所请求的菜单项
@@ -278,17 +279,17 @@ flows:
       已开首页从超级传送入口进入；已开分类页须完整匹配分类列表；已开地点页须核实正文和各选项编号、名称均与目标分类相符。每次点击前复核商店已关和原窗口仍聚焦。
       点击前同一窗口已到所需分类页或地点页时，按新页核对并跳过已完成的步骤。短时缺读只在原期限内等候，不按旧坐标点击；错页、换窗和付款结果不明时不得补点。
       转职和传送翻页时，旧窗消失后可等一秒确认后继页，不补点。点击前原页只有坐标变化时，重读并核实稳定布局；不能把新窗口、不同选项或不同价格当作同一次选择。
-      签到或在线奖励页仅布局变动时可重读同一页，角色、场景、窗口、焦点或内容变化则不补点。异常时只可结束本轮可确认的同一窗口，不重发领取。
+      签到或在线奖励页仅布局变动时可重读同一页，角色、窗口、焦点或内容变化则不补点。异常时只可结束本轮可确认的同一窗口，不重发领取。
   - {id: offer, kind: decision, name: 角色可领新人福利吗？, summary: 区分已领提示和含具体金币与点券的确认页。}
   - {id: claimed, kind: outcome, name: 已经领过，结束对话, summary: 不再提交确认。}
   - {id: grant, kind: decision, name: 确认一次后是否收到新人礼包清单？, summary: 只认与确认页金额相符的发奖文字。}
   - {id: daily, kind: decision, name: 消耗栏有空位吗？, summary: 签到一经点选就会登记，没有二次确认。}
-  - {id: sign, kind: decision, name: 点选每日签到后收到什么提示？, summary: 收到成功提示还需核对北斗卫星指导书增加一本。}
-  - {id: online, kind: decision, name: 今天的指定时长档可领吗？, summary: 核实累计时长、档位文字、选项编号与已领标记。, notes: 进入列表或选择档位明确被拒时，只结束本次核实的原页，另记关窗失败原因。点击回执不明时，只读取后继页面并核验，不再次点选。没有匹配的下一页就不发起领取。}
-  - {id: award, kind: decision, name: 档位和奖励明细相符吗？, summary: 仅确认符合条件的本档，核实发放清单和背包空间提示。, notes: 在线列表按打开时的游戏日计算，点击有效期可能跨过零点时不再确认旧页。}
-  - {id: close, kind: decision, name: 本次发奖结果窗口已关闭吗？, summary: 同一清单仍在时重新定位“确定”，再尝试“结束对话”。, notes: 只在本次输入锁内处理同一角色、场景和聚焦窗口的无选项结果页。正文、窗口或焦点变化立即停止；不能重新提交领取。}
-  - {id: verify, kind: action, name: 重开菜单核对实际到账, summary: 比较金币和点券，在线奖励还须核对背包与同档已领标记。, notes: 核验完成也要收起本次打开的奖励菜单。关窗未确认时只能对仍属本次、身份和页面不变的窗口尝试结束对话，不再选档或发奖。}
-  - {id: denied, kind: outcome, name: 返回未满足的领取条件, summary: 保留游戏提示，未达时长不点查看。}
+  - {id: sign, kind: decision, name: 点选每日签到后收到什么提示？, summary: 成功提示直接记为已领，已签提示直接结束；不核对具体奖励物品。}
+  - {id: online, kind: decision, name: 今天的指定时长档可领吗？, summary: 核实累计时长、档位文字和选项编号，按已领标记跳过已领档。, notes: 进入列表或选择档位明确被拒时，只结束本次核实的原页，另记关窗失败原因。点击回执不明时，只读取后继页面并核验，不再次点选。没有匹配的下一页就不发起领取。}
+  - {id: award, kind: decision, name: 确认页属于本档吗？, summary: 只核对本档标题与领取询问；余额、背包空间提示和跨日仍按原义处理。, notes: 不核对奖励清单的具体物品或数量。在线列表按打开时的游戏日计算，点击有效期可能跨过零点时不再确认旧页。}
+  - {id: close, kind: decision, name: 本次结果窗口已处理吗？, summary: 看到结果后只尝试收起本次结果窗口；签到和在线奖励的关窗失败另报 close_error 且不改判结果，新人福利仍须关闭后再核对到账。, notes: 签到成功提示和在线无选项结果页直接作为本次结果，不再重开菜单核对物品或已领标记。只在本次输入锁内处理同一角色、聚焦且正文不变的窗口；窗口或焦点变化立即停止，不能重新提交领取。}
+  - {id: verify, kind: action, name: 重开菜单核对新人福利到账, summary: 仅新人福利比较金币和点券的实际变化。, notes: 核验完成也要收起本次打开的奖励菜单。关窗未确认时只能对仍属本次、身份和页面不变的窗口尝试结束对话，不再选档或发奖。}
+  - {id: denied, kind: outcome, name: 返回未满足的领取条件, summary: 保留游戏提示；未达时长、初始化中或背包不足时不提交领取。}
   - {id: job, kind: decision, name: 转职官的当前选项包含目标职业吗？, summary: 核对引导页、选项编号和文字，等级由游戏判定。}
   - {id: change, kind: decision, name: 选择一次目标后是否提示条件不足？, summary: 观察当前转职官的回复及实际职业。, notes: 已变成目标职业且弹出新手传话列表时只结束该列表，不选择任务。}
   - {id: refused, kind: outcome, name: 返回拒绝提示，职业不变, summary: 关闭已识别的提示页。}
@@ -299,8 +300,8 @@ flows:
     summary: 同一角色换场并到达目标即成功，金币变动不参与判断。
     notes: 点击回执不明也只观察，不补点。换图或采样延迟时可多等一轮，停在原图不续期。身份变化立即停止。
   - {id: blocked, kind: outcome, name: 本段传送不通, summary: 只报告未换场，不猜余额或扣费。}
-  - {id: check, kind: decision, name: 实际变化与本次操作相符吗？, summary: 不能仅凭菜单翻页或请求发出就认定成功。}
-  - {id: done, kind: outcome, name: 返回已核实的结果, summary: 返回实际到账、职业变化或实到地图。}
+  - {id: check, kind: decision, name: 本次结果可以确认吗？, summary: 签到和在线奖励以成功提示或无选项结果页为准；新人福利核对金币和点券，转职核对职业，传送核对落点。}
+  - {id: done, kind: outcome, name: 返回本次操作结果, summary: 返回奖励结果、职业变化或实到地图。}
   - {id: stop, kind: outcome, name: 不提交最终操作, summary: 重复请求或前置条件不符时保留原状。}
   - {id: unknown, kind: outcome, name: 保留未确认结果，不重放操作, summary: 按角色实际变化核实，不能用重试探测。}
   transitions:
@@ -312,7 +313,7 @@ flows:
   - {from: daily, when: 有, to: sign}
   - {from: daily, when: 没有, to: denied}
   - {from: sign, when: 已签到, to: claimed}
-  - {from: sign, when: 成功, to: check}
+  - {from: sign, when: 成功, to: close}
   - {from: sign, when: 无法确认, to: unknown}
   - {from: select, when: 在线奖励, to: online}
   - {from: online, when: 已领, to: claimed}
@@ -320,11 +321,13 @@ flows:
   - {from: online, when: 可领, to: award}
   - {from: online, when: 页面异常, to: stop}
   - {from: award, when: 确认前不符, to: stop}
+  - {from: award, when: 提交前进入组队任务地图, to: stop}
   - {from: award, when: 确认后提示背包不足, to: denied}
-  - {from: award, when: 收到发放清单, to: close}
+  - {from: award, when: 收到无选项结果页, to: close}
   - {from: award, when: 提交后无法确认, to: unknown}
-  - {from: close, when: 已关闭, to: verify}
-  - {from: close, when: 关窗未确认或窗口变化, to: unknown}
+  - {from: close, when: 签到或在线奖励已看到结果, to: check}
+  - {from: close, when: 新人福利结果窗口已关闭, to: verify}
+  - {from: close, when: 新人福利关窗未确认或窗口变化, to: unknown}
   - {from: verify, to: check}
   - {from: select, when: 快速转职, to: job}
   - {from: job, when: 是, to: change}

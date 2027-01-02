@@ -85,8 +85,7 @@ end
 function M.poll(self, ctx)
     local fence, p = self.trade_fence, self.stock
     local op = fence.operation
-    if fence.settling or not op.started or not ctx.game.world.ready or ctx.game.world.map_id ~= fence.map_id
-        or ctx.game.world.scene_generation ~= fence.scene_generation or ctx.game.character.id ~= fence.character
+    if fence.settling or not op.started or ctx.game.character.id ~= fence.character
         or ctx.tick.script_id ~= fence.session then
         return true, "drop_unconfirmed"
     end
@@ -97,9 +96,7 @@ function M.poll(self, ctx)
         local status, why = drop.step(ctx, op)
         if denied then return settle(self, ctx, why or "drop_rejected") end
         if status == "failed" then return true, why end
-        if status == "success" and not p.slots[op.slot] and (p.counts[op.item_id] or 0) == fence.quantity - op.count then
-            return settle(self, ctx)
-        end
+        if status == "success" then return settle(self, ctx) end
     end
     -- 未见派发或原槽仍在时只等，不重新调用丢物入口。超时保留原交易收据。
     if ctx.tick.time - fence.started > 6 then return true, "drop_unconfirmed" end

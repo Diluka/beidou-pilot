@@ -45,14 +45,14 @@ function M.starter_weapon(root, job)
     return route.first_job == 200 and 1372005 or starter_routes[route.id]
 end
 
--- eq1 的槽号随背包移动、穿戴而变，指针和内容在同一运行、角色、场景内必须一致。
--- 只用去槽后的身份做比较，提交时仍原样使用本拍正槽中的完整引用。
+-- eq1 的槽号随背包移动、穿戴而变；场景代次只是引用有效期，不是物品身份。
+-- 比较身份时去掉槽号和场景代次，提交时仍原样使用本拍正槽中的完整引用。
 function M.identity(ref)
     if type(ref) ~= "string" then return end
     local instance, run, actor, generation, slot, fingerprint, object =
         ref:match("^eq1|([^|]+)|([^|]+)|(%d+)|(%d+)|1|(%-?%d+)|([0-9a-f]+)|(%x+)$")
     if not instance or #fingerprint ~= 32 or not object:find("[^0]") then return end
-    local key = table.concat({ instance, run, actor, generation, fingerprint, object:lower() }, "|")
+    local key = table.concat({ instance, run, actor, fingerprint, object:lower() }, "|")
     return key, tonumber(slot), fingerprint, tonumber(actor), tonumber(generation), instance
 end
 

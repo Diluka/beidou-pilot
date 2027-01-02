@@ -164,7 +164,6 @@ class SupplySupervisorContract(unittest.TestCase):
                 (controller, "return_reason", "cancelled"),
                 (action, "created_ms", 1),
                 (action, "character_id", 19),
-                (action, "scene_generation", 3),
                 (action, "before", 200),
                 (state, "command", {"status": "completed", "reason": "stopped"}),
                 (state, "held_keys", ["left"]),
@@ -441,8 +440,10 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertEqual(len(writes), 6)
         self.assertFalse(supervisor.control_lease_path.exists())
 
-    def reward_case(self, supervisor, *, starts=(), samples=(), receipt=None, continuous=False):
+    def reward_case(self, supervisor, *, starts=(), samples=(), receipt=None, continuous=False, map_id=None):
         path, session, state, _, action = self.quick_handoff("reward", reward="online", tier=240)
+        if map_id is not None:
+            state["map_id"] = map_id
         if continuous:
             del action["deadline_ms"]
         path.write_text(session + "\n")
@@ -490,6 +491,44 @@ class SupplySupervisorContract(unittest.TestCase):
 
         supervisor.runner = run
         return case
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_reward_in_party_quest_map_is_rejected_before_claim(self):
+        supervisor = self.supervisor()
+        case = self.reward_case(supervisor, map_id=103000800)
+        self.assertTrue(supervisor.poll_once())
+        self.assertEqual(case.claims, 0)
+        self.assertEqual(case.starts[0][1]["reason"], "party_quest_map")
+        self.assertFalse(case.starts[0][1]["reward_submitted"])
+
+    @patch.dict(os.environ, {"RUN_ID": "run-1"})
+    def test_reward_map_change_before_quick_is_recorded_as_rejected(self):
+        supervisor = self.supervisor()
+        path, session, state, _, action = self.quick_handoff("reward", reward="daily")
+        path.write_text(session + "\n")
+        supervisor.now_ms = lambda: 100000
+        resumes = []
+
+        def run(args, timeout):
+            if args[0] == "quick":
+                state["map_id"] = 103000800
+                return response(
+                    {
+                        "request_id": session,
+                        "character_id": 7,
+                        "reward": "daily",
+                        "status": "rejected",
+                        "reason": "party_quest_map",
+                        "reward_submitted": False,
+                    }
+                )
+            resumes.append(json.loads(os.environ["BEIDOU_REWARD_RESUME"]))
+            return response({"status": "running"})
+
+        supervisor.runner = run
+        self.assertTrue(supervisor.poll_once())
+        self.assertEqual((resumes[-1]["status"], resumes[-1]["reason"]), ("rejected", "party_quest_map"))
+        self.assertEqual((state["map_id"], resumes[-1]["reward_submitted"]), (103000800, False))
 
     @patch.dict(os.environ, {"RUN_ID": "run-1"})
     def test_continuous_reward_survives_long_frame_without_losing_the_goal(self):
@@ -603,8 +642,6 @@ class SupplySupervisorContract(unittest.TestCase):
         for changes in (
             {"run_id": "another"},
             {"instance_id": "another"},
-            {"scene_generation": 5},
-            {"map_id": 42},
             {"character": {"id": 8, "job": 100}},
             {"character": {"id": 7, "job": 110}},
             {"command": {"id": "other", "status": "completed", "reason": "script_returned"}},

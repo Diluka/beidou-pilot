@@ -36,16 +36,15 @@ end
 
 function M.begin(self, context, action, target)
     local game = context.game
-    local player, world = game.player, game.world
+    local player = game.player
     local slot = player.status().slots.item
-    if slot.input_action or slot.protected or slot.protection_releasing or not world.scene_generation
-        or not world.map_id then return end
+    if slot.input_action or slot.protected or slot.protection_releasing then return end
     -- 与原版物品入口一致，取遍历中第一组有余量的同号食品。
     for _, item in ipairs(game.inventory.items) do
         if item.inventory_type == 2 and item.item_id == action.item_id and item.quantity > 0 then
             if not player.use_item(action.item_id) then return end
             self.feeding = {seq = action.seq, started = context.tick.time, character_id = game.character.id,
-                map_id = world.map_id, scene = world.scene_generation, generation = game.character.pet_care.generation,
+                generation = game.character.pet_care.generation,
                 instance = target.instance, pet_slot = target.slot, pet_id = target.item_id, fullness = target.fullness,
                 item_id = action.item_id, slot = item.slot, slot_before = item.quantity, before = action.before}
             return true
@@ -60,15 +59,16 @@ local rejected = {inventory_unavailable = true, item_not_in_inventory = true, ac
 
 function M.poll(self, context, target, original, stock)
     local tx, game, now = self.feeding, context.game, context.tick.time
-    local world, player = game.world, game.player
-    local valid = original and game.character.id == tx.character_id and world.ready and not world.dead
-        and game.character.hp and game.character.hp > 0 and world.map_id == tx.map_id and world.scene_generation == tx.scene
+    local player = game.player
+    local same_character = game.character and game.character.id == tx.character_id
     local after, quantity, fullness
-    if valid then
+    if stock and not stock.error then
         local row = stock.slots[tx.slot]
-        after, fullness = stock.roles.food and stock.roles.food.have, original.fullness
+        after = stock.roles and stock.roles.food and stock.roles.food.have
         if not row then quantity = 0 elseif row.item_id == tx.item_id then quantity = row.quantity end
     end
+    if original then fullness = original.fullness end
+    local observed = same_character and (stock ~= nil or original ~= nil)
     local age, unsent, reason = now - tx.started, false
     if not tx.dispatched then
         local slot, session = player.status().slots.item, context.tick.script_id
@@ -76,7 +76,7 @@ function M.poll(self, context, target, original, stock)
         local failed = own and (slot.effect == "rejected" or rejected[slot.reason])
         if slot.session_id == session and slot.input_action == "use_item" and slot.input_item_id == tx.item_id then
             tx.dispatched = own and slot.dispatched == true
-            if not tx.dispatched and not failed and age < 1 and valid and target == original
+            if not tx.dispatched and not failed and age < 1 and observed and target == original
                 and fullness == tx.fullness and quantity == tx.slot_before and after == tx.before
                 and not (game.dialog and game.dialog.dialog_open) and not (game.shop and game.shop.open) then return end
             unsent = own and slot.dispatched == false
@@ -87,8 +87,10 @@ function M.poll(self, context, target, original, stock)
         end
         if unsent then reason = slot.reason end
     end
-    local fed = tx.dispatched and after == tx.before - 1 and quantity == tx.slot_before - 1 and fullness > tx.fullness
-    if not fed and tx.dispatched and valid and age < 4 then return end
+    -- 饱满度上升或食品数量减少，任一发生即可确认本次喂食。
+    local consumed = (after ~= nil and after < tx.before) or (quantity ~= nil and quantity < tx.slot_before)
+    local fed = consumed or (fullness ~= nil and fullness > tx.fullness)
+    if not fed and observed and age < 4 then return end
     self.feeding = nil
     -- 仅明确未发才允许下轮再试。归属丢失或效果不全时，同一代次的原宠不再投喂。
     if not fed and not unsent then self.unconfirmed_food[tx.instance] = tx.generation end

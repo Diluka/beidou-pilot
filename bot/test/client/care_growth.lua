@@ -49,7 +49,7 @@ end
 
 -- 入口拒绝和受理后的派发前拒绝均不应锁死转职；无回执或已派发则继续保留凭证。
 for _, action in ipairs({ "skill_up", "auto_ap" }) do
-    for _, outcome in ipairs({ "missing", "sent", "denied", "rejected", "recover", "revoked", "changed" }) do
+    for _, outcome in ipairs({ "missing", "sent", "denied", "rejected", "recover", "revoked" }) do
         local c = Client.new()
         local actor = c.character
         actor.job, actor.level, actor.str, actor.dex, actor.int, actor.luk = 400, 20, 10, 4, 4, 4
@@ -73,7 +73,6 @@ for _, action in ipairs({ "skill_up", "auto_ap" }) do
         elseif outcome ~= "missing" then
             c:reject(first, reason)
         end
-        if outcome == "changed" then c:enter(c.world.map_id, 20, 100) end
         if outcome == "revoked" then
             c:manage()
             c:advance(3200)
@@ -96,12 +95,36 @@ for _, action in ipairs({ "skill_up", "auto_ap" }) do
         c:tick(3300)
         c:advance(1000)
         assert(c:count(action) == (outcome == "recover" and 2 or 1))
-        if outcome == "missing" or outcome == "sent" or outcome == "changed" then
+        if outcome == "missing" or outcome == "sent" then
             assert(c:read(path) and not c:read("advance.request"))
         else
             assert(not c:read(path) and c:read("advance.request") == c.id .. "\n", action .. ":" .. outcome)
         end
     end
+end
+
+-- 加点已派发后换图，仍按属性或技能实际增量确认，不把场景代次当结果。
+for _, action in ipairs({ "skill_up", "auto_ap" }) do
+    local c = Client.new()
+    local actor = c.character
+    actor.job, actor.level, actor.str, actor.dex, actor.int, actor.luk = 400, 20, 10, 4, 4, 4
+    local ap = action == "auto_ap"
+    local path = ap and "growth-ap.receipt.lua" or "growth-sp.receipt.lua"
+    c:write("management.state", "target_job=422\nmanage_ap=1\nmanage_sp=1\n")
+    c:start()
+    c:advance(500)
+    c:allow(action)
+    actor.ap, actor.sp = ap and 5 or 0, ap and 0 or 1
+    local first = c:expect(action)
+    c:dispatch(first)
+    c:enter(c.world.map_id, 20, 100)
+    if ap then
+        actor.ap, actor.str = 0, 15
+    else
+        actor.sp, actor.skills[("%d"):format(first.skill_id)] = 0, { level = 1 }
+    end
+    c:advance(1000)
+    assert(not c:read(path), action .. " 换图后应按实际增量确认")
 end
 
 -- 同拍有两类加点和福利时只提交 AP。未决期间不交接；超时只挡住成长，不饿死签到。

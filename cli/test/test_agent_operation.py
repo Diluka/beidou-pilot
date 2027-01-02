@@ -793,13 +793,14 @@ class AgentOperationTest(AgentOperationCase):
         self.assertTrue(poll(self.supervisor))
         self.assertFalse(self.actions or self.resumes)
 
-    def test_expansion_requires_a_new_scene_after_purchase(self):
+    def test_expansion_confirms_capacity_without_scene_change(self):
         self.configure_expand()
         self.after = {}
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(len(self.actions), 1)
-        self.assertFalse(self.resumes)
-        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertEqual(self.resumes[0]["result"]["status"], "expanded")
+        self.assertEqual(self.resumes[0]["result"]["capacity_after"], 40)
+        self.assertEqual(self.fence()["status"], "completed")
 
     def test_expansion_never_dispatches_for_other_jobs(self):
         self.configure_expand()
@@ -889,12 +890,13 @@ class AgentOperationTest(AgentOperationCase):
         self.assertFalse(self.resumes)
         self.assertEqual(self.fence()["status"], "unknown")
 
-    def test_potion_does_not_accept_changed_scene(self):
+    def test_potion_accepts_changed_scene(self):
         self.configure_potion()
         self.after["scene_generation"] = 9
         self.assertTrue(poll(self.supervisor))
-        self.assertFalse(self.resumes)
-        self.assertEqual(self.fence()["status"], "unknown")
+        self.assertEqual(self.resumes[0]["result"]["status"], "bound")
+        self.assertEqual(self.resumes[0]["result"]["scene_generation"], 9)
+        self.assertEqual(self.fence()["status"], "completed")
 
     def test_potion_rejection_returns_same_scene_without_second_submission(self):
         self.configure_potion()

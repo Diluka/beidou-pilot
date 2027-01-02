@@ -82,7 +82,7 @@ do
     assert(c:count("drop_item") == 1 and c:read("events.jsonl"):find('"discarded":3'))
 end
 
-for _, fault in ipairs({ "slot", "total", "timeout", "cancel", "reject", "scene" }) do
+for _, fault in ipairs({ "timeout", "cancel", "reject" }) do
     local c = fixture(300)
     c.inventory.items[7] = { inventory_type = 2, slot = 7, item_id = 2022283, quantity = 1, drop_ref = "small" }
     c:allow("drop_item")
@@ -100,20 +100,46 @@ for _, fault in ipairs({ "slot", "total", "timeout", "cancel", "reject", "scene"
             c:advance(500)
             assert(c:session(c.id).control_released)
             supply(c)
-        elseif fault == "scene" then
-            c:enter(c.world.map_id, 10, 100)
-        elseif fault == "slot" then
-            c.inventory.items[5].quantity = 1
-            table.remove(c.inventory.items, 7)
-        elseif fault == "total" then
-            table.remove(c.inventory.items, 5)
-            c.inventory.items[6].quantity = 2
         end
         c:advance(7500)
         assert(
             c:read(receipt) and c:count("drop_item") == 1 and not c:read("events.jsonl"):find('"status":"discarded"')
         )
     end
+end
+
+-- 该物品总量减少即可确认，不要求原槽精确扣成某个数；换图也不改变结论。
+for _, fault in ipairs({ "slot", "total", "scene" }) do
+    local c = fixture(300)
+    c.inventory.items[7] = { inventory_type = 2, slot = 7, item_id = 2022283, quantity = 1, drop_ref = "small" }
+    c:allow("drop_item")
+    supply(c)
+    local call = c:expect("drop_item")
+    c:dispatch(call)
+    if fault == "slot" then
+        c.inventory.items[5].quantity = 1
+        table.remove(c.inventory.items, 7)
+    elseif fault == "total" then
+        table.remove(c.inventory.items, 5)
+        c.inventory.items[6].quantity = 2
+    else
+        c:enter(c.world.map_id, 10, 100)
+        table.remove(c.inventory.items, 5)
+    end
+    c:advance(500)
+    assert(c:read("events.jsonl"):find('"status":"discarded"'))
+end
+
+-- 背包未变化时，地面出现新的同号掉落也可确认。
+do
+    local c = fixture(300)
+    c.inventory.items[7] = { inventory_type = 2, slot = 7, item_id = 2022283, quantity = 1, drop_ref = "small" }
+    c:allow("drop_item")
+    supply(c)
+    c:dispatch(c:expect("drop_item"))
+    c.scene.drops = { { object_id = 99, item_id = 2022283, x = 10, y = 100, landed = true } }
+    c:advance(500)
+    assert(c:read("events.jsonl"):find('"status":"discarded"'))
 end
 
 for _, forbid in ipairs({

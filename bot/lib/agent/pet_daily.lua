@@ -17,8 +17,7 @@ local function blocked(self, game, id)
         or game.shop and game.shop.open then return true end
     if id ~= "feed" then return self.busy end
     local item = game.player.status().slots.item
-    return item.input_action or item.protected or item.protection_releasing or not game.world.scene_generation
-        or not game.world.map_id
+    return item.input_action or item.protected or item.protection_releasing
 end
 
 local function facts(self, game, target, stock)

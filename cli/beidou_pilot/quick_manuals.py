@@ -12,10 +12,10 @@ from .engines.desktop import DesktopActions
 from .engines.inventory import InventoryItem
 from .errors import ClientError, JsonObject
 from .inventory_ui import InventoryWindow, open_inventory
-from .quick_rewards import _BOOK
 from .quick_service import _closed, _run, _Service, _text
 from .ui_workflow import Operation, Workflow
 
+_BOOK = 2430033
 # 中文 1.12 的金币和经验图标不投影文字。确认页显示单价、份数、总量，结果页只显示总量。
 _ITEMS = {
     2000016: ("白色药水", 10),
@@ -50,7 +50,6 @@ def _stock(service: _Service, count: int = 0) -> tuple[dict[int, int], int]:
         or report.get("checksums_valid") is not True
         or report.get("unavailable") != []
         or report.get("instance_id") != service.source["instance_id"]
-        or report.get("scene_generation") != service.source["scene_generation"]
         or cast(JsonObject, report["client"])["run_id"] != service.source["run_id"]
     ):
         raise ClientError("inventory_unavailable", "未确认原角色的消耗、其他和现金栏。")
@@ -231,7 +230,7 @@ def expand(backend: Backend, capacity: int, request_id: str | None) -> JsonObjec
 
         def returned_capacity() -> int | None:
             state = service.check(arrival=True)
-            if not state["ready"] or state["map_id"] != service.source["map_id"] or not state["character"]:
+            if not state["ready"] or not state["character"]:
                 return None
             return cashshop._capacity(backend, 2)
 
@@ -240,7 +239,7 @@ def expand(backend: Backend, capacity: int, request_id: str | None) -> JsonObjec
             returned_capacity,
             lambda current: current == capacity + 8,
             wait=2,
-            failure=("capacity_unconfirmed", "退店后未确认原地图和消耗栏增加 8 格。"),
+            failure=("capacity_unconfirmed", "退店后未确认消耗栏增加 8 格。"),
         )
         service.result.update(capacity_before=capacity, capacity_after=capacity + 8, price=report["price"])
         return "claimed"

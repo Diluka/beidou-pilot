@@ -145,7 +145,6 @@ local function poll(state, ctx, tx)
             rejected = slot.reason or "equip_rejected"
         end
         if not confirmed and not rejected and ctx.tick.time - tx.started < 2
-            and game.world and game.world.scene_generation == tx.scene_generation
             and game.character and game.character.id == tx.character_id then
             return "pending", "equip_confirmation_pending"
         end

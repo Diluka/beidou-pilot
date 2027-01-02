@@ -120,7 +120,7 @@ c.shop.open = false
 resume(close, {})
 local expand = operation("expand")
 assert(expand.operation.capacity == 24 and expand.resume.expand_attempted and c:read("agent-expand.receipt.lua"))
-c.inventory.capacities["2"], c.world.scene_generation = 32, 2
+c.inventory.capacities["2"] = 32
 resume(expand, { status = "expanded", capacity_after = 32, price = 6800 })
 c:wait(function() return not c:read("agent-expand.receipt.lua") end)
 assert(c:read("agent-expand.last.lua"))

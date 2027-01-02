@@ -45,7 +45,7 @@ nodes:
       - {kind: symbol, file: bot/lib/care/feeding.lua, value: M.poll, description: 核实原槽、总量和同一宠物饱满度，不重放未决操作。}
       - {kind: symbol, file: cli/beidou_pilot/pet_feed.py, value: feed, description: 独立 CLI 喂食工具，常驻主控直接用物品槽喂食。}
       - {kind: symbol, file: beidou-ijl15/ezorsia/AgentBridge.cpp, value: DeliverTickItem, description: 复用物品槽，按物品类别调用原版入口，不借用快捷键或双击窗口。}
-      - {kind: symbol, file: cli/beidou_pilot/pet_potion.py, value: bind, description: 主控交接后由宿主配置一栏，在原地图按原宠当前目标药栏确认。}
+      - {kind: symbol, file: cli/beidou_pilot/pet_potion.py, value: bind, description: 主控交接后由宿主配置一栏，按原宠当前目标药栏确认，不要求地图或场景代次一致。}
       - {kind: symbol, file: beidou-ijl15/ezorsia/NativeObservation.cpp, value: Collect, description: 分别提供原版客户端的当前药栏和登录时收到的药品号。}
       - {kind: file, value: bot/test/test_care.lua, description: 以离线观测验证激活、首购、补货后换药和喂食。}
   - id: agent-care.manuals
@@ -61,7 +61,7 @@ nodes:
       - {kind: symbol, file: bot/lib/agent/manuals.lua, value: M.settle, description: 核对原交易并记录下次允许时间。}
       - {kind: symbol, file: cli/beidou_pilot/quick_manuals.py, value: redeem, description: 核实输入份数、奖励清单、扣书与实际到账。}
       - {kind: file, value: cli/beidou_pilot/inventory_ui.py, description: 开包、激活、选栏、显示目标格和双击分别执行，不隐含兑换。}
-      - {kind: symbol, file: cli/beidou_pilot/quick_manuals.py, value: expand, description: 核实消费授权、原容量与返回原图后的格数。}
+      - {kind: symbol, file: cli/beidou_pilot/quick_manuals.py, value: expand, description: 核实消费授权、原容量与退店后的格数，不要求地图或场景代次不变。}
       - {kind: symbol, file: cli/beidou_pilot/cashshop.py, value: _purchase, description: 按原版报价和确认窗购买，核对实扣与容量增量。}
       - {kind: symbol, file: cli/beidou_pilot/agent_operation.py, value: _receipt, description: 绑定原角色、请求及预期份数或格数。}
   - id: agent-care.equipment
@@ -266,10 +266,10 @@ flows:
       - {id: timer, kind: action, name: 开启宠物照料后定时检查, summary: 默认每 10 秒检查喂食；只有同时开启用药才配置药栏。}
       - {id: changed, kind: action, name: 新宠就绪或补给结束, summary: 立即复核两栏，不提前喂食。}
       - {id: slot, kind: decision, name: 这一栏需要且能够修正吗？, summary: 有宠且可配置时，分别比较 HP、MP 栏和背包中选用的药。, notes: 只认实际选用的药品，不把待购清单当库存。读不到不是空栏，一栏缺药不妨碍另一栏。}
-      - {id: fix, kind: action, name: 在原地图只改这一栏并回读, summary: 用原版配置功能绑定已有恢复品，不打开窗口、不进商城。, notes: 只查目标药品的恢复属性，不依赖名称或无关物品。只有对应挂件已穿、药品在包且两栏当前值可核实时才提交；保留警报阈值。原宠目标栏已经达标就跳过，提交后也只按原宠当前目标栏确认。未确认时不重放。}
+      - {id: fix, kind: action, name: 只改这一栏并回读, summary: 用原版配置功能绑定已有恢复品，不打开窗口、不进商城。, notes: 只查目标药品的恢复属性，不依赖名称或无关物品。只有对应挂件已穿、药品在包且两栏当前值可核实时才提交；保留警报阈值。原宠目标栏已经达标就跳过，提交后也只按原宠当前目标栏确认，不要求地图或场景代次一致。未确认时不重放。}
       - {id: checked, kind: outcome, name: 完成该栏检查, summary: 缺药只在已开启补货时安排采购。}
       - {id: hungry, kind: decision, name: 出战宠物饱满度低于 70 且有食品吗？, summary: 取出战宠物中最低值，恰好 70 不喂。}
-      - {id: feed, kind: outcome, name: 本轮只喂一件, summary: 只按物品号使用，背包原槽减一且同一宠物饱满度上升才算成功。, notes: 不打开背包、不依赖快捷键，也不指定宠物。每次只提交一份；原宠物或库存无法核对时不自动重放。}
+      - {id: feed, kind: outcome, name: 本轮只喂一件, summary: 只按物品号使用，同一宠物饱满度上升或食品数量减少，任一发生即算成功。, notes: 不打开背包、不依赖快捷键，也不指定宠物。每次只提交一份；原宠物或库存无法核对时不自动重放。}
       - {id: skip, kind: outcome, name: 本轮不喂, summary: 已开启补货时，食品不足仍可触发补给。}
     transitions:
       - {from: timer, to: slot}

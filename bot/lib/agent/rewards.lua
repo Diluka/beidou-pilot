@@ -26,16 +26,19 @@ function M.start(ctx, world)
     if not previous then plan.history = saved; return plan end
 
     local result = ctx.reward_resume
-    if handoff.matches(result, previous, world) then
+    if handoff.matches_actor(result, previous, world) then
+        local same_scene = previous.map_id == world.map_id and previous.scene_generation == world.scene_generation
         if ctx.handoff_idle or result.reason == "cancelled" then
             plan.cancelled = previous.active_request
-        else
+        elseif same_scene then
             plan.resume, plan.hunt = previous.active_request, previous.hunt
             plan.suspended = previous.suspended
+        else
+            plan.cancelled = previous.active_request
         end
         plan.pet_reason = previous.pet_reason
         -- 领取结果与窗口是否关闭是两件事。即使奖励已确认，也不能带着残留窗口恢复行走。
-        plan.check_window = {map = previous.map_id, generation = previous.scene_generation}
+        plan.check_window = true
     else
         -- 普通重启不能还原旧目标，也不能把中断当成未发放。
         result = {status = "unknown", reason = "interrupted"}
@@ -61,7 +64,7 @@ function M.start(ctx, world)
             history.online_retry = retry
             if result.online_minutes then
                 history.minutes, history.observed_at = result.online_minutes, now
-                for _, tier in ipairs(result.claimed_tiers) do
+                for _, tier in ipairs(result.claimed_tiers or {}) do
                     local slot = tostring(tier)
                     history.online[slot] = history.online[slot] or "already_claimed"
                 end
@@ -97,6 +100,10 @@ local function inspect(ctx, state, world)
     if plan.error then report.status, report.reason = "fault", plan.error; return false end
     if not ctx.handoff_idle and not config.enabled(ctx.state.bot_root, "rewards") then
         report.status = "disabled"
+        return false
+    end
+    if state.pq_guard then
+        report.status, report.reason = "disabled", state.pq_guard
         return false
     end
     local history, day = plan.history, game_day(now)

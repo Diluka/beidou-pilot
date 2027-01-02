@@ -388,8 +388,8 @@ class TestGacha(QuickServiceCase):
         self.assertEqual(self.draws, [])
         self.assertEqual(self.windows, [])
 
-    def test_inventory_from_another_scene_cannot_authorize_use(self):
-        self.inv["scene_generation"] += 1
+    def test_inventory_from_another_instance_cannot_authorize_use(self):
+        self.inv["instance_id"] = "other"
         result = gacha.draw(self.backend, 10, REQUEST)
         self.assertEqual((result["status"], result["reason"]), ("rejected", "inventory_unavailable"))
         self.backend.desktop.assert_not_called()

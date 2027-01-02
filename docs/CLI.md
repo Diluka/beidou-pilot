@@ -460,8 +460,8 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `talk TARGET`、`dialog` | 游戏线程调用原版 NPC 交互。原版等待关窗期间，只接续同一角色、场景及 NPC 聚焦对话中已核对的选项或按钮点击；结果不明时观察现场，不重发。 |
 | `quick center`、`quick click SELECTOR` | 原生打开脚本中心，并通过客户端窗口消息点击当前对话页选项；不移动桌面光标 |
 | `quick claim newbie` | 领取新人福利，核对金币与点券的实际变化 |
-| `quick claim daily` | 为当前角色签到一次，核对北斗卫星指导书增加一本 |
-| `quick claim online --tier MINUTES` | 按账号今日累计在线分钟数领取指定档位，核对到账和已领标记 |
+| `quick claim daily` | 为当前角色签到一次，以成功提示为领取结果，不核对具体物品或数量 |
+| `quick claim online --tier MINUTES` | 按账号今日累计在线分钟数领取指定档位，以结果页为成功证据，不核对具体物品或数量 |
 | `quick redeem --count N` | 单批兑换 1～100 本北斗卫星指导书；核对三栏空间、扣书、五项实物和余额 |
 | `quick expand --capacity N` | 确认消耗栏当前总容量为 N 后，花 6,800 点券购买 8 格并退店 |
 | `quick advance --job JOB_ID` | 从脚本中心快速转职一次，以同一角色实际转为指定职业为准 |
@@ -476,7 +476,7 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 已穿跳过。背包前 24 格用于定位待穿实物；双击后只按原宠目标装备栏确认，不要求原槽清空。 |
 | `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出本批 `物品号:原槽;`，逐件按原宠装备栏确认。`completed` 是本批已穿件数，不代表整套齐全。可借用已开的普通背包，双击前激活。掉血或旧场景失效时交回进度，主控按实物重新安排；坐标变化不影响验收。 |
 | `pet fill-set --manifest LIST --pet-id PET --pet-instance INSTANCE [--buy]` | 仅供原主控同角色交接。`pet` 允许取回缺件；`--buy` 另需 `pet_buy` 和 `cash`，会实际消费点券。`withdrawn`、`purchased`、`spent` 分别记录取回旧库存件数、新购件数和实付点券。`filled`、`partial` 说明物品是否齐备，不代表穿戴成功。 |
-| `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过 tick `use_item(2120000)` 喂一次。槽位与宠物参数用于核对，不指定游戏目标。确认原槽减一和同一实例饱满度上升。 |
+| `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过 tick `use_item(2120000)` 喂一次。槽位与宠物参数用于核对，不指定游戏目标。同一实例饱满度上升或食品数量减少，任一发生即确认成功。 |
 | `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 原宠目标药栏已达标时返回 `already_bound=true`。改栏前核实对应挂件、药栏和现药，调用原版配置功能，不开窗口，在原图按原宠目标药栏确认。 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
 | `shop read/open/buy/sell/close` | 普通商店读取、精确 NPC 开店、指定买卖与关店；开关和交易均由游戏线程调用原版语义函数并以后验观察确认 |
@@ -534,13 +534,15 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 **手动 `quick redeem` 和 `quick expand` 会实际扣书或消费点券，不受[主控闲时策略、冷却和每日次数](../bot/README.md#闲时补药与扩格)限制。** 先核对没有未决收据，角色落地并收起背包。下列两项成功均返回 `claimed`：
 
 - `redeem` 按指定份数兑换，不自动缩量。按 1.12 默认堆叠计算，消耗栏能收三种药，其他栏能收召回石，现金栏能收高级快乐百宝券即可。不提前计算扣书腾出的空间。双击原版普通背包内的书，输入份数并逐项核对确认页，份数或奖励不符不兑换。回执 `items` 按物品号给出增减量，`mesos` 和 `credit` 分别为金币和点券增量；经验只核对奖励清单，不作到账判据。
-- `expand` 的 `--capacity` 是 `inspect inventory` 返回的 `capacities["2"]`，不是空格数或目标容量。示例为 24 → 32；若当前容量不同或超过 88 则不买。付款前核对授权、商品标价、余额和原容量，退店回到原地图后复核 `capacity_before`、`capacity_after` 和实付 `price`。独立的 `cashshop expand --type use` 是另一条手动商城购买命令，不走主控调度。
+- `expand` 的 `--capacity` 是 `inspect inventory` 返回的 `capacities["2"]`，不是空格数或目标容量。示例为 24 → 32；若当前容量不同或超过 88 则不买。付款前核对授权、商品标价、余额和原容量，退店后复核 `capacity_before`、`capacity_after` 和实付 `price`，不要求地图或场景代次不变。独立的 `cashshop expand --type use` 是另一条手动商城购买命令，不走主控调度。
 
 其他快捷服务：
 
 - `claim newbie` 只处理新人福利。确认页显示的数额必须与领取前后实际金币和点券差额都一致，才返回 `claimed`；已领页返回 `already_claimed`。已有领取结论但未能关窗时另报 `close_error`。
-- `claim daily` 点选即签到。开发服先登记再给物品，消耗栏没有空位时拒绝操作；只有看到成功提示且背包内 `2430033` 总数增加一本才返回 `claimed`。已签提示返回 `already_claimed`。
-- `claim online` 必须传 `--tier`，可选 `10/30/60/120/240/360/480` 分钟，其他两类领取不能传。只点击本档“领取”，确认清单后核对金币、点券、指导书和高档位的绝对音感，再重读同档已领标记。菜单已领时返回 `already_claimed`，时长不够返回 `rejected/insufficient_time`，背包不足返回 `rejected/inventory_full` 并保留原提示。已识别的菜单返回 `online_minutes`、`claimed_tiers`。领取前的失败若能确认尚未提交发奖，会标记 `reward_submitted=false`。
+- `claim daily` 点选即签到。开发服先登记再给物品，消耗栏没有空位时拒绝操作；看到成功提示即返回 `claimed`，已签提示返回 `already_claimed`。不核对具体奖励物品或数量。
+- `claim online` 必须传 `--tier`，可选 `10/30/60/120/240/360/480` 分钟，其他两类领取不能传。只点击本档“领取”，确认页仍属于本档并提交后，看到无选项结果页即返回 `claimed`；不核对具体奖励物品、数量或已领标记。菜单已领时返回 `already_claimed`，时长不够返回 `rejected/insufficient_time`，背包不足返回 `rejected/inventory_full` 并保留原提示。已识别的菜单返回 `online_minutes`、`claimed_tiers`。领取前的失败若能确认尚未提交发奖，会标记 `reward_submitted=false`。
+
+  组队任务关内地图（废都 `103000800`～`103000805`、`103000890`，时空裂缝 `922010000`～`922011100`）不发起或提交 `claim daily` 或 `claim online`，返回 `rejected/party_quest_map`。已提交领取后才进入这些地图的，看到的结果页仍可确认本次领取；后续不重发。
 
   签到和在线领取在最终点击前检查游戏日。若已跨日或两秒的点击有效期可能跨过北京时间零点，结束旧页并返回 `rejected/reward_day_changed`。[Agent 主控](../bot/README.md#自动签到与在线奖励) 默认自动签到、领取在线奖励；这些命令供无活动脚本时单独使用，无须在 Bot 运行时另行调用。
 
@@ -548,7 +550,7 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 
   脚本中心点击已按下后，即便超时也向原窗口松开。过期、窗口丢失或无法确认松开时，点击结果为未知。回执不明时只观察后继页，不能重发选择；仅在核实对应的列表和本档确认页后继续。宿主续启失败记录 `stage`、`code`、`script_submitted` 及已取得的奖励结果；`script_submitted=false` 仅说明启动请求未发出，不说明奖励是否到账。
 
-  发奖只确认一次。点击回执丢失时仍在本次事务内只读等待结果，`reward_receipt_unconfirmed` 表示未等到结果页。已核对的无选项奖励结果页如果仍在，重新定位“确定”再试一次，最后尝试“结束对话”。窗口、焦点、正文或角色场景变化就停止，不处理后来的页面。`close_attempts` 记录结果页关窗尝试次数；失败另报 `close_error`。`reward_close_unconfirmed` 表示重试后仍未确认关闭，不代表发奖失败。在线奖励和新人福利只有结果页关闭并重新核实到账才返回 `claimed`。在线奖励复查列表按最新观察序号结束对话，持续确认同一页才允许再关一次，不再选档。复查列表未确认关闭时保留已核实的到账结果并另报 `close_error`。
+  发奖只确认一次。点击回执丢失时仍在本次事务内只读等待结果，`reward_receipt_unconfirmed` 表示未等到结果页。看到无选项奖励结果页后，只在原页面内重试关闭；窗口、焦点或正文变化就停止，不处理后来的页面。`close_attempts` 记录结果页关窗尝试次数；失败另报 `close_error`。`reward_close_unconfirmed` 表示重试后仍未确认关闭，不代表发奖失败。签到和在线奖励以结果页为成功证据，不因换图、换场景或物品未回读而改判；新人福利仍核对金币与点券实际变化。
 - `advance` 的 `--job` 是冒险家**下一转**职业，不是最终培养目标。打开首页前先等镜头停稳；视口持续变化或不可读时返回 `rejected/camera_unsettled`，不打开菜单。命令逐页核对转职官引导、选项编号和文字，不替游戏判断等级。成功示例：`{"status":"changed","before":100,"after":110}`。条件不足返回游戏原文；不以技能初始化推断四转成功。若转职后直接出现新手任务传话列表，仅在职业已匹配时结束该列表，不选择任务。自动培养由 Agent 主控调用同一事务。
 - `teleport apply` 只执行一个指定落点，不代替调用方跑完余程。核对当前页面的名称、标价和可点击范围，不读钱包。提交前对话页或焦点尚未稳定时，只在尚未派发点击的情况下等待并重读同一页，超时仍按 `dialog_changed` 拒绝；页面内容真正变化不会继续点击。原角色换场到达目标即返回 `arrived` 和 `map_id`；`price` 是菜单标价，不代表实扣，不再返回 `mesos_before`、`mesos_after`。目的地点击已确认、整个等待期仍在原场景时返回 `blocked/teleport_blocked`，不推断是钱不够还是其他原因。点击未确认、加载或观察中断且未确认到达时仍为 `unknown`，不重放。
 
