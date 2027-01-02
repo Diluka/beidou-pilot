@@ -45,6 +45,13 @@ local function handoff(kind)
 end
 
 c:start(true)
+local fill = handoff("pet_fill")
+assert(fill.operation.buy == 0)
+pet.generation, c.world.scene_generation = 7, 2
+fill.result.status, fill.result.scene_generation, fill.result.character_id = "partial", 2, c.character.id
+fill.result.pet_id, fill.result.instance = 5000041, 4
+fill.result.withdrawn, fill.result.purchased, fill.result.spent = 0, 0, 0
+c:start({ agent_maintenance = true, agent_resume = fill, handoff_from = c.id })
 local books = handoff("redeem")
 assert(books.operation.count == 1)
 books.result.status, books.result.count = "redeemed", 1
@@ -77,7 +84,7 @@ assert(c:count("use_item") == 1 and c:read(wake) == "")
 
 -- 新一代宠物也要重新取得授权。只开宠物时可以喂食，但不能配置已经清空的蓝药栏。
 c:manage("potions")
-pet.generation = 7
+pet.generation = 8
 c:advance(11000)
 assert(c:count("use_item") == 1 and c:read(wake) == "")
 c:manage("pet")

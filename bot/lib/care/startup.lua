@@ -14,14 +14,14 @@ local function snapshot(game)
         or (inv.unavailable and #inv.unavailable > 0) or not care or not positive(actor.id)
         or care.character_id ~= actor.id or not positive(care.generation) or care.inventory_complete ~= true
         or type(care.pets) ~= "table" or type(care.equipment) ~= "table" then return nil, "pet_inventory_unknown" end
-    local facts = {generation = care.generation, positions = {}, occupied = {}, count = 0}
-    local cash, cash_slots = nil, {}
+    local facts = {generation = care.generation, positions = {}}
+    local cash, cash_slots, equip_slots = nil, {}, {}
     for _, item in ipairs(inv.items) do
         local id, slot = positive(item.item_id), positive(item.slot)
         if not id then return nil, "pet_inventory_unknown" end
         local family = id // 10000
         if item.inventory_type == 1 or item.inventory_type == 5 then
-            local slots = item.inventory_type == 1 and facts.occupied or cash_slots
+            local slots = item.inventory_type == 1 and equip_slots or cash_slots
             if not slot or slots[slot] then return nil, "pet_inventory_unknown" end
             slots[slot] = true
         end
@@ -30,22 +30,20 @@ local function snapshot(game)
             cash = item
         elseif family == 180 or family == 181 then
             local key = tostring(id)
-            if item.inventory_type ~= 1 or slot > 24 or facts.positions[key] then return nil, "equipment_changed" end
-            facts.positions[key] = slot
-            facts.count = facts.count + 1
+            if item.inventory_type ~= 1 then return nil, "equipment_changed" end
+            facts.positions[key] = math.min(slot, facts.positions[key] or slot)
         end
     end
     for key, value in pairs(care.equipment) do
         local slot, id = positive(tonumber(key)), positive(value)
-        if not slot or slot > 100 or tostring(slot) ~= key or not id or facts.positions[tostring(id)] then
+        if not slot or slot > 100 or tostring(slot) ~= key or not id then
             return nil, "equipment_changed"
         end
         facts.positions[tostring(id)] = -slot
-        facts.count = facts.count + 1
     end
     local target = care.pets[1]
     if not cash then
-        if #care.pets ~= 0 or care.active_count ~= 0 or facts.count ~= 0 then return nil, "pet_items_present" end
+        if #care.pets ~= 0 or care.active_count ~= 0 or next(facts.positions) then return nil, "pet_items_present" end
         for _, item in ipairs(inv.equipped or {}) do
             if not positive(item.item_id) then return nil, "pet_inventory_unknown" end
             local family = item.item_id // 10000
@@ -83,13 +81,13 @@ function M.begin(job, game, login)
     return advance(job, {character_id = game.character.id}, obs)
 end
 
--- 完整快照中已有的实物只续穿，既不伪造历史报价，也不进入购买或福利分支。
-function M.resume_wear(job, game)
+-- 日常只穿实物；登录准备额外允许一次查保管箱，fill_buy=0 时只能取，不能买。
+function M.resume_wear(job, game, fill_buy)
     if job.startup then return end
     local obs = snapshot(game)
     if not obs or not obs.active then return end
     local state = {resume_only = true, character_id = game.character.id, pet_id = obs.pet_id,
-        instance = obs.instance, slot = obs.slot}
+        instance = obs.instance, slot = obs.slot, fill_buy = fill_buy}
     local op, reason = advance(job, state, obs)
     if reason == "equipment_partial" or reason == "ready" then return nil, reason, state.missing end
     return op
@@ -112,14 +110,25 @@ function M.validate(job, game, op)
         return true
     end
     if obs.pet_id ~= state.pet_id or obs.instance ~= state.instance or obs.slot ~= state.slot
-        or obs.active ~= (op.kind == "pet_wear_set") then return nil, "pet_changed" end
-    local count = 0
+        or obs.active ~= (op.kind == "pet_wear_set" or op.kind == "pet_fill") then return nil, "pet_changed" end
     for key, pos in pairs(state.positions) do
-        if obs.positions[key] ~= pos then return nil, "equipment_changed" end
-        count = count + 1
+        if obs.positions[key] ~= pos then return nil, "equipment_changed", obs end
     end
-    if obs.count ~= count or not state.resume_only and count ~= 9 then return nil, "equipment_changed" end
+    for key in (state.missing or ""):gmatch("%d+") do
+        if obs.positions[key] then return nil, "equipment_changed", obs end
+    end
     return true
+end
+
+-- 尚未派发，只有同一原宠的装备变化可重算；不能沿用旧槽，也不能重开已完成的商城步骤。
+function M.release(job, game, operation)
+    local valid, reason, updated = M.validate(job, game, operation)
+    if valid then return operation end
+    local state = job.startup
+    if not updated or not state.resume_only and operation.kind ~= "pet_wear_set" then return nil, reason end
+    if state.resume_only then state.manifest = nil end
+    state.positions, state.phase = nil, nil
+    return advance(job, state, updated)
 end
 
 function M.step(job, game, operation, result)
@@ -128,31 +137,35 @@ function M.step(job, game, operation, result)
     if state then state.phase = nil end
     if not valid or type(result) ~= "table" then return nil, "pet_step_mismatch" end
     local kind = operation.kind
-    local shop = kind == "pet_set_login" or kind == "pet_set"
-    if kind == "claim_newbie" then
+    local shop = kind == "pet_set_login" or kind == "pet_set" or kind == "pet_fill"
+    if kind == "pet_wear_set" then
+        local status = pet.settle_wear(state, game.character.pet_care, operation, result)
+        if status then return nil, status end
+    elseif kind == "claim_newbie" then
         if not ((result.ok == true and (result.status == "claimed" or result.status == "already_claimed"))
             or (result.ok == false and result.status == "rejected")) then
             return nil, result.reason or "claim_unconfirmed"
         end
     elseif result.ok ~= true then return nil, result.reason or "pet_operation_failed" end
-    if (shop or kind == "pet_wear_set" or result.character_id ~= nil) and result.character_id ~= state.character_id then
+    if (shop or result.character_id ~= nil) and result.character_id ~= state.character_id then
         return nil, "pet_target_changed"
     end
     local obs, reason = snapshot(game)
+    if not obs and kind == "pet_wear_set" then return nil, "wear_observed" end
     if not obs then return nil, reason end
-    if shop then
+    -- 派发前实物已齐时操作可直接成功，不需要为了换代次而进出商城。
+    local already_owned = kind == "pet_fill" and result.status == "filled" and result.withdrawn == 0
+        and result.purchased == 0 and result.spent == 0 and obs.generation == state.generation
+    if shop and not already_owned then
         if obs.generation <= state.generation then return nil, "pet_target_changed" end
     elseif obs.generation ~= state.generation then return nil, "pet_target_changed" end
-    if kind == "pet_summon" and (result.status ~= "active" or not obs.active) then
+    if kind == "pet_fill" then
+        if (result.status ~= "filled" and result.status ~= "partial") or result.pet_id ~= operation.pet_id
+            or result.instance ~= operation.instance then return nil, "pet_purchase_unconfirmed" end
+        -- 回图后原宠身份不变，物品和槽位按现场重建。无论取回几件，本轮都不再进店。
+        state.fill_buy, state.manifest, state.positions = nil, nil, nil
+    elseif kind == "pet_summon" and (result.status ~= "active" or not obs.active) then
         return nil, "summon_unconfirmed"
-    elseif kind == "pet_wear_set" then
-        local completed = type(result.completed) == "number" and math.tointeger(result.completed)
-        if (result.status ~= "equipped" and result.status ~= "interrupted") or not completed or completed < 0
-            or result.manifest ~= operation.manifest
-            or result.pet_id ~= operation.pet_id or result.instance ~= operation.instance or not obs.active then
-            return nil, "equip_unconfirmed"
-        end
-        obs.completed = completed
     end
     obs.result, obs.claimed = result, kind == "claim_newbie"
     return advance(job, state, obs)

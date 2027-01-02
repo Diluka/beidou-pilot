@@ -299,17 +299,18 @@ def scan(backend: Backend) -> JsonObject:
         return result
 
 
-def _locate(browser: _Browser, *, item_id: int, sn: int, price: int) -> JsonObject:
+def _locate(browser: _Browser, *, item_id: int, sn: int, price: int | None = None) -> JsonObject:
     sub = 0 if item_id // 10000 == 500 else 1
     for page in browser.pages(sub):
-        if (item_id, sn, price) in _entries(page):
+        offer = next((entry for entry in _entries(page) if entry[:2] == (item_id, sn)), None)
+        if offer and (price is None or price == offer[2]):
             # 沿用原版商城命中区域刷新时间，重新读取身份、售价与按钮状态。
             time.sleep(0.25)
             state = browser.verify(shop._observe_retry(browser.backend))
             if (
                 shop._category(state) == 6
                 and shop._page(state) == shop._page(page)
-                and (item_id, sn, price) in _entries(state)
+                and offer in _entries(state)
                 and shop._matching_item(state, sn, None) is not None
             ):
                 return state

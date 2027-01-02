@@ -300,6 +300,22 @@ for _, food in ipairs({ 199, 200 }) do
     end
     c:write("hunt-usage-42.dat", data .. string.pack("<I4", sum))
     c:start(true)
+    -- 保管箱无缺件且点券不足，不能妨碍本轮前往武器店。
+    c:wait(function() return c:read("agent-operation.request") == c.id .. "\n" end)
+    local fill = c:session(c.id).return_value
+    assert(fill.operation.kind == "pet_fill" and fill.operation.buy == 1)
+    fill.previous_session = c.id
+    c.character.pet_care.generation = 8
+    resume(c, fill, {
+        status = "partial",
+        character_id = c.character.id,
+        pet_id = 5000041,
+        instance = 4,
+        withdrawn = 0,
+        purchased = 0,
+        spent = 0,
+        cause = "insufficient_credit",
+    })
     enter_shop(c, 2000)
     local buy = operation(c, "shop_buy_equipment")
     assert(buy.operation.item_id == wand and buy.resume.weapon_only)

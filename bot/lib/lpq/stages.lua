@@ -51,7 +51,7 @@ local function leave(ctx, q)
         if now - q.opened > 8 then return "failed", "lpq_bonus_unconfirmed" end
         return
     end
-    if q.is_leader and (not q.submitted or q.passes ~= 0) then
+    if q.is_leader and (not (q.submitted or q.joined_clear) or q.passes ~= 0) then
         if now - q.opened > 8 then return "failed", "lpq_submission_unconfirmed" end
         return
     end

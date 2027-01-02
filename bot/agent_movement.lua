@@ -20,7 +20,7 @@ local function env_of(context, now)
         controller = context.state.controller,
         scheduler = context.state.scheduler,
         player = context.game.player,
-        dialog_open = context.game.dialog and context.game.dialog.dialog_open,
+        dialog_open = not protocol.dialog_closed(context.game.dialog),
         aim = hunt_range.aim,
         attack_terrain = function() return context.game.attack_terrain end,
         facing = function()

@@ -29,7 +29,7 @@ end
 
 local function needs_return(window, ctx)
     local kind, game = window.operation.kind, ctx.game
-    return (kind == "pet_set" or kind == "pet_set_login" or kind == "pet_wear_set")
+    return (kind == "pet_set" or kind == "pet_set_login" or kind == "pet_fill" or kind == "pet_wear_set")
         and window.character_id == game.character.id and not (game.shop and game.shop.open)
         and not (game.dialog and game.dialog.dialog_open) and idle.map_risk(ctx) == true
 end

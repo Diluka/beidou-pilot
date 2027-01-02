@@ -58,13 +58,43 @@ class EquipmentTests(unittest.TestCase):
     def wear(self):
         self.inventory.update(items=[], equipped=[{"item_id": 1002001, "slot": -1}])
 
-    def test_already_worn_needs_no_window(self):
+    def test_already_worn_succeeds_independently_of_window(self):
         self.wear()
-        self.bag = None
-        self.assertEqual(
-            items.equip(self, 1002001), {"item_id": 1002001, "slot": -1, "equipped": True, "changed": False}
-        )
-        self.click.assert_not_called()
+        for bag in (self.bag, None):
+            self.bag = bag
+            self.assertEqual(
+                items.equip(self, 1002001), {"item_id": 1002001, "slot": -1, "equipped": True, "changed": False}
+            )
+
+    def test_missing_item_is_not_an_unsupported_item(self):
+        with self.assertRaises(ClientError) as raised:
+            items.equip(self, 1002002)
+        self.assertEqual(raised.exception.code, "item_missing")
+
+    def test_present_but_unwearable_item_preserves_reason(self):
+        for updates, code in (
+            ({"ordinary": False}, "unsupported_capability"),
+            ({"body_slots": []}, "equipment_slot_requirement"),
+            ({"object_ref": None}, "equipment_metadata_unavailable"),
+        ):
+            with self.subTest(code=code):
+                self.inventory["items"] = [{**self.gear, "equipment": {**self.gear["equipment"], **updates}}]
+                with self.assertRaises(ClientError) as raised:
+                    items.equip(self, 1002001)
+                self.assertEqual(raised.exception.code, code)
+
+    def test_dispatch_and_equipped_slot_are_independent(self):
+        from beidou_pilot.inventory_ui import InventoryWindow
+
+        bag = InventoryWindow(self, self.bag["instance_ref"])
+        operation = items._equip_item(bag, 1002001, 2, "ref")
+        operation.perform(operation.observe())
+        self.assertTrue(any(action["action"] == "double-click" for action in self.inputs))
+        self.assertFalse(operation.reached(operation.observe()))
+        self.inventory["equipped"] = [{"item_id": 1002002, "slot": -1}]
+        self.assertFalse(operation.reached(operation.observe()))
+        self.wear()
+        self.assertTrue(operation.reached(operation.observe()))
 
     def test_delayed_equipment_uses_one_desktop_double_click(self):
         def delayed():

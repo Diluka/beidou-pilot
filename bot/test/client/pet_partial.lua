@@ -46,6 +46,27 @@ h.result = {
     manifest = "1812000:1;",
 }
 c:start({ agent_maintenance = true, agent_resume = h, handoff_from = c.id })
+c:wait(function() return c:read(wake) == c.id .. "\n" end)
+local fill = c:session(c.id).return_value
+assert(fill.operation.kind == "pet_fill" and fill.operation.buy == 0)
+assert(fill.operation.pet_id == 5000041 and fill.operation.instance == 4)
+assert(fill.resume.startup.missing == h.resume.startup.missing)
+c:write(wake, "")
+fill.previous_session = c.id
+c.character.pet_care.generation, c.world.scene_generation = 8, 3
+fill.result = {
+    ok = true,
+    status = "partial",
+    character_id = c.character.id,
+    map_id = c.world.map_id,
+    scene_generation = c.world.scene_generation,
+    pet_id = 5000041,
+    instance = 4,
+    withdrawn = 0,
+    purchased = 0,
+    spent = 0,
+}
+c:start({ agent_maintenance = true, agent_resume = fill, handoff_from = c.id })
 c:advance(11000)
 assert(c:read("events.jsonl"):find("equipment_partial"))
 assert(c:read(wake) == "")
@@ -63,6 +84,7 @@ c.inventory.items[4] = nil
 c.character.pet_care.equipment["24"] = 1812002
 later.previous_session = c.id
 later.result = h.result
+later.result.scene_generation = c.world.scene_generation
 later.result.manifest = later.operation.manifest
 c:start({ agent_maintenance = true, agent_resume = later, handoff_from = c.id })
 c:wait(function() return c:read(wake) == c.id .. "\n" end)

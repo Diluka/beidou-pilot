@@ -1,4 +1,4 @@
--- 当前流程不用的对话逐层结束。关窗与业务结果无关，不能通过再选一次来恢复。
+-- 只有对话挡住当前任务时才结束。关窗与业务结果无关，不能通过再选一次来恢复。
 local config = require("lib.config")
 local handoff = require("lib.agent.handoff")
 local io_module = require("lib.io")
@@ -9,8 +9,8 @@ local M = {}
 local function report(ctx, job, phase, reason)
     local last = ctx.state.dialog_recovery
     if last and last.phase == phase and last.reason == reason and last.attempts == job.attempts
-        and last.npc_id == job.npc then return end
-    local value = {phase = phase, reason = reason, npc_id = job.npc, attempts = job.attempts}
+        and last.npc_id == job.npc and last.purpose == job.purpose then return end
+    local value = {phase = phase, reason = reason, npc_id = job.npc, attempts = job.attempts, purpose = job.purpose}
     ctx.state.dialog_recovery, ctx.state.force_publish = value, true
     io_module.event(ctx, "agent/dialog_recovery", value)
 end
@@ -93,38 +93,44 @@ function M.travel_menu(ctx, state)
     return listed
 end
 
-function M.step(ctx, state, world, menu)
-    local job, worker = state.recovery, state.maintenance
-    if not worker or job and job.restart then return end
-    local d, now = ctx.game.dialog, ctx.tick.time
-    if not menu or worker.job or state.active_request then state.menu_until = nil end
-    local open = d and (d.dialog_open or d.script_dialog_open or d.focused_talk_dialog_open or d.registered_talk_dialog_open)
-    if not (d and d.dialog_open) then
-        worker.offered_dialog = nil
-        if not job and not open then return end
-    end
-    local closed = d and not d.dialog_open and not d.script_dialog_open
-        and d.focused_talk_dialog_open == false and d.registered_talk_dialog_open == false
-    local busy = occupied(state, worker)
-    -- 不因身处副本一律让出，也不能误关本局的答题、领奖或退券窗口。
+-- 关窗没有自己的目标。只有正在等这一步的调用方能要求它执行。
+function M.request(ctx, state)
     local quest = state.kpq or state.lpq
-    if quest and not job then
+    if quest then
         local session = quest.session.session_id
         local status = session and ctx.tick.session_status(session)
         local progress = status and status.accepted_return_reason
-        if not (status and status.control_released and type(progress) == "table" and progress.unused_dialog
-            and progress.unused_dialog == d.dialog_address) then return end
+        if status and status.control_released and type(progress) == "table" and progress.blocked_dialog
+            and ctx.game.dialog and progress.blocked_dialog == ctx.game.dialog.dialog_address then return state.kpq and "kpq" or "lpq" end
+        return
     end
-    -- 空授权不启动托管；已提交的关窗仍等待派发结果，撤槽后不再重试。
-    if not (job and job.pending) and not config.any_enabled(ctx.state.bot_root) then busy = true end
-    if not busy and not job and not quest and d.dialog_open and not state.rewards.window_blocked and not ctx.handoff_idle then
-        if maintenance.claim_dialog(worker, ctx, d, menu) then return end
-        -- 空闲时菜单可能先于指令出现。只留一个控制周期，不能让未认领的页面一直挡住主控。
-        if menu and not worker.job and not state.active_request then
-            state.menu_until = state.menu_until or now + protocol.CONTROL_TTL_MS / 1000
-            if now < state.menu_until then return end
+    local worker = state.maintenance
+    if worker.job and not worker.travel_menu and maintenance.allowed(worker) then
+        if worker.dialog_wait or worker.job.close_menu then return worker.job.kind end
+        if worker.pet_window and worker.report.pet_refuge == "window_blocked" then return worker.pet_window.operation.kind end
+    end
+    local request = state.follow and state.follow.leg or state.active_request
+    if not request then return end
+    for _, name in ipairs({"movement", "combat"}) do
+        local fact = ctx.shared.read(protocol.state_topic(name))
+        if fact and fact.session_id == state.sessions["agent:" .. name].session_id
+            and fact.value.request_id == request.request_id and fact.value.reason == "dialog_open" then
+            return name, true
         end
     end
+end
+
+function M.step(ctx, state, world, purpose, executor)
+    local job, worker = state.recovery, state.maintenance
+    if job and job.restart then return end
+    local d, now = ctx.game.dialog, ctx.tick.time
+    local open = protocol.dialog_open(d)
+    local closed = protocol.dialog_closed(d)
+    local busy = occupied(state, worker)
+    -- 换令时若上一页正在关闭，沿用派发后的观察期，不能把它立刻当成新任务可复用的菜单。
+    if not purpose and not closed and state.pending_command and job.retry_at and not job.rejected and now < job.retry_at then return end
+    -- 停止后只收已提交的回执，不再重试或累计阻塞时间。
+    if not (job and job.pending) and (not purpose or not config.any_enabled(ctx.state.bot_root)) then busy = true end
     if closed or busy then
         if job then
             release(ctx, job)
@@ -140,7 +146,9 @@ function M.step(ctx, state, world, menu)
         job = {attempts = 0, closes = 0, origin = state.targets_generation or world.scene_generation, blocked = 0}
         state.recovery, state.targets_at = job, nil
     end
-    local paused = ctx.shared.publish(protocol.DIALOG_TOPIC, true, protocol.STATE_TTL_MS, "role")
+    -- 移动和战斗已自行放键，继续观察到达或目标消失，需求随之撤回。
+    job.purpose, job.executor = purpose or job.purpose, executor
+    local paused = ctx.shared.publish(protocol.DIALOG_TOPIC, not executor, protocol.STATE_TTL_MS, "role")
     local actor, shop = world.character, ctx.game.shop
     local id = d and d.npc_id and math.tointeger(d.npc_id)
     local address = d and d.dialog_address

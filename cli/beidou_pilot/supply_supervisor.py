@@ -40,6 +40,7 @@ _TRANSIENT_OBSERVATION = {
 }
 # 先用原有的五次短采样，再覆盖实测 13 秒长帧及换图等待。每次均重新核实身份。
 HANDOFF_DELAYS = (0, 0.15, 0.15, 0.15, 0.15) + (1,) * 30
+PET_SHOP_OPERATIONS = ("pet_set", "pet_set_login", "pet_fill")
 
 
 @dataclass(frozen=True)
@@ -677,7 +678,7 @@ class SupplySupervisor:
             if type(scene) is not int or not (
                 operation["kind"] == "teleport" and current["map_id"] == operation["destination"]
                 and scene > cast(int, action["scene_generation"])
-                or stage == "idle.recheck" and operation["kind"] in ("pet_set", "pet_set_login")
+                or stage == "idle.recheck" and operation["kind"] in PET_SHOP_OPERATIONS
                 and current["map_id"] == action["map_id"] and scene > cast(int, action["scene_generation"])
                 or current["map_id"] == action["map_id"] and scene == action["scene_generation"]
             ):
@@ -912,7 +913,7 @@ class SupplySupervisor:
             "shop-action.txt", "shop-lifecycle-action.txt", "cashshop-action.txt"
         )):
             raise _QuickFailure("idle.recheck", "bridge_not_ready")
-        if operation in ("pet_set", "pet_set_login"):
+        if operation in PET_SHOP_OPERATIONS:
             from .cashshop import read_cashshop
 
             page = self._read(read_cashshop, 3, stage="idle.cashshop")

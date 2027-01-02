@@ -144,8 +144,8 @@ end
 -- 本轮一次交接完整后缀；回执件数仅包含本次新增的实物，不是累计数。
 local function equip(game, op, first, completed)
     local manifest = ""
-    for i = first, #ids do manifest = manifest .. ("%d:%d;"):format(ids[i], i - 1) end
-    assert(op.kind == "pet_wear_set" and op.item_id == ids[first] and op.slot == first - 1)
+    for i = first, #ids do manifest = manifest .. ("%d:%d;"):format(ids[i], game.inventory.items[i - first + 2].slot) end
+    assert(op.kind == "pet_wear_set" and op.item_id == ids[first] and op.slot == game.inventory.items[2].slot)
     assert(op.pet_id == snow and op.instance == 4 and op.manifest == manifest)
     for i = first, first + completed - 1 do wear(game, i) end
     return {ok = true, status = first + completed > #ids and "equipped" or "interrupted", character_id = 9,
@@ -201,14 +201,15 @@ local function run(issue)
         job, op, reason = resume(job, game, op, result)
     end
     assert(not op and draws == before + 1)
-    if reason == "ready" then assert(#items == 1) end
+    if reason == "ready" then assert(#items == (issue == "replaced" and 2 or 1)) end
     return reason
 end
 
 assert(run() == "ready" and run("active") == "ready")
+assert(run("moved_gear") == "ready" and run("moved_bag") == "ready" and run("replaced") == "ready")
 assert(run("oversize") == "pet_instance_unknown")
 for _, issue in ipairs({"instance", "debit", "balance", "receipt", "delivery", "missing", "replay", "inactive", "stale",
-    "wrong_pet", "lost_gear", "moved_gear", "moved_bag", "replaced", "old_op", "changed_generation", "old_generation",
+    "wrong_pet", "lost_gear", "old_op", "changed_generation", "old_generation",
     "wrong_id", "wrong_sn", "price", "zero", "malformed", "wrong_actor", "bad_serial", "truncated"}) do
     assert(run(issue) ~= "ready", issue)
 end
@@ -287,7 +288,135 @@ do
     assert(op.manifest == "1812001:2;1812004:5;1812005:6;1812006:7;1812007:8;")
 end
 
--- 中断后只从实际穿戴前缀续接；证据不足不触碰原作业。
+-- 宠物已出战，缺单件拣取袋。原有的翼靴要保留，回图后按新槽重新排出可穿清单。
+for _, issue in ipairs({"partial", "already", "missing", "stale", "replaced", "wrong_pet", "wrong_instance",
+    "inactive", "wrong_actor", "manifest", "buy", "unconfirmed"}) do
+    local job, game, care = fresh()
+    delivery(game, true)
+    wear(game, 2)
+    table.remove(game.inventory.items, 2)
+    wear(game, 4)
+    wear(game, 5)
+    table.remove(game.inventory.items)
+    care.equipment["14"] = 1802026
+    local op = assert(startup.resume_wear(job, game, 1))
+    assert(op.kind == "pet_fill" and op.buy == 1 and op.manifest == zero and job.startup.missing == "1812001")
+    assert(startup.release(job, game, op) == op)
+    local result = {ok = true, status = "filled", character_id = 9, pet_id = snow, instance = 4,
+        withdrawn = 1, purchased = 0, spent = 0}
+    if issue == "already" then result.withdrawn = 0
+    elseif issue ~= "stale" then care.generation = care.generation + 2 end
+    if issue ~= "missing" then
+        game.inventory.items[2].slot = 20
+        table.insert(game.inventory.items, {inventory_type = 1, slot = 12, item_id = 1812001})
+    end
+    if issue == "partial" then result.status = "partial" end
+    if issue == "replaced" then care.pets[1].instance = "5" end
+    if issue == "wrong_pet" then result.pet_id = 5000041 end
+    if issue == "wrong_instance" then result.instance = 5 end
+    if issue == "inactive" then care.active_count, care.pets[1].active = 0, false end
+    if issue == "wrong_actor" then result.character_id = 10 end
+    if issue == "manifest" then op.manifest = quoted end
+    if issue == "buy" then op.buy = 0 end
+    if issue == "unconfirmed" then result.ok, result.reason = false, "pet_purchase_unconfirmed" end
+    local next_op, reason
+    job, next_op, reason = resume(job, game, op, result)
+    if issue == "partial" or issue == "already" then
+        assert(next_op.kind == "pet_wear_set" and next_op.manifest == "1812001:12;1812004:20;1812005:6;1812006:7;1812007:8;")
+        assert(not job.startup.fill_buy and not job.startup.missing)
+    elseif issue == "missing" then
+        assert(not next_op and reason == "equipment_partial" and job.startup.missing == "1812001")
+    else
+        assert(not next_op and reason ~= "ready" and reason ~= "equipment_partial", issue)
+    end
+end
+
+-- 交出输入前现场变了：背包出现实物改为续穿，若已穿齐便在本地结束，不发旧操作。
+do
+    local job, game, care = fresh()
+    delivery(game, true)
+    for i = 2, 9 do wear(game, i) end
+    local outfit = table.remove(game.inventory.items)
+    local op = assert(startup.resume_wear(job, game, 0))
+    assert(op.kind == "pet_fill" and op.buy == 0)
+    game.inventory.items[2] = outfit
+    op = assert(startup.release(job, game, op))
+    assert(op.kind == "pet_wear_set" and op.manifest == "1802026:9;")
+    game.inventory.items[2], care.equipment["14"] = nil, 1802026
+    local next_op, reason = startup.release(job, game, op)
+    assert(not next_op and reason == "ready")
+end
+
+-- 原槽可另作他用；停在非连续进度时按现有实物重新排出剩余目标。
+for _, issue in ipairs({"complete", "interrupted", "not_worn"}) do
+    local job, game = fresh()
+    delivery(game, true)
+    local op = assert(startup.resume_wear(job, game))
+    local result
+    if issue == "interrupted" then
+        wear(game, 2)
+        local hp = table.remove(game.inventory.items, 3)
+        game.character.pet_care.equipment["24"] = hp.item_id
+        result = {ok = true, status = "interrupted", character_id = 9, pet_id = snow, instance = 4,
+            manifest = op.manifest, completed = 2}
+    else
+        result = equip(game, op, 2, 9)
+        if issue == "not_worn" then game.character.pet_care.equipment["25"] = nil end
+    end
+    table.insert(game.inventory.items, {inventory_type = 1, slot = 3, item_id = 1000000})
+    local _, next_op, reason = resume(job, game, op, result)
+    if issue == "complete" then assert(not next_op and reason == "ready")
+    elseif issue == "interrupted" then
+        assert(next_op.manifest == "1812001:2;1812003:4;1812004:5;1812005:6;1812006:7;1812007:8;1802026:9;")
+    else assert(not next_op and reason ~= "ready", issue) end
+end
+
+-- 背包读不到时也能核对同一原宠是否已经穿齐；宿主动作成败不替代实际穿戴。
+for _, ok in ipairs({true, false}) do
+    local job, game = fresh()
+    delivery(game, true)
+    local op = assert(startup.resume_wear(job, game, 1))
+    local result = equip(game, op, 2, 9)
+    if not ok then result = {ok = false, reason = "pet_wear_unconfirmed"} end
+    game.inventory = nil
+    local _, next_op, reason = resume(job, game, op, result)
+    assert(not next_op and reason == "ready")
+end
+
+-- 本批只有磁铁。装备栏已穿时当前批次已达，后续缺口留给背包恢复后重评。
+for _, worn in ipairs({true, false}) do
+    local job, game = fresh()
+    delivery(game, true)
+    game.inventory.items = {game.inventory.items[1], game.inventory.items[2]}
+    local op = assert(startup.resume_wear(job, game, 1))
+    if worn then wear(game, 2) end
+    game.inventory = nil
+    local _, next_op, reason = resume(job, game, op, {ok = false, reason = "pet_wear_unconfirmed"})
+    assert(not next_op and reason == (worn and "wear_observed" or "pet_wear_unconfirmed"))
+end
+
+-- 前置在扩容槽时不把它列为缺货，也不阻断其他实物；只有无法穿戴的留包时不进店。
+do
+    local job, game, care = fresh()
+    delivery(game, true)
+    game.inventory.items[3].slot = 25
+    local op = assert(startup.resume_wear(job, game, 1))
+    assert(op.manifest == "1812000:1;1812002:3;1812003:4;1802026:9;" and not job.startup.missing)
+    wear(game, 2)
+    for _, i in ipairs({4, 5}) do
+        local row = table.remove(game.inventory.items, 3)
+        care.equipment[tostring(i + 21)] = row.item_id
+    end
+    care.equipment["14"] = table.remove(game.inventory.items).item_id
+    local _, next_op, reason = resume(job, game, op, {ok = true, character_id = 9, instance = 4, pet_id = snow,
+        status = "equipped", manifest = op.manifest, completed = 4})
+    assert(not next_op and reason == "equipment_partial")
+    game.inventory.items[2].slot = 2
+    op = assert(startup.resume_wear({}, game))
+    assert(op.manifest == "1812001:2;1812004:5;1812005:6;1812006:7;1812007:8;")
+end
+
+-- 只按目前未穿的目标续接；已穿的前置不一致、同款和无关项不挡住其他目标。
 for _, issue in ipairs({"start", "prefix", "complete", "gap", "absent", "duplicate", "unknown", "inactive", "extra"}) do
     local job, game, care = fresh()
     local before, items = draws, game.inventory.items
@@ -296,11 +425,13 @@ for _, issue in ipairs({"start", "prefix", "complete", "gap", "absent", "duplica
     for i = 2, first - 1 do wear(game, i) end
     if issue == "gap" then care.equipment["23"], items[3].item_id = ids[6], ids[2] end
     if issue == "absent" then items[2] = nil end
-    if issue == "duplicate" then items[2].item_id = ids[2] end
+    if issue == "duplicate" then items[#items + 1] = {inventory_type = 1, slot = 18, item_id = ids[2]} end
     if issue == "unknown" then care.pets[1].item_id, items[1].item_id = 5000028, 5000028 end
     if issue == "extra" then items[#items + 1] = {inventory_type = 1, slot = 18, item_id = 1802014} end
     local op = startup.resume_wear(job, game)
-    if issue == "prefix" or issue == "start" then
+    if issue == "gap" then
+        assert(op.manifest == "1812000:5;1812003:4;1812005:6;1812006:7;1812007:8;1802026:9;")
+    elseif issue == "prefix" or issue == "start" or issue == "extra" or issue == "duplicate" then
         assert(job.startup.resume_only and not job.startup.manifest and startup.validate(job, game, op))
         local reason
         job, op, reason = resume(job, game, op, equip(game, op, first, #ids - first + 1))
@@ -356,7 +487,12 @@ for _, issue in ipairs({"actor", "no_actor", "instance", "id", "inactive", "swap
         result = old
     end
     local _, next_op, reason = resume(job, game, op, result)
-    assert(not next_op and reason ~= "ready", issue)
+    if issue == "final" then assert(not next_op and reason == "ready")
+    elseif issue == "under" or issue == "zero" or issue == "changed_slot" or issue == "retaken" then
+        assert(next_op and next_op.item_id == ids[5])
+    elseif issue == "bag_move" then assert(next_op and next_op.manifest:find("1812004:20;"))
+    elseif issue == "gap" then assert(next_op and next_op.item_id == ids[4])
+    else assert(not next_op and reason ~= "ready", issue) end
 end
 
 -- 原槽不相邻或交错时，所有切分点仍按装备前置顺序生成精确后缀；交接前再次检查全部槽位。

@@ -2,16 +2,21 @@ local kpq = dofile(BOT_ROOT .. "/test/kpq_fixture.lua")
 local c = kpq.leader()
 assert(c:expect("party", 2, 4000).text:find("自动带队", 1, true))
 
--- 权限必须在入场时齐全；在场内打开权限不是新入场。
+-- 缺权限不执行；未接管时在场内开齐权限，不需要出图再进一次。
 for _, key in ipairs({ "party", "coordination", "chat", "quest", "rewards", "travel", "hunt" }) do
     local bot = kpq.city()
     local enabled = bot:read("management.state")
     bot:write("management.state", enabled:gsub("manage_" .. key .. "=1\n", ""))
     bot:enter(103000800, 545, 111)
     bot:advance(600)
+    assert(not bot:read("kpq.session") and bot:count("npc_talk") == 0 and bot:session(bot.id).status == "running", key)
+    bot:write("management.state", enabled)
+    assert(bot:expect("npc_talk").npc_id == 9020001, key)
+    bot:write("management.state", enabled:gsub("manage_" .. key .. "=1\n", ""))
+    bot:advance(500)
     bot:write("management.state", enabled)
     bot:advance(500)
-    assert(not bot:read("kpq.session") and bot:count("npc_talk") == 0 and bot:session(bot.id).status == "running", key)
+    assert(not bot:session("lib.kpq.run") and bot:count("npc_talk") == 1, key)
 end
 
 -- 未通过点名时不能领题。前一位队员离开后，连续两秒的完整观察才可以过门。

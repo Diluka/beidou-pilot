@@ -1,7 +1,10 @@
-"""宠物整套首购。调用方持有 control；不替换报价，不重放购买或取出。"""
+"""宠物首购和按实物补齐。调用方持有 control；不替换报价，不重放购买或取出。"""
+
+from dataclasses import dataclass
 
 from . import cashshop as shop, pet_offers
 from .backend import Backend, ClientError, JsonObject
+from .bot_management import bot_root, require_management
 from .ui_workflow import Operation, Outcome
 
 
@@ -66,9 +69,16 @@ def _field_reports(browser: pet_offers._Browser, *inventory_args: str, returned:
     return care, bag
 
 
-def _field(
-    browser: pet_offers._Browser, pet_id: int, *, returned: bool
-) -> tuple[dict[tuple[int, int], int], str | None, int, set[tuple[int, int]]]:
+@dataclass
+class _Field:
+    slots: dict[tuple[int, int], int]
+    instance: str | None
+    generation: int
+    free: set[tuple[int, int]]
+    worn: dict[str, int]
+
+
+def _field(browser: pet_offers._Browser, pet_id: int, *, returned: bool, existing: int | None = None) -> _Field:
     care, bag = _field_reports(browser, "--type", "1", "--type", "5", "--equipped", returned=returned)
     if (
         care.get("inventory_complete") is not True
@@ -108,7 +118,7 @@ def _field(
     equipment = care["equipment"]
     instance = None
     free = set()
-    if not returned:
+    if not returned and existing is None:
         if (
             cash
             or pets
@@ -134,9 +144,31 @@ def _field(
         ):
             raise ClientError("pet_changed", "未核对到现金栏中的唯一目标宠物。")
         instance = _instance(pets[0])
-        if equipment:
+        if existing is not None:
+            if (
+                instance != str(existing)
+                or cash[0][1] > 24
+                or type(care.get("active_count")) is not int
+                or care["active_count"] != 1
+                or pets[0].get("active") is not True
+            ):
+                raise ClientError("pet_changed", "未确认唯一原宠物仍在出战。")
+            if any(
+                not isinstance(key, str)
+                or not key.isascii()
+                or not key.isdecimal()
+                or len(key) > 3
+                or key.startswith("0")
+                or int(key) > 100
+                or type(code) is not int
+                or code // 10000 not in (180, 181)
+                for key, code in equipment.items()
+            ):
+                raise ClientError("equipment_changed", "无法核对原宠穿戴的装备。")
+            free = {(1, s) for s in range(1, min(caps["1"], 24) + 1)} - slots.keys()
+        elif equipment:
             raise ClientError("equipment_changed", "商城交付期间宠物装备发生变化。")
-    return slots, instance, care["generation"], free
+    return _Field(slots, instance, care["generation"], free, equipment)
 
 
 def _parse_manifest(manifest: str) -> list[tuple[int, int, int]]:
@@ -180,52 +212,19 @@ def _quote_set(browser: pet_offers._Browser, rows: list[tuple[int, int, int]]) -
     return prices
 
 
-def _withdraw(
-    backend: Backend, guard: shop.PurchaseGuard, *, item_id: int, sn: int, instance: str
-) -> Operation[JsonObject | None]:
-    """从唯一已购格取出原实例；空箱和本笔取出凭证都出现才算完成。"""
-
-    def observe() -> JsonObject | None:
-        state = shop._sample(backend)
-        if state is None:
-            return None
-        shop._require_clean(state)
-        locker = state.get("locker")
-        empty = isinstance(locker, dict) and locker.get("items") == []
-        # 双击后的旧帧仍需符合原订单和上笔凭证。
-        guard(state, "withdrawn" if empty else "withdraw")
-        return state
-
-    def received(state: JsonObject | None) -> bool:
-        if state is None:
-            return False
-        locker = state["locker"]
-        receipt = locker.get("last_withdrawal")
-        return (
-            not locker["items"]
-            and isinstance(receipt, dict)
-            and type(receipt.get("slot")) is int
-            and receipt == dict(item_id=item_id, sn=sn, instance=instance, slot=receipt["slot"])
-        )
-
-    def take(state: JsonObject | None) -> None:
-        if state is None or not state["locker"]["items"]:
-            raise ClientError("locker_unavailable", "未确认当前保管箱。")
-        g = state["game_geometry"]
-        if type(g.get("x")) is not int or type(g.get("y")) is not int or min(g["x"], g["y"]) < 0:
-            raise ClientError("game_geometry_unavailable", "无法定位商城内容窗口。")
-        backend.desktop([{"action": "double-click", "x": g["x"] + 276, "y": g["y"] + 425}])
-
-    return Operation(
-        "pet_withdraw", observe, received, take, ("withdrawal_unknown", "未确认空保管箱和原实例取出凭证。")
-    )
+def _locker_point(index: int) -> tuple[int, int]:
+    # 原版 1280×720 已购道具两行，每行六格。只处理本次进入商城后可直接定位的格子。
+    if not 0 <= index < 12:
+        raise ClientError("locker_not_visible", "保管箱目标不在已核实的可见格内。")
+    return 276 + (index % 6) * 35, 425 + (index // 6) * 35
 
 
 class _Checkout:
     """同一角色、商城场次和保管箱中的逐件交付；付款未决时禁止离店或重放。"""
 
-    def __init__(self, browser: pet_offers._Browser, generation: int):
+    def __init__(self, browser: pet_offers._Browser, generation: int, *, fill: bool = False):
         self.browser = browser
+        self.fill = fill
         self.attempted = self.pending = False
         backend = browser.backend
         opened = shop.open_shop(backend)
@@ -263,7 +262,11 @@ class _Checkout:
 
     def before_exit(self, state: JsonObject) -> None:
         self.check_shop(state)
-        if self.browser.locker is not None:
+        if self.fill and self.browser.locker is not None:
+            shop._require_clean(state)
+            if shop._balances(state) != self.browser.balances:
+                raise ClientError("shop_changed", "离店前的实际余额与已核销扣款不符。")
+        elif self.browser.locker is not None:
             self.browser.verify(state)
 
     def check_shop(self, state: JsonObject) -> None:
@@ -290,11 +293,12 @@ class _Checkout:
         ):
             raise ClientError("shop_changed", "商城场次、角色或已校准的布局发生变化。")
 
-    def buy_one(
-        self, located: JsonObject, *, item_id: int, sn: int, price: int, free: set[tuple[int, int]]
-    ) -> JsonObject:
+    def purchase_one(self, located: JsonObject, *, item_id: int, sn: int, price: int) -> int:
+        """确认单件扣款及新购实例，按其实际位置交给取出步骤。"""
         browser = self.browser
         backend = browser.backend
+        original = browser.locker["items"]
+        _locker_point(len(original))
         credit, points, prepaid = browser.balances
         credit_after = credit - price
         category, subcategory = shop._derive_category(sn)
@@ -305,7 +309,7 @@ class _Checkout:
             nonlocal instance
             self.check_shop(state)
             current = state["locker"]
-            paid = phase in ("paid", "withdraw", "withdrawn")
+            paid = phase == "paid"
             if (
                 current.get("complete") is not True
                 or not isinstance(current.get("items"), list)
@@ -314,24 +318,27 @@ class _Checkout:
             ):
                 raise ClientError("shop_unverified", "未确认完整保管箱、余额或唯一窗口。")
             items = current["items"]
-            if phase != "withdrawn" and current.get("last_withdrawal") != browser.locker.get("last_withdrawal"):
+            if not self.fill and current.get("last_withdrawal") != browser.locker.get("last_withdrawal"):
                 raise ClientError("locker_changed", "上笔取出凭证已失效。")
-            if phase in ("paid", "withdraw"):
+            targets = [i for i in items if isinstance(i, dict) and i.get("item_id") == item_id]
+            if paid:
+                # 余额和保管箱由不同观察提供。扣款先到时原清单不代表失败，也不能开始取出。
+                if instance is None and not targets and (self.fill or items == original):
+                    return
                 if (
-                    len(items) != 1
-                    or not isinstance(items[0], dict)
-                    or items[0].get("item_id") != item_id
-                    or items[0].get("sn") != sn
-                    or type(items[0].get("quantity")) is not int
-                    or items[0].get("quantity") != 1
+                    len(targets) != 1
+                    or (not self.fill and len(items) != 1)
+                    or targets[0].get("sn") != sn
+                    or type(targets[0].get("quantity")) is not int
+                    or targets[0].get("quantity") != 1
                 ):
                     raise ClientError("locker_mismatch", "保管箱未出现唯一的新购商品。")
-                observed = _instance(items[0])
-                if instance is not None and observed != instance:
+                observed = _instance(targets[0])
+                if (instance is not None and observed != instance) or any(i["instance"] == observed for i in original):
                     raise ClientError("locker_changed", "新购实例已变化。")
                 instance = observed
-            elif items:
-                raise ClientError("locker_not_empty", "未确认空保管箱。")
+            elif targets or (not self.fill and items != original):
+                raise ClientError("locker_changed", "保管箱已变化，未确认购买。")
             if phase in ("buy", "confirm"):
                 item = shop._matching_item(state, sn, None)
                 if (
@@ -343,6 +350,20 @@ class _Checkout:
                     or shop._page(state) != shop._page(located)
                 ):
                     raise ClientError("quote_changed", "当前页商品或报价已变化。")
+                if self.fill:
+                    try:
+                        require_management(bot_root(backend.root), "pet", "pet_buy", "cash")
+                    except ClientError:
+                        if phase == "confirm":
+                            current_page = shop._observe_retry(backend)
+                            guard(current_page, "dialog")
+                            if shop._count(current_page, "modal_count") == 1 and current_page.get("modal") == state.get(
+                                "modal"
+                            ):
+                                browser.flow.ensure(
+                                    shop._cancel_operation(backend), initial=Outcome(current_page, 0), wait=2
+                                )
+                        raise
             if phase == "confirm":
                 # 商城已核对唯一商品、SN、价格和校验值。点击抛错也视为可能已下单。
                 modal = shop._window(state, "modal")
@@ -351,23 +372,225 @@ class _Checkout:
                 self.attempted = self.pending = True
 
         shop._purchase(backend, sn=sn, item_id=item_id, capacity_type=None, keep_open=True, guard=guard)
-        paid = shop._observe_retry(backend)
-        shop._require_clean(paid)
-        guard(paid, "withdraw")
-        assert instance is not None  # 付款核验已绑定保管箱中的唯一实例。
-        withdrawal = _withdraw(backend, guard, item_id=item_id, sn=sn, instance=instance)
-        # 保留原来的 0.5 秒交付和最多 5 秒采样预算，凭证齐全即继续，不重发取出。
-        state = browser.flow.ensure(withdrawal, initial=Outcome(paid, 0), attempts=1, wait=5.5).state
+
+        def delivered(page: JsonObject | None) -> bool:
+            if page is None:
+                return False
+            shop._require_clean(page)
+            guard(page, "paid")
+            return instance is not None
+
+        paid = browser.flow.wait_for(
+            "pet_payment_delivery",
+            lambda: shop._sample(backend),
+            delivered,
+            wait=5,
+            failure=("locker_mismatch", "已扣款，尚未确认保管箱新增原商品。"),
+        )
+        assert paid is not None
+        browser.locker, browser.balances = paid["locker"], shop._balances(paid)
+        return next(i for i, row in enumerate(browser.locker["items"]) if row["instance"] == instance)
+
+    def withdraw_one(self, index: int, free: set[tuple[int, int]] | None = None) -> JsonObject:
+        """新旧库存共用一次双击；点击前定位原实例，随后核对其移出凭证与余额。"""
+        browser = self.browser
+        backend = browser.backend
+        original = browser.locker["items"]
+        row = original[index]
+        item_id, sn, instance = row["item_id"], row["sn"], _instance(row)
+
+        def observe() -> JsonObject | None:
+            state = shop._sample(backend)
+            if state is None:
+                return None
+            shop._require_clean(state)
+            self.check_shop(state)
+            locker = state["locker"]
+            if (
+                locker.get("complete") is not True
+                or shop._balances(state) != browser.balances
+                or not isinstance(locker.get("items"), list)
+                or (not self.fill and locker != browser.locker and locker["items"] != [])
+            ):
+                raise ClientError("locker_changed", "取出期间保管箱或余额发生意外变化。")
+            return state
+
+        def received(state: JsonObject | None) -> bool:
+            if state is None:
+                return False
+            locker = state["locker"]
+            receipt = locker.get("last_withdrawal")
+            return (
+                all(i["instance"] != instance for i in locker["items"])
+                and isinstance(receipt, dict)
+                and type(receipt.get("slot")) is int
+                and receipt["slot"] > 0
+                and receipt == dict(item_id=item_id, sn=sn, instance=instance, slot=receipt["slot"])
+            )
+
+        def take(state: JsonObject | None) -> None:
+            assert state is not None
+            positions = [i for i, current in enumerate(state["locker"]["items"]) if current == row]
+            if len(positions) != 1:
+                raise ClientError("withdrawal_unknown", "未确认保管箱内的原实例，不能再次取出。")
+            x, y = _locker_point(positions[0])
+            g = state["game_geometry"]
+            if type(g.get("x")) is not int or type(g.get("y")) is not int or min(g["x"], g["y"]) < 0:
+                raise ClientError("game_geometry_unavailable", "无法定位商城内容窗口。")
+            if self.fill:
+                require_management(bot_root(backend.root), "pet")
+            self.attempted = self.pending = True
+            backend.desktop([{"action": "double-click", "x": g["x"] + x, "y": g["y"] + y}])
+
+        withdrawal = Operation(
+            "pet_withdraw", observe, received, take, ("withdrawal_unknown", "未确认原实例取出凭证。")
+        )
+        initial = browser.flow.wait_for(
+            "pet_withdraw_ready",
+            observe,
+            lambda page: page is not None,
+            wait=5,
+            failure=("locker_unavailable", "未能核实取出前的保管箱。"),
+        )
+        state = browser.flow.ensure(withdrawal, initial=Outcome(initial, 0), attempts=1, wait=5.5).state
         assert state is not None
         receipt = state["locker"]["last_withdrawal"]
-        destination = (item_id // 1000000, receipt["slot"])
-        if destination not in free:
-            raise ClientError("withdrawal_unknown", "未确认原实例取到空槽。")
-        free.remove(destination)
-        # 只有核实本笔扣款、清箱和取出后才推进浏览基准；场景与保管箱代次不变。
-        browser.locker, browser.balances = state["locker"], shop._balances(state)
+        if free is not None:
+            destination = (item_id // 1000000, receipt["slot"])
+            if destination not in free:
+                raise ClientError("withdrawal_unknown", "未确认原实例取到空槽。")
+            free.remove(destination)
+        browser.locker = state["locker"]
         self.pending = False
-        return {**receipt, "price": price, "credit_after": credit_after}
+        return receipt
+
+    def buy_one(
+        self, located: JsonObject, *, item_id: int, sn: int, price: int, free: set[tuple[int, int]]
+    ) -> JsonObject:
+        index = self.purchase_one(located, item_id=item_id, sn=sn, price=price)
+        receipt = self.withdraw_one(index, free)
+        return {**receipt, "price": price, "credit_after": self.browser.balances[0]}
+
+
+def fill_set(backend: Backend, *, manifest: str, pet_id: int, instance: int, buy: bool) -> JsonObject:
+    """原宠只按当前缺件补齐；先逐件取回已有库存，再按每件实时售价决定是否购买。"""
+    rows = _parse_manifest(manifest)
+    if rows[0][0] != pet_id or rows[0][2] or type(instance) is not int or not 0 < instance <= 0xFFFFFFFF:
+        raise ClientError("pet_purchase_rejected", "未确认原宠物与零价清单。", {"cause": "invalid_target"})
+    checkout = None
+    on_map = False
+    try:
+        browser = pet_offers._Browser(backend)
+        browser.check(field=True)
+        on_map = True
+        require_management(bot_root(backend.root), "pet")
+        before = _field(browser, pet_id, returned=False, existing=instance)
+        owned = set(before.worn.values()) | set(before.slots.values())
+        targets = {item: sn for item, sn, _ in rows[1:]}
+        missing = {item: sn for item, sn in targets.items() if item not in owned}
+        delivered = set()
+        identity = {"character_id": browser.cid, "pet_id": pet_id, "instance": instance}
+        if not missing:
+            return dict(identity, status="filled", withdrawn=0, purchased=0, spent=0)
+        if not before.free:
+            raise ClientError("inventory_full", "装备栏前 24 格没有空位。")
+
+        on_map = False
+        checkout = _Checkout(browser, before.generation, fill=True)
+        failure = cause = None
+        withdrawn = purchased = 0
+        try:
+            checkout.verify_initial()
+            credit = browser.balances[0]
+            # 原生清单按顺序压紧；重登后 SN 可以为 0，已购实物只按物品号匹配，按原实例核销。
+            serials = set()
+            for row in browser.locker["items"]:
+                if (
+                    not isinstance(row, dict)
+                    or type(row.get("item_id")) is not int
+                    or type(row.get("sn")) is not int
+                    or row["sn"] < 0
+                    or type(row.get("quantity")) is not int
+                    or (row["item_id"] in missing and row["quantity"] != 1)
+                    or _instance(row) in serials
+                ):
+                    raise ClientError("locker_unavailable", "未确认完整保管箱中的物品或唯一实例。")
+                serials.add(row["instance"])
+            while len(delivered) < len(before.free):
+                index = next((i for i, row in enumerate(browser.locker["items"]) if row["item_id"] in missing), None)
+                if index is None:
+                    break
+                receipt = checkout.withdraw_one(index)
+                delivered.add(receipt["item_id"])
+                del missing[receipt["item_id"]]
+                withdrawn += 1
+
+            for item_id, sn in missing.items():
+                if len(delivered) >= len(before.free) or not buy:
+                    cause = "purchase_disabled" if not buy else "inventory_full"
+                    break
+                try:
+                    located = pet_offers._locate(browser, item_id=item_id, sn=sn)
+                    price = shop._matching_item(located, sn, item_id)["price_candidate"]
+                    index = checkout.purchase_one(located, item_id=item_id, sn=sn, price=price)
+                except ClientError as error:
+                    if checkout.pending or error.code not in (
+                        "cashshop_item_unverified",
+                        "cashshop_purchase_rejected",
+                        "cashshop_duplicate",
+                        "cashshop_modal_mismatch",
+                    ):
+                        raise
+                    cause = error.code
+                    continue
+                serial = browser.locker["items"][index]["instance"]
+                if serial in serials:
+                    raise ClientError("locker_mismatch", "新购装备实例重复。")
+                serials.add(serial)
+                purchased += 1
+                # 付款已按扣款和实物核销。此时若取出前撤权，实物留在箱内，下次只取不重买。
+                checkout.pending = False
+                checkout.withdraw_one(index)
+                delivered.add(item_id)
+        except ClientError as error:
+            # 已核销的前几件不因后续浏览或选品中断而丢失；退出和回图仍须核实目标实物与余额。
+            if checkout.pending or (
+                not withdrawn
+                and not purchased
+                and error.code
+                not in (
+                    "management_disabled",
+                    "management_unavailable",
+                    "locker_not_visible",
+                )
+            ):
+                failure = error
+                raise
+            cause = error.code
+        finally:
+            if not checkout.pending:
+                on_map = browser.return_to_map(failure, before_exit=checkout.before_exit)
+        after = _field(browser, pet_id, returned=True, existing=instance)
+        held = set(after.worn.values()) | set(after.slots.values())
+        if after.generation <= checkout.locker["generation"] or not delivered <= held:
+            raise ClientError("delivery_mismatch", "回图后未核对到原宠与本次取出的装备。")
+        complete = targets.keys() <= held
+        return {
+            "status": "filled" if complete else "partial",
+            **identity,
+            "withdrawn": withdrawn,
+            "purchased": purchased,
+            "spent": credit - browser.balances[0],
+            **({"cause": cause} if cause and not complete else {}),
+        }
+    except ClientError as error:
+        details = {
+            "cause": error.code,
+            **{k: error.details[k] for k in ("workflow", "cleanup_error") if k in error.details},
+        }
+        if on_map and (checkout is None or not checkout.attempted):
+            raise ClientError("pet_purchase_rejected", "未提交付款或取出。", details) from error
+        raise ClientError("pet_purchase_unconfirmed", "未确认原宠装备交付，不得重放。", details) from error
 
 
 def checkout_set(backend: Backend, *, manifest: str) -> JsonObject:
@@ -379,9 +602,9 @@ def checkout_set(backend: Backend, *, manifest: str) -> JsonObject:
         browser = pet_offers._Browser(backend)
         browser.check(field=True)
         on_map = True
-        expected, _, generation, free = _field(browser, pet_id, returned=False)
+        before = _field(browser, pet_id, returned=False)
         on_map = False
-        checkout = _Checkout(browser, generation)
+        checkout = _Checkout(browser, before.generation)
         receipts = []
         failure = None
         try:
@@ -401,7 +624,7 @@ def checkout_set(backend: Backend, *, manifest: str) -> JsonObject:
                 }
             for item_id, sn, price in rows:
                 located = pet_offers._locate(browser, item_id=item_id, sn=sn, price=price)
-                receipt = checkout.buy_one(located, item_id=item_id, sn=sn, price=price, free=free)
+                receipt = checkout.buy_one(located, item_id=item_id, sn=sn, price=price, free=before.free)
                 instance = receipt["instance"]
                 kind = 5 if item_id == pet_id else 1
                 if (kind == 5 and (len(instance) > 10 or int(instance) > 0xFFFFFFFF)) or (
@@ -409,7 +632,7 @@ def checkout_set(backend: Backend, *, manifest: str) -> JsonObject:
                 ):
                     checkout.pending = True
                     raise ClientError("withdrawal_unknown", "未确认原实例可交接给后续操作。")
-                expected[kind, receipt["slot"]] = item_id
+                before.slots[kind, receipt["slot"]] = item_id
                 receipts.append(receipt)
                 credit = receipt["credit_after"]
         except ClientError as error:
@@ -418,10 +641,10 @@ def checkout_set(backend: Backend, *, manifest: str) -> JsonObject:
         finally:
             if not checkout.pending:
                 on_map = browser.return_to_map(failure, before_exit=checkout.before_exit)
-        after, pet, returned_generation, _ = _field(browser, pet_id, returned=True)
-        if returned_generation <= checkout.locker["generation"] or pet != receipts[0]["instance"]:
+        after = _field(browser, pet_id, returned=True)
+        if after.generation <= checkout.locker["generation"] or after.instance != receipts[0]["instance"]:
             raise ClientError("delivery_unknown", "回图后未确认新场景中的原宠物实例。")
-        if after != expected:
+        if after.slots != before.slots:
             raise ClientError("delivery_mismatch", "回图后库存变化与整套取出槽位不符。")
         return {
             "status": "delivered_set",

@@ -23,7 +23,7 @@ local function place(c, point)
     c:advance(100)
 end
 
-local function start(id, size, origin, authorization, incomplete)
+local function start(id, size, origin, authorization, incomplete, wrong)
     local c = Client.new()
     c:allow("move", "jump", "npc_talk", "npc_reply", "party")
     c.character.id, c.character.level, c.world.map_id = id, 40, origin or seven
@@ -36,20 +36,22 @@ local function start(id, size, origin, authorization, incomplete)
         end
     end
     c.character.party = { status = "joined", id = 19, generation = 2, leader_id = 10 + size, member_ids = members }
-    c.scene.party_events = { clear = false, wrong = 0, pickups = {} }
+    c.scene.party_events = { clear = false, wrong = wrong or 0, pickups = {} }
     c.shop = { open = false }
     c:start(true)
     c:manage("party", "coordination", "chat", "travel", authorization or "lpq")
-    c:advance(400)
     c.scene.players_complete = not incomplete
-    c:enter(eight, -190, 454)
+    if origin ~= eight then
+        c:advance(400)
+        c:enter(eight, -190, 454)
+    end
     place(c, { -190, 454, 191 })
     c:advance(300)
     return c
 end
 
--- 只开废都、无完整五人队或主控中途启动，都不能仅凭地图接手。
-for _, args in ipairs({ { 11, 5, seven, "quest" }, { 11, 4 }, { 11, 5, eight } }) do
+-- 只开废都或无完整五人队，都不能仅凭地图接手。
+for _, args in ipairs({ { 11, 5, seven, "quest" }, { 11, 4 } }) do
     local c = start(table.unpack(args))
     assert(not c:session("lib.lpq.run") and #c.held == 0 and c:count("npc_talk") == 0)
 end
@@ -91,7 +93,7 @@ end
 
 -- 真人队长自选五号箱。队员按真实站位换组；过期通报与旁观者发言均不能改组。
 do
-    local c = start(13, 5)
+    local c = start(13, 5, eight)
     local leader = c.scene.players[4]
     leader.x, leader.y = -82, -184
     place(c, points[3])
@@ -153,8 +155,25 @@ do
     reply(c, talk, "欢迎来到玩具塔，请站在箱子上。")
 end
 
+-- 已有判错说明题目已领，历史次数不能排除当前站位。新检查派发后主控重启也不重复检查。
+do
+    local c = start(15, 5, eight, "lpq", false, 2)
+    place(c, npc)
+    c:advance(800)
+    assert(c:count("npc_talk") == 0 and c:session("lib.lpq.run").return_reason.spot == 9)
+    place(c, points[9])
+    local check = c:expect("npc_talk")
+    c:dispatch(check)
+    c:cancel()
+    c:advance(500)
+    assert(c:session(check.session_id).control_released)
+    c:start(true)
+    c:advance(2000)
+    assert(not c:session("lib.lpq.run") and c:count("npc_talk") == 1 and #c.held == 0)
+end
+
 local function lead(size)
-    local c = start(10 + size, size)
+    local c = start(10 + size, size, eight)
     place(c, npc)
     reply(
         c,

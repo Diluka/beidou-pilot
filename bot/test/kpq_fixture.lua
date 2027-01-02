@@ -1,7 +1,7 @@
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
 local M = {}
 
--- 玩家带队。首关只能从城内亲历换图；不预置题量、执行者、检查点或主控状态。
+-- 默认玩家带队。不预置题量、执行者、检查点或主控状态。
 function M.city(opts)
     opts = opts or {}
     local c = Client.new()

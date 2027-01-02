@@ -208,6 +208,38 @@ local function release_scroll(self, context)
     end
 end
 
+-- 回图同拍可能先收到新命令。收据照常核销，是否执行下一步由当前工作流决定。
+local function settle_pet(self, context)
+    local receipt, game = self.receipt, context.game
+    self.receipt = nil
+    local op, result = receipt.operation, receipt.result
+    if receipt.character_id ~= game.character.id or result.map_id ~= game.world.map_id
+        or result.scene_generation ~= game.world.scene_generation then return nil, "pet_target_changed" end
+    local next_op, reason = startup.step(self.job, game, op, result)
+    if op.kind == "pet_fill" then
+        io_module.event(context, "agent/pet_fill", {status = result.status, withdrawn = result.withdrawn,
+            purchased = result.purchased, spent = result.spent, cause = result.cause, reason = reason})
+    elseif op.kind == "pet_wear_set" then
+        io_module.event(context, "agent/pet_wear", {status = result.status, completed = result.completed,
+            map_id = game.world.map_id, reason = reason, cause = result.cause})
+        -- 键位、物品或宠物身份不符不能靠定时开包修复。只有点击前的临时窗口冲突可再检查。
+        if reason == "pet_wear_rejected" and (result.status ~= "rejected"
+            or result.cause ~= "window_changed" and result.cause ~= "inventory_focus_changed") then
+            reason = result.cause or "wear_unavailable"
+        end
+    end
+    return next_op, reason
+end
+
+local function end_pet(self, context, reason)
+    local job = self.job
+    local pending = reason == "active" and job.login_pet
+        or (reason == "pet_wear_rejected" or reason == "wear_observed") and job.startup and job.startup.fill_buy ~= nil
+    self.pet.done, self.pet.reason, self.report.pet = true, pending and "pet_fill_pending" or reason, reason
+    self.report.pet_missing = job.startup and job.startup.missing or job.pet_missing
+    self.next_wear = context.tick.time + 10
+end
+
 function M.cancel(self, context, reason)
     if self.job and self.job.kind == "gacha" then gacha.finish(self, context, reason or "cancelled") end
     release_scroll(self, context)
@@ -219,7 +251,18 @@ function M.cancel(self, context, reason)
         context.game.player.stop("owned")
     end
     if self.trade_fence then self.trade_error = "trade_unconfirmed" end
-    if self.job and self.job.kind == "pet" then self.pet.done, self.pet.reason, self.report.pet = true, "cancelled", "cancelled" end
+    if self.job and self.job.kind == "pet" then
+        local status, state = "cancelled", self.job.startup
+        if state and state.resume_only then
+            local op, outcome
+            if self.receipt and not self.pet_window then op, outcome = settle_pet(self, context)
+            else op = self.pet_window and self.pet_window.operation end
+            if reason == "superseded" then
+                status = outcome or op and (state.fill_buy ~= nil and "pet_fill_pending" or "active") or status
+            end
+        end
+        end_pet(self, context, status)
+    end
     self.pet_window, self.report.pet_refuge = nil, nil
     if self.query then query.cancel(self.query) end
     self.job, self.query, self.plan, self.child, self.receipt = nil, nil, nil, nil, nil
@@ -262,13 +305,12 @@ local function finish(self, context, reason)
         or reason == "bound" or reason == "dismissed"
     if self.query then query.cancel(self.query) end
     if job.kind == "pet" then
-        self.pet.done, self.pet.reason, self.report.pet = true, reason, reason
-        self.report.pet_missing = job.startup and job.startup.missing or job.pet_missing
+        end_pet(self, context, reason)
         self.pet_window, self.report.pet_refuge = nil, nil
-        self.next_wear = context.tick.time + 10
         -- ok 决定是否交还暂存目标；召唤结果仍以 reason 为准，未确认也不能重发。
         ok = job.login_pet ~= nil and job.previous ~= nil
-            or job.upkeep == true and (reason == "ready" or reason == "equipment_partial" or reason == "pet_wear_rejected")
+            or job.upkeep == true and (reason == "ready" or reason == "equipment_partial" or reason == "pet_wear_rejected"
+                or reason == "wear_observed" or reason == "pet_purchase_rejected")
         self.restocked = reason == "ready" or reason == "active" or reason == "equipment_partial"
         self.medicine.next_at = 0
         self.report.supply = "watching"
@@ -390,9 +432,13 @@ function M.release(self, context, sessions)
         if reason then return finish(self, context, reason) end
     elseif self.pet_window then
         if self.job.purchase then
-            local ok, reason = startup.validate(self.job, game, action.operation)
-            if not ok then return finish(self, context, reason) end
-            if action.operation.kind == "pet_wear_set" then
+            local operation, reason = startup.release(self.job, game, action.operation)
+            if not operation then return finish(self, context, reason) end
+            action.operation, self.pet_window.operation = operation, operation
+            if operation.kind == "pet_fill" and not pet.allowed(self.root, "pet_set") then
+                operation.buy, self.job.startup.fill_buy = 0, 0
+            end
+            if operation.kind == "pet_wear_set" then
                 -- 交接后主控不再运行，背包打开前仍须能发现这段时间内的击退。
                 local c = game.character
                 action.origin = {x = c.x, y = c.y, hp = c.hp}
@@ -1011,7 +1057,7 @@ local function supply_step(self, context)
 end
 
 local function prepare_wear(self, context)
-    local wear, reason, missing = startup.resume_wear(self.job, context.game)
+    local wear, reason, missing = startup.resume_wear(self.job, context.game, pet.allowed(self.root, "pet_set") and 1 or 0)
     self.job.pet_missing = missing
     if not wear then return finish(self, context, reason or "active") end
     self.job.purchase = true
@@ -1022,26 +1068,16 @@ local function check_pet(self, context, busy)
     local game = context.game
     local owned, id, slot = ownership(game.inventory)
     if self.receipt then
+        if self.job.purchase then
+            local next_op, reason = settle_pet(self, context)
+            return next_op or finish(self, context, reason or "purchase_unconfirmed")
+        end
         local receipt = self.receipt
         self.receipt = nil
         local op, result = receipt.operation, receipt.result
         if receipt.character_id ~= game.character.id or result.map_id ~= game.world.map_id
             or result.scene_generation ~= game.world.scene_generation then
             return finish(self, context, "pet_target_changed")
-        end
-        if self.job.purchase then
-            local next_op, reason = startup.step(self.job, game, op, result)
-            if op.kind == "pet_wear_set" then
-                io_module.event(context, "agent/pet_wear", {status = result.status, completed = result.completed,
-                    map_id = game.world.map_id, reason = reason, cause = result.cause})
-                -- 键位、物品或宠物身份不符不能靠定时开包修复。只有点击前的临时窗口冲突可再检查。
-                if reason == "pet_wear_rejected" and (result.status ~= "rejected"
-                    or result.cause ~= "window_changed" and result.cause ~= "inventory_focus_changed") then
-                    reason = result.cause or "wear_unavailable"
-                end
-            end
-            if next_op then return next_op end
-            return finish(self, context, reason or "purchase_unconfirmed")
         end
         if op.item_id ~= id or op.slot ~= slot then return finish(self, context, "pet_target_changed") end
         if not result.ok or (result.status ~= "active" and result.status ~= "stored") then
@@ -1119,18 +1155,19 @@ local function follow_pet(self, context, request)
             window = window}
     end
     request.login_pet = nil
-    self.pet.done, self.pet.reason, self.report.pet = true, reason, reason
+    self.pet.done, self.pet.reason, self.report.pet = true, reason == "active" and "pet_fill_pending" or reason, reason
     self.restocked = reason == "active"
     io_module.event(context, "agent/pet", {status = reason, automatic = true})
 end
 
--- 日常只从当前实物生成续穿操作，不重进首购或召唤。启动失败中只有明确未双击的拒绝可恢复。
+-- 已经进店的日常只续穿。登录时因跟随或临时窗口让出的查箱，在安全空档按现物重算。
 -- 新会话从首次观察重新计时，补给、领奖的交接不会让未决变成可重试。
 local function check_wear(self, context, now)
     self.next_wear = now + 10
     local game = context.game
     local job = {kind = "pet", auto = true, purchase = true, upkeep = true}
-    local op, status, missing = startup.resume_wear(job, game)
+    local buy = self.pet.reason == "pet_fill_pending" and (pet.allowed(self.root, "pet_set") and 1 or 0) or nil
+    local op, status, missing = startup.resume_wear(job, game, buy)
     if status == "equipment_partial" or status == "ready" then
         self.report.pet_missing, self.pet.reason, self.report.pet = missing, status, status
     end
@@ -1155,28 +1192,14 @@ local function notice_page(dialog)
         and dialog.choices and #dialog.choices == 0 and dialog.lines and #dialog.lines > 0
 end
 
--- 新出现的专用页面先给维护流程一拍认领。仅凭 NPC 编号不能一直等一个没启动的任务。
-function M.claim_dialog(self, context, dialog, menu)
+-- 传送步骤可以直接使用当前菜单；其他行程到确实需要操作时再报告阻塞。
+function M.claim_menu(self, context)
     local job = self.job
-    if menu and job and job.target and job.target ~= context.game.world.map_id
+    if job and job.target and job.target ~= context.game.world.map_id
         and (job.kind == "move" or job.kind == "supply" or job.kind == "follow_travel")
         and not (job.close_menu or job.no_teleport or job.teleport_blocked or self.child or self.scroll) then
         self.travel_menu = true
-        return true
     end
-    local guide = dialog.npc_id == 9010000 and context.agent_login and not self.pet.done
-        and config.enabled(self.root, "pet")
-    local notice = notice_page(dialog) and self.notice_generation ~= context.game.world.scene_generation
-        and (self.job or config.enabled(self.root, "travel"))
-    if not guide and not notice then return false end
-    if self.job then
-        local op = self.pet_window and self.pet_window.operation.kind
-        return notice or op == "pet_login" or op == "pet_set_login"
-    end
-    local page = dialog.dialog_address or dialog.npc_id
-    if self.suppress or self.offered_dialog == page then return false end
-    self.offered_dialog = page
-    return true
 end
 
 function M.pause_route(self)
@@ -1243,10 +1266,10 @@ function M.offer(self, context, world, request, busy)
     local blocked = busy and "activity_busy" or self.suppress and "suppressed" or self.feeding and "feeding"
         or (game.world.dead or game.character.hp == 0) and "character_dead"
     local window = dialog and dialog.dialog_open or game.shop and game.shop.open
-    local notice = dialog and dialog.dialog_open and notice_page(dialog) and not (game.shop and game.shop.open)
-        and self.notice_generation ~= game.world.scene_generation and config.enabled(self.root, "travel")
-    pool.update(queue, "notice", notice, pool.URGENT, blocked)
     local pet_enabled = config.enabled(self.root, "pet")
+    if self.suppress and self.pet.reason == "pet_fill_pending" then
+        self.pet.reason, self.report.pet = "cancelled", "cancelled"
+    end
     local guide = context.agent_login and dialog and dialog.npc_id == 9010000
     local login = pet_enabled and not self.pet.done and not kind
     local facts = game.character.pet_care
@@ -1267,7 +1290,9 @@ function M.offer(self, context, world, request, busy)
     pool.update(queue, "follow_pet", follow_pet, 45, blocked or window or waiting_pet)
     if pet_enabled and self.pet.done then self.next_wear = self.next_wear or now + 10 end
     local status = self.pet.reason
-    local wearable = status == "active" or status == "ready" or status == "equipment_partial" or status == "pet_wear_rejected"
+    local wearable = status == "active" or status == "ready" or status == "equipment_partial"
+        or status == "pet_wear_rejected" or status == "pet_purchase_rejected" or status == "pet_fill_pending"
+        or status == "wear_observed"
     pool.update(queue, "wear", pet_enabled and self.pet.done and wearable and now >= self.next_wear, pool.BACKGROUND, blocked or window)
 
     -- 三格只预警。真满、缺药或装备不合用时共用一次行程，不能让每次捡物都抢走战斗。
@@ -1300,7 +1325,6 @@ function M.dispatch(self, context, request, goal, op)
     local id = goal.id
     if goal.owner == "medicine" then return daily.step(self, context, id) end
     pool.remove(self.pool, id)
-    if id == "notice" then return {kind = "start_notice"} end
     if id == "follow_pet" then return follow_pet(self, context, request) end
     if id == "pet" then
         local result = check_pet(self, context, false)
@@ -1478,6 +1502,7 @@ function M.step(self, context, status, scheduler)
         if game.world.map_id == job.target then return finish(self, context, "arrived") end
         if not self.plan or game.dialog and game.dialog.dialog_open and not self.travel_menu then return finish(self, context, "relocate") end
     end
+    if job.kind == "move" and game.world.map_id == job.target then return finish(self, context, "arrived") end
     local waiting = wait_dialog(self, context)
     if waiting then return waiting end
     if job.kind == "supply" then

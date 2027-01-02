@@ -51,10 +51,22 @@ local function blocked(change)
     )
     c:wait(function() return c:read("queue/done/" .. id) end)
     c.dialog.dialog_open, c.dialog.npc_id, c.dialog.dialog_address = true, 9000040, "0x104"
+    -- 没有选到可执行动作时，持有猎令也不应计入关窗超时。
+    c:advance(12000)
+    assert(c:session(c.id).status == "running" and not c:read("state.json"):find('"dialog_recovery"'))
+    c.scene.monsters_complete = true
     c:advance(9000)
-    if change then change(c, id) end
+    if change == "disable" then
+        c:manage("travel")
+    elseif change then
+        change(c, id)
+    end
     c:advance(2500)
     local ended = c:session(c.id)
+    if change == stop or change == "disable" then
+        assert(ended.status == "running" and c:read("state.json"):find('"kind":"idle"'))
+        return
+    end
     assert(ended.return_reason == "dialog_blocked" and ended.control_released)
     return ended.return_value.restart_hunt, id
 end
@@ -84,7 +96,7 @@ assert(not blocked(function(c, target)
     local cancel = stop(c, target)
     c:wait(function() return c:read("queue/done/" .. cancel) end)
 end))
-assert(not blocked(function(c) c:manage("travel") end))
+assert(not blocked("disable"))
 
 for _, case in ipairs({ "stop", "replace", "revision", "character", "trade", "return", "catalog", "loading" }) do
     local c = mage()
