@@ -259,7 +259,7 @@ flows:
       - {id: later, kind: action, name: 按条件推迟领取, summary: 时长不足按菜单安排下一次，空间不足留待后续检查。}
       - {id: resume, kind: decision, name: 可以安全续启主控吗, summary: 跨长帧只复查状态，核对原运行、角色、场景、交接终态与放键。, notes: 启动已提交或不明时不重复启动，更不重领。限时主控只用剩余时间。}
       - {id: idle, kind: outcome, name: 放弃旧目标，恢复待命接令, summary: 常驻主控确认未启动时，等同一交接安全就绪后仅恢复待命。, notes: 保留领奖结果，不恢复旧目标或自动维护交接。窗口仍阻挡时可停，解除后可接受新行动。身份改变、有人接管或启动结果不明则停止恢复。}
-      - {id: window, kind: decision, name: 仍有窗口挡住角色吗, summary: 逐层清理不再使用的对话，仍能接收停止。不因关窗重发领取。, concept: companion-bot.dialog-recovery}
+      - {id: window, kind: decision, name: 续启后有操作被挡住吗, summary: 只在下一步确实需要时关窗。没有下一步就留在待机，不重发领取。, concept: companion-bot.dialog-recovery}
       - {id: restart, kind: outcome, name: 重启并保留领奖结论, summary: 持续无法关窗时不再原地等待。只交接仍有效的持续猎令，不恢复旧动作。}
       - {id: restore, kind: outcome, name: 继续当前有效目标或待命, summary: 新指令替换原目标；停止、换图和角色变化都不恢复旧请求。}
       - {id: failed, kind: outcome, name: 停止交接并报告原因, summary: 保留失败阶段和是否已提交的证据，不能以重试领取来探测。}

@@ -85,7 +85,8 @@ pilot client idle dev/NAME
 - 两种移动写法等价，选一种即可。`--json` 传单个 [Web 动作对象](../web/lib/contracts.ts)，支持上述生命周期、`bot-start`、`bot`（`kind` 仅限 `follow`、`status`、`kpq`、`lpq`）、`move`、`combat`、`hunt`、`idle`、`supply`、`revive` 和 `party-invite/party-leave/party-disband`。队伍动作带新鲜 `party.sceneGeneration`、`party.partyGeneration` 作为同名字段；邀请另传 `targetId`（同图 `players[].id`）。不传来源、凭据、原始 CLI 或点击指令。
 - 提交后保存 `job.id`，检查 `interrupt`，按编号 `get`；`list` 的 `jobs` 可按角色核对 `source=web/agent/director`、动作及进度。`queued/running` 是 Web 作业排队或运行，`deferred` 表示已投递给机器人但未确认执行，`accepted` 表示主控已受理，这些状态都不证明完成。按 `job.requestId` 对照角色现场，不要重发。`succeeded` 仍要核对游戏事实；`partial/failed/cancelled/unknown/superseded` 分别表示部分完成、失败、取消、未知、被替换。退出 0 表示调用成功，不保证作业成功。
 - `status.bot.canReceive` 表示已核实收件身份，`status.bot.ready` 表示主控已就绪。交接或短暂无图时可投递前往地图、跟随和停止等不依赖本图的指令。仅有退出的前驱、没有对应唤醒或持锁的交接租约时，报告 `canReceive=false`、`handoff_unconfirmed`，先核对接替者，不重复提交。`bot` 的 `follow`、`status` 默认有效期 300 秒，`ttl=0` 不跨主控；`kpq`、`lpq` 报名要求已入图，`ttl` 省略或填 0 都按 10 秒处理。
-- [时空裂缝整局](../bot/README.md#时空裂缝整局)：在报名大厅 `221024500` 核对原队和分工，只对托管队长执行一次 `pilot action submit dev/NAME --json '{"action":"bot","kind":"lpq"}'`，等价于 MCP `submitWorkbenchAction` 的 `{"role":"dev/NAME","request":{"action":"bot","kind":"lpq"}}`。玩家带队时自行报名，队员随原队入首关。用 `pilot client activity dev/NAME` 查 `fact.activity.kind=lpq`、`phase=active`，用 `pilot client status dev/NAME` 查 `status.bot.lpq.level`（1～11）。关号缺失不代表通关；结束时逐人核实领奖入包和回大厅。
+- `kpq`、`lpq` 只用于明确让托管队长代报名。关内无需补发指令：队长和队员按当前身份、地图和授权接管，不看谁报名。范围见[废都](../bot/README.md#废弃都市组队任务)和[时空裂缝](../bot/README.md#时空裂缝整局)。
+- 时空裂缝代报名：在大厅 `221024500` 核对队伍和分工，只对托管队长执行一次 `pilot action submit dev/NAME --json '{"action":"bot","kind":"lpq"}'`，等价于 MCP `submitWorkbenchAction` 的 `{"role":"dev/NAME","request":{"action":"bot","kind":"lpq"}}`。用 `pilot client activity dev/NAME` 查 `fact.activity.kind=lpq`、`phase=active`，用 `pilot client status dev/NAME` 查 `status.bot.lpq.level`（1～11）。关号缺失不代表通关；结束时逐人核实领奖入包和回大厅。
 - 仅当 `canCancel=true` 时，才能按编号停止已有请求号且仍在排队或执行的移动、战斗或狩猎。`cancel` 返回**独立的 idle 作业**，分别查新旧编号。服务核对本次运行和排队或执行中的目标请求号（32 位小写十六进制，区别于作业 ID），并比对停止回执的 `target_request_id`。旧版不支持或目标变化时，不能降级为无条件停止。`client idle` 用于明确要求结束工作台当前目标，保留主控与客户端。
 - 参数错误退出 2，调用失败退出 1。写请求不自动重试；超时、中断、无有效回执或状态未知时先查 `pilot job list dev/NAME`、已知编号和现场，不重放、不改走宿主。Web 不可用时保留未知，恢复后再核对。
 
@@ -472,10 +473,11 @@ GUI 容器在自身网络命名空间启用回环游戏端口 NAT，连接已核
 | `pet check ITEM --slot SLOT`、`pet summon ITEM --slot SLOT [--pet-instance INSTANCE]` | 单宠出战核验和受控召唤。需先停止脚本。传入实例号时须从原生快照确认同一只。普通现金页可滚回原槽，仅在明确收起且前台槽位复核一致时双击一次，已出战不切换。不购买宠物。 |
 | `pet offers` | 核对无宠、空保管箱、前 24 格空位、余额和原版在售单品，浏览后退出商城，不购买。 |
 | `dialog dismiss-notice --npc-id 9000066` | 仅限 Agent 主控在原角色放键后交接，核实单一、非脚本、无选项的任务说明页，点一次结束并复读；不会选择任务或确认交易。 |
-| `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 核实原装备正槽及出战宠物，原版双击穿戴一件，在原图核对原槽清空、当前穿戴新增目标且旧件未丢失。 |
-| `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出本批可穿实物的 `物品号:原槽;`，一次开包，逐件确认。已有宠物可只穿部分，`completed` 是本批实际穿戴件数，`set_complete` 才说明整套是否齐全。组队血条可保留，背包仍须在前台。首件双击前的窗口拒绝可日后复核；受击、离地或移位时中断，结果不明不重试。 |
+| `pet wear ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE` | 已穿跳过。背包前 24 格用于定位待穿实物；双击后只按原宠目标装备栏确认，不要求原槽清空。 |
+| `pet wear-set --manifest LIST --pet-id PET --pet-instance INSTANCE --origin X Y HP` | 仅供主控交接。按预设顺序列出本批 `物品号:原槽;`，一次开包，逐件按原宠装备栏确认。`completed` 是本批已穿件数，不代表整套齐全。组队血条可保留，背包仍须在前台。受击、离地或移位时中断，已双击而结果不明不重放。 |
+| `pet fill-set --manifest LIST --pet-id PET --pet-instance INSTANCE [--buy]` | 仅供原主控同角色交接。`pet` 允许取回缺件；`--buy` 另需 `pet_buy` 和 `cash`，会实际消费点券。`withdrawn`、`purchased`、`spent` 分别记录取回旧库存件数、新购件数和实付点券。`filled`、`partial` 说明物品是否齐备，不代表穿戴成功。 |
 | `pet feed 2120000 --slot SLOT --pet-id PET --pet-instance INSTANCE --fullness N --before COUNT` | 只在饱满度严格低于 70 时通过 tick `use_item(2120000)` 喂一次。槽位与宠物参数用于核对，不指定游戏目标。确认原槽减一和同一实例饱满度上升。 |
-| `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 仅在对应功能挂件已穿、原药栏与目标药品均可核实时修正一栏。调用原版配置功能，不开窗口，原图确认目标栏更新、另一栏和药品数量不变。 |
+| `pet hp ITEM --slot SLOT --pet-id PET --pet-instance INSTANCE --previous OLD`、`pet mp …` | 原宠目标药栏已达标时返回 `already_bound=true`。改栏前核实对应挂件、药栏和现药，调用原版配置功能，不开窗口，在原图按原宠目标药栏确认。 |
 | `hotkeys`、`bind` | 读取当前键位、拖放绑定物品或技能 |
 | `shop read/open/buy/sell/close` | 普通商店读取、精确 NPC 开店、指定买卖与关店；开关和交易均由游戏线程调用原版语义函数并以后验观察确认 |
 | `shop read --include-recharges` | 仅按背包实际持有的飞镖、子弹和当前商店有价的基础商品核价，返回未满组 `recharges` 和可购组 `groups`，包含精通加成。卖出行 `raw_price` 不是充值费用。 |
@@ -542,7 +544,7 @@ workbenches/workbench dev/NAME quick teleport apply --destination 101000000
 
   签到和在线领取在最终点击前检查游戏日。若已跨日或两秒的点击有效期可能跨过北京时间零点，结束旧页并返回 `rejected/reward_day_changed`。[Agent 主控](../bot/README.md#自动签到与在线奖励) 默认自动签到、领取在线奖励；这些命令供无活动脚本时单独使用，无须在 Bot 运行时另行调用。
 
-  若本次窗口、角色、场景、焦点、正文与选项都不变，仅布局变化，点击前可在 1.5 秒内重读同一页。仍无法定位时只尝试结束已核实的本页，不再点击领取。进入在线列表或选择档位被明确拒绝时，保留 `script_center_rejected`，只按原页观察序号尝试结束，关窗失败另报 `close_error`。原生桥在移动和按下前复核同一菜单及结束按钮；焦点、窗口或控件布局发生变化时不按下。流程结束后仍有对话，由[常驻主控逐层清理](../bot/README.md#遗留对话自动恢复)，不会再次签到或领取。
+  若本次窗口、角色、场景、焦点、正文与选项都不变，仅布局变化，点击前可在 1.5 秒内重读同一页。仍无法定位时只尝试结束已核实的本页，不再点击领取。进入在线列表或选择档位被明确拒绝时，保留 `script_center_rejected`，只按原页观察序号尝试结束，关窗失败另报 `close_error`。原生桥在移动和按下前复核同一菜单及结束按钮；焦点、窗口或控件布局发生变化时不按下。流程结束后，只有下一步操作确实被挡住时，[常驻主控才处理对话](../bot/README.md#遗留对话自动恢复)，不会再次签到或领取。
 
   脚本中心点击已按下后，即便超时也向原窗口松开。过期、窗口丢失或无法确认松开时，点击结果为未知。回执不明时只观察后继页，不能重发选择；仅在核实对应的列表和本档确认页后继续。宿主续启失败记录 `stage`、`code`、`script_submitted` 及已取得的奖励结果；`script_submitted=false` 仅说明启动请求未发出，不说明奖励是否到账。
 
@@ -618,7 +620,9 @@ pilot action submit dev/NAME --json '{"action":"party-disband","sceneGeneration"
 
 ## 机器人补给
 
-**开启 `pet`、`pet_buy` 和 `cash` 后，`live` 和 `dev` 的常驻主控在没有宠物时都会尝试用游戏点券购入整套宠物与装备。** 预设由 Lua 选择，主控放键并交接 `pet login-buy-set` 或 `pet buy-set`，同一次进店核价、逐件购买并取出。余额不足先退出，允许领奖时最多尝试一次新人福利并重新核对原单。独立 `pet offers` 不会下单。未知交付不自动重试。`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度、当前药栏及装备；`cashshop read --debug` 的 `locker` 只有 `complete=true` 才可判断是否为空，`last_withdrawal` 记录本场最近一次已核实的物品、SN、实例和目的槽。
+**同时开启 `pet`、`pet_buy` 和 `cash` 后，`live` 和 `dev` 的常驻主控都可能实际消费点券：无宠时首购整套，已有原宠时只买背包和保管箱都没有的缺件。** 原宠先穿背包现物，本轮最多进店一次，先取库存再逐件核价购买，回图后重查穿戴和药栏。首购由 Lua 选预设，主控放键并交接 `pet login-buy-set` 或 `pet buy-set`，同一次进店核价、逐件购买并取出。首购余额不足先退出，允许领奖时最多尝试一次新人福利并重新核对原单。独立 `pet offers` 不会下单。未知交付不自动重试。
+
+`inspect skills --debug` 的 `pet_care` 可核对本角色出战实例、饱满度、当前药栏及装备；`cashshop read --debug` 的 `locker` 只有 `complete=true` 才可判断是否为空，`last_withdrawal` 记录本场最近一次已核实的物品、SN、实例和目的槽。
 
 **主控补给**：Web「开始补给」和 `pilot` 的 `supply` 动作与游戏内 `#补给` 和低库存触发共用同一 Lua 补给模块。同版客户端和服务使用 [Bot 共享商店资料](../tools/BOT_SUPPLY.md#共用店铺索引) 选择目的地，每轮按真实库存、金币和现场报价补足全部适用物资，由唯一活动主控处理，不依赖固定练级图或安全图。`job.supplyStatus=completed` 表示已全部补足或无需购买，`partial` 表示仍有缺口；`supply_not_confirmed` 时先核对库存及收据，不重放。可从角色 `state.json` 的 `maintenance` 和 `agent/supply` 事件核对。普通商店的 `shop buy ITEM --count N --expect-npc TEMPLATE --expect-unit-price PRICE` 在交接后复核报价，两项预期必须同时给出，现场不符不下单。
 

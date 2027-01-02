@@ -38,11 +38,13 @@ nodes:
       - {kind: file, value: bot/lib/io.lua, description: 随主控状态回报生效设置。}
   - id: companion-bot.dialog-recovery
     kind: scenario
-    name: 清理当前流程不需要的阻塞对话
-    summary: 主控逐层结束当前流程不需要的对话，远控输入不阻止恢复。关窗不代表原业务成功。
+    name: 解除当前操作遇到的对话阻塞
+    summary: 移动、战斗、副本或维护步骤请求解除阻塞，主控才执行关窗。待机不处理对话，关窗不代表原业务成功。
     aliases: [残窗, 自动关窗, 远控遗留, window_blocked]
     anchors:
-      - {kind: file, value: bot/lib/agent/dialog_recovery.lua, description: 区分正在使用与遗留的对话，等待放键，核实关窗结果。}
+      - {kind: file, value: bot/lib/agent/dialog_recovery.lua, description: 收集当前步骤的阻塞请求，等待放键，核实关窗结果。}
+      - {kind: file, value: bot/lib/movement/executor.lua, description: 先观察到达、跟随站位和路径，有下一步要走时才报告对话阻塞。}
+      - {kind: file, value: bot/lib/combat/executor.lua, description: 攻击被对话挡住时撤下技能并报告，不为等待刷怪而关窗。}
       - {kind: symbol, file: bot/lib/agent/maintenance.lua, value: M.claim_dialog, description: 让实际运行的专用流程优先认领，未接管时仍可恢复。}
       - {kind: file, value: bot/lib/agent/manager.lua, description: 受阻时保留收件能力，恢复时只继续有效目标。}
       - {kind: file, value: cli/beidou_pilot/resident.py, description: 将常驻主控无法解除的阻塞转交给工作台干净重启。}
@@ -90,7 +92,7 @@ nodes:
   - id: companion-bot.kpq
     kind: scenario
     name: 跟队完成废弃都市组队任务
-    summary: 玩家带队入场即配合；纯机器人队伍由实际队长报名。每个队员自己读题、换证和领奖。
+    summary: 按当前关卡与队伍身份分工，队长带队，队员读题换证。不要求由机器人代为报名。
     aliases: [废都, KPQ, 组队副本]
     notes: 游戏队长以本端可信队伍名册为准。机器人只操作自己的客户端，按现场与队友进度协调，不读取玩家对话或背包。本端原版对话等正文分行和按钮位置稳定后才回复。仅当按下前因目标变化被明确拒绝，才在原期限内复核同一 NPC、原窗口和原正文，等按钮重新稳定；换窗、已派发或派发不明不重放。发生停止、替换、失去授权或身份变化时撤回动作；不因仍在副本而重启。角色仍在废都副本时，即使原会话已停或主控刚启动，也不自主切出副本补给、找人或领奖。正常过关、领奖和内拉退场由本局流程处理。
     anchors:
@@ -241,7 +243,7 @@ flows:
     summary: 逐关核实真实换图和物品。停止、撤权或队伍改变即撤回输入，未决交票和领奖不重发。
     startsAt: signup
     steps:
-      - {id: signup, kind: decision, name: 原队从报名大厅入场了吗？, summary: 托管队长按明确命令报名，队员随原队入场。}
+      - {id: signup, kind: decision, name: 本人在时空裂缝的哪一关、是什么身份？, summary: 报名只负责从大厅进场，需队长明确发令。关内按当前地图和队伍身份接管，不依赖谁报名、上张地图或主控启动位置。}
       - {id: early, kind: action, name: 前三关清怪、破箱并搜陷阱房, summary: 分别收齐 25、15、32 张通行证。}
       - {id: rooms, kind: action, name: 按职业分入暗室和箱房, summary: 物理和魔法分工，利用瞬移和隐身收集通行证。}
       - {id: handoff, kind: decision, concept: companion-bot.collection, name: 本关的票已交齐并开门了吗？, summary: 集合交给队长，核实通行证和通关特效。}
@@ -252,7 +254,11 @@ flows:
       - {id: done, kind: outcome, name: 放键并结束本局, summary: 不自动开启下一局。}
       - {id: stop, kind: outcome, name: 停止并报告未完成的步骤, summary: 不把异常退场或交谈派发当成功。}
     transitions:
-      - {from: signup, when: 已确认入场, to: early}
+      - {from: signup, when: 前三关, to: early}
+      - {from: signup, when: 第四或第五关, to: rooms}
+      - {from: signup, when: 第六或第七关, to: jump}
+      - {from: signup, when: 第八关, to: boxes}
+      - {from: signup, when: 首领关, to: boss}
       - {from: signup, when: 拒绝或条件不足, to: stop}
       - {from: early, to: handoff}
       - {from: handoff, when: 前两关通过, to: early}
@@ -274,7 +280,7 @@ flows:
     summary: 独立接管和本局自动推进使用同一套站位。中途停手不重启，不凭发送成功判定过关。
     startsAt: enter
     steps:
-      - {id: enter, kind: decision, name: 本人随原队从第七关进入了吗？, summary: 核对五或六人名册、队长、授权和本次场景。}
+      - {id: enter, kind: decision, name: 本人在第八关且有对应队伍身份吗？, summary: 核对五或六人名册、队长、授权和本次场景，不依赖先到第七关。}
       - {id: plan, kind: action, name: 按名册分配五个箱子, summary: 五人时队长也占位，六人时队长留在箱外。, notes: 先到先走。真人队长自选位置后尽量让他留在原箱。托管队长先找蓝气球领题，队员根据实际在场的队长通报识别带队方式。}
       - {id: check, kind: decision, name: 队长检查后现场出现什么结果？, summary: 托管队长等全队站稳再检查；真人可提前查。, notes: 只有本图收到通关特效才过门。人数不符时关掉本人提示页再核对，不排除答案。漏报通过本局同队聊天补齐；未确认派发结果不重放。}
       - {id: wrong, kind: action, name: 只排除实际占据的五个不同箱子, summary: 缺人、重叠或重复判错不消耗其他组合。}
@@ -298,16 +304,16 @@ flows:
     summary: 不重做原业务，也不接管仍在使用的窗口。停止与目标替换在等待期间仍生效。
     startsAt: [owner]
     steps:
-      - {id: owner, kind: decision, name: 主控可以接管对话吗？, summary: 没有托管授权时不主动关窗。原业务仍在使用时不接管。, notes: 先收件，已核实的传送菜单优先交给本次移动。当前会话的换装、交易或丢物先结算放键。旧换装记录只供核对，不阻挡恢复。副本执行者明确让出的外来窗口也由主控结束，不碰答题或未决退券。撤权后只核对已提交的关窗结果。}
-      - {id: leave, kind: outcome, name: 交给原业务继续处理, summary: 不抢关正在使用的窗口。}
+      - {id: owner, kind: decision, name: 哪个当前步骤需要关窗？, summary: 先收件，按移动或攻击受阻回报、维护等待步骤或副本执行者的关窗请求决定。, notes: 已核实的传送菜单直接用于移动。换装、交易或丢物先结算放键。停手、撤权或者目标已经达成，撤回关窗需求。单有托管开关、活动目标或远控输入不能发起关窗。}
+      - {id: leave, kind: outcome, name: 保留对话, summary: 待机、跟随驻足、等待刷怪或原业务仍在用窗口时，不关窗也不累计重启时间。}
       - {id: check, kind: decision, name: 当前对话有可用的结束按钮吗？, summary: 只结束聚焦对话，不受远控输入、文案或历史采样标记限制。, notes: 只用结束控件，不点确认、下一步或菜单项。叠窗时每次只处理当前层。}
       - {id: wait, kind: decision, name: 还能继续尝试关窗吗？, summary: 记录阻塞，继续收件。换窗后重新判断。, notes: 先结算已有事务，取消过期查询和待发用卷。受阻指令不替换同拍的停止，换图不恢复旧点位。明确未派发不占关窗额度。三次仍未关，或累计观察阻塞十秒后仍无法定位或输入被拒时请求重启。未就绪不计时，相邻样本最多计半秒。}
       - {id: close, kind: decision, name: 只按结束，对话已消失吗？, summary: 确认执行体放键，按下前再次核对原页。派发不等于关闭。, notes: 原生明确因页面不符而未派发时，按新观察重新定位结束按钮，不用等待已派发的关窗动画。总阻塞期限不延长。}
       - {id: restart, kind: outcome, name: 放键并请求重启当前客户端, summary: 故障只结束当前尝试。仅将最新有效的持续狩猎意图交给同角色的直接自动后继，手动重开仍待命。, notes: 先处理停止和替换。重登后核实授权、未决交易、库存和原猎场，重新决定下一步。不恢复窗口、旧执行段或重发未决操作。}
       - {id: resume, kind: outcome, name: 继续最新有效目标或待命, summary: 停止或被替换的目标不会恢复。}
     transitions:
-      - {from: owner, when: 空授权或仍在使用, to: leave}
-      - {from: owner, when: 已托管且无业务使用, to: check}
+      - {from: owner, when: 无关窗需求或授权已撤, to: leave}
+      - {from: owner, when: 当前操作明确受阻且已授权, to: check}
       - {from: check, when: 暂时无法定位, to: wait}
       - {from: check, when: 已解除, to: resume}
       - {from: check, when: 可安全取消, to: close}
@@ -321,7 +327,7 @@ flows:
     summary: 玩家正常报名，机器人自动配合；队长负责拾证、提交和检查答案。
     startsAt: enter
     steps:
-      - {id: enter, kind: decision, name: 队伍已实际入场且允许托管吗？, summary: 核实首关、三或四人名册、队长和队友互见。, notes: 玩家报名无需额外命令。纯机器人队长须明确请求报名，城内队聊逐人确认本人等级和权限后才找拉克里斯；队员能确认同图队长身份即可回话，不等无关玩家资料。准备回信不能启动副本。每次从城内进入首关都重新开始；入场读数暂缺时，等原角色、队伍代次、队长和名册核实，已报名的队长不重发。确认变化或主动停手即结束等待。}
+      - {id: enter, kind: decision, name: 本人在废都哪一关、是什么身份？, summary: 按当前关卡和三或四人队伍身份接管。队长带队、队员配合，不依赖报名人、上一地图或主控启动位置。, notes: 只在要求机器人从城内代为报名时，才先派队长询问队员准备情况并找拉克里斯。场内不报名，缺读等当前身份可核实再推进。未接管时授权生效也按现场判断。已接管的本局停手、换令、撤权或队伍变化后不重开，不把未决交证当成首次执行。}
       - {id: outside, kind: outcome, name: 不启动副本策略, summary: 报名请求、同图或同队均不能单独证明已入场。}
       - {id: resume, kind: decision, name: 异常中断后可接回当前关卡吗？, summary: 确认同一客户端、角色、队伍代次、名册、队长、关卡及场景，等待原会话放键。, notes: 工作台只记执行者编号。只读原生最后一次有效回调，沿用入场期限、题量、报数时刻、队友进度和机关组合。原执行者还在时，外部窗口先等关窗；退券迟到只等原事务，确认未派发才重新按库存决定。主动停止、目标替换、权限或队伍变化、没有安全记录均不接手。不重放对话、交证、过门和领奖。}
       - id: first
@@ -353,7 +359,9 @@ flows:
       - {id: stop, kind: outcome, name: 放键并停止本局动作, summary: 任意阶段停止、换目标或队伍身份改变时生效。, notes: 执行失败但尚未放键时显示失败原因并等待释放，不继续发布旧进度。停手不是离场，仍在副本地图时保留自保，不自动恢复副本外业务；跨图、换频道和外出补给会被拒绝。关卡及奖励图不跟随场外目标；退场图只允许经内拉回城后跟随。确认已离开副本后才解除限制。}
     transitions:
       - {from: enter, when: 未确认或未授权, to: outside}
-      - {from: enter, when: 正常入场已确认, to: first}
+      - {from: enter, when: 当前在首关, to: first}
+      - {from: enter, when: 当前在机关关, to: puzzle}
+      - {from: enter, when: 当前在末关, to: last}
       - {from: enter, when: 同局执行者中断或主控重启, to: resume}
       - {from: resume, when: 本关可继续收券或集合, to: first}
       - {from: resume, when: 已换证等待交接, to: pass}
