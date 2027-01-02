@@ -2,6 +2,7 @@
 import fcntl
 import json
 from pathlib import Path
+import shutil
 import sys
 
 from .test_workbench_build import WorkbenchFixture
@@ -54,6 +55,10 @@ elif a[0] == 'compose':
     s['client'] = {'Id': 'client', 'Image': image['Id'], 'State': {'Running': True}, 'Config': {'User': '1000:1000', 'Env': ['CLIENT_ROOT=' + values['CLIENT_RUNTIME_ROOT'], 'RUN_ID=' + os.environ['RUN_ID']], 'Labels': labels}, 'HostConfig': {'Privileged': False, 'NetworkMode': 'fixture_game', 'PortBindings': {}}}
     p.write_text(json.dumps(s))
 elif a[0] == 'stop':
+    if s.get('stop_command'):
+        queue = Path(os.environ['WB']) / 'bot/queue'
+        queue.mkdir(parents=True, exist_ok=True)
+        (queue / 'slot8.processing').write_text(s['stop_command'])
     s['client']['State'] = {'Running': False, 'Pid': 0, 'ExitCode': 0, 'FinishedAt': '2026-11-28T00:00:00Z'}
     p.write_text(json.dumps(s))
 elif a[0] == 'logs':
@@ -108,6 +113,8 @@ else:
 class WorkbenchLoginStartContract(WorkbenchFixture):
 
     def prepare(self, cid=False, env='dev'):
+        helper = 'cli/beidou_pilot/workflow_restart.py'
+        shutil.copyfile(Path(__file__).resolve().parents[2] / helper, self.repository / helper)
         if env != 'dev':
             self.role = env + '/fixture'
             self.workbench = self.private_root / self.role
@@ -361,6 +368,44 @@ class WorkbenchLoginStartContract(WorkbenchFixture):
         calls = json.loads(self.state_path.read_text())['calls']
         self.assertEqual([a[0] for a in calls if a[0] in ('stop', 'compose', 'build')],
                          ['compose', 'stop', 'compose', 'stop'])
+
+    def prepare_workflow_hunt(self):
+        self.prepare(cid=True)
+        config = self.workbench / 'config.yml'
+        config.write_text(json.dumps(json.loads(config.read_text()) | {'bot': {'management': ['hunt']}}))
+        self.assertEqual(self.invoke('open').returncode, 0)
+        record = self.workbench / 'runtime/default/host.json'
+        run = json.loads(record.read_text())['run_id']
+        hunt = {'character_id': 42, 'request_id': 'd' * 32, 'map_id': 100, 'avoid_damage': False,
+                'management': f'hunt:0:{config.stat().st_mtime_ns:016x}'}
+        old = record.parent / run / 'state'
+        (old / 'workflow-restart.request').write_text(run + '\n')
+        (old / 'workflow-hunt.json').write_text(json.dumps({'run_id': run, 'session': 'a' * 32, 'restart_hunt': hunt}))
+        return record, run, hunt
+
+    def test_stop_reaching_inbox_while_client_shuts_down_revokes_hunt(self):
+        record, run, hunt = self.prepare_workflow_hunt()
+        state = json.loads(self.state_path.read_text())
+        state['stop_command'] = ('kind=stop\ncharacter_id=42\nsession_id=' + 'a' * 32 + '\nif_request_id='
+                                 + hunt['request_id'] + '\n')
+        self.state_path.write_text(json.dumps(state))
+        result = self.invoke('rebuild', '--reuse-image', '--if-run', run)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        new = json.loads(record.read_text())['run_id']
+        self.assertNotIn('resumed_hunt_request_id', json.loads(result.stdout)['data'])
+        self.assertFalse((record.parent / new / 'workflow-resume.json').exists())
+
+    def test_workflow_hunt_only_reaches_the_direct_successor(self):
+        record, run, hunt = self.prepare_workflow_hunt()
+        result = self.invoke('rebuild', '--reuse-image', '--if-run', run)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        new = json.loads(record.read_text())['run_id']
+        data = json.loads(result.stdout)['data']
+        self.assertEqual((data['run_id'], data['resumed_hunt_request_id']), (new, hunt['request_id']))
+        self.assertEqual(json.loads((record.parent / new / 'workflow-resume.json').read_text()),
+                         {'source_run_id': run, 'run_id': new, 'restart_hunt': hunt})
+        self.assertEqual(self.invoke('rebuild', '--reuse-image').returncode, 0)
+        self.assertFalse((record.parent / json.loads(record.read_text())['run_id'] / 'workflow-resume.json').exists())
 
     def test_workflow_restart_requires_exact_request_account_and_image(self):
         self.prepare(cid=True)

@@ -181,6 +181,12 @@ def parser() -> Parser:
     q = command("skill-up-reconcile", "显式核对未知的原生加点请求，不发加点事件", allow_abbrev=False)
     q.add_argument("skill_id", type=int)
     q.add_argument("--request-id", required=True, help="原加点请求 ID")
+    q = command("skill-reset", "使用同一转的技能点重置卷，逐点转移至指定技能", allow_abbrev=False)
+    q.add_argument("source", type=int)
+    q.add_argument("target", type=int)
+    q.add_argument("--character-id", type=int, required=True)
+    q.add_argument("--leave", type=int, required=True, help="原技能要保留的等级")
+    q.add_argument("--buy", action="store_true", help="缺卷时允许按需在商城购买单张对应转数的卷")
     command("auto-ap", "一次自动分配全部AP并核对实际属性")
     q = command("snapshot", "场景、角色、对话与可操作引用")
     q.add_argument("--all", action="store_true", help="含画外实体")
@@ -406,6 +412,7 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         "revive",
         "auto-ap",
         "skill-up",
+        "skill-reset",
         "skill-up-reconcile",
         "click",
         "talk",
@@ -615,6 +622,10 @@ def dispatch(backend: Backend, args: argparse.Namespace) -> JsonObject | None:
         from .bridge import BridgeClient
 
         return BridgeClient(backend.root, backend.name, backend.instance).stop()
+    if cmd == "skill-reset":
+        from .skill_reset import transfer
+
+        return transfer(backend, args.character_id, args.source, args.target, leave=args.leave, buy=args.buy)
     if cmd == "skill-up-reconcile":
         from .skill_up import reconcile_skill_up
 

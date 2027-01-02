@@ -68,14 +68,12 @@ export async function readOperation(role: WorkbenchRole, view: "status" | "snaps
 
 export type OperationJob = Omit<JobSnapshot, "output"> & { canCancel: boolean };
 
-function cancellationId(job: JobSnapshot, candidate?: string | null) {
-  const id = job.requestId ?? job.huntRequestId;
-  if (!job.runId || !id || !/^[0-9a-f]{32}$/.test(id)) return;
-  if ((candidate === undefined ? cancellationCandidate(listJobs(job.role)) : candidate) === job.id) return id;
+function cancellationTarget(job: JobSnapshot, candidate = cancellationCandidate(listJobs(job.role))) {
+  return candidate?.jobId === job.id ? candidate : null;
 }
 
-function describe(job: JobSnapshot, candidate?: string | null): OperationJob {
-  return { ...publicJob(job), canCancel: cancellationId(job, candidate) !== undefined };
+function describe(job: JobSnapshot, candidate?: ReturnType<typeof cancellationCandidate>): OperationJob {
+  return { ...publicJob(job), canCancel: !!cancellationTarget(job, candidate) };
 }
 
 export function listOperations(role: WorkbenchRole) {
@@ -95,7 +93,7 @@ function lookup(id: string) {
 
 export function getOperation(id: string, includeOutput = false) {
   const job = lookup(id);
-  return { job: includeOutput ? { ...job, canCancel: cancellationId(job) !== undefined } : describe(job) };
+  return { job: includeOutput ? { ...job, canCancel: !!cancellationTarget(job) } : describe(job) };
 }
 
 async function dispatch(role: WorkbenchRole, request: ActionRequest, source: JobSource, runId?: string,
@@ -104,7 +102,7 @@ async function dispatch(role: WorkbenchRole, request: ActionRequest, source: Job
   try {
     const { job, interrupt } = await startJob(role.id, request.action, plan.label, plan.steps,
       { source, runId, targetJobId: target?.jobId, respondAsync: true });
-    return { job: source === "web" ? { ...job, canCancel: cancellationId(job) !== undefined } : describe(job), interrupt };
+    return { job: source === "web" ? { ...job, canCancel: !!cancellationTarget(job) } : describe(job), interrupt };
   } catch (error) {
     if (error instanceof JobBusy) throw new OperationError("job_conflict", error.message, 409);
     throw error;
@@ -159,18 +157,19 @@ export async function submitOperation(role: WorkbenchRole, body: unknown, source
 
 export async function cancelOperation(id: string, source: JobSource) {
   const job = lookup(id);
-  const requestId = cancellationId(job);
-  if (!requestId) throw new OperationError("not_cancellable", "该作业已结束、尚未发布或不支持按编号取消。", 409);
+  const target = cancellationTarget(job);
+  if (!target) throw new OperationError("not_cancellable", "该作业已结束、尚未发布或不支持按编号取消。", 409);
   const role = parseOperationRole(job.role);
   // 传送期间地图可能不可用，只复核运行。客户端在收件时按原请求号决定能否停止。
   const result = await callClient(role.id, { action: "run" }, 20_000);
   if (!result.ok || typeof result.data.run_id !== "string" || !result.data.run_id) {
     throw new OperationError("observation_unavailable", "无法确认当前运行，未提交停止。", 409);
   }
-  if (result.data.run_id !== job.runId || cancellationId(lookup(id)) !== requestId) {
+  const current = cancellationTarget(lookup(id));
+  if (result.data.run_id !== target.runId || current?.runId !== target.runId || current.requestId !== target.requestId) {
     throw new OperationError("target_changed", "原作业或运行实例已变化，未提交停止。", 409);
   }
   // Only the client can check the active request atomically with stopping it. Never
   // fall back to unconditional idle, even on old clients or changed chat targets.
-  return dispatch(role, { action: "idle" }, source, job.runId, { jobId: id, requestId });
+  return dispatch(role, { action: "idle" }, source, target.runId, target);
 }

@@ -104,13 +104,32 @@ test("移动预览自动技能，手选传技能 ID，取消勾选后只走", ()
   ]);
 });
 
-test("手选技能不可用或消失时阻止前往；改自动后即使暂时只能赶路也可提交", () => {
+test("护航技能暂缺魔力、生命或弹药时仍可指定并前往，自动普攻不替换手选技能", () => {
+  for (const reason of ["mp_insufficient", "hp_insufficient", "projectile_ammo_unverified"]) {
+    hooks = [];
+    const calls = [];
+    const targets = parseMoveTargets({ ...scene, auto_skill_id: 0, skills: [{ ...scene.skills[0], unavailable_reason: reason }] });
+    const props = { disabled: false, targets, run: (...args) => calls.push(args) };
+    nodes(render(props), "input")[0].props.onChange({ target: { checked: true } });
+    const select = nodes(render(props), "select")[1];
+    assert.equal(nodes(select, "option").find(item => item.props.value === "4001344").props.disabled, false);
+    select.props.onChange({ target: { value: "4001344" } });
+    const form = render(props);
+    assert.equal(nodes(form, "button")[0].props.disabled, false);
+    assert.match(JSON.stringify(form), /只赶路/);
+    assert.doesNotMatch(JSON.stringify(form), /改为自动选择/);
+    form.props.onSubmit({ preventDefault() {} });
+    assert.deepEqual(calls, [["platform", "5", { avoidDamage: true, skillId: 4001344 }]]);
+  }
+});
+
+test("手选技能不匹配或消失时阻止前往；改自动后即使暂时只能赶路也可提交", () => {
   hooks = [];
   const calls = [];
   const props = { disabled: false, targets: parseMoveTargets(scene), run: (...args) => calls.push(args) };
   nodes(render(props), "input")[0].props.onChange({ target: { checked: true } });
   nodes(render(props), "select")[1].props.onChange({ target: { value: "4001344" } });
-  for (const skills of [[{ ...scene.skills[0], unavailable_reason: "mp_insufficient" }], []]) {
+  for (const skills of [[{ ...scene.skills[0], unavailable_reason: "weapon_mismatch" }], []]) {
     const form = render({ ...props, targets: parseMoveTargets({ ...scene, skills, auto_skill_id: 0 }) });
     const select = nodes(form, "select")[1];
     assert.match(JSON.stringify(select), /自动选择 · 普攻/);

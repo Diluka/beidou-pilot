@@ -487,7 +487,6 @@ function M.step(self, ctx, state, world)
         self.next_scan = now + 0.5
         if
             active
-            and (not buffs or c.skills_complete and self.catalog)
             and c.on_ground
             and not c.on_rope
             and not state.profession.refuge
@@ -498,10 +497,22 @@ function M.step(self, ctx, state, world)
         then
             local continuing, order, target = hunt_order.continuation(ctx, state, world)
             -- 地面空闲不代表执行体已交还起跳。移速药会改变助跑条件，不能只看输入槽。
-            local allow_skill = buffs and continuing ~= "committed"
-            local candidates = buffs and skills.candidates(c, self.catalog, active, game.inventory) or {}
-            if usable and buff_items then items.add_buffs(candidates, stock) end
+            local skill_ready = buffs and c.skills_complete and self.catalog
+            local allow_skill = skill_ready and continuing ~= "committed"
+            local candidates = skill_ready and skills.candidates(c, self.catalog, active, game.inventory) or {}
             local ready, blocked = {}, {}
+            if usable and buff_items then
+                items.add_buffs(candidates, stock)
+                -- 技能资料缺读时只为已学的同属性技能留药，不阻塞其它增益。
+                if buffs and not skill_ready then
+                    for id, learned in pairs(c.skills or {}) do
+                        local rule = skills.rule(tonumber(id))
+                        if rule and learned.level > 0 then
+                            for stat in pairs(rule.effects) do blocked[stat] = true end
+                        end
+                    end
+                end
+            end
             if self.receiving and self.receiving.effects then
                 -- 一次施放同时影响本人和队友。对端报告尚在路上时，自用候选也不能重放。
                 for stat in pairs(self.receiving.effects) do blocked[stat] = true end

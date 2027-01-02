@@ -81,7 +81,7 @@ function M.plan(self, game, p, job)
     report.equip_free, report.consume_free, report.setup_free, report.etc_free = free[1], free[2], free[3], free[4]
     report.commerce_error = policy.blocked or self.trade_error
     report.cleanup_candidates = 0
-    if report.commerce_error or not p.mesos then return end
+    if report.commerce_error then return end
     local sell_items = config.enabled(self.root, "sell_items")
     local sell_equipment = config.enabled(self.root, "sell_equipment")
     local buy_equipment = config.enabled(self.root, "buy_equipment")
@@ -115,8 +115,11 @@ function M.plan(self, game, p, job)
                 local key = ("%d:%d:%d"):format(kind, row.slot, row.item_id)
                 -- 开书还要给三种药留空间；即使未达到日常预警线，也可能先要清理消耗栏。
                 if kind == 2 then consume[#consume + 1] = key end
-                if refresh and (not job or not job.gear_checked) and (job or free[kind] <= 3) then p.refresh_gear = true end
-                if free[kind] <= 3 then
+                -- 缺钱包时仍标记可腾格物品，避免误付费扩格；等有对账基线才出发卖货。
+                if p.mesos and refresh and (not job or not job.gear_checked) and (job or free[kind] <= 3) then
+                    p.refresh_gear = true
+                end
+                if p.mesos and free[kind] <= 3 then
                     pressure[#pressure + 1] = key
                     if free[kind] == 0 then p.full_cleanup = true end
                 end
@@ -133,7 +136,7 @@ function M.plan(self, game, p, job)
     end
     for _, entry in ipairs(later) do sales[#sales + 1] = entry end
     report.cleanup_candidates = #sales
-    p.sales, p.evaluation = sales, evaluation
+    p.sales, p.evaluation = p.mesos and sales, evaluation
     if #pressure > 0 then p.pressure = table.concat(pressure, ",") end
     if #consume > 0 then p.consume_cleanup = table.concat(consume, ",") end
     if not evaluation then return end
@@ -155,7 +158,7 @@ function M.plan(self, game, p, job)
     elseif kind == 133 or (kind == 137 or kind == 138) and evaluation.weapon_ready then
         report.loadout = "ready"
     end
-    if job and job.purchase_attempted then return end
+    if not p.mesos or job and job.purchase_attempted then return end
     if not buy_equipment then p.weapon_issue = "weapon_disabled"; return end
     if policy.equipment_max_cost <= 0 then p.weapon_issue = "weapon_budget"; return end
     if not free[1] or free[1] < 1 then p.weapon_issue = "weapon_no_space"; return end
@@ -166,7 +169,11 @@ function M.plan(self, game, p, job)
     end
     if not equip then p.weapon_issue = "weapon_disabled"; return end
     if not id then p.weapon_issue = "weapon_need_changed"; return end
-    if math.min(policy.equipment_max_cost, budget) < starter_prices[id] then p.weapon_issue = "weapon_budget"; return end
+    -- 无报价时不为预算不足的武器专程出发；已进店则按本拍实际报价核对两道上限和保留额。
+    if not self.live and math.min(policy.equipment_max_cost, budget) < starter_prices[id] then
+        p.weapon_issue = "weapon_budget"
+        return
+    end
     local item = policy.items[id]
     if not cleanup.ordinary(item) then p.weapon_issue = "weapon_catalog_unavailable"; return end
     if not equipment.need(evaluation, {item}) then p.weapon_issue = "weapon_not_wearable"; return end
@@ -207,7 +214,8 @@ local function upgrade(p, shop, policy, live)
             or not limit and not policy.starter_weapon
         if allowed and cleanup.ordinary(item) and item.equipment then
             if rows then
-                local price, reason = equipment_price(rows[id], item, limit or policy.equipment_max_cost, p.mesos - reserve)
+                local cap = math.min(limit or math.maxinteger, policy.equipment_max_cost)
+                local price, reason = equipment_price(rows[id], item, cap, p.mesos - reserve)
                 prices[id] = price
                 if limit then issue = reason end
             end

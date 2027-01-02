@@ -32,10 +32,16 @@ assert(c:read("queue/move-results/" .. next_move) == "ok\n" and #c.held == 0)
 -- 玩家编号在参照物快照和移动指令中都按十进制整数匹配。
 c.scene.players = { { character_id = 123, name = "朋友", x = 10, y = 100 } }
 c:advance(1100)
-assert(c:read("targets.json"):find('"character_id":123,', 1, true), "CLI 预检需要整数编号")
+assert(c:read("targets.json"):find('"character_id":123,', 1, true), "菜单需要整数编号")
 local player = c:command("move", { move_kind = "player", target = "123" })
 c:wait(function() return c.held[1] == "left" end)
 assert(c:read("queue/done/" .. player) == "ok\n")
+
+-- 同一场景中玩家刚刚离开，即便菜单还列着也不能走向旧坐标。
+c.scene.players = {}
+local missing = c:command("move", { move_kind = "player", target = "123" })
+c:advance(400)
+assert(c:read("queue/rejected/" .. missing) == "rejected=target_not_found\n")
 
 -- 重新进入同一张图也必须重建静态站位，不得沿用上次场景的门。
 local scene = Client.new()

@@ -151,6 +151,32 @@ do
     assert(not c:read("reward.request") and #c.held == 0)
 end
 
+-- 同是一转飞侠，刀飞不能加投掷射程。旧版已花的点计入一转，先补满隐身再给集中术。
+for _, case in ipairs({
+    { target = 412, attack = 0, stealth = 1, range = 0, focus = 3, next = 4000001 },
+    { target = 422, attack = 0, stealth = 1, range = 0, focus = 3, next = 4001334 },
+    { target = 422, attack = 20, stealth = 19, range = 8, focus = 3, next = 4001003 },
+    { target = 422, attack = 20, stealth = 20, range = 0, focus = 17, next = 4000000 },
+    { target = 422, attack = 20, stealth = 20, range = 8, focus = 10, next = 4200000 },
+}) do
+    local c = Client.new()
+    local actor = c.character
+    actor.job, actor.level = case.stealth == 20 and 420 or 400, case.stealth == 20 and 30 or 29
+    actor.skills = {
+        ["4001002"] = { level = 3 },
+        ["4001003"] = { level = case.stealth },
+        ["4001334"] = { level = case.attack },
+        ["4000000"] = { level = case.focus },
+        ["4000001"] = { level = case.range },
+    }
+    c:write("management.state", "manage_sp=1\ntarget_job=" .. case.target .. "\n")
+    c:start()
+    c:allow("skill_up")
+    actor.sp = 1
+    local skill = c:expect("skill_up")
+    assert(skill.skill_id == case.next, ("路线 %d 错选了 %d"):format(case.target, skill.skill_id))
+end
+
 local c = Client.new()
 local ap, sp = "growth-ap.receipt.lua", "growth-sp.receipt.lua"
 local function advance_request()

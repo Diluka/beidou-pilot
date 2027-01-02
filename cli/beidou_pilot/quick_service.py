@@ -153,6 +153,35 @@ class _Service:
     def _before_input(self) -> None:
         self.check()
 
+    def read_dialog(self, *, bound: JsonObject | None = None) -> JsonObject:
+        # 只把传送的临时缺读交给当前观察节点等待，空样本既非关窗，也不满足翻页。
+        try:
+            page = self.backend.read("dialog")
+        except ClientError as error:
+            if self.modules[0] != "paid_travel" or error.code not in _TRAVEL_TRANSIENT:
+                raise
+            return {}
+        if self.modules[0] != "paid_travel":
+            return page
+        if bound is not None and (
+            _closed(page)
+            or any(
+                page.get(k) is not None and page[k] != bound.get(k) for k in ("dialog_address", "npc_id", "dialog_type")
+            )
+        ):
+            raise ClientError("dialog_changed", "传送窗口或对话类型已变化，未点击。")
+        if _closed(page):
+            return page
+        if page.get("dialog_open") is not True or page.get("npc_id") is None:
+            return {}
+        if page["npc_id"] == script_center.SCRIPT_CENTER_NPC_ID and (
+            not page.get("dialog_address")
+            or page.get("dialog_type") is None
+            or (page["dialog_type"] == 4 and (not page.get("lines") or not page.get("choices")))
+        ):
+            return {}
+        return page
+
     def mesos(self) -> int:
         wallet = self.backend.read("character")
         amount = wallet.get("mesos")
@@ -181,7 +210,9 @@ class _Service:
 
         def observe() -> tuple[JsonObject, bool]:
             nonlocal previous
-            dialog = self.backend.read("dialog")
+            dialog = self.read_dialog()
+            if self.modules[0] == "paid_travel" and not dialog:
+                return dialog, False
             if not _closed(dialog) and not (self.modules[0] == "paid_travel" and _travel_page(dialog)):
                 raise ClientError("window_blocked", "当前对话不能接续脚本中心操作。")
             if self.backend.read("shop").get("open") is not False:
@@ -196,9 +227,11 @@ class _Service:
             "center_ready",
             observe,
             lambda state: state[1],
-            wait=_CAMERA_WAIT,
+            wait=_DIALOG_SETTLE if self.modules[0] == "paid_travel" else _CAMERA_WAIT,
             interval=0.2,
-            failure=("camera_unsettled", "未确认转职前镜头停稳，未打开脚本中心。"),
+            failure=("window_blocked", "未读到传送前对话，未打开脚本中心。")
+            if self.modules[0] == "paid_travel"
+            else ("camera_unsettled", "未确认转职前镜头停稳，未打开脚本中心。"),
         )
         opened = self.flow.ensure(open_center(self), initial=Outcome(dialog, 0), wait=_WAIT)
         page = opened.state
@@ -282,6 +315,8 @@ class _Service:
         link: int | None,
         button: int | None,
         verify_result: Callable[[JsonObject], None] | None = None,
+        *,
+        allow_progress: bool = False,
     ) -> JsonObject:
         if self.reward_reset_at is not None and verify_result is None:
             return self._reward_layout(page, link, button)
@@ -294,7 +329,13 @@ class _Service:
             travel = self.modules[0] == "paid_travel"
             if travel and self.backend.read("shop").get("open") is not False:
                 raise ClientError("window_blocked", "商店未确认关闭，未点击传送页面。")
-            current = self.backend.read("dialog")
+            current = self.read_dialog(bound=page)
+            if travel and _travel_page(current) and _choice_labels(current) != _choice_labels(page):
+                if allow_progress and page_changed(page, current, reward_result=False):
+                    # 只交回新的候选页，由传送流程独立核实；绝不把旧点击投到新页。
+                    self.check()
+                    return current, True
+                raise ClientError("dialog_changed", "传送选项已变化，未点击。")
             if verify_result:
                 verify_result(current)
                 if current["buttons"] != page["buttons"]:
@@ -410,7 +451,20 @@ class _Service:
         commit: bool = False,
         closing: bool = False,
     ) -> JsonObject:
-        current = self._prepare_click(page, link, button)
+        return self._page_outcome(page, step=step, link=link, button=button, commit=commit, closing=closing).state
+
+    def _page_outcome(
+        self,
+        page: JsonObject,
+        *,
+        step: str,
+        link: int | None = None,
+        button: int | None = None,
+        commit: bool = False,
+        closing: bool = False,
+    ) -> Outcome[JsonObject]:
+        menu = self.modules[0] == "paid_travel" and not commit and not closing
+        current = self._prepare_click(page, link, button, allow_progress=menu)
         started = 0.0
         latest = current
 
@@ -424,13 +478,14 @@ class _Service:
             latest = self._observe_page(page, started, closing=closing, reward_result=commit)
             return latest
 
-        node = page_operation(step, current, observe, click_once, closing=closing, reward_result=commit)
+        # 用原页判断是否已经翻页；只有仍在原页时才按复核后的布局输入。
+        node = page_operation(step, page, observe, click_once, closing=closing, reward_result=commit)
         wait = min(_WAIT, _REWARD_CLOSE_WAIT) if closing and self.reward_reset_at else _WAIT
         try:
             # 领取回执丢失仍可能已经发奖，只等结果，不重发。
             return self.flow.ensure(
                 node, initial=Outcome(current, 0), wait=wait, observe_on_error=_UNCONFIRMED if commit else ()
-            ).state
+            )
         except ClientError as error:
             if error.code == "page_not_confirmed":
                 error.details["lines"] = latest.get("lines")
@@ -477,7 +532,7 @@ class _Service:
             return resolved
 
     def _observe_page(self, previous: JsonObject, started: float, *, closing: bool, reward_result: bool) -> JsonObject:
-        page = self.backend.read("dialog")
+        page = self.read_dialog()
         if _closed(page):
             if closing:
                 return page
@@ -835,18 +890,19 @@ class _Service:
             raise ClientError("target_offscreen", "目标不在城镇首屏，当前无法核对滚动后的选项，未打开菜单。")
         # 开窗或翻页回执也可能超时。请求目的地不代表实到，落点只由 _wait_landing 记录。
         self.result.update(destination=target.map_id)
+
         page = self._start_center()
         from_home = "BeiDou脚本中心" in _text(page)
         if from_home:
             page = self.advance(page, 71, "超级传送", step="teleport_menu")
-        # 从首页进入时已核对过入口；直接接续时须用整组分类确认页面，不能只认一个同号选项。
-        select_category = from_home or _choice_labels(page) == list(enumerate(_CATEGORIES))
-        if select_category:
-            page = self.advance(
-                page, target.category_index, _CATEGORIES[target.category_index], step="teleport_category"
-            )
+        selected = False
+        if _choice_labels(page) == list(enumerate(_CATEGORIES)):
+            category = self._page_outcome(page, step="teleport_category", link=target.category_index)
+            page, selected = category.state, category.attempts > 0
+        elif from_home:
+            raise ClientError("choice_changed", "未确认完整的传送分类。")
         text = "".join(cast(str, _option(page, target.index)["text"]).split())
-        if not select_category:
+        if not selected:
             # 已有目的地页缺少本次翻页的分类凭据，按正文、选项编号和同类目录别名复核。
             labels = {d.index: d.label for d in DESTINATIONS if d.category == target.category}
             if text not in _text(page) or any(

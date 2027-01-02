@@ -113,6 +113,14 @@ nodes:
       - kind: file
         value: beidou-ijl15/ezorsia/AgentBridge.cpp
         description: 常驻动作槽与外部 CLI 共用的原生单点校验和派发事务。
+  - id: character-care.reset-sp
+    kind: scenario
+    name: 按明确指令转移已分配的技能点
+    summary: 独立手动操作，不能由自动加点或模板变更触发。按指定角色、同一转职阶段的两项技能和目标等级核对实际结果。
+    aliases: [洗点, 技能点重置卷]
+    anchors:
+      - {kind: file, value: cli/beidou_pilot/skill_reset.py, description: 核对技能和卷种，每次转移一点，观察技能变化和实际扣卷。}
+      - {kind: file, value: cli/beidou_pilot/reset_purchase.py, description: 购买并取出单张对应转数的技能点重置卷。}
   - id: character-care.skill-route
     kind: invariant
     name: 技能路线不得跨阶超支
@@ -183,6 +191,28 @@ relations:
   - {from: character-care.revive, type: constrained_by, to: character-care.confirmation, summary: 一次确认后等待同角色恢复，未确认不重放。}
   - {from: character-care, type: constrained_by, to: character-care.support-boundary, summary: 按本端实际支持范围选择维护操作。}
 flows:
+  - id: character-care.reset-sp.flow
+    name: 用重置卷把技能点移给同一转的另一项技能
+    scenario: character-care.reset-sp
+    summary: 目标已达时不输入，缺卷才买，不预设点券预算。付款和用卷分别确认，结果不明停止且不重放。
+    startsAt: inspect
+    steps:
+      - {id: inspect, kind: decision, name: 原技能已降到指定等级吗？, summary: 同一角色、同一转的原技能和目标技能，按真实等级判断。}
+      - {id: done, kind: outcome, name: 报告实际技能等级, summary: 已达目标不买也不用卷。}
+      - {id: stock, kind: decision, name: 现金栏有对应转数的卷吗？, summary: 同转技能只用本转卷，缺卷且允许购买才进店。}
+      - {id: buy, kind: decision, name: 购买一张并确认已取到背包, summary: 核实单件商品、实际扣款、保管箱与取出结果。明确拒绝按未成交处理。}
+      - {id: transfer, kind: decision, name: 两项技能已分别减一和加一吗？, summary: 只使用选定的一张卷，核对实际扣卷及原剩余技能点不变。}
+      - {id: stop, kind: outcome, name: 说明本次进展并停止, summary: 资料不全、身份或画面不符不猜测；已提交未确认不重复购买或用卷。}
+    transitions:
+      - {from: inspect, when: 已到目标, to: done}
+      - {from: inspect, when: 仍要转移, to: stock}
+      - {from: inspect, when: 不可确认, to: stop}
+      - {from: stock, when: 有, to: transfer}
+      - {from: stock, when: 没有, to: buy}
+      - {from: buy, when: 到账, to: transfer}
+      - {from: buy, when: 未成交或结果不明, to: stop}
+      - {from: transfer, when: 是, to: inspect}
+      - {from: transfer, when: 未确认, to: stop}
   - id: character-care.condition.flow
     name: 自动复活、恢复和维持增益
     scenario: character-care.condition
@@ -196,7 +226,7 @@ flows:
       - {id: resume, kind: outcome, name: 确认复活后再核对原狩猎, summary: 仍允许狩猎和返程且没有新命令时，回到原图重建狩猎。, notes: 待命保持待命。恢复未确认或尚未回图时不出手；停止、新指令或身份不符则撤销原目标。恢复时保留原意图号，以新执行号重选目标。}
       - {id: need, kind: decision, name: 现在需要恢复吗？, summary: 物品槽依次考虑补生命、解除异常和补法力。, notes: 先核对在途用药，再按当拍缺口和库存选药；缺少可用物品时检查下一项。恢复量相同时优先用指导书奖励的白色药水或活力神水。不根据队友扣蓝推测治疗，不等治疗或净化才用药。}
       - {id: buff, kind: decision, name: 有明确收益的维护或支援动作吗？, summary: 同队互见时，按实际恢复压力、属性提升和可解除异常比较候选。, notes: 自救不等支援。普通狩猎时本人按连续生命读数报告恢复压力；队友已在施法范围内才评估治疗。单次缺血不能抢占交战、赶路或升级为救援。只在本轮当前范围内明确等待，或未分区、无指令且完整列表为空时顺手恢复，不把分区停顿或缺反馈当作空档。接收端回读不变时不重复为同一缺口停手。等放键后重查，不抢已承诺的移动。本人保护和范围内有效求助之外，维护仍比较覆盖，等覆盖优先本人受益。多项属性不放大人数。移动未交还时暂缓移速药，技能不挡兼容的其他属性增益药。本人已有增益不代表队友已获得。同值不续，等效优先技能，任一项不得降低。}
-      - {id: use, kind: action, name: 执行一次并撤下输入, summary: 用药不抢攻击槽，技能等待移动和战斗放键。, notes: 技能和物品各自计算冷却和拒绝后的等待，同号不互相封锁。有紧急红药时先让低优先级动作撤槽。已经派出的增益和喂食保留未确认保护，不阻塞抢救；同一瓶双恢复药不能换个理由重放。}
+      - {id: use, kind: action, name: 执行一次并撤下输入, summary: 用药不抢攻击槽，技能等待移动和战斗放键。, notes: 技能和物品各自计算冷却和拒绝后的等待，同号不互相封锁。技能目录缺失时避开已学技能的同属性冲突，不挡独立增益药。有紧急红药时先让低优先级动作撤槽。已经派出的增益和喂食保留未确认保护，不阻塞抢救；同一瓶双恢复药不能换个理由重放。}
       - {id: check, kind: decision, name: 观察到了实际效果吗？, summary: 核对生命法力回升、目标疾病解除或增益生效。用药还要核对数量减一。, notes: 支援只认同一接收端的新读数。治疗回读期间发现生命上限变化，该接收者的恢复结果记为未知，即使上限随后恢复也不补算。其他队友和增益、净化分别核对。净化有概率失败，扣蓝不算解除。失联留下未知，不阻塞自救和解药。}
       - {id: done, kind: outcome, name: 按最新状态继续, summary: 不因缺药、无技能或已有更好效果阻塞正常任务。}
       - {id: unknown, kind: outcome, name: 记录未确认并停止重放, summary: 受理、派发或扣蓝均不能作为效果确认。, notes: 未确认的药品不因时间推移再吃。技能经过本级完整冷却和效果周期后，按最新状态重新选取，不补发上一笔。}
@@ -230,7 +260,7 @@ flows:
       - {id: resume, kind: decision, name: 可以安全续启主控吗, summary: 跨长帧只复查状态，核对原运行、角色、场景、交接终态与放键。, notes: 启动已提交或不明时不重复启动，更不重领。限时主控只用剩余时间。}
       - {id: idle, kind: outcome, name: 放弃旧目标，恢复待命接令, summary: 常驻主控确认未启动时，等同一交接安全就绪后仅恢复待命。, notes: 保留领奖结果，不恢复旧目标或自动维护交接。窗口仍阻挡时可停，解除后可接受新行动。身份改变、有人接管或启动结果不明则停止恢复。}
       - {id: window, kind: decision, name: 仍有窗口挡住角色吗, summary: 逐层清理不再使用的对话，仍能接收停止。不因关窗重发领取。, concept: companion-bot.dialog-recovery}
-      - {id: restart, kind: outcome, name: 干净重启，保留领奖结论, summary: 持续无法关窗时不再原地等待，不恢复旧动作。}
+      - {id: restart, kind: outcome, name: 重启并保留领奖结论, summary: 持续无法关窗时不再原地等待。只交接仍有效的持续猎令，不恢复旧动作。}
       - {id: restore, kind: outcome, name: 继续当前有效目标或待命, summary: 新指令替换原目标；停止、换图和角色变化都不恢复旧请求。}
       - {id: failed, kind: outcome, name: 停止交接并报告原因, summary: 保留失败阶段和是否已提交的证据，不能以重试领取来探测。}
     transitions:
@@ -262,7 +292,7 @@ flows:
       - {id: refuge, kind: decision, name: 已在安全位置停稳吗？, summary: 暂停狩猎，立即寻找安全平台或绳内点。连续两次复核位置不变且未掉血再交接。, notes: 受击或镜头移动会改变菜单布局读数。无路或观察不全时不打开菜单，继续复核。}
       - {id: retry, kind: action, name: 保留目标并重新观察, summary: 换图、掉落或再次受击后不沿用旧位置。}
       - {id: advance, kind: decision, name: 交接快速转职后职业相符吗？, summary: 停手放键，只选紧邻的下一职业，核对角色实际变化。, notes: 续启时缺帧先重看原角色与场景，允许本次转职已经生效。只在确定尚未投递时重试启动主控，不重复转职，也不延长限时任务。, concept: world-interaction.quick-service}
-      - {id: restart, kind: outcome, name: 请求重启当前客户端, summary: 职业选择前界面中断，不续接旧主控。新实例从当前职业和授权重新判断。, notes: 与同一角色和交接匹配的明确拒绝不再锁死同级转职，包括仅保存会话号的旧记录。游戏明确提示条件不足仍等升级；最终选择未确认不重选。}
+      - {id: restart, kind: outcome, name: 请求重启当前客户端, summary: 职业选择前界面中断，只交接仍有效的持续猎令。新实例从当前职业和授权重新判断。, notes: 与同一角色和交接匹配的明确拒绝不再锁死同级转职，包括仅保存会话号的旧记录。游戏明确提示条件不足仍等升级；最终选择未确认不重选。}
       - {id: points, kind: decision, name: 是否有可分配的点数？, summary: 一转后按开关先分配 AP，再分配 SP。}
       - {id: ap, kind: action, name: 让原版分配剩余能力值, summary: 记录四项属性和分配前总点数。, concept: character-care.auto-ap}
       - {id: sp, kind: action, name: 按同一职业模板加一点技能, summary: 核对已投入点数和当前阶段上限。, concept: character-care.auto-sp}
@@ -298,7 +328,7 @@ flows:
     scenario: character-care.auto-ap
     startsAt: due
     steps:
-      - {id: due, kind: action, name: 读取角色 AP, summary: 职业模块按同一份角色观察决定下一步。}
+      - {id: due, kind: action, name: 读取角色 AP, summary: AP 独立授权，按实际职业和属性判断。目标分支错误只阻止 SP 和转职。}
       - {id: available, kind: decision, name: 冒险家是否有剩余 AP, summary: 职业必须在精确冒险家白名单内，角色、AP 和四项基础属性事实可用且 AP 大于0。}
       - {id: idle, kind: outcome, name: 保持当前动态模式, summary: 没有 AP 或事实不可用时不提交。}
       - {id: stop, kind: action, name: 停止动态输入并接管动作槽, summary: 在 AP 事务前释放移动和旧动作。}
@@ -323,7 +353,7 @@ flows:
       - {id: read, kind: action, name: 读取职业、等级、SP 与技能表, summary: skills_complete 必须为 true，事实缺失时不规划。}
       - {id: route, kind: decision, name: 当前职业路线是否唯一可用, summary: 当前职业须属于目标四转职业链。, concept: character-care.skill-route}
       - {id: wait-route, kind: outcome, name: 等待路线或转职事实, summary: 路线未指定、分支不匹配或达到转职等级但 job 未变化时不提交。}
-      - {id: target, kind: action, name: 计算本阶段下一个绝对目标, summary: 现有点数填差额，表外同阶投入计入阶段容量；四转未解锁或 master 卡点跳过。}
+      - {id: target, kind: action, name: 计算本阶段下一个绝对目标, summary: 现有点数填差额，表外同阶投入计入阶段容量；四转未解锁或 master 卡点跳过。, notes: 刀飞一转不点远程暗器。诅咒术3解锁隐身术，二连击和隐身术各20，剩余补集中术至18。已加的远程暗器仍占一转额度，不洗点也不借二转点。标飞保留远程暗器和双飞斩。}
       - {id: budget, kind: decision, name: 阶段容量是否允许再加1点, summary: 二至四转分别使用等级对应的累计 SP 上限，不拿低阶剩余点灌高阶。}
       - {id: complete, kind: outcome, name: 路线完成、延后或容量耗尽, summary: 没有安全目标时保持动态行为并报告原因。}
       - {id: stop, kind: action, name: 停止动态输入并接管动作槽, summary: 一次只允许一个目标技能请求。}

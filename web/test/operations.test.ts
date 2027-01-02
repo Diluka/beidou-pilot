@@ -5,6 +5,8 @@ import test from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { handoff, inGame, queued, testRepository } from "./client-fixture.ts";
 import type { ClientReply } from "../lib/client-service.ts";
+import { openHistory } from "../lib/job-history.ts";
+import { listJobs } from "../lib/jobs.ts";
 import { cancelOperation, getOperation, listOperations, parseOperationRole, readOperation, submitOperation } from "../lib/operations.ts";
 
 const requestId = "e".repeat(32);
@@ -162,6 +164,29 @@ test("交接时主控不就绪仍可排队，定向取消排队不把原作业�
   assert.equal(getOperation(stop.id).job.status, "succeeded");
   assert.deepEqual(requests, [{ action: "status" }, { action: "status" }, { action: "hunt" },
     { action: "run" }, { action: "idle", ifRequestId: requestId }]);
+});
+
+test("移动执行器缺失时，详情和共享历史说明失败原因，不当成未识别错误", async t => {
+  const role = parseOperationRole("dev/missing-executor");
+  const { root, serve } = testRepository(t);
+  await serve(role.name, ({ action }, progress) => {
+    if (action === "status") return inGame();
+    if (action === "hunt") return { ok: true, data: { ...accepted.data, request_id: "c".repeat(32) } };
+    progress({ moveAccepted: true });
+    return { ok: false, error: { code: "executor_missing", message: "移动未完成（executor_missing）。", details: { request_id: requestId } } };
+  });
+  const previous = await submitOperation(role, { action: "hunt" }, "agent");
+  assert.equal((await finish(previous.job.id)).canCancel, true);
+  const { job } = await submitOperation(role, { action: "move", kind: "map", target: "42" }, "web");
+  const completed = await finish(job.id);
+  assert.equal(completed.canCancel, false);
+  process.env.BEIDOU_WEB_SESSION_FILE = join(root, "session.json");
+  openHistory().save!(listJobs(role.id).reverse());
+  for (const result of [completed, getOperation(job.id, true).job, listOperations(role).jobs[0], openHistory().jobs.get(job.id)!]) {
+    assert.partialDeepStrictEqual(result, { status: "failed", errorCode: "executor_missing", requestId });
+    assert.match(result.resultMessage!, /移动.*执行器/);
+  }
+  assert.equal(getOperation(previous.job.id).job.canCancel, false);
 });
 
 test("交接后核对移动终态，受理不是到达，已到达的请求不能再取消", async t => {

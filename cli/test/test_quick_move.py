@@ -401,7 +401,8 @@ class QuickMoveTests(unittest.TestCase):
                     self.assertEqual(("platform", "5"), (published["move_kind"], published["target"]))
                     self.assertEqual({"map_id": 100, "scene_generation": 3, "avoid_damage": 1, **options},
                                      published["extra"])
-            for target in ("朋友", "123"):
+            # 玩家刚进图，旧菜单还没有列出。主控会按本拍实际名单重新解析。
+            for target in ("朋友", "123", "新来者"):
                 self.assertEqual(quick_move(self.backend, "player", target)["status"], "arrived")
                 self.assertEqual(("player", target), (published["move_kind"], published["target"]))
 
@@ -461,6 +462,69 @@ class QuickMoveTests(unittest.TestCase):
                 with self.assertRaises(ClientError):
                     quick_idle(self.backend)
             publish.assert_not_called()
+
+    def test_idle_without_receiver_revokes_pending_hunt_before_claiming_success(self):
+        manager = dict(self.agent_state["scripts"][0], id="b" * 32, status="completed", control_released=True,
+                       return_reason="dialog_blocked", return_value={"done": True, "restart_hunt": {"character_id": 7}})
+        state = {"scripts": [manager], "command": {"status": "completed"}, "held_keys": []}
+        pending = self.backend.root / "workflow-resume.json"
+        pending.write_text("{}")
+        with patch("beidou_pilot.control.control", return_value=contextlib.nullcontext()), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(state)):
+            self.assertEqual(quick_idle(self.backend)["status"], "idle")
+        self.assertFalse(pending.exists())
+        self.assertEqual((self.backend.root / "state/workflow-hunt.stop").read_text(), manager["id"] + "\n")
+
+    def test_stop_after_lease_release_requires_the_exact_restart_offer(self):
+        session = "b" * 32
+        hunt = {"character_id": 7, "request_id": "c" * 32, "map_id": 100, "management": "hunt:0:" + "b" * 16,
+                "avoid_damage": True}
+        manager = self.agent_state["scripts"][0]
+        manager.update(id=session, status="completed", reason="script_returned", control_released=True,
+                       return_reason="agent_handoff", return_value={"character_id": 7, "done": True,
+                       "command_handoff": True, "restart_hunt": hunt})
+        self.agent_state.update(command={"status": "completed"}, held_keys=[])
+        offer = self.backend.root / "state/workflow-hunt.json"
+        offer.parent.mkdir()
+        stop = offer.with_name("workflow-hunt.stop")
+        identity = {"run_id": "run", "session": session, "restart_hunt": hunt}
+        with patch("beidou_pilot.control.control", return_value=contextlib.nullcontext()), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(self.agent_state)):
+            for wrong in ({"run_id": "other"}, {"session": "a" * 32}, {"restart_hunt": hunt | {"character_id": 9}}):
+                offer.write_text(json.dumps(identity | wrong))
+                with self.assertRaises(ClientError):
+                    quick_idle(self.backend)
+                self.assertFalse(stop.exists())
+            offer.write_text(json.dumps(identity))
+            with self.assertRaises(ClientError):
+                quick_idle(self.backend, if_request_id="a" * 32)
+            self.assertFalse(stop.exists())
+            for reason in ("agent_handoff", "advance_handoff", "dialog_blocked"):
+                manager.update(return_reason=reason)
+                manager["return_value"].update(session=session, command_handoff=reason != "dialog_blocked")
+                result = quick_idle(self.backend, if_request_id=hunt["request_id"])
+                self.assertEqual(result["target_request_id"], hunt["request_id"])
+                self.assertEqual(stop.read_text(), session + "\n")
+                stop.unlink()
+            self.assertFalse(list(self.queue.glob("*.cmd")))
+
+    def test_targeted_stop_during_deferred_start_checks_the_new_run_and_request(self):
+        state = dict(self.agent_state, scripts=[], held_keys=[], command={"status": "idle"})
+        hunt = {"character_id": 7, "request_id": "c" * 32, "map_id": 100, "management": "hunt:0:" + "b" * 16,
+                "avoid_damage": True}
+        resume = self.backend.root / "workflow-resume.json"
+        data = {"run_id": "run", "source_run_id": "20270101T010203.123456789Z", "restart_hunt": hunt}
+        with patch("beidou_pilot.control.control", return_value=contextlib.nullcontext()), \
+             patch("beidou_pilot.quick_move._current_context", return_value=self.context(state)):
+            for changed in ({"run_id": "other"}, {"restart_hunt": hunt | {"request_id": "e" * 32}}):
+                resume.write_text(json.dumps(data | changed))
+                with self.assertRaises(ClientError):
+                    quick_idle(self.backend, if_request_id=hunt["request_id"])
+                self.assertTrue(resume.exists())
+            resume.write_text(json.dumps(data))
+            result = quick_idle(self.backend, if_request_id=hunt["request_id"])
+            self.assertEqual(result["target_request_id"], hunt["request_id"])
+            self.assertFalse(resume.exists())
 
     def test_idle_cannot_confirm_stop_during_supply_redeem_handoff(self):
         session = "a" * 32

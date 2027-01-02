@@ -552,6 +552,116 @@ class TestQuickService(QuickServiceCase):
                 self.assertEqual((result["status"], result["map_id"], result["price"]), ("arrived", 101000000, 800))
                 self.assertEqual(self.commands, [("click", 385, 60), ("click", 40, 60), ("click", 40, 60)][start:])
 
+    def test_teleport_skips_menu_click_when_same_window_already_advanced(self):
+        for start, advanced, remaining in ((home(1200, 300), MENU, [TOWNS]), (MENU, TOWNS, [])):
+            with self.subTest(start=start["lines"]):
+                self.state.update(map_id=100000000, scene_generation=5)
+                self.commands.clear()
+                self.mesos = 1200
+                self.dialog = start
+                self.pages = [*remaining, self.arrive]
+
+                def read(domain):
+                    observed = self.read(domain)
+                    if observed is start:
+                        self.dialog = advanced
+                    return observed
+
+                self.backend.read.side_effect = read
+                result = teleport_apply(self.backend, destination=101000000)
+                self.assertEqual(result["status"], "arrived", result)
+                self.assertEqual(self.commands, [("click", 40, 60)] * (len(remaining) + 1))
+                self.assertEqual(self.mesos, 400)
+
+    def test_teleport_never_rebinds_a_replaced_window_or_another_npc(self):
+        for replacement in (
+            {**MENU, "dialog_address": "0x9999", "focused_window": {"address": "0x9999", "type_name": "CUITalk"}},
+            {**MENU, "dialog_address": "0x9999", "choices": []},
+            {**TOWNS, "npc_id": 9000066},
+            JOBS,
+            {**TOWNS, "lines": ["其他功能"]},
+            {**TOWNS, "choices": [*TOWNS["choices"], {"link_id": 0, "text": "新人福利"}]},
+            CLOSED,
+        ):
+            with self.subTest(replacement=replacement):
+                self.commands.clear()
+                frames = iter([MENU, replacement])
+                self.dialog = MENU
+                self.pages = [TOWNS, self.arrive]
+                self.backend.read.side_effect = (
+                    lambda domain: next(frames, MENU) if domain == "dialog" else self.read(domain)
+                )
+                with patch("beidou_pilot.quick_service._DIALOG_SETTLE", 1), patch("time.sleep"):
+                    result = teleport_apply(self.backend, destination=101000000)
+                self.assertEqual(self.commands, [])
+                self.assertEqual(result["status"], "rejected")
+
+    def test_teleport_waits_for_missing_dialog_samples_without_replaying(self):
+        for gap in range(7):
+            with self.subTest(gap=gap):
+                self.state.update(map_id=100000000, scene_generation=5)
+                self.dialog = CLOSED
+                self.commands.clear()
+                self.mesos = 1200
+                self.pages = [home(1200, 300), MENU, TOWNS, self.arrive]
+                reads = 0
+
+                def read(domain):
+                    nonlocal reads
+                    if domain == "dialog":
+                        reads += 1
+                        if reads == gap + 1:
+                            raise ClientError("native_observation_not_ready", "暂缺对话读数")
+                    return self.read(domain)
+
+                self.backend.read.side_effect = read
+                with (
+                    patch("beidou_pilot.quick_service._DIALOG_SETTLE", 1),
+                    patch("beidou_pilot.quick_service._WAIT", 1),
+                    patch("time.sleep"),
+                ):
+                    result = teleport_apply(self.backend, destination=101000000)
+                self.assertEqual(result["status"], "arrived", result)
+                self.assertEqual(
+                    self.commands, [("open", None, None), ("click", 385, 60), ("click", 40, 60), ("click", 40, 60)]
+                )
+
+    def test_teleport_partial_dialog_is_neither_closed_nor_permission_to_click(self):
+        incomplete = {**TOWNS, "choices": []}
+        frames = iter([{**CLOSED, "registered_talk_count": None}, MENU, MENU, incomplete, TOWNS, incomplete])
+        self.backend.read.side_effect = lambda domain: next(frames, TOWNS) if domain == "dialog" else self.read(domain)
+        self.pages = [TOWNS, self.arrive]
+        with (
+            patch("beidou_pilot.quick_service._DIALOG_SETTLE", 1),
+            patch("beidou_pilot.quick_service._WAIT", 1),
+            patch("time.sleep"),
+        ):
+            result = self.apply()
+        self.assertEqual(result["status"], "arrived", result)
+        self.assertEqual(self.commands, [("click", 40, 60), ("click", 40, 60)])
+
+    def test_teleport_missing_payment_layout_expires_without_input(self):
+        frames = iter([TOWNS])
+        self.backend.read.side_effect = (
+            lambda domain: next(frames, {**TOWNS, "choices": []}) if domain == "dialog" else self.read(domain)
+        )
+        result = self.apply()
+        self.assertEqual(result["workflow"], {"step": "center_layout", "attempts": 0, "reason": "dialog_changed"})
+        self.assertEqual(self.commands, [])
+
+    def test_teleport_does_not_pay_when_category_dispatch_is_unknown_even_if_list_appears(self):
+        def lost():
+            self.dialog = TOWNS
+            raise ClientError("script_center_publish_failed", "分类选择派发不明")
+
+        self.dialog = MENU
+        self.pages = [lost, self.arrive]
+        result = self.apply()
+        self.assertEqual((result["status"], result["reason"]), ("rejected", "script_center_publish_failed"))
+        self.assertEqual(self.apply()["status"], "duplicate")
+        self.assertEqual(self.commands, [("click", 40, 60)])
+        self.assertEqual(self.mesos, 1200)
+
     def test_existing_destination_uses_actual_price_once_even_when_payment_ack_is_lost(self):
         def lost():
             raise ClientError("script_center_not_confirmed", "未知")

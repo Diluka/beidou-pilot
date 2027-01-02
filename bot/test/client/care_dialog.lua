@@ -242,6 +242,69 @@ local function center()
     return bot
 end
 
+local function reward_dialog()
+    local bot = center()
+    local page = bot.dialog
+    page.camera_viewport = { left = 0, top = 0, right = 800, bottom = 600 }
+    page.game_rect = { left = 100, top = 50, right = 600, bottom = 300 }
+    page.lines = { "在线奖励" }
+    page.choices = {
+        { link_id = 2, text = "在线奖励", game_rect = { left = 150, top = 180, right = 260, bottom = 202 } },
+    }
+    page.buttons = { { control_id = 2, game_x = 180, game_y = 110, width = 46, height = 18 } }
+    bot:allow("npc_reply")
+    return bot, page
+end
+
+-- 原生在准入或按下前发现页面瞬变，明确没有按下。阻塞期限内同窗稳定后应按新页结束。
+for _, stage in ipairs({ "admission", "before_down", "blocked" }) do
+    local bot, page = reward_dialog()
+    if stage == "admission" then bot.deny = { npc_reply = "npc_page_mismatch" } end
+    local start, rejected = bot.now, 0
+    while bot.now - start < (stage == "blocked" and 12000 or 9000) do
+        bot:tick()
+        if bot:count("npc_reply") > rejected then
+            rejected = rejected + 1
+            local attempt = bot.calls.npc_reply[rejected]
+            assert(attempt.action == "close" and attempt.npc_id == page.npc_id)
+            if stage ~= "admission" then bot:reject(attempt, "npc_page_mismatch") end
+            if stage == "blocked" then page.buttons[1].game_x = page.buttons[1].game_x + 1 end
+        end
+    end
+    assert(rejected > 1)
+    if stage == "blocked" then
+        local ended = bot:session(bot.id)
+        assert(ended.return_reason == "dialog_blocked" and ended.control_released)
+    else
+        bot.deny = nil
+        page.buttons[1].game_x = 385
+        local close = bot:expect("npc_reply", rejected + 1, 1500)
+        assert(close.action == "close" and close.close_page:find("[2,385,110,46,18]", 1, true))
+        bot:dispatch(close)
+        bot.dialog = closed
+        bot:advance(500)
+        assert(bot:session(bot.id).status == "running" and bot:read("state.json"):find('"phase":"closed"'))
+    end
+end
+
+-- 仅凭拒绝原因或重排不能提前补点。异会话、回执未知、派发过、未重排、缺读及换窗失焦都要等待。
+for _, case in ipairs({ "foreign", "unknown", "sent", "same", "missing", "focus" }) do
+    local bot, page = reward_dialog()
+    local call = bot:expect("npc_reply")
+    bot:feedback(call, {
+        reason = case == "sent" and "npc_reply_dispatched" or "npc_page_mismatch",
+        session_id = case == "foreign" and "other" or bot.id,
+        dispatched = case == "sent",
+        effect = (case == "unknown" or case == "sent") and "unknown" or "rejected",
+    })
+    assert(bot:expect("release", 1, 2500).token == call.token)
+    if case ~= "same" then page.buttons[1].game_x = 385 end
+    if case == "missing" then page.buttons = nil end
+    if case == "focus" then page.focused_window.address = "0x105" end
+    bot:advance(1500)
+    assert(bot:count("npc_reply") == 1, case)
+end
+
 -- 菜单与命令同拍，或先打开页面再发命令。查路慢于收件周期也不能先关窗。
 for _, page in ipairs({ "home", "category", "town" }) do
     local bot = center()

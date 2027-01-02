@@ -174,6 +174,25 @@ for _, status in ipairs({ "arrived", "unexpected_destination", "portal_result_un
     assert(c:count("move") == 4, "离开原图后不能再按门")
 end
 
+-- 门悬在台边，离可站点只差 4 像素时还在激活窗外。继续靠近，不能直接报失败或按上。
+do
+    local c, header = travel(function(_, _, client)
+        local floor = client.terrain.navigation.platforms[1]
+        floor.right, floor.segments[2] = 41, 41
+        client.character.x = 34
+    end)
+    c:allow("move")
+    c:write("agent-routes.result", header .. route)
+    c:advance(500)
+    assert(c.held[1] == "right", c:read("queue/move-results/travel"))
+    c.character.x = 38
+    c:wait(function() return c.held[1] == "up" end)
+    c:wait(function() return #c.held == 0 end)
+    assert(not c:read("queue/move-results/travel"))
+    c:enter(101000000, 10, 100)
+    result(c, "arrived")
+end
+
 -- 接近途中已实际到图，无需用上键受理证明到达。
 do
     local c, header = travel()

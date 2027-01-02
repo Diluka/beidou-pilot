@@ -2,9 +2,9 @@
 local terrain = require("lib.terrain")
 local M = {}
 
-local function leg(search, speed, from, x, to, goal, portal_ready)
+local function leg(landings, speed, to, goal)
     local best, ready
-    for _, point in ipairs(search(from, x, portal_ready)[to] or {}) do
+    for _, point in ipairs(landings[to] or {}) do
         local eta = point.eta + math.abs(point.x - goal) / speed
         if not best or eta < best then
             best = eta
@@ -14,7 +14,7 @@ local function leg(search, speed, from, x, to, goal, portal_ready)
     return best, ready
 end
 
-function M.estimate(graph, character, goal_platform, goal_x, blocked)
+function M.estimate(graph, character, goal_platform, goal_x, blocked, max_expansions)
     if not character or character.on_ground ~= true or character.on_rope ~= false then
         return nil, "not_standing"
     end
@@ -47,11 +47,16 @@ function M.estimate(graph, character, goal_platform, goal_x, blocked)
     else
         local search, reason = terrain.arrivals(graph, {
             speed = speed, max_jump_height = jump, blocked = blocked, round_trip = true,
+            max_expansions = max_expansions,
         })
         if not search then return nil, reason end
-        out, ready = leg(search, speed, from, character.x, to, goal_x)
+        local landings = search(from, character.x)
+        if not landings then return nil, "estimate_limit" end
+        out, ready = leg(landings, speed, to, goal_x)
         if not out then return nil, "no_path" end
-        back = leg(search, speed, to, goal_x, from, character.x, ready)
+        landings = search(to, goal_x, ready)
+        if not landings then return nil, "estimate_limit" end
+        back = leg(landings, speed, from, character.x)
     end
     local result = {from_platform = from, out_ms = math.floor(out * 1000 + 0.5)}
     -- 运动模型已经包含当前增益；这里只核对有效期，不再叠加属性或猜测失效后的值。

@@ -27,6 +27,9 @@ EXPANSIONS: dict[str, tuple[int, int, int, int]] = {
 EXPANSION_SLOTS = 8
 SLOT_LIMIT = 96
 
+# 原版 Commodity.img 中各转技能点重置卷在售的单张 SN（OnSale=1、Count=1）。
+RESET_SCROLLS = {5050001: 30000001, 5050002: 30000003, 5050003: 30000006, 5050004: 30000015}
+
 # 商城分类页签中心相对页签行绘制原点（1280x720 内容窗口校准）；第 N 项的索引即分类号。
 CATEGORY_TAB_OFFSETS = (28, 79, 130, 180, 230, 302, 358, 405)
 # 商城分类页签行与子分类行相对页签行原点的纵向偏移。
@@ -752,7 +755,7 @@ def expansion_price(sn: int | None) -> int:
     return 0
 
 
-def _plan_blockers(state: JsonObject, price: int, *, reserve: int) -> list[str]:
+def _plan_blockers(state: JsonObject, price: int, *, reserve: int | None) -> list[str]:
     blockers: list[str] = []
     if _count(state, "grid_count") != 1:
         blockers.append("cashshop_closed")
@@ -762,13 +765,13 @@ def _plan_blockers(state: JsonObject, price: int, *, reserve: int) -> list[str]:
     if _count(state, "notice_count") != 0:
         blockers.append("notice_present")
     credit, _, _ = _balances(state)
-    if credit < price + reserve:
+    if reserve is not None and credit < price + reserve:
         blockers.append("insufficient_cash")
     return blockers
 
 
 def _dry_run(
-    backend: Backend, *, sn: int | None, item_id: int | None, capacity_type: int | None, reserve: int = 0
+    backend: Backend, *, sn: int | None, item_id: int | None, capacity_type: int | None, reserve: int | None = None
 ) -> JsonObject:
     state = _observe_retry(backend)
     requested: JsonObject = {"sn": sn, "item_id": item_id}
@@ -914,7 +917,7 @@ def _purchase(
     capacity_type: int | None,
     keep_open: bool,
     guard: PurchaseGuard | None = None,
-    reserve: int = 0,
+    reserve: int | None = None,
 ) -> JsonObject:
     capacity_before = _capacity(backend, capacity_type) if capacity_type is not None else None
     if capacity_before is not None and capacity_before + EXPANSION_SLOTS > SLOT_LIMIT:
@@ -923,7 +926,7 @@ def _purchase(
             "再扩 8 格将超出背包容量上限，未购买。",
             {"inventory_type": capacity_type, "before": capacity_before, "limit": SLOT_LIMIT},
         )
-    # 购宠由调用方定位原页，禁止重新扫描。扩容即使有托管检查也须自行定位商品。
+    # 带交付守卫的单件由调用方定位原页，禁止重新扫描。扩容仍须自行定位商品。
     positioned = guard is not None and capacity_type is None
     state, opened_by_cli = (_observe_retry(backend), False) if positioned else _open_if_needed(backend, timeout=20.0)
     _require_clean(state)
@@ -960,7 +963,8 @@ def _purchase(
                 {"expected": expected, "observed": price},
             )
     credit_before, point_before, prepaid_before = _balances(state)
-    if credit_before < price + reserve:
+    # 普通单件只核对扣款，套装由调用方核对整套预算。
+    if reserve is not None and credit_before < price + reserve:
         raise ClientError(
             "cashshop_insufficient_cash",
             "点券可用余额不足，未点击购买。",
@@ -1073,10 +1077,12 @@ def expand(
     if reserve < 0:
         raise ClientError("usage", "扩容保留点券不能为负数。")
     item_id, sn, _, capacity_type = product
+    # 无预留的手动单笔由商城判断；托管扩格即便预留为零，也要避免因余额不足留下未决订单。
+    budget = reserve if reserve or guard is not None else None
     if dry_run:
-        return _dry_run(backend, sn=sn, item_id=item_id, capacity_type=capacity_type, reserve=reserve)
+        return _dry_run(backend, sn=sn, item_id=item_id, capacity_type=capacity_type, reserve=budget)
     return _purchase(
-        backend, sn=sn, item_id=item_id, capacity_type=capacity_type, keep_open=keep_open, reserve=reserve, guard=guard
+        backend, sn=sn, item_id=item_id, capacity_type=capacity_type, keep_open=keep_open, reserve=budget, guard=guard
     )
 
 

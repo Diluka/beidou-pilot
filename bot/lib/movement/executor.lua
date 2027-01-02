@@ -30,6 +30,7 @@ local ACTION_GRACE_TICKS = 30
 local APPROACH_MARGIN = 72
 local MAX_ATTEMPTS = 3
 local MAX_REPLANS = 12
+local PLAN_BATCH = 16
 local TASK_LOST_MS = 2000
 local STATE_INTERVAL = 0
 local AVOID_TTL = 60
@@ -441,6 +442,8 @@ local function arrived(state, character, platform, goal_platform)
         local distance = params.chasing and params.stop_distance or params.follow_distance
         return character.on_ground == true and math.abs(character.x - params.x) <= distance
     end
+    -- 台边的可站点可能偏离门心，进入步行容差时仍未进入激活窗。
+    if state.crossing and not crossing.in_range(character, state.crossing) then return false end
     local goal_x = params_goal_x(state)
     if goal_x == nil then return false end
     return math.abs(character.x - goal_x) <= state.params.tolerance and character.on_ground ~= false
@@ -455,6 +458,9 @@ local function plan_walk(state, character, goal_x, now)
 end
 
 local function plan_from(state, graph, character, goal_platform, env)
+    local params = state.params
+    local pending = params.pending
+    params.pending = nil
     local goal_x = params_goal_x(state)
     if goal_x == nil then return false, "target_x_missing" end
     -- 跳上后补走时跌落会丢掉计划，不经过边失败重试。等实际落回起跳平台、
@@ -496,25 +502,25 @@ local function plan_from(state, graph, character, goal_platform, env)
         end
         state.motion = {speed = plan_options.speed, jump = plan_options.max_jump_height}
     end
-    local leg = state.crossing
-    local pending = leg and leg.pending
     local edges, reason, resume
     -- 收键后仍会滑行，同台坐标变化只影响步行耗时；起跳与按门仍由执行器按实位对齐。
-    if pending and pending.graph == graph and pending.from == character.platform
-        and pending.speed == plan_options.speed and pending.jump == plan_options.max_jump_height then
+    if pending then
+        if pending.graph ~= graph or pending.from ~= character.platform or pending.to ~= goal_platform
+            or pending.x ~= goal_x or pending.speed ~= plan_options.speed or pending.jump ~= plan_options.max_jump_height then
+            return false, "planning_changed"
+        end
         edges, reason, resume = pending.resume()
     else
-        -- 码头底层回到入口需探索多条绳路；限制单拍新建出边的节点数，不提高运行时预算。
-        if leg then plan_options.batch_size = 16 end
+        -- 门口和本图固定目的地都可能需要探索整张图。续算只属于本次任务，不跨换令。
+        if not params.hunt and not params.position_topic and params.goal_kind ~= "follow" then
+            plan_options.batch_size = PLAN_BATCH
+        end
         edges, reason, resume = route.plan(graph, character.platform, goal_platform, plan_options)
     end
-    if leg then
-        leg.pending = nil
-        if resume then
-            leg.pending = {graph=graph, from=character.platform, speed=plan_options.speed,
-                jump=plan_options.max_jump_height, resume=resume}
-            return true, "planning"
-        end
+    if resume then
+        params.pending = {graph=graph, from=character.platform, to=goal_platform, x=goal_x,
+            speed=plan_options.speed, jump=plan_options.max_jump_height, resume=resume}
+        return true, "planning"
     end
     if not edges then return false, reason or "no_path" end
     if #edges == 0 and character.platform == goal_platform then return plan_walk(state, character, goal_x, env.now) end
@@ -836,8 +842,10 @@ local function edge_step(state, env, world, character, graph)
     state.edge_state = edge_state
     local api = player(env)
     if not api then return false end
-    local aligned, reason = walk.approach(api, character, destination, tolerance, false,
-        state.edge_index < #plan or math.abs(delta) <= tolerance and band.standing(state.assignment, character))
+    -- 跨图末段由本拍入口在进窗后停车、按门和核实落点，不在步行边上提前结束。
+    local can_stop = state.edge_index < #plan
+        or not state.crossing and math.abs(delta) <= tolerance and band.standing(state.assignment, character)
+    local aligned, reason = walk.approach(api, character, destination, tolerance, false, can_stop)
     if reason then return replan(state, env, reason) end
     if aligned then
         if state.edge_index < #plan then
@@ -1493,9 +1501,11 @@ local function tick(state, env, task)
         if not last or last.speed ~= m.max_speed or last.height ~= m.max_jump_height or hurt then
             if last then state.plan = nil end
             state.quoted = {speed = m.max_speed, height = m.max_jump_height}
+            -- 估价只用于比较沿途位移技能；全图去回程超出一批时，保留普通导航，不授权技能。
+            local permitted = params.auto_motion and not last and not hurt and not env.dialog_open and env.real_now ~= nil
+                and displacement.clear(world, character.x, params.x, character.y)
             local trip, reason = displacement.estimate(graph, env.character, goal_platform, params.x, state.avoid,
-                params.auto_motion and not last and not hurt and not env.dialog_open and env.real_now ~= nil
-                    and displacement.clear(world, character.x, params.x, character.y))
+                permitted, PLAN_BATCH)
             local quote = trip or {}
             quote.task_id, quote.reason, quote.x, quote.y, quote.goal_x = state.task_id, reason, character.x, character.y, params.x
             quote.speed, quote.height, quote.mp_before = m.max_speed, m.max_jump_height, character.mp
@@ -1512,7 +1522,7 @@ local function tick(state, env, task)
         local planned, reason = plan_from(state, graph, character, goal_platform, env)
         if reason == "planning" then return wait_for_input(state, env, "replanning", reason) end
         if not planned then
-            if tostring(reason or ""):match("^unsupported") then
+            if reason == "planning_changed" or tostring(reason or ""):match("^unsupported") then
                 return replan(state, env, reason)
             end
             finish(state, env, "blocked", reason)
@@ -1557,7 +1567,8 @@ function M.step(state, env)
     env.now = tonumber(env.now) or 0
     local ok, result = pcall(run, state, env)
     if not ok then
-        if state.params and state.params.hunt and protocol.is_budget_error(result) then
+        -- 跳拍不提交终态，但保留 Lua 内存；此时写 finished_task_id 会让后续派发永久失去确认。
+        if protocol.is_budget_error(result) then
             release_owned(env)
             error(result, 0)
         end
