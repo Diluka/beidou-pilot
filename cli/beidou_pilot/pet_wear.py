@@ -223,10 +223,15 @@ def _wear(
         def screen(bag_ref: str | None = None, focus_mode: Literal["observe", "bag"] | None = None) -> UIWindow | None:
             state = ui.read_ui(backend)
             verify(cast(JsonObject, state))
-            # 除常驻场景外，原版还有小地图、提示条和鼠标层；它们不是交互框。
-            # 穿戴前必须由背包接收双击；穿戴后客户端可主动把键盘焦点交回场景。
-            ambient = {"0xb3f13c", "0xb37bbc", "0xb3ba80", "0xafc960", "0xb3aa74", "0xb39d28"}
-            windows = [w for w in state["windows"] if w["vtables"][0] not in ambient]
+            # 原版场景、小地图、提示条、鼠标和副本倒计时不是交互框。
+            ambient = {"0xb3f13c", "0xb37bbc", "0xb3ba80", "0xafc960", "0xb3aa74", "0xb39d28", "0xaf466c"}
+            spec = ui.WINDOWS["inventory"]
+            windows = state["windows"]
+            if manifest and windows and windows[-1]["vtables"][0] == spec.vtable:
+                # 已在顶层的背包不会被下层窗口遮挡。重新激活后仍按实际焦点投递。
+                windows = windows[-1:]
+            else:
+                windows = [w for w in windows if w["vtables"][0] not in ambient]
             # 队伍血条宽度可变，原版每人一行 17 像素。只排除这一种无按钮、未聚焦的显示层；
             # 背包仍须在真实窗口序列最上方，不能隔着血条或其他面板双击。
             focus = state["dialog"]["focused_window"]
@@ -245,7 +250,6 @@ def _wear(
                 return None
             if manifest and bag_ref is None and len(windows) == 1:
                 bag_ref = windows[0].get("instance_ref")
-            spec = ui.WINDOWS["inventory"]
             if (
                 len(windows) != 1
                 or windows[0]["vtables"][0] != spec.vtable

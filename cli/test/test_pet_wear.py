@@ -762,6 +762,37 @@ class PetWearTest(unittest.TestCase):
         self.effect = move_next
         self.assertEqual(pet_wear.wear_set(self.backend, **self.batch)["completed"], 2)
 
+    def test_party_clock_does_not_block_opening_or_reusing_the_front_bag(self):
+        self.state.update(map_id=103000800, scene_generation=4)
+        self.state["character"]["party"] = dict(status="joined", member_ids=[7, 8, 9])
+        self.windows.extend(
+            [
+                dict(
+                    vtables=["0xaf466c", "0xaf4620", "0xaf461c"],
+                    width=258,
+                    height=58,
+                    buttons=[],
+                    root_rect=dict(left=835, top=149, right=1093, bottom=207),
+                ),
+                dict(vtables=["0xb3ba80"]),
+                dict(
+                    vtables=["0xb3c82c", "0xb3c7e0", "0xb3c7dc"],
+                    width=150,
+                    height=56,
+                    buttons=[],
+                    root_rect=dict(left=1053, top=519, right=1203, bottom=575),
+                ),
+            ]
+        )
+        self.prepare_set(4)
+        self.assertEqual(pet_wear.wear_set(self.backend, **self.batch)["completed"], 4)
+        self.prepare_set(4)
+        self.windows.extend([{"vtables": ["background"]}, self.bag])
+        self.focus = self.windows[0]
+        self.tab.side_effect = lambda _, win, x, y: setattr(self, "focus", win)
+        self.assertEqual(pet_wear.wear_set(self.backend, **self.batch)["completed"], 4)
+        self.assertEqual(self.care["equipment"]["14"], 1802026)
+
     def test_batch_reveals_hidden_slot_in_scrolled_bag(self):
         self.prepare_set(9)
         self.windows.append(self.bag)
