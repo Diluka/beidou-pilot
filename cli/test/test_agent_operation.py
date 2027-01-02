@@ -1121,13 +1121,18 @@ class AgentOperationTest(AgentOperationCase):
         )
         self.assertEqual(self.resumes[0]["result"]["scene_generation"], 7)
 
-    def test_interrupted_automatic_supply_restarts_without_resending_hunt_or_travel(self):
+    def test_interrupted_automatic_supply_hands_off_only_hunt_without_resending_travel(self):
+        hunt = {"request_id": "chat_1_2_3_4", "character_id": 7, "map_id": 101000000,
+                "management": "hunt,restock:0:" + "a" * 16, "skill_id": 123, "mob_ids": "12,34", "avoid_damage": True}
         self.handoff.update(operation={"kind": "teleport", "destination": 200},
+                            restart_hunt=hunt,
                             resume={"kind": "supply", "auto": True, "previous": {"kind": "hunt"}})
         self.response["data"] = {"request_id": SESSION, "character_id": 7, "status": "rejected", "reason": "dialog_changed"}
         self.assertTrue(poll(self.supervisor))
         self.assertEqual(self.fence()["status"], "completed")
         self.assertEqual((self.supervisor.client_root / "state/workflow-restart.request").read_text(), "run\n")
+        self.assertEqual(json.loads((self.supervisor.client_root / "state/workflow-hunt.json").read_text()),
+                         {"run_id": "run", "session": SESSION, "restart_hunt": hunt})
         self.assertFalse(self.supervisor.control_lease_path.exists())
         self.assertFalse(self.resumes or self.idle)
         self.assertEqual(len(self.actions), 1)

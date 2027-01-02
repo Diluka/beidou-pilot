@@ -22,6 +22,23 @@ local function release(ctx, job)
     end
 end
 
+-- 只用来识别同窗重排。是否可点击仍由原生按当拍完整页面判定。
+local function end_button(d)
+    local target
+    for _, button in ipairs(d.buttons or {}) do
+        if button.control_id == 2 then
+            if target or not button.game_x or not button.game_y or not button.width or not button.height then return end
+            target = button
+        end
+    end
+    return target
+end
+
+local function retry(job, now, rejected, reason)
+    job.rejected, job.retry_at = rejected, now + 2
+    job.recheck_at = rejected and reason == "npc_page_mismatch" and now + protocol.STATE_TTL_MS / 1000
+end
+
 local function occupied(state, worker)
     -- 先让已占用动作槽的业务结算并撤槽；否则关闭请求会一直被同一主控自己的事务拒绝。
     local pet_scroll = worker.pet_window and worker.pet_window.scroll
@@ -132,7 +149,7 @@ function M.step(ctx, state, world, menu)
     if ready and address and id and (job.address ~= address or job.npc ~= id or job.generation ~= world.scene_generation) then
         job.address, job.npc, job.generation = address, id, world.scene_generation
         job.attempts, job.retry_at, job.blocked, job.observed = 0, nil, 0, nil
-        job.closes, job.rejected = 0, nil
+        job.closes, job.rejected, job.button, job.recheck_at = 0, nil, nil, nil
         -- 撤旧槽在本拍结束时生效，下一拍才能给新窗口提交关窗。
         if job.pending then
             release(ctx, job)
@@ -157,11 +174,10 @@ function M.step(ctx, state, world, menu)
             and slot.input_action == "npc_reply"
         local rejected = ours and slot.dispatched == false and slot.effect == "rejected"
         if dispatched or rejected or now - job.pending >= 2 then
-            job.rejected = rejected
             -- 无回执不等于未按下，保守占用一次关窗额度。
             if not rejected then job.closes = job.closes + 1 end
             release(ctx, job)
-            job.retry_at = now + 2
+            retry(job, now, rejected, slot.reason)
             return report(ctx, job, "verifying", ours and slot.reason or "dispatch_unconfirmed")
         end
         return
@@ -173,18 +189,25 @@ function M.step(ctx, state, world, menu)
         return report(ctx, job, "restart", "dialog_blocked")
     end
     if not job.can_close then return report(ctx, job, "waiting", "dialog_unverified") end
-    if job.retry_at and now < job.retry_at then return end
+    local current = end_button(d)
+    if job.retry_at and now < job.retry_at then
+        -- 上次明确没按下，且结束控件已经重排，不必再等旧页的关窗效果。阻塞计时不重置。
+        if not job.recheck_at or now < job.recheck_at then return end
+        local old = job.button
+        if not old or not current or old.game_x == current.game_x and old.game_y == current.game_y
+            and old.width == current.width and old.height == current.height then return end
+    end
     if not paused or not handoff.release(ctx, state.sessions) then
         return report(ctx, job, "waiting", "release_pending")
     end
+    job.button = current
     local ok, reason = ctx.game.player.npc_reply(id, "close", address)
     job.attempts = job.attempts + 1
     if ok then
         job.pending = now
         report(ctx, job, "submitted")
     else
-        job.rejected = true
-        job.retry_at = now + 2
+        retry(job, now, true, reason)
         report(ctx, job, "waiting", reason)
     end
 end

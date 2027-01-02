@@ -609,6 +609,7 @@ local function move_request(context, state, command, world)
     if state.targets_at ~= now_of(context) then state.targets_at = nil end
     update_targets(context, state, world)
     context.tick.profile_mark("poll")
+    if not state.targets_at then return nil, "targets_unavailable" end
     local target, reason = resolve_move(context, state, command)
     if not target then return nil, reason end
     local request_id = command.id
@@ -702,7 +703,7 @@ local function suspend(state, request, reason)
     local wait = pool.offer(state.pool, "primary", pool.NORMAL, reason)
     wait.owner, wait.running = "continuation", false
     wait.request = request
-    wait.supply = wait.supply or reason == "supply" or reason == "hunt_return"
+    wait.supply = wait.supply or reason == "supply" or reason == "hunt_return" or reason == "restart"
     wait.revive = reason == "character_dead"
     state.suspended, state.active_request, state.targets_at = wait, nil, nil
     if request.kind == "follow" then
@@ -1399,6 +1400,16 @@ function M.step(context, state)
     if context.agent_maintenance and not state.maintenance then
         state.maintenance = maintenance.new(context)
         local receipt = state.maintenance.receipt
+        -- 直接自动后继只收一次。先挂起，再由本拍收件、交易核销、库存与返程判断能否重新执行。
+        local restart = context.restart_hunt
+        if restart and not idle and not receipt and restart.management == config.revision(bot_root(context)) then
+            suspend(state, {
+                kind = "hunt", version = protocol.VERSION, request_id = restart.request_id,
+                character_id = restart.character_id, map_id = restart.map_id,
+                skill_id = restart.skill_id, area_skill_id = restart.area_skill_id,
+                mob_ids = restart.mob_ids, avoid_damage = restart.avoid_damage,
+            }, "restart")
+        end
         -- previous 只作为同一轮主控跨 GUI 交接的载体，不能让单次维护持有目标的生命周期。
         local resumed = state.maintenance.job
         if resumed and ongoing(resumed.previous) and not idle then
@@ -1546,8 +1557,13 @@ function M.step(context, state)
     if not menu then dialog_recovery.step(context, state, world) end
     if state.recovery and state.recovery.restart then
         -- 让等待中的移动先拿到终态，避免作业占用工作台，反过来挡住重启。
+        if state.active_request and state.active_request.kind == "hunt" then finish_pending(context, state, status) end
         poll_commands(context, state, now, status, world)
-        cancel_active(context, state, "dialog_blocked")
+        -- 放键可能跨拍，期间仍用同一个挂起目标接收定向停止和替换。
+        if state.active_request and state.active_request.kind == "hunt" then
+            suspend(state, state.active_request, "dialog_blocked")
+        end
+        cancel_active(context, state, "dialog_blocked", state.suspended and state.suspended.request.kind == "hunt")
         if state.pending_command then
             reject_command(context, state.pending_command, "dialog_blocked")
             state.pending_command, context.state.pending_command_id = nil, nil
@@ -1555,7 +1571,7 @@ function M.step(context, state)
         for id in pairs(state.pending_moves) do finish_pending(context, state, {request_id = id}) end
         io_module.publish(context, world, now)
         if not handoff.release(context, state.sessions, "dialog_blocked") then return true end
-        return {done = true}, "dialog_blocked"
+        return {done = true, restart_hunt = handoff.restart_hunt(context, state, world)}, "dialog_blocked"
     end
     -- 先结算已有狩猎，再落盘目标。下一次主控回调可能在数十秒以后。
     if state.active_request and state.active_request.kind == "hunt" then
@@ -1637,6 +1653,9 @@ function M.step(context, state)
         local result = maintenance.release(worker, context, state.sessions)
         if result and result.done then
             if state.suspended then result.resume.previous = state.suspended.request end
+            if result.operation.kind == "teleport" and result.resume.auto then
+                result.restart_hunt = handoff.restart_hunt(context, state, world)
+            end
             return result
         end
         handle_maintenance(context, state, result)

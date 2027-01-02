@@ -57,7 +57,7 @@ def open_center(service: "_Service") -> Operation[JsonObject]:
 
     return Operation(
         "center_open",
-        lambda: service.backend.read("dialog"),
+        service.read_dialog,
         lambda page: page.get("dialog_open") is True and page.get("npc_id") == script_center.SCRIPT_CENTER_NPC_ID,
         open_once,
         ("script_center_not_confirmed", "脚本中心对话页未出现，未自动重放。"),

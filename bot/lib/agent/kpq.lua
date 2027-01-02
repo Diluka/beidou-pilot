@@ -170,8 +170,8 @@ local function confirm_level(ctx, sender)
     if not w.ready or w.map_id ~= city or ctx.handoff_idle or disabled(ctx) then return end
     local _, party = identity(c)
     if not party or party.leader_id == c.id or not c.level or c.level < 21 or c.level > 30
-        or not c.hp or c.hp <= 0 or not ctx.game.scene.players_complete then return end
-    for _, peer in ipairs(ctx.game.scene.players) do
+        or not c.hp or c.hp <= 0 then return end
+    for _, peer in ipairs(ctx.game.scene.players or {}) do
         if peer.character_id == party.leader_id and peer.name == sender then
             ctx.chat.party(protocol.level_ready, {source = "coordination"})
             return

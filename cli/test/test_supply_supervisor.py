@@ -303,8 +303,10 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertEqual(self.cli_calls, ["quick", "script", "script"])
 
     @patch.dict(os.environ, {"RUN_ID": "run-1"})
-    def test_interrupted_advance_requests_clean_restart_without_resuming_old_goal(self):
+    def test_interrupted_advance_requests_clean_restart_with_only_hunt(self):
         path, session, state, _, action = self.quick_handoff("advance", job=220)
+        action["restart_hunt"] = {"character_id": 7, "request_id": "a" * 32, "map_id": 100,
+                                  "management": "hunt,advance:222:" + "b" * 16, "avoid_damage": False}
         state["character"]["job"] = action["before"] = 200
         del action["deadline_ms"]
         path.write_text(session + "\n")
@@ -321,6 +323,8 @@ class SupplySupervisorContract(unittest.TestCase):
         self.assertFalse(supervisor.poll_once())
         self.assertEqual(self.cli_calls, [["quick", "advance", "--job", "220", "--request-id", session]])
         self.assertEqual((self.root / "state/workflow-restart.request").read_text(), "run-1\n")
+        self.assertEqual(json.loads((self.root / "state/workflow-hunt.json").read_text()),
+                         {"run_id": "run-1", "session": session, "restart_hunt": action["restart_hunt"]})
         self.assertEqual((self.root / "bot/advance.rejected").read_text(), f"session={session}\n")
         self.assertFalse(supervisor.control_lease_path.exists())
 

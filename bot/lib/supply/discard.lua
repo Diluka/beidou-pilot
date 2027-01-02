@@ -9,7 +9,7 @@ local M = {}
 
 local function candidate(self, game, p)
     local policy, profession = self.catalog.commerce, game.character.job
-    if not policy or policy.blocked or self.trade_error or self.trade_fence or not p.mesos
+    if not policy or policy.blocked or self.trade_error or self.trade_fence
         or not jobs[profession] or not trade.allowed(self.root, "drop_item") then return end
     -- 恶魔药剂仅加物攻；神秘煮锅的主效果是魔攻，现有状态管理也不将它当物防药。
     -- 有独立功能用途的增强药、不明确的职业保持原样。

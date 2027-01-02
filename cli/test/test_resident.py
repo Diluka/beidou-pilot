@@ -155,6 +155,9 @@ class ResidentContract(unittest.TestCase):
 
     def test_blocked_dialog_restarts_only_the_released_resident_run_once(self):
         marker = self.root / "state/workflow-restart.request"
+        hunt = {"character_id": self.backend.runtime.character_id, "request_id": "a" * 32, "map_id": 100,
+                "management": "hunt:0:" + "b" * 16, "avoid_damage": False}
+        self.manager["return_value"] = {"restart_hunt": hunt, "done": True}
         self.manager.update(status="completed", reason="script_returned", return_reason="dialog_blocked")
         rejected_worker = tick_script("d" * 32, status="rejected", reason="tick_overrun", control_released=True)
         rejected_worker.update(module_root=str(self.bot), modules=[])
@@ -167,12 +170,23 @@ class ResidentContract(unittest.TestCase):
         self.files.publish()
         self.assertTrue(resident.poll(self.root))
         self.assertEqual(marker.read_text(), self.state["run_id"] + "\n")
+        self.assertEqual(json.loads(marker.with_name("workflow-hunt.json").read_text()),
+                         {"run_id": self.state["run_id"], "session": self.manager["id"], "restart_hunt": hunt})
         marker.unlink()
         self.assertFalse(resident.poll(self.root))
         self.assertFalse(marker.exists())
         self.assertFalse((self.files.directory / "command.txt").exists())
 
+    def seed_restart(self):
+        hunt = {"character_id": 4, "request_id": "c" * 32, "map_id": 100, "management": "hunt:0:" + "b" * 16,
+                "avoid_damage": True, "skill_id": 123, "area_skill_id": 456, "mob_ids": "12,34"}
+        (self.root / "workflow-resume.json").write_text(json.dumps({
+            "source_run_id": "20270101T010203.123456789Z", "run_id": self.state["run_id"], "restart_hunt": hunt,
+        }))
+        return hunt
+
     def test_autostart_waits_for_frame_only_before_publication(self):
+        hunt = self.seed_restart()
         self.record.unlink()
         self.state.update(scripts=[], script=None)
         self.files.publish()
@@ -183,8 +197,11 @@ class ResidentContract(unittest.TestCase):
         self.files.publish(age=5)
         self.assertFalse(resident.poll(self.root))
         self.files.publish()
-        with patch.object(BridgeClient, "_wait", side_effect=ClientError("bridge_timeout", "已投递")) as wait:
+        with patch.object(BridgeClient, "_wait", side_effect=ClientError("bridge_timeout", "已投递")) as wait, \
+             patch.object(bot_start, "launch_script", wraps=bot_start.launch_script) as launch:
             self.assertFalse(resident.poll(self.root))
+            self.assertEqual(launch.call_args.kwargs["extra_context"]["restart_hunt"], hunt)
+            self.assertFalse((self.root / "workflow-resume.json").exists())
             wait.assert_called_once()
             self.assertEqual(self.files.command()[6], json.loads(self.record.read_text())["script_id"])
             (self.files.directory / "command.txt").unlink()
@@ -192,16 +209,38 @@ class ResidentContract(unittest.TestCase):
             wait.assert_called_once()
 
     def test_deferred_open_never_extends_a_new_finite_controller(self):
+        self.seed_restart()
         self.record.unlink()
         pending = self.backend.runtime.run_dir / resident.PENDING_START
         pending.touch()
-        with patch.object(BridgeClient, "_wait", side_effect=ClientError("bridge_timeout", "已投递")):
+        with patch.object(BridgeClient, "_wait", side_effect=ClientError("bridge_timeout", "已投递")), \
+             patch.object(bot_start, "launch_script", wraps=bot_start.launch_script) as launch:
             with self.assertRaises(ClientError):
                 bot_start.start_manager(self.backend, seconds=2)
+            self.assertNotIn("restart_hunt", launch.call_args.kwargs["extra_context"])
+        self.assertFalse((self.root / "workflow-resume.json").exists())
         self.assertFalse(pending.exists())
         self.assertFalse(self.record.exists())
 
+    def test_first_write_failure_keeps_hunt_only_until_actual_publication(self):
+        hunt = self.seed_restart()
+        self.record.unlink()
+        self.state.update(scripts=[], script=None)
+        self.files.publish()
+        with patch.object(BridgeClient, "_publish", side_effect=ClientError("bridge_command_write_failed", "未发布")), \
+             self.assertRaises(ClientError):
+            bot_start.autostart_manager(self.backend)
+        self.assertFalse(self.record.exists())
+        self.assertFalse((self.backend.runtime.run_dir / "bot-autostart.attempt").exists())
+        with patch.object(BridgeClient, "_wait", side_effect=ClientError("bridge_timeout", "未知")), \
+             patch.object(bot_start, "launch_script", wraps=bot_start.launch_script) as launch:
+            self.assertFalse(resident.poll(self.root))
+            self.assertEqual(launch.call_args.kwargs["extra_context"]["restart_hunt"], hunt)
+            self.assertFalse((self.root / "workflow-resume.json").exists())
+
     def test_scene_change_before_admission_recovers_only_the_exact_rejected_command(self):
+        hunt = self.seed_restart()
+        launch = self.enterContext(patch.object(bot_start, "launch_script", wraps=bot_start.launch_script))
         self.record.unlink()
         self.state.update(scripts=[], script=None)
         self.files.publish()
@@ -228,8 +267,13 @@ class ResidentContract(unittest.TestCase):
             self.assertFalse(resident.poll(self.root))
             wait.assert_called_once()
             self.assertNotIn("rejected_command", json.loads(self.record.read_text()))
+            self.assertEqual([call.kwargs["extra_context"].get("restart_hunt") for call in launch.call_args_list],
+                             [hunt, hunt, hunt])
+            self.assertNotIn("handoff_idle", launch.call_args.kwargs["extra_context"])
 
     def test_autostart_with_lost_reply_requires_later_proof_of_failure(self):
+        hunt = self.seed_restart()
+        launch = self.enterContext(patch.object(bot_start, "launch_script", wraps=bot_start.launch_script))
         self.record.unlink()
         self.state.update(scripts=[], script=None)
         self.files.publish()
@@ -246,6 +290,8 @@ class ResidentContract(unittest.TestCase):
             self.files.publish()
             self.assertFalse(resident.poll(self.root))  # 新主控同样丢失回执。
             self.assertEqual(wait.call_count, 2)
+            self.assertEqual(launch.call_args_list[0].kwargs["extra_context"]["restart_hunt"], hunt)
+            self.assertNotIn("restart_hunt", launch.call_args.kwargs["extra_context"])
             self.assertNotEqual(self.files.command()[6], original)
 
     def test_recovery_retries_only_after_write_failure_or_explicit_rejection_without_session(self):

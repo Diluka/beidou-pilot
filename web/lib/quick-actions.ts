@@ -189,6 +189,7 @@ export function gachaSummary(result: GachaResult) {
 
 export function quickJobReceipt(payload: unknown, action?: ActionRequest["action"], expectedRequestId?: string): {
   message: string; confirmed: boolean; errorCode?: string; huntRequestId?: string; supplyStatus?: SupplyStatus;
+  resumedHunt?: { runId: string; requestId: string };
   gacha?: GachaResult;
   workflow?: GachaWorkflow;
   drawn?: number; lastConfirmedTickets?: number; unidentified?: number;
@@ -213,9 +214,16 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
   }
   if (response?.ok === true && data && action) {
     switch (action) {
-      case "open": case "rebuild":
-        return response.command === action && data.ready === true && data.stage === "IN_GAME"
-          ? { confirmed: true, message: "已确认角色入图。" } : null;
+      case "open": case "rebuild": {
+        if (response.command !== action || data.ready !== true || data.stage !== "IN_GAME") return null;
+        const { run_id: runId, resumed_hunt_request_id: requestId } = data;
+        const result = { confirmed: true, message: "已确认角色入图。" };
+        if (action === "rebuild" && typeof runId === "string" && /^[A-Za-z0-9][\w.-]{0,127}$/.test(runId) &&
+            typeof requestId === "string" && /^[a-f0-9]{32}$/.test(requestId)) {
+          return { ...result, resumedHunt: { runId, requestId } };
+        }
+        return result;
+      }
       case "close":
         return response.command === action && data.status === "closed" && data.cleanup_pending === false
           ? { confirmed: true, message: "已确认客户端退出。" } : null;
@@ -268,15 +276,15 @@ export function quickJobReceipt(payload: unknown, action?: ActionRequest["action
   }
   if (response?.ok === false && typeof error?.message === "string") {
     const failure = { message: error.message, confirmed: false, errorCode: typeof error.code === "string" ? error.code : undefined };
+    const botRequestId = typeof failedId === "string" && /^[a-f0-9]{32}$/.test(failedId) ? failedId : undefined;
+    if (scoped && botRequestId) return { ...failure, botRequestId };
     if (action === "gacha" && details) {
       const drawn = details.drawn, tickets = details.last_confirmed_tickets;
       const { step, attempts, reason } = record(details.workflow) ?? {};
       const workflow = typeof step === "string" && Object.hasOwn(gachaSteps, step) &&
         typeof attempts === "number" && Number.isInteger(attempts) && attempts >= 0 && attempts <= 100
         ? { step: gachaSteps[step], attempts, reason: typeof reason === "string" ? reason : undefined } : undefined;
-      return { ...failure,
-        workflow,
-        botRequestId: typeof failedId === "string" && /^[a-f0-9]{32}$/.test(failedId) ? failedId : undefined,
+      return { ...failure, workflow, botRequestId,
         drawn: typeof drawn === "number" && Number.isInteger(drawn) && drawn >= 0 ? drawn : undefined,
         unidentified: positiveInt32(details.unidentified) ? details.unidentified : undefined,
         lastConfirmedTickets: typeof tickets === "number" && Number.isSafeInteger(tickets) && tickets >= 0 ? tickets : undefined };
@@ -401,7 +409,8 @@ export function temporarySkillIssue(reason?: string) {
   return reason === "hp_insufficient" || reason === "mp_insufficient" || reason === "projectile_ammo_unverified";
 }
 
-export function attackSkillChoices(targets: MoveTargets | null, value: string, hunt?: { kind: SkillKind; otherSelected: boolean }) {
+export function attackSkillChoices(targets: MoveTargets | null, value: string, mode?: "escort" | { kind: SkillKind; otherSelected: boolean }) {
+  const hunt = mode === "escort" ? undefined : mode;
   // 独立战斗、沿途防御和单栏狩猎都只接受单体；单栏技能行没有 kind。
   const skills = (targets?.skills ?? []).filter((skill) => hunt ? skill.kind === hunt.kind : skill.kind !== "area");
   const automatic = hunt?.kind === "area" ? targets?.autoAreaSkillId : targets?.autoSkillId;
@@ -411,7 +420,7 @@ export function attackSkillChoices(targets: MoveTargets | null, value: string, h
     const reason = skill.unavailableReason;
     const issue = reason && combatReason(reason);
     return {
-      value: String(skill.id), disabled: !!reason && !(hunt && temporarySkillIssue(reason)),
+      value: String(skill.id), disabled: !!reason && !(mode && temporarySkillIssue(reason)),
       label: `${skill.name} · Lv ${skill.level}${issue ? ` · ${issue}` : ""}`,
     };
   });

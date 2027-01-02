@@ -1029,7 +1029,7 @@ def poll(supervisor: SupplySupervisor) -> bool:
                 if (
                     operation["kind"] == "teleport" and resume.get("kind") == "supply" and resume.get("auto") is True
                     and handoff.get("deadline_ms") is None
-                    and supervisor.restart_interrupted(request, cast(JsonObject, payload["result"]))
+                    and supervisor.restart_interrupted(request, cast(JsonObject, payload["result"]), handoff)
                 ):
                     return True
                 try:

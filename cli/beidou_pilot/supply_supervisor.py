@@ -745,14 +745,16 @@ class SupplySupervisor:
                 raise _QuickFailure(f"{kind}.start", "unexpected_controller")
             return
 
-    def restart_interrupted(self, request: SupplyRequest, result: JsonObject) -> bool:
-        """只为确定未提交的界面中断请求干净重启。宿主只接收运行号，不继承任务。"""
+    def restart_interrupted(self, request: SupplyRequest, result: JsonObject, action: JsonObject) -> bool:
+        """只有确定未提交的界面中断才可重建，不交接这次操作。"""
         if result.get("status") != "rejected" or result.get("reason") not in (
             "dialog_changed", "dialog_closed", "page_not_confirmed", "button_unavailable", "layout_unavailable",
             "script_center_rejected", "script_center_not_confirmed", "script_center_publish_failed",
         ):
             return False
-        resident.request_restart(self.client_root, request.run_id)
+        resident.request_restart(
+            self.client_root, request.run_id, request.request_id, request.character_id, action.get("restart_hunt")
+        )
         print(f"工作流在提交前中断，已请求重启：{result['reason']}", file=sys.stderr, flush=True)
         return True
 
@@ -897,7 +899,7 @@ class SupplySupervisor:
                     if result.get("reason") == "requirements_not_met":
                         marker += "reason=requirements_not_met\n"
                     atomic_write_text(self.bot_root / "advance.rejected", marker)
-                    if deadline is None and self.restart_interrupted(request, result):
+                    if deadline is None and self.restart_interrupted(request, result, action):
                         return True
                 resume = {"session": session, "status": status, "reason": result.get("reason")}
                 self.resume_handoff(request, action, command, resume)

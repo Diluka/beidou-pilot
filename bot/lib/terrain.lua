@@ -1384,6 +1384,8 @@ local function plan(graph, from_index, to_index, options, all_landings)
         while #open > 0 do
             -- 只在两个完整节点之间暂停，保留当前最优终点及所有待选落点。
             if remaining == 0 then
+                -- 限额估价不续算，也不能让调用方把部分落点当作完整可达范围。
+                if all_landings then return nil end
                 queue.selected, queue.rank, queue.cost, queue.rope = selected, selected_rank, selected_cost, selected_rope
                 pending = queue
                 return nil
@@ -1459,6 +1461,7 @@ local function plan(graph, from_index, to_index, options, all_landings)
         return path, selected.index, selected_rope
     end
     if all_landings then
+        remaining = options.max_expansions -- 同一张图的去、回程共用可选限额。
         return function(origin, x, portal_ready)
             -- 超出运动参考的末选尝试可以留给执行器，不能据此声称存在返程。
             return search(false, round_trip, origin, x, portal_ready)
@@ -1504,6 +1507,7 @@ end
 function M.arrivals(graph, options)
     return plan(graph, nil, nil, {
         speed = options.speed, max_jump_height = options.max_jump_height, blocked = options.blocked,
+        max_expansions = options.max_expansions,
         round_trip = options.round_trip == true,
         allow_overhead_drop = true, allow_walkoff_drop = true,
     }, true)

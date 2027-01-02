@@ -6,17 +6,17 @@
 
 from collections.abc import Callable
 import json
-from pathlib import Path
 import re
 import time
 import uuid
 
+from . import workflow_restart
 from .backend import Backend, ClientError, JsonObject
 from .bot_package import is_agent_manager
 from .bridge import BridgeClient, BridgeSnapshot
 from .control_lease import atomic_write_text
 from .quick_mailbox import (
-    bot_mailbox, check_handoff, check_receiver, command_receiver, publish_quick_command, queued, quick_observe,
+    bot_mailbox, check_receiver, command_receiver, handoff_active, publish_quick_command, queued, quick_observe,
     require_receiver,
 )
 
@@ -101,16 +101,7 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
         entries = targets.get(pool)
         if not isinstance(entries, list):
             raise ClientError("targets_invalid", "当前地图可移动对象分组不可用，请刷新后再试。")
-        match = next((
-            item for item in entries
-            if isinstance(item, dict) and (
-                (move_kind in ("platform", "portal") and str(item.get("index")) == target)
-                or (move_kind in ("npc", "player", "portal")
-                    and (item.get("name") == target or str(item.get("character_id")) == target))
-            )
-        ), None)
-        if match is None:
-            raise ClientError("target_not_found", "所选目标已不在当前地图，请刷新后重选。")
+        # 列表是菜单快照，不能据此否决刚出现的对象。主控收件时从本拍重新解析。
         if avoid_damage:
             # 经过哪些平台由执行中的路线决定，起终点的包围盒不代表行走范围。
             extra["avoid_damage"] = 1
@@ -164,10 +155,30 @@ def quick_move(backend: Backend, move_kind: str, target: str, *,
     )
 
 
-def _check_pending_handoff(root: Path, state: BridgeSnapshot, character_id: int) -> None:
+def _check_pending_handoff(backend: Backend, state: BridgeSnapshot, character_id: int, target: str | None) -> None:
     # 调用方持有输入锁，且已验证没有其他控制租约。主控刚退出、宿主尚未领取时，
     # 将停止绑定到最后一次交接，避免稍后续启把刚刚确认停止的目标带回来。
     manager = next((s for s in reversed(state.get("scripts", [])) if is_agent_manager(s)), None)
+    run = backend.runtime.run_id
+    if manager and manager["status"] == "completed" and manager.get("return_reason") in (
+        "dialog_blocked", "advance_handoff", "agent_handoff",
+    ):
+        # 租约释放后原邮箱已关闭。只有监督器签发的本次终态才可在这里确认定向停止。
+        offer = workflow_restart.read_offer(backend.root, run, character_id)
+        result = manager.get("return_value")
+        if isinstance(result, dict) and result.get("restart_hunt"):
+            # 残窗退出与监督器签发之间，普通停止也要阻断这个会话稍后提出的候选。
+            before_offer = manager["return_reason"] == "dialog_blocked" and target is None
+            if before_offer or (offer and offer["session"] == manager["id"]
+                    and offer["restart_hunt"] == result["restart_hunt"]
+                    and (target is None or offer["restart_hunt"]["request_id"] == target)):
+                atomic_write_text(backend.root / workflow_restart.STOP, manager["id"] + "\n")
+                return
+    if target is not None:
+        resume = workflow_restart.read_resume(backend.root, run, character_id)
+        if resume and resume["restart_hunt"]["request_id"] == target:
+            return
+        raise ClientError("target_changed", "没有可确认的交接猎令，未停止指定请求。")
     if not manager or manager.get("status") != "completed":
         return
     session = manager["id"]
@@ -177,6 +188,7 @@ def _check_pending_handoff(root: Path, state: BridgeSnapshot, character_id: int)
         raise ClientError("idle_not_confirmed", "交接身份未确认，无法判断是否已停止。")
     if reason not in ("reward_handoff", "agent_handoff"):
         return
+    root = bot_mailbox(backend).parent
     path = root / ("reward.request" if reason == "reward_handoff" else "agent-operation.request")
     try:
         try:
@@ -205,10 +217,16 @@ def quick_idle(backend: Backend, *, if_request_id: str | None = None) -> JsonObj
     request_id = uuid.uuid4().hex
     state, observed, character = _current_context(backend, stopping=True, inbox_only=True)
     receiver = command_receiver(state, character["id"])
+    if receiver and receiver["status"] == "completed" and not handoff_active(backend, state, receiver):
+        if not (backend.root / workflow_restart.OFFER).is_file():
+            raise ClientError("input_busy", "无法确认本次交接仍有接替者，未提交指令。")
+        receiver = None
     if not receiver:
         if any(s["status"] == "running" for s in state.get("scripts") or []):
             raise ClientError("input_busy", "没有唯一活动机器人，未请求待命。")
-        if if_request_id is not None:
+        if if_request_id is not None and not any(
+            (backend.root / name).is_file() for name in (workflow_restart.OFFER, workflow_restart.RESUME)
+        ):
             raise ClientError("target_changed", "没有活动主控，未停止指定请求。")
         if state.get("held_keys") != []:
             raise ClientError("idle_not_confirmed", "无法确认当前角色已释放输入。", {"reason": "no_active_session"})
@@ -227,10 +245,17 @@ def quick_idle(backend: Backend, *, if_request_id: str | None = None) -> JsonObj
             ):
                 raise ClientError("idle_not_confirmed", "无法确认当前角色待命或所有会话已释放输入。",
                                   {"reason": "no_active_session"})
-            _check_pending_handoff(queue.parent, state, character["id"])
+            try:
+                if (backend.root / "runtime/bridge/command.txt").exists():
+                    raise ClientError("idle_not_confirmed", "仍有原生命令等待受理，无法确认待命。")
+                _check_pending_handoff(backend, state, character["id"], if_request_id)
+                # 与首启共用输入锁；撤销未发布、等待新帧或明确拒收后等待复核的交接。
+                (backend.root / workflow_restart.RESUME).unlink(missing_ok=True)
+            except OSError as error:
+                raise ClientError("idle_not_confirmed", "无法撤销待交接的猎令，未确认停止。") from error
             return {"status": "idle", "manager_running": False,
+                    **({"target_request_id": if_request_id} if if_request_id is not None else {}),
                     "message": "当前任务已停止，机器人主控未运行。", "request_id": request_id}
-    check_handoff(backend, state, receiver)
     publish_quick_command(
         queue, "stop", request_id, time.time_ns() // 1_000_000, receiver["id"], character["id"],
         extra={"if_request_id": if_request_id} if if_request_id is not None else None,

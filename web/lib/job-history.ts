@@ -69,6 +69,7 @@ const errors: Record<string, string> = {
   gacha_not_dispatched: "交接中断，本张券未使用。请核对本批已抽次数。",
   gacha_unconfirmed: "用券结果未确认，请核对现金栏和奖品，不要重复抽奖。",
   agent_maintenance_unavailable: "当前主控无法接收维护指令，请核对主控状态。",
+  executor_missing: "未找到任务执行器，请核对机器人主控和当前目标。",
   target_changed: "目标已变化，没有停止其他请求。", target_not_found: "未找到目标，请刷新后重选。",
   map_changed: "当前地图已变化，请刷新后重选。", map_unavailable: "当前地图无法确认。",
   party_changed: "队伍或场景已变化，请刷新。", party_blocked: "当前不满足队伍操作条件。",
@@ -100,6 +101,7 @@ export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
     succeeded: action === "party-invite" ? "邀请已发出，是否加入以队伍成员为准。" :
       action === "cli" || action === "click" ? "命令已执行，请另行确认游戏效果。" : "操作已完成。",
   }[status];
+  if (errorCode === "executor_missing") resultMessage = `${label}未完成。${resultMessage}`;
   if (blockedStep && resultMessage) resultMessage = `阻断步骤：${blockedStep.name}（尝试 ${blockedStep.attempts} 次）。${resultMessage}`;
   if (gachaStop && resultMessage) {
     const { pool, requested, drawn, lastConfirmedTickets } = gachaStop;
@@ -116,6 +118,7 @@ export function publicJob(job: JobSnapshot): Omit<JobSnapshot, "output"> {
     resultMessage = `${gachaPools[pool - 1]} · ${progress}${tickets}。${pending}${resultMessage}`;
   }
   return { id, role, source, action, status, label, exitCode, createdAt, startedAt, finishedAt, targetJobId,
+    resumedHunt: job.resumedHunt, botStatus: job.botStatus,
     requestId: requestId && requestPattern.test(requestId) ? requestId : undefined,
     huntRequestId: huntRequestId && requestPattern.test(huntRequestId) ? huntRequestId : undefined,
     runId: runId && /^[A-Za-z0-9][\w.-]{0,127}$/.test(runId) ? runId : undefined,

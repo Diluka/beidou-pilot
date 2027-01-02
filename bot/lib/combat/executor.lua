@@ -332,6 +332,14 @@ local function observe_hit(state, world, env, id, pending)
     end
 end
 
+local function observe_attack(state, env, world, target, skill)
+    local cursor, seq = attack_progress.observe(state.attack_cursor, env.context.game.local_attacks,
+        world, target, skill or 0)
+    state.attack_cursor = cursor
+    if seq then state.progress_at, state.local_hit_seq = env.now, seq end
+    return seq
+end
+
 local function swing(state, env, shot, direction, world, target)
     if shot.projection_only then
         release_skill(env)
@@ -407,13 +415,7 @@ local function swing(state, env, shot, direction, world, target)
         if state.last_target_id ~= state.target_id then state.attack_cursor = nil end
         return true
     end
-    -- 每个观察窗只读一次出手环；没有记录仍可通过血条、离场或实际移动取得进展。
-    if state.params.positioning then
-        local cursor, seq = attack_progress.observe(state.attack_cursor, env.context.game.local_attacks,
-            world, target, shot.skill_id or 0)
-        state.attack_cursor = cursor
-        if seq then state.progress_at, state.local_hit_seq = env.now, seq end
-    end
+    if state.params.positioning then observe_attack(state, env, world, target, shot.skill_id) end
     state.attacks = (state.attacks or 0) + 1
     if not shot.targets then
         state.pending_hits[state.target_id] = {
@@ -852,10 +854,6 @@ local function tick(state, env, task)
         publish_state(state, env, "paused", "executor_recheck")
         return true
     end
-    if task.positioning and env.now - state.progress_at > STALL_SECONDS then
-        finish(state, env, "failed", state.reason == "attack_stance_unavailable" and state.reason or "attack_stalled")
-        return true
-    end
     local world = env.observe()
     if type(world) ~= "table" or world.ready ~= true
         or type(world.character) ~= "table" or type(world.character.x) ~= "number" then
@@ -948,6 +946,14 @@ local function tick(state, env, task)
             finish(state, env, state.engaged and "cleared" or "lost", "target_gone")
         end
         return true
+    end
+    -- 独立战斗先核实本拍的位移、掉血和清场。超时前再读上一击，不靠补发攻击确认进展。
+    if task.positioning and not task.hunt and env.now - state.progress_at > STALL_SECONDS then
+        local previous = state.attack_cursor and find_mob(world, state.target_id)
+        if not previous or not observe_attack(state, env, world, previous, state.skill_id) then
+            finish(state, env, "failed", state.reason == "attack_stance_unavailable" and state.reason or "attack_stalled")
+            return true
+        end
     end
     -- 同一段上挡路怪仍在时续按，不把第一次意图当作已出手。改道和独立跑图仍需位移。
     local continuing = task.hunt and state.phase == "engaged" and state.target_id == target.object_id
@@ -1233,11 +1239,16 @@ local function run(state, env)
     local task = env.task or read_task(env)
     -- 站位战斗的无进展预算只扣这次无法观察的活动时间，不能清零此前累计的等待。
     -- 即使复帧先看到任务过期，也不能把旧站位或旧攻击的未命中样本带进下一次决策。
-    if state.task_id and not state.params.hunt and state.params.positioning and env.real_now and state.last_real_step
-        and env.real_now - state.last_real_step >= protocol.TASK_TTL_MS / 1000 then
-        state.progress_at = state.progress_at + (env.now - state.last_step)
-        state.attack_cursor = nil
-        state.stance, state.pending_hits, state.last_state_at = nil, {}, nil
+    if state.task_id and not state.params.hunt and state.params.positioning and state.last_step then
+        local gap = env.real_now and state.last_real_step
+            and env.real_now - state.last_real_step >= protocol.TASK_TTL_MS / 1000
+        if gap or state.phase == "waiting_observation" then
+            state.progress_at = state.progress_at + (env.now - state.last_step)
+        end
+        if gap then
+            state.attack_cursor = nil
+            state.stance, state.pending_hits, state.last_state_at = nil, {}, nil
+        end
     end
     state.last_real_step, state.last_step = env.real_now, env.now
     state.sampled = nil

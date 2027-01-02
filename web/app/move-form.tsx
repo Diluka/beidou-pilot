@@ -22,8 +22,8 @@ export default function MoveForm({ disabled, targets, run }: {
   const first = options.length > 0 ? `${options[0].kind}:${options[0].target}` : "";
   const value = options.some((option) => `${option.kind}:${option.target}` === selected) ? selected : first;
   const current = options.find((option) => `${option.kind}:${option.target}` === value) ?? null;
-  const skill = attackSkillChoices(targets, skillText);
-  const invalidSelection = avoidDamage && !!skillText && !!skill.unavailable;
+  const skill = attackSkillChoices(targets, skillText, "escort");
+  const invalidSelection = avoidDamage && skill.options.some(option => option.value === skillText && option.disabled);
   const canStart = !disabled && !!current && !invalidSelection;
 
   return (
@@ -82,7 +82,7 @@ export default function MoveForm({ disabled, targets, run }: {
         )}
         {avoidDamage && <p className="hint">只处理前方挡路怪，不追怪。优先到达目的地，不保证无伤。</p>}
         {avoidDamage && !escort && skill.unavailable && <p className="hint warning">
-          {combatReason(skill.unavailable)}。{skillText ? "请改为自动选择或另选技能。" : "当前只赶路，技能可用后再出手。"}
+          {combatReason(skill.unavailable)}。{invalidSelection ? "请改为自动选择或另选技能。" : "当前只赶路，技能可用后再出手。"}
         </p>}
         {avoidDamage && !escort && !skillText && targets && targets.autoSkillId === undefined && !skill.unavailable && (
           <p className="hint warning">客户端未报告自动选技结果。没有可用技能时只赶路。</p>

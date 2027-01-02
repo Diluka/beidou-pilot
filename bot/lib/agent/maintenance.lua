@@ -503,7 +503,12 @@ function M.reconcile(self, context, wait)
             action = "supply"
             stock_reason = not M.can_supply(self) and "supply_catalog_unavailable" or p.error
                 or not config.enabled(self.root, "restock") and "restock_disabled"
-                or not p.low and "stock_unavailable" or (p.mesos or 0) <= 0 and "insufficient_mesos" or delay
+                or not p.low and "stock_unavailable" or delay
+            -- 挂起时普通维护让位给原目标。可兑换指导书或已有清包需求时，先走不花金币的步骤。
+            if not stock_reason and (p.mesos or 0) <= 0 and not (p.pressure and p.sales and p.sales[1])
+                and not manuals.plan(self, context, p, true) then
+                stock_reason = p.mesos and "insufficient_mesos" or "mesos_unavailable"
+            end
         end
     end
     local settlement = pool.update(queue, "settlement", reason, 0, reason)
@@ -1280,8 +1285,9 @@ function M.offer(self, context, world, request, busy)
     end
     local clean_first = op and op.kind == "expand" and stock.consume_cleanup and stock.consume_cleanup ~= self.last_cleanup
     local needs = not self.deferred_restock and self.shortage and self.shortage ~= self.last_shortage
-    local supply = M.can_supply(self) and (clean_first or needs and ((stock.mesos or 0) > 0 or stock.pressure
-        or stock.weapon_in_bag or config.enabled(self.root, "restock") and supply_manuals(self, context)))
+    local supply = M.can_supply(self) and (clean_first and (stock.mesos ~= nil or stock.discard)
+        or needs and ((stock.mesos or 0) > 0 or stock.pressure or stock.weapon_in_bag
+            or config.enabled(self.root, "restock") and supply_manuals(self, context)))
     pool.update(queue, "supply", supply, stock and stock.low and not stock.safe_to_resume and 20 or pool.NORMAL,
         blocked or window and "window_open" or self.trade_error or defer and not clean_first and "cleanup_deferred")
     -- 兑换会改变药栏选择。补给内部也先兑换；能先清包时不为扩格付费。

@@ -73,6 +73,7 @@ end
 -- 只允许清包、只余三格也能触发；回执前关闭授权，先确认原笔，不再丢下一格。
 do
     local c = fixture(300)
+    c.character.mesos_checksum_valid = false -- 弃物只看原槽和同号总量。
     c.inventory.capacities["2"] = 10
     c.inventory.items[7] = { inventory_type = 2, slot = 7, item_id = 2022283, quantity = 1, drop_ref = "small" }
     c:manage("sell_items")

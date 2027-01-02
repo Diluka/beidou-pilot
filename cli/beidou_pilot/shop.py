@@ -711,7 +711,8 @@ def _trade(
             raise ClientError("shop_price_unsupported", "无法确认普通商店的单件或整组报价。")
         if price is None or price < 0 or item["bundle_quantity"] > 1 or not isinstance(raw_price, int) or raw_price < 0:
             raise ClientError("shop_price_unsupported", "当前商品涉及未覆盖的折扣、补充或成组交易。")
-        if money_before < price * count:
+        # 定向购装和整组补给保留托管预算检查；普通购买只用钱包与库存核对实际成交。
+        if bound and money_before < price * count:
             raise ClientError(
                 "insufficient_mesos", "金币不足。", {"available": money_before, "required": price * count}
             )

@@ -20,8 +20,8 @@ def read_inventory(backend: Backend, inventory_type: int, *, equipped: bool = Fa
     return snapshot
 
 
-def prepare_slot(flow: Workflow, backend: Backend, tab: Literal[1, 2], slot: int) -> InventoryWindow:
-    """换装和绑定共用的定位流程，到目标格可见为止。"""
+def prepare_slot(flow: Workflow, backend: Backend, tab: Literal[1, 2, 5], slot: int) -> InventoryWindow:
+    """换装、绑定和用卷共用的定位流程，到目标格可见为止。"""
     opening = open_inventory(backend)
     if opening.observe() is None:
         flow.ensure(window_ui.focus_game(backend), wait=0.3)

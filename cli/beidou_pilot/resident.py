@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import time
 
+from . import workflow_restart
 from .backend import Backend
 from .bot_management import bot_root
 from .bot_package import is_agent_manager, is_bot_package
@@ -47,7 +48,12 @@ def record(backend: Backend, state: BridgeSnapshot, script_id: str, *, rejected_
         raise ClientError("bot_resident_record_failed", "无法记录常驻会话，未发布主控。") from error
 
 
-def request_restart(root: Path, run_id: str) -> None:
+def request_restart(root: Path, run_id: str, session: str, character_id: int | None, hunt: object) -> None:
+    offer = root / workflow_restart.OFFER
+    if workflow_restart.valid_hunt(hunt, character_id):
+        atomic_write_text(offer, json.dumps({"run_id": run_id, "session": session, "restart_hunt": hunt}) + "\n")
+    else:
+        offer.unlink(missing_ok=True)
     atomic_write_text(root / "state/workflow-restart.request", run_id + "\n")
 
 
@@ -135,14 +141,19 @@ def poll(root: Path) -> bool:
         check_identity(backend, state)
         with hold_workflow_lock(root / "state/maple-workflow.lock"), control(backend, "resident"):
             if restart:
-                # 关窗失败由主控决定。只消费本次常驻登记，不把旧目标交给新客户端。
+                # 只认锁内重新确认的本次常驻终态，不能从旧作业或心跳补全猎令。
                 current = bridge.snapshot()
                 check_identity(backend, current)
                 if recoverable(backend, current, bot_start.IMAGE_BOT_ROOT) != recovery:
                     return False
                 if bot_start._running_agent(current, check_handoff_in=bot_root(root)) is not None:
                     return False
-                request_restart(root, run)
+                manager = next(s for s in current["scripts"] if s["id"] == previous)
+                result = manager.get("return_value")
+                hunt = None
+                if manager.get("reason") == "script_returned" and isinstance(result, dict) and result.get("done") is True:
+                    hunt = result.get("restart_hunt")
+                request_restart(root, run, previous, backend.runtime.character_id, hunt)
                 (backend.runtime.run_dir / RECORD).unlink()
                 print("遗留对话无法关闭，已请求重启当前客户端。", file=sys.stderr, flush=True)
                 return True

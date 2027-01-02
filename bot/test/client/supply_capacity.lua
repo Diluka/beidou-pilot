@@ -1,14 +1,35 @@
 -- 满包时先卖，按最乐观的原堆余量仍装不下，核价后先关店扩格。交接不能重放已完成的买卖。
 local Client = dofile(BOT_ROOT .. "/test/mock_client.lua")
-local c = Client.new()
-c:write("agent-supply.tsv", table.concat({
+local catalog = table.concat({
     "3\t2120000\t2\t1",
     "2000002\t100\t0\t300\t0\t0\t0",
     "2000003\t100\t0\t0\t150\t0\t0",
     "100\t11\t1\t2\t2000002\t2000003\t2",
     "ok\t10000\t1000000\t0\t0\t0\t1",
     "plain\t0\t2030000",
-}, "\n") .. "\n")
+}, "\n") .. "\n"
+
+-- 钱包缺样不能把可售的整槽当作不存在，跳过清包直接付费扩格。
+do
+    local idle = Client.new()
+    idle:write("agent-supply.tsv", catalog)
+    idle:manage("sell_items", "cash", "expand")
+    idle.world.map_id = 100
+    idle.ui = { status = "ok", windows = {} }
+    idle.character.mesos_checksum_valid = false
+    idle.inventory.capacities, idle.inventory.equipped = { ["2"] = 4 }, {}
+    idle.inventory.items = { { inventory_type = 2, slot = 1, item_id = 2030000, quantity = 1 } }
+    idle:start(true)
+    idle:advance(1500)
+    assert(not idle:read("agent-operation.request") and not idle:read("agent-expand.receipt.lua"))
+    assert(not idle:read("agent-routes.request") and idle:count("shop_trade") == 0)
+    idle.character.mesos_checksum_valid, idle.character.mesos = true, 0
+    idle:wait(function() return idle:read("agent-routes.request") end)
+    assert(not idle:read("agent-operation.request"))
+end
+
+local c = Client.new()
+c:write("agent-supply.tsv", catalog)
 c:manage("hunt", "restock")
 c:allow("skill", "shop_trade")
 c.world.map_id, c.world.facing = 100, "Right"

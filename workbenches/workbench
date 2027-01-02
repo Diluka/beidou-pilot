@@ -949,7 +949,7 @@ prepare_run() {
     run_id=$(date -u +%Y%m%dT%H%M%S.%NZ)
     run_root="$state/$run_id"
     container_root="/work/runtime/$instance/$run_id"
-    mkdir -p "$run_root"
+    mkdir "$run_root" || fail runtime_state_invalid '本次运行目录必须是新目录。'
     "${config_tool[@]}" snapshot "$workbench" >"$run_root/account.json" ||
         fail workbench_config_invalid '请检查 config.yml 的内容和权限（0600）。'
     profile_args=()
@@ -978,6 +978,12 @@ elif [ -n "$id" ]; then
 elif [ -f "$record" ]; then
     previous_run=$(jq -r '.run_id // empty | strings | select(test("^[A-Za-z0-9][A-Za-z0-9_.-]*$"))' "$record")
     if [ -n "$previous_run" ] && [ -d "$state/$previous_run" ]; then previous_root="$state/$previous_run"; fi
+fi
+resumed_hunt=
+if [ -n "$if_run" ] && [ -f "$state/$if_run/state/workflow-hunt.json" ]; then
+    # 停稳后才检查旧收件箱；锁内只签发给这一个新目录，选角补救也不链式转交。
+    resumed_hunt=$("${config_tool[@]}" show "$workbench" | python3 -B "$repository/cli/beidou_pilot/workflow_restart.py" \
+        "$state/$if_run" "$run_root" "$workbench/bot/queue" "$character_id") || resumed_hunt=
 fi
 prefix_root="$state/prefix"
 search_legacy=0
@@ -1077,6 +1083,7 @@ open_code=0
 capture_login exec_open || open_code=$?
 open_result=$login_output
 if [ "$open_code" -eq 2 ] && confirm_stalled_selection "$open_result"; then
+    resumed_hunt=
     jq -nc --arg run "$run_id" '{event:"character_login_recovery",previous_run_id:$run}' >&2
     prepare_run
     coop_revoke
@@ -1088,9 +1095,10 @@ if [ "$open_code" -eq 2 ] && confirm_stalled_selection "$open_result"; then
 fi
 if [ "$command" = rebuild ]; then
     jq -c --arg requested "$source_ref" --arg revision "$revision" --argjson preparation "$preparation" \
-        --argjson previous "$current_instance" \
+        --argjson previous "$current_instance" --arg resumed "$resumed_hunt" --arg run "$run_id" \
         '.command="rebuild" | .data=((.data // {}) + {requested_ref:$requested,source_revision:$revision,
-        preparation:$preparation,previous_instance:$previous})' <<<"$open_result"
+        preparation:$preparation,previous_instance:$previous} +
+        (if $resumed != "" then {run_id:$run,resumed_hunt_request_id:$resumed} else {} end))' <<<"$open_result"
 else
     printf '%s\n' "$open_result"
 fi

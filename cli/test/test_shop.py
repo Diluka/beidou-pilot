@@ -621,6 +621,22 @@ class ShopNativeContract(unittest.TestCase):
         self.assertEqual(100, result["actual_total_price"])
         self.assertEqual(IDENTITY["request_id"], result["request_id"])
 
+    def test_low_wallet_without_trade_evidence_is_unknown_and_not_replayed(self) -> None:
+        for quote in ({}, {"expect_npc": 11100, "expect_unit_price": 50}):
+            backend = FakeBackend(snapshot(), mesos=0)
+            with (
+                self.subTest(quote=quote),
+                patch.object(shop.time, "monotonic", side_effect=itertools.count(0, 1)),
+                patch.object(shop.time, "sleep"),
+                patch.object(shop, "_native_trade_request", return_value=IDENTITY) as native,
+                self.assertRaises(shop.ClientError) as error,
+            ):
+                shop.buy(backend, 2000000, **quote)
+            self.assertEqual(error.exception.code, "shop_trade_not_confirmed")
+            self.assertEqual(error.exception.details["trade_result"], "unknown")
+            self.assertEqual(error.exception.details["request_id"], IDENTITY["request_id"])
+            native.assert_called_once()
+
     def test_changed_supply_shop_or_price_does_not_buy(self) -> None:
         for npc, price in ((11101, 50), (11100, 49)):
             with patch.object(shop, "_native_trade_request") as native, self.assertRaises(shop.ClientError) as error:
@@ -905,6 +921,13 @@ class ShopGroupContract(unittest.TestCase):
         self.assertTrue(result["completed"] and result["trade_result"])
         for field in ("instance_id", "run_id", "character_id", "scene_generation", "request_id"):
             self.assertEqual(IDENTITY[field], result[field])
+
+    def test_group_with_insufficient_funds_still_stops_before_submission(self) -> None:
+        self.backend.character["mesos"] = 499
+        with self.assertRaises(shop.ClientError) as error:
+            shop.buy_group(self.backend, **self.order)
+        self.assertEqual(error.exception.code, "insufficient_mesos")
+        self.native.assert_not_called()
 
     def test_first_bullet_group_uses_mastery_capacity_instead_of_list_maximum(self) -> None:
         self.backend.observation["character"]["job"] = 520

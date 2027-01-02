@@ -29,6 +29,8 @@ export interface JobSnapshot {
   resultMessage?: string;
   noActiveManager?: true;
   huntRequestId?: string;
+  resumedHunt?: { runId: string; requestId: string };
+  botStatus?: true;
   supplyStatus?: SupplyStatus;
   gacha?: GachaResult;
   gachaStop?: { pool: number; requested: number; drawn?: number; lastConfirmedTickets?: number; unidentified?: number;
@@ -167,13 +169,14 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
         return;
       }
       job.noActiveManager = receipt.noActiveManager;
+      job.requestId ??= receipt.botRequestId;
       if (!receipt.confirmed) {
         const reason = receipt.errorCode;
         job.errorCode = reason;
         job.status = receipt.noActiveManager ? "failed" : failureStatus(reason);
+        if (reason === "executor_missing") job.resultMessage = publicJob(job).resultMessage;
         if ("request" in step && step.request.action === "gacha") {
           const { count, pool } = step.request;
-          job.requestId ??= receipt.botRequestId;
           const drawn = receipt.drawn !== undefined && receipt.drawn <= count ? receipt.drawn : undefined;
           job.gachaStop = { pool, requested: count, drawn, workflow: receipt.workflow,
             unidentified: receipt.unidentified && drawn && receipt.unidentified <= drawn ? receipt.unidentified : undefined,
@@ -184,8 +187,11 @@ async function runJob(job: JobSnapshot, steps: ProcessStep[], target?: JobSnapsh
         }
         return;
       }
-      job.requestId ??= receipt.botRequestId;
       job.huntRequestId = receipt.huntRequestId;
+      // 只有巡检发起的 --if-run 重建绑定了前驱运行。手动重建即使返回相同字段也不授权。
+      if (job.action === "rebuild" && job.runId && receipt.resumedHunt && receipt.resumedHunt.runId !== job.runId) {
+        job.resumedHunt = receipt.resumedHunt;
+      }
       job.supplyStatus = receipt.supplyStatus;
       job.gacha = receipt.gacha;
     }
@@ -228,8 +234,9 @@ export async function startJob(role: string, action: ActionRequest["action"], la
   const active = pending.filter(job => job.role === role);
   const latest = active.at(-1);
   const target = options.targetJobId !== undefined ? store.jobs.get(options.targetJobId) : undefined;
+  const candidate = target && cancellationCandidate(listJobs(role));
   if (options.targetJobId !== undefined && (action !== "idle" || !target || target.role !== role ||
-      !(target.requestId ?? target.huntRequestId) || target.id !== cancellationCandidate(listJobs(role)))) {
+      target.id !== candidate?.jobId || (options.runId && options.runId !== candidate.runId))) {
     throw new JobBusy("目标作业已变化，无法定向停止，请刷新后核对。");
   }
   // 等待旧指令回执不占用控制入口。互斥按所有未结束作业计算，不能随任一回执提前解除。
@@ -249,7 +256,8 @@ export async function startJob(role: string, action: ActionRequest["action"], la
     role,
     source: options.source ?? "web",
     targetJobId: options.targetJobId ?? (interrupt ? latest.id : undefined),
-    runId: options.runId,
+    runId: candidate?.runId ?? options.runId,
+    botStatus: steps.some(step => "request" in step && step.request.action === "bot" && step.request.kind === "status") || undefined,
     label,
     action,
     status: "queued",
@@ -319,15 +327,27 @@ export function activeJob(role: string): JobSnapshot | null {
 
 // 新目标结束后，迟到的旧回执也不能重新获得停止权。只读查询、失败的停止不改变原目标。
 export function cancellationCandidate(jobs: JobSnapshot[]) {
+  let handoff: { from: string; runId: string; requestId: string } | undefined;
   for (const job of jobs) {
-    if (job.action === "bot" && job.label.endsWith("机器人 status")) continue;
+    if (job.action === "bot" && job.botStatus) continue;
     if (job.action === "idle" && job.status === "unknown") continue;
-    if (job.status === "failed") continue;
-    if (job.action === "move" || job.action === "combat" || job.action === "hunt") {
-      if (job.status === "deferred" || (job.action === "hunt" ? job.status === "accepted" : job.status === "running")) return job.id;
-      return null;
+    if (job.status === "failed" && !job.moveAccepted) continue;
+    // 从最近一次交接逆查，每一跳都必须是同一猎令的直接自动后继。
+    if (job.action === "rebuild") {
+      const next = job.resumedHunt;
+      if (job.status !== "succeeded" || !job.runId || !next ||
+          (handoff && (handoff.from !== next.runId || handoff.requestId !== next.requestId))) return null;
+      handoff = { from: job.runId, runId: handoff?.runId ?? next.runId, requestId: next.requestId };
+      continue;
     }
-    if (running(job) || isBotControl(job.action) || job.action === "close" || job.action === "rebuild") return null;
+    if (job.action === "move" || job.action === "combat" || job.action === "hunt") {
+      const requestId = job.requestId ?? job.huntRequestId;
+      if (!job.runId || !requestId || !/^[0-9a-f]{32}$/.test(requestId)) return null;
+      if (handoff && (job.action !== "hunt" || handoff.from !== job.runId || handoff.requestId !== requestId)) return null;
+      if (job.status !== "deferred" && job.status !== (job.action === "hunt" ? "accepted" : "running")) return null;
+      return { jobId: job.id, requestId, runId: handoff?.runId ?? job.runId };
+    }
+    if (running(job) || isBotControl(job.action) || job.action === "close") return null;
   }
   return null;
 }

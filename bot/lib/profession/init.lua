@@ -57,8 +57,8 @@ end
 -- 只看当前职业与等级，不把预计转职当作已经成功，跨多级也只返回紧邻一阶。
 function M.due(memory, character)
     if memory.receipt_error then return nil, memory.receipt_error end
-    if memory.route_error then return nil, memory.route_error end
     if not character or character.id ~= memory.character_id then return nil, "character_changed" end
+    if memory.route_error then return nil, memory.route_error end
     if not memory.template then return end
     local stage, reason = stage_of(memory.template, character)
     if not stage then return nil, reason end
@@ -87,15 +87,21 @@ function M.inspect(ctx, memory, world)
     if not observable(world) then return {status = "waiting", reason = "observation_unavailable"} end
     local character = world.character
     local job, reason = M.due(memory, character)
-    if reason then return {status = "fault", reason = reason} end
-    if not memory.template and not config.enabled(memory.root, "ap") then return {status = "disabled"} end
+    -- 路线错误只停转职和 SP。AP 仍须按原角色的实际职业和独立授权判断。
+    if reason and reason ~= memory.route_error and reason ~= "job_route_mismatch" then
+        return {status = "fault", reason = reason}
+    end
     if character.hp == 0 then return {status = "waiting", reason = "character_dead"} end
     if job then return {status = "waiting", job = job, reason = "job_advancement_due"} end
+    local ap_enabled = config.enabled(memory.root, "ap")
     if character.job ~= 0 and (not memory.retry_at or world.now >= memory.retry_at) then
-        local can_ap = config.enabled(memory.root, "ap") and ap.wants({state = memory.ap, game = ctx.game}, world)
-        local can_sp = config.enabled(memory.root, "sp") and sp.wants({state = memory.sp, game = ctx.game}, world)
+        local can_ap = ap_enabled and ap.wants({state = memory.ap, game = ctx.game}, world)
+        local can_sp = not reason and config.enabled(memory.root, "sp")
+            and sp.wants({state = memory.sp, game = ctx.game}, world)
         if can_ap or can_sp then return {status = "waiting", ap = can_ap, sp = can_sp} end
     end
+    if reason then return {status = "fault", reason = reason} end
+    if not memory.template and not ap_enabled then return {status = "disabled"} end
     return {status = "idle", reason = character.job == memory.target_job and "at_target_job" or "awaiting_level"}
 end
 

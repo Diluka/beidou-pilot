@@ -56,8 +56,8 @@ local function corridor(g, platform, x, y, goal, height)
     return true
 end
 
-function M.estimate(graph, c, platform, x, blocked, permitted)
-    local trip, reason = ordinary.estimate(graph, c, platform, x, blocked)
+function M.estimate(graph, c, platform, x, blocked, permitted, max_expansions)
+    local trip, reason = ordinary.estimate(graph, c, platform, x, blocked, max_expansions)
     if not trip or not permitted or trip.from_platform ~= platform or reason and reason ~= "buff_expiring" then
         return trip, reason
     end

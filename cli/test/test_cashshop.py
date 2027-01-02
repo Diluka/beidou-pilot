@@ -249,13 +249,17 @@ class DryRunTest(unittest.TestCase):
         self.assertEqual(result["target"]["sn"], 50200093)
         self.assertEqual(result["blockers"], [])
 
-    def test_insufficient_cash_is_reported(self):
+    def test_low_credit_only_blocks_guarded_expansion_in_preview(self):
         with (
             patch.object(cashshop, "_observe", return_value=state(nx_credit=100)),
             patch.object(cashshop, "_capacity", return_value=24),
         ):
-            result = cashshop.expand(Mock(), "equip", dry_run=True, keep_open=False)
-        self.assertIn("insufficient_cash", result["blockers"])
+            manual = cashshop.expand(Mock(), "equip", dry_run=True, keep_open=False)
+            guarded = cashshop.expand(Mock(), "equip", dry_run=True, keep_open=False, guard=Mock())
+            direct = cashshop.buy(Mock(), sn=50200093, item=None, dry_run=True, keep_open=False)
+        self.assertEqual(manual["blockers"], [])
+        self.assertEqual(direct["blockers"], [])
+        self.assertIn("insufficient_cash", guarded["blockers"])
 
     def test_expansion_preflight_checks_capacity_quote_and_reserve_without_input(self):
         with (
@@ -513,12 +517,29 @@ class PurchaseTransactionTest(unittest.TestCase):
             self.expand()
         self.assertEqual(self.clicks, [self.BUY])
 
-    def test_insufficient_cash_is_blocked_before_buy_click(self):
+    def test_only_guarded_expansion_blocks_low_credit_before_buy_click(self):
         self.page = state(nx_credit=100)
         with self.assertRaises(ClientError) as caught:
-            self.expand()
+            cashshop.expand(self.backend, "equip", dry_run=False, keep_open=True, guard=Mock())
         self.assertEqual(caught.exception.code, "cashshop_insufficient_cash")
         self.assertEqual(self.clicks, [])
+        self.dialog = state(nx_credit=100, notice=notice())
+        with self.assertRaises(ClientError) as rejected:
+            self.expand()
+        self.assertEqual(rejected.exception.code, "cashshop_purchase_rejected")
+        self.assertEqual(self.clicks, [self.BUY, self.DISMISS])
+
+    def test_direct_low_credit_never_switches_currency_or_replays_payment(self):
+        offer = dict(sn=50200001, item_id=5030001, price=500)
+        self.page = state(items=[item(**offer)], nx_credit=0)
+        self.dialog = state(items=[item(**offer)], nx_credit=0, modal=modal(**offer))
+        self.paid = state(nx_credit=0)
+        for page in (self.page, self.dialog, self.paid):
+            page["grid"].update(maple_point=3000, nx_prepaid=5000)
+        with self.assertRaises(ClientError) as caught:
+            cashshop.buy(self.backend, sn=offer["sn"], item=None, dry_run=False, keep_open=True)
+        self.assertEqual(caught.exception.code, "cashshop_purchase_not_confirmed")
+        self.assertEqual(self.clicks, [self.BUY, self.CONFIRM])
 
     def test_modal_mismatch_cancels_and_never_confirms(self):
         self.dialog = state(modal=modal(sn=50200092))

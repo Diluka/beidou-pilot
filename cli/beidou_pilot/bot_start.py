@@ -12,9 +12,15 @@ from .bot_management import bot_root
 from .bot_package import AGENT_SESSIONS, IMAGE_BOT_ROOT, agent_executor_kind, is_agent_executor, is_agent_manager
 from .bridge import BridgeClient, BridgeScript, BridgeSnapshot, script_by_id
 from .control import control
-from .control_lease import CHARACTER_ENV, TOKEN_ENV, maintenance_supported, require_workflow_character
+from .control_lease import (
+    CHARACTER_ENV,
+    TOKEN_ENV,
+    atomic_write_text,
+    maintenance_supported,
+    require_workflow_character,
+)
 from .quick_mailbox import quick_observe
-from . import resident
+from . import resident, workflow_restart
 from .strategies import StrategyMetadata, compile_strategy, parse_options, read_strategy_entry
 
 
@@ -365,10 +371,18 @@ def autostart_manager(backend: Backend) -> JsonObject:
             first
             and error.details.get("script_submitted") is False
             and error.code
-            in ("stale_bridge_state", "bridge_not_ready", "strategy_scene_unavailable", "bridge_unavailable")
+            in (
+                "stale_bridge_state",
+                "bridge_not_ready",
+                "strategy_scene_unavailable",
+                "bridge_unavailable",
+                "bridge_command_write_failed",
+            )
         ):
             try:
                 (run / resident.PENDING_START).touch(mode=0o600)
+                if error.code == "bridge_command_write_failed":
+                    (run / resident.RECORD).unlink(missing_ok=True)
                 attempt.unlink(missing_ok=True)
             except OSError as failure:
                 raise ClientError("bot_autostart_record_failed", "无法登记等待新帧的首次启动。") from failure
@@ -429,12 +443,18 @@ def _start_default_bot(
             ) from error
         except OSError as error:
             raise ClientError("bot_autostart_record_failed", "无法记录机器人自动启动尝试，未发布请求。") from error
+    resume = None
     if maintenance_supported():
         from . import condition_catalog, supply_catalog
 
         # 只有无限期运行的主控才可交还控制权后续启，不能把有限脚本延长为常驻。
         extra["agent_maintenance"] = seconds is None
         extra["agent_login"] = automatic
+        # 无原生会话的拒收重试还须在发布锁内通过原命令复核。已受理的失败只补待命。
+        if automatic or (recover and script_by_id(state, recover) is None):
+            resume = workflow_restart.read_resume(backend.root, state["run_id"], backend.runtime.character_id)
+            if resume:
+                extra["restart_hunt"] = resume["restart_hunt"]
         character = state.get("character")
         job = character.get("job") if character else None
         profile = character.get("attack_profile") if character else None
@@ -464,7 +484,7 @@ def _start_default_bot(
             extra["condition_error"] = error.code
         else:
             extra["condition_catalog"] = str(condition_path)
-    if recover:
+    if recover and not resume:
         # 只保留接令与自保，不把失败前的命令、登录维护或交接意图带到新会话。
         extra["handoff_idle"] = "resident"
 
@@ -479,6 +499,12 @@ def _start_default_bot(
             raise ClientError("input_busy", "原主控已变化，未恢复待命。")
         # 新启动取代先前等待首帧的意图，限时主控结束后不能由旧标记延长。
         (backend.runtime.run_dir / resident.PENDING_START).unlink(missing_ok=True)
+        # 先消费再发布。只有桥明确未受理本次启动才可交还；丢回执时绝不重放。
+        try:
+            (backend.root / workflow_restart.RESUME).unlink(missing_ok=not resume)
+            (backend.root / workflow_restart.OFFER).unlink(missing_ok=True)
+        except OSError as error:
+            raise ClientError("bot_autostart_record_failed", "无法核销工作流交接，未发布主控。") from error
         if seconds is None:
             resident.record(backend, current, script_id)
 
@@ -512,6 +538,8 @@ def _start_default_bot(
             # 仍持有输入锁，只有明确未受理才可交回原待命意图。回执丢失时保留新 ID。
             rejected = state["command"]["id"] if script_by_id(state, recover) is None else None
             resident.record(backend, state, recover, rejected_command=rejected)
+        if resume and error.details.get("script_admitted") is False:
+            atomic_write_text(backend.root / workflow_restart.RESUME, json.dumps(resume) + "\n")
         script = error.details.get("script")
         if error.code == "bridge_script_error" and isinstance(script, dict) and script.get("return_reason"):
             failure = _agent_start_error(script)
